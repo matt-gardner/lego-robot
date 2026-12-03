@@ -38,6 +38,15 @@ removed while an owning renderer is using it. Source models, admissions,
 integration states, task definitions, and physical parameters remain producer
 inputs and are not dashboard cleanup targets.
 
+### Known issue: slow initial bucket load
+
+The bucket page downloads the entire inventory from `/api/buckets` before it
+renders anything. With 32,336 tasks and 155 piles, that response is about 72 MB
+of JSON, or about 5.8 MB with gzip. Even compressed, the page is noticeably slow
+over the public tunnel. The planned fix is to have the server return the chart
+summaries and the pile list first, then paginate tasks and load each task's
+detail only when it is viewed.
+
 ## Pile and piece inspector
 
 Task-specific dashboard photos are retired. Task records keep their source,
