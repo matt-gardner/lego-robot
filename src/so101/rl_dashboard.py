@@ -594,7 +594,8 @@ def make_server(root: Path, host: str, port: int, base_path: str = "",
                 path = path[len(base_path):]
             if path == "/api/health":
                 self.respond(200, {"healthy": True})
-            elif path in ("/api/buckets", "/api/buckets/image", "/api/buckets/pile"):
+            elif path in ("/api/buckets", "/api/buckets/image", "/api/buckets/pile",
+                          "/api/buckets/publication"):
                 try:
                     query = parse_qs(urlsplit(self.path).query)
                     if path.endswith("/image"):
@@ -604,6 +605,8 @@ def make_server(root: Path, host: str, port: int, base_path: str = "",
                         self.send_body(200, body, content_type)
                     elif path.endswith("/pile"):
                         self.send_body(200, buckets.pile_detail(query["pile"][0]), "application/json")
+                    elif path.endswith("/publication"):
+                        self.send_body(200, buckets.publication_detail(), "application/json")
                     elif query.get("view") == ["summary"]:
                         self.send_body(200, buckets.summary(query.get("search", [""])[0]), "application/json")
                     else:

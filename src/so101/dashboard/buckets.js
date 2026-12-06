@@ -248,6 +248,28 @@ async function start() {
       const opt=node("option",bucketLabel(b?.label || id));opt.value=id;document.getElementById("bucket").append(opt);
     }
     document.getElementById("populations").append(overview);
+    if(data.view==="summary") {
+      const publication=node("details",undefined,"publication-detail");
+      publication.append(node("summary",`Publication provenance and ${data.distance_pilots?.count ?? "published"} distance pilots`));
+      const content=node("div");
+      publication.append(content);
+      let loaded=false,loading=false;
+      publication.addEventListener("toggle",async()=>{
+        if(!publication.open || loaded || loading)return;
+        loading=true;
+        content.replaceChildren(node("p","Loading publication metadata…"));
+        try {
+          const response=await fetch("api/buckets/publication");
+          const metadata=await response.json();
+          if(!response.ok)throw new Error(metadata.error || `HTTP ${response.status}`);
+          content.replaceChildren(node("pre",JSON.stringify(metadata,null,2)));
+          loaded=true;
+        } catch(error) {
+          content.replaceChildren(node("p",`Publication detail unavailable: ${error.message}`,"missing"));
+        } finally {loading=false;}
+      });
+      document.getElementById("populations").append(publication);
+    }
     for (const task of [...new Set(problems.map(p=>p.task))].sort()) {const o=node("option",task);o.value=task;document.getElementById("task").append(o);}
     for (const id of ["bucket","task","search"]) {
       const element=document.getElementById(id);

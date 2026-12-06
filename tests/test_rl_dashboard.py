@@ -59,6 +59,8 @@ def test_bucket_summary_detail_and_streamed_full_contract(tmp_path, monkeypatch,
             assert json.load(response)["pieces"][0]["id"] == "piece"
         with urlopen(base + "/image?problem=pile_0001&index=0") as response:
             assert response.read() == image
+        with urlopen(base + "/publication") as response:
+            assert json.load(response)["schema_version"] == 1
         with pytest.raises(HTTPError) as caught:
             urlopen(base + "/pile?pile=..%2Foutside")
         assert caught.value.code == 400

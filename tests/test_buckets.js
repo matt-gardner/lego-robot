@@ -29,6 +29,9 @@ test("summary counts and charts survive lazy detail, retry and provenance search
   let fail=true;
   const fetch=async url=>{
     calls.push(url);
+    if(url.endsWith("/publication")) {
+      return {ok:true,json:async()=>({manifest:{provenance:"original receipt"},distance_pilots:[{id:"pilot"}]})};
+    }
     if(url.includes("/pile?")) {
       if(fail)return {ok:false,status:400,json:async()=>({error:"detail failure"})};
       return {ok:true,json:async()=>({...pile,piece_image_width:320,piece_image_height:240,
@@ -42,6 +45,12 @@ test("summary counts and charts survive lazy detail, retry and provenance search
     {document,localStorage:{getItem:()=>null,setItem:()=>{}},fetch,console});
   await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(calls,["api/buckets?view=summary"]);
+  const publication=elements.get("populations").children[1];
+  publication.open=true;
+  await publication.listeners.toggle();
+  assert.match(publication.children[1].children[0].textContent,/original receipt/);
+  await publication.listeners.toggle();
+  assert.equal(calls.filter(url=>url.endsWith("/publication")).length,1);
   assert.match(elements.get("count").textContent,/200 matching problems in 1 piles/);
   const overview=elements.get("populations").children[0].children[1];
   assert.equal(overview.children[1].textContent,"200");

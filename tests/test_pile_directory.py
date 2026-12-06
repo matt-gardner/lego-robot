@@ -1,9 +1,11 @@
 import hashlib
 import json
+import tracemalloc
 
 import pytest
 
-from so101.pile_directory import current_image, current_inventory, current_response
+from so101.pile_directory import current_image, current_inventory, current_response, read_json
+import so101.pile_directory as pile_directory
 
 
 def fixture(root):
@@ -62,3 +64,18 @@ def test_incomplete_import_and_symlinked_tasks_are_not_served_as_success(tmp_pat
     path.symlink_to(original)
     with pytest.raises(ValueError, match="symlink"):
         current_inventory(tmp_path)
+
+
+def test_json_reader_sizes_its_buffer_to_the_file_without_weakening_limits(tmp_path, monkeypatch):
+    path = tmp_path / "record.json"
+    path.write_text('{"field":"value"}')
+    tracemalloc.start()
+    try:
+        assert read_json(path) == {"field": "value"}
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 1024 * 1024
+    monkeypatch.setattr(pile_directory, "MAX_JSON_BYTES", 8)
+    with pytest.raises(ValueError, match="byte limit"):
+        read_json(path)

@@ -72,7 +72,7 @@ def test_refresh_keeps_only_serialized_inventory_and_does_not_decode_large_docum
     assert browser.cached() == before
 
 
-def task_fixture(root, piles=1, tasks=2):
+def task_fixture(root, piles=1, tasks=2, rich=False):
     current(root)
     metadata = json.loads((root / "piles/metadata.json").read_text())
     metadata["calibration"]["groups"] = [
@@ -80,23 +80,47 @@ def task_fixture(root, piles=1, tasks=2):
          "trajectories": [{}, {}, {}, {}], "provenance": {"seed": 123}},
         {"problem_id": "pile_0001:1", "assistance": 0, "successes": 4, "attempts": 4},
     ]
+    if rich:
+        metadata["distance_pilots"] = [{
+            "id": f"pilot-{i}", "problems": [{"provenance": "p" * 450000}],
+            "groups": [{"provenance": "g" * 60000}], "manifest": {"provenance": "m" * 60000},
+        } for i in range(3)]
+        metadata["manifest"]["datasets"] = [{
+            "dataset_id": f"dataset-{i}", "label": f"Dataset {i}",
+            "protocol": {"horizon": 300, "measurement_scope": "screening"},
+            "provenance": "d" * 100000,
+        } for i in range(2)]
+        metadata["buckets"] = [{
+            "id": "current:40-pieces", "label": "40 pieces", "provenance": "b" * 100000,
+            "tasks": [{"task": kind, "provenance": "t" * 10000}
+                      for kind in ("grasp", "push", "place", "lift")],
+        }]
     (root / "piles/metadata.json").write_text(json.dumps(metadata))
     for i in range(1, piles + 1):
         directory = root / f"piles/pile_{i:04d}"
         (directory / "tasks").mkdir(parents=True, exist_ok=True)
         (directory / "pile.json").write_text(json.dumps({
             "id": directory.name, "scene_id": f"scene-{i}",
-            "tags": {"piece_count": 40}, "qualification": "unmeasured",
+            "tags": {"piece_count": 40, **({"provenance": "a" * 3500} if rich else {})},
+            "qualification": "unmeasured",
             "piece_coordinates": {"pieces": [
                 {"id": f"piece-{p}", "position_m": [0.1, 0.2, 0.3],
                  "target_bbox_xyxy": [1, 2, 3, 4]} for p in range(40)],
-                "piece_image_width": 320, "piece_image_height": 240},
+                "piece_image_width": 320, "piece_image_height": 240,
+                **({"piece_camera": {"provenance": "c" * 750},
+                    "piece_coordinate_provenance": "r" * 400} if rich else {})},
         }))
         for t in range(tasks):
             (directory / f"tasks/task_{t:03d}.json").write_text(json.dumps({
-                "schema_version": 1, "id": f"{directory.name}:{t}", "task": "grasp",
+                "schema_version": 1, "id": f"{directory.name}:{t}",
+                "task": ("grasp", "push", "place", "lift")[t % 4] if rich else "grasp",
                 "bucket": "current:40-pieces", "source": {"scene_id": f"scene-{i}"},
-                "tags": {"scene": {"piece_count": 40}, "provenance": "x" * 2000,
+                "tags": {"scene": {"piece_count": 40, **({
+                    "unique_piece_count": 4, "unique_color_count": 2,
+                    "color_counts": {"red": 20, "blue": 20},
+                    "view_obstructions": {"count": 1, "provenance": "v" * 2000},
+                    "provenance": "s" * 2000,
+                } if rich else {})}, "provenance": "x" * 2000,
                          "needle": "unique-search-term" if t == 0 and i == 1 else ""},
                 "feasibility": {"measured": False},
             }))
@@ -104,6 +128,10 @@ def task_fixture(root, piles=1, tasks=2):
 
 def test_summary_counts_search_and_detail_preserve_full_api(tmp_path):
     task_fixture(tmp_path)
+    metadata_path = tmp_path / "piles/metadata.json"
+    metadata = json.loads(metadata_path.read_text())
+    metadata["manifest"] = {"progress": None, "datasets": [{"progress": None, "protocol": None}]}
+    metadata_path.write_text(json.dumps(metadata))
     browser = BucketDashboard(tmp_path)
     summary = json.loads(browser.summary())
     full = json.loads(browser.response())
@@ -115,6 +143,8 @@ def test_summary_counts_search_and_detail_preserve_full_api(tmp_path):
         {"attempts": 4, "successes": 4, "assistance": 0},
     ]
     assert summary["manifest"]["snapshot_id"] == full["manifest"]["snapshot_id"]
+    assert summary["manifest"]["progress"] is None
+    assert summary["manifest"]["datasets"] == [{"progress": None, "protocol": None}]
     assert "pieces" not in summary["admitted_piles"][0]
     assert summary["admitted_piles"][0]["piece_count"] == 40
     assert json.loads(browser.pile_detail("pile_0001")) == full["admitted_piles"][0]
@@ -139,18 +169,30 @@ def test_summary_counts_search_and_detail_preserve_full_api(tmp_path):
 
 def test_summary_payload_is_bounded_by_piles_not_task_provenance(tmp_path):
     # Same order of population as the live report: 155 piles, ~32k tasks.
-    task_fixture(tmp_path, piles=155, tasks=208)
+    task_fixture(tmp_path, piles=155, tasks=208, rich=True)
     browser = BucketDashboard(tmp_path)
     full = browser.response()
     lean = browser.summary()
     summary = json.loads(lean)
     assert sum(row["problem_count"] for row in summary["problems"]["problems"]) == 32240
-    assert len(summary["problems"]["problems"]) == 155
+    assert len(summary["problems"]["problems"]) == 620
     assert len(summary["admitted_piles"]) == 155
-    # 1 MiB allows over 6 KiB per pile for counts, tags and preview receipts.
-    # A regression to per-task provenance (~70 MB here) must fail this bound.
-    assert len(lean) < 1024 * 1024
+    # 384 KiB allows over 2 KiB per pile for four task-kind rows and previews.
+    # Large pilot, dataset, camera and tag receipts must remain on demand too.
+    assert len(lean) < 384 * 1024
     assert len(lean) < len(full) / 50
+    assert summary["distance_pilots"] == {"count": 3, "detail_available": True}
+    assert summary["manifest"]["datasets"][0] == {
+        "dataset_id": "dataset-0", "label": "Dataset 0",
+        "protocol": {"horizon": 300, "measurement_scope": "screening"},
+    }
+    assert summary["admitted_piles"][0]["tags"] == {"piece_count": 40}
+    assert "piece_camera" not in summary["admitted_piles"][0]
+    assert json.loads(browser.pile_detail("pile_0001"))["tags"]["provenance"] == "a" * 3500
+    publication = json.loads(browser.publication_detail())
+    assert publication["distance_pilots"][0]["problems"][0]["provenance"] == "p" * 450000
+    assert publication["manifest"]["datasets"][0]["provenance"] == "d" * 100000
+    assert json.loads(browser.summary("a" * 100))["admitted_piles"][0]["id"] == "pile_0001"
     print(f"synthetic 155 piles / 32240 tasks: full={len(full)} summary={len(lean)} bytes")
     tracemalloc.start()
     try:

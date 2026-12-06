@@ -48,6 +48,12 @@ group counts. Preview receipts stay in the initial response, while opening a
 pile requests `/api/buckets/pile?pile=<pile ID>` for its complete piece coordinates.
 Images remain separate, lazy, integrity-checked requests.
 
+Only fields used by the overview, cards and status text enter the summary.
+Pile tags/camera/coordinate provenance remain in pile detail. The manifest
+retains displayed dataset labels/progress/protocols, and distance pilots supply
+only a count. Opening the publication-provenance disclosure fetches
+`/api/buckets/publication` for the complete original metadata and pilot records.
+
 Search requests `?view=summary&search=<query>`, matching original task records
 and pile records including provenance and coordinates before aggregation.
 No task records are truncated or altered. Plain `/api/buckets` preserves the full
@@ -55,9 +61,10 @@ API contract for scripts/older consumers, spooled to a temporary disk file and
 sent in 64 KiB chunks so it does not create a full-response memory allocation.
 The summary and full inventory share the same publication fingerprint.
 
-The payload regression uses 155 synthetic piles with 32,240 tasks and repeated
-2,000-byte provenance. It requires the summary to be under 1 MiB (over 6 KiB per
-pile) and at least 50 times smaller than the full inventory. This is a regression
+The payload regression uses 155 synthetic piles, 620 pile/task-kind rows and
+32,240 tasks with repeated provenance, plus large pilot, dataset, camera and tag
+receipts. It requires the summary to be under 384 KiB (over 2 KiB per pile)
+and at least 50 times smaller than the full inventory. This is a regression
 budget for that population, not a runtime cap or silent truncation rule.
 
 ## Pile and piece inspector

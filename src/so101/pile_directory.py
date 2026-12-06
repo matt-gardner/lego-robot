@@ -2,6 +2,7 @@
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import re
 from typing import BinaryIO
@@ -31,9 +32,12 @@ def contained(root: Path, path: Path) -> Path:
 
 def read_json(path: Path) -> dict:
     with path.open("rb") as stream:
-        body = stream.read(MAX_JSON_BYTES + 1)
-    if len(body) > MAX_JSON_BYTES:
-        raise ValueError("Canonical JSON file exceeds byte limit")
+        size = os.fstat(stream.fileno()).st_size
+        if size > MAX_JSON_BYTES:
+            raise ValueError("Canonical JSON file exceeds byte limit")
+        body = stream.read(size + 1)
+    if len(body) != size:
+        raise ValueError("Canonical JSON file changed size during read")
     value = json.loads(body)
     if not isinstance(value, dict):
         raise ValueError("Canonical JSON record must be an object")
@@ -134,6 +138,46 @@ def current_inventory(root: Path) -> dict:
     return json.loads(current_response(root))
 
 
+def _fields(record: dict, names: tuple[str, ...]) -> dict:
+    return {name: record[name] for name in names if name in record}
+
+
+def _summary_manifest(manifest: dict, snapshot_id: str) -> dict:
+    progress_fields = (
+        "phase", "reference_accepted", "reference_attempts",
+        "policy_calibration_status", "policy_rollouts",
+    )
+    result = {"snapshot_id": snapshot_id}
+    if "progress" in manifest:
+        progress = manifest["progress"]
+        result["progress"] = None if progress is None else _fields(progress, progress_fields)
+    if "datasets" in manifest:
+        datasets = []
+        for dataset in manifest["datasets"]:
+            summary = _fields(dataset, ("label", "dataset_id", "measurement_status"))
+            if "progress" in dataset:
+                progress = dataset["progress"]
+                summary["progress"] = None if progress is None else _fields(progress, progress_fields)
+            if "protocol" in dataset:
+                protocol = dataset["protocol"]
+                summary["protocol"] = None if protocol is None else _fields(protocol, ("horizon", "measurement_scope"))
+            datasets.append(summary)
+        result["datasets"] = datasets
+    if "measurement_scopes" in manifest:
+        result["measurement_scopes"] = {
+            key: _fields(scope, ("label", "policy_rollouts", "status"))
+            for key, scope in manifest["measurement_scopes"].items()
+        }
+    return result
+
+
+def current_publication_detail(root: Path) -> bytes:
+    metadata = read_json(contained(root, root / "piles" / "metadata.json"))
+    if metadata["schema_version"] != 1:
+        raise ValueError("Unsupported canonical pile schema")
+    return json.dumps(metadata, separators=(",", ":"), allow_nan=False).encode()
+
+
 def current_summary(root: Path, search: str = "") -> bytes:
     """Project tasks into pile/task counts; never retain the decoded task population."""
     metadata = read_json(contained(root, root / "piles" / "metadata.json"))
@@ -166,8 +210,12 @@ def current_summary(root: Path, search: str = "") -> bytes:
         client = _client_pile(directory, pile)
         fingerprint.update(pile_path.read_bytes())
         if not query or query in json.dumps(client, separators=(",", ":"), ensure_ascii=False).lower():
-            summary = {key: value for key, value in client.items()
-                       if key not in ("pieces", "piece_image_width", "piece_image_height")}
+            summary = _fields(client, ("id", "scene_id", "status", "image_kind"))
+            summary["tags"] = _fields(client["tags"], ("piece_count",))
+            summary["initial_images"] = [
+                _fields(image, ("sha256", "renderer", "backend"))
+                for image in client["initial_images"]
+            ]
             summary["piece_count"] = len(client.get("pieces", []))
             summary["detail_available"] = True
             piles.append(summary)
@@ -194,10 +242,17 @@ def current_summary(root: Path, search: str = "") -> bytes:
             scene_id = scene_id or task.get("pile_id") or task.get("scene_id") or task["id"]
             key = (task["bucket"], scene_id, task["task"])
             if key not in rows:
+                scene = task.get("tags", {}).get("scene") or {}
+                scene_summary = _fields(scene, (
+                    "piece_count", "unique_piece_count", "unique_color_count", "color_counts",
+                ))
+                if "view_obstructions" in scene:
+                    obstruction = scene["view_obstructions"]
+                    scene_summary["view_obstructions"] = None if obstruction is None else _fields(obstruction, ("count",))
                 rows[key] = {
                     "id": task["id"], "bucket": task["bucket"], "task": task["task"],
                     "source": {"scene_id": scene_id},
-                    "tags": {"scene": task.get("tags", {}).get("scene", {})},
+                    "tags": {"scene": scene_summary},
                     "problem_count": 0, "measured_problem_count": 0, "groups": [],
                 }
             row = rows[key]
@@ -220,11 +275,19 @@ def current_summary(root: Path, search: str = "") -> bytes:
         if (before.st_ino, before.st_mtime_ns) != (after.st_ino, after.st_mtime_ns):
             raise ValueError("Pile metadata changed during read")
     fingerprint.update(json.dumps(metadata, sort_keys=True).encode())
-    manifest = {**metadata["manifest"], "snapshot_id": fingerprint.hexdigest()}
+    manifest = _summary_manifest(metadata["manifest"], fingerprint.hexdigest())
+    buckets = []
+    for bucket in metadata["buckets"]:
+        summary = _fields(bucket, ("id", "label"))
+        if "tasks" in bucket:
+            summary["tasks"] = [_fields(task, ("task",)) for task in bucket["tasks"]]
+        buckets.append(summary)
     result = {
-        "view": "summary", "problems": {"problems": list(rows.values()), "buckets": metadata["buckets"]},
-        "admitted_piles": piles, "calibration": {**metadata["calibration"], "groups": []},
-        "distance_pilots": metadata["distance_pilots"], "manifest": manifest,
+        "view": "summary", "problems": {"problems": list(rows.values()), "buckets": buckets},
+        "admitted_piles": piles,
+        "calibration": {**_fields(metadata["calibration"], ("qualification_status", "complete")), "groups": []},
+        "distance_pilots": {"count": len(metadata["distance_pilots"]), "detail_available": True},
+        "manifest": manifest,
     }
     return json.dumps(result, separators=(",", ":"), allow_nan=False).encode()
 

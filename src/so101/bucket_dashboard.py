@@ -5,7 +5,8 @@ import threading
 from typing import BinaryIO
 
 from so101.pile_directory import (
-    current_image, current_inventory, current_pile_detail, current_response, current_summary,
+    current_image, current_inventory, current_pile_detail, current_publication_detail,
+    current_response, current_summary,
     write_current_response,
 )
 
@@ -87,6 +88,9 @@ class BucketDashboard:
 
     def pile_detail(self, pile_id: str) -> bytes:
         return current_pile_detail(self.root, pile_id)
+
+    def publication_detail(self) -> bytes:
+        return current_publication_detail(self.root)
 
     def snapshot(self) -> dict:
         return current_inventory(self.root)
