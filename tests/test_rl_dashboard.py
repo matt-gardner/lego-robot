@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import threading
@@ -10,6 +11,62 @@ import pytest
 import so101.rl_dashboard as rl_dashboard
 from so101.rl_dashboard import RunStore, active_run_outputs, make_server, normalize_log
 from so101.publish_grasp_evaluation import publish_evaluation
+
+
+@pytest.mark.parametrize("base_path", ["", "/lego-robot"])
+def test_bucket_summary_detail_and_streamed_full_contract(tmp_path, monkeypatch, base_path):
+    root = tmp_path / "buckets"
+    directory = root / "piles/pile_0001"
+    (directory / "tasks").mkdir(parents=True)
+    image = b"\x89PNG\r\n\x1a\nsynthetic"
+    (directory / "rendered.png").write_bytes(image)
+    (directory / "pile.json").write_text(json.dumps({
+        "id": "pile_0001", "scene_id": "scene", "tags": {"piece_count": 1},
+        "qualification": "unmeasured", "rendered": {"sha256": hashlib.sha256(image).hexdigest()},
+        "piece_coordinates": {"pieces": [{"id": "piece", "position_m": [0, 0, 0]}]},
+    }))
+    (root / "piles/metadata.json").write_text(json.dumps({
+        "schema_version": 1, "manifest": {}, "buckets": [],
+        "calibration": {"groups": []}, "distance_pilots": [],
+    }))
+    (directory / "tasks/task_001.json").write_text(json.dumps({
+        "schema_version": 1, "id": "task", "bucket": "current:1-pieces", "task": "grasp",
+        "source": {"scene_id": "scene"}, "tags": {"provenance": "needle" + "x" * 200000},
+    }))
+    expected = rl_dashboard.BucketDashboard(root).response()
+
+    def forbid_in_memory_response(self):
+        raise AssertionError("HTTP full response must be spooled, not buffered")
+
+    monkeypatch.setattr(rl_dashboard.BucketDashboard, "response", forbid_in_memory_response)
+    server = make_server(tmp_path, "127.0.0.1", 0, base_path, bucket_dashboard_root=root)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    base = f"http://127.0.0.1:{server.server_port}{base_path}/api/buckets"
+    try:
+        with urlopen(base) as response:
+            assert response.read() == expected
+            assert int(response.headers["Content-Length"]) == len(expected)
+            assert response.headers["Cache-Control"] == "no-store"
+            assert response.headers["X-Content-Type-Options"] == "nosniff"
+        with urlopen(base + "?view=summary") as response:
+            summary = json.load(response)
+        assert summary["problems"]["problems"][0]["problem_count"] == 1
+        assert "pieces" not in summary["admitted_piles"][0]
+        with urlopen(base + "?view=summary&search=needle") as response:
+            assert json.load(response)["problems"]["problems"][0]["problem_count"] == 1
+        with urlopen(base + "/pile?pile=pile_0001") as response:
+            assert json.load(response)["pieces"][0]["id"] == "piece"
+        with urlopen(base + "/image?problem=pile_0001&index=0") as response:
+            assert response.read() == image
+        with pytest.raises(HTTPError) as caught:
+            urlopen(base + "/pile?pile=..%2Foutside")
+        assert caught.value.code == 400
+        assert "Unknown canonical pile" in caught.value.read().decode()
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join()
 
 
 def grasp_evaluation_log():

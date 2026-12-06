@@ -3,6 +3,66 @@ const assert = require("node:assert/strict");
 const {wilson,aggregate,groupPiles,targetBox,compareBuckets} = require("../src/so101/dashboard/buckets.js");
 const vm = require("node:vm");
 const fs = require("node:fs");
+test("summary counts and charts survive lazy detail, retry and provenance search",async()=>{
+  class Element {
+    constructor(){this.children=[];this.value="";this.listeners={};this.textContent="";}
+    append(...children){this.children.push(...children);}
+    replaceChildren(...children){this.children=children;}
+    setAttribute(key,value){this[key]=value;}
+    addEventListener(key,fn){this.listeners[key]=fn;}
+    showModal(){this.open=true;}
+    close(){this.open=false;}
+  }
+  const elements=new Map(),calls=[];
+  const document={
+    getElementById(id){if(!elements.has(id))elements.set(id,new Element());return elements.get(id);},
+    createElement(){return new Element();},createElementNS(){return new Element();},
+  };
+  const pile={id:"pile_0001",scene_id:"scene",tags:{piece_count:3},
+    image_kind:"admitted-pile-camera",piece_count:3,detail_available:true,
+    initial_images:[{sha256:"digest",renderer:"camera"}]};
+  const row={id:"task",bucket:"current:3-pieces",task:"grasp",source:{scene_id:"scene"},
+    tags:{scene:{piece_count:3}},problem_count:200,measured_problem_count:2,
+    groups:[{assistance:0,attempts:4,successes:2},{assistance:0,attempts:4,successes:4}]};
+  const payload={view:"summary",manifest:{snapshot_id:"snapshot"},
+    problems:{buckets:[],problems:[row]},admitted_piles:[pile],calibration:{groups:[]}};
+  let fail=true;
+  const fetch=async url=>{
+    calls.push(url);
+    if(url.includes("/pile?")) {
+      if(fail)return {ok:false,status:400,json:async()=>({error:"detail failure"})};
+      return {ok:true,json:async()=>({...pile,piece_image_width:320,piece_image_height:240,
+        pieces:[{id:"piece",entity_id:"brick",position_m:[.1,.2,.3],target_bbox_xyxy:[1,2,3,4]}]})};
+    }
+    if(url.includes("&search="))return {ok:true,json:async()=>({...payload,
+      problems:{buckets:[],problems:[{...row,problem_count:1,measured_problem_count:1}]}})};
+    return {ok:true,json:async()=>payload};
+  };
+  vm.runInNewContext(fs.readFileSync(require.resolve("../src/so101/dashboard/buckets.js"),"utf8"),
+    {document,localStorage:{getItem:()=>null,setItem:()=>{}},fetch,console});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(calls,["api/buckets?view=summary"]);
+  assert.match(elements.get("count").textContent,/200 matching problems in 1 piles/);
+  const overview=elements.get("populations").children[0].children[1];
+  assert.equal(overview.children[1].textContent,"200");
+  assert.ok(overview.children[3].children.some(e=>e.textContent==="grasp: 2/200 problems · 8 rollouts"));
+  assert.match(overview.children[4].textContent,/3 pieces/);
+  const button=elements.get("problems").children[0].children[1].children[0].children[0];
+  await button.listeners.click();
+  assert.equal(elements.get("pile-dialog").open,true);
+  assert.match(elements.get("pile-tasks").children[0].children[0].textContent,/detail failure/);
+  fail=false;
+  await button.listeners.click();
+  const content=elements.get("pile-tasks").children[0];
+  assert.equal(content.children[2].children[0].textContent,"brick");
+  await button.listeners.click();
+  assert.equal(calls.filter(url=>url.includes("/pile?")).length,2);
+  elements.get("search").value="hidden provenance";
+  elements.get("search").listeners.input();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(calls.at(-1),"api/buckets?view=summary&search=hidden%20provenance");
+  assert.match(elements.get("count").textContent,/1 matching problems/);
+});
 test("four successes do not imply certain success or calibration",()=>{
   const ci=wilson(4,4);
   assert.ok(ci[0]<0.52 && ci[0]>0.50);

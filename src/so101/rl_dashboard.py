@@ -12,6 +12,7 @@ import re
 import shlex
 import sqlite3
 import subprocess
+import tempfile
 import threading
 import time
 from collections import defaultdict
@@ -20,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from statistics import mean
 from so101.jerk_reference import ReferenceJerkMargins
-from typing import Any
+from typing import Any, BinaryIO
 from urllib.parse import urlsplit, parse_qs
 
 from so101.training_data_browser import TrainingDataBrowser
@@ -593,16 +594,23 @@ def make_server(root: Path, host: str, port: int, base_path: str = "",
                 path = path[len(base_path):]
             if path == "/api/health":
                 self.respond(200, {"healthy": True})
-            elif path in ("/api/buckets", "/api/buckets/image"):
+            elif path in ("/api/buckets", "/api/buckets/image", "/api/buckets/pile"):
                 try:
+                    query = parse_qs(urlsplit(self.path).query)
                     if path.endswith("/image"):
-                        query = parse_qs(urlsplit(self.path).query)
                         body, content_type = buckets.image(
                             query["problem"][0], int(query["index"][0]),
                         )
                         self.send_body(200, body, content_type)
+                    elif path.endswith("/pile"):
+                        self.send_body(200, buckets.pile_detail(query["pile"][0]), "application/json")
+                    elif query.get("view") == ["summary"]:
+                        self.send_body(200, buckets.summary(query.get("search", [""])[0]), "application/json")
                     else:
-                        self.send_body(200, buckets.response(), "application/json")
+                        # Preserve the full API without building its body in service memory.
+                        with tempfile.TemporaryFile() as body:
+                            buckets.write_response(body)
+                            self.send_body(200, body, "application/json")
                 except FileNotFoundError:
                     self.respond(404, {"error": "Current bucket data or initial image has not been published"})
                 except (ValueError, KeyError, TypeError, IndexError) as error:
@@ -731,12 +739,18 @@ def make_server(root: Path, host: str, port: int, base_path: str = "",
                 headers["Content-Range"] = f"bytes {start}-{end}/{size}"
             self.send_body(206 if requested else 200, body, "video/mp4", headers)
 
-        def send_body(self, status: int, body: bytes, content_type: str,
+        def send_body(self, status: int, body: bytes | BinaryIO, content_type: str,
                       headers: dict[str, str] | None = None) -> None:
             try:
+                if isinstance(body, bytes):
+                    size = len(body)
+                else:
+                    body.seek(0, 2)
+                    size = body.tell()
+                    body.seek(0)
                 self.send_response(status)
                 self.send_header("Content-Type", content_type)
-                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Content-Length", str(size))
                 for name, value in (headers or {}).items():
                     self.send_header(name, value)
                 self.send_header("Cache-Control", "no-store")
@@ -747,7 +761,11 @@ def make_server(root: Path, host: str, port: int, base_path: str = "",
                     "connect-src 'self'; img-src 'self'; media-src 'self'; frame-ancestors 'none'",
                 )
                 self.end_headers()
-                self.wfile.write(body)
+                if isinstance(body, bytes):
+                    self.wfile.write(body)
+                else:
+                    while chunk := body.read(64 * 1024):
+                        self.wfile.write(chunk)
             except (BrokenPipeError, ConnectionResetError):
                 LOGGER.debug("Client disconnected while receiving %s", self.path)
 

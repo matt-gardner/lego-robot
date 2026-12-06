@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 import re
+from typing import BinaryIO
 
 MAX_JSON_BYTES = 16 * 1024 * 1024
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
@@ -63,7 +64,7 @@ def _client_pile(directory: Path, pile: dict) -> dict:
     return result
 
 
-def current_response(root: Path) -> bytes:
+def write_current_response(root: Path, output: BinaryIO) -> None:
     """Stream task records into one response without retaining a decoded population."""
     metadata = read_json(contained(root, root / "piles" / "metadata.json"))
     if metadata["schema_version"] != 1:
@@ -71,7 +72,6 @@ def current_response(root: Path) -> bytes:
     directories = list(_piles(root))
     fingerprint = hashlib.sha256()
     piles = []
-    output = io.BytesIO()
 
     def emit(value):
         output.write(json.dumps(value, separators=(",", ":"), allow_nan=False).encode())
@@ -122,11 +122,121 @@ def current_response(root: Path) -> bytes:
     output.write(b',"manifest":')
     emit(manifest)
     output.write(b"}")
+
+
+def current_response(root: Path) -> bytes:
+    output = io.BytesIO()
+    write_current_response(root, output)
     return output.getvalue()
 
 
 def current_inventory(root: Path) -> dict:
     return json.loads(current_response(root))
+
+
+def current_summary(root: Path, search: str = "") -> bytes:
+    """Project tasks into pile/task counts; never retain the decoded task population."""
+    metadata = read_json(contained(root, root / "piles" / "metadata.json"))
+    if metadata["schema_version"] != 1:
+        raise ValueError("Unsupported canonical pile schema")
+    fingerprint = hashlib.sha256()
+    identities = set()
+    rows = {}
+    piles = []
+    groups = metadata["calibration"]["groups"]
+    by_problem = {}
+    by_source = {}
+    for group in groups:
+        if group.get("problem_id"):
+            by_problem.setdefault(group["problem_id"], []).append(group)
+        else:
+            source = group.get("source")
+            path = source.get("path") if isinstance(source, dict) else source
+            bucket = group.get("bucket_id")
+            key = (group.get("bucket") if bucket is None else bucket, group.get("task"),
+                   path, group.get("problem_index"))
+            by_source.setdefault(key, []).append(group)
+    query = search.lower()
+    for directory in _piles(root):
+        pile_path = contained(root, directory / "pile.json")
+        before = pile_path.stat()
+        pile = read_json(pile_path)
+        if pile["id"] != directory.name:
+            raise ValueError("Pile identity differs from directory")
+        client = _client_pile(directory, pile)
+        fingerprint.update(pile_path.read_bytes())
+        if not query or query in json.dumps(client, separators=(",", ":"), ensure_ascii=False).lower():
+            summary = {key: value for key, value in client.items()
+                       if key not in ("pieces", "piece_image_width", "piece_image_height")}
+            summary["piece_count"] = len(client.get("pieces", []))
+            summary["detail_available"] = True
+            piles.append(summary)
+        for path in sorted((directory / "tasks").iterdir()):
+            if not TASK_NAME.fullmatch(path.name):
+                continue
+            contained(root, path)
+            stat = path.stat()
+            fingerprint.update(f"{directory.name}/{path.name}:{stat.st_size}:{stat.st_mtime_ns}".encode())
+            task = read_json(path)
+            if task["schema_version"] != 1:
+                raise ValueError("Unsupported canonical task schema")
+            if task["id"] in identities:
+                raise ValueError("Duplicate canonical task identity")
+            identities.add(task["id"])
+            record = {key: task[key] for key in CLIENT_TASK_FIELDS if key in task}
+            record["initial_images"] = []
+            source = task.get("source") or {}
+            if isinstance(source, dict) and source.get("kind") == "legacy":
+                continue
+            if query and query not in json.dumps(record, separators=(",", ":"), ensure_ascii=False).lower():
+                continue
+            scene_id = source.get("scene_id") if isinstance(source, dict) else None
+            scene_id = scene_id or task.get("pile_id") or task.get("scene_id") or task["id"]
+            key = (task["bucket"], scene_id, task["task"])
+            if key not in rows:
+                rows[key] = {
+                    "id": task["id"], "bucket": task["bucket"], "task": task["task"],
+                    "source": {"scene_id": scene_id},
+                    "tags": {"scene": task.get("tags", {}).get("scene", {})},
+                    "problem_count": 0, "measured_problem_count": 0, "groups": [],
+                }
+            row = rows[key]
+            row["problem_count"] += 1
+            source_path = source.get("path") if isinstance(source, dict) else source
+            matching = by_problem.get(task["id"], []) + by_source.get(
+                (task["bucket"], task["task"], source_path, task.get("problem_index")), [])
+            valid = []
+            for group in matching:
+                n = group.get("attempts", len(group.get("trajectories", [])))
+                successes = group.get("successes")
+                assistance = group.get("assistance")
+                if (type(n) is int and n > 0 and type(successes) is int
+                        and 0 <= successes <= n and type(assistance) in (int, float)
+                        and assistance == assistance and abs(assistance) != float("inf")):
+                    valid.append({"attempts": n, "successes": successes, "assistance": assistance})
+            row["measured_problem_count"] += bool(valid)
+            row["groups"].extend(valid)
+        after = pile_path.stat()
+        if (before.st_ino, before.st_mtime_ns) != (after.st_ino, after.st_mtime_ns):
+            raise ValueError("Pile metadata changed during read")
+    fingerprint.update(json.dumps(metadata, sort_keys=True).encode())
+    manifest = {**metadata["manifest"], "snapshot_id": fingerprint.hexdigest()}
+    result = {
+        "view": "summary", "problems": {"problems": list(rows.values()), "buckets": metadata["buckets"]},
+        "admitted_piles": piles, "calibration": {**metadata["calibration"], "groups": []},
+        "distance_pilots": metadata["distance_pilots"], "manifest": manifest,
+    }
+    return json.dumps(result, separators=(",", ":"), allow_nan=False).encode()
+
+
+def current_pile_detail(root: Path, pile_id: str) -> bytes:
+    if not PILE_NAME.fullmatch(pile_id):
+        raise ValueError("Unknown canonical pile")
+    directory = contained(root, root / "piles" / pile_id)
+    pile = read_json(contained(root, directory / "pile.json"))
+    if pile["id"] != pile_id:
+        raise ValueError("Pile identity differs from directory")
+    return json.dumps(_client_pile(directory, pile), separators=(",", ":"), allow_nan=False).encode()
 
 
 def current_image(root: Path, pile_id: str, index: int) -> tuple[bytes, str]:

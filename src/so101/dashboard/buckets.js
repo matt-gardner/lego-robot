@@ -24,6 +24,9 @@ function aggregate(groups) {
 function pileIdentity(problem) {
   return problem.source?.scene_id || problem.pile_id || problem.scene_id || problem.id;
 }
+function problemCount(problems) {
+  return problems.reduce((n,p)=>n+(p.problem_count ?? 1),0);
+}
 function bucketLabel(value) {
   return value.replace(/^current:/,"").replace(/-/g," ");
 }
@@ -162,12 +165,14 @@ async function start() {
     element.addEventListener("toggle",()=>{preferences[key]=element.open;save();});
   }
   try {
-    const response=await fetch("api/buckets");
+    const response=await fetch("api/buckets?view=summary");
     const data=await response.json();
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
-    const problems=data.problems.problems.filter(p=>p.source?.kind!=="legacy");
+    let problems=data.problems.problems.filter(p=>p.source?.kind!=="legacy");
+    const allProblems=problems;
     const groups=data.calibration.groups;
     const admitted=data.admitted_piles || [];
+    let searchedAdmissions=admitted;
     const cameraPiles=new Map(admitted.filter(p=>p.image_kind==="admitted-pile-camera").map(p=>[p.scene_id,p]));
     const admissionBucket=p=>`current:${p.tags.piece_count}-pieces`;
     function admissionCard(pile) {
@@ -186,14 +191,14 @@ async function start() {
     }
     const buckets=(data.problems.buckets || []).filter(b=>!b.id.startsWith("corpus:"));
     const pilot=data.calibration.qualification_status !== "qualified";
-    status.textContent=`${pilot ? "SCREENING ONLY — not calibrated qualification" : "Measurement status: "+(data.calibration.qualification_status || "Unqualified / unspecified")}. ${problems.length} published problems. ${data.calibration.complete ? "Measurement plan complete" : "Measurements in progress"}.`;
+    status.textContent=`${pilot ? "SCREENING ONLY — not calibrated qualification" : "Measurement status: "+(data.calibration.qualification_status || "Unqualified / unspecified")}. ${problemCount(problems)} published problems. ${data.calibration.complete ? "Measurement plan complete" : "Measurements in progress"}.`;
     const progress=data.manifest.progress;
     if (progress) {
-      status.textContent=`${problems.length} published problems. Phase: ${progress.phase || "unknown"}. Expert references: ${progress.reference_accepted ?? "unknown"} accepted / ${progress.reference_attempts ?? "unknown"} attempts (not model pass rate). Policy calibration: ${progress.policy_calibration_status || "unknown"}; ${progress.policy_rollouts ?? "unknown"} policy rollouts.`;
+      status.textContent=`${problemCount(problems)} published problems. Phase: ${progress.phase || "unknown"}. Expert references: ${progress.reference_accepted ?? "unknown"} accepted / ${progress.reference_attempts ?? "unknown"} attempts (not model pass rate). Policy calibration: ${progress.policy_calibration_status || "unknown"}; ${progress.policy_rollouts ?? "unknown"} policy rollouts.`;
       if (progress.policy_rollouts===0) status.textContent+=" No policy pass rates measured yet.";
     }
     if(data.manifest.datasets) {
-      status.textContent=`${problems.length} problems across ${data.manifest.datasets.length} published datasets. `+
+      status.textContent=`${problemCount(problems)} problems across ${data.manifest.datasets.length} published datasets. `+
         data.manifest.datasets.map(d=>{
           const p=d.progress;
           const protocol=d.protocol?.horizon ? ` (${d.protocol.horizon}-step ${d.protocol.measurement_scope || "screening"})` : "";
@@ -206,6 +211,7 @@ async function start() {
     const sourcePath=s=>typeof s==="object" ? s?.path : s;
     const measuredGroups=new Map();
     const groupFor=p=>{
+      if(p.groups) return p.groups;
       if(!measuredGroups.has(p.id)) measuredGroups.set(p.id,groups.filter(g=>g.problem_id ? g.problem_id===p.id : (g.bucket_id ?? g.bucket)===p.bucket && g.task===p.task && sourcePath(g.source)===sourcePath(p.source) && g.problem_index===p.problem_index));
       return measuredGroups.get(p.id);
     };
@@ -221,17 +227,18 @@ async function start() {
       chart.replaceChildren();coverage.replaceChildren();
       bucketChart(chart,tasks.map(task=>({task,cells:aggregate(ps.filter(p=>p.task===task).flatMap(groupFor))})));
       for(const task of tasks) {
-        const tp=ps.filter(p=>p.task===task), measured=tp.filter(p=>aggregate(groupFor(p)).length);
+        const tp=ps.filter(p=>p.task===task);
         const rollouts=aggregate(tp.flatMap(groupFor)).reduce((n,c)=>n+c.n,0);
-        coverage.append(node("p",`${task}: ${measured.length}/${tp.length} problems · ${rollouts} rollouts`));
+        const measuredCount=tp.reduce((n,p)=>n+(p.measured_problem_count ?? (aggregate(groupFor(p)).length ? 1 : 0)),0);
+        coverage.append(node("p",`${task}: ${measuredCount}/${problemCount(tp)} problems · ${rollouts} rollouts`));
       }
       const ap=admitted.filter(p=>admissionBucket(p)===id);
       if(ap.length) coverage.append(node("p",`${ap.length} admitted piles · ${ap.every(p=>p.image_kind==="admitted-pile-camera") ? "camera renders; policy unmeasured" : "task pool pending"}`));
       }
       draw();
       const ap=admitted.filter(p=>admissionBucket(p)===id);
-      row.append(node("td",bucketLabel(b?.label || id)),node("td",ps.length ? String(ps.length) : "Tasks pending"),chart,coverage,
-        node("td",`${ap.filter(p=>p.initial_images.length).length}/${ap.length} pile images; ${ap.reduce((n,p)=>n+(p.pieces?.length || 0),0)} pieces`));
+      row.append(node("td",bucketLabel(b?.label || id)),node("td",ps.length ? String(problemCount(ps)) : "Tasks pending"),chart,coverage,
+        node("td",`${ap.filter(p=>p.initial_images.length).length}/${ap.length} pile images; ${ap.reduce((n,p)=>n+(p.piece_count ?? p.pieces?.length ?? 0),0)} pieces`));
           row.addEventListener("click",()=>{
             document.getElementById("bucket").value=id;
             document.getElementById("task").value="";
@@ -253,10 +260,10 @@ async function start() {
     }
     function render() {
       const bucket=document.getElementById("bucket").value,task=document.getElementById("task").value,q=document.getElementById("search").value.toLowerCase();
-      const filtered=problems.filter(p=>(!bucket||p.bucket===bucket)&&(!task||p.task===task)&&(!q||JSON.stringify(p).toLowerCase().includes(q)));
+      const filtered=problems.filter(p=>(!bucket||p.bucket===bucket)&&(!task||p.task===task)&&(!q||data.view==="summary"||JSON.stringify(p).toLowerCase().includes(q)));
       const container=document.getElementById("problems");container.replaceChildren();
       const hierarchy=groupPiles(filtered);
-      const filteredAdmissions=admitted.filter(p=>(!bucket||admissionBucket(p)===bucket)&&!task&&(!q||JSON.stringify(p).toLowerCase().includes(q)));
+      const filteredAdmissions=searchedAdmissions.filter(p=>(!bucket||admissionBucket(p)===bucket)&&!task&&(!q||data.view==="summary"||JSON.stringify(p).toLowerCase().includes(q)));
       for(const pile of filteredAdmissions) {
         if(pile.image_kind==="admitted-pile-camera" && filtered.some(p=>pileIdentity(p)===pile.scene_id)) continue;
         const id=admissionBucket(pile);
@@ -266,7 +273,7 @@ async function start() {
       }
       hierarchy.sort((a,b)=>compareBuckets(a.bucket,b.bucket));
       const pileCount=hierarchy.reduce((n,b)=>n+b.piles.length,0);
-      document.getElementById("count").textContent=`${filtered.length} matching problems in ${pileCount} piles.`;
+      document.getElementById("count").textContent=`${problemCount(filtered)} matching problems in ${pileCount} piles.`;
       for (const group of hierarchy) {
         const bucketSection=node("details",undefined,"bucket-group");
         rememberDetails(bucketSection,`bucket-open:${group.bucket}`,true);
@@ -282,7 +289,7 @@ async function start() {
           const scene=representative.tags?.scene || {};
           const summary=node("button",undefined,"pile-card"), preview=node("div",undefined,"pile-preview");
           summary.type="button";
-          const previewSource=cameraPiles.get(pile.id);
+          let previewSource=cameraPiles.get(pile.id);
           const image=previewSource?.initial_images?.[0];
           if (image) {
           const img=node("img");img.loading="lazy";img.alt=`Initial pile ${pileIndex+1}`;
@@ -298,7 +305,7 @@ async function start() {
             scene.unique_color_count != null ? `${scene.unique_color_count} colors` : null,
             ...Object.keys(scene.color_counts || {}),
             scene.view_obstructions?.count ? `${scene.view_obstructions.count} view obstructions` : null,
-            `${pile.tasks.length} tasks`,
+            `${problemCount(pile.tasks)} tasks`,
             ...new Set(pile.tasks.map(p=>p.task)),
           ].filter(Boolean);
           for (const description of descriptions) tags.append(node("span",description));
@@ -306,12 +313,25 @@ async function start() {
           if(image) summary.append(node("small",`Renderer: ${image.renderer || image.backend || "unspecified"}`));
           pileSection.append(summary);
           grid.append(pileSection);
-          summary.addEventListener("click",()=>{
-            buildPieces();
+          summary.addEventListener("click",async()=>{
             const dialog=document.getElementById("pile-dialog");
-            document.getElementById("pile-title").textContent=`${label} · Pile ${pileIndex+1} · ${previewSource?.pieces?.length ?? 0} pieces`;
+            document.getElementById("pile-title").textContent=`${label} · Pile ${pileIndex+1} · ${previewSource?.piece_count ?? previewSource?.pieces?.length ?? 0} pieces`;
             document.getElementById("pile-tasks").replaceChildren(pieceContent);
             dialog.showModal();
+            if(previewSource?.detail_available && !piecesBuilt) {
+              pieceContent.replaceChildren(node("p","Loading pile detail…"));
+              try {
+                const detail=await fetch(`api/buckets/pile?pile=${encodeURIComponent(previewSource.id)}`);
+                const body=await detail.json();
+                if(!detail.ok) throw new Error(body.error || `HTTP ${detail.status}`);
+                previewSource=body;
+                pieceContent.replaceChildren();
+              } catch(error) {
+                pieceContent.replaceChildren(node("p",`Pile detail unavailable: ${error.message}`,"missing"));
+                return;
+              }
+            }
+            buildPieces();
           });
           const pieceContent=node("div");
           let piecesBuilt=false;
@@ -362,12 +382,35 @@ async function start() {
         }
       }
     }
-    for (const id of ["bucket","task","search"]) document.getElementById(id).addEventListener("input",()=>{saveFilters();render();});
-    render();
+    let searchRequest=0;
+    async function searchAndRender() {
+      const request=++searchRequest,q=document.getElementById("search").value;
+      if(data.view!=="summary" || !q) {problems=allProblems;searchedAdmissions=admitted;render();return;}
+      document.getElementById("count").textContent="Searching published task provenance…";
+      try {
+        const response=await fetch(`api/buckets?view=summary&search=${encodeURIComponent(q)}`);
+        const result=await response.json();
+        if(!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
+        if(request!==searchRequest)return;
+        problems=result.problems.problems;searchedAdmissions=result.admitted_piles || [];render();
+      } catch(error) {
+        if(request===searchRequest) document.getElementById("count").textContent=`Search unavailable: ${error.message}`;
+      }
+    }
+    for (const id of ["bucket","task"]) document.getElementById(id).addEventListener("input",()=>{saveFilters();render();});
+    let searchTimer;
+    document.getElementById("search").addEventListener("input",()=>{
+      saveFilters();
+      ++searchRequest;
+      if(typeof setTimeout==="undefined") {searchAndRender();return;}
+      clearTimeout(searchTimer);
+      searchTimer=setTimeout(searchAndRender,250);
+    });
+    await searchAndRender();
     if(typeof setInterval!=="undefined") setInterval(async()=>{
       if(document.getElementById("pile-dialog").open) return;
       try {
-        const latest=await fetch("api/buckets");
+        const latest=await fetch("api/buckets?view=summary");
         const publication=await latest.json();
         if(!latest.ok) throw new Error(publication.error || `HTTP ${latest.status}`);
         if(publication.manifest.snapshot_id!==data.manifest.snapshot_id) location.reload();
@@ -385,4 +428,4 @@ if (typeof document !== "undefined") {
   });
   start();
 }
-if (typeof module !== "undefined") module.exports={wilson,aggregate,groupPiles,targetBox,compareBuckets};
+if (typeof module !== "undefined") module.exports={wilson,aggregate,groupPiles,targetBox,compareBuckets,problemCount};

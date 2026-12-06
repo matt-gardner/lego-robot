@@ -50,6 +50,20 @@ For scoped container restart and GPU job controls, see
 [Container control](docs/CONTAINER_CONTROL.md); GPU infrastructure qualification
 and launch authorization are separate from implementing the broker.
 
+The Buckets UI requests `/api/buckets?view=summary`: one count/measurement row
+per bucket, pile and task kind, with preview receipts but no per-piece coordinates
+or per-task provenance. The 20-second cache retains only this projection.
+Opening a pile loads `/api/buckets/pile?pile=pile_0001` for its complete camera
+coordinates; images still use the integrity-checked `/api/buckets/image` route.
+Search uses `/api/buckets?view=summary&search=...` to match the original task
+records, including provenance, without downloading them. Search is read-only
+and scans published task files. `/api/buckets` without `view=summary` retains
+the full response contract for existing API consumers. It is computed on request
+into a temporary disk file, then sent in 64 KiB chunks, not retained in memory.
+The focused payload regression uses 155 synthetic piles and 32,240 tasks and
+requires the summary to stay below 1 MiB (over 6 KiB per pile) and at least
+50 times smaller than the full response; this is not a truncation limit.
+
 Movie playback needs MuJoCo (the `simulation` extra), OpenCV, NumPy, an
 `ffmpeg` executable, and a headless renderer in the **dashboard's own**
 Python environment, not a shared host/training environment. The host

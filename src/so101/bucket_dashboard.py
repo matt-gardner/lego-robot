@@ -2,8 +2,12 @@
 import logging
 from pathlib import Path
 import threading
+from typing import BinaryIO
 
-from so101.pile_directory import current_image, current_inventory, current_response
+from so101.pile_directory import (
+    current_image, current_inventory, current_pile_detail, current_response, current_summary,
+    write_current_response,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -50,7 +54,7 @@ class BucketDashboard:
 
     def refresh_cache(self) -> None:
         try:
-            body = current_response(self.root)
+            body = current_summary(self.root)
             with self._cache_lock:
                 self._cache = body
                 self._cache_error = None
@@ -71,7 +75,18 @@ class BucketDashboard:
             return self._cache
 
     def response(self) -> bytes:
-        return self.cached() if self._cache_thread else current_response(self.root)
+        return current_response(self.root)
+
+    def write_response(self, output: BinaryIO) -> None:
+        write_current_response(self.root, output)
+
+    def summary(self, search: str = "") -> bytes:
+        if search:
+            return current_summary(self.root, search)
+        return self.cached() if self._cache_thread else current_summary(self.root)
+
+    def pile_detail(self, pile_id: str) -> bytes:
+        return current_pile_detail(self.root, pile_id)
 
     def snapshot(self) -> dict:
         return current_inventory(self.root)

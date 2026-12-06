@@ -3,21 +3,22 @@
 ## Current bucket data
 
 The bucket browser has one data source:
-`<bucket-dashboard-root>/current.sqlite3`. It contains the current task inventory,
-measurement records and protocols, pile records, per-piece coordinates, and the
-original retained pile-image bytes. The browser does not discover version
+`<bucket-dashboard-root>/piles/`: `metadata.json` contains measurement protocols,
+groups and bucket metadata; each canonical `pile_0001/` contains `pile.json`,
+`tasks/task_001.json` records and the original `rendered.png` bytes.
+The browser does not discover version
 directories, choose snapshots, or overlay older image publications.
 
-`BucketDashboard` reads this database only. Its background worker caches the
-already serialized inventory every 20 seconds; it does not retain decoded copies
-of the large task population during refresh. Image requests use an indexed database lookup and
-verify the byte digest. Read/cache failures are logged and surfaced, not returned
-as fresh success. `/api/buckets` retains task and measurement metadata for the
+`BucketDashboard` reads these canonical directories only. Its background worker
+caches a serialized pile/task summary every 20 seconds, not individual task
+records or piece coordinates. Image requests verify the retained image's digest.
+Read/cache failures are logged and surfaced, not returned as fresh success.
+`/api/buckets?view=summary` supplies task counts and valid rollout counts for
 charts. `/api/buckets/image?problem=<pile ID>&index=0` serves the current pile
 image without a snapshot selector. Historical source hashes and measurement
 series identities remain scientific provenance, not selectable storage versions.
 
-Writers call `so101.bucket_store.publish_current(root, manifest, asset_directory,
+Legacy SQLite writers call `so101.bucket_store.publish_current(root, manifest, asset_directory,
 channel=...)`. They supply decoded current task records, original protocols and
 groups, and root-contained hash-bound assets. One transaction replaces the
 channel, preserves unrelated populations/measurements, stores any new pile
@@ -38,14 +39,26 @@ removed while an owning renderer is using it. Source models, admissions,
 integration states, task definitions, and physical parameters remain producer
 inputs and are not dashboard cleanup targets.
 
-### Known issue: slow initial bucket load
+### Initial summary and on-demand detail
 
-The bucket page downloads the entire inventory from `/api/buckets` before it
-renders anything. With 32,336 tasks and 155 piles, that response is about 72 MB
-of JSON, or about 5.8 MB with gzip. Even compressed, the page is noticeably slow
-over the public tunnel. The planned fix is to have the server return the chart
-summaries and the pile list first, then paginate tasks and load each task's
-detail only when it is viewed.
+The bucket page requests `?view=summary` before rendering. Task rows are grouped
+by bucket, exact pile identity and task kind, with problem and measured-problem
+counts and assistance measurements preserving chart denominators and mixed
+group counts. Preview receipts stay in the initial response, while opening a
+pile requests `/api/buckets/pile?pile=<pile ID>` for its complete piece coordinates.
+Images remain separate, lazy, integrity-checked requests.
+
+Search requests `?view=summary&search=<query>`, matching original task records
+and pile records including provenance and coordinates before aggregation.
+No task records are truncated or altered. Plain `/api/buckets` preserves the full
+API contract for scripts/older consumers, spooled to a temporary disk file and
+sent in 64 KiB chunks so it does not create a full-response memory allocation.
+The summary and full inventory share the same publication fingerprint.
+
+The payload regression uses 155 synthetic piles with 32,240 tasks and repeated
+2,000-byte provenance. It requires the summary to be under 1 MiB (over 6 KiB per
+pile) and at least 50 times smaller than the full inventory. This is a regression
+budget for that population, not a runtime cap or silent truncation rule.
 
 ## Pile and piece inspector
 
