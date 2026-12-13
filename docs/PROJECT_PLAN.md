@@ -171,7 +171,10 @@ good demonstrations.
 
 Coverage: vary pieces, colors, positions, clutter, lighting and start poses.
 Fix the real camera mount before collection; policies overfit to the view.
-Split evaluation by whole scenes.
+Hold out evaluation along two axes: new scenes (layouts never seen in
+training), and new target pieces in seen scenes (same scene, commanding a
+piece never trained on there), so we know the model follows the target box
+rather than memorizing which piece each scene calls for.
 
 ## 6. Where we are
 

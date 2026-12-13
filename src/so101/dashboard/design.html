@@ -143,7 +143,7 @@
         <h3>Source D: human teleoperation and corrections</h3>
         <p>The leader arm can record demonstrations directly and correct the policy during real-robot adaptation. Use it where neither scripting nor the teacher works.</p>
         <h3>Coverage rules</h3>
-        <p>Vary pieces, colors, positions, clutter, lighting and start poses. Keep the real camera mount fixed once collection starts: policies overfit to the camera view. Split evaluation by whole scenes so no layout appears in both training and evaluation.</p>
+        <p>Vary pieces, colors, positions, clutter, lighting and start poses. Keep the real camera mount fixed once collection starts: policies overfit to the camera view. Hold out evaluation cases along two axes: <strong>new scenes</strong> (layouts never seen in training), and <strong>new target pieces in seen scenes</strong> (the same scene, but commanding a piece the model was never trained to act on there). The second checks that the model follows the target box rather than memorizing which piece each scene calls for.</p>
         <footer class="design-sources">Source map: <code>robot_sim.py</code> · <code>robot_teacher.py</code> · <code>record_demo.py</code> · <a href="https://github.com/matt-gardner/lego-robot/blob/main/docs/LEGO_CURRICULUM.md">Curriculum</a></footer>
       </article>
 
