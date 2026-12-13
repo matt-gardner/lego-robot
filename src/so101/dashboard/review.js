@@ -64,7 +64,9 @@ function trajectoryCard(item) {
 
 function renderTrajectories(section) {
   if (!section) { notes($("trajectory-notes"), ["No trajectory review data generated."]); return; }
-  notes($("trajectory-notes"), [section.render_note, ...section.coverage_notes]);
+  notes($("trajectory-notes"), [section.render_note, ...section.coverage_notes,
+    ...(section.withdrawals || []).map(reason => `Withdrawn from training: ${reason}`),
+    section.items.length ? null : "No admitted trajectories remain, so none are shown."]);
   const byPile = new Map();
   for (const item of section.items) {
     const key = item.pile_id || "unmapped";

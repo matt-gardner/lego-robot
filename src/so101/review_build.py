@@ -66,9 +66,11 @@ def build_trajectories(piles_root: Path, output: Path, limit: int | None) -> dic
         print(f"trajectory {record['id']} {record['pile_id']} {record.get('video') or record.get('render_error')}",
               flush=True)
     photoreal = sum(record["training_admission"] for record in records)
+    withdrawn = sorted({json.loads(path.read_text()).get("withdrawal_reason")
+                        for path in (piles_root / "sft").glob("*/*/admission.json")} - {None})
     return {
         "items": records, "count": len(records), "photoreal_admitted": photoreal,
-        "excluded_not_admitted": excluded, "render_note": RENDER_NOTE,
+        "excluded_not_admitted": excluded, "withdrawals": withdrawn, "render_note": RENDER_NOTE,
         "coverage_notes": [
             "Recorded trajectories exist only for the continuous-grasp SFT collection: a grasp "
             "approach/closure window, not a full pick-and-place task.",
