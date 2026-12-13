@@ -652,6 +652,8 @@ denoising defaults to one CPU thread per worker; `--denoise-threads` measures
 additional CPU parallelism without changing other processes' thread settings.
 The native-pile sample reached about 35 dB but denoising took longer than the
 saved GPU rendering time. It is not a validated training appearance profile.
+Parallel CPU denoising can still improve MPS contention; compare aggregate
+throughput, not just single-frame latency.
 Admission checks remain enabled by default. For throughput-only use of withdrawn
 inputs, `--benchmark-only-allow-unadmitted` emits warnings and marks logs/model
 metadata as benchmark-only; all checkpoint destinations must remain in `outputs/`.

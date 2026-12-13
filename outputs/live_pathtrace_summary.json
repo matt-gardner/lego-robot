@@ -1,0 +1,500 @@
+{
+  "measured_date": "2026-12-13",
+  "hardware": "Mac Studio, 96GB unified memory, Apple GPU, Mitsuba3.9.1 Metal",
+  "validation": "49 focused tests passed, 3 skipped; LLVM library/CUDA unavailable on host",
+  "benchmark_only": true,
+  "warning": "Withdrawn SFT content used solely for throughput; no model-quality or qualification claim. Training reads existing images while renderers produce independent arm-motion frames, not live training inputs.",
+  "shared_host_warning": "OrbStack VM was observed at about 562% CPU / 47.8GB RSS during the paced sweep; do not attribute all changes solely to GPU contention.",
+  "production_commits": [
+    "02c737a",
+    "9fb4da5",
+    "4d0eb9d",
+    "ab04c6e",
+    "540296c",
+    "66cdaa9"
+  ],
+  "training": [
+    {
+      "source": "outputs/live_pathtrace_sft_paced_v2/n0",
+      "workers": 0,
+      "samples": 64,
+      "denoise_strength": 0,
+      "denoise_threads_per_worker": 0,
+      "training_samples_per_second": 14.351349957303796,
+      "training_throughput_loss_fraction": 0.0,
+      "render_fps_during_training": 0.0,
+      "required_fps_for_four_fresh_history_frames": 57.405399829215185,
+      "four_fresh_frames_feasible": false,
+      "sum_renderer_peak_rss_bytes": 0,
+      "mps_driver_allocated_bytes": 11356045312,
+      "distinct_pose_offsets": [],
+      "gpu_telemetry_note": "No telemetry samples overlap this training window"
+    },
+    {
+      "source": "outputs/live_pathtrace_sft_paced_v2/n2",
+      "workers": 2,
+      "samples": 64,
+      "denoise_strength": 0,
+      "denoise_threads_per_worker": 0,
+      "training_samples_per_second": 11.22631245199377,
+      "training_throughput_loss_fraction": 0.2177521637063563,
+      "render_fps_during_training": 25.81730303236541,
+      "required_fps_for_four_fresh_history_frames": 44.90524980797508,
+      "four_fresh_frames_feasible": false,
+      "sum_renderer_peak_rss_bytes": 752746496,
+      "mps_driver_allocated_bytes": 11356045312,
+      "distinct_pose_offsets": [
+        0.0,
+        0.001,
+        0.002,
+        0.003,
+        0.004,
+        0.005,
+        0.006,
+        0.007
+      ],
+      "gpu_device_utilization_percent_median": 75,
+      "gpu_allocated_system_memory_bytes_max": 18922127360
+    },
+    {
+      "source": "outputs/live_pathtrace_sft_paced_v2/n3",
+      "workers": 3,
+      "samples": 64,
+      "denoise_strength": 0,
+      "denoise_threads_per_worker": 0,
+      "training_samples_per_second": 9.462472368404208,
+      "training_throughput_loss_fraction": 0.34065628693079875,
+      "render_fps_during_training": 30.602657545165588,
+      "required_fps_for_four_fresh_history_frames": 37.849889473616834,
+      "four_fresh_frames_feasible": false,
+      "sum_renderer_peak_rss_bytes": 1128333312,
+      "mps_driver_allocated_bytes": 11356045312,
+      "distinct_pose_offsets": [
+        0.0,
+        0.001,
+        0.002,
+        0.003,
+        0.004,
+        0.005,
+        0.006,
+        0.007
+      ],
+      "gpu_device_utilization_percent_median": 69.0,
+      "gpu_allocated_system_memory_bytes_max": 20585316352
+    },
+    {
+      "source": "outputs/live_pathtrace_sft_paced_v2/n4",
+      "workers": 4,
+      "samples": 64,
+      "denoise_strength": 0,
+      "denoise_threads_per_worker": 0,
+      "training_samples_per_second": 8.22666563368448,
+      "training_throughput_loss_fraction": 0.42676712238504755,
+      "render_fps_during_training": 35.17631826229411,
+      "required_fps_for_four_fresh_history_frames": 32.90666253473792,
+      "four_fresh_frames_feasible": true,
+      "sum_renderer_peak_rss_bytes": 1497071616,
+      "mps_driver_allocated_bytes": 11356045312,
+      "distinct_pose_offsets": [
+        0.0,
+        0.001,
+        0.002,
+        0.003,
+        0.004,
+        0.005,
+        0.006,
+        0.007
+      ],
+      "gpu_device_utilization_percent_median": 69.0,
+      "gpu_allocated_system_memory_bytes_max": 22229073920
+    },
+    {
+      "source": "outputs/live_pathtrace_sft_n8_moving/n8",
+      "workers": 8,
+      "samples": 64,
+      "denoise_strength": 0,
+      "denoise_threads_per_worker": 0,
+      "training_samples_per_second": 5.346889592145417,
+      "training_throughput_loss_fraction": 0.6274295025866721,
+      "render_fps_during_training": 38.89915497040408,
+      "required_fps_for_four_fresh_history_frames": 21.38755836858167,
+      "four_fresh_frames_feasible": true,
+      "sum_renderer_peak_rss_bytes": 3040788480,
+      "mps_driver_allocated_bytes": 11356045312,
+      "distinct_pose_offsets": [
+        0.0,
+        0.001,
+        0.002,
+        0.003,
+        0.004,
+        0.005,
+        0.006,
+        0.007
+      ],
+      "gpu_device_utilization_percent_median": 49,
+      "gpu_allocated_system_memory_bytes_max": 30340743168
+    },
+    {
+      "source": "outputs/live_pathtrace_sft_denoise/n4",
+      "workers": 4,
+      "samples": 16,
+      "denoise_strength": 7.0,
+      "denoise_threads_per_worker": 1,
+      "training_samples_per_second": 10.937737837588196,
+      "training_throughput_loss_fraction": 0.23786000131495078,
+      "render_fps_during_training": 16.86874070332617,
+      "required_fps_for_four_fresh_history_frames": 43.750951350352786,
+      "four_fresh_frames_feasible": false,
+      "sum_renderer_peak_rss_bytes": 1518534656,
+      "mps_driver_allocated_bytes": 11356045312,
+      "distinct_pose_offsets": [
+        0.0,
+        0.001,
+        0.002,
+        0.003,
+        0.004,
+        0.005,
+        0.006,
+        0.007
+      ],
+      "gpu_device_utilization_percent_median": 84,
+      "gpu_allocated_system_memory_bytes_max": 22177267712
+    },
+    {
+      "source": "outputs/live_pathtrace_sft_denoise/n8",
+      "workers": 8,
+      "samples": 16,
+      "denoise_strength": 7.0,
+      "denoise_threads_per_worker": 1,
+      "training_samples_per_second": 9.716209570268601,
+      "training_throughput_loss_fraction": 0.3229759152152961,
+      "render_fps_during_training": 30.754040518358543,
+      "required_fps_for_four_fresh_history_frames": 38.864838281074405,
+      "four_fresh_frames_feasible": false,
+      "sum_renderer_peak_rss_bytes": 3015753728,
+      "mps_driver_allocated_bytes": 11356045312,
+      "distinct_pose_offsets": [
+        0.0,
+        0.001,
+        0.002,
+        0.003,
+        0.004,
+        0.005,
+        0.006,
+        0.007
+      ],
+      "gpu_device_utilization_percent_median": 77,
+      "gpu_allocated_system_memory_bytes_max": 29448962048
+    },
+    {
+      "source": "outputs/live_pathtrace_sft_denoise_t2/n8",
+      "workers": 8,
+      "samples": 16,
+      "denoise_strength": 7.0,
+      "denoise_threads_per_worker": 2,
+      "training_samples_per_second": 10.195570964311772,
+      "training_throughput_loss_fraction": 0.28957408225398573,
+      "render_fps_during_training": 55.48146211234505,
+      "required_fps_for_four_fresh_history_frames": 40.78228385724709,
+      "four_fresh_frames_feasible": true,
+      "sum_renderer_peak_rss_bytes": 3051503616,
+      "mps_driver_allocated_bytes": 11356045312,
+      "distinct_pose_offsets": [
+        0.0,
+        0.001,
+        0.002,
+        0.003,
+        0.004,
+        0.005,
+        0.006,
+        0.007
+      ],
+      "gpu_device_utilization_percent_median": 56,
+      "gpu_allocated_system_memory_bytes_max": 29513416704
+    },
+    {
+      "source": "outputs/live_pathtrace_sft_denoise_t4/n8",
+      "workers": 8,
+      "samples": 16,
+      "denoise_strength": 7.0,
+      "denoise_threads_per_worker": 4,
+      "training_samples_per_second": 10.746996660483052,
+      "training_throughput_loss_fraction": 0.2511508190897672,
+      "render_fps_during_training": 49.06076264160889,
+      "required_fps_for_four_fresh_history_frames": 42.98798664193221,
+      "four_fresh_frames_feasible": true,
+      "sum_renderer_peak_rss_bytes": 3043835904,
+      "mps_driver_allocated_bytes": 11356045312,
+      "distinct_pose_offsets": [
+        0.0,
+        0.001,
+        0.002,
+        0.003,
+        0.004,
+        0.005,
+        0.006,
+        0.007
+      ],
+      "gpu_device_utilization_percent_median": 62.0,
+      "gpu_allocated_system_memory_bytes_max": 29491314688
+    }
+  ],
+  "best_measured_four_fresh_frames_configuration": {
+    "source": "outputs/live_pathtrace_sft_denoise_t4/n8",
+    "workers": 8,
+    "samples": 16,
+    "denoise_strength": 7.0,
+    "denoise_threads_per_worker": 4,
+    "training_samples_per_second": 10.746996660483052,
+    "training_throughput_loss_fraction": 0.2511508190897672,
+    "render_fps_during_training": 49.06076264160889,
+    "required_fps_for_four_fresh_history_frames": 42.98798664193221,
+    "four_fresh_frames_feasible": true,
+    "sum_renderer_peak_rss_bytes": 3043835904,
+    "mps_driver_allocated_bytes": 11356045312,
+    "distinct_pose_offsets": [
+      0.0,
+      0.001,
+      0.002,
+      0.003,
+      0.004,
+      0.005,
+      0.006,
+      0.007
+    ],
+    "gpu_device_utilization_percent_median": 62.0,
+    "gpu_allocated_system_memory_bytes_max": 29491314688
+  },
+  "render_only": [
+    {
+      "workers": 1,
+      "samples": 64,
+      "denoise_strength": 0,
+      "scenes_per_worker": 1,
+      "target_fps": 1000.0,
+      "rendered_frames": 284,
+      "elapsed_seconds": 20.004401922225952,
+      "render_fps": 14.196875322948841,
+      "worker_peak_rss_bytes": 376782848,
+      "sum_worker_peak_rss_bytes": 376782848
+    },
+    {
+      "workers": 2,
+      "samples": 64,
+      "denoise_strength": 0,
+      "scenes_per_worker": 1,
+      "target_fps": 1000.0,
+      "rendered_frames": 544,
+      "elapsed_seconds": 20.005416870117188,
+      "render_fps": 27.19263505138913,
+      "worker_peak_rss_bytes": 379174912,
+      "sum_worker_peak_rss_bytes": 757284864
+    },
+    {
+      "workers": 4,
+      "samples": 64,
+      "denoise_strength": 0,
+      "scenes_per_worker": 1,
+      "target_fps": 1000.0,
+      "rendered_frames": 1045,
+      "elapsed_seconds": 20.002699851989746,
+      "render_fps": 52.24294758870012,
+      "worker_peak_rss_bytes": 382402560,
+      "sum_worker_peak_rss_bytes": 1514602496
+    },
+    {
+      "workers": 8,
+      "samples": 64,
+      "denoise_strength": 0,
+      "scenes_per_worker": 1,
+      "target_fps": 1000.0,
+      "rendered_frames": 1300,
+      "elapsed_seconds": 20.006234169006348,
+      "render_fps": 64.97974526430164,
+      "worker_peak_rss_bytes": 379944960,
+      "sum_worker_peak_rss_bytes": 3022127104
+    }
+  ],
+  "quality": [
+    {
+      "samples": 16,
+      "raw_psnr_db_range": [
+        29.786957571635035,
+        29.85332465968513
+      ],
+      "raw_render_seconds_median": 0.02917158350464888,
+      "nlmeans_strength_7_psnr_db_range": [
+        35.12493745242502,
+        35.32562258035645
+      ]
+    },
+    {
+      "samples": 32,
+      "raw_psnr_db_range": [
+        32.748202455529,
+        32.79290379752557
+      ],
+      "raw_render_seconds_median": 0.03652137549215695,
+      "nlmeans_strength_7_psnr_db_range": [
+        37.03381732188272,
+        37.17886937136926
+      ]
+    },
+    {
+      "samples": 64,
+      "raw_psnr_db_range": [
+        35.58972960322118,
+        35.63784421368139
+      ],
+      "raw_render_seconds_median": 0.04303535399958491,
+      "nlmeans_strength_7_psnr_db_range": [
+        37.817660670872435,
+        37.9260595945943
+      ]
+    }
+  ],
+  "denoiser_thread_parity": "All six16spp poses are byte-identical with1/2/4CPU threads; PSNR35.1249-35.3256dB against1024spp references",
+  "metal_reuse_vs_rebuild_psnr_db_range": [
+    70.94936348697279,
+    73.3420336516423
+  ],
+  "multiscene": [
+    {
+      "scenes": 1,
+      "deferred": false,
+      "median_batch_seconds": 0.06446287500148173,
+      "aggregate_fps": 15.512804850497503,
+      "pixel_error_mse": 8.680555555555556e-06
+    },
+    {
+      "scenes": 1,
+      "deferred": true,
+      "median_batch_seconds": 0.06576191700878553,
+      "aggregate_fps": 15.20636936217057,
+      "pixel_error_mse": 0.0
+    },
+    {
+      "scenes": 2,
+      "deferred": false,
+      "median_batch_seconds": 0.16151074999652337,
+      "aggregate_fps": 12.38307666853786,
+      "pixel_error_mse": 4.340277777777778e-06
+    },
+    {
+      "scenes": 2,
+      "deferred": true,
+      "median_batch_seconds": 0.17583254200872034,
+      "aggregate_fps": 11.374458772829497,
+      "pixel_error_mse": 8.680555555555556e-06
+    },
+    {
+      "scenes": 4,
+      "deferred": false,
+      "median_batch_seconds": 0.4784520840039477,
+      "aggregate_fps": 8.360293817775483,
+      "pixel_error_mse": 8.680555555555556e-06
+    },
+    {
+      "scenes": 4,
+      "deferred": true,
+      "median_batch_seconds": 0.5258456250012387,
+      "aggregate_fps": 7.606795245259629,
+      "pixel_error_mse": 4.340277777777778e-06
+    },
+    {
+      "scenes": 8,
+      "deferred": false,
+      "median_batch_seconds": 1.6356863330001943,
+      "aggregate_fps": 4.890913275118164,
+      "pixel_error_mse": 0.0
+    },
+    {
+      "scenes": 8,
+      "deferred": true,
+      "median_batch_seconds": 1.9560557919903658,
+      "aggregate_fps": 4.089862892847078,
+      "pixel_error_mse": 0.0
+    }
+  ],
+  "multi_sensor_note": "Prior batch-sensor tests reach ~70 moving-camera fps for32 views of ONE scene; not independent environments. See outputs/local_pathtrace_metal_profile_device/summary.json.",
+  "rl": {
+    "source": "outputs/live_pathtrace_rl_estimate/summary.json",
+    "caveat": "Real MPS policy and MuJoCo stepping, synthetic constant geometric labels; not RL training or native contact/reward wrapper, not a quality evaluation. Original controls held unchanged; sampled actions not applied. Physics is fixture-specific, without native reward/contact wrappers.",
+    "median_per_16_action_chunk": {
+      "live": true,
+      "prepare_seconds": 0.021311604003130924,
+      "inference_seconds": 0.29542949999449775,
+      "physics_seconds": 22.30469468899537,
+      "history_render_seconds": 0.3029640834865859,
+      "total_seconds": 22.945994499488734
+    },
+    "physics_initialization_check": [
+      {
+        "mode": "original_integration_state",
+        "timestep": 0.001,
+        "substeps_per_action": 100,
+        "initial_contacts": 1788,
+        "final_contacts": 1779,
+        "median_seconds_per_action": 1.7934892079938436,
+        "seconds_per_action": [
+          1.8065455420000944,
+          1.766329999998561,
+          1.7442752499919152,
+          1.7552176249882905,
+          1.8368784170015715,
+          1.7986431659955997,
+          1.8214651660091477,
+          1.7883352499920875
+        ]
+      },
+      {
+        "mode": "original_small_arm_motion",
+        "timestep": 0.001,
+        "substeps_per_action": 100,
+        "initial_contacts": 1788,
+        "final_contacts": 1779,
+        "median_seconds_per_action": 1.6937675415028934,
+        "seconds_per_action": [
+          1.7005662080046022,
+          1.6739757500035921,
+          1.5970094590011286,
+          1.6560658749949653,
+          1.7314692080108216,
+          1.6514158329955535,
+          1.7468852079909993,
+          1.7597085419984069
+        ]
+      },
+      {
+        "mode": "render_pose_held_controls",
+        "timestep": 0.001,
+        "substeps_per_action": 100,
+        "initial_contacts": 1788,
+        "final_contacts": 1810,
+        "median_seconds_per_action": 1.6429621664938168,
+        "seconds_per_action": [
+          1.7335799580032472,
+          1.6037804170046002,
+          1.5909050420013955,
+          1.6468847910000477,
+          1.6126762089988915,
+          1.6853288330021314,
+          1.6390395419875858,
+          1.664285665989155
+        ]
+      }
+    ],
+    "physics_note": "Original saved integration-state and small-arm-motion checks independently confirm1.69-1.79seconds/action with~1788contacts; not an artifact solely of the adjusted render pose or unchanged zero controls.",
+    "estimated_environment_steps_per_second": 0.697289455044387,
+    "render_share_of_chunk": 0.013203353792023977,
+    "default_group_size": 8,
+    "groups_per_task": 2,
+    "tasks": 4,
+    "horizon": 300,
+    "nominal_rollout_actions_per_update": 19200,
+    "estimated_serial_rollout_hours_per_update": 7.648664833162911,
+    "nominal_history_renders_per_trajectory": 77,
+    "note": "Default serial rollout, not eight simultaneously running environments. At8 environments x10Hz, trailing4/16 history requires20renderfps; current physics measurement falls far below that step rate."
+  },
+  "remaining": "No live-input SFT integration. RL's current pathtrace selection supports CUDA/LLVM, not Metal; standalone MPS-policy + Metal-render prototype measured."
+}
