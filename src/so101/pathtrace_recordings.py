@@ -146,7 +146,7 @@ class FrameRenderer:
         import drjit as dr
         import mitsuba as mi
 
-        if variant not in ("llvm_ad_rgb", "cuda_ad_rgb"):
+        if variant not in ("llvm_ad_rgb", "cuda_ad_rgb", "metal_ad_rgb"):
             raise ValueError(f"Unsupported pathtrace variant: {variant}")
         mi.set_variant(variant)
         if variant == "llvm_ad_rgb":

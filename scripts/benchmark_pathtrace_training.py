@@ -147,13 +147,8 @@ def main() -> None:
             poses.append(pose)
     profile = json.loads(DEFAULT_PROFILE.read_bytes())
     profile.update(width=320, height=240, threads=max(args.threads), samples=16)
-    # FrameRenderer only admits llvm/cuda; Metal (Mitsuba >= 3.9 on macOS) is switched in after
-    # construction, which only sets the variant and thread count before lazy mesh creation.
     renderer = FrameRenderer(model, profile, reuse_meshes=True,
-                             variant="llvm_ad_rgb" if args.variant == "metal_ad_rgb" else args.variant)
-    if args.variant == "metal_ad_rgb":
-        renderer.mi.set_variant("metal_ad_rgb")
-        renderer.variant = "metal_ad_rgb"
+                             variant=args.variant)
     results = {"variant": args.variant, "mitsuba": renderer.mi.__version__,
                "mujoco": mujoco.__version__, "resolution": [320, 240],
                "scene": str(args.scene_mjb or args.model_root),
