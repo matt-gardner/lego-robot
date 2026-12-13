@@ -28,6 +28,7 @@ from so101.control_model.modeling_entity_smolvla import (
 )
 from so101.control_model.simulation_dataset import EntityTrajectoryDataset
 from so101.cloud_checkpoint import atomic_json, validate_state
+from so101.episode_storage import require_training_admission
 from so101.evaluate_entity_sim import EntityPolicy
 from so101.robot_sim import BeamSimulation, MODEL_ROOT
 from so101.resume_rng import DeviceRNGPlan, plan_device_rng, restore_device_rng
@@ -534,6 +535,7 @@ def train(
     split = json.loads(validation_split.read_text()) if validation_split is not None else None
     excluded = tuple(split["validation"]) if split is not None else ()
     catalog = json.loads((collection / "collection.json").read_text())["successful_episodes"]
+    require_training_admission(catalog)
     if not set(excluded).issubset(catalog):
         raise ValueError("Frozen validation sources are missing from the requested collection")
     resume_state = (torch.load(training_state, map_location="cpu", weights_only=False)

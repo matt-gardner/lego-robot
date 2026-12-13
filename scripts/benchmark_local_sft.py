@@ -14,6 +14,8 @@ import subprocess
 import sys
 import tempfile
 
+from so101.episode_storage import require_training_admission
+
 CONTAINER_PILES = "/mnt/dockyard/lego-robot-data/piles/"
 DEFAULT_COLLECTION = "sft/50d51bd1-continuous-grasp-v1/qualified-collection-v4/collection.json"
 
@@ -21,9 +23,11 @@ DEFAULT_COLLECTION = "sft/50d51bd1-continuous-grasp-v1/qualified-collection-v4/c
 def portable_collection(data_root: Path, destination: Path) -> Path:
     piles = data_root / "lego-canonical/piles"
     text = (piles / DEFAULT_COLLECTION).read_text().replace(CONTAINER_PILES, str(piles) + "/")
-    for source in json.loads(text)["successful_episodes"]:
+    sources = json.loads(text)["successful_episodes"]
+    for source in sources:
         if not (Path(source) / "frames.jsonl").exists():
             raise FileNotFoundError(f"Episode not found under data root: {source}")
+    require_training_admission(sources)
     destination.mkdir(parents=True, exist_ok=True)
     (destination / "collection.json").write_text(text)
     return destination

@@ -14,6 +14,32 @@ import threading
 FORMAT_VERSION = 2
 
 
+class EpisodeNotAdmitted(ValueError):
+    """A training source lacks a positive training-admission receipt."""
+
+
+def require_training_admission(sources) -> None:
+    """Refuse episodes whose sibling ``admission.json`` withholds training admission.
+
+    Pile grasp-window episodes (``pair_id`` ``window:*``) must carry a receipt; other
+    simulation episodes predate admission receipts and pass unless one withholds admission.
+    """
+    for source in sources:
+        episode = Path(source)
+        receipt = episode.parent / "admission.json"
+        if receipt.is_file():
+            admission = json.loads(receipt.read_text())
+            if admission.get("training_admission") is not True:
+                raise EpisodeNotAdmitted(
+                    f"Episode not admitted to training: {source} "
+                    f"({admission.get('withdrawal_reason', 'training_admission is not true')})")
+            continue
+        metadata = episode / "episode.json"
+        if (metadata.is_file()
+                and str(json.loads(metadata.read_text()).get("pair_id", "")).startswith("window:")):
+            raise EpisodeNotAdmitted(f"Pile SFT episode has no admission receipt: {source}")
+
+
 class EpisodeStorage:
     def __init__(self, path: Path):
         self.path = path.resolve()
@@ -119,6 +145,7 @@ def consolidate(collection: Path, destination: Path) -> dict[str, int]:
     sources = catalog["successful_episodes"]
     if not sources or len({str(Path(source)) for source in sources}) != len(sources):
         raise ValueError("Catalog must contain distinct successful episodes")
+    require_training_admission(sources)
     for source in sources:
         if destination.resolve().is_relative_to(Path(source).resolve()):
             raise ValueError("Destination must be outside original episode directories")

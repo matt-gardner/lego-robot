@@ -8,7 +8,9 @@ import threading
 
 import pytest
 
-from so101.episode_storage import EpisodeStorage, consolidate
+from so101.episode_storage import (
+    EpisodeNotAdmitted, EpisodeStorage, consolidate, require_training_admission,
+)
 
 
 def collection(tmp_path):
@@ -181,3 +183,32 @@ def test_worker_connections_read_concurrently_and_close_independently(tmp_path):
             for contents in workers.map(read_window, range(2)):
                 assert contents == [expected] * 20
         assert storage.read(source, "wrist/0.jpg") == expected
+
+
+def test_training_admission_guard_refuses_withdrawn_and_unreceipted_pile_episodes(tmp_path):
+    def episode(name, pair_id, admission=None):
+        source = tmp_path / name / "episode"
+        source.mkdir(parents=True)
+        (source / "episode.json").write_text(json.dumps({"pair_id": pair_id}))
+        (source / "frames.jsonl").write_text("{}\n")
+        if admission is not None:
+            (source.parent / "admission.json").write_text(json.dumps(admission))
+        return source
+
+    admitted = episode("admitted", "window:a", {"training_admission": True})
+    legacy = episode("legacy", "pair-1")
+    withdrawn = episode("withdrawn", "window:b",
+                        {"training_admission": False, "withdrawal_reason": "wall penetration"})
+    missing = episode("missing", "window:c")
+    require_training_admission([admitted, legacy])
+    with pytest.raises(EpisodeNotAdmitted, match="wall penetration"):
+        require_training_admission([admitted, withdrawn])
+    with pytest.raises(EpisodeNotAdmitted, match="no admission receipt"):
+        require_training_admission([missing])
+    collection = tmp_path / "collection"
+    collection.mkdir()
+    (collection / "collection.json").write_text(json.dumps(
+        {"status": "complete", "successful_episodes": [str(admitted), str(withdrawn)]}))
+    with pytest.raises(EpisodeNotAdmitted):
+        consolidate(collection, tmp_path / "store.sqlite")
+    assert not (tmp_path / "store.sqlite").exists()
