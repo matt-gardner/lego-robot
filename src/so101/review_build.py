@@ -215,8 +215,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--new-piles", type=int, default=6,
                         help="Fresh piles recorded during generation")
     parser.add_argument("--trajectories", type=int, default=None, help="Limit traces (default all)")
-    parser.add_argument("--sections", default="trajectories,teacher,new_piles,parts",
-                        help="Also available: piles (re-run existing piles; diverges across platforms)")
+    parser.add_argument("--sections", default="trajectories,teacher,new_piles",
+                        help="Also available: piles (re-run existing piles; diverges across platforms), "
+                             "parts (catalog part QC review)")
     args = parser.parse_args(argv)
     os.environ.setdefault("MUJOCO_GL", "egl")
     workspace = args.workspace.resolve()

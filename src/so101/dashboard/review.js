@@ -167,36 +167,6 @@ function renderPiles(section) {
   $("pile-list").replaceChildren(...section.items.map(pileCard));
 }
 
-function partCard(item) {
-  if (item.error) return el("article", {class: "card"}, el("h3", {text: item.part_id}), el("p", {class: "mismatch", text: item.error}));
-  const fresh = item.fresh_qualification || {};
-  return el("article", {class: "card"},
-    el("h3", {text: `${item.part_id} · ${item.description}`}),
-    el("div", {}, badge(item.family), badge(item.decoration),
-      badge(fresh.passed ? "qualify() passes on re-run" : `qualify() re-run failed: ${fresh.error}`, fresh.passed ? "good" : "bad"),
-      ...item.flags.filter(f => f.level !== "info").map(f => badge(f.name, f.level))),
-    el("img", {src: media("parts", item.geometry_image), alt: `${item.part_id} visual and collision geometry`, loading: "lazy"}),
-    el("div", {class: "drops"}, item.drop_videos.map(name => video("parts", name))),
-    table([
-      ["Dimensions", item.dimensions_mm.map(v => fmt(v, 1)).join(" × ") + " mm"],
-      ["Mass / volume", `${fmt(item.mass_g, 2)} g / ${fmt(item.volume_mm3, 0)} mm³`],
-      ["Geometry", `${item.visual_triangles} visual triangles → ${item.collision_method}`],
-    ]),
-    el("table", {}, el("tr", {}, ["Drop", "Final speed", "Max contacts", "Final contacts", "Contact steps", "Max penetration", "Final origin z"].map(t => el("th", {text: t}))),
-      item.runs.map(r => el("tr", {}, [r.orientation, fmt(r.final_velocity_norm), r.maximum_table_contacts, r.final_table_contacts,
-        r.table_contact_steps, `${fmt(r.max_penetration_m * 1000)} mm`, `${fmt(r.final_height_m * 1000, 2)} mm`].map(v => el("td", {text: String(v)}))))),
-    el("table", {}, el("tr", {}, ["Flag", "Value", "Detail"].map(t => el("th", {text: t}))),
-      item.flags.map(f => el("tr", {}, el("td", {}, badge(f.name, f.level)),
-        el("td", {text: f.value_mm !== undefined ? `${fmt(f.value_mm)} mm` : fmt(f.value)}), el("td", {text: f.detail || ""})))),
-    el("details", {}, el("summary", {text: "Stated limitations"}), el("ul", {}, item.limitations.map(t => el("li", {text: t})))));
-}
-
-function renderParts(section) {
-  if (!section) { notes($("part-notes"), ["Part review has not been generated yet."]); return; }
-  notes($("part-notes"), [`${section.count} verified parts sampled across families from catalog ${section.catalog_id}. Top row: visual mesh; bottom row: collision prisms (opaque). Drop videos are recorded from a fresh qualify() run.`, section.render_note]);
-  $("part-list").replaceChildren(...section.items.map(partCard));
-}
-
 fetch(`${reviewBase}/api/review`, {cache: "no-store"}).then(async response => {
   const body = await response.json();
   if (!response.ok) throw new Error(body.error || response.statusText);
@@ -205,5 +175,4 @@ fetch(`${reviewBase}/api/review`, {cache: "no-store"}).then(async response => {
   renderTeacher(body.teacher);
   renderNewPiles(body.new_piles);
   renderPiles(body.piles);
-  renderParts(body.parts);
 }).catch(error => { $("status").textContent = `Cannot load review data: ${error.message}`; });
