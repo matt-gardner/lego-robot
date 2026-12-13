@@ -1,0 +1,58 @@
+import json
+
+import numpy as np
+import pytest
+
+pytest.importorskip("mujoco")
+pytest.importorskip("copilot")
+
+from so101.sim_skills import PinholeView, disturbance_metrics, jerk_metrics  # noqa: E402
+from so101.sim_teacher import TeacherBudget, summarize  # noqa: E402
+
+
+def test_pinhole_round_trip():
+    view = PinholeView(np.array([.2, 0., .5]), np.array([0., 1., 0.]), np.array([-1., 0., 0.]),
+                       np.array([0., 0., -1.]), 45., 640, 480)
+    point = np.array([.25, .03, .01])
+    u, v = view.project(point)
+    assert np.allclose(view.ray_to_plane(u, v, .01), point, atol=1e-9)
+
+
+def test_jerk_is_zero_for_constant_velocity_and_detects_steps():
+    ramp = np.outer(np.arange(10), np.ones(6))
+    assert jerk_metrics(ramp, 10.)["max_deg_s3"] == 0
+    ramp[5:, 0] += 1.
+    assert jerk_metrics(ramp, 10.)["max_deg_s3"] == pytest.approx(2000.)
+    assert jerk_metrics(ramp[:3], 10.)["rms_deg_s3"] is None
+
+
+def test_disturbance_excludes_target():
+    initial = {"t": [0, 0, 0], "a": [0, 0, 0], "b": [1, 0, 0]}
+    final = {"t": [0, 0, 1], "a": [0, .01, 0], "b": [1, .001, 0]}
+    metrics = disturbance_metrics(initial, final, "t")
+    assert metrics["other_pieces"] == 2 and metrics["moved_over_threshold"] == 1
+    assert metrics["most_moved"][0] == "a"
+
+
+def test_budget_bounds():
+    TeacherBudget().validate()
+    with pytest.raises(ValueError):
+        TeacherBudget(max_motions=500).validate()
+
+
+def test_summarize_groups_runs(tmp_path):
+    for producer, run in (("scripted", "scripted"), ("lm_teacher", "teacher-m")):
+        directory = tmp_path / "pile_0001__brick_0" / run
+        directory.mkdir(parents=True)
+        report = {"spec": "pile_0001:brick_0", "producer": producer, "outcome": "failed",
+                  "graded": {"success": False}, "metrics": {}, "target": "brick_0",
+                  "task_id": "x", "task": "Grasp", "duration": 1.}
+        if producer == "lm_teacher":
+            report.update(teacher_claim={"claimed_outcome": "holding_target"}, usage={"cost": 1},
+                          budget={"model": "m"}, segments=[{"tool": "move_to"}])
+        (directory / "episode.json").write_text(json.dumps(report))
+    comparison = summarize(tmp_path)
+    runs = comparison["tasks"][0]["runs"]
+    assert set(runs) == {"scripted", "teacher-m"}
+    assert runs["teacher-m"]["teacher_claim"]["claimed_outcome"] == "holding_target"
+    assert runs["teacher-m"]["video"] == "pile_0001__brick_0/teacher-m/video.mp4"

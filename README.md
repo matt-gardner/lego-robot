@@ -1989,3 +1989,41 @@ fine-tuning are still pending.
 
 See [PROJECT_PLAN.md](docs/PROJECT_PLAN.md) for the selected SmolVLA direction, teacher loop, visualization,
 demonstration collection, and physical evaluation stages.
+
+## Simulated LM teacher vs scripted expert
+
+`so101.sim_skills` is a bounded skill API over the native MuJoCo pile simulator, and is meant to
+carry over to the real arm later. Its tools are observe (wrist plus calibrated top-down
+overview/closeup JPEGs, joints, tool pose, gripper), `move_to(x, y, z, yaw)` (vertical tool, IK,
+Cartesian 1 cm waypoints, ≤0.10 m/s, rejects table collision, unreachable poses and targets
+outside the workspace), `set_gripper` (reports a stall), `lift`, `push` and `pixel_to_table`.
+The teacher never receives object poses. The only exception is a planner-style role-tagged box
+in pixels.
+
+`so101.sim_teacher` runs a Copilot SDK model against these tools on saved canonical pile tasks.
+It also reruns the scripted expert (`collect_pile_references`) on the same tasks. Both runs are
+recorded at 10 Hz in the standard episode format (`frames.jsonl`, `wrist/`, `episode.json`).
+Teacher thinking advances no simulated time. Both are graded by the native physics predicate
+after an identical 20-frame hold. The teacher's `finish` claim is stored as `teacher_claim` and
+never used as the grade.
+
+```bash
+MUJOCO_GL=egl PYOPENGL_PLATFORM=egl python -m so101.sim_teacher compare \
+  --tasks pile_0001:brick_0 pile_0014:object_00001 \
+  --output ../lego-robot-data/outputs/teacher_vs_scripted/<run> \
+  --model claude-opus-5.5 --max-motions 30 --max-wall-seconds 1500
+```
+
+Each task directory, `<run>/<pile>__<instance>/`, holds `scripted/` and `teacher-<model>/`
+episodes, and each episode has its own `video.mp4` (wrist plus angled overview).
+`episode.json` includes:
+- `graded`;
+- `metrics`: sim seconds, joint jerk, and disturbance of the other pieces (count moved more than
+  5 mm, max and sum).
+For the teacher, `episode.json` also includes:
+- `segments`: each tool call with its frame range;
+- `usage`: tokens, and `cost`, which is the SDK request-multiplier units;
+- `thinking_seconds`.
+The teacher directory also stores `events.jsonl` and the command images.
+`<run>/comparison.json` (`schema_version` 1) summarizes every task's runs for the Review tab.
+`summarize` rebuilds it.
