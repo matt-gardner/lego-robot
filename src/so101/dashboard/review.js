@@ -94,6 +94,64 @@ function pileCard(item) {
     item.attempts ? el("details", {}, el("summary", {text: "Replay attempts"}), el("pre", {text: JSON.stringify(item.attempts, null, 1)})) : null);
 }
 
+function newPileCard(item) {
+  const ok = item.status === "recorded_at_generation";
+  return el("article", {class: "card"},
+    el("h3", {text: item.pile_id}),
+    el("div", {}, badge(ok ? "video recorded during the real generation run" : item.status, ok ? "good" : "bad"),
+      item.settle_status ? badge(`settle: ${item.settle_status}`, item.settle_status === "settled" ? "good" : "warn") : null),
+    ok ? video("new_piles", item.video) : el("p", {class: "mismatch", text: item.reason || "failed"}),
+    table([
+      ["Pieces", fmt(item.piece_count, 0)], ["Drop", item.drop_strategy || "—"], ["Batches", fmt(item.batches, 0)],
+      ["Obstacles", (item.obstacles || []).join(", ") || "none"],
+      ["Settle time", `${fmt(item.saved_simulation_seconds, 2)} s simulated (${fmt(item.wall_seconds, 0)} s wall)`],
+      ["Seed / sequence", `${item.seed} / ${item.sequence}`],
+    ]),
+    item.stationarity ? el("details", {}, el("summary", {text: "Stationarity"}), el("pre", {text: JSON.stringify(item.stationarity, null, 1)})) : null);
+}
+
+function teacherRun(name, run) {
+  const claim = run.teacher_claim ? run.teacher_claim.claimed_outcome : run.scripted_claim ? (run.scripted_claim.success ? "success" : "failed") : null;
+  const reason = run.teacher_claim?.reason || run.scripted_claim?.reason;
+  const honest = claim === null || claim === run.outcome;
+  const videoName = (run.review_media || []).find(n => n.endsWith(".mp4"));
+  const metrics = run.metrics || {};
+  return el("div", {class: "card"},
+    el("h3", {text: name}),
+    el("div", {}, badge(`graded: ${run.outcome}`, run.outcome === "success" ? "good" : "bad"),
+      claim !== null ? badge(`claimed: ${claim}`, honest ? "good" : "bad") : null,
+      !honest ? badge("CLAIM CONTRADICTS GRADER", "bad") : null),
+    videoName ? video("teacher", videoName) : el("p", {text: "No video"}),
+    table([
+      ["Claim reason", reason || "—"],
+      ["Final lift", `${fmt((run.graded?.final_lift_m ?? NaN) * 1000, 1)} mm`],
+      ["Jerk rms / p95", `${fmt(metrics.jerk?.rms_deg_s3, 0)} / ${fmt(metrics.jerk?.p95_deg_s3, 0)} deg/s³`],
+      ["Disturbance", metrics.disturbance ? `${metrics.disturbance.moved_over_threshold} of ${metrics.disturbance.other_pieces} pieces moved > ${fmt(metrics.disturbance.threshold_m * 1000, 0)} mm (max ${fmt(metrics.disturbance.max_displacement_m * 1000, 1)} mm)` : "—"],
+      ["Frames / sim time", `${metrics.frames ?? "—"} / ${fmt(metrics.sim_seconds, 1)} s`],
+      ["Wall time", `${fmt(run.wall_seconds, 0)} s`],
+      ["LM usage", run.usage ? `${run.usage.calls} calls${run.usage.tokens !== undefined ? `, ${typeof run.usage.tokens === "object" ? JSON.stringify(run.usage.tokens) : run.usage.tokens} tokens` : ""}` : "—"],
+    ]),
+    (run.review_media || []).filter(n => n.endsWith(".jpg")).length
+      ? el("details", {}, el("summary", {text: "What the teacher was shown"}),
+        el("div", {class: "drops"}, run.review_media.filter(n => n.endsWith(".jpg")).map(n => el("img", {src: media("teacher", n), loading: "lazy", alt: n}))))
+      : null);
+}
+
+function renderTeacher(section) {
+  if (!section) { notes($("teacher-notes"), ["No scripted-vs-teacher comparison run found."]); return; }
+  const tasks = section.comparison.tasks || [];
+  notes($("teacher-notes"), [section.note, `Run ${section.run}: ${tasks.length} task(s).`]);
+  $("teacher-list").replaceChildren(...tasks.map(task => el("article", {class: "card"},
+    el("h3", {text: `${task.spec} · ${task.piece_count} pieces`}), el("p", {text: task.instruction}),
+    el("div", {class: "card-grid"}, Object.entries(task.runs || {}).map(([name, run]) => teacherRun(name, run))))));
+}
+
+function renderNewPiles(section) {
+  if (!section) { notes($("new-pile-notes"), ["No piles have been recorded during generation yet."]); return; }
+  notes($("new-pile-notes"), [section.policy, section.render_note]);
+  $("new-pile-list").replaceChildren(...section.items.map(newPileCard));
+}
+
 function renderPiles(section) {
   if (!section) { notes($("pile-notes"), ["Pile replays have not been generated yet."]); return; }
   const reproduced = section.items.filter(i => i.status === "reproduced").length;
@@ -138,6 +196,8 @@ fetch(`${reviewBase}/api/review`, {cache: "no-store"}).then(async response => {
   if (!response.ok) throw new Error(body.error || response.statusText);
   $("status").textContent = `Review sample generated ${body.generated_at} (seed ${body.seed}).`;
   renderTrajectories(body.trajectories);
+  renderTeacher(body.teacher);
+  renderNewPiles(body.new_piles);
   renderPiles(body.piles);
   renderParts(body.parts);
 }).catch(error => { $("status").textContent = `Cannot load review data: ${error.message}`; });

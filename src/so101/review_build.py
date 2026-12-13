@@ -115,6 +115,57 @@ def build_piles(piles_root: Path, manifest: Path, model_root: Path, output: Path
     }
 
 
+def build_new_piles(pieces_root: Path, model_root: Path, output: Path, count: int, seed: int) -> dict:
+    directory = output / "new_piles"
+    directory.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(seed)
+    items = []
+    for sequence in range(count):
+        pieces = int(rng.integers(24, 81))
+        try:
+            item = review_piles.record_new_pile(pieces_root / "catalog.json", model_root, directory,
+                                                seed=seed, sequence=sequence, count=pieces)
+        except Exception as error:
+            item = {"pile_id": f"new_{seed}_{sequence:04d}", "status": "error",
+                    "reason": f"{type(error).__name__}: {error}"}
+        print(f"new pile {item['pile_id']} {item['status']} {item.get('reason') or ''}", flush=True)
+        items.append(item)
+    return {"items": items, "count": len(items), "render_note": RENDER_NOTE,
+            "policy": ("Fresh piles generated here by the current pile_task_generator (airborne, full "
+                       "catalog, obstacles) with the frame recorder attached to the real generation "
+                       "run. Each video is the actual process that produced the pile it shows. These "
+                       "are review samples, not members of the training pile pool.")}
+
+
+def build_teacher(workspace: Path, output: Path) -> dict | None:
+    """Copy the newest scripted-vs-LM-teacher comparison (JSON, videos, command images)."""
+    root = workspace.parent / "outputs" / "teacher_vs_scripted"
+    runs = sorted(root.glob("*/comparison.json"), key=lambda path: path.stat().st_mtime)
+    if not runs:
+        return None
+    source = runs[-1].parent
+    target = output / "teacher" / source.name
+    comparison = json.loads(runs[-1].read_text())
+    for task in comparison.get("tasks", []):
+        for summary in task.get("runs", {}).values():
+            directory = Path(summary.get("directory") or "")
+            names = [summary.get("video")] + [str(directory / f"command_{view}.jpg")
+                                              for view in ("overview", "closeup", "wrist")]
+            copied = []
+            for name in filter(None, names):
+                path = (source / name).resolve()
+                if path.is_relative_to(source.resolve()) and path.is_file():
+                    destination = target / name
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(path, destination)
+                    copied.append(name)
+            summary["review_media"] = [f"{source.name}/{name}" for name in copied]
+    return {"run": source.name, "source": str(source), "comparison": comparison,
+            "note": ("Scripted expert vs simulated LM teacher on the same task. 'Outcome' is the "
+                     "physics grader; the teacher's own claim is shown beside it so false claims "
+                     "are visible. Videos: wrist | angled overview, MuJoCo preview render.")}
+
+
 def build_parts(pieces_root: Path, output: Path, count: int, seed: int) -> dict:
     directory = output / "parts"
     directory.mkdir(parents=True, exist_ok=True)
@@ -141,8 +192,10 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--seed", type=int, default=20260511)
     parser.add_argument("--parts", type=int, default=20)
     parser.add_argument("--piles", type=int, default=10)
+    parser.add_argument("--new-piles", type=int, default=6,
+                        help="Fresh piles recorded during generation")
     parser.add_argument("--trajectories", type=int, default=None, help="Limit traces (default all)")
-    parser.add_argument("--sections", default="trajectories,piles,parts")
+    parser.add_argument("--sections", default="trajectories,teacher,new_piles,piles,parts")
     args = parser.parse_args(argv)
     os.environ.setdefault("MUJOCO_GL", "egl")
     workspace = args.workspace.resolve()
@@ -158,6 +211,13 @@ def main(argv: list[str] | None = None) -> None:
     if "piles" in sections:
         index["piles"] = build_piles(piles_root, pieces_root / "catalog.json",
                                      piles_root / "assets" / "robot-model", output, args.piles, args.seed)
+        write_json(index_path, index)
+    if "new_piles" in sections:
+        index["new_piles"] = build_new_piles(pieces_root, piles_root / "assets" / "robot-model",
+                                             output, args.new_piles, args.seed)
+        write_json(index_path, index)
+    if "teacher" in sections:
+        index["teacher"] = build_teacher(workspace, output)
         write_json(index_path, index)
     if "parts" in sections:
         index["parts"] = build_parts(pieces_root, output, args.parts, args.seed)

@@ -98,6 +98,7 @@ class StepRecorder:
         cv2.putText(frame, text, (8, 18), cv2.FONT_HERSHEY_SIMPLEX, .45, (0, 0, 0), 3, cv2.LINE_AA)
         cv2.putText(frame, text, (8, 18), cv2.FONT_HERSHEY_SIMPLEX, .45, (255, 255, 255), 1, cv2.LINE_AA)
         self.encoder.write(frame)
+        self.last_frame = frame
         self.frames += 1
 
     @contextlib.contextmanager
@@ -256,3 +257,49 @@ def replay_pile(pile: Path, manifest: Path, model_root: Path, video: Path, *,
         partial.unlink(missing_ok=True)
     return {**summary, "status": "mismatch", "reason": attempts[-1].get("reason"),
             "attempts": attempts}
+
+
+def record_new_pile(manifest: Path, model_root: Path, directory: Path, *, seed: int, sequence: int,
+                    count: int, color_mode: str = "many", fps: float = 20., width: int = 480,
+                    height: int = 360) -> dict:
+    """Generate a fresh pile with the current generator while recording every settling frame.
+
+    The video is the actual generation run, so it is faithful to the pile it shows; the pile is
+    a review sample and is not added to the training pile pool.
+    """
+    stem = f"new_{seed}_{sequence:04d}"
+    partial = directory / f"{stem}.partial.mp4"
+    writer = H264Writer(partial, fps=fps, width=width, height=height)
+    recorder = StepRecorder(writer, fps=fps, width=width, height=height, label=f"{stem} generation")
+    started = time.monotonic()
+    try:
+        with TemporaryDirectory(prefix="review-new-pile-") as temporary, recorder.attached():
+            output = Path(temporary) / "scene"
+            pile_task_generator.generate_scene(
+                manifest, output, seed=seed, sequence=sequence, count=count, color_mode=color_mode,
+                model_root=model_root, airborne=True, full_catalog=True, obstacles=True)
+            state = json.loads((output / "integration_state.json").read_text())
+            plan = json.loads((output / "scene_plan.json").read_text())
+            for name in ("integration_state.json", "scene_plan.json"):
+                (directory / f"{stem}-{name}").write_bytes((output / name).read_bytes())
+    except ValueError as error:
+        writer.close()
+        partial.unlink(missing_ok=True)
+        return {"pile_id": stem, "status": "generation_failed", "reason": str(error),
+                "seed": seed, "sequence": sequence, "piece_count": count}
+    writer.close()
+    partial.replace(directory / f"{stem}.mp4")
+    still = directory / f"{stem}-settled.png"
+    cv2.imwrite(str(still), cv2.cvtColor(recorder.last_frame, cv2.COLOR_RGB2BGR))
+    return {
+        "pile_id": stem, "status": "recorded_at_generation", "video": f"{stem}.mp4",
+        "saved_image": still.name, "seed": seed, "sequence": sequence, "piece_count": count,
+        "color_mode": color_mode, "drop_strategy": plan.get("drop_strategy"),
+        "obstacles": [obstacle.get("kind") for obstacle in plan.get("obstacles", [])],
+        "batches": len(plan.get("airborne_spawn_events", [])),
+        "saved_simulation_seconds": float(state["time"]), "settle_status": state.get("status"),
+        "stationarity": state.get("stationarity"), "physics_version": state.get("physics_version"),
+        "scene_id": state.get("scene_id"), "frames": recorder.frames,
+        "wall_seconds": time.monotonic() - started,
+        "generator_sha256": hashlib.sha256(Path(pile_task_generator.__file__).read_bytes()).hexdigest(),
+    }
