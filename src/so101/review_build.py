@@ -32,6 +32,20 @@ def write_json(path: Path, value) -> None:
     temporary.replace(path)
 
 
+def target_label(piles_root: Path, pile: str | None, instance: str | None) -> str | None:
+    """``object_00040 (part 3563, teal)`` from the pile's scene plan."""
+    if not instance:
+        return None
+    plan = piles_root / pile / "scene_plan.json" if pile else None
+    if plan is None or not plan.is_file():
+        return instance
+    for obj in json.loads(plan.read_text()).get("objects", []):
+        if obj.get("instance_id") == instance:
+            details = ", ".join(filter(None, [f"part {obj.get('part_id')}", obj.get("color")]))
+            return f"{instance} ({details})"
+    return instance
+
+
 def task_summary(piles_root: Path, pile: str | None, key: str | None) -> dict | None:
     if not pile or not key:
         return None
@@ -56,13 +70,14 @@ def build_trajectories(piles_root: Path, output: Path, limit: int | None) -> dic
         records = records[:limit]
     for record in records:
         started = time.monotonic()
+        record["task_detail"] = task_summary(piles_root, record["pile_id"], record["task_key"])
+        record["target_label"] = target_label(piles_root, record["pile_id"], record["target"])
         try:
             record.update(review_trajectories.render_trajectory(
                 record, piles_root, directory / f"{record['id']}.mp4"))
         except Exception as error:  # surfaced in the UI rather than aborting the build
             record["render_error"] = f"{type(error).__name__}: {error}"
         record["render_seconds"] = time.monotonic() - started
-        record["task_detail"] = task_summary(piles_root, record["pile_id"], record["task_key"])
         print(f"trajectory {record['id']} {record['pile_id']} {record.get('video') or record.get('render_error')}",
               flush=True)
     photoreal = sum(record["training_admission"] for record in records)
@@ -163,6 +178,7 @@ def build_teacher(workspace: Path, output: Path) -> dict | None:
     comparison = json.loads(runs[-1].read_text())
     counts: dict[str, dict[str, int]] = {}
     for task in comparison.get("tasks", []):
+        task["target_label"] = target_label(workspace / "piles", task.get("pile"), task.get("target"))
         for name, summary in task.get("runs", {}).items():
             accepted = summary.get("outcome") == "success"
             tally = counts.setdefault(name, {"accepted": 0, "rejected": 0})

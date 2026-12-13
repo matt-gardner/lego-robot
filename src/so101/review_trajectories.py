@@ -15,6 +15,7 @@ import cv2
 import mujoco
 import numpy as np
 
+from so101 import review_overlay
 from so101.review_piles import H264Writer, close_up_clipping
 
 LEGACY_DATA_PREFIX = "/mnt/dockyard/lego-robot-data/piles/"
@@ -104,7 +105,11 @@ def _label(image: np.ndarray, text: str) -> np.ndarray:
 
 
 def render_trajectory(record: dict, piles_root: Path, video: Path) -> dict:
-    """Render [training wrist | MuJoCo wrist | MuJoCo overview] from recorded states."""
+    """Render [training wrist | MuJoCo wrist | MuJoCo overview] from recorded states.
+
+    The MuJoCo panels carry the target-piece (magenta) and goal (green) boxes; the training
+    frame is shown exactly as the policy saw it.
+    """
     trace = json.loads((piles_root / record["trace"]).read_text())
     rows = trace["rows"]
     model = mujoco.MjModel.from_binary_path(str(piles_root / record["family"] / "model.mjb"))
@@ -122,6 +127,7 @@ def render_trajectory(record: dict, piles_root: Path, video: Path) -> dict:
     overview.lookat[:] = target + [0., 0., .02]
     overview.distance, overview.azimuth, overview.elevation = .32, 150., -35.
     states = [row["pre_qpos"] for row in rows] + [rows[-1]["post_qpos"]]
+    goal = ((record.get("task_detail") or {}).get("tags") or {}).get("goal")
     writer = H264Writer(video.with_suffix(".partial.mp4"), fps=float(record["fps"]),
                         width=3 * width, height=height + 22)
     try:
@@ -129,9 +135,10 @@ def render_trajectory(record: dict, piles_root: Path, video: Path) -> dict:
             data.qpos[:] = np.asarray(qpos, dtype=float)
             mujoco.mj_forward(model, data)
             renderer.update_scene(data, camera="wrist_cam")
-            wrist = renderer.render().copy()
+            boxes = review_overlay.task_boxes(model, data, record.get("target"), goal)
+            wrist = review_overlay.draw(renderer.render().copy(), renderer, boxes)
             renderer.update_scene(data, camera=overview)
-            scene = renderer.render().copy()
+            scene = review_overlay.draw(renderer.render().copy(), renderer, boxes)
             phase = rows[min(index, len(rows) - 1)]["phase"]
             if index < len(frames):
                 photo = cv2.cvtColor(cv2.imread(str(episode / frames[index]["image"])), cv2.COLOR_BGR2RGB)

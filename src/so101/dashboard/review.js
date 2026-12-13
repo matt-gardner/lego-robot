@@ -26,8 +26,13 @@ function fmt(value, digits = 3) {
   if (value !== 0 && (Math.abs(value) < 1e-3 || Math.abs(value) >= 1e5)) return value.toExponential(2);
   return value.toFixed(digits);
 }
-function notes(target, lines) {
-  target.replaceChildren(...(lines || []).filter(Boolean).map(text => el("p", {text})));
+// Section chrome: stat chips in the header, a one-line empty state, caveats in the collapsed "About".
+function sectionHead(prefix, chips, empty, about) {
+  $(`${prefix}-chips`).replaceChildren(...chips.filter(Boolean).map(([text, kind]) => el("span", {class: `pill ${kind || ""}`, text})));
+  const blank = $(`${prefix}-empty`);
+  blank.hidden = !empty;
+  blank.textContent = empty || "";
+  $(`${prefix}-about`).replaceChildren(...(about || []).filter(Boolean).map(text => el("li", {text})));
 }
 function table(rows) {
   return el("table", {}, rows.map(([key, value]) => el("tr", {}, el("th", {text: key}), el("td", {}, value))));
@@ -48,6 +53,7 @@ function trajectoryCard(item) {
   return el("article", {class: "card"},
     el("h3", {text: `${item.task_key || item.parent_task_id} · ${item.id}`}),
     reviewId(`traj:${item.id.slice(0, 8)}`),
+    targetLine(item.target_label || item.target, task.tags?.goal),
     el("div", {}, status, badge(item.accepted ? "physics-accepted" : "physics-rejected", item.accepted ? "good" : "bad"),
       badge(item.photoreal_episode ? "has path-traced wrist frames" : "MuJoCo preview only", item.photoreal_episode ? "" : "warn"),
       badge(item.success_scope, "warn")),
@@ -63,16 +69,19 @@ function trajectoryCard(item) {
 }
 
 function renderTrajectories(section) {
-  if (!section) { notes($("trajectory-notes"), ["No trajectory review data generated."]); return; }
-  notes($("trajectory-notes"), [section.render_note, ...section.coverage_notes,
-    ...(section.withdrawals || []).map(reason => `Withdrawn from training: ${reason}`),
-    section.items.length ? null : "No admitted trajectories remain, so none are shown."]);
+  if (!section) { sectionHead("trajectory", [], "No trajectory review data generated.", []); return; }
+  const withdrawn = (section.withdrawals || []).length ? section.excluded_not_admitted || 0 : 0;
+  sectionHead("trajectory",
+    [[`${section.items.length} admitted`, section.items.length ? "good" : ""], withdrawn ? [`${withdrawn} withdrawn`, "bad"] : null],
+    section.items.length ? null : `No admitted trajectories yet${(section.withdrawals || []).length ? " — earlier ones were withdrawn; recollection in progress after the wall fix." : "."}`,
+    [section.render_note, ...(section.coverage_notes || []), ...(section.withdrawals || []).map(reason => `Withdrawn from training: ${reason}`)]);
   const byPile = new Map();
   for (const item of section.items) {
     const key = item.pile_id || "unmapped";
     if (!byPile.has(key)) byPile.set(key, []);
     byPile.get(key).push(item);
   }
+  $("pile-picker").hidden = byPile.size === 0;
   const select = $("pile-select");
   select.replaceChildren(...[...byPile].map(([pile, items]) => el("option", {value: pile,
     text: `${pile} — ${items.length} trajector${items.length === 1 ? "y" : "ies"} (${items.filter(i => i.training_admission).length} admitted)`})));
@@ -123,6 +132,13 @@ function newPileCard(item) {
     item.stationarity ? el("details", {}, el("summary", {text: "Stationarity"}), el("pre", {text: JSON.stringify(item.stationarity, null, 1)})) : null);
 }
 
+// Target piece and location, matching the magenta (piece) and green (goal) video boxes.
+function targetLine(target, goal) {
+  const where = goal?.destination_xy ? `; goal: ${goal.destination_entity || "location"} (${goal.destination_xy.map(v => fmt(v, 2)).join(", ")}) ± ${fmt((goal.tolerance_m ?? 0) * 1000, 0)} mm` : "";
+  return el("p", {class: "target-line"}, el("span", {class: "swatch target"}), `target: ${target || "unknown"}`,
+    where ? el("span", {}, el("span", {class: "swatch goal"}), where.slice(2)) : null);
+}
+
 // Why the grader rejected a run, stated from the grader's evidence.
 function rejectionSummary(name, run) {
   const graded = run.graded || {};
@@ -161,43 +177,66 @@ function teacherRun(name, run, taskId) {
       : null);
 }
 
+function teacherCell(name, run) {
+  if (!run) return el("td", {class: "muted", text: "not run"});
+  if (run.accepted ?? run.outcome === "success") return el("td", {class: "ok", text: "accepted ✓"});
+  return el("td", {class: "no", text: `rejected — ${rejectionSummary(name, run).replace(/^[^(]*\(|\)$/g, "")}`});
+}
+
 function renderTeacher(section) {
-  if (!section) { notes($("teacher-notes"), ["No scripted-vs-teacher comparison run found."]); return; }
+  if (!section) { sectionHead("teacher", [], "No scripted-vs-teacher comparison run found.", []); return; }
   const tasks = section.comparison.tasks || [];
-  const counts = Object.entries(section.counts || {}).map(([name, c]) => `${name}: ${c.accepted} accepted, ${c.rejected} rejected`);
-  notes($("teacher-notes"), [section.note, `Run ${section.run}: ${tasks.length} task(s).`, ...counts]);
-  $("teacher-list").replaceChildren(...tasks.map(task => {
+  const sides = Object.keys(section.counts || {});
+  const scripted = sides.find(name => name === "scripted");
+  const teacher = sides.find(name => name !== "scripted");
+  sectionHead("teacher", sides.map(name => {
+    const c = section.counts[name];
+    return [`${name === "scripted" ? "scripted" : "teacher"} ${c.accepted}/${c.accepted + c.rejected}`, c.accepted ? "good" : "bad"];
+  }), tasks.length ? null : "No tasks in this comparison run.",
+  [section.note, `Run ${section.run}: ${tasks.length} task(s); teacher model: ${teacher || "—"}.`, section.source ? `Source: ${section.source}` : null]);
+  const table = el("table", {class: "teacher-table"}, el("thead", {}, el("tr", {},
+    ["Task", "Target", "Scripted", "Teacher", "Videos", ""].map(text => el("th", {text})))));
+  for (const task of tasks) {
+    const taskId = `teacher:${section.run}/${task.spec}`;
     const accepted = Object.entries(task.runs || {}).filter(([, run]) => run.accepted ?? run.outcome === "success");
-    const rejected = Object.keys(task.runs || {}).filter(name => !accepted.some(([kept]) => kept === name));
-    return el("article", {class: "card"},
-      el("h3", {text: `${task.spec} · ${task.piece_count} pieces`}), reviewId(`teacher:${section.run}/${task.spec}`),
+    const videos = accepted.map(([name, run]) => {
+      const file = (run.review_media || []).find(n => n.endsWith(".mp4"));
+      return file ? el("a", {href: media("teacher", file), target: "_blank", rel: "noopener", text: `▶ ${name === "scripted" ? "scripted" : "teacher"}`}) : null;
+    }).filter(Boolean);
+    const detail = el("tr", {class: "teacher-detail", hidden: true}, el("td", {colspan: "6"},
       el("p", {text: task.instruction}),
-      rejected.length ? el("p", {text: `Rejected (not shown): ${rejected.map(name => rejectionSummary(name, task.runs[name])).join("; ")}`}) : null,
-      el("div", {class: "card-grid"}, accepted.map(([name, run]) => teacherRun(name, run, `teacher:${section.run}/${task.spec}`))));
-  }));
+      el("div", {class: "card-grid"}, accepted.map(([name, run]) => teacherRun(name, run, taskId)))));
+    const toggle = el("button", {type: "button", class: "copy-id", text: "details"});
+    toggle.addEventListener("click", () => { detail.hidden = !detail.hidden; toggle.textContent = detail.hidden ? "details" : "hide"; });
+    table.append(el("tbody", {},
+      el("tr", {}, el("td", {}, reviewId(taskId), el("span", {class: "muted", text: `${task.piece_count} pieces`})),
+        el("td", {}, el("span", {class: "swatch target"}), task.target_label || task.target || "—"),
+        teacherCell("scripted", task.runs?.[scripted]), teacherCell("teacher", task.runs?.[teacher]),
+        el("td", {}, videos.length ? videos.flatMap((link, i) => i ? [" · ", link] : [link]) : el("span", {class: "muted", text: "—"})),
+        el("td", {}, toggle)),
+      detail));
+  }
+  $("teacher-list").replaceChildren(tasks.length ? table : "");
 }
 
-function renderNewPiles(section) {
-  if (!section) { notes($("new-pile-notes"), ["No piles have been recorded during generation yet."]); return; }
-  notes($("new-pile-notes"), [section.policy, section.render_note]);
-  $("new-pile-list").replaceChildren(...section.items.map(newPileCard));
-}
-
-function renderPiles(section) {
-  if (!section) { notes($("pile-notes"), ["Existing training piles are not replayed in this sample: re-running them on this machine diverged from the saved piles (pile_0105, pile_0011), so a replay would not show the real process. Piles above were recorded during their own generation instead."]); return; }
-  const reproduced = section.items.filter(i => i.status === "reproduced").length;
-  notes($("pile-notes"), [section.policy, `${reproduced} of ${section.count} sampled piles reproduced (tolerance ${section.tolerance}).`,
-    section.not_replayable_older_generator ? `${section.not_replayable_older_generator} other piles were made by older generator versions and cannot be re-run; they are not sampled.` : null,
-    section.render_note]);
-  $("pile-list").replaceChildren(...section.items.map(pileCard));
+function renderPiles(newPiles, replays) {
+  const items = newPiles?.items || [];
+  const reproduced = (replays?.items || []).filter(i => i.status === "reproduced").length;
+  sectionHead("pile", [[`${items.length} recorded`, items.length ? "good" : ""],
+    replays ? [`${reproduced}/${replays.count} replays reproduced`, reproduced ? "good" : "bad"] : null],
+  items.length || replays?.items?.length ? null : "No piles recorded yet — generation in progress.",
+  [newPiles?.policy, newPiles?.render_note,
+    replays ? replays.policy : "Existing training piles are not replayed: re-running them on this machine diverged from the saved piles (pile_0105, pile_0011), so a replay would not show the real process. Piles here were recorded during their own generation instead.",
+    replays?.not_replayable_older_generator ? `${replays.not_replayable_older_generator} other piles were made by older generator versions and cannot be re-run.` : null]);
+  $("new-pile-list").replaceChildren(...items.map(newPileCard));
+  $("pile-list").replaceChildren(...(replays?.items || []).map(pileCard));
 }
 
 fetch(`${reviewBase}/api/review`, {cache: "no-store"}).then(async response => {
   const body = await response.json();
   if (!response.ok) throw new Error(body.error || response.statusText);
-  $("status").textContent = `Review sample generated ${body.generated_at} (seed ${body.seed}).`;
+  $("status").textContent = `Sample generated ${body.generated_at} · seed ${body.seed}`;
   renderTrajectories(body.trajectories);
   renderTeacher(body.teacher);
-  renderNewPiles(body.new_piles);
-  renderPiles(body.piles);
+  renderPiles(body.new_piles, body.piles);
 }).catch(error => { $("status").textContent = `Cannot load review data: ${error.message}`; });

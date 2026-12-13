@@ -2,15 +2,21 @@
 <html lang="en" data-base-path=""><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Data review</title><link rel="stylesheet" href="dashboard.css"><link rel="stylesheet" href="review.css"></head>
 <body><!-- dashboard-header -->
-<main>
-<p id="status" role="status"></p>
+<main class="review-page">
 <nav class="review-sections"><a href="#trajectories">Task trajectories</a><a href="#teacher">Scripted vs teacher</a><a href="#piles">Pile creation</a></nav>
-<section id="trajectories"><h2>Task trajectories</h2>
-<div id="trajectory-notes" class="notes"></div>
-<label>Pile <select id="pile-select"></select></label>
-<div id="trajectory-list"></div></section>
-<section id="teacher"><h2>Scripted expert vs LM teacher</h2><div id="teacher-notes" class="notes"></div><div id="teacher-list"></div></section>
-<section id="piles"><h2>Pile creation</h2><div id="new-pile-notes" class="notes"></div><div id="new-pile-list" class="card-grid"></div>
-<h3>Replays of existing training piles</h3><div id="pile-notes" class="notes"></div><div id="pile-list" class="card-grid"></div></section>
+<section id="trajectories" class="area"><div class="area-head"><h2>Task trajectories</h2><div class="chips" id="trajectory-chips"></div></div>
+<p class="empty" id="trajectory-empty" hidden></p>
+<label id="pile-picker" hidden>Pile <select id="pile-select"></select></label>
+<div id="trajectory-list"></div>
+<details class="about"><summary>About this data</summary><ul id="trajectory-about"></ul></details></section>
+<section id="teacher" class="area"><div class="area-head"><h2>Scripted expert vs LM teacher</h2><div class="chips" id="teacher-chips"></div></div>
+<p class="empty" id="teacher-empty" hidden></p>
+<div id="teacher-list"></div>
+<details class="about"><summary>About this data</summary><ul id="teacher-about"></ul></details></section>
+<section id="piles" class="area"><div class="area-head"><h2>Pile creation</h2><div class="chips" id="pile-chips"></div></div>
+<p class="empty" id="pile-empty" hidden></p>
+<div id="new-pile-list" class="card-grid"></div><div id="pile-list" class="card-grid"></div>
+<details class="about"><summary>About this data</summary><ul id="pile-about"></ul></details></section>
+<p id="status" class="generated" role="status"></p>
 </main>
 <script src="review.js"></script></body></html>

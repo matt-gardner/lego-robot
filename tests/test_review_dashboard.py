@@ -3,6 +3,7 @@ import threading
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+import numpy as np
 import pytest
 
 from so101.rl_dashboard import make_server
@@ -84,3 +85,24 @@ def test_teacher_review_keeps_only_accepted_run_media(tmp_path):
     assert kept["scripted"]["review_media"] == ["run1/good/video.mp4"]
     assert kept["teacher-x"]["review_media"] == []
     assert not (tmp_path / "review/teacher/run1/bad").exists()
+
+
+def test_overlay_boxes_the_target_and_flags_hidden_goal():
+    mujoco = pytest.importorskip("mujoco")
+    from so101 import review_overlay
+    model = mujoco.MjModel.from_xml_string("""<mujoco><worldbody>
+      <camera name="top" pos="0 0 1" xyaxes="1 0 0 0 1 0"/>
+      <body name="piece" pos=".05 0 0"><geom type="box" size=".01 .01 .01"/></body>
+    </worldbody></mujoco>""")
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    with mujoco.Renderer(model, 120, 160) as renderer:
+        renderer.update_scene(data, camera="top")
+        image = renderer.render()
+        boxes = review_overlay.task_boxes(model, data, "piece", {"destination_xy": [5., 5.], "tolerance_m": .02})
+        drawn = review_overlay.draw(image.copy(), renderer, boxes)
+    magenta = np.argwhere(np.all(drawn == review_overlay.TARGET_RGB, axis=-1))
+    assert len(magenta)
+    centre = magenta.mean(axis=0)
+    assert centre[1] > 80 and abs(centre[0] - 60) < 6  # piece sits right of image centre
+    assert np.any(drawn[100:, :80] != image[100:, :80])  # off-screen goal: "goal: not visible" text
