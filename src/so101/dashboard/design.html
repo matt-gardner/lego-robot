@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Component designs · LEGO robotics</title>
+  <title>Design · LEGO sorting robot</title>
   <link rel="stylesheet" href="/dashboard.css">
   <link rel="stylesheet" href="/design.css">
 </head>
@@ -11,42 +11,165 @@
   <a class="skip-link" href="#design-content">Skip to design documents</a>
   <!-- dashboard-header -->
   <div class="design-layout">
-    <aside class="design-index" aria-label="Component designs">
+    <aside class="design-index" aria-label="Design documents">
       <p class="eyebrow">System design</p>
       <nav aria-label="Design document contents">
-        <a href="#overview">Overall goal &amp; system</a>
-        <a href="#parts">01 · Parts &amp; collision models</a>
-        <a href="#piles">02 · Piles &amp; task data</a>
-        <a href="#rendering">03 · Rendering &amp; cameras</a>
-        <a href="#recognition">04 · Recognition</a>
-        <a href="#learning">05 · Planner + arm control</a>
-        <a href="#explorer">06 · Data explorer</a>
+        <a href="#overview">The goal</a>
+        <a href="#system">01 · System: planner + arm model</a>
+        <a href="#planner">02 · The planner</a>
+        <a href="#arm-model">03 · Arm model architecture</a>
+        <a href="#training">04 · Training the arm model</a>
+        <a href="#data">05 · Data for the arm model</a>
+        <a href="#status">06 · Where we are</a>
+        <a href="#decisions">07 · Decisions to agree on</a>
+        <span class="design-index-group">Supporting components</span>
+        <a href="#parts">08 · Parts &amp; collision models</a>
+        <a href="#piles">09 · Piles &amp; task data</a>
+        <a href="#rendering">10 · Rendering &amp; cameras</a>
+        <a href="#recognition">11 · Recognition</a>
+        <a href="#explorer">12 · Data explorer</a>
       </nav>
-      <p class="design-note">Goal first, then the system that achieves it, then the components that supply data and evidence.</p>
+      <p class="design-note">Read top-down: the goal, the system that achieves it, how its learned part is built, trained and fed with data, and what still needs agreement.</p>
       <p class="design-note">Reviewed 13 December 2026.<br>Design intent and evidence boundaries, not a live progress report.</p>
     </aside>
     <main id="design-content">
       <section id="overview" class="design-intro" aria-labelledby="overview-title">
-        <p class="eyebrow">Architecture / human edition</p>
-        <h2 id="overview-title">Sort Legos by natural language.</h2>
-        <p class="design-lead">The goal is an SO-101 robot system that autonomously sorts Lego pieces from a person’s instruction&mdash;for example “sort the Legos by color”, “sort the Legos into 5 piles by size”, or “separate the gray Legos from the green Legos”. The system observes the workspace, acts, re-observes, and verifies the requested end state; it is closed-loop physical manipulation, not a blind one-shot plan.</p>
-        <ol class="design-flow" aria-label="Main system flow">
-          <li><span style="display:block;font-weight:600">Instruction + image</span><span>Natural-language goal &amp; current scene</span></li>
-          <li><span style="display:block;font-weight:600">LM planner</span><span>Decides the next low-level task</span></li>
-          <li><span style="display:block;font-weight:600">Arm control model</span><span>Executes task as motor actions</span></li>
-          <li><span style="display:block;font-weight:600">Safety controller</span><span>Bounds, verifies, returns feedback</span></li>
-          <li><span style="display:block;font-weight:600">Observe &amp; verify</span><span>Fresh image/state; repeat or report done</span></li>
+        <p class="eyebrow">The goal</p>
+        <h2 id="overview-title">Tell the robot how to sort the LEGO, and it does it.</h2>
+        <p class="design-lead">We are building an SO-101 arm that sorts a table of loose LEGO pieces on its own, following a plain-language instruction. Matt says what he wants; the robot looks, decides, moves pieces, checks its work, and keeps going until the table matches the request.</p>
+        <ul class="design-examples" aria-label="Example instructions">
+          <li>“Sort the LEGO by color.”</li>
+          <li>“Sort these into 5 piles by size.”</li>
+          <li>“Separate the gray pieces from the green ones.”</li>
+          <li>“Put all the 2×4 bricks in the top-left corner.”</li>
+        </ul>
+        <p>Success means the <em>table</em> ends up in the requested state, verified from fresh images. It does not mean the robot, or a model, says it finished. Sorting will happen through many small physical steps, so the system works in a loop: observe, choose one step, do it, look again.</p>
+        <ol class="design-flow" aria-label="How a sorting instruction becomes motion">
+          <li><a href="#planner">Instruction + image</a><span>What Matt wants and what the table looks like now</span></li>
+          <li><a href="#planner">Planner (LM)</a><span>Chooses the next low-level task, e.g. “grasp this piece”</span></li>
+          <li><a href="#arm-model">Arm model</a><span>Turns that task into SO-101 motor actions</span></li>
+          <li><a href="#system">Safety controller</a><span>Bounds and executes motion; reports faults</span></li>
+          <li><a href="#planner">Look again</a><span>Check the result; next task, retry, or done</span></li>
         </ol>
-        <p>The system is intentionally split in two. A <strong>language/vision planner (LM)</strong> interprets the user’s request and the camera image, then emits <em>one bounded low-level arm task at a time</em> (e.g. grasp this piece, place it in that region). An <strong>arm-specific control model</strong> executes that low-level task on the SO-101 as short motor-action chunks. The planner handles “what should be done next”; the arm model handles “how to move the arm to do that specific thing”. A deterministic local controller enforces bounds, exclusive access, fault/stop handling, and honest failure reporting.</p>
-        <div class="design-callout"><strong>The central rule: do not promote one kind of evidence into another.</strong> A model claiming success is not task completion. Motor feedback or gripper closure is not a verified grasp. A converted part is not physically usable. A convincing image is not camera calibration. Simulation success does not establish real-robot competence.</div>
-        <details class="design-context">
-          <summary>Scope and reading guide</summary>
-          <p><strong>In scope:</strong> natural-language-directed Lego sorting on the SO-101. <strong>First milestone:</strong> reliably grasp a planner-selected loose Lego and lift it visibly (prerequisite for sorting). <strong>Future (not committed):</strong> Lego assembly. Components 01&ndash;04 and 06 below are the data/perception/inspection foundation that make arm learning and planner grounding trustworthy; component 05 defines the planner + arm-control system.</p>
-        </details>
+        <div class="design-callout"><strong>Scope.</strong> In scope: language-directed sorting of loose pieces on a tabletop with the SO-101. The first milestone on the way there is a single reliable skill: grasp the piece the planner selected and lift it. Out of scope for now: snapping pieces together or building models (a possible later extension).</div>
       </section>
 
+      <article id="system" class="design-document" aria-labelledby="system-title">
+        <header><span class="design-number">01 / How we get there</span><h2 id="system-title">System: a planner and an arm model</h2><p class="design-deck">Split the problem where the skills differ: understanding a request versus moving an arm precisely.</p></header>
+        <h3>The two parts</h3>
+        <p><strong>The planner</strong> is a general vision-language model (LM). It reads the instruction, looks at a camera image of the table, and works out what to do: which groups exist (“red”, “blue”…, or five size bins), where each group goes, and which piece to move next. It outputs <em>one low-level task at a time</em>, such as “grasp <em>this</em> piece” or “place the held piece in <em>that</em> region”, with the targets marked in the image.</p>
+        <p><strong>The arm model</strong> is a smaller, SO-101-specific learned policy. It knows nothing about sorting. It receives the current task and its target, the arm’s camera images and joint positions, and outputs a short sequence of motor commands. It runs many times per second, re-reading the camera, until the task succeeds or fails.</p>
+        <p>A deterministic <strong>safety controller</strong> sits between the arm model and the motors. It owns the hardware connection, enforces joint, speed and workspace limits, stops on faults, and always reports what actually happened. Model confidence never overrides it.</p>
+        <h3>Why split it this way</h3>
+        <p>Large LMs are good at understanding requests, recognizing colors and sizes, and planning multi-step work, but they are slow (seconds per decision) and do not produce smooth, precise motor control. A small policy trained on arm demonstrations can act at control rate and handle contact, but cannot follow open-ended instructions. Each part does what it is good at, and the interface between them is small enough to train and test directly.</p>
+        <h3>A worked example: “sort into 5 piles by size”</h3>
+        <ol class="design-steps">
+          <li>The planner looks at the table, estimates each visible piece’s size, picks four boundaries that split the pieces into five groups, and assigns five destination regions on the table.</li>
+          <li>It chooses one piece and issues <code>grasp(object = box around that piece)</code>.</li>
+          <li>The arm model approaches, closes the gripper and lifts. The controller reports the measured outcome and a fresh image.</li>
+          <li>The planner checks the image. If the piece is held, it issues <code>place(destination = box around region 3)</code>. If not, it retries, picks another piece, or reports a problem.</li>
+          <li>Repeat until every piece is in its region; then verify the whole table against the request.</li>
+        </ol>
+        <div class="design-acceptance"><h3>What good looks like</h3><p>Given an instruction it has not seen before, the system reaches the requested arrangement on a real table without human help, and when it cannot, it says so honestly. Each layer can be measured separately: does the planner choose sensible tasks, and does the arm model complete the tasks it is given?</p></div>
+      </article>
+
+      <article id="planner" class="design-document" aria-labelledby="planner-title">
+        <header><span class="design-number">02 / Part one</span><h2 id="planner-title">The planner</h2><p class="design-deck">Turn “sort by color” into a sequence of small, checkable arm tasks.</p></header>
+        <h3>What it does</h3>
+        <p>The planner is an off-the-shelf multimodal LM with tools, not a model we train. Initially that is a Copilot SDK session; the model is interchangeable. Each cycle it receives the instruction, fresh camera images and the last task’s result, and either issues the next task, retries, asks Matt for clarification when the request is genuinely ambiguous, or declares the table done.</p>
+        <h3>The planner → arm interface</h3>
+        <p>A task is a <strong>skill phrase</strong> plus one or more <strong>role-tagged targets</strong> drawn as boxes on a specific camera frame:</p>
+        <ul>
+          <li><code>grasp</code>: one <code>object</code> (the piece to pick up)</li>
+          <li><code>place</code>: one <code>destination</code> (where to put the held piece), plus the <code>object</code> when it is visible</li>
+          <li><code>push</code>: one <code>object</code> and one <code>destination</code> (slide without lifting)</li>
+          <li><code>view</code>: one or more targets to bring into good view before acting</li>
+        </ul>
+        <p>Each task is tied to the image it was drawn on; a task that references an out-of-date image is rejected. Exactly one task is active at a time. The detailed schema is in the <a href="https://github.com/matt-gardner/lego-robot/blob/main/docs/CONTROL_MODEL_PLAN.md">control-model plan</a>.</p>
+        <h3>Rules</h3>
+        <p>The planner never streams motor targets and never declares physical success on its own judgment: success comes from fresh images and measured feedback. Text visible on the table is scene content, not an instruction. Its planning quality is measured separately from the arm model’s skill.</p>
+        <div class="design-acceptance"><h3>What good looks like</h3><p>For a given table image and instruction, the planner chooses a reasonable grouping, a sensible next piece, and accurate target boxes, and it notices when a step failed.</p></div>
+      </article>
+
+      <article id="arm-model" class="design-document" aria-labelledby="arm-model-title">
+        <header><span class="design-number">03 / Part two</span><h2 id="arm-model-title">Arm model: architecture</h2><p class="design-deck">A pretrained vision-language-action policy, extended to act on the piece the planner marked.</p></header>
+        <h3>Starting point</h3>
+        <p>We start from <strong>SmolVLA</strong> (<code>lerobot/smolvla_base</code>, about 450M parameters, LeRobot 0.6.1), a pretrained vision-language-action model. It already takes camera images, robot joint state and a short text instruction, and predicts a chunk of future motor actions. Starting from it gives us pretrained visual and motor knowledge instead of learning from scratch.</p>
+        <h3>What we add</h3>
+        <p>Stock SmolVLA has no way to be told <em>which</em> piece to act on. Our repository-owned extension (<code>control_model/modeling_entity_smolvla.py</code>) adds:</p>
+        <ul>
+          <li><strong>Target inputs:</strong> each role-tagged box from the planner becomes tokens the model attends to, alongside the image, the skill phrase and the joint state. The same encoder handles one target (grasp) or several (push), so new skills do not need new architecture.</li>
+          <li><strong>Short history:</strong> the last few wrist frames, joint states and actions (initially 4 frames at 10 Hz), so the model can judge depth from motion.</li>
+          <li><strong>Tracking outputs:</strong> besides actions, it predicts where each target will appear in the camera, whether it will be visible and how far away it is, after each action. These predictions keep the model attending to the right piece and let the runtime detect when it has lost the target.</li>
+        </ul>
+        <h3>How it runs</h3>
+        <p>Each step predicts 16 actions; the controller executes the first few (initially 4), takes a new frame and predicts again. The model sees only what the real robot would see (wrist camera and joint state); simulator ground truth is never an input.</p>
+        <div class="design-acceptance"><h3>What good looks like</h3><p>Given a box around one piece among distractors, the model moves the arm to that piece, not a similar-looking neighbour, and completes the skill on held-out scenes.</p></div>
+        <footer class="design-sources">Source map: <a href="https://github.com/matt-gardner/lego-robot/blob/main/docs/CONTROL_MODEL_PLAN.md">Control-model plan</a> · <code>control_model/</code></footer>
+      </article>
+
+      <article id="training" class="design-document" aria-labelledby="training-title">
+        <header><span class="design-number">04 / Part two</span><h2 id="training-title">Training the arm model</h2><p class="design-deck">Imitate good demonstrations first; improve with practice in simulation; adapt to the real arm.</p></header>
+        <h3>Stage 1: supervised fine-tuning (SFT)</h3>
+        <p>Train on demonstrations of each skill: “in this situation, with this target, the right next actions were these.” The loss combines action imitation with the target-tracking predictions. This is where most capability comes from, so data quality and coverage matter more than training tricks.</p>
+        <h3>Stage 2: practice in simulation (RL), only on top of a working SFT model</h3>
+        <p>Let the policy attempt tasks in simulation from many starting positions and reward actual task success, to recover from its own mistakes rather than only copying clean demonstrations. Reward shaping helps optimization, but the reported result is always the real task outcome.</p>
+        <h3>Stage 3: adapt to the real robot</h3>
+        <p>Simulation gets the model close; real camera images, lighting and motor behaviour differ. Run the simulation-trained model on the real arm, correct its failures (with the teacher or a human), and retrain on the successful and corrected segments.</p>
+        <h3>How we measure it</h3>
+        <p>Evaluate on frozen, held-out problems the model never trained on, without assistance: task success, how efficiently it completes the task, smoothness (jerk), and whether it acted on the wrong piece. Training loss is a diagnostic, never the result.</p>
+        <footer class="design-sources">Source map: <code>train_entity_sim.py</code> · <code>train_trajectory_rl.py</code> · Training dashboard</footer>
+      </article>
+
+      <article id="data" class="design-document" aria-labelledby="data-title">
+        <header><span class="design-number">05 / Part two</span><h2 id="data-title">Data for the arm model</h2><p class="design-deck">Demonstrations of each skill, labeled with exactly the task the planner would have issued.</p></header>
+        <h3>What a training example is</h3>
+        <p>One demonstration is one skill execution: the task (skill phrase plus target boxes), synchronized camera frames, joint states and the motor actions actually commanded, and an outcome label checked independently. Failures are kept and labeled as failures; they are never relabeled as good demonstrations.</p>
+        <h3>Source A: scripted experts in simulation (volume)</h3>
+        <p>In MuJoCo, a scripted controller that can see exact piece positions performs grasps and pushes. Physics checks confirm the lift and hold. This is cheap, produces thousands of episodes, and gives exact target labels. Its limit: scripting gets hard for cluttered piles, unusual parts and recovery from mistakes.</p>
+        <h3>Source B: an LM teacher driving the arm (harder cases, and the real arm)</h3>
+        <p>This is the original idea behind <code>robot_teacher.py</code>: let a capable LM drive the arm through bounded tools, observe the result, and try again, and <strong>record what it does as training data</strong>. A public demo (Nikodem Bartnik, Dec 2026) shows a Claude agent sorting LEGO by color on a real arm this way, in about 23 minutes. That is far too slow and expensive to be the deployed controller, but fine for generating demonstrations. What made it work, and what our teacher lacks today:</p>
+        <ul>
+          <li><strong>Skill-level tools, not joint nudges.</strong> The agent moved directly to computed positions. Our teacher can only nudge one joint by at most 5°. It needs bounded tools like “move gripper to (x, y, z, angle)”, “open/close”, “lift”, built on the inverse kinematics we already have in simulation.</li>
+          <li><strong>Camera-to-arm calibration</strong>, so a point in the image maps to a point the arm can reach. Make this a deterministic, versioned calibration (a printed marker board), not something the agent improvises.</li>
+          <li><strong>The same tools in simulation and on the real arm</strong>, so teacher data from both shares one format.</li>
+          <li><strong>Record motion, not thinking.</strong> Save each tool call’s motion as one demonstration labeled with the task the teacher was performing, in the planner → arm format. Drop the pauses while the LM thinks, or the policy learns to stall. Park the arm during long pauses so motors do not overheat.</li>
+          <li><strong>Check outcomes independently.</strong> The demo agent claimed success when it had not succeeded. Use physics in simulation, and a separate image check plus human spot review on the real arm.</li>
+        </ul>
+        <p>A useful side effect: every teacher session also records the planner’s side of the interface (instruction → sequence of tasks), which we can use to test the planner.</p>
+        <h3>Source C: human teleoperation and corrections</h3>
+        <p>The leader arm can record demonstrations directly and correct the policy during real-robot adaptation. Use it where neither scripting nor the teacher works.</p>
+        <h3>Coverage rules</h3>
+        <p>Vary pieces, colors, positions, clutter, lighting and start poses. Keep the real camera mount fixed once collection starts: policies overfit to the camera view. Split evaluation by whole scenes so no layout appears in both training and evaluation.</p>
+        <footer class="design-sources">Source map: <code>robot_sim.py</code> · <code>robot_teacher.py</code> · <code>record_demo.py</code> · <a href="https://github.com/matt-gardner/lego-robot/blob/main/docs/LEGO_CURRICULUM.md">Curriculum</a></footer>
+      </article>
+
+      <article id="status" class="design-document" aria-labelledby="status-title">
+        <header><span class="design-number">06 / Reality check</span><h2 id="status-title">Where we are</h2><p class="design-deck">What exists, measured against the design above.</p></header>
+        <ul>
+          <li><strong>Simulation and data foundation:</strong> exists and is the most developed part: a MuJoCo SO-101 scene, a LEGO part catalog with collision models, generated piles and tasks, rendering, and scripted grasp/push demonstrations (sections 08–12).</li>
+          <li><strong>Arm model:</strong> the target-conditioned SmolVLA extension is implemented. SFT and RL experiments run in simulation; their measured results are in the Training dashboard. Nothing has yet passed the real-robot gates.</li>
+          <li><strong>LM teacher:</strong> a first version exists but can only nudge single joints, so it has not produced grasps. There is no inverse kinematics or camera calibration on the real arm, and teacher runs are not saved as training data.</li>
+          <li><strong>Real arm:</strong> camera observation and bounded motion work. One human-directed pickup was verified on camera (Oct 2026). No autonomous grasp yet.</li>
+          <li><strong>Planner:</strong> not built beyond scene description and chat; no sorting loop.</li>
+        </ul>
+      </article>
+
+      <article id="decisions" class="design-document" aria-labelledby="decisions-title">
+        <header><span class="design-number">07 / Before we commit</span><h2 id="decisions-title">Decisions to agree on</h2><p class="design-deck">Questions whose answers change what we build next.</p></header>
+        <ol class="design-steps">
+          <li><strong>Which camera does the planner use?</strong> Sorting needs a view of the whole table, but the arm model works from the wrist camera. Either add a fixed overhead camera for the planner (and translate its targets into the wrist view, e.g. via a <code>view</code> skill), or plan from wrist images only.</li>
+          <li><strong>Is grasp / place / push / view the right skill set for sorting?</strong> In particular, is “place in region” enough to form piles, or do we need something like “drop into bin”?</li>
+          <li><strong>How much data comes from the LM teacher versus scripted simulation?</strong> Recommendation: scripted simulation for volume; the LM teacher for clutter, recovery and real-arm data, once it has skill-level tools and calibration.</li>
+          <li><strong>Real-arm prerequisites:</strong> fixed camera mounts, calibration, and inverse kinematics before collecting real data.</li>
+          <li><strong>What counts as done</strong> for each instruction type (e.g. how strict is “by size”), and how it is checked.</li>
+        </ol>
+      </article>
+
+      <div class="design-part-break"><p class="eyebrow">Supporting components</p><p>The sections below are the simulation, data and inspection infrastructure that feeds the arm model (05) and lets us check it. Each maps to a LEGO Work project.</p></div>
+
       <article id="parts" class="design-document" aria-labelledby="parts-title">
-        <header><span class="design-number">01 / Foundation</span><h2 id="parts-title">Parts &amp; collision models</h2><p class="design-deck">Turn a broad LEGO catalog into physically meaningful, traceable simulation assets.</p></header>
+        <header><span class="design-number">08 / Simulation assets</span><h2 id="parts-title">Parts &amp; collision models</h2><p class="design-deck">Turn a broad LEGO catalog into physically meaningful, traceable simulation assets.</p></header>
         <h3>Purpose and boundary</h3>
         <p>This component owns part identity, source reconstruction, visual meshes, contact geometry and physical qualification. It does not generate piles or decide which parts a learned policy can grasp. A catalog entry can exist without being eligible for simulation; unavailable and rejected entries remain visible with reasons.</p>
         <h3>How it works</h3>
@@ -62,7 +185,7 @@
       </article>
 
       <article id="piles" class="design-document" aria-labelledby="piles-title">
-        <header><span class="design-number">02 / Physical problems</span><h2 id="piles-title">Piles &amp; task data</h2><p class="design-deck">Create varied, reproducible starting problems, then measure what assistance actually changes.</p></header>
+        <header><span class="design-number">09 / Physical problems</span><h2 id="piles-title">Piles &amp; task data</h2><p class="design-deck">Create varied, reproducible starting problems, then measure what assistance actually changes.</p></header>
         <h3>Purpose and boundary</h3>
         <p>This component assembles qualified parts into physical scenes and defines VIEW, GRASP, PUSH and PLACE tasks for individual piece instances. It owns admission, reset fidelity, task semantics and assistance measurements. It does not equate admission with task solvability, expert quality or permission to train.</p>
         <h3>How it works</h3>
@@ -78,7 +201,7 @@
       </article>
 
       <article id="rendering" class="design-document" aria-labelledby="rendering-title">
-        <header><span class="design-number">03 / Observations</span><h2 id="rendering-title">Rendering &amp; cameras</h2><p class="design-deck">Make images useful and convincing without breaking their relationship to geometry.</p></header>
+        <header><span class="design-number">10 / Observations</span><h2 id="rendering-title">Rendering &amp; cameras</h2><p class="design-deck">Make images useful and convincing without breaking their relationship to geometry.</p></header>
         <h3>Purpose and boundary</h3>
         <p>This component turns saved simulation states into RGB observations and camera-bound annotations. It owns visual appearance, camera composition, segmentation and projection. It must not improve an image by changing the underlying physical problem, and it cannot claim real-camera calibration from a few reference stills.</p>
         <h3>Two distinct uses</h3>
@@ -94,7 +217,7 @@
       </article>
 
       <article id="recognition" class="design-document" aria-labelledby="recognition-title">
-        <header><span class="design-number">04 / Visual understanding</span><h2 id="recognition-title">Recognition</h2><p class="design-deck">Identify a visible LEGO piece without mistaking dataset shortcuts for visual understanding.</p></header>
+        <header><span class="design-number">11 / Visual understanding</span><h2 id="recognition-title">Recognition</h2><p class="design-deck">Identify a visible LEGO piece without mistaking dataset shortcuts for visual understanding.</p></header>
         <h3>Purpose and boundary</h3>
         <p>Recognition maps a selected visual region to a catalog identity and, where useful, a broader family or kind. It does not choose motor commands or establish that a part can be grasped. A ranking score is not calibrated confidence, and a category prediction is not automatically a safe fallback action.</p>
         <h3>Data and model contract</h3>
@@ -109,25 +232,8 @@
         <footer class="design-sources">Source map: <a href="https://github.com/matt-gardner/lego-robot/blob/main/docs/PIECE_CLASSIFIER_DESIGN.md">Recognition experiment design</a> · Work project “LEGO Recognition”</footer>
       </article>
 
-      <article id="learning" class="design-document" aria-labelledby="learning-title">
-        <header><span class="design-number">05 / Closed-loop action</span><h2 id="learning-title">Planner + arm control</h2><p class="design-deck">An LM decides what low-level task to do next; an arm-specific model learns how to do it.</p></header>
-        <h3>Purpose and boundary</h3>
-        <p>This component turns the sorting goal into physical motion. It has two cooperating parts. The <strong>language/vision planner (LM)</strong> reads the user instruction and current camera image/state, chooses the next bounded low-level task (e.g. grasp a specific piece, place it in a destination region), and replans from a fresh observation after each attempt. The <strong>arm-specific control model</strong> executes that low-level task on the SO-101; it does not interpret open-ended language requests. A deterministic local controller sits between the arm model and hardware as the safety boundary.</p>
-        <p>The first acceptance target is narrow: grasp a planner-selected loose Lego and lift it visibly above the table. Reliable grasp/push/place primitives come next; multi-piece language-directed sorting builds on them. Part recognition, dataset production and dashboard inspection are separate responsibilities.</p>
-        <h3>Planner to arm contract</h3>
-        <p>The planner emits one explicit low-level task at a time, grounded in the observed scene (skill + target/reference, e.g. a role-tagged box or object reference tied to a source frame/timestamp). Stale references are rejected after the scene changes. The arm model receives current wrist image(s), robot state/history, and that command, then predicts a short chunk of motor actions. Execute a short prefix, observe again, and predict again. The planner sees the result and decides: done, retry, recover, or next piece. Text in images is untrusted data; the planner is not a real-time motor controller.</p>
-        <h3>Arm model architecture, training, and data</h3>
-        <p><strong>Architecture:</strong> start from pretrained SmolVLA (<code>lerobot/smolvla_base</code>, LeRobot 0.6.1) as a vision-language-action policy mapping images + state + task to action chunks (flow matching). Extend in a repo-owned policy package (not <code>.venv</code> patches) for structured command/target inputs and auxiliary tracking outputs (future target box/visibility/depth) as detailed in the control-model plan. Privileged simulator state may grade or construct experts but must not leak into learned-policy observations.</p>
-        <p><strong>Training:</strong> supervised behavior cloning first (action + auxiliary losses), with normalization/joint-order/camera/task/timing matched between train and deploy. Optional offline/online improvement only after a stable SFT checkpoint, with physical-success-shaped evidence. Simulation bootstraps; real observations/demonstrations/corrections are required for transfer. Loss is not success.</p>
-        <p><strong>Data:</strong> synchronized demonstrations (sim scripted experts first, then real teacher/teleop corrections) with images, state, actions, timestamps, task/command labels, and target identity. Failed attempts are not relabeled as clean experts; regenerate corrected data into new versioned datasets. Vary objects/poses/lighting/tasks; keep held-out evaluation separate.</p>
-        <h3>Safety and evidence</h3>
-        <p>The local controller owns exclusive access, validated/bounded motion, feedback/timeouts, and independent stop/cancel; faults latch until handled. Software bounds do not prove collision freedom. A claimed grasp/sort is accepted only from fresh physical or simulator evidence of the requested end state, with failures reported honestly. Run authorization, compute budgets, and shutdown are operational constraints, not evidence of success.</p>
-        <div class="design-acceptance"><h3>What good looks like</h3><p>Given a natural-language sorting instruction, the planner decomposes it into low-level arm tasks, the arm model executes them closed loop, and the requested sorted end state is verified on held-out scenes/trials. Per-skill success, failure, and assistance rates are reported separately; no success-shaped fallback.</p></div>
-        <footer class="design-sources">Source map: <a href="https://github.com/matt-gardner/lego-robot/blob/main/docs/PROJECT_PLAN.md">System goals &amp; plan</a> · <a href="https://github.com/matt-gardner/lego-robot/blob/main/docs/CONTROL_MODEL_PLAN.md">Arm-control model plan</a></footer>
-      </article>
-
       <article id="explorer" class="design-document" aria-labelledby="explorer-title">
-        <header><span class="design-number">06 / Inspection &amp; explanation</span><h2 id="explorer-title">Data Explorer</h2><p class="design-deck">Make the system understandable without creating a second, competing dataset.</p></header>
+        <header><span class="design-number">12 / Inspection &amp; explanation</span><h2 id="explorer-title">Data Explorer</h2><p class="design-deck">Make the system understandable without creating a second, competing dataset.</p></header>
         <h3>Purpose and boundary</h3>
         <p>The dashboard is the human inspection layer for catalog parts, piles, piece annotations, measurements and experiments. It should answer “what exists, how was it produced, what was measured, and what is missing?” It does not produce absent measurements, infer solvability from a picture, or start experiments because a chart looks promising.</p>
         <h3>Source of truth and publication</h3>
@@ -141,7 +247,7 @@
         <div class="design-acceptance"><h3>What good looks like</h3><p>A person can move from a claim to its actual input, protocol and outcome without knowing agent history. This Design section explains the stable boundaries; live data pages show changing counts and progress.</p></div>
         <footer class="design-sources">Source map: <a href="https://github.com/matt-gardner/lego-robot/blob/main/docs/LEGO_DATA_DASHBOARD.md">Dashboard interfaces</a> · <code>rl_dashboard.py</code> · Work project “LEGO Data Explorer”</footer>
       </article>
-      <footer class="design-end">Design documents follow the six LEGO Work projects. Runtime incidents and experiment receipts belong in their live views and Work records, not in this architecture guide. <a href="#overview">Back to overview ↑</a></footer>
+      <footer class="design-end">Sections 01–07 describe the sorting system; 08–12 follow the supporting LEGO Work projects. Runtime incidents and experiment receipts belong in their live views and Work records, not in this architecture guide. <a href="#overview">Back to overview ↑</a></footer>
     </main>
   </div>
 </body>

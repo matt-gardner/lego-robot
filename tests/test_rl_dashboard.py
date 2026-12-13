@@ -763,10 +763,12 @@ def test_component_design_documents_are_linked_and_served(tmp_path, base_path):
         assert f'href="{base_path}/design" aria-current="page"' in page
         assert f'href="{base_path}/design.css"' in page
         assert '<!-- dashboard-header -->' not in page
-        for component in ("parts", "piles", "rendering", "recognition", "learning", "explorer"):
+        sections = ("system", "planner", "arm-model", "training", "data", "status", "decisions",
+                    "parts", "piles", "rendering", "recognition", "explorer")
+        for component in sections:
             assert f'<article id="{component}"' in page
             assert f'href="#{component}"' in page
-        assert page.count('class="design-document"') == 6
+        assert page.count('class="design-document"') == len(sections)
         with urlopen(f"{base}/design.css") as response:
             assert response.headers["Content-Type"] == "text/css; charset=utf-8"
             assert b"@media print" in response.read()
