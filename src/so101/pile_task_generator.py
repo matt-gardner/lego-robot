@@ -454,8 +454,8 @@ def add_settled_view_walls(sim, plan: dict) -> None:
     for index, lateral in enumerate((lower[1] - .011, upper[1] + .011)):
         name = f"pile_view_obstruction_{index}"
         position = [(lower[0] + upper[0]) / 2, lateral, TABLE_Z + .045]
-        sim.model.geom_pos[sim.model.geom(name).id] = position
-        node = tree.find(f".//geom[@name='{name}']")
+        sim.model.body_pos[sim.model.body(name).id] = position
+        node = tree.find(f".//body[@name='{name}']")
         node.set("pos", " ".join(map(str, position)))
     sim.xml = ET.tostring(tree, encoding="unicode")
     mujoco.mj_forward(sim.model, sim.data)
@@ -470,8 +470,8 @@ def remove_view_walls(sim) -> None:
     for index in range(2):
         name = f"pile_view_obstruction_{index}"
         position = [.22, 0., -10. - index]
-        sim.model.geom_pos[sim.model.geom(name).id] = position
-        tree.find(f".//geom[@name='{name}']").set("pos", " ".join(map(str, position)))
+        sim.model.body_pos[sim.model.body(name).id] = position
+        tree.find(f".//body[@name='{name}']").set("pos", " ".join(map(str, position)))
     sim.xml = ET.tostring(tree, encoding="unicode")
     mujoco.mj_forward(sim.model, sim.data)
 
@@ -523,9 +523,13 @@ def generate_scene(catalog_path: Path, output: Path, *, seed: int, sequence: int
             if world is None:
                 raise ValueError("Robot model lacks worldbody")
             for index in range(2):
-                ET.SubElement(world, "geom", {
+                # Own static body: a world-body geom moved after compile keeps its stale
+                # world BVH bounds, so the broadphase would never test it against the robot.
+                panel = ET.SubElement(world, "body", {
+                    "name": f"pile_view_obstruction_{index}", "pos": f".22 0 {-10 - index}",
+                })
+                ET.SubElement(panel, "geom", {
                     "name": f"pile_view_obstruction_{index}", "type": "box",
-                    "pos": f".22 0 {-10 - index}",
                     "size": ".035 .006 .045", "rgba": ".25 .25 .25 1",
                 })
             origin = np.array([.22, 0., TABLE_Z])

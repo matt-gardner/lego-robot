@@ -21,7 +21,10 @@ from so101.pile_task_runtime import (
     target_contact_state,
 )
 from so101.robot_sim import BeamSimulation
-from so101.robot_table_clearance import RobotTableIntersection, require_robot_above_table
+from so101.robot_table_clearance import (
+    RobotObstacleIntersection, RobotTableIntersection, require_robot_above_table,
+    require_robot_clear_of_obstacles,
+)
 from so101.rl_pile_adapter import NativePileSimulation
 from so101.simulation_corpus import CorpusEpisode
 
@@ -202,6 +205,7 @@ def generate_window(entry: dict) -> dict:
         def checked_obstacle_contacts():
             nonlocal clearance_substeps
             require_robot_above_table(model, sim.data)
+            require_robot_clear_of_obstacles(model, sim.data)
             clearance_substeps += 1
             return original_obstacle_contacts()
 
@@ -218,6 +222,7 @@ def generate_window(entry: dict) -> dict:
             }
             sim.step(goal, phase)
             require_robot_above_table(model, sim.data)
+            require_robot_clear_of_obstacles(model, sim.data)
             displacement = float(np.linalg.norm(native.position(target) - original_position))
             max_displacement = max(max_displacement, displacement)
             contact = target_contact_state(native, target)
@@ -264,6 +269,7 @@ def generate_window(entry: dict) -> dict:
                 "required_frames": 10, "maximum_target_displacement_m": max_displacement,
                 "maximum_hold_speed_m_s": .03,
                 "table_clearance_checked_substeps": clearance_substeps,
+                "obstacle_clearance_checked": True,
                 "scope": "Approach/closure window only, not full-task lift/place success",
             },
             "full_task_success_claimed": False, "rows": rows,
@@ -512,7 +518,7 @@ def main():
             raise ValueError(f"Changed frozen admission: {path}")
         try:
             trace = generate_window(family["entry"])
-        except (WindowRejected, RobotTableIntersection) as error:
+        except (WindowRejected, RobotTableIntersection, RobotObstacleIntersection) as error:
             report = {"task": kind, "parent_task_id": family["parent_task_id"],
                       "accepted": False, "reason": str(error)}
         else:

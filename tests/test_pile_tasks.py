@@ -491,8 +491,10 @@ def test_generated_target_positions_match_post_integration_reset():
 def test_view_walls_added_outside_settled_pile_preserve_piece_state():
     xml = """<mujoco><worldbody>
       <body name="piece" pos=".22 0 .1"><freejoint/><geom size=".03"/></body>
-      <geom name="pile_view_obstruction_0" type="box" size=".035 .006 .045" pos="0 0 -10"/>
-      <geom name="pile_view_obstruction_1" type="box" size=".035 .006 .045" pos="0 0 -11"/>
+      <body name="pile_view_obstruction_0" pos="0 0 -10">
+        <geom name="pile_view_obstruction_0" type="box" size=".035 .006 .045"/></body>
+      <body name="pile_view_obstruction_1" pos="0 0 -11">
+        <geom name="pile_view_obstruction_1" type="box" size=".035 .006 .045"/></body>
     </worldbody></mujoco>"""
     model = mujoco.MjModel.from_xml_string(xml)
     data = mujoco.MjData(model)
@@ -500,10 +502,37 @@ def test_view_walls_added_outside_settled_pile_preserve_piece_state():
     sim = SimpleNamespace(model=model, data=data, xml=xml)
     generator.add_settled_view_walls(sim, {"objects": [{"instance_id": "piece"}]})
     np.testing.assert_array_equal(data.qpos, before)
-    assert model.geom_pos[model.geom("pile_view_obstruction_0").id, 1] < -.036
-    assert model.geom_pos[model.geom("pile_view_obstruction_1").id, 1] > .036
+    assert data.geom_xpos[model.geom("pile_view_obstruction_0").id, 1] < -.036
+    assert data.geom_xpos[model.geom("pile_view_obstruction_1").id, 1] > .036
     rebuilt = mujoco.MjModel.from_xml_string(sim.xml)
-    np.testing.assert_array_equal(model.geom_pos, rebuilt.geom_pos)
+    np.testing.assert_array_equal(model.body_pos, rebuilt.body_pos)
+
+
+def test_moved_view_wall_collides_with_robot_and_fails_obstacle_clearance():
+    from so101.robot_table_clearance import (
+        RobotObstacleIntersection, require_robot_clear_of_obstacles,
+    )
+    xml = """<mujoco><worldbody>
+      <body name="piece" pos=".22 0 .1"><freejoint/><geom size=".03"/></body>
+      <body name="base" pos=".22 .2 .04"><joint name="slide" type="slide" axis="0 1 0"/>
+        <geom name="jaw" type="box" size=".01 .01 .01"/></body>
+      <body name="pile_view_obstruction_0" pos="0 0 -10">
+        <geom name="pile_view_obstruction_0" type="box" size=".035 .006 .045"/></body>
+      <body name="pile_view_obstruction_1" pos="0 0 -11">
+        <geom name="pile_view_obstruction_1" type="box" size=".035 .006 .045"/></body>
+    </worldbody></mujoco>"""
+    model = mujoco.MjModel.from_xml_string(xml)
+    data = mujoco.MjData(model)
+    sim = SimpleNamespace(model=model, data=data, xml=xml)
+    generator.add_settled_view_walls(sim, {"objects": [{"instance_id": "piece"}]})
+    require_robot_clear_of_obstacles(model, data)
+    wall = model.geom("pile_view_obstruction_1").id
+    data.qpos[model.joint("slide").qposadr[0]] = data.geom_xpos[wall, 1] - .2
+    mujoco.mj_forward(model, data)
+    assert any(wall in (c.geom1, c.geom2) and model.geom("jaw").id in (c.geom1, c.geom2)
+               for c in data.contact)
+    with pytest.raises(RobotObstacleIntersection, match="pile_view_obstruction_1"):
+        require_robot_clear_of_obstacles(model, data)
 
 
 def test_sequential_drop_keeps_future_pieces_out_of_column_and_restores_gravity(monkeypatch):

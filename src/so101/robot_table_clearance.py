@@ -79,3 +79,52 @@ def require_robot_above_table(model: mujoco.MjModel, data: mujoco.MjData) -> dic
             f"{clearance['minimum_clearance_m']:.9f}m"
         )
     return clearance
+
+
+class RobotObstacleIntersection(ValueError):
+    """Robot geometry penetrates a static pile obstacle or VIEW wall."""
+
+
+SCENE_OBSTACLE_PREFIXES = ("pile_view_obstruction_", "pile_obstacle_")
+
+
+def robot_obstacle_penetration(model: mujoco.MjModel, data: mujoco.MjData) -> dict:
+    """Deepest robot/static-obstacle penetration from narrowphase distance.
+
+    Uses mj_geomDistance rather than data.contact, so it does not depend on the
+    broadphase (whose world-body BVH is stale if geoms were moved after compile).
+    """
+    obstacles = [geom for geom in range(model.ngeom)
+                 if (model.geom(geom).name or "").startswith(SCENE_OBSTACLE_PREFIXES)
+                 and data.geom_xpos[geom, 2] > -1.]
+    bodies = robot_body_ids(model)
+    robot_geoms = np.flatnonzero(
+        np.isin(model.geom_bodyid, list(bodies))
+        & ((model.geom_contype != 0) | (model.geom_conaffinity != 0) | (model.geom_group == 2))
+    )
+    depth, limiting = 0., None
+    for obstacle in obstacles:
+        for geom in robot_geoms:
+            distance = mujoco.mj_geomDistance(model, data, int(geom), obstacle, .01, None)
+            if -distance > depth:
+                depth, limiting = -distance, (int(geom), obstacle)
+    return {
+        "maximum_penetration_m": depth,
+        "robot_body": None if limiting is None
+        else model.body(int(model.geom_bodyid[limiting[0]])).name,
+        "obstacle_geom": None if limiting is None else model.geom(limiting[1]).name,
+        "checked_obstacle_count": len(obstacles),
+    }
+
+
+def require_robot_clear_of_obstacles(
+    model: mujoco.MjModel, data: mujoco.MjData, tolerance_m: float = .001,
+) -> dict:
+    # Obstacles collide with soft contacts, so sub-millimetre resting penetration is physical.
+    penetration = robot_obstacle_penetration(model, data)
+    if penetration["maximum_penetration_m"] > tolerance_m:
+        raise RobotObstacleIntersection(
+            f"Robot intersects {penetration['obstacle_geom']}: {penetration['robot_body']} "
+            f"penetration {penetration['maximum_penetration_m']:.9f}m"
+        )
+    return penetration

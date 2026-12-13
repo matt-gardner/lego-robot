@@ -24,7 +24,8 @@ from so101.pile_task_runtime import (
 )
 from so101.robot_sim import BeamSimulation
 from so101.robot_table_clearance import (
-    require_robot_above_table, robot_body_ids, robot_table_clearance,
+    require_robot_above_table, require_robot_clear_of_obstacles, robot_body_ids,
+    robot_table_clearance,
 )
 
 
@@ -98,6 +99,7 @@ class GraspConstructor:
             raise UnavailableGrasp("Nonfinite state or MuJoCo warning")
         try:
             clearance = require_robot_above_table(sim.model, sim.data)
+            require_robot_clear_of_obstacles(sim.model, sim.data)
         except ValueError as error:
             raise UnavailableGrasp(str(error)) from error
         depth = self.robot_obstacle_depth()
