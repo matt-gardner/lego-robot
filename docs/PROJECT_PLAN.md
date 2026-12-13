@@ -214,7 +214,10 @@ rather than memorizing which piece each scene calls for.
   was near the fixed jaw, not the jaw-gap midpoint. One verified direct
   pickup, not a repeatable skill or training-ready demonstration.
 
-## 7. Decisions to agree on
+## 7. Decisions and next steps
+
+Current phase: train the arm model in simulation. Planner integration and
+sim-to-real transfer come next; these questions are deferred until then:
 
 1. **Planner camera.** Sorting needs a whole-table view; the arm model uses the
    wrist camera. Add a fixed overhead camera for the planner (translating

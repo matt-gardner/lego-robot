@@ -21,7 +21,7 @@
         <a href="#training">04 · Training the arm model</a>
         <a href="#data">05 · Data for the arm model</a>
         <a href="#status">06 · Where we are</a>
-        <a href="#decisions">07 · Decisions to agree on</a>
+        <a href="#decisions">07 · Decisions &amp; next steps</a>
         <span class="design-index-group">Supporting components</span>
         <a href="#parts">08 · Parts &amp; collision models</a>
         <a href="#piles">09 · Piles &amp; task data</a>
@@ -159,7 +159,9 @@
       </article>
 
       <article id="decisions" class="design-document" aria-labelledby="decisions-title">
-        <header><span class="design-number">07 / Before we commit</span><h2 id="decisions-title">Decisions to agree on</h2><p class="design-deck">Questions whose answers change what we build next.</p></header>
+        <header><span class="design-number">07 / Before we commit</span><h2 id="decisions-title">Decisions and next steps</h2><p class="design-deck">Current phase: train the arm model in simulation. Planner integration and sim-to-real are the next phase.</p></header>
+        <h3>Deferred until the current phase is done</h3>
+        <p>These questions matter for planner integration and real-robot transfer, so they wait until the arm model is trained in simulation:</p>
         <ol class="design-steps">
           <li><strong>Which camera does the planner use?</strong> Sorting needs a view of the whole table, but the arm model works from the wrist camera. Either add a fixed overhead camera for the planner (and translate its targets into the wrist view, e.g. via a <code>view</code> skill), or plan from wrist images only.</li>
           <li><strong>Is grasp / place / push / view the right skill set for sorting?</strong> In particular, is “place in region” enough to form piles, or do we need something like “drop into bin”?</li>
