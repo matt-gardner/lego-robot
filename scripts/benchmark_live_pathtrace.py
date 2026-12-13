@@ -8,6 +8,7 @@ from pathlib import Path
 import queue
 import resource
 import signal
+import statistics
 import subprocess
 import sys
 import time
@@ -21,6 +22,8 @@ from so101.pathtrace_recordings import FrameRenderer, restore_pose
 
 
 def worker(model_path, samples, scenes, denoise_strength, requests, results):
+    if denoise_strength:
+        cv2.setNumThreads(1)
     model = mujoco.MjModel.from_binary_path(str(model_path))
     pose = np.asarray(json.loads(
         (model_path.parent / "integration_state.json").read_text(),
@@ -46,6 +49,7 @@ def worker(model_path, samples, scenes, denoise_strength, requests, results):
         scene_index = index % scenes
         pixels = renderers[scene_index].render(data, frame)
         index += 1
+        rendered = time.time()
         if denoise_strength:
             pixels = cv2.fastNlMeansDenoisingColored(
                 pixels, None, denoise_strength, denoise_strength, 7, 21,
@@ -56,6 +60,7 @@ def worker(model_path, samples, scenes, denoise_strength, requests, results):
             "pid": os.getpid(),
             "scene_index": scene_index,
             "pose_offset": float(shifted[0] - pose[0]),
+            "denoise_seconds": time.time() - rendered if denoise_strength else 0,
             "rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
         })
 
@@ -156,10 +161,14 @@ def main():
                 "workers": count, "samples": args.samples,
                 "benchmark_only": args.benchmark_only_allow_unadmitted,
                 "denoise_strength": args.denoise_strength,
+                "denoise_threads_per_worker": 1 if args.denoise_strength else 0,
                 "scenes_per_worker": args.scenes_per_worker,
                 "target_fps": args.target_fps, "rendered_frames": len(rows),
                 "elapsed_seconds": ended - started,
                 "render_fps": len(rows) / (ended - started),
+                "median_denoise_seconds": statistics.median(
+                    r["denoise_seconds"] for r in rows
+                ) if rows else 0,
                 "distinct_pose_offsets": sorted({round(r["pose_offset"], 6) for r in rows}),
                 "scenes_rendered_per_worker": {
                     str(pid): sorted({r["scene_index"] for r in rows if r["pid"] == pid})
