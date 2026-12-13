@@ -118,13 +118,16 @@ def build_piles(piles_root: Path, manifest: Path, model_root: Path, output: Path
     }
 
 
-def build_new_piles(pieces_root: Path, model_root: Path, output: Path, count: int, seed: int) -> dict:
+def build_new_piles(pieces_root: Path, model_root: Path, output: Path, count: int, seed: int,
+                    max_pieces: int = 60) -> dict:
     directory = output / "new_piles"
     directory.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(seed)
     items = []
     for sequence in range(count):
-        pieces = int(rng.integers(24, 81))
+        # Clamped rather than redrawn so earlier piles keep their counts. An 80-piece pile
+        # exceeded the 6 GiB container limit during generation.
+        pieces = min(int(rng.integers(24, 81)), max_pieces)
         saved = directory / f"new_{seed}_{sequence:04d}.json"
         # Finished piles take about an hour each, so a restarted build resumes from their records.
         if saved.is_file():
@@ -214,6 +217,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--piles", type=int, default=10)
     parser.add_argument("--new-piles", type=int, default=6,
                         help="Fresh piles recorded during generation")
+    parser.add_argument("--new-pile-max-pieces", type=int, default=60,
+                        help="Cap on sampled piece counts (memory scales with pieces)")
     parser.add_argument("--trajectories", type=int, default=None, help="Limit traces (default all)")
     parser.add_argument("--sections", default="trajectories,teacher,new_piles",
                         help="Also available: piles (re-run existing piles; diverges across platforms), "
@@ -236,7 +241,7 @@ def main(argv: list[str] | None = None) -> None:
         write_json(index_path, index)
     if "new_piles" in sections:
         index["new_piles"] = build_new_piles(pieces_root, piles_root / "assets" / "robot-model",
-                                             output, args.new_piles, args.seed)
+                                             output, args.new_piles, args.seed, args.new_pile_max_pieces)
         write_json(index_path, index)
     if "teacher" in sections:
         index["teacher"] = build_teacher(workspace, output)
