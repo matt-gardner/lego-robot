@@ -121,6 +121,16 @@ function newPileCard(item) {
     item.stationarity ? el("details", {}, el("summary", {text: "Stationarity"}), el("pre", {text: JSON.stringify(item.stationarity, null, 1)})) : null);
 }
 
+// Why the grader rejected a run, stated from the grader's evidence.
+function rejectionSummary(name, run) {
+  const graded = run.graded || {};
+  const wrong = (graded.held_pieces || []).map(p => p.instance).filter(Boolean);
+  const claim = run.teacher_claim?.claimed_outcome;
+  const reasons = [graded.held_wrong_piece && wrong.length ? `held wrong piece: ${wrong.join(", ")}` : "graded failed",
+    claim === "success" ? "teacher claimed success" : null].filter(Boolean);
+  return `${name} (${reasons.join("; ")})`;
+}
+
 function teacherRun(name, run, taskId) {
   const claim = run.teacher_claim ? run.teacher_claim.claimed_outcome : run.scripted_claim ? (run.scripted_claim.success ? "success" : "failed") : null;
   const reason = run.teacher_claim?.reason || run.scripted_claim?.reason;
@@ -160,7 +170,7 @@ function renderTeacher(section) {
     return el("article", {class: "card"},
       el("h3", {text: `${task.spec} · ${task.piece_count} pieces`}), reviewId(`teacher:${section.run}/${task.spec}`),
       el("p", {text: task.instruction}),
-      rejected.length ? el("p", {text: `Rejected (not shown): ${rejected.join(", ")}`}) : null,
+      rejected.length ? el("p", {text: `Rejected (not shown): ${rejected.map(name => rejectionSummary(name, task.runs[name])).join("; ")}`}) : null,
       el("div", {class: "card-grid"}, accepted.map(([name, run]) => teacherRun(name, run, `teacher:${section.run}/${task.spec}`))));
   }));
 }
