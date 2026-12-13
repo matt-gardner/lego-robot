@@ -476,6 +476,21 @@ def remove_view_walls(sim) -> None:
     mujoco.mj_forward(sim.model, sim.data)
 
 
+def pin_workspace_statistic(robot: ET.Element, model_root: Path) -> None:
+    """Fix stat.extent/center to the robot workspace.
+
+    MuJoCo derives them from spawn poses, and pieces parked at x = 10 + index m would
+    otherwise inflate extent to tens of metres, pushing extent-relative near planes past the pile.
+    """
+    base = mujoco.MjModel.from_xml_path(str(model_root / "so101.xml"))
+    for node in robot.findall("statistic"):
+        robot.remove(node)
+    ET.SubElement(robot, "statistic", {
+        "extent": repr(float(base.stat.extent)),
+        "center": " ".join(repr(float(value)) for value in base.stat.center),
+    })
+
+
 def generate_scene(catalog_path: Path, output: Path, *, seed: int, sequence: int,
                    count: int, color_mode: str, model_root: Path = MODEL_ROOT,
                    airborne: bool = False, full_catalog: bool = False,
@@ -503,6 +518,7 @@ def generate_scene(catalog_path: Path, output: Path, *, seed: int, sequence: int
                 size = ET.SubElement(robot.getroot(), "size")
             size.attrib.clear()
             size.set("memory", "1G")
+            pin_workspace_statistic(robot.getroot(), model_root)
             world = robot.getroot().find("worldbody")
             if world is None:
                 raise ValueError("Robot model lacks worldbody")

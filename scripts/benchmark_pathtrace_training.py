@@ -134,10 +134,8 @@ def main() -> None:
     else:
         # Saved pile scene: replay a sweep of the arm over the settled pile.
         model = mujoco.MjModel.from_binary_path(str(args.scene_mjb))
-        # Saved pile models can have a huge stat.extent, making near_clip (znear * extent)
-        # exceed the camera-to-pile distance; use the RL scene's clip range instead.
+        # Older pile models have an inflated stat.extent; FrameRenderer caps its near plane.
         results_extent = float(model.stat.extent)
-        model.stat.extent = 1.375
         settled = np.asarray(json.loads(
             (args.scene_mjb.parent / "integration_state.json").read_text())["qpos"])
         # Arm pose found by kinematic search to aim the wrist camera at the pile centre.

@@ -7,7 +7,9 @@ import numpy as np
 import pytest
 
 from so101.pathtrace_pile import DEFAULT_PROFILE
-from so101.pathtrace_recordings import FrameRenderer, cad_render_xml, eligible, restore_pose, visible_geoms
+from so101.pathtrace_recordings import (
+    MAXIMUM_NEAR_CLIP_M, FrameRenderer, cad_render_xml, eligible, near_clip, restore_pose, visible_geoms,
+)
 
 
 def test_date_selection_uses_pacific_midnight_not_utc_date():
@@ -100,3 +102,12 @@ def test_reused_mesh_render_matches_rebuild_after_motion_and_material_changes():
         mesh_object = cached.mesh_objects[geom][0]
         previous = actual
     assert reference.mesh_objects == {}
+
+
+def test_near_clip_caps_parked_body_extent_but_keeps_workspace_value():
+    model = mujoco.MjModel.from_xml_string("<mujoco/>")
+    model.vis.map.znear = .01
+    model.stat.extent = 1.375
+    assert near_clip(model) == pytest.approx(.01375)
+    model.stat.extent = 89.3
+    assert near_clip(model) == MAXIMUM_NEAR_CLIP_M

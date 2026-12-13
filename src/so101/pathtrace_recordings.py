@@ -131,6 +131,14 @@ def visible_geoms(model) -> list[int]:
     ]
 
 
+MAXIMUM_NEAR_CLIP_M = .02
+
+
+def near_clip(model) -> float:
+    """Extent-relative near plane, capped because parked bodies can inflate stat.extent."""
+    return min(float(model.vis.map.znear * model.stat.extent), MAXIMUM_NEAR_CLIP_M)
+
+
 class FrameRenderer:
     def __init__(self, model, profile: dict, *, variant: str = "llvm_ad_rgb",
                  reuse_meshes: bool = False):
@@ -176,7 +184,7 @@ class FrameRenderer:
             "integrator": {"type": "path", "max_depth": profile["max_depth"], "rr_depth": 5},
             "sensor": {
                 "type": "perspective", "fov": float(model.cam_fovy[camera]), "fov_axis": "y",
-                "near_clip": float(model.vis.map.znear * model.stat.extent),
+                "near_clip": near_clip(model),
                 "far_clip": float(model.vis.map.zfar * model.stat.extent),
                 "to_world": transform.look_at(origin=origin, target=origin - rotation[:, 2],
                                              up=rotation[:, 1]),

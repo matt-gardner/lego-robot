@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import threading
 from types import SimpleNamespace
+import xml.etree.ElementTree as ET
 
 import mujoco
 import numpy as np
@@ -612,3 +613,21 @@ def test_obstacles_are_deterministic_and_reach_the_drop_region():
             assert low[2] >= generator.TABLE_Z - 1e-9
             assert np.hypot(*(np.clip((.22, 0.), low[:2], high[:2]) - (.22, 0.))) < .05
     assert kinds == set(generator.OBSTACLE_KINDS)
+
+
+def test_parked_pieces_do_not_inflate_pinned_workspace_extent(tmp_path):
+    (tmp_path / "so101.xml").write_text(
+        '<mujoco><worldbody><geom type="box" size=".3 .3 .01"/></worldbody></mujoco>')
+    robot = ET.fromstring((tmp_path / "so101.xml").read_text())
+    generator.pin_workspace_statistic(robot, tmp_path)
+    world = robot.find("worldbody")
+    for index in range(80):
+        body = ET.SubElement(world, "body", {"pos": f"{10 + index} 0 1"})
+        ET.SubElement(body, "freejoint")
+        ET.SubElement(body, "geom", {"type": "sphere", "size": ".005"})
+    unpinned = ET.fromstring(ET.tostring(robot))
+    unpinned.remove(unpinned.find("statistic"))
+    base = mujoco.MjModel.from_xml_path(str(tmp_path / "so101.xml"))
+    assert mujoco.MjModel.from_xml_string(ET.tostring(unpinned, encoding="unicode")).stat.extent > 40
+    assert mujoco.MjModel.from_xml_string(
+        ET.tostring(robot, encoding="unicode")).stat.extent == pytest.approx(base.stat.extent)
