@@ -56,6 +56,10 @@ def test_unadmitted_benchmark_is_explicit_and_quarantined(monkeypatch, tmp_path,
     ])
     with pytest.raises(ValueError, match="inside outputs/"):
         trainer.main()
+    output.mkdir()
+    monkeypatch.setattr(sys, "argv", argv + ["--benchmark-only-allow-unadmitted"])
+    with pytest.raises(ValueError, match="fresh throughput"):
+        trainer.main()
 
 
 @pytest.mark.parametrize("full_state", [False, True])

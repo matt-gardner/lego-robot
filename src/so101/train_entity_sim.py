@@ -502,7 +502,10 @@ def train(
         if any(not path.resolve().is_relative_to(benchmark_root.resolve())
                or path.resolve() == benchmark_root.resolve() for path in destinations):
             raise ValueError("Benchmark-only checkpoints must stay inside outputs/")
-        if resume is not None or validation_split is not None or initialize_only:
+        if (
+            resume is not None or validation_split is not None or initialize_only or output.exists()
+            or training_state is not None and training_state.exists()
+        ):
             raise ValueError("Benchmark-only unadmitted data requires fresh throughput training")
         logging.getLogger(__name__).warning(
             "BENCHMARK ONLY: allowing unadmitted data; checkpoints are not training artifacts",
