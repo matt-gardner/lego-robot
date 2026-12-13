@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en" data-base-path=""><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Data review</title><link rel="stylesheet" href="dashboard.css"><link rel="stylesheet" href="review.css"></head>
+<body><!-- dashboard-header -->
+<main>
+<p id="status" role="status"></p>
+<nav class="review-sections"><a href="#trajectories">Task trajectories</a><a href="#piles">Pile creation</a><a href="#parts">Parts</a><a href="#qc-proposal">Part QC proposal</a></nav>
+<section id="trajectories"><h2>Task trajectories</h2>
+<div id="trajectory-notes" class="notes"></div>
+<label>Pile <select id="pile-select"></select></label>
+<div id="trajectory-list"></div></section>
+<section id="piles"><h2>Pile creation</h2><div id="pile-notes" class="notes"></div><div id="pile-list" class="card-grid"></div></section>
+<section id="parts"><h2>Parts</h2><div id="part-notes" class="notes"></div><div id="part-list"></div></section>
+<section id="qc-proposal"><h2>Part QC proposal</h2>
+<p>Import QC (<code>lego_parts_catalog.qualify</code>, version <code>table-shell-v5-zup</code>) currently checks:</p>
+<ul>
+<li>The MJCF compiles to exactly one free body; LDraw→MuJoCo frame and 0.4 mm/LDU scale (3005 reference brick measures 8×8×11.2 mm).</li>
+<li>Plausible dimensions (0.1 mm–1 m) and a positive closed-surface volume no larger than the bounding box.</li>
+<li>Three 4 mm drops onto a table (upright, on side, upside down), 3 s each: finite dynamics, no MuJoCo warnings, ≥100 contact steps, final speed ≤ 0.02, table penetration ≤ 1 mm.</li>
+</ul>
+<p>It does <strong>not</strong> check, and we propose adding:</p>
+<ol>
+<li><strong>Visual vs collision match</strong> — collision is one thin prism per visual triangle, so shapes match by construction; check this explicitly (bounding boxes and sampled surface distance) so converter changes cannot silently diverge. This page shows the bounds comparison.</li>
+<li><strong>Cavities</strong> — collision is a ±0.02 mm surface shell, so cavities stay open (not convex-hull filled), but nothing tests that a part can actually rest inside another part's cavity or that thin shells are not tunnelled through. Add a small "drop a 1×1 into a 2×4 underside" fixture per family.</li>
+<li><strong>Part–part contact</strong> — only part–table contact is qualified. Add paired drops (part onto a reference brick and vice versa) checking penetration, jitter and settle time; stud clutch/interlocking is explicitly out of scope today.</li>
+<li><strong>Higher drops</strong> — only 4 mm; piles drop pieces from much higher. Add 5–10 cm drops at random orientations checking for tunnelling through the table and energy blow-ups.</li>
+<li><strong>Graspability</strong> — none. Add a cheap SO-101 gripper-closure probe (fits within jaw opening, closure holds the part under small lift) to flag parts the robot can never pick.</li>
+<li><strong>Reproducibility</strong> — this page re-runs qualify() on this machine; some flat parts end in a different final pose than the stored catalog run (chaotic contact, cross-platform float differences). QC should assert on settled properties, not exact poses.</li>
+<li><strong>Mass/inertia</strong> — mass uses the closed-surface volume, inertia a bounding box; hollow parts get box inertia. Flag parts whose fill ratio is low.</li>
+</ol>
+</section>
+</main>
+<script src="review.js"></script></body></html>

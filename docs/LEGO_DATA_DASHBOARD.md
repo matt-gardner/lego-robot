@@ -82,6 +82,34 @@ and no invented box. Coordinate-generation provenance binds the scene files,
 camera and retained image digest. These are TRAIN-start visualizations, not
 policy observations, expert references, SFT qualification or proof of competence.
 
+## Data review tab
+
+`/review` shows small, precomputed samples for judging data quality; it has no
+feedback widgets. `python -m so101.review_build --workspace <data workspace>`
+(with `MUJOCO_GL=egl`, `--extra simulation`) writes `review/index.json` and media
+under `<workspace>/review` (override with `--output`; the server reads
+`--review-root`, default `<workspace>/review`). Sampling is deterministic for
+`--seed`. The server never renders; it only serves contained `.mp4/.png/.jpg`
+files from the review root.
+
+- **Task trajectories** — every distinct recorded SFT trace, grouped by pile:
+  the training path-traced wrist frame (where admitted) beside MuJoCo preview
+  wrist and overview cameras replayed from the recorded `qpos`. Current data is a
+  grasp approach/closure window only; no full-task or assisted-RL trajectories
+  are recorded, and the page says so.
+- **Pile creation** — piles made by the current `pile_task_generator.py` are
+  re-run from their saved plan and recorded. A video is kept only when the
+  replay reproduces the saved settled state (all `qpos` within 1e-6 and equal
+  settle time); otherwise the mismatch is shown with the saved render. Airborne
+  piles are chaotic, so cross-platform float differences (e.g. aarch64 vs the
+  generation host) make replays diverge.
+- **Parts** — verified parts sampled across families: visual-mesh vs collision
+  renders, drop videos recorded from a fresh `qualify()` run, the stored
+  qualification metrics and derived flags. The page includes the part-QC
+  proposal (what `qualify()` checks and what it does not).
+
+Publish review files 0644 and directories 0755 (the builder does this).
+
 ## Migration and cleanup
 
 `scripts/import_current_dashboard.py` imports a pinned complete live inventory

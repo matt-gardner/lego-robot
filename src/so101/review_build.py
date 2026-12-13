@@ -1,0 +1,172 @@
+"""Precompute the dashboard Review tab: sampled trajectories, pile replays and part QC.
+
+Writes ``<review-root>/index.json`` plus media under ``trajectories/``, ``piles/`` and
+``parts/``. Sampling is deterministic for a given ``--seed``. Nothing is rendered on request
+by the dashboard; it only serves these files read-only.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+
+from so101 import pile_task_generator, review_parts, review_piles, review_trajectories
+
+RENDER_NOTE = ("Review videos use MuJoCo's fast rasterizer (cheap preview settings), not the "
+               "path-traced photoreal renderer used for training. Panels labelled TRAINING show "
+               "the actual photoreal frames used for SFT where they exist.")
+
+
+def write_json(path: Path, value) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(value, indent=1, default=float))
+    temporary.chmod(0o644)
+    temporary.replace(path)
+
+
+def task_summary(piles_root: Path, pile: str | None, key: str | None) -> dict | None:
+    if not pile or not key:
+        return None
+    path = piles_root / pile / "tasks" / f"{key}.json"
+    if not path.is_file():
+        return None
+    task = json.loads(path.read_text())
+    keep = ("task_id", "kind", "instruction", "target", "target_part_id", "difficulty",
+            "success", "assistance", "assistance_checkpoints", "tags")
+    return {key: task[key] for key in keep if key in task}
+
+
+def build_trajectories(piles_root: Path, output: Path, limit: int | None) -> dict:
+    directory = output / "trajectories"
+    directory.mkdir(parents=True, exist_ok=True)
+    records = review_trajectories.discover(piles_root)
+    records.sort(key=lambda record: (not record["training_admission"], record["pile_id"] or "", record["id"]))
+    if limit is not None:
+        records = records[:limit]
+    for record in records:
+        started = time.monotonic()
+        try:
+            record.update(review_trajectories.render_trajectory(
+                record, piles_root, directory / f"{record['id']}.mp4"))
+        except Exception as error:  # surfaced in the UI rather than aborting the build
+            record["render_error"] = f"{type(error).__name__}: {error}"
+        record["render_seconds"] = time.monotonic() - started
+        record["task_detail"] = task_summary(piles_root, record["pile_id"], record["task_key"])
+        print(f"trajectory {record['id']} {record['pile_id']} {record.get('video') or record.get('render_error')}",
+              flush=True)
+    photoreal = sum(record["training_admission"] for record in records)
+    return {
+        "items": records, "count": len(records), "photoreal_admitted": photoreal,
+        "render_note": RENDER_NOTE,
+        "coverage_notes": [
+            "Recorded trajectories exist only for the continuous-grasp SFT collection: a grasp "
+            "approach/closure window, not a full pick-and-place task.",
+            "No full-task (lift/transport/place) trajectories have been recorded for any pile.",
+            "No assisted-RL trajectories or assistance levels are recorded; pile task files carry "
+            "assistance checkpoints but no assistance values.",
+            f"{photoreal} of {len(records)} distinct traces have path-traced photoreal wrist frames "
+            "admitted to training; the rest show a MuJoCo preview only.",
+        ],
+    }
+
+
+def build_piles(piles_root: Path, manifest: Path, model_root: Path, output: Path,
+                count: int, seed: int) -> dict:
+    directory = output / "piles"
+    directory.mkdir(parents=True, exist_ok=True)
+    piles = sorted(path for path in piles_root.glob("pile_*") if (path / "scene_plan.json").is_file())
+    # Only the current generator can re-run a pile; older generators' piles are not replayable.
+    current = hashlib.sha256(Path(pile_task_generator.__file__).read_bytes()).hexdigest()
+    eligible = [path for path in piles if json.loads((path / "problem.json").read_text()).get(
+        "generator_sha256") == current] if all((path / "problem.json").is_file() for path in piles) else []
+    skipped = len(piles) - len(eligible)
+    piles = eligible or piles
+    rng = np.random.default_rng(seed)
+    chosen = sorted(rng.choice(len(piles), size=min(count, len(piles)), replace=False).tolist())
+    items = []
+    for index in chosen:
+        pile = piles[index]
+        try:
+            item = review_piles.replay_pile(pile, manifest, model_root, directory / f"{pile.name}.mp4")
+        except Exception as error:
+            item = {"pile_id": pile.name, "status": "error", "reason": f"{type(error).__name__}: {error}"}
+        saved = pile / "rendered.png"
+        if saved.is_file():
+            shutil.copyfile(saved, directory / f"{pile.name}-saved.png")
+            (directory / f"{pile.name}-saved.png").chmod(0o644)
+            item["saved_image"] = f"{pile.name}-saved.png"
+        print(f"pile {pile.name} {item['status']} {item.get('reason') or ''}", flush=True)
+        items.append(item)
+    return {
+        "items": items, "count": len(items), "not_replayable_older_generator": skipped,
+        "tolerance": review_piles.REPLAY_TOLERANCE,
+        "policy": ("A settling video is shown only when re-running the generator reproduces the saved "
+                   "settled state (every qpos within tolerance and identical settle time). Otherwise "
+                   "the mismatch is reported and only the saved settled render is shown."),
+        "render_note": RENDER_NOTE,
+    }
+
+
+def build_parts(pieces_root: Path, output: Path, count: int, seed: int) -> dict:
+    directory = output / "parts"
+    directory.mkdir(parents=True, exist_ok=True)
+    catalog = review_parts.load_catalog_json(pieces_root)
+    items = []
+    for entry in review_parts.sample_parts(catalog, count, seed):
+        try:
+            item = review_parts.review_part(entry, pieces_root, directory)
+        except Exception as error:
+            item = {"part_id": entry["part_id"], "description": entry.get("description"),
+                    "error": f"{type(error).__name__}: {error}"}
+        print(f"part {entry['part_id']} {item.get('error') or 'ok'}", flush=True)
+        items.append(item)
+    counts = catalog.get("status_counts") or {}
+    return {"items": items, "count": len(items), "catalog_status_counts": counts,
+            "catalog_id": catalog.get("catalog_id"), "render_note": RENDER_NOTE}
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--workspace", type=Path, required=True,
+                        help="Data workspace containing pieces/ and piles/")
+    parser.add_argument("--output", type=Path, help="Review root (default <workspace>/review)")
+    parser.add_argument("--seed", type=int, default=20260511)
+    parser.add_argument("--parts", type=int, default=20)
+    parser.add_argument("--piles", type=int, default=10)
+    parser.add_argument("--trajectories", type=int, default=None, help="Limit traces (default all)")
+    parser.add_argument("--sections", default="trajectories,piles,parts")
+    args = parser.parse_args(argv)
+    os.environ.setdefault("MUJOCO_GL", "egl")
+    workspace = args.workspace.resolve()
+    output = (args.output or workspace / "review").resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    piles_root, pieces_root = workspace / "piles", workspace / "pieces"
+    index_path = output / "index.json"
+    index = json.loads(index_path.read_text()) if index_path.is_file() else {}
+    sections = set(args.sections.split(","))
+    if "trajectories" in sections:
+        index["trajectories"] = build_trajectories(piles_root, output, args.trajectories)
+        write_json(index_path, index)
+    if "piles" in sections:
+        index["piles"] = build_piles(piles_root, pieces_root / "catalog.json",
+                                     piles_root / "assets" / "robot-model", output, args.piles, args.seed)
+        write_json(index_path, index)
+    if "parts" in sections:
+        index["parts"] = build_parts(pieces_root, output, args.parts, args.seed)
+    index.update(schema_version=1, seed=args.seed,
+                 generated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
+    write_json(index_path, index)
+    for path in output.rglob("*"):
+        path.chmod(0o755 if path.is_dir() else 0o644)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,14 @@
+main{max-width:1500px;margin:auto;padding:20px}
+.review-sections{display:flex;gap:16px;margin:8px 0 20px}.review-sections a{color:inherit}
+section{margin:28px 0}h2{border-bottom:1px solid #8886;padding-bottom:6px}
+.notes p{margin:6px 0;padding:8px 10px;border-left:4px solid #ffb020;background:#ffb0201a}
+.card{border:1px solid #8886;border-radius:10px;padding:14px;margin:14px 0;min-width:0}
+.card h3{margin:0 0 6px;font-size:17px}.card video,.card img{display:block;max-width:100%;height:auto;border-radius:6px;background:#000}
+.card-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(460px,1fr));gap:14px}
+.badge{display:inline-block;border-radius:5px;padding:2px 7px;margin:2px 4px 2px 0;font-size:12px;background:#8883}
+.badge.good{background:#2a8a4a55}.badge.bad{background:#c0392b66}.badge.warn{background:#e6a11766}
+.mismatch{border:2px solid #c0392b;border-radius:8px;padding:8px 10px;background:#c0392b1a}
+table{border-collapse:collapse;width:100%;margin:8px 0;font-size:13px}td,th{text-align:left;padding:5px 7px;border-bottom:1px solid #8885}
+.drops{display:flex;gap:8px;flex-wrap:wrap}.drops video{width:320px}
+details summary{cursor:pointer}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto;font-size:12px}
+label{display:inline-block;margin:8px 0}

@@ -533,12 +533,14 @@ def dashboard_header(path: str) -> str:
         "/examples": ("RECORDINGS", "Recorded examples"),
         "/buckets": ("DATA BUCKETS", "Data buckets"),
         "/design": ("DESIGN", "Component designs"),
+        "/review": ("REVIEW", "Data review"),
     }
     section, title = pages[path]
     links = "".join(
         f'<a href="{route}"' + (' aria-current="page"' if route == path else "") + f'>{label}</a>'
         for route, label in (("/lego", "Parts"), ("/data", "Data"), ("/buckets", "Data buckets"),
-                             ("/examples", "Recorded examples"), ("/", "Training"), ("/design", "Design"))
+                             ("/examples", "Recorded examples"), ("/", "Training"), ("/design", "Design"),
+                             ("/review", "Review"))
     )
     status = ('<div class="connection"><span id="connection">Connecting</span>'
               '<span id="updated"></span></div>') if path == "/" else ""
@@ -553,7 +555,8 @@ def make_server(root: Path, host: str, port: int, base_path: str = "",
                 notice: str = "", lego_catalog_root: Path | None = None,
                 lego_episode_root: Path | None = None,
                 bucket_dashboard_root: Path | None = None,
-                cache_buckets: bool = False) -> ThreadingHTTPServer:
+                cache_buckets: bool = False,
+                review_root: Path | None = None) -> ThreadingHTTPServer:
     base_path = base_path.rstrip("/")
     if not re.fullmatch(r"(?:/[A-Za-z0-9_-]+)*", base_path):
         raise ValueError("Base path must contain only slash-separated letters, digits, _ or -")
@@ -562,6 +565,7 @@ def make_server(root: Path, host: str, port: int, base_path: str = "",
     lego_browser = LegoDataBrowser(root.resolve().parent, lego_catalog_root, lego_episode_root)
     browser.curriculum = lego_browser
     buckets = BucketDashboard(bucket_dashboard_root or root.resolve().parent / "data" / "bucket_dashboard")
+    review = (review_root or root.resolve().parent / "review").resolve()
     assets = {
         "/": ("index.html", "text/html; charset=utf-8"),
         "/dashboard.js": ("dashboard.js", "text/javascript; charset=utf-8"),
@@ -579,6 +583,9 @@ def make_server(root: Path, host: str, port: int, base_path: str = "",
         "/buckets.css": ("buckets.css", "text/css; charset=utf-8"),
         "/design": ("design.html", "text/html; charset=utf-8"),
         "/design.css": ("design.css", "text/css; charset=utf-8"),
+        "/review": ("review.html", "text/html; charset=utf-8"),
+        "/review.js": ("review.js", "text/javascript; charset=utf-8"),
+        "/review.css": ("review.css", "text/css; charset=utf-8"),
     }
 
     class Handler(BaseHTTPRequestHandler):
@@ -678,6 +685,23 @@ def make_server(root: Path, host: str, port: int, base_path: str = "",
                 except OSError as error:
                     LOGGER.exception("Cannot read training data")
                     self.respond(500, {"error": f"Cannot read training data: {error}"})
+            elif path == "/api/review":
+                index = review / "index.json"
+                if index.is_file():
+                    self.send_body(200, index.read_bytes(), "application/json")
+                else:
+                    self.respond(404, {"error": f"No review data has been generated in {review.name}/"})
+            elif path == "/api/review/media":
+                name = parse_qs(urlsplit(self.path).query).get("path", [""])[0]
+                media = (review / name).resolve()
+                types = {".mp4": "video/mp4", ".png": "image/png", ".jpg": "image/jpeg"}
+                if (not name or not media.is_relative_to(review) or media.suffix.lower() not in types
+                        or not media.is_file()):
+                    self.respond(404, {"error": "Review media not found"})
+                elif media.suffix.lower() == ".mp4":
+                    self.send_movie(media)
+                else:
+                    self.send_body(200, media.read_bytes(), types[media.suffix.lower()])
             elif path == "/api/runs":
                 self.respond(200, {
                     "runs": store.catalog(),
@@ -799,6 +823,8 @@ def main() -> None:
                         help="Read-only directory containing immutable episode SQLite releases")
     parser.add_argument("--bucket-dashboard-root", type=Path,
                         help="Read-only directory containing the current.sqlite3 dashboard store")
+    parser.add_argument("--review-root", type=Path,
+                        help="Read-only review media from so101.review_build (default <workspace>/review)")
     args = parser.parse_args()
     if not args.root.is_dir():
         parser.error(f"Run directory does not exist: {args.root}")
@@ -806,7 +832,7 @@ def main() -> None:
     try:
         server = make_server(args.root, args.host, args.port, args.base_path, args.notice,
                              args.lego_catalog_root, args.lego_episode_root, args.bucket_dashboard_root,
-                             cache_buckets=True)
+                             cache_buckets=True, review_root=args.review_root)
     except ValueError as error:
         parser.error(str(error))
     print(f"RL dashboard: http://{args.host}:{server.server_port}{args.base_path.rstrip('/')}/",

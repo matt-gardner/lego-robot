@@ -1,0 +1,51 @@
+import json
+import threading
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+import pytest
+
+from so101.rl_dashboard import make_server
+
+
+@pytest.fixture
+def review_server(tmp_path):
+    review = tmp_path / "review"
+    (review / "piles").mkdir(parents=True)
+    (review / "index.json").write_text(json.dumps({"schema_version": 1, "piles": {"items": []}}))
+    (review / "piles/pile_0001.mp4").write_bytes(b"0123456789")
+    (tmp_path / "secret.png").write_bytes(b"secret")
+    runs = tmp_path / "outputs"
+    runs.mkdir()
+    server = make_server(runs, "127.0.0.1", 0, "/lego-robot", review_root=review)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/lego-robot"
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join()
+
+
+def test_review_page_index_and_ranged_media(review_server):
+    with urlopen(review_server + "/review") as response:
+        page = response.read().decode()
+    assert 'data-base-path="/lego-robot"' in page
+    assert 'href="/lego-robot/review" aria-current="page"' in page
+    assert '<script src="review.js">' in page
+    with urlopen(review_server + "/lego") as response:
+        assert 'href="/lego-robot/review"' in response.read().decode()
+    with urlopen(review_server + "/api/review") as response:
+        assert json.load(response)["schema_version"] == 1
+    request = Request(review_server + "/api/review/media?path=piles/pile_0001.mp4",
+                      headers={"Range": "bytes=2-4"})
+    with urlopen(request) as response:
+        assert response.status == 206 and response.read() == b"234"
+
+
+@pytest.mark.parametrize("name", ["../secret.png", "index.json", "piles/missing.mp4", ""])
+def test_review_media_is_contained_to_review_media(review_server, name):
+    with pytest.raises(HTTPError) as caught:
+        urlopen(review_server + "/api/review/media?path=" + name)
+    assert caught.value.code == 404
