@@ -26,8 +26,7 @@
         <a href="#parts">08 · Parts &amp; collision models</a>
         <a href="#piles">09 · Piles &amp; task data</a>
         <a href="#rendering">10 · Rendering &amp; cameras</a>
-        <a href="#recognition">11 · Recognition</a>
-        <a href="#explorer">12 · Data explorer</a>
+        <a href="#explorer">11 · Data explorer</a>
       </nav>
       <p class="design-note">Read top-down: the goal, the system that achieves it, how its learned part is built, trained and fed with data, and what still needs agreement.</p>
       <p class="design-note">Reviewed 13 December 2026.<br>Design intent and evidence boundaries, not a live progress report.</p>
@@ -105,7 +104,11 @@
         <h3>How it runs</h3>
         <p>Each step predicts 16 actions; the controller executes the first few (initially 4), takes a new frame and predicts again. The model sees only what the real robot would see (wrist camera and joint state); simulator ground truth is never an input.</p>
         <div class="design-acceptance"><h3>What good looks like</h3><p>Given a box around one piece among distractors, the model moves the arm to that piece, not a similar-looking neighbour, and completes the skill on held-out scenes.</p></div>
-        <footer class="design-sources">Source map: <a href="https://github.com/matt-gardner/lego-robot/blob/main/docs/CONTROL_MODEL_PLAN.md">Control-model plan</a> · <code>control_model/</code></footer>
+        <h3 id="recognition">Future direction: piece recognition</h3>
+        <p>Not part of the current model. A recognition component would map a selected image region to a catalog part identity (and broader family), which could help the planner choose targets (“all 2×4 bricks”) or give the arm model part-aware grasps. It would not choose motor commands or establish that a part is graspable, and a ranking score is not calibrated confidence.</p>
+        <p>Experiments so far compare a target crop’s features against several canonical rendered views per catalog part, with optional family/kind heads. Earlier whole-scene experiments collapsed to predicting the majority class; that accuracy is a failure baseline. The prepared follow-on uses aspect-preserving target crops, identity-balanced sampling and a frozen visual backbone with a learned projection; it first proves a tiny training subset can be fitted, then selects on development data and evaluates the held-out test once.</p>
+        <p>Splits group related piles and duplicate imagery so the unit of independence is the source family, not a crop. Report per-identity support, prediction distribution, exact-ID top-k, macro and micro accuracy, seen versus unseen identities, against majority baselines. Integrate into the system only if it works beyond frequent IDs and memorized scenes and then measurably improves target selection or manipulation.</p>
+        <footer class="design-sources">Source map: <a href="https://github.com/matt-gardner/lego-robot/blob/main/docs/CONTROL_MODEL_PLAN.md">Control-model plan</a> · <code>control_model/</code> · <a href="https://github.com/matt-gardner/lego-robot/blob/main/docs/PIECE_CLASSIFIER_DESIGN.md">Recognition experiment design</a> · Work project “LEGO Recognition”</footer>
       </article>
 
       <article id="training" class="design-document" aria-labelledby="training-title">
@@ -150,7 +153,7 @@
       <article id="status" class="design-document" aria-labelledby="status-title">
         <header><span class="design-number">06 / Reality check</span><h2 id="status-title">Where we are</h2><p class="design-deck">What exists, measured against the design above.</p></header>
         <ul>
-          <li><strong>Simulation and data foundation:</strong> exists and is the most developed part: a MuJoCo SO-101 scene, a LEGO part catalog with collision models, generated piles and tasks, rendering, and scripted grasp/push demonstrations (sections 08–12).</li>
+          <li><strong>Simulation and data foundation:</strong> exists and is the most developed part: a MuJoCo SO-101 scene, a LEGO part catalog with collision models, generated piles and tasks, rendering, and scripted grasp/push demonstrations (sections 08–11).</li>
           <li><strong>Arm model:</strong> the target-conditioned SmolVLA extension is implemented. SFT and RL experiments run in simulation; their measured results are in the Training dashboard. Nothing has yet passed the real-robot gates.</li>
           <li><strong>LM teacher:</strong> a first version exists but can only nudge single joints, so it has not produced grasps. There is no inverse kinematics or camera calibration on the real arm, and teacher runs are not saved as training data.</li>
           <li><strong>Real arm:</strong> camera observation and bounded motion work. One human-directed pickup was verified on camera (Oct 2026). No autonomous grasp yet.</li>
@@ -231,24 +234,8 @@
         <footer class="design-sources">Source map: <a href="https://github.com/matt-gardner/lego-robot/blob/main/docs/LEGO_RENDERER_REALISM.md">Appearance design</a> · <code>pile_piece_coordinates.py</code> · <code>task_image_roles.py</code> · Work project “LEGO Rendering &amp; Cameras”</footer>
       </article>
 
-      <article id="recognition" class="design-document" aria-labelledby="recognition-title">
-        <header><span class="design-number">11 / Visual understanding</span><h2 id="recognition-title">Recognition</h2><p class="design-deck">Identify a visible LEGO piece without mistaking dataset shortcuts for visual understanding.</p></header>
-        <h3>Purpose and boundary</h3>
-        <p>Recognition maps a selected visual region to a catalog identity and, where useful, a broader family or kind. It does not choose motor commands or establish that a part can be grasped. A ranking score is not calibrated confidence, and a category prediction is not automatically a safe fallback action.</p>
-        <h3>Data and model contract</h3>
-        <p>Queries come from saved piles with verified exact part labels. Camera-orbit views are multiple views of a static scene, not a history of robot motion. Group related piles, retasked derivatives and duplicate imagery before splitting training, development and test sets. The unit of independence is the source family, not an individual crop or adjacent camera view.</p>
-        <p>The documented experiment compares query features to multiple canonical rendered views per catalog identity. Family/kind heads offer additional supervision, while their heuristic labels remain distinguishable from a reviewed taxonomy. Recognition experiments do not train the manipulation action expert through an implicit action loss.</p>
-        <h3>Current design direction</h3>
-        <p>The earlier whole-scene experiments collapsed to majority-class behavior; their accuracy is a failure baseline, not a successful recognizer. The proposed follow-on isolates the final-frame target crop, preserves its aspect ratio, and balances sampling across identities. It tests a frozen visual backbone with a learned projection against the original canonical anchors. Changing both crops and sampling makes this a practical baseline, not a clean causal ablation.</p>
-        <p>First prove that a tiny training-only subset can be fitted. Then select on development data and evaluate the final held-out test once. Neither a tiny-set fit nor repeated views of one part establish generalization. The follow-on's prepared design is not a claim that execution is currently authorized or complete.</p>
-        <h3>Evaluation and decisions</h3>
-        <p>Report per-identity support, actual sampling counts, prediction distribution, exact-ID top-k, and both macro and micro accuracy. Macro gives each identity equal weight; micro weights each observation equally. Separate seen from unseen identity support and training-set fit from held-out results. Compare against majority and other simple baselines before attributing changes to architecture.</p>
-        <div class="design-acceptance"><h3>What good looks like</h3><p>Recognition works beyond frequent IDs and memorized scene families, and its failure modes are visible. Only then consider whether it improves target selection or manipulation on independently measured tasks.</p></div>
-        <footer class="design-sources">Source map: <a href="https://github.com/matt-gardner/lego-robot/blob/main/docs/PIECE_CLASSIFIER_DESIGN.md">Recognition experiment design</a> · Work project “LEGO Recognition”</footer>
-      </article>
-
       <article id="explorer" class="design-document" aria-labelledby="explorer-title">
-        <header><span class="design-number">12 / Inspection &amp; explanation</span><h2 id="explorer-title">Data Explorer</h2><p class="design-deck">Make the system understandable without creating a second, competing dataset.</p></header>
+        <header><span class="design-number">11 / Inspection &amp; explanation</span><h2 id="explorer-title">Data Explorer</h2><p class="design-deck">Make the system understandable without creating a second, competing dataset.</p></header>
         <h3>Purpose and boundary</h3>
         <p>The dashboard is the human inspection layer for catalog parts, piles, piece annotations, measurements and experiments. It should answer “what exists, how was it produced, what was measured, and what is missing?” It does not produce absent measurements, infer solvability from a picture, or start experiments because a chart looks promising.</p>
         <h3>Source of truth and publication</h3>
@@ -262,7 +249,7 @@
         <div class="design-acceptance"><h3>What good looks like</h3><p>A person can move from a claim to its actual input, protocol and outcome without knowing agent history. This Design section explains the stable boundaries; live data pages show changing counts and progress.</p></div>
         <footer class="design-sources">Source map: <a href="https://github.com/matt-gardner/lego-robot/blob/main/docs/LEGO_DATA_DASHBOARD.md">Dashboard interfaces</a> · <code>rl_dashboard.py</code> · Work project “LEGO Data Explorer”</footer>
       </article>
-      <footer class="design-end">Sections 01–07 describe the sorting system; 08–12 follow the supporting LEGO Work projects. Runtime incidents and experiment receipts belong in their live views and Work records, not in this architecture guide. <a href="#overview">Back to overview ↑</a></footer>
+      <footer class="design-end">Sections 01–07 describe the sorting system; 08–11 follow the supporting LEGO Work projects (recognition is a future direction in 03). Runtime incidents and experiment receipts belong in their live views and Work records, not in this architecture guide. <a href="#overview">Back to overview ↑</a></footer>
     </main>
   </div>
 </body>

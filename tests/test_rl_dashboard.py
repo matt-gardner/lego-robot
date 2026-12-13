@@ -764,7 +764,7 @@ def test_component_design_documents_are_linked_and_served(tmp_path, base_path):
         assert f'href="{base_path}/design.css"' in page
         assert '<!-- dashboard-header -->' not in page
         sections = ("system", "planner", "arm-model", "training", "data", "status", "decisions",
-                    "parts", "piles", "rendering", "recognition", "explorer")
+                    "parts", "piles", "rendering", "explorer")
         for component in sections:
             assert f'<article id="{component}"' in page
             assert f'href="#{component}"' in page

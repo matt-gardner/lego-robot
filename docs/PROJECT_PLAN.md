@@ -104,6 +104,14 @@ an instruction. Full schema: CONTROL_MODEL_PLAN.md, "Command contract".
 - **Runtime:** predict 16 actions, execute the first few (initially 4), take a
   new frame, predict again. Inputs are only what the real robot sees;
   simulator ground truth never enters the policy.
+- **Future direction: piece recognition.** Not part of the current model. Map
+  a selected image region to a catalog part identity/family, potentially to
+  help target selection ("all 2x4 bricks") or part-aware grasping. Earlier
+  whole-scene experiments collapsed to the majority class; the prepared
+  follow-on uses target crops, identity-balanced sampling and a frozen
+  backbone against canonical rendered views. Integrate only if it generalizes
+  beyond frequent IDs and measurably helps. See
+  [PIECE_CLASSIFIER_DESIGN.md](PIECE_CLASSIFIER_DESIGN.md).
 
 ## 4. Training the arm model
 
@@ -265,11 +273,10 @@ collision freedom or make arbitrary model actions safe.
 ## Supporting components
 
 Simulation, data and inspection infrastructure, one LEGO Work project each,
-described on the Design page (sections 08-12): parts and collision models
+described on the Design page (sections 08-11): parts and collision models
 ([LEGO_PARTS_CATALOG.md](LEGO_PARTS_CATALOG.md)), piles and task data
 ([LEGO_CURRICULUM.md](LEGO_CURRICULUM.md)), rendering and cameras
-([LEGO_RENDERER_REALISM.md](LEGO_RENDERER_REALISM.md)), recognition
-([PIECE_CLASSIFIER_DESIGN.md](PIECE_CLASSIFIER_DESIGN.md)) and the data
+([LEGO_RENDERER_REALISM.md](LEGO_RENDERER_REALISM.md)) and the data
 explorer ([LEGO_DATA_DASHBOARD.md](LEGO_DATA_DASHBOARD.md)).
 
 ## References
