@@ -217,6 +217,28 @@ def held_diagnostics(sim, initial: dict, target: str, min_lift_m: float = .02) -
             {entry["instance"] for entry in held}}
 
 
+ROLE_COLORS_BGR = {"object": (255, 0, 255), "target": (255, 0, 255), "destination": (0, 160, 0)}
+
+
+def draw_role_box(image: np.ndarray, role: str, box: dict) -> None:
+    """Draw one planner command box (as returned by SkillArm.entity_box) onto a BGR image in place.
+
+    Shared by teacher observations and review videos. Boxes are in the image's own pixel frame.
+    An occluded entity is drawn as a label only, so its absence is explicit.
+    """
+    color = ROLE_COLORS_BGR.get(role.split()[0], (255, 0, 255))
+    def text(label, at):
+        cv2.putText(image, label, at, cv2.FONT_HERSHEY_SIMPLEX, .45, (255, 255, 255), 3, cv2.LINE_AA)
+        cv2.putText(image, label, at, cv2.FONT_HERSHEY_SIMPLEX, .45, color, 1, cv2.LINE_AA)
+    if not box.get("visible"):
+        text(f"{role}: not visible", (image.shape[1] - 190, image.shape[0] - 10))
+        return
+    (cx, cy), long_side = box["center_px"], box["long_side_px"]
+    rect = ((cx, cy), (long_side, box["short_side_px"]), box["long_axis_angle_deg_image"])
+    cv2.polylines(image, [np.intp(cv2.boxPoints(rect))], True, color, 2)
+    text(role, (int(cx) - 20, int(cy - long_side / 2) - 8))
+
+
 def finish_episode(sim: RecordingSimulation, directory: Path, *, source: str, task: dict,
                    initial: dict, extra: dict) -> dict:
     """Write standard episode files, video and graded metrics for a finished recording."""
@@ -268,6 +290,8 @@ class SkillArm:
         self.view = mujoco.Renderer(model, height=VIEW_SHAPE[0], width=VIEW_SHAPE[1])
         self.label = None
         self.stopped = False
+        # (role, entity) pairs re-detected and drawn on every observation image.
+        self.overlay: list[tuple[str, str]] = []
 
     def close(self) -> None:
         for renderer in (self.view, self.label):
@@ -335,7 +359,9 @@ class SkillArm:
                 "long_axis_angle_deg_image": round(((angle + 90) % 180) - 90, 1),
                 "bbox_xyxy_px": [x, y, x + bw, y + bh], "visible_pixels": int(mask.sum())}
 
-    def annotated_jpeg(self, name: str, boxes: list[tuple[str, dict]] = ()) -> bytes:
+    def annotated_jpeg(self, name: str, boxes: list[tuple[str, dict]] | None = None) -> bytes:
+        if boxes is None:
+            boxes = [(role, self.entity_box(name, entity)) for role, entity in self.overlay]
         image = cv2.cvtColor(self.render(name), cv2.COLOR_RGB2BGR)
         height, width = image.shape[:2]
         def text(label: str, at: tuple[int, int], color=(0, 0, 0), scale=.38) -> None:
@@ -354,11 +380,7 @@ class SkillArm:
                 cv2.drawMarker(image, tuple(round(value) for value in tool), (0, 255, 255),
                                cv2.MARKER_CROSS, 14, 1)
         for role, box in boxes:
-            if box.get("visible"):
-                (cx, cy), long_side = box["center_px"], box["long_side_px"]
-                rect = ((cx, cy), (long_side, box["short_side_px"]), box["long_axis_angle_deg_image"])
-                cv2.polylines(image, [np.intp(cv2.boxPoints(rect))], True, (255, 0, 255), 2)
-                text(role, (int(cx) - 20, int(cy - box["long_side_px"] / 2) - 8), (160, 0, 160), .45)
+            draw_role_box(image, role, box)
         ok, encoded = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 88])
         if not ok:
             raise RuntimeError("Cannot encode teacher view")

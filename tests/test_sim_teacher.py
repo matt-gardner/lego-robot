@@ -51,6 +51,17 @@ def test_held_diagnostics_flags_wrong_piece(monkeypatch):
     assert skills.held_diagnostics(Sim(), initial, "a")["held_wrong_piece"] is False
 
 
+def test_draw_role_box_marks_visible_and_missing_targets():
+    from so101.sim_skills import draw_role_box
+    image = np.zeros((480, 640, 3), np.uint8)
+    draw_role_box(image, "object", {"visible": True, "center_px": [320, 240], "long_side_px": 60,
+                                    "short_side_px": 20, "long_axis_angle_deg_image": 30})
+    assert (image[200:280, 280:360] == (255, 0, 255)).all(axis=2).any()
+    missing = np.zeros_like(image)
+    draw_role_box(missing, "object", {"visible": False})
+    assert missing[440:, 400:].any() and not missing[:400].any()
+
+
 def test_budget_bounds():
     TeacherBudget().validate()
     with pytest.raises(ValueError):
