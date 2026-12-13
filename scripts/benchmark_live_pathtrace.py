@@ -1,6 +1,7 @@
 """Measure persistent Metal renderer queues concurrently with local MPS SFT."""
 import argparse
 import json
+import logging
 import multiprocessing as mp
 import os
 from pathlib import Path
@@ -71,8 +72,16 @@ def main():
     parser.add_argument("--target-fps", type=float, default=60)
     parser.add_argument("--steps", type=int, default=12)
     parser.add_argument("--render-only-seconds", type=float, default=0)
+    parser.add_argument("--benchmark-only-allow-unadmitted", action="store_true")
     args = parser.parse_args()
+    if args.benchmark_only_allow_unadmitted:
+        root = Path(__file__).resolve().parents[1] / "outputs"
+        if not args.output.resolve().is_relative_to(root) or args.output.resolve() == root:
+            raise ValueError("Benchmark-only checkpoints must stay inside outputs/")
+        logging.getLogger(__name__).warning("BENCHMARK ONLY: unadmitted throughput inputs enabled")
     args.output.mkdir(parents=True, exist_ok=False)
+    if args.benchmark_only_allow_unadmitted:
+        (args.output / "benchmark_only.json").write_text('{"benchmark_only": true}\n')
     context = mp.get_context("spawn")
     summaries = []
     for count in args.workers:
@@ -112,7 +121,9 @@ def main():
                     "--batch-sizes", "64", "--micro-batch-size", "8",
                     "--gradient-accumulation", "--steps", str(args.steps),
                     "--output", str(run / "sft"),
-                ], env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                ] + (["--benchmark-only-allow-unadmitted"]
+                     if args.benchmark_only_allow_unadmitted else []),
+                    env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
             frame = 0
             next_frame = time.monotonic()
             deadline = time.monotonic() + (args.render_only_seconds or 900)
@@ -143,6 +154,7 @@ def main():
             ended = time.time()
             summary = {
                 "workers": count, "samples": args.samples,
+                "benchmark_only": args.benchmark_only_allow_unadmitted,
                 "denoise_strength": args.denoise_strength,
                 "scenes_per_worker": args.scenes_per_worker,
                 "target_fps": args.target_fps, "rendered_frames": len(rows),
@@ -168,6 +180,8 @@ def main():
                 end = steps[-1]["completed_at"]
                 active = [r for r in rows if begin <= r["completed"] <= end]
                 summary["steady_training_render_fps"] = len(active) / (end - begin)
+            for row in rows:
+                row["benchmark_only"] = args.benchmark_only_allow_unadmitted
             (run / "frames.json").write_text(json.dumps(rows, indent=2) + "\n")
             summaries.append(summary)
             (args.output / "summary.json").write_text(json.dumps(summaries, indent=2) + "\n")

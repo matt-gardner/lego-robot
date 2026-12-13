@@ -621,6 +621,8 @@ Local vertices and normals stay in Dr.Jit device arrays; opaque transforms updat
 only moving geometry, while camera and material edits remain live. Mesh reuse
 is recorded in the renderer identity. This changes the implementation hash;
 existing derived-render identities must not be relabeled as compatible.
+Visibility, primitive size, camera projection or lighting configuration changes
+rebuild the scene; ordinary pose and material changes do not.
 Metal transforms use Float32 rather than NumPy's Float64 intermediates: the
 native pile comparison measured about 72 dB PSNR, not bit-exact pixels.
 The optional `SO101_TEST_PATHTRACE_PILE=<pile-directory>` test enforces 60 dB
@@ -648,6 +650,10 @@ steady-training render throughput from startup/checkpoint time. Use
 `--samples 16 --denoise-strength 7` compares CPU NLMeans against raw rendering;
 the native-pile sample reached about 35 dB but denoising took longer than the
 saved GPU rendering time. It is not a validated training appearance profile.
+Admission checks remain enabled by default. For throughput-only use of withdrawn
+inputs, `--benchmark-only-allow-unadmitted` emits warnings and marks logs/model
+metadata as benchmark-only; all checkpoint destinations must remain in `outputs/`.
+These artifacts must not be used as trained models or qualification evidence.
 Online visual meshes use in-memory OBJ triangle assets instead of inline XML
 vertex/face arrays, avoiding native-scene XML parsing failures without changing
 the saved scene, mesh coordinates, triangle indices, or physics model.

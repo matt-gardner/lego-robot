@@ -100,7 +100,8 @@ def test_reused_mesh_render_matches_rebuild_after_motion_and_material_changes(va
     geom = model.geom("piece").id
     mesh_object = None
     previous = None
-    for frame in range(3):
+    previous_scene = None
+    for frame in range(5):
         if frame:
             model.body("piece").pos[0] += .08
             model.body("primitives").pos[0] += .03
@@ -109,6 +110,12 @@ def test_reused_mesh_render_matches_rebuild_after_motion_and_material_changes(va
             model.geom("piece").rgba[:3] = [.1, .7, .2]
             profile["plastic_roughness"] = .1
             profile["plastic_ior"] = 1.6
+        if frame >= 3:
+            model.geom("piece").rgba[3] = 0 if frame == 3 else 1
+            model.geom_size[model.geom_bodyid == model.body("primitives").id] *= 1.1
+            model.cam_fovy[0] += 3
+            profile["environment_radiance"] *= 1.1
+        reference.visible = cached.visible = visible_geoms(model)
         mujoco.mj_forward(model, data)
         expected = reference.render(data, frame)
         actual = cached.render(data, frame)
@@ -116,11 +123,17 @@ def test_reused_mesh_render_matches_rebuild_after_motion_and_material_changes(va
         assert error == 0 or 10 * np.log10(255**2 / error) >= 95
         scene = cached.scene
         assert scene is not None
+        if previous_scene is not None:
+            if frame < 3:
+                assert scene is previous_scene
+            else:
+                assert scene is not previous_scene
         if mesh_object is not None:
             assert cached.mesh_objects[geom][0] is mesh_object
             assert not np.array_equal(actual, previous)
         mesh_object = cached.mesh_objects[geom][0]
         previous = actual
+        previous_scene = scene
         cached.render(data, frame)
         assert cached.scene is scene
     assert reference.mesh_objects == {}

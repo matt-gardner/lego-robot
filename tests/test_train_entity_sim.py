@@ -24,10 +24,38 @@ def test_storage_cli_changes_only_storage_selection(monkeypatch, tmp_path):
     trainer.main()
     monkeypatch.setattr(sys, "argv", argv + ["--episode-storage", str(tmp_path / "v1.sqlite")])
     trainer.main()
-    assert calls[0][:-5] == calls[1][:-5]
-    assert calls[0][-5] is None
-    assert str(calls[1][-5]) == str(tmp_path / "v1.sqlite")
-    assert calls[0][-4:] == calls[1][-4:] == (False, False, 16, False)
+    assert calls[0][:-6] == calls[1][:-6]
+    assert calls[0][-6] is None
+    assert str(calls[1][-6]) == str(tmp_path / "v1.sqlite")
+    assert calls[0][-5:] == calls[1][-5:] == (False, False, 16, False, False)
+
+
+def test_unadmitted_benchmark_is_explicit_and_quarantined(monkeypatch, tmp_path, caplog):
+    monkeypatch.setattr(trainer, "__file__", str(tmp_path / "src/so101/train_entity_sim.py"))
+    collection = tmp_path / "collection"
+    collection.mkdir()
+    episode = tmp_path / "withdrawn/episode"
+    episode.mkdir(parents=True)
+    (episode.parent / "admission.json").write_text('{"training_admission": false}')
+    (collection / "collection.json").write_text(json.dumps({"successful_episodes": [str(episode)]}))
+    output = tmp_path / "outputs/benchmark"
+    argv = ["train", "--collection", str(collection), "--output", str(output), "--device", "cpu"]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(ValueError, match="not admitted"):
+        trainer.main()
+    def pretrained(*args):
+        raise RuntimeError("Reached benchmark model construction")
+    monkeypatch.setattr(trainer.SmolVLAPolicy, "from_pretrained", pretrained)
+    monkeypatch.setattr(sys, "argv", argv + ["--benchmark-only-allow-unadmitted"])
+    with pytest.raises(RuntimeError, match="Reached benchmark"):
+        trainer.main()
+    assert "BENCHMARK ONLY" in caplog.text
+    assert json.loads((output.parent / "benchmark.benchmark_only.json").read_text())["benchmark_only"]
+    monkeypatch.setattr(sys, "argv", argv + [
+        "--benchmark-only-allow-unadmitted", "--training-state", str(tmp_path / "unsafe.pt"),
+    ])
+    with pytest.raises(ValueError, match="inside outputs/"):
+        trainer.main()
 
 
 @pytest.mark.parametrize("full_state", [False, True])

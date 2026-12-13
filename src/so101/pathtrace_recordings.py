@@ -156,6 +156,7 @@ class FrameRenderer:
         self.reuse_meshes = reuse_meshes
         self.mesh_objects = {}
         self.scene = None
+        self.scene_configuration = None
         self.scene_parameters = None
         self.device_meshes = {}
         self.previous_transforms = {}
@@ -164,8 +165,13 @@ class FrameRenderer:
         self.visible = visible_geoms(model)
         self.meshes = {}
         for geom in self.visible:
-            if model.geom_type[geom] != mujoco.mjtGeom.mjGEOM_MESH:
-                continue
+            self._cache_mesh(geom)
+
+    def _cache_mesh(self, geom):
+        import drjit as dr
+
+        model, mi = self.model, self.mi
+        if geom not in self.meshes and model.geom_type[geom] == mujoco.mjtGeom.mjGEOM_MESH:
             mesh = int(model.geom_dataid[geom])
             va, vn = int(model.mesh_vertadr[mesh]), int(model.mesh_vertnum[mesh])
             fa, fn = int(model.mesh_faceadr[mesh]), int(model.mesh_facenum[mesh])
@@ -176,7 +182,7 @@ class FrameRenderer:
                 model.mesh_vert[va:va + vn][faces].reshape(-1, 3).astype(float),
                 model.mesh_normal[na + normals].reshape(-1, 3).astype(float),
             )
-            if reuse_meshes:
+            if self.reuse_meshes:
                 vertices, normals = self.meshes[geom]
                 points, vectors = mi.Point3f(vertices.T), mi.Vector3f(normals.T)
                 dr.make_opaque(points, vectors)
@@ -265,10 +271,24 @@ class FrameRenderer:
         mi, model, profile = self.mi, self.model, self.profile
         if mi.variant() != self.variant:
             raise RuntimeError("Pathtrace backend changed while a renderer was live")
+        camera = model.camera("wrist_cam").id
+        configuration = (
+            tuple(self.visible), model.geom_size[self.visible].tobytes(),
+            float(model.cam_fovy[camera]), near_clip(model),
+            float(model.vis.map.zfar * model.stat.extent),
+            json.dumps({key: profile[key] for key in (
+                "max_depth", "environment_radiance", "key_origin", "key_half_size", "key_radiance",
+            )}, sort_keys=True),
+        )
+        if self.scene is not None and configuration != self.scene_configuration:
+            self.scene = None
+            self.device_shapes.clear()
+            self.previous_materials.clear()
         if self.scene is not None:
             self._update_scene(data)
             return self._pixels(self.scene, frame)
-        camera = model.camera("wrist_cam").id
+        for geom in self.visible:
+            self._cache_mesh(geom)
         rotation = data.cam_xmat[camera].reshape(3, 3)
         origin = data.cam_xpos[camera]
         transform = mi.ScalarTransform4f
@@ -373,6 +393,7 @@ class FrameRenderer:
         loaded = mi.load_dict(scene, optimize=False)
         if self.reuse_meshes:
             self.scene = loaded
+            self.scene_configuration = configuration
             self.scene_parameters = mi.traverse(loaded)
             self.previous_transforms = {
                 geom: np.concatenate((data.geom_xmat[geom], data.geom_xpos[geom])).copy()

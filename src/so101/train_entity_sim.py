@@ -4,6 +4,7 @@ import argparse
 import gc
 import hashlib
 import json
+import logging
 import math
 import random
 import time
@@ -493,7 +494,21 @@ def train(
     gradient_accumulation: bool = False,
     micro_batch_size: int = 16,
     full_state_checkpoint: bool = False,
+    benchmark_only_allow_unadmitted: bool = False,
 ) -> None:
+    if benchmark_only_allow_unadmitted:
+        benchmark_root = Path(__file__).resolve().parents[2] / "outputs"
+        destinations = [output] + ([training_state] if training_state is not None else [])
+        if any(not path.resolve().is_relative_to(benchmark_root.resolve())
+               or path.resolve() == benchmark_root.resolve() for path in destinations):
+            raise ValueError("Benchmark-only checkpoints must stay inside outputs/")
+        if resume is not None or validation_split is not None or initialize_only:
+            raise ValueError("Benchmark-only unadmitted data requires fresh throughput training")
+        logging.getLogger(__name__).warning(
+            "BENCHMARK ONLY: allowing unadmitted data; checkpoints are not training artifacts",
+        )
+        output.parent.mkdir(parents=True, exist_ok=True)
+        atomic_json(output.parent / f"{output.name}.benchmark_only.json", {"benchmark_only": True})
     if full_state_checkpoint and resume is None:
         raise ValueError("Full-state checkpoint loading requires --resume")
     if micro_batch_size <= 0 or micro_batch_size % 2:
@@ -535,7 +550,8 @@ def train(
     split = json.loads(validation_split.read_text()) if validation_split is not None else None
     excluded = tuple(split["validation"]) if split is not None else ()
     catalog = json.loads((collection / "collection.json").read_text())["successful_episodes"]
-    require_training_admission(catalog)
+    if not benchmark_only_allow_unadmitted:
+        require_training_admission(catalog)
     if not set(excluded).issubset(catalog):
         raise ValueError("Frozen validation sources are missing from the requested collection")
     resume_state = (torch.load(training_state, map_location="cpu", weights_only=False)
@@ -626,6 +642,9 @@ def train(
             "episodes_by_command": {task: len(indices) for task, indices in dataset.task_episode_indices.items()},
         },
     }
+    if benchmark_only_allow_unadmitted:
+        log["benchmark_only"] = True
+        log["run_config"]["benchmark_only_allow_unadmitted"] = True
     validation_interval_changed = False
     if full_state_checkpoint:
         log["run_config"]["full_state_checkpoint"] = True
@@ -866,6 +885,11 @@ def train(
         dataset.normalization(),
         exist_ok=True,
     )
+    if benchmark_only_allow_unadmitted:
+        metadata_path = output / "metadata.json"
+        metadata = json.loads(metadata_path.read_text())
+        metadata["benchmark_only"] = True
+        atomic_json(metadata_path, metadata)
 
 
 def main() -> None:
@@ -874,6 +898,8 @@ def main() -> None:
     parser.add_argument("--episode-storage", type=Path,
                         help="Immutable indexed episode container; retain the original collection catalog")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--benchmark-only-allow-unadmitted", action="store_true",
+                        help="Throughput measurements only; quarantine checkpoints inside outputs/")
     parser.add_argument(
         "--pretrained",
         default="outputs/smolvla_target_color_combined_2000/checkpoints/001000/pretrained_model",
@@ -1000,6 +1026,7 @@ def main() -> None:
         args.gradient_accumulation,
         args.micro_batch_size,
         args.full_state_checkpoint,
+        args.benchmark_only_allow_unadmitted,
     )
 
 
