@@ -139,6 +139,9 @@
         <p>A useful side effect: every teacher session also records the planner’s side of the interface (instruction → sequence of tasks), which we can use to test the planner.</p>
         <h3>Source C: human teleoperation and corrections</h3>
         <p>The leader arm can record demonstrations directly and correct the policy during real-robot adaptation. Use it where neither scripting nor the teacher works.</p>
+        <h3>Source D: RL tasks with adjustable difficulty (practice, not demonstrations)</h3>
+        <p>RL does not need demonstrations. It needs <strong>tasks</strong>: a saved initial state (a settled pile and arm pose), a goal (e.g. “grasp and lift this piece”) and a <strong>grader</strong> that checks the goal from simulator physics. The pile and task generators (section 09) produce these in bulk.</p>
+        <p>A full task at full difficulty is often too hard for an early policy to ever succeed, which gives RL nothing to learn from. So each task can start <em>partway to the goal</em>: replay a known-good prefix that moves the arm a chosen percentage of the way, then hand over to the policy. Over the course of RL, that assistance is backed off as the policy succeeds (currently: less help above 60% recent success, more below 40%), until it solves the full task from the real starting state. Assistance only changes where training starts; evaluation is always unassisted.</p>
         <h3>Coverage rules</h3>
         <p>Vary pieces, colors, positions, clutter, lighting and start poses. Keep the real camera mount fixed once collection starts: policies overfit to the camera view. Split evaluation by whole scenes so no layout appears in both training and evaluation.</p>
         <footer class="design-sources">Source map: <code>robot_sim.py</code> · <code>robot_teacher.py</code> · <code>record_demo.py</code> · <a href="https://github.com/matt-gardner/lego-robot/blob/main/docs/LEGO_CURRICULUM.md">Curriculum</a></footer>

@@ -159,6 +159,17 @@ good demonstrations.
 - **C. Human teleoperation and corrections** with the leader arm, where
   neither scripting nor the teacher works.
 
+- **D. RL tasks with adjustable difficulty (practice, not demonstrations).**
+  A task is a saved initial state (settled pile + arm pose), a goal, and a
+  grader that checks the goal from simulator physics; the pile/task generators
+  produce them in bulk. Because full-difficulty tasks are often unsolvable for
+  an early policy, each can start partway to the goal: replay a known-good
+  prefix covering a chosen fraction of the way, then hand over to the policy.
+  Assistance backs off during RL as the policy succeeds
+  (`--target-success-curriculum`: less help above 60% rolling success, more
+  below 40%) until it solves the full task. Evaluation is always unassisted.
+  See [LEGO_PILE_ASSISTANCE_BREAKDOWNS.md](LEGO_PILE_ASSISTANCE_BREAKDOWNS.md).
+
 Coverage: vary pieces, colors, positions, clutter, lighting and start poses.
 Fix the real camera mount before collection; policies overfit to the view.
 Split evaluation by whole scenes.
