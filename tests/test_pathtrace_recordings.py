@@ -66,8 +66,15 @@ def test_render_geometry_excludes_all_hidden_collision_groups():
     assert visible_geoms(model) == [0]
 
 
-def test_reused_mesh_render_matches_rebuild_after_motion_and_material_changes():
-    pytest.importorskip("mitsuba")
+@pytest.mark.parametrize("variant", ["llvm_ad_rgb", "metal_ad_rgb", "cuda_ad_rgb"])
+def test_reused_mesh_render_matches_rebuild_after_motion_and_material_changes(variant):
+    mi = pytest.importorskip("mitsuba")
+    if variant not in mi.variants():
+        pytest.skip(f"{variant} is not installed")
+    try:
+        mi.set_variant(variant)
+    except ImportError as error:
+        pytest.skip(str(error))
     model = mujoco.MjModel.from_xml_string("""
     <mujoco><asset><mesh name="piece" vertex="
       -.08 -.08 -.08 .08 -.08 -.08 .08 .08 -.08 -.08 .08 -.08
@@ -76,31 +83,44 @@ def test_reused_mesh_render_matches_rebuild_after_motion_and_material_changes():
         <geom name="table" type="plane" size="1 1 .01"/>
         <body name="piece" pos="0 0 .12">
           <geom name="piece" type="mesh" mesh="piece" rgba=".7 .2 .1 1"/>
+        </body>
+        <body name="primitives" pos="-.3 0 .12">
+          <geom type="box" size=".04 .04 .04"/>
+          <geom type="sphere" pos="0 .12 0" size=".04"/>
+          <geom type="cylinder" pos="0 -.12 0" size=".04 .04"/>
         </body></worldbody></mujoco>
     """)
     data = mujoco.MjData(model)
     profile = json.loads(DEFAULT_PROFILE.read_bytes())
     profile.update(samples=1, threads=1)
-    reference = FrameRenderer(model, profile)
-    cached = FrameRenderer(model, profile, reuse_meshes=True)
+    reference = FrameRenderer(model, profile, variant=variant)
+    cached = FrameRenderer(model, profile, variant=variant, reuse_meshes=True)
     geom = model.geom("piece").id
     mesh_object = None
     previous = None
     for frame in range(3):
         if frame:
             model.body("piece").pos[0] += .08
+            model.body("primitives").pos[0] += .03
+            model.body("primitives").quat[:] = [.98, .1, .1, .1]
+            model.cam_pos[0, 0] += .01
             model.geom("piece").rgba[:3] = [.1, .7, .2]
             profile["plastic_roughness"] = .1
             profile["plastic_ior"] = 1.6
         mujoco.mj_forward(model, data)
         expected = reference.render(data, frame)
         actual = cached.render(data, frame)
-        np.testing.assert_array_equal(actual, expected)
+        error = np.mean((actual.astype(float) - expected.astype(float)) ** 2)
+        assert error == 0 or 10 * np.log10(255**2 / error) >= 95
+        scene = cached.scene
+        assert scene is not None
         if mesh_object is not None:
             assert cached.mesh_objects[geom][0] is mesh_object
             assert not np.array_equal(actual, previous)
         mesh_object = cached.mesh_objects[geom][0]
         previous = actual
+        cached.render(data, frame)
+        assert cached.scene is scene
     assert reference.mesh_objects == {}
 
 

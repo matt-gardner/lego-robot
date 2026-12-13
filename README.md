@@ -616,12 +616,31 @@ speed/quality recommendation; historical offline renders used 1024 samples.
 CPU thread count does not control GPU rendering. This uses
 the historical wrist path-tracing pipeline and original CAD jaw visuals, not
 an image filter. All serial, validation and batched simulators use the selected
-backend. Online path tracing reuses CAD mesh buffers while updating pose,
-normals and material parameters; offline rerendering retains its existing
-default construction path. Mesh reuse is recorded in the renderer identity.
+backend. Online and offline path tracing reuse the scene and CAD mesh buffers.
+Local vertices and normals stay in Dr.Jit device arrays; opaque transforms update
+only moving geometry, while camera and material edits remain live. Mesh reuse
+is recorded in the renderer identity. This changes the implementation hash;
+existing derived-render identities must not be relabeled as compatible.
 Physics, geometric labels and recorded renderer-identity checks remain
 unchanged; incompatible recorded appearance identities fail explicitly.
 The RGB visual twin follows the recorded camera rather than claiming calibration.
+
+On a Mac with the optional Mitsuba Metal runtime, measure live rendering
+contention against MPS SFT (batch 64, microbatch 8, gradient accumulation):
+
+```bash
+python scripts/benchmark_live_pathtrace.py \
+  --data-root /Library/MgardnerWeb/private/data/lego-robot-data \
+  --output outputs/live-pathtrace-benchmark --workers 0 1 4 8 \
+  --samples 64 --target-fps 60 --steps 12
+```
+
+Workers retain their scenes and receive poses through bounded queues.
+`--scenes-per-worker` tests independent environments, not multiple views of one
+environment. The training still reads existing images: this measures GPU
+contention, not a live-input training pipeline. `summary.json` separates
+steady-training render throughput from startup/checkpoint time. Use
+`--render-only-seconds 30 --target-fps 1000` for saturated render-only throughput.
 Online visual meshes use in-memory OBJ triangle assets instead of inline XML
 vertex/face arrays, avoiding native-scene XML parsing failures without changing
 the saved scene, mesh coordinates, triangle indices, or physics model.

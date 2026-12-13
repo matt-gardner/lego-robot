@@ -155,6 +155,12 @@ class FrameRenderer:
         self.mi, self.model, self.profile = mi, model, profile
         self.reuse_meshes = reuse_meshes
         self.mesh_objects = {}
+        self.scene = None
+        self.scene_parameters = None
+        self.device_meshes = {}
+        self.previous_transforms = {}
+        self.previous_materials = {}
+        self.device_shapes = {}
         self.visible = visible_geoms(model)
         self.meshes = {}
         for geom in self.visible:
@@ -170,11 +176,98 @@ class FrameRenderer:
                 model.mesh_vert[va:va + vn][faces].reshape(-1, 3).astype(float),
                 model.mesh_normal[na + normals].reshape(-1, 3).astype(float),
             )
+            if reuse_meshes:
+                vertices, normals = self.meshes[geom]
+                points, vectors = mi.Point3f(vertices.T), mi.Vector3f(normals.T)
+                dr.make_opaque(points, vectors)
+                self.device_meshes[geom] = points, vectors
+
+    def _update_scene(self, data):
+        import drjit as dr
+
+        mi, model, profile = self.mi, self.model, self.profile
+        parameters = self.scene_parameters
+        camera = model.camera("wrist_cam").id
+        rotation, origin = data.cam_xmat[camera].reshape(3, 3), data.cam_xpos[camera]
+        parameters["sensor.to_world"] = mi.ScalarTransform4f.look_at(
+            origin=origin, target=origin - rotation[:, 2], up=rotation[:, 1],
+        )
+        for geom in self.visible:
+            prefix = f"geom_{geom}"
+            material = int(model.geom_matid[geom])
+            rgb = model.mat_rgba[material, :3] if material >= 0 else model.geom_rgba[geom, :3]
+            table = model.geom(geom).name == "table"
+            roughness = profile["table_roughness"] if table else profile["plastic_roughness"]
+            appearance = (tuple(profile["table_linear_rgb"] if table else rgb),
+                          roughness, profile["plastic_ior"])
+            if self.previous_materials.get(geom) != appearance:
+                color = profile["table_linear_rgb"] if table else linear_rgb(rgb).tolist()
+                prefixes = [prefix]
+                if model.geom_type[geom] == mujoco.mjtGeom.mjGEOM_CYLINDER:
+                    prefixes += [f"cap_{geom}_{side}" for side in (-1, 1)]
+                for name in prefixes:
+                    parameters[f"{name}.bsdf.diffuse_reflectance.value"] = mi.Color3f(color)
+                    parameters[f"{name}.bsdf.alpha"] = roughness
+                    parameters[f"{name}.bsdf.eta"] = profile["plastic_ior"]
+                self.previous_materials[geom] = appearance
+            pose = np.concatenate((data.geom_xmat[geom], data.geom_xpos[geom]))
+            if np.array_equal(self.previous_transforms[geom], pose):
+                continue
+            self.previous_transforms[geom] = pose.copy()
+            matrix = np.eye(4)
+            matrix[:3, :3] = data.geom_xmat[geom].reshape(3, 3)
+            matrix[:3, 3] = data.geom_xpos[geom]
+            if geom in self.device_meshes:
+                world = mi.Transform4f(matrix)
+                dr.make_opaque(world.matrix)
+                points, vectors = self.device_meshes[geom]
+                parameters[f"{prefix}.vertex_positions"] = dr.ravel(world @ points)
+                parameters[f"{prefix}.vertex_normals"] = dr.ravel(world @ vectors)
+                continue
+            world = mi.ScalarTransform4f(matrix)
+            size, kind = model.geom_size[geom], model.geom_type[geom]
+            shape_names = [prefix]
+            if kind == mujoco.mjtGeom.mjGEOM_CYLINDER:
+                shape_names += [f"cap_{geom}_{side}" for side in (-1, 1)]
+            device_world = mi.Transform4f(matrix)
+            dr.make_opaque(device_world.matrix)
+            for name in shape_names:
+                if name in self.device_shapes:
+                    points, vectors = self.device_shapes[name]
+                    parameters[f"{name}.vertex_positions"] = dr.ravel(device_world @ points)
+                    if vectors is not None:
+                        parameters[f"{name}.vertex_normals"] = dr.ravel(device_world @ vectors)
+            if prefix in self.device_shapes:
+                continue
+            if kind == mujoco.mjtGeom.mjGEOM_PLANE:
+                world = world @ mi.ScalarTransform4f.scale([2, 2, 1])
+            elif kind == mujoco.mjtGeom.mjGEOM_BOX:
+                world = world @ mi.ScalarTransform4f.scale(size)
+            elif kind == mujoco.mjtGeom.mjGEOM_SPHERE:
+                world = mi.ScalarTransform4f.translate(data.geom_xpos[geom])
+                world = world @ mi.ScalarTransform4f.scale(float(size[0]))
+            elif kind == mujoco.mjtGeom.mjGEOM_CYLINDER:
+                for side in (-1, 1):
+                    if f"cap_{geom}_{side}" in self.device_shapes:
+                        continue
+                    cap = world @ mi.ScalarTransform4f.translate([0, 0, side * size[1]])
+                    if side < 0:
+                        cap = cap @ mi.ScalarTransform4f.rotate([1, 0, 0], 180)
+                    parameters[f"cap_{geom}_{side}.to_world"] = (
+                        cap @ mi.ScalarTransform4f.scale([size[0]] * 2 + [1])
+                    )
+                world = world @ mi.ScalarTransform4f.translate([0, 0, -size[1]])
+                world = world @ mi.ScalarTransform4f.scale([size[0], size[0], 2 * size[1]])
+            parameters[f"{prefix}.to_world"] = world
+        parameters.update()
 
     def render(self, data, frame: int) -> np.ndarray:
         mi, model, profile = self.mi, self.model, self.profile
         if mi.variant() != self.variant:
             raise RuntimeError("Pathtrace backend changed while a renderer was live")
+        if self.scene is not None:
+            self._update_scene(data)
+            return self._pixels(self.scene, frame)
         camera = model.camera("wrist_cam").id
         rotation = data.cam_xmat[camera].reshape(3, 3)
         origin = data.cam_xpos[camera]
@@ -237,8 +330,17 @@ class FrameRenderer:
                         )
                         parameters["bsdf.alpha"] = bsdf["alpha"]
                         parameters["bsdf.eta"] = bsdf["int_ior"] / bsdf["ext_ior"]
-                parameters["vertex_positions"] = (vertices @ rotation.T + position).astype("float32").ravel()
-                parameters["vertex_normals"] = (normals @ rotation.T).astype("float32").ravel()
+                if self.reuse_meshes:
+                    import drjit as dr
+
+                    device_world = mi.Transform4f(matrix)
+                    dr.make_opaque(device_world.matrix)
+                    points, vectors = self.device_meshes[geom]
+                    parameters["vertex_positions"] = dr.ravel(device_world @ points)
+                    parameters["vertex_normals"] = dr.ravel(device_world @ vectors)
+                else:
+                    parameters["vertex_positions"] = (vertices @ rotation.T + position).astype("float32").ravel()
+                    parameters["vertex_normals"] = (normals @ rotation.T).astype("float32").ravel()
                 parameters.update()
                 if self.reuse_meshes:
                     self.mesh_objects[geom] = mesh, parameters, bsdf
@@ -267,7 +369,45 @@ class FrameRenderer:
             else:
                 raise ValueError(f"Unsupported visible geometry: {model.geom(geom).name}, type {kind}")
             scene[f"geom_{geom}"] = {**shape, "bsdf": bsdf}
-        image = mi.render(mi.load_dict(scene), seed=profile["seed"] + frame,
+        # Independent materials must remain independently editable after loading.
+        loaded = mi.load_dict(scene, optimize=False)
+        if self.reuse_meshes:
+            self.scene = loaded
+            self.scene_parameters = mi.traverse(loaded)
+            self.previous_transforms = {
+                geom: np.concatenate((data.geom_xmat[geom], data.geom_xpos[geom])).copy()
+                for geom in self.visible
+            }
+            import drjit as dr
+
+            for geom in self.visible:
+                if geom in self.meshes:
+                    continue
+                names = [f"geom_{geom}"]
+                if model.geom_type[geom] == mujoco.mjtGeom.mjGEOM_CYLINDER:
+                    names += [f"cap_{geom}_{side}" for side in (-1, 1)]
+                rotation = data.geom_xmat[geom].reshape(3, 3)
+                for name in names:
+                    key = f"{name}.vertex_positions"
+                    if key not in self.scene_parameters:
+                        continue
+                    vertices = np.asarray(self.scene_parameters[key]).reshape(-1, 3)
+                    points = mi.Point3f(((vertices - data.geom_xpos[geom]) @ rotation).T)
+                    normal_key = f"{name}.vertex_normals"
+                    vectors = None
+                    if normal_key in self.scene_parameters:
+                        normals = np.asarray(self.scene_parameters[normal_key]).reshape(-1, 3)
+                        if len(normals):
+                            vectors = mi.Vector3f((normals @ rotation).T)
+                    dr.make_opaque(points)
+                    if vectors is not None:
+                        dr.make_opaque(vectors)
+                    self.device_shapes[name] = points, vectors
+        return self._pixels(loaded, frame)
+
+    def _pixels(self, scene, frame):
+        mi, profile = self.mi, self.profile
+        image = mi.render(scene, seed=profile["seed"] + frame,
                           spp=profile["samples"])
         bitmap = mi.Bitmap(image * profile["exposure_gain"]).convert(
             mi.Bitmap.PixelFormat.RGB, mi.Struct.Type.UInt8, srgb_gamma=True,
@@ -341,7 +481,7 @@ def rerender_release(entry: dict, output: Path, profile: dict) -> dict:
                 (destination / "original_frames.jsonl").write_bytes(storage.read(source, "frames.jsonl"))
                 (destination / "render_model.xml").write_text(render_xml)
                 mujoco.mj_saveModel(model, str(destination / "render_model.mjb"), None)
-                renderer = FrameRenderer(model, profile)
+                renderer = FrameRenderer(model, profile, reuse_meshes=True)
                 sim.hide_unseen_centers = bool(metadata.get("perception", {}).get("hide_unseen_centers", False))
                 images = {}
                 with (destination / "frames.jsonl").open("w") as stream:
