@@ -6,6 +6,7 @@ from urllib.request import Request, urlopen
 import pytest
 
 from so101.rl_dashboard import make_server
+from so101.review_build import build_teacher
 
 
 @pytest.fixture
@@ -61,3 +62,21 @@ def test_status_page_serves_published_status(review_server, tmp_path):
     (tmp_path / "status/status.json").write_text(json.dumps({"running": [{"title": "x"}]}))
     with urlopen(review_server + "/api/status") as response:
         assert json.load(response)["running"][0]["title"] == "x"
+
+
+def test_teacher_review_keeps_only_accepted_run_media(tmp_path):
+    run = tmp_path / "outputs/teacher_vs_scripted/run1"
+    for name in ("good", "bad"):
+        (run / name).mkdir(parents=True)
+        (run / name / "video.mp4").write_bytes(b"mp4")
+    runs = {"scripted": {"outcome": "success", "directory": "good", "video": "good/video.mp4"},
+            "teacher-x": {"outcome": "failed", "directory": "bad", "video": "bad/video.mp4"}}
+    (run / "comparison.json").write_text(json.dumps({"tasks": [{"runs": runs}]}))
+    workspace = tmp_path / "lego-canonical"
+    section = build_teacher(workspace, tmp_path / "review")
+    assert section["counts"] == {"scripted": {"accepted": 1, "rejected": 0},
+                                 "teacher-x": {"accepted": 0, "rejected": 1}}
+    kept = section["comparison"]["tasks"][0]["runs"]
+    assert kept["scripted"]["review_media"] == ["run1/good/video.mp4"]
+    assert kept["teacher-x"]["review_media"] == []
+    assert not (tmp_path / "review/teacher/run1/bad").exists()

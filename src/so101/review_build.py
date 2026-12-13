@@ -47,8 +47,11 @@ def task_summary(piles_root: Path, pile: str | None, key: str | None) -> dict | 
 def build_trajectories(piles_root: Path, output: Path, limit: int | None) -> dict:
     directory = output / "trajectories"
     directory.mkdir(parents=True, exist_ok=True)
-    records = review_trajectories.discover(piles_root)
-    records.sort(key=lambda record: (not record["training_admission"], record["pile_id"] or "", record["id"]))
+    discovered = review_trajectories.discover(piles_root)
+    # Only trajectories admitted to training are reviewed; rejected ones are never saved.
+    records = [record for record in discovered if record["training_admission"]]
+    excluded = len(discovered) - len(records)
+    records.sort(key=lambda record: (record["pile_id"] or "", record["id"]))
     if limit is not None:
         records = records[:limit]
     for record in records:
@@ -65,15 +68,15 @@ def build_trajectories(piles_root: Path, output: Path, limit: int | None) -> dic
     photoreal = sum(record["training_admission"] for record in records)
     return {
         "items": records, "count": len(records), "photoreal_admitted": photoreal,
-        "render_note": RENDER_NOTE,
+        "excluded_not_admitted": excluded, "render_note": RENDER_NOTE,
         "coverage_notes": [
             "Recorded trajectories exist only for the continuous-grasp SFT collection: a grasp "
             "approach/closure window, not a full pick-and-place task.",
             "No full-task (lift/transport/place) trajectories have been recorded for any pile.",
             "No assisted-RL trajectories or assistance levels are recorded; pile task files carry "
             "assistance checkpoints but no assistance values.",
-            f"{photoreal} of {len(records)} distinct traces have path-traced photoreal wrist frames "
-            "admitted to training; the rest show a MuJoCo preview only.",
+            f"Only the {len(records)} traces admitted to training are shown; {excluded} rejected or "
+            "failed traces are excluded because they are never saved.",
         ],
     }
 
@@ -122,6 +125,11 @@ def build_new_piles(pieces_root: Path, model_root: Path, output: Path, count: in
     items = []
     for sequence in range(count):
         pieces = int(rng.integers(24, 81))
+        saved = directory / f"new_{seed}_{sequence:04d}.json"
+        # Finished piles take about an hour each, so a restarted build resumes from their records.
+        if saved.is_file():
+            items.append(json.loads(saved.read_text()))
+            continue
         try:
             item = review_piles.record_new_pile(pieces_root / "catalog.json", model_root, directory,
                                                 seed=seed, sequence=sequence, count=pieces)
@@ -129,6 +137,8 @@ def build_new_piles(pieces_root: Path, model_root: Path, output: Path, count: in
             item = {"pile_id": f"new_{seed}_{sequence:04d}", "status": "error",
                     "reason": f"{type(error).__name__}: {error}"}
         print(f"new pile {item['pile_id']} {item['status']} {item.get('reason') or ''}", flush=True)
+        if item["status"] == "recorded_at_generation":
+            write_json(saved, item)
         items.append(item)
     return {"items": items, "count": len(items), "render_note": RENDER_NOTE,
             "policy": ("Fresh piles generated here by the current pile_task_generator (airborne, full "
@@ -146,8 +156,17 @@ def build_teacher(workspace: Path, output: Path) -> dict | None:
     source = runs[-1].parent
     target = output / "teacher" / source.name
     comparison = json.loads(runs[-1].read_text())
+    counts: dict[str, dict[str, int]] = {}
     for task in comparison.get("tasks", []):
-        for summary in task.get("runs", {}).values():
+        for name, summary in task.get("runs", {}).items():
+            accepted = summary.get("outcome") == "success"
+            tally = counts.setdefault(name, {"accepted": 0, "rejected": 0})
+            tally["accepted" if accepted else "rejected"] += 1
+            summary["accepted"] = accepted
+            summary["review_media"] = []
+            # Failed runs are never saved, so only their numbers are kept, not their media.
+            if not accepted:
+                continue
             directory = Path(summary.get("directory") or "")
             names = [summary.get("video")] + [str(directory / f"command_{view}.jpg")
                                               for view in ("overview", "closeup", "wrist")]
@@ -160,10 +179,11 @@ def build_teacher(workspace: Path, output: Path) -> dict | None:
                     shutil.copyfile(path, destination)
                     copied.append(name)
             summary["review_media"] = [f"{source.name}/{name}" for name in copied]
-    return {"run": source.name, "source": str(source), "comparison": comparison,
-            "note": ("Scripted expert vs simulated LM teacher on the same task. 'Outcome' is the "
-                     "physics grader; the teacher's own claim is shown beside it so false claims "
-                     "are visible. Videos: wrist | angled overview, MuJoCo preview render.")}
+    return {"run": source.name, "source": str(source), "comparison": comparison, "counts": counts,
+            "note": ("Scripted expert vs simulated LM teacher on the same task. Only runs the "
+                     "physics grader accepted are shown; rejected runs are counted per side. The "
+                     "teacher's own claim is shown beside the grade so false claims are visible. "
+                     "Videos: wrist | angled overview, MuJoCo preview render.")}
 
 
 def build_parts(pieces_root: Path, output: Path, count: int, seed: int) -> dict:

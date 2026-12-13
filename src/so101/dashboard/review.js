@@ -140,10 +140,16 @@ function teacherRun(name, run) {
 function renderTeacher(section) {
   if (!section) { notes($("teacher-notes"), ["No scripted-vs-teacher comparison run found."]); return; }
   const tasks = section.comparison.tasks || [];
-  notes($("teacher-notes"), [section.note, `Run ${section.run}: ${tasks.length} task(s).`]);
-  $("teacher-list").replaceChildren(...tasks.map(task => el("article", {class: "card"},
-    el("h3", {text: `${task.spec} · ${task.piece_count} pieces`}), el("p", {text: task.instruction}),
-    el("div", {class: "card-grid"}, Object.entries(task.runs || {}).map(([name, run]) => teacherRun(name, run))))));
+  const counts = Object.entries(section.counts || {}).map(([name, c]) => `${name}: ${c.accepted} accepted, ${c.rejected} rejected`);
+  notes($("teacher-notes"), [section.note, `Run ${section.run}: ${tasks.length} task(s).`, ...counts]);
+  $("teacher-list").replaceChildren(...tasks.map(task => {
+    const accepted = Object.entries(task.runs || {}).filter(([, run]) => run.accepted ?? run.outcome === "success");
+    const rejected = Object.keys(task.runs || {}).filter(name => !accepted.some(([kept]) => kept === name));
+    return el("article", {class: "card"},
+      el("h3", {text: `${task.spec} · ${task.piece_count} pieces`}), el("p", {text: task.instruction}),
+      rejected.length ? el("p", {text: `Rejected (not shown): ${rejected.join(", ")}`}) : null,
+      el("div", {class: "card-grid"}, accepted.map(([name, run]) => teacherRun(name, run))));
+  }));
 }
 
 function renderNewPiles(section) {
