@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import queue
 import resource
+import signal
 import subprocess
 import sys
 import time
@@ -43,6 +44,7 @@ def worker(model_path, samples, scenes, requests, results):
         results.put({
             "submitted": submitted, "started": started, "completed": time.time(),
             "shape": list(pixels.shape),
+            "pid": os.getpid(),
             "rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
         })
 
@@ -98,7 +100,7 @@ def main():
                     "--batch-sizes", "64", "--micro-batch-size", "8",
                     "--gradient-accumulation", "--steps", str(args.steps),
                     "--output", str(run / "sft"),
-                ], env=env, stdout=log, stderr=subprocess.STDOUT)
+                ], env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
             frame = 0
             next_frame = time.monotonic()
             deadline = time.monotonic() + (args.render_only_seconds or 900)
@@ -134,6 +136,10 @@ def main():
                 "elapsed_seconds": ended - started,
                 "render_fps": len(rows) / (ended - started),
                 "worker_peak_rss_bytes": max((r["rss_bytes"] for r in rows), default=0),
+                "sum_worker_peak_rss_bytes": sum(
+                    max(r["rss_bytes"] for r in rows if r["pid"] == pid)
+                    for pid in {r["pid"] for r in rows}
+                ),
             }
             if trainer is not None:
                 summary["training"] = json.loads((run / "sft/summary.json").read_text())[0]
@@ -150,7 +156,7 @@ def main():
             print(json.dumps(summary), flush=True)
         finally:
             if trainer is not None and trainer.poll() is None:
-                trainer.terminate()
+                os.killpg(trainer.pid, signal.SIGTERM)
                 trainer.wait(timeout=30)
             for process in processes:
                 if process.is_alive():
