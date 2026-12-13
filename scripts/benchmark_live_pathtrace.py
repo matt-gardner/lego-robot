@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 
+import cv2
 import mujoco
 import numpy as np
 
@@ -18,7 +19,7 @@ from so101.pathtrace_pile import DEFAULT_PROFILE
 from so101.pathtrace_recordings import FrameRenderer, restore_pose
 
 
-def worker(model_path, samples, scenes, requests, results):
+def worker(model_path, samples, scenes, denoise_strength, requests, results):
     model = mujoco.MjModel.from_binary_path(str(model_path))
     pose = np.asarray(json.loads(
         (model_path.parent / "integration_state.json").read_text(),
@@ -41,6 +42,10 @@ def worker(model_path, samples, scenes, requests, results):
         shifted[0] += .001 * (frame % 8)
         restore_pose(model, data, {"qpos": shifted.tolist()})
         pixels = renderers[frame % scenes].render(data, frame)
+        if denoise_strength:
+            pixels = cv2.fastNlMeansDenoisingColored(
+                pixels, None, denoise_strength, denoise_strength, 7, 21,
+            )
         results.put({
             "submitted": submitted, "started": started, "completed": time.time(),
             "shape": list(pixels.shape),
@@ -55,6 +60,8 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--workers", type=int, nargs="+", default=[0, 1, 4, 8])
     parser.add_argument("--samples", type=int, default=64)
+    parser.add_argument("--denoise-strength", type=float, default=0,
+                        help="Optional CPU NLMeans quality/contention experiment")
     parser.add_argument("--scenes-per-worker", type=int, default=1)
     parser.add_argument("--target-fps", type=float, default=60)
     parser.add_argument("--steps", type=int, default=12)
@@ -71,7 +78,7 @@ def main():
         processes = [context.Process(
             target=worker,
             args=(args.data_root / "lego-canonical/piles/pile_0104/model.mjb",
-                  args.samples, args.scenes_per_worker, request, results),
+                  args.samples, args.scenes_per_worker, args.denoise_strength, request, results),
         ) for request in requests]
         trainer = None
         log = (run / "training.log").open("w")
@@ -131,6 +138,7 @@ def main():
             ended = time.time()
             summary = {
                 "workers": count, "samples": args.samples,
+                "denoise_strength": args.denoise_strength,
                 "scenes_per_worker": args.scenes_per_worker,
                 "target_fps": args.target_fps, "rendered_frames": len(rows),
                 "elapsed_seconds": ended - started,

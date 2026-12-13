@@ -645,6 +645,9 @@ environment. The training still reads existing images: this measures GPU
 contention, not a live-input training pipeline. `summary.json` separates
 steady-training render throughput from startup/checkpoint time. Use
 `--render-only-seconds 30 --target-fps 1000` for saturated render-only throughput.
+`--samples 16 --denoise-strength 7` compares CPU NLMeans against raw rendering;
+the native-pile sample reached about 35 dB but denoising took longer than the
+saved GPU rendering time. It is not a validated training appearance profile.
 Online visual meshes use in-memory OBJ triangle assets instead of inline XML
 vertex/face arrays, avoiding native-scene XML parsing failures without changing
 the saved scene, mesh coordinates, triangle indices, or physics model.
