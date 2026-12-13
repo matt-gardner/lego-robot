@@ -118,7 +118,7 @@ function partCard(item) {
       ["Mass / volume", `${fmt(item.mass_g, 2)} g / ${fmt(item.volume_mm3, 0)} mm³`],
       ["Geometry", `${item.visual_triangles} visual triangles → ${item.collision_method}`],
     ]),
-    el("table", {}, el("tr", {}, ["Drop", "Final speed", "Max contacts", "Final contacts", "Contact steps", "Max penetration", "Final height"].map(t => el("th", {text: t}))),
+    el("table", {}, el("tr", {}, ["Drop", "Final speed", "Max contacts", "Final contacts", "Contact steps", "Max penetration", "Final origin z"].map(t => el("th", {text: t}))),
       item.runs.map(r => el("tr", {}, [r.orientation, fmt(r.final_velocity_norm), r.maximum_table_contacts, r.final_table_contacts,
         r.table_contact_steps, `${fmt(r.max_penetration_m * 1000)} mm`, `${fmt(r.final_height_m * 1000, 2)} mm`].map(v => el("td", {text: String(v)}))))),
     el("table", {}, el("tr", {}, ["Flag", "Value", "Detail"].map(t => el("th", {text: t}))),
