@@ -511,6 +511,9 @@ updates per batch size on the five-episode path-traced grasp-window collection
 and writes `summary.json`: median step time excluding the first update,
 samples/s, data-loading share (`data_seconds`, logged on every SFT step),
 MPS driver memory, and child peak RSS. It measures speed only, not quality.
+To compare with the fastest recorded CUDA recipe (batch64, microbatch8, true
+accumulation), also run with `--batch-sizes 64 --micro-batch-size 8
+--gradient-accumulation --output outputs/local_sft_benchmark_mb8`.
 
 ### Sample-matched local SFT sweeps
 

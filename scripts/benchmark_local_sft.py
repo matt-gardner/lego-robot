@@ -35,6 +35,8 @@ def main():
     parser.add_argument("--device", choices=("cpu", "mps", "cuda"), default="mps")
     parser.add_argument("--batch-sizes", type=int, nargs="+", default=[8, 32, 64, 128])
     parser.add_argument("--micro-batch-size", type=int, default=16)
+    parser.add_argument("--gradient-accumulation", action="store_true",
+                        help="Backpropagate each microbatch without activation recomputation")
     parser.add_argument("--steps", type=int, default=6)
     parser.add_argument("--output", type=Path, default=Path("outputs/local_sft_benchmark"))
     args = parser.parse_args()
@@ -57,7 +59,7 @@ def main():
                 "--learning-rate", "1e-5", "--seed", "61000",
                 "--training-state", str(run / "training_state.pt"),
                 "--checkpoint-interval", str(args.steps + 1),
-            ]
+            ] + (["--gradient-accumulation"] if args.gradient_accumulation else [])
             completed = subprocess.run(command)
             peak_rss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
             log_path = run / "sft_training.json"
@@ -72,6 +74,7 @@ def main():
             results.append({
                 "batch_size": batch_size, "status": "completed", "device": args.device,
                 "micro_batch_size": min(batch_size, args.micro_batch_size),
+                "gradient_accumulation": args.gradient_accumulation,
                 "measured_updates": len(rows), "median_step_seconds": step,
                 "samples_per_second": batch_size / step, "median_data_seconds": data,
                 "data_fraction": data / step,
