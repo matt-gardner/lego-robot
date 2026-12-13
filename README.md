@@ -648,7 +648,8 @@ contention, not a live-input training pipeline. `summary.json` separates
 steady-training render throughput from startup/checkpoint time. Use
 `--render-only-seconds 30 --target-fps 1000` for saturated render-only throughput.
 `--samples 16 --denoise-strength 7` compares CPU NLMeans against raw rendering;
-denoising uses one CPU thread per persistent worker to avoid oversubscription.
+denoising defaults to one CPU thread per worker; `--denoise-threads` measures
+additional CPU parallelism without changing other processes' thread settings.
 The native-pile sample reached about 35 dB but denoising took longer than the
 saved GPU rendering time. It is not a validated training appearance profile.
 Admission checks remain enabled by default. For throughput-only use of withdrawn

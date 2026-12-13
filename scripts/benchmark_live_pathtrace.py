@@ -21,9 +21,9 @@ from so101.pathtrace_pile import DEFAULT_PROFILE
 from so101.pathtrace_recordings import FrameRenderer, restore_pose
 
 
-def worker(model_path, samples, scenes, denoise_strength, requests, results):
+def worker(model_path, samples, scenes, denoise_strength, denoise_threads, requests, results):
     if denoise_strength:
-        cv2.setNumThreads(1)
+        cv2.setNumThreads(denoise_threads)
     model = mujoco.MjModel.from_binary_path(str(model_path))
     pose = np.asarray(json.loads(
         (model_path.parent / "integration_state.json").read_text(),
@@ -73,12 +73,15 @@ def main():
     parser.add_argument("--samples", type=int, default=64)
     parser.add_argument("--denoise-strength", type=float, default=0,
                         help="Optional CPU NLMeans quality/contention experiment")
+    parser.add_argument("--denoise-threads", type=int, default=1)
     parser.add_argument("--scenes-per-worker", type=int, default=1)
     parser.add_argument("--target-fps", type=float, default=60)
     parser.add_argument("--steps", type=int, default=12)
     parser.add_argument("--render-only-seconds", type=float, default=0)
     parser.add_argument("--benchmark-only-allow-unadmitted", action="store_true")
     args = parser.parse_args()
+    if args.denoise_threads < 1:
+        raise ValueError("Denoiser thread count must be positive")
     if args.benchmark_only_allow_unadmitted:
         root = Path(__file__).resolve().parents[1] / "outputs"
         if not args.output.resolve().is_relative_to(root) or args.output.resolve() == root:
@@ -97,7 +100,8 @@ def main():
         processes = [context.Process(
             target=worker,
             args=(args.data_root / "lego-canonical/piles/pile_0104/model.mjb",
-                  args.samples, args.scenes_per_worker, args.denoise_strength, request, results),
+                  args.samples, args.scenes_per_worker, args.denoise_strength,
+                  args.denoise_threads, request, results),
         ) for request in requests]
         trainer = None
         log = (run / "training.log").open("w")
@@ -161,7 +165,7 @@ def main():
                 "workers": count, "samples": args.samples,
                 "benchmark_only": args.benchmark_only_allow_unadmitted,
                 "denoise_strength": args.denoise_strength,
-                "denoise_threads_per_worker": 1 if args.denoise_strength else 0,
+                "denoise_threads_per_worker": args.denoise_threads if args.denoise_strength else 0,
                 "scenes_per_worker": args.scenes_per_worker,
                 "target_fps": args.target_fps, "rendered_frames": len(rows),
                 "elapsed_seconds": ended - started,
