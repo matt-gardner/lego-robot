@@ -13,7 +13,33 @@ import numpy as np
 from so101.coplanar_collision import merge_coplanar_triangles
 
 
-def merge_shells(root: ET.Element) -> dict:
+def copy_geom_pose(original: mujoco.MjModel, source: int,
+                   model: mujoco.MjModel, target: int) -> None:
+    if model.geom_type[target] != mujoco.mjtGeom.mjGEOM_MESH:
+        model.geom_pos[target] = original.geom_pos[source]
+        model.geom_quat[target] = original.geom_quat[source]
+        return
+    old_mesh = int(original.geom_dataid[source])
+    new_mesh = int(model.geom_dataid[target])
+    inverse = original.mesh_quat[old_mesh].copy()
+    inverse[1:] *= -1
+    authored = np.empty(4)
+    mujoco.mju_mulQuat(authored, original.geom_quat[source], inverse)
+    rotation = np.empty(9)
+    mujoco.mju_quat2Mat(rotation, authored)
+    # Compilers may choose different principal-axis frames for symmetric meshes.
+    # Transfer the authored pose, not the old compiler's mesh-local frame.
+    mujoco.mju_mulQuat(model.geom_quat[target], authored, model.mesh_quat[new_mesh])
+    model.geom_pos[target] = original.geom_pos[source] + rotation.reshape(3, 3) @ (
+        model.mesh_pos[new_mesh] - original.mesh_pos[old_mesh])
+
+
+def merge_shells(root: ET.Element, *, merge: bool = True,
+                 half_thickness_m: float | None = None,
+                 only_bodies: tuple[str, ...] = ()) -> dict:
+    if half_thickness_m is not None and (
+            not np.isfinite(half_thickness_m) or half_thickness_m <= 0):
+        raise ValueError("Shell half thickness must be positive and finite")
     assets = root.find("asset")
     if assets is None:
         raise ValueError("Model has no assets")
@@ -21,6 +47,8 @@ def merge_shells(root: ET.Element) -> dict:
     before = after = 0
     cache, replacements, new_names = {}, {}, {}
     for body in root.findall(".//body"):
+        if only_bodies and body.get("name") not in only_bodies:
+            continue
         candidates, triangles, thicknesses = [], [], []
         for geom in body.findall("geom"):
             mesh = meshes.get(geom.get("mesh"))
@@ -44,7 +72,7 @@ def merge_shells(root: ET.Element) -> dict:
         array = np.asarray(triangles)
         key = hashlib.sha256(array.tobytes()).hexdigest()
         if key not in cache:
-            cache[key] = merge_coplanar_triangles(array)
+            cache[key] = merge_coplanar_triangles(array) if merge else list(array)
         polygons = cache[key]
         before += len(candidates)
         after += len(polygons)
@@ -59,7 +87,8 @@ def merge_shells(root: ET.Element) -> dict:
                              np.roll(polygon, -1, axis=0)[1:] - polygon[0])
             normal = cross[np.argmax(np.linalg.norm(cross, axis=1))]
             normal /= np.linalg.norm(normal)
-            offset = normal * thicknesses[0] / 2
+            offset = normal * (thicknesses[0] / 2 if half_thickness_m is None
+                               else half_thickness_m)
             vertices = np.concatenate((polygon + offset, polygon - offset))
             name = body.get("name") + f"__planar_shell_{index}"
             new_names[body.get("name")].append(name)
@@ -87,8 +116,12 @@ def merge_shells(root: ET.Element) -> dict:
             seen.add(signature)
             for name in new_names[body_name]:
                 ET.SubElement(contact, "pair", **attributes, **{field: name})
-    return {"method": "convex-coplanar-shell-v1", "shell_geoms_before": before,
-            "shell_geoms_after": after, "cavities": "unchanged geometric union"}
+    return {"method": "convex-coplanar-shell-v1" if merge else "triangle-shell-v1",
+            "shell_geoms_before": before, "shell_geoms_after": after,
+            "half_thickness_m": half_thickness_m,
+            "only_bodies": list(only_bodies),
+            "cavities": "unchanged geometric union" if half_thickness_m is None
+            else "surface expanded; cavity clearance reduced"}
 
 
 def main() -> None:
@@ -96,12 +129,18 @@ def main() -> None:
     parser.add_argument("pile", type=Path)
     parser.add_argument("--asset-root", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--no-merge", action="store_true")
+    parser.add_argument("--half-thickness-mm", type=float)
+    parser.add_argument("--only-body", action="append", default=[])
     args = parser.parse_args()
     if args.output.exists():
         parser.error("Output exists; use a new versioned directory")
     root = ET.parse(args.pile / "model.xml").getroot()
     root.find("compiler").set("meshdir", str(args.asset_root.resolve()))
-    receipt = merge_shells(root)
+    receipt = merge_shells(root, merge=not args.no_merge,
+                           half_thickness_m=None if args.half_thickness_mm is None
+                           else args.half_thickness_mm / 1000,
+                           only_bodies=tuple(args.only_body))
     model = mujoco.MjModel.from_xml_string(ET.tostring(root, encoding="unicode"))
     original = mujoco.MjModel.from_binary_path(str(args.pile / "model.mjb"))
     if (model.nq, model.nv, model.nu, model.na) != (
@@ -118,7 +157,8 @@ def main() -> None:
         if "__planar_shell_" in name:
             continue
         source = original.geom(name).id if name else next(unnamed)
-        for field in ("geom_pos", "geom_quat", "geom_contype", "geom_conaffinity",
+        copy_geom_pose(original, source, model, geom)
+        for field in ("geom_contype", "geom_conaffinity",
                       "geom_friction", "geom_solref", "geom_solimp"):
             getattr(model, field)[geom] = getattr(original, field)[source]
     mujoco.mj_setConst(model, mujoco.MjData(model))

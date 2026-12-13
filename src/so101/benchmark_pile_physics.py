@@ -13,7 +13,7 @@ import numpy as np
 
 
 PROFILES = ("baseline", "elliptic", "noslip", "implicitfast", "sleep", "half-timestep",
-            "geom-solref-2ms", "pyramidal", "no-noslip")
+            "geom-solref-2ms", "pyramidal", "no-noslip", "firm-contact")
 
 
 def pose_drift(initial: np.ndarray, current: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -52,6 +52,11 @@ def benchmark(model_path: Path, state_path: Path, *, seconds: float = 10.,
         model.opt.cone = mujoco.mjtCone.mjCONE_PYRAMIDAL
     elif profile == "no-noslip":
         model.opt.noslip_iterations = 0
+    elif profile == "firm-contact":
+        model.geom_solref[:] = [.002, 1.]
+        model.geom_solimp[:] = [.99, .999, .00002, .5, 2.]
+        model.pair_solref[:] = [.002, 1.]
+        model.pair_solimp[:] = [.99, .999, .00002, .5, 2.]
     model.opt.enableflags |= mujoco.mjtEnableBit.mjENBL_ENERGY
     data = mujoco.MjData(model)
     specification = mujoco.mjtState.mjSTATE_INTEGRATION
@@ -92,7 +97,7 @@ def benchmark(model_path: Path, state_path: Path, *, seconds: float = 10.,
             })
             # Compare matched geom pairs, not unrelated contacts elsewhere on a piece.
             sampled = {}
-            for contact in data.contact:
+            for contact_index, contact in enumerate(data.contact):
                 for focal, other, sign in ((contact.geom1, contact.geom2, 1.),
                                            (contact.geom2, contact.geom1, -1.)):
                     body = int(model.geom_bodyid[focal])
@@ -103,8 +108,10 @@ def benchmark(model_path: Path, state_path: Path, *, seconds: float = 10.,
                     local = data.xmat[body].reshape(3, 3).T @ normal
                     depth = max(0., -float(contact.dist))
                     if key not in sampled or depth > sampled[key][0]:
-                        sampled[key] = (depth, normal.copy(), local)
-            for (focal, other), (depth, normal, local) in sampled.items():
+                        force = np.empty(6)
+                        mujoco.mj_contactForce(model, data, contact_index, force)
+                        sampled[key] = (depth, normal.copy(), local, float(force[0]))
+            for (focal, other), (depth, normal, local, force) in sampled.items():
                 key = f"{focal}:{other}"
                 record = contacts.setdefault(key, {
                     "body": model.body(int(model.geom_bodyid[focal])).name,
@@ -115,6 +122,10 @@ def benchmark(model_path: Path, state_path: Path, *, seconds: float = 10.,
                     "minimum_successive_world_normal_dot": 1.,
                     "minimum_successive_local_normal_dot": 1.,
                     "first_world_normal": normal.tolist(),
+                    "maximum_normal_force_n": 0.,
+                    "maximum_normal_force_at_world_flip_n": 0.,
+                    "maximum_normal_force_at_local_flip_n": 0.,
+                    "world_flips_above_1mn": 0, "local_flips_above_1mn": 0,
                 })
                 if record["samples"] and data.time - record["last_time"] <= sample_seconds * 2.1:
                     for frame, value in (("world", normal), ("local", local)):
@@ -122,11 +133,19 @@ def benchmark(model_path: Path, state_path: Path, *, seconds: float = 10.,
                         name = f"minimum_successive_{frame}_normal_dot"
                         record[name] = min(record[name], dot)
                         record[f"{frame}_normal_flips"] += int(dot < 0.)
+                        if dot < 0:
+                            # Count flips only as loaded if both observed endpoints carry load.
+                            load = min(force, record["last_normal_force_n"])
+                            field = f"maximum_normal_force_at_{frame}_flip_n"
+                            record[field] = max(record[field], load)
+                            record[f"{frame}_flips_above_1mn"] += int(load > .001)
                 record["samples"] += 1
                 record["maximum_penetration_m"] = max(record["maximum_penetration_m"], depth)
                 record["last_time"] = float(data.time)
                 record["last_world_normal"] = normal.tolist()
                 record["last_local_normal"] = local.tolist()
+                record["last_normal_force_n"] = force
+                record["maximum_normal_force_n"] = max(record["maximum_normal_force_n"], force)
             next_sample = float(data.time) + sample_seconds
         if data.time - start_time >= seconds:
             break

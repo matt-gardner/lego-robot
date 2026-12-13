@@ -4,7 +4,7 @@ import mujoco
 import numpy as np
 import pytest
 
-from so101.merge_pile_shells import merge_shells
+from so101.merge_pile_shells import copy_geom_pose, merge_shells
 
 
 def ring_xml():
@@ -59,3 +59,36 @@ def test_merge_updates_explicit_contact_pairs_without_duplicates():
     merge_shells(root)
     assert len(contact) == 4
     mujoco.MjModel.from_xml_string(ET.tostring(root, encoding="unicode"))
+
+
+def test_thickness_variant_does_not_merge_triangles():
+    root = ring_xml()
+    receipt = merge_shells(root, merge=False, half_thickness_m=.0002)
+    assert receipt["shell_geoms_before"] == receipt["shell_geoms_after"] == 8
+    for mesh in root.findall("asset/mesh"):
+        vertices = np.fromstring(mesh.get("vertex"), sep=" ").reshape(-1, 3)
+        np.testing.assert_allclose(np.abs(vertices[:, 2]), .0002)
+
+
+def test_pose_transfer_preserves_authored_pose_across_mesh_principal_frames():
+    xml = """<mujoco><compiler angle="radian"/><asset>
+    <mesh name="m" vertex="0 0 0 1 0 0 0 2 0 0 0 3"/>
+    </asset><worldbody><geom name="g" type="mesh" mesh="m"
+    pos=".1 .2 .3" quat=".9238795325 0 0 .3826834324"/></worldbody></mujoco>"""
+    original = mujoco.MjModel.from_xml_string(xml)
+    model = mujoco.MjModel.from_xml_string(xml)
+    model.mesh_quat[0] = [.5, .5, .5, .5]
+    model.mesh_pos[0] += [.4, -.2, .1]
+    copy_geom_pose(original, 0, model, 0)
+
+    def authored_pose(model):
+        inverse = model.mesh_quat[0].copy()
+        inverse[1:] *= -1
+        quaternion = np.empty(4)
+        mujoco.mju_mulQuat(quaternion, model.geom_quat[0], inverse)
+        matrix = np.empty(9)
+        mujoco.mju_quat2Mat(matrix, quaternion)
+        return model.geom_pos[0] - matrix.reshape(3, 3) @ model.mesh_pos[0], matrix
+
+    for expected, actual in zip(authored_pose(original), authored_pose(model)):
+        np.testing.assert_allclose(actual, expected, atol=1e-14)

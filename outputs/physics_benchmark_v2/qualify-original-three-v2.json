@@ -1,0 +1,410 @@
+{
+  "source": "/Library/MgardnerWeb/private/data/lego-robot-data/lego-canonical/piles/pile_0104/model.xml",
+  "bodies": {
+    "object_00066": {
+      "status": "qualified",
+      "receipt": {
+        "version": "table-shell-v5-zup",
+        "mujoco_version": "3.17.0",
+        "frame_check": "LDraw +Y maps to MuJoCo -Z; right-handed rotation",
+        "scale_check": "0.0004 metres/LDU; 3005 reference includes stud height",
+        "compile_wall_seconds": 0.003924999997252598,
+        "collision_geom_count": 84,
+        "loadable": true,
+        "finite_dynamics": true,
+        "settling_runs": [
+          {
+            "initial_quaternion": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "duration_s": 3,
+            "initial_qpos": [
+              0.0,
+              0.0,
+              0.0136,
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "initial_bbox_table_gap_m": 0.004,
+            "steps": 3000,
+            "wall_seconds": 0.1892329999973299,
+            "maximum_table_contacts": 204,
+            "final_table_contacts": 6,
+            "final_velocity_norm": 5.227176783629177e-09,
+            "table_contact_steps": 2961,
+            "max_penetration_m": 0.00023668591004827972,
+            "final_qpos": [
+              1.3035828232542969e-07,
+              0.009034800994168875,
+              0.009235550562453801,
+              0.9056698778040628,
+              -0.42398357559997696,
+              7.524604451628462e-06,
+              -1.7926907067335813e-06
+            ]
+          },
+          {
+            "initial_quaternion": [
+              0.7071067811865476,
+              0.7071067811865476,
+              0,
+              0
+            ],
+            "duration_s": 3,
+            "initial_qpos": [
+              0.0,
+              0.0,
+              0.008,
+              0.7071067811865476,
+              0.7071067811865476,
+              0.0,
+              0.0
+            ],
+            "initial_bbox_table_gap_m": 0.004,
+            "steps": 3000,
+            "wall_seconds": 0.19444037500943523,
+            "maximum_table_contacts": 45,
+            "final_table_contacts": 9,
+            "final_velocity_norm": 2.8239084533476656e-09,
+            "table_contact_steps": 2972,
+            "max_penetration_m": 0.00015805797781099243,
+            "final_qpos": [
+              4.486621481292556e-09,
+              -1.798318123808431e-07,
+              0.004019537745374692,
+              0.7070910513329284,
+              0.70712251069004,
+              3.9303975188673966e-07,
+              -3.9346829085719457e-07
+            ]
+          },
+          {
+            "initial_quaternion": [
+              0,
+              1,
+              0,
+              0
+            ],
+            "duration_s": 3,
+            "initial_qpos": [
+              0.0,
+              0.0,
+              0.004,
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            "initial_bbox_table_gap_m": 0.004,
+            "steps": 3000,
+            "wall_seconds": 0.19450787499954458,
+            "maximum_table_contacts": 32,
+            "final_table_contacts": 6,
+            "final_velocity_norm": 1.5539114466976755e-09,
+            "table_contact_steps": 2971,
+            "max_penetration_m": 0.00038404705674795333,
+            "final_qpos": [
+              -0.00014636628715491198,
+              -3.211872576629271e-08,
+              1.9734595139714878e-05,
+              6.862802831100454e-05,
+              0.92388218017167,
+              -0.00016389198159050296,
+              0.38267699903554914
+            ]
+          }
+        ],
+        "cavity_fidelity": {
+          "status": "not evaluated by drop qualification",
+          "source_shell_half_thickness_m": [
+            1.999999998058148e-05,
+            2.0000000000000052e-05
+          ],
+          "whole_part_convex_hull": false
+        },
+        "limitations": [
+          "Nominal ABS density and friction, not measured materials",
+          "Bounding-box inertia approximation",
+          "Thin surface contacts, not interlocking/stud clutch qualification",
+          "Four mm drop test only; higher-energy impacts are not qualified",
+          "No robot graspability qualification"
+        ]
+      }
+    },
+    "object_00018": {
+      "status": "qualified",
+      "receipt": {
+        "version": "table-shell-v5-zup",
+        "mujoco_version": "3.17.0",
+        "frame_check": "LDraw +Y maps to MuJoCo -Z; right-handed rotation",
+        "scale_check": "0.0004 metres/LDU; 3005 reference includes stud height",
+        "compile_wall_seconds": 0.005211541996686719,
+        "collision_geom_count": 188,
+        "loadable": true,
+        "finite_dynamics": true,
+        "settling_runs": [
+          {
+            "initial_quaternion": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "duration_s": 3,
+            "initial_qpos": [
+              0.0,
+              0.0,
+              0.004,
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "initial_bbox_table_gap_m": 0.004,
+            "steps": 3000,
+            "wall_seconds": 0.22882687499804888,
+            "maximum_table_contacts": 104,
+            "final_table_contacts": 24,
+            "final_velocity_norm": 9.647962618539127e-09,
+            "table_contact_steps": 2972,
+            "max_penetration_m": 0.0001567492720587717,
+            "final_qpos": [
+              -2.590417025154363e-10,
+              1.2168781008092885e-09,
+              1.9954240483041523e-05,
+              0.9999999999999997,
+              2.5314606686310084e-11,
+              4.2265735465223336e-16,
+              -1.3834166324478648e-11
+            ]
+          },
+          {
+            "initial_quaternion": [
+              0.7071067811865476,
+              0.7071067811865476,
+              0,
+              0
+            ],
+            "duration_s": 3,
+            "initial_qpos": [
+              0.0,
+              0.0,
+              0.012000000000000002,
+              0.7071067811865476,
+              0.7071067811865476,
+              0.0,
+              0.0
+            ],
+            "initial_bbox_table_gap_m": 0.004,
+            "steps": 3000,
+            "wall_seconds": 0.2595396660035476,
+            "maximum_table_contacts": 247,
+            "final_table_contacts": 35,
+            "final_velocity_norm": 1.799733879563756e-11,
+            "table_contact_steps": 2958,
+            "max_penetration_m": 0.0004802953398374486,
+            "final_qpos": [
+              1.3645212642406108e-06,
+              -0.009641965949885903,
+              0.004402996279800976,
+              0.13608251653525585,
+              0.9906974904667661,
+              0.00017470299259064222,
+              2.3561613567435425e-05
+            ]
+          },
+          {
+            "initial_quaternion": [
+              0,
+              1,
+              0,
+              0
+            ],
+            "duration_s": 3,
+            "initial_qpos": [
+              0.0,
+              0.0,
+              0.010485600000000001,
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            "initial_bbox_table_gap_m": 0.004,
+            "steps": 3000,
+            "wall_seconds": 0.25937529100337997,
+            "maximum_table_contacts": 162,
+            "final_table_contacts": 35,
+            "final_velocity_norm": 1.7524210585645104e-09,
+            "table_contact_steps": 2972,
+            "max_penetration_m": 0.00029414556135233077,
+            "final_qpos": [
+              7.360315442280955e-08,
+              0.0015139254238523915,
+              0.004402996279778957,
+              0.13608251856406844,
+              0.9906975058292227,
+              -9.065970565955849e-06,
+              -1.6809480164887132e-06
+            ]
+          }
+        ],
+        "cavity_fidelity": {
+          "status": "not evaluated by drop qualification",
+          "source_shell_half_thickness_m": [
+            1.999999999427829e-05,
+            2.0000000006575352e-05
+          ],
+          "whole_part_convex_hull": false
+        },
+        "limitations": [
+          "Nominal ABS density and friction, not measured materials",
+          "Bounding-box inertia approximation",
+          "Thin surface contacts, not interlocking/stud clutch qualification",
+          "Four mm drop test only; higher-energy impacts are not qualified",
+          "No robot graspability qualification"
+        ]
+      }
+    },
+    "object_00051": {
+      "status": "qualified",
+      "receipt": {
+        "version": "table-shell-v5-zup",
+        "mujoco_version": "3.17.0",
+        "frame_check": "LDraw +Y maps to MuJoCo -Z; right-handed rotation",
+        "scale_check": "0.0004 metres/LDU; 3005 reference includes stud height",
+        "compile_wall_seconds": 0.0067544589983299375,
+        "collision_geom_count": 166,
+        "loadable": true,
+        "finite_dynamics": true,
+        "settling_runs": [
+          {
+            "initial_quaternion": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "duration_s": 3,
+            "initial_qpos": [
+              0.0,
+              0.0,
+              0.016800000000000002,
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "initial_bbox_table_gap_m": 0.004,
+            "steps": 3000,
+            "wall_seconds": 0.30721250000351574,
+            "maximum_table_contacts": 216,
+            "final_table_contacts": 72,
+            "final_velocity_norm": 6.410372981262933e-13,
+            "table_contact_steps": 2972,
+            "max_penetration_m": 0.00015665454747311073,
+            "final_qpos": [
+              2.7643231817725293e-09,
+              -6.224117041808888e-14,
+              0.012819984575934015,
+              1.0,
+              5.545243818566307e-17,
+              2.651713978689822e-17,
+              -2.6936241396924602e-14
+            ]
+          },
+          {
+            "initial_quaternion": [
+              0.7071067811865476,
+              0.7071067811865476,
+              0,
+              0
+            ],
+            "duration_s": 3,
+            "initial_qpos": [
+              0.0,
+              0.0,
+              0.008,
+              0.7071067811865476,
+              0.7071067811865476,
+              0.0,
+              0.0
+            ],
+            "initial_bbox_table_gap_m": 0.004,
+            "steps": 3000,
+            "wall_seconds": 0.21506112499628216,
+            "maximum_table_contacts": 115,
+            "final_table_contacts": 21,
+            "final_velocity_norm": 4.053889794773296e-10,
+            "table_contact_steps": 2972,
+            "max_penetration_m": 0.0004085981566958184,
+            "final_qpos": [
+              -5.331105791865876e-07,
+              -0.0009235189314549084,
+              -0.0012704168294496267,
+              0.5019117011916351,
+              0.8649188652481109,
+              -2.3575925276010372e-05,
+              -1.3748268494057104e-05
+            ]
+          },
+          {
+            "initial_quaternion": [
+              0,
+              1,
+              0,
+              0
+            ],
+            "duration_s": 3,
+            "initial_qpos": [
+              0.0,
+              0.0,
+              0.004,
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            "initial_bbox_table_gap_m": 0.004,
+            "steps": 3000,
+            "wall_seconds": 0.2244463750103023,
+            "maximum_table_contacts": 60,
+            "final_table_contacts": 21,
+            "final_velocity_norm": 2.5139270535337285e-09,
+            "table_contact_steps": 2970,
+            "max_penetration_m": 0.0005451774177763349,
+            "final_qpos": [
+              -2.3275022671088036e-08,
+              -0.0007463748931308697,
+              -0.0012704168293652806,
+              0.501911701383884,
+              0.8649188655669803,
+              -4.111464905232726e-07,
+              -3.0577800717925303e-07
+            ]
+          }
+        ],
+        "cavity_fidelity": {
+          "status": "not evaluated by drop qualification",
+          "source_shell_half_thickness_m": [
+            1.9999999999284926e-05,
+            2.000000000378696e-05
+          ],
+          "whole_part_convex_hull": false
+        },
+        "limitations": [
+          "Nominal ABS density and friction, not measured materials",
+          "Bounding-box inertia approximation",
+          "Thin surface contacts, not interlocking/stud clutch qualification",
+          "Four mm drop test only; higher-energy impacts are not qualified",
+          "No robot graspability qualification"
+        ]
+      }
+    }
+  }
+}

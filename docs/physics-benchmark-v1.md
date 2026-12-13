@@ -82,6 +82,55 @@ needed before claiming a force-bearing ratchet causes the drift. Not all deep
 contacts flip, and flips of unloaded contacts may be harmless. Raw matched-pair
 records are in `pile_0104-contacts.json`.
 
+### Force-qualified and thickness follow-up
+
+`pile_0104-contacts-forces.json` adds normal forces. A loaded flip requires
+**both** adjacent samples to carry more than 1 mN, not only the new normal's
+endpoint. Piece 66 has 30 loaded world-normal flips (maximum endpoint-minimum
+force 20.2 mN); pieces 18 and 51 each have 4 (2.72 mN). Thus the observed flips
+are not all unloaded contact noise. High-rate sampling detects a slightly larger
+baseline excursion (9.211 mm rather than 9.199 mm).
+
+The following controlled interventions retain the original prism count, mass,
+inertia, friction, timestep and controls. Half-thickness increases from 20 to
+100 micrometres; the full shell becomes 0.2 mm. This expands each surface by
+80 micrometres and reduces cavity clearance by 160 micrometres. Starting from
+the same saved poses introduces initial overlap; these are not fresh drops.
+
+| Intervention | Max pile drift mm | Piece 66 / 18 / 51 drift mm | Loaded flips 66 / 18 / 51 | Sim s/wall s |
+|---|---:|---|---|---:|
+| Original direct replay | 9.211 | 9.211 / 3.363 / 2.728 | 30 / 4 / 4 | 0.0565 |
+| Reconstructed 20-micrometre control, three pieces | 8.196 | 8.196 / 3.275 / 2.251 | 35 / 3 / 3 | 0.0569 |
+| 100-micrometre shells, three pieces | 3.384 | 1.848 / 3.384 / 2.679 | 3 / 0 / 0 | 0.0559 |
+| 100-micrometre shells, all pieces | 3.637 | 1.881 / 3.444 / 3.637 | 0 / 0 / 0 | 0.0546 |
+| Firm contact, original geometry | 10.806 | 4.199 / 2.372 / 3.624 | 1 / 0 / 0 | 0.0555 |
+
+Firm contact sets both geom and explicit-pair solref `[.002, 1]` and solimp
+`[.99, .999, .00002, .5, 2]`, without changing friction. It suppresses loaded
+flips on the tracked pieces but does not stabilize the pile. Thickness also
+suppresses flips and the worst-piece ratchet, but other mm-scale drift persists.
+This supports a contact-shell contribution, not a sufficient explanation of all
+creep. In particular, eliminating loaded flips on these three pieces does not
+eliminate their motion.
+
+The reconstruction control shows sensitivity even to equivalent-geometry
+recompilation/vertex ordering; compare against that control, not only the
+original binary. During development, copying a compiled geom's quaternion
+directly onto a newly compiled mesh was found to mishandle changes in its
+principal-axis frame. The builder now transfers the authored pose through the
+old/new mesh intrinsic transforms, with a regression test. The original merged
+result was rerun with the fix: identical 8.058 mm drift, 52.23 s wall, 0.1915x.
+Early **v1** `thick100um-three` and `thick500um-three` files were invalid
+development runs and are excluded; use the committed **v2** thickness results.
+
+`qualify_pile_shells` extracts each of the three part templates and invokes the
+existing catalog `qualify()` unchanged: three orientations, 4 mm drops, 3 seconds
+each. All 9 original and all 9 thick-shell drops pass; maximum transient
+penetration is 545 micrometres original versus 715 micrometres thick, with final
+velocity norms at most 2e-7 for these thick parts. This confirms compatibility
+with that limited test, not cavity insertion, stacking or robot grasp fidelity.
+Raw follow-up evidence is in `outputs/physics_benchmark_v2/`.
+
 ## Diagnosis and falsification
 
 | Hypothesis | Falsifying observation / current evidence |
@@ -145,6 +194,20 @@ uv run --frozen python -m so101.benchmark_pile_physics \
   outputs/physics_benchmark_v2/pile_0104-merged \
   --state "$PILES/pile_0104/integration_state.json" \
   --output outputs/physics_benchmark_v2/pile_0104-merged.json
+```
+
+For thickness-only experiments append `--no-merge --half-thickness-mm .1` to
+the model builder; repeat `--only-body object_00066` etc. to change selected
+pieces only. Omitting `--only-body` changes all piece shells. For force/normal
+diagnostics append `--sample-seconds .01 --contact-body object_00066` etc. to
+the hold benchmark. The `firm-contact` hold profile is also experimental.
+To repeat the selected-part drop qualification:
+
+```bash
+uv run --frozen python -m so101.qualify_pile_shells \
+  outputs/physics_benchmark_v2/pile_0104-thick100um-three/model.xml \
+  --body object_00066 --body object_00018 --body object_00051 \
+  --output outputs/physics_benchmark_v3/qualify-three.json
 ```
 
 Use new output names: both tools reject existing destinations. Sleeping must be
