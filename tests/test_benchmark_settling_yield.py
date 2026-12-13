@@ -41,4 +41,11 @@ def test_paired_generation_reuses_exact_drop_and_measures_rejected_legacy_drift(
     assert not result["strict"]["admitted"]
     assert result["strict"]["status"] == "settle_rejected"
     assert result["legacy_drift"]["maximum_translation_m"] > .0019
-    assert experiment.summary(tmp_path)["groups"]["20"]["legacy"]["pass_rate"] == 1
+    group = experiment.summary(tmp_path)["groups"]["20"]
+    assert group["legacy"]["pass_rate"] == 1
+    assert group["strict"]["settle_attempted"] == 1
+    assert group["strict"]["settle_passed"] == 0
+    distribution = group["legacy_admitted_strict_settle_rejected"]
+    assert distribution["pieces"] == 1
+    assert distribution["pieces_above_threshold"] == {"0.0001": 1, "0.001": 1, "0.005": 0}
+    assert distribution["piece_translation_quantiles_m"]["median"] > .0019

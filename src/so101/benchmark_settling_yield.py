@@ -136,14 +136,38 @@ def summary(root: Path) -> dict:
             group[phase] = {
                 "admitted": len(admitted), "attempted": len(selected),
                 "pass_rate": len(admitted) / len(selected) if selected else None,
+                "settle_attempted": len(timed),
+                "settle_passed": sum(case[phase].get("status") == "settled" for case in selected),
                 "median_settle_wall_seconds": float(np.median(timed)) if timed else None,
                 "total_settle_wall_seconds": sum(timed),
             }
+        paired_costs = [case["strict"]["settle_wall_seconds"] - case["legacy"]["settle_wall_seconds"]
+                        for case in selected if "settle_wall_seconds" in case["strict"]
+                        and "settle_wall_seconds" in case["legacy"]]
+        group["median_additional_strict_settle_wall_seconds"] = (
+            float(np.median(paired_costs)) if paired_costs else None)
         rejected = [case for case in selected if "legacy_drift" in case]
+        pieces = []
+        for case in rejected:
+            path = root / f"count_{count:03d}_sequence_{case['sequence']:04d}/legacy_drift.json"
+            pieces.extend(json.loads(path.read_text())["pieces"])
+        translations = np.array([piece["maximum_translation_m"] for piece in pieces])
+        rotations = np.array([piece["maximum_rotation_rad"] for piece in pieces])
         group["legacy_admitted_strict_settle_rejected"] = {
             "cases": len(rejected),
             "case_maximum_translations_m": [case["legacy_drift"]["maximum_translation_m"]
                                             for case in rejected],
+            "pieces": len(pieces),
+            "pieces_above_threshold": {str(limit): int(np.count_nonzero(translations > limit))
+                                       for limit in (.0001, .001, .005)},
+            "piece_translation_quantiles_m": {
+                name: float(np.quantile(translations, quantile))
+                for name, quantile in (("minimum", 0), ("median", .5), ("p90", .9), ("maximum", 1))
+            } if len(pieces) else None,
+            "piece_rotation_quantiles_rad": {
+                name: float(np.quantile(rotations, quantile))
+                for name, quantile in (("minimum", 0), ("median", .5), ("p90", .9), ("maximum", 1))
+            } if len(pieces) else None,
         }
         groups[str(count)] = group
     return {"groups": groups, "cases": cases,
