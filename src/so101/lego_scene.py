@@ -356,7 +356,7 @@ def settle_data(
         "continuous_seconds": stationary_seconds, "maximum_final_speed": max(speeds),
         "final_shift_allowance": final_shift_allowance,
         "final_shift_limit_m": final_shift_limit_m,
-        "final_shifting_pieces": sum(v > velocity_tolerance for v in speeds),
+        "final_shifting_pieces": int(sum(v > velocity_tolerance for v in speeds)),
         "final_extensions_used": extensions,
     }
     if stationarity_metric == "displacement-envelope-v4":

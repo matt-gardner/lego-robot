@@ -214,3 +214,29 @@ Use new output names: both tools reject existing destinations. Sleeping must be
 enabled before allocating `MjData`; enabling it only after allocation fails.
 These tools do not change production collision catalogs or models. Each
 benchmark is single-threaded; do not run more than half the host's cores at once.
+
+## Paired fresh-generation yield protocol
+
+`benchmark_settling_yield` evaluates 10 fresh proposals at each of 20, 40 and 60
+pieces, with at most two workers. Each case runs actual full-catalog airborne
+generation with sampled obstacles. It saves the complete post-drop model/XML,
+plan and integration state, then runs the real legacy and strict generator
+admission paths from that identical state. Strict replay avoids duplicate drop
+physics; both branches still perform their own support/task/reset admission.
+Legacy-admitted cases rejected by strict settling receive a further 10-second
+hold, recording their full per-piece drift distribution.
+
+Receipts distinguish settle rejection from downstream rejection, report measured
+settle wall time separately, and estimate comparable strict fresh-generation
+wall time by replacing its replay preparation cost with the shared original
+pre-settle preparation/drop cost. This estimate is labeled explicitly; it is not
+a second measured drop. Per-case results checkpoint after each stage. The
+summary counts only completed paired cases.
+
+```bash
+uv run --frozen python -m so101.benchmark_settling_yield \
+  --catalog "$PILES/../pieces/catalog.json" \
+  --model-root "$PILES/assets/robot-model" \
+  --workers 2 --per-count 10 \
+  --output outputs/settling_yield_v1
+```
