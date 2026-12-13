@@ -37,7 +37,10 @@ FIXED_CAMERAS = {
     "closeup": {"lookat": (.22, 0., 0.), "distance": .20, "azimuth": 180., "elevation": -88.},
 }
 VIDEO_CAMERA = {"lookat": (.22, 0., .03), "distance": .45, "azimuth": 135., "elevation": -30.}
-CAMERAS = ("wrist", *FIXED_CAMERAS)
+# Calibrated close camera that follows the tool, looking across the jaw axis so both jaws and the
+# space between them are visible; its azimuth is jaw yaw + TOOL_CAMERA["azimuth"].
+TOOL_CAMERA = {"distance": .15, "azimuth": -90., "elevation": -35.}
+CAMERAS = ("wrist", *FIXED_CAMERAS, "tool_closeup")
 DISTURBANCE_THRESHOLD_M = .005
 
 
@@ -264,6 +267,11 @@ class SkillArm:
     def _camera(self, name: str):
         if name not in CAMERAS:
             raise ValueError(f"Camera must be one of {CAMERAS}")
+        if name == "tool_closeup":
+            x, y, _ = self.sim.data.site_xpos[self.sim.site]
+            azimuth = self.tool_pose()["jaw_axis_yaw_deg"] + TOOL_CAMERA["azimuth"]
+            return free_camera({**TOOL_CAMERA, "azimuth": azimuth,
+                                "lookat": (float(x), float(y), TABLE_Z + .01)})
         return "wrist_cam" if name == "wrist" else free_camera(FIXED_CAMERAS[name])
 
     def pinhole(self, name: str) -> PinholeView:
@@ -359,13 +367,38 @@ class SkillArm:
                 "jaw_axis_yaw_deg": round(math.degrees(math.atan2(axis[1, 0], axis[0, 0])), 1),
                 "tool_axis_tilt_deg": round(math.degrees(math.acos(min(1., abs(axis[2, 2])))), 1)}
 
+    def jaw_sensing(self) -> dict:
+        """Fingertip gap and per-jaw touch flags (tactile-style; never names the touched piece)."""
+        model, data = self.sim.model, self.sim.data
+        if not hasattr(self, "_jaw_geoms"):
+            def collidable(body, prefix):
+                return [g for g in np.flatnonzero(model.geom_bodyid == body)
+                        if model.geom(g).name.startswith(prefix)]
+            self._jaw_geoms = (collidable(self.sim.gripper, "fixed_jaw_sph_tip"),
+                               collidable(self.sim.moving_jaw, "moving_jaw_sph_tip"))
+        fixed, moving = self._jaw_geoms
+        gap = min((mujoco.mj_geomDistance(model, data, int(a), int(b), .2, None)
+                   for a in fixed for b in moving), default=float("nan"))
+        robot = {self.sim.gripper, self.sim.moving_jaw}
+        touch = {"fixed": {"object": False, "table": False}, "moving": {"object": False, "table": False}}
+        for contact in data.contact[:data.ncon]:
+            for mine, other in ((contact.geom1, contact.geom2), (contact.geom2, contact.geom1)):
+                body = model.geom_bodyid[mine]
+                if body not in robot or model.geom_bodyid[other] in robot:
+                    continue
+                jaw = "fixed" if body == self.sim.gripper else "moving"
+                kind = "table" if model.geom_bodyid[other] == 0 else "object"
+                touch[jaw][kind] = True
+        return {"jaw_gap_mm": round(max(gap, 0.) * 1000, 1), "jaw_touch": touch}
+
     def status(self) -> dict:
         state = self.sim.state()
         command = self.sim.encode(self.sim.data.ctrl[self.sim.actuators])
         return {"joints": {name: round(float(value), 2) for name, value in zip(JOINTS, state)},
                 "gripper_open_pct": round(float(state[-1]), 1),
                 "gripper_commanded_pct": round(float(command[-1]), 1),
-                "tool": self.tool_pose(), "sim_time_s": round(len(self.sim.rows) / self.sim.fps, 2),
+                "tool": self.tool_pose(), **self.jaw_sensing(),
+                "sim_time_s": round(len(self.sim.rows) / self.sim.fps, 2),
                 "stopped": self.stopped}
 
     # Motion.

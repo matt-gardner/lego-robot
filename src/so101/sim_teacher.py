@@ -56,8 +56,8 @@ class Reason(BaseModel):
 
 
 class Observe(BaseModel):
-    cameras: list[Literal["wrist", "overview", "closeup"]] = Field(
-        default=["closeup", "wrist"], min_length=1, max_length=3)
+    cameras: list[Literal["wrist", "overview", "closeup", "tool_closeup"]] = Field(
+        default=["closeup", "tool_closeup"], min_length=1, max_length=4)
 
 
 class MoveTo(Reason):
@@ -88,7 +88,7 @@ class Push(Reason):
 
 
 class PixelToTable(BaseModel):
-    camera: Literal["wrist", "overview", "closeup"]
+    camera: Literal["wrist", "overview", "closeup", "tool_closeup"]
     u: float = Field(description="Pixel column (0-640)")
     v: float = Field(description="Pixel row (0-480)")
     z: float = Field(default=TABLE_Z + .008, description="Height of the horizontal plane, metres")
@@ -122,6 +122,9 @@ Cameras ({VIEW_SHAPE[1]}x{VIEW_SHAPE[0]} px, tick labels are pixel coordinates):
   (away from the robot), image RIGHT is +y. closeup has about 2.9 px/mm at table height, overview
   about 1.4 px/mm. A yellow cross marks the current tool point. These views show the scene only.
 - wrist: camera on the gripper, looking past the jaws toward the work area.
+- tool_closeup: calibrated camera ~15 cm from the tool point, 35 deg down, looking ACROSS the jaw
+  axis so both fingertips and the gap between them are visible; use it to check alignment and
+  height right before closing. It moves with the tool; pixel_to_table works for it too.
 Use pixel_to_table to convert a pixel into world x,y on a horizontal plane at height z
 (choose z near the top of the piece you are looking at; table-level pieces ~{TABLE_Z + .008:.3f}).
 Image angle theta (degrees, measured in the top-down image from image-right toward image-down)
@@ -131,10 +134,12 @@ on the piece's two ends rather than trusting mental geometry.
 Gripper: the tool point is between the fingertips. The fixed jaw sits ~1 cm on the -jaw-axis side
 of the tool point and the moving jaw opens toward +jaw-axis. Jaws close along yaw_deg (yaw and
 yaw+180 are equivalent). For an elongated piece, close ACROSS it: yaw = long-axis yaw + 90.
-Opening: 20% ~2 cm gap, 40% ~4 cm, 60% ~6 cm. Tool point ~0.010-0.012 m is a low grasp height for
+Opening: status.jaw_gap_mm is the measured fingertip gap; roughly 20% ~3.5 cm, 40% ~6 cm.
+Tool point ~0.010-0.012 m is a low grasp height for
 pieces lying on the table; raise it for pieces resting on others. The tool stays vertical.
 Gripper feedback: measured opening staying well above a 0% command means something is between
-the jaws (a real-arm signal); it does not tell you WHICH piece.
+the jaws; status.jaw_touch reports whether each jaw touches an object or the table (tactile
+signal). Neither tells you WHICH piece; confirm with images.
 
 Tools move in straight Cartesian lines (or joint-space from a tilted start) and refuse table
 collisions, unreachable poses and out-of-workspace targets. They do not avoid pieces: descending
@@ -167,13 +172,31 @@ class SimTeacher:
         self.started = time.monotonic()
         self.last_tool_end = self.started
         self.thinking_seconds = 0.
+        self.sim_wall_seconds = 0.
+        self.timed_out = False
 
     def record(self, kind: str, **fields) -> None:
         with self.events.open("a") as stream:
             stream.write(json.dumps({"time": time.time(), "kind": kind, **fields}, default=str) + "\n")
 
     async def call(self, function, *args):
-        return await asyncio.get_running_loop().run_in_executor(self.pool, function, *args)
+        # Simulator wall time (slow multi-piece physics, rendering) is excluded from the budget.
+        started = time.monotonic()
+        try:
+            return await asyncio.get_running_loop().run_in_executor(self.pool, function, *args)
+        finally:
+            self.sim_wall_seconds += time.monotonic() - started
+
+    def model_seconds(self) -> float:
+        return time.monotonic() - self.started - self.sim_wall_seconds
+
+    async def watchdog(self, task: asyncio.Task) -> None:
+        while not task.done():
+            await asyncio.sleep(2)
+            if self.model_seconds() > self.budget.max_wall_seconds:
+                self.timed_out = True
+                task.cancel()
+                return
 
     def _setup(self) -> dict:
         self.episode = pile_episode(self.spec)
@@ -203,7 +226,7 @@ class SimTeacher:
         return result
 
     def _post_motion_images(self) -> dict:
-        return {camera: self.arm.annotated_jpeg(camera) for camera in ("closeup", "wrist")}
+        return {camera: self.arm.annotated_jpeg(camera) for camera in ("closeup", "tool_closeup")}
 
     def _finalise(self) -> dict:
         verify_hold(self.sim)
@@ -218,6 +241,9 @@ class SimTeacher:
                    "budget": asdict(self.budget), "usage": self.usage,
                    "motions": self.motions, "observations": self.observations,
                    "wall_seconds": round(time.monotonic() - self.started, 1),
+                   "model_seconds": round(self.model_seconds(), 1),
+                   "simulator_wall_seconds": round(self.sim_wall_seconds, 1),
+                   "timed_out": self.timed_out,
                    "thinking_seconds": round(self.thinking_seconds, 1),
                    "pile": self.episode.metadata["pile"],
                    "piece_count": self.episode.metadata["native_entry"]["tags"].get("piece_count")})
@@ -348,34 +374,44 @@ class SimTeacher:
             attachments = [{"type": "blob", "data": base64.b64encode(data).decode("ascii"),
                             "mimeType": "image/jpeg", "displayName": f"command_{name}"}
                            for name, data in start["images"].items()]
+            async def converse() -> None:
+                async with CopilotClient() as client:
+                    async with await client.create_session(
+                        model=self.budget.model, reasoning_effort=self.budget.reasoning_effort,
+                        working_directory=str(self.directory), tools=tools,
+                        available_tools=[tool.name for tool in tools],
+                        system_message={"mode": "replace", "content": SYSTEM},
+                        on_permission_request=lambda request, invocation: PermissionDecisionReject(),
+                        enable_config_discovery=False, enable_skills=False,
+                        enable_file_hooks=False, enable_host_git_operations=False,
+                        skip_custom_instructions=True,
+                    ) as session:
+                        session.on(self.on_event)
+                        message = prompt
+                        for nudge in range(4):
+                            # Physics can be slow; the watchdog enforces the model-time budget.
+                            await session.send_and_wait(
+                                message, attachments=attachments if nudge == 0 else None,
+                                timeout=4 * 3600)
+                            if self.claim is not None or self.motions >= self.budget.max_motions:
+                                break
+                            message = ("You have not called finish. Continue the task with the "
+                                       "tools, or call finish with your honest assessment.")
+
+            conversation = asyncio.create_task(converse())
+            watchdog = asyncio.create_task(self.watchdog(conversation))
             try:
-                async with asyncio.timeout(self.budget.max_wall_seconds):
-                    async with CopilotClient() as client:
-                        async with await client.create_session(
-                            model=self.budget.model, reasoning_effort=self.budget.reasoning_effort,
-                            working_directory=str(self.directory), tools=tools,
-                            available_tools=[tool.name for tool in tools],
-                            system_message={"mode": "replace", "content": SYSTEM},
-                            on_permission_request=lambda request, invocation: PermissionDecisionReject(),
-                            enable_config_discovery=False, enable_skills=False,
-                            enable_file_hooks=False, enable_host_git_operations=False,
-                            skip_custom_instructions=True,
-                        ) as session:
-                            session.on(self.on_event)
-                            message = prompt
-                            for nudge in range(4):
-                                await session.send_and_wait(
-                                    message, attachments=attachments if nudge == 0 else None,
-                                    timeout=self.budget.max_wall_seconds)
-                                if self.claim is not None or self.motions >= self.budget.max_motions:
-                                    break
-                                message = ("You have not called finish. Continue the task with the "
-                                           "tools, or call finish with your honest assessment.")
-            except TimeoutError:
-                self.record("timeout", seconds=self.budget.max_wall_seconds)
+                await conversation
+            except asyncio.CancelledError:
+                if not self.timed_out:
+                    raise
+                self.record("timeout", model_seconds=round(self.model_seconds(), 1),
+                            budget_seconds=self.budget.max_wall_seconds)
             except Exception as error:
                 logger.exception("Teacher session failed")
                 self.record("session_error", error=f"{type(error).__name__}: {error}")
+            finally:
+                watchdog.cancel()
             if self.claim is None:
                 self.claim = {"claimed_outcome": "none", "reason": "Teacher did not call finish"}
             report = await self.call(self._finalise)
@@ -422,7 +458,8 @@ def run_summary(report: dict, directory: Path, root: Path) -> dict:
                    video=str((directory / "video.mp4").relative_to(root)))
     if report.get("producer") == "lm_teacher":
         summary.update({key: report.get(key) for key in (
-            "teacher_claim", "usage", "motions", "observations", "thinking_seconds")})
+            "teacher_claim", "usage", "motions", "observations", "thinking_seconds",
+            "model_seconds", "timed_out")})
         summary["model"] = report["budget"]["model"]
         summary["tool_calls"] = [segment["tool"] for segment in report["segments"]]
     else:

@@ -2044,5 +2044,9 @@ For the teacher, `episode.json` also includes:
 - `usage`: tokens, and `cost`, which is the SDK request-multiplier units;
 - `thinking_seconds`.
 The teacher directory also stores `events.jsonl` and the command images.
+`--max-wall-seconds` bounds model/conversation time only; time spent inside the simulator
+(slow on 64–100-piece piles) is excluded and reported as `simulator_wall_seconds`.
+Observations include a calibrated `tool_closeup` camera that follows the tool and looks across
+the jaws, plus `jaw_gap_mm` and per-jaw object/table touch flags in the status.
 `<run>/comparison.json` (`schema_version` 1) summarizes every task's runs for the Review tab.
 `summarize` rebuilds it.
