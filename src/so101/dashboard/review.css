@@ -12,3 +12,5 @@ table{border-collapse:collapse;width:100%;margin:8px 0;font-size:13px}td,th{text
 .drops{display:flex;gap:8px;flex-wrap:wrap}.drops video,.drops img{width:320px}
 details summary{cursor:pointer}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto;font-size:12px}
 label{display:inline-block;margin:8px 0}
+.review-id{display:flex;align-items:center;gap:6px;margin:0 0 6px}.review-id code{font-family:ui-monospace,Menlo,monospace;font-size:12px;padding:2px 6px;border-radius:4px;background:#8882;user-select:all;overflow-wrap:anywhere}
+.copy-id{font-size:11px;padding:1px 7px;cursor:pointer}
