@@ -221,13 +221,28 @@ rather than memorizing which piece each scene calls for.
    targets into the wrist view, e.g. via `view`), or plan from wrist images.
 2. **Skill set.** Is grasp/place/push/view enough for piles, or is a
    "drop into bin" skill needed?
-3. **Data mix.** Recommendation: scripted simulation for volume; the LM
-   teacher for clutter, recovery and real-arm data once it has skill-level
-   tools and calibration.
+3. **Data mix.** Answered by the experiment below.
 4. **Real-arm prerequisites:** fixed camera mounts, calibration and IK before
    real data collection.
 5. **Done criteria** per instruction type (how strict is "by size") and how
    they are checked.
+
+### Agreed next step: LM teacher vs scripted demonstrations in messy piles
+
+Scripted pile demonstrations have been poor. Test whether an LM teacher does
+better, in simulation first:
+
+1. Give the LM teacher bounded skill-level tools in MuJoCo (observe, move
+   gripper to a pose via IK, open/close, lift, push) on the same saved
+   messy-pile tasks the scripted expert attempted.
+2. Record its tool-call motion as standard demonstrations, graded by the same
+   physics checks.
+3. Add a data browser view comparing scripted and teacher trajectories for the
+   same tasks side by side (video, success, time, smoothness, disturbance to
+   other pieces).
+4. Decision rule: if teacher trajectories are substantially better on Matt's
+   review and the graded metrics, make the LM teacher the main source of
+   complex-grasp data; otherwise keep scripting and revisit the tools.
 
 ## Safety and operating limits
 

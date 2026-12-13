@@ -163,9 +163,17 @@
         <ol class="design-steps">
           <li><strong>Which camera does the planner use?</strong> Sorting needs a view of the whole table, but the arm model works from the wrist camera. Either add a fixed overhead camera for the planner (and translate its targets into the wrist view, e.g. via a <code>view</code> skill), or plan from wrist images only.</li>
           <li><strong>Is grasp / place / push / view the right skill set for sorting?</strong> In particular, is “place in region” enough to form piles, or do we need something like “drop into bin”?</li>
-          <li><strong>How much data comes from the LM teacher versus scripted simulation?</strong> Recommendation: scripted simulation for volume; the LM teacher for clutter, recovery and real-arm data, once it has skill-level tools and calibration.</li>
+          <li><strong>How much data comes from the LM teacher versus scripted simulation?</strong> Answered by the experiment below.</li>
           <li><strong>Real-arm prerequisites:</strong> fixed camera mounts, calibration, and inverse kinematics before collecting real data.</li>
           <li><strong>What counts as done</strong> for each instruction type (e.g. how strict is “by size”), and how it is checked.</li>
+        </ol>
+        <h3>Agreed next step: LM teacher versus scripted demonstrations in messy piles</h3>
+        <p>Scripted experts struggle in cluttered piles; the scripted pile demonstrations we have are not very good. Test whether an LM teacher does better, in simulation first:</p>
+        <ol class="design-steps">
+          <li>Give the LM teacher bounded skill-level tools in the MuJoCo simulator (observe, move gripper to a pose via IK, open/close, lift, push), on the same saved messy-pile tasks the scripted expert already attempted.</li>
+          <li>Record its tool-call motion as demonstrations in the standard format, graded by the same physics checks.</li>
+          <li>Build a data browser view that shows scripted and teacher trajectories for the same messy-pile tasks side by side (video, success, time, smoothness, disturbance to other pieces).</li>
+          <li><strong>Decision rule:</strong> if the teacher’s trajectories are substantially better on Matt’s review and on the graded metrics, make the LM teacher the main source of complex-grasp data; otherwise keep scripting and revisit the tools.</li>
         </ol>
       </article>
 
