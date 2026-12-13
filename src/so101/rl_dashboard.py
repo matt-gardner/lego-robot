@@ -552,6 +552,15 @@ def dashboard_header(path: str) -> str:
     )
 
 
+def read_status(status_path: Path) -> dict:
+    """Overview from status.json plus one markdown file per area from sections/*.md."""
+    status = json.loads(status_path.read_text())
+    sections_dir = status_path.parent / "sections"
+    status["sections"] = [{"id": path.stem, "markdown": path.read_text()}
+                          for path in sorted(sections_dir.glob("*.md"))] if sections_dir.is_dir() else []
+    return status
+
+
 def make_server(root: Path, host: str, port: int, base_path: str = "",
                 notice: str = "", lego_catalog_root: Path | None = None,
                 lego_episode_root: Path | None = None,
@@ -591,6 +600,7 @@ def make_server(root: Path, host: str, port: int, base_path: str = "",
         "/review.css": ("review.css", "text/css; charset=utf-8"),
         "/status": ("status.html", "text/html; charset=utf-8"),
         "/status.js": ("status.js", "text/javascript; charset=utf-8"),
+        "/status.css": ("status.css", "text/css; charset=utf-8"),
     }
 
     class Handler(BaseHTTPRequestHandler):
@@ -692,7 +702,10 @@ def make_server(root: Path, host: str, port: int, base_path: str = "",
                     self.respond(500, {"error": f"Cannot read training data: {error}"})
             elif path == "/api/status":
                 if status_path.is_file():
-                    self.send_body(200, status_path.read_bytes(), "application/json")
+                    try:
+                        self.respond(200, read_status(status_path))
+                    except (OSError, ValueError) as error:
+                        self.respond(500, {"error": f"Cannot read status: {error}"})
                 else:
                     self.respond(404, {"error": "No status has been published yet"})
             elif path == "/api/review":

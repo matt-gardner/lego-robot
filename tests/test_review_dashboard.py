@@ -60,8 +60,12 @@ def test_status_page_serves_published_status(review_server, tmp_path):
     assert caught.value.code == 404
     (tmp_path / "status").mkdir()
     (tmp_path / "status/status.json").write_text(json.dumps({"running": [{"title": "x"}]}))
+    (tmp_path / "status/sections").mkdir()
+    (tmp_path / "status/sections/10-render.md").write_text("# Rendering\nstate: running\n")
     with urlopen(review_server + "/api/status") as response:
-        assert json.load(response)["running"][0]["title"] == "x"
+        body = json.load(response)
+    assert body["running"][0]["title"] == "x"
+    assert body["sections"] == [{"id": "10-render", "markdown": "# Rendering\nstate: running\n"}]
 
 
 def test_teacher_review_keeps_only_accepted_run_media(tmp_path):
