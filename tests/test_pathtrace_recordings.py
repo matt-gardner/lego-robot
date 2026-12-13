@@ -1,5 +1,7 @@
 from datetime import datetime, timezone
 import json
+import os
+from pathlib import Path
 import xml.etree.ElementTree as ET
 
 import mujoco
@@ -131,3 +133,28 @@ def test_near_clip_caps_parked_body_extent_but_keeps_workspace_value():
     assert near_clip(model) == pytest.approx(.01375)
     model.stat.extent = 89.3
     assert near_clip(model) == MAXIMUM_NEAR_CLIP_M
+
+
+@pytest.mark.skipif(not os.environ.get("SO101_TEST_PATHTRACE_PILE"),
+                    reason="requires an immutable native pile fixture and Metal")
+def test_metal_native_pile_reuse_preserves_appearance():
+    mi = pytest.importorskip("mitsuba")
+    if "metal_ad_rgb" not in mi.variants():
+        pytest.skip("Metal is not installed")
+    root = Path(os.environ["SO101_TEST_PATHTRACE_PILE"])
+    model = mujoco.MjModel.from_binary_path(str(root / "model.mjb"))
+    data = mujoco.MjData(model)
+    pose = np.asarray(json.loads((root / "integration_state.json").read_text())["qpos"])
+    pose[:5] = [.134, -1.650, 1.154, 1.335, -2.134]
+    profile = json.loads(DEFAULT_PROFILE.read_text())
+    profile.update(samples=64, threads=1)
+    reference = FrameRenderer(model, profile, variant="metal_ad_rgb")
+    cached = FrameRenderer(model, profile, variant="metal_ad_rgb", reuse_meshes=True)
+    for frame in range(3):
+        shifted = pose.copy()
+        shifted[0] += frame * .003
+        restore_pose(model, data, {"qpos": shifted.tolist()})
+        expected, actual = reference.render(data, frame), cached.render(data, frame)
+        error = np.mean((expected.astype(float) - actual.astype(float)) ** 2)
+        # Metal's Float32 transforms differ slightly from NumPy's Float64 arithmetic.
+        assert error == 0 or 10 * np.log10(255**2 / error) >= 60

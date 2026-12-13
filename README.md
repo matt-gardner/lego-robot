@@ -621,6 +621,10 @@ Local vertices and normals stay in Dr.Jit device arrays; opaque transforms updat
 only moving geometry, while camera and material edits remain live. Mesh reuse
 is recorded in the renderer identity. This changes the implementation hash;
 existing derived-render identities must not be relabeled as compatible.
+Metal transforms use Float32 rather than NumPy's Float64 intermediates: the
+native pile comparison measured about 72 dB PSNR, not bit-exact pixels.
+The optional `SO101_TEST_PATHTRACE_PILE=<pile-directory>` test enforces 60 dB
+on that fixture; small-scene motion/material tests still enforce 95 dB.
 Physics, geometric labels and recorded renderer-identity checks remain
 unchanged; incompatible recorded appearance identities fail explicitly.
 The RGB visual twin follows the recorded camera rather than claiming calibration.
