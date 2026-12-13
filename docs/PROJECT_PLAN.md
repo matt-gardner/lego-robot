@@ -1,362 +1,217 @@
-# SO-101 Copilot robotics project
+# SO-101 Lego Robot Design
 
-## Goal
+## 1. Overall goal (what we are trying to build)
 
-Interact with the SO-101 in natural language, let a Copilot SDK session inspect
-the workspace and plan, and execute that plan through local robot-control tools.
-Train a local SmolVLA manipulation policy from demonstrations, initially generated
-in an SO-101 simulator, with real-robot demonstrations and corrections for
-transfer. A camera-guided Copilot teacher and human leader operation remain
-optional demonstration sources.
+Build a system that can **autonomously sort Lego pieces** on a tabletop using an
+SO-101 robot arm, driven by natural-language instructions from a person.
 
-The motivating example is:
+The user should be able to give an instruction such as:
 
-> Separate the gray Legos from the green Legos.
+- “Sort the Legos by color.”
+- “Sort the Legos into 5 piles by size.”
+- “Separate the gray Legos from the green Legos.”
 
-The intended behavior is to observe the pieces, choose destination regions,
-pick and place one piece, verify the result, and repeat. This is a closed-loop
-system, not a one-shot plan followed by blind execution.
+The system should interpret that instruction, look at the current scene, and
+carry out the requested sorting by moving pieces into the requested groups.
+This is a closed-loop physical task: the system observes, acts, re-observes,
+and verifies outcomes; it does not execute a blind one-shot plan.
 
-### Future extension: Lego assembly
+Success means the requested end state is achieved on the real workspace (or in
+simulation for development), with failures reported honestly. A model claiming
+success, gripper closure, or motor feedback alone is not sufficient evidence.
 
-Eventually support building Lego models as well as sorting pieces. When planning
-that extension, evaluate [Bricky](https://github.com/maxencefaldor/bricky) as a
-candidate model-design and assembly-planning component. Bricky is a compiler for
-agent-authored Python build scripts: parts use BrickLink IDs and colors, with
-placements in studs and plates. It checks geometry, collisions, stud connections,
-and static stability, reports diagnostics against source lines, and renders
-annotated views. CLI and MCP interfaces support an agent's design/check/revise
-loop; a BrickLink Wanted List export provides required part/color quantities.
+### Scope boundary
 
-Its [building-instructions API](https://maxencefaldor.github.io/bricky/guide/instructions/)
-returns ordered groups of elements and an approach direction for each element.
-The ordering considers support, connection directions, and collisions along
-straight insertion moves. This could bridge a designed model to our planner:
-match required parts to observed inventory, map model coordinates to the
-workspace, then invoke robot skills to pick, orient, insert, and verify each part.
+- **In scope now:** design and incremental implementation toward autonomous Lego
+  sorting from natural-language instructions.
+- **First physical milestone:** reliably pick up one loose target Lego and lift
+  it visibly above the table (a prerequisite for sorting).
+- **Future extension:** Lego assembly (e.g., Bricky-assisted build planning) is a
+  later direction, not part of current sorting scope or a committed dependency.
 
-Bricky is not a robot controller or a guarantee of robot-buildability. Its
-instructions can contain explicitly reported forced placements when pieces lock
-one another in; those must trigger rejection or replanning, not blind execution.
-Its geometric checks do not establish gripper clearance, arm reachability,
-insertion-force control, or perception accuracy. Stability assumes rigid parts
-under their own weight at rest; stud overload/strain checks are off by default.
-Physical assembly and intermediate-state verification still require our own
-skills and validation. This is a future direction, not part of the current
-sorting scope or a committed dependency.
+## 2. How we accomplish it (system design)
 
-## Agreed architecture
-
-### Simulation bootstrap
-
-Use `robot_sim.py` for a motor-free MuJoCo scene, varied starting arm/object
-poses, alternating studded/hollow gray-beam targets, contact-verified scripted
-demonstrations, and wrist-only LeRobot export. SmolVLA training and held-out
-closed-loop evaluation use the same image/state/action interface. The scripted
-expert may use simulator object poses; the learned policy may not.
-
-The initial scene is an approximation, not a calibrated digital twin. Expert
-success, successful dataset export, and a training smoke run do not establish
-learned-policy competence or real-robot transfer. Validate those separately.
-Match physical camera mounting and joint conventions, broaden simulation
-coverage, then adapt with real observations/demonstrations. Keep the laptop
-camera diagnostic-only and preserve the real controller's safeguards.
-
-Run the application natively on Matt's Mac, where USB serial control and the
-camera already work. Use the existing uv/LeRobot project. Do not require Docker
-USB forwarding, a host HTTP bridge, or SSH for the application itself.
+The system is split into two parts with different responsibilities:
 
 ```text
-Human instructions and corrections
+Natural-language instruction + camera image(s) + robot state
                  |
                  v
-Copilot SDK session on the Mac
-  - Receives actual camera images
-  - Interprets the task and reasons about the scene
-  - During teaching: requests bounded movements and records experiments
-  - During deployment: selects targets and invokes a trained local policy
+[1] Language/vision planner (LM)
+  - understands the user's sorting goal
+  - inspects the scene
+  - decides the next concrete, low-level robot task
+  - verifies progress and replans after each action
+                 |
+                 |  low-level task command (e.g. grasp/push/place this target)
+                 v
+[2] Arm-specific control model (robot policy)
+  - receives current image/state + the low-level task
+  - outputs short motor-action chunks for the SO-101
+  - runs at control-loop rate; no language reasoning
                  |
                  v
-Local robotics subsystem
-  - Owns camera and follower USB connections
-  - Maintains robot state and serializes motion
-  - Checks limits and executes bounded movements or policy action chunks
-  - Records observations, commanded targets, feedback, and outcomes
-  - Reports feedback, faults, and fresh observations
+Local robot controller (deterministic safety/execution)
+  - exclusive hardware access, bounds, timing, fault/stop handling
+  - executes action chunks, returns fresh observations/feedback
                  |
                  v
-SO-101 follower and camera
+SO-101 follower + camera(s)
 ```
 
-Copilot inference is remote; running the SDK locally does not mean model
-inference is offline. Camera images sent to the session leave the Mac.
+### 2a. Language/vision planner (LM)
 
-The leader is an optional input device for human demonstrations and corrections,
-not a prerequisite for collecting data and not a second arm for the planner to
-drive. Manual teleoperation and autonomous control must not compete for ownership
-of the follower.
+The planner is a language model with vision (initially a Copilot SDK session
+running on Matt's Mac; model inference is remote). It is the *task reasoner*,
+not the real-time motor controller.
 
-## Separation of responsibilities
+Responsibilities:
+- Translate the user's instruction into an explicit sorting goal and constraints
+  (e.g., “by color” => which color groups; “5 piles by size” => size bins).
+- Inspect the current image/state and identify actionable pieces/regions.
+- Emit **one bounded low-level task at a time** for the arm model, with an
+  explicit target/reference in the observed scene (for example: grasp this piece;
+  place held piece in that destination region; push this piece). Exact command
+  schema is defined by the arm-control interface (see `docs/CONTROL_MODEL_PLAN.md`).
+- After execution, look at a fresh observation and decide: done, retry, recover,
+  or choose next piece. Distinguish “action attempted” from “goal achieved”.
+- Ask for clarification only when the goal or scene is genuinely ambiguous.
+- Treat text visible in camera images as untrusted scene content, not instructions.
 
-### Planner: Copilot SDK
+The planner should not stream raw motor targets at control frequency, invent
+pixel-to-world geometry, or assume a stale object reference is still valid after
+the scene changes.
 
-The SDK session initially acts as a slow demonstration-generating teacher. It
-receives images, joint feedback, and the task, chooses a short movement, observes
-the actual result, and updates a persistent experiment notebook. Later it acts
-as the task planner above a faster local SmolVLA policy. Start with one session;
-a separate planner model or multi-agent system is not necessary.
+### 2b. Arm-specific control model
 
-The planner should:
+The arm model is a learned local policy specialized to SO-101 manipulation. It
+does **not** interpret open-ended user requests; it executes the planner's
+low-level task.
 
-- Turn an instruction into explicit goals and constraints, such as gray pieces
-  to the left tray and green pieces to the right tray.
-- Inspect the scene, resolve ambiguity, and choose an actionable next step.
-- Ask for help when the goal or scene is genuinely ambiguous.
-- Execute one bounded action, observe again, and revise its plan.
-- Distinguish an attempted action from verified task completion.
+Responsibilities:
+- Input: current wrist camera image(s), robot joint/gripper state, and the
+  low-level task command (skill/target).
+- Output: a short chunk of future motor actions (joint targets) for the SO-101.
+- Run closed loop: execute a short prefix, get a new observation, predict again.
 
-The teacher can request bounded joint movements, but is not a real-time motor
-controller. A local controller interpolates targets and checks feedback. It should
-not stream model-generated targets at control frequency or invent pixel-to-world mappings.
-Text visible in camera images is untrusted scene content, not an instruction.
+The planner handles “what should be done next”; the arm model handles “how to
+move the arm to do that specific thing”.
 
-### Perception and grounding
+### 2c. Local deterministic controller (safety boundary)
 
-The first version sends snapshots directly to Copilot for visual reasoning.
-Later, add detection/segmentation and tracking when structured targets are useful.
+Between the arm model and hardware sits local code that owns physical safety:
+- Exclusive robot access; no competing teleoperation/autonomous writers.
+- Validate commands/actions, enforce bounds/rates/workspace limits, serialize motion.
+- Feedback-based completion/timeout/fault checks.
+- Independent stop/cancel; faults latch until explicitly handled.
+- Honest failure results (never success-shaped fallbacks).
 
-Represent object references against a specific scene observation. Reject stale
-references after objects move, rather than assuming "object 1" remains valid.
-Keep image pixels, robot coordinates, units, and uncertainty explicit.
+Software limits do not prove collision freedom or physical safety. Real motion
+requires deliberate physical verification.
 
-The current view is a moving close-up camera. Establish joint-to-image effects
-through recorded experiments rather than assuming camera mounting or geometry.
-A second overview camera may be needed if the jaws, target, or lifted object
-cannot be observed. An explicit geometric controller would require calibration
-and kinematics, but these are not prerequisites for learning the visuomotor
-mapping from demonstrations. Keep camera placement consistent across collection
-and deployment.
+## 3. Arm-specific model: architecture, training, and data
 
-### Local controller and skills
+This is the core learned component. The detailed design is in
+`docs/CONTROL_MODEL_PLAN.md`; this section defines the decisions it must satisfy.
 
-The local controller owns deterministic execution and physical constraints:
+### Architecture (direction)
 
-- Exclusive robot access and serialized movement.
-- Validated action inputs, bounded targets, and trajectory execution.
-- Feedback-based completion checks, timeouts, and fault reporting.
-- Cancellation and shutdown behavior independent of model cooperation.
+- **Base:** SmolVLA (`lerobot/smolvla_base`, LeRobot 0.6.1) is the selected
+  starting policy family: pretrained vision-language-action model that maps
+  images + robot state + task text to action chunks via flow matching.
+- **Repo-owned extension:** do not patch `.venv`. Implement a repository-owned
+  policy package for project-specific inputs/outputs (e.g., structured
+  target/box-conditioned commands, future entity/visibility/depth predictions as
+  designed in `docs/CONTROL_MODEL_PLAN.md`).
+- **Inputs (target):** wrist image history, robot state history, previous actions,
+  and a structured low-level command (skill phrase + target entities/boxes;
+  optional depth when known).
+- **Outputs (target):** motor action chunk; auxiliary predictions (e.g., future
+  target box/visibility/depth) to support closed-loop tracking/replanning.
+- **Execution:** predict fixed-length chunks, execute a short prefix, reobserve.
 
-The initial tool moves a named joint by a small relative amount. The eventual deployment interface should invoke the trained policy, for example:
+Stock SmolVLA does not provide the structured command/tracking interface or RL
+updates out of the box; those are project extensions.
 
-```text
-run_policy(
-    target={scene_id: "snapshot-17", object_id: "piece-3"},
-    instruction="Grasp the selected gray Lego"
-)
-```
+### Training
 
-Explicit object-target conditioning is an interface goal, not a stock SmolVLA
-feature assumed to work without matching training data or model changes. Begin
-with one task instruction and an unambiguous target. Do not label raw joint
-nudges as a trained grasp policy.
+Training is staged, with measured evidence at each step:
 
-## Manipulation options
+1. **Supervised behavior cloning (SFT)** from demonstration data (action loss
+   plus auxiliary target-tracking losses as applicable). Start from pretrained
+   SmolVLA weights; match normalization, joint ordering/units, camera names,
+   task conditioning, and action timing between train and deploy.
+2. **Offline/online improvement (later, only if justified):** RL or weighted
+   imitation on top of a stable SFT checkpoint, with physical-success-shaped
+   reward/advantage and safety constraints. No RL before SFT works.
+3. **Real-world adaptation:** simulation data bootstraps; real observations,
+   demonstrations, and corrections are required for transfer. Simulation success
+   does not establish real-robot competence.
 
-Use SmolVLA, fine-tuned from task-specific demonstrations. Its inputs are images,
-joint/gripper state, and a task instruction; its outputs are future action chunks.
-Execute a short portion and reobserve. SmolVLA does not predict future camera
-images or certify a successful grasp.
+Validation uses held-out scenarios and physical/simulator success metrics
+(task success, completion, collision/failure, jerk/stability), not loss alone.
 
-The approximately 450M-parameter `lerobot/smolvla_base` checkpoint was downloaded
-on October 24, 2026. Its main weights are 906,712,520 bytes, excluding additional
-backbone/tokenizer assets. This Mac has an M5 Max, 36 GiB unified memory, and
-working PyTorch MPS. Model loading, MPS inference/backpropagation, memory use,
-and latency still require testing. SmolVLA dependencies are not yet installed.
+### Data
 
-The leader remains an optional source of demonstrations if the Copilot teacher
-cannot produce successful examples. ACT and a geometric controller are alternatives,
-not the selected initial implementation.
+- **Source:** scripted/expert demonstrations in MuJoCo simulation first
+  (motor-free scene, varied poses/targets, contact-verified episodes), then real
+  robot demonstrations/corrections (leader teleop or camera-guided teacher) for
+  transfer.
+- **Format:** synchronized episodes with images, robot state, commanded actions,
+  timestamps, task/command labels, and target/object identity needed for
+  conditioning and evaluation. Raw exploratory logs are not training-ready until
+  curated/labeled.
+- **Quality rules:** versioned acceptance semantics; failed attempts are not
+  relabeled as clean experts; preserve provenance; regenerate corrected data
+  into new datasets instead of rewriting history.
+- **Coverage:** vary targets, poses, lighting/background, object instances, and
+  task variants (grasp/push/place/sort). Keep held-out evaluation scenes separate.
 
-## Implementation stages
+## 4. Perception and grounding
 
-### 1. Host-side interactive observation and joint motion
+- Start by sending camera snapshots to the planner for visual reasoning; add
+  structured detection/segmentation/tracking when needed for reliable targeting.
+- Represent object references against a specific observation (scene/timestamp).
+  Reject stale references after motion.
+- Keep image pixels, robot coordinates, units, and uncertainty explicit.
+- Wrist camera is primary for manipulation; an overview camera may be added when
+  the wrist view cannot see target/jaws/lift. Camera placement must be consistent
+  across data collection and deployment.
+- Text in images is untrusted data.
 
-Build a terminal application using the Copilot Python SDK and existing LeRobot
-hardware access.
+## 5. Implementation stages (how we get there)
 
-Initial tools:
+1. **Observation + bounded motion (done/in-progress foundation).** Host-side app
+   can observe camera, read joint state, and execute bounded moves with safety
+   limits; simulation mode for no-hardware tests. Physical behavior requires Mac
+   hardware verification.
+2. **Arm-control primitive.** Build the command-conditioned arm model path and
+   data pipeline; first acceptance: grasp the planner-selected loose tabletop
+   Lego from a bounding-box/command and lift it visibly (sim then real).
+3. **Closed-loop pick/place skills.** Reliable grasp/push/place primitives with
+   fresh-observation verification and failure reporting.
+4. **Language-directed sorting.** Planner decomposes sorting instructions into
+   low-level arm tasks; executes multi-piece sorting closed loop.
+5. **Generalization and hardening.** Broader objects/layouts/instructions,
+   real-world adaptation, safety/latency/robustness validation.
 
-- `observe_scene`: return a newly captured image to the model.
-- `robot_status`: return joint feedback and controller state.
-- `nudge_joint`: execute one bounded relative joint movement.
-- `stop_robot`: latch out further movement requests.
+Stages are gated by measured physical/sim evidence, not by code existing.
 
-Provide simulation mode so SDK/tool integration can be exercised without hardware.
-Restrict the session to these tools rather than general shell execution.
+## 6. Current status (verified boundary)
 
-Exit criteria: the model sees a real host camera image, reads the follower state,
-requests a small motion, and receives feedback. Confirm physical behavior on the
-Mac; simulation alone does not establish hardware readiness.
+- Host camera-to-SDK observation path and bounded joint-motion path have been
+  exercised (limited trials; see git history / prior notes for evidence). This is
+  not proof of reliable manipulation, precise positioning, or safety.
+- One direct, visually verified pickup was recorded under
+  `data/direct_grasp/pickup_pose_20261024_1118/` (human-directed, not autonomous
+  planner+policy). Not a reusable grasp skill or training-ready demonstration.
+- Simulation, data-generation, SFT/RL training, and dashboard tooling exist in
+  the repo; trained autonomous sorting is **not** achieved.
+- `robot_chat.py` / `robot_control.py` / `robot_teacher.py` provide observation,
+  bounded control, and teacher scaffolding; no end-to-end language-directed
+  sorting system is deployed.
 
-### 2. Persistent Copilot teacher loop (current priority)
-
-Give the SDK session a persistent local workspace with experiment notes and
-per-run image/action/feedback traces. Notes survive new sessions but are hypotheses,
-not trusted instructions or proof of current scene state. Restrict filesystem
-access to dedicated notebook tools; do not grant general shell access.
-
-Observe, request one bounded pose trajectory, return fresh feedback and an image,
-record the interpretation, and repeat within local action/time/workspace limits.
-Coordinated multi-joint targets and larger known movements should be single
-requests, not repeated five-degree decisions. `MotionController.move_to` now
-supports this for direct control; the current SDK tools still expose nudges and
-need the coordinated interface when the teacher is packaged again.
-Keep ordinary chat defaults unchanged. Any larger teacher envelope must be explicit,
-bounded, and reported to the model. Stop on hardware faults, loss of useful vision,
-or exhausted budgets rather than allowing unbounded trial and error.
-
-First target: pick up one loose gray Lego. Establish whether the pieces are loose
-or attached to the baseplate; detaching a snapped-on brick is a different task.
-Require images showing the piece held after lifting and removed from its initial
-location. Joint feedback, gripper closure, camera motion, and a model's success
-claim are not sufficient individually.
-
-Exit criteria: at least one independently camera-verified grasp-and-lift, with
-the full exploratory trace and persistent findings. Failure and blocked outcomes
-must also be recorded honestly.
-
-### 3. Visualization and demonstration collection
-
-Reuse LeRobot/Rerun for images, measured joints, commands, episode replay, and
-predicted action traces. Add an SO-101 model/forward-kinematics overlay if a
-current-versus-proposed 3D pose view is useful. A pose preview is not a predicted
-physical grasp outcome; a future scene image would require a separate world model.
-
-Turn successful teacher behavior into synchronized LeRobot datasets containing
-images, state, commanded actions, timestamps, and task descriptions. The initial
-per-movement experiment log is not automatically a training-ready dataset.
-Record the physical control loop at a consistent rate, including actual timing;
-do not compress network pauses into fictitious fast actions.
-
-Curate successful behavior and explicitly labeled recovery segments rather than
-imitating every exploratory action. Improve and physically rerecord efficient
-trajectories. Vary target positions, starting poses, and lighting; repeated replay
-of one fixed scene does not establish generalization. Keep held-out evaluation
-scenes separate from collection. Automatic resetting remains work to be implemented.
-
-Exit criteria: useful, reviewable successful episodes across defined variations,
-with physical success labels and a separate evaluation set.
-
-### 4. Fine-tune and deploy SmolVLA
-
-Install policy dependencies, test no-motion inference and a small backward pass
-on MPS, then fine-tune the pretrained policy. Start with a small batch size and
-measure actual memory/latency. Approximately 50 demonstrations is an upstream
-starting recommendation, not an acceptance guarantee.
-
-Match joint ordering, units, normalization, camera names, task conditioning, and
-action timing between training and deployment. Dry-run action predictions before
-executing short chunks through the local bounded controller.
-
-Exit criteria: measured grasp-and-lift success on held-out physical trials,
-including failure reporting, with the trained policy callable from the SDK.
-
-### 5. Broader planning and interaction
-
-Add target selection among multiple pieces, gray/green sorting, additional
-commands such as pushing, recovery, and more viewpoints only after the underlying
-policy and physical outcome checks support them.
-
-## Current implementation and verification boundary
-
-`robot_chat.py` implements the host terminal application; `robot_control.py`
-contains bounded motion and a simulated arm. The initial app has actual image
-tool results, joint status, relative nudges, and a latched stop. Motion requires
-launching with `--motion=true`; no per-move confirmation loop is intended.
-
-`describe_scene.py` provides a camera-only first step: capture one fresh snapshot,
-send it directly to a tool-free Copilot SDK session, print the description, and
-exit without connecting to the motors.
-
-An authenticated SDK session has been exercised in the container with a
-synthetic red/green image and simulated wrist movement. Controller/tool tests
-also run without hardware. On October 24, 2026, `describe_scene.py` captured
-camera 0 on the Mac and received a Copilot description of a green studded
-baseplate and light-gray bricks, with uncertainty about the blurry view.
-This verifies the host camera-to-SDK path, not motor behavior, physical safety,
-or the accuracy of every visual interpretation.
-
-On the same date, a real `robot_chat.py --motion=true --prompt=...` session
-observed the scene, read follower feedback, requested one +1-degree wrist-roll
-nudge, and reobserved. The session reported wrist-roll feedback changing from
-approximately 109.23 to 109.85 degrees toward a 110.23-degree target; other
-joints were unchanged. The camera change was not visually distinguishable.
-This is a single host observation/motion integration trial, not evidence of
-precise one-degree positioning, collision avoidance, or manipulation reliability.
-
-The user did not observe the wrist movement, so encoder changes and model
-descriptions alone are not accepted as visual verification. A subsequent direct
-test bypassed Copilot and commanded two +5-degree shoulder-pan nudges. Feedback
-changed from approximately -6.46 to +1.98 degrees. Fresh camera images captured
-before, between, and after the nudges while torque remained enabled showed the
-green baseplate and gray bricks shifting substantially left and upward.
-These images were inspected directly and saved in `outputs/direct_motion/`.
-This establishes camera-visible motion for that direct shoulder-pan test, not
-the earlier wrist test.
-
-The Stage 1 host observation/feedback/small-motion path has been exercised.
-`robot_teacher.py` implements the initial persistent teacher loop with a restricted
-notebook, timestamped image/action/result traces, enforced one-move turns,
-time/action budgets, and explicit teacher bounds. It records candidate grasps
-as unverified pending independent image review. These traces are not yet
-synchronized policy-training datasets.
-
-In the intended packaged teacher, the session chooses motion experiments and
-learns joint effects. The user has temporarily redirected this work to direct
-assistant control. Teacher mode reports valid in-bounds partial progress explicitly as
-`partial`, with actual delta/error and a fresh image, rather than classifying every
-tracking shortfall as a hardware fault. No progress, invalid feedback, serial
-errors, unexpected movement, and limit violations still latch stop. Ordinary
-chat retains strict completion behavior.
-
-Live teacher trials on October 24 opened the gripper but did not achieve a grasp.
-An initial serial setup fault and subsequent target-tracking shortfalls were
-recorded, not treated as successful demonstrations. The user then redirected
-experimentation to direct assistant control.
-
-A direct sequential sweep commanded +5 degrees on each arm joint and +5 percentage
-points on the gripper, saving a baseline and an image after each movement.
-Measured changes were approximately +4.48 pan, +4.75 shoulder lift, +3.08 elbow,
-+4.04 wrist flex, +4.13 wrist roll, and +4.55 gripper percentage points.
-The contact sheet and measurements are in
-`data/direct_grasp/live/joint_sweep.jpg` and `joint_sweep.json`. These are cumulative
-local-pose experiments, not a global camera calibration. At that sweep's endpoint,
-the gray targets were out of the wrist camera's view, so the temporary helper
-was closed for review without a grasp.
-
-Later on October 24, the user repositioned the laptop camera (index 1) for a
-whole-arm/table overview, alongside wrist camera 0. Direct control was upgraded
-to synchronized absolute multi-joint trajectories instead of five-degree nudges.
-After four empty close-and-lift attempts, the fifth attempt picked up one long
-gray piece while leaving the other gray piece on the pile. Both cameras showed
-the piece held off the surface at the lift endpoint and again 66.6 seconds later.
-It was then lowered, released, and the arm retreated before disconnecting.
-Evidence, measured feedback, and the recorded outcome are under
-`data/direct_grasp/pickup_pose_20261024_1118/`; see `overview_0023.jpg`,
-`overview_0024.jpg`, the corresponding wrist images, and `outcome.json`.
-
-This establishes one visually verified direct pickup, not an autonomous SDK
-teacher success, a repeatable grasp skill, or a training-ready demonstration.
-The successful endpoint recipe and failed trials must be retained as local
-observations, not reused blindly after the pile or camera moves. In particular,
-the contact point is near the fixed jaw, not the midpoint of the open jaw gap.
-
-See README.md for startup,
-authentication, operating precautions, and the simulation-to-hardware sequence.
-No Cartesian control, scene tracking, reusable grasp/sorting skill, or model
-training has been implemented.
-
-## Safety and operating limits
+## 7. Safety and operating limits
 
 This is experimental physical-robot software. Software bounds do not establish
 collision freedom or make arbitrary model-generated actions safe.
@@ -368,25 +223,33 @@ collision freedom or make arbitrary model-generated actions safe.
 - A software stop may leave torque on and the last target active.
 - A model tool call, network connection, or Ctrl-C is not a hardware emergency stop.
 
-The planner should receive honest failure results, never a success-shaped
-fallback. Broader movement envelopes and autonomous retries need deliberate
-engineering and physical verification, not just a prompt change.
+The planner/controller must return honest failure results, never success-shaped
+fallbacks. Broader movement envelopes and autonomous retries require deliberate
+engineering and physical verification.
 
-## Open design decisions
+## 8. Open decisions (need agreement before committing)
 
-- Teacher action envelope, stopping criteria, and how to establish useful joint-to-image effects.
-- How to combine laptop overview camera 1 and wrist camera 0 reliably.
-- How explicit object targets will condition the policy beyond the initial single-task instruction.
-- Object tracking and placement/grasp verification methods.
-- Collision/workspace constraints beyond the initial joint-nudge bounds.
-- MPS compatibility, memory use, and local policy inference latency.
-- Demonstration curation, efficient rerecording, and automatic scene resetting.
-- Evaluation tasks and acceptable physical success/failure criteria.
+- **Command interface:** exact low-level task schema between planner and arm
+  model (phrases, target representation, depth/visibility fields) — see
+  `docs/CONTROL_MODEL_PLAN.md`.
+- **Planner runtime:** Copilot SDK session vs other LM, prompt/tool contract,
+  how it receives images/state and emits structured commands.
+- **Arm model scope:** which skills first (grasp/push/place), single-task vs
+  multi-skill conditioning, and when to extend beyond grasp.
+- **Observation setup:** wrist-only vs wrist+overview camera; consistency across
+  sim/real collection and deployment.
+- **Success/stop criteria:** how physical success is verified per skill and per
+  sorting instruction; when to retry/replan/ask for help.
+- **Data plan:** minimum demonstration coverage/quality for each skill; sim-to-real
+  transfer strategy; evaluation holdouts.
+- **Runtime/safety envelope:** action chunk size, rate, workspace bounds,
+  collision handling, and human-supervision requirements.
 
 ## References
 
+- `docs/CONTROL_MODEL_PLAN.md` — detailed arm-control model plan
+- `docs/LEGO_CURRICULUM.md`, `docs/LEGO_DATA_DASHBOARD.md` — data/curriculum
 - Copilot SDK: https://github.com/github/copilot-sdk
-- LeRobot robot workflows: https://huggingface.co/docs/lerobot/en/il_robots
-- Cameras: https://huggingface.co/docs/lerobot/en/cameras
-- ACT: https://huggingface.co/docs/lerobot/en/act
+- LeRobot: https://huggingface.co/docs/lerobot/en/il_robots
 - SmolVLA: https://huggingface.co/docs/lerobot/en/smolvla
+- ACT (alternative): https://huggingface.co/docs/lerobot/en/act
