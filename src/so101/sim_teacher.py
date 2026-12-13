@@ -24,12 +24,13 @@ from copilot import CopilotClient, define_tool
 from copilot.generated.rpc import PermissionDecisionReject
 from copilot.generated.session_events import SessionEventType
 from copilot.tools import Tool, ToolBinaryResult, ToolResult
+import mujoco
 from pydantic import BaseModel, Field
 
 from so101.robot_sim import TABLE_Z
 from so101.sim_skills import (
     CAMERAS, MAX_SPEED_M_S, PILES, VIEW_SHAPE, WORKSPACE, RecordingSimulation, SkillArm,
-    finish_episode, pile_episode, start_recording, verify_hold,
+    finish_episode, held_diagnostics, pile_episode, start_recording, verify_hold,
 )
 
 logger = logging.getLogger(__name__)
@@ -496,10 +497,35 @@ def summarize(root: Path) -> dict:
     return comparison
 
 
+def regrade(directory: Path) -> dict:
+    """Add held-piece diagnostics to a recorded episode from its final recorded qpos.
+
+    The dwell grade itself needs the live trajectory and is kept as recorded.
+    """
+    path = directory / "episode.json"
+    report = json.loads(path.read_text())
+    episode = pile_episode(report["spec"])
+    sim = RecordingSimulation(episode, video=False)
+    try:
+        sim.reset_native(episode)
+        initial = {name: list(value) for name, value in sim.initial["objects"].items()}
+        with (directory / "frames.jsonl").open() as stream:
+            for line in stream:
+                last = line
+        sim.data.qpos[:] = json.loads(last)["qpos"]
+        mujoco.mj_forward(sim.model, sim.data)
+        report["graded"].update(held_diagnostics(sim, initial, report["target"]))
+    finally:
+        sim.close()
+    path.write_text(json.dumps(report, indent=2) + "\n")
+    logger.info("Regraded %s: %s", directory, report["graded"]["held_pieces"])
+    return report
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, force=True)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("scripted", "teacher", "compare", "summarize"))
+    parser.add_argument("command", choices=("scripted", "teacher", "compare", "summarize", "regrade"))
     parser.add_argument("--tasks", nargs="*", default=[], help="PILE:INSTANCE[:grasp] specs")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--run-name", default=None, help="Teacher run directory name")
@@ -518,6 +544,9 @@ def main() -> None:
             report = asyncio.run(SimTeacher(spec, task_dir / name, budget).run())
             print(json.dumps({"spec": spec, "producer": name, **report["graded"],
                               "claim": report["teacher_claim"], "usage": report["usage"]}), flush=True)
+    if args.command == "regrade":
+        for episode in sorted(args.output.glob("*/*/episode.json")):
+            regrade(episode.parent)
     summarize(args.output)
 
 

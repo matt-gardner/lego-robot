@@ -34,6 +34,23 @@ def test_disturbance_excludes_target():
     assert metrics["most_moved"][0] == "a"
 
 
+def test_held_diagnostics_flags_wrong_piece(monkeypatch):
+    import so101.sim_skills as skills
+
+    class Sim:
+        native = None
+
+        def position(self, name):
+            return np.array({"t": [0, 0, .001], "a": [0, 0, .07], "b": [0, 0, 0]}[name])
+
+    monkeypatch.setattr(skills, "target_contact_state",
+                        lambda native, name: {"bilateral_grip": name == "a"})
+    initial = {"t": [0, 0, 0], "a": [0, 0, 0], "b": [0, 0, 0]}
+    result = skills.held_diagnostics(Sim(), initial, "t")
+    assert result == {"held_pieces": [{"instance": "a", "lift_m": .07}], "held_wrong_piece": True}
+    assert skills.held_diagnostics(Sim(), initial, "a")["held_wrong_piece"] is False
+
+
 def test_budget_bounds():
     TeacherBudget().validate()
     with pytest.raises(ValueError):

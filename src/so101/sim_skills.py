@@ -205,6 +205,18 @@ def write_video(path: Path, wrist_dir: Path, rows: list[dict], overview: list[np
         container.close()
 
 
+def held_diagnostics(sim, initial: dict, target: str, min_lift_m: float = .02) -> dict:
+    """Which pieces end lifted in a bilateral grip; explains failures without changing the grade."""
+    held = []
+    for name, position in initial.items():
+        lift = float(sim.position(name)[2] - position[2])
+        if lift >= min_lift_m and target_contact_state(sim.native, name)["bilateral_grip"]:
+            held.append({"instance": name, "lift_m": round(lift, 4)})
+    wrong = [entry["instance"] for entry in held if entry["instance"] != target]
+    return {"held_pieces": held, "held_wrong_piece": bool(wrong) and target not in
+            {entry["instance"] for entry in held}}
+
+
 def finish_episode(sim: RecordingSimulation, directory: Path, *, source: str, task: dict,
                    initial: dict, extra: dict) -> dict:
     """Write standard episode files, video and graded metrics for a finished recording."""
@@ -218,6 +230,7 @@ def finish_episode(sim: RecordingSimulation, directory: Path, *, source: str, ta
         "condition": "terminal-native-dwell-v1 after a 20-frame hold",
         "final_lift_m": lift, "final_bilateral_grip": contacts["bilateral_grip"],
         "final_table_supported": contacts["table_supported"],
+        **held_diagnostics(sim, initial, target),
     }
     metrics = {
         "frames": len(rows), "sim_seconds": len(rows) / sim.fps,
