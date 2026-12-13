@@ -186,6 +186,7 @@ class SimTeacher:
         self.thinking_seconds = 0.
         self.sim_wall_seconds = 0.
         self.timed_out = False
+        self.infra_errors: list[str] = []
 
     def record(self, kind: str, **fields) -> None:
         with self.events.open("a") as stream:
@@ -193,11 +194,14 @@ class SimTeacher:
 
     async def call(self, function, *args):
         # Simulator wall time (slow multi-piece physics, rendering) is excluded from the budget.
-        started = time.monotonic()
-        try:
-            return await asyncio.get_running_loop().run_in_executor(self.pool, function, *args)
-        finally:
-            self.sim_wall_seconds += time.monotonic() - started
+        # It is measured inside the worker so queued concurrent tool calls are not double counted.
+        def timed():
+            started = time.monotonic()
+            try:
+                return function(*args)
+            finally:
+                self.sim_wall_seconds += time.monotonic() - started
+        return await asyncio.get_running_loop().run_in_executor(self.pool, timed)
 
     def model_seconds(self) -> float:
         return time.monotonic() - self.started - self.sim_wall_seconds
@@ -261,6 +265,11 @@ class SimTeacher:
                    "model_seconds": round(self.model_seconds(), 1),
                    "simulator_wall_seconds": round(self.sim_wall_seconds, 1),
                    "timed_out": self.timed_out,
+                   # A run that ended through an LM-service failure, without a teacher finish,
+                   # measures the infrastructure rather than the teacher.
+                   "infra_errors": sorted(set(self.infra_errors)),
+                   "teacher_attempt_valid": not (self.infra_errors and
+                                                 self.claim.get("claimed_outcome") == "none"),
                    "thinking_seconds": round(self.thinking_seconds, 1),
                    "pile": self.episode.metadata["pile"],
                    "piece_count": self.episode.metadata["native_entry"]["tags"].get("piece_count")})
@@ -373,6 +382,8 @@ class SimTeacher:
             self.usage["total_nano_aiu"] += getattr(copilot_usage, "total_nano_aiu", None) or 0.
         elif event.type == SessionEventType.ASSISTANT_MESSAGE and getattr(event.data, "content", None):
             self.record("model_message", text=event.data.content)
+            if "blocked by content filtering" in event.data.content:
+                self.infra_errors.append("content_filter")
 
     async def run(self) -> dict:
         self.directory.mkdir(parents=True, exist_ok=False)
@@ -428,6 +439,7 @@ class SimTeacher:
             except Exception as error:
                 logger.exception("Teacher session failed")
                 self.record("session_error", error=f"{type(error).__name__}: {error}")
+                self.infra_errors.append(f"session_error: {type(error).__name__}")
             finally:
                 watchdog.cancel()
             if self.claim is None:
@@ -477,7 +489,7 @@ def run_summary(report: dict, directory: Path, root: Path) -> dict:
     if report.get("producer") == "lm_teacher":
         summary.update({key: report.get(key) for key in (
             "teacher_claim", "usage", "motions", "observations", "thinking_seconds",
-            "model_seconds", "timed_out")})
+            "model_seconds", "timed_out", "infra_errors", "teacher_attempt_valid")})
         summary["model"] = report["budget"]["model"]
         summary["tool_calls"] = [segment["tool"] for segment in report["segments"]]
     else:
