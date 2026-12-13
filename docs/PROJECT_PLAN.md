@@ -170,6 +170,9 @@ good demonstrations.
   neither scripting nor the teacher works.
 
 Coverage: vary pieces, colors, positions, clutter, lighting and start poses.
+All training and evaluation images (SFT, RL rollouts, validation) are
+photorealistic path-traced renders; the MuJoCo rasterizer is only for labeled
+review/inspection media.
 Fix the real camera mount before collection; policies overfit to the view.
 Hold out evaluation along two axes: new scenes (layouts never seen in
 training), and new target pieces in seen scenes (same scene, commanding a
