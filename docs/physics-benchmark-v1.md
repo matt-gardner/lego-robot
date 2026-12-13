@@ -1,0 +1,153 @@
+# Saved-pile physics benchmark v1
+
+Measured on the native Mac host, MuJoCo 3.17.0, using complete saved integration
+states and saved actuator controls. No policy, rendering, hardware, or training.
+All holds last 10 simulated seconds. Original pile and catalog files are unchanged.
+Raw per-piece drift and kinetic-energy/contact traces are in
+`outputs/physics_benchmark_v1/*.json`. Generated binary variants are deliberately
+not committed and can be rebuilt with the commands below.
+
+## Results
+
+Translation and rotation are maximum sampled excursions from the initial pose,
+not only final-minus-initial displacement. Penetration is maximum sampled contact
+penetration. Sampling is every 0.1 simulated seconds; narrow spikes may be missed.
+
+| Saved pile / variant | Wall s | Sim s/wall s | Max translation mm | Max rotation degrees | Penetration mm |
+|---|---:|---:|---:|---:|---:|
+| 0001, 20 pieces, baseline | 9.61 | 1.0403 | 0.003 | 0.013 | 0.003 |
+| 0003, 40 pieces, baseline | 8.50 | 1.1766 | 0.032 | 0.146 | 0.024 |
+| 0104, 80 pieces, baseline first run | 414.11 | 0.0241 | 9.199 | 69.433 | 0.774 |
+| 0104, baseline repeat | 168.16 | 0.0595 | 9.199 | 69.433 | 0.774 |
+| 0104, elliptic + impratio 10 | 218.72 | 0.0457 | 3.361 | 40.664 | 0.778 |
+| 0104, noslip 10 (unchanged control) | 221.64 | 0.0451 | 9.199 | 69.433 | 0.774 |
+| 0104, geom solref 2 ms | 161.92 | 0.0618 | 10.537 | 93.094 | 0.788 |
+| 0104, native sleeping | 63.42 | 0.1577 | 7.473 | 56.806 | 0.772 |
+| 0104, pyramidal cone | 292.74 | 0.0342 | 11.107 | 100.132 | 0.778 |
+| 0104, noslip disabled | 81.80 | 0.1222 | 6.676 | 45.401 | 0.830 |
+| 0104, half timestep | 323.75 | 0.0309 | 3.280 | 40.789 | 0.770 |
+| 0104, convex coplanar shell merge | 64.35 | 0.1554 | 8.058 | 50.083 | 1.566 |
+
+Baseline 0104 is already elliptic, implicitfast, noslip 10, timestep 1 ms,
+impratio 1. The `elliptic` benchmark profile therefore changes only impratio for
+this pile. The historical `stiff-contact` result filename means setting **geom**
+solref to `[.002, 1]`, leaving explicit table-pair solref unchanged. This is not
+uniformly stiffer: existing geom time constants range from 1 to 20 ms. The CLI
+now names this experiment `geom-solref-2ms`.
+
+Timing has substantial host-contention variation: unchanged controls reproduce
+drift exactly but not wall time. Compare speed estimates cautiously. Against the
+repeat baseline, planar merging is about 2.61x faster and native sleeping 2.65x
+faster; neither is a stability solution.
+
+For baseline 0104, of 80 pieces, **29 move >0.1 mm, 7 >1 mm, 1 >5 mm**.
+Largest: object_00066 9.199 mm/69.43 degrees; object_00018
+3.360 mm/40.87 degrees; object_00051 2.728 mm/12.69 degrees.
+This is a long tail, not uniform bulk translation. Total kinetic energy starts
+at 1.72e-8 J and ends at 5.46e-9 J: a small kinetic-energy threshold alone would
+misclassify this creeping scene.
+
+Planar merging reduces piece shells 10,292 -> 4,698, total collision geoms
+10,326 -> 4,732. It reuses the existing exact convex, hole-free coplanar merge,
+preserves shell thickness and the geometric union, and remaps explicit table
+contact pairs. Convexification of an entire part is never used. Removing internal
+triangle edges changes contact manifolds even with the same geometric union;
+the measured penetration regression is a reason not to promote it.
+
+### Contact mechanism on the three worst pieces
+
+A separate baseline replay samples matched geom-pair normals every 10 ms,
+orienting each normal consistently from the focal piece toward the other geom.
+World and body-local comparisons separate whole-piece rotation from contact-frame
+changes. A flip means successive observed normals have a negative dot product;
+gaps longer than 21 ms are excluded. This does not resolve sub-10-ms flips.
+
+| Piece | Distinct geom pairs | Peak depth micrometres | World flips | Body-local flips |
+|---|---:|---:|---:|---:|
+| object_00066 | 58 | 653.0 | 37 | 43 |
+| object_00018 | 62 | 75.4 | 4 | 8 |
+| object_00051 | 87 | 75.4 | 4 | 9 |
+
+The full shell thickness is 40 micrometres. Piece 66 penetrates up to 16.3 times
+that thickness, with a minimum successive world-normal dot of -0.999973.
+Its `collision_30` against piece 11's `collision_49` reaches 653 micrometres;
+against `collision_50` it reaches 498 micrometres and has a normal flip.
+Piece 18's `collision_181` against piece 51's `collision_114` reaches
+75.4 micrometres but that particular deepest pair has stable normals.
+
+Thus the proposed falsifier (stable normals and depths below shell thickness)
+does not hold. Thin-shell side changes are a plausible mechanism, but this is
+correlation: contact forces and a controlled thicker-shell intervention are
+needed before claiming a force-bearing ratchet causes the drift. Not all deep
+contacts flip, and flips of unloaded contacts may be harmless. Raw matched-pair
+records are in `pile_0104-contacts.json`.
+
+## Diagnosis and falsification
+
+| Hypothesis | Falsifying observation / current evidence |
+|---|---|
+| Admission accepts motion | Would be falsified if every accepted piece already satisfied a strict long-window displacement bound. Source instead allows 1 mm/s net drift and, at timeout, up to 10% of pieces moving as much as 5 mm. This is a confirmed classification bug. |
+| Merely pyramidal friction | Would be falsified by creep under elliptic. Baseline is already elliptic and creeps; changing to pyramidal is worse. |
+| Friction impedance ratio alone | Would be falsified if impratio 10 still exceeded the drift envelope. It does; drift decreases but remains several mm. |
+| Missing no-slip iterations | Would be falsified if baseline already used no-slip. It uses 10; unchanged no-slip repeats identical drift. Removing it changes the trajectory, not elimination of creep. |
+| Integrator alone | Would be falsified by creep with implicitfast. Baseline already uses implicitfast. No claim about every other integrator. |
+| Timestep resolution alone | Would be weakened if halving timestep still left mm-scale creep. It does, although drift decreases; convergence is not established by two timesteps. |
+| Contact softness alone | Would be weakened by persistence under a changed contact time constant. Geom-only 2 ms changes worsen drift, but explicit table pairs remain unchanged: this does not exclude other solref/solimp choices. |
+| Thin-shell/contact tessellation | Would be weakened by unchanged drift/contact behavior after exact coplanar merging. Drift and penetration change substantially, confirming sensitivity, but not proving geometry is the sole cause. |
+| Native sleep solves realism | Would be falsified if drift accumulated before sleep or sleep changed the outcome. Both happen; sleeping speeds up a different final trajectory. Wake-on-robot-contact is not qualified. |
+
+## Opt-in admission and limitations
+
+`pile_task_generator --airborne --strict-settling` uses
+`displacement-envelope-v4`: all pieces must remain within a 0.1 mm conservative
+surface-displacement bound (translation + bounding radius * rotation) of a
+window's initial pose **at every physics step for 10 continuous seconds**.
+Exceeding the bound restarts the window. Timeout is 30 seconds; the legacy
+bounded-mover override cannot admit this metric. Tests cover slow translation,
+slow rotation, out-and-back cancellation, and static admission. This is a
+bounded drift criterion, not a proof of permanent equilibrium.
+
+Legacy admission remains the default pending the yield/cost decision.
+Saved generator states now retain stationarity and solver receipts rather than
+discarding them when capturing the final runtime model after view-wall changes.
+
+**Recommendation:** retain production solver/catalog defaults, use v4 for
+experimental admission and inspect rejection/yield cost before promotion.
+Keep planar merging and sleeping experimental. In particular, do not recommend
+sleeping as a substitute for stationarity or a whole-part convex hull that
+closes cavities.
+
+Not completed: fresh-generation acceptance fraction/extra cost; a settling/drop
+throughput workload distinct from saved holds; native parallel-generation yield;
+full-catalog `qualify()` reruns; part-on-part and real robot grasp-and-lift
+qualification including `robot_obstacle_penetration`; wake-up realism for sleep;
+CoACD/V-HACD or other approximate decompositions. Synthetic merged-ring tests
+confirm open-cavity passage and supported rest, not LEGO grasp realism.
+The three saved-pile holds are not a fresh-generation yield estimate.
+
+The review sample new_20260511_0001 has state and plan but no retained binary
+model (the recording code removes its temporary model); it was not reconstructed.
+Its receipt records 12.417 simulated seconds in 854.19 generation wall seconds,
+but that is not directly comparable to the saved holds.
+
+## Reproduce without modifying data
+
+```bash
+PILES=/Library/MgardnerWeb/private/data/lego-robot-data/lego-canonical/piles
+uv run --frozen python -m so101.benchmark_pile_physics "$PILES/pile_0104" \
+  --output outputs/physics_benchmark_v2/pile_0104-baseline.json
+# Profiles: baseline, elliptic, noslip, implicitfast, sleep, half-timestep,
+# geom-solref-2ms, pyramidal, no-noslip.
+uv run --frozen python -m so101.merge_pile_shells "$PILES/pile_0104" \
+  --asset-root "$PILES/assets/robot-model/assets" \
+  --output outputs/physics_benchmark_v2/pile_0104-merged
+uv run --frozen python -m so101.benchmark_pile_physics \
+  outputs/physics_benchmark_v2/pile_0104-merged \
+  --state "$PILES/pile_0104/integration_state.json" \
+  --output outputs/physics_benchmark_v2/pile_0104-merged.json
+```
+
+Use new output names: both tools reject existing destinations. Sleeping must be
+enabled before allocating `MjData`; enabling it only after allocation fails.
+These tools do not change production collision catalogs or models. Each
+benchmark is single-threaded; do not run more than half the host's cores at once.

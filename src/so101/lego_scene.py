@@ -226,13 +226,18 @@ def settle_data(
     final_contact_only: bool = False,
     final_shift_allowance: int = 0, final_shift_limit_m: float = .005,
     final_extension_seconds: float = 0., final_extension_count: int = 1,
+    maximum_surface_displacement_m: float = .0001,
 ) -> tuple[mujoco.MjModel, mujoco.MjData, dict]:
     """Settle initialized robot controls and catalog objects without resetting."""
     limits = (maximum_seconds, stationary_seconds, velocity_tolerance, contact_limit_m)
     if any(not math.isfinite(value) or value <= 0 for value in limits):
         raise ValueError("Settling parameters must be positive and finite")
-    if stationarity_metric not in {"legacy-component-v1", "surface-speed-v2", "displacement-v3"}:
+    if stationarity_metric not in {"legacy-component-v1", "surface-speed-v2", "displacement-v3",
+                                   "displacement-envelope-v4"}:
         raise ValueError(f"Unknown stationarity metric: {stationarity_metric}")
+    if (not math.isfinite(maximum_surface_displacement_m)
+            or maximum_surface_displacement_m <= 0):
+        raise ValueError("Surface displacement limit must be positive and finite")
     if contact_solver not in {"model-default", "pyramidal-v1"}:
         raise ValueError(f"Unknown contact solver: {contact_solver}")
     if contact_solver == "pyramidal-v1":
@@ -294,12 +299,13 @@ def settle_data(
             raise ValueError("Non-finite catalog scene physics")
         if any(warning.number for warning in data.warning):
             raise ValueError("MuJoCo emitted a warning while settling catalog scene")
-        if stationarity_metric == "displacement-v3":
+        if stationarity_metric in {"displacement-v3", "displacement-envelope-v4"}:
             # Instantaneous contact-solver jitter spikes speed while pieces stay put;
             # judge stillness by each piece's net surface displacement over the window.
             if window is None:
                 window = (data.time, [data.qpos[q:q + 7].copy() for _, q, _ in addresses])
-            elif data.time - window[0] >= stationary_seconds:
+            elif (stationarity_metric == "displacement-envelope-v4"
+                  or data.time - window[0] >= stationary_seconds):
                 speeds, shifts = [], []
                 for (_, q, _), start, radius in zip(addresses, window[1], radii):
                     relative = np.empty(4)
@@ -309,9 +315,16 @@ def settle_data(
                     shift = np.linalg.norm(data.qpos[q:q + 3] - start[:3]) + angle * radius
                     shifts.append(shift)
                     speeds.append(shift / (data.time - window[0]))
-                if max(speeds) <= velocity_tolerance:
-                    break
-                window = None
+                if stationarity_metric == "displacement-envelope-v4":
+                    # Check every step: an excursion that returns to its start is still motion.
+                    if max(shifts) > maximum_surface_displacement_m:
+                        window = None
+                    elif data.time - window[0] >= stationary_seconds:
+                        break
+                else:
+                    if max(speeds) <= velocity_tolerance:
+                        break
+                    window = None
             mujoco.mj_step(model, data)
             continue
         speeds = [
@@ -346,6 +359,9 @@ def settle_data(
         "final_shifting_pieces": sum(v > velocity_tolerance for v in speeds),
         "final_extensions_used": extensions,
     }
+    if stationarity_metric == "displacement-envelope-v4":
+        snapshot["stationarity"]["maximum_surface_displacement_m"] = maximum_surface_displacement_m
+        snapshot["stationarity"]["final_surface_displacement_m"] = max(shifts, default=0.)
     snapshot["contact_solver"] = {"profile": contact_solver, "cone": int(model.opt.cone)}
     return model, data, snapshot
 

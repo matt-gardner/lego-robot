@@ -494,7 +494,9 @@ def pin_workspace_statistic(robot: ET.Element, model_root: Path) -> None:
 def generate_scene(catalog_path: Path, output: Path, *, seed: int, sequence: int,
                    count: int, color_mode: str, model_root: Path = MODEL_ROOT,
                    airborne: bool = False, full_catalog: bool = False,
-                   obstacles: bool = False) -> dict:
+                   obstacles: bool = False, strict_settling: bool = False) -> dict:
+    if strict_settling and not airborne:
+        raise ValueError("Strict settling requires airborne pile generation")
     started = time.monotonic()
     sim = None
     # Binary models embed meshes: no catalog-path lifetime dependency after compilation.
@@ -549,18 +551,21 @@ def generate_scene(catalog_path: Path, output: Path, *, seed: int, sequence: int
                 sim = CatalogSimulation(
                     catalog, plan, model_root=robot_root, render=False, record_images=False,
                     contact_solver="model-default" if airborne else "pyramidal-v1",
-                    stationarity_metric="displacement-v3" if airborne else "surface-speed-v2",
+                    stationarity_metric=("displacement-envelope-v4" if strict_settling
+                                         else "displacement-v3") if airborne else "surface-speed-v2",
                     velocity_tolerance=.001 if airborne else .005,
                     initial_arm_position=(.14, -.12, .09),
                     initialize_objects=drop_pieces_airborne if airborne else drop_pieces_sequentially,
                     final_contact_only=airborne,
                     contact_limit_m=.002 if airborne else .001,
-                    settle_options={"stationary_seconds": 1.,
-                                    "final_shift_allowance": max(3, len(plan["objects"]) // 10),
-                                    "final_shift_limit_m": .005,
-                                    "final_extension_seconds": 2.,
-                                    # Mixed-family piles creep for longer (diag18: slips until 12.5 s).
-                                    "final_extension_count": 3 if full_catalog else 1} if airborne else None,
+                    settle_options=(
+                        {"maximum_seconds": 30., "stationary_seconds": 10.,
+                         "maximum_surface_displacement_m": .0001} if strict_settling else
+                        {"stationary_seconds": 1.,
+                         "final_shift_allowance": max(3, len(plan["objects"]) // 10),
+                         "final_shift_limit_m": .005, "final_extension_seconds": 2.,
+                         "final_extension_count": 3 if full_catalog else 1}
+                    ) if airborne else None,
                 )
             except mujoco.FatalError as error:
                 if "mj_stackAlloc: out of memory" not in str(error):
@@ -610,8 +615,11 @@ def generate_scene(catalog_path: Path, output: Path, *, seed: int, sequence: int
         output.mkdir(exist_ok=False)
         (output / "model.xml").write_text(sim.xml)
         mujoco.mj_saveModel(sim.model, str(output / "model.mjb"), None)
-        atomic_json(output / "integration_state.json",
-                    capture_scene_state(sim.model, sim.data, sim.xml, plan, status="settled"))
+        saved = capture_scene_state(sim.model, sim.data, sim.xml, plan, status="settled")
+        # View walls change the runtime hash, not the preceding settling qualification.
+        saved["stationarity"] = sim.settled_snapshot["stationarity"]
+        saved["contact_solver"] = sim.settled_snapshot["contact_solver"]
+        atomic_json(output / "integration_state.json", saved)
         atomic_json(output / "scene_plan.json", plan)
         atomic_json(output / "problem.json", scene)
         entry = {
@@ -678,7 +686,7 @@ def recover_entry(output: Path) -> dict | None:
 
 def _run(root: Path, catalog: Path, *, seed: int, attempts: int,
          stopping: threading.Event, airborne: bool = False,
-         full_catalog: bool = False, obstacles: bool = False) -> None:
+         full_catalog: bool = False, obstacles: bool = False, strict_settling: bool = False) -> None:
     root.mkdir(parents=True, exist_ok=True)
     stopping = stopping or threading.Event()
     sequence = 0
@@ -702,7 +710,8 @@ def _run(root: Path, catalog: Path, *, seed: int, attempts: int,
             if entry is None:
                 entry = generate_scene(catalog, output, seed=seed, sequence=sequence,
                                        count=count, color_mode=mode, airborne=airborne,
-                                       full_catalog=full_catalog, obstacles=obstacles)
+                                       full_catalog=full_catalog, obstacles=obstacles,
+                                       strict_settling=strict_settling)
             receipt.update(status="complete", scene=entry)
         except BlockingIOError as error:
             atomic_json(root / "status.json", {"status": "blocked", "reason": str(error)})
@@ -719,13 +728,13 @@ def _run(root: Path, catalog: Path, *, seed: int, attempts: int,
 
 def run(root: Path, catalog: Path, *, seed: int, attempts: int = 0,
         stopping: threading.Event | None = None, airborne: bool = False,
-        full_catalog: bool = False, obstacles: bool = False) -> None:
+        full_catalog: bool = False, obstacles: bool = False, strict_settling: bool = False) -> None:
     root.mkdir(parents=True, exist_ok=True)
     with (root / ".generator.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         _run(root, catalog, seed=seed, attempts=attempts,
              stopping=stopping or threading.Event(), airborne=airborne,
-             full_catalog=full_catalog, obstacles=obstacles)
+             full_catalog=full_catalog, obstacles=obstacles, strict_settling=strict_settling)
 
 
 def main() -> None:
@@ -740,15 +749,20 @@ def main() -> None:
                         help="Sample large piles from every eligible part, not only compact basics")
     parser.add_argument("--obstacles", action="store_true",
                         help="Drop airborne piles against a sampled static wall/corner/step/ramp")
+    parser.add_argument("--strict-settling", action="store_true",
+                        help="Require a 10s, 0.1mm surface-displacement envelope for airborne piles")
     args = parser.parse_args()
     if args.attempts < 0:
         parser.error("--attempts must be nonnegative")
+    if args.strict_settling and not args.airborne:
+        parser.error("--strict-settling requires --airborne")
     os.nice(19)
     stopping = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stopping.set())
     signal.signal(signal.SIGINT, lambda *_: stopping.set())
     run(args.root, args.catalog, seed=args.seed, attempts=args.attempts, stopping=stopping,
-        airborne=args.airborne, full_catalog=args.full_catalog, obstacles=args.obstacles)
+        airborne=args.airborne, full_catalog=args.full_catalog, obstacles=args.obstacles,
+        strict_settling=args.strict_settling)
 
 
 if __name__ == "__main__":

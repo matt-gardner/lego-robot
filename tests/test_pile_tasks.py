@@ -24,6 +24,50 @@ DRIFT_XML = """<mujoco><option gravity="0 0 0"/><worldbody>
 </worldbody></mujoco>"""
 
 
+@pytest.mark.parametrize("dof,speed", [(6, .0002), (9, .02)])
+def test_displacement_envelope_rejects_slow_creep_even_with_final_allowance(dof, speed):
+    model = mujoco.MjModel.from_xml_string(DRIFT_XML)
+    data = mujoco.MjData(model)
+    data.qvel[dof] = speed
+    plan = {"scene_id": "s", "catalog_sha256": "c", "objects": [
+        {"instance_id": name, "part_id": "p"} for name in ("still", "drift")]}
+    with pytest.raises(ValueError, match="did not settle"):
+        settle_data(model, data, DRIFT_XML, plan, maximum_seconds=2.,
+                    stationary_seconds=1., velocity_tolerance=.001,
+                    stationarity_metric="displacement-envelope-v4",
+                    maximum_surface_displacement_m=.0001,
+                    final_shift_allowance=2, final_shift_limit_m=.005)
+
+
+def test_displacement_envelope_does_not_cancel_out_and_back_motion(monkeypatch):
+    model = mujoco.MjModel.from_xml_string(DRIFT_XML)
+    data = mujoco.MjData(model)
+    original_step = mujoco.mj_step
+
+    def step(model, data):
+        original_step(model, data)
+        data.qpos[7] = .1 + (.002 if .2 < data.time % 1 < .8 else 0.)
+
+    monkeypatch.setattr(mujoco, "mj_step", step)
+    plan = {"scene_id": "s", "catalog_sha256": "c", "objects": [
+        {"instance_id": name, "part_id": "p"} for name in ("still", "drift")]}
+    with pytest.raises(ValueError, match="did not settle"):
+        settle_data(model, data, DRIFT_XML, plan, maximum_seconds=2.,
+                    stationary_seconds=1., stationarity_metric="displacement-envelope-v4")
+
+
+def test_displacement_envelope_accepts_static_pieces():
+    model = mujoco.MjModel.from_xml_string(DRIFT_XML)
+    data = mujoco.MjData(model)
+    plan = {"scene_id": "s", "catalog_sha256": "c", "objects": [
+        {"instance_id": name, "part_id": "p"} for name in ("still", "drift")]}
+    snapshot = settle_data(model, data, DRIFT_XML, plan, maximum_seconds=2.,
+                           stationary_seconds=1.,
+                           stationarity_metric="displacement-envelope-v4")[2]
+    assert snapshot["stationarity"]["final_surface_displacement_m"] == 0
+    assert data.time >= 1
+
+
 @pytest.mark.parametrize("allowance,limit,settles", [(0, .005, False), (1, .005, True),
                                                      (1, .001, False)])
 def test_final_shift_allowance_accepts_only_few_bounded_movers(allowance, limit, settles):
