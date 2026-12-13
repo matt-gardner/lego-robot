@@ -775,6 +775,7 @@ def train(
                     manipulation_focus_probability,
                 )
             ])
+        data_seconds = time.monotonic() - step_start
         obstacle_input_probability = linear_probability(
             step,
             obstacle_input_start_probability,
@@ -808,7 +809,12 @@ def train(
             "learning_rate": current_lr,
             "gradient_norm": gradient_norm, "step_seconds": elapsed, "completed_at": time.time(),
             "batch_size": batch_size, "micro_batch_size": min(batch_size, micro_batch_size),
+            "data_seconds": data_seconds,
         }
+        if device == "cuda":
+            row["device_peak_allocated_bytes"] = torch.cuda.max_memory_allocated()
+        elif device == "mps":
+            row["mps_driver_allocated_bytes"] = torch.mps.driver_allocated_memory()
         log["steps"].append(row)
         row["eta_seconds"] = float(np.mean([item["step_seconds"] for item in log["steps"][-25:]])) * (steps - step)
         atomic_json(output / "sft_training.json", log)

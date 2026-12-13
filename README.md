@@ -494,6 +494,24 @@ duration conclusions apply only to the frozen sweep dataset, not subsequently
 expanded or corrected data. Dashboard sync accepts the new host, instance,
 remote output directory, pinned host-key file, and exact container identity.
 
+### Local SFT speed benchmark (Mac MPS)
+
+Session containers have no Metal, so MPS training runs on the Mac host. From
+this directory on the Mac (with `lego-robot-data` as a sibling, else pass
+`--data-root`):
+
+```sh
+uv sync --locked --extra simulation --extra training
+uv run --locked python scripts/benchmark_local_sft.py --device mps \
+  --batch-sizes 8 32 64 128 --steps 6 --output outputs/local_sft_benchmark
+```
+
+It trains pretrained `lerobot/smolvla_base` with fresh entity modules for a few
+updates per batch size on the five-episode path-traced grasp-window collection
+and writes `summary.json`: median step time excluding the first update,
+samples/s, data-loading share (`data_seconds`, logged on every SFT step),
+MPS driver memory, and child peak RSS. It measures speed only, not quality.
+
 ### Sample-matched local SFT sweeps
 
 ```sh
