@@ -153,7 +153,7 @@ function renderNewPiles(section) {
 }
 
 function renderPiles(section) {
-  if (!section) { notes($("pile-notes"), ["Pile replays have not been generated yet."]); return; }
+  if (!section) { notes($("pile-notes"), ["Existing training piles are not replayed in this sample: re-running them on this machine diverged from the saved piles (pile_0105, pile_0011), so a replay would not show the real process. Piles above were recorded during their own generation instead."]); return; }
   const reproduced = section.items.filter(i => i.status === "reproduced").length;
   notes($("pile-notes"), [section.policy, `${reproduced} of ${section.count} sampled piles reproduced (tolerance ${section.tolerance}).`,
     section.not_replayable_older_generator ? `${section.not_replayable_older_generator} other piles were made by older generator versions and cannot be re-run; they are not sampled.` : null,

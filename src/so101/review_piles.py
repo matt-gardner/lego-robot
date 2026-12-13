@@ -259,38 +259,132 @@ def replay_pile(pile: Path, manifest: Path, model_root: Path, video: Path, *,
             "attempts": attempts}
 
 
+class StateCapture:
+    """Keep every ``1/fps`` simulated seconds of qpos during generation; render afterwards.
+
+    Rendering inside the generator holds a GL context per expanding batch model alongside the
+    generator's own memory, which exceeds the container limit. Saved states are exact, so
+    the later render shows precisely the simulated process.
+    """
+
+    def __init__(self, directory: Path, fps: float):
+        self.directory, self.fps = directory, fps
+        self.models: list[Path] = []
+        self.frames: list[tuple[int, float, np.ndarray]] = []
+        self._model = None
+        self.next_time = 0.
+
+    def capture(self, model, data) -> None:
+        self.final = (model, float(data.time), data.qpos)
+        if data.time + 1e-12 < self.next_time:
+            return
+        self.next_time = data.time + 1. / self.fps
+        self._append(model, float(data.time), data.qpos.copy())
+
+    def _append(self, model, time_s: float, qpos: np.ndarray) -> None:
+        if model is not self._model:
+            path = self.directory / f"batch_{len(self.models)}.mjb"
+            mujoco.mj_saveModel(model, str(path), None)
+            self.models.append(path)
+            self._model = model
+        self.frames.append((len(self.models) - 1, time_s, qpos))
+
+    def finish(self) -> None:
+        """Append the last stepped state unless it was already sampled."""
+        if getattr(self, "final", None) is not None and (not self.frames or self.final[1] > self.frames[-1][1]):
+            model, time_s, qpos = self.final
+            self._append(model, time_s, qpos.copy())
+        self.final = None
+
+    @contextlib.contextmanager
+    def attached(self):
+        original = mujoco.mj_step
+
+        def step(model, data, *args, **kwargs):
+            result = original(model, data, *args, **kwargs)
+            self.capture(model, data)
+            return result
+
+        mujoco.mj_step = step
+        try:
+            yield self
+        finally:
+            mujoco.mj_step = original
+            self.finish()
+            self._model = None
+
+    def render(self, writer, *, width: int, height: int, label: str) -> np.ndarray:
+        last = None
+        for index, path in enumerate(self.models):
+            model = mujoco.MjModel.from_binary_path(str(path))
+            model.vis.global_.offwidth = max(model.vis.global_.offwidth, width)
+            model.vis.global_.offheight = max(model.vis.global_.offheight, height)
+            close_up_clipping(model)
+            model.vis.headlight.ambient[:] = .45
+            model.vis.headlight.diffuse[:] = .6
+            data = mujoco.MjData(model)
+            camera = mujoco.MjvCamera()
+            camera.type = mujoco.mjtCamera.mjCAMERA_FREE
+            camera.lookat[:] = SCENE_LOOKAT
+            camera.distance, camera.azimuth, camera.elevation = .42, 140., -32.
+            pieces = sum(1 for joint in range(model.njnt)
+                         if model.jnt_type[joint] == mujoco.mjtJoint.mjJNT_FREE)
+            with mujoco.Renderer(model, height=height, width=width) as renderer:
+                for _, time_s, qpos in (frame for frame in self.frames if frame[0] == index):
+                    data.qpos[:] = qpos
+                    mujoco.mj_kinematics(model, data)
+                    renderer.update_scene(data, camera=camera)
+                    frame = renderer.render().copy()
+                    text = f"{label}  t={time_s:5.2f}s  pieces={pieces}"
+                    cv2.putText(frame, text, (8, 18), cv2.FONT_HERSHEY_SIMPLEX, .45, (0, 0, 0), 3, cv2.LINE_AA)
+                    cv2.putText(frame, text, (8, 18), cv2.FONT_HERSHEY_SIMPLEX, .45, (255, 255, 255), 1, cv2.LINE_AA)
+                    writer.write(frame)
+                    last = frame
+            del model, data
+        return last
+
+
 def record_new_pile(manifest: Path, model_root: Path, directory: Path, *, seed: int, sequence: int,
                     count: int, color_mode: str = "many", fps: float = 20., width: int = 480,
                     height: int = 360) -> dict:
-    """Generate a fresh pile with the current generator while recording every settling frame.
+    """Generate a fresh pile with the current generator, capturing every settling state.
 
-    The video is the actual generation run, so it is faithful to the pile it shows; the pile is
-    a review sample and is not added to the training pile pool.
+    The video is rendered from the states of the actual generation run, so it is faithful to
+    the pile it shows; the pile is a review sample and is not added to the training pool.
     """
     stem = f"new_{seed}_{sequence:04d}"
-    partial = directory / f"{stem}.partial.mp4"
-    writer = H264Writer(partial, fps=fps, width=width, height=height)
-    recorder = StepRecorder(writer, fps=fps, width=width, height=height, label=f"{stem} generation")
     started = time.monotonic()
-    try:
-        with TemporaryDirectory(prefix="review-new-pile-") as temporary, recorder.attached():
-            output = Path(temporary) / "scene"
-            pile_task_generator.generate_scene(
-                manifest, output, seed=seed, sequence=sequence, count=count, color_mode=color_mode,
-                model_root=model_root, airborne=True, full_catalog=True, obstacles=True)
+    with TemporaryDirectory(prefix="review-new-pile-") as temporary:
+        capture = StateCapture(Path(temporary), fps)
+        try:
+            with capture.attached():
+                output = Path(temporary) / "scene"
+                pile_task_generator.generate_scene(
+                    manifest, output, seed=seed, sequence=sequence, count=count, color_mode=color_mode,
+                    model_root=model_root, airborne=True, full_catalog=True, obstacles=True)
             state = json.loads((output / "integration_state.json").read_text())
             plan = json.loads((output / "scene_plan.json").read_text())
             for name in ("integration_state.json", "scene_plan.json"):
                 (directory / f"{stem}-{name}").write_bytes((output / name).read_bytes())
-    except ValueError as error:
-        writer.close()
-        partial.unlink(missing_ok=True)
-        return {"pile_id": stem, "status": "generation_failed", "reason": str(error),
-                "seed": seed, "sequence": sequence, "piece_count": count}
-    writer.close()
+        except ValueError as error:
+            return {"pile_id": stem, "status": "generation_failed", "reason": str(error),
+                    "seed": seed, "sequence": sequence, "piece_count": count}
+        generation_seconds = time.monotonic() - started
+        final = np.asarray(state["qpos"])
+        if capture.frames and capture.frames[-1][2].shape == final.shape:
+            capture_matches_final = bool(np.max(np.abs(capture.frames[-1][2] - final)) <= REPLAY_TOLERANCE)
+        else:
+            capture_matches_final = False
+        partial = directory / f"{stem}.partial.mp4"
+        writer = H264Writer(partial, fps=fps, width=width, height=height)
+        try:
+            last_frame = capture.render(writer, width=width, height=height, label=f"{stem} generation")
+        finally:
+            writer.close()
+        frames = len(capture.frames)
     partial.replace(directory / f"{stem}.mp4")
     still = directory / f"{stem}-settled.png"
-    cv2.imwrite(str(still), cv2.cvtColor(recorder.last_frame, cv2.COLOR_RGB2BGR))
+    cv2.imwrite(str(still), cv2.cvtColor(last_frame, cv2.COLOR_RGB2BGR))
     return {
         "pile_id": stem, "status": "recorded_at_generation", "video": f"{stem}.mp4",
         "saved_image": still.name, "seed": seed, "sequence": sequence, "piece_count": count,
@@ -299,7 +393,8 @@ def record_new_pile(manifest: Path, model_root: Path, directory: Path, *, seed: 
         "batches": len(plan.get("airborne_spawn_events", [])),
         "saved_simulation_seconds": float(state["time"]), "settle_status": state.get("status"),
         "stationarity": state.get("stationarity"), "physics_version": state.get("physics_version"),
-        "scene_id": state.get("scene_id"), "frames": recorder.frames,
-        "wall_seconds": time.monotonic() - started,
+        "scene_id": state.get("scene_id"), "frames": frames,
+        "last_frame_matches_saved_state": capture_matches_final,
+        "generation_seconds": generation_seconds, "wall_seconds": time.monotonic() - started,
         "generator_sha256": hashlib.sha256(Path(pile_task_generator.__file__).read_bytes()).hexdigest(),
     }
