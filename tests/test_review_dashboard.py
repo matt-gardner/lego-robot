@@ -49,3 +49,15 @@ def test_review_media_is_contained_to_review_media(review_server, name):
     with pytest.raises(HTTPError) as caught:
         urlopen(review_server + "/api/review/media?path=" + name)
     assert caught.value.code == 404
+
+
+def test_status_page_serves_published_status(review_server, tmp_path):
+    with urlopen(review_server + "/status") as response:
+        assert 'href="/lego-robot/status" aria-current="page"' in response.read().decode()
+    with pytest.raises(HTTPError) as caught:
+        urlopen(review_server + "/api/status")
+    assert caught.value.code == 404
+    (tmp_path / "status").mkdir()
+    (tmp_path / "status/status.json").write_text(json.dumps({"running": [{"title": "x"}]}))
+    with urlopen(review_server + "/api/status") as response:
+        assert json.load(response)["running"][0]["title"] == "x"

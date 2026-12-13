@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en" data-base-path=""><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Project status</title><link rel="stylesheet" href="dashboard.css">
+<style>
+main { max-width: 980px; margin: 0 auto; padding: 0 24px 48px; }
+.status-updated { color: var(--muted); font-size: 13px; }
+.status-summary { font-size: 15px; line-height: 1.5; }
+.status-section h2 { font-size: 16px; margin: 28px 0 10px; border-bottom: 1px solid var(--border); padding-bottom: 6px; }
+.status-item { border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px; margin: 8px 0; }
+.status-item strong { display: block; margin-bottom: 4px; }
+.status-item p { margin: 4px 0 0; color: #c8ced8; font-size: 14px; line-height: 1.45; }
+.status-item .meta { color: var(--muted); font-size: 12px; margin-top: 6px; }
+.status-section.problems .status-item { border-color: #6b3b3b; }
+.status-section.running .status-item { border-color: #3f5a2e; }
+.status-empty { color: var(--muted); font-size: 14px; }
+</style></head>
+<body><!-- dashboard-header -->
+<main>
+<p id="status-updated" class="status-updated" role="status">Loading…</p>
+<p id="status-summary" class="status-summary"></p>
+<div id="status-sections"></div>
+</main>
+<script src="status.js"></script></body></html>

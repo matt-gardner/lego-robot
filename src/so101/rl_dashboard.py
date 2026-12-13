@@ -534,11 +534,12 @@ def dashboard_header(path: str) -> str:
         "/buckets": ("DATA BUCKETS", "Data buckets"),
         "/design": ("DESIGN", "Component designs"),
         "/review": ("REVIEW", "Data review"),
+        "/status": ("STATUS", "Project status"),
     }
     section, title = pages[path]
     links = "".join(
         f'<a href="{route}"' + (' aria-current="page"' if route == path else "") + f'>{label}</a>'
-        for route, label in (("/lego", "Parts"), ("/data", "Data"), ("/buckets", "Data buckets"),
+        for route, label in (("/status", "Status"), ("/lego", "Parts"), ("/data", "Data"), ("/buckets", "Data buckets"),
                              ("/examples", "Recorded examples"), ("/", "Training"), ("/design", "Design"),
                              ("/review", "Review"))
     )
@@ -556,7 +557,8 @@ def make_server(root: Path, host: str, port: int, base_path: str = "",
                 lego_episode_root: Path | None = None,
                 bucket_dashboard_root: Path | None = None,
                 cache_buckets: bool = False,
-                review_root: Path | None = None) -> ThreadingHTTPServer:
+                review_root: Path | None = None,
+                status_file: Path | None = None) -> ThreadingHTTPServer:
     base_path = base_path.rstrip("/")
     if not re.fullmatch(r"(?:/[A-Za-z0-9_-]+)*", base_path):
         raise ValueError("Base path must contain only slash-separated letters, digits, _ or -")
@@ -566,6 +568,7 @@ def make_server(root: Path, host: str, port: int, base_path: str = "",
     browser.curriculum = lego_browser
     buckets = BucketDashboard(bucket_dashboard_root or root.resolve().parent / "data" / "bucket_dashboard")
     review = (review_root or root.resolve().parent / "review").resolve()
+    status_path = status_file or root.resolve().parent / "status" / "status.json"
     assets = {
         "/": ("index.html", "text/html; charset=utf-8"),
         "/dashboard.js": ("dashboard.js", "text/javascript; charset=utf-8"),
@@ -586,6 +589,8 @@ def make_server(root: Path, host: str, port: int, base_path: str = "",
         "/review": ("review.html", "text/html; charset=utf-8"),
         "/review.js": ("review.js", "text/javascript; charset=utf-8"),
         "/review.css": ("review.css", "text/css; charset=utf-8"),
+        "/status": ("status.html", "text/html; charset=utf-8"),
+        "/status.js": ("status.js", "text/javascript; charset=utf-8"),
     }
 
     class Handler(BaseHTTPRequestHandler):
@@ -685,6 +690,11 @@ def make_server(root: Path, host: str, port: int, base_path: str = "",
                 except OSError as error:
                     LOGGER.exception("Cannot read training data")
                     self.respond(500, {"error": f"Cannot read training data: {error}"})
+            elif path == "/api/status":
+                if status_path.is_file():
+                    self.send_body(200, status_path.read_bytes(), "application/json")
+                else:
+                    self.respond(404, {"error": "No status has been published yet"})
             elif path == "/api/review":
                 index = review / "index.json"
                 if index.is_file():
