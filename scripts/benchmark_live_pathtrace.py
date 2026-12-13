@@ -35,13 +35,16 @@ def worker(model_path, samples, scenes, denoise_strength, requests, results):
         for frame in range(3):
             renderer.render(data, frame)
     results.put({"ready": True})
+    index = 0
     while (request := requests.get()) is not None:
         frame, submitted = request
         started = time.time()
         shifted = pose.copy()
-        shifted[0] += .001 * (frame % 8)
+        shifted[0] += .001 * ((index // scenes) % 8)
         restore_pose(model, data, {"qpos": shifted.tolist()})
-        pixels = renderers[frame % scenes].render(data, frame)
+        scene_index = index % scenes
+        pixels = renderers[scene_index].render(data, frame)
+        index += 1
         if denoise_strength:
             pixels = cv2.fastNlMeansDenoisingColored(
                 pixels, None, denoise_strength, denoise_strength, 7, 21,
@@ -50,6 +53,8 @@ def worker(model_path, samples, scenes, denoise_strength, requests, results):
             "submitted": submitted, "started": started, "completed": time.time(),
             "shape": list(pixels.shape),
             "pid": os.getpid(),
+            "scene_index": scene_index,
+            "pose_offset": float(shifted[0] - pose[0]),
             "rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
         })
 
@@ -143,6 +148,11 @@ def main():
                 "target_fps": args.target_fps, "rendered_frames": len(rows),
                 "elapsed_seconds": ended - started,
                 "render_fps": len(rows) / (ended - started),
+                "distinct_pose_offsets": sorted({round(r["pose_offset"], 6) for r in rows}),
+                "scenes_rendered_per_worker": {
+                    str(pid): sorted({r["scene_index"] for r in rows if r["pid"] == pid})
+                    for pid in {r["pid"] for r in rows}
+                },
                 "worker_peak_rss_bytes": max((r["rss_bytes"] for r in rows), default=0),
                 "sum_worker_peak_rss_bytes": sum(
                     max(r["rss_bytes"] for r in rows if r["pid"] == pid)
