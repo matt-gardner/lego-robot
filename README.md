@@ -1,5 +1,19 @@
 # SO-101 LeRobot workspace
 
+## Studio deployment
+
+The dashboard at https://server.mgardner.org/lego-robot/ is Studio app
+`lego-robot`, built from `deploy/studio/` (entrypoint `serve.py` with the
+`/healthz` shim, uid 401:502, data at `/data/workspace`). Stage a build context
+from a clean main checkout, then deploy it with `studio_app_deploy`:
+
+```bash
+rm -rf /tmp/lego-studio && mkdir /tmp/lego-studio \
+  && git archive HEAD src | tar -x -C /tmp/lego-studio \
+  && cp deploy/studio/Dockerfile deploy/studio/serve.py /tmp/lego-studio/
+# studio_app_deploy(slug="lego-robot", source_path="/tmp/lego-studio")
+```
+
 New expert recordings use `initial.expert_acceptance_version=1`: one grasp
 attempt and one push pass, with final task success still required. Failed
 attempts are rejected as complete episodes, never trimmed or relabeled as clean
