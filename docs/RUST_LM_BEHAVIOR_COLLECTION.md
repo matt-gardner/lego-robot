@@ -161,12 +161,28 @@ attempts first. Continuation begins a new attempt whose failures count separatel
   4.713565mmfixed/13.356066mmmoving. Exact whole-scene settlement; two structural
   starts from ONEtrajectory, never borrowing GRASP history.
 
-This qualification population is **three useful VIEWs in four VIEW attempts,
-one GRASP in two attempts and one PLACE in one attempt**: five successful
-geometry-scope trajectories,379rows/114structural full50 starts, not114trajectories.
-PUSH has not succeeded. Training-ready remains0: consumer contracts contain no
-review RGB and do not establish qualified live sensor/consumer integration,
-optimizer consumption, calibrated forces or learned behavior. Original missing
+- seed102-segment003/command001: first full nonprehensile PUSH,7actualimage-guided
+  decisions/56rows/11200native ticks independently replayed exactly, including
+  every release-geometry observation and all six full-pin/current-command V2
+  RGB-D choices. Objectorigin moved26.584500mmXY and ended1.365764mm from its
+  frozen destination. Maximum actual table gap over ALL11200ticks4.986387um;
+  opposite jaw separation lower bound at least17.877399mm, with its recorded
+  solver load identicallyzero. This is table sliding, not a bilateral carry.
+  True2400tick constant-command rest verification and exact seven-body/arm
+  settlement report; three structural starts from ONEtrajectory. Exact parent
+  snapshot/prior command/sameTRAINfamily continuation at tick52600, no reset,
+  prefix replay, failed-history borrowing or earlier failure deletion.
+
+This initial development qualification population is **three useful VIEWs in
+four VIEW attempts, one GRASP in two attempts, one PLACE in one attempt and one
+PUSH in five attempts**: six successful geometry-scope trajectories among12
+prospective attempts,435positive rows/117structural full50 starts, not117trajectories.
+The four preceding PUSH failures and old VIEWsmoke remain in the denominator.
+New scaling worlds are a separate evolving population; use `summary` for all
+current open/closed attempts rather than treating12 as a fixed global count.
+Training-ready remains0: consumer contracts contain no review RGB and do not
+establish qualified live sensor/consumer integration, optimizer consumption,
+calibrated forces, generalization or learned sorting. Original missing
 support pins remain explicit above; parent independently recomputed the actual
 preserved RGB-D inputs, without claiming creation-time immutability for the
 first manual auxiliary support file.
@@ -176,15 +192,23 @@ teacher/newfamily/HOLD, newv2continuation/export/pixel fixtures, four changed-in
 and four missing-pin cases, legacy support, and valid-but-wrong/ambiguous command
 rejection. An independent parent control with copied actual RGB-D accepts fresh
 current V2support and rejects every input mutation and valid old command.
-The merged integration checkout additionally passed114combined data/catalog
-checks without skips (42data and72catalog controls, not114new trajectories).
+The merged integration checkout additionally passed128combined data/catalog
+checks without skips (42data and86catalog controls, not128new trajectories).
 Historical qualifiers remain bound to actual ancestor sources, not relabeled as
 the current producer. All old packets/manual support/failed attempts remain exact.
+The collector additionally disclosed collateral initial target-XYZ exposure when
+an early table-plane search printed a long inline XML line for FAILEDseed100.
+Nonuse of those coordinates is a collector claim, not software-proven zero
+exposure. That family remains failed/smoke-only with no positive mask; its history
+and denominator are retained. The successful packets above are separate source
+families, and action-selection image provenance remains distinguished from
+post-completion private-state qualification/export work.
 
 Parent evidence under `DATA/outputs/rust-lm-behavior-v2/parent-validation/`:
 `table-frame-correction002/`, `view101-checkpoint003/`,
 `view102103-checkpoint007/`, `grasp102-checkpoint008/`, and
-`place102-checkpoint009/{validation.json,future-v2-guards-validation.json}`.
+`place102-checkpoint009/{validation.json,future-v2-guards-validation.json}`, and
+`push102-segment003-checkpoint011/validation.json`.
 The first newer-packet audit wrongly expected shorthand split `val`; actual
 scene/freeze/command/receipt consistently say `validation`. Only that parent
 assertion was corrected, with the original audit failure retained; no split or
