@@ -447,3 +447,17 @@ mm, without implying that the reported 4.596 mm is the minimum.
 Video hold drift/depth 0.00436/0.00619 mm; separate 10 s sampled benchmark
 drift/depth 0.00383/0.00608 mm, 5.30 s wall. Paired upright, matched, and
 solid lifts 65.12/64.94/65.00 mm with 0.04842/0.04385/0.05606 mm slip.
+
+Version 3: `demo.py /tmp/pile-v3 --live-clearance`, followed by
+`check_demo.py /tmp/pile-v3`. This is a separate demo, not the fixed
+comparison tape. It preserves all 100 IDs, times, XY and orientations.
+Nine heights increased to clear the live pile and earlier same-batch
+bricks. Before insertion, a separate check computes the union bounds
+from oriented boxes and cylinder supports including the outer tube walls.
+The minimum certified gap was 0.289 mm. All spawn poses are in `demo.json`.
+The audit replays all 25 batches and compares each spawn state and final
+poses exactly. Insertion depth was zero; subsequent pre-integration peak
+1.689 mm at 1.716 s. During 5.4-9 s the maximum depth was 0.0991 mm
+and maximum drift 0.409 mm (body 96), **above** the 0.1 mm target.
+Maximum final-second drift was 0.00555 mm. Stepping took 4.87 s and
+rendering/encoding 9.77 s. No contact or solver settings changed.

@@ -24,7 +24,70 @@ PALETTE = np.array([[246, 78, 68], [60, 159, 246], [253, 196, 49], [29, 198, 152
                     [244, 125, 44], [190, 139, 244], [224, 236, 247]], np.uint8)
 
 
-def capture(out):
+def live_clearance(existing, placements):
+    # Enclose the entire 3001, including stud tops, in its rotated local box.
+    bounds = []
+    shifts = {}
+    def envelope(xyz, quat):
+        mat = np.empty(9)
+        mujoco.mju_quat2Mat(mat, np.asarray(quat))
+        r = mat.reshape(3, 3)
+        center = np.asarray(xyz) - r[:, 2]*0.004
+        radius = np.abs(r) @ np.array([0.016, 0.008, 0.0056])
+        return center-radius, center+radius
+    for p in existing:
+        bounds.append(envelope(p[:3], p[3:]))
+    for item in placements:
+        xyz = item["position_m"]
+        lo, hi = envelope(xyz, item["quaternion"])
+        top = -0.003
+        for a, b in bounds:
+            if (hi[:2] >= a[:2]).all() and (lo[:2] <= b[:2]).all():
+                top = max(top, b[2])
+        dz = max(0., top + 0.001 - lo[2])
+        if dz:
+            shifts[item["instance_id"]] = dz
+            xyz[2] += dz
+        bounds.append(envelope(xyz, item["quaternion"]))
+    return shifts
+
+
+def certify_batch(model, existing, placements):
+    """Independently bound the union of the 16 oriented solids per body."""
+    def matrix(q):
+        m = np.empty(9)
+        mujoco.mju_quat2Mat(m, np.asarray(q))
+        return m.reshape(3, 3)
+
+    frames = np.array([matrix(q) for q in model.geom_quat])
+    boxes = model.geom_type == mujoco.mjtGeom.mjGEOM_BOX
+    assert model.ngeom == 16 and np.all(boxes | (model.geom_type == mujoco.mjtGeom.mjGEOM_CYLINDER))
+    def bound(xyz, quat):
+        rot = matrix(quat)
+        centers = model.geom_pos @ rot.T + xyz
+        axes = rot @ frames
+        radii = np.einsum("ijk,ik->ij", abs(axes), model.geom_size)
+        size = model.geom_size[~boxes]
+        cyl = axes[~boxes]
+        radii[~boxes] = (size[:, :1]*np.hypot(cyl[:, :, 0], cyl[:, :, 1])
+                         + size[:, 1:2]*abs(cyl[:, :, 2]))
+        return (centers-radii).min(0), (centers+radii).max(0)
+
+    prior = [bound(row[:3], row[3:]) for row in existing]
+    minimum = np.inf
+    for item in placements:
+        lo, hi = bound(item["position_m"], item["quaternion"])
+        margin = lo[2] + 0.003
+        for a, b in prior:
+            margin = min(margin, np.maximum(a-hi, lo-b).max())
+        if not margin > 0:
+            raise ValueError(f"uncertified insertion {item['instance_id']}: {margin}")
+        minimum = min(minimum, margin)
+        prior.append((lo, hi))
+    return minimum
+
+
+def capture(out, clear=False):
     world = World.primitive_3001()
     events = {round(e["simulation_time_s"] * 500): json.dumps(e["placements"])
               for e in json.loads(TAPE.read_text())["events"]}
@@ -32,20 +95,48 @@ def capture(out):
     poses = np.full((len(times), 100, 7), np.nan)
     depth = np.zeros(len(times) - 1)
     elapsed = 0.
+    shifts = {}
+    insertion_peak = 0.
+    clearance = np.inf
+    impact_peak = 0.
+    model = mujoco.MjModel.from_xml_path(str(MODEL))
+    recorded = []
     for tick in range(len(times)):
         if tick in events:
-            world.add_event(events[tick])
+            existing = world.poses()
+            placements = json.loads(events[tick])
+            if clear:
+                shifts.update(live_clearance(existing, placements))
+                clearance = min(clearance, certify_batch(model, existing, placements))
+                recorded.append(dict(tick=tick, placements=[dict(id=p["instance_id"],
+                    xyz_m=p["position_m"], wxyz=p["quaternion"]) for p in placements]))
+            world.add_event(json.dumps(placements))
         p = world.poses()
         poses[tick, :len(p)] = p
         if tick < len(depth):
             start = perf_counter()
             depth[tick] = world.step(1) * 1000
             elapsed += perf_counter() - start
+            if tick in events:
+                for _, b, gap in world.contacts():
+                    if b > len(existing):
+                        insertion_peak = max(insertion_peak, -1000*gap)
+                    else:
+                        impact_peak = max(impact_peak, -1000*gap)
+                if clear and insertion_peak > 0:
+                    raise ValueError(f"spawn collision at tick {tick}")
+            else:
+                impact_peak = max(impact_peak, depth[tick])
     assert np.isfinite(poses[1200:]).all()
     np.savez_compressed(out / "poses.npz", time_s=times, xyz_m_wxyz=poses, overlap_mm=depth)
     drift = np.linalg.norm(poses[2700:, :, :3] - poses[2700, :, :3], axis=2)
     meta = dict(engine="legophys World.primitive_3001", pieces=100,
-                version=2, depth_stage="pre-integration after deep-contact refresh, before position correction",
+                seed=json.loads(TAPE.read_text())["seed"], spawns=recorded,
+                minimum_certified_gap_mm=1000*clearance if clear else None,
+                subsequent_contact_peak_mm=impact_peak,
+                version=3 if clear else 2, spawn_z_adjustments_m=shifts,
+                insertion_peak_mm=insertion_peak,
+                depth_stage="pre-integration after deep-contact refresh, before position correction",
                 peak_time_s=depth.argmax()/500,
                 collision="5 boxes, 8 cylinders, 3 hollow tubes per brick",
                 source_sha256={f.name: sha256(f.read_bytes()).hexdigest() for f in (MODEL, TAPE)},
@@ -211,11 +302,12 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path)
     parser.add_argument("--render-only", action="store_true")
     parser.add_argument("--family", type=Path)
+    parser.add_argument("--live-clearance", action="store_true")
     args = parser.parse_args()
     if not args.render_only:
         args.out.mkdir(parents=True, exist_ok=False)
         if args.family:
             mixed_capture(args.out, args.family)
         else:
-            capture(args.out)
+            capture(args.out, args.live_clearance)
     render(args.out)

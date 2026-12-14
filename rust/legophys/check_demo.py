@@ -7,7 +7,7 @@ import mujoco
 import numpy as np
 from legophys import World
 
-from demo import MODEL, TAPE
+from demo import MODEL, TAPE, certify_batch, live_clearance
 
 
 def rotation(q):
@@ -81,6 +81,30 @@ def audit(folder):
         4*np.arcsin(chord.max()/2))
     if mixed:
         assert np.isfinite(p).all() and (p[0, :, 2]-hold[0, :, 2]).min() > 0.04
+        return
+    meta = json.loads((folder / "demo.json").read_text())
+    if meta.get("version") == 3:
+        model = mujoco.MjModel.from_xml_path(str(MODEL))
+        world = World.primitive_3001()
+        previous = 0
+        for event, saved in zip(json.loads(TAPE.read_text())["events"], meta["spawns"], strict=True):
+            step = round(event["simulation_time_s"]*rate)
+            assert step == saved["tick"]
+            world.step(step-previous)
+            old = world.poses()
+            placements = event["placements"]
+            live_clearance(old, placements)
+            assert certify_batch(model, old, placements) > 0
+            for item, original in zip(placements, saved["placements"], strict=True):
+                assert item["position_m"] == original["xyz_m"] and item["quaternion"] == original["wxyz"]
+            world.add_event(json.dumps(placements))
+            np.testing.assert_array_equal(world.poses(), p[step, :event["count"]])
+            world.step(1)
+            assert all(gap >= 0 for _, b, gap in world.contacts() if b > len(old))
+            previous = step+1
+        world.step(len(p)-1-previous)
+        np.testing.assert_array_equal(world.poses(), p[-1])
+        print("certified and replayed all 100 insertions and final poses")
         return
     check_insertion(p)
     tick = 1466
