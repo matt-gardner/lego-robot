@@ -39,13 +39,17 @@ passing. A third bounded cohort, immutable **`v2/release-007`** (not historical
 `v1/release-007`), adds six larger, previously untested physical families. All
 six pass, including the 853-cell 8 x 8 plate and 1,037-cell 10 x 20 brick.
 
-The measured union of **v2 releases 005, 006 and 007** is now **26 distinct
-checked source-only IDs**, covering **21 / 33** proved source-frame geometry
-families. There remain **261 / 287** structurally proved entries without
-end-to-end checks and **12 / 33** families without even a checked representative.
-Of all 19,447 source-only entries, **19,421** are not admitted by these three
-releases (one retained sticker rejection and 19,420 not attempted end-to-end).
-Family membership does not turn any untested member into a physics-qualified part.
+A fourth bounded cohort, immutable **`v2/release-008`**, adds six more distinct
+families: old Mursten bricks without underside tubes, 2 x 6 brick/plate sizes,
+and a 907-cell partially studded 6 x 12 plate. All six pass.
+
+The measured union of **v2 releases 005–008** is now **32 distinct checked
+source-only IDs**, covering **27 / 33** proved source-frame geometry families.
+There remain **255 / 287** structurally proved entries without end-to-end checks
+and **6 / 33** families without even a checked representative. Of all 19,447
+source-only entries, **19,415** are not admitted by these releases (one retained
+sticker rejection and 19,414 not attempted end-to-end). Family membership does
+not turn any untested member into a physics-qualified part.
 
 | New representative | Actual source structure | Convex cells | Nominal mass |
 | --- | --- | ---: | ---: |
@@ -87,6 +91,23 @@ claimed to be measured ABS. Collision previews for `42534` and `700` are
 explicitly skipped by the unchanged 500-cell CPU-preview budget; their actual
 source/material/void checks and Rust imports/drops were performed. No missing
 preview is presented as an inspected rendering.
+
+Release 008 preserves old-source underside differences rather than inventing
+modern tubes, and exercises a larger asymmetric stud layout:
+
+| New representative | Actual expanded source structure | Convex cells | Nominal mass |
+| --- | --- | ---: | ---: |
+| `4181142` | 2 x 6 brick, 12 studs, five hollow tubes | 97 | 3.85611 g |
+| `379501` | 2 x 6 plate, 12 studs, five hollow tubes | 97 | 2.08782 g |
+| `u8001a` | Mursten 1 x 2 brick, two studs, no underside tubes | 7 | 0.833396 g |
+| `u8003a` | Mursten 2 x 3 brick, six studs, no underside tubes | 11 | 1.81206 g |
+| `u8004a` | Mursten 2 x 4 brick, eight studs, no underside tubes | 13 | 2.30139 g |
+| `6178p01` | 6 x 12 plate, 22 studs on three edges, 55 hollow tubes | 907 | 10.4175 g |
+
+Old Mursten plastic composition is not claimed to be measured ABS. `6178p01`
+keeps its actual sparse stud positions and original printed appearance; its
+collision preview is explicitly skipped above the unchanged 500-cell budget,
+not its geometry/Rust validation.
 
 Each settles with approximately 5 µm terminal tabletop overlap; the separately
 recorded transient solver penetration is approximately 0.1202 mm. Their actual
@@ -228,6 +249,17 @@ PYTHONPATH=src /workspace/lego-catalog-replacement-venv/bin/python scripts/migra
   --limit 6 --structural-family --rust-check --preview
 ```
 
+Release 008 keeps the same configuration and selects six new family keys:
+
+```sh
+PYTHONPATH=src /workspace/lego-catalog-replacement-venv/bin/python scripts/migrate_rust_catalog.py \
+  --catalog "$DATA/lego-canonical/pieces/catalog.json" \
+  --solid-root outputs/solid_catalog_sample_v5 \
+  --output "$DATA/outputs/rust-catalog-v2/release-008" \
+  --part 4181142 --part 379501 --part u8001a --part u8003a --part u8004a --part 6178p01 \
+  --limit 6 --structural-family --rust-check --preview
+```
+
 `--limit 0` with the same conversion configuration revalidates staged hashes and
 processes zero new parts. Source/appearance family membership is not permission
 to copy another member's import/drop result. Prefer six explicitly selected
@@ -240,7 +272,7 @@ staged geometry/physics/preview hashes and real Rust 0.4 checks:
 ```sh
 RUST_CATALOG_SOURCE="$DATA/lego-canonical/pieces" \
 RUST_CATALOG_STRUCTURAL_SCAN="$DATA/outputs/rust-catalog-v2/structural-scan-001" \
-RUST_CATALOG_STAGING="$DATA/outputs/rust-catalog-v2/release-007" \
+RUST_CATALOG_STAGING="$DATA/outputs/rust-catalog-v2/release-008" \
 RUST_CATALOG_V1_REFERENCE="$DATA/outputs/rust-catalog-v1/release-007" \
 PYTHONPATH=src /workspace/lego-catalog-replacement-venv/bin/python -m pytest -q \
   tests/test_rust_catalog.py tests/test_rust_catalog_source.py \
