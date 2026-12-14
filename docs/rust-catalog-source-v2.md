@@ -1,11 +1,12 @@
 # Rust catalog direct-source staging v2
 
-New evidence: **`DATA/outputs/rust-catalog-v2/release-002`**, where
-`DATA=/mnt/dockyard/lego-robot-data`. This release checks only **3 / 19,447
-source-only entries**, out of **24,985 total IDs**: `302021`, `3024p01`, and
-`3005pt0`. All three pass sampled material/void geometry, actual Rust **0.4.0**
-mass/COM/tensor import, and one upright 4 mm-gap, 3 s tabletop drop. This is
-**not full physics, grasp, clutch or hardware qualification**. The other 19,444
+New evidence: **`DATA/outputs/rust-catalog-v2/release-003`**, where
+`DATA=/mnt/dockyard/lego-robot-data`. This release checks only **6 / 19,447
+source-only entries**, out of **24,985 total IDs**: `302021`, `3024p01`,
+`3005pt0`, `3005pt1`, `3024p02`, and `3024p03`. All six pass sampled material/void
+geometry, actual Rust **0.4.0** mass/COM/tensor import, and one upright 4 mm-gap,
+3 s tabletop drop. This is **not full physics, grasp, clutch or hardware
+qualification**. The other 19,441
 source-only entries have not been admitted by this path. No canonical pointer
 was switched. The part schema remains fail-closed `rust-catalog-part-v1`.
 
@@ -18,7 +19,9 @@ release; a separate Rust 0.4 recheck can succeed without rewriting it.
 its coverage row incorrectly inherited a raw-surface `passed_sampled` label
 from the constructive comparison. Release 002 explicitly records
 `raw_surface_comparison: not_used_nonclosed_source`; its material proof is the
-separate source-primitive reference, not raw winding. No old asset was edited.
+separate source-primitive reference, not raw winding. Release 002 remains the
+immutable first-three-part handoff; release 003 repeats those three under its
+own configuration and adds the next three source identities. No old asset was edited.
 
 ## What was actually proved
 
@@ -26,7 +29,10 @@ separate source-primitive reference, not raw winding. No old asset was edited.
   including mirrored/scaled primitives, BFC reference inversion and colour.
   An alias/base-part ID or a `print` label never authorizes geometry reuse.
 * `302021` expands its real red-colour reference to pinned `3020`. Both printed
-  parts expand their real shared subparts plus all coloured front patches.
+  part families expand their real shared subparts plus all coloured front patches.
+  The second cohort includes the 967-triangle Ferrari badge `3024p03`, whose
+  nested logo transforms and six distinct face colours remain in appearance;
+  all coloured patch vertices are independently checked on the source front plane.
   Every residual triangle must exactly cover the planar faces of the proposed
   outer-box-minus-open-cavity shell (symmetric difference <=1e-16 m²).
   Missing, nonplanar or additional faces fail rather than filling a cavity.
@@ -35,7 +41,8 @@ separate source-primitive reference, not raw winding. No old asset was edited.
   footprints, non-overlapping volumes and underside tube termination are
   checked. These are closed polygonal components, **not analytic/native tubes**.
 * Raw source edge incidence was measured, not assumed closed: `302021` has 224,
-  `3024p01` 16, and `3005pt0` 60 one-face edges after coordinate welding. These
+  `3024p01` 16, `3005pt0` 60, `3005pt1` 19, `3024p02` 16, and `3024p03` 31
+  one-face edges after coordinate welding. These
   can include T-junctions and uncut attachment faces; edge counts alone do not
   diagnose every opening. The constructive components have exactly two faces
   per edge. Three-axis material/void sections retain the existing 110 µm
@@ -59,6 +66,9 @@ separate source-primitive reference, not raw winding. No old asset was edited.
 | `302021` | 61 convex cells | 1.40714 g | approximately 5 µm |
 | `3024p01` | 6 convex cells | 0.205959 g | approximately 5 µm |
 | `3005pt0` | 6 convex cells | 0.481210 g | approximately 5 µm |
+| `3005pt1` | 6 convex cells | 0.481210 g | approximately 5 µm |
+| `3024p02` | 6 convex cells | 0.205959 g | approximately 5 µm |
+| `3024p03` | 6 convex cells | 0.205959 g | approximately 5 µm |
 
 Transient solver penetration is approximately **0.1202 mm**, not terminal
 penetration. Nominal masses can differ from manufactured parts, especially
@@ -88,12 +98,13 @@ Run from an independent checkout; choose a fresh output for any changed config:
 PYTHONPATH=src /workspace/lego-catalog-replacement-venv/bin/python scripts/migrate_rust_catalog.py \
   --catalog "$DATA/lego-canonical/pieces/catalog.json" \
   --solid-root outputs/solid_catalog_sample_v5 \
-  --output "$DATA/outputs/rust-catalog-v2/release-002" \
-  --part 302021 --part 3024p01 --part 3005pt0 --limit 3 \
+  --output "$DATA/outputs/rust-catalog-v2/release-003" \
+  --part 302021 --part 3024p01 --part 3005pt0 \
+  --part 3005pt1 --part 3024p02 --part 3024p03 --limit 6 \
   --source-primitive-material --rust-check --preview
 
 RUST_CATALOG_SOURCE="$DATA/lego-canonical/pieces" \
-RUST_CATALOG_STAGING="$DATA/outputs/rust-catalog-v2/release-002" \
+RUST_CATALOG_STAGING="$DATA/outputs/rust-catalog-v2/release-003" \
 RUST_CATALOG_V1_REFERENCE="$DATA/outputs/rust-catalog-v1/release-007" \
 PYTHONPATH=src /workspace/lego-catalog-replacement-venv/bin/python -m pytest -q \
   tests/test_rust_catalog.py tests/test_rust_catalog_source.py \
@@ -108,4 +119,4 @@ outcomes. Its broad `unsupported` count means unsupported by this invocation's
 enabled recipes, not a finding that those parts can never be converted.
 
 The next cohort requires explicit new source-structure proofs; broad conversion
-of all decorated/colour variants is not implied by these three successes.
+of all decorated/colour variants is not implied by these six successes.

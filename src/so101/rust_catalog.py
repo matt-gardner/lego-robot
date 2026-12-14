@@ -622,11 +622,17 @@ CONSTRUCTIVE_ROOTS = {
     "302021": "448a020bbbd90d8625b718524eb2f24aba73ea6cc9c8f8aa5f6a51e563b6e089",
     "3024p01": "4be56a3629005ec6075ce96756cb19983bd92ca1e23f998b8f9e8fec79ceac2a",
     "3005pt0": "dacadd8b13eac5280b0c7ac8d498f8a524123e0e855d2b6647194232a32f3b0e",
+    "3005pt1": "4408edb4b583e936c2ad390ac589779c089d2df0de583c6f8e87f09fd972fa64",
+    "3024p02": "307d0be69a4bd82f5dee34ee481bddff103474f108e19bd50bca61bbfcf3d101",
+    "3024p03": "c07d8f24b8566f4c859b7ac1b2e5b83ee5270af6e7407a5c109c56d137638da7",
 }
-SOURCE_ONLY_PARTS = frozenset(("302021", "3024p01", "3005pt0"))
+SOURCE_ONLY_PARTS = frozenset(("302021", "3024p01", "3005pt0", "3005pt1", "3024p02", "3024p03"))
 SOURCE_ONLY_SHELLS = {
     "3024p01": ("source/ldraw/parts/s/3024s01.dat", "a706692e2c838f20f3b3e4bd5ff03c4ab6c5c0d5816b0944ac39d6100fd85275"),
     "3005pt0": ("source/ldraw/parts/s/3005s01.dat", "ed6218c566690622fed39b8fb3dac9ae9a36df66cac106e2e1d4b5862567841a"),
+    "3005pt1": ("source/ldraw/parts/s/3005s01.dat", "ed6218c566690622fed39b8fb3dac9ae9a36df66cac106e2e1d4b5862567841a"),
+    "3024p02": ("source/ldraw/parts/s/3024s01.dat", "a706692e2c838f20f3b3e4bd5ff03c4ab6c5c0d5816b0944ac39d6100fd85275"),
+    "3024p03": ("source/ldraw/parts/s/3024s01.dat", "a706692e2c838f20f3b3e4bd5ff03c4ab6c5c0d5816b0944ac39d6100fd85275"),
 }
 CONSTRUCTIVE_PRIMITIVES = {
     "source/ldraw/p/stud.dat": "db037d518d7c08bcdc1f0e7497f4f98e97d99850531dd62d602965520f3bf8f4",

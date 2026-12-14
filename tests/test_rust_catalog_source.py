@@ -34,7 +34,8 @@ def source_catalog():
     return root, {e["part_id"]: e for e in json.loads((root/"catalog.json").read_text())["parts"]}
 
 
-@pytest.mark.parametrize("part_id,studs,tubes", [("302021", 8, 3), ("3024p01", 1, 0), ("3005pt0", 1, 0)])
+@pytest.mark.parametrize("part_id,studs,tubes", [("302021", 8, 3), ("3024p01", 1, 0), ("3005pt0", 1, 0),
+                                                ("3005pt1", 1, 0), ("3024p02", 1, 0), ("3024p03", 1, 0)])
 def test_actual_direct_source_shell_material_appearance(source_catalog, part_id, studs, tubes):
     root, entries = source_catalog
     entry = entries[part_id]
@@ -58,7 +59,16 @@ def test_actual_direct_source_shell_material_appearance(source_catalog, part_id,
     assert part["appearance"]["decoration"] == entry["decoration"]
     colours = part["appearance"]["surface_colours_ldraw"]
     assert len(colours) == len(part["appearance"]["surface_triangles_m"])
-    assert (set(colours) == {"4"}) if part_id == "302021" else len(set(colours)) >= 2
+    if part_id == "302021":
+        assert set(colours) == {"4"}
+    else:
+        assert len(set(colours)) >= 2
+        printed = np.asarray(part["appearance"]["surface_triangles_m"])[np.asarray(colours) != "16"]
+        # Every printed patch stays on the actual source front plane after
+        # composed subpart transforms; it is not moved into the cavity or stud.
+        np.testing.assert_allclose(printed[:, :, 1], -.004, atol=1e-14)
+    if part_id == "3024p03":
+        assert set(colours) == {"16", "0", "2", "4", "14", "15"}
     assert part["provenance"]["licenses"] == entry["licenses"]
     assert all(d["sha256"] == rc.digest(root/d["path"]) for d in part["provenance"]["dependencies"])
     assert part["representation"]["whole_part_convex_hull"] is False
@@ -67,7 +77,7 @@ def test_actual_direct_source_shell_material_appearance(source_catalog, part_id,
     assert v["geometry"]["bounds_m"][1][2] == pytest.approx(.0016)
 
 
-@pytest.mark.parametrize("part_id", ["302021", "3024p01", "3005pt0"])
+@pytest.mark.parametrize("part_id", sorted(rc.SOURCE_ONLY_PARTS))
 def test_source_recipe_rejects_whole_part_hull(source_catalog, part_id):
     root, entries = source_catalog
     reference = rc.source_primitive_reference(root, entries[part_id])
@@ -154,7 +164,7 @@ def test_actual_3001_rust04_recheck_keeps_03_failure_historical():
     assert (rc.digest(asset), rc.digest(old_check)) == before
 
 
-@pytest.mark.parametrize("part_id", ["302021", "3024p01", "3005pt0"])
+@pytest.mark.parametrize("part_id", sorted(rc.SOURCE_ONLY_PARTS))
 def test_actual_source_part_rust_04_load_drop(source_catalog, part_id):
     legophys = pytest.importorskip("legophys")
     assert legophys.__version__ == "0.4.0", "this experiment requires explicit Rust0.4"
