@@ -469,6 +469,53 @@ and broad catalog/pile qualification remain outside this evidence. Preserve old
 0.4 environments/snapshots/receipts; adopt 0.5 only via a deliberate new build,
 fresh worlds and snapshot frame **05**.
 
+### Original target52 physical-state regression (cold-cache reconstruction)
+
+`capture_target52.py` recovers all 100 public body poses/COM velocities, six
+joint positions/velocities and arm frames from a **fresh** exact original
+instrumented 0.4 replay. It checks all 5000 original per-tick public digests
+against `physics-grasp-target52-diagnosis/baseline04.json` before emitting
+`fixtures/target52-cold-initial.json`. No incoming World snapshot is read.
+The original 0.239002538 mm warm-history slip failure remains preserved.
+
+The numeric fixture deliberately does **not** export contact caches. Its
+consumer starts cold at original tick2700, with target52 fixed, the original
+paired height/IK/bias-compensated PD controller, dt2ms and unchanged 5000-tick
+lift/slip/depth gates (60/0.1/0.05mm). This is a new cold-cache task regression,
+not exact continuation of the old warm-cache trajectory. The test-only importer
+is not a production or cross-build snapshot API. Initial arm frames reconstruct
+to within 3.34e-16; geometry remains the corresponding engine's primitive3001.
+
+A bounded comparison on Linux aarch64 found:
+
+| Engine | Lift mm | Max slip mm | Arm depth mm | Result |
+|---|---:|---:|---:|---|
+| Original 0.4 `b90f0dc`, cold |64.922866|0.032130364|0.029810932|PASS|
+| Current 0.5 `5fac16e`, cold |65.149161|0.246357674|0.029609270|FAIL|
+
+The original cold control therefore does not reproduce the original warm burst;
+current0.5 nevertheless has a reproducible **same-target physical initial-state**
+failure. At current pick1280 the fixed jaw loses its actual-contact warm row,
+opposite-jaw warm rows remain and the unchanged local solve's last update
+residual jumps from7.9e-7 to4.02914. A large preprojection velocity/spin error
+reaches integration; the next slip sample fails. This motivates a focused
+mixed actual/speculative coupled-normal investigation, not altered geometry,
+cache clearing, extra solver budgets, weaker gates or a target100 substitution.
+The residual is the native impulse-update metric, not force certification.
+
+Reproduce the explicit expensive, gate-asserting regression (requires the pinned
+robot XML, SHA256 `982c02c027ec0c62d3459d0a6eb00dfb7dc13a451992e72ce99addc71f209805`
+and its original sibling assets):
+
+```sh
+LEGOPHYS_TARGET52_ROBOT="$ROBOT" cargo test --locked --release --features python \
+  --manifest-path rust/legophys/Cargo.toml target52_cold_initial_qualification \
+  -- --ignored --nocapture
+```
+
+Set `LEGOPHYS_TARGET52_AUDIT=1` for the existing native textual audit at
+pick1279..1281. This observer does not change budgets or dynamics.
+
 ### Opt-in motion-window settlement (0.3)
 
 ```python

@@ -108,6 +108,27 @@ pub(crate) const BRICK_KG: f64 = 0.00267006731413;
 const HALF_PI: f64 = std::f64::consts::FRAC_PI_2;
 const GRIP_HEIGHT: f64 = 96.;
 impl Robot {
+    // Regression-only physical initial conditions. No serialized World/cache input.
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn from_reliability_fixture(
+        path: &Path,
+        poses: &[Pose],
+        brick: &SharedShape,
+        initial: &serde_json::Value,
+    ) -> Self {
+        let mut robot = Self::load(path, poses, brick, false, false, true);
+        let q: [f64; 6] = serde_json::from_value(initial["joint_positions_rad"].clone()).unwrap();
+        let dq: [f64; 6] = serde_json::from_value(initial["joint_velocities_rad_s"].clone()).unwrap();
+        let first: [f64; 7] = serde_json::from_value(initial["arm_poses_m_wxyz"][0].clone()).unwrap();
+        robot.q = Q::from(q);
+        robot.dq = Q::from(dq);
+        robot.base = V::new(first[0], first[1], first[2]) * 1000.
+            - robot.model.frames(q)[0].translation.vector;
+        robot.target = initial["target"].as_u64().unwrap() as usize;
+        robot.origin = poses[robot.target];
+        robot.wrist_goal = q[4];
+        robot
+    }
     pub fn frames(&self) -> [Pose; 6] {
         self.model.frames(self.q.into()).map(|mut p| {
             p.translation.vector += self.base;
