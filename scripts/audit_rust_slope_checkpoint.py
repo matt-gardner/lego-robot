@@ -30,6 +30,7 @@ def main():
     assert receipt['worker']['exitcode'] == 0 and receipt['worker']['response_written'] is True
     part = json.loads((root/receipt['asset']).read_text())
     native = json.loads((root/receipt['rust_check']).read_text())
+    assert native['part_manifest_sha256'] == receipt['asset_sha256']
     points = validate_manifest(part)
     validation = part['validation']
     assert validation['geometry']['status'] == 'passed_sampled'
