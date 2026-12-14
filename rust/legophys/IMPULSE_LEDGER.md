@@ -181,3 +181,35 @@ byte comparison between separately stepped worlds is not a physical parity test.
 Use the exact public physical/contact/load signatures. All saved continuation
 snapshots belong to this exact build only; never use cross-build restore for a
 noninterference test.
+
+## Recording/readout cost (native-only supplemental measurement)
+
+`benchmark_impulse_ledger.py` interleaves three fresh subprocess trials per mode
+and verifies all recorded frame states and exact state/depth/contact digests.
+It pins original a841, nearest preserved pre-ledger diagnostic b362 and this
+cb762 native. No snapshots, renderer, policy, training loop or solver changes.
+Native calls/getter calls are timed; construction, assertions, Python inspection
+and object teardown outside those calls are excluded. CPU scheduling is not
+isolated; ranges and all individual trials are retained in the handoff supplement.
+
+On the full32600-tick teacher tape, step(200) median seconds over three trials:
+pre-ledger2.900 [2.836,2.982], new disabled2.863 [2.836,2.940], recording3.077
+[3.013,3.093], recording+one body-filtered read per batch3.323 [3.280,3.379].
+Disabled/pre-ledger ranges overlap: no resolved disabled-recording regression,
+NOT proof of zero cost or a speed improvement. Relative to new disabled, recording
+adds7.5% and recording+batch read16.1% to these measured calls. Original a841 is
+also measured, but build/history differences prohibit crediting its slower time
+to the ledger. These are native-call observations, not training throughput.
+
+Reading after step(200) samples ONLY the last native interval; it does not export
+all200 force intervals. For complete every-native-tick observation, a separate
+1200-tick prefix measures step(1): disabled median0.1046s, recording0.1148s,
+recording+read each tick2.1470s (20.5x disabled). Readout serialization dominates;
+do not assume per-tick JSON export is free or extrapolate this prefix as full-tape
+training throughput. No readout optimization or production adoption is included.
+
+```sh
+python rust/legophys/benchmark_impulse_ledger.py --teacher-root "$teacher" \
+  --old-python "$original_python" --preledger-python "$preledger_python" \
+  --new-python "$new_python" --repeats 3 --output overhead.json
+```
