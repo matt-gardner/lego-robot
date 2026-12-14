@@ -180,9 +180,48 @@ impl Robot {
             hold: None,
             slip: 0.,
         };
-        if !original {
+        if !original && std::env::args().any(|s| s == "--accessible") {
+            let mut best = None;
+            for (i, p) in poses.iter().enumerate().skip(1) {
+                if (p.rotation * V::z()).z < 0.999 {
+                    continue;
+                }
+                for side in [-1., 1.] {
+                    let angle = p.rotation.euler_angles().2 + side * HALF_PI;
+                    let angle = angle.sin().atan2(angle.cos());
+                    if angle.abs() > 2.6 {
+                        continue;
+                    }
+                    robot.origin = *p;
+                    robot.q = q;
+                    robot.q[4] = angle + 0.048679515;
+                    robot.base = V::new(p.translation.x - 244., p.translation.y + 0.1778, 0.)
+                        - 0.85 * V::new(angle.cos(), angle.sin(), 0.);
+                    Self::ik(
+                        &robot.model,
+                        &mut robot.q,
+                        p.translation.z + GRIP_HEIGHT + 65.,
+                    );
+                    let score = robot.clear_approach(poses, brick);
+                    if best.is_none_or(|(cost, _, _, _)| score < cost) {
+                        best = Some((score, i, robot.q, robot.base));
+                    }
+                }
+            }
+            let (cost, i, q, base) = best.expect("no upright target");
+            println!("selected {i} cost {cost}");
+            robot.target = i;
+            robot.origin = poses[i];
+            robot.q = q;
+            robot.base = base;
+        } else if !original {
             robot.clear_approach(poses, brick);
         }
+        println!(
+            "target {} up {:?}",
+            robot.target,
+            robot.origin.rotation * V::z()
+        );
         robot
     }
     #[cfg(feature = "python")]
@@ -235,7 +274,7 @@ impl Robot {
         }
         forces
     }
-    fn clear_approach(&mut self, poses: &[Pose], brick: &SharedShape) {
+    fn clear_approach(&mut self, poses: &[Pose], brick: &SharedShape) -> f64 {
         let mut q = self.q;
         Self::ik(&self.model, &mut q, self.origin.translation.z + GRIP_HEIGHT);
         let frames = self.model.frames(q.into());
@@ -277,6 +316,7 @@ impl Robot {
         }
         println!("approach shift {:?} cost {}", best.1 - self.base, best.0);
         self.base = best.1;
+        best.0
     }
     fn ik(model: &Arm, q: &mut Q, z: f64) {
         for _ in 0..12 {

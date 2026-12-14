@@ -283,3 +283,20 @@ Original approach blocked (0.952 mm lift, arm/pile 0.02995/0.02520 mm,
 0.651 mm lift, no terminal grip, arm/pile 0.06081/0.03495 mm,
 11.34 s wall. Worst contact moving jaw against brick 94 at 0.892 s.
 The assertion is retained; relative displacement without grasp is not slip.
+
+Target 85 settled with local up.z = -0.75557 instead of +0.99999999.
+The upright-only approach cannot accommodate that inversion; its minimum
+clearance penalty rose from 0.486 to 190.35. Two paired diagnostic modes
+retain the original lift/slip assertions (both currently fail):
+
+* `--custom --swap --pick PATH_TO_SO101_XML` drops the 61 solids, preserves
+  body origins and motion, swaps geometry/inertia, clears manifolds and
+  advances 500 ticks before grasping. Target 85 moves 0.000738 mm but the
+  whole pile does **not** stay settled: eight pieces exceed 0.1 mm, maximum
+  2.108 mm, peak initial-window overlap 0.07097 mm. Lift 64.575 mm,
+  slip 0.38834 mm, arm/pile overlap 0.02130/0.02189 mm in 2.85 s wall.
+* `--primitives --accessible --pick PATH_TO_SO101_XML` minimizes the
+  approach cost across upright candidates and both jaw orientations.
+  It selects 67 (cost 0.0075) but loses contact, terminal displacement
+  -0.326 mm, arm/pile overlap 0.02988/0.02829 mm in 10.26 s wall.
+  Approach clearance alone does not establish grasp quality.

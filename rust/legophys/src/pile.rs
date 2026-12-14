@@ -215,9 +215,11 @@ fn run(shape: &SharedShape, tape: &Value, push: bool) -> Vec<u64> {
     let mut robot = None;
     let model = std::env::args().skip_while(|s| s != "--pick").nth(1);
     let table = SharedShape::cuboid(400., 400., 10.);
+    let mut shape = shape;
+    let replacement = std::env::args().any(|s| s == "--swap").then(tube::brick);
     let mass = tube::mass(shape);
-    let center = mass.local_com.cast::<f64>();
-    let inertia = (mass.reconstruct_inverse_inertia_matrix() * mass.mass()).cast::<f64>();
+    let mut center = mass.local_com.cast::<f64>();
+    let mut inertia = (mass.reconstruct_inverse_inertia_matrix() * mass.mass()).cast::<f64>();
     let mut poses = vec![Isometry3::<f64>::translation(0., 0., -13.)];
     let mut bodies = vec![Body {
         velocity: V::zeros(),
@@ -261,6 +263,45 @@ fn run(shape: &SharedShape, tape: &Value, push: bool) -> Vec<u64> {
         }
         if step == hold {
             assert_eq!(poses.len(), 101);
+            if let Some(next) = &replacement {
+                assert_eq!(shape.as_compound().unwrap().shapes().len(), 61);
+                shape = next;
+                cache.clear();
+                let mass = tube::mass(shape);
+                let old = center;
+                center = mass.local_com.cast();
+                inertia = (mass.reconstruct_inverse_inertia_matrix() * mass.mass()).cast();
+                for (b, p) in bodies.iter_mut().zip(&poses).skip(1) {
+                    b.velocity += b.spin.cross(&(p.rotation * (center - old)));
+                }
+                let before = poses.clone();
+                let mut motion = [0f64; 101];
+                let mut peak = 0f32;
+                for _ in 0..500 {
+                    peak = peak.max(advance(
+                        &table,
+                        shape,
+                        &mut poses,
+                        &mut bodies,
+                        &mut cache,
+                        center,
+                        inertia,
+                        dt,
+                        -9810. * V::z(),
+                        None,
+                    ));
+                    for (i, p) in poses.iter().enumerate().skip(1) {
+                        motion[i] = motion[i]
+                            .max((p.translation.vector - before[i].translation.vector).norm());
+                    }
+                }
+                println!(
+                    "swap 1s peak {peak} mm max motion {} mm target85 {} mm count>0.1 {}",
+                    motion.iter().copied().fold(0., f64::max),
+                    motion[85],
+                    motion.iter().filter(|&&x| x > 0.1).count()
+                );
+            }
             if let Some(path) = &model {
                 robot = Some(arm::coupled::Robot::load(
                     std::path::Path::new(path),
