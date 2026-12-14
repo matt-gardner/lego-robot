@@ -7,7 +7,7 @@ from scipy.spatial import ConvexHull
 
 from so101.layered_collision import solid_layers
 from so101.solid_collision import repair_t_junctions, replace_collision_geometry
-from so101.solid_pile_benchmark import pile_xml
+from so101.solid_pile_benchmark import pile_xml, seating_check
 
 
 def box_triangles(low, high):
@@ -77,3 +77,29 @@ def test_repeated_part_factory_shares_assets_and_preserves_original_inertia():
     root.find("worldbody/body").remove(root.find("worldbody/body/inertial"))
     with pytest.raises(ValueError, match="explicit original inertia"):
         replace_collision_geometry(root, [points])
+
+
+def test_source_stud_seating_uses_polygon_not_its_bounding_cylinder():
+    root = ET.fromstring("<mujoco><asset/><worldbody><body name='piece'/></worldbody></mujoco>")
+    boxes = [
+        ([-.0032, -.0032, -.0096], [-.0024, .0032, -.0016]),
+        ([.0024, -.0032, -.0096], [.0032, .0032, -.0016]),
+        ([-.0024, -.0032, -.0096], [.0024, -.0024, -.0016]),
+        ([-.0024, .0024, -.0096], [.0024, .0032, -.0016]),
+        ([-.0032, -.0032, -.0016], [.0032, .0032, 0]),
+        ([-.0023, -.0023, 0], [.0023, .0023, .0016]),
+    ]
+    triangles = np.concatenate([box_triangles(low, high) for low, high in boxes])
+    ET.SubElement(root.find("asset"), "mesh", name="visual_0",
+                  vertex=" ".join(map(str, triangles.ravel())),
+                  face=" ".join(map(str, range(len(triangles) * 3))))
+    body = root.find("worldbody/body")
+    ET.SubElement(body, "geom", type="mesh", mesh="visual_0", contype="0", conaffinity="0")
+    for low, high in boxes:
+        low, high = np.array(low), np.array(high)
+        ET.SubElement(body, "geom", type="box", pos=" ".join(map(str, (low + high) / 2)),
+                      size=" ".join(map(str, (high - low) / 2)))
+    result = seating_check(ET.tostring(root, encoding="unicode"))["runs"][-1]
+    assert result["seated_within_0_2mm"]
+    assert result["roof_blocks_overtravel"]
+    assert result["probe_radius_m"] > .0032

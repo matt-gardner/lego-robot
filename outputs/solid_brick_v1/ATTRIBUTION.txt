@@ -1,0 +1,12 @@
+Geometry derives from LDraw part 3001, Brick 2 x 4, by James Jessiman.
+Its dependencies also include work by Niels Karsdorp [nielsk].
+Source: https://library.ldraw.org/library/updates/complete.zip
+See source-attribution.json for source paths, authors, licenses and SHA-256 hashes.
+Licensed under Creative Commons Attribution 4.0:
+https://creativecommons.org/licenses/by/4.0/
+
+Changes: converted source coordinates to MuJoCo metres/Z-up in the original
+catalog; generated experimental convex solid collision pieces from oriented
+cross-sections; duplicated and recolored the part for benchmark piles. The
+experimental visual triangle surface is unchanged from the catalog template.
+These variants are experimental and are not production geometry.

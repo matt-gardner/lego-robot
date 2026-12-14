@@ -1,0 +1,10 @@
+{
+  "status": "verified",
+  "batches": 25,
+  "pieces": 100,
+  "seed": 20261213,
+  "all_spawn_positions_quaternions_and_times_identical": true,
+  "canonical_spawn_payload_sha256": "ae6dc378cd229c8e29b66314c3569e8af70b11ba7a5035351db29496a8e07d53",
+  "only_differing_event_field": "highest_existing_visual_z_m",
+  "explanation": "Observed pile heights are recomputed, but replay uses the original exact placements and timestamps."
+}

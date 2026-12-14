@@ -50,8 +50,27 @@ def pile_xml(template: str, count: int) -> str:
 
 
 def seating_check(template: str) -> dict:
+    from so101.layered_collision import section_polygons
+
+    mesh = ET.fromstring(template).find("asset/mesh[@name='visual_0']")
+    if mesh is None or mesh.get("file"):
+        raise ValueError("Expected the inline 3001 visual surface")
+    vertices = np.fromstring(mesh.get("vertex"), sep=" ").reshape(-1, 3)
+    faces = np.fromstring(mesh.get("face"), sep=" ", dtype=int).reshape(-1, 3)
+    levels = np.unique(vertices[:, 2])
+    if len(levels) < 2:
+        raise ValueError("Expected a nonzero-height upper stud layer")
+    profiles = section_polygons(vertices[faces], float(np.mean(levels[-2:])))
+    stud = min(profiles, key=lambda p: p.centroid.x**2 + p.centroid.y**2)
+    if stud.interiors or abs(stud.area - stud.convex_hull.area) > 1e-14:
+        raise ValueError("Expected a convex stud in the 3001 uppermost visual layer")
+    outline = np.asarray(stud.exterior.coords)[:-1] - [stud.centroid.x, stud.centroid.y]
+    height = float(levels[-1] - levels[-2])
+    stud_points = np.concatenate([
+        np.column_stack((outline, np.full(len(outline), z))) for z in (-height / 2, height / 2)])
     results = []
-    for radius in (.0023, .0024):
+    for radius, shape in ((.0023, "cylinder"), (.0024, "cylinder"),
+                          (float(np.max(np.linalg.norm(outline, axis=1))), "source-stud")):
         source = ET.fromstring(template)
         root = ET.fromstring("""<mujoco><compiler angle="radian"/><option timestep=".001"
         integrator="implicitfast"/><worldbody/><actuator/></mujoco>""")
@@ -65,8 +84,13 @@ def seating_check(template: str) -> dict:
         world.append(body)
         probe = ET.SubElement(world, "body", name="seating_probe", pos="0 0 -.012")
         ET.SubElement(probe, "joint", name="probe_z", type="slide", axis="0 0 1")
-        ET.SubElement(probe, "geom", name="probe_geom", type="cylinder",
-                      size=f"{radius} .0008", mass=".001", friction=".5 .005 .0001",
+        probe_geometry = {"type": "cylinder", "size": f"{radius} .0008"}
+        if shape == "source-stud":
+            ET.SubElement(root.find("asset"), "mesh", name="probe_mesh",
+                          vertex=" ".join(f"{value:.12g}" for value in stud_points.flat))
+            probe_geometry = {"type": "mesh", "mesh": "probe_mesh"}
+        ET.SubElement(probe, "geom", name="probe_geom", **probe_geometry,
+                      mass=".001", friction=".5 .005 .0001",
                       solref=".005 1", solimp=".9 .95 .001 .5 2")
         ET.SubElement(root.find("actuator"), "position", joint="probe_z", kp="1000", kv="1",
                       forcerange="-.05 .05", ctrlrange="0 .0105")
@@ -86,7 +110,8 @@ def seating_check(template: str) -> dict:
         data.qpos[0] = .0115
         mujoco.mj_forward(model, data)
         results.append({
-            "probe_radius_m": radius, "probe_height_m": .0016,
+            "probe_radius_m": radius, "probe_shape": shape,
+            "probe_height_m": height if shape == "source-stud" else .0016,
             "tube_center_local_xy_m": [0., 0.],
             "target_translation_m": .0095, "final_translation_m": final,
             "target_error_m": .0095 - final, "maximum_penetration_m": maximum_penetration,
@@ -94,22 +119,28 @@ def seating_check(template: str) -> dict:
             "seated_within_0_2mm": abs(final - .0095) < .0002,
             "roof_blocks_overtravel": bool(data.ncon),
         })
-    return {"scope": "3001 central underside tube, rigid cylindrical stud probe; not clutch qualification",
+    return {"scope": "3001 central underside tube; clearance cylinders and original polygonal stud; not clutch qualification",
             "runs": results}
 
 
 def render(model: mujoco.MjModel, data: mujoco.MjData, output: Path) -> None:
     from PIL import Image
 
+    model.stat.extent = .3  # Inactive bodies started far away; their extent clips this close camera.
     model.vis.global_.offwidth, model.vis.global_.offheight = 1024, 768
+    model.vis.headlight.ambient[:] = .4
+    model.vis.headlight.diffuse[:] = .7
     camera = mujoco.MjvCamera()
     camera.lookat[:] = [0, 0, TABLE_Z + .025]
-    camera.distance, camera.azimuth, camera.elevation = .28, 135, -40
+    camera.distance, camera.azimuth, camera.elevation = .36, 135, -40
     options = mujoco.MjvOption()
     options.geomgroup[3] = 0
     with mujoco.Renderer(model, height=768, width=1024) as renderer:
         renderer.update_scene(data, camera=camera, scene_option=options)
-        Image.fromarray(renderer.render()).save(output)
+        image = renderer.render()
+        if not np.any(image):
+            raise RuntimeError("Pile render is entirely black")
+        Image.fromarray(image).save(output)
 
 
 def run(template: Path, output: Path, *, count: int = 100, seed: int = 20261213,

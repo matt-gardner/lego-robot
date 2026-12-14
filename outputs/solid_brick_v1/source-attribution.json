@@ -1,0 +1,177 @@
+{
+  "part_id": "3001",
+  "description": "Brick  2 x  4",
+  "authors": [
+    "James Jessiman"
+  ],
+  "licenses": [
+    "Licensed under CC BY 4.0 : see CAreadme.txt"
+  ],
+  "source": {
+    "path": "source/ldraw/parts/3001.dat",
+    "sha256": "70968cb5e4baa92dc6a1939aca7526b8566a17dbea49da9b91182aa864e412c4"
+  },
+  "source_dependencies": [
+    {
+      "authors": [
+        "James Jessiman"
+      ],
+      "description": "Brick  2 x  4",
+      "ldraw_org": [
+        "Part UPDATE 2004-03"
+      ],
+      "licenses": [
+        "Licensed under CC BY 4.0 : see CAreadme.txt"
+      ],
+      "path": "source/ldraw/parts/3001.dat",
+      "sha256": "70968cb5e4baa92dc6a1939aca7526b8566a17dbea49da9b91182aa864e412c4"
+    },
+    {
+      "authors": [
+        "James Jessiman"
+      ],
+      "description": "~Brick  2 x  4 without Front and Back Faces",
+      "ldraw_org": [
+        "Subpart UPDATE 2004-03"
+      ],
+      "licenses": [
+        "Licensed under CC BY 4.0 : see CAreadme.txt"
+      ],
+      "path": "source/ldraw/parts/s/3001s01.dat",
+      "sha256": "bee662925490666aa5956d301b7abc46df88b3cc35737326765441585c720047"
+    },
+    {
+      "authors": [
+        "James Jessiman"
+      ],
+      "description": "Stud Tube Open",
+      "ldraw_org": [
+        "Primitive UPDATE 2009-02"
+      ],
+      "licenses": [
+        "Licensed under CC BY 4.0 : see CAreadme.txt"
+      ],
+      "path": "source/ldraw/p/stud4.dat",
+      "sha256": "871cdcab26e7f5113488a24c453d6fabda75b275b06de592e0bfaad4292c12a3"
+    },
+    {
+      "authors": [
+        "James Jessiman"
+      ],
+      "description": "Circle 1.0",
+      "ldraw_org": [
+        "Primitive UPDATE 2017-01"
+      ],
+      "licenses": [
+        "Licensed under CC BY 4.0 : see CAreadme.txt"
+      ],
+      "path": "source/ldraw/p/4-4edge.dat",
+      "sha256": "54a52196e421fd1717d291ff52ea57553b1fb238907c1678cc1f1a84c698b1da"
+    },
+    {
+      "authors": [
+        "James Jessiman"
+      ],
+      "description": "Cylinder 1.0",
+      "ldraw_org": [
+        "Primitive UPDATE 2005-01"
+      ],
+      "licenses": [
+        "Licensed under CC BY 4.0 : see CAreadme.txt"
+      ],
+      "path": "source/ldraw/p/4-4cyli.dat",
+      "sha256": "4a742c2765b6ebf98245baaf8a160a4ff587fc93d36c8ee2b9074712a2f968c4"
+    },
+    {
+      "authors": [
+        "James Jessiman"
+      ],
+      "description": "Ring  3 x 1.0",
+      "ldraw_org": [
+        "Primitive UPDATE 2009-01"
+      ],
+      "licenses": [
+        "Licensed under CC BY 4.0 : see CAreadme.txt"
+      ],
+      "path": "source/ldraw/p/4-4ring3.dat",
+      "sha256": "1f2835ac308154edc2d6f479d8e742a55be981f6167b20bfa100c195bc0731dd"
+    },
+    {
+      "authors": [
+        "James Jessiman"
+      ],
+      "description": "Box with 5 Faces and All Edges",
+      "ldraw_org": [
+        "Primitive UPDATE 2012-01"
+      ],
+      "licenses": [
+        "Licensed under CC BY 4.0 : see CAreadme.txt"
+      ],
+      "path": "source/ldraw/p/box5.dat",
+      "sha256": "ccb7b8a1d36692335b10ea6aa196849afcad4b15331683ed8112a10b50977318"
+    },
+    {
+      "authors": [
+        "Niels Karsdorp [nielsk]"
+      ],
+      "description": "Box with 3 Faces without 2 Parallel Edges",
+      "ldraw_org": [
+        "Primitive UPDATE 2012-01"
+      ],
+      "licenses": [
+        "Licensed under CC BY 4.0 : see CAreadme.txt"
+      ],
+      "path": "source/ldraw/p/box3u2p.dat",
+      "sha256": "df73118b95f23d693c3b7d25c57c483db3bf61ae017d757848119955d28d59e0"
+    },
+    {
+      "authors": [
+        "James Jessiman"
+      ],
+      "description": "Stud",
+      "ldraw_org": [
+        "Primitive UPDATE 2012-01"
+      ],
+      "licenses": [
+        "Licensed under CC BY 4.0 : see CAreadme.txt"
+      ],
+      "path": "source/ldraw/p/stud.dat",
+      "sha256": "db037d518d7c08bcdc1f0e7497f4f98e97d99850531dd62d602965520f3bf8f4"
+    },
+    {
+      "authors": [
+        "James Jessiman"
+      ],
+      "description": "Disc 1.0",
+      "ldraw_org": [
+        "Primitive UPDATE 2002-02"
+      ],
+      "licenses": [
+        "Licensed under CC BY 4.0 : see CAreadme.txt"
+      ],
+      "path": "source/ldraw/p/4-4disc.dat",
+      "sha256": "a00b5547776f61a7389d303616987c76b3c4de86ad8ec32f22857e1bd5e5e40f"
+    }
+  ],
+  "archive": {
+    "archive_path": "source/complete.zip",
+    "archive_sha256": "023083918da2d3697c794fb4267975509584f3611b993095874206a803fa610f",
+    "file_count": 37448,
+    "inventory": {
+      "path": "source/files.json",
+      "sha256": "643c369117b2d8d5c4fa2034b00934e9eb0d3af9bb95c78c2ee2994da5f5eefd"
+    },
+    "license_files": [
+      {
+        "path": "source/ldraw/CAreadme.txt",
+        "sha256": "c67a824bdab18e646337b5b26f7f039c84b0be71273c0c878e2749e648820497"
+      },
+      {
+        "path": "source/ldraw/Readme.txt",
+        "sha256": "e260ed6f12587eb73e3bbe63d8920129181f3d8f4ee89c66778a36c7de346fa5"
+      }
+    ],
+    "url": "https://library.ldraw.org/library/updates/complete.zip"
+  },
+  "changes": "Experimental solid convex collision decomposition; visual surface unchanged. See ATTRIBUTION.txt."
+}

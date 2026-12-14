@@ -267,3 +267,70 @@ uv run --frozen python -m so101.benchmark_settling_yield \
   --workers 2 --per-count 10 \
   --output outputs/settling_yield_v1
 ```
+
+## 100-copy 3001 solid-collision comparison (interim)
+
+The original-shell baseline is still running. The solid candidate has completed;
+**it is much faster but is not creep-free**, so a production/catalog-wide rollout
+is not recommended on this evidence.
+
+Both piles use 100 copies of 3001, seed `20261213`, the same production airborne
+drop/contact settings and legacy admission, with no sleeping or solver changes.
+The solid run replays all 100 exact positions/quaternions and all 25 spawn times
+from the original run. Recomputed pile-height metadata differs, as expected.
+This is a minimal table/pile experiment, not a robot-throughput measurement.
+
+The generic converter intersects oriented visual triangles with horizontal
+planes, classifies material by winding, triangulates the resulting polygons
+without closing their holes, merges convex planar patches, and extrudes them
+into solid convex meshes. There are no 3001 dimensions/features hardcoded in
+the decomposition. The 3001 source has three exact prismatic layers; conversion
+took 0.086 seconds and reduced 700 collision geoms to 61. Nonprismatic surfaces
+instead use explicitly approximate midpoint slices and are not certified.
+Original explicit mass and inertia are retained.
+
+| Metric | Original triangle shells | Layered convex solids |
+|---|---:|---:|
+| Piece collision geoms, 100 copies | 70,000 | 6,100 |
+| Drop simulated time, s | 2.4 | 2.4 |
+| Drop total wall time, s | 415.79 | 22.88 |
+| Drop native stepping wall time, s | 154.85 | 20.22 |
+| Drop peak contacts | 8,611 | 1,861 |
+| Drop peak penetration, mm | 1.710 | 1.682 |
+| Legacy settle simulated time, s | pending | 7.009 |
+| Settle wall time, s | pending | 379.92 |
+| 10-second hold wall time, s | pending | 523.46 |
+| Hold translation p50 / p90 / p95 / max, mm | pending | 0.102 / 1.256 / 1.707 / 2.498 |
+| Hold pieces above 0.1 / 1 / 5 mm | pending | 50 / 15 / 0 |
+| Hold peak contacts | pending | 2,344 |
+| Hold peak penetration, mm | pending | 0.624 |
+
+This is 18.2x faster dropping including model rebuilds, or 7.66x considering
+native drop stepping only. Solid hold throughput is still just 0.0191x realtime.
+Drift maxima are sampled every 50 ms plus the endpoint. Legacy admission allowed
+0.734 mm/s final displacement speed; its `settled` label is not a no-creep claim.
+Residual speed at the end of the solid hold reaches 0.298 mm/s.
+
+The quick seating check uses the central underside tube, a 1.6 mm-high probe
+driven upward under a 0.05 N force limit, and a roof-overtravel check.
+The 2.3 mm-radius clearance cylinder enters both models (9.81 micrometre target
+error); the snug 2.4 mm cylinder does not enter either. A polygonal stud extracted
+from the unchanged source visual surface also fails at nominal zero clearance
+in both. Thus the cavity is retained, but full stud/clutch seating is **not
+qualified**, rather than a claimed success based only on the undersized probe.
+
+Stock CoACD at 0.5 mm concavity generated 73 hulls in 109.5 seconds, but blocked
+even the 2.3 mm clearance probe: do not use that candidate. A 50 micrometre
+threshold generated 10,724 hulls in 581 seconds and is also not recommended.
+
+The apparent 0.86% volume loss is fully explained by the original non-manifold
+surface's internal ceiling faces through tube-annulus material: their signed
+volume contributes the entire 21.945 mm3 difference. The reconstructed union
+volume is 2520.976 mm3; the source's signed-surface result, 2542.921 mm3, is not
+the physical union volume. See `volume-diagnostic.json`.
+
+Evidence: `outputs/solid_brick_v1/after-100/{result.json,pile.png}`,
+`seating-v2-{before,layered}.json`, and the per-method decomposition receipts.
+The inspected pile render uses an explicitly bounded render-only model extent;
+initial inactive bodies otherwise leave automatic near clipping beyond the
+close camera. This does not change physics.
