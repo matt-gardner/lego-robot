@@ -211,3 +211,15 @@ clearance-corrected script siblings under `simple-scenes-003`.
 A successful hold during a later test lift is still not silently promoted to
 unsupported-lift/full-task success. Recorded rise, bilateral loads, slip, table
 clearance and all limitations remain separately inspectable.
+
+### Quarantine is not an outcome rewrite
+
+`quarantine_episode(root, episode_id, reason)` appends a hash-bound exclusion
+record under `quarantine-events/`. The next immutable audit manifest includes
+`quarantined_episode_ids`, `exclusions` and hashes of the exclusion records.
+Quarantined episodes remain in exact whole-population counts and family splits,
+but in neither positive SFT nor ordinary evaluation/recovery lists. Original
+outcomes, snapshots and prior manifests are untouched. A query-only engine fix
+cannot establish valid earlier dynamics or make an affected episode usable.
+Readers must reject positive/exclusion overlap and require both original and
+independently recomputed qualification to pass with no outcome disagreement.

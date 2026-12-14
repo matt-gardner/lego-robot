@@ -320,3 +320,25 @@ def test_fresh_simple_task_producer_never_steps_mujoco_when_requested(tmp_path, 
     c = json.loads(third.read_text())
     assert a["scene_family_id"] != c["scene_family_id"]
     assert a["task_generation"]["spawn_origin_m"] != c["task_generation"]["spawn_origin_m"]
+
+
+def test_quarantine_excludes_positive_without_rewriting_original(tmp_path):
+    from so101.rust_demonstrations import quarantine_episode, summarize_run, digest
+    episode, rows = native_tick_fixture()
+    episode.update(episode_id="candidate", family_id="independent-family")
+    folder = tmp_path / "episodes/candidate"
+    folder.mkdir(parents=True)
+    write_new(folder / "episode.json", episode)
+    (folder / "frames.jsonl").write_text("".join(canonical(row)+"\n" for row in rows))
+    qualification = grade_episode(episode, rows)
+    qualification.update(episode_sha256=digest(folder / "episode.json"), frames_sha256=digest(folder / "frames.jsonl"))
+    write_new(folder / "qualification.json", qualification)
+    original = digest(folder / "qualification.json")
+    assert summarize_run(tmp_path, validation_fraction=0.)["positive_sft_candidates"]["train"] == ["candidate"]
+    first = quarantine_episode(tmp_path, "candidate", "targeted solver evidence requires investigation")
+    assert first == quarantine_episode(tmp_path, "candidate", "targeted solver evidence requires investigation")
+    summary = summarize_run(tmp_path, validation_fraction=0.)
+    assert summary["positive_sft_candidates"] == {"train": [], "validation": []}
+    assert summary["quarantined_episode_ids"] == ["candidate"]
+    assert summary["physical_pass"] == 1  # Outcome preserved, consumption excluded.
+    assert digest(folder / "qualification.json") == original
