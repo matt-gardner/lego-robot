@@ -10,6 +10,7 @@ type H=SMatrix<f64,6,12>;
 type B=SMatrix<f64,12,6>;
 type Response=SMatrix<f64,12,10>;
 mod multiplier;
+mod geometry;
 #[derive(Clone,Copy)]
 enum Method {Velocity,Multiplier}
 
@@ -306,6 +307,35 @@ pub(super) fn hybrid_eligible(rows:&[Row],body:&Body)->bool{
     a.slot.0==b.slot.0 && a.normal==b.normal && a.angular==b.angular && a.spin_response==b.spin_response
         && actual.iter().all(|r|r.normal.dot(&r.impulse)>0.)
 }
+pub(super) fn geometry_structural(rows:&[Row],body:&Body)->bool{
+    if rows.len()!=3 || body.inverse_mass<=0. || rows[0].slot.1==0
+        || rows.iter().any(|r|r.slot.1!=rows[0].slot.1 || r.slot.0<4){return false;}
+    let actual:Vec<_>=rows.iter().filter(|r|r.approach_speed==0.).collect();
+    if actual.len()!=2 || rows.iter().filter(|r|r.approach_speed>0.).count()!=1{return false;}
+    let (a,b)=(actual[0],actual[1]);
+    a.slot.0==b.slot.0 && a.normal==b.normal && a.angular==b.angular && a.spin_response==b.spin_response
+}
+// Caller has already paid for the original-state no-op/map check. This factory
+// performs only conditional, finite geometry-law candidates; no root seed.
+pub(super) fn solve_geometry_modes(rows:&[Row],body:&Body,dq:Q,budget:usize)->Report{
+    assert!(budget<=256);let mut report=Report{solution:None,no_op:false,calls:0,traces:vec![],residual:None};
+    if !geometry_structural(rows,body){return report;}
+    let spec=(0..3).find(|i|rows[*i].approach_speed>0.).unwrap();
+    let mut actual:Vec<_>=(0..3).filter(|i|rows[*i].approach_speed==0.).collect();
+    let utilization=|i:usize|{let r=&rows[i];let l=r.normal.dot(&r.impulse);if l>0.{(r.impulse-r.normal*l).norm()/l}else{0.}};
+    actual.sort_by(|i,j|utilization(*j).total_cmp(&utilization(*i)));
+    for order in [[spec,actual[0],actual[1]],[spec,actual[1],actual[0]]]{
+        if report.calls>=budget{break;}
+        let Some(chart)=Chart::new(rows,body,dq,order)else{
+            report.calls+=1;report.traces.push(serde_json::json!({"geometry_applicable":false,
+                "calls":1,"reason":"invalid ORIGINAL operator response units","mode_order_speculative_sliding_sticking":order}));continue;};
+        let (solution,calls,trace)=geometry::one(&chart,budget-report.calls);
+        report.calls+=calls;report.traces.push(trace);
+        if report.solution.is_none(){report.residual=solution.as_ref().map(|s|s.residual);report.solution=solution;}
+    }
+    assert!(report.calls<=budget);report
+}
+
 pub(super) fn multiplier_derivatives(rows:&[Row],body:&Body,dq:Q)->Vec<f64>{
     let spec:Vec<_>=(0..rows.len()).filter(|i|rows[*i].approach_speed>0.).collect();
     let actual:Vec<_>=(0..rows.len()).filter(|i|rows[*i].approach_speed==0.).collect();

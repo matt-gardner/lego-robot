@@ -126,6 +126,10 @@ impl Robot {
         active_chart::step(self,bodies,pile_empty,limit)
     }
     #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_geometry_linear_modes(&mut self,packet:&serde_json::Value,path:&std::path::Path)->bool{
+        reliability::geometry_linear_modes(self,packet,path)
+    }
+    #[cfg(all(test, feature = "python"))]
     pub(crate) fn reliability_pgs_chart_hybrid(&mut self,packet:&serde_json::Value,path:&std::path::Path)->bool{
         reliability::pgs_chart_hybrid(self,packet,path)
     }
