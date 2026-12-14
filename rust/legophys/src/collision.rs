@@ -49,7 +49,13 @@ pub(crate) fn leaf(shape: &SharedShape, index: u32) -> Option<&SharedShape> {
     }
 }
 pub fn validate(shape: &SharedShape, annuli: &Annuli) -> Result<(), String> {
-    if !annuli.is_empty() && shape.as_compound().is_some_and(|c|c.shapes().iter().any(|(_,child)|child.as_support_map().is_none())) {
+    if !annuli.is_empty()
+        && shape.as_compound().is_some_and(|c| {
+            c.shapes()
+                .iter()
+                .any(|(_, child)| child.as_support_map().is_none())
+        })
+    {
         return Err("annular metadata requires flat convex/support-map collision leaves".into());
     }
     for (&index, &inner) in annuli {
@@ -106,9 +112,15 @@ mod tests {
             Annuli::from([(0, 0.5)])
         )
         .is_err());
-        let nested=SharedShape::compound(vec![
-            (Isometry3::identity(),SharedShape::compound(vec![(Isometry3::identity(),SharedShape::cuboid(1.,1.,1.))])),
-            (Isometry3::identity(),cylinder)]);
-        assert!(CollisionShape::with_annuli(nested,Annuli::from([(1,2.)])).is_err());
+        // Parry itself forbids nested composites at construction. A valid
+        // flat but non-support-map leaf must also be rejected by our boundary.
+        let unsupported = SharedShape::compound(vec![
+            (
+                Isometry3::identity(),
+                SharedShape::halfspace(rapier3d::na::Vector3::y_axis()),
+            ),
+            (Isometry3::identity(), cylinder),
+        ]);
+        assert!(CollisionShape::with_annuli(unsupported, Annuli::from([(1, 2.)])).is_err());
     }
 }

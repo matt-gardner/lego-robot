@@ -43,13 +43,20 @@ impl Geometry<'_> {
         }
     }
     fn prepared(&self, i: usize) -> Option<&crate::cold_static::GeometryCache> {
-        if i == 0 || self.parts.is_empty() { None }
-        else { Some(&self.parts[i - 1].narrow_geometry) }
+        if i == 0 || self.parts.is_empty() {
+            None
+        } else {
+            Some(&self.parts[i - 1].narrow_geometry)
+        }
     }
     pub fn annuli(&self, i: usize) -> &crate::collision::Annuli {
-        if i == 0 { &crate::collision::SOLID }
-        else if self.parts.is_empty() { self.annuli }
-        else { &self.parts[i - 1].annuli }
+        if i == 0 {
+            &crate::collision::SOLID
+        } else if self.parts.is_empty() {
+            self.annuli
+        } else {
+            &self.parts[i - 1].annuli
+        }
     }
     pub fn center(&self, i: usize) -> rapier3d::na::Point3<f64> {
         if self.parts.is_empty() {

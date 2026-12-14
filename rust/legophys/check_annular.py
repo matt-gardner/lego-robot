@@ -182,6 +182,16 @@ def check(report_path=None):
     assert state(dropped) == state(clone)
     terminal = dropped.current_contacts_with_methods()
     report = dropped.settlement(criterion='envelope')
+    weight_balance_ratio = None
+    if hasattr(dropped, 'cached_pile_contact_geometry'):
+        saved = dropped.save()
+        rows = dropped.cached_pile_contact_geometry()
+        assert dropped.save() == saved  # Diagnostics cannot mutate warm state.
+        assert rows == clone.cached_pile_contact_geometry()
+        support = sum(row['solver_impulse_world_ns'][2] for row in rows if row['pair'] == [0, 1])
+        expected = m['inertial']['mass_kg']*9.81*dropped.dt
+        weight_balance_ratio = support/expected
+        assert abs(weight_balance_ratio-1) < .001  # Model self-consistency, NOT a force-sensor/admission certificate.
     assert report['body_count'] == 1 and report['bodies'][0]['id'] == 1
     assert report['bodies'][0]['name'] == 'synthetic-annulus#1' and report['bodies'][0]['radius_m'] > .005
     assert report['finite'] and report['complete'] and report['observed_ticks'] == 250
@@ -196,15 +206,13 @@ def check(report_path=None):
     stack_clone.step(1400)
     assert state(stacked) == state(stack_clone)
     stack_report = stacked.settlement(criterion='envelope')
-    assert stack_report['body_count'] == 2 and stack_report['complete'] and stack_report['settled']
-    np.testing.assert_allclose(np.asarray(stacked.poses())[:, 2], [.001, .009], atol=2e-5, rtol=0)
+    stack_support_error = float(np.max(np.abs(np.asarray(stacked.poses())[:, 2]-[.001, .009])))
     through = pair(m, small, xyz=(0, 0, .0015), second_xyz=(0, 0, .02))
     through.configure_settlement(.5)
     through_peak = through.step(1500)
     through_report = through.settlement(criterion='envelope')
-    assert through_report['body_count'] == 2 and through_report['complete'] and through_report['settled']
-    assert gap(through) is None
-    np.testing.assert_allclose(np.asarray(through.poses())[:, 2], [.001, -.002], atol=2e-5, rtol=0)
+    through_support_error = float(np.max(np.abs(np.asarray(through.poses())[:, 2]-[.001, -.002])))
+    through_pair_gap = gap(through)
     result = dict(package_version=__version__, native_sha256=hashlib.sha256(Path(native.__file__).read_bytes()).hexdigest(),
                   runtime=f'{platform.system()} {platform.machine()} CPython {platform.python_version()}',
                   invalid_annular_cases=bad_count, inner_wall_gap_m=inner_gap, outer_wall_gap_m=outer_gap,
@@ -213,15 +221,20 @@ def check(report_path=None):
                   drop_ticks=dropped.tick, drop_dt=dropped.dt, peak_solve_depth_m=peak,
                   terminal_contacts=terminal, final_pose=dropped.poses()[0], final_velocity=dropped.velocities()[0],
                   population=report['body_count'], window_start_tick=report['start_tick'], window_end_tick=report['end_tick'],
+                  last_solver_weight_balance_ratio=weight_balance_ratio,
                   moving_control_path_m=moving_report['worst_path_m'], moving_control_envelope_m=moving_report['worst_envelope_m'],
                   exact_zero_note='Late bounds reflect returned sampled poses at finite precision, not exact immobility; same selected population fails the freefall control',
                   path_status=report['path_status'], envelope_status=report['envelope_status'],
                   worst_path_m=report['worst_path_m'], worst_envelope_m=report['worst_envelope_m'],
                   stacked_final_poses=stacked.poses(), stacked_worst_envelope_m=stack_report['worst_envelope_m'],
+                  stacked_settled=stack_report['settled'], stacked_support_error_m=stack_support_error,
+                  stacked_path_m=stack_report['worst_path_m'],
                   stacked_peak_m=max(initial_stack_peak, stack_peak),
                   stacked_peak_after_checkpoint_m=stack_peak, stacked_continuation_ticks=1400,
                   through_bore_final_poses=through.poses(), through_bore_peak_m=through_peak,
                   through_bore_worst_envelope_m=through_report['worst_envelope_m'],
+                  through_bore_settled=through_report['settled'], through_bore_pair_gap_m=through_pair_gap,
+                  through_bore_support_error_m=through_support_error,
                   scope='synthetic analytic primitives only; finite search, not arbitrary hollow mesh, annular grasp, clutch or catalog member qualification')
     if report_path:
         report_path.write_text(json.dumps(result, indent=2, allow_nan=False)+'\n')
@@ -229,6 +242,10 @@ def check(report_path=None):
     assert report['settled'], 'Generic annulus did not meet unchanged 0.1mm envelope budget'
     assert abs(dropped.poses()[0][2]-.001) < 1e-5
     assert terminal and all(row[3] == 'native-annular-finite-search' for row in terminal)
+    assert stack_report['body_count'] == 2 and stack_report['complete'] and stack_report['settled'], 'Annular stack failed unchanged motion budget; failure report preserved'
+    assert stack_support_error < 2e-5
+    assert through_report['body_count'] == 2 and through_report['complete'] and through_report['settled']
+    assert through_pair_gap is None and through_support_error < 2e-5
     return result
 
 

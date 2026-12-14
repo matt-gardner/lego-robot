@@ -449,6 +449,102 @@ impl Tube {
         }
     }
 
+    /// Clip samples from BOTH annular end faces onto a true reference plane.
+    /// Per-point gaps and both material bands are checked at the actual attitude;
+    /// this is not a widened "parallel" tolerance or a filled cylinder patch.
+    fn end_face_patch(
+        &self,
+        pose: &Isometry3<f32>,
+        other: &Tube,
+        prediction: f32,
+        sign: f32,
+        seed: &Contact,
+    ) -> Vec<Contact> {
+        let normal = rapier3d::na::Unit::new_unchecked(Vector3::y() * sign);
+        let direction = pose.rotation.inverse() * (*normal);
+        if direction.y.abs() < 1e-6 {
+            return Vec::new();
+        }
+        let other_sign = -direction.y.signum();
+        let first_y = sign * self.outer.half_height;
+        let second_y = other_sign * other.outer.half_height;
+        let eps = 1e-5;
+        let contains = |tube: &Tube, p: Point3<f32>| {
+            let radial = p.x.hypot(p.z);
+            radial >= tube.bore as f32 - eps
+                && radial <= tube.outer.radius + eps
+                && p.y.abs() <= tube.outer.half_height + eps
+        };
+        let mut contacts: Vec<Contact> = Vec::new();
+        let mut add = |p: Point3<f32>, q: Point3<f32>| {
+            let rp = p.x.hypot(p.z);
+            let rq = q.x.hypot(q.z);
+            if rp < self.bore as f32 - eps
+                || rp > self.outer.radius + eps
+                || rq < other.bore as f32 - eps
+                || rq > other.outer.radius + eps
+            {
+                return;
+            }
+            let world_q = pose * q;
+            let gap = (world_q - p).dot(&*normal);
+            if gap > prediction {
+                return;
+            }
+            // Negative gaps must have an actual material-intersection witness,
+            // not merely projected endpoints across an empty bore/end interval.
+            if gap < 0.
+                && !contains(self, world_q)
+                && !contains(other, pose.inverse_transform_point(&p))
+            {
+                return;
+            }
+            if contacts.iter().any(|c| {
+                (c.point1 - p).norm_squared() < 1e-10 && (c.point2 - q).norm_squared() < 1e-10
+            }) {
+                return;
+            }
+            contacts.push(Contact::new(
+                p,
+                q,
+                normal,
+                pose.rotation.inverse() * -normal,
+                gap,
+            ));
+        };
+        let mut from_first = |mut p: Point3<f32>| {
+            p.y = first_y;
+            let base = pose.inverse_transform_point(&p);
+            let mut q = base + direction * ((second_y - base.y) / direction.y);
+            q.y = second_y;
+            add(p, q);
+        };
+        // Reference-rim samples and the primary witness preserve the deepest
+        // discovered end contact even between azimuth samples.
+        for k in 0..8 {
+            let a = k as f32 * std::f32::consts::FRAC_PI_4;
+            for r in [self.bore as f32, self.outer.radius] {
+                from_first(Point3::new(r * a.cos(), first_y, r * a.sin()));
+            }
+        }
+        from_first(seed.point1);
+        drop(from_first);
+        let mut from_second = |mut q: Point3<f32>| {
+            q.y = second_y;
+            let world_q = pose * q;
+            let p = Point3::new(world_q.x, first_y, world_q.z);
+            add(p, q);
+        };
+        for k in 0..8 {
+            let a = k as f32 * std::f32::consts::FRAC_PI_4;
+            for r in [other.bore as f32, other.outer.radius] {
+                from_second(Point3::new(r * a.cos(), second_y, r * a.sin()));
+            }
+        }
+        from_second(seed.point2);
+        contacts
+    }
+
     /// Two explicit annuli: search material caps on BOTH operands. Treating
     /// the second annulus as its filled outer cylinder would invent contacts.
     pub fn annular(&self, pose: &Isometry3<f32>, other: &Tube, prediction: f32) -> Vec<Contact> {
@@ -500,7 +596,41 @@ impl Tube {
             }
             step *= 0.5;
         }
-        best.filter(|c| c.dist <= prediction).into_iter().collect()
+        let Some(contact) = best.filter(|c| c.dist <= prediction) else {
+            return Vec::new();
+        };
+        let first_alignment = contact.normal1.y.abs();
+        let second_alignment = contact.normal2.y.abs();
+        let patch = if first_alignment >= second_alignment && first_alignment > 0.99999 {
+            self.end_face_patch(
+                pose,
+                other,
+                prediction,
+                contact.normal1.y.signum(),
+                &contact,
+            )
+        } else if second_alignment > 0.99999 {
+            let mut reverse = contact.clone();
+            reverse.flip();
+            let mut rows = other.end_face_patch(
+                &pose.inverse(),
+                self,
+                prediction,
+                reverse.normal1.y.signum(),
+                &reverse,
+            );
+            for row in &mut rows {
+                row.flip();
+            }
+            rows
+        } else {
+            Vec::new()
+        };
+        if patch.len() > 1 {
+            patch
+        } else {
+            vec![contact]
+        }
     }
 
     /// Signed separation and direction in which to move the stud.

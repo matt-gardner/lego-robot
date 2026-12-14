@@ -694,6 +694,46 @@ impl World {
             .map(|&(link, b, d)| (link, b, d / 1000.))
             .collect()
     }
+    /// Last solve's PRE-integration pile witnesses, not fresh terminal geometry.
+    /// Points/normals are in each body frame; callers need pre-step poses.
+    /// Impulses are last-solver world Ns estimates, not a validated force sensor.
+    fn cached_pile_contact_geometry<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        let mut rows = Vec::new();
+        for (&(a, b), pair) in &self.cache {
+            for manifold in &pair.manifolds {
+                let first = manifold.subshape_pos1.unwrap_or_default();
+                let second = manifold.subshape_pos2.unwrap_or_default();
+                let n1: [f64; 3] = (first.rotation * manifold.local_n1).cast::<f64>().into();
+                let n2: [f64; 3] = (second.rotation * manifold.local_n2).cast::<f64>().into();
+                for point in &manifold.points {
+                    let p1: [f64; 3] = (first * point.local_p1)
+                        .coords
+                        .map(|v| v as f64 * 0.001)
+                        .into();
+                    let p2: [f64; 3] = (second * point.local_p2)
+                        .coords
+                        .map(|v| v as f64 * 0.001)
+                        .into();
+                    let impulse: [f64; 3] = (point.data * (arm::coupled::BRICK_KG * 0.001)).into();
+                    let row = PyDict::new(py);
+                    row.set_item("pair", [a, b])?;
+                    row.set_item("subshapes", [manifold.subshape1, manifold.subshape2])?;
+                    row.set_item("point_body1_m", p1)?;
+                    row.set_item("point_body2_m", p2)?;
+                    row.set_item("normal_body1", n1)?;
+                    row.set_item("normal_body2", n2)?;
+                    row.set_item("signed_gap_m", point.dist as f64 * 0.001)?;
+                    row.set_item("solver_eligible", point.dist <= 0.005)?;
+                    row.set_item("solver_impulse_world_ns", impulse)?;
+                    rows.push(row);
+                }
+            }
+        }
+        Ok(rows)
+    }
     /// Producer identity for cached pile/static rows, not arm/self rows.
     fn solver_contact_methods(&self) -> Vec<(usize, usize, &'static str)> {
         self.cache

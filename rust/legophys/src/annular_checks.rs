@@ -159,3 +159,40 @@ fn two_annuli_honor_both_bores_and_have_finite_rim_support() {
         );
     }
 }
+
+#[test]
+fn tilted_annular_end_faces_keep_material_support_patches() {
+    let tube = crate::tube::Tube {
+        outer: Cylinder::new(1., 5.),
+        bore: 3.,
+    };
+    let pose = Isometry3::new(
+        V::new(0., 1.99, 0.).cast::<f32>(),
+        V::new(0.0002, 0., 0.).cast::<f32>(),
+    );
+    assert!(
+        (pose.rotation * rapier3d::na::Vector3::y())
+            .cross(&rapier3d::na::Vector3::y())
+            .norm()
+            > 1e-5
+    );
+    let contacts = tube.annular(&pose, &tube, 0.02);
+    assert!(
+        contacts.len() >= 4,
+        "Only {} witnesses for tilted overlapping end faces",
+        contacts.len()
+    );
+    for contact in contacts {
+        assert!((contact.point1.y - 1.).abs() < 1e-4 && (contact.point2.y + 1.).abs() < 1e-4);
+        for p in [contact.point1, contact.point2] {
+            let r = p.x.hypot(p.z);
+            assert!(r >= 3. - 1e-4 && r <= 5. + 1e-4);
+        }
+        assert!(contact.normal1.y > 0.99999 && contact.normal2.y < -0.99999);
+        assert!(
+            ((pose * contact.point2 - contact.point1).dot(&*contact.normal1) - contact.dist).abs()
+                < 1e-4
+        );
+        assert!(contact.dist < 0. && contact.dist >= -0.012);
+    }
+}
