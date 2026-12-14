@@ -230,3 +230,15 @@ def test_published_same_build_transition_replay_when_requested():
             world.control(row["action"]["joint_targets_rad"])
             world.step(row["action"]["ticks"])
             assert capture_state(world) == row["post"]
+
+
+def test_preflight_rejects_unsettled_or_deep_static_reset(monkeypatch):
+    from so101.rust_demonstrations import initial_preflight
+    evidence = {"max_overlap_m": 0., "max_static_overlap_m": 0.}
+    monkeypatch.setattr("so101.rust_demonstrations.diagnostics", lambda *a: evidence.copy())
+    assert initial_preflight(None, 1, {"settled": True})["passed"]
+    assert not initial_preflight(None, 1, {"settled": False})["passed"]
+    evidence.update(max_overlap_m=.03, max_static_overlap_m=.03)
+    result = initial_preflight(None, 1, {"settled": True})
+    assert not result["passed"]
+    assert "initial_table_or_static_obstacle_overlap" in result["reasons"]

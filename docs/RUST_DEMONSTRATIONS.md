@@ -129,3 +129,33 @@ that is flagged, never fixed by splitting siblings. Population counts cover all
 completed attempts, not an imaginary larger dataset. Future native catalog
 manifests should supply their asset/scene identities and original family IDs at
 the same boundary; the current collector does not pretend prototypes are ready.
+
+### Preflight and positive-label subset
+
+New collection attempts perform `initial_preflight` after motion-based settlement
+and before **any task command**: unsettled resets, excessive static depth or
+body/arm/self/obstacle overlap are rejected. Their immutable snapshots, initial
+states, diagnostics and empty trajectory are stored under
+`preflight-rejections/ID/` separately from usable transition tasks. Existing
+failed trajectories remain untouched as historical rejection/recovery evidence.
+The task does not become usable merely by hitting the settlement deadline.
+
+Every audit also emits `benchmark-subset-HASH.json`. Its
+`positive_sft_candidates.train/validation` contain only native-tick numerically
+qualified hold episodes; failures and preflight rejections have separate lists
+and are **not positive SFT labels**. This still confers no admission or full-grasp
+success. An empty positive validation set is a real blocker, not permission to
+move a sibling into validation.
+
+An explicit `--hold-extension-s 0.5` creates a **new controller attempt** with a
+predetermined continuation of the final joint command. It retains the full
+original approach/closure prefix, records every new Rust transition, and uses the
+same original family split. It never rewrites an earlier failed attempt. This is
+useful when the original scripted trace stops just before a continuous measured
+one-second hold. No load or overlap threshold is relaxed.
+
+For exact published snapshot integration, set
+`LEGO_RUST_DEMO_EPISODE=/absolute/path/to/episodes/ID` when running the focused
+tests. This additionally checks initial reset-state equality and four complete
+native action transitions against the recorded pre/post states on the same
+build. It is intentionally not a cross-platform bitwise requirement.

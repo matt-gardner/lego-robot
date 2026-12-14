@@ -141,6 +141,21 @@ def diagnostics(world, target: int) -> dict:
             "support_scope": "cached normalized solver impulses; not validated SI support force"}
 
 
+def initial_preflight(world, target: int, settlement: dict, rules: Rules | None = None) -> dict:
+    """Reject invalid reset tasks before executing any scripted trajectory."""
+    rules = rules or Rules()
+    evidence = diagnostics(world, target)
+    reasons = []
+    if not settlement.get("settled"):
+        reasons.append("initial_scene_not_settled")
+    if evidence["max_overlap_m"] > rules.max_overlap_m:
+        reasons.append("initial_body_arm_self_or_obstacle_overlap")
+    if evidence["max_static_overlap_m"] > rules.max_static_overlap_m:
+        reasons.append("initial_table_or_static_obstacle_overlap")
+    return {"passed": not reasons, "reasons": reasons, "diagnostics": evidence,
+            "scope": "cold exact reset-state geometry plus cumulative sampled motion; no task commands yet"}
+
+
 def validate_transition(row: dict, mapping: dict, previous: dict | None = None) -> None:
     """Fail closed for identity/unit/alignment errors before independent grading."""
     import numpy as np
@@ -181,7 +196,7 @@ def grade_episode(episode: dict, rows: list[dict], rules: Rules | None = None) -
     mapping = episode["mapping"]
     target = episode["task"]["target_body_id"]
     ids = mapping["body_ids"]
-    reasons = set()
+    reasons = set(episode.get("initial_preflight", {}).get("reasons", []))
     if target not in ids or mapping["body_names"][ids.index(target)] != episode["task"]["target_body_name"]:
         return {"physical_pass": False, "reasons": ["wrong_target_identity"], "benchmark_only": True}
     target_index = ids.index(target)
@@ -374,8 +389,9 @@ def collect_trace_seed(trace_path: Path, output: Path, *, max_frames: int = 120,
                "hold_extension_s": hold_extension_s}
     episode_id = hashlib.sha256(canonical(run_key).encode()).hexdigest()[:24]
     folder = output / "episodes" / episode_id
-    if (folder / "qualification.json").exists():
-        return json.loads((folder / "episode.json").read_text())
+    for completed in (folder, output / "preflight-rejections" / episode_id):
+        if (completed / "qualification.json").exists():
+            return json.loads((completed / "episode.json").read_text())
     # Incomplete attempts are preserved, never overwritten or silently trimmed.
     if folder.exists():
         raise ValueError(f"incomplete attempt retained: {folder}; start a new named run")
@@ -395,6 +411,13 @@ def collect_trace_seed(trace_path: Path, output: Path, *, max_frames: int = 120,
         if settle_ticks % max(1, round(.1/dt)) == 0 and world.settlement()["settled"]:
             break
     settlement = world.settlement()
+    preflight = initial_preflight(world, target, settlement)
+    if not preflight["passed"]:
+        rejected = output / "preflight-rejections" / episode_id
+        rejected.parent.mkdir(exist_ok=True, mode=0o755)
+        folder.rename(rejected)
+        folder = rejected
+        event(output, "preflight_rejected", episode_id=episode_id, reasons=preflight["reasons"])
     snapshot = bytes(world.save())
     (folder / "initial.snapshot").write_bytes(snapshot)
     (folder / "initial.snapshot").chmod(0o644)
@@ -409,7 +432,8 @@ def collect_trace_seed(trace_path: Path, output: Path, *, max_frames: int = 120,
                   "geometry_provenance": "historical catalog-import hulls; not newly native all-parts"},
         **visual, "initial_snapshot": {"path": "initial.snapshot", "sha256": digest(folder / "initial.snapshot")},
         "initial_state": capture_state(world), "settlement": settlement,
-        "grading_evidence": "native-tick-v1",
+        "grading_evidence": "native-tick-v1", "initial_preflight": preflight,
+        "collection_status": "collected" if preflight["passed"] else "preflight_rejected",
         "settlement_ticks": settle_ticks, "grading_rules": asdict(Rules()),
         "frames_path": "frames.jsonl", "qualification_path": "qualification.json",
         "controller": {"kind": "scripted_absolute_joint_targets", "seed_trace_path": str(trace_path),
@@ -426,6 +450,9 @@ def collect_trace_seed(trace_path: Path, output: Path, *, max_frames: int = 120,
     script = list(trace["rows"])
     script += [{"goal_radians": script[-1]["goal_radians"], "phase": "hold_extension"}
                for _ in range(math.ceil(hold_extension_s * trace["fps"]))]
+    if not preflight["passed"]:
+        script = []
+        stop_reason = "preflight_rejected"
     with (folder / "frames.jsonl").open("x") as stream:
         for source in script:
             if len(rows) >= max_frames or time.monotonic()-started >= max_wall_s:
@@ -472,9 +499,10 @@ def collect_trace_seed(trace_path: Path, output: Path, *, max_frames: int = 120,
 
 
 def summarize_run(root: Path, validation_fraction: float = .2, salt: str = "rust-v1") -> dict:
-    episodes, qualifications = [], []
+    episodes, qualifications, paths = [], [], {}
     incomplete = []
-    for folder in sorted((root / "episodes").glob("*")):
+    folders = list((root / "episodes").glob("*")) + list((root / "preflight-rejections").glob("*"))
+    for folder in sorted(folders):
         if not (folder / "qualification.json").exists():
             incomplete.append(folder.name)
             continue
@@ -491,21 +519,42 @@ def summarize_run(root: Path, validation_fraction: float = .2, salt: str = "rust
             recomputed["physical_pass"] != recorded["physical_pass"])
         episodes.append(episode)
         qualifications.append(recomputed)
+        paths[episode["episode_id"]] = str((folder / "episode.json").relative_to(root))
     split = family_split(episodes, validation_fraction, salt)
     reasons = Counter(reason for q in qualifications for reason in q["reasons"])
+    # This is an explicit numerical benchmark subset, not admission. Physical
+    # failures never become positive imitation labels through split membership.
+    positive = {name: [] for name in split["episodes"]}
+    failures = {name: [] for name in split["episodes"]}
+    rejected_ids = []
+    for episode, qualification in zip(episodes, qualifications, strict=True):
+        identifier = episode["episode_id"]
+        if episode.get("collection_status") == "preflight_rejected":
+            rejected_ids.append(identifier)
+            continue
+        name = next(key for key, values in split["episodes"].items() if identifier in values)
+        eligible = qualification["physical_pass"] and episode.get("grading_evidence") == "native-tick-v1"
+        (positive if eligible else failures)[name].append(identifier)
+    subset = {"schema": SCHEMA, "benchmark_only": True, "admitted": False,
+              "positive_sft_candidates": positive, "failed_attempts_for_evaluation_recovery": failures,
+              "preflight_rejected_not_usable_tasks": rejected_ids,
+              "success_scope": "numerically qualified approach/closure hold only, not unsupported lift/full task",
+              "source_family_split": split, "paths": paths}
     summary = {"schema": SCHEMA, "benchmark_only": True, "completed_episodes": len(episodes),
-               "incomplete_attempts": incomplete, "families": len({e["family_id"] for e in episodes}),
+               "incomplete_attempts": incomplete, "preflight_rejected_attempts": len(rejected_ids),
+               "positive_sft_candidates": positive, "families": len({e["family_id"] for e in episodes}),
                "frames": sum(q["metrics"]["recorded_transitions"] for q in qualifications),
                "physical_pass": sum(q["physical_pass"] for q in qualifications),
                "physical_fail": sum(not q["physical_pass"] for q in qualifications),
                "rejection_counts": dict(reasons), "admitted_episodes": 0,
                "audit_grader_sha256": digest(Path(__file__)),
                "original_qualification_differences": sum(q["original_qualification_differs"] for q in qualifications),
-               "episodes": [{"episode_id": e["episode_id"], "path": f"episodes/{e['episode_id']}/episode.json"} for e in episodes],
+               "episodes": [{"episode_id": e["episode_id"], "path": paths[e["episode_id"]]} for e in episodes],
                "split": split}
     # Each summary is a new revision; no canonical pointer and no destructive updates.
     revision = hashlib.sha256(canonical(summary).encode()).hexdigest()[:16]
-    for filename, value in ((f"summary-{revision}.json", summary), (f"splits-{revision}.json", split)):
+    for filename, value in ((f"summary-{revision}.json", summary), (f"splits-{revision}.json", split),
+                            (f"benchmark-subset-{revision}.json", subset)):
         if not (root / filename).exists():
             write_new(root / filename, value)
     return summary
