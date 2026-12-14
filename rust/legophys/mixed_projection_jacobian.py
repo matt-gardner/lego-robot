@@ -8,6 +8,8 @@ import numpy as np
 
 def cap_derivative(vector,radius):
     length=np.linalg.norm(vector)
+    if radius==0 and length==0:
+        return np.zeros((3,3)),np.zeros(3)
     if length<=radius:
         return np.eye(3),np.zeros(3)
     unit=vector/length
@@ -31,6 +33,12 @@ def jacobian(p,rows,offsets,response,free_velocity,inertia):
         dload=n@e
         next_load=max(0.,load-(n@v)/kn)
         dnext=dload-(n@response[offset:offset+3])/kn if next_load>0 else np.zeros(dim)
+        if next_load==0:
+            # Inactive normal branch: both original friction cones collapse to
+            # zero, so next impulse/torque are constant zero, not interior maps.
+            result[offset:offset+3]=-e
+            result[offset+3:offset+6]=-t
+            continue
         denominator=np.trace(row['k'])-kn
         trial=p[offset:offset+3]-(v+row['k']@n*(next_load-load))/denominator
         dtrial=e-(response[offset:offset+3]+np.outer(row['k']@n,dnext-dload))/denominator
