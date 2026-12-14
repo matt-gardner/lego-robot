@@ -1,7 +1,7 @@
 # Rust catalog direct-source staging v2: retained pinned pilot
 
 Latest bounded source extension and measured aggregate coverage:
-[rust-catalog-top-hollow.md](rust-catalog-top-hollow.md). Earlier experiments
+[rust-catalog-protruding-release.md](rust-catalog-protruding-release.md). Earlier experiments
 below remain immutable and require their matching converter/configuration.
 
 For the scalable opt-in structural-family decoder, full closure inventory and
