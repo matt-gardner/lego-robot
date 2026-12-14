@@ -352,3 +352,9 @@ monitor receipt/log. The next scope is CPU-only assessment of two independent
 pinned-0.4 native workers with a synchronous deterministic barrier. Any future
 actor-B2/SFT-B4 GPU workload must be identical between serial and parallel modes
 and is a NEW workload, not a speedup comparison against the single-env baseline.
+
+CPU assessment is now complete: see `rust-worker-overlap-assessment.md` for the
+exact synchronous two-worker protocol, measured IPC/startup/memory, fixed-tape
+physical/history/grade parity and prospective same-workload GPU comparison plan.
+No GPU trial was launched for that assessment; its CPU barrier gain is not an
+end-to-end training speedup.
