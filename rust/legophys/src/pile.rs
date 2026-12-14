@@ -210,6 +210,9 @@ pub fn replay(shape: SharedShape, tape: Value) {
 fn run(shape: &SharedShape, tape: &Value, push: bool) -> Vec<u64> {
     let mut trace = Vec::new();
     let audit = std::env::args().any(|s| s == "--audit");
+    let probe = std::env::args().any(|s| s == "--hold-probe");
+    let mut integrated = [V::zeros(); 101];
+    let mut checkpoint = Vec::new();
     let mut target = 0;
     let mut direction = V::zeros();
     let mut tail = Vec::new();
@@ -418,6 +421,10 @@ fn run(shape: &SharedShape, tape: &Value, push: bool) -> Vec<u64> {
                 slot.set((robot.is_some() || tick < 100 || tick >= 4900).then_some(tick))
             });
         }
+        if step == hold && robot.is_none() {
+            checkpoint = poses.clone();
+            HOLD_PROBE.with(|s| s.set(probe));
+        }
         let peak = advance(
             &table,
             shape,
@@ -430,6 +437,34 @@ fn run(shape: &SharedShape, tape: &Value, push: bool) -> Vec<u64> {
             -9810. * V::z(),
             robot.as_mut().map(|r| (r, (step - hold) as f64 * dt)),
         );
+        if step >= hold && robot.is_none() {
+            for i in 1..poses.len() {
+                integrated[i] += bodies[i].velocity * dt;
+            }
+            if (step - hold + 1) % 500 == 0 {
+                let (i, motion) = poses
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .map(|(i, p)| {
+                        (
+                            i,
+                            (p.translation.vector - checkpoint[i].translation.vector).norm(),
+                        )
+                    })
+                    .max_by(|a, b| a.1.total_cmp(&b.1))
+                    .unwrap();
+                let com = poses[i] * center - initial[i] * center;
+                println!(
+                    "hold second {} worst {i} segment {motion} net {} integrated {} correction {}",
+                    (step - hold + 1) / 500,
+                    com.norm(),
+                    integrated[i].norm(),
+                    (com - integrated[i]).norm()
+                );
+                checkpoint.clone_from(&poses);
+            }
+        }
         if audit && step >= hold {
             if let Some(r) = &robot {
                 r.audit(step - hold, "row");
@@ -460,6 +495,7 @@ fn run(shape: &SharedShape, tape: &Value, push: bool) -> Vec<u64> {
             depth = depth.max(peak);
         }
     }
+    HOLD_PROBE.with(|s| s.set(false));
     if push {
         let others = drift
             .iter()
@@ -500,6 +536,7 @@ fn run(shape: &SharedShape, tape: &Value, push: bool) -> Vec<u64> {
 }
 
 thread_local! { static AUDIT: std::cell::Cell<Option<usize>> = const {std::cell::Cell::new(None)}; }
+thread_local! { static HOLD_PROBE: std::cell::Cell<bool> = const {std::cell::Cell::new(false)}; }
 pub(crate) fn audit_pair(
     stage: &str,
     step: usize,
@@ -779,7 +816,8 @@ fn advance_scene(
                 audit_pair("warm", step, a, b, &pair.manifolds);
             }
         }
-        solve(bodies, &mut contacts, 24, 1e-6);
+        let limit = if HOLD_PROBE.with(|s| s.get()) { 96 } else { 24 };
+        solve(bodies, &mut contacts, limit, 1e-6);
     }
     for (c, (key, mi, pi)) in contacts.iter().zip(slots) {
         cache.get_mut(&key).unwrap().manifolds[mi].points[pi].data = c.impulse;

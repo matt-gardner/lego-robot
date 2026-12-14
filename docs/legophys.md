@@ -363,3 +363,20 @@ Both primitive cases meet the slip threshold, not the exact 2048-sweep
 values. The residual is not uniformly converged. `--original` remained
 blocked with solid and primitive geometry respectively (arm/pile peaks
 .02990/.02498 and .02995/.02520 mm, wall 10.11 and 10.96 s).
+
+### Resting drift attribution
+
+One-second endpoint measurements show a settling transient. Brick 81
+moved 0.011657 mm in the first second (10 s max 0.011745). The worst
+piece in second two moved 0.000149 mm, and in second ten 0.00000352 mm.
+For 81 in second one, the norms of integrated COM velocity and geometric
+correction were 0.01613 and 0.02173 mm, partially cancelling to 0.01142 mm
+net COM motion. The solid control had only 3.4e-13 mm of net correction
+on its first-second worst mover. The primitive pile entered hold above
+the 0.005 mm correction threshold (0.01063 mm peak), unlike the solid one.
+
+`--hold-probe` changes only the hold velocity solve from 24 to 96 sweeps.
+Same settlement, peak depth unchanged, maximum drift increased to
+0.01456 mm while final-second motion fell to 9.54e-8 mm. Extra velocity
+sweeps alone do not remove the initial geometric relaxation. This does
+not isolate which shape pair first created the excess penetration.
