@@ -3,8 +3,8 @@
 A proposed recipe is NEVER accepted by name or by its nominal envelope. Its
 entire original source closure is pinned and expanded and every exact facet
 must cover the actual external material boundary. The 2x1 solid-support and
-2x2 annular-support bodies have distinct pinned recipes and independent proofs;
-other sizes/bores still require their own source proof.
+2x2 annular-support bodies and 2x4 repeated-support holdout have distinct pinned
+recipes and independent proofs; other sizes/bores require their own source proof.
 """
 from __future__ import annotations
 
@@ -37,10 +37,13 @@ RECIPE_PINS = {**{p: CONSTRUCTIVE_PRIMITIVES[p] for p in (
     'source/ldraw/p/2-4ndis.dat': '7557eae598be3f530b840471535198e6b07b03486ffbcc18a00e862c3d25d925',
     'source/ldraw/p/box3u4a.dat': '15463f41f9947dd75486dc7af3231b1037704f1b654c2555e3ba705817a2db75',
     'source/ldraw/p/rect.dat': 'ffeb2dd3d9b83c38841f18f1f74800fbba9e90c5fb6badfff2a795f08a96cb71',
-    'source/ldraw/p/box4-4a.dat': '58c69e00462c0a74c1bd6d75d757d826ae13e98bd3928b0e685209003bfbee54'}
+    'source/ldraw/p/box4-4a.dat': '58c69e00462c0a74c1bd6d75d757d826ae13e98bd3928b0e685209003bfbee54',
+    'source/ldraw/parts/s/3037s01.dat': '2f508bdabed2f88761f033ee1e319dd05250c4d7f3cb25e35f22fb368ed05a96'}
 
 SOLID_SUPPORT_2X1 = {'half_width':10,'stud_centres':(0,),'support_radii':(4,0)}
 ANNULAR_SUPPORT_2X2 = {'half_width':20,'stud_centres':(-10,10),'support_radii':(8,6)}
+ANNULAR_SUPPORT_2X4 = {'half_width':40,'stud_centres':(-30,-10,10,30),
+    'support_centres':(-20,0,20),'support_radii':(8,6)}
 
 
 def _matmul(a, b):
@@ -155,14 +158,16 @@ def proposed_slope_cells(profile,recipe):
     outer = convex_prism([(0,-10),(20,-30),(24,-30),(24,10),(0,10)],-width,width)
     cavity = convex_prism([(4,-10),(20,-26),(24,-26),(24,6),(4,6)],4-width,width-4)
     radius,bore = recipe['support_radii']
-    outer_support = convex_prism([(radius*x,radius*z-10) for x,z in profile],4,24,axis=1)
-    if bore:
-        inner = convex_prism([(bore*x,bore*z-10) for x,z in profile],4,24,axis=1)
-        # Partition annulus into source-facet sectors (never a filled outer
-        # disc). Exact convex difference is independent of radial triangulation.
-        blanks = outer_support.subtract(inner)
-    else:
-        blanks = [outer_support]
+    blanks = []
+    for center in recipe.get('support_centres',(0,)):
+        outer_support = convex_prism([(radius*x+center,radius*z-10) for x,z in profile],4,24,axis=1)
+        if bore:
+            inner = convex_prism([(bore*x+center,bore*z-10) for x,z in profile],4,24,axis=1)
+            # Partition annulus into source-facet sectors (never a filled outer
+            # disc). Exact difference is independent of radial triangulation.
+            blanks.extend(outer_support.subtract(inner))
+        else:
+            blanks.append(outer_support)
     # The untrimmed mathematical support blank is not itself source material.
     # Pre-clip it at the actual piecewise roof, including its nonflat bore cap.
     supports = [blank.intersect(cavity) for blank in blanks]
@@ -195,12 +200,13 @@ def independent_source_boundary(triangles, profile, recipe=SOLID_SUPPORT_2X1):
                       for (x,z),(u,v) in zip(profile,(*profile[1:],profile[0]))]
     else:
         footprints = [tuple((radius*x,radius*z) for x,z in profile)]
-    for footprint in footprints:
-        lifted = tuple((x,max(F(4),4-z),z-10) for x,z in footprint)
-        for plane in ((0,1,0,4),(0,1,1,-6)):
-            half = tuple(p for p in lifted if dot(plane[:3],p) == plane[3])
-            if len(half) >= 3:
-                attachments[plane].append(half)
+    for center in recipe.get('support_centres',(0,)):
+        for footprint in footprints:
+            lifted = tuple((x+center,max(F(4),4-z),z-10) for x,z in footprint)
+            for plane in ((0,1,0,4),(0,1,1,-6)):
+                half = tuple(p for p in lifted if dot(plane[:3],p) == plane[3])
+                if len(half) >= 3:
+                    attachments[plane].append(half)
     # Diameter endpoints occur explicitly in the source profile; neither a
     # fitted circle nor an inferred disc replaces the annular bore material.
     result = []
@@ -256,8 +262,9 @@ def source_boundary_moments(triangles):
 def prove_slope_source(root,entry,*,recipe=None):
     triangles,graph,colours = exact_source_triangles(root,entry)
     if recipe is None:
-        recipe = (ANNULAR_SUPPORT_2X2 if any(n['path'] == 'source/ldraw/parts/s/3039s01.dat'
-                   for n in graph['dependencies']) else SOLID_SUPPORT_2X1)
+        paths = {node['path'] for node in graph['dependencies']}
+        recipe = (ANNULAR_SUPPORT_2X4 if 'source/ldraw/parts/s/3037s01.dat' in paths else
+                  ANNULAR_SUPPORT_2X2 if 'source/ldraw/parts/s/3039s01.dat' in paths else SOLID_SUPPORT_2X1)
     cells = proposed_slope_cells(source_profile(root),recipe)
     coverage = prove_source_faces(cells,triangles,
         attachment_planes=[(0,1,0,0),(0,1,0,4),(0,1,1,-6)])
@@ -303,8 +310,8 @@ def labelled_material_probes(proof):
         ('beside_stud_air',(7,-2,0),False),('back_wall',(0,10,8),True),
         ('front_wall',(0,22,-28),True)]
     if proof['recipe']['support_radii'][1]:
-        witnesses = [('cavity_air',(0,10,0),False),('between_wall_and_tube_air',(12,10,-10),False),
-            ('side_wall',(18,10,0),True),('flat_roof',(0,2,0),True),
+        witnesses = [('cavity_air',(0,10,0),False),('between_wall_and_tube_air',(10,10,-10),False),
+            ('side_wall',(proof['recipe']['half_width']-2,10,0),True),('flat_roof',(0,2,0),True),
             ('inclined_roof',(0,12,-20),True),('below_inclined_roof_air',(12,20,-20),False),
             ('bore_core_air',(0,10,-10),False),('bore_flat_ceiling_material',(0,2,-10),True),
             ('tube_wall',(7,15,-10),True),('tube_open_end',(7,23,-10),True),
@@ -312,6 +319,11 @@ def labelled_material_probes(proof):
             ('sloped_bore_air',(0,13,-15),False),('bore_sloped_ceiling_material',(0,7,-15),True),
             ('stud_material',(10,-2,0),True),('between_studs_air',(0,-2,0),False),
             ('back_wall',(0,10,8),True),('front_wall',(0,22,-28),True)]
+        for center in proof['recipe'].get('support_centres',()):
+            witnesses.extend([(f'bore_core_air_{center}',(center,15,-10),False),
+                (f'tube_wall_{center}',(center+7,15,-10),True),
+                (f'tube_end_{center}',(center+7,23,-10),True),
+                (f'sloped_bore_ceiling_{center}',(center,7,-15),True)])
     rows = []
     for label,point,expected in witnesses:
         candidate = any(all(dot(plane[:3],point) <= plane[3] for plane in cell.planes) for cell in proof['cells'])
