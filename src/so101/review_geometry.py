@@ -12,7 +12,6 @@ from pathlib import Path
 import matplotlib
 matplotlib.use("Agg")
 from matplotlib import pyplot as plt
-from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 import mujoco
 import numpy as np
 
@@ -44,21 +43,63 @@ def _colors(count: int, seed: int = 3) -> np.ndarray:
     return plt.get_cmap("tab20")(rng.permutation(count) % 20)
 
 
-def _draw(ax, meshes, colors, offsets=None, alpha=1.0, edge=0.15):
-    for i, tris in enumerate(meshes):
-        shift = offsets[i] if offsets is not None else 0.0
-        ax.add_collection3d(Poly3DCollection(tris + shift, facecolor=colors[i], edgecolor=(0, 0, 0, edge),
-                                             linewidths=0.2, alpha=alpha))
+def rasterize(meshes, colors, elev, azim, offsets=None, size=560, supersample=2) -> np.ndarray:
+    """Orthographic z-buffered RGB render; mplot3d cannot occlude correctly across separate pieces."""
+    e, a = np.radians(elev), np.radians(azim)
+    toward_camera = np.array([np.cos(e) * np.cos(a), np.cos(e) * np.sin(a), np.sin(e)])
+    right = np.array([-np.sin(a), np.cos(a), 0.0])
+    up = np.cross(toward_camera, right)
+    light = toward_camera + 0.6 * up + 0.4 * right
+    light /= np.linalg.norm(light)
+
+    tris = np.concatenate([m + (offsets[i] if offsets is not None else 0.0) for i, m in enumerate(meshes)])
+    color_index = np.concatenate([np.full(len(m), i) for i, m in enumerate(meshes)])
+    normals = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+    lengths = np.linalg.norm(normals, axis=1)
+    keep = lengths > 1e-12
+    tris, color_index = tris[keep], color_index[keep]
+    normals = normals[keep] / lengths[keep, None]
+    shade = 0.35 + 0.65 * np.abs(normals @ light)
+    rgb = np.asarray(colors)[color_index, :3] * shade[:, None]
+
+    screen = np.stack([tris @ right, tris @ up, tris @ toward_camera], axis=-1)
+    lo, hi = screen[..., :2].reshape(-1, 2).min(0), screen[..., :2].reshape(-1, 2).max(0)
+    pixels = size * supersample
+    scale = 0.92 * pixels / (hi - lo).max()
+    centre = (lo + hi) / 2
+    xy = (screen[..., :2] - centre) * scale + pixels / 2
+    xy[..., 1] = pixels - xy[..., 1]
+    depth = np.full((pixels, pixels), -np.inf)
+    image = np.ones((pixels, pixels, 3))
+    for (p0, p1, p2), z, colour in zip(xy, screen[..., 2], rgb):
+        x0, y0 = np.floor(np.minimum(np.minimum(p0, p1), p2)).astype(int).clip(0, pixels - 1)
+        x1, y1 = np.ceil(np.maximum(np.maximum(p0, p1), p2)).astype(int).clip(0, pixels - 1)
+        area = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0])
+        if abs(area) < 1e-9:
+            continue
+        gx, gy = np.meshgrid(np.arange(x0, x1 + 1) + 0.5, np.arange(y0, y1 + 1) + 0.5)
+        w1 = ((gx - p0[0]) * (p2[1] - p0[1]) - (gy - p0[1]) * (p2[0] - p0[0])) / area
+        w2 = ((p1[0] - p0[0]) * (gy - p0[1]) - (p1[1] - p0[1]) * (gx - p0[0])) / area
+        w0 = 1 - w1 - w2
+        inside = (w0 >= 0) & (w1 >= 0) & (w2 >= 0)
+        if not inside.any():
+            continue
+        zz = w0 * z[0] + w1 * z[1] + w2 * z[2]
+        region = depth[y0:y1 + 1, x0:x1 + 1]
+        closer = inside & (zz > region)
+        region[closer] = zz[closer]
+        image[y0:y1 + 1, x0:x1 + 1][closer] = colour
+    # Darken depth discontinuities so adjacent pieces stay distinguishable.
+    finite = np.where(np.isfinite(depth), depth, depth[np.isfinite(depth)].min() - 1 if np.isfinite(depth).any() else 0)
+    jump = np.zeros_like(finite, dtype=bool)
+    jump[:, 1:] |= np.abs(np.diff(finite, axis=1)) > 0.3
+    jump[1:, :] |= np.abs(np.diff(finite, axis=0)) > 0.3
+    image[jump] *= 0.35
+    return image.reshape(size, supersample, size, supersample, 3).mean(axis=(1, 3))
 
 
-def _frame(ax, meshes, elev, azim, offsets=None):
-    pts = np.concatenate([m.reshape(-1, 3) + (offsets[i] if offsets is not None else 0) for i, m in enumerate(meshes)])
-    lo, hi = pts.min(0), pts.max(0)
-    centre, span = (lo + hi) / 2, (hi - lo).max() / 2
-    for setter, c in zip((ax.set_xlim, ax.set_ylim, ax.set_zlim), centre):
-        setter(c - span, c + span)
-    ax.set_box_aspect((1, 1, 1))
-    ax.view_init(elev=elev, azim=azim)
+def _draw(ax, meshes, colors, elev, azim, offsets=None):
+    ax.imshow(rasterize(meshes, colors, elev, azim, offsets))
     ax.set_axis_off()
 
 
@@ -78,7 +119,8 @@ def section_segments(meshes: list[np.ndarray], z: float) -> list[np.ndarray]:
     return segments
 
 
-def render(before_xml: Path, after_xml: Path, body: str, out: Path) -> dict:
+def render(before_xml: Path, after_xml: Path, body: str, out: Path, *,
+           part: str = "3001 (2x4 brick)") -> dict:
     out.mkdir(parents=True, exist_ok=True)
     visual = body_meshes(after_xml, body, 2)
     original = body_meshes(before_xml, body, 3)
@@ -92,9 +134,8 @@ def render(before_xml: Path, after_xml: Path, body: str, out: Path) -> dict:
             (f"Solid collision: {len(solid)} convex solids", solid, _colors(len(solid)))]
     for r, (title, meshes, colors) in enumerate(rows):
         for c, (name, elev, azim) in enumerate(views):
-            ax = fig.add_subplot(3, 2, r * 2 + c + 1, projection="3d")
-            _draw(ax, meshes, colors)
-            _frame(ax, meshes, elev, azim)
+            ax = fig.add_subplot(3, 2, r * 2 + c + 1)
+            _draw(ax, meshes, colors, elev, azim)
             ax.set_title(f"{title} — {name}", fontsize=10)
     fig.tight_layout()
     fig.savefig(out / "views.png", bbox_inches="tight")
@@ -105,9 +146,8 @@ def render(before_xml: Path, after_xml: Path, body: str, out: Path) -> dict:
     offsets = [(m.reshape(-1, 3).mean(0) - centre) * 0.9 for m in solid]
     fig = plt.figure(figsize=(14, 7), dpi=110)
     for c, (name, elev, azim) in enumerate(views):
-        ax = fig.add_subplot(1, 2, c + 1, projection="3d")
-        _draw(ax, solid, _colors(len(solid)), offsets)
-        _frame(ax, solid, elev, azim, offsets)
+        ax = fig.add_subplot(1, 2, c + 1)
+        _draw(ax, solid, _colors(len(solid)), elev, azim, offsets)
         ax.set_title(f"Solid pieces pulled apart — {name}", fontsize=10)
     fig.tight_layout()
     fig.savefig(out / "exploded.png", bbox_inches="tight")
@@ -133,7 +173,7 @@ def render(before_xml: Path, after_xml: Path, body: str, out: Path) -> dict:
     images.append({"file": "sections.png",
                    "caption": "Blue outlines should trace the black surface; holes inside tubes and the hollow underside must stay open."})
 
-    manifest = {"part": "3001 (2x4 brick)", "body": body, "original_geoms": len(original), "solid_geoms": len(solid),
+    manifest = {"part": part, "body": body, "original_geoms": len(original), "solid_geoms": len(solid),
                 "before_model": str(before_xml), "after_model": str(after_xml),
                 "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "images": images}
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2))
@@ -146,8 +186,16 @@ def main() -> None:
     parser.add_argument("--after", type=Path, required=True)
     parser.add_argument("--body", default="object_00000")
     parser.add_argument("--review-root", type=Path, required=True)
+    parser.add_argument("--part-id")
+    parser.add_argument("--part-label")
     args = parser.parse_args()
-    render(args.before, args.after, args.body, args.review_root / "geometry")
+    if args.part_id and (Path(args.part_id).name != args.part_id or args.part_id in (".", "..")):
+        parser.error("Part id must be one path component")
+    output = args.review_root / "geometry"
+    if args.part_id:
+        output /= args.part_id
+    render(args.before, args.after, args.body, output,
+           part=args.part_label or args.part_id or "3001 (2x4 brick)")
 
 
 if __name__ == "__main__":
