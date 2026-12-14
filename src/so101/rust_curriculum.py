@@ -227,6 +227,11 @@ def prepare_family(catalog: dict, template: Path, assets: Path, output: Path, se
                        "phases": [row["phase"] for row in base["rows"]], "fps": 10,
                        "native_dt_s": float(model.opt.timestep), "action_units": "absolute radians"},
             "physical_grading_rules": Rules().__dict__, "physical_qualification": "not_run",
+            "required_state_tape_schema": "rust-demonstrations-v1",
+            "required_visual_label_schema": "rust-demonstrations-wrist-labels-v1",
+            "required_settlement": {"criterion": "path", "window_s": 1., "max_motion_m": .0001,
+                                    "population": "all bodies and arm links"},
+            "fk_compiler": {"name": "MuJoCo", "version": mj.__version__, "dynamics_advanced": False},
             "collection_ready": False, "collection_gate": {"blocked": True,
                 "reasons": ["validated_version_pinned_engine_required", "actual_wrist_training_bridge_proof_required",
                     "measured_Rust_settlement_and_per_tick_grading_required", "candidate_grasp_strategy_unqualified"]},
@@ -259,7 +264,10 @@ def prepare(catalog_path: Path, expected_sha: str, template: Path, assets: Path,
         else:
             record["unsupported_reason"] = recipe.get("reason", recipe.get("strategy"))
         records.append(record)
-    result = {"schema": SCHEMA, "producer_sha256": digest(Path(__file__)), "catalog_index_sha256": expected_sha,
+    result = {"schema": SCHEMA, "producer_sha256": digest(Path(__file__)),
+        "implementation_sha256": {name: digest(Path(__file__).with_name(name)) for name in
+            ("rust_curriculum.py", "rust_demonstrations.py", "rust_wrist_labels.py", "robot_table_clearance.py")},
+        "catalog_index_sha256": expected_sha,
         "catalog_geometry_drop_candidates": len(catalog["parts"]),
         "strategy_inventory": {pid: strategy_contract(item["index_entry"], item["part"]) for pid, item in catalog["parts"].items()},
         "recipes": records, "family_split": split, "collection_ready": False, "physics_rollouts": 0,
