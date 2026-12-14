@@ -24,7 +24,7 @@ from so101.rust_catalog import atomic_json, digest, inventory, staging_lock
 def conversion_worker(catalog_root, entry, solid_root, destination, maximum_samples,
                       reconstruction_slice_m, memory_mb, source_primitive_material, structural_family, hollow_shell_family,
                       stepped_shell_family, underside_pin_family, cut_ceiling_family, top_hollow_stud_family,
-                      protruding_tube_family, scan):
+                      protruding_tube_family, scan, hollow_prism_family=False):
     import resource
     from so101.rust_catalog import convert_part, source_primitive_reference, structural_family_summary
     try:
@@ -48,7 +48,8 @@ def conversion_worker(catalog_root, entry, solid_root, destination, maximum_samp
                                 structural_family=structural_family, hollow_shell_family=hollow_shell_family,
                                 stepped_shell_family=stepped_shell_family, underside_pin_family=underside_pin_family,
                                 cut_ceiling_family=cut_ceiling_family, top_hollow_stud_family=top_hollow_stud_family,
-                                protruding_tube_family=protruding_tube_family)
+                                protruding_tube_family=protruding_tube_family,
+                                hollow_prism_family=hollow_prism_family)
             atomic_json(destination, {"ok": True, "part": part})
     except Exception as error:
         atomic_json(destination, {"ok": False, "error": f"{type(error).__name__}: {error}"})
@@ -76,7 +77,8 @@ def convert_bounded(args, entry, reconstruct, *, scan=False):
         "hollow_shell_family": args.hollow_shell_family, "stepped_shell_family": args.stepped_shell_family,
         "underside_pin_family": args.underside_pin_family, "cut_ceiling_family": args.cut_ceiling_family,
         "top_hollow_stud_family": args.top_hollow_stud_family,
-        "protruding_tube_family": args.protruding_tube_family, "scan": scan})
+        "protruding_tube_family": args.protruding_tube_family,
+        "hollow_prism_family": getattr(args, "hollow_prism_family", False), "scan": scan})
     started = time.monotonic()
     worker = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--_conversion-worker", str(request)],
                               stdin=subprocess.DEVNULL)
@@ -225,6 +227,8 @@ def main(argv=None):
                    help="Separate opt-in: actual positive stud2 hollow top studs with a source-covered solid roof/bore floor")
     p.add_argument("--protruding-tube-family", action="store_true",
                    help="Separate opt-in: actual stud4 hollow underside tubes extending below the shell, never clamped to its base")
+    p.add_argument("--hollow-prism-family", action="store_true",
+                   help="Separate exact source-proof path: hollow slope prism + piecewise-roof clipped support; no XML borrowing")
     p.add_argument("--scan-structural-families", action="store_true",
                    help="Inventory all source-only closures and prove restricted family structure; no geometry/Rust admission")
     p.add_argument("--scan-workers", type=int, default=2, help="Independent bounded CPU proof processes (1..4)")
@@ -248,6 +252,8 @@ def main(argv=None):
         p.error("--top-hollow-stud-family requires --structural-family --hollow-shell-family")
     if args.protruding_tube_family and not (args.structural_family and args.hollow_shell_family):
         p.error("--protruding-tube-family requires --structural-family --hollow-shell-family")
+    if args.hollow_prism_family and args.scan_structural_families:
+        p.error("hollow-prism checkpoint uses explicit bounded parts; no unqualified full scan")
     if args.scan_structural_families and (not args.structural_family or args.part or args.rust_check or args.preview):
         p.error("structural scan requires --structural-family and no --part/--rust-check/--preview")
     if args.output.resolve().is_relative_to(args.catalog.parent.resolve()):
@@ -269,6 +275,10 @@ def main(argv=None):
         "slice_m": args.slice_m, "timeout_s": args.timeout_s, "memory_mb": args.memory_mb,
         "layered_collision_sha256": digest(Path(rust_catalog.__file__).with_name("layered_collision.py")),
         "dependencies": {key: importlib.metadata.version(key) for key in ("numpy", "scipy", "shapely", "mujoco")}}
+    if args.hollow_prism_family:
+        config["hollow_prism_family"] = True
+        config["prism_core_sha256"] = digest(Path(rust_catalog.__file__).with_name("rust_catalog_prism.py"))
+        config["slope_producer_sha256"] = digest(Path(rust_catalog.__file__).with_name("rust_catalog_slope.py"))
     if args.rust_check:
         import legophys._native
         config["rust_engine_binary_sha256"] = digest(legophys._native.__file__)
@@ -295,6 +305,9 @@ def main(argv=None):
                 (args.source_primitive_material and part_id in rust_catalog.SOURCE_ONLY_PARTS)))
             if row["source_only_eligible"]:
                 row.update({"migration_status": "pending", "reason": "guarded_direct_source_not_attempted"})
+            row["source_proof_eligible"] = args.hollow_prism_family
+            if row["source_proof_eligible"]:
+                row.update({"migration_status": "pending", "reason": "exact_hollow_prism_source_proof_not_attempted"})
             row["reconstruction_eligible"] = bool(args.reconstruct and row["canonical_xml_present"])
             if row["reconstruction_eligible"] and not row["eligible"]:
                 row.update({"migration_status": "pending", "reason": "bounded_source_reconstruction_not_attempted"})
@@ -310,7 +323,7 @@ def main(argv=None):
                         raise RuntimeError(f"staged {key} hash mismatch: {part_id}")
                 row.update(result["coverage"])
                 continue
-            if args.inventory_only or not (row["eligible"] or row["reconstruction_eligible"] or row["source_only_eligible"]) or (selected and part_id not in selected) or processed >= args.limit:
+            if args.inventory_only or not (row["eligible"] or row["reconstruction_eligible"] or row["source_only_eligible"] or row["source_proof_eligible"]) or (selected and part_id not in selected) or processed >= args.limit:
                 continue
             processed += 1
             per_part = time.monotonic()

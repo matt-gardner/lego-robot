@@ -1,0 +1,85 @@
+# Source-proved hollow slope prisms
+
+## Scope and acceptance
+
+The explicit `--hollow-prism-family` path proposes a **piecewise planar hollow
+prism plus source-faceted supports clipped to its real ceiling**. The first
+recipe is the 3040b 2 x 1 body, not a generic slope/filename admission rule.
+It produces eight disjoint compact convex cells. The cavity is not filled;
+the support retains the original 16 facets and reaches the actual open end.
+No material/density/friction identification is inferred from source geometry.
+Existing nominal uniform ABS 1050 kg/m³ and scalar friction 0.5 remain explicitly
+unmeasured assumptions. Flexible, rubber, metal, electrical, assembled and
+actual-thickness sticker metadata are rejected, not silently mapped to ABS.
+
+`rust_catalog_prism.py` supplies reusable exact convex extrusion, plane
+clipping, convex difference, disjoint cavity/support partition, and planar
+source coverage. Inputs must be original decimal strings, integers or
+Fractions, never rationalized floats. A source affine chain is evaluated
+exactly before one conversion to SI Z-up coordinates. Arbitrary BFC inversion
+is not a Boolean operator. Every descendant, including line-only children, is
+pinned; unknown/shadowed descendants and unproved root line geometry fail closed.
+
+Acceptance requires all of:
+
+* Every raw source triangle explains material boundary or an explicitly named,
+  actually cancelled material attachment interface. Every external boundary
+  region is source-covered. **Plane and coverage predicates are exact, with no
+  near-zero-area waiver.** Hash pins alone do not prove material geometry.
+* An independent closed reference starts from the original source facets,
+  removing only actual stud/support attachment footprints. Exact oriented edge
+  incidence splits T-junctions without welding or rounding.
+* Exact signed-boundary volume equals the disjoint-cell volume. Independent
+  source COM/full tensor agrees with the candidate's hull integration.
+* All three bounded section axes compare exact oriented material/void boundary
+  identity; 43 samples maximum per axis, the existing interval selection and
+  0.2 µm minimum reference interval. No axis or real decimal gap is ignored.
+* Explicit CAD loft tests independently enumerate source facets and the real
+  piecewise roof; independent material/air witnesses check cavities, walls,
+  support extents, slope, stud and exterior air.
+
+## Why a new section arithmetic path is necessary
+
+The existing float section validator is **unchanged**. On the faithful 3040b
+partition it produces phantom internal seams when GEOS unions separately
+intersected inclined cells: microscopic area differences can become a large
+boundary Hausdorff distance or a hole-count mismatch. Its failed diagnostic is
+retained in each new manifest as `retained_legacy_float_union_diagnostic`.
+It is not edited into a pass or used as an area-only exception.
+
+The new rational validator fixes the producing arithmetic: oriented collinear
+section-edge intervals are exactly cancelled **before any float union**.
+Complete source and candidate boundary signatures must be identical; this is
+stricter than the old 110 µm boundary threshold and retains topology. A real
+decimal gap of 1e-40 LDU is rejected. Existing old modes/keys/quarantines and
+historical source/native/producer hashes are not rewritten.
+
+## Bounded staging
+
+From an isolated checkout/environment with the original catalog native 0.4
+binary (`a84140d31df80ab7aea0ecea7f6270753ec715b8e69b4cc51797691c8dca2177`),
+run the existing bounded subprocess driver, for example:
+
+```bash
+PYTHONPATH=src .venv/bin/python scripts/migrate_rust_catalog.py \
+  --catalog /mnt/dockyard/lego-robot-data/lego-canonical/pieces/catalog.json \
+  --solid-root /mnt/dockyard/lego-robot/outputs/solid_catalog_sample_v5 \
+  --output /mnt/dockyard/lego-robot-data/outputs/rust-catalog-v2/slope-source-core-001 \
+  --hollow-prism-family --part 3040b --limit 1
+```
+
+A separate new output with `--rust-check --preview` performs the existing
+bounded native import, full-bounds placement, mass/COM/full-tensor import and
+upright tabletop drop, plus the <=500-cell preview. Never adopt native 0.5
+implicitly. Source proof, sampled geometry, actual import/drop and other family
+members' runtime certification remain distinct. A tabletop drop provides no
+force, grasp, clutch, hardware or general admission claim.
+
+A full catalog scan is deliberately not wired into this initial prism path.
+Only after representative source and actual-body checks should a justified,
+bounded source-closure cohort be expanded. 3039's real bore/annulus is next;
+3037 is the repetition holdout. Aliases never inherit runtime qualification.
+
+No service activation is involved: these are versioned staged artifacts only.
+The parent independently validates, integrates and publishes. No canonical
+source, pointer, engine, renderer, training or material policy is changed.
