@@ -45,7 +45,9 @@ The body/support positive union is volume preserving. For this explicit source
 recipe ONLY, finite exact raw-annulus/shell intersections bound the original
 internal cylinder-sheet joins. Candidate shell material is partitioned at those
 finite operands to expose ACTUAL canceled interfaces; source coverage requires
-BOTH those interfaces AND independent operand-section masks. No infinite-plane,
+BOTH those interfaces AND masks clipped to ACTUAL bounded original outer/inner
+CYLINDER QUADS. Annulus-subtraction plane extensions and mathematical blank end
+cuts are NOT source-component faces and never confer waivers. No infinite-plane,
 area, topology,axis or budget waiver. Closed independent reference starts with
 ORIGINAL source facets and removes only those finite proved join portions, not
 candidate faces. Its exact oriented closure/signed mass/COM/full tensor agrees
@@ -69,7 +71,16 @@ cover stud air/walls/blindfloor/cavity, continuation pastY39 and throughY71,
 no fakeY39cap, finite roof joins and full-height walls/bounds. All three bounded
 exact section axes pass without relaxed acceptance.
 
-22newfocused controls passed0skip22.64s. Mutations reject filled/narrowed studs,
+22newfocused controls passed0skip22.64s. A final admission-hardening control
+then showed broader annular-plane sections could absorb a fabricatedY4sheet on
+a real canceled candidate blank-end interface. Final masks now clip ONLY actual
+bounded source-cylinder quads. Concrete fake triangle(13/2,4,-19/2),
+(15/2,4,-19/2),(13/2,4,-9) is rejected by final masks even though broad sections
+would waive it. Diagnostic051d and the regression control retain this discovery.
+Physical actual3684a cells/inertia remain identical to earlier helper053native;
+053bytes stay immutable as earlier-producer history, not the final recommended
+source-admission certificate. Final23controls passed0skip22.13s; final285focused
+controls passed0skip193.34s BEFORE fresh final source/native outputs058/059. Mutations reject filled/narrowed studs,
 omitted/wrong bores, removed original blindfloor, fabricatedY39cap, Y39/Y71tube
 ends, simpleclip without finite interfaces, missing tube, shifted1e-40origin,
 parallelized inner roof, root/subpart/primitive mutation and real3684csolid-stud
@@ -79,11 +90,14 @@ All284focused controls then passed zero skips194.69s BEFORE any original0.4
 native work, including exact old37sourceproof payload retention and all earlier
 body/CAD/mutation controls.
 
-Read-locked exact replay additionally retains ALL21prior actual roots against
-23prior native manifests AND eight newer sourceproofs,26unique roots total:
-shapes/inertial dictionaries identical, all prior union/report/receipt/asset
-bytes unchanged,zero native rechecks. Together with old37focused retention this
-covers all45prior slope sourceproofmembers. Global historical evidence audit
+Initial read-locked exact replay retains ALL21prior actual roots against
+23prior native manifests AND eight newer sourceproofs,26unique roots total.
+After final mask hardening, another read-locked replay includes earlier3684a053:
+22actual roots/24native manifests plus eight sourceproofs,27unique roots total,
+shapes/inertial dictionaries identical and all old union/report/receipt/asset
+bytes unchanged,zero native rechecks. Together with final285focused old37exact
+retention this covers all45prior slope sourceproofmembers. Final source module
+SHA256 is5e92dbdf51055e9b7f5bd4559d7a6281ca8dd9d2f6d5a721ec05af0535f6a9d5. Global historical evidence audit
 again verifies30105sourcehashes2636cleanworkers19oldcohorts262artifacts/oldgrammar/
 archivedzero-gainstud2a. Neither helper counts nor parent counts inherit passes.
 

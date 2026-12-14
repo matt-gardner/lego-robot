@@ -9,7 +9,8 @@ import pytest
 
 from so101 import rust_catalog as rc
 from so101 import rust_catalog_slope as slope
-from so101.rust_catalog_prism import convex_prism, prove_source_faces, validate_exact_sections, dot
+from so101.rust_catalog_prism import (convex_prism, prove_source_faces, validate_exact_sections,
+    dot, planar_faces, uncovered, polygon_area, _clip_polygon)
 from test_rust_catalog_slope import PROFILE, copy_source, independent_CAD as shell_CAD, repin, signed_moments
 
 
@@ -141,6 +142,51 @@ def test_overlap_masks_are_finite_actual_intersections_not_infinite_named_planes
         assert any(all(dot(plane[:3],p) <= plane[3] for plane in material.planes for p in overlap.vertices) for material in shell)
     with pytest.raises(rc.UnsupportedPart):
         slope.prove_slope_source(*actual_source[:2],recipe=dict(proof['recipe'],source_support_shell_joins=False))
+
+
+def test_artificial_annular_partition_sections_never_waive_extra_source_sheets(actual_source,proof):
+    profile = slope.source_profile(actual_source[0])
+    _,raw,overlaps = slope._source_support_shell_models(profile,proof['recipe'])
+    sections = slope._feature_sections(overlaps,tuple(dict.fromkeys(p for c in raw for p in c.planes)))
+    regions = source_regions(dict(proof,root=actual_source[0]))
+    external,internal = planar_faces(proof['cells'])
+    for plane,faces in sections.items():
+        opposite = tuple(-v for v in plane)
+        if plane not in external and opposite not in external:
+            continue
+        axis = next(i for i,v in enumerate(plane[:3]) if v)
+        other = [i for i in range(3) if i != axis]
+        broad = [tuple(tuple(p[i] for i in other) for p in face) for face in faces]
+        covers = [*regions.get(plane,()),*regions.get(opposite,()),
+                  *external.get(plane,()),*external.get(opposite,())]
+        for interface in [*internal.get(plane,()),*internal.get(opposite,())]:
+            for clip in broad:
+                clip = tuple(reversed(clip)) if polygon_area(clip) < 0 else clip
+                piece = interface
+                for a,b in zip(clip,(*clip[1:],clip[0])):
+                    piece = _clip_polygon(piece,lambda p:(b[1]-a[1])*(p[0]-a[0])-(b[0]-a[0])*(p[1]-a[1]))
+                    if not piece:
+                        break
+                for extra in uncovered([piece],covers) if piece else ():
+                    triangle = []
+                    for point in extra[:3]:
+                        p = [F(0)]*3
+                        for i,v in zip(other,point):
+                            p[i] = v
+                        p[axis] = (plane[3]-sum(plane[i]*p[i] for i in other))/plane[axis]
+                        triangle.append(tuple(p))
+                    # Even a real CANCELED candidate interface inside an old
+                    # annulus-plane section is insufficient: this extra sheet
+                    # lies outside actual bounded raw-cylinder source faces.
+                    with pytest.raises(rc.UnsupportedPart,match='unexplained'):
+                        prove_source_faces(proof['cells'],[*proof['source_triangles_ldu'],tuple(triangle)],
+                                           attachment_planes=regions,attachment_regions=regions)
+                    broad_regions = dict(regions)
+                    broad_regions[plane] = [*broad_regions.get(plane,()),*broad]
+                    assert prove_source_faces(proof['cells'],[*proof['source_triangles_ldu'],tuple(triangle)],
+                        attachment_planes=broad_regions,attachment_regions=broad_regions)['status'] == 'passed'
+                    return
+    pytest.fail('expected a real artificial annulus-partition section for the negative source-sheet control')
 
 
 @pytest.mark.parametrize('path',[

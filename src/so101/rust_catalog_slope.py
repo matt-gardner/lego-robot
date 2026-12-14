@@ -455,6 +455,38 @@ def _source_support_shell_models(profile,recipe):
     return shell,raw,overlaps
 
 
+def _source_support_shell_join_regions(profile,recipe):
+    """Only ACTUAL bounded source-cylinder faces inside shell material.
+
+    Annulus subtraction creates extra partition-plane extensions and end cuts.
+    Those artificial sections are NOT source positive-component joins and may
+    never grant a raw source-face waiver. Clip the literal cylinder quads,
+    rather than granting whole plane sections of an annular cell partition.
+    """
+    shell,_,_ = _source_support_shell_models(profile,recipe)
+    low,high = recipe.get('support_y_bounds',(4,24))
+    result = {}
+    for center,z_origin in _support_origins(recipe):
+        for radius in dict.fromkeys(recipe['support_radii']):
+            if not radius:
+                continue
+            for (x,z),(u,v) in zip(profile,(*profile[1:],profile[0])):
+                face = ((radius*x+center,low,radius*z+z_origin),
+                        (radius*u+center,low,radius*v+z_origin),
+                        (radius*u+center,high,radius*v+z_origin),
+                        (radius*x+center,high,radius*z+z_origin))
+                plane = face_plane(face)
+                for material in shell:
+                    clipped = face
+                    for cut in material.planes:
+                        clipped = _clip_polygon(clipped,lambda p: dot(cut[:3],p)-cut[3])
+                        if not clipped:
+                            break
+                    if clipped:
+                        result.setdefault(plane,[]).append(clipped)
+    return result
+
+
 def _partition_material_at_operands(material,operands):
     """Volume-preserving finite cuts exposing actual canceled join interfaces."""
     cells = list(material)
@@ -556,9 +588,7 @@ def _source_attachment_regions(profile,recipe):
         for plane,faces in _feature_sections(components,planes).items():
             attachments.setdefault(plane,[]).extend(faces)
     if recipe.get('source_support_shell_joins'):
-        _,raw,overlaps = _source_support_shell_models(profile,recipe)
-        planes = tuple(dict.fromkeys(p for operand in raw for p in operand.planes))
-        for plane,faces in _feature_sections(overlaps,planes).items():
+        for plane,faces in _source_support_shell_join_regions(profile,recipe).items():
             attachments.setdefault(plane,[]).extend(faces)
     return attachments
 
