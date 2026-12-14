@@ -63,7 +63,7 @@ def audit(p):
     report.update(readonly_math_units=work,gauge_direction=g.tolist(),
         original_generalized_force_gauge_response=response.tolist(),
         generalized_response_norm=error,generalized_response_bound=bound,
-        response_nullspace_passed=error<=bound,
+        response_nullspace_passed=bool(error<=bound),
         normal_load_gauge_slope=float(n@g),tangent_load_gauge_slope=(g-n*(n@g)).tolist())
     if error>bound:report['classification']='nullspace_bound_RED'
     return report
