@@ -1,5 +1,10 @@
 # Source-proved open-wall cavities with attachment-cut ceilings
 
+This retains the cut-ceiling milestone. The subsequent distinct blind hollow
+TOP-stud opt-in and latest measured aggregate coverage are documented in
+[rust-catalog-top-hollow.md](rust-catalog-top-hollow.md). No prior rejection or
+configuration is rewritten by that separate extension.
+
 This distinct **`--cut-ceiling-family`** opt-in requires
 `--structural-family --hollow-shell-family`. Grooves and solid underside pins
 still require their own explicit flags. Defaults and earlier box5 proofs are
