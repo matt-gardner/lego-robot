@@ -28,6 +28,16 @@ def test_teacher_closure_is_bounded_before_any_motion():
         _goal(model, None, world, 'gripper', {'delta_rad': -.10}, {}, [0,0,0,0,0,-.12])
 
 
+def test_wrist_attitude_correction_is_bounded_before_ik_or_motion():
+    world=SimpleNamespace(joints=lambda:[0.]*6)
+    model=SimpleNamespace(geom=lambda name:SimpleNamespace(id=0 if name.endswith('2') else 1),
+                          body=lambda name:SimpleNamespace(id=0))
+    data=SimpleNamespace(geom_xpos=np.array([[0.,0.,.1],[0.,0.,.1]]),xmat=np.eye(3).reshape(1,9))
+    for axis,angle in (([0,1,0],.11),([0,2,0],.05)):
+        with pytest.raises(ValueError,match='limited to0.10rad'):
+            _goal(model,data,world,'rotate_wrist',{'local_axis':axis,'angle_rad':angle},{})
+
+
 def test_actual_failed_teacher_record_when_requested():
     import os
     location = os.environ.get('LEGO_CAMERA_TEACHER_ATTEMPT')
