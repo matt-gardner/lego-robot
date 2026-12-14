@@ -22,3 +22,21 @@ bad overlaps. This is not admission quality. Timing excludes setup.
 This fixture-specific reader assumes identity mesh transforms, equal unit
 masses with hull-derived inertia and a finite tabletop. It replays fixed
 placements, not adaptive clearance checks. It is not a general MJCF loader.
+
+## Decision: replace the contact solver
+
+Append `-- --awake` to disable sleep, `-- --stiff` for 120 Hz contacts
+and normalized allowed error 0.0001, or combine both flags.
+
+| Run | Sleeping body samples / 20100 | Hold wall s | Max drift mm | Above 0.1 mm | Depth mm |
+|---|---:|---:|---:|---:|---:|
+| repeat | 19826 | 0.217 | 0.066 | 0 | 1.251 |
+| awake | 0 | 15.849 | 9.845 | 63 | 1.255 |
+| stiff | 7633 | 8.259 | 3.276 | 69 | 0.269 |
+| stiff awake | 0 | 13.921 | 4.260 | 74 | 0.269 |
+
+The apparent success depends on sleep. Stiffer contacts alone reduce
+overlap but do not resolve sliding. Retain Parry geometry and replace
+the dynamics with persistent, warm-started unilateral constraints and
+disk-projected Coulomb friction. Keep geometric depenetration separate
+from physical velocity so overlap correction cannot inject momentum.

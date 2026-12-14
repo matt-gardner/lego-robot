@@ -39,11 +39,17 @@ fn main() {
     let mut joints = ImpulseJointSet::new();
     let mut multi = MultibodyJointSet::new();
     let mut ccd = CCDSolver::new();
-    let params = IntegrationParameters {
+    let awake = std::env::args().any(|v| v == "--awake");
+    let mut sleeping = 0;
+    let mut params = IntegrationParameters {
         dt: 0.002,
         length_unit: 10.,
         ..Default::default()
     };
+    if std::env::args().any(|v| v == "--stiff") {
+        params.contact_natural_frequency = 120.;
+        params.normalized_allowed_linear_error = 0.0001;
+    }
     let mut events = tape["events"].as_array().unwrap().iter().peekable();
     let mut handles = vec![];
     let mut initial = vec![];
@@ -67,6 +73,7 @@ fn main() {
                     serde_json::from_value(p["quaternion"].clone()).unwrap();
                 let h = bodies.insert(
                     RigidBodyBuilder::dynamic()
+                        .can_sleep(!awake)
                         .translation(Vector::from(v) * 1000.)
                         .rotation(
                             Rotation::new_normalize(na::Quaternion::new(w, x, y, z)).scaled_axis(),
@@ -92,6 +99,7 @@ fn main() {
         }
         if i >= hold && (i - hold) % 25 == 0 {
             for (j, &h) in handles.iter().enumerate() {
+                sleeping += usize::from(bodies[h].is_sleeping());
                 drift[j] = drift[j].max((bodies[h].translation() - initial[j]).norm());
             }
             for pair in narrow.contact_pairs() {
@@ -120,6 +128,7 @@ fn main() {
         );
     }
     drift.sort_by(f32::total_cmp);
+    println!("sleeping {sleeping}/20100");
     println!(
         "hold {:?} wall; p50/p90/p95/max mm {:?}; >0.1 mm {}; depth mm {}",
         timer.elapsed(),
