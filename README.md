@@ -2243,3 +2243,6 @@ checks are documented with bounded results and the managed launch command in
 Strict state-first benchmark consumption, pinned producer regrading, numerical
 camera-equivalence boundaries and the isolated native Mac 0.3 API/reset adoption
 are documented in [`docs/rust-state-dataset.md`](docs/rust-state-dataset.md).
+The derived wrist-camera/visibility bridge and the one bounded numerical-HOLD
+imitation result (not policy hold success) are in
+[`docs/rust-hold-imitation.md`](docs/rust-hold-imitation.md).
