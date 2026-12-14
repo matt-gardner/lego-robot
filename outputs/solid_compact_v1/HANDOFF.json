@@ -2,7 +2,8 @@
   "status": "handed-off-after-rust-engine-decision",
   "decision": "No further MuJoCo benchmarking, tuning or full-catalog launches. Historical data and utilities retained.",
   "last_results_commit": "ee4f2ac",
-  "active_engine_independent_geometry_job": {
+  "stopped_engine_independent_geometry_job": {
+    "status": "interrupted-not-completed-by-coordinator-direction",
     "shell_id": "closed-solid-coacd-r2",
     "shell_pid": 52975,
     "uv_pid": 52976,
@@ -10,9 +11,11 @@
     "observed_stage": "3039 stock CoACD, requested 128 hulls, 50 micrometre concavity; validated one-component closed input",
     "output": "outputs/solid_compact_v1/3039/closed-coacd-fused100nm-50um-r2",
     "log": "/tmp/lego-closed-solid-coacd-fused-r2.log",
-    "queued_parts_in_same_wrapper": ["32523", "4070"],
+    "queued_parts_never_started": ["32523", "4070"],
     "results_available_at_handoff": false,
-    "ownership": "Known helper-owned process tree, reported to coordinator for disposition. Not an engine simulation."
+    "ownership": "Exact helper-owned process tree stopped at coordinator request; all three PIDs and matching decomposition processes verified absent. No geometry assets deleted.",
+    "preserved_log": "outputs/solid_compact_v1/3039/closed-coacd-fused100nm-50um-r2/process.log",
+    "remaining_owned_processes": []
   },
   "completed": {
     "100_brick_comparison": "outputs/solid_brick_v1/comparison.json",

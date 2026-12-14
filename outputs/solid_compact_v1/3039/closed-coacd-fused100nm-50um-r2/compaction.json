@@ -1,1 +1,39 @@
-{"status": "decomposing", "method": "closed-union-coacd-v1", "source": "/Users/matt/lego-robot/outputs/solid_compact_v1/3039/columns/part.xml", "source_sha256": "671a4579226ee58d5d058c6cc3e6caa777fbcef12b0f9c5e4216864989685d8a", "source_cells": 3000, "closed_input_vertices": 20065, "closed_input_triangles": 40126, "closed_input_components": 1, "closed_input_volume_m3": 1.0511224777913472e-06, "input_cell_volume_relative_error": 8.751180450929002e-05, "fusion": {"method": "Minkowski cube per cell, Boolean union, then bounded native simplification", "guaranteed_fused_gap_m": 1e-07, "cube_half_width_m": 5.1e-08, "simplification_tolerance_m": 1e-08, "maximum_euclidean_displacement_m": 9.833459118601274e-08, "scope": "Bound relative to input cells; geometry is expanded, not silently filtered"}, "indexed_edge_multiplicity": 2, "boolean_wall_seconds": 0.8848800419946201, "coacd_version": "1.0.14", "manifold3d_version": "3.5.5", "coacd_error_m": 5e-05, "requested_maximum_hulls": 128, "seed": 20261213, "preprocess": "off"}
+{
+  "status": "interrupted-not-completed",
+  "method": "closed-union-coacd-v1",
+  "source": "/Users/matt/lego-robot/outputs/solid_compact_v1/3039/columns/part.xml",
+  "source_sha256": "671a4579226ee58d5d058c6cc3e6caa777fbcef12b0f9c5e4216864989685d8a",
+  "source_cells": 3000,
+  "closed_input_vertices": 20065,
+  "closed_input_triangles": 40126,
+  "closed_input_components": 1,
+  "closed_input_volume_m3": 1.0511224777913472e-06,
+  "input_cell_volume_relative_error": 8.751180450929002e-05,
+  "fusion": {
+    "method": "Minkowski cube per cell, Boolean union, then bounded native simplification",
+    "guaranteed_fused_gap_m": 1e-07,
+    "cube_half_width_m": 5.1e-08,
+    "simplification_tolerance_m": 1e-08,
+    "maximum_euclidean_displacement_m": 9.833459118601274e-08,
+    "scope": "Bound relative to input cells; geometry is expanded, not silently filtered"
+  },
+  "indexed_edge_multiplicity": 2,
+  "boolean_wall_seconds": 0.8848800419946201,
+  "coacd_version": "1.0.14",
+  "manifold3d_version": "3.5.5",
+  "coacd_error_m": 5e-05,
+  "requested_maximum_hulls": 128,
+  "seed": 20261213,
+  "preprocess": "off",
+  "interruption_reason": "Coordinator requested stopping exact owned tree after Rust engine decision; no output hulls available.",
+  "owned_pids_verified_absent": [
+    52975,
+    52976,
+    52979
+  ],
+  "queued_parts_never_started": [
+    "32523",
+    "4070"
+  ],
+  "results_available": false
+}
