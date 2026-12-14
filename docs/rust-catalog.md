@@ -1,7 +1,8 @@
 # Rust catalog staging v1 (retained historical evidence)
 
-For the current optional-component hollow-shell decoder and Rust 0.4 evidence,
-see [rust-catalog-hollow.md](rust-catalog-hollow.md). The retained stud-required
+For the current exact stepped-shell tile-groove decoder and Rust 0.4 evidence,
+see [rust-catalog-stepped.md](rust-catalog-stepped.md). The retained plain
+hollow-shell pilot is in [rust-catalog-hollow.md](rust-catalog-hollow.md). The retained stud-required
 pilot and full original source-only closure inventory are in
 [rust-catalog-structural.md](rust-catalog-structural.md).
 The retained pinned pilot is documented in
