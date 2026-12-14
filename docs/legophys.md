@@ -601,6 +601,32 @@ clear caches, normalize states, claim the reached controls reproduced, or call
 coldPASS an original grasp-slip repair. A separately scoped component-level
 snapshot diagnosis is needed; no runtime adoption/force certification follows.
 
+### New1280prefix snapshot diagnostic: serialized values equal, workspace map order differs
+
+`ORIGINAL52_PREFIX_IDENTITY_PLAN.md` (d0ce989), instrumentationa700cef in NEW
+isolated77e4-derived worktree, executes exactlyONE original1280tickprefix then
+only same-NEW-build serialization/inventory, no suffix/finite candidate. Five
+raw/inventory states O,A1,B1,A2,B2 preserve every serializedtypedvalue/floatbit,
+mapactualorder and vectororder. All499map keyedcontents/9563f64/112488f32bits
+and publicgetters match;28workspace.sub_detectors maps reorderfirstclone and21
+secondround. RawO→A1/B1diff349bytes;independentA1/B1equal;secondrounddiff164bytes.
+All five readonlyinspection mutationguards pass. Separate observerinstanceid
+changes are explicitly observational, not a hidden physicsdifference.
+
+A clearly POST-CAPTURE independent fixedLEstream reconstruction (79fbcd6)
+reproduces all five1108006-byte native streams from typedORDEREDgraphs exactly,
+without writing/loading/reordering a native snapshot. Full serialized coverage
+is demonstrated; private mapcapacity/hasher and process-local opaque cache
+behavior remainUNRESOLVED. H1notfalsified forCAPTUREDFIELDS, NOT a harmless-
+continuation/globalcache-equality or original52task-slip repair claim.
+`ORIGINAL52_PREFIX_IDENTITY_OUTCOME.md` contains exact hashes/paths/scope.
+
+Old f008fivepath remainsRED/3BLOCKED: its byte gate was NOT waived or retried.
+No physicalsuffix, runtimewheel/adoption, dependency/canonicalserializer patch,
+force/root/spin certification or newWorldcommission follows. Currentpython
+population50nonignored/18ignored includes one newpure schema test; this phase
+ran ONLY thatpuretest and oneignoredprefixcapture, not all50ordinarytests.
+
 ### Opt-in motion-window settlement (0.3)
 
 ```python
