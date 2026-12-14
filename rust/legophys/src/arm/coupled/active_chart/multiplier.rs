@@ -58,42 +58,53 @@ pub(super) fn derivative_error(c:&Chart<'_>)->Option<f64> {
 }
 
 pub(super) fn one(c:&Chart<'_>,limit:usize)->(Option<Solution>,usize,serde_json::Value) {
+    if limit<2{return (None,0,serde_json::json!({"reason":"insufficient charged budget"}));}
     let Some((old,scale))=initialize(c) else{return (None,0,serde_json::json!({"reason":"undefined current impulse direction","method":"dual_multiplier"}));};
     let Some((mut f,mut j))=equations(c,old) else{return (None,0,serde_json::json!({"reason":"invalid multiplier chart","method":"dual_multiplier"}));};
     let mut calls=1;let mut row_scale=Z::zeros();
     for i in 0..12 {
         let norm=(0..12).map(|k|(j[(i,k)]/scale[k]).powi(2)).sum::<f64>().sqrt();
-        if norm==0. || !norm.is_finite(){return (None,calls,serde_json::json!({"reason":"singular multiplier scale","method":"dual_multiplier"}));}
+        if norm==0. || !norm.is_finite(){return (None,calls,serde_json::json!({"reason":"singular multiplier scale","method":"dual_multiplier_original_merit"}));}
         row_scale[i]=1./norm;
     }
     let mut y=old.component_mul(&scale);let mut accepted=None;
-    let mut last_residual=f64::INFINITY;let mut last_excess=f64::INFINITY;
+    calls+=1;
+    let Some((_,mut last_residual,mut last_excess,_))=c.proposal(X::from_column_slice(&old.as_slice()[..10])) else {
+        return (None,calls,serde_json::json!({"reason":"undefined current law merit"}));
+    };
+    // Globalize against the ORIGINAL row law/cones, never a merely small
+    // chart residual at a mathematically anti-dissipative solution.
+    let mut merit=last_residual.powi(2)+last_excess.max(0.).powi(2);
     let mut last_beta=old[10];let mut last_gamma=old[11];
     'outer: while calls<limit {
-        let scaled=f.component_mul(&row_scale);let merit=scaled.norm_squared();
+        let scaled=f.component_mul(&row_scale);
         let matrix=J::from_fn(|i,k|row_scale[i]*j[(i,k)]/scale[k]);
         let Some(direction)=matrix.full_piv_lu().solve(&(-scaled)) else{break;};
         if !direction.iter().all(|v|v.is_finite()){break;}
         let mut fraction=1.;
         while calls<limit {
-            let trial=y+direction*fraction;if trial==y{break 'outer;}calls+=1;
+            let mut trial=y+direction*fraction;
+            // ORIGINAL nonnegative dual domain. This is projection of
+            // numerical trial coordinates, not physical damping/forces.
+            trial[10]=trial[10].max(0.);trial[11]=trial[11].max(0.);
+            if trial==y{break 'outer;}calls+=1;
             if let Some((next_f,next_j))=equations(c,trial.component_div(&scale)) {
-                if next_f.component_mul(&row_scale).norm_squared()<merit {
-                    y=trial;f=next_f;j=next_j;
-                    if calls>=limit{break 'outer;}calls+=1;
-                    let z=y.component_div(&scale);last_beta=z[10];last_gamma=z[11];
-                    let x=X::from_column_slice(&z.as_slice()[..10]);
-                    if let Some((solution,residual,excess,valid))=c.proposal(x){
-                        last_residual=residual;last_excess=excess;
+                if calls>=limit{break 'outer;}calls+=1;
+                let z=trial.component_div(&scale);let x=X::from_column_slice(&z.as_slice()[..10]);
+                if let Some((solution,residual,excess,valid))=c.proposal(x){
+                    let next_merit=residual.powi(2)+excess.max(0.).powi(2);
+                    if next_merit<merit {
+                        y=trial;f=next_f;j=next_j;merit=next_merit;
+                        last_residual=residual;last_excess=excess;last_beta=z[10];last_gamma=z[11];
                         if valid && last_beta>0. && last_gamma>0.{accepted=Some(solution);break 'outer;}
+                        continue 'outer;
                     }
-                    continue 'outer;
                 }
             }
             fraction*=0.5;if fraction==0.{break 'outer;}
         }
     }
-    let trace=serde_json::json!({"method":"dual_multiplier","mode_order_speculative_sliding_sticking":c.order,
+    let trace=serde_json::json!({"method":"dual_multiplier_original_merit","mode_order_speculative_sliding_sticking":c.order,
         "calls":calls,"ceiling":limit,"accepted_original_map":accepted.is_some(),
         "last_original_map_norm":last_residual.is_finite().then_some(last_residual),
         "last_cone_excess":last_excess.is_finite().then_some(last_excess),
