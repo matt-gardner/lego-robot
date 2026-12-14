@@ -367,6 +367,11 @@ close camera. This does not change physics.
 
 ## Experimental whole-catalog conversion
 
+**Superseded by the Rust-engine decision:** no further MuJoCo physics or bulk
+catalog work is planned in this helper. Existing outputs/utilities are retained.
+The geometry, section checks and closed-solid inputs remain engine-independent;
+see `outputs/solid_compact_v1/HANDOFF.json` for partial-result/process ownership.
+
 `so101.solid_collision_catalog` builds a separate, explicitly experimental
 catalog; it never replaces the source. The current source manifest has 24,985
 entries, but only 5,538 existing MJCF templates (4,763 previously verified and

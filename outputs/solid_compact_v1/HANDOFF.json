@@ -1,0 +1,42 @@
+{
+  "status": "handed-off-after-rust-engine-decision",
+  "decision": "No further MuJoCo benchmarking, tuning or full-catalog launches. Historical data and utilities retained.",
+  "last_results_commit": "ee4f2ac",
+  "active_engine_independent_geometry_job": {
+    "shell_id": "closed-solid-coacd-r2",
+    "shell_pid": 52975,
+    "uv_pid": 52976,
+    "python_pid": 52979,
+    "observed_stage": "3039 stock CoACD, requested 128 hulls, 50 micrometre concavity; validated one-component closed input",
+    "output": "outputs/solid_compact_v1/3039/closed-coacd-fused100nm-50um-r2",
+    "log": "/tmp/lego-closed-solid-coacd-fused-r2.log",
+    "queued_parts_in_same_wrapper": ["32523", "4070"],
+    "results_available_at_handoff": false,
+    "ownership": "Known helper-owned process tree, reported to coordinator for disposition. Not an engine simulation."
+  },
+  "completed": {
+    "100_brick_comparison": "outputs/solid_brick_v1/comparison.json",
+    "100_brick_render": "outputs/solid_brick_v1/comparison.jpg",
+    "full_report": "docs/physics-benchmark-v1.md",
+    "six_part_gallery_backup": "outputs/solid_catalog_sample_v5/review",
+    "six_part_gallery_publication": "/Library/MgardnerWeb/private/data/lego-robot-data/review/geometry/catalog-v1-{3020,3039,32523,3062b,3068b,4070}",
+    "connected_input_diagnostics": "outputs/solid_compact_v1/union-repair-v2"
+  },
+  "reusable_by_rust": [
+    "Generic layered convex solid geometry, including the 61-solid brick 3001",
+    "Independent section/cavity fidelity and source attribution",
+    "Exact cross-slab column compaction and volume checks",
+    "Closed Boolean union, bounded 0.09834 micrometre fusion and indexed-watertightness validation",
+    "Stock CoACD closed-input meshes and eventual convex output, if the active run finishes",
+    "Six z-buffered geometry galleries and original LDraw dependency provenance"
+  ],
+  "mujoco_only_historical": [
+    "Completed original-versus-solid 100-brick dynamic comparison",
+    "Original-shell creep/contact-normal diagnostics and solver experiments",
+    "Stopped ten-pair settling-yield experiment",
+    "MuJoCo runtime/binary states and legacy admission timings"
+  ],
+  "bulk_catalog": "Never launched; explicitly on hold because nonprismatic slab variants increase hull count.",
+  "dirty_checkout_not_owned": ["uv.lock relative exclude-newer-span change", "MUJOCO_LOG.TXT", "rust/legophys/demo-output/"],
+  "production_data": "Unchanged"
+}
