@@ -315,6 +315,39 @@ pub(super) fn geometry_linear_modes(robot:&mut Robot,packet:&serde_json::Value,p
     normal_block::test_config(true);qualified
 }
 
+// Falsifier harness only: classification metadata never reaches the solver.
+// Malformed boundary packets do not enter a native sweep or trial-state apply.
+pub(super) fn geometry_boundary(robot:&mut Robot,packet:&serde_json::Value,path:&std::path::Path,law_control:bool)->serde_json::Value{
+    use std::io::Write;
+    let mut output=std::fs::OpenOptions::new().write(true).create_new(true).open(path).unwrap();
+    let bodies=load_numeric(robot,packet);let target=robot.rows[0].slot.1;assert!(!robot.legacy);
+    normal_block::test_config(false);angular_block::configure(false);active_chart::configure(false);
+    let structural=active_chart::geometry_structural(&robot.rows,&bodies[target]);
+    let initial=law_control.then(||active_chart::current_check(&robot.rows,&bodies[target],robot.dq).0);
+    let report=active_chart::solve_geometry_modes(&robot.rows,&bodies[target],robot.dq,253);
+    let applicable=report.traces.iter().any(|t|t["geometry_applicable"]==true);
+    let final_map=law_control.then(||active_chart::current_check(&robot.rows,&bodies[target],robot.dq).0);
+    let proposal=report.solution.map(|s|{
+        let mut impulses=Vec::new();
+        for (r,(p,t)) in robot.rows.iter().zip(s.impulses){
+            if r.approach_speed>0.{impulses.push(r.normal.dot(&p));}
+            else{impulses.extend(p.iter().chain(t.iter()).copied());}
+        }
+        serde_json::json!({"schema":"original-mixed-root-numeric-witness-v1",
+            "impulses":bits(impulses),"generalized_velocity":bits(s.velocity.iter().copied()),
+            "candidate_original_map_norm":s.residual,"actual_native_verified":false})
+    });
+    let result=serde_json::json!({"schema":"geometry-factory-boundary-v1","source_label":packet["label"],
+        "structural_eligible":structural,"geometry_applicable":applicable,"mode_calls":report.calls,
+        "mode_traces":report.traces,"candidate_returned":proposal.is_some(),"proposal":proposal,
+        "initial_original_map_norm":initial,"final_original_map_norm":final_map,
+        "work_with_checks_and_native_reservation":report.calls+if law_control{3}else{0},
+        "native_reserved":law_control,"actual_native_attempted":false,
+        "original_pgs_sweeps":0,"world_steps":0,"state_or_impulse_applied":false});
+    output.write_all((serde_json::to_string_pretty(&result).unwrap()+"\n").as_bytes()).unwrap();
+    normal_block::test_config(true);result
+}
+
 fn bits(values: impl IntoIterator<Item=f64>) -> Vec<String> {
     values.into_iter().map(|x| format!("f64:{:016x}",x.to_bits())).collect()
 }

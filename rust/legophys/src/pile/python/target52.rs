@@ -254,6 +254,36 @@ fn original_pgs_single_path_cohort() {
 }
 
 #[test]
+#[ignore = "Frozen20 independent geometry-law falsifiers; no World integration"]
+fn geometry_independent_falsifier_cohort() {
+    let source=std::env::var("LEGOPHYS_GEOMETRY_FALSIFIER_SOURCES").unwrap();
+    let output=std::env::var("LEGOPHYS_GEOMETRY_FALSIFIER_OUTPUT").unwrap();
+    let source=std::path::Path::new(&source);let output=std::path::Path::new(&output);
+    std::fs::create_dir(output).expect("new immutable frozen falsifier directory");
+    let manifest:serde_json::Value=serde_json::from_str(&std::fs::read_to_string(source.join("population.json")).unwrap()).unwrap();
+    let cases=manifest["cases"].as_array().unwrap();assert_eq!(cases.len(),20);
+    let mut failures=Vec::new();
+    for case in cases {
+        let name=case["name"].as_str().unwrap();let kind=case["kind"].as_str().unwrap();
+        let packet:serde_json::Value=serde_json::from_str(&std::fs::read_to_string(source.join(format!("{name}-source.json"))).unwrap()).unwrap();
+        let (mut storage,_) = initial_world();println!("GEOMETRY_FALSIFIER_CASE {name} {kind}");
+        let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
+            let robot=storage.robot.as_mut().unwrap();let path=output.join(format!("{name}-report.json"));
+            if kind=="positive" {robot.reliability_geometry_linear_modes(&packet,&path)}
+            else {
+                let r=robot.reliability_geometry_boundary(&packet,&path,kind=="law_rejection");
+                !r["candidate_returned"].as_bool().unwrap()
+                    && r["structural_eligible"]==case["expected_structural"]
+                    && r["geometry_applicable"]==case["expected_geometry_applicable"]
+                    && r["mode_calls"]==case["expected_mode_calls"]
+            }
+        }));
+        if !matches!(result,Ok(true)){failures.push(name.to_owned());}
+    }
+    assert!(failures.is_empty(),"frozen20case independent geometry population failed: {failures:?}");
+}
+
+#[test]
 #[ignore = "Frozen finite geometry-linear modes; same13cases; original law and native check"]
 fn geometry_linear_modes_frozen_cohort() {
     let source=std::env::var("LEGOPHYS_PGS_TRACE_SOURCES").unwrap();
