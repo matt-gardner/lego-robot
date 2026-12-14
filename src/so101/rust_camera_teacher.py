@@ -84,17 +84,18 @@ def observe(root, frame_id, world, model, data, mapping):
     return record
 
 
-def _goal(model, data, world, skill, arguments, observation):
+def _goal(model, data, world, skill, arguments, observation, last_command=None):
     import mujoco as mj
     from scipy.optimize import least_squares
     current = np.asarray(world.joints())
+    command = np.asarray(last_command if last_command is not None else current)
     if skill == 'hold':
-        return current.copy()
+        return command.copy()
     if skill == 'gripper':
         delta = float(arguments['delta_rad'])
         if abs(delta) > .25:
             raise ValueError('one observed gripper adjustment is limited to0.25rad')
-        goal = current.copy(); goal[-1] += delta
+        goal = command.copy(); goal[-1] += delta
         if not model.jnt_range[5,0] <= goal[-1] <= model.jnt_range[5,1]:
             raise ValueError('gripper request outside unchanged limits')
         return goal
@@ -126,14 +127,14 @@ def _goal(model, data, world, skill, arguments, observation):
     else:
         raise ValueError('unknown bounded teacher skill')
     def residual(arm):
-        data.qpos[:6] = np.r_[arm,current[-1]]
+        data.qpos[:6] = np.r_[arm,command[-1]]
         mj.mj_kinematics(model,data); mj.mj_fwdPosition(model,data)
         return np.r_[(data.geom_xpos[fixed].mean(0)-desired)*100.,
                      (data.xmat[model.body('gripper').id].reshape(3,3)-rotation).ravel()]
     fit=least_squares(residual,current[:5],bounds=(model.jnt_range[:5,0]+1e-5,model.jnt_range[:5,1]-1e-5),max_nfev=100)
     if not fit.success or np.linalg.norm(residual(fit.x)[:3]) > .05:
         raise ValueError('bounded observed move has no accurate IK solution')
-    goal=np.r_[fit.x,current[-1]]
+    goal=np.r_[fit.x,command[-1]]
     if max(abs(goal[:5]-current[:5])) > .20:
         raise ValueError('observed move requires excessive joint jump')
     return goal
@@ -156,7 +157,14 @@ def act(root: Path, observed_frame: str, skill: str, arguments: dict, reason: st
     if digest(root/observation['wrist']) != observation['wrist_sha256']:
         raise ValueError('observed image hash mismatch')
     observation['_root']=root
-    start=np.asarray(world.joints()); goal=_goal(model,data,world,skill,arguments,observation)
+    start=np.asarray(world.joints())
+    previous_command=start.copy()
+    if events:
+        previous_rows=[json.loads(line) for line in (root/events[-1]['frames']).read_text().splitlines()]
+        previous_command=np.asarray(previous_rows[-1]['action']['joint_targets_rad'])
+    goal=_goal(model,data,world,skill,arguments,observation,previous_command)
+    if skill != 'gripper':
+        start[-1]=previous_command[-1]  # Preserve commanded pinch; do not silently release on arm motion.
     duration=float(arguments.get('duration_s',.6))
     if not .1 <= duration <= 1.5:
         raise ValueError('one teacher decision duration limited to0.1..1.5seconds')
