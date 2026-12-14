@@ -2066,6 +2066,7 @@ The teacher directory also stores `events.jsonl` and the command images.
 Observations include a calibrated `tool_closeup` camera that follows the tool and looks across
 the jaws, plus `jaw_gap_mm` and per-jaw object/table touch flags in the status. By default every
 observation image redraws the target's current planner box (`sim_skills.draw_role_box`, shared
-with review videos); `--no-target-overlay` shows it only in the initial command images.
+with review videos); `--target-overlay overview` draws it on the overview camera only, and
+`--target-overlay none` (or `--no-target-overlay`) shows it only in the initial command images.
 `<run>/comparison.json` (`schema_version` 1) summarizes every task's runs for the Review tab.
 `summarize` rebuilds it.

@@ -62,6 +62,20 @@ def test_draw_role_box_marks_visible_and_missing_targets():
     assert missing[440:, 400:].any() and not missing[:400].any()
 
 
+def test_overlay_cameras_limits_target_box_to_selected_views():
+    from so101.sim_skills import SkillArm
+    arm = object.__new__(SkillArm)
+    arm.overlay, arm.overlay_cameras = [("object", "t")], {"overview"}
+    arm.render = lambda name: np.zeros((480, 640, 3), np.uint8)
+    arm.tool_pose = lambda: {"position_m": [0., 0., 0.]}
+    arm.pinhole = lambda name: type("V", (), {"project": lambda self, point: (320., 240.)})()
+    seen = []
+    arm.entity_box = lambda name, entity: seen.append(name) or {"visible": False}
+    arm.annotated_jpeg("overview")
+    arm.annotated_jpeg("closeup")
+    assert seen == ["overview"]
+
+
 def test_budget_bounds():
     TeacherBudget().validate()
     with pytest.raises(ValueError):

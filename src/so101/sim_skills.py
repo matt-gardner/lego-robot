@@ -292,6 +292,8 @@ class SkillArm:
         self.stopped = False
         # (role, entity) pairs re-detected and drawn on every observation image.
         self.overlay: list[tuple[str, str]] = []
+        # Cameras that receive the overlay; None means every camera.
+        self.overlay_cameras: set[str] | None = None
 
     def close(self) -> None:
         for renderer in (self.view, self.label):
@@ -361,7 +363,8 @@ class SkillArm:
 
     def annotated_jpeg(self, name: str, boxes: list[tuple[str, dict]] | None = None) -> bytes:
         if boxes is None:
-            boxes = [(role, self.entity_box(name, entity)) for role, entity in self.overlay]
+            overlay = self.overlay if self.overlay_cameras is None or name in self.overlay_cameras else []
+            boxes = [(role, self.entity_box(name, entity)) for role, entity in overlay]
         image = cv2.cvtColor(self.render(name), cv2.COLOR_RGB2BGR)
         height, width = image.shape[:2]
         def text(label: str, at: tuple[int, int], color=(0, 0, 0), scale=.38) -> None:
