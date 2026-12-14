@@ -107,6 +107,13 @@ def _goal(model, data, world, skill, arguments, observation, last_command=None):
         if delta.shape != (3,) or not np.isfinite(delta).all() or np.linalg.norm(delta) > .010001:
             raise ValueError('one observed Cartesian adjustment limited to10mm')
         desired = point+delta
+    elif skill == 'rotate_wrist':
+        axis=np.asarray(arguments['local_axis'],dtype=float);angle=float(arguments['angle_rad'])
+        if axis.shape != (3,) or not np.isfinite(axis).all() or abs(np.linalg.norm(axis)-1.) > 1e-8 or not math.isfinite(angle) or abs(angle)>.10:
+            raise ValueError('one observed wrist attitude adjustment limited to0.10rad about a unit local axis')
+        quaternion=np.empty(4);local=np.empty(9)
+        mj.mju_axisAngle2Quat(quaternion,axis,angle);mj.mju_quat2Mat(local,quaternion)
+        rotation=rotation@local.reshape(3,3);desired=point.copy()
     elif skill == 'camera_pixel':
         from so101.rust_wrist_labels import unproject_pixel
         uv = np.asarray(arguments['uv_normalized'], dtype=float)
@@ -132,7 +139,8 @@ def _goal(model, data, world, skill, arguments, observation, last_command=None):
         return np.r_[(data.geom_xpos[fixed].mean(0)-desired)*100.,
                      (data.xmat[model.body('gripper').id].reshape(3,3)-rotation).ravel()]
     fit=least_squares(residual,current[:5],bounds=(model.jnt_range[:5,0]+1e-5,model.jnt_range[:5,1]-1e-5),max_nfev=100)
-    if not fit.success or np.linalg.norm(residual(fit.x)[:3]) > .05:
+    error=residual(fit.x)
+    if not fit.success or np.linalg.norm(error[:3]) > .05 or (skill=='rotate_wrist' and np.linalg.norm(error[3:])>.08):
         raise ValueError('bounded observed move has no accurate IK solution')
     goal=np.r_[fit.x,command[-1]]
     if max(abs(goal[:5]-current[:5])) > .20:
@@ -156,29 +164,51 @@ def act(root: Path, observed_frame: str, skill: str, arguments: dict, reason: st
         observation=json.loads(observation_path.read_text())
     if digest(root/observation['wrist']) != observation['wrist_sha256']:
         raise ValueError('observed image hash mismatch')
-    observation['_root']=root
-    start=np.asarray(world.joints())
-    previous_command=start.copy()
-    if events:
-        previous_rows=[json.loads(line) for line in (root/events[-1]['frames']).read_text().splitlines()]
-        previous_command=np.asarray(previous_rows[-1]['action']['joint_targets_rad'])
-    goal=_goal(model,data,world,skill,arguments,observation,previous_command)
-    if skill != 'gripper':
-        start[-1]=previous_command[-1]  # Preserve commanded pinch; do not silently release on arm motion.
-    duration=float(arguments.get('duration_s',.6))
-    if not .1 <= duration <= 1.5:
-        raise ValueError('one teacher decision duration limited to0.1..1.5seconds')
-    intervals=max(1,math.ceil(duration*10)); ticks=round(.1/world.dt)
-    for index in range(1,intervals+1):
-        data.qpos[:6]=start+(goal-start)*index/intervals
-        mj.mj_kinematics(model,data);mj.mj_fwdPosition(model,data)
-        if robot_table_clearance(model,data)['minimum_clearance_m'] < .0005:
-            raise ValueError('planned teacher move would violate whole-arm table clearance; no motion executed')
+    if number>int(scene.get('decision_limit',32)):
+        raise ValueError('bounded teacher decision limit reached; no motion executed')
+    aux=[]
+    for frame in arguments.get('observed_aux_frames',[]):
+        path=root/f'{frame}.json';metadata=json.loads(path.read_text())
+        if metadata['native_tick']!=world.tick or digest(root/metadata['image'])!=metadata['sha256']:
+            raise ValueError('auxiliary inspected image does not match the current state')
+        aux.append({'frame_id':frame,'image_sha256':metadata['sha256'],'metadata_sha256':digest(path)})
     folder=root/f'decision-{number:03d}';folder.mkdir(exist_ok=False)
     decision={'decision_id':number,'observed_frame_id':observed_frame,'observed_wrist_sha256':observation['wrist_sha256'],
+        'observed_aux_frames':aux,'input_state_tick':world.tick,'input_state_time_s':world.time,
         'skill':skill,'arguments':arguments,'public_reason':reason,'teacher':'Oxide LM inspecting actual camera images',
-        'no_object_pose_used_for_teacher_selection':True,'motor_time_pauses_do_not_advance_simulation':True}
+        'source_sha256':digest(Path(__file__)),'no_object_pose_used_for_teacher_selection':True,
+        'motor_time_pauses_do_not_advance_simulation':True}
     write_new(folder/'decision.json',decision)
+    observation['_root']=root
+    try:
+        start=np.asarray(world.joints());previous_command=start.copy()
+        if events:
+            previous_rows=[json.loads(line) for line in (root/events[-1]['frames']).read_text().splitlines()]
+            previous_command=np.asarray(previous_rows[-1]['action']['joint_targets_rad'])
+        elif scene.get('continuation_initial_command'):
+            previous_command=np.asarray(scene['continuation_initial_command'])
+        goal=_goal(model,data,world,skill,arguments,observation,previous_command)
+        if skill != 'gripper':
+            start[-1]=previous_command[-1]
+        duration=float(arguments.get('duration_s',.6))
+        if not .1 <= duration <= 1.5:
+            raise ValueError('one teacher decision duration limited to0.1..1.5seconds')
+        intervals=max(1,math.ceil(duration*10)); ticks=round(.1/world.dt)
+        minimum=math.inf
+        for index in range(1,intervals+1):
+            data.qpos[:6]=start+(goal-start)*index/intervals
+            mj.mj_kinematics(model,data);mj.mj_fwdPosition(model,data)
+            minimum=min(minimum,robot_table_clearance(model,data)['minimum_clearance_m'])
+            if minimum < .0005:
+                raise ValueError('planned teacher move would violate whole-arm table clearance; no motion executed')
+        write_new(folder/'bounded-plan.json',{'joint_targets_rad':goal.tolist(),'previous_command':previous_command.tolist(),
+            'minimum_full_arm_table_clearance_m':minimum,'intervals':intervals,'intention_is_not_executed_outcome':True})
+    except (ValueError,KeyError) as error:
+        rejected={'decision_id':number,'status':'rejected_before_motion','skill':skill,'error':str(error),
+            'tick':world.tick,'time_s':world.time,'native_ticks_executed':0,'observed_frame_id':observed_frame}
+        write_new(folder/'result.json',rejected)
+        with (root/'teacher-events.jsonl').open('a') as stream:stream.write(canonical(rejected)+'\n')
+        raise
     if skill=='hold': world.configure_settlement(1.,.0001)
     rows=[];status='completed'
     with (folder/'frames.jsonl').open('x') as stream:
@@ -217,13 +247,66 @@ def act(root: Path, observed_frame: str, skill: str, arguments: dict, reason: st
             'settled': result['settlement']['settled'] if result['settlement'] else None}
 
 
+def continue_attempt(parent: Path, root: Path, expected_parent_sha256: str):
+    """Explicit failed-attempt continuation at the exact same state, never a clean reset."""
+    import mujoco as mj
+    from legophys import World
+    manifest=parent/'manifest-teacher-attempt-001.json'
+    if digest(manifest)!=expected_parent_sha256:
+        raise ValueError('parent attempt manifest hash mismatch')
+    identity=runtime_identity()
+    if identity['package_version']!='0.4.0' or identity['native_sha256']!=NATIVE_SHA:
+        raise ValueError('continuation requires the exact pinned0.4build')
+    scene=json.loads((parent/'scene.json').read_text())
+    events=[json.loads(line) for line in (parent/'teacher-events.jsonl').read_text().splitlines()]
+    completed=[event for event in events if event['status']=='completed']
+    last=completed[-1];snapshot=parent/last['snapshot']
+    if digest(snapshot)!=last['snapshot_sha256'] or digest(Path(scene['scene_xml_path']))!=scene['scene_xml_sha256']:
+        raise ValueError('continuation snapshot/scene hash mismatch')
+    world=World.restore(snapshot.read_bytes())
+    root.mkdir(parents=True,exist_ok=False)
+    copied=root/'initial.snapshot04';copied.write_bytes(snapshot.read_bytes());copied.chmod(0o644)
+    prior_rows=[json.loads(line) for line in (parent/last['frames']).read_text().splitlines()]
+    scene.update(initial_snapshot={'path':'initial.snapshot04','sha256':digest(copied)},initial_state=capture_state(world),
+        continuation_parent={'manifest':str(manifest),'sha256':expected_parent_sha256,
+            'qualification_sha256':digest(parent/'qualification-teacher.json'),'reset_performed':False,
+            'starting_tick':world.tick,'failed_prefix_must_remain_in_population':True},
+        continuation_initial_command=prior_rows[-1]['action']['joint_targets_rad'],decision_limit=12)
+    model=mj.MjModel.from_xml_path(scene['scene_xml_path']);data=mj.MjData(model)
+    observation=observe(root,'observation-000',world,model,data,scene['mapping'])
+    apply_state(model,data,capture_state(world),scene['mapping'])
+    camera=mj.MjvCamera();camera.lookat[:]=[.22,0,.025];camera.distance=.18;camera.azimuth=90;camera.elevation=-8
+    renderer=mj.Renderer(model,height=480,width=640)
+    try:
+        renderer.update_scene(data,camera=camera);side=root/'observation-000-side-contact.png';_png(side,renderer.render())
+    finally:renderer.close()
+    write_new(root/'observation-000-side-contact.json',{'frame_id':'observation-000-side-contact',
+        'native_tick':world.tick,'time_s':world.time,'image':side.name,'sha256':digest(side),
+        'camera':{'kind':'fixed-workspace-side-review','lookat_m':[.22,0,.025],'distance_m':.18,
+                  'azimuth_deg':90,'elevation_deg':-8,'width':640,'height':480},
+        'purpose':'Inspect actual fingertip attitude/height before recovery motion, no object-pose target selection',
+        'physics_advanced':False,'review_only':True})
+    scene['observations']=[observation];write_new(root/'scene.json',scene)
+    return {'status':'continuation_paused_before_any_new_motion','tick':world.tick,'time_s':world.time,
+        'wrist':str(root/observation['wrist']),'overview':str(root/observation['overview']),'side':str(side),
+        'parent_failed_attempt_preserved':True,'reset_performed':False}
+
+
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--root',type=Path,required=True);parser.add_argument('--observed-frame',required=True)
-    parser.add_argument('--skill',choices=['hold','cartesian_delta','camera_pixel','gripper'],required=True)
-    parser.add_argument('--arguments',required=True);parser.add_argument('--reason',required=True)
+    parser.add_argument('--root',type=Path,required=True);parser.add_argument('--observed-frame')
+    parser.add_argument('--continue-from',type=Path);parser.add_argument('--expected-parent-sha256')
+    parser.add_argument('--skill',choices=['hold','cartesian_delta','camera_pixel','gripper','rotate_wrist'])
+    parser.add_argument('--arguments');parser.add_argument('--reason')
     args=parser.parse_args(argv)
-    print(json.dumps(act(args.root,args.observed_frame,args.skill,json.loads(args.arguments),args.reason),indent=2))
+    if args.continue_from:
+        if not args.expected_parent_sha256:parser.error('continuation requires exact parent manifest SHA')
+        result=continue_attempt(args.continue_from,args.root,args.expected_parent_sha256)
+    else:
+        if not all((args.observed_frame,args.skill,args.arguments,args.reason)):
+            parser.error('a fresh observed frame, skill, arguments and public reason are required')
+        result=act(args.root,args.observed_frame,args.skill,json.loads(args.arguments),args.reason)
+    print(json.dumps(result,indent=2))
 
 
 if __name__=='__main__':main()
