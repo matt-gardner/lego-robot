@@ -4,6 +4,107 @@ This is a **staged migration**, not a canonical catalog replacement. Rust is the
 dynamics engine. MJCF is decoded as historical geometry/inertial data only; the
 converter and its Rust checks never call `mj_step`.
 
+## Focused source-reference correction (release 007)
+
+**Current combined staged evidence: `DATA/outputs/rust-catalog-v1/release-007/`.**
+Releases 004 and 005 remain immutable historical records. Release 007 repeats
+exactly the existing 48-part cohort under a new pinned configuration; it is not
+a new blind catalog expansion. No canonical asset or pointer was changed.
+
+The new **opt-in** `--source-primitive-material` reference applies only to the
+pinned source identities for **3001 and 3020**. All other parts retain the prior
+raw-surface check and quarantine decisions. It does not relax the 110 um
+boundary threshold, ignore tiny holes, use converted output as the reference,
+or establish a general LDraw solid/annulus decoder.
+
+### Root cause, independently measured
+
+For **each** of the original 3001 and 3020 visual meshes:
+
+* Exactly **224 unmatched source triangle edges** occur: **128** on the eight
+  stud attachment loops and **96** on the three tubes' inner/outer attachment
+  loops. The positive primitives are uncapped at their shell attachments while
+  the shell planes are uncut. These are rendering surfaces, not a closed volume
+  boundary suitable for arbitrary-direction winding sections.
+* At a labelled tube-wall material point, raw source X/Z sections say material
+  but Y says air. Independent solid-angle winding is noninteger: approximately
+  **1.02517** for 3001 and **0.93118** for 3020, rather than one. The tube bore
+  remains air in all three raw sections. Thus changing a tolerance cannot fix
+  the reference ambiguity.
+* A source-derived rectangular shell has **zero planar symmetric-difference
+  error** against every residual source face. The reference closes eight
+  positive stud primitives and three **annular**, not solid-cylinder, tube
+  primitives at their proven planar attachments. It uses the actual hashed
+  source 16-facet radial profile and composed affine transforms, not fitted
+  circles and not the candidate collision cells.
+* The resulting independent closed reference has **zero unmatched or
+  nonmanifold edges**, exact 0/1 winding at all nine labelled material/air
+  probes, and matching X/Y/Z material membership. All source root, relevant
+  primitive, cap and 3001 subpart hashes are guarded. Changed/unknown source
+  identities, shears, feature counts, attachments, or shell coverage fail.
+
+The reference is a positive-component union with an explicit box-difference
+shell; it preserves tube bores and the open underside. Added internal
+attachment caps close the positive components for material classification;
+they do not add solid disks across the bores. This narrow semantic contract
+is not silently inferred for unrelated primitives or other catalog parts.
+
+Evidence and the source-Y section diagram are under
+`DATA/outputs/rust-catalog-v1/reference-diagnosis-v1/`, including
+`boundary-incidence.json` and `source-y-sections.png`.
+
+### Measured before/after, with physics kept separate
+
+The **same 61 collision cells** per part pass the independent closed-reference
+three-axis geometry comparison at about **5e-13 m** sampled boundary error;
+there are no sampled hole/empty/material/reference failures. Both assets retain
+`validation.raw_surface_comparison.status: "failed"`, while the explicit
+`material_reference` and `material_probes` identify why the new source-semantic
+reference is admissible. Coverage additionally names `material_reference` and
+`raw_surface_comparison`; old rows/receipts are not rewritten.
+
+* **3020:** geometry and imported mass/COM/inertia pass; the unchanged pinned
+  Rust 0.3 engine's 3 s, 4 mm-gap upright drop settles, with roughly -5 um
+  terminal tabletop gap. It is newly `staged_checked` for this scoped trial.
+* **3001:** geometry and imported mass/COM/inertia pass, **but the Rust 0.3
+  dynamics check fails badly**: approximately 0.223 m lateral displacement,
+  0.075 m path motion in the last second, and -0.159 mm terminal support gap.
+  The engine reports a peak solver-depth value around **0.569 m**; that proxy
+  is not asserted to be actual geometric penetration. The failure reproducer
+  was sent to the physics worker. It remains **`rust_check_failed`**, not a
+  qualified part. Do not substitute the special native-3001 benchmark or
+  silently upgrade the wheel to turn this into a pass.
+
+Combined release-007 outcomes: **48 / 5,538** XML candidates attempted;
+**15 staged checked, 27 geometry failures, 2 Rust drop failures, 4 ambiguous
+source rejections**. The other **5,490 XML candidates remain pending**. The
+full denominator remains **24,985**, including **19,447 source-only entries**
+unsupported by this v1 XML path. No new direct-source-only migration is claimed.
+
+Standalone regressions construct the shell/studs/annuli independently of
+candidate cells, admit a sound independently assembled compound, reject a
+filled central bore without changing external bounds, and reject a 1 mm
+subpart translation. Actual-source regressions reproduce the raw disagreement
+and corrected occupancy for both pinned parts. The comprehensive scoped run is:
+
+```sh
+RUST_CATALOG_SOURCE="$DATA/lego-canonical/pieces" \
+RUST_CATALOG_STAGING="$DATA/outputs/rust-catalog-v1/release-007" \
+  PYTHONPATH=src /workspace/lego-catalog-venv/bin/python -m pytest -q \
+  tests/test_rust_catalog.py tests/test_compact_solid_collision.py tests/test_review_geometry.py
+```
+
+Forty tests pass with the real source, staged hashes and pinned Rust extension.
+The two new actual-source regressions are explicitly skipped without
+`RUST_CATALOG_SOURCE`; synthetic controls still run. Broader layered-regression
+collection remains blocked by missing optional `cv2`, not reported as passing.
+
+For this commit, resume **007** with the same configuration, including
+`--source-primitive-material`; use `--limit 0` for verification only. Continuing
+004/005 requires the baseline converter commit `4ed0c5c`, not this changed
+configuration. Extending the semantic recipe to other parts requires new
+source-specific evidence first, not a broader name-based exception.
+
 ## Measured population and release
 
 Source: `DATA/lego-canonical/pieces/catalog.json`, SHA-256
@@ -22,9 +123,10 @@ Here `DATA=/mnt/dockyard/lego-robot-data`. The memory's older
 | Existing usable decomposed-solid candidates | 6 / 24,985 | Available sample XML **and** successful historical receipt; not yet admitted |
 | XML entries eligible for bounded reconstruction attempts | 5,538 / 24,985 | Eligibility is not geometric support or a successful rebuild |
 
-Authoritative staged output: **`DATA/outputs/rust-catalog-v1/release-004/`**.
+Baseline staged output: **`DATA/outputs/rust-catalog-v1/release-004/`** (see
+release 007 above for the focused source-reference update).
 No canonical asset, manifest, label, or pointer was changed. `prototype/`,
-`release-001/` and `release-002/`, and `release-003/` are retained experiments, not the current handoff.
+`release-001/` and `release-002/`, and `release-003/` are retained experiments, not qualified replacements.
 
 Release 004 attempted **24 / 5,538 XML candidates**, with:
 
@@ -185,7 +287,9 @@ used `--reconstruct --limit 24 --rust-check --preview` and 24 repeated `--part`
 arguments: `18654 2412a 2705 3020 3024 3039 3044a 3048a 3062b 3068b 3069a
 3069b 3070a 3070b 32523 3700 4070 5091 5092 584 6541 6881a 6934 u7019`.
 
-A continuation processes at most six **previously unattempted** XML candidates:
+Using the baseline `4ed0c5c` converter, a continuation would process at most six
+**previously unattempted** XML candidates (the current reference-fix checkout
+requires a new configuration/release as described above):
 
 ```sh
 PYTHONPATH=src /workspace/lego-catalog-venv/bin/python scripts/migrate_rust_catalog.py \

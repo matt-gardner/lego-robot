@@ -21,14 +21,15 @@ from so101.rust_catalog import atomic_json, digest, inventory, staging_lock
 
 
 def conversion_worker(catalog_root, entry, solid_root, destination, maximum_samples,
-                      reconstruction_slice_m, memory_mb):
+                      reconstruction_slice_m, memory_mb, source_primitive_material):
     import resource
     from so101.rust_catalog import convert_part
     try:
         limit = memory_mb*1024*1024
         resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
         part = convert_part(catalog_root, entry, solid_root, maximum_samples=maximum_samples,
-                            reconstruction_slice_m=reconstruction_slice_m)
+                            reconstruction_slice_m=reconstruction_slice_m,
+                            source_primitive_material=source_primitive_material)
         atomic_json(destination, {"ok": True, "part": part})
     except Exception as error:
         atomic_json(destination, {"ok": False, "error": f"{type(error).__name__}: {error}"})
@@ -40,7 +41,7 @@ def convert_bounded(args, entry, reconstruct):
         temporary.unlink()
     worker = multiprocessing.get_context("spawn").Process(target=conversion_worker, args=(
         args.catalog.parent, entry, args.solid_root, temporary, args.maximum_samples,
-        args.slice_m if reconstruct else None, args.memory_mb))
+        args.slice_m if reconstruct else None, args.memory_mb, args.source_primitive_material))
     worker.start()
     worker.join(args.timeout_s)
     if worker.is_alive():
@@ -70,6 +71,8 @@ def main(argv=None):
     p.add_argument("--preview", action="store_true")
     p.add_argument("--rust-check", action="store_true", help="Pinned generic loader required; only geometry-pass parts")
     p.add_argument("--reconstruct", action="store_true", help="Enable bounded reconstruction for remaining canonical XMLs")
+    p.add_argument("--source-primitive-material", action="store_true",
+                   help="Opt in to pinned 3001/3020 constructive material reference; retains raw comparison")
     p.add_argument("--slice-m", type=float, default=.00005)
     p.add_argument("--timeout-s", type=float, default=120.)
     p.add_argument("--memory-mb", type=int, default=2048)
@@ -84,6 +87,7 @@ def main(argv=None):
         "source_catalog_sha256": digest(args.catalog),
         "solid_catalog_sha256": digest(args.solid_root / "catalog.json"),
         "maximum_samples": args.maximum_samples, "reconstruct": args.reconstruct,
+        "source_primitive_material": args.source_primitive_material,
         "slice_m": args.slice_m, "timeout_s": args.timeout_s, "memory_mb": args.memory_mb,
         "layered_collision_sha256": digest(Path(rust_catalog.__file__).with_name("layered_collision.py")),
         "dependencies": {key: importlib.metadata.version(key) for key in ("numpy", "scipy", "shapely", "mujoco")}}
@@ -133,7 +137,9 @@ def main(argv=None):
                 row.update({"migration_status": "geometry_checked" if passed else "geometry_failed",
                     "reason": "sampled_geometry_only_Rust_validation_pending" if passed else "; ".join(part["validation"]["geometry"]["failures"]),
                     "source_reconstruction": part["representation"]["method"],
-                    "geometry_faithfulness": part["validation"]["geometry"]["status"]})
+                    "geometry_faithfulness": part["validation"]["geometry"]["status"],
+                    "material_reference": part["validation"].get("material_reference", {}).get("method", "raw_canonical_surface_sections"),
+                    "raw_surface_comparison": part["validation"].get("raw_surface_comparison", part["validation"]["geometry"])["status"]})
                 asset = f"parts/{part_id}/part.json"
                 atomic_json(args.output / asset, part)
                 result = {"fingerprint": fingerprint, "asset": asset, "asset_sha256": digest(args.output / asset)}

@@ -304,3 +304,135 @@ def test_conversion_checks_canonical_identity_before_geometry(tmp_path, mutation
         entry["assets"][0]["sha256"] = digest(path)
     with pytest.raises(UnsupportedPart, match=reason):
         convert_part(tmp_path, entry, tmp_path / "solids")
+
+
+def constructive_fixture():
+    """Independent CAD-style shell+radial fixtures; no converted input reference."""
+    from so101.rust_catalog import _shell_faces, _closed_shell_triangles, _closed_radial_primitive
+    profile = np.array([[np.cos(a), np.sin(a)] for a in np.arange(16)*2*np.pi/16])
+    outer = [[-.016, -.008, -.0096], [.016, .008, 0.]]
+    cavity = [[-.0144, -.0064, -.0096], [.0144, .0064, -.0016]]
+    features = []
+    for x in (-.012, -.004, .004, .012):
+        for y in (-.004, .004):
+            features.append({"origin_m": [x, y, 0.], "basis_m_per_ldu": (np.asarray(FRAME)*LDU).tolist(),
+                             "outer_radius_ldu": 6., "inner_radius_ldu": 0.})
+    for x in (-.008, 0., .008):
+        features.append({"origin_m": [x, 0., -.0016],
+                         "basis_m_per_ldu": (np.asarray(FRAME) @ np.diag([1., -5., 1.])*LDU).tolist(),
+                         "outer_radius_ldu": 8., "inner_radius_ldu": 6.})
+    reference = {"outer_bounds_m": outer, "cavity_bounds_m": cavity,
+                 "features": features, "source_radial_profile_xz": profile.tolist()}
+    reference["triangles"] = np.concatenate([_closed_shell_triangles(_shell_faces(outer, cavity)),
+        *[_closed_radial_primitive(profile, feature) for feature in features]])
+    # Candidate assembled independently from five rectangular slabs, eight
+    # polygonal stud prisms and forty-eight convex annulus sectors.
+    candidates = []
+    def cell(low, high):
+        points = np.array([[x, y, z] for x in (low[0], high[0]) for y in (low[1], high[1]) for z in (low[2], high[2])])
+        candidates.append({"kind": "convex_hull", "vertices_m": points.tolist(), "pose": copy.deepcopy(IDENTITY)})
+    cell([-.016, -.008, -.0016], [.016, .008, 0.])
+    for low, high in ((-.016, -.0144), (.0144, .016)):
+        cell([low, -.008, -.0096], [high, .008, -.0016])
+    for low, high in ((-.008, -.0064), (.0064, .008)):
+        cell([-.0144, low, -.0096], [.0144, high, -.0016])
+    for x in (-.012, -.004, .004, .012):
+        for y in (-.004, .004):
+            points = np.array([[x+a*.0024, y+b*.0024, z] for z in (0., .0016) for a, b in profile])
+            candidates.append({"kind": "convex_hull", "vertices_m": points.tolist(), "pose": copy.deepcopy(IDENTITY)})
+    for x in (-.008, 0., .008):
+        for i in range(16):
+            quad = np.array([profile[i]*.0032, profile[(i+1)%16]*.0032,
+                             profile[(i+1)%16]*.0024, profile[i]*.0024])
+            points = np.array([[x+a, b, z] for z in (-.0096, -.0016) for a, b in quad])
+            candidates.append({"kind": "convex_hull", "vertices_m": points.tolist(), "pose": copy.deepcopy(IDENTITY)})
+    return reference, candidates
+
+
+def test_constructive_reference_passes_independently_assembled_sound_material():
+    from so101.rust_catalog import constructive_contains, material_reference_audit, _solid_angle_winding
+    reference, candidates = constructive_fixture()
+    result = validate_geometry(candidates, reference["triangles"])
+    assert result["status"] == "passed_sampled", result["failures"]
+    audit = material_reference_audit(reference, reference["triangles"], candidates)
+    assert audit["status"] == "passed", audit
+    _, indices = np.unique(np.round(reference["triangles"].reshape(-1, 3), 12), axis=0, return_inverse=True)
+    faces = indices.reshape(-1, 3)
+    edges = np.sort(np.concatenate((faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]])), axis=1)
+    _, counts = np.unique(edges, axis=0, return_counts=True)
+    assert np.all(counts == 2), "every reference component must actually be closed"
+    assert constructive_contains(reference, [[.0028, -.000111, -.0056], [.000111, .000111, -.0056]]) == [True, False]
+    for p in audit["probes"]:
+        assert _solid_angle_winding(reference["triangles"], p["point_m"]) == pytest.approx(int(p["expected_material"]), abs=1e-10)
+        assert set(p["closed_reference_section_material"].values()) == {p["expected_material"]}
+
+
+def test_constructive_reference_rejects_filled_bore_without_bbox_change():
+    from so101.rust_catalog import material_reference_audit
+    reference, candidates = constructive_fixture()
+    # Fill just the central tube with a solid prism, not the whole part hull.
+    profile = np.asarray(reference["source_radial_profile_xz"])
+    fill = np.array([[a*.0024, b*.0024, z] for z in (-.0096, -.0016) for a, b in profile])
+    candidates.append({"kind": "convex_hull", "vertices_m": fill.tolist(), "pose": copy.deepcopy(IDENTITY)})
+    result = validate_geometry(candidates, reference["triangles"])
+    assert result["status"] == "failed"
+    assert result["axes"]["Z"]["hole_count_mismatch_samples"] > 0
+    audit = material_reference_audit(reference, reference["triangles"], candidates)
+    assert audit["status"] == "failed"
+    assert next(p for p in audit["probes"] if p["label"] == "tube_bore_air")["candidate_material"]
+
+
+def test_constructive_reference_rejects_wrong_subpart_translation():
+    from so101.rust_catalog import material_reference_audit
+    reference, candidates = constructive_fixture()
+    # Move the central tube only; the whole-part bounds do not change.
+    for candidate in candidates[13+16:13+32]:
+        candidate["pose"]["xyz"][0] += .001
+    result = validate_geometry(candidates, reference["triangles"])
+    assert result["status"] == "failed"
+    assert max(a["maximum_sampled_boundary_error_m"] for a in result["axes"].values()) > .00011
+    assert material_reference_audit(reference, reference["triangles"], candidates)["status"] == "failed"
+
+
+def test_constructive_reference_contract_is_not_arbitrary_part_name_or_hash(tmp_path):
+    from so101.rust_catalog import source_primitive_reference
+    with pytest.raises(UnsupportedPart, match="no source-primitive material contract"):
+        source_primitive_reference(tmp_path, {"part_id": "3001", "source": {"sha256": "0"*64}})
+
+
+@pytest.mark.parametrize("part_id", ["3001", "3020"])
+def test_actual_source_reference_discrepancy_and_corrected_material(part_id):
+    import os
+    from so101.rust_catalog import convert_part, source_primitive_reference
+    path = os.environ.get("RUST_CATALOG_SOURCE")
+    if path is None:
+        pytest.skip("set RUST_CATALOG_SOURCE for pinned real LDraw reference regression")
+    root = Path(path)
+    entries = json.loads((root / "catalog.json").read_text())["parts"]
+    entry = next(p for p in entries if p["part_id"] == part_id)
+    part = convert_part(root, entry, Path(__file__).resolve().parents[1] / "outputs/solid_catalog_sample_v5",
+                        reconstruction_slice_m=.00005 if part_id == "3001" else None,
+                        source_primitive_material=True)
+    check = part["validation"]
+    assert check["raw_surface_comparison"]["status"] == "failed"
+    assert check["geometry"]["status"] == "passed_sampled", check["geometry"]["failures"]
+    assert check["material_probes"]["status"] == "passed"
+    assert check["material_reference"]["shell_surface_symmetric_difference_m2"] < 1e-16
+    assert len(check["material_reference"]["features"]) == 11
+    tube = next(p for p in check["material_probes"]["probes"] if p["label"] == "tube_wall")
+    assert tube["raw_surface_section_material"] == {"X": True, "Y": False, "Z": True}
+    assert abs(tube["raw_surface_solid_angle_winding"]-1) > .01
+    assert tube["closed_reference_solid_angle_winding"] == pytest.approx(1., abs=1e-10)
+    assert tube["closed_reference_section_material"] == {"X": True, "Y": True, "Z": True}
+    # Source identity is checked before interpreting primitive semantics.
+    wrong = copy.deepcopy(entry)
+    wrong["source"]["sha256"] = "0"*64
+    with pytest.raises(UnsupportedPart): source_primitive_reference(root, wrong)
+
+
+def test_constructive_contract_refuses_changed_dependency_before_geometry(tmp_path, monkeypatch):
+    import so101.rust_catalog as catalog
+    tree = {"dependencies": [{"path": "source/ldraw/p/stud.dat", "sha256": "0"*64}], "references": []}
+    monkeypatch.setattr(catalog, "provenance_tree", lambda *_: tree)
+    with pytest.raises(UnsupportedPart, match="constructive primitive identity"):
+        catalog.source_primitive_reference(tmp_path, {"part_id": "3001", "source": {"sha256": catalog.CONSTRUCTIVE_ROOTS["3001"]}})
