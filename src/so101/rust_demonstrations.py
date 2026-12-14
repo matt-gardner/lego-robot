@@ -503,7 +503,7 @@ def collect_trace_seed(trace_path: Path, output: Path, *, max_frames: int = 120,
 
 
 def summarize_run(root: Path, validation_fraction: float = .2, salt: str = "rust-v1") -> dict:
-    episodes, qualifications, paths = [], [], {}
+    episodes, qualifications, paths, artifacts = [], [], {}, {}
     incomplete = []
     folders = list((root / "episodes").glob("*")) + list((root / "preflight-rejections").glob("*"))
     for folder in sorted(folders):
@@ -524,6 +524,12 @@ def summarize_run(root: Path, validation_fraction: float = .2, salt: str = "rust
         episodes.append(episode)
         qualifications.append(recomputed)
         paths[episode["episode_id"]] = str((folder / "episode.json").relative_to(root))
+        artifacts[episode["episode_id"]] = {}
+        for name in ("episode.json", "frames.jsonl", "qualification.json", "initial.snapshot"):
+            path = folder / name
+            if path.exists():
+                artifacts[episode["episode_id"]][name] = {
+                    "path": str(path.relative_to(root)), "sha256": digest(path)}
     split = family_split(episodes, validation_fraction, salt)
     reasons = Counter(reason for q in qualifications for reason in q["reasons"])
     # This is an explicit numerical benchmark subset, not admission. Physical
@@ -544,7 +550,7 @@ def summarize_run(root: Path, validation_fraction: float = .2, salt: str = "rust
               "positive_sft_candidates": positive, "failed_attempts_for_evaluation_recovery": failures,
               "preflight_rejected_not_usable_tasks": rejected_ids,
               "success_scope": "numerically qualified approach/closure hold only, not unsupported lift/full task",
-              "source_family_split": split, "paths": paths}
+              "source_family_split": split, "paths": paths, "artifacts": artifacts}
     summary = {"schema": SCHEMA, "benchmark_only": True, "completed_episodes": len(episodes),
                "completed_attempts": len(episodes),
                "trajectory_episodes": len(episodes)-len(rejected_ids),
