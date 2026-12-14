@@ -576,6 +576,17 @@ rad/s. Active collection remains unchanged04; next eligibility/degeneracy/law-mo
 falsifiers need a separate frozen phase before execution. Exact-native snapshot
 isolation remains mandatory; numeric row protocols are not World snapshots.
 
+`GEOMETRY_FALSIFIER_PLAN.md` (f33dcf8) additionally freezes20independent analytic/
+boundary controls of the UNCHANGED finite solver. All20native expectations pass:
+six articulated positives (native norm≤3.568e-15), two torsion-saturated original-
+law cases correctly reject this torsion-sticking branch, and twelve structural/
+basis falsifiers reject without force trials. `GEOMETRY_FALSIFIER_OUTCOME.md`
+preserves the initial NumPy import failure and initial reporterRED15/20 from
+missing early-audit JSON fields. Reporter-only schema reconciliation records
+five source-derived setup counts, new20/20NUMERIC_ONLY receipt; NO native rerun.
+Current ordinary python population is49PASS17ignored (same49default tests).
+This broader control evidence still authorizes no World/task/runtime adoption.
+
 ### Opt-in motion-window settlement (0.3)
 
 ```python
