@@ -24,7 +24,7 @@ def test_render_routes_explicit_backend_and_preserves_cpu_default(
     }))
     selected = []
 
-    def render(path, output, model_root, rgb_renderer):
+    def render(path, output, model_root, rgb_renderer, roots):
         selected.append((path, rgb_renderer))
         return {"source": str(output)}
 
@@ -191,3 +191,69 @@ def test_resume_preserves_completed_families_and_rejects_changed_intake(
         status = json.loads((output / "status.json").read_text())
         assert status["complete"] is True
         assert status["reports"] == [report]
+
+
+def test_render_rebases_recorded_paths_onto_a_relocated_data_root(tmp_path, monkeypatch):
+    recorded, local = tmp_path / "recorded", tmp_path / "host"
+    traces = local / "set/traces"
+    traces.mkdir(parents=True)
+    family = recorded / "set/families/pile_0001-abc"
+    trace = traces / "abc.json"
+    trace.write_text(json.dumps({"accepted": True, "entry": {"root": str(family)}}))
+    intake = local / "set/intake.json"
+    intake.write_text("{}")
+    status = traces / "status.json"
+    status.write_text(json.dumps({
+        "complete": True, "intake_sha256": sha256(intake),
+        "reports": [{"accepted": True, "trace": str(recorded / "set/traces/abc.json"),
+                     "trace_sha256": sha256(trace)}],
+    }))
+    seen = []
+
+    def render(path, output, model_root, rgb_renderer, roots):
+        seen.append((path, demonstrations.rebase(json.loads(path.read_text())["entry"]["root"], roots)))
+        return {"source": str(output)}
+
+    monkeypatch.setattr(demonstrations, "render_window", render)
+    argv = ["windows", "render", "--traces", str(status), "--intake", str(intake),
+            "--output", str(local / "set/collection"), "--model-root", str(tmp_path)]
+    monkeypatch.setattr("sys.argv", argv)
+    with pytest.raises(FileNotFoundError):
+        main()
+    monkeypatch.setattr("sys.argv", [*argv[:-2], "--output", str(local / "set/collection2"),
+                                     "--model-root", str(tmp_path),
+                                     "--data-root", str(local), "--recorded-data-root", str(recorded)])
+    main()
+    assert seen == [(trace, local / "set/families/pile_0001-abc")]
+
+
+def complete_collection(root):
+    episodes = []
+    for name, split in (("a", "train"), ("b", "validation")):
+        (root / name / "wrist").mkdir(parents=True)
+        (root / name / "wrist/000000.png").write_bytes(b"png")
+        episodes.append({"source": str(root / name), "split": split, "task": "grasp", "frames": 1})
+    (root / "collection.json").write_text(json.dumps({
+        "kind": "grasp-window-sft-v1", "status": "complete", "episodes": episodes,
+        "successful_episodes": [row["source"] for row in episodes], "success_scope": "windows",
+    }))
+
+
+def test_split_follows_episode_split_and_admission_requires_explicit_spot_check(tmp_path, monkeypatch):
+    complete_collection(tmp_path)
+    split = demonstrations.collection_split(tmp_path)
+    assert split["training"] == {"grasp": [str(tmp_path / "a")]}
+    assert split["validation"] == [str(tmp_path / "b")]
+    argv = ["windows", "admit", "--collection", str(tmp_path), "--reviewer", "matt",
+            "--frame", "a:wrist/000000.png"]
+    monkeypatch.setattr("sys.argv", argv)
+    with pytest.raises(ValueError, match="--spot-checked"):
+        main()
+    with pytest.raises(ValueError, match="does not exist"):
+        demonstrations.collection_admission(tmp_path, "matt", ["a:wrist/000009.png"], True)
+    assert not (tmp_path / "admission.json").exists()
+    monkeypatch.setattr("sys.argv", [*argv, "--spot-checked"])
+    main()
+    receipt = json.loads((tmp_path / "admission.json").read_text())
+    assert receipt["training_admission"] is True and receipt["reviewer"] == "matt"
+    assert [row["image"] for row in receipt["reviewed_frames"]] == ["wrist/000000.png"]

@@ -102,18 +102,18 @@ def load_native_pool(path: Path, excluded_families: set[str]) -> dict[str, list[
     return episodes
 
 
-def portable_visual_xml(pile_root: Path) -> str:
-    """Pile XML whose stale absolute robot meshdir resolves to the canonical robot assets.
+def portable_visual_xml(pile_root: Path, model_root: Path) -> str:
+    """Pile XML whose stale absolute robot meshdir resolves to ``model_root/assets``.
 
-    Canonical piles live beside ``assets/robot-model/assets``; recorded meshdirs name a
-    retired data layout that no longer exists, or a different mount on another host.
+    Recorded meshdirs name a retired data layout that no longer exists, or a different
+    mount on another host.
     """
     root = ET.fromstring((pile_root / "model.xml").read_text())
     compiler = root.find("compiler")
     if compiler is not None and compiler.get("meshdir"):
         recorded = Path(compiler.get("meshdir"))
         if recorded.is_absolute() and not recorded.is_dir():
-            assets = pile_root.parent / "assets/robot-model/assets"
+            assets = Path(model_root) / "assets"
             if not assets.is_dir():
                 raise FileNotFoundError(f"Missing robot mesh assets for {pile_root}: {recorded}")
             compiler.set("meshdir", str(assets))
@@ -140,7 +140,7 @@ class NativePileSimulation(PathtraceSimulation):
         else:
             super().__init__(
                 model_root, model=model, object_names=names, distractor_names=(),
-                visual_xml=portable_visual_xml(Path(self.problem["root"])),
+                visual_xml=portable_visual_xml(Path(self.problem["root"]), model_root),
                 backend=backend, samples=samples, threads=threads,
             )
         self.native_backend = backend

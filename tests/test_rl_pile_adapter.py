@@ -315,15 +315,17 @@ def test_continuous_snapshot_is_admitted_by_physical_tier_and_recoverable_withou
     assert set(resumed_sources) == set(sources)
 
 
-def test_visual_xml_remaps_only_a_missing_absolute_meshdir_to_canonical_assets(tmp_path):
-    pile = tmp_path / "piles/pile_0001"
+def test_visual_xml_remaps_only_a_missing_absolute_meshdir_to_model_root_assets(tmp_path):
+    pile = tmp_path / "sft/families/pile_0001-abc"
     pile.mkdir(parents=True)
     stale = tmp_path / "retired/simulation/model/assets"
     (pile / "model.xml").write_text(f'<mujoco><compiler meshdir="{stale}"/></mujoco>')
+    model_root = tmp_path / "piles/assets/robot-model"
     with pytest.raises(FileNotFoundError, match="Missing robot mesh assets"):
-        portable_visual_xml(pile)
-    assets = tmp_path / "piles/assets/robot-model/assets"
-    assets.mkdir(parents=True)
-    assert ET.fromstring(portable_visual_xml(pile)).find("compiler").get("meshdir") == str(assets)
+        portable_visual_xml(pile, model_root)
+    (model_root / "assets").mkdir(parents=True)
+    remapped = ET.fromstring(portable_visual_xml(pile, model_root)).find("compiler").get("meshdir")
+    assert remapped == str(model_root / "assets")
     stale.mkdir(parents=True)
-    assert ET.fromstring(portable_visual_xml(pile)).find("compiler").get("meshdir") == str(stale)
+    kept = ET.fromstring(portable_visual_xml(pile, model_root)).find("compiler").get("meshdir")
+    assert kept == str(stale)

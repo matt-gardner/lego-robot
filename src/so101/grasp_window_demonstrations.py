@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from datetime import datetime, timezone
 import hashlib
 import json
 import math
@@ -39,6 +40,18 @@ class WindowRejected(ValueError):
 
 def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def rebase(path, roots: tuple[Path, Path] | None) -> Path:
+    """Map a path recorded under ``roots[0]`` to the same location under ``roots[1]``."""
+    path = Path(path)
+    if roots is None:
+        return path
+    recorded, data = roots
+    try:
+        return data / path.relative_to(recorded)
+    except ValueError:
+        return path
 
 
 def diverse_pilot(families: list[dict], limit: int) -> list[dict]:
@@ -280,6 +293,7 @@ def generate_window(entry: dict) -> dict:
 
 def render_window(
     trace_path: Path, output: Path, model_root: Path, backend: str = "cpu-pathtrace",
+    roots: tuple[Path, Path] | None = None,
 ) -> dict:
     if backend not in ("cpu-pathtrace", "gpu-pathtrace"):
         raise ValueError(f"Unsupported window RGB renderer: {backend}")
@@ -288,9 +302,10 @@ def render_window(
         raise ValueError("Rejected physical windows cannot supply SFT observations")
     output.mkdir(parents=True, exist_ok=False)
     (output / "wrist").mkdir()
+    entry = dict(trace["entry"], root=str(rebase(trace["entry"]["root"], roots)))
     episode = CorpusEpisode(
-        Path(trace["entry"]["root"]) / "tasks" / trace["initial_task_id"],
-        {"native_entry": trace["entry"], "native_task_id": trace["initial_task_id"],
+        Path(entry["root"]) / "tasks" / trace["initial_task_id"],
+        {"native_entry": entry, "native_task_id": trace["initial_task_id"],
          "task": trace["task"]},
     )
     sim = NativePileSimulation(episode, model_root, backend=backend, samples=16, threads=1)
@@ -362,6 +377,56 @@ def render_window(
         sim.close()
 
 
+def collection_split(collection: Path) -> dict:
+    """Training/validation sources for a rendered window collection, from each episode's split."""
+    report = json.loads((collection / "collection.json").read_text())
+    if report.get("kind") != "grasp-window-sft-v1" or report.get("status") != "complete":
+        raise ValueError("Require a complete grasp-window SFT collection")
+    training, validation = {}, []
+    for episode in report["episodes"]:
+        if episode["split"] == "validation":
+            validation.append(episode["source"])
+        elif episode["split"] == "train":
+            training.setdefault(episode["task"], []).append(episode["source"])
+        else:
+            raise ValueError(f"Unknown episode split: {episode['split']}")
+    return {"training": training, "validation": validation,
+            "collection_sha256": sha256(collection / "collection.json"),
+            "rule": "episode split field, assigned by pile when the collection was planned"}
+
+
+def collection_admission(
+    collection: Path, reviewer: str, frames: list[str], spot_checked: bool,
+) -> dict:
+    """Training-admission receipt recording who spot-checked which rendered frames."""
+    if not spot_checked:
+        raise ValueError("Training admission requires --spot-checked after reviewing frames")
+    if not reviewer.strip() or not frames:
+        raise ValueError("Admission must name the reviewer and at least one reviewed frame")
+    report = json.loads((collection / "collection.json").read_text())
+    if report.get("kind") != "grasp-window-sft-v1" or report.get("status") != "complete":
+        raise ValueError("Require a complete grasp-window SFT collection")
+    sources = {Path(source).name: source for source in report["successful_episodes"]}
+    reviewed = []
+    for frame in frames:
+        name, _, image = frame.partition(":")
+        if name not in sources or not image:
+            raise ValueError(f"Reviewed frame must be <episode>:<image> in this collection: {frame}")
+        path = collection / name / image
+        if not path.is_file():
+            raise ValueError(f"Reviewed frame does not exist: {path}")
+        reviewed.append({"episode": name, "image": image, "sha256": sha256(path)})
+    return {
+        "kind": "grasp-window-sft-collection-admission-v1", "training_admission": True,
+        "collection_sha256": sha256(collection / "collection.json"),
+        "episodes": len(report["episodes"]),
+        "frames": sum(episode["frames"] for episode in report["episodes"]),
+        "reviewer": reviewer, "reviewed_frames": reviewed,
+        "admitted_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "scope": report["success_scope"], "full_task_success_claimed": False,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -382,7 +447,28 @@ def main():
                         default="cpu-pathtrace")
     render.add_argument("--workers", type=int, default=1)
     render.add_argument("--resume", action="store_true")
+    render.add_argument("--data-root", type=Path,
+                        help="Local data root replacing --recorded-data-root in recorded paths")
+    render.add_argument("--recorded-data-root", type=Path,
+                        help="Data root under which the traces and intake recorded absolute paths")
+    split = subparsers.add_parser("split")
+    split.add_argument("--collection", type=Path, required=True)
+    split.add_argument("--output", type=Path, required=True)
+    admit = subparsers.add_parser("admit")
+    admit.add_argument("--collection", type=Path, required=True)
+    admit.add_argument("--reviewer", required=True)
+    admit.add_argument("--frame", action="append", default=[],
+                       help="Reviewed <episode>:<image>, e.g. abc123:wrist/000010.png")
+    admit.add_argument("--spot-checked", action="store_true",
+                       help="Confirm the listed frames were inspected")
     args = parser.parse_args()
+    if args.command == "admit":
+        receipt = args.collection / "admission.json"
+        if receipt.exists():
+            raise FileExistsError(f"Admission already recorded: {receipt}")
+        atomic_json(receipt, collection_admission(
+            args.collection, args.reviewer, args.frame, args.spot_checked))
+        return
     resuming = args.command in ("generate", "render") and args.resume
     if args.output.exists() and not resuming:
         raise FileExistsError("Reconcile existing output before restarting")
@@ -391,9 +477,16 @@ def main():
     if args.command == "freeze":
         atomic_json(args.output, freeze_intake(args.prior_grasp, args.inventory, args.receipts))
         return
+    if args.command == "split":
+        atomic_json(args.output, collection_split(args.collection))
+        return
     if args.command == "render":
         if args.workers < 1:
             raise ValueError("Positive render worker count required")
+        if (args.data_root is None) != (args.recorded_data_root is None):
+            raise ValueError("--data-root and --recorded-data-root must be given together")
+        roots = (None if args.data_root is None
+                 else (args.recorded_data_root, args.data_root))
         status = json.loads(args.traces.read_text())
         if not status["complete"]:
             raise ValueError("Require completed physics generation before rendering")
@@ -436,7 +529,7 @@ def main():
             completed[source] = report
         pending = []
         for report in accepted:
-            path = Path(report["trace"])
+            path = rebase(report["trace"], roots)
             if sha256(path) != report["trace_sha256"]:
                 raise ValueError("Verified physical trace changed")
             destination = args.output / path.stem
@@ -446,7 +539,7 @@ def main():
                 interrupted = args.output / ".interrupted"
                 interrupted.mkdir(exist_ok=True)
                 destination.rename(interrupted / f"{path.stem}-{uuid.uuid4().hex}")
-            pending.append((path, destination, args.model_root, args.rgb_renderer))
+            pending.append((path, destination, args.model_root, args.rgb_renderer, roots))
 
         def record(report):
             completed[report["source"]] = report
