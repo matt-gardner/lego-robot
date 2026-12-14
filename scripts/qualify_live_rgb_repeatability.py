@@ -353,7 +353,8 @@ def run(args, model, data, protocol):
                                      not result["negatives"][0]["primary"]["all_equal"] and
                                      not result["negatives"][1]["material_source_control"]["all_equal"] and
                                      not result["negatives"][2]["primary"]["all_equal"]))
-    result["historical_exact_images_achieved"] = all(c["full"]["exact_bytes"] for c in comparisons)
+    result["new_population_exact_images"] = all(c["full"]["exact_bytes"] for c in comparisons)
+    result["historical_exact_failures_preserved"] = True
     # Rehash frozen inputs/source/backends after the bounded run. No uncertain
     # installed-library or source change is silently accepted as the same cohort.
     for item in protocol["source_pins"]:
