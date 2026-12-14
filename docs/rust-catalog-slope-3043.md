@@ -48,8 +48,26 @@ placement uses the full lower bound, never bbox half-height or inferred COM.
 Before any native trial, **104 focused source/CAD/mutation/retention/worker/
 schema/seed/audit controls passed, zero skips (96.62 s)**.
 
+## Actual bounded original0.4 qualification
+
+Source checkpoint `cf8478c` was staged independently in
+`DATA/outputs/rust-catalog-v2/slope-source-core-011`, then the actual3043
+original0.4 import, mass/COM/full-tensor, full-bounds placement,4 mm /3 s upright
+drop and <=500-cell preview passed in `slope-release-012` (2.96 s staging).
+The read-only `checkpoint-slope-3043.json` audit pins all sources/producers/
+artifacts/native properties, SHA256
+`26be6e20924a7f2c208b9a3f04adaf1b597fb7812a94f005f24bc36af4e8cefe`.
+Native binary remains
+`a84140d31df80ab7aea0ecea7f6270753ec715b8e69b4cc51797691c8dca2177`.
+Terminal table gap was **-4.99961856508576 µm**.
+`DATA` means `/mnt/dockyard/lego-robot-data`.
+
+This is one additional actual canonical-XML body qualified using only its own
+source, not another source-only runtime ID. Source-only72checked/79Rust-requested
+staged IDs and1528proofs/1456individuallyuntested remain unchanged by3043.
+
 This is the existing nominal intended-rigid-plastic policy, not measured ABS,
 friction or polymer identity. It requires no new engine feature/material model,
-no native0.5 adoption and no canonical/service change. Source proof is distinct
-from any later actual original0.4 tabletop result; neither grants force, grasp,
-clutch, hardware or general admission claims.
+no native0.5 adoption and no canonical/service change. Source proof and this
+one actual upright tabletop result remain distinct; neither grants force,
+grasp, clutch, hardware or general admission claims.
