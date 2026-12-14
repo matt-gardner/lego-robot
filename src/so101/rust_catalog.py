@@ -368,7 +368,8 @@ def validate_manifest(part):
     return points
 
 
-def convert_part(catalog_root, entry, solid_root, *, maximum_samples=43, reconstruction_slice_m=None):
+def convert_part(catalog_root, entry, solid_root, *, maximum_samples=43, reconstruction_slice_m=None,
+                 source_primitive_material=False):
     part_id = entry["part_id"]
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", part_id) or part_id in (".", ".."):
         raise UnsupportedPart("invalid part ID")
@@ -461,6 +462,17 @@ def convert_part(catalog_root, entry, solid_root, *, maximum_samples=43, reconst
         "validation": {"geometry": validate_geometry(shapes, reference, maximum_samples=maximum_samples),
                        "rust_dynamics": {"status": "not_run"}}}
     validate_manifest(part)
+    if source_primitive_material and part_id in CONSTRUCTIVE_ROOTS:
+        constructive = source_primitive_reference(catalog_root, entry)
+        checked = validate_geometry(shapes, constructive["triangles"], maximum_samples=maximum_samples)
+        audit = material_reference_audit(constructive, reference, shapes)
+        if audit["status"] != "passed":
+            checked["status"] = "failed"
+            checked["failures"].append("independent labelled material probes failed")
+        part["validation"]["raw_surface_comparison"] = part["validation"]["geometry"]
+        part["validation"]["geometry"] = checked
+        part["validation"]["material_probes"] = audit
+        part["validation"]["material_reference"] = {key: value for key, value in constructive.items() if key != "triangles"}
     if digest(source) != source_hash:
         raise RuntimeError("canonical XML changed during conversion")
     return part
@@ -597,3 +609,287 @@ def rust_drop_check(part, *, duration_s=3., initial_gap_m=.004):
         "limitations": ["One upright 4mm-gap default drop only, not comprehensive physical qualification",
             "Peak solver penetration is transient, not terminal overlap",
             "No clutch, arbitrary interlock, mixed-pile or hardware calibration claim"]}
+
+
+# Deliberately narrow source-semantic reference, NOT general LDraw solid CSG.
+# These roots have independently inspectable rectangular shells and known
+# positive stud/open-tube primitives. A changed root/primitive is unsupported.
+CONSTRUCTIVE_ROOTS = {
+    "3001": "70968cb5e4baa92dc6a1939aca7526b8566a17dbea49da9b91182aa864e412c4",
+    "3020": "551e433cc4bcfdeeb6e390e509d52ee2e62c90d3eae625ee36928ef32291bb79",
+}
+CONSTRUCTIVE_PRIMITIVES = {
+    "source/ldraw/p/stud.dat": "db037d518d7c08bcdc1f0e7497f4f98e97d99850531dd62d602965520f3bf8f4",
+    "source/ldraw/p/stud4.dat": "871cdcab26e7f5113488a24c453d6fabda75b275b06de592e0bfaad4292c12a3",
+    "source/ldraw/p/box5.dat": "ccb7b8a1d36692335b10ea6aa196849afcad4b15331683ed8112a10b50977318",
+    "source/ldraw/p/4-4cyli.dat": "4a742c2765b6ebf98245baaf8a160a4ff587fc93d36c8ee2b9074712a2f968c4",
+    "source/ldraw/p/4-4disc.dat": "a00b5547776f61a7389d303616987c76b3c4de86ad8ec32f22857e1bd5e5e40f",
+    "source/ldraw/p/4-4ring3.dat": "1f2835ac308154edc2d6f479d8e742a55be981f6167b20bfa100c195bc0731dd",
+}
+CONSTRUCTIVE_3001_SUBPARTS = {
+    "source/ldraw/parts/s/3001s01.dat": "bee662925490666aa5956d301b7abc46df88b3cc35737326765441585c720047",
+    "source/ldraw/p/box3u2p.dat": "df73118b95f23d693c3b7d25c57c483db3bf61ae017d757848119955d28d59e0",
+}
+
+
+def _shell_faces(outer, cavity):
+    """Independent exact planar boundary of a box minus a contained open cavity."""
+    from shapely.geometry import box
+    outer, cavity = np.asarray(outer), np.asarray(cavity)
+    if np.any(cavity[0] < outer[0]-1e-12) or np.any(cavity[1] > outer[1]+1e-12):
+        raise UnsupportedPart("constructive cavity not contained")
+    if not (abs(cavity[0, 2]-outer[0, 2]) < 1e-12 and cavity[1, 2] < outer[1, 2]):
+        raise UnsupportedPart("constructive shell requires one open underside")
+    faces = []
+    for axis in range(3):
+        other = [i for i in range(3) if i != axis]
+        for side in (0, 1):
+            value = outer[side, axis]
+            polygon = box(*outer[0, other], *outer[1, other])
+            if abs(cavity[side, axis]-value) < 1e-12:
+                polygon = polygon.difference(box(*cavity[0, other], *cavity[1, other]))
+            if not polygon.is_empty:
+                faces.append((axis, float(value), 2*side-1, polygon))
+            value = cavity[side, axis]
+            if outer[0, axis]+1e-12 < value < outer[1, axis]-1e-12:
+                faces.append((axis, float(value), 1-2*side,
+                              box(*cavity[0, other], *cavity[1, other])))
+    return faces
+
+
+def _closed_shell_triangles(faces):
+    import shapely
+    result = []
+    for axis, value, normal_sign, polygon in faces:
+        other = [i for i in range(3) if i != axis]
+        for triangle in shapely.constrained_delaunay_triangles(polygon).geoms:
+            points = np.zeros((3, 3))
+            points[:, axis] = value
+            points[:, other] = np.asarray(triangle.exterior.coords)[:3]
+            if np.cross(points[1]-points[0], points[2]-points[0])[axis]*normal_sign < 0:
+                points = points[[0, 2, 1]]
+            result.append(points)
+    return np.asarray(result)
+
+
+def _closed_radial_primitive(profile, feature):
+    """Close positive source primitives independently, including attachment cap.
+
+    This is reference tessellation, NEVER an engine-native annulus declaration.
+    Profile coordinates come from the pinned LDraw cylinder's facets, not an
+    idealized circle and not the candidate hulls.
+    """
+    basis, origin = np.asarray(feature["basis_m_per_ldu"]), np.asarray(feature["origin_m"])
+    outer = float(feature["outer_radius_ldu"])
+    inner = float(feature["inner_radius_ldu"])
+    count = len(profile)
+    triangles = []
+
+    def point(radius, index, height):
+        x, z = profile[index % count]*radius
+        return np.array([x, height, z])
+
+    for i in range(count):
+        a, b = [point(outer, i, y) for y in (-4., 0.)]
+        c, d = [point(outer, i+1, y) for y in (-4., 0.)]
+        triangles.extend(([a, b, d], [a, d, c]))
+        if inner:
+            e, f = [point(inner, i, y) for y in (-4., 0.)]
+            g, h = [point(inner, i+1, y) for y in (-4., 0.)]
+            triangles.extend(([e, g, h], [e, h, f],
+                              [a, c, g], [a, g, e], [b, f, h], [b, h, d]))
+        else:
+            triangles.extend(([np.array([0., -4., 0.]), a, c],
+                              [np.zeros(3), d, b]))
+    result = np.asarray(triangles) @ basis.T + origin
+    if np.linalg.det(basis) < 0:
+        result = result[:, [0, 2, 1]]
+    return result
+
+
+def constructive_contains(reference, points):
+    """Source-semantic material membership; never uses converted collision cells."""
+    from shapely.geometry import Point, Polygon
+    outer, cavity = np.asarray(reference["outer_bounds_m"]), np.asarray(reference["cavity_bounds_m"])
+    profile = np.asarray(reference["source_radial_profile_xz"])
+    results = []
+    for point in np.asarray(points):
+        material = bool(np.all(point > outer[0]) and np.all(point < outer[1]) and not
+                        (np.all(point > cavity[0]) and np.all(point < cavity[1])))
+        for feature in reference["features"]:
+            local = np.linalg.solve(np.asarray(feature["basis_m_per_ldu"]), point-np.asarray(feature["origin_m"]))
+            radial = Point(local[[0, 2]])
+            if -4. < local[1] < 0. and Polygon(profile*feature["outer_radius_ldu"]).contains(radial):
+                inner = feature["inner_radius_ldu"]
+                if not inner or not Polygon(profile*inner).covers(radial):
+                    material = True
+        results.append(material)
+    return results
+
+
+def _solid_angle_winding(triangles, point):
+    a, b, c = np.moveaxis(triangles-np.asarray(point), 1, 0)
+    na, nb, nc = [np.linalg.norm(q, axis=1) for q in (a, b, c)]
+    numerator = np.einsum("ij,ij->i", a, np.cross(b, c))
+    denominator = (na*nb*nc + np.einsum("ij,ij->i", a, b)*nc +
+                   np.einsum("ij,ij->i", b, c)*na + np.einsum("ij,ij->i", c, a)*nb)
+    return float(np.sum(2*np.arctan2(numerator, denominator))/(4*np.pi))
+
+
+def source_primitive_reference(catalog_root, entry):
+    """Defensible constructive reference for the pinned 3001 and 3020 only.
+
+    Recognized positive studs/tubes are closed at their planar attachment;
+    their radial facets and affine transforms are preserved. Independently
+    require exact residual-surface coverage of the proposed box-difference
+    shell. No name-based generic subtraction and no candidate geometry input.
+    """
+    from collections import defaultdict
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+    root = Path(catalog_root)
+    part_id = entry["part_id"]
+    if entry["source"]["sha256"] != CONSTRUCTIVE_ROOTS.get(part_id):
+        raise UnsupportedPart("no source-primitive material contract for this part/hash")
+    tree = provenance_tree(root, entry)
+    hashes = {p["path"]: p["sha256"] for p in tree["dependencies"]}
+    required = dict(CONSTRUCTIVE_PRIMITIVES)
+    if part_id == "3001":
+        required.update(CONSTRUCTIVE_3001_SUBPARTS)
+    for path, checksum in required.items():
+        if hashes.get(path) != checksum or digest(root/path) != checksum:
+            raise UnsupportedPart(f"unsupported constructive primitive identity: {path}")
+    edges = defaultdict(dict)
+    for ref in tree["references"]:
+        edges[ref["parent"]][ref["line"]] = ref
+    features, residual, cavities = [], [], []
+
+    def walk(path, basis, origin, negative=False, chain=()):
+        if path in chain:
+            raise UnsupportedPart("cyclic constructive source graph")
+        if path in ("source/ldraw/p/stud.dat", "source/ldraw/p/stud4.dat"):
+            if negative:
+                raise UnsupportedPart("negative stud/tube not covered by positive primitive contract")
+            if (not np.allclose(basis.T @ basis, np.diag(np.diag(basis.T @ basis)), atol=1e-15, rtol=0)
+                    or not np.isclose(np.linalg.norm(basis[:, 0]), np.linalg.norm(basis[:, 2]), atol=1e-12, rtol=0)):
+                raise UnsupportedPart("noncircular/sheared radial primitive")
+            tube = path.endswith("stud4.dat")
+            features.append({"primitive": path, "primitive_sha256": hashes[path],
+                "basis_m_per_ldu": basis.tolist(), "origin_m": origin.tolist(),
+                "outer_radius_ldu": 8. if tube else 6., "inner_radius_ldu": 6. if tube else 0.,
+                "axis_bounds_ldu": [-4., 0.], "closure": "positive closed component; attachment cap at local Y=0"})
+            return
+        raw_faces = []
+        for number, line in enumerate((root/path).read_text(encoding="utf-8-sig").splitlines(), 1):
+            fields = line.split()
+            if not fields:
+                continue
+            if fields[0] == "1":
+                ref = edges[path][number]
+                matrix, offset = np.asarray(ref["matrix"]), np.asarray(ref["translation_ldu"])
+                walk(ref["child"], basis @ matrix, origin+basis @ offset,
+                     negative ^ ref["bfc_invertnext"], (*chain, path))
+            elif fields[0] in ("3", "4"):
+                points = np.asarray(fields[2:], dtype=float).reshape(-1, 3) @ basis.T + origin
+                raw_faces.extend([points[[0, 1, 2]]] if len(points) == 3 else [points[[0, 1, 2]], points[[0, 2, 3]]])
+        residual.extend(raw_faces)
+        if path == "source/ldraw/p/box5.dat" and negative:
+            pts = np.vstack(raw_faces)
+            cavities.append(np.array([pts.min(0), pts.max(0)]))
+    walk(entry["source"]["path"], np.asarray(FRAME)*LDU, np.zeros(3))
+    if len(features) != 11 or sum(bool(f["inner_radius_ldu"]) for f in features) != 3 or len(cavities) != 1:
+        raise UnsupportedPart("constructive part layout differs: require eight studs, three tubes and one cavity")
+    residual = np.asarray(residual)
+    outer = np.array([residual.reshape(-1, 3).min(0), residual.reshape(-1, 3).max(0)])
+    cavity = cavities[0]
+    faces = _shell_faces(outer, cavity)
+    observed = [[] for _ in faces]
+    for tri in residual:
+        matches = [(index, axis) for index, (axis, plane, _, _) in enumerate(faces)
+                   if np.max(abs(tri[:, axis]-plane)) < 1e-12]
+        if len(matches) != 1:
+            raise UnsupportedPart("unexplained or nonplanar shell source surface")
+        index, axis = matches[0]
+        observed[index].append(Polygon(tri[:, [i for i in range(3) if i != axis]]))
+    errors = [float(expected.symmetric_difference(unary_union(polys)).area)
+              for (_, _, _, expected), polys in zip(faces, observed)]
+    if max(errors) > 1e-16:
+        raise UnsupportedPart("source shell faces do not cover the proposed material shell")
+    profile_points = []
+    for line in (root/"source/ldraw/p/4-4cyli.dat").read_text(encoding="utf-8-sig").splitlines():
+        fields = line.split()
+        if fields[:1] in (["3"], ["4"]):
+            profile_points.extend(np.asarray(fields[2:], dtype=float).reshape(-1, 3)[:, [0, 2]])
+    profile = np.unique(profile_points, axis=0)
+    profile = profile[np.argsort(np.arctan2(profile[:, 1], profile[:, 0]))]
+    if len(profile) != 16:
+        raise UnsupportedPart("unsupported source radial facet count")
+    # Prove the open ends attach to the intended plate planes; arbitrary radial
+    # primitives or free-floating uncapped cylinders cannot borrow this rule.
+    for feature in features:
+        basis, origin = np.asarray(feature["basis_m_per_ldu"]), np.asarray(feature["origin_m"])
+        if np.max(abs(basis[:2, 1])) > 1e-12:
+            raise UnsupportedPart("constructive stud/tube axial direction is not body Z")
+        tube = bool(feature["inner_radius_ldu"])
+        if abs(origin[2]-(cavity[1, 2] if tube else outer[1, 2])) > 1e-12:
+            raise UnsupportedPart("constructive primitive does not attach to its shell plane")
+        if tube and abs((origin+basis @ [0., -4., 0.])[2]-outer[0, 2]) > 1e-12:
+            raise UnsupportedPart("tube does not terminate at the open underside")
+    triangles = np.concatenate([_closed_shell_triangles(faces), *[_closed_radial_primitive(profile, f) for f in features]])
+    reference = {"method": "source_primitive_constructive_union_v1", "part_id": part_id,
+        "scope": "Only pinned 3001/3020 source recipes; not a universal LDraw material decoder",
+        "outer_bounds_m": outer.tolist(), "cavity_bounds_m": cavity.tolist(),
+        "features": features, "source_radial_profile_xz": profile.tolist(),
+        "source_dependencies": tree["dependencies"],
+        "shell_surface_symmetric_difference_m2": max(errors),
+        "source_primitive_attachment_caps_added": len(features),
+        "native_arbitrary_annulus_claim": False,
+        "triangles": triangles}
+    return reference
+
+
+def material_reference_audit(reference, raw_triangles, shapes):
+    """Labelled independent source-semantic probes, plus raw-reference diagnosis."""
+    from so101.layered_collision import section_polygons
+    from shapely.geometry import Point
+    from shapely.ops import unary_union
+    z = float((np.asarray(reference["cavity_bounds_m"])[:, 2]).mean())
+    probes = [
+        ("tube_wall", [.0028, -.000111, z], True),
+        ("tube_bore_air", [.000111, .000111, z], False),
+        ("between_tubes_air", [.004111, .000111, z], False),
+        ("outer_wall", [.0153, .000111, z], True),
+        ("top_plate", [.000111, .000111, -.0008], True),
+        ("stud_material", [.012111, .004111, .0008], True),
+        ("between_studs_air", [.000111, .000111, .0008], False),
+        ("exterior_air", [.017111, .000111, z], False),
+        ("below_part_air", [.000111, .000111, reference["outer_bounds_m"][0][2]-.001], False),
+    ]
+    planes = [ConvexHull(shape_points(s)).equations for s in shapes]
+    results = []
+    for name, point, expected in probes:
+        semantic = constructive_contains(reference, [point])[0]
+        candidate = any(np.all(p[:, :3] @ point+p[:, 3] < 1e-10) for p in planes)
+        sections = {}
+        for axis, permutation in enumerate(((1, 2, 0), (2, 0, 1), (0, 1, 2))):
+            try:
+                section = unary_union(section_polygons(raw_triangles[:, :, permutation], point[axis]))
+                sections["XYZ"[axis]] = bool(section.contains(Point(np.asarray(point)[list(permutation)][:2])))
+            except ValueError as error:
+                sections["XYZ"[axis]] = str(error)
+        closed_sections = {}
+        for axis, permutation in enumerate(((1, 2, 0), (2, 0, 1), (0, 1, 2))):
+            try:
+                section = unary_union(section_polygons(reference["triangles"][:, :, permutation], point[axis]))
+                closed_sections["XYZ"[axis]] = bool(section.contains(Point(np.asarray(point)[list(permutation)][:2])))
+            except ValueError as error:
+                closed_sections["XYZ"[axis]] = str(error)
+        closed_winding = _solid_angle_winding(reference["triangles"], point)
+        results.append({"label": name, "point_m": point, "expected_material": expected,
+            "source_constructive_material": semantic, "candidate_material": bool(candidate),
+            "raw_surface_section_material": sections, "raw_surface_solid_angle_winding": _solid_angle_winding(raw_triangles, point),
+            "closed_reference_section_material": closed_sections, "closed_reference_solid_angle_winding": closed_winding,
+            "passed": (semantic == expected and candidate == expected and
+                       all(value == expected for value in closed_sections.values()) and abs(closed_winding-int(expected)) < 1e-8)})
+    return {"status": "passed" if all(p["passed"] for p in results) else "failed", "probes": results,
+        "source_surface_issue": "Uncapped positive primitive attachment joins intersect uncut shell faces; raw winding sections need not define authoritative solid occupancy"}
