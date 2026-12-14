@@ -369,13 +369,13 @@ def validate_manifest(part):
 
 
 def convert_part(catalog_root, entry, solid_root, *, maximum_samples=43, reconstruction_slice_m=None,
-                 source_primitive_material=False, structural_family=False):
+                 source_primitive_material=False, structural_family=False, hollow_shell_family=False):
     part_id = entry["part_id"]
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", part_id) or part_id in (".", ".."):
         raise UnsupportedPart("invalid part ID")
     if not entry.get("mjcf") and (source_primitive_material or structural_family):
         return convert_source_only(catalog_root, entry, maximum_samples=maximum_samples,
-                                   structural_family=structural_family)
+                                   structural_family=structural_family, hollow_shell_family=hollow_shell_family)
     solid_root = Path(solid_root)
     source = within(catalog_root, entry.get("mjcf", f"parts/{part_id}/part.xml"))
     if not source.is_file():
@@ -759,8 +759,8 @@ def _solid_angle_winding(triangles, point):
     return float(np.sum(2*np.arctan2(numerator, denominator))/(4*np.pi))
 
 
-def source_primitive_reference(catalog_root, entry, *, structural_family=False):
-    """Defensible constructive reference for explicitly pinned shell recipes only.
+def source_primitive_reference(catalog_root, entry, *, structural_family=False, hollow_shell_family=False):
+    """Closed hollow-shell reference with separately enabled structural grammars.
 
     Recognized positive studs/tubes are closed at their planar attachment;
     their radial facets and affine transforms are preserved. Independently
@@ -772,6 +772,8 @@ def source_primitive_reference(catalog_root, entry, *, structural_family=False):
     from shapely.ops import unary_union
     root = Path(catalog_root)
     part_id = entry["part_id"]
+    if hollow_shell_family and not structural_family:
+        raise UnsupportedPart("optional-component hollow-shell mode requires explicit structural-family opt-in")
     if not structural_family and entry["source"]["sha256"] != CONSTRUCTIVE_ROOTS.get(part_id):
         raise UnsupportedPart("no source-primitive material contract for this part/hash")
     if structural_family and entry.get("mjcf"):
@@ -785,11 +787,16 @@ def source_primitive_reference(catalog_root, entry, *, structural_family=False):
                 raise UnsupportedPart("textured appearance requires a separate UV/texture preservation contract")
     hashes = {p["path"]: p["sha256"] for p in tree["dependencies"]}
     required = {path: checksum for path, checksum in CONSTRUCTIVE_PRIMITIVES.items() if path in hashes}
-    # Solid-stud and cavity identities are mandatory; tube dependencies are
-    # required only for the eight-stud recipes. Everything else is expanded and
-    # must exactly cover the proposed shell faces, including printed surfaces.
-    for path in ("source/ldraw/p/stud.dat", "source/ldraw/p/box5.dat", "source/ldraw/p/4-4cyli.dat"):
-        required[path] = CONSTRUCTIVE_PRIMITIVES[path]
+    # The cavity identity is always mandatory. Optional-component mode does
+    # not fabricate an unused stud/cylinder dependency for a plain shell.
+    # Every present recognized radial primitive/dependency remains hash-pinned;
+    # all other surfaces are expanded and must exactly cover the shell faces.
+    required["source/ldraw/p/box5.dat"] = CONSTRUCTIVE_PRIMITIVES["source/ldraw/p/box5.dat"]
+    if not hollow_shell_family:
+        for path in ("source/ldraw/p/stud.dat", "source/ldraw/p/4-4cyli.dat"):
+            required[path] = CONSTRUCTIVE_PRIMITIVES[path]
+    elif any(path in hashes for path in ("source/ldraw/p/stud.dat", "source/ldraw/p/stud4.dat")):
+        required["source/ldraw/p/4-4cyli.dat"] = CONSTRUCTIVE_PRIMITIVES["source/ldraw/p/4-4cyli.dat"]
     if "source/ldraw/p/stud4.dat" in hashes or part_id in ("3001", "3020", "302021") or part_id in SOURCE_ONLY_LARGE_BRICKS:
         required["source/ldraw/p/stud4.dat"] = CONSTRUCTIVE_PRIMITIVES["source/ldraw/p/stud4.dat"]
     if part_id == "3001d03":
@@ -847,7 +854,10 @@ def source_primitive_reference(catalog_root, entry, *, structural_family=False):
             cavities.append(np.array([pts.min(0), pts.max(0)]))
     walk(entry["source"]["path"], np.asarray(FRAME)*LDU, np.zeros(3))
     if structural_family:
-        if not features or all(f["inner_radius_ldu"] for f in features) or len(cavities) != 1:
+        if hollow_shell_family:
+            if len(cavities) != 1:
+                raise UnsupportedPart("hollow-shell family requires exactly one inverted box5 cavity")
+        elif not features or all(f["inner_radius_ldu"] for f in features) or len(cavities) != 1:
             raise UnsupportedPart("structural family requires positive studs and exactly one inverted box5 cavity")
     else:
         expected_studs, expected_tubes = (1, 0) if part_id in SOURCE_ONLY_SHELLS else (8, 3)
@@ -870,15 +880,17 @@ def source_primitive_reference(catalog_root, entry, *, structural_family=False):
               for (_, _, _, expected), polys in zip(faces, observed)]
     if max(errors) > 1e-16:
         raise UnsupportedPart("source shell faces do not cover the proposed material shell")
-    profile_points = []
-    for line in (root/"source/ldraw/p/4-4cyli.dat").read_text(encoding="utf-8-sig").splitlines():
-        fields = line.split()
-        if fields[:1] in (["3"], ["4"]):
-            profile_points.extend(np.asarray(fields[2:], dtype=float).reshape(-1, 3)[:, [0, 2]])
-    profile = np.unique(profile_points, axis=0)
-    profile = profile[np.argsort(np.arctan2(profile[:, 1], profile[:, 0]))]
-    if len(profile) != 16:
-        raise UnsupportedPart("unsupported source radial facet count")
+    profile = np.empty((0, 2))
+    if features:
+        profile_points = []
+        for line in (root/"source/ldraw/p/4-4cyli.dat").read_text(encoding="utf-8-sig").splitlines():
+            fields = line.split()
+            if fields[:1] in (["3"], ["4"]):
+                profile_points.extend(np.asarray(fields[2:], dtype=float).reshape(-1, 3)[:, [0, 2]])
+        profile = np.unique(profile_points, axis=0)
+        profile = profile[np.argsort(np.arctan2(profile[:, 1], profile[:, 0]))]
+        if len(profile) != 16:
+            raise UnsupportedPart("unsupported source radial facet count")
     # Prove the open ends attach to the intended plate planes; arbitrary radial
     # primitives or free-floating uncapped cylinders cannot borrow this rule.
     from shapely.geometry import box
@@ -907,9 +919,12 @@ def source_primitive_reference(catalog_root, entry, *, structural_family=False):
         footprints.append((footprint, heights))
     triangles = np.concatenate([_closed_shell_triangles(faces), *[_closed_radial_primitive(profile, f) for f in features]])
     reference = {"method": "source_primitive_constructive_union_v1", "part_id": part_id,
-        "scope": ("Opt-in structural family: exact rectangular hollow shell plus pinned positive faceted studs/tubes; not arbitrary CSG"
+        "scope": ("Opt-in hollow-shell family: exact rectangular shell with optional pinned positive faceted studs/tubes; not arbitrary CSG"
+                  if hollow_shell_family else
+                  "Opt-in structural family: exact rectangular hollow shell plus pinned positive faceted studs/tubes; not arbitrary CSG"
                   if structural_family else "Explicit hash-pinned shell recipes only; not a universal LDraw material decoder"),
-        "structural_family": structural_family,
+        "structural_family": structural_family, "hollow_shell_family": hollow_shell_family,
+        "optional_radial_components": hollow_shell_family,
         "outer_bounds_m": outer.tolist(), "cavity_bounds_m": cavity.tolist(),
         "features": features, "source_radial_profile_xz": profile.tolist(),
         "source_dependencies": tree["dependencies"],
@@ -1116,11 +1131,12 @@ def surface_edge_incidence(triangles):
         "limitation": "T-junctions and intersecting uncut attachment faces need separate source-semantic proof"}
 
 
-def convert_source_only(catalog_root, entry, *, maximum_samples=43, structural_family=False):
+def convert_source_only(catalog_root, entry, *, maximum_samples=43, structural_family=False, hollow_shell_family=False):
     """Direct source conversion, guarded by source closure/coverage, never alias ID."""
     if (not structural_family and entry["part_id"] not in SOURCE_ONLY_PARTS) or entry.get("mjcf"):
         raise UnsupportedPart("no guarded direct-source recipe for this source-only part")
-    reference = source_primitive_reference(catalog_root, entry, structural_family=structural_family)
+    reference = source_primitive_reference(catalog_root, entry, structural_family=structural_family,
+                                           hollow_shell_family=hollow_shell_family)
     shapes = constructive_cells(reference)
     closure = surface_edge_incidence(reference["triangles"])
     if not closure["all_edges_incident_twice"]:
@@ -1241,7 +1257,7 @@ class SourceClosureIndex:
         self.grammars[key] = result
         return result
 
-    def classify(self, entry):
+    def classify(self, entry, *, hollow_shell_family=False):
         path = entry["source"]["path"]
         closure = self.closure(path)
         if self.node(path)["sha256"] != entry["source"]["sha256"]:
@@ -1250,7 +1266,7 @@ class SourceClosureIndex:
         reason = ("unsupported_sticker_material_contract" if entry.get("decoration") == "sticker" else
                   "unsupported_textured_appearance" if closure["texmap"] else
                   "negative_stud_or_tube" if grammar["negative_radial"] else
-                  "no_positive_standard_stud" if not grammar["studs"] else
+                  "no_positive_standard_stud" if not hollow_shell_family and not grammar["studs"] else
                   "requires_exactly_one_inverted_box5_cavity" if grammar["cavities"] != 1 else
                   "exceeds_512_radial_components" if grammar["studs"]+grammar["tubes"] > 512 else
                   "exceeds_20000_residual_triangles" if grammar["residual_triangles"] > 20000 else

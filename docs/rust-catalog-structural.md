@@ -1,4 +1,9 @@
-# Opt-in structural-family LDraw conversion
+# Stud-required structural-family pilot (retained evidence)
+
+For the separately enabled optional-component hollow-shell extension and its
+new source-only proofs/checks, see [rust-catalog-hollow.md](rust-catalog-hollow.md).
+The stud-required pilot below is retained historical evidence; its immutable
+configuration requires the matching converter commit.
 
 ## Result and honest coverage
 
