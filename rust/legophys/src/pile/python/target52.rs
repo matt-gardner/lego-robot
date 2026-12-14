@@ -193,3 +193,45 @@ fn target52_native_active_same_transition() {
     arm::coupled::Robot::reliability_active_configure(true);
     target52_same_transition_counterfactual();
 }
+
+#[test]
+#[ignore = "test-only multiplier charts: all4controls plus BOTH prelocal starts"]
+fn target52_native_multiplier_chart_controls() {
+    let root=std::env::var("LEGOPHYS_ACTIVE_CHART_CONTROLS").unwrap();
+    let prelocal=std::env::var("LEGOPHYS_ACTIVE_CHART_PRELOCAL").unwrap();
+    let root=std::path::Path::new(&root);let prelocal=std::path::Path::new(&prelocal);
+    let mut cases=Vec::new();
+    for case in ["original","permuted_all_rows","rotated_world","symmetric_noop"] {
+        cases.push((case.to_owned(),root.join(format!("{case}-source.json")),root.join(format!("{case}-witness.json"))));
+    }
+    for case in ["baseline-1280-pre_local.json","normal_block-1280-pre_local.json"] {
+        cases.push((case.to_owned(),prelocal.join(case),root.join("original-witness.json")));
+    }
+    let mut failures=Vec::new();
+    for (case,source,comparison) in cases {
+        let source:serde_json::Value=serde_json::from_str(&std::fs::read_to_string(source).unwrap()).unwrap();
+        let comparison:serde_json::Value=serde_json::from_str(&std::fs::read_to_string(comparison).unwrap()).unwrap();
+        let (mut storage,_) = initial_world();println!("NATIVE_MULTIPLIER_CASE {case}");
+        let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
+            storage.robot.as_mut().unwrap().reliability_native_multiplier_chart(&source,&comparison)));
+        println!("NATIVE_MULTIPLIER_RESULT {case} {}",if result.is_ok(){"PASS"}else{"FAIL"});
+        if result.is_err(){failures.push(case);}
+    }
+    assert!(failures.is_empty(),"declared multiplier population failed: {failures:?}");
+}
+
+#[test]
+#[ignore = "test-only exact-law dual multipliers, existing256local budget"]
+fn target52_native_multiplier_full_cold() {
+    arm::coupled::Robot::reliability_active_configure(true);
+    arm::coupled::Robot::reliability_active_multiplier(true);
+    target52_cold_initial_qualification();
+}
+
+#[test]
+#[ignore = "test-only dual multipliers, exact unchanged05prefix, unchanged physical gates"]
+fn target52_native_multiplier_same_transition() {
+    arm::coupled::Robot::reliability_active_configure(true);
+    arm::coupled::Robot::reliability_active_multiplier(true);
+    target52_same_transition_counterfactual();
+}

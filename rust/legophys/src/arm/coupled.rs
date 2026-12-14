@@ -118,6 +118,8 @@ impl Robot {
     #[cfg(all(test, feature = "python"))]
     pub(crate) fn reliability_active_configure(enabled:bool){active_chart::configure(enabled);}
     #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_active_multiplier(enabled:bool){active_chart::configure_multiplier(enabled);}
+    #[cfg(all(test, feature = "python"))]
     pub(crate) fn reliability_active_stats()->serde_json::Value{active_chart::stats()}
     #[cfg(all(test, feature = "python"))]
     pub(crate) fn reliability_active_step(&mut self,bodies:&mut[Body],pile_empty:bool,limit:usize)->(usize,Option<f64>){
@@ -125,7 +127,11 @@ impl Robot {
     }
     #[cfg(all(test, feature = "python"))]
     pub(crate) fn reliability_native_chart(&mut self, packet:&serde_json::Value,comparison:&serde_json::Value) {
-        reliability::native_chart(self,packet,comparison);
+        reliability::native_chart(self,packet,comparison,false);
+    }
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_native_multiplier_chart(&mut self, packet:&serde_json::Value,comparison:&serde_json::Value) {
+        reliability::native_chart(self,packet,comparison,true);
     }
     #[cfg(all(test, feature = "python"))]
     pub(crate) fn reliability_root(&mut self, packet: &serde_json::Value, witness: &serde_json::Value) {

@@ -87,10 +87,15 @@ pub(super) fn replay_root(robot: &mut Robot, packet: &serde_json::Value, witness
     assert!(residual<=1e-6,"oracle root failed ONE original native sweep");
 }
 
-pub(super) fn native_chart(robot:&mut Robot,packet:&serde_json::Value,comparison:&serde_json::Value) {
+pub(super) fn native_chart(robot:&mut Robot,packet:&serde_json::Value,comparison:&serde_json::Value,dual:bool) {
     let bodies=load_numeric(robot,packet);
     let body=&bodies[robot.rows[0].slot.1];
-    let result=active_chart::solve(&robot.rows,body,robot.dq);
+    let result=if dual{active_chart::solve_multiplier(&robot.rows,body,robot.dq)}else{active_chart::solve(&robot.rows,body,robot.dq)};
+    if dual && !result.no_op {
+        let errors=active_chart::multiplier_derivatives(&robot.rows,body,robot.dq);
+        println!("MULTIPLIER_DERIVATIVE_CONTROL {errors:?}");
+        assert_eq!(errors.len(),2);assert!(errors.iter().all(|e|*e<1e-5));
+    }
     println!("NATIVE_ACTIVE_CHART {}",serde_json::json!({"calls":result.calls,
         "no_op":result.no_op,"accepted":result.solution.is_some(),"traces":result.traces}));
     assert!(result.calls<=256);

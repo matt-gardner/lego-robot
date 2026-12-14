@@ -9,6 +9,9 @@ type U=SVector<f64,12>;
 type H=SMatrix<f64,6,12>;
 type B=SMatrix<f64,12,6>;
 type Response=SMatrix<f64,12,10>;
+mod multiplier;
+#[derive(Clone,Copy)]
+enum Method {Velocity,Multiplier}
 
 pub(super) struct Solution { pub impulses:Vec<(V,V)>,pub velocity:U,pub residual:f64 }
 pub(super) struct Report { pub solution:Option<Solution>,pub no_op:bool,pub calls:usize,pub traces:Vec<serde_json::Value>,pub residual:Option<f64> }
@@ -17,9 +20,11 @@ pub(super) struct Report { pub solution:Option<Solution>,pub no_op:bool,pub call
 struct Stats {eligible:usize,accepted:usize,no_op:usize,failed:usize,calls:usize,max_calls:usize,post_rejected:usize,max_post_norm:f64}
 thread_local! {
     static ENABLED:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};
+    static DUAL:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};
     static STATS:std::cell::RefCell<Stats>=std::cell::RefCell::new(Stats::default());
 }
-pub(super) fn configure(enabled:bool){ENABLED.with(|v|v.set(enabled));STATS.with(|v|*v.borrow_mut()=Stats::default());}
+pub(super) fn configure(enabled:bool){ENABLED.with(|v|v.set(enabled));DUAL.with(|v|v.set(false));STATS.with(|v|*v.borrow_mut()=Stats::default());}
+pub(super) fn configure_multiplier(enabled:bool){DUAL.with(|v|v.set(enabled));}
 pub(super) fn enabled()->bool{ENABLED.with(|v|v.get())}
 pub(super) fn note(calls:usize,accepted:bool,no_op:bool,post_rejected:bool,post_norm:f64){
     if calls==0{return;}
@@ -28,6 +33,7 @@ pub(super) fn note(calls:usize,accepted:bool,no_op:bool,post_rejected:bool,post_
         s.post_rejected+=usize::from(post_rejected);if post_norm.is_finite(){s.max_post_norm=s.max_post_norm.max(post_norm);}});
 }
 pub(super) fn stats()->serde_json::Value{STATS.with(|v|{let s=*v.borrow();serde_json::json!({"enabled":enabled(),
+    "method":DUAL.with(|v|if v.get(){"dual_multiplier"}else{"normalized_velocity"}),
     "eligible":s.eligible,"accepted":s.accepted,"no_op":s.no_op,"failed":s.failed,"charged_calls":s.calls,
     "max_calls":s.max_calls,"post_rejected":s.post_rejected,"max_accepted_post_norm":s.max_post_norm})})}
 
@@ -210,7 +216,8 @@ pub(super) fn step(robot:&mut Robot,bodies:&mut[Body],pile_empty:bool,limit:usiz
     if !enabled() || !normal_block::enabled() || robot.legacy || !pile_empty || robot.rows.is_empty(){return (0,None);}
     assert_eq!(limit,256,"no convergence-probe/quality override in active-chart test");
     let target=robot.rows[0].slot.1;if target>=bodies.len(){return (0,None);}
-    let result=solve(&robot.rows,&bodies[target],robot.dq);let mut calls=result.calls;
+    let result=if DUAL.with(|v|v.get()){solve_multiplier(&robot.rows,&bodies[target],robot.dq)}else{solve(&robot.rows,&bodies[target],robot.dq)};
+    let mut calls=result.calls;
     if result.no_op {note(calls,false,true,false,0.);return (calls,result.residual);}
     let Some(solution)=result.solution else{note(calls,false,false,false,0.);return (calls,None);};
     if calls>=limit {note(calls,false,false,false,0.);return (calls,None);}
@@ -238,7 +245,16 @@ pub(super) fn step(robot:&mut Robot,bodies:&mut[Body],pile_empty:bool,limit:usiz
     (calls,Some(residual))
 }
 
-pub(super) fn solve(rows:&[Row],body:&Body,dq:Q)->Report {
+pub(super) fn solve(rows:&[Row],body:&Body,dq:Q)->Report {solve_method(rows,body,dq,Method::Velocity)}
+pub(super) fn solve_multiplier(rows:&[Row],body:&Body,dq:Q)->Report {solve_method(rows,body,dq,Method::Multiplier)}
+pub(super) fn multiplier_derivatives(rows:&[Row],body:&Body,dq:Q)->Vec<f64>{
+    let spec:Vec<_>=(0..rows.len()).filter(|i|rows[*i].approach_speed>0.).collect();
+    let actual:Vec<_>=(0..rows.len()).filter(|i|rows[*i].approach_speed==0.).collect();
+    if spec.len()!=1 || actual.len()!=2{return vec![];}
+    [[spec[0],actual[0],actual[1]],[spec[0],actual[1],actual[0]]].iter()
+        .map(|order|multiplier::derivative_error(&Chart::new(rows,body,dq,*order).unwrap()).unwrap()).collect()
+}
+fn solve_method(rows:&[Row],body:&Body,dq:Q,method:Method)->Report {
     let mut report=Report{solution:None,no_op:false,calls:0,traces:vec![],residual:None};
     if rows.len()!=3 || body.inverse_mass<=0. || rows[0].slot.1==0
         || rows.iter().any(|r|r.slot.1!=rows[0].slot.1 || r.slot.0<4) {return report;}
@@ -258,7 +274,8 @@ pub(super) fn solve(rows:&[Row],body:&Body,dq:Q)->Report {
         let Some(chart)=Chart::new(rows,body,dq,order) else{continue;};
         let quota=(256-report.calls).min(128);
         if quota==0 {break;}
-        let (solution,calls,trace)=one(&chart,quota);report.calls+=calls;report.traces.push(trace);
+        let (solution,calls,trace)=match method{Method::Velocity=>one(&chart,quota),Method::Multiplier=>multiplier::one(&chart,quota)};
+        report.calls+=calls;report.traces.push(trace);
         if report.solution.is_none(){report.residual=solution.as_ref().map(|s|s.residual);report.solution=solution;}
     }
     assert!(report.calls<=256);
