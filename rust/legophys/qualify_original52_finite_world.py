@@ -44,11 +44,17 @@ def physical(a):
     numeric_result=read(a.numeric);assert numeric_result['passed']
     q=read(a.folder/'qualification.json');assert len(q['paths'])==5
     prefix=read(a.folder/'same-native-prefix.json')
-    assert prefix['all_three_clones_byte_exact'] and prefix['all_state_finite'] and prefix['prefix_ticks']==1280
+    prefix_passed=prefix['all_three_clones_byte_exact'] and prefix['all_state_finite'] and prefix['prefix_ticks']==1280
+    if not prefix_passed:errors.append(dict(stage='same_native_prefix',error='frozen clone byte/finiteness gate failed; suffixes blocked, no replacement'))
     for name in PATHS:
         try:
             r=read(a.folder/(name+'-outcome.json'));assert r['label']==name
-            assert r['completed'] and r['all_state_finite']
+            if not r['completed']:
+                paths[name]=dict(completed=False,status='BLOCKED_OR_PANICKED',reason=r.get('blocked_or_panicked'),
+                    physical_status='NOT_EXECUTED',candidate_qualified=False,
+                    outcome_sha256=digest(a.folder/(name+'-outcome.json')))
+                errors.append(dict(path=name,error=r.get('blocked_or_panicked','path incomplete')));continue
+            assert r['all_state_finite']
             assert r['ticks_completed']==r['ticks_expected']==(5000 if name.startswith('cold') else 3720)
             trace=read(a.folder/(name+'-ticks.json'))['trace'];assert len(trace)==r['ticks_expected']
             assert all(t['all_state_finite'] for t in trace)
@@ -59,7 +65,7 @@ def physical(a):
             if not on:
                 assert not events and s['factory_attempts']==s['admitted']==0
                 assert r['control_comparison_passed']
-                assert r['old_active_chart_stats']['calls']==0
+                assert r['old_active_chart_stats']['charged_calls']==0
             else:
                 assert s['enabled']
                 for e in events:
@@ -88,12 +94,17 @@ def physical(a):
             paths[name]=dict(completed=True,physical_status='PASS' if gates else 'RED',
                 candidate_qualified=r['candidate_qualified'],control_comparison_passed=r['control_comparison_passed'],
                 lift_m=r['lift_m'],slip_m=r['slip_m'],arm_peak_depth_m=r['arm_peak_depth_m'],
-                finite_stage_summary=s,outcome_sha256=digest(a.folder/(name+'-outcome.json')))
+                finite_stage_summary=s,finite_factory_actually_exercised=s['factory_attempts']>0,
+                finite_native_acceptance_actually_exercised=s['admitted']>0,
+                outcome_sha256=digest(a.folder/(name+'-outcome.json')))
         except Exception as error:
             errors.append(dict(path=name,error=repr(error)));paths[name]=dict(qualification_receipt_error=repr(error))
     qualified=not errors and q['qualified'] and all(paths[n].get('candidate_qualified') for n in ('cold06_candidate','reached06_candidate'))
     value=dict(schema='original52-finite-world-independent-reconciliation-v1',implementation=a.implementation,
-        paths=paths,numeric_original13_byte_regression_passed=True,prefix_same_native_clones_byte_exact=True,
+        paths=paths,numeric_original13_byte_regression_passed=True,
+        prefix_same_native_clones_byte_exact=prefix['all_three_clones_byte_exact'],
+        finite_factory_coverage=sum(v.get('finite_stage_summary',{}).get('factory_attempts',0) for v in paths.values()),
+        native_finite_acceptance_coverage=sum(v.get('finite_stage_summary',{}).get('admitted',0) for v in paths.values()),
         receipt_errors=errors,all_five_paths_retained=len(paths)==5,
         admitted_actual_original_native_max_norm=native_max,maximum_total_local_work=charged_max,
         qualified=qualified,aggregate_status='PASS_TEST_ONLY' if qualified else 'RED',
