@@ -5,9 +5,13 @@ Always launch via sync_gpu_dashboard.py --local --launch-command prepared.json.
 """
 from __future__ import annotations
 
+import time as _entry_time
+_PROCESS_ENTRY = _entry_time.perf_counter()
+
 import argparse
 from contextlib import contextmanager
 import functools
+import hashlib
 import json
 from pathlib import Path
 import resource
@@ -23,11 +27,14 @@ import so101.control_model.rust_online as online
 import so101.control_model.live_rust_input as live
 import so101.evaluate_entity_sim as evaluation
 import so101.pathtrace_recordings as recordings
+import so101.train_entity_sim as supervised
+import so101.control_model.modeling_entity_smolvla as entity_model
 
 
 class Recorder:
     def __init__(self):
         self.start = time.perf_counter()
+        self.import_and_cli_startup_s = self.start-_PROCESS_ENTRY
         self.events = []
         self.stack = []
         self.memory = []
@@ -35,6 +42,12 @@ class Recorder:
         self.sampler_gpu_stages = []
         self.action_parity = []
         self.actual_input_preview = None
+        self.model_config = {}
+        self.initial_parameter_sha256 = {}
+        self.renderer_inputs = []
+        self.render_calls = []
+        self.initial_observations = []
+        self.same_seed_render_probes = []
         self.decision = 0
 
     @contextmanager
@@ -52,10 +65,12 @@ class Recorder:
     def wrap(self, name, function, sync=False):
         @functools.wraps(function)
         def measured(*args, **kwargs):
-            if sync and torch.backends.mps.is_available(): torch.mps.synchronize()
+            if sync and torch.backends.mps.is_available():
+                with self.stage("synchronization_before_"+name): torch.mps.synchronize()
             with self.stage(name):
                 result = function(*args, **kwargs)
-                if sync and torch.backends.mps.is_available(): torch.mps.synchronize()
+                if sync and torch.backends.mps.is_available():
+                    with self.stage("synchronization_after_"+name): torch.mps.synchronize()
                 return result
         return measured
 
@@ -65,7 +80,10 @@ class Recorder:
                 "events": self.events, "memory": self.memory, "native_profiles": self.native_profiles,
                 "sampler_gpu_stages": self.sampler_gpu_stages, "action_parity": self.action_parity,
                 "actual_input_preview": self.actual_input_preview,
-                "elapsed_s": time.perf_counter()-self.start,
+                "model_config": self.model_config, "initial_parameter_sha256": self.initial_parameter_sha256,
+                "renderer_inputs": self.renderer_inputs, "render_calls": self.render_calls,
+                "initial_observations": self.initial_observations, "same_seed_render_probes": self.same_seed_render_probes,
+                "elapsed_s": time.perf_counter()-self.start, "import_and_cli_startup_s": self.import_and_cli_startup_s,
                 "process_peak_rss_bytes_macos": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss}
 
 
@@ -110,6 +128,39 @@ def run(args):
     if legophys.__version__ != "0.4.0":
         raise RuntimeError("Combined timing requires explicit isolated native04, no old snapshot migration")
     recorder = Recorder()
+    source_hashes = {str(Path(module.__file__).resolve()): hashlib.sha256(Path(module.__file__).read_bytes()).hexdigest()
+                     for module in (trainer, online, live, evaluation, recordings, entity_model)}
+    source_hashes[str(Path(__file__).resolve())] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    original_sync = torch.mps.synchronize
+    original_loader = supervised.SmolVLAPolicy.from_pretrained
+    original_attach = supervised.attach_entity_modules
+    def attach_modules(policy, config):
+        with recorder.stage("entity_module_attach_startup"):
+            result = original_attach(policy, config)
+        for name, parameter in (("action_out_proj", policy.model.action_out_proj.weight),
+                                ("history_motion_proj", policy.model.history_motion_proj[0].weight),
+                                ("entity_numeric_proj", policy.model.entity_numeric_proj[0].weight)):
+            recorder.initial_parameter_sha256[name] = live.tensor_hash(parameter.detach().float())
+            recorder.model_config.setdefault("initial_parameter_dtypes", {})[name] = str(parameter.dtype)
+        recorder.model_config["entity_model_class"] = type(policy.model).__name__
+        if args.reference_initial_run is not None:
+            reference = json.loads(args.reference_initial_run.read_text())
+            previous = reference["combined_profile"]
+            if reference["status"] != "completed" or not previous.get("initial_parameter_sha256"):
+                raise RuntimeError("Reference run lacks completed nonempty initial parameter evidence")
+            if previous["initial_parameter_sha256"] != recorder.initial_parameter_sha256 or previous["model_config"] != recorder.model_config:
+                raise RuntimeError("Initial model parameters/config differ from the controlled reference run")
+            if reference["performance_source_sha256"] != source_hashes:
+                raise RuntimeError("Profiler/training source changed during the controlled comparison")
+        return result
+    def load_policy(*values, **kwargs):
+        with recorder.stage("pretrained_policy_load_startup"):
+            policy = original_loader(*values, **kwargs)
+        recorder.model_config.update({key: getattr(policy.config, key) for key in ("num_steps", "chunk_size", "max_action_dim", "max_state_dim", "use_cache")})
+        policy.to = recorder.wrap("model_parameter_device_transfer_startup", policy.to, sync=True)
+        expert = policy.model.vlm_with_expert.lm_expert
+        expert.float = recorder.wrap("expert_dtype_cast_startup", expert.float, sync=True)
+        return policy
     original_init = trainer.RustOnlineLoop.__init__
     def init(loop, world, *values, **kwargs):
         with recorder.stage("loop_fresh_snapshot_setup"):
@@ -128,14 +179,60 @@ def run(args):
 
     original_renderer = trainer.instrumented_renderer
     def make_renderer(*values, **kwargs):
+        # These fields describe the actual fixed FrameRenderer film, not a quality change.
+        values[1].update(width=320, height=240)
         with recorder.stage("metal_renderer_startup"):
             renderer = original_renderer(*values, **kwargs)
-        renderer.render = recorder.wrap("actual_metal_scene_trace_readback", renderer.render)
+        fields = ("geom_type", "geom_group", "geom_size", "geom_pos", "geom_quat", "geom_rgba",
+                  "geom_matid", "mat_rgba", "mesh_vert", "mesh_normal", "mesh_face", "cam_fovy", "cam_pos", "cam_quat")
+        recorder.renderer_inputs.append({"effective_profile": dict(renderer.profile),
+            "variant": renderer.variant, "static_array_sha256": {name: hashlib.sha256(getattr(renderer.model, name).tobytes()).hexdigest() for name in fields}})
+        original_render = renderer.render
+        def render(data, frame):
+            with recorder.stage("actual_metal_scene_trace_readback"):
+                pixels = original_render(data, frame)
+            recorder.render_calls.append({"decision": recorder.decision, "frame_index": frame,
+                "effective_seed": renderer.profile["seed"]+frame, "samples": renderer.profile["samples"],
+                "qpos_sha256": hashlib.sha256(data.qpos.tobytes()).hexdigest(),
+                "camera_sha256": hashlib.sha256(data.cam_xpos.tobytes()+data.cam_xmat.tobytes()).hexdigest(),
+                "rgb_u8_sha256": hashlib.sha256(pixels.tobytes()).hexdigest()})
+            return pixels
+        renderer.render = render
         return renderer
+
+    original_observe = trainer.RustOnlineLoop.observe
+    def observe(loop):
+        with recorder.stage("fresh_observation_total"):
+            row = original_observe(loop)
+        if row["index"] == 0:
+            import cv2
+            first = loop.pixels
+            name = f"initial_observation_{len(recorder.initial_observations)}.png"
+            if not cv2.imwrite(str(args.output/name), first[:, :, ::-1]):
+                raise RuntimeError("Could not preserve actual initial RGB")
+            image_hash = hashlib.sha256(first.tobytes()).hexdigest()
+            assert image_hash == row["image_u8_sha256"]
+            recorder.initial_observations.append({"file": name, "rgb_u8_sha256": image_hash,
+                "state_id": row["state_id"], "camera_sha256": row["camera_sha256"],
+                "qpos_sha256": hashlib.sha256(np.asarray(row["qpos"], dtype=np.float64).tobytes()).hexdigest(),
+                "seed": loop.renderer.profile["seed"], "samples": 64})
+            if args.render_repeat_probe:
+                with recorder.stage("same_pose_same_seed_render_validation_probe"):
+                    repeat = loop.renderer.render(loop.sim.data, row["index"])
+                delta = first.astype(np.float64)-repeat.astype(np.float64)
+                recorder.same_seed_render_probes.append({"state_id": row["state_id"], "seed": loop.renderer.profile["seed"],
+                    "first_rgb_u8_sha256": image_hash, "repeat_rgb_u8_sha256": hashlib.sha256(repeat.tobytes()).hexdigest(),
+                    "changed_channel_values": int(np.count_nonzero(delta)), "max_abs_u8": float(np.abs(delta).max()),
+                    "mse_u8": float(np.mean(delta**2)), "normalized_mse": float(np.mean((delta/255)**2)),
+                    "scope": "startup same-pose same-seed diagnostic only; repeated render NOT substituted into policy input"})
+                assert hashlib.sha256(loop.pixels.tobytes()).hexdigest() == image_hash
+        return row
 
     original_decision = trainer.policy_decision
     def decision(controller, loop):
         recorder.decision += 1
+        if len(recorder.initial_parameter_sha256) != 3:
+            raise RuntimeError("Profiling did not capture nonempty initial parameter fingerprints before policy use")
         model = controller.policy.model
         original_sample = model.sample_actions_entity
         spans = []
@@ -206,6 +303,7 @@ def run(args):
     def write_json(path, value):
         if Path(path).name == "live_input_training.json":
             value["combined_profile"] = recorder.snapshot()
+            value["performance_source_sha256"] = source_hashes
             value["kind"] = "combined-rust-camera-policy-performance"
             value["performance_scope"] = "Actual per-decision Rust steps, fresh wrist RGB, actual policy sampling and real SFT updates; nonexpert scripted targets, NOT online RL or task learning"
             value["profile_config"] = {"mode": args.mode, "quality": "64spp320x240wrist", "batch": 2,
@@ -213,14 +311,17 @@ def run(args):
         with recorder.stage("progress_json_write"):
             return original_json(path, value)
 
-    with patch.object(trainer.RustOnlineLoop, "__init__", init), \
+    with patch.object(torch.mps, "synchronize", recorder.wrap("mps_completion_wait", original_sync)), \
+         patch.object(supervised.SmolVLAPolicy, "from_pretrained", staticmethod(load_policy)), \
+         patch.object(trainer, "attach_entity_modules", attach_modules), \
+         patch.object(trainer.RustOnlineLoop, "__init__", init), \
          patch.object(trainer, "instrumented_renderer", make_renderer), \
          patch.object(trainer, "policy_decision", decision), \
          patch.object(trainer, "atomic_json", write_json), \
          patch.object(trainer, "verify_consumed_images", verify_batch), \
          patch.object(online, "map_rust_state", recorder.wrap("rust_state_named_visual_fk_mapping", online.map_rust_state)), \
          patch.object(recordings, "restore_pose", recorder.wrap("history_pose_fk_restore", recordings.restore_pose)), \
-         patch.object(trainer.RustOnlineLoop, "observe", recorder.wrap("fresh_observation_total", trainer.RustOnlineLoop.observe)), \
+         patch.object(trainer.RustOnlineLoop, "observe", observe), \
          patch.object(trainer.RustOnlineLoop, "advance", recorder.wrap("rust_action_and_post_grade_total", trainer.RustOnlineLoop.advance)), \
          patch.object(trainer.RustOnlineLoop, "verify_reset_replay", recorder.wrap("samebuild_reset_action_grade_replay", trainer.RustOnlineLoop.verify_reset_replay)), \
          patch.object(evaluation.EntityPolicy, "command_inputs", recorder.wrap("policy_input_assembly_total", evaluation.EntityPolicy.command_inputs)), \
@@ -232,6 +333,12 @@ def run(args):
         with recorder.stage("whole_program"):
             trainer.run(args)
     original_json(args.output/"combined_profile.json", recorder.snapshot())
+    offset = recorder.import_and_cli_startup_s
+    original_json(args.output/"combined_host_trace.json", {"scope": "Host wall intervals only; GPU-stream durations and native counter deltas are separate, not invented contiguous kernels",
+        "traceEvents": [{"name": "process_imports_and_cli", "ph": "X", "pid": 1, "tid": 1, "ts": 0., "dur": offset*1e6}] +
+            [{"name": event["stage"], "ph": "X", "pid": 1, "tid": 1,
+              "ts": (event["start_s"]+offset)*1e6, "dur": event["wall_s"]*1e6,
+              "args": {"decision": event["decision"], "parent": event["parent"]}} for event in recorder.events]})
 
 
 if __name__ == "__main__":
@@ -247,6 +354,8 @@ if __name__ == "__main__":
     parser.add_argument("--pretrained", default="lerobot/smolvla_base")
     parser.add_argument("--mode", choices=["baseline", "actions-only"], default="baseline")
     parser.add_argument("--sampler-detail", action="store_true")
+    parser.add_argument("--render-repeat-probe", action="store_true")
+    parser.add_argument("--reference-initial-run", type=Path)
     parser.add_argument("--benchmark-only-allow-unadmitted", action="store_true")
     args = parser.parse_args(); args.output_created_this_process = False
     try:

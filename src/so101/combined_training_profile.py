@@ -63,6 +63,11 @@ def summarize(log, *, warmup_decisions=2):
             for e in log["episodes"] if e["split"] != "train"],
         "progress_json_io_s_inclusive": sum(e["wall_s"] for e in profile["events"] if e["stage"] == "progress_json_write"),
         "action_parity": profile.get("action_parity", []), "actual_input_preview": profile.get("actual_input_preview"),
+        "native_identity": log.get("physics"), "initial_parameter_sha256": profile.get("initial_parameter_sha256", {}),
+        "model_config": profile.get("model_config", {}), "performance_source_sha256": log.get("performance_source_sha256", {}),
+        "renderer_inputs": profile.get("renderer_inputs", []), "initial_observations": profile.get("initial_observations", []),
+        "same_seed_render_probes": profile.get("same_seed_render_probes", []),
+        "import_and_cli_startup_s": profile.get("import_and_cli_startup_s"),
         "memory_max_mps_driver_bytes": max(m["mps_driver_allocated_bytes"] for m in profile["memory"]),
         "queues": profile["queues"], "parameters": log["parameters"],
         "learning_or_full_task_claim": False}
@@ -78,11 +83,20 @@ def compare(baselines, candidates):
             raise ValueError("Quality/batch/history/native/freeze policy changed; not a controlled comparison")
         if row["measured_train_decisions"] != baselines[0]["measured_train_decisions"]:
             raise ValueError("Mixed timing populations")
+    fingerprints = [row.get("initial_parameter_sha256", {}) for row in baselines+candidates]
+    if any(fingerprints):
+        if not all(fingerprints) or any(value != fingerprints[0] for value in fingerprints):
+            raise ValueError("Missing or mismatched nonempty initial parameter fingerprints")
+        for field in ("model_config", "performance_source_sha256", "renderer_inputs"):
+            if any(row.get(field) != baselines[0].get(field) for row in baselines+candidates):
+                raise ValueError(f"Controlled comparison input differs: {field}")
     baseline_core = [r["amortized_core_s_per_decision"] for r in baselines]
     candidate_core = [r["amortized_core_s_per_decision"] for r in candidates]
     baseline_sample = [r["actual_policy_sampling_s"]["mean_s"] for r in baselines]
     candidate_sample = [r["actual_policy_sampling_s"]["mean_s"] for r in candidates]
     return {"baseline_runs": len(baselines), "candidate_runs": len(candidates),
+            "nonempty_initial_parameter_fingerprints_matched": bool(all(fingerprints)),
+            "rgb_and_policy_trajectories_bitwise_equal": "not claimed; quantify saved initial RGB and same-seed probes separately",
             "baseline_core_s_per_decision": baseline_core, "candidate_core_s_per_decision": candidate_core,
             "observed_mean_core_wall_reduction_fraction": 1-statistics.mean(candidate_core)/statistics.mean(baseline_core),
             "baseline_mean_sampler_s": statistics.mean(baseline_sample), "candidate_mean_sampler_s": statistics.mean(candidate_sample),
