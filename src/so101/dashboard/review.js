@@ -233,6 +233,17 @@ function renderPiles(newPiles, replays) {
   $("pile-list").replaceChildren(...(replays?.items || []).map(pileCard));
 }
 
+function renderGeometry(geometry) {
+  sectionHead("geometry", geometry ? [[geometry.part], [`${geometry.original_geoms} thin plates → ${geometry.solid_geoms} solids`, "good"]] : [],
+    geometry ? null : "No geometry comparison generated yet.",
+    geometry ? ["Physics uses only the collision pieces; rendering always uses the visual mesh.",
+      "Original collision is one 0.04 mm-thin plate per visual triangle; the solid version slices the part into flat layers of convex solids.",
+      `Generated ${geometry.generated_at} by so101.review_geometry.`] : []);
+  $("geometry-list").replaceChildren(...(geometry?.images || []).map(image => el("figure", {class: "geometry-figure"},
+    el("img", {src: media("geometry", image.file), alt: image.caption, loading: "lazy", style: "max-width:100%"}),
+    el("figcaption", {text: image.caption}))));
+}
+
 fetch(`${reviewBase}/api/review`, {cache: "no-store"}).then(async response => {
   const body = await response.json();
   if (!response.ok) throw new Error(body.error || response.statusText);
@@ -240,4 +251,5 @@ fetch(`${reviewBase}/api/review`, {cache: "no-store"}).then(async response => {
   renderTrajectories(body.trajectories);
   renderTeacher(body.teacher);
   renderPiles(body.new_piles, body.piles);
+  renderGeometry(body.geometry);
 }).catch(error => { $("status").textContent = `Cannot load review data: ${error.message}`; });

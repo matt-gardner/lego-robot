@@ -47,6 +47,15 @@ def test_review_page_index_and_ranged_media(review_server):
         assert response.status == 206 and response.read() == b"234"
 
 
+def test_review_merges_separately_published_geometry(review_server, tmp_path):
+    geometry = tmp_path / "review/geometry"
+    geometry.mkdir()
+    (geometry / "manifest.json").write_text(json.dumps({"solid_geoms": 61, "images": []}))
+    with urlopen(review_server + "/api/review") as response:
+        body = json.load(response)
+    assert body["schema_version"] == 1 and body["geometry"]["solid_geoms"] == 61
+
+
 @pytest.mark.parametrize("name", ["../secret.png", "index.json", "piles/missing.mp4", ""])
 def test_review_media_is_contained_to_review_media(review_server, name):
     with pytest.raises(HTTPError) as caught:

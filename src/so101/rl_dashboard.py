@@ -710,8 +710,13 @@ def make_server(root: Path, host: str, port: int, base_path: str = "",
                     self.respond(404, {"error": "No status has been published yet"})
             elif path == "/api/review":
                 index = review / "index.json"
+                geometry = review / "geometry" / "manifest.json"
                 if index.is_file():
-                    self.send_body(200, index.read_bytes(), "application/json")
+                    body = json.loads(index.read_text())
+                    # review_build rewrites index.json; geometry is published separately by review_geometry.
+                    if geometry.is_file():
+                        body["geometry"] = json.loads(geometry.read_text())
+                    self.respond(200, body)
                 else:
                     self.respond(404, {"error": f"No review data has been generated in {review.name}/"})
             elif path == "/api/review/media":

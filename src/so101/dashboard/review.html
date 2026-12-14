@@ -3,7 +3,7 @@
 <title>Data review</title><link rel="stylesheet" href="dashboard.css"><link rel="stylesheet" href="review.css"></head>
 <body><!-- dashboard-header -->
 <main class="review-page">
-<nav class="review-sections"><a href="#trajectories">Task trajectories</a><a href="#teacher">Scripted vs teacher</a><a href="#piles">Pile creation</a></nav>
+<nav class="review-sections"><a href="#trajectories">Task trajectories</a><a href="#teacher">Scripted vs teacher</a><a href="#piles">Pile creation</a><a href="#geometry">Collision geometry</a></nav>
 <section id="trajectories" class="area"><div class="area-head"><h2>Task trajectories</h2><div class="chips" id="trajectory-chips"></div></div>
 <p class="empty" id="trajectory-empty" hidden></p>
 <label id="pile-picker" hidden>Pile <select id="pile-select"></select></label>
@@ -17,6 +17,10 @@
 <p class="empty" id="pile-empty" hidden></p>
 <div id="new-pile-list" class="card-grid"></div><div id="pile-list" class="card-grid"></div>
 <details class="about"><summary>About this data</summary><ul id="pile-about"></ul></details></section>
+<section id="geometry" class="area"><div class="area-head"><h2>Collision geometry: original vs solid</h2><div class="chips" id="geometry-chips"></div></div>
+<p class="empty" id="geometry-empty" hidden></p>
+<div id="geometry-list"></div>
+<details class="about"><summary>About this data</summary><ul id="geometry-about"></ul></details></section>
 <p id="status" class="generated" role="status"></p>
 </main>
 <script src="review.js"></script></body></html>
