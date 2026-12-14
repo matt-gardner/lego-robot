@@ -44,7 +44,7 @@ def main():
                     sim, root, source=str(episode.source), task=sim.problem["task"],
                     initial=initial, extra={"producer": "live_teacher", "spec": args.spec,
                                            "segments": segments, "pile": episode.metadata["pile"]})
-                print(report.get("success"), flush=True)
+                print(report["graded"], flush=True)
                 return
             if cmd == "pixel":
                 print(arm.pixel_to_table(values[0], *map(float, values[1:])), flush=True)
@@ -57,7 +57,7 @@ def main():
             elif cmd not in ("observe", "verify"):
                 print("Unknown command", flush=True)
                 continue
-            cameras = values if cmd == "observe" else ["closeup", "tool_closeup"]
+            cameras = values if cmd == "observe" else ["closeup", "wrist"]
             for camera in cameras:
                 Image.open(BytesIO(arm.annotated_jpeg(camera))).save(root / f"{camera}.png")
             print(arm.status(), flush=True)
