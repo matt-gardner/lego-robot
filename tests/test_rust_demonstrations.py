@@ -316,6 +316,9 @@ def test_fresh_simple_task_producer_never_steps_mujoco_when_requested(tmp_path, 
     assert len(xml.findall(".//freejoint")) == 1
     assert not any((body.get("name") or "").startswith("brick_") for body in xml.findall(".//body"))
     assert len([geom for geom in xml.findall(".//geom") if "target_0__solid_" in (geom.get("name") or "")]) == 64
+    cells = [geom for geom in xml.findall(".//geom") if "target_0__solid_" in (geom.get("name") or "")]
+    assert all(geom.get("group") == "2" and geom.get("contype") == "1" and geom.get("conaffinity") == "1" for geom in cells)
+    assert a["task_generation"]["visual_collision_roles"]["representation"] == "shared exact catalog cells, not original CAD"
     third = prepare_simple_task(Path(template), Path(part), Path(assets), tmp_path / "c", 1)
     c = json.loads(third.read_text())
     assert a["scene_family_id"] != c["scene_family_id"]
