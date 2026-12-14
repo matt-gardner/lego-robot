@@ -19,6 +19,7 @@ import numpy as np
 from so101.rust_demonstrations import (capture_state, diagnostics, canonical, digest,
     runtime_identity, write_new, relative_position, relative_quaternion)
 from so101.rust_wrist_labels import apply_state, calibration
+from so101.rust_camera_pixel_support import validate_support
 
 NATIVE_SHA = 'a84140d31df80ab7aea0ecea7f6270753ec715b8e69b4cc51797691c8dca2177'
 
@@ -182,14 +183,22 @@ def act(root: Path, observed_frame: str, skill: str, arguments: dict, reason: st
         if metadata['native_tick']!=world.tick or digest(root/metadata['image'])!=metadata['sha256']:
             raise ValueError('auxiliary inspected image does not match the current state')
         aux.append({'frame_id':frame,'image_sha256':metadata['sha256'],'metadata_sha256':digest(path)})
+    pixel_support=None
+    if arguments.get('selected_rgbd_support'):
+        pixel_support=validate_support(root,root/arguments['selected_rgbd_support'],observed_frame,world.tick)
     folder=root/f'decision-{number:03d}';folder.mkdir(exist_ok=False)
     decision={'decision_id':number,'observed_frame_id':observed_frame,'observed_wrist_sha256':observation['wrist_sha256'],
-        'observed_aux_frames':aux,'input_state_tick':world.tick,'input_state_time_s':world.time,
+        'observed_aux_frames':aux,'selected_rgbd_support':pixel_support,
+        'input_state_tick':world.tick,'input_state_time_s':world.time,
         'skill':skill,'arguments':arguments,'public_reason':reason,'teacher':'Oxide LM inspecting actual camera images',
-        'source_sha256':digest(Path(__file__)),'no_object_pose_used_for_teacher_selection':True,
+        'source_sha256':digest(Path(__file__)),
+        'release_observer_source_sha256':(digest(Path(__file__).with_name('rust_release_observer.py'))
+            if arguments.get('record_release_geometry',False) else None),
+        'no_object_pose_used_for_teacher_selection':True,
         'motor_time_pauses_do_not_advance_simulation':True}
     write_new(folder/'decision.json',decision)
     observation['_root']=root
+    clearance_checks=[]
     try:
         start=np.asarray(world.joints());previous_command=start.copy()
         if events:
@@ -210,18 +219,32 @@ def act(root: Path, observed_frame: str, skill: str, arguments: dict, reason: st
         for index in range(1,intervals+1):
             data.qpos[:6]=_interval_command(skill,start,goal,index/intervals)
             mj.mj_kinematics(model,data);mj.mj_fwdPosition(model,data)
-            minimum=min(minimum,robot_table_clearance(model,data)['minimum_clearance_m'])
+            clearance=robot_table_clearance(model,data)
+            clearance_checks.append(dict(interpolation_fraction=index/intervals, **clearance))
+            minimum=min(minimum,clearance['minimum_clearance_m'])
             if minimum < .0005:
                 raise ValueError('planned teacher move would violate whole-arm table clearance; no motion executed')
         write_new(folder/'bounded-plan.json',{'joint_targets_rad':goal.tolist(),'previous_command':previous_command.tolist(),
-            'minimum_full_arm_table_clearance_m':minimum,'intervals':intervals,'intention_is_not_executed_outcome':True})
+            'minimum_full_arm_table_clearance_m':minimum,'preflight_clearance_checks':clearance_checks,
+            'control_reference':('mean fixed_jaw_sph_tip2/3, NOT pinch midpoint or object center'
+                if skill in ('camera_pixel','cartesian_delta','rotate_wrist') else 'actual previous command vector'),
+            'intervals':intervals,'intention_is_not_executed_outcome':True})
     except (ValueError,KeyError) as error:
         rejected={'decision_id':number,'status':'rejected_before_motion','skill':skill,'error':str(error),
-            'tick':world.tick,'time_s':world.time,'native_ticks_executed':0,'observed_frame_id':observed_frame}
+            'tick':world.tick,'time_s':world.time,'native_ticks_executed':0,'observed_frame_id':observed_frame,
+            'preflight_clearance_checks':clearance_checks}
         write_new(folder/'result.json',rejected)
         with (root/'teacher-events.jsonl').open('a') as stream:stream.write(canonical(rejected)+'\n')
         raise
     if skill=='hold': world.configure_settlement(1.,.0001)
+    release_observer = None
+    if arguments.get('record_release_geometry', False):
+        # Optional heavy FK observer is limited to the prospective v2 producer;
+        # historical scenes/qualifications and the bounded controller are unchanged.
+        from so101.rust_release_observer import ReleaseObserver
+        if scene.get('collection_contract') != 'rust-lm-behavior-trajectories-v2':
+            raise ValueError('release observer requires the new prospective collection contract')
+        release_observer = ReleaseObserver(model, data, scene['mapping'], scene['target_body_name'])
     rows=[];status='completed'
     with (folder/'frames.jsonl').open('x') as stream:
         for index in range(1,intervals+1):
@@ -234,6 +257,8 @@ def act(root: Path, observed_frame: str, skill: str, arguments: dict, reason: st
                     'relative_position_m':relative_position(body,arm),'relative_quaternion_wxyz':relative_quaternion(body,arm),
                     'jaw_loads_n':diag['jaw_loads_n'],'target_z_m':body[2],
                     'max_overlap_m':diag['max_overlap_m'],'max_static_overlap_m':diag['max_static_overlap_m']})
+                if release_observer is not None:
+                    evidence[-1]['release_geometry'] = release_observer.measure(capture_state(world))
                 peak=max(peak,diag['max_overlap_m']);static=max(static,diag['max_static_overlap_m'])
                 if peak>.001 or static>.0003:
                     status='halted_unsafe';break
