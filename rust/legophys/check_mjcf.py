@@ -37,12 +37,16 @@ def check(trace_path):
                 ET.SubElement(tree.find(f".//body[@name='{name}']"), "geom",
                               type="sphere", pos=vec(local), size=".005",
                               contype="4" if mode == "masked" and i else "2",
-                              conaffinity="2" if mode != "masked" or not i else "4")
+                              conaffinity="3" if mode != "masked" or not i else "5")
             if mode == "excluded":
                 ET.SubElement(ET.SubElement(tree.getroot(), "contact"), "exclude",
                               body1="gripper", body2="shoulder")
             tree.write(path)
             world, _, _, _ = load(path, assets, q)
+            before = world.save()
+            current = world.current_self_contacts()
+            assert world.save() == before
+            assert bool(current) == (mode == "colliding")
             world.step(1)
             if mode == "colliding":
                 assert any(a == 4 and b == 0 and gap < 0 for a, b, gap in world.self_contacts())
@@ -55,6 +59,8 @@ def check(trace_path):
                       pos=vec(q[6:9]), type="box", size=".001 .025 .03")
         tree.write(path)
         world, _, _, _ = load(path, assets, q)
+        assert not world.contacts()  # Fresh query works before any cached solve.
+        assert min(gap for _, _, gap in world.current_contacts()) < -0.0001
         assert world.step(1) > 0.0001
         assert world.poses()[0] != baseline.poses()[0]
     print("Self-contact response, excludes, bitmasks and static wall passed")

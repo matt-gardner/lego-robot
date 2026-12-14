@@ -22,6 +22,8 @@ for event in json.loads(Path("drops.json").read_text())["events"]:
     world.add_event(json.dumps(event["placements"]))
 assert len(world.poses()) == 100 and world.contacts()
 copy = World.restore(world.save())
+assert copy.tick == world.tick and copy.dt == world.dt
+assert copy.velocities() == world.velocities()
 assert world.step(200) == copy.step(200)
 assert world.poses() == copy.poses() and world.contacts() == copy.contacts()
 print("100-body continuation matched")
@@ -33,7 +35,15 @@ if paths:
     initial_z = world.poses()[target - 1][2]
     world.step(1000)
     assert len(world.arm_poses()) == 6 and world.arm_contacts()
-    copy = World.restore(world.save())
+    snapshot = world.save()
+    copy = World.restore(snapshot)
+    assert copy.joints() == world.joints() and copy.joint_velocities() == world.joint_velocities()
+    assert copy.velocities() == world.velocities() and copy.arm_velocities() == world.arm_velocities()
+    assert copy.jaw_loads(target) == world.jaw_loads(target)
+    assert copy.current_contacts() == world.current_contacts()
+    assert copy.current_arm_contacts() == world.current_arm_contacts()
+    assert copy.current_self_contacts() == world.current_self_contacts()
+    assert snapshot == world.save()  # Read-only queries preserve original caches.
     world.step(800)
     copy.step(800)
     assert world.arm_poses() == copy.arm_poses() and world.poses() == copy.poses()

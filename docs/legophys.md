@@ -153,39 +153,159 @@ Cached contacts deeper than 0.03 mm during arm motion are rebuilt from the
 current geometry before solving and reporting; real overlaps are not
 clamped. The historical control omits these corrections.
 
-## PyO3 on Apple Silicon
+## Installable PyO3 package (0.2.0)
 
-From the repository root with a Rust toolchain and the project venv:
+The supported trainer import is `from legophys import World`; the decoder ships
+inside the same wheel as `legophys.mjcf_scene` (the repository's `mjcf_scene.py`
+is a compatibility import). No extension symlink or script-directory
+`PYTHONPATH` is needed. The wheel contains the decoder, **not** canonical robot
+STLs or scene assets: pass their directory explicitly, or omit `assets` to
+resolve the XML compiler's `meshdir` relative to the XML file.
+
+Build from repository root with CPython 3.12 (the host trainer ABI), Cargo
+and a Rust toolchain on PATH:
 
 ```sh
-root=$PWD
-ext=$(mktemp -d)
-PYO3_PYTHON="$root/.venv/bin/python" cargo build --locked -j4 --release \
-  --manifest-path rust/legophys/Cargo.toml --features python --lib \
-  --config 'target.aarch64-apple-darwin.rustflags=["-C","link-arg=-undefined","-C","link-arg=dynamic_lookup"]'
-ln -s "$root/rust/legophys/target/release/liblegophys.dylib" "$ext/legophys.so"
-cd outputs/solid_brick_v1/after-100
-PYTHONPATH="$ext" "$root/.venv/bin/python" "$root/rust/legophys/check_python.py" /path/to/robot-model/so101.xml
+uvx --from maturin==1.12.6 maturin build --locked --release -j2 \
+  --manifest-path rust/legophys/Cargo.toml \
+  --interpreter "$PWD/.venv/bin/python" --out /tmp/legophys-wheels
+uv pip install --python .venv/bin/python \
+  /tmp/legophys-wheels/legophys-0.2.0-cp312-cp312-macosx_11_0_arm64.whl
+.venv/bin/python -c 'from legophys import World; from legophys.mjcf_scene import load; print(World.primitive_3001().dt)'
 ```
 
-`World` accepts one compound hull list in metres. `add_event` uses the
-same Rust JSON conversion as the CLI. `step(n)` advances n 2 ms ticks.
-`poses()` and `arm_poses()` return `[x,y,z,w,qx,qy,qz]` in metres.
-`contacts()` and `arm_contacts()` return last narrow-phase pair IDs and
-signed gaps in metres; table=0, bricks start at 1, moving links at 0.
-`World.primitive_3001()` constructs the hollow 16-shape benchmark world.
-Use `start_pick(path, accessible=True, paired=True)` for its upright pick;
-`pick_state()` returns the one-based target and maximum relative slip in
-metres, or `None` outside a benchmark pick. Run `check_python.py PATH --primitives`
-to exercise drop and mid-grasp snapshots. Both options default to false.
-`start_pick` runs only the shared benchmark trajectory. `save()` and
-`World.restore(bytes)` are for trusted same-build snapshots, including
-cached impulses, geometry, joint state and controller phase. The smoke
-test compares continuations during dropping and during a live grasp.
+Maturin is pinned in `pyproject.toml`; Cargo dependencies are in `Cargo.lock`
+and locked builds are enabled in the backend. Runtime direct dependencies
+are pinned to NumPy 2.2.6 and MuJoCo 3.17.0; Python is restricted to 3.12–3.13
+(PyO3 0.24's supported range here). This is an interpreter-specific wheel,
+not abi3. A Linux/GPU trainer needs a separately built Linux wheel; the
+Mac ARM64 wheel cannot be copied to Linux. Transitive Python dependencies
+are resolved by the installer, not claimed bit-for-bit locked. On this host
+the available Rust toolchain was exposed command-locally with
+`CARGO_HOME=/tmp/dockyard-cargo-994be113`,
+`RUSTUP_HOME=/tmp/dockyard-rustup-994be113`, and
+`PATH=/tmp/dockyard-cargo-994be113/bin:$PATH`; no global CLI settings changed.
+
+### State, identity, control and reset contract
+
+* `World(solids)` accepts one compound hull list in metres;
+  `World.primitive_3001()` constructs the hollow 16-shape benchmark.
+  `add` returns a **one-based** dynamic body ID. `poses()[id-1]` is its
+  body-frame origin `[x,y,z,w,qx,qy,qz]` in world metres/wxyz. Table/static
+  compound is ID 0 and is omitted from poses and velocities.
+* `mapping()` returns `body_names`, `body_ids`, `qpos_offsets`,
+  `joint_names`, `link_names`, `static_body_id`. Names/IDs/offsets align
+  with `poses()`; offsets address each free body's seven input MJCF qpos
+  values. Names come from the compiled model, not an assumed `brick_N`
+  sort. Arm joint/link arrays are six canonical ordered entries, and
+  `arm_poses()[i]` is the frame for `link_names[i]`. Noncompiled benchmark
+  bodies use generated `body_ID` names, no MJCF qpos offsets; benchmark
+  `start_pick` uses generated `joint_i`/`link_i` names.
+* `dt`, `tick`, `time` are read-only properties: seconds per native tick,
+  ticks advanced since construction, and `tick*dt`. `step(n)` advances
+  exactly n ticks (including without an arm). The homogeneous benchmark
+  uses **2 ms**; compiled scenes use the model timestep (**0.5 ms** in
+  the admitted mixed scene), so 200 mixed ticks = 0.1 s = 10 Hz. Do not
+  hardcode the benchmark's dt into trainer actions. `step(0)` is a no-op.
+* `control(goal6)` takes absolute six-joint position targets in **radians**,
+  held until changed, with the established joint-limit/torque clipping.
+  It is not degrees, velocity control or a delta action. `joints()` and
+  `joint_velocities()` return six signed rad/rad/s values (None without
+  an arm). No extra gravity-compensation command is added by the adapter.
+* `velocities()` gives `[vx,vy,vz,wx,wy,wz]` for each dynamic body:
+  signed world-space **COM** m/s and angular rad/s. These are physical
+  velocities, not finite differences of geometrically corrected poses.
+  For a body-origin linear velocity use
+  `v_origin = v_com - omega_world × (R_world * com_local)`.
+  MuJoCo free-joint angular qvel uses a local frame, so rotate before
+  comparing. `arm_velocities()` gives the same six components at each
+  **link frame origin**, in `arm_poses()` order. `speeds()` remains the
+  unsigned (COM linear norm, angular norm) convenience API.
+* `save()` returns a version-framed trusted same-build snapshot including
+  geometry, cached impulses, controls, solver/contact rows, last jaw loads,
+  controller phase, tick and state. `World.restore(bytes)` constructs a
+  new world; `world.reset(bytes)` restores in place, including the clock.
+  Keep an initial snapshot for episode reset. This is **not** a portable
+  or untrusted deserialization format: different builds/machines/versions
+  are not guaranteed compatible. Pre-0.2 unframed snapshots are rejected.
+  State equality/continuation is tested on this machine/build only;
+  wall-time profiling counters naturally diverge while stepping copies.
+  Snapshot bytes are not a canonical state digest: reserializing a restored
+  scene is not guaranteed byte-identical (including library cache metadata).
+* `start_pick(path, accessible=False, paired=False)` is still the shared
+  benchmark trajectory only, not the trainer action API. `pick_state()`
+  is `(one-based target ID, maximum relative slip metres)` or None.
+
+### Contact timing: do not grade terminal geometry with legacy peaks
+
+`current_contacts()`, `current_arm_contacts()` and
+`current_self_contacts()` are independent **cold, read-only geometry queries
+at exactly the current returned poses**, including before the first step
+and after all integration/position corrections. They do not advance time,
+mutate warm-start caches or report solver forces. They return one deepest
+negative signed gap **in metres per overlapping pair**; zero/positive
+separations are omitted. Pair IDs are `(body_id,body_id,gap)`,
+`(zero-based arm_link,body_id,gap)`, and `(arm_link,arm_link,gap)` respectively.
+The self query applies the compiled subshape filter. Benchmark self-contact
+is unmodeled and returns no pairs. Queries cost additional narrow phases;
+do not call them every solver tick unless needed.
+
+These are current **collision-proxy** overlaps, not certified material
+distances, CCD, or impact-depth/force validation. Mixed pieces remain convex
+hulls (2780 proxies in the admitted 20-piece scene), not native arbitrary
+hollow tubes. Primitive tube queries retain their documented finite-search
+and manifold coverage limitations. Reporting no proxy overlaps is not a
+proof of no material intersection.
+
+Legacy APIs are retained unchanged:
+
+* `step(n)` returns the maximum pile depth encountered during those n
+  solves, in metres; it is **not** terminal/post-step depth.
+* `contacts()`, `arm_contacts()`, `self_contacts()` are the last solver
+  narrow-phase/preintegration records (including small positive proximity
+  gaps); corrections may already have moved the returned poses away.
+* `arm_depth()` is the arm's historical peak since construction/reset,
+  not current depth. `jaw_loads(body_id)` estimates last-step positive
+  jaw normal loads in N from solver impulses; it is not a fresh geometry
+  query or an experimentally validated force sensor.
+* `fresh_depth_mm()` remains the older homogeneous arm-free diagnostic;
+  unlike the new current contact methods its depth unit is **millimetres**.
+
+### Focused verification
+
+With the installed wheel and `$trace` pointing to the admitted
+`01e402dc2401...json` trace, from repository root:
+
+```sh
+python rust/legophys/check_api.py "$trace"
+python rust/legophys/check_mjcf.py "$trace"
+cargo test --locked --release --manifest-path rust/legophys/Cargo.toml --lib -- --nocapture
+(cd outputs/solid_brick_v1/after-100 && python ../../../rust/legophys/check_python.py "$robot_xml")
+(cd outputs/solid_brick_v1/after-100 && python ../../../rust/legophys/check_python.py "$robot_xml" --primitives)
+```
+
+`check_api` checks primitive SI free-fall velocity, cold initial overlaps,
+version rejection, mixed pose/link/name/qpos mapping, signed velocities,
+200 ticks = 100 ms action cadence, exact restore/reset continuations and
+unsupported-scene rejection, with `mj_step` patched to fail. `check_mjcf`
+checks self filters and a static wall. Its added self-mask probes still
+allow all cross-compound contacts (otherwise the decoder correctly rejects
+them). `check_python` checks 100-body drop and mid-grasp continuation,
+immediate restored jaw loads/velocities, and the existing lift/slip limits.
+Host 0.2.0 verification: actual CPython 3.12.16 / macOS ARM64 wheel build,
+fresh isolated install and import passed; the two focused Python scene checks
+and all seven release Rust tests passed. Solid target 85 lift/slip was
+64.51563/0.07689 mm; primitive paired target 67 was 65.12001/0.04842 mm.
+Both retained the existing 60 mm lift, 0.1 mm slip and 0.05 mm arm-depth
+assertions and exact post-snapshot pose/contact continuations, plus immediate
+restored signed velocities/jaw loads.
+
+These checks do not certify general pile or grasp stability; the V3 hold
+failure and late-settling evidence below remain unchanged.
 
 ## Compiled MJCF scenes
 
-With the Python extension above on `PYTHONPATH`, from the repository root:
+With the wheel installed, from the repository root:
 
 ```sh
 trace=$(find "$PILE_ROOT/sft/50d51bd1-continuous-grasp-v2-unwalled/full/traces" -name '01e402dc2401*.json')
@@ -207,9 +327,16 @@ Arm self-contact uses the difference between the two point Jacobians.
 Welded bodies share a compound; the self-pair list applies MJCF parent
 filtering, body excludes and bidirectional contype/conaffinity tests.
 `check_mjcf.py` tests a probe overlap, its disabled-mask and explicit
-exclude controls, and a temporary wall. The fixed and free-body contacts
-assume the canonical active collision group; custom pair overrides and
-mixed collision masks outside arm self-contact are not implemented.
+exclude controls, and a temporary wall. The decoder rejects explicit contact
+pairs, equality constraints, tendons,
+noncanonical joints/actuators/gravity, dynamic planes, unsupported shapes and custom
+geom user data (including tube annotations). Mixed collision masks or body
+excludes outside arm self-contact that would disable otherwise unconditional
+cross-compound pairs are rejected, not silently approximated. Direct
+`World.from_compiled(xml, description_json)` is a low-level trusted decoder
+boundary, not a general MJCF loader or a substitute for these model checks.
+MuJoCo material/contact options are not reproduced in full; the solver's
+reported loads/depths retain the fidelity limitations described below.
 
 `replay_trace.py` verifies the XML hash and nonrobot qpos. It starts from
 the trace's first pose with zero velocities, settles until five consecutive

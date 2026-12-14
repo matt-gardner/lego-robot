@@ -1,15 +1,24 @@
 use super::*;
-use pyo3::{exceptions::PyValueError, prelude::*, types::PyBytes};
+use pyo3::{
+    exceptions::PyValueError,
+    prelude::*,
+    types::{PyBytes, PyDict},
+};
 use rapier3d::na::Point3;
 mod scene;
 
-#[pyclass]
+#[pyclass(module = "legophys._native")]
 #[derive(serde::Serialize, serde::Deserialize)]
 struct World {
     parts: Vec<Part>,
     dt: f64,
     robot: Option<arm::coupled::Robot>,
     robot_step: usize,
+    tick: u64,
+    body_names: Vec<String>,
+    joint_names: Vec<String>,
+    link_names: Vec<String>,
+    qpos_offsets: Vec<usize>,
     shape: SharedShape,
     table: SharedShape,
     poses: Vec<Isometry3<f64>>,
@@ -24,6 +33,11 @@ impl World {
             dt: 0.002,
             robot: None,
             robot_step: 0,
+            tick: 0,
+            body_names: vec![],
+            joint_names: vec![],
+            link_names: vec![],
+            qpos_offsets: vec![],
             shape,
             table: SharedShape::cuboid(400., 400., 10.),
             poses: vec![Isometry3::translation(0., 0., -13.)],
@@ -74,6 +88,7 @@ impl World {
         if xyz.iter().chain(wxyz.iter()).any(|v| !v.is_finite()) || rot.norm() < 1e-10 {
             return Err(PyValueError::new_err("invalid pose"));
         }
+        self.body_names.push(format!("body_{}", self.poses.len()));
         self.poses.push(Isometry3::from_parts(
             (V::from(xyz) * 1000.).into(),
             UnitQuaternion::new_normalize(rot),
@@ -139,6 +154,7 @@ impl World {
                     .as_mut()
                     .map(|r| (r, self.robot_step as f64 * self.dt)),
             ));
+            self.tick += 1;
             if self.robot.is_some() {
                 self.robot_step += 1;
             }
@@ -163,6 +179,95 @@ impl World {
     }
     fn joints(&self) -> Option<[f64; 6]> {
         self.robot.as_ref().map(|r| r.q.into())
+    }
+    /// Seconds per native tick, not the trainer action interval.
+    #[getter]
+    fn dt(&self) -> f64 {
+        self.dt
+    }
+    #[getter]
+    fn tick(&self) -> u64 {
+        self.tick
+    }
+    #[getter]
+    fn time(&self) -> f64 {
+        self.tick as f64 * self.dt
+    }
+    fn mapping<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let d = PyDict::new(py);
+        d.set_item("body_names", &self.body_names)?;
+        d.set_item("body_ids", (1..self.poses.len()).collect::<Vec<_>>())?;
+        d.set_item("joint_names", &self.joint_names)?;
+        d.set_item("link_names", &self.link_names)?;
+        d.set_item("qpos_offsets", &self.qpos_offsets)?;
+        d.set_item("static_body_id", 0)?;
+        Ok(d)
+    }
+    fn joint_velocities(&self) -> Option<[f64; 6]> {
+        self.robot.as_ref().map(|r| r.joint_velocities())
+    }
+    /// Signed world-space COM linear m/s and angular rad/s, in poses() order.
+    fn velocities(&self) -> Vec<[f64; 6]> {
+        self.bodies[1..]
+            .iter()
+            .map(|b| {
+                let v = b.velocity * 0.001;
+                [v.x, v.y, v.z, b.spin.x, b.spin.y, b.spin.z]
+            })
+            .collect()
+    }
+    /// Signed world-space link-frame origin linear m/s and angular rad/s.
+    fn arm_velocities(&self) -> Vec<[f64; 6]> {
+        self.robot
+            .as_ref()
+            .map_or_else(Vec::new, |r| r.link_velocities().to_vec())
+    }
+    /// Cold geometry query at exactly the current poses, without changing caches.
+    /// Negative signed gaps in metres; overlaps only (no positive near contacts).
+    fn current_contacts(&self) -> Vec<(usize, usize, f64)> {
+        let shape = |i: usize| {
+            if i == 0 {
+                &self.table
+            } else if self.parts.is_empty() {
+                &self.shape
+            } else {
+                &self.parts[i - 1].shape
+            }
+        };
+        let boxes: Vec<_> = self
+            .poses
+            .iter()
+            .enumerate()
+            .map(|(i, p)| shape(i).compute_aabb(&p.cast()))
+            .collect();
+        let mut hits = vec![];
+        for b in 1..self.poses.len() {
+            for a in 0..b {
+                if !boxes[a].intersects(&boxes[b]) {
+                    continue;
+                }
+                let rel = self.poses[a].inv_mul(&self.poses[b]);
+                let hit = if a == 0 && self.parts.is_empty() {
+                    table_overlap(shape(a), shape(b), &rel)
+                } else {
+                    deepest_contact(shape(a), shape(b), &rel)
+                };
+                if let Some((depth, _, _)) = hit {
+                    hits.push((a, b, -depth * 0.001));
+                }
+            }
+        }
+        hits
+    }
+    fn current_arm_contacts(&self) -> Vec<(usize, usize, f64)> {
+        self.robot.as_ref().map_or_else(Vec::new, |r| {
+            r.current_contacts(&self.poses, &self.table, &self.shape, &self.parts)
+        })
+    }
+    fn current_self_contacts(&self) -> Vec<(usize, usize, f64)> {
+        self.robot
+            .as_ref()
+            .map_or_else(Vec::new, |r| r.current_self_contacts())
     }
     fn profile(&self) -> Option<[f64; 7]> {
         self.robot.as_ref()?.external.as_ref().map(|d| d.profile)
@@ -210,6 +315,8 @@ impl World {
         {
             return Err(PyValueError::new_err("no upright target"));
         }
+        self.joint_names = (0..6).map(|i| format!("joint_{i}")).collect();
+        self.link_names = (0..6).map(|i| format!("link_{i}")).collect();
         self.robot = Some(arm::coupled::Robot::load(
             std::path::Path::new(mjcf),
             &self.poses,
@@ -350,15 +457,25 @@ impl World {
     }
     fn save<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let data = bincode::serialize(self).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        Ok(PyBytes::new(py, &data))
+        let mut framed = b"LEGOPHYS\x00\x02".to_vec();
+        framed.extend(data);
+        Ok(PyBytes::new(py, &framed))
+    }
+    /// Restore a trusted same-build snapshot in place, including tick and controls.
+    fn reset(&mut self, data: &[u8]) -> PyResult<()> {
+        *self = Self::restore(data)?;
+        Ok(())
     }
     #[staticmethod]
     fn restore(data: &[u8]) -> PyResult<Self> {
+        let data = data.strip_prefix(b"LEGOPHYS\x00\x02").ok_or_else(|| {
+            PyValueError::new_err("unsupported snapshot format (requires legophys 0.2 same build)")
+        })?;
         bincode::deserialize(data).map_err(|e| PyValueError::new_err(e.to_string()))
     }
 }
 
 #[pymodule]
-fn legophys(module: &Bound<'_, PyModule>) -> PyResult<()> {
+fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<World>()
 }

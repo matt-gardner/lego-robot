@@ -1,0 +1,16 @@
+[build-system]
+requires = ["maturin==1.12.6"]
+build-backend = "maturin"
+
+[project]
+name = "legophys"
+version = "0.2.0"
+requires-python = ">=3.12,<3.14"
+dependencies = ["numpy==2.2.6", "mujoco==3.17.0"]
+description = "Rust-only SO-101 and pile dynamics with an MJCF compilation adapter"
+
+[tool.maturin]
+features = ["python"]
+python-source = "python"
+module-name = "legophys._native"
+locked = true

@@ -51,14 +51,13 @@ fn geometry(n: Node, assets: &Path) -> (Isometry3<f32>, SharedShape) {
 #[derive(Default)]
 #[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
 struct Cache {
-    #[cfg_attr(feature = "python", serde(skip))]
     start: Pose,
-    #[cfg_attr(feature = "python", serde(skip))]
     gap: f64,
     manifolds: Vec<ContactManifold<(), V>>,
     workspace: Option<ContactManifoldsWorkspace>,
 }
 
+#[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
 struct Row {
     approach_speed: f64,
     angular: Jacobian,
@@ -75,7 +74,6 @@ struct Row {
 }
 #[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct External {
-    #[cfg_attr(feature = "python", serde(skip))]
     pub profile: [f64; 7],
     pub balance: [f64; 9],
     pub goal: Q,
@@ -89,7 +87,6 @@ pub(crate) struct Robot {
     model: Arm,
     shapes: [SharedShape; 6],
     cache: BTreeMap<(usize, usize), Cache>,
-    #[cfg_attr(feature = "python", serde(skip))]
     rows: Vec<Row>,
     base: V,
     pub q: Q,
@@ -116,6 +113,90 @@ impl Robot {
             p.translation.vector += self.base;
             p
         })
+    }
+    #[cfg(feature = "python")]
+    pub fn joint_velocities(&self) -> [f64; 6] {
+        self.dq.into()
+    }
+    #[cfg(feature = "python")]
+    pub fn link_velocities(&self) -> [[f64; 6]; 6] {
+        let frames = self.frames();
+        std::array::from_fn(|i| {
+            let (jv, jw) = jacobians(&frames, i, frames[i].translation.vector * 0.001);
+            let v = jv * self.dq;
+            let w = jw * self.dq;
+            [v.x, v.y, v.z, w.x, w.y, w.z]
+        })
+    }
+    #[cfg(feature = "python")]
+    pub fn current_contacts(
+        &self,
+        poses: &[Pose],
+        table: &SharedShape,
+        homogeneous: &SharedShape,
+        parts: &[pile::Part],
+    ) -> Vec<(usize, usize, f64)> {
+        let mut hits = vec![];
+        for (i, f) in self.frames().iter().enumerate() {
+            let bounds = self.shapes[i].compute_aabb(&f.cast());
+            for (b, p) in poses.iter().enumerate() {
+                let shape = if b == 0 {
+                    table
+                } else if parts.is_empty() {
+                    homogeneous
+                } else {
+                    &parts[b - 1].shape
+                };
+                if !bounds.intersects(&shape.compute_aabb(&p.cast())) {
+                    continue;
+                }
+                if let Some((depth, _, _)) = deepest_contact(&self.shapes[i], shape, &f.inv_mul(p))
+                {
+                    hits.push((i, b, -depth * 0.001));
+                }
+            }
+        }
+        hits
+    }
+    #[cfg(feature = "python")]
+    pub fn current_self_contacts(&self) -> Vec<(usize, usize, f64)> {
+        let Some(driver) = &self.external else {
+            return vec![];
+        };
+        let frames = self.frames();
+        let mut hits = vec![];
+        for i in 0..6 {
+            for j in 0..i {
+                if !self.shapes[i]
+                    .compute_aabb(&frames[i].cast())
+                    .intersects(&self.shapes[j].compute_aabb(&frames[j].cast()))
+                {
+                    continue;
+                }
+                let mut manifolds = Vec::<ContactManifold<(), ()>>::new();
+                DefaultQueryDispatcher
+                    .contact_manifolds(
+                        &frames[i].inv_mul(&frames[j]).cast(),
+                        self.shapes[i].as_ref(),
+                        self.shapes[j].as_ref(),
+                        0.,
+                        &mut manifolds,
+                        &mut None,
+                    )
+                    .unwrap();
+                let gap = manifolds
+                    .iter()
+                    .filter(|m| driver.allowed.contains(&(i, j, m.subshape1, m.subshape2)))
+                    .flat_map(|m| &m.points)
+                    .map(|p| p.dist)
+                    .filter(|d| *d < 0.)
+                    .min_by(f32::total_cmp);
+                if let Some(gap) = gap {
+                    hits.push((i, j, f64::from(gap) * 0.001));
+                }
+            }
+        }
+        hits
     }
     pub fn load(
         path: &Path,

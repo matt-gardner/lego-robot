@@ -7,6 +7,10 @@ struct Pose {
     quat: [f64; 4],
 }
 impl Pose {
+    fn valid(&self) -> bool {
+        self.xyz.iter().chain(&self.quat).all(|x| x.is_finite())
+            && self.quat.iter().map(|x| x * x).sum::<f64>() > 1e-20
+    }
     fn iso(&self) -> Isometry3<f64> {
         let [w, x, y, z] = self.quat;
         Isometry3::from_parts(
@@ -28,6 +32,23 @@ fn compound(geoms: Vec<Geom>) -> PyResult<SharedShape> {
     }
     let mut parts = Vec::with_capacity(geoms.len());
     for geom in geoms {
+        if !geom.pose.valid()
+            || geom.size.iter().any(|x| !x.is_finite() || *x < 0.)
+            || geom.vertices.iter().flatten().any(|x| !x.is_finite())
+        {
+            return Err(PyValueError::new_err(
+                "invalid geometry pose, dimensions or vertices",
+            ));
+        }
+        let required = match geom.kind.as_str() {
+            "box" => 3,
+            "capsule" | "cylinder" => 2,
+            "sphere" => 1,
+            _ => 0,
+        };
+        if geom.size[..required].iter().any(|x| *x <= 0.) {
+            return Err(PyValueError::new_err("non-positive shape dimensions"));
+        }
         let [x, y, z] = geom.size.map(|n| n * 1000.);
         let mut pose = geom.pose.iso();
         let shape = match geom.kind.as_str() {
@@ -74,6 +95,14 @@ struct Object {
 #[derive(Deserialize)]
 struct Description {
     dt: f64,
+    #[serde(default)]
+    body_names: Vec<String>,
+    #[serde(default)]
+    joint_names: Vec<String>,
+    #[serde(default)]
+    link_names: Vec<String>,
+    #[serde(default)]
+    qpos_offsets: Vec<usize>,
     base: Pose,
     q: [f64; 6],
     fixed: Vec<Geom>,
@@ -85,8 +114,21 @@ struct Description {
 pub(super) fn load(xml: &str, description: &str) -> PyResult<World> {
     let d: Description =
         serde_json::from_str(description).map_err(|e| PyValueError::new_err(e.to_string()))?;
-    if d.dt <= 0. || d.objects.is_empty() {
+    if !d.dt.is_finite()
+        || d.dt <= 0.
+        || d.objects.is_empty()
+        || !d.base.valid()
+        || d.q.iter().any(|x| !x.is_finite())
+    {
         return Err(PyValueError::new_err("invalid timestep or empty pile"));
+    }
+    let n = d.objects.len();
+    if (!d.body_names.is_empty() && d.body_names.len() != n)
+        || (!d.qpos_offsets.is_empty() && d.qpos_offsets.len() != n)
+        || (!d.joint_names.is_empty() && d.joint_names.len() != 6)
+        || (!d.link_names.is_empty() && d.link_names.len() != 6)
+    {
+        return Err(PyValueError::new_err("invalid mapping dimensions"));
     }
     let table = compound(d.fixed)?;
     let mut poses = vec![Isometry3::identity()];
@@ -101,7 +143,14 @@ pub(super) fn load(xml: &str, description: &str) -> PyResult<World> {
     // mass ratios and all inertia tensors come from the compiled model.
     let unit = arm::coupled::BRICK_KG;
     for object in d.objects {
-        if object.mass <= 0. || object.diagonal.iter().any(|&v| v <= 0.) {
+        if !object.mass.is_finite()
+            || object.mass <= 0.
+            || !object.pose.valid()
+            || !object.inertial.valid()
+            || !object.friction.is_finite()
+            || object.friction < 0.
+            || object.diagonal.iter().any(|&v| !v.is_finite() || v <= 0.)
+        {
             return Err(PyValueError::new_err("invalid mass properties"));
         }
         let inertial = object.inertial.iso();
@@ -129,13 +178,23 @@ pub(super) fn load(xml: &str, description: &str) -> PyResult<World> {
         .collect::<PyResult<Vec<_>>>()?
         .try_into()
         .map_err(|_| PyValueError::new_err("expected six arm links"))?;
-    let robot =
-        arm::coupled::Robot::driven(arm::Arm::load(xml), d.base.iso(), links, d.q, d.allowed);
+    let model = std::panic::catch_unwind(|| arm::Arm::load(xml))
+        .map_err(|_| PyValueError::new_err("unsupported SO-101 arm schema"))?;
+    let robot = arm::coupled::Robot::driven(model, d.base.iso(), links, d.q, d.allowed);
     Ok(World {
         parts,
         dt: d.dt,
         robot: Some(robot),
         robot_step: 0,
+        tick: 0,
+        body_names: if d.body_names.is_empty() {
+            (1..=n).map(|i| format!("body_{i}")).collect()
+        } else {
+            d.body_names
+        },
+        joint_names: d.joint_names,
+        link_names: d.link_names,
+        qpos_offsets: d.qpos_offsets,
         shape: table.clone(),
         table,
         poses,

@@ -15,7 +15,7 @@ use std::{collections::BTreeMap, time::Instant};
 
 #[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Part {
-    shape: SharedShape,
+    pub(crate) shape: SharedShape,
     center: rapier3d::na::Point3<f64>,
     inverse_inertia: M,
     friction: f64,
