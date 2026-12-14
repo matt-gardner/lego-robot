@@ -18,6 +18,12 @@ pub(crate) struct Poly {
     max: V,
 }
 
+impl Poly {
+    pub(crate) fn profile_sizes(&self) -> (usize, usize, usize) {
+        (self.points.len(), self.normals.len(), self.edges.len())
+    }
+}
+
 pub(crate) fn leaves(
     shape: &SharedShape,
     pose: &Isometry3<f64>,
