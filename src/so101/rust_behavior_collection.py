@@ -388,7 +388,10 @@ def completion(phrase, rows, measurements, destination, visually_confirmed, view
         checks['resting_at_end'] = bool(sustained and max(measurements['speeds_m_s'][i] for i in tail) <= r['resting_speed_m_s'])
         if phrase == 'push':
             checks['object_moved_5mm'] = bool(np.linalg.norm(positions[-1, :2]-positions[0, :2]) >= r['push_min_displacement_m'])
-            checks['no_lift'] = bool(max(measurements['table_gap_m']) < r['air_gap_m'])
+            native = [e for row in rows for e in row['diagnostics']['tick_evidence']]
+            checks['no_lift'] = (bool(max(measurements['table_gap_m']) < r['air_gap_m'] and all(
+                e['release_geometry']['target_table_plane_gap_m'] < r['air_gap_m'] for e in native))
+                if native and all('release_geometry' in e for e in native) else None)
         else:
             checks['started_held_off_table'] = (bool(measurements['table_gap_m'][0] >= r['air_gap_m'])
                 if measurements.get('initial_hold_verified') is True else None)

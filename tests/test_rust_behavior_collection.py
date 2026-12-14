@@ -91,6 +91,8 @@ def test_push_needs_real_motion_and_measured_destination():
     r, m = rows(), measurements()
     assert completion('push', r, m, [0., 0., 0.], True)['status'] == 'failed'
     m['positions_m'][-1] = [.01, 0., 0.]
+    for row in r:
+        row['diagnostics']['tick_evidence'][0]['release_geometry'] = dict(target_table_plane_gap_m=0.)
     assert completion('push', r, m, [.01, 0., 0.], True)['status'] == 'success'
     assert completion('push', r, m, None, True)['status'] == 'failed'
 
