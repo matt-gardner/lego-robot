@@ -72,7 +72,7 @@ def main(argv=None):
     p.add_argument("--rust-check", action="store_true", help="Pinned generic loader required; only geometry-pass parts")
     p.add_argument("--reconstruct", action="store_true", help="Enable bounded reconstruction for remaining canonical XMLs")
     p.add_argument("--source-primitive-material", action="store_true",
-                   help="Opt in to pinned 3001/3020 constructive material reference; retains raw comparison")
+                   help="Opt in to pinned shell material references and guarded direct source-only recipes")
     p.add_argument("--slice-m", type=float, default=.00005)
     p.add_argument("--timeout-s", type=float, default=120.)
     p.add_argument("--memory-mb", type=int, default=2048)
@@ -111,6 +111,10 @@ def main(argv=None):
         processed = 0
         for row in coverage["parts"]:
             part_id = row["part_id"]
+            row["source_only_eligible"] = bool(args.source_primitive_material and not row["canonical_xml"]
+                                                and part_id in rust_catalog.SOURCE_ONLY_PARTS)
+            if row["source_only_eligible"]:
+                row.update({"migration_status": "pending", "reason": "guarded_direct_source_not_attempted"})
             row["reconstruction_eligible"] = bool(args.reconstruct and row["canonical_xml_present"])
             if row["reconstruction_eligible"] and not row["eligible"]:
                 row.update({"migration_status": "pending", "reason": "bounded_source_reconstruction_not_attempted"})
@@ -126,7 +130,7 @@ def main(argv=None):
                         raise RuntimeError(f"staged {key} hash mismatch: {part_id}")
                 row.update(result["coverage"])
                 continue
-            if args.inventory_only or not (row["eligible"] or row["reconstruction_eligible"]) or (selected and part_id not in selected) or processed >= args.limit:
+            if args.inventory_only or not (row["eligible"] or row["reconstruction_eligible"] or row["source_only_eligible"]) or (selected and part_id not in selected) or processed >= args.limit:
                 continue
             processed += 1
             per_part = time.monotonic()

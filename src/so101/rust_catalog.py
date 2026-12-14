@@ -373,6 +373,8 @@ def convert_part(catalog_root, entry, solid_root, *, maximum_samples=43, reconst
     part_id = entry["part_id"]
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", part_id) or part_id in (".", ".."):
         raise UnsupportedPart("invalid part ID")
+    if not entry.get("mjcf") and source_primitive_material:
+        return convert_source_only(catalog_root, entry, maximum_samples=maximum_samples)
     solid_root = Path(solid_root)
     source = within(catalog_root, entry.get("mjcf", f"parts/{part_id}/part.xml"))
     if not source.is_file():
@@ -617,11 +619,20 @@ def rust_drop_check(part, *, duration_s=3., initial_gap_m=.004):
 CONSTRUCTIVE_ROOTS = {
     "3001": "70968cb5e4baa92dc6a1939aca7526b8566a17dbea49da9b91182aa864e412c4",
     "3020": "551e433cc4bcfdeeb6e390e509d52ee2e62c90d3eae625ee36928ef32291bb79",
+    "302021": "448a020bbbd90d8625b718524eb2f24aba73ea6cc9c8f8aa5f6a51e563b6e089",
+    "3024p01": "4be56a3629005ec6075ce96756cb19983bd92ca1e23f998b8f9e8fec79ceac2a",
+    "3005pt0": "dacadd8b13eac5280b0c7ac8d498f8a524123e0e855d2b6647194232a32f3b0e",
+}
+SOURCE_ONLY_PARTS = frozenset(("302021", "3024p01", "3005pt0"))
+SOURCE_ONLY_SHELLS = {
+    "3024p01": ("source/ldraw/parts/s/3024s01.dat", "a706692e2c838f20f3b3e4bd5ff03c4ab6c5c0d5816b0944ac39d6100fd85275"),
+    "3005pt0": ("source/ldraw/parts/s/3005s01.dat", "ed6218c566690622fed39b8fb3dac9ae9a36df66cac106e2e1d4b5862567841a"),
 }
 CONSTRUCTIVE_PRIMITIVES = {
     "source/ldraw/p/stud.dat": "db037d518d7c08bcdc1f0e7497f4f98e97d99850531dd62d602965520f3bf8f4",
     "source/ldraw/p/stud4.dat": "871cdcab26e7f5113488a24c453d6fabda75b275b06de592e0bfaad4292c12a3",
     "source/ldraw/p/box5.dat": "ccb7b8a1d36692335b10ea6aa196849afcad4b15331683ed8112a10b50977318",
+    "source/ldraw/p/box4t.dat": "9e85c281fff9c33ce26931d772310c8faeeaba4dca1036acf1e6ac578dc50c00",
     "source/ldraw/p/4-4cyli.dat": "4a742c2765b6ebf98245baaf8a160a4ff587fc93d36c8ee2b9074712a2f968c4",
     "source/ldraw/p/4-4disc.dat": "a00b5547776f61a7389d303616987c76b3c4de86ad8ec32f22857e1bd5e5e40f",
     "source/ldraw/p/4-4ring3.dat": "1f2835ac308154edc2d6f479d8e742a55be981f6167b20bfa100c195bc0731dd",
@@ -737,7 +748,7 @@ def _solid_angle_winding(triangles, point):
 
 
 def source_primitive_reference(catalog_root, entry):
-    """Defensible constructive reference for the pinned 3001 and 3020 only.
+    """Defensible constructive reference for explicitly pinned shell recipes only.
 
     Recognized positive studs/tubes are closed at their planar attachment;
     their radial facets and affine transforms are preserved. Independently
@@ -753,7 +764,19 @@ def source_primitive_reference(catalog_root, entry):
         raise UnsupportedPart("no source-primitive material contract for this part/hash")
     tree = provenance_tree(root, entry)
     hashes = {p["path"]: p["sha256"] for p in tree["dependencies"]}
-    required = dict(CONSTRUCTIVE_PRIMITIVES)
+    required = {path: checksum for path, checksum in CONSTRUCTIVE_PRIMITIVES.items() if path in hashes}
+    # Solid-stud and cavity identities are mandatory; tube dependencies are
+    # required only for the eight-stud recipes. Everything else is expanded and
+    # must exactly cover the proposed shell faces, including printed surfaces.
+    for path in ("source/ldraw/p/stud.dat", "source/ldraw/p/box5.dat", "source/ldraw/p/4-4cyli.dat"):
+        required[path] = CONSTRUCTIVE_PRIMITIVES[path]
+    if part_id in ("3001", "3020", "302021"):
+        required["source/ldraw/p/stud4.dat"] = CONSTRUCTIVE_PRIMITIVES["source/ldraw/p/stud4.dat"]
+    if part_id == "302021":
+        required["source/ldraw/parts/3020.dat"] = CONSTRUCTIVE_ROOTS["3020"]
+    if part_id in SOURCE_ONLY_SHELLS:
+        path, checksum = SOURCE_ONLY_SHELLS[part_id]
+        required[path] = checksum
     if part_id == "3001":
         required.update(CONSTRUCTIVE_3001_SUBPARTS)
     for path, checksum in required.items():
@@ -797,8 +820,10 @@ def source_primitive_reference(catalog_root, entry):
             pts = np.vstack(raw_faces)
             cavities.append(np.array([pts.min(0), pts.max(0)]))
     walk(entry["source"]["path"], np.asarray(FRAME)*LDU, np.zeros(3))
-    if len(features) != 11 or sum(bool(f["inner_radius_ldu"]) for f in features) != 3 or len(cavities) != 1:
-        raise UnsupportedPart("constructive part layout differs: require eight studs, three tubes and one cavity")
+    expected_studs, expected_tubes = (1, 0) if part_id in SOURCE_ONLY_SHELLS else (8, 3)
+    if (len(features) != expected_studs+expected_tubes
+            or sum(bool(f["inner_radius_ldu"]) for f in features) != expected_tubes or len(cavities) != 1):
+        raise UnsupportedPart("constructive part layout differs from pinned stud/tube/cavity counts")
     residual = np.asarray(residual)
     outer = np.array([residual.reshape(-1, 3).min(0), residual.reshape(-1, 3).max(0)])
     cavity = cavities[0]
@@ -826,6 +851,8 @@ def source_primitive_reference(catalog_root, entry):
         raise UnsupportedPart("unsupported source radial facet count")
     # Prove the open ends attach to the intended plate planes; arbitrary radial
     # primitives or free-floating uncapped cylinders cannot borrow this rule.
+    from shapely.geometry import box
+    footprints = []
     for feature in features:
         basis, origin = np.asarray(feature["basis_m_per_ldu"]), np.asarray(feature["origin_m"])
         if np.max(abs(basis[:2, 1])) > 1e-12:
@@ -833,16 +860,30 @@ def source_primitive_reference(catalog_root, entry):
         tube = bool(feature["inner_radius_ldu"])
         if abs(origin[2]-(cavity[1, 2] if tube else outer[1, 2])) > 1e-12:
             raise UnsupportedPart("constructive primitive does not attach to its shell plane")
-        if tube and abs((origin+basis @ [0., -4., 0.])[2]-outer[0, 2]) > 1e-12:
+        end = origin+basis @ [0., -4., 0.]
+        if tube and abs(end[2]-outer[0, 2]) > 1e-12:
             raise UnsupportedPart("tube does not terminate at the open underside")
+        if not tube and end[2] <= outer[1, 2]:
+            raise UnsupportedPart("positive stud does not extend above the shell")
+        radial = np.column_stack((profile[:, 0], np.zeros(len(profile)), profile[:, 1]))*feature["outer_radius_ldu"]
+        footprint = Polygon((radial @ basis.T+origin)[:, :2])
+        container = cavity if tube else outer
+        if not box(*container[0, :2], *container[1, :2]).covers(footprint):
+            raise UnsupportedPart("stud/tube footprint escapes its attachment face")
+        heights = sorted((float(origin[2]), float(end[2])))
+        for previous, interval in footprints:
+            if min(heights[1], interval[1])-max(heights[0], interval[0]) > 1e-12 and footprint.intersection(previous).area > 1e-16:
+                raise UnsupportedPart("radial primitive volumes overlap; disjoint mass integration is not valid")
+        footprints.append((footprint, heights))
     triangles = np.concatenate([_closed_shell_triangles(faces), *[_closed_radial_primitive(profile, f) for f in features]])
     reference = {"method": "source_primitive_constructive_union_v1", "part_id": part_id,
-        "scope": "Only pinned 3001/3020 source recipes; not a universal LDraw material decoder",
+        "scope": "Explicit hash-pinned shell recipes only; not a universal LDraw material decoder",
         "outer_bounds_m": outer.tolist(), "cavity_bounds_m": cavity.tolist(),
         "features": features, "source_radial_profile_xz": profile.tolist(),
         "source_dependencies": tree["dependencies"],
         "shell_surface_symmetric_difference_m2": max(errors),
         "source_primitive_attachment_caps_added": len(features),
+        "attachment_footprints_contained": True, "positive_components_volume_disjoint": True,
         "native_arbitrary_annulus_claim": False,
         "triangles": triangles}
     return reference
@@ -893,3 +934,199 @@ def material_reference_audit(reference, raw_triangles, shapes):
                        all(value == expected for value in closed_sections.values()) and abs(closed_winding-int(expected)) < 1e-8)})
     return {"status": "passed" if all(p["passed"] for p in results) else "failed", "probes": results,
         "source_surface_issue": "Uncapped positive primitive attachment joins intersect uncut shell faces; raw winding sections need not define authoritative solid occupancy"}
+
+
+def constructive_cells(reference):
+    """Disjoint shell slabs and faceted radial sectors, not a whole-part hull.
+
+    This candidate construction is independent of the closed reference's face
+    tessellation. Studs/tubes meet the shell at planes, with no volume overlap.
+    """
+    outer, cavity = np.asarray(reference["outer_bounds_m"]), np.asarray(reference["cavity_bounds_m"])
+    cells = []
+
+    def slab(low, high):
+        # Retain shared corners verbatim. Re-centering separate boxes and then
+        # adding half extents can introduce floating-point cracks at their joins.
+        cells.append({"kind": "convex_hull", "vertices_m": [list(p) for p in itertools.product(*zip(low, high))],
+                      "pose": {"xyz": [0., 0., 0.], "quat": [1., 0., 0., 0.]}})
+
+    slab([*outer[0, :2], cavity[1, 2]], outer[1])
+    for lo, hi in ((outer[0, 0], cavity[0, 0]), (cavity[1, 0], outer[1, 0])):
+        slab([lo, outer[0, 1], outer[0, 2]], [hi, outer[1, 1], cavity[1, 2]])
+    for lo, hi in ((outer[0, 1], cavity[0, 1]), (cavity[1, 1], outer[1, 1])):
+        slab([cavity[0, 0], lo, outer[0, 2]], [cavity[1, 0], hi, cavity[1, 2]])
+    profile = np.asarray(reference["source_radial_profile_xz"])
+    for feature in reference["features"]:
+        basis, origin = np.asarray(feature["basis_m_per_ldu"]), np.asarray(feature["origin_m"])
+        outer_r, inner_r = feature["outer_radius_ldu"], feature["inner_radius_ldu"]
+        if inner_r:
+            polygons = [np.array([profile[i]*outer_r, profile[(i+1) % len(profile)]*outer_r,
+                                  profile[(i+1) % len(profile)]*inner_r, profile[i]*inner_r])
+                        for i in range(len(profile))]
+        else:
+            polygons = [profile*outer_r]
+        for polygon in polygons:
+            local = np.array([[x, y, z] for y in (-4., 0.) for x, z in polygon])
+            cells.append(shape_from_hull(local @ basis.T+origin))
+    return cells
+
+
+def nominal_solid_inertial(shapes, density_kg_m3=1050.):
+    """Integrate disjoint convex cells as uniform nominal ABS, not measured mass.
+
+    Tetrahedron second moments are integrated analytically. Overlapping cells
+    would double-count mass; only the proven non-overlapping recipe uses this.
+    """
+    from scipy.spatial.transform import Rotation
+    volume, first, second = 0., np.zeros(3), np.zeros((3, 3))
+    for shape in shapes:
+        points = shape_points(shape)
+        hull = ConvexHull(points)
+        interior = points.mean(0)
+        for face in hull.simplices:
+            vertices = np.vstack((interior, points[face]))
+            v = abs(np.linalg.det((vertices[1:]-vertices[0]).T))/6
+            total = vertices.sum(0)
+            volume += v
+            first += v*total/4
+            second += v*(vertices.T @ vertices+np.outer(total, total))/20
+    center = first/volume
+    covariance = second/volume-np.outer(center, center)
+    mass = density_kg_m3*volume
+    tensor = mass*(np.trace(covariance)*np.eye(3)-covariance)
+    diagonal, axes = np.linalg.eigh(tensor)
+    if np.linalg.det(axes) < 0:
+        axes[:, 0] *= -1
+    quat = Rotation.from_matrix(axes).as_quat(scalar_first=True)
+    return {"mass_kg": mass, "center_of_mass_m": center.tolist(),
+        "principal_axes_wxyz": quat.tolist(), "diagonal_kg_m2": diagonal.tolist(),
+        "model": "nominal_uniform_ABS_disjoint_source_cells_exact_polyhedral_integration",
+        "density_kg_m3": density_kg_m3, "solid_volume_m3": volume, "measured": False,
+        "assumptions": ["Uniform nominal ABS 1050 kg/m^3; not measured or hardware calibrated",
+            "Source polygon facets retained; print/colour has zero thickness and no mass",
+            "Disjoint shell slabs and radial cells meet only at boundaries"]}
+
+
+def source_material_probes(reference, shapes):
+    """Recipe-relative shell/stud/void probes independent of collision generation."""
+    outer, cavity = np.asarray(reference["outer_bounds_m"]), np.asarray(reference["cavity_bounds_m"])
+    center = (cavity[0]+cavity[1])/2
+    points = [("cavity_air", center, False),
+              ("top_plate", np.array([center[0], center[1], (cavity[1, 2]+outer[1, 2])/2]), True),
+              ("side_wall", np.array([(outer[0, 0]+cavity[0, 0])/2, center[1], center[2]]), True),
+              ("exterior_air", outer[1]+.001, False)]
+    # Offset cavity probe if a central tube occupies its wall; the centre remains
+    # air in the tube bore, not an exemption from material validation.
+    for index, feature in enumerate(reference["features"]):
+        basis, origin = np.asarray(feature["basis_m_per_ldu"]), np.asarray(feature["origin_m"])
+        tube = bool(feature["inner_radius_ldu"])
+        radius = (feature["outer_radius_ldu"]+feature["inner_radius_ldu"])/2 if tube else 1.
+        points.append((f"feature_{index}_material", origin+basis @ [radius, -2., .1], True))
+        if tube:
+            points.append((f"feature_{index}_bore_air", origin+basis @ [.1, -2., .1], False))
+    hulls = [ConvexHull(shape_points(s)).equations for s in shapes]
+    result = []
+    for label, point, expected in points:
+        semantic = constructive_contains(reference, [point])[0]
+        candidate = any(np.all(h[:, :3] @ point+h[:, 3] < 1e-12) for h in hulls)
+        winding = _solid_angle_winding(reference["triangles"], point)
+        result.append({"label": label, "point_m": point.tolist(), "expected_material": expected,
+            "source_constructive_material": semantic, "candidate_material": bool(candidate),
+            "closed_reference_winding": winding,
+            "passed": bool(semantic == expected and candidate == expected and abs(winding-int(expected)) < 1e-8)})
+    return {"status": "passed" if all(p["passed"] for p in result) else "failed", "probes": result}
+
+
+def source_surface(catalog_root, entry):
+    """Expand original faces/colours, including repeated affine instances.
+
+    This is appearance and source-closure evidence, NOT authoritative material
+    occupancy: uncut attachment faces can make the original soup non-manifold.
+    """
+    tree = provenance_tree(catalog_root, entry)
+    edges = {(r["parent"], r["line"]): r for r in tree["references"]}
+    triangles, colours = [], []
+
+    def walk(path, basis, origin, colour="16", invert=False):
+        clockwise = False
+        for number, line in enumerate(within(catalog_root, path).read_text(encoding="utf-8-sig").splitlines(), 1):
+            fields = line.split()
+            if fields[:2] == ["0", "BFC"] and "CW" in fields:
+                clockwise = True
+            elif fields[:2] == ["0", "BFC"] and "CCW" in fields:
+                clockwise = False
+            elif fields[:1] == ["1"]:
+                ref = edges[path, number]
+                matrix = np.asarray(ref["matrix"])
+                walk(ref["child"], basis @ matrix, origin+basis @ np.asarray(ref["translation_ldu"]),
+                     colour if ref["color"] == "16" else ref["color"], invert ^ ref["bfc_invertnext"])
+            elif fields[:1] in (["3"], ["4"]):
+                points = np.asarray(fields[2:], dtype=float).reshape(-1, 3) @ basis.T+origin
+                for indices in ((0, 1, 2),) if len(points) == 3 else ((0, 1, 2), (0, 2, 3)):
+                    tri = points[list(indices)]
+                    if clockwise ^ invert ^ (np.linalg.det(basis) < 0):
+                        tri = tri[[0, 2, 1]]
+                    triangles.append(tri)
+                    colours.append(colour if fields[1] == "16" else fields[1])
+    walk(entry["source"]["path"], np.asarray(FRAME)*LDU, np.zeros(3))
+    return np.asarray(triangles), colours
+
+
+def surface_edge_incidence(triangles):
+    """Coordinate-welded diagnostic only; not a material or manifold proof."""
+    _, ids = np.unique(np.round(np.asarray(triangles).reshape(-1, 3), 12), axis=0, return_inverse=True)
+    faces = ids.reshape(-1, 3)
+    edges = np.sort(np.concatenate((faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]])), axis=1)
+    _, counts = np.unique(edges, axis=0, return_counts=True)
+    return {"triangle_count": len(triangles), "edge_incidence_counts": dict(Counter(map(int, counts))),
+        "all_edges_incident_twice": bool(np.all(counts == 2)), "coordinate_weld_m": 1e-12,
+        "limitation": "T-junctions and intersecting uncut attachment faces need separate source-semantic proof"}
+
+
+def convert_source_only(catalog_root, entry, *, maximum_samples=43):
+    """Direct source conversion, guarded by source closure/coverage, never alias ID."""
+    if entry["part_id"] not in SOURCE_ONLY_PARTS or entry.get("mjcf"):
+        raise UnsupportedPart("no guarded direct-source recipe for this source-only part")
+    reference = source_primitive_reference(catalog_root, entry)
+    shapes = constructive_cells(reference)
+    closure = surface_edge_incidence(reference["triangles"])
+    if not closure["all_edges_incident_twice"]:
+        raise UnsupportedPart("constructive material components are not closed")
+    surface, colours = source_surface(catalog_root, entry)
+    geometry = validate_geometry(shapes, reference["triangles"], maximum_samples=maximum_samples)
+    probes = source_material_probes(reference, shapes)
+    if probes["status"] != "passed":
+        geometry["status"] = "failed"
+        geometry["failures"].append("independent source material/void probes failed")
+    tree = provenance_tree(catalog_root, entry)
+    # Recheck dependencies after conversion to reject concurrent source changes.
+    for dependency in reference["source_dependencies"]:
+        if digest(within(catalog_root, dependency["path"])) != dependency["sha256"]:
+            raise UnsupportedPart("source dependency changed during direct conversion")
+    part = {"schema": SCHEMA, "schema_version": 1, "part_id": entry["part_id"],
+        "description": entry["description"], "family": entry.get("family"),
+        "units": {"length": "m", "mass": "kg", "inertia": "kg*m^2"},
+        "frame": {"up": "+Z", "handedness": "right", "ldraw_to_body": FRAME, "metres_per_ldu": LDU},
+        "inertial": nominal_solid_inertial(shapes),
+        "material": {"density_kg_m3": 1050., "friction": .5, "measured": False,
+            "assumption": "Nominal ABS and uncalibrated scalar friction; print/colour appearance only"},
+        "shapes": shapes,
+        "appearance": {"decoration": entry.get("decoration"), "source": entry["source"],
+            "surface_triangles_m": surface.tolist(), "surface_colours_ldraw": colours,
+            "base_part_id": entry.get("base_part_id"), "base_part_relationship": entry.get("base_part_relationship"),
+            "model": "Original coloured/printed source graph retained; no print thickness in solid physics"},
+        "representation": {"method": "direct_ldraw_guarded_shell_and_radial_cells",
+            "historical_status": entry["status"], "whole_part_convex_hull": False,
+            "native_arbitrary_tube": False, "shape_counts": dict(Counter(s["kind"] for s in shapes))},
+        "provenance": {"source": entry["source"], "authors": entry.get("authors", []),
+            "licenses": entry.get("licenses", []), "canonical_xml_sha256": None, **tree},
+        "validation": {"geometry": geometry, "material_probes": probes,
+            "raw_source_surface": surface_edge_incidence(surface),
+            "raw_surface_comparison": {"status": "not_used_nonclosed_source",
+                "reason": "Raw attachment/decoration surfaces are retained as appearance, not assumed closed material"},
+            "closed_material_components": closure,
+            "material_reference": {k: v for k, v in reference.items() if k != "triangles"},
+            "rust_dynamics": {"status": "not_run"}}}
+    validate_manifest(part)
+    return part

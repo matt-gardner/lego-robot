@@ -284,7 +284,8 @@ def test_actual_staged_part_receipts_if_requested():
                 assert check["finite"] and check["settled"] and check["drop_status"] == "passed"
                 assert check["table_support_error_m"] < 1e-4
                 checked += 1
-    assert checked >= 5
+    assert checked == sum(p["migration_status"] == "staged_checked" for p in report["parts"])
+    assert checked > 0
 
 
 @pytest.mark.parametrize("mutation,reason", [("asset", "asset hash"), ("units", "frame/units"), ("visual", "retained body frame")])
