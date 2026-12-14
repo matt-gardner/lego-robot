@@ -130,7 +130,10 @@ def diagnostics(world, target: int) -> dict:
     maximum = max([0.] + [-row[2] for row in pile + arm + own])
     static = max([0.] + [-gap for a, b, gap in pile if a == 0 or b == 0]
                  + [-gap for _, body, gap in arm if body == 0])
-    return {"target_body_id": target, "jaw_loads_n": list(world.jaw_loads(target)),
+    methods = world.solver_contact_methods() if hasattr(world, "solver_contact_methods") else None
+    return {"target_body_id": target, "solver_contact_methods": methods,
+            "contact_method_scope": "cached pile/static producers only; arm/self/body-pair limitations remain",
+            "jaw_loads_n": list(world.jaw_loads(target)),
             "current_contacts": pile, "current_arm_contacts": arm,
             "current_self_contacts": own, "max_overlap_m": maximum,
             "max_static_overlap_m": static,
@@ -369,10 +372,30 @@ def _source_commit() -> str:
     return subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
 
 
+def validate_candidate_context(context: dict, trace_path: Path) -> None:
+    """Explicit benchmark bypass for blocked recipes, never production readiness."""
+    if context.get("mode") != "experimental_candidate" or context.get("production_ready") is not False:
+        raise ValueError("requires explicit experimental candidate mode, not production readiness")
+    expected = context.get("expected_runtime", {})
+    if expected.get("package_version") != "0.4.0":
+        raise ValueError("candidate experiment requires deliberately pinned validated 0.4.0 runtime")
+    actual = runtime_identity()
+    for key in ("package_version", "native_sha256", "machine"):
+        if actual[key] != expected.get(key):
+            raise ValueError(f"experimental runtime identity mismatch: {key}")
+    if context.get("allowed_inputs", {}).get(str(trace_path.resolve())) != digest(trace_path):
+        raise ValueError("experimental input trace not bound to approved run manifest")
+    if not {"engine_validation", "wrist_bridge"}.issubset({item.get("scope") for item in context.get("prerequisites", [])}):
+        raise ValueError("experimental run missing engine/bridge prerequisite receipts")
+    for receipt in context["prerequisites"]:
+        if digest(Path(receipt["path"])) != receipt["sha256"]:
+            raise ValueError("experimental prerequisite receipt hash mismatch")
+
+
 def collect_trace_seed(trace_path: Path, output: Path, *, max_frames: int = 120,
                        max_wall_s: float = 90., settle_max_s: float = 10.,
                        settle_window_s: float = 1., task_kind: str = "grasp_window",
-                       hold_extension_s: float = 0.) -> dict:
+                       hold_extension_s: float = 0., candidate_context: dict | None = None) -> dict:
     """Collect a bounded command-seeded attempt, keeping failures and all retries.
 
     Initial poses and desired commands may come from an old task. Its old physical
@@ -382,10 +405,12 @@ def collect_trace_seed(trace_path: Path, output: Path, *, max_frames: int = 120,
     trace_path = trace_path.resolve()
     trace = json.loads(trace_path.read_text())
     if trace.get("collection_gate", {}).get("blocked", False):
-        raise ValueError("curriculum preparation is blocked from collection pending pinned engine and bridge validation")
+        if candidate_context is None:
+            raise ValueError("curriculum preparation is blocked from collection pending pinned engine and bridge validation")
+        validate_candidate_context(candidate_context, trace_path)
     entry = trace["entry"]
     family = trace_path.parents[2] / "families" / Path(entry["root"]).name
-    xml_path = family / "model.xml"
+    xml_path = Path(trace.get("scene_xml_path", family / "model.xml"))
     if digest(xml_path) != entry["files_sha256"]["model.xml"]:
         raise ValueError("seed scene checksum mismatch")
     assets = Path(trace.get("robot_assets_root", trace_path.parents[4] / "assets/robot-model/assets"))
@@ -395,7 +420,9 @@ def collect_trace_seed(trace_path: Path, output: Path, *, max_frames: int = 120,
                "max_frames": max_frames, "settle_max_s": settle_max_s,
                "settle_window_s": settle_window_s, "task_kind": task_kind,
                "generator_sha256": digest(Path(__file__)), "max_wall_s": max_wall_s,
-               "hold_extension_s": hold_extension_s}
+               "hold_extension_s": hold_extension_s,
+               "candidate_context_sha256": (hashlib.sha256(canonical(candidate_context).encode()).hexdigest()
+                                             if candidate_context else None)}
     episode_id = hashlib.sha256(canonical(run_key).encode()).hexdigest()[:24]
     folder = output / "episodes" / episode_id
     for completed in (folder, output / "preflight-rejections" / episode_id):
@@ -409,6 +436,8 @@ def collect_trace_seed(trace_path: Path, output: Path, *, max_frames: int = 120,
     started = time.monotonic()
     world, names, _, dt = load(xml_path, assets, trace["rows"][0]["pre_qpos"])
     target = world.mapping()["body_ids"][names.index(target_name)]
+    if candidate_context and bytes(world.save())[:10] != b"LEGOPHYS\x00\x04":
+        raise ValueError("fresh experimental world does not use snapshot ABI 04")
     visual = camera_and_visuals(xml_path, assets, names)
     task_generation = trace.get("task_generation")
     if task_generation and task_generation.get("part_manifest"):
@@ -417,6 +446,12 @@ def collect_trace_seed(trace_path: Path, output: Path, *, max_frames: int = 120,
             raise ValueError("task source catalog manifest hash mismatch")
         visual["assets"].append({"path": str(manifest_path), "sha256": digest(manifest_path),
                                  "role": "source_catalog_manifest"})
+    for source_asset in (task_generation or {}).get("catalog_assets", []):
+        for field in ("part_manifest", "rust_check", "receipt"):
+            path = Path(source_asset[field])
+            if digest(path) != source_asset[field+"_sha256"]:
+                raise ValueError("candidate source catalog artifact hash mismatch")
+            visual["assets"].append({"path": str(path), "sha256": digest(path), "role": "source_catalog_"+field})
     # The observer measures sampled motion INCLUDING correction movement, not KE.
     world.control(world.joints())
     world.configure_settlement(settle_window_s, .0001)
@@ -438,8 +473,12 @@ def collect_trace_seed(trace_path: Path, output: Path, *, max_frames: int = 120,
     (folder / "initial.snapshot").write_bytes(snapshot)
     (folder / "initial.snapshot").chmod(0o644)
     identity.update({"source_commit": _source_commit(), "snapshot_abi_hex": snapshot[:10].hex(), "dt_s": dt})
+    if candidate_context and snapshot[:10] != b"LEGOPHYS\x00\x04":
+        raise ValueError("candidate runtime did not produce the required fresh snapshot ABI 04")
     episode = {"schema": SCHEMA, "episode_id": episode_id,
         "family_id": entry["scene_family_id"], "benchmark_only": True,
+        "collection_mode": "experimental_candidate" if candidate_context else "benchmark",
+        "production_ready": False, "candidate_context": candidate_context,
         "task": {"kind": task_kind, "target_body_name": target_name, "target_body_id": target,
                  "success_scope": "bilateral low-relative-motion approach/closure hold; not full-task success",
                  "grading_rule": "rust_demonstrations.Rules/v1"},
