@@ -117,3 +117,22 @@ bridge; these CPU checks are not misreported as rendered visibility evidence.
 Physical qualification remains numerical **hold-only** under the original
 same-build 0.3 runtime. No unsupported lift/full-task success, general engine
 certification, hardware transfer, human review or admission is implied.
+
+### Additional actual rendered check (software EGL)
+
+OSMesa is absent, but container-local **software EGL** was available with
+`MUJOCO_GL=egl EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1`. The expanded
+focused suites passed **31 tests**, including actual 320x240 wrist segmentation
+of a hold state for **both** positive episodes. The original source groups yield
+zero target pixels; each derived visible twin yields actual target pixels.
+Rendered target bounds lie inside the independently projected mesh bounds.
+Sixteen rendered target pixels per episode were independently ray-cast through
+the declared wrist calibration and actual near plane; every nearest hit matched
+the requested target geometry. Camera housing closer than the declared near
+plane is correctly excluded, as in the actual renderer.
+
+The immutable evidence is
+`DATA/outputs/rust-demonstrations-v1/wrist-labels-v1/egl-render-reprojection-001.json`.
+This verifies actual raster segmentation/projection, **not** Mitsuba material/
+appearance identity. The training bridge's actual `FrameRenderer` check remains
+separate. No physics was advanced and no image batch was generated.
