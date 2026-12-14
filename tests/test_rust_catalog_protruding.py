@@ -262,6 +262,66 @@ def test_all_prior_top_hollow_keys_and_negative_semantics_if_requested(source_ca
         assert 'UnsupportedPart: '+str(error.value)==row['reason'],row['part_id']
 
 
+def test_actual_protruding_rust04_full_bounds_and_mass_COM_tensor(source_catalog):
+    legophys=pytest.importorskip('legophys')
+    assert legophys.__version__=='0.4.0'
+    root,entries=source_catalog
+    part=rc.convert_source_only(root,entries['19729p00'],protruding_tube_family=True,**FLAGS)
+    assert part['validation']['geometry']['status']=='passed_sampled'
+    assert part['validation']['material_probes']['status']=='passed'
+    assert part['validation']['geometry']['bounds_m'][0][2]==-.0132
+    assert_moments(part['shapes'])
+    result=rc.rust_drop_check(part)
+    assert result['import_status']==result['mass_inertia_import_status']==result['drop_status']=='passed',result
+    assert result['engine_binary_sha256']=='a84140d31df80ab7aea0ecea7f6270753ec715b8e69b4cc51797691c8dca2177'
+    assert result['initial_xyz_m']==[0.,0.,.0142]
+    actual=result['body_mass_properties'][0]
+    assert actual['name']=='19729p00#1'
+    assert actual['collision_bounds_m'][0][2]==pytest.approx(-.0132,abs=1e-9)
+
+
+def test_actual_protruding_scan_receipts_and_prior_population_if_requested():
+    value,old_value=os.environ.get('RUST_CATALOG_PROTRUDING_SCAN'),os.environ.get('RUST_CATALOG_TOP_HOLLOW_SCAN')
+    if not value or not old_value: pytest.skip('set new protruding and previous top scan for evidence reconciliation')
+    directory=Path(value)
+    new=json.loads((directory/'structural-scan.json').read_text())
+    old=json.loads((Path(old_value)/'structural-scan.json').read_text())
+    assert new['phase']=='complete' and new['protruding_tube_family']
+    assert new['source_catalog_sha256']==old['source_catalog_sha256']
+    assert new['source_dependency_sha256']==old['source_dependency_sha256']
+    assert len(new['source_dependency_sha256'])==30105
+    rows={r['part_id']:r for r in new['entries']}; old_rows={r['part_id']:r for r in old['entries']}
+    assert len(rows)==new['source_only_denominator']==19447
+    prior={p for p,r in old_rows.items() if r['status']=='structure_proved'}
+    assert len(prior)==1480
+    for part_id in prior:
+        assert rows[part_id]['status']=='structure_proved'
+        assert rows[part_id]['structure']['physical_geometry_family_key']==old_rows[part_id]['structure']['physical_geometry_family_key']
+    quarantined=[p for p,r in old_rows.items() if r['reason']=='UnsupportedPart: source shell faces do not cover the proposed material shell']
+    assert len(quarantined)==117
+    for part_id in quarantined: assert rows[part_id]['status']=='structure_rejected'
+    proved={p for p,r in rows.items() if r['status']=='structure_proved'}
+    assert len(proved)==1491 and len(new['families'])==64
+    assert proved-prior=={f'19729p{i:02}' for i in range(10)}|{'25194'}
+    assert proved=={p for f in new['families'].values() for p in f['entry_ids']}
+    assert all(rows[p]['structure']['positive_protruding_underside_tubes']>0 for p in proved-prior)
+    assert {rows[p]['structure']['physical_geometry_family_key'] for p in proved-prior}=={
+        '0c3dea63ac510144434d0a449256ccbd716975047edcfc1600b7077a254386fa'}
+    assert new['rust_imports_checked']==new['physics_checks_passed']==0
+    assert not new['canonical_pointer_changed']
+    attempts=0
+    for row in rows.values():
+        if row['status'] in ('structure_proved','structure_rejected'):
+            attempts+=1
+            receipt=json.loads((directory/'structural-receipts'/f"{row['part_id']}.json").read_text())
+            assert receipt['fingerprint']==new['configuration_fingerprint']
+            assert receipt['closure_sha256']==row['closure_sha256']
+            assert receipt['worker']['exitcode']==0 and receipt['worker']['response_written'] is True
+    assert attempts==2636
+    assert rows['19729p00']['status']=='structure_proved'
+    assert rows['2431p00']['status']==rows['3068bp01']['status']==rows['10353']['status']==rows['11203p01']['status']=='structure_rejected'
+
+
 def test_protruding_cli_requires_explicit_parent_modes(tmp_path):
     script=Path(__file__).resolve().parents[1]/'scripts/migrate_rust_catalog.py'
     run=subprocess.run([sys.executable,str(script),'--catalog',str(tmp_path/'catalog.json'),'--solid-root',str(tmp_path/'solids'),

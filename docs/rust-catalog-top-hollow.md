@@ -1,5 +1,10 @@
 # Source-proved blind hollow top-stud2
 
+This retains the blind-top-hollow milestone. For the later, separate protruding
+underside-tube extension and current measured coverage, see
+[rust-catalog-protruding-release.md](rust-catalog-protruding-release.md). Earlier
+runtime/source failures remain immutable evidence.
+
 The separate **`--top-hollow-stud-family`** opt-in requires
 `--structural-family --hollow-shell-family`. Grooves, solid underside pins and
 open-wall cut ceilings retain their separate flags. Defaults and prior geometry

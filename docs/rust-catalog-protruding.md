@@ -1,5 +1,10 @@
 # Protruding underside stud4: source-only checkpoint
 
+This retains the **initial source-only checkpoint**. Counts and no-Rust
+statements below refer to that checkpoint only. Subsequent independently run
+actual Rust 0.4 cohort/full-scan evidence and current aggregate coverage are in
+[rust-catalog-protruding-release.md](rust-catalog-protruding-release.md).
+
 **Prototype only: no new actual Rust import, drop or full-catalog scan.**
 The distinct **`--protruding-tube-family`** opt-in requires
 `--structural-family --hollow-shell-family`. Other source modes retain their
