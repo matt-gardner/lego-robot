@@ -16,17 +16,44 @@ import mujoco
 import numpy as np
 
 from so101 import review_overlay
+from so101.collection_sources import collection_sources
 from so101.review_piles import H264Writer, close_up_clipping
 
 LEGACY_DATA_PREFIX = "/mnt/dockyard/lego-robot-data/piles/"
 PANEL = (240, 320)
 
 
+CANONICAL_PILES_MARKER = "/lego-canonical/piles/"
+
+
 def remap(path: str, piles_root: Path) -> Path:
-    """Map historical absolute data paths onto the canonical piles directory."""
+    """Map historical or other-host absolute data paths onto the canonical piles directory."""
     if path.startswith(LEGACY_DATA_PREFIX):
         return piles_root / path[len(LEGACY_DATA_PREFIX):]
+    if CANONICAL_PILES_MARKER in path:
+        return piles_root / path.split(CANONICAL_PILES_MARKER, 1)[1]
     return Path(path)
+
+
+def window_collection_episodes(sft: Path) -> dict[str, tuple[Path, str]]:
+    """Rendered grasp-window episodes by trace hash, with their collection's review state.
+
+    A complete collection is "admitted" only when its sibling admission.json grants
+    training_admission; otherwise its episodes still need a human spot check.
+    """
+    found = {}
+    for path in sorted(sft.glob("**/collection/collection.json")):
+        report = json.loads(path.read_text())
+        if report.get("kind") != "grasp-window-sft-v1" or report.get("status") != "complete":
+            continue
+        admission = path.with_name("admission.json")
+        granted = admission.is_file() and json.loads(admission.read_text()).get("training_admission")
+        state = "admitted" if granted else "needs_spot_check"
+        for source in collection_sources(path.parent, report):
+            episode = Path(source)
+            meta = json.loads((episode / "episode.json").read_text())
+            found[meta["trace_sha256"]] = (episode, state)
+    return found
 
 
 def sha256(path: Path) -> str:
@@ -62,8 +89,10 @@ def discover(piles_root: Path) -> list[dict]:
     for episode in sorted(sft.glob("**/episode/episode.json")):
         meta = json.loads(episode.read_text())
         episodes.setdefault(meta.get("trace_sha256"), []).append(episode.parent)
+    windows = window_collection_episodes(sft)
     records, seen = [], set()
-    traces = sorted(sft.glob("**/trace.json")) + sorted(sft.glob("**/episode/physical-trace.json"))
+    traces = (sorted(sft.glob("**/trace.json")) + sorted(sft.glob("**/episode/physical-trace.json"))
+              + sorted(sft.glob("**/collection/*/physical-trace.json")))
     scenes = pile_index(piles_root)
     for trace_path in traces:
         digest = sha256(trace_path)
@@ -75,6 +104,9 @@ def discover(piles_root: Path) -> list[dict]:
         result = json.loads(result_path.read_text()) if result_path.is_file() else {}
         candidates = episodes.get(digest, [])
         rendered = next((path for path in candidates if path in admitted), candidates[-1] if candidates else None)
+        state = "admitted" if rendered is not None and rendered in admitted else None
+        if digest in windows:
+            rendered, state = windows[digest]
         parent = trace.get("parent_task_id", "")
         pile = scenes.get(parent.split(":")[0])
         accepted = bool(trace.get("accepted", result.get("accepted")))
@@ -87,7 +119,7 @@ def discover(piles_root: Path) -> list[dict]:
             "accepted": accepted,
             "status": result.get("status", "physically_qualified" if accepted else "unknown"),
             "failed_stage": result.get("failed_stage"), "error": result.get("error"),
-            "training_admission": rendered is not None and rendered in admitted,
+            "training_admission": state == "admitted", "review_state": state,
             "photoreal_episode": str(rendered.relative_to(piles_root)) if rendered else None,
             "family": str(remap(trace["entry"]["root"], piles_root).relative_to(piles_root)),
             "acceptance": trace.get("acceptance"), "controller": trace.get("controller"),

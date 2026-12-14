@@ -135,3 +135,28 @@ def test_overlay_boxes_the_target_and_flags_hidden_goal():
     centre = magenta.mean(axis=0)
     assert centre[1] > 80 and abs(centre[0] - 60) < 6  # piece sits right of image centre
     assert np.any(drawn[100:, :80] != image[100:, :80])  # off-screen goal: "goal: not visible" text
+
+
+@pytest.mark.parametrize("admitted", [False, True])
+def test_review_discovers_grasp_window_collections_pending_spot_check(tmp_path, admitted):
+    from so101 import review_trajectories
+
+    piles = tmp_path / "lego-canonical/piles"
+    collection = piles / "sft/set-v2/full/collection"
+    episode = collection / "abc"
+    episode.mkdir(parents=True)
+    trace = {"accepted": True, "parent_task_id": "scene:task", "task": "grasp", "rows": [],
+             "entry": {"root": "/elsewhere/lego-canonical/piles/sft/set-v2/families/f1"}}
+    (episode / "physical-trace.json").write_text(json.dumps(trace))
+    (episode / "episode.json").write_text(json.dumps(
+        {"trace_sha256": review_trajectories.sha256(episode / "physical-trace.json")}))
+    (collection / "collection.json").write_text(json.dumps({
+        "kind": "grasp-window-sft-v1", "status": "complete", "source_base": "collection",
+        "successful_episodes": ["abc"], "episodes": [{"source": "abc"}]}))
+    if admitted:
+        (collection / "admission.json").write_text(json.dumps({"training_admission": True}))
+    [record] = review_trajectories.discover(piles)
+    assert record["review_state"] == ("admitted" if admitted else "needs_spot_check")
+    assert record["training_admission"] is admitted
+    assert record["photoreal_episode"] == "sft/set-v2/full/collection/abc"
+    assert record["family"] == "sft/set-v2/families/f1"

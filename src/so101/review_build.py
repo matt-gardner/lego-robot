@@ -62,8 +62,10 @@ def build_trajectories(piles_root: Path, output: Path, limit: int | None) -> dic
     directory = output / "trajectories"
     directory.mkdir(parents=True, exist_ok=True)
     discovered = review_trajectories.discover(piles_root)
-    # Only trajectories admitted to training are reviewed; rejected ones are never saved.
-    records = [record for record in discovered if record["training_admission"]]
+    # Show admitted trajectories and rendered ones awaiting the spot check that admits them;
+    # rejected ones are never saved.
+    records = [record for record in discovered if record["review_state"] is not None]
+    pending = sum(record["review_state"] == "needs_spot_check" for record in records)
     excluded = len(discovered) - len(records)
     records.sort(key=lambda record: (record["pile_id"] or "", record["id"]))
     if limit is not None:
@@ -85,6 +87,7 @@ def build_trajectories(piles_root: Path, output: Path, limit: int | None) -> dic
                         for path in (piles_root / "sft").glob("*/*/admission.json")} - {None})
     return {
         "items": records, "count": len(records), "photoreal_admitted": photoreal,
+        "needs_spot_check": pending,
         "excluded_not_admitted": excluded, "withdrawals": withdrawn, "render_note": RENDER_NOTE,
         "coverage_notes": [
             "Recorded trajectories exist only for the continuous-grasp SFT collection: a grasp "
@@ -92,7 +95,8 @@ def build_trajectories(piles_root: Path, output: Path, limit: int | None) -> dic
             "No full-task (lift/transport/place) trajectories have been recorded for any pile.",
             "No assisted-RL trajectories or assistance levels are recorded; pile task files carry "
             "assistance checkpoints but no assistance values.",
-            f"Only the {len(records)} traces admitted to training are shown; {excluded} rejected or "
+            f"{photoreal} traces admitted to training and {pending} rendered traces awaiting the "
+            f"spot check that admits them are shown; {excluded} rejected or "
             "failed traces are excluded because they are never saved.",
         ],
     }

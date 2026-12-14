@@ -48,6 +48,7 @@ function reviewId(id) {
 
 function trajectoryCard(item) {
   const status = item.training_admission ? badge("admitted to SFT training (photoreal)", "good")
+    : item.review_state === "needs_spot_check" ? badge("needs spot check (not yet admitted)", "warn")
     : badge(`not admitted: ${item.status}`, "bad");
   const task = item.task_detail || {};
   return el("article", {class: "card"},
@@ -71,8 +72,11 @@ function trajectoryCard(item) {
 function renderTrajectories(section) {
   if (!section) { sectionHead("trajectory", [], "No trajectory review data generated.", []); return; }
   const withdrawn = (section.withdrawals || []).length ? section.excluded_not_admitted || 0 : 0;
+  const admitted = section.items.filter(i => i.training_admission).length;
+  const pending = section.items.length - admitted;
   sectionHead("trajectory",
-    [[`${section.items.length} admitted`, section.items.length ? "good" : ""], withdrawn ? [`${withdrawn} withdrawn`, "bad"] : null],
+    [[`${admitted} admitted`, admitted ? "good" : ""], pending ? [`${pending} need spot check`, "warn"] : null,
+     withdrawn ? [`${withdrawn} withdrawn`, "bad"] : null],
     section.items.length ? null : `No admitted trajectories yet${(section.withdrawals || []).length ? " — earlier ones were withdrawn; recollection in progress after the wall fix." : "."}`,
     [section.render_note, ...(section.coverage_notes || []), ...(section.withdrawals || []).map(reason => `Withdrawn from training: ${reason}`)]);
   const byPile = new Map();
