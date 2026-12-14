@@ -24,6 +24,9 @@ fn main() {
         .collect();
     assert_eq!(parts.len(), 61);
     let shape = SharedShape::compound(parts);
+    if let Some(path) = std::env::args().skip_while(|s| s != "--grasp").nth(1) {
+        return legophys::arm::test_grasp(&fs::read_to_string(path).unwrap(), shape);
+    }
     let tape: Value = serde_json::from_str(&fs::read_to_string("drops.json").unwrap()).unwrap();
     if std::env::args().any(|v| v == "--custom") {
         return legophys::pile::replay(shape, tape);

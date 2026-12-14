@@ -76,3 +76,19 @@ The force is 20 N/kg times brick mass (20,000 mm/s²). Body 54 moved
 3.898 mm; three others exceeded 0.1 mm. Maximum endpoint displacement
 over the last second was zero. Pose and velocity bits matched across
 both runs at every step on the same machine and build.
+
+## SO-101 reduced grasp fixture
+
+Append `-- --grasp /path/to/robot-model/so101.xml`. The six hinge transforms
+and limits come from the canonical MJCF. The moving jaw origin is checked
+against MuJoCo at `[0.2,-0.3,0.4,-0.5,0.6,0.1]`. This model uses the actual
+hinged jaw, not parallel translation. It drives independent armatures with
+the STS3215 position gains, damping and torque limit; only the jaw hinge
+receives contact feedback. Upstream links are prescribed to the contact
+solver. This is not full coupled multibody dynamics or self-collision.
+
+Starting around a supported brick, close then raise the shoulder and hold
+for 10 seconds. Only `fixed_jaw_box4` and `moving_jaw_box2` contact the
+61-hull brick. At friction 1 the lift was 35.083 mm, maximum gripper-relative
+translation 0.00575 mm during lift and hold, peak overlap 0.148 mm.
+At zero jaw friction the lift was 0.005 mm. No attachment constraint.

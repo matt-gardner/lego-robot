@@ -1,3 +1,4 @@
+pub mod arm;
 pub mod pile;
 use rapier3d::na::{Matrix3, Vector3};
 type V = Vector3<f64>;
