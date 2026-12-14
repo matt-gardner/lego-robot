@@ -5,6 +5,7 @@ import argparse
 import copy
 import errno
 import hashlib
+import itertools
 import json
 import logging
 import os
@@ -34,8 +35,13 @@ LEVELS = tuple(tick / 20 for tick in range(20))
 APPROACH_YAWS = tuple(float(yaw) for yaw in np.linspace(-np.pi / 2, np.pi / 2, 8, endpoint=False))
 # Positive tilt leans the tool top toward the base, approaching through the pile's open
 # near/far sides; walls bound the pile laterally. Larger backward tilts are unreachable.
-APPROACH_TILTS = (0., .3, .6)
+APPROACH_TILTS = (0., .15, .3, .45, .6)
 MAXIMUM_FITTED_APPROACHES = 8
+# Screening cost of a grip whose closing direction is perpendicular to the piece's narrow axis.
+MISALIGNMENT_PENALTY_M = .002
+# Grasp the piece this far below its top when that is higher than the default seed height.
+TOP_GRASP_DEPTH_M = .006
+SEED_HEIGHT_M = .008
 DESCENT_START = .4
 DESCENT_LENGTH_M = .1
 MAXIMUM_PATH_JOINT_STEP = .35
@@ -45,6 +51,47 @@ LOGGER = logging.getLogger(__name__)
 
 class UnavailableGrasp(ValueError):
     """A parent or reset cannot satisfy the approved construction constraints."""
+
+
+def piece_corners(model: mujoco.MjModel, data: mujoco.MjData, geoms: np.ndarray) -> np.ndarray:
+    """World-frame corners of each geom's local bounding box."""
+    signs = np.array(np.meshgrid(*[(-1, 1)] * 3)).reshape(3, -1).T
+    corners = []
+    for geom in geoms:
+        center, half = model.geom_aabb[geom, :3], model.geom_aabb[geom, 3:]
+        local = center + signs * half
+        corners.append(data.geom_xpos[geom] + local @ data.geom_xmat[geom].reshape(3, 3).T)
+    return np.concatenate(corners)
+
+
+def narrow_axis(model: mujoco.MjModel, data: mujoco.MjData, geoms: np.ndarray) -> float:
+    """Horizontal angle of the piece's narrowest extent, in [-pi/2, pi/2)."""
+    points = piece_corners(model, data, geoms)[:, :2]
+    values, vectors = np.linalg.eigh(np.cov((points - points.mean(0)).T))
+    minor = vectors[:, int(np.argmin(values))]
+    return wrap_half_turn(float(np.arctan2(minor[1], minor[0])))
+
+
+def closing_angle(data: mujoco.MjData, jaws: list) -> float:
+    """Horizontal angle of the line between the two jaws."""
+    delta = np.mean(data.geom_xpos[jaws[1]], 0) - np.mean(data.geom_xpos[jaws[0]], 0)
+    return float(np.arctan2(delta[1], delta[0]))
+
+
+def wrap_half_turn(angle: float) -> float:
+    return float((angle + np.pi / 2) % np.pi - np.pi / 2)
+
+
+def aligned_yaw(sim, jaws: list, position: np.ndarray, tilt: float, narrow: float,
+                iterations: int = 3) -> tuple[float, np.ndarray]:
+    """IK yaw and pose whose jaws close along `narrow` at this tilt."""
+    yaw = 0.
+    for _ in range(iterations):
+        q = sim.ik(position, yaw, position_tolerance=.001, tilt=tilt)
+        sim.data.qpos[sim.qadr] = q
+        mujoco.mj_forward(sim.model, sim.data)
+        yaw = wrap_half_turn(yaw + wrap_half_turn(narrow - closing_angle(sim.data, jaws)))
+    return yaw, sim.ik(position, yaw, position_tolerance=.001, tilt=tilt)
 
 
 def robot_pose(original: np.ndarray, closed: np.ndarray, open_limit: float,
@@ -167,7 +214,7 @@ class GraspConstructor:
 
         reasons = []
         bounds = (sim.limits[:, 0] + 1e-6, sim.limits[:, 1] - 1e-6)
-        for yaw, tilt, q in self.screened_approaches(problem, center, target, bounds):
+        for yaw, tilt, q in self.screened_approaches(problem, center, target, bounds, pieces):
             label = f"yaw {yaw:+.2f} tilt {tilt:.1f}"
 
             def coarse_residual(q):
@@ -230,26 +277,40 @@ class GraspConstructor:
         raise UnavailableGrasp("; ".join(reasons) or "No reachable approach")
 
     def screened_approaches(self, problem: dict, center: np.ndarray, target: int,
-                            bounds: tuple[np.ndarray, np.ndarray]) -> list:
-        """IK seeds over the approach set, ordered by open-jaw clearance violation."""
+                            bounds: tuple[np.ndarray, np.ndarray], pieces: np.ndarray) -> list:
+        """IK seeds over the approach set, ordered by open-jaw clearance violation.
+
+        Besides the fixed yaw grid, yaws that close the jaws across the piece's
+        narrowest horizontal extent are tried, and misaligned grips rank lower.
+        """
         sim = self.sim
+        reset_problem(self.native, problem)
+        narrow = narrow_axis(sim.model, sim.data, pieces)
+        top = piece_corners(sim.model, sim.data, pieces)[:, 2].max()
+        heights = sorted({SEED_HEIGHT_M, max(SEED_HEIGHT_M, top - TOP_GRASP_DEPTH_M - center[2])})
         screened = []
-        for tilt in APPROACH_TILTS:
-            for yaw in APPROACH_YAWS:
-                reset_problem(self.native, problem)
-                try:
-                    q = sim.ik(center + [0, 0, .008], yaw, position_tolerance=.001, tilt=tilt)
-                except RuntimeError as error:
-                    if not str(error).startswith("No vertical IK solution"):
-                        raise
-                    continue
-                q[-1] = sim.limits[-1, 1]
-                self.put(q)
-                violation = (robot_obstacle_penetration(sim.model, sim.data)["maximum_penetration_m"]
-                             + max(0., -robot_table_clearance(sim.model, sim.data)["minimum_clearance_m"])
-                             + self.robot_obstacle_depth(target))
-                q[-1] = sim.limits[-1, 0] + .5 * np.ptp(sim.limits[-1])
-                screened.append((violation, tilt, yaw, np.clip(q, *bounds)))
+        for height, tilt, yaw in itertools.product(heights, APPROACH_TILTS, (*APPROACH_YAWS, None)):
+            reset_problem(self.native, problem)
+            try:
+                position = center + [0, 0, height]
+                if yaw is None:
+                    yaw, q = aligned_yaw(sim, self.jaws, position, tilt, narrow)
+                    reset_problem(self.native, problem)
+                else:
+                    q = sim.ik(position, yaw, position_tolerance=.001, tilt=tilt)
+            except RuntimeError as error:
+                if not str(error).startswith("No vertical IK solution"):
+                    raise
+                continue
+            q[-1] = sim.limits[-1, 1]
+            self.put(q)
+            misalignment = abs(np.sin(closing_angle(sim.data, self.jaws) - narrow))
+            violation = (robot_obstacle_penetration(sim.model, sim.data)["maximum_penetration_m"]
+                         + max(0., -robot_table_clearance(sim.model, sim.data)["minimum_clearance_m"])
+                         + self.robot_obstacle_depth(target)
+                         + MISALIGNMENT_PENALTY_M * misalignment)
+            q[-1] = sim.limits[-1, 0] + .5 * np.ptp(sim.limits[-1])
+            screened.append((violation, tilt, yaw, np.clip(q, *bounds)))
         screened.sort(key=lambda item: (item[0], item[1]))
         return [(yaw, tilt, q) for _, tilt, yaw, q in screened[:MAXIMUM_FITTED_APPROACHES]]
 

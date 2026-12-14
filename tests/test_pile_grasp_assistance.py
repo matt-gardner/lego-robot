@@ -158,3 +158,23 @@ def test_straight_descent_retracts_along_tool_axis_before_joint_interpolation(ro
         assert poses[level][-1] == robot.limits[-1, 1]
     np.testing.assert_array_equal(poses[0.], original)
     np.testing.assert_allclose(poses[.2], (original + poses[DESCENT_START]) / 2)
+
+
+def test_narrow_axis_yaw_closes_jaws_across_the_short_side(robot):
+    from so101.pile_grasp_assistance import aligned_yaw, closing_angle, narrow_axis
+    model = mujoco.MjModel.from_xml_string(
+        '<mujoco><worldbody><body euler="0 0 30"><geom type="box" size=".02 .005 .005"/>'
+        '</body></worldbody></mujoco>')
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    narrow = narrow_axis(model, data, np.array([0]))
+    assert narrow == pytest.approx(np.radians(30) - np.pi / 2, abs=1e-6)
+    jaws = [np.flatnonzero((robot.model.geom_contype != 0)
+                           & (robot.model.geom_bodyid == robot.model.body(name).id))
+            for name in ("gripper", "moving_jaw_so101_v1")]
+    target = np.array([.22, .02, .03])
+    for tilt in (0., .3, .6):
+        _, q = aligned_yaw(robot, jaws, target, tilt, narrow)
+        robot.data.qpos[robot.qadr] = q
+        mujoco.mj_forward(robot.model, robot.data)
+        assert abs(np.sin(closing_angle(robot.data, jaws) - narrow)) < .03
