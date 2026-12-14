@@ -93,6 +93,12 @@ struct Object {
     geoms: Vec<Geom>,
 }
 #[derive(Deserialize)]
+struct CompiledInertial {
+    mass: f64,
+    center: [f64; 3],
+    tensor: [[f64; 3]; 3],
+}
+#[derive(Deserialize)]
 struct Description {
     dt: f64,
     #[serde(default)]
@@ -107,6 +113,7 @@ struct Description {
     q: [f64; 6],
     fixed: Vec<Geom>,
     links: Vec<Vec<Geom>>,
+    link_inertials: [CompiledInertial; 6],
     allowed: std::collections::BTreeSet<(usize, usize, u32, u32)>,
     objects: Vec<Object>,
 }
@@ -180,6 +187,12 @@ pub(super) fn load(xml: &str, description: &str) -> PyResult<World> {
         .map_err(|_| PyValueError::new_err("expected six arm links"))?;
     let model = std::panic::catch_unwind(|| arm::Arm::load(xml))
         .map_err(|_| PyValueError::new_err("unsupported SO-101 arm schema"))?;
+    let inertials = d
+        .link_inertials
+        .map(|p| (p.mass, V::from(p.center), M::from_fn(|r, c| p.tensor[r][c])));
+    model
+        .validate_compiled_inertials(&inertials)
+        .map_err(PyValueError::new_err)?;
     let robot = arm::coupled::Robot::driven(model, d.base.iso(), links, d.q, d.allowed);
     Ok(World {
         parts,

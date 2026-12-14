@@ -12,6 +12,23 @@ pub(super) struct Link {
 }
 
 impl Link {
+    #[cfg(any(test, feature = "python"))]
+    fn validate_compiled(&self, mass: f64, center: V, tensor: M) -> Result<(), String> {
+        if !mass.is_finite() || !center.iter().chain(tensor.iter()).all(|v| v.is_finite()) {
+            return Err("nonfinite mass properties".into());
+        }
+        let mass_error = (self.mass - mass).abs();
+        let center_error = (self.center - center).amax();
+        let tensor_error = (self.tensor - tensor).amax();
+        // The native camera constants are rounded compiled values. Tolerate
+        // their nanometre/roundoff differences, not materially new payloads.
+        if mass_error > 1e-10 || center_error > 1e-8 || tensor_error > 1e-11 {
+            return Err(format!(
+                "mass delta={mass_error:e} kg, COM delta={center_error:e} m, inertia delta={tensor_error:e} kg*m^2"
+            ));
+        }
+        Ok(())
+    }
     pub(super) fn read(body: Node) -> Self {
         let n = body
             .children()
@@ -49,6 +66,48 @@ impl Link {
     }
 }
 
+#[cfg(test)]
+mod inertia_guard_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_roundoff_but_rejects_mass_center_tensor_and_nonfinite_changes() {
+        let link = Link {
+            mass: 0.1,
+            center: V::new(0.01, 0.02, 0.03),
+            tensor: M::identity() * 1e-5,
+        };
+        assert!(link
+            .validate_compiled(link.mass, link.center, link.tensor)
+            .is_ok());
+        assert!(link
+            .validate_compiled(
+                link.mass + 1e-12,
+                link.center + V::repeat(1e-10),
+                link.tensor + M::identity() * 1e-13
+            )
+            .is_ok());
+        assert!(link
+            .validate_compiled(0.101, link.center, link.tensor)
+            .is_err());
+        assert!(link
+            .validate_compiled(link.mass, link.center + V::x() * 1e-6, link.tensor)
+            .is_err());
+        assert!(link
+            .validate_compiled(link.mass, link.center, link.tensor + M::identity() * 1e-9)
+            .is_err());
+        assert!(link
+            .validate_compiled(f64::NAN, link.center, link.tensor)
+            .is_err());
+        let mut bad = link.tensor;
+        bad[(0, 1)] = f64::INFINITY;
+        assert!(link.validate_compiled(link.mass, link.center, bad).is_err());
+        assert!(link
+            .validate_compiled(link.mass, V::repeat(f64::NAN), link.tensor)
+            .is_err());
+    }
+}
+
 pub fn jacobians(frames: &[Pose; 6], i: usize, point_m: V) -> (Jacobian, Jacobian) {
     let mut jv = Jacobian::zeros();
     let mut jw = Jacobian::zeros();
@@ -64,6 +123,18 @@ pub fn jacobians(frames: &[Pose; 6], i: usize, point_m: V) -> (Jacobian, Jacobia
 }
 
 impl Arm {
+    #[cfg(feature = "python")]
+    pub(crate) fn validate_compiled_inertials(
+        &self,
+        compiled: &[(f64, V, M); 6],
+    ) -> Result<(), String> {
+        for (i, (link, &(mass, center, tensor))) in self.inertials.iter().zip(compiled).enumerate()
+        {
+            link.validate_compiled(mass, center, tensor)
+                .map_err(|e| format!("compiled arm inertia mismatch at link {i}: {e}"))?;
+        }
+        Ok(())
+    }
     /// Generalized inertia and bias in SI. Propagate accelerations at zero qdd.
     pub fn dynamics(&self, frames: &[Pose; 6], dq: Q) -> (Mass, Q) {
         let mut mass = Mass::identity() * self.armature;

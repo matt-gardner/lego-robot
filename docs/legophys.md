@@ -419,6 +419,18 @@ Both retained the existing 60 mm lift, 0.1 mm slip and 0.05 mm arm-depth
 assertions and exact post-snapshot pose/contact continuations, plus immediate
 restored signed velocities/jaw loads.
 
+Linux aarch64 CPython 3.12 is **not equivalent to that host result**. With the
+0.3 settlement/admission changes, solid target 85 passed lift/slip
+64.51181/0.08224 mm. The primitive paired benchmark selected target 52 and
+**failed** the unchanged 0.1 mm slip assertion: lift/slip
+65.14071/0.23900 mm. Its 100-body and mid-grasp snapshot continuations passed.
+A clean separate Linux wheel built from published `496cb7d` (0.2.0) selected
+the same target 52 and reproduced the same printed lift/slip and failed gate.
+This bounds attribution: the failure predates these additive changes on this
+platform; it does not establish a cross-platform root cause or a solver fix.
+Keep the primitive grasp defect open; do not lower the threshold or use the
+older Mac target-67 pass as Linux certification.
+
 These checks do not certify general pile or grasp stability; the V3 hold
 failure and late-settling evidence below remain unchanged.
 
@@ -472,16 +484,35 @@ stepping is patched to fail throughout that test. The guard changes admission,
 not accepted-scene controls or dynamics, and does not claim support for other
 MuJoCo material/contact options merely because their flags have default values.
 
-The rejection checks are **not a complete arbitrary-MJCF validator**.
-Moving-link inertias are still read by the canonical Rust arm reader,
-not generally reconstructed from all compiled welded children.
-`src/arm/dynamics.rs::Link::read` adds the known `camera_mount` payload
-using fixed canonical mass, offset and inertia values. Changing that
-payload or adding other welded payloads requires additional validation
-or inertia import; matching collision poses/FK alone does not establish
-matching dynamics. This remaining source-audit boundary is not a measured
-failure of the validated canonical scene. Additional inertia guards/negative
-fixtures remain follow-up work; no solver settings were changed to hide it.
+Compiled moving-link inertia is also checked against the **actual native arm
+reader**, not just collision/FK agreement. The compiler adapter aggregates
+all bodies welded to each moving link, including visual/noncontact bodies,
+into SI total mass, COM and full COM-centred tensor in that link's frame.
+The low-level 0.3 description requires six `link_inertials` descriptors; Rust
+compares them to `Arm::load` before constructing a world. This is admission
+evidence only: the solver still uses its established native inertials.
+`src/arm/dynamics.rs::Link::read` still adds the known `camera_mount` payload
+with canonical constants. Unsupported changes are rejected, not silently
+substituted or claimed as arbitrary payload import.
+
+The absolute comparison tolerances are 1e-10 kg mass, 1e-8 m maximum COM
+component error, and 1e-11 kg*m² maximum tensor component error. They allow
+the existing rounded canonical camera constants and compiler roundoff, not
+a new solver setting or an added physical payload. A unit test independently
+perturbs mass, center and tensor and rejects nonfinite inputs. Before the
+guard, changed camera mass/offset/name and an extra fixed massive child all
+compiled successfully; mass/offset/extra-payload variants even matched the
+baseline native one-tick state despite requesting different inertias. On the
+rebuilt wheel, `check_inertia_guards.py "$trace"` requires all four to raise
+`compiled arm inertia mismatch`. Canonical and a zero-mass visual child remain
+accepted with identical native continuation. Rotated/post-step mixed-scene
+reimports are covered by `check_api.py`; no MuJoCo dynamics is stepped.
+
+The rejection checks are **not a complete arbitrary-MJCF validator**. The
+low-level description is trusted compiler input, not an untrusted alternate
+scene format. Passing these checks establishes neither full MuJoCo option
+fidelity nor general welded payload dynamics support. No solver settings or
+accepted-scene dynamics were changed to mask either admission defect.
 
 `replay_trace.py` verifies the XML hash and nonrobot qpos. It starts from
 the trace's first pose with zero velocities, settles until five consecutive

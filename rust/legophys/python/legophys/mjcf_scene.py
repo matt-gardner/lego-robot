@@ -32,6 +32,29 @@ def self_pairs(model, links):
                         yield i, j, u, v
 
 
+def welded_inertia(model, data, body):
+    """Aggregate compiled welded mass properties in the moving link frame (SI).
+
+    This is admission evidence only: Rust retains its established inertials.
+    Include visual/noncontact bodies too, since they can carry real mass.
+    """
+    members = np.flatnonzero(model.body_weldid == body)
+    mass = model.body_mass[members]
+    relative = data.xmat[body].reshape(3, 3).T
+    centers = (data.xipos[members] - data.xpos[body]) @ relative.T
+    total = mass.sum()
+    if not np.isfinite(total) or total <= 0:
+        raise ValueError('compiled arm inertia mismatch: invalid total mass')
+    center = (mass[:, None] * centers).sum(axis=0) / total
+    tensor = np.zeros((3, 3))
+    for child, weight, position in zip(members, mass, centers, strict=True):
+        rotation = relative @ data.ximat[child].reshape(3, 3)
+        offset = position - center
+        tensor += (rotation @ np.diag(model.body_inertia[child]) @ rotation.T
+                   + weight * (np.dot(offset, offset) * np.eye(3) - np.outer(offset, offset)))
+    return dict(mass=float(total), center=center.tolist(), tensor=tensor.tolist())
+
+
 def load(path: Path, assets: Path | None = None, qpos=None):
     """Compile a canonical scene; return (World, body names, radii_m, dt_s).
 
@@ -167,6 +190,7 @@ def load(path: Path, assets: Path | None = None, qpos=None):
         fixed=[geometry(g, 0) for g in geoms(0)],
         links=[[geometry(g, body) for g in group]
                for group, body in zip(links, model.jnt_bodyid[:6], strict=True)],
+        link_inertials=[welded_inertia(model, data, body) for body in model.jnt_bodyid[:6]],
         allowed=list(self_pairs(model, links)))
     world = World.from_compiled(source, json.dumps(description, allow_nan=False))
     for frame, body in zip(world.arm_poses(), model.jnt_bodyid[:6], strict=True):
