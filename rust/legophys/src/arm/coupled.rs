@@ -115,6 +115,10 @@ impl Robot {
         })
     }
     #[cfg(feature = "python")]
+    pub fn settlement_radii(&self) -> [f64; 6] {
+        std::array::from_fn(|i| crate::settlement::collision_radius(&self.shapes[i]))
+    }
+    #[cfg(feature = "python")]
     pub fn joint_velocities(&self) -> [f64; 6] {
         self.dq.into()
     }

@@ -153,7 +153,7 @@ Cached contacts deeper than 0.03 mm during arm motion are rebuilt from the
 current geometry before solving and reporting; real overlaps are not
 clamped. The historical control omits these corrections.
 
-## Installable PyO3 package (0.2.0)
+## Installable PyO3 package (0.3.0)
 
 The supported trainer import is `from legophys import World`; the decoder ships
 inside the same wheel as `legophys.mjcf_scene` (the repository's `mjcf_scene.py`
@@ -170,7 +170,7 @@ uvx --from maturin==1.12.6 maturin build --locked --release -j2 \
   --manifest-path rust/legophys/Cargo.toml \
   --interpreter "$PWD/.venv/bin/python" --out /tmp/legophys-wheels
 uv pip install --python .venv/bin/python \
-  /tmp/legophys-wheels/legophys-0.2.0-cp312-cp312-macosx_11_0_arm64.whl
+  /tmp/legophys-wheels/legophys-0.3.0-cp312-cp312-macosx_11_0_arm64.whl
 .venv/bin/python -c 'from legophys import World; from legophys.mjcf_scene import load; print(World.primitive_3001().dt)'
 ```
 
@@ -229,7 +229,8 @@ the available Rust toolchain was exposed command-locally with
   the existing world, controls, clock and caches are left unchanged.
   Keep an initial snapshot for episode reset. This is **not** a portable
   or untrusted deserialization format: different builds/machines/versions
-  are not guaranteed compatible. Pre-0.2 unframed snapshots are rejected.
+  are not guaranteed compatible. Version 0.3 explicitly rejects 0.2 and older
+  snapshots: its new detector configuration changes the serialized layout.
   State equality/continuation is tested on this machine/build only;
   wall-time profiling counters naturally diverge while stepping copies.
   Snapshot bytes are not a canonical state digest: reserializing a restored
@@ -237,6 +238,121 @@ the available Rust toolchain was exposed command-locally with
 * `start_pick(path, accessible=False, paired=False)` is still the shared
   benchmark trajectory only, not the trainer action API. `pick_state()`
   is `(one-based target ID, maximum relative slip metres)` or None.
+
+### Opt-in motion-window settlement (0.3)
+
+```python
+world.configure_settlement(window_s=10.0, max_motion_m=1e-4)
+world.step(round(10.0 / world.dt))
+path = world.settlement()                       # criterion='path', unchanged default
+excursion = world.settlement(criterion='envelope')
+world.clear_settlement()                       # clear evidence, retain configuration
+```
+
+Disabled by default, this is a **sampled post-step pose diagnostic**, not sleep,
+freeze, an equilibrium proof or a change to any solver setting. Every native
+post-step dynamic body and all six moving arm links are sampled. Velocities
+are checked for finiteness, not used as a substitute for observed pose motion:
+geometric projection can move poses without corresponding physical velocity.
+
+Two intentionally different metrics share the **same** per-body 0.1 mm default
+budget. The query never silently switches criteria:
+
+* `path`: sum of translation increments plus collision radius times sum of
+  shortest angular increments, over every tick of the window. Out-and-back
+  travel and alternating projection jitter accumulate. It can fail for a
+  body whose entire excursion fits in a tiny region.
+* `envelope`: a conservative window-wide upper bound on every pair of
+  sampled poses, **not an endpoint displacement**. It is
+  `norm(max_xyz-min_xyz) + radius * min(pi, 4*asin(min(norm(max_q-min_q)/2, 1)))`.
+  Quaternions are normalized and sign-aligned to the oldest active sample
+  before taking component ranges. The shortest relative rotation is at most
+  pi; the range diagonal bounds all quaternion chords. This may overestimate
+  true excursion, especially near the quaternion sign boundary, but does not
+  certify an underestimated pairwise range. Bounded jitter may pass even
+  when cumulative path fails; slow creep or an interior out-and-back excursion
+  beyond the budget fails. It is explicitly a different meaning of settlement,
+  not a projection-jitter fix or a loosened threshold.
+
+For N ticks the detector retains N+1 poses including the start and current
+end. Required ticks are rounded **up** from window_s/dt. Storage is bounded to
+one window, capped at 1,000,000 ticks and 5,000,000 body/link-tick samples;
+oversized configuration fails atomically. Queries rebuild ranges and sums
+from that active window (O(population × window ticks)), avoiding subtractive
+cancellation or stale extrema after eviction. This memory/query cost is opt-in.
+A full window, nonempty population and finite normalized poses/velocities
+are required. Invalid states, missing samples, short windows and capacity
+exhaustion cannot pass either criterion. This does not bound motion between
+native samples or certify support, overlap, grasp stability or CCD.
+
+Each radius encloses the **transformed collision compound about the tracked
+body/link frame origin**, including fixed child colliders, not a COM-relative
+radius or a maximum of untransformed child radii. Its origin-centred AABB
+corner norm is conservative, including native hollow primitives. Mesh pieces
+still use their imported convex proxies, not arbitrary native hollow bores.
+Tests check transformed compound corners and actual mixed-scene collider
+samples, including welded fixed-child arm geometry.
+
+`settled`, `status`, `motion_bound_m`, `worst_index`, and `worst_motion_m` follow
+`criterion`. Reports **always** include `path_status`, `envelope_status`,
+`path_settled`, `envelope_settled`, `worst_path_index`, `worst_envelope_index`,
+`worst_path_m`, and `worst_envelope_m`. Every body row includes identity,
+radius, signed-state finiteness, translation/rotation path, `path_bound_m`,
+`translation_envelope_m`, `rotation_envelope_rad`, and `envelope_bound_m`.
+`status` is the diagnostic reason (`disabled`, `empty_world`,
+`insufficient_time`, `nonfinite_state`, `capacity_exceeded`,
+`motion_exceeded`, or `settled`). `body_count`, `observed_ticks`,
+`observed_poses`, `start_tick`, `end_tick`, dt/window/required durations,
+`epoch` and `last_invalidation` identify the population and evidence interval.
+Indices address `bodies`; dynamic body IDs are one-based, arm link IDs zero-based.
+
+Configure/clear, reset/restore, arm addition and new-body spawn clear all
+window evidence and advance its epoch; configuration survives reset/restore,
+**evidence does not**. No earlier settled result carries into a new episode or
+population. `step(0)` and queries never add samples. Invalid configure/reset
+is fail-atomic. Enabled/disabled same-build worlds retain exact physical
+continuation, including cached contacts and controls. Snapshot framing is now
+`LEGOPHYS\x00\x03`; do not install this wheel over a running 0.2 trainer or
+expect its snapshots to restore. Build/install into a separate environment;
+activation for a trainer requires its explicit wheel upgrade and episode reset.
+
+Linux aarch64 CPython 3.12 validation: 19 release Rust tests plus installed
+`check_settlement.py` and `check_api.py` passed. The former covers benchmark
+lifecycle and the admitted 20-piece mixed scene, six links, actual 0.5 ms dt,
+and detector-off/on continuation. Synthetic tests compare the envelope to
+brute-force true pose pairs with q/-q, near-180-degree rotations and evicted
+anchors; test bounded jitter/path divergence, creep and interior excursions.
+
+The shared V3 placement tape was replayed unchanged on this Linux build with
+100 bodies; detector-off/on poses and signed body velocities matched at all
+12,701 ticks (no historical Mac pose samples were available for comparison):
+
+| Window | Worst envelope mm | Worst path mm | Envelope / path at 0.1 mm |
+|---|---:|---:|---|
+| 5.4–9 s | 1.300035 (body 81) | 1.324162 (body 81) | FAIL / FAIL |
+| 15.4–25.4 s | 0.0000253488 (body 92) | 0.00228357 (body 92) | PASS / PASS |
+
+These are **same-build sampled bounds**, not cross-platform exactness. They
+are not a reproduction or repair of the separately measured host path failure:
+on that host, body 6 travelled 0.261657 mm in the late window despite XYZ
+ranges [0.000163609, 0.000087613, 0.000048209] mm and alternating corrections.
+The host cumulative path still **fails** its 0.1 mm budget. Projection jitter
+remains a separate dynamics defect, even where an explicit envelope query
+passes. Neither result establishes exact immobility.
+
+Reproduce the local comparison with a folder containing the unchanged
+`demo-v3.json` copied as `demo.json` (optional same-build `poses.npz` reference):
+
+```sh
+python rust/legophys/settling.py "$folder" --motion-only \\
+  --report /tmp/settlement.json --capture /tmp/settlement-poses.npz
+python rust/legophys/diagnose_settlement.py \\
+  /tmp/settlement-poses.npz /tmp/settlement.json --output /tmp/diagnosis.json
+```
+
+The report preserves both criteria and raw capture-derived diagnostics;
+`settling.py` explicitly asserts early envelope FAIL / late envelope PASS,
+never a late path pass. Its same-build detector-off control has no monitor.
 
 ### Contact timing: do not grade terminal geometry with legacy peaks
 

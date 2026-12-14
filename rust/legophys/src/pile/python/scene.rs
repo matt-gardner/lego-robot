@@ -200,5 +200,6 @@ pub(super) fn load(xml: &str, description: &str) -> PyResult<World> {
         poses,
         bodies,
         cache: BTreeMap::new(),
+        settlement: crate::settlement::Monitor::default(),
     })
 }

@@ -24,6 +24,7 @@ struct World {
     poses: Vec<Isometry3<f64>>,
     bodies: Vec<Body>,
     cache: BTreeMap<(usize, usize), Pair>,
+    settlement: crate::settlement::Monitor,
 }
 
 impl World {
@@ -48,7 +49,60 @@ impl World {
                 inverse_inertia: M::zeros(),
             }],
             cache: BTreeMap::new(),
+            settlement: crate::settlement::Monitor::default(),
         }
+    }
+    fn settlement_states(&self) -> Vec<crate::settlement::State> {
+        self.poses()
+            .into_iter()
+            .zip(self.velocities())
+            .chain(self.arm_poses().into_iter().zip(self.arm_velocities()))
+            .map(|(pose, velocity)| crate::settlement::State { pose, velocity })
+            .collect()
+    }
+    fn settlement_specs(&self) -> Vec<crate::settlement::BodySpec> {
+        let mut specs: Vec<_> = (1..self.poses.len())
+            .map(|id| {
+                let shape = if self.parts.is_empty() {
+                    &self.shape
+                } else {
+                    &self.parts[id - 1].shape
+                };
+                crate::settlement::BodySpec {
+                    kind: "body",
+                    id,
+                    name: self.body_names[id - 1].clone(),
+                    radius_m: crate::settlement::collision_radius(shape),
+                }
+            })
+            .collect();
+        if let Some(robot) = &self.robot {
+            specs.extend(
+                robot
+                    .settlement_radii()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(id, radius_m)| crate::settlement::BodySpec {
+                        kind: "arm_link",
+                        id,
+                        name: self
+                            .link_names
+                            .get(id)
+                            .cloned()
+                            .unwrap_or_else(|| format!("link_{id}")),
+                        radius_m,
+                    }),
+            );
+        }
+        specs
+    }
+    fn restart_settlement(&mut self, reason: &str) {
+        let (specs, states) = if self.settlement.enabled() {
+            (self.settlement_specs(), self.settlement_states())
+        } else {
+            (vec![], vec![])
+        };
+        self.settlement.restart(self.tick, specs, states, reason);
     }
 }
 
@@ -99,6 +153,7 @@ impl World {
             inverse_mass: 1.,
             inverse_inertia: M::zeros(),
         });
+        self.restart_settlement("spawn");
         Ok(self.poses.len() - 1)
     }
     fn poses(&self) -> Vec<[f64; 7]> {
@@ -155,6 +210,10 @@ impl World {
                     .map(|r| (r, self.robot_step as f64 * self.dt)),
             ));
             self.tick += 1;
+            if self.settlement.enabled() {
+                let states = self.settlement_states();
+                self.settlement.observe(self.tick, states);
+            }
             if self.robot.is_some() {
                 self.robot_step += 1;
             }
@@ -269,6 +328,108 @@ impl World {
             .as_ref()
             .map_or_else(Vec::new, |r| r.current_self_contacts())
     }
+    /// Enable a rolling cumulative sampled-motion budget; never changes dynamics.
+    #[pyo3(signature=(window_s, max_motion_m=0.0001))]
+    fn configure_settlement(&mut self, window_s: f64, max_motion_m: f64) -> PyResult<()> {
+        let specs = self.settlement_specs();
+        let states = self.settlement_states();
+        self.settlement
+            .configure(window_s, max_motion_m, self.dt, self.tick, specs, states)
+            .map_err(PyValueError::new_err)
+    }
+    fn clear_settlement(&mut self) {
+        self.restart_settlement("cleared");
+    }
+    #[pyo3(signature=(criterion="path"))]
+    fn settlement<'py>(&self, py: Python<'py>, criterion: &str) -> PyResult<Bound<'py, PyDict>> {
+        use crate::settlement::Criterion;
+        let selected = match criterion {
+            "path" => Criterion::Path,
+            "envelope" => Criterion::Envelope,
+            _ => {
+                return Err(PyValueError::new_err(
+                    "criterion must be 'path' or 'envelope'",
+                ))
+            }
+        };
+        let r = self.settlement.report_for(selected);
+        let d = PyDict::new(py);
+        d.set_item("settled", r.settled)?;
+        d.set_item("status", r.status)?;
+        d.set_item(
+            "criterion",
+            match r.criterion {
+                Criterion::Path => "path",
+                Criterion::Envelope => "envelope",
+            },
+        )?;
+        d.set_item("path_status", r.path_status)?;
+        d.set_item("envelope_status", r.envelope_status)?;
+        d.set_item("path_settled", r.path_status == "settled")?;
+        d.set_item("envelope_settled", r.envelope_status == "settled")?;
+        d.set_item("worst_path_index", r.worst_path_index)?;
+        d.set_item("worst_envelope_index", r.worst_envelope_index)?;
+        d.set_item(
+            "worst_path_m",
+            r.worst_path_index.map(|i| r.bodies[i].path_bound_m),
+        )?;
+        d.set_item(
+            "worst_envelope_m",
+            r.worst_envelope_index.map(|i| r.bodies[i].envelope_bound_m),
+        )?;
+        d.set_item(
+            "observed_poses",
+            if r.bodies.is_empty() {
+                0
+            } else {
+                r.observed_ticks + 1
+            },
+        )?;
+        d.set_item("complete", r.complete)?;
+        d.set_item("finite", r.finite)?;
+        d.set_item("epoch", r.epoch)?;
+        d.set_item("last_invalidation", r.invalidation)?;
+        d.set_item("start_tick", r.start_tick)?;
+        d.set_item("end_tick", r.end_tick)?;
+        d.set_item("observed_ticks", r.observed_ticks)?;
+        d.set_item("observed_s", r.observed_ticks as f64 * self.dt)?;
+        d.set_item("dt", self.dt)?;
+        d.set_item("window_s", r.config.as_ref().map(|c| c.window_s))?;
+        d.set_item(
+            "required_ticks",
+            r.config.as_ref().map(|c| c.required_ticks),
+        )?;
+        d.set_item(
+            "required_s",
+            r.config.as_ref().map(|c| c.required_ticks as f64 * c.dt),
+        )?;
+        d.set_item("max_motion_m", r.config.as_ref().map(|c| c.max_motion_m))?;
+        d.set_item("body_count", r.bodies.len())?;
+        d.set_item("worst_index", r.worst_index)?;
+        let mut bodies = vec![];
+        for b in &r.bodies {
+            let row = PyDict::new(py);
+            row.set_item("kind", b.spec.kind)?;
+            row.set_item("id", b.spec.id)?;
+            row.set_item("name", &b.spec.name)?;
+            row.set_item("radius_m", b.spec.radius_m)?;
+            row.set_item("finite", b.finite)?;
+            row.set_item("translation_path_m", b.translation_path_m)?;
+            row.set_item("rotation_path_rad", b.rotation_path_rad)?;
+            row.set_item("motion_bound_m", b.motion_bound_m)?;
+            row.set_item("path_bound_m", b.path_bound_m)?;
+            row.set_item("translation_envelope_m", b.translation_envelope_m)?;
+            row.set_item("rotation_envelope_rad", b.rotation_envelope_rad)?;
+            row.set_item("envelope_bound_m", b.envelope_bound_m)?;
+            bodies.push(row);
+        }
+        d.set_item("bodies", bodies)?;
+        d.set_item(
+            "worst_motion_m",
+            r.worst_index.map(|i| r.bodies[i].motion_bound_m),
+        )?;
+        Ok(d)
+    }
     fn profile(&self) -> Option<[f64; 7]> {
         self.robot.as_ref()?.external.as_ref().map(|d| d.profile)
     }
@@ -325,6 +486,7 @@ impl World {
             accessible,
             paired,
         ));
+        self.restart_settlement("arm_added");
         Ok(())
     }
     fn pick_state(&self) -> Option<(usize, f64)> {
@@ -457,21 +619,27 @@ impl World {
     }
     fn save<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let data = bincode::serialize(self).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let mut framed = b"LEGOPHYS\x00\x02".to_vec();
+        let mut framed = b"LEGOPHYS\x00\x03".to_vec();
         framed.extend(data);
         Ok(PyBytes::new(py, &framed))
     }
     /// Restore a trusted same-build snapshot in place, including tick and controls.
     fn reset(&mut self, data: &[u8]) -> PyResult<()> {
-        *self = Self::restore(data)?;
+        let mut restored = Self::restore(data)?;
+        restored.settlement.set_epoch_floor(self.settlement.epoch());
+        restored.restart_settlement("reset");
+        *self = restored;
         Ok(())
     }
     #[staticmethod]
     fn restore(data: &[u8]) -> PyResult<Self> {
-        let data = data.strip_prefix(b"LEGOPHYS\x00\x02").ok_or_else(|| {
-            PyValueError::new_err("unsupported snapshot format (requires legophys 0.2 same build)")
+        let data = data.strip_prefix(b"LEGOPHYS\x00\x03").ok_or_else(|| {
+            PyValueError::new_err("unsupported snapshot format (requires legophys 0.3 same build)")
         })?;
-        bincode::deserialize(data).map_err(|e| PyValueError::new_err(e.to_string()))
+        let mut world: Self =
+            bincode::deserialize(data).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        world.restart_settlement("restore");
+        Ok(world)
     }
 }
 
