@@ -39,7 +39,7 @@ fn load_numeric(robot: &mut Robot, packet: &serde_json::Value) -> Vec<Body> {
     bodies
 }
 
-pub(super) fn replay_root(robot: &mut Robot, packet: &serde_json::Value, witness: &serde_json::Value) {
+pub(super) fn replay_root(robot: &mut Robot, packet: &serde_json::Value, witness: &serde_json::Value) -> serde_json::Value {
     assert_eq!(witness["schema"],"original-mixed-root-numeric-witness-v1");
     let mut bodies=load_numeric(robot,packet);
     let root=decoded(&witness["impulses"]);
@@ -76,15 +76,17 @@ pub(super) fn replay_root(robot: &mut Robot, packet: &serde_json::Value, witness
     let squared_residual=robot.sweep(&mut bodies); // ONE original native sweep, never a repair loop.
     let residual=squared_residual.sqrt(); // Same norm returned by ordinary solve_with.
     normal_block::test_config(true);
-    println!("TARGET52_ORIGINAL_ROOT {}",serde_json::json!({
+    let evidence=serde_json::json!({
         "original_native_first_sweep":residual,"threshold_unchanged":1e-6,
         "accepted":residual<=1e-6,"affine_velocity_reconstruction_error":affine_error,
         "maximum_cone_excess_roundoff":max_cone_excess,
         "original_body_spin_rad_s":[state[3],state[4],state[5]],
         "row_count":robot.rows.len(),"pile_rows":0,"runtime_snapshot_input":false,
         "world_step_or_task_outcome_claim":false
-    }));
+    });
+    println!("TARGET52_ORIGINAL_ROOT {evidence}");
     assert!(residual<=1e-6,"oracle root failed ONE original native sweep");
+    evidence
 }
 
 pub(super) fn native_chart(robot:&mut Robot,packet:&serde_json::Value,comparison:&serde_json::Value,dual:bool) {
@@ -159,6 +161,82 @@ pub(super) fn original_pgs_trace(robot:&mut Robot,packet:&serde_json::Value,path
         "native_stop":native_stop,"last_original_map_norm":result["points"][completed]["original_map_norm"],
         "max_affine_drift":max_drift,"chart_calls":0,"world_steps":0}));
     normal_block::test_config(true);
+}
+
+pub(super) fn pgs_chart_hybrid(robot:&mut Robot,packet:&serde_json::Value,path:&std::path::Path)->bool{
+    use std::io::Write;
+    let mut output=std::fs::OpenOptions::new().write(true).create_new(true).open(path).unwrap();
+    let mut bodies=load_numeric(robot,packet);let target=robot.rows[0].slot.1;assert!(!robot.legacy);
+    normal_block::test_config(false);angular_block::configure(false);active_chart::configure(false);
+    let initial_free=active_chart::affine_free_velocity(&robot.rows,&bodies[target],robot.dq);
+    let eligible=active_chart::hybrid_eligible(&robot.rows,&bodies[target]);
+    let check=|rows:&[Row],body:&Body,dq:Q|{let (n,c,e)=active_chart::current_check(rows,body,dq);(n<=1e-6&&c<=e,n,c,e)};
+    let (mut candidate,initial_norm,_,_)=check(&robot.rows,&bodies[target],robot.dq);
+    let no_op=candidate;let mut used=1usize;let mut pgs=0usize;let mut stop_checks=0usize;
+    let mut chart_calls=0usize;let mut chart_attempts=0usize;let mut chart_traces=Vec::new();
+    let prefix_cap=if eligible{64}else{usize::MAX};
+    while !candidate && pgs<prefix_cap && used<254 {
+        let squared=robot.sweep(&mut bodies);used+=1;pgs+=1;
+        if squared<=1e-12 && used<254 {
+            used+=1;stop_checks+=1;candidate=check(&robot.rows,&bodies[target],robot.dq).0;
+        }
+    }
+    if !candidate && eligible && pgs==64 && used<254 {
+        chart_attempts=1;
+        let report=active_chart::solve_hybrid_chart(&robot.rows,&bodies[target],robot.dq,254-used);
+        chart_calls=report.calls;used+=chart_calls;chart_traces=report.traces;
+        if report.no_op {candidate=true;}
+        else if let Some(solution)=report.solution {
+            for (row,(impulse,torque)) in robot.rows.iter_mut().zip(solution.impulses){
+                let dp=impulse-row.impulse;let dt=torque-row.torque;let body=&mut bodies[row.slot.1];
+                body.apply(row.arm,dp);body.spin+=body.inverse_inertia*dt;
+                robot.dq-=row.response.transpose()*dp+row.spin_response.transpose()*dt;
+                row.impulse=impulse;row.torque=torque;
+            }
+            candidate=true; // Final ORIGINAL map/cone/affine/native checks still required.
+        }
+    }
+    assert!(used<=254 && chart_attempts<=1 && (!eligible||pgs<=64));
+    let (valid_map,final_norm,cone,cone_roundoff)=check(&robot.rows,&bodies[target],robot.dq);used+=1;
+    let final_free=active_chart::affine_free_velocity(&robot.rows,&bodies[target],robot.dq);
+    let affine_drift=final_free.iter().zip(&initial_free).map(|(a,b)|(a-b).abs()).fold(0.,f64::max);
+    let affine_bound=4096.*f64::EPSILON*(1.+initial_free.iter().map(|x|x.abs()).fold(0.,f64::max));
+    let accepted_before_native=candidate&&valid_map&&affine_drift<=affine_bound;
+    let velocity:Vec<_>=bodies[target].velocity.iter().chain(bodies[target].spin.iter()).chain(robot.dq.iter()).copied().collect();
+    let mut impulses=Vec::new();
+    for r in &robot.rows {
+        if r.approach_speed>0.{impulses.push(r.normal.dot(&r.impulse));}
+        else{impulses.extend(r.impulse.iter().chain(r.torque.iter()).copied());}
+    }
+    let witness=serde_json::json!({"schema":"original-mixed-root-numeric-witness-v1",
+        "impulses":bits(impulses),"generalized_velocity":bits(velocity)});
+    let native=if accepted_before_native {
+        Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(||replay_root(robot,packet,&witness))))
+    }else{None};
+    let qualified=matches!(&native,Some(Ok(_)));
+    let native_evidence=match &native{Some(Ok(v))=>v.clone(),_=>serde_json::Value::Null};
+    let total=used+1;assert!(total<=256);
+    let result=serde_json::json!({"schema":"original-pgs64-chart-hybrid-v1","source_label":packet["label"],
+        "generic_chart_eligible":eligible,"original_no_op":no_op,"original_pgs_sweeps":pgs,
+        "quarter_budget_prefix_cap":64,"original_update_stop_checks":stop_checks,
+        "chart_attempts":chart_attempts,"chart_calls":chart_calls,"chart_traces":chart_traces,
+        "initial_original_map_norm":initial_norm,"final_original_map_norm":final_norm,
+        "original_cone_excess":cone,"cone_roundoff_bound":cone_roundoff,
+        "affine_free_velocity_drift":affine_drift,"affine_roundoff_bound":affine_bound,
+        "internal_work_including_initial_final_checks":used,"native_check_reserved_or_actual":1,
+        "total_work_with_native_check":total,"total_work_ceiling":256,
+        "qualified_before_actual_native":accepted_before_native,"actual_native_attempted":native.is_some(),
+        "actual_native_passed":qualified,"native_evidence":native_evidence,
+        "qualified":qualified,"world_steps":0,"new_runtime_or_wheel":false,
+        "no_chart_prefix_scan":true,"no_hidden_full_fallback":true});
+    output.write_all((serde_json::to_string_pretty(&result).unwrap()+"\n").as_bytes()).unwrap();
+    if qualified {let witness_path=path.with_file_name(format!("{}-witness.json",path.file_stem().unwrap().to_string_lossy()));
+        std::fs::write(witness_path,serde_json::to_string_pretty(&witness).unwrap()+"\n").unwrap();}
+    println!("PGS_CHART_HYBRID {}",serde_json::json!({"path":path,"qualified":qualified,
+        "pgs":pgs,"chart_attempts":chart_attempts,"chart_calls":chart_calls,"work":total,
+        "final_original_map":final_norm,"native_evidence":native_evidence}));
+    normal_block::test_config(true);
+    qualified
 }
 
 fn bits(values: impl IntoIterator<Item=f64>) -> Vec<String> {

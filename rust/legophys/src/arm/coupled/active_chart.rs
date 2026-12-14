@@ -285,8 +285,27 @@ pub(super) fn step(robot:&mut Robot,bodies:&mut[Body],pile_empty:bool,limit:usiz
     (calls,Some(residual))
 }
 
-pub(super) fn solve(rows:&[Row],body:&Body,dq:Q)->Report {solve_method(rows,body,dq,Method::Velocity)}
-pub(super) fn solve_multiplier(rows:&[Row],body:&Body,dq:Q)->Report {solve_method(rows,body,dq,Method::Multiplier)}
+pub(super) fn solve(rows:&[Row],body:&Body,dq:Q)->Report {solve_method(rows,body,dq,Method::Velocity,256,false)}
+pub(super) fn solve_multiplier(rows:&[Row],body:&Body,dq:Q)->Report {solve_method(rows,body,dq,Method::Multiplier,256,false)}
+pub(super) fn solve_hybrid_chart(rows:&[Row],body:&Body,dq:Q,remaining:usize)->Report {
+    solve_method(rows,body,dq,Method::Velocity,remaining,true)
+}
+pub(super) fn current_check(rows:&[Row],body:&Body,dq:Q)->(f64,f64,f64){
+    let p:Vec<_>=rows.iter().map(|r|(r.impulse,r.torque)).collect();
+    let (norm,excess)=validation(rows,body,state(body,dq),&p);
+    let magnitude=p.iter().map(|(a,b)|a.norm()+b.norm()).sum::<f64>();
+    (norm,excess,64.*f64::EPSILON*(1.+magnitude))
+}
+pub(super) fn hybrid_eligible(rows:&[Row],body:&Body)->bool{
+    if rows.len()!=3 || body.inverse_mass<=0. || rows[0].slot.1==0
+        || rows.iter().any(|r|r.slot.1!=rows[0].slot.1 || r.slot.0<4){return false;}
+    let actual:Vec<_>=rows.iter().filter(|r|r.approach_speed==0.).collect();
+    let speculative=rows.iter().filter(|r|r.approach_speed>0.).count();
+    if actual.len()!=2 || speculative!=1{return false;}
+    let (a,b)=(actual[0],actual[1]);
+    a.slot.0==b.slot.0 && a.normal==b.normal && a.angular==b.angular && a.spin_response==b.spin_response
+        && actual.iter().all(|r|r.normal.dot(&r.impulse)>0.)
+}
 pub(super) fn multiplier_derivatives(rows:&[Row],body:&Body,dq:Q)->Vec<f64>{
     let spec:Vec<_>=(0..rows.len()).filter(|i|rows[*i].approach_speed>0.).collect();
     let actual:Vec<_>=(0..rows.len()).filter(|i|rows[*i].approach_speed==0.).collect();
@@ -294,8 +313,10 @@ pub(super) fn multiplier_derivatives(rows:&[Row],body:&Body,dq:Q)->Vec<f64>{
     [[spec[0],actual[0],actual[1]],[spec[0],actual[1],actual[0]]].iter()
         .map(|order|multiplier::derivative_error(&Chart::new(rows,body,dq,*order).unwrap()).unwrap()).collect()
 }
-fn solve_method(rows:&[Row],body:&Body,dq:Q,method:Method)->Report {
+fn solve_method(rows:&[Row],body:&Body,dq:Q,method:Method,budget:usize,first_admissible:bool)->Report {
+    assert!(budget<=256);
     let mut report=Report{solution:None,no_op:false,calls:0,traces:vec![],residual:None};
+    if budget==0{return report;}
     if rows.len()!=3 || body.inverse_mass<=0. || rows[0].slot.1==0
         || rows.iter().any(|r|r.slot.1!=rows[0].slot.1 || r.slot.0<4) {return report;}
     let spec:Vec<_>=(0..3).filter(|i|rows[*i].approach_speed>0.).collect();
@@ -312,12 +333,13 @@ fn solve_method(rows:&[Row],body:&Body,dq:Q,method:Method)->Report {
     actual.sort_by(|i,j|utilization(*j).1.total_cmp(&utilization(*i).1));
     for order in [[spec[0],actual[0],actual[1]],[spec[0],actual[1],actual[0]]] {
         let Some(chart)=Chart::new(rows,body,dq,order) else{continue;};
-        let quota=(256-report.calls).min(128);
+        let quota=(budget-report.calls).min(128);
         if quota==0 {break;}
         let (solution,calls,trace)=match method{Method::Velocity=>one(&chart,quota),Method::Multiplier=>multiplier::one(&chart,quota)};
         report.calls+=calls;report.traces.push(trace);
         if report.solution.is_none(){report.residual=solution.as_ref().map(|s|s.residual);report.solution=solution;}
+        if first_admissible && report.solution.is_some(){break;}
     }
-    assert!(report.calls<=256);
+    assert!(report.calls<=budget);
     report
 }
