@@ -25,8 +25,8 @@ def test_render_routes_explicit_backend_and_preserves_cpu_default(
     }))
     selected = []
 
-    def render(path, output, model_root, rgb_renderer, roots, verify_replay):
-        selected.append((path, rgb_renderer))
+    def render(path, output, model_root, rgb_renderer, roots, verify_replay, samples):
+        selected.append((path, rgb_renderer, samples))
         return {"source": str(output)}
 
     monkeypatch.setattr(demonstrations, "render_window", render)
@@ -40,10 +40,10 @@ def test_render_routes_explicit_backend_and_preserves_cpu_default(
             "--output", str(tmp_path / "collection"), "--model-root", str(tmp_path),
             "--workers", str(workers)]
     if backend:
-        argv += ["--rgb-renderer", backend]
+        argv += ["--rgb-renderer", backend, "--rgb-samples", "64"]
     monkeypatch.setattr("sys.argv", argv)
     main()
-    assert selected == [(trace, backend or "cpu-pathtrace")]
+    assert selected == [(trace, backend or "cpu-pathtrace", 64 if backend else 16)]
 
 
 @pytest.mark.parametrize("corruption", [None, "trace", "frames", "image", "backend"])
@@ -119,7 +119,7 @@ def test_render_resume_rerenders_episodes_from_the_legacy_replay_mode(tmp_path, 
         {"complete": False, "episodes": [{"source": "trace", "frames": 1}]}))
     rendered = []
 
-    def render(path, destination, model_root, rgb_renderer, roots, verify_replay):
+    def render(path, destination, model_root, rgb_renderer, roots, verify_replay, samples):
         assert not destination.exists() and not verify_replay
         rendered.append(path)
         return {"source": str(destination), "frames": 2}
@@ -277,7 +277,7 @@ def test_render_rebases_recorded_paths_onto_a_relocated_data_root(tmp_path, monk
     }))
     seen = []
 
-    def render(path, output, model_root, rgb_renderer, roots, verify_replay):
+    def render(path, output, model_root, rgb_renderer, roots, verify_replay, samples):
         seen.append((path, demonstrations.rebase(json.loads(path.read_text())["entry"]["root"], roots)))
         return {"source": str(output)}
 
