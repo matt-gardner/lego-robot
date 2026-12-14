@@ -49,6 +49,15 @@ def load(path: Path, assets: Path | None = None, qpos=None):
     compiler.set("meshdir", str(assets))
     source = ET.tostring(xml.getroot(), encoding="unicode")
     model = mj.MjModel.from_xml_string(source)
+    # Parent filtering is decoded into explicit allowed self-contact pairs.
+    # Every other nondefault flag requests semantics this engine does not
+    # implement; checking the gravity vector alone misses disabled gravity.
+    unsupported_disable = int(model.opt.disableflags) & ~int(mj.mjtDisableBit.mjDSBL_FILTERPARENT)
+    if unsupported_disable or model.opt.enableflags:
+        raise ValueError(
+            f"unsupported compiled option flags: disable=0x{unsupported_disable:x}, "
+            f"enable=0x{int(model.opt.enableflags):x}; only filterparent=disable is supported"
+        )
     data = mj.MjData(model)
     qpos = model.qpos0.copy() if qpos is None else np.asarray(qpos, dtype=float)
     if qpos.shape != (model.nq,) or not np.isfinite(qpos).all():
