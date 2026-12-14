@@ -166,3 +166,16 @@ reconcile PID/receipts and prepare a new directory. Non-baseline prepared files
 point `--reference-run` at the completed serial baseline for the exact identity
 gate. Final verification: **20 focused CPU tests pass**, plus actual four-run
 MPS/input/update/replay evidence. No trainer/worker remains running after cleanup.
+
+## Additive post-comparison telemetry repair
+
+After freezing and archiving the `92783b1` experiment, the parent adapter now
+copies the DTO's seven exact native wall-delta values into each transition as
+both `native_profile_delta_s` (original order) and `native_stage_delta_s` (named).
+They therefore survive the normal episode/progress JSON write. A CPU regression
+uses distinct per-env values including a near-ULP decimal, checks that the input
+DTO is untouched, and verifies exact values after transition→episode→JSON round
+trip. All **21 focused tests** pass. No dynamics, action, update, sampler, image
+or sample ordering changed. This does not retroactively add missing counters to
+the archived comparison or justify another GPU run; its exact runtime source
+and reported limitation remain preserved.
