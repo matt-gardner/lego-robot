@@ -118,6 +118,13 @@ const HALF_PI: f64 = std::f64::consts::FRAC_PI_2;
 const GRIP_HEIGHT: f64 = 96.;
 impl Robot {
     #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_snapshot_inspection()->serde_json::Value{
+        let (normal,counts,warm)=normal_block::inspection_flags();
+        serde_json::json!({"normal_block_enabled":normal,"normal_block_counts":counts,
+            "projected_warm_flag":warm,"angular_block_enabled":angular_block::enabled(),
+            "old_active_chart_enabled":active_chart::enabled(),"finite_stage_enabled":finite_integration::enabled()})
+    }
+    #[cfg(all(test, feature = "python"))]
     pub(crate) fn reliability_finite_configure(enabled:bool){finite_integration::configure(enabled);}
     #[cfg(all(test, feature = "python"))]
     pub(crate) fn reliability_finite_stats()->serde_json::Value{finite_integration::stats()}

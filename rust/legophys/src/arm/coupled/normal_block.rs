@@ -31,6 +31,11 @@ pub(super) fn test_config(enabled: bool) -> [usize;2] {
     TEST_COUNTS.with(|v| v.replace([0,0]))
 }
 
+#[cfg(all(test, feature = "python"))]
+pub(super) fn inspection_flags()->(bool,[usize;2],bool){
+    (enabled(),TEST_COUNTS.with(|v|v.get()),TEST_PROJECT_WARM.with(|v|v.get()))
+}
+
 // Test-only original-row verification, preserving normal-block counters/state.
 #[cfg(all(test, feature = "python"))]
 pub(super) fn without_block<T>(f:impl FnOnce()->T)->T{

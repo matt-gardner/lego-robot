@@ -3,6 +3,10 @@
 use super::*;
 #[cfg(all(test, feature="python"))]
 mod finite_world;
+#[cfg(all(test, feature="python"))]
+mod lossless_fields;
+#[cfg(all(test, feature="python"))]
+mod prefix_identity;
 
 fn initial_world() -> (World, f64) {
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
