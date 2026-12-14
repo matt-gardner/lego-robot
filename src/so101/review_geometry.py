@@ -22,19 +22,51 @@ def _quat_mat(quat: np.ndarray) -> np.ndarray:
     return mat.reshape(3, 3)
 
 
+def _primitive_triangles(kind: int, size: np.ndarray, inner_radius: float = 0.0, segments: int = 48) -> np.ndarray:
+    """Display tessellation (n, 3, 3) of a box, cylinder or hollow tube in its geom frame."""
+    if kind == int(mujoco.mjtGeom.mjGEOM_BOX):
+        corners = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]) * size
+        quads = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
+        return np.array([corners[[a, b, c]] for q in quads for a, b, c in ((q[0], q[1], q[2]), (q[0], q[2], q[3]))])
+    radius, half = size[0], size[1]
+    angles = np.linspace(0, 2 * np.pi, segments + 1)
+    ring = np.stack([np.cos(angles), np.sin(angles)], axis=1)
+    tris = []
+    for i in range(segments):
+        a, b = ring[i], ring[i + 1]
+        for r in (radius, inner_radius) if inner_radius > 0 else (radius,):
+            p = [np.r_[r * a, -half], np.r_[r * b, -half], np.r_[r * b, half], np.r_[r * a, half]]
+            tris += [[p[0], p[1], p[2]], [p[0], p[2], p[3]]]
+        for z in (-half, half):
+            if inner_radius > 0:
+                p = [np.r_[inner_radius * a, z], np.r_[radius * a, z], np.r_[radius * b, z], np.r_[inner_radius * b, z]]
+                tris += [[p[0], p[1], p[2]], [p[0], p[2], p[3]]]
+            else:
+                tris.append([np.r_[0, 0, z], np.r_[radius * a, z], np.r_[radius * b, z]])
+    return np.array(tris)
+
+
 def body_meshes(model_xml: Path, body: str, group: int) -> list[np.ndarray]:
-    """Triangles (n, 3, 3) in body-frame millimetres for each mesh geom of `body` in `group`."""
+    """Triangles (n, 3, 3) in body-frame millimetres for each mesh/box/cylinder geom of `body` in `group`.
+
+    A cylinder whose first user value is positive is a hollow tube with that inner radius (legophys convention).
+    """
     model = mujoco.MjModel.from_xml_path(str(model_xml))
     body_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, body)
     meshes = []
     for g in np.flatnonzero((model.geom_bodyid == body_id) & (model.geom_group == group)):
-        mesh = model.geom_dataid[g]
-        if model.geom_type[g] != mujoco.mjtGeom.mjGEOM_MESH or mesh < 0:
+        kind, mesh = int(model.geom_type[g]), model.geom_dataid[g]
+        if kind == int(mujoco.mjtGeom.mjGEOM_MESH) and mesh >= 0:
+            verts = model.mesh_vert[model.mesh_vertadr[mesh]:model.mesh_vertadr[mesh] + model.mesh_vertnum[mesh]]
+            faces = model.mesh_face[model.mesh_faceadr[mesh]:model.mesh_faceadr[mesh] + model.mesh_facenum[mesh]]
+            tris = verts[faces]
+        elif kind in (int(mujoco.mjtGeom.mjGEOM_BOX), int(mujoco.mjtGeom.mjGEOM_CYLINDER)):
+            inner = float(model.geom_user[g, 0]) if model.nuser_geom > 0 else 0.0
+            tris = _primitive_triangles(kind, model.geom_size[g], inner)
+        else:
             continue
-        verts = model.mesh_vert[model.mesh_vertadr[mesh]:model.mesh_vertadr[mesh] + model.mesh_vertnum[mesh]]
-        faces = model.mesh_face[model.mesh_faceadr[mesh]:model.mesh_faceadr[mesh] + model.mesh_facenum[mesh]]
-        verts = verts @ _quat_mat(model.geom_quat[g]).T + model.geom_pos[g]
-        meshes.append(verts[faces] * 1000.0)
+        tris = tris @ _quat_mat(model.geom_quat[g]).T + model.geom_pos[g]
+        meshes.append(tris * 1000.0)
     return meshes
 
 
@@ -120,21 +152,26 @@ def section_segments(meshes: list[np.ndarray], z: float) -> list[np.ndarray]:
 
 
 def render(before_xml: Path, after_xml: Path, body: str, out: Path, *,
-           part: str = "3001 (2x4 brick)") -> dict:
+           part: str = "3001 (2x4 brick)", primitives_xml: Path | None = None) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     visual = body_meshes(after_xml, body, 2)
     original = body_meshes(before_xml, body, 3)
     solid = body_meshes(after_xml, body, 3)
+    primitives = body_meshes(primitives_xml, body, 3) if primitives_xml else None
+    final, final_name = (primitives, "Native primitive") if primitives else (solid, "Solid")
     views = [("top", 30, -60), ("underside", -35, -60)]
     images = []
 
-    fig = plt.figure(figsize=(15, 10), dpi=110)
     rows = [("Visual mesh (what is rendered)", visual, np.tile([[.75, .75, .75, 1]], (len(visual), 1))),
             (f"Original collision: {len(original)} thin plates", original, _colors(len(original))),
             (f"Solid collision: {len(solid)} convex solids", solid, _colors(len(solid)))]
+    if primitives:
+        rows.append((f"Native primitives: {len(primitives)} boxes/cylinders/tubes", primitives,
+                     _colors(len(primitives))))
+    fig = plt.figure(figsize=(15, 10 * len(rows) / 3), dpi=110)
     for r, (title, meshes, colors) in enumerate(rows):
         for c, (name, elev, azim) in enumerate(views):
-            ax = fig.add_subplot(3, 2, r * 2 + c + 1)
+            ax = fig.add_subplot(len(rows), 2, r * 2 + c + 1)
             _draw(ax, meshes, colors, elev, azim)
             ax.set_title(f"{title} — {name}", fontsize=10)
     fig.tight_layout()
@@ -142,31 +179,33 @@ def render(before_xml: Path, after_xml: Path, body: str, out: Path, *,
     plt.close(fig)
     images.append({"file": "views.png", "caption": "Each collision piece in its own colour, from above and below."})
 
-    centre = np.concatenate([m.reshape(-1, 3) for m in solid]).mean(0)
-    offsets = [(m.reshape(-1, 3).mean(0) - centre) * 0.9 for m in solid]
+    centre = np.concatenate([m.reshape(-1, 3) for m in final]).mean(0)
+    offsets = [(m.reshape(-1, 3).mean(0) - centre) * 0.9 for m in final]
     fig = plt.figure(figsize=(14, 7), dpi=110)
     for c, (name, elev, azim) in enumerate(views):
         ax = fig.add_subplot(1, 2, c + 1)
-        _draw(ax, solid, _colors(len(solid)), elev, azim, offsets)
-        ax.set_title(f"Solid pieces pulled apart — {name}", fontsize=10)
+        _draw(ax, final, _colors(len(final)), elev, azim, offsets)
+        ax.set_title(f"{final_name} pieces pulled apart — {name}", fontsize=10)
     fig.tight_layout()
     fig.savefig(out / "exploded.png", bbox_inches="tight")
     plt.close(fig)
-    images.append({"file": "exploded.png", "caption": "Solid pieces pushed apart to show how the brick is divided."})
+    images.append({"file": "exploded.png",
+                   "caption": f"{final_name} pieces pushed apart to show how the brick is divided."})
 
     zs = np.concatenate([m[:, :, 2].ravel() for m in visual])
     lo, hi = zs.min(), zs.max()
     heights = [lo + f * (hi - lo) for f in (0.05, 0.3, 0.6, 0.85, 0.95)]
     fig, axes = plt.subplots(1, len(heights), figsize=(4 * len(heights), 4.4), dpi=110)
     for ax, z in zip(axes, heights):
-        for seg in section_segments(solid, z):
+        for seg in section_segments(final, z):
             ax.plot(seg[:, 0], seg[:, 1], color="tab:blue", lw=1.6)
         for seg in section_segments(visual, z):
             ax.plot(seg[:, 0], seg[:, 1], color="black", lw=0.7)
         ax.set_aspect("equal")
         ax.set_title(f"z = {z:.1f} mm", fontsize=10)
         ax.tick_params(labelsize=7)
-    fig.suptitle("Horizontal cross-sections: black = true part surface, blue = solid collision pieces", fontsize=11)
+    fig.suptitle(f"Horizontal cross-sections: black = true part surface, blue = {final_name.lower()} collision pieces",
+                 fontsize=11)
     fig.tight_layout()
     fig.savefig(out / "sections.png", bbox_inches="tight")
     plt.close(fig)
@@ -176,6 +215,8 @@ def render(before_xml: Path, after_xml: Path, body: str, out: Path, *,
     manifest = {"part": part, "body": body, "original_geoms": len(original), "solid_geoms": len(solid),
                 "before_model": str(before_xml), "after_model": str(after_xml),
                 "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "images": images}
+    if primitives:
+        manifest.update(primitive_geoms=len(primitives), primitives_model=str(primitives_xml))
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2))
     return manifest
 
@@ -188,6 +229,7 @@ def main() -> None:
     parser.add_argument("--review-root", type=Path, required=True)
     parser.add_argument("--part-id")
     parser.add_argument("--part-label")
+    parser.add_argument("--primitives", type=Path, help="Optional model whose group-3 geoms are native primitives")
     args = parser.parse_args()
     if args.part_id and (Path(args.part_id).name != args.part_id or args.part_id in (".", "..")):
         parser.error("Part id must be one path component")
@@ -195,7 +237,7 @@ def main() -> None:
     if args.part_id:
         output /= args.part_id
     render(args.before, args.after, args.body, output,
-           part=args.part_label or args.part_id or "3001 (2x4 brick)")
+           part=args.part_label or args.part_id or "3001 (2x4 brick)", primitives_xml=args.primitives)
 
 
 if __name__ == "__main__":
