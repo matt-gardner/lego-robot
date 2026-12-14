@@ -269,6 +269,69 @@ def test_all_prior_cut_proofs_keys_and_face_rejections_unchanged_if_requested(so
             rc.source_primitive_reference(root, entries[row["part_id"]], top_hollow_stud_family=True, **FLAGS)
 
 
+@pytest.mark.parametrize("part_id,cells,studs", [("134", 22, 1), ("23893", 41, 1), ("103c", 37, 2)])
+def test_actual_blind_top_hollow_rust04_after_source_proof(source_catalog, part_id, cells, studs):
+    legophys = pytest.importorskip("legophys")
+    assert legophys.__version__ == "0.4.0"
+    root, entries = source_catalog
+    part = rc.convert_source_only(root, entries[part_id], top_hollow_stud_family=True, **FLAGS)
+    assert len(part["shapes"]) == cells
+    assert part["validation"]["geometry"]["status"] == "passed_sampled"
+    assert part["validation"]["geometry"]["tolerance_m"] == .00011
+    assert part["validation"]["material_probes"]["status"] == "passed"
+    assert part["validation"]["material_reference"]["positive_top_hollow_studs"] == studs
+    if part_id == "103c":
+        assert any(d["path"] == "source/ldraw/parts/3751.dat" for d in part["provenance"]["dependencies"])
+    assert part["appearance"]["source"] == entries[part_id]["source"]
+    result = rc.rust_drop_check(part)
+    assert result["import_status"] == result["drop_status"] == result["mass_inertia_import_status"] == "passed", result
+    assert result["engine_binary_sha256"] == "a84140d31df80ab7aea0ecea7f6270753ec715b8e69b4cc51797691c8dca2177"
+    assert result["body_mass_properties"][0]["name"] == part_id+"#1"
+
+
+def test_actual_top_hollow_scan_and_worker_receipts_if_requested():
+    value, old_value = os.environ.get("RUST_CATALOG_TOP_HOLLOW_SCAN"), os.environ.get("RUST_CATALOG_CUT_SCAN")
+    if not value or not old_value:
+        pytest.skip("set new top-hollow and previous cut scan paths for regression/proof/worker audit")
+    directory = Path(value)
+    new = json.loads((directory/"structural-scan.json").read_text())
+    old = json.loads((Path(old_value)/"structural-scan.json").read_text())
+    assert new["phase"] == "complete" and new["top_hollow_stud_family"]
+    assert new["source_catalog_sha256"] == old["source_catalog_sha256"]
+    assert new["source_dependency_sha256"] == old["source_dependency_sha256"]
+    assert len(new["source_dependency_sha256"]) == 30105
+    rows = {r["part_id"]: r for r in new["entries"]}
+    old_rows = {r["part_id"]: r for r in old["entries"]}
+    assert len(rows) == new["source_only_denominator"] == 19447
+    prior = {p for p, r in old_rows.items() if r["status"] == "structure_proved"}
+    assert len(prior) == 1471
+    for part_id in prior:
+        assert rows[part_id]["status"] == "structure_proved"
+        assert rows[part_id]["structure"]["physical_geometry_family_key"] == old_rows[part_id]["structure"]["physical_geometry_family_key"]
+    quarantined = [p for p, r in old_rows.items() if r["reason"] == "UnsupportedPart: source shell faces do not cover the proposed material shell"]
+    assert len(quarantined) == 117
+    for part_id in quarantined:
+        assert rows[part_id]["status"] == "structure_rejected"
+    proved = {p for p, r in rows.items() if r["status"] == "structure_proved"}
+    assert len(proved) == 1480 and len(new["families"]) == 63
+    assert len(proved-prior) == 9
+    assert proved == {p for f in new["families"].values() for p in f["entry_ids"]}
+    assert all(rows[p]["structure"]["positive_top_hollow_studs"] > 0 for p in proved-prior)
+    assert new["rust_imports_checked"] == new["physics_checks_passed"] == 0
+    assert not new["canonical_pointer_changed"]
+    attempts = 0
+    for row in rows.values():
+        if row["status"] in ("structure_proved", "structure_rejected"):
+            attempts += 1
+            receipt = json.loads((directory/"structural-receipts"/f"{row['part_id']}.json").read_text())
+            assert receipt["fingerprint"] == new["configuration_fingerprint"]
+            assert receipt["closure_sha256"] == row["closure_sha256"]
+            assert receipt["worker"]["exitcode"] == 0 and receipt["worker"]["response_written"] is True
+    assert attempts == new["entry_status_counts"]["structure_proved"]+new["entry_status_counts"]["structure_rejected"] == 2636
+    assert rows["134"]["status"] == rows["23893"]["status"] == "structure_proved"
+    assert rows["2431p00"]["status"] == rows["3068bp01"]["status"] == rows["19729p00"]["status"] == "structure_rejected"
+
+
 def test_top_hollow_cli_requires_explicit_parent_modes(tmp_path):
     script = Path(__file__).resolve().parents[1]/"scripts/migrate_rust_catalog.py"
     run = subprocess.run([sys.executable, str(script), "--catalog", str(tmp_path/"catalog.json"),
