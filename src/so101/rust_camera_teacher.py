@@ -19,6 +19,7 @@ import numpy as np
 from so101.rust_demonstrations import (capture_state, diagnostics, canonical, digest,
     runtime_identity, write_new, relative_position, relative_quaternion)
 from so101.rust_wrist_labels import apply_state, calibration
+from so101.rust_camera_pixel_support import validate_support
 
 NATIVE_SHA = 'a84140d31df80ab7aea0ecea7f6270753ec715b8e69b4cc51797691c8dca2177'
 
@@ -184,15 +185,7 @@ def act(root: Path, observed_frame: str, skill: str, arguments: dict, reason: st
         aux.append({'frame_id':frame,'image_sha256':metadata['sha256'],'metadata_sha256':digest(path)})
     pixel_support=None
     if arguments.get('selected_rgbd_support'):
-        support_path=(root/arguments['selected_rgbd_support']).resolve()
-        if not support_path.is_relative_to(root.resolve()):
-            raise ValueError('pixel support must be an immutable artifact inside this run')
-        support=json.loads(support_path.read_text())
-        if support['source_frame']!=observed_frame or support['native_tick']!=world.tick:
-            raise ValueError('pixel support does not match the freshly inspected state')
-        if support.get('source_wrist_sha256',observation['wrist_sha256'])!=observation['wrist_sha256']:
-            raise ValueError('pixel support references a different wrist image')
-        pixel_support={'path':str(support_path.relative_to(root.resolve())),'sha256':digest(support_path)}
+        pixel_support=validate_support(root,root/arguments['selected_rgbd_support'],observed_frame,world.tick)
     folder=root/f'decision-{number:03d}';folder.mkdir(exist_ok=False)
     decision={'decision_id':number,'observed_frame_id':observed_frame,'observed_wrist_sha256':observation['wrist_sha256'],
         'observed_aux_frames':aux,'selected_rgbd_support':pixel_support,

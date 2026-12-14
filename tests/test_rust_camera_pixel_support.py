@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from so101.rust_camera_pixel_support import pixel_support
+from so101.rust_camera_pixel_support import SUPPORT_SCHEMA, pixel_support, validate_support
 from so101.rust_demonstrations import digest
 
 
@@ -31,18 +31,63 @@ def test_actual_pixel_support_matches_frozen_destination_without_dynamics(tmp_pa
         pixel_support(root, 'observation-025', [-1, 0], root/'command-003', tmp_path/'invalid.json')
 
 
+def support_fixture(root):
+    image, depth = root/'test-image', root/'test-depth'
+    image.write_bytes(b'unit-only-hash-input-not-real-RGB')
+    depth.write_bytes(b'unit-only-depth-hash-input')
+    metadata = dict(tick=100, wrist=image.name, wrist_sha256=digest(image), depth=depth.name)
+    metadata_path = root/'observation-000.json'
+    metadata_path.write_text(json.dumps(metadata))
+    command = root/'command.json'
+    command.write_text(json.dumps(dict(destination_world_m=[0., 0., 0.])))
+    support = dict(schema=SUPPORT_SCHEMA, source_frame='observation-000', native_tick=100,
+        source_metadata_sha256=digest(metadata_path), source_wrist_sha256=digest(image), depth_sha256=digest(depth),
+        frozen_destination_command=dict(path=str(command), sha256=digest(command)))
+    path = root/'support.json'
+    path.write_text(json.dumps(support))
+    return path, support
+
+
+@pytest.mark.parametrize('name,error', [('observation-000.json', 'metadata'), ('test-depth', 'depth'),
+                                      ('test-image', 'wrist image'), ('command.json', 'destination command')])
+def test_v2_rechecks_every_current_input_before_use(tmp_path, name, error):
+    path, _ = support_fixture(tmp_path)
+    assert validate_support(tmp_path, path, 'observation-000', 100)['schema'] == SUPPORT_SCHEMA
+    (tmp_path/name).write_bytes(b'after-support-creation mutation')
+    with pytest.raises(ValueError, match=error):
+        validate_support(tmp_path, path, 'observation-000', 100)
+
+
+@pytest.mark.parametrize('missing', ['source_metadata_sha256', 'source_wrist_sha256', 'depth_sha256',
+                                     'frozen_destination_command'])
+def test_v2_missing_full_pin_fails_closed(tmp_path, missing):
+    path, support = support_fixture(tmp_path)
+    del support[missing]
+    path.write_text(json.dumps(support))
+    with pytest.raises(ValueError, match='missing required full pins'):
+        validate_support(tmp_path, path, 'observation-000', 100)
+
+
+def test_v1_is_historical_only_and_never_rewritten(tmp_path):
+    path, support = support_fixture(tmp_path)
+    support['schema'] = 'lm-selected-rgbd-action-support-v1'
+    path.write_text(json.dumps(support))
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match='legacy pixel support is historical only'):
+        validate_support(tmp_path, path, 'observation-000', 100)
+    assert path.read_bytes() == before
+
+
 def test_teacher_rejects_stale_pixel_support_before_decision_or_motion(tmp_path, monkeypatch):
     from so101 import rust_camera_teacher as teacher
 
-    image = tmp_path/'test-image'
-    image.write_bytes(b'unit-only-hash-input-not-real-RGB')
-    metadata = dict(wrist=image.name, wrist_sha256=digest(image))
-    (tmp_path/'observation-000.json').write_text(json.dumps(metadata))
-    (tmp_path/'stale-support.json').write_text(json.dumps(dict(source_frame='observation-old', native_tick=0)))
+    path, support = support_fixture(tmp_path)
+    support['source_frame'] = 'observation-old'
+    path.write_text(json.dumps(support))
     world = SimpleNamespace(tick=100)
     monkeypatch.setattr(teacher, '_load', lambda _: ({}, [], world, None, None))
     with pytest.raises(ValueError, match='freshly inspected state'):
         teacher.act(tmp_path, 'observation-000', 'hold',
-            dict(selected_rgbd_support='stale-support.json'), 'unit test only')
+            dict(selected_rgbd_support=path.name), 'unit test only')
     assert not list(tmp_path.glob('decision-*'))
     assert not (tmp_path/'teacher-events.jsonl').exists()

@@ -15,6 +15,46 @@ import numpy as np
 from so101.rust_demonstrations import digest, write_new
 from so101.rust_wrist_labels import project_world, unproject_pixel
 
+SUPPORT_SCHEMA = 'lm-selected-rgbd-action-support-v2'
+
+
+def validate_support(root, support_path, observed_frame, native_tick):
+    """Fail closed before motor intent publication; v1 artifacts are historical only."""
+    root, support_path = root.resolve(), support_path.resolve()
+    if not support_path.is_relative_to(root):
+        raise ValueError('pixel support must be an immutable artifact inside this run')
+    support = json.loads(support_path.read_text())
+    required = {'schema', 'source_frame', 'native_tick', 'source_metadata_sha256',
+                'source_wrist_sha256', 'depth_sha256', 'frozen_destination_command'}
+    if required-set(support):
+        raise ValueError('pixel support missing required full pins; regenerate NEW v2 support from fresh image')
+    if support['schema'] != SUPPORT_SCHEMA:
+        raise ValueError('legacy pixel support is historical only; regenerate NEW v2 support from fresh image')
+    if support['source_frame'] != observed_frame or support['native_tick'] != native_tick:
+        raise ValueError('pixel support does not match the freshly inspected state')
+    metadata_path = root/f'{observed_frame}.json'
+    if digest(metadata_path) != support['source_metadata_sha256']:
+        raise ValueError('pixel support camera metadata hash changed')
+    metadata = json.loads(metadata_path.read_text())
+    if metadata['tick'] != native_tick:
+        raise ValueError('pixel support camera metadata is not the current native tick')
+    for key, name, expected in (
+        ('wrist', 'wrist image', support['source_wrist_sha256']),
+        ('depth', 'depth', support['depth_sha256']),
+    ):
+        path = (root/metadata[key]).resolve()
+        if not path.is_relative_to(root) or digest(path) != expected:
+            raise ValueError(f'pixel support {name} hash changed')
+    if metadata['wrist_sha256'] != support['source_wrist_sha256']:
+        raise ValueError('pixel support references a different wrist image')
+    reference = support['frozen_destination_command']
+    if not isinstance(reference, dict) or not {'path', 'sha256'} <= set(reference):
+        raise ValueError('pixel support missing frozen destination full pins')
+    command_path = Path(reference['path']).resolve()
+    if not command_path.is_relative_to(root) or digest(command_path) != reference['sha256']:
+        raise ValueError('pixel support frozen destination command hash changed')
+    return dict(path=str(support_path.relative_to(root)), sha256=digest(support_path), schema=SUPPORT_SCHEMA)
+
 
 def pixel_support(root, observed_frame, selected_pixel_xy, command_folder, output):
     metadata_path = root/f'{observed_frame}.json'
@@ -40,7 +80,7 @@ def pixel_support(root, observed_frame, selected_pixel_xy, command_folder, outpu
     point = unproject_pixel(metadata['camera'], pixel, distance)
     delta = np.asarray(destination)-point
     _, projected, optical_depth = project_world(metadata['camera'], destination)
-    record = dict(schema='lm-selected-rgbd-action-support-v1',
+    record = dict(schema=SUPPORT_SCHEMA,
         source_frame=observed_frame, native_tick=metadata['tick'], time_s=metadata['time_s'],
         source_metadata_sha256=digest(metadata_path), source_wrist_sha256=metadata['wrist_sha256'],
         depth_sha256=digest(depth_path), selected_visible_object_pixel_xy=pixel.tolist(),
