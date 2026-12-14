@@ -529,6 +529,28 @@ impl World {
         )?;
         Ok(d)
     }
+    /// Opt-in current-thread inner narrowphase counters; not snapshot/physical state.
+    #[pyo3(signature=(reset=false))]
+    fn narrow_profile<'py>(&self, py: Python<'py>, reset: bool) -> PyResult<Bound<'py, PyDict>> {
+        let stats = crate::narrow_profile::snapshot(reset);
+        let result = PyDict::new(py);
+        result.set_item("enabled", crate::narrow_profile::enabled())?;
+        result.set_item("scope","current thread; nested wall timings; reset/capture immediately around step for step-only attribution")?;
+        let stages = PyDict::new(py);
+        for (i, name) in crate::narrow_profile::NAMES.iter().enumerate() {
+            let row = PyDict::new(py);
+            row.set_item("calls", stats.calls[i])?;
+            row.set_item("wall_s", stats.seconds[i])?;
+            stages.set_item(name, row)?;
+        }
+        result.set_item("stages", stages)?;
+        result.set_item("static_polys_prepared", stats.static_polys)?;
+        result.set_item("dynamic_polys_prepared", stats.dynamic_polys)?;
+        result.set_item("dynamic_points_prepared", stats.dynamic_points)?;
+        result.set_item("dynamic_normals_prepared", stats.dynamic_normals)?;
+        result.set_item("dynamic_edges_prepared", stats.dynamic_edges)?;
+        Ok(result)
+    }
     fn profile(&self) -> Option<[f64; 7]> {
         self.robot.as_ref()?.external.as_ref().map(|d| d.profile)
     }

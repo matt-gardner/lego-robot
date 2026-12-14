@@ -103,6 +103,7 @@ impl Pair {
             self.workspace = None;
             self.static_face_rows = false;
         }
+        let _parry = crate::narrow_profile::Span::new(5);
         DefaultQueryDispatcher
             .contact_manifolds(
                 legacy_relative,

@@ -2,6 +2,7 @@ pub mod arm;
 mod cold_static;
 #[cfg(test)]
 mod contact_checks;
+mod narrow_profile;
 pub mod pile;
 pub mod settlement;
 mod static_manifold;

@@ -1,0 +1,72 @@
+//! Opt-in per-thread diagnostic counters, excluded from snapshots and physics.
+//! Enable before process start with LEGOPHYS_PROFILE_NARROW=1.
+use std::{cell::RefCell, sync::OnceLock, time::Instant};
+
+pub(crate) const NAMES: [&str; 6] = [
+    "generate_total",
+    "prepare_static_polys",
+    "prepare_dynamic_polys",
+    "sat_pairs",
+    "clip_patches",
+    "parry_manifolds",
+];
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Stats {
+    pub seconds: [f64; 6],
+    pub calls: [u64; 6],
+    pub static_polys: u64,
+    pub dynamic_polys: u64,
+    pub dynamic_points: u64,
+    pub dynamic_normals: u64,
+    pub dynamic_edges: u64,
+}
+thread_local! { static STATS:RefCell<Stats>=RefCell::new(Stats::default()); }
+static ENABLED: OnceLock<bool> = OnceLock::new();
+pub(crate) fn enabled() -> bool {
+    *ENABLED.get_or_init(|| std::env::var_os("LEGOPHYS_PROFILE_NARROW").is_some_and(|s| s == "1"))
+}
+pub(crate) struct Span {
+    stage: usize,
+    start: Option<Instant>,
+}
+impl Span {
+    pub fn new(stage: usize) -> Self {
+        Self {
+            stage,
+            start: enabled().then(Instant::now),
+        }
+    }
+}
+impl Drop for Span {
+    fn drop(&mut self) {
+        if let Some(start) = self.start {
+            let elapsed = start.elapsed().as_secs_f64();
+            STATS.with(|cell| {
+                let mut s = cell.borrow_mut();
+                s.seconds[self.stage] += elapsed;
+                s.calls[self.stage] += 1;
+            });
+        }
+    }
+}
+pub(crate) fn polys(statics: usize, dynamics: usize, points: usize, normals: usize, edges: usize) {
+    if enabled() {
+        STATS.with(|cell| {
+            let mut s = cell.borrow_mut();
+            s.static_polys += statics as u64;
+            s.dynamic_polys += dynamics as u64;
+            s.dynamic_points += points as u64;
+            s.dynamic_normals += normals as u64;
+            s.dynamic_edges += edges as u64;
+        });
+    }
+}
+pub(crate) fn snapshot(reset: bool) -> Stats {
+    STATS.with(|cell| {
+        let result = *cell.borrow();
+        if reset {
+            *cell.borrow_mut() = Stats::default();
+        }
+        result
+    })
+}

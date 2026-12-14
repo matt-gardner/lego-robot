@@ -138,20 +138,41 @@ pub(crate) fn generate(
     prediction: f64,
     previous: &[ContactManifold<(), V>],
 ) -> Option<Vec<ContactManifold<(), V>>> {
+    let _total = crate::narrow_profile::Span::new(0);
     if !flat(first) || !flat(second) {
         return None;
     }
     let mut a = Vec::new();
     let mut b = Vec::new();
-    leaves(first, &Isometry3::identity(), true, &mut a).ok()?;
-    leaves(second, relative, false, &mut b).ok()?;
+    {
+        let _stage = crate::narrow_profile::Span::new(1);
+        leaves(first, &Isometry3::identity(), true, &mut a).ok()?;
+    }
+    {
+        let _stage = crate::narrow_profile::Span::new(2);
+        leaves(second, relative, false, &mut b).ok()?;
+    }
+    if crate::narrow_profile::enabled() {
+        let sizes = b
+            .iter()
+            .map(|p| p.profile_sizes())
+            .fold((0, 0, 0), |(x, y, z), (a, b, c)| (x + a, y + b, z + c));
+        crate::narrow_profile::polys(a.len(), b.len(), sizes.0, sizes.1, sizes.2);
+    }
     let mut output = Vec::new();
     for (ia, first_part) in a.iter().enumerate() {
         for (ib, second_part) in b.iter().enumerate() {
-            let Some((_, normal)) = pair_axis(first_part, second_part, prediction) else {
+            let axis = {
+                let _stage = crate::narrow_profile::Span::new(3);
+                pair_axis(first_part, second_part, prediction)
+            };
+            let Some((_, normal)) = axis else {
                 continue;
             };
-            let (points, reference, incident) = patch(first_part, second_part, normal, prediction)?;
+            let (points, reference, incident) = {
+                let _stage = crate::narrow_profile::Span::new(4);
+                patch(first_part, second_part, normal, prediction)?
+            };
             let mut manifold = ContactManifold::with_data(ia as u32, ib as u32, ());
             manifold.local_n1 = (first_part.pose.rotation.inverse() * normal).cast();
             manifold.local_n2 = (second_part.pose.rotation.inverse() * (-normal)).cast();
