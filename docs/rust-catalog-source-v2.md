@@ -1,5 +1,9 @@
 # Rust catalog direct-source staging v2: retained pinned pilot
 
+Latest bounded source extension and measured aggregate coverage:
+[rust-catalog-cut-ceiling.md](rust-catalog-cut-ceiling.md). Earlier experiments
+below remain immutable and require their matching converter/configuration.
+
 For the scalable opt-in structural-family decoder, full closure inventory and
 new representative Rust checks, see [rust-catalog-structural.md](rust-catalog-structural.md).
 The pinned-pilot evidence and reproduction below remain historical, immutable

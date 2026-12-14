@@ -1,5 +1,10 @@
 # Source-proved positive underside pins
 
+This is retained pin-milestone evidence. For the subsequent distinct open-box4
+cut-ceiling opt-in and current aggregate counts, see
+[rust-catalog-cut-ceiling.md](rust-catalog-cut-ceiling.md). Its new release does
+not rewrite any pin-cohort rejection or imply support under the pin-only flags.
+
 This is a separate **`--underside-pin-family`** opt-in, requiring
 `--structural-family --hollow-shell-family`. Grooves additionally require their
 separate `--stepped-shell-family` opt-in. Original defaults and all prior
