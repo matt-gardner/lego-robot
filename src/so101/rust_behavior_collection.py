@@ -148,6 +148,57 @@ def prepare(root: Path, data_root: Path, seed: int, part_id: str = '3005', stand
         images=[str(root/f'observation-000-{v}.png') for v in ('wrist', 'overview', 'side-contact')])
 
 
+def continue_world(parent, root, expected_scene_sha256):
+    """Explicit same-state segment after terminal failure; no prefix replay/reset."""
+    import mujoco as mj
+    from legophys import World
+
+    if digest(parent/'scene.json') != expected_scene_sha256:
+        raise ValueError('continuation parent scene changed')
+    scene = load(parent/'scene.json')
+    if scene.get('collection_contract') != SCHEMA:
+        raise ValueError('this continuation is for NEW v2 worlds only, not historical001..005')
+    identity = runtime_identity()
+    if identity['native_sha256'] != NATIVE_SHA or scene['physics'] != identity:
+        raise ValueError('continuation requires exact same original04 runtime identity')
+    for path in parent.glob('command-*/command.json'):
+        if not (path.parent/'qualification.json').exists():
+            raise ValueError('finish and retain every parent attempt before continuation')
+    completed = [e for e in events(parent) if 'snapshot' in e]
+    if not completed:
+        raise ValueError('no executed parent state to continue')
+    event = completed[-1]
+    snapshot = parent/event['snapshot']
+    if digest(snapshot) != event['snapshot_sha256']:
+        raise ValueError('parent snapshot changed')
+    if digest(Path(scene['scene_xml_path'])) != scene['scene_xml_sha256']:
+        raise ValueError('parent compiled scene changed')
+    world = World.restore(snapshot.read_bytes())
+    prior_rows = [json.loads(line) for line in (parent/event['frames']).read_text().splitlines()]
+    root.mkdir(parents=True, exist_ok=False, mode=0o755)
+    copied = root/'initial.snapshot04'
+    copied.write_bytes(snapshot.read_bytes())
+    copied.chmod(0o644)
+    (root/'family-freeze.json').write_bytes((parent/'family-freeze.json').read_bytes())
+    (root/'family-freeze.json').chmod(0o644)
+    scene.update(initial_snapshot=dict(path=copied.name, sha256=digest(copied)),
+        initial_state=capture_state(world), continuation_initial_command=prior_rows[-1]['action']['joint_targets_rad'],
+        continuation_parent=dict(path=str(parent), scene_sha256=expected_scene_sha256,
+            events_sha256=digest(parent/'teacher-events.jsonl'), snapshot_sha256=digest(snapshot),
+            starting_tick=world.tick, reset_performed=False, prefix_replayed=False,
+            prior_failed_attempts_remain_in_denominator=True),
+        producer_sha256=digest(Path(__file__)),
+        continuation_producer_commit=subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
+        wrapper_sha256=digest(Path(__file__).with_name('rust_camera_teacher.py')))
+    write_new(root/'scene.json', scene)
+    model = mj.MjModel.from_xml_path(scene['scene_xml_path'])
+    data = mj.MjData(model)
+    observe(root, 'observation-000', world, model, data, scene['mapping'])
+    observe_side(root, 'observation-000-side-contact', world, model, data, scene['mapping'], scene['side_review_camera'])
+    return dict(root=str(root), tick=world.tick, time_s=world.time, reset_performed=False,
+        prior_failed_attempts_preserved=True, family_id=scene['family_id'], split=scene['frozen_family_split'])
+
+
 def events(root):
     path = root/'teacher-events.jsonl'
     return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
@@ -401,9 +452,10 @@ def completion(phrase, rows, measurements, destination, visually_confirmed, view
             ticks = [e for row in rows if row['post']['time_s'] > times[-1]-r['verification_s']+1e-9
                      for e in row['diagnostics']['tick_evidence']]
             complete = bool(ticks) and all('release_geometry' in e for e in ticks)
-            checks['released_from_both_jaws'] = (bool(sustained and all(
-                min(e['release_geometry']['target_jaw_separation_lower_bounds_m']) >= .001
-                for e in ticks)) if complete else None)
+            proven = complete and sustained and all(
+                min(e['release_geometry']['target_jaw_separation_lower_bounds_m']) >= .001 for e in ticks)
+            # Overlapping AABBs are inconclusive, not proof of actual jaw contact.
+            checks['released_from_both_jaws'] = True if proven else None
     else:
         raise ValueError('unsupported command')
     status = 'failed' if any(v is False for v in checks.values()) else 'unresolved' if any(v is None for v in checks.values()) else 'success'
@@ -451,12 +503,42 @@ def finish(root: Path, folder: Path, terminal_frame: str, reason: str, visually_
         command_sha256=digest(folder/'command.json'),
         command_id=record['command']['command_id'], phrase=record['command']['phrase'],
         family_id=record['family_id'], split=record['split'], attempt_denominator=1,
-        executed_decisions=len(selected), state_action_transitions=len(rows), source_frames=sources,
+        requested_decisions=len(selected), executed_decisions=sum('frames' in event for event in selected),
+        rejected_decisions=sum(event['status'] == 'rejected_before_motion' for event in selected),
+        state_action_transitions=len(rows), source_frames=sources,
         terminal_image=dict(frame_id=terminal_frame, sha256=metadata['wrist_sha256'], public_visual_reason=reason),
         measurements=measurements, consumer=consumer_starts(rows, eligible),
         admitted=False, training_images='must be rendered live from these exact states; no review PNG inputs')
     write_new(folder/'qualification.json', result)
     return {k: result[k] for k in ('status', 'phrase', 'executed_decisions', 'state_action_transitions', 'checks', 'consumer')}
+
+
+def summarize_population(root):
+    """Every prospective command counts, including open/failed/smoke attempts."""
+    population = {phrase: dict(attempts=0, success=0, failed=0, unresolved=0, open=0,
+        smoke_only=0, structurally_compatible_starts=0, training_ready_starts=0)
+        for phrase in ('grasp', 'push', 'view', 'place')}
+    for path in sorted(root.glob('seed-*/command-*/command.json')):
+        command = load(path)
+        phrase = command['command']['phrase']
+        bucket = population[phrase]
+        bucket['attempts'] += 1
+        qualification = path.parent/'qualification.json'
+        if not qualification.exists():
+            bucket['open'] += 1
+            continue
+        result = load(qualification)
+        if phrase == 'view' and not command.get('view_goal'):
+            bucket['smoke_only'] += 1
+            continue
+        bucket[result['status']] += 1
+        bucket['structurally_compatible_starts'] += result['consumer']['structurally_compatible_starts']
+        bucket['training_ready_starts'] += result['consumer']['training_ready_starts']
+    return dict(schema=SCHEMA, population=population,
+        denominator='one prospectively opened command trajectory, not decisions/rows/windows',
+        target_per_command=200, target_is_goal_not_measured_count=True,
+        old_v1_attempts='untouched and excluded from this NEW v2 population; never relabeled',
+        source_sha256=digest(Path(__file__)))
 
 
 def export_consumer_contract(root, folder, output):
@@ -511,6 +593,9 @@ def main(argv=None):
     p.add_argument('--seed', type=int, required=True)
     p.add_argument('--part-id', default='3005')
     p.add_argument('--standby-offset-m', type=float, nargs=3, default=(0., 0., 0.))
+    p = sub.add_parser('continue')
+    p.add_argument('--parent', type=Path, required=True)
+    p.add_argument('--expected-scene-sha256', required=True)
     p = sub.add_parser('begin')
     p.add_argument('--command', type=Path, required=True)
     p.add_argument('--max-decisions', type=int, default=64)
@@ -524,20 +609,25 @@ def main(argv=None):
     p.add_argument('--terminal-frame', required=True)
     p.add_argument('--reason', required=True)
     p.add_argument('--visually-confirmed', action='store_true')
+    sub.add_parser('summary')
     p = sub.add_parser('export-consumer')
     p.add_argument('--folder', type=Path, required=True)
     p.add_argument('--output', type=Path, required=True)
     args = parser.parse_args(argv)
     if args.operation == 'prepare':
         result = prepare(args.root, args.data_root, args.seed, args.part_id, args.standby_offset_m)
+    elif args.operation == 'continue':
+        result = continue_world(args.parent, args.root, args.expected_scene_sha256)
     elif args.operation == 'begin':
         result = begin(args.root, load(args.command), args.max_decisions)
     elif args.operation == 'act':
         result = command_act(args.root, args.observed_frame, args.skill, json.loads(args.arguments), args.reason)
     elif args.operation == 'finish':
         result = finish(args.root, args.folder, args.terminal_frame, args.reason, args.visually_confirmed)
-    else:
+    elif args.operation == 'export-consumer':
         result = export_consumer_contract(args.root, args.folder, args.output)
+    else:
+        result = summarize_population(args.root)
     print(json.dumps(result, indent=2, allow_nan=False))
 
 

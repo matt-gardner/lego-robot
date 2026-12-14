@@ -142,7 +142,7 @@ def test_place_requires_every_native_release_bound():
     del r[-1]['diagnostics']['tick_evidence'][0]['release_geometry']
     assert completion('place', r, m, [0., 0., 0.], True)['status'] == 'unresolved'
     r[-1]['diagnostics']['tick_evidence'][0]['release_geometry'] = dict(target_jaw_separation_lower_bounds_m=[0., .003])
-    assert completion('place', r, m, [0., 0., 0.], True)['status'] == 'failed'
+    assert completion('place', r, m, [0., 0., 0.], True)['status'] == 'unresolved'
 
 
 def test_place_never_waives_missing_release_evidence():
