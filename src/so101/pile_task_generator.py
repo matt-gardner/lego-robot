@@ -8,6 +8,7 @@ import fcntl
 import hashlib
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import signal
@@ -196,7 +197,7 @@ def drop_pieces_sequentially(sim) -> None:
             sim.model.body_gravcomp[body] = gravity
 
 
-def drop_pieces_airborne(sim) -> None:
+def drop_pieces_airborne(sim, *, replay_events: list[dict] | None = None) -> None:
     """Insert airborne batches while preserving every existing integration-state field."""
     tree = ET.fromstring(sim.xml)
     option = tree.find("option")
@@ -271,6 +272,8 @@ def drop_pieces_airborne(sim) -> None:
     active = 0
     events = []
     batch_size = 1 if len(objects) <= 8 else 4
+    if replay_events is not None and len(replay_events) != math.ceil(len(objects) / batch_size):
+        raise ValueError("Airborne replay has the wrong number of spawn events")
     half_width = max(.012, .04*np.sqrt(len(objects)/48))
     for stop in range(batch_size, len(objects)+batch_size, batch_size):
         stop = min(stop, len(objects))
@@ -289,7 +292,25 @@ def drop_pieces_airborne(sim) -> None:
             active_bounds.append((lower, upper))
             highest = max(highest, float(upper[2]))
         placements, boxes, surfaces = [], list(static), []
+        if replay_events is not None:
+            replay = replay_events[len(events)]
+            if (replay["count"] != stop or len(replay["placements"]) != stop - active
+                    or abs(replay["simulation_time_s"] - sim.data.time) > 1e-8):
+                raise ValueError("Airborne replay batch does not match the drop schedule")
         for index in range(active, stop):
+            if replay_events is not None:
+                saved = replay["placements"][index - active]
+                position = np.asarray(saved["position_m"], dtype=float)
+                quaternion = np.asarray(saved["quaternion"], dtype=float)
+                if (saved["instance_id"] != objects[index]["instance_id"]
+                        or position.shape != (3,) or quaternion.shape != (4,)
+                        or not np.isfinite(position).all() or not np.isfinite(quaternion).all()
+                        or abs(np.linalg.norm(quaternion) - 1.) > 1e-8
+                        or not math.isfinite(saved["local_surface_top_m"])):
+                    raise ValueError("Invalid airborne replay placement")
+                placements.append((position, quaternion))
+                surfaces.append(saved["local_surface_top_m"])
+                continue
             for _ in range(10000):
                 quaternion = rng.normal(size=4)
                 quaternion /= np.linalg.norm(quaternion)

@@ -217,6 +217,33 @@ benchmark is single-threaded; do not run more than half the host's cores at once
 
 ## Paired fresh-generation yield protocol
 
+**Stopped at Matt's direction:** solver/admission experiments were superseded by
+solid collision geometry work. The coordinator's interim snapshot was 7/30
+pairs, legacy 4/7 and strict 0/7. Both workers then finished their current paired
+cases and were paused before the old pool was terminated. At the clean stop,
+10 paired cases were complete; two newly entered but unfinished proposal
+directories are excluded. All receipts are retained in `outputs/settling_yield_v1/`;
+no workers from that run remain.
+
+| Pieces | Completed pairs | Legacy admitted | Strict admitted | Median legacy settle wall s | Median strict settle wall s |
+|---|---:|---:|---:|---:|---:|
+| 20 | 4 | 2/4 | 0/4 | 61.8 | 753.4 |
+| 40 | 3 | 2/3 | 0/3 | 573.9 | 1615.9 |
+| 60 | 3 | 1/3 | 0/3 | 1054.0 | 2572.1 |
+
+Settle medians exclude shared drop/preparation rejections, which never reached
+settling. This is a prematurely stopped pilot, not the requested full 30-case
+yield estimate and not a production recommendation.
+
+Among legacy-admitted, strict-rejected piles, the subsequent 10-second holds
+showed the following piece-level drift:
+
+| Pieces per pile | Piles held | Pieces measured | >0.1 / >1 / >5 mm | Median / p90 / maximum translation mm |
+|---|---:|---:|---|---|
+| 20 | 2 | 40 | 30 / 10 / 4 | 0.378 / 4.127 / 45.974 |
+| 40 | 2 | 80 | 62 / 33 / 1 | 0.802 / 3.129 / 6.252 |
+| 60 | 1 | 60 | 55 / 25 / 1 | 0.848 / 1.967 / 8.472 |
+
 `benchmark_settling_yield` evaluates 10 fresh proposals at each of 20, 40 and 60
 pieces, with at most two workers. Each case runs actual full-catalog airborne
 generation with sampled obstacles. It saves the complete post-drop model/XML,

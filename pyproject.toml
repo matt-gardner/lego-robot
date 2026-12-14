@@ -14,6 +14,10 @@ dependencies = [
 [project.optional-dependencies]
 simulation = ["mujoco>=3.3,<4", "scipy>=1.15,<2"]
 training = ["lerobot[smolvla]==0.6.1"]
+collision = [
+    "coacd>=1.0,<2",
+    "shapely>=2.1,<3",
+]
 
 [dependency-groups]
 dev = ["pytest>=8,<10"]

@@ -1,0 +1,11 @@
+{
+  "status": "stopped-by-direction",
+  "reason": "Matt redirected work from solver/admission experiments to solid piece collision geometry.",
+  "complete_paired_cases": 10,
+  "incomplete_case_directories_excluded": 2,
+  "legacy_admitted": 5,
+  "strict_admitted": 0,
+  "shutdown": "Each worker was paused after its active paired case checkpointed complete; the old pool was then terminated.",
+  "worker_pids_verified_absent": [1409, 1413, 1414],
+  "summary": "stopped_summary.json"
+}

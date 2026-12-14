@@ -1,0 +1,531 @@
+{
+  "groups": {
+    "20": {
+      "complete_cases": 4,
+      "legacy": {
+        "admitted": 2,
+        "attempted": 4,
+        "pass_rate": 0.5,
+        "settle_attempted": 2,
+        "settle_passed": 2,
+        "median_settle_wall_seconds": 61.76499333301035,
+        "total_settle_wall_seconds": 123.5299866660207
+      },
+      "strict": {
+        "admitted": 0,
+        "attempted": 4,
+        "pass_rate": 0.0,
+        "settle_attempted": 2,
+        "settle_passed": 0,
+        "median_settle_wall_seconds": 753.3548875834967,
+        "total_settle_wall_seconds": 1506.7097751669935
+      },
+      "median_additional_strict_settle_wall_seconds": 691.5898942504864,
+      "legacy_admitted_strict_settle_rejected": {
+        "cases": 2,
+        "case_maximum_translations_m": [
+          0.042857925590338644,
+          0.04597412592599428
+        ],
+        "pieces": 40,
+        "pieces_above_threshold": {
+          "0.0001": 30,
+          "0.001": 10,
+          "0.005": 4
+        },
+        "piece_translation_quantiles_m": {
+          "minimum": 3.166661134997592e-14,
+          "median": 0.00037762355845672265,
+          "p90": 0.004127472953035667,
+          "maximum": 0.04597412592599428
+        },
+        "piece_rotation_quantiles_rad": {
+          "minimum": 2.9802322387695312e-08,
+          "median": 0.024670021868302194,
+          "p90": 0.4255237121061005,
+          "maximum": 2.129974337524256
+        }
+      }
+    },
+    "40": {
+      "complete_cases": 3,
+      "legacy": {
+        "admitted": 2,
+        "attempted": 3,
+        "pass_rate": 0.6666666666666666,
+        "settle_attempted": 3,
+        "settle_passed": 2,
+        "median_settle_wall_seconds": 573.8969253340038,
+        "total_settle_wall_seconds": 2621.3363360830117
+      },
+      "strict": {
+        "admitted": 0,
+        "attempted": 3,
+        "pass_rate": 0.0,
+        "settle_attempted": 3,
+        "settle_passed": 0,
+        "median_settle_wall_seconds": 1615.8651084999874,
+        "total_settle_wall_seconds": 6242.888575332996
+      },
+      "median_additional_strict_settle_wall_seconds": 1041.9681831659836,
+      "legacy_admitted_strict_settle_rejected": {
+        "cases": 2,
+        "case_maximum_translations_m": [
+          0.00471020808586765,
+          0.006251527137507894
+        ],
+        "pieces": 80,
+        "pieces_above_threshold": {
+          "0.0001": 62,
+          "0.001": 33,
+          "0.005": 1
+        },
+        "piece_translation_quantiles_m": {
+          "minimum": 3.094746681142624e-14,
+          "median": 0.0008016625050814652,
+          "p90": 0.0031288505636909636,
+          "maximum": 0.006251527137507894
+        },
+        "piece_rotation_quantiles_rad": {
+          "minimum": 0.0,
+          "median": 0.03479200480457231,
+          "p90": 0.26630821751490835,
+          "maximum": 0.6046721534578322
+        }
+      }
+    },
+    "60": {
+      "complete_cases": 3,
+      "legacy": {
+        "admitted": 1,
+        "attempted": 3,
+        "pass_rate": 0.3333333333333333,
+        "settle_attempted": 3,
+        "settle_passed": 1,
+        "median_settle_wall_seconds": 1054.0404304160038,
+        "total_settle_wall_seconds": 2990.403825165995
+      },
+      "strict": {
+        "admitted": 0,
+        "attempted": 3,
+        "pass_rate": 0.0,
+        "settle_attempted": 3,
+        "settle_passed": 0,
+        "median_settle_wall_seconds": 2572.1344394999905,
+        "total_settle_wall_seconds": 6264.111319165982
+      },
+      "median_additional_strict_settle_wall_seconds": 1518.0940090839867,
+      "legacy_admitted_strict_settle_rejected": {
+        "cases": 1,
+        "case_maximum_translations_m": [
+          0.008471860675336795
+        ],
+        "pieces": 60,
+        "pieces_above_threshold": {
+          "0.0001": 55,
+          "0.001": 25,
+          "0.005": 1
+        },
+        "piece_translation_quantiles_m": {
+          "minimum": 6.302629313399953e-14,
+          "median": 0.0008483033277733874,
+          "p90": 0.0019667835588662386,
+          "maximum": 0.008471860675336795
+        },
+        "piece_rotation_quantiles_rad": {
+          "minimum": 0.0,
+          "median": 0.048214902306347174,
+          "p90": 0.1994105497421763,
+          "maximum": 1.2556936091495272
+        }
+      }
+    }
+  },
+  "cases": [
+    {
+      "seed": 20261213,
+      "count": 20,
+      "sequence": 2000,
+      "status": "complete",
+      "pid": 1413,
+      "pairing": "identical saved post-drop integration state",
+      "legacy": {
+        "status": "settled",
+        "pre_settle_wall_seconds": 26.401694125001086,
+        "post_drop_simulation_seconds": 0.4000000000000003,
+        "stationarity": {
+          "metric": "displacement-v3",
+          "tolerance": 0.001,
+          "units": "m/s",
+          "continuous_seconds": 1.0,
+          "maximum_final_speed": 0.0009484863303454143,
+          "final_shift_allowance": 3,
+          "final_shift_limit_m": 0.005,
+          "final_shifting_pieces": 0,
+          "final_extensions_used": 0
+        },
+        "final_simulation_seconds": 3.404999999999736,
+        "settle_wall_seconds": 61.315856333007105,
+        "admitted": true,
+        "generation_wall_seconds": 88.49299295799574
+      },
+      "strict": {
+        "status": "settle_rejected",
+        "pre_settle_wall_seconds": 6.9287530000001425,
+        "post_drop_simulation_seconds": 0.4000000000000003,
+        "reason": "Catalog scene did not settle before physics timeout: 6 moving pieces, largest shift 0.04mm",
+        "settle_wall_seconds": 623.8683708339959,
+        "admitted": false,
+        "rejection": "Catalog scene did not settle before physics timeout: 6 moving pieces, largest shift 0.04mm",
+        "generation_wall_seconds": 630.8212820409972,
+        "paired_fresh_generation_wall_seconds": 650.2942231659981
+      },
+      "legacy_drift": {
+        "maximum_translation_m": 0.042857925590338644,
+        "maximum_rotation_rad": 1.2944798868797234,
+        "pieces_above_threshold": {
+          "0.0001": 12,
+          "0.001": 2,
+          "0.005": 1
+        },
+        "hold_wall_seconds": 201.8496552919969
+      }
+    },
+    {
+      "seed": 20261213,
+      "count": 20,
+      "sequence": 2001,
+      "status": "complete",
+      "pid": 1413,
+      "pairing": "identical saved post-drop integration state",
+      "legacy": {
+        "admitted": false,
+        "rejection": "Airborne random placement exhausted",
+        "generation_wall_seconds": 13.990004292005324
+      },
+      "strict": {
+        "admitted": false,
+        "status": "shared_drop_rejected",
+        "rejection": "Airborne random placement exhausted"
+      }
+    },
+    {
+      "seed": 20261213,
+      "count": 20,
+      "sequence": 2002,
+      "status": "complete",
+      "pid": 1413,
+      "pairing": "identical saved post-drop integration state",
+      "legacy": {
+        "admitted": false,
+        "rejection": "Airborne random placement exhausted",
+        "generation_wall_seconds": 25.693531334007275
+      },
+      "strict": {
+        "admitted": false,
+        "status": "shared_drop_rejected",
+        "rejection": "Airborne random placement exhausted"
+      }
+    },
+    {
+      "seed": 20261213,
+      "count": 20,
+      "sequence": 2003,
+      "status": "complete",
+      "pid": 1413,
+      "pairing": "identical saved post-drop integration state",
+      "legacy": {
+        "status": "settled",
+        "pre_settle_wall_seconds": 13.091790750011569,
+        "post_drop_simulation_seconds": 0.4000000000000003,
+        "stationarity": {
+          "metric": "displacement-v3",
+          "tolerance": 0.001,
+          "units": "m/s",
+          "continuous_seconds": 1.0,
+          "maximum_final_speed": 0.0008473721193037088,
+          "final_shift_allowance": 3,
+          "final_shift_limit_m": 0.005,
+          "final_shifting_pieces": 0,
+          "final_extensions_used": 0
+        },
+        "final_simulation_seconds": 6.408000000000475,
+        "settle_wall_seconds": 62.2141303330136,
+        "admitted": true,
+        "generation_wall_seconds": 75.8745347920194
+      },
+      "strict": {
+        "status": "settle_rejected",
+        "pre_settle_wall_seconds": 5.228307750003296,
+        "post_drop_simulation_seconds": 0.4000000000000003,
+        "reason": "Catalog scene did not settle before physics timeout: 7 moving pieces, largest shift 0.03mm",
+        "settle_wall_seconds": 882.8414043329976,
+        "admitted": false,
+        "rejection": "Catalog scene did not settle before physics timeout: 7 moving pieces, largest shift 0.03mm",
+        "generation_wall_seconds": 888.0949772909953,
+        "paired_fresh_generation_wall_seconds": 895.9584602910036
+      },
+      "legacy_drift": {
+        "maximum_translation_m": 0.04597412592599428,
+        "maximum_rotation_rad": 2.129974337524256,
+        "pieces_above_threshold": {
+          "0.0001": 18,
+          "0.001": 8,
+          "0.005": 3
+        },
+        "hold_wall_seconds": 526.6897049169929
+      }
+    },
+    {
+      "seed": 20261213,
+      "count": 40,
+      "sequence": 4000,
+      "status": "complete",
+      "pid": 1414,
+      "pairing": "identical saved post-drop integration state",
+      "legacy": {
+        "status": "settled",
+        "pre_settle_wall_seconds": 183.78413595899474,
+        "post_drop_simulation_seconds": 0.9000000000000007,
+        "stationarity": {
+          "metric": "displacement-v3",
+          "tolerance": 0.001,
+          "units": "m/s",
+          "continuous_seconds": 1.0,
+          "maximum_final_speed": 0.003098349367033386,
+          "final_shift_allowance": 4,
+          "final_shift_limit_m": 0.005,
+          "final_shifting_pieces": 4,
+          "final_extensions_used": 1
+        },
+        "final_simulation_seconds": 12.90099999999829,
+        "settle_wall_seconds": 1480.6107194579963,
+        "admitted": true,
+        "generation_wall_seconds": 1666.1145992509992
+      },
+      "strict": {
+        "status": "settle_rejected",
+        "pre_settle_wall_seconds": 16.242810457988526,
+        "post_drop_simulation_seconds": 0.9000000000000007,
+        "reason": "Catalog scene did not settle before physics timeout: 6 moving pieces, largest shift 0.08mm",
+        "settle_wall_seconds": 3586.899478749998,
+        "admitted": false,
+        "rejection": "Catalog scene did not settle before physics timeout: 6 moving pieces, largest shift 0.08mm",
+        "generation_wall_seconds": 3603.186252374988,
+        "paired_fresh_generation_wall_seconds": 3770.727577875994
+      },
+      "legacy_drift": {
+        "maximum_translation_m": 0.00471020808586765,
+        "maximum_rotation_rad": 0.6046721534578322,
+        "pieces_above_threshold": {
+          "0.0001": 32,
+          "0.001": 21,
+          "0.005": 0
+        },
+        "hold_wall_seconds": 1206.0503932909924
+      }
+    },
+    {
+      "seed": 20261213,
+      "count": 40,
+      "sequence": 4001,
+      "status": "complete",
+      "pid": 1413,
+      "pairing": "identical saved post-drop integration state",
+      "legacy": {
+        "status": "settled",
+        "pre_settle_wall_seconds": 57.348070833002566,
+        "post_drop_simulation_seconds": 0.9000000000000007,
+        "stationarity": {
+          "metric": "displacement-v3",
+          "tolerance": 0.001,
+          "units": "m/s",
+          "continuous_seconds": 1.0,
+          "maximum_final_speed": 0.001796464306886943,
+          "final_shift_allowance": 4,
+          "final_shift_limit_m": 0.005,
+          "final_shifting_pieces": 1,
+          "final_extensions_used": 0
+        },
+        "final_simulation_seconds": 10.900999999999398,
+        "settle_wall_seconds": 573.8969253340038,
+        "admitted": true,
+        "generation_wall_seconds": 632.3301552500052
+      },
+      "strict": {
+        "status": "settle_rejected",
+        "pre_settle_wall_seconds": 8.445952916998067,
+        "post_drop_simulation_seconds": 0.9000000000000007,
+        "reason": "Catalog scene did not settle before physics timeout: 1 moving pieces, largest shift 0.09mm",
+        "settle_wall_seconds": 1615.8651084999874,
+        "admitted": false,
+        "rejection": "Catalog scene did not settle before physics timeout: 1 moving pieces, largest shift 0.09mm",
+        "generation_wall_seconds": 1624.3395995419996,
+        "paired_fresh_generation_wall_seconds": 1673.2417174580041
+      },
+      "legacy_drift": {
+        "maximum_translation_m": 0.006251527137507894,
+        "maximum_rotation_rad": 0.5347943420254325,
+        "pieces_above_threshold": {
+          "0.0001": 30,
+          "0.001": 12,
+          "0.005": 1
+        },
+        "hold_wall_seconds": 561.8871073749906
+      }
+    },
+    {
+      "seed": 20261213,
+      "count": 40,
+      "sequence": 4002,
+      "status": "complete",
+      "pid": 1413,
+      "pairing": "identical saved post-drop integration state",
+      "legacy": {
+        "status": "settle_rejected",
+        "pre_settle_wall_seconds": 142.39921891600534,
+        "post_drop_simulation_seconds": 0.9000000000000007,
+        "reason": "Catalog scene did not settle before physics timeout: 8 moving pieces, largest shift 1.64mm",
+        "settle_wall_seconds": 566.8286912910116,
+        "admitted": false,
+        "rejection": "Catalog scene did not settle before physics timeout: 8 moving pieces, largest shift 1.64mm",
+        "generation_wall_seconds": 709.26900741602
+      },
+      "strict": {
+        "status": "settle_rejected",
+        "pre_settle_wall_seconds": 16.331526916997973,
+        "post_drop_simulation_seconds": 0.9000000000000007,
+        "reason": "Catalog scene did not settle before physics timeout: 20 moving pieces, largest shift 0.07mm",
+        "settle_wall_seconds": 1040.1239880830108,
+        "admitted": false,
+        "rejection": "Catalog scene did not settle before physics timeout: 20 moving pieces, largest shift 0.07mm",
+        "generation_wall_seconds": 1056.497542291996,
+        "paired_fresh_generation_wall_seconds": 1182.5652342910034
+      }
+    },
+    {
+      "seed": 20261213,
+      "count": 40,
+      "sequence": 4003,
+      "status": "running",
+      "pid": 1413,
+      "pairing": "identical saved post-drop integration state"
+    },
+    {
+      "seed": 20261213,
+      "count": 60,
+      "sequence": 6000,
+      "status": "complete",
+      "pid": 1413,
+      "pairing": "identical saved post-drop integration state",
+      "legacy": {
+        "status": "settled",
+        "pre_settle_wall_seconds": 208.5977353329945,
+        "post_drop_simulation_seconds": 1.3999999999999566,
+        "stationarity": {
+          "metric": "displacement-v3",
+          "tolerance": 0.001,
+          "units": "m/s",
+          "continuous_seconds": 1.0,
+          "maximum_final_speed": 0.0023001885482893934,
+          "final_shift_allowance": 6,
+          "final_shift_limit_m": 0.005,
+          "final_shifting_pieces": 3,
+          "final_extensions_used": 1
+        },
+        "final_simulation_seconds": 13.400999999998012,
+        "settle_wall_seconds": 1054.0404304160038,
+        "admitted": true,
+        "generation_wall_seconds": 1264.235184166013
+      },
+      "strict": {
+        "status": "settle_rejected",
+        "pre_settle_wall_seconds": 16.159863291002694,
+        "post_drop_simulation_seconds": 1.3999999999999566,
+        "reason": "Catalog scene did not settle before physics timeout: 12 moving pieces, largest shift 0.04mm",
+        "settle_wall_seconds": 2572.1344394999905,
+        "admitted": false,
+        "rejection": "Catalog scene did not settle before physics timeout: 12 moving pieces, largest shift 0.04mm",
+        "generation_wall_seconds": 2588.3347893330065,
+        "paired_fresh_generation_wall_seconds": 2780.7726613749983
+      },
+      "legacy_drift": {
+        "maximum_translation_m": 0.008471860675336795,
+        "maximum_rotation_rad": 1.2556936091495272,
+        "pieces_above_threshold": {
+          "0.0001": 55,
+          "0.001": 25,
+          "0.005": 1
+        },
+        "hold_wall_seconds": 866.3379150420078
+      }
+    },
+    {
+      "seed": 20261213,
+      "count": 60,
+      "sequence": 6001,
+      "status": "complete",
+      "pid": 1414,
+      "pairing": "identical saved post-drop integration state",
+      "legacy": {
+        "status": "settle_rejected",
+        "pre_settle_wall_seconds": 237.24618770799134,
+        "post_drop_simulation_seconds": 1.3999999999999566,
+        "reason": "Catalog scene did not settle before physics timeout: 13 moving pieces, largest shift 9.16mm",
+        "settle_wall_seconds": 1917.6292002089904,
+        "admitted": false,
+        "rejection": "Catalog scene did not settle before physics timeout: 13 moving pieces, largest shift 9.16mm",
+        "generation_wall_seconds": 2154.9257576659875
+      },
+      "strict": {
+        "status": "settle_rejected",
+        "pre_settle_wall_seconds": 19.02282333400217,
+        "post_drop_simulation_seconds": 1.3999999999999566,
+        "reason": "Catalog scene did not settle before physics timeout: 13 moving pieces, largest shift 0.05mm",
+        "settle_wall_seconds": 3673.875936790995,
+        "admitted": false,
+        "rejection": "Catalog scene did not settle before physics timeout: 13 moving pieces, largest shift 0.05mm",
+        "generation_wall_seconds": 3692.9407782500057,
+        "paired_fresh_generation_wall_seconds": 3911.164142623995
+      }
+    },
+    {
+      "seed": 20261213,
+      "count": 60,
+      "sequence": 6002,
+      "status": "complete",
+      "pid": 1413,
+      "pairing": "identical saved post-drop integration state",
+      "legacy": {
+        "status": "settle_rejected",
+        "pre_settle_wall_seconds": 402.78042033300153,
+        "post_drop_simulation_seconds": 1.3999999999999566,
+        "reason": "MuJoCo emitted a warning while settling catalog scene",
+        "settle_wall_seconds": 18.73419454100076,
+        "admitted": false,
+        "rejection": "MuJoCo emitted a warning while settling catalog scene",
+        "generation_wall_seconds": 421.5766131239943
+      },
+      "strict": {
+        "status": "settle_rejected",
+        "pre_settle_wall_seconds": 29.17273291599122,
+        "post_drop_simulation_seconds": 1.3999999999999566,
+        "reason": "MuJoCo emitted a warning while settling catalog scene",
+        "settle_wall_seconds": 18.10094287499669,
+        "admitted": false,
+        "rejection": "MuJoCo emitted a warning while settling catalog scene",
+        "generation_wall_seconds": 47.33579662500415,
+        "paired_fresh_generation_wall_seconds": 420.94348404201446
+      }
+    },
+    {
+      "seed": 20261213,
+      "count": 60,
+      "sequence": 6003,
+      "status": "running",
+      "pid": 1414,
+      "pairing": "identical saved post-drop integration state"
+    }
+  ],
+  "complete": 10
+}

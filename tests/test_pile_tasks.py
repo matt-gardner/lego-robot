@@ -262,6 +262,14 @@ def test_airborne_batches_preserve_moving_state_without_per_piece_settling(monke
         mujoco.mju_quat2Mat(matrix, np.array(placement["quaternion"]))
         bottom = placement["position_m"][2] - .004 * np.abs(matrix.reshape(3, 3)[2]).sum()
         assert bottom == pytest.approx(generator.TABLE_Z + .01)
+    expected = (sim.data.qpos.copy(), sim.data.qvel.copy())
+    replay = SimpleNamespace(
+        model=model, data=mujoco.MjData(model), xml=xml, scene_origin=sim.scene_origin.copy(),
+        plan={"seed": 999, "sequence": 0, "objects": sim.plan["objects"]},
+    )
+    generator.drop_pieces_airborne(replay, replay_events=sim.plan["airborne_spawn_events"])
+    np.testing.assert_array_equal(replay.data.qpos, expected[0])
+    np.testing.assert_array_equal(replay.data.qvel, expected[1])
 
 
 def test_large_airborne_stratum_separates_size_from_specialized_shapes():
