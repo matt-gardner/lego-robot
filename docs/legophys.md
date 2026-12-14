@@ -687,10 +687,43 @@ Legacy APIs are retained unchanged:
   gaps); corrections may already have moved the returned poses away.
 * `arm_depth()` is the arm's historical peak since construction/reset,
   not current depth. `jaw_loads(body_id)` estimates last-step positive
-  jaw normal loads in N from solver impulses; it is not a fresh geometry
-  query or an experimentally validated force sensor.
+  jaw normal loads in N from FINAL solver row impulses, target body and links4/5
+  only. Its existing gap<=0.1mm and force>1e-5N filters include some speculative
+  rows, not just negative overlaps. It is not a fresh geometry query, vertical
+  support wrench or experimentally validated force sensor.
+* `support_impulses(id)` returns signed cached PILE-pair world-z impulses in
+  normalized reference-mass*mm/s, NOT N. Multiply by referenceKG0.00267006731413
+  and0.001 for Ns, then divide by ONE native dt for N. It excludes arm contacts,
+  x/y, moments and post-integration velocity repairs. Static0 groups all static
+  children; an unknown positive ID returns[]. It is not complete force evidence.
+* `jaw_balance()` is a mixed-unit last-solve vector: q/dq, motor/bias Nm,
+  signed q5 normal/tangent/couple reactions Nm, moving-jaw normalN, then raw
+  absolute projected normal moment **N*mm**, NOT Nm. No mixed-unit vector norm
+  or unlabeled channel is a validated hardware force/moment.
 * `fresh_depth_mm()` remains the older homogeneous arm-free diagnostic;
   unlike the new current contact methods its depth unit is **millimetres**.
+
+### Read-only support-force audit
+
+`rust/legophys/SUPPORT_FORCE_AUDIT.md` traces units, signs, timing, endpoint
+coverage and missing evidence. Fresh original actualteacher004 replay matches
+all32600 ticks/163 full transitions under its pinned native; existing passive
+arm diagnostics preserve every public physical/contact/load record exactly.
+Hold023's2400 ticks have37.37N/jaw, while loaded positive4.296..4.883um gaps are
+inside the5um actual-contact band and a cold negative-overlap query is empty.
+The131.7/131.1N peaks occur once at reclose tick25633, not during that hold.
+Internal arm-wrench linear/frozen-angular balances close at roundoff there;
+this is not hardware calibration or an unsupported-lift grade override.
+
+Cache completeness is falsified at initial drop tick57: no cached pile or target
+arm rows, but independent momentum requires0.000638067Ns beyond gravity plus an
+angular reaction. Source late static-contact velocity projection is unreported
+by those caches. Its net reaction is inferred, not a validated per-point ledger.
+Fresh4g/8g table controls validate the constant SI conversion; tilted-box full
+physical angular momentum also shows an orientation/integration term distinct
+from frozen-inertia contact impulse balance. Do not absorb that error into an
+external support force or interpret pose correction divided bydt as force.
+No native API, physics setting, grader/admission flag or runtime pin was changed.
 
 ### Focused verification
 
