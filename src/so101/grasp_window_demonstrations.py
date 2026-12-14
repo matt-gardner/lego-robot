@@ -298,7 +298,7 @@ def generate_window(entry: dict) -> dict:
 
 def render_window(
     trace_path: Path, output: Path, model_root: Path, backend: str = "cpu-pathtrace",
-    roots: tuple[Path, Path] | None = None, verify_replay: bool = False,
+    roots: tuple[Path, Path] | None = None, verify_replay: bool = False, samples: int = 16,
 ) -> dict:
     """Render a verified physical window.
 
@@ -321,7 +321,7 @@ def render_window(
         {"native_entry": entry, "native_task_id": trace["initial_task_id"],
          "task": trace["task"]},
     )
-    sim = NativePileSimulation(episode, model_root, backend=backend, samples=16, threads=1)
+    sim = NativePileSimulation(episode, model_root, backend=backend, samples=samples, threads=1)
     # Keep path-traced RGB separate from the maintained exact zero-MSAA ID context.
     sim._segmentation_image = sim.native.segmentation_image
     try:
@@ -388,7 +388,7 @@ def render_window(
             "frames_sha256": sha256(output / "frames.jsonl"),
             "observation_source": source,
             **({"maximum_replay_qpos_error": maximum_error} if verify_replay else {}),
-            "rgb_renderer": backend, "rgb_samples": 16,
+            "rgb_renderer": backend, "rgb_samples": samples,
             "label_renderer": "native-id-segmentation-no-msaa-v1",
             "acceptance": trace["acceptance"],
         })
@@ -468,6 +468,7 @@ def main():
     render.add_argument("--model-root", type=Path, required=True)
     render.add_argument("--rgb-renderer", choices=("cpu-pathtrace", "gpu-pathtrace"),
                         default="cpu-pathtrace")
+    render.add_argument("--rgb-samples", type=int, default=16)
     render.add_argument("--workers", type=int, default=1)
     render.add_argument("--resume", action="store_true")
     render.add_argument("--verify-replay", action="store_true",
@@ -561,6 +562,7 @@ def main():
             expected = by_source[source]
             if (metadata["source_trace_sha256"] != expected["trace_sha256"]
                     or metadata["rgb_renderer"] != args.rgb_renderer
+                    or metadata.get("rgb_samples", 16) != args.rgb_samples
                     or (args.verify_replay and not (
                         math.isfinite(metadata["maximum_replay_qpos_error"])
                         and metadata["maximum_replay_qpos_error"] <= 1e-8))
@@ -586,7 +588,7 @@ def main():
                 interrupted.mkdir(exist_ok=True)
                 destination.rename(interrupted / f"{path.stem}-{uuid.uuid4().hex}")
             pending.append((path, destination, args.model_root, args.rgb_renderer, roots,
-                            args.verify_replay))
+                            args.verify_replay, args.rgb_samples))
 
         def record(report):
             source = Path(report["source"]).name
