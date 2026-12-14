@@ -580,6 +580,31 @@ impl Robot {
             }
         }
     }
+    pub(crate) fn audit_slip(&self, step: usize, bodies: &[Body], residual: f64) {
+        for row in &self.rows {
+            let (link, b, _, _) = row.slot;
+            if b != self.target || row.approach_speed > 0. {
+                continue;
+            }
+            let n = row.normal;
+            let load = n.dot(&row.impulse);
+            if load < 1e-6 {
+                continue;
+            }
+            let relative = bodies[b].speed(row.arm) - row.jac * self.dq;
+            let spin = bodies[b].spin - row.angular * self.dq;
+            let tangent = |x: V| (x - n * x.dot(&n)).norm();
+            println!(
+                "sliding {step} {link} {residual} {load} {} {} {} {} {} {}",
+                tangent(row.impulse) / load,
+                tangent(relative),
+                relative.dot(&n),
+                tangent(row.torque) / (0.5 * load),
+                row.torque.dot(&n).abs() / (5. * load),
+                spin.norm()
+            );
+        }
+    }
     pub fn sweep(&mut self, bodies: &mut [Body]) -> f64 {
         let mut residual = 0f64;
         for r in &mut self.rows {

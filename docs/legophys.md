@@ -320,3 +320,21 @@ Unknown feature IDs can match one another; ID equality alone proves little.
 * Worst drifter 81: tube 5 against 28 had 195/200 warm, 196 nearby despite
   unknown IDs. Studs 8 and 9 on 48 against 81 had 786/792 warm. These
   samples do not exclude intermittent losses elsewhere in the pile.
+
+`--audit` also prints `sliding` records: tick, link, final local solver
+impulse-update residual, normal impulse, sliding utilization, tangential
+speed (mm/s), signed normal speed, rolling and twisting utilization,
+relative spin (rad/s). During ticks [950,1650), sliding utilization exceeded
+0.999 in 0/2598 loaded swap rows and 2/2033 accessible rows. Local residual
+exceeded 1e-6 in 2572 and 1995 rows respectively. A separate experiment
+warm-starting torque by nearest link point regressed the 61-solid slip
+to 1.30 mm and was discarded.
+
+`--audit --convergence-probe` raises only the local coupled sweep ceiling
+from 256 to 2048. Swap slip fell to 0.01355 mm (64.38 mm lift, 0.04895
+arm / 0.02459 pile peak mm, 5.71 s wall); accessible slip fell to 0.05790
+mm (65.08 mm lift, 0.02340 / 0.03040 mm, 30.09 s wall). Both grasp
+assertions pass but the latter misses realtime. Mean tangential speed on
+loaded rows fell from 0.08774 to 0.000210 mm/s and 0.07762 to 0.01881 mm/s.
+This demonstrates sensitivity to the iteration budget, not convergence:
+1398/1400 and 1400/1401 rows still saw residuals above tolerance.

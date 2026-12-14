@@ -754,7 +754,17 @@ fn advance_scene(
                 .filter_map(|(i, c)| (touched[c.pair[0]] || touched[c.pair[1]]).then_some(i))
                 .collect();
             let mut local: Vec<_> = indices.iter().map(|&i| contacts[i].clone()).collect();
-            solve_with(bodies, &mut local, 256, 1e-6, false, |b| r.sweep(b));
+            let limit = if AUDIT.with(|a| a.get()).is_some()
+                && std::env::args().any(|s| s == "--convergence-probe")
+            {
+                2048
+            } else {
+                256
+            };
+            let residual = solve_with(bodies, &mut local, limit, 1e-6, false, |b| r.sweep(b));
+            if let Some(step) = AUDIT.with(|a| a.get()) {
+                r.audit_slip(step, bodies, residual);
+            }
             for (i, c) in indices.into_iter().zip(local) {
                 contacts[i].impulse = c.impulse;
             }
