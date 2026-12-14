@@ -239,6 +239,102 @@ the available Rust toolchain was exposed command-locally with
   benchmark trajectory only, not the trainer action API. `pick_state()`
   is `(one-based target ID, maximum relative slip metres)` or None.
 
+### Arm-free SI catalog-manifest bodies (0.3)
+
+```python
+import json
+from pathlib import Path
+from legophys import World
+
+manifest_text = Path("3062b.json").read_text()
+world = World.from_catalog_part(manifest_text, xyz=[0, 0, 0.05], wxyz=[1, 0, 0, 0])
+properties = world.body_mass_properties()[0]
+world.configure_settlement(0.5)
+world.step(1500)  # 3 seconds, dt=0.002
+result = world.settlement(criterion="envelope")
+second_id = world.add_catalog_part(manifest_text, [0.02, 0, 0.05], [1, 0, 0, 0])
+```
+
+This additive constructor has **no arm or MJCF requirement**. It loads one
+body (ID 1) into the unchanged finite benchmark table world: table top
+z=-0.003 m, x/y extent ±0.4 m, dt=0.002 s, world gravity -9.81 m/s². Default
+world pose is `[0,0,0.05]` metres and identity wxyz. `add_catalog_part` adds
+another typed body to an arm-free empty/typed world and returns its one-based
+ID; it rejects appending to an existing untyped benchmark population or an
+arm scene. `add` does not append untyped bodies to typed worlds. Body names
+are `part_id#ID`, with no input MJCF qpos offsets. Spawn clears settlement
+evidence. This is a reusable part drop/compound interface, not a scene builder
+for arbitrary supports, a grasp benchmark, or catalog qualification by itself.
+
+Input is JSON text with `schema="rust-catalog-part-v1"`, `schema_version=1`:
+
+* `units`: `length="m"`, `mass="kg"`, `inertia="kg*m^2"`.
+* `frame`: `up="+Z"`, `handedness="right"`,
+  `ldraw_to_body=[[1,0,0],[0,0,1],[0,-1,0]]`, `metres_per_ldu=0.0004`.
+  Shapes and inertial coordinates must **already** be in body-frame metres;
+  the engine does not apply the provenance LDraw transform a second time.
+* `inertial`: positive `mass_kg`, `center_of_mass_m[3]`, unit
+  `principal_axes_wxyz[4]` (principal frame to body), positive
+  `diagonal_kg_m2[3]`, nonempty `model` label. Principal moments must obey
+  the rigid-body triangle inequalities (1e-9 relative roundoff allowance).
+* `material`: finite nonnegative `friction`, positive `density_kg_m3`,
+  boolean `measured`. Supplied mass, COM, principal orientation and tensor
+  are used directly, with the established internal reference-mass/mm scaling;
+  **density does not overwrite mass/inertia**. Labels such as historical
+  bounding-box approximation do not become measured inertias on import.
+* `shapes`: nonempty list of strict geometry records. Each has a local
+  `pose={"xyz":[x,y,z],"quat":[w,x,y,z]}`; allowed records are
+  `kind="box", half_extents_m=[hx,hy,hz]`,
+  `kind="cylinder", radius_m=r, half_length_m=h` (**solid**, local Z axis),
+  or `kind="convex_hull", vertices_m=[[x,y,z],...]` (local vertices).
+  Local transforms are composed into the compound, not baked away incorrectly.
+  Hull reconstruction is explicitly convex per cell; it is not a whole-part
+  hull conversion, arbitrary mesh collision, or independent material/void audit.
+* `provenance`: nonempty object retained by the **caller** with the exact source
+  JSON/hash. Extra top-level labels such as geometry validation, source hashes,
+  licenses and representation method are metadata, not trusted engine admission
+  certificates. The constructor performs no asset/network lookups.
+
+Geometry fields are strict: unknown kinds or fields, including a bore on a
+solid cylinder, are rejected rather than ignored. General `annular_tube` is
+**not yet supported by this interface**; cavities can only be represented by
+explicit cavity-preserving convex cells or supported primitives. Native 3001's
+existing tube detection is layout-specific, not generic tube metadata. A
+manifest matching that reserved 16-child cylinder layout is rejected so its
+explicit solid cylinders cannot silently acquire bores. Generic annular support
+requires an additive explicit-metadata engine change, not filling holes or
+pretending the benchmark heuristic already provides it.
+
+All shape dimensions/coordinates/poses must be finite and representable by the
+f32 collision geometry; quaternions must be unit within 1e-6 norm-squared.
+Empty/zero-volume/degenerate hulls, nonpositive dimensions, nonfinite bounds,
+COM outside the collision-compound AABB (10 nm component roundoff allowance),
+unrepresentable mass/inertia and malformed SI/frame/schema records reject
+before mutation. Bounds are 64 MiB input, 4096 shapes, 100000 vertices per
+hull and 1000000 total vertices. These are bounded engineering checks, not
+an untrusted-input security guarantee or a proof of geometric/material fidelity.
+
+`body_mass_properties()` returns the **actual solver** body-frame SI mass,
+COM, full tensor, friction, collision radius and local collision AABB, with
+body ID/name, independently of current pose. For older homogeneous benchmark
+worlds it reports the established reference mass, not a manifest-based physical
+mass. Snapshots preserve actual geometry/dynamics but **not** original source
+JSON/provenance: episode/artifact producers must pin and retain that manifest
+and native binary/build hash. Same-build 0.3 continuation rules still apply.
+
+Installed-wheel `check_catalog.py [manifest.json]` checks transformed
+box/cylinder/convex geometry, SI freefall, nontrivial COM and rotated inertia,
+actual property queries, typed append and settlement invalidation,
+fail-atomic malformed inputs, reserved tube rejection, and exact snapshot
+continuation. One real 3062b manifest (64 convex cells, SHA256
+`6d4d7257b15ea28ae2e644d042100a99bc61b6ed27e7670fc4957b91bbb469f3`)
+was tested on Linux aarch64 CPython 3.12: 1500 native ticks (3 s), one arm-free
+body, both late 0.5 s motion criteria passed (path 3.19e-11 m, envelope
+1.90e-13 m), current proxy gap -4.998e-6 m. Peak solve depth during impact
+was 0.0008627 m, **not terminal depth**. This scoped check certifies neither
+the entire catalog nor hollow/material contact fidelity, grasping or training
+readiness. Catalog geometry validation and dynamics validation stay separate.
+
 ### Opt-in motion-window settlement (0.3)
 
 ```python

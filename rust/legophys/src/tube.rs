@@ -104,6 +104,13 @@ pub(crate) fn mass(shape: &SharedShape) -> rapier3d::parry::mass_properties::Mas
     mass
 }
 
+/// Whether the legacy benchmark layout will interpret any cylinder as hollow.
+/// Generic manifests must not accidentally acquire this implicit meaning.
+#[cfg(feature = "python")]
+pub(crate) fn has_native_tubes(shape: &SharedShape) -> bool {
+    (5..8).any(|i| tube(shape, i).is_some())
+}
+
 fn tube(shape: &SharedShape, index: u32) -> Option<Tube> {
     if !(5..8).contains(&index) || shape.as_compound()?.shapes().len() != 16 {
         return None;

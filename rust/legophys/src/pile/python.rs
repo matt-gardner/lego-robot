@@ -5,6 +5,7 @@ use pyo3::{
     types::{PyBytes, PyDict},
 };
 use rapier3d::na::Point3;
+mod catalog;
 mod scene;
 
 #[pyclass(module = "legophys._native")]
@@ -130,6 +131,83 @@ impl World {
     #[staticmethod]
     fn primitive_3001() -> Self {
         Self::with_shape(tube::brick())
+    }
+    /// A typed SI catalog body on the benchmark table, without an arm or MJCF.
+    #[staticmethod]
+    #[pyo3(signature=(manifest, *, xyz=None, wxyz=None))]
+    fn from_catalog_part(
+        manifest: &str,
+        xyz: Option<[f64; 3]>,
+        wxyz: Option<[f64; 4]>,
+    ) -> PyResult<Self> {
+        let mut world = Self::with_shape(SharedShape::ball(1.));
+        catalog::append(
+            &mut world,
+            manifest,
+            xyz.unwrap_or([0., 0., 0.05]),
+            wxyz.unwrap_or([1., 0., 0., 0.]),
+        )?;
+        Ok(world)
+    }
+    fn add_catalog_part(
+        &mut self,
+        manifest: &str,
+        xyz: [f64; 3],
+        wxyz: [f64; 4],
+    ) -> PyResult<usize> {
+        catalog::append(self, manifest, xyz, wxyz)
+    }
+    /// Actual solver mass properties, expressed in the body frame and SI.
+    fn body_mass_properties<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        let homogeneous = tube::mass(&self.shape);
+        let homogeneous_inverse: M =
+            (homogeneous.reconstruct_inverse_inertia_matrix() * homogeneous.mass()).cast();
+        let unit = arm::coupled::BRICK_KG;
+        (1..self.poses.len())
+            .map(|id| {
+                let (shape, center, inverse, friction) = if self.parts.is_empty() {
+                    (
+                        &self.shape,
+                        homogeneous.local_com.cast::<f64>(),
+                        homogeneous_inverse,
+                        0.5,
+                    )
+                } else {
+                    let p = &self.parts[id - 1];
+                    (&p.shape, p.center, p.inverse_inertia, p.friction)
+                };
+                let tensor = inverse
+                    .try_inverse()
+                    .ok_or_else(|| PyValueError::new_err("singular body inertia"))?
+                    * (unit * 1e-6);
+                let bounds = shape.compute_local_aabb();
+                let row = PyDict::new(py);
+                row.set_item("id", id)?;
+                row.set_item("name", &self.body_names[id - 1])?;
+                row.set_item("mass_kg", unit / self.bodies[id].inverse_mass)?;
+                row.set_item(
+                    "center_of_mass_m",
+                    [center.x * 0.001, center.y * 0.001, center.z * 0.001],
+                )?;
+                row.set_item(
+                    "tensor_kg_m2",
+                    std::array::from_fn::<_, 3, _>(|r| {
+                        std::array::from_fn::<_, 3, _>(|c| tensor[(r, c)])
+                    }),
+                )?;
+                row.set_item("friction", friction)?;
+                row.set_item(
+                    "collision_radius_m",
+                    crate::settlement::collision_radius(shape),
+                )?;
+                let bounds_m: [[f64; 3]; 2] = [
+                    bounds.mins.coords.map(|x| x as f64 * 0.001).into(),
+                    bounds.maxs.coords.map(|x| x as f64 * 0.001).into(),
+                ];
+                row.set_item("collision_bounds_m", bounds_m)?;
+                Ok(row)
+            })
+            .collect()
     }
     fn add(&mut self, xyz: [f64; 3], wxyz: [f64; 4]) -> PyResult<usize> {
         if !self.parts.is_empty() {
