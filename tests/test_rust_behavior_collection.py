@@ -1,9 +1,10 @@
 """Pure contract tests; no dynamics, rendering, old data or admission changes."""
 from copy import deepcopy
+import json
 
 import pytest
 
-from so101.rust_behavior_collection import completion, consumer_starts, materialize_sample, plane_clearance, table_plane
+from so101.rust_behavior_collection import completion, consumer_starts, materialize_sample, plane_clearance, summarize_population, table_plane
 
 
 def rows(count=10):
@@ -22,6 +23,30 @@ def measurements(count=10):
 
 
 VIEW_GOAL = dict(center_uv=[.5, .5], maximum_normalized_radius=.08, minimum_visible_pixels=100)
+
+
+def test_population_counts_open_failed_and_smoke_in_denominator(tmp_path):
+    for i, (phrase, status, goal) in enumerate([
+        ('view', 'success', False), ('view', 'success', True),
+        ('grasp', 'failed', False), ('push', None, False)]):
+        folder = tmp_path/f'seed-{i}'/'command-001'
+        folder.mkdir(parents=True)
+        command = dict(command=dict(phrase=phrase))
+        if goal:
+            command['view_goal'] = VIEW_GOAL
+        (folder/'command.json').write_text(json.dumps(command))
+        if status:
+            qualification = dict(status=status, consumer=dict(structurally_compatible_starts=7 if goal else 0,
+                training_ready_starts=0))
+            (folder/'qualification.json').write_text(json.dumps(qualification))
+    p = summarize_population(tmp_path)['population']
+    assert p['view']['attempts'] == 2
+    assert p['view']['smoke_only'] == 1
+    assert p['view']['success'] == 1
+    assert p['view']['structurally_compatible_starts'] == 7
+    assert p['grasp']['attempts'] == p['grasp']['failed'] == 1
+    assert p['push']['attempts'] == p['push']['open'] == 1
+    assert p['place']['attempts'] == 0
 
 
 def test_exact_history_and_full50_no_bootstrap():
