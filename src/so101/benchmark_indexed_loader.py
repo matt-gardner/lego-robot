@@ -12,6 +12,7 @@ import time
 import numpy as np
 import torch
 
+from so101.collection_sources import collection_sources, split_sources
 from so101.control_model.simulation_dataset import EntityTrajectoryDataset
 
 
@@ -62,7 +63,7 @@ def benchmark(collection: Path, storage: Path, excluded: tuple[str, ...], reads:
             "samples": len(dataset), "access": timings,
         }
         normalization = dataset.normalization()
-        catalog = json.loads((collection / "collection.json").read_bytes())["successful_episodes"]
+        catalog = collection_sources(collection, json.loads((collection / "collection.json").read_bytes()))
         if dataset.storage is not None:
             dataset.storage.close()
         del dataset
@@ -122,7 +123,8 @@ def main() -> None:
     parser.add_argument("--validation-split", type=Path)
     parser.add_argument("--reads", type=int, default=32)
     args = parser.parse_args()
-    excluded = tuple(json.loads(args.validation_split.read_bytes())["validation"]) if args.validation_split else ()
+    excluded = (tuple(split_sources(args.collection, json.loads(args.validation_split.read_bytes()))["validation"])
+                if args.validation_split else ())
     torch.set_num_threads(1)
     print(json.dumps(benchmark(args.collection, args.storage, excluded, args.reads), sort_keys=True))
 

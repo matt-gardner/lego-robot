@@ -17,6 +17,7 @@ import numpy as np
 from scipy.optimize import least_squares
 
 from so101.cloud_checkpoint import atomic_json
+from so101.collection_sources import SOURCE_BASE, relativize_collection
 from so101.pile_task_runtime import (
     PileSimulation, body_surface_speed_bound, load_problem, reset_problem,
     target_contact_state,
@@ -360,7 +361,7 @@ def render_window(
             "scene_family_id": trace["scene_family_id"], "split": trace["split"],
             "parent_task_id": trace["parent_task_id"], "levels": trace["levels"],
             "pair_id": f"window:{trace['parent_task_id']}",
-            "trace": str(output / "physical-trace.json"),
+            "trace": "physical-trace.json",
             "trace_sha256": sha256(output / "physical-trace.json"),
             "source_trace_sha256": sha256(trace_path),
             "render_source_sha256": SOURCE_SHA256,
@@ -391,6 +392,7 @@ def collection_split(collection: Path) -> dict:
         else:
             raise ValueError(f"Unknown episode split: {episode['split']}")
     return {"training": training, "validation": validation,
+            **({"source_base": report["source_base"]} if "source_base" in report else {}),
             "collection_sha256": sha256(collection / "collection.json"),
             "rule": "episode split field, assigned by pile when the collection was planned"}
 
@@ -454,6 +456,12 @@ def main():
     split = subparsers.add_parser("split")
     split.add_argument("--collection", type=Path, required=True)
     split.add_argument("--output", type=Path, required=True)
+    relativize = subparsers.add_parser(
+        "relativize", help="Write a copy of collection.json with collection-relative sources")
+    relativize.add_argument("--collection", type=Path, required=True)
+    relativize.add_argument("--output", type=Path, required=True)
+    relativize.add_argument("--recorded-collection", type=Path,
+                            help="Directory the absolute sources name (default: from the report)")
     admit = subparsers.add_parser("admit")
     admit.add_argument("--collection", type=Path, required=True)
     admit.add_argument("--reviewer", required=True)
@@ -479,6 +487,15 @@ def main():
         return
     if args.command == "split":
         atomic_json(args.output, collection_split(args.collection))
+        return
+    if args.command == "relativize":
+        report = json.loads((args.collection / "collection.json").read_text())
+        recorded = args.recorded_collection or Path(report["physical_generation"]).parent
+        rewritten = relativize_collection(recorded, report)
+        for source in rewritten["successful_episodes"]:
+            if not (args.collection / source / "episode.json").is_file():
+                raise FileNotFoundError(f"Relativized episode is missing: {args.collection / source}")
+        atomic_json(args.output, rewritten)
         return
     if args.command == "render":
         if args.workers < 1:
@@ -506,12 +523,13 @@ def main():
         completed = {}
         checkpoint = args.output / "status.json"
         previous = json.loads(checkpoint.read_text()) if resuming and checkpoint.exists() else {}
-        by_source = {str(args.output / Path(row["trace"]).stem): row for row in accepted}
+        by_source = {Path(row["trace"]).stem: row for row in accepted}
         for report in previous.get("episodes", []):
-            source = report["source"]
+            # Older checkpoints recorded absolute episode directories.
+            source = Path(report["source"]).name
             if source not in by_source or source in completed:
                 raise ValueError("Unexpected or duplicate completed render episode")
-            directory = Path(source)
+            directory = args.output / source
             metadata = json.loads((directory / "episode.json").read_text())
             expected = by_source[source]
             if (metadata["source_trace_sha256"] != expected["trace_sha256"]
@@ -526,14 +544,14 @@ def main():
                 not (directory / row["image"]).is_file() for row in frames
             ):
                 raise ValueError("Completed render frames are missing")
-            completed[source] = report
+            completed[source] = dict(report, source=source)
         pending = []
         for report in accepted:
             path = rebase(report["trace"], roots)
             if sha256(path) != report["trace_sha256"]:
                 raise ValueError("Verified physical trace changed")
             destination = args.output / path.stem
-            if str(destination) in completed:
+            if path.stem in completed:
                 continue
             if destination.exists():
                 interrupted = args.output / ".interrupted"
@@ -542,7 +560,8 @@ def main():
             pending.append((path, destination, args.model_root, args.rgb_renderer, roots))
 
         def record(report):
-            completed[report["source"]] = report
+            source = Path(report["source"]).name
+            completed[source] = dict(report, source=source)
             reports = [completed[key] for key in by_source if key in completed]
             atomic_json(args.output / "status.json", {"complete": False, "episodes": reports})
 
@@ -561,10 +580,10 @@ def main():
                 executor.shutdown(wait=True, cancel_futures=True)
         reports = [completed[key] for key in by_source]
         atomic_json(args.output / "collection.json", {
-            "kind": "grasp-window-sft-v1", "status": "complete",
+            "kind": "grasp-window-sft-v1", "status": "complete", "source_base": SOURCE_BASE,
             "successful_episodes": [report["source"] for report in reports],
             "episodes": reports,
-            "physical_generation": str(args.output / "physical-generation.json"),
+            "physical_generation": "physical-generation.json",
             "physical_generation_sha256": sha256(args.output / "physical-generation.json"),
             "intake_sha256": sha256(args.output / "intake.json"),
             "success_scope": "Verified approach/closure windows, not complete native tasks",

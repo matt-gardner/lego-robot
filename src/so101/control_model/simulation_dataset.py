@@ -14,6 +14,7 @@ from so101.control_model.command import (
     camera_point_from_projection,
     task_phase_prompt,
 )
+from so101.collection_sources import collection_sources
 from so101.simulation_corpus import load_catalog, validate_clean_expert
 from so101.episode_storage import EpisodeStorage
 
@@ -52,8 +53,13 @@ class EntityTrajectoryDataset(Dataset):
         task_contrast_groups: dict[tuple, list[int]] = {}
         states, actions = [], []
         excluded = {Path(source).resolve() for source in excluded_sources}
-        for source_index, source_name in enumerate(report["successful_episodes"]):
+        # Packed storage keys episodes by the catalog's recorded source strings.
+        self._storage_keys = {}
+        for source_index, (source_key, source_name) in enumerate(zip(
+            report["successful_episodes"], collection_sources(collection, report),
+        )):
             source = Path(source_name)
+            self._storage_keys[source] = Path(source_key)
             if source.resolve() in excluded:
                 continue
             episode = json.loads(self.read_bytes(source, "episode.json"))
@@ -219,7 +225,7 @@ class EntityTrajectoryDataset(Dataset):
 
     def read_bytes(self, source: Path, relative: str) -> bytes:
         if self.storage is not None:
-            return self.storage.read(source, relative)
+            return self.storage.read(self._storage_keys.get(source, source), relative)
         return (source / relative).read_bytes()
 
     def _image(self, source: Path, row: dict) -> torch.Tensor:

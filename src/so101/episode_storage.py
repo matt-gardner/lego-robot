@@ -10,6 +10,8 @@ import sqlite3
 import tempfile
 import threading
 
+from so101.collection_sources import collection_sources
+
 
 FORMAT_VERSION = 2
 
@@ -104,10 +106,11 @@ class EpisodeStorage:
         catalog_bytes = self.connection.execute("SELECT content FROM catalog").fetchone()[0]
         if (collection / "collection.json").read_bytes() != catalog_bytes:
             raise ValueError("Catalog differs from original")
-        for source in self.catalog["successful_episodes"]:
+        for key, source in zip(self.catalog["successful_episodes"],
+                               collection_sources(collection, self.catalog)):
             expected = {
                 row[0] for row in self.connection.execute(
-                    "SELECT name FROM files WHERE source=?", (str(Path(source)),)
+                    "SELECT name FROM files WHERE source=?", (str(Path(key)),)
                 )
             }
             actual = set()
@@ -117,7 +120,7 @@ class EpisodeStorage:
                 if file.is_file():
                     relative = file.relative_to(source).as_posix()
                     actual.add(relative)
-                    if file.read_bytes() != self.read(Path(source), relative):
+                    if file.read_bytes() != self.read(Path(key), relative):
                         raise ValueError(f"Original differs: {file}")
             if actual != expected:
                 raise ValueError(f"Original file population differs: {source}")
@@ -142,9 +145,10 @@ def consolidate(collection: Path, destination: Path) -> dict[str, int]:
     catalog = json.loads(catalog_bytes)
     if catalog.get("status", "complete") != "complete":
         raise ValueError(f"Simulation dataset is not complete: {collection}")
-    sources = catalog["successful_episodes"]
-    if not sources or len({str(Path(source)) for source in sources}) != len(sources):
+    keys = catalog["successful_episodes"]
+    if not keys or len({str(Path(source)) for source in keys}) != len(keys):
         raise ValueError("Catalog must contain distinct successful episodes")
+    sources = collection_sources(collection, catalog)
     require_training_admission(sources)
     for source in sources:
         if destination.resolve().is_relative_to(Path(source).resolve()):
@@ -173,7 +177,7 @@ def consolidate(collection: Path, destination: Path) -> dict[str, int]:
             """)
             connection.execute(f"PRAGMA user_version={FORMAT_VERSION}")
             connection.execute("INSERT INTO catalog VALUES (?)", (catalog_bytes,))
-            for source_name in sources:
+            for key, source_name in zip(keys, sources):
                 source = Path(source_name)
                 if source.is_symlink():
                     raise ValueError(f"Symlink episode directory: {source}")
@@ -205,7 +209,7 @@ def consolidate(collection: Path, destination: Path) -> dict[str, int]:
                     elif existing[0] != content:
                         raise ValueError(f"Content hash collision: {file}")
                     connection.execute("INSERT INTO file_entries VALUES (?,?,?)", (
-                        str(source), file.relative_to(source).as_posix(), digest,
+                        str(Path(key)), file.relative_to(source).as_posix(), digest,
                     ))
         with EpisodeStorage(temporary) as storage:
             result = storage.verify()

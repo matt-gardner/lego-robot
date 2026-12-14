@@ -93,7 +93,7 @@ def test_render_resume_preserves_completed_episode_and_checks_artifacts(
     else:
         main()
         assert json.loads((output / "status.json").read_text()) == {
-            "complete": True, "episodes": [report],
+            "complete": True, "episodes": [dict(report, source="trace")],
         }
         assert (episode / "frame.png").read_bytes() == b"retained-image"
 

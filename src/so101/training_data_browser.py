@@ -13,6 +13,7 @@ import time
 from concurrent.futures import Future
 from pathlib import Path
 
+from so101.collection_sources import collection_sources
 from so101.generation_order import generation_order
 from so101.lego_data_browser import LegoDataBrowser
 from so101.episode_storage import EpisodeStorage
@@ -118,15 +119,16 @@ class TrainingDataBrowser:
             sources = train | validation
             if collection_path:
                 report = json.loads(collection_path.read_text())
-                sources.update(report["successful_episodes"])
+                sources.update(collection_sources(collection_path.parent, report))
             for path in previews:
                 report = json.loads(path.read_text())
                 if report.get("status") == "complete":
-                    sources.update(report["successful_episodes"])
+                    sources.update(collection_sources(path.parent, report))
             for path in collections:
                 report = json.loads(path.read_text())
                 sources.update(row["source"] for row in report.get("attempts", []) if row.get("source"))
-                sources.update(report.get("successful_episodes", []))
+                if "successful_episodes" in report:
+                    sources.update(collection_sources(path.parent, report))
             groups = [(step["step"], index, group)
                       for step in log.get("steps", [])
                       for index, group in enumerate(step.get("groups", []))

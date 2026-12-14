@@ -20,6 +20,7 @@ import time
 import uuid
 
 from so101.cloud_checkpoint import atomic_json, sha256, validate_state
+from so101.collection_sources import collection_sources, split_sources
 from so101.episode_storage import require_training_admission
 
 
@@ -274,10 +275,12 @@ def stage_files(recipe: dict, split: dict) -> set[Path]:
         )
     checkpoint = relative_path(recipe["checkpoint"])
     files.update(path.relative_to(ROOT) for path in (ROOT / checkpoint).rglob("*") if path.is_file())
-    collection = relative_path(recipe["collection"]) / "collection.json"
+    collection_dir = relative_path(recipe["collection"])
+    collection = collection_dir / "collection.json"
     files.add(collection)
     report = json.loads((ROOT / collection).read_text())
-    sources = set(report["successful_episodes"]) | set(split["validation"])
+    split = split_sources(collection_dir, split)
+    sources = set(collection_sources(collection_dir, report)) | set(split["validation"])
     for task_sources in split["training"].values():
         sources.update(task_sources)
     require_training_admission(ROOT / relative_path(source) for source in sorted(sources))

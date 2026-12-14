@@ -29,6 +29,7 @@ from so101.control_model.modeling_entity_smolvla import (
 )
 from so101.control_model.simulation_dataset import EntityTrajectoryDataset
 from so101.cloud_checkpoint import atomic_json, validate_state
+from so101.collection_sources import collection_sources, split_sources
 from so101.episode_storage import require_training_admission
 from so101.evaluate_entity_sim import EntityPolicy
 from so101.robot_sim import BeamSimulation, MODEL_ROOT
@@ -550,9 +551,11 @@ def train(
         raise ValueError("Supervised validation requires a frozen validation split")
     if output.exists() and not (training_state is not None and training_state.exists()):
         raise FileExistsError(f"Fresh SFT output already exists: {output}")
-    split = json.loads(validation_split.read_text()) if validation_split is not None else None
+    split = (split_sources(collection, json.loads(validation_split.read_text()))
+             if validation_split is not None else None)
     excluded = tuple(split["validation"]) if split is not None else ()
-    catalog = json.loads((collection / "collection.json").read_text())["successful_episodes"]
+    catalog_report = json.loads((collection / "collection.json").read_text())
+    catalog = collection_sources(collection, catalog_report)
     if not benchmark_only_allow_unadmitted:
         require_training_admission(catalog)
     if not set(excluded).issubset(catalog):
@@ -630,7 +633,8 @@ def train(
             "phase_prompts": phase_prompts, "validation_interval": validation_interval,
             "validation_split": str(validation_split) if validation_split is not None else None,
             "validation_sources": list(excluded),
-            "collection_sources_sha256": hashlib.sha256("\n".join(catalog).encode()).hexdigest(),
+            "collection_sources_sha256": hashlib.sha256(
+                "\n".join(catalog_report["successful_episodes"]).encode()).hexdigest(),
             "validation_seed": validation_seed, "validation_noise_scale": .1,
             "validation_horizon": 300, "validation_action_steps": 16,
             "training_state": str(training_state), "checkpoint_interval": checkpoint_interval,

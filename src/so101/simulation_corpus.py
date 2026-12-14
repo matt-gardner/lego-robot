@@ -9,6 +9,8 @@ from typing import Any
 
 import numpy as np
 
+from so101.collection_sources import collection_sources
+
 TASKS = ("grasp", "view", "push", "place")
 
 
@@ -54,7 +56,7 @@ def load_corpus(collection: Path) -> dict[str, list[CorpusEpisode]]:
     if report.get("kind") == "grasp-window-sft-v1":
         raise ValueError("Grasp-window SFT demonstrations are not full-task rollout references")
     episodes: dict[str, list[CorpusEpisode]] = defaultdict(list)
-    for source_name in report["successful_episodes"]:
+    for source_name in collection_sources(collection, report):
         source = Path(source_name)
         metadata = json.loads((source / "episode.json").read_text())
         if metadata.get("initial", {}).get("expert_acceptance_version") is not None:

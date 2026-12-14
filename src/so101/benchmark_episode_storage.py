@@ -9,6 +9,7 @@ from pathlib import Path
 import random
 import time
 
+from so101.collection_sources import collection_sources
 from so101.episode_storage import EpisodeStorage, consolidate
 
 
@@ -19,7 +20,7 @@ def benchmark(collection: Path, destination: Path, reads: int = 1024) -> dict:
     report = json.loads((collection / "collection.json").read_bytes())
     images = []
     frames = 0
-    for source in report["successful_episodes"]:
+    for source in collection_sources(collection, report):
         rows = (Path(source) / "frames.jsonl").read_bytes().splitlines()
         frames += len(rows)
         images.extend((Path(source), json.loads(row)["image"]) for row in rows)
