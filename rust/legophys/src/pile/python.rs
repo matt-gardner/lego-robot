@@ -1,10 +1,13 @@
 use super::*;
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyBytes};
 use rapier3d::na::Point3;
+mod scene;
 
 #[pyclass]
 #[derive(serde::Serialize, serde::Deserialize)]
 struct World {
+    parts: Vec<Part>,
+    dt: f64,
     robot: Option<arm::coupled::Robot>,
     robot_step: usize,
     shape: SharedShape,
@@ -34,6 +37,8 @@ impl World {
             ));
         }
         Ok(Self {
+            parts: vec![],
+            dt: 0.002,
             robot: None,
             robot_step: 0,
             shape: SharedShape::compound(parts),
@@ -49,6 +54,11 @@ impl World {
         })
     }
     fn add(&mut self, xyz: [f64; 3], wxyz: [f64; 4]) -> PyResult<usize> {
+        if !self.parts.is_empty() {
+            return Err(PyValueError::new_err(
+                "cannot append untyped bodies to a compiled model",
+            ));
+        }
         let [w, x, y, z] = wxyz;
         let rot = Quaternion::new(w, x, y, z);
         if xyz.iter().chain(wxyz.iter()).any(|v| !v.is_finite()) || rot.norm() < 1e-10 {
@@ -90,28 +100,85 @@ impl World {
         Ok(())
     }
     fn step(&mut self, count: usize) -> f32 {
-        let mass = self.shape.mass_properties(1.);
+        let (center, inertia) = if self.parts.is_empty() {
+            let mass = self.shape.mass_properties(1.);
+            (
+                mass.local_com.cast(),
+                (mass.reconstruct_inverse_inertia_matrix() * mass.mass()).cast(),
+            )
+        } else {
+            (Point3::origin(), M::zeros())
+        };
+        let geometry = Geometry {
+            table: &self.table,
+            shape: &self.shape,
+            center,
+            inertia,
+            parts: &self.parts,
+        };
         let mut depth = 0f32;
         for _ in 0..count {
-            depth = depth.max(advance(
-                &self.table,
-                &self.shape,
+            depth = depth.max(advance_scene(
+                &geometry,
                 &mut self.poses,
                 &mut self.bodies,
                 &mut self.cache,
-                mass.local_com.cast(),
-                (mass.reconstruct_inverse_inertia_matrix() * mass.mass()).cast(),
-                0.002,
+                self.dt,
                 -9810. * V::z(),
                 self.robot
                     .as_mut()
-                    .map(|r| (r, self.robot_step as f64 * 0.002)),
+                    .map(|r| (r, self.robot_step as f64 * self.dt)),
             ));
             if self.robot.is_some() {
                 self.robot_step += 1;
             }
         }
         depth / 1000.
+    }
+    #[staticmethod]
+    fn from_compiled(xml: &str, description: &str) -> PyResult<Self> {
+        scene::load(xml, description)
+    }
+    fn control(&mut self, goal: [f64; 6]) -> PyResult<()> {
+        let driver = self
+            .robot
+            .as_mut()
+            .and_then(|r| r.external.as_mut())
+            .ok_or_else(|| PyValueError::new_err("no externally driven arm"))?;
+        if !goal.iter().all(|x| x.is_finite()) {
+            return Err(PyValueError::new_err("invalid goal"));
+        }
+        driver.goal = goal.into();
+        Ok(())
+    }
+    fn joints(&self) -> Option<[f64; 6]> {
+        self.robot.as_ref().map(|r| r.q.into())
+    }
+    fn self_contacts(&self) -> Vec<(usize, usize, f64)> {
+        self.robot
+            .iter()
+            .filter_map(|r| r.external.as_ref())
+            .flat_map(|d| d.self_contacts.iter())
+            .map(|&(a, b, gap)| (a, b, gap * 0.001))
+            .collect()
+    }
+    fn arm_depth(&self) -> f64 {
+        self.robot.as_ref().map_or(0., |r| r.depth * 0.001)
+    }
+    fn jaw_loads(&self, body: usize) -> PyResult<[f64; 2]> {
+        if body == 0 || body >= self.bodies.len() {
+            return Err(PyValueError::new_err("unknown dynamic body"));
+        }
+        Ok(self
+            .robot
+            .as_ref()
+            .map_or([0.; 2], |r| r.jaw_loads(body, self.dt)))
+    }
+    fn speeds(&self) -> Vec<(f64, f64)> {
+        self.bodies[1..]
+            .iter()
+            .map(|b| (b.velocity.norm() * 0.001, b.spin.norm()))
+            .collect()
     }
     fn start_pick(&mut self, mjcf: &str) -> PyResult<()> {
         if self.poses.len() != 101 || self.robot.is_some() {

@@ -170,3 +170,40 @@ signed gaps in metres; table=0, bricks start at 1, moving links at 0.
 `World.restore(bytes)` are for trusted same-build snapshots, including
 cached impulses, geometry, joint state and controller phase. The smoke
 test compares continuations during dropping and during a live grasp.
+
+## Compiled MJCF scenes
+
+With the Python extension above on `PYTHONPATH`, from the repository root:
+
+```sh
+trace=$(find "$PILE_ROOT/sft/50d51bd1-continuous-grasp-v2-unwalled/full/traces" -name '01e402dc2401*.json')
+python rust/legophys/check_mjcf.py "$trace"
+python rust/legophys/replay_trace.py "$trace" --repeat
+```
+
+`mjcf_scene.load(model_xml, robot_assets_directory, qpos)` compiles XML using
+MuJoCo for defaults, inertias, body frames and mesh decoding. Only legophys
+advances dynamics. Static boxes (including walls) are welded to a fixed
+compound with the plane backed by a finite slab. Each free body uses its
+own mass, COM, principal inertia, collision transforms and friction. Named
+active solid pieces are preferred; otherwise the collision mesh vertices
+are hulled separately. This loader targets the canonical six-axis SO-101
+and free-joint pile schema, not arbitrary MJCF. `World.control` takes six
+position targets in radians without adding a second gravity compensation.
+
+Arm self-contact uses the difference between the two point Jacobians.
+Welded bodies share a compound; the self-pair list applies MJCF parent
+filtering, body excludes and bidirectional contype/conaffinity tests.
+`check_mjcf.py` tests a probe overlap, its disabled-mask and explicit
+exclude controls, and a temporary wall. The fixed and free-body contacts
+assume the canonical active collision group; custom pair overrides and
+mixed collision masks outside arm self-contact are not implemented.
+
+`replay_trace.py` verifies the XML hash and nonrobot qpos. It starts from
+the trace's first pose with zero velocities, settles until five consecutive
+100 ms samples are below 0.5 mm/s, then plays the recorded `goal_radians`
+without feeding recorded object poses back to the engine. The frame-state
+digest covers all brick poses and six joint angles. Success requires ten
+terminal frames with positive normal force above 10 µN at each jaw and
+target surface speed below 30 mm/s. This is not a lift test. Slip is
+translation in the fixed-jaw frame over bilateral samples.

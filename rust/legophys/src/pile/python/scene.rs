@@ -1,0 +1,145 @@
+use super::*;
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+struct Pose {
+    xyz: [f64; 3],
+    quat: [f64; 4],
+}
+impl Pose {
+    fn iso(&self) -> Isometry3<f64> {
+        let [w, x, y, z] = self.quat;
+        Isometry3::from_parts(
+            (V::from(self.xyz) * 1000.).into(),
+            UnitQuaternion::new_normalize(Quaternion::new(w, x, y, z)),
+        )
+    }
+}
+#[derive(Deserialize)]
+struct Geom {
+    pose: Pose,
+    kind: String,
+    size: [f32; 3],
+    vertices: Vec<[f32; 3]>,
+}
+fn compound(geoms: Vec<Geom>) -> PyResult<SharedShape> {
+    if geoms.is_empty() {
+        return Err(PyValueError::new_err("empty collision group"));
+    }
+    let mut parts = Vec::with_capacity(geoms.len());
+    for geom in geoms {
+        let [x, y, z] = geom.size.map(|n| n * 1000.);
+        let mut pose = geom.pose.iso();
+        let shape = match geom.kind.as_str() {
+            "mesh" => {
+                let points: Vec<_> = geom
+                    .vertices
+                    .into_iter()
+                    .map(|v| Point3::from(v) * 1000.)
+                    .collect();
+                SharedShape::convex_hull(&points)
+                    .ok_or_else(|| PyValueError::new_err("degenerate collision mesh"))?
+            }
+            "box" => SharedShape::cuboid(x, y, z),
+            "plane" => {
+                // Finite backing slab covers the robot workspace.
+                pose *= Isometry3::translation(0., 0., -10.);
+                SharedShape::cuboid(x.max(1000.), y.max(1000.), 10.)
+            }
+            "capsule" => SharedShape::capsule_z(y, x),
+            "sphere" => SharedShape::ball(x),
+            "cylinder" => {
+                pose *= Isometry3::rotation(V::x() * std::f64::consts::FRAC_PI_2);
+                SharedShape::cylinder(y, x)
+            }
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "unsupported geometry {other}"
+                )))
+            }
+        };
+        parts.push((pose.cast(), shape));
+    }
+    Ok(SharedShape::compound(parts))
+}
+#[derive(Deserialize)]
+struct Object {
+    pose: Pose,
+    inertial: Pose,
+    mass: f64,
+    diagonal: [f64; 3],
+    friction: f64,
+    geoms: Vec<Geom>,
+}
+#[derive(Deserialize)]
+struct Description {
+    dt: f64,
+    base: Pose,
+    q: [f64; 6],
+    fixed: Vec<Geom>,
+    links: Vec<Vec<Geom>>,
+    allowed: std::collections::BTreeSet<(usize, usize, u32, u32)>,
+    objects: Vec<Object>,
+}
+
+pub(super) fn load(xml: &str, description: &str) -> PyResult<World> {
+    let d: Description =
+        serde_json::from_str(description).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    if d.dt <= 0. || d.objects.is_empty() {
+        return Err(PyValueError::new_err("invalid timestep or empty pile"));
+    }
+    let table = compound(d.fixed)?;
+    let mut poses = vec![Isometry3::identity()];
+    let mut bodies = vec![Body {
+        velocity: V::zeros(),
+        spin: V::zeros(),
+        inverse_mass: 0.,
+        inverse_inertia: M::zeros(),
+    }];
+    let mut parts = vec![];
+    // One simulator mass unit is the arm solver's reference mass. Body
+    // mass ratios and all inertia tensors come from the compiled model.
+    let unit = arm::coupled::BRICK_KG;
+    for object in d.objects {
+        if object.mass <= 0. || object.diagonal.iter().any(|&v| v <= 0.) {
+            return Err(PyValueError::new_err("invalid mass properties"));
+        }
+        let inertial = object.inertial.iso();
+        let r = inertial.rotation.to_rotation_matrix();
+        let inv =
+            r * M::from_diagonal(&V::from(object.diagonal.map(|v| unit * 1e-6 / v))) * r.inverse();
+        poses.push(object.pose.iso());
+        bodies.push(Body {
+            velocity: V::zeros(),
+            spin: V::zeros(),
+            inverse_mass: unit / object.mass,
+            inverse_inertia: inv,
+        });
+        parts.push(Part {
+            center: Point3::from(inertial.translation.vector),
+            inverse_inertia: inv,
+            shape: compound(object.geoms)?,
+            friction: object.friction,
+        });
+    }
+    let links = d
+        .links
+        .into_iter()
+        .map(compound)
+        .collect::<PyResult<Vec<_>>>()?
+        .try_into()
+        .map_err(|_| PyValueError::new_err("expected six arm links"))?;
+    let robot =
+        arm::coupled::Robot::driven(arm::Arm::load(xml), d.base.iso(), links, d.q, d.allowed);
+    Ok(World {
+        parts,
+        dt: d.dt,
+        robot: Some(robot),
+        robot_step: 0,
+        shape: table.clone(),
+        table,
+        poses,
+        bodies,
+        cache: BTreeMap::new(),
+    })
+}

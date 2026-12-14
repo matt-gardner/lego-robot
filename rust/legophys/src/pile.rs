@@ -13,6 +13,58 @@ use rapier3d::{
 use serde_json::Value;
 use std::{collections::BTreeMap, time::Instant};
 
+#[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
+pub(crate) struct Part {
+    shape: SharedShape,
+    center: rapier3d::na::Point3<f64>,
+    inverse_inertia: M,
+    friction: f64,
+}
+
+pub(crate) struct Geometry<'a> {
+    table: &'a SharedShape,
+    shape: &'a SharedShape,
+    center: rapier3d::na::Point3<f64>,
+    inertia: M,
+    parts: &'a [Part],
+}
+impl Geometry<'_> {
+    pub fn shape(&self, i: usize) -> &SharedShape {
+        if i == 0 {
+            self.table
+        } else if self.parts.is_empty() {
+            self.shape
+        } else {
+            &self.parts[i - 1].shape
+        }
+    }
+    pub fn center(&self, i: usize) -> rapier3d::na::Point3<f64> {
+        if self.parts.is_empty() {
+            self.center
+        } else if i == 0 {
+            rapier3d::na::Point3::origin()
+        } else {
+            self.parts[i - 1].center
+        }
+    }
+    fn inertia(&self, i: usize) -> M {
+        if self.parts.is_empty() {
+            self.inertia
+        } else {
+            self.parts[i - 1].inverse_inertia
+        }
+    }
+    fn friction(&self, i: usize) -> f64 {
+        if i == 0 {
+            1.
+        } else if self.parts.is_empty() {
+            0.5
+        } else {
+            self.parts[i - 1].friction
+        }
+    }
+}
+
 #[derive(Default)]
 #[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
 struct Pair {
@@ -358,12 +410,37 @@ fn advance(
     gravity: V,
     robot: Option<(&mut arm::coupled::Robot, f64)>,
 ) -> f32 {
+    advance_scene(
+        &Geometry {
+            table,
+            shape,
+            center,
+            inertia,
+            parts: &[],
+        },
+        poses,
+        bodies,
+        cache,
+        dt,
+        gravity,
+        robot,
+    )
+}
+fn advance_scene(
+    geometry: &Geometry,
+    poses: &mut [Isometry3<f64>],
+    bodies: &mut [Body],
+    cache: &mut BTreeMap<(usize, usize), Pair>,
+    dt: f64,
+    gravity: V,
+    robot: Option<(&mut arm::coupled::Robot, f64)>,
+) -> f32 {
     let mut robot = robot;
     let mut depth = 0f32;
     let mut contacts = Vec::new();
     let mut slots = Vec::new();
     let mut corrections = vec![V::zeros(); poses.len()];
-    let shape_at = |i| if i == 0 { table } else { shape };
+    let shape_at = |i| geometry.shape(i);
     let transforms: Vec<_> = poses.iter().map(|p| p.cast::<f32>()).collect();
     let bounds: Vec<_> = transforms
         .iter()
@@ -374,7 +451,7 @@ fn advance(
     for b in 1..poses.len() {
         bodies[b].velocity += gravity * dt;
         let rot = poses[b].rotation.to_rotation_matrix();
-        bodies[b].inverse_inertia = rot * inertia * rot.inverse();
+        bodies[b].inverse_inertia = rot * geometry.inertia(b) * rot.inverse();
         for a in 0..b {
             if !bounds[a].intersects(&bounds[b]) {
                 continue;
@@ -384,7 +461,7 @@ fn advance(
                 .contact_manifolds(
                     &transforms[a].inv_mul(&transforms[b]),
                     shape_at(a).as_ref(),
-                    shape.as_ref(),
+                    shape_at(b).as_ref(),
                     0.02,
                     &mut pair.manifolds,
                     &mut pair.workspace,
@@ -393,7 +470,7 @@ fn advance(
             if robot.as_ref().is_some_and(|(r, _)| !r.legacy) {
                 refresh_deep_pair(
                     shape_at(a),
-                    shape,
+                    shape_at(b),
                     &transforms[a].inv_mul(&transforms[b]),
                     &mut pair.manifolds,
                     &mut pair.workspace,
@@ -418,21 +495,24 @@ fn advance(
                     let point = poses[a] * (local * p.local_p1).cast::<f64>();
                     contacts.push(Contact {
                         pair: [a, b],
-                        arms: [point - poses[a] * center, point - poses[b] * center],
+                        arms: [
+                            point - poses[a] * geometry.center(a),
+                            point - poses[b] * geometry.center(b),
+                        ],
                         normal: n,
-                        friction: if a == 0 { 1. } else { 0.5 },
+                        friction: geometry.friction(a).max(geometry.friction(b)),
                         impulse: p.data,
                     });
                     slots.push(((a, b), mi, pi));
                 }
             }
-            let shift = push / (1. + bodies[a].inverse_mass);
-            corrections[b] += shift;
-            corrections[a] -= shift;
+            let shift = push / (bodies[b].inverse_mass + bodies[a].inverse_mass);
+            corrections[b] += shift * bodies[b].inverse_mass;
+            corrections[a] -= shift * bodies[a].inverse_mass;
         }
     }
     if let Some((r, t)) = robot.as_mut() {
-        r.prepare(*t, dt, poses, bodies, table, shape, center);
+        r.prepare(*t, dt, poses, bodies, geometry);
         let legacy = r.legacy;
         let mut touched = vec![false; bodies.len()];
         r.mark_dynamic_contacts(&mut touched);
@@ -494,11 +574,15 @@ fn advance(
         cache.get_mut(&key).unwrap().manifolds[mi].points[pi].data = c.impulse;
     }
     for i in 1..poses.len() {
+        let center = geometry.center(i);
         let com = poses[i] * center + bodies[i].velocity * dt + corrections[i];
         poses[i].rotation =
             UnitQuaternion::from_scaled_axis(bodies[i].spin * dt) * poses[i].rotation;
         poses[i].translation.vector = com.coords - poses[i].rotation * center.coords;
-        assert!(com.z.is_finite() && com.z > -20., "lost brick {i}");
+        assert!(
+            com.z.is_finite() && (com.z > -20. || !geometry.parts.is_empty()),
+            "lost brick {i}"
+        );
     }
     if let Some((r, _)) = robot {
         if !r.legacy {
@@ -508,10 +592,11 @@ fn advance(
             let mut dirty: Vec<_> = poses
                 .iter()
                 .zip(&transforms)
-                .map(|(p, old)| {
+                .enumerate()
+                .map(|(i, (p, old))| {
                     let delta = old.inv_mul(&p.cast());
                     delta.translation.vector.norm()
-                        + delta.rotation.angle() * shape.compute_local_aabb().extents().norm()
+                        + delta.rotation.angle() * shape_at(i).compute_local_aabb().extents().norm()
                         > 0.01
                 })
                 .collect();
@@ -528,11 +613,13 @@ fn advance(
                             continue;
                         }
                         let relative = poses[a].inv_mul(&poses[b]);
-                        let Some((overlap, axis, position)) = (if a == 0 {
-                            table_overlap(table, shape, &relative)
-                        } else {
-                            deepest_contact(shape_at(a), shape, &relative)
-                        }) else {
+                        let Some((overlap, axis, position)) =
+                            (if a == 0 && geometry.parts.is_empty() {
+                                table_overlap(shape_at(0), shape_at(b), &relative)
+                            } else {
+                                deepest_contact(shape_at(a), shape_at(b), &relative)
+                            })
+                        else {
                             continue;
                         };
                         if overlap <= 0.025 {
@@ -543,8 +630,8 @@ fn advance(
                         }
                         let n = poses[a].rotation * axis;
                         let point = poses[a] * position;
-                        let ra = point - poses[a] * center;
-                        let rb = point - poses[b] * center;
+                        let ra = point - poses[a] * geometry.center(a);
+                        let rb = point - poses[b] * geometry.center(b);
                         let k = bodies[a].response(ra) + bodies[b].response(rb);
                         let inverse = 1. / n.dot(&(k * n));
                         let closing = n.dot(&(bodies[a].speed(ra) - bodies[b].speed(rb))).max(0.);
@@ -556,18 +643,19 @@ fn advance(
                             if id == 0 {
                                 continue;
                             }
-                            let com = poses[id] * center + shift;
+                            let center = geometry.center(id);
+                            let com = poses[id] * center + shift * bodies[id].inverse_mass;
                             let rotation = bodies[id].inverse_inertia * arm.cross(&shift);
                             poses[id].rotation =
                                 UnitQuaternion::from_scaled_axis(rotation) * poses[id].rotation;
                             poses[id].translation.vector =
                                 com.coords - poses[id].rotation * center.coords;
-                            bounds[id] = shape.compute_aabb(&poses[id].cast());
+                            bounds[id] = shape_at(id).compute_aabb(&poses[id].cast());
                             changed[id] = true;
                         }
                     }
                 }
-                r.project_updated_geometry(poses, bodies, center, &mut changed, shape, table);
+                r.project_updated_geometry(poses, bodies, &mut changed, geometry);
                 if !changed.iter().any(|&v| v) {
                     break;
                 }
