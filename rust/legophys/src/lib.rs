@@ -1,5 +1,8 @@
+#[cfg(test)]
+mod annular_checks;
 pub mod arm;
 mod cold_static;
+pub mod collision;
 #[cfg(test)]
 mod contact_checks;
 mod narrow_profile;
@@ -47,6 +50,21 @@ fn deepest_contact(
     second: &rapier3d::parry::shape::SharedShape,
     relative: &rapier3d::na::Isometry3<f64>,
 ) -> Option<(f64, V, rapier3d::na::Point3<f64>)> {
+    deepest_contact_with_annuli(
+        first,
+        second,
+        &collision::Annuli::new(),
+        &collision::Annuli::new(),
+        relative,
+    )
+}
+fn deepest_contact_with_annuli(
+    first: &rapier3d::parry::shape::SharedShape,
+    second: &rapier3d::parry::shape::SharedShape,
+    first_annuli: &collision::Annuli,
+    second_annuli: &collision::Annuli,
+    relative: &rapier3d::na::Isometry3<f64>,
+) -> Option<(f64, V, rapier3d::na::Point3<f64>)> {
     use rapier3d::parry::query::{
         ContactManifold, DefaultQueryDispatcher, PersistentQueryDispatcher,
     };
@@ -61,7 +79,15 @@ fn deepest_contact(
             &mut None,
         )
         .unwrap();
-    tube::refine(first, second, &relative.cast(), 0., &mut manifolds);
+    tube::refine(
+        first,
+        second,
+        first_annuli,
+        second_annuli,
+        &relative.cast(),
+        0.,
+        &mut manifolds,
+    );
     let mut result = None;
     let mut deepest = 0.;
     for m in manifolds {

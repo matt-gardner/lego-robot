@@ -1,4 +1,4 @@
-"""Installed 0.4 static-source regression; never migrates an older snapshot."""
+"""Installed static-source regression; never migrates an older snapshot."""
 import argparse
 import json
 from pathlib import Path
@@ -11,7 +11,8 @@ from diagnose_contacts import investigate
 
 
 def check(folder, episode_id, output):
-    assert __version__ == '0.4.0'
+    assert __version__ in ('0.4.0', '0.5.0')
+    abi = int(__version__.split('.')[1])
     result = investigate(folder, episode_id, output, audit_fresh_step=True)
     first = result['fresh_native_first_step']
     target = first['cached_static_target']
@@ -29,10 +30,10 @@ def check(folder, episode_id, output):
     world, _, _, _ = load(Path(episode['scene']['xml_path']), Path(episode['scene']['assets'][0]['path']).parent, q)
     world.step(1)
     snapshot = world.save()
-    assert snapshot.startswith(b'LEGOPHYS\x00\x04')
+    assert snapshot.startswith(b'LEGOPHYS\x00' + bytes([abi]))
     original_state = state(world)
     original_methods = world.solver_contact_methods()
-    for old in (b'LEGOPHYS\x00\x02', b'LEGOPHYS\x00\x03'):
+    for old in (b'LEGOPHYS\x00' + bytes([version]) for version in range(2, abi)):
         try:
             world.reset(old + snapshot[10:])
         except ValueError:
@@ -47,10 +48,11 @@ def check(folder, episode_id, output):
         assert world.step(ticks) == clone.step(ticks)
         assert state(world) == state(clone)
         assert world.solver_contact_methods() == clone.solver_contact_methods()
-    print(json.dumps(dict(test='0.4 cold-source and same-build warm continuation',
+    print(json.dumps(dict(test=f'{__version__} cold-source and same-build warm continuation',
                           target_depth_m=-target[0][2], whole_scene_first_peak_m=first['peak_solve_depth_m'],
                           first_origin_change_m=float(translation), first_angle_change_rad=float(angle),
-                          continuation_ticks=15, incompatible_02_03_reset_fail_atomic=True,
+                          continuation_ticks=15, incompatible_snapshot_versions=list(range(2, abi)),
+                          invalid_reset_fail_atomic=True,
                           scope='one stored 40-piece pose reconstruction, not old snapshot migration or rollout requalification')))
 
 

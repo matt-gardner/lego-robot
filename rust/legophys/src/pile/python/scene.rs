@@ -2,6 +2,7 @@ use super::*;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Pose {
     xyz: [f64; 3],
     quat: [f64; 4],
@@ -20,6 +21,7 @@ impl Pose {
     }
 }
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Geom {
     pose: Pose,
     kind: String,
@@ -175,6 +177,7 @@ pub(super) fn load(xml: &str, description: &str) -> PyResult<World> {
             center: Point3::from(inertial.translation.vector),
             inverse_inertia: inv,
             shape: compound(object.geoms)?,
+            annuli: crate::collision::Annuli::new(),
             friction: object.friction,
             narrow_geometry: Default::default(),
         });
@@ -210,6 +213,7 @@ pub(super) fn load(xml: &str, description: &str) -> PyResult<World> {
         link_names: d.link_names,
         qpos_offsets: d.qpos_offsets,
         shape: table.clone(),
+        annuli: crate::collision::Annuli::new(),
         table,
         poses,
         bodies,

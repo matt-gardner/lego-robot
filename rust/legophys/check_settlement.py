@@ -60,7 +60,7 @@ def check():
             raise AssertionError('invalid configuration accepted')
         assert w.settlement() == full and w.save() == before
     for invalid in (b'not snapshot', before[:10], b'LEGOPHYS\x00\x02' + before[10:],
-                    b'LEGOPHYS\x00\x03' + before[10:]):
+                    b'LEGOPHYS\x00\x03' + before[10:], b'LEGOPHYS\x00\x04' + before[10:]):
         try:
             w.reset(invalid)
         except ValueError:
