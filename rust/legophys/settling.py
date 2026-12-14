@@ -56,7 +56,11 @@ def audit(folder):
                                    np.linalg.norm(correction[window], axis=1).sum())),
               {k: round(x, 3) for k, x in loads.items() if abs(x) > .001})
     d, r = motion(poses[5000:])
-    print('final 10s bound mm', (d+21*r).max(), 'body96', (d+21*r)[:, 95].max())
+    bound = d + 21*r
+    tick, body = np.unravel_index(bound.argmax(), bound.shape)
+    print('final 10s bound mm', bound.max(), 'body96', bound[:, 95].max())
+    if not bound.max() < 0.1:
+        raise ValueError(f'body {body+1} moved {bound.max()} mm (bound) at {15.4+tick/500:.3f}s')
 
 
 if __name__ == '__main__':

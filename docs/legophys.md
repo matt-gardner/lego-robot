@@ -473,3 +473,5 @@ From 5.4 s successive translation maxima were 0.345, 0.0943, 0.0197,
 The predeclared final 10 s maximum translation plus 21 mm times angle
 was 0.000265 mm across all bodies (limit 0.1 mm), 0.000000498 mm for 96.
 This supports late settling, not exact immobility or a pass at 5.4 s.
+The audit exits nonzero with the worst body and timestamp if the final
+10 s motion bound reaches 0.1 mm.
