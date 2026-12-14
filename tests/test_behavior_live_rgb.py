@@ -348,6 +348,44 @@ def test_explicit_callback_required_no_provider_fallback():
         join_live_rgb(make_package(),None,render_profile=known_render_profile())
 
 
+@pytest.mark.parametrize("failed_slot", [0, 1, 2, 3])
+def test_callback_failure_propagates_once_without_retry_fallback_or_remaining_calls(failed_slot):
+    package = make_package()
+    before = deepcopy(package)
+    calls = []
+    failure = RuntimeError("synthetic callback failure, not a rendering result")
+
+    def callback(request):
+        calls.append(request["identity"]["slot"])
+        if calls[-1] == failed_slot:
+            raise failure
+        return dict(rgb=np.zeros((240, 320, 3), dtype=np.uint8),
+                    identity=deepcopy(request["identity"]))
+
+    with pytest.raises(RuntimeError) as caught:
+        join(package, callback)
+    assert caught.value is failure
+    assert calls == list(range(failed_slot + 1))
+    assert package == before
+
+
+def test_warmed_packaging_join_and_validation_need_no_image_or_profile_file_reads(monkeypatch):
+    package = make_package()  # Warm existing BaseCommand package imports first.
+    profile = known_render_profile()
+    callback = SyntheticCallback()
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("No file or stored-image fallback belongs in this connector")
+
+    monkeypatch.setattr("builtins.open", forbidden)
+    monkeypatch.setattr(Path, "read_bytes", forbidden)
+    monkeypatch.setattr(Path, "read_text", forbidden)
+    result = join_live_rgb(package, callback, render_profile=profile)
+    validate_joined_public_observation(result["joined_public_observation"])
+    assert len(callback.requests) == 4
+    assert result["reference_metadata"]["actual_rendering_verified"] is False
+
+
 @pytest.mark.parametrize("world,folder,contract_sha,expected",[
     ("seed-101","command-001","b2ecb83ca061f7b4a993ae4e787783ad898f872d57f98ebb629d2283931b56ac",7),
     ("seed-102","command-002","973b9c2b43c7e20db7bb9d3370a3486518d0084b4b086c99944721048ec5f88a",61),
