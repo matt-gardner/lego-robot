@@ -550,6 +550,32 @@ general grasp reliability, arm/static/generalized/physical-angular force
 accuracy, or hardware forces. Historical observational qualification scripts
 remain pinned to their historical native builds and are not new0.6 assertions.
 
+### Test-only original-law geometry elimination: numeric population, not task repair
+
+`rust/legophys/GEOMETRY_LINEAR_MODE_PLAN.md` (frozen69bf16f) and
+`GEOMETRY_LINEAR_MODE_OUTCOME.md` document a finite6x6 law-mode elimination
+implemented only under cfg(test), sourcea1a0767. Audited original rigid-contact
+geometry determines sliding/rolling directions for BOTH roles and BOTH signs;
+original response matrices, force cones, affine momentum and ONE unchanged
+native sweep decide acceptance. No geometry/operator regularization, forcedspin,
+root initializer, law/tolerance/force-limit change or longer iterative solve.
+
+The ONE frozen13-case cohort passes NUMERIC_ONLY: five hard real packets cost
+17charged block units each (not equal-flop PGS equivalents), native update norms
+≤2.436e-11; symmetric original no-op and seven analytic original-PGS controls
+also pass at unchanged1e-6. All four finite candidates are evaluated and only
+one admitted for each hard packet. Row-permutation/world-rotation velocity
+errors≤5.173e-12. The previously failed baseline-prelocal packet now passes this
+NUMERIC test, but every earlier failed cohort/task outcome remains preserved.
+Ordinary49tests pass in both default/python configurations (overlapping, not
+98unique tests); python has16ignored tests, including expensive/manual probes.
+
+No World integration, runtime wheel/adoption, task-slip rescue or calibrated
+force claim follows. The retained root still spins about[-3.08625,7.60604,.000155697]
+rad/s. Active collection remains unchanged04; next eligibility/degeneracy/law-mode
+falsifiers need a separate frozen phase before execution. Exact-native snapshot
+isolation remains mandatory; numeric row protocols are not World snapshots.
+
 ### Opt-in motion-window settlement (0.3)
 
 ```python
