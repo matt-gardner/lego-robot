@@ -271,6 +271,83 @@ impl World {
             })
             .min_by(|a, b| a.2.total_cmp(&b.2))
     }
+    // Current COM, velocity (mm, s), rotational plus linear energy (J).
+    fn pile_motion(&self) -> PyResult<Vec<[f64; 7]>> {
+        if !self.parts.is_empty() || self.robot.is_some() {
+            return Err(PyValueError::new_err("requires homogeneous arm-free pile"));
+        }
+        let center = tube::mass(&self.shape).local_com.cast::<f64>();
+        Ok(self
+            .poses
+            .iter()
+            .zip(&self.bodies)
+            .skip(1)
+            .map(|(p, b)| {
+                let x = p * center;
+                let v = b.velocity;
+                let ke = 0.5
+                    * arm::coupled::BRICK_KG
+                    * 1e-6
+                    * (v.norm_squared()
+                        + b.spin.dot(
+                            &(b.inverse_inertia
+                                .try_inverse()
+                                .expect("step pile before measuring motion")
+                                * b.spin),
+                        ));
+                [x.x, x.y, x.z, v.x, v.y, v.z, ke]
+            })
+            .collect())
+    }
+    fn fresh_depth_mm(&self) -> PyResult<(f64, usize, usize)> {
+        if !self.parts.is_empty() || self.robot.is_some() {
+            return Err(PyValueError::new_err("requires homogeneous arm-free pile"));
+        }
+        let shape = |i| if i == 0 { &self.table } else { &self.shape };
+        let boxes: Vec<_> = self
+            .poses
+            .iter()
+            .enumerate()
+            .map(|(i, p)| shape(i).compute_aabb(&p.cast()))
+            .collect();
+        let mut best = (0., 0, 0);
+        for b in 1..self.poses.len() {
+            for a in 0..b {
+                if !boxes[a].intersects(&boxes[b]) {
+                    continue;
+                }
+                let relative = self.poses[a].inv_mul(&self.poses[b]);
+                let hit = if a == 0 {
+                    table_overlap(shape(a), shape(b), &relative)
+                } else {
+                    deepest_contact(shape(a), shape(b), &relative)
+                };
+                if let Some((depth, _, _)) = hit {
+                    if depth > best.0 {
+                        best = (depth, a, b);
+                    }
+                }
+            }
+        }
+        Ok(best)
+    }
+    fn support_impulses(&self, id: usize) -> Vec<(usize, f64)> {
+        self.cache
+            .iter()
+            .filter_map(|(&(a, b), pair)| {
+                if id != a && id != b {
+                    return None;
+                }
+                let z = pair
+                    .manifolds
+                    .iter()
+                    .flat_map(|m| &m.points)
+                    .map(|p| p.data.z)
+                    .sum::<f64>();
+                Some(if id == a { (b, -z) } else { (a, z) })
+            })
+            .collect()
+    }
     fn save<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let data = bincode::serialize(self).map_err(|e| PyValueError::new_err(e.to_string()))?;
         Ok(PyBytes::new(py, &data))

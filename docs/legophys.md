@@ -461,3 +461,15 @@ poses exactly. Insertion depth was zero; subsequent pre-integration peak
 and maximum drift 0.409 mm (body 96), **above** the 0.1 mm target.
 Maximum final-second drift was 0.00555 mm. Stepping took 4.87 s and
 rendering/encoding 9.77 s. No contact or solver settings changed.
+
+`settling.py /tmp/pile-v3` verifies every published trace pose through 9 s
+and continues uninterrupted to 25.4 s. It prints one-second all-body
+translation and angle maxima, fresh post-correction geometry depths
+(not certified material distances), peak total kinetic energy, and body
+96 speed, COM correction path and vertical loads in brick weights.
+From 5.4 s successive translation maxima were 0.345, 0.0943, 0.0197,
+0.00299 and 0.0000724 mm. First to last second, peak KE fell from
+1.51e-6 to 1.07e-15 J and 96's correction path from 0.101 to 1.26e-12 mm.
+The predeclared final 10 s maximum translation plus 21 mm times angle
+was 0.000265 mm across all bodies (limit 0.1 mm), 0.000000498 mm for 96.
+This supports late settling, not exact immobility or a pass at 5.4 s.
