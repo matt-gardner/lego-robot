@@ -311,6 +311,14 @@ Drift maxima are sampled every 50 ms plus the endpoint. Legacy admission allowed
 0.734 mm/s final displacement speed; its `settled` label is not a no-creep claim.
 Residual speed at the end of the solid hold reaches 0.298 mm/s.
 
+A second unchanged 10-second hold from the solid endpoint still moves 49/100
+pieces more than 0.1 mm: translation p50/p90/p95/max is
+0.087/0.485/0.567/0.841 mm, with no piece above 1 mm. Its 489.4-second wall time
+is 0.0204x realtime; sampled peak penetration is 0.158 mm. Waiting longer reduces
+motion but does not establish a no-creep resting state. This supplemental hold
+uses the saved-state benchmark's 100 ms sampling and energy measurement, not a
+solver/contact intervention.
+
 The quick seating check uses the central underside tube, a 1.6 mm-high probe
 driven upward under a 0.05 N force limit, and a roof-overtravel check.
 The 2.3 mm-radius clearance cylinder enters both models (9.81 micrometre target
@@ -318,6 +326,18 @@ error); the snug 2.4 mm cylinder does not enter either. A polygonal stud extract
 from the unchanged source visual surface also fails at nominal zero clearance
 in both. Thus the cavity is retained, but full stud/clutch seating is **not
 qualified**, rather than a claimed success based only on the undersized probe.
+
+Both variants also pass the existing `qualify()` physical table-drop tests:
+three orientations, 4 mm nominal visual gap, three simulated seconds each.
+Solid final generalized velocity norms are at most 5.05e-8; maximum impact
+penetration is 0.267 mm. The original appears to penetrate just 0.00286 mm in
+that test because its 20 micrometre shell changes which 1 ms timestep first
+detects contact. Expanding its start bounds by that shell offset to match the
+actual exterior/table gap produces the same 0.267 mm peak in all three
+orientations, without changing physics options. This controls the impact-phase
+artifact rather than interpreting it as a 93x geometry regression. Only the
+physical runs from `qualify()` are used: its hardcoded shell-specific cavity
+attestations are not applicable to solids.
 
 Stock CoACD at 0.5 mm concavity generated 73 hulls in 109.5 seconds, but blocked
 even the 2.3 mm clearance probe: do not use that candidate. A 50 micrometre

@@ -1,0 +1,231 @@
+{
+  "scope": "Existing qualify() physical 4 mm table drops, three orientations, 3 seconds each. Hardcoded shell-specific geometry attestations in qualify() are not used for the solid variant.",
+  "runs": {
+    "before": {
+      "mujoco_version": "3.17.0",
+      "collision_geom_count": 700,
+      "loadable": true,
+      "finite_dynamics": true,
+      "settling_runs": [
+        {
+          "initial_quaternion": [
+            1,
+            0,
+            0,
+            0
+          ],
+          "duration_s": 3,
+          "initial_qpos": [
+            0.0,
+            0.0,
+            0.013600000000000001,
+            1.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "initial_bbox_table_gap_m": 0.004,
+          "steps": 3000,
+          "wall_seconds": 0.7868061250046594,
+          "maximum_table_contacts": 312,
+          "final_table_contacts": 312,
+          "final_velocity_norm": 3.6947968782359603e-09,
+          "table_contact_steps": 2972,
+          "max_penetration_m": 2.8596769428309303e-06,
+          "final_qpos": [
+            -2.6022147644617446e-13,
+            -2.55320390043947e-14,
+            0.009619999476839216,
+            1.0,
+            -6.843238212864937e-15,
+            5.611533552031706e-12,
+            1.5855706522027887e-16
+          ]
+        },
+        {
+          "initial_quaternion": [
+            0.7071067811865476,
+            0.7071067811865476,
+            0,
+            0
+          ],
+          "duration_s": 3,
+          "initial_qpos": [
+            0.0,
+            0.0,
+            0.012000000000000002,
+            0.7071067811865476,
+            0.7071067811865476,
+            0.0,
+            0.0
+          ],
+          "initial_bbox_table_gap_m": 0.004,
+          "steps": 3000,
+          "wall_seconds": 0.20637262500531506,
+          "maximum_table_contacts": 6,
+          "final_table_contacts": 6,
+          "final_velocity_norm": 1.7415518422826526e-08,
+          "table_contact_steps": 2972,
+          "max_penetration_m": 2.859600946908024e-06,
+          "final_qpos": [
+            3.2602770545749315e-10,
+            -3.2570548874102705e-09,
+            0.008019987244460345,
+            0.7071066374726247,
+            0.707106924900441,
+            1.4354198910061518e-08,
+            -1.4353032061030591e-08
+          ]
+        },
+        {
+          "initial_quaternion": [
+            0,
+            1,
+            0,
+            0
+          ],
+          "duration_s": 3,
+          "initial_qpos": [
+            0.0,
+            0.0,
+            0.0056,
+            0.0,
+            1.0,
+            0.0,
+            0.0
+          ],
+          "initial_bbox_table_gap_m": 0.004,
+          "steps": 3000,
+          "wall_seconds": 0.9353445409942651,
+          "maximum_table_contacts": 384,
+          "final_table_contacts": 384,
+          "final_velocity_norm": 3.653621570505416e-10,
+          "table_contact_steps": 2972,
+          "max_penetration_m": 2.8599954551487964e-06,
+          "final_qpos": [
+            1.5402582327385578e-09,
+            -2.1649308732847402e-09,
+            0.0016199998328708944,
+            2.8485022418327085e-16,
+            0.9999999999999998,
+            7.155592351961246e-14,
+            5.549267966862877e-13
+          ]
+        }
+      ]
+    },
+    "layered": {
+      "mujoco_version": "3.17.0",
+      "collision_geom_count": 61,
+      "loadable": true,
+      "finite_dynamics": true,
+      "settling_runs": [
+        {
+          "initial_quaternion": [
+            1,
+            0,
+            0,
+            0
+          ],
+          "duration_s": 3,
+          "initial_qpos": [
+            0.0,
+            0.0,
+            0.013600000000000001,
+            1.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "initial_bbox_table_gap_m": 0.004,
+          "steps": 3000,
+          "wall_seconds": 0.5271910000010394,
+          "maximum_table_contacts": 204,
+          "final_table_contacts": 204,
+          "final_velocity_norm": 3.5714203730107024e-08,
+          "table_contact_steps": 2971,
+          "max_penetration_m": 0.00026735039776788587,
+          "final_qpos": [
+            4.872722891194265e-13,
+            -1.0024393037789807e-13,
+            0.009600000091725791,
+            1.0,
+            8.324453221621429e-11,
+            3.067425221371637e-12,
+            -3.6891337225532534e-15
+          ]
+        },
+        {
+          "initial_quaternion": [
+            0.7071067811865476,
+            0.7071067811865476,
+            0,
+            0
+          ],
+          "duration_s": 3,
+          "initial_qpos": [
+            0.0,
+            0.0,
+            0.012000000000000002,
+            0.7071067811865476,
+            0.7071067811865476,
+            0.0,
+            0.0
+          ],
+          "initial_bbox_table_gap_m": 0.004,
+          "steps": 3000,
+          "wall_seconds": 0.1989792920066975,
+          "maximum_table_contacts": 12,
+          "final_table_contacts": 12,
+          "final_velocity_norm": 4.648838358177382e-10,
+          "table_contact_steps": 2971,
+          "max_penetration_m": 0.00026735039164265165,
+          "final_qpos": [
+            -7.457061135483159e-13,
+            -3.1868275180563404e-12,
+            0.007999995179617077,
+            0.7071067810490825,
+            0.7071067813240126,
+            -4.993297741492824e-13,
+            4.991468221540915e-13
+          ]
+        },
+        {
+          "initial_quaternion": [
+            0,
+            1,
+            0,
+            0
+          ],
+          "duration_s": 3,
+          "initial_qpos": [
+            0.0,
+            0.0,
+            0.0056,
+            0.0,
+            1.0,
+            0.0,
+            0.0
+          ],
+          "initial_bbox_table_gap_m": 0.004,
+          "steps": 3000,
+          "wall_seconds": 0.23737350000010338,
+          "maximum_table_contacts": 32,
+          "final_table_contacts": 32,
+          "final_velocity_norm": 5.048927907799184e-08,
+          "table_contact_steps": 2971,
+          "max_penetration_m": 0.00026734995958060525,
+          "final_qpos": [
+            -1.349319809417076e-12,
+            -3.921496854072445e-12,
+            0.0015999980085042783,
+            7.357453649045683e-11,
+            1.0,
+            -9.189747202046082e-13,
+            2.1601503366324415e-11
+          ]
+        }
+      ]
+    }
+  }
+}
