@@ -101,6 +101,7 @@ pub(crate) struct Robot {
     pub contacts: Vec<(usize, usize, f64)>,
     pub target: usize,
     origin: Pose,
+    wrist_goal: f64,
     hold: Option<Pose>,
     pub slip: f64,
 }
@@ -177,6 +178,7 @@ impl Robot {
             contacts: vec![],
             target,
             origin,
+            wrist_goal: q[4],
             hold: None,
             slip: 0.,
         };
@@ -213,6 +215,7 @@ impl Robot {
             robot.target = i;
             robot.origin = poses[i];
             robot.q = q;
+            robot.wrist_goal = q[4];
             robot.base = base;
         } else if !original {
             robot.clear_approach(poses, brick);
@@ -256,6 +259,7 @@ impl Robot {
             contacts: vec![],
             target: 0,
             origin: Pose::identity(),
+            wrist_goal: q[4],
             hold: None,
             slip: 0.,
         }
@@ -359,10 +363,9 @@ impl Robot {
                 self.origin.translation.z + GRIP_HEIGHT + height,
             );
             goal[0] = 0.;
-            goal[4] = self.origin.rotation.euler_angles().2 - HALF_PI + 0.048679515;
+            goal[4] = self.wrist_goal;
             goal[5] = 0.04 - 0.035 * smooth((t - 1.25) / 0.55);
             if self.original {
-                goal[4] = self.origin.rotation.euler_angles().2 + HALF_PI + 0.048679515;
                 goal[5] = 0.09 - 0.094 * smooth((t - 1.25) / 0.55);
             }
         }

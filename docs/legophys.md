@@ -297,9 +297,11 @@ retain the original lift/slip assertions (both currently fail):
   slip 0.38834 mm, arm/pile overlap 0.02130/0.02189 mm in 2.85 s wall.
 * `--primitives --accessible --pick PATH_TO_SO101_XML` minimizes the
   approach cost across upright candidates and both jaw orientations.
-  It selects 67 (cost 0.0075) but loses contact, terminal displacement
-  -0.326 mm, arm/pile overlap 0.02988/0.02829 mm in 10.26 s wall.
-  Approach clearance alone does not establish grasp quality.
+  It selects 67 (cost 0.0075). Before the wrist fix the controller always
+  commanded the negative yaw branch regardless of selection and lost
+  contact. Holding the selected wrist goal instead lifts 64.782 mm with
+  arm/pile overlap 0.02724/0.02724 mm in 9.08 s wall. Slip 0.276 mm
+  still exceeds 0.1 mm.
 
 `--audit` emits `warm` and `row` records before and after solving. Capture
 stdout and run `python rust/legophys/audit_contacts.py LOG BODY START STOP`
@@ -312,7 +314,7 @@ Unknown feature IDs can match one another; ID equality alone proves little.
   1256 had nearby witnesses. None were within 0.05 mm of the roof seam.
   The fixed jaw contacted the roof box side and wall, the other jaw the
   opposite wall. Blanket cache loss does not explain the 0.388 mm slip.
-* Accessible 67 [850,1250): all 659 fixed-jaw samples were on stud 10's
+* Before the wrist fix, accessible 67 [850,1250): all 659 fixed-jaw samples were on stud 10's
   top (518 warm), all 250 moving-jaw samples on end wall 4 (245 warm).
   These surfaces do not form an opposing pinch.
 * Worst drifter 81: tube 5 against 28 had 195/200 warm, 196 nearby despite
