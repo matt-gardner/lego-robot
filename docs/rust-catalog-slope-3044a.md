@@ -35,7 +35,27 @@ of all37 prior slope proof members and all3048b source/CAD/mutation controls.
 The candidate has6 disjoint cells/36 original triangles and exact volume6592LDU³.
 Fresh source-only geometry, then a separate actual
 originalRust0.4 fulltensor/fullbounds4mm3s upright tabletop drop and preview,
-are required. This implementation-stage document asserts no native result.
+are required.
+
+## Separate original0.4 bounded result
+
+Source checkpoint`fd844b3b1e60f4324e23deb6caa57b89d3696713` first staged only
+geometry in`DATA/outputs/rust-catalog-v2/slope-source-core-031`(1.68s).
+Separate fresh`slope-release-032` then passed actual3044a native import,
+mass/COM/full tensor/full-bounds4mm placement/3s upright drop/preview(1.87s).
+Binary remains0.4.0,
+`a84140d31df80ab7aea0ecea7f6270753ec715b8e69b4cc51797691c8dca2177`.
+Terminal table gap was-4.999618613281583µm. Read-only
+`checkpoint-slope-3044a.json` SHA256
+`067c3edd3b588bfd16cccc0d4d937f000cd31b8927e87c93fa3b99883016cd87`
+pins source/producer/asset/native/preview and the original-source full tensor.
+`DATA` means`/mnt/dockyard/lego-robot-data`.
+
+This adds the TWELFTH actual canonical base, not another source-only runtime ID.
+All1529sourceproof/73source-onlynativechecked/80Rustrequested/1456untested
+counts remain unchanged. Literal catalog census finds ZERO declared variants
+for3044a; there is no print/alias cohort to manufacture.3044b remains unsupported
+with its actual stadium AND ribs pending complete own-source implementation.
 
 Original120s/2048MiB worker,43sample/axis and<=500cell preview limits stay intact.
 Nominal uniform ABS1050kg/m³ and friction0.5 are unmeasured assumptions. There
