@@ -56,16 +56,22 @@ of object pose/outcome; they are not robot trajectories or scripted experts.
    appearance/state or advancing physics; it is never training RGB.
    Optional `so101.rust_camera_pixel_support` measures an explicitly LM-selected
    actual RGB-D pixel against the frozen destination; it never chooses a pixel,
-   motor action or private object pose. NEW calls use support schema v2: teacher
-   act rehashes required camera-metadata, wrist, depth and destination-command
-   pins before publishing intent, and requires the destination reference to be
-   the one unambiguous CURRENT open command (not a valid older command). Missing
-   pins, changed files, wrong/ambiguous commands and legacy v1 support are
-   rejected. Historical first PLACE decision025 predates the binding hook
-   (wrapper from8004287); its manual support has tool-history provenance,
+   motor action or private object pose. NEW calls use support schema v3: integer
+   pixel indices are converted to their actual raster centers `[i+.5,j+.5]`
+   BEFORE continuous-UV unprojection. V1/V2 had a half-pixel index/center
+   approximation and remain immutable under their original math. General
+   `unproject_pixel` is unchanged; direct `camera_pixel` callers use normalized
+   continuous sample centers themselves. Teacher act rehashes required
+   camera-metadata, wrist, depth and destination-command pins before publishing
+   intent, and requires the destination reference to be the one unambiguous
+   CURRENT open command (not a valid older command). Missing pins, changed
+   files, wrong/ambiguous commands, bad center coordinates and legacy support
+   are rejected. Historical first PLACE decision025 predates the binding
+   hook (wrapper from8004287); its manual support has tool-history provenance,
    NOT a creation-time software hash binding. Later026–028 bind support-file SHA
    under aa3e944 but predate full-input rechecks (as does initial PUSH032).
-   Those records stay unchanged; v2 pins are never retroactively invented for them.
+   Those records stay unchanged; no later-version pins or center coordinates
+   are retroactively invented for them.
 4. Enable `record_release_geometry:true` in arguments for **all PUSH decisions**
    and the final sustained GRASP/PLACE verification decisions. This read-only
    observer records actual compiled-cell/table-plane gap and conservative

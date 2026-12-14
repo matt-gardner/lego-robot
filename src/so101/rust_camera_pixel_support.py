@@ -15,21 +15,22 @@ import numpy as np
 from so101.rust_demonstrations import digest, write_new
 from so101.rust_wrist_labels import project_world, unproject_pixel
 
-SUPPORT_SCHEMA = 'lm-selected-rgbd-action-support-v2'
+SUPPORT_SCHEMA = 'lm-selected-rgbd-action-support-v3'
 
 
 def validate_support(root, support_path, observed_frame, native_tick):
-    """Fail closed before motor intent publication; v1 artifacts are historical only."""
+    """Fail closed before motor intent; v1/v2 remain historical under their original math."""
     root, support_path = root.resolve(), support_path.resolve()
     if not support_path.is_relative_to(root):
         raise ValueError('pixel support must be an immutable artifact inside this run')
     support = json.loads(support_path.read_text())
     required = {'schema', 'source_frame', 'native_tick', 'source_metadata_sha256',
-                'source_wrist_sha256', 'depth_sha256', 'frozen_destination_command'}
+                'source_wrist_sha256', 'depth_sha256', 'frozen_destination_command',
+                'selected_visible_object_pixel_xy', 'sample_center_uv_px'}
     if required-set(support):
-        raise ValueError('pixel support missing required full pins; regenerate NEW v2 support from fresh image')
+        raise ValueError('pixel support missing required full pins; regenerate NEW v3 support from fresh image')
     if support['schema'] != SUPPORT_SCHEMA:
-        raise ValueError('legacy pixel support is historical only; regenerate NEW v2 support from fresh image')
+        raise ValueError('legacy pixel support is historical only; regenerate NEW v3 support from fresh image')
     if support['source_frame'] != observed_frame or support['native_tick'] != native_tick:
         raise ValueError('pixel support does not match the freshly inspected state')
     metadata_path = root/f'{observed_frame}.json'
@@ -38,6 +39,13 @@ def validate_support(root, support_path, observed_frame, native_tick):
     metadata = json.loads(metadata_path.read_text())
     if metadata['tick'] != native_tick:
         raise ValueError('pixel support camera metadata is not the current native tick')
+    index = np.asarray(support['selected_visible_object_pixel_xy'])
+    center = np.asarray(support['sample_center_uv_px'], dtype=float)
+    if (index.shape != (2,) or not np.issubdtype(index.dtype, np.integer)
+            or center.shape != (2,) or not np.array_equal(center, index+.5)
+            or np.any(index < 0) or index[0] >= metadata['camera']['width']
+            or index[1] >= metadata['camera']['height']):
+        raise ValueError('pixel support must use integer indices and their actual pixel-center UV')
     for key, name, expected in (
         ('wrist', 'wrist image', support['source_wrist_sha256']),
         ('depth', 'depth', support['depth_sha256']),
@@ -81,13 +89,18 @@ def pixel_support(root, observed_frame, selected_pixel_xy, command_folder, outpu
     destination = command['destination_world_m']
     if destination is None:
         raise ValueError('command has no frozen LM-selected destination')
-    point = unproject_pixel(metadata['camera'], pixel, distance)
+    # Depth[i,j] is measured along the raster ray through (j+.5,i+.5).
+    # unproject_pixel consumes continuous UV and must not add another half pixel.
+    sample_center = pixel.astype(float)+.5
+    point = unproject_pixel(metadata['camera'], sample_center, distance)
     delta = np.asarray(destination)-point
     _, projected, optical_depth = project_world(metadata['camera'], destination)
     record = dict(schema=SUPPORT_SCHEMA,
         source_frame=observed_frame, native_tick=metadata['tick'], time_s=metadata['time_s'],
         source_metadata_sha256=digest(metadata_path), source_wrist_sha256=metadata['wrist_sha256'],
         depth_sha256=digest(depth_path), selected_visible_object_pixel_xy=pixel.tolist(),
+        sample_center_uv_px=sample_center.tolist(),
+        pixel_coordinate_convention='selected integer indices; raster centers index+0.5; continuous UV from top-left',
         selected_visible_object_pixel_depth_m=distance,
         frozen_destination_command=dict(path=str(command_path), sha256=digest(command_path)),
         destination_projected_uv_px=projected.tolist(), destination_optical_depth_m=float(optical_depth),
@@ -102,7 +115,8 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--root', type=Path, required=True)
     p.add_argument('--observed-frame', required=True)
-    p.add_argument('--selected-pixel-xy', type=int, nargs=2, required=True)
+    p.add_argument('--selected-pixel-xy', type=int, nargs=2, required=True,
+                   help='zero-based raster indices; actual continuous sample center is index+0.5')
     p.add_argument('--command-folder', type=Path, required=True)
     p.add_argument('--output', type=Path, required=True)
     args = p.parse_args(argv)
