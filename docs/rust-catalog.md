@@ -1,7 +1,9 @@
 # Rust catalog staging v1 (retained historical evidence)
 
-For the opt-in structural-family decoder, full source-only closure inventory and
-Rust 0.4 evidence, see [rust-catalog-structural.md](rust-catalog-structural.md).
+For the current optional-component hollow-shell decoder and Rust 0.4 evidence,
+see [rust-catalog-hollow.md](rust-catalog-hollow.md). The retained stud-required
+pilot and full original source-only closure inventory are in
+[rust-catalog-structural.md](rust-catalog-structural.md).
 The retained pinned pilot is documented in
 [rust-catalog-source-v2.md](rust-catalog-source-v2.md). V2 does not rewrite or
 aggregate the immutable v1 releases or their failures. The v1 commands and
