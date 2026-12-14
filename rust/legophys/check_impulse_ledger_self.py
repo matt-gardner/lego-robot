@@ -18,11 +18,13 @@ from legophys.mjcf_scene import load
 
 import check_mjcf
 from check_api import state
+from arm_impulse_balance import frozen_arm_balance
 
 
 def check(trace, output):
     examples = []
     intervals = []
+    balances = []
 
     class PairedWorld:
         def __init__(self, off, on):
@@ -32,6 +34,7 @@ def check(trace, output):
             return getattr(self.on, name)
 
         def step(self, count):
+            frames, dq = self.on.arm_poses(), self.on.joint_velocities()
             off_peak, on_peak = self.off.step(count), self.on.step(count)
             assert off_peak == on_peak
             assert state(self.off) == state(self.on)
@@ -43,6 +46,10 @@ def check(trace, output):
             assert ledger['arm_final_pass_observed'] and not ledger['dropped_records']
             assert not ledger['full_arm_momentum_complete']
             assert not ledger['static_reaction_impulses_complete']
+            assert count == 1  # Frozen operator is for this ONE native interval.
+            balance = frozen_arm_balance(frames, dq, self.on.joint_velocities(), ledger)
+            assert balance['frozen_operator_residual_norm_nms'] < 1e-12
+            balances.append(balance)
             rows = [r for r in ledger['pairs'] if r['producer'] == 'arm_self_native_solver']
             for row in rows:
                 assert row['a']['kind'] == row['b']['kind'] == 'arm'
@@ -71,9 +78,11 @@ def check(trace, output):
                   fresh_worlds_only=True, exact_observer_on_off_physical_contact_state=True,
                   foreign_snapshot_input=False, mj_step_forbidden=True,
                   self_link_zero_not_static_body_zero=True,
-                  self_rows=len(examples), intervals=intervals, example=examples[0])
+                  self_rows=len(examples), intervals=intervals, example=examples[0],
+                  frozen_operator_arm_balances=balances)
     output.write_text(json.dumps(result, indent=2, allow_nan=False)+'\n')
-    print(json.dumps({k: v for k, v in result.items() if k != 'example'}))
+    print(json.dumps({**{k: v for k, v in result.items() if k not in ('example', 'frozen_operator_arm_balances')},
+                      'maximum_frozen_operator_arm_residual_nms': max(v['frozen_operator_residual_norm_nms'] for v in balances)}))
 
 
 if __name__ == '__main__':

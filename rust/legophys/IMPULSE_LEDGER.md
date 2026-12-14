@@ -182,6 +182,38 @@ Use the exact public physical/contact/load signatures. All saved continuation
 snapshots belong to this exact build only; never use cross-build restore for a
 noninterference test.
 
+## Independent frozen generalized-arm operator check (test only)
+
+`arm_impulse_balance.py` independently reconstructs final contact generalized
+impulses from the pre-step world joint axes and actual shared application points:
+`Q = sum(Jv.T * signed_linear_impulse + Jw.T * signed_pure_couple)`.
+It checks the prepare-time native numerical operator:
+
+`M0 * (dq_after - dq_before - sum(recorded_joint_correction_dq))`
+`= motor_impulse - aggregate_bias_impulse + Q_final`.
+
+This subtracts ALL recorded stabilization delta-dq, INCLUDING pair-represented
+coupled repairs, and excludes late repair pairs from `Q_final`; otherwise the
+same change would be counted twice or mapped through the wrong geometry/M(q).
+It does NOT convert these delta-dq changes into physical stabilization forces,
+derive opposite static reactions, prove full physical arm momentum conservation
+or change any completeness flag. `M0` is frozen at prepare, not `M(q_after)`.
+
+`check_arm_impulse_balance.py` checks analytic linear/couple contributions, world
+translation invariance, shared-upstream self-contact virtual work, and five
+negative controls: reversed impulse/couple sign, omitted couple, double-final
+counting, missing dq correction and arm-link0/static-body0 alias. Every corruption
+is detected by an independently nonzero residual. The real self-contact fixture
+also checks both arm endpoints numerically, not just endpoint labels.
+
+On cb762, all32600 actual004 intervals close the frozen operator with maximum
+8.38e-17Nm*s residual across55313 final arm rows, including7020 nonzero-couple
+intervals and13566 joint-change records. Fourteen sampled grasp intervals,
+including1265/66/67, close within3.36e-17Nm*s; all5000 original public tick records
+and the original0.239003mm slip FAIL remain unchanged. Five paired real
+self/exclusion/mask/static-wall fixtures close within2.72e-20Nm*s. No new native,
+force-accounting scope, settings or runtime adoption is included.
+
 ## Recording/readout cost (native-only supplemental measurement)
 
 `benchmark_impulse_ledger.py` interleaves three fresh subprocess trials per mode
