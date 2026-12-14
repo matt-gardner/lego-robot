@@ -354,3 +354,47 @@ Evidence: `outputs/solid_brick_v1/after-100/{result.json,pile.png}`,
 The inspected pile render uses an explicitly bounded render-only model extent;
 initial inactive bodies otherwise leave automatic near clipping beyond the
 close camera. This does not change physics.
+
+## Experimental whole-catalog conversion
+
+`so101.solid_collision_catalog` builds a separate, explicitly experimental
+catalog; it never replaces the source. The current source manifest has 24,985
+entries, but only 5,538 existing MJCF templates (4,763 previously verified and
+775 previously unavailable). Entries without templates are listed as unsupported
+rather than fabricated. Source physics-qualification status, authors, licenses
+and dependency attribution remain visible.
+
+Exact layered decomposition now selects a prismatic source Z, Y or X axis,
+returning every solid in the original body frame. This covers sideways-extruded
+parts without baking a part-specific feature list into the converter.
+Section endpoints are welded by at most 0.1 micrometre: source primitive joins
+otherwise leave measured 1 picometre to 56 nanometre cracks that make an entire
+closed bore look topologically open. This bounded numerical repair is included
+in the fidelity metadata; exact prismatic reconstruction is subject to it.
+Nonprismatic parts use 0.2 mm midpoint slabs, retrying at 0.1 and 0.05 mm if
+sampled fidelity checks fail. Conservative source-section checks reject open
+boundaries that could silently fill cavities; internal cut faces may be ignored
+only when both sides remain material at the tested points.
+
+Publication gates check convex partition symmetric difference, sampled section
+boundary error <=0.1 mm, sampled reference-volume error <=1%, and source/solid
+hole-count parity. Nonprismatic reference volume uses two-point Gauss sections
+within each interval. These are **sampled**, not certified maximum-error checks.
+Per-part budgets are 50,000 source triangles, 4,000 solids, 512 layers and
+90 wall seconds. Rejections/timeouts retain explicit reasons and any completed
+candidate metadata; there is no whole-part-hull fallback.
+
+The batch uses one worker, checkpoints per-part receipts and supports `--resume`
+only when source/configuration/converter hashes still match. An interrupted,
+unreceipted part directory requires inspection rather than being overwritten.
+`converted-exact` / `converted-approximate` mean geometry compilation and these
+checks passed, **not** new physics, grasp or clutch qualification.
+
+```bash
+uv run --frozen --extra collision python -m so101.solid_collision_catalog \
+  --catalog /Library/MgardnerWeb/private/data/lego-robot-data/lego-canonical/pieces/catalog.json \
+  --output /Library/MgardnerWeb/private/data/lego-robot-data/lego-canonical/collision-catalogs/section-solids-v1-20261213
+```
+
+Final catalog coverage, unsupported inventory and diverse-part gallery results
+will be recorded after this versioned conversion completes.

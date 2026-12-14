@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from scipy.spatial import ConvexHull
 
-from so101.layered_collision import solid_layers
+from so101.layered_collision import section_polygons, solid_layers
 from so101.solid_collision import repair_t_junctions, replace_collision_geometry
 from so101.solid_pile_benchmark import pile_xml, seating_check
 
@@ -41,6 +41,61 @@ def test_nonprismatic_shapes_are_explicitly_approximate_and_slice_bounded():
     assert not receipt["exact_prismatic_layers"]
     assert receipt["layers"] == 10
     assert sum(ConvexHull(hull).volume for hull in hulls) == pytest.approx(1 / 6, abs=.001)
+    assert receipt["fidelity"]["relative_volume_error"] == pytest.approx(.0025)
+
+
+def test_ambiguous_open_section_is_rejected_instead_of_filling_it():
+    triangles = np.concatenate([
+        box_triangles([0, 0, 0], [3, 3, 1]),
+        box_triangles([1, 1, 0], [2, 2, 1])[2:, ::-1],
+    ])
+    with pytest.raises(ValueError, match="Open source section"):
+        section_polygons(triangles, .5)
+
+
+def test_internal_cut_face_does_not_change_closed_material_union():
+    triangles = np.concatenate([
+        box_triangles([0, 0, 0], [3, 3, 1]),
+        np.array([[[1., 1, 0], [2, 1, 0], [1, 1, 1]]]),
+    ])
+    assert sum(p.area for p in section_polygons(triangles, .5)) == pytest.approx(9.)
+
+
+def test_numeric_primitive_join_cracks_do_not_erase_a_real_cavity():
+    inner = box_triangles([.001, .001, 0], [.002, .002, .001])[:, ::-1].copy()
+    inner[:2, :, 0] += 5e-8
+    triangles = np.concatenate([box_triangles([0, 0, 0], [.003, .003, .001]), inner])
+    polygons = section_polygons(triangles, .0005)
+    assert sum(len(p.interiors) for p in polygons) == 1
+    assert sum(p.area for p in polygons) == pytest.approx(8e-6, rel=1e-5)
+
+
+def test_nonvertical_prismatic_axis_returns_hulls_in_original_part_frame():
+    points = np.array([[x, y, z] for y in (0, .002)
+                       for x, z in ((0, 0), (.001, 0), (0, .001))])
+    triangles = points[ConvexHull(points).simplices].copy()
+    centre = points.mean(axis=0)
+    for triangle in triangles:
+        normal = np.cross(triangle[1] - triangle[0], triangle[2] - triangle[0])
+        if normal @ (triangle.mean(axis=0) - centre) < 0:
+            triangle[[1, 2]] = triangle[[2, 1]]
+    hulls, receipt = solid_layers(triangles)
+    assert receipt["axis"] == "source Y"
+    assert receipt["exact_prismatic_layers"]
+    assert receipt["layers"] == 1
+    combined = np.concatenate(hulls)
+    np.testing.assert_array_equal(combined.min(axis=0), points.min(axis=0))
+    np.testing.assert_array_equal(combined.max(axis=0), points.max(axis=0))
+    assert sum(ConvexHull(hull).volume for hull in hulls) == pytest.approx(ConvexHull(points).volume)
+
+
+def test_decomposition_budgets_reject_excess_work_without_publishing_a_hull():
+    triangles = np.concatenate([box_triangles([0, 0, 0], [1, 1, 1]),
+                                box_triangles([0, 0, 2], [1, 1, 3])])
+    with pytest.raises(ValueError, match="Layer budget"):
+        solid_layers(triangles, maximum_layers=1)
+    with pytest.raises(ValueError, match="Solid budget"):
+        solid_layers(triangles, maximum_solids=1)
 
 
 def test_t_junction_split_keeps_original_surface_plane():
