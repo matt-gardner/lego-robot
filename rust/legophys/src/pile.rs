@@ -239,7 +239,11 @@ fn run(shape: &SharedShape, tape: &Value, push: bool) -> Vec<u64> {
             if let Some(r) = &robot {
                 println!("worst (link, body, subshape, time) {:?}", r.worst);
                 if !r.legacy {
-                    assert!(r.depth < 0.1, "excessive arm penetration");
+                    assert!(
+                        r.depth < 0.05 && depth < 0.05,
+                        "arm {} pile {depth} mm",
+                        r.depth
+                    );
                 }
                 if r.original && !r.legacy {
                     assert!(
@@ -268,7 +272,24 @@ fn run(shape: &SharedShape, tape: &Value, push: bool) -> Vec<u64> {
             -9810. * V::z(),
             robot.as_mut().map(|r| (r, (step - hold) as f64 * dt)),
         );
-        if sample {
+        if sample || robot.is_some() {
+            if robot.is_some() && peak > depth && peak > 0.04 {
+                for (&pair, data) in &cache {
+                    if data
+                        .manifolds
+                        .iter()
+                        .flat_map(|m| m.points.iter())
+                        .any(|p| p.dist == -peak)
+                    {
+                        eprintln!(
+                            "pile {:.3}s {:?} {} mm",
+                            (step - hold) as f64 * dt,
+                            pair,
+                            peak
+                        );
+                    }
+                }
+            }
             depth = depth.max(peak);
         }
     }
@@ -298,6 +319,31 @@ fn run(shape: &SharedShape, tape: &Value, push: bool) -> Vec<u64> {
         depth
     );
     trace
+}
+
+fn table_overlap(
+    table: &SharedShape,
+    shape: &SharedShape,
+    relative: &Isometry3<f64>,
+) -> Option<(f64, V, rapier3d::na::Point3<f64>)> {
+    let slab = table.as_cuboid()?;
+    let top = f64::from(slab.half_extents.z);
+    let mut best = None;
+    let mut z = top;
+    for (local, part) in shape.as_compound()?.shapes() {
+        let pose = relative * local.cast::<f64>();
+        for vertex in part.as_convex_polyhedron()?.points() {
+            let p = pose * vertex.cast::<f64>();
+            if p.z < z
+                && p.x.abs() < f64::from(slab.half_extents.x)
+                && p.y.abs() < f64::from(slab.half_extents.y)
+            {
+                z = p.z;
+                best = Some((top - z, V::z(), p));
+            }
+        }
+    }
+    best
 }
 
 fn advance(
@@ -344,6 +390,15 @@ fn advance(
                     &mut pair.workspace,
                 )
                 .unwrap();
+            if robot.as_ref().is_some_and(|(r, _)| !r.legacy) {
+                refresh_deep_pair(
+                    shape_at(a),
+                    shape,
+                    &transforms[a].inv_mul(&transforms[b]),
+                    &mut pair.manifolds,
+                    &mut pair.workspace,
+                );
+            }
             let mut deepest = 0.;
             let mut push = V::zeros();
             for (mi, m) in pair.manifolds.iter_mut().enumerate() {
@@ -379,25 +434,45 @@ fn advance(
     if let Some((r, t)) = robot.as_mut() {
         r.prepare(*t, dt, poses, bodies, table, shape, center);
         let legacy = r.legacy;
-        solve_with(
-            bodies,
-            &mut contacts,
-            if legacy && !r.contacts.is_empty() {
-                80
-            } else {
-                24
-            },
-            1e-6,
-            true,
-            |b| r.sweep(b),
-        );
+        let mut touched = vec![false; bodies.len()];
+        r.mark_dynamic_contacts(&mut touched);
+        let coupled = contacts
+            .iter()
+            .any(|c| touched[c.pair[0]] || touched[c.pair[1]]);
+        if coupled || legacy {
+            solve_with(
+                bodies,
+                &mut contacts,
+                if legacy && !r.contacts.is_empty() {
+                    80
+                } else {
+                    24
+                },
+                1e-6,
+                true,
+                |b| r.sweep(b),
+            );
+        } else {
+            // No dynamic body belongs to both constraint sets. Each can
+            // terminate on its own residual without waking the other set.
+            solve(bodies, &mut contacts, 24, 1e-6);
+            solve_with(bodies, &mut [], 24, 1e-6, false, |b| r.sweep(b));
+        }
         if !legacy && !r.contacts.is_empty() {
-            // A light brick between two actuated jaws needs many more local
-            // sweeps than the rest of the pile to transmit the pinch force.
-            let mut touched = vec![false; bodies.len()];
-            for &(_, b, _) in &r.contacts {
-                if b != 0 {
-                    touched[b] = true;
+            // Include the entire dynamic load path, never connecting islands
+            // through the static tabletop.
+            loop {
+                let mut changed = false;
+                for c in &contacts {
+                    let [a, b] = c.pair;
+                    if a != 0 && touched[a] != touched[b] {
+                        touched[a] = true;
+                        touched[b] = true;
+                        changed = true;
+                    }
+                }
+                if !changed {
+                    break;
                 }
             }
             let indices: Vec<_> = contacts
@@ -427,7 +502,77 @@ fn advance(
     }
     if let Some((r, _)) = robot {
         if !r.legacy {
-            r.project_updated_geometry(poses, shape, table);
+            // Refresh constraints after integration. Each correction can
+            // close a different gap, including gaps to bricks not previously
+            // in the loaded island. Iterate until the contact graph settles.
+            let mut dirty: Vec<_> = poses
+                .iter()
+                .zip(&transforms)
+                .map(|(p, old)| {
+                    let delta = old.inv_mul(&p.cast());
+                    delta.translation.vector.norm()
+                        + delta.rotation.angle() * shape.compute_local_aabb().extents().norm()
+                        > 0.01
+                })
+                .collect();
+            for pass in 0..48 {
+                let mut changed = vec![false; poses.len()];
+                let mut bounds: Vec<_> = poses
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| shape_at(i).compute_aabb(&p.cast()))
+                    .collect();
+                for b in 1..poses.len() {
+                    for a in 0..b {
+                        if !(dirty[a] || dirty[b]) || !bounds[a].intersects(&bounds[b]) {
+                            continue;
+                        }
+                        let relative = poses[a].inv_mul(&poses[b]);
+                        let Some((overlap, axis, position)) = (if a == 0 {
+                            table_overlap(table, shape, &relative)
+                        } else {
+                            deepest_contact(shape_at(a), shape, &relative)
+                        }) else {
+                            continue;
+                        };
+                        if overlap <= 0.025 {
+                            continue;
+                        }
+                        if pass == 47 {
+                            eprintln!("position residual {a}/{b}: {overlap}");
+                        }
+                        let n = poses[a].rotation * axis;
+                        let point = poses[a] * position;
+                        let ra = point - poses[a] * center;
+                        let rb = point - poses[b] * center;
+                        let k = bodies[a].response(ra) + bodies[b].response(rb);
+                        let inverse = 1. / n.dot(&(k * n));
+                        let closing = n.dot(&(bodies[a].speed(ra) - bodies[b].speed(rb))).max(0.);
+                        let impulse = n * (closing * inverse);
+                        bodies[a].apply(ra, -impulse);
+                        bodies[b].apply(rb, impulse);
+                        let correction = n * ((overlap - 0.005) * inverse);
+                        for (id, arm, shift) in [(a, ra, -correction), (b, rb, correction)] {
+                            if id == 0 {
+                                continue;
+                            }
+                            let com = poses[id] * center + shift;
+                            let rotation = bodies[id].inverse_inertia * arm.cross(&shift);
+                            poses[id].rotation =
+                                UnitQuaternion::from_scaled_axis(rotation) * poses[id].rotation;
+                            poses[id].translation.vector =
+                                com.coords - poses[id].rotation * center.coords;
+                            bounds[id] = shape.compute_aabb(&poses[id].cast());
+                            changed[id] = true;
+                        }
+                    }
+                }
+                r.project_updated_geometry(poses, bodies, center, &mut changed, shape, table);
+                if !changed.iter().any(|&v| v) {
+                    break;
+                }
+                dirty = changed;
+            }
         }
     }
     depth

@@ -4,6 +4,74 @@ use rapier3d::na::{Matrix3, Vector3};
 type V = Vector3<f64>;
 type M = Matrix3<f64>;
 
+// A cached separating axis can become degenerate as thin convex faces slide.
+// Recompute suspicious contacts from scratch, retaining any genuine overlap.
+fn refresh_deep_pair(
+    first: &rapier3d::parry::shape::SharedShape,
+    second: &rapier3d::parry::shape::SharedShape,
+    relative: &rapier3d::na::Isometry3<f32>,
+    manifolds: &mut Vec<rapier3d::parry::query::ContactManifold<(), V>>,
+    workspace: &mut Option<rapier3d::parry::query::ContactManifoldsWorkspace>,
+) {
+    use rapier3d::parry::query::{DefaultQueryDispatcher, PersistentQueryDispatcher};
+    if manifolds
+        .iter()
+        .any(|m| m.points.iter().any(|p| p.dist < -0.03))
+    {
+        manifolds.clear();
+        *workspace = None;
+        DefaultQueryDispatcher
+            .contact_manifolds(
+                relative,
+                first.as_ref(),
+                second.as_ref(),
+                0.,
+                manifolds,
+                workspace,
+            )
+            .unwrap();
+    }
+}
+
+/// Use the same narrow phase for correction and admission: closest-point
+/// queries can disagree with clipped face manifolds on thin compound walls.
+fn deepest_contact(
+    first: &rapier3d::parry::shape::SharedShape,
+    second: &rapier3d::parry::shape::SharedShape,
+    relative: &rapier3d::na::Isometry3<f64>,
+) -> Option<(f64, V, rapier3d::na::Point3<f64>)> {
+    use rapier3d::parry::query::{
+        ContactManifold, DefaultQueryDispatcher, PersistentQueryDispatcher,
+    };
+    let mut manifolds = Vec::<ContactManifold<(), ()>>::new();
+    DefaultQueryDispatcher
+        .contact_manifolds(
+            &relative.cast(),
+            first.as_ref(),
+            second.as_ref(),
+            0.,
+            &mut manifolds,
+            &mut None,
+        )
+        .unwrap();
+    let mut result = None;
+    let mut deepest = 0.;
+    for m in manifolds {
+        let local = m.subshape_pos1.unwrap_or_default();
+        for point in m.points {
+            if point.dist < deepest {
+                deepest = point.dist;
+                result = Some((
+                    -f64::from(deepest),
+                    (local.rotation * m.local_n1).cast::<f64>().normalize(),
+                    (local * point.local_p1).cast::<f64>(),
+                ));
+            }
+        }
+    }
+    result
+}
+
 #[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
 pub struct Body {
     pub velocity: V,

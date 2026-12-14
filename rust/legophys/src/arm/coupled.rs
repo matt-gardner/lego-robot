@@ -321,6 +321,15 @@ impl Robot {
                         &mut pair.workspace,
                     )
                     .unwrap();
+                if !self.legacy {
+                    refresh_deep_pair(
+                        &self.shapes[i],
+                        if b == 0 { table } else { shape },
+                        &pair.start.cast(),
+                        &mut pair.manifolds,
+                        &mut pair.workspace,
+                    );
+                }
                 for (mi, m) in pair.manifolds.iter_mut().enumerate() {
                     let local = m.subshape_pos1.unwrap_or_default();
                     let normal =
@@ -378,6 +387,13 @@ impl Robot {
             }
         }
     }
+    pub fn mark_dynamic_contacts(&self, touched: &mut [bool]) {
+        for row in &self.rows {
+            if row.slot.1 != 0 {
+                touched[row.slot.1] = true;
+            }
+        }
+    }
     pub fn sweep(&mut self, bodies: &mut [Body]) -> f64 {
         let mut residual = 0f64;
         for r in &mut self.rows {
@@ -421,14 +437,17 @@ impl Robot {
     // manifolds: different faces can become active during a single step.
     pub fn project_updated_geometry(
         &mut self,
-        poses: &[Pose],
+        poses: &mut [Pose],
+        bodies: &mut [Body],
+        center: rapier3d::na::Point3<f64>,
+        changed: &mut [bool],
         brick: &SharedShape,
         table: &SharedShape,
     ) {
         if self.cache.is_empty() {
             return;
         }
-        for _ in 0..12 {
+        for pass in 0..8 {
             let frames = self.frames();
             let mut deepest = 0.03;
             let mut row = None;
@@ -445,26 +464,21 @@ impl Robot {
                 {
                     continue;
                 }
-                let first = Isometry3::identity();
-                if let Some(c) = rapier3d::parry::query::contact(
-                    &first,
-                    self.shapes[i].as_ref(),
-                    &local.cast(),
-                    shape.as_ref(),
-                    0.,
-                )
-                .unwrap()
+                if let Some((depth, axis, position)) =
+                    deepest_contact(&self.shapes[i], shape, &local)
                 {
-                    if -f64::from(c.dist) > deepest {
-                        deepest = -f64::from(c.dist);
-                        let point = frames[i] * c.point1.cast::<f64>();
-                        let normal = frames[i].rotation * c.normal1.into_inner().cast::<f64>();
+                    if depth > deepest {
+                        deepest = depth;
+                        let point = frames[i] * position;
+                        let normal = frames[i].rotation * axis;
                         let j = jacobians(&frames, i, point.coords * 0.001).0 * 1000.;
-                        row = Some(j.transpose() * normal);
+                        row = Some((j.transpose() * normal, b, point - poses[b] * center, normal));
                     }
                 }
             }
-            let Some(n) = row else { break };
+            let Some((n, b, arm, normal)) = row else {
+                break;
+            };
             let direction = self
                 .model
                 .dynamics(&frames, self.dq)
@@ -476,8 +490,30 @@ impl Robot {
             if scale < 1e-12 {
                 break;
             }
-            self.q -= direction * ((deepest - 0.005) / scale);
-            self.dq -= direction * (n.dot(&self.dq).max(0.) / scale);
+            // If an arm-only projection cannot clear a wedged part, distribute
+            // the correction over both sides and revisit its support contacts.
+            let coupled = pass >= 4 && b != 0;
+            let body_response = normal.dot(&(bodies[b].response(arm) * normal));
+            let arm_response = scale * BRICK_KG * 1e-6;
+            let fraction = if coupled {
+                arm_response / (body_response + arm_response)
+            } else {
+                1.
+            };
+            let overlap = deepest - 0.005;
+            let closing = (n.dot(&self.dq) - normal.dot(&bodies[b].speed(arm))).max(0.);
+            self.q -= direction * (fraction * overlap / scale);
+            self.dq -= direction * (fraction * closing / scale);
+            if coupled {
+                let shift = normal * (overlap / (body_response + arm_response));
+                let com = poses[b] * center + shift;
+                poses[b].rotation =
+                    UnitQuaternion::from_scaled_axis(bodies[b].inverse_inertia * arm.cross(&shift))
+                        * poses[b].rotation;
+                poses[b].translation.vector = com.coords - poses[b].rotation * center.coords;
+                bodies[b].apply(arm, normal * (closing / (body_response + arm_response)));
+                changed[b] = true;
+            }
             for i in 0..6 {
                 let [lo, hi] = self.model.limits[i];
                 self.q[i] = self.q[i].clamp(lo, hi);
