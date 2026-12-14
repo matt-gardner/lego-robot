@@ -14,11 +14,14 @@ MuJoCo3.17.0 utilities, pytest and the published original Rust0.4 wheel:
 
 ```
 DATA=/mnt/dockyard/lego-robot-data
-uv venv .venv
-uv pip install --python .venv/bin/python numpy scipy opencv-python-headless pytest \
+# Use a container-local checkout and environment, never a host-mounted .venv.
+ENV=/home/claude/.dockyard-venvs/lego-behavior-collection
+uv venv "$ENV"
+uv pip install --python "$ENV/bin/python" numpy==2.2.6 scipy==1.18.1 \
+  mujoco==3.17.0 opencv-python-headless pytest \
   "$DATA/outputs/physics-static-source-04/legophys-0.4.0-cp312-cp312-manylinux_2_35_aarch64.whl"
 export PYTHONPATH=src MUJOCO_GL=egl EGL_PLATFORM=surfaceless
-PY=.venv/bin/python
+PY="$ENV/bin/python"
 RUN="$DATA/outputs/rust-lm-behavior-v2/seed-NEW"
 $PY -m so101.rust_behavior_collection --root "$RUN" prepare --seed NEW \
   --part-id 3005 --standby-offset-m 0 -.06 .015
@@ -110,13 +113,48 @@ attempts first. Continuation begins a new attempt whose failures count separatel
 ## Evidence available now
 
 - seed100/command001 is image-guided camera-motion **smoke only**, not useful
-  success. Original table-z0 qualification error and count error are preserved;
-  immutable correction receipts identify the corrected actual plane and counts.
+  success. Parent independently regenerated the immutable actual-table-frame
+  correction byte-identically; the original goal was already satisfied.
 - seed100/command002: failed real grasp,20executed decisions/114transitions;
   both3mm diagnostic failures and visual corrections are retained.
-- seed101/command001: one meaningful complete VIEW,6decisions/60transitions,
-  seven structural full50 starts. Consumer contract contains no review RGB;
-  training-ready count is0, pending live-renderer integration/qualification.
+- seed100/command003: failed PUSH,3requested/2executed decisions plus1zero-tick
+  preflight refusal,14transitions. Parent checked actual events against the
+  immutable count-correction receipt; the wrong original receipt is unchanged.
+- seed100-segment002 begins at the exact last actual state/snapshot/previous
+  command at tick28400, same TRAIN family, with no reset or prefix replay.
+- seed101/command001: meaningful complete VIEW,6decisions/60transitions,
+  seven structural full50 starts; parent replayed all12000native ticks exactly.
+- seed102/command001 TRAIN: meaningful complete VIEW,8decisions/80transitions,
+  27structural full50 starts. seed103/command001 frozen validation family:
+  meaningful complete VIEW,7decisions/70transitions,17structural starts.
+  Parent independently replayed all30000new native ticks and150pre/post rows,
+  regenerated actual FK/raster measurements and every sample exactly, and
+  opened both start/final wrist image pairs. Intermediate actualLM inspections
+  remain helper/tool-history provenance, not parent collection.
+
+This is **three useful VIEW trajectories in four VIEW attempts**,210useful rows
+and51structural full50 starts, not51trajectories. Training-ready remains0:
+consumer contracts contain no review RGB and do not establish qualified live
+sensor/consumer integration, optimizer consumption or learned behavior. No
+successful GRASP/PUSH/PLACE is claimed by this checkpoint. The parent passed
+28scoped tests without skips using real historical teacher/newfamily/HOLD and
+newv2continuation/export fixtures. Old qualifier hashes remain bound to their
+actual ancestor sources; they are not relabeled as the current producer.
+
+Parent evidence under `DATA/outputs/rust-lm-behavior-v2/parent-validation/`:
+`table-frame-correction002/`, `view101-checkpoint003/`, and
+`view102103-checkpoint007/{validation.json,source-bookkeeping-validation.json}`.
+The first newer-packet audit wrongly expected shorthand split `val`; actual
+scene/freeze/command/receipt consistently say `validation`. Only that parent
+assertion was corrected, with the original audit failure retained; no split or
+data changed. The earlier parent cross-clone snapshot-byte assertion failure is
+also preserved in the seed101 evidence: a no-observer control reproduces it,
+while public physical fields and same-instance observer snapshot bytes match.
+No internal serialization cause is claimed.
+
+Publication changes opt-in offline collection/qualification source only; no
+service restart, native runtime adoption, canonical-data replacement, old-mask
+rewrite or automatic admission occurs.
 
 Use the live `summary` command for current counts rather than this checkpoint
 list. Tests: `PYTHONPATH=src .venv/bin/python -m pytest -q
