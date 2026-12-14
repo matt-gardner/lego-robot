@@ -159,4 +159,11 @@ The earlier proposal927 document can accompany this as history, but its
 canonical-operand option is **not selected/authorized**. This component does not
 solve ordinal10/upstream differences, warning causes in the original backend,
 consumer chunk/history eligibility or missing appearance proof. Parent Linux
-validation and explicit future caller/producer scope are still required.
+validation is complete: 144 component/integer tests and 213 combined focused
+tests passed without skips. A separately built Linux CPython helper reproduced
+all 97 fixed-input outcomes and 12 invalid rejections, exactly matching both
+oracles and the frozen Mac inputs/outcomes, with no new component flags or
+unexpected warnings. Parent evidence is
+`outputs/deterministic-R3-component-cpu-v5/parent-validation-linux001/validation.json`
+under the data root. Explicit future caller/producer scope is still required;
+no producer, FK, renderer or active runtime adoption follows.
