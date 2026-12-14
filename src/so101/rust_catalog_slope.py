@@ -57,7 +57,9 @@ RECIPE_PINS = {**{p: CONSTRUCTIVE_PRIMITIVES[p] for p in (
     'source/ldraw/p/3-4cyli.dat': '4a54732476cf4eaad2c9f7b40a3cef24db025132004328e4e84c0666cd217533',
     'source/ldraw/parts/3046.dat': 'dad7f71350f7d3cf821132fafb818b1c7de8caad44c61962c0195518e7073da3',
     'source/ldraw/p/3-4edge.dat': 'd7f5aff979bc227b601abbb8e0226d6055d08eafb5faaf507b3055f712cd4c04',
-    'source/ldraw/p/1-8edge.dat': '50436a0bce461198c342dccbccb658a1bffae13e44b7c48689b158c946c2c2ab'}
+    'source/ldraw/p/1-8edge.dat': '50436a0bce461198c342dccbccb658a1bffae13e44b7c48689b158c946c2c2ab',
+    'source/ldraw/parts/3048a.dat': '723bcccf68ece90756236b5500eb7cc7cf403d728d773e1c2d24fdc35ce6072a',
+    'source/ldraw/p/triangle.dat': '67e7a72ed488412a974d622570704c4a734d9ba9fe671b03261fcec8520e01f2'}
 
 SOLID_SUPPORT_2X1 = {'half_width':10,'stud_centres':(0,),'support_radii':(4,0)}
 ANNULAR_SUPPORT_2X2 = {'half_width':20,'stud_centres':(-10,10),'support_radii':(8,6)}
@@ -93,6 +95,14 @@ CONCAVE_ROOF_45_2X2 = {'stud_centres':(),'stud_origins':((20,0),(0,0),(0,-20)),
                             'planes':((1,-1,0,6),(1,0,1,0))},
                          {'bounds':((-6,4,-26),(26,24,6)),
                             'planes':((0,-1,-1,6),(-1,0,-1,0))})}
+
+
+TRIPLE_ROOF_45_1X2_NO_BAR = {'stud_centres':(),'stud_origins':(),
+    'support_origins':(),'support_radii':(0,0),
+    'outer_polyhedron':{'bounds':((-20,0,-10),(20,24,10)),
+                        'planes':((1,-1,0,0),(-1,-1,0,0),(0,-1,-1,-10))},
+    'cavity_polyhedra':({'bounds':((-16,4,-6),(16,24,6)),
+                          'planes':((1,-1,0,-4),(-1,-1,0,-4),(0,-1,-1,-14))},)}
 
 
 def _support_origins(recipe):
@@ -152,7 +162,15 @@ def _polyhedron_roof_patches(spec):
             for a,b,d in domain:
                 q = plane_key((a,0,b,d))
                 normalized.append((q[0],q[2],q[3]))
-            result.append((plane,tuple(normalized)))
+            # A bound may be inactive (or touch at only an edge) after the
+            # other roof cuts. Such a zero-area domain is not a ceiling face.
+            footprint = ((low[0],low[2]),(high[0],low[2]),(high[0],high[2]),(low[0],high[2]))
+            for a,b,d in normalized:
+                footprint = _clip_polygon(footprint,lambda p: a*p[0]+b*p[1]-d)
+                if not footprint:
+                    break
+            if footprint:
+                result.append((plane,tuple(normalized)))
     return tuple(result)
 
 
@@ -398,7 +416,8 @@ def prove_slope_source(root,entry,*,recipe=None):
     triangles,graph,colours = exact_source_triangles(root,entry)
     if recipe is None:
         paths = {node['path'] for node in graph['dependencies']}
-        recipe = (CONCAVE_ROOF_45_2X2 if 'source/ldraw/parts/3046.dat' in paths else
+        recipe = (TRIPLE_ROOF_45_1X2_NO_BAR if 'source/ldraw/parts/3048a.dat' in paths else
+                  CONCAVE_ROOF_45_2X2 if 'source/ldraw/parts/3046.dat' in paths else
                   CORNER_ROOF_45_2X2 if 'source/ldraw/parts/3045.dat' in paths else
                   DOUBLE_ROOF_45_2X2 if 'source/ldraw/parts/3043.dat' in paths else
                   ANNULAR_SUPPORT_33_3X2 if 'source/ldraw/parts/s/3298s01.dat' in paths else
@@ -534,6 +553,16 @@ def labelled_material_probes(proof):
             ('missing_fourth_stud_air',(20,-2,-20),False),('left_wall',(-8,15,0),True),
             ('back_wall',(0,15,8),True),('right_wall',(28,22,-20),True),
             ('front_wall',(20,22,-28),True),('exterior_air',(32,22,-10),False)]
+    if proof['recipe'] == TRIPLE_ROOF_45_1X2_NO_BAR:
+        witnesses = [('cavity_air',(0,20,0),False),('back_ridge_void_air',(0,10,5),False),
+            ('back_ridge_ceiling_material',(0,7,5),True),('no_bottom_bar_air',(0,23,0),False),
+            ('no_top_stud_air',(0,-2,10),False),('front_roof_material',(0,12,0),True),
+            ('right_roof_material',(14,16,5),True),('left_roof_material',(-14,16,5),True),
+            ('above_right_roof_air',(14,12,5),False),('above_front_roof_air',(0,8,0),False),
+            ('below_roof_air',(0,18,0),False),('left_wall',(-18,22,0),True),
+            ('right_wall',(18,22,0),True),('front_wall',(0,22,-8),True),
+            ('back_wall',(0,22,8),True),('below_part_air',(0,25,0),False),
+            ('exterior_air',(22,22,0),False),('back_apex_material',(0,2,9),True)]
     rows = []
     for label,point,expected in witnesses:
         candidate = any(all(dot(plane[:3],point) <= plane[3] for plane in cell.planes) for cell in proof['cells'])
