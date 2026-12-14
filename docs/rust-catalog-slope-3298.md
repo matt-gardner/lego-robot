@@ -50,9 +50,31 @@ The candidate is 42 compact convex cells with complete SI bounds
 `[[-.008,-.020,-.0096],[.008,.004,.0016]]`. The origin is deliberately not
 recentered; placement must use the full lower bound, never half-height.
 
+## Actual bounded original0.4 qualification
+
+Implementation checkpoint `dceb0d0` passed **85 focused controls, zero skips**
+(82.17 s), including the exact26-member prior-proof replay. New source-only
+geometry artifacts are in `DATA/outputs/rust-catalog-v2/slope-source-core-006`.
+The **actual3298** original0.4 import/mass/COM/full-tensor/full-bounds 4 mm / 3 s
+upright drop and <=500-cell preview passed separately in `slope-release-006`.
+The source proof/geometry worker took 4.05 s; actual-runtime staging took 4.36 s.
+Native binary SHA256 remains
+`a84140d31df80ab7aea0ecea7f6270753ec715b8e69b4cc51797691c8dca2177`.
+Terminal table gap was **-4.9996185597514856 µm**; transient peak solver
+penetration was **0.12020038411719725 mm**. The read-only audit
+`checkpoint-slope-3298.json` pins every source/producer/asset/native/preview,
+source closure and independent mass/COM/full tensor; SHA256
+`a6057c1104bd8a2f22b5ea458c979c7495282077ae0abc0fab97a036d8fa9114`.
+`DATA` means `/mnt/dockyard/lego-robot-data`.
+
+This adds **one actual canonical-XML body checked using only its own source**,
+not another source-only runtime ID: existing source-only71/77,1517proofmembers
+and1446individuallyuntested remain unchanged. The declared3298-only population
+is47 (42 source-only prints, five stickers), not yet qualified as a cohort.
+
 Nominal ABS1050 kg/m³ / friction0.5 remain explicitly unmeasured assumptions.
 All prior source proof/quarantine/native artifacts stay immutable. This adds
 geometry capability only; it requires no new engine feature/material policy,
-service activation or implicit native0.5 adoption. A later actual original0.4
-upright tabletop result is distinct from source proof and implies no force,
-grasp, clutch, hardware or general admission claim.
+service activation or implicit native0.5 adoption. Source proof and this one
+actual upright tabletop result remain distinct and imply no force, grasp,
+clutch, hardware or general admission claim.
