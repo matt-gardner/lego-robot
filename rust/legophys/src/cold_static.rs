@@ -378,6 +378,19 @@ mod tests {
     }
 
     #[test]
+    fn copy_on_write_geometry_mutation_cannot_reuse_old_topology() {
+        let cache = GeometryCache::default();
+        let mut shape = SharedShape::cuboid(1., 2., 3.);
+        let old = cache.place(&shape, &Isometry3::identity()).unwrap();
+        shape.make_mut().as_cuboid_mut().unwrap().half_extents.x = 7.;
+        let changed = cache.place(&shape, &Isometry3::identity()).unwrap();
+        let mut plain = Vec::new();
+        leaves(&shape, &Isometry3::identity(), false, &mut plain).unwrap();
+        assert_eq!(bits(&changed[0]), bits(&plain[0]));
+        assert_ne!(bits(&changed[0]), bits(&old[0]));
+    }
+
+    #[test]
     fn cached_unsupported_geometry_does_not_poison_a_new_shape() {
         let cache = GeometryCache::default();
         assert!(cache
