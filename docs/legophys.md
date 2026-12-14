@@ -734,6 +734,60 @@ platform; it does not establish a cross-platform root cause or a solver fix.
 Keep the primitive grasp defect open; do not lower the threshold or use the
 older Mac target-67 pass as Linux certification.
 
+#### Preserved target-52 diagnostic (0.4; no source fix)
+
+`diagnose_paired_grasp.py --fixture outputs/solid_brick_v1/after-100
+--robot "$robot_xml" --output /tmp/grasp.json` replays the original native drop,
+200+1300 settle ticks and 5000 paired pick ticks from fresh source inputs. It
+writes the unchanged gate result even on failure, signed body/link/joint state,
+contact counts, jaw loads, independently reconstructed body-in-fixed-link slip
+and same-exact-build snapshots. It never loads an old or foreign snapshot and
+patches MuJoCo dynamics to fail. `--instrument` uses read-only arm command and
+cached witness diagnostics plus a bounded stage/contact audit in steps 1200–1300.
+`analyze_paired_grasp.py` checks every public per-tick digest and sampled state
+array against the original noninstrumented run before interpreting those stages.
+The diagnostic is not a new benchmark admission gate or a claim that arbitrary
+grasps are supported.
+
+The original Linux 0.2 and measured 0.4 wheels both reproduce target 52:
+65.140709 mm lift, **0.239003 mm slip FAIL** against the unchanged 0.1 mm gate.
+The slip is independently reconstructed from returned poses. It crosses the
+gate at pick step 1267 (2.534 s), reaches its maximum at 1270, and is not slow
+late-hold creep. The original gripper goal is already constant at 0.005 rad;
+this is separate from the teacher's previously corrected command-encoder ramp.
+
+At step 1266 the fixed jaw's sole cached contact changes to speculative at
+5.004883 micrometres separation, just above the existing 5 micrometre cutoff.
+Its warm impulse is zeroed, while the two opposite-jaw cached impulses remain.
+Their retained sum is `[-0.0599802,-0.0602885,0.00290507] Ns`. Applied to the
+reference-mass body after gravity, these impulses exactly account for its
+pre-solve COM velocity jump to `[-22.4639,-22.5794,1.13730] m/s`. The stage
+observer locates this before geometric projection. The existing local solve
+ends with impulse-update residual 3.572 solver units (previous step 6.88e-7),
+leaving upward velocity 0.17798 m/s and substantial spin. Updated-geometry
+projection subsequently changes the state but does not originate that burst.
+This identifies an unbalanced warm-start transition plus nonconvergence; it
+is not yet proof that any particular cache-reconciliation scheme fixes it.
+No iteration, friction, force, damping, timestep or gap threshold was changed.
+
+The optional diagnostics add no serialized fields. `arm_command_diagnostic()`
+is a pure recomputation for the NEXT pre-step command, showing raw goal,
+clipped gravity-compensated control, bias and clipped motor torque separately.
+`cached_arm_contact_geometry()` returns only existing last-solve arm/body rows:
+slot/feature/leaf IDs, both local witnesses and normals, signed gaps, speculative
+approach speed, model world linear and angular impulses. Use PRE-step frames;
+these are not fresh terminal force sensors. `audit_step()` advances exactly
+one ordinary-quality tick with existing text audits and stage observations; it
+rejects the CLI convergence-probe override. No new controller or quality setting
+is introduced. Every 5000 public physical/contact tick records and all selected
+pose/velocity/contact/load arrays match the original noninstrumented 0.4 replay.
+Snapshots remain same EXACT native build only, even when both packages say 0.4.
+
+A fresh 0.5 run evolves a different pile and selects target **100**, which passes
+64.92609 mm lift / 0.02710 mm slip. It is explicitly **not** a fix or same-state
+comparison for target 52; do not substitute that changed-target pass for the
+preserved failure.
+
 These checks do not certify general pile or grasp stability; the V3 hold
 failure and late-settling evidence below remain unchanged.
 

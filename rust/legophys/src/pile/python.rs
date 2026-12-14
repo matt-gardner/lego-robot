@@ -298,6 +298,16 @@ impl World {
         }
         depth / 1000.
     }
+    /// One unchanged-quality step with the existing text contact audit enabled.
+    fn audit_step(&mut self) -> PyResult<f32> {
+        if std::env::args().any(|arg| arg == "--convergence-probe") {
+            return Err(PyValueError::new_err("audit_step forbids solver-budget overrides"));
+        }
+        let prior = AUDIT.with(|slot| slot.replace(Some(self.robot_step)));
+        let peak = self.step(1);
+        AUDIT.with(|slot| slot.set(prior));
+        Ok(peak)
+    }
     #[staticmethod]
     fn from_compiled(xml: &str, description: &str) -> PyResult<Self> {
         scene::load(xml, description)
@@ -570,6 +580,45 @@ impl World {
             .flat_map(|d| d.self_contacts.iter())
             .map(|&(a, b, gap)| (a, b, gap * 0.001))
             .collect()
+    }
+    /// Pure pre-step recomputation of goal/control, bias and clipped motor torque.
+    fn arm_command_diagnostic<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+        let Some(robot) = &self.robot else { return Ok(None); };
+        let [goal, control, bias, motor] = robot.command_diagnostic(self.robot_step as f64 * self.dt);
+        let result = PyDict::new(py);
+        result.set_item("robot_step", self.robot_step)?;
+        result.set_item("time_s", self.robot_step as f64 * self.dt)?;
+        result.set_item("external", robot.external.is_some())?;
+        result.set_item("goal_rad", goal)?;
+        result.set_item("clipped_control_rad", control)?;
+        result.set_item("bias_nm", bias)?;
+        result.set_item("motor_nm", motor)?;
+        Ok(Some(result))
+    }
+    /// Last solve only, not terminal contacts; use saved pre-step link/body poses.
+    fn cached_arm_contact_geometry<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        let mut result = Vec::new();
+        if let Some(robot) = &self.robot {
+            for contact in robot.contact_diagnostics() {
+                let row = PyDict::new(py);
+                row.set_item("link_id", contact.link)?;
+                row.set_item("body_id", contact.body)?;
+                row.set_item("subshapes", contact.subshapes)?;
+                row.set_item("row_slot", contact.row_slot)?;
+                row.set_item("feature_ids", contact.feature_ids)?;
+                row.set_item("point_link_m", contact.point_link_m)?;
+                row.set_item("point_body_m", contact.point_body_m)?;
+                row.set_item("normal_link", contact.normal_link)?;
+                row.set_item("normal_body", contact.normal_body)?;
+                row.set_item("normal_world", contact.normal_world)?;
+                row.set_item("signed_gap_m", contact.gap_m)?;
+                row.set_item("speculative_approach_m_s", contact.approach_m_s)?;
+                row.set_item("solver_impulse_world_ns", contact.impulse_ns)?;
+                row.set_item("solver_angular_impulse_world_nms", contact.angular_impulse_nms)?;
+                result.push(row);
+            }
+        }
+        Ok(result)
     }
     fn arm_depth(&self) -> f64 {
         self.robot.as_ref().map_or(0., |r| r.depth * 0.001)

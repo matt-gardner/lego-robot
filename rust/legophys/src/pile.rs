@@ -823,6 +823,9 @@ fn advance_scene(
     let mut slots = Vec::new();
     let mut corrections = vec![V::zeros(); poses.len()];
     let shape_at = |i| geometry.shape(i);
+    if let (Some((r, _)), Some(step)) = (robot.as_ref(), AUDIT.with(|a| a.get())) {
+        r.audit_stage(step, "pre_gravity", poses, bodies, None);
+    }
     let transforms: Vec<_> = poses.iter().map(|p| p.cast::<f32>()).collect();
     let bounds: Vec<_> = transforms
         .iter()
@@ -915,6 +918,7 @@ fn advance_scene(
         r.prepare(*t, dt, poses, bodies, geometry);
         if let Some(step) = AUDIT.with(|a| a.get()) {
             r.audit(step, "warm");
+            r.audit_stage(step, "prepared_motor_and_warm_start", poses, bodies, None);
         }
         times[2] = stage.elapsed().as_secs_f64();
         let stage = Instant::now();
@@ -942,6 +946,9 @@ fn advance_scene(
             // terminate on its own residual without waking the other set.
             solve(bodies, &mut contacts, 24, 1e-6);
             solve_with(bodies, &mut [], 24, 1e-6, false, |b| r.sweep(b));
+        }
+        if let Some(step) = AUDIT.with(|a| a.get()) {
+            r.audit_stage(step, "global_solve", poses, bodies, None);
         }
         if !legacy && !r.contacts.is_empty() {
             // Include the entire dynamic load path, never connecting islands
@@ -976,6 +983,7 @@ fn advance_scene(
             let residual = solve_with(bodies, &mut local, limit, 1e-6, false, |b| r.sweep(b));
             if let Some(step) = AUDIT.with(|a| a.get()) {
                 r.audit_slip(step, bodies, residual);
+                r.audit_stage(step, "local_refined_solve", poses, bodies, Some(residual));
             }
             for (i, c) in indices.into_iter().zip(local) {
                 contacts[i].impulse = c.impulse;
@@ -984,6 +992,9 @@ fn advance_scene(
         times[3] = stage.elapsed().as_secs_f64();
         let stage = Instant::now();
         r.integrate(dt, bodies, &corrections, !legacy);
+        if let Some(step) = AUDIT.with(|a| a.get()) {
+            r.audit_stage(step, "arm_integration_projection", poses, bodies, None);
+        }
         times[4] = stage.elapsed().as_secs_f64();
     } else {
         if let Some(step) = AUDIT.with(|a| a.get()) {
@@ -1009,6 +1020,9 @@ fn advance_scene(
         );
     }
     if let Some((r, _)) = robot {
+        if let Some(step) = AUDIT.with(|a| a.get()) {
+            r.audit_stage(step, "body_integration", poses, bodies, None);
+        }
         if !r.legacy {
             // Refresh constraints after integration. Each correction can
             // close a different gap, including gaps to bricks not previously
@@ -1092,6 +1106,9 @@ fn advance_scene(
                 }
                 dirty = changed;
             }
+        }
+        if let Some(step) = AUDIT.with(|a| a.get()) {
+            r.audit_stage(step, "updated_geometry_projection", poses, bodies, None);
         }
         if let Some(driver) = &mut r.external {
             times[6] = timing.elapsed().as_secs_f64() - times[..6].iter().sum::<f64>();

@@ -104,6 +104,25 @@ pub(crate) struct Robot {
     pub slip: f64,
 }
 
+/// Last solve's cached witnesses, expressed in pre-integration local frames.
+#[cfg(feature = "python")]
+pub(crate) struct ContactDiagnostic {
+    pub link: usize,
+    pub body: usize,
+    pub subshapes: [u32; 2],
+    pub row_slot: [usize; 4],
+    pub feature_ids: [String; 2],
+    pub point_link_m: [f64; 3],
+    pub point_body_m: [f64; 3],
+    pub normal_link: [f64; 3],
+    pub normal_body: [f64; 3],
+    pub normal_world: [f64; 3],
+    pub gap_m: f64,
+    pub approach_m_s: f64,
+    pub impulse_ns: [f64; 3],
+    pub angular_impulse_nms: [f64; 3],
+}
+
 pub(crate) const BRICK_KG: f64 = 0.00267006731413;
 const HALF_PI: f64 = std::f64::consts::FRAC_PI_2;
 const GRIP_HEIGHT: f64 = 96.;
@@ -117,6 +136,30 @@ impl Robot {
     #[cfg(feature = "python")]
     pub fn settlement_radii(&self) -> [f64; 6] {
         std::array::from_fn(|i| crate::settlement::collision_radius(&self.shapes[i]))
+    }
+    #[cfg(feature = "python")]
+    pub(crate) fn contact_diagnostics(&self) -> Vec<ContactDiagnostic> {
+        self.rows.iter().filter_map(|row| {
+            let (link, body, mi, pi) = row.slot;
+            if link >= 6 { return None; } // Self-contact rows are a separate constraint type.
+            let manifold = &self.cache.get(&(link, body))?.manifolds[mi];
+            let point = &manifold.points[pi];
+            let first = manifold.subshape_pos1.unwrap_or_default();
+            let second = manifold.subshape_pos2.unwrap_or_default();
+            Some(ContactDiagnostic {
+                link, body, subshapes: [manifold.subshape1, manifold.subshape2],
+                row_slot: [link, body, mi, pi],
+                feature_ids: [format!("{:?}", point.fid1), format!("{:?}", point.fid2)],
+                point_link_m: (first * point.local_p1).coords.map(|v| f64::from(v) * 0.001).into(),
+                point_body_m: (second * point.local_p2).coords.map(|v| f64::from(v) * 0.001).into(),
+                normal_link: (first.rotation * manifold.local_n1).cast::<f64>().into(),
+                normal_body: (second.rotation * manifold.local_n2).cast::<f64>().into(),
+                normal_world: row.normal.into(), gap_m: row.gap * 0.001,
+                approach_m_s: row.approach_speed * 0.001,
+                impulse_ns: (row.impulse * (BRICK_KG * 0.001)).into(),
+                angular_impulse_nms: (row.torque * (BRICK_KG * 1e-6)).into(),
+            })
+        }).collect()
     }
     #[cfg(feature = "python")]
     pub fn joint_velocities(&self) -> [f64; 6] {
@@ -435,14 +478,7 @@ impl Robot {
         }
         panic!("unreachable z {z} q {q:?}");
     }
-    pub fn prepare(
-        &mut self,
-        t: f64,
-        dt: f64,
-        poses: &[Pose],
-        bodies: &mut [Body],
-        geometry: &pile::Geometry,
-    ) {
+    fn goal_at(&self, t: f64) -> Q {
         let smooth = |x: f64| {
             let u = x.clamp(0., 1.);
             u * u * (3. - 2. * u)
@@ -464,6 +500,33 @@ impl Robot {
                 goal[5] = 0.09 - 0.094 * smooth((t - 1.25) / 0.55);
             }
         }
+        goal
+    }
+    #[cfg(feature = "python")]
+    pub(crate) fn command_diagnostic(&self, t: f64) -> [[f64; 6]; 4] {
+        let goal = self.goal_at(t);
+        let frames = self.model.frames(self.q.into());
+        let (_, bias) = self.model.dynamics(&frames, self.dq);
+        let control = Q::from_fn(|i, _| {
+            let [lo, hi] = self.model.limits[i];
+            (goal[i] + if self.external.is_some() { 0. } else { bias[i] / self.model.kp })
+                .clamp(lo, hi)
+        });
+        let motor = Q::from_fn(|i, _| {
+            (self.model.kp * (control[i] - self.q[i]) - self.model.kv * self.dq[i])
+                .clamp(-self.model.torque, self.model.torque)
+        });
+        [goal.into(), control.into(), bias.into(), motor.into()]
+    }
+    pub fn prepare(
+        &mut self,
+        t: f64,
+        dt: f64,
+        poses: &[Pose],
+        bodies: &mut [Body],
+        geometry: &pile::Geometry,
+    ) {
+        let goal = self.goal_at(t);
         let mut frames = self.model.frames(self.q.into());
         let (mass, bias) = self.model.dynamics(&frames, self.dq);
         let inv = mass.try_inverse().unwrap();
@@ -674,6 +737,18 @@ impl Robot {
                 touched[row.slot.1] = true;
             }
         }
+    }
+    pub(crate) fn audit_stage(&self, step: usize, stage: &str, poses: &[Pose], bodies: &[Body], residual: Option<f64>) {
+        let body = &bodies[self.target];
+        let p = poses[self.target];
+        let q = p.rotation.quaternion();
+        println!("grasp-stage {}", serde_json::json!({
+            "step": step, "stage": stage, "target": self.target,
+            "pose_xyz_wxyz_m": [p.translation.x * 0.001, p.translation.y * 0.001, p.translation.z * 0.001, q.w, q.i, q.j, q.k],
+            "velocity_m_s": (body.velocity * 0.001).as_slice(), "spin_rad_s": body.spin.as_slice(),
+            "joints_rad": self.q.as_slice(), "joint_velocities_rad_s": self.dq.as_slice(),
+            "final_local_residual_solver_units": residual
+        }));
     }
     pub(crate) fn audit_slip(&self, step: usize, bodies: &[Body], residual: f64) {
         for row in &self.rows {
