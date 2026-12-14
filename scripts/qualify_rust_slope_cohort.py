@@ -124,7 +124,7 @@ def main():
     families = {}
     for record in proved:
         families.setdefault(record['physical_geometry_key_unrounded_si'],[]).append(record['part_id'])
-    report = {'schema':'rust-catalog-bounded-slope-cohort-v1',**selection,
+    report = {**selection,'schema':'rust-catalog-bounded-slope-cohort-v1',
         'new_attempt_statuses':dict(Counter(r['coverage']['migration_status'] for r in fresh.values())),
         'effective_population_statuses':dict(Counter(r['coverage']['migration_status'] for r in receipts.values())),
         'proved_source_and_sampled_geometry':proved,'proved_count':len(proved),

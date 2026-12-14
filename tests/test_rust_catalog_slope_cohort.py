@@ -41,6 +41,26 @@ def test_recovery_never_retries_successes_or_genuine_source_rejections(monkeypat
     assert module.recovery_selection(selected,receipts) == ['timeout','never_finished']
 
 
+def test_completed_report_retains_cohort_schema_not_selection_schema(monkeypatch, tmp_path):
+    module = load_script(monkeypatch)
+    catalog = tmp_path/'catalog.json'
+    catalog.write_text(json.dumps({'parts': []}))
+    output = tmp_path/'cohort'
+
+    def no_workers(argv):
+        # Isolate report construction; no actual geometry, native or scan work.
+        for name in ('configuration.json', 'coverage.json'):
+            (output/name).write_text('{}')
+        return 0
+
+    monkeypatch.setattr(module, 'migrate', no_workers)
+    monkeypatch.setattr('sys.argv', ['qualify_rust_slope_cohort.py', '--catalog', str(catalog),
+        '--solid-root', str(tmp_path/'unused-solids'), '--output', str(output)])
+    assert module.main() == 0
+    assert json.loads((output/'selection.json').read_text())['schema'] == 'rust-catalog-bounded-slope-selection-v1'
+    assert json.loads((output/'bounded-cohort.json').read_text())['schema'] == 'rust-catalog-bounded-slope-cohort-v1'
+
+
 def test_original_declared_population_is_not_a_proof(monkeypatch):
     value = os.environ.get('RUST_CATALOG_SOURCE')
     if not value:
