@@ -17,7 +17,7 @@ from pathlib import Path
 
 import numpy as np
 
-from so101 import pile_task_generator, review_parts, review_piles, review_trajectories
+from so101 import pile_task_generator, review_parts, review_piles, review_teacher, review_trajectories
 
 RENDER_NOTE = ("Review videos use MuJoCo's fast rasterizer (cheap preview settings), not the "
                "path-traced photoreal renderer used for training. Panels labelled TRAINING show "
@@ -146,7 +146,7 @@ def build_new_piles(pieces_root: Path, model_root: Path, output: Path, count: in
         # exceeded the 6 GiB container limit during generation.
         pieces = min(int(rng.integers(24, 81)), max_pieces)
         saved = directory / f"new_{seed}_{sequence:04d}.json"
-        # Finished piles take about an hour each, so a restarted build resumes from their records.
+        # Each pile takes about an hour, so a restarted build resumes from their records.
         if saved.is_file():
             items.append(json.loads(saved.read_text()))
             continue
@@ -157,10 +157,15 @@ def build_new_piles(pieces_root: Path, model_root: Path, output: Path, count: in
             item = {"pile_id": f"new_{seed}_{sequence:04d}", "status": "error",
                     "reason": f"{type(error).__name__}: {error}"}
         print(f"new pile {item['pile_id']} {item['status']} {item.get('reason') or ''}", flush=True)
-        if item["status"] == "recorded_at_generation":
+        # Deterministic generator rejections are recorded too; only exceptions are retried.
+        if item["status"] != "error":
             write_json(saved, item)
         items.append(item)
-    return {"items": items, "count": len(items), "render_note": RENDER_NOTE,
+    # Failed generations are never saved as piles, so they stay in the manifest only, not as cards.
+    shown = [item for item in items if item["status"] == "recorded_at_generation"]
+    failed = [{key: item.get(key) for key in ("pile_id", "status", "reason")}
+              for item in items if item["status"] != "recorded_at_generation"]
+    return {"items": shown, "count": len(shown), "failed": failed, "render_note": RENDER_NOTE,
             "policy": ("Fresh piles generated here by the current pile_task_generator (airborne, full "
                        "catalog, obstacles) with the frame recorder attached to the real generation "
                        "run. Each video is the actual process that produced the pile it shows. These "
@@ -200,11 +205,23 @@ def build_teacher(workspace: Path, output: Path) -> dict | None:
                     shutil.copyfile(path, destination)
                     copied.append(name)
             summary["review_media"] = [f"{source.name}/{name}" for name in copied]
+            if summary.get("video") in copied:
+                # Replace the copied video with one carrying the target/goal boxes, rendered from
+                # the run's recorded qpos; on any mismatch the original unboxed video stays.
+                boxed = target / f"{summary['video']}.boxed.mp4"
+                try:
+                    summary["video_boxes"] = review_teacher.render_boxed_run(
+                        source / directory, workspace / "piles" / str(task.get("pile")) / "model.mjb", boxed)
+                    boxed.replace(target / summary["video"])
+                except Exception as error:
+                    boxed.unlink(missing_ok=True)
+                    summary["video_box_error"] = f"{type(error).__name__}: {error}"
     return {"run": source.name, "source": str(source), "comparison": comparison, "counts": counts,
             "note": ("Scripted expert vs simulated LM teacher on the same task. Only runs the "
                      "physics grader accepted are shown; rejected runs are counted per side. The "
                      "teacher's own claim is shown beside the grade so false claims are visible. "
-                     "Videos: wrist | angled overview, MuJoCo preview render.")}
+                     "Videos: wrist | angled overview, MuJoCo preview render; the overview is "
+                     "re-rendered from the recorded states with the target piece boxed in magenta.")}
 
 
 def build_parts(pieces_root: Path, output: Path, count: int, seed: int) -> dict:

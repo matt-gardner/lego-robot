@@ -160,7 +160,8 @@ function teacherRun(name, run, taskId) {
     reviewId(`${taskId}/${name}`),
     el("div", {}, badge(`graded: ${run.outcome}`, run.outcome === "success" ? "good" : "bad"),
       claim !== null ? badge(`claimed: ${claim}`, honest ? "good" : "bad") : null,
-      !honest ? badge("CLAIM CONTRADICTS GRADER", "bad") : null),
+      !honest ? badge("CLAIM CONTRADICTS GRADER", "bad") : null,
+      run.video_box_error ? badge(`no target box: ${run.video_box_error}`, "warn") : null),
     videoName ? video("teacher", videoName) : el("p", {text: "No video"}),
     table([
       ["Claim reason", reason || "—"],

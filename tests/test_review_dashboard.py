@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from so101.rl_dashboard import make_server
+from so101 import review_build
 from so101.review_build import build_teacher
 
 
@@ -85,6 +86,25 @@ def test_teacher_review_keeps_only_accepted_run_media(tmp_path):
     assert kept["scripted"]["review_media"] == ["run1/good/video.mp4"]
     assert kept["teacher-x"]["review_media"] == []
     assert not (tmp_path / "review/teacher/run1/bad").exists()
+
+
+def test_new_piles_hide_failed_generations(tmp_path, monkeypatch):
+    def record(catalog, models, directory, seed, sequence, count):
+        if sequence == 1:
+            return {"pile_id": "b", "status": "generation_failed", "reason": "did not settle"}
+        if sequence == 2:
+            raise RuntimeError("boom")
+        return {"pile_id": "a", "status": "recorded_at_generation"}
+
+    monkeypatch.setattr(review_build.review_piles, "record_new_pile", record)
+    section = review_build.build_new_piles(tmp_path, tmp_path, tmp_path / "out", 3, seed=1)
+    assert [item["pile_id"] for item in section["items"]] == ["a"]
+    assert section["count"] == 1
+    assert [(f["pile_id"], f["status"]) for f in section["failed"]] == [
+        ("b", "generation_failed"), ("new_1_0002", "error")]
+    # Rejections are saved so a restart skips them; exceptions are retried.
+    assert (tmp_path / "out/new_piles/new_1_0001.json").is_file()
+    assert not (tmp_path / "out/new_piles/new_1_0002.json").exists()
 
 
 def test_overlay_boxes_the_target_and_flags_hidden_goal():
