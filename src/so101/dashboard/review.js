@@ -234,7 +234,7 @@ function renderPiles(newPiles, replays) {
 }
 
 function renderGeometry(geometry) {
-  sectionHead("geometry", geometry ? [[geometry.part], [`${geometry.original_geoms} thin plates → ${geometry.solid_geoms} solids`, "good"]] : [],
+  sectionHead("geometry", geometry ? [[geometry.part], [`${geometry.original_geoms} original → ${geometry.solid_geoms} solid geoms in total`, geometry.solid_geoms < geometry.original_geoms ? "good" : "bad"]] : [],
     geometry ? null : "No geometry comparison generated yet.",
     geometry ? ["Physics uses only the collision pieces; rendering always uses the visual mesh.",
       "Original collision is one 0.04 mm-thin plate per visual triangle; the solid version slices the part into flat layers of convex solids.",
