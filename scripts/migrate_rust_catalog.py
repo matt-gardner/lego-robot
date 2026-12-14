@@ -23,7 +23,7 @@ from so101.rust_catalog import atomic_json, digest, inventory, staging_lock
 
 def conversion_worker(catalog_root, entry, solid_root, destination, maximum_samples,
                       reconstruction_slice_m, memory_mb, source_primitive_material, structural_family, hollow_shell_family,
-                      stepped_shell_family, underside_pin_family, cut_ceiling_family, scan):
+                      stepped_shell_family, underside_pin_family, cut_ceiling_family, top_hollow_stud_family, scan):
     import resource
     from so101.rust_catalog import convert_part, source_primitive_reference, structural_family_summary
     try:
@@ -32,7 +32,8 @@ def conversion_worker(catalog_root, entry, solid_root, destination, maximum_samp
         if scan:
             reference = source_primitive_reference(catalog_root, entry, structural_family=True,
                                                    hollow_shell_family=hollow_shell_family, stepped_shell_family=stepped_shell_family,
-                                                   underside_pin_family=underside_pin_family, cut_ceiling_family=cut_ceiling_family)
+                                                   underside_pin_family=underside_pin_family, cut_ceiling_family=cut_ceiling_family,
+                                                   top_hollow_stud_family=top_hollow_stud_family)
             summary = structural_family_summary(reference)
             for dependency in reference["source_dependencies"]:
                 if digest(Path(catalog_root)/dependency["path"]) != dependency["sha256"]:
@@ -44,7 +45,7 @@ def conversion_worker(catalog_root, entry, solid_root, destination, maximum_samp
                                 source_primitive_material=source_primitive_material,
                                 structural_family=structural_family, hollow_shell_family=hollow_shell_family,
                                 stepped_shell_family=stepped_shell_family, underside_pin_family=underside_pin_family,
-                                cut_ceiling_family=cut_ceiling_family)
+                                cut_ceiling_family=cut_ceiling_family, top_hollow_stud_family=top_hollow_stud_family)
             atomic_json(destination, {"ok": True, "part": part})
     except Exception as error:
         atomic_json(destination, {"ok": False, "error": f"{type(error).__name__}: {error}"})
@@ -70,7 +71,8 @@ def convert_bounded(args, entry, reconstruct, *, scan=False):
         "reconstruction_slice_m": args.slice_m if reconstruct else None, "memory_mb": args.memory_mb,
         "source_primitive_material": args.source_primitive_material, "structural_family": args.structural_family,
         "hollow_shell_family": args.hollow_shell_family, "stepped_shell_family": args.stepped_shell_family,
-        "underside_pin_family": args.underside_pin_family, "cut_ceiling_family": args.cut_ceiling_family, "scan": scan})
+        "underside_pin_family": args.underside_pin_family, "cut_ceiling_family": args.cut_ceiling_family,
+        "top_hollow_stud_family": args.top_hollow_stud_family, "scan": scan})
     started = time.monotonic()
     worker = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--_conversion-worker", str(request)],
                               stdin=subprocess.DEVNULL)
@@ -114,7 +116,8 @@ def scan_structural_families(args, entries, fingerprint, started):
     for number, entry in enumerate(source_entries, 1):
         try:
             row = index.classify(entry, hollow_shell_family=args.hollow_shell_family,
-                                 underside_pin_family=args.underside_pin_family, cut_ceiling_family=args.cut_ceiling_family)
+                                 underside_pin_family=args.underside_pin_family, cut_ceiling_family=args.cut_ceiling_family,
+                                 top_hollow_stud_family=args.top_hollow_stud_family)
         except Exception as error:
             row = {"part_id": entry["part_id"], "status": "closure_failed",
                    "reason": f"{type(error).__name__}: {error}"}
@@ -136,6 +139,7 @@ def scan_structural_families(args, entries, fingerprint, started):
             "worker_transport": "subprocess_exec",
             "hollow_shell_family": args.hollow_shell_family, "stepped_shell_family": args.stepped_shell_family,
             "underside_pin_family": args.underside_pin_family, "cut_ceiling_family": args.cut_ceiling_family,
+            "top_hollow_stud_family": args.top_hollow_stud_family,
             "configuration_fingerprint": fingerprint, "source_catalog_sha256": digest(args.catalog),
             "total_catalog_denominator": len(entries), "source_only_denominator": len(source_entries),
             "source_files_hashed": len(index.nodes), "source_dependency_sha256": {p: n["sha256"] for p, n in index.nodes.items()},
@@ -212,6 +216,8 @@ def main(argv=None):
                    help="Separate opt-in: hash-pinned positive solid stud3 pins at actual cavity-ceiling attachments")
     p.add_argument("--cut-ceiling-family", action="store_true",
                    help="Separate opt-in: actual inverted box4 open cavity walls with exact source-covered material attachment cuts")
+    p.add_argument("--top-hollow-stud-family", action="store_true",
+                   help="Separate opt-in: actual positive stud2 hollow top studs with a source-covered solid roof/bore floor")
     p.add_argument("--scan-structural-families", action="store_true",
                    help="Inventory all source-only closures and prove restricted family structure; no geometry/Rust admission")
     p.add_argument("--scan-workers", type=int, default=2, help="Independent bounded CPU proof processes (1..4)")
@@ -231,6 +237,8 @@ def main(argv=None):
         p.error("--underside-pin-family requires --structural-family --hollow-shell-family")
     if args.cut_ceiling_family and not (args.structural_family and args.hollow_shell_family):
         p.error("--cut-ceiling-family requires --structural-family --hollow-shell-family")
+    if args.top_hollow_stud_family and not (args.structural_family and args.hollow_shell_family):
+        p.error("--top-hollow-stud-family requires --structural-family --hollow-shell-family")
     if args.scan_structural_families and (not args.structural_family or args.part or args.rust_check or args.preview):
         p.error("structural scan requires --structural-family and no --part/--rust-check/--preview")
     if args.output.resolve().is_relative_to(args.catalog.parent.resolve()):
@@ -245,7 +253,8 @@ def main(argv=None):
         "source_primitive_material": args.source_primitive_material,
         "structural_family": args.structural_family, "hollow_shell_family": args.hollow_shell_family,
         "stepped_shell_family": args.stepped_shell_family, "underside_pin_family": args.underside_pin_family,
-        "cut_ceiling_family": args.cut_ceiling_family, "scan_structural_families": args.scan_structural_families,
+        "cut_ceiling_family": args.cut_ceiling_family, "top_hollow_stud_family": args.top_hollow_stud_family,
+        "scan_structural_families": args.scan_structural_families,
         "scan_workers": args.scan_workers,
         "slice_m": args.slice_m, "timeout_s": args.timeout_s, "memory_mb": args.memory_mb,
         "layered_collision_sha256": digest(Path(rust_catalog.__file__).with_name("layered_collision.py")),

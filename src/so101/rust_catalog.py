@@ -370,7 +370,8 @@ def validate_manifest(part):
 
 def convert_part(catalog_root, entry, solid_root, *, maximum_samples=43, reconstruction_slice_m=None,
                  source_primitive_material=False, structural_family=False, hollow_shell_family=False,
-                 stepped_shell_family=False, underside_pin_family=False, cut_ceiling_family=False):
+                 stepped_shell_family=False, underside_pin_family=False, cut_ceiling_family=False,
+                 top_hollow_stud_family=False):
     part_id = entry["part_id"]
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", part_id) or part_id in (".", ".."):
         raise UnsupportedPart("invalid part ID")
@@ -378,7 +379,7 @@ def convert_part(catalog_root, entry, solid_root, *, maximum_samples=43, reconst
         return convert_source_only(catalog_root, entry, maximum_samples=maximum_samples,
                                    structural_family=structural_family, hollow_shell_family=hollow_shell_family,
                                    stepped_shell_family=stepped_shell_family, underside_pin_family=underside_pin_family,
-                                   cut_ceiling_family=cut_ceiling_family)
+                                   cut_ceiling_family=cut_ceiling_family, top_hollow_stud_family=top_hollow_stud_family)
     solid_root = Path(solid_root)
     source = within(catalog_root, entry.get("mjcf", f"parts/{part_id}/part.xml"))
     if not source.is_file():
@@ -645,6 +646,9 @@ SOURCE_ONLY_SHELLS = {
 }
 STEPPED_WALL_PRIMITIVE = ("source/ldraw/p/box4.dat", "2cbfcf075ef5c87c6a5f543f837972a78d43274ac7771b92229b5fe5da797c1e")
 UNDERSIDE_PIN_PRIMITIVE = ("source/ldraw/p/stud3.dat", "d29e9160faeaf85b2b72a098e89a81f41e0082517a82065d7b1f149b5fd2addd")
+# Distinct positive hollow TOP stud; never classify by inner radius alone.
+TOP_HOLLOW_STUD_PRIMITIVE = ("source/ldraw/p/stud2.dat", "5ed3702c7d7000bfac2906f12b74ae312c59194a8e3b504952820c826b51c810")
+TOP_HOLLOW_STUD_RING = ("source/ldraw/p/4-4ring2.dat", "6fb38804b1f5e9bee8c0b80caf1397b09454fc58b048dc19045b6f37c8762ab0")
 CONSTRUCTIVE_PRIMITIVES = {
     "source/ldraw/p/stud.dat": "db037d518d7c08bcdc1f0e7497f4f98e97d99850531dd62d602965520f3bf8f4",
     "source/ldraw/p/stud4.dat": "871cdcab26e7f5113488a24c453d6fabda75b275b06de592e0bfaad4292c12a3",
@@ -764,7 +768,8 @@ def _cut_ceiling_coverage_faces(material_faces, cavity, features, profile):
     rectangle = box(*cavity[0, :2], *cavity[1, :2])
     footprints, records = [], []
     for index, feature in enumerate(features):
-        tube, pin = bool(feature["inner_radius_ldu"]), feature.get("role") == "underside_pin"
+        tube = bool(feature["inner_radius_ldu"]) and feature.get("role") != "top_hollow_stud"
+        pin = feature.get("role") == "underside_pin"
         if not (tube or pin):
             continue  # This convention does NOT implicitly cut outer-top stud joins.
         basis, origin = np.asarray(feature["basis_m_per_ldu"]), np.asarray(feature["origin_m"])
@@ -888,7 +893,8 @@ def _solid_angle_winding(triangles, point):
 
 
 def source_primitive_reference(catalog_root, entry, *, structural_family=False, hollow_shell_family=False,
-                               stepped_shell_family=False, underside_pin_family=False, cut_ceiling_family=False):
+                               stepped_shell_family=False, underside_pin_family=False, cut_ceiling_family=False,
+                               top_hollow_stud_family=False):
     """Closed hollow-shell reference with separately enabled structural grammars.
 
     Recognized positive studs/tubes are closed at their planar attachment;
@@ -908,6 +914,8 @@ def source_primitive_reference(catalog_root, entry, *, structural_family=False, 
         raise UnsupportedPart("underside-pin mode requires explicit structural and hollow-shell opt-ins")
     if cut_ceiling_family and not (structural_family and hollow_shell_family):
         raise UnsupportedPart("cut-ceiling mode requires explicit structural and hollow-shell opt-ins")
+    if top_hollow_stud_family and not (structural_family and hollow_shell_family):
+        raise UnsupportedPart("top-hollow-stud mode requires explicit structural and hollow-shell opt-ins")
     if not structural_family and entry["source"]["sha256"] != CONSTRUCTIVE_ROOTS.get(part_id):
         raise UnsupportedPart("no source-primitive material contract for this part/hash")
     if structural_family and entry.get("mjcf"):
@@ -950,6 +958,9 @@ def source_primitive_reference(catalog_root, entry, *, structural_family=False, 
         required[UNDERSIDE_PIN_PRIMITIVE[0]] = UNDERSIDE_PIN_PRIMITIVE[1]
         required["source/ldraw/p/4-4cyli.dat"] = CONSTRUCTIVE_PRIMITIVES["source/ldraw/p/4-4cyli.dat"]
         required["source/ldraw/p/4-4disc.dat"] = CONSTRUCTIVE_PRIMITIVES["source/ldraw/p/4-4disc.dat"]
+    if top_hollow_stud_family and TOP_HOLLOW_STUD_PRIMITIVE[0] in hashes:
+        required.update((TOP_HOLLOW_STUD_PRIMITIVE, TOP_HOLLOW_STUD_RING))
+        required["source/ldraw/p/4-4cyli.dat"] = CONSTRUCTIVE_PRIMITIVES["source/ldraw/p/4-4cyli.dat"]
     for path, checksum in required.items():
         if hashes.get(path) != checksum or digest(root/path) != checksum:
             raise UnsupportedPart(f"unsupported constructive primitive identity: {path}")
@@ -962,9 +973,11 @@ def source_primitive_reference(catalog_root, entry, *, structural_family=False, 
         if path in chain:
             raise UnsupportedPart("cyclic constructive source graph")
         pin = underside_pin_family and path == UNDERSIDE_PIN_PRIMITIVE[0]
-        if path in ("source/ldraw/p/stud.dat", "source/ldraw/p/stud4.dat") or pin:
+        top_hollow = top_hollow_stud_family and path == TOP_HOLLOW_STUD_PRIMITIVE[0]
+        if path in ("source/ldraw/p/stud.dat", "source/ldraw/p/stud4.dat") or pin or top_hollow:
             if negative:
-                raise UnsupportedPart("negative underside pin not covered by positive primitive contract" if pin else
+                raise UnsupportedPart("negative hollow top stud not covered by positive primitive contract" if top_hollow else
+                                      "negative underside pin not covered by positive primitive contract" if pin else
                                       "negative stud/tube not covered by positive primitive contract")
             if (not np.allclose(basis.T @ basis, np.diag(np.diag(basis.T @ basis)), atol=1e-15, rtol=0)
                     or not np.isclose(np.linalg.norm(basis[:, 0]), np.linalg.norm(basis[:, 2]), atol=1e-12, rtol=0)):
@@ -974,11 +987,17 @@ def source_primitive_reference(catalog_root, entry, *, structural_family=False, 
                 raise UnsupportedPart("structural family exceeds 512 radial components")
             feature = {"primitive": path, "primitive_sha256": hashes[path],
                 "basis_m_per_ldu": basis.tolist(), "origin_m": origin.tolist(),
-                "outer_radius_ldu": 4. if pin else (8. if tube else 6.), "inner_radius_ldu": 6. if tube else 0.,
+                "outer_radius_ldu": 4. if pin else (8. if tube else 6.),
+                "inner_radius_ldu": 4. if top_hollow else (6. if tube else 0.),
                 "axis_bounds_ldu": [-4., 0.], "closure": "positive closed component; attachment cap at local Y=0"}
             if pin:
                 feature.update({"role": "underside_pin", "attachment_surface": "cavity_ceiling",
                                 "source_solid_pin": True})
+            if top_hollow:
+                feature.update({"role": "top_hollow_stud", "attachment_surface": "outer_roof",
+                    "source_open_bore": True, "source_annular_end_at_local_y": -4.,
+                    "bore_floor_contract": "actual source-covered solid roof; no through-roof hole inferred",
+                    "attachment_cap_material_region": "faceted_annulus_outer_minus_inner"})
             features.append(feature)
             return
         raw_faces = []
@@ -1078,7 +1097,8 @@ def source_primitive_reference(catalog_root, entry, *, structural_family=False, 
         if np.max(abs(basis[:2, 1])) > 1e-12:
             raise UnsupportedPart("constructive underside pin axial direction is not body Z" if pin else
                                   "constructive stud/tube axial direction is not body Z")
-        tube = bool(feature["inner_radius_ldu"])
+        top_hollow = feature.get("role") == "top_hollow_stud"
+        tube = bool(feature["inner_radius_ldu"]) and not top_hollow
         if abs(origin[2]-(cavity[1, 2] if tube or pin else outer[1, 2])) > 1e-12:
             raise UnsupportedPart("constructive primitive does not attach to its shell plane")
         end = origin+basis @ [0., -4., 0.]
@@ -1088,6 +1108,8 @@ def source_primitive_reference(catalog_root, entry, *, structural_family=False, 
             raise UnsupportedPart("underside pin must extend down from its ceiling attachment and end inside the cavity")
         if not tube and not pin and end[2] <= outer[1, 2]:
             raise UnsupportedPart("positive stud does not extend above the shell")
+        if top_hollow and min(np.linalg.norm(basis[:, axis]) for axis in (0, 1, 2)) <= 0:
+            raise UnsupportedPart("hollow top stud must have positive radial and axial dimensions")
         radial = np.column_stack((profile[:, 0], np.zeros(len(profile)), profile[:, 1]))*feature["outer_radius_ldu"]
         footprint = Polygon((radial @ basis.T+origin)[:, :2])
         container = cavity if tube or pin else outer
@@ -1120,6 +1142,10 @@ def source_primitive_reference(catalog_root, entry, *, structural_family=False, 
         "observed_open_cavity_walls": open_cavity_walls[0] if cut_ceiling_used else None,
         "source_ceiling_coverage": cut_ceiling_audit,
         "positive_underside_pins": sum(f.get("role") == "underside_pin" for f in features),
+        "top_hollow_stud_family": top_hollow_stud_family,
+        "positive_top_hollow_studs": sum(f.get("role") == "top_hollow_stud" for f in features),
+        "top_hollow_stud_roof_contract": "full actual source-covered roof, including bore floor; no fabricated material" if any(
+            f.get("role") == "top_hollow_stud" for f in features) else None,
         "outer_layers_m": outer_layers, "source_outer_wall_instances": outer_walls if outer_layers else [],
         "plain_shell_rejection": plain_shell_rejection,
         "outer_bounds_m": outer.tolist(), "cavity_bounds_m": cavity.tolist(),
@@ -1308,6 +1334,15 @@ def source_material_probes(reference, shapes):
                            (f"feature_{index}_pin_wall_negative", origin+basis @ [-feature["outer_radius_ldu"]*.75, -2., .1], True)])
         if tube:
             points.append((f"feature_{index}_bore_air", origin+basis @ [.1, -2., .1], False))
+        if feature.get("role") == "top_hollow_stud":
+            # Distinct blind top bore: the floor is defended by actual residual
+            # roof coverage, not inferred from a primitive name or candidate.
+            floor = origin+basis @ [.1, 0., .1]
+            floor[2] = (outer[1, 2]+cavity[1, 2])/2
+            points.extend([(f"feature_{index}_top_bore_floor_material", floor, True),
+                (f"feature_{index}_top_bore_near_open_end_air", origin+basis @ [.1, -3.9, .1], False),
+                (f"feature_{index}_above_open_top_air", origin+basis @ [.1, -4.1, .1], False),
+                (f"feature_{index}_annular_end_wall_material", origin+basis @ [5., -3.9, .1], True)])
     hulls = [ConvexHull(shape_points(s)).equations for s in shapes]
     result = []
     for label, point, expected in points:
@@ -1371,13 +1406,15 @@ def surface_edge_incidence(triangles):
 
 
 def convert_source_only(catalog_root, entry, *, maximum_samples=43, structural_family=False, hollow_shell_family=False,
-                        stepped_shell_family=False, underside_pin_family=False, cut_ceiling_family=False):
+                        stepped_shell_family=False, underside_pin_family=False, cut_ceiling_family=False,
+                        top_hollow_stud_family=False):
     """Direct source conversion, guarded by source closure/coverage, never alias ID."""
     if (not structural_family and entry["part_id"] not in SOURCE_ONLY_PARTS) or entry.get("mjcf"):
         raise UnsupportedPart("no guarded direct-source recipe for this source-only part")
     reference = source_primitive_reference(catalog_root, entry, structural_family=structural_family,
                                            hollow_shell_family=hollow_shell_family, stepped_shell_family=stepped_shell_family,
-                                           underside_pin_family=underside_pin_family, cut_ceiling_family=cut_ceiling_family)
+                                           underside_pin_family=underside_pin_family, cut_ceiling_family=cut_ceiling_family,
+                                           top_hollow_stud_family=top_hollow_stud_family)
     shapes = constructive_cells(reference)
     closure = surface_edge_incidence(reference["triangles"])
     if not closure["all_edges_incident_twice"]:
@@ -1479,35 +1516,39 @@ class SourceClosureIndex:
         self.closures[path] = result
         return result
 
-    def grammar(self, path, negative=False, *, underside_pin_family=False, cut_ceiling_family=False):
-        key = path, negative, underside_pin_family, cut_ceiling_family
+    def grammar(self, path, negative=False, *, underside_pin_family=False, cut_ceiling_family=False,
+                top_hollow_stud_family=False):
+        key = path, negative, underside_pin_family, cut_ceiling_family, top_hollow_stud_family
         if key in self.grammars:
             return self.grammars[key]
         node = self.node(path)
         pin = underside_pin_family and path == UNDERSIDE_PIN_PRIMITIVE[0]
-        if path in ("source/ldraw/p/stud.dat", "source/ldraw/p/stud4.dat") or pin:
+        top_hollow = top_hollow_stud_family and path == TOP_HOLLOW_STUD_PRIMITIVE[0]
+        if path in ("source/ldraw/p/stud.dat", "source/ldraw/p/stud4.dat") or pin or top_hollow:
             result = {"studs": int(path.endswith("/stud.dat")), "tubes": int(path.endswith("/stud4.dat")),
-                      "underside_pins": int(pin), "cavities": 0, "open_wall_cavities": 0,
+                      "underside_pins": int(pin), "top_hollow_studs": int(top_hollow), "cavities": 0, "open_wall_cavities": 0,
                       "negative_radial": int(negative), "residual_triangles": 0}
         else:
-            result = {"studs": 0, "tubes": 0, "underside_pins": 0,
+            result = {"studs": 0, "tubes": 0, "underside_pins": 0, "top_hollow_studs": 0,
                 "cavities": int(path == "source/ldraw/p/box5.dat" and negative),
                 "open_wall_cavities": int(cut_ceiling_family and path == STEPPED_WALL_PRIMITIVE[0] and negative),
                 "negative_radial": 0, "residual_triangles": node["raw_triangles"]}
             for ref in node["references"]:
                 child = self.grammar(ref["child"], negative ^ ref["negative"], underside_pin_family=underside_pin_family,
-                                     cut_ceiling_family=cut_ceiling_family)
+                                     cut_ceiling_family=cut_ceiling_family, top_hollow_stud_family=top_hollow_stud_family)
                 for name in result:
                     result[name] += child[name]
         self.grammars[key] = result
         return result
 
-    def classify(self, entry, *, hollow_shell_family=False, underside_pin_family=False, cut_ceiling_family=False):
+    def classify(self, entry, *, hollow_shell_family=False, underside_pin_family=False, cut_ceiling_family=False,
+                 top_hollow_stud_family=False):
         path = entry["source"]["path"]
         closure = self.closure(path)
         if self.node(path)["sha256"] != entry["source"]["sha256"]:
             raise UnsupportedPart("root source hash differs from catalog")
-        grammar = self.grammar(path, underside_pin_family=underside_pin_family, cut_ceiling_family=cut_ceiling_family)
+        grammar = self.grammar(path, underside_pin_family=underside_pin_family, cut_ceiling_family=cut_ceiling_family,
+                               top_hollow_stud_family=top_hollow_stud_family)
         cut_candidate = bool(cut_ceiling_family and grammar["cavities"] == 0 and grammar["open_wall_cavities"] == 1)
         cavity_allowed = grammar["cavities"] == 1 or cut_candidate
         reason = ("unsupported_sticker_material_contract" if entry.get("decoration") == "sticker" else
@@ -1517,7 +1558,7 @@ class SourceClosureIndex:
                   ("requires_one_box5_or_distinct_one_open_box4_cut_cavity" if cut_ceiling_family else
                    "requires_exactly_one_inverted_box5_cavity") if not cavity_allowed else
                   "cut_ceiling_requires_known_positive_cavity_attachments" if cut_candidate and not (grammar["tubes"]+grammar["underside_pins"]) else
-                  "exceeds_512_radial_components" if grammar["studs"]+grammar["tubes"]+grammar["underside_pins"] > 512 else
+                  "exceeds_512_radial_components" if grammar["studs"]+grammar["tubes"]+grammar["underside_pins"]+grammar["top_hollow_studs"] > 512 else
                   "exceeds_20000_residual_triangles" if grammar["residual_triangles"] > 20000 else
                   "structural_proof_pending")
         return {"part_id": entry["part_id"], "description": entry.get("description"),
@@ -1543,8 +1584,9 @@ def structural_family_summary(reference):
         "family_key_coordinate_rounding_m": 1e-12,
         "outer_bounds_m": reference["outer_bounds_m"], "cavity_bounds_m": reference["cavity_bounds_m"],
         "positive_studs": sum(not f["inner_radius_ldu"] and f.get("role") != "underside_pin" for f in reference["features"]),
-        "positive_tubes": sum(bool(f["inner_radius_ldu"]) for f in reference["features"]),
+        "positive_tubes": sum(bool(f["inner_radius_ldu"]) and f.get("role") != "top_hollow_stud" for f in reference["features"]),
         "positive_underside_pins": sum(f.get("role") == "underside_pin" for f in reference["features"]),
+        "positive_top_hollow_studs": sum(f.get("role") == "top_hollow_stud" for f in reference["features"]),
         "convex_cells": len(cells), "closed_material_components": closure,
         "stepped_shell_used": reference.get("stepped_shell_used", False), "outer_layers_m": reference.get("outer_layers_m"),
         "cut_ceiling_used": reference.get("cut_ceiling_used", False),
