@@ -613,8 +613,11 @@ impl Robot {
                         pair.gap = pair.gap.min(f64::from(pt.dist));
                         let speculative = pt.dist > 0.005;
                         if speculative {
-                            pt.data = V::zeros();
+                            // The normal unilateral constraint still exists; only
+                            // tangential friction is inadmissible in speculation.
+                            pt.data = normal * normal.dot(&pt.data).max(0.);
                             if self.legacy {
+                                pt.data = V::zeros();
                                 continue;
                             }
                         } else {
@@ -637,6 +640,7 @@ impl Robot {
                             && normal.dot(&(jac * self.dq - bodies[b].speed(arm))) + 5.
                                 < approach_speed
                         {
+                            pt.data = V::zeros(); // No retained constraint can own this impulse.
                             continue;
                         }
                         let response = jac * inv * (BRICK_KG * 1e-6);
