@@ -101,6 +101,43 @@ SHA256 is5e92dbdf51055e9b7f5bd4559d7a6281ca8dd9d2f6d5a721ec05af0535f6a9d5. Globa
 again verifies30105sourcehashes2636cleanworkers19oldcohorts262artifacts/oldgrammar/
 archivedzero-gainstud2a. Neither helper counts nor parent counts inherit passes.
 
+## Final fresh original0.4 own-body result (recommended checkpoint)
+
+Final strict source checkpoint`f4b7e10ae2b4be407b0698bd88c2f315a7e8c24d` first
+staged fresh geometry058(5.02s), then SEPARATE fresh native059(5.16s). Actual
+3684a alone passed original0.4 import/mass/COM/full tensor/full-bounds4mm placement/
+3s upright tabletop drop/preview. InitialZ.0298m = tabletop(-.003)-fullLower(-.0288)
++gap.004. Terminal gap-5.000762966766818µm. Final audit
+`checkpoint-slope-3684a-final.json` SHA256
+`add235ed94f198dbf350bf11c18a7f7b76dcff459d27f022af6931760d09248b`
+pins OWN source/strict producer/asset/native/preview/full tensor. Earlier053
+native success remains immutable producer history; it is not substituted for
+fresh059 and does not add another actual ID.
+
+Final read-locked27root retention061SHA256
+`3bb285500f46e167f529786d9fe5f50bc589a6850a3f97ceb861fe37c6731cb3`.
+Retained counterexample051dSHA256
+`832a1b2352c1d7267cff9e10bbd01c100fdd599ac485612e128038ac69bf1862`;
+earlier hypothesis051SHA256
+`d1664577a25b7ebd46a285e180cefe191a4aeaf6eb29eabc285ef6b9c11acc9d`;
+CAD-control051cSHA256
+`7649cada97f25548b21606ef78bce48d5eb01ad96aa9829a2aee38b966c419c9`.
+No failure byte was rewritten as a pass; no tolerance/axis/budget was relaxed.
+
+Final HELPER-ONLY typed union060SHA256
+`aa017537229c51e0558057a8e36521b49672d48d51febcfed514c6f70ad98ab4`
+reconciles all five disjoint source populations and every native manifest/name/
+mass/COM/full tensor/fullbounds/nativepin/settlement, including both earlier053
+and final059 records without ID inflation. Helper staging now has16actual
+canonicalbases+6actualsource-onlyprints=22actualIDs, NOT22source-onlyIDs.
+Helper source-only1536proof/75actualnativechecked/82Rust-requestedstaged/
+1461provedindividuallyruntime-untested remain unchanged by this actual canonical
+body. These helper audits are NOT parent reproduction/publication or an update
+to parent-authoritative counts. Parent independently qualifies/integrates.
+All named data artifacts are under`/mnt/dockyard/lego-robot-data/outputs/rust-catalog-v2`.
+Full582catalog regression is separate; no full-suite pass is implied by these
+focused/native results. No later family is started in this allocation.
+
 ## Declared-variant census only
 
 Typed census054 finds7variants declared under3684a:one source-only print3684ap22
@@ -108,6 +145,7 @@ UNATTEMPTED and six stickers excluded. Moved aliases3684/3684p22 and actual soli
 stud3684c are NOT qualified. This is a CENSUS, not a source-proof cohort, print
 native request or added proof population. Current allocation stops after this
 own-body/typedunion/bundle/scopedtest handoff; no later family is started.
+Census054SHA256`537054608602c71fdf3ffffd6e9bcab21400837afb83376c65f9f690059191aa`.
 
 Original native0.4 binary remains
 a84140d31df80ab7aea0ecea7f6270753ec715b8e69b4cc51797691c8dca2177.
