@@ -307,6 +307,9 @@ def test_fresh_simple_task_producer_never_steps_mujoco_when_requested(tmp_path, 
     assert a["scene_family_id"] == b["scene_family_id"]
     assert a["rows"] == b["rows"]
     assert len(a["rows"]) == 110
+    assert a["task_generation"]["minimum_planned_clearance_m"] >= .0005
+    assert a["task_generation"]["geometry_height_correction_m"] > 0
+    assert a["task_generation"]["planned_clearance_reports"][0]["minimum_clearance_m"] < 0
     assert len(a["rows"][0]["pre_qpos"]) == 13
     assert {row["phase"] for row in a["rows"]} >= {"approach", "descend", "close", "hold", "test_lift", "lift_hold"}
     xml = ET.parse(Path(a["entry"]["root"]) / "model.xml")
