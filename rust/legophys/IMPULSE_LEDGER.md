@@ -162,6 +162,19 @@ hardware calibration, grasp/full-task success or force/admission flag promotion.
   claim they repeat the old0.4 target52 repair event. The producing-site hook is
   ported unchanged and remains independently evidenced on the preserved0.4 build.
 
+**Explicit0.5 branch coverage gap:** one further PREDECLARED fresh low-energy
+fixture (see `ARM_REPAIR_FIXTURE_PLAN.md`, `check_arm_repair_fixture.py`) starts
+from portable HOLD30000 with zero velocities,50um body shift, analytically
+100um moving-jaw advance and200urad further closing over20 native ticks.
+Published0.5/new off/on match all20 full signatures. Actual initial jaw overlaps
+are45.702/45.120um, maximum body kinetic energy4.727e-7J. It exercises153 final
+arm rows, but ZERO late `arm_coupled_body_velocity_repair` rows. The single branch
+exercise attempt therefore did NOT qualify that producing site on0.5. No retry,
+sweep, velocity/internal-state injection or fixture adjustment was performed.
+Linear/frozen angular balance and pair/couple/reference identities pass for the
+operations actually exercised; they cannot establish coverage of absent repairs.
+The old0.4 target52 repair event remains historical, not fresh0.5 evidence.
+
 ## Reproduction
 
 Use pinned separate baseline/new environments; all reference JSONs are portable

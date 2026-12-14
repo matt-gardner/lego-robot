@@ -85,3 +85,15 @@ No Rust changes followed the checkpoint build; subsequent changes are Python
 checks/docs only. Broad harness initially compared contact tuples to JSON arrays;
 canonical exact digest comparison corrects representation without changing any
 native values/tolerances. Preserve receipt and all checkpoint001 artifacts.
+
+## ONE further predeclared producing-site branch attempt — gap retained
+
+Coordinator-scoped one fresh low-energy fixture as recorded BEFORE execution
+in ARM_REPAIR_FIXTURE_PLAN.md: portable HOLD30000/zero velocities,50um body shift,
+analytic100um jaw advance,200urad closing target,20 ticks. All published0.5/new
+off/on signatures match. Initial overlaps45.702/45.120um; peak body kinetic
+energy4.727e-7J.153 final arm solver rows, ZERO late arm/body velocity-repair
+rows. The single branch exercise attempt did NOT qualify that producing site
+on0.5. No second fixture, retry, parameter sweep, velocity/internal-state
+injection, solver or accounting extension was performed. Preserve explicit
+coverage gap and old0.4 target52 evidence as historical only.
