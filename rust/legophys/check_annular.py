@@ -5,8 +5,10 @@ import hashlib
 import json
 from pathlib import Path
 import platform
+from unittest.mock import patch
 
 import numpy as np
+import legophys.mjcf_scene as decoder
 from legophys import World, __version__
 import legophys._native as native
 from check_api import state
@@ -249,8 +251,59 @@ def check(report_path=None):
     return result
 
 
+def check_compiled_boundary(trace_path, characterize=False):
+    trace = json.loads(trace_path.read_text())
+    collection = trace_path.parents[2]
+    path = collection/'families'/Path(trace['entry']['root']).name/'model.xml'
+    assets = collection.parents[1]/'assets/robot-model/assets'
+    captured = {}
+
+    class Capture:
+        @staticmethod
+        def from_compiled(xml, description):
+            captured.update(xml=xml, description=json.loads(description))
+            return World.from_compiled(xml, description)
+
+    with patch.object(decoder.mj, 'mj_step', side_effect=AssertionError('MuJoCo dynamics forbidden')):
+        with patch.object(decoder, 'World', Capture):
+            decoder.load(path, assets, trace['rows'][0]['pre_qpos'])
+        accepted = []
+        rejected = []
+        for mode in ('extra_bore', 'extra_pose_axis', 'native_annulus_kind'):
+            description = copy.deepcopy(captured['description'])
+            geom = description['objects'][0]['geoms'][0]
+            geom.update(kind='cylinder', size=[.005, .004, 0], vertices=[])
+            if mode == 'extra_bore':
+                geom['inner_radius_m'] = .003
+                expected = 'inner_radius_m'
+            elif mode == 'extra_pose_axis':
+                geom['pose']['axis'] = '+Z'
+                expected = 'axis'
+            else:
+                geom['kind'] = 'annular_tube'
+                expected = 'unsupported geometry'
+            try:
+                World.from_compiled(captured['xml'], json.dumps(description))
+            except ValueError as error:
+                assert expected in str(error), error
+                rejected.append(mode)
+            else:
+                accepted.append(mode)
+                if not characterize:
+                    raise AssertionError(f'Unsupported mixed-scene annular semantics silently accepted: {mode}')
+    result = dict(accepted=accepted, rejected=rejected,
+                  scope='low-level compiled geometry remains non-annular; explicit catalog import is separate')
+    print(json.dumps(result))
+    return result
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--report', type=Path)
+    parser.add_argument('--trace', type=Path, help='optional canonical trace for mixed-scene fail-closed boundary checks')
     args = parser.parse_args()
-    check(args.report)
+    result = check(args.report)
+    if args.trace:
+        result['compiled_boundary'] = check_compiled_boundary(args.trace)
+        if args.report:
+            args.report.write_text(json.dumps(result, indent=2, allow_nan=False)+'\n')

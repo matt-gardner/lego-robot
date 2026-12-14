@@ -2,6 +2,7 @@ use super::*;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Pose {
     xyz: [f64; 3],
     quat: [f64; 4],
@@ -20,6 +21,7 @@ impl Pose {
     }
 }
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Geom {
     pose: Pose,
     kind: String,
