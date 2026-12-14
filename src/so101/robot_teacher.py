@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 @dataclass
 class TeacherConfig:
     workspace: str = "data/robot_teacher"
-    model: str = "gpt-6.3-astra"
+    model: str = "gpt-6.1-sol"
     follower_port: str = os.environ.get("FOLLOWER_PORT", "/dev/tty.usbmodem5B901012531")
     camera_index: int = int(os.environ.get("CAMERA_INDEX", "0"))
     motion: bool = False

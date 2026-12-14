@@ -1973,7 +1973,7 @@ camera-guided robot interaction, without requiring leader operation:
 uv run --locked python -m so101.robot_teacher --motion=true
 ```
 
-It uses a vision-capable SDK model (`gpt-6.3-astra` by default), supplies a fresh
+It uses a vision-capable SDK model (`gpt-6.1-sol` by default), supplies a fresh
 image and joint state each turn, permits one bounded movement, and returns
 another image with measured feedback. Override `--model`, `--camera_index`,
 `--follower_port`, `--task`, `--max_steps`, or `--max_seconds` as needed.
@@ -2047,7 +2047,7 @@ never used as the grade.
 MUJOCO_GL=egl PYOPENGL_PLATFORM=egl python -m so101.sim_teacher compare \
   --tasks pile_0001:brick_0 pile_0014:object_00001 \
   --output ../lego-robot-data/outputs/teacher_vs_scripted/<run> \
-  --model gpt-6.3-astra --max-motions 30 --max-wall-seconds 1500
+  --model claude-opus-5.5 --max-motions 30 --max-wall-seconds 1500
 ```
 
 Each task directory, `<run>/<pile>__<instance>/`, holds `scripted/` and `teacher-<model>/`

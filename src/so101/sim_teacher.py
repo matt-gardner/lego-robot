@@ -39,7 +39,7 @@ SCHEMA_VERSION = 1
 
 @dataclass
 class TeacherBudget:
-    model: str = "gpt-6.3-astra"
+    model: str = "claude-opus-5.5"
     reasoning_effort: str = "high"
     max_motions: int = 30
     max_observations: int = 40
