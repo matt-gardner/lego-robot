@@ -1,0 +1,206 @@
+# Prospective camera-driven Rust command trajectories (v2)
+
+`so101.rust_behavior_collection` records a **new** population, not a relabel of
+actual-teacher001–005 or their HOLD masks. Four phrases remain authoritative in
+`control_model/command.py`: grasp(object), push(object,destination), view(targets),
+place(destination,object when visible). This initial scene producer supports one
+catalog object; it rejects unknown/multiple view targets rather than grading the
+wrong object. It does not claim general scene/task coverage.
+
+## Run the actual interactive tool
+
+Use an isolated Python3.12 environment with numpy/scipy/opencv-python-headless,
+MuJoCo3.17.0 utilities, pytest and the published original Rust0.4 wheel:
+
+```
+DATA=/mnt/dockyard/lego-robot-data
+# Use a container-local checkout and environment, never a host-mounted .venv.
+ENV=/home/claude/.dockyard-venvs/lego-behavior-collection
+uv venv "$ENV"
+uv pip install --python "$ENV/bin/python" numpy==2.2.6 scipy==1.18.1 \
+  mujoco==3.17.0 opencv-python-headless pytest \
+  "$DATA/outputs/physics-static-source-04/legophys-0.4.0-cp312-cp312-manylinux_2_35_aarch64.whl"
+export PYTHONPATH=src MUJOCO_GL=egl EGL_PLATFORM=surfaceless
+PY="$ENV/bin/python"
+RUN="$DATA/outputs/rust-lm-behavior-v2/seed-NEW"
+$PY -m so101.rust_behavior_collection --root "$RUN" prepare --seed NEW \
+  --part-id 3005 --standby-offset-m 0 -.06 .015
+```
+
+The native binary must hash to
+`a84140d31df80ab7aea0ecea7f6270753ec715b8e69b4cc51797691c8dca2177`.
+MuJoCo performs compilation/FK/raster/labels only, **never mj_step**. Runtime
+pauses do not advance the Rust world. Family/split/source pins are frozen before
+world construction and target placement. Fixed standby offsets are independent
+of object pose/outcome; they are not robot trajectories or scripted experts.
+
+1. Actually open full-resolution `observation-000-wrist.png` (and useful side/
+   overview views). Create a valid BaseCommand JSON from that image, using the
+   returned family as scene_id, wrist_cam and the actual image timestamp. A
+   destination is an LM-selected RGB-D pixel region, not a private object pose.
+2. `begin --command command-input.json` freezes the command group and bounded
+   decision budget before motor actions. VIEW freezes an initially unmet goal:
+   visible target >=100pixels, center within normalized radius0.08 of image
+   center. Independent initial/final segmentation verifies the falsifier.
+3. For **one freshly inspected image**, choose one skill/arguments/public reason:
+   `act --observed-frame observation-NNN --skill cartesian_delta --arguments
+   '{"delta_world_m":[0,.01,0],"duration_s":1.0}' --reason 'actual visual reason'`.
+   This is an example of tool syntax, **not an action plan**. Open the returned
+   new image before choosing another action. Never run canned per-seed decisions.
+   Cartesian/RGB-D/attitude IK controls the mean of fixed_jaw_sph_tip2/3,
+   **not the pinch midpoint**: the LM must choose any side offset from actual
+   images/calibration, not target the object center blindly. Bounded plans and
+   rejected intents retain the limiting robot body/geometry/fraction clearance
+   checks. `scripts/inspect_behavior_robot_geometry.py` can render a declared
+   robot-only collision-geometry calibration view without changing object
+   appearance/state or advancing physics; it is never training RGB.
+   Optional `so101.rust_camera_pixel_support` measures an explicitly LM-selected
+   actual RGB-D pixel against the frozen destination; it never chooses a pixel,
+   motor action or private object pose. NEW calls use support schema v2: teacher
+   act rehashes required camera-metadata, wrist, depth and destination-command
+   pins before publishing intent, and requires the destination reference to be
+   the one unambiguous CURRENT open command (not a valid older command). Missing
+   pins, changed files, wrong/ambiguous commands and legacy v1 support are
+   rejected. Historical first PLACE decision025 predates the binding hook
+   (wrapper from8004287); its manual support has tool-history provenance,
+   NOT a creation-time software hash binding. Later026–028 bind support-file SHA
+   under aa3e944 but predate full-input rechecks (as does initial PUSH032).
+   Those records stay unchanged; v2 pins are never retroactively invented for them.
+4. Enable `record_release_geometry:true` in arguments for **all PUSH decisions**
+   and the final sustained GRASP/PLACE verification decisions. This read-only
+   observer records actual compiled-cell/table-plane gap and conservative
+   collision-cell AABB separation lower bounds at every native tick. Overlapping
+   bounds are inconclusive, never proof of contact or release. No private target
+   poses/distances are returned as teacher-selection inputs.
+5. After actually opening the terminal image, run `finish --folder command-NNN
+   --terminal-frame observation-NNN --reason 'actual outcome'`, adding
+   `--visually-confirmed` only for a visually achieved command. Failures and missing
+   evidence remain failures/unresolved. A rejected request has zero ticks and
+   stays in the denominator. Whole-arm table and native overlap limits are unchanged.
+
+Multiple independent worlds may be observed in the same LM turn and their
+**separate already-chosen** actions executed concurrently. No dependent action
+may be chosen before its world's fresh image has actually been inspected.
+
+## Completion and consumer scope
+
+- GRASP: >=10mm rise, >=1s geometrically unsupported by the actual table, native
+  gap verification, bilateral solver-contact evidence and stable relative
+  position. Solver loads are not calibrated force sensors; generic force grade
+  remains unresolved/false. A diagnostic lift without follow-through is failure.
+- PUSH: real >=5mm table motion toward the frozen measured destination, final
+  <=10mm planar destination error, resting verification, and per-native-tick
+  no-lift evidence. This does not claim calibrated forces or all push tasks.
+- VIEW: the prospectively frozen meaningful framing/acquisition goal must fail
+  initially and pass finally, with actual camera motion and terminal LM image
+  confirmation. Merely moving a camera around an already satisfied target is
+  smoke evidence, not a useful command success.
+- PLACE: must start at the exact end of a new independently successful grasp,
+  transport/lower to destination, rest on the actual table, and establish >=1mm
+  conservative clearance from both physical jaw populations at every final
+  verification tick. Missing/inconclusive separation stays unresolved.
+
+`export-consumer --folder ... --output NEW_DIRECTORY` emits exact portable state/
+command records for the **unchanged history4/action50** contract. Each history
+state has its actual preceding command, inside the same prospective command
+trajectory; no measured-state bootstrap, padding, history borrowing or changing
+model horizons. A minimum54 real transitions yields one start. Each target is a
+full50x6 sequence although the current actor executes only the first predicted
+six-axis action at a fresh-feedback barrier. These are structural contracts, not
+training admission. RGB must still be rendered **live** at original training
+quality from those states; review640x480 raster PNGs are not training inputs.
+
+Do not extend naturally short commands with forced holds to manufacture50-target
+samples. Peripheral/offscreen acquisition tasks can naturally need six or more
+separately inspected bounded moves. Keep genuinely short completions with zero
+compatible starts. `summary` enumerates **all opened command attempts**, including
+open, failed and smoke-only records; rows/decisions/windows are never trajectories.
+
+A stopped/rejected world can only continue explicitly into a NEW root with
+`continue --parent OLD_ROOT --expected-scene-sha256 SHA`. It restores the exact
+last actual snapshot, same family/split/time and actual prior command; no reset,
+physics prefix replay, original edits or retroactive success. Finish parent
+attempts first. Continuation begins a new attempt whose failures count separately.
+
+## Evidence available now
+
+- seed100/command001 is image-guided camera-motion **smoke only**, not useful
+  success. Parent independently regenerated the immutable actual-table-frame
+  correction byte-identically; the original goal was already satisfied.
+- seed100/command002: failed real grasp,20executed decisions/114transitions;
+  both3mm diagnostic failures and visual corrections are retained.
+- seed100/command003: failed PUSH,3requested/2executed decisions plus1zero-tick
+  preflight refusal,14transitions. Parent checked actual events against the
+  immutable count-correction receipt; the wrong original receipt is unchanged.
+- seed100-segment002 begins at the exact last actual state/snapshot/previous
+  command at tick28400, same TRAIN family, with no reset or prefix replay.
+- seed101/command001: meaningful complete VIEW,6decisions/60transitions,
+  seven structural full50 starts; parent replayed all12000native ticks exactly.
+- seed102/command001 TRAIN: meaningful complete VIEW,8decisions/80transitions,
+  27structural full50 starts. seed103/command001 frozen validation family:
+  meaningful complete VIEW,7decisions/70transitions,17structural starts.
+  Parent independently replayed all30000new native ticks and150pre/post rows,
+  regenerated actual FK/raster measurements and every sample exactly, and
+  opened both start/final wrist image pairs. Intermediate actualLM inspections
+  remain helper/tool-history provenance, not parent collection.
+
+- seed102/command002: first complete GRASP geometry task,16actualimage-guided
+  decisions/114rows/22800native ticks independently replayed exactly;61structural
+  full50 starts. Objectorigin rose10.872921mm and retained at least10.834579mm
+  actual table clearance across all2400ticks of true1.2s verification HOLD.
+  Parent independently recomputed every hold-tick release geometry record and
+  the complete seven-body/arm settlement report. Small3.1474986e-10m hold slip
+  reproduces in all2400distinct relative positions and an independent inverse-
+  quaternion calculation (maxcomponent difference4.17e-17m). It is a native
+  model measurement, not hardware/force accuracy or general grasp reliability.
+- seed102/command003: first complete PLACE geometry task from the exact qualified
+  GRASPheldstate,7actualimage-guided decisions/55rows/11000native ticks exactly
+  replayed, including all releasegeometry observations. Transport25.658467mmXY,
+  final destinationerror7.062340mm vs frozen10mm limit, finaltablegap-4.997367um;
+  all2400finalholdticks have conservative jawseparation lower bounds of at least
+  4.713565mmfixed/13.356066mmmoving. Exact whole-scene settlement; two structural
+  starts from ONEtrajectory, never borrowing GRASP history.
+
+This qualification population is **three useful VIEWs in four VIEW attempts,
+one GRASP in two attempts and one PLACE in one attempt**: five successful
+geometry-scope trajectories,379rows/114structural full50 starts, not114trajectories.
+PUSH has not succeeded. Training-ready remains0: consumer contracts contain no
+review RGB and do not establish qualified live sensor/consumer integration,
+optimizer consumption, calibrated forces or learned behavior. Original missing
+support pins remain explicit above; parent independently recomputed the actual
+preserved RGB-D inputs, without claiming creation-time immutability for the
+first manual auxiliary support file.
+
+The parent passed42scoped tests without skips at556cec8, including real historical
+teacher/newfamily/HOLD, newv2continuation/export/pixel fixtures, four changed-input
+and four missing-pin cases, legacy support, and valid-but-wrong/ambiguous command
+rejection. An independent parent control with copied actual RGB-D accepts fresh
+current V2support and rejects every input mutation and valid old command.
+The merged integration checkout additionally passed114combined data/catalog
+checks without skips (42data and72catalog controls, not114new trajectories).
+Historical qualifiers remain bound to actual ancestor sources, not relabeled as
+the current producer. All old packets/manual support/failed attempts remain exact.
+
+Parent evidence under `DATA/outputs/rust-lm-behavior-v2/parent-validation/`:
+`table-frame-correction002/`, `view101-checkpoint003/`,
+`view102103-checkpoint007/`, `grasp102-checkpoint008/`, and
+`place102-checkpoint009/{validation.json,future-v2-guards-validation.json}`.
+The first newer-packet audit wrongly expected shorthand split `val`; actual
+scene/freeze/command/receipt consistently say `validation`. Only that parent
+assertion was corrected, with the original audit failure retained; no split or
+data changed. The earlier parent cross-clone snapshot-byte assertion failure is
+also preserved in the seed101 evidence: a no-observer control reproduces it,
+while public physical fields and same-instance observer snapshot bytes match.
+No internal serialization cause is claimed.
+
+Publication changes opt-in offline collection/qualification source only; no
+service restart, native runtime adoption, canonical-data replacement, old-mask
+rewrite or automatic admission occurs.
+
+Use the live `summary` command for current counts rather than this checkpoint
+list. Tests: `PYTHONPATH=src .venv/bin/python -m pytest -q
+ tests/test_rust_behavior_collection.py tests/test_rust_release_observer.py`.
+These include transformed-table support/air controls, no-dynamics geometry,
+initially-satisfied VIEW rejection, actual previous commands/full50 shapes, and
+missing native release/air-gap evidence. Parent publishes commits/bundles; this
+helper does not push main, deploy, train, or alter canonical datasets.
