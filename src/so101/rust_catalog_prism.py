@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
 from fractions import Fraction
-from functools import cmp_to_key
+from functools import cmp_to_key, lru_cache
 import math
 
 from so101.rust_catalog import UnsupportedPart
@@ -67,9 +67,13 @@ def _clean(poly):
 
 def _clip_polygon(poly, signed_distance):
     """Sutherland-Hodgman, including intersections evaluated as rationals."""
+    distances = tuple(signed_distance(p) for p in poly)
+    if max(distances) <= 0:
+        return poly
+    if min(distances) >= 0:
+        return ()
     output = []
-    for a, b in zip(poly, (*poly[1:], poly[0])):
-        da, db = signed_distance(a), signed_distance(b)
+    for a, b, da, db in zip(poly, (*poly[1:], poly[0]), distances, (*distances[1:],distances[0])):
         if da <= 0:
             output.append(a)
         if (da < 0 < db) or (db < 0 < da):
@@ -235,8 +239,19 @@ def polygon_area(poly):
     return sum(a[0]*b[1]-a[1]*b[0] for a, b in zip(poly, (*poly[1:], poly[0])))/2
 
 
+@lru_cache(maxsize=16384)
+def _polygon_bounds(poly):
+    return tuple((min(p[i] for p in poly),max(p[i] for p in poly)) for i in range(2))
+
+
 def polygon_difference(subject, clip):
     """Exact disjoint convex 2-D difference, used for source face coverage."""
+    # Most source/cell faces on a common infinite plane are spatially disjoint.
+    # Rational interval separation is a proof of empty interior intersection,
+    # not a weld, area tolerance, or omission of a small real overlap/gap.
+    if any(hi <= low or high <= lo for (lo,hi),(low,high) in
+           zip(_polygon_bounds(subject),_polygon_bounds(clip))):
+        return [subject]
     if polygon_area(clip) < 0:
         clip = tuple(reversed(clip))
     inside, pieces = subject, []

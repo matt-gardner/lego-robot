@@ -143,6 +143,14 @@ def test_exact_reference_closure_rejects_missing_and_reversed_triangle():
             exact_surface_closure(variant)
 
 
+def test_exact_AABB_precheck_keeps_subdecimal_overlap_and_real_gap():
+    tiny = F('1e-40')
+    square = tuple((F(x),F(y)) for x,y in [(0,0),(1,0),(1,1),(0,1)])
+    for start,expected_area in ((1-tiny,1-tiny),(1+tiny,F(1))):
+        clip = ((start,F(0)),(F(2),F(0)),(F(2),F(1)),(start,F(1)))
+        assert sum(abs(polygon_area(p)) for p in polygon_difference(square,clip)) == expected_area
+
+
 def test_clipped_supports_and_no_filled_bore():
     outer = box((0,0,0),(10,10,10))
     cavity = box((1,1,0),(9,9,8))
