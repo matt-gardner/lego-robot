@@ -60,3 +60,31 @@ def jacobian(p,rows,offsets,response,free_velocity,inertia):
         cx,cr=cap_derivative(tangent,.5*next_load)
         result[offset+3:offset+6]=np.outer(n,daxial)+cx@projection@dtrial+np.outer(cr,.5*dnext)-t
     return result
+
+
+def original_map(p,rows,offsets,response,free_velocity,inertia):
+    """Independent value implementation; final acceptance still uses native sweep."""
+    v=free_velocity+response@p
+    delta=np.zeros_like(p)
+    for row,offset in zip(rows,offsets):
+        n=row['normal'];kn=n@row['k']@n
+        if row['approach_speed'][0]>0:
+            delta[offset]=max(0.,p[offset]-(v[offset]+row['approach_speed'][0])/kn)-p[offset]
+            continue
+        impulse=p[offset:offset+3];torque=p[offset+3:offset+6]
+        load=n@impulse
+        next_load=max(0.,load-(n@v[offset:offset+3])/kn)
+        trial=impulse-(v[offset:offset+3]+row['k']@n*(next_load-load))/(np.trace(row['k'])-kn)
+        tangent=trial-n*(n@trial);length=np.linalg.norm(tangent)
+        if length>next_load:tangent*=next_load/length
+        dp=n*next_load+tangent-impulse
+        x,y,z=row['arm'];cross=np.array([[0,-z,y],[z,0,-x],[-y,x,0]])
+        linear=inertia@cross+row['angular']@row['response'].T
+        angular=inertia+row['angular']@row['spin_response'].T
+        spin=v[offset+3:offset+6]+linear@dp
+        trial=torque-spin/np.trace(angular);axial=n@trial
+        rolling=trial-n*axial;length=np.linalg.norm(rolling)
+        if length>.5*next_load:rolling*=.5*next_load/length
+        delta[offset:offset+3]=dp
+        delta[offset+3:offset+6]=n*np.clip(axial,-5*next_load,5*next_load)+rolling-torque
+    return delta
