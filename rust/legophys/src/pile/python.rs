@@ -552,6 +552,9 @@ impl World {
         result.set_item("local_cache_hits", stats.cache_hits)?;
         result.set_item("local_cache_builds", stats.cache_builds)?;
         result.set_item("local_cache_identity_misses", stats.cache_identity_misses)?;
+        result.set_item("exact_bounds_tests", stats.exact_bounds_tests)?;
+        result.set_item("exact_bounds_rejects", stats.exact_bounds_rejects)?;
+        result.set_item("points_for_exact_bounds", stats.points_for_exact_bounds)?;
         Ok(result)
     }
     fn profile(&self) -> Option<[f64; 7]> {

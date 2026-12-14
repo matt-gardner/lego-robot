@@ -23,6 +23,9 @@ impl Poly {
     pub(crate) fn profile_sizes(&self) -> (usize, usize, usize) {
         (self.points.len(), self.normals.len(), self.edges.len())
     }
+    fn overlaps_bounds(&self, min: &V, max: &V, prediction: f64) -> bool {
+        !(0..3).any(|i| self.max[i] + prediction < min[i] || max[i] + prediction < self.min[i])
+    }
 }
 
 fn local_poly(shape: &SharedShape, boxes_only: bool) -> Result<LocalPoly, ()> {
@@ -110,7 +113,26 @@ impl LocalPoly {
     fn place(&self, pose: &Isometry3<f64>) -> Poly {
         // Preserve the original pose*child composition and per-vector arithmetic;
         // caching already-transformed child points would change rounding order.
+        let (points, min, max) = self.placed_points(pose);
+        self.finish_place(pose, points, min, max)
+    }
+    fn placed_points(&self, pose: &Isometry3<f64>) -> (Vec<Point3<f64>>, V, V) {
         let points: Vec<_> = self.points.iter().map(|&p| pose * p).collect();
+        let mut min = V::repeat(f64::INFINITY);
+        let mut max = V::repeat(f64::NEG_INFINITY);
+        for p in &points {
+            min = min.inf(&p.coords);
+            max = max.sup(&p.coords);
+        }
+        (points, min, max)
+    }
+    fn finish_place(
+        &self,
+        pose: &Isometry3<f64>,
+        points: Vec<Point3<f64>>,
+        min: V,
+        max: V,
+    ) -> Poly {
         let normals = self.normals.iter().map(|&n| pose.rotation * n).collect();
         let edges = self.edges.iter().map(|&n| pose.rotation * n).collect();
         let face_normals = self
@@ -118,12 +140,6 @@ impl LocalPoly {
             .iter()
             .map(|&n| pose.rotation * n)
             .collect();
-        let mut min = V::repeat(f64::INFINITY);
-        let mut max = V::repeat(f64::NEG_INFINITY);
-        for p in &points {
-            min = min.inf(&p.coords);
-            max = max.sup(&p.coords);
-        }
         Poly {
             points,
             normals,
@@ -188,6 +204,7 @@ impl PreparedShape {
             leaves,
         }
     }
+    #[cfg(test)]
     fn place(&self, relative: &Isometry3<f64>) -> Result<Vec<Poly>, ()> {
         self.leaves
             .as_ref()
@@ -201,12 +218,42 @@ impl PreparedShape {
             })
             .collect()
     }
+    fn place_candidates(
+        &self,
+        relative: &Isometry3<f64>,
+        statics: &[Poly],
+        prediction: f64,
+    ) -> Result<Vec<(usize, Poly)>, ()> {
+        let leaves = self.leaves.as_ref().map_err(|_| ())?;
+        let mut output = Vec::new();
+        let mut point_count = 0;
+        for (index, leaf) in leaves.iter().enumerate() {
+            let pose = leaf
+                .child
+                .map_or(*relative, |child| relative * child.cast::<f64>());
+            let (points, min, max) = leaf.geometry.placed_points(&pose);
+            point_count += points.len();
+            // This is the identical exact-vertex AABB predicate in pair_axis,
+            // merely before rotating/allocating normals and edges. No expanded
+            // geometry approximation, epsilon or collision threshold is added.
+            if !statics
+                .iter()
+                .any(|a| a.overlaps_bounds(&min, &max, prediction))
+            {
+                continue;
+            }
+            output.push((index, leaf.geometry.finish_place(&pose, points, min, max)));
+        }
+        crate::narrow_profile::cull(leaves.len(), leaves.len() - output.len(), point_count);
+        Ok(output)
+    }
 }
 
 /// Derived immutable geometry only: never serialize it or retain a world pose.
 #[derive(Default)]
 pub(crate) struct GeometryCache(OnceLock<PreparedShape>);
 impl GeometryCache {
+    #[cfg(test)]
     pub(crate) fn place(
         &self,
         shape: &SharedShape,
@@ -223,6 +270,22 @@ impl GeometryCache {
         crate::narrow_profile::cache(was_ready, false);
         prepared.place(relative)
     }
+    pub(crate) fn place_candidates(
+        &self,
+        shape: &SharedShape,
+        relative: &Isometry3<f64>,
+        statics: &[Poly],
+        prediction: f64,
+    ) -> Result<Vec<(usize, Poly)>, ()> {
+        let was_ready = self.0.get().is_some();
+        let prepared = self.0.get_or_init(|| PreparedShape::new(shape));
+        if !Arc::ptr_eq(&prepared.shape.0, &shape.0) {
+            crate::narrow_profile::cache(false, true);
+            return PreparedShape::new(shape).place_candidates(relative, statics, prediction);
+        }
+        crate::narrow_profile::cache(was_ready, false);
+        prepared.place_candidates(relative, statics, prediction)
+    }
 }
 
 fn pair_depth(a: &Poly, b: &Poly) -> Option<f64> {
@@ -231,7 +294,7 @@ fn pair_depth(a: &Poly, b: &Poly) -> Option<f64> {
 
 /// Signed escape depth and a first-to-second normal, with a predictive margin.
 pub(crate) fn pair_axis(a: &Poly, b: &Poly, prediction: f64) -> Option<(f64, V)> {
-    if (0..3).any(|i| a.max[i] + prediction < b.min[i] || b.max[i] + prediction < a.min[i]) {
+    if !a.overlaps_bounds(&b.min, &b.max, prediction) {
         return None;
     }
     let projection = |poly: &Poly, axis: &V| {
