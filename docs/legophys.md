@@ -40,3 +40,22 @@ overlap but do not resolve sliding. Retain Parry geometry and replace
 the dynamics with persistent, warm-started unilateral constraints and
 disk-projected Coulomb friction. Keep geometric depenetration separate
 from physical velocity so overlap correction cannot inject momentum.
+
+## Custom awake replay
+
+Append `-- --custom` to the original command. Two independent runs gave
+the same sampled translation p50/90/95/max in mm:
+1.25e-10 / 9.29e-10 / 1.10e-9 / 9.27e-9. No pieces exceeded 0.1 mm.
+Peak sampled manifold depth was 0.005 mm. These are numerical excursions,
+not physical accuracy claims: collision geometry uses f32, dynamics f64.
+Drop + settle took 5.587 / 6.001 s for 5.4 s simulated; hold took
+8.405 / 8.491 s for 10 s simulated. Overall and settled throughput exceed
+realtime on this fixture; the active phase alone does not.
+
+Parry tracks compound manifolds and carries world-space contact impulses
+between steps. The solver applies gravity to every brick every step, then
+projects normal and tangential impulses for up to 24 sweeps, stopping at
+1e-6 maximum impulse change. No body sleeps. The deepest overlap per pair
+above 0.005 mm drives a separate translation-only projection, not a velocity
+bias. This approximation does not account for angular position corrections.
+The replay uses discrete collision detection, not continuous sweep tests.

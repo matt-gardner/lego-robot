@@ -25,6 +25,9 @@ fn main() {
     assert_eq!(parts.len(), 61);
     let shape = SharedShape::compound(parts);
     let tape: Value = serde_json::from_str(&fs::read_to_string("drops.json").unwrap()).unwrap();
+    if std::env::args().any(|v| v == "--custom") {
+        return legophys::pile::replay(shape, tape);
+    }
     let mut bodies = RigidBodySet::new();
     let mut cols = ColliderSet::new();
     cols.insert(
