@@ -975,6 +975,24 @@ stepping is patched to fail throughout that test. The guard changes admission,
 not accepted-scene controls or dynamics, and does not claim support for other
 MuJoCo material/contact options merely because their flags have default values.
 
+Compiled per-body gravity compensation must be **finite zero on every body**.
+The native model has no `body_gravcomp` force term. `mjcf_scene.load` rejects
+nonzero or nonfinite compiled values immediately after compilation, before
+constructing a native world, with the offending body ID, name and value. It
+neither implements compensation nor changes native gravity, bias, damping,
+armature, geometry, material, options or accepted default-zero controls. The
+low-level trusted `World.from_compiled` schema/handling is unchanged; bypassing
+admission is not compensation support. Pre-fix accepted configurations remain
+known unsupported-input failures, not retroactively validated physics evidence.
+
+`check_gravity_compensation_guard.py` checks real arm and free-body `gravcomp=1`
+XMLs, compiled NaN/infinity boundary fixtures, unchanged caller XML/qpos and a
+live world's populated caches/physical state/observer evidence after rejection.
+Current actual004/005 source XMLs are separately compiled and verified all-zero;
+that check does not relabel their prior qualification or change grading flags.
+MuJoCo dynamics is forbidden throughout. The guarded Python wrapper needs its
+own wheel identity/install validation even when the native binary is unchanged.
+
 Compiled moving-link inertia is also checked against the **actual native arm
 reader**, not just collision/FK agreement. The compiler adapter aggregates
 all bodies welded to each moving link, including visual/noncontact bodies,

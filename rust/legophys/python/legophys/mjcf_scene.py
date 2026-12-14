@@ -72,6 +72,18 @@ def load(path: Path, assets: Path | None = None, qpos=None):
     compiler.set("meshdir", str(assets))
     source = ET.tostring(xml.getroot(), encoding="unicode")
     model = mj.MjModel.from_xml_string(source)
+    # Native gravity/bias has no per-body compensation term. Reject the
+    # compiled request rather than silently importing uncompensated dynamics.
+    unsupported_gravcomp = np.flatnonzero(
+        ~np.isfinite(model.body_gravcomp) | (model.body_gravcomp != 0)
+    )
+    if unsupported_gravcomp.size:
+        body = int(unsupported_gravcomp[0])
+        value = float(model.body_gravcomp[body])
+        raise ValueError(
+            f"unsupported compiled body gravity compensation: body_id={body} "
+            f"name={model.body(body).name!r} gravcomp={value!r}; only finite zero is supported"
+        )
     # Parent filtering is decoded into explicit allowed self-contact pairs.
     # Every other nondefault flag requests semantics this engine does not
     # implement; checking the gravity vector alone misses disabled gravity.
