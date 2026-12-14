@@ -140,3 +140,84 @@ def test_mirror_finishes_with_trainer_and_surfaces_failure(tmp_path, monkeypatch
     else:
         with pytest.raises(RuntimeError, match="Trainer exited"):
             module.refresh(args)
+
+
+def local_args(tmp_path, argv=None, lifetime=2):
+    import sys
+    prepared = tmp_path / "prepared.json"
+    logs = tmp_path / "logs"
+    logs.mkdir(exist_ok=True)
+    prepared.write_text(json.dumps({
+        "argv": argv or [sys.executable, "-c", "import time; time.sleep(.3)"],
+        "cwd": str(tmp_path), "env": {}, "max_seconds": lifetime,
+        "log_root": str(logs),
+    }))
+    output = tmp_path / "monitor"
+    output.mkdir(exist_ok=True)
+    return SimpleNamespace(launch_command=prepared, output=output, job_id="local-test"), logs
+
+
+def test_local_launch_completion_mirrors_and_refuses_retry(tmp_path):
+    args, logs = local_args(tmp_path)
+    (logs / "live_input_training.json").write_text(json.dumps({"steps": [{"step": 1}]}))
+    module.local_watch(args)
+    status = json.loads((args.output / "sync_status.json").read_text())
+    assert status["state"] == "completed" and status["instance_id"] == "native-local"
+    assert status["logs"]["live_input_training.json"] == 1
+    receipt = json.loads((args.output / "local_process.json").read_text())
+    assert receipt["pid"] == status["pid"] and receipt["identity"]
+    assert module.process_identity(receipt["pid"]) is None
+    with pytest.raises(RuntimeError, match="Existing native run receipt"):
+        module.local_watch(args)
+
+
+@pytest.mark.parametrize("field,value", [("argv", "echo unsafe"), ("argv", ["python", "x.py"]),
+                                         ("cwd", "."), ("max_seconds", 0),
+                                         ("max_seconds", 3601), ("env", {"x": 1}),
+                                         ("log_root", "relative")])
+def test_local_prepared_validation(tmp_path, field, value):
+    args, _ = local_args(tmp_path)
+    prepared = json.loads(args.launch_command.read_text())
+    prepared[field] = value
+    args.launch_command.write_text(json.dumps(prepared))
+    with pytest.raises(ValueError):
+        module.local_watch(args)
+    assert not (args.output / "local_process.json").exists()
+
+
+def test_local_launch_timeout_kills_owned_child(tmp_path):
+    import sys
+    args, _ = local_args(tmp_path, [sys.executable, "-c", "import time; time.sleep(20)"], .3)
+    with pytest.raises(RuntimeError, match="failed"):
+        module.local_watch(args)
+    receipt = json.loads((args.output / "local_process.json").read_text())
+    assert module.process_identity(receipt["pid"]) is None
+    assert json.loads((args.output / "sync_status.json").read_text())["state"] == "error"
+
+
+def test_local_launch_nonzero_is_error(tmp_path):
+    import sys
+    args, _ = local_args(tmp_path, [sys.executable, "-c", "import time; time.sleep(.1); raise RuntimeError('failure')"])
+    with pytest.raises(RuntimeError, match="failed"):
+        module.local_watch(args)
+    assert "failure" in (args.output / "trainer.log").read_text()
+    assert json.loads((args.output / "sync_status.json").read_text())["state"] == "error"
+
+
+def test_local_stop_file_stops_owned_process(tmp_path):
+    import sys
+    args, _ = local_args(tmp_path, [sys.executable, "-c", "import time; time.sleep(20)"])
+    (args.output / "STOP").touch()
+    module.local_watch(args)
+    status = json.loads((args.output / "sync_status.json").read_text())
+    assert status["state"] == "stopped"
+    assert module.process_identity(status["pid"]) is None
+
+
+def test_local_reconciles_matching_live_process_without_duplicate(tmp_path, monkeypatch):
+    args, _ = local_args(tmp_path)
+    (args.output / "local_process.json").write_text(json.dumps({"pid": 1234, "identity": "birth + command"}))
+    monkeypatch.setattr(module, "process_identity", lambda pid: "birth + command")
+    with pytest.raises(RuntimeError, match="still alive"):
+        module.local_watch(args)
+    assert not (args.output / "trainer.log").exists()

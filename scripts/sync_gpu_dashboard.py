@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import re
 import sched
+import signal
+import hashlib
 import shlex
 import subprocess
 import sys
@@ -190,10 +192,123 @@ def watch(args):
     scheduler.run()
 
 
+def process_identity(pid):
+    """Birth time + command, not PID alone (PID reuse must not adopt a stranger)."""
+    probe = subprocess.run(["ps", "-p", str(pid), "-o", "lstart=,args="],
+                           capture_output=True, text=True, check=False)
+    return probe.stdout.strip() if probe.returncode == 0 else None
+
+
+def local_watch(args):
+    """Explicit native producer. Own the child, bounded lifetime, no shell/daemon."""
+    prepared = json.loads(args.launch_command.read_text())
+    if set(prepared) != {"argv", "cwd", "env", "max_seconds", "log_root"}:
+        raise ValueError("Local prepared JSON requires argv,cwd,env,max_seconds,log_root")
+    argv, cwd, env = prepared["argv"], Path(prepared["cwd"]), prepared["env"]
+    if (not isinstance(argv, list) or not argv or
+            not all(isinstance(v, str) and v and "\0" not in v for v in argv) or
+            not Path(argv[0]).is_absolute() or not Path(argv[0]).is_file() or
+            not cwd.is_absolute() or not cwd.is_dir() or
+            not isinstance(env, dict) or not all(isinstance(k, str) and isinstance(v, str)
+                                               for k, v in env.items())):
+        raise ValueError("Local launch requires absolute executable/cwd and string argv/env")
+    lifetime = prepared["max_seconds"]
+    if isinstance(lifetime, bool) or not isinstance(lifetime, (float, int)) or not 0 < lifetime <= 3600:
+        raise ValueError("Local max_seconds must be positive and at most 3600")
+    log_root = Path(prepared["log_root"])
+    if not log_root.is_absolute():
+        raise ValueError("Local log_root must be absolute")
+    receipt_path = args.output / "local_process.json"
+    digest = hashlib.sha256(json.dumps(prepared, sort_keys=True).encode()).hexdigest()
+    if receipt_path.exists():
+        prior = json.loads(receipt_path.read_text())
+        identity = process_identity(prior["pid"])
+        if identity and identity == prior["identity"]:
+            raise RuntimeError("Matching native trainer still alive; reconcile its existing monitor; not launching twice")
+        raise RuntimeError("Existing native run receipt; inspect completion/error and use a fresh output, never retry blindly")
+    # Reconcile a trainer started without this receipt too, e.g. after an interrupted launch.
+    processes = subprocess.run(["ps", "-axo", "pid=,command="], check=True,
+                               capture_output=True, text=True).stdout
+    signature = " ".join(argv)
+    if any(line.strip().partition(" ")[2].lstrip() == signature for line in processes.splitlines()):
+        raise RuntimeError("Prepared native trainer already exists without receipt; inspect before retrying")
+    child = None
+    interrupted = False
+    old_handlers = {}
+    def stop(signum, frame):
+        nonlocal interrupted
+        interrupted = True
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        old_handlers[sig] = signal.signal(sig, stop)
+    started = time.monotonic()
+    try:
+        with (args.output / "trainer.log").open("x") as stream:
+            child = subprocess.Popen(argv, cwd=cwd, env={**os.environ, **env},
+                                     stdout=stream, stderr=subprocess.STDOUT, start_new_session=True)
+            identity = process_identity(child.pid)
+            if not identity:
+                raise RuntimeError("Native trainer exited before process identity verification")
+            atomic_json(receipt_path, {"pid": child.pid, "identity": identity,
+                        "prepared_sha256": digest, "argv": argv, "started_at": time.time()})
+            next_refresh = 0.
+            while True:
+                elapsed = time.monotonic() - started
+                code = child.poll()
+                expired = elapsed >= lifetime
+                interrupted = interrupted or (args.output / "STOP").exists()
+                terminal = code is not None or interrupted or expired
+                if elapsed >= next_refresh or terminal:
+                    logs = {}
+                    for filename in ("sft_training.json", "live_input_training.json", "summary.json"):
+                        path = log_root / filename
+                        if path.exists():
+                            value = json.loads(path.read_text())
+                            atomic_json(args.output / filename, value)
+                            logs[filename] = len(value.get("steps", [])) if isinstance(value, dict) else None
+                    state = ("stopped" if interrupted else "error" if expired else
+                             "completed" if code == 0 else "error" if code is not None else "running")
+                    status = {"state": state, "observed_at": time.time(), "heartbeat": time.time(),
+                              "job_id": args.job_id, "instance_id": "native-local", "pid": child.pid,
+                              "elapsed_seconds": elapsed, "returncode": code, "logs": logs,
+                              "error": "lifetime exceeded" if expired else
+                                       "trainer exited nonzero" if code not in (None, 0) else None}
+                    atomic_json(args.output / "sync_status.json", status)
+                    atomic_json(args.output / "remote_status.json", status)
+                    print(json.dumps(status), flush=True)
+                    next_refresh = elapsed + 20
+                if terminal:
+                    if expired or code not in (None, 0):
+                        raise RuntimeError("Native trainer failed; inspect trainer.log and sync_status.json")
+                    return
+                time.sleep(.2)
+    except BaseException as error:
+        atomic_json(args.output / "sync_status.json", {
+            "state": "error", "observed_at": time.time(), "heartbeat": time.time(),
+            "job_id": args.job_id, "instance_id": "native-local", "error": str(error),
+            "pid": child.pid if child is not None else None,
+        })
+        raise
+    finally:
+        if child is not None:
+            # Clean descendants too, even if the group leader exited first.
+            try:
+                os.killpg(child.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                child.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                os.killpg(child.pid, signal.SIGKILL)
+                child.wait(timeout=10)
+        for sig, handler in old_handlers.items():
+            signal.signal(sig, handler)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--job-id", required=True)
+    parser.add_argument("--local", action="store_true", help="Opt-in native managed argv JSON; no SSH/Docker")
     parser.add_argument("--host", default="172.31.50.157")
     parser.add_argument("--instance-id", default="i-02ba0e9a61e1c68ef")
     parser.add_argument("--known-hosts", type=Path,
@@ -206,13 +321,18 @@ def main():
                         help="Automatically sync every 20 seconds until all four exports complete")
     args = parser.parse_args()
     if args.launch_command is not None:
-        if not args.container_name:
+        if not args.local and not args.container_name:
             parser.error("--launch-command requires --container-name")
         args.watch = True
+    if args.local and (args.launch_command is None or args.container_name):
+        parser.error("--local requires --launch-command and forbids --container-name")
     args.output.mkdir(parents=True, exist_ok=True)
     if args.watch:
         with (args.output / "dashboard_sync.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if args.local:
+                local_watch(args)
+                return
             if args.launch_command is not None:
                 print(json.dumps(remote_request(
                     args, REMOTE_LAUNCH, [str(args.launch_command), args.container_name],

@@ -247,13 +247,30 @@ def supervised_batch_losses(
     policy, batch, entity_config, device, depth_mode, matched_step,
     obstacle_input_probability, action_coefficient, box_coefficient,
     offscreen_center_coefficient,
-    micro_batch_size=16, accumulate_gradients=False,
+    micro_batch_size=16, accumulate_gradients=False, benchmark_profile=None,
 ):
     if micro_batch_size <= 0 or micro_batch_size % 2:
         raise ValueError("Supervised microbatch size must be positive and even")
     tokenizer = policy.model.vlm_with_expert.processor.tokenizer
     batch_size = len(batch["task"])
+    def benchmark_sync():
+        if benchmark_profile is not None:
+            if device == "mps":
+                torch.mps.synchronize()
+            elif device == "cuda":
+                torch.cuda.synchronize()
+    benchmark_sync()
+    benchmark_started = time.perf_counter()
     images = batch["images"].to(device)
+    benchmark_sync()
+    if benchmark_profile is not None:
+        benchmark_profile["image_transfer_seconds"] = time.perf_counter() - benchmark_started
+        from so101.control_model.live_rust_input import tensor_hash
+        audit_started = time.perf_counter()
+        benchmark_profile["device_input_sha256"] = tensor_hash(images)
+        benchmark_profile["input_hash_seconds"] = time.perf_counter() - audit_started
+        benchmark_profile["device_input_device"] = str(images.device)
+    benchmark_started = time.perf_counter()
     image_list, image_masks = prepare_history_images(policy, images)
     history_state = batch["history_state"].to(device)
     history_action = batch["history_action"].to(device)
@@ -316,6 +333,13 @@ def supervised_batch_losses(
         entity_camera_position * depth_known.unsqueeze(-1),
         input_entity_mask, noise, flow_time,
     )
+    benchmark_sync()
+    if benchmark_profile is not None:
+        benchmark_profile["preprocess_tokenize_other_transfer_seconds"] = time.perf_counter() - benchmark_started
+        audit_started = time.perf_counter()
+        benchmark_profile["prepared_image_sha256"] = [tensor_hash(image) for image in image_list]
+        benchmark_profile["prepared_hash_seconds"] = time.perf_counter() - audit_started
+        benchmark_profile["prepared_image_devices"] = [str(image.device) for image in image_list]
     if accumulate_gradients:
         normalizers = supervised_loss_normalizers(batch, input_entity_mask, device)
         totals = {}

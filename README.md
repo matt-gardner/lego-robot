@@ -2100,3 +2100,83 @@ with review videos); `--target-overlay overview` draws it on the overview camera
 `--target-overlay none` (or `--no-target-overlay`) shows it only in the initial command images.
 `<run>/comparison.json` (`schema_version` 1) summarizes every task's runs for the Review tab.
 `summarize` rebuilds it.
+
+### Native Rust live-image SFT microbenchmark (Mac)
+
+`scripts/benchmark_live_input_training.py` tests the real
+`train_entity_sim.supervised_batch_losses`/SmolVLA/AdamW path on **fresh
+`metal_ad_rgb` images consumed on MPS**, not concurrent unrelated rendering.
+It is deliberately **benchmark-only SFT over a small, unqualified prerecorded
+Rust open-loop state tape**, not online RL, accepted demonstrations, or a full
+training campaign. It emits no model checkpoint or admission record. Rust
+advances all dynamics; MuJoCo only compiles the scene, maps FK, and computes
+visual labels. Physics capture time is reported separately; optimizer updates
+have zero newly stepped physics time. Engine contact-force fidelity, residuals,
+scene coverage and late settling remain unqualified.
+
+Use the existing `.venv` with the separately built `legophys` wheel installed
+(see `docs/legophys.md`), cached SmolVLA, MPS and a Mitsuba Metal build. Do not
+silently enable PyTorch CPU fallback. The initial comparison uses 64 spp,
+batch 2/history 4, identical states/actions/camera/render seeds and model
+initialization, one warmup plus five measured real optimizer updates per mode.
+`captured` holds only that fixed freshly rendered baseline batch in RAM;
+`live` renders every history slot on demand. Neither reads stored PNGs.
+
+Native experiments use the **same managed launch path** as direct GPU runs,
+with explicit `--local` opt-in instead of invented SSH/Docker arguments:
+
+```sh
+# Run from the repository. Choose a FRESH run name; never blindly retry a receipt.
+DATA=/Library/MgardnerWeb/private/data/lego-robot-data
+RUN=live-rust-input-$(date +%Y%m%d-%H%M%S)
+mkdir -p "$DATA/outputs/$RUN"
+.venv/bin/python - "$DATA" "$RUN" <<'PY'
+import json, sys
+from pathlib import Path
+repo = Path.cwd().resolve()
+data = Path(sys.argv[1]).resolve()
+run = sys.argv[2]
+output = repo / 'outputs' / run
+trace = data / ('lego-canonical/piles/sft/50d51bd1-continuous-grasp-v2-unwalled/'
+                'full/traces/01e402dc24012e1894a0289fe5ef5ae76a61e21232d1e25191428b543c8e40c5.json')
+prepared = {
+    'argv': [str(repo / '.venv/bin/python'), 'scripts/benchmark_live_input_training.py',
+             '--data-root', str(data), '--trace', str(trace), '--output', str(output),
+             '--steps', '6', '--samples', '64', '--benchmark-only-allow-unadmitted'],
+    'cwd': str(repo),
+    'env': {'HF_HOME': str(data / 'hf'), 'HF_HUB_OFFLINE': '1',
+            'TOKENIZERS_PARALLELISM': 'false', 'PYTHONUNBUFFERED': '1'},
+    'max_seconds': 600,
+    'log_root': str(output),
+}
+(data / 'outputs' / run / 'prepared.json').write_text(json.dumps(prepared, indent=2))
+PY
+.venv/bin/python scripts/sync_gpu_dashboard.py --local \
+  --output "$DATA/outputs/$RUN" --job-id "$RUN" \
+  --launch-command "$DATA/outputs/$RUN/prepared.json"
+```
+
+In Dockyard, run that final launcher as a **persistent owned background command**
+(not `nohup`, `&`, a detached shell, a service, or a cron). Verify the first
+`sync_status.json` refresh and subsequent 20-second heartbeat. Local mode owns
+and bounds its child process group, holds `dashboard_sync.lock`, records PID
+plus birth-time/command identity and prepared-command digest, and refuses live
+matching processes or existing receipts rather than duplicating/restarting a
+trainer. On SIGTERM/SIGINT, a monitor-directory `STOP` file, timeout, or error,
+it cleans up its child; terminal status is `completed`, `stopped`, or `error`.
+Investigate `trainer.log` and the receipt before choosing a new run directory.
+This mode updates the named local run-log/status files; it does not claim that
+an existing dashboard UI recognizes a new log kind.
+
+Artifacts under repository `outputs/` obey the existing benchmark-only output
+guard. The named `$DATA/outputs/$RUN/` directory mirrors
+`live_input_training.json`, `summary.json` and status every 20 seconds, including
+startup before the first update. Logs record Rust state/action IDs, pose/camera
+hashes, render/consumption IDs, CPU and actual MPS image hashes, prepared images
+at `policy.model.forward`, finite loss, gradient norm and nonzero action-output
+weight change. Per-stage timing includes state capture/physics, visual mapping,
+scene update, synchronized path trace, readback/conversion, preprocessing,
+transfer, forward/backward/optimizer and memory. These synchronization/provenance
+checks add overhead equally to both configurations; this is a bounded diagnostic,
+not a claim of maximum production throughput. Lower-spp or denoising comparisons
+are quality tradeoffs, not free speedups.
