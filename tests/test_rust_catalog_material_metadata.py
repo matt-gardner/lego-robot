@@ -33,7 +33,8 @@ def test_physical_prefix_exclusions_keep_precedence(physical):
     {'family':'metal'},{'family':'flexible'},{'ldraw_org':['Shortcut UPDATE 2026-07']},
     {'ldraw_org':['FlexiblePart']},{'tags':['metal']},{'tags':['electric']},
     {'material':'steel'},{'materials':['ABS','rubber']},{'material_type':'metal'},
-    {'assembly':True},{'is_assembly':True},{'mixed_material':True},
+    {'assembly':True},{'is_assembly':True},{'is_assembled':True},{'mixed_material':True},
+    {'material':'mixed'},{'tags':['mixed-material']},{'body_material':'steel'},
     {'flexible':True},{'is_rigid':False},{'rigid_material_supported':False}])
 def test_structural_fields_material_and_assembly_flags_cannot_be_overridden_by_print_text(override):
     entry = dict(declared_print(),**override)

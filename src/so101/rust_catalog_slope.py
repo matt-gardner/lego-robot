@@ -436,15 +436,15 @@ def _assert_nominal_rigid_metadata(entry):
     Structural fields/flags always take precedence over that narrow exception.
     """
     reason = 'unsupported nonrigid/mixed-material/actual-thickness slope policy'
-    flags = ('assembly','is_assembly','assembled','mixed_material','is_mixed_material',
+    flags = ('assembly','is_assembly','assembled','is_assembled','mixed_material','is_mixed_material',
              'flexible','is_flexible','nonrigid','is_nonrigid','contains_metal','contains_rubber')
     if any(entry.get(key) for key in flags):
         raise UnsupportedPart(reason)
     if any(entry.get(key) is False for key in ('rigid','is_rigid','rigid_material_supported')):
         raise UnsupportedPart(reason)
-    blocked = r'(?i)rubber|flexible|non.?rigid|metal|steel|electric|assembly|assembled|shortcut|sticker|tyre|tire|spring|magnet'
+    blocked = r'(?i)rubber|flexible|non.?rigid|metal|steel|electric|mixed|multi.?material|assembly|assembled|shortcut|sticker|tyre|tire|spring|magnet'
     structural = ' '.join(str(entry.get(key,'')) for key in
-        ('family','ldraw_org','tags','material','materials','material_type','decoration'))
+        ('family','ldraw_org','tags','material','materials','material_type','body_material','decoration'))
     if re.search(blocked,structural):
         raise UnsupportedPart(reason)
     description = entry.get('description','')

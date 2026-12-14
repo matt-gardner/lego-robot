@@ -67,10 +67,58 @@ source closure and independent mass/COM/full tensor; SHA256
 `a6057c1104bd8a2f22b5ea458c979c7495282077ae0abc0fab97a036d8fa9114`.
 `DATA` means `/mnt/dockyard/lego-robot-data`.
 
-This adds **one actual canonical-XML body checked using only its own source**,
-not another source-only runtime ID: existing source-only71/77,1517proofmembers
-and1446individuallyuntested remain unchanged. The declared3298-only population
-is47 (42 source-only prints, five stickers), not yet qualified as a cohort.
+This base-body result adds **one actual canonical-XML body checked using only
+its own source**, not a source-only runtime ID. Subsequent source-only work is
+separately accounted for below; it does not inherit the base's runtime pass.
+
+## Bounded3298 source-only cohort and individual print check
+
+The declared population is47: **42 source-only prints / five excluded stickers**.
+The prototype evaluated3298p02 and3298p11 independently. P02 genuinely failed
+exact source-facet planes (for example2Y+Z=-10.0001, not -10); these authored
+decimal differences were neither snapped nor waived. P11 passed its own full
+532-facet source proof and an independent original0.4 native/drop/preview in
+`slope-source-only-release-008`. Its audit
+`checkpoint-slope-source-only-3298p11.json` has SHA256
+`f3a7c5234f06086ec8ad004138101bf8801966cecc7c4fdd250697247d81b4bf`.
+
+The new typed `slope-3298-declared-cohort-009` producer uses explicit `--base
+3298 --seed-from slope-3298-source-print-prototype-007`, preserving BOTH prior
+receipts and all prior files. Only40 untested roots ran: ten more proofs and30
+rejections in45.33 s. Effective42-root results are **11 proofs /31 unsupported**;
+the cohort requested zero native checks and **ten proof members remain
+individually runtime-untested**. Five stickers stay excluded. Complete report
+SHA256 is `226f95d2f1e5d1fa2933b77e7899c509a5a5ac0792d7e4fbe09468fe0cd33b59`.
+
+The strict v2 population auditor reads the parent's corrected-schema ordinary
+slope cohort and this disjoint3298 cohort, plus every individual old/new native
+receipt. It computes **1528 source proof members,72 Rust-checked source-only
+IDs /79 Rust-requested staged IDs,1456 proved-but-runtime-untested**. The79
+includes the parent's explicitly Rust-requested3298p02 stage, which failed
+geometry before any native import. It is not dropped to force78. The audit
+`slope-source-native-union-3298-010.json` is pinned at SHA256
+`c3685f343adbee355725fec6c13052b41d792cc286d2d9a60ef0b4738b111658`.
+It accepts multiple disjoint correctly typed reports, not the historical
+selection-labeled cohort via a decoder exception. Source-only denominator
+remains19447 / total24985.
+
+## Narrow printed-color metadata correction
+
+Original009 rejection counts were14 unexplained planes,16 unproved descendants
+and one metadata-policy gate. That last root,3298p6t, says **“with Blue and
+Metallic Gold Mechanical Foot Pattern”**: a graphic description is not measured
+substrate composition. The corrected producer only separates text after“with”
+for declared `print` + `pattern_of` entries with a `Pattern` tail. Physical-prefix
+metal/steel/rubber/electric/flexible exclusions and explicit family/org/tags/
+material/assembly/nonrigid flags retain precedence; stickers, ambiguous relations
+and non-pattern tails receive no exception. This is not a new metal/nonrigid
+physics policy. Source closure and every descendant proof are still mandatory.
+
+A NEW single-root `slope-material-label-diagnostic-014` records the actual result:
+**still unsupported due to unproved s/3298p6ts01.dat; no geometry admission and
+no Rust call**. Original009 receipt bytes remain unchanged at SHA256
+`6db8a8fc79b5e65ec71a98ff39c4672847d52cd99c32e3dc475990e6e7bdf81a`.
+No old reason, failed producer, count or measured-material fact is rewritten.
 
 Nominal ABS1050 kg/m³ / friction0.5 remain explicitly unmeasured assumptions.
 All prior source proof/quarantine/native artifacts stay immutable. This adds
