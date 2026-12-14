@@ -254,6 +254,37 @@ fn original_pgs_single_path_cohort() {
 }
 
 #[test]
+#[ignore = "Frozen combined torsion-stick/active finite modes; unchanged33numericpackets"]
+fn geometry_torsion_active_frozen_cohort() {
+    let source=std::env::var("LEGOPHYS_GEOMETRY_TORSION_SOURCES").unwrap();
+    let output=std::env::var("LEGOPHYS_GEOMETRY_TORSION_OUTPUT").unwrap();
+    let source=std::path::Path::new(&source);let output=std::path::Path::new(&output);
+    std::fs::create_dir(output).expect("new immutable frozen torsion-mode directory");
+    let manifest:serde_json::Value=serde_json::from_str(&std::fs::read_to_string(source.join("population.json")).unwrap()).unwrap();
+    let cases=manifest["cases"].as_array().unwrap();assert_eq!(cases.len(),33);
+    let mut failures=Vec::new();
+    for case in cases {
+        let name=case["name"].as_str().unwrap();let kind=case["kind"].as_str().unwrap();
+        let packet:serde_json::Value=serde_json::from_str(&std::fs::read_to_string(source.join(format!("{name}-source.json"))).unwrap()).unwrap();
+        let (mut storage,_) = initial_world();println!("GEOMETRY_TORSION_CASE {name} {kind}");
+        let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
+            let robot=storage.robot.as_mut().unwrap();let path=output.join(format!("{name}-report.json"));
+            if kind=="positive" {robot.reliability_geometry_all_modes(&packet,&path)}
+            else {
+                let r=robot.reliability_geometry_all_boundary(&packet,&path);
+                !r["candidate_returned"].as_bool().unwrap()
+                    && r["structural_eligible"]==case["expected_structural"]
+                    && r["geometry_applicable"]==false
+                    && r["mode_calls"]==case["expected_mode_calls"]
+                    && r["mode_traces"].as_array().unwrap().iter().all(|t|t["calls"]==1)
+            }
+        }));
+        if !matches!(result,Ok(true)){failures.push(name.to_owned());}
+    }
+    assert!(failures.is_empty(),"frozen33case torsion mode population failed: {failures:?}");
+}
+
+#[test]
 #[ignore = "Frozen20 independent geometry-law falsifiers; no World integration"]
 fn geometry_independent_falsifier_cohort() {
     let source=std::env::var("LEGOPHYS_GEOMETRY_FALSIFIER_SOURCES").unwrap();

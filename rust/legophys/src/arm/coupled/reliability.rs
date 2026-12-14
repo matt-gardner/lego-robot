@@ -240,6 +240,12 @@ pub(super) fn pgs_chart_hybrid(robot:&mut Robot,packet:&serde_json::Value,path:&
 }
 
 pub(super) fn geometry_linear_modes(robot:&mut Robot,packet:&serde_json::Value,path:&std::path::Path)->bool{
+    geometry_qualification(robot,packet,path,false)
+}
+pub(super) fn geometry_all_modes(robot:&mut Robot,packet:&serde_json::Value,path:&std::path::Path)->bool{
+    geometry_qualification(robot,packet,path,true)
+}
+fn geometry_qualification(robot:&mut Robot,packet:&serde_json::Value,path:&std::path::Path,extended:bool)->bool{
     use std::io::Write;
     let mut output=std::fs::OpenOptions::new().write(true).create_new(true).open(path).unwrap();
     let mut bodies=load_numeric(robot,packet);let target=robot.rows[0].slot.1;assert!(!robot.legacy);
@@ -251,7 +257,8 @@ pub(super) fn geometry_linear_modes(robot:&mut Robot,packet:&serde_json::Value,p
     let no_op=candidate;let mut used=1usize;let mut pgs=0usize;let mut stop_checks=0usize;
     let mut mode_calls=0usize;let mut mode_traces=Vec::new();let mut geometry_applicable=false;
     if !candidate && structural {
-        let report=active_chart::solve_geometry_modes(&robot.rows,&bodies[target],robot.dq,254-used);
+        let report=if extended{active_chart::solve_geometry_all_modes(&robot.rows,&bodies[target],robot.dq,254-used)}
+            else{active_chart::solve_geometry_modes(&robot.rows,&bodies[target],robot.dq,254-used)};
         mode_calls=report.calls;used+=mode_calls;mode_traces=report.traces;
         geometry_applicable=mode_traces.iter().any(|t|t["geometry_applicable"]==true);
         if let Some(solution)=report.solution {
@@ -292,7 +299,8 @@ pub(super) fn geometry_linear_modes(robot:&mut Robot,packet:&serde_json::Value,p
     let qualified=matches!(&native,Some(Ok(_)));
     let native_evidence=match &native{Some(Ok(v))=>v.clone(),_=>serde_json::Value::Null};
     let total=used+1;assert!(total<=256);
-    let result=serde_json::json!({"schema":"original-geometry-linear-modes-v1","source_label":packet["label"],
+    let result=serde_json::json!({"schema":if extended{"original-geometry-torsion-all-modes-v1"}else{"original-geometry-linear-modes-v1"},
+        "torsion_active_modes_included":extended,"source_label":packet["label"],
         "generic_structural_eligible":structural,"geometry_applicable":geometry_applicable,
         "original_no_op":no_op,"original_pgs_sweeps":pgs,"original_update_stop_checks":stop_checks,
         "mode_calls":mode_calls,"mode_traces":mode_traces,
@@ -318,13 +326,20 @@ pub(super) fn geometry_linear_modes(robot:&mut Robot,packet:&serde_json::Value,p
 // Falsifier harness only: classification metadata never reaches the solver.
 // Malformed boundary packets do not enter a native sweep or trial-state apply.
 pub(super) fn geometry_boundary(robot:&mut Robot,packet:&serde_json::Value,path:&std::path::Path,law_control:bool)->serde_json::Value{
+    geometry_boundary_method(robot,packet,path,law_control,false)
+}
+pub(super) fn geometry_all_boundary(robot:&mut Robot,packet:&serde_json::Value,path:&std::path::Path)->serde_json::Value{
+    geometry_boundary_method(robot,packet,path,false,true)
+}
+fn geometry_boundary_method(robot:&mut Robot,packet:&serde_json::Value,path:&std::path::Path,law_control:bool,extended:bool)->serde_json::Value{
     use std::io::Write;
     let mut output=std::fs::OpenOptions::new().write(true).create_new(true).open(path).unwrap();
     let bodies=load_numeric(robot,packet);let target=robot.rows[0].slot.1;assert!(!robot.legacy);
     normal_block::test_config(false);angular_block::configure(false);active_chart::configure(false);
     let structural=active_chart::geometry_structural(&robot.rows,&bodies[target]);
     let initial=law_control.then(||active_chart::current_check(&robot.rows,&bodies[target],robot.dq).0);
-    let report=active_chart::solve_geometry_modes(&robot.rows,&bodies[target],robot.dq,253);
+    let report=if extended{active_chart::solve_geometry_all_modes(&robot.rows,&bodies[target],robot.dq,253)}
+        else{active_chart::solve_geometry_modes(&robot.rows,&bodies[target],robot.dq,253)};
     let applicable=report.traces.iter().any(|t|t["geometry_applicable"]==true);
     let final_map=law_control.then(||active_chart::current_check(&robot.rows,&bodies[target],robot.dq).0);
     let proposal=report.solution.map(|s|{

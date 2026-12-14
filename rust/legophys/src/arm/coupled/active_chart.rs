@@ -11,6 +11,7 @@ type B=SMatrix<f64,12,6>;
 type Response=SMatrix<f64,12,10>;
 mod multiplier;
 mod geometry;
+mod geometry_extended;
 #[derive(Clone,Copy)]
 enum Method {Velocity,Multiplier}
 
@@ -330,6 +331,25 @@ pub(super) fn solve_geometry_modes(rows:&[Row],body:&Body,dq:Q,budget:usize)->Re
             report.calls+=1;report.traces.push(serde_json::json!({"geometry_applicable":false,
                 "calls":1,"reason":"invalid ORIGINAL operator response units","mode_order_speculative_sliding_sticking":order}));continue;};
         let (solution,calls,trace)=geometry::one(&chart,budget-report.calls);
+        report.calls+=calls;report.traces.push(trace);
+        if report.solution.is_none(){report.residual=solution.as_ref().map(|s|s.residual);report.solution=solution;}
+    }
+    assert!(report.calls<=budget);report
+}
+
+pub(super) fn solve_geometry_all_modes(rows:&[Row],body:&Body,dq:Q,budget:usize)->Report{
+    assert!(budget<=256);let mut report=Report{solution:None,no_op:false,calls:0,traces:vec![],residual:None};
+    if !geometry_structural(rows,body){return report;}
+    let spec=(0..3).find(|i|rows[*i].approach_speed>0.).unwrap();
+    let mut actual:Vec<_>=(0..3).filter(|i|rows[*i].approach_speed==0.).collect();
+    let utilization=|i:usize|{let r=&rows[i];let l=r.normal.dot(&r.impulse);if l>0.{(r.impulse-r.normal*l).norm()/l}else{0.}};
+    actual.sort_by(|i,j|utilization(*j).total_cmp(&utilization(*i)));
+    for order in [[spec,actual[0],actual[1]],[spec,actual[1],actual[0]]]{
+        if report.calls>=budget{break;}
+        let Some(chart)=Chart::new(rows,body,dq,order)else{
+            report.calls+=1;report.traces.push(serde_json::json!({"calls":1,"geometry_applicable":false,
+                "reason":"invalid ORIGINAL operator response units","mode_order_speculative_sliding_sticking":order}));continue;};
+        let (solution,calls,trace)=geometry_extended::one(&chart,budget-report.calls);
         report.calls+=calls;report.traces.push(trace);
         if report.solution.is_none(){report.residual=solution.as_ref().map(|s|s.residual);report.solution=solution;}
     }
