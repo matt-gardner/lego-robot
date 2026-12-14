@@ -347,6 +347,19 @@ fn run(shape: &SharedShape, tape: &Value, push: bool) -> Vec<u64> {
                     .max_by(|&a, &b| poses[a].translation.x.total_cmp(&poses[b].translation.x))
                     .unwrap();
                 direction = -V::x();
+                if std::env::args().any(|s| s == "--toward-neighbor") {
+                    let nearest = poses
+                        .iter()
+                        .enumerate()
+                        .skip(1)
+                        .filter(|(i, _)| *i != target)
+                        .map(|(_, p)| p.translation.vector - poses[target].translation.vector)
+                        .min_by(|a, b| a.norm_squared().total_cmp(&b.norm_squared()))
+                        .unwrap();
+                    direction = V::new(nearest.x, nearest.y, 0.)
+                        .try_normalize(1e-10)
+                        .expect("neighbor directly above target");
+                }
             }
             timer = Instant::now();
         }

@@ -77,6 +77,13 @@ The force is 20 N/kg times brick mass (20,000 mm/s²). Body 54 moved
 over the last second was zero. Pose and velocity bits matched across
 both runs at every step on the same machine and build.
 
+For `--primitives --verify --toward-neighbor`, aim the same horizontal
+push at the nearest neighbor of the rightmost brick. The original -X
+push moved 93 by 23.916 mm without hitting a neighbor and fails the
+neighbor-motion assertion. The directed push moved 93 by 17.046 mm and
+one other brick by over 0.1 mm; final-second maximum endpoint displacement
+was 0.00000157 mm. Both complete replays matched all pose and velocity bits.
+
 ## SO-101 reduced grasp fixture
 
 Append `-- --grasp /path/to/robot-model/so101.xml`. The six hinge transforms
