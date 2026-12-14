@@ -1,6 +1,7 @@
 """Count bookkeeping controls plus optional real same-build continuation fixture."""
 import json
 from pathlib import Path
+import runpy
 
 import pytest
 
@@ -42,6 +43,33 @@ def test_rejected_request_is_not_an_executed_decision(tmp_path, monkeypatch):
     assert qualification['rejected_decisions'] == 1
     assert qualification['state_action_transitions'] == 1
     assert qualification['consumer']['training_ready_starts'] == 0
+
+
+def test_actual_render_audit_export_is_exact_and_nonmutating(tmp_path, monkeypatch):
+    root = Path('/mnt/dockyard/lego-robot-data/outputs/rust-lm-behavior-v2/seed-101')
+    if not (root/'command-001/qualification.json').exists():
+        pytest.skip('optional immutable meaningful VIEW fixture not mounted')
+    script = Path(__file__).parents[1]/'scripts/export_behavior_render_audit.py'
+    output = tmp_path/'render-audit'
+    source_paths = [root/'scene.json', root/'command-001/qualification.json']
+    before = {str(p): digest(p) for p in source_paths}
+    module = runpy.run_path(str(script))
+    monkeypatch.setattr('sys.argv', [str(script), '--root', str(root), '--command-folder', str(root/'command-001'),
+        '--output', str(output)])
+    module['main']()
+    record = collection.load(output/'inputs.json')
+    assert record['actual_trajectory_rows'] == 60
+    assert [s['frame_index'] for s in record['states']] == [0, 30, 60]
+    assert [s['state']['tick'] for s in record['states']] == [0, 6000, 12000]
+    for selection in record['states']:
+        source = selection['source']
+        assert digest(Path(source['source_path'])) == source['source_sha256']
+        row = json.loads(Path(source['source_path']).read_text().splitlines()[source['local_row']])
+        assert selection['state'] == row[selection['endpoint']]
+    assert record['review_pngs_are_inputs'] is False
+    assert record['grade_or_admission_changed'] is False
+    assert record['split'] == 'train'
+    assert {str(p): digest(p) for p in source_paths} == before
 
 
 def test_real_same_state_continuation_preserves_failures_and_previous_command(tmp_path, monkeypatch):
