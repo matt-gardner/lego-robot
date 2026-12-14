@@ -135,6 +135,11 @@ def begin(root: Path, command: dict, max_decisions: int = 64):
         raise ValueError('never regroup or relabel historical v1 records')
     command = BaseCommand.from_dict(command)
     command.require_scene(scene['family_id'], 'wrist_cam')
+    selected_targets = [e for e in command.entities if e.role in ('object', 'reference')]
+    if any(e.entity_id != scene['target_body_name'] for e in selected_targets):
+        raise ValueError('this single-object producer cannot qualify unknown targets')
+    if command.phrase == 'view' and len(selected_targets) != 1:
+        raise ValueError('this scene contains one view target; multi-target scenes are not implemented')
     if not 1 <= max_decisions <= 128:
         raise ValueError('command must have a bounded decision budget')
     previous = sorted(root.glob('command-*/command.json'))
@@ -196,6 +201,27 @@ def consumer_starts(rows, eligible, history=4, horizon=50):
                          'explicit admission and sensor/label qualification'])
 
 
+def table_plane(model, data):
+    """Use the actual compiled table frame, including body and geom transforms."""
+    import mujoco as mj
+
+    geom = model.geom('table').id
+    if model.geom_type[geom] != mj.mjtGeom.mjGEOM_PLANE:
+        raise ValueError('table qualifier requires the actual named plane, not a z0 assumption')
+    return dict(geom_name='table', position_m=data.geom_xpos[geom].tolist(),
+                normal_world=data.geom_xmat[geom].reshape(3, 3)[:, 2].tolist())
+
+
+def plane_clearance(vertices, plane):
+    vertices = np.asarray(vertices, dtype=float)
+    normal = np.asarray(plane['normal_world'])
+    if vertices.ndim != 2 or vertices.shape[1] != 3 or not len(vertices) or not np.isfinite(vertices).all():
+        raise ValueError('plane clearance requires finite actual geometry vertices')
+    if not math.isclose(float(np.linalg.norm(normal)), 1., abs_tol=1e-8):
+        raise ValueError('plane normal must be unit length')
+    return float(((vertices-np.asarray(plane['position_m'])) @ normal).min())
+
+
 def geometry_measurements(root, rows, scene, command):
     """Independent exact compiled cell geometry, fresh FK and raster segmentation.
 
@@ -228,7 +254,7 @@ def geometry_measurements(root, rows, scene, command):
             vertices.extend(local @ data.geom_xmat[geom].reshape(3, 3).T + data.geom_xpos[geom])
         positions.append(state['body_poses_xyz_wxyz'][target][:3])
         speeds.append(float(np.linalg.norm(state['body_velocities_m_s_rad_s'][target][:3])))
-        gaps.append(float(np.asarray(vertices)[:, 2].min()))
+        gaps.append(plane_clearance(vertices, table_plane(model, data)))
         camera_positions.append(data.cam_xpos[model.camera('wrist_cam').id].copy())
     renderer = mj.Renderer(model, height=480, width=640)
     try:
@@ -243,7 +269,8 @@ def geometry_measurements(root, rows, scene, command):
     return dict(positions_m=positions, table_gap_m=gaps, speeds_m_s=speeds,
         final_visible_target_pixels=int(mask.sum()), final_visible_box_xyxy=box,
         camera_translation_m=float(np.linalg.norm(camera_positions[-1]-camera_positions[0])),
-        scope='actual state endpoints exact compiled cells/table z0; final actual raster segmentation; NOT calibrated force',
+        table_plane=table_plane(model, data),
+        scope='actual state endpoints exact compiled cells and transformed compiled table plane; final actual raster segmentation; NOT calibrated force',
         position_sampling='10Hz state endpoints; cold overlap guards additionally check EVERY native tick')
 
 
@@ -299,7 +326,8 @@ def finish(root: Path, folder: Path, terminal_frame: str, reason: str, visually_
     if record['source_scene_sha256'] != digest(root/'scene.json') or record['rubric'] != RUBRIC:
         raise ValueError('scene or frozen rubric changed')
     current = events(root)
-    if terminal_frame != f'observation-{len(current):03d}' or not reason.strip():
+    expected_frame = current[-1].get('next_frame_id', current[-1].get('observed_frame_id')) if current else record['start_frame']
+    if terminal_frame != expected_frame or not reason.strip():
         raise ValueError('inspect fresh terminal image and give actual visual outcome')
     selected = current[record['first_event']:]
     if not selected:
@@ -327,7 +355,8 @@ def finish(root: Path, folder: Path, terminal_frame: str, reason: str, visually_
     if digest(root/metadata['wrist']) != metadata['wrist_sha256']:
         raise ValueError('terminal image changed')
     eligible = [result['status'] == 'success']*len(rows)
-    result.update(schema=SCHEMA, command_sha256=digest(folder/'command.json'),
+    result.update(schema=SCHEMA, qualifier_source_sha256=digest(Path(__file__)),
+        command_sha256=digest(folder/'command.json'),
         command_id=record['command']['command_id'], phrase=record['command']['phrase'],
         family_id=record['family_id'], split=record['split'], attempt_denominator=1,
         executed_decisions=len(selected), state_action_transitions=len(rows), source_frames=sources,
