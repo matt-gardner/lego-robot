@@ -381,6 +381,8 @@ def collect_trace_seed(trace_path: Path, output: Path, *, max_frames: int = 120,
     from legophys.mjcf_scene import load
     trace_path = trace_path.resolve()
     trace = json.loads(trace_path.read_text())
+    if trace.get("collection_gate", {}).get("blocked", False):
+        raise ValueError("curriculum preparation is blocked from collection pending pinned engine and bridge validation")
     entry = trace["entry"]
     family = trace_path.parents[2] / "families" / Path(entry["root"]).name
     xml_path = family / "model.xml"
@@ -622,6 +624,50 @@ def summarize_run(root: Path, validation_fraction: float = .2, salt: str = "rust
     return summary
 
 
+def catalog_cell_vertices(shape: dict):
+    """Exact local support vertices for supported catalog cells; never fill a hole."""
+    import itertools
+    import numpy as np
+    if shape["kind"] == "convex_hull":
+        vertices = np.asarray(shape["vertices_m"], dtype=float)
+        if vertices.ndim != 2 or vertices.shape[1] != 3 or len(vertices) < 4:
+            raise ValueError("invalid explicit catalog convex cell")
+    elif shape["kind"] == "box":
+        size = np.asarray(shape["half_extents_m"], dtype=float)
+        if size.shape != (3,) or not np.isfinite(size).all() or np.any(size <= 0):
+            raise ValueError("invalid catalog box half extents")
+        vertices = np.asarray(list(itertools.product((-1., 1.), repeat=3)))*size
+    else:
+        raise ValueError(f"unsupported explicit catalog cell: {shape['kind']}")
+    if not np.isfinite(vertices).all():
+        raise ValueError("nonfinite catalog cell")
+    return vertices
+
+
+def append_catalog_body(worldbody, asset, name: str, part: dict, xyz, wxyz) -> None:
+    """Emit exact convex/box cells with visible shared render/contact roles."""
+    def numbers(values):
+        return " ".join(format(float(value), ".17g") for value in values)
+    body = ET.SubElement(worldbody, "body", name=name, pos=numbers(xyz), quat=numbers(wxyz))
+    ET.SubElement(body, "freejoint", name=f"{name}_free")
+    inertial = part["inertial"]
+    ET.SubElement(body, "inertial", pos=numbers(inertial["center_of_mass_m"]),
+                  quat=numbers(inertial["principal_axes_wxyz"]), mass=str(inertial["mass_kg"]),
+                  diaginertia=numbers(inertial["diagonal_kg_m2"]))
+    for index, shape in enumerate(part["shapes"]):
+        vertices = catalog_cell_vertices(shape)
+        geom_name = f"{name}__solid_{index}"
+        attributes = dict(name=geom_name, pos=numbers(shape["pose"]["xyz"]),
+            quat=numbers(shape["pose"]["quat"]), contype="1", conaffinity="1",
+            friction=f"{part['material']['friction']} .005 .0001", rgba=".92 .35 .06 1", group="2")
+        if shape["kind"] == "box":
+            attributes.update(type="box", size=numbers(shape["half_extents_m"]))
+        else:
+            ET.SubElement(asset, "mesh", name=geom_name, vertex=numbers(vertices.ravel()))
+            attributes.update(type="mesh", mesh=geom_name)
+        ET.SubElement(body, "geom", **attributes)
+
+
 def prepare_simple_task(template_xml: Path, part_path: Path, assets: Path, output: Path, seed: int) -> Path:
     """New independent single-part scene + geometry-aware FK/IK script, no physics.
 
@@ -655,34 +701,23 @@ def prepare_simple_task(template_xml: Path, part_path: Path, assets: Path, outpu
             asset.remove(mesh)
     # All current converted pilot cells are explicit convex hulls. Refuse an
     # unsupported shape instead of approximating a hole with a whole-part hull.
-    if any(shape["kind"] != "convex_hull" for shape in part["shapes"]):
-        raise ValueError("simple producer currently requires explicit convex catalog cells")
+    for shape in part["shapes"]:
+        catalog_cell_vertices(shape)  # Explicit refusal, never a proxy fallback.
     def numbers(values):
         return " ".join(format(float(value), ".17g") for value in values)
     vertices = []
     for shape in part["shapes"]:
         q = shape["pose"]["quat"]
         rotation = np.empty(9); mj.mju_quat2Mat(rotation, np.array(q, dtype=float))
-        vertices.extend((np.array(shape["vertices_m"]) @ rotation.reshape(3, 3).T + shape["pose"]["xyz"]).tolist())
+        vertices.extend((catalog_cell_vertices(shape) @ rotation.reshape(3, 3).T + shape["pose"]["xyz"]).tolist())
     vertices = np.array(vertices)
     low, high = vertices.min(0), vertices.max(0)
     xy = np.array([rng.uniform(.19, .23), rng.uniform(-.035, .035)])
     yaw = float(rng.uniform(-.4, .4))
     body_origin = np.r_[xy, -.003-low[2]+.004]
-    body = ET.SubElement(worldbody, "body", name="target_0", pos=numbers(body_origin),
-                         quat=numbers([math.cos(yaw/2), 0, 0, math.sin(yaw/2)]))
-    ET.SubElement(body, "freejoint", name="target_0_free")
+    append_catalog_body(worldbody, asset, "target_0", part, body_origin,
+                        [math.cos(yaw/2), 0, 0, math.sin(yaw/2)])
     inertial = part["inertial"]
-    ET.SubElement(body, "inertial", pos=numbers(inertial["center_of_mass_m"]),
-                  quat=numbers(inertial["principal_axes_wxyz"]), mass=str(inertial["mass_kg"]),
-                  diaginertia=numbers(inertial["diagonal_kg_m2"]))
-    for index, shape in enumerate(part["shapes"]):
-        name = f"target_0__solid_{index}"
-        ET.SubElement(asset, "mesh", name=name, vertex=numbers(np.array(shape["vertices_m"]).ravel()))
-        ET.SubElement(body, "geom", name=name, type="mesh", mesh=name,
-                      pos=numbers(shape["pose"]["xyz"]), quat=numbers(shape["pose"]["quat"]),
-                      contype="1", conaffinity="1", friction=f"{part['material']['friction']} .005 .0001",
-                      rgba=".92 .35 .06 1", group="2")
     xml = ET.tostring(tree.getroot(), encoding="unicode")
     model = mj.MjModel.from_xml_string(xml)
     if model.njnt != 7 or model.nu != 6:

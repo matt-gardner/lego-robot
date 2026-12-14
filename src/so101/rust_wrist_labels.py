@@ -205,11 +205,15 @@ def state_labels(model, data, state: dict, episode: dict, contract: dict) -> dic
         raise ValueError("wrist projection/backprojection disagreement")
     vertices = []
     for geom in np.flatnonzero(model.geom_bodyid == body):
-        if model.geom_type[geom] != 7:  # mjGEOM_MESH; explicit supported catalog cells only.
-            raise ValueError("wrist geometric bbox requires explicit target mesh cells")
-        mesh = model.geom_dataid[geom]
-        start = model.mesh_vertadr[mesh]
-        local = model.mesh_vert[start:start+model.mesh_vertnum[mesh]]
+        if model.geom_type[geom] == 7:  # mjGEOM_MESH: compiled explicit convex cell.
+            mesh = model.geom_dataid[geom]
+            start = model.mesh_vertadr[mesh]
+            local = model.mesh_vert[start:start+model.mesh_vertnum[mesh]]
+        elif model.geom_type[geom] == 6:  # mjGEOM_BOX: exact corners, not a proxy replacement.
+            from so101.rust_demonstrations import catalog_cell_vertices
+            local = catalog_cell_vertices({"kind": "box", "half_extents_m": model.geom_size[geom].tolist()})
+        else:
+            raise ValueError("wrist geometric bbox requires explicit target convex/box cells")
         vertices.extend((local @ data.geom_xmat[geom].reshape(3, 3).T+data.geom_xpos[geom]).tolist())
     _, projected, z = project_world(camera, vertices)
     box = clipped = None
