@@ -25,7 +25,9 @@ Evidence directory:
 `DATA/outputs/rust-demonstrations-v1/teacher-hold-command-audit-v1/comparison-001`
 
 `comparison.json` pins both original prehold snapshots, native identity and
-qualification hashes. Each condition has a 2001-sample final-one-second JSONL
+qualification hashes. Comparison SHA256 is
+`e7550f4823f4da198f3d8e897ba576dfbe13ddb8b2360ed6ae380439183d7338`.
+Each condition has a 2001-sample final-one-second JSONL
 trace containing native time/tick, all commanded/actual joints and velocities,
 gripper pose, and independent translation plus radius-scaled rotation paths.
 The decomposition matches the native observer; recorded conditions reproduce
