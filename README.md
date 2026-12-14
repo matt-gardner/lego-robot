@@ -2239,3 +2239,7 @@ pose and cold-contact grading replay, executed-action history and action-unit
 checks are documented with bounded results and the managed launch command in
 [`docs/rust-online-training.md`](docs/rust-online-training.md). The installed
 0.2 native wheel is deliberately not interchangeable with Linux 0.3 snapshots.
+
+Strict state-first benchmark consumption, pinned producer regrading, numerical
+camera-equivalence boundaries and the isolated native Mac 0.3 API/reset adoption
+are documented in [`docs/rust-state-dataset.md`](docs/rust-state-dataset.md).
