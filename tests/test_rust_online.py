@@ -106,6 +106,23 @@ def test_advance_uses_bounded_absolute_radians_and_requires_fresh_observation():
         loop.advance(np.ones(6))
 
 
+def test_explicit_cpu_state_observation_cannot_supply_fake_or_stale_policy_rgb(monkeypatch):
+    from so101.control_model.rust_online import RustOnlineLoop
+    loop = RustOnlineLoop.__new__(RustOnlineLoop)
+    loop.world = SimpleNamespace(tick=200, time=.1, joints=lambda: [0.]*6)
+    loop.sim = SimpleNamespace(model=None, data=SimpleNamespace(time=0), encode=lambda x: np.asarray(x))
+    loop.names, loop.observations, loop.renderer = ["body"], [], None
+    loop.pixels = np.ones((2, 3, 3), dtype=np.uint8)  # Old RGB must be invalidated.
+    monkeypatch.setattr("so101.control_model.rust_online.map_rust_state", lambda *a: np.asarray([1., 2.]))
+    row = loop.observe_state()
+    assert row["tick"] == 200 and "state-only" in row["observation_scope"]
+    assert "image_u8_sha256" not in row and loop.pixels is None
+    with pytest.raises(RuntimeError, match="observe"):
+        loop.image()
+    with pytest.raises(RuntimeError, match="actual renderer"):
+        loop.observe()
+
+
 @pytest.fixture
 def entrypoint(monkeypatch):
     import importlib
