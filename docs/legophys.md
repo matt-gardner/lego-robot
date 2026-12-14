@@ -834,6 +834,18 @@ control but fails1266/1267 under the unchanged1e-6 criterion and256-update ceili
 Dense work/map evaluations are reported, not equated with free scalar sweeps.
 No native physics uses these prototypes, and neither is a grasp-fix candidate.
 
+A subsequent bounded reference study (`REFERENCE_FEASIBILITY.md`,
+`reference_mixed_feasibility.py`) uses at most two standalone methods: explicit
+loaded/sticking regimes with cone feasibility, then a different trust-region
+root solve for unresolved fixtures. It supplies an independently replayed
+ordinary1265 numerical witness (native first sweep3.08034e-8) but no admissible
+1266/1267 witness. Both trust-region success flags are rejected because residual,
+rolling-cone and/or momentum checks fail. This is **inconclusive**, not proof of
+nonexistence. Oracle/native-validation work is disclosed; no extra validation
+sweeps repair candidates. SciPy1.15.3 is an isolated oracle dependency only,
+not an engine dependency or runtime upgrade. Search stopped after those two
+methods; generic mixed-boundary feasibility remains an explicit open question.
+
 A fresh 0.5 run evolves a different pile and selects target **100**, which passes
 64.92609 mm lift / 0.02710 mm slip. It is explicitly **not** a fix or same-state
 comparison for target 52; do not substitute that changed-target pass for the
