@@ -1,0 +1,5 @@
+Geometry derived from the LDraw library: https://library.ldraw.org/library/updates/complete.zip
+Authors: Donald Sutter [technog], Gerald Lasser [GeraldLasser], James Jessiman, Magnus Forsberg [MagFors], Marc Klein [marckl], Max Martin Richter [MMR1988], Max Murtazin [SwampKryakwa], Niels Karsdorp [nielsk], Orion Pobursky [OrionP], Philippe Hurbain [Philo], Steffen [Steffen], Tim Gould [timgould], Willy Tschager [Holly-Wood]
+Licensed under Creative Commons Attribution 4.0: https://creativecommons.org/licenses/by/4.0/
+See source-attribution.json for per-part/dependency authors and source hashes.
+Changes: source-coordinate conversion, exact cell merging, Boolean union and experimental CoACD collision decomposition. Original visual surfaces are retained.

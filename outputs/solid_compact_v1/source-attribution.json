@@ -1,0 +1,738 @@
+[
+  {
+    "part_id": "3039",
+    "description": "Slope Brick 45  2 x  2",
+    "authors": [
+      "James Jessiman"
+    ],
+    "licenses": [
+      "Licensed under CC BY 4.0 : see CAreadme.txt"
+    ],
+    "source_dependencies": [
+      {
+        "authors": [
+          "James Jessiman"
+        ],
+        "description": "Slope Brick 45  2 x  2",
+        "ldraw_org": [
+          "Part UPDATE 2003-03"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/parts/3039.dat",
+        "sha256": "301b762e26166a9629c143c83611619e1a12f5530f912cb3759973ab4f6c983d"
+      },
+      {
+        "authors": [
+          "Willy Tschager [Holly-Wood]"
+        ],
+        "description": "~Slope Brick 45  2 x  2 without Front Face",
+        "ldraw_org": [
+          "Subpart UPDATE 2024-02"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/parts/s/3039s01.dat",
+        "sha256": "febe4e468e966574084aac811cbf5321670d940736fe3ab748276fa585ac9962"
+      },
+      {
+        "authors": [
+          "Steffen [Steffen]"
+        ],
+        "description": "Stud Group  1 x  2",
+        "ldraw_org": [
+          "Primitive UPDATE 2011-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/stug-1x2.dat",
+        "sha256": "5842fa1baf6ea7f18fe4e355238cd733ff9bdbdc3d722be5cf8988f1c5fce414"
+      },
+      {
+        "authors": [
+          "James Jessiman"
+        ],
+        "description": "Stud",
+        "ldraw_org": [
+          "Primitive UPDATE 2012-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/stud.dat",
+        "sha256": "db037d518d7c08bcdc1f0e7497f4f98e97d99850531dd62d602965520f3bf8f4"
+      },
+      {
+        "authors": [
+          "James Jessiman"
+        ],
+        "description": "Circle 1.0",
+        "ldraw_org": [
+          "Primitive UPDATE 2017-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/4-4edge.dat",
+        "sha256": "54a52196e421fd1717d291ff52ea57553b1fb238907c1678cc1f1a84c698b1da"
+      },
+      {
+        "authors": [
+          "James Jessiman"
+        ],
+        "description": "Cylinder 1.0",
+        "ldraw_org": [
+          "Primitive UPDATE 2005-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/4-4cyli.dat",
+        "sha256": "4a742c2765b6ebf98245baaf8a160a4ff587fc93d36c8ee2b9074712a2f968c4"
+      },
+      {
+        "authors": [
+          "James Jessiman"
+        ],
+        "description": "Disc 1.0",
+        "ldraw_org": [
+          "Primitive UPDATE 2002-02"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/4-4disc.dat",
+        "sha256": "a00b5547776f61a7389d303616987c76b3c4de86ad8ec32f22857e1bd5e5e40f"
+      },
+      {
+        "authors": [
+          "James Jessiman"
+        ],
+        "description": "Stud Tube Open without Base Edges",
+        "ldraw_org": [
+          "Primitive UPDATE 2009-02"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/stud4a.dat",
+        "sha256": "29e414ab757f2a79073aa0d5d10c4c925da1fc239d20019d7615c06db612e2f6"
+      },
+      {
+        "authors": [
+          "James Jessiman"
+        ],
+        "description": "Ring  3 x 1.0",
+        "ldraw_org": [
+          "Primitive UPDATE 2009-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/4-4ring3.dat",
+        "sha256": "1f2835ac308154edc2d6f479d8e742a55be981f6167b20bfa100c195bc0731dd"
+      },
+      {
+        "authors": [
+          "James Jessiman"
+        ],
+        "description": "Cylinder 0.5",
+        "ldraw_org": [
+          "Primitive UPDATE 2005-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/2-4cyli.dat",
+        "sha256": "d486780f0f84893899d9eadcd13150f13a42e15e77a3cda38cdf24ded98862c6"
+      },
+      {
+        "authors": [
+          "James Jessiman"
+        ],
+        "description": "Cylinder Sloped 0.25",
+        "ldraw_org": [
+          "Primitive UPDATE 2012-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/1-4cyls.dat",
+        "sha256": "aaee6ffe6e4a191d6cad4496677132eb0349303d6e48c13c7a2240dcea1db621"
+      },
+      {
+        "authors": [
+          "James Jessiman"
+        ],
+        "description": "Circle 0.5",
+        "ldraw_org": [
+          "Primitive UPDATE 2017-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/2-4edge.dat",
+        "sha256": "665400f76566b161c28303cdadce40d17d979a8ff9a8a133675af2d17fbe6763"
+      },
+      {
+        "authors": [
+          "Philippe Hurbain [Philo]"
+        ],
+        "description": "Chord 0.5",
+        "ldraw_org": [
+          "Primitive UPDATE 2014-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/2-4chrd.dat",
+        "sha256": "3b0dfcf2cb881fae0acfe1e53b703104768878636477e540d0c893fc3fd87f8f"
+      },
+      {
+        "authors": [
+          "James Jessiman"
+        ],
+        "description": "Disc Negative 0.5",
+        "ldraw_org": [
+          "Primitive UPDATE 2012-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/2-4ndis.dat",
+        "sha256": "7557eae598be3f530b840471535198e6b07b03486ffbcc18a00e862c3d25d925"
+      },
+      {
+        "authors": [
+          "Niels Karsdorp [nielsk]"
+        ],
+        "description": "Box with 3 Faces without 4 Adjacent Edges",
+        "ldraw_org": [
+          "Primitive UPDATE 2009-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/box3u4a.dat",
+        "sha256": "15463f41f9947dd75486dc7af3231b1037704f1b654c2555e3ba705817a2db75"
+      },
+      {
+        "authors": [
+          "James Jessiman"
+        ],
+        "description": "Rectangle",
+        "ldraw_org": [
+          "Primitive UPDATE 2010-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/rect.dat",
+        "sha256": "ffeb2dd3d9b83c38841f18f1f74800fbba9e90c5fb6badfff2a795f08a96cb71"
+      },
+      {
+        "authors": [
+          "Willy Tschager [Holly-Wood]"
+        ],
+        "description": "Box with  4 Faces without  4 Adjacent Edges",
+        "ldraw_org": [
+          "Primitive UPDATE 2024-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/box4-4a.dat",
+        "sha256": "58c69e00462c0a74c1bd6d75d757d826ae13e98bd3928b0e685209003bfbee54"
+      }
+    ]
+  },
+  {
+    "part_id": "32523",
+    "description": "Technic Beam  3",
+    "authors": [
+      "Tim Gould [timgould]"
+    ],
+    "licenses": [
+      "Licensed under CC BY 4.0 : see CAreadme.txt"
+    ],
+    "source_dependencies": [
+      {
+        "authors": [
+          "Tim Gould [timgould]"
+        ],
+        "description": "Technic Beam  3",
+        "ldraw_org": [
+          "Part UPDATE 2022-02"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/parts/32523.dat",
+        "sha256": "37d90eaee5ba21c0c20b25af1b299ae9a17ff945fdbcd3c3fe1d02039c22f3f7"
+      },
+      {
+        "authors": [
+          "Philippe Hurbain [Philo]"
+        ],
+        "description": "~Technic Beam  3 without Side",
+        "ldraw_org": [
+          "Subpart UPDATE 2022-02"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/parts/s/32523s01.dat",
+        "sha256": "0a6c7501095910532c6a4184ea67f1f61d767a89dccdd6bf30c323171dc77c97"
+      },
+      {
+        "authors": [
+          "Willy Tschager [Holly-Wood]"
+        ],
+        "description": "Technic Beam Hole 1.0 with Adjacent Hole Negative",
+        "ldraw_org": [
+          "Primitive UPDATE 2024-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/beamhole.dat",
+        "sha256": "8622d704b75a6f81cdccf99e44f8e88a6b1df024d90e160ff18afb07c482f77b"
+      },
+      {
+        "authors": [
+          "Steffen [Steffen]"
+        ],
+        "description": "Ring  8 x 1.0",
+        "ldraw_org": [
+          "Primitive UPDATE 2012-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/4-4ring8.dat",
+        "sha256": "4d7ae146c56385df78fb08391c29f72a106355ffe4b7be472461899ebff840ca"
+      },
+      {
+        "authors": [
+          "Orion Pobursky [OrionP]"
+        ],
+        "description": "Technic Peg Hole Negative with Top Surface Extensions",
+        "ldraw_org": [
+          "Primitive UPDATE 2023-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/npeghol2.dat",
+        "sha256": "7bbaec49211f6f511bf04c9c53af78c1478d10f22797e9d26da5e2ba719d5d64"
+      },
+      {
+        "authors": [
+          "Max Murtazin [SwampKryakwa]"
+        ],
+        "description": "Technic Peg Hole Negative 0.5 with Top Surface Extensions",
+        "ldraw_org": [
+          "Primitive UPDATE 2024-02"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/npeghol7a.dat",
+        "sha256": "9e0c2321dee34bb45e80deb19db2d46376e398353e57abbc89f3161af0065967"
+      },
+      {
+        "authors": [
+          "Max Murtazin [SwampKryakwa]"
+        ],
+        "description": "Technic Peg Hole Negative 0.5 without Top Surface Extensions",
+        "ldraw_org": [
+          "Primitive UPDATE 2024-02"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/npeghol7.dat",
+        "sha256": "7892ac0ecc0086f00a15a939292717e5a8f0b9685963de6f95378a6bfa26dd53"
+      },
+      {
+        "authors": [
+          "Max Martin Richter [MMR1988]"
+        ],
+        "description": "Cylinder Open 0.0625",
+        "ldraw_org": [
+          "Primitive UPDATE 2014-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/1-16cylo.dat",
+        "sha256": "6cef884c4f96ec15f5bd1428264af2efba4443cb1e47ead116a8a094febefc67"
+      },
+      {
+        "authors": [
+          "Marc Klein [marckl]"
+        ],
+        "description": "Cylinder 0.0625",
+        "ldraw_org": [
+          "Primitive UPDATE 2005-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/1-16cyli.dat",
+        "sha256": "b60f031d9dfd0995c1741992a5695ee3789419886e8189dead961d05f75f7bfc"
+      },
+      {
+        "authors": [
+          "Marc Klein [marckl]"
+        ],
+        "description": "Circle 0.0625",
+        "ldraw_org": [
+          "Primitive UPDATE 2017-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/1-16edge.dat",
+        "sha256": "42fc4d69af1281b71cb2eb9546e99e8bca2fc231d05a0379e71d4e1c9a60c95c"
+      },
+      {
+        "authors": [
+          "Donald Sutter [technog]"
+        ],
+        "description": "Rectangle with 2 Parallel Edges",
+        "ldraw_org": [
+          "Primitive UPDATE 2010-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/rect2p.dat",
+        "sha256": "faac2b36241a9de0c0108471e59c45734df6c79813332d9cacf97f6391886acc"
+      },
+      {
+        "authors": [
+          "Philippe Hurbain [Philo]"
+        ],
+        "description": "Lo-Res Cylinder Open 0.375",
+        "ldraw_org": [
+          "8_Primitive UPDATE 2020-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/8/3-8cylo.dat",
+        "sha256": "357980a30dd89cdd6f6e0d46e78a1984a900cd22a0d7b1b75662fdd40b53c880"
+      },
+      {
+        "authors": [
+          "Philippe Hurbain [Philo]"
+        ],
+        "description": "Lo-Res Circle 0.375",
+        "ldraw_org": [
+          "8_Primitive UPDATE 2020-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/8/3-8edge.dat",
+        "sha256": "f28310dd1755cabdd2451f190f85ed2cbd0f3419d11f560bcbfd5971b27529e5"
+      },
+      {
+        "authors": [
+          "Philippe Hurbain [Philo]"
+        ],
+        "description": "Lo-Res Cylinder 0.375",
+        "ldraw_org": [
+          "8_Primitive UPDATE 2020-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/8/3-8cyli.dat",
+        "sha256": "a48d8a1256f826b5e4e3644aa83f8233d1d295ec90509283a798fd24f86eba4c"
+      },
+      {
+        "authors": [
+          "Philippe Hurbain [Philo]"
+        ],
+        "description": "Lo-Res Chord 0.375",
+        "ldraw_org": [
+          "8_Primitive UPDATE 2020-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/8/3-8chrd.dat",
+        "sha256": "38da11ee98a5af1aa8519ef2695f07f9182b1e3d555d02724c0f0f3eaf5d2631"
+      },
+      {
+        "authors": [
+          "Gerald Lasser [GeraldLasser]"
+        ],
+        "description": "Disc Negative Tangent 0.0625",
+        "ldraw_org": [
+          "Primitive UPDATE 2020-02"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/1-16tang.dat",
+        "sha256": "3bf6430f99195afabdaaab755a660c0978080851fd6f514f50ef0e578e6f82e2"
+      },
+      {
+        "authors": [
+          "James Jessiman"
+        ],
+        "description": "Disc Negative 0.125",
+        "ldraw_org": [
+          "Primitive UPDATE 2012-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/1-8ndis.dat",
+        "sha256": "97e394834789794c8635261fa604ad8e69b4c6872d0cd8d7506408b80023f408"
+      },
+      {
+        "authors": [
+          "James Jessiman"
+        ],
+        "description": "Peg Hole End",
+        "ldraw_org": [
+          "Primitive UPDATE 2010-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/peghole.dat",
+        "sha256": "90c6dba9e5bcdd63955b9a5208f377761850863be9ed26cac7cd2be61ab85c92"
+      },
+      {
+        "authors": [
+          "James Jessiman"
+        ],
+        "description": "Circle 1.0",
+        "ldraw_org": [
+          "Primitive UPDATE 2017-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/4-4edge.dat",
+        "sha256": "54a52196e421fd1717d291ff52ea57553b1fb238907c1678cc1f1a84c698b1da"
+      },
+      {
+        "authors": [
+          "James Jessiman"
+        ],
+        "description": "Ring  3 x 1.0",
+        "ldraw_org": [
+          "Primitive UPDATE 2009-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/4-4ring3.dat",
+        "sha256": "1f2835ac308154edc2d6f479d8e742a55be981f6167b20bfa100c195bc0731dd"
+      },
+      {
+        "authors": [
+          "James Jessiman"
+        ],
+        "description": "Cylinder 1.0",
+        "ldraw_org": [
+          "Primitive UPDATE 2005-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/4-4cyli.dat",
+        "sha256": "4a742c2765b6ebf98245baaf8a160a4ff587fc93d36c8ee2b9074712a2f968c4"
+      },
+      {
+        "authors": [
+          "Magnus Forsberg [MagFors]"
+        ],
+        "description": "Technic Connector Hole Long",
+        "ldraw_org": [
+          "Primitive UPDATE 2024-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/connhole.dat",
+        "sha256": "577a734213f632d44646c02d5f9b0f7581df1572aff2f213791bc6172d623af4"
+      },
+      {
+        "authors": [
+          "James Jessiman"
+        ],
+        "description": "Cylinder 0.5",
+        "ldraw_org": [
+          "Primitive UPDATE 2005-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/2-4cyli.dat",
+        "sha256": "d486780f0f84893899d9eadcd13150f13a42e15e77a3cda38cdf24ded98862c6"
+      },
+      {
+        "authors": [
+          "James Jessiman"
+        ],
+        "description": "Circle 0.5",
+        "ldraw_org": [
+          "Primitive UPDATE 2017-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/2-4edge.dat",
+        "sha256": "665400f76566b161c28303cdadce40d17d979a8ff9a8a133675af2d17fbe6763"
+      }
+    ]
+  },
+  {
+    "part_id": "4070",
+    "description": "Brick  1 x  1 with Headlight",
+    "authors": [
+      "James Jessiman"
+    ],
+    "licenses": [
+      "Licensed under CC BY 4.0 : see CAreadme.txt"
+    ],
+    "source_dependencies": [
+      {
+        "authors": [
+          "James Jessiman"
+        ],
+        "description": "Brick  1 x  1 with Headlight",
+        "ldraw_org": [
+          "Part UPDATE 2003-02"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/parts/4070.dat",
+        "sha256": "bf1878c02423294b3c0b82db4c416e1d77608bbfb3a2b2b569b42d8a10c75e6c"
+      },
+      {
+        "authors": [
+          "James Jessiman"
+        ],
+        "description": "Rectangle",
+        "ldraw_org": [
+          "Primitive UPDATE 2010-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/rect.dat",
+        "sha256": "ffeb2dd3d9b83c38841f18f1f74800fbba9e90c5fb6badfff2a795f08a96cb71"
+      },
+      {
+        "authors": [
+          "James Jessiman"
+        ],
+        "description": "Circle 1.0",
+        "ldraw_org": [
+          "Primitive UPDATE 2017-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/4-4edge.dat",
+        "sha256": "54a52196e421fd1717d291ff52ea57553b1fb238907c1678cc1f1a84c698b1da"
+      },
+      {
+        "authors": [
+          "James Jessiman"
+        ],
+        "description": "Disc Negative 1.0",
+        "ldraw_org": [
+          "Primitive UPDATE 2012-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/4-4ndis.dat",
+        "sha256": "21202dc15823f4336bc2544244d0b539b76745c89f7a59ad18cdd03ad45cc543"
+      },
+      {
+        "authors": [
+          "James Jessiman"
+        ],
+        "description": "Cylinder 1.0",
+        "ldraw_org": [
+          "Primitive UPDATE 2005-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/4-4cyli.dat",
+        "sha256": "4a742c2765b6ebf98245baaf8a160a4ff587fc93d36c8ee2b9074712a2f968c4"
+      },
+      {
+        "authors": [
+          "James Jessiman"
+        ],
+        "description": "Stud",
+        "ldraw_org": [
+          "Primitive UPDATE 2012-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/stud.dat",
+        "sha256": "db037d518d7c08bcdc1f0e7497f4f98e97d99850531dd62d602965520f3bf8f4"
+      },
+      {
+        "authors": [
+          "James Jessiman"
+        ],
+        "description": "Disc 1.0",
+        "ldraw_org": [
+          "Primitive UPDATE 2002-02"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/4-4disc.dat",
+        "sha256": "a00b5547776f61a7389d303616987c76b3c4de86ad8ec32f22857e1bd5e5e40f"
+      },
+      {
+        "authors": [
+          "James Jessiman"
+        ],
+        "description": "Stud Open without Base Edges",
+        "ldraw_org": [
+          "Primitive UPDATE 2009-02"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/stud2a.dat",
+        "sha256": "61fbed54b085a30490045309778d1e2a6d95485e6558996b12674f848028d557"
+      },
+      {
+        "authors": [
+          "James Jessiman"
+        ],
+        "description": "Ring  2 x 1.0",
+        "ldraw_org": [
+          "Primitive UPDATE 2009-01"
+        ],
+        "licenses": [
+          "Licensed under CC BY 4.0 : see CAreadme.txt"
+        ],
+        "path": "source/ldraw/p/4-4ring2.dat",
+        "sha256": "6fb38804b1f5e9bee8c0b80caf1397b09454fc58b048dc19045b6f37c8762ab0"
+      }
+    ]
+  }
+]

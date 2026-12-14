@@ -396,5 +396,39 @@ uv run --frozen --extra collision python -m so101.solid_collision_catalog \
   --output /Library/MgardnerWeb/private/data/lego-robot-data/lego-canonical/collision-catalogs/section-solids-v1-20261213
 ```
 
-Final catalog coverage, unsupported inventory and diverse-part gallery results
-will be recorded after this versioned conversion completes.
+**Bulk conversion is on hold and has not started.** The coordinator requires the
+nonprismatic geom-count blow-up to be resolved, or an explicit trade-off approved,
+before scaling. Thirteen-part pilot receipts and six selected models are backed
+up in `outputs/solid_catalog_sample_v5`; the six z-buffer galleries are published
+as `review/geometry/catalog-v1-{3020,3039,32523,3062b,3068b,4070}/`, alongside the
+unchanged original 3001 images.
+
+### Nonprismatic compaction experiment (three parts only)
+
+| Part | Original thin plates | Sampled-fidelity slabs | Exact cross-slab column merge | Merged/original |
+|---|---:|---:|---:|---:|
+| 3039 slope | 352 | 3219 | 3000 | 8.52x |
+| 32523 Technic beam | 1132 | 2352 | 2126 | 1.88x |
+| 4070 headlight | 276 | 906 | 618 | 2.24x |
+
+Within each slab, polygons are already convex-merged. Sloped/curved faces change
+their section footprint, so demanding finer surface fidelity creates many
+separate slabs: 3039 needs 229 layers and 4070 needs 232 at 0.05 mm resolution;
+32523 has 40 layers. Repeated walls and rings multiply too. Exact matching-column
+merging preserves total cell volume to floating-point precision but cannot
+merge a staircase into a wedge: their union is genuinely nonconvex.
+
+For scale only, at the supplied ~1 microsecond/contact estimate, a hypothetical
+one-active-contact-per-geom workload changes from 0.352 to 3.219 ms/step for
+3039, 1.132 to 2.352 ms for 32523, and 0.276 to 0.906 ms for 4070 before column
+merging. These are **not measured contact counts or speed predictions**.
+Geom count also affects broad/narrow-phase work, and real contact multiplicity
+depends on pose and nearby pieces.
+
+The approved next test Boolean-unions the reconstructed cells with stock
+`manifold3d`, then runs stock CoACD with preprocessing **off**, a requested
+128-hull budget and 0.05 mm sampled concavity threshold. Unlike the failed
+original-surface CoACD experiment, input surfaces are genuinely closed.
+Independent source/solid sections report boundary, material-area and cavity-hole
+errors; Boolean union volumes are checked too. Results remain experimental and
+must beat each original geom count without silently filling cavities.

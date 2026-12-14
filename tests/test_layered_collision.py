@@ -5,6 +5,8 @@ import numpy as np
 import pytest
 from scipy.spatial import ConvexHull
 
+pytest.importorskip("shapely")
+
 from so101.layered_collision import section_polygons, solid_layers
 from so101.solid_collision import repair_t_junctions, replace_collision_geometry
 from so101.solid_pile_benchmark import pile_xml, seating_check

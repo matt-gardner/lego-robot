@@ -1,0 +1,14 @@
+{
+  "method": "exact-column-merge-v1",
+  "status": "experimental-not-production",
+  "source": "/Users/matt/lego-robot/outputs/solid_catalog_sample_v5/parts/4070/part.xml",
+  "source_sha256": "24b5ae05d54d4439840edbf2fba692e1fb79f7c931534682f63ce7ce8f6fbb46",
+  "axis": "Z",
+  "solids_before": 906,
+  "solids_after": 618,
+  "volume_before_m3": 3.713180680191015e-07,
+  "volume_after_m3": 3.713180680191015e-07,
+  "coordinate_match_tolerance_m": 1e-12,
+  "limitation": "Exact constant columns only; changing/sloped cross-sections cannot merge without added volume",
+  "wall_seconds": 0.19921787500788923
+}

@@ -1,6 +1,10 @@
 import json
 import xml.etree.ElementTree as ET
 
+import pytest
+
+pytest.importorskip("shapely")
+
 from so101.solid_collision_catalog import _convert_one, build
 
 

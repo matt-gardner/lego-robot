@@ -1,0 +1,23 @@
+{
+  "part": "3039: Slope Brick 45  2 x  2 (converted-approximate; 352 to 3219 geoms; experimental)",
+  "body": "part",
+  "original_geoms": 352,
+  "solid_geoms": 3219,
+  "before_model": "/Library/MgardnerWeb/private/data/lego-robot-data/lego-canonical/pieces/parts/3039/part.xml",
+  "after_model": "/Users/matt/lego-robot/outputs/solid_catalog_sample_v5/parts/3039/part.xml",
+  "generated_at": "2026-12-14T03:41:29+00:00",
+  "images": [
+    {
+      "file": "views.png",
+      "caption": "Each collision piece in its own colour, from above and below."
+    },
+    {
+      "file": "exploded.png",
+      "caption": "Solid pieces pushed apart to show how the brick is divided."
+    },
+    {
+      "file": "sections.png",
+      "caption": "Blue outlines should trace the black surface; holes inside tubes and the hollow underside must stay open."
+    }
+  ]
+}

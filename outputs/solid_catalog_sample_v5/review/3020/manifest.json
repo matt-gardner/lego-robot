@@ -1,0 +1,23 @@
+{
+  "part": "3020: Plate  2 x  4 (converted-exact; 700 to 61 geoms; experimental)",
+  "body": "part",
+  "original_geoms": 700,
+  "solid_geoms": 61,
+  "before_model": "/Library/MgardnerWeb/private/data/lego-robot-data/lego-canonical/pieces/parts/3020/part.xml",
+  "after_model": "/Users/matt/lego-robot/outputs/solid_catalog_sample_v5/parts/3020/part.xml",
+  "generated_at": "2026-12-14T03:40:52+00:00",
+  "images": [
+    {
+      "file": "views.png",
+      "caption": "Each collision piece in its own colour, from above and below."
+    },
+    {
+      "file": "exploded.png",
+      "caption": "Solid pieces pushed apart to show how the brick is divided."
+    },
+    {
+      "file": "sections.png",
+      "caption": "Blue outlines should trace the black surface; holes inside tubes and the hollow underside must stay open."
+    }
+  ]
+}
