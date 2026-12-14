@@ -2228,3 +2228,14 @@ observer was corrected and regression-tested; no trainer was duplicated.
 Next targets are scene-parameter update/upload and carefully measured bounded
 prefetch, not lower spp or hidden freezing. No concurrent worker/prefetch speedup
 or online RL success is claimed.
+
+### Native Rust closed-loop training diagnostic
+
+The next-stage `scripts/train_rust_online.py` executes actual production-policy
+commands in Rust between fresh Metal observations, interleaves benchmark-only
+scripted-target SFT, and separately evaluates a held-out scene family. This is
+**not policy-gradient RL or demonstrated task learning**. Same-build snapshot,
+pose and cold-contact grading replay, executed-action history and action-unit
+checks are documented with bounded results and the managed launch command in
+[`docs/rust-online-training.md`](docs/rust-online-training.md). The installed
+0.2 native wheel is deliberately not interchangeable with Linux 0.3 snapshots.
