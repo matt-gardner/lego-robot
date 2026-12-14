@@ -37,7 +37,7 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
-def load_populations(root):
+def load_populations(root, *, include_push=False):
     pins = []
     def local(value):
         text = str(value)
@@ -52,7 +52,9 @@ def load_populations(root):
         pins.append(dict(path=str(path), sha256=actual))
         return path
     cases = []
-    for task, relative, sha in PACKETS:
+    packets = PACKETS + (("PUSH", "rust-lm-behavior-v2/seed-102-segment003/render-audit-push-v1/inputs.json",
+                          "77a0b50b7bde2bc2df0b7b8ece7e5d4871bdbd5059a5f644e5665f95727af206"),) if include_push else PACKETS
+    for task, relative, sha in packets:
         path = pin(root/"outputs"/relative, sha)
         packet = json.loads(path.read_text())
         references, assets = [], {}
@@ -166,9 +168,24 @@ def main():
     p.add_argument("--depth-uncertainty-m", type=float, required=True)
     p.add_argument("--pixel-uncertainty-px", type=float, required=True)
     p.add_argument("--uncertainty-provenance", required=True)
+    p.add_argument("--include-push", action="store_true", help="Retain original PUSH export status; later parent native qualification is separate")
+    p.add_argument("--include-adversarial", action="store_true", help="Append three explicitly synthetic analytic controls, not training data")
     args = p.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
-    cases, pins = load_populations(args.data)
+    cases, pins = load_populations(args.data, include_push=args.include_push)
+    if args.include_adversarial:
+        from so101.live_wrist_controls import controls
+        folder = args.output/"explicit-analytic-controls"
+        folder.mkdir()
+        for control in controls():
+            xml = folder/(control["name"]+".xml")
+            xml.write_text(control["xml"])
+            pins.append(dict(path=str(xml.resolve()), sha256=digest(xml)))
+            cases.append(dict(task="analytic:"+control["name"], xml=xml, assets={}, mapping=control["mapping"],
+                states=[dict(state=control["state"], frame_identity=dict(control=control["name"], source_kind=control["source_kind"],
+                    frame_index=control["frame_index"], seed=control["seed"], analytic_XML_sha256=digest(xml)))],
+                source_physics={"native_dynamics_used":False}, source_validation_scope="EXPLICIT synthetic analytic control; not collected/admitted data",
+                expected=control["expected"]))
     reference = GeometryAudit(80)
     uncertainty = BoundaryUncertainty(args.depth_uncertainty_m, args.pixel_uncertainty_px, args.uncertainty_provenance)
     result = dict(schema="experimental-local-R3-sensor-CPU-validation-v1", status="running", rows=[], pins=pins,
@@ -195,6 +212,25 @@ def main():
                         row = sensor.capture_portable_state(data, state["state"], case["mapping"], frame_identity=state["frame_identity"])
                         elapsed = time.perf_counter()-started
                     comparison = compare_reference(model, data, sensor, row, reference)
+                    expected = case.get("expected")
+                    if expected:
+                        if row["center_frustum_membership"] is not expected["center"]:
+                            raise ValueError("Predeclared analytic center uncertainty control failed")
+                        if expected.get("required_flag") and expected["required_flag"] not in row["boundary_uncertainty_flags"]:
+                            raise ValueError("Predeclared analytic boundary flag missing")
+                        if "bbox" in expected and row["unoccluded_geometry_bbox_xyxy_px"] is not expected["bbox"]:
+                            raise ValueError("Frustum-crossing control incorrectly produced bbox")
+                        if row["visibility"] != "unresolved_without_actual_occlusion_or_segmentation_evidence":
+                            raise ValueError("Analytic control invented visibility")
+                        if expected.get("primary_center_body"):
+                            from so101.render_repeatability_audit import ReferenceScene, pinhole_ray
+                            independent = reference.forward(model, data.qpos)
+                            scene = ReferenceScene(model, independent, {"key_origin":[-.25, -.3, .65], "key_half_size":.3}, reference)
+                            origin, direction = pinhole_ray(reference, independent["cameras"][sensor.camera_id], (160., 120.), model.cam_fovy[sensor.camera_id])
+                            hit = scene.intersect(origin, direction, row["camera"]["near_m"], row["camera"]["far_m"])
+                            if hit["body_id"] != model.body(expected["primary_center_body"]).id:
+                                raise ValueError("Independent occlusion witness failed")
+                            comparison["independent_center_occlusion_witness"] = hit
                     encoded = canonical(row)
                     stream.write(encoded+"\n")
                     result["rows"].append(dict(task=case["task"], frame_identity=state["frame_identity"], sensor_schema=SCHEMA,
@@ -203,13 +239,14 @@ def main():
                         independent_reference=comparison, boundary_flags=row["boundary_uncertainty_flags"],
                         center_membership=row["center_frustum_membership"], bounds_status=row["bounds_status"],
                         source_physics=case["source_physics"], source_validation_scope=case["source_validation_scope"]))
-        if len(result["rows"]) != 22: raise ValueError("Full22-state population required")
+        expected_count = 22 + (3 if args.include_push else 0) + (3 if args.include_adversarial else 0)
+        if len(result["rows"]) != expected_count: raise ValueError("Full declared state/control population required")
         for pin in pins:
             if digest(Path(pin["path"])) != pin["sha256"]: raise ValueError("Source changed during validation")
         result.update(status="completed", row_file_sha256=digest(args.output/"NEW-local-R3-sensor-rows.jsonl"),
-                      task_counts={task:sum(r["task"]==task for r in result["rows"]) for task in ("VIEW", "GRASP", "PLACE", "original13_hold")},
-                      task_mean_chain_s={task:statistics.mean(r["full_local_FK_plus_sensor_s"] for r in result["rows"] if r["task"]==task)
-                                         for task in ("VIEW", "GRASP", "PLACE", "original13_hold")},
+                      task_counts={case["task"]:sum(r["task"]==case["task"] for r in result["rows"]) for case in cases},
+                      task_mean_chain_s={case["task"]:statistics.mean(r["full_local_FK_plus_sensor_s"] for r in result["rows"] if r["task"]==case["task"])
+                                         for case in cases}, expected_population_size=expected_count,
                       unresolved_rows=sum(bool(r["boundary_flags"]) for r in result["rows"]))
     except BaseException as error:
         result.update(status="failed", error_type=type(error).__name__, error=str(error))

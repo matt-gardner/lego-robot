@@ -172,6 +172,40 @@ def test_complete_portable_state_wrapper_binds_the_actual_data_used_by_renderer(
         sensor.capture_portable_state(data, state, {**mapping, 'body_names':[], 'qpos_offsets':[]}, frame_identity={})
 
 
+@pytest.mark.parametrize('control_name', ['near_clip_crossing', 'opaque_occlusion', 'target_image_boundary'])
+def test_frozen_analytic_adversarial_controls_keep_uncertainty_honest(r3, control_name):
+    from so101.live_wrist_controls import controls
+    from so101.camera_geometry_audit import GeometryAudit
+    from so101.render_repeatability_audit import ReferenceScene
+    control = next(row for row in controls() if row['name'] == control_name)
+    model = mj.MjModel.from_xml_string(control['xml'])
+    data = mj.MjData(model)
+    sensor = LiveWristSensor(model, 'target', r3, BoundaryUncertainty(1e-9, 1e-3, 'EXPLICIT_SYNTHETIC_TEST_ONLY'))
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', RuntimeWarning)
+        row = sensor.capture_portable_state(data, control['state'], control['mapping'], frame_identity={'control':control_name})
+    assert row['center_frustum_membership'] is control['expected']['center']
+    if 'required_flag' in control['expected']:
+        assert control['expected']['required_flag'] in row['boundary_uncertainty_flags']
+    if 'bbox' in control['expected']:
+        assert row['unoccluded_geometry_bbox_xyxy_px'] is control['expected']['bbox']
+    assert row['visibility'] == 'unresolved_without_actual_occlusion_or_segmentation_evidence'
+    assert control['native_dynamics_used'] is False and row['admitted'] is False
+    if control_name == 'opaque_occlusion':
+        reference = GeometryAudit(80)
+        independent = reference.forward(model, data.qpos)
+        scene = ReferenceScene(model, independent, {'key_origin':[-.25, -.3, .65], 'key_half_size':.3}, reference)
+        hit = scene.intersect(np.array([0., 0., .1]), np.array([0., 0., -1.]), .02, 1.)
+        assert hit['body_id'] == model.body('occluder').id
+        assert row['center_frustum_membership'] is True  # Not confused with visibility!
+    if control_name == 'near_clip_crossing':
+        reference = GeometryAudit(80)
+        scene = ReferenceScene(model, reference.forward(model, data.qpos), {'key_origin':[-.25, -.3, .65], 'key_half_size':.3}, reference)
+        hit = scene.intersect(np.array([0., 0., .1]), np.array([0., 0., -1.]), .02, 1.)
+        assert hit['body_id'] == model.body('target').id
+        assert hit['distance_m'] == pytest.approx(.025)
+
+
 def test_hidden_target_is_rejected_without_visual_twin_mutation(r3):
     model, _ = scene()
     model.geom_group[0] = 3
