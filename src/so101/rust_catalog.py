@@ -652,6 +652,9 @@ UNDERSIDE_PIN_PRIMITIVE = ("source/ldraw/p/stud3.dat", "d29e9160faeaf85b2b72a098
 TOP_HOLLOW_STUD_PRIMITIVE = ("source/ldraw/p/stud2.dat", "5ed3702c7d7000bfac2906f12b74ae312c59194a8e3b504952820c826b51c810")
 TOP_HOLLOW_STUD_RING = ("source/ldraw/p/4-4ring2.dat", "6fb38804b1f5e9bee8c0b80caf1397b09454fc58b048dc19045b6f37c8762ab0")
 CONSTRUCTIVE_PRIMITIVES = {
+    # Line-only today is not permission for an unguarded descendant to gain
+    # faces later while a known positive parent short-circuits its expansion.
+    "source/ldraw/p/4-4edge.dat": "54a52196e421fd1717d291ff52ea57553b1fb238907c1678cc1f1a84c698b1da",
     "source/ldraw/p/stud.dat": "db037d518d7c08bcdc1f0e7497f4f98e97d99850531dd62d602965520f3bf8f4",
     "source/ldraw/p/stud4.dat": "871cdcab26e7f5113488a24c453d6fabda75b275b06de592e0bfaad4292c12a3",
     "source/ldraw/p/box5.dat": "ccb7b8a1d36692335b10ea6aa196849afcad4b15331683ed8112a10b50977318",
@@ -994,6 +997,19 @@ def source_primitive_reference(catalog_root, entry, *, structural_family=False, 
     edges = defaultdict(dict)
     for ref in tree["references"]:
         edges[ref["parent"]][ref["line"]] = ref
+    checked_positive_dependencies = set()
+
+    def require_pinned_positive_closure(path):
+        if path in checked_positive_dependencies:
+            return
+        if path not in required:
+            raise UnsupportedPart(f"unguarded constructive positive-primitive descendant: {path}")
+        # Every required identity was checked above. Do not exempt a currently
+        # line-only child: unknown descendants need an explicit source contract.
+        for ref in edges[path].values():
+            require_pinned_positive_closure(ref["child"])
+        checked_positive_dependencies.add(path)
+
     features, residual, cavities, outer_walls, open_cavity_walls = [], [], [], [], []
     exact_source_affine = False
     exact_cavity_bounds = []
@@ -1008,6 +1024,7 @@ def source_primitive_reference(catalog_root, entry, *, structural_family=False, 
                 raise UnsupportedPart("negative hollow top stud not covered by positive primitive contract" if top_hollow else
                                       "negative underside pin not covered by positive primitive contract" if pin else
                                       "negative stud/tube not covered by positive primitive contract")
+            require_pinned_positive_closure(path)
             numeric_basis = np.asarray(basis, dtype=float)
             if (not np.allclose(numeric_basis.T @ numeric_basis, np.diag(np.diag(numeric_basis.T @ numeric_basis)), atol=1e-15, rtol=0)
                     or not np.isclose(np.linalg.norm(numeric_basis[:, 0]), np.linalg.norm(numeric_basis[:, 2]), atol=1e-12, rtol=0)):

@@ -1,5 +1,10 @@
 # Source-faithful protruding tubes: actual Rust 0.4 and full inventory
 
+A subsequent [dependency identity hardening](rust-catalog-dependency-hardening.md)
+adds strict guards without changing these geometries or coverage counts. The
+receipts below retain their original pre-hardening producer fingerprints; they
+are not retroactively relabeled as guarded.
+
 This completes the bounded follow-up to the retained
 [source-only checkpoint](rust-catalog-protruding.md). The separate
 **`--protruding-tube-family`** opt-in requires
