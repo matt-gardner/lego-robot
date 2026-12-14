@@ -102,6 +102,34 @@ the source cohort with explicit `--runtime-cohort` inputs; its tests reject a
 borrowed manifest result or another native binary. Neither script executes
 MuJoCo dynamics or changes canonical pointers/services/runtime defaults.
 
+## Independent parent recovery and report-schema repair
+
+The parent regenerated the exact37-root recovery in a NEW output under the same
+120s/2048MiB limits:17geometry proofs/20source rejections in99.30s. All six earlier
+timeout roots pass the optimized producer. Original9successes/39genuine source
+rejections were not rerun; all73prior files, including interrupted3039pc8 raw
+worker evidence, rehash unchanged. Effective85-ID outcomes, all26proof assets'
+geometry/inertial/material/appearance fields and every rejection reason match
+preserved helper evidence. Parent independently recomputed the unique-ID union:
+1517proofs,71checked/77individuallyattempted,1446proved-but-runtime-untested.
+The parent used its own previously fresh seven-root native cohort in that union;
+no source proof becomes an inherited native pass.
+
+A producing metadata bug was found: spreading `selection` after the completed
+report's `schema` overwrote the cohort schema with the selection schema. The
+parent fixed the spread order and added a regression, with72focused controls
+passing without skips. The original incorrectly tagged report remains byte-
+identical at its original path; only the NEW parent report has the correct
+`rust-catalog-bounded-slope-cohort-v1` tag. No decoder-side forced pass or old
+artifact rewrite masks the defect.
+
+Parent evidence under `DATA/outputs/rust-catalog-v2/`:
+`parent-validation-slope-recovery003/`,
+`parent-validation-slope-recovery003-union.json`, and
+`parent-validation-slope-recovery003-evidence/validation.json`.
+Old64registry families and two new cohort unrounded-shape families are separate
+conventions; this union does not assert an unverified global66-family total.
+
 The 59 source rejections remain useful next-work boundaries. Their original
 exact reasons are retained; they are not waivers or declarations that the parts
 are impossible. Nominal ABS density/friction remain unmeasured, and upright

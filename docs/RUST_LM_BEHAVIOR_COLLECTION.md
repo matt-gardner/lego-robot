@@ -60,10 +60,11 @@ of object pose/outcome; they are not robot trajectories or scripted experts.
    act rehashes required camera-metadata, wrist, depth and destination-command
    pins before publishing intent, and requires the destination reference to be
    the one unambiguous CURRENT open command (not a valid older command). Missing
-   pins, changed files, wrong/ambiguous commands and legacy v1 support are rejected. Historical first PLACE decision025 predates the binding
-   hook (wrapper from8004287); its manual support has tool-history provenance,
+   pins, changed files, wrong/ambiguous commands and legacy v1 support are
+   rejected. Historical first PLACE decision025 predates the binding hook
+   (wrapper from8004287); its manual support has tool-history provenance,
    NOT a creation-time software hash binding. Later026–028 bind support-file SHA
-   underaa3e944 but predate full-input rechecks (as does initial PUSH032).
+   under aa3e944 but predate full-input rechecks (as does initial PUSH032).
    Those records stay unchanged; v2 pins are never retroactively invented for them.
 4. Enable `record_release_geometry:true` in arguments for **all PUSH decisions**
    and the final sustained GRASP/PLACE verification decisions. This read-only
@@ -143,18 +144,47 @@ attempts first. Continuation begins a new attempt whose failures count separatel
   opened both start/final wrist image pairs. Intermediate actualLM inspections
   remain helper/tool-history provenance, not parent collection.
 
-This is **three useful VIEW trajectories in four VIEW attempts**,210useful rows
-and51structural full50 starts, not51trajectories. Training-ready remains0:
-consumer contracts contain no review RGB and do not establish qualified live
-sensor/consumer integration, optimizer consumption or learned behavior. No
-successful GRASP/PUSH/PLACE is claimed by this checkpoint. The parent passed
-28scoped tests without skips using real historical teacher/newfamily/HOLD and
-newv2continuation/export fixtures. Old qualifier hashes remain bound to their
-actual ancestor sources; they are not relabeled as the current producer.
+- seed102/command002: first complete GRASP geometry task,16actualimage-guided
+  decisions/114rows/22800native ticks independently replayed exactly;61structural
+  full50 starts. Objectorigin rose10.872921mm and retained at least10.834579mm
+  actual table clearance across all2400ticks of true1.2s verification HOLD.
+  Parent independently recomputed every hold-tick release geometry record and
+  the complete seven-body/arm settlement report. Small3.1474986e-10m hold slip
+  reproduces in all2400distinct relative positions and an independent inverse-
+  quaternion calculation (maxcomponent difference4.17e-17m). It is a native
+  model measurement, not hardware/force accuracy or general grasp reliability.
+- seed102/command003: first complete PLACE geometry task from the exact qualified
+  GRASPheldstate,7actualimage-guided decisions/55rows/11000native ticks exactly
+  replayed, including all releasegeometry observations. Transport25.658467mmXY,
+  final destinationerror7.062340mm vs frozen10mm limit, finaltablegap-4.997367um;
+  all2400finalholdticks have conservative jawseparation lower bounds of at least
+  4.713565mmfixed/13.356066mmmoving. Exact whole-scene settlement; two structural
+  starts from ONEtrajectory, never borrowing GRASP history.
+
+This qualification population is **three useful VIEWs in four VIEW attempts,
+one GRASP in two attempts and one PLACE in one attempt**: five successful
+geometry-scope trajectories,379rows/114structural full50 starts, not114trajectories.
+PUSH has not succeeded. Training-ready remains0: consumer contracts contain no
+review RGB and do not establish qualified live sensor/consumer integration,
+optimizer consumption, calibrated forces or learned behavior. Original missing
+support pins remain explicit above; parent independently recomputed the actual
+preserved RGB-D inputs, without claiming creation-time immutability for the
+first manual auxiliary support file.
+
+The parent passed42scoped tests without skips at556cec8, including real historical
+teacher/newfamily/HOLD, newv2continuation/export/pixel fixtures, four changed-input
+and four missing-pin cases, legacy support, and valid-but-wrong/ambiguous command
+rejection. An independent parent control with copied actual RGB-D accepts fresh
+current V2support and rejects every input mutation and valid old command.
+The merged integration checkout additionally passed114combined data/catalog
+checks without skips (42data and72catalog controls, not114new trajectories).
+Historical qualifiers remain bound to actual ancestor sources, not relabeled as
+the current producer. All old packets/manual support/failed attempts remain exact.
 
 Parent evidence under `DATA/outputs/rust-lm-behavior-v2/parent-validation/`:
-`table-frame-correction002/`, `view101-checkpoint003/`, and
-`view102103-checkpoint007/{validation.json,source-bookkeeping-validation.json}`.
+`table-frame-correction002/`, `view101-checkpoint003/`,
+`view102103-checkpoint007/`, `grasp102-checkpoint008/`, and
+`place102-checkpoint009/{validation.json,future-v2-guards-validation.json}`.
 The first newer-packet audit wrongly expected shorthand split `val`; actual
 scene/freeze/command/receipt consistently say `validation`. Only that parent
 assertion was corrected, with the original audit failure retained; no split or
