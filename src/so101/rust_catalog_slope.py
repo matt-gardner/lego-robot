@@ -51,6 +51,11 @@ RECIPE_PINS = {**{p: CONSTRUCTIVE_PRIMITIVES[p] for p in (
     'source/ldraw/p/box2-7.dat': 'e0474c5ad7fb9ff77b67883a5b1e327d028e3eb4e59921a626b4215632dd9f00',
     'source/ldraw/parts/3043.dat': 'a898dae958e21f8a5fdda63fec772358e7d75c4e8c2d7f227ffd26783601505d',
     'source/ldraw/parts/3044a.dat': '9b8e18ca0950ac4219e8c9a0f05ec89d10d09b59330d2ca33d2c64693c8e855b',
+    'source/ldraw/parts/3044b.dat': '69d91d80542a17b36341a1ab3eb55db98f367f49ba664a478178a26958a06da8',
+    'source/ldraw/parts/s/3044bs01.dat': 'f0bf860f67abcc9489045c8dfd75ac876098668110ff071aa394265ba86d8cd4',
+    'source/ldraw/p/rect3.dat': '07ac46908b6668d993b6de0fb001a34cd996542106b80ebc7de63317d8dde865',
+    'source/ldraw/p/rect2p.dat': 'faac2b36241a9de0c0108471e59c45734df6c79813332d9cacf97f6391886acc',
+    'source/ldraw/p/box3u2p.dat': 'df73118b95f23d693c3b7d25c57c483db3bf61ae017d757848119955d28d59e0',
     'source/ldraw/p/box4o4a.dat': 'a66f3fc32d0209b5b2432c82414997dc0910c48a074be1d96ef5ec088a2594dd',
     'source/ldraw/parts/3045.dat': 'f79a67b997d96ab662880966a17603b38ad80e87b65be89d8b018411235d2f9e',
     'source/ldraw/p/1-4edge.dat': '9ce2de7e67bbac575d52cfdc771b9d00856efc9b88002d97db8e665e50f4d467',
@@ -144,6 +149,42 @@ def _bar_web_components(profile, recipe):
     cavities = [bounded_halfspace_cell(**component) for component in recipe['cavity_polyhedra']]
     return tuple(piece for component in (bar,web) for cavity in cavities
                  if (piece := component.intersect(cavity)) is not None)
+
+
+DOUBLE_ROOF_45_2X1_BAR_RIBS = {**DOUBLE_ROOF_45_2X1_NO_SUPPORT,
+    'bar_ribs':{'radius':F('1.5'),'half_bridge':F('2.5'),'bottom':24,
+                'rib_outer_x':6,'rib_half_z':1,'rib_bottom':19,'rib_blank_top':0,'rib_sides':(-1,1)}}
+
+
+def _bar_rib_components(profile,recipe):
+    """Real Z-aligned source-faceted bar AND both roof-clipped side ribs."""
+    spec = recipe['bar_ribs']
+    radius,bridge = rational(spec['radius']),rational(spec['half_bridge'])
+    footprint = []
+    for x,z in profile:
+        if z == 0:
+            footprint.extend(((radius*x,bridge),(radius*x,-bridge)) if x < 0
+                             else ((radius*x,-bridge),(radius*x,bridge)))
+        else:
+            footprint.append((radius*x,radius*z+(-bridge if z < 0 else bridge)))
+    blanks = [convex_prism(footprint,0,spec['bottom'],axis=1)]
+    for side in spec['rib_sides']:
+        xs = sorted((side*radius,side*spec['rib_outer_x']))
+        blanks.append(bounded_halfspace_cell(((xs[0],spec['rib_blank_top'],-spec['rib_half_z']),
+                                             (xs[1],spec['rib_bottom'],spec['rib_half_z']))))
+    width = recipe['half_width']
+    cavities = [convex_prism(p,4-width,width-4) for p in recipe['cavity_profiles']]
+    return tuple(piece for blank in blanks for cavity in cavities
+                 if (piece := blank.intersect(cavity)) is not None)
+
+
+def _positive_feature_key(recipe):
+    return next((key for key in ('bar_web','bar_ribs') if key in recipe),None)
+
+
+def _positive_components(profile,recipe):
+    return (_bar_web_components(profile,recipe) if 'bar_web' in recipe
+            else _bar_rib_components(profile,recipe))
 
 
 def _feature_sections(components, planes):
@@ -398,8 +439,8 @@ def proposed_slope_cells(profile,recipe):
         if not pieces:
             raise UnsupportedPart('source-clipped radial support lost a material sector')
         supports.extend(pieces)
-    if 'bar_web' in recipe:
-        supports.extend(_conforming_positive_union(_bar_web_components(profile,recipe)))
+    if _positive_feature_key(recipe):
+        supports.extend(_conforming_positive_union(_positive_components(profile,recipe)))
     cells = disjoint_hollow_polyhedra(outers,cavities,supports)
     for center,z_origin in _stud_origins(recipe):
         cells.append(convex_prism([(6*x+center,6*z+z_origin) for x,z in profile],-4,0,axis=1))
@@ -436,8 +477,8 @@ def _source_attachment_regions(profile,recipe):
                     raise UnsupportedPart('ceiling patch must be a positive-Y height plane')
                 lifted = tuple((x,(plane[3]-plane[0]*x-plane[2]*z)/plane[1],z) for x,z in section)
                 attachments[plane_key(plane)].append(lifted)
-    if 'bar_web' in recipe:
-        components = _bar_web_components(profile,recipe)
+    if _positive_feature_key(recipe):
+        components = _positive_components(profile,recipe)
         planes = tuple(dict.fromkeys(p for c in components for p in c.planes))
         for plane,faces in _feature_sections(components,planes).items():
             attachments.setdefault(plane,[]).extend(faces)
@@ -452,10 +493,10 @@ def independent_source_boundary(triangles, profile, recipe=SOLID_SUPPORT_2X1):
     Their exact material footprints must be removed, not treated as voids or
     duplicate boundaries in signed moments and independent section checks.
     """
-    attachments = _source_attachment_regions(profile,{k:v for k,v in recipe.items() if k != 'bar_web'})
+    attachments = _source_attachment_regions(profile,{k:v for k,v in recipe.items() if k not in ('bar_web','bar_ribs')})
     directed_feature_contacts = {}
-    if 'bar_web' in recipe:
-        components = _bar_web_components(profile,recipe)
+    if _positive_feature_key(recipe):
+        components = _positive_components(profile,recipe)
         for plane in dict.fromkeys(face_plane(tri) for tri in triangles):
             # Trim only where ORIGINAL facets face into another positive
             # component or cut its strict interior. Same-facing exposed facets
@@ -526,6 +567,7 @@ def prove_slope_source(root,entry,*,recipe=None):
                   TRIPLE_ROOF_45_1X2_NO_BAR if 'source/ldraw/parts/3048a.dat' in paths else
                   CONCAVE_ROOF_45_2X2 if 'source/ldraw/parts/3046.dat' in paths else
                   CORNER_ROOF_45_2X2 if 'source/ldraw/parts/3045.dat' in paths else
+                  DOUBLE_ROOF_45_2X1_BAR_RIBS if 'source/ldraw/parts/s/3044bs01.dat' in paths else
                   DOUBLE_ROOF_45_2X1_NO_SUPPORT if 'source/ldraw/parts/3044a.dat' in paths else
                   DOUBLE_ROOF_45_2X2 if 'source/ldraw/parts/3043.dat' in paths else
                   ANNULAR_SUPPORT_33_3X4 if 'source/ldraw/parts/s/3297s01.dat' in paths else
@@ -707,6 +749,17 @@ def labelled_material_probes(proof):
             ('right_wall',(18,22,0),True),('left_wall',(-18,22,0),True),
             ('front_wall',(0,22,-8),True),('cavity_air',(8,22,0),False),
             ('no_top_stud_air',(0,-2,10),False)]
+    if 'bar_ribs' in proof['recipe']:
+        witnesses = [('bar_core',(0,22,0),True),('bar_front_end',(0,22,-3.8),True),
+            ('bar_back_end',(0,22,3.8),True),('beyond_bar_end_air',(0,22,4.1),False),
+            ('bar_facet_outside_air',(1,22,3.9),False),('left_rib',(-4,10,0),True),
+            ('right_rib',(4,10,0),True),('left_rib_roof_join',(-4,4.75,.5),True),
+            ('right_rib_roof_join',(4,4.75,.5),True),('below_left_rib_air',(-4,20,0),False),
+            ('below_right_rib_air',(4,20,0),False),('beside_left_rib_air',(-4,10,1.2),False),
+            ('beside_right_rib_air',(4,10,-1.2),False),('left_wall',(-8,18,0),True),
+            ('right_wall',(8,18,0),True),('front_wall',(0,22,-18),True),
+            ('back_wall',(0,22,18),True),('cavity_air',(4,22,10),False),
+            ('above_ridge_air',(0,-1,0),False),('below_part_air',(0,25,0),False)]
     rows = []
     for label,point,expected in witnesses:
         candidate = any(all(dot(plane[:3],point) <= plane[3] for plane in cell.planes) for cell in proof['cells'])
@@ -795,10 +848,11 @@ def convert_hollow_prism_source(root,entry,*,maximum_samples=43):
                 'ceiling_patches_ldu':[{'plane':list(plane),'xz_halfspaces':[list(p) for p in domain]}
                     for plane,domain in _ceiling_patches(proof['recipe'])],
                 'actual_material_attachment_footprints_checked':True,
-                **({'positive_internal_features':['literal_source_faceted_stadium_bar','full_triangular_web'],
+                **({'positive_internal_features':['literal_source_faceted_stadium_bar',
+                        'full_triangular_web' if 'bar_web' in proof['recipe'] else 'both_roof_clipped_horizontal_ribs'],
                     'positive_feature_union':'exact_disjoint_overlap_subtraction_and_operand_plane_conformity',
                     'source_join_trimming':'original_facets_only_strict_positive_component_interiors_or_opposed_contacts'}
-                   if 'bar_web' in proof['recipe'] else {})},
+                   if _positive_feature_key(proof['recipe']) else {})},
             'material_probes':probes,
             'independent_source_boundary_closure':proof['closure'],
             'independent_source_mass_COM_full_tensor':proof['source_moments'],
