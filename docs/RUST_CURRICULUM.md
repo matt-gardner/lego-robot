@@ -113,3 +113,37 @@ collection refusal and a deliberate gripper/distractor overlap that the geometri
 preflight correctly rejects. Prior actual software-EGL wrist segmentation and
 calibrated ray checks remain passing. No additional RGB or optimizer work is
 part of this preparation.
+
+## Authoritative prepared artifact
+
+`DATA/outputs/rust-demonstrations-v1/curriculum-preparation-v1/revision-004/manifest.json`
+
+SHA256: `290b2bd1eabc550068e3afbe63459525c4021d9318cc240f250ba09e018a2262`
+
+This revision pins the producer **and all shared geometry/planner/wrist/table
+preflight implementation hashes**, catalog source, each full recipe and its scene
+XML. Earlier numbered preparation drafts are retained, not used as authority.
+
+Actual bounded outcome:
+
+| Target | Stage | FK geometric status | Minimum complete-arm table clearance | Self/distractor overlap |
+|---|---|---|---:|---:|
+| 3062b | 1 object | prepared geometry candidate | 0.600 mm | 0 / 0 |
+| 3062b | 3 objects | prepared geometry candidate | 0.600 mm | 0 / 0 |
+| 3005 | 1 object | prepared geometry candidate | 0.600 mm | 0 / 0 |
+| 3005 | 3 objects | prepared geometry candidate | 0.600 mm | 0 / 0 |
+
+Seed 0 has one train family containing both stages; seed 7 has one validation
+family containing both stages. The fixed split has two **recipes** in each split,
+not two collected episodes. These seeds were selected by deterministic family
+hash before any dynamic outcome. All four recipes remain `collection_ready:
+false`; **0 physical rollouts, 0 qualified new episodes**. All 15 catalog grasp
+strategies retain `unsupported_unproven`: 2 only fit an unvalidated geometric
+experiment template, and 13 are explicitly missing a strategy.
+
+Next collection readiness still requires deliberate adoption of a separately
+validated version/binary-pinned engine, training bridge proof, fresh same-build
+worlds/snapshots, actual cumulative-motion settlement and unchanged per-native-
+tick grading. The physics helper's announced 0.4 source fix is not silently
+installed or used by these artifacts. Old 0.3 physics examples, qualifications,
+quarantines and original/derived camera revisions are untouched.
