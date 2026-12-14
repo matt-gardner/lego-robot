@@ -175,6 +175,7 @@ pub(super) fn load(xml: &str, description: &str) -> PyResult<World> {
             center: Point3::from(inertial.translation.vector),
             inverse_inertia: inv,
             shape: compound(object.geoms)?,
+            annuli: crate::collision::Annuli::new(),
             friction: object.friction,
         });
     }
@@ -209,6 +210,7 @@ pub(super) fn load(xml: &str, description: &str) -> PyResult<World> {
         link_names: d.link_names,
         qpos_offsets: d.qpos_offsets,
         shape: table.clone(),
+        annuli: crate::collision::Annuli::new(),
         table,
         poses,
         bodies,

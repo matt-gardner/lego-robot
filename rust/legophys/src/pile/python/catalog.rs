@@ -79,6 +79,14 @@ enum Shape {
         radius_m: f64,
         half_length_m: f64,
     },
+    #[serde(rename = "annular_tube")]
+    AnnularTube {
+        pose: Pose,
+        axis: String,
+        outer_radius_m: f64,
+        inner_radius_m: f64,
+        half_length_m: f64,
+    },
     #[serde(rename = "convex_hull")]
     ConvexHull {
         pose: Pose,
@@ -193,6 +201,7 @@ pub(super) fn parse(text: &str) -> Result<Loaded, String> {
         return Err("catalog requires 1..4096 shapes".into());
     }
     let mut children = Vec::with_capacity(m.shapes.len());
+    let mut annuli = crate::collision::Annuli::new();
     let mut vertex_count = 0usize;
     for s in m.shapes {
         let (pose, shape) = match s {
@@ -213,6 +222,27 @@ pub(super) fn parse(text: &str) -> Result<Loaded, String> {
                 (
                     pose,
                     SharedShape::cylinder(dimension(half_length_m)?, dimension(radius_m)?),
+                )
+            }
+            Shape::AnnularTube {
+                pose,
+                axis,
+                outer_radius_m,
+                inner_radius_m,
+                half_length_m,
+            } => {
+                if axis != "+Z" {
+                    return Err("annular_tube axis must be explicit '+Z'; use pose quaternion for other attitudes".into());
+                }
+                let outer = dimension(outer_radius_m)?;
+                let inner = dimension(inner_radius_m)?;
+                if inner >= outer {
+                    return Err("annular_tube requires 0 < inner_radius_m < outer_radius_m".into());
+                }
+                annuli.insert(children.len() as u32, inner);
+                (
+                    pose.iso()? * Isometry3::rotation(V::x() * std::f64::consts::FRAC_PI_2),
+                    SharedShape::cylinder(dimension(half_length_m)?, outer),
                 )
             }
             Shape::ConvexHull { pose, vertices_m } => {
@@ -254,11 +284,7 @@ pub(super) fn parse(text: &str) -> Result<Loaded, String> {
         children.push((pose.cast(), shape));
     }
     let shape = SharedShape::compound(children);
-    // Legacy native-3001 bore recognition is shape-layout based. Never let a
-    // generic manifest's explicit SOLID cylinders accidentally acquire bores.
-    if tube::has_native_tubes(&shape) {
-        return Err("catalog compound matches reserved native-3001 tube layout; generic annular metadata is not supported".into());
-    }
+    crate::collision::validate(&shape, &annuli)?;
     let aabb = shape.compute_local_aabb();
     if aabb
         .mins
@@ -278,6 +304,7 @@ pub(super) fn parse(text: &str) -> Result<Loaded, String> {
         id: m.part_id,
         part: Part {
             shape,
+            annuli,
             center: Point3::from(center),
             inverse_inertia,
             friction: m.material.friction,

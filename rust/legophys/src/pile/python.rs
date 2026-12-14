@@ -21,6 +21,7 @@ struct World {
     link_names: Vec<String>,
     qpos_offsets: Vec<usize>,
     shape: SharedShape,
+    annuli: crate::collision::Annuli,
     table: SharedShape,
     poses: Vec<Isometry3<f64>>,
     bodies: Vec<Body>,
@@ -41,6 +42,7 @@ impl World {
             link_names: vec![],
             qpos_offsets: vec![],
             shape,
+            annuli: crate::collision::Annuli::new(),
             table: SharedShape::cuboid(400., 400., 10.),
             poses: vec![Isometry3::translation(0., 0., -13.)],
             bodies: vec![Body {
@@ -51,6 +53,15 @@ impl World {
             }],
             cache: BTreeMap::new(),
             settlement: crate::settlement::Monitor::default(),
+        }
+    }
+    fn body_annuli(&self, id: usize) -> &crate::collision::Annuli {
+        if id == 0 {
+            &crate::collision::SOLID
+        } else if self.parts.is_empty() {
+            &self.annuli
+        } else {
+            &self.parts[id - 1].annuli
         }
     }
     fn settlement_states(&self) -> Vec<crate::settlement::State> {
@@ -130,7 +141,10 @@ impl World {
     }
     #[staticmethod]
     fn primitive_3001() -> Self {
-        Self::with_shape(tube::brick())
+        let declared = tube::brick();
+        let mut world = Self::with_shape(declared.outer);
+        world.annuli = declared.annuli;
+        world
     }
     /// A typed SI catalog body on the benchmark table, without an arm or MJCF.
     #[staticmethod]
@@ -159,7 +173,7 @@ impl World {
     }
     /// Actual solver mass properties, expressed in the body frame and SI.
     fn body_mass_properties<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
-        let homogeneous = tube::mass(&self.shape);
+        let homogeneous = tube::mass_with_annuli(&self.shape, &self.annuli);
         let homogeneous_inverse: M =
             (homogeneous.reconstruct_inverse_inertia_matrix() * homogeneous.mass()).cast();
         let unit = arm::coupled::BRICK_KG;
@@ -205,6 +219,30 @@ impl World {
                     bounds.maxs.coords.map(|x| x as f64 * 0.001).into(),
                 ];
                 row.set_item("collision_bounds_m", bounds_m)?;
+                let mut declarations = Vec::new();
+                for (&leaf_id, &inner) in self.body_annuli(id) {
+                    let cylinder = crate::collision::leaf(shape, leaf_id)
+                        .and_then(|s| s.as_cylinder())
+                        .ok_or_else(|| {
+                            PyValueError::new_err("invalid stored annular collision metadata")
+                        })?;
+                    let local = shape.as_compound().map_or_else(Isometry3::identity, |c| {
+                        c.shapes()[leaf_id as usize].0.cast::<f64>()
+                    });
+                    let public =
+                        local * Isometry3::rotation(V::x() * (-std::f64::consts::FRAC_PI_2));
+                    let t = public.translation.vector * 0.001;
+                    let q = public.rotation.quaternion();
+                    let declaration = PyDict::new(py);
+                    declaration.set_item("leaf_id", leaf_id)?;
+                    declaration.set_item("axis", "+Z")?;
+                    declaration.set_item("pose_xyz_wxyz", [t.x, t.y, t.z, q.w, q.i, q.j, q.k])?;
+                    declaration.set_item("inner_radius_m", inner as f64 * 0.001)?;
+                    declaration.set_item("outer_radius_m", cylinder.radius as f64 * 0.001)?;
+                    declaration.set_item("half_length_m", cylinder.half_height as f64 * 0.001)?;
+                    declarations.push(declaration);
+                }
+                row.set_item("annular_shapes", declarations)?;
                 Ok(row)
             })
             .collect()
@@ -259,7 +297,7 @@ impl World {
     }
     fn step(&mut self, count: usize) -> f32 {
         let (center, inertia) = if self.parts.is_empty() {
-            let mass = tube::mass(&self.shape);
+            let mass = tube::mass_with_annuli(&self.shape, &self.annuli);
             (
                 mass.local_com.cast(),
                 (mass.reconstruct_inverse_inertia_matrix() * mass.mass()).cast(),
@@ -270,6 +308,7 @@ impl World {
         let geometry = Geometry {
             table: &self.table,
             shape: &self.shape,
+            annuli: &self.annuli,
             center,
             inertia,
             parts: &self.parts,
@@ -391,6 +430,21 @@ impl World {
                     continue;
                 }
                 let rel = self.poses[a].inv_mul(&self.poses[b]);
+                let narrow = || {
+                    deepest_contact_with_annuli(
+                        shape(a),
+                        shape(b),
+                        self.body_annuli(a),
+                        self.body_annuli(b),
+                        &rel,
+                    )
+                    .map(|h| h.0)
+                };
+                let method = if !self.body_annuli(a).is_empty() || !self.body_annuli(b).is_empty() {
+                    "native-annular-finite-search"
+                } else {
+                    "f32-parry-manifold"
+                };
                 let (depth, method) = if a == 0 && self.parts.is_empty() {
                     (
                         table_overlap(shape(a), shape(b), &rel).map(|h| h.0),
@@ -399,16 +453,10 @@ impl World {
                 } else if a == 0 {
                     match crate::cold_static::depth(shape(a), shape(b), &rel) {
                         Ok(depth) => (depth, "f64-static-polyhedral-sat"),
-                        Err(()) => (
-                            deepest_contact(shape(a), shape(b), &rel).map(|h| h.0),
-                            "f32-parry-manifold",
-                        ),
+                        Err(()) => (narrow(), method),
                     }
                 } else {
-                    (
-                        deepest_contact(shape(a), shape(b), &rel).map(|h| h.0),
-                        "f32-parry-manifold",
-                    )
+                    (narrow(), method)
                 };
                 if let Some(depth) = depth {
                     hits.push((a, b, -depth * 0.001, method));
@@ -419,7 +467,13 @@ impl World {
     }
     fn current_arm_contacts(&self) -> Vec<(usize, usize, f64)> {
         self.robot.as_ref().map_or_else(Vec::new, |r| {
-            r.current_contacts(&self.poses, &self.table, &self.shape, &self.parts)
+            r.current_contacts(
+                &self.poses,
+                &self.table,
+                &self.shape,
+                &self.annuli,
+                &self.parts,
+            )
         })
     }
     fn current_self_contacts(&self) -> Vec<(usize, usize, f64)> {
@@ -623,6 +677,8 @@ impl World {
                     b,
                     if pair.static_face_rows {
                         "f64-static-face-clipping"
+                    } else if !self.body_annuli(a).is_empty() || !self.body_annuli(b).is_empty() {
+                        "native-annular-finite-search"
                     } else {
                         "f32-parry-manifold"
                     },
@@ -662,7 +718,9 @@ impl World {
         if !self.parts.is_empty() || self.robot.is_some() {
             return Err(PyValueError::new_err("requires homogeneous arm-free pile"));
         }
-        let center = tube::mass(&self.shape).local_com.cast::<f64>();
+        let center = tube::mass_with_annuli(&self.shape, &self.annuli)
+            .local_com
+            .cast::<f64>();
         Ok(self
             .poses
             .iter()
@@ -736,7 +794,7 @@ impl World {
     }
     fn save<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let data = bincode::serialize(self).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let mut framed = b"LEGOPHYS\x00\x04".to_vec();
+        let mut framed = b"LEGOPHYS\x00\x05".to_vec();
         framed.extend(data);
         Ok(PyBytes::new(py, &framed))
     }
@@ -750,11 +808,15 @@ impl World {
     }
     #[staticmethod]
     fn restore(data: &[u8]) -> PyResult<Self> {
-        let data = data.strip_prefix(b"LEGOPHYS\x00\x04").ok_or_else(|| {
-            PyValueError::new_err("unsupported snapshot format (requires legophys 0.4 same build)")
+        let data = data.strip_prefix(b"LEGOPHYS\x00\x05").ok_or_else(|| {
+            PyValueError::new_err("unsupported snapshot format (requires legophys 0.5 same build)")
         })?;
         let mut world: Self =
             bincode::deserialize(data).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        crate::collision::validate(&world.shape, &world.annuli).map_err(PyValueError::new_err)?;
+        for part in &world.parts {
+            crate::collision::validate(&part.shape, &part.annuli).map_err(PyValueError::new_err)?;
+        }
         world.restart_settlement("restore");
         Ok(world)
     }

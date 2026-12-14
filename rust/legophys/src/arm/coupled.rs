@@ -138,6 +138,7 @@ impl Robot {
         poses: &[Pose],
         table: &SharedShape,
         homogeneous: &SharedShape,
+        homogeneous_annuli: &crate::collision::Annuli,
         parts: &[pile::Part],
     ) -> Vec<(usize, usize, f64)> {
         let mut hits = vec![];
@@ -154,8 +155,20 @@ impl Robot {
                 if !bounds.intersects(&shape.compute_aabb(&p.cast())) {
                     continue;
                 }
-                if let Some((depth, _, _)) = deepest_contact(&self.shapes[i], shape, &f.inv_mul(p))
-                {
+                let annuli = if b == 0 {
+                    &crate::collision::SOLID
+                } else if parts.is_empty() {
+                    homogeneous_annuli
+                } else {
+                    &parts[b - 1].annuli
+                };
+                if let Some((depth, _, _)) = deepest_contact_with_annuli(
+                    &self.shapes[i],
+                    shape,
+                    &crate::collision::SOLID,
+                    annuli,
+                    &f.inv_mul(p),
+                ) {
                     hits.push((i, b, -depth * 0.001));
                 }
             }
@@ -538,6 +551,8 @@ impl Robot {
                 crate::tube::refine(
                     &self.shapes[i],
                     geometry.shape(b),
+                    &crate::collision::SOLID,
+                    geometry.annuli(b),
                     &pair.start.cast(),
                     margin,
                     &mut pair.manifolds,
@@ -816,9 +831,13 @@ impl Robot {
                 {
                     continue;
                 }
-                if let Some((depth, axis, position)) =
-                    deepest_contact(&self.shapes[i], shape, &local)
-                {
+                if let Some((depth, axis, position)) = deepest_contact_with_annuli(
+                    &self.shapes[i],
+                    shape,
+                    &crate::collision::SOLID,
+                    geometry.annuli(b),
+                    &local,
+                ) {
                     if depth > deepest {
                         deepest = depth;
                         let point = frames[i] * position;
