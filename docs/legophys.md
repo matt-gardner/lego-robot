@@ -59,3 +59,20 @@ projects normal and tangential impulses for up to 24 sweeps, stopping at
 above 0.005 mm drives a separate translation-only projection, not a velocity
 bias. This approximation does not account for angular position corrections.
 The replay uses discrete collision detection, not continuous sweep tests.
+
+## Falsification checks
+
+`cargo test --release --lib -- --nocapture` in the crate uses a 32 x 16 x
+10 mm box and the same stepping code. At unit friction, tilting gravity
+40/50 degrees produced 0.000000073/24.425 mm displacement in 200 ms.
+Moving the COM from 4 mm inside to 4 mm outside the table edge changed
+rotation after 80 ms from 1.1e-10 to 1.066 radians. Dropping from 50 mm
+COM height gave peak post-step mechanical energy 0.999608 times initial
+and final height 4.995 mm. This bounds peak energy, not monotonicity.
+
+`-- --custom --verify` runs two complete 100-brick replays with a
+50 ms push toward negative X on the rightmost brick at hold start.
+The force is 20 N/kg times brick mass (20,000 mm/s²). Body 54 moved
+3.898 mm; three others exceeded 0.1 mm. Maximum endpoint displacement
+over the last second was zero. Pose and velocity bits matched across
+both runs at every step on the same machine and build.

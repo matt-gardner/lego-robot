@@ -19,7 +19,89 @@ struct Pair {
     workspace: Option<ContactManifoldsWorkspace>,
 }
 
+#[cfg(test)]
+mod checks {
+    use super::*;
+    fn trial(x: f64, z: f64, angle: f64, steps: usize) -> (Isometry3<f64>, f64) {
+        let table = SharedShape::cuboid(100., 100., 10.);
+        let shape = SharedShape::cuboid(16., 8., 5.);
+        let mass = shape.mass_properties(1.);
+        let inertia = (mass.reconstruct_inverse_inertia_matrix() * mass.mass()).cast::<f64>();
+        let mut poses = [
+            Isometry3::translation(0., 0., -10.),
+            Isometry3::translation(x, 0., z),
+        ];
+        let mut bodies = [0., 1.].map(|inverse_mass| Body {
+            velocity: V::zeros(),
+            spin: V::zeros(),
+            inverse_mass,
+            inverse_inertia: M::zeros(),
+        });
+        let mut cache = BTreeMap::new();
+        let gravity = 9810. * V::new(angle.sin(), 0., -angle.cos());
+        let mut peak = 0f64;
+        for _ in 0..steps {
+            advance(
+                &table,
+                &shape,
+                &mut poses,
+                &mut bodies,
+                &mut cache,
+                mass.local_com.cast(),
+                inertia,
+                0.002,
+                gravity,
+            );
+            let b = &bodies[1];
+            let energy = 0.5
+                * (b.velocity.norm_squared()
+                    + b.spin
+                        .dot(&(b.inverse_inertia.try_inverse().unwrap() * b.spin)))
+                - gravity.dot(&poses[1].translation.vector);
+            peak = peak.max(energy);
+        }
+        (poses[1], peak)
+    }
+    #[test]
+    fn incline() {
+        let below = trial(0., 5., 40f64.to_radians(), 100).0.translation.x;
+        let above = trial(0., 5., 50f64.to_radians(), 100).0.translation.x;
+        println!("40/50 deg displacements {below}/{above}");
+        assert!(below.abs() < 0.01 && above > 10.);
+    }
+    #[test]
+    fn tipping() {
+        let inside = trial(96., 5., 0., 40).0.rotation.angle();
+        let outside = trial(104., 5., 0., 40).0.rotation.angle();
+        println!("inside/outside angles {inside}/{outside}");
+        assert!(inside < 0.01 && outside > 0.5);
+    }
+    #[test]
+    fn drop_energy() {
+        let (pose, peak) = trial(0., 50., 0., 500);
+        println!(
+            "peak/initial {} final height {}",
+            peak / (9810. * 50.),
+            pose.translation.z
+        );
+        assert!(peak <= 9810. * 50. && (pose.translation.z - 5.).abs() < 0.01);
+    }
+}
+
 pub fn replay(shape: SharedShape, tape: Value) {
+    let verify = std::env::args().any(|v| v == "--verify");
+    let first = run(&shape, &tape, verify);
+    if verify {
+        assert!(first == run(&shape, &tape, true));
+        println!("identical per-step poses and velocities");
+    }
+}
+
+fn run(shape: &SharedShape, tape: &Value, push: bool) -> Vec<u64> {
+    let mut trace = Vec::new();
+    let mut target = 0;
+    let mut direction = V::zeros();
+    let mut tail = Vec::new();
     let table = SharedShape::cuboid(400., 400., 10.);
     let mass = shape.mass_properties(1.);
     let center = mass.local_com.cast::<f64>();
@@ -69,94 +151,74 @@ pub fn replay(shape: SharedShape, tape: Value) {
             assert_eq!(poses.len(), 101);
             println!("drop+settle {} s / {:?}", step as f64 * dt, timer.elapsed());
             initial = poses.clone();
+            if push {
+                target = (1..poses.len())
+                    .max_by(|&a, &b| poses[a].translation.x.total_cmp(&poses[b].translation.x))
+                    .unwrap();
+                direction = -V::x();
+            }
             timer = Instant::now();
         }
         let sample = step >= hold && (step - hold) % 25 == 0;
-        let mut contacts = Vec::new();
-        let mut slots = Vec::new();
-        let mut corrections = vec![V::zeros(); poses.len()];
-        let shape_at = |i| if i == 0 { &table } else { &shape };
-        let transforms: Vec<_> = poses.iter().map(|p| p.cast::<f32>()).collect();
-        let bounds: Vec<_> = transforms
-            .iter()
-            .enumerate()
-            .map(|(i, p)| shape_at(i).compute_aabb(p).loosened(0.01))
-            .collect();
-        cache.retain(|&(a, b), _| bounds[a].intersects(&bounds[b]));
-        for b in 1..poses.len() {
-            if sample {
+        if push {
+            if (hold..hold + 25).contains(&step) {
+                bodies[target].velocity += direction * (20000. * dt);
+            }
+            if step == hold + 4500 {
+                tail = poses.clone();
+            }
+            for (p, b) in poses.iter().zip(&bodies) {
+                trace.extend(
+                    p.translation
+                        .vector
+                        .iter()
+                        .chain(p.rotation.coords.iter())
+                        .chain(b.velocity.iter())
+                        .chain(b.spin.iter())
+                        .map(|x| x.to_bits()),
+                );
+            }
+        }
+        if sample {
+            for b in 1..poses.len() {
                 drift[b - 1] = drift[b - 1]
                     .max((poses[b].translation.vector - initial[b].translation.vector).norm());
-            }
-            bodies[b].velocity.z -= 9810. * dt;
-            let rot = poses[b].rotation.to_rotation_matrix();
-            bodies[b].inverse_inertia = rot * inertia * rot.inverse();
-            for a in 0..b {
-                if !bounds[a].intersects(&bounds[b]) {
-                    continue;
-                }
-                let pair = cache.entry((a, b)).or_default();
-                DefaultQueryDispatcher
-                    .contact_manifolds(
-                        &transforms[a].inv_mul(&transforms[b]),
-                        shape_at(a).as_ref(),
-                        shape.as_ref(),
-                        0.02,
-                        &mut pair.manifolds,
-                        &mut pair.workspace,
-                    )
-                    .unwrap();
-                let mut deepest = 0.;
-                let mut push = V::zeros();
-                for (mi, m) in pair.manifolds.iter_mut().enumerate() {
-                    let local = m.subshape_pos1.unwrap_or_default();
-                    let n = (poses[a].rotation * (local.rotation * m.local_n1).cast::<f64>())
-                        .normalize();
-                    for (pi, p) in m.points.iter_mut().enumerate() {
-                        if p.dist > 0.005 {
-                            p.data = V::zeros();
-                            continue;
-                        }
-                        if sample {
-                            depth = depth.max(-p.dist);
-                        }
-                        if -p.dist > deepest {
-                            deepest = -p.dist;
-                            push = n * ((deepest as f64 - 0.005).clamp(0., 0.5) * 0.3);
-                        }
-                        let point = poses[a] * (local * p.local_p1).cast::<f64>();
-                        contacts.push(Contact {
-                            pair: [a, b],
-                            arms: [point - poses[a] * center, point - poses[b] * center],
-                            normal: n,
-                            friction: if a == 0 { 1. } else { 0.5 },
-                            impulse: p.data,
-                        });
-                        slots.push(((a, b), mi, pi));
-                    }
-                }
-                let shift = push / (1. + bodies[a].inverse_mass);
-                corrections[b] += shift;
-                corrections[a] -= shift;
             }
         }
         if step == hold + 5000 {
             break;
         }
-        solve(&mut bodies, &mut contacts, 24, 1e-6);
-        for (c, (key, mi, pi)) in contacts.iter().zip(slots) {
-            cache.get_mut(&key).unwrap().manifolds[mi].points[pi].data = c.impulse;
+        let peak = advance(
+            &table,
+            shape,
+            &mut poses,
+            &mut bodies,
+            &mut cache,
+            center,
+            inertia,
+            dt,
+            -9810. * V::z(),
+        );
+        if sample {
+            depth = depth.max(peak);
         }
-        for i in 1..poses.len() {
-            let com = poses[i] * center + bodies[i].velocity * dt + corrections[i];
-            poses[i].rotation =
-                UnitQuaternion::from_scaled_axis(bodies[i].spin * dt) * poses[i].rotation;
-            poses[i].translation.vector = com.coords - poses[i].rotation * center.coords;
-            assert!(
-                com.z.is_finite() && com.z > -20.,
-                "lost brick {i} step {step}"
-            );
-        }
+    }
+    if push {
+        let others = drift
+            .iter()
+            .enumerate()
+            .filter(|(i, d)| *i + 1 != target && **d > 0.1)
+            .count();
+        let end = poses
+            .iter()
+            .zip(tail)
+            .map(|(p, t)| (p.translation.vector - t.translation.vector).norm())
+            .fold(0f64, f64::max);
+        println!(
+            "target {target} moved {} mm; {others} others; final second {end} mm",
+            drift[target - 1]
+        );
+        assert!(drift[target - 1] > 1. && others > 0 && end < 0.1);
     }
     drift.sort_by(f64::total_cmp);
     println!(
@@ -166,4 +228,93 @@ pub fn replay(shape: SharedShape, tape: Value) {
         drift.iter().filter(|&&x| x > 0.1).count(),
         depth
     );
+    trace
+}
+
+fn advance(
+    table: &SharedShape,
+    shape: &SharedShape,
+    poses: &mut [Isometry3<f64>],
+    bodies: &mut [Body],
+    cache: &mut BTreeMap<(usize, usize), Pair>,
+    center: rapier3d::na::Point3<f64>,
+    inertia: M,
+    dt: f64,
+    gravity: V,
+) -> f32 {
+    let mut depth = 0f32;
+    let mut contacts = Vec::new();
+    let mut slots = Vec::new();
+    let mut corrections = vec![V::zeros(); poses.len()];
+    let shape_at = |i| if i == 0 { table } else { shape };
+    let transforms: Vec<_> = poses.iter().map(|p| p.cast::<f32>()).collect();
+    let bounds: Vec<_> = transforms
+        .iter()
+        .enumerate()
+        .map(|(i, p)| shape_at(i).compute_aabb(p).loosened(0.01))
+        .collect();
+    cache.retain(|&(a, b), _| bounds[a].intersects(&bounds[b]));
+    for b in 1..poses.len() {
+        bodies[b].velocity += gravity * dt;
+        let rot = poses[b].rotation.to_rotation_matrix();
+        bodies[b].inverse_inertia = rot * inertia * rot.inverse();
+        for a in 0..b {
+            if !bounds[a].intersects(&bounds[b]) {
+                continue;
+            }
+            let pair = cache.entry((a, b)).or_default();
+            DefaultQueryDispatcher
+                .contact_manifolds(
+                    &transforms[a].inv_mul(&transforms[b]),
+                    shape_at(a).as_ref(),
+                    shape.as_ref(),
+                    0.02,
+                    &mut pair.manifolds,
+                    &mut pair.workspace,
+                )
+                .unwrap();
+            let mut deepest = 0.;
+            let mut push = V::zeros();
+            for (mi, m) in pair.manifolds.iter_mut().enumerate() {
+                let local = m.subshape_pos1.unwrap_or_default();
+                let n =
+                    (poses[a].rotation * (local.rotation * m.local_n1).cast::<f64>()).normalize();
+                for (pi, p) in m.points.iter_mut().enumerate() {
+                    if p.dist > 0.005 {
+                        p.data = V::zeros();
+                        continue;
+                    }
+                    depth = depth.max(-p.dist);
+                    if -p.dist > deepest {
+                        deepest = -p.dist;
+                        push = n * ((deepest as f64 - 0.005).clamp(0., 0.5) * 0.3);
+                    }
+                    let point = poses[a] * (local * p.local_p1).cast::<f64>();
+                    contacts.push(Contact {
+                        pair: [a, b],
+                        arms: [point - poses[a] * center, point - poses[b] * center],
+                        normal: n,
+                        friction: if a == 0 { 1. } else { 0.5 },
+                        impulse: p.data,
+                    });
+                    slots.push(((a, b), mi, pi));
+                }
+            }
+            let shift = push / (1. + bodies[a].inverse_mass);
+            corrections[b] += shift;
+            corrections[a] -= shift;
+        }
+    }
+    solve(bodies, &mut contacts, 24, 1e-6);
+    for (c, (key, mi, pi)) in contacts.iter().zip(slots) {
+        cache.get_mut(&key).unwrap().manifolds[mi].points[pi].data = c.impulse;
+    }
+    for i in 1..poses.len() {
+        let com = poses[i] * center + bodies[i].velocity * dt + corrections[i];
+        poses[i].rotation =
+            UnitQuaternion::from_scaled_axis(bodies[i].spin * dt) * poses[i].rotation;
+        poses[i].translation.vector = com.coords - poses[i].rotation * center.coords;
+        assert!(com.z.is_finite() && com.z > -20., "lost brick {i}");
+    }
+    depth
 }
