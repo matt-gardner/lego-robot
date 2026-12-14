@@ -38,8 +38,29 @@ full tensor remain intact.
 * Existing37 slope proof members retain their exact cell/inertial payloads in
   regression-only replay; they acquire no new runtime certification.
 
-This remains source/geometry-only until a separately recorded actual original
-Rust0.4 import/full-tensor/full-bounds upright drop and preview. No engine feature,
-material/density/friction measurement, canonical/service change or native0.5
-adoption is implied. Nominal ABS1050kg/m³ and friction0.5 remain unmeasured
-assumptions. No force, grasp, clutch, hardware or general admission claim follows.
+**179 focused controls passed, zero skips (112.95s), before native work**, including
+all37 prior slope proof members' exact cell/inertial retention.
+
+## Actual bounded original0.4 result
+
+Source checkpoint `e962398` was independently staged in
+`DATA/outputs/rust-catalog-v2/slope-source-core-022`. The actual3048a original0.4
+import, mass/COM/full tensor, full-bounds placement,4mm/3s upright drop and
+<=500-cell preview then passed in `slope-release-023` (1.98s staging).
+Read-only `checkpoint-slope-3048a.json` pins source/producer/asset/native/preview;
+SHA256 `d39c743cf61909d69fa83b905750198d3107c0774865bd64b2d1a6b2203fa588`.
+Native binary remains
+`a84140d31df80ab7aea0ecea7f6270753ec715b8e69b4cc51797691c8dca2177`.
+Terminal table gap was **-4.999618551875841µm**.
+`DATA` means `/mnt/dockyard/lego-robot-data`.
+
+This adds an actual canonical-XML body qualified solely from its own source,
+not another source-only runtime ID. Source-only72checked/79Rust-requested stages,
+1528proof members and1456individuallyuntested therefore remain unchanged.
+3048b remains a distinct unqualified bar/web body, never admitted as3048a.
+
+Source proof and this one actual runtime result remain distinct. No engine
+feature, material/density/friction measurement, canonical/service change or
+native0.5 adoption is implied. Nominal ABS1050kg/m³ and friction0.5 remain
+unmeasured assumptions. No force, grasp, clutch, hardware or general admission
+claim follows.
