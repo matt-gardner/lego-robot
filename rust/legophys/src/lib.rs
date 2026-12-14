@@ -1,4 +1,7 @@
 pub mod arm;
+mod cold_static;
+#[cfg(test)]
+mod contact_checks;
 pub mod pile;
 pub mod settlement;
 pub mod tube;

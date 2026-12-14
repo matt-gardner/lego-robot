@@ -471,6 +471,60 @@ hollow tubes. Primitive tube queries retain their documented finite-search
 and manifold coverage limitations. Reporting no proxy overlaps is not a
 proof of no material intersection.
 
+`current_contacts_with_methods()` returns the same overlaps as
+`current_contacts()`, as `(a,b,gap_m,method)` rows. Static cuboid compounds
+against box/convex-polyhedral compounds use `f64-static-polyhedral-sat`:
+face axes from stored proxy vertices and every edge-cross-edge axis,
+with both directed interval escapes for containment. Each convex child pair
+is tested separately; the reported pair depth is the maximum child-pair
+penetration, **not** a hull filling compound cavities or a global minimum
+translation resolving the entire nonconvex compound at once. Touching and
+separated pairs are omitted. Coordinates derive from actual returned f64 poses
+and stored f32 proxy vertices/child frames; this is not material-mesh precision.
+
+Other populations are explicitly identified: homogeneous benchmark table
+support uses `benchmark-table-support`; unsupported curved static pairs and
+body/body pairs retain `f32-parry-manifold` and its documented limitations.
+Native hollow refinement remains on that established path. This query does
+not upgrade curved/hollow geometry to certified material-depth evidence.
+Consumers requiring stronger evidence must fail closed for an unqualified
+method/population, rather than treating an algorithm label as admission.
+
+A preserved 40-piece data state (episode `919c8462359cd457c8e46dca`, stored
+tick 32650, source XML SHA256
+`07556d282e230fb9ae0aa858fbbf0203eb99673d2829b623741e347eb828ad0d`)
+exposed a **cold manifold bug**: the old static query returned 30.319662 mm
+against `brick_0`. The exact imported convex proxy, not a different material
+mesh, has a constructive upward separating translation of about 4.10758 µm.
+The self-contained one-body fixture `fixtures/cold_table_plate.json` reproduces
+the old 30 mm result; SAT returns 4.107582 µm and independently separates after
+that explicit escape. Tests include containment, skew edges whose face axes
+alone miss separation, and an empty compound gap. No threshold clamp or
+minimum-of-disagreeing-oracles substitution is used.
+
+**This query-only change is not a dynamics fix.** The exact original native
+binary (SHA256 `244cb8bbf5ffaf3c7d49559b531af7b174daf39d9561c377201ef8ea0014cb5b`)
+and same-build snapshot (SHA256
+`88abeecede9ea6829709eb74a13197b62c77de29e882fd3255302b10793ae411`) show:
+
+* At tick 32650 the warm solver cached pair depth was 4.10175 µm while the cold
+  query falsely returned 30.319662 mm. Over the next five native ticks, solver
+  peaks were 12.96–21.46 µm and the warm static pair remained about 4.11 µm.
+* A **fresh cold-start reconstruction** at those same poses feeds the bad
+  30.319663 mm manifold into the original solver's first solve, moving body 1's
+  origin z from 0.201170 to 0.263550 mm and introducing a rotation kick.
+  The query-only repair deliberately leaves that physical defect unchanged.
+
+Keep the original failed rollout failed. Correct static query evidence does
+not certify the cold-start solver response, earlier trajectory, or grasp.
+The bounded audit scripts `diagnose_contacts.py --audit-fresh-step` (fresh pose
+reconstruction) and `audit_contact_snapshot.py` (requires the expected native
+hash **before** same-build restore) preserve this distinction. Never restore
+that old snapshot into a newer 0.3 binary just because the version matches.
+Actual static contact-row generation remains the next source-level defect;
+no solver settings, contacts, impulses or position correction were changed
+by this separate query repair.
+
 Legacy APIs are retained unchanged:
 
 * `step(n)` returns the maximum pile depth encountered during those n

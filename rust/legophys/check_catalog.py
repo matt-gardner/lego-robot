@@ -88,6 +88,9 @@ def check():
     assert hull.poses() == copy_world.poses() and hull.velocities() == copy_world.velocities()
     assert hull.settlement(criterion='envelope')['settled']
     assert abs(hull.poses()[0][2] - .002) < 1e-5, hull.poses()
+    detailed = hull.current_contacts_with_methods()
+    assert [(a, b, gap) for a, b, gap, method in detailed] == hull.current_contacts()
+    assert detailed and all(method == 'f64-static-polyhedral-sat' for a, b, gap, method in detailed)
     initial = hull.body_mass_properties()[0]
     epoch = hull.settlement()['epoch']
     assert hull.add_catalog_part(encoded(m), [.02, 0, .05], [1, 0, 0, 0]) == 2
