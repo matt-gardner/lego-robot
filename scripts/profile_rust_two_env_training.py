@@ -264,6 +264,18 @@ def actor(policy, controllers, loops, recorder, output, first):
 
 
 def optimize(policy, config, optimizer, rows, loops, normalization, initial, parameters, indices, recorder, output, preview):
+    arguments = (policy, config, optimizer, rows, loops, normalization, initial, parameters, indices, recorder, output, preview)
+    if not getattr(recorder, 'sft_data_detail', False):
+        return _optimize_impl(*arguments)
+    from so101.control_model.sft_data_probe import SFTDataProbe
+    probe = SFTDataProbe(active=lambda: 'SFT_B4_data_fresh_renders_and_collate' in recorder.stack)
+    with probe.capture(sys.modules[__name__], loops[0].renderer, [loop.sim for loop in loops]):
+        result = _optimize_impl(*arguments)
+    result['sft_data_probe'] = probe.snapshot(result['render_records'])
+    return result
+
+
+def _optimize_impl(policy, config, optimizer, rows, loops, normalization, initial, parameters, indices, recorder, output, preview):
     with recorder.stage('SFT_B4_data_fresh_renders_and_collate'):
         datasets = [OnlineTeacherDataset(rows[i], loops[i].renderer, loops[i].sim.model,
                     mj.MjData(loops[i].sim.model), policy.config.chunk_size, normalization, initial[i]) for i in range(2)]
@@ -319,6 +331,7 @@ def run(args):
     args.output_created_this_process = True
     random.seed(args.seed); np.random.seed(args.seed); torch.manual_seed(args.seed); torch.mps.manual_seed(args.seed)
     recorder = Record()
+    recorder.sft_data_detail = args.sft_data_detail
     log = dict(kind='NEW-two-env-actorB2-SFTB4-performance', status='starting', benchmark_only=True,
         checkpoint=False, task_learning_claim=False, steps=[], episodes=[], barriers=[],
         dispatch=args.dispatch, samples=64, native_stage_names=list(NATIVE_STAGE_NAMES),
@@ -333,6 +346,9 @@ def run(args):
         atomic_json(path, log)
     save()
     try:
+        if args.sft_data_detail:
+            from so101.control_model.sft_data_probe import calibrate_wrapper
+            log['sft_probe_wrapper_calibration'] = calibrate_wrapper()
         with recorder.stage('startup_scene_and_parent_FK_compile'):
             trace, temporary_world, sim, names, target, ticks = trainer.load_scene(args.trace, args.data_root)
             del temporary_world
@@ -376,7 +392,7 @@ def run(args):
             'src/so101/control_model/rust_online.py','src/so101/control_model/live_rust_input.py',
             'src/so101/control_model/simulation_dataset.py','src/so101/control_model/modeling_entity_smolvla.py',
             'src/so101/evaluate_entity_sim.py','src/so101/train_entity_sim.py','src/so101/pathtrace_recordings.py',
-            'src/so101/robot_sim.py']
+            'src/so101/robot_sim.py', 'src/so101/control_model/sft_data_probe.py']
         identity = dict(initial_parameter_sha256=probes, normalization=normalization,
             source_trace_sha256=protocol.file_sha(args.trace),
             source_sha256={p: protocol.file_sha(ROOT/p) for p in pipeline},
@@ -389,7 +405,8 @@ def run(args):
             actor_batch=2, optimizer_batch=4, micro_batch=4, history=4, decisions=12,
             update_order='barrier-major then env0,env1; one update after each two barriers',
             actions_only=True, actor_noise='fresh per-call B2 seeded generator; first parity shares only same-call noise',
-            vision_batching=False, shared_main_thread_model_renderer=True)
+            vision_batching=False, sft_data_detail=args.sft_data_detail,
+            shared_main_thread_model_renderer=True)
         assert len(probes)==3 and identity['model_config']['num_steps']==10
         if args.reference_run:
             reference = json.loads(args.reference_run.read_text())
@@ -485,6 +502,7 @@ if __name__ == '__main__':
     parser.add_argument('--seed',type=int,default=64000)
     parser.add_argument('--pretrained',default='lerobot/smolvla_base')
     parser.add_argument('--reference-run',type=Path)
+    parser.add_argument('--sft-data-detail',action='store_true',help='Additive bounded host attribution; no render/model/operator changes')
     parser.add_argument('--benchmark-only-allow-unadmitted',action='store_true')
     args=parser.parse_args();args.output_created_this_process=False
     try:
