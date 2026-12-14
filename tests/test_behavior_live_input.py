@@ -291,6 +291,74 @@ def test_no_file_or_renderer_provider_execution(monkeypatch):
     assert package() == first
 
 
+@pytest.mark.parametrize("world,folder,phrase,contract_sha,row_count,sample_count", [
+    ("seed-102", "command-002", "grasp",
+     "973b9c2b43c7e20db7bb9d3370a3486518d0084b4b086c99944721048ec5f88a", 114, 61),
+    ("seed-102", "command-003", "place",
+     "2ba11bef735a44115ba91bb871b222b7badb2006e7855a435f736cfac8ceaa32", 55, 2),
+    ("seed-102-segment003", "command-001", "push",
+     "b915946c12685bdaf0dcff69eb18074d7ef087677f89b9a3ed36794a9219114a", 56, 3),
+])
+def test_actual_manipulation_exports_exact_structure_and_no_private_actor_fields(
+        world, folder, phrase, contract_sha, row_count, sample_count):
+    default = "/Library/MgardnerWeb/private/data/lego-robot-data"
+    root = Path(os.environ.get("BEHAVIOR_LIVE_FIXTURE_DATA", default)) / "outputs/rust-lm-behavior-v2" / world
+    contract_path = root / folder / "consumer-contract-v1/contract.json"
+    if not contract_path.is_file():
+        pytest.skip("Optional immutable manipulation export unavailable; no native replay implied")
+    observed = {}
+
+    def pinned(path, sha):
+        raw = path.read_bytes()
+        assert hashlib.sha256(raw).hexdigest() == sha, str(path)
+        observed[path] = sha
+        return raw
+
+    contract = json.loads(pinned(contract_path, contract_sha))
+    qualification = json.loads(pinned(root / folder / "qualification.json", contract["qualification"]["sha256"]))
+    record = json.loads(pinned(root / folder / "command.json", contract["command"]["sha256"]))
+    scene = json.loads(pinned(root / "scene.json", contract["source_scene"]["sha256"]))
+    assert record["command"]["phrase"] == phrase
+    assert qualification["status"] == "success"
+    assert contract["training_ready_starts"] == 0 and contract["admitted"] is False
+    assert contract["samples"]["path"] == "state-target-contract.jsonl"
+    samples = [json.loads(line) for line in pinned(
+        contract_path.parent / "state-target-contract.jsonl", contract["samples"]["sha256"]).splitlines()]
+    source = []
+    for info in qualification["source_frames"]:
+        path = (root / info["path"]).resolve()
+        assert path.is_relative_to(root.resolve()) and path.name == "frames.jsonl"
+        source.extend(json.loads(line) for line in pinned(path, info["sha256"]).splitlines())
+    assert len(source) == row_count
+    assert len(samples) == contract["structural_full50_starts"] == sample_count
+    before_source = deepcopy(source)
+    before_record = deepcopy(record)
+    for value in samples:
+        before_sample = deepcopy(value)
+        result = package_sample(value, source, frozen_command=record["command"],
+                                family_id=scene["family_id"], split=scene["frozen_family_split"])
+        public = result["public_actor_payload"]
+        assert set(public) == ACTOR_KEYS and public["RGB"] is None
+        assert public["command"] == record["command"]
+        assert public["joint_positions_rad"] == [h["state"]["joint_positions_rad"] for h in value["history"]]
+        assert public["joint_velocities_rad_s"] == [h["state"]["joint_velocities_rad_s"] for h in value["history"]]
+        assert public["previous_commands_rad"] == [h["previous_command_rad"] for h in value["history"]]
+        assert result["supervision"]["action_targets_rad"] == value["action_targets_rad"]
+        assert result["private_render_requests"] == [
+            {"source_row": h["source_row"], "state": h["state"]} for h in value["history"]]
+        for flag in ("source_files_authenticated", "native_replay_verified", "training_ready", "admitted"):
+            assert result["reference_metadata"][flag] is False
+        for key in ("body_poses_xyz_wxyz", "camera_xyz_m", "action_targets_rad", "unrecognized_namespace"):
+            malformed = deepcopy(public)
+            malformed[key] = [123.]
+            with pytest.raises(BehaviorInputError, match="namespace"):
+                validate_public_actor_payload(malformed)
+        assert value == before_sample
+    assert source == before_source and record == before_record
+    for path, sha in observed.items():
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == sha
+
+
 def test_actual_immutable_view_export_structure_and_pinned_provided_row_equality_only():
     # Optional data, not checked into git and never auto-downloaded. Linux callers
     # can point this at their own read-only DATA. Absence is an explicit skip.
