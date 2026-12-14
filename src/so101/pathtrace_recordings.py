@@ -152,7 +152,7 @@ class FrameRenderer:
         raise RuntimeError(f"No GPU Mitsuba variant available; this build provides {available}")
 
     def __init__(self, model, profile: dict, *, variant: str = "llvm_ad_rgb",
-                 reuse_meshes: bool = False):
+                 reuse_meshes: bool = False, sensor_plugin: str = "perspective"):
         # Optional heavy backend, isolated from normal recorder imports.
         import drjit as dr
         import mitsuba as mi
@@ -162,6 +162,11 @@ class FrameRenderer:
         mi.set_variant(variant)
         if variant == "llvm_ad_rgb":
             dr.set_thread_count(profile["threads"])
+        if sensor_plugin not in ("perspective", "so101_perspective_reference", "so101_perspective_guarded"):
+            raise ValueError(f"Unsupported pathtrace sensor plugin: {sensor_plugin}")
+        # Experimental isolated plugins must be explicitly installed on this
+        # process's file resolver by the caller. Never replace a stock plugin.
+        self.sensor_plugin = sensor_plugin
         self.variant = variant
         self.mi, self.model, self.profile = mi, model, profile
         self.reuse_meshes = reuse_meshes
@@ -284,7 +289,7 @@ class FrameRenderer:
             raise RuntimeError("Pathtrace backend changed while a renderer was live")
         camera = model.camera("wrist_cam").id
         configuration = (
-            tuple(self.visible), model.geom_size[self.visible].tobytes(),
+            self.sensor_plugin, tuple(self.visible), model.geom_size[self.visible].tobytes(),
             float(model.cam_fovy[camera]), near_clip(model),
             float(model.vis.map.zfar * model.stat.extent),
             json.dumps({key: profile[key] for key in (
@@ -307,7 +312,7 @@ class FrameRenderer:
             "type": "scene",
             "integrator": {"type": "path", "max_depth": profile["max_depth"], "rr_depth": 5},
             "sensor": {
-                "type": "perspective", "fov": float(model.cam_fovy[camera]), "fov_axis": "y",
+                "type": self.sensor_plugin, "fov": float(model.cam_fovy[camera]), "fov_axis": "y",
                 "near_clip": near_clip(model),
                 "far_clip": float(model.vis.map.zfar * model.stat.extent),
                 "to_world": transform.look_at(origin=origin, target=origin - rotation[:, 2],
