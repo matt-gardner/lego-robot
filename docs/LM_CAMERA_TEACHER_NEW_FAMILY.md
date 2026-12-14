@@ -87,3 +87,20 @@ this yields **two independent LM-teacher families / 41 executed decisions /
 request. The failed prefix is included in the round family's combined tape and
 is never double-counted or silently removed. These are small, scoped benchmark
 records, not a bulk or generally qualified training collection.
+
+## Immutable handoff pins
+
+- New-family manifest: `attempt-003-new-family/manifest-teacher-new-family-003.json`,
+  SHA256 `ca1dc1927513fdafc33510dd2abd97d92a9293f72c6481dd0368f5e2e98059f8`.
+- Aggregate family/count descriptor: `lm-camera-teacher-v1/teacher-families-summary-001.json`.
+  The first 105-transition failure prefix is included in the round family's
+  combined 169-transition tape and is not double-counted.
+- Known actual recording defect: `known-producer-defect-hold-ramp.json` explicitly
+  binds affected decision 16 to the causal offline comparison and future-only fix.
+- Exact old recording source: `code-handoff/teacher-recording-source-22374cb.tar.gz`,
+  SHA256 `7d386fc84bebb474589523a126f2f07fbf1bb2d60b312753e2075410a222c2ca`.
+  A checkout of the future fixed producer is not misrepresented as the code that
+  executed these historical holds.
+
+All original observer failures, qualifications, control commands and actual
+images remain unchanged; no counterfactual diagnostic state becomes teacher data.
