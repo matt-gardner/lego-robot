@@ -1,0 +1,213 @@
+"""CPU-only grader/identity/split checks; no MuJoCo dynamics or GL."""
+from copy import deepcopy
+from dataclasses import asdict
+import json
+from pathlib import Path
+
+import pytest
+
+from so101.rust_demonstrations import (
+    Rules, family_split, grade_episode, validate_transition, write_new,
+    verify_runtime, canonical,
+)
+
+
+def fixture():
+    def state(tick):
+        return {"tick": tick, "time_s": tick*.1,
+                "body_poses_xyz_wxyz": [[.2, 0, .02, 1, 0, 0, 0]],
+                "body_velocities_m_s_rad_s": [[0]*6],
+                "joint_positions_rad": [0]*6, "joint_velocities_rad_s": [0]*6,
+                "arm_poses_xyz_wxyz": [[.2, 0, .02, 1, 0, 0, 0]]*6,
+                "arm_velocities_m_s_rad_s": [[0]*6]*6}
+    episode = {"mapping": {"body_names": ["brick_1"], "body_ids": [1]},
+               "task": {"kind": "grasp_window", "target_body_name": "brick_1", "target_body_id": 1},
+               "settlement": {"settled": True}, "grading_rules": asdict(Rules())}
+    rows = [{"index": i, "dt_s": .1, "pre": state(i), "post": state(i+1),
+             "action": {"kind": "joint_position_target", "units": "radian", "joint_targets_rad": [0]*6, "ticks": 1},
+             "diagnostics": {"target_body_id": 1, "jaw_loads_n": [.1, .1],
+                 "all_native_ticks_checked": True, "substep_max_overlap_m": 0.,
+                 "substep_max_static_overlap_m": 0.}}
+            for i in range(15)]
+    return episode, rows
+
+
+def test_hold_is_not_lift_or_admission():
+    episode, rows = fixture()
+    result = grade_episode(episode, rows)
+    assert result["physical_pass"]
+    assert result["pinch_contact"] and result["hold_observed"]
+    assert not result["full_task_success"]
+    assert not result["unsupported_lift_verified"]
+    assert result["benchmark_only"]
+    episode["task"]["kind"] = "lift"
+    result = grade_episode(episode, rows)
+    assert not result["physical_pass"]
+    assert "unsupported_lift_force_evidence_unavailable" in result["reasons"]
+
+
+def test_wrong_piece_fails():
+    episode, rows = fixture()
+    rows[-1]["diagnostics"]["target_body_id"] = 2
+    assert "wrong_target_identity" in grade_episode(episode, rows)["reasons"]
+    episode["task"]["target_body_name"] = "brick_2"
+    assert grade_episode(episode, rows)["reasons"] == ["wrong_target_identity"]
+
+
+@pytest.mark.parametrize("field,reason", [
+    ("substep_max_overlap_m", "body_arm_self_or_obstacle_overlap"),
+    ("substep_max_static_overlap_m", "table_or_static_obstacle_overlap"),
+])
+def test_wall_fixed_jaw_or_self_penetration_fails(field, reason):
+    episode, rows = fixture()
+    rows[0]["diagnostics"][field] = .002
+    result = grade_episode(episode, rows)
+    assert not result["physical_pass"]
+    assert reason in result["reasons"]
+
+
+def test_nohold_and_unilateral_fails():
+    episode, rows = fixture()
+    for row in rows:
+        row["diagnostics"]["jaw_loads_n"] = [.1, 0.]
+    result = grade_episode(episode, rows)
+    assert not result["hold_observed"]
+    assert "no_bilateral_low_relative_motion_hold" in result["reasons"]
+
+
+def test_slipping_bilateral_contacts_are_not_hold():
+    episode, rows = fixture()
+    for i, row in enumerate(rows):
+        row["pre"]["body_poses_xyz_wxyz"][0][0] += .005*i
+        row["post"]["body_poses_xyz_wxyz"][0][0] += .005*(i+1)
+    assert not grade_episode(episode, rows)["physical_pass"]
+
+
+def test_unsettled_or_unchecked_fails_closed():
+    episode, rows = fixture()
+    episode["settlement"]["settled"] = False
+    rows[0]["diagnostics"]["all_native_ticks_checked"] = False
+    result = grade_episode(episode, rows)
+    assert "initial_scene_not_settled" in result["reasons"]
+    assert "incomplete_substep_overlap_evidence" in result["reasons"]
+
+
+def test_transition_alignment_units_and_complete_state():
+    episode, rows = fixture()
+    validate_transition(rows[0], episode["mapping"])
+    for mutation in (lambda r: r["action"].update(units="degrees"),
+                     lambda r: r["post"].update(tick=3),
+                     lambda r: r["post"].update(joint_velocities_rad_s=[0]*5),
+                     lambda r: r["action"].update(joint_targets_rad=[float("nan")]*6)):
+        row = deepcopy(rows[0]); mutation(row)
+        with pytest.raises(ValueError):
+            validate_transition(row, episode["mapping"])
+    with pytest.raises(ValueError, match="continuity"):
+        validate_transition(rows[1], episode["mapping"], rows[0]["pre"])
+
+
+def test_family_split_never_leaks_siblings_and_is_order_independent():
+    episodes = [{"episode_id": f"{i}-{j}", "family_id": f"pile-{i}"}
+                for i in range(20) for j in range(3)]
+    a = family_split(episodes)
+    assert a == family_split(list(reversed(episodes)))
+    assert not set(a["families"]["train"]) & set(a["families"]["validation"])
+    assert sum(v["episodes"] for v in a["counts"].values()) == 60
+    for i in range(20):
+        assert any(all(f"{i}-{j}" in group for j in range(3)) for group in a["episodes"].values())
+    with pytest.raises(ValueError, match="duplicate"):
+        family_split(episodes + [episodes[0]])
+
+
+def test_small_split_does_not_fabricate_holdout():
+    result = family_split([{"episode_id": "one", "family_id": "one"}], validation_fraction=0.)
+    assert result["counts"]["validation"] == {"episodes": 0, "families": 0}
+    assert result["empty_holdout_warning"]
+
+
+def test_immutable_publication_and_json_finite(tmp_path):
+    path = tmp_path / "episode.json"
+    write_new(path, {"value": 1})
+    with pytest.raises(FileExistsError):
+        write_new(path, {"value": 2})
+    assert json.loads(path.read_text()) == {"value": 1}
+    with pytest.raises(ValueError):
+        canonical({"nan": float("nan")})
+
+
+def test_runtime_rejects_wrong_build_before_native_restore(monkeypatch):
+    monkeypatch.setattr("so101.rust_demonstrations.runtime_identity", lambda: {
+        "package_version": "0.3.0", "native_sha256": "actual", "machine": "aarch64"})
+    episode = {"physics": {"package_version": "0.3.0", "native_sha256": "other", "machine": "aarch64"}}
+    with pytest.raises(ValueError, match="native_sha256"):
+        verify_runtime(episode)
+
+
+def test_optional_native_transition_and_fail_atomic_reset(tmp_path):
+    legophys = pytest.importorskip("legophys")
+    world = legophys.World.primitive_3001()
+    world.add([0, 0, .03], [1, 0, 0, 0])
+    snapshot = bytes(world.save())
+    before = world.poses()
+    world.step(4)
+    assert world.tick == 4
+    world.reset(snapshot)
+    assert world.tick == 0
+    assert world.poses() == before
+    with pytest.raises(ValueError):
+        world.reset(b"LEGOPHYS\x00\x02invalid")
+    assert world.poses() == before
+
+
+def test_exact_threshold_not_rejected_by_float_sum():
+    episode, rows = fixture()
+    # First action initializes the relative-position baseline; the following ten
+    # 0.1s intervals must meet exactly 1s, not fail at 0.9999999999999999.
+    result = grade_episode(episode, rows[:11])
+    assert result["physical_pass"]
+
+
+def native_tick_fixture():
+    episode, rows = fixture()
+    episode["grading_evidence"] = "native-tick-v1"
+    for row in rows:
+        row["diagnostics"]["tick_evidence"] = [{
+            "tick": row["post"]["tick"], "target_body_id": 1,
+            "relative_position_m": [0., 0., 0.],
+            "relative_quaternion_wxyz": [1., 0., 0., 0.],
+            "jaw_loads_n": [.1, .1], "target_z_m": .02,
+            "max_overlap_m": 0., "max_static_overlap_m": 0.}]
+    return episode, rows
+
+
+def test_native_tick_hold_and_interior_transient_nohold():
+    episode, rows = native_tick_fixture()
+    assert grade_episode(episode, rows)["physical_pass"]
+    # End-of-action loads remain bilateral, but native evidence loses one jaw
+    # every other tick. Endpoint-only grading must not manufacture a hold.
+    for row in rows[::2]:
+        row["diagnostics"]["tick_evidence"][0]["jaw_loads_n"] = [0., .1]
+    assert not grade_episode(episode, rows)["hold_observed"]
+
+
+def test_missing_or_wrong_native_tick_evidence_rejected():
+    episode, rows = native_tick_fixture()
+    rows[0]["diagnostics"]["tick_evidence"] = []
+    assert "incomplete_native_tick_hold_evidence" in grade_episode(episode, rows)["reasons"]
+    del rows[0]["diagnostics"]["tick_evidence"]
+    assert "missing_native_tick_hold_evidence" in grade_episode(episode, rows)["reasons"]
+
+
+def test_native_tick_wall_overlap_fails_even_if_frame_aggregate_forged():
+    episode, rows = native_tick_fixture()
+    rows[0]["diagnostics"]["tick_evidence"][0]["max_static_overlap_m"] = .002
+    assert "table_or_static_obstacle_overlap" in grade_episode(episode, rows)["reasons"]
+
+
+def test_relative_rotation_is_motion_even_when_origin_is_stationary():
+    import math
+    episode, rows = native_tick_fixture()
+    for index, row in enumerate(rows):
+        angle = .2*index
+        row["diagnostics"]["tick_evidence"][0]["relative_quaternion_wxyz"] = [math.cos(angle/2), 0., 0., math.sin(angle/2)]
+    assert not grade_episode(episode, rows)["hold_observed"]
