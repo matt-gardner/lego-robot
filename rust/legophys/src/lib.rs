@@ -4,6 +4,7 @@ use rapier3d::na::{Matrix3, Vector3};
 type V = Vector3<f64>;
 type M = Matrix3<f64>;
 
+#[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
 pub struct Body {
     pub velocity: V,
     pub spin: V,
@@ -25,6 +26,7 @@ impl Body {
     }
 }
 
+#[derive(Clone)]
 pub struct Contact {
     pub pair: [usize; 2],
     pub arms: [V; 2],
@@ -43,6 +45,17 @@ impl Contact {
 /// World-space impulses persist between calls. Normals point from A to B.
 /// Returns the last maximum impulse update so callers can detect nonconvergence.
 pub fn solve(b: &mut [Body], contacts: &mut [Contact], limit: usize, tolerance: f64) -> f64 {
+    solve_with(b, contacts, limit, tolerance, true, |_| 0.)
+}
+
+fn solve_with(
+    b: &mut [Body],
+    contacts: &mut [Contact],
+    limit: usize,
+    tolerance: f64,
+    warm_start: bool,
+    mut extra: impl FnMut(&mut [Body]) -> f64,
+) -> f64 {
     let mut factors = Vec::with_capacity(contacts.len());
     for c in contacts.iter() {
         let [a, d] = c.pair;
@@ -52,11 +65,13 @@ pub fn solve(b: &mut [Body], contacts: &mut [Contact], limit: usize, tolerance: 
         let kn = n.dot(&(k * n));
         // Trace bounds the largest eigenvalue in the tangent plane.
         factors.push((k, 1. / kn, 1. / (k.trace() - kn)));
-        c.apply(b, c.impulse);
+        if warm_start {
+            c.apply(b, c.impulse);
+        }
     }
     let mut residual = f64::INFINITY;
     for _ in 0..limit {
-        residual = 0.;
+        residual = extra(b);
         for (c, (k, m, t)) in contacts.iter_mut().zip(&factors) {
             let [a, d] = c.pair;
             let [r, s] = c.arms;

@@ -92,3 +92,65 @@ for 10 seconds. Only `fixed_jaw_box4` and `moving_jaw_box2` contact the
 61-hull brick. At friction 1 the lift was 35.083 mm, maximum gripper-relative
 translation 0.00575 mm during lift and hold, peak overlap 0.148 mm.
 At zero jaw friction the lift was 0.005 mm. No attachment constraint.
+
+## Coupled pile pick
+
+From `outputs/solid_brick_v1/after-100`, append `-- --custom --pick
+/path/to/robot-model/so101.xml` to the Cargo command. Use the canonical
+`lego-canonical/piles/assets/robot-model` directory including its STL assets.
+The target is one-based brick 85. The fixture positions the base relative
+to this brick after settling, then commands a vertical approach, jaw close,
+65 mm raise and hold. This tests contact, not perception or path planning.
+
+All six joints share a generalized inertia matrix. The link Jacobians
+include gravity, velocity bias and reaction impulses. Generalized momentum
+and bias are checked against canonical MuJoCo values at nonzero rates.
+The fixed camera payload uses its compiled canonical inertia. The controller
+uses MJCF gains, torque clipping, joint limits and bias feedforward. The
+collision compounds include box, sphere, capsule and STL convex hull shapes
+on the moving links. Mesh hulls are not reduced to MuJoCo's vertex cap.
+No self-collision, motor dry friction or static-base collision is modeled.
+
+| Approach | Lift mm | Max relative movement mm | Peak arm overlap mm | Sampled pile overlap mm | Wall s / 10 sim s |
+|---|---:|---:|---:|---:|---:|
+| `--original --unprojected` historical control | 65.077 | 0.028 | 5.947 | 0.101 | 16.38 |
+| `--original` blocked collision regression | -0.004 | 55.124 | 0.029 | 0.659 | 8.29 |
+| default screened approach | 64.747 | 0.026 | 0.025 | 0.042 | 13.13 |
+
+The original moving jaw mesh (link 5, subshape 1) passed through brick 14
+at 1.332 s. Even a screened path had 0.813 mm fixed-jaw tip sphere overlap
+with brick 85. Velocity-only arm rows lacked the pile's geometric correction
+and finite sweeps left closing velocity under high reflected inertia.
+The replacement predicts closing contacts, refines both arm and supporting
+contacts locally, includes torsion and rolling resistance, projects residual
+closing motion in joint space and checks updated geometry. Residual arm-only
+projection is not a momentum-conserving impulse. The original path now
+fails to pick, as expected for a blocked approach. The default peak is the
+moving jaw against the table at 1.398 s. Arm peaks are per step; brick
+peaks are sampled every 50 ms. The coupled hold is not yet realtime and
+the blocked trajectory can still compress contacts elsewhere in the pile.
+
+## PyO3 on Apple Silicon
+
+From the repository root with a Rust toolchain and the project venv:
+
+```sh
+root=$PWD
+ext=$(mktemp -d)
+PYO3_PYTHON="$root/.venv/bin/python" cargo build --locked -j4 --release \
+  --manifest-path rust/legophys/Cargo.toml --features python --lib \
+  --config 'target.aarch64-apple-darwin.rustflags=["-C","link-arg=-undefined","-C","link-arg=dynamic_lookup"]'
+ln -s "$root/rust/legophys/target/release/liblegophys.dylib" "$ext/legophys.so"
+cd outputs/solid_brick_v1/after-100
+PYTHONPATH="$ext" "$root/.venv/bin/python" "$root/rust/legophys/check_python.py" /path/to/robot-model/so101.xml
+```
+
+`World` accepts one compound hull list in metres. `add_event` uses the
+same Rust JSON conversion as the CLI. `step(n)` advances n 2 ms ticks.
+`poses()` and `arm_poses()` return `[x,y,z,w,qx,qy,qz]` in metres.
+`contacts()` and `arm_contacts()` return last narrow-phase pair IDs and
+signed gaps in metres; table=0, bricks start at 1, moving links at 0.
+`start_pick` runs only the shared benchmark trajectory. `save()` and
+`World.restore(bytes)` are for trusted same-build snapshots, including
+cached impulses, geometry, joint state and controller phase. The smoke
+test compares continuations during dropping and during a live grasp.

@@ -8,7 +8,8 @@ use rapier3d::{
 };
 use roxmltree::Node;
 type Pose = Isometry3<f64>;
-mod dynamics;
+pub(crate) mod coupled;
+pub(crate) mod dynamics;
 use dynamics::Link;
 fn values<const N: usize>(n: Node, key: &str) -> [f64; N] {
     n.attribute(key)
@@ -26,6 +27,7 @@ fn frame(n: Node) -> Pose {
         UnitQuaternion::new_normalize(Quaternion::new(w, x, y, z)),
     )
 }
+#[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
 pub struct Arm {
     inertials: [Link; 6],
     links: [Pose; 6],

@@ -1,0 +1,536 @@
+use super::dynamics::{jacobians, Jacobian, Q};
+use super::*;
+use rapier3d::parry::{bounding_volume::BoundingVolume, query::ContactManifoldsWorkspace};
+use std::{collections::BTreeMap, path::Path};
+
+fn geometry(n: Node, assets: &Path) -> (Isometry3<f32>, SharedShape) {
+    let mut pose = Pose::translation(0., 0., 0.);
+    pose.translation.vector = V::from(values::<3>(n, "pos")) * 1000.;
+    if n.has_attribute("quat") {
+        pose = frame(n);
+    }
+    if n.has_attribute("euler") {
+        let [x, y, z] = values(n, "euler");
+        pose.rotation = UnitQuaternion::from_euler_angles(x, y, z);
+    }
+    let shape = match n.attribute("type").unwrap() {
+        "box" => {
+            let [x, y, z] = values::<3>(n, "size").map(|a| (a * 1000.) as f32);
+            SharedShape::cuboid(x, y, z)
+        }
+        "sphere" => SharedShape::ball((values::<1>(n, "size")[0] * 1000.) as f32),
+        "capsule" => {
+            let [r, h] = values::<2>(n, "size").map(|a| (a * 1000.) as f32);
+            SharedShape::capsule_z(h, r)
+        }
+        "mesh" => {
+            let mesh = n.attribute("mesh").unwrap();
+            assert!(mesh.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+            let data = std::fs::read(assets.join(format!("{mesh}.stl"))).unwrap();
+            let count = u32::from_le_bytes(data[80..84].try_into().unwrap()) as usize;
+            assert_eq!(data.len(), 84 + 50 * count);
+            let points: Vec<_> = data[84..]
+                .chunks_exact(50)
+                .flat_map(|triangle| triangle[12..48].chunks_exact(12))
+                .map(|v| {
+                    rapier3d::na::Point3::from(std::array::from_fn::<_, 3, _>(|i| {
+                        1000. * f32::from_le_bytes(v[4 * i..4 * i + 4].try_into().unwrap())
+                    }))
+                })
+                .collect();
+            SharedShape::convex_hull(&points).unwrap()
+        }
+        kind => panic!("unknown geometry {kind}"),
+    };
+    (pose.cast(), shape)
+}
+
+#[derive(Default)]
+#[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
+struct Cache {
+    #[cfg_attr(feature = "python", serde(skip))]
+    start: Pose,
+    #[cfg_attr(feature = "python", serde(skip))]
+    gap: f64,
+    manifolds: Vec<ContactManifold<(), V>>,
+    workspace: Option<ContactManifoldsWorkspace>,
+}
+
+struct Row {
+    approach_speed: f64,
+    angular: Jacobian,
+    spin_response: Jacobian,
+    torque: V,
+    gap: f64,
+    slot: (usize, usize, usize, usize),
+    arm: V,
+    normal: V,
+    jac: Jacobian,
+    response: Jacobian,
+    k: M,
+    impulse: V,
+}
+
+#[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
+pub(crate) struct Robot {
+    model: Arm,
+    shapes: [SharedShape; 6],
+    cache: BTreeMap<(usize, usize), Cache>,
+    #[cfg_attr(feature = "python", serde(skip))]
+    rows: Vec<Row>,
+    base: V,
+    q: Q,
+    dq: Q,
+    pub depth: f64,
+    pub worst: (usize, usize, u32, f64),
+    pub original: bool,
+    pub legacy: bool,
+    pub contacts: Vec<(usize, usize, f64)>,
+    pub target: usize,
+    origin: Pose,
+    hold: Option<Pose>,
+    pub slip: f64,
+}
+
+const BRICK_KG: f64 = 0.00267006731413;
+const HALF_PI: f64 = std::f64::consts::FRAC_PI_2;
+const GRIP_HEIGHT: f64 = 96.;
+impl Robot {
+    pub fn frames(&self) -> [Pose; 6] {
+        self.model.frames(self.q.into()).map(|mut p| {
+            p.translation.vector += self.base;
+            p
+        })
+    }
+    pub fn load(path: &Path, poses: &[Pose], brick: &SharedShape, original: bool) -> Self {
+        let xml = std::fs::read_to_string(path).unwrap();
+        let model = Arm::load(&xml);
+        model.check_dynamics();
+        let doc = roxmltree::Document::parse(&xml).unwrap();
+        let assets = path.parent().unwrap().join("assets");
+        let shapes: Vec<_> = doc
+            .descendants()
+            .filter(|n| n.has_tag_name("joint") && n.attribute("type") == Some("hinge"))
+            .map(|joint| {
+                let body = joint.parent().unwrap();
+                let parts = body
+                    .descendants()
+                    .filter(|n| {
+                        n.has_tag_name("geom")
+                            && matches!(
+                                n.attribute("class"),
+                                Some("collision" | "collision_gripper" | "collision_gripper_mesh")
+                            )
+                            && n.ancestors().find(|p| {
+                                p.has_tag_name("body")
+                                    && p.children().any(|j| j.has_tag_name("joint"))
+                            }) == Some(body)
+                    })
+                    .map(|n| geometry(n, &assets))
+                    .collect();
+                SharedShape::compound(parts)
+            })
+            .collect();
+        let target = 85;
+        let origin = poses[target];
+        let yaw = origin.rotation.euler_angles().2 + if original { HALF_PI } else { -HALF_PI };
+        let mut q = Q::new(
+            0.,
+            0.4,
+            0.,
+            HALF_PI - 0.4,
+            yaw + 0.048679515,
+            if original { 0.09 } else { 0.04 },
+        );
+        let base = V::new(
+            origin.translation.x - 244.,
+            origin.translation.y + 0.1778,
+            0.,
+        ) - (if original { 0. } else { 0.85 }) * V::new(yaw.cos(), yaw.sin(), 0.);
+        Self::ik(&model, &mut q, origin.translation.z + GRIP_HEIGHT + 65.);
+        let mut robot = Self {
+            model,
+            shapes: shapes.try_into().ok().unwrap(),
+            cache: BTreeMap::new(),
+            rows: vec![],
+            base,
+            q,
+            dq: Q::zeros(),
+            depth: 0.,
+            worst: (0, 0, 0, 0.),
+            original,
+            legacy: original && std::env::args().any(|v| v == "--unprojected"),
+            contacts: vec![],
+            target,
+            origin,
+            hold: None,
+            slip: 0.,
+        };
+        if !original {
+            robot.clear_approach(poses, brick);
+        }
+        robot
+    }
+    fn clear_approach(&mut self, poses: &[Pose], brick: &SharedShape) {
+        let mut q = self.q;
+        Self::ik(&self.model, &mut q, self.origin.translation.z + GRIP_HEIGHT);
+        let frames = self.model.frames(q.into());
+        let bounds: Vec<_> = poses
+            .iter()
+            .map(|p| brick.compute_aabb(&p.cast()))
+            .collect();
+        let mut best = (f64::INFINITY, self.base);
+        for index in -18i32..=18 {
+            let shift = index as f64 * 0.5;
+            let base = self.base + frames[4].rotation * V::y() * shift;
+            let mut cost = shift.abs() * 0.001;
+            for i in [4, 5] {
+                for h in (0..=48).step_by(2) {
+                    let mut f = frames[i];
+                    f.translation.vector += base + V::z() * h as f64;
+                    let aabb = self.shapes[i].compute_aabb(&f.cast());
+                    for (j, p) in poses.iter().enumerate().skip(1) {
+                        if !aabb.intersects(&bounds[j]) {
+                            continue;
+                        }
+                        if let Some(c) = rapier3d::parry::query::contact(
+                            &f.cast(),
+                            self.shapes[i].as_ref(),
+                            &p.cast(),
+                            brick.as_ref(),
+                            0.05,
+                        )
+                        .unwrap()
+                        {
+                            cost += (0.05 - c.dist as f64).max(0.);
+                        }
+                    }
+                }
+            }
+            if cost < best.0 {
+                best = (cost, base);
+            }
+        }
+        println!("approach shift {:?} cost {}", best.1 - self.base, best.0);
+        self.base = best.1;
+    }
+    fn ik(model: &Arm, q: &mut Q, z: f64) {
+        for _ in 0..12 {
+            q[3] = HALF_PI - q[1] - q[2];
+            let frames = model.frames((*q).into());
+            let p = frames[4].translation.vector;
+            let error = rapier3d::na::Vector2::new(244. - p.x, z - p.z);
+            if error.norm() < 1e-7 {
+                return;
+            }
+            let (j, _) = jacobians(&frames, 4, p * 0.001);
+            let jac =
+                rapier3d::na::Matrix2::from_fn(|r, c| 1000. * (j[(2 * r, 1 + c)] - j[(2 * r, 3)]));
+            let delta = jac.try_inverse().unwrap() * error;
+            q[1] += delta[0];
+            q[2] += delta[1];
+        }
+        panic!("unreachable z {z} q {q:?}");
+    }
+    pub fn prepare(
+        &mut self,
+        t: f64,
+        dt: f64,
+        poses: &[Pose],
+        bodies: &mut [Body],
+        table: &SharedShape,
+        shape: &SharedShape,
+        center: rapier3d::na::Point3<f64>,
+    ) {
+        let smooth = |x: f64| {
+            let u = x.clamp(0., 1.);
+            u * u * (3. - 2. * u)
+        };
+        let height = 65. * (1. - smooth(t / 1.2) + smooth((t - 1.9) / 1.4));
+        let mut goal = self.q;
+        Self::ik(
+            &self.model,
+            &mut goal,
+            self.origin.translation.z + GRIP_HEIGHT + height,
+        );
+        goal[0] = 0.;
+        goal[4] = self.origin.rotation.euler_angles().2 - HALF_PI + 0.048679515;
+        goal[5] = 0.04 - 0.035 * smooth((t - 1.25) / 0.55);
+        if self.original {
+            goal[4] = self.origin.rotation.euler_angles().2 + HALF_PI + 0.048679515;
+            goal[5] = 0.09 - 0.094 * smooth((t - 1.25) / 0.55);
+        }
+        let mut frames = self.model.frames(self.q.into());
+        let (mass, bias) = self.model.dynamics(&frames, self.dq);
+        let inv = mass.try_inverse().unwrap();
+        let motor = Q::from_fn(|i, _| {
+            let [lo, hi] = self.model.limits[i];
+            let control = (goal[i] + bias[i] / self.model.kp).clamp(lo, hi);
+            (self.model.kp * (control - self.q[i]) - self.model.kv * self.dq[i])
+                .clamp(-self.model.torque, self.model.torque)
+        });
+        self.dq += inv * (motor - bias) * dt;
+        for f in &mut frames {
+            f.translation.vector += self.base;
+        }
+        let relative = frames[4].inv_mul(&poses[self.target]);
+        if t >= 1.9 {
+            let held = self.hold.get_or_insert(relative);
+            self.slip = self
+                .slip
+                .max(held.inv_mul(&relative).translation.vector.norm());
+        }
+        self.contacts.clear();
+        self.rows.clear();
+        let margin = if self.legacy { 0.01 } else { 0.6 };
+        let bounds: Vec<_> = poses
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                if i == 0 { table } else { shape }
+                    .compute_aabb(&p.cast())
+                    .loosened(margin)
+            })
+            .collect();
+        let links: Vec<_> = frames
+            .iter()
+            .enumerate()
+            .map(|(i, f)| self.shapes[i].compute_aabb(&f.cast()))
+            .collect();
+        self.cache
+            .retain(|&(i, b), _| links[i].intersects(&bounds[b]));
+        for (i, f) in frames.iter().enumerate() {
+            for (b, p) in poses.iter().enumerate() {
+                if !links[i].intersects(&bounds[b]) {
+                    continue;
+                }
+                let pair = self.cache.entry((i, b)).or_default();
+                pair.start = f.inv_mul(p);
+                pair.gap = f64::from(margin);
+                DefaultQueryDispatcher
+                    .contact_manifolds(
+                        &f.inv_mul(p).cast(),
+                        self.shapes[i].as_ref(),
+                        if b == 0 {
+                            table.as_ref()
+                        } else {
+                            shape.as_ref()
+                        },
+                        margin,
+                        &mut pair.manifolds,
+                        &mut pair.workspace,
+                    )
+                    .unwrap();
+                for (mi, m) in pair.manifolds.iter_mut().enumerate() {
+                    let local = m.subshape_pos1.unwrap_or_default();
+                    let normal =
+                        (f.rotation * (local.rotation * m.local_n1).cast::<f64>()).normalize();
+                    for (pi, pt) in m.points.iter_mut().enumerate() {
+                        pair.gap = pair.gap.min(f64::from(pt.dist));
+                        let speculative = pt.dist > 0.005;
+                        if speculative {
+                            pt.data = V::zeros();
+                            if self.legacy {
+                                continue;
+                            }
+                        } else {
+                            self.contacts.push((i, b, pt.dist as f64));
+                        }
+                        if -f64::from(pt.dist) > self.depth {
+                            self.depth = -f64::from(pt.dist);
+                            self.worst = (i, b, m.subshape1, t);
+                        }
+                        let point = f * (local * pt.local_p1).cast::<f64>();
+                        let arm = point - p * center;
+                        let (linear, angular) = jacobians(&frames, i, point.coords * 0.001);
+                        let jac = linear * 1000.;
+                        let approach_speed = if speculative {
+                            f64::from(pt.dist) / dt
+                        } else {
+                            0.
+                        };
+                        if speculative
+                            && normal.dot(&(jac * self.dq - bodies[b].speed(arm))) + 5.
+                                < approach_speed
+                        {
+                            continue;
+                        }
+                        let response = jac * inv * (BRICK_KG * 1e-6);
+                        let k = bodies[b].response(arm) + jac * response.transpose();
+                        self.rows.push(Row {
+                            approach_speed,
+                            angular,
+                            spin_response: angular * inv * (BRICK_KG * 1e-6),
+                            torque: V::zeros(),
+                            gap: f64::from(pt.dist),
+                            slot: (i, b, mi, pi),
+                            normal,
+                            arm,
+                            jac,
+                            response,
+                            k,
+                            impulse: pt.data,
+                        });
+                        self.dq -= response.transpose() * pt.data;
+                        bodies[b].apply(arm, pt.data);
+                    }
+                }
+            }
+        }
+    }
+    pub fn sweep(&mut self, bodies: &mut [Body]) -> f64 {
+        let mut residual = 0f64;
+        for r in &mut self.rows {
+            let b = &mut bodies[r.slot.1];
+            let v = b.speed(r.arm) - r.jac * self.dq;
+            let n = r.normal;
+            let kn = n.dot(&(r.k * n));
+            let old = r.impulse.dot(&n);
+            let load = (old - (v.dot(&n) + r.approach_speed) / kn).max(0.);
+            let trial = r.impulse - (v + r.k * n * (load - old)) / (r.k.trace() - kn);
+            let tangent = trial - n * n.dot(&trial);
+            let next = n * load
+                + if r.approach_speed > 0. {
+                    V::zeros()
+                } else {
+                    tangent.cap_magnitude(load)
+                };
+            let delta = next - r.impulse;
+            b.apply(r.arm, delta);
+            self.dq -= r.response.transpose() * delta;
+            r.impulse = next;
+            residual = residual.max(delta.norm_squared());
+            if !self.legacy && r.approach_speed == 0. && r.slot.0 >= 4 && r.slot.1 != 0 {
+                // MJCF condim=6: torsion and rolling radii in millimetres.
+                let response = b.inverse_inertia + r.angular * r.spin_response.transpose();
+                let spin = b.spin - r.angular * self.dq;
+                let trial = r.torque - spin / response.trace();
+                let axial = trial.dot(&n);
+                let next = n * axial.clamp(-5. * load, 5. * load)
+                    + (trial - n * axial).cap_magnitude(0.5 * load);
+                let change = next - r.torque;
+                b.spin += b.inverse_inertia * change;
+                self.dq -= r.spin_response.transpose() * change;
+                r.torque = next;
+                residual = residual.max(change.norm_squared());
+            }
+        }
+        residual
+    }
+    // Check the new geometry, not just linearized constraints from the old
+    // manifolds: different faces can become active during a single step.
+    pub fn project_updated_geometry(
+        &mut self,
+        poses: &[Pose],
+        brick: &SharedShape,
+        table: &SharedShape,
+    ) {
+        if self.cache.is_empty() {
+            return;
+        }
+        for _ in 0..12 {
+            let frames = self.frames();
+            let mut deepest = 0.03;
+            let mut row = None;
+            for (&(i, b), pair) in &self.cache {
+                let shape = if b == 0 { table } else { brick };
+                let local = frames[i].inv_mul(&poses[b]);
+                // The distance can decrease by at most the swept distance of
+                // the furthest vertex in the link's local frame.
+                let delta = pair.start.inv_mul(&local);
+                let aabb = shape.compute_local_aabb();
+                let radius = f64::from(aabb.mins.coords.abs().sup(&aabb.maxs.coords.abs()).norm());
+                if delta.translation.vector.norm() + radius * delta.rotation.angle()
+                    < pair.gap + deepest - 0.001
+                {
+                    continue;
+                }
+                let first = Isometry3::identity();
+                if let Some(c) = rapier3d::parry::query::contact(
+                    &first,
+                    self.shapes[i].as_ref(),
+                    &local.cast(),
+                    shape.as_ref(),
+                    0.,
+                )
+                .unwrap()
+                {
+                    if -f64::from(c.dist) > deepest {
+                        deepest = -f64::from(c.dist);
+                        let point = frames[i] * c.point1.cast::<f64>();
+                        let normal = frames[i].rotation * c.normal1.into_inner().cast::<f64>();
+                        let j = jacobians(&frames, i, point.coords * 0.001).0 * 1000.;
+                        row = Some(j.transpose() * normal);
+                    }
+                }
+            }
+            let Some(n) = row else { break };
+            let direction = self
+                .model
+                .dynamics(&frames, self.dq)
+                .0
+                .try_inverse()
+                .unwrap()
+                * n;
+            let scale = n.dot(&direction);
+            if scale < 1e-12 {
+                break;
+            }
+            self.q -= direction * ((deepest - 0.005) / scale);
+            self.dq -= direction * (n.dot(&self.dq).max(0.) / scale);
+            for i in 0..6 {
+                let [lo, hi] = self.model.limits[i];
+                self.q[i] = self.q[i].clamp(lo, hi);
+            }
+        }
+    }
+    pub fn integrate(&mut self, dt: f64, bodies: &[Body], corrections: &[V], project: bool) {
+        // Solve the linearized end-of-step nonpenetration inequalities
+        // against the pile's predicted positions, in the arm inertia metric.
+        let mut shift = Q::zeros();
+        if project {
+            for _ in 0..24 {
+                let mut violation = 0f64;
+                for row in &self.rows {
+                    let b = row.slot.1;
+                    let direction = row.response.transpose() * row.normal;
+                    let effective = row.normal.dot(&(row.jac * direction));
+                    if effective <= 1e-14 {
+                        continue;
+                    }
+                    let closing = row
+                        .normal
+                        .dot(&(row.jac * self.dq - bodies[b].speed(row.arm)))
+                        - row.approach_speed;
+                    if closing > 0. {
+                        self.dq -= direction * (closing / effective);
+                        violation = violation.max(closing * dt);
+                    }
+                    let predicted = (bodies[b].speed(row.arm) - row.jac * self.dq) * dt
+                        + if b == 0 { V::zeros() } else { corrections[b] };
+                    let excess = -row.gap - 0.005 - row.normal.dot(&(predicted - row.jac * shift));
+                    if excess <= 1e-6 {
+                        continue;
+                    }
+                    shift -= direction * (excess / effective);
+                    violation = violation.max(excess);
+                }
+                if violation < 1e-5 {
+                    break;
+                }
+            }
+        }
+        for r in &self.rows {
+            let (i, b, m, p) = r.slot;
+            self.cache.get_mut(&(i, b)).unwrap().manifolds[m].points[p].data = r.impulse;
+        }
+        for i in 0..6 {
+            let [lo, hi] = self.model.limits[i];
+            let next = self.q[i] + dt * self.dq[i] + shift[i];
+            self.q[i] = next.clamp(lo, hi);
+            if next != self.q[i] {
+                self.dq[i] = 0.;
+            }
+        }
+    }
+}

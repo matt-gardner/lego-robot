@@ -4,6 +4,7 @@ pub type Q = SVector<f64, 6>;
 pub type Mass = SMatrix<f64, 6, 6>;
 pub type Jacobian = SMatrix<f64, 3, 6>;
 
+#[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct Link {
     mass: f64,
     center: V,

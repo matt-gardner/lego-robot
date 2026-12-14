@@ -14,10 +14,13 @@ use serde_json::Value;
 use std::{collections::BTreeMap, time::Instant};
 
 #[derive(Default)]
+#[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
 struct Pair {
     manifolds: Vec<ContactManifold<(), V>>,
     workspace: Option<ContactManifoldsWorkspace>,
 }
+#[cfg(feature = "python")]
+mod python;
 
 #[cfg(test)]
 mod checks {
@@ -51,6 +54,7 @@ mod checks {
                 inertia,
                 0.002,
                 gravity,
+                None,
             );
             let b = &bodies[1];
             let energy = 0.5
@@ -102,6 +106,8 @@ fn run(shape: &SharedShape, tape: &Value, push: bool) -> Vec<u64> {
     let mut target = 0;
     let mut direction = V::zeros();
     let mut tail = Vec::new();
+    let mut robot = None;
+    let model = std::env::args().skip_while(|s| s != "--pick").nth(1);
     let table = SharedShape::cuboid(400., 400., 10.);
     let mass = shape.mass_properties(1.);
     let center = mass.local_com.cast::<f64>();
@@ -149,6 +155,38 @@ fn run(shape: &SharedShape, tape: &Value, push: bool) -> Vec<u64> {
         }
         if step == hold {
             assert_eq!(poses.len(), 101);
+            if let Some(path) = &model {
+                robot = Some(arm::coupled::Robot::load(
+                    std::path::Path::new(path),
+                    &poses,
+                    shape,
+                    std::env::args().any(|v| v == "--original"),
+                ));
+            }
+            if std::env::args().any(|v| v == "--targets") {
+                for (i, p) in poses.iter().enumerate().skip(1) {
+                    if (p.rotation * V::z()).z < 0.999 {
+                        continue;
+                    }
+                    let distance = poses
+                        .iter()
+                        .skip(1)
+                        .enumerate()
+                        .filter(|(j, _)| j + 1 != i)
+                        .map(|(_, other)| {
+                            (other.translation.vector - p.translation.vector)
+                                .xy()
+                                .norm()
+                        })
+                        .fold(f64::INFINITY, f64::min);
+                    println!(
+                        "target {i} xyz {:?} yaw {} nearest {distance}",
+                        p.translation.vector,
+                        p.rotation.euler_angles().2
+                    );
+                }
+                return trace;
+            }
             println!("drop+settle {} s / {:?}", step as f64 * dt, timer.elapsed());
             initial = poses.clone();
             if push {
@@ -185,7 +223,37 @@ fn run(shape: &SharedShape, tape: &Value, push: bool) -> Vec<u64> {
                     .max((poses[b].translation.vector - initial[b].translation.vector).norm());
             }
         }
+        if let Some(r) = &robot {
+            if (step - hold) % 250 == 0 {
+                println!(
+                    "t {} lift {} slip {} depth {} contacts {}",
+                    (step - hold) as f64 * dt,
+                    poses[r.target].translation.z - initial[r.target].translation.z,
+                    r.slip,
+                    r.depth,
+                    r.contacts.len()
+                );
+            }
+        }
         if step == hold + 5000 {
+            if let Some(r) = &robot {
+                println!("worst (link, body, subshape, time) {:?}", r.worst);
+                if !r.legacy {
+                    assert!(r.depth < 0.1, "excessive arm penetration");
+                }
+                if r.original && !r.legacy {
+                    assert!(
+                        r.depth > 0.
+                            && poses[r.target].translation.z - initial[r.target].translation.z < 1.,
+                        "collision regression must block the original approach"
+                    );
+                } else {
+                    assert!(
+                        poses[r.target].translation.z - initial[r.target].translation.z >= 60.
+                            && r.slip < 0.1
+                    );
+                }
+            }
             break;
         }
         let peak = advance(
@@ -198,6 +266,7 @@ fn run(shape: &SharedShape, tape: &Value, push: bool) -> Vec<u64> {
             inertia,
             dt,
             -9810. * V::z(),
+            robot.as_mut().map(|r| (r, (step - hold) as f64 * dt)),
         );
         if sample {
             depth = depth.max(peak);
@@ -241,7 +310,9 @@ fn advance(
     inertia: M,
     dt: f64,
     gravity: V,
+    robot: Option<(&mut arm::coupled::Robot, f64)>,
 ) -> f32 {
+    let mut robot = robot;
     let mut depth = 0f32;
     let mut contacts = Vec::new();
     let mut slots = Vec::new();
@@ -305,7 +376,45 @@ fn advance(
             corrections[a] -= shift;
         }
     }
-    solve(bodies, &mut contacts, 24, 1e-6);
+    if let Some((r, t)) = robot.as_mut() {
+        r.prepare(*t, dt, poses, bodies, table, shape, center);
+        let legacy = r.legacy;
+        solve_with(
+            bodies,
+            &mut contacts,
+            if legacy && !r.contacts.is_empty() {
+                80
+            } else {
+                24
+            },
+            1e-6,
+            true,
+            |b| r.sweep(b),
+        );
+        if !legacy && !r.contacts.is_empty() {
+            // A light brick between two actuated jaws needs many more local
+            // sweeps than the rest of the pile to transmit the pinch force.
+            let mut touched = vec![false; bodies.len()];
+            for &(_, b, _) in &r.contacts {
+                if b != 0 {
+                    touched[b] = true;
+                }
+            }
+            let indices: Vec<_> = contacts
+                .iter()
+                .enumerate()
+                .filter_map(|(i, c)| (touched[c.pair[0]] || touched[c.pair[1]]).then_some(i))
+                .collect();
+            let mut local: Vec<_> = indices.iter().map(|&i| contacts[i].clone()).collect();
+            solve_with(bodies, &mut local, 256, 1e-6, false, |b| r.sweep(b));
+            for (i, c) in indices.into_iter().zip(local) {
+                contacts[i].impulse = c.impulse;
+            }
+        }
+        r.integrate(dt, bodies, &corrections, !legacy);
+    } else {
+        solve(bodies, &mut contacts, 24, 1e-6);
+    }
     for (c, (key, mi, pi)) in contacts.iter().zip(slots) {
         cache.get_mut(&key).unwrap().manifolds[mi].points[pi].data = c.impulse;
     }
@@ -315,6 +424,11 @@ fn advance(
             UnitQuaternion::from_scaled_axis(bodies[i].spin * dt) * poses[i].rotation;
         poses[i].translation.vector = com.coords - poses[i].rotation * center.coords;
         assert!(com.z.is_finite() && com.z > -20., "lost brick {i}");
+    }
+    if let Some((r, _)) = robot {
+        if !r.legacy {
+            r.project_updated_geometry(poses, shape, table);
+        }
     }
     depth
 }
