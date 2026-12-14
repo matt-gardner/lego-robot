@@ -312,6 +312,8 @@ fn run(shape: &SharedShape, tape: &Value, push: bool) -> Vec<u64> {
                     &poses,
                     shape,
                     std::env::args().any(|v| v == "--original"),
+                    std::env::args().any(|v| v == "--accessible"),
+                    std::env::args().any(|v| v == "--paired"),
                 ));
             }
             if std::env::args().any(|v| v == "--targets") {

@@ -17,6 +17,27 @@ struct World {
     cache: BTreeMap<(usize, usize), Pair>,
 }
 
+impl World {
+    fn with_shape(shape: SharedShape) -> Self {
+        Self {
+            parts: vec![],
+            dt: 0.002,
+            robot: None,
+            robot_step: 0,
+            shape,
+            table: SharedShape::cuboid(400., 400., 10.),
+            poses: vec![Isometry3::translation(0., 0., -13.)],
+            bodies: vec![Body {
+                velocity: V::zeros(),
+                spin: V::zeros(),
+                inverse_mass: 0.,
+                inverse_inertia: M::zeros(),
+            }],
+            cache: BTreeMap::new(),
+        }
+    }
+}
+
 #[pymethods]
 impl World {
     #[new]
@@ -36,22 +57,11 @@ impl World {
                     .ok_or_else(|| PyValueError::new_err("degenerate hull"))?,
             ));
         }
-        Ok(Self {
-            parts: vec![],
-            dt: 0.002,
-            robot: None,
-            robot_step: 0,
-            shape: SharedShape::compound(parts),
-            table: SharedShape::cuboid(400., 400., 10.),
-            poses: vec![Isometry3::translation(0., 0., -13.)],
-            bodies: vec![Body {
-                velocity: V::zeros(),
-                spin: V::zeros(),
-                inverse_mass: 0.,
-                inverse_inertia: M::zeros(),
-            }],
-            cache: BTreeMap::new(),
-        })
+        Ok(Self::with_shape(SharedShape::compound(parts)))
+    }
+    #[staticmethod]
+    fn primitive_3001() -> Self {
+        Self::with_shape(tube::brick())
     }
     fn add(&mut self, xyz: [f64; 3], wxyz: [f64; 4]) -> PyResult<usize> {
         if !self.parts.is_empty() {
@@ -101,7 +111,7 @@ impl World {
     }
     fn step(&mut self, count: usize) -> f32 {
         let (center, inertia) = if self.parts.is_empty() {
-            let mass = self.shape.mass_properties(1.);
+            let mass = tube::mass(&self.shape);
             (
                 mass.local_com.cast(),
                 (mass.reconstruct_inverse_inertia_matrix() * mass.mass()).cast(),
@@ -186,19 +196,35 @@ impl World {
             .map(|b| (b.velocity.norm() * 0.001, b.spin.norm()))
             .collect()
     }
-    fn start_pick(&mut self, mjcf: &str) -> PyResult<()> {
+    #[pyo3(signature=(mjcf, *, accessible=false, paired=false))]
+    fn start_pick(&mut self, mjcf: &str, accessible: bool, paired: bool) -> PyResult<()> {
         if self.poses.len() != 101 || self.robot.is_some() {
             return Err(PyValueError::new_err(
                 "requires settled after-100 fixture without arm",
             ));
+        }
+        if accessible
+            && !self.poses[1..]
+                .iter()
+                .any(|p| (p.rotation * V::z()).z >= 0.999)
+        {
+            return Err(PyValueError::new_err("no upright target"));
         }
         self.robot = Some(arm::coupled::Robot::load(
             std::path::Path::new(mjcf),
             &self.poses,
             &self.shape,
             false,
+            accessible,
+            paired,
         ));
         Ok(())
+    }
+    fn pick_state(&self) -> Option<(usize, f64)> {
+        self.robot
+            .as_ref()
+            .filter(|r| r.external.is_none())
+            .map(|r| (r.target, r.slip * 0.001))
     }
     fn arm_poses(&self) -> Vec<[f64; 7]> {
         self.robot

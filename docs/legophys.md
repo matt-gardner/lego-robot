@@ -166,6 +166,11 @@ same Rust JSON conversion as the CLI. `step(n)` advances n 2 ms ticks.
 `poses()` and `arm_poses()` return `[x,y,z,w,qx,qy,qz]` in metres.
 `contacts()` and `arm_contacts()` return last narrow-phase pair IDs and
 signed gaps in metres; table=0, bricks start at 1, moving links at 0.
+`World.primitive_3001()` constructs the hollow 16-shape benchmark world.
+Use `start_pick(path, accessible=True, paired=True)` for its upright pick;
+`pick_state()` returns the one-based target and maximum relative slip in
+metres, or `None` outside a benchmark pick. Run `check_python.py PATH --primitives`
+to exercise drop and mid-grasp snapshots. Both options default to false.
 `start_pick` runs only the shared benchmark trajectory. `save()` and
 `World.restore(bytes)` are for trusted same-build snapshots, including
 cached impulses, geometry, joint state and controller phase. The smoke

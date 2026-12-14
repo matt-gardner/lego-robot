@@ -117,7 +117,14 @@ impl Robot {
             p
         })
     }
-    pub fn load(path: &Path, poses: &[Pose], brick: &SharedShape, original: bool) -> Self {
+    pub fn load(
+        path: &Path,
+        poses: &[Pose],
+        brick: &SharedShape,
+        original: bool,
+        accessible: bool,
+        paired: bool,
+    ) -> Self {
         let xml = std::fs::read_to_string(path).unwrap();
         let model = Arm::load(&xml);
         model.check_dynamics();
@@ -180,11 +187,11 @@ impl Robot {
             target,
             origin,
             wrist_goal: q[4],
-            paired: std::env::args().any(|a| a == "--paired"),
+            paired,
             hold: None,
             slip: 0.,
         };
-        if !original && std::env::args().any(|s| s == "--accessible") {
+        if !original && accessible {
             let mut best = None;
             for (i, p) in poses.iter().enumerate().skip(1) {
                 if (p.rotation * V::z()).z < 0.999 {
