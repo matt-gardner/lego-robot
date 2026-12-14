@@ -67,3 +67,21 @@ retain -2.5534/-6.8106um residuals and about5um native support overlaps. Removed
 that unsupported ideal-height assumption; now preserve/report measured residuals
 and require bit-exact baseline parity. Existing annular acceptance tests and
 all native tolerances/settings remain unchanged. Preserve failed receipt.
+
+## Broad qualification completed on the SAME checkpoint native
+
+After checkpoint001 delivery: full installed API/settlement/radius/catalog,
+option/inertia guards, annular+mixed strict-boundary and MJCF checks pass.
+Published0.5/new off/on exactly match teacher32600/163 transitions, solid2800/
+14 actual grades, fresh primitive grasp5000 and force controls6200 ticks.
+Full annular returned reports are exact across all three modes. Real self
+link4/link0 produces a nonzero row with correct typed namespace. Source40 cold
+regression and same-new-build solid/primitive snapshot continuations pass.
+Teacher four residual arrays exactly match qualified0.4 diagnostics; angular
+transport remains separately unvalidated. New0.5 target100 pass is unchanged,
+NOT a fix for old0.4 target52. Nine sampled0.5grasp intervals contain no late
+arm/body repair records; do not claim that preserved0.4 event was exercised.
+No Rust changes followed the checkpoint build; subsequent changes are Python
+checks/docs only. Broad harness initially compared contact tuples to JSON arrays;
+canonical exact digest comparison corrects representation without changing any
+native values/tolerances. Preserve receipt and all checkpoint001 artifacts.
