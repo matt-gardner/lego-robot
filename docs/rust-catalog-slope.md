@@ -4,9 +4,12 @@
 
 The explicit `--hollow-prism-family` path proposes a **piecewise planar hollow
 prism plus source-faceted supports clipped to its real ceiling**. The first
-recipe is the 3040b 2 x 1 body, not a generic slope/filename admission rule.
-It produces eight disjoint compact convex cells. The cavity is not filled;
-the support retains the original 16 facets and reaches the actual open end.
+recipes are the 3040b 2 x 1 solid-support body (eight disjoint compact cells)
+and the 3039 2 x 2 annular-support body (24 disjoint compact cells), not a generic
+slope/filename admission rule. The cavity and bore are not filled; supports
+retain the original 16 facets and reach their actual open ends. The annular
+support is intersected with both real ceiling planes, including the bore cap;
+source chord/non-disc ceiling patches are covered, never replaced by a disc.
 No material/density/friction identification is inferred from source geometry.
 Existing nominal uniform ABS 1050 kg/m³ and scalar friction 0.5 remain explicitly
 unmeasured assumptions. Flexible, rubber, metal, electrical, assembled and
@@ -77,8 +80,12 @@ force, grasp, clutch, hardware or general admission claim.
 
 A full catalog scan is deliberately not wired into this initial prism path.
 Only after representative source and actual-body checks should a justified,
-bounded source-closure cohort be expanded. 3039's real bore/annulus is next;
-3037 is the repetition holdout. Aliases never inherit runtime qualification.
+bounded source-closure cohort be expanded. The 3039 controls additionally test
+filled/narrowed/enlarged bores, missing wall sectors and bore-ceiling material,
+truncated ends, decimal attachment gaps, and all annular descendants' BFC/hash
+contracts. 3037 remains the repetition holdout. Aliases never inherit runtime
+qualification. Hash-pinned descendant BFC inversion is respected as winding,
+not as a general Boolean/material operation; unproved root inversion is rejected.
 
 No service activation is involved: these are versioned staged artifacts only.
 The parent independently validates, integrates and publishes. No canonical

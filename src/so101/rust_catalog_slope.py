@@ -2,8 +2,9 @@
 
 A proposed recipe is NEVER accepted by name or by its nominal envelope. Its
 entire original source closure is pinned and expanded and every exact facet
-must cover the actual external material boundary. This initial recipe targets
-the 2x1 solid-support body; other sizes/bores require their own source proof.
+must cover the actual external material boundary. The 2x1 solid-support and
+2x2 annular-support bodies have distinct pinned recipes and independent proofs;
+other sizes/bores still require their own source proof.
 """
 from __future__ import annotations
 
@@ -27,7 +28,19 @@ RECIPE_PINS = {**{p: CONSTRUCTIVE_PRIMITIVES[p] for p in (
     'source/ldraw/p/stud3a.dat': '91b1f54ed55b2f57dd73225da3198b5198e31f7587a5e8b7d3351b1478c8881c',
     'source/ldraw/p/2-4edge.dat': '665400f76566b161c28303cdadce40d17d979a8ff9a8a133675af2d17fbe6763',
     'source/ldraw/p/1-4cyls.dat': 'aaee6ffe6e4a191d6cad4496677132eb0349303d6e48c13c7a2240dcea1db621',
-    'source/ldraw/p/2-4cyli.dat': 'd486780f0f84893899d9eadcd13150f13a42e15e77a3cda38cdf24ded98862c6'}
+    'source/ldraw/p/2-4cyli.dat': 'd486780f0f84893899d9eadcd13150f13a42e15e77a3cda38cdf24ded98862c6',
+    'source/ldraw/parts/s/3039s01.dat': 'febe4e468e966574084aac811cbf5321670d940736fe3ab748276fa585ac9962',
+    'source/ldraw/p/stug-1x2.dat': '5842fa1baf6ea7f18fe4e355238cd733ff9bdbdc3d722be5cf8988f1c5fce414',
+    'source/ldraw/p/stud4a.dat': '29e414ab757f2a79073aa0d5d10c4c925da1fc239d20019d7615c06db612e2f6',
+    'source/ldraw/p/4-4ring3.dat': '1f2835ac308154edc2d6f479d8e742a55be981f6167b20bfa100c195bc0731dd',
+    'source/ldraw/p/2-4chrd.dat': '3b0dfcf2cb881fae0acfe1e53b703104768878636477e540d0c893fc3fd87f8f',
+    'source/ldraw/p/2-4ndis.dat': '7557eae598be3f530b840471535198e6b07b03486ffbcc18a00e862c3d25d925',
+    'source/ldraw/p/box3u4a.dat': '15463f41f9947dd75486dc7af3231b1037704f1b654c2555e3ba705817a2db75',
+    'source/ldraw/p/rect.dat': 'ffeb2dd3d9b83c38841f18f1f74800fbba9e90c5fb6badfff2a795f08a96cb71',
+    'source/ldraw/p/box4-4a.dat': '58c69e00462c0a74c1bd6d75d757d826ae13e98bd3928b0e685209003bfbee54'}
+
+SOLID_SUPPORT_2X1 = {'half_width':10,'stud_centres':(0,),'support_radii':(4,0)}
+ANNULAR_SUPPORT_2X2 = {'half_width':20,'stud_centres':(-10,10),'support_radii':(8,6)}
 
 
 def _matmul(a, b):
@@ -47,21 +60,26 @@ def exact_source_triangles(root, entry):
         if node['path'] != source and RECIPE_PINS.get(node['path']) != node['sha256']:
             raise UnsupportedPart('unknown or changed slope source descendant: '+node['path'])
     for reference in graph['references']:
-        if reference['bfc_invertnext']:
-            raise UnsupportedPart('slope recipe does not interpret BFC inversion as Boolean subtraction')
+        if reference['bfc_invertnext'] and reference['parent'] not in RECIPE_PINS:
+            raise UnsupportedPart('unproved root BFC inversion is not Boolean subtraction')
     triangles, colours = [], []
     library = root/'source/ldraw'
 
-    def walk(path, basis, origin, colour='16'):
+    def walk(path, basis, origin, colour='16', invert=False):
         rel = str(path.relative_to(root))
+        invert_next = False
         for line in path.read_text(encoding='utf-8-sig').splitlines():
             fields = line.split()
             if not fields:
                 continue
             kind = fields[0]
             if kind == '0':
-                if (fields[1:2] == ['BFC'] and fields[2:] != ['CERTIFY','CCW']):
-                    raise UnsupportedPart('unsupported slope source BFC directive')
+                if fields[1:2] == ['BFC']:
+                    if fields[2:] == ['INVERTNEXT'] and rel in RECIPE_PINS:
+                        # Orientation only, never inferred Boolean subtraction.
+                        invert_next = True
+                    elif fields[2:] != ['CERTIFY','CCW']:
+                        raise UnsupportedPart('unsupported slope source BFC directive')
                 if fields[1:2] in (['!TEXMAP'], ['!DATA']):
                     raise UnsupportedPart('unsupported slope source appearance directive')
             elif kind == '1':
@@ -75,14 +93,15 @@ def exact_source_triangles(root, entry):
                 values = tuple(F(v) for v in fields[2:14])
                 matrix = tuple(tuple(values[3+3*i+j] for j in range(3)) for i in range(3))
                 walk(child,_matmul(basis,matrix),_apply(basis,values[:3],origin),
-                     colour if fields[1] == '16' else fields[1])
+                     colour if fields[1] == '16' else fields[1], invert ^ invert_next)
+                invert_next = False
             elif kind in ('3','4'):
                 count = int(kind)
                 if len(fields) != 2+3*count:
                     raise UnsupportedPart('malformed slope source facet')
                 points = tuple(_apply(basis,tuple(F(v) for v in fields[i:i+3]),origin)
                                for i in range(2,len(fields),3))
-                if dot(basis[0],cross(basis[1],basis[2])) < 0:
+                if invert ^ (dot(basis[0],cross(basis[1],basis[2])) < 0):
                     points = tuple(reversed(points))
                 triangles.extend((points[0],points[i],points[i+1]) for i in range(1,count-1))
                 colours.extend([colour if fields[1] == '16' else fields[1]]*(count-2))
@@ -130,18 +149,36 @@ def source_profile(root):
     return tuple(reversed(points)) if area < 0 else tuple(points)
 
 
-def proposed_2x1_cells(profile):
+def proposed_slope_cells(profile,recipe):
     """Independent design hypothesis, accepted only after full source proof."""
-    outer = convex_prism([(0,-10),(20,-30),(24,-30),(24,10),(0,10)],-10,10)
-    cavity = convex_prism([(4,-10),(20,-26),(24,-26),(24,6),(4,6)],-6,6)
-    support = convex_prism([(4*x,4*z-10) for x,z in profile],4,24,axis=1)
-    cells = disjoint_hollow_prism(outer,cavity,[support])
-    stud = convex_prism([(6*x,6*z) for x,z in profile],-4,0,axis=1)
-    cells.append(stud)
+    width = recipe['half_width']
+    outer = convex_prism([(0,-10),(20,-30),(24,-30),(24,10),(0,10)],-width,width)
+    cavity = convex_prism([(4,-10),(20,-26),(24,-26),(24,6),(4,6)],4-width,width-4)
+    radius,bore = recipe['support_radii']
+    outer_support = convex_prism([(radius*x,radius*z-10) for x,z in profile],4,24,axis=1)
+    if bore:
+        inner = convex_prism([(bore*x,bore*z-10) for x,z in profile],4,24,axis=1)
+        # Partition annulus into source-facet sectors (never a filled outer
+        # disc). Exact convex difference is independent of radial triangulation.
+        blanks = outer_support.subtract(inner)
+    else:
+        blanks = [outer_support]
+    # The untrimmed mathematical support blank is not itself source material.
+    # Pre-clip it at the actual piecewise roof, including its nonflat bore cap.
+    supports = [blank.intersect(cavity) for blank in blanks]
+    if any(support is None for support in supports):
+        raise UnsupportedPart('source-clipped radial support lost a material sector')
+    cells = disjoint_hollow_prism(outer,cavity,supports)
+    for center in recipe['stud_centres']:
+        cells.append(convex_prism([(6*x+center,6*z) for x,z in profile],-4,0,axis=1))
     return cells
 
 
-def independent_source_boundary(triangles, profile):
+def proposed_2x1_cells(profile):
+    return proposed_slope_cells(profile,SOLID_SUPPORT_2X1)
+
+
+def independent_source_boundary(triangles, profile, recipe=SOLID_SUPPORT_2X1):
     """Close actual raw source joins by removing only their attachment area.
 
     This reference is built from original facets, not candidate cell faces.
@@ -149,13 +186,23 @@ def independent_source_boundary(triangles, profile):
     Their exact material footprints must be removed, not treated as voids or
     duplicate boundaries in signed moments and independent section checks.
     """
-    stud = tuple((6*x, F(0), 6*z) for x,z in profile)
-    pin = tuple((4*x, max(F(4), -4*z+4), 4*z-10) for x,z in profile)
-    attachments = {(0,1,0,0): stud,
-        (0,1,0,4): tuple(p for p in pin if p[1] == 4),
-        (0,1,1,-6): tuple(p for p in pin if p[1]+p[2] == -6)}
-    # Each half-profile includes the diameter endpoints already present in
-    # the source cycle, so no fitted or interpolated circular boundary exists.
+    attachments = {(0,1,0,0):[tuple((6*x+c,F(0),6*z) for x,z in profile)
+                                    for c in recipe['stud_centres']],
+                   (0,1,0,4):[],(0,1,1,-6):[]}
+    radius,bore = recipe['support_radii']
+    if bore:
+        footprints = [((radius*x,radius*z),(radius*u,radius*v),(bore*u,bore*v),(bore*x,bore*z))
+                      for (x,z),(u,v) in zip(profile,(*profile[1:],profile[0]))]
+    else:
+        footprints = [tuple((radius*x,radius*z) for x,z in profile)]
+    for footprint in footprints:
+        lifted = tuple((x,max(F(4),4-z),z-10) for x,z in footprint)
+        for plane in ((0,1,0,4),(0,1,1,-6)):
+            half = tuple(p for p in lifted if dot(plane[:3],p) == plane[3])
+            if len(half) >= 3:
+                attachments[plane].append(half)
+    # Diameter endpoints occur explicitly in the source profile; neither a
+    # fitted circle nor an inferred disc replaces the annular bore material.
     result = []
     for tri in triangles:
         plane = face_plane(tri)
@@ -164,8 +211,8 @@ def independent_source_boundary(triangles, profile):
         key = plane if plane in attachments else tuple(-v for v in plane)
         polygon = tuple(tuple(p[i] for i in other) for p in tri)
         if key in attachments:
-            footprint = tuple(tuple(p[i] for i in other) for p in attachments[key])
-            pieces = uncovered([polygon],[footprint])
+            footprints = [tuple(tuple(p[i] for i in other) for p in footprint) for footprint in attachments[key]]
+            pieces = uncovered([polygon],footprints)
         else:
             pieces = [polygon]
         for piece in pieces:
@@ -206,9 +253,12 @@ def source_boundary_moments(triangles):
         'density_kg_m3':1050,'measured':False,'method':'independent_exact_signed_original_source_boundary'}
 
 
-def prove_2x1_source(root,entry):
+def prove_slope_source(root,entry,*,recipe=None):
     triangles,graph,colours = exact_source_triangles(root,entry)
-    cells = proposed_2x1_cells(source_profile(root))
+    if recipe is None:
+        recipe = (ANNULAR_SUPPORT_2X2 if any(n['path'] == 'source/ldraw/parts/s/3039s01.dat'
+                   for n in graph['dependencies']) else SOLID_SUPPORT_2X1)
+    cells = proposed_slope_cells(source_profile(root),recipe)
     coverage = prove_source_faces(cells,triangles,
         attachment_planes=[(0,1,0,0),(0,1,0,4),(0,1,1,-6)])
     # Re-pin after the exact proof so no source can change unnoticed mid-read.
@@ -216,7 +266,7 @@ def prove_2x1_source(root,entry):
         if digest(within(root,node['path'])) != node['sha256']:
             raise UnsupportedPart('source changed during slope proof')
     shapes = [cell.si_shape() for cell in cells]
-    source_boundary = independent_source_boundary(triangles, source_profile(root))
+    source_boundary = independent_source_boundary(triangles, source_profile(root),recipe)
     closure = exact_surface_closure(source_boundary)
     boundary_si = np.asarray([[[float(x/2500),float(z/2500),float(-y/2500)] for x,y,z in tri]
                               for tri in source_boundary])
@@ -230,13 +280,17 @@ def prove_2x1_source(root,entry):
             or not np.allclose(tensor,moments['tensor_kg_m2'],rtol=1e-11,atol=1e-20)):
         raise UnsupportedPart('candidate COM/full tensor differs from independent source boundary')
     return {'cells':cells,'shapes':shapes,'source_triangles_ldu':triangles,
-        'source_moments':moments,'source_colours_ldraw':colours,
+        'source_moments':moments,'source_colours_ldraw':colours,'recipe':recipe,
         'reference_triangles_m':boundary_si,'reference_triangles_ldu':source_boundary,
         'source_graph':graph,'coverage':coverage,'closure':closure,'inertial':inertial,
         'material_policy':{'measured':False,'class':'intended_rigid_plastic_geometry_only',
             'density_and_friction':'existing nominal ABS policy, not material identification'},
         'bounds_m':[np.concatenate([np.asarray(s['vertices_m']) for s in shapes]).min(0).tolist(),
                     np.concatenate([np.asarray(s['vertices_m']) for s in shapes]).max(0).tolist()]}
+
+
+def prove_2x1_source(root,entry):
+    return prove_slope_source(root,entry,recipe=SOLID_SUPPORT_2X1)
 
 
 def labelled_material_probes(proof):
@@ -248,6 +302,16 @@ def labelled_material_probes(proof):
         ('clipped_support_facet_material',(0,10,-13),True),('stud_material',(0,-2,0),True),
         ('beside_stud_air',(7,-2,0),False),('back_wall',(0,10,8),True),
         ('front_wall',(0,22,-28),True)]
+    if proof['recipe']['support_radii'][1]:
+        witnesses = [('cavity_air',(0,10,0),False),('between_wall_and_tube_air',(12,10,-10),False),
+            ('side_wall',(18,10,0),True),('flat_roof',(0,2,0),True),
+            ('inclined_roof',(0,12,-20),True),('below_inclined_roof_air',(12,20,-20),False),
+            ('bore_core_air',(0,10,-10),False),('bore_flat_ceiling_material',(0,2,-10),True),
+            ('tube_wall',(7,15,-10),True),('tube_open_end',(7,23,-10),True),
+            ('below_tube_air',(7,25,-10),False),('clipped_tube_wall',(0,13,-17),True),
+            ('sloped_bore_air',(0,13,-15),False),('bore_sloped_ceiling_material',(0,7,-15),True),
+            ('stud_material',(10,-2,0),True),('between_studs_air',(0,-2,0),False),
+            ('back_wall',(0,10,8),True),('front_wall',(0,22,-28),True)]
     rows = []
     for label,point,expected in witnesses:
         candidate = any(all(dot(plane[:3],point) <= plane[3] for plane in cell.planes) for cell in proof['cells'])
@@ -267,7 +331,7 @@ def convert_hollow_prism_source(root,entry,*,maximum_samples=43):
     metadata = ' '.join(str(entry.get(k,'')) for k in ('description','family','ldraw_org','tags','decoration'))
     if re.search(r'(?i)rubber|flexible|metal|electric|assembly|assembled|sticker|tyre|tire|spring|magnet',metadata):
         raise UnsupportedPart('unsupported nonrigid/mixed-material/actual-thickness slope policy')
-    proof = prove_2x1_source(root,entry)
+    proof = prove_slope_source(root,entry)
     geometry = validate_exact_sections(proof['cells'],proof['reference_triangles_ldu'],maximum_samples=maximum_samples)
     probes = labelled_material_probes(proof)
     if probes['status'] != 'passed':

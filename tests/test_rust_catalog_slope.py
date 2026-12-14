@@ -49,7 +49,7 @@ def signed_moments(triangles):
     return volume,center,1050*volume*(np.trace(covariance)*np.eye(3)-covariance)
 
 
-def independent_CAD():
+def independent_CAD(half_width=10,support_radii=(4,0),stud_centres=(0,)):
     """Signed unpartitioned shell + linear-roof lofts, no clipping-core calls."""
     tris = []
 
@@ -69,15 +69,20 @@ def independent_CAD():
                 tri = p[[0,i,i+1]]
                 tris.append(tri if sign == 1 else tri[::-1])
 
-    for extent,profile,sign in [(10,[(0,-10),(20,-30),(24,-30),(24,10),(0,10)],1),
-                               (6,[(4,-10),(20,-26),(24,-26),(24,6),(4,6)],-1)]:
+    for extent,profile,sign in [(half_width,[(0,-10),(20,-30),(24,-30),(24,10),(0,10)],1),
+                               (half_width-4,[(4,-10),(20,-26),(24,-26),(24,6),(4,6)],-1)]:
         loft([(-extent,y,z) for y,z in profile],[(extent,y,z) for y,z in profile],sign)
     profile = [(float(F(x)),float(F(z))) for x,z in PROFILE]
     # Support halves share only the source diameter. The rear half is a
     # linear loft y=-z-6, while the front half starts at y=4.
-    for half in (profile[:9],profile[8:]+profile[:1]):
-        loft([(4*x,max(4,4-4*z),4*z-10) for x,z in half],[(4*x,24,4*z-10) for x,z in half])
-    loft([(6*x,-4,6*z) for x,z in profile],[(6*x,0,6*z) for x,z in profile])
+    for radius,sign in ((support_radii[0],1),(support_radii[1],-1)):
+        if not radius:
+            continue
+        for half in (profile[:9],profile[8:]+profile[:1]):
+            loft([(radius*x,max(4,4-radius*z),radius*z-10) for x,z in half],
+                 [(radius*x,24,radius*z-10) for x,z in half],sign)
+    for c in stud_centres:
+        loft([(6*x+c,-4,6*z) for x,z in profile],[(6*x+c,0,6*z) for x,z in profile])
     return np.array(tris) @ np.asarray(rc.FRAME).T*rc.LDU
 
 
