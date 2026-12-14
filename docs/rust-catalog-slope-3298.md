@@ -71,6 +71,33 @@ This base-body result adds **one actual canonical-XML body checked using only
 its own source**, not a source-only runtime ID. Subsequent source-only work is
 separately accounted for below; it does not inherit the base's runtime pass.
 
+## Parent independent3298 checkpoint (earlier published scope)
+
+The parent independently qualified both3298 and the source-only print3298p11
+(own532source facets/42cells) with fresh original0.4 import, mass/COM/fulltensor,
+full-bounds placement,4mm/3s uprightdrop and preview. Freshgeometry/inertial/
+material/appearance fields match helper checkpoints exactly. All86focused
+controls passed without skips, including independent nonconvex CAD/moments/
+mutations and recomputation of all26 prior slope members' exact cells/inertials.
+
+The parent also explicitly requested Rust validation for3298p02, which failed
+exact source geometry with the original unexplained-plane reason BEFORE any
+nativeimport. Its earlier geometry-only prototype receipt is unchanged; raw
+decimal source points are never snapped onto the nominal plane. At that earlier
+checkpoint the exact unique-ID union was **72actuallychecked /79individually
+Rust-requested staged source-only IDs**, **1518proof members**, **1446proved-but-
+runtime-untested**. The earlier helper78 denominator was provisional before
+this parent request: previous77 plusp11 andp02 equals79. The rejectedp02 request
+is not erased to force78, and79 does not mean79actual nativeimports. Canonical
+3298 itself does not enter the source-only count. Six slope bases and three
+source-only prints had individual actual nativechecks in that parent scope;
+no alias inherits a pass.
+
+Parent evidence: `DATA/outputs/rust-catalog-v2/parent-validation-3298-runtime001/`
+and `parent-validation-3298-evidence001/validation.json`. The wider helper cohort
+below is separate from this earlier parent qualification; its untested members
+do not acquire runtime certification from the parent result.
+
 ## Bounded3298 source-only cohort and individual print check
 
 The declared population is47: **42 source-only prints / five excluded stickers**.
@@ -123,6 +150,6 @@ No old reason, failed producer, count or measured-material fact is rewritten.
 Nominal ABS1050 kg/m³ / friction0.5 remain explicitly unmeasured assumptions.
 All prior source proof/quarantine/native artifacts stay immutable. This adds
 geometry capability only; it requires no new engine feature/material policy,
-service activation or implicit native0.5 adoption. Source proof and this one
-actual upright tabletop result remain distinct and imply no force, grasp,
-clutch, hardware or general admission claim.
+service activation or implicit native0.5 adoption. Source proof and an actual
+upright tabletop result remain distinct and imply no force, grasp, clutch,
+hardware or general admission claim.
