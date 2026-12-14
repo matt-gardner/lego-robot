@@ -8,6 +8,8 @@ use rapier3d::{
 };
 use roxmltree::Node;
 type Pose = Isometry3<f64>;
+mod dynamics;
+use dynamics::Link;
 fn values<const N: usize>(n: Node, key: &str) -> [f64; N] {
     n.attribute(key)
         .unwrap()
@@ -25,6 +27,7 @@ fn frame(n: Node) -> Pose {
     )
 }
 pub struct Arm {
+    inertials: [Link; 6],
     links: [Pose; 6],
     limits: [[f64; 2]; 6],
     pads: [(Pose, SharedShape); 2],
@@ -59,6 +62,7 @@ impl Arm {
             .find(|n| n.has_tag_name("joint"))
             .unwrap();
         Self {
+            inertials: std::array::from_fn(|i| Link::read(joints[i].parent().unwrap())),
             links: std::array::from_fn(|i| {
                 assert_eq!(values::<3>(joints[i], "axis"), [0., 0., 1.]);
                 frame(joints[i].parent().unwrap())
@@ -88,6 +92,7 @@ impl Arm {
 
 pub fn test_grasp(xml: &str, shape: SharedShape) {
     let arm = Arm::load(xml);
+    arm.check_dynamics();
     for friction in [1., 0.] {
         grasp(&arm, &shape, friction);
     }
