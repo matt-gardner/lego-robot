@@ -296,6 +296,33 @@ This is the scoped stored 14-action case, not universal physics certification.
 The remaining combined costs are now roughly model sampling **206 ms/decision**,
 physics **194 ms/decision**, and SFT **375 ms/batch** (about 187 ms amortized per
 decision). Denoising transformer spans account for ~130 ms of sampling. The next
-owned investigation is whether repeated expert projections of the fixed prefix
-within those ten denoising steps are materially redundant. No cross-decision or
-optimizer-step feature reuse, SFT change or default behavior change is assumed.
+owned investigation was whether repeated expert projections of the fixed prefix
+within those ten denoising steps were materially redundant. No cross-decision or
+optimizer-step feature reuse, SFT change or default behavior change was assumed.
+
+## Prefix projection candidate: measured and rejected as too small
+
+The first `projection-probe` failed before any optimizer update because tiny
+per-linear MPS event pairs produced an invalid timestamp ordering error. That
+receipt/log is preserved; it is a profiling failure, not a model or physics
+failure. The corrected `projection-probe-v2` used only two coarse timing events
+around a bounded replay of the actual projection group. Focused regressions
+ensure invalid timing is never reported as zero cost or a speedup, and changed
+prefix values reject the invariance claim before timing.
+
+The successful monitored v2 completed all six real updates. Actual cross layers
+1,3,...15 each performed K and V projection ten times: 16 distinct FP32 linears,
+input [1,313,320], weight [320,320]. All 80 cross-layer prefix cache/key/value
+object identities stayed stable, and first/last inputs AND outputs were bitwise
+equal for all 16 projections. A warm coarse replay of 20 complete groups took
+8.82 ms: an isolated diagnostic estimate of 4.41 ms for the ten groups in one
+sampling call. This is not an exact critical-path attribution; warm locality and
+instrumentation differ from the interleaved transformer.
+
+That estimate is only ~2% of sampler wall / ~0.7% of combined core, so the proposed
+complex KV memoization was NOT implemented. Mathematical invariance alone does
+not justify an optimization with insufficient measured materiality. The next
+measurement is actor-only same-call batching of four real history images in the
+vision encoder (~46 ms total prefix embedding), default off, with strict actual
+MPS action parity on both initial and mixed history. No SFT or image quality
+change, stale feature reuse or gain is claimed in advance.

@@ -29,6 +29,7 @@ import so101.evaluate_entity_sim as evaluation
 import so101.pathtrace_recordings as recordings
 import so101.train_entity_sim as supervised
 import so101.control_model.modeling_entity_smolvla as entity_model
+import so101.control_model.projection_probe as projection_probe
 
 
 class Recorder:
@@ -48,6 +49,10 @@ class Recorder:
         self.render_calls = []
         self.initial_observations = []
         self.same_seed_render_probes = []
+        self.projection_probe_calls = []
+        self.projection_source_observations = []
+        self.projection_layer_mapping = []
+        self.projection_replay_measurements = []
         self.decision = 0
 
     @contextmanager
@@ -83,6 +88,10 @@ class Recorder:
                 "model_config": self.model_config, "initial_parameter_sha256": self.initial_parameter_sha256,
                 "renderer_inputs": self.renderer_inputs, "render_calls": self.render_calls,
                 "initial_observations": self.initial_observations, "same_seed_render_probes": self.same_seed_render_probes,
+                "projection_probe_calls": self.projection_probe_calls,
+                "projection_source_observations": self.projection_source_observations,
+                "projection_layer_mapping": self.projection_layer_mapping,
+                "projection_replay_measurements": self.projection_replay_measurements,
                 "elapsed_s": time.perf_counter()-self.start, "import_and_cli_startup_s": self.import_and_cli_startup_s,
                 "process_peak_rss_bytes_macos": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss}
 
@@ -129,7 +138,7 @@ def run(args):
         raise RuntimeError("Combined timing requires explicit isolated native04, no old snapshot migration")
     recorder = Recorder()
     source_hashes = {str(Path(module.__file__).resolve()): hashlib.sha256(Path(module.__file__).read_bytes()).hexdigest()
-                     for module in (trainer, online, live, evaluation, recordings, entity_model)}
+                     for module in (trainer, online, live, evaluation, recordings, entity_model, projection_probe)}
     source_hashes[str(Path(__file__).resolve())] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     original_sync = torch.mps.synchronize
     original_loader = supervised.SmolVLAPolicy.from_pretrained
@@ -236,6 +245,7 @@ def run(args):
         model = controller.policy.model
         original_sample = model.sample_actions_entity
         spans = []
+        projection_work = {}
         def control_sample(*values, **kwargs):
             if args.mode == "baseline":
                 return original_sample(*values, **kwargs)
@@ -274,6 +284,46 @@ def run(args):
             return "unused_final_tracking_full_transformer"
         from contextlib import ExitStack
         with ExitStack() as stack:
+            if args.projection_detail and recorder.decision == 2:
+                vm = model.vlm_with_expert
+                layers = vm.get_model_layers([vm.get_vlm_model().text_model, vm.lm_expert])[1]
+                selected = {}
+                for index, layer in enumerate(layers):
+                    if layer is None or "cross" not in vm.attention_mode or (vm.self_attn_every_n_layers > 0 and index % vm.self_attn_every_n_layers == 0):
+                        continue
+                    selected[index] = layer
+                    expert_index = next(i for i, expert in enumerate(vm.lm_expert.layers) if expert is layer)
+                    recorder.projection_layer_mapping.append({"vlm_layer_index": index, "expert_layer_index": expert_index})
+                    for operation in ("k_proj", "v_proj"):
+                        linear = getattr(layer.self_attn, operation)
+                        original_linear = linear.forward
+                        def projection(values, _original=original_linear, _index=index, _operation=operation, _linear=linear):
+                            recorder.projection_probe_calls.append({"decision": recorder.decision, "layer": _index,
+                                "operation": _operation, "input_shape": list(values.shape), "weight_shape": list(_linear.weight.shape),
+                                "dtype": str(values.dtype), "grad_enabled": torch.is_grad_enabled(),
+                                "parameter_requires_grad_unchanged": _linear.weight.requires_grad})
+                            result = _original(values)
+                            key = (_index, _operation)
+                            entry = projection_work.setdefault(key, {"function": _original,
+                                "first_input": values, "first_output": result, "calls": 0})
+                            entry.update(last_input=values, last_output=result, calls=entry["calls"]+1)
+                            return result
+                        # Small per-linear MPS event pairs can have invalid/equal timestamps;
+                        # keep exact counts and use a coarse replay group, never invent zeros.
+                        stack.enter_context(patch.object(linear, "forward", projection))
+                original_cross = vm.forward_cross_attn_layer
+                sources = {}
+                def cross(*values, **kwargs):
+                    index = values[2]; cache = kwargs.get("past_key_values")
+                    if index in selected and cache is not None:
+                        key, value = cache.layers[index].keys, cache.layers[index].values
+                        first = sources.setdefault(index, (cache, key, value))
+                        recorder.projection_source_observations.append({"decision": recorder.decision, "layer": index,
+                            "same_cache_object": cache is first[0], "same_key_tensor_object": key is first[1],
+                            "same_value_tensor_object": value is first[2], "key_shape": list(key.shape), "value_shape": list(value.shape),
+                            "scope": "private prefix tensor identity within sampling call; no cross-call cache"})
+                    return original_cross(*values, **kwargs)
+                stack.enter_context(patch.object(vm, "forward_cross_attn_layer", cross))
             if args.sampler_detail:
                 stack.enter_context(patch.object(model, "_prefix_with_entities", gpu_timed("vision_language_entity_prefix_embedding", model._prefix_with_entities)))
                 stack.enter_context(patch.object(model.vlm_with_expert, "forward", gpu_timed(transformer_stage, model.vlm_with_expert.forward)))
@@ -282,6 +332,17 @@ def run(args):
                                 recorder.wrap("actual_policy_action_sampling", control_sample, sync=True)))
             with recorder.stage("policy_decision_total"):
                 result = original_decision(controller, loop)
+        if projection_work:
+            original_json(args.output/"projection_probe_partial.json", {"mapping": recorder.projection_layer_mapping,
+                "calls": recorder.projection_probe_calls, "sources": recorder.projection_source_observations,
+                "scope": "Counts/invariants preserved independently of optional GPU timer success"})
+            with recorder.stage("actual_prefix_projection_group_replay_diagnostic"):
+                measured = projection_probe.measure_projection_replay(projection_work,
+                    denoising_steps=model.config.num_steps)
+            recorder.projection_replay_measurements.append({"decision": recorder.decision, **measured})
+            original_json(args.output/"projection_probe.json", {"mapping": recorder.projection_layer_mapping,
+                "calls": recorder.projection_probe_calls, "sources": recorder.projection_source_observations,
+                "measurement": measured})
         for stage, first, last in spans:
             recorder.sampler_gpu_stages.append({"decision": recorder.decision, "stage": stage,
                 "gpu_elapsed_s": first.elapsed_time(last)/1000.,
@@ -355,6 +416,7 @@ if __name__ == "__main__":
     parser.add_argument("--mode", choices=["baseline", "actions-only"], default="baseline")
     parser.add_argument("--sampler-detail", action="store_true")
     parser.add_argument("--render-repeat-probe", action="store_true")
+    parser.add_argument("--projection-detail", action="store_true", help="GPU/count prefix projections only at warmup decision2; no model optimization")
     parser.add_argument("--reference-initial-run", type=Path)
     parser.add_argument("--benchmark-only-allow-unadmitted", action="store_true")
     args = parser.parse_args(); args.output_created_this_process = False
