@@ -38,7 +38,8 @@ def support_fixture(root):
     metadata = dict(tick=100, wrist=image.name, wrist_sha256=digest(image), depth=depth.name)
     metadata_path = root/'observation-000.json'
     metadata_path.write_text(json.dumps(metadata))
-    command = root/'command.json'
+    command = root/'command-001'/'command.json'
+    command.parent.mkdir()
     command.write_text(json.dumps(dict(destination_world_m=[0., 0., 0.])))
     support = dict(schema=SUPPORT_SCHEMA, source_frame='observation-000', native_tick=100,
         source_metadata_sha256=digest(metadata_path), source_wrist_sha256=digest(image), depth_sha256=digest(depth),
@@ -49,7 +50,7 @@ def support_fixture(root):
 
 
 @pytest.mark.parametrize('name,error', [('observation-000.json', 'metadata'), ('test-depth', 'depth'),
-                                      ('test-image', 'wrist image'), ('command.json', 'destination command')])
+                                      ('test-image', 'wrist image'), ('command-001/command.json', 'destination command')])
 def test_v2_rechecks_every_current_input_before_use(tmp_path, name, error):
     path, _ = support_fixture(tmp_path)
     assert validate_support(tmp_path, path, 'observation-000', 100)['schema'] == SUPPORT_SCHEMA
@@ -76,6 +77,33 @@ def test_v1_is_historical_only_and_never_rewritten(tmp_path):
     with pytest.raises(ValueError, match='legacy pixel support is historical only'):
         validate_support(tmp_path, path, 'observation-000', 100)
     assert path.read_bytes() == before
+
+
+def test_valid_old_command_same_frame_is_rejected_before_intent(tmp_path, monkeypatch):
+    from so101 import rust_camera_teacher as teacher
+
+    path, support = support_fixture(tmp_path)
+    old = tmp_path/'command-000'/'command.json'
+    old.parent.mkdir()
+    old.write_text(json.dumps(dict(command=dict(command_id='old-place', phrase='place'), destination_world_m=[.1, 0., 0.])))
+    (old.parent/'qualification.json').write_text('{}')
+    # These are genuine fresh frame/input hashes; ONLY the destination command is wrong.
+    support['frozen_destination_command'] = dict(path=str(old), sha256=digest(old))
+    path.write_text(json.dumps(support))
+    monkeypatch.setattr(teacher, '_load', lambda _: ({}, [], SimpleNamespace(tick=100), None, None))
+    with pytest.raises(ValueError, match='CURRENT open command'):
+        teacher.act(tmp_path, 'observation-000', 'hold', dict(selected_rgbd_support=path.name), 'unit test only')
+    assert not list(tmp_path.glob('decision-*'))
+    assert not (tmp_path/'teacher-events.jsonl').exists()
+
+
+def test_ambiguous_open_commands_are_not_guessed(tmp_path):
+    path, _ = support_fixture(tmp_path)
+    other = tmp_path/'command-002'/'command.json'
+    other.parent.mkdir()
+    other.write_text('{}')
+    with pytest.raises(ValueError, match='CURRENT open command'):
+        validate_support(tmp_path, path, 'observation-000', 100)
 
 
 def test_teacher_rejects_stale_pixel_support_before_decision_or_motion(tmp_path, monkeypatch):

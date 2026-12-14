@@ -55,8 +55,9 @@ of object pose/outcome; they are not robot trajectories or scripted experts.
    actual RGB-D pixel against the frozen destination; it never chooses a pixel,
    motor action or private object pose. NEW calls use support schema v2: teacher
    act rehashes required camera-metadata, wrist, depth and destination-command
-   pins before publishing intent. Missing pins, changed files and legacy v1
-   support are rejected. Historical first PLACE decision025 predates the binding
+   pins before publishing intent, and requires the destination reference to be
+   the one unambiguous CURRENT open command (not a valid older command). Missing
+   pins, changed files, wrong/ambiguous commands and legacy v1 support are rejected. Historical first PLACE decision025 predates the binding
    hook (wrapper from8004287); its manual support has tool-history provenance,
    NOT a creation-time software hash binding. Later026–028 bind support-file SHA
    underaa3e944 but predate full-input rechecks (as does initial PUSH032).

@@ -53,6 +53,10 @@ def validate_support(root, support_path, observed_frame, native_tick):
     command_path = Path(reference['path']).resolve()
     if not command_path.is_relative_to(root) or digest(command_path) != reference['sha256']:
         raise ValueError('pixel support frozen destination command hash changed')
+    pending = [p.resolve() for p in root.glob('command-*/command.json')
+               if not (p.parent/'qualification.json').exists()]
+    if len(pending) != 1 or command_path != pending[0]:
+        raise ValueError('pixel support must bind the one unambiguous CURRENT open command')
     return dict(path=str(support_path.relative_to(root)), sha256=digest(support_path), schema=SUPPORT_SCHEMA)
 
 
