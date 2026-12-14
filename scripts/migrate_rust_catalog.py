@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import importlib.metadata
 import json
@@ -21,27 +22,37 @@ from so101.rust_catalog import atomic_json, digest, inventory, staging_lock
 
 
 def conversion_worker(catalog_root, entry, solid_root, destination, maximum_samples,
-                      reconstruction_slice_m, memory_mb, source_primitive_material):
+                      reconstruction_slice_m, memory_mb, source_primitive_material, structural_family, scan):
     import resource
-    from so101.rust_catalog import convert_part
+    from so101.rust_catalog import convert_part, source_primitive_reference, structural_family_summary
     try:
         limit = memory_mb*1024*1024
         resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
-        part = convert_part(catalog_root, entry, solid_root, maximum_samples=maximum_samples,
-                            reconstruction_slice_m=reconstruction_slice_m,
-                            source_primitive_material=source_primitive_material)
-        atomic_json(destination, {"ok": True, "part": part})
+        if scan:
+            reference = source_primitive_reference(catalog_root, entry, structural_family=True)
+            summary = structural_family_summary(reference)
+            for dependency in reference["source_dependencies"]:
+                if digest(Path(catalog_root)/dependency["path"]) != dependency["sha256"]:
+                    raise RuntimeError("source dependency changed during structural proof")
+            atomic_json(destination, {"ok": True, "structure": summary})
+        else:
+            part = convert_part(catalog_root, entry, solid_root, maximum_samples=maximum_samples,
+                                reconstruction_slice_m=reconstruction_slice_m,
+                                source_primitive_material=source_primitive_material,
+                                structural_family=structural_family)
+            atomic_json(destination, {"ok": True, "part": part})
     except Exception as error:
         atomic_json(destination, {"ok": False, "error": f"{type(error).__name__}: {error}"})
 
 
-def convert_bounded(args, entry, reconstruct):
+def convert_bounded(args, entry, reconstruct, *, scan=False):
     temporary = args.output / f".worker-{entry['part_id']}.json"
     if temporary.exists():
         temporary.unlink()
     worker = multiprocessing.get_context("spawn").Process(target=conversion_worker, args=(
         args.catalog.parent, entry, args.solid_root, temporary, args.maximum_samples,
-        args.slice_m if reconstruct else None, args.memory_mb, args.source_primitive_material))
+        args.slice_m if reconstruct else None, args.memory_mb, args.source_primitive_material,
+        args.structural_family, scan))
     worker.start()
     worker.join(args.timeout_s)
     if worker.is_alive():
@@ -59,13 +70,95 @@ def convert_bounded(args, entry, reconstruct):
         temporary.unlink()
 
 
+def scan_structural_families(args, entries, fingerprint, started):
+    """All-closure inventory, followed by bounded structural proofs, never physics.
+
+    Family keys group the resulting material geometry only. Original source,
+    print, colour and license identities remain separate catalog entries.
+    """
+    from so101.rust_catalog import SourceClosureIndex
+    index = SourceClosureIndex(args.catalog.parent)
+    rows, pending = [], []
+    source_entries = [entry for entry in entries.values() if not entry.get("mjcf")]
+    for number, entry in enumerate(source_entries, 1):
+        try:
+            row = index.classify(entry)
+        except Exception as error:
+            row = {"part_id": entry["part_id"], "status": "closure_failed",
+                   "reason": f"{type(error).__name__}: {error}"}
+        rows.append(row)
+        if row["status"] == "pending":
+            pending.append((entry, row))
+        if number % 2000 == 0:
+            print(f"source closures inventoried: {number}/{len(source_entries)}", flush=True)
+
+    def publish(phase):
+        families = {}
+        for row in rows:
+            structure = row.get("structure")
+            if structure:
+                key = structure["physical_geometry_family_key"]
+                family = families.setdefault(key, {"structure": structure, "entry_ids": []})
+                family["entry_ids"].append(row["part_id"])
+        report = {"schema": "rust-catalog-structural-scan-v1", "phase": phase,
+            "configuration_fingerprint": fingerprint, "source_catalog_sha256": digest(args.catalog),
+            "total_catalog_denominator": len(entries), "source_only_denominator": len(source_entries),
+            "source_files_hashed": len(index.nodes), "source_dependency_sha256": {p: n["sha256"] for p, n in index.nodes.items()},
+            "entry_status_counts": dict(Counter(r["status"] for r in rows)),
+            "unsupported_reason_counts": dict(Counter(r["reason"] for r in rows if r["status"] not in ("pending", "structure_proved"))),
+            "unique_physical_geometry_families": len(families), "families": families, "entries": rows,
+            "rust_imports_checked": 0, "physics_checks_passed": 0, "canonical_pointer_changed": False,
+            "wall_seconds": time.monotonic()-started,
+            "limitations": ["Structural family proof is not sampled geometry or Rust physics qualification",
+                "Family grouping ignores decoration but never merges source/appearance identity",
+                "Family keys round coordinates to1pm for grouping only, not for acceptance",
+                "Unsupported means outside this restricted shell/stud/tube grammar, not impossible to convert",
+                "Actual-thickness sticker surfaces and TEXMAP appearance are not discarded"]}
+        atomic_json(args.output/"structural-scan.json", report)
+        print(json.dumps({k: report[k] for k in ("phase", "entry_status_counts", "unique_physical_geometry_families", "wall_seconds")}), flush=True)
+
+    publish("all_closures_inventoried")
+    with ThreadPoolExecutor(max_workers=args.scan_workers) as pool:
+        futures = {}
+        for entry, row in pending:
+            receipt_path = args.output/"structural-receipts"/f"{entry['part_id']}.json"
+            if receipt_path.is_file():
+                receipt = json.loads(receipt_path.read_text())
+                if receipt["fingerprint"] != fingerprint or receipt["closure_sha256"] != row["closure_sha256"]:
+                    raise RuntimeError(f"stale structural receipt {entry['part_id']}")
+                row.update(receipt["result"])
+                continue
+            if args.inventory_only:
+                continue
+            futures[pool.submit(convert_bounded, args, entry, False, scan=True)] = (row, receipt_path)
+        completed = 0
+        for future in as_completed(futures):
+            row, receipt_path = futures[future]
+            outcome = future.result()
+            result = ({"status": "structure_proved", "reason": "exact_shell_and_positive_primitive_structure_proved", "structure": outcome["structure"]}
+                      if outcome["ok"] else {"status": "structure_rejected", "reason": outcome["error"]})
+            atomic_json(receipt_path, {"fingerprint": fingerprint, "closure_sha256": row["closure_sha256"], "result": result})
+            row.update(result)
+            completed += 1
+            if completed % 50 == 0:
+                publish("bounded_structural_proofs_in_progress")
+    for path, node in index.nodes.items():
+        if digest(args.catalog.parent/path) != node["sha256"]:
+            raise RuntimeError(f"source dependency changed during scan: {path}")
+    config = json.loads((args.output/"configuration.json").read_text())
+    if digest(args.catalog) != config["source_catalog_sha256"]:
+        raise RuntimeError("canonical manifest changed during structural scan")
+    publish("complete" if not any(r["status"] == "pending" for r in rows) else "all_closures_inventoried_proofs_pending")
+    return 0
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--catalog", type=Path, required=True)
     p.add_argument("--solid-root", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True, help="New staged release directory, not canonical")
     p.add_argument("--part", action="append", default=[])
-    p.add_argument("--limit", type=int, default=6, help="Maximum parts processed, one at a time")
+    p.add_argument("--limit", type=int, default=6, help="Maximum end-to-end conversions, one at a time; structural scan covers all closures")
     p.add_argument("--maximum-samples", type=int, default=43)
     p.add_argument("--inventory-only", action="store_true")
     p.add_argument("--preview", action="store_true")
@@ -73,12 +166,21 @@ def main(argv=None):
     p.add_argument("--reconstruct", action="store_true", help="Enable bounded reconstruction for remaining canonical XMLs")
     p.add_argument("--source-primitive-material", action="store_true",
                    help="Opt in to pinned shell material references and guarded direct source-only recipes")
+    p.add_argument("--structural-family", action="store_true",
+                   help="Explicitly prove source-only rectangular hollow shell + pinned positive stud/tube family; no root whitelist")
+    p.add_argument("--scan-structural-families", action="store_true",
+                   help="Inventory all source-only closures and prove restricted family structure; no geometry/Rust admission")
+    p.add_argument("--scan-workers", type=int, default=2, help="Independent bounded CPU proof processes (1..4)")
     p.add_argument("--slice-m", type=float, default=.00005)
     p.add_argument("--timeout-s", type=float, default=120.)
     p.add_argument("--memory-mb", type=int, default=2048)
     args = p.parse_args(argv)
     if args.limit < 0 or args.maximum_samples < 3 or args.timeout_s <= 0 or args.memory_mb < 512:
         p.error("require limit >= 0, samples >= 3, timeout > 0, memory >= 512 MiB")
+    if not 1 <= args.scan_workers <= 4:
+        p.error("require scan-workers in 1..4")
+    if args.scan_structural_families and (not args.structural_family or args.part or args.rust_check or args.preview):
+        p.error("structural scan requires --structural-family and no --part/--rust-check/--preview")
     if args.output.resolve().is_relative_to(args.catalog.parent.resolve()):
         p.error("output must be outside canonical catalog")
     from so101 import rust_catalog
@@ -88,6 +190,8 @@ def main(argv=None):
         "solid_catalog_sha256": digest(args.solid_root / "catalog.json"),
         "maximum_samples": args.maximum_samples, "reconstruct": args.reconstruct,
         "source_primitive_material": args.source_primitive_material,
+        "structural_family": args.structural_family, "scan_structural_families": args.scan_structural_families,
+        "scan_workers": args.scan_workers,
         "slice_m": args.slice_m, "timeout_s": args.timeout_s, "memory_mb": args.memory_mb,
         "layered_collision_sha256": digest(Path(rust_catalog.__file__).with_name("layered_collision.py")),
         "dependencies": {key: importlib.metadata.version(key) for key in ("numpy", "scipy", "shapely", "mujoco")}}
@@ -104,6 +208,8 @@ def main(argv=None):
         else:
             atomic_json(configuration, config)
         coverage, entries = inventory(args.catalog, args.solid_root)
+        if args.scan_structural_families:
+            return scan_structural_families(args, entries, fingerprint, started)
         selected = set(args.part)
         unknown = selected - entries.keys()
         if unknown:
@@ -111,8 +217,8 @@ def main(argv=None):
         processed = 0
         for row in coverage["parts"]:
             part_id = row["part_id"]
-            row["source_only_eligible"] = bool(args.source_primitive_material and not row["canonical_xml"]
-                                                and part_id in rust_catalog.SOURCE_ONLY_PARTS)
+            row["source_only_eligible"] = bool(not row["canonical_xml"] and (args.structural_family or
+                (args.source_primitive_material and part_id in rust_catalog.SOURCE_ONLY_PARTS)))
             if row["source_only_eligible"]:
                 row.update({"migration_status": "pending", "reason": "guarded_direct_source_not_attempted"})
             row["reconstruction_eligible"] = bool(args.reconstruct and row["canonical_xml_present"])

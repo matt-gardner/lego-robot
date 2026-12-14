@@ -1,6 +1,11 @@
-# Rust catalog direct-source staging v2
+# Rust catalog direct-source staging v2: retained pinned pilot
 
-New evidence: **`DATA/outputs/rust-catalog-v2/release-004`**, where
+For the scalable opt-in structural-family decoder, full closure inventory and
+new representative Rust checks, see [rust-catalog-structural.md](rust-catalog-structural.md).
+The pinned-pilot evidence and reproduction below remain historical, immutable
+records; their configuration requires the matching pilot converter commit.
+
+Retained pinned-pilot evidence: **`DATA/outputs/rust-catalog-v2/release-004`**, where
 `DATA=/mnt/dockyard/lego-robot-data`. This release attempts only **9 / 19,447
 source-only entries**, out of **24,985 total IDs**. **Eight** pass sampled
 material/void geometry, actual Rust **0.4.0** mass/COM/tensor import, and one

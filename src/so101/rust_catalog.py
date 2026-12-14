@@ -369,12 +369,13 @@ def validate_manifest(part):
 
 
 def convert_part(catalog_root, entry, solid_root, *, maximum_samples=43, reconstruction_slice_m=None,
-                 source_primitive_material=False):
+                 source_primitive_material=False, structural_family=False):
     part_id = entry["part_id"]
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", part_id) or part_id in (".", ".."):
         raise UnsupportedPart("invalid part ID")
-    if not entry.get("mjcf") and source_primitive_material:
-        return convert_source_only(catalog_root, entry, maximum_samples=maximum_samples)
+    if not entry.get("mjcf") and (source_primitive_material or structural_family):
+        return convert_source_only(catalog_root, entry, maximum_samples=maximum_samples,
+                                   structural_family=structural_family)
     solid_root = Path(solid_root)
     source = within(catalog_root, entry.get("mjcf", f"parts/{part_id}/part.xml"))
     if not source.is_file():
@@ -758,7 +759,7 @@ def _solid_angle_winding(triangles, point):
     return float(np.sum(2*np.arctan2(numerator, denominator))/(4*np.pi))
 
 
-def source_primitive_reference(catalog_root, entry):
+def source_primitive_reference(catalog_root, entry, *, structural_family=False):
     """Defensible constructive reference for explicitly pinned shell recipes only.
 
     Recognized positive studs/tubes are closed at their planar attachment;
@@ -771,9 +772,17 @@ def source_primitive_reference(catalog_root, entry):
     from shapely.ops import unary_union
     root = Path(catalog_root)
     part_id = entry["part_id"]
-    if entry["source"]["sha256"] != CONSTRUCTIVE_ROOTS.get(part_id):
+    if not structural_family and entry["source"]["sha256"] != CONSTRUCTIVE_ROOTS.get(part_id):
         raise UnsupportedPart("no source-primitive material contract for this part/hash")
+    if structural_family and entry.get("mjcf"):
+        raise UnsupportedPart("structural-family mode is limited to direct source-only entries")
     tree = provenance_tree(root, entry)
+    if structural_family:
+        if entry.get("decoration") == "sticker":
+            raise UnsupportedPart("sticker appearance requires a separate physical-layer material contract")
+        for dependency in tree["dependencies"]:
+            if "!TEXMAP" in (root/dependency["path"]).read_text(encoding="utf-8-sig"):
+                raise UnsupportedPart("textured appearance requires a separate UV/texture preservation contract")
     hashes = {p["path"]: p["sha256"] for p in tree["dependencies"]}
     required = {path: checksum for path, checksum in CONSTRUCTIVE_PRIMITIVES.items() if path in hashes}
     # Solid-stud and cavity identities are mandatory; tube dependencies are
@@ -781,7 +790,7 @@ def source_primitive_reference(catalog_root, entry):
     # must exactly cover the proposed shell faces, including printed surfaces.
     for path in ("source/ldraw/p/stud.dat", "source/ldraw/p/box5.dat", "source/ldraw/p/4-4cyli.dat"):
         required[path] = CONSTRUCTIVE_PRIMITIVES[path]
-    if part_id in ("3001", "3020", "302021") or part_id in SOURCE_ONLY_LARGE_BRICKS:
+    if "source/ldraw/p/stud4.dat" in hashes or part_id in ("3001", "3020", "302021") or part_id in SOURCE_ONLY_LARGE_BRICKS:
         required["source/ldraw/p/stud4.dat"] = CONSTRUCTIVE_PRIMITIVES["source/ldraw/p/stud4.dat"]
     if part_id == "3001d03":
         required["source/ldraw/parts/3001.dat"] = CONSTRUCTIVE_ROOTS["3001"]
@@ -810,6 +819,8 @@ def source_primitive_reference(catalog_root, entry):
                     or not np.isclose(np.linalg.norm(basis[:, 0]), np.linalg.norm(basis[:, 2]), atol=1e-12, rtol=0)):
                 raise UnsupportedPart("noncircular/sheared radial primitive")
             tube = path.endswith("stud4.dat")
+            if len(features) >= 512:
+                raise UnsupportedPart("structural family exceeds 512 radial components")
             features.append({"primitive": path, "primitive_sha256": hashes[path],
                 "basis_m_per_ldu": basis.tolist(), "origin_m": origin.tolist(),
                 "outer_radius_ldu": 8. if tube else 6., "inner_radius_ldu": 6. if tube else 0.,
@@ -828,15 +839,21 @@ def source_primitive_reference(catalog_root, entry):
             elif fields[0] in ("3", "4"):
                 points = np.asarray(fields[2:], dtype=float).reshape(-1, 3) @ basis.T + origin
                 raw_faces.extend([points[[0, 1, 2]]] if len(points) == 3 else [points[[0, 1, 2]], points[[0, 2, 3]]])
+        if len(residual)+len(raw_faces) > 20000:
+            raise UnsupportedPart("structural family exceeds 20000 residual source triangles")
         residual.extend(raw_faces)
         if path == "source/ldraw/p/box5.dat" and negative:
             pts = np.vstack(raw_faces)
             cavities.append(np.array([pts.min(0), pts.max(0)]))
     walk(entry["source"]["path"], np.asarray(FRAME)*LDU, np.zeros(3))
-    expected_studs, expected_tubes = (1, 0) if part_id in SOURCE_ONLY_SHELLS else (8, 3)
-    if (len(features) != expected_studs+expected_tubes
-            or sum(bool(f["inner_radius_ldu"]) for f in features) != expected_tubes or len(cavities) != 1):
-        raise UnsupportedPart("constructive part layout differs from pinned stud/tube/cavity counts")
+    if structural_family:
+        if not features or all(f["inner_radius_ldu"] for f in features) or len(cavities) != 1:
+            raise UnsupportedPart("structural family requires positive studs and exactly one inverted box5 cavity")
+    else:
+        expected_studs, expected_tubes = (1, 0) if part_id in SOURCE_ONLY_SHELLS else (8, 3)
+        if (len(features) != expected_studs+expected_tubes
+                or sum(bool(f["inner_radius_ldu"]) for f in features) != expected_tubes or len(cavities) != 1):
+            raise UnsupportedPart("constructive part layout differs from pinned stud/tube/cavity counts")
     residual = np.asarray(residual)
     outer = np.array([residual.reshape(-1, 3).min(0), residual.reshape(-1, 3).max(0)])
     cavity = cavities[0]
@@ -890,7 +907,9 @@ def source_primitive_reference(catalog_root, entry):
         footprints.append((footprint, heights))
     triangles = np.concatenate([_closed_shell_triangles(faces), *[_closed_radial_primitive(profile, f) for f in features]])
     reference = {"method": "source_primitive_constructive_union_v1", "part_id": part_id,
-        "scope": "Explicit hash-pinned shell recipes only; not a universal LDraw material decoder",
+        "scope": ("Opt-in structural family: exact rectangular hollow shell plus pinned positive faceted studs/tubes; not arbitrary CSG"
+                  if structural_family else "Explicit hash-pinned shell recipes only; not a universal LDraw material decoder"),
+        "structural_family": structural_family,
         "outer_bounds_m": outer.tolist(), "cavity_bounds_m": cavity.tolist(),
         "features": features, "source_radial_profile_xz": profile.tolist(),
         "source_dependencies": tree["dependencies"],
@@ -1097,11 +1116,11 @@ def surface_edge_incidence(triangles):
         "limitation": "T-junctions and intersecting uncut attachment faces need separate source-semantic proof"}
 
 
-def convert_source_only(catalog_root, entry, *, maximum_samples=43):
+def convert_source_only(catalog_root, entry, *, maximum_samples=43, structural_family=False):
     """Direct source conversion, guarded by source closure/coverage, never alias ID."""
-    if entry["part_id"] not in SOURCE_ONLY_PARTS or entry.get("mjcf"):
+    if (not structural_family and entry["part_id"] not in SOURCE_ONLY_PARTS) or entry.get("mjcf"):
         raise UnsupportedPart("no guarded direct-source recipe for this source-only part")
-    reference = source_primitive_reference(catalog_root, entry)
+    reference = source_primitive_reference(catalog_root, entry, structural_family=structural_family)
     shapes = constructive_cells(reference)
     closure = surface_edge_incidence(reference["triangles"])
     if not closure["all_edges_incident_twice"]:
@@ -1143,3 +1162,123 @@ def convert_source_only(catalog_root, entry, *, maximum_samples=43):
             "rust_dynamics": {"status": "not_run"}}}
     validate_manifest(part)
     return part
+
+
+class SourceClosureIndex:
+    """Hash actual dependency closures once; grammar filtering is not admission.
+
+    Source-only records do not generally contain precomputed dependency hashes.
+    The index binds every observed dependency and reference occurrence through
+    a Merkle-style closure digest. Root hashes must match the source catalog.
+    """
+
+    def __init__(self, root):
+        self.root = Path(root)
+        self.nodes, self.closures, self.grammars = {}, {}, {}
+
+    def node(self, relative):
+        if relative in self.nodes:
+            return self.nodes[relative]
+        path = within(self.root, relative)
+        raw = path.read_bytes()
+        lines = raw.decode("utf-8-sig").splitlines()
+        references, negative, triangles = [], False, 0
+        for number, line in enumerate(lines, 1):
+            fields = line.split()
+            if fields[:3] == ["0", "BFC", "INVERTNEXT"]:
+                negative = True
+            elif fields[:1] == ["1"]:
+                if len(fields) < 15:
+                    raise UnsupportedPart(f"malformed LDraw reference {relative}:{number}")
+                vector(" ".join(fields[2:14]), 12)
+                name = " ".join(fields[14:]).replace("\\", "/").lower()
+                candidates = [within(self.root/"source/ldraw", f"{folder}/{name}") for folder in ("parts", "p")]
+                target = next((p for p in candidates if p.is_file()), None)
+                if target is None:
+                    raise UnsupportedPart(f"missing LDraw dependency {name}")
+                references.append({"child": str(target.relative_to(self.root)), "line": number, "negative": negative})
+                negative = False
+            elif fields[:1] in (["3"], ["4"]):
+                expected = 11 if fields[0] == "3" else 14
+                if len(fields) != expected:
+                    raise UnsupportedPart(f"malformed source face {relative}:{number}")
+                vector(" ".join(fields[2:]), expected-2)
+                triangles += 1 if fields[0] == "3" else 2
+        result = {"sha256": hashlib.sha256(raw).hexdigest(), "references": references,
+            "raw_triangles": triangles, "texmap": any("!TEXMAP" in line for line in lines)}
+        self.nodes[relative] = result
+        return result
+
+    def closure(self, path, chain=()):
+        if path in chain:
+            raise UnsupportedPart(f"cyclic LDraw dependency {path}")
+        if path in self.closures:
+            return self.closures[path]
+        node = self.node(path)
+        children = [self.closure(r["child"], (*chain, path)) for r in node["references"]]
+        result = {"sha256": hashlib.sha256(json.dumps({"source_sha256": node["sha256"],
+            "children_in_source_reference_order": [c["sha256"] for c in children]}, sort_keys=True).encode()).hexdigest(),
+            "texmap": node["texmap"] or any(c["texmap"] for c in children)}
+        self.closures[path] = result
+        return result
+
+    def grammar(self, path, negative=False):
+        key = path, negative
+        if key in self.grammars:
+            return self.grammars[key]
+        node = self.node(path)
+        if path in ("source/ldraw/p/stud.dat", "source/ldraw/p/stud4.dat"):
+            result = {"studs": int(path.endswith("/stud.dat")), "tubes": int(path.endswith("/stud4.dat")),
+                      "cavities": 0, "negative_radial": int(negative), "residual_triangles": 0}
+        else:
+            result = {"studs": 0, "tubes": 0,
+                "cavities": int(path == "source/ldraw/p/box5.dat" and negative),
+                "negative_radial": 0, "residual_triangles": node["raw_triangles"]}
+            for ref in node["references"]:
+                child = self.grammar(ref["child"], negative ^ ref["negative"])
+                for name in result:
+                    result[name] += child[name]
+        self.grammars[key] = result
+        return result
+
+    def classify(self, entry):
+        path = entry["source"]["path"]
+        closure = self.closure(path)
+        if self.node(path)["sha256"] != entry["source"]["sha256"]:
+            raise UnsupportedPart("root source hash differs from catalog")
+        grammar = self.grammar(path)
+        reason = ("unsupported_sticker_material_contract" if entry.get("decoration") == "sticker" else
+                  "unsupported_textured_appearance" if closure["texmap"] else
+                  "negative_stud_or_tube" if grammar["negative_radial"] else
+                  "no_positive_standard_stud" if not grammar["studs"] else
+                  "requires_exactly_one_inverted_box5_cavity" if grammar["cavities"] != 1 else
+                  "exceeds_512_radial_components" if grammar["studs"]+grammar["tubes"] > 512 else
+                  "exceeds_20000_residual_triangles" if grammar["residual_triangles"] > 20000 else
+                  "structural_proof_pending")
+        return {"part_id": entry["part_id"], "description": entry.get("description"),
+            "root_source_sha256": entry["source"]["sha256"], "closure_sha256": closure["sha256"],
+            "status": "pending" if reason == "structural_proof_pending" else "unsupported_grammar",
+            "reason": reason, "grammar": grammar}
+
+
+def structural_family_summary(reference):
+    """Group proved material geometry only; never merge appearance identities.
+
+    The 1pm key rounding is a grouping convention, not a geometry acceptance
+    tolerance. Admission still requires exact source-face coverage and the
+    unchanged sampled validator in a separate end-to-end conversion.
+    """
+    closure = surface_edge_incidence(reference["triangles"])
+    if not closure["all_edges_incident_twice"]:
+        raise UnsupportedPart("constructive material components are not closed")
+    cells = constructive_cells(reference)
+    canonical_cells = sorted([sorted(map(list, np.round(shape_points(cell), 12))) for cell in cells])
+    family_key = hashlib.sha256(json.dumps(canonical_cells, separators=(",", ":")).encode()).hexdigest()
+    return {"physical_geometry_family_key": family_key,
+        "family_key_coordinate_rounding_m": 1e-12,
+        "outer_bounds_m": reference["outer_bounds_m"], "cavity_bounds_m": reference["cavity_bounds_m"],
+        "positive_studs": sum(not f["inner_radius_ldu"] for f in reference["features"]),
+        "positive_tubes": sum(bool(f["inner_radius_ldu"]) for f in reference["features"]),
+        "convex_cells": len(cells), "closed_material_components": closure,
+        "shell_surface_symmetric_difference_m2": reference["shell_surface_symmetric_difference_m2"],
+        "sampled_geometry": "not_run", "rust_import": "not_run", "physical_qualification": "not_run"}

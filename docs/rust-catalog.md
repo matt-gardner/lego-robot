@@ -1,6 +1,8 @@
 # Rust catalog staging v1 (retained historical evidence)
 
-For the new guarded direct-source cohort and Rust 0.4 evidence, see
+For the opt-in structural-family decoder, full source-only closure inventory and
+Rust 0.4 evidence, see [rust-catalog-structural.md](rust-catalog-structural.md).
+The retained pinned pilot is documented in
 [rust-catalog-source-v2.md](rust-catalog-source-v2.md). V2 does not rewrite or
 aggregate the immutable v1 releases or their failures. The v1 commands and
 runtime below describe historical reproduction, not the current v2 runtime.

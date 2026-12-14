@@ -1,0 +1,188 @@
+# Opt-in structural-family LDraw conversion
+
+## Result and honest coverage
+
+The complete source-only closure inventory is
+`DATA/outputs/rust-catalog-v2/structural-scan-001/structural-scan.json`, where
+`DATA=/mnt/dockyard/lego-robot-data`:
+
+| Population | Entries |
+| --- | ---: |
+| Full catalog | 24,985 |
+| Source-only dependency closures examined | 19,447 |
+| Successfully indexed source files, including dependencies | 30,105 |
+| Proved restricted shell/stud/tube structure | **287** |
+| Distinct proved source-frame material-geometry family keys | **33** |
+| Failed exact structural proof | 658 |
+| Outside the restricted grammar/appearance contracts | 18,500 |
+| Closures with an actual missing dependency | 2 |
+
+**287 structural proofs are not 287 geometry/Rust qualifications.** The scan
+explicitly records zero Rust imports and zero physics checks. Family keys group
+proved material geometry in the retained source frame, with coordinates rounded
+to 1 pm **for grouping only**. They are not inferred LEGO design IDs, do not
+prove arbitrary rotation/translation equivalence, and never merge source or
+appearance identities. The scan lists every source-only entry, reason, closure
+hash, proved family membership, source-file hash and structural receipt.
+
+After the scan completed, six explicit representatives were converted, sampled
+on three axes, probed for material/void, actually imported into Rust 0.4.0, and
+dropped upright from 4 mm for 3 seconds. All six pass. New immutable
+`DATA/outputs/rust-catalog-v2/release-005` also reruns the previous eight checked
+parts, retaining the sticker rejection: **14 checked / 15 attempted source-only
+IDs**, spanning **9** of the scan's **33** source-frame geometry families.
+Nothing is inherited as a physical pass from a family member. The remaining
+273 structurally proved entries have not received this release's full checks.
+Of all 19,447 source-only entries, 19,433 are not admitted by this release
+(one explicitly rejected, 19,432 not attempted end-to-end).
+
+| New representative | Actual source structure | Convex cells | Nominal mass |
+| --- | --- | ---: | ---: |
+| `3003p01` | 2 x 2 brick, four studs, one hollow tube | 25 | 1.43794 g |
+| `3067ap08` | 1 x 6 brick, six studs, open cavity without tubes | 11 | 2.24214 g |
+| `302226` | 2 x 2 plate, four studs, one hollow tube | 25 | 0.726454 g |
+| `3005pt2` | 1 x 1 printed brick, includes raw non-manifold print edges | 6 | 0.481210 g |
+| `u8002a` | Older 2 x 2 brick source, no underside tube | 9 | 1.32273 g |
+| `6180p01` | Partially studded 4 x 6 plate, 12 studs and 15 hollow tubes | 257 | 3.69450 g |
+
+Each settles with approximately 5 µm terminal tabletop overlap; the separately
+recorded transient solver penetration is approximately 0.1202 mm. Their actual
+Rust body names, masses, COMs, tensors and bounds are queried, not inferred from
+successful JSON parsing. Identical default tabletop support tolerances are not
+an assertion that their geometries or inertias are identical.
+
+These are **sampled geometry plus one low-energy upright drop**, not full
+physics, grasp, clutch, impact, mixed-pile or hardware qualification. Historical
+v1 releases 004/005/007 and v2 releases 001–004 remain untouched, including the
+old Rust 0.3 `3001` failure and the actual-thickness sticker rejection. No
+canonical pointer, dashboard, engine, training or shared-checkout file changes.
+
+## Restricted structural contract, not arbitrary CSG
+
+The original `--source-primitive-material` pinned-pilot mode remains available.
+The new **explicit `--structural-family` opt-in** removes the per-print/root-ID
+whitelist, not the physical proof:
+
+1. Read the actual root file and full dependency graph. Its root SHA-256 must
+   match the source catalog. Preserve every reference occurrence and affine
+   transform; do not infer geometry from `base_part_id`, decoration or alias ID.
+2. Recognize only the known hash-pinned positive `stud.dat`/`stud4.dat` recipes
+   and their faceted radial dependencies. Reject negative radial components,
+   shears, noncircular scaling or changed known primitive identities. Never
+   promote sixteen faceted sectors to a native analytic annulus.
+3. Require exactly one actual inverted, pinned `box5.dat` cavity. This is a
+   narrow primitive grammar, **not** treating all BFC inversion as subtraction.
+   Expand all other source geometry, including all printed face patches.
+4. Prove that the residual source surfaces cover precisely an axis-aligned
+   rectangular shell minus its open underside cavity. Unexplained/nonplanar
+   surfaces or symmetric difference above 1e-16 m² fail. Stud/tube footprints
+   must lie inside their attachment faces; positive components must have
+   disjoint volumes, and tubes must terminate at the open underside.
+5. Close only these proved positive primitive attachments. Every resulting
+   material-component edge must have two incident faces. Raw source soups are
+   diagnosed separately and are never assumed to be closed material references.
+6. Build independent shell slabs, positive polygonal stud prisms and explicit
+   cavity-preserving tube sectors. Then separately apply the unchanged sampled
+   geometry validator (110 µm boundary limit, material/void and hole topology),
+   labelled probes, actual Rust mass/COM/tensor import and the bounded drop.
+
+Nominal uniform ABS density **1050 kg/m³** and scalar friction **0.5** remain
+explicit unmeasured assumptions. Disjoint convex-cell moments are integrated
+analytically; there is no claim of measured plastic composition or mass,
+including for older parts. Print/colour has zero thickness and mass. Original
+appearance triangles, face colours, licenses, authors, full dependency hashes,
+reference graph, and decoration/base metadata remain attached to each distinct
+part manifest. Original origins and SI Z-up transforms are retained.
+
+Sticker appearances require a separate physical-layer contract; they cannot
+borrow the zero-thickness print rule. In particular, `3001d03` really extends
+0.1 mm beyond the brick shell in its source. Its previous geometric rejection
+is preserved, and structural-family mode explicitly excludes the sticker
+contract. TEXMAP appearances remain unsupported until texture/UV identity can
+be preserved; they are not silently reduced to untextured triangles.
+
+## Why other closures were not admitted
+
+The exact scan reason counts are retained in the JSON report:
+
+| Reason | Entries |
+| --- | ---: |
+| No recognized positive standard stud | 11,789 |
+| Sticker physical-layer contract not supported | 4,819 |
+| Not exactly one inverted box5 cavity | 1,775 |
+| Unexplained/nonplanar residual shell surfaces | 536 |
+| TEXMAP appearance contract not supported | 95 |
+| Cavity is not the supported open underside | 92 |
+| Residual source faces do not cover the proposed shell | 28 |
+| Above 20,000 residual-triangle budget | 19 |
+| Above 512 radial-component budget | 3 |
+| Sheared/noncircular radial primitive | 2 |
+| Missing dependency closure | 2 |
+
+The missing references are `6177973fc01.dat` for `93606dyf` and
+`6177973hc01.dat` for `93606dyg`. "Unsupported" means outside this deliberately
+restricted decoder, not a finding that a part is impossible to convert.
+
+## Reproduction and bounded continuation
+
+Use the isolated numerical environment and pinned Rust 0.4 wheel documented in
+[rust-catalog-source-v2.md](rust-catalog-source-v2.md). Always choose a **new
+output directory** if converter/driver/dependency/configuration hashes change.
+
+The full structural scan uses cached actual dependency closures, then at most
+four independent CPU proof processes, each with a 120 s wall / 2 GiB virtual
+address-space limit. It does not use cloud, hardware, another engine or agents:
+
+```sh
+PYTHONPATH=src /workspace/lego-catalog-replacement-venv/bin/python scripts/migrate_rust_catalog.py \
+  --catalog "$DATA/lego-canonical/pieces/catalog.json" \
+  --solid-root outputs/solid_catalog_sample_v5 \
+  --output "$DATA/outputs/rust-catalog-v2/structural-scan-001" \
+  --structural-family --scan-structural-families --scan-workers 4
+```
+
+The scan checks **all** source-only closures, independent of the end-to-end
+`--limit`. Per-candidate structural successes and failures are checkpointed and
+hash-bound to the observed closure. The initial all-closure report and periodic
+checkpoints never report unfinished proofs as successes. Rerun the same command
+with `--inventory-only` to revalidate all source hashes and existing structural
+receipts without making new structural attempts. All source hashes are checked
+again before scan completion.
+
+The combined bounded geometry/Rust cohort was generated with:
+
+```sh
+PYTHONPATH=src /workspace/lego-catalog-replacement-venv/bin/python scripts/migrate_rust_catalog.py \
+  --catalog "$DATA/lego-canonical/pieces/catalog.json" \
+  --solid-root outputs/solid_catalog_sample_v5 \
+  --output "$DATA/outputs/rust-catalog-v2/release-005" \
+  --part 302021 --part 3024p01 --part 3005pt0 --part 3005pt1 \
+  --part 3024p02 --part 3024p03 --part 3001p01 --part 3001p02 --part 3001d03 \
+  --part 3003p01 --part 3067ap08 --part 302226 --part 3005pt2 \
+  --part u8002a --part 6180p01 --limit 15 --structural-family --rust-check --preview
+```
+
+`--limit 0` with the same conversion configuration revalidates staged hashes and
+processes zero new parts. Source/appearance family membership is not permission
+to copy another member's import/drop result. Prefer six explicitly selected
+representatives per continuation, preserving unsupported receipts and geometry
+failures rather than changing tolerances or simplifying away cavities.
+
+Full scoped verification, including all indexed source hashes, scan receipts,
+staged geometry/physics/preview hashes and real Rust 0.4 checks:
+
+```sh
+RUST_CATALOG_SOURCE="$DATA/lego-canonical/pieces" \
+RUST_CATALOG_STRUCTURAL_SCAN="$DATA/outputs/rust-catalog-v2/structural-scan-001" \
+RUST_CATALOG_STAGING="$DATA/outputs/rust-catalog-v2/release-005" \
+RUST_CATALOG_V1_REFERENCE="$DATA/outputs/rust-catalog-v1/release-007" \
+PYTHONPATH=src /workspace/lego-catalog-replacement-venv/bin/python -m pytest -q \
+  tests/test_rust_catalog.py tests/test_rust_catalog_source.py \
+  tests/test_compact_solid_collision.py tests/test_review_geometry.py
+```
+
+No service activation is required: the CLI-generated staged assets and verified
+receipts are the intended runtime surface. Canonical publication is deliberately
+not performed. Next useful work is bounded checks on the remaining proved
+families, followed by a separately justified grammar extension for common
+rejection classes—not blind root-ID or alias expansion.
