@@ -49,7 +49,8 @@ def signed_moments(triangles):
     return volume,center,1050*volume*(np.trace(covariance)*np.eye(3)-covariance)
 
 
-def independent_CAD(half_width=10,support_radii=(4,0),stud_centres=(0,),support_centres=(0,)):
+def independent_CAD(half_width=10,support_radii=(4,0),stud_centres=(0,),support_centres=(0,),
+                    *,outer_profile=None,cavity_profile=None,support_z=-10,roof_height=None):
     """Signed unpartitioned shell + linear-roof lofts, no clipping-core calls."""
     tris = []
 
@@ -69,8 +70,9 @@ def independent_CAD(half_width=10,support_radii=(4,0),stud_centres=(0,),support_
                 tri = p[[0,i,i+1]]
                 tris.append(tri if sign == 1 else tri[::-1])
 
-    for extent,profile,sign in [(half_width,[(0,-10),(20,-30),(24,-30),(24,10),(0,10)],1),
-                               (half_width-4,[(4,-10),(20,-26),(24,-26),(24,6),(4,6)],-1)]:
+    outer_profile = outer_profile or [(0,-10),(20,-30),(24,-30),(24,10),(0,10)]
+    cavity_profile = cavity_profile or [(4,-10),(20,-26),(24,-26),(24,6),(4,6)]
+    for extent,profile,sign in [(half_width,outer_profile,1),(half_width-4,cavity_profile,-1)]:
         loft([(-extent,y,z) for y,z in profile],[(extent,y,z) for y,z in profile],sign)
     profile = [(float(F(x)),float(F(z))) for x,z in PROFILE]
     # Support halves share only the source diameter. The rear half is a
@@ -80,8 +82,9 @@ def independent_CAD(half_width=10,support_radii=(4,0),stud_centres=(0,),support_
             if not radius:
                 continue
             for half in (profile[:9],profile[8:]+profile[:1]):
-                loft([(radius*x+center,max(4,4-radius*z),radius*z-10) for x,z in half],
-                     [(radius*x+center,24,radius*z-10) for x,z in half],sign)
+                loft([(radius*x+center,roof_height(radius*z+support_z) if roof_height else max(4,4-radius*z),
+                       radius*z+support_z) for x,z in half],
+                     [(radius*x+center,24,radius*z+support_z) for x,z in half],sign)
     for c in stud_centres:
         loft([(6*x+c,-4,6*z) for x,z in profile],[(6*x+c,0,6*z) for x,z in profile])
     return np.array(tris) @ np.asarray(rc.FRAME).T*rc.LDU

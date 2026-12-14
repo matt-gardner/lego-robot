@@ -46,7 +46,9 @@ RECIPE_PINS = {**{p: CONSTRUCTIVE_PRIMITIVES[p] for p in (
     'source/ldraw/p/stud4s.dat': '4cdb054167ab5b860990b20c84f7245b60b64b809a002fe909cc8e946a6708dc',
     'source/ldraw/p/4-4cyls.dat': 'eb26a554261899f82fda150ee70827a010b7d29206b5b577b2ee5831851d8f29',
     'source/ldraw/p/box2-5.dat': '8f297b754f87da1dbe19eec8704a5ce03a23b794ccd7cd015508e3758a206174',
-    'source/ldraw/p/box2-7.dat': 'e0474c5ad7fb9ff77b67883a5b1e327d028e3eb4e59921a626b4215632dd9f00'}
+    'source/ldraw/p/box2-7.dat': 'e0474c5ad7fb9ff77b67883a5b1e327d028e3eb4e59921a626b4215632dd9f00',
+    'source/ldraw/parts/3043.dat': 'a898dae958e21f8a5fdda63fec772358e7d75c4e8c2d7f227ffd26783601505d',
+    'source/ldraw/p/box4o4a.dat': 'a66f3fc32d0209b5b2432c82414997dc0910c48a074be1d96ef5ec088a2594dd'}
 
 SOLID_SUPPORT_2X1 = {'half_width':10,'stud_centres':(0,),'support_radii':(4,0)}
 ANNULAR_SUPPORT_2X2 = {'half_width':20,'stud_centres':(-10,10),'support_radii':(8,6)}
@@ -62,6 +64,11 @@ ANNULAR_SUPPORT_33_3X2 = {'half_width':20,'stud_centres':(-10,10),
     'cavity_profiles':(((4,-10),(20,-42),(24,-42),(24,6),(4,6)),
                        ((20,-46),(24,-46),(24,-42),(20,-42))),
     'ceiling_segments':((-46,-42,(0,1,0,20)),(-42,-10,(0,2,1,-2)),(-10,6,(0,1,0,4)))}
+DOUBLE_ROOF_45_2X2 = {'half_width':20,'stud_centres':(),
+    'support_origins':((0,0),),'support_radii':(8,6),
+    'outer_profile':((0,0),(20,-20),(24,-20),(24,20),(20,20)),
+    'cavity_profiles':(((4,0),(20,-16),(24,-16),(24,16),(20,16)),),
+    'ceiling_segments':((-16,0,(0,1,1,4)),(0,16,(0,1,-1,4)))}
 
 
 def _support_origins(recipe):
@@ -304,7 +311,8 @@ def prove_slope_source(root,entry,*,recipe=None):
     triangles,graph,colours = exact_source_triangles(root,entry)
     if recipe is None:
         paths = {node['path'] for node in graph['dependencies']}
-        recipe = (ANNULAR_SUPPORT_33_3X2 if 'source/ldraw/parts/s/3298s01.dat' in paths else
+        recipe = (DOUBLE_ROOF_45_2X2 if 'source/ldraw/parts/3043.dat' in paths else
+                  ANNULAR_SUPPORT_33_3X2 if 'source/ldraw/parts/s/3298s01.dat' in paths else
                   ANNULAR_SUPPORT_2X4 if 'source/ldraw/parts/s/3037s01.dat' in paths else
                   ANNULAR_SUPPORT_2X3 if 'source/ldraw/parts/s/3038s01.dat' in paths else
                   ANNULAR_SUPPORT_2X2 if 'source/ldraw/parts/s/3039s01.dat' in paths else
@@ -363,7 +371,7 @@ def labelled_material_probes(proof):
     if not proof['recipe'].get('support_centres',(0,)):
         witnesses = [(label,point,False if label in ('support_core','support_open_end','clipped_support_facet_material') else expected)
                      for label,point,expected in witnesses]
-    if proof['recipe']['support_radii'][1]:
+    if proof['recipe']['support_radii'][1] and proof['recipe']['stud_centres']:
         anchor = proof['recipe'].get('support_centres',(0,))[0]
         stud_centres = proof['recipe']['stud_centres']
         gap = (stud_centres[0]+stud_centres[1])//2
@@ -395,6 +403,19 @@ def labelled_material_probes(proof):
             ('second_clipped_wall',(0,19,-37),True),('second_sloped_bore_air',(0,19,-35),False),
             ('below_part_air',(7,25,-30),False),('stud_material',(10,-2,0),True),
             ('between_studs_air',(0,-2,0),False)]
+    if proof['recipe'] == DOUBLE_ROOF_45_2X2:
+        witnesses = [('cavity_air',(12,15,0),False),('bore_air',(0,15,0),False),
+            ('tube_wall',(7,15,0),True),('tube_actual_end',(7,23,0),True),
+            ('left_roof_material',(12,5,-3),True),('right_roof_material',(12,5,3),True),
+            ('above_roof_air',(0,2,6),False),('below_left_roof_air',(12,15,-8),False),
+            ('below_right_roof_air',(12,15,8),False),('side_wall',(18,18,0),True),
+            ('front_wall',(0,22,-18),True),('back_wall',(0,22,18),True),
+            ('bore_ridge_ceiling_material',(0,2,0),True),
+            ('left_bore_ceiling_material',(0,7,-5),True),('right_bore_ceiling_material',(0,7,5),True),
+            ('left_sloped_bore_air',(0,12,-5),False),('right_sloped_bore_air',(0,12,5),False),
+            ('left_clipped_tube_wall',(0,12,-7),True),('right_clipped_tube_wall',(0,12,7),True),
+            ('exterior_air',(22,18,0),False),('below_part_air',(7,25,0),False),
+            ('above_stud_free_ridge_air',(0,-2,0),False)]
     rows = []
     for label,point,expected in witnesses:
         candidate = any(all(dot(plane[:3],point) <= plane[3] for plane in cell.planes) for cell in proof['cells'])
