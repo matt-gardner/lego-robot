@@ -6,6 +6,16 @@ use super::*;
 thread_local! {
     static TEST_ENABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     static TEST_COUNTS: std::cell::Cell<[usize;2]> = const { std::cell::Cell::new([0,0]) };
+    static TEST_PROJECT_WARM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(super) fn project_warm_config(enabled: bool) { TEST_PROJECT_WARM.with(|v|v.set(enabled)); }
+#[cfg(test)]
+pub(super) fn project_warm_enabled() -> bool { TEST_PROJECT_WARM.with(|v|v.get()) && enabled() }
+#[cfg(test)]
+pub(super) fn projected_warm(normal: V, previous: V) -> V {
+    normal*normal.dot(&previous).max(0.)
 }
 
 pub(super) fn enabled() -> bool {
@@ -93,6 +103,16 @@ mod tests {
             assert!((x[i]-expected[i]).abs() < 1e-8);
             assert!((x[i]*slack).abs() < 1e-9);
         }
+    }
+
+    #[test]
+    fn projected_speculative_warm_start_is_the_current_admissible_cone() {
+        let n=V::new(0.6,0.8,0.);
+        let old=V::new(3.,4.,7.);
+        let projected=projected_warm(n,old);
+        assert_eq!(projected,V::new(3.,4.,0.));
+        assert_eq!(projected_warm(n,-old),V::zeros());
+        assert_eq!(projected_warm(n,projected),projected);
     }
 
     #[test]

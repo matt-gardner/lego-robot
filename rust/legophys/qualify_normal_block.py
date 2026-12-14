@@ -102,6 +102,8 @@ def replay(root, assets, initial, frames, output, episode=None):
             else:
                 raise AssertionError('older snapshot frame accepted')
     report = dict(package_version=__version__,native_sha256=sha(native.__file__),
+        source_root=str(root),source_model_sha256=sha(root/'model.xml'),
+        original_recorded_frames_digest=digest(frames),
         ticks=len(hashes),frames=len(rows),initial_reconstruction_field_errors=initial_errors,
         per_tick_digest=digest(hashes),
         per_tick_digests=hashes,observer_off_on_exact_ticks=len(hashes),

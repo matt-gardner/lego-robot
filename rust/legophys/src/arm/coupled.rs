@@ -1,6 +1,10 @@
 use super::dynamics::{jacobians, Jacobian, Q};
 use super::*;
 mod normal_block;
+#[cfg(all(test, feature = "python"))]
+mod reliability;
+#[cfg(test)]
+mod angular_block;
 use rapier3d::parry::{bounding_volume::BoundingVolume, query::ContactManifoldsWorkspace};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -109,6 +113,26 @@ pub(crate) const BRICK_KG: f64 = 0.00267006731413;
 const HALF_PI: f64 = std::f64::consts::FRAC_PI_2;
 const GRIP_HEIGHT: f64 = 96.;
 impl Robot {
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_root(&mut self, packet: &serde_json::Value, witness: &serde_json::Value) {
+        reliability::replay_root(self,packet,witness);
+    }
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_warm(enabled: bool) { normal_block::project_warm_config(enabled); }
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_warm_enabled() -> bool { normal_block::project_warm_enabled() }
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_angular(enabled: bool) { angular_block::configure(enabled); }
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_angular_enabled() -> bool { angular_block::enabled() }
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_context(step: Option<usize>, label: &str) {
+        reliability::set(step,label);
+    }
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_dump(&self, stage: &str, bodies: &[Body], pile_rows: usize, residual: Option<f64>) {
+        reliability::dump(self,stage,bodies,pile_rows,residual);
+    }
     #[cfg(all(test, feature = "python"))]
     pub(crate) fn reliability_block(enabled: bool) -> [usize;2] {
         normal_block::test_config(enabled)
@@ -595,7 +619,13 @@ impl Robot {
                         pair.gap = pair.gap.min(f64::from(pt.dist));
                         let speculative = pt.dist > 0.005;
                         if speculative {
-                            pt.data = V::zeros();
+                            #[cfg(test)]
+                            let retained = if normal_block::project_warm_enabled() {
+                                normal_block::projected_warm(normal,pt.data)
+                            } else { V::zeros() };
+                            #[cfg(not(test))]
+                            let retained = V::zeros();
+                            pt.data = retained;
                             if self.legacy {
                                 continue;
                             }
@@ -859,6 +889,10 @@ impl Robot {
                 let axial = trial.dot(&n);
                 let next = n * axial.clamp(-5. * load, 5. * load)
                     + (trial - n * axial).cap_magnitude(0.5 * load);
+                #[cfg(test)]
+                let next = if normal_block::enabled() && angular_block::enabled() {
+                    angular_block::update(r,b,self.dq,load).unwrap_or(next)
+                } else { next };
                 let change = next - r.torque;
                 b.spin += b.inverse_inertia * change;
                 self.dq -= r.spin_response.transpose() * change;

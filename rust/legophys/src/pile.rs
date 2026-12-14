@@ -936,6 +936,8 @@ fn advance_scene(
         times[0] = timing.elapsed().as_secs_f64() - times[1];
         let stage = Instant::now();
         r.prepare(*t, dt, poses, bodies, geometry);
+        #[cfg(all(test, feature = "python"))]
+        r.reliability_dump("prepared",bodies,contacts.len(),None);
         if let Some(step) = AUDIT.with(|a| a.get()) {
             r.audit(step, "warm");
         }
@@ -996,7 +998,11 @@ fn advance_scene(
             } else {
                 256
             };
+            #[cfg(all(test, feature = "python"))]
+            r.reliability_dump("pre_local",bodies,local.len(),None);
             let residual = solve_with(bodies, &mut local, limit, 1e-6, false, |b| r.sweep(b));
+            #[cfg(all(test, feature = "python"))]
+            r.reliability_dump("post_local",bodies,local.len(),Some(residual));
             if let Some(step) = AUDIT.with(|a| a.get()) {
                 r.audit_slip(step, bodies, residual);
             }

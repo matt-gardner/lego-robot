@@ -86,11 +86,17 @@ fn target52_same_transition_counterfactual() {
     original.step(1280); // Immediately BEFORE the previously measured burst.
     let snapshot = bincode::serialize(&original).unwrap(); // This exact test native only.
     let mut intervention: World = bincode::deserialize(&snapshot).unwrap();
-    original.step(5000-1280);
+    arm::coupled::Robot::reliability_context(Some(1280),"baseline");
+    original.step(1);
+    arm::coupled::Robot::reliability_context(None,"");
+    original.step(5000-1281);
     let before_slip = original.pick_state().unwrap().1;
     assert_eq!(before_slip, 0.00024635767404602494); // Existing05 cold task exactly.
     arm::coupled::Robot::reliability_block(true);
-    intervention.step(5000-1280);
+    arm::coupled::Robot::reliability_context(Some(1280),"normal_block");
+    intervention.step(1);
+    arm::coupled::Robot::reliability_context(None,"");
+    intervention.step(5000-1281);
     let lift = intervention.poses()[51][2]-start_z;
     let slip = intervention.pick_state().unwrap().1;
     let depth = intervention.arm_depth();
@@ -100,7 +106,41 @@ fn target52_same_transition_counterfactual() {
         "same_native_snapshot_only":true,"prefix_ticks":1280,"suffix_ticks":3720,
         "old05_cold_slip_exact":before_slip,"intervention_slip_m":slip,
         "intervention_lift_m":lift,"intervention_arm_peak_depth_m":depth,
-        "normal_block_attempted_accepted":counts,"passed":passed
+        "normal_block_attempted_accepted":counts,"passed":passed,
+        "test_only_angular_block":arm::coupled::Robot::reliability_angular_enabled(),
+        "test_only_projected_warm":arm::coupled::Robot::reliability_warm_enabled()
     }));
     assert!(passed,"predeclared same-state normal-block intervention failed physical gates");
+}
+
+#[test]
+#[ignore = "test-only exact original angular-VI block, same physical initial state"]
+fn target52_angular_full_cold() {
+    arm::coupled::Robot::reliability_angular(true);
+    target52_cold_initial_qualification();
+}
+
+#[test]
+#[ignore = "test-only angular-VI block, same unchanged05 prefix and same-state transition"]
+fn target52_angular_same_transition() {
+    arm::coupled::Robot::reliability_angular(true);
+    target52_same_transition_counterfactual();
+}
+
+#[test]
+#[ignore = "test-only current normal-only cache projection plus normal block, same1280 prefix"]
+fn target52_projected_warm_same_transition() {
+    arm::coupled::Robot::reliability_warm(true);
+    target52_same_transition_counterfactual();
+}
+
+#[test]
+#[ignore = "lossless numeric root; set LEGOPHYS_TARGET52_ROOT_SOURCE and ROOT_WITNESS paths"]
+fn target52_original_root_one_native_sweep() {
+    let source=std::env::var("LEGOPHYS_TARGET52_ROOT_SOURCE").unwrap();
+    let witness=std::env::var("LEGOPHYS_TARGET52_ROOT_WITNESS").unwrap();
+    let source:serde_json::Value=serde_json::from_str(&std::fs::read_to_string(source).unwrap()).unwrap();
+    let witness:serde_json::Value=serde_json::from_str(&std::fs::read_to_string(witness).unwrap()).unwrap();
+    let (mut storage,_) = initial_world();
+    storage.robot.as_mut().unwrap().reliability_root(&source,&witness);
 }
