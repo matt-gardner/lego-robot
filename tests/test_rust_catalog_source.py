@@ -297,7 +297,9 @@ def test_base_alias_and_print_label_are_not_geometry_authority(source_catalog):
                                           ("3002p11", 43), ("302101", 43), ("3066p01", 9),
                                           ("772p01", 7), ("60235p01", 56), ("6179p01", 153),
                                           ("42534", 853), ("700", 1037), ("92538", 169),
-                                          ("383201", 169), ("4243824", 165), ("303223", 269)])
+                                          ("383201", 169), ("4243824", 165), ("303223", 269),
+                                          ("4181142", 97), ("379501", 97), ("u8001a", 7),
+                                          ("u8003a", 11), ("u8004a", 13), ("6178p01", 907)])
 def test_actual_structural_family_representative_geometry_and_rust04(source_catalog, part_id, cells):
     legophys = pytest.importorskip("legophys")
     assert legophys.__version__ == "0.4.0"
