@@ -16,7 +16,11 @@ def rows(count=10):
 def measurements(count=10):
     return dict(positions_m=[[0., 0., 0.]]*(count+1), table_gap_m=[0.]*(count+1),
         speeds_m_s=[0.]*(count+1), final_visible_target_pixels=100,
-        final_visible_box_xyxy=[200, 200, 220, 220], camera_translation_m=.01)
+        final_visible_box_xyxy=[310, 230, 330, 250], camera_translation_m=.01,
+        initial_visible_target_pixels=100, initial_visible_box_xyxy=[500, 300, 520, 320])
+
+
+VIEW_GOAL = dict(center_uv=[.5, .5], maximum_normalized_radius=.08, minimum_visible_pixels=100)
 
 
 def test_exact_history_and_full50_no_bootstrap():
@@ -37,12 +41,15 @@ def test_mask_includes_previous_command_for_oldest_history_state():
 
 def test_view_requires_actual_visibility_camera_motion_and_lm_confirmation():
     r, m = rows(), measurements()
-    assert completion('view', r, m, None, True)['status'] == 'success'
+    assert completion('view', r, m, None, True, VIEW_GOAL)['status'] == 'success'
+    assert completion('view', r, m, None, True)['status'] == 'failed'
+    already_satisfied = {**m, 'initial_visible_box_xyxy': m['final_visible_box_xyxy']}
+    assert completion('view', r, already_satisfied, None, True, VIEW_GOAL)['status'] == 'failed'
     assert completion('view', r, m, None, False)['status'] == 'failed'
     for key, value in [('final_visible_target_pixels', 0), ('final_visible_box_xyxy', None),
                        ('camera_translation_m', 0.)]:
         bad = {**m, key: value}
-        assert completion('view', r, bad, None, True)['status'] == 'failed'
+        assert completion('view', r, bad, None, True, VIEW_GOAL)['status'] == 'failed'
     result = completion('view', r, m, None, True)
     assert result['calibrated_force_grade'] == 'unresolved'
     assert result['generic_full_task_force_grade'] is False
@@ -54,7 +61,7 @@ def test_every_native_tick_safety_is_mandatory():
                        ('substep_max_static_overlap_m', .0004)]:
         bad = deepcopy(r)
         bad[0]['diagnostics'][key] = value
-        assert completion('view', bad, measurements(), None, True)['status'] == 'failed'
+        assert completion('view', bad, measurements(), None, True, VIEW_GOAL)['status'] == 'failed'
 
 
 def test_grasp_no_lift_is_failure_not_hold_success():

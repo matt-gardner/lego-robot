@@ -41,7 +41,7 @@ def load(path):
     return json.loads(Path(path).read_text())
 
 
-def prepare(root: Path, data_root: Path, seed: int, part_id: str = '3005'):
+def prepare(root: Path, data_root: Path, seed: int, part_id: str = '3005', standby_offset_m=(0., 0., 0.)):
     """Fresh independent world; no historical snapshot or command tape is used."""
     import mujoco as mj
     from legophys.mjcf_scene import load as load_world
@@ -55,14 +55,17 @@ def prepare(root: Path, data_root: Path, seed: int, part_id: str = '3005'):
     if digest(template) != TEMPLATE_SHA:
         raise ValueError('source robot template changed')
     part = load(part_path)
+    offset = np.asarray(standby_offset_m, dtype=float)
+    if offset.shape != (3,) or not np.isfinite(offset).all() or np.linalg.norm(offset) > .08:
+        raise ValueError('fixed independent reset offset must be finite and within80mm')
     family = hashlib.sha256(canonical(dict(schema=SCHEMA, seed=seed,
-        template=TEMPLATE_SHA, part=digest(part_path))).encode()).hexdigest()
+        template=TEMPLATE_SHA, part=digest(part_path), standby_offset_m=offset.tolist())).encode()).hexdigest()
     split = family_split([dict(episode_id='scene', family_id=family)])
     split = 'validation' if split['episodes']['validation'] else 'train'
     root.mkdir(parents=True, exist_ok=False, mode=0o755)
     write_new(root/'family-freeze.json', dict(schema=SCHEMA, family_id=family,
         seed=seed, part_id=part_id, part_sha256=digest(part_path), split=split,
-        frozen_before_world_initialization=True, rubric=RUBRIC,
+        standby_offset_m=offset.tolist(), frozen_before_world_initialization=True, rubric=RUBRIC,
         selection='consecutive caller-selected seed; no outcome-based split selection'))
     tree = ET.parse(template)
     tree.find('compiler').set('meshdir', str(assets))
@@ -93,6 +96,26 @@ def prepare(root: Path, data_root: Path, seed: int, part_id: str = '3005'):
     state.qpos[:6] = STANDBY
     mj.mj_kinematics(model, state)
     mj.mj_fwdPosition(model, state)
+    if np.any(offset):
+        from scipy.optimize import least_squares
+
+        tips = [model.geom(name).id for name in ('fixed_jaw_sph_tip2', 'fixed_jaw_sph_tip3')]
+        desired = state.geom_xpos[tips].mean(0)+offset
+        rotation = state.xmat[model.body('gripper').id].reshape(3, 3).copy()
+        def residual(arm):
+            state.qpos[:5] = arm
+            mj.mj_kinematics(model, state)
+            mj.mj_fwdPosition(model, state)
+            return np.r_[(state.geom_xpos[tips].mean(0)-desired)*100.,
+                (state.xmat[model.body('gripper').id].reshape(3, 3)-rotation).ravel()]
+        fit = least_squares(residual, STANDBY[:5],
+            bounds=(model.jnt_range[:5, 0]+1e-5, model.jnt_range[:5, 1]-1e-5), max_nfev=200)
+        if not fit.success or np.linalg.norm(residual(fit.x)[:3]) > .05:
+            raise ValueError('independent fixed reset cannot be reached accurately')
+    from so101.robot_table_clearance import robot_table_clearance
+    clearance = robot_table_clearance(model, state)['minimum_clearance_m']
+    if clearance < .0005:
+        raise ValueError('independent reset violates whole-arm table clearance')
     world, _, _, _ = load_world(xml, assets, state.qpos.copy())
     if world.tick != 0:
         raise ValueError('initialization advanced physical time')
@@ -110,6 +133,7 @@ def prepare(root: Path, data_root: Path, seed: int, part_id: str = '3005'):
         source_part_manifest=str(part_path), source_part_manifest_sha256=digest(part_path),
         source_robot_template=str(template), source_robot_template_sha256=TEMPLATE_SHA,
         source_usage='geometry only; fixed independent standby; no scripted or replayed task commands',
+        standby_offset_m=offset.tolist(), initial_robot_table_clearance_m=clearance,
         initial_command_status='unknown; never use measured initial state as previous command',
         side_review_camera=side, scene_assets=visuals['assets'], camera_contract=visuals['camera'],
         decision_limit=128, collection_contract=SCHEMA, motor_limits_unchanged=True,
@@ -161,6 +185,10 @@ def begin(root: Path, command: dict, max_decisions: int = 64):
         grouping='prospective complete command, multiple separately inspected bounded LM decisions',
         prior_commands='only actual preceding rows within this command; no bootstrap/padding',
         destination_world_m=None, review_images_are_training_inputs=False)
+    if command.phrase == 'view':
+        record['view_goal'] = dict(version='acquire-centered-target-v1',
+            center_uv=[.5, .5], maximum_normalized_radius=.08,
+            minimum_visible_pixels=100, must_initially_fail=True)
     # Destination is a visually selected RGB-D region, frozen before motor action.
     destinations = [e for e in command.entities if e.role == 'destination']
     if destinations:
@@ -256,25 +284,38 @@ def geometry_measurements(root, rows, scene, command):
         speeds.append(float(np.linalg.norm(state['body_velocities_m_s_rad_s'][target][:3])))
         gaps.append(plane_clearance(vertices, table_plane(model, data)))
         camera_positions.append(data.cam_xpos[model.camera('wrist_cam').id].copy())
+    visibility = []
     renderer = mj.Renderer(model, height=480, width=640)
     try:
         renderer.enable_segmentation_rendering()
-        renderer.update_scene(data, camera='wrist_cam')
-        segmentation = renderer.render()
-        mask = np.isin(segmentation[:, :, 0], geoms) & (segmentation[:, :, 1] == mj.mjtObj.mjOBJ_GEOM)
-        y, x = np.where(mask)
-        box = [int(x.min()), int(y.min()), int(x.max())+1, int(y.max())+1] if len(x) else None
+        for state in (states[0], states[-1]):
+            apply_state(model, data, state, mapping)
+            renderer.update_scene(data, camera='wrist_cam')
+            segmentation = renderer.render()
+            mask = np.isin(segmentation[:, :, 0], geoms) & (segmentation[:, :, 1] == mj.mjtObj.mjOBJ_GEOM)
+            y, x = np.where(mask)
+            box = [int(x.min()), int(y.min()), int(x.max())+1, int(y.max())+1] if len(x) else None
+            visibility.append(dict(pixels=int(mask.sum()), box_xyxy=box))
     finally:
         renderer.close()
     return dict(positions_m=positions, table_gap_m=gaps, speeds_m_s=speeds,
-        final_visible_target_pixels=int(mask.sum()), final_visible_box_xyxy=box,
+        initial_visible_target_pixels=visibility[0]['pixels'], initial_visible_box_xyxy=visibility[0]['box_xyxy'],
+        final_visible_target_pixels=visibility[1]['pixels'], final_visible_box_xyxy=visibility[1]['box_xyxy'],
         camera_translation_m=float(np.linalg.norm(camera_positions[-1]-camera_positions[0])),
         table_plane=table_plane(model, data),
         scope='actual state endpoints exact compiled cells and transformed compiled table plane; final actual raster segmentation; NOT calibrated force',
         position_sampling='10Hz state endpoints; cold overlap guards additionally check EVERY native tick')
 
 
-def completion(phrase, rows, measurements, destination, visually_confirmed):
+def view_goal_met(measurements, prefix, goal):
+    box = measurements[f'{prefix}_visible_box_xyxy']
+    if not box or measurements[f'{prefix}_visible_target_pixels'] < goal['minimum_visible_pixels']:
+        return False
+    center = (np.asarray(box[:2])+np.asarray(box[2:]))/[1280, 960]
+    return bool(np.linalg.norm(center-np.asarray(goal['center_uv'])) <= goal['maximum_normalized_radius'])
+
+
+def completion(phrase, rows, measurements, destination, visually_confirmed, view_goal=None):
     """Three-valued checks: missing evidence is unresolved, never waived."""
     r = RUBRIC
     safe = all(row['diagnostics']['all_native_ticks_checked'] and
@@ -290,7 +331,10 @@ def completion(phrase, rows, measurements, destination, visually_confirmed):
         checks.update(target_visible=measurements['final_visible_target_pixels'] >= r['view_min_pixels'],
             target_inside_image=bool(box and box[0] >= r['view_border_px'] and box[1] >= r['view_border_px'] and
                 box[2] <= 640-r['view_border_px'] and box[3] <= 480-r['view_border_px']),
-            active_camera_motion=measurements['camera_translation_m'] >= r['view_camera_translation_m'])
+            active_camera_motion=measurements['camera_translation_m'] >= r['view_camera_translation_m'],
+            prospective_goal_frozen=view_goal is not None,
+            meaningful_goal_initially_unmet=(not view_goal_met(measurements, 'initial', view_goal)) if view_goal else None,
+            requested_framing_achieved=view_goal_met(measurements, 'final', view_goal) if view_goal else None)
     elif phrase == 'grasp':
         relative = [e['relative_position_m'] for row in rows if row['post']['time_s'] > times[-1]-1.
                     for e in row['diagnostics']['tick_evidence']]
@@ -347,7 +391,7 @@ def finish(root: Path, folder: Path, terminal_frame: str, reason: str, visually_
         raise ValueError('no actual state/action transitions')
     measurements = geometry_measurements(root, rows, scene, record)
     result = completion(record['command']['phrase'], rows, measurements,
-                        record['destination_world_m'], visually_confirmed)
+                        record['destination_world_m'], visually_confirmed, record.get('view_goal'))
     if any(e['status'] != 'completed' for e in selected):
         result['status'] = 'failed'
         result['checks']['all_decisions_completed'] = False
@@ -375,6 +419,7 @@ def main(argv=None):
     p.add_argument('--data-root', type=Path, default=Path('/mnt/dockyard/lego-robot-data'))
     p.add_argument('--seed', type=int, required=True)
     p.add_argument('--part-id', default='3005')
+    p.add_argument('--standby-offset-m', type=float, nargs=3, default=(0., 0., 0.))
     p = sub.add_parser('begin')
     p.add_argument('--command', type=Path, required=True)
     p.add_argument('--max-decisions', type=int, default=64)
@@ -390,7 +435,7 @@ def main(argv=None):
     p.add_argument('--visually-confirmed', action='store_true')
     args = parser.parse_args(argv)
     if args.operation == 'prepare':
-        result = prepare(args.root, args.data_root, args.seed, args.part_id)
+        result = prepare(args.root, args.data_root, args.seed, args.part_id, args.standby_offset_m)
     elif args.operation == 'begin':
         result = begin(args.root, load(args.command), args.max_decisions)
     elif args.operation == 'act':
