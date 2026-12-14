@@ -43,6 +43,27 @@ def feature_bound(poses):
     return best*1000
 
 
+def check_insertion(p):
+    assert np.isnan(p[499, 40]).all()
+    wall, tube = p[500, [38, 40]]
+    model = mujoco.MjModel.from_xml_path(str(MODEL))
+    box_id = model.geom("box_2").id
+    tube_id = model.geom("tube_1").id
+    # Test a point strictly in the annular material, not the outer hull.
+    point = np.array([10.64745201, 0.91159083, -6.8])
+    local = point - model.geom_pos[tube_id]*1000
+    radial = np.linalg.norm(local[:2])
+    outer, half = model.geom_size[tube_id, :2]*1000
+    inner = model.geom_user[tube_id, 0]*1000
+    tube_clearance = min(radial-inner, outer-radial, half-abs(local[2]))
+    xyz = (tube[:3]-wall[:3])*1000 + rotation(tube[3:]) @ point
+    box = rotation(model.geom_quat[box_id]).T @ (
+        rotation(wall[3:]).T @ xyz - model.geom_pos[box_id]*1000)
+    wall_clearance = np.min(model.geom_size[box_id]*1000 - np.abs(box))
+    print("insertion interior margins mm", tube_clearance, wall_clearance)
+    assert tube_clearance > 0.399 and wall_clearance > 0.799
+
+
 def audit(folder):
     trace = np.load(folder / "poses.npz")
     p = trace["xyz_m_wxyz"]
@@ -61,6 +82,7 @@ def audit(folder):
     if mixed:
         assert np.isfinite(p).all() and (p[0, :, 2]-hold[0, :, 2]).min() > 0.04
         return
+    check_insertion(p)
     tick = 1466
     world = World.primitive_3001()
     previous = 0

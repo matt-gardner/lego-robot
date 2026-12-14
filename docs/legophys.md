@@ -439,7 +439,11 @@ depth divergence from `979265a` is exactly tick 1466.
 The corrected video reports 4.596 mm at 1.000 s on insertion of 41 against
 39 (wall 1 / tube 5, zero-based). The same depth occurs cold. The fixed
 spawn tape does not guarantee clearance in an independently evolving pile;
-this metric is pre-integration and not an independent material-depth proof.
+this metric is pre-integration. `check_demo.py` independently confirms
+material overlap: the point (10.64745201, 0.91159083, -6.8) mm in body
+41 is 0.400 mm inside its annular wall and 0.7996 mm inside body 39's
+box. Thus separating these parts by translation requires at least 1.198
+mm, without implying that the reported 4.596 mm is the minimum.
 Video hold drift/depth 0.00436/0.00619 mm; separate 10 s sampled benchmark
 drift/depth 0.00383/0.00608 mm, 5.30 s wall. Paired upright, matched, and
 solid lifts 65.12/64.94/65.00 mm with 0.04842/0.04385/0.05606 mm slip.
