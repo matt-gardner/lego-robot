@@ -647,6 +647,37 @@ Torch/rendering; it records the grading source hash and separate grade digest.
 No policy forward/backward or image collection is substituted by this native
 replay. The training owner must remeasure the actual combined Mac loop separately.
 
+### Earlier exact-bounds rejection (separate 0.4 performance increment)
+
+After the cache-only candidate, a separate increment moves the **existing exact
+transformed-vertex AABB comparison** ahead of normal/edge allocation and rotation.
+It still transforms every original vertex and computes the same min/max, then
+uses the identical predicate and prediction margin already used by `pair_axis`.
+There is no approximate bounding box, added epsilon, new collision threshold,
+fewer vertices, merged hull, contact clamp or quality setting. Original child
+indices are retained when inactive leaves are skipped, so feature/warm-cache
+identity and contact order do not change. Unsupported geometry still rejects the
+entire specialized producer instead of being hidden by culling a distant leaf.
+
+On the same Linux 20-part, 14-action tape, native step wall time was 2.144 s
+versus the original first 4.487 s (about **2.1x simulation-component speedup**)
+and 3.109 s for the final cache-only replay. This remains neither a Mac nor a
+whole-training-pipeline claim. Full physical/cached-and-cold-contact records
+matched at all 2800 ticks, with all 14 actual retained-lift grade dictionaries
+identical. The unchanged scene/tape has no task-learning claim.
+
+Optional inner counters show why: 5.156 million of 6.679 million exact-bounds
+leaf tests reject before normal/edge preparation. Fully prepared polyhedra drop
+from 6.846 million to 1.690 million and SAT pair invocations from 13.692 million
+to 3.379 million. **Clipping calls remain exactly 1,524,833 and Parry fallback
+calls exactly 19,962**, not a reduced-quality contact budget. Dynamic preparation
+falls from the instrumented original 2.105 s to 0.367 s. New counters distinguish
+points transformed for bounds from points in fully prepared retained polyhedra.
+The 32 release Rust tests cover boundary/prediction cases, culled child IDs,
+warm-row matching, unsupported leaves, cache identity/COW and the exact cold-source
+regression. Installed-wheel API/source checks additionally verify reset/restore,
+failed-reset atomicity and saved warm continuation with derived caches rebuilt.
+
 Legacy APIs are retained unchanged:
 
 * `step(n)` returns the maximum pile depth encountered during those n

@@ -153,7 +153,7 @@ pub(crate) fn generate_cached(
         return None;
     }
     let mut a = Vec::new();
-    let mut b = Vec::new();
+    let b;
     {
         let _stage = crate::narrow_profile::Span::new(1);
         leaves(first, &Isometry3::identity(), true, &mut a).ok()?;
@@ -161,21 +161,25 @@ pub(crate) fn generate_cached(
     {
         let _stage = crate::narrow_profile::Span::new(2);
         if let Some(prepared) = prepared {
-            b = prepared.place(second, relative).ok()?;
+            b = prepared
+                .place_candidates(second, relative, &a, prediction)
+                .ok()?;
         } else {
-            leaves(second, relative, false, &mut b).ok()?;
+            let mut all = Vec::new();
+            leaves(second, relative, false, &mut all).ok()?;
+            b = all.into_iter().enumerate().collect();
         }
     }
     if crate::narrow_profile::enabled() {
         let sizes = b
             .iter()
-            .map(|p| p.profile_sizes())
+            .map(|(_, p)| p.profile_sizes())
             .fold((0, 0, 0), |(x, y, z), (a, b, c)| (x + a, y + b, z + c));
         crate::narrow_profile::polys(a.len(), b.len(), sizes.0, sizes.1, sizes.2);
     }
     let mut output = Vec::new();
     for (ia, first_part) in a.iter().enumerate() {
-        for (ib, second_part) in b.iter().enumerate() {
+        for (ib, second_part) in &b {
             let axis = {
                 let _stage = crate::narrow_profile::Span::new(3);
                 pair_axis(first_part, second_part, prediction)
@@ -187,7 +191,7 @@ pub(crate) fn generate_cached(
                 let _stage = crate::narrow_profile::Span::new(4);
                 patch(first_part, second_part, normal, prediction)?
             };
-            let mut manifold = ContactManifold::with_data(ia as u32, ib as u32, ());
+            let mut manifold = ContactManifold::with_data(ia as u32, *ib as u32, ());
             manifold.local_n1 = (first_part.pose.rotation.inverse() * normal).cast();
             manifold.local_n2 = (second_part.pose.rotation.inverse() * (-normal)).cast();
             manifold.subshape_pos1 = first.as_compound().map(|_| first_part.pose.cast());
@@ -213,6 +217,75 @@ pub(crate) fn generate_cached(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn early_exact_bounds_preserve_child_ids_thresholds_and_warm_rows() {
+        let table = SharedShape::cuboid(10., 10., 1.);
+        let block = SharedShape::cuboid(1., 1., 1.);
+        let body = SharedShape::compound(vec![
+            (Isometry3::translation(0., 0., 30.), block.clone()),
+            (Isometry3::translation(0., 0., 1.9), block.clone()),
+            (Isometry3::translation(0., 0., 40.), block.clone()),
+            (Isometry3::translation(4., 0., 1.9), block.clone()),
+        ]);
+        let cache = crate::cold_static::GeometryCache::default();
+        let mut previous = generate(&table, &body, &Isometry3::identity(), 0.02, &[]).unwrap();
+        assert_eq!(
+            previous.iter().map(|m| m.subshape2).collect::<Vec<_>>(),
+            vec![1, 3]
+        );
+        for m in &mut previous {
+            for p in &mut m.points {
+                p.data = V::repeat(m.subshape2 as f64 + 1.);
+            }
+        }
+        for pose in [
+            Isometry3::identity(),
+            Isometry3::translation(0.000123, -0.00017, -0.00001),
+            Isometry3::translation(0., 0., 100.),
+        ] {
+            let plain = generate(&table, &body, &pose, 0.02, &previous);
+            let early = generate_cached(&table, &body, &pose, 0.02, &previous, Some(&cache));
+            assert_eq!(format!("{plain:?}"), format!("{early:?}"));
+        }
+        let near = crate::cold_static::GeometryCache::default();
+        for gap in [0., 0.02, 0.0200000001, -0.01, -0.05] {
+            let pose = Isometry3::translation(0., 0., 2. + gap);
+            assert_eq!(
+                format!("{:?}", generate(&table, &block, &pose, 0.02, &[])),
+                format!(
+                    "{:?}",
+                    generate_cached(&table, &block, &pose, 0.02, &[], Some(&near))
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn early_culling_does_not_hide_unsupported_geometry() {
+        let table = SharedShape::cuboid(10., 10., 1.);
+        let mixed = SharedShape::compound(vec![
+            (
+                Isometry3::translation(0., 0., 1.9),
+                SharedShape::cuboid(1., 1., 1.),
+            ),
+            (
+                Isometry3::translation(0., 0., 100.),
+                SharedShape::cylinder(1., 1.),
+            ),
+        ]);
+        let cache = crate::cold_static::GeometryCache::default();
+        assert!(generate(&table, &mixed, &Isometry3::identity(), 0.02, &[]).is_none());
+        assert!(generate_cached(
+            &table,
+            &mixed,
+            &Isometry3::identity(),
+            0.02,
+            &[],
+            Some(&cache)
+        )
+        .is_none());
+    }
 
     #[test]
     fn clipped_patch_has_valid_witnesses_support_and_unique_warm_tracking() {

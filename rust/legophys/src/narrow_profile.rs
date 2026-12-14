@@ -23,6 +23,9 @@ pub(crate) struct Stats {
     pub cache_hits: u64,
     pub cache_builds: u64,
     pub cache_identity_misses: u64,
+    pub exact_bounds_tests: u64,
+    pub exact_bounds_rejects: u64,
+    pub points_for_exact_bounds: u64,
 }
 thread_local! { static STATS:RefCell<Stats>=RefCell::new(Stats::default()); }
 static ENABLED: OnceLock<bool> = OnceLock::new();
@@ -76,6 +79,16 @@ pub(crate) fn cache(hit: bool, identity_miss: bool) {
             } else {
                 s.cache_builds += 1;
             }
+        });
+    }
+}
+pub(crate) fn cull(tested: usize, rejected: usize, points: usize) {
+    if enabled() {
+        STATS.with(|cell| {
+            let mut s = cell.borrow_mut();
+            s.exact_bounds_tests += tested as u64;
+            s.exact_bounds_rejects += rejected as u64;
+            s.points_for_exact_bounds += points as u64;
         });
     }
 }
