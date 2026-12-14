@@ -3,6 +3,8 @@ use super::*;
 mod normal_block;
 #[cfg(all(test, feature = "python"))]
 mod reliability;
+#[cfg(all(test, feature = "python"))]
+mod finite_integration;
 #[cfg(test)]
 mod angular_block;
 #[cfg(test)]
@@ -115,6 +117,25 @@ pub(crate) const BRICK_KG: f64 = 0.00267006731413;
 const HALF_PI: f64 = std::f64::consts::FRAC_PI_2;
 const GRIP_HEIGHT: f64 = 96.;
 impl Robot {
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_finite_configure(enabled:bool){finite_integration::configure(enabled);}
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_finite_stats()->serde_json::Value{finite_integration::stats()}
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_finite_event_count()->usize{finite_integration::event_count()}
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_finite_step(&mut self,bodies:&mut[Body],pile_empty:bool,limit:usize)->Option<(usize,Option<f64>)>{
+        finite_integration::step(self,bodies,pile_empty,limit)
+    }
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_finite_finish(sweeps:usize,residual:f64){finite_integration::finish(sweeps,residual);}
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_all_finite(&self)->bool{
+        self.q.iter().chain(self.dq.iter()).all(|v|v.is_finite())
+            &&self.rows.iter().all(|r|r.impulse.iter().chain(r.torque.iter()).chain(r.normal.iter()).chain(r.arm.iter())
+                .chain(r.jac.iter()).chain(r.response.iter()).chain(r.angular.iter()).chain(r.spin_response.iter())
+                .chain(r.k.iter()).chain([&r.approach_speed,&r.gap]).all(|v|v.is_finite()))
+    }
     #[cfg(all(test, feature = "python"))]
     pub(crate) fn reliability_active_configure(enabled:bool){active_chart::configure(enabled);}
     #[cfg(all(test, feature = "python"))]

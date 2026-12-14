@@ -31,6 +31,14 @@ pub(super) fn test_config(enabled: bool) -> [usize;2] {
     TEST_COUNTS.with(|v| v.replace([0,0]))
 }
 
+// Test-only original-row verification, preserving normal-block counters/state.
+#[cfg(all(test, feature = "python"))]
+pub(super) fn without_block<T>(f:impl FnOnce()->T)->T{
+    struct Restore(bool);
+    impl Drop for Restore{fn drop(&mut self){TEST_ENABLED.with(|v|v.set(self.0));}}
+    let _restore=Restore(TEST_ENABLED.with(|v|v.replace(false)));f()
+}
+
 fn lcp(k: [[f64; 2]; 2], b: [f64; 2]) -> Option<[f64; 2]> {
     if !k.iter().flatten().chain(b.iter()).all(|v| v.is_finite())
         || k[0][0] <= 0. || k[1][1] <= 0. {

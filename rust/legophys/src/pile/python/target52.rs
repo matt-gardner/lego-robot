@@ -1,6 +1,8 @@
 //! Cold-cache reconstruction of the ORIGINAL target52 physical initial state.
 //! This is not a foreign snapshot loader or original warm-cache continuation.
 use super::*;
+#[cfg(all(test, feature="python"))]
+mod finite_world;
 
 fn initial_world() -> (World, f64) {
     let fixture: serde_json::Value = serde_json::from_str(include_str!(

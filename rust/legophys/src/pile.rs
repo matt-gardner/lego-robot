@@ -1004,9 +1004,15 @@ fn advance_scene(
             let residual = solve_with(bodies, &mut local, limit, 1e-6, false, |b| r.sweep(b));
             #[cfg(all(test, feature = "python"))]
             let residual = {
-                let (charged,accepted)=r.reliability_active_step(bodies,local.is_empty(),limit);
-                assert!(charged<=limit);
-                accepted.unwrap_or_else(||solve_with(bodies,&mut local,limit-charged,1e-6,false,|b|r.sweep(b)))
+                if let Some((charged,accepted))=r.reliability_finite_step(bodies,local.is_empty(),limit){
+                    assert!(charged<=limit);let mut sweeps=0;
+                    let residual=accepted.unwrap_or_else(||solve_with(bodies,&mut local,limit-charged,1e-6,false,|b|{sweeps+=1;r.sweep(b)}));
+                    arm::coupled::Robot::reliability_finite_finish(sweeps,residual);residual
+                }else{
+                    let (charged,accepted)=r.reliability_active_step(bodies,local.is_empty(),limit);
+                    assert!(charged<=limit);
+                    accepted.unwrap_or_else(||solve_with(bodies,&mut local,limit-charged,1e-6,false,|b|r.sweep(b)))
+                }
             };
             #[cfg(all(test, feature = "python"))]
             r.reliability_dump("post_local",bodies,local.len(),Some(residual));
