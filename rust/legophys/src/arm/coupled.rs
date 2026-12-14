@@ -5,6 +5,8 @@ mod normal_block;
 mod reliability;
 #[cfg(test)]
 mod angular_block;
+#[cfg(test)]
+mod active_chart;
 use rapier3d::parry::{bounding_volume::BoundingVolume, query::ContactManifoldsWorkspace};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -113,6 +115,18 @@ pub(crate) const BRICK_KG: f64 = 0.00267006731413;
 const HALF_PI: f64 = std::f64::consts::FRAC_PI_2;
 const GRIP_HEIGHT: f64 = 96.;
 impl Robot {
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_active_configure(enabled:bool){active_chart::configure(enabled);}
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_active_stats()->serde_json::Value{active_chart::stats()}
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_active_step(&mut self,bodies:&mut[Body],pile_empty:bool,limit:usize)->(usize,Option<f64>){
+        active_chart::step(self,bodies,pile_empty,limit)
+    }
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_native_chart(&mut self, packet:&serde_json::Value,comparison:&serde_json::Value) {
+        reliability::native_chart(self,packet,comparison);
+    }
     #[cfg(all(test, feature = "python"))]
     pub(crate) fn reliability_root(&mut self, packet: &serde_json::Value, witness: &serde_json::Value) {
         reliability::replay_root(self,packet,witness);

@@ -71,6 +71,7 @@ fn target52_cold_initial_qualification() {
         "max_initial_arm_error":max_initial_arm_error,
         "first_slip_failure_pick_step":first_failed,"passed":passed,
         "normal_block_attempted_accepted":arm::coupled::Robot::reliability_block(true),
+        "test_only_native_active":arm::coupled::Robot::reliability_active_stats(),
         "gate":{"min_lift_m":0.060,"max_slip_m":0.0001,"max_arm_depth_m":0.00005}
     }));
     // Do not turn a task FAIL into a test PASS: qualification requires all gates.
@@ -108,7 +109,8 @@ fn target52_same_transition_counterfactual() {
         "intervention_lift_m":lift,"intervention_arm_peak_depth_m":depth,
         "normal_block_attempted_accepted":counts,"passed":passed,
         "test_only_angular_block":arm::coupled::Robot::reliability_angular_enabled(),
-        "test_only_projected_warm":arm::coupled::Robot::reliability_warm_enabled()
+        "test_only_projected_warm":arm::coupled::Robot::reliability_warm_enabled(),
+        "test_only_native_active":arm::coupled::Robot::reliability_active_stats()
     }));
     assert!(passed,"predeclared same-state normal-block intervention failed physical gates");
 }
@@ -143,4 +145,51 @@ fn target52_original_root_one_native_sweep() {
     let witness:serde_json::Value=serde_json::from_str(&std::fs::read_to_string(witness).unwrap()).unwrap();
     let (mut storage,_) = initial_world();
     storage.robot.as_mut().unwrap().reliability_root(&source,&witness);
+}
+
+#[test]
+#[ignore = "test-only Rust active charts; set LEGOPHYS_ACTIVE_CHART_CONTROLS directory"]
+fn target52_native_active_chart_controls() {
+    let root=std::env::var("LEGOPHYS_ACTIVE_CHART_CONTROLS").unwrap();
+    let root=std::path::Path::new(&root);
+    for case in ["original","permuted_all_rows","rotated_world","symmetric_noop"] {
+        let source:serde_json::Value=serde_json::from_str(&std::fs::read_to_string(root.join(format!("{case}-source.json"))).unwrap()).unwrap();
+        let comparison:serde_json::Value=serde_json::from_str(&std::fs::read_to_string(root.join(format!("{case}-witness.json"))).unwrap()).unwrap();
+        let (mut storage,_) = initial_world();
+        println!("NATIVE_CHART_CASE {case}");
+        storage.robot.as_mut().unwrap().reliability_native_chart(&source,&comparison);
+    }
+}
+
+#[test]
+#[ignore = "test-only Rust charts from BOTH original prelocal states"]
+fn target52_native_active_prelocal_controls() {
+    let root=std::env::var("LEGOPHYS_ACTIVE_CHART_PRELOCAL").unwrap();
+    let compare=std::env::var("LEGOPHYS_ACTIVE_CHART_CONTROLS").unwrap();
+    let root=std::path::Path::new(&root);
+    let comparison:serde_json::Value=serde_json::from_str(&std::fs::read_to_string(std::path::Path::new(&compare).join("original-witness.json")).unwrap()).unwrap();
+    let mut failures=Vec::new();
+    for case in ["baseline-1280-pre_local.json","normal_block-1280-pre_local.json"] {
+        let source:serde_json::Value=serde_json::from_str(&std::fs::read_to_string(root.join(case)).unwrap()).unwrap();
+        let (mut storage,_) = initial_world();println!("NATIVE_PRELOCAL_CASE {case}");
+        let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
+            storage.robot.as_mut().unwrap().reliability_native_chart(&source,&comparison)));
+        println!("NATIVE_PRELOCAL_RESULT {case} {}",if result.is_ok(){"PASS"}else{"FAIL"});
+        if result.is_err(){failures.push(case);}
+    }
+    assert!(failures.is_empty(),"predeclared prelocal population failed: {failures:?}");
+}
+
+#[test]
+#[ignore = "test-only active local solver, all calls charged to existing256 budget"]
+fn target52_native_active_full_cold() {
+    arm::coupled::Robot::reliability_active_configure(true);
+    target52_cold_initial_qualification();
+}
+
+#[test]
+#[ignore = "test-only active local solver, exact unchanged05 prefix; no physical gate waiver"]
+fn target52_native_active_same_transition() {
+    arm::coupled::Robot::reliability_active_configure(true);
+    target52_same_transition_counterfactual();
 }

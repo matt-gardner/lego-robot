@@ -1000,7 +1000,14 @@ fn advance_scene(
             };
             #[cfg(all(test, feature = "python"))]
             r.reliability_dump("pre_local",bodies,local.len(),None);
+            #[cfg(not(all(test, feature = "python")))]
             let residual = solve_with(bodies, &mut local, limit, 1e-6, false, |b| r.sweep(b));
+            #[cfg(all(test, feature = "python"))]
+            let residual = {
+                let (charged,accepted)=r.reliability_active_step(bodies,local.is_empty(),limit);
+                assert!(charged<=limit);
+                accepted.unwrap_or_else(||solve_with(bodies,&mut local,limit-charged,1e-6,false,|b|r.sweep(b)))
+            };
             #[cfg(all(test, feature = "python"))]
             r.reliability_dump("post_local",bodies,local.len(),Some(residual));
             if let Some(step) = AUDIT.with(|a| a.get()) {

@@ -19,9 +19,8 @@ fn decoded(value: &serde_json::Value) -> Vec<f64> {
     }).collect()
 }
 
-pub(super) fn replay_root(robot: &mut Robot, packet: &serde_json::Value, witness: &serde_json::Value) {
+fn load_numeric(robot: &mut Robot, packet: &serde_json::Value) -> Vec<Body> {
     assert_eq!(packet["schema"],"legophys-target52-linearized-constraints-v1");
-    assert_eq!(witness["schema"],"original-mixed-root-numeric-witness-v1");
     assert_eq!(packet["pile_rows"],0);
     robot.dq=Q::from_column_slice(&decoded(&packet["dq"]));
     robot.rows=packet["rows"].as_array().unwrap().iter().map(|r| {
@@ -33,10 +32,16 @@ pub(super) fn replay_root(robot: &mut Robot, packet: &serde_json::Value, witness
             k:M::from_column_slice(&decoded(&r["k"])),impulse:V::from_column_slice(&decoded(&r["impulse"])),
             torque:V::from_column_slice(&decoded(&r["torque"])) }
     }).collect();
-    let mut bodies:Vec<_>=packet["bodies"].as_array().unwrap().iter().map(|b|Body {
+    let bodies:Vec<_>=packet["bodies"].as_array().unwrap().iter().map(|b|Body {
         velocity:V::from_column_slice(&decoded(&b["velocity"])),spin:V::from_column_slice(&decoded(&b["spin"])),
         inverse_mass:decoded(&b["inverse_mass"])[0],inverse_inertia:M::from_column_slice(&decoded(&b["inverse_inertia"]))
     }).collect();
+    bodies
+}
+
+pub(super) fn replay_root(robot: &mut Robot, packet: &serde_json::Value, witness: &serde_json::Value) {
+    assert_eq!(witness["schema"],"original-mixed-root-numeric-witness-v1");
+    let mut bodies=load_numeric(robot,packet);
     let root=decoded(&witness["impulses"]);
     let mut offset=0;
     let mut max_cone_excess=0f64;
@@ -80,6 +85,34 @@ pub(super) fn replay_root(robot: &mut Robot, packet: &serde_json::Value, witness
         "world_step_or_task_outcome_claim":false
     }));
     assert!(residual<=1e-6,"oracle root failed ONE original native sweep");
+}
+
+pub(super) fn native_chart(robot:&mut Robot,packet:&serde_json::Value,comparison:&serde_json::Value) {
+    let bodies=load_numeric(robot,packet);
+    let body=&bodies[robot.rows[0].slot.1];
+    let result=active_chart::solve(&robot.rows,body,robot.dq);
+    println!("NATIVE_ACTIVE_CHART {}",serde_json::json!({"calls":result.calls,
+        "no_op":result.no_op,"accepted":result.solution.is_some(),"traces":result.traces}));
+    assert!(result.calls<=256);
+    let (p,u)=if result.no_op {
+        let u:Vec<_>=body.velocity.iter().chain(body.spin.iter()).chain(robot.dq.iter()).copied().collect();
+        (robot.rows.iter().map(|r|(r.impulse,r.torque)).collect::<Vec<_>>(),u)
+    } else {
+        let solution=result.solution.expect("native finite charts failed original map");
+        let expected=decoded(&comparison["generalized_velocity"]);
+        let error=solution.velocity.iter().zip(&expected).map(|(a,b)|(a-b).abs()).fold(0.,f64::max);
+        assert!(error<1e-8,"independent chart physical velocity mismatch {error}");
+        assert_eq!(result.traces.iter().filter(|v|v["accepted_original_map"]==true).count(),1);
+        (solution.impulses,solution.velocity.iter().copied().collect())
+    };
+    let mut impulses=Vec::new();
+    for (r,(p,t)) in robot.rows.iter().zip(p) {
+        if r.approach_speed>0. {impulses.push(r.normal.dot(&p));}
+        else {impulses.extend(p.iter().chain(t.iter()).copied());}
+    }
+    let witness=serde_json::json!({"schema":"original-mixed-root-numeric-witness-v1",
+        "impulses":bits(impulses),"generalized_velocity":bits(u)});
+    replay_root(robot,packet,&witness);
 }
 
 fn bits(values: impl IntoIterator<Item=f64>) -> Vec<String> {
