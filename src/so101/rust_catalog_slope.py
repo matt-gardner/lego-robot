@@ -59,7 +59,13 @@ RECIPE_PINS = {**{p: CONSTRUCTIVE_PRIMITIVES[p] for p in (
     'source/ldraw/p/3-4edge.dat': 'd7f5aff979bc227b601abbb8e0226d6055d08eafb5faaf507b3055f712cd4c04',
     'source/ldraw/p/1-8edge.dat': '50436a0bce461198c342dccbccb658a1bffae13e44b7c48689b158c946c2c2ab',
     'source/ldraw/parts/3048a.dat': '723bcccf68ece90756236b5500eb7cc7cf403d728d773e1c2d24fdc35ce6072a',
-    'source/ldraw/p/triangle.dat': '67e7a72ed488412a974d622570704c4a734d9ba9fe671b03261fcec8520e01f2'}
+    'source/ldraw/p/triangle.dat': '67e7a72ed488412a974d622570704c4a734d9ba9fe671b03261fcec8520e01f2',
+    'source/ldraw/parts/3048b.dat': 'ca1ff1849314e8993f7f72fbe30992eabc316a86b29ddee649b7c25fa7777f3a',
+    'source/ldraw/p/2-4cyls.dat': '0b0d6602c4a5d86542312f2428a6c384483eb435b9a0057ddde80de33ec7b441',
+    'source/ldraw/p/tri3u1.dat': 'fefd16b0813a80cbce7361752cf6ce3a71f08c8a8700ced562047abf40829efc',
+    'source/ldraw/p/recte3.dat': 'e7f5ccbb040191aaa4cd469a25b086299cba4a3eaa8d3b0fbf71240e3de0359a',
+    'source/ldraw/p/box2-9p.dat': '6c68301a34e42d105e716e5ae5edf02e3d58978db24619f0364887c339edd331',
+    'source/ldraw/p/rect1.dat': '48fdcd3181587b4bdc89d356a5aee21268688f3f2fcdd4d6f5c1a3d49b1a1ceb'}
 
 SOLID_SUPPORT_2X1 = {'half_width':10,'stud_centres':(0,),'support_radii':(4,0)}
 ANNULAR_SUPPORT_2X2 = {'half_width':20,'stud_centres':(-10,10),'support_radii':(8,6)}
@@ -103,6 +109,78 @@ TRIPLE_ROOF_45_1X2_NO_BAR = {'stud_centres':(),'stud_origins':(),
                         'planes':((1,-1,0,0),(-1,-1,0,0),(0,-1,-1,-10))},
     'cavity_polyhedra':({'bounds':((-16,4,-6),(16,24,6)),
                           'planes':((1,-1,0,-4),(-1,-1,0,-4),(0,-1,-1,-14))},)}
+
+
+TRIPLE_ROOF_45_1X2_BAR_WEB = {**TRIPLE_ROOF_45_1X2_NO_BAR,
+    'bar_web': {'half_bridge':F('2.5'),'radius':F('1.5'),'bottom':24,
+                'web_half_width':1,'web_profile':((8,6),(19,-5),(19,6))}}
+
+
+def _bar_web_components(profile, recipe):
+    """Literal faceted positive components; never a circular capsule or hull of both."""
+    spec = recipe['bar_web']
+    bridge,radius = rational(spec['half_bridge']),rational(spec['radius'])
+    # The two X=0 source vertices each produce both ends of a straight bridge.
+    # Splice the actual half cycles at their two original centers, without
+    # angular sorting, sampling or decimal normalization.
+    footprint = []
+    for x,z in profile:
+        if x == 0:
+            footprint.extend(((-bridge,radius*z),(bridge,radius*z)) if z < 0
+                             else ((bridge,radius*z),(-bridge,radius*z)))
+        else:
+            footprint.append((radius*x+(-bridge if x < 0 else bridge),radius*z))
+    bar = convex_prism(footprint,0,spec['bottom'],axis=1)
+    width = spec['web_half_width']
+    web = convex_prism(spec['web_profile'],-width,width)
+    cavities = [bounded_halfspace_cell(**component) for component in recipe['cavity_polyhedra']]
+    return tuple(piece for component in (bar,web) for cavity in cavities
+                 if (piece := component.intersect(cavity)) is not None)
+
+
+def _feature_sections(components, planes):
+    """Exact sections of independent positive operands on named source planes."""
+    result = {}
+    for raw in planes:
+        plane = plane_key(raw)
+        axis = next(i for i,v in enumerate(plane[:3]) if v)
+        other = [i for i in range(3) if i != axis]
+        for component in components:
+            # Intersect a planar polygon, not an epsilon-thick slab.
+            vertices = component.vertices
+            lo = [min(p[i] for p in vertices) for i in other]
+            hi = [max(p[i] for p in vertices) for i in other]
+            polygon = ((lo[0],lo[1]),(hi[0],lo[1]),(hi[0],hi[1]),(lo[0],hi[1]))
+            def lift(point):
+                p = [F(0)]*3
+                for i,v in zip(other,point):
+                    p[i] = v
+                p[axis] = (plane[3]-sum(plane[i]*p[i] for i in other))/plane[axis]
+                return tuple(p)
+            for cut in component.planes:
+                polygon = _clip_polygon(polygon,lambda p: dot(cut[:3],lift(p))-cut[3])
+                if not polygon:
+                    break
+            if polygon:
+                result.setdefault(plane,[]).append(tuple(lift(p) for p in polygon))
+    return result
+
+
+def _conforming_positive_union(components):
+    """Disjoint union, then exact cuts on real operand planes for join coverage."""
+    cells = []
+    for component in components:
+        pieces = [component]
+        for previous in cells:
+            pieces = [piece for cell in pieces for piece in cell.subtract(previous)]
+        cells.extend(pieces)
+    for plane in dict.fromkeys(p for c in components for p in c.planes):
+        split = []
+        for cell in cells:
+            a,b = cell.clip(plane),cell.clip(tuple(-v for v in plane))
+            split.extend(c for c in (a,b) if c is not None)
+        cells = split
+    return cells
 
 
 def _support_origins(recipe):
@@ -312,6 +390,8 @@ def proposed_slope_cells(profile,recipe):
         if not pieces:
             raise UnsupportedPart('source-clipped radial support lost a material sector')
         supports.extend(pieces)
+    if 'bar_web' in recipe:
+        supports.extend(_conforming_positive_union(_bar_web_components(profile,recipe)))
     cells = disjoint_hollow_polyhedra(outers,cavities,supports)
     for center,z_origin in _stud_origins(recipe):
         cells.append(convex_prism([(6*x+center,6*z+z_origin) for x,z in profile],-4,0,axis=1))
@@ -348,6 +428,11 @@ def _source_attachment_regions(profile,recipe):
                     raise UnsupportedPart('ceiling patch must be a positive-Y height plane')
                 lifted = tuple((x,(plane[3]-plane[0]*x-plane[2]*z)/plane[1],z) for x,z in section)
                 attachments[plane_key(plane)].append(lifted)
+    if 'bar_web' in recipe:
+        components = _bar_web_components(profile,recipe)
+        planes = tuple(dict.fromkeys(p for c in components for p in c.planes))
+        for plane,faces in _feature_sections(components,planes).items():
+            attachments.setdefault(plane,[]).extend(faces)
     return attachments
 
 
@@ -359,7 +444,19 @@ def independent_source_boundary(triangles, profile, recipe=SOLID_SUPPORT_2X1):
     Their exact material footprints must be removed, not treated as voids or
     duplicate boundaries in signed moments and independent section checks.
     """
-    attachments = _source_attachment_regions(profile,recipe)
+    attachments = _source_attachment_regions(profile,{k:v for k,v in recipe.items() if k != 'bar_web'})
+    directed_feature_contacts = {}
+    if 'bar_web' in recipe:
+        components = _bar_web_components(profile,recipe)
+        for plane in dict.fromkeys(face_plane(tri) for tri in triangles):
+            # Trim only where ORIGINAL facets face into another positive
+            # component or cut its strict interior. Same-facing exposed facets
+            # and zero-area touches remain untouched, including source facets.
+            blockers = [c for c in components
+                        if min(dot(plane[:3],p)-plane[3] for p in c.vertices) <= 0
+                        and max(dot(plane[:3],p)-plane[3] for p in c.vertices) > 0]
+            for key,faces in _feature_sections(blockers,(plane,)).items():
+                directed_feature_contacts.setdefault(key,[]).extend(faces)
     # Source facets are intersected exactly with actual roof intervals; a
     # clipped annular sector is never replaced by a filled disc or ideal arc.
     result = []
@@ -369,8 +466,9 @@ def independent_source_boundary(triangles, profile, recipe=SOLID_SUPPORT_2X1):
         other = [i for i in range(3) if i != axis]
         key = plane if plane in attachments else tuple(-v for v in plane)
         polygon = tuple(tuple(p[i] for i in other) for p in tri)
-        if key in attachments:
-            footprints = [tuple(tuple(p[i] for i in other) for p in footprint) for footprint in attachments[key]]
+        contacts = [*attachments.get(key,()),*directed_feature_contacts.get(plane,())]
+        if contacts:
+            footprints = [tuple(tuple(p[i] for i in other) for p in footprint) for footprint in contacts]
             pieces = uncovered([polygon],footprints)
         else:
             pieces = [polygon]
@@ -416,7 +514,8 @@ def prove_slope_source(root,entry,*,recipe=None):
     triangles,graph,colours = exact_source_triangles(root,entry)
     if recipe is None:
         paths = {node['path'] for node in graph['dependencies']}
-        recipe = (TRIPLE_ROOF_45_1X2_NO_BAR if 'source/ldraw/parts/3048a.dat' in paths else
+        recipe = (TRIPLE_ROOF_45_1X2_BAR_WEB if 'source/ldraw/parts/3048b.dat' in paths else
+                  TRIPLE_ROOF_45_1X2_NO_BAR if 'source/ldraw/parts/3048a.dat' in paths else
                   CONCAVE_ROOF_45_2X2 if 'source/ldraw/parts/3046.dat' in paths else
                   CORNER_ROOF_45_2X2 if 'source/ldraw/parts/3045.dat' in paths else
                   DOUBLE_ROOF_45_2X2 if 'source/ldraw/parts/3043.dat' in paths else
@@ -563,6 +662,18 @@ def labelled_material_probes(proof):
             ('right_wall',(18,22,0),True),('front_wall',(0,22,-8),True),
             ('back_wall',(0,22,8),True),('below_part_air',(0,25,0),False),
             ('exterior_air',(22,22,0),False),('back_apex_material',(0,2,9),True)]
+    if 'bar_web' in proof['recipe']:
+        witnesses = [('bar_core',(0,22,0),True),('bar_left_end',(-3.8,22,0),True),
+            ('bar_right_end',(3.8,22,0),True),('bar_near_actual_bottom',(0,23.9,0),True),
+            ('bar_facet_outside_air',(3.9,22,1),False),('beyond_bar_end_air',(4.1,22,0),False),
+            ('web_back_upper',(0,10,5),True),('web_back_lower',(0,18,5),True),
+            ('web_front_lower',(0,18,-3),True),('beside_web_air',(1.2,18,5),False),
+            ('below_web_beside_bar_air',(0,20,5),False),('above_web_and_roof_air',(0,8,0),False),
+            ('bar_web_overlap',(0,17,0),True),('below_part_air',(0,25,0),False),
+            ('roof_material',(0,12,0),True),('back_wall',(0,22,8),True),
+            ('right_wall',(18,22,0),True),('left_wall',(-18,22,0),True),
+            ('front_wall',(0,22,-8),True),('cavity_air',(8,22,0),False),
+            ('no_top_stud_air',(0,-2,10),False)]
     rows = []
     for label,point,expected in witnesses:
         candidate = any(all(dot(plane[:3],point) <= plane[3] for plane in cell.planes) for cell in proof['cells'])
@@ -650,7 +761,11 @@ def convert_hollow_prism_source(root,entry,*,maximum_samples=43):
                 'ceiling_segments_ldu':[[low,high,list(plane)] for low,high,plane in _ceiling_segments(proof['recipe'])],
                 'ceiling_patches_ldu':[{'plane':list(plane),'xz_halfspaces':[list(p) for p in domain]}
                     for plane,domain in _ceiling_patches(proof['recipe'])],
-                'actual_material_attachment_footprints_checked':True},
+                'actual_material_attachment_footprints_checked':True,
+                **({'positive_internal_features':['literal_source_faceted_stadium_bar','full_triangular_web'],
+                    'positive_feature_union':'exact_disjoint_overlap_subtraction_and_operand_plane_conformity',
+                    'source_join_trimming':'original_facets_only_strict_positive_component_interiors_or_opposed_contacts'}
+                   if 'bar_web' in proof['recipe'] else {})},
             'material_probes':probes,
             'independent_source_boundary_closure':proof['closure'],
             'independent_source_mass_COM_full_tensor':proof['source_moments'],
