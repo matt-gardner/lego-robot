@@ -6,8 +6,9 @@ The explicit `--hollow-prism-family` path proposes a **piecewise planar hollow
 prism plus source-faceted supports clipped to its real ceiling**. The first
 recipes are the 3040b 2 x 1 solid-support body (eight disjoint compact cells)
 and the 3039 2 x 2 annular-support body (24 disjoint compact cells), with the
-3037 2 x 4 repetition holdout (58 cells, three actual annular supports), not a
-generic slope/filename admission rule. The cavity and bore are not filled; supports
+3037 2 x 4 repetition holdout (58 cells, three actual annular supports), followed
+by 3038 2 x 3 (41 cells, two annular supports) and 3040a 2 x 1 (seven cells,
+**actually no centre support**), not a generic slope/filename admission rule. The cavity and bore are not filled; supports
 retain the original 16 facets and reach their actual open ends. The annular
 support is intersected with both real ceiling planes, including the bore cap;
 source chord/non-disc ceiling patches are covered, never replaced by a disc.
@@ -20,8 +21,12 @@ actual-thickness sticker metadata are rejected, not silently mapped to ABS.
 clipping, convex difference, disjoint cavity/support partition, and planar
 source coverage. Inputs must be original decimal strings, integers or
 Fractions, never rationalized floats. A source affine chain is evaluated
-exactly before one conversion to SI Z-up coordinates. Arbitrary BFC inversion
-is not a Boolean operator. Every descendant, including line-only children, is
+exactly before one conversion to SI Z-up coordinates. Rational disjoint 2-D
+bounds avoid needless polygon clipping; a bounded geometry-only cache never
+rounds coordinates or changes coverage acceptance. Subdecimal positive overlap
+and gap controls remain exact. The original 120 s / 2048 MiB budgets stay fixed;
+first-producer print timeouts and their raw workers are retained, not rewritten.
+Arbitrary BFC inversion is not a Boolean operator. Every descendant, including line-only children, is
 pinned; unknown/shadowed descendants and unproved root line geometry fail closed.
 
 Acceptance requires all of:
@@ -87,8 +92,12 @@ truncated ends, decimal attachment gaps, and all annular descendants' BFC/hash
 contracts. 3037 is checked independently as the repetition holdout: all 792
 source triangles, original full bounds, independent CAD/signed-source COM/full
 tensor and material/air witnesses at all three supports. Removing one entire
-support must fail even when the overall envelope remains unchanged. Aliases
-never inherit runtime qualification. Hash-pinned descendant BFC inversion is respected as winding,
+support must fail even when the overall envelope remains unchanged. 3038
+checks two separately source-proved annular supports and retains the subpart's
+CC BY 2.0/4.0 credits. 3040a explicitly checks that a 3040b support cannot be
+borrowed into its genuinely open cavity. Its directly drawn edge lines require
+a fully pinned root, including root-hash mutation rejection. Aliases never
+inherit runtime qualification. Hash-pinned descendant BFC inversion is respected as winding,
 not as a general Boolean/material operation; unproved root inversion is rejected.
 
 No service activation is involved: these are versioned staged artifacts only.

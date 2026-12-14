@@ -3,8 +3,9 @@
 A proposed recipe is NEVER accepted by name or by its nominal envelope. Its
 entire original source closure is pinned and expanded and every exact facet
 must cover the actual external material boundary. The 2x1 solid-support and
-2x2 annular-support bodies and 2x4 repeated-support holdout have distinct pinned
-recipes and independent proofs; other sizes/bores require their own source proof.
+2x2/2x3/2x4 annular-support bodies and genuinely support-free 2x1 body have
+distinct pinned recipes and independent proofs; every other body still needs
+its own complete source proof.
 """
 from __future__ import annotations
 
@@ -38,12 +39,18 @@ RECIPE_PINS = {**{p: CONSTRUCTIVE_PRIMITIVES[p] for p in (
     'source/ldraw/p/box3u4a.dat': '15463f41f9947dd75486dc7af3231b1037704f1b654c2555e3ba705817a2db75',
     'source/ldraw/p/rect.dat': 'ffeb2dd3d9b83c38841f18f1f74800fbba9e90c5fb6badfff2a795f08a96cb71',
     'source/ldraw/p/box4-4a.dat': '58c69e00462c0a74c1bd6d75d757d826ae13e98bd3928b0e685209003bfbee54',
-    'source/ldraw/parts/s/3037s01.dat': '2f508bdabed2f88761f033ee1e319dd05250c4d7f3cb25e35f22fb368ed05a96'}
+    'source/ldraw/parts/s/3037s01.dat': '2f508bdabed2f88761f033ee1e319dd05250c4d7f3cb25e35f22fb368ed05a96',
+    'source/ldraw/parts/s/3038s01.dat': 'c12260fca55218d2c93b0ee93793aa2c08fbc9acd3617b9278c616b204b75596',
+    'source/ldraw/parts/3040a.dat': '13ee6a8653934c2286b451b70706fd1ab7d6438ba3d894b8a2b26fa42e50a811'}
 
 SOLID_SUPPORT_2X1 = {'half_width':10,'stud_centres':(0,),'support_radii':(4,0)}
 ANNULAR_SUPPORT_2X2 = {'half_width':20,'stud_centres':(-10,10),'support_radii':(8,6)}
 ANNULAR_SUPPORT_2X4 = {'half_width':40,'stud_centres':(-30,-10,10,30),
     'support_centres':(-20,0,20),'support_radii':(8,6)}
+ANNULAR_SUPPORT_2X3 = {'half_width':30,'stud_centres':(-20,0,20),
+    'support_centres':(-10,10),'support_radii':(8,6)}
+NO_SUPPORT_2X1 = {'half_width':10,'stud_centres':(0,),
+    'support_centres':(),'support_radii':(4,0)}
 
 
 def _matmul(a, b):
@@ -60,7 +67,7 @@ def exact_source_triangles(root, entry):
     graph = provenance_tree(root,entry)
     source = entry['source']['path']
     for node in graph['dependencies']:
-        if node['path'] != source and RECIPE_PINS.get(node['path']) != node['sha256']:
+        if (node['path'] != source or node['path'] in RECIPE_PINS) and RECIPE_PINS.get(node['path']) != node['sha256']:
             raise UnsupportedPart('unknown or changed slope source descendant: '+node['path'])
     for reference in graph['references']:
         if reference['bfc_invertnext'] and reference['parent'] not in RECIPE_PINS:
@@ -264,7 +271,9 @@ def prove_slope_source(root,entry,*,recipe=None):
     if recipe is None:
         paths = {node['path'] for node in graph['dependencies']}
         recipe = (ANNULAR_SUPPORT_2X4 if 'source/ldraw/parts/s/3037s01.dat' in paths else
-                  ANNULAR_SUPPORT_2X2 if 'source/ldraw/parts/s/3039s01.dat' in paths else SOLID_SUPPORT_2X1)
+                  ANNULAR_SUPPORT_2X3 if 'source/ldraw/parts/s/3038s01.dat' in paths else
+                  ANNULAR_SUPPORT_2X2 if 'source/ldraw/parts/s/3039s01.dat' in paths else
+                  NO_SUPPORT_2X1 if 'source/ldraw/parts/3040a.dat' in paths else SOLID_SUPPORT_2X1)
     cells = proposed_slope_cells(source_profile(root),recipe)
     coverage = prove_source_faces(cells,triangles,
         attachment_planes=[(0,1,0,0),(0,1,0,4),(0,1,1,-6)])
@@ -309,15 +318,21 @@ def labelled_material_probes(proof):
         ('clipped_support_facet_material',(0,10,-13),True),('stud_material',(0,-2,0),True),
         ('beside_stud_air',(7,-2,0),False),('back_wall',(0,10,8),True),
         ('front_wall',(0,22,-28),True)]
+    if not proof['recipe'].get('support_centres',(0,)):
+        witnesses = [(label,point,False if label in ('support_core','support_open_end','clipped_support_facet_material') else expected)
+                     for label,point,expected in witnesses]
     if proof['recipe']['support_radii'][1]:
-        witnesses = [('cavity_air',(0,10,0),False),('between_wall_and_tube_air',(10,10,-10),False),
+        anchor = proof['recipe'].get('support_centres',(0,))[0]
+        stud_centres = proof['recipe']['stud_centres']
+        gap = (stud_centres[0]+stud_centres[1])//2
+        witnesses = [('cavity_air',(0,10,0),False),('between_wall_and_tube_air',(anchor+10,10,-10),False),
             ('side_wall',(proof['recipe']['half_width']-2,10,0),True),('flat_roof',(0,2,0),True),
             ('inclined_roof',(0,12,-20),True),('below_inclined_roof_air',(12,20,-20),False),
-            ('bore_core_air',(0,10,-10),False),('bore_flat_ceiling_material',(0,2,-10),True),
-            ('tube_wall',(7,15,-10),True),('tube_open_end',(7,23,-10),True),
-            ('below_tube_air',(7,25,-10),False),('clipped_tube_wall',(0,13,-17),True),
-            ('sloped_bore_air',(0,13,-15),False),('bore_sloped_ceiling_material',(0,7,-15),True),
-            ('stud_material',(10,-2,0),True),('between_studs_air',(0,-2,0),False),
+            ('bore_core_air',(anchor,10,-10),False),('bore_flat_ceiling_material',(anchor,2,-10),True),
+            ('tube_wall',(anchor+7,15,-10),True),('tube_open_end',(anchor+7,23,-10),True),
+            ('below_tube_air',(anchor+7,25,-10),False),('clipped_tube_wall',(anchor,13,-17),True),
+            ('sloped_bore_air',(anchor,13,-15),False),('bore_sloped_ceiling_material',(anchor,7,-15),True),
+            ('stud_material',(stud_centres[0],-2,0),True),('between_studs_air',(gap,-2,0),False),
             ('back_wall',(0,10,8),True),('front_wall',(0,22,-28),True)]
         for center in proof['recipe'].get('support_centres',()):
             witnesses.extend([(f'bore_core_air_{center}',(center,15,-10),False),
