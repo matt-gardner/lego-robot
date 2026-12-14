@@ -35,6 +35,10 @@ WINDOW_LEVELS = {"grasp": (.7, .75, .8, .85, .9), "place": (.35, .4, .45, .5)}
 SOURCE_SHA256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 
 
+KINEMATIC_PLAYBACK = "kinematic-playback-of-generation-trace"
+VERIFIED_REPLAY = "same-platform-verified-replay"
+
+
 class WindowRejected(ValueError):
     """An admitted static family did not yield an acceptable dynamic window."""
 
@@ -294,10 +298,18 @@ def generate_window(entry: dict) -> dict:
 
 def render_window(
     trace_path: Path, output: Path, model_root: Path, backend: str = "cpu-pathtrace",
-    roots: tuple[Path, Path] | None = None,
+    roots: tuple[Path, Path] | None = None, verify_replay: bool = False,
 ) -> dict:
+    """Render a verified physical window.
+
+    By default each frame restores the trace's recorded qpos (kinematic playback), so
+    rendering never re-simulates or re-admits physics and is portable across platforms.
+    ``verify_replay`` instead re-steps physics and requires a 1e-8 qpos match; MuJoCo is
+    not bitwise reproducible across platforms, so use it only on the generating platform.
+    """
     if backend not in ("cpu-pathtrace", "gpu-pathtrace"):
         raise ValueError(f"Unsupported window RGB renderer: {backend}")
+    source = VERIFIED_REPLAY if verify_replay else KINEMATIC_PLAYBACK
     trace = json.loads(trace_path.read_text())
     if not trace["accepted"]:
         raise ValueError("Rejected physical windows cannot supply SFT observations")
@@ -315,14 +327,21 @@ def render_window(
     try:
         target, _, entities = sim.reset_native(episode)
         initial_history_action = sim.state().tolist()
-        start_time = float(sim.data.time)
+        start_time = float(trace["rows"][0]["sim_time"])
         rows = []
         maximum_error = 0.
         for recorded in trace["rows"]:
-            error = float(np.max(np.abs(sim.data.qpos - recorded["pre_qpos"])))
-            maximum_error = max(maximum_error, error)
-            if error > 1e-8:
-                raise ValueError("Rendered demonstration reset/state differs from physical trace")
+            if verify_replay:
+                error = float(np.max(np.abs(sim.data.qpos - recorded["pre_qpos"])))
+                maximum_error = max(maximum_error, error)
+                if error > 1e-8:
+                    raise ValueError("Rendered demonstration reset/state differs from physical trace")
+            else:
+                # Observations depend only on positions; physics was admitted at generation.
+                sim.data.qpos[:] = recorded["pre_qpos"]
+                sim.data.qvel[:] = 0.
+                sim.data.time = recorded["sim_time"]
+                mujoco.mj_forward(sim.model, sim.data)
             image = sim.image()
             image_name = f"wrist/{len(rows):06}.png"
             if not cv2.imwrite(str(output / image_name), cv2.cvtColor(image, cv2.COLOR_RGB2BGR)):
@@ -343,11 +362,12 @@ def render_window(
                 "command_entity_ids": [entity for entity, _ in entities],
             }
             rows.append(row)
-            sim.step(np.asarray(recorded["goal_radians"]), recorded["phase"])
-            error = float(np.max(np.abs(sim.data.qpos - recorded["post_qpos"])))
-            maximum_error = max(maximum_error, error)
-            if error > 1e-8:
-                raise ValueError("Rendered demonstration replay diverged from verified physics")
+            if verify_replay:
+                sim.step(np.asarray(recorded["goal_radians"]), recorded["phase"])
+                error = float(np.max(np.abs(sim.data.qpos - recorded["post_qpos"])))
+                maximum_error = max(maximum_error, error)
+                if error > 1e-8:
+                    raise ValueError("Rendered demonstration replay diverged from verified physics")
         # Publish consumable episode metadata only after every replayed step matched.
         with (output / "frames.jsonl").open("x") as stream:
             for row in rows:
@@ -366,12 +386,13 @@ def render_window(
             "source_trace_sha256": sha256(trace_path),
             "render_source_sha256": SOURCE_SHA256,
             "frames_sha256": sha256(output / "frames.jsonl"),
-            "maximum_replay_qpos_error": maximum_error,
+            "observation_source": source,
+            **({"maximum_replay_qpos_error": maximum_error} if verify_replay else {}),
             "rgb_renderer": backend, "rgb_samples": 16,
             "label_renderer": "native-id-segmentation-no-msaa-v1",
             "acceptance": trace["acceptance"],
         })
-        return {"source": str(output), "frames": len(rows), "maximum_replay_qpos_error": maximum_error,
+        return {"source": str(output), "frames": len(rows), "observation_source": source,
                 "task": trace["task"], "split": trace["split"],
                 "scene_family_id": trace["scene_family_id"]}
     finally:
@@ -449,6 +470,8 @@ def main():
                         default="cpu-pathtrace")
     render.add_argument("--workers", type=int, default=1)
     render.add_argument("--resume", action="store_true")
+    render.add_argument("--verify-replay", action="store_true",
+                        help="Re-step physics and require a 1e-8 qpos match (generating platform only)")
     render.add_argument("--data-root", type=Path,
                         help="Local data root replacing --recorded-data-root in recorded paths")
     render.add_argument("--recorded-data-root", type=Path,
@@ -524,6 +547,7 @@ def main():
         checkpoint = args.output / "status.json"
         previous = json.loads(checkpoint.read_text()) if resuming and checkpoint.exists() else {}
         by_source = {Path(row["trace"]).stem: row for row in accepted}
+        expected_source = VERIFIED_REPLAY if args.verify_replay else KINEMATIC_PLAYBACK
         for report in previous.get("episodes", []):
             # Older checkpoints recorded absolute episode directories.
             source = Path(report["source"]).name
@@ -531,11 +555,15 @@ def main():
                 raise ValueError("Unexpected or duplicate completed render episode")
             directory = args.output / source
             metadata = json.loads((directory / "episode.json").read_text())
+            if metadata.get("observation_source") != expected_source:
+                # Re-render so every episode shares one observation source.
+                continue
             expected = by_source[source]
             if (metadata["source_trace_sha256"] != expected["trace_sha256"]
                     or metadata["rgb_renderer"] != args.rgb_renderer
-                    or not math.isfinite(metadata["maximum_replay_qpos_error"])
-                    or metadata["maximum_replay_qpos_error"] > 1e-8
+                    or (args.verify_replay and not (
+                        math.isfinite(metadata["maximum_replay_qpos_error"])
+                        and metadata["maximum_replay_qpos_error"] <= 1e-8))
                     or sha256(directory / "frames.jsonl") != metadata["frames_sha256"]
                     or sha256(directory / "physical-trace.json") != metadata["trace_sha256"]):
                 raise ValueError("Completed render provenance changed")
@@ -557,7 +585,8 @@ def main():
                 interrupted = args.output / ".interrupted"
                 interrupted.mkdir(exist_ok=True)
                 destination.rename(interrupted / f"{path.stem}-{uuid.uuid4().hex}")
-            pending.append((path, destination, args.model_root, args.rgb_renderer, roots))
+            pending.append((path, destination, args.model_root, args.rgb_renderer, roots,
+                            args.verify_replay))
 
         def record(report):
             source = Path(report["source"]).name

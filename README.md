@@ -1212,11 +1212,17 @@ before executing demonstration controls.
 The `render --traces STATUS_JSON --intake INTAKE_JSON --output COLLECTION --model-root MODEL`
 subcommand renders accepted windows with CPU path tracing by default; use
 `--rgb-renderer gpu-pathtrace` for CUDA path tracing. Both use dedicated
-zero-MSAA entity labels, checking every replayed qpos against the physical
-trace. `--workers N` renders independent windows in spawned processes on the
-same machine/GPU, retaining serial physics within each window. `--resume`
+zero-MSAA entity labels. By default each frame restores the trace's recorded
+`pre_qpos` (kinematic playback, `observation_source:
+kinematic-playback-of-generation-trace`): physics was admitted at generation,
+and MuJoCo stepping is not bitwise reproducible across platforms (contacting
+bricks amplify 1e-15 qpos differences to centimetres). `--verify-replay`
+re-steps physics and requires a 1e-8 qpos match; use it only on the generating
+platform. `--workers N` renders independent windows in spawned processes on the
+same machine/GPU. `--resume`
 retains completed episodes after checking frozen inputs, trace/frame hashes,
-renderer selection, replay error, and image presence; interrupted partial
+renderer and observation source (re-rendering episodes from the other mode),
+and image presence; interrupted partial
 episodes are preserved under `.interrupted` and rendered again. Stop the
 previous renderer before resuming into its output directory.
 Its `grasp-window-sft-v1` collection is consumable by

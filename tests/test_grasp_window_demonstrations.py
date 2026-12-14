@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 import json
+from pathlib import Path
 
 import pytest
 
@@ -24,7 +25,7 @@ def test_render_routes_explicit_backend_and_preserves_cpu_default(
     }))
     selected = []
 
-    def render(path, output, model_root, rgb_renderer, roots):
+    def render(path, output, model_root, rgb_renderer, roots, verify_replay):
         selected.append((path, rgb_renderer))
         return {"source": str(output)}
 
@@ -69,7 +70,7 @@ def test_render_resume_preserves_completed_episode_and_checks_artifacts(
     metadata = {
         "source_trace_sha256": sha256(trace), "trace_sha256": sha256(episode / "physical-trace.json"),
         "frames_sha256": sha256(episode / "frames.jsonl"), "rgb_renderer": "gpu-pathtrace",
-        "maximum_replay_qpos_error": 0.0,
+        "observation_source": demonstrations.KINEMATIC_PLAYBACK,
     }
     if corruption in ("trace", "frames"):
         (episode / ("physical-trace.json" if corruption == "trace" else "frames.jsonl")).write_text("changed")
@@ -96,6 +97,72 @@ def test_render_resume_preserves_completed_episode_and_checks_artifacts(
             "complete": True, "episodes": [dict(report, source="trace")],
         }
         assert (episode / "frame.png").read_bytes() == b"retained-image"
+
+
+def test_render_resume_rerenders_episodes_from_the_legacy_replay_mode(tmp_path, monkeypatch):
+    intake = tmp_path / "intake.json"
+    intake.write_text("{}")
+    trace = tmp_path / "trace.json"
+    trace.write_text("{}")
+    physical = {"complete": True, "intake_sha256": sha256(intake), "reports": [
+        {"accepted": True, "trace": str(trace), "trace_sha256": sha256(trace)},
+    ]}
+    status = tmp_path / "physical.json"
+    status.write_text(json.dumps(physical))
+    output = tmp_path / "collection"
+    episode = output / "trace"
+    episode.mkdir(parents=True)
+    (output / "intake.json").write_text("{}")
+    (output / "physical-generation.json").write_text(json.dumps(physical))
+    (episode / "episode.json").write_text(json.dumps({"maximum_replay_qpos_error": 0.0}))
+    (output / "status.json").write_text(json.dumps(
+        {"complete": False, "episodes": [{"source": "trace", "frames": 1}]}))
+    rendered = []
+
+    def render(path, destination, model_root, rgb_renderer, roots, verify_replay):
+        assert not destination.exists() and not verify_replay
+        rendered.append(path)
+        return {"source": str(destination), "frames": 2}
+
+    monkeypatch.setattr(demonstrations, "render_window", render)
+    monkeypatch.setattr("sys.argv", [
+        "windows", "render", "--traces", str(status), "--intake", str(intake),
+        "--output", str(output), "--model-root", str(tmp_path), "--resume",
+    ])
+    main()
+    assert rendered == [trace]
+    assert json.loads((output / "status.json").read_text())["episodes"] == [
+        {"source": "trace", "frames": 2}]
+
+
+UNWALLED = Path("/mnt/dockyard/lego-robot-data/lego-canonical/piles/sft/"
+                "50d51bd1-continuous-grasp-v2-unwalled/full/traces")
+MODEL_ROOT = UNWALLED.parents[4] / "assets/robot-model"
+
+
+@pytest.mark.skipif(not UNWALLED.is_dir(), reason="requires the unwalled grasp-window traces")
+def test_kinematic_playback_reproduces_same_platform_replay_labels_and_images(tmp_path, monkeypatch):
+    status = json.loads((UNWALLED / "status.json").read_text())
+    trace = UNWALLED / Path(next(r for r in status["reports"] if r["accepted"])["trace"]).name
+    native = demonstrations.NativePileSimulation
+
+    def rasterized(episode, model_root, backend, samples, threads):
+        return native(episode, model_root, backend="mujoco")
+
+    monkeypatch.setattr(demonstrations, "NativePileSimulation", rasterized)
+    outputs = {}
+    for verify in (False, True):
+        outputs[verify] = tmp_path / str(verify)
+        demonstrations.render_window(trace, outputs[verify], MODEL_ROOT, "gpu-pathtrace",
+                                     verify_replay=verify)
+    frames = {verify: [json.loads(line) for line in (path / "frames.jsonl").read_text().splitlines()]
+              for verify, path in outputs.items()}
+    assert frames[False] == frames[True]
+    assert [sha256(outputs[False] / row["image"]) for row in frames[False]] == [
+        sha256(outputs[True] / row["image"]) for row in frames[True]]
+    metadata = json.loads((outputs[False] / "episode.json").read_text())
+    assert metadata["observation_source"] == demonstrations.KINEMATIC_PLAYBACK
+    assert "maximum_replay_qpos_error" not in metadata
 
 
 def family(kind):
@@ -210,7 +277,7 @@ def test_render_rebases_recorded_paths_onto_a_relocated_data_root(tmp_path, monk
     }))
     seen = []
 
-    def render(path, output, model_root, rgb_renderer, roots):
+    def render(path, output, model_root, rgb_renderer, roots, verify_replay):
         seen.append((path, demonstrations.rebase(json.loads(path.read_text())["entry"]["root"], roots)))
         return {"source": str(output)}
 
