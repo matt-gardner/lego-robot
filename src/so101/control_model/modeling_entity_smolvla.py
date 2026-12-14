@@ -575,7 +575,12 @@ class EntityVLAFlowMatching(VLAFlowMatching):
         camera_position: Tensor,
         entity_mask: Tensor,
         noise: Tensor | None = None,
-    ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+        return_tracking: bool = True,
+    ) -> tuple[Tensor, Tensor | None, Tensor | None, Tensor | None]:
+        # Control-only consumers need the same actions, not a second full-prefix
+        # transformer pass for tracking outputs they immediately discard.
+        if type(return_tracking) is not bool:
+            raise ValueError("return_tracking must be a boolean")
         batch = state.shape[0]
         if noise is None:
             noise = self.sample_noise(
@@ -617,6 +622,8 @@ class EntityVLAFlowMatching(VLAFlowMatching):
             noise,
             self.config.num_steps,
         )
+        if not return_tracking:
+            return actions, None, None, None
         timestep = torch.zeros(batch, device=state.device)
         suffix, suffix_pad, suffix_attention = self.embed_suffix(actions, timestep)
         pad_mask = torch.cat((prefix_pad, suffix_pad), dim=1)
