@@ -75,6 +75,9 @@ struct Row {
 }
 #[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct External {
+    #[cfg_attr(feature = "python", serde(skip))]
+    pub profile: [f64; 7],
+    pub balance: [f64; 9],
     pub goal: Q,
     pub allowed: BTreeSet<(usize, usize, u32, u32)>,
     pub self_contacts: Vec<(usize, usize, f64)>,
@@ -199,6 +202,8 @@ impl Robot {
             dq: Q::zeros(),
             base: V::zeros(),
             external: Some(External {
+                profile: [0.; 7],
+                balance: [0.; 9],
                 goal: q,
                 allowed,
                 self_contacts: vec![],
@@ -336,6 +341,9 @@ impl Robot {
             (self.model.kp * (control - self.q[i]) - self.model.kv * self.dq[i])
                 .clamp(-self.model.torque, self.model.torque)
         });
+        if let Some(driver) = &mut self.external {
+            driver.balance = [self.q[5], self.dq[5], motor[5], bias[5], 0., 0., 0., 0., 0.];
+        }
         self.dq += inv * (motor - bias) * dt;
         for f in &mut frames {
             f.translation.vector += self.base;
@@ -683,6 +691,19 @@ impl Robot {
         }
         for r in &self.rows {
             let (i, b, m, p) = r.slot;
+            if let Some(driver) = &mut self.external {
+                if i == 5 {
+                    let factor = BRICK_KG * 1e-6 / dt;
+                    let j = r.jac.column(5);
+                    let normal = r.normal * r.normal.dot(&r.impulse);
+                    driver.balance[4] -= factor * j.dot(&normal);
+                    driver.balance[5] -= factor * j.dot(&(r.impulse - normal));
+                    driver.balance[6] -= factor * r.angular.column(5).dot(&r.torque);
+                    driver.balance[7] += factor * 1000. * r.impulse.dot(&r.normal);
+                    driver.balance[8] +=
+                        factor * 1000. * r.impulse.dot(&r.normal) * j.dot(&r.normal).abs();
+                }
+            }
             if i >= 6 {
                 continue;
             }

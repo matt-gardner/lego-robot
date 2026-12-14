@@ -154,6 +154,12 @@ impl World {
     fn joints(&self) -> Option<[f64; 6]> {
         self.robot.as_ref().map(|r| r.q.into())
     }
+    fn profile(&self) -> Option<[f64; 7]> {
+        self.robot.as_ref()?.external.as_ref().map(|d| d.profile)
+    }
+    fn jaw_balance(&self) -> Option<[f64; 9]> {
+        self.robot.as_ref()?.external.as_ref().map(|d| d.balance)
+    }
     fn self_contacts(&self) -> Vec<(usize, usize, f64)> {
         self.robot
             .iter()

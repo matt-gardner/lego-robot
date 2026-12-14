@@ -48,6 +48,7 @@ def replay(trace_path):
     if quiet < 5:
         raise RuntimeError(f"did not settle after 10s; max speed {max(speed[:,0]+speed[:,1]*radii)}")
     settled = np.array(world.poses())[:, :3]
+    profile = np.asarray(world.profile())
     before = perf_counter()
     stable = longest = bilateral = 0
     max_move = max_error = 0.
@@ -76,6 +77,9 @@ def replay(trace_path):
                 grip = current
             slip = max(slip or 0., np.linalg.norm(current - grip))
     end = perf_counter()
+    timings = np.asarray(world.profile()) - profile
+    labels = ["broad_setup", "pile_narrow_rows", "arm_prepare", "solver",
+              "joint_projection", "arm_geometry_projection", "integration_pile_projection"]
     return dict(scene=family.name, pieces=len(names), target=name, frames=len(rows),
                 settle_s=(k + 1) * 0.1, settle_wall_s=before - settle_start,
                 max_settle_move_mm=1000 * np.linalg.norm(settled - initial, axis=1).max(),
@@ -85,7 +89,9 @@ def replay(trace_path):
                 bilateral_frames=bilateral, longest_stable=longest, terminal_stable=stable,
                 final_forces_n=final_forces, max_target_move_mm=1000 * max_move,
                 slip_mm=None if slip is None else 1000 * slip,
-                max_joint_error_rad=max_error, digest=digest.hexdigest())
+                max_joint_error_rad=max_error, digest=digest.hexdigest(),
+                profile_s=dict(zip(labels,timings.tolist(),strict=True)),
+                jaw_balance=world.jaw_balance())
 
 
 if __name__ == "__main__":

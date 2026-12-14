@@ -207,3 +207,33 @@ digest covers all brick poses and six joint angles. Success requires ten
 terminal frames with positive normal force above 10 µN at each jaw and
 target surface speed below 30 mm/s. This is not a lift test. Slip is
 translation in the fixed-jaw frame over bilateral samples.
+
+### First admitted replay and force audit
+
+`pile_0001-01e402dc2401`, 20 mixed parts / 2780 collision meshes, brick_11:
+settled in 0.8 simulated seconds, then 95 commands at 10 Hz (19000 steps).
+Ten terminal bilateral frames, 0.000319 mm relative travel over bilateral
+samples, 1.211 mm maximum target displacement, peak arm/pile overlap
+0.02788/0.02479 mm. Two independent loads matched every frame's poses
+and joint angles (digest `3bd9779f9c6df0fa5be00d65e754c208cabc153c75c865964d0edb0df68ff35d`).
+Initial 32.45 s timing included self-checks incorrectly nested inside
+arm-pile manifold iteration. After moving self-checks to run once per step,
+the profile before performance work was 22.13 s wall for 9.5 s simulated:
+0.025 broad/setup, 6.569 pile narrow phase + rows, 12.307 arm preparation
+including narrow phase and self-contact, 2.677 solver, 0.004 joint
+projection, 0.312 updated arm geometry projection, 0.189 integration
+and pile projection; remainder Python and timing overhead.
+
+The recorded command is -0.0784660795 rad. With kp 998.22 Nm/rad and
+2.94 Nm cap neither endpoint saturates. Replaying the original integration
+state and controls in MuJoCo reproduced positions within 3.1e-10. Final
+angle -0.0784656475, motor -0.00043031 Nm, bias -0.00035971 Nm. Net
+constraint 0.00007046 Nm at 33.43 mm lever corresponds to 0.00211 N
+if entirely normal, near the measured 0.00176 N. Rust angle -0.0782818951,
+motor -0.183857 Nm, bias -0.000359 Nm; 0.151383 Nm normal plus 0.032115
+Nm tangential balances this, yielding 4.455 N at 33.98 mm. `jaw_balance`
+reports q, dq, motor, bias, normal/tangent/rolling torque, total normal
+load and load-weighted absolute lever sum (N mm). Roughly 6 micrometres
+of closure explains the divergence. Torque balance alone cannot validate
+either contact law physically. MuJoCo's two normal forces sum to 0.00259 N,
+below the target's 0.00368 N weight even at unit sliding friction.

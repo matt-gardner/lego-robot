@@ -436,6 +436,8 @@ fn advance_scene(
     robot: Option<(&mut arm::coupled::Robot, f64)>,
 ) -> f32 {
     let mut robot = robot;
+    let timing = Instant::now();
+    let mut times = [0.; 7];
     let mut depth = 0f32;
     let mut contacts = Vec::new();
     let mut slots = Vec::new();
@@ -448,6 +450,7 @@ fn advance_scene(
         .map(|(i, p)| shape_at(i).compute_aabb(p).loosened(0.01))
         .collect();
     cache.retain(|&(a, b), _| bounds[a].intersects(&bounds[b]));
+    times[0] = timing.elapsed().as_secs_f64();
     for b in 1..poses.len() {
         bodies[b].velocity += gravity * dt;
         let rot = poses[b].rotation.to_rotation_matrix();
@@ -456,6 +459,7 @@ fn advance_scene(
             if !bounds[a].intersects(&bounds[b]) {
                 continue;
             }
+            let pair_clock = Instant::now();
             let pair = cache.entry((a, b)).or_default();
             DefaultQueryDispatcher
                 .contact_manifolds(
@@ -509,10 +513,15 @@ fn advance_scene(
             let shift = push / (bodies[b].inverse_mass + bodies[a].inverse_mass);
             corrections[b] += shift * bodies[b].inverse_mass;
             corrections[a] -= shift * bodies[a].inverse_mass;
+            times[1] += pair_clock.elapsed().as_secs_f64();
         }
     }
     if let Some((r, t)) = robot.as_mut() {
+        times[0] = timing.elapsed().as_secs_f64() - times[1];
+        let stage = Instant::now();
         r.prepare(*t, dt, poses, bodies, geometry);
+        times[2] = stage.elapsed().as_secs_f64();
+        let stage = Instant::now();
         let legacy = r.legacy;
         let mut touched = vec![false; bodies.len()];
         r.mark_dynamic_contacts(&mut touched);
@@ -566,7 +575,10 @@ fn advance_scene(
                 contacts[i].impulse = c.impulse;
             }
         }
+        times[3] = stage.elapsed().as_secs_f64();
+        let stage = Instant::now();
         r.integrate(dt, bodies, &corrections, !legacy);
+        times[4] = stage.elapsed().as_secs_f64();
     } else {
         solve(bodies, &mut contacts, 24, 1e-6);
     }
@@ -655,11 +667,19 @@ fn advance_scene(
                         }
                     }
                 }
+                let stage = Instant::now();
                 r.project_updated_geometry(poses, bodies, &mut changed, geometry);
+                times[5] += stage.elapsed().as_secs_f64();
                 if !changed.iter().any(|&v| v) {
                     break;
                 }
                 dirty = changed;
+            }
+        }
+        if let Some(driver) = &mut r.external {
+            times[6] = timing.elapsed().as_secs_f64() - times[..6].iter().sum::<f64>();
+            for (total, value) in driver.profile.iter_mut().zip(times) {
+                *total += value;
             }
         }
     }
