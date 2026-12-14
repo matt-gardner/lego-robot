@@ -250,3 +250,10 @@ three open tubes. Stud and bore radii both equal 2.4 mm. `coverage.json`
 counts emitted shapes, not volume accuracy. Other parts are experimental:
 unmatched faces use 40 micrometre convex prisms; multiple inverted boxes
 and oblique cuts are unsupported.
+
+`Tube::tilted` queries a convex support map against circular segments
+extruded along the tube axis. Each segment clips the exact outer cylinder
+by a plane tangent to the bore. A finite search (12 directions plus local
+refinement) approximates the union; this is a single witness, not a
+certified global depth or a full resting manifold. `Tube::parallel`
+computes the analytic parallel-stud gap, including diagonal rim separation.
