@@ -1,4 +1,8 @@
-# Exact stepped-shell staging for real tile grooves
+# Exact stepped-shell pilot (retained evidence)
+
+For the separately source-proved positive underside-pin contract and its new
+scan/runtime evidence, see [rust-catalog-pins.md](rust-catalog-pins.md).
+The original stepped proof and every prior receipt remain unchanged.
 
 Separate opt-in:
 `--structural-family --hollow-shell-family --stepped-shell-family`.

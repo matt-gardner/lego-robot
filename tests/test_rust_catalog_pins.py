@@ -214,6 +214,67 @@ def test_pin_flag_does_not_implicitly_enable_grooves(source_catalog):
         rc.source_primitive_reference(root, entries["2431p02"], structural_family=True, hollow_shell_family=True, underside_pin_family=True)
 
 
+@pytest.mark.parametrize("part_id,cells,pins", [("3004p01", 8, 1), ("3622p01", 10, 2),
+    ("3008p01", 20, 7), ("101", 10, 2), ("2431p02", 12, 3), ("92593py0", 10, 3),
+    ("3023bp00", 8, 1), ("3666py0", 16, 5), ("3460py0", 20, 7), ("3010p02", 12, 3),
+    ("3009p01", 16, 5), ("4162p01", 16, 7), ("3710p01", 12, 3), ("6636p01", 14, 5), ("63864p01", 11, 2)])
+def test_actual_pin_rust04_representative_after_source_proof(source_catalog, part_id, cells, pins):
+    legophys = pytest.importorskip("legophys")
+    assert legophys.__version__ == "0.4.0"
+    root, entries = source_catalog
+    part = rc.convert_source_only(root, entries[part_id], structural_family=True, hollow_shell_family=True,
+                                  stepped_shell_family=True, underside_pin_family=True)
+    assert len(part["shapes"]) == cells
+    assert part["validation"]["geometry"]["status"] == "passed_sampled"
+    assert part["validation"]["geometry"]["tolerance_m"] == .00011
+    assert part["validation"]["material_probes"]["status"] == "passed"
+    reference = part["validation"]["material_reference"]
+    assert reference["positive_underside_pins"] == pins
+    assert all(f["inner_radius_ldu"] == 0. for f in reference["features"] if f.get("role") == "underside_pin")
+    assert part["appearance"]["source"] == entries[part_id]["source"]
+    assert part["inertial"]["measured"] is False
+    if part_id == "3622p01":
+        # A valid body COM lies between its pins in empty cavity space. Never
+        # replace the legitimate AABB guard with a material-containment rule.
+        assert rc.constructive_contains(reference, [part["inertial"]["center_of_mass_m"]]) == [False]
+    result = rc.rust_drop_check(part)
+    assert result["import_status"] == result["drop_status"] == "passed", result
+    assert result["body_mass_properties"][0]["name"] == part_id+"#1"
+
+
+def test_actual_pin_scan_preserves_old_keys_and_checks_worker_exits_if_requested():
+    value, old_value = os.environ.get("RUST_CATALOG_PIN_SCAN"), os.environ.get("RUST_CATALOG_STEPPED_SCAN")
+    if not value or not old_value:
+        pytest.skip("set pin and previous stepped scan paths for proof/worker evidence checks")
+    directory = Path(value)
+    new = json.loads((directory/"structural-scan.json").read_text())
+    old = json.loads((Path(old_value)/"structural-scan.json").read_text())
+    assert new["phase"] == "complete" and new["underside_pin_family"]
+    assert new["source_catalog_sha256"] == old["source_catalog_sha256"]
+    assert new["source_dependency_sha256"] == old["source_dependency_sha256"]
+    old_rows = {r["part_id"]: r for r in old["entries"] if r["status"] == "structure_proved"}
+    rows = {r["part_id"]: r for r in new["entries"]}
+    for part_id, row in old_rows.items():
+        assert rows[part_id]["status"] == "structure_proved"
+        assert rows[part_id]["structure"]["physical_geometry_family_key"] == row["structure"]["physical_geometry_family_key"]
+    assert new["rust_imports_checked"] == new["physics_checks_passed"] == 0
+    assert not new["canonical_pointer_changed"]
+    assert sum(new["entry_status_counts"].values()) == new["source_only_denominator"] == len(rows)
+    proved = {r["part_id"] for r in new["entries"] if r["status"] == "structure_proved"}
+    assert proved == {part_id for f in new["families"].values() for part_id in f["entry_ids"]}
+    for row in new["entries"]:
+        if row["status"] in ("structure_proved", "structure_rejected"):
+            receipt = json.loads((directory/"structural-receipts"/f"{row['part_id']}.json").read_text())
+            assert receipt["fingerprint"] == new["configuration_fingerprint"]
+            assert receipt["closure_sha256"] == row["closure_sha256"]
+            assert receipt["worker"]["exitcode"] == 0
+            assert receipt["worker"]["response_written"] is True
+    assert rows["2431p02"]["status"] == "structure_proved"
+    assert rows["2431p00"]["status"] == "structure_rejected"  # exact printed-face discrepancy retained
+    assert rows["3068bp00"]["status"] == "unsupported_grammar"  # distinct inverted-box4 ceiling is NOT reinterpreted
+    assert rows["10132"]["status"] == rows["10353"]["status"] == "structure_rejected"
+
+
 def test_pin_cli_requires_both_explicit_parent_grammars(tmp_path):
     script = Path(__file__).resolve().parents[1]/"scripts/migrate_rust_catalog.py"
     run = subprocess.run([sys.executable, str(script), "--catalog", str(tmp_path/"catalog.json"),
