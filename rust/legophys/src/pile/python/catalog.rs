@@ -281,6 +281,7 @@ pub(super) fn parse(text: &str) -> Result<Loaded, String> {
             center: Point3::from(center),
             inverse_inertia,
             friction: m.material.friction,
+            narrow_geometry: Default::default(),
         },
         body: Body {
             velocity: V::zeros(),

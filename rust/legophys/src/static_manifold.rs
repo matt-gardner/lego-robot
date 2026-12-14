@@ -138,6 +138,16 @@ pub(crate) fn generate(
     prediction: f64,
     previous: &[ContactManifold<(), V>],
 ) -> Option<Vec<ContactManifold<(), V>>> {
+    generate_cached(first, second, relative, prediction, previous, None)
+}
+pub(crate) fn generate_cached(
+    first: &SharedShape,
+    second: &SharedShape,
+    relative: &Isometry3<f64>,
+    prediction: f64,
+    previous: &[ContactManifold<(), V>],
+    prepared: Option<&crate::cold_static::GeometryCache>,
+) -> Option<Vec<ContactManifold<(), V>>> {
     let _total = crate::narrow_profile::Span::new(0);
     if !flat(first) || !flat(second) {
         return None;
@@ -150,7 +160,11 @@ pub(crate) fn generate(
     }
     {
         let _stage = crate::narrow_profile::Span::new(2);
-        leaves(second, relative, false, &mut b).ok()?;
+        if let Some(prepared) = prepared {
+            b = prepared.place(second, relative).ok()?;
+        } else {
+            leaves(second, relative, false, &mut b).ok()?;
+        }
     }
     if crate::narrow_profile::enabled() {
         let sizes = b

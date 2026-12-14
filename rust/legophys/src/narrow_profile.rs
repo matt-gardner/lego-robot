@@ -2,6 +2,7 @@
 //! Enable before process start with LEGOPHYS_PROFILE_NARROW=1.
 use std::{cell::RefCell, sync::OnceLock, time::Instant};
 
+#[cfg(feature = "python")]
 pub(crate) const NAMES: [&str; 6] = [
     "generate_total",
     "prepare_static_polys",
@@ -19,6 +20,9 @@ pub(crate) struct Stats {
     pub dynamic_points: u64,
     pub dynamic_normals: u64,
     pub dynamic_edges: u64,
+    pub cache_hits: u64,
+    pub cache_builds: u64,
+    pub cache_identity_misses: u64,
 }
 thread_local! { static STATS:RefCell<Stats>=RefCell::new(Stats::default()); }
 static ENABLED: OnceLock<bool> = OnceLock::new();
@@ -61,6 +65,21 @@ pub(crate) fn polys(statics: usize, dynamics: usize, points: usize, normals: usi
         });
     }
 }
+pub(crate) fn cache(hit: bool, identity_miss: bool) {
+    if enabled() {
+        STATS.with(|cell| {
+            let mut s = cell.borrow_mut();
+            if identity_miss {
+                s.cache_identity_misses += 1;
+            } else if hit {
+                s.cache_hits += 1;
+            } else {
+                s.cache_builds += 1;
+            }
+        });
+    }
+}
+#[cfg(feature = "python")]
 pub(crate) fn snapshot(reset: bool) -> Stats {
     STATS.with(|cell| {
         let result = *cell.borrow();

@@ -19,6 +19,8 @@ pub(crate) struct Part {
     center: rapier3d::na::Point3<f64>,
     inverse_inertia: M,
     friction: f64,
+    #[cfg_attr(feature = "python", serde(skip))]
+    narrow_geometry: crate::cold_static::GeometryCache,
 }
 
 pub(crate) struct Geometry<'a> {
@@ -36,6 +38,13 @@ impl Geometry<'_> {
             self.shape
         } else {
             &self.parts[i - 1].shape
+        }
+    }
+    fn prepared(&self, i: usize) -> Option<&crate::cold_static::GeometryCache> {
+        if i == 0 || self.parts.is_empty() {
+            None
+        } else {
+            Some(&self.parts[i - 1].narrow_geometry)
         }
     }
     pub fn center(&self, i: usize) -> rapier3d::na::Point3<f64> {
@@ -81,6 +90,7 @@ impl Pair {
         relative: &Isometry3<f64>,
         legacy_relative: &Isometry3<f32>,
         static_face_eligible: bool,
+        prepared: Option<&crate::cold_static::GeometryCache>,
     ) {
         if static_face_eligible {
             let old = if self.static_face_rows {
@@ -88,8 +98,9 @@ impl Pair {
             } else {
                 &[]
             };
-            if let Some(rows) = crate::static_manifold::generate(first, second, relative, 0.02, old)
-            {
+            if let Some(rows) = crate::static_manifold::generate_cached(
+                first, second, relative, 0.02, old, prepared,
+            ) {
                 self.manifolds = rows;
                 self.workspace = None;
                 self.static_face_rows = true;
@@ -182,12 +193,12 @@ mod checks {
         let shape = SharedShape::cuboid(16., 8., 5.);
         let pose = Isometry3::translation(0., 0., 15.);
         let mut pair = Pair::default();
-        pair.update(&table, &shape, &pose, &pose.cast(), true);
+        pair.update(&table, &shape, &pose, &pose.cast(), true, None);
         assert!(pair.static_face_rows && !pair.manifolds.is_empty());
         for p in &mut pair.manifolds[0].points {
             p.data = V::repeat(123.);
         }
-        pair.update(&table, &shape, &pose, &pose.cast(), false);
+        pair.update(&table, &shape, &pose, &pose.cast(), false, None);
         assert!(!pair.static_face_rows);
         assert!(pair
             .manifolds
@@ -199,7 +210,7 @@ mod checks {
                 p.data = V::repeat(456.);
             }
         }
-        pair.update(&table, &shape, &pose, &pose.cast(), true);
+        pair.update(&table, &shape, &pose, &pose.cast(), true, None);
         assert!(pair.static_face_rows && pair.workspace.is_none());
         assert!(pair
             .manifolds
@@ -220,6 +231,7 @@ mod checks {
                 center: mass.local_com.cast(),
                 inverse_inertia: inertia,
                 friction: 1.,
+                narrow_geometry: Default::default(),
             }];
             let mut poses = vec![
                 Isometry3::translation(0., 0., -10.),
@@ -835,6 +847,7 @@ fn advance_scene(
                 &poses[a].inv_mul(&poses[b]),
                 &transforms[a].inv_mul(&transforms[b]),
                 a == 0 && !geometry.parts.is_empty(),
+                geometry.prepared(b),
             );
             if !pair.static_face_rows
                 && (robot.as_ref().is_some_and(|(r, _)| !r.legacy)

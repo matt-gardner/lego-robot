@@ -5,12 +5,13 @@ use rapier3d::{
     na::{Isometry3, Point3},
     parry::shape::SharedShape,
 };
+use std::sync::{Arc, OnceLock};
 
 pub(crate) struct Poly {
     pub(crate) points: Vec<Point3<f64>>,
     normals: Vec<V>,
     edges: Vec<V>,
-    pub(crate) faces: Vec<Vec<usize>>,
+    pub(crate) faces: Arc<Vec<Vec<usize>>>,
     pub(crate) face_normals: Vec<V>,
     pub(crate) box_half: Option<V>,
     pub(crate) pose: Isometry3<f64>,
@@ -24,18 +25,7 @@ impl Poly {
     }
 }
 
-pub(crate) fn leaves(
-    shape: &SharedShape,
-    pose: &Isometry3<f64>,
-    boxes_only: bool,
-    out: &mut Vec<Poly>,
-) -> Result<(), ()> {
-    if let Some(compound) = shape.as_compound() {
-        for (local, child) in compound.shapes() {
-            leaves(child, &(pose * local.cast::<f64>()), boxes_only, out)?;
-        }
-        return Ok(());
-    }
+fn local_poly(shape: &SharedShape, boxes_only: bool) -> Result<LocalPoly, ()> {
     let (points, normals, edges, faces, face_normals, box_half) =
         if let Some(cuboid) = shape.as_cuboid() {
             let h = cuboid.half_extents.cast::<f64>();
@@ -98,31 +88,141 @@ pub(crate) fn leaves(
     if points.is_empty() || normals.is_empty() || edges.is_empty() {
         return Err(());
     }
-    let points: Vec<_> = points.into_iter().map(|p| pose * p).collect();
-    let normals = normals.into_iter().map(|n| pose.rotation * n).collect();
-    let edges = edges.into_iter().map(|n| pose.rotation * n).collect();
-    let face_normals = face_normals
-        .into_iter()
-        .map(|n| pose.rotation * n)
-        .collect();
-    let mut min = V::repeat(f64::INFINITY);
-    let mut max = V::repeat(f64::NEG_INFINITY);
-    for p in &points {
-        min = min.inf(&p.coords);
-        max = max.sup(&p.coords);
-    }
-    out.push(Poly {
+    Ok(LocalPoly {
         points,
         normals,
         edges,
-        min,
-        max,
-        faces,
+        faces: Arc::new(faces),
         face_normals,
         box_half,
-        pose: *pose,
-    });
+    })
+}
+
+struct LocalPoly {
+    points: Vec<Point3<f64>>,
+    normals: Vec<V>,
+    edges: Vec<V>,
+    faces: Arc<Vec<Vec<usize>>>,
+    face_normals: Vec<V>,
+    box_half: Option<V>,
+}
+impl LocalPoly {
+    fn place(&self, pose: &Isometry3<f64>) -> Poly {
+        // Preserve the original pose*child composition and per-vector arithmetic;
+        // caching already-transformed child points would change rounding order.
+        let points: Vec<_> = self.points.iter().map(|&p| pose * p).collect();
+        let normals = self.normals.iter().map(|&n| pose.rotation * n).collect();
+        let edges = self.edges.iter().map(|&n| pose.rotation * n).collect();
+        let face_normals = self
+            .face_normals
+            .iter()
+            .map(|&n| pose.rotation * n)
+            .collect();
+        let mut min = V::repeat(f64::INFINITY);
+        let mut max = V::repeat(f64::NEG_INFINITY);
+        for p in &points {
+            min = min.inf(&p.coords);
+            max = max.sup(&p.coords);
+        }
+        Poly {
+            points,
+            normals,
+            edges,
+            min,
+            max,
+            faces: self.faces.clone(),
+            face_normals,
+            box_half: self.box_half,
+            pose: *pose,
+        }
+    }
+}
+
+pub(crate) fn leaves(
+    shape: &SharedShape,
+    pose: &Isometry3<f64>,
+    boxes_only: bool,
+    out: &mut Vec<Poly>,
+) -> Result<(), ()> {
+    if let Some(compound) = shape.as_compound() {
+        for (local, child) in compound.shapes() {
+            leaves(child, &(pose * local.cast::<f64>()), boxes_only, out)?;
+        }
+        return Ok(());
+    }
+    out.push(local_poly(shape, boxes_only)?.place(pose));
     Ok(())
+}
+
+struct PreparedLeaf {
+    child: Option<Isometry3<f32>>,
+    geometry: LocalPoly,
+}
+struct PreparedShape {
+    shape: SharedShape,
+    leaves: Result<Vec<PreparedLeaf>, ()>,
+}
+impl PreparedShape {
+    fn new(shape: &SharedShape) -> Self {
+        let leaves = (|| {
+            if let Some(compound) = shape.as_compound() {
+                compound
+                    .shapes()
+                    .iter()
+                    .map(|(child, leaf)| {
+                        Ok(PreparedLeaf {
+                            child: Some(*child),
+                            geometry: local_poly(leaf, false)?,
+                        })
+                    })
+                    .collect()
+            } else {
+                Ok(vec![PreparedLeaf {
+                    child: None,
+                    geometry: local_poly(shape, false)?,
+                }])
+            }
+        })();
+        Self {
+            shape: shape.clone(),
+            leaves,
+        }
+    }
+    fn place(&self, relative: &Isometry3<f64>) -> Result<Vec<Poly>, ()> {
+        self.leaves
+            .as_ref()
+            .map_err(|_| ())?
+            .iter()
+            .map(|leaf| {
+                let pose = leaf
+                    .child
+                    .map_or(*relative, |child| relative * child.cast::<f64>());
+                Ok(leaf.geometry.place(&pose))
+            })
+            .collect()
+    }
+}
+
+/// Derived immutable geometry only: never serialize it or retain a world pose.
+#[derive(Default)]
+pub(crate) struct GeometryCache(OnceLock<PreparedShape>);
+impl GeometryCache {
+    pub(crate) fn place(
+        &self,
+        shape: &SharedShape,
+        relative: &Isometry3<f64>,
+    ) -> Result<Vec<Poly>, ()> {
+        let was_ready = self.0.get().is_some();
+        let prepared = self.0.get_or_init(|| PreparedShape::new(shape));
+        // Holding the source Arc prevents address reuse. Copy-on-write or a
+        // replaced geometry gets a different Arc and must not reuse this cache.
+        if !Arc::ptr_eq(&prepared.shape.0, &shape.0) {
+            crate::narrow_profile::cache(false, true);
+            return PreparedShape::new(shape).place(relative);
+        }
+        crate::narrow_profile::cache(was_ready, false);
+        prepared.place(relative)
+    }
 }
 
 fn pair_depth(a: &Poly, b: &Poly) -> Option<f64> {
@@ -205,6 +305,88 @@ pub(crate) fn depth(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bits(poly: &Poly) -> Vec<u64> {
+        let mut out = Vec::new();
+        for p in &poly.points {
+            out.extend(p.coords.iter().map(|v| v.to_bits()));
+        }
+        for n in poly
+            .normals
+            .iter()
+            .chain(&poly.edges)
+            .chain(&poly.face_normals)
+        {
+            out.extend(n.iter().map(|v| v.to_bits()));
+        }
+        out.extend(poly.min.iter().chain(poly.max.iter()).map(|v| v.to_bits()));
+        for face in poly.faces.iter() {
+            out.push(face.len() as u64);
+            out.extend(face.iter().map(|&i| i as u64));
+        }
+        out
+    }
+
+    #[test]
+    fn local_geometry_cache_matches_uncached_pose_math_bit_for_bit() {
+        let vertices: Vec<_> = [-2., 2.]
+            .into_iter()
+            .flat_map(|x| {
+                [-3., 3.]
+                    .into_iter()
+                    .flat_map(move |y| [-4., 4.].into_iter().map(move |z| Point3::new(x, y, z)))
+            })
+            .collect();
+        let shape = SharedShape::compound(vec![
+            (
+                Isometry3::new(
+                    rapier3d::na::Vector3::new(7., -11., 3.),
+                    rapier3d::na::Vector3::new(0.3, -0.5, 0.2),
+                ),
+                SharedShape::cuboid(1., 2., 3.),
+            ),
+            (
+                Isometry3::new(
+                    rapier3d::na::Vector3::new(-2., 5., -7.),
+                    rapier3d::na::Vector3::new(-0.2, 0.4, -0.7),
+                ),
+                SharedShape::convex_hull(&vertices).unwrap(),
+            ),
+        ]);
+        let cache = GeometryCache::default();
+        for angle in [0., 1e-12, 0.3, -1.7, std::f64::consts::PI] {
+            let pose = Isometry3::new(
+                V::new(17., -23., 41.),
+                V::new(angle, angle * 0.7, angle * (-0.3)),
+            );
+            let mut plain = Vec::new();
+            leaves(&shape, &pose, false, &mut plain).unwrap();
+            let placed = cache.place(&shape, &pose).unwrap();
+            assert_eq!(plain.len(), placed.len());
+            for (a, b) in plain.iter().zip(&placed) {
+                assert_eq!(bits(a), bits(b));
+            }
+        }
+        // A geometry replacement must not reuse the first shape's topology.
+        let replacement = SharedShape::cuboid(9., 8., 7.);
+        let mut plain = Vec::new();
+        leaves(&replacement, &Isometry3::identity(), false, &mut plain).unwrap();
+        assert_eq!(
+            bits(&cache.place(&replacement, &Isometry3::identity()).unwrap()[0]),
+            bits(&plain[0])
+        );
+    }
+
+    #[test]
+    fn cached_unsupported_geometry_does_not_poison_a_new_shape() {
+        let cache = GeometryCache::default();
+        assert!(cache
+            .place(&SharedShape::cylinder(2., 1.), &Isometry3::identity())
+            .is_err());
+        assert!(cache
+            .place(&SharedShape::cuboid(1., 1., 1.), &Isometry3::identity())
+            .is_ok());
+    }
 
     #[test]
     fn skew_edges_separate_even_when_all_face_axes_overlap() {

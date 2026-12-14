@@ -549,6 +549,9 @@ impl World {
         result.set_item("dynamic_points_prepared", stats.dynamic_points)?;
         result.set_item("dynamic_normals_prepared", stats.dynamic_normals)?;
         result.set_item("dynamic_edges_prepared", stats.dynamic_edges)?;
+        result.set_item("local_cache_hits", stats.cache_hits)?;
+        result.set_item("local_cache_builds", stats.cache_builds)?;
+        result.set_item("local_cache_identity_misses", stats.cache_identity_misses)?;
         Ok(result)
     }
     fn profile(&self) -> Option<[f64; 7]> {
