@@ -369,13 +369,15 @@ def validate_manifest(part):
 
 
 def convert_part(catalog_root, entry, solid_root, *, maximum_samples=43, reconstruction_slice_m=None,
-                 source_primitive_material=False, structural_family=False, hollow_shell_family=False):
+                 source_primitive_material=False, structural_family=False, hollow_shell_family=False,
+                 stepped_shell_family=False):
     part_id = entry["part_id"]
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", part_id) or part_id in (".", ".."):
         raise UnsupportedPart("invalid part ID")
     if not entry.get("mjcf") and (source_primitive_material or structural_family):
         return convert_source_only(catalog_root, entry, maximum_samples=maximum_samples,
-                                   structural_family=structural_family, hollow_shell_family=hollow_shell_family)
+                                   structural_family=structural_family, hollow_shell_family=hollow_shell_family,
+                                   stepped_shell_family=stepped_shell_family)
     solid_root = Path(solid_root)
     source = within(catalog_root, entry.get("mjcf", f"parts/{part_id}/part.xml"))
     if not source.is_file():
@@ -640,6 +642,7 @@ SOURCE_ONLY_SHELLS = {
     "3024p02": ("source/ldraw/parts/s/3024s01.dat", "a706692e2c838f20f3b3e4bd5ff03c4ab6c5c0d5816b0944ac39d6100fd85275"),
     "3024p03": ("source/ldraw/parts/s/3024s01.dat", "a706692e2c838f20f3b3e4bd5ff03c4ab6c5c0d5816b0944ac39d6100fd85275"),
 }
+STEPPED_WALL_PRIMITIVE = ("source/ldraw/p/box4.dat", "2cbfcf075ef5c87c6a5f543f837972a78d43274ac7771b92229b5fe5da797c1e")
 CONSTRUCTIVE_PRIMITIVES = {
     "source/ldraw/p/stud.dat": "db037d518d7c08bcdc1f0e7497f4f98e97d99850531dd62d602965520f3bf8f4",
     "source/ldraw/p/stud4.dat": "871cdcab26e7f5113488a24c453d6fabda75b275b06de592e0bfaad4292c12a3",
@@ -678,6 +681,71 @@ def _shell_faces(outer, cavity):
                 faces.append((axis, float(value), 1-2*side,
                               box(*cavity[0, other], *cavity[1, other])))
     return faces
+
+
+def _stepped_shell_faces(layers, cavity):
+    """Independent boundary of two nested rectangular wall layers minus a cavity.
+
+    This is deliberately not a generic section/CSG decoder: both XY insets must
+    be strict, centres shared, layers adjacent, and the cavity ceiling above
+    the one shoulder. All actual source faces still need exact coverage proof.
+    """
+    from shapely.geometry import box
+    if len(layers) != 2:
+        raise UnsupportedPart("stepped shell requires exactly two positive box4 wall instances")
+    low, high = sorted((np.asarray(layer, dtype=float) for layer in layers), key=lambda b: b[0, 2])
+    cavity = np.asarray(cavity, dtype=float)
+    if any(b.shape != (2, 3) or not np.isfinite(b).all() or np.any(b[1] <= b[0]) for b in (low, high, cavity)):
+        raise UnsupportedPart("invalid stepped shell layer/cavity bounds")
+    if abs(low[1, 2]-high[0, 2]) > 1e-12:
+        raise UnsupportedPart("stepped wall layers overlap or have a gap")
+    if (np.max(abs((low[0, :2]+low[1, :2])-(high[0, :2]+high[1, :2]))) > 1e-12
+            or np.any(low[0, :2] <= high[0, :2]+1e-12)
+            or np.any(low[1, :2] >= high[1, :2]-1e-12)):
+        raise UnsupportedPart("stepped shell requires shared centres and inward lower insets on both axes")
+    if (abs(cavity[0, 2]-low[0, 2]) > 1e-12
+            or not high[0, 2]+1e-12 < cavity[1, 2] < high[1, 2]-1e-12
+            or np.any(cavity[0, :2] <= low[0, :2]+1e-12)
+            or np.any(cavity[1, :2] >= low[1, :2]-1e-12)):
+        raise UnsupportedPart("stepped cavity must open at base, remain inside lower walls and close above shoulder")
+    faces = []
+    for layer in (low, high):
+        for axis in (0, 1):
+            other = [i for i in range(3) if i != axis]
+            for side in (0, 1):
+                faces.append((axis, float(layer[side, axis]), 2*side-1,
+                    box(*layer[0, other], *layer[1, other])))
+    for axis in (0, 1):
+        other = [i for i in range(3) if i != axis]
+        for side in (0, 1):
+            faces.append((axis, float(cavity[side, axis]), 1-2*side,
+                box(*cavity[0, other], *cavity[1, other])))
+    low_xy, high_xy = box(*low[0, :2], *low[1, :2]), box(*high[0, :2], *high[1, :2])
+    cavity_xy = box(*cavity[0, :2], *cavity[1, :2])
+    faces.extend([(2, float(low[0, 2]), -1, low_xy.difference(cavity_xy)),
+                  (2, float(high[0, 2]), -1, high_xy.difference(low_xy)),
+                  (2, float(high[1, 2]), 1, high_xy),
+                  (2, float(cavity[1, 2]), -1, cavity_xy)])
+    return faces, [low.tolist(), high.tolist()]
+
+
+def _prove_shell_face_coverage(residual, faces):
+    """Match every expanded source triangle to the independently proposed faces."""
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+    observed = [[] for _ in faces]
+    for tri in residual:
+        matches = [(index, axis) for index, (axis, plane, _, _) in enumerate(faces)
+                   if np.max(abs(tri[:, axis]-plane)) < 1e-12]
+        if len(matches) != 1:
+            raise UnsupportedPart("unexplained or nonplanar shell source surface")
+        index, axis = matches[0]
+        observed[index].append(Polygon(tri[:, [i for i in range(3) if i != axis]]))
+    errors = [float(expected.symmetric_difference(unary_union(polys)).area)
+              for (_, _, _, expected), polys in zip(faces, observed)]
+    if max(errors) > 1e-16:
+        raise UnsupportedPart("source shell faces do not cover the proposed material shell")
+    return max(errors)
 
 
 def _closed_shell_triangles(faces):
@@ -735,9 +803,12 @@ def constructive_contains(reference, points):
     from shapely.geometry import Point, Polygon
     outer, cavity = np.asarray(reference["outer_bounds_m"]), np.asarray(reference["cavity_bounds_m"])
     profile = np.asarray(reference["source_radial_profile_xz"])
+    layers = [np.asarray(layer) for layer in (reference.get("outer_layers_m") or [outer])]
     results = []
     for point in np.asarray(points):
-        material = bool(np.all(point > outer[0]) and np.all(point < outer[1]) and not
+        in_outer = any(np.all(point[:2] > layer[0, :2]) and np.all(point[:2] < layer[1, :2])
+                       and layer[0, 2] <= point[2] <= layer[1, 2] for layer in layers)
+        material = bool(in_outer and outer[0, 2] < point[2] < outer[1, 2] and not
                         (np.all(point > cavity[0]) and np.all(point < cavity[1])))
         for feature in reference["features"]:
             local = np.linalg.solve(np.asarray(feature["basis_m_per_ldu"]), point-np.asarray(feature["origin_m"]))
@@ -759,7 +830,8 @@ def _solid_angle_winding(triangles, point):
     return float(np.sum(2*np.arctan2(numerator, denominator))/(4*np.pi))
 
 
-def source_primitive_reference(catalog_root, entry, *, structural_family=False, hollow_shell_family=False):
+def source_primitive_reference(catalog_root, entry, *, structural_family=False, hollow_shell_family=False,
+                               stepped_shell_family=False):
     """Closed hollow-shell reference with separately enabled structural grammars.
 
     Recognized positive studs/tubes are closed at their planar attachment;
@@ -769,11 +841,12 @@ def source_primitive_reference(catalog_root, entry, *, structural_family=False, 
     """
     from collections import defaultdict
     from shapely.geometry import Polygon
-    from shapely.ops import unary_union
     root = Path(catalog_root)
     part_id = entry["part_id"]
     if hollow_shell_family and not structural_family:
         raise UnsupportedPart("optional-component hollow-shell mode requires explicit structural-family opt-in")
+    if stepped_shell_family and not (structural_family and hollow_shell_family):
+        raise UnsupportedPart("stepped-shell mode requires explicit structural and hollow-shell opt-ins")
     if not structural_family and entry["source"]["sha256"] != CONSTRUCTIVE_ROOTS.get(part_id):
         raise UnsupportedPart("no source-primitive material contract for this part/hash")
     if structural_family and entry.get("mjcf"):
@@ -808,13 +881,15 @@ def source_primitive_reference(catalog_root, entry, *, structural_family=False, 
         required[path] = checksum
     if part_id == "3001" or part_id in SOURCE_ONLY_LARGE_BRICKS:
         required.update(CONSTRUCTIVE_3001_SUBPARTS)
+    if stepped_shell_family and STEPPED_WALL_PRIMITIVE[0] in hashes:
+        required[STEPPED_WALL_PRIMITIVE[0]] = STEPPED_WALL_PRIMITIVE[1]
     for path, checksum in required.items():
         if hashes.get(path) != checksum or digest(root/path) != checksum:
             raise UnsupportedPart(f"unsupported constructive primitive identity: {path}")
     edges = defaultdict(dict)
     for ref in tree["references"]:
         edges[ref["parent"]][ref["line"]] = ref
-    features, residual, cavities = [], [], []
+    features, residual, cavities, outer_walls = [], [], [], []
 
     def walk(path, basis, origin, negative=False, chain=()):
         if path in chain:
@@ -852,6 +927,15 @@ def source_primitive_reference(catalog_root, entry, *, structural_family=False, 
         if path == "source/ldraw/p/box5.dat" and negative:
             pts = np.vstack(raw_faces)
             cavities.append(np.array([pts.min(0), pts.max(0)]))
+        if stepped_shell_family and path == STEPPED_WALL_PRIMITIVE[0] and not negative:
+            points = np.vstack(raw_faces)
+            bounds = np.array([points.min(0), points.max(0)])
+            axis_aligned = (np.max(abs(basis[:2, 1])) < 1e-12 and np.max(abs(basis[2, [0, 2]])) < 1e-12
+                and all(any(np.max(abs(tri[:, axis]-bounds[side, axis])) < 1e-12
+                            for axis in (0, 1) for side in (0, 1)) for tri in raw_faces))
+            outer_walls.append({"primitive": path, "primitive_sha256": hashes[path],
+                "basis_m_per_ldu": basis.tolist(), "origin_m": origin.tolist(),
+                "bounds_m": bounds.tolist(), "axis_aligned_vertical": bool(axis_aligned)})
     walk(entry["source"]["path"], np.asarray(FRAME)*LDU, np.zeros(3))
     if structural_family:
         if hollow_shell_family:
@@ -867,19 +951,21 @@ def source_primitive_reference(catalog_root, entry, *, structural_family=False, 
     residual = np.asarray(residual)
     outer = np.array([residual.reshape(-1, 3).min(0), residual.reshape(-1, 3).max(0)])
     cavity = cavities[0]
-    faces = _shell_faces(outer, cavity)
-    observed = [[] for _ in faces]
-    for tri in residual:
-        matches = [(index, axis) for index, (axis, plane, _, _) in enumerate(faces)
-                   if np.max(abs(tri[:, axis]-plane)) < 1e-12]
-        if len(matches) != 1:
-            raise UnsupportedPart("unexplained or nonplanar shell source surface")
-        index, axis = matches[0]
-        observed[index].append(Polygon(tri[:, [i for i in range(3) if i != axis]]))
-    errors = [float(expected.symmetric_difference(unary_union(polys)).area)
-              for (_, _, _, expected), polys in zip(faces, observed)]
-    if max(errors) > 1e-16:
-        raise UnsupportedPart("source shell faces do not cover the proposed material shell")
+    outer_layers, plain_shell_rejection = None, None
+    try:
+        faces = _shell_faces(outer, cavity)
+        coverage_error = _prove_shell_face_coverage(residual, faces)
+    except UnsupportedPart as error:
+        if not stepped_shell_family:
+            raise
+        plain_shell_rejection = str(error)
+        if len(outer_walls) != 2 or not all(w["axis_aligned_vertical"] for w in outer_walls):
+            raise UnsupportedPart("stepped shell needs exactly two axis-aligned positive pinned box4 wall instances") from error
+        faces, outer_layers = _stepped_shell_faces([w["bounds_m"] for w in outer_walls], cavity)
+        layer_points = np.asarray(outer_layers).reshape(-1, 3)
+        if np.max(abs(np.array([layer_points.min(0), layer_points.max(0)])-outer)) > 1e-12:
+            raise UnsupportedPart("stepped wall bounds do not cover expanded residual source bounds") from error
+        coverage_error = _prove_shell_face_coverage(residual, faces)
     profile = np.empty((0, 2))
     if features:
         profile_points = []
@@ -919,16 +1005,21 @@ def source_primitive_reference(catalog_root, entry, *, structural_family=False, 
         footprints.append((footprint, heights))
     triangles = np.concatenate([_closed_shell_triangles(faces), *[_closed_radial_primitive(profile, f) for f in features]])
     reference = {"method": "source_primitive_constructive_union_v1", "part_id": part_id,
-        "scope": ("Opt-in hollow-shell family: exact rectangular shell with optional pinned positive faceted studs/tubes; not arbitrary CSG"
+        "scope": ("Opt-in stepped shell: exactly two nested rectangular wall layers with explicit groove shoulder; not arbitrary CSG"
+                  if outer_layers is not None else
+                  "Opt-in hollow-shell family: exact rectangular shell with optional pinned positive faceted studs/tubes; not arbitrary CSG"
                   if hollow_shell_family else
                   "Opt-in structural family: exact rectangular hollow shell plus pinned positive faceted studs/tubes; not arbitrary CSG"
                   if structural_family else "Explicit hash-pinned shell recipes only; not a universal LDraw material decoder"),
         "structural_family": structural_family, "hollow_shell_family": hollow_shell_family,
         "optional_radial_components": hollow_shell_family,
+        "stepped_shell_family": stepped_shell_family, "stepped_shell_used": outer_layers is not None,
+        "outer_layers_m": outer_layers, "source_outer_wall_instances": outer_walls if outer_layers else [],
+        "plain_shell_rejection": plain_shell_rejection,
         "outer_bounds_m": outer.tolist(), "cavity_bounds_m": cavity.tolist(),
         "features": features, "source_radial_profile_xz": profile.tolist(),
         "source_dependencies": tree["dependencies"],
-        "shell_surface_symmetric_difference_m2": max(errors),
+        "shell_surface_symmetric_difference_m2": coverage_error,
         "source_primitive_attachment_caps_added": len(features),
         "attachment_footprints_contained": True, "positive_components_volume_disjoint": True,
         "native_arbitrary_annulus_claim": False,
@@ -998,11 +1089,16 @@ def constructive_cells(reference):
         cells.append({"kind": "convex_hull", "vertices_m": [list(p) for p in itertools.product(*zip(low, high))],
                       "pose": {"xyz": [0., 0., 0.], "quat": [1., 0., 0., 0.]}})
 
-    slab([*outer[0, :2], cavity[1, 2]], outer[1])
-    for lo, hi in ((outer[0, 0], cavity[0, 0]), (cavity[1, 0], outer[1, 0])):
-        slab([lo, outer[0, 1], outer[0, 2]], [hi, outer[1, 1], cavity[1, 2]])
-    for lo, hi in ((outer[0, 1], cavity[0, 1]), (cavity[1, 1], outer[1, 1])):
-        slab([cavity[0, 0], lo, outer[0, 2]], [cavity[1, 0], hi, cavity[1, 2]])
+    for layer in (np.asarray(b) for b in (reference.get("outer_layers_m") or [outer])):
+        roof_lo = max(layer[0, 2], cavity[1, 2])
+        if layer[1, 2] > roof_lo:
+            slab([*layer[0, :2], roof_lo], layer[1])
+        wall_hi = min(layer[1, 2], cavity[1, 2])
+        if wall_hi > layer[0, 2]:
+            for lo, hi in ((layer[0, 0], cavity[0, 0]), (cavity[1, 0], layer[1, 0])):
+                slab([lo, layer[0, 1], layer[0, 2]], [hi, layer[1, 1], wall_hi])
+            for lo, hi in ((layer[0, 1], cavity[0, 1]), (cavity[1, 1], layer[1, 1])):
+                slab([cavity[0, 0], lo, layer[0, 2]], [cavity[1, 0], hi, wall_hi])
     profile = np.asarray(reference["source_radial_profile_xz"])
     for feature in reference["features"]:
         basis, origin = np.asarray(feature["basis_m_per_ldu"]), np.asarray(feature["origin_m"])
@@ -1059,10 +1155,17 @@ def source_material_probes(reference, shapes):
     """Recipe-relative shell/stud/void probes independent of collision generation."""
     outer, cavity = np.asarray(reference["outer_bounds_m"]), np.asarray(reference["cavity_bounds_m"])
     center = (cavity[0]+cavity[1])/2
+    layers = [np.asarray(b) for b in (reference.get("outer_layers_m") or [outer])]
+    wall_layer = next(b for b in layers if b[0, 2] <= center[2] <= b[1, 2])
     points = [("cavity_air", center, False),
               ("top_plate", np.array([center[0], center[1], (cavity[1, 2]+outer[1, 2])/2]), True),
-              ("side_wall", np.array([(outer[0, 0]+cavity[0, 0])/2, center[1], center[2]]), True),
+              ("side_wall", np.array([(wall_layer[0, 0]+cavity[0, 0])/2, center[1], center[2]]), True),
               ("exterior_air", outer[1]+.001, False)]
+    if reference.get("outer_layers_m"):
+        lower, upper = layers
+        xy = [(lower[1, 0]+upper[1, 0])/2, (upper[0, 1]+upper[1, 1])/2]
+        points.extend([("groove_inset_air", np.array([*xy, (lower[0, 2]+lower[1, 2])/2]), False),
+                       ("shoulder_wall_material", np.array([*xy, (upper[0, 2]+upper[1, 2])/2]), True)])
     # Offset cavity probe if a central tube occupies its wall; the centre remains
     # air in the tube bore, not an exemption from material validation.
     for index, feature in enumerate(reference["features"]):
@@ -1131,12 +1234,13 @@ def surface_edge_incidence(triangles):
         "limitation": "T-junctions and intersecting uncut attachment faces need separate source-semantic proof"}
 
 
-def convert_source_only(catalog_root, entry, *, maximum_samples=43, structural_family=False, hollow_shell_family=False):
+def convert_source_only(catalog_root, entry, *, maximum_samples=43, structural_family=False, hollow_shell_family=False,
+                        stepped_shell_family=False):
     """Direct source conversion, guarded by source closure/coverage, never alias ID."""
     if (not structural_family and entry["part_id"] not in SOURCE_ONLY_PARTS) or entry.get("mjcf"):
         raise UnsupportedPart("no guarded direct-source recipe for this source-only part")
     reference = source_primitive_reference(catalog_root, entry, structural_family=structural_family,
-                                           hollow_shell_family=hollow_shell_family)
+                                           hollow_shell_family=hollow_shell_family, stepped_shell_family=stepped_shell_family)
     shapes = constructive_cells(reference)
     closure = surface_edge_incidence(reference["triangles"])
     if not closure["all_edges_incident_twice"]:
@@ -1296,5 +1400,6 @@ def structural_family_summary(reference):
         "positive_studs": sum(not f["inner_radius_ldu"] for f in reference["features"]),
         "positive_tubes": sum(bool(f["inner_radius_ldu"]) for f in reference["features"]),
         "convex_cells": len(cells), "closed_material_components": closure,
+        "stepped_shell_used": reference.get("stepped_shell_used", False), "outer_layers_m": reference.get("outer_layers_m"),
         "shell_surface_symmetric_difference_m2": reference["shell_surface_symmetric_difference_m2"],
         "sampled_geometry": "not_run", "rust_import": "not_run", "physical_qualification": "not_run"}
