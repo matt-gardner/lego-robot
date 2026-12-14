@@ -221,6 +221,68 @@ def test_other_source_limits_and_unproved_print_closure_do_not_get_overridden(so
             stepped_shell_family=True, underside_pin_family=True, cut_ceiling_family=True)
 
 
+def test_actual_cut_ceiling_rust04_representative_after_source_proof(source_catalog):
+    legophys = pytest.importorskip("legophys")
+    assert legophys.__version__ == "0.4.0"
+    root, entries = source_catalog
+    part = rc.convert_source_only(root, entries["3068bp00"], structural_family=True,
+        hollow_shell_family=True, stepped_shell_family=True, underside_pin_family=True, cut_ceiling_family=True)
+    assert len(part["shapes"]) == 25
+    assert part["validation"]["geometry"]["status"] == "passed_sampled"
+    assert part["validation"]["geometry"]["tolerance_m"] == .00011
+    assert part["validation"]["material_probes"]["status"] == "passed"
+    reference = part["validation"]["material_reference"]
+    assert reference["cut_ceiling_used"]
+    assert reference["source_ceiling_coverage"]["source_ceiling_face_fabricated"] is False
+    assert part["appearance"]["source"] == entries["3068bp00"]["source"]
+    assert part["inertial"]["measured"] is False
+    result = rc.rust_drop_check(part)
+    assert result["import_status"] == result["drop_status"] == "passed", result
+    assert result["body_mass_properties"][0]["name"] == "3068bp00#1"
+
+
+def test_actual_cut_scan_preserves_old_keys_and_checks_worker_exits_if_requested():
+    value, old_value = os.environ.get("RUST_CATALOG_CUT_SCAN"), os.environ.get("RUST_CATALOG_PIN_SCAN")
+    if not value or not old_value:
+        pytest.skip("set cut and previous pin scan paths for proof/worker evidence checks")
+    directory = Path(value)
+    new = json.loads((directory/"structural-scan.json").read_text())
+    old = json.loads((Path(old_value)/"structural-scan.json").read_text())
+    assert new["phase"] == "complete" and new["cut_ceiling_family"]
+    assert new["source_catalog_sha256"] == old["source_catalog_sha256"]
+    assert new["source_dependency_sha256"] == old["source_dependency_sha256"]
+    assert len(new["source_dependency_sha256"]) == 30105
+    rows = {r["part_id"]: r for r in new["entries"]}
+    old_proved = {r["part_id"]: r for r in old["entries"] if r["status"] == "structure_proved"}
+    assert len(rows) == new["source_only_denominator"] == 19447
+    assert len(old_proved) == 1225
+    for part_id, row in old_proved.items():
+        assert rows[part_id]["status"] == "structure_proved"
+        assert rows[part_id]["structure"]["physical_geometry_family_key"] == row["structure"]["physical_geometry_family_key"]
+    proved = {r["part_id"] for r in rows.values() if r["status"] == "structure_proved"}
+    assert len(proved) == 1471 and len(new["families"]) == 60
+    assert proved == {part_id for f in new["families"].values() for part_id in f["entry_ids"]}
+    added = proved-old_proved.keys()
+    assert len(added) == 246
+    assert {rows[p]["structure"]["physical_geometry_family_key"] for p in added} == {
+        "3e72012718bb25956ebc47f96e39c3697e359782cf696019ad7fbeca80bb7a2b"}
+    assert new["rust_imports_checked"] == new["physics_checks_passed"] == 0
+    assert not new["canonical_pointer_changed"]
+    attempts = 0
+    for row in rows.values():
+        if row["status"] in ("structure_proved", "structure_rejected"):
+            attempts += 1
+            receipt = json.loads((directory/"structural-receipts"/f"{row['part_id']}.json").read_text())
+            assert receipt["fingerprint"] == new["configuration_fingerprint"]
+            assert receipt["closure_sha256"] == row["closure_sha256"]
+            assert receipt["worker"]["exitcode"] == 0
+            assert receipt["worker"]["response_written"] is True
+    assert attempts == 2635
+    assert rows["3068bp00"]["grammar"]["cavities"] == 0
+    assert rows["3068bp00"]["grammar"]["open_wall_cavities"] == 1
+    assert rows["3068bp01"]["status"] == rows["2431p00"]["status"] == "structure_rejected"
+
+
 def test_cut_cli_requires_explicit_parent_grammars(tmp_path):
     script = Path(__file__).resolve().parents[1]/"scripts/migrate_rust_catalog.py"
     run = subprocess.run([sys.executable, str(script), "--catalog", str(tmp_path/"catalog.json"),
