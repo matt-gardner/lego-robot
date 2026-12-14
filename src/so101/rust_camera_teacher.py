@@ -234,7 +234,8 @@ def act(root: Path, observed_frame: str, skill: str, arguments: dict, reason: st
             if status!='completed':break
     snapshot=folder/'after.snapshot04';snapshot.write_bytes(bytes(world.save()));snapshot.chmod(0o644)
     observation=observe(root,f'observation-{number:03d}',world,model,data,scene['mapping'])
-    result={'decision_id':number,'status':status,'skill':skill,'snapshot':str(snapshot.relative_to(root)),
+    side=observe_side(root,f'observation-{number:03d}-side-contact',world,model,data,scene['mapping']) if scene.get('continuation_parent') else None
+    result={'side_observation':side,'decision_id':number,'status':status,'skill':skill,'snapshot':str(snapshot.relative_to(root)),
         'snapshot_sha256':digest(snapshot),'frames':str((folder/'frames.jsonl').relative_to(root)),
         'observed_frame_id':observed_frame,'next_frame_id':observation['frame_id'],
         'tick':world.tick,'time_s':world.time,'settlement':world.settlement() if skill=='hold' else None}
@@ -244,7 +245,25 @@ def act(root: Path, observed_frame: str, skill: str, arguments: dict, reason: st
     # grasp. Teacher must inspect fresh images. Independent grading uses the tape.
     return {'status':status,'next_observation':str(root/observation['wrist']),
             'overview':str(root/observation['overview']),'tick':world.tick,'time_s':world.time,
-            'settled': result['settlement']['settled'] if result['settlement'] else None}
+            'settled': result['settlement']['settled'] if result['settlement'] else None,
+            'side':str(root/side['image']) if side else None}
+
+
+def observe_side(root, frame_id, world, model, data, mapping):
+    import mujoco as mj
+    apply_state(model,data,capture_state(world),mapping)
+    camera=mj.MjvCamera();camera.lookat[:]=[.22,0,.025];camera.distance=.18;camera.azimuth=90;camera.elevation=-8
+    renderer=mj.Renderer(model,height=480,width=640)
+    try:
+        renderer.update_scene(data,camera=camera);path=root/f'{frame_id}.png';_png(path,renderer.render())
+    finally:renderer.close()
+    record={'frame_id':frame_id,'native_tick':world.tick,'time_s':world.time,'image':path.name,'sha256':digest(path),
+        'camera':{'kind':'fixed-workspace-side-review','lookat_m':[.22,0,.025],'distance_m':.18,
+                  'azimuth_deg':90,'elevation_deg':-8,'width':640,'height':480},
+        'purpose':'Inspect robot fingertip attitude/height from actual image, no object-pose target selection',
+        'physics_advanced':False,'review_only':True}
+    write_new(root/f'{frame_id}.json',record)
+    return record
 
 
 def continue_attempt(parent: Path, root: Path, expected_parent_sha256: str):
