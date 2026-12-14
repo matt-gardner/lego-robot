@@ -220,6 +220,9 @@ def grade_episode(episode: dict, rows: list[dict], rules: Rules | None = None) -
             reasons.add("wrong_target_identity")
         if not diag.get("all_native_ticks_checked"):
             reasons.add("incomplete_substep_overlap_evidence")
+        if not all(math.isfinite(diag[key]) and diag[key] >= 0 for key in
+                   ("substep_max_overlap_m", "substep_max_static_overlap_m")):
+            reasons.add("invalid_substep_overlap_evidence")
         overlap_peak = max(overlap_peak, diag["substep_max_overlap_m"])
         static_peak = max(static_peak, diag["substep_max_static_overlap_m"])
         post = row["post"]
@@ -245,7 +248,8 @@ def grade_episode(episode: dict, rows: list[dict], rules: Rules | None = None) -
                 reasons.add("wrong_target_identity")
             relative = item["relative_position_m"]
             quat = item["relative_quaternion_wxyz"]
-            if not all(math.isfinite(x) for x in relative + quat + item["jaw_loads_n"]):
+            numeric = relative + quat + item["jaw_loads_n"] + [item["target_z_m"], item["max_overlap_m"], item["max_static_overlap_m"]]
+            if not all(math.isfinite(x) for x in numeric):
                 reasons.add("nonfinite_tick_evidence")
                 continue
             relative_speed = ((norm_delta(relative, prior_relative) + radius*angular_delta(quat, prior_quat))/duration
@@ -536,11 +540,16 @@ def summarize_run(root: Path, validation_fraction: float = .2, salt: str = "rust
         eligible = qualification["physical_pass"] and episode.get("grading_evidence") == "native-tick-v1"
         (positive if eligible else failures)[name].append(identifier)
     subset = {"schema": SCHEMA, "benchmark_only": True, "admitted": False,
+              "audit_grader_sha256": digest(Path(__file__)),
               "positive_sft_candidates": positive, "failed_attempts_for_evaluation_recovery": failures,
               "preflight_rejected_not_usable_tasks": rejected_ids,
               "success_scope": "numerically qualified approach/closure hold only, not unsupported lift/full task",
               "source_family_split": split, "paths": paths}
     summary = {"schema": SCHEMA, "benchmark_only": True, "completed_episodes": len(episodes),
+               "completed_attempts": len(episodes),
+               "trajectory_episodes": len(episodes)-len(rejected_ids),
+               "trajectory_failures": sum(not q["physical_pass"] for e, q in zip(episodes, qualifications, strict=True)
+                                          if e.get("collection_status") != "preflight_rejected"),
                "incomplete_attempts": incomplete, "preflight_rejected_attempts": len(rejected_ids),
                "positive_sft_candidates": positive, "families": len({e["family_id"] for e in episodes}),
                "frames": sum(q["metrics"]["recorded_transitions"] for q in qualifications),
@@ -583,8 +592,9 @@ def main(argv=None) -> int:
     if not 0 <= args.validation_fraction <= 1:
         parser.error("--validation-fraction must be between 0 and 1")
     if args.command == "collect":
-        if min(args.max_episodes, args.max_frames, args.max_wall_s, args.settle_max_s, args.settle_window_s) <= 0:
-            parser.error("collection limits must be positive")
+        limits = (args.max_episodes, args.max_frames, args.max_wall_s, args.settle_max_s, args.settle_window_s)
+        if not all(math.isfinite(value) and value > 0 for value in limits):
+            parser.error("collection limits must be finite and positive")
         if args.hold_extension_s < 0 or not math.isfinite(args.hold_extension_s):
             parser.error("--hold-extension-s must be finite and nonnegative")
         if args.output.exists() and not args.resume:

@@ -242,3 +242,47 @@ def test_preflight_rejects_unsettled_or_deep_static_reset(monkeypatch):
     result = initial_preflight(None, 1, {"settled": True})
     assert not result["passed"]
     assert "initial_table_or_static_obstacle_overlap" in result["reasons"]
+
+
+def test_nonfinite_overlap_evidence_fails_closed():
+    episode, rows = native_tick_fixture()
+    rows[0]["diagnostics"]["substep_max_overlap_m"] = float("nan")
+    assert "invalid_substep_overlap_evidence" in grade_episode(episode, rows)["reasons"]
+    rows[0]["diagnostics"]["tick_evidence"][0]["max_overlap_m"] = float("nan")
+    assert "nonfinite_tick_evidence" in grade_episode(episode, rows)["reasons"]
+
+
+def test_audit_positive_subset_excludes_failure_and_preflight_rejection(tmp_path):
+    from so101.rust_demonstrations import summarize_run, digest
+    for identifier, category, failed in (("good", "episodes", False), ("bad", "episodes", True),
+                                         ("rejected", "preflight-rejections", True)):
+        episode, rows = native_tick_fixture()
+        episode.update(episode_id=identifier, family_id=f"family-{identifier}")
+        if failed:
+            for row in rows:
+                row["diagnostics"]["tick_evidence"][0]["jaw_loads_n"] = [0., 0.]
+        if category == "preflight-rejections":
+            rows = []
+            episode["collection_status"] = "preflight_rejected"
+            episode["settlement"]["settled"] = False
+        folder = tmp_path / category / identifier
+        folder.mkdir(parents=True)
+        write_new(folder / "episode.json", episode)
+        (folder / "frames.jsonl").write_text("".join(canonical(row)+"\n" for row in rows))
+        qualification = grade_episode(episode, rows)
+        qualification.update(episode_sha256=digest(folder / "episode.json"),
+                             frames_sha256=digest(folder / "frames.jsonl"))
+        write_new(folder / "qualification.json", qualification)
+    summary = summarize_run(tmp_path, validation_fraction=0.)
+    assert summary["completed_episodes"] == 3
+    assert summary["physical_pass"] == 1
+    assert summary["preflight_rejected_attempts"] == 1
+    subset = json.loads(next(tmp_path.glob("benchmark-subset-*.json")).read_text())
+    assert subset["positive_sft_candidates"] == {"train": ["good"], "validation": []}
+    assert subset["failed_attempts_for_evaluation_recovery"]["train"] == ["bad"]
+    assert subset["preflight_rejected_not_usable_tasks"] == ["rejected"]
+    assert not subset["admitted"]
+    # Audit detects corruption, rather than silently accepting changed training data.
+    (tmp_path / "episodes/good/frames.jsonl").write_text("{}")
+    with pytest.raises(ValueError, match="hash mismatch"):
+        summarize_run(tmp_path)
