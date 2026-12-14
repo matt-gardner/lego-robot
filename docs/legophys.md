@@ -779,9 +779,44 @@ approach speed, model world linear and angular impulses. Use PRE-step frames;
 these are not fresh terminal force sensors. `audit_step()` advances exactly
 one ordinary-quality tick with existing text audits and stage observations; it
 rejects the CLI convergence-probe override. No new controller or quality setting
-is introduced. Every 5000 public physical/contact tick records and all selected
+is introduced. All 5000 public physical/contact tick records and all selected
 pose/velocity/contact/load arrays match the original noninstrumented 0.4 replay.
 Snapshots remain same EXACT native build only, even when both packages say 0.4.
+
+`check_frozen_grasp.py` checks explicit numeric local-constraint packets exported
+at the original steps 1265–1267. Packets contain body velocities/inverse masses,
+row Jacobians/responses, normals, arms, linear/angular impulses and the arm dq;
+IEEE binary64 hex strings preserve every bit without changing the normal scene
+JSON parser. They contain no runtime geometry/native object archive and are NOT
+World snapshots. A same-build arm is only a storage template for the existing
+sweep; every field read by that sweep comes from the packet. Template save bytes
+remain unchanged. The replay accepts only the captured 256-sweep ceiling,
+1e-6 tolerance and non-warm-start local-refinement protocol; altered settings
+reject rather than becoming a tuning interface. The actual solver loop also
+records its iteration residuals while audit is enabled.
+
+All three original local solves reproduce every final numeric bit and every
+actual iteration residual. Removing the 99 disconnected dynamic bodies,
+retaining an unused static ID0 and remapping target52 to body1, also preserves
+the entire relevant solve exactly. The original 100-body snapshot immediately
+before step1266 is separately pinned to its exact capture native hash, with the
+original full per-tick digest and next tick checked after same-build restoration.
+The numeric packets start AFTER the original global solve, not before warm-start;
+the stage trace and pinned pre-step World snapshot retain that earlier context.
+No per-transition causal counterfactual or full-grasp fix is implied.
+
+Measured original local iterations are 11/256/256, with final update residuals
+6.8830e-7 / 3.57229 / 10.64786 solver units. Active relative-velocity Jacobian
+rank stays 7; diagonal-normalized effective-mass nonzero-spectrum condition is
+about 30106 / 27721 / 22811, not a sudden rank collapse. The diagnostic rank cutoff
+1e-10 is a mathematical classification only, NOT a changed physics tolerance.
+Normals and row effective masses are consistent to floating roundoff, and all
+rows' linear/angular responses admit one common positive-definite arm inverse
+mass with relative reconstruction error below 1.8e-15. Eligible paired squeeze
+directions change **2→0→2** as the fixed row becomes speculative and then returns.
+This supports a warm-start imbalance plus slow internal squeeze-load convergence
+hypothesis. It does not by itself identify an invalid/stale constraint producer;
+no cache heuristic or solver change is adopted from this frozen replay.
 
 A fresh 0.5 run evolves a different pile and selects target **100**, which passes
 64.92609 mm lift / 0.02710 mm slip. It is explicitly **not** a fix or same-state

@@ -103,6 +103,7 @@ impl Body {
 }
 
 #[derive(Clone)]
+#[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
 pub struct Contact {
     pub pair: [usize; 2],
     pub arms: [V; 2],
@@ -130,7 +131,24 @@ fn solve_with(
     limit: usize,
     tolerance: f64,
     warm_start: bool,
+    extra: impl FnMut(&mut [Body]) -> f64,
+) -> f64 {
+    let audit = crate::pile::audit_step_number();
+    solve_with_observer(b, contacts, limit, tolerance, warm_start, extra, |iteration, residual| {
+        if let Some(step) = audit {
+            println!("solver-iteration {step} {limit} {warm_start} {iteration} {residual}");
+        }
+    })
+}
+
+fn solve_with_observer(
+    b: &mut [Body],
+    contacts: &mut [Contact],
+    limit: usize,
+    tolerance: f64,
+    warm_start: bool,
     mut extra: impl FnMut(&mut [Body]) -> f64,
+    mut observe: impl FnMut(usize, f64),
 ) -> f64 {
     let mut factors = Vec::with_capacity(contacts.len());
     for c in contacts.iter() {
@@ -146,7 +164,7 @@ fn solve_with(
         }
     }
     let mut residual = f64::INFINITY;
-    for _ in 0..limit {
+    for iteration in 0..limit {
         residual = extra(b);
         for (c, (k, m, t)) in contacts.iter_mut().zip(&factors) {
             let [a, d] = c.pair;
@@ -170,6 +188,7 @@ fn solve_with(
             c.impulse = next;
             residual = residual.max(delta.norm_squared());
         }
+        observe(iteration, residual.sqrt());
         if residual <= tolerance * tolerance {
             break;
         }

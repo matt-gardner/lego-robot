@@ -123,6 +123,39 @@ pub(crate) struct ContactDiagnostic {
     pub angular_impulse_nms: [f64; 3],
 }
 
+#[cfg(feature = "python")]
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FrozenLocalSolve {
+    bodies: Vec<Body>,
+    contacts: Vec<Contact>,
+    rows: Vec<Row>,
+    dq: Q,
+    paired: bool,
+    legacy: bool,
+}
+
+/// Numeric constraint exchange, not a World/Robot snapshot. Hex binary64
+/// values avoid JSON parser roundoff without changing normal scene parsing.
+#[cfg(feature = "python")]
+fn constraint_numbers(value: serde_json::Value, encode: bool) -> Result<serde_json::Value, String> {
+    use serde_json::Value;
+    Ok(match value {
+        Value::Number(n) if encode && n.is_f64() => {
+            Value::String(format!("f64:{:016x}", n.as_f64().unwrap().to_bits()))
+        }
+        Value::String(s) if !encode && s.starts_with("f64:") => {
+            if s.len() != 20 { return Err("invalid constraint binary64 encoding".into()); }
+            let bits = u64::from_str_radix(&s[4..], 16).map_err(|e| e.to_string())?;
+            Value::Number(serde_json::Number::from_f64(f64::from_bits(bits))
+                .ok_or("nonfinite constraint number")?)
+        }
+        Value::Array(values) => Value::Array(values.into_iter().map(|v| constraint_numbers(v, encode)).collect::<Result<_, _>>()?),
+        Value::Object(values) => Value::Object(values.into_iter().map(|(k, v)| Ok((k, constraint_numbers(v, encode)?))).collect::<Result<_, String>>()?),
+        other => other,
+    })
+}
+
 pub(crate) const BRICK_KG: f64 = 0.00267006731413;
 const HALF_PI: f64 = std::f64::consts::FRAC_PI_2;
 const GRIP_HEIGHT: f64 = 96.;
@@ -737,6 +770,49 @@ impl Robot {
                 touched[row.slot.1] = true;
             }
         }
+    }
+    #[cfg(feature = "python")]
+    pub(crate) fn frozen_local_json(&self, bodies: &[Body], contacts: &[Contact]) -> String {
+        let state = serde_json::json!({"bodies": bodies, "contacts": contacts,
+            "rows": &self.rows, "dq": self.dq, "paired": self.paired, "legacy": self.legacy});
+        serde_json::json!({"schema": "legophys-local-constraints-v1",
+            "float_encoding": "ieee754-binary64-hex", "units": "native reference-mass/mm/s",
+            "limit": 256, "tolerance": "f64:3eb0c6f7a0b5ed8d", "warm_start": false,
+            "state": constraint_numbers(state, true).unwrap()}).to_string()
+    }
+    #[cfg(feature = "python")]
+    pub(crate) fn replay_local_json(&self, text: &str) -> Result<String, String> {
+        if text.len() > 64 * 1024 * 1024 { return Err("constraint packet too large".into()); }
+        let packet: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        if packet["schema"] != "legophys-local-constraints-v1" || packet["limit"] != 256
+            || packet["warm_start"] != false || packet["float_encoding"] != "ieee754-binary64-hex"
+            || packet["tolerance"] != "f64:3eb0c6f7a0b5ed8d" {
+            return Err("unsupported frozen constraint protocol/settings".into());
+        }
+        let mut state: FrozenLocalSolve = serde_json::from_value(constraint_numbers(packet["state"].clone(), false)?)
+            .map_err(|e| e.to_string())?;
+        if state.bodies.is_empty() || state.bodies.len() > 10000 || state.rows.len() > 100000
+            || state.contacts.len() > 100000 { return Err("invalid frozen constraint population".into()); }
+        if state.rows.iter().any(|r| r.slot.1 >= state.bodies.len()
+            || r.normal.dot(&(r.k * r.normal)) <= 0. || r.k.trace() - r.normal.dot(&(r.k * r.normal)) <= 0.)
+            || state.contacts.iter().any(|c| c.pair.iter().any(|&i| i >= state.bodies.len())) {
+            return Err("invalid frozen constraint indices/effective mass".into());
+        }
+        // Clone only this live SAME-build template. No incoming binary snapshot
+        // is accepted; sweep reads only the numeric fields replaced below.
+        let mut replay: Self = bincode::deserialize(&bincode::serialize(self).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        replay.rows = state.rows;
+        replay.dq = state.dq;
+        replay.paired = state.paired;
+        replay.legacy = state.legacy;
+        let mut iterations = Vec::new();
+        let residual = crate::solve_with_observer(&mut state.bodies, &mut state.contacts,
+            256, 1e-6, false, |b| replay.sweep(b), |_, r| iterations.push(format!("f64:{:016x}", r.to_bits())));
+        let end: serde_json::Value = serde_json::from_str(&replay.frozen_local_json(&state.bodies, &state.contacts))
+            .map_err(|e| e.to_string())?;
+        Ok(serde_json::json!({"end": end, "iterations": iterations,
+            "residual": format!("f64:{:016x}", residual.to_bits())}).to_string())
     }
     pub(crate) fn audit_stage(&self, step: usize, stage: &str, poses: &[Pose], bodies: &[Body], residual: Option<f64>) {
         let body = &bodies[self.target];

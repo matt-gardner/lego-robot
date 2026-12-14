@@ -298,6 +298,11 @@ impl World {
         }
         depth / 1000.
     }
+    /// Replay trusted numeric rows with the existing 256-sweep ceiling, not a World restore.
+    fn replay_frozen_local_constraints(&self, packet: &str) -> PyResult<String> {
+        self.robot.as_ref().ok_or_else(|| PyValueError::new_err("requires an arm template"))?
+            .replay_local_json(packet).map_err(PyValueError::new_err)
+    }
     /// One unchanged-quality step with the existing text contact audit enabled.
     fn audit_step(&mut self) -> PyResult<f32> {
         if std::env::args().any(|arg| arg == "--convergence-probe") {

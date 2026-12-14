@@ -706,6 +706,9 @@ fn run(shape: &SharedShape, tape: &Value, push: bool) -> Vec<u64> {
 
 thread_local! { static AUDIT: std::cell::Cell<Option<usize>> = const {std::cell::Cell::new(None)}; }
 thread_local! { static HOLD_PROBE: std::cell::Cell<bool> = const {std::cell::Cell::new(false)}; }
+pub(crate) fn audit_step_number() -> Option<usize> {
+    AUDIT.with(|slot| slot.get())
+}
 pub(crate) fn audit_pair(
     stage: &str,
     step: usize,
@@ -980,7 +983,15 @@ fn advance_scene(
             } else {
                 256
             };
+            #[cfg(feature = "python")]
+            if let Some(step @ 1265..=1267) = AUDIT.with(|a| a.get()) {
+                println!("frozen-local-start {step} {}", r.frozen_local_json(bodies, &local));
+            }
             let residual = solve_with(bodies, &mut local, limit, 1e-6, false, |b| r.sweep(b));
+            #[cfg(feature = "python")]
+            if let Some(step @ 1265..=1267) = AUDIT.with(|a| a.get()) {
+                println!("frozen-local-end {step} {}", r.frozen_local_json(bodies, &local));
+            }
             if let Some(step) = AUDIT.with(|a| a.get()) {
                 r.audit_slip(step, bodies, residual);
                 r.audit_stage(step, "local_refined_solve", poses, bodies, Some(residual));
