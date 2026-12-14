@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import xml.etree.ElementTree as ET
 
 import numpy as np
 import mujoco
@@ -101,6 +102,24 @@ def load_native_pool(path: Path, excluded_families: set[str]) -> dict[str, list[
     return episodes
 
 
+def portable_visual_xml(pile_root: Path) -> str:
+    """Pile XML whose stale absolute robot meshdir resolves to the canonical robot assets.
+
+    Canonical piles live beside ``assets/robot-model/assets``; recorded meshdirs name a
+    retired data layout that no longer exists, or a different mount on another host.
+    """
+    root = ET.fromstring((pile_root / "model.xml").read_text())
+    compiler = root.find("compiler")
+    if compiler is not None and compiler.get("meshdir"):
+        recorded = Path(compiler.get("meshdir"))
+        if recorded.is_absolute() and not recorded.is_dir():
+            assets = pile_root.parent / "assets/robot-model/assets"
+            if not assets.is_dir():
+                raise FileNotFoundError(f"Missing robot mesh assets for {pile_root}: {recorded}")
+            compiler.set("meshdir", str(assets))
+    return ET.tostring(root, encoding="unicode")
+
+
 class NativePileSimulation(PathtraceSimulation):
     def __init__(self, episode, model_root, backend="mujoco", samples=16, threads=4):
         self.problem = load_problem(
@@ -121,7 +140,7 @@ class NativePileSimulation(PathtraceSimulation):
         else:
             super().__init__(
                 model_root, model=model, object_names=names, distractor_names=(),
-                visual_xml=(self.problem["root"] / "model.xml").read_text(),
+                visual_xml=portable_visual_xml(Path(self.problem["root"])),
                 backend=backend, samples=samples, threads=threads,
             )
         self.native_backend = backend

@@ -14,6 +14,7 @@ from so101.collect_pile_references import reference_candidates
 from so101.pile_task_runtime import GRADER_VERSION
 from so101.rl_pile_adapter import (
     NativePileSimulation, attach_native_references, load_native_pool, load_reference_rows,
+    portable_visual_xml,
 )
 from so101.robot_sim import BeamSimulation, MODEL_ROOT, scene_xml
 from so101.simulation_corpus import CorpusEpisode, TASKS
@@ -312,3 +313,17 @@ def test_continuous_snapshot_is_admitted_by_physical_tier_and_recoverable_withou
         requests, {}, set(), resumed_sources, {},
     )
     assert set(resumed_sources) == set(sources)
+
+
+def test_visual_xml_remaps_only_a_missing_absolute_meshdir_to_canonical_assets(tmp_path):
+    pile = tmp_path / "piles/pile_0001"
+    pile.mkdir(parents=True)
+    stale = tmp_path / "retired/simulation/model/assets"
+    (pile / "model.xml").write_text(f'<mujoco><compiler meshdir="{stale}"/></mujoco>')
+    with pytest.raises(FileNotFoundError, match="Missing robot mesh assets"):
+        portable_visual_xml(pile)
+    assets = tmp_path / "piles/assets/robot-model/assets"
+    assets.mkdir(parents=True)
+    assert ET.fromstring(portable_visual_xml(pile)).find("compiler").get("meshdir") == str(assets)
+    stale.mkdir(parents=True)
+    assert ET.fromstring(portable_visual_xml(pile)).find("compiler").get("meshdir") == str(stale)
