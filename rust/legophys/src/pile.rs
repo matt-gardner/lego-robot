@@ -819,6 +819,7 @@ fn advance_scene(
     robot: Option<(&mut arm::coupled::Robot, f64)>,
 ) -> f32 {
     let mut robot = robot;
+    crate::impulse_ledger::gravity(bodies, gravity, dt);
     let timing = Instant::now();
     let mut times = [0.; 7];
     let mut depth = 0f32;
@@ -1025,10 +1026,25 @@ fn advance_scene(
         solve(bodies, &mut contacts, limit, 1e-6);
     }
     for (c, (key, mi, pi)) in contacts.iter().zip(slots) {
+        if crate::impulse_ledger::active() {
+            let pair = &cache[&key];
+            let manifold = &pair.manifolds[mi];
+            let local = manifold.subshape_pos1.unwrap_or_default();
+            let point = poses[c.pair[0]] * (local*manifold.points[pi].local_p1).cast::<f64>();
+            crate::impulse_ledger::pair(
+                if pair.static_face_rows { "pile_f64_static_face_solver" } else { "pile_native_solver" },
+                "solver_final", crate::impulse_ledger::Endpoint::body(c.pair[0], Some(manifold.subshape1), shape_at(c.pair[0]).as_compound().is_some()),
+                crate::impulse_ledger::Endpoint::body(c.pair[1], Some(manifold.subshape2), shape_at(c.pair[1]).as_compound().is_some()),
+                point.coords, c.arms, c.normal, f64::from(manifold.points[pi].dist), false, c.impulse, V::zeros());
+        }
         cache.get_mut(&key).unwrap().manifolds[mi].points[pi].data = c.impulse;
     }
     for i in 1..poses.len() {
         let center = geometry.center(i);
+        if crate::impulse_ledger::active() && corrections[i] != V::zeros() {
+            crate::impulse_ledger::pose("pile_preintegration_position_correction",
+                crate::impulse_ledger::Endpoint::body(i, None, false), corrections[i], V::zeros());
+        }
         let com = poses[i] * center + bodies[i].velocity * dt + corrections[i];
         poses[i].rotation =
             UnitQuaternion::from_scaled_axis(bodies[i].spin * dt) * poses[i].rotation;
@@ -1100,6 +1116,12 @@ fn advance_scene(
                         let impulse = n * (closing * inverse);
                         bodies[a].apply(ra, -impulse);
                         bodies[b].apply(rb, impulse);
+                        if crate::impulse_ledger::active() {
+                            crate::impulse_ledger::pair("pile_postintegration_velocity_repair", "velocity_repair",
+                                crate::impulse_ledger::Endpoint::body(a, None, shape_at(a).as_compound().is_some()),
+                                crate::impulse_ledger::Endpoint::body(b, None, shape_at(b).as_compound().is_some()),
+                                point.coords, [ra, rb], n, -overlap, false, impulse, V::zeros());
+                        }
                         let correction = n * ((overlap - 0.005) * inverse);
                         for (id, arm, shift) in [(a, ra, -correction), (b, rb, correction)] {
                             if id == 0 {
@@ -1108,6 +1130,11 @@ fn advance_scene(
                             let center = geometry.center(id);
                             let com = poses[id] * center + shift * bodies[id].inverse_mass;
                             let rotation = bodies[id].inverse_inertia * arm.cross(&shift);
+                            if crate::impulse_ledger::active() {
+                                crate::impulse_ledger::pose("pile_postintegration_position_correction",
+                                    crate::impulse_ledger::Endpoint::body(id, None, false),
+                                    shift*bodies[id].inverse_mass, rotation);
+                            }
                             poses[id].rotation =
                                 UnitQuaternion::from_scaled_axis(rotation) * poses[id].rotation;
                             poses[id].translation.vector =

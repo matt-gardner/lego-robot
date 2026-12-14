@@ -26,6 +26,8 @@ struct World {
     bodies: Vec<Body>,
     cache: BTreeMap<(usize, usize), Pair>,
     settlement: crate::settlement::Monitor,
+    #[serde(skip)]
+    impulse_observer: crate::impulse_ledger::Observer,
 }
 
 impl World {
@@ -51,6 +53,7 @@ impl World {
             }],
             cache: BTreeMap::new(),
             settlement: crate::settlement::Monitor::default(),
+            impulse_observer: crate::impulse_ledger::Observer::default(),
         }
     }
     fn settlement_states(&self) -> Vec<crate::settlement::State> {
@@ -98,6 +101,9 @@ impl World {
         specs
     }
     fn restart_settlement(&mut self, reason: &str) {
+        if matches!(reason, "spawn" | "arm_added" | "restore" | "reset") {
+            self.impulse_observer.invalidate();
+        }
         let (specs, states) = if self.settlement.enabled() {
             (self.settlement_specs(), self.settlement_states())
         } else {
@@ -276,6 +282,11 @@ impl World {
         };
         let mut depth = 0f32;
         for _ in 0..count {
+            let capture = if self.impulse_observer.enabled {
+                self.impulse_observer.last = None;
+                Some(crate::impulse_ledger::Capture::begin(&self.impulse_observer,
+                    self.tick, self.dt, self.bodies.len()-1, self.robot.is_some()))
+            } else { None };
             depth = depth.max(advance_scene(
                 &geometry,
                 &mut self.poses,
@@ -287,6 +298,9 @@ impl World {
                     .as_mut()
                     .map(|r| (r, self.robot_step as f64 * self.dt)),
             ));
+            if let Some(capture) = capture {
+                self.impulse_observer.last = Some(capture.finish());
+            }
             self.tick += 1;
             if self.settlement.enabled() {
                 let states = self.settlement_states();
@@ -297,6 +311,39 @@ impl World {
             }
         }
         depth / 1000.
+    }
+    /// Toggle observational recording only; this does not change solver quality.
+    #[pyo3(signature=(enabled=true))]
+    fn configure_impulse_ledger(&mut self, enabled: bool) {
+        self.impulse_observer.configure(enabled);
+    }
+    fn clear_impulse_ledger(&mut self) {
+        self.impulse_observer.invalidate();
+    }
+    /// Last ONE native interval, not a batch average or a fresh force sensor.
+    #[pyo3(signature=(body_id=None))]
+    fn impulse_ledger<'py>(&self, py: Python<'py>, body_id: Option<usize>) -> PyResult<Bound<'py, PyAny>> {
+        if body_id.is_some_and(|id| id >= self.bodies.len()) {
+            return Err(PyValueError::new_err("unknown body ID (arm link IDs use a separate namespace)"));
+        }
+        let mut last = serde_json::to_value(&self.impulse_observer.last)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        if let (Some(id), Some(object)) = (body_id, last.as_object_mut()) {
+            if let Some(rows) = object.get_mut("pairs").and_then(|v| v.as_array_mut()) {
+                rows.retain(|row| row["a"]["body_id"].as_u64() == Some(id as u64)
+                    || row["b"]["body_id"].as_u64() == Some(id as u64));
+            }
+            if let Some(rows) = object.get_mut("pose_corrections").and_then(|v| v.as_array_mut()) {
+                rows.retain(|row| row["endpoint"]["body_id"].as_u64() == Some(id as u64));
+            }
+            if let Some(rows) = object.get_mut("gravity").and_then(|v| v.as_array_mut()) {
+                rows.retain(|row| row["body_id"].as_u64() == Some(id as u64));
+            }
+        }
+        let value = serde_json::json!({"enabled": self.impulse_observer.enabled,
+            "instance_id": self.impulse_observer.instance_id, "epoch": self.impulse_observer.epoch,
+            "filtered_body_id": body_id, "last_native_interval": last});
+        py.import("json")?.call_method1("loads", (value.to_string(),))
     }
     /// Replay trusted numeric rows with the existing 256-sweep ceiling, not a World restore.
     fn replay_frozen_local_constraints(&self, packet: &str) -> PyResult<String> {
@@ -831,6 +878,9 @@ impl World {
     fn reset(&mut self, data: &[u8]) -> PyResult<()> {
         let mut restored = Self::restore(data)?;
         restored.settlement.set_epoch_floor(self.settlement.epoch());
+        restored.impulse_observer.enabled = self.impulse_observer.enabled;
+        restored.impulse_observer.instance_id = self.impulse_observer.instance_id;
+        restored.impulse_observer.epoch = self.impulse_observer.epoch;
         restored.restart_settlement("reset");
         *self = restored;
         Ok(())
