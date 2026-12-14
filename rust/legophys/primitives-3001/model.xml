@@ -1,0 +1,26 @@
+<mujoco model="primitives_3001">
+  <compiler angle="radian" />
+  <size nuser_geom="1" />
+  <asset />
+  <worldbody>
+    <body name="object_00000">
+      <freejoint />
+      <geom type="box" name="box_1" group="3" friction="0.5 0.005 0.0001" pos="0 0 -0.0008" quat="0.5 0.5 0.5 0.5" size="0.008 0.0008 0.016" />
+      <geom type="box" name="box_2" group="3" friction="0.5 0.005 0.0001" pos="0 0.0072 -0.0056" quat="0.5 0.5 0.5 0.5" size="0.0008 0.004 0.016" />
+      <geom type="box" name="box_3" group="3" friction="0.5 0.005 0.0001" pos="0 -0.0072 -0.0056" quat="0.5 0.5 0.5 0.5" size="0.0008 0.004 0.016" />
+      <geom type="box" name="box_4" group="3" friction="0.5 0.005 0.0001" pos="-0.0152 0 -0.0056" quat="0.5 0.5 0.5 0.5" size="0.0064 0.004 0.0008" />
+      <geom type="box" name="box_5" group="3" friction="0.5 0.005 0.0001" pos="0.0152 0 -0.0056" quat="0.5 0.5 0.5 0.5" size="0.0064 0.004 0.0008" />
+      <geom type="cylinder" name="tube_1" group="3" friction="0.5 0.005 0.0001" pos="0.008 0 -0.0056" zaxis="0 0 1" size="0.0032 0.004" user="0.0024" />
+      <geom type="cylinder" name="tube_2" group="3" friction="0.5 0.005 0.0001" pos="0 0 -0.0056" zaxis="0 0 1" size="0.0032 0.004" user="0.0024" />
+      <geom type="cylinder" name="tube_3" group="3" friction="0.5 0.005 0.0001" pos="-0.008 0 -0.0056" zaxis="0 0 1" size="0.0032 0.004" user="0.0024" />
+      <geom type="cylinder" name="cylinder_1" group="3" friction="0.5 0.005 0.0001" pos="0.012 0.004 0.0008" zaxis="-0 -0 1" size="0.0024 0.0008" />
+      <geom type="cylinder" name="cylinder_2" group="3" friction="0.5 0.005 0.0001" pos="0.004 0.004 0.0008" zaxis="-0 -0 1" size="0.0024 0.0008" />
+      <geom type="cylinder" name="cylinder_3" group="3" friction="0.5 0.005 0.0001" pos="-0.004 0.004 0.0008" zaxis="-0 -0 1" size="0.0024 0.0008" />
+      <geom type="cylinder" name="cylinder_4" group="3" friction="0.5 0.005 0.0001" pos="-0.012 0.004 0.0008" zaxis="-0 -0 1" size="0.0024 0.0008" />
+      <geom type="cylinder" name="cylinder_5" group="3" friction="0.5 0.005 0.0001" pos="0.012 -0.004 0.0008" zaxis="-0 -0 1" size="0.0024 0.0008" />
+      <geom type="cylinder" name="cylinder_6" group="3" friction="0.5 0.005 0.0001" pos="0.004 -0.004 0.0008" zaxis="-0 -0 1" size="0.0024 0.0008" />
+      <geom type="cylinder" name="cylinder_7" group="3" friction="0.5 0.005 0.0001" pos="-0.004 -0.004 0.0008" zaxis="-0 -0 1" size="0.0024 0.0008" />
+      <geom type="cylinder" name="cylinder_8" group="3" friction="0.5 0.005 0.0001" pos="-0.012 -0.004 0.0008" zaxis="-0 -0 1" size="0.0024 0.0008" />
+    </body>
+  </worldbody>
+</mujoco>

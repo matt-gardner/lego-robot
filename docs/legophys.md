@@ -237,3 +237,16 @@ load and load-weighted absolute lever sum (N mm). Roughly 6 micrometres
 of closure explains the divergence. Torque balance alone cannot validate
 either contact law physically. MuJoCo's two normal forces sum to 0.00259 N,
 below the target's 0.00368 N weight even at unit sliding friction.
+
+### Primitive display exchange
+
+From `rust/legophys`, run `python ldraw_primitives.py /path/to/source/ldraw 3001 primitives-3001`.
+The collision-only `model.xml` uses body `object_00000`, group 3, SI units.
+A `tube_N` cylinder stores outer radius and half-height in `size` and
+inner radius in `user[0]`. Draw annular ends and both walls. Stock MuJoCo
+ignores this subtraction and therefore cannot simulate the exported bores.
+3001 has five boxes (outer shell minus inverted box5), eight studs and
+three open tubes. Stud and bore radii both equal 2.4 mm. `coverage.json`
+counts emitted shapes, not volume accuracy. Other parts are experimental:
+unmatched faces use 40 micrometre convex prisms; multiple inverted boxes
+and oblique cuts are unsupported.

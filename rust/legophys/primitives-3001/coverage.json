@@ -1,0 +1,62 @@
+{
+  "part": "3001",
+  "references": {
+    "tube_refs": 3,
+    "box_refs": 2,
+    "cylinder_refs": 8,
+    "faces_on_box": 6
+  },
+  "shapes": {
+    "box": 5,
+    "tube": 3,
+    "cylinder": 8
+  },
+  "raw_faces": 6,
+  "analytic_shape_fraction": 1.0,
+  "dependencies": {
+    "parts/3001.dat": {
+      "sha256": "70968cb5e4baa92dc6a1939aca7526b8566a17dbea49da9b91182aa864e412c4",
+      "credits": [
+        "Author: James Jessiman",
+        "!LICENSE Licensed under CC BY 4.0 : see CAreadme.txt"
+      ]
+    },
+    "parts/s/3001s01.dat": {
+      "sha256": "bee662925490666aa5956d301b7abc46df88b3cc35737326765441585c720047",
+      "credits": [
+        "Author: James Jessiman",
+        "!LICENSE Licensed under CC BY 4.0 : see CAreadme.txt"
+      ]
+    },
+    "p/stud4.dat": {
+      "sha256": "871cdcab26e7f5113488a24c453d6fabda75b275b06de592e0bfaad4292c12a3",
+      "credits": [
+        "Author: James Jessiman",
+        "!LICENSE Licensed under CC BY 4.0 : see CAreadme.txt"
+      ]
+    },
+    "p/box5.dat": {
+      "sha256": "ccb7b8a1d36692335b10ea6aa196849afcad4b15331683ed8112a10b50977318",
+      "credits": [
+        "Author: James Jessiman",
+        "!LICENSE Licensed under CC BY 4.0 : see CAreadme.txt"
+      ]
+    },
+    "p/box3u2p.dat": {
+      "sha256": "df73118b95f23d693c3b7d25c57c483db3bf61ae017d757848119955d28d59e0",
+      "credits": [
+        "Author: Niels Karsdorp [nielsk]",
+        "!LICENSE Licensed under CC BY 4.0 : see CAreadme.txt"
+      ]
+    },
+    "p/stud.dat": {
+      "sha256": "db037d518d7c08bcdc1f0e7497f4f98e97d99850531dd62d602965520f3bf8f4",
+      "credits": [
+        "Author: James Jessiman",
+        "!LICENSE Licensed under CC BY 4.0 : see CAreadme.txt"
+      ]
+    }
+  },
+  "license": "https://creativecommons.org/licenses/by/4.0/",
+  "changes": "LDraw +Y down to Z up metres; primitive CSG and analytic circle substitution"
+}
