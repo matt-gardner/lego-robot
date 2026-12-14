@@ -235,3 +235,20 @@ fn target52_native_multiplier_same_transition() {
     arm::coupled::Robot::reliability_active_multiplier(true);
     target52_same_transition_counterfactual();
 }
+
+#[test]
+#[ignore = "ONE original nativePGS path per frozen13-case cohort; no chart-prefix search"]
+fn original_pgs_single_path_cohort() {
+    let source=std::env::var("LEGOPHYS_PGS_TRACE_SOURCES").unwrap();
+    let output=std::env::var("LEGOPHYS_PGS_TRACE_OUTPUT").unwrap();
+    let source=std::path::Path::new(&source);let output=std::path::Path::new(&output);
+    std::fs::create_dir(output).expect("new immutable PGS diagnostic output directory");
+    for name in ["original","permuted_all_rows","rotated_world","symmetric_noop",
+        "baseline-1280-pre_local","normal_block-1280-pre_local",
+        "analytic_normal_loaded","analytic_separating_cached","analytic_coulomb_slide",
+        "analytic_angular_stick","analytic_angular_roll_twist","analytic_speculative_normal","analytic_offcentre_stick"] {
+        let packet:serde_json::Value=serde_json::from_str(&std::fs::read_to_string(source.join(format!("{name}-source.json"))).unwrap()).unwrap();
+        let (mut storage,_) = initial_world();
+        storage.robot.as_mut().unwrap().reliability_original_pgs_trace(&packet,&output.join(format!("{name}-trace.json")));
+    }
+}

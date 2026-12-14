@@ -126,6 +126,10 @@ impl Robot {
         active_chart::step(self,bodies,pile_empty,limit)
     }
     #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_original_pgs_trace(&mut self,packet:&serde_json::Value,path:&std::path::Path){
+        reliability::original_pgs_trace(self,packet,path);
+    }
+    #[cfg(all(test, feature = "python"))]
     pub(crate) fn reliability_native_chart(&mut self, packet:&serde_json::Value,comparison:&serde_json::Value) {
         reliability::native_chart(self,packet,comparison,false);
     }

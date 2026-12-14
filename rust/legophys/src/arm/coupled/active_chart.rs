@@ -91,6 +91,46 @@ fn validation(rows:&[Row],body:&Body,u:U,p:&[(V,V)])->(f64,f64) {
     (residual,excess)
 }
 
+pub(super) fn affine_free_velocity(rows:&[Row],body:&Body,dq:Q)->Vec<f64>{
+    let mut free=state(body,dq);
+    for row in rows {
+        let (_,b)=operators(row,body);
+        let p=SVector::<f64,6>::from_iterator(row.impulse.iter().chain(row.torque.iter()).copied());
+        free-=b*p;
+    }
+    free.iter().copied().collect()
+}
+
+// Read-only basin observations. No chart/root solve is called here.
+pub(super) fn law_observation(rows:&[Row],body:&Body,dq:Q)->serde_json::Value{
+    let p:Vec<_>=rows.iter().map(|r|(r.impulse,r.torque)).collect();
+    let (map,cone)=validation(rows,body,state(body,dq),&p);
+    let data:Vec<_>=rows.iter().enumerate().map(|(index,r)|{
+        let n=r.normal;let load=n.dot(&r.impulse);let tangent=r.impulse-n*load;
+        let axial=n.dot(&r.torque);let rolling=r.torque-n*axial;
+        let velocity=body.speed(r.arm)-r.jac*dq;let vn=n.dot(&velocity);let vt=velocity-n*vn;
+        let spin=body.spin-r.angular*dq;let wn=n.dot(&spin);let wt=spin-n*wn;
+        let slack=vn+r.approach_speed;let kn=n.dot(&(r.k*n));
+        let next=(load-slack/kn).max(0.);
+        let ratio=|amount:f64,bound:f64|if bound>0.{Some(amount/bound)}else{None};
+        let alignment=|force:V,speed:V|{let scale=force.norm()*speed.norm();if scale>0.{Some(-force.dot(&speed)/scale)}else{None}};
+        serde_json::json!({"index":index,"slot":r.slot,"speculative":r.approach_speed>0.,
+            "normal_load":load,"normal_slack_mm_s":slack,"normal_update_defect":(next-load).abs(),
+            "coulomb_margin":load-tangent.norm(),"rolling_margin":0.5*load-rolling.norm(),
+            "twisting_margin":5.*load-axial.abs(),
+            "coulomb_utilization":ratio(tangent.norm(),load),"rolling_utilization":ratio(rolling.norm(),0.5*load),
+            "twisting_utilization":ratio(axial.abs(),5.*load),
+            "tangential_velocity_mm_s":[vt.x,vt.y,vt.z],"tangential_speed_mm_s":vt.norm(),
+            "rolling_velocity_rad_s":[wt.x,wt.y,wt.z],"rolling_speed_rad_s":wt.norm(),"torsion_velocity_rad_s":wn,
+            "tangent_dissipation_sign_product":-tangent.dot(&vt),"rolling_dissipation_sign_product":-rolling.dot(&wt),
+            "torsion_dissipation_sign_product":-axial*wn,
+            "tangent_opposition_cosine":alignment(tangent,vt),"rolling_opposition_cosine":alignment(rolling,wt)})
+    }).collect();
+    serde_json::json!({"original_map_norm":map,"original_cone_excess":cone,"rows":data,
+        "body_velocity_mm_s":[body.velocity.x,body.velocity.y,body.velocity.z],
+        "body_spin_rad_s":[body.spin.x,body.spin.y,body.spin.z],"dq":dq.as_slice()})
+}
+
 struct Chart<'a> {
     rows:&'a[Row],body:&'a Body,order:[usize;3],free:U,response:Response,
     k:K,constant:X,old:X,scale:X,n:V,tangent:[V;2],plane:M,

@@ -120,6 +120,47 @@ pub(super) fn native_chart(robot:&mut Robot,packet:&serde_json::Value,comparison
     replay_root(robot,packet,&witness);
 }
 
+pub(super) fn original_pgs_trace(robot:&mut Robot,packet:&serde_json::Value,path:&std::path::Path){
+    use std::io::Write;
+    // Refuse to overwrite any prior single-path causal experiment BEFORE work.
+    let mut output=std::fs::OpenOptions::new().write(true).create_new(true).open(path).unwrap();
+    let mut bodies=load_numeric(robot,packet);let target=robot.rows[0].slot.1;
+    assert!(robot.rows.iter().all(|r|r.slot.1==target && r.slot.0>=4));
+    let actual_links:std::collections::BTreeSet<_>=robot.rows.iter().filter(|r|r.approach_speed==0.).map(|r|r.slot.0).collect();
+    assert!(actual_links.len()<=1,"paired-squeeze eligibility outside frozen cohort contract");
+    assert!(!robot.legacy);
+    normal_block::test_config(false);angular_block::configure(false);active_chart::configure(false);
+    let initial_free=active_chart::affine_free_velocity(&robot.rows,&bodies[target],robot.dq);
+    let mut points=Vec::new();let mut max_drift=0f64;let mut completed=0usize;let mut native_stop=false;
+    let mut initial=active_chart::law_observation(&robot.rows,&bodies[target],robot.dq);
+    initial["sweep"]=serde_json::json!(0);initial["remaining_work_without_diagnostics"]=serde_json::json!(256);
+    initial["native_sweep_update_norm"]=serde_json::Value::Null;
+    initial["affine_free_velocity_drift"]=serde_json::json!(0.);points.push(initial);
+    for sweep in 1..=256 {
+        let squared=robot.sweep(&mut bodies); // ONE unchanged original native sweep.
+        let mut observation=active_chart::law_observation(&robot.rows,&bodies[target],robot.dq);
+        let free=active_chart::affine_free_velocity(&robot.rows,&bodies[target],robot.dq);
+        let drift=free.iter().zip(&initial_free).map(|(a,b)|(a-b).abs()).fold(0.,f64::max);max_drift=max_drift.max(drift);
+        observation["sweep"]=serde_json::json!(sweep);
+        observation["remaining_work_without_diagnostics"]=serde_json::json!(256-sweep);
+        observation["native_sweep_update_norm"]=serde_json::json!(squared.sqrt());
+        observation["affine_free_velocity_drift"]=serde_json::json!(drift);points.push(observation);completed=sweep;
+        if squared<=1e-12 {native_stop=true;break;}
+    }
+    let result=serde_json::json!({"schema":"original-pgs-single-path-v1","source_label":packet["label"],
+        "source_stage":packet["stage"],"source_pick_step":packet["pick_step"],
+        "original_native_sweeps":completed,"existing_sweep_ceiling":256,"native_update_stop_met":native_stop,
+        "native_update_tolerance_unchanged":1e-6,"diagnostic_map_observations":points.len(),
+        "diagnostic_overhead_not_free_hybrid_work":true,"chart_calls":0,"prefixes_tested_with_chart":0,
+        "world_steps":0,"foreign_snapshot_input":false,"experimental_blocks_disabled":true,
+        "maximum_affine_free_velocity_drift":max_drift,"points":points});
+    output.write_all((serde_json::to_string_pretty(&result).unwrap()+"\n").as_bytes()).unwrap();
+    println!("ORIGINAL_PGS_PATH {}",serde_json::json!({"path":path,"sweeps":completed,
+        "native_stop":native_stop,"last_original_map_norm":result["points"][completed]["original_map_norm"],
+        "max_affine_drift":max_drift,"chart_calls":0,"world_steps":0}));
+    normal_block::test_config(true);
+}
+
 fn bits(values: impl IntoIterator<Item=f64>) -> Vec<String> {
     values.into_iter().map(|x| format!("f64:{:016x}",x.to_bits())).collect()
 }
