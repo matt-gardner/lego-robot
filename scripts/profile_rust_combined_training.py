@@ -30,6 +30,7 @@ import so101.pathtrace_recordings as recordings
 import so101.train_entity_sim as supervised
 import so101.control_model.modeling_entity_smolvla as entity_model
 import so101.control_model.projection_probe as projection_probe
+import so101.control_model.vision_batching as vision_batching
 
 
 class Recorder:
@@ -53,6 +54,7 @@ class Recorder:
         self.projection_source_observations = []
         self.projection_layer_mapping = []
         self.projection_replay_measurements = []
+        self.vision_batch_calls = []
         self.decision = 0
 
     @contextmanager
@@ -92,6 +94,7 @@ class Recorder:
                 "projection_source_observations": self.projection_source_observations,
                 "projection_layer_mapping": self.projection_layer_mapping,
                 "projection_replay_measurements": self.projection_replay_measurements,
+                "vision_batch_calls": self.vision_batch_calls,
                 "elapsed_s": time.perf_counter()-self.start, "import_and_cli_startup_s": self.import_and_cli_startup_s,
                 "process_peak_rss_bytes_macos": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss}
 
@@ -136,9 +139,11 @@ def run(args):
     import legophys
     if legophys.__version__ != "0.4.0":
         raise RuntimeError("Combined timing requires explicit isolated native04, no old snapshot migration")
+    if args.mode == "batched-vision" and not args.vision_parity_probes:
+        raise ValueError("Batched vision requires initial and mixed actual-history action parity probes")
     recorder = Recorder()
     source_hashes = {str(Path(module.__file__).resolve()): hashlib.sha256(Path(module.__file__).read_bytes()).hexdigest()
-                     for module in (trainer, online, live, evaluation, recordings, entity_model, projection_probe)}
+                     for module in (trainer, online, live, evaluation, recordings, entity_model, projection_probe, vision_batching)}
     source_hashes[str(Path(__file__).resolve())] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     original_sync = torch.mps.synchronize
     original_loader = supervised.SmolVLAPolicy.from_pretrained
@@ -246,7 +251,54 @@ def run(args):
         original_sample = model.sample_actions_entity
         spans = []
         projection_work = {}
+        use_batched_vision = False
+        original_prefix = model._prefix_with_entities
+        def selected_prefix(*values, **kwargs):
+            if not use_batched_vision:
+                return original_prefix(*values, **kwargs)
+            statistics = {}
+            result = vision_batching.batched_history_prefix(original_prefix, model.vlm_with_expert,
+                *values, statistics=statistics, **kwargs)
+            recorder.vision_batch_calls.append({"decision": recorder.decision, **statistics})
+            return result
         def control_sample(*values, **kwargs):
+            nonlocal use_batched_vision
+            if args.vision_parity_probes:
+                if recorder.decision in (1, 4):
+                    kwargs = dict(kwargs)
+                    if kwargs.get("noise") is None:
+                        state = values[4]
+                        kwargs["noise"] = model.sample_noise((state.shape[0], model.config.chunk_size,
+                                                              model.config.max_action_dim), state.device)
+                    use_batched_vision = False
+                    reference = original_sample(*values, **kwargs, return_tracking=False)
+                    use_batched_vision = True
+                    candidate = original_sample(*values, **kwargs, return_tracking=False)
+                    torch.mps.synchronize()
+                    try:
+                        torch.testing.assert_close(reference[0], candidate[0], rtol=0, atol=0)
+                    except AssertionError:
+                        difference = (reference[0]-candidate[0]).abs()
+                        original_json(args.output/"vision_parity_failure.json", {"decision": recorder.decision,
+                            "candidate_rejected": True, "criterion": "bitexact actions, no tolerance relaxation",
+                            "max_absolute_action_difference": float(difference.max()),
+                            "different_action_elements": int((reference[0] != candidate[0]).sum()),
+                            "reference_action_sha256": live.tensor_hash(reference[0]),
+                            "candidate_action_sha256": live.tensor_hash(candidate[0]),
+                            "noise_sha256": live.tensor_hash(kwargs["noise"]),
+                            "actual_prepared_image_sha256": [live.tensor_hash(image) for image in values[0]],
+                            "initial_parameter_sha256": recorder.initial_parameter_sha256,
+                            "scope": "Same actual input/order/masks/model/weights/noise; no optimized acting before both gates pass"})
+                        raise
+                    recorder.action_parity.append({"decision": recorder.decision, "kind": "same-call history vision batching",
+                        "exact_actual_mps_actions_equal": True, "mixed_history": recorder.decision == 4,
+                        "actions_sha256": live.tensor_hash(candidate[0]), "noise_sha256": live.tensor_hash(kwargs["noise"]),
+                        "denoising_steps_unchanged": model.config.num_steps,
+                        "scope": "actual initial/mixed history, same input/order/masks/weights/noise; no cross-call features"})
+                    use_batched_vision = args.mode == "batched-vision" and recorder.decision >= 5
+                    return candidate if use_batched_vision else reference
+                use_batched_vision = args.mode == "batched-vision" and recorder.decision >= 5
+                return original_sample(*values, **kwargs, return_tracking=False)
             if args.mode == "baseline":
                 return original_sample(*values, **kwargs)
             if recorder.decision == 1:
@@ -324,8 +376,9 @@ def run(args):
                             "scope": "private prefix tensor identity within sampling call; no cross-call cache"})
                     return original_cross(*values, **kwargs)
                 stack.enter_context(patch.object(vm, "forward_cross_attn_layer", cross))
+            prefix_callable = gpu_timed(lambda values, kwargs: "batched_history_vision_prefix_embedding" if use_batched_vision else "vision_language_entity_prefix_embedding", selected_prefix) if args.sampler_detail else selected_prefix
+            stack.enter_context(patch.object(model, "_prefix_with_entities", prefix_callable))
             if args.sampler_detail:
-                stack.enter_context(patch.object(model, "_prefix_with_entities", gpu_timed("vision_language_entity_prefix_embedding", model._prefix_with_entities)))
                 stack.enter_context(patch.object(model.vlm_with_expert, "forward", gpu_timed(transformer_stage, model.vlm_with_expert.forward)))
                 stack.enter_context(patch.object(model, "_tracking_predictions", gpu_timed("tracking_prediction_head", model._tracking_predictions)))
             stack.enter_context(patch.object(model, "sample_actions_entity",
@@ -413,7 +466,8 @@ if __name__ == "__main__":
     parser.add_argument("--samples", type=int, default=64)
     parser.add_argument("--seed", type=int, default=64000)
     parser.add_argument("--pretrained", default="lerobot/smolvla_base")
-    parser.add_argument("--mode", choices=["baseline", "actions-only"], default="baseline")
+    parser.add_argument("--mode", choices=["baseline", "actions-only", "batched-vision"], default="baseline")
+    parser.add_argument("--vision-parity-probes", action="store_true", help="Require bitexact actor actions at initial1 and mixed-history4; batching acting only begins5")
     parser.add_argument("--sampler-detail", action="store_true")
     parser.add_argument("--render-repeat-probe", action="store_true")
     parser.add_argument("--projection-detail", action="store_true", help="GPU/count prefix projections only at warmup decision2; no model optimization")
