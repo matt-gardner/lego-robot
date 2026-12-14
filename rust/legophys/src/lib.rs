@@ -1,5 +1,6 @@
 pub mod arm;
 pub mod pile;
+pub mod tube;
 use rapier3d::na::{Matrix3, Vector3};
 type V = Vector3<f64>;
 type M = Matrix3<f64>;
