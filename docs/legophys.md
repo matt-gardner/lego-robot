@@ -439,8 +439,9 @@ Bounded Linux aarch64 CPython 3.12.3 evidence (`check_annular.py`):
   exact-zero sampled poses nor this internal balance is an immobility proof or
   validated fresh support-force/hardware-sensor evidence.
 
-There are 39 release Rust tests plus installed annular, API, settlement/radius,
-option/inertia guard, self/static-wall and source-regression checks. Fresh replay
+The annular baseline has 39 release Rust tests (the observational ledger adds
+four), plus installed annular, API, settlement/radius, option/inertia guard,
+self/static-wall and source-regression checks. Fresh replay
 of the preserved **unannotated solid** 20-part tape matches 0.4 at every one of
 2800 native ticks and all 14 actual retained-lift grade dictionaries. This is a
 solid-scene compatibility check, not an annular throughput or whole-training
@@ -826,6 +827,53 @@ Legacy APIs are retained unchanged:
   query or an experimentally validated force sensor.
 * `fresh_depth_mm()` remains the older homogeneous arm-free diagnostic;
   unlike the new current contact methods its depth unit is **millimetres**.
+
+### Opt-in per-native-tick SI impulse/couple ledger (observational 0.5)
+
+`configure_impulse_ledger(enabled=True)`, `clear_impulse_ledger()` and
+`impulse_ledger(body_id=None)` add diagnostic bookkeeping; default disabled.
+They do not change dynamics, solver settings, material, forces, grading/admission
+or hardware-validation flags. The port is based directly on published0.5, not a
+merge/downgrade to the older0.4 diagnostic/frozen-solver branch. Annular geometry,
+material patches, caches, strict import, package0.5 and snapshot05 are retained.
+A new native is still a new snapshot boundary: **SAME EXACT NATIVE BUILD ONLY**,
+not merely matching package/frame. Never restore an old/Mac snapshot into it.
+
+Read `rust/legophys/IMPULSE_LEDGER.md` for schema, producer scope and reproduction.
+Pairs have typed static/pile/arm endpoints, world Ns on B (A negative), separate
+pure couple Nm*s, normal/tangent components, actual application point, explicit
+reference positions/moments, gap/speculation and producer/phase. FINAL solver
+impulses are recorded once, not warm+final. Actual late velocity-repair impulses
+are separate producing-site records. Pose/joint corrections are **not forces**;
+gravity/motor/aggregate-bias have separate channels. No legacy jaw visibility
+filter defines completeness; unresolved projection child IDs remain explicit.
+
+Only the final native interval of `step(n)` is retained, never an n-tick sum;
+`step(0)` preserves it. Instance/epoch/pre_tick/post_tick/dt identify evidence.
+Configure/clear/spawn/arm addition/reset invalidate it; detector-only config does
+not. Invalid body IDs reject (arm links have a separate namespace). Observer state
+is excluded from snapshots: restore starts disabled/no evidence/new instance;
+same-build reset retains receiver configuration but invalidates evidence.
+
+`body_velocity_impulses_complete` describes dynamic-body applied-impulse
+bookkeeping only. Full arm momentum, unpaired-arm static reactions and physical
+angular conservation remain incomplete; no opposite static force is inferred
+from arm-only dq changes. Exact child attribution is not claimed where producers
+lose IDs. Body filters retain GLOBAL arm diagnostics/counts with explicit labels.
+Capacity100000 is an observation cap only; dropped diagnostics invalidate
+completeness and never reduce solver work. Model-only, not hardware calibrated.
+
+Qualification:43 release Rust tests (39 baseline +4 ledger), full installed
+API/settlement/catalog/option/inertia/annular/MJCF checks, exact published0.5/new
+off/on teacher32600 ticks/163 transitions, solid2800 ticks/14 actual grades,
+fresh primitive grasp5000 ticks, five solid force controls6200 ticks, and explicit
+annular stack1500 ticks. Real self contact distinguishes arm4/arm0 from static0.
+Teacher residual arrays match the older diagnostic exactly; tick57's five late
+static repairs directly record Jz0.0006380670713824858Ns. Frozen-I angular/linear
+bookkeeping closes; physical angular transport remains separate and unvalidated.
+The0.5 primitive fixture still selects target100 and passes unchanged gates; it
+is **not** a fix for old0.4 target52's preserved0.239003mm slip failure. No runtime
+activation or force-validation adoption follows from these diagnostic tests.
 
 ### Focused verification
 
