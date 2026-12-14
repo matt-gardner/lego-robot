@@ -725,6 +725,16 @@ from frozen-inertia contact impulse balance. Do not absorb that error into an
 external support force or interpret pose correction divided bydt as force.
 No native API, physics setting, grader/admission flag or runtime pin was changed.
 
+`check_support_pairs.py` adds a fresh4g/8g two-body/static endpoint control:
+all1500 public state/contact/support records match pinned04/05solid builds.
+Pairwise signed impulses are opposite; late static reaction is-0.11772N,
+upper-on-lower reaction-0.07848N, and dynamic net support0.03924/0.07848N,
+consistent with each body's gravity plus measured momentum change. Vector/COM
+moment bookkeeping closes at roundoff. Unknown positive support IDs still return
+empty, while invalid dynamic jaw IDs reject. This tests mapping/sign/unit
+semantics only; it does not repair the missing late projection ledger or certify
+hardware forces, arbitrary compounds or a full grasp.
+
 ### Focused verification
 
 With the installed wheel and `$trace` pointing to the admitted
