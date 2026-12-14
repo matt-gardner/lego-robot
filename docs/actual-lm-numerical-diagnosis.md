@@ -166,3 +166,22 @@ Tests validate raw-byte/negative-zero preservation, nonfinite evidence retention
 corrupt operand/stride rejection and first-stage logic without executing more
 matmul probes. The full focused CPU suite passes **106 tests, zero skipped**.
 No native subagents or other-session/service/global edits.
+
+## Post-diagnosis read-only binary-provider pin (zero extra operators)
+
+To make the unresolved backend issue actionable, read-only `otool -L`, `nm -u`
+and build-load-command inspection pin NumPy's installed extension SHA
+`cbf15cd30e2672b47a1cfc9aa82449d4eb0597a0d853e8697953568c1dc1468b`.
+It links Accelerate.framework (current version4.0.0) and libSystem1345.120.2;
+relevant imported symbols include `cblas_ddot$NEWLAPACK$ILP64`,
+`cblas_dgemv$NEWLAPACK$ILP64`, `cblas_dgemm$NEWLAPACK$ILP64`,
+`feclearexcept` and `fetestexcept`. Its Mach-O build declares minimumOS14.0,
+SDK14.5 and linker951.9. The source matmul C loop and globally exported
+floatstatus implementation symbols were not found in the installed wheel.
+
+This identifies the linked provider/ABI, **not an executed function or faulting
+kernel**. It is an additional post-diagnosis pin, not a retroactive claim of a
+pre-probe binary check. `binary_provider_inspection.json` and raw inspection logs
+preserve it. No third operator probe, dynamic tracing, library/configuration
+change, source fix, relaxed gate or proof continuation occurred; the original
+two-probe receipt remains SHA7cd95ba1… unchanged.
