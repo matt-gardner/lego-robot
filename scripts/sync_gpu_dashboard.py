@@ -300,6 +300,10 @@ def local_watch(args):
             except subprocess.TimeoutExpired:
                 os.killpg(child.pid, signal.SIGKILL)
                 child.wait(timeout=10)
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
         for sig, handler in old_handlers.items():
             signal.signal(sig, handler)
 

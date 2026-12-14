@@ -221,3 +221,31 @@ def test_local_reconciles_matching_live_process_without_duplicate(tmp_path, monk
     with pytest.raises(RuntimeError, match="still alive"):
         module.local_watch(args)
     assert not (args.output / "trainer.log").exists()
+
+
+def test_local_monitor_refreshes_at_twenty_seconds(tmp_path, monkeypatch):
+    args, _ = local_args(tmp_path, lifetime=60)
+    observed = []
+    actual_write = module.atomic_json
+    def write(path, value):
+        if path.name == "sync_status.json":
+            observed.append(value)
+        actual_write(path, value)
+    monkeypatch.setattr(module, "atomic_json", write)
+    clock = iter([0, 0, 20, 40])
+    monkeypatch.setattr(module.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(module.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(module, "process_identity", lambda pid: "birth + command")
+    monkeypatch.setattr(module.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=""))
+    class Child:
+        pid = 12345
+        polls = iter([None, None, 0])
+        def poll(self):
+            return next(self.polls)
+        def wait(self, timeout):
+            return 0
+    monkeypatch.setattr(module.subprocess, "Popen", lambda *a, **k: Child())
+    monkeypatch.setattr(module.os, "killpg", lambda *a: None)
+    module.local_watch(args)
+    assert [r["elapsed_seconds"] for r in observed] == [0,20,40]
+    assert [r["state"] for r in observed] == ["running", "running", "completed"]

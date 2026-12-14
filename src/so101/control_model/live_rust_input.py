@@ -6,6 +6,8 @@ accepted demonstrations. MuJoCo supplies compilation/FK and visual labels only.
 from __future__ import annotations
 
 import hashlib
+from contextlib import contextmanager
+from unittest.mock import patch
 from pathlib import Path
 import time
 
@@ -74,6 +76,12 @@ class LiveRustDataset(EntityTrajectoryDataset):
         self.action_std = np.maximum(np.asarray([row["action"] for row in rows], dtype=np.float32).std(0), 1)
         self.render_records = []
         self.generation = 0
+        self.request_count = 0
+        self.batch_cache = None
+
+    def begin_batch(self, reuse_history=False):
+        # Bounded by this batch only. Never reuse prior-update renders.
+        self.batch_cache = {} if reuse_history else None
 
     def read_bytes(self, source, relative):
         raise AssertionError("Stored image/file fallback forbidden in live Rust input")
@@ -81,6 +89,16 @@ class LiveRustDataset(EntityTrajectoryDataset):
     def _image(self, source, row):
         from so101.pathtrace_recordings import restore_pose
 
+        self.request_count += 1
+        key = (row["state_id"], row["index"],
+               np.asarray(row["qpos"], dtype=np.float64).tobytes())
+        if self.batch_cache is not None and key in self.batch_cache:
+            image, record = self.batch_cache[key]
+            self.render_records.append({**record, "request_id": self.request_count,
+                "reused_in_batch": True, "mapping_seconds": 0.,
+                "scene_render_readback_seconds": 0., "tensor_preprocess_seconds": 0.,
+                "scene_update_seconds": 0., "pathtrace_seconds": 0., "readback_convert_seconds": 0.})
+            return image
         started = time.perf_counter()
         restore_pose(self.model, self.data, row)
         mapped = time.perf_counter()
@@ -90,7 +108,8 @@ class LiveRustDataset(EntityTrajectoryDataset):
         image = torch.from_numpy(pixels.copy()).permute(2, 0, 1).float() / 255
         self.generation += 1
         self.render_records.append({
-            "render_id": self.generation, "state_id": row["state_id"],
+            "render_id": self.generation, "request_id": self.request_count,
+            "reused_in_batch": False, "state_id": row["state_id"],
             "frame_index": row["index"], "physics_time_s": row["physics_time_s"],
             "qpos_sha256": hashlib.sha256(np.asarray(row["qpos"], dtype=np.float64).tobytes()).hexdigest(),
             "camera_sha256": hashlib.sha256(self.data.cam_xpos.tobytes() + self.data.cam_xmat.tobytes()).hexdigest(),
@@ -99,6 +118,10 @@ class LiveRustDataset(EntityTrajectoryDataset):
             "tensor_preprocess_seconds": time.perf_counter() - rendered,
             **getattr(self.renderer, "last_timings", {}),
         })
+        if self.batch_cache is not None:
+            if len(self.batch_cache) >= 2*self.history_steps:
+                raise ValueError("Benchmark history cache is limited to one batch2")
+            self.batch_cache[key] = (image, self.render_records[-1])
         return image
 
 
@@ -143,3 +166,20 @@ def instrumented_renderer(model, profile):
             return pixels
 
     return ProfiledRenderer(model, profile, variant="metal_ad_rgb", reuse_meshes=True)
+
+
+@contextmanager
+def observe_entity_forward(model, boundary):
+    """Observe the actual method production SFT calls (not Module.forward hooks)."""
+    original = model.forward_entity
+
+    def observed(*inputs):
+        started = time.perf_counter()
+        boundary["forward_image_sha256"] = [tensor_hash(image) for image in inputs[0]]
+        boundary["forward_image_devices"] = [str(image.device) for image in inputs[0]]
+        boundary["forward_boundary_hash_seconds"] = time.perf_counter()-started
+        boundary["model_input_boundary"] = "policy.model.forward_entity"
+        return original(*inputs)
+
+    with patch.object(model, "forward_entity", observed):
+        yield

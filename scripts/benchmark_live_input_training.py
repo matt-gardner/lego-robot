@@ -25,7 +25,7 @@ from torch.utils.data import default_collate
 
 from so101.cloud_checkpoint import atomic_json
 from so101.control_model.live_rust_input import (
-    LiveRustDataset, map_rust_state, tensor_hash, verify_consumed_images, instrumented_renderer,
+    LiveRustDataset, map_rust_state, tensor_hash, verify_consumed_images, instrumented_renderer, observe_entity_forward,
 )
 from so101.pathtrace_pile import DEFAULT_PROFILE
 from so101.robot_sim import BeamSimulation
@@ -46,6 +46,8 @@ def capture(args):
     start = trace["rows"][0]["pre_qpos"]
     started = time.perf_counter()
     world, names, _, dt = load(xml, assets, start)
+    if world.dt != dt:
+        raise ValueError("Rust timestep differs from compiled scene")
     source = ET.parse(xml)
     source.find("compiler").set("meshdir", str(assets))
     model = mj.MjModel.from_xml_string(ET.tostring(source.getroot(), encoding="unicode"))
@@ -103,6 +105,8 @@ def run(args):
         raise ValueError("Requires explicit benchmark-only opt-in and destination within outputs/")
     if not 6 <= args.steps <= 20 or args.batch_size != 2 or args.state_count < 6 or args.state_count > 32:
         raise ValueError("Use batch2, >=6 updates (first warmup), 6..32 captured states")
+    if args.samples < 1:
+        raise ValueError("Samples per pixel must be positive")
     if not torch.backends.mps.is_available():
         raise RuntimeError("Actual MPS required")
     if __import__('os').environ.get('PYTORCH_ENABLE_MPS_FALLBACK') == '1':
@@ -124,6 +128,8 @@ def run(args):
            "scope": "on-demand SFT over pre-recorded Rust states; NOT online RL",
            "hypothesis": "Live render scene-update/readback dominates data time; captured baseline isolates cost.",
            "falsifier": "If optimizer dominates wall time, renderer prefetch cannot materially improve throughput.",
+           "dedup_hypothesis": "8 history slots share 6 Rust states. Batch-local coalescing should cut render work25% and update wall about12%; no cross-update reuse.",
+           "dedup_falsifier": "Reject if median update improvement is below5% or provenance/labels do not match.",
            "run_config": {**vars(args), "output": str(args.output), "trace": str(args.trace),
                           "data_root": str(args.data_root), "variant": renderer.variant, "device": "mps"}}
     indices = [3, 5]
@@ -131,8 +137,13 @@ def run(args):
     baseline = default_collate([dataset[i] for i in indices])
     baseline_records = list(dataset.render_records)
     verify_consumed_images(baseline, baseline_records)
+    import cv2
+    preview = (baseline["images"][-1, -1].permute(1, 2, 0).numpy()*255).round().astype(np.uint8)
+    if not cv2.imwrite(str(args.output / "consumed_input_preview.png"), preview[:, :, ::-1]):
+        raise RuntimeError("Could not save consumed-image evidence preview")
     atomic_json(args.output / "live_input_training.json", log)
     for mode in args.modes:
+        mode_started = time.perf_counter()
         random.seed(61000); np.random.seed(61000); torch.manual_seed(61000)
         torch.mps.manual_seed(61000)
         policy = SmolVLAPolicy.from_pretrained(args.pretrained)
@@ -149,7 +160,8 @@ def run(args):
         original = probe.detach().clone()
         previous = original.clone()
         torch.mps.synchronize()
-        log["startup_seconds"] = time.perf_counter()-startup
+        log.setdefault("startup_seconds", time.perf_counter()-startup)
+        log.setdefault("mode_initialization_seconds", {})[mode] = time.perf_counter()-mode_started
         log["status"] = "training"
         for step in range(1, args.steps+1):
             started = time.perf_counter()
@@ -157,34 +169,30 @@ def run(args):
                 batch, records = baseline, baseline_records
             else:
                 before = len(dataset.render_records)
+                dataset.begin_batch(reuse_history=mode == "live-dedup")
                 np.random.seed(61000)  # one entity, but retain exact order/labels if expanded
                 batch = default_collate([dataset[i] for i in indices])
                 records = dataset.render_records[before:]
             hashes = verify_consumed_images(batch, records)
             expected_device_hash = tensor_hash(batch["images"])
+            pixel_mse_vs_captured = float((batch["images"]-baseline["images"]).square().mean())
+            for key in ("actions", "history_state", "history_action", "future_box"):
+                torch.testing.assert_close(batch[key], baseline[key], rtol=0, atol=0)
             data_end = time.perf_counter()
             instrumentation = {}
-            # This hook verifies the *model.forward* boundary, beyond the loss helper boundary.
+            # Verify the actual production forward_entity method boundary, not Module.__call__.
             boundary = {}
-            def observe(module, inputs):
-                audit_started = time.perf_counter()
-                boundary["forward_image_sha256"] = [tensor_hash(image) for image in inputs[0]]
-                boundary["forward_image_devices"] = [str(image.device) for image in inputs[0]]
-                boundary["forward_boundary_hash_seconds"] = time.perf_counter() - audit_started
-            handle = policy.model.register_forward_pre_hook(observe)
             optimizer.zero_grad(set_to_none=True)
             torch.mps.synchronize(); forward_start = time.perf_counter()
-            try:
+            with observe_entity_forward(policy.model, boundary):
                 losses, _, _ = supervised_batch_losses(
                     policy, batch, entity_config, "mps", "known", False, 1., 1., 1., 1.,
                     micro_batch_size=2, benchmark_profile=instrumentation)
-            finally:
-                handle.remove()
             torch.mps.synchronize(); forward_end = time.perf_counter()
             if instrumentation["device_input_sha256"] != expected_device_hash:
                 raise AssertionError("MPS input tensor differs from rendered batch")
             if boundary["forward_image_sha256"] != instrumentation["prepared_image_sha256"]:
-                raise AssertionError("Prepared live images were not consumed by policy.model.forward")
+                raise AssertionError("Prepared live images were not consumed by policy.model.forward_entity")
             loss = losses["loss"]
             if not torch.isfinite(loss):
                 raise FloatingPointError("Nonfinite optimizer loss")
@@ -200,8 +208,10 @@ def run(args):
             previous.copy_(probe.detach())
             if not np.isfinite(delta) or delta <= 0:
                 raise AssertionError("No actual action-output parameter update")
+            fresh_count = sum(not r["reused_in_batch"] for r in records) if mode != "captured" else 0
             row = {"mode": mode, "step": step, "warmup": step == 1,
                    "loss": float(loss.detach()), "gradient_norm": gradient,
+                   "pixel_mse_vs_captured": pixel_mse_vs_captured,
                    "parameter_max_abs_change": delta, "parameter_cumulative_max_abs_change": cumulative_delta,
                    "step_seconds": optimizer_end-started,
                    "data_seconds": data_end-started, "forward_including_preprocess_seconds": forward_end-forward_start,
@@ -212,7 +222,8 @@ def run(args):
                        -instrumentation["prepared_hash_seconds"]-boundary["forward_boundary_hash_seconds"]),
                    "backward_seconds": backward_end-forward_end, "optimizer_clip_seconds": optimizer_end-backward_end,
                    "samples_per_second": 2/(optimizer_end-started), "history_frames": len(records),
-                   "fresh_frames_per_second": len(records)/(optimizer_end-started) if mode != "captured" else 0,
+                   "fresh_frames_per_second": fresh_count/(optimizer_end-started),
+                   "actual_fresh_frames": fresh_count,
                    "render_seconds": sum(r["scene_render_readback_seconds"] for r in records) if mode != "captured" else 0,
                    "render_ids": [r["render_id"] for r in records], "input_image_sha256": hashes,
                    "provenance": records, **instrumentation, **boundary, **parameter_report,
@@ -254,7 +265,7 @@ def main():
     p.add_argument("--steps", type=int, default=6)
     p.add_argument("--batch-size", type=int, default=2)
     p.add_argument("--state-count", type=int, default=8)
-    p.add_argument("--modes", choices=("captured", "live"), nargs="+", default=["captured", "live"])
+    p.add_argument("--modes", choices=("captured", "live", "live-dedup"), nargs="+", default=["captured", "live"])
     p.add_argument("--benchmark-only-allow-unadmitted", action="store_true")
     run(p.parse_args())
 

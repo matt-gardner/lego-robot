@@ -2173,10 +2173,58 @@ guard. The named `$DATA/outputs/$RUN/` directory mirrors
 `live_input_training.json`, `summary.json` and status every 20 seconds, including
 startup before the first update. Logs record Rust state/action IDs, pose/camera
 hashes, render/consumption IDs, CPU and actual MPS image hashes, prepared images
-at `policy.model.forward`, finite loss, gradient norm and nonzero action-output
+at `policy.model.forward_entity`, finite loss, gradient norm and nonzero action-output
 weight change. Per-stage timing includes state capture/physics, visual mapping,
 scene update, synchronized path trace, readback/conversion, preprocessing,
 transfer, forward/backward/optimizer and memory. These synchronization/provenance
 checks add overhead equally to both configurations; this is a bounded diagnostic,
 not a claim of maximum production throughput. Lower-spp or denoising comparisons
 are quality tradeoffs, not free speedups.
+
+#### Bounded host result (2026-12-13)
+
+Apple M5 Ultra / 96 GiB, Torch 2.11.0 MPS, Mitsuba 3.9.1
+`metal_ad_rgb`, 64 spp, batch 2 / history 4. Eighteen real optimizer updates
+across three configurations; first update per configuration excluded, five
+measured. Production pretrained freeze policy was **unchanged**:
+103,491,801 trainable and 350,165,184 frozen parameters (not full-backbone tuning).
+
+| Input configuration | Median update | Samples/s | Fresh renders/update |
+|---|---:|---:|---:|
+| Fixed freshly rendered RAM baseline | 238.5 ms | 8.386 | 0 after initial capture |
+| Every history slot live-rendered | 472.7 ms | 4.231 | 8 |
+| Batch-local identical-history coalescing | 434.0 ms | 4.608 | 6 for the same 8 slots |
+
+The coalescing variant (`--modes live-dedup` in prepared argv) clears its bounded
+cache every optimizer batch. It reduced render time 226.6 → 174.3 ms and median
+update wall time **8.18%** (1.089× throughput), with no lower-spp quality tradeoff.
+This modest five-update result is not a scaling claim. Its hypothesis was ~12%
+wall reduction; it passed the predeclared >5% improvement threshold but fell
+short of the point estimate. Serial live rendering split into scene update
+97.6 ms, path trace 123.3 ms, readback 5.1 ms; synchronized model forward compute
+125.7 ms, backward 45.5 ms and clipping/AdamW 24.3 ms. Image transfer was only
+0.89 ms: it is not the useful first optimization target. Provenance hashing
+adds ~25.5 ms/update and was enabled in every configuration.
+
+First live update: finite loss 3.953714, gradient norm 35.7371, action-output
+weight max change 1.00005e-5; every subsequent update also changed weights.
+Hash checks passed at the actual `forward_entity` boundary on `mps:0`.
+Same-seed repeated Metal renders differed by tiny ~1e-10 normalized-pixel MSE;
+loss trajectories were not bitwise deterministic. Rust poses/actions/labels
+matched exactly across runs. Eight 200-tick Rust transitions at dt=0.5 ms took
+0.861 s wall for 0.8 s simulated time, captured **before** optimization. This
+cost is not included in the live-image SFT update figures and must be budgeted
+before any fully online claim. Peak MPS driver allocation was ~5.41 GB in the
+two-mode process; process peak RSS ~4.58 GB.
+
+Raw logs, complete hashes and monitored status are under
+`$DATA/outputs/live-rust-input-20261213-204904/` (baseline/live, verified 20-second
+refresh) and `.../live-rust-input-20261213-205031/` (coalescing). Consumed-image
+previews and Rust state tape are in repository `outputs/` directories with the
+same names. The earlier `.../live-rust-input-20261213-204257/` retains a failed
+startup/provenance-instrumentation attempt (no optimizer update): a generic
+Module hook did not observe the production `forward_entity` method. The method
+observer was corrected and regression-tested; no trainer was duplicated.
+Next targets are scene-parameter update/upload and carefully measured bounded
+prefetch, not lower spp or hidden freezing. No concurrent worker/prefetch speedup
+or online RL success is claimed.
