@@ -94,9 +94,9 @@ def check(plugin_root: Path, *, variant="scalar_rgb"):
 
         mutations = [("x_fov", 63.), ("near_clip", .003), ("far_clip", 25.),
                      ("principal_point_offset_x", .03), ("principal_point_offset_y", -.02),
-                     ("film.size", mi.Vector2u(640, 480)),
-                     ("film.crop_size", mi.Vector2u(240, 180)),
-                     ("film.crop_offset", mi.Point2u(17, 29))]
+                     ("film.size", mi.ScalarVector2u(640, 480)),
+                     ("film.crop_size", mi.ScalarVector2u(240, 180)),
+                     ("film.crop_offset", mi.ScalarPoint2u(17, 29))]
         for key, value in mutations:
             for sensor in sensors:
                 params = mi.traverse(sensor)
