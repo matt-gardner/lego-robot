@@ -49,7 +49,18 @@ original; no native pass is inherited. Final23focused controls passed0skip8.01s.
 A51-control preliminary run also retained3048b+3044a. All247focused controls
 then passed zero skips172.64s BEFORE native work, including all37old source
 proofs' exact shapes/inertia; final expanded23new controls passed separately.
-No native result is asserted by this implementation stage.
+
+## Separate actual original0.4 result
+
+Source checkpoint`025c102c6fe5fce81ef7d3758eaa1c1f60a089e2` first staged only
+geometry in fresh040(3.10s), then SEPARATE fresh`slope-release-041` passed actual
+3044b original0.4 import/mass/COM/full tensor/full-bounds4mm placement/3s upright
+drop/preview(3.35s). Gap-4.999618640495057µm. Native remains
+`a84140d31df80ab7aea0ecea7f6270753ec715b8e69b4cc51797691c8dca2177`.
+Read-only`checkpoint-slope-3044b.json` SHA256
+`f634bf3025b8694ff97d8fc982ddb3dc425e0ee4653f866eb7ed9ac18ecebcb9`
+pins its OWN source/producer/asset/native/preview and full tensor. No print or
+alias inherits this result.
 
 Read-locked exact replay additionally compared ALL18prior actual roots against
 20prior native manifests, including3297/p01 and3038p01. Every shapes/inertial
@@ -59,8 +70,17 @@ pass. Read-only global evidence audit044 also verified all30105source hashes,
 2636cleanworker receipts,19old native cohorts/262artifacts,21immutable pins,
 all old flat grammar/functions and archived zero-gainstud2a. No old failure
 or source byte changed;044hash remains
-`c6a20c73ff0c8c316b79c18dc9ce758dae93da93d79b2acf1130e329832d2f91`. Original source/CAD/mutations must precede fresh source staging and a
-SEPARATE original0.4 native/fulltensor/fullbounds4mm3s drop/preview.
+`c6a20c73ff0c8c316b79c18dc9ce758dae93da93d79b2acf1130e329832d2f91`. Exact prior18root retention report043SHA256
+`e3880ddeaf89c8a4ac66cd8355ac9499aeba0fa983d43e6cd464caad503065e8`.
+Original source/CAD/mutations preceded the separate fresh stages above.
+
+Independent source/native union042SHA256
+`315c198aeaf4dfc3d163ccd7da917f7c8bbd4ef7ddadb0125d0d2575b5b90e04`
+validates all native identity/manifest/mass/COM/full tensor/bounds/settlement:
+14actualcanonicalbases+5actualsource-onlyprints=19actualIDs, NOT19source-onlyIDs.
+1534sourceproofmembers,74actuallyRust-checked/81Rust-requestedsource-onlyIDs,
+1460provedindividuallyruntime-untested remain unchanged;81is NOT81imports.
+All named artifacts are under`/mnt/dockyard/lego-robot-data/outputs/rust-catalog-v2`.
 
 Catalog census finds ZERO declared3044b variants. There is no print/alias
 population to manufacture or borrow from3044a. New source counts cannot be
