@@ -349,7 +349,8 @@ def _source_commit() -> str:
 
 def collect_trace_seed(trace_path: Path, output: Path, *, max_frames: int = 120,
                        max_wall_s: float = 90., settle_max_s: float = 10.,
-                       settle_window_s: float = 1., task_kind: str = "grasp_window") -> dict:
+                       settle_window_s: float = 1., task_kind: str = "grasp_window",
+                       hold_extension_s: float = 0.) -> dict:
     """Collect a bounded command-seeded attempt, keeping failures and all retries.
 
     Initial poses and desired commands may come from an old task. Its old physical
@@ -369,7 +370,8 @@ def collect_trace_seed(trace_path: Path, output: Path, *, max_frames: int = 120,
     run_key = {"seed_sha256": digest(trace_path), "native_sha256": identity["native_sha256"],
                "max_frames": max_frames, "settle_max_s": settle_max_s,
                "settle_window_s": settle_window_s, "task_kind": task_kind,
-               "generator_sha256": digest(Path(__file__)), "max_wall_s": max_wall_s}
+               "generator_sha256": digest(Path(__file__)), "max_wall_s": max_wall_s,
+               "hold_extension_s": hold_extension_s}
     episode_id = hashlib.sha256(canonical(run_key).encode()).hexdigest()[:24]
     folder = output / "episodes" / episode_id
     if (folder / "qualification.json").exists():
@@ -419,8 +421,13 @@ def collect_trace_seed(trace_path: Path, output: Path, *, max_frames: int = 120,
     if not math.isclose(ticks * dt * trace["fps"], 1., abs_tol=1e-9):
         raise ValueError("action rate is not an integer multiple of native dt")
     stop_reason = "script_complete"
+    # Explicit, predetermined continuation is a new controller attempt, not a
+    # relabel of the old trace. Its complete original prefix stays in the record.
+    script = list(trace["rows"])
+    script += [{"goal_radians": script[-1]["goal_radians"], "phase": "hold_extension"}
+               for _ in range(math.ceil(hold_extension_s * trace["fps"]))]
     with (folder / "frames.jsonl").open("x") as stream:
-        for source in trace["rows"]:
+        for source in script:
             if len(rows) >= max_frames or time.monotonic()-started >= max_wall_s:
                 stop_reason = "bounded_limit"
                 break
@@ -515,6 +522,8 @@ def main(argv=None) -> int:
     collect.add_argument("--max-wall-s", type=float, default=90.)
     collect.add_argument("--settle-max-s", type=float, default=10.)
     collect.add_argument("--settle-window-s", type=float, default=1.)
+    collect.add_argument("--hold-extension-s", type=float, default=0.,
+                         help="explicit final-command continuation; original prefix and failures retained")
     collect.add_argument("--resume", action="store_true")
     audit = sub.add_parser("audit", help="independently regrade and create immutable split/summary revision")
     audit.add_argument("--output", type=Path, required=True)
@@ -527,6 +536,8 @@ def main(argv=None) -> int:
     if args.command == "collect":
         if min(args.max_episodes, args.max_frames, args.max_wall_s, args.settle_max_s, args.settle_window_s) <= 0:
             parser.error("collection limits must be positive")
+        if args.hold_extension_s < 0 or not math.isfinite(args.hold_extension_s):
+            parser.error("--hold-extension-s must be finite and nonnegative")
         if args.output.exists() and not args.resume:
             parser.error("output exists; use --resume to preserve completed attempts")
         args.output.mkdir(parents=True, exist_ok=args.resume, mode=0o755)
@@ -535,7 +546,8 @@ def main(argv=None) -> int:
         for trace in args.seed_trace[:args.max_episodes]:
             try:
                 collect_trace_seed(trace, args.output, max_frames=args.max_frames, max_wall_s=args.max_wall_s,
-                                   settle_max_s=args.settle_max_s, settle_window_s=args.settle_window_s)
+                                   settle_max_s=args.settle_max_s, settle_window_s=args.settle_window_s,
+                                   hold_extension_s=args.hold_extension_s)
             except Exception as exc:
                 event(args.output, "error", seed=str(trace), error=f"{type(exc).__name__}: {exc}")
                 raise
