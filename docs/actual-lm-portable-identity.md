@@ -121,3 +121,21 @@ new strict recheck/NPZ/pinned producer copies, wrapper source archive, report,
 test evidence and bundle. This is the handoff for independent parent validation,
 not an automatic launch trigger. No consumer adapter, camera equivalence waiver,
 normalization, new teacher collection or original artifact correction occurs.
+
+## Independent CPU self-review: closed-JSON API guard
+
+After the frozen proof was handed off, adversarial CPU review found that the
+pure comparison API (not the hash-pinned JSON CLI) could accept tuple shapes or
+integer/dict subclasses on BOTH expected and actual inputs: canonical JSON
+hashing erases those host-language aliases. The real immutable JSON artifacts
+cannot contain them, and the original CLI proof was unaffected. The API now
+recursively requires exact built-in finite JSON types and rejects cycles BEFORE
+canonical hashing or comparison. No accepted JSON values, exception policy,
+model/render operator or artifact is changed.
+
+Five additional regressions cover tuple shapes, integer/dict subclasses,
+nonfinite values and cycles. All **67 portable+strict CPU checks** pass, and the
+actual archived proof's core is independently recomputed TYPE-exact under the
+new guard; its full original SHA3a89a944… remains unchanged. This additive guard
+has a separate checkpoint; it does not rewrite the frozen proof/source archive
+or authorize a render by itself.

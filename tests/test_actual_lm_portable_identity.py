@@ -99,6 +99,21 @@ def test_matching_but_untrusted_declaration_hashes_still_refused(specimen):
     with pytest.raises(ValueError,match='provenance'):portable.compare(**specimen)
 
 
+@pytest.mark.parametrize('kind',['tuple_shape','integer_subclass','nested_dict_subclass','nonfinite','cycle'])
+def test_pure_API_rejects_non_JSON_aliases_before_canonical_hash(specimen,kind):
+    if kind=='tuple_shape':
+        for fields in (specimen['expected'],specimen['actual']):fields['cam_pos']['shape']=tuple(fields['cam_pos']['shape'])
+    elif kind=='integer_subclass':
+        class IntAlias(int):pass
+        for fields in (specimen['expected'],specimen['actual']):fields['field_0']=IntAlias(0)
+    elif kind=='nested_dict_subclass':
+        class DictAlias(dict):pass
+        for fields in (specimen['expected'],specimen['actual']):fields['cam_pos']=DictAlias(fields['cam_pos'])
+    elif kind=='nonfinite':specimen['actual']['field_0']=float('nan')
+    else:specimen['actual']['cycle']=specimen['actual']
+    with pytest.raises(ValueError,match='JSON|Cyclic'):portable.compare(**specimen)
+
+
 def test_no_live_descriptor_relabelling(specimen):
     specimen['linux_live']=live('int8')
     with pytest.raises(ValueError,match='original descriptor'):portable.compare(**specimen)

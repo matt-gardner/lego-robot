@@ -2,6 +2,7 @@
 from __future__ import annotations
 from copy import deepcopy
 import hashlib
+import math
 
 from so101.actual_lm_appearance_audit import (MANIFEST_SHA,CANDIDATE_SHA,INVENTORY_SHA,canonical)
 
@@ -31,6 +32,26 @@ def typed_equal(a,b):
 
 def require(condition,reason):
     if not condition:raise ValueError(reason)
+
+
+def require_json_tree(value,ancestors=None):
+    """Canonical JSON hashing must not erase tuple/subclass/type differences."""
+    kind=type(value)
+    if kind in (str,int,bool,type(None)):return
+    if kind is float:
+        require(math.isfinite(value),'Nonfinite JSON scalar refused');return
+    require(kind in (dict,list),'Only exact built-in JSON types allowed')
+    ancestors=set() if ancestors is None else ancestors
+    identity=id(value)
+    require(identity not in ancestors,'Cyclic object is not a JSON tree')
+    ancestors.add(identity)
+    try:
+        if kind is dict:
+            require(all(type(k) is str for k in value),'JSON object keys must be literal strings')
+            children=value.values()
+        else:children=value
+        for child in children:require_json_tree(child,ancestors)
+    finally:ancestors.remove(identity)
 
 
 def absent_population(value):
@@ -64,6 +85,8 @@ def representation(value,declared):
 def compare(expected,actual,linux_live,mac_live,linux_population,mac_population,
             linux_declarations,mac_declarations,source_pins):
     """Strictly scoped immutable-reference proof. Does not mutate/coerce inputs."""
+    for value in (expected,actual,linux_live,mac_live,linux_population,mac_population,
+                  linux_declarations,mac_declarations,source_pins):require_json_tree(value)
     require(typed_equal(source_pins,SOURCE_PINS),'Immutable source/camera/material/renderer contract changed')
     require(type(expected) is dict and hashlib.sha256(canonical(expected).encode()).hexdigest()==EXPECTED_FIELDS_SHA,
             'Immutable original compiled reference changed')
