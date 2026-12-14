@@ -341,6 +341,26 @@ boundary, not a general MJCF loader or a substitute for these model checks.
 MuJoCo material/contact options are not reproduced in full; the solver's
 reported loads/depths retain the fidelity limitations described below.
 
+The rejection checks are **not a complete arbitrary-MJCF validator**. A
+read-only source audit identified remaining noncanonical-schema risks:
+
+* Checking the gravity vector does not validate all option flags. For
+  example, disabling gravity/contact/actuation in MJCF is not currently
+  rejected or implemented by the Rust dynamics. Do not interpret successful
+  compilation of option-modified XML as support for those semantics.
+* Moving-link inertias are still read by the canonical Rust arm reader,
+  not generally reconstructed from all compiled welded children.
+  `src/arm/dynamics.rs::Link::read` adds the known `camera_mount` payload
+  using fixed canonical mass, offset and inertia values. Changing that
+  payload or adding other welded payloads requires additional validation
+  or inertia import; matching collision poses/FK alone does not establish
+  matching dynamics.
+
+These are static boundary findings, not new measured failures of the
+validated canonical scene. Additional rejection guards/negative fixtures
+remain follow-up work; no solver settings or accepted-scene dynamics were
+changed to hide them.
+
 `replay_trace.py` verifies the XML hash and nonrobot qpos. It starts from
 the trace's first pose with zero velocities, settles until five consecutive
 100 ms samples are below 0.5 mm/s, then plays the recorded `goal_radians`
