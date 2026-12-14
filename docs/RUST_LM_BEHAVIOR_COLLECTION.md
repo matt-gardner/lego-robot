@@ -283,9 +283,45 @@ byte invariance pass. The differences are retained, not relabeled equality or
 assigned an internal cause. Parent opened original start/end wrist views for all16
 commands; intermediate LM inspection/nonexposure remains tool-history provenance.
 
-Current support is deliberately fail-closed for fully completed fresh-world v2
-packets without optional auxiliary support. Open/rejected/unsafe attempts,
-continuation ancestry and historical optional-support math require explicit
+The validator also accepts the original per-world-offset population schema
+`rust-lm-independent-batch-population-v1`, preserving its original producer commit
+and each world's own standby offset. A separately named
+`rust-lm-postcompletion-prefix-audit-v1` inventory may select completed initial
+command prefixes while collection proceeds in later commands. This inventory is
+explicitly POST-completion, not a replacement prephysics freeze: it pins the
+original prospective population hash, all four control sources, every consumed
+immutable file and a separately copied event prefix per frozen world. Every
+frozen world and all initial command/decision IDs must be covered. Copied events
+must equal the original journal's firstN events before AND after replay; a later
+appended suffix is neither pinned as immutable nor counted as qualified.
+Reports explicitly identify prefix-only scope, never a global denominator.
+
+The parent-qualified batch002 prefix covers seeds104..107, first VIEW and GRASP
+only:8 successful trajectories/100actual LM choices/812rows/162400native ticks.
+Each GRASP has17choices/127rows/74structural starts and a true2400tick constant
+verification hold. The four VIEWs contribute304rows/92starts; combined388starts.
+All63200 recorded release-geometry samples and every exported sample recompute
+exactly. All1180 original source files,4copied prefixes and the ORIGINAL prospective
+freeze (1185files total) rehash unchanged before/after replay. The first25/26/24/25
+original journal events match their copied prefixes; later collection may append
+without being silently included in this qualification. All100 cross-instance
+snapshot-byte differences remain recorded under the same explicit limitation.
+Original per-world offsets/splits, earlier pixel inputs and all data stay unchanged.
+
+Together with the prior21 independently qualified successes, this brings the
+qualified successful subset to **29trajectories:11VIEW,9GRASP,5PLACE,4PUSH**,
+2374positive rows/876structural history4/full50 starts. This is not the complete
+global attempt denominator or qualification of later PLACE/PUSH actions. Use
+`summary` for all opened attempts. Training-ready remains0/admittedfalse; live
+training RGB/sensor-consumer integration and useful learned sorting remain unproved.
+Evidence: `parent-validation/batch002-view-grasp-prefix001/{validation.json,parent-notes.json}`;
+75combined integration tests pass0skip with actual historical fixtures. Parent
+opened original start/end wrist views for all8commands; intermediate LM inspection
+and zero-exposure claims are not software-proven by this audit.
+
+Current support is deliberately fail-closed for fresh-world v2 packets without
+optional auxiliary support. Open/rejected/unsafe attempts INSIDE the selected
+scope, continuation ancestry and historical optional-support math require explicit
 versioned adapters rather than being silently skipped or reinterpreted. A new
 output directory outside the input worlds receives counts/hashes, not private
 pose traces for an action selector. Training-ready and admission stay false;

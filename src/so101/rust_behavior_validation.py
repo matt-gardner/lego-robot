@@ -51,11 +51,18 @@ def inside(root, relative):
 
 
 def frozen_worlds(base, freeze):
-    require(freeze['schema'] == 'rust-lm-behavior-batch-freeze-v1', 'unsupported population schema')
-    require(freeze['frozen_before_any_world_initialization'] is True, 'population was not prospectively frozen')
+    if freeze['schema'] == 'rust-lm-behavior-batch-freeze-v1':
+        require(freeze['frozen_before_any_world_initialization'] is True, 'population was not prospectively frozen')
+        require(freeze['training_ready'] == 0, 'population admission changed')
+        worlds = freeze['worlds']
+    elif freeze['schema'] == 'rust-lm-independent-batch-population-v1':
+        require(freeze['population_fixed_before_any_world_or_outcome'] is True,
+                'population was not prospectively frozen')
+        worlds = freeze['families']
+    else:
+        raise ValueError('unsupported population schema')
     require(freeze['native_sha256'] == NATIVE_SHA, 'population native pin changed')
-    require(freeze['admitted'] is False and freeze['training_ready'] == 0, 'population admission changed')
-    worlds = freeze['worlds']
+    require(freeze['admitted'] is False, 'population admission changed')
     require(bool(worlds), 'empty frozen population')
     roots = [inside(base, w['root']) for w in worlds]
     require(len(set(roots)) == len(roots), 'duplicate frozen world root')
@@ -80,6 +87,78 @@ def verify_inventory(base, inventory):
         require(path.stat().st_size == item['bytes'] and digest(path) == item['sha256'],
                 f'inventory member changed: {item["path"]}')
     return seen
+
+
+def prefix_inputs(base, freeze_path, freeze_sha256, worlds, checkpoint):
+    """Bind a post-completion prefix to its ORIGINAL prospective population.
+
+    Later commands may append to the original journals, but their existing prefix
+    must still match. No new prephysics-freeze claim or whole-world denominator
+    is inferred from this deliberately narrower immutable audit inventory.
+    """
+    require(checkpoint['schema'] == 'rust-lm-postcompletion-prefix-audit-v1', 'unsupported prefix schema')
+    ref = checkpoint['original_prospective_population_freeze']
+    require(Path(ref['path']).resolve() == freeze_path and ref['sha256'] == freeze_sha256,
+            'prefix is not bound to the original prospective freeze')
+    required_sources = {'rust_behavior_collection.py', 'rust_camera_teacher.py',
+                        'rust_camera_pixel_support.py', 'rust_release_observer.py'}
+    controls = checkpoint['control_sources']
+    require(len(controls) == len(required_sources) and {Path(c['path']).name for c in controls} == required_sources,
+            'prefix control-source population changed')
+    for item in controls:
+        own = Path(__file__).with_name(Path(item['path']).name)
+        require(digest(own) == item['sha256'] and own.stat().st_size == item['bytes'], 'prefix control source mismatch')
+    entries = checkpoint['worlds']
+    require(len(entries) == len(worlds) and {w['seed'] for w in entries} == {w['seed'] for w, _ in worlds},
+            'prefix omits or duplicates a frozen world')
+    result, inventory = {}, [ref]
+    for spec, root in worlds:
+        entry = next(w for w in entries if w['seed'] == spec['seed'])
+        original = root / 'teacher-events.jsonl'
+        require(Path(entry['original_journal_is_growing_not_pinned_as_immutable']).resolve() == original,
+                'prefix journal belongs to another world')
+        prefix = entry['immutable_copied_event_prefix']
+        path = inside(base, prefix['path'])
+        require(path != original and digest(path) == prefix['sha256'] and path.stat().st_size == prefix['bytes'],
+                'immutable event prefix changed')
+        events = jsonl(path)
+        require(bool(events) and len(events) == entry['cutoff_event_count'], 'prefix cutoff count mismatch')
+        require([e['decision_id'] for e in events] == list(range(1, len(events) + 1)), 'prefix skipped initial decisions')
+        require(events[-1] == entry['last_grasp_event'], 'prefix terminal event changed')
+        # Read only the bounded initial lines; a concurrently appended suffix is
+        # outside this audit and is never misreported as immutable or qualified.
+        with original.open() as stream:
+            actual = [json.loads(stream.readline()) for _ in events]
+        require(actual == events, 'original journal prefix was rewritten')
+        files = entry['inventory']
+        members = {inside(base, f['path']) for f in files}
+        require(all(p.is_relative_to(root) for p in members) and original not in members,
+                'prefix inventory includes another world or mutable journal')
+        folders = sorted(p for p in members if p.name == 'command.json' and p.parent.parent == root)
+        require(bool(folders) and [p.parent.name for p in folders] ==
+                [f'command-{i:03d}' for i in range(1, len(folders) + 1)], 'prefix skipped initial commands')
+        scene = load(root / 'scene.json')
+        needed = {root / 'scene.json', root / 'family-freeze.json', root / 'model.xml',
+                  inside(root, scene['initial_snapshot']['path'])}
+        for p in folders:
+            needed.update(f for f in p.parent.rglob('*') if f.is_file())
+        for event in events:
+            directory = root / f'decision-{event["decision_id"]:03d}'
+            needed.update(f for f in directory.rglob('*') if f.is_file())
+            needed.update({directory / 'decision.json', directory / 'result.json',
+                           inside(root, event['frames']), inside(root, event['snapshot'])})
+        for index in range(len(events) + 1):
+            frame = f'observation-{index:03d}'
+            metadata = root / f'{frame}.json'
+            obs = load(metadata)
+            needed.update({metadata, inside(root, obs['wrist']), inside(root, obs['depth']),
+                           inside(root, obs['overview'])})
+            needed.update(p for p in root.glob(frame + '*') if p.is_file())
+        require(needed <= members, 'prefix consumed input absent from pinned inventory')
+        result[spec['seed']] = dict(events_path=path, command_paths=folders)
+        inventory.extend(files)
+        inventory.append(prefix)
+    return result, inventory
 
 
 def verify_contract(folder, rows, command, qualification):
@@ -180,18 +259,22 @@ def replay_rows(world, observer, scene, rows, decisions, events, snapshot_loader
                        constant_hold_ticks=hold_ticks, snapshot_byte_comparisons=snapshot_comparisons)
 
 
-def validate_world(spec, root, freeze):
+def validate_world(spec, root, freeze, events_path=None, command_paths=None):
     scene = load(root / 'scene.json')
     require(scene['schema'] == scene['collection_contract'] == SCHEMA, 'not a v2 behavior world')
-    require(scene['source_commit'] == freeze['source_commit'], 'world source commit changed')
+    source = freeze.get('source_commit', freeze.get('producer_commit'))
+    offset = spec.get('independent_standby_offset_m', freeze.get('standby_offset_m'))
+    require(source is not None and offset is not None, 'incomplete original population freeze')
+    require(scene['source_commit'] == source, 'world source commit changed')
     require(scene['physics']['native_sha256'] == NATIVE_SHA, 'world native pin changed')
-    require(scene['seed'] == spec['seed'] and scene['standby_offset_m'] == freeze['standby_offset_m'], 'world differs from freeze')
+    require(scene['admitted'] is False, 'scene admission changed')
+    require(scene['seed'] == spec['seed'] and scene['standby_offset_m'] == offset, 'world differs from freeze')
     family = load(root / 'family-freeze.json')
     require(digest(root / 'family-freeze.json') == scene['family_freeze_sha256'], 'family freeze changed')
     require(family['part_id'] == spec['part_id'] and family['rubric'] == RUBRIC, 'part/rubric changed')
     require(family['frozen_before_world_initialization'] is True, 'family not prospectively frozen')
     identity = frozen_family_id(spec['seed'], scene['source_robot_template_sha256'],
-                                family['part_sha256'], freeze['standby_offset_m'])
+                                family['part_sha256'], offset)
     require(identity == family['family_id'] == scene['family_id'], 'family identity mismatch')
     split = family_split([dict(episode_id='scene', family_id=identity)])
     expected_split = 'validation' if split['episodes']['validation'] else 'train'
@@ -205,12 +288,12 @@ def validate_world(spec, root, freeze):
     teacher_sha = digest(Path(__file__).with_name('rust_camera_teacher.py'))
     require(scene['wrapper_sha256'] == teacher_sha, 'teacher source mismatch')
     require(not scene.get('continuation_parent'), 'continuation ancestry needs a separately qualified adapter')
-    events = jsonl(root / 'teacher-events.jsonl')
+    events = jsonl(events_path or root / 'teacher-events.jsonl')
     require(bool(events) and all(e['status'] == 'completed' for e in events),
             'open/rejected/unsafe packets require explicit extended validation, not omission')
     by_id = {e['decision_id']: e for e in events}
     require(len(by_id) == len(events), 'duplicate event ID')
-    folders = sorted(root.glob('command-*/command.json'))
+    folders = command_paths if command_paths is not None else sorted(root.glob('command-*/command.json'))
     require(bool(folders) and all((p.parent / 'qualification.json').exists() for p in folders), 'open command in cohort')
     initial = inside(root, scene['initial_snapshot']['path'])
     require(digest(initial) == scene['initial_snapshot']['sha256'], 'initial snapshot changed')
@@ -247,6 +330,9 @@ def validate_world(spec, root, freeze):
             d = load(root / f'decision-{event["decision_id"]:03d}' / 'decision.json')
             decisions[event['decision_id']] = d
             require(d['source_sha256'] == teacher_sha and bool(d['public_reason'].strip()), 'decision source/reason changed')
+            if d['arguments'].get('record_release_geometry'):
+                require(d['release_observer_source_sha256'] == digest(Path(__file__).with_name('rust_release_observer.py')),
+                        'release observer source changed')
             require(d.get('selected_rgbd_support') is None, 'optional historical support needs explicit versioned validation')
             obs = load(root / f'{event["observed_frame_id"]}.json')
             require(digest(inside(root, obs['wrist'])) == obs['wrist_sha256'] == d['observed_wrist_sha256'], 'fresh wrist pin changed')
@@ -302,27 +388,39 @@ def validate_cohort(base, freeze_path, freeze_sha256, inventory_path, inventory_
     freeze_path, inventory_path = freeze_path.resolve(), inventory_path.resolve()
     require(digest(freeze_path) == freeze_sha256, 'population freeze hash mismatch')
     require(digest(inventory_path) == inventory_sha256, 'inventory hash mismatch')
-    freeze, inventory = load(freeze_path), load(inventory_path)
+    freeze, checkpoint = load(freeze_path), load(inventory_path)
     worlds = frozen_worlds(base.resolve(), freeze)
     require(not output.exists() and all(not output.resolve().is_relative_to(root) for _, root in worlds),
             'output must be new and outside all input worlds')
+    prefixes = {}
+    if isinstance(checkpoint, dict):
+        prefixes, inventory = prefix_inputs(base.resolve(), freeze_path, freeze_sha256, worlds, checkpoint)
+    else:
+        inventory = checkpoint
     members = verify_inventory(base.resolve(), inventory)
-    for _, root in worlds:
-        # Handoff archives are not inputs; every actual collection input must be
-        # in the explicitly pinned inventory. Unlisted new files cannot be hidden.
-        expected = {p.resolve() for p in root.rglob('*') if p.is_file()
-                    and not any('handoff' in parent.name for parent in p.relative_to(root).parents)}
-        require(expected <= members, 'collection file missing from pinned inventory')
+    if not prefixes:
+        for _, root in worlds:
+            # Whole-world mode must not silently omit collection inputs.
+            expected = {p.resolve() for p in root.rglob('*') if p.is_file()
+                        and not any('handoff' in parent.name for parent in p.relative_to(root).parents)}
+            require(expected <= members, 'collection file missing from pinned inventory')
     identity = runtime_identity()
     require(identity['native_sha256'] == NATIVE_SHA and identity['package_version'] == '0.4.0', 'wrong native runtime')
     with ExitStack() as stack:
         for name in ('mj_step', 'mj_step1', 'mj_step2'):
             stack.enter_context(patch.object(mj, name, side_effect=ValueError('MuJoCo dynamics forbidden')))
-        results = [validate_world(spec, root, freeze) for spec, root in worlds]
+        results = [validate_world(spec, root, freeze, **prefixes.get(spec['seed'], {})) for spec, root in worlds]
     require(digest(freeze_path) == freeze_sha256 and digest(inventory_path) == inventory_sha256, 'input manifest changed during validation')
     verify_inventory(base.resolve(), inventory)
+    if prefixes:
+        prefix_inputs(base.resolve(), freeze_path, freeze_sha256, worlds, checkpoint)
     commands = [c for world in results for c in world['commands']]
     report = dict(schema='rust-behavior-cohort-independent-replay-v1',
+        population_scope=('explicit completed prefixes, NOT whole live worlds/global denominator' if prefixes
+                          else 'all completed commands in every frozen world'),
+        original_prospective_freeze_schema=freeze['schema'],
+        completed_prefix_event_counts=({str(w['seed']): w['cutoff_event_count'] for w in checkpoint['worlds']}
+                                       if prefixes else None),
         population_freeze_sha256=freeze_sha256, inventory_sha256=inventory_sha256,
         validator_source_sha256=digest(Path(__file__)), runtime=identity, worlds=results,
         attempts=len(commands), outcomes=dict(Counter(c['status'] for c in commands)),
@@ -335,7 +433,8 @@ def validate_cohort(base, freeze_path, freeze_sha256, inventory_path, inventory_
             'Image hashes do not prove LM inspection/nonexposure; intermediate inspection remains tool-history provenance.',
             'Geometry qualification is not calibrated forces, hardware reliability, learned sorting or generalization.',
             'Review PNGs are not live original-quality training RGB; sensor/consumer integration/admission remain pending.',
-            'Open/rejected/unsafe/continuation/optional-support packets require explicit adapters; never silently excluded.',
+            'Prefixes exclude only an explicitly declared later suffix; reported attempts cover that prefix, never whole live worlds or the global denominator. Original copied-prefix equality is checked before and after.',
+            'Open/rejected/unsafe/continuation/optional-support packets inside the selected scope require explicit adapters; never silently excluded.',
             'Independent cross-instance snapshot-byte differences are explicitly retained, not claimed canonical/identical or causally explained; exact original snapshot hashes/restored portable states and actual CLI boundaries are verified.'])
     output.mkdir(parents=True, exist_ok=False)
     write_new(output / 'validation.json', report)
