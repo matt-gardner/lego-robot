@@ -42,6 +42,8 @@ RECIPE_PINS = {**{p: CONSTRUCTIVE_PRIMITIVES[p] for p in (
     'source/ldraw/parts/s/3037s01.dat': '2f508bdabed2f88761f033ee1e319dd05250c4d7f3cb25e35f22fb368ed05a96',
     'source/ldraw/parts/s/3038s01.dat': 'c12260fca55218d2c93b0ee93793aa2c08fbc9acd3617b9278c616b204b75596',
     'source/ldraw/parts/3040a.dat': '13ee6a8653934c2286b451b70706fd1ab7d6438ba3d894b8a2b26fa42e50a811',
+    'source/ldraw/parts/3678a.dat': '72d80d3923fbc7dadfaa0ea0bc54025a6fd279673b3168b2f38f247487442e15',
+    'source/ldraw/parts/s/3678as01.dat': '7887db811e3195d0b530018586daabba91df5e8ad85c1b031f8826d27a7ac3d3',
     'source/ldraw/parts/s/3298s01.dat': '6f034691077dfe42a89713261283b27066560bac70001532442172c26cc622db',
     'source/ldraw/parts/3297.dat': 'c0a6c0eb76c4d410bde9d9dc6b30c8335a26ae30a24754e4a9b6dbe859a7696c',
     'source/ldraw/parts/s/3297s01.dat': 'd389018a7547bc874e85aa0e89cbe78d919e42fd011e1d0b94db2f852589fd33',
@@ -83,6 +85,11 @@ ANNULAR_SUPPORT_2X3 = {'half_width':30,'stud_centres':(-20,0,20),
     'support_centres':(-10,10),'support_radii':(8,6)}
 NO_SUPPORT_2X1 = {'half_width':10,'stud_centres':(0,),
     'support_centres':(),'support_radii':(4,0)}
+NO_SUPPORT_65_2X2_TALL = {'half_width':20,'stud_centres':(-10,10),
+    'support_origins':(),'support_radii':(0,0),
+    'outer_profile':((0,-10),(44,-30),(48,-30),(48,10),(0,10)),
+    'cavity_profiles':(((4,-8),(44,-26),(48,-26),(48,6),(4,6)),),
+    'ceiling_segments':((-26,-8,(0,9,20,-124)),(-8,6,(0,1,0,4)))}
 ANNULAR_SUPPORT_33_3X2 = {'half_width':20,'stud_centres':(-10,10),
     'support_origins':((0,-10),(0,-30)),'support_radii':(8,6),
     'outer_profile':((0,-10),(20,-50),(24,-50),(24,10),(0,10)),
@@ -575,6 +582,7 @@ def prove_slope_source(root,entry,*,recipe=None):
                   ANNULAR_SUPPORT_2X4 if 'source/ldraw/parts/s/3037s01.dat' in paths else
                   ANNULAR_SUPPORT_2X3 if 'source/ldraw/parts/s/3038s01.dat' in paths else
                   ANNULAR_SUPPORT_2X2 if 'source/ldraw/parts/s/3039s01.dat' in paths else
+                  NO_SUPPORT_65_2X2_TALL if 'source/ldraw/parts/s/3678as01.dat' in paths else
                   NO_SUPPORT_2X1 if 'source/ldraw/parts/3040a.dat' in paths else SOLID_SUPPORT_2X1)
     profile = source_profile(root)
     cells = proposed_slope_cells(profile,recipe)
@@ -714,6 +722,15 @@ def labelled_material_probes(proof):
             ('right_wall',(18,22,0),True),('front_wall',(0,22,-8),True),
             ('back_wall',(0,22,8),True),('below_part_air',(0,25,0),False),
             ('exterior_air',(22,22,0),False),('back_apex_material',(0,2,9),True)]
+    if proof['recipe'] == NO_SUPPORT_65_2X2_TALL:
+        witnesses = [('tall_cavity_air',(0,35,0),False),('no_centre_tube_air',(0,47,-10),False),
+            ('front_cavity_near_bottom_air',(0,47,-25),False),('below_tall_part_air',(0,49,0),False),
+            ('flat_roof_material',(0,2,0),True),('literal_inclined_roof_material',(0,26,-20),True),
+            ('above_literal_outer_roof_air',(0,20,-20),False),('below_literal_inner_roof_air',(0,35,-20),False),
+            ('left_tall_wall',(-18,30,-15),True),('right_tall_wall',(18,30,-15),True),
+            ('front_wall',(0,46,-28),True),('back_wall',(0,20,8),True),
+            ('left_stud',(-10,-2,0),True),('right_stud',(10,-2,0),True),
+            ('between_studs_air',(0,-2,0),False),('beyond_tall_side_air',(22,30,-15),False)]
     if proof['recipe'] == ANNULAR_SUPPORT_33_3X4:
         witnesses = [('cavity_air',(0,10,0),False),('between_tube_rows_air',(0,21,-20),False),
             ('wide_side_wall',(38,15,-25),True),('back_wall',(0,10,8),True),
