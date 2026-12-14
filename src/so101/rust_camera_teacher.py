@@ -84,6 +84,16 @@ def observe(root, frame_id, world, model, data, mapping):
     return record
 
 
+def _interval_command(skill, measured_start, goal, fraction):
+    """HOLD is exact commanded-target constancy, not encoder-to-command motion."""
+    if not 0. <= fraction <= 1.:
+        raise ValueError('invalid bounded skill interpolation fraction')
+    if skill=='hold':
+        return np.asarray(goal,dtype=float).copy()
+    start=np.asarray(measured_start,dtype=float)
+    return start+(np.asarray(goal,dtype=float)-start)*fraction
+
+
 def _goal(model, data, world, skill, arguments, observation, last_command=None):
     import mujoco as mj
     from scipy.optimize import least_squares
@@ -188,6 +198,8 @@ def act(root: Path, observed_frame: str, skill: str, arguments: dict, reason: st
         elif scene.get('continuation_initial_command'):
             previous_command=np.asarray(scene['continuation_initial_command'])
         goal=_goal(model,data,world,skill,arguments,observation,previous_command)
+        if skill=='hold' and not np.array_equal(goal,previous_command):
+            raise ValueError('hold must preserve all previous commanded arm and gripper targets')
         if skill != 'gripper':
             start[-1]=previous_command[-1]
         duration=float(arguments.get('duration_s',.6))
@@ -196,7 +208,7 @@ def act(root: Path, observed_frame: str, skill: str, arguments: dict, reason: st
         intervals=max(1,math.ceil(duration*10)); ticks=round(.1/world.dt)
         minimum=math.inf
         for index in range(1,intervals+1):
-            data.qpos[:6]=start+(goal-start)*index/intervals
+            data.qpos[:6]=_interval_command(skill,start,goal,index/intervals)
             mj.mj_kinematics(model,data);mj.mj_fwdPosition(model,data)
             minimum=min(minimum,robot_table_clearance(model,data)['minimum_clearance_m'])
             if minimum < .0005:
@@ -213,7 +225,7 @@ def act(root: Path, observed_frame: str, skill: str, arguments: dict, reason: st
     rows=[];status='completed'
     with (folder/'frames.jsonl').open('x') as stream:
         for index in range(1,intervals+1):
-            pre=capture_state(world);command=start+(goal-start)*index/intervals;world.control(command.tolist())
+            pre=capture_state(world);command=_interval_command(skill,start,goal,index/intervals);world.control(command.tolist())
             evidence=[];peak=static=0.
             for _ in range(ticks):
                 world.step(1);diag=diagnostics(world,scene['target_body_id'])
