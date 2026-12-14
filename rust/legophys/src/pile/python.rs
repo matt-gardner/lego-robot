@@ -612,6 +612,24 @@ impl World {
             .map(|&(link, b, d)| (link, b, d / 1000.))
             .collect()
     }
+    /// Producer identity for cached pile/static rows, not arm/self rows.
+    fn solver_contact_methods(&self) -> Vec<(usize, usize, &'static str)> {
+        self.cache
+            .iter()
+            .filter(|(_, pair)| pair.manifolds.iter().any(|m| !m.points.is_empty()))
+            .map(|(&(a, b), pair)| {
+                (
+                    a,
+                    b,
+                    if pair.static_face_rows {
+                        "f64-static-face-clipping"
+                    } else {
+                        "f32-parry-manifold"
+                    },
+                )
+            })
+            .collect()
+    }
     fn contacts(&self) -> Vec<(usize, usize, f32)> {
         self.cache
             .iter()
@@ -718,7 +736,7 @@ impl World {
     }
     fn save<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let data = bincode::serialize(self).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let mut framed = b"LEGOPHYS\x00\x03".to_vec();
+        let mut framed = b"LEGOPHYS\x00\x04".to_vec();
         framed.extend(data);
         Ok(PyBytes::new(py, &framed))
     }
@@ -732,8 +750,8 @@ impl World {
     }
     #[staticmethod]
     fn restore(data: &[u8]) -> PyResult<Self> {
-        let data = data.strip_prefix(b"LEGOPHYS\x00\x03").ok_or_else(|| {
-            PyValueError::new_err("unsupported snapshot format (requires legophys 0.3 same build)")
+        let data = data.strip_prefix(b"LEGOPHYS\x00\x04").ok_or_else(|| {
+            PyValueError::new_err("unsupported snapshot format (requires legophys 0.4 same build)")
         })?;
         let mut world: Self =
             bincode::deserialize(data).map_err(|e| PyValueError::new_err(e.to_string()))?;

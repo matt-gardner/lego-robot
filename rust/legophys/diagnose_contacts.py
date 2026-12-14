@@ -103,6 +103,7 @@ def investigate(folder, episode_id, output=None, fixture=None, audit_fresh_step=
             peak = probe.step(1)
             fresh_step = dict(peak_solve_depth_m=peak, before_pose=before_pose,
                               after_pose=probe.poses()[body_id-1],
+                              solver_methods=probe.solver_contact_methods() if hasattr(probe, 'solver_contact_methods') else None,
                               cached_static_target=[c for c in probe.contacts() if c[:2] == (0, body_id)])
         result = dict(episode=episode_id, source_xml_sha256=episode['scene']['xml_sha256'],
                       native_sha256=hashlib.sha256(Path(native.__file__).read_bytes()).hexdigest(),
@@ -117,7 +118,11 @@ def investigate(folder, episode_id, output=None, fixture=None, audit_fresh_step=
                       proxy_subshapes=len(rows), subshapes=rows)
         if output:
             output.write_text(json.dumps(result, indent=2, allow_nan=False) + '\n')
-        print(json.dumps({k: v for k, v in result.items() if k != 'subshapes'}))
+        summary = {k: v for k, v in result.items() if k not in ('subshapes', 'query_methods', 'fresh_native_first_step')}
+        if fresh_step is not None:
+            summary['fresh_native_first_step'] = {k:v for k,v in fresh_step.items() if k != 'solver_methods'}
+            summary['fresh_native_first_step']['solver_method_count'] = len(fresh_step['solver_methods'] or [])
+        print(json.dumps(summary))
         print('Worst isolated convex proxy:', json.dumps(min(rows, key=lambda r: min(
             [c[2] for c in r['cold_contacts']] or [0.]))))
         return result

@@ -4,6 +4,7 @@ mod cold_static;
 mod contact_checks;
 pub mod pile;
 pub mod settlement;
+mod static_manifold;
 pub mod tube;
 use rapier3d::na::{Matrix3, Vector3};
 type V = Vector3<f64>;
