@@ -227,6 +227,71 @@ Publication changes opt-in offline collection/qualification source only; no
 service restart, native runtime adoption, canonical-data replacement, old-mask
 rewrite or automatic admission occurs.
 
+## Frozen-cohort independent replay
+
+`python -m so101.rust_behavior_validation --base POPULATION_ROOT --freeze FILE
+--freeze-sha256 SHA --inventory FILE --inventory-sha256 SHA --output NEW_DIRECTORY`
+validates every world in the explicitly frozen population, not an outcome-selected
+subset. The pinned inventory is rehashed before and after the audit. It checks
+family identity/split, producer/native/scene pins, all command groups and fresh
+image hashes, every native tick's actual command/diagnostics/relative poses,
+compiled release geometry, endpoint FK/raster measurements, completion checks,
+PLACE's exact immediately preceding successful GRASP ancestry, whole-world hold
+settlement, and every real history4/full50 exported sample. Failed attempts stay
+failed and in the denominator; naturally short successes may have zero starts.
+MuJoCo step/step1/step2 are tripwired; only Rust integrates dynamics.
+
+This is replay for qualification, never new scripted collection. It follows the
+producer's actual restore-between-CLI-decisions lifecycle. The cross-instance
+snapshot-byte limitation already observed above is preserved as per-decision
+original/replay hashes, not hidden or called identical. Original saved snapshot
+hashes and their restored portable states must match; same-instance observer
+before/after bytes must also match exactly. No causal explanation of internal
+serialization differences or equality of all hidden fields is claimed.
+
+### Independently qualified batch003B
+
+The frozen seeds2000..2003 batch has15 successful complete geometry-scope command
+trajectories among16 prospective attempts: VIEW4/4, GRASP4/4, PLACE4/4 and PUSH3/4.
+The failed seed2001 PUSH still fails `at_destination`; all54rows and its original
+goal remain unchanged, with no positive export. Parent replayed236200 native
+Rust ticks across1181 actual rows/145 recorded LM choices, recomputed98000 native
+release-geometry observations, and matched every one of371 structural samples.
+All12 verification holds are exactly2400ticks of their actual prior command.
+All1720 inventoried input files rehash identically before and after the audit.
+Each successful PLACE has the exact immediately preceding own-GRASP ancestry.
+Naturally short PLACE/PUSH successes have zero full50 starts; nothing was padded.
+
+This batch contributes1127positive rows/371starts. Together with the initial
+six independently qualified successes above, parent-qualified successful coverage
+is **21trajectories:7VIEW,5GRASP,5PLACE,4PUSH**,1562positive rows/488structural starts.
+That combined successful subset is NOT the whole global attempt denominator:
+use `summary` to retain open/failed/smoke outcomes and still-unqualified producer
+cohorts. Training-ready remains0/admittedfalse; useful learned sorting is unproved.
+The extra bounded collector was retain-stopped only after its complete handoff;
+all four primary stream helpers continue, with no deletion or next batch implied.
+
+Evidence is `parent-validation/batch003B-cohort001/{validation.json,parent-notes.json}`
+under the same DATA output population. The exact auditor/tests,65combined passing
+integration checks0skip, full replay log and two validator-only harness failures
+are retained there. The first audit used integer rather than producer-float offset
+serialization for family identity; only the validator was fixed. The second
+repeated the already documented cross-instance snapshot-byte assumption above:
+all145 original/replayed snapshot hash pairs differ, while original hash/restored
+portable-state checks, every recorded tick/measurement and same-instance observer
+byte invariance pass. The differences are retained, not relabeled equality or
+assigned an internal cause. Parent opened original start/end wrist views for all16
+commands; intermediate LM inspection/nonexposure remains tool-history provenance.
+
+Current support is deliberately fail-closed for fully completed fresh-world v2
+packets without optional auxiliary support. Open/rejected/unsafe attempts,
+continuation ancestry and historical optional-support math require explicit
+versioned adapters rather than being silently skipped or reinterpreted. A new
+output directory outside the input worlds receives counts/hashes, not private
+pose traces for an action selector. Training-ready and admission stay false;
+review PNGs are not live training RGB. Validator coverage is in
+`tests/test_rust_behavior_validation.py`.
+
 Use the live `summary` command for current counts rather than this checkpoint
 list. Tests: `PYTHONPATH=src .venv/bin/python -m pytest -q
  tests/test_rust_behavior_collection.py tests/test_rust_release_observer.py`.
