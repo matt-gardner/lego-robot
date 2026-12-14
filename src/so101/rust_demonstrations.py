@@ -512,6 +512,26 @@ def collect_trace_seed(trace_path: Path, output: Path, *, max_frames: int = 120,
     return episode
 
 
+def quarantine_episode(root: Path, episode_id: str, reason: str) -> Path:
+    """Append an exclusion; never rewrite outcomes, snapshots or prior manifests."""
+    if not reason.strip():
+        raise ValueError("quarantine requires an evidence-based reason")
+    matches = [path for path in (root / "episodes").glob("*/episode.json")
+               if json.loads(path.read_text())["episode_id"] == episode_id]
+    if len(matches) != 1:
+        raise ValueError("quarantine requires one existing completed trajectory episode")
+    episode_path = matches[0]
+    record = {"schema": SCHEMA, "episode_id": episode_id, "reason": reason,
+              "episode_sha256": digest(episode_path), "not_an_outcome_relabel": True}
+    directory = root / "quarantine-events"
+    directory.mkdir(exist_ok=True, mode=0o755)
+    identifier = hashlib.sha256(canonical(record).encode()).hexdigest()[:20]
+    path = directory / f"{identifier}.json"
+    if not path.exists():
+        write_new(path, record)
+    return path
+
+
 def summarize_run(root: Path, validation_fraction: float = .2, salt: str = "rust-v1") -> dict:
     episodes, qualifications, paths, artifacts = [], [], {}, {}
     incomplete = []
@@ -541,6 +561,14 @@ def summarize_run(root: Path, validation_fraction: float = .2, salt: str = "rust
                 artifacts[episode["episode_id"]][name] = {
                     "path": str(path.relative_to(root)), "sha256": digest(path)}
     split = family_split(episodes, validation_fraction, salt)
+    exclusions, quarantine_records = {}, []
+    for path in sorted((root / "quarantine-events").glob("*.json")):
+        record = json.loads(path.read_text())
+        identifier = record["episode_id"]
+        if identifier not in artifacts or artifacts[identifier]["episode.json"]["sha256"] != record["episode_sha256"]:
+            raise ValueError("quarantine identity/hash mismatch")
+        exclusions.setdefault(identifier, []).append(record["reason"])
+        quarantine_records.append({"path": str(path.relative_to(root)), "sha256": digest(path)})
     reasons = Counter(reason for q in qualifications for reason in q["reasons"])
     # This is an explicit numerical benchmark subset, not admission. Physical
     # failures never become positive imitation labels through split membership.
@@ -549,16 +577,21 @@ def summarize_run(root: Path, validation_fraction: float = .2, salt: str = "rust
     rejected_ids = []
     for episode, qualification in zip(episodes, qualifications, strict=True):
         identifier = episode["episode_id"]
+        if identifier in exclusions:
+            continue
         if episode.get("collection_status") == "preflight_rejected":
             rejected_ids.append(identifier)
             continue
         name = next(key for key, values in split["episodes"].items() if identifier in values)
-        eligible = qualification["physical_pass"] and episode.get("grading_evidence") == "native-tick-v1"
+        eligible = (qualification["physical_pass"] and not qualification["original_qualification_differs"]
+                    and episode.get("grading_evidence") == "native-tick-v1")
         (positive if eligible else failures)[name].append(identifier)
     subset = {"schema": SCHEMA, "benchmark_only": True, "admitted": False,
               "audit_grader_sha256": digest(Path(__file__)),
               "positive_sft_candidates": positive, "failed_attempts_for_evaluation_recovery": failures,
               "preflight_rejected_not_usable_tasks": rejected_ids,
+              "quarantined_episode_ids": sorted(exclusions), "exclusions": exclusions,
+              "quarantine_records": quarantine_records,
               "success_scope": "numerically qualified approach/closure hold only, not unsupported lift/full task",
               "source_family_split": split, "paths": paths, "artifacts": artifacts}
     summary = {"schema": SCHEMA, "benchmark_only": True, "completed_episodes": len(episodes),
@@ -567,7 +600,8 @@ def summarize_run(root: Path, validation_fraction: float = .2, salt: str = "rust
                "trajectory_failures": sum(not q["physical_pass"] for e, q in zip(episodes, qualifications, strict=True)
                                           if e.get("collection_status") != "preflight_rejected"),
                "incomplete_attempts": incomplete, "preflight_rejected_attempts": len(rejected_ids),
-               "positive_sft_candidates": positive, "families": len({e["family_id"] for e in episodes}),
+               "positive_sft_candidates": positive, "quarantined_attempts": len(exclusions),
+               "quarantined_episode_ids": sorted(exclusions), "families": len({e["family_id"] for e in episodes}),
                "frames": sum(q["metrics"]["recorded_transitions"] for q in qualifications),
                "physical_pass": sum(q["physical_pass"] for q in qualifications),
                "physical_fail": sum(not q["physical_pass"] for q in qualifications),
