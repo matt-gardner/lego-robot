@@ -209,6 +209,7 @@ pub fn replay(shape: SharedShape, tape: Value) {
 
 fn run(shape: &SharedShape, tape: &Value, push: bool) -> Vec<u64> {
     let mut trace = Vec::new();
+    let audit = std::env::args().any(|s| s == "--audit");
     let mut target = 0;
     let mut direction = V::zeros();
     let mut tail = Vec::new();
@@ -411,6 +412,12 @@ fn run(shape: &SharedShape, tape: &Value, push: bool) -> Vec<u64> {
             }
             break;
         }
+        if audit && step >= hold {
+            let tick = step - hold;
+            AUDIT.with(|slot| {
+                slot.set((robot.is_some() || tick < 100 || tick >= 4900).then_some(tick))
+            });
+        }
         let peak = advance(
             &table,
             shape,
@@ -423,6 +430,15 @@ fn run(shape: &SharedShape, tape: &Value, push: bool) -> Vec<u64> {
             -9810. * V::z(),
             robot.as_mut().map(|r| (r, (step - hold) as f64 * dt)),
         );
+        if audit && step >= hold {
+            if let Some(r) = &robot {
+                r.audit(step - hold, "row");
+            } else if step - hold < 100 || step - hold >= 4900 {
+                for (&(a, b), pair) in &cache {
+                    audit_pair("row", step - hold, a, b, &pair.manifolds);
+                }
+            }
+        }
         if sample || robot.is_some() {
             if robot.is_some() && peak > depth && peak > 0.04 {
                 for (&pair, data) in &cache {
@@ -461,6 +477,17 @@ fn run(shape: &SharedShape, tape: &Value, push: bool) -> Vec<u64> {
         );
         assert!(drift[target - 1] > 1. && others > 0 && end < 0.1);
     }
+    if audit {
+        println!(
+            "worst drift body {}",
+            1 + drift
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(b.1))
+                .unwrap()
+                .0
+        );
+    }
     drift.sort_by(f64::total_cmp);
     println!(
         "awake hold {:?}; p50/90/95/max mm {:?}; >0.1 {}; depth mm {}",
@@ -470,6 +497,38 @@ fn run(shape: &SharedShape, tape: &Value, push: bool) -> Vec<u64> {
         depth
     );
     trace
+}
+
+thread_local! { static AUDIT: std::cell::Cell<Option<usize>> = const {std::cell::Cell::new(None)}; }
+pub(crate) fn audit_pair(
+    stage: &str,
+    step: usize,
+    a: usize,
+    b: usize,
+    rows: &[ContactManifold<(), V>],
+) {
+    for m in rows {
+        for p in &m.points {
+            if p.dist > 0.005 {
+                continue;
+            }
+            let q = m.subshape_pos2.unwrap_or_default() * p.local_p2;
+            println!(
+                "{stage} {step} {a} {b} {} {} {:?} {:?} {} {} {} {} {} {} {}",
+                m.subshape1,
+                m.subshape2,
+                p.fid1,
+                p.fid2,
+                p.local_p1.x,
+                p.local_p1.y,
+                p.local_p1.z,
+                q.x,
+                q.y,
+                q.z,
+                p.data.norm()
+            );
+        }
+    }
 }
 
 fn table_overlap(
@@ -642,6 +701,9 @@ fn advance_scene(
         times[0] = timing.elapsed().as_secs_f64() - times[1];
         let stage = Instant::now();
         r.prepare(*t, dt, poses, bodies, geometry);
+        if let Some(step) = AUDIT.with(|a| a.get()) {
+            r.audit(step, "warm");
+        }
         times[2] = stage.elapsed().as_secs_f64();
         let stage = Instant::now();
         let legacy = r.legacy;
@@ -702,6 +764,11 @@ fn advance_scene(
         r.integrate(dt, bodies, &corrections, !legacy);
         times[4] = stage.elapsed().as_secs_f64();
     } else {
+        if let Some(step) = AUDIT.with(|a| a.get()) {
+            for (&(a, b), pair) in cache.iter() {
+                audit_pair("warm", step, a, b, &pair.manifolds);
+            }
+        }
         solve(bodies, &mut contacts, 24, 1e-6);
     }
     for (c, (key, mi, pi)) in contacts.iter().zip(slots) {

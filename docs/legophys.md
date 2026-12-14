@@ -300,3 +300,21 @@ retain the original lift/slip assertions (both currently fail):
   It selects 67 (cost 0.0075) but loses contact, terminal displacement
   -0.326 mm, arm/pile overlap 0.02988/0.02829 mm in 10.26 s wall.
   Approach clearance alone does not establish grasp quality.
+
+`--audit` emits `warm` and `row` records before and after solving. Capture
+stdout and run `python rust/legophys/audit_contacts.py LOG BODY START STOP`
+(half-open tick interval). Only first and last 100 hold ticks are logged
+without an arm. Loaded means impulse norm above 1e-6 in solver units.
+Nearby requires both local witnesses within 0.05 mm of a previous row.
+Unknown feature IDs can match one another; ID equality alone proves little.
+
+* Swap 85 [950,1300): 1262/1279 loaded points had nonzero warm impulses;
+  1256 had nearby witnesses. None were within 0.05 mm of the roof seam.
+  The fixed jaw contacted the roof box side and wall, the other jaw the
+  opposite wall. Blanket cache loss does not explain the 0.388 mm slip.
+* Accessible 67 [850,1250): all 659 fixed-jaw samples were on stud 10's
+  top (518 warm), all 250 moving-jaw samples on end wall 4 (245 warm).
+  These surfaces do not form an opposing pinch.
+* Worst drifter 81: tube 5 against 28 had 195/200 warm, 196 nearby despite
+  unknown IDs. Studs 8 and 9 on 48 against 81 had 786/792 warm. These
+  samples do not exclude intermittent losses elsewhere in the pile.

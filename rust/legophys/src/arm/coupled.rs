@@ -563,6 +563,13 @@ impl Robot {
             }
         }
     }
+    pub(crate) fn audit(&self, step: usize, stage: &str) {
+        for (&(i, b), pair) in &self.cache {
+            if b == self.target && i >= 4 {
+                pile::audit_pair(stage, step, i, b, &pair.manifolds);
+            }
+        }
+    }
     pub fn mark_dynamic_contacts(&self, touched: &mut [bool]) {
         for row in &self.rows {
             if row.slot.1 != 0 {
