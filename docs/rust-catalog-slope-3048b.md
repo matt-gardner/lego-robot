@@ -62,8 +62,28 @@ expanded22 bar/web controls then passed separately with zero skips(6.32s).
 Source proof is not native qualification. Fresh geometry staging is performed
 only after focused controls/retention. A separate fresh original0.4 import,
 mass/COM/full tensor/full-bounds placement,4mm/3s upright tabletop drop and
-<=500-cell preview is then required for the actual3048b alone. No native result
-is asserted by this implementation-stage document.
+<=500-cell preview is then required for the actual3048b alone.
+
+## Separate actual original0.4 result
+
+After the controls above, source checkpoint`9520802` staged only actual3048b in
+`DATA/outputs/rust-catalog-v2/slope-source-core-025`. A SEPARATE fresh cohort,
+`slope-release-026`, then passed the original0.4 import, mass/COM/full tensor,
+full-bounds4mm placement,3s upright tabletop drop and preview in2.98s.
+Native binary remains
+`a84140d31df80ab7aea0ecea7f6270753ec715b8e69b4cc51797691c8dca2177`.
+The terminal table gap was-4.999618633111207µm. Read-only
+`checkpoint-slope-3048b.json` SHA256
+`fbb1d677e7a6a22d721bbf9810214fa4c554fe499223052bf827f5c0ca471e83`
+pins the original source, producer, asset, native result, full tensor and preview.
+`DATA` means`/mnt/dockyard/lego-robot-data`.
+
+This is the ELEVENTH distinct actual canonical base independently qualified
+from source, plus the same three actual source-only prints. It is not a new
+source-only runtime ID:72 source-only checked/79 Rust-requested staged IDs,
+1528 source proof members and1456 individually runtime-untested remain unchanged.
+An alias never inherits any native pass. Previous3048a documents describe its
+own earlier bare-body checkpoint, when3048b was intentionally still unsupported.
 
 The original worker120s/2048MiB limits and bounded section axes/43sample limit
 remain unchanged. Nominal uniform ABS1050kg/m³ and friction0.5 are unmeasured
