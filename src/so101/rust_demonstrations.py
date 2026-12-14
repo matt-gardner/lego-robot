@@ -349,7 +349,10 @@ def camera_and_visuals(xml_path: Path, assets: Path, names: list[str]) -> dict:
         if filename:
             path = assets / filename
             dependencies.append({"path": str(path.resolve()), "sha256": digest(path)})
-    return {"camera": {"kind": "pinhole", "width": 640, "height": 480,
+    from so101.rust_wrist_labels import calibration
+    return {"camera": {**calibration(model),
+            "extrinsics_source": "FK from each recorded state and wrist_cam attachment; not a static camera"},
+            "auxiliary_overview_camera": {"kind": "pinhole", "width": 640, "height": 480,
             "position_m": position.tolist(), "right": right.tolist(), "up": up.tolist(),
             "forward": forward.tolist(), "fovy_deg": 45., "intrinsic_matrix":
             [[focal, 0, 320.], [0, focal, 240.], [0, 0, 1.]],
@@ -679,7 +682,7 @@ def prepare_simple_task(template_xml: Path, part_path: Path, assets: Path, outpu
         ET.SubElement(body, "geom", name=name, type="mesh", mesh=name,
                       pos=numbers(shape["pose"]["xyz"]), quat=numbers(shape["pose"]["quat"]),
                       contype="1", conaffinity="1", friction=f"{part['material']['friction']} .005 .0001",
-                      rgba=".92 .35 .06 1", group="3")
+                      rgba=".92 .35 .06 1", group="2")
     xml = ET.tostring(tree.getroot(), encoding="unicode")
     model = mj.MjModel.from_xml_string(xml)
     if model.njnt != 7 or model.nu != 6:
@@ -766,6 +769,9 @@ def prepare_simple_task(template_xml: Path, part_path: Path, assets: Path, outpu
             "template_xml": str(template_xml.resolve()), "template_sha256": digest(template_xml),
             "part_manifest": str(part_path.resolve()), "part_manifest_sha256": digest(part_path),
             "part_id": part["part_id"], "inertia_model": inertial["model"],
+            "visual_collision_roles": {"representation": "shared exact catalog cells, not original CAD",
+                "render_visible_group": 2, "collision_contype": 1, "collision_conaffinity": 1,
+                "separate_whole_part_visual_hull": False},
             "body_bounds_m": [low.tolist(), high.tolist()], "spawn_origin_m": body_origin.tolist(),
             "spawn_yaw_rad": yaw, "fixed_tip_grasp_point_m": fixed_point.tolist(),
             "gripper_open_rad": 1.2, "gripper_close_rad": -.15, "ik_reports": ik_reports,
