@@ -338,3 +338,28 @@ assertions pass but the latter misses realtime. Mean tangential speed on
 loaded rows fell from 0.08774 to 0.000210 mm/s and 0.07762 to 0.01881 mm/s.
 This demonstrates sensitivity to the iteration budget, not convergence:
 1398/1400 and 1400/1401 rows still saw residuals above tolerance.
+
+### Coupled squeeze direction
+
+`--paired` adds a coordinate solve before each scalar sweep for opposed
+jaw contacts on one body. The chord between witnesses carries equal and
+opposite impulses with no resultant brick wrench. Its effective inverse
+mass therefore comes only from the arm. The direction must fit both unit
+friction cones; on release the smaller cone slack bounds the decrement.
+This bypasses the slow exchange of squeeze load through a light brick.
+No grasp attachment or target ID enters the update.
+
+With `--audit --paired`, same 256 local sweeps and 1e-6 tolerance, three
+concurrent single-thread runs. Time excludes settlement. Residual columns
+use the final local impulse update per loaded row in ticks [950,1650).
+
+| case | lift/slip mm | arm/pile peak mm | wall/10 simulated s | mean residual | rows above tolerance |
+|---|---|---|---|---|---|
+| `--custom --swap` | 64.937 / .04385 | .02130 / .02189 | 3.01 | .03043 | 60/1714 |
+| `--primitives --accessible` | 65.106 / .08510 | .02818 / .02891 | 8.85 | .01464 | 723/1784 |
+| `--custom` | 65.002 / .05606 | .02351 / .02418 | 8.53 | .02609 | 52/3463 |
+
+Both primitive cases meet the slip threshold, not the exact 2048-sweep
+values. The residual is not uniformly converged. `--original` remained
+blocked with solid and primitive geometry respectively (arm/pile peaks
+.02990/.02498 and .02995/.02520 mm, wall 10.11 and 10.96 s).

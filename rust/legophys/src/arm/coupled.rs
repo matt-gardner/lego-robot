@@ -102,6 +102,7 @@ pub(crate) struct Robot {
     pub target: usize,
     origin: Pose,
     wrist_goal: f64,
+    paired: bool,
     hold: Option<Pose>,
     pub slip: f64,
 }
@@ -179,6 +180,7 @@ impl Robot {
             target,
             origin,
             wrist_goal: q[4],
+            paired: std::env::args().any(|a| a == "--paired"),
             hold: None,
             slip: 0.,
         };
@@ -260,6 +262,7 @@ impl Robot {
             target: 0,
             origin: Pose::identity(),
             wrist_goal: q[4],
+            paired: false,
             hold: None,
             slip: 0.,
         }
@@ -605,8 +608,56 @@ impl Robot {
             );
         }
     }
+    // Equal and opposite impulses along the line joining two witnesses
+    // exert zero wrench on the brick. Only the arm contributes compliance.
+    fn squeeze(&mut self) -> f64 {
+        let mut residual = 0f64;
+        for j in 1..self.rows.len() {
+            let (before, after) = self.rows.split_at_mut(j);
+            let b = &mut after[0];
+            if b.slot.0 != 5 || b.slot.1 == 0 || b.approach_speed != 0. {
+                continue;
+            }
+            for a in before {
+                if a.slot.0 != 4 || a.slot.1 != b.slot.1 || a.approach_speed != 0. {
+                    continue;
+                }
+                let Some(axis) = (b.arm - a.arm).try_normalize(1e-9) else {
+                    continue;
+                };
+                let na = a.normal.dot(&axis);
+                let nb = -b.normal.dot(&axis);
+                if na < std::f64::consts::FRAC_1_SQRT_2 || nb < std::f64::consts::FRAC_1_SQRT_2 {
+                    continue;
+                }
+                let jac = (a.jac - b.jac).transpose() * axis;
+                let response = (a.response - b.response).transpose() * axis;
+                let k = jac.dot(&response);
+                if k <= 1e-14 {
+                    continue;
+                }
+                let mut delta = jac.dot(&self.dq) / k;
+                if delta < 0. {
+                    for row in [&*a, &*b] {
+                        let n = row.normal;
+                        let load = row.impulse.dot(&n);
+                        let slack = load - (row.impulse - n * load).norm();
+                        delta = delta.max(-slack.max(0.) / std::f64::consts::SQRT_2);
+                    }
+                }
+                a.impulse += axis * delta;
+                b.impulse -= axis * delta;
+                self.dq -= response * delta;
+                residual = residual.max(delta * delta);
+            }
+        }
+        residual
+    }
     pub fn sweep(&mut self, bodies: &mut [Body]) -> f64 {
         let mut residual = 0f64;
+        if self.paired {
+            residual = self.squeeze();
+        }
         for r in &mut self.rows {
             let b = &mut bodies[r.slot.1];
             let v = b.speed(r.arm) - r.jac * self.dq;
