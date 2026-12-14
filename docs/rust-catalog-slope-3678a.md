@@ -38,7 +38,23 @@ Twelve new controls passed0skip3.53s before native work. All262focused controls
 then passed zero skips178.16s BEFORE native work, including exact old37source
 proof payload retention and all earlier bodies/CAD/mutations. Fresh source
 staging precedes a SEPARATE original0.4 native/fulltensor/fullbounds4mm3s drop/
-preview. No native result is asserted at implementation stage.
+preview.
+
+## Separate actual original0.4 results
+
+Source checkpoint`5a60787892b5cef23e74273adf67754e2276bbed` first staged actualbody
+geometry045(2.09s), then actual3678ap01 geometry-only prototype046(2.23s).
+SEPARATE fresh cohort`slope-release-047` passed BOTH own original0.4 import,
+mass/COM/full tensor/full-bounds4mm placement/3s upright drop/preview(3.45s total).
+Native initialZ was0.0202m = tabletop(-.003)-fullLower(-.0192)+gap.004, not the
+old-.0096m lower bound or half-height. Both gaps were-4.999237172897096µm.
+Native remains
+`a84140d31df80ab7aea0ecea7f6270753ec715b8e69b4cc51797691c8dca2177`.
+Body audit`checkpoint-slope-3678a.json` SHA256
+`a5b5d7c7d010094f7571170589805e9cf5a9e1465cb67fbde6818f466201a132`;
+print audit`checkpoint-slope-3678ap01.json` SHA256
+`21d9d5eef489672dbdd88588c64b904d81dbd155ced3a8c2387a1ff226e9aca8`.
+Each pins OWN originalsource/producer/asset/native/preview/full tensor.
 
 Read-locked exact replay additionally re-proved all19prior actual roots against
 21prior native manifests AND six newer sourceproof members(3038p01 and3297p01/
@@ -46,11 +62,29 @@ p02/p03/p05/p06).23unique roots retained identical shapes/inertial dictionaries,
 all prior bytes unchanged,zero native rechecks. Combined with focused37old
 sourceproof retention this covers all43prior slope sourceproofmembers exactly.
 No alias or geometry-only proof thereby receives a native certification.
+Read-only exact retention report050SHA256
+`a9d51ca9d279248578d61748c0cf7888c1ee36c8fa77a9d0e2cb7bffe0ad184d`.
 
-Catalog census:12declared3678avariants=3source-onlyprints/9stickers. Only the
-complete bounded3print population may run after actualbody/holdout qualification;
-relationships select roots, not geometry/native inheritance. Unknown descendants
-or genuine source-plane mismatch remain unsupported with original failures.
+Catalog census:12declared3678avariants=3source-onlyprints/9stickers. AFTER actual
+body/holdout native qualification, complete typed cohort048 READ-LOCKED046 and
+reused ONLY its verified p01sourceproof. Only2unfinished roots ran fresh(3.21s):
+p4hsourceproof passes;pc0unsupported unknown actual source descendantp/4-4ndis.
+Effective complete population2proof/1unsupported,9stickers excluded,zero native
+requests/inheritedpasses. All prior046bytes snapshot-verified unchanged.
+Cohort`bounded-cohort.json` SHA256
+`7330c6fd48a15c0402e48927ea64f71d3885f1b356bd5321b2a9cfed2d7f4390`.
+Relationships select roots, not geometry/native inheritance; p4h has NO own
+native result and pc0failure remains literal, unchanged.
+
+Independent FIVE-disjoint-cohort source/native union049SHA256
+`a1115ec0886cf96de6ff14af4efc259b6ae4984954a454b3f951ae842fb578f0`
+checks EVERY native identity/manifest/mass/COM/full tensor/bounds/settlement:
+15actualcanonicalbases+6actualsource-onlyprints=21actualIDs,NOT21source-onlyIDs.
+1536sourceproofmembers,75actuallyRust-checked/82Rust-requestedsource-onlyIDs,
+1461provedindividuallyruntime-untested;45newsourceproofs/6newsourcegeometryfamilies.
+39of45newproofmembers lack their own native check.82is NOT82imports; parent's
+3298p02 pre-import rejection remains counted. All named artifacts are under
+`/mnt/dockyard/lego-robot-data/outputs/rust-catalog-v2`.
 
 Worker120s/2048MiB,43samples/axis and<=500previewcells unchanged. Uniform
 ABS1050kg/m³ and friction0.5 are unmeasured assumptions. No actual chemical/
