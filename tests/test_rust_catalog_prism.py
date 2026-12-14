@@ -6,7 +6,7 @@ import pytest
 
 from so101 import rust_catalog as rc
 from so101.rust_catalog_prism import (ExactCell, bounded_halfspace_cell, convex_prism, disjoint_hollow_prism,
-    disjoint_hollow_prism_voids,
+    disjoint_hollow_prism_voids, disjoint_hollow_polyhedra,
     exact_surface_closure, polygon_area, polygon_difference, prove_source_faces,
     rational, validate_exact_sections)
 
@@ -200,6 +200,21 @@ def test_exact3D_corner_roof_halfspaces_are_not_a_filled_box_or_1D_profile():
         bounded_halfspace_cell(((0,0,0),(2,3,2)),((0,1,0,-1),))
     with pytest.raises(rc.UnsupportedPart,match='raw decimal'):
         bounded_halfspace_cell(((0.,0,0),(2,3,2)))
+
+
+def test_disjoint_nonconvex_outer_union_retains_air_not_its_hull():
+    a = box((0,0,0),(2,2,4))
+    b = box((0,2,0),(2,4,2))
+    va = box((F(1,2),F(1,2),0),(F(3,2),F(3,2),F(7,2)))
+    vb = box((F(1,2),F(3,2),0),(F(3,2),F(7,2),F(3,2)))
+    cells = disjoint_hollow_polyhedra([a,b],[va,vb])
+    assert sum(c.volume for c in cells) == F(35,2)
+    for point,expected in [((1,3,3),False),((1,3,1),False),((F(9,5),3,1),True)]:
+        assert any(all(sum(p[i]*point[i] for i in range(3)) <= p[3] for p in c.planes) for c in cells) == expected
+    with pytest.raises(rc.UnsupportedPart,match='outer partition overlaps'):
+        disjoint_hollow_polyhedra([a,a],[va])
+    with pytest.raises(rc.UnsupportedPart,match='escapes'):
+        disjoint_hollow_polyhedra([a,b],[box((F(1,2),3,3),(F(3,2),4,4))])
 
 
 def test_clipped_supports_and_no_filled_bore():

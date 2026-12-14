@@ -290,6 +290,45 @@ def disjoint_hollow_prism_voids(outer, cavities, supports=()):
     return [*cells,*accepted]
 
 
+def disjoint_hollow_polyhedra(outers, cavities, supports=()):
+    """Material from DISJOINT positive and void partitions, never either hull.
+
+    This permits a real reentrant outer roof. Both partitions are checked for
+    positive-volume overlap, and each void is exactly contained in the union
+    of the outer components. Prior single-outer recipes retain their cells.
+    """
+    outers,cavities = tuple(outers),tuple(cavities)
+    if len(outers) == 1:
+        return disjoint_hollow_prism_voids(outers[0],cavities,supports)
+    if not outers or not cavities:
+        raise UnsupportedPart('explicit positive and void partitions required')
+    for i,outer in enumerate(outers):
+        if any(outer.intersect(prior) is not None for prior in outers[:i]):
+            raise UnsupportedPart('positive outer partition overlaps in volume')
+    for i,cavity in enumerate(cavities):
+        if any(cavity.intersect(prior) is not None for prior in cavities[:i]):
+            raise UnsupportedPart('void partition overlaps in volume')
+        remainder = [cavity]
+        for outer in outers:
+            remainder = [piece for cell in remainder for piece in cell.subtract(outer)]
+        if remainder:
+            raise UnsupportedPart('void partition escapes positive outer union')
+    cells = list(outers)
+    for cavity in cavities:
+        cells = [piece for cell in cells for piece in cell.subtract(cavity)]
+    accepted = []
+    for support in supports:
+        remainder = [support]
+        for cavity in cavities:
+            remainder = [piece for cell in remainder for piece in cell.subtract(cavity)]
+        if remainder:
+            raise UnsupportedPart('support escapes the proved void partition')
+        if any(support.intersect(prior) is not None for prior in accepted):
+            raise UnsupportedPart('source-clipped supports overlap in volume')
+        accepted.append(support)
+    return [*cells,*accepted]
+
+
 def polygon_area(poly):
     return sum(a[0]*b[1]-a[1]*b[0] for a, b in zip(poly, (*poly[1:], poly[0])))/2
 
