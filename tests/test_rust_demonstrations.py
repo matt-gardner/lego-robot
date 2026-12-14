@@ -286,3 +286,34 @@ def test_audit_positive_subset_excludes_failure_and_preflight_rejection(tmp_path
     (tmp_path / "episodes/good/frames.jsonl").write_text("{}")
     with pytest.raises(ValueError, match="hash mismatch"):
         summarize_run(tmp_path)
+
+
+def test_fresh_simple_task_producer_never_steps_mujoco_when_requested(tmp_path, monkeypatch):
+    import os
+    template = os.environ.get("LEGO_RUST_SIMPLE_TEMPLATE")
+    part = os.environ.get("LEGO_RUST_SIMPLE_PART")
+    assets = os.environ.get("LEGO_RUST_SIMPLE_ASSETS")
+    if not all((template, part, assets)):
+        pytest.skip("set LEGO_RUST_SIMPLE_TEMPLATE/PART/ASSETS for catalog-cell FK/IK integration")
+    import mujoco as mj
+    import xml.etree.ElementTree as ET
+    from so101.rust_demonstrations import prepare_simple_task
+    def forbidden(*args, **kwargs):
+        raise AssertionError("MuJoCo dynamics is retired")
+    monkeypatch.setattr(mj, "mj_step", forbidden)
+    first = prepare_simple_task(Path(template), Path(part), Path(assets), tmp_path / "a", 0)
+    second = prepare_simple_task(Path(template), Path(part), Path(assets), tmp_path / "b", 0)
+    a, b = json.loads(first.read_text()), json.loads(second.read_text())
+    assert a["scene_family_id"] == b["scene_family_id"]
+    assert a["rows"] == b["rows"]
+    assert len(a["rows"]) == 110
+    assert len(a["rows"][0]["pre_qpos"]) == 13
+    assert {row["phase"] for row in a["rows"]} >= {"approach", "descend", "close", "hold", "test_lift", "lift_hold"}
+    xml = ET.parse(Path(a["entry"]["root"]) / "model.xml")
+    assert len(xml.findall(".//freejoint")) == 1
+    assert not any((body.get("name") or "").startswith("brick_") for body in xml.findall(".//body"))
+    assert len([geom for geom in xml.findall(".//geom") if "target_0__solid_" in (geom.get("name") or "")]) == 64
+    third = prepare_simple_task(Path(template), Path(part), Path(assets), tmp_path / "c", 1)
+    c = json.loads(third.read_text())
+    assert a["scene_family_id"] != c["scene_family_id"]
+    assert a["task_generation"]["spawn_origin_m"] != c["task_generation"]["spawn_origin_m"]

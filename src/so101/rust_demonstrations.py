@@ -383,7 +383,7 @@ def collect_trace_seed(trace_path: Path, output: Path, *, max_frames: int = 120,
     xml_path = family / "model.xml"
     if digest(xml_path) != entry["files_sha256"]["model.xml"]:
         raise ValueError("seed scene checksum mismatch")
-    assets = trace_path.parents[4] / "assets/robot-model/assets"
+    assets = Path(trace.get("robot_assets_root", trace_path.parents[4] / "assets/robot-model/assets"))
     target_name = trace["parent_task_id"].split(":")[-2]
     identity = runtime_identity()
     run_key = {"seed_sha256": digest(trace_path), "native_sha256": identity["native_sha256"],
@@ -405,6 +405,13 @@ def collect_trace_seed(trace_path: Path, output: Path, *, max_frames: int = 120,
     world, names, _, dt = load(xml_path, assets, trace["rows"][0]["pre_qpos"])
     target = world.mapping()["body_ids"][names.index(target_name)]
     visual = camera_and_visuals(xml_path, assets, names)
+    task_generation = trace.get("task_generation")
+    if task_generation and task_generation.get("part_manifest"):
+        manifest_path = Path(task_generation["part_manifest"])
+        if digest(manifest_path) != task_generation["part_manifest_sha256"]:
+            raise ValueError("task source catalog manifest hash mismatch")
+        visual["assets"].append({"path": str(manifest_path), "sha256": digest(manifest_path),
+                                 "role": "source_catalog_manifest"})
     # The observer measures sampled motion INCLUDING correction movement, not KE.
     world.control(world.joints())
     world.configure_settlement(settle_window_s, .0001)
@@ -433,15 +440,18 @@ def collect_trace_seed(trace_path: Path, output: Path, *, max_frames: int = 120,
                  "grading_rule": "rust_demonstrations.Rules/v1"},
         "physics": identity, "mapping": world.mapping(),
         "scene": {"xml_path": str(xml_path), "xml_sha256": digest(xml_path), "assets": visual.pop("assets"),
-                  "geometry_provenance": "historical catalog-import hulls; not newly native all-parts"},
+                  "geometry_provenance": ("fresh seeded explicit catalog convex cells; sampled conversion only, not all-parts"
+                    if task_generation else "historical catalog-import hulls; not newly native all-parts")},
         **visual, "initial_snapshot": {"path": "initial.snapshot", "sha256": digest(folder / "initial.snapshot")},
         "initial_state": capture_state(world), "settlement": settlement,
         "grading_evidence": "native-tick-v1", "initial_preflight": preflight,
         "collection_status": "collected" if preflight["passed"] else "preflight_rejected",
         "settlement_ticks": settle_ticks, "grading_rules": asdict(Rules()),
         "frames_path": "frames.jsonl", "qualification_path": "qualification.json",
-        "controller": {"kind": "scripted_absolute_joint_targets", "seed_trace_path": str(trace_path),
-                       "seed_sha256": digest(trace_path), "seed_scope": "initial task poses and commands ONLY; all dynamics newly Rust"},
+        "controller": {"kind": trace.get("controller_kind", "scripted_absolute_joint_targets"),
+                       "task_generation": trace.get("task_generation"), "seed_trace_path": str(trace_path),
+                       "seed_sha256": digest(trace_path),
+                       "seed_scope": trace.get("seed_scope", "initial task poses and commands ONLY; all dynamics newly Rust")},
         "collection_limits": run_key}
     write_new(folder / "episode.json", episode)
     rows = []
@@ -575,6 +585,143 @@ def summarize_run(root: Path, validation_fraction: float = .2, salt: str = "rust
     return summary
 
 
+def prepare_simple_task(template_xml: Path, part_path: Path, assets: Path, output: Path, seed: int) -> Path:
+    """New independent single-part scene + geometry-aware FK/IK script, no physics.
+
+    This is not a historical reset/command replay. Only the canonical robot and
+    table skeleton are retained. The explicit supported catalog cells and mass
+    properties become the one new object; Rust alone subsequently settles it.
+    """
+    import mujoco as mj
+    import numpy as np
+    from scipy.optimize import least_squares
+
+    part = json.loads(part_path.read_text())
+    rng = np.random.default_rng(seed)
+    family_id = hashlib.sha256(canonical({"producer": "simple-catalog-grasp-v1", "seed": seed,
+        "template_sha256": digest(template_xml), "part_sha256": digest(part_path)}).encode()).hexdigest()
+    root = output / "families" / family_id
+    root.mkdir(parents=True, exist_ok=False, mode=0o755)
+    tree = ET.parse(template_xml)
+    tree.find("compiler").set("meshdir", str(assets.resolve()))
+    worldbody = tree.find("worldbody")
+    # Remove *all* old pile states and task objects, not just their joints.
+    for child in list(worldbody):
+        if child.tag == "body" and (child.find("freejoint") is not None or
+                child.find("joint[@type='free']") is not None):
+            worldbody.remove(child)
+    used_meshes = {geom.get("mesh") for geom in tree.findall(".//geom") if geom.get("mesh")}
+    asset = tree.find("asset")
+    for mesh in list(asset.findall("mesh")):
+        name = mesh.get("name", Path(mesh.get("file", "")).stem)
+        if name not in used_meshes:
+            asset.remove(mesh)
+    # All current converted pilot cells are explicit convex hulls. Refuse an
+    # unsupported shape instead of approximating a hole with a whole-part hull.
+    if any(shape["kind"] != "convex_hull" for shape in part["shapes"]):
+        raise ValueError("simple producer currently requires explicit convex catalog cells")
+    def numbers(values):
+        return " ".join(format(float(value), ".17g") for value in values)
+    vertices = []
+    for shape in part["shapes"]:
+        q = shape["pose"]["quat"]
+        rotation = np.empty(9); mj.mju_quat2Mat(rotation, np.array(q, dtype=float))
+        vertices.extend((np.array(shape["vertices_m"]) @ rotation.reshape(3, 3).T + shape["pose"]["xyz"]).tolist())
+    vertices = np.array(vertices)
+    low, high = vertices.min(0), vertices.max(0)
+    xy = np.array([rng.uniform(.19, .23), rng.uniform(-.035, .035)])
+    yaw = float(rng.uniform(-.4, .4))
+    body_origin = np.r_[xy, -.003-low[2]+.004]
+    body = ET.SubElement(worldbody, "body", name="target_0", pos=numbers(body_origin),
+                         quat=numbers([math.cos(yaw/2), 0, 0, math.sin(yaw/2)]))
+    ET.SubElement(body, "freejoint", name="target_0_free")
+    inertial = part["inertial"]
+    ET.SubElement(body, "inertial", pos=numbers(inertial["center_of_mass_m"]),
+                  quat=numbers(inertial["principal_axes_wxyz"]), mass=str(inertial["mass_kg"]),
+                  diaginertia=numbers(inertial["diagonal_kg_m2"]))
+    for index, shape in enumerate(part["shapes"]):
+        name = f"target_0__solid_{index}"
+        ET.SubElement(asset, "mesh", name=name, vertex=numbers(np.array(shape["vertices_m"]).ravel()))
+        ET.SubElement(body, "geom", name=name, type="mesh", mesh=name,
+                      pos=numbers(shape["pose"]["xyz"]), quat=numbers(shape["pose"]["quat"]),
+                      contype="1", conaffinity="1", friction=f"{part['material']['friction']} .005 .0001",
+                      rgba=".92 .35 .06 1", group="3")
+    xml = ET.tostring(tree.getroot(), encoding="unicode")
+    model = mj.MjModel.from_xml_string(xml)
+    if model.njnt != 7 or model.nu != 6:
+        raise ValueError("expected exactly six canonical hinges plus one free body")
+    data = mj.MjData(model)
+    gripper = model.body("gripper").id
+    fixed_tips = [model.geom(name).id for name in ("fixed_jaw_sph_tip2", "fixed_jaw_sph_tip3")]
+    limits = model.jnt_range[:6].copy()
+    axis = np.array([math.cos(yaw), math.sin(yaw), 0.])
+    desired_rotation = np.array([[math.cos(yaw), -math.sin(yaw), 0.],
+                                 [math.sin(yaw), math.cos(yaw), 0.], [0., 0., 1.]])
+    # Side-wall pinch below the stud: exact body bounds, no origin/half-height guess.
+    grasp_z = -.003 + .5*(high[2]-low[2])
+    radius = float(max(abs(low[0]), abs(high[0]), abs(low[1]), abs(high[1])))
+    fixed_point = np.r_[xy, grasp_z] - (radius+.00075+.0002)*axis
+    guess = np.array([0., -.3, .85, 1., yaw, 1.2])
+    ik_reports = []
+    def solve(point, opening, seed_q):
+        def residual(arm):
+            data.qpos[:6] = np.r_[arm, opening]
+            mj.mj_kinematics(model, data); mj.mj_fwdPosition(model, data)
+            actual = data.geom_xpos[fixed_tips].mean(0)
+            rotation = data.xmat[gripper].reshape(3, 3)
+            return np.r_[(actual-point)*100., (rotation-desired_rotation).ravel()]
+        fit = least_squares(residual, seed_q[:5], bounds=(limits[:5, 0]+1e-5, limits[:5, 1]-1e-5), max_nfev=120)
+        error = residual(fit.x)
+        if not fit.success or np.linalg.norm(error[:3]) > .05 or np.linalg.norm(error[3:]) > .08:
+            raise ValueError(f"simple-scene IK failed: position {np.linalg.norm(error[:3])/100:g} m")
+        ik_reports.append({"position_error_m": float(np.linalg.norm(error[:3])/100),
+                           "rotation_residual": float(np.linalg.norm(error[3:]))})
+        return np.r_[fit.x, opening]
+    initial = solve(fixed_point + [0, 0, .035], 1.2, guess)
+    q = initial.copy()
+    rows = []
+    # All waypoints and durations are predetermined before any dynamic outcome.
+    for phase, lift, opening, steps in (("approach", .012, 1.2, 15),
+            ("descend", 0., 1.2, 15), ("close", 0., -.15, 30),
+            ("hold", 0., -.15, 15), ("test_lift", .03, -.15, 20),
+            ("lift_hold", .03, -.15, 15)):
+        destination = solve(fixed_point+[0, 0, lift], opening, q)
+        start = q.copy()
+        for tick in range(1, steps+1):
+            goal = start+(destination-start)*tick/steps
+            rows.append({"phase": phase, "goal_radians": goal.tolist()})
+        q = destination
+    data.qpos[:6] = initial
+    initial_qpos = data.qpos.copy()
+    initial_qpos[6:13] = np.r_[body_origin, math.cos(yaw/2), 0., 0., math.sin(yaw/2)]
+    rows[0]["pre_qpos"] = initial_qpos.tolist()
+    xml_path = root / "model.xml"
+    with xml_path.open("x") as stream:
+        stream.write(xml)
+    xml_path.chmod(0o644)
+    trace = {"kind": "fresh-seeded-simple-grasp-v1", "fps": 10,
+        "controller_kind": "new_geometry_aware_approach_close_hold_testlift_IK",
+        "seed_scope": "new independent catalog-cell placement and new FK/IK commands; no historical task trajectory",
+        "robot_assets_root": str(assets.resolve()), "parent_task_id": f"{family_id}:target_0:grasp",
+        "scene_family_id": family_id, "entry": {"root": str(root), "scene_family_id": family_id,
+        "files_sha256": {"model.xml": digest(xml_path)}}, "rows": rows,
+        "task_generation": {"producer": "simple-catalog-grasp-v1", "independent_seed": seed,
+            "family_lineage": "independent single-body spawn; canonical template contributes robot/table ONLY",
+            "template_xml": str(template_xml.resolve()), "template_sha256": digest(template_xml),
+            "part_manifest": str(part_path.resolve()), "part_manifest_sha256": digest(part_path),
+            "part_id": part["part_id"], "inertia_model": inertial["model"],
+            "body_bounds_m": [low.tolist(), high.tolist()], "spawn_origin_m": body_origin.tolist(),
+            "spawn_yaw_rad": yaw, "fixed_tip_grasp_point_m": fixed_point.tolist(),
+            "gripper_open_rad": 1.2, "gripper_close_rad": -.15, "ik_reports": ik_reports,
+            "physics_settings": "unchanged canonical gains, dt, forces, friction; manifest part friction",
+            "test_lift_m": .03, "success_scope": "hold only until unsupported-lift evidence validated"}}
+    trace_dir = output / "full" / "traces"
+    trace_dir.mkdir(parents=True, exist_ok=True, mode=0o755)
+    path = trace_dir / f"{family_id}.json"
+    write_new(path, trace)
+    return path
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -589,12 +736,24 @@ def main(argv=None) -> int:
     collect.add_argument("--hold-extension-s", type=float, default=0.,
                          help="explicit final-command continuation; original prefix and failures retained")
     collect.add_argument("--resume", action="store_true")
+    prepare = sub.add_parser("prepare-simple", help="prepare two fresh independent catalog-cell grasp tasks using FK/IK only")
+    prepare.add_argument("--template-xml", type=Path, required=True)
+    prepare.add_argument("--catalog-part", type=Path, required=True)
+    prepare.add_argument("--assets", type=Path, required=True)
+    prepare.add_argument("--output", type=Path, required=True)
+    prepare.add_argument("--seed", type=int, action="append", required=True)
     audit = sub.add_parser("audit", help="independently regrade and create immutable split/summary revision")
     audit.add_argument("--output", type=Path, required=True)
     for command in (collect, audit):
         command.add_argument("--validation-fraction", type=float, default=.2)
         command.add_argument("--split-salt", default="rust-v1")
     args = parser.parse_args(argv)
+    if args.command == "prepare-simple":
+        if len(args.seed) > 2:
+            parser.error("simple pilot is bounded to two independent seeds")
+        print(json.dumps({"task_seeds": [str(prepare_simple_task(args.template_xml, args.catalog_part,
+              args.assets, args.output, seed)) for seed in args.seed]}, indent=2))
+        return 0
     if not 0 <= args.validation_fraction <= 1:
         parser.error("--validation-fraction must be between 0 and 1")
     if args.command == "collect":
