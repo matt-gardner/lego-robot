@@ -25,7 +25,7 @@ def test_entity_attach_fingerprint_hooks_trainer_alias_not_only_definition(monke
         profile.trainer.attach_entity_modules(policy, None)
     monkeypatch.setattr(profile.trainer, "run", fake_training_run)
     args = SimpleNamespace(output=tmp_path/"profile", mode="baseline", sampler_detail=False,
-                           reference_initial_run=None, render_repeat_probe=False)
+                           reference_initial_run=None, render_repeat_probe=False, vision_parity_probes=False)
     profile.run(args)
     assert calls == ["attached"]
     result = json.loads((args.output/"combined_profile.json").read_text())

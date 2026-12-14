@@ -326,3 +326,29 @@ measurement is actor-only same-call batching of four real history images in the
 vision encoder (~46 ms total prefix embedding), default off, with strict actual
 MPS action parity on both initial and mixed history. No SFT or image quality
 change, stale feature reuse or gain is claimed in advance.
+
+## Same-call history vision batching: rejected on actual MPS parity
+
+The default-off profiling prototype batches the four actual history images into
+one encoder call, then restores their original order through the unchanged prefix
+builder. It retains no features across calls and does not change SFT. CPU tests
+cover row ordering for actor B=2, fresh inputs/weights, eval/no-grad guards and
+exception-safe restoration. These structural tests are not numerical MPS proof.
+
+`rust-combined-profile-v1-vision-batch-trial` failed the strict bitwise action
+criterion at the first initial-history decision: all 1,600 action elements
+(shape 1×50×32) differed, maximum normalized absolute difference
+**0.07165229320526123**. Both calls used the same actual image tensors and fixed
+noise; the failure JSON preserves their hashes, action hashes and initial
+parameter probes. The managed job exited 1 after 11.69 seconds, with **zero
+optimizer updates and no optimized acting**. Consequently there is no
+mixed-history proof or speedup result. No tolerance relaxation, retry, hardware
+fault attribution or learning claim is warranted. The candidate is REJECTED;
+source is preserved only as a default-off measurement prototype.
+
+The durable trial directory under DATA/outputs contains the failure JSON,
+initial input PNG, exact runtime source snapshot, prepared launch and failed
+monitor receipt/log. The next scope is CPU-only assessment of two independent
+pinned-0.4 native workers with a synchronous deterministic barrier. Any future
+actor-B2/SFT-B4 GPU workload must be identical between serial and parallel modes
+and is a NEW workload, not a speedup comparison against the single-env baseline.
