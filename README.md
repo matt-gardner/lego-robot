@@ -17,6 +17,13 @@ training or data-generation runs. Preserve historical assets and provenance.
 MuJoCo XML decoding or visualization utilities may remain transitional tools,
 but must not advance the physics for new Rust-engine runs.
 
+The Status overview is published in `status/status.json` under the dashboard
+workspace. Its `summary` gives the overall work and blockers; `active_sessions`
+is an optional list of `{ "name": "Session name", "activity": "Brief current activity or blocker" }`
+objects rendered one per line immediately beneath it. Include live sessions in
+handoff or waiting states accurately; omit stopped sessions and do not imply an
+experiment is running merely because its coordinator exists.
+
 ## Studio deployment
 
 The dashboard at https://server.mgardner.org/lego-robot/ is Studio app

@@ -86,6 +86,13 @@ fetch(`${statusBase}/api/status`, {cache: "no-store"}).then(async response => {
   if (!response.ok) throw new Error(body.error || response.statusText);
   $("status-updated").textContent = `Updated ${body.updated || "unknown"}`;
   $("status-summary").replaceChildren(inline(body.summary || ""));
+  const sessions = body.active_sessions || [];
+  $("status-sessions").hidden = !sessions.length;
+  $("status-sessions").replaceChildren(...sessions.map(session => {
+    const li = element("li");
+    li.append(element("strong", "", session.name), ` — ${session.activity}`);
+    return li;
+  }));
   const asks = body.waiting_on_matt || [];
   $("status-ask").hidden = !asks.length;
   $("status-ask-list").replaceChildren(...asks.map(text => { const li = element("li"); li.append(inline(text)); return li; }));

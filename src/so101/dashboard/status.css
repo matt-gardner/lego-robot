@@ -2,6 +2,8 @@
 .status-hero { border: 1px solid var(--border); border-radius: 12px; background: #16181c; padding: 18px 22px; }
 .status-updated { margin: 0 0 8px; color: var(--muted); font-size: 12px; letter-spacing: .4px; }
 .status-summary { margin: 0; font-size: 16px; line-height: 1.55; max-width: 860px; }
+.status-sessions { margin: 12px 0 0; padding-left: 20px; font-size: 14px; line-height: 1.55; }
+.status-sessions li { margin: 5px 0; }
 .status-ask { margin-top: 16px; border: 1px solid #8a6d2a; background: #221d12; border-radius: 12px; padding: 12px 22px; }
 .status-ask h2 { margin: 0 0 6px; font-size: 14px; color: #f0cf7a; }
 .status-ask ul { margin: 0; padding-left: 18px; line-height: 1.55; }
