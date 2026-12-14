@@ -220,3 +220,41 @@ views/types, terminal post-state label vs dummy action padding, GL context + FBO
 ownership, rejection of late GL callbacks, and exact future batch-preview
 capture. Actual dataset hashes/FK/segmentation/Metal sensor evidence are separate
 runtime artifacts, not represented as unit-test coverage of all physics.
+
+## Reproducible CPU joint-domain audit
+
+`scripts/audit_rust_training_domain.py` reproduces the normalization/support-gap
+finding from the completed run without rendering, resetting, stepping physics or
+optimizing. It reuses the pinned physical reader, verifies actual XML/assets and
+joint limits, encodes the recorded radians in production degree/gripper-percent
+units, and requires the recorded means/stds to match an exact **TRAIN-only** fit.
+A fit contaminated by validation rows fails rather than silently being repaired.
+Terminal post-only states are not valid command targets and are excluded.
+
+The report includes raw train/validation ranges, constant training columns,
+std-floor application, fraction outside the training range, held-out normalized
+ranges and a descriptive train-mean target RMSE. The latter is **not comparable
+to the policy's stochastic flow-matching action loss**. This auditor is expressly
+informational: it adds no admission/readiness threshold, changes no normalization,
+and does not authorize validation-driven retuning or another campaign.
+
+Actual output: repository `outputs/rust-joint-domain-audit-v1/domain_audit.json`,
+also archived with the completed HOLD run. It independently confirmed exact
+TRAIN-only scaling, constant shoulder-pan/wrist-roll training actions, and
+held-out maxima 15.4388 / 10.7091 standard deviations on those axes. The natural
+next data question is predeclared independent TRAIN pose coverage, not another
+optimizer replay on this tiny set. Existing held-out data/splits remain frozen.
+
+Example after loading the exact pinned producer grader as for the original run:
+
+```sh
+PYTHONPATH="$PWD/src" "$PYTHON" scripts/audit_rust_training_domain.py \
+  --manifest "$DATA/outputs/rust-demonstrations-v1/simple-scenes-002/collection-001/benchmark-subset-04a096dfd825e101.json" \
+  --manifest-sha256 db9e32d9eee2cdc7ad458013abace6b75a75edd70895b80e04130a04ef39b512 \
+  --run-log "$DATA/outputs/rust-hold-wrist-sft-v1-20261213-222457/live_input_training.json" \
+  --data-root "$DATA" --output "$PWD/outputs/FRESH-DOMAIN-AUDIT" \
+  --benchmark-only-allow-unadmitted
+```
+
+The seven new pure-CPU domain tests bring the combined focused set to **57 passed**;
+the completed GPU experiment and its recorded source implementation are unchanged.
