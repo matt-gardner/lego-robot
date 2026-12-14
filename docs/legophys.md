@@ -392,3 +392,38 @@ Same settlement, peak depth unchanged, maximum drift increased to
 0.01456 mm while final-second motion fell to 9.54e-8 mm. Extra velocity
 sweeps alone do not remove the initial geometric relaxation. This does
 not isolate which shape pair first created the excess penetration.
+
+### Rust pile videos
+
+From the repo root with the release extension directory and `src` on
+PYTHONPATH, run the following (use fresh output paths):
+
+```sh
+.venv/bin/python rust/legophys/demo.py /tmp/primitive-demo
+.venv/bin/python rust/legophys/demo.py /tmp/mixed-demo --family "$PILES/sft/50d51bd1-continuous-grasp-v2-unwalled/families/pile_0001-01e402dc2401"
+.venv/bin/python rust/legophys/check_demo.py /tmp/primitive-demo
+.venv/bin/python rust/legophys/check_demo.py /tmp/mixed-demo
+```
+
+`poses.npz` contains every tick, not interpolated video poses. `demo.py`
+renders `pile.mp4` at 25 fps, 1x, 9 s plus PNGs and `demo.json`. The
+fixed orthographic renderer uses the collision triangles and a small C
+z-buffer compiled with `cc`. MuJoCo only decodes geometry and transforms.
+The mixed scene uses 20 dynamic objects with 2780 mesh hulls and new
+nonoverlapping initial bounds. Its 7201 hold samples per body at 2 kHz
+had bit-identical float64 xyz and quaternion values (not a velocity test).
+Mixed step/render wall 12.19/2.69 s; primitive step/render 4.55/11.43 s.
+
+The original primitive trace's peak is **not** a physical 5.679 mm
+intersection. At tick 1466 (2.932 s) before integration, cached body 6
+stud 1 versus body 16 box 3 returned that depth. Fresh contact on the
+same poses gave 0.00782 mm on different features. Independent analytic
+support intervals bound the offending feature depth to 0.000122 mm.
+The arm-free path did not refresh deep cached manifolds. This bad row
+was passed to the solver; the video has not been retroactively corrected.
+Exact incident xyz metres and wxyz, in body order:
+
+```
+0.013117625767436239 0.021066278678054367 0.007764615065928471 -0.312036174058425 -0.5614611173879456 0.7640864249565477 -0.059722482681011824
+-0.009131365368482226 0.00898365316702926 0.004994468215270144 0.629251850033154 -0.6315233138575852 -0.3209260978855001 0.31972934332052194
+```

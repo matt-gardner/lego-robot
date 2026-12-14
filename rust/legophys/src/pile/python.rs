@@ -258,6 +258,19 @@ impl World {
             })
             .collect()
     }
+    fn deepest_feature(&self, a: usize, b: usize) -> Option<(u32, u32, f32, [f32; 3])> {
+        self.cache
+            .get(&(a, b))?
+            .manifolds
+            .iter()
+            .flat_map(|m| {
+                let normal = m.subshape_pos1.unwrap_or_default().rotation * m.local_n1;
+                m.points
+                    .iter()
+                    .map(move |p| (m.subshape1, m.subshape2, p.dist * 0.001, normal.into()))
+            })
+            .min_by(|a, b| a.2.total_cmp(&b.2))
+    }
     fn save<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let data = bincode::serialize(self).map_err(|e| PyValueError::new_err(e.to_string()))?;
         Ok(PyBytes::new(py, &data))
