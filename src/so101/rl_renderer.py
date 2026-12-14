@@ -76,7 +76,8 @@ class PathtraceSimulation(BeamSimulation):
                            for i in range(self.model.ngeom))):
                 raise ValueError("CAD visual twin does not match live scene topology")
             self.rgb_data = mujoco.MjData(self.rgb_model)
-            variant = "cuda_ad_rgb" if self.pathtrace_backend == "gpu-pathtrace" else "llvm_ad_rgb"
+            variant = (FrameRenderer.gpu_variant() if self.pathtrace_backend == "gpu-pathtrace"
+                       else "llvm_ad_rgb")
             self.pathtracer = FrameRenderer(self.rgb_model, profile, variant=variant,
                                            reuse_meshes=True)
             self.rgb_identity = {

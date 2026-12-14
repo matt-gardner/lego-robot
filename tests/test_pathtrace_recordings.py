@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import sys
 import xml.etree.ElementTree as ET
 
 import mujoco
@@ -22,6 +23,20 @@ def test_date_selection_uses_pacific_midnight_not_utc_date():
         eligible({}, cutoff)
     with pytest.raises(ValueError, match="time zones"):
         eligible({"generated_at": "2026-11-08T12:00:00"}, cutoff)
+
+
+@pytest.mark.parametrize("available, expected", [
+    (["scalar_rgb", "llvm_ad_rgb", "cuda_ad_rgb"], "cuda_ad_rgb"),
+    (["scalar_rgb", "llvm_ad_rgb", "metal_ad_rgb"], "metal_ad_rgb"),
+    (["scalar_rgb", "llvm_ad_rgb"], None),
+])
+def test_gpu_variant_uses_the_gpu_backend_the_build_provides(monkeypatch, available, expected):
+    monkeypatch.setitem(sys.modules, "mitsuba", type("M", (), {"variants": staticmethod(lambda: available)}))
+    if expected is None:
+        with pytest.raises(RuntimeError, match="No GPU Mitsuba variant"):
+            FrameRenderer.gpu_variant()
+    else:
+        assert FrameRenderer.gpu_variant() == expected
 
 
 def test_cad_restore_changes_only_visual_jaws():

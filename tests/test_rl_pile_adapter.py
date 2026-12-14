@@ -256,6 +256,8 @@ def test_native_gpu_pathtrace_uses_native_visual_topology_without_changing_physi
     captured = []
 
     class Tracer:
+        gpu_variant = staticmethod(lambda: "metal_ad_rgb")
+
         def __init__(self, model, profile, *, variant):
             captured.append((model, variant))
             self.profile = profile
@@ -269,7 +271,7 @@ def test_native_gpu_pathtrace_uses_native_visual_topology_without_changing_physi
     sim = NativePileSimulation(episode, MODEL_ROOT, backend="gpu-pathtrace", samples=2)
     try:
         monkeypatch.setattr(sim, "_activate_context", lambda: None)
-        assert captured[0][1] == "cuda_ad_rgb"
+        assert captured[0][1] == "metal_ad_rgb"
         assert sim.rgb_model.body("instance_0").id == sim.model.body("instance_0").id
         spec = mujoco.mjtState.mjSTATE_INTEGRATION
         before = np.empty(mujoco.mj_stateSize(sim.model, spec))

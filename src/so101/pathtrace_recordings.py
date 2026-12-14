@@ -140,6 +140,17 @@ def near_clip(model) -> float:
 
 
 class FrameRenderer:
+    @staticmethod
+    def gpu_variant() -> str:
+        """The GPU Mitsuba variant this host's build provides (CUDA on NVIDIA, Metal on Apple)."""
+        import mitsuba as mi
+
+        available = mi.variants()
+        for variant in ("cuda_ad_rgb", "metal_ad_rgb"):
+            if variant in available:
+                return variant
+        raise RuntimeError(f"No GPU Mitsuba variant available; this build provides {available}")
+
     def __init__(self, model, profile: dict, *, variant: str = "llvm_ad_rgb",
                  reuse_meshes: bool = False):
         # Optional heavy backend, isolated from normal recorder imports.
