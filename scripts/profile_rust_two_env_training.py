@@ -33,6 +33,8 @@ from so101.pathtrace_pile import DEFAULT_PROFILE
 from so101.robot_sim import BeamSimulation
 
 ROOT = Path(__file__).resolve().parents[1]
+NATIVE_STAGE_NAMES = ('broad_setup_nonpair_pile', 'pile_narrow_rows', 'arm_prepare', 'solver',
+                      'joint_projection', 'arm_geometry_projection', 'residual_integration_pile_projection')
 
 
 class Record:
@@ -172,7 +174,9 @@ class WorkerLoop(RustOnlineLoop):
             measured_post_state_encoded=self.state().tolist(), grade=value,
             cold_post_arm_contacts=response['state']['current_arm_contacts'],
             state_dto_sha256=protocol.sha(response['state']),
-            history_dto_sha256=protocol.sha(response['history']))
+            history_dto_sha256=protocol.sha(response['history']),
+            native_profile_delta_s=list(response['native_profile_delta_s']),
+            native_stage_delta_s=dict(zip(NATIVE_STAGE_NAMES, response['native_profile_delta_s'], strict=True)))
         self.transitions.append(row)
         return row
 
@@ -317,7 +321,9 @@ def run(args):
     recorder = Record()
     log = dict(kind='NEW-two-env-actorB2-SFTB4-performance', status='starting', benchmark_only=True,
         checkpoint=False, task_learning_claim=False, steps=[], episodes=[], barriers=[],
-        dispatch=args.dispatch, samples=64, scope='Actual closed-loop B2 actor/B4 SFT; nonexpert scripted temporal targets. No RL or learning proof.')
+        dispatch=args.dispatch, samples=64, native_stage_names=list(NATIVE_STAGE_NAMES),
+        native_stage_scope='Per-action native cumulative WALL counter deltas, cold queries excluded. Nested within child step, not extra critical path or GPU kernels.',
+        scope='Actual closed-loop B2 actor/B4 SFT; nonexpert scripted temporal targets. No RL or learning proof.')
     path = args.output/'live_input_training.json'
     workers, sims = None, []
     def save():
