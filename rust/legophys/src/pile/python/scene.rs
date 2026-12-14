@@ -176,6 +176,7 @@ pub(super) fn load(xml: &str, description: &str) -> PyResult<World> {
             inverse_inertia: inv,
             shape: compound(object.geoms)?,
             friction: object.friction,
+            narrow_geometry: Default::default(),
         });
     }
     let links = d
