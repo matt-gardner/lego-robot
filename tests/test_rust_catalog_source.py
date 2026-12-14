@@ -299,7 +299,9 @@ def test_base_alias_and_print_label_are_not_geometry_authority(source_catalog):
                                           ("42534", 853), ("700", 1037), ("92538", 169),
                                           ("383201", 169), ("4243824", 165), ("303223", 269),
                                           ("4181142", 97), ("379501", 97), ("u8001a", 7),
-                                          ("u8003a", 11), ("u8004a", 13), ("6178p01", 907)])
+                                          ("u8003a", 11), ("u8004a", 13), ("6178p01", 907),
+                                          ("6205p01", 1231), ("88646p03", 105), ("60189p01", 54),
+                                          ("60237p01", 55), ("65551p01", 54), ("65552p01", 54)])
 def test_actual_structural_family_representative_geometry_and_rust04(source_catalog, part_id, cells):
     legophys = pytest.importorskip("legophys")
     assert legophys.__version__ == "0.4.0"
@@ -323,6 +325,25 @@ def test_actual_structural_family_representative_geometry_and_rust04(source_cata
             "pose": copy.deepcopy(rc.IDENTITY)}
     assert rc.validate_geometry([hull], reference["triangles"])["status"] == "failed"
     assert rc.source_material_probes(reference, [hull])["status"] == "failed"
+
+
+def test_braille_source_stud_positions_not_erased_by_equal_shape_counts(source_catalog):
+    root, entries = source_catalog
+    keys, centers, masses = set(), [], []
+    for part_id in ("60189p01", "65551p01", "65552p01"):
+        reference = rc.source_primitive_reference(root, entries[part_id], structural_family=True)
+        summary = rc.structural_family_summary(reference)
+        keys.add(summary["physical_geometry_family_key"])
+        assert summary["convex_cells"] == 54
+        assert summary["positive_studs"] == 1 and summary["positive_tubes"] == 3
+        inertial = rc.nominal_solid_inertial(rc.constructive_cells(reference))
+        centers.append(inertial["center_of_mass_m"])
+        masses.append(inertial["mass_kg"])
+    # Equal counts and equal total material volume do not authorize replacing
+    # DOTS1/2/3 with one stud layout. Their source-frame COM differs as it should.
+    assert len(keys) == 3
+    assert len(np.unique(np.round(centers, 12), axis=0)) == 3
+    np.testing.assert_allclose(masses, masses[0], rtol=1e-12)
 
 
 def test_actual_all_closure_structural_scan_if_requested(source_catalog):
