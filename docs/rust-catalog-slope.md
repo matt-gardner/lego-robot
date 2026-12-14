@@ -100,6 +100,44 @@ a fully pinned root, including root-hash mutation rejection. Aliases never
 inherit runtime qualification. Hash-pinned descendant BFC inversion is respected as winding,
 not as a general Boolean/material operation; unproved root inversion is rejected.
 
-No service activation is involved: these are versioned staged artifacts only.
-The parent independently validates, integrates and publishes. No canonical
-source, pointer, engine, renderer, training or material policy is changed.
+## Independent parent qualification
+
+The parent qualified source checkpoint `072a912` in an independent checkout.
+All 68 focused prism/slope/annular/repeated/extended/cohort/worker controls passed
+without skips. Fresh bounded original-Rust-0.4 native checks passed for all seven
+selected roots: 3040b, 3039, 3037, 3038, 3040a, 3037ps4 and 3039p04. Each received
+its own import, mass/COM/full-tensor check, full-bounds placement, upright 4 mm /
+3 s tabletop drop and preview. Fresh geometry, material, inertial and appearance
+fields exactly match the corresponding helper checkpoints. No aliases inherit
+these passes.
+
+The five base bodies already have canonical XML; the source path does not use it.
+They are actual body gains but do not increase the source-only count. Recomputing
+individual historical receipts gives 69 checked / 75 attempted source-only IDs;
+the two disjoint, individually checked prints raise that union to **71 / 77**.
+The original structural registry remains 1491 proofs / 64 families, not a new
+full scan or an implied admission of all slope prints.
+
+The parent rehashed 30,105 source dependencies, checked 2,636 clean worker exits,
+and retained 262 recorded runtime artifacts across 19 historical cohorts, plus
+21 prior pinned files. All previous catalog functions except explicit opt-in
+dispatch remain source-identical. An earlier parent run at first-source `0437d18`
+had 340 passing tests and two failures caused by swapped completed/failed stepped
+scan fixture paths. Both exact failed tests passed after correcting only parent
+environment selection; the original failed run is retained. These distinct runs
+are not described as one cumulative full-suite pass.
+
+Evidence under `DATA/outputs/rust-catalog-v2/`:
+
+- `parent-validation-slope005-runtime001/`: seven fresh runtime checks and previews.
+- `parent-validation-slope005-retention001.json`: historical retention checks.
+- `parent-validation-slope005-evidence001/validation.json`: independent checkpoint
+  hash audit, mass/tensor comparison and recomputed per-ID coverage union.
+
+The first-producer print cohort and its 120 s timeouts remain separate historical
+evidence; optimization does not rewrite those failures. These qualifications do
+not establish grasp, clutch, arbitrary-pile, force or hardware reliability.
+
+No service activation is involved: these are versioned staged artifacts and
+opt-in offline CLI source only. No canonical source, pointer, active engine,
+renderer, training or material policy is changed.
