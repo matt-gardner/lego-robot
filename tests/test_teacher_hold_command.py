@@ -75,6 +75,8 @@ def test_hold_execution_target_constancy_and_every_tick_observer_coverage(tmp_pa
     assert len(rows)==12
     assert all(row['action']['joint_targets_rad']==previous.tolist() for row in rows)
     assert all(len(row['diagnostics']['tick_evidence'])==200 for row in rows)
+    assert all(point['native_command_input_rad']==previous.tolist()
+               for row in rows for point in row['diagnostics']['tick_evidence'])
 
 
 def test_offline_hold_comparison_evidence_when_requested():

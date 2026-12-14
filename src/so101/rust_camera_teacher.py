@@ -230,7 +230,7 @@ def act(root: Path, observed_frame: str, skill: str, arguments: dict, reason: st
             for _ in range(ticks):
                 world.step(1);diag=diagnostics(world,scene['target_body_id'])
                 body=world.poses()[scene['mapping']['body_ids'].index(scene['target_body_id'])];arm=world.arm_poses()[4]
-                evidence.append({'tick':world.tick,'target_body_id':scene['target_body_id'],
+                evidence.append({'tick':world.tick,'native_command_input_rad':command.tolist(),'target_body_id':scene['target_body_id'],
                     'relative_position_m':relative_position(body,arm),'relative_quaternion_wxyz':relative_quaternion(body,arm),
                     'jaw_loads_n':diag['jaw_loads_n'],'target_z_m':body[2],
                     'max_overlap_m':diag['max_overlap_m'],'max_static_overlap_m':diag['max_static_overlap_m']})
@@ -246,7 +246,7 @@ def act(root: Path, observed_frame: str, skill: str, arguments: dict, reason: st
             if status!='completed':break
     snapshot=folder/'after.snapshot04';snapshot.write_bytes(bytes(world.save()));snapshot.chmod(0o644)
     observation=observe(root,f'observation-{number:03d}',world,model,data,scene['mapping'])
-    side=observe_side(root,f'observation-{number:03d}-side-contact',world,model,data,scene['mapping'])
+    side=observe_side(root,f'observation-{number:03d}-side-contact',world,model,data,scene['mapping'],scene.get('side_review_camera'))
     result={'side_observation':side,'decision_id':number,'status':status,'skill':skill,'snapshot':str(snapshot.relative_to(root)),
         'snapshot_sha256':digest(snapshot),'frames':str((folder/'frames.jsonl').relative_to(root)),
         'observed_frame_id':observed_frame,'next_frame_id':observation['frame_id'],
@@ -261,17 +261,17 @@ def act(root: Path, observed_frame: str, skill: str, arguments: dict, reason: st
             'side':str(root/side['image']) if side else None}
 
 
-def observe_side(root, frame_id, world, model, data, mapping):
+def observe_side(root, frame_id, world, model, data, mapping, view=None):
     import mujoco as mj
     apply_state(model,data,capture_state(world),mapping)
-    camera=mj.MjvCamera();camera.lookat[:]=[.22,0,.025];camera.distance=.18;camera.azimuth=90;camera.elevation=-8
+    view=view or {'lookat_m':[.22,0,.025],'distance_m':.18,'azimuth_deg':90,'elevation_deg':-8}
+    camera=mj.MjvCamera();camera.lookat[:]=view['lookat_m'];camera.distance=view['distance_m'];camera.azimuth=view['azimuth_deg'];camera.elevation=view['elevation_deg']
     renderer=mj.Renderer(model,height=480,width=640)
     try:
         renderer.update_scene(data,camera=camera);path=root/f'{frame_id}.png';_png(path,renderer.render())
     finally:renderer.close()
     record={'frame_id':frame_id,'native_tick':world.tick,'time_s':world.time,'image':path.name,'sha256':digest(path),
-        'camera':{'kind':'fixed-workspace-side-review','lookat_m':[.22,0,.025],'distance_m':.18,
-                  'azimuth_deg':90,'elevation_deg':-8,'width':640,'height':480},
+        'camera':{'kind':'fixed-workspace-side-review',**view,'width':640,'height':480},
         'purpose':'Inspect robot fingertip attitude/height from actual image, no object-pose target selection',
         'physics_advanced':False,'review_only':True}
     write_new(root/f'{frame_id}.json',record)
