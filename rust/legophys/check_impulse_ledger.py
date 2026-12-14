@@ -44,11 +44,16 @@ def checkpoint(root, baseline_path, output):
             assert signature(off, p0) == signature(on, p1) == baseline['per_tick_digests'][tick]
             hashes.append(signature(on, p1))
         after = physical(on)
-        last = on.impulse_ledger()['last_native_interval']
+        last_global = on.impulse_ledger()['last_native_interval']
+        last = on.impulse_ledger(1)['last_native_interval']
         assert (last['pre_tick'], last['post_tick'], last['dt_s']) == (56, 57, .0005)
         assert last['dynamic_body_count'] == 1 and last['arm_present']
-        assert not last['hardware_validated'] and not last['body_velocity_impulses_complete']
-        assert 'arm_final_solver' in last['missing_producers']
+        assert not last['hardware_validated'] and last['body_velocity_impulses_complete']
+        assert last['arm_final_pass_observed'] and last['arm_rows_registered'] == last['arm_rows_final_recorded']
+        assert not last['static_reaction_impulses_complete']
+        assert not last['physical_angular_conservation_validated']
+        assert 'full_arm_generalized_stabilization_impulses_not_derived_from_recorded_dq' in last['missing_producers']
+        assert len(last['actuation']) == 1 and last['actuation'][0]['not_a_direct_body_force']
         assert not last['full_arm_momentum_complete'] and last['dropped_records'] == 0
         assert not on.support_impulses(1) and not on.arm_contacts()
         impulse, moment = np.zeros(3), np.zeros(3)
@@ -81,9 +86,9 @@ def checkpoint(root, baseline_path, output):
             else:
                 raise AssertionError('unknown body/arm namespace alias accepted')
         saved = on.save()
-        assert on.impulse_ledger()['last_native_interval'] == last and on.save() == saved
+        assert on.impulse_ledger()['last_native_interval'] == last_global and on.save() == saved
         on.step(0)
-        assert on.impulse_ledger()['last_native_interval'] == last
+        assert on.impulse_ledger()['last_native_interval'] == last_global
         assert off.step(3) == on.step(3)
         assert physical(off) == physical(on)
         assert (on.impulse_ledger()['last_native_interval']['pre_tick'], on.impulse_ledger()['last_native_interval']['post_tick']) == (59, 60)
@@ -106,7 +111,7 @@ def checkpoint(root, baseline_path, output):
         ledger=last, validated_id_failures=[2,5,99], last_native_not_batch=True,
         step0_preserves=True, reset_restore_invalidate=True, derived_configuration_not_serialized=True,
         foreign_snapshot_input=False, hardware_force_validated=False,
-        scope='Checkpoint only: pile final solver +pile velocity/position repair and gravity; missing arm solver/repair/stabilization/motor producers explicitly listed. No grading/adoption/physics/settings changes.')
+        scope='Producing-site body impulses, separate arm/self/actuation/stabilization metadata; full arm generalized momentum/static algorithmic reactions and physical angular conservation explicitly incomplete. No grading/adoption/physics/settings changes.')
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(result, indent=2, allow_nan=False)+'\n')
     print(json.dumps({k:v for k,v in result.items() if k not in ('ledger','per_tick_digests')}))

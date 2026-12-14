@@ -578,6 +578,10 @@ impl Robot {
         if let Some(driver) = &mut self.external {
             driver.balance = [self.q[5], self.dq[5], motor[5], bias[5], 0., 0., 0., 0., 0.];
         }
+        if crate::impulse_ledger::active() {
+            crate::impulse_ledger::actuation(t, dt, self.q.into(), self.dq.into(), motor.into(), bias.into(),
+                std::array::from_fn(|r| std::array::from_fn(|c| mass[(r,c)])));
+        }
         #[cfg(feature = "python")]
         let dq_before_motor = self.dq;
         self.dq += inv * (motor - bias) * dt;
@@ -700,6 +704,15 @@ impl Robot {
                             k,
                             impulse: pt.data,
                         });
+                        if crate::impulse_ledger::active() {
+                            crate::impulse_ledger::arm_template(self.rows.len()-1, crate::impulse_ledger::ArmTemplate {
+                                producer: "arm_body_native_solver",
+                                a: crate::impulse_ledger::Endpoint::arm(i, Some(m.subshape1), self.shapes[i].as_compound().is_some()),
+                                b: crate::impulse_ledger::Endpoint::body(b, Some(m.subshape2), geometry.shape(b).as_compound().is_some()),
+                                point_mm: point.coords, arms_mm: [point.coords-f.translation.vector, arm],
+                                normal, gap_mm: f64::from(pt.dist), speculative,
+                            });
+                        }
                         self.dq -= response.transpose() * pt.data;
                         bodies[b].apply(arm, pt.data);
                     }
@@ -763,6 +776,16 @@ impl Robot {
                                 gap: f64::from(p.dist),
                                 impulse: V::zeros(),
                             });
+                            if crate::impulse_ledger::active() {
+                                let point_mm = (frames[i]*(local*p.local_p1).cast::<f64>()).coords;
+                                crate::impulse_ledger::arm_template(self.rows.len()-1, crate::impulse_ledger::ArmTemplate {
+                                    producer: "arm_self_native_solver",
+                                    a: crate::impulse_ledger::Endpoint::arm(i, Some(m.subshape1), self.shapes[i].as_compound().is_some()),
+                                    b: crate::impulse_ledger::Endpoint::arm(j, Some(m.subshape2), self.shapes[j].as_compound().is_some()),
+                                    point_mm, arms_mm: [point_mm-frames[i].translation.vector, point_mm-frames[j].translation.vector],
+                                    normal, gap_mm: f64::from(p.dist), speculative: false,
+                                });
+                            }
                         }
                     }
                 }
@@ -1040,11 +1063,13 @@ impl Robot {
                             b,
                             point - poses[b] * geometry.center(b),
                             normal,
+                            i,
+                            point.coords,
                         ));
                     }
                 }
             }
-            let Some((n, b, arm, normal)) = row else {
+            let Some((n, b, arm, normal, link, point)) = row else {
                 break;
             };
             let direction = self
@@ -1070,8 +1095,16 @@ impl Robot {
             };
             let overlap = deepest - 0.005;
             let closing = (n.dot(&self.dq) - normal.dot(&bodies[b].speed(arm))).max(0.);
+            let before_q = self.q;
+            let before_dq = self.dq;
             self.q -= direction * (fraction * overlap / scale);
             self.dq -= direction * (fraction * closing / scale);
+            if crate::impulse_ledger::active() {
+                crate::impulse_ledger::joint_change("arm_postintegration_geometric_stabilization",
+                    Some(crate::impulse_ledger::Endpoint::arm(link, None, self.shapes[link].as_compound().is_some())),
+                    Some(crate::impulse_ledger::Endpoint::body(b, None, geometry.shape(b).as_compound().is_some())),
+                    None, (self.q-before_q).into(), (self.dq-before_dq).into(), coupled);
+            }
             if coupled {
                 let shift = normal * (overlap / (body_response + arm_response));
                 let center = geometry.center(b);
@@ -1081,11 +1114,29 @@ impl Robot {
                         * poses[b].rotation;
                 poses[b].translation.vector = com.coords - poses[b].rotation * center.coords;
                 bodies[b].apply(arm, normal * (closing / (body_response + arm_response)));
+                if crate::impulse_ledger::active() {
+                    let mut body = crate::impulse_ledger::Endpoint::body(b, None, geometry.shape(b).as_compound().is_some());
+                    body.moment_reference = "com_at_constraint_evaluation_before_geometric_correction";
+                    crate::impulse_ledger::pose("arm_coupled_body_geometric_correction",
+                        crate::impulse_ledger::Endpoint::body(b, None, false),
+                        shift*bodies[b].inverse_mass, bodies[b].inverse_inertia*arm.cross(&shift));
+                    crate::impulse_ledger::pair("arm_coupled_body_velocity_repair", "velocity_repair",
+                        crate::impulse_ledger::Endpoint::arm(link, None, self.shapes[link].as_compound().is_some()),
+                        body, point, [point-frames[link].translation.vector, arm], normal, -deepest, false,
+                        normal*(closing/(body_response+arm_response)), V::zeros());
+                }
                 changed[b] = true;
             }
             for i in 0..6 {
                 let [lo, hi] = self.model.limits[i];
+                let before = self.q[i];
                 self.q[i] = self.q[i].clamp(lo, hi);
+                if crate::impulse_ledger::active() && self.q[i] != before {
+                    let mut delta = [0.;6];
+                    delta[i] = self.q[i]-before;
+                    crate::impulse_ledger::joint_change("arm_postprojection_joint_limit_position_clamp",
+                        None, None, Some(i), delta, [0.;6], false);
+                }
             }
         }
     }
@@ -1096,7 +1147,7 @@ impl Robot {
         if project {
             for _ in 0..24 {
                 let mut violation = 0f64;
-                for row in &self.rows {
+                for (row_index, row) in self.rows.iter().enumerate() {
                     let b = row.slot.1;
                     let direction = row.response.transpose() * row.normal;
                     let effective = row.normal.dot(&(row.jac * direction));
@@ -1108,7 +1159,12 @@ impl Robot {
                         .dot(&(row.jac * self.dq - bodies[b].speed(row.arm)))
                         - row.approach_speed;
                     if closing > 0. {
+                        let before_dq = self.dq;
                         self.dq -= direction * (closing / effective);
+                        if crate::impulse_ledger::active() {
+                            crate::impulse_ledger::joint_from_row(row_index, "arm_linearized_velocity_stabilization",
+                                [0.;6], (self.dq-before_dq).into());
+                        }
                         violation = violation.max(closing * dt);
                     }
                     let predicted = (bodies[b].speed(row.arm) - row.jac * self.dq) * dt
@@ -1125,7 +1181,10 @@ impl Robot {
                 }
             }
         }
-        for r in &self.rows {
+        for (row_index, r) in self.rows.iter().enumerate() {
+            if crate::impulse_ledger::active() {
+                crate::impulse_ledger::arm_final(row_index, r.impulse, r.torque);
+            }
             let (i, b, m, p) = r.slot;
             if let Some(driver) = &mut self.external {
                 if i == 5 {
@@ -1145,12 +1204,29 @@ impl Robot {
             }
             self.cache.get_mut(&(i, b)).unwrap().manifolds[m].points[p].data = r.impulse;
         }
+        if crate::impulse_ledger::active() {
+            crate::impulse_ledger::arm_finish_pass(self.rows.len());
+        }
         for i in 0..6 {
             let [lo, hi] = self.model.limits[i];
+            let before_q = self.q[i];
+            let before_dq = self.dq[i];
             let next = self.q[i] + dt * self.dq[i] + shift[i];
             self.q[i] = next.clamp(lo, hi);
             if next != self.q[i] {
                 self.dq[i] = 0.;
+            }
+            if crate::impulse_ledger::active() {
+                let delta_q = self.q[i]-(before_q+dt*before_dq);
+                let delta_dq = self.dq[i]-before_dq;
+                if delta_q != 0. || delta_dq != 0. {
+                    let mut q = [0.;6];
+                    let mut dq = [0.;6];
+                    q[i] = delta_q;
+                    dq[i] = delta_dq;
+                    crate::impulse_ledger::joint_change("arm_joint_position_correction_or_limit",
+                        None, None, Some(i), q, dq, false);
+                }
             }
         }
     }

@@ -65,3 +65,21 @@ and must never change physical solver budgets or behavior.
    ticks. Never restore a foreign-build snapshot. Existing target52 failure is
    expected and must not be masked. Parent independently validates before any
    integration/adoption/force-validation flag changes.
+
+## Completed checkpoints
+
+1. Minimal source ed7080e and native ca3da2ef were published under
+   `outputs/physics-impulse-ledger-prototype/checkpoint-001` BEFORE broader work.
+   Fresh tick57 directly records all five missing late static repairs; exact
+   old/on/off57 ticks and independent linear/frozen-I balance passed.
+2. Phase2 adds final arm/self rows, actual coupled late body repairs, separate
+   joint q/dq diagnostics and motor/aggregate-bias channels. Qualified native
+   cb762ba0 retains explicit incomplete full-arm/static-unpaired-arm/physical
+   angular accounting. Null/unresolved projection child IDs remain visible.
+3.36 Rust tests; installed API/settlement/option/inertia guards; real self-contact
+   arm4/arm0 fixture and masks/excludes/wall pass. Exact original/on/off parity:
+   teacher32600 ticks/163 transitions, solid2800/14 actual grades, grasp5000,
+   controls6200. The original0.239003mm grasp slip FAIL is preserved.
+4. Full API/schema and interpretation are in `IMPULSE_LEDGER.md`. Deliver the
+   exact wheel, source bundle, reports and failed test receipts to the parent for
+   independent validation; no production activation/integration is performed.

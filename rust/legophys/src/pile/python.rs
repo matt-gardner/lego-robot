@@ -342,7 +342,9 @@ impl World {
         }
         let value = serde_json::json!({"enabled": self.impulse_observer.enabled,
             "instance_id": self.impulse_observer.instance_id, "epoch": self.impulse_observer.epoch,
-            "filtered_body_id": body_id, "last_native_interval": last});
+            "filtered_body_id": body_id, "body_names": &self.body_names, "link_names": &self.link_names,
+            "static_body_id": 0, "global_arm_channels_are_not_direct_body_forces": true,
+            "last_native_interval": last});
         py.import("json")?.call_method1("loads", (value.to_string(),))
     }
     /// Replay trusted numeric rows with the existing 256-sweep ceiling, not a World restore.

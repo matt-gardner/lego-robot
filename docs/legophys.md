@@ -735,6 +735,55 @@ empty, while invalid dynamic jaw IDs reject. This tests mapping/sign/unit
 semantics only; it does not repair the missing late projection ledger or certify
 hardware forces, arbitrary compounds or a full grasp.
 
+### Opt-in observational SI impulse/couple ledger (diagnostic 0.4 branch)
+
+`configure_impulse_ledger(enabled=True)`, `clear_impulse_ledger()` and
+`impulse_ledger(body_id=None)` add read-only per-native-tick bookkeeping. This
+prototype is **not a production runtime adoption**, a new solver, or a force
+validation flag. It records the tick57 late static velocity repair missing from
+the legacy cache APIs, and also records actual coupled arm/body late repairs.
+See `rust/legophys/IMPULSE_LEDGER.md` for the schema, producer scope and replay
+commands. Use only its exactly pinned diagnostic native/wheel; package version
+0.4.0 and snapshot frame04 do **not** make snapshots from other builds compatible.
+
+The recorder is disabled by default and excluded from snapshots. `step(n)` keeps
+only the final native interval (`pre_tick`, `post_tick`, `dt_s`), not an n-tick
+sum; `step(0)` preserves it. Clear, configure, spawn, arm addition and successful
+reset invalidate evidence and advance its epoch. Restore starts disabled with
+no interval and a new process-local instance ID. Failed reset is fail-atomic.
+IDs are checked: static body0 and dynamic body1..N are distinct from typed arm
+link0..5; a body filter never silently accepts an unknown body/link alias.
+
+Each pair contains world impulse Ns on endpoint B (A is its negative), pure
+couple Nm*s, normal/tangent components, the actual shared application point,
+explicit moment-reference positions, moments about those references, gap,
+speculation and producer/phase. FINAL solver impulses are recorded once, not
+added to warm impulses again. Late velocity repairs are separate producing-site
+records. Joint/pose corrections are separate diagnostics, **never inferred
+forces**. Gravity and native motor/aggregate-bias generalized impulses have
+separate channels. No legacy jaw visibility filter defines ledger completeness.
+
+`body_velocity_impulses_complete` describes dynamic-body applied-impulse
+bookkeeping only. Full arm momentum and arm-world static algorithmic reactions
+remain explicitly incomplete: unpaired arm stabilization is recorded as delta
+joint velocity, not converted into an invented opposite static force. Bias
+is not decomposed into gravity/Coriolis terms. Projection may lose exact child
+identity; null/unresolved subshape metadata and counts expose this rather than
+invent child0. Body-filtered output retains global arm channels and global
+coverage/count metadata. A 100,000-record observation cap drops only diagnostic
+records and invalidates completeness; it never changes a solver budget.
+
+The diagnostic native preserves exact old/on/off physical/contact/load records
+on actual00432600 ticks/163 transitions, solid2800 ticks/14 actual grades,
+primitive grasp5000 ticks and five fresh controls totaling6200 ticks. New
+real self-collision coverage distinguishes arm link0 from static body0. Tick57
+has five observed late repairs totaling Jz0.0006380670713824858Ns; linear and
+frozen-inertia angular residuals close at roundoff. Physical angular transport
+is separately measured and remains unvalidated. The original primitive grasp
+still **fails** the unchanged 0.1mm slip gate at0.239003mm. No dynamics, settings,
+materials, tolerances, grading/admission flags or production runtime pin changed;
+no hardware/full-task force certification follows from impulse bookkeeping.
+
 ### Focused verification
 
 With the installed wheel and `$trace` pointing to the admitted

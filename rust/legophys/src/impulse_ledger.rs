@@ -3,7 +3,12 @@ use crate::V;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const REFERENCE_KG: f64 = 0.00267006731413;
+mod arm;
+#[cfg(test)]
+mod tests;
+pub(crate) use arm::{actuation, arm_final, arm_finish_pass, arm_template, joint_change, joint_from_row};
+
+const REFERENCE_KG: f64 = crate::arm::coupled::BRICK_KG;
 const MAX_RECORDS: usize = 100_000;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -27,6 +32,52 @@ impl Endpoint {
             moment_reference: if id == 0 { "static_pose_origin_at_application" } else { "com_at_application" },
         }
     }
+    pub fn arm(link: usize, subshape: Option<u32>, compound: bool) -> Self {
+        let mut endpoint = Self::body(0, subshape, compound);
+        endpoint.kind = "arm";
+        endpoint.body_id = None;
+        endpoint.link_id = Some(link);
+        endpoint.moment_reference = "link_frame_origin_at_constraint_evaluation";
+        endpoint
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ArmTemplate {
+    pub producer: &'static str,
+    pub a: Endpoint,
+    pub b: Endpoint,
+    pub point_mm: V,
+    pub arms_mm: [V; 2],
+    pub normal: V,
+    pub gap_mm: f64,
+    pub speculative: bool,
+}
+
+#[derive(Clone, Debug)]
+#[cfg_attr(feature = "python", derive(serde::Serialize))]
+pub(crate) struct JointChange {
+    pub producer: &'static str,
+    pub a: Option<Endpoint>,
+    pub b: Option<Endpoint>,
+    pub joint_index: Option<usize>,
+    pub delta_position_rad: [f64; 6],
+    pub delta_velocity_rad_s: [f64; 6],
+    pub represented_by_pair_impulse: bool,
+    pub not_a_direct_body_force: bool,
+}
+
+#[derive(Clone, Debug)]
+#[cfg_attr(feature = "python", derive(serde::Serialize))]
+pub(crate) struct Actuation {
+    pub controller_time_s: f64,
+    pub q_rad: [f64; 6],
+    pub dq_before_motor_rad_s: [f64; 6],
+    pub motor_generalized_impulse_nms: [f64; 6],
+    pub bias_generalized_impulse_nms: [f64; 6],
+    pub bias_scope: &'static str,
+    pub mass_matrix_row_major_kg_m2: [[f64; 6]; 6],
+    pub not_a_direct_body_force: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -82,6 +133,8 @@ pub(crate) struct Ledger {
     pub hardware_validated: bool,
     pub body_velocity_impulses_complete: bool,
     pub full_arm_momentum_complete: bool,
+    pub static_reaction_impulses_complete: bool,
+    pub physical_angular_conservation_validated: bool,
     pub unresolved_subshape_endpoints: usize,
     pub dropped_records: usize,
     pub record_capacity: usize,
@@ -89,6 +142,14 @@ pub(crate) struct Ledger {
     pub pairs: Vec<PairImpulse>,
     pub pose_corrections: Vec<PoseCorrection>,
     pub gravity: Vec<GravityImpulse>,
+    pub joint_changes: Vec<JointChange>,
+    pub actuation: Vec<Actuation>,
+    pub arm_rows_registered: usize,
+    pub arm_rows_final_recorded: usize,
+    pub arm_metadata_misses: usize,
+    pub arm_final_pass_observed: bool,
+    #[cfg_attr(feature = "python", serde(skip_serializing))]
+    arm_templates: Vec<Option<ArmTemplate>>,
 }
 
 #[derive(Debug)]
@@ -128,21 +189,31 @@ impl Capture {
             schema: "legophys-impulse-ledger-prototype-v1", instance_id: observer.instance_id,
             epoch: observer.epoch, pre_tick, post_tick: pre_tick+1, dt_s: dt,
             dynamic_body_count: bodies, arm_present: arm, model_only: true, hardware_validated: false,
-            body_velocity_impulses_complete: !arm, full_arm_momentum_complete: false,
+            body_velocity_impulses_complete: true, full_arm_momentum_complete: false,
+            static_reaction_impulses_complete: !arm, physical_angular_conservation_validated: false,
             unresolved_subshape_endpoints: 0, dropped_records: 0, record_capacity: MAX_RECORDS,
-            missing_producers: if arm { vec!["arm_final_solver", "arm_coupled_body_velocity_repair", "arm_only_velocity_stabilization", "arm_joint_limit_velocity_resets", "motor_bias_generalized_impulses"] } else { vec![] },
+            missing_producers: if arm { vec!["full_arm_generalized_stabilization_impulses_not_derived_from_recorded_dq", "static_reaction_of_unpaired_arm_stabilization_not_inferred", "arm_bias_gravity_coriolis_decomposition_not_exported"] } else { vec![] },
             pairs: Vec::new(), pose_corrections: Vec::new(), gravity: Vec::new(),
+            joint_changes: Vec::new(), actuation: Vec::new(), arm_rows_registered: 0,
+            arm_rows_final_recorded: 0, arm_metadata_misses: 0, arm_final_pass_observed: false,
+            arm_templates: Vec::new(),
         };
         let previous = CURRENT.with(|s| s.borrow_mut().take());
         if previous.is_some() {
             ledger.body_velocity_impulses_complete = false;
+            ledger.static_reaction_impulses_complete = false;
             ledger.missing_producers.push("nested_capture_context");
         }
         CURRENT.with(|s| *s.borrow_mut() = Some(ledger));
         Self { previous, finished: false }
     }
     pub fn finish(mut self) -> Ledger {
-        let ledger = CURRENT.with(|s| s.borrow_mut().take()).expect("owned capture context");
+        let mut ledger = CURRENT.with(|s| s.borrow_mut().take()).expect("owned capture context");
+        if (ledger.arm_present && !ledger.arm_final_pass_observed) || ledger.arm_rows_registered != ledger.arm_rows_final_recorded {
+            ledger.body_velocity_impulses_complete = false;
+            ledger.missing_producers.push("arm_final_row_count_mismatch");
+        }
+        ledger.arm_templates = Vec::new();
         CURRENT.with(|s| *s.borrow_mut() = self.previous.take());
         self.finished = true;
         ledger
@@ -155,10 +226,11 @@ impl Drop for Capture {
 }
 
 fn room(ledger: &mut Ledger) -> bool {
-    if ledger.pairs.len()+ledger.pose_corrections.len()+ledger.gravity.len() < MAX_RECORDS { true }
+    if ledger.pairs.len()+ledger.pose_corrections.len()+ledger.gravity.len()+ledger.joint_changes.len()+ledger.actuation.len() < MAX_RECORDS { true }
     else {
         ledger.dropped_records += 1;
         ledger.body_velocity_impulses_complete = false;
+        ledger.static_reaction_impulses_complete = false;
         false
     }
 }
@@ -178,10 +250,10 @@ pub(crate) fn gravity(bodies: &[crate::Body], acceleration_mm_s2: V, dt: f64) {
 
 pub(crate) fn pair(producer: &'static str, phase: &'static str, a: Endpoint, b: Endpoint,
     point_mm: V, arms_mm: [V; 2], normal: V, gap_mm: f64, speculative: bool,
-    impulse_ref: V, pure_couple_ref: V) {
+    impulse_ref: V, pure_couple_ref: V) -> bool {
     CURRENT.with(|slot| {
         if let Some(ledger) = slot.borrow_mut().as_mut() {
-            if !room(ledger) { return; }
+            if !room(ledger) { return false; }
             ledger.unresolved_subshape_endpoints += usize::from(a.subshape_resolution == "unresolved")+usize::from(b.subshape_resolution == "unresolved");
             let impulse = impulse_ref*(REFERENCE_KG*0.001);
             let normal_j = normal*normal.dot(&impulse);
@@ -196,8 +268,9 @@ pub(crate) fn pair(producer: &'static str, phase: &'static str, a: Endpoint, b: 
                 moment_on_b_about_reference_world_nms: (arms_mm[1].cross(&impulse_ref)*(REFERENCE_KG*1e-6)+couple).into(),
                 normal_world: normal.into(), signed_gap_m: gap_mm*0.001, speculative,
             });
-        }
-    });
+            true
+        } else { false }
+    })
 }
 
 pub(crate) fn pose(producer: &'static str, endpoint: Endpoint, translation_mm: V, rotation_rad: V) {
