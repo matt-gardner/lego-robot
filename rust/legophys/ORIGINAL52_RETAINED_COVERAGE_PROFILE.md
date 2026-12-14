@@ -17,8 +17,9 @@ necessary conditions pileempty+threeRows, before considering deeper normal/
 link/angular identity. Actual factory/nativeacceptance/restoration coverage0.
 Do not infer unrecorded deeper eligibility predicates or remove rows to force it.
 
-At picksteps1277–1283 cold06 has6rows/body52,pileempty,5originalfallback sweeps
-perstage, returned update norm7.99e-7→6.23e-7 (unchanged1e-6criterion). The
+At picksteps1277–1283 cold06 has6totalrows,pileempty,5originalfallback sweeps
+perstage; first diagnosticbodyID52 (otherrowbodyIDs not recorded in that log).
+Returned update norm7.99e-7→6.23e-7 (unchanged1e-6criterion). The
 separate historical3-row1280numeric packets are NOT this cold06trajectory.
 
 The original05 O-prefix after completedstep1279 retains5cached rows/body52:
