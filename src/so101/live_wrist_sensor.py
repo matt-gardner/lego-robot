@@ -77,7 +77,10 @@ def apply_portable_state(model, data, state, mapping):
         raise SensorDomainError("Finite literal numeric source qpos required")
     data.qpos[:] = qpos
     assigned = data.qpos.tobytes()
-    mj.mj_forward(model, data)
+    # Explicit public position/FK-only pipeline. No velocity, actuation,
+    # acceleration, constraint solve or dynamics step is requested here.
+    mj.mj_kinematics(model, data)
+    mj.mj_fwdPosition(model, data)
     if data.qpos.tobytes() != assigned:
         raise SensorDomainError("Local FK changed assigned qpos")
     return data_binding(data)

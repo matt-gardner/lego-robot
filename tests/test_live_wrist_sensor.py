@@ -157,7 +157,7 @@ def test_source_has_no_numpy_teacher_import_or_warning_suppression():
     assert not any(name and (name.startswith("numpy") or "rust_wrist_labels" in name or name == "warnings") for name in imports)
 
 
-def test_complete_portable_state_wrapper_binds_the_actual_data_used_by_renderer(r3):
+def test_complete_portable_state_wrapper_binds_the_actual_data_used_by_renderer(r3, monkeypatch):
     arm = ''.join(f'<body pos="0 0 .01"><joint name="a{i}"/><geom type="sphere" size=".002"/>' for i in range(6)) + '</body>'*6
     model = mj.MjModel.from_xml_string('<mujoco><worldbody><camera name="wrist_cam" pos="0 0 .1"/>'+arm+
         '<body name="target"><freejoint/><geom type="box" size=".001 .001 .001" group="2"/></body></worldbody></mujoco>')
@@ -165,7 +165,23 @@ def test_complete_portable_state_wrapper_binds_the_actual_data_used_by_renderer(
     mapping = dict(joint_names=[f'a{i}' for i in range(6)], body_names=['target'], qpos_offsets=[6])
     state = dict(joint_positions_rad=[0.]*6, body_poses_xyz_wxyz=[[0., 0., 0., 1., 0., 0., 0.]])
     sensor = LiveWristSensor(model, 'target', r3, BoundaryUncertainty(1e-9, 1e-3, 'TEST_ONLY'))
+    def forbidden(*args, **kwargs):
+        raise AssertionError('NEW portable capture must use only explicit FK/position stages')
+    for name in ('mj_forward', 'mj_step', 'mj_forwardSkip', 'mj_step1', 'mj_step2',
+                 'mj_fwdVelocity', 'mj_fwdActuation', 'mj_fwdAcceleration', 'mj_fwdConstraint'):
+        monkeypatch.setattr(mj, name, forbidden)
+    calls = []
+    original_kin, original_pos = mj.mj_kinematics, mj.mj_fwdPosition
+    def kinematics(*args):
+        calls.append('mj_kinematics')
+        return original_kin(*args)
+    def position(*args):
+        calls.append('mj_fwdPosition')
+        return original_pos(*args)
+    monkeypatch.setattr(mj, 'mj_kinematics', kinematics)
+    monkeypatch.setattr(mj, 'mj_fwdPosition', position)
     row = sensor.capture_portable_state(data, state, mapping, frame_identity={'state_id':'actual-source'})
+    assert calls == ['mj_kinematics', 'mj_fwdPosition']
     assert row['actual_local_fk_binding'] == data_binding(data)
     assert row['center']['uv_px'] == [160., 120.]
     with pytest.raises(SensorDomainError, match='Complete'):
