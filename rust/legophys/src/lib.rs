@@ -6,6 +6,8 @@ pub mod collision;
 #[cfg(test)]
 mod contact_checks;
 mod narrow_profile;
+#[cfg_attr(not(feature = "python"), allow(dead_code))]
+mod impulse_ledger;
 pub mod pile;
 pub mod settlement;
 mod static_manifold;
