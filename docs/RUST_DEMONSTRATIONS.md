@@ -159,3 +159,55 @@ For exact published snapshot integration, set
 tests. This additionally checks initial reset-state equality and four complete
 native action transitions against the recorded pre/post states on the same
 build. It is intentionally not a cross-platform bitwise requirement.
+
+## Fresh independent simple scenes (no historical command replay)
+
+`prepare-simple` builds up to two independently seeded single-part scenes. It
+retains only the canonical robot/table skeleton, removes **all** old free bodies,
+and inserts one explicit convex-cell catalog part with its exact per-cell SI
+transforms, mass, COM, principal axes, inertia and friction. Active geometry is
+only the real cells named `__solid_`, not a whole-part visual hull. The manifest
+hash and its declared (not measured) inertia model are recorded. Current scope is
+converted convex cells, not arbitrary tubes or all catalog parts.
+
+```sh
+PYTHONPATH=src .venv/bin/python -m so101.rust_demonstrations prepare-simple \
+  --template-xml /absolute/canonical/robot-scene/model.xml \
+  --catalog-part /absolute/rust-catalog-v1/release-004/parts/3062b/part.json \
+  --assets /absolute/robot-model/assets \
+  --output /mnt/dockyard/lego-robot-data/outputs/rust-demonstrations-v1/NEW-SCENES \
+  --seed 0 --seed 1
+```
+
+This preparation uses MuJoCo FK/position queries and SciPy IK only; a test patches
+`mj_step` to throw. It never advances MuJoCo dynamics. The task producer uses
+actual transformed catalog bounds (not an assumed centered origin), samples a
+new reachable XY/yaw from each seed, places a new object 4 mm above the table,
+and solves fixed-jaw fingertip poses for new approach/descend/closure/hold and
+30 mm test-lift waypoints. All actions/durations are predetermined before any
+physical outcome. All arm gains, actuator forces, table properties, timestep and
+part friction remain unchanged.
+
+Before publishing the new script, **every** planned waypoint is checked against
+the actual table plane using the complete robot geometry (including both jaws,
+fixed jaws and visual meshes). If necessary the producer computes a geometric
+height correction from the worst clearance plus a 1 mm positive planning margin,
+re-solves the trajectory and requires >=0.5 mm minimum planned clearance. This
+repairs a demonstrable producer intersection; it does not relax physical grading
+limits or mask contacts. The initial rejected plan's limiting geometry/clearance
+and the correction are retained in task provenance.
+
+The resulting `full/traces/*.json` files are **new task/command specifications**,
+not outcomes. Feed them to `collect --seed-trace` to obtain newly Rust-settled
+snapshots and state transitions with the same strict preflight/tick grader. A
+family is determined by independent placement seed, source robot hash and part
+manifest hash. Controller corrections for the same spawned scene retain that
+family identity; failures and corrected retries cannot leak across splits.
+Catalog generation stages are immutable: `simple-scenes-001` was FK preparation
+against superseded catalog release 002 only, with no Rust collection. Actual
+new-scene attempts use catalog release 004 under `simple-scenes-002` and the
+clearance-corrected script siblings under `simple-scenes-003`.
+
+A successful hold during a later test lift is still not silently promoted to
+unsupported-lift/full-task success. Recorded rise, bilateral loads, slip, table
+clearance and all limitations remain separately inspectable.
