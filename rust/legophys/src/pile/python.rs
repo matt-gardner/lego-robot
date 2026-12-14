@@ -913,7 +913,7 @@ impl World {
     }
     fn save<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let data = bincode::serialize(self).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let mut framed = b"LEGOPHYS\x00\x05".to_vec();
+        let mut framed = b"LEGOPHYS\x00\x06".to_vec();
         framed.extend(data);
         Ok(PyBytes::new(py, &framed))
     }
@@ -930,8 +930,8 @@ impl World {
     }
     #[staticmethod]
     fn restore(data: &[u8]) -> PyResult<Self> {
-        let data = data.strip_prefix(b"LEGOPHYS\x00\x05").ok_or_else(|| {
-            PyValueError::new_err("unsupported snapshot format (requires legophys 0.5 same build)")
+        let data = data.strip_prefix(b"LEGOPHYS\x00\x06").ok_or_else(|| {
+            PyValueError::new_err("unsupported snapshot format (requires legophys 0.6 same exact native build)")
         })?;
         let mut world: Self =
             bincode::deserialize(data).map_err(|e| PyValueError::new_err(e.to_string()))?;

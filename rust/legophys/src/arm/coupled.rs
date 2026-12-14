@@ -1,5 +1,6 @@
 use super::dynamics::{jacobians, Jacobian, Q};
 use super::*;
+mod normal_block;
 use rapier3d::parry::{bounding_volume::BoundingVolume, query::ContactManifoldsWorkspace};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -108,6 +109,10 @@ pub(crate) const BRICK_KG: f64 = 0.00267006731413;
 const HALF_PI: f64 = std::f64::consts::FRAC_PI_2;
 const GRIP_HEIGHT: f64 = 96.;
 impl Robot {
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_block(enabled: bool) -> [usize;2] {
+        normal_block::test_config(enabled)
+    }
     // Regression-only physical initial conditions. No serialized World/cache input.
     #[cfg(all(test, feature = "python"))]
     pub(crate) fn from_reliability_fixture(
@@ -806,6 +811,23 @@ impl Robot {
     }
     pub fn sweep(&mut self, bodies: &mut [Body]) -> f64 {
         let mut residual = 0f64;
+        // A speculative row has no admissible tangent, so the existing
+        // zero-brick-wrench squeeze direction is unavailable. Solve its two
+        // normal laws together instead of leaving their soft squeeze mode to
+        // scalar Gauss-Seidel. Same rows/laws/tolerance/outer sweep budgets.
+        for j in 1..self.rows.len() {
+            if !normal_block::enabled() { break; }
+            let (before, after) = self.rows.split_at_mut(j);
+            let b = &mut after[0];
+            if b.slot.0 != 5 || b.slot.1 == 0 { continue; }
+            for a in before {
+                if a.slot.0 != 4 || a.slot.1 != b.slot.1
+                    || (a.approach_speed == 0. && b.approach_speed == 0.) {
+                    continue;
+                }
+                residual = residual.max(normal_block::pair(a,b,&mut bodies[b.slot.1],&mut self.dq));
+            }
+        }
         if self.paired {
             residual = self.squeeze();
         }

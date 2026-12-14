@@ -73,7 +73,7 @@ def multiply(a, b):
 
 
 def check(report_path=None):
-    assert __version__ == '0.5.0'
+    assert __version__ in ('0.5.0', '0.6.0')
     m, s = ring(), stud()
     w = pair(m, s)
     props = w.body_mass_properties()[0]
@@ -91,7 +91,7 @@ def check(report_path=None):
     np.testing.assert_allclose(w.velocities(), [[0, 0, -9.81*w.dt*20, 0, 0, 0]]*2, atol=1e-14)
     assert gap(w) is None  # No invented bore force or impulse during free fall.
     snapshot = w.save()
-    assert snapshot.startswith(b'LEGOPHYS\x00\x05')
+    assert snapshot.startswith(b'LEGOPHYS\x00'+(b'\x06' if __version__ == '0.6.0' else b'\x05'))
     restored = World.restore(snapshot)
     assert restored.body_mass_properties() == w.body_mass_properties()
     for ticks in (1, 4, 10):

@@ -2,9 +2,7 @@
 //! This is not a foreign snapshot loader or original warm-cache continuation.
 use super::*;
 
-#[test]
-#[ignore = "5000-tick qualification; set LEGOPHYS_TARGET52_ROBOT to the pinned original so101.xml"]
-fn target52_cold_initial_qualification() {
+fn initial_world() -> (World, f64) {
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
         "../../../fixtures/target52-cold-initial.json"
     )).unwrap();
@@ -37,6 +35,14 @@ fn target52_cold_initial_qualification() {
     let max_initial_arm_error = w.arm_poses().iter().flatten().zip(arms.iter().flatten())
         .map(|(a,b)| (a-b).abs()).fold(0., f64::max);
     assert!(max_initial_arm_error < 1e-13, "{max_initial_arm_error}");
+    (w, max_initial_arm_error)
+}
+
+#[test]
+#[ignore = "5000-tick qualification; set LEGOPHYS_TARGET52_ROBOT to the pinned original so101.xml"]
+fn target52_cold_initial_qualification() {
+    arm::coupled::Robot::reliability_block(true);
+    let (mut w, max_initial_arm_error) = initial_world();
     let start_z = w.poses()[51][2];
     let mut first_failed = None;
     for step in 0..5000 {
@@ -64,8 +70,37 @@ fn target52_cold_initial_qualification() {
         "lift_m":lift,"slip_m":slip,"arm_peak_depth_m":depth,
         "max_initial_arm_error":max_initial_arm_error,
         "first_slip_failure_pick_step":first_failed,"passed":passed,
+        "normal_block_attempted_accepted":arm::coupled::Robot::reliability_block(true),
         "gate":{"min_lift_m":0.060,"max_slip_m":0.0001,"max_arm_depth_m":0.00005}
     }));
     // Do not turn a task FAIL into a test PASS: qualification requires all gates.
     assert!(passed, "unchanged target52 cold-initial physical gates failed");
+}
+
+#[test]
+#[ignore = "predeclared same-state transition intervention; set pinned robot XML"]
+fn target52_same_transition_counterfactual() {
+    arm::coupled::Robot::reliability_block(false);
+    let (mut original, _) = initial_world();
+    let start_z = original.poses()[51][2];
+    original.step(1280); // Immediately BEFORE the previously measured burst.
+    let snapshot = bincode::serialize(&original).unwrap(); // This exact test native only.
+    let mut intervention: World = bincode::deserialize(&snapshot).unwrap();
+    original.step(5000-1280);
+    let before_slip = original.pick_state().unwrap().1;
+    assert_eq!(before_slip, 0.00024635767404602494); // Existing05 cold task exactly.
+    arm::coupled::Robot::reliability_block(true);
+    intervention.step(5000-1280);
+    let lift = intervention.poses()[51][2]-start_z;
+    let slip = intervention.pick_state().unwrap().1;
+    let depth = intervention.arm_depth();
+    let counts = arm::coupled::Robot::reliability_block(true);
+    let passed = lift >= 0.060 && slip < 0.0001 && depth < 0.00005;
+    println!("TARGET52_INTERVENTION {}", serde_json::json!({
+        "same_native_snapshot_only":true,"prefix_ticks":1280,"suffix_ticks":3720,
+        "old05_cold_slip_exact":before_slip,"intervention_slip_m":slip,
+        "intervention_lift_m":lift,"intervention_arm_peak_depth_m":depth,
+        "normal_block_attempted_accepted":counts,"passed":passed
+    }));
+    assert!(passed,"predeclared same-state normal-block intervention failed physical gates");
 }

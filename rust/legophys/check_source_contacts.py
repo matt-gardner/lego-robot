@@ -11,7 +11,7 @@ from diagnose_contacts import investigate
 
 
 def check(folder, episode_id, output):
-    assert __version__ in ('0.4.0', '0.5.0')
+    assert __version__ in ('0.4.0', '0.5.0', '0.6.0')
     abi = int(__version__.split('.')[1])
     result = investigate(folder, episode_id, output, audit_fresh_step=True)
     first = result['fresh_native_first_step']

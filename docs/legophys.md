@@ -492,6 +492,8 @@ A bounded comparison on Linux aarch64 found:
 |---|---:|---:|---:|---|
 | Original 0.4 `b90f0dc`, cold |64.922866|0.032130364|0.029810932|PASS|
 | Current 0.5 `5fac16e`, cold |65.149161|0.246357674|0.029609270|FAIL|
+| Experimental 0.6 normal block, cold from start |64.932767|0.012698547|0.029609270|PASS|
+| Same unchanged 0.5 prefix through pick1279, then normal block |65.050975|0.132120441|0.029609270|**FAIL**|
 
 The original cold control therefore does not reproduce the original warm burst;
 current0.5 nevertheless has a reproducible **same-target physical initial-state**
@@ -515,6 +517,38 @@ LEGOPHYS_TARGET52_ROBOT="$ROBOT" cargo test --locked --release --features python
 
 Set `LEGOPHYS_TARGET52_AUDIT=1` for the existing native textual audit at
 pick1279..1281. This observer does not change budgets or dynamics.
+
+**Experimental 0.6 is not recommended for adoption yet.** The added mixed-jaw
+normal block enumerates all four active sets of the exact 2x2 unilateral normal
+subproblem, with tangential/rolling/twisting impulses fixed during that block.
+It includes both rigid-body and generalized-arm cross responses. The subsequent
+original scalar rows retain their original Coulomb/rolling/twisting laws. No
+compliance, regularization, solver cutoff, force, material, geometry, timestep,
+outer sweep ceiling or outcome gate changes. Each sweep now does extra block
+work; there is no equal-work or performance claim. This is intentionally changed
+dynamics, NOT an observational noninterference patch.
+
+The full-from-start pass does **not** close the previously observed transition:
+a predeclared same-state intervention reproduces original0.5 slip exactly with
+a TEST-ONLY block bypass through pick1279, clones that **same exact test-native**
+state with bincode, then enables the block for the remaining3720 ticks. This
+still fails0.1mm at0.132120441mm. Both the unchanged0.5 baseline failure and this
+stronger RED falsifier are retained. The test-only bypass is not serialized and
+is not a public/runtime setting. Full-task pass involved earlier trajectory
+changes; the remaining mixed normal/tangent/angular coupling needs diagnosis.
+Run the RED falsifier explicitly with `target52_same_transition_counterfactual`
+and `-- --ignored --nocapture`. Never relabel it as a pass or erase it.
+
+The experimental package is explicitly0.6.0 with snapshot frame06. Neither old04
+nor05 snapshots may be loaded into it; even matching06/version labels do not
+replace exact-native identity verification. Active collection/training remains
+unchanged0.4. `qualify_normal_block.py` replays existing teacher and partial real
+command actions from fresh XML/qpos, validates new-native observer-off/on exact
+physical transitions and model impulse accounting, and recomputes the original
+unmodified teacher grader. It does not certify complete four-command collection,
+general grasp reliability, arm/static/generalized/physical-angular force
+accuracy, or hardware forces. Historical observational qualification scripts
+remain pinned to their historical native builds and are not new0.6 assertions.
 
 ### Opt-in motion-window settlement (0.3)
 
