@@ -9,6 +9,14 @@ from so101 import rust_behavior_collection as collection
 from so101.rust_demonstrations import digest
 
 
+def test_partial_unjournaled_decision_cannot_be_omitted(tmp_path):
+    (tmp_path/'decision-001').mkdir()
+    collection.require_journaled_decisions(tmp_path, [dict(decision_id=1, status='completed')])
+    (tmp_path/'decision-002').mkdir()
+    with pytest.raises(ValueError, match='unjournaled partial decision'):
+        collection.require_journaled_decisions(tmp_path, [dict(decision_id=1, status='completed')])
+
+
 def test_rejected_request_is_not_an_executed_decision(tmp_path, monkeypatch):
     root = tmp_path
     scene = root/'scene.json'
@@ -106,3 +114,8 @@ def test_real_same_state_continuation_preserves_failures_and_previous_command(tm
     assert {str(p): digest(p) for p in source_paths} == before
     with pytest.raises(ValueError, match='parent scene changed'):
         collection.continue_world(parent, tmp_path/'bad-parent', '0'*64)
+    unsafe = collection.events(parent)
+    unsafe[-1] = {**unsafe[-1], 'status': 'halted_unsafe'}
+    monkeypatch.setattr(collection, 'events', lambda _: unsafe)
+    with pytest.raises(ValueError, match='unsafe/ambiguous parent'):
+        collection.continue_world(parent, tmp_path/'unsafe-parent', digest(parent/'scene.json'))

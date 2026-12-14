@@ -164,7 +164,13 @@ def continue_world(parent, root, expected_scene_sha256):
     for path in parent.glob('command-*/command.json'):
         if not (path.parent/'qualification.json').exists():
             raise ValueError('finish and retain every parent attempt before continuation')
-    completed = [e for e in events(parent) if 'snapshot' in e]
+    parent_events = events(parent)
+    require_journaled_decisions(parent, parent_events)
+    completed = [e for e in parent_events if 'snapshot' in e]
+    if parent_events and parent_events[-1]['status'] not in ('completed', 'rejected_before_motion'):
+        raise ValueError('unsafe/ambiguous parent must remain stopped; no automatic continuation')
+    if completed and completed[-1]['status'] != 'completed':
+        raise ValueError('last actual parent snapshot is unsafe; preserve it and stop')
     if not completed:
         raise ValueError('no executed parent state to continue')
     event = completed[-1]
@@ -197,6 +203,14 @@ def continue_world(parent, root, expected_scene_sha256):
     observe_side(root, 'observation-000-side-contact', world, model, data, scene['mapping'], scene['side_review_camera'])
     return dict(root=str(root), tick=world.tick, time_s=world.time, reset_performed=False,
         prior_failed_attempts_preserved=True, family_id=scene['family_id'], split=scene['frozen_family_split'])
+
+
+def require_journaled_decisions(root, recorded_events):
+    """Never turn an interrupted partial decision into a silently omitted prefix."""
+    journaled = {e['decision_id'] for e in recorded_events if 'decision_id' in e}
+    actual = {int(p.name.split('-')[1]) for p in root.glob('decision-[0-9][0-9][0-9]') if p.is_dir()}
+    if actual-journaled:
+        raise ValueError('unjournaled partial decision; preserve evidence and stop, no success or continuation')
 
 
 def events(root):
@@ -468,6 +482,7 @@ def finish(root: Path, folder: Path, terminal_frame: str, reason: str, visually_
     if record['source_scene_sha256'] != digest(root/'scene.json') or record['rubric'] != RUBRIC:
         raise ValueError('scene or frozen rubric changed')
     current = events(root)
+    require_journaled_decisions(root, current)
     expected_frame = current[-1].get('next_frame_id', current[-1].get('observed_frame_id')) if current else record['start_frame']
     if terminal_frame != expected_frame or not reason.strip():
         raise ValueError('inspect fresh terminal image and give actual visual outcome')

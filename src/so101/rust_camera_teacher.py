@@ -19,6 +19,7 @@ import numpy as np
 from so101.rust_demonstrations import (capture_state, diagnostics, canonical, digest,
     runtime_identity, write_new, relative_position, relative_quaternion)
 from so101.rust_wrist_labels import apply_state, calibration
+from so101.rust_camera_pixel_support import validate_support
 
 NATIVE_SHA = 'a84140d31df80ab7aea0ecea7f6270753ec715b8e69b4cc51797691c8dca2177'
 
@@ -182,9 +183,13 @@ def act(root: Path, observed_frame: str, skill: str, arguments: dict, reason: st
         if metadata['native_tick']!=world.tick or digest(root/metadata['image'])!=metadata['sha256']:
             raise ValueError('auxiliary inspected image does not match the current state')
         aux.append({'frame_id':frame,'image_sha256':metadata['sha256'],'metadata_sha256':digest(path)})
+    pixel_support=None
+    if arguments.get('selected_rgbd_support'):
+        pixel_support=validate_support(root,root/arguments['selected_rgbd_support'],observed_frame,world.tick)
     folder=root/f'decision-{number:03d}';folder.mkdir(exist_ok=False)
     decision={'decision_id':number,'observed_frame_id':observed_frame,'observed_wrist_sha256':observation['wrist_sha256'],
-        'observed_aux_frames':aux,'input_state_tick':world.tick,'input_state_time_s':world.time,
+        'observed_aux_frames':aux,'selected_rgbd_support':pixel_support,
+        'input_state_tick':world.tick,'input_state_time_s':world.time,
         'skill':skill,'arguments':arguments,'public_reason':reason,'teacher':'Oxide LM inspecting actual camera images',
         'source_sha256':digest(Path(__file__)),
         'release_observer_source_sha256':(digest(Path(__file__).with_name('rust_release_observer.py'))
