@@ -3,11 +3,14 @@
 
 Every selected root gets its own bounded exact source/geometry proof. No
 runtime pass or mass/appearance is inherited from the declared base relation.
+Recovery uses a NEW immutable output and preserves every prior failure byte.
 """
 from __future__ import annotations
 
 import argparse
 from collections import Counter
+import fcntl
+import hashlib
 import json
 from pathlib import Path
 
@@ -30,20 +33,67 @@ def select_cohort(entries):
     return population,sorted(selected),excluded
 
 
+def recovery_selection(selected,receipts):
+    """Retry only computational budget failures or roots never completed."""
+    return [part for part in selected if part not in receipts or
+            receipts[part]['coverage']['reason'].startswith('worker process exceeded ')]
+
+
+def prove_receipt(directory,receipt):
+    if receipt['coverage']['migration_status'] != 'geometry_checked':
+        return None
+    assert receipt['worker']['exitcode'] == 0 and receipt['worker']['response_written'] is True
+    asset = directory/receipt['asset']
+    assert digest(asset) == receipt['asset_sha256']
+    part = json.loads(asset.read_text())
+    assert part['validation']['source_face_coverage']['status'] == 'passed'
+    assert part['validation']['independent_source_boundary_closure']['status'] == 'passed'
+    assert part['validation']['geometry']['status'] == 'passed_sampled'
+    assert 'rust_check' not in receipt
+    key = hashlib.sha256(json.dumps(part['shapes'],sort_keys=True,separators=(',',':')).encode()).hexdigest()
+    return {'part_id':part['part_id'],'cells':len(part['shapes']),
+        'physical_geometry_key_unrounded_si':key,'asset_sha256':receipt['asset_sha256'],
+        'source':part['provenance']['source'],'runtime_certification':'not_run'}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--catalog',type=Path,required=True)
     parser.add_argument('--solid-root',type=Path,required=True)
     parser.add_argument('--output',type=Path,required=True)
+    parser.add_argument('--recover-from',type=Path,
+        help='Stopped prior cohort: NEW producer/output for only timeout or unattempted roots')
     args = parser.parse_args()
     catalog_hash = digest(args.catalog)
     entries = json.loads(args.catalog.read_text())['parts']
-    population,selected,excluded = select_cohort(entries)
+    population,all_selected,excluded = select_cohort(entries)
+    selected = all_selected
+    previous,snapshot = {},{}
+    if args.recover_from:
+        assert args.output.resolve() != args.recover_from.resolve()
+        # Read-only lock proves no prior driver is still writing its cohort.
+        with (args.recover_from/'.migration.lock').open('rb') as lock:
+            fcntl.flock(lock,fcntl.LOCK_SH|fcntl.LOCK_NB)
+            prior_selection = json.loads((args.recover_from/'selection.json').read_text())
+            assert prior_selection['source_catalog_sha256'] == catalog_hash
+            assert prior_selection['selected'] == all_selected
+            for part in all_selected:
+                path = args.recover_from/'receipts'/f'{part}.json'
+                if path.is_file():
+                    previous[part] = json.loads(path.read_text())
+            snapshot = {str(path):digest(path) for path in sorted(args.recover_from.rglob('*')) if path.is_file()}
+            selected = recovery_selection(all_selected,previous)
     selection = {'schema':'rust-catalog-bounded-slope-selection-v1','source_catalog_sha256':catalog_hash,
+        'cohort_selector_sha256':digest(__file__),
         'declared_bases':BASES,'population':len(population),'selected':selected,'selected_count':len(selected),
+        'complete_declared_print_population':all_selected,'complete_declared_print_count':len(all_selected),
         'excluded':excluded,'base_and_decoration_counts':dict(Counter(
             e.get('base_part_id','')+':'+e.get('decoration','') for e in population)),
         'selection_basis':'declared_base_relationship_for_selection_only_never_geometry_or_runtime_inheritance',
+        'recovery_from':str(args.recover_from) if args.recover_from else None,
+        'preserved_prior_file_sha256':snapshot,
+        'prior_completed_receipts':len(previous),'prior_statuses':dict(Counter(
+            r['coverage']['migration_status'] for r in previous.values())),
         'physics_checks_requested':0,'full_catalog_structural_scan':False}
     selection_path = args.output/'selection.json'
     if selection_path.exists():
@@ -57,34 +107,38 @@ def main():
         argv.extend(['--part',part])
     result = migrate(argv)
     assert digest(args.catalog) == catalog_hash
-    receipts = [json.loads((args.output/'receipts'/f'{part}.json').read_text()) for part in selected]
-    statuses = Counter(r['coverage']['migration_status'] for r in receipts)
+    for path,expected in snapshot.items():
+        assert digest(path) == expected,path
+    fresh = {part:json.loads((args.output/'receipts'/f'{part}.json').read_text()) for part in selected}
+    receipts = {**previous,**fresh}
+    assert set(receipts) == set(all_selected)
     proved = []
-    for receipt in receipts:
-        if receipt['coverage']['migration_status'] != 'geometry_checked':
-            continue
-        assert receipt['worker']['exitcode'] == 0 and receipt['worker']['response_written'] is True
-        asset = args.output/receipt['asset']
-        assert digest(asset) == receipt['asset_sha256']
-        part = json.loads(asset.read_text())
-        assert part['validation']['source_face_coverage']['status'] == 'passed'
-        assert part['validation']['independent_source_boundary_closure']['status'] == 'passed'
-        assert part['validation']['geometry']['status'] == 'passed_sampled'
-        assert 'rust_check' not in receipt
-        proved.append({'part_id':part['part_id'],'cells':len(part['shapes']),
-            'asset_sha256':receipt['asset_sha256'],'source':part['provenance']['source'],
-            'runtime_certification':'not_run'})
-    report = {'schema':'rust-catalog-bounded-slope-cohort-v1',**selection,'statuses':dict(statuses),
+    receipt_pins = {}
+    for part,receipt in receipts.items():
+        directory = args.output if part in fresh else args.recover_from
+        record = prove_receipt(directory,receipt)
+        if record:
+            proved.append(record)
+        receipt_pins[part] = {'path':str(directory/'receipts'/f'{part}.json'),
+            'sha256':digest(directory/'receipts'/f'{part}.json')}
+    families = {}
+    for record in proved:
+        families.setdefault(record['physical_geometry_key_unrounded_si'],[]).append(record['part_id'])
+    report = {'schema':'rust-catalog-bounded-slope-cohort-v1',**selection,
+        'new_attempt_statuses':dict(Counter(r['coverage']['migration_status'] for r in fresh.values())),
+        'effective_population_statuses':dict(Counter(r['coverage']['migration_status'] for r in receipts.values())),
         'proved_source_and_sampled_geometry':proved,'proved_count':len(proved),
-        'individually_runtime_untested':len(proved),'actual_new_rust_passes':0,
-        'receipt_sha256':{p:digest(args.output/'receipts'/f'{p}.json') for p in selected},
-        'configuration_sha256':digest(args.output/'configuration.json'),
+        'new_proved_count':sum(r['coverage']['migration_status']=='geometry_checked' for r in fresh.values()),
+        'exact_geometry_families':families,'unique_geometry_families':len(families),
+        'individually_runtime_untested_in_this_source_cohort':len(proved),'actual_new_rust_passes':0,
+        'receipt_pins':receipt_pins,'configuration_sha256':digest(args.output/'configuration.json'),
         'coverage_sha256':digest(args.output/'coverage.json'),
-        'rejection_reasons':dict(Counter(r['coverage']['reason'] for r in receipts
+        'effective_rejection_reasons':dict(Counter(r['coverage']['reason'] for r in receipts.values()
                                       if r['coverage']['migration_status'] != 'geometry_checked')),
-        'canonical_pointer_changed':False}
+        'prior_receipts_and_partial_workers_rewritten':False,'canonical_pointer_changed':False}
     atomic_json(args.output/'bounded-cohort.json',report)
-    print(json.dumps({key:report[key] for key in ('population','selected_count','statuses','proved_count','actual_new_rust_passes')}))
+    print(json.dumps({key:report[key] for key in ('population','selected_count','new_attempt_statuses',
+        'effective_population_statuses','proved_count','new_proved_count','actual_new_rust_passes')}))
     return result
 
 

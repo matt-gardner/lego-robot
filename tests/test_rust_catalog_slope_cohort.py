@@ -30,6 +30,17 @@ def test_select_only_declared_source_prints_and_keep_exclusions(monkeypatch):
     assert {e['part_id'] for e in excluded} == {'3039d01','3039p02'}
 
 
+def test_recovery_never_retries_successes_or_genuine_source_rejections(monkeypatch):
+    module = load_script(monkeypatch)
+    selected = ['success','source_rejected','plane_rejected','timeout','never_finished']
+    receipts = {part:{'coverage':{'reason':reason,'migration_status':status}} for part,status,reason in [
+        ('success','geometry_checked','sampled_geometry_only_Rust_validation_pending'),
+        ('source_rejected','unsupported','UnsupportedPart: unknown or changed slope source descendant'),
+        ('plane_rejected','unsupported','UnsupportedPart: unexplained source facet plane'),
+        ('timeout','unsupported','worker process exceeded 120.0s wall budget')]}
+    assert module.recovery_selection(selected,receipts) == ['timeout','never_finished']
+
+
 def test_original_declared_population_is_not_a_proof(monkeypatch):
     value = os.environ.get('RUST_CATALOG_SOURCE')
     if not value:
