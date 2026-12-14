@@ -13,7 +13,7 @@ from legophys.mjcf_scene import load
 
 
 def state(w):
-    return (w.tick, w.time, w.mapping(), w.poses(), w.velocities(), w.joints(),
+    return (w.dt, w.tick, w.time, w.mapping(), w.poses(), w.velocities(), w.joints(),
             w.joint_velocities(), w.arm_poses(), w.arm_velocities(), w.contacts(),
             w.arm_contacts(), w.self_contacts(), w.current_contacts(),
             w.current_arm_contacts(), w.current_self_contacts(),
@@ -22,8 +22,20 @@ def state(w):
 
 def continuation(w):
     snapshot = w.save()
+    initial = state(w)
+    for invalid in (b'not a snapshot', snapshot[:10]):
+        try:
+            w.reset(invalid)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid reset accepted')
+        assert state(w) == initial and w.save() == snapshot  # Fail-atomic.
     copy = World.restore(snapshot)
-    assert state(w) == state(copy)
+    assert initial == state(copy)
+    probe = World.primitive_3001()
+    probe.reset(snapshot)  # Also restores a compiled world's nonbenchmark dt.
+    assert state(probe) == initial
     # Cold queries must not change serialized state or warm-start caches.
     assert snapshot == w.save()
     for count in (1, 3, 10):
@@ -31,6 +43,7 @@ def continuation(w):
         assert state(w) == state(copy)
     expected = state(w)
     w.reset(snapshot)
+    assert state(w) == initial
     w.step(14)
     assert state(w) == expected
 

@@ -224,7 +224,9 @@ the available Rust toolchain was exposed command-locally with
 * `save()` returns a version-framed trusted same-build snapshot including
   geometry, cached impulses, controls, solver/contact rows, last jaw loads,
   controller phase, tick and state. `World.restore(bytes)` constructs a
-  new world; `world.reset(bytes)` restores in place, including the clock.
+  new world; `world.reset(bytes)` restores in place, including dt and tick
+  exactly. Invalid snapshot reset raises `ValueError` **fail-atomically**:
+  the existing world, controls, clock and caches are left unchanged.
   Keep an initial snapshot for episode reset. This is **not** a portable
   or untrusted deserialization format: different builds/machines/versions
   are not guaranteed compatible. Pre-0.2 unframed snapshots are rejected.
@@ -286,7 +288,8 @@ cargo test --locked --release --manifest-path rust/legophys/Cargo.toml --lib -- 
 
 `check_api` checks primitive SI free-fall velocity, cold initial overlaps,
 version rejection, mixed pose/link/name/qpos mapping, signed velocities,
-200 ticks = 100 ms action cadence, exact restore/reset continuations and
+200 ticks = 100 ms action cadence, exact restore/reset continuations,
+fail-atomic invalid reset (bad header and truncated payload), and
 unsupported-scene rejection, with `mj_step` patched to fail. `check_mjcf`
 checks self filters and a static wall. Its added self-mask probes still
 allow all cross-compound contacts (otherwise the decoder correctly rejects
