@@ -2246,3 +2246,6 @@ are documented in [`docs/rust-state-dataset.md`](docs/rust-state-dataset.md).
 The derived wrist-camera/visibility bridge and the one bounded numerical-HOLD
 imitation result (not policy hold success) are in
 [`docs/rust-hold-imitation.md`](docs/rust-hold-imitation.md).
+Actual combined Rust/renderer/policy/optimizer bottleneck measurements, the
+same-action sampler optimization and pending native-cache remeasurement are in
+[`docs/rust-combined-performance.md`](docs/rust-combined-performance.md).
