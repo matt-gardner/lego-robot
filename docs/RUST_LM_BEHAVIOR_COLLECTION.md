@@ -44,6 +44,13 @@ of object pose/outcome; they are not robot trajectories or scripted experts.
    '{"delta_world_m":[0,.01,0],"duration_s":1.0}' --reason 'actual visual reason'`.
    This is an example of tool syntax, **not an action plan**. Open the returned
    new image before choosing another action. Never run canned per-seed decisions.
+   Cartesian/RGB-D/attitude IK controls the mean of fixed_jaw_sph_tip2/3,
+   **not the pinch midpoint**: the LM must choose any side offset from actual
+   images/calibration, not target the object center blindly. Bounded plans and
+   rejected intents retain the limiting robot body/geometry/fraction clearance
+   checks. `scripts/inspect_behavior_robot_geometry.py` can render a declared
+   robot-only collision-geometry calibration view without changing object
+   appearance/state or advancing physics; it is never training RGB.
 4. Enable `record_release_geometry:true` in arguments for **all PUSH decisions**
    and the final sustained GRASP/PLACE verification decisions. This read-only
    observer records actual compiled-cell/table-plane gap and conservative

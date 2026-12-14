@@ -193,6 +193,7 @@ def act(root: Path, observed_frame: str, skill: str, arguments: dict, reason: st
         'motor_time_pauses_do_not_advance_simulation':True}
     write_new(folder/'decision.json',decision)
     observation['_root']=root
+    clearance_checks=[]
     try:
         start=np.asarray(world.joints());previous_command=start.copy()
         if events:
@@ -213,14 +214,20 @@ def act(root: Path, observed_frame: str, skill: str, arguments: dict, reason: st
         for index in range(1,intervals+1):
             data.qpos[:6]=_interval_command(skill,start,goal,index/intervals)
             mj.mj_kinematics(model,data);mj.mj_fwdPosition(model,data)
-            minimum=min(minimum,robot_table_clearance(model,data)['minimum_clearance_m'])
+            clearance=robot_table_clearance(model,data)
+            clearance_checks.append(dict(interpolation_fraction=index/intervals, **clearance))
+            minimum=min(minimum,clearance['minimum_clearance_m'])
             if minimum < .0005:
                 raise ValueError('planned teacher move would violate whole-arm table clearance; no motion executed')
         write_new(folder/'bounded-plan.json',{'joint_targets_rad':goal.tolist(),'previous_command':previous_command.tolist(),
-            'minimum_full_arm_table_clearance_m':minimum,'intervals':intervals,'intention_is_not_executed_outcome':True})
+            'minimum_full_arm_table_clearance_m':minimum,'preflight_clearance_checks':clearance_checks,
+            'control_reference':('mean fixed_jaw_sph_tip2/3, NOT pinch midpoint or object center'
+                if skill in ('camera_pixel','cartesian_delta','rotate_wrist') else 'actual previous command vector'),
+            'intervals':intervals,'intention_is_not_executed_outcome':True})
     except (ValueError,KeyError) as error:
         rejected={'decision_id':number,'status':'rejected_before_motion','skill':skill,'error':str(error),
-            'tick':world.tick,'time_s':world.time,'native_ticks_executed':0,'observed_frame_id':observed_frame}
+            'tick':world.tick,'time_s':world.time,'native_ticks_executed':0,'observed_frame_id':observed_frame,
+            'preflight_clearance_checks':clearance_checks}
         write_new(folder/'result.json',rejected)
         with (root/'teacher-events.jsonl').open('a') as stream:stream.write(canonical(rejected)+'\n')
         raise
