@@ -677,20 +677,42 @@ def prepare_simple_task(template_xml: Path, part_path: Path, assets: Path, outpu
         ik_reports.append({"position_error_m": float(np.linalg.norm(error[:3])/100),
                            "rotation_residual": float(np.linalg.norm(error[3:]))})
         return np.r_[fit.x, opening]
-    initial = solve(fixed_point + [0, 0, .035], 1.2, guess)
-    q = initial.copy()
-    rows = []
-    # All waypoints and durations are predetermined before any dynamic outcome.
-    for phase, lift, opening, steps in (("approach", .012, 1.2, 15),
-            ("descend", 0., 1.2, 15), ("close", 0., -.15, 30),
-            ("hold", 0., -.15, 15), ("test_lift", .03, -.15, 20),
-            ("lift_hold", .03, -.15, 15)):
-        destination = solve(fixed_point+[0, 0, lift], opening, q)
-        start = q.copy()
-        for tick in range(1, steps+1):
-            goal = start+(destination-start)*tick/steps
-            rows.append({"phase": phase, "goal_radians": goal.tolist()})
-        q = destination
+    from so101.robot_table_clearance import robot_table_clearance
+    clearance_reports = []
+    height_correction = 0.
+    for planning_attempt in range(2):
+        initial = solve(fixed_point + [0, 0, .035], 1.2, guess)
+        q = initial.copy()
+        rows = []
+        # All waypoints and durations are predetermined before any dynamic outcome.
+        for phase, lift, opening, steps in (("approach", .012, 1.2, 15),
+                ("descend", 0., 1.2, 15), ("close", 0., -.15, 30),
+                ("hold", 0., -.15, 15), ("test_lift", .03, -.15, 20),
+                ("lift_hold", .03, -.15, 15)):
+            destination = solve(fixed_point+[0, 0, lift], opening, q)
+            start = q.copy()
+            for tick in range(1, steps+1):
+                goal = start+(destination-start)*tick/steps
+                rows.append({"phase": phase, "goal_radians": goal.tolist()})
+            q = destination
+        minimum = math.inf
+        limiting = None
+        for index, row in enumerate(rows):
+            data.qpos[:6] = row["goal_radians"]
+            mj.mj_kinematics(model, data); mj.mj_fwdPosition(model, data)
+            clearance = robot_table_clearance(model, data)
+            if clearance["minimum_clearance_m"] < minimum:
+                minimum = clearance["minimum_clearance_m"]
+                limiting = {"index": index, "phase": row["phase"], **clearance}
+        clearance_reports.append(limiting)
+        if minimum >= .0005:
+            break
+        if planning_attempt:
+            raise ValueError(f"planned arm geometry remains below safe table clearance: {minimum} m")
+        # A geometric producer correction, NOT a relaxed overlap rule or a
+        # runtime collision mask. Keep the same original independent family.
+        height_correction = .001-minimum
+        fixed_point[2] += height_correction
     data.qpos[:6] = initial
     initial_qpos = data.qpos.copy()
     initial_qpos[6:13] = np.r_[body_origin, math.cos(yaw/2), 0., 0., math.sin(yaw/2)]
@@ -713,6 +735,8 @@ def prepare_simple_task(template_xml: Path, part_path: Path, assets: Path, outpu
             "body_bounds_m": [low.tolist(), high.tolist()], "spawn_origin_m": body_origin.tolist(),
             "spawn_yaw_rad": yaw, "fixed_tip_grasp_point_m": fixed_point.tolist(),
             "gripper_open_rad": 1.2, "gripper_close_rad": -.15, "ik_reports": ik_reports,
+            "planner_version": "full-arm-table-clearance-v2", "geometry_height_correction_m": height_correction,
+            "planned_clearance_reports": clearance_reports, "minimum_planned_clearance_m": minimum,
             "physics_settings": "unchanged canonical gains, dt, forces, friction; manifest part friction",
             "test_lift_m": .03, "success_scope": "hold only until unsupported-lift evidence validated"}}
     trace_dir = output / "full" / "traces"
