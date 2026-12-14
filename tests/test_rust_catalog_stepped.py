@@ -158,6 +158,80 @@ def test_stepped_cli_requires_both_explicit_parent_grammars(tmp_path):
     assert "--stepped-shell-family requires --structural-family --hollow-shell-family" in run.stderr
 
 
+def test_actual_stepped_scan_preserves_old_keys_and_confirms_every_worker_exit_if_requested():
+    value, old_value = os.environ.get("RUST_CATALOG_STEPPED_SCAN"), os.environ.get("RUST_CATALOG_HOLLOW_SCAN")
+    if not value or not old_value:
+        pytest.skip("set both scan paths to verify exact stepped proof delta and worker lifecycle")
+    directory = Path(value)
+    new = json.loads((directory/"structural-scan.json").read_text())
+    old = json.loads((Path(old_value)/"structural-scan.json").read_text())
+    assert new["phase"] == "complete" and new["stepped_shell_family"]
+    assert new["worker_transport"] == "subprocess_exec"
+    assert new["source_catalog_sha256"] == old["source_catalog_sha256"]
+    assert new["source_dependency_sha256"] == old["source_dependency_sha256"]
+    previous = {r["part_id"]: r for r in old["entries"] if r["status"] == "structure_proved"}
+    rows = {r["part_id"]: r for r in new["entries"]}
+    for part_id, row in previous.items():
+        assert rows[part_id]["status"] == "structure_proved"
+        assert rows[part_id]["structure"]["physical_geometry_family_key"] == row["structure"]["physical_geometry_family_key"]
+    assert new["rust_imports_checked"] == new["physics_checks_passed"] == 0
+    assert not new["canonical_pointer_changed"]
+    assert sum(new["entry_status_counts"].values()) == new["source_only_denominator"] == len(rows)
+    proved = {r["part_id"] for r in new["entries"] if r["status"] == "structure_proved"}
+    assert proved == {part_id for f in new["families"].values() for part_id in f["entry_ids"]}
+    for row in new["entries"]:
+        if row["status"] in ("structure_proved", "structure_rejected"):
+            receipt = json.loads((directory/"structural-receipts"/f"{row['part_id']}.json").read_text())
+            assert receipt["fingerprint"] == new["configuration_fingerprint"]
+            assert receipt["closure_sha256"] == row["closure_sha256"]
+            assert receipt["result"]["status"] == row["status"]
+            assert receipt["worker"]["exitcode"] == 0
+            assert receipt["worker"]["response_written"] is True
+    assert rows["3005pwm"]["status"] == "structure_proved"  # old response existed but old child exit stalled
+    assert rows["2431p00"]["status"] == rows["10132"]["status"] == "structure_rejected"
+    # Its actual inner walls use inverted box4, not the required box5 cavity;
+    # the all-closure grammar correctly rejects it before a bounded proof.
+    assert rows["3068bp00"]["status"] == "unsupported_grammar"
+    assert rows["3068bp00"]["reason"] == "requires_exactly_one_inverted_box5_cavity"
+    assert all("wall budget" not in r.get("reason", "") for r in new["entries"])
+
+
+@pytest.mark.parametrize("part_id,cells", [("3070bp00", 9), ("3069bp01", 9), ("26603p01", 41),
+                                          ("87079p01", 57), ("10202p00", 409), ("4974", 1689), ("69729p00", 89)])
+def test_actual_stepped_rust04_representative_after_exact_source_proof(source_catalog, part_id, cells):
+    legophys = pytest.importorskip("legophys")
+    assert legophys.__version__ == "0.4.0"
+    root, entries = source_catalog
+    part = rc.convert_source_only(root, entries[part_id], structural_family=True, hollow_shell_family=True, stepped_shell_family=True)
+    assert len(part["shapes"]) == cells
+    assert part["validation"]["geometry"]["status"] == "passed_sampled"
+    assert part["validation"]["geometry"]["tolerance_m"] == .00011
+    assert part["validation"]["material_probes"]["status"] == "passed"
+    assert part["validation"]["material_reference"]["stepped_shell_used"]
+    probe = next(p for p in part["validation"]["material_probes"]["probes"] if p["label"] == "groove_inset_air")
+    assert probe["expected_material"] is probe["candidate_material"] is False
+    assert part["appearance"]["source"] == entries[part_id]["source"]
+    assert part["inertial"]["measured"] is False
+    result = rc.rust_drop_check(part)
+    assert result["import_status"] == result["drop_status"] == "passed", result
+    assert result["body_mass_properties"][0]["name"] == part_id+"#1"
+
+
+def test_first_scan_lifecycle_failure_is_retained_and_never_promoted_if_requested():
+    value = os.environ.get("RUST_CATALOG_STEPPED_FAILED_SCAN")
+    if not value:
+        pytest.skip("set failed first scan path to verify retained lifecycle-failure evidence")
+    directory = Path(value)
+    report = json.loads((directory/"structural-scan.json").read_text())
+    row = next(r for r in report["entries"] if r["part_id"] == "3005pwm")
+    assert row["status"] == "structure_rejected" and "120.0s wall budget" in row["reason"]
+    raw_response = json.loads((directory/".worker-3005pwm.json").read_text())
+    assert raw_response["ok"] is True  # computation finished, but child exit was NOT confirmed
+    assert raw_response["structure"]["convex_cells"] == 6
+    receipt = json.loads((directory/"structural-receipts/3005pwm.json").read_text())
+    assert receipt["result"]["status"] == "structure_rejected"  # never accepted from response alone
+
+
 def copy_tree(root, entry, target):
     for dependency in rc.provenance_tree(root, entry)["dependencies"]:
         path = target/dependency["path"]

@@ -1,4 +1,8 @@
-# Optional-component hollow-shell staging
+# Optional-component hollow-shell pilot (retained evidence)
+
+For the separately enabled exact tile-groove construction and verified worker
+lifecycle correction, see [rust-catalog-stepped.md](rust-catalog-stepped.md).
+The plain hollow-shell pilot below and all its failures remain unchanged.
 
 This is a **separate opt-in**, not a relaxation of the stud-required structural
 pilot. Use `--structural-family --hollow-shell-family`. Without the second flag,
