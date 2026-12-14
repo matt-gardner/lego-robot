@@ -1,5 +1,22 @@
 # SO-101 LeRobot workspace
 
+## Physics engine of record
+
+The custom Rust engine in `rust/legophys/` is the plan of record for pile
+simulation, arm contact, demonstration generation and online training rollouts.
+MuJoCo dynamics are being retired, not retained as a fallback or a competing
+production path. See `docs/legophys.md` for the implemented interfaces and
+measured limitations.
+
+This is the engineering direction, not a claim that migration is complete:
+production consumers still need Rust integration, and contact correctness,
+settlement detection, mixed-part coverage and live-render training remain work
+in progress. Existing MuJoCo-based commands and results below describe legacy
+implementation or historical evidence; they do not authorize new MuJoCo
+training or data-generation runs. Preserve historical assets and provenance.
+MuJoCo XML decoding or visualization utilities may remain transitional tools,
+but must not advance the physics for new Rust-engine runs.
+
 ## Studio deployment
 
 The dashboard at https://server.mgardner.org/lego-robot/ is Studio app
