@@ -186,7 +186,10 @@ def act(root: Path, observed_frame: str, skill: str, arguments: dict, reason: st
     decision={'decision_id':number,'observed_frame_id':observed_frame,'observed_wrist_sha256':observation['wrist_sha256'],
         'observed_aux_frames':aux,'input_state_tick':world.tick,'input_state_time_s':world.time,
         'skill':skill,'arguments':arguments,'public_reason':reason,'teacher':'Oxide LM inspecting actual camera images',
-        'source_sha256':digest(Path(__file__)),'no_object_pose_used_for_teacher_selection':True,
+        'source_sha256':digest(Path(__file__)),
+        'release_observer_source_sha256':(digest(Path(__file__).with_name('rust_release_observer.py'))
+            if arguments.get('record_release_geometry',False) else None),
+        'no_object_pose_used_for_teacher_selection':True,
         'motor_time_pauses_do_not_advance_simulation':True}
     write_new(folder/'decision.json',decision)
     observation['_root']=root

@@ -3,11 +3,12 @@ from copy import deepcopy
 
 import pytest
 
-from so101.rust_behavior_collection import completion, consumer_starts, plane_clearance, table_plane
+from so101.rust_behavior_collection import completion, consumer_starts, materialize_sample, plane_clearance, table_plane
 
 
 def rows(count=10):
     return [dict(pre=dict(time_s=i*.1), post=dict(time_s=(i+1)*.1),
+        action=dict(joint_targets_rad=[i*.001]*6),
         diagnostics=dict(all_native_ticks_checked=True, substep_max_overlap_m=0.,
             substep_max_static_overlap_m=0., tick_evidence=[dict(
                 relative_position_m=[0., 0., 0.], jaw_loads_n=[1., 1.])])) for i in range(count)]
@@ -29,6 +30,21 @@ def test_exact_history_and_full50_no_bootstrap():
     assert result['starts'] == [4]
     assert result['complete_target_shape'] == [50, 6]
     assert result['training_ready_starts'] == 0
+
+
+def test_materialize_full50_and_actual_four_previous_commands():
+    sample = materialize_sample(rows(54), 4)
+    assert [r['previous_command_source_row'] for r in sample['history']] == [0, 1, 2, 3]
+    assert [r['previous_command_rad'] for r in sample['history']] == [[i*.001]*6 for i in range(4)]
+    assert sample['target_source_rows'] == list(range(4, 54))
+    assert len(sample['action_targets_rad']) == 50
+    assert sample['training_ready'] is False
+    with pytest.raises(ValueError, match='incomplete'):
+        materialize_sample(rows(53), 4)
+    bad = rows(54)
+    bad[0]['post']['time_s'] = -1.
+    with pytest.raises(ValueError, match='discontinuous'):
+        materialize_sample(bad, 4)
 
 
 def test_mask_includes_previous_command_for_oldest_history_state():
@@ -100,6 +116,31 @@ def test_actual_transformed_compiled_table_support_and_air_gap(height, angle):
         points = [origin+expected*normal-.004*tangent, origin+expected*normal+.004*tangent,
                   origin+(expected+.008)*normal]
         assert plane_clearance(points, plane) == pytest.approx(expected, abs=1e-12)
+
+
+def test_grasp_requires_native_air_gap_not_just_endpoint_lift():
+    r, m = rows(20), measurements(20)
+    m['positions_m'] = [[0., 0., 0.]]+[[0., 0., .02]]*20
+    m['table_gap_m'] = [0.]+[.01]*20
+    assert completion('grasp', r, m, None, True)['status'] == 'unresolved'
+    for row in r:
+        row['diagnostics']['tick_evidence'][0]['release_geometry'] = dict(target_table_plane_gap_m=.01)
+    assert completion('grasp', r, m, None, True)['status'] == 'success'
+    r[-1]['diagnostics']['tick_evidence'][0]['release_geometry']['target_table_plane_gap_m'] = 0.
+    assert completion('grasp', r, m, None, True)['status'] == 'failed'
+
+
+def test_place_requires_every_native_release_bound():
+    r, m = rows(), measurements()
+    m['table_gap_m'][0] = .01
+    m['initial_hold_verified'] = True
+    for row in r:
+        row['diagnostics']['tick_evidence'][0]['release_geometry'] = dict(target_jaw_separation_lower_bounds_m=[.002, .003])
+    assert completion('place', r, m, [0., 0., 0.], True)['status'] == 'success'
+    del r[-1]['diagnostics']['tick_evidence'][0]['release_geometry']
+    assert completion('place', r, m, [0., 0., 0.], True)['status'] == 'unresolved'
+    r[-1]['diagnostics']['tick_evidence'][0]['release_geometry'] = dict(target_jaw_separation_lower_bounds_m=[0., .003])
+    assert completion('place', r, m, [0., 0., 0.], True)['status'] == 'failed'
 
 
 def test_place_never_waives_missing_release_evidence():

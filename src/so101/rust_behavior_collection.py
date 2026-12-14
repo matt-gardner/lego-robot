@@ -185,6 +185,16 @@ def begin(root: Path, command: dict, max_decisions: int = 64):
         grouping='prospective complete command, multiple separately inspected bounded LM decisions',
         prior_commands='only actual preceding rows within this command; no bootstrap/padding',
         destination_world_m=None, review_images_are_training_inputs=False)
+    if command.phrase == 'place':
+        record['initial_hold_evidence'] = None
+        if previous:
+            path = previous[-1].parent/'qualification.json'
+            prior = load(path)
+            if prior['phrase'] == 'grasp' and prior['status'] == 'success':
+                terminal = load(root/f"{prior['terminal_image']['frame_id']}.json")
+                if terminal['tick'] == frame['tick']:
+                    record['initial_hold_evidence'] = dict(path=str(path), sha256=digest(path),
+                        scope='immediately preceding independently qualified grasp at exact same state')
     if command.phrase == 'view':
         record['view_goal'] = dict(version='acquire-centered-target-v1',
             center_uv=[.5, .5], maximum_normalized_radius=.08,
@@ -227,6 +237,27 @@ def consumer_starts(rows, eligible, history=4, horizon=50):
                 training_ready_starts=0,
                 pending=['live training renderer binding', 'consumer dataset integration',
                          'explicit admission and sensor/label qualification'])
+
+
+def materialize_sample(rows, index, history=4, horizon=50):
+    """Unnormalized state/action contract for live-render consumers, no RGB files."""
+    starts = consumer_starts(rows, [True]*len(rows), history, horizon)['starts']
+    if index not in starts:
+        raise ValueError('incomplete real previous-command/history/full-target dependency')
+    contexts = []
+    for ordinal in range(index-history+1, index+1):
+        if canonical(rows[ordinal-1]['post']) != canonical(rows[ordinal]['pre']):
+            raise ValueError('previous command belongs to a discontinuous state')
+        contexts.append(dict(state=rows[ordinal]['pre'],
+            previous_command_rad=rows[ordinal-1]['action']['joint_targets_rad'],
+            source_row=ordinal, previous_command_source_row=ordinal-1))
+    targets = [row['action']['joint_targets_rad'] for row in rows[index:index+horizon]]
+    array = np.asarray(targets)
+    if array.shape != (horizon, 6) or not np.isfinite(array).all():
+        raise ValueError('expected full real50x6 targets, never padding')
+    return dict(history=contexts, action_targets_rad=targets, target_source_rows=list(range(index, index+horizon)),
+        render_input='exact recorded portable state, live original-quality wrist renderer',
+        normalized=False, training_ready=False)
 
 
 def table_plane(model, data):
@@ -359,7 +390,8 @@ def completion(phrase, rows, measurements, destination, visually_confirmed, view
             checks['object_moved_5mm'] = bool(np.linalg.norm(positions[-1, :2]-positions[0, :2]) >= r['push_min_displacement_m'])
             checks['no_lift'] = bool(max(measurements['table_gap_m']) < r['air_gap_m'])
         else:
-            checks['started_held_off_table'] = bool(measurements['table_gap_m'][0] >= r['air_gap_m'])
+            checks['started_held_off_table'] = (bool(measurements['table_gap_m'][0] >= r['air_gap_m'])
+                if measurements.get('initial_hold_verified') is True else None)
             checks['released_on_table'] = bool(abs(measurements['table_gap_m'][-1]) <= .001)
             # Every native tick in the final verification window needs positive
             # separation, not merely an absent cold overlap or zero solver load.
@@ -401,6 +433,8 @@ def finish(root: Path, folder: Path, terminal_frame: str, reason: str, visually_
     if not rows:
         raise ValueError('no actual state/action transitions')
     measurements = geometry_measurements(root, rows, scene, record)
+    hold = record.get('initial_hold_evidence')
+    measurements['initial_hold_verified'] = bool(hold and digest(Path(hold['path'])) == hold['sha256'])
     result = completion(record['command']['phrase'], rows, measurements,
                         record['destination_world_m'], visually_confirmed, record.get('view_goal'))
     if any(e['status'] != 'completed' for e in selected):
@@ -420,6 +454,49 @@ def finish(root: Path, folder: Path, terminal_frame: str, reason: str, visually_
         admitted=False, training_images='must be rendered live from these exact states; no review PNG inputs')
     write_new(folder/'qualification.json', result)
     return {k: result[k] for k in ('status', 'phrase', 'executed_decisions', 'state_action_transitions', 'checks', 'consumer')}
+
+
+def export_consumer_contract(root, folder, output):
+    qualification = load(folder/'qualification.json')
+    command = load(folder/'command.json')
+    if qualification['status'] != 'success':
+        raise ValueError('failed/unresolved attempts remain in denominator, not positive samples')
+    if command['command']['phrase'] == 'view' and not command.get('view_goal'):
+        raise ValueError('legacy view smoke is not useful positive data')
+    rows = []
+    scene = load(root/'scene.json')
+    previous = None
+    for source in qualification['source_frames']:
+        path = root/source['path']
+        if digest(path) != source['sha256']:
+            raise ValueError('qualified source tape changed')
+        for line in path.read_text().splitlines():
+            row = json.loads(line)
+            validate_transition(row, scene['mapping'], previous)
+            rows.append(row)
+            previous = row['post']
+    starts = qualification['consumer']['starts']
+    if starts != consumer_starts(rows, [True]*len(rows))['starts']:
+        raise ValueError('qualified sample population changed')
+    output.mkdir(parents=True, exist_ok=False, mode=0o755)
+    samples = output/'state-target-contract.jsonl'
+    with samples.open('x') as stream:
+        for index in starts:
+            sample = materialize_sample(rows, index)
+            sample.update(command=command['command'], family_id=command['family_id'], split=command['split'])
+            stream.write(canonical(sample)+'\n')
+    samples.chmod(0o644)
+    receipt = dict(schema='rust-lm-live-consumer-contract-v1',
+        qualification=dict(path=str(folder/'qualification.json'), sha256=digest(folder/'qualification.json')),
+        command=dict(path=str(folder/'command.json'), sha256=digest(folder/'command.json')),
+        source_scene=dict(path=str(root/'scene.json'), sha256=digest(root/'scene.json')),
+        samples=dict(path=samples.name, sha256=digest(samples)),
+        structural_full50_starts=len(starts), training_ready_starts=0,
+        history_steps=4, action_targets=50, previous_commands='actual prior commands only',
+        review_pngs_used=False, weights_or_normalization_changed=False, admitted=False,
+        source_sha256=digest(Path(__file__)))
+    write_new(output/'contract.json', receipt)
+    return receipt
 
 
 def main(argv=None):
@@ -444,6 +521,9 @@ def main(argv=None):
     p.add_argument('--terminal-frame', required=True)
     p.add_argument('--reason', required=True)
     p.add_argument('--visually-confirmed', action='store_true')
+    p = sub.add_parser('export-consumer')
+    p.add_argument('--folder', type=Path, required=True)
+    p.add_argument('--output', type=Path, required=True)
     args = parser.parse_args(argv)
     if args.operation == 'prepare':
         result = prepare(args.root, args.data_root, args.seed, args.part_id, args.standby_offset_m)
@@ -451,8 +531,10 @@ def main(argv=None):
         result = begin(args.root, load(args.command), args.max_decisions)
     elif args.operation == 'act':
         result = command_act(args.root, args.observed_frame, args.skill, json.loads(args.arguments), args.reason)
-    else:
+    elif args.operation == 'finish':
         result = finish(args.root, args.folder, args.terminal_frame, args.reason, args.visually_confirmed)
+    else:
+        result = export_consumer_contract(args.root, args.folder, args.output)
     print(json.dumps(result, indent=2, allow_nan=False))
 
 
