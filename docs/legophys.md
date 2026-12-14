@@ -576,6 +576,31 @@ rad/s. Active collection remains unchanged04; next eligibility/degeneracy/law-mo
 falsifiers need a separate frozen phase before execution. Exact-native snapshot
 isolation remains mandatory; numeric row protocols are not World snapshots.
 
+### Test-only producing-stage finite6x6 integration: five-path protocol remains RED
+
+`ORIGINAL52_FINITE_INTEGRATION_PLAN.md` (5095217), sourcef008ba0 in isolated
+branchphysics/original52-finite-integration from parentqualifiedafeddb4, wires
+the unchanged finite6x6 factory only under cfg(test,python), defaultOFF, after
+unchanged24global sweeps and inside the same256local work ceiling. Trial
+admission is transactional and uses only actual current rows/Body/dq, never
+numeric packets/root witnesses. No production/runtime change.
+
+The ONE frozen five-path attempt is RED: both5000tick cold06paths match parent
+control exactly and each other, BUT coldON has0eligible factory attempts across
+4578local stages, so provides NO finite-admission/transaction coverage. ONE
+1280tick prefix is finite, but its same-build bincode clones fail the frozen
+re-serialized-byte equality gate. All3reached suffixes are explicitly BLOCKED,
+not executed/repaired/rerun. Actual Worldticks11280 versus planned22440; allfive
+outcomes and first failure retained. Original13numeric reports/witnesses remain
+byte-identical and ordinary49overlappingtests pass/python17ignored.
+`ORIGINAL52_FINITE_INTEGRATION_OUTCOME.md` records exact evidence/limits.
+
+Snapshot byte mismatch is NOT yet diagnosed as physical divergence or harmless
+map ordering; no original snapshot bytes persisted. Do not waive that gate,
+clear caches, normalize states, claim the reached controls reproduced, or call
+coldPASS an original grasp-slip repair. A separately scoped component-level
+snapshot diagnosis is needed; no runtime adoption/force certification follows.
+
 ### Opt-in motion-window settlement (0.3)
 
 ```python
