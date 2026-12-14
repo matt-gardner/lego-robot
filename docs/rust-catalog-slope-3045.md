@@ -55,8 +55,27 @@ Full SI bounds remain `[[-.004,-.012,-.0096],[.012,.004,.0016]]`; the origin is
 not recentered. Full-bounds placement and explicit COM/full tensor are required.
 
 **154 focused controls passed, zero skips (101.60s), before a native trial.**
-Source/geometry proof is not an actual runtime pass. Nominal ABS1050kg/m³ and
-friction0.5 remain unmeasured assumptions. This requires no new engine feature,
-material policy, service activation, canonical rewrite or native0.5 adoption.
-Any later actual upright tabletop result grants no force, grasp, clutch,
-hardware or general admission claim.
+
+## Actual bounded original0.4 result
+
+Source checkpoint `ab3a333` was independently staged in
+`DATA/outputs/rust-catalog-v2/slope-source-core-016`. The actual3045 original0.4
+import, mass/COM/full non-diagonal tensor, full-bounds placement,4mm/3s upright
+drop and <=500-cell preview then passed in `slope-release-017` (3.09s staging).
+The read-only `checkpoint-slope-3045.json` audit pins all source/producer/
+asset/native/preview fields, SHA256
+`431978d4372239453c77e658db1143090727935dcbb9adf2d71c8629ee07b78d`.
+Native binary remains
+`a84140d31df80ab7aea0ecea7f6270753ec715b8e69b4cc51797691c8dca2177`.
+Terminal table gap was **-4.99961861690542µm**.
+`DATA` means `/mnt/dockyard/lego-robot-data`.
+
+This adds one actual canonical-XML body qualified solely from its own source,
+not another source-only runtime ID. Source-only72checked/79Rust-requested stages,
+1528proof members and1456individuallyuntested therefore remain unchanged.
+
+Source/geometry proof and this one actual runtime result remain distinct.
+Nominal ABS1050kg/m³ and friction0.5 remain unmeasured assumptions. This requires
+no new engine feature, material policy, service activation, canonical rewrite
+or native0.5 adoption. The upright tabletop result grants no force, grasp,
+clutch, hardware or general admission claim.
