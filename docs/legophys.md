@@ -818,6 +818,22 @@ This supports a warm-start imbalance plus slow internal squeeze-load convergence
 hypothesis. It does not by itself identify an invalid/stale constraint producer;
 no cache heuristic or solver change is adopted from this frozen replay.
 
+`check_prewarm_grasp.py` additionally reproduces original1266 from pre-warm-start
+body/dq inputs through exact retained-row warm application and all original
+24-pile/24-arm/256-local solves, including their complete residual curves. Exact
+command/mass inputs and same-native ordinary next-tick continuation are checked.
+A numerical zero-initial-guess counterfactual on those SAME frozen constraints
+still exhausts the original budget (local residual5.27845 versus original3.57229).
+It avoids the original warm kick but does not solve the mixed system. This is
+not a runtime cache-clear policy; candidate admission remains frozen as original.
+
+`MIXED_ROWS.md` and the standalone `prototype_mixed_{block,newton}.py` document
+coupled calculations without engine integration. All-sticking equalities violate
+original cones; the cone-aware projection-root prototype passes the ordinary1265
+control but fails1266/1267 under the unchanged1e-6 criterion and256-update ceiling.
+Dense work/map evaluations are reported, not equated with free scalar sweeps.
+No native physics uses these prototypes, and neither is a grasp-fix candidate.
+
 A fresh 0.5 run evolves a different pile and selects target **100**, which passes
 64.92609 mm lift / 0.02710 mm slip. It is explicitly **not** a fix or same-state
 comparison for target 52; do not substitute that changed-target pass for the

@@ -1,5 +1,6 @@
 """Original step1266: pre-warm numeric inputs through the actual 24/24/256 solves."""
 import argparse
+import copy
 import hashlib
 import json
 from pathlib import Path
@@ -37,6 +38,15 @@ def check(log, trace_path, same_build_report, output):
             assert replay[name] == captured[tag], name
         assert decode(replay['curves']) == list(curves.values())
         assert world.save() == saved
+        # Numerical initial-guess counterfactual only: keep EXACT retained rows,
+        # free velocities/commands/masses and solve schedule. This is not a cache
+        # policy, a new geometry/admission replay or a production cache-disable.
+        cold_packet = copy.deepcopy(captured[tags[1]])
+        for row in cold_packet['state']['rows']:
+            row['impulse'] = ['f64:0000000000000000']*3
+            row['torque'] = ['f64:0000000000000000']*3
+        cold = json.loads(world.replay_frozen_prewarm(json.dumps(captured[tags[0]]), json.dumps(cold_packet)))
+        assert world.save() == saved
     inputs = decode(captured[tags[0]])
     mass = matrix(inputs['arm_mass'], 6, 6)
     inverse = matrix(inputs['arm_inverse_mass'], 6, 6)
@@ -58,12 +68,22 @@ def check(log, trace_path, same_build_report, output):
         mass_inverse_max_identity_error=float(np.max(np.abs(mass@inverse-np.eye(6)))),
         inputs_include='same step/time/dt/q/poses, pre/post-motor dq, actual goal/bias/motor, mass/inverse, gains/limits, body masses/inertias/velocities, exact retained rows and pile contacts',
         quality_settings_changed=False, heuristic_variant=False,
+        zero_guess_fixed_rows_counterfactual=dict(
+            scope='same captured prewarm free state, exact retained constraints and24/24/256 schedule; numerical initial guess only, not a runtime cache-clear policy or a changed-geometry replay',
+            curves=decode(cold['curves']),
+            prepared_body52_velocity_m_s=(np.array(decode(cold['prepared']['state'])['bodies'][52]['velocity'])*.001).tolist(),
+            local_body52_velocity_m_s=(np.array(decode(cold['local_end']['state'])['bodies'][52]['velocity'])*.001).tolist(),
+            local_body52_spin_rad_s=decode(cold['local_end']['state'])['bodies'][52]['spin'],
+            captured=cold),
         boundary='Captured prewarm inputs plus ORIGINAL retained row set. Candidate inclusion had used sequential warm-start velocities; altered-guess tests on these frozen rows are not a fresh geometry/admission replay. All solver phases end before integration/projection; same-native World next-tick proof covers the complete ordinary tick.',
         captured=captured)
     output.parent.mkdir(parents=True, exist_ok=True)
     result['same_native_original_pre1266_snapshot'] = pin_pretransition_snapshot(same_build_report, output)
     output.write_text(json.dumps(result, indent=2, allow_nan=False)+'\n')
-    print(json.dumps({k:v for k,v in result.items() if k != 'captured'}))
+    shown = {k:v for k,v in result.items() if k not in ('captured', 'zero_guess_fixed_rows_counterfactual')}
+    shown['zero_guess_local_final_residual'] = decode(cold['curves'])[-1][-1]
+    shown['zero_guess_local_velocity_m_s'] = result['zero_guess_fixed_rows_counterfactual']['local_body52_velocity_m_s']
+    print(json.dumps(shown))
     return result
 
 
