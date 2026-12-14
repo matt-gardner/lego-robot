@@ -106,3 +106,73 @@ def test_actual_tape_wrist_fk_and_exact_visual_identity_when_requested(monkeypat
         assert label["fk_link_max_error"] < 1e-7
         assert label["visibility"] == "not_established_without_live_segmentation"
         assert -label["target_camera_xyz_m"][2] == label["depth_m"]
+
+
+def test_actual_wrist_render_segmentation_and_ray_reprojection_when_requested():
+    import os
+    location = os.environ.get("LEGO_RUST_WRIST_REVISION")
+    if not location:
+        pytest.skip("set LEGO_RUST_WRIST_REVISION and software EGL environment for tiny render checks")
+    import mujoco as mj
+    from so101.rust_wrist_labels import apply_state, unproject_pixel
+    from so101.rust_demonstrations import write_new, digest
+    root = Path(location)
+    manifest = json.loads((root/"manifest.json").read_text())
+    results = []
+    for identifier in manifest["positive_sft_candidates"]["train"] + manifest["positive_sft_candidates"]["validation"]:
+        entry = manifest["episodes"][identifier]
+        metadata = json.loads((root/entry["metadata"]["path"]).read_text())
+        physical = json.loads(Path(metadata["physical_source_artifacts"]["episode.json"]["path"]).read_text())
+        states = [json.loads(line) for line in Path(metadata["physical_source_artifacts"]["frames.jsonl"]["path"]).read_text().splitlines()]
+        labels = [json.loads(line) for line in (root/entry["labels"]["path"]).read_text().splitlines()]
+        row = labels[74]["post"]
+        counts = []
+        for path in (Path(physical["scene"]["xml_path"]), root/entry["visual_model"]["path"]):
+            model = mj.MjModel.from_xml_path(str(path)); data = mj.MjData(model)
+            model.vis.quality.offsamples = 0
+            apply_state(model, data, states[74]["post"], physical["mapping"])
+            renderer = mj.Renderer(model, height=240, width=320)
+            try:
+                renderer.enable_segmentation_rendering()
+                renderer.update_scene(data, camera="wrist_cam")
+                segmentation = renderer.render()
+                target = model.body(physical["task"]["target_body_name"]).id
+                geoms = np.flatnonzero(model.geom_bodyid == target)
+                mask = np.isin(segmentation[:, :, 0], geoms) & (segmentation[:, :, 1] == int(mj.mjtObj.mjOBJ_GEOM))
+                counts.append(int(mask.sum()))
+                if len(counts) == 1:
+                    assert not mask.any(), "original group3 target should be hidden in this historical fixture"
+                    continue
+                assert mask.any(), "derived group2 target must have actual rendered segmentation pixels"
+                ys, xs = np.nonzero(mask)
+                box = row["unoccluded_projected_bbox_xyxy_px"]
+                assert box[0]-1 <= xs.min() <= xs.max() <= box[2]+1
+                assert box[1]-1 <= ys.min() <= ys.max() <= box[3]+1
+                # Independent *rendered pixel* -> calibrated ray -> actual nearest
+                # mesh identity, not merely an algebraic projection roundtrip.
+                groups = mj.MjvOption().geomgroup
+                checked = 0
+                for index in np.linspace(0, len(xs)-1, 16, dtype=int):
+                    uv = [xs[index]+.5, ys[index]+.5]
+                    point = unproject_pixel(row["camera"], uv, 1.)
+                    direction = point-np.array(row["camera"]["position_m"])
+                    direction /= np.linalg.norm(direction)
+                    hit = np.array([-1], dtype=np.int32)
+                    # Match the renderer's optical near plane; camera housing
+                    # closer than it is intentionally clipped from the image.
+                    origin = unproject_pixel(row["camera"], uv, row["camera"]["near_clip_m"])
+                    distance = mj.mj_ray(model, data, origin, direction, groups, 1, -1, hit)
+                    assert distance > 0 and hit[0] in geoms, (uv, hit[0])
+                    checked += 1
+                results.append({"episode_id": identifier, "frame_index": 74, "state": "post",
+                    "original_hidden_target_pixels": counts[0], "derived_target_pixels": counts[1],
+                    "rendered_bbox_xyxy": [int(xs.min()), int(ys.min()), int(xs.max()+1), int(ys.max()+1)],
+                    "fk_unoccluded_bbox_xyxy": box, "calibrated_ray_identity_checks": checked,
+                    "actual_camera": "wrist_cam", "film": [320, 240], "fovy_deg": row["camera"]["fovy_deg"]})
+            finally:
+                renderer.close()
+    report_path = os.environ.get("LEGO_RUST_WRIST_RENDER_REPORT")
+    if report_path:
+        write_new(Path(report_path), {"schema": "rust-wrist-render-reprojection-v1", "manifest_sha256": digest(root/"manifest.json"),
+            "renderer": "MuJoCo software EGL segmentation, not Mitsuba appearance certification", "dynamics_advanced": False,
+            "results": results})
