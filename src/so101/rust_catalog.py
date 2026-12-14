@@ -625,8 +625,13 @@ CONSTRUCTIVE_ROOTS = {
     "3005pt1": "4408edb4b583e936c2ad390ac589779c089d2df0de583c6f8e87f09fd972fa64",
     "3024p02": "307d0be69a4bd82f5dee34ee481bddff103474f108e19bd50bca61bbfcf3d101",
     "3024p03": "c07d8f24b8566f4c859b7ac1b2e5b83ee5270af6e7407a5c109c56d137638da7",
+    "3001p01": "bd1be2995c20fdf7bf956a35ddfaffb0fec23ef05de5b2b516b1222567642e48",
+    "3001p02": "d5bb90f2b1f2c8cde2bc42c723f25754c33d45eef48f3dad17a66108ce81ecb7",
+    "3001d03": "fe17e1d1256163bf9c43559bf512f5149ba0e10cb7767a9cbebc191dc0bfaa26",
 }
-SOURCE_ONLY_PARTS = frozenset(("302021", "3024p01", "3005pt0", "3005pt1", "3024p02", "3024p03"))
+SOURCE_ONLY_PARTS = frozenset(("302021", "3024p01", "3005pt0", "3005pt1", "3024p02", "3024p03",
+                               "3001p01", "3001p02", "3001d03"))
+SOURCE_ONLY_LARGE_BRICKS = frozenset(("3001p01", "3001p02", "3001d03"))
 SOURCE_ONLY_SHELLS = {
     "3024p01": ("source/ldraw/parts/s/3024s01.dat", "a706692e2c838f20f3b3e4bd5ff03c4ab6c5c0d5816b0944ac39d6100fd85275"),
     "3005pt0": ("source/ldraw/parts/s/3005s01.dat", "ed6218c566690622fed39b8fb3dac9ae9a36df66cac106e2e1d4b5862567841a"),
@@ -776,14 +781,16 @@ def source_primitive_reference(catalog_root, entry):
     # must exactly cover the proposed shell faces, including printed surfaces.
     for path in ("source/ldraw/p/stud.dat", "source/ldraw/p/box5.dat", "source/ldraw/p/4-4cyli.dat"):
         required[path] = CONSTRUCTIVE_PRIMITIVES[path]
-    if part_id in ("3001", "3020", "302021"):
+    if part_id in ("3001", "3020", "302021") or part_id in SOURCE_ONLY_LARGE_BRICKS:
         required["source/ldraw/p/stud4.dat"] = CONSTRUCTIVE_PRIMITIVES["source/ldraw/p/stud4.dat"]
+    if part_id == "3001d03":
+        required["source/ldraw/parts/3001.dat"] = CONSTRUCTIVE_ROOTS["3001"]
     if part_id == "302021":
         required["source/ldraw/parts/3020.dat"] = CONSTRUCTIVE_ROOTS["3020"]
     if part_id in SOURCE_ONLY_SHELLS:
         path, checksum = SOURCE_ONLY_SHELLS[part_id]
         required[path] = checksum
-    if part_id == "3001":
+    if part_id == "3001" or part_id in SOURCE_ONLY_LARGE_BRICKS:
         required.update(CONSTRUCTIVE_3001_SUBPARTS)
     for path, checksum in required.items():
         if hashes.get(path) != checksum or digest(root/path) != checksum:

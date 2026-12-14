@@ -35,7 +35,8 @@ def source_catalog():
 
 
 @pytest.mark.parametrize("part_id,studs,tubes", [("302021", 8, 3), ("3024p01", 1, 0), ("3005pt0", 1, 0),
-                                                ("3005pt1", 1, 0), ("3024p02", 1, 0), ("3024p03", 1, 0)])
+                                                ("3005pt1", 1, 0), ("3024p02", 1, 0), ("3024p03", 1, 0),
+                                                ("3001p01", 8, 3), ("3001p02", 8, 3)])
 def test_actual_direct_source_shell_material_appearance(source_catalog, part_id, studs, tubes):
     root, entries = source_catalog
     entry = entries[part_id]
@@ -66,7 +67,11 @@ def test_actual_direct_source_shell_material_appearance(source_catalog, part_id,
         printed = np.asarray(part["appearance"]["surface_triangles_m"])[np.asarray(colours) != "16"]
         # Every printed patch stays on the actual source front plane after
         # composed subpart transforms; it is not moved into the cavity or stud.
-        np.testing.assert_allclose(printed[:, :, 1], -.004, atol=1e-14)
+        if part_id in rc.SOURCE_ONLY_LARGE_BRICKS:
+            # p02 decorates both long sides; these are faces, not bore caps.
+            np.testing.assert_allclose(abs(printed[:, :, 1]), .008, atol=1e-14)
+        else:
+            np.testing.assert_allclose(printed[:, :, 1], -.004, atol=1e-14)
     if part_id == "3024p03":
         assert set(colours) == {"16", "0", "2", "4", "14", "15"}
     assert part["provenance"]["licenses"] == entry["licenses"]
@@ -77,7 +82,7 @@ def test_actual_direct_source_shell_material_appearance(source_catalog, part_id,
     assert v["geometry"]["bounds_m"][1][2] == pytest.approx(.0016)
 
 
-@pytest.mark.parametrize("part_id", sorted(rc.SOURCE_ONLY_PARTS))
+@pytest.mark.parametrize("part_id", sorted(rc.SOURCE_ONLY_PARTS-{"3001d03"}))
 def test_source_recipe_rejects_whole_part_hull(source_catalog, part_id):
     root, entries = source_catalog
     reference = rc.source_primitive_reference(root, entries[part_id])
@@ -136,6 +141,21 @@ def test_source_identity_missing_dependency_and_actual_face_coverage(source_cata
         rc.convert_source_only(tmp_path, entry)
 
 
+def test_actual_sticker_thickness_is_not_discarded_as_print(source_catalog):
+    root, entries = source_catalog
+    entry = entries["3001d03"]
+    assert entry["decoration"] == "sticker"
+    triangles, colours = rc.source_surface(root, entry)
+    # Actual source has a 0.1mm-thick sticker outside +X wall, unlike planar
+    # print. Neither alias/base-part ID nor a sub-tolerance thickness authorizes
+    # silently discarding that source geometry.
+    assert triangles[:, :, 0].max() == pytest.approx(.0161)
+    printed = triangles[np.asarray(colours) != "16"]
+    np.testing.assert_allclose(printed[:, :, 0], .0161, atol=1e-14)
+    with pytest.raises(rc.UnsupportedPart, match="unexplained or nonplanar shell"):
+        rc.convert_source_only(root, entry)
+
+
 def test_base_alias_and_print_label_are_not_geometry_authority(source_catalog):
     root, entries = source_catalog
     entry = copy.deepcopy(entries["3024p01"])
@@ -164,7 +184,7 @@ def test_actual_3001_rust04_recheck_keeps_03_failure_historical():
     assert (rc.digest(asset), rc.digest(old_check)) == before
 
 
-@pytest.mark.parametrize("part_id", sorted(rc.SOURCE_ONLY_PARTS))
+@pytest.mark.parametrize("part_id", sorted(rc.SOURCE_ONLY_PARTS-{"3001d03"}))
 def test_actual_source_part_rust_04_load_drop(source_catalog, part_id):
     legophys = pytest.importorskip("legophys")
     assert legophys.__version__ == "0.4.0", "this experiment requires explicit Rust0.4"
