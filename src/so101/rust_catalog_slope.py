@@ -43,6 +43,8 @@ RECIPE_PINS = {**{p: CONSTRUCTIVE_PRIMITIVES[p] for p in (
     'source/ldraw/parts/s/3038s01.dat': 'c12260fca55218d2c93b0ee93793aa2c08fbc9acd3617b9278c616b204b75596',
     'source/ldraw/parts/3040a.dat': '13ee6a8653934c2286b451b70706fd1ab7d6438ba3d894b8a2b26fa42e50a811',
     'source/ldraw/parts/s/3298s01.dat': '6f034691077dfe42a89713261283b27066560bac70001532442172c26cc622db',
+    'source/ldraw/parts/3297.dat': 'c0a6c0eb76c4d410bde9d9dc6b30c8335a26ae30a24754e4a9b6dbe859a7696c',
+    'source/ldraw/parts/s/3297s01.dat': 'd389018a7547bc874e85aa0e89cbe78d919e42fd011e1d0b94db2f852589fd33',
     'source/ldraw/p/stud4s.dat': '4cdb054167ab5b860990b20c84f7245b60b64b809a002fe909cc8e946a6708dc',
     'source/ldraw/p/4-4cyls.dat': 'eb26a554261899f82fda150ee70827a010b7d29206b5b577b2ee5831851d8f29',
     'source/ldraw/p/box2-5.dat': '8f297b754f87da1dbe19eec8704a5ce03a23b794ccd7cd015508e3758a206174',
@@ -82,6 +84,9 @@ ANNULAR_SUPPORT_33_3X2 = {'half_width':20,'stud_centres':(-10,10),
     'cavity_profiles':(((4,-10),(20,-42),(24,-42),(24,6),(4,6)),
                        ((20,-46),(24,-46),(24,-42),(20,-42))),
     'ceiling_segments':((-46,-42,(0,1,0,20)),(-42,-10,(0,2,1,-2)),(-10,6,(0,1,0,4)))}
+ANNULAR_SUPPORT_33_3X4 = {**ANNULAR_SUPPORT_33_3X2,'half_width':40,
+    'stud_centres':(-30,-10,10,30),
+    'support_origins':((-20,-10),(0,-10),(20,-10),(-20,-30),(0,-30),(20,-30))}
 DOUBLE_ROOF_45_2X2 = {'half_width':20,'stud_centres':(),
     'support_origins':((0,0),),'support_radii':(8,6),
     'outer_profile':((0,0),(20,-20),(24,-20),(24,20),(20,20)),
@@ -523,6 +528,7 @@ def prove_slope_source(root,entry,*,recipe=None):
                   CORNER_ROOF_45_2X2 if 'source/ldraw/parts/3045.dat' in paths else
                   DOUBLE_ROOF_45_2X1_NO_SUPPORT if 'source/ldraw/parts/3044a.dat' in paths else
                   DOUBLE_ROOF_45_2X2 if 'source/ldraw/parts/3043.dat' in paths else
+                  ANNULAR_SUPPORT_33_3X4 if 'source/ldraw/parts/s/3297s01.dat' in paths else
                   ANNULAR_SUPPORT_33_3X2 if 'source/ldraw/parts/s/3298s01.dat' in paths else
                   ANNULAR_SUPPORT_2X4 if 'source/ldraw/parts/s/3037s01.dat' in paths else
                   ANNULAR_SUPPORT_2X3 if 'source/ldraw/parts/s/3038s01.dat' in paths else
@@ -666,6 +672,20 @@ def labelled_material_probes(proof):
             ('right_wall',(18,22,0),True),('front_wall',(0,22,-8),True),
             ('back_wall',(0,22,8),True),('below_part_air',(0,25,0),False),
             ('exterior_air',(22,22,0),False),('back_apex_material',(0,2,9),True)]
+    if proof['recipe'] == ANNULAR_SUPPORT_33_3X4:
+        witnesses = [('cavity_air',(0,10,0),False),('between_tube_rows_air',(0,21,-20),False),
+            ('wide_side_wall',(38,15,-25),True),('back_wall',(0,10,8),True),
+            ('front_wall',(0,22,-48),True),('front_ledge_material',(0,19,-44),True),
+            ('front_void_below_real_ledge',(0,21,-45),False),('roof_material',(32,12,-30),True),
+            ('sloped_cavity_air',(32,20,-30),False),('between_studs_air',(0,-2,0),False)]
+        for center,z in _support_origins(proof['recipe']):
+            witnesses.extend([(f'bore_air_{center}_{z}',(center,20,z),False),
+                (f'tube_wall_{center}_{z}',(center+7,20,z),True),
+                (f'tube_end_{center}_{z}',(center+7,23,z),True),
+                (f'below_tube_air_{center}_{z}',(center+7,25,z),False),
+                (f'bore_ceiling_material_{center}_{z}',(center,2 if z == -10 else 12,z),True)])
+        for center in proof['recipe']['stud_centres']:
+            witnesses.append((f'actual_stud_{center}',(center,-2,0),True))
     if proof['recipe'] == DOUBLE_ROOF_45_2X1_NO_SUPPORT:
         witnesses = [('ridge_cavity_air',(0,10,0),False),('no_bottom_support_air',(0,23,0),False),
             ('left_cavity_air',(0,15,-8),False),('right_cavity_air',(0,15,8),False),
