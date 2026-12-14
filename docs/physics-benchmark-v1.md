@@ -268,11 +268,11 @@ uv run --frozen python -m so101.benchmark_settling_yield \
   --output outputs/settling_yield_v1
 ```
 
-## 100-copy 3001 solid-collision comparison (interim)
+## 100-copy 3001 solid-collision comparison
 
-The original-shell baseline is still running. The solid candidate has completed;
-**it is much faster but is not creep-free**, so a production/catalog-wide rollout
-is not recommended on this evidence.
+Both original-shell and solid runs completed. **The solid candidate is faster
+and reduces drift, but is not creep-free**, so a MuJoCo production/catalog-wide
+rollout is not recommended on this evidence.
 
 Both piles use 100 copies of 3001, seed `20261213`, the same production airborne
 drop/contact settings and legacy admission, with no sleeping or solver changes.
@@ -297,18 +297,27 @@ Original explicit mass and inertia are retained.
 | Drop native stepping wall time, s | 154.85 | 20.22 |
 | Drop peak contacts | 8,611 | 1,861 |
 | Drop peak penetration, mm | 1.710 | 1.682 |
-| Legacy settle simulated time, s | pending | 7.009 |
-| Settle wall time, s | pending | 379.92 |
-| 10-second hold wall time, s | pending | 523.46 |
-| Hold translation p50 / p90 / p95 / max, mm | pending | 0.102 / 1.256 / 1.707 / 2.498 |
-| Hold pieces above 0.1 / 1 / 5 mm | pending | 50 / 15 / 0 |
-| Hold peak contacts | pending | 2,344 |
-| Hold peak penetration, mm | pending | 0.624 |
+| Legacy settle simulated time, s | 12.001 | 7.009 |
+| Settle wall time, s | 2710.72 | 379.92 |
+| Settle peak contacts | 9,518 | 2,450 |
+| Settle peak penetration, mm | 1.558 | 1.442 |
+| 10-second hold wall time, s | 2013.44 | 523.46 |
+| Hold translation p50 / p90 / p95 / max, mm | 0.377 / 1.380 / 2.576 / 9.739 | 0.102 / 1.256 / 1.707 / 2.498 |
+| Hold rotation p50 / p90 / p95 / max, degrees | 1.412 / 6.923 / 8.693 / 35.681 | 0.491 / 4.717 / 7.867 / 16.353 |
+| Hold pieces above 0.1 / 1 / 5 mm | 75 / 16 / 1 | 50 / 15 / 0 |
+| Hold peak contacts | 8,371 | 2,344 |
+| Hold peak penetration, mm | 1.410 | 0.624 |
 
 This is 18.2x faster dropping including model rebuilds, or 7.66x considering
-native drop stepping only. Solid hold throughput is still just 0.0191x realtime.
-Drift maxima are sampled every 50 ms plus the endpoint. Legacy admission allowed
-0.734 mm/s final displacement speed; its `settled` label is not a no-creep claim.
+native drop stepping only. Hold stepping is 3.85x faster, but throughput is still
+only 0.00497x realtime originally and 0.0191x for solids. Maximum drift decreases
+3.90x, yet the count above 1 mm barely changes (16 to 15): geometry alone did
+not make this MuJoCo pile stable. Wall timings include concurrent host work,
+including offline decomposition during part of the original hold.
+Drift maxima are sampled every 50 ms plus the endpoint. Original legacy
+admission used one timeout extension, accepted nine shifting pieces and a
+2.205 mm/s maximum final speed; solids admitted at 0.734 mm/s without an
+extension. Neither `settled` label is a no-creep claim.
 Residual speed at the end of the solid hold reaches 0.298 mm/s.
 
 A second unchanged 10-second hold from the solid endpoint still moves 49/100
@@ -349,7 +358,8 @@ volume contributes the entire 21.945 mm3 difference. The reconstructed union
 volume is 2520.976 mm3; the source's signed-surface result, 2542.921 mm3, is not
 the physical union volume. See `volume-diagnostic.json`.
 
-Evidence: `outputs/solid_brick_v1/after-100/{result.json,pile.png}`,
+Evidence: `outputs/solid_brick_v1/{before-100,after-100}/{result.json,pile.png}`,
+`comparison.{json,jpg}`,
 `seating-v2-{before,layered}.json`, and the per-method decomposition receipts.
 The inspected pile render uses an explicitly bounded render-only model extent;
 initial inactive bodies otherwise leave automatic near clipping beyond the
@@ -432,3 +442,16 @@ original-surface CoACD experiment, input surfaces are genuinely closed.
 Independent source/solid sections report boundary, material-area and cavity-hole
 errors; Boolean union volumes are checked too. Results remain experimental and
 must beat each original geom count without silently filling cavities.
+
+The first closed-union attempt was stopped and invalidated: it contained
+77/85/30 components on 3039/32523/4070. One component carried effectively all
+volume; remaining flat Boolean slivers together had absolute volumes only
+1.00e-22/2.85e-24/6.95e-25 m3. Their positions/volumes are retained in
+`outputs/solid_compact_v1/union-repair-v2/`. Native tolerance/simplification alone
+did not clean them. The repaired input adds a 0.051 micrometre half-width
+Minkowski cube per cell before union, then <=0.01 micrometre native simplification.
+Total surface movement is bounded by 0.09834 micrometre relative to the cells;
+gaps <=0.1 micrometre receive positive overlap. All three inputs now have one
+connected component and exactly two incident faces per indexed mesh edge.
+Volume growth is measured explicitly, approximately 0.009--0.011%.
+Only these repaired, validated inputs are used in the restarted CoACD tests.

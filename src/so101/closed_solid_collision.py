@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import importlib.metadata
+import itertools
 import json
 import math
 from pathlib import Path
@@ -49,6 +50,46 @@ def closed_union(hulls):
     if union.status() != manifold.Error.NoError or union.volume() <= 0:
         raise ValueError(f"Closed Boolean union failed: {union.status()}")
     return union
+
+
+def fused_union(hulls, gap_m=1e-7):
+    if not math.isfinite(gap_m) or gap_m <= 0:
+        raise ValueError("Positive finite fusion gap required")
+    half_width = gap_m * .51
+    offsets = np.array(list(itertools.product((-half_width, half_width), repeat=3)))
+    expanded = [(points[:, None, :] + offsets).reshape(-1, 3) for points in hulls]
+    simplify_tolerance = gap_m * .1
+    return closed_union(expanded).simplify(simplify_tolerance), {
+        "method": "Minkowski cube per cell, Boolean union, then bounded native simplification",
+        "guaranteed_fused_gap_m": gap_m, "cube_half_width_m": half_width,
+        "simplification_tolerance_m": simplify_tolerance,
+        "maximum_euclidean_displacement_m": float(np.sqrt(3) * half_width + simplify_tolerance),
+        "scope": "Bound relative to input cells; geometry is expanded, not silently filtered",
+    }
+
+
+def indexed_closed_mesh(solid):
+    mesh = solid.to_mesh64()
+    vertices = np.asarray(mesh.vert_properties)[:, :3]
+    faces = np.asarray(mesh.tri_verts, dtype=np.int32)
+    if len(mesh.merge_from_vert):
+        parents = np.arange(len(vertices))
+
+        def representative(index):
+            while parents[index] != index:
+                parents[index] = parents[parents[index]]
+                index = parents[index]
+            return index
+
+        for source, target in zip(mesh.merge_from_vert, mesh.merge_to_vert):
+            parents[representative(source)] = representative(target)
+        faces = np.array([representative(index) for index in range(len(vertices))])[faces]
+    # Coincident vertices on distinct surface sheets are not interchangeable.
+    edges = np.sort(np.concatenate((faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]])), axis=1)
+    _, multiplicity = np.unique(edges, axis=0, return_counts=True)
+    if np.any(multiplicity != 2):
+        raise ValueError("Exported closed-solid mesh has unmatched or non-manifold indexed edges")
+    return vertices, faces.astype(np.int32)
 
 
 def compare_sections(triangles, hulls, *, maximum_samples=321):
@@ -123,15 +164,15 @@ def decompose_closed(source: Path, output: Path, *, error_m=.00005, maximum_hull
     started = time.monotonic()
     root = ET.parse(source).getroot()
     cells = mesh_hulls(root)
-    union = closed_union(cells)
-    mesh = union.to_mesh64()
-    vertices = np.asarray(mesh.vert_properties)[:, :3]
-    faces = np.asarray(mesh.tri_verts, dtype=np.int32)
+    union, fusion = fused_union(cells)
+    if len(union.decompose()) != 1:
+        raise ValueError("Bounded 0.1 micrometre fusion did not produce one connected solid")
+    vertices, faces = indexed_closed_mesh(union)
     volume = float(union.volume())
     cell_volume = sum(ConvexHull(points).volume for points in cells)
     union_error = abs(volume - cell_volume) / cell_volume
-    if union_error > 1e-5:
-        raise ValueError(f"Boolean union differs from disjoint input cell volume: {union_error}")
+    if union_error > 1e-3:
+        raise ValueError(f"Bounded fusion changes input cell volume by more than 0.1%: {union_error}")
     output.mkdir(parents=True)
     np.savez_compressed(output / "closed-input.npz", vertices=vertices, faces=faces)
     receipt = {
@@ -140,6 +181,7 @@ def decompose_closed(source: Path, output: Path, *, error_m=.00005, maximum_hull
         "source_cells": len(cells), "closed_input_vertices": len(vertices),
         "closed_input_triangles": len(faces), "closed_input_components": len(union.decompose()),
         "closed_input_volume_m3": volume, "input_cell_volume_relative_error": union_error,
+        "fusion": fusion, "indexed_edge_multiplicity": 2,
         "boolean_wall_seconds": time.monotonic() - started,
         "coacd_version": importlib.metadata.version("coacd"),
         "manifold3d_version": importlib.metadata.version("manifold3d"),

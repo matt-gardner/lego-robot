@@ -1,0 +1,6 @@
+{
+  "status": "stopped-invalid-input-topology",
+  "reason": "The 3039 Boolean input has 77 closed components. Component volume/location diagnostics and bounded <=0.1 micrometre fusion must precede trusting CoACD results.",
+  "scope": "Only the closed-solid CoACD test process was stopped. The original 100-brick physics baseline continues unchanged.",
+  "results_trusted": false
+}

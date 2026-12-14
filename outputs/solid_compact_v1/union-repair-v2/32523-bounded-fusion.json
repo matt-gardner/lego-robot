@@ -1,0 +1,23 @@
+{
+  "part_id": "32523",
+  "method": "Per-cell Minkowski cube, half-width 0.051 micrometre, before union",
+  "maximum_euclidean_displacement_m": 8.833459118601274e-08,
+  "guaranteed_fused_gap_m": 1e-07,
+  "components": 1,
+  "volume_m3": 6.608185311061562e-07,
+  "triangles": 26122,
+  "components_by_volume": [
+    {
+      "volume_m3": 6.608185311061562e-07,
+      "triangles": 26122,
+      "bounds_m": [
+        -0.003600051,
+        -0.011600050999999998,
+        -0.004000051,
+        0.003600051,
+        0.011600050999999998,
+        0.004000051
+      ]
+    }
+  ]
+}
