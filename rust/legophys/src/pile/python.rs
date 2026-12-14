@@ -303,6 +303,11 @@ impl World {
         self.robot.as_ref().ok_or_else(|| PyValueError::new_err("requires an arm template"))?
             .replay_local_json(packet).map_err(PyValueError::new_err)
     }
+    /// Original retained-row warm start and disconnected 24/24/256 solve schedule.
+    fn replay_frozen_prewarm(&self, before: &str, prepared: &str) -> PyResult<String> {
+        self.robot.as_ref().ok_or_else(|| PyValueError::new_err("requires an arm template"))?
+            .replay_prewarm_json(before, prepared).map_err(PyValueError::new_err)
+    }
     /// One unchanged-quality step with the existing text contact audit enabled.
     fn audit_step(&mut self) -> PyResult<f32> {
         if std::env::args().any(|arg| arg == "--convergence-probe") {

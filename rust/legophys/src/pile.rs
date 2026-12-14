@@ -919,6 +919,10 @@ fn advance_scene(
         times[0] = timing.elapsed().as_secs_f64() - times[1];
         let stage = Instant::now();
         r.prepare(*t, dt, poses, bodies, geometry);
+        #[cfg(feature = "python")]
+        if AUDIT.with(|a| a.get()) == Some(1266) {
+            println!("frozen-prepared 1266 {}", r.frozen_local_json(bodies, &contacts));
+        }
         if let Some(step) = AUDIT.with(|a| a.get()) {
             r.audit(step, "warm");
             r.audit_stage(step, "prepared_motor_and_warm_start", poses, bodies, None);
@@ -949,6 +953,10 @@ fn advance_scene(
             // terminate on its own residual without waking the other set.
             solve(bodies, &mut contacts, 24, 1e-6);
             solve_with(bodies, &mut [], 24, 1e-6, false, |b| r.sweep(b));
+        }
+        #[cfg(feature = "python")]
+        if AUDIT.with(|a| a.get()) == Some(1266) {
+            println!("frozen-global-end 1266 {}", r.frozen_local_json(bodies, &contacts));
         }
         if let Some(step) = AUDIT.with(|a| a.get()) {
             r.audit_stage(step, "global_solve", poses, bodies, None);

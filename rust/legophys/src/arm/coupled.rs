@@ -578,7 +578,19 @@ impl Robot {
         if let Some(driver) = &mut self.external {
             driver.balance = [self.q[5], self.dq[5], motor[5], bias[5], 0., 0., 0., 0., 0.];
         }
+        #[cfg(feature = "python")]
+        let dq_before_motor = self.dq;
         self.dq += inv * (motor - bias) * dt;
+        #[cfg(feature = "python")]
+        if crate::pile::audit_step_number() == Some(1266) {
+            let value = serde_json::json!({"bodies": bodies, "dq_after_motor": self.dq,
+                "dq_before_motor": dq_before_motor, "q": self.q, "time_s": t, "dt_s": dt,
+                "goal": goal, "bias_nm": bias, "motor_nm": motor,
+                "arm_mass": mass, "arm_inverse_mass": inv, "poses": poses,
+                "kp": self.model.kp, "kv": self.model.kv, "torque_limit_nm": self.model.torque,
+                "joint_limits": self.model.limits});
+            println!("frozen-prewarm-input 1266 {}", constraint_numbers(value, true).unwrap());
+        }
         for f in &mut frames {
             f.translation.vector += self.base;
         }
@@ -813,6 +825,54 @@ impl Robot {
             .map_err(|e| e.to_string())?;
         Ok(serde_json::json!({"end": end, "iterations": iterations,
             "residual": format!("f64:{:016x}", residual.to_bits())}).to_string())
+    }
+    #[cfg(feature = "python")]
+    pub(crate) fn replay_prewarm_json(&self, before: &str, prepared: &str) -> Result<String, String> {
+        if before.len()+prepared.len() > 64*1024*1024 { return Err("prewarm packet too large".into()); }
+        let input: serde_json::Value = serde_json::from_str(before).map_err(|e| e.to_string())?;
+        let input = constraint_numbers(input, false)?;
+        let packet: serde_json::Value = serde_json::from_str(prepared).map_err(|e| e.to_string())?;
+        if packet["schema"] != "legophys-local-constraints-v1" { return Err("unsupported numeric row schema".into()); }
+        let mut state: FrozenLocalSolve = serde_json::from_value(constraint_numbers(packet["state"].clone(), false)?)
+            .map_err(|e| e.to_string())?;
+        state.bodies = serde_json::from_value(input["bodies"].clone()).map_err(|e| e.to_string())?;
+        state.dq = serde_json::from_value(input["dq_after_motor"].clone()).map_err(|e| e.to_string())?;
+        if state.bodies.is_empty() || state.bodies.len() > 10000 || state.rows.len() > 100000
+            || state.rows.iter().any(|r| r.slot.1 >= state.bodies.len() || r.slot.0 >= 6)
+            || state.contacts.iter().any(|c| c.pair.iter().any(|&i| i >= state.bodies.len())) {
+            return Err("invalid prewarm populations/indices".into());
+        }
+        let touched: BTreeSet<_> = state.rows.iter().map(|r| r.slot.1).collect();
+        if state.legacy || state.contacts.iter().any(|c| c.pair.iter().any(|i| touched.contains(i))) {
+            return Err("prewarm replay requires the captured nonlegacy disconnected arm/pile schedule".into());
+        }
+        let mut replay: Self = bincode::deserialize(&bincode::serialize(self).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        replay.rows = state.rows;
+        replay.dq = state.dq;
+        replay.paired = state.paired;
+        replay.legacy = state.legacy;
+        for row in &replay.rows {
+            replay.dq -= row.response.transpose()*row.impulse;
+            state.bodies[row.slot.1].apply(row.arm, row.impulse);
+        }
+        let warmed: serde_json::Value = serde_json::from_str(&replay.frozen_local_json(&state.bodies, &state.contacts))
+            .map_err(|e| e.to_string())?;
+        let mut pile_curve = Vec::new();
+        crate::solve_with_observer(&mut state.bodies, &mut state.contacts, 24, 1e-6,
+            true, |_| 0., |_, r| pile_curve.push(format!("f64:{:016x}", r.to_bits())));
+        let mut arm_curve = Vec::new();
+        crate::solve_with_observer(&mut state.bodies, &mut [], 24, 1e-6,
+            false, |b| replay.sweep(b), |_, r| arm_curve.push(format!("f64:{:016x}", r.to_bits())));
+        let global: serde_json::Value = serde_json::from_str(&replay.frozen_local_json(&state.bodies, &state.contacts))
+            .map_err(|e| e.to_string())?;
+        let mut local_curve = Vec::new();
+        crate::solve_with_observer(&mut state.bodies, &mut [], 256, 1e-6,
+            false, |b| replay.sweep(b), |_, r| local_curve.push(format!("f64:{:016x}", r.to_bits())));
+        let end: serde_json::Value = serde_json::from_str(&replay.frozen_local_json(&state.bodies, &[]))
+            .map_err(|e| e.to_string())?;
+        Ok(serde_json::json!({"prepared": warmed, "global_end": global,
+            "local_end": end, "curves": [pile_curve, arm_curve, local_curve]}).to_string())
     }
     pub(crate) fn audit_stage(&self, step: usize, stage: &str, poses: &[Pose], bodies: &[Body], residual: Option<f64>) {
         let body = &bodies[self.target];
