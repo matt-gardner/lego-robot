@@ -246,7 +246,7 @@ def act(root: Path, observed_frame: str, skill: str, arguments: dict, reason: st
             if status!='completed':break
     snapshot=folder/'after.snapshot04';snapshot.write_bytes(bytes(world.save()));snapshot.chmod(0o644)
     observation=observe(root,f'observation-{number:03d}',world,model,data,scene['mapping'])
-    side=observe_side(root,f'observation-{number:03d}-side-contact',world,model,data,scene['mapping'],scene.get('side_review_camera'))
+    side=observe_side(root,f'observation-{number:03d}-side-contact',world,model,data,scene['mapping'],arguments.get('side_review_camera',scene.get('side_review_camera')))
     result={'side_observation':side,'decision_id':number,'status':status,'skill':skill,'snapshot':str(snapshot.relative_to(root)),
         'snapshot_sha256':digest(snapshot),'frames':str((folder/'frames.jsonl').relative_to(root)),
         'observed_frame_id':observed_frame,'next_frame_id':observation['frame_id'],
