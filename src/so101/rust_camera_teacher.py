@@ -182,9 +182,21 @@ def act(root: Path, observed_frame: str, skill: str, arguments: dict, reason: st
         if metadata['native_tick']!=world.tick or digest(root/metadata['image'])!=metadata['sha256']:
             raise ValueError('auxiliary inspected image does not match the current state')
         aux.append({'frame_id':frame,'image_sha256':metadata['sha256'],'metadata_sha256':digest(path)})
+    pixel_support=None
+    if arguments.get('selected_rgbd_support'):
+        support_path=(root/arguments['selected_rgbd_support']).resolve()
+        if not support_path.is_relative_to(root.resolve()):
+            raise ValueError('pixel support must be an immutable artifact inside this run')
+        support=json.loads(support_path.read_text())
+        if support['source_frame']!=observed_frame or support['native_tick']!=world.tick:
+            raise ValueError('pixel support does not match the freshly inspected state')
+        if support.get('source_wrist_sha256',observation['wrist_sha256'])!=observation['wrist_sha256']:
+            raise ValueError('pixel support references a different wrist image')
+        pixel_support={'path':str(support_path.relative_to(root.resolve())),'sha256':digest(support_path)}
     folder=root/f'decision-{number:03d}';folder.mkdir(exist_ok=False)
     decision={'decision_id':number,'observed_frame_id':observed_frame,'observed_wrist_sha256':observation['wrist_sha256'],
-        'observed_aux_frames':aux,'input_state_tick':world.tick,'input_state_time_s':world.time,
+        'observed_aux_frames':aux,'selected_rgbd_support':pixel_support,
+        'input_state_tick':world.tick,'input_state_time_s':world.time,
         'skill':skill,'arguments':arguments,'public_reason':reason,'teacher':'Oxide LM inspecting actual camera images',
         'source_sha256':digest(Path(__file__)),
         'release_observer_source_sha256':(digest(Path(__file__).with_name('rust_release_observer.py'))
