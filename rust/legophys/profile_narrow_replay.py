@@ -4,6 +4,7 @@ This measures only the native component of the recorded combined-training run.
 It never restores a foreign-build or Mac snapshot and makes no task-learning claim.
 """
 import argparse
+import ast
 import hashlib
 import json
 from pathlib import Path
@@ -32,12 +33,27 @@ def portable(host, data_root):
     return data_root/'lego-canonical'/host.split(marker, 1)[1]
 
 
+def grader_type():
+    # The deterministic grader itself only needs NumPy. Extract that exact
+    # repository class to avoid importing Torch, rendering or policy machinery
+    # into a native-only replay; record its source hash rather than duplicating
+    # or weakening its rule implementation.
+    path = Path(__file__).resolve().parents[2]/'src/so101/control_model/rust_online.py'
+    tree = ast.parse(path.read_text())
+    node = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'RetainedLiftGrade')
+    namespace = {'np': np}
+    exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), 'exec'), namespace)
+    return namespace['RetainedLiftGrade'], hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def run(folder, data_root, output, per_tick=False):
     source_path = folder/'live_input_training.json'
     source = json.loads(source_path.read_text())
     argv = json.loads((folder/'prepared.json').read_text())['argv']
     trace_paths = [portable(argv[argv.index(flag)+1], data_root) for flag in ('--trace', '--eval-trace')]
+    grade_class, grade_source_hash = grader_type()
     result = dict(kind='native logged-action replay', package_version=__version__,
+                  grading_source_sha256=grade_source_hash,
                   native_sha256=hashlib.sha256(Path(native.__file__).read_bytes()).hexdigest(),
                   input_sha256=hashlib.sha256(source_path.read_bytes()).hexdigest(),
                   platform=f'{platform.system()} {platform.machine()} CPython {platform.python_version()}',
@@ -56,6 +72,12 @@ def run(folder, data_root, output, per_tick=False):
         loaded = perf_counter()-before_load
         assert dt == .0005 and len(names) == 20
         initial = state(world)
+        observation = episode['observations'][0]
+        targets = [entity for role, entity in zip(observation['command_roles'], observation['command_entity_ids'], strict=True) if role == 'object']
+        assert len(targets) == 1 and targets[0] in names
+        fps = episode['transitions'][0]['grade']['required_observations']
+        assert fps == round(1/(200*dt))
+        grade = grade_class(names, world.poses(), targets[0], fps, world.mapping()['body_ids'])
         rows = []
         tick_digests = []
         physical_peaks = []
@@ -90,11 +112,13 @@ def run(folder, data_root, output, per_tick=False):
             delta = np.asarray(world.profile())-before
             current = state(world)
             physical_peaks.append(peak)
+            grade_value = grade.update(world.poses(), world.current_arm_contacts())
             # Full state includes signed body/link/joint velocities, cached and
             # cold pile/arm/self contacts, jaw loads/balance, mapping and clock.
             rows.append(dict(index=action_index, tick=world.tick, ticks=ticks,
                              step_wall_s=elapsed, native_stage_s=dict(zip(STAGES, delta.tolist(), strict=True)),
-                             inner=inner, peak_m=peak, full_state_digest=digest(current),
+                             inner=inner, peak_m=peak, grade=grade_value,
+                             full_state_digest=digest(current),
                              grade_input_digest=digest((current, peak, world.solver_contact_methods())),
                              reference_mac_post_joint_max_error_rad=float(np.max(np.abs(
                                  np.asarray(world.joints())-transition['measured_post_joints_rad'])))))
@@ -108,6 +132,7 @@ def run(folder, data_root, output, per_tick=False):
     result['native_stage_s'] = {name:sum(r['native_stage_s'][name] for e in result['episodes'] for r in e['rows']) for name in STAGES}
     result['full_physical_digest'] = digest([(e['initial_state_digest'],
         [(r['full_state_digest'], r['grade_input_digest'], r['peak_m']) for r in e['rows']], e['per_tick_digests']) for e in result['episodes']])
+    result['grades_digest'] = digest([[r['grade'] for r in e['rows']] for e in result['episodes']])
     output.write_text(json.dumps(result, indent=2, allow_nan=False)+'\n')
     print(json.dumps({k:v for k,v in result.items() if k != 'episodes'}))
     if result['episodes'][0]['rows'][0]['inner']:

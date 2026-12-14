@@ -601,6 +601,52 @@ Use `check_source_contacts.py` for the stored pose reconstruction and incompatib
 snapshot/continuation checks; `check_catalog.py --xyz ... --window-s ... --report`
 records explicit catalog-drop inputs and results without changing old receipts.
 
+### Immutable local-geometry preparation cache (0.4 performance only)
+
+The native static-face producer lazily caches each typed body's **immutable local**
+vertices, face topology, normals and edge directions. It still composes the current
+body pose with each original child transform and applies the same floating-point
+operations in the same order on every call. No world pose, signed gap, manifold,
+impulse, collision threshold, solver setting or geometry approximation is cached
+or changed. A strong source-shape Arc plus identity check prevents address reuse;
+copy-on-write/replacement geometry takes the uncached path instead of using stale
+topology. Unsupported geometry does not poison a replacement shape.
+
+This cache is explicitly excluded from serialization. Snapshot frame/payload 04
+and the seven `profile()` counters are unchanged; restore/reset starts with empty
+derived caches and reconstructs them deterministically. Continue to pin the exact
+native build and create fresh snapshots when changing binaries: unchanged layout
+is not permission to restore a foreign-build snapshot. Python methods still hold
+the GIL; this change adds no threading, batching or lower-quality collision path.
+
+Measured first Linux aarch64 CPython 3.12.3 / NumPy 2.2.6 comparison: the exact
+logged 20-part, 12-training-action + 2-held-out-action tape, each 200 ticks at
+0.5 ms, took 4.487 s native step wall time before versus 3.066 s with the cache
+(**1.46x simulation-component speedup**). Pile narrowphase fell from 3.782 s to
+2.306 s. This is not a Mac result, a renderer/policy/optimizer speedup or a whole
+training-pipeline claim. Full physical/contact/grade-input records matched exactly
+at all 2800 native ticks; independent same-build reset/restore checks remain
+required. Timing counters themselves are not physical-state hashes.
+
+The measured hypothesis was confirmed before optimization: an opt-in instrumented
+baseline spent 2.105 s preparing dynamic polyhedra versus 0.830 s testing SAT pairs
+and 0.174 s clipping, with 6.846 million polyhedra / 41.24 million vertices /
+82.64 million edges prepared. The cache-only diagnostic replay reduced dynamic
+preparation to 0.919 s (55178 cache hits, 39 builds, zero identity misses). Those
+nested timers added about 11% observer overhead; speedup above uses disabled
+inner instrumentation, not a sum of overlapping stage timers.
+
+For bounded attribution, set `LEGOPHYS_PROFILE_NARROW=1` **before process start**
+and use `world.narrow_profile(reset=True)` immediately around native stepping.
+Counters are current-thread diagnostics, include nested wall spans, and are not
+serialized. Cold geometry/grading reads must remain outside the captured step
+interval. `profile_narrow_replay.py` replays the combined-run portable initial
+qpos and logged targets in fresh worlds, never a Mac snapshot. Its deterministic
+retained-lift grader is the exact repository class extracted without importing
+Torch/rendering; it records the grading source hash and separate grade digest.
+No policy forward/backward or image collection is substituted by this native
+replay. The training owner must remeasure the actual combined Mac loop separately.
+
 Legacy APIs are retained unchanged:
 
 * `step(n)` returns the maximum pile depth encountered during those n
