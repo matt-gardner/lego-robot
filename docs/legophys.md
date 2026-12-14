@@ -153,7 +153,7 @@ Cached contacts deeper than 0.03 mm during arm motion are rebuilt from the
 current geometry before solving and reporting; real overlaps are not
 clamped. The historical control omits these corrections.
 
-## Installable PyO3 package (0.3.0)
+## Installable PyO3 package (0.4.0)
 
 The supported trainer import is `from legophys import World`; the decoder ships
 inside the same wheel as `legophys.mjcf_scene` (the repository's `mjcf_scene.py`
@@ -170,7 +170,7 @@ uvx --from maturin==1.12.6 maturin build --locked --release -j2 \
   --manifest-path rust/legophys/Cargo.toml \
   --interpreter "$PWD/.venv/bin/python" --out /tmp/legophys-wheels
 uv pip install --python .venv/bin/python \
-  /tmp/legophys-wheels/legophys-0.3.0-cp312-cp312-macosx_11_0_arm64.whl
+  /tmp/legophys-wheels/legophys-0.4.0-cp312-cp312-macosx_11_0_arm64.whl
 .venv/bin/python -c 'from legophys import World; from legophys.mjcf_scene import load; print(World.primitive_3001().dt)'
 ```
 
@@ -229,8 +229,9 @@ the available Rust toolchain was exposed command-locally with
   the existing world, controls, clock and caches are left unchanged.
   Keep an initial snapshot for episode reset. This is **not** a portable
   or untrusted deserialization format: different builds/machines/versions
-  are not guaranteed compatible. Version 0.3 explicitly rejects 0.2 and older
-  snapshots: its new detector configuration changes the serialized layout.
+  are not guaranteed compatible. Version 0.4 explicitly rejects 0.3 and older
+  snapshots: static contact-producer/cache identity changes its serialized
+  layout and physical continuation. No automatic snapshot migration is provided.
   State equality/continuation is tested on this machine/build only;
   wall-time profiling counters naturally diverge while stepping copies.
   Snapshot bytes are not a canonical state digest: reserializing a restored
@@ -320,7 +321,8 @@ body ID/name, independently of current pose. For older homogeneous benchmark
 worlds it reports the established reference mass, not a manifest-based physical
 mass. Snapshots preserve actual geometry/dynamics but **not** original source
 JSON/provenance: episode/artifact producers must pin and retain that manifest
-and native binary/build hash. Same-build 0.3 continuation rules still apply.
+and native binary/build hash. Same-build continuation rules apply; 0.4 uses
+snapshot frame 04 and cannot restore historical 0.3 snapshots.
 
 Installed-wheel `check_catalog.py [manifest.json]` checks transformed
 box/cylinder/convex geometry, SI freefall, nontrivial COM and rotated inertia,
@@ -408,18 +410,18 @@ window evidence and advance its epoch; configuration survives reset/restore,
 population. `step(0)` and queries never add samples. Invalid configure/reset
 is fail-atomic. Enabled/disabled same-build worlds retain exact physical
 continuation, including cached contacts and controls. Snapshot framing is now
-`LEGOPHYS\x00\x03`; do not install this wheel over a running 0.2 trainer or
+`LEGOPHYS\x00\x04`; do not install this wheel over a running 0.2/0.3 trainer or
 expect its snapshots to restore. Build/install into a separate environment;
 activation for a trainer requires its explicit wheel upgrade and episode reset.
 
-Linux aarch64 CPython 3.12 validation: 19 release Rust tests plus installed
+Initial 0.3 Linux aarch64 CPython 3.12 validation: 19 release Rust tests plus installed
 `check_settlement.py` and `check_api.py` passed. The former covers benchmark
 lifecycle and the admitted 20-piece mixed scene, six links, actual 0.5 ms dt,
 and detector-off/on continuation. Synthetic tests compare the envelope to
 brute-force true pose pairs with q/-q, near-180-degree rotations and evicted
 anchors; test bounded jitter/path divergence, creep and interior excursions.
 
-The shared V3 placement tape was replayed unchanged on this Linux build with
+The shared V3 placement tape was replayed unchanged on that 0.3 Linux build with
 100 bodies; detector-off/on poses and signed body velocities matched at all
 12,701 ticks (no historical Mac pose samples were available for comparison):
 
@@ -502,7 +504,7 @@ that explicit escape. Tests include containment, skew edges whose face axes
 alone miss separation, and an empty compound gap. No threshold clamp or
 minimum-of-disagreeing-oracles substitution is used.
 
-**This query-only change is not a dynamics fix.** The exact original native
+**The 0.3 query-only change was not a dynamics fix.** The exact original native
 binary (SHA256 `244cb8bbf5ffaf3c7d49559b531af7b174daf39d9561c377201ef8ea0014cb5b`)
 and same-build snapshot (SHA256
 `88abeecede9ea6829709eb74a13197b62c77de29e882fd3255302b10793ae411`) show:
@@ -513,7 +515,8 @@ and same-build snapshot (SHA256
 * A **fresh cold-start reconstruction** at those same poses feeds the bad
   30.319663 mm manifold into the original solver's first solve, moving body 1's
   origin z from 0.201170 to 0.263550 mm and introducing a rotation kick.
-  The query-only repair deliberately leaves that physical defect unchanged.
+  The 0.3 query-only repair deliberately left that physical defect unchanged;
+  the scoped 0.4 contact producer below is a separate dynamics change.
 
 Keep the original failed rollout failed. Correct static query evidence does
 not certify the cold-start solver response, earlier trajectory, or grasp.
@@ -521,9 +524,82 @@ The bounded audit scripts `diagnose_contacts.py --audit-fresh-step` (fresh pose
 reconstruction) and `audit_contact_snapshot.py` (requires the expected native
 hash **before** same-build restore) preserve this distinction. Never restore
 that old snapshot into a newer 0.3 binary just because the version matches.
-Actual static contact-row generation remains the next source-level defect;
-no solver settings, contacts, impulses or position correction were changed
-by this separate query repair.
+No solver settings, contacts, impulses or position correction were changed
+by that separate query repair. The following 0.4 change addresses the measured
+source defect; the original failed trajectory is not retroactively qualified.
+
+### Native static-face contact producer (0.4)
+
+For **typed** pile/catalog bodies contacting a flat compound of static cuboids,
+0.4 first evaluates all static/convex leaf pairs using the f64 separating axes.
+When each relevant minimum axis is a static cuboid face normal, it generates
+the actual native constraint patch by clipping the convex incident face
+against that finite reference face's four side planes. Every witness remains
+on its incident/reference feature and its signed gap is computed from those
+witnesses. The patch can contain multiple support points; it is not an
+artificial attachment, single-point hinge, depth clamp, or a query result used
+to hide old solver rows. Static position projection calls the **same producer**
+for supported contacts. Existing integration, Coulomb solver, gains, tolerances,
+gravity and controls are retained.
+
+Each convex child is handled separately, preserving voids instead of building
+a whole-compound hull. Separated supported populations produce no contacts.
+Non-static-face minimum axes (including edge-axis contacts), nested compounds,
+curved/native-hollow populations and arm/self contacts retain the original
+f32 path; 0.4 does **not** claim universally robust polyhedral/curved dynamics.
+Homogeneous native-3001 benchmark dynamics remain on their established path.
+`solver_contact_methods()` identifies cached pile/static row producers as
+`f64-static-face-clipping` or `f32-parry-manifold`; it does not report arm/self
+row methods (which remain f32). Cold query methods and solver producer methods
+are separate APIs, not interchangeable evidence of whole-trajectory quality.
+
+Warm impulses are matched one-to-one by both local witnesses within the existing
+prediction scale and a consistent normal; a cached impulse cannot be duplicated
+across newly clipped points. A producer switch explicitly clears the foreign
+workspace, feature rows and warm impulses. The per-pair producer identity is
+serialized in **snapshot frame 04**, with package version 0.4.0. Version 0.4 rejects 0.2
+and 0.3 snapshots fail-atomically on reset/restore; preserve their original wheels,
+snapshots and qualification receipts. Construct fresh 0.4 episodes and pin the
+actual binary/build hash rather than migrating an old snapshot.
+
+Scoped Linux aarch64 CPython 3.12 evidence:
+
+* The same 40-piece pose reconstruction above, with the loader's default zero
+  velocities, now generates 4.107582 µm for static pair (0,1). Whole-scene first
+  solve peak is 21.8435 µm from another pair, not the old 30.319663 mm artifact.
+  Body 1's first-step origin change is 0.09232 µm and angular change
+  1.05346e-5 rad, rather than the old 62.38 µm upward/rotation kick. This is
+  a fresh cold-start test, **not** a restore of the old captured velocity/cache
+  state. A new same-build 0.4 snapshot continues exactly for 15 native ticks.
+* The exact one-body proxy fixture checks contact normals, reference/incident
+  witnesses, signed gaps, multi-point support, the same projection producer,
+  explicit escape and deeper translation controls. Separate tests check finite
+  face clipping, one-to-one warm tracking, producer-switch invalidation,
+  unsupported curved/edge identity and compound voids.
+* A typed support fixture sticks under a 40° gravity load, slides under 50°,
+  and releases a prior static hold after switching to the above-cone 50° load.
+  This is load-driven release, not lowering friction: canonical pair friction
+  remains `max(table,body)` (the table's coefficient is 1). The existing
+  independent stick/slide/release solver test remains applicable too.
+* The catalog release-006 3001 manifest, SHA256
+  `cd661da1f68a5bcf841e6746a4875342dcb8886fe6426859398c8f758a978a8d`,
+  uses 61 explicit cells. At the **same** initial z=0.010599999999999998 m
+  (4 mm gap), 1500 ticks and 1 s/0.1 mm motion budget, archived 0.3 reproduces
+  its old failure: 0.56888545 m peak solve depth, about -0.157614 m X/Y drift
+  and 0.075 m late path. The scoped 0.4 replay gives 0.0001202004 m transient
+  impact peak, about 1e-11 m X/Y endpoint drift, 5 µm terminal proxy overlap
+  and both late path/envelope PASS. The impact peak is **not terminal depth**.
+  No part geometry, mass/inertia, placement or grading budget was changed.
+
+Validation includes 27 release Rust tests and an isolated Linux CPython 3.12
+wheel with installed API, settlement/radius, option/inertia rejection,
+self-contact/static-wall, catalog and exact source-repro checks. These are
+targeted regression results, not full-catalog, mixed-pile, grasp,
+clutch, material-accuracy or cross-platform certification. Keep old failed
+rollouts and the separately measured Linux primitive-grasp slip defect open.
+Use `check_source_contacts.py` for the stored pose reconstruction and incompatible
+snapshot/continuation checks; `check_catalog.py --xyz ... --window-s ... --report`
+records explicit catalog-drop inputs and results without changing old receipts.
 
 Legacy APIs are retained unchanged:
 
@@ -638,7 +714,7 @@ Compiled moving-link inertia is also checked against the **actual native arm
 reader**, not just collision/FK agreement. The compiler adapter aggregates
 all bodies welded to each moving link, including visual/noncontact bodies,
 into SI total mass, COM and full COM-centred tensor in that link's frame.
-The low-level 0.3 description requires six `link_inertials` descriptors; Rust
+The low-level 0.3+ description requires six `link_inertials` descriptors; Rust
 compares them to `Arm::load` before constructing a world. This is admission
 evidence only: the solver still uses its established native inertials.
 `src/arm/dynamics.rs::Link::read` still adds the known `camera_mount` payload

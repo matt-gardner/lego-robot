@@ -158,21 +158,23 @@ def check():
           f'freefall/drop/settlement/continuation, typed append, {len(bad)} fail-atomic malformed cases passed')
 
 
-def actual(path):
+def actual(path, xyz=None, window_s=.5, report_path=None):
     text = path.read_text()
     data = json.loads(text)
-    world = World.from_catalog_part(text)
+    world = World.from_catalog_part(text, xyz=xyz)
+    initial_pose = world.poses()[0]
     props = world.body_mass_properties()[0]
     np.testing.assert_allclose(props['mass_kg'], data['inertial']['mass_kg'], rtol=1e-14)
     np.testing.assert_allclose(props['center_of_mass_m'], data['inertial']['center_of_mass_m'], atol=1e-15)
-    world.configure_settlement(.5)
+    world.configure_settlement(window_s)
     shadow = World.restore(world.save())
     peak = world.step(1500)
     shadow.step(1500)
     assert world.poses() == shadow.poses() and world.velocities() == shadow.velocities()
     assert np.isfinite(world.poses()).all() and np.isfinite(world.velocities()).all()
     report = world.settlement(criterion='envelope')
-    print(json.dumps(dict(part_id=data['part_id'], shape_count=len(data['shapes']),
+    result = dict(part_id=data['part_id'], shape_count=len(data['shapes']),
+                          initial_pose=initial_pose, final_pose=world.poses()[0], settlement_window_s=window_s,
                           manifest_sha256=hashlib.sha256(text.encode()).hexdigest(),
                           native_sha256=hashlib.sha256(Path(native.__file__).read_bytes()).hexdigest(),
                           runtime=f'{platform.system()} {platform.machine()} CPython {platform.python_version()}',
@@ -181,14 +183,21 @@ def actual(path):
                           settled=report['settled'], path_status=report['path_status'],
                           envelope_status=report['envelope_status'],
                           worst_path_m=report['worst_path_m'], worst_envelope_m=report['worst_envelope_m'],
-                          physical_scope='same-build arm-free 3s one-body drop, not full catalog or grasp certification')))
+                          solver_methods=world.solver_contact_methods() if hasattr(world, 'solver_contact_methods') else None,
+                          physical_scope='same-build arm-free 3s one-body drop, not full catalog or grasp certification')
+    if report_path:
+        report_path.write_text(json.dumps(result, indent=2, allow_nan=False) + '\n')
+    print(json.dumps(result, allow_nan=False))
     assert report['settled'], 'actual catalog part did not meet explicit 0.1mm envelope budget'
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('manifest', nargs='?', type=Path)
+    parser.add_argument('--xyz', nargs=3, type=float, help='explicit initial world origin in metres')
+    parser.add_argument('--window-s', type=float, default=.5)
+    parser.add_argument('--report', type=Path)
     args = parser.parse_args()
     check()
     if args.manifest:
-        actual(args.manifest)
+        actual(args.manifest, args.xyz, args.window_s, args.report)

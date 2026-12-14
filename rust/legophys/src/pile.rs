@@ -70,6 +70,50 @@ impl Geometry<'_> {
 struct Pair {
     manifolds: Vec<ContactManifold<(), V>>,
     workspace: Option<ContactManifoldsWorkspace>,
+    /// Whether cached witnesses came from the explicit static-face producer.
+    static_face_rows: bool,
+}
+impl Pair {
+    fn update(
+        &mut self,
+        first: &SharedShape,
+        second: &SharedShape,
+        relative: &Isometry3<f64>,
+        legacy_relative: &Isometry3<f32>,
+        static_face_eligible: bool,
+    ) {
+        if static_face_eligible {
+            let old = if self.static_face_rows {
+                self.manifolds.as_slice()
+            } else {
+                &[]
+            };
+            if let Some(rows) = crate::static_manifold::generate(first, second, relative, 0.02, old)
+            {
+                self.manifolds = rows;
+                self.workspace = None;
+                self.static_face_rows = true;
+                return;
+            }
+        }
+        if self.static_face_rows {
+            // Producer switches cannot reinterpret another method's feature IDs,
+            // witnesses, workspace or warm impulses.
+            self.manifolds.clear();
+            self.workspace = None;
+            self.static_face_rows = false;
+        }
+        DefaultQueryDispatcher
+            .contact_manifolds(
+                legacy_relative,
+                first.as_ref(),
+                second.as_ref(),
+                0.02,
+                &mut self.manifolds,
+                &mut self.workspace,
+            )
+            .unwrap();
+    }
 }
 #[cfg(feature = "python")]
 mod python;
@@ -131,6 +175,103 @@ mod checks {
             assert!(drift < 0.01 && depth < 0.01);
         }
     }
+    #[test]
+    fn producer_switch_invalidates_foreign_warm_rows() {
+        let table = SharedShape::cuboid(100., 100., 10.);
+        let shape = SharedShape::cuboid(16., 8., 5.);
+        let pose = Isometry3::translation(0., 0., 15.);
+        let mut pair = Pair::default();
+        pair.update(&table, &shape, &pose, &pose.cast(), true);
+        assert!(pair.static_face_rows && !pair.manifolds.is_empty());
+        for p in &mut pair.manifolds[0].points {
+            p.data = V::repeat(123.);
+        }
+        pair.update(&table, &shape, &pose, &pose.cast(), false);
+        assert!(!pair.static_face_rows);
+        assert!(pair
+            .manifolds
+            .iter()
+            .flat_map(|m| &m.points)
+            .all(|p| p.data == V::zeros()));
+        for m in &mut pair.manifolds {
+            for p in &mut m.points {
+                p.data = V::repeat(456.);
+            }
+        }
+        pair.update(&table, &shape, &pose, &pose.cast(), true);
+        assert!(pair.static_face_rows && pair.workspace.is_none());
+        assert!(pair
+            .manifolds
+            .iter()
+            .flat_map(|m| &m.points)
+            .all(|p| p.data == V::zeros()));
+    }
+
+    #[test]
+    fn typed_static_support_sticks_slides_and_releases_without_attachment() {
+        let trial = |angle: f64, release: bool| {
+            let table = SharedShape::cuboid(1000., 1000., 10.);
+            let shape = SharedShape::cuboid(16., 8., 5.);
+            let mass = shape.mass_properties(1.);
+            let inertia = (mass.reconstruct_inverse_inertia_matrix() * mass.mass()).cast::<f64>();
+            let parts = vec![Part {
+                shape: shape.clone(),
+                center: mass.local_com.cast(),
+                inverse_inertia: inertia,
+                friction: 1.,
+            }];
+            let mut poses = vec![
+                Isometry3::translation(0., 0., -10.),
+                Isometry3::translation(0., 0., 5.),
+            ];
+            let mut bodies: Vec<_> = [0., 1.]
+                .map(|inverse_mass| Body {
+                    velocity: V::zeros(),
+                    spin: V::zeros(),
+                    inverse_mass,
+                    inverse_inertia: M::zeros(),
+                })
+                .into();
+            let mut cache = BTreeMap::new();
+            let mut gravity = 9810. * V::new(angle.sin(), 0., -angle.cos());
+            for tick in 0..200 {
+                if release && tick == 100 {
+                    // Release the prior static hold by exceeding its Coulomb
+                    // load cone. Pair friction is max(table,body), so changing
+                    // only body friction would not make this table frictionless.
+                    let overload = 50f64.to_radians();
+                    gravity = 9810. * V::new(overload.sin(), 0., -overload.cos());
+                }
+                let geometry = Geometry {
+                    table: &table,
+                    shape: &shape,
+                    center: mass.local_com.cast(),
+                    inertia,
+                    parts: &parts,
+                };
+                advance_scene(
+                    &geometry,
+                    &mut poses,
+                    &mut bodies,
+                    &mut cache,
+                    0.002,
+                    gravity,
+                    None,
+                );
+                assert!(cache.get(&(0, 1)).is_some_and(|p| p.static_face_rows));
+                if tick == 99 && release {
+                    assert!(poses[1].translation.x.abs() < 0.01);
+                }
+            }
+            poses[1].translation.x
+        };
+        let stuck = trial(40f64.to_radians(), false);
+        let sliding = trial(50f64.to_radians(), false);
+        let released = trial(40f64.to_radians(), true);
+        println!("typed static face stuck/slide/release {stuck}/{sliding}/{released} mm");
+        assert!(stuck.abs() < 0.01 && sliding > 10. && released > 10.);
+    }
+
     fn trial(x: f64, z: f64, angle: f64, steps: usize) -> (Isometry3<f64>, f64) {
         let table = SharedShape::cuboid(100., 100., 10.);
         let shape = SharedShape::cuboid(16., 8., 5.);
@@ -687,23 +828,21 @@ fn advance_scene(
             }
             let pair_clock = Instant::now();
             let pair = cache.entry((a, b)).or_default();
-            DefaultQueryDispatcher
-                .contact_manifolds(
-                    &transforms[a].inv_mul(&transforms[b]),
-                    shape_at(a).as_ref(),
-                    shape_at(b).as_ref(),
-                    0.02,
-                    &mut pair.manifolds,
-                    &mut pair.workspace,
-                )
-                .unwrap();
-            if robot.as_ref().is_some_and(|(r, _)| !r.legacy)
-                || tube::invalid_axis(
-                    shape_at(a),
-                    shape_at(b),
-                    &transforms[a].inv_mul(&transforms[b]),
-                    &pair.manifolds,
-                )
+            pair.update(
+                shape_at(a),
+                shape_at(b),
+                &poses[a].inv_mul(&poses[b]),
+                &transforms[a].inv_mul(&transforms[b]),
+                a == 0 && !geometry.parts.is_empty(),
+            );
+            if !pair.static_face_rows
+                && (robot.as_ref().is_some_and(|(r, _)| !r.legacy)
+                    || tube::invalid_axis(
+                        shape_at(a),
+                        shape_at(b),
+                        &transforms[a].inv_mul(&transforms[b]),
+                        &pair.manifolds,
+                    ))
             {
                 refresh_deep_pair(
                     shape_at(a),
@@ -887,6 +1026,11 @@ fn advance_scene(
                         let Some((overlap, axis, position)) =
                             (if a == 0 && geometry.parts.is_empty() {
                                 table_overlap(shape_at(0), shape_at(b), &relative)
+                            } else if a == 0 {
+                                crate::static_manifold::deepest(shape_at(a), shape_at(b), &relative)
+                                    .unwrap_or_else(|| {
+                                        deepest_contact(shape_at(a), shape_at(b), &relative)
+                                    })
                             } else {
                                 deepest_contact(shape_at(a), shape_at(b), &relative)
                             })

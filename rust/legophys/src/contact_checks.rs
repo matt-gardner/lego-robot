@@ -82,5 +82,25 @@ fn exact_cold_plate_fixture_has_constructive_micrometre_escape_not_30mm_depth() 
             .abs()
             < 1e-8
     );
-    println!("old manifold={old} mm; SAT={measured} mm; constructive escape={bound} mm");
+    let source = crate::static_manifold::generate(&table, &proxy, &pose, 0.02, &[]).unwrap();
+    assert!(!source.is_empty() && source.iter().map(|m| m.points.len()).sum::<usize>() >= 3);
+    for m in &source {
+        let first = m.subshape_pos1.unwrap_or_default().cast::<f64>();
+        let second = m.subshape_pos2.unwrap_or_default().cast::<f64>();
+        let normal = first.rotation * m.local_n1.cast::<f64>();
+        assert!((normal - V::z()).norm() < 1e-12);
+        for p in &m.points {
+            let p1 = first * p.local_p1.cast::<f64>();
+            let p2 = pose * (second * p.local_p2.cast::<f64>());
+            assert!((p1.z + 3.).abs() < 1e-6);
+            assert!(((p2 - p1).dot(&normal) - p.dist as f64).abs() < 2e-6);
+            assert!(p.dist > -0.005 && p.dist <= 0.02);
+        }
+    }
+    let source_depth = crate::static_manifold::deepest(&table, &proxy, &pose)
+        .unwrap()
+        .unwrap()
+        .0;
+    assert!((source_depth - measured).abs() < 1e-6);
+    println!("old manifold={old} mm; SAT={measured} mm; constructive escape={bound} mm; source={source_depth} mm");
 }
