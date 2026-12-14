@@ -362,6 +362,13 @@ impl World {
     /// Cold geometry query at exactly the current poses, without changing caches.
     /// Negative signed gaps in metres; overlaps only (no positive near contacts).
     fn current_contacts(&self) -> Vec<(usize, usize, f64)> {
+        self.current_contacts_with_methods()
+            .into_iter()
+            .map(|(a, b, gap, _)| (a, b, gap))
+            .collect()
+    }
+    /// Same cold query with explicit algorithm identity; all depths are proxies.
+    fn current_contacts_with_methods(&self) -> Vec<(usize, usize, f64, &'static str)> {
         let shape = |i: usize| {
             if i == 0 {
                 &self.table
@@ -384,13 +391,27 @@ impl World {
                     continue;
                 }
                 let rel = self.poses[a].inv_mul(&self.poses[b]);
-                let hit = if a == 0 && self.parts.is_empty() {
-                    table_overlap(shape(a), shape(b), &rel)
+                let (depth, method) = if a == 0 && self.parts.is_empty() {
+                    (
+                        table_overlap(shape(a), shape(b), &rel).map(|h| h.0),
+                        "benchmark-table-support",
+                    )
+                } else if a == 0 {
+                    match crate::cold_static::depth(shape(a), shape(b), &rel) {
+                        Ok(depth) => (depth, "f64-static-polyhedral-sat"),
+                        Err(()) => (
+                            deepest_contact(shape(a), shape(b), &rel).map(|h| h.0),
+                            "f32-parry-manifold",
+                        ),
+                    }
                 } else {
-                    deepest_contact(shape(a), shape(b), &rel)
+                    (
+                        deepest_contact(shape(a), shape(b), &rel).map(|h| h.0),
+                        "f32-parry-manifold",
+                    )
                 };
-                if let Some((depth, _, _)) = hit {
-                    hits.push((a, b, -depth * 0.001));
+                if let Some(depth) = depth {
+                    hits.push((a, b, -depth * 0.001, method));
                 }
             }
         }
