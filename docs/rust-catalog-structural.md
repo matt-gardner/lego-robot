@@ -31,10 +31,17 @@ dropped upright from 4 mm for 3 seconds. All six pass. New immutable
 `DATA/outputs/rust-catalog-v2/release-005` also reruns the previous eight checked
 parts, retaining the sticker rejection: **14 checked / 15 attempted source-only
 IDs**, spanning **9** of the scan's **33** source-frame geometry families.
-Nothing is inherited as a physical pass from a family member. The remaining
-273 structurally proved entries have not received this release's full checks.
-Of all 19,447 source-only entries, 19,433 are not admitted by this release
-(one explicitly rejected, 19,432 not attempted end-to-end).
+Nothing is inherited as a physical pass from a family member.
+
+A second bounded cohort, immutable **`DATA/outputs/rust-catalog-v2/release-006`**,
+checks six representatives from six **previously untested** family keys, all
+passing. The measured union of releases 005 and 006 is now **20 distinct checked
+source-only IDs**, covering **15 / 33** proved source-frame geometry families.
+There remain **267 / 287** structurally proved entries without end-to-end checks,
+and **18 / 33** families without even a checked representative. Of all 19,447
+source-only entries, 19,427 are not admitted by these two releases (one retained
+sticker rejection and 19,426 not attempted end-to-end). Family membership does
+not turn any of those untested members into physics-qualified parts.
 
 | New representative | Actual source structure | Convex cells | Nominal mass |
 | --- | --- | ---: | ---: |
@@ -44,6 +51,18 @@ Of all 19,447 source-only entries, 19,433 are not admitted by this release
 | `3005pt2` | 1 x 1 printed brick, includes raw non-manifold print edges | 6 | 0.481210 g |
 | `u8002a` | Older 2 x 2 brick source, no underside tube | 9 | 1.32273 g |
 | `6180p01` | Partially studded 4 x 6 plate, 12 studs and 15 hollow tubes | 257 | 3.69450 g |
+
+Release 006 broadens dimensions and stud layouts instead of checking more
+prints of already represented geometry:
+
+| New representative | Actual source structure | Convex cells | Nominal mass |
+| --- | --- | ---: | ---: |
+| `3002p11` | 2 x 3 brick, six studs, two hollow tubes | 43 | 2.04248 g |
+| `302101` | 2 x 3 plate, six studs, two hollow tubes | 43 | 1.06680 g |
+| `3066p01` | 1 x 4 brick, four studs, no underside tubes | 9 | 1.53777 g |
+| `772p01` | Tall 1 x 2 x 2 brick, two studs, no underside tubes | 7 | 1.50432 g |
+| `60235p01` | Braille 2 x 4 brick, three sparse studs, three hollow tubes | 56 | 2.49890 g |
+| `6179p01` | 4 x 4 plate, four studs on one edge, nine hollow tubes | 153 | 2.37306 g |
 
 Each settles with approximately 5 µm terminal tabletop overlap; the separately
 recorded transient solver penetration is approximately 0.1202 mm. Their actual
@@ -162,6 +181,18 @@ PYTHONPATH=src /workspace/lego-catalog-replacement-venv/bin/python scripts/migra
   --part u8002a --part 6180p01 --limit 15 --structural-family --rust-check --preview
 ```
 
+The six-part release 006 uses the same decoder/runtime configuration, a new
+output, and explicit distinct-family IDs (no prior receipt was copied):
+
+```sh
+PYTHONPATH=src /workspace/lego-catalog-replacement-venv/bin/python scripts/migrate_rust_catalog.py \
+  --catalog "$DATA/lego-canonical/pieces/catalog.json" \
+  --solid-root outputs/solid_catalog_sample_v5 \
+  --output "$DATA/outputs/rust-catalog-v2/release-006" \
+  --part 3002p11 --part 302101 --part 3066p01 --part 772p01 \
+  --part 60235p01 --part 6179p01 --limit 6 --structural-family --rust-check --preview
+```
+
 `--limit 0` with the same conversion configuration revalidates staged hashes and
 processes zero new parts. Source/appearance family membership is not permission
 to copy another member's import/drop result. Prefer six explicitly selected
@@ -174,7 +205,7 @@ staged geometry/physics/preview hashes and real Rust 0.4 checks:
 ```sh
 RUST_CATALOG_SOURCE="$DATA/lego-canonical/pieces" \
 RUST_CATALOG_STRUCTURAL_SCAN="$DATA/outputs/rust-catalog-v2/structural-scan-001" \
-RUST_CATALOG_STAGING="$DATA/outputs/rust-catalog-v2/release-005" \
+RUST_CATALOG_STAGING="$DATA/outputs/rust-catalog-v2/release-006" \
 RUST_CATALOG_V1_REFERENCE="$DATA/outputs/rust-catalog-v1/release-007" \
 PYTHONPATH=src /workspace/lego-catalog-replacement-venv/bin/python -m pytest -q \
   tests/test_rust_catalog.py tests/test_rust_catalog_source.py \
