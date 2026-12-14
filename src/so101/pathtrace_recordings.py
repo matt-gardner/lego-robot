@@ -162,7 +162,7 @@ class FrameRenderer:
         mi.set_variant(variant)
         if variant == "llvm_ad_rgb":
             dr.set_thread_count(profile["threads"])
-        if sensor_plugin not in ("perspective", "so101_perspective_reference", "so101_perspective_guarded"):
+        if sensor_plugin not in ("perspective", "so101_perspective_reference", "so101_perspective_guarded", "so101_perspective_packed"):
             raise ValueError(f"Unsupported pathtrace sensor plugin: {sensor_plugin}")
         # Experimental isolated plugins must be explicitly installed on this
         # process's file resolver by the caller. Never replace a stock plugin.

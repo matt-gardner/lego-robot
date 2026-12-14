@@ -25,7 +25,7 @@ def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def build(upstream: Path, output: Path):
+def build(upstream: Path, output: Path, *, candidate="guarded"):
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         raise ValueError("This experimental builder is qualified only for native arm64 Mac")
     if (importlib.metadata.version("mitsuba"), importlib.metadata.version("drjit")) != ("3.9.1", "1.5.0"):
@@ -56,8 +56,9 @@ def build(upstream: Path, output: Path):
         checked[str(relative)] = digest(installed)
     source_wrapper = ROOT / "src/so101/native/guarded_perspective.cpp"
     (output / "plugins").mkdir(parents=True, exist_ok=True)
-    commands, products = [], {}
-    for name in ("reference", "guarded"):
+    commands, products, wrappers = [], {}, {}
+    for name in ("reference", candidate):
+        source_wrapper = ROOT / "src/so101/native" / ("packed_perspective.cpp" if name == "packed" else "guarded_perspective.cpp")
         destination = output / "plugins" / f"so101_perspective_{name}.dylib"
         command = ["clang++", "-std=c++17", "-O3", "-DNDEBUG", "-ffp-contract=fast", "-fno-math-errno", "-fno-trapping-math", "-mcpu=apple-m1", "-fvisibility=hidden", "-dynamiclib",
                    "-Wno-deprecated-declarations", f'-DSO101_UPSTREAM_PERSPECTIVE="{source}"',
@@ -72,10 +73,11 @@ def build(upstream: Path, output: Path):
         subprocess.run(command, check=True)
         commands.append(command)
         products[destination.name] = digest(destination)
+        wrappers[destination.name] = {"path": str(source_wrapper.relative_to(ROOT)), "sha256": digest(source_wrapper)}
     provenance = dict(upstream_commit=commit, upstream_camera_sha256=digest(source),
                       upstream_source=str(source), wheel_versions={p: importlib.metadata.version(p) for p in ("mitsuba", "drjit")},
                       executable=sys.executable, compiler=subprocess.check_output(["clang++", "--version"], text=True),
-                      checked_upstream_headers=checked, commands=commands, products=products,
+                      checked_upstream_headers=checked, commands=commands, products=products, wrapper_sources=wrappers,
                       dependency_pins=dependency_pins, defaults_sha256=digest(defaults / "CMakeLists.txt"),
                       compile_options_provenance="Pinned cmake-defaults lines130-143 (Apple M1) and208-212 (math options); release O3/NDEBUG. No fast-math reassociation.",
                       wheel_compiler_config=(mi_root / "config.py").read_text(),
@@ -91,5 +93,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--upstream", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--candidate", choices=("guarded", "packed"), default="guarded")
     args = parser.parse_args()
-    build(args.upstream, args.output)
+    build(args.upstream, args.output, candidate=args.candidate)

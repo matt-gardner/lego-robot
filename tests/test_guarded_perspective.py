@@ -41,5 +41,5 @@ def test_scalar_camera_exact_controls():
     result = module.check(Path(os.environ["SO101_TEST_GUARDED_PLUGIN_ROOT"]))
     assert result["variant"] == "scalar_rgb"
     assert len(result["cases"]) == 26
-    assert sum(case["pixels"] * case["exact_fields"] for case in result["cases"]) == 16250
+    assert sum(case["pixels"] * case["exact_fields"] for case in result["cases"]) == 18850
     assert result["scaled_camera_rejected"] == 3

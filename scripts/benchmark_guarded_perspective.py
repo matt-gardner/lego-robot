@@ -37,7 +37,7 @@ def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def prepare(source, plugin_root):
+def prepare(source, plugin_root, *, candidate="guarded", warmup_workload=False):
     log = json.loads(source.read_text())
     identity = log["controlled_identity"]
     assert log["status"] == "completed" and len(log["steps"]) == 6
@@ -103,12 +103,15 @@ def prepare(source, plugin_root):
                      native_version="0.4.0", native_sha256=digest(native.__file__),
                      geometry_sha256=geometry, renderer_profile=profile, requests=requests,
                      cpu_camera_checks_sha256=digest(plugin_root / "cpu_camera_checks.json"),
-                     build_identity_sha256=digest(plugin_root / "build_identity.json"),
+                     build_identity_sha256=digest(plugin_root / "build_identity.json"), candidate=candidate,
+                     warmup_workload=warmup_workload,
+                     fresh_image_budget=72 if warmup_workload else 48,
+                     warmup_predeclared="If enabled, BEFORE ABBA warm BOTH arms with2prime+same10fresh requests each; retain all24images and cold-render costs separately. Unchanged16request workload/pass and8per-pass primes; never trim measured firstimages.",
                      backend=identities(), source_files={str(p.relative_to(ROOT)): digest(p) for p in
                          [Path(__file__), ROOT / "scripts/check_guarded_perspective.py", ROOT / "src/so101/pathtrace_recordings.py",
                           ROOT / "src/so101/control_model/live_rust_input.py", ROOT / "src/so101/control_model/rust_online.py",
-                          ROOT / "src/so101/native/guarded_perspective.cpp"]},
-                     acceptance_predeclared={"rays": "Exact same-host installed/reference/guarded rays, differential, projection and response BEFORE images.",
+                          ROOT / "src/so101/native" / f"{candidate}_perspective.cpp"]},
+                     acceptance_predeclared={"rays": "Exact typed/raw same-host installed/reference/selected-candidate rays, differential, projection, response, device world/inverse and scalar bbox BEFORE images.",
                          "input": "All original16 requests/10fresh/6cachehits, exact original qpos/camera/geometry/profile. Fresh tensor hashes checked at stacked dataset consumer boundary.",
                          "images": "Exact uint8 and dataset tensor pair identity reported; any difference prevents exact-input acceptance. No tolerance relaxation or model-action parity claim.",
                          "performance": "Descriptive ABBA two passes per arm; seek >=5% median fullrender AND consumed-tensor pipeline improvement, not callback movement alone.",
@@ -127,28 +130,52 @@ class TimedRenderer(FrameRenderer):
 def run(args, log, sim, requests, preflight):
     import mitsuba as mi
     from PIL import Image
+    job_started = time.perf_counter()
     result = dict(kind="isolated camera render-only ABBA", status="starting", steps=[],
                   optimizer_updates=0, native_steps=0, policy_calls=0, preflight=preflight, passes=[], priming=[])
     path = args.output / "live_input_training.json"
     atomic_json(path, result)
     # This gate may use Metal but emits no images. A failed gate stops the job.
-    result["metal_camera_check"] = camera_check(args.plugin_root, variant="metal_ad_rgb")
+    result["metal_camera_check"] = camera_check(args.plugin_root, variant="metal_ad_rgb", candidate=args.candidate)
     atomic_json(args.output / "metal_camera_checks.json", result["metal_camera_check"])
     mi.file_resolver().prepend(str(args.plugin_root.resolve()))
-    renderers = {mode: TimedRenderer(sim.model, dict(preflight["renderer_profile"]),
-                                    variant="metal_ad_rgb", reuse_meshes=True, sensor_plugin=plugin)
-                 for mode, plugin in (("baseline", "perspective"), ("guarded", "so101_perspective_guarded"))}
+    renderers = {}
+    result["renderer_construction_s"] = {}
+    for mode, plugin in (("baseline", "perspective"), ("candidate", f"so101_perspective_{args.candidate}")):
+        started = time.perf_counter()
+        renderers[mode] = TimedRenderer(sim.model, dict(preflight["renderer_profile"]),
+                                        variant="metal_ad_rgb", reuse_meshes=True, sensor_plugin=plugin)
+        result["renderer_construction_s"][mode] = time.perf_counter() - started
     originals, first_tensors = {}, None
     prime = log["episodes"][1]["observations"][12]
-    for ordinal, mode in enumerate(("baseline", "guarded", "guarded", "baseline")):
+    result["cold_warmup"] = []
+    if args.warmup_workload:
+        for mode, renderer in renderers.items():
+            renderer.update_wall_s = []
+            rows = [("prime0", prime), ("prime1", prime)] + [
+                (f"env{r['env_id']}-frame{r['frame_index']}", r["row"])
+                for r in requests if not r["reused_in_batch"]]
+            for label, row in rows:
+                restore_pose(sim.model, sim.data, row)
+                started = time.perf_counter()
+                pixels = renderer.render(sim.data, row["index"])
+                wall = time.perf_counter() - started
+                filename = f"cold-warmup-{mode}-{label}.png"
+                Image.fromarray(pixels).save(args.output / filename)
+                result["cold_warmup"].append(dict(mode=mode, label=label, render_wall_s=wall,
+                                                  file=filename, rgb_sha256=hashlib.sha256(pixels.tobytes()).hexdigest()))
+        atomic_json(path, result)
+    for ordinal, mode in enumerate(("baseline", "candidate", "candidate", "baseline")):
         renderer = renderers[mode]
         renderer.update_wall_s = []
         for n in range(2):
             restore_pose(sim.model, sim.data, prime)
+            started = time.perf_counter()
             pixels = renderer.render(sim.data, 12)
+            prime_wall = time.perf_counter() - started
             filename = f"pass{ordinal}-{mode}-prime{n}.png"
             Image.fromarray(pixels).save(args.output / filename)
-            result["priming"].append(dict(file=filename, rgb_sha256=hashlib.sha256(pixels.tobytes()).hexdigest()))
+            result["priming"].append(dict(mode=mode, render_wall_s=prime_wall, file=filename, rgb_sha256=hashlib.sha256(pixels.tobytes()).hexdigest()))
         datasets = []
         for env in range(2):
             rows = [dict(row, action=log["episodes"][env]["transitions"][i]["executed_action"])
@@ -231,12 +258,20 @@ def run(args, log, sim, requests, preflight):
     result["timing_summary"] = {}
     for field in ("full_render_s", "parameters_update_api_s", "scene_update_s", "consumed_tensor_pipeline_s"):
         medians = {mode: statistics.median(p[field] for p in result["passes"] if p["mode"] == mode)
-                   for mode in ("baseline", "guarded")}
-        result["timing_summary"][field] = dict(**medians, improvement_fraction=1 - medians["guarded"] / medians["baseline"])
+                   for mode in ("baseline", "candidate")}
+        result["timing_summary"][field] = dict(**medians, improvement_fraction=1 - medians["candidate"] / medians["baseline"])
+    result["cold_plus_warm_core_s"] = {mode: result["renderer_construction_s"][mode] +
+        sum(p["render_wall_s"] for p in result["cold_warmup"] + result["priming"] if p["mode"] == mode) +
+        sum(p["consumed_tensor_pipeline_s"] for p in result["passes"] if p["mode"] == mode)
+        for mode in ("baseline", "candidate")}
+    result["cold_plus_warm_scope"] = "Disjoint constructor +all coldwarmup/perpass-prime renders +both measured tensor pipelines perarm; excludes PNG persistence, ray controls, dataset construction, JSON serialization. Whole job wall separately includes those."
     result["exact_input_acceptance"] = all(p["consumer_exact_first_baseline"] for p in result["passes"])
     result["backend_identities_after"] = identities()
     assert result["backend_identities_after"] == preflight["backend"]
-    result.update(status="completed", scope="40 fresh workload images +8 priming images; 64 history requests with24 original bounded cachehits. Actual live tensor assembly consumption only, zero policy calls, native steps or optimizer updates. Historical cross-host gate remains blocked.")
+    result.update(status="completed", whole_job_s=time.perf_counter() - job_started,
+                  fresh_image_count=40 + len(result["priming"]) + len(result["cold_warmup"]),
+                  scope="40 fresh measured workload images +8 per-pass priming images +explicit frozen optional cold warmup;64 history requests with24 original bounded cachehits. Actual live tensor assembly consumption only, zero policy calls, native steps or optimizer updates. Historical cross-host gate remains blocked.")
+    assert result["fresh_image_count"] == preflight["fresh_image_budget"]
     atomic_json(path, result)
 
 
@@ -247,9 +282,11 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--cpu-only", action="store_true")
     parser.add_argument("--preflight", type=Path)
+    parser.add_argument("--candidate", choices=("guarded", "packed"), default="guarded")
+    parser.add_argument("--warmup-workload", action="store_true")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    log, sim, requests, preflight = prepare(args.source, args.plugin_root)
+    log, sim, requests, preflight = prepare(args.source, args.plugin_root, candidate=args.candidate, warmup_workload=args.warmup_workload)
     if args.cpu_only:
         atomic_json(args.output / "cpu_preflight.json", preflight)
         print(json.dumps({"status": "completed", "requests": len(requests), "native_steps": 0, "renders": 0}))
