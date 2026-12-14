@@ -697,7 +697,14 @@ fn advance_scene(
                     &mut pair.workspace,
                 )
                 .unwrap();
-            if robot.as_ref().is_some_and(|(r, _)| !r.legacy) {
+            if robot.as_ref().is_some_and(|(r, _)| !r.legacy)
+                || tube::invalid_axis(
+                    shape_at(a),
+                    shape_at(b),
+                    &transforms[a].inv_mul(&transforms[b]),
+                    &pair.manifolds,
+                )
+            {
                 refresh_deep_pair(
                     shape_at(a),
                     shape_at(b),

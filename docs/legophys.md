@@ -427,3 +427,19 @@ Exact incident xyz metres and wxyz, in body order:
 0.013117625767436239 0.021066278678054367 0.007764615065928471 -0.312036174058425 -0.5614611173879456 0.7640864249565477 -0.059722482681011824
 -0.009131365368482226 0.00898365316702926 0.004994468215270144 0.629251850033154 -0.6315233138575852 -0.3209260978855001 0.31972934332052194
 ```
+
+Version 2 checks suspicious cylinder/box depths against analytic support
+intervals along the cylinder and box axes. Contradictions invalidate the
+pair workspace and regenerate contacts before measuring or solving; no
+depth is clipped. `check_demo.py` replays the original prefix and requires
+the corrected warm pair to match an isolated cold query at the identical
+pre-step poses. Both now report 0.007819 mm on features 9/4. The first
+depth divergence from `979265a` is exactly tick 1466.
+
+The corrected video reports 4.596 mm at 1.000 s on insertion of 41 against
+39 (wall 1 / tube 5, zero-based). The same depth occurs cold. The fixed
+spawn tape does not guarantee clearance in an independently evolving pile;
+this metric is pre-integration and not an independent material-depth proof.
+Video hold drift/depth 0.00436/0.00619 mm; separate 10 s sampled benchmark
+drift/depth 0.00383/0.00608 mm, 5.30 s wall. Paired upright, matched, and
+solid lifts 65.12/64.94/65.00 mm with 0.04842/0.04385/0.05606 mm slip.

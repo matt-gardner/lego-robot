@@ -52,6 +52,44 @@ fn leaf(shape: &SharedShape, index: u32) -> &SharedShape {
         .map_or(shape, |c| &c.shapes()[index as usize].1)
 }
 
+// The reported penetration cannot exceed the translation that separates
+// the two shapes along any box axis or the cylinder axis.
+pub(crate) fn invalid_axis(
+    first: &SharedShape,
+    second: &SharedShape,
+    relative: &Isometry3<f32>,
+    rows: &[rapier3d::parry::query::ContactManifold<(), super::V>],
+) -> bool {
+    rows.iter().any(|m| {
+        let depth = m.points.iter().map(|p| -p.dist).fold(0., f32::max);
+        if depth <= 0.03 {
+            return false;
+        }
+        let a = leaf(first, m.subshape1);
+        let b = leaf(second, m.subshape2);
+        let local = m.subshape_pos1.unwrap_or_default().inverse()
+            * relative
+            * m.subshape_pos2.unwrap_or_default();
+        let (c, box_shape, pose) = if let (Some(c), Some(s)) = (a.as_cylinder(), b.as_cuboid()) {
+            (c, s, local)
+        } else if let (Some(c), Some(s)) = (b.as_cylinder(), a.as_cuboid()) {
+            (c, s, local.inverse())
+        } else {
+            return false;
+        };
+        let rot = pose.rotation;
+        let y = Vector3::y();
+        [y, rot * Vector3::x(), rot * y, rot * Vector3::z()]
+            .iter()
+            .any(|n| {
+                let extent = c.half_height * n.y.abs()
+                    + c.radius * n.x.hypot(n.z)
+                    + box_shape.half_extents.dot(&(rot.inverse() * n).abs());
+                extent - pose.translation.vector.dot(n).abs() + 0.001 < depth
+            })
+    })
+}
+
 pub(crate) fn mass(shape: &SharedShape) -> rapier3d::parry::mass_properties::MassProperties {
     let mut mass = shape.mass_properties(1.);
     if let Some(c) = shape.as_compound() {

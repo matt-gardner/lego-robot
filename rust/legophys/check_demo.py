@@ -61,8 +61,7 @@ def audit(folder):
     if mixed:
         assert np.isfinite(p).all() and (p[0, :, 2]-hold[0, :, 2]).min() > 0.04
         return
-    tick = int(trace["overlap_mm"].argmax())
-    assert tick == 1466
+    tick = 1466
     world = World.primitive_3001()
     previous = 0
     for e in json.loads(TAPE.read_text())["events"]:
@@ -78,8 +77,15 @@ def audit(folder):
     for row in pair:
         cold.add(row[:3], row[3:])
     cold.step(1)
-    print("warm", world.deepest_feature(6, 16), "cold", cold.deepest_feature(1, 2))
-    print("stud/box separating gap lower bound mm", feature_bound(pair))
+    warm_feature = world.deepest_feature(6, 16)
+    cold_feature = cold.deepest_feature(1, 2)
+    print("warm", warm_feature, "cold", cold_feature)
+    bound = feature_bound(pair)
+    print("stud/box separating gap lower bound mm", bound)
+    assert bound > -0.001
+    assert warm_feature[:2] == cold_feature[:2] == (9, 4)
+    assert abs(warm_feature[2] - cold_feature[2]) < 1e-8
+    assert -1e-5 < warm_feature[2] < 0
     print("poses", pair.tolist())
 
 

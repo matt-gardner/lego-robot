@@ -45,6 +45,8 @@ def capture(out):
     np.savez_compressed(out / "poses.npz", time_s=times, xyz_m_wxyz=poses, overlap_mm=depth)
     drift = np.linalg.norm(poses[2700:, :, :3] - poses[2700, :, :3], axis=2)
     meta = dict(engine="legophys World.primitive_3001", pieces=100,
+                version=2, depth_stage="pre-integration after deep-contact refresh, before position correction",
+                peak_time_s=depth.argmax()/500,
                 collision="5 boxes, 8 cylinders, 3 hollow tubes per brick",
                 source_sha256={f.name: sha256(f.read_bytes()).hexdigest() for f in (MODEL, TAPE)},
                 step_wall_s=elapsed, peak_overlap_mm=depth.max(), hold_overlap_mm=depth[2700:].max(),
