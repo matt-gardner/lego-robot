@@ -587,6 +587,17 @@ five source-derived setup counts, new20/20NUMERIC_ONLY receipt; NO native rerun.
 Current ordinary python population is49PASS17ignored (same49default tests).
 This broader control evidence still authorizes no World/task/runtime adoption.
 
+`GEOMETRY_TORSION_ACTIVE_PLAN.md` (8f9bbda), implementation8fdfca6, extends
+ONLY test algebra with all original torsion-active slide/roll/twist sign triples.
+All33unchanged predecessor packet expectations pass in ONE distinct run:
+21positive original-law/native qualifications+12boundaryrejections, NOT33tasks.
+Each eligible packet evaluates20finite6x6/5x5modes,total65charged units≤256
+(not equal-cost PGS). Both formerlyunsupported torsion-saturated inputs now
+admit one active mode each,native≤1.068e-14. Fivehard real packets retain the
+same spinning root; no target52task repair claim. `GEOMETRY_TORSION_ACTIVE_OUTCOME.md`
+records complete receipts/covariance and current49overlapping ordinary tests/
+18pythonignored. NoWorld/task/runtime/force-qualification inference follows.
+
 ### Opt-in motion-window settlement (0.3)
 
 ```python
