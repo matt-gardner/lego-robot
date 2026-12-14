@@ -101,7 +101,7 @@ are not silently resized/retagged as training RGB. Native jaw loads are solver
 estimates, not measured sensors, and mixed-scene support-force interpretation
 remains unvalidated.
 
-## Side observation and next bounded recovery
+## Side observation and bounded recovery
 
 After grading/stopping, `observation-016-side-contact.png` was rendered from a
 fixed-workspace side camera and actually opened. No physics tick advanced. It
@@ -112,3 +112,66 @@ XYZ lowering at an unsuitable attitude. Any next bounded camera-driven recovery
 must link this failed attempt, retain the same family lineage and record its
 initial source snapshot/reset or continuation explicitly. There is no silent
 clean-success reset and no bulk expansion.
+
+## Actual camera-driven recovery result
+
+The single bounded recovery is `lm-camera-teacher-v1/attempt-002`. It is an
+**explicit continuation at tick 21000**, not a reset. Its source manifest pins
+the unchanged failed attempt; both segments retain the same family. The teacher
+opened the fresh actual side and wrist images before each decision.
+
+The side view showed unequal toe heights, so the teacher selected a small
+`-0.07 rad` local-Y wrist tilt about the fixed fingertip. A new side image
+actually showed the lower toe rise. The teacher then chose a 3 mm approach,
+small separately observed closures, and a 1.5 mm camera-right lateral correction
+when the images showed an off-center pinch. Only the known camera basis converted
+that visually chosen direction to the world-frame skill; no object pose selected
+it. A further small closure was followed by an observed 3 mm diagnostic lift,
+then a 7 mm test lift and 1.2 s hold. Side images showed the part rise with the
+fingers; wrist images showed nearly unchanged finger-relative position. The
+teacher stopped for independent grading rather than declaring success.
+
+There were **9 recovery decisions / 64 new state-action transitions / 6.4 s** of
+additional motor time. The combined untrimmed history has **169 transitions** and
+ends at tick 33800 / 16.9 s. Every transition was checked for continuity, and a
+separate offline same-build replay matched every recorded pre/post state exactly.
+That audit replay is not additional teacher actions or dataset collection.
+
+Independent numerical outcomes, with the original first failure unchanged:
+
+- Limited bilateral **HOLD scope passes**: 2.7955 s continuous hold, 0.1391 mm
+  maximum relative-position slip, 29 bilateral action frames.
+- Measured body-origin rise: **10.5299 mm**.
+- Worst executed cold overlap: **5.10 µm** overall, **1.22 µm** against static
+  geometry, below the unchanged numeric limits.
+- The generic unsupported-lift/full-task grade remains **false** because the
+  support-force interpretation is not validated. There is no admission or
+  teacher-declared full success.
+- The final whole-scene cumulative-motion observer is **false**: 0.3760 mm path
+  and 0.1612 mm envelope versus its separate 0.1 mm budget. The worst path belongs
+  to the gripper arm link, followed by the moving jaw. This evidence is retained
+  verbatim; a relative-hold pass is not falsely called whole-scene settlement.
+- Peak jaw loads are approximately **33.90 / 33.95 N solver estimates**, not
+  measured force sensors or validated hardware contact forces.
+
+Separate factual geometry evidence is in `single-part-support-geometry-v2.json`:
+exact source cells have 9.9806 mm final table clearance, and an all-orientation
+cell-radius bound proves at least 9.5361 mm table gap for every one of the final
+hold's 2400 native ticks. There are no other dynamic pieces. Final native current
+pile/static contacts and cached raw support impulses are empty. This is a
+constructive **table/neighbor geometry** statement, not an unannounced replacement
+of the generic force/lift grade or a general engine certificate.
+
+All original and recovery decisions, inspected image hashes, raw bounded skill
+arguments, actual joint commands, snapshot hashes, rejected intent and final
+outcomes are preserved. `visual-recovery-observations-slideshow.gif` is an actual
+chronological review slideshow (not continuous-time video); its side closeup is
+a declared fixed image crop for review only. Raw full camera images remain the
+actual teacher inputs. The first failed record is never relabelled as successful
+or removed from the denominator.
+
+The wrapper now records requested intent **before** IK/geometric preflight, so
+future rejected skills get immutable zero-motion result/events automatically.
+Continuation also preserves the last commanded grip rather than relaxing it to
+a blocked encoder position; bounded attitude moves have an explicit 0.10 rad
+limit, fresh auxiliary-image hashes and the same full-arm/native-tick guards.
