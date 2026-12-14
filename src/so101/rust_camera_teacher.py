@@ -222,6 +222,14 @@ def act(root: Path, observed_frame: str, skill: str, arguments: dict, reason: st
         with (root/'teacher-events.jsonl').open('a') as stream:stream.write(canonical(rejected)+'\n')
         raise
     if skill=='hold': world.configure_settlement(1.,.0001)
+    release_observer = None
+    if arguments.get('record_release_geometry', False):
+        # Optional heavy FK observer is limited to the prospective v2 producer;
+        # historical scenes/qualifications and the bounded controller are unchanged.
+        from so101.rust_release_observer import ReleaseObserver
+        if scene.get('collection_contract') != 'rust-lm-behavior-trajectories-v2':
+            raise ValueError('release observer requires the new prospective collection contract')
+        release_observer = ReleaseObserver(model, data, scene['mapping'], scene['target_body_name'])
     rows=[];status='completed'
     with (folder/'frames.jsonl').open('x') as stream:
         for index in range(1,intervals+1):
@@ -234,6 +242,8 @@ def act(root: Path, observed_frame: str, skill: str, arguments: dict, reason: st
                     'relative_position_m':relative_position(body,arm),'relative_quaternion_wxyz':relative_quaternion(body,arm),
                     'jaw_loads_n':diag['jaw_loads_n'],'target_z_m':body[2],
                     'max_overlap_m':diag['max_overlap_m'],'max_static_overlap_m':diag['max_static_overlap_m']})
+                if release_observer is not None:
+                    evidence[-1]['release_geometry'] = release_observer.measure(capture_state(world))
                 peak=max(peak,diag['max_overlap_m']);static=max(static,diag['max_static_overlap_m'])
                 if peak>.001 or static>.0003:
                     status='halted_unsafe';break

@@ -345,6 +345,11 @@ def completion(phrase, rows, measurements, destination, visually_confirmed, view
             sustained_geometric_air_gap=bool(sustained and min(measurements['table_gap_m'][i] for i in tail) >= r['air_gap_m']),
             bilateral_solver_contact=bool(relative and bilateral),
             relative_position_stable=bool(relative and slip <= r['relative_slip_m']))
+        native = [e for row in rows if row['post']['time_s'] > times[-1]-r['verification_s']+1e-9
+                  for e in row['diagnostics']['tick_evidence']]
+        checks['native_tick_air_gap_verified'] = (bool(sustained and all(
+            e['release_geometry']['target_table_plane_gap_m'] >= r['air_gap_m'] for e in native))
+            if native and all('release_geometry' in e for e in native) else None)
     elif phrase in ('push', 'place'):
         checks['destination_measured'] = destination is not None
         checks['at_destination'] = (bool(np.linalg.norm(positions[-1, :2]-np.asarray(destination)[:2]) <= r['destination_tolerance_m'])
@@ -356,8 +361,14 @@ def completion(phrase, rows, measurements, destination, visually_confirmed, view
         else:
             checks['started_held_off_table'] = bool(measurements['table_gap_m'][0] >= r['air_gap_m'])
             checks['released_on_table'] = bool(abs(measurements['table_gap_m'][-1]) <= .001)
-            # Missing per-tick independent release/separation evidence must not pass.
-            checks['released_from_both_jaws'] = None
+            # Every native tick in the final verification window needs positive
+            # separation, not merely an absent cold overlap or zero solver load.
+            ticks = [e for row in rows if row['post']['time_s'] > times[-1]-r['verification_s']+1e-9
+                     for e in row['diagnostics']['tick_evidence']]
+            complete = bool(ticks) and all('release_geometry' in e for e in ticks)
+            checks['released_from_both_jaws'] = (bool(sustained and all(
+                min(e['release_geometry']['target_jaw_separation_lower_bounds_m']) >= .001
+                for e in ticks)) if complete else None)
     else:
         raise ValueError('unsupported command')
     status = 'failed' if any(v is False for v in checks.values()) else 'unresolved' if any(v is None for v in checks.values()) else 'success'
