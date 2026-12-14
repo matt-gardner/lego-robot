@@ -68,7 +68,7 @@ def prepare(source):
     return log,sim,requests
 
 
-def count_preflight(log,sim,requests,source):
+def count_preflight(log,sim,requests,source,backend_reference=None):
     model=sim.model
     visible=visible_geoms(model)
     prime=log['episodes'][1]['observations'][12]
@@ -88,7 +88,7 @@ def count_preflight(log,sim,requests,source):
     _,proof=instrument_update(FrameRenderer._update_scene,SceneUpdateProbe(lambda:None))
     mean_update=stats.mean(s['step_seconds'] for s in log['steps'][1:])
     mean_scene=stats.mean(sum(r['scene_update_seconds'] for r in s['render_records']) for s in log['steps'][1:])
-    return dict(kind='CPU scene-update count preflight',status='completed',source=str(source),
+    result=dict(kind='CPU scene-update count preflight',status='completed',source=str(source),
         source_sha256=digest(source),geometry_sha256=log['controlled_identity']['geometry_sha256'],
         renderer_profile=log['controlled_identity']['renderer_profile'],
         renderer_source_sha256=digest(ROOT/'src/so101/pathtrace_recordings.py'),
@@ -99,6 +99,21 @@ def count_preflight(log,sim,requests,source):
             minimum_static_metadata_cost_s=max(.02*mean_update,.10*mean_scene),
             criterion='Static name/material/prefix metadata must be >=2% complete B4 update AND >=10% scene-update wall before proposing its cache. This is a perfect-elimination upper bound, not an expected gain.'),
         scope='CPU compile/FK/count only; zero Metal renders, native steps, model or optimizer calls.')
+    if backend_reference is not None:
+        from so101.control_model.backend_update_probe import identities,instrument_backend,BackendUpdateProbe
+        from mitsuba.python.util import SceneParameters
+        previous=json.loads(backend_reference.read_text())
+        assert previous['status']=='completed'
+        assert previous['preflight']['requests']==requests
+        assert previous['preflight']['renderer_profile']==result['renderer_profile']
+        _,backend_proof=instrument_backend(SceneParameters.update,BackendUpdateProbe())
+        result['backend']=dict(identities=identities(),AST_proof=backend_proof,
+            probe_source_sha256=digest(ROOT/'src/so101/control_model/backend_update_probe.py'),
+            previous_render_source=str(backend_reference),previous_render_sha256=digest(backend_reference),
+            reference_parameters_update_s=previous['passes'][1]['scene_update_probe']['stages']['mitsuba_parameters_update']['inclusive_s'],
+            hypothesis_predeclared='Bottom-up parameters_changed callbacks own >=50% of measured complete parameters.update wall; falsified if callback wall fraction <0.5. Other API buckets remain separately measured, not reclassified as BVH kernels.',
+            callback_dominance_threshold_fraction=.5)
+    return result
 
 
 def metal(log,sim,requests,args,preflight):
@@ -114,6 +129,9 @@ def metal(log,sim,requests,args,preflight):
             'src/so101/control_model/scene_update_probe.py':digest(ROOT/'src/so101/control_model/scene_update_probe.py'),
             'src/so101/pathtrace_recordings.py':digest(ROOT/'src/so101/pathtrace_recordings.py'),
             'src/so101/control_model/live_rust_input.py':digest(ROOT/'src/so101/control_model/live_rust_input.py')})
+    if args.backend_detail:
+        result['backend_detail']=True
+        result['source_sha256']['src/so101/control_model/backend_update_probe.py']=digest(ROOT/'src/so101/control_model/backend_update_probe.py')
     path=args.output/'live_input_training.json'
     atomic_json(path,result)
     started=time.perf_counter()
@@ -164,10 +182,16 @@ def metal(log,sim,requests,args,preflight):
             assert cv2.imwrite(str(args.output/item['file']),pixels[:,:,::-1])
             return pixels
         renderer.render=observed
-        from contextlib import nullcontext
+        from contextlib import ExitStack
+        backend_probe=None
         try:
-            with probe.apply(renderer) if pass_name=='instrumented' else nullcontext(None) as proof:
-                record['AST_proof']=proof
+            with ExitStack() as stack:
+                if pass_name=='instrumented':
+                    if args.backend_detail:
+                        from so101.control_model.backend_update_probe import BackendUpdateProbe
+                        backend_probe=BackendUpdateProbe()
+                        record['backend_AST_proof']=stack.enter_context(backend_probe.apply(renderer.scene_parameters))
+                    record['AST_proof']=stack.enter_context(probe.apply(renderer))
                 for request in requests:
                     current.update(request)
                     dataset=datasets[request['env_id']]
@@ -180,9 +204,16 @@ def metal(log,sim,requests,args,preflight):
                 assert len(record['renders'])==10
         finally: renderer.render=original_render
         if pass_name=='instrumented': record['scene_update_probe']=probe.snapshot()
+        if backend_probe is not None:record['backend_update_probe']=backend_probe.snapshot()
         result['passes'].append(record)
         atomic_json(path,result)
         print(json.dumps(dict(render_pass=pass_name,fresh_images=len(record['renders']),optimizer_updates=0)),flush=True)
+    if args.backend_detail:
+        from so101.control_model.backend_update_probe import identities
+        pin_start=time.perf_counter()
+        result['backend_identities_after']=identities()
+        result['backend_post_identity_hash_s']=time.perf_counter()-pin_start
+        assert result['backend_identities_after']==preflight['backend']['identities']
     result.update(status='completed',total_seconds=time.perf_counter()-started,
         scope='One render-only job, 20 actual last-B4 fresh renders +3 explicit priming renders;16 history requests/pass with6 original bounded cache hits. No policy/optimizer/native dynamics, no RGB substitution. Added sync is diagnostic, not optimization.')
     atomic_json(path,result)
@@ -195,13 +226,16 @@ def main():
     p.add_argument('--output',type=Path,required=True)
     p.add_argument('--cpu-only',action='store_true')
     p.add_argument('--preflight',type=Path)
+    p.add_argument('--backend-detail',action='store_true')
+    p.add_argument('--backend-reference',type=Path)
     args=p.parse_args()
+    if args.backend_detail != bool(args.backend_reference):raise ValueError('Backend diagnostic needs explicit prior-render reference')
     if not args.output.resolve().is_relative_to(ROOT/'outputs'):raise ValueError('Use own output subdirectory')
     args.output.mkdir(parents=True,exist_ok=False)
     with patch.object(mj,'mj_step',side_effect=AssertionError('MuJoCo dynamics forbidden')):
         log,sim,requests=prepare(args.source)
         try:
-            preflight=count_preflight(log,sim,requests,args.source)
+            preflight=count_preflight(log,sim,requests,args.source,args.backend_reference)
             atomic_json(args.output/'preflight.json',preflight)
             if args.cpu_only:
                 print(json.dumps({k:v for k,v in preflight.items() if k not in ('requests','geometry_sha256')},indent=2))
