@@ -44,7 +44,7 @@ fn deepest_contact(
     use rapier3d::parry::query::{
         ContactManifold, DefaultQueryDispatcher, PersistentQueryDispatcher,
     };
-    let mut manifolds = Vec::<ContactManifold<(), ()>>::new();
+    let mut manifolds = Vec::<ContactManifold<(), V>>::new();
     DefaultQueryDispatcher
         .contact_manifolds(
             &relative.cast(),
@@ -55,6 +55,7 @@ fn deepest_contact(
             &mut None,
         )
         .unwrap();
+    tube::refine(first, second, &relative.cast(), 0., &mut manifolds);
     let mut result = None;
     let mut deepest = 0.;
     for m in manifolds {

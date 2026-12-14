@@ -8,6 +8,10 @@ fn numbers(s: &str) -> Vec<f32> {
 }
 
 fn main() {
+    if std::env::args().any(|v| v == "--primitives") {
+        let tape = serde_json::from_str(&fs::read_to_string("drops.json").unwrap()).unwrap();
+        return legophys::pile::replay(legophys::tube::brick(), tape);
+    }
     let xml = fs::read_to_string("model.xml").unwrap();
     let doc = roxmltree::Document::parse(&xml).unwrap();
     let parts: Vec<_> = doc

@@ -257,3 +257,29 @@ by a plane tangent to the bore. A finite search (12 directions plus local
 refinement) approximates the union; this is a single witness, not a
 certified global depth or a full resting manifold. `Tube::parallel`
 computes the analytic parallel-stud gap, including diagonal rim separation.
+
+### Primitive benchmark (experimental, not qualified for grasping)
+
+Run `legophys --primitives` from `outputs/solid_brick_v1/after-100`, optionally
+adding `--pick PATH_TO_SO101_XML` and `--original`. This mode embeds the
+16-shape export, subtracts bore mass and inertia and refines Parry's outer
+cylinder contacts before solving. Near-flat box faces get up to eight
+ring points. Parallel sides get two axial endpoints, repeated at four
+azimuths for a centered stud. This is specific to the 3001 layout (indices
+5 through 7), not a general MJCF tube importer. The initial outer-cylinder
+manifold is still required, so this does not certify all possible contacts.
+
+Seven release library tests passed. `ring_and_seated_hold` checks a dynamic
+3001 supported only by its three tube ends on a narrow fixed plate, then
+on the same plate with three nominal zero-clearance studs. Maximum translation
+plus 20 mm times rotation over all 5000 steps: 0.0000651 and 0.00000209 mm;
+peak depth 0.00000572 and 0.000000954 mm respectively.
+
+Four concurrent single-thread runs: 5.4 s drop/settle and 10 s hold took
+2.77 + 5.59 s for primitives versus 5.18 + 7.97 s for 61 solids.
+Maximum sampled hold drift/depth (mm) 0.011745/0.010634 vs 9.27e-9/0.005.
+Original approach blocked (0.952 mm lift, arm/pile 0.02995/0.02520 mm,
+11.33 s wall). Previously screened approach failed on the new pile:
+0.651 mm lift, no terminal grip, arm/pile 0.06081/0.03495 mm,
+11.34 s wall. Worst contact moving jaw against brick 94 at 0.892 s.
+The assertion is retained; relative displacement without grasp is not slip.

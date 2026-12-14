@@ -1,5 +1,161 @@
 //! Annulus narrow phase in Parry's cylinder frame (Y axial, millimetres).
 use rapier3d::na::{Isometry3, Point3, Vector3};
+use rapier3d::parry::shape::SharedShape;
+
+pub fn brick() -> SharedShape {
+    use rapier3d::na::{Quaternion, Translation3, UnitQuaternion};
+    let doc = roxmltree::Document::parse(include_str!("../primitives-3001/model.xml")).unwrap();
+    let mut parts = Vec::new();
+    for g in doc.descendants().filter(|g| g.has_tag_name("geom")) {
+        let values = |key| {
+            g.attribute(key)
+                .unwrap()
+                .split_whitespace()
+                .map(|s| s.parse::<f32>().unwrap())
+                .collect::<Vec<_>>()
+        };
+        let p = Vector3::from_column_slice(&values("pos")) * 1000.;
+        let s = values("size")
+            .into_iter()
+            .map(|v| v * 1000.)
+            .collect::<Vec<_>>();
+        let (rot, shape) = match g.attribute("type").unwrap() {
+            "box" => {
+                let q = values("quat");
+                (
+                    UnitQuaternion::new_normalize(Quaternion::new(q[0], q[1], q[2], q[3])),
+                    SharedShape::cuboid(s[0], s[1], s[2]),
+                )
+            }
+            "cylinder" => {
+                assert_eq!(values("zaxis"), [0., 0., 1.]);
+                if g.attribute("user").is_some() {
+                    assert_eq!(values("user"), [0.0024]);
+                    assert!((5..8).contains(&parts.len()));
+                }
+                (
+                    UnitQuaternion::from_scaled_axis(Vector3::x() * std::f32::consts::FRAC_PI_2),
+                    SharedShape::cylinder(s[1], s[0]),
+                )
+            }
+            _ => panic!("unexpected 3001 geometry"),
+        };
+        parts.push((Isometry3::from_parts(Translation3::from(p), rot), shape));
+    }
+    assert_eq!(parts.len(), 16);
+    SharedShape::compound(parts)
+}
+
+fn leaf(shape: &SharedShape, index: u32) -> &SharedShape {
+    shape
+        .as_compound()
+        .map_or(shape, |c| &c.shapes()[index as usize].1)
+}
+
+pub(crate) fn mass(shape: &SharedShape) -> rapier3d::parry::mass_properties::MassProperties {
+    let mut mass = shape.mass_properties(1.);
+    if let Some(c) = shape.as_compound() {
+        for (index, (pose, _)) in c.shapes().iter().enumerate() {
+            if let Some(t) = tube(shape, index as u32) {
+                mass -= SharedShape::cylinder(t.outer.half_height, t.bore as f32)
+                    .mass_properties(1.)
+                    .transform_by(pose);
+            }
+        }
+    }
+    mass
+}
+
+fn tube(shape: &SharedShape, index: u32) -> Option<Tube> {
+    if !(5..8).contains(&index) || shape.as_compound()?.shapes().len() != 16 {
+        return None;
+    }
+    let outer = *leaf(shape, index).as_cylinder()?;
+    if (outer.radius - 3.2).abs() > 1e-5 || (outer.half_height - 4.).abs() > 1e-5 {
+        return None;
+    }
+    Some(Tube {
+        outer,
+        bore: 2.4f32 as f64,
+    })
+}
+
+pub(crate) fn refine(
+    first: &SharedShape,
+    second: &SharedShape,
+    relative: &Isometry3<f32>,
+    margin: f32,
+    manifolds: &mut Vec<rapier3d::parry::query::ContactManifold<(), super::V>>,
+) {
+    use rapier3d::parry::{query::TrackedContact, shape::PackedFeatureId};
+    let mut extra = Vec::new();
+    for m in manifolds.iter_mut() {
+        if m.points.is_empty() {
+            continue;
+        }
+        let a = tube(first, m.subshape1);
+        let b = tube(second, m.subshape2);
+        let (t, other, swap) = match (a, b) {
+            (Some(t), _) => (t, leaf(second, m.subshape2), false),
+            (None, Some(t)) => (t, leaf(first, m.subshape1), true),
+            _ => continue,
+        };
+        let local = m.subshape_pos1.unwrap_or_default().inverse()
+            * relative
+            * m.subshape_pos2.unwrap_or_default();
+        let pose = if swap { local.inverse() } else { local };
+        let mut contacts = if let Some(c) = other.as_cuboid() {
+            t.ring(&pose, c.half_extents, margin)
+        } else if let Some(c) = other.as_cylinder() {
+            t.lines(&pose, *c, margin)
+        } else {
+            Vec::new()
+        };
+        if contacts.is_empty() {
+            // Keep exact outer cylinder manifolds when the bore is irrelevant.
+            let rim = m.points.iter().all(|p| {
+                let v = if swap { p.local_p2 } else { p.local_p1 };
+                v.x.hypot(v.z) >= t.bore as f32 + 0.001
+            });
+            if rim {
+                continue;
+            }
+            contacts.extend(t.tilted(&pose, other.as_support_map().unwrap(), margin));
+        }
+        let mut old = std::mem::take(&mut m.points);
+        for mut c in contacts {
+            if swap {
+                c.flip();
+            }
+            let mut p = TrackedContact::new(
+                c.point1,
+                c.point2,
+                PackedFeatureId::UNKNOWN,
+                PackedFeatureId::UNKNOWN,
+                c.dist,
+            );
+            if let Some(i) = old
+                .iter()
+                .position(|v| (v.local_p1 - c.point1).norm_squared() < 0.01)
+            {
+                p.data = old.swap_remove(i).data;
+            }
+            if !m.points.is_empty() && m.local_n1.dot(&c.normal1) < 0.99999 {
+                let mut row = m.clone();
+                row.points.clear();
+                row.local_n1 = *c.normal1;
+                row.local_n2 = *c.normal2;
+                row.points.push(p);
+                extra.push(row);
+            } else {
+                m.local_n1 = *c.normal1;
+                m.local_n2 = *c.normal2;
+                m.points.push(p);
+            }
+        }
+    }
+    manifolds.extend(extra);
+}
 use rapier3d::parry::{
     query::{details::contact_support_map_support_map, Contact},
     shape::{Cylinder, SupportMap},
@@ -34,6 +190,86 @@ pub struct Tube {
 }
 
 impl Tube {
+    /// Local ring witnesses and outward normals against a finite box face.
+    pub fn ring(&self, pose: &Isometry3<f32>, half: Vector3<f32>, margin: f32) -> Vec<Contact> {
+        let up = pose.rotation.inverse() * Vector3::y();
+        let i = up.iamax();
+        if up[i].abs() < 0.9999 {
+            return Vec::new();
+        }
+        let sign = pose.translation.y.signum();
+        let mut axis = Vector3::zeros();
+        axis[i] = up[i].signum() * sign;
+        let n = pose.rotation * axis;
+        let mut points = Vec::new();
+        for k in 0..8 {
+            let a = k as f32 * std::f32::consts::FRAC_PI_4;
+            for radius in [self.outer.radius, self.bore as f32] {
+                let p = Point3::new(
+                    radius * a.cos(),
+                    sign * self.outer.half_height,
+                    radius * a.sin(),
+                );
+                let mut q = pose.inverse_transform_point(&p);
+                let gap = -axis.dot(&q.coords) - half[i];
+                q[i] = -axis[i] * half[i];
+                if gap <= margin && (0..3).all(|j| q[j].abs() <= half[j] + 1e-6) {
+                    points.push(Contact::new(
+                        p,
+                        q,
+                        rapier3d::na::Unit::new_normalize(n),
+                        rapier3d::na::Unit::new_unchecked(-axis),
+                        gap,
+                    ));
+                    break;
+                }
+            }
+        }
+        points
+    }
+
+    pub fn lines(&self, pose: &Isometry3<f32>, stud: Cylinder, margin: f32) -> Vec<Contact> {
+        let c = pose.translation.vector;
+        let lo = (-self.outer.half_height).max(c.y - stud.half_height);
+        let hi = self.outer.half_height.min(c.y + stud.half_height);
+        if hi <= lo || (pose.rotation * Vector3::y()).cross(&Vector3::y()).norm() > 1e-5 {
+            return Vec::new();
+        }
+        let radial = Vector3::new(c.x, 0., c.z);
+        let d = radial.norm();
+        let inner = stud.radius <= self.bore as f32 && d < self.bore as f32;
+        let gap = if inner {
+            self.bore as f32 - d - stud.radius
+        } else {
+            d - self.outer.radius - stud.radius
+        };
+        if gap > margin || -gap > hi - lo {
+            return Vec::new();
+        }
+        let mut points = Vec::new();
+        for k in 0..if d < 1e-6 { 4 } else { 1 } {
+            let a = k as f32 * std::f32::consts::FRAC_PI_2;
+            let dir = if d < 1e-6 {
+                Vector3::new(a.cos(), 0., a.sin())
+            } else {
+                radial / d
+            };
+            let n = rapier3d::na::Unit::new_normalize(if inner { -dir } else { dir });
+            for y in [lo, hi] {
+                let p = Point3::from(
+                    dir * if inner {
+                        self.bore as f32
+                    } else {
+                        self.outer.radius
+                    } + Vector3::y() * y,
+                );
+                let q = pose.inverse_transform_point(&(p + *n * gap));
+                points.push(Contact::new(p, q, n, pose.rotation.inverse() * -n, gap));
+            }
+        }
+        points
+    }
+
     /// Search tangent caps at arbitrary attitude, refining the deepest
     /// witness around the bore where finite azimuth sampling leaves gaps.
     pub fn tilted(
@@ -154,4 +390,19 @@ fn seating_and_rims() {
     check(2.4, 5.59, 0., -0.01, Vector3::x());
     check(2.4, 5.9, 5.2, 0.5, Vector3::new(0.6, 0.8, 0.));
     check(2., 0.1, 5.2, 0.5, Vector3::new(-0.6, 0.8, 0.));
+    for slope in [0., 0.001] {
+        let pose = Isometry3::new(Vector3::y() * 5., Vector3::x() * slope);
+        let ring = tube.ring(&pose, Vector3::new(6., 1., 6.), 0.01);
+        assert_eq!(ring.len(), 8);
+        for p in ring {
+            assert!((pose * p.point2 - p.point1 - *p.normal1 * p.dist).norm() < 1e-5);
+        }
+    }
+    let stud = Cylinder::new(0.8, 2.4);
+    assert_eq!(tube.lines(&Isometry3::identity(), stud, 0.01).len(), 8);
+    assert_eq!(
+        tube.lines(&Isometry3::translation(5.6, 0., 0.), stud, 0.01)
+            .len(),
+        2
+    );
 }

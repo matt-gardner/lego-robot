@@ -77,6 +77,60 @@ mod python;
 #[cfg(test)]
 mod checks {
     use super::*;
+    #[test]
+    fn ring_and_seated_hold() {
+        let shape = tube::brick();
+        let mass = tube::mass(&shape);
+        let inertia = (mass.reconstruct_inverse_inertia_matrix() * mass.mass()).cast::<f64>();
+        for seated in [false, true] {
+            // Narrow support clears all shell walls. One centered stud per bore.
+            let mut base = vec![(
+                Isometry3::translation(0., 0., -1.),
+                SharedShape::cuboid(12., 4., 1.),
+            )];
+            if seated {
+                for x in [-8., 0., 8.] {
+                    let mut pose = Isometry3::translation(x, 0., 0.8);
+                    pose.rotation = UnitQuaternion::from_scaled_axis(
+                        Vector3::x() * std::f32::consts::FRAC_PI_2,
+                    );
+                    base.push((pose, SharedShape::cylinder(0.8, 2.4)));
+                }
+            }
+            let table = SharedShape::compound(base);
+            let start = Isometry3::translation(0., 0., 9.6);
+            let mut poses = [Isometry3::identity(), start];
+            let mut bodies = [0., 1.].map(|inverse_mass| Body {
+                velocity: V::zeros(),
+                spin: V::zeros(),
+                inverse_mass,
+                inverse_inertia: M::zeros(),
+            });
+            let mut cache = BTreeMap::new();
+            let mut drift = 0f64;
+            let mut depth = 0f32;
+            for _ in 0..5000 {
+                depth = depth.max(advance(
+                    &table,
+                    &shape,
+                    &mut poses,
+                    &mut bodies,
+                    &mut cache,
+                    mass.local_com.cast(),
+                    inertia,
+                    0.002,
+                    -9810. * V::z(),
+                    None,
+                ));
+                drift = drift.max(
+                    (poses[1].translation.vector - start.translation.vector).norm()
+                        + 20. * poses[1].rotation.angle(),
+                );
+            }
+            println!("seated={seated} 10s motion bound {drift} mm depth {depth} mm");
+            assert!(drift < 0.01 && depth < 0.01);
+        }
+    }
     fn trial(x: f64, z: f64, angle: f64, steps: usize) -> (Isometry3<f64>, f64) {
         let table = SharedShape::cuboid(100., 100., 10.);
         let shape = SharedShape::cuboid(16., 8., 5.);
@@ -161,7 +215,7 @@ fn run(shape: &SharedShape, tape: &Value, push: bool) -> Vec<u64> {
     let mut robot = None;
     let model = std::env::args().skip_while(|s| s != "--pick").nth(1);
     let table = SharedShape::cuboid(400., 400., 10.);
-    let mass = shape.mass_properties(1.);
+    let mass = tube::mass(shape);
     let center = mass.local_com.cast::<f64>();
     let inertia = (mass.reconstruct_inverse_inertia_matrix() * mass.mass()).cast::<f64>();
     let mut poses = vec![Isometry3::<f64>::translation(0., 0., -13.)];
@@ -289,7 +343,11 @@ fn run(shape: &SharedShape, tape: &Value, push: bool) -> Vec<u64> {
         }
         if step == hold + 5000 {
             if let Some(r) = &robot {
-                println!("worst (link, body, subshape, time) {:?}", r.worst);
+                println!(
+                    "worst (link, body, subshape, time) {:?} wall {:?} pile {depth}",
+                    r.worst,
+                    timer.elapsed()
+                );
                 if !r.legacy {
                     assert!(
                         r.depth < 0.05 && depth < 0.05,
@@ -384,6 +442,22 @@ fn table_overlap(
     let mut z = top;
     for (local, part) in shape.as_compound()?.shapes() {
         let pose = relative * local.cast::<f64>();
+        if part.as_convex_polyhedron().is_none() {
+            let dir = pose.rotation.inverse() * (-V::z());
+            let p = pose
+                * part
+                    .as_support_map()?
+                    .local_support_point(&dir.cast())
+                    .cast::<f64>();
+            if p.z < z
+                && p.x.abs() < slab.half_extents.x as f64
+                && p.y.abs() < slab.half_extents.y as f64
+            {
+                z = p.z;
+                best = Some((top - z, V::z(), p));
+            }
+            continue;
+        }
         for vertex in part.as_convex_polyhedron()?.points() {
             let p = pose * vertex.cast::<f64>();
             if p.z < z
@@ -480,6 +554,13 @@ fn advance_scene(
                     &mut pair.workspace,
                 );
             }
+            tube::refine(
+                shape_at(a),
+                shape_at(b),
+                &transforms[a].inv_mul(&transforms[b]),
+                0.02,
+                &mut pair.manifolds,
+            );
             let mut deepest = 0.;
             let mut push = V::zeros();
             for (mi, m) in pair.manifolds.iter_mut().enumerate() {

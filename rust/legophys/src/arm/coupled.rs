@@ -397,6 +397,13 @@ impl Robot {
                         &mut pair.workspace,
                     );
                 }
+                crate::tube::refine(
+                    &self.shapes[i],
+                    geometry.shape(b),
+                    &pair.start.cast(),
+                    margin,
+                    &mut pair.manifolds,
+                );
                 for (mi, m) in pair.manifolds.iter_mut().enumerate() {
                     let local = m.subshape_pos1.unwrap_or_default();
                     let normal =
