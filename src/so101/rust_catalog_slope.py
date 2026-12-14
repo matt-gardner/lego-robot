@@ -427,14 +427,41 @@ def labelled_material_probes(proof):
     return {'status':'passed' if all(r['passed'] for r in rows) else 'failed','probes':rows}
 
 
+def _assert_nominal_rigid_metadata(entry):
+    """Keep physical/material exclusions, without treating printed ink names as substrate.
+
+    This is the existing unmeasured nominal rigid-plastic policy, not material
+    identification. Only an explicit pattern_of print with a Pattern tail may
+    distinguish its physical description prefix from its graphic description.
+    Structural fields/flags always take precedence over that narrow exception.
+    """
+    reason = 'unsupported nonrigid/mixed-material/actual-thickness slope policy'
+    flags = ('assembly','is_assembly','assembled','mixed_material','is_mixed_material',
+             'flexible','is_flexible','nonrigid','is_nonrigid','contains_metal','contains_rubber')
+    if any(entry.get(key) for key in flags):
+        raise UnsupportedPart(reason)
+    if any(entry.get(key) is False for key in ('rigid','is_rigid','rigid_material_supported')):
+        raise UnsupportedPart(reason)
+    blocked = r'(?i)rubber|flexible|non.?rigid|metal|steel|electric|assembly|assembled|shortcut|sticker|tyre|tire|spring|magnet'
+    structural = ' '.join(str(entry.get(key,'')) for key in
+        ('family','ldraw_org','tags','material','materials','material_type','decoration'))
+    if re.search(blocked,structural):
+        raise UnsupportedPart(reason)
+    description = entry.get('description','')
+    relation = entry.get('base_part_relationship')
+    if (entry.get('decoration') == 'print' and isinstance(relation,dict)
+            and relation.get('kind') == 'pattern_of' and re.search(r'(?i)\bpattern\s*$',description)):
+        description = re.split(r'(?i)\s+with\s+',description,maxsplit=1)[0]
+    if re.search(blocked,description):
+        raise UnsupportedPart(reason)
+
+
 def convert_hollow_prism_source(root,entry,*,maximum_samples=43):
     """Explicit new staged path; never borrows canonical XML geometry/physics."""
     part_id = entry['part_id']
     if not re.fullmatch(r'[A-Za-z0-9_.-]+',part_id) or part_id in ('.','..'):
         raise UnsupportedPart('invalid part ID')
-    metadata = ' '.join(str(entry.get(k,'')) for k in ('description','family','ldraw_org','tags','decoration'))
-    if re.search(r'(?i)rubber|flexible|metal|electric|assembly|assembled|sticker|tyre|tire|spring|magnet',metadata):
-        raise UnsupportedPart('unsupported nonrigid/mixed-material/actual-thickness slope policy')
+    _assert_nominal_rigid_metadata(entry)
     proof = prove_slope_source(root,entry)
     geometry = validate_exact_sections(proof['cells'],proof['reference_triangles_ldu'],maximum_samples=maximum_samples)
     probes = labelled_material_probes(proof)
