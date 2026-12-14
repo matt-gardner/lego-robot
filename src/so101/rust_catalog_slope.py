@@ -44,6 +44,10 @@ RECIPE_PINS = {**{p: CONSTRUCTIVE_PRIMITIVES[p] for p in (
     'source/ldraw/parts/3040a.dat': '13ee6a8653934c2286b451b70706fd1ab7d6438ba3d894b8a2b26fa42e50a811',
     'source/ldraw/parts/3678a.dat': '72d80d3923fbc7dadfaa0ea0bc54025a6fd279673b3168b2f38f247487442e15',
     'source/ldraw/parts/s/3678as01.dat': '7887db811e3195d0b530018586daabba91df5e8ad85c1b031f8826d27a7ac3d3',
+    'source/ldraw/parts/3684a.dat': '8288af210cb4a34aa452ce633be16234881a72e78dff894e1110b58280f99cb0',
+    'source/ldraw/parts/s/3684s01.dat': 'e1b120e33a0483acfb0134d1ed07637fb7647a0180ca1b20a05b25d87ce73e00',
+    'source/ldraw/p/stud2.dat': '5ed3702c7d7000bfac2906f12b74ae312c59194a8e3b504952820c826b51c810',
+    'source/ldraw/p/4-4ring2.dat': '6fb38804b1f5e9bee8c0b80caf1397b09454fc58b048dc19045b6f37c8762ab0',
     'source/ldraw/parts/s/3298s01.dat': '6f034691077dfe42a89713261283b27066560bac70001532442172c26cc622db',
     'source/ldraw/parts/3297.dat': 'c0a6c0eb76c4d410bde9d9dc6b30c8335a26ae30a24754e4a9b6dbe859a7696c',
     'source/ldraw/parts/s/3297s01.dat': 'd389018a7547bc874e85aa0e89cbe78d919e42fd011e1d0b94db2f852589fd33',
@@ -90,6 +94,12 @@ NO_SUPPORT_65_2X2_TALL = {'half_width':20,'stud_centres':(-10,10),
     'outer_profile':((0,-10),(44,-30),(48,-30),(48,10),(0,10)),
     'cavity_profiles':(((4,-8),(44,-26),(48,-26),(48,6),(4,6)),),
     'ceiling_segments':((-26,-8,(0,9,20,-124)),(-8,6,(0,1,0,4)))}
+HOLLOW_STUD_75_2X2_TALL = {'half_width':20,'stud_centres':(-10,10),'stud_radii':(6,4),
+    'support_origins':((0,-10),),'support_radii':(8,6),'support_y_bounds':(4,72),
+    'source_support_shell_joins':True,
+    'outer_profile':((0,-10),(68,-30),(72,-30),(72,10),(0,10)),
+    'cavity_profiles':(((4,-8),(67,-26),(72,-26),(72,6),(4,6)),),
+    'ceiling_segments':((-26,-8,(0,2,7,-48)),(-8,6,(0,1,0,4)))}
 ANNULAR_SUPPORT_33_3X2 = {'half_width':20,'stud_centres':(-10,10),
     'support_origins':((0,-10),(0,-30)),'support_radii':(8,6),
     'outer_profile':((0,-10),(20,-50),(24,-50),(24,10),(0,10)),
@@ -414,6 +424,52 @@ def source_profile(root):
     return tuple(reversed(points)) if area < 0 else tuple(points)
 
 
+def _radial_support_blanks(profile,recipe):
+    radius,bore = recipe['support_radii']
+    low,high = recipe.get('support_y_bounds',(4,24))
+    result = []
+    for center,z_origin in _support_origins(recipe):
+        outer = convex_prism([(radius*x+center,radius*z+z_origin) for x,z in profile],low,high,axis=1)
+        if bore:
+            inner = convex_prism([(bore*x+center,bore*z+z_origin) for x,z in profile],low,high,axis=1)
+            result.extend(outer.subtract(inner))
+        else:
+            result.append(outer)
+    return result
+
+
+def _source_support_shell_models(profile,recipe):
+    """Finite raw-positive/shell overlap operands, NOT candidate reference faces.
+
+    This is explicit source-recipe geometry, not a universal Boolean BFC rule.
+    Raw cylindrical primitive sheets can pass through the original shell roof;
+    their source-proved positive-component joins must be bounded in all axes.
+    """
+    width = recipe['half_width']
+    outer = convex_prism(recipe['outer_profile'],-width,width)
+    cavities = [convex_prism(p,4-width,width-4) for p in recipe['cavity_profiles']]
+    shell = disjoint_hollow_polyhedra((outer,),cavities)
+    raw = _radial_support_blanks(profile,recipe)
+    overlaps = [piece for operand in raw for material in shell
+                if (piece := operand.intersect(material)) is not None]
+    return shell,raw,overlaps
+
+
+def _partition_material_at_operands(material,operands):
+    """Volume-preserving finite cuts exposing actual canceled join interfaces."""
+    cells = list(material)
+    for operand in operands:
+        result = []
+        for cell in cells:
+            inside = cell.intersect(operand)
+            if inside is None:
+                result.append(cell)
+            else:
+                result.extend([*cell.subtract(operand),inside])
+        cells = result
+    return cells
+
+
 def proposed_slope_cells(profile,recipe):
     """Independent design hypothesis, accepted only after full source proof."""
     if 'outer_polyhedra' in recipe:
@@ -427,17 +483,7 @@ def proposed_slope_cells(profile,recipe):
         outers = [convex_prism(recipe.get('outer_profile',((0,-10),(20,-30),(24,-30),(24,10),(0,10))),-width,width)]
         cavity_profiles = recipe.get('cavity_profiles',(((4,-10),(20,-26),(24,-26),(24,6),(4,6)),))
         cavities = [convex_prism(profile,4-width,width-4) for profile in cavity_profiles]
-    radius,bore = recipe['support_radii']
-    blanks = []
-    for center,z_origin in _support_origins(recipe):
-        outer_support = convex_prism([(radius*x+center,radius*z+z_origin) for x,z in profile],4,24,axis=1)
-        if bore:
-            inner = convex_prism([(bore*x+center,bore*z+z_origin) for x,z in profile],4,24,axis=1)
-            # Partition annulus into source-facet sectors (never a filled outer
-            # disc). Exact difference is independent of radial triangulation.
-            blanks.extend(outer_support.subtract(inner))
-        else:
-            blanks.append(outer_support)
+    blanks = _radial_support_blanks(profile,recipe)
     # The untrimmed mathematical support blank is not itself source material.
     # Pre-clip it at the actual piecewise roof, including its nonflat bore cap.
     supports = []
@@ -449,8 +495,20 @@ def proposed_slope_cells(profile,recipe):
     if _positive_feature_key(recipe):
         supports.extend(_conforming_positive_union(_positive_components(profile,recipe)))
     cells = disjoint_hollow_polyhedra(outers,cavities,supports)
+    if recipe.get('source_support_shell_joins'):
+        shell,raw,_ = _source_support_shell_models(profile,recipe)
+        cells = [*_partition_material_at_operands(shell,raw),*supports]
+    stud_radius,stud_bore = recipe.get('stud_radii',(6,0))
     for center,z_origin in _stud_origins(recipe):
-        cells.append(convex_prism([(6*x+center,6*z+z_origin) for x,z in profile],-4,0,axis=1))
+        outer_stud = convex_prism([(stud_radius*x+center,stud_radius*z+z_origin) for x,z in profile],-4,0,axis=1)
+        if stud_bore:
+            inner_stud = convex_prism([(stud_bore*x+center,stud_bore*z+z_origin) for x,z in profile],-4,0,axis=1)
+            # Hollow stud2 is open through its own height. Its source-proved
+            # blind floor is the ORIGINAL body roof atY0, never an added cap
+            # atY-4 or an invented bore extending through the shell ceiling.
+            cells.extend(outer_stud.subtract(inner_stud))
+        else:
+            cells.append(outer_stud)
     return cells
 
 
@@ -461,8 +519,16 @@ def proposed_2x1_cells(profile):
 def _source_attachment_regions(profile,recipe):
     """Exact material contact footprints, independent of candidate cell faces."""
     attachments = {plane_key(plane):[] for plane,_ in _ceiling_patches(recipe)}
-    attachments[(0,1,0,0)] = [tuple((6*x+c,F(0),6*z+z_origin) for x,z in profile)
-                               for c,z_origin in _stud_origins(recipe)]
+    stud_radius,stud_bore = recipe.get('stud_radii',(6,0))
+    if stud_bore:
+        stud_footprints = [((stud_radius*x,stud_radius*z),(stud_radius*u,stud_radius*v),
+                            (stud_bore*u,stud_bore*v),(stud_bore*x,stud_bore*z))
+                          for (x,z),(u,v) in zip(profile,(*profile[1:],profile[0]))]
+        attachments[(0,1,0,0)] = [tuple((x+c,F(0),z+z_origin) for x,z in footprint)
+            for c,z_origin in _stud_origins(recipe) for footprint in stud_footprints]
+    else:
+        attachments[(0,1,0,0)] = [tuple((stud_radius*x+c,F(0),stud_radius*z+z_origin) for x,z in profile)
+                                   for c,z_origin in _stud_origins(recipe)]
     radius,bore = recipe['support_radii']
     if bore:
         footprints = [((radius*x,radius*z),(radius*u,radius*v),(bore*u,bore*v),(bore*x,bore*z))
@@ -488,6 +554,11 @@ def _source_attachment_regions(profile,recipe):
         components = _positive_components(profile,recipe)
         planes = tuple(dict.fromkeys(p for c in components for p in c.planes))
         for plane,faces in _feature_sections(components,planes).items():
+            attachments.setdefault(plane,[]).extend(faces)
+    if recipe.get('source_support_shell_joins'):
+        _,raw,overlaps = _source_support_shell_models(profile,recipe)
+        planes = tuple(dict.fromkeys(p for operand in raw for p in operand.planes))
+        for plane,faces in _feature_sections(overlaps,planes).items():
             attachments.setdefault(plane,[]).extend(faces)
     return attachments
 
@@ -582,6 +653,7 @@ def prove_slope_source(root,entry,*,recipe=None):
                   ANNULAR_SUPPORT_2X4 if 'source/ldraw/parts/s/3037s01.dat' in paths else
                   ANNULAR_SUPPORT_2X3 if 'source/ldraw/parts/s/3038s01.dat' in paths else
                   ANNULAR_SUPPORT_2X2 if 'source/ldraw/parts/s/3039s01.dat' in paths else
+                  HOLLOW_STUD_75_2X2_TALL if 'source/ldraw/parts/s/3684s01.dat' in paths else
                   NO_SUPPORT_65_2X2_TALL if 'source/ldraw/parts/s/3678as01.dat' in paths else
                   NO_SUPPORT_2X1 if 'source/ldraw/parts/3040a.dat' in paths else SOLID_SUPPORT_2X1)
     profile = source_profile(root)
@@ -722,6 +794,21 @@ def labelled_material_probes(proof):
             ('right_wall',(18,22,0),True),('front_wall',(0,22,-8),True),
             ('back_wall',(0,22,8),True),('below_part_air',(0,25,0),False),
             ('exterior_air',(22,22,0),False),('back_apex_material',(0,2,9),True)]
+    if proof['recipe'] == HOLLOW_STUD_75_2X2_TALL:
+        witnesses = [('tube_bore_air',(0,50,-10),False),('tube_wall_after_Y39_join',(7,50,-10),True),
+            ('tube_actual_Y72_end',(7,71,-10),True),('below_tall_part_air',(7,73,-10),False),
+            ('no_fake_Y39_bore_cap',(0,40,-10),False),('outside_tube_facet_air',(8.1,50,-10),False),
+            ('finite_shell_join_material',(7.8,6,-9.5),True),('sloped_bore_air',(0,31,-15),False),
+            ('sloped_bore_ceiling_material',(0,27,-15),True),('front_cavity_air',(12,65,-24),False),
+            ('literal_steep_roof_material',(12,40,-20),True),('above_literal_roof_air',(12,30,-20),False),
+            ('left_tall_wall',(-18,50,-15),True),('right_tall_wall',(18,50,-15),True),
+            ('front_wall',(0,70,-28),True),('back_wall',(0,30,8),True)]
+        for center in (-10,10):
+            witnesses.extend([(f'hollow_stud_air_{center}',(center,-2,0),False),
+                (f'stud_annular_wall_{center}',(center+5,-2,0),True),
+                (f'original_blind_floor_{center}',(center,1,0),True),
+                (f'cavity_below_blind_floor_{center}',(center,5,0),False),
+                (f'above_open_stud_air_{center}',(center,-5,0),False)])
     if proof['recipe'] == NO_SUPPORT_65_2X2_TALL:
         witnesses = [('tall_cavity_air',(0,35,0),False),('no_centre_tube_air',(0,47,-10),False),
             ('front_cavity_near_bottom_air',(0,47,-25),False),('below_tall_part_air',(0,49,0),False),
@@ -861,6 +948,13 @@ def convert_hollow_prism_source(root,entry,*,maximum_samples=43):
                 'outer_partition_components':len(proof['recipe'].get('outer_polyhedra',(None,))),
                 'support_origins_xz_ldu':[list(p) for p in _support_origins(proof['recipe'])],
                 'stud_origins_xz_ldu':[list(p) for p in _stud_origins(proof['recipe'])],
+                **({'stud_radii_ldu':list(proof['recipe']['stud_radii']),
+                    'stud_bore_termination':'original_source_body_roof_Y0_blind_floor_retained'}
+                   if 'stud_radii' in proof['recipe'] else {}),
+                **({'support_y_bounds_ldu':list(proof['recipe']['support_y_bounds'])}
+                   if 'support_y_bounds' in proof['recipe'] else {}),
+                **({'raw_support_shell_joins':'finite_exact_positive_operand_shell_intersection_and_actual_cancelled_interfaces'}
+                   if proof['recipe'].get('source_support_shell_joins') else {}),
                 'ceiling_segments_ldu':[[low,high,list(plane)] for low,high,plane in _ceiling_segments(proof['recipe'])],
                 'ceiling_patches_ldu':[{'plane':list(plane),'xz_halfspaces':[list(p) for p in domain]}
                     for plane,domain in _ceiling_patches(proof['recipe'])],
