@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections import Counter
 from contextlib import contextmanager
+from fractions import Fraction
 import hashlib
 import itertools
 import json
@@ -371,7 +372,7 @@ def validate_manifest(part):
 def convert_part(catalog_root, entry, solid_root, *, maximum_samples=43, reconstruction_slice_m=None,
                  source_primitive_material=False, structural_family=False, hollow_shell_family=False,
                  stepped_shell_family=False, underside_pin_family=False, cut_ceiling_family=False,
-                 top_hollow_stud_family=False):
+                 top_hollow_stud_family=False, protruding_tube_family=False):
     part_id = entry["part_id"]
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", part_id) or part_id in (".", ".."):
         raise UnsupportedPart("invalid part ID")
@@ -379,7 +380,8 @@ def convert_part(catalog_root, entry, solid_root, *, maximum_samples=43, reconst
         return convert_source_only(catalog_root, entry, maximum_samples=maximum_samples,
                                    structural_family=structural_family, hollow_shell_family=hollow_shell_family,
                                    stepped_shell_family=stepped_shell_family, underside_pin_family=underside_pin_family,
-                                   cut_ceiling_family=cut_ceiling_family, top_hollow_stud_family=top_hollow_stud_family)
+                                   cut_ceiling_family=cut_ceiling_family, top_hollow_stud_family=top_hollow_stud_family,
+                                   protruding_tube_family=protruding_tube_family)
     solid_root = Path(solid_root)
     source = within(catalog_root, entry.get("mjcf", f"parts/{part_id}/part.xml"))
     if not source.is_file():
@@ -825,6 +827,30 @@ def _closed_shell_triangles(faces):
     return np.asarray(result)
 
 
+def _radial_source_coordinates(profile, feature):
+    """Use raw-token rationals only for the distinct protruding-source path."""
+    exact = feature.get("exact_source_affine")
+    if exact:
+        profile = np.array([[Fraction(v) for v in row] for row in exact["radial_profile_raw_rationals"]], dtype=object)
+        # These integer radii/end levels are the hash-pinned primitive contract,
+        # not values reconstructed from rounded transformed coordinates.
+        outer, inner = (Fraction(int(feature[k])) for k in ("outer_radius_ldu", "inner_radius_ldu"))
+        return profile, outer, inner, (Fraction(-4), Fraction(0))
+    return np.asarray(profile), float(feature["outer_radius_ldu"]), float(feature["inner_radius_ldu"]), (-4., 0.)
+
+
+def _radial_source_transform(local, feature):
+    exact = feature.get("exact_source_affine")
+    if exact:
+        points = np.asarray(local, dtype=object)
+        if not all(isinstance(v, (Fraction, int, np.integer)) for v in points.flat):
+            raise UnsupportedPart("exact source coordinates must originate in raw decimal tokens, not rounded floats")
+        basis = np.array([[Fraction(v) for v in row] for row in exact["basis_m_per_ldu"]], dtype=object)
+        origin = np.array([Fraction(v) for v in exact["origin_m"]], dtype=object)
+        return np.asarray(points @ basis.T+origin, dtype=float)
+    return np.asarray(local) @ np.asarray(feature["basis_m_per_ldu"]).T+np.asarray(feature["origin_m"])
+
+
 def _closed_radial_primitive(profile, feature):
     """Close positive source primitives independently, including attachment cap.
 
@@ -833,8 +859,7 @@ def _closed_radial_primitive(profile, feature):
     idealized circle and not the candidate hulls.
     """
     basis, origin = np.asarray(feature["basis_m_per_ldu"]), np.asarray(feature["origin_m"])
-    outer = float(feature["outer_radius_ldu"])
-    inner = float(feature["inner_radius_ldu"])
+    profile, outer, inner, levels = _radial_source_coordinates(profile, feature)
     count = len(profile)
     triangles = []
 
@@ -843,18 +868,18 @@ def _closed_radial_primitive(profile, feature):
         return np.array([x, height, z])
 
     for i in range(count):
-        a, b = [point(outer, i, y) for y in (-4., 0.)]
-        c, d = [point(outer, i+1, y) for y in (-4., 0.)]
+        a, b = [point(outer, i, y) for y in levels]
+        c, d = [point(outer, i+1, y) for y in levels]
         triangles.extend(([a, b, d], [a, d, c]))
         if inner:
-            e, f = [point(inner, i, y) for y in (-4., 0.)]
-            g, h = [point(inner, i+1, y) for y in (-4., 0.)]
+            e, f = [point(inner, i, y) for y in levels]
+            g, h = [point(inner, i+1, y) for y in levels]
             triangles.extend(([e, g, h], [e, h, f],
                               [a, c, g], [a, g, e], [b, f, h], [b, h, d]))
         else:
-            triangles.extend(([np.array([0., -4., 0.]), a, c],
-                              [np.zeros(3), d, b]))
-    result = np.asarray(triangles) @ basis.T + origin
+            triangles.extend(([np.array([0, -4, 0]), a, c],
+                              [np.zeros(3, dtype=int), d, b]))
+    result = _radial_source_transform(triangles, feature)
     if np.linalg.det(basis) < 0:
         result = result[:, [0, 2, 1]]
     return result
@@ -894,7 +919,7 @@ def _solid_angle_winding(triangles, point):
 
 def source_primitive_reference(catalog_root, entry, *, structural_family=False, hollow_shell_family=False,
                                stepped_shell_family=False, underside_pin_family=False, cut_ceiling_family=False,
-                               top_hollow_stud_family=False):
+                               top_hollow_stud_family=False, protruding_tube_family=False):
     """Closed hollow-shell reference with separately enabled structural grammars.
 
     Recognized positive studs/tubes are closed at their planar attachment;
@@ -916,6 +941,8 @@ def source_primitive_reference(catalog_root, entry, *, structural_family=False, 
         raise UnsupportedPart("cut-ceiling mode requires explicit structural and hollow-shell opt-ins")
     if top_hollow_stud_family and not (structural_family and hollow_shell_family):
         raise UnsupportedPart("top-hollow-stud mode requires explicit structural and hollow-shell opt-ins")
+    if protruding_tube_family and not (structural_family and hollow_shell_family):
+        raise UnsupportedPart("protruding-tube mode requires explicit structural and hollow-shell opt-ins")
     if not structural_family and entry["source"]["sha256"] != CONSTRUCTIVE_ROOTS.get(part_id):
         raise UnsupportedPart("no source-primitive material contract for this part/hash")
     if structural_family and entry.get("mjcf"):
@@ -968,6 +995,8 @@ def source_primitive_reference(catalog_root, entry, *, structural_family=False, 
     for ref in tree["references"]:
         edges[ref["parent"]][ref["line"]] = ref
     features, residual, cavities, outer_walls, open_cavity_walls = [], [], [], [], []
+    exact_source_affine = False
+    exact_cavity_bounds = []
 
     def walk(path, basis, origin, negative=False, chain=()):
         if path in chain:
@@ -979,14 +1008,15 @@ def source_primitive_reference(catalog_root, entry, *, structural_family=False, 
                 raise UnsupportedPart("negative hollow top stud not covered by positive primitive contract" if top_hollow else
                                       "negative underside pin not covered by positive primitive contract" if pin else
                                       "negative stud/tube not covered by positive primitive contract")
-            if (not np.allclose(basis.T @ basis, np.diag(np.diag(basis.T @ basis)), atol=1e-15, rtol=0)
-                    or not np.isclose(np.linalg.norm(basis[:, 0]), np.linalg.norm(basis[:, 2]), atol=1e-12, rtol=0)):
+            numeric_basis = np.asarray(basis, dtype=float)
+            if (not np.allclose(numeric_basis.T @ numeric_basis, np.diag(np.diag(numeric_basis.T @ numeric_basis)), atol=1e-15, rtol=0)
+                    or not np.isclose(np.linalg.norm(numeric_basis[:, 0]), np.linalg.norm(numeric_basis[:, 2]), atol=1e-12, rtol=0)):
                 raise UnsupportedPart("noncircular/sheared radial primitive")
             tube = path.endswith("stud4.dat")
             if len(features) >= 512:
                 raise UnsupportedPart("structural family exceeds 512 radial components")
             feature = {"primitive": path, "primitive_sha256": hashes[path],
-                "basis_m_per_ldu": basis.tolist(), "origin_m": origin.tolist(),
+                "basis_m_per_ldu": numeric_basis.tolist(), "origin_m": np.asarray(origin, dtype=float).tolist(),
                 "outer_radius_ldu": 4. if pin else (8. if tube else 6.),
                 "inner_radius_ldu": 4. if top_hollow else (6. if tube else 0.),
                 "axis_bounds_ldu": [-4., 0.], "closure": "positive closed component; attachment cap at local Y=0"}
@@ -998,35 +1028,52 @@ def source_primitive_reference(catalog_root, entry, *, structural_family=False, 
                     "source_open_bore": True, "source_annular_end_at_local_y": -4.,
                     "bore_floor_contract": "actual source-covered solid roof; no through-roof hole inferred",
                     "attachment_cap_material_region": "faceted_annulus_outer_minus_inner"})
+            if exact_source_affine:
+                feature["exact_source_affine"] = {"basis_m_per_ldu": [[str(v) for v in row] for row in basis],
+                    "origin_m": [str(v) for v in origin], "origin": "original decimal tokens composed exactly before one SI float conversion"}
             features.append(feature)
             return
-        raw_faces = []
+        raw_faces, exact_raw_points = [], []
         for number, line in enumerate((root/path).read_text(encoding="utf-8-sig").splitlines(), 1):
             fields = line.split()
             if not fields:
                 continue
             if fields[0] == "1":
                 ref = edges[path][number]
-                matrix, offset = np.asarray(ref["matrix"]), np.asarray(ref["translation_ldu"])
+                if exact_source_affine:
+                    values = np.array([Fraction(v) for v in fields[2:14]], dtype=object)
+                    matrix, offset = values[3:].reshape(3, 3), values[:3]
+                else:
+                    matrix, offset = np.asarray(ref["matrix"]), np.asarray(ref["translation_ldu"])
                 walk(ref["child"], basis @ matrix, origin+basis @ offset,
                      negative ^ ref["bfc_invertnext"], (*chain, path))
             elif fields[0] in ("3", "4"):
-                points = np.asarray(fields[2:], dtype=float).reshape(-1, 3) @ basis.T + origin
+                coordinates = (np.array([Fraction(v) for v in fields[2:]], dtype=object) if exact_source_affine
+                               else np.asarray(fields[2:], dtype=float))
+                evaluated = coordinates.reshape(-1, 3) @ basis.T + origin
+                if exact_source_affine:
+                    exact_raw_points.extend(evaluated)
+                points = np.asarray(evaluated, dtype=float)
                 raw_faces.extend([points[[0, 1, 2]]] if len(points) == 3 else [points[[0, 1, 2]], points[[0, 2, 3]]])
         if len(residual)+len(raw_faces) > 20000:
             raise UnsupportedPart("structural family exceeds 20000 residual source triangles")
         residual.extend(raw_faces)
+        if exact_source_affine and negative and path in ("source/ldraw/p/box5.dat", STEPPED_WALL_PRIMITIVE[0]):
+            qpoints = np.asarray(exact_raw_points, dtype=object)
+            exact_cavity_bounds.append([[min(qpoints[:, axis]) for axis in range(3)],
+                                        [max(qpoints[:, axis]) for axis in range(3)]])
         if path == "source/ldraw/p/box5.dat" and negative:
             pts = np.vstack(raw_faces)
             cavities.append(np.array([pts.min(0), pts.max(0)]))
         if path == STEPPED_WALL_PRIMITIVE[0] and ((stepped_shell_family and not negative) or (cut_ceiling_family and negative)):
             points = np.vstack(raw_faces)
             bounds = np.array([points.min(0), points.max(0)])
-            axis_aligned = (np.max(abs(basis[:2, 1])) < 1e-12 and np.max(abs(basis[2, [0, 2]])) < 1e-12
+            numeric_basis = np.asarray(basis, dtype=float)
+            axis_aligned = (np.max(abs(numeric_basis[:2, 1])) < 1e-12 and np.max(abs(numeric_basis[2, [0, 2]])) < 1e-12
                 and all(any(np.max(abs(tri[:, axis]-bounds[side, axis])) < 1e-12
                             for axis in (0, 1) for side in (0, 1)) for tri in raw_faces))
             instance = {"primitive": path, "primitive_sha256": hashes[path],
-                "basis_m_per_ldu": basis.tolist(), "origin_m": origin.tolist(),
+                "basis_m_per_ldu": numeric_basis.tolist(), "origin_m": np.asarray(origin, dtype=float).tolist(),
                 "bounds_m": bounds.tolist(), "axis_aligned_vertical": bool(axis_aligned)}
             if negative:
                 instance.update({"source_bfc_inverted": True, "observed_open_ends": True,
@@ -1055,18 +1102,39 @@ def source_primitive_reference(catalog_root, entry, *, structural_family=False, 
     residual = np.asarray(residual)
     outer = np.array([residual.reshape(-1, 3).min(0), residual.reshape(-1, 3).max(0)])
     cavity = np.asarray(open_cavity_walls[0]["bounds_m"]) if cut_ceiling_used else cavities[0]
+    # Detect only this distinct path, then evaluate ORIGINAL decimal tokens
+    # exactly. Existing nonprotruding recipes retain their old producer verbatim.
+    if protruding_tube_family and any(f["primitive"] == "source/ldraw/p/stud4.dat" and
+            (np.asarray(f["origin_m"])+np.asarray(f["basis_m_per_ldu"]) @ [0., -4., 0.])[2] < outer[0, 2]-1e-12
+            for f in features):
+        exact_source_affine = True
+        features, residual, cavities, outer_walls, open_cavity_walls = [], [], [], [], []
+        walk(entry["source"]["path"], np.array([[int(v)*Fraction(1, 2500) for v in row] for row in FRAME], dtype=object),
+             np.zeros(3, dtype=object))
+        residual = np.asarray(residual)
+        outer = np.array([residual.reshape(-1, 3).min(0), residual.reshape(-1, 3).max(0)])
+        cavity = np.asarray(open_cavity_walls[0]["bounds_m"]) if cut_ceiling_used else cavities[0]
     outer_layers, plain_shell_rejection, cut_ceiling_audit = None, None, None
     profile = np.empty((0, 2))
     if features:
-        profile_points = []
+        profile_points, exact_profile_points = [], []
         for line in (root/"source/ldraw/p/4-4cyli.dat").read_text(encoding="utf-8-sig").splitlines():
             fields = line.split()
             if fields[:1] in (["3"], ["4"]):
                 profile_points.extend(np.asarray(fields[2:], dtype=float).reshape(-1, 3)[:, [0, 2]])
+                if exact_source_affine:
+                    exact_profile_points.extend(tuple(Fraction(v) for v in xyz[[0, 2]]) for xyz in
+                        np.array(fields[2:]).reshape(-1, 3))
         profile = np.unique(profile_points, axis=0)
         profile = profile[np.argsort(np.arctan2(profile[:, 1], profile[:, 0]))]
         if len(profile) != 16:
             raise UnsupportedPart("unsupported source radial facet count")
+        if exact_source_affine:
+            exact_profile = np.array(sorted(set(exact_profile_points)), dtype=object)
+            numeric = np.asarray(exact_profile, dtype=float)
+            exact_profile = exact_profile[np.argsort(np.arctan2(numeric[:, 1], numeric[:, 0]))]
+            for feature in features:
+                feature["exact_source_affine"]["radial_profile_raw_rationals"] = [[str(v) for v in row] for row in exact_profile]
     try:
         faces = _shell_faces(outer, cavity)
         coverage_faces = faces
@@ -1099,11 +1167,24 @@ def source_primitive_reference(catalog_root, entry, *, structural_family=False, 
                                   "constructive stud/tube axial direction is not body Z")
         top_hollow = feature.get("role") == "top_hollow_stud"
         tube = bool(feature["inner_radius_ldu"]) and not top_hollow
+        if exact_source_affine and tube:
+            if len(exact_cavity_bounds) != 1 or Fraction(feature["exact_source_affine"]["origin_m"][2]) != exact_cavity_bounds[0][1][2]:
+                raise UnsupportedPart("protruding source tube has a non-equivalent exact decimal ceiling attachment")
         if abs(origin[2]-(cavity[1, 2] if tube or pin else outer[1, 2])) > 1e-12:
             raise UnsupportedPart("constructive primitive does not attach to its shell plane")
-        end = origin+basis @ [0., -4., 0.]
+        end = (_radial_source_transform([[0, -4, 0]], feature)[0] if feature.get("exact_source_affine")
+               else origin+basis @ [0., -4., 0.])
         if tube and abs(end[2]-outer[0, 2]) > 1e-12:
-            raise UnsupportedPart("tube does not terminate at the open underside")
+            if not (protruding_tube_family and feature["primitive"] == "source/ldraw/p/stud4.dat"
+                    and end[2] < outer[0, 2]-1e-12):
+                raise UnsupportedPart("tube does not terminate at the open underside")
+            # Preserve the actual positive source primitive's complete length.
+            # Its pinned annular end at localY=-4 is real source material, not
+            # a fabricated cap or a replacement support plane at the shell base.
+            feature.update({"role": "protruding_underside_tube", "attachment_surface": "cavity_ceiling",
+                "source_end_local_y_ldu": -4., "source_end_m": end.tolist(),
+                "source_extent_below_shell_base_m": float(outer[0, 2]-end[2]),
+                "source_annular_end_preserved": True, "clamped_or_stretched_to_shell_base": False})
         if pin and not cavity[0, 2]-1e-12 <= end[2] < origin[2]-1e-12:
             raise UnsupportedPart("underside pin must extend down from its ceiling attachment and end inside the cavity")
         if not tube and not pin and end[2] <= outer[1, 2]:
@@ -1142,6 +1223,12 @@ def source_primitive_reference(catalog_root, entry, *, structural_family=False, 
         "observed_open_cavity_walls": open_cavity_walls[0] if cut_ceiling_used else None,
         "source_ceiling_coverage": cut_ceiling_audit,
         "positive_underside_pins": sum(f.get("role") == "underside_pin" for f in features),
+        "protruding_tube_family": protruding_tube_family,
+        "source_coordinate_evaluation": "original_decimal_rationals_then_one_SI_float" if exact_source_affine else "unchanged_legacy_float_affine",
+        "exact_source_cavity_bounds_m": [[[str(v) for v in row] for row in bounds] for bounds in exact_cavity_bounds] if exact_source_affine else None,
+        "positive_protruding_underside_tubes": sum(f.get("role") == "protruding_underside_tube" for f in features),
+        "source_material_bounds_m": [triangles.reshape(-1, 3).min(0).tolist(), triangles.reshape(-1, 3).max(0).tolist()],
+        "placement_bounds_contract": "full material/source component bounds, never shell base or substituted support plane",
         "top_hollow_stud_family": top_hollow_stud_family,
         "positive_top_hollow_studs": sum(f.get("role") == "top_hollow_stud" for f in features),
         "top_hollow_stud_roof_contract": "full actual source-covered roof, including bore floor; no fabricated material" if any(
@@ -1233,17 +1320,16 @@ def constructive_cells(reference):
                 slab([cavity[0, 0], lo, layer[0, 2]], [cavity[1, 0], hi, wall_hi])
     profile = np.asarray(reference["source_radial_profile_xz"])
     for feature in reference["features"]:
-        basis, origin = np.asarray(feature["basis_m_per_ldu"]), np.asarray(feature["origin_m"])
-        outer_r, inner_r = feature["outer_radius_ldu"], feature["inner_radius_ldu"]
+        radial_profile, outer_r, inner_r, levels = _radial_source_coordinates(profile, feature)
         if inner_r:
-            polygons = [np.array([profile[i]*outer_r, profile[(i+1) % len(profile)]*outer_r,
-                                  profile[(i+1) % len(profile)]*inner_r, profile[i]*inner_r])
-                        for i in range(len(profile))]
+            polygons = [np.array([radial_profile[i]*outer_r, radial_profile[(i+1) % len(radial_profile)]*outer_r,
+                                  radial_profile[(i+1) % len(radial_profile)]*inner_r, radial_profile[i]*inner_r])
+                        for i in range(len(radial_profile))]
         else:
-            polygons = [profile*outer_r]
+            polygons = [radial_profile*outer_r]
         for polygon in polygons:
-            local = np.array([[x, y, z] for y in (-4., 0.) for x, z in polygon])
-            cells.append(shape_from_hull(local @ basis.T+origin))
+            local = np.array([[x, y, z] for y in levels for x, z in polygon])
+            cells.append(shape_from_hull(_radial_source_transform(local, feature)))
     return cells
 
 
@@ -1334,6 +1420,22 @@ def source_material_probes(reference, shapes):
                            (f"feature_{index}_pin_wall_negative", origin+basis @ [-feature["outer_radius_ldu"]*.75, -2., .1], True)])
         if tube:
             points.append((f"feature_{index}_bore_air", origin+basis @ [.1, -2., .1], False))
+        if feature.get("role") == "protruding_underside_tube":
+            end = origin+basis @ [0., -4., 0.]
+            extension = outer[0, 2]-end[2]
+            middle_z = (outer[0, 2]+end[2])/2
+            def below_shell(radial, height):
+                point = origin+basis @ [radial, 0., .1]
+                point[2] = height
+                return point
+            points.extend([
+                (f"feature_{index}_protruding_wall_material", below_shell(radius, middle_z), True),
+                (f"feature_{index}_protruding_wall_opposite_material", below_shell(-radius, middle_z), True),
+                (f"feature_{index}_protruding_bore_air", below_shell(.1, middle_z), False),
+                (f"feature_{index}_protruding_exterior_air", below_shell(feature["outer_radius_ldu"]+1., middle_z), False),
+                (f"feature_{index}_near_real_end_wall_material", below_shell(radius, end[2]+extension/10), True),
+                (f"feature_{index}_near_real_end_bore_air", below_shell(.1, end[2]+extension/10), False),
+                (f"feature_{index}_below_real_end_air", below_shell(radius, end[2]-extension/2), False)])
         if feature.get("role") == "top_hollow_stud":
             # Distinct blind top bore: the floor is defended by actual residual
             # roof coverage, not inferred from a primitive name or candidate.
@@ -1407,14 +1509,15 @@ def surface_edge_incidence(triangles):
 
 def convert_source_only(catalog_root, entry, *, maximum_samples=43, structural_family=False, hollow_shell_family=False,
                         stepped_shell_family=False, underside_pin_family=False, cut_ceiling_family=False,
-                        top_hollow_stud_family=False):
+                        top_hollow_stud_family=False, protruding_tube_family=False):
     """Direct source conversion, guarded by source closure/coverage, never alias ID."""
     if (not structural_family and entry["part_id"] not in SOURCE_ONLY_PARTS) or entry.get("mjcf"):
         raise UnsupportedPart("no guarded direct-source recipe for this source-only part")
     reference = source_primitive_reference(catalog_root, entry, structural_family=structural_family,
                                            hollow_shell_family=hollow_shell_family, stepped_shell_family=stepped_shell_family,
                                            underside_pin_family=underside_pin_family, cut_ceiling_family=cut_ceiling_family,
-                                           top_hollow_stud_family=top_hollow_stud_family)
+                                           top_hollow_stud_family=top_hollow_stud_family,
+                                           protruding_tube_family=protruding_tube_family)
     shapes = constructive_cells(reference)
     closure = surface_edge_incidence(reference["triangles"])
     if not closure["all_edges_incident_twice"]:
@@ -1587,6 +1690,8 @@ def structural_family_summary(reference):
         "positive_tubes": sum(bool(f["inner_radius_ldu"]) and f.get("role") != "top_hollow_stud" for f in reference["features"]),
         "positive_underside_pins": sum(f.get("role") == "underside_pin" for f in reference["features"]),
         "positive_top_hollow_studs": sum(f.get("role") == "top_hollow_stud" for f in reference["features"]),
+        "positive_protruding_underside_tubes": sum(f.get("role") == "protruding_underside_tube" for f in reference["features"]),
+        "source_material_bounds_m": reference.get("source_material_bounds_m"),
         "convex_cells": len(cells), "closed_material_components": closure,
         "stepped_shell_used": reference.get("stepped_shell_used", False), "outer_layers_m": reference.get("outer_layers_m"),
         "cut_ceiling_used": reference.get("cut_ceiling_used", False),

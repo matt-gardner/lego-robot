@@ -24,7 +24,7 @@ def arguments(tmp_path):
     return SimpleNamespace(output=tmp_path/"output", catalog=tmp_path/"canonical/catalog.json",
         solid_root=tmp_path/"solids", maximum_samples=43, slice_m=.00005, memory_mb=2048,
         source_primitive_material=False, structural_family=True, hollow_shell_family=True,
-        stepped_shell_family=True, underside_pin_family=False, cut_ceiling_family=False, top_hollow_stud_family=False, timeout_s=.1)
+        stepped_shell_family=True, underside_pin_family=False, cut_ceiling_family=False, top_hollow_stud_family=False, protruding_tube_family=False, timeout_s=.1)
 
 
 @pytest.mark.parametrize("lifecycle", ["nonzero_exit", "timeout_after_response", "clean_rejection"])
