@@ -96,7 +96,28 @@ class RustOnlineLoop:
             raise RuntimeError("Call observe before reading the visual observation")
         return self.pixels.copy()
 
+    def observe_state(self):
+        """CPU nonlearning reset/action parity only; never invent RGB or visual labels.
+
+        Policy image access is deliberately invalidated. This is not a fallback
+        for rendering failures and cannot supply a visual training observation.
+        """
+        started = time.perf_counter()
+        qpos = map_rust_state(self.world, self.sim.model, self.sim.data, self.names)
+        self.sim.data.time = self.world.time
+        self.pixels = None
+        record = {"index": len(self.observations), "tick": self.world.tick,
+                  "physics_time_s": self.world.time, "qpos": qpos.tolist(),
+                  "state": self.state().tolist(),
+                  "state_id": hashlib.sha256(qpos.tobytes()+str(self.world.tick).encode()).hexdigest(),
+                  "observation_scope": "state-only CPU nonlearning check; no visual policy input",
+                  "mapping_seconds": time.perf_counter()-started}
+        self.observations.append(record)
+        return record
+
     def observe(self):
+        if self.renderer is None:
+            raise RuntimeError("RGB observation requires an actual renderer; state-only checks must use observe_state explicitly")
         started = time.perf_counter()
         qpos = map_rust_state(self.world, self.sim.model, self.sim.data, self.names)
         self.sim.data.time = self.world.time
