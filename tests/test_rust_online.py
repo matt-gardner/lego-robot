@@ -104,3 +104,55 @@ def test_advance_uses_bounded_absolute_radians_and_requires_fresh_observation():
     assert result["boundary_correction"] == .25
     with pytest.raises(RuntimeError, match="fresh current Rust observation"):
         loop.advance(np.ones(6))
+
+
+@pytest.fixture
+def entrypoint(monkeypatch):
+    import importlib
+    from pathlib import Path
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]/"scripts"))
+    return importlib.import_module("train_rust_online")
+
+
+def test_entrypoint_existing_output_refusal_preserves_evidence(entrypoint, monkeypatch, tmp_path):
+    monkeypatch.setattr(entrypoint, "__file__", str(tmp_path/"scripts"/"train_rust_online.py"))
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
+    monkeypatch.delenv("PYTORCH_ENABLE_MPS_FALLBACK", raising=False)
+    output = tmp_path/"outputs"/"existing"
+    output.mkdir(parents=True)
+    evidence = output/"live_input_training.json"
+    original = '{"status":"completed","do_not_overwrite":true}'
+    evidence.write_text(original)
+    args = SimpleNamespace(benchmark_only_allow_unadmitted=True, output=output,
+                           decisions=4, eval_decisions=1, samples=64,
+                           output_created_this_process=False)
+    with pytest.raises(FileExistsError):
+        entrypoint.run(args)
+    assert not args.output_created_this_process
+    assert evidence.read_text() == original
+
+
+def test_sampler_telemetry_keeps_normalized_and_denormalized_prediction(entrypoint, monkeypatch):
+    import hashlib
+    pixels = np.arange(18, dtype=np.uint8).reshape(2, 3, 3)
+    image = torch.from_numpy(pixels).permute(2, 0, 1).float()/255
+    prepared = [image.unsqueeze(0)]
+    normalized = torch.tensor([[[1., -2, 3, -4, 5, 6]]])
+    model = SimpleNamespace(sample_actions_entity=lambda *args: (normalized,))
+    controller = SimpleNamespace(
+        command_inputs=lambda *args: (prepared,), images=[pixels],
+        config=SimpleNamespace(history_steps=1), policy=SimpleNamespace(model=model),
+        action_mean=np.asarray([10., 20, 30, 40, 50, 60]),
+        action_std=np.asarray([1., 2, 3, 4, 5, 6]))
+    loop = SimpleNamespace(target="target", observations=[{
+        "image_u8_sha256": hashlib.sha256(pixels.tobytes()).hexdigest()}])
+    monkeypatch.setattr(torch.mps, "synchronize", lambda: None)
+    encoded, telemetry = entrypoint.policy_decision(controller, loop)
+    np.testing.assert_array_equal(encoded, [11, 16, 39, 24, 75, 96])
+    assert telemetry["normalized_policy_prediction"] == [1, -2, 3, -4, 5, 6]
+    assert telemetry["denormalized_policy_target_encoded"] == encoded.tolist()
+    assert telemetry["sampler_image_devices"] == ["cpu"]
+    # Provenance refusal happens before a fake sampler could hide substituted RGB.
+    controller.images = [pixels+1]
+    with pytest.raises(AssertionError, match="history differs"):
+        entrypoint.policy_decision(controller, loop)
