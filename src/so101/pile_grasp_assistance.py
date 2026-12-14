@@ -25,12 +25,21 @@ from so101.pile_task_runtime import (
 from so101.robot_sim import BeamSimulation
 from so101.robot_table_clearance import (
     require_robot_above_table, require_robot_clear_of_obstacles, robot_body_ids,
-    robot_table_clearance,
+    robot_obstacle_penetration, robot_table_clearance,
 )
 
 
 PROFILE = "original-pose-grasp-v1"
 LEVELS = tuple(tick / 20 for tick in range(20))
+APPROACH_YAWS = tuple(float(yaw) for yaw in np.linspace(-np.pi / 2, np.pi / 2, 8, endpoint=False))
+# Positive tilt leans the tool top toward the base, approaching through the pile's open
+# near/far sides; walls bound the pile laterally. Larger backward tilts are unreachable.
+APPROACH_TILTS = (0., .3, .6)
+MAXIMUM_FITTED_APPROACHES = 8
+DESCENT_START = .4
+DESCENT_LENGTH_M = .1
+MAXIMUM_PATH_JOINT_STEP = .35
+FIT_MARGINS_M = (.0003, 0.)
 LOGGER = logging.getLogger(__name__)
 
 
@@ -53,6 +62,10 @@ def robot_pose(original: np.ndarray, closed: np.ndarray, open_limit: float,
     return opened + ((assistance - .8) / .1) * (closed - opened)
 
 
+def descent_levels() -> tuple[float, ...]:
+    return tuple(level for level in LEVELS if DESCENT_START <= level < .8)
+
+
 class GraspConstructor:
     def __init__(self, problem: dict):
         self.problem = problem
@@ -72,7 +85,8 @@ class GraspConstructor:
             for name in ("gripper", "moving_jaw_so101_v1")
         ]
         self.original = None
-
+        self.approach = None
+        self.approach_poses = None
     def put(self, q: np.ndarray) -> None:
         sim = self.sim
         sim.data.qpos[sim.qadr] = q
@@ -153,16 +167,8 @@ class GraspConstructor:
 
         reasons = []
         bounds = (sim.limits[:, 0] + 1e-6, sim.limits[:, 1] - 1e-6)
-        for yaw in (0., np.pi / 2, np.pi / 4, -np.pi / 4):
-            reset_problem(native, problem)
-            try:
-                q = sim.ik(center + [0, 0, .008], yaw, position_tolerance=.001)
-            except RuntimeError as error:
-                if not str(error).startswith("No vertical IK solution"):
-                    raise
-                reasons.append(str(error))
-                continue
-            q[-1] = sim.limits[-1, 0] + .5 * np.ptp(sim.limits[-1])
+        for yaw, tilt, q in self.screened_approaches(problem, center, target, bounds):
+            label = f"yaw {yaw:+.2f} tilt {tilt:.1f}"
 
             def coarse_residual(q):
                 self.put(q)
@@ -174,32 +180,115 @@ class GraspConstructor:
                                 max_nfev=100, ftol=1e-9, xtol=1e-9, gtol=1e-9)
             reference = fit.x.copy()
 
-            def fine_residual(q):
+            def fine_residual(q, margin):
                 self.put(q)
                 forces = target_contact_state(native, task["target_instance_id"])["jaw_normal_forces_n"]
                 blocked = max(0., self.robot_obstacle_depth(target) - .000001)
-                table = max(0., -robot_table_clearance(sim.model, sim.data)["minimum_clearance_m"])
-                return np.r_[gaps() + .0000002, blocked * 10, table * 10,
+                # An inward margin keeps the optimum off the validate() boundaries, which it
+                # can otherwise reach from the infeasible side at sub-micron depth.
+                table = max(0., margin - robot_table_clearance(
+                    sim.model, sim.data)["minimum_clearance_m"])
+                obstacle = max(0., robot_obstacle_penetration(
+                    sim.model, sim.data)["maximum_penetration_m"] - .001 + margin)
+                return np.r_[gaps() + .0000002, blocked * 10, table * 10, obstacle * 10,
                              [max(0., forces.get(name, 0.) - .5) * .00001
                               for name in ("fixed", "moving")],
                              .000001 * (q - reference)]
 
-            fit = least_squares(fine_residual, reference, bounds=bounds, diff_step=1e-5,
-                                max_nfev=100, ftol=1e-12, xtol=1e-12, gtol=1e-12)
-            if not fit.success:
-                reasons.append(f"Static contact fit did not converge: {fit.message}")
-                continue
-            closed = fit.x.copy()
-            try:
-                for level in LEVELS[:-1]:
-                    reset_problem(native, problem)
-                    self.put(robot_pose(original_q, closed, sim.limits[-1, 1], level))
-                    self.validate(task, level)
-            except UnavailableGrasp as error:
-                reasons.append(f"At {level:.2f}: {error}")
-                continue
-            return closed
-        raise UnavailableGrasp("; ".join(reasons))
+            for margin in FIT_MARGINS_M:
+                fit = least_squares(fine_residual, reference, bounds=bounds, diff_step=1e-5,
+                                    max_nfev=100, ftol=1e-12, xtol=1e-12, gtol=1e-12,
+                                    args=(margin,))
+                # Optimizer status is not a safety criterion; validate() is the acceptance gate.
+                closed = fit.x.copy()
+                attempt = f"{label} margin {margin * 1000:.1f}mm"
+                try:
+                    for level in (.9, .85, .8):
+                        reset_problem(native, problem)
+                        self.put(robot_pose(original_q, closed, sim.limits[-1, 1], level))
+                        self.validate(task, level)
+                except UnavailableGrasp as error:
+                    reasons.append(f"{attempt} at {level:.2f}: {error}")
+                    continue
+                paths = {}
+                for path, build in (("joint-interpolation", self.joint_path),
+                                    ("straight-descent", self.descent_path)):
+                    try:
+                        poses = build(problem, original_q, closed)
+                        for level, pose in poses.items():
+                            reset_problem(native, problem)
+                            self.put(pose)
+                            self.validate(task, level)
+                    except UnavailableGrasp as error:
+                        paths[path] = str(error)
+                        continue
+                    self.approach = {"yaw": yaw, "tilt": tilt, "path": path,
+                                     "fit_margin_m": margin}
+                    self.approach_poses = poses
+                    return closed
+                reasons.append(f"{attempt} path: " + "; ".join(f"{k}: {v}" for k, v in paths.items()))
+        raise UnavailableGrasp("; ".join(reasons) or "No reachable approach")
+
+    def screened_approaches(self, problem: dict, center: np.ndarray, target: int,
+                            bounds: tuple[np.ndarray, np.ndarray]) -> list:
+        """IK seeds over the approach set, ordered by open-jaw clearance violation."""
+        sim = self.sim
+        screened = []
+        for tilt in APPROACH_TILTS:
+            for yaw in APPROACH_YAWS:
+                reset_problem(self.native, problem)
+                try:
+                    q = sim.ik(center + [0, 0, .008], yaw, position_tolerance=.001, tilt=tilt)
+                except RuntimeError as error:
+                    if not str(error).startswith("No vertical IK solution"):
+                        raise
+                    continue
+                q[-1] = sim.limits[-1, 1]
+                self.put(q)
+                violation = (robot_obstacle_penetration(sim.model, sim.data)["maximum_penetration_m"]
+                             + max(0., -robot_table_clearance(sim.model, sim.data)["minimum_clearance_m"])
+                             + self.robot_obstacle_depth(target))
+                q[-1] = sim.limits[-1, 0] + .5 * np.ptp(sim.limits[-1])
+                screened.append((violation, tilt, yaw, np.clip(q, *bounds)))
+        screened.sort(key=lambda item: (item[0], item[1]))
+        return [(yaw, tilt, q) for _, tilt, yaw, q in screened[:MAXIMUM_FITTED_APPROACHES]]
+
+    def joint_path(self, problem: dict, original_q: np.ndarray, closed: np.ndarray) -> dict:
+        open_limit = self.sim.limits[-1, 1]
+        return {level: robot_pose(original_q, closed, open_limit, level) for level in LEVELS[:16]}
+
+    def descent_path(self, problem: dict, original_q: np.ndarray, closed: np.ndarray) -> dict:
+        """Joint interpolation to a pre-grasp pose, then a straight tool-axis descent."""
+        sim = self.sim
+        opened = closed.copy()
+        opened[-1] = sim.limits[-1, 1]
+        reset_problem(self.native, problem)
+        self.put(opened)
+        site = sim.data.site_xpos[sim.site].copy()
+        rotation = sim.data.xmat[sim.gripper].reshape(3, 3).copy()
+        arm_bounds = (sim.limits[:5, 0], sim.limits[:5, 1])
+        poses, previous = {}, opened
+        for level in reversed(descent_levels()):
+            goal = site + (.8 - level) / (.8 - DESCENT_START) * DESCENT_LENGTH_M * rotation[:, 2]
+
+            def residual(arm):
+                self.put(np.r_[arm, opened[-1]])
+                return np.r_[sim.data.site_xpos[sim.site] - goal,
+                             .06 * (sim.data.xmat[sim.gripper].reshape(3, 3) - rotation).ravel()]
+
+            fit = least_squares(residual, previous[:5], bounds=arm_bounds, max_nfev=150,
+                                xtol=1e-12, ftol=1e-12, gtol=1e-12)
+            if np.linalg.norm(residual(fit.x)[:3]) > .0005:
+                raise UnavailableGrasp(f"No straight-descent IK at {level:.2f}")
+            if np.abs(fit.x - previous[:5]).max() > MAXIMUM_PATH_JOINT_STEP:
+                raise UnavailableGrasp(f"Straight descent is discontinuous at {level:.2f}")
+            previous = np.r_[fit.x, opened[-1]]
+            poses[level] = previous
+        start = poses[DESCENT_START]
+        for level in LEVELS:
+            if level < DESCENT_START:
+                poses[level] = original_q + (level / DESCENT_START) * (start - original_q)
+        return dict(sorted(poses.items()))
 
     def family(self, task: dict, scene_id: str) -> list[dict]:
         if task["task_type"] != "grasp" or task.get("parent_task_id"):
@@ -218,7 +307,9 @@ class GraspConstructor:
         children = []
         for level in LEVELS:
             reset_problem(native, problem)
-            if level <= .9:
+            if level < .8:
+                self.put(self.approach_poses[level])
+            elif level <= .9:
                 self.put(robot_pose(original_q, closed, sim.limits[-1, 1], level))
             else:
                 height = task["goal"]["lift_m"] * .5
@@ -253,6 +344,7 @@ class GraspConstructor:
                 assistance={"schema_version": 3, "kind": PROFILE, "value": level,
                             "parent_task_id": task["task_id"],
                             "construction": "Independent static reset; no execution or reference trajectory",
+                            "approach": dict(self.approach),
                             **metadata},
                 start={"profile": PROFILE, **metadata},
             )
@@ -281,7 +373,9 @@ def generate(entry: dict, output: Path, *, parents: int = 1,
         "profile": PROFILE, "parent_entry": entry, "generator_sha256": implementation,
         "requested_parent_count": parents, "candidate_parent_ids": [t["task_id"] for t in tasks],
         "levels": list(LEVELS), "grasp_preserves_original_piece_pose": True,
-        "definition": {"0_to_0.8": "linear robot joint-pose interpolation",
+        "definition": {"0_to_0.8": ("linear robot joint-pose interpolation to the open grasp, or "
+                                    "to a pre-grasp pose followed by a straight tool-axis descent "
+                                    "from 0.4 (per-task assistance.approach.path)"),
                        "0.8": "fully open in-place", "0.85": "half jaw closure",
                        "0.9": "bilateral in-place grasp", "0.95": "half original required lift"},
         "robot_table_clearance_sha256": hashlib.sha256(

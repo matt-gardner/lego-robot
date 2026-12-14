@@ -5,9 +5,26 @@ import mujoco
 import numpy as np
 import pytest
 
-from so101.pile_grasp_assistance import GraspConstructor, UnavailableGrasp, robot_pose
+from so101.pile_grasp_assistance import (
+    DESCENT_LENGTH_M, DESCENT_START, LEVELS, GraspConstructor, UnavailableGrasp, descent_levels,
+    robot_pose,
+)
 from so101.pile_task_runtime import PileSimulation, reset_problem
+from so101.robot_sim import BeamSimulation, scene_xml
 from so101.robot_table_clearance import require_robot_above_table
+from so101.sim_skills import MODEL_ROOT
+
+
+@pytest.fixture
+def robot():
+    if not (MODEL_ROOT / "so101.xml").is_file():
+        pytest.skip("pinned robot assets unavailable")
+    sim = BeamSimulation(model=mujoco.MjModel.from_xml_string(scene_xml(MODEL_ROOT)),
+                         render=False, record_images=False, object_names=(), distractor_names=())
+    try:
+        yield sim
+    finally:
+        sim.close()
 
 
 def table_model(*, visual=False):
@@ -106,3 +123,38 @@ def test_open_partial_and_grasped_poses_preserve_arm_alignment():
     np.testing.assert_allclose(robot_pose(original, closed, 1., .4),
                                (original + opened) / 2)
     np.testing.assert_array_equal(robot_pose(original, closed, 1., 0.), original)
+
+
+def test_tilted_ik_leans_tool_axis_toward_base(robot):
+    target = np.array([.22, .04, .03])
+    for tilt in (0., .3, .6):
+        robot.data.qpos[robot.qadr] = robot.ik(target, .4, tilt=tilt)
+        mujoco.mj_forward(robot.model, robot.data)
+        np.testing.assert_allclose(robot.data.site_xpos[robot.site], target, atol=.001)
+        axis = robot.data.xmat[robot.gripper].reshape(3, 3)[:, 2]
+        assert np.arccos(axis[2]) == pytest.approx(tilt, abs=.1)
+        if tilt:
+            assert axis[:2] @ target[:2] < 0
+
+
+def test_straight_descent_retracts_along_tool_axis_before_joint_interpolation(robot, monkeypatch):
+    monkeypatch.setattr("so101.pile_grasp_assistance.reset_problem", lambda *args: None)
+    constructor = GraspConstructor.__new__(GraspConstructor)
+    constructor.sim, constructor.native = robot, None
+    original = robot.data.qpos[robot.qadr].copy()
+    closed = robot.ik(np.array([.22, -.03, .03]), -.3, tilt=.3)
+    closed[-1] = robot.limits[-1, 0]
+    poses = constructor.descent_path({}, original, closed)
+    assert tuple(poses) == LEVELS[:16]
+    constructor.put(robot_pose(original, closed, robot.limits[-1, 1], .8))
+    grasp_site = robot.data.site_xpos[robot.site].copy()
+    rotation = robot.data.xmat[robot.gripper].reshape(3, 3).copy()
+    for level in descent_levels():
+        constructor.put(poses[level])
+        retreat = (.8 - level) / (.8 - DESCENT_START) * DESCENT_LENGTH_M
+        np.testing.assert_allclose(robot.data.site_xpos[robot.site],
+                                   grasp_site + retreat * rotation[:, 2], atol=.0005)
+        np.testing.assert_allclose(robot.data.xmat[robot.gripper].reshape(3, 3), rotation, atol=.02)
+        assert poses[level][-1] == robot.limits[-1, 1]
+    np.testing.assert_array_equal(poses[0.], original)
+    np.testing.assert_allclose(poses[.2], (original + poses[DESCENT_START]) / 2)

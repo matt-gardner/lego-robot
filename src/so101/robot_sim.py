@@ -905,10 +905,16 @@ class BeamSimulation:
 
     def ik(
         self, position: np.ndarray, yaw: float, *, rng=None,
-        position_tolerance: float = .001, rotation_tolerance: float = .10,
+        position_tolerance: float = .001, rotation_tolerance: float = .10, tilt: float = 0.,
     ) -> np.ndarray:
+        """Reach `position` with the tool rotated by `yaw` about vertical.
+
+        A nonzero `tilt` pitches the tool axis by that angle within the vertical plane
+        through the base and target (positive leans the tool top toward the base), the
+        only tilt direction a five-joint arm can reach at an arbitrary yaw.
+        """
         if any(not math.isfinite(value) or value <= 0
-               for value in (position_tolerance, rotation_tolerance)):
+               for value in (position_tolerance, rotation_tolerance)) or not math.isfinite(tilt):
             raise ValueError("IK tolerances must be positive and finite")
         rng = np.random.default_rng(0) if rng is None else rng
         desired = np.array([
@@ -916,6 +922,13 @@ class BeamSimulation:
             [math.sin(yaw), math.cos(yaw), 0],
             [0, 0, 1],
         ])
+        if tilt:
+            radial = math.atan2(position[1], position[0])
+            axis = np.array([-math.sin(radial), math.cos(radial), 0.])
+            pitch = np.empty(9)
+            mujoco.mju_axisAngle2Quat(quaternion := np.empty(4), axis, -tilt)
+            mujoco.mju_quat2Mat(pitch, quaternion)
+            desired = pitch.reshape(3, 3) @ desired
         best = math.inf
         for attempt in range(12):
             self.scratch.qpos[:] = self.data.qpos
