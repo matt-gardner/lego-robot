@@ -35,13 +35,17 @@ Nothing is inherited as a physical pass from a family member.
 
 A second bounded cohort, immutable **`DATA/outputs/rust-catalog-v2/release-006`**,
 checks six representatives from six **previously untested** family keys, all
-passing. The measured union of releases 005 and 006 is now **20 distinct checked
-source-only IDs**, covering **15 / 33** proved source-frame geometry families.
-There remain **267 / 287** structurally proved entries without end-to-end checks,
-and **18 / 33** families without even a checked representative. Of all 19,447
-source-only entries, 19,427 are not admitted by these two releases (one retained
-sticker rejection and 19,426 not attempted end-to-end). Family membership does
-not turn any of those untested members into physics-qualified parts.
+passing. A third bounded cohort, immutable **`v2/release-007`** (not historical
+`v1/release-007`), adds six larger, previously untested physical families. All
+six pass, including the 853-cell 8 x 8 plate and 1,037-cell 10 x 20 brick.
+
+The measured union of **v2 releases 005, 006 and 007** is now **26 distinct
+checked source-only IDs**, covering **21 / 33** proved source-frame geometry
+families. There remain **261 / 287** structurally proved entries without
+end-to-end checks and **12 / 33** families without even a checked representative.
+Of all 19,447 source-only entries, **19,421** are not admitted by these three
+releases (one retained sticker rejection and 19,420 not attempted end-to-end).
+Family membership does not turn any untested member into a physics-qualified part.
 
 | New representative | Actual source structure | Convex cells | Nominal mass |
 | --- | --- | ---: | ---: |
@@ -63,6 +67,26 @@ prints of already represented geometry:
 | `772p01` | Tall 1 x 2 x 2 brick, two studs, no underside tubes | 7 | 1.50432 g |
 | `60235p01` | Braille 2 x 4 brick, three sparse studs, three hollow tubes | 56 | 2.49890 g |
 | `6179p01` | 4 x 4 plate, four studs on one edge, nine hollow tubes | 153 | 2.37306 g |
+
+Release 007 checks larger dimensions and cell populations:
+
+| New representative | Actual expanded source structure | Convex cells | Nominal mass |
+| --- | --- | ---: | ---: |
+| `303223` | 4 x 6 plate, 24 studs, 15 hollow tubes | 269 | 4.05001 g |
+| `383201` | 2 x 10 plate, 20 studs, nine hollow tubes | 169 | 3.44919 g |
+| `4243824` | 4 x 4 plate, 16 studs, nine hollow tubes | 165 | 2.72857 g |
+| `42534` | Actual 41539 source: 8 x 8 plate, 64 studs, 49 hollow tubes | 853 | 10.5773 g |
+| `700` | Actual 700b source: 10 x 20 brick, 200 studs, 52 hollow tubes | 1,037 | 39.7853 g |
+| `92538` | 2 x 10 brick, 20 studs, nine hollow tubes | 169 | 6.27428 g |
+
+`42534` is identified by its source as the transparent counterpart of `41539`.
+Its original alias/source identity is retained, not merged into the opaque
+part. The **nominal ABS** mass above is explicitly not calibrated transparent
+plastic composition or measured mass. Likewise, old `700b` material is not
+claimed to be measured ABS. Collision previews for `42534` and `700` are
+explicitly skipped by the unchanged 500-cell CPU-preview budget; their actual
+source/material/void checks and Rust imports/drops were performed. No missing
+preview is presented as an inspected rendering.
 
 Each settles with approximately 5 µm terminal tabletop overlap; the separately
 recorded transient solver penetration is approximately 0.1202 mm. Their actual
@@ -193,6 +217,17 @@ PYTHONPATH=src /workspace/lego-catalog-replacement-venv/bin/python scripts/migra
   --part 60235p01 --part 6179p01 --limit 6 --structural-family --rust-check --preview
 ```
 
+The larger six-part cohort uses the same immutable decoder configuration:
+
+```sh
+PYTHONPATH=src /workspace/lego-catalog-replacement-venv/bin/python scripts/migrate_rust_catalog.py \
+  --catalog "$DATA/lego-canonical/pieces/catalog.json" \
+  --solid-root outputs/solid_catalog_sample_v5 \
+  --output "$DATA/outputs/rust-catalog-v2/release-007" \
+  --part 42534 --part 700 --part 92538 --part 383201 --part 4243824 --part 303223 \
+  --limit 6 --structural-family --rust-check --preview
+```
+
 `--limit 0` with the same conversion configuration revalidates staged hashes and
 processes zero new parts. Source/appearance family membership is not permission
 to copy another member's import/drop result. Prefer six explicitly selected
@@ -205,7 +240,7 @@ staged geometry/physics/preview hashes and real Rust 0.4 checks:
 ```sh
 RUST_CATALOG_SOURCE="$DATA/lego-canonical/pieces" \
 RUST_CATALOG_STRUCTURAL_SCAN="$DATA/outputs/rust-catalog-v2/structural-scan-001" \
-RUST_CATALOG_STAGING="$DATA/outputs/rust-catalog-v2/release-006" \
+RUST_CATALOG_STAGING="$DATA/outputs/rust-catalog-v2/release-007" \
 RUST_CATALOG_V1_REFERENCE="$DATA/outputs/rust-catalog-v1/release-007" \
 PYTHONPATH=src /workspace/lego-catalog-replacement-venv/bin/python -m pytest -q \
   tests/test_rust_catalog.py tests/test_rust_catalog_source.py \
