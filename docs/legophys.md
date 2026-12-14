@@ -874,6 +874,11 @@ bookkeeping closes; physical angular transport remains separate and unvalidated.
 The0.5 primitive fixture still selects target100 and passes unchanged gates; it
 is **not** a fix for old0.4 target52's preserved0.239003mm slip failure. No runtime
 activation or force-validation adoption follows from these diagnostic tests.
+One additional predeclared20-tick low-energy arm fixture preserves exact
+published0.5/new off/on parity and153 final arm rows, but produces ZERO late
+arm/body velocity-repair records. That0.5 producing-site branch remains an
+explicit test coverage gap; historical0.4 target52 evidence is not substituted.
+No fixture iteration, injection or solver/accounting extension followed.
 
 ### Focused verification
 
