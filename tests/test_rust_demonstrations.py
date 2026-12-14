@@ -211,3 +211,22 @@ def test_relative_rotation_is_motion_even_when_origin_is_stationary():
         angle = .2*index
         row["diagnostics"]["tick_evidence"][0]["relative_quaternion_wxyz"] = [math.cos(angle/2), 0., 0., math.sin(angle/2)]
     assert not grade_episode(episode, rows)["hold_observed"]
+
+
+def test_published_same_build_transition_replay_when_requested():
+    import os
+    location = os.environ.get("LEGO_RUST_DEMO_EPISODE")
+    if not location:
+        pytest.skip("set LEGO_RUST_DEMO_EPISODE to a same-build episode for replay integration")
+    from so101.rust_demonstrations import restore_episode, capture_state
+    folder = Path(location)
+    episode = json.loads((folder / "episode.json").read_text())
+    world = restore_episode(folder)
+    assert capture_state(world) == episode["initial_state"]
+    with (folder / "frames.jsonl").open() as stream:
+        for _, line in zip(range(4), stream):
+            row = json.loads(line)
+            assert capture_state(world) == row["pre"]
+            world.control(row["action"]["joint_targets_rad"])
+            world.step(row["action"]["ticks"])
+            assert capture_state(world) == row["post"]
