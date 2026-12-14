@@ -46,6 +46,17 @@ def test_comparison_rejects_quality_or_trainable_policy_change():
         compare([base], [candidate])
 
 
+def test_empty_hashes_are_not_matching_weight_evidence_when_one_run_has_fingerprints():
+    base, candidate = summarize(log()), summarize(log("actions-only"))
+    base["initial_parameter_sha256"] = {"action": "a"*64}
+    with pytest.raises(ValueError, match="Missing or mismatched nonempty"):
+        compare([base], [candidate])
+    candidate["initial_parameter_sha256"] = dict(base["initial_parameter_sha256"])
+    candidate["renderer_inputs"] = [{"seed": 42}]
+    with pytest.raises(ValueError, match="renderer_inputs"):
+        compare([base], [candidate])
+
+
 def test_failed_or_insufficient_populations_are_not_successful_profiles():
     failed = log(); failed["status"] = "error"
     with pytest.raises(ValueError, match="completed"):

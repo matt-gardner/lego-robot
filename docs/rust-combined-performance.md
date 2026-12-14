@@ -1,11 +1,14 @@
 # Combined training profile — collision preparation is the main bottleneck
 
-**The real combined run is slowest in Rust contact preparation, followed by model
-action sampling.** A training-owned fix removes an unused post-action transformer
-pass without changing the emitted actions. It has been run and remeasured; the
-physics owner is separately fixing the larger collision-preparation bottleneck.
-Native-cache adoption and its combined remeasurement are still pending, not
-claimed complete.
+**The original run was slowest in Rust contact preparation; two routed physics
+fixes have now been adopted and remeasured in the actual combined loop.** A local
+sampler fix also removes unused post-action work without changing emitted actions.
+Cache-only reduced observed steady core wall ~14%; the separate exact-bounds
+phase reduced it a further observed ~18% versus its own cache-only controls.
+These are small nonrandomized runs with explicitly reported trajectory/GPU
+variation, not percentages to multiply. Fixed-action native tests isolate the
+physics effect: 4.872→3.349→2.403 s with exact physical/contact/grading digests.
+Model action sampling (~206 ms/decision) is now the next owned bottleneck.
 
 ## What actually ran
 
@@ -111,11 +114,13 @@ Their measured breakdown identifies repeated dynamic polygon preparation:
 
 The requested candidate is an **immutable local geometry/topology cache**, not
 simplified collision shapes, relaxed solver settings or annular0.5 scope changes.
-The owner is preserving exact pose-composition/floating order and will test
-per-tick state/contact parity, cache identity/lifecycle and snapshot behavior.
-Parent owns merge/publication. This performance session owns adopting the
-verified candidate into a new isolated Mac environment and remeasuring the same
-combined workload. Finding/routing the bottleneck alone is not completion.
+The owner preserved exact pose-composition/floating order and tested per-tick
+state/contact parity, cache identity/lifecycle and snapshot behavior. Parent
+merged/published the cache-only candidate as `c6d8a8f3a9f8bddd7771e2112229258a30fbaebb`
+and the separate exact-bounds candidate as `82f46f033d775243e630fbc88d0f3c9ce30b0144`.
+This performance session built separate Mac environments and actually remeasured
+the combined workload after each adoption; results follow below. The route was
+not marked done merely on finding the hotspot or receiving a peer claim.
 
 GIL fact: current native step/cold query methods hold the Python GIL. This serial
 baseline has no worker queues; GIL-release/actor-learner overlap is not claimed
@@ -180,7 +185,7 @@ core/decision, only ~3.0% above the first variant. Thus the original conservativ
 >5% whole-pipeline claim was not established by that initial comparison. The
 certain result is elimination of measured dead GPU work with exactly preserved
 action math; a larger end-to-end benefit remains subject to variability and the
-pending dominant native optimization. No learning or generalization conclusion
+subsequent native optimization. No learning or generalization conclusion
 follows from these benchmark losses/updates.
 
 Each repeat's actual batch-boundary PNG was reloaded and its normalized tensor
@@ -200,8 +205,97 @@ checkout's corresponding `outputs/<run>/` directory and are archived for handoff
 
 `scripts/summarize_rust_combined_profile.py` and focused tests compute the defined
 nonoverlapping populations, reject quality/freeze-policy changes and retain
-startup/proof/eval separately. Current comparison is
-`outputs/rust-combined-profile-v1-comparison/summary.json`. Progress I/O and
-queue/IPC statements remain explicit. Source/wheel cache changes are separate
-tracked interventions; this document is a checkpoint, not a claim that the
-physics route has already been adopted or the profiling loop is finished.
+startup/proof/eval separately. Initial sampler comparison is
+`outputs/rust-combined-profile-v1-comparison/summary.json`; the separate native
+comparisons are `outputs/rust-combined-profile-v1-{cache,bounds}-comparison/summary.json`.
+Progress I/O and queue/IPC statements remain explicit. Source/wheel changes stay
+separate tracked interventions; the next model-projection profiling loop is not
+claimed implemented or finished merely because the native loops succeeded.
+
+## Corrected controlled cache-only adoption: complete
+
+The first native pair exposed a profiling callback bug: the parameter-hash hook
+patched the defining module, not the trainer's already-imported function alias.
+Both empty dictionaries were explicitly NOT treated as weight evidence. The hook
+was corrected, a regression test added, and all later comparisons require three
+nonempty sampled initial fingerprints (action-output, history-motion and entity-
+numeric projection weights), actual config, source hashes and renderer geometry/
+profile fingerprints to match before policy use. A matching fingerprint is not
+a claim that every model parameter was hashed. The fixed cache-only phase ran
+original/cache/original/cache under the same final profiler, with actions-only
+sampling constant, 64 spp, batch 2 / history 4 and 12+2 decisions/six updates.
+
+| Cache-only run suffix | Managed wall | Core/decision | Physics/decision | Sampler/decision |
+|---|---:|---:|---:|---:|
+| native-base-verified | 28.68 s | 888.75 ms | 405.68 ms | 222.67 ms |
+| native-cache-verified | 25.42 s | 715.75 ms | 256.47 ms | 202.21 ms |
+| native-base-verified-repeat | 27.82 s | 844.67 ms | 390.05 ms | 199.96 ms |
+| native-cache-verified-repeat | 25.79 s | 777.67 ms | 292.97 ms | 224.25 ms |
+
+Twenty measured train decisions and ten measured updates per condition. Means:
+core **866.71→746.71 ms (−13.85%)**, physics **397.87→274.72 ms (−30.95%)**;
+sampler 211.32→213.23 ms and SFT batch 373.81→372.61 ms were essentially unchanged.
+Managed means 28.25→25.60 s; replay proof cost was separately 4.96→3.35 s.
+Independent fixed-action replay on these Mac binaries gave native step
+**4.872→3.349 s**, with exact full state/cached+cold-contact and grade digests.
+Fresh cache binary: `b58591cb5300c72dda558c2114531d07f260741d4df086e0411453ed878dd0f4`,
+source c6d8a8f3 above; 30 Rust and exact cold-source/reset checks passed.
+
+### Seeded render differences were measured, not hidden
+
+Actual render seeds are **1108+frame index**, fixed in all conditions. Saved
+initial qpos/camera and static geometry/profile fingerprints match. A startup-only
+repeat of the same pose/seed still differed in only 2–3 uint8 channel values by
+one level (normalized MSE 1.33e-10–2.00e-10). Cross-build initial RGB differences
+were 1–2 channel values by one. The repeated diagnostic render is never substituted
+for the actual first policy image. Thus fixed seed does not imply bitwise Metal
+render determinism; the precise backend rounding cause is not asserted.
+
+One cache run and one original repeat happened to have identical initial RGB
+SHA `59217f...`; matching initial sampled weights/config/noise then produced the
+same full action SHA `f0ca3a...` across native builds. Other tiny RGB differences
+produced different action hashes. Within-run same-input/noise action-only parity
+is exact; cross-run action/trajectory equality is NOT claimed. Fixed-action
+physics replay, not pretending those trajectories are identical, is the causal
+isolation for engine correctness and component timing.
+
+## Separate exact-bounds adoption: complete
+
+The second candidate retains the same exact vertex-AABB rejection test but moves
+it before unnecessary world-normal/edge preparation, preserving original leaf
+IDs and clipping/Parry call populations. It is not approximate bounds, an epsilon
+change, reduced geometry, relaxed solver quality, new annular shapes or a GIL
+change. New isolated Mac source 82f46f0 above, native binary
+`b3d27ee76ad95b870b68bc9c8eba5c933296d8cc2f7ee38482b17252f068ef5c`.
+32 Rust, exact 40-body cold-source/reset and logged-action parity checks passed.
+All worlds/snapshots are fresh same-build 04; old environments remain intact.
+
+| Bounds-phase run suffix | Managed wall | Core/decision | Physics/decision | Sampler/decision |
+|---|---:|---:|---:|---:|
+| bounds-control (cache only) | 26.34 s | 827.49 ms | 337.60 ms | 229.15 ms |
+| native-bounds | 25.13 s | 661.24 ms | 194.82 ms | 207.25 ms |
+| bounds-control-repeat | 25.92 s | 776.69 ms | 297.60 ms | 215.63 ms |
+| native-bounds-repeat | 22.98 s | 653.91 ms | 192.90 ms | 203.98 ms |
+
+Again twenty measured train decisions / ten updates per condition. Means:
+core **802.09→657.58 ms (−18.02% observed)**, physics **317.60→193.86 ms (−38.96%)**,
+narrowphase 201.74→132.23 ms. Managed means **26.13→24.06 s (−7.95%)**;
+instrumented body 19.72→16.77 s. Replay proof cost stays separate, 3.81→2.51 s.
+Sampler also varied 222.39→205.61 ms and contact/solver populations differed, so
+not all observed 18% is assigned to the engine. First-raster/source/weight controls
+and one-level pixel variation are retained exactly as in the cache phase.
+
+Independent identical-action native replay isolates the second change:
+**3.349→2.403 s** (1.393×); original→bounds **4.872→2.403 s** (2.027×).
+Across all three binaries, full physical/cached+cold-contact digest is exactly
+`eed4d33ce7277dc0b66cfc106604002aec08d4d5406502504256373ceac1956c`
+and actual-grade digest exactly
+`c11167647eba0f9f430e1e64bd6d0dcc3713e8fad008e72b06d56686329272ec`.
+This is the scoped stored 14-action case, not universal physics certification.
+
+The remaining combined costs are now roughly model sampling **206 ms/decision**,
+physics **194 ms/decision**, and SFT **375 ms/batch** (about 187 ms amortized per
+decision). Denoising transformer spans account for ~130 ms of sampling. The next
+owned investigation is whether repeated expert projections of the fixed prefix
+within those ten denoising steps are materially redundant. No cross-decision or
+optimizer-step feature reuse, SFT change or default behavior change is assumed.

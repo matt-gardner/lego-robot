@@ -19,7 +19,7 @@ if __name__ == "__main__":
         raise ValueError("Benchmark profile summaries stay inside repository outputs/")
     baselines = [summarize(json.loads(path.read_text())) for path in args.baseline]
     candidates = [summarize(json.loads(path.read_text())) for path in args.candidate]
-    result = {"plain_english": "Observed sampler savings with unchanged action math; Rust narrowphase remains dominant. Whole-run variability and proof cost are separate.",
+    result = {"plain_english": "Measured non-overlapping combined timing; native, model, proof cost and run variability are reported separately. No task-learning claim.",
               "primary_warmup_excluded": 2, "comparison": compare(baselines, candidates),
               "baselines": baselines, "candidates": candidates,
               "settled_contact_secondary_population": {"predeclared_after_baseline_native_attribution": True,
