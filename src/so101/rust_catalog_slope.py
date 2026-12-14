@@ -48,6 +48,7 @@ RECIPE_PINS = {**{p: CONSTRUCTIVE_PRIMITIVES[p] for p in (
     'source/ldraw/p/box2-5.dat': '8f297b754f87da1dbe19eec8704a5ce03a23b794ccd7cd015508e3758a206174',
     'source/ldraw/p/box2-7.dat': 'e0474c5ad7fb9ff77b67883a5b1e327d028e3eb4e59921a626b4215632dd9f00',
     'source/ldraw/parts/3043.dat': 'a898dae958e21f8a5fdda63fec772358e7d75c4e8c2d7f227ffd26783601505d',
+    'source/ldraw/parts/3044a.dat': '9b8e18ca0950ac4219e8c9a0f05ec89d10d09b59330d2ca33d2c64693c8e855b',
     'source/ldraw/p/box4o4a.dat': 'a66f3fc32d0209b5b2432c82414997dc0910c48a074be1d96ef5ec088a2594dd',
     'source/ldraw/parts/3045.dat': 'f79a67b997d96ab662880966a17603b38ad80e87b65be89d8b018411235d2f9e',
     'source/ldraw/p/1-4edge.dat': '9ce2de7e67bbac575d52cfdc771b9d00856efc9b88002d97db8e665e50f4d467',
@@ -86,6 +87,8 @@ DOUBLE_ROOF_45_2X2 = {'half_width':20,'stud_centres':(),
     'outer_profile':((0,0),(20,-20),(24,-20),(24,20),(20,20)),
     'cavity_profiles':(((4,0),(20,-16),(24,-16),(24,16),(20,16)),),
     'ceiling_segments':((-16,0,(0,1,1,4)),(0,16,(0,1,-1,4)))}
+DOUBLE_ROOF_45_2X1_NO_SUPPORT = {**DOUBLE_ROOF_45_2X2,'half_width':10,
+    'support_origins':(),'support_radii':(0,0)}
 CORNER_ROOF_45_2X2 = {'stud_centres':(0,),'support_origins':((10,-10),),'support_radii':(8,6),
     'outer_polyhedron':{'bounds':((-10,0,-30),(30,24,10)),
                         'planes':((1,-1,0,10),(0,-1,-1,10))},
@@ -518,6 +521,7 @@ def prove_slope_source(root,entry,*,recipe=None):
                   TRIPLE_ROOF_45_1X2_NO_BAR if 'source/ldraw/parts/3048a.dat' in paths else
                   CONCAVE_ROOF_45_2X2 if 'source/ldraw/parts/3046.dat' in paths else
                   CORNER_ROOF_45_2X2 if 'source/ldraw/parts/3045.dat' in paths else
+                  DOUBLE_ROOF_45_2X1_NO_SUPPORT if 'source/ldraw/parts/3044a.dat' in paths else
                   DOUBLE_ROOF_45_2X2 if 'source/ldraw/parts/3043.dat' in paths else
                   ANNULAR_SUPPORT_33_3X2 if 'source/ldraw/parts/s/3298s01.dat' in paths else
                   ANNULAR_SUPPORT_2X4 if 'source/ldraw/parts/s/3037s01.dat' in paths else
@@ -662,6 +666,15 @@ def labelled_material_probes(proof):
             ('right_wall',(18,22,0),True),('front_wall',(0,22,-8),True),
             ('back_wall',(0,22,8),True),('below_part_air',(0,25,0),False),
             ('exterior_air',(22,22,0),False),('back_apex_material',(0,2,9),True)]
+    if proof['recipe'] == DOUBLE_ROOF_45_2X1_NO_SUPPORT:
+        witnesses = [('ridge_cavity_air',(0,10,0),False),('no_bottom_support_air',(0,23,0),False),
+            ('left_cavity_air',(0,15,-8),False),('right_cavity_air',(0,15,8),False),
+            ('left_roof_material',(0,5,-3),True),('right_roof_material',(0,5,3),True),
+            ('ridge_ceiling_material',(0,2,0),True),('above_roof_air',(0,2,6),False),
+            ('left_wall',(-8,18,0),True),('right_wall',(8,18,0),True),
+            ('front_wall',(0,22,-18),True),('back_wall',(0,22,18),True),
+            ('below_part_air',(0,25,0),False),('no_top_stud_air',(0,-2,0),False),
+            ('exterior_air',(12,22,0),False)]
     if 'bar_web' in proof['recipe']:
         witnesses = [('bar_core',(0,22,0),True),('bar_left_end',(-3.8,22,0),True),
             ('bar_right_end',(3.8,22,0),True),('bar_near_actual_bottom',(0,23.9,0),True),
