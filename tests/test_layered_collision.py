@@ -1,9 +1,13 @@
+import xml.etree.ElementTree as ET
+
+import mujoco
 import numpy as np
 import pytest
 from scipy.spatial import ConvexHull
 
 from so101.layered_collision import solid_layers
-from so101.solid_collision import repair_t_junctions
+from so101.solid_collision import repair_t_junctions, replace_collision_geometry
+from so101.solid_pile_benchmark import pile_xml
 
 
 def box_triangles(low, high):
@@ -46,3 +50,30 @@ def test_t_junction_split_keeps_original_surface_plane():
     assert report["split_triangles"] == 1
     assert len(faces) > len(triangles)
     np.testing.assert_array_equal(vertices[:, 2], 0.)
+
+
+def test_repeated_part_factory_shares_assets_and_preserves_original_inertia():
+    root = ET.fromstring("""<mujoco><asset>
+      <mesh name="visual_0" vertex="0 0 0 .002 0 0 0 .002 0 0 0 .002"/>
+      <mesh name="collision_0" vertex="0 0 0 .002 0 0 0 .002 0 0 0 .002"/>
+    </asset><worldbody><body name="piece"><freejoint name="joint"/>
+      <inertial pos=".0005 .0005 .0005" mass=".002" diaginertia="1e-8 2e-8 2e-8"/>
+      <geom name="visual" type="mesh" mesh="visual_0" contype="0" conaffinity="0"/>
+      <geom name="collision" type="mesh" mesh="collision_0" group="3"
+            friction=".5 .005 .0001" solref=".005 1"/>
+    </body></worldbody></mujoco>""")
+    original = mujoco.MjModel.from_xml_string(ET.tostring(root, encoding="unicode"))
+    points = box_triangles([0, 0, 0], [.002, .002, .002]).reshape(-1, 3)
+    replace_collision_geometry(root, [np.unique(points, axis=0)])
+    repeated = pile_xml(ET.tostring(root, encoding="unicode"), 3)
+    model = mujoco.MjModel.from_xml_string(repeated)
+    assert model.nmesh == 2
+    assert model.njnt == 3
+    for index in range(1, 4):
+        assert model.body(index).name == f"object_{index - 1:05d}"
+        np.testing.assert_array_equal(model.body_mass[index], original.body_mass[1])
+        np.testing.assert_array_equal(model.body_inertia[index], original.body_inertia[1])
+        np.testing.assert_array_equal(model.body_ipos[index], original.body_ipos[1])
+    root.find("worldbody/body").remove(root.find("worldbody/body/inertial"))
+    with pytest.raises(ValueError, match="explicit original inertia"):
+        replace_collision_geometry(root, [points])

@@ -18,10 +18,15 @@ from scipy.spatial import ConvexHull
 def replace_collision_geometry(root: ET.Element, hulls: list[np.ndarray]):
     asset = root.find("asset")
     body = root.find("worldbody/body")
+    if asset is None or body is None or body.find("inertial") is None:
+        raise ValueError("Expected a catalog mesh template with explicit original inertia")
     collisions = [geom for geom in body.findall("geom")
                   if not (geom.get("contype") == "0" and geom.get("conaffinity") == "0")]
     if not collisions or not hulls:
         raise ValueError("Both original collision geoms and replacement solids are required")
+    if any(not geom.get("mesh") or asset.find(f"mesh[@name='{geom.get('mesh')}']") is None
+           for geom in collisions):
+        raise ValueError("Expected inline source collision mesh assets")
     attributes = {key: value for key, value in collisions[0].attrib.items()
                   if key not in {"name", "mesh"}}
     for geom in collisions:

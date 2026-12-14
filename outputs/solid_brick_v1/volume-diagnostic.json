@@ -1,0 +1,14 @@
+{
+  "source_sha256": "b93e23a1f8d4d2c674faa581f1a1b7377cd879c52e26d64027ec45d71c7c8686",
+  "source_signed_surface_volume_mm3": 2542.92125155328,
+  "reconstructed_solid_union_volume_mm3": 2520.9762039398397,
+  "difference_mm3": 21.945047613440096,
+  "method": "Compare original horizontal-face oriented areas to differences of adjacent solid cross-section areas; multiply each discrepancy by z/3 for its signed-surface-volume contribution.",
+  "horizontal_boundary_diagnostics": [
+    {"z_mm": -9.6, "source_oriented_area_mm2": -184.50696427520003, "union_boundary_oriented_area_mm2": -184.50696427519998, "excess_signed_volume_mm3": 1.7347234759768068e-13},
+    {"z_mm": -1.6, "source_oriented_area_mm2": -368.64, "union_boundary_oriented_area_mm2": -327.4930357248, "excess_signed_volume_mm3": 21.945047613439993},
+    {"z_mm": 0.0, "source_oriented_area_mm2": 512.0, "union_boundary_oriented_area_mm2": 370.9246939136, "excess_signed_volume_mm3": 0.0},
+    {"z_mm": 1.6, "source_oriented_area_mm2": 141.0753060864, "union_boundary_oriented_area_mm2": 141.0753060864, "excess_signed_volume_mm3": 0.0}
+  ],
+  "interpretation": "The original non-manifold surface includes ceiling triangles through the material of the three tube annuli, plus a roof surface through the stud bases. The internal ceiling area accounts for the entire 0.86% signed-volume discrepancy. A signed volume of this open/overlapping source surface is not the physical union volume. Original explicit mass and inertia are retained in both physics models."
+}
