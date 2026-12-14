@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from so101 import rust_catalog as rc
-from so101.rust_catalog_prism import (ExactCell, convex_prism, disjoint_hollow_prism,
+from so101.rust_catalog_prism import (ExactCell, bounded_halfspace_cell, convex_prism, disjoint_hollow_prism,
     disjoint_hollow_prism_voids,
     exact_surface_closure, polygon_area, polygon_difference, prove_source_faces,
     rational, validate_exact_sections)
@@ -184,6 +184,22 @@ def test_disjoint_void_partition_preserves_real_reentrant_material():
         disjoint_hollow_prism_voids(outer,[a,box((0,0,0),(3,1,1))])
     with pytest.raises(rc.UnsupportedPart,match='support escapes'):
         disjoint_hollow_prism_voids(outer,[a,b],[box((0,0,0),(1,1,1))])
+
+
+def test_exact3D_corner_roof_halfspaces_are_not_a_filled_box_or_1D_profile():
+    # Analytic integral: box[0,2]x[0,3]x[0,2], with source Y>=max(X,Z).
+    # V=12-integral(max(X,Z))=20/3; centroid=(.9,2.1,.9) in source units.
+    cell = bounded_halfspace_cell(((0,0,0),(2,3,2)),((1,-1,0,0),(0,-1,1,0)))
+    assert cell.volume == F(20,3)
+    cell.validate()
+    inertial = rc.nominal_solid_inertial([cell.si_shape()])
+    np.testing.assert_allclose(inertial['center_of_mass_m'],np.array([.9,.9,-2.1])/2500,atol=1e-15)
+    assert inertial['solid_volume_m3'] == pytest.approx(float(F(20,3)/2500**3),rel=1e-12)
+    assert any(p[0] and p[1] for p in cell.planes) and any(p[1] and p[2] for p in cell.planes)
+    with pytest.raises(rc.UnsupportedPart,match='empty'):
+        bounded_halfspace_cell(((0,0,0),(2,3,2)),((0,1,0,-1),))
+    with pytest.raises(rc.UnsupportedPart,match='raw decimal'):
+        bounded_halfspace_cell(((0.,0,0),(2,3,2)))
 
 
 def test_clipped_supports_and_no_filled_bore():

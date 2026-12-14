@@ -210,6 +210,28 @@ def convex_prism(profile, low, high, *, axis=0):
     return ExactCell(tuple(faces)).validate()
 
 
+def bounded_halfspace_cell(bounds, planes=()):
+    """Construct an exact bounded convex polytope, not a fitted point hull.
+
+    The box is an explicit construction operand. Every source producer must
+    independently prove all resulting material faces after applying its exact
+    roof/cavity halfspaces; the whole-part bounding box is never admission.
+    """
+    bounds = tuple(tuple(rational(v) for v in row) for row in bounds)
+    if len(bounds) != 2 or any(len(row) != 3 for row in bounds):
+        raise UnsupportedPart('bounded halfspace cell requires two3D bounds')
+    low,high = bounds
+    if any(b <= a for a,b in zip(low,high)):
+        raise UnsupportedPart('bounded halfspace cell needs positive extents')
+    y,z,Y,Z = low[1],low[2],high[1],high[2]
+    result = convex_prism(((y,z),(Y,z),(Y,Z),(y,Z)),low[0],high[0])
+    for plane in planes:
+        result = result.clip(plane)
+        if result is None:
+            raise UnsupportedPart('bounded halfspace intersection is empty')
+    return result
+
+
 def disjoint_hollow_prism(outer, cavity, supports=()):
     """Outer minus convex open cavity plus source-clipped disjoint supports.
 
