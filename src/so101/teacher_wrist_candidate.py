@@ -223,6 +223,16 @@ def derive(inventory_path,output):
     proof_model.vis.quality.offsamples=0
     indices=[0,len(states)//2,len(states)-1]
     sensors=[sensor_proof(output,proof_model,states[i],episode,labels[i],i) for i in indices]
+    reviews=[]
+    for observation in (22,23):
+        review_path=root/SEGMENT/f'observation-{observation:03d}.json'
+        review=load(review_path)
+        if review['camera']['width']!=640 or review['camera']['height']!=480 or review['review_only'] is not True:
+            raise ValueError('Original review sensor provenance changed')
+        wrist=root/SEGMENT/review['wrist'];require_hash(wrist,review['wrist_sha256'])
+        reviews.append(dict(metadata=ref(review_path),frame_id=review['frame_id'],tick=review['tick'],
+            original_actual_640_camera=review['camera'],wrist_rgb=ref(wrist),
+            raw_depth=ref(root/SEGMENT/review['depth']),review_only=True))
     metadata=dict(schema=SCHEMA,producer_module_sha256=digest(__file__),
         helper_source_sha256={name:digest(Path(__file__).with_name(name)) for name in ['rust_wrist_labels.py','rust_demonstrations.py','teacher_scope_inventory.py','pathtrace_pile.py']},
         inventory=ref(inventory_path),benchmark_only=True,admitted=False,candidate_only=True,
@@ -234,7 +244,10 @@ def derive(inventory_path,output):
         source_original_review=dict(renderer=scene['review_renderer'],resolution=[640,480],review_only=True,
             original_scene_metadata=ref(root/files['scene.json']['path']),
             per_decision_review_provenance=inventory['windows'][f'{SEGMENT}:23']['source_decision'],
-            original_scene_camera_contract=scene['camera_contract'],originals_not_resized_or_retagged=True),
+            original_observation_endpoints=reviews,
+            original_inspection_audit=ref(root/SEGMENT/'teacher-observation-audit.json'),
+            originals_not_resized_or_retagged=True),
+        source_intended_training_camera_contract=scene['camera_contract'],
         candidate_visual_model=ref(candidate_xml),identity_visible_proof=identity,
         assets=assets,material_mapping=materials,body_geom_mapping=[dict(geom_id=i,geom_name=candidate.geom(i).name,
             body_id=int(candidate.geom_bodyid[i]),body_name=candidate.body(int(candidate.geom_bodyid[i])).name,
