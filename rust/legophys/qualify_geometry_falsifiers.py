@@ -16,7 +16,7 @@ def main():
     p.add_argument('--reports',type=Path,required=True);p.add_argument('--implementation',required=True)
     p.add_argument('--output',type=Path,required=True);a=p.parse_args()
     population=read(a.sources/'population.json');assert len(population['cases'])==20
-    cases={};errors=[];states={}
+    cases={};errors=[];states={};early_audit_schema_derivations=[]
     for c in population['cases']:
         name=c['name'];path=a.reports/(name+'-report.json')
         try:
@@ -25,7 +25,21 @@ def main():
             assert r['world_steps']==0
             assert r['mode_calls']==c['expected_mode_calls']
             traces=r['mode_traces']
-            assert sum(t['calls'] for t in traces)==r['mode_calls']
+            if all('calls' in t for t in traces):
+                assert sum(t['calls'] for t in traces)==r['mode_calls']
+            else:
+                # a1a0767 geometry::one early audit returns omit a per-role calls
+                # JSON field, but RETURN the charged count1 to the factory.
+                # Require the exact early-audit shape and authoritative total2;
+                # do not invent an evaluation or loosen any numerical gate.
+                assert c['kind']=='boundary' and c['expected_structural']
+                assert r['mode_calls']==len(traces)==2
+                assert all('calls' not in t and t['geometry_applicable']==False
+                           and 'candidates' not in t for t in traces)
+                early_audit_schema_derivations.append(dict(case=name,
+                    source='geometry.rs@a1a0767: early audit return(None,calls=1,trace)',
+                    authoritative_total_mode_calls=r['mode_calls'],
+                    role_audit_count=len(traces),candidate_solves=0))
             if c['expected_geometry_applicable']:
                 assert len(traces)==2 and all(t['all_rolling_signs_considered'] for t in traces)
                 for t in traces:
@@ -78,6 +92,8 @@ def main():
     result=dict(frozen_plan='GEOMETRY_FALSIFIER_PLAN.md@f33dcf8',implementation=a.implementation,
         independent_construction_passed=population['independent_construction_passed'],
         cases=cases,covariance=covariance,receipt_errors=errors,expectations_passed=passed,total_cases=20,
+        early_audit_per_role_count_source_derivations=early_audit_schema_derivations,
+        initial_reporter_schema_error_receipt_preserved=True,
         aggregate_status='PASS_NUMERIC_ONLY' if passed==20 and not errors else 'RED',
         verification_maps_separate_from_solver=population['verification_map_evaluations'],
         world_integration_allowed=False,runtime_adoption_or_new_wheel=False,no_solver_executed_by_reporter=True)
