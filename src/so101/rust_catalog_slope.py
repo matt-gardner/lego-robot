@@ -18,9 +18,9 @@ import numpy as np
 from so101.rust_catalog import (CONSTRUCTIVE_PRIMITIVES, FRAME, LDU, SCHEMA,
     UnsupportedPart, digest, nominal_solid_inertial, provenance_tree, rotation,
     validate_geometry, validate_manifest, within, _solid_angle_winding)
-from so101.rust_catalog_prism import (convex_prism, disjoint_hollow_prism, dot,
-    cross, exact_surface_closure, face_plane, prove_source_faces, uncovered,
-    validate_exact_sections)
+from so101.rust_catalog_prism import (convex_prism, disjoint_hollow_prism_voids, dot,
+    cross, exact_surface_closure, face_plane, plane_key, prove_source_faces, uncovered,
+    validate_exact_sections, _clip_polygon)
 
 RECIPE_PINS = {**{p: CONSTRUCTIVE_PRIMITIVES[p] for p in (
     'source/ldraw/p/4-4edge.dat', 'source/ldraw/p/4-4disc.dat',
@@ -41,7 +41,12 @@ RECIPE_PINS = {**{p: CONSTRUCTIVE_PRIMITIVES[p] for p in (
     'source/ldraw/p/box4-4a.dat': '58c69e00462c0a74c1bd6d75d757d826ae13e98bd3928b0e685209003bfbee54',
     'source/ldraw/parts/s/3037s01.dat': '2f508bdabed2f88761f033ee1e319dd05250c4d7f3cb25e35f22fb368ed05a96',
     'source/ldraw/parts/s/3038s01.dat': 'c12260fca55218d2c93b0ee93793aa2c08fbc9acd3617b9278c616b204b75596',
-    'source/ldraw/parts/3040a.dat': '13ee6a8653934c2286b451b70706fd1ab7d6438ba3d894b8a2b26fa42e50a811'}
+    'source/ldraw/parts/3040a.dat': '13ee6a8653934c2286b451b70706fd1ab7d6438ba3d894b8a2b26fa42e50a811',
+    'source/ldraw/parts/s/3298s01.dat': '6f034691077dfe42a89713261283b27066560bac70001532442172c26cc622db',
+    'source/ldraw/p/stud4s.dat': '4cdb054167ab5b860990b20c84f7245b60b64b809a002fe909cc8e946a6708dc',
+    'source/ldraw/p/4-4cyls.dat': 'eb26a554261899f82fda150ee70827a010b7d29206b5b577b2ee5831851d8f29',
+    'source/ldraw/p/box2-5.dat': '8f297b754f87da1dbe19eec8704a5ce03a23b794ccd7cd015508e3758a206174',
+    'source/ldraw/p/box2-7.dat': 'e0474c5ad7fb9ff77b67883a5b1e327d028e3eb4e59921a626b4215632dd9f00'}
 
 SOLID_SUPPORT_2X1 = {'half_width':10,'stud_centres':(0,),'support_radii':(4,0)}
 ANNULAR_SUPPORT_2X2 = {'half_width':20,'stud_centres':(-10,10),'support_radii':(8,6)}
@@ -51,6 +56,20 @@ ANNULAR_SUPPORT_2X3 = {'half_width':30,'stud_centres':(-20,0,20),
     'support_centres':(-10,10),'support_radii':(8,6)}
 NO_SUPPORT_2X1 = {'half_width':10,'stud_centres':(0,),
     'support_centres':(),'support_radii':(4,0)}
+ANNULAR_SUPPORT_33_3X2 = {'half_width':20,'stud_centres':(-10,10),
+    'support_origins':((0,-10),(0,-30)),'support_radii':(8,6),
+    'outer_profile':((0,-10),(20,-50),(24,-50),(24,10),(0,10)),
+    'cavity_profiles':(((4,-10),(20,-42),(24,-42),(24,6),(4,6)),
+                       ((20,-46),(24,-46),(24,-42),(20,-42))),
+    'ceiling_segments':((-46,-42,(0,1,0,20)),(-42,-10,(0,2,1,-2)),(-10,6,(0,1,0,4)))}
+
+
+def _support_origins(recipe):
+    return recipe.get('support_origins',tuple((c,-10) for c in recipe.get('support_centres',(0,))))
+
+
+def _ceiling_segments(recipe):
+    return recipe.get('ceiling_segments',((-26,-10,(0,1,1,-6)),(-10,6,(0,1,0,4))))
 
 
 def _matmul(a, b):
@@ -162,14 +181,15 @@ def source_profile(root):
 def proposed_slope_cells(profile,recipe):
     """Independent design hypothesis, accepted only after full source proof."""
     width = recipe['half_width']
-    outer = convex_prism([(0,-10),(20,-30),(24,-30),(24,10),(0,10)],-width,width)
-    cavity = convex_prism([(4,-10),(20,-26),(24,-26),(24,6),(4,6)],4-width,width-4)
+    outer = convex_prism(recipe.get('outer_profile',((0,-10),(20,-30),(24,-30),(24,10),(0,10))),-width,width)
+    cavity_profiles = recipe.get('cavity_profiles',(((4,-10),(20,-26),(24,-26),(24,6),(4,6)),))
+    cavities = [convex_prism(profile,4-width,width-4) for profile in cavity_profiles]
     radius,bore = recipe['support_radii']
     blanks = []
-    for center in recipe.get('support_centres',(0,)):
-        outer_support = convex_prism([(radius*x+center,radius*z-10) for x,z in profile],4,24,axis=1)
+    for center,z_origin in _support_origins(recipe):
+        outer_support = convex_prism([(radius*x+center,radius*z+z_origin) for x,z in profile],4,24,axis=1)
         if bore:
-            inner = convex_prism([(bore*x+center,bore*z-10) for x,z in profile],4,24,axis=1)
+            inner = convex_prism([(bore*x+center,bore*z+z_origin) for x,z in profile],4,24,axis=1)
             # Partition annulus into source-facet sectors (never a filled outer
             # disc). Exact difference is independent of radial triangulation.
             blanks.extend(outer_support.subtract(inner))
@@ -177,10 +197,13 @@ def proposed_slope_cells(profile,recipe):
             blanks.append(outer_support)
     # The untrimmed mathematical support blank is not itself source material.
     # Pre-clip it at the actual piecewise roof, including its nonflat bore cap.
-    supports = [blank.intersect(cavity) for blank in blanks]
-    if any(support is None for support in supports):
-        raise UnsupportedPart('source-clipped radial support lost a material sector')
-    cells = disjoint_hollow_prism(outer,cavity,supports)
+    supports = []
+    for blank in blanks:
+        pieces = [piece for cavity in cavities if (piece := blank.intersect(cavity)) is not None]
+        if not pieces:
+            raise UnsupportedPart('source-clipped radial support lost a material sector')
+        supports.extend(pieces)
+    cells = disjoint_hollow_prism_voids(outer,cavities,supports)
     for center in recipe['stud_centres']:
         cells.append(convex_prism([(6*x+center,6*z) for x,z in profile],-4,0,axis=1))
     return cells
@@ -188,6 +211,32 @@ def proposed_slope_cells(profile,recipe):
 
 def proposed_2x1_cells(profile):
     return proposed_slope_cells(profile,SOLID_SUPPORT_2X1)
+
+
+def _source_attachment_regions(profile,recipe):
+    """Exact material contact footprints, independent of candidate cell faces."""
+    attachments = {plane_key(plane):[] for _,_,plane in _ceiling_segments(recipe)}
+    attachments[(0,1,0,0)] = [tuple((6*x+c,F(0),6*z) for x,z in profile)
+                               for c in recipe['stud_centres']]
+    radius,bore = recipe['support_radii']
+    if bore:
+        footprints = [((radius*x,radius*z),(radius*u,radius*v),(bore*u,bore*v),(bore*x,bore*z))
+                      for (x,z),(u,v) in zip(profile,(*profile[1:],profile[0]))]
+    else:
+        footprints = [tuple((radius*x,radius*z) for x,z in profile)]
+    for center,z_origin in _support_origins(recipe):
+        for footprint in footprints:
+            positioned = tuple((x+center,z+z_origin) for x,z in footprint)
+            for low,high,plane in _ceiling_segments(recipe):
+                section = _clip_polygon(positioned,lambda p: F(low)-p[1])
+                if not section:
+                    continue
+                section = _clip_polygon(section,lambda p: p[1]-F(high))
+                if not section:
+                    continue
+                lifted = tuple((x,(plane[3]-plane[2]*z)/plane[1],z) for x,z in section)
+                attachments[plane_key(plane)].append(lifted)
+    return attachments
 
 
 def independent_source_boundary(triangles, profile, recipe=SOLID_SUPPORT_2X1):
@@ -198,24 +247,9 @@ def independent_source_boundary(triangles, profile, recipe=SOLID_SUPPORT_2X1):
     Their exact material footprints must be removed, not treated as voids or
     duplicate boundaries in signed moments and independent section checks.
     """
-    attachments = {(0,1,0,0):[tuple((6*x+c,F(0),6*z) for x,z in profile)
-                                    for c in recipe['stud_centres']],
-                   (0,1,0,4):[],(0,1,1,-6):[]}
-    radius,bore = recipe['support_radii']
-    if bore:
-        footprints = [((radius*x,radius*z),(radius*u,radius*v),(bore*u,bore*v),(bore*x,bore*z))
-                      for (x,z),(u,v) in zip(profile,(*profile[1:],profile[0]))]
-    else:
-        footprints = [tuple((radius*x,radius*z) for x,z in profile)]
-    for center in recipe.get('support_centres',(0,)):
-        for footprint in footprints:
-            lifted = tuple((x+center,max(F(4),4-z),z-10) for x,z in footprint)
-            for plane in ((0,1,0,4),(0,1,1,-6)):
-                half = tuple(p for p in lifted if dot(plane[:3],p) == plane[3])
-                if len(half) >= 3:
-                    attachments[plane].append(half)
-    # Diameter endpoints occur explicitly in the source profile; neither a
-    # fitted circle nor an inferred disc replaces the annular bore material.
+    attachments = _source_attachment_regions(profile,recipe)
+    # Source facets are intersected exactly with actual roof intervals; a
+    # clipped annular sector is never replaced by a filled disc or ideal arc.
     result = []
     for tri in triangles:
         plane = face_plane(tri)
@@ -270,19 +304,27 @@ def prove_slope_source(root,entry,*,recipe=None):
     triangles,graph,colours = exact_source_triangles(root,entry)
     if recipe is None:
         paths = {node['path'] for node in graph['dependencies']}
-        recipe = (ANNULAR_SUPPORT_2X4 if 'source/ldraw/parts/s/3037s01.dat' in paths else
+        recipe = (ANNULAR_SUPPORT_33_3X2 if 'source/ldraw/parts/s/3298s01.dat' in paths else
+                  ANNULAR_SUPPORT_2X4 if 'source/ldraw/parts/s/3037s01.dat' in paths else
                   ANNULAR_SUPPORT_2X3 if 'source/ldraw/parts/s/3038s01.dat' in paths else
                   ANNULAR_SUPPORT_2X2 if 'source/ldraw/parts/s/3039s01.dat' in paths else
                   NO_SUPPORT_2X1 if 'source/ldraw/parts/3040a.dat' in paths else SOLID_SUPPORT_2X1)
-    cells = proposed_slope_cells(source_profile(root),recipe)
+    profile = source_profile(root)
+    cells = proposed_slope_cells(profile,recipe)
+    attachment_faces = _source_attachment_regions(profile,recipe)
+    attachment_regions = {}
+    for plane,faces in attachment_faces.items():
+        axis = next(i for i,v in enumerate(plane[:3]) if v)
+        attachment_regions[plane] = [tuple(tuple(p[i] for i in range(3) if i != axis) for p in face)
+                                     for face in faces]
     coverage = prove_source_faces(cells,triangles,
-        attachment_planes=[(0,1,0,0),(0,1,0,4),(0,1,1,-6)])
+        attachment_planes=attachment_regions,attachment_regions=attachment_regions)
     # Re-pin after the exact proof so no source can change unnoticed mid-read.
     for node in graph['dependencies']:
         if digest(within(root,node['path'])) != node['sha256']:
             raise UnsupportedPart('source changed during slope proof')
     shapes = [cell.si_shape() for cell in cells]
-    source_boundary = independent_source_boundary(triangles, source_profile(root),recipe)
+    source_boundary = independent_source_boundary(triangles, profile,recipe)
     closure = exact_surface_closure(source_boundary)
     boundary_si = np.asarray([[[float(x/2500),float(z/2500),float(-y/2500)] for x,y,z in tri]
                               for tri in source_boundary])
@@ -339,6 +381,20 @@ def labelled_material_probes(proof):
                 (f'tube_wall_{center}',(center+7,15,-10),True),
                 (f'tube_end_{center}',(center+7,23,-10),True),
                 (f'sloped_bore_ceiling_{center}',(center,7,-15),True)])
+    if proof['recipe'] == ANNULAR_SUPPORT_33_3X2:
+        witnesses = [('cavity_air',(0,10,0),False),('between_tubes_air',(0,21,-20),False),
+            ('side_wall',(18,15,-25),True),('back_wall',(0,10,8),True),
+            ('front_wall',(0,22,-48),True),('flat_roof',(0,2,0),True),
+            ('above_inclined_roof_air',(0,8,-30),False),('inclined_roof_material',(12,12,-30),True),
+            ('front_ledge_material',(0,19,-44),True),('front_reentrant_material',(0,19,-42),True),
+            ('front_void_below_real_ledge',(0,21,-45),False),
+            ('first_bore_air',(0,15,-10),False),('first_bore_flat_ceiling',(0,2,-10),True),
+            ('first_tube_wall',(7,15,-10),True),('first_tube_end',(7,23,-10),True),
+            ('second_bore_air',(0,20,-30),False),('second_bore_sloped_ceiling',(0,12,-30),True),
+            ('second_tube_wall',(7,20,-30),True),('second_tube_end',(7,23,-30),True),
+            ('second_clipped_wall',(0,19,-37),True),('second_sloped_bore_air',(0,19,-35),False),
+            ('below_part_air',(7,25,-30),False),('stud_material',(10,-2,0),True),
+            ('between_studs_air',(0,-2,0),False)]
     rows = []
     for label,point,expected in witnesses:
         candidate = any(all(dot(plane[:3],point) <= plane[3] for plane in cell.planes) for cell in proof['cells'])
@@ -390,6 +446,12 @@ def convert_hollow_prism_source(root,entry,*,maximum_samples=43):
             'prism_core_sha256':digest(Path(__file__).with_name('rust_catalog_prism.py')),
             'canonical_xml_used':False,'source_coordinate_evaluation':'raw_decimal_rationals_then_one_SI_float'},
         'validation':{'geometry':geometry,'source_face_coverage':proof['coverage'],
+            'source_geometric_contract':{
+                'void_partition_components':len(proof['recipe'].get('cavity_profiles',(None,))),
+                'void_partition_rule':'disjoint_convex_open_voids_never_a_cavity_hull',
+                'support_origins_xz_ldu':[list(p) for p in _support_origins(proof['recipe'])],
+                'ceiling_segments_ldu':[[low,high,list(plane)] for low,high,plane in _ceiling_segments(proof['recipe'])],
+                'actual_material_attachment_footprints_checked':True},
             'material_probes':probes,
             'independent_source_boundary_closure':proof['closure'],
             'independent_source_mass_COM_full_tensor':proof['source_moments'],

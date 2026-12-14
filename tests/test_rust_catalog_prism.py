@@ -6,6 +6,7 @@ import pytest
 
 from so101 import rust_catalog as rc
 from so101.rust_catalog_prism import (ExactCell, convex_prism, disjoint_hollow_prism,
+    disjoint_hollow_prism_voids,
     exact_surface_closure, polygon_area, polygon_difference, prove_source_faces,
     rational, validate_exact_sections)
 
@@ -149,6 +150,40 @@ def test_exact_AABB_precheck_keeps_subdecimal_overlap_and_real_gap():
     for start,expected_area in ((1-tiny,1-tiny),(1+tiny,F(1))):
         clip = ((start,F(0)),(F(2),F(0)),(F(2),F(1)),(start,F(1)))
         assert sum(abs(polygon_area(p)) for p in polygon_difference(square,clip)) == expected_area
+
+
+def test_named_plane_does_not_authorize_unrelated_interior_source_sheet():
+    whole = box()
+    cells = [box((0,0,0),(1,3,4)),box((1,0,0),(2,3,4))]
+    extra = ((F(1),F(3,2),F(3,2)),(F(1),F(2),F(3,2)),(F(1),F(3,2),F(2)))
+    source = [*triangles([whole]),extra]
+    plane = (1,0,0,1)
+    wrong = tuple((F(y),F(z)) for y,z in [(0,0),(1,0),(1,1),(0,1)])
+    with pytest.raises(rc.UnsupportedPart,match='unexplained'):
+        prove_source_faces(cells,source,attachment_planes=[plane],attachment_regions={plane:[wrong]})
+    actual = tuple((F(y),F(z)) for y,z in [(1,1),(2,1),(2,2),(1,2)])
+    report = prove_source_faces(cells,source,attachment_planes=[plane],attachment_regions={plane:[actual]})
+    assert report['exact_material_attachment_footprints_checked'] is True
+
+
+def test_disjoint_void_partition_preserves_real_reentrant_material():
+    outer = box((0,0,0),(2,6,6))
+    a = box((F(1,2),1,1),(F(3,2),5,4))
+    b = box((F(1,2),3,4),(F(3,2),5,5))
+    cells = disjoint_hollow_prism_voids(outer,[a,b])
+    assert sum(c.volume for c in cells) == 58
+    for point,expected in [((1,2,F(9,2)),True),((1,4,F(9,2)),False),((1,2,2),False)]:
+        assert any(all(sum(p[i]*point[i] for i in range(3)) <= p[3] for p in c.planes) for c in cells) == expected
+    for i,c in enumerate(cells):
+        c.validate()
+        assert all(c.intersect(prior) is None for prior in cells[:i])
+    overlap = box((F(1,2),3,3),(F(3,2),5,5))
+    with pytest.raises(rc.UnsupportedPart,match='overlap'):
+        disjoint_hollow_prism_voids(outer,[a,overlap])
+    with pytest.raises(rc.UnsupportedPart,match='escapes'):
+        disjoint_hollow_prism_voids(outer,[a,box((0,0,0),(3,1,1))])
+    with pytest.raises(rc.UnsupportedPart,match='support escapes'):
+        disjoint_hollow_prism_voids(outer,[a,b],[box((0,0,0),(1,1,1))])
 
 
 def test_clipped_supports_and_no_filled_bore():

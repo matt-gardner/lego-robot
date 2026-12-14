@@ -235,6 +235,39 @@ def disjoint_hollow_prism(outer, cavity, supports=()):
     return [*cells, *clipped]
 
 
+def disjoint_hollow_prism_voids(outer, cavities, supports=()):
+    """Subtract a proved DISJOINT convex void partition, preserving reentrants.
+
+    This is not a hull of a nonconvex cavity. A front ledge/stop remains actual
+    material, while every void component and support is checked independently.
+    Existing single-cavity recipes retain their original partition verbatim.
+    """
+    cavities = tuple(cavities)
+    if len(cavities) == 1:
+        return disjoint_hollow_prism(outer,cavities[0],supports)
+    if not cavities:
+        raise UnsupportedPart('hollow prism requires an explicit void partition')
+    for i,cavity in enumerate(cavities):
+        if any(dot(p[:3],v) > p[3] for p in outer.planes for v in cavity.vertices):
+            raise UnsupportedPart('void partition escapes outer material envelope')
+        if any(cavity.intersect(previous) is not None for previous in cavities[:i]):
+            raise UnsupportedPart('void partition overlaps in positive volume')
+    cells = [outer]
+    for cavity in cavities:
+        cells = [piece for cell in cells for piece in cell.subtract(cavity)]
+    accepted = []
+    for support in supports:
+        remainder = [support]
+        for cavity in cavities:
+            remainder = [piece for cell in remainder for piece in cell.subtract(cavity)]
+        if remainder:
+            raise UnsupportedPart('support escapes the proved void partition')
+        if any(support.intersect(previous) is not None for previous in accepted):
+            raise UnsupportedPart('source-clipped supports overlap in volume')
+        accepted.append(support)
+    return [*cells,*accepted]
+
+
 def polygon_area(poly):
     return sum(a[0]*b[1]-a[1]*b[0] for a, b in zip(poly, (*poly[1:], poly[0])))/2
 
@@ -475,16 +508,23 @@ def exact_surface_closure(triangles):
     return {'status':'passed','exact_split_edge_segments':count,'arithmetic':'raw_decimal_rational_no_weld'}
 
 
-def prove_source_faces(cells, triangles, *, attachment_planes=()):
+def prove_source_faces(cells, triangles, *, attachment_planes=(), attachment_regions=None):
     """Every raw source facet explained; every external face source-covered.
 
     Coverage and plane identity are exact rational predicates, not near-zero
     areas. Coplanar source faces through primitive joins are allowed ONLY on
     explicitly named source attachment planes and actual cancelled interfaces.
+    Source producers additionally supply their exact material footprints; an
+    unrelated interior sheet on the same infinite plane is not an attachment.
     """
     external, internal = planar_faces(cells)
     allowed = {plane_key(p) for p in attachment_planes}
     allowed |= {tuple(-v for v in p) for p in allowed}
+    regions = {}
+    for key,polys in (attachment_regions or {}).items():
+        plane = plane_key(key)
+        for sense in (plane,tuple(-v for v in plane)):
+            regions.setdefault(sense,[]).extend(polys)
     observed = {}
     for triangle in triangles:
         triangle = tuple(tuple(rational(v) for v in p) for p in triangle)
@@ -500,11 +540,12 @@ def prove_source_faces(cells, triangles, *, attachment_planes=()):
         axis = next(i for i, v in enumerate(plane[:3]) if v)
         poly = tuple(tuple(p[i] for i in range(3) if i != axis) for p in triangle)
         opposite = tuple(-v for v in plane)
-        covers = [*external[plane], *external.get(opposite, []),
-                  *(internal[plane] if plane in allowed else []),
-                  *(internal.get(opposite, []) if plane in allowed else [])]
-        if uncovered([poly], covers):
-            raise UnsupportedPart(f"source facet contains unexplained material on plane {plane}: {triangle}")
+        extra = uncovered([poly],[*external[plane],*external.get(opposite,[])])
+        if extra:
+            interfaces = [*internal[plane],*internal.get(opposite,[])] if plane in allowed else []
+            if (uncovered(extra,interfaces) or
+                    (attachment_regions is not None and uncovered(extra,regions.get(plane,[])))):
+                raise UnsupportedPart(f"source facet contains unexplained material on plane {plane}: {triangle}")
         observed.setdefault(plane, []).append(poly)
         observed.setdefault(tuple(-v for v in plane), []).append(poly)
     for plane, polys in external.items():
@@ -513,4 +554,5 @@ def prove_source_faces(cells, triangles, *, attachment_planes=()):
     return {"status": "passed", "source_triangles": len(triangles),
             "external_planar_regions": sum(map(len, external.values())),
             "plane_and_coverage_arithmetic": "exact_raw_decimal_rational_no_area_tolerance",
-            "unexplained_facets": 0, "missing_boundary_regions": 0}
+            "unexplained_facets": 0, "missing_boundary_regions": 0,
+            "exact_material_attachment_footprints_checked": attachment_regions is not None}
