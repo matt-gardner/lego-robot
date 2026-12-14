@@ -2,10 +2,11 @@
 use rapier3d::na::{Isometry3, Point3, Vector3};
 use rapier3d::parry::shape::SharedShape;
 
-pub fn brick() -> SharedShape {
+pub fn brick() -> crate::collision::CollisionShape {
     use rapier3d::na::{Quaternion, Translation3, UnitQuaternion};
     let doc = roxmltree::Document::parse(include_str!("../primitives-3001/model.xml")).unwrap();
     let mut parts = Vec::new();
+    let mut annuli = crate::collision::Annuli::new();
     for g in doc.descendants().filter(|g| g.has_tag_name("geom")) {
         let values = |key| {
             g.attribute(key)
@@ -30,8 +31,9 @@ pub fn brick() -> SharedShape {
             "cylinder" => {
                 assert_eq!(values("zaxis"), [0., 0., 1.]);
                 if g.attribute("user").is_some() {
-                    assert_eq!(values("user"), [0.0024]);
-                    assert!((5..8).contains(&parts.len()));
+                    let declared = values("user");
+                    assert_eq!(declared.len(), 1);
+                    annuli.insert(parts.len() as u32, declared[0] * 1000.);
                 }
                 (
                     UnitQuaternion::from_scaled_axis(Vector3::x() * std::f32::consts::FRAC_PI_2),
@@ -43,7 +45,7 @@ pub fn brick() -> SharedShape {
         parts.push((Isometry3::from_parts(Translation3::from(p), rot), shape));
     }
     assert_eq!(parts.len(), 16);
-    SharedShape::compound(parts)
+    crate::collision::CollisionShape::with_annuli(SharedShape::compound(parts), annuli).unwrap()
 }
 
 fn leaf(shape: &SharedShape, index: u32) -> &SharedShape {
@@ -90,44 +92,44 @@ pub(crate) fn invalid_axis(
     })
 }
 
-pub(crate) fn mass(shape: &SharedShape) -> rapier3d::parry::mass_properties::MassProperties {
+pub(crate) fn mass(
+    shape: &crate::collision::CollisionShape,
+) -> rapier3d::parry::mass_properties::MassProperties {
+    mass_with_annuli(&shape.outer, &shape.annuli)
+}
+pub(crate) fn mass_with_annuli(
+    shape: &SharedShape,
+    annuli: &crate::collision::Annuli,
+) -> rapier3d::parry::mass_properties::MassProperties {
     let mut mass = shape.mass_properties(1.);
     if let Some(c) = shape.as_compound() {
         for (index, (pose, _)) in c.shapes().iter().enumerate() {
-            if let Some(t) = tube(shape, index as u32) {
+            if let Some(t) = tube(shape, annuli, index as u32) {
                 mass -= SharedShape::cylinder(t.outer.half_height, t.bore as f32)
                     .mass_properties(1.)
                     .transform_by(pose);
             }
         }
+    } else if let Some(t) = tube(shape, annuli, 0) {
+        mass -= SharedShape::cylinder(t.outer.half_height, t.bore as f32).mass_properties(1.);
     }
     mass
 }
 
-/// Whether the legacy benchmark layout will interpret any cylinder as hollow.
-/// Generic manifests must not accidentally acquire this implicit meaning.
-#[cfg(feature = "python")]
-pub(crate) fn has_native_tubes(shape: &SharedShape) -> bool {
-    (5..8).any(|i| tube(shape, i).is_some())
-}
-
-fn tube(shape: &SharedShape, index: u32) -> Option<Tube> {
-    if !(5..8).contains(&index) || shape.as_compound()?.shapes().len() != 16 {
-        return None;
-    }
-    let outer = *leaf(shape, index).as_cylinder()?;
-    if (outer.radius - 3.2).abs() > 1e-5 || (outer.half_height - 4.).abs() > 1e-5 {
-        return None;
-    }
+fn tube(shape: &SharedShape, annuli: &crate::collision::Annuli, index: u32) -> Option<Tube> {
+    let &inner = annuli.get(&index)?;
+    let outer = *crate::collision::leaf(shape, index)?.as_cylinder()?;
     Some(Tube {
         outer,
-        bore: 2.4f32 as f64,
+        bore: inner as f64,
     })
 }
 
 pub(crate) fn refine(
     first: &SharedShape,
     second: &SharedShape,
+    first_annuli: &crate::collision::Annuli,
+    second_annuli: &crate::collision::Annuli,
     relative: &Isometry3<f32>,
     margin: f32,
     manifolds: &mut Vec<rapier3d::parry::query::ContactManifold<(), super::V>>,
@@ -138,34 +140,32 @@ pub(crate) fn refine(
         if m.points.is_empty() {
             continue;
         }
-        let a = tube(first, m.subshape1);
-        let b = tube(second, m.subshape2);
-        let (t, other, swap) = match (a, b) {
-            (Some(t), _) => (t, leaf(second, m.subshape2), false),
-            (None, Some(t)) => (t, leaf(first, m.subshape1), true),
+        let a = tube(first, first_annuli, m.subshape1);
+        let b = tube(second, second_annuli, m.subshape2);
+        let (t, other, swap, other_tube) = match (a, b) {
+            (Some(t), b) => (t, leaf(second, m.subshape2), false, b),
+            (None, Some(t)) => (t, leaf(first, m.subshape1), true, None),
             _ => continue,
         };
         let local = m.subshape_pos1.unwrap_or_default().inverse()
             * relative
             * m.subshape_pos2.unwrap_or_default();
         let pose = if swap { local.inverse() } else { local };
-        let mut contacts = if let Some(c) = other.as_cuboid() {
+        let mut contacts = if let Some(second_tube) = &other_tube {
+            t.annular(&pose, second_tube, margin)
+        } else if let Some(c) = other.as_cuboid() {
             t.ring(&pose, c.half_extents, margin)
         } else if let Some(c) = other.as_cylinder() {
             t.lines(&pose, *c, margin)
         } else {
             Vec::new()
         };
-        if contacts.is_empty() {
-            // Keep exact outer cylinder manifolds when the bore is irrelevant.
-            let rim = m.points.iter().all(|p| {
-                let v = if swap { p.local_p2 } else { p.local_p1 };
-                v.x.hypot(v.z) >= t.bore as f32 + 0.001
-            });
-            if rim {
-                continue;
+        if contacts.is_empty() && other_tube.is_none() {
+            // An outer-cylinder witness alone cannot certify annular material:
+            // it may span the empty bore. Never retain it as a hollow contact.
+            if let Some(support) = other.as_support_map() {
+                contacts.extend(t.tilted(&pose, support, margin));
             }
-            contacts.extend(t.tilted(&pose, other.as_support_map().unwrap(), margin));
         }
         let mut old = std::mem::take(&mut m.points);
         for mut c in contacts {
@@ -359,6 +359,148 @@ impl Tube {
             step *= 0.5;
         }
         best.filter(|c| c.dist <= prediction)
+    }
+
+    /// Parallel annular end patches. Explicit circle intersections supplement
+    /// azimuth samples so a narrow overlap cannot disappear between samples.
+    fn parallel_annuli(
+        &self,
+        pose: &Isometry3<f32>,
+        other: &Tube,
+        prediction: f32,
+    ) -> Option<Vec<Contact>> {
+        if (pose.rotation * Vector3::y()).cross(&Vector3::y()).norm() > 1e-5 {
+            return None;
+        }
+        let c = pose.translation.vector;
+        let d = c.x.hypot(c.z);
+        let r1 = self.outer.radius;
+        let r2 = other.outer.radius;
+        let i1 = self.bore as f32;
+        let i2 = other.bore as f32;
+        let mut radial = d - r1 - r2;
+        if r2 <= i1 {
+            radial = radial.max(i1 - d - r2);
+        }
+        if r1 <= i2 {
+            radial = radial.max(i2 - d - r1);
+        }
+        let axial = c.y.abs() - self.outer.half_height - other.outer.half_height;
+        if radial > prediction || axial > prediction {
+            return Some(Vec::new());
+        }
+        if axial < radial {
+            return None;
+        }
+        let mut samples = Vec::new();
+        for k in 0..8 {
+            let a = k as f32 * std::f32::consts::FRAC_PI_4;
+            for r in [i1, r1] {
+                samples.push(Vector3::new(r * a.cos(), 0., r * a.sin()));
+            }
+            for r in [i2, r2] {
+                samples.push(Vector3::new(c.x + r * a.cos(), 0., c.z + r * a.sin()));
+            }
+        }
+        if d > 1e-8 {
+            let dir = Vector3::new(c.x / d, 0., c.z / d);
+            let tangent = Vector3::new(-dir.z, 0., dir.x);
+            for a in [i1, r1] {
+                for b in [i2, r2] {
+                    let x = (a * a - b * b + d * d) / (2. * d);
+                    let h2 = a * a - x * x;
+                    if h2 >= 0. {
+                        for sign in [-1., 1.] {
+                            samples.push(dir * x + tangent * (sign * h2.sqrt()));
+                        }
+                    }
+                }
+            }
+        }
+        let sign = if c.y >= 0. { 1. } else { -1. };
+        let normal = rapier3d::na::Unit::new_unchecked(Vector3::y() * sign);
+        let mut contacts = Vec::new();
+        for v in samples {
+            let first = v.x.hypot(v.z);
+            let second = (v.x - c.x).hypot(v.z - c.z);
+            if first < i1 - 1e-5 || first > r1 + 1e-5 || second < i2 - 1e-5 || second > r2 + 1e-5 {
+                continue;
+            }
+            let p = Point3::new(v.x, sign * self.outer.half_height, v.z);
+            if contacts
+                .iter()
+                .any(|old: &Contact| (old.point1 - p).norm_squared() < 1e-10)
+            {
+                continue;
+            }
+            let q = pose.inverse_transform_point(&(p + *normal * axial));
+            contacts.push(Contact::new(
+                p,
+                q,
+                normal,
+                pose.rotation.inverse() * -normal,
+                axial,
+            ));
+        }
+        if contacts.is_empty() {
+            None
+        } else {
+            Some(contacts)
+        }
+    }
+
+    /// Two explicit annuli: search material caps on BOTH operands. Treating
+    /// the second annulus as its filled outer cylinder would invent contacts.
+    pub fn annular(&self, pose: &Isometry3<f32>, other: &Tube, prediction: f32) -> Vec<Contact> {
+        if let Some(contacts) = self.parallel_annuli(pose, other, prediction) {
+            return contacts;
+        }
+        let mut first = Cap {
+            cylinder: self.outer,
+            axis: Vector3::x(),
+            bore: self.bore as f32,
+        };
+        let mut second = Cap {
+            cylinder: other.outer,
+            axis: Vector3::x(),
+            bore: other.bore as f32,
+        };
+        let mut best: Option<Contact> = None;
+        let mut angles = (0., 0.);
+        let mut step = std::f32::consts::TAU / 12.;
+        for pass in 0..9 {
+            let base = angles;
+            let range = if pass == 0 { 0..12 } else { -1..2 };
+            for i in range.clone() {
+                for j in range.clone() {
+                    if pass > 0 && i == 0 && j == 0 {
+                        continue;
+                    }
+                    let a = base.0 + i as f32 * step;
+                    let b = base.1 + j as f32 * step;
+                    first.axis = Vector3::new(a.cos(), 0., a.sin());
+                    second.axis = Vector3::new(b.cos(), 0., b.sin());
+                    let margin =
+                        prediction + (first.bore + second.bore) * (1. - (step * 0.5).cos());
+                    if let Some(contact) =
+                        contact_support_map_support_map(pose, &first, &second, margin)
+                    {
+                        if best.as_ref().is_none_or(|old| contact.dist < old.dist) {
+                            best = Some(contact);
+                            angles = (a, b);
+                        }
+                    }
+                }
+            }
+            let Some(contact) = &best else {
+                break;
+            };
+            if contact.normal1.y.abs() > 0.99999 && contact.normal2.y.abs() > 0.99999 {
+                break;
+            }
+            step *= 0.5;
+        }
+        best.filter(|c| c.dist <= prediction).into_iter().collect()
     }
 
     /// Signed separation and direction in which to move the stud.

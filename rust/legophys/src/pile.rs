@@ -16,6 +16,7 @@ use std::{collections::BTreeMap, time::Instant};
 #[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Part {
     pub(crate) shape: SharedShape,
+    pub(crate) annuli: crate::collision::Annuli,
     center: rapier3d::na::Point3<f64>,
     inverse_inertia: M,
     friction: f64,
@@ -26,6 +27,7 @@ pub(crate) struct Part {
 pub(crate) struct Geometry<'a> {
     table: &'a SharedShape,
     shape: &'a SharedShape,
+    annuli: &'a crate::collision::Annuli,
     center: rapier3d::na::Point3<f64>,
     inertia: M,
     parts: &'a [Part],
@@ -41,11 +43,13 @@ impl Geometry<'_> {
         }
     }
     fn prepared(&self, i: usize) -> Option<&crate::cold_static::GeometryCache> {
-        if i == 0 || self.parts.is_empty() {
-            None
-        } else {
-            Some(&self.parts[i - 1].narrow_geometry)
-        }
+        if i == 0 || self.parts.is_empty() { None }
+        else { Some(&self.parts[i - 1].narrow_geometry) }
+    }
+    pub fn annuli(&self, i: usize) -> &crate::collision::Annuli {
+        if i == 0 { &crate::collision::SOLID }
+        else if self.parts.is_empty() { self.annuli }
+        else { &self.parts[i - 1].annuli }
     }
     pub fn center(&self, i: usize) -> rapier3d::na::Point3<f64> {
         if self.parts.is_empty() {
@@ -169,6 +173,7 @@ mod checks {
                 depth = depth.max(advance(
                     &table,
                     &shape,
+                    shape.annuli(),
                     &mut poses,
                     &mut bodies,
                     &mut cache,
@@ -228,6 +233,7 @@ mod checks {
             let inertia = (mass.reconstruct_inverse_inertia_matrix() * mass.mass()).cast::<f64>();
             let parts = vec![Part {
                 shape: shape.clone(),
+                annuli: crate::collision::Annuli::new(),
                 center: mass.local_com.cast(),
                 inverse_inertia: inertia,
                 friction: 1.,
@@ -258,6 +264,7 @@ mod checks {
                 let geometry = Geometry {
                     table: &table,
                     shape: &shape,
+                    annuli: &crate::collision::SOLID,
                     center: mass.local_com.cast(),
                     inertia,
                     parts: &parts,
@@ -307,6 +314,7 @@ mod checks {
             advance(
                 &table,
                 &shape,
+                &crate::collision::SOLID,
                 &mut poses,
                 &mut bodies,
                 &mut cache,
@@ -352,7 +360,8 @@ mod checks {
     }
 }
 
-pub fn replay(shape: SharedShape, tape: Value) {
+pub fn replay(shape: impl Into<crate::collision::CollisionShape>, tape: Value) {
+    let shape = shape.into();
     let verify = std::env::args().any(|v| v == "--verify");
     let first = run(&shape, &tape, verify);
     if verify {
@@ -361,7 +370,7 @@ pub fn replay(shape: SharedShape, tape: Value) {
     }
 }
 
-fn run(shape: &SharedShape, tape: &Value, push: bool) -> Vec<u64> {
+fn run(shape: &crate::collision::CollisionShape, tape: &Value, push: bool) -> Vec<u64> {
     let mut trace = Vec::new();
     let audit = std::env::args().any(|s| s == "--audit");
     let probe = std::env::args().any(|s| s == "--hold-probe");
@@ -439,6 +448,7 @@ fn run(shape: &SharedShape, tape: &Value, push: bool) -> Vec<u64> {
                     peak = peak.max(advance(
                         &table,
                         shape,
+                        shape.annuli(),
                         &mut poses,
                         &mut bodies,
                         &mut cache,
@@ -597,6 +607,7 @@ fn run(shape: &SharedShape, tape: &Value, push: bool) -> Vec<u64> {
         let peak = advance(
             &table,
             shape,
+            shape.annuli(),
             &mut poses,
             &mut bodies,
             &mut cache,
@@ -781,6 +792,7 @@ fn table_overlap(
 fn advance(
     table: &SharedShape,
     shape: &SharedShape,
+    annuli: &crate::collision::Annuli,
     poses: &mut [Isometry3<f64>],
     bodies: &mut [Body],
     cache: &mut BTreeMap<(usize, usize), Pair>,
@@ -794,6 +806,7 @@ fn advance(
         &Geometry {
             table,
             shape,
+            annuli,
             center,
             inertia,
             parts: &[],
@@ -869,6 +882,8 @@ fn advance_scene(
             tube::refine(
                 shape_at(a),
                 shape_at(b),
+                geometry.annuli(a),
+                geometry.annuli(b),
                 &transforms[a].inv_mul(&transforms[b]),
                 0.02,
                 &mut pair.manifolds,
@@ -1043,10 +1058,22 @@ fn advance_scene(
                             } else if a == 0 {
                                 crate::static_manifold::deepest(shape_at(a), shape_at(b), &relative)
                                     .unwrap_or_else(|| {
-                                        deepest_contact(shape_at(a), shape_at(b), &relative)
+                                        deepest_contact_with_annuli(
+                                            shape_at(a),
+                                            shape_at(b),
+                                            geometry.annuli(a),
+                                            geometry.annuli(b),
+                                            &relative,
+                                        )
                                     })
                             } else {
-                                deepest_contact(shape_at(a), shape_at(b), &relative)
+                                deepest_contact_with_annuli(
+                                    shape_at(a),
+                                    shape_at(b),
+                                    geometry.annuli(a),
+                                    geometry.annuli(b),
+                                    &relative,
+                                )
                             })
                         else {
                             continue;

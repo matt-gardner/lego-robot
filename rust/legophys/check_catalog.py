@@ -128,7 +128,8 @@ def check():
     reserved['shapes'] = [copy.deepcopy(reserved['shapes'][0]) for _ in range(16)]
     reserved['shapes'][5] = dict(kind='cylinder', pose=dict(xyz=[0, 0, 0], quat=[1, 0, 0, 0]),
                                  radius_m=.0032, half_length_m=.004)
-    bad.append(reserved)
+    # Layout is no longer a hidden material tag: this is explicitly SOLID.
+    assert World.from_catalog_part(encoded(reserved)).body_mass_properties()[0]['annular_shapes'] == []
     before = hull.save()
     for candidate in bad:
         try:
