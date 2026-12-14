@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import importlib.metadata
 import json
-import multiprocessing
+import subprocess
 import os
 from pathlib import Path
 import sys
@@ -22,7 +22,8 @@ from so101.rust_catalog import atomic_json, digest, inventory, staging_lock
 
 
 def conversion_worker(catalog_root, entry, solid_root, destination, maximum_samples,
-                      reconstruction_slice_m, memory_mb, source_primitive_material, structural_family, hollow_shell_family, scan):
+                      reconstruction_slice_m, memory_mb, source_primitive_material, structural_family, hollow_shell_family,
+                      stepped_shell_family, scan):
     import resource
     from so101.rust_catalog import convert_part, source_primitive_reference, structural_family_summary
     try:
@@ -30,7 +31,7 @@ def conversion_worker(catalog_root, entry, solid_root, destination, maximum_samp
         resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
         if scan:
             reference = source_primitive_reference(catalog_root, entry, structural_family=True,
-                                                   hollow_shell_family=hollow_shell_family)
+                                                   hollow_shell_family=hollow_shell_family, stepped_shell_family=stepped_shell_family)
             summary = structural_family_summary(reference)
             for dependency in reference["source_dependencies"]:
                 if digest(Path(catalog_root)/dependency["path"]) != dependency["sha256"]:
@@ -40,35 +41,61 @@ def conversion_worker(catalog_root, entry, solid_root, destination, maximum_samp
             part = convert_part(catalog_root, entry, solid_root, maximum_samples=maximum_samples,
                                 reconstruction_slice_m=reconstruction_slice_m,
                                 source_primitive_material=source_primitive_material,
-                                structural_family=structural_family, hollow_shell_family=hollow_shell_family)
+                                structural_family=structural_family, hollow_shell_family=hollow_shell_family,
+                                stepped_shell_family=stepped_shell_family)
             atomic_json(destination, {"ok": True, "part": part})
     except Exception as error:
         atomic_json(destination, {"ok": False, "error": f"{type(error).__name__}: {error}"})
 
 
 def convert_bounded(args, entry, reconstruct, *, scan=False):
+    """Direct exec is safe from parallel driver threads; require confirmed exit.
+
+    multiprocessing children launched by concurrent driver threads were observed
+    to write complete responses yet stall during exit/join. Never promote such
+    a response as a pass. Keep resource/lifecycle failures and their raw files;
+    direct subprocess execution avoids that shared multiprocessing lifecycle.
+    """
     temporary = args.output / f".worker-{entry['part_id']}.json"
-    if temporary.exists():
-        temporary.unlink()
-    worker = multiprocessing.get_context("spawn").Process(target=conversion_worker, args=(
-        args.catalog.parent, entry, args.solid_root, temporary, args.maximum_samples,
-        args.slice_m if reconstruct else None, args.memory_mb, args.source_primitive_material,
-        args.structural_family, args.hollow_shell_family, scan))
-    worker.start()
-    worker.join(args.timeout_s)
-    if worker.is_alive():
-        worker.terminate()
-        worker.join(5)
-        if worker.is_alive():
-            worker.kill()
-            worker.join()
-        return {"ok": False, "error": f"conversion exceeded {args.timeout_s}s wall budget"}
-    if worker.exitcode != 0 or not temporary.is_file():
-        return {"ok": False, "error": f"worker exited {worker.exitcode}; memory/crash budget failure"}
+    request = args.output / f".worker-request-{entry['part_id']}.json"
+    for path in (temporary, request):
+        if path.exists():
+            retained = args.output/"retained-workers"
+            retained.mkdir(parents=True, exist_ok=True)
+            path.replace(retained/f"{time.time_ns()}-{path.name}")
+    atomic_json(request, {"catalog_root": str(args.catalog.parent), "entry": entry,
+        "solid_root": str(args.solid_root), "destination": str(temporary), "maximum_samples": args.maximum_samples,
+        "reconstruction_slice_m": args.slice_m if reconstruct else None, "memory_mb": args.memory_mb,
+        "source_primitive_material": args.source_primitive_material, "structural_family": args.structural_family,
+        "hollow_shell_family": args.hollow_shell_family, "stepped_shell_family": args.stepped_shell_family, "scan": scan})
+    started = time.monotonic()
+    worker = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--_conversion-worker", str(request)],
+                              stdin=subprocess.DEVNULL)
+    exceeded = False
     try:
-        return json.loads(temporary.read_text())
+        worker.wait(timeout=args.timeout_s)
+    except subprocess.TimeoutExpired:
+        exceeded = True
+        worker.terminate()
+        try:
+            worker.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            worker.kill()
+            worker.wait()
+    evidence = {"transport": "subprocess_exec", "exitcode": worker.returncode,
+        "response_written": temporary.is_file(), "wall_seconds": time.monotonic()-started}
+    if exceeded or worker.returncode != 0 or not temporary.is_file():
+        evidence.update({"request": request.name, "response": temporary.name if temporary.is_file() else None})
+        reason = (f"worker process exceeded {args.timeout_s}s wall budget" if exceeded else
+                  f"worker exited {worker.returncode}; memory/crash budget failure")
+        return {"ok": False, "error": reason, "worker": evidence}
+    try:
+        result = json.loads(temporary.read_text())
+        result["worker"] = evidence
+        return result
     finally:
         temporary.unlink()
+        request.unlink()
 
 
 def scan_structural_families(args, entries, fingerprint, started):
@@ -102,7 +129,8 @@ def scan_structural_families(args, entries, fingerprint, started):
                 family = families.setdefault(key, {"structure": structure, "entry_ids": []})
                 family["entry_ids"].append(row["part_id"])
         report = {"schema": "rust-catalog-structural-scan-v1", "phase": phase,
-            "hollow_shell_family": args.hollow_shell_family,
+            "worker_transport": "subprocess_exec",
+            "hollow_shell_family": args.hollow_shell_family, "stepped_shell_family": args.stepped_shell_family,
             "configuration_fingerprint": fingerprint, "source_catalog_sha256": digest(args.catalog),
             "total_catalog_denominator": len(entries), "source_only_denominator": len(source_entries),
             "source_files_hashed": len(index.nodes), "source_dependency_sha256": {p: n["sha256"] for p, n in index.nodes.items()},
@@ -139,7 +167,8 @@ def scan_structural_families(args, entries, fingerprint, started):
             outcome = future.result()
             result = ({"status": "structure_proved", "reason": "exact_shell_and_positive_primitive_structure_proved", "structure": outcome["structure"]}
                       if outcome["ok"] else {"status": "structure_rejected", "reason": outcome["error"]})
-            atomic_json(receipt_path, {"fingerprint": fingerprint, "closure_sha256": row["closure_sha256"], "result": result})
+            atomic_json(receipt_path, {"fingerprint": fingerprint, "closure_sha256": row["closure_sha256"],
+                                       "result": result, "worker": outcome.get("worker")})
             row.update(result)
             completed += 1
             if completed % 50 == 0:
@@ -172,6 +201,8 @@ def main(argv=None):
                    help="Explicitly prove source-only rectangular hollow shell + pinned positive stud/tube family; no root whitelist")
     p.add_argument("--hollow-shell-family", action="store_true",
                    help="Separate opt-in: permit zero studs/tubes only after the same exact hollow-shell proof")
+    p.add_argument("--stepped-shell-family", action="store_true",
+                   help="Separate opt-in: exact two-layer rectangular groove proof; no filled-in grooves")
     p.add_argument("--scan-structural-families", action="store_true",
                    help="Inventory all source-only closures and prove restricted family structure; no geometry/Rust admission")
     p.add_argument("--scan-workers", type=int, default=2, help="Independent bounded CPU proof processes (1..4)")
@@ -185,6 +216,8 @@ def main(argv=None):
         p.error("require scan-workers in 1..4")
     if args.hollow_shell_family and not args.structural_family:
         p.error("--hollow-shell-family requires --structural-family")
+    if args.stepped_shell_family and not (args.structural_family and args.hollow_shell_family):
+        p.error("--stepped-shell-family requires --structural-family --hollow-shell-family")
     if args.scan_structural_families and (not args.structural_family or args.part or args.rust_check or args.preview):
         p.error("structural scan requires --structural-family and no --part/--rust-check/--preview")
     if args.output.resolve().is_relative_to(args.catalog.parent.resolve()):
@@ -192,12 +225,13 @@ def main(argv=None):
     from so101 import rust_catalog
     from so101.lego_parts_catalog import catalog_read_lock
     config = {"converter_sha256": digest(rust_catalog.__file__), "driver_sha256": digest(__file__),
+        "worker_transport": "subprocess_exec",
         "source_catalog_sha256": digest(args.catalog),
         "solid_catalog_sha256": digest(args.solid_root / "catalog.json"),
         "maximum_samples": args.maximum_samples, "reconstruct": args.reconstruct,
         "source_primitive_material": args.source_primitive_material,
         "structural_family": args.structural_family, "hollow_shell_family": args.hollow_shell_family,
-        "scan_structural_families": args.scan_structural_families,
+        "stepped_shell_family": args.stepped_shell_family, "scan_structural_families": args.scan_structural_families,
         "scan_workers": args.scan_workers,
         "slice_m": args.slice_m, "timeout_s": args.timeout_s, "memory_mb": args.memory_mb,
         "layered_collision_sha256": digest(Path(rust_catalog.__file__).with_name("layered_collision.py")),
@@ -284,7 +318,8 @@ def main(argv=None):
                 row.update({"migration_status": "unsupported", "reason": outcome["error"],
                             "source_reconstruction": "failed"})
                 result = {"fingerprint": fingerprint}
-            result.update({"coverage": dict(row), "wall_seconds": time.monotonic()-per_part})
+            result.update({"coverage": dict(row), "wall_seconds": time.monotonic()-per_part,
+                           "worker": outcome.get("worker")})
             atomic_json(result_path, result)
             print(f"{part_id}: {row['migration_status']}: {row['reason']}", flush=True)
         if digest(args.catalog) != config["source_catalog_sha256"]:
@@ -304,4 +339,7 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    if len(sys.argv) == 3 and sys.argv[1] == "--_conversion-worker":
+        conversion_worker(**json.loads(Path(sys.argv[2]).read_text()))
+    else:
+        sys.exit(main())
