@@ -627,6 +627,36 @@ force/root/spin certification or newWorldcommission follows. Currentpython
 population50nonignored/18ignored includes one newpure schema test; this phase
 ran ONLY thatpuretest and oneignoredprefixcapture, not all50ordinarytests.
 
+### Original05 live/first-restore identity harness: BUILD/PURE ONLY, not commissioned
+
+`ORIGINAL05_LIVE_RESTORE_CONTROL_PLAN.md` (initialfreeze13fb535; current exact
+plan in checkpoint) and implementation076161b add only cfg(test,python)
+comparison/evidence/harness modules in a NEWdd178-derived worktree. The future
+ignored experiment would keep originalO LIVE/never-deserialized, make A/Bfirst
+restores once in SAMEbuild and compare fixed3720controls after one1280prefix
+(max12440ticks). It has NOT been invoked or commissioned; currentWorldcalls0.
+
+WholeWorldserializedfields inclstaticgeometry/model/material traversed every
+posttick in exacttypedbytes. Onlytwo source-proved preciselytypedworkspace maps
+permit entry-order differences; actualorders retained separately. Onlyscoped
+observerinstanceID is observationallyexcluded and losslesslyrecorded. Allother
+values/bits/map/vectororders strict; no hash-only acceptance. Staggeredfirstdiff
+stops before advancing laggingcontrol; no alignment, clone-until-equal or oldgatewaiver.
+
+Finalcompile/PURE3testsPASS + independentdecoder:24explicitpredicatecontrols,
+all5ALREADYcapturedJSONprojections/actualmaporders/IDs recoveredexactly,
+staticgeometrybit and realorderdeltas and3recordstream losslesslyreconstructed,
+resourcecapwriters failbeforeoverrun. Fullview4,197,135B, order52,926B; no static
+fields dropped. Currentpythonpopulation52nonignored/20ignored, NOTall52rerun;
+onlyexplicitpurefilter(includingignoredJSONfixture)executed. Source/binary/caps/
+costs and scope in `ORIGINAL05_LIVE_RESTORE_BUILD_OUTCOME.md`.
+
+No Worldconstruction/deserialization/steps/newsolver/parameter/features/Cargo/
+runtimewheel/main/shared/teacher/service change in thisbuildphase. Private/
+unserialized/intrasweep states remainUNRESOLVED; no actualcontinuation result,
+original52repair, calibratedforce or runtimeadoption follows. Parent must inspect
+and separately commission ANYphysicalinvocation. PreviousfivepathRED/3BLOCKED intact.
+
 ### Opt-in motion-window settlement (0.3)
 
 ```python
