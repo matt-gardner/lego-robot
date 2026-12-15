@@ -436,6 +436,24 @@ impl World {
         self.robot.as_ref().map(|r| r.joint_velocities())
     }
     /// Signed world-space COM linear m/s and angular rad/s, in poses() order.
+    /// Set every body's velocity: same convention as `velocities()` (poses()
+    /// order, world frame, linear m/s of the centre of mass, angular rad/s).
+    /// Writes body velocity/spin only: no warm-start impulses, caches or
+    /// settlement state are touched.
+    fn set_velocities(&mut self, velocities: Vec<[f64; 6]>) -> PyResult<()> {
+        if velocities.len() != self.bodies.len() - 1 {
+            return Err(PyValueError::new_err(format!(
+                "expected {} velocities, got {}", self.bodies.len() - 1, velocities.len())));
+        }
+        if velocities.iter().flatten().any(|x| !x.is_finite()) {
+            return Err(PyValueError::new_err("non-finite velocity"));
+        }
+        for (b, v) in self.bodies[1..].iter_mut().zip(velocities) {
+            b.velocity = V::new(v[0], v[1], v[2]) * 1000.;
+            b.spin = V::new(v[3], v[4], v[5]);
+        }
+        Ok(())
+    }
     fn velocities(&self) -> Vec<[f64; 6]> {
         self.bodies[1..]
             .iter()
