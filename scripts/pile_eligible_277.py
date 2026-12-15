@@ -217,7 +217,9 @@ def catalog_identity(pid, desc):
         return {'reason': 'alias', 'resolved_to': refs[0][:-4] if len(refs) == 1 else None}
     if desc.startswith('~') or desc.startswith('_'):
         return {'reason': 'sub_component' if desc.startswith('~') else 'non_standalone_variant'}
-    if cat in NON_RIGID_CATS or NON_RIGID_WORDS.match(desc.lstrip('~')):
+    if cat in NON_RIGID_CATS or NON_RIGID_WORDS.match(desc.lstrip('~')) or \
+            re.search(r'k\d\d$', pid) or re.search(r'\b(Flexible|Liana)\b', desc):
+        # flexible axles/cables, LDraw "kNN" segments of flexible elements
         return {'reason': 'non_rigid'}
     if cat == 'Sticker Shortcut':
         base = next((r[:-4] for r in refs if (LDRAW_PARTS/r).exists() and
