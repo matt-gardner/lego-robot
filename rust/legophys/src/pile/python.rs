@@ -8,6 +8,8 @@ use rapier3d::na::Point3;
 mod catalog;
 mod scene;
 #[cfg(test)]
+mod arm_catalog_append;
+#[cfg(test)]
 pub(crate) mod target52;
 
 #[pyclass(module = "legophys._native")]
