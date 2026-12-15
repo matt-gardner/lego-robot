@@ -18,6 +18,7 @@ import legophys
 import legophys._native
 
 TABLE_Z = -.003
+LAST = {}
 DROP_GAP = .005  # spawn 5 mm above the local surface under each part's footprint
 BATCH_SETTLE_S = .6
 HEAP_MAX = .05  # prefer drop spots whose local surface is <= 5 cm above the table
@@ -129,6 +130,7 @@ class Recorder:
 def build_pile(rng, parts, count, batch, settle_s, region):
     ids = [str(x) for x in rng.choice(sorted(parts), size=count, replace=True)]
     plan, world, rec = [], None, None
+    LAST["plan"] = plan  # exposed so an engine exception can still dump the exact spawn plan
     spawn_overlaps = []
     top = TABLE_Z
     for start in range(0, count, batch):
@@ -250,6 +252,11 @@ def main():
             r = build_pile(rng, parts, count, a.batch, a.settle_s, a.region_m)
         except BaseException as e:  # engine panic etc.: record as failed attempt, never hide
             row = {"seed": a.seed, "attempt": k, "parts": count, "passed": False, "error": repr(e)[:500]}
+            d = a.output / f"error_attempt_s{a.seed}_{k:04d}"
+            d.mkdir()
+            (d / "spawn-plan.json").write_text(json.dumps({"error": repr(e)[:2000], "engine": engine,
+                "pile_eligible_list": source, "count": count, "plan_spawned_before_error": LAST.get("plan", [])}, indent=1))
+            row["spawn_plan"] = str(d / "spawn-plan.json")
             with attempts_path.open("a") as f:
                 f.write(json.dumps(row) + "\n")
             print(json.dumps(row), flush=True)
