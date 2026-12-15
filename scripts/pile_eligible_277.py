@@ -45,7 +45,7 @@ def manifest(row, inert):
 # Version of the mass-property model; parts whose result was computed with an
 # older model are re-checked. clip-exact-1: clipped tube/cylinder moments use
 # exact per-(r, theta) axial extents (previously a coarse grid, up to ~0.4% off).
-INERTIAL_MODEL = 'clip-exact-1'
+INERTIAL_MODEL = 'union-exact-2'   # clip-exact-1 + exact polyhedral union (disjoint convex split), owned overlaps for round pieces
 # Solo-settle protocol: every upright/tipped settle runs unperturbed plus two
 # deterministic perturbations (+1e-5 rad about x with +1 um x; -1e-5 rad about y
 # with -1 um y). all pass = stable_pass, all fail = stable_fail, mixed = bistable.
@@ -302,7 +302,7 @@ def write_lists(rows, cur_native=None):
         r = json.loads(rp.read_text())
         if cur_native and r.get('native_sha256') != cur_native:
             continue  # tested on an older engine; pending re-check
-        if _has_clips(row) and r.get('inertial_model') != INERTIAL_MODEL:
+        if r.get('inertial_model') != INERTIAL_MODEL and 'error' not in r:
             continue  # mass properties pending recompute
         if r.get('settle_protocol') != SETTLE_PROTOCOL and 'error' not in r:
             continue  # pending re-check under the current settle protocol
@@ -395,7 +395,7 @@ def main():
             r = json.loads(rp.read_text())
             if r.get('shapes_sha256') != _shapes_sha(rows[pid]):
                 return True   # geometry changed in a later converter pass
-            if _has_clips(rows[pid]) and r.get('inertial_model') != INERTIAL_MODEL:
+            if r.get('inertial_model') != INERTIAL_MODEL:
                 return True   # mass properties of clipped primitives were recomputed
             if r.get('settle_protocol') != SETTLE_PROTOCOL:
                 return True   # settle protocol changed

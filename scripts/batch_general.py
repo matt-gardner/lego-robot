@@ -101,6 +101,9 @@ def _one(entry, mode):
         shapes = body+prims
         if body:
             shapes = G.merge_convex(body)+prims
+            if method == 'exact_two_prism_regions':
+                full_m, _, _ = SRC.flatten(pid, intercept=False)
+                shapes = G.merge_within_body(G.merge_convex(body), full_m)+prims
         row['thin_pieces_dropped'] = int(getattr(G, 'LAST_DROPPED', 0)) if method and method.startswith('exact') else 0
         if not shapes:
             row.update(status='too_thin_no_piece_over_0.3mm', seconds=round(time.time()-t0, 2))

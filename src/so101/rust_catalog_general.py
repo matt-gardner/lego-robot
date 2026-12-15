@@ -1399,6 +1399,60 @@ def bsp_bodies(tris, max_leaves=400, min_vol=1e-13, plane_tol=1e-9):
     return shapes
 
 
+def merge_within_body(pieces, tris, n_face=400, shrink=2e-5, max_iter=200):
+    """Greedy pairwise replacement of two polyhedral pieces by the convex hull
+    of both, when that hull lies inside the source body (overlaps allowed, the
+    union stays exact). Containment is tested by winding on hull-surface samples
+    pulled `shrink` metres toward the hull centroid. Returns new list."""
+    from scipy.spatial import ConvexHull as _CH
+    t = np.asarray(tris)
+    def verts(s):
+        if s['kind'] == 'box':
+            h = np.asarray(s['half_extents_m']); R = _rot(s['pose']['quat']); c = np.asarray(s['pose']['xyz'])
+            return np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)])*h @ R.T+c
+        return np.asarray(s['vertices_m'])
+    poly = [verts(s) for s in pieces if s['kind'] in ('box', 'convex_hull')]
+    other = [s for s in pieces if s['kind'] not in ('box', 'convex_hull')]
+    rng = np.random.default_rng(3)
+
+    def inside_body(V):
+        h = _CH(V); c = V[h.vertices].mean(0)
+        tr = V[h.simplices]
+        a = np.linalg.norm(np.cross(tr[:, 1]-tr[:, 0], tr[:, 2]-tr[:, 0]), axis=1); p = a/a.sum()
+        idx = rng.choice(len(tr), n_face, p=p); u, v = rng.random(n_face), rng.random(n_face)
+        f = u+v > 1; u[f], v[f] = 1-u[f], 1-v[f]
+        P = tr[idx, 0]+u[:, None]*(tr[idx, 1]-tr[idx, 0])+v[:, None]*(tr[idx, 2]-tr[idx, 0])
+        P = np.vstack([P, V[h.vertices]])
+        d = c-P; nd = np.linalg.norm(d, axis=1, keepdims=True); P = P+d/np.maximum(nd, 1e-12)*np.minimum(shrink, nd*0.5)
+        return bool(np.all(winding(t, P) > 0.5))
+
+    for _ in range(max_iter):
+        best = None
+        for i in range(len(poly)):
+            for j in range(i+1, len(poly)):
+                lo = np.maximum(poly[i].min(0), poly[j].min(0)); hi = np.minimum(poly[i].max(0), poly[j].max(0))
+                if np.any(lo > hi+1e-7):
+                    continue   # not touching
+                V = np.vstack([poly[i], poly[j]])
+                try:
+                    vol = _CH(V).volume
+                except Exception:
+                    continue
+                if best is not None and vol <= best[0]:
+                    continue
+                if inside_body(V):
+                    best = (vol, i, j, V[_CH(V).vertices])
+        if best is None:
+            break
+        _, i, j, V = best
+        poly = [p for k, p in enumerate(poly) if k not in (i, j)]+[V]
+        # drop pieces now fully inside another hull
+        hv = _CH(V).equations
+        poly = [p for p in poly if p is V or not np.all(p @ hv[:, :3].T+hv[:, 3] <= 1e-9)]
+    out = [{'kind': 'convex_hull', 'pose': {'xyz': [0., 0, 0], 'quat': [1., 0, 0, 0]}, 'vertices_m': p.tolist()} for p in poly]
+    return out+other
+
+
 def merge_convex(shapes, rel=1e-9):
     """Greedily merge pairs of polyhedral pieces whose union is itself convex
     (hull volume == sum of volumes, i.e. no gap, no overlap). Exact union kept."""
@@ -1759,6 +1813,55 @@ def _clipped_round_moments(s, nr=24, nth=2880):
     return v, fw, s2
 
 
+def _safe_vol(V):
+    try:
+        return ConvexHull(V).volume
+    except Exception:
+        return 0.
+
+
+def _poly_union_moments(polys):
+    """Exact volume/first/second moments of a union of convex polytopes."""
+    done, pieces = [], []
+    for P in polys:
+        frags = [P]
+        for Q in done:
+            eq = ConvexHull(Q).equations   # n.x + d <= 0 inside
+            nxt = []
+            for F in frags:
+                rest = F
+                for e in eq:
+                    if rest is None:
+                        break
+                    try:
+                        outside = _clip_convex(rest, -e[:3], e[3])        # n.x + d >= 0
+                    except Exception:
+                        outside = None
+                    try:
+                        rest = _clip_convex(rest, e[:3], -e[3])          # n.x + d <= 0
+                    except Exception:
+                        rest = None   # degenerate sliver: negligible volume
+                    if outside is not None and _safe_vol(outside) > 1e-18:
+                        nxt.append(outside)
+                # 'rest' is inside Q: dropped
+            frags = nxt
+            if not frags:
+                break
+        pieces += frags
+        done.append(P)
+    v, f, s2 = 0., np.zeros(3), np.zeros((3, 3))
+    for V in pieces:
+        try:
+            hull = ConvexHull(V)
+        except Exception:
+            continue
+        o = V[hull.vertices].mean(0)
+        for face in hull.simplices:
+            t = np.vstack((o, V[face])); dv = abs(np.linalg.det((t[1:]-t[0]).T))/6; tot = t.sum(0)
+            v += dv; f += dv*tot/4; s2 += dv*(t.T @ t+np.outer(tot, tot))/20
+    return v, f, s2
+
+
 def shape_moments(s):
     """Volume, first and second moments (world frame) of one shape."""
     R, c = _rot(s['pose']['quat']), np.asarray(s['pose']['xyz'])
@@ -1788,17 +1891,26 @@ def shape_moments(s):
 
 
 def inertial(shapes, spacing=None, density=1050.):
-    """Union mass properties: exact per-shape moments minus pairwise overlaps
-    (overlaps measured on a fine grid inside each overlapping bbox pair).
-    Triple overlaps are negligible for these layouts and are not corrected."""
-    vol, first, second = 0., np.zeros(3), np.zeros((3, 3))
+    """Union mass properties. Polyhedral pieces (boxes, hulls): exact union via a
+    disjoint convex decomposition. Round pieces: exact per-shape moments; their
+    overlaps with anything are grid-measured, each point owned by the lowest
+    index shape containing it (exact inclusion-exclusion up to grid error)."""
+    def pverts(s):
+        if s['kind'] == 'box':
+            h = np.asarray(s['half_extents_m']); R = _rot(s['pose']['quat']); c = np.asarray(s['pose']['xyz'])
+            return np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)])*h @ R.T+c
+        return np.asarray(s['vertices_m'])
+    shapes = [s for s in shapes if s['kind'] in ('box', 'convex_hull')]+[s for s in shapes if s['kind'] not in ('box', 'convex_hull')]
+    npoly = sum(s['kind'] in ('box', 'convex_hull') for s in shapes)
+    vol, first, second = _poly_union_moments([pverts(s) for s in shapes[:npoly]]) if npoly else (0., np.zeros(3), np.zeros((3, 3)))
     boxes = []
-    for s in shapes:
-        v, f, s2 = shape_moments(s)
-        vol += v; first += f; second += s2
+    for k, s in enumerate(shapes):
+        if k >= npoly:
+            v, f, s2 = shape_moments(s)
+            vol += v; first += f; second += s2
         boxes.append(_shape_bbox(s))
     for i in range(len(shapes)):
-        for j in range(i+1, len(shapes)):
+        for j in range(max(i+1, npoly), len(shapes)):
             lo = np.maximum(boxes[i][0], boxes[j][0]); hi = np.minimum(boxes[i][1], boxes[j][1])
             if np.any(hi-lo <= 1e-9):
                 continue
@@ -1806,7 +1918,17 @@ def inertial(shapes, spacing=None, density=1050.):
             if np.prod((hi-lo)/sp) > 4e6:
                 sp = float(np.prod(hi-lo)/4e6)**(1/3)
             a, b = shapes[i], shapes[j]
-            v, f, s2 = _grid_moments(lambda p: inside(a, p, eps=0) & inside(b, p, eps=0), lo, hi, sp)
+            # count a point only for the lowest-index shape containing it: the
+            # pairs then remove exactly (k-1) copies of a k-fold overlap
+            earlier = [shapes[l] for l in range(i) if not np.any(np.minimum(boxes[l][1], hi)-np.maximum(boxes[l][0], lo) <= 0)]
+
+            def pred(p, a=a, b=b, earlier=earlier):
+                m = inside(a, p, eps=0) & inside(b, p, eps=0)
+                for e in earlier:
+                    if m.any():
+                        m &= ~inside(e, p, eps=0)
+                return m
+            v, f, s2 = _grid_moments(pred, lo, hi, sp)
             vol -= v; first -= f; second -= s2
     if vol <= 0:
         raise ValueError('non-positive union volume')
