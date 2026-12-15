@@ -122,6 +122,8 @@ def _one(entry, mode):
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument('out'); ap.add_argument('--mode', default='rect')
     ap.add_argument('--workers', type=int, default=4); ap.add_argument('--limit', type=int, default=0)
+    ap.add_argument('--skip-identity', action='store_true', help='record moved/alias/sub-component/non-rigid/sticker entries without converting')
+    ap.add_argument('--first-failed-in', nargs='*', default=[], help='rows files; parts not passed there run first')
     a = ap.parse_args()
     from concurrent.futures.process import BrokenProcessPool
     for attempt in range(50):
@@ -146,6 +148,30 @@ def run(a):
     if rows.exists():
         done = {json.loads(l)['part_id'] for l in rows.read_text().splitlines() if l.strip()}
     entries = [e for e in json.loads((ROOT/'catalog.json').read_text())['parts'] if e['part_id'] not in done]
+    if a.skip_identity:
+        sys.path.insert(0, str(Path(__file__).parent))
+        from pile_eligible_277 import catalog_identity
+        skipped = []
+        for e in entries:
+            ident = catalog_identity(e['part_id'], e.get('description'))
+            if ident:
+                skipped.append({'part_id': e['part_id'], 'description': e.get('description'),
+                                'status': 'catalog_identity', 'identity': ident})
+        with rows.open('a') as fh:
+            for r in skipped:
+                fh.write(json.dumps(r)+'\n')
+        sk = {r['part_id'] for r in skipped}
+        entries = [e for e in entries if e['part_id'] not in sk]
+        print('skipped by catalog identity', len(sk), flush=True)
+    if a.first_failed_in:
+        passed = set()
+        for f in a.first_failed_in:
+            for l in open(f):
+                if l.strip():
+                    r = json.loads(l)
+                    if r.get('status') == 'passed':
+                        passed.add(r['part_id'])
+        entries.sort(key=lambda e: e['part_id'] in passed)   # stable: not-yet-passed first
     if a.limit:
         entries = entries[:a.limit]
     print('todo', len(entries), 'done', len(done), flush=True)
