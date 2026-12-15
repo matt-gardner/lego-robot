@@ -1007,7 +1007,7 @@ fn advance_scene(
     let mut contacts = Vec::new();
     let mut slots = Vec::new();
     let mut separations: Vec<f64> = Vec::new();
-    let soft = !geometry.parts.is_empty() && robot.is_none() && crate::soft::enabled();
+    let soft = !geometry.parts.is_empty() && robot.is_none() && (crate::soft::enabled() || crate::rapier_soft::enabled());
     let mut soft_delta: Option<Vec<(V, UnitQuaternion<f64>)>> = None;
     let mut corrections = vec![V::zeros(); poses.len()];
     let mut projections: Vec<(usize, usize, V, rapier3d::na::Point3<f64>)> = Vec::new();
@@ -1374,7 +1374,11 @@ fn advance_scene(
             })
         };
         if soft {
-            soft_delta = Some(crate::soft::step(bodies, &mut contacts, &separations, dt, gravity));
+            soft_delta = Some(if crate::rapier_soft::enabled() {
+                crate::rapier_soft::step(bodies, &mut contacts, &separations, dt, gravity)
+            } else {
+                crate::soft::step(bodies, &mut contacts, &separations, dt, gravity)
+            });
         } else if rolling.is_empty() {
             solve(bodies, &mut contacts, limit, 1e-6);
         } else {
