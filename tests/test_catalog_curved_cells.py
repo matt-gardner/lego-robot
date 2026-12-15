@@ -111,7 +111,7 @@ def test_single_axial_clip_matches_analytic_volume():
 
 @pytest.mark.parametrize("shape", [SLOPE_TUBE,
     {**CYL, "pose": POSE, "end_clip_planes": [{"normal": [0, .6, .8], "offset_m": .0025}]},
-    {**TUBE, "pose": POSE, "end_clip_planes": [{"normal": [.3, -.2, .9], "offset_m": .004},
+    {**TUBE, "pose": POSE, "end_clip_planes": [{"normal": list(np.array([.3, -.2, .9])/np.linalg.norm([.3, -.2, .9])), "offset_m": .004},
                                                {"normal": [0, 0, -1], "offset_m": -.0005}]}])
 def test_clipped_volume_matches_independent_monte_carlo_reference(shape):
     volume = ccc.mesh_volume(*ccc.clipped_curved_mesh(shape))
@@ -143,7 +143,10 @@ def test_curved_support_vertices_are_conservative_bounds(shape):
 
 
 @pytest.mark.parametrize("change", [dict(axis="+X"), dict(inner_radius_m=.0032), dict(inner_radius_m=0),
-                                    dict(half_length_m=0), dict(end_clip_planes=[{"normal": [0, 0, 0], "offset_m": 0}])])
+                                    dict(half_length_m=0), dict(end_clip_planes=[{"normal": [0, 0, 0], "offset_m": 0}]),
+                                    dict(end_clip_planes=[{"normal": [0, 0, 2], "offset_m": 0}]),
+                                    dict(end_clip_planes=[{"normal": [0, 0, 1+1e-7], "offset_m": 0}]),
+                                    dict(end_clip_planes=[{"normal": [0, 0, 1], "offset_m": 0}]*3)])
 def test_invalid_tubes_rejected(change):
     with pytest.raises(ValueError):
         emit(ccc.append_native_catalog_body, part({**TUBE, **change}))

@@ -11,9 +11,11 @@ rust_demonstrations.py, which this module reuses but never modifies.
                              -> union of convex wedge pieces, each clipped by the planes
                                 (appearance only)
 
-Clip-plane convention: each plane is {normal, offset_m} expressed in the PART
-(body) frame, and the kept half-space is normal . x <= offset_m, matching
-outputs/rust-catalog-v2/simple-primitives-260/render_radial.py. Mesh vertices are
+Clip-plane convention (confirmed for shipped legophys 0.6.2): each plane is
+{normal, offset_m} in the PART (body) frame, metres; material is kept where
+normal . x <= offset_m. Normals must be unit vectors (|n|^2-1 <= 1e-8, the
+loader's tolerance); at most two planes; the bore stays empty. Planes are mapped
+to the shape-local frame as n_local = R^T n, d_local = d - n . t. Mesh vertices are
 emitted in the shape-local frame; MuJoCo applies the shape pose.
 Max chordal error: radius*(1-cos(pi/CURVED_SEGMENTS)), about 3.9 um at 3.2 mm.
 """
@@ -65,15 +67,17 @@ def local_clip_planes(shape: dict):
     planes = []
     rotation = _rotation(shape["pose"]["quat"])
     translation = np.asarray(shape["pose"]["xyz"], dtype=float)
-    for plane in shape.get("end_clip_planes") or []:
+    clips = shape.get("end_clip_planes") or []
+    if len(clips) > 2:
+        raise ValueError("at most two clip planes (legophys 0.6.2 contract)")
+    for plane in clips:
         normal = np.asarray(plane["normal"], dtype=float)
         offset = float(plane["offset_m"])
         if normal.shape != (3,) or not np.isfinite(normal).all() or not math.isfinite(offset):
             raise ValueError("invalid clip plane")
-        length = np.linalg.norm(normal)
-        if length < 1e-12:
-            raise ValueError("degenerate clip plane normal")
-        normal, offset = normal/length, offset/length
+        # Same acceptance as the 0.6.2 loader: unit normals only, never renormalised.
+        if abs(float(normal @ normal)-1.0) > 1e-8:
+            raise ValueError("clip plane normal must be a unit vector")
         planes.append((rotation.T @ normal, offset-normal @ translation))
     return planes
 
