@@ -54,9 +54,9 @@ def venv_for(wheel):
 
 def ensure_oracle():
     exe = os.path.join(CACHE, "oracle-target", "release", "fasttests-oracle-rapier")
-    if not os.path.exists(exe):
-        subprocess.run(["cargo", "build", "-q", "--release", "--locked"], cwd=os.path.join(HERE, "oracle_rapier"),
-                       env=dict(os.environ, CARGO_TARGET_DIR=os.path.join(CACHE, "oracle-target")), check=True)
+    subprocess.run(["cargo", "build", "-q", "--release", "--locked"], cwd=os.path.join(HERE, "oracle_rapier"),
+                   env=dict(os.environ, CARGO_TARGET_DIR=os.path.join(CACHE, "oracle-target")), check=True,
+                   capture_output=True)
     return exe
 
 
@@ -87,6 +87,21 @@ def parse_env(items):
     return dict(i.split("=", 1) for i in items or [])
 
 
+def severity(r):
+    """0 for PASS/SKIP; log10(1 + metric/limit) for a FAIL (1 for 'must exceed' scenes); 10 for ERROR."""
+    if r is None or r.get("skipped") or r.get("passed"):
+        return 0.0
+    if r.get("error"):
+        return 10.0
+    try:
+        if "must exceed" in r.get("unit", ""):
+            return 1.0
+        import math
+        return math.log10(1 + abs(float(r["metric"])) / float(r["limit"]))
+    except Exception:
+        return 1.0
+
+
 def status(r):
     if r is None:
         return "-"
@@ -111,6 +126,8 @@ def main():
     ap.add_argument("--baseline-env", action="append")
     ap.add_argument("-j", type=int, default=8)
     ap.add_argument("--only")
+    ap.add_argument("--quick", action="store_true", help="iteration subset; run the full set before release")
+    ap.add_argument("--quick-max", type=int, default=24)
     ap.add_argument("--timeout", type=float, default=240)
     ap.add_argument("--out")
     a = ap.parse_args()
@@ -126,6 +143,13 @@ def main():
     if a.only:
         keys = a.only.split(",")
         names = [n for n in names if any(k in n for k in keys)]
+    if a.quick:
+        # iteration subset: one representative per failure mode + all analytic friction/impact checks
+        quick = ("incline_slide_35deg", "incline_stick_095cone", "thin_plate_drop_edge45", "stack_10",
+                 "m1_ladder_088cone", "pressfit_3003_on_3003_rest", "tube_lying_on_table",
+                 "arm_robot_only_identity", "s203_wedge_partner_dynamic", "s123_edge_plate_1126pt0",
+                 "s110_squeeze_warm_snapshot")
+        names = [n for n in names if n in quick or n.startswith("pile_")][: a.quick_max]
     jobs = {}
     with cf.ThreadPoolExecutor(a.j) as ex:
         for label, (eng, env) in engines.items():
@@ -152,8 +176,10 @@ def main():
     npass = sum(r[2] == "PASS" for r in rows)
     nskip = sum(r[2] == "SKIP" for r in rows)
     summary = f"candidate {npass}/{len(rows) - nskip} pass" + (f" ({nskip} SKIPPED, not physics results)" if nskip else "")
+    summary += f" [severity {sum(severity(res[('candidate', n)]) for n in names):.1f}]"
     if a.baseline:
         summary += f"; baseline {sum(r[6] == 'PASS' for r in rows)}/{len(rows)}"
+        summary += f" [severity {sum(severity(res.get(('baseline', n))) for n in names):.1f}]"
         summary += f"; regressed {sum(r[8] == 'REGRESSED' for r in rows)}, fixed {sum(r[8] == 'FIXED' for r in rows)}"
     summary += f"; wall {time.time() - t_start:.0f}s"
     lines.append(summary)

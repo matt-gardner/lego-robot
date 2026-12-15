@@ -39,13 +39,16 @@ def rapier_binary():
                           os.path.expanduser("~/.cache/ft/oracle-target/release/fasttests-oracle-rapier"))
 
 
-def rapier_run(scene, steps, *, fixed=(0,), record_every=None, dt=0.002, iterations=None, extra=None):
+def rapier_run(scene, steps, *, fixed=(0,), record_every=None, dt=0.002, iterations=None, extra=None, velocities=None):
     """Run a lp_scene.Scene in the test-only Rapier reference. Returns frames[k]['bodies'][i] =
-    [x,y,z,qw,qx,qy,qz,vx,vy,vz,wx,wy,wz]. Box/hull shapes only."""
+    [x,y,z,qw,qx,qy,qz,vx,vy,vz,wx,wy,wz]. `velocities[i]` = [vx,vy,vz,wx,wy,wz] (world, SI) or None."""
     import json
     import subprocess
     bodies = [{"manifest": json.loads(m), "xyz": x, "wxyz": q, "fixed": i in fixed}
               for i, (m, x, q) in enumerate(scene.items)]
+    for i, v in enumerate(velocities or []):
+        if v is not None and i not in fixed:
+            bodies[i]["linvel"], bodies[i]["angvel"] = list(v[:3]), list(v[3:6])
     spec = {"dt": dt, "steps": steps, "record_every": record_every or steps,
             "table": {"half": [0.4, 0.4, 0.01], "center": [0, 0, -0.013], "friction": 1.0}, "bodies": bodies}
     if iterations:
