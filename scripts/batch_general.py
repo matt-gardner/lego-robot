@@ -147,6 +147,7 @@ def _one(entry, mode):
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument('out'); ap.add_argument('--mode', default='rect')
     ap.add_argument('--workers', type=int, default=4); ap.add_argument('--limit', type=int, default=0)
+    ap.add_argument('--ids-file', default='', help='only convert part ids listed (whitespace separated) in this file')
     ap.add_argument('--skip-identity', action='store_true', help='record moved/alias/sub-component/non-rigid/sticker entries without converting')
     ap.add_argument('--first-failed-in', nargs='*', default=[], help='rows files; parts not passed there run first')
     a = ap.parse_args()
@@ -173,6 +174,9 @@ def run(a):
     if rows.exists():
         done = {json.loads(l)['part_id'] for l in rows.read_text().splitlines() if l.strip()}
     entries = [e for e in json.loads((ROOT/'catalog.json').read_text())['parts'] if e['part_id'] not in done]
+    if a.ids_file:
+        keep = set(open(a.ids_file).read().split())
+        entries = [e for e in entries if e['part_id'] in keep]
     if a.skip_identity:
         sys.path.insert(0, str(Path(__file__).parent))
         from pile_eligible_277 import catalog_identity
