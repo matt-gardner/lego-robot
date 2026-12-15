@@ -77,7 +77,8 @@ def grasp_probe(w, model, data, ids, q0):
     poses = np.asarray(w.poses())
     target = max(ids, key=lambda i: poses[i, 2])
     p = poses[target, :3]
-    out = {"target_body_index": target, "scripted_engine_probe_not_demonstration": True}
+    out = {"target_body_index": target, "record_kind": "ENGINE_PROBE_NOT_DEMONSTRATION",
+           "scripted_engine_probe_not_demonstration": True}
     times, link4, body = [], [], []
 
     def run(goal, seconds, sample):
@@ -117,7 +118,10 @@ def main(pile_dir, out_dir):
     out_dir.mkdir(parents=True, exist_ok=False)
     pile = json.loads((pile_dir / "pile.json").read_text())
     pieces = pile_dir.parent / "pieces"
-    report = {"schema": "rust-arm-catalog-pile-adapter-probe-v1", "pile": str(pile_dir),
+    report = {"schema": "rust-arm-catalog-pile-ENGINE-PROBE-v1",
+              "record_kind": "ENGINE_PROBE_NOT_DEMONSTRATION",
+              "warning": "Scripted engine probe. Never a demonstration, trajectory, training or collection record.",
+              "pile": str(pile_dir),
               "engine": {"version": legophys.__version__, "native_sha256": sha(Path(legophys._native.__file__).read_bytes()),
                          "note": "development engine, not collector's pinned engine"},
               "pile_offset_m": PILE_OFFSET.tolist(), "probe_only_not_demonstration": True}
@@ -165,7 +169,7 @@ def main(pile_dir, out_dir):
             "arm_contact_samples": contacts_seen, "pile_drift_m": pile_drift(),
             "passed": bool(contacts_seen == 0 and max(tracking) < .02 and pile_drift() < 1e-4)}
         report["phase_c_grasp_slip_probe"] = grasp_probe(w, model, data, ids, q0)
-    (out_dir / "report.json").write_text(json.dumps(report, indent=1))
+    (out_dir / "ENGINE-PROBE-report.json").write_text(json.dumps(report, indent=1))
     print(json.dumps({k: report[k] for k in ("phase_a_hold", "phase_b_motion", "phase_c_grasp_slip_probe")}, indent=1))
     return w, model, data, ids, report
 
