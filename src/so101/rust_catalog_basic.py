@@ -37,7 +37,7 @@ def _tube(x, y, z0, z1, ro, ri):
 
 
 def parse(description):
-    m = re.match(r'(Brick|Plate|Tile)\s+(\d+)\s*x\s*(\d+)\s*$', description.strip())
+    m = re.match(r'(Brick|Plate|Tile)\s+(\d+)\s*x\s*(\d+)(\s+with Groove)?\s*$', description.strip())
     if not m:
         return None
     kind, a, b = m.group(1), int(m.group(2)), int(m.group(3))
@@ -55,10 +55,19 @@ def design(description):
     shapes, roles = [], []
     # body spans Z in [-H, 0]; top slab 4 thick; walls 4 thick
     shapes.append(_box((-X, -Y, -4), (X, Y, 0))); roles.append('top_slab')
-    shapes.append(_box((-X, -Y, -H), (X, -Y+4, -4))); roles.append('wall')
-    shapes.append(_box((-X, Y-4, -H), (X, Y, -4))); roles.append('wall')
-    shapes.append(_box((-X, -Y+4, -H), (-X+4, Y-4, -4))); roles.append('wall')
-    shapes.append(_box((X-4, -Y+4, -H), (X, Y-4, -4))); roles.append('wall')
+    if kind == 'Tile':
+        # bottom groove: lowest 1 LDU of the outer wall is inset by 1 LDU
+        for lo_z, hi_z, inset in ((-7, -4, 0), (-H, -7, 1)):
+            x, y = X-inset, Y-inset
+            shapes.append(_box((-x, -y, lo_z), (x, -Y+4, hi_z))); roles.append('wall')
+            shapes.append(_box((-x, Y-4, lo_z), (x, y, hi_z))); roles.append('wall')
+            shapes.append(_box((-x, -Y+4, lo_z), (-X+4, Y-4, hi_z))); roles.append('wall')
+            shapes.append(_box((X-4, -Y+4, lo_z), (x, Y-4, hi_z))); roles.append('wall')
+    else:
+        shapes.append(_box((-X, -Y, -H), (X, -Y+4, -4))); roles.append('wall')
+        shapes.append(_box((-X, Y-4, -H), (X, Y, -4))); roles.append('wall')
+        shapes.append(_box((-X, -Y+4, -H), (-X+4, Y-4, -4))); roles.append('wall')
+        shapes.append(_box((X-4, -Y+4, -H), (X, Y-4, -4))); roles.append('wall')
     if kind != 'Tile':
         for i in range(l):
             for j in range(w):
@@ -68,7 +77,7 @@ def design(description):
         for i in range(l-1):
             for j in range(w-1):
                 shapes.append(_tube(-X+20+20*i, -Y+20+20*j, -H, -4, 8, 6)); roles.append('underside_tube')
-    elif l >= 2:
+    elif l >= 2 and kind != 'Tile':
         for i in range(l-1):
             shapes.append(_cyl(-X+20+20*i, 0, -H, -4, 4)); roles.append('underside_pin')
     return {'kind': kind, 'width': w, 'length': l, 'height_ldu': H, 'shapes': shapes, 'roles': roles}
@@ -159,6 +168,47 @@ def fidelity(shapes, source_tris, density=4e7):
     return {'source_to_primitive_max_mm': float(d_src.max()*1000), 'source_to_primitive_p99_mm': float(np.percentile(d_src, 99)*1000),
             'primitive_to_source_max_mm': float(d_prim.max()*1000), 'primitive_to_source_p99_mm': float(np.percentile(d_prim, 99)*1000),
             'sampling_spacing_mm': spacing*1000, 'source_samples': int(len(src)), 'primitive_samples': int(len(prim))}
+
+
+def fit_missing_boxes(shapes, roles, source_tris, tol=3e-4, density=1e8):
+    """Add one axis-aligned box per connected group of source faces that no
+    primitive face explains (internal ribs etc.). Refuses non-axis groups."""
+    raw = cKDTree(np.vstack([surface_samples(s, density) for s in shapes]))
+    bad = [i for i, t in enumerate(source_tris)
+           if raw.query(sample_triangles(t[None], density))[0].max() > tol]
+    if not bad:
+        return shapes, roles, []
+    key = lambda v: tuple(np.round(v*1e7).astype(int))
+    parent = {i: i for i in bad}
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]; i = parent[i]
+        return i
+    owner = {}
+    for i in bad:
+        for v in source_tris[i]:
+            k = key(v)
+            if k in owner:
+                parent[find(i)] = find(owner[k])
+            else:
+                owner[k] = i
+    groups = {}
+    for i in bad:
+        groups.setdefault(find(i), []).append(i)
+    added, refused = [], []
+    for members in groups.values():
+        t = source_tris[members]
+        n = np.cross(t[:, 1]-t[:, 0], t[:, 2]-t[:, 0])
+        n /= np.linalg.norm(n, axis=1)[:, None]
+        if not np.all(np.isclose(np.abs(n).max(1), 1, atol=1e-6)):
+            refused.append(len(members)); continue
+        p = t.reshape(-1, 3)
+        lo, hi = p.min(0)*LDU, p.max(0)*LDU
+        if np.any(hi-lo <= 1e-6):
+            refused.append(len(members)); continue
+        shapes = shapes+[_box(lo, hi)]; roles = roles+['source_fitted_box']
+        added.append([lo.round(3).tolist(), hi.round(3).tolist()])
+    return shapes, roles, {'added_boxes_ldu': added, 'refused_groups': refused}
 
 
 def inertial(shapes, density=1050.):
