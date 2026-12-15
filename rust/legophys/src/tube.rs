@@ -173,8 +173,14 @@ pub(crate) fn refine(
         if m.points.is_empty() {
             continue;
         }
-        let a = tube(first, first_annuli, m.subshape1);
-        let b = tube(second, second_annuli, m.subshape2);
+        let solid = |s: &SharedShape, i: u32| -> Option<Tube> {
+            if std::env::var_os("LEGOPHYS_DIAG_SOLID_TUBE").is_none() {
+                return None;
+            }
+            Some(Tube { outer: *leaf(s, i).as_cylinder()?, bore: 0. })
+        };
+        let a = tube(first, first_annuli, m.subshape1).or_else(|| solid(first, m.subshape1));
+        let b = tube(second, second_annuli, m.subshape2).or_else(|| solid(second, m.subshape2));
         let first_clips=first_annuli.end_clips(m.subshape1);
         let second_clips=second_annuli.end_clips(m.subshape2);
         let local = m.subshape_pos1.unwrap_or_default().inverse()

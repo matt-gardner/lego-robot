@@ -166,14 +166,69 @@ impl Pair {
             self.workspace = None;
             self.static_face_rows = false;
         }
-        if catalog && (rolls(first) || rolls(second)) {
+        if catalog && (rolls(first) || rolls(second)) && std::env::var_os("LEGOPHYS_DIAG_NO_F1").is_none() {
             // F1: parry reuses cached witnesses while the relative rotation is
             // under 1 degree. On a curved support the stale body-fixed witness
             // trails the true support point by up to r*1deg, so the normal load
             // applies a rolling torque that injects energy. Force regeneration
             // (failing parry's normal-coherence test) while keeping the old
             // points for its feature-id warm-start transfer.
+            let per_leaf = std::env::var_os("LEGOPHYS_DIAG_F1_LEAF").is_some();
+            let lag_only = std::env::var_os("LEGOPHYS_DIAG_F1_LAG").is_some();
             for m in &mut self.manifolds {
+                if per_leaf {
+                    let curved = |s: &SharedShape, i: u32| {
+                        crate::collision::leaf(s, i).is_some_and(|l| rolls(l))
+                    };
+                    if !(curved(first, m.subshape1) || curved(second, m.subshape2)) {
+                        continue;
+                    }
+                }
+                if lag_only {
+                    // Regenerate only when the cached witness on a curved
+                    // leaf has drifted from that leaf's current support point
+                    // (rolling moves the support across the surface) by more
+                    // than the contact slop. Cylinders only; other curved
+                    // leaves keep per-tick regeneration.
+                    let n1 = m.local_n1;
+                    let local = m.subshape_pos1.unwrap_or_default().inverse()
+                        * legacy_relative
+                        * m.subshape_pos2.unwrap_or_default();
+                    let n2 = local.inverse_transform_vector(&-n1);
+                    let lag_of = |leaf: Option<&SharedShape>, n: rapier3d::na::Vector3<f32>, w: rapier3d::na::Point3<f32>| -> Option<f32> {
+                        use rapier3d::parry::shape::SupportMap;
+                        let l = leaf?;
+                        if !rolls(l) {
+                            return Some(0.);
+                        }
+                        let c = l.as_cylinder()?;
+                        if n.y.abs() > 0.5 {
+                            // Cap: flat disc support, or a rim point when tilted.
+                            if n.y.abs() > 0.999 {
+                                return Some(0.);
+                            }
+                            let s = c.local_support_point(&n);
+                            return Some((s - w).norm());
+                        }
+                        // Side: the support is a generator line; compare in
+                        // the cross-section plane.
+                        let s = c.local_support_point(&n);
+                        Some(rapier3d::na::Vector2::new(s.x - w.x, s.z - w.z).norm())
+                    };
+                    let l1 = crate::collision::leaf(first, m.subshape1);
+                    let l2 = crate::collision::leaf(second, m.subshape2);
+                    let mut lag = 0f32;
+                    let mut unknown = false;
+                    for p in &m.points {
+                        match (lag_of(l1, n1, p.local_p1), lag_of(l2, n2, p.local_p2)) {
+                            (Some(a), Some(b)) => lag = lag.max(a).max(b),
+                            _ => unknown = true,
+                        }
+                    }
+                    if !unknown && !m.points.is_empty() && lag <= 0.005 {
+                        continue;
+                    }
+                }
                 // A zero normal fails the coherence dot test for every
                 // relative rotation (copying n1 does not when R*n1 = -n1).
                 m.local_n2 = rapier3d::na::Vector3::zeros();
@@ -1099,6 +1154,26 @@ mod squeeze_tests {
     }
 }
 
+fn diag_pair() -> Option<(usize, usize)> {
+    static P: std::sync::OnceLock<Option<(usize, usize)>> = std::sync::OnceLock::new();
+    *P.get_or_init(|| {
+        let s = std::env::var("LEGOPHYS_DIAG_PAIR").ok()?;
+        let (a, b) = s.split_once(',')?;
+        Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+    })
+}
+
+fn diag_rows(stage: &str, ms: &[ContactManifold<(), V>]) {
+    let n: usize = ms.iter().map(|m| m.points.len()).sum();
+    let d = ms.iter().flat_map(|m| m.points.iter().map(|p| p.dist)).fold(f32::INFINITY, f32::min);
+    let normals: Vec<_> = ms
+        .iter()
+        .filter(|m| !m.points.is_empty())
+        .map(|m| (m.subshape1, m.subshape2, m.points.len(), [m.local_n1.x, m.local_n1.y, m.local_n1.z]))
+        .collect();
+    eprintln!("DIAGPAIR {stage}: manifolds {} points {n} min_dist {d:.3e} {:?}", ms.len(), normals);
+}
+
 fn advance_scene(
     geometry: &Geometry,
     poses: &mut [Isometry3<f64>],
@@ -1156,9 +1231,16 @@ fn advance_scene(
                 continue;
             }
             let pair_clock = Instant::now();
+            let diag = diag_pair() == Some((a, b));
+            if diag {
+                eprintln!("DIAGPAIR ---- pair {a},{b} cached {}", cache.contains_key(&(a, b)));
+            }
             let pair = cache.entry((a, b)).or_default();
             let reach = sweep[a] + sweep[b];
             let prediction = if reach > 0.02 { reach } else { 0.02 };
+            if diag {
+                diag_rows("before_update", &pair.manifolds);
+            }
             pair.update_with(
                 shape_at(a),
                 shape_at(b),
@@ -1169,6 +1251,9 @@ fn advance_scene(
                 prediction,
                 speculative,
             );
+            if diag {
+                diag_rows(&format!("after_update(static_face={})", pair.static_face_rows), &pair.manifolds);
+            }
             if !pair.static_face_rows
                 && (robot.as_ref().is_some_and(|(r, _)| !r.legacy)
                     || tube::invalid_axis(
@@ -1195,6 +1280,9 @@ fn advance_scene(
                 prediction,
                 &mut pair.manifolds,
             );
+            if diag {
+                diag_rows("after_tube_refine", &pair.manifolds);
+            }
             if speculative {
                 crate::support_witness::support(
                     shape_at(a),
@@ -1203,6 +1291,9 @@ fn advance_scene(
                     prediction,
                     &mut pair.manifolds,
                 );
+            }
+            if diag {
+                diag_rows("after_support_witness", &pair.manifolds);
             }
             let pair_first = contacts.len();
             let mut pair_prev: Vec<V> = Vec::new();
@@ -1274,6 +1365,16 @@ fn advance_scene(
                 // F4: rows were recorded per witness above.
                 let _ = witness;
                 squeeze_free_warm_start(&mut contacts[pair_first..], &pair_prev, &bodies[a], &bodies[b], gravity.norm() * dt, (a, b));
+                if diag {
+                    let rows = &contacts[pair_first..];
+                    eprintln!(
+                        "DIAGPAIR solver_rows {} (bias>0: {}) warm_normal_load {:.4e} prev_load {:.4e}",
+                        rows.len(),
+                        rows.iter().filter(|c| c.bias > 0.).count(),
+                        rows.iter().map(|c| c.normal.dot(&c.impulse)).sum::<f64>(),
+                        rows.iter().zip(&pair_prev).map(|(c, p)| c.normal.dot(p)).sum::<f64>()
+                    );
+                }
             } else {
                 let shift = push / (bodies[b].inverse_mass + bodies[a].inverse_mass);
                 corrections[b] += shift * bodies[b].inverse_mass;
@@ -1487,6 +1588,14 @@ fn advance_scene(
         } else {
             solve_with(bodies, &mut contacts, limit, 1e-6, true, |b| crate::rolling::sweep(&mut rolling, b));
         }
+    }
+    if let Some((da, db)) = diag_pair() {
+        let rows: Vec<_> = contacts.iter().filter(|c| c.pair == [da, db]).collect();
+        eprintln!(
+            "DIAGPAIR solved rows {} normal_load {:.4e}",
+            rows.len(),
+            rows.iter().map(|c| c.normal.dot(&c.impulse)).sum::<f64>()
+        );
     }
     for (c, (key, mi, pi)) in contacts.iter().zip(slots) {
         if crate::impulse_ledger::active() {
