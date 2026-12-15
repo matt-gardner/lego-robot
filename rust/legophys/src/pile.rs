@@ -102,7 +102,7 @@ struct Pair {
     /// Whether cached witnesses came from the explicit static-face producer.
     static_face_rows: bool,
     /// Patch-friction warm impulses (tangent, twist) per manifold index.
-    patch: Vec<(V, f64)>,
+    patch: Vec<((usize, usize), (V, f64))>,
 }
 /// Curved convex leaves whose support point moves continuously with rotation.
 fn rolls(shape: &SharedShape) -> bool {
@@ -1476,7 +1476,9 @@ fn advance_scene(
                 solve_with(bodies, &mut contacts, limit, 1e-6, true, |b| crate::rolling::sweep(&mut rolling, b));
             }
         } else {
-            // 0.6.6 candidate: patch friction for catalog piles (non-robot).
+            // Patch ("Simplified") friction for catalog piles (non-robot):
+            // one constraint per manifold chunk of <= 4 touching rows, as in
+            // Rapier's ContactWithTwistFriction (see patch_friction.rs).
             let mut groups: Vec<Vec<usize>> = Vec::new();
             let mut keys: Vec<((usize, usize), usize)> = Vec::new();
             for (i, (key, mi, _)) in slots.iter().enumerate() {
@@ -1491,9 +1493,19 @@ fn advance_scene(
                     }
                 }
             }
-            let mut patches = crate::patch_friction::build(&contacts, groups, |gi| {
-                let (key, mi) = keys[gi];
-                cache.get(&key).and_then(|p| p.patch.get(mi).copied()).unwrap_or((V::zeros(), 0.))
+            // chunk keys: (pair key, manifold index, chunk index)
+            let mut ckeys: Vec<((usize, usize), usize, usize)> = Vec::new();
+            let mut cgroups: Vec<Vec<usize>> = Vec::new();
+            for (g, rows) in groups.into_iter().enumerate() {
+                for (ci, chunk) in crate::patch_friction::chunks(vec![rows]).into_iter().enumerate() {
+                    ckeys.push((keys[g].0, keys[g].1, ci));
+                    cgroups.push(chunk);
+                }
+            }
+            let mus: Vec<f64> = contacts.iter().map(|c| c.friction).collect();
+            let mut patches = crate::patch_friction::build(&contacts, &mus, bodies, cgroups, |gi| {
+                let (key, mi, ci) = ckeys[gi];
+                cache.get(&key).and_then(|p| p.patch.iter().find(|e| e.0 == (mi, ci)).map(|e| e.1)).unwrap_or((V::zeros(), 0.))
             });
             for p in &patches {
                 for &i in &p.rows {
@@ -1507,12 +1519,9 @@ fn advance_scene(
                 p.patch.clear();
             }
             for (gi, p) in patches.iter().enumerate() {
-                let (key, mi) = keys[gi];
+                let (key, mi, ci) = ckeys[gi];
                 if let Some(pair) = cache.get_mut(&key) {
-                    if pair.patch.len() <= mi {
-                        pair.patch.resize(mi + 1, (V::zeros(), 0.));
-                    }
-                    pair.patch[mi] = (p.tangent, p.twist);
+                    pair.patch.push(((mi, ci), (p.tangent, p.twist)));
                 }
             }
         }
