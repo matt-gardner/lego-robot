@@ -911,3 +911,33 @@ fn f3_tube_lying_on_table_wall() {
     );
     assert_eq!(tube.ring(&up, table.half_extents, 0.02).len(), 8);
 }
+
+#[test]
+fn ridge_across_tube_end_touches_annulus_on_both_sides() {
+    // pile_s426_b39 class: a convex hull edge crosses a tube's END annulus.
+    // The edge passes over the empty bore, so the annulus is touched in two
+    // disjoint regions (x > bore and x < -bore). One witness left a pivot.
+    let tube = Tube { outer: Cylinder::new(0.8, 3.2), bore: 2.4_f32 as f64 };
+    let ridge = SharedShape::convex_hull(&[
+        Point3::new(-5., 0., 0.), Point3::new(5., 0., 0.),
+        Point3::new(-5., 2., -2.), Point3::new(5., 2., -2.),
+        Point3::new(-5., 2., 2.), Point3::new(5., 2., 2.),
+    ]).unwrap();
+    let margin = 0.02;
+    // ridge 5 um into the end face (tube frame: end at +0.8)
+    let pose = Isometry3::translation(0., 0.8 - 0.005, 0.);
+    let c = tube_contacts(&tube, &ridge, None, &[], &[], &pose, margin);
+    let xs: Vec<f32> = c.iter().map(|k| k.point1.x).collect();
+    assert!(xs.iter().any(|&x| x > 2.3) && xs.iter().any(|&x| x < -2.3), "need both sides of the bore: {xs:?}");
+    for k in &c {
+        assert!(k.dist <= margin && k.dist > -0.01, "depth {}", k.dist);
+        assert!(k.normal1.y > 0.99, "end-face normal {:?}", k.normal1);
+        // witness pairs are consistent: pose*p2 = p1 + n1*dist
+        assert!((pose * k.point2 - k.point1 - *k.normal1 * k.dist).norm() < 1e-3);
+    }
+    // A tilted tube on the same ridge, clear of one side by > margin: one side only.
+    let tilted = Isometry3::new(Vector3::new(0., 0.8 - 0.005, 0.), Vector3::z() * 0.05);
+    let c = tube_contacts(&tube, &ridge, None, &[], &[], &tilted, margin);
+    assert!(c.len() <= 2 && !(c.iter().any(|k| k.point1.x > 2.3) && c.iter().any(|k| k.point1.x < -2.3)),
+        "tilted tube must not get a far-side witness: {:?}", c.iter().map(|k| (k.point1.x, k.dist)).collect::<Vec<_>>());
+}
