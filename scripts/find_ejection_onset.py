@@ -35,12 +35,15 @@ while True:
         k += 1
     if w.time >= T:
         break
-    if len(sys.argv) > 5 and w.tick == int(sys.argv[5]):
-        Path(sys.argv[6]).write_bytes(bytes(w.save()))
-        print(json.dumps({"saved_snapshot_at_tick": w.tick, "path": sys.argv[6], "engine_native": native,
+    if len(sys.argv) > 5 and str(w.tick) in sys.argv[5].split(","):
+        out = Path(sys.argv[6]) / f"pre-onset-tick{w.tick}.snapshot" if Path(sys.argv[6]).is_dir() else Path(sys.argv[6])
+        out.write_bytes(bytes(w.save()))
+        (out.with_suffix(".json")).write_text(json.dumps({"saved_snapshot_at_tick": w.tick, "path": str(out), "engine_native": native,
                           "target_internal_id": ids.get(tgt), "names": {str(k_): v_ for k_, v_ in name.items()},
                           "poses": [list(p) for p in w.poses()], "velocities": [list(v) for v in w.velocities()]}))
-        sys.exit(0)
+        print("saved", out, flush=True)
+        if w.tick == max(int(x) for x in sys.argv[5].split(",")):
+            sys.exit(0)
     contacts_before = w.current_contacts() if tgt in ids else None
     w.step(1)
     if tgt in ids:
