@@ -38,7 +38,7 @@ fn arm_catalog_robot_only_bit_guard() {
     let mut last=0f32;
     for k in 0..=8 {
         serde_json::to_writer(&mut f,&state(&world,k,last)).unwrap();f.write_all(b"\n").unwrap();f.flush().unwrap();
-        if k<8 {last=world.step(1);}
+        if k<8 {last=world.step_inner(1);}
     }
     assert_eq!(world.tick,8);
 }

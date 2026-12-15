@@ -5,6 +5,7 @@ use pyo3::{
     types::{PyBytes, PyDict},
 };
 use rapier3d::na::Point3;
+pyo3::create_exception!(_native, EngineError, pyo3::exceptions::PyRuntimeError, "A Rust panic inside the engine (e.g. a non-finite body), raised instead of pyo3's PanicException. The world state after it is undefined.");
 mod catalog;
 mod scene;
 #[cfg(test)]
@@ -305,55 +306,19 @@ impl World {
         }
         Ok(())
     }
-    fn step(&mut self, count: usize) -> f32 {
-        let (center, inertia) = if self.parts.is_empty() {
-            let mass = tube::mass_with_annuli(&self.shape, &self.annuli);
-            (
-                mass.local_com.cast(),
-                (mass.reconstruct_inverse_inertia_matrix() * mass.mass()).cast(),
-            )
-        } else {
-            (Point3::origin(), M::zeros())
-        };
-        let geometry = Geometry {
-            table: &self.table,
-            shape: &self.shape,
-            annuli: &self.annuli,
-            center,
-            inertia,
-            parts: &self.parts,
-        };
-        let mut depth = 0f32;
-        for _ in 0..count {
-            let capture = if self.impulse_observer.enabled {
-                self.impulse_observer.last = None;
-                Some(crate::impulse_ledger::Capture::begin(&self.impulse_observer,
-                    self.tick, self.dt, self.bodies.len()-1, self.robot.is_some()))
-            } else { None };
-            depth = depth.max(advance_scene(
-                &geometry,
-                &mut self.poses,
-                &mut self.bodies,
-                &mut self.cache,
-                self.dt,
-                -9810. * V::z(),
-                self.robot
-                    .as_mut()
-                    .map(|r| (r, self.robot_step as f64 * self.dt)),
-            ));
-            if let Some(capture) = capture {
-                self.impulse_observer.last = Some(capture.finish());
-            }
-            self.tick += 1;
-            if self.settlement.enabled() {
-                let states = self.settlement_states();
-                self.settlement.observe(self.tick, states);
-            }
-            if self.robot.is_some() {
-                self.robot_step += 1;
-            }
-        }
-        depth / 1000.
+    /// Steps `count` ticks. A panic inside the engine raises
+    /// legophys.EngineError (a RuntimeError) with the tick and message.
+    fn step(&mut self, count: usize) -> PyResult<f32> {
+        let start = self.tick;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.step_inner(count)));
+        result.map_err(|e| {
+            let msg = e
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_else(|| "unknown panic".into());
+            EngineError::new_err(format!("engine panic during step({count}) from tick {start} (now tick {}): {msg}", self.tick))
+        })
     }
     /// Toggle observational recording only; this does not change solver quality.
     #[pyo3(signature=(enabled=true))]
@@ -436,6 +401,24 @@ impl World {
         self.robot.as_ref().map(|r| r.joint_velocities())
     }
     /// Signed world-space COM linear m/s and angular rad/s, in poses() order.
+    /// Set every body's velocity: same convention as `velocities()` (poses()
+    /// order, world frame, linear m/s of the centre of mass, angular rad/s).
+    /// Writes body velocity/spin only: no warm-start impulses, caches or
+    /// settlement state are touched.
+    fn set_velocities(&mut self, velocities: Vec<[f64; 6]>) -> PyResult<()> {
+        if velocities.len() != self.bodies.len() - 1 {
+            return Err(PyValueError::new_err(format!(
+                "expected {} velocities, got {}", self.bodies.len() - 1, velocities.len())));
+        }
+        if velocities.iter().flatten().any(|x| !x.is_finite()) {
+            return Err(PyValueError::new_err("non-finite velocity"));
+        }
+        for (b, v) in self.bodies[1..].iter_mut().zip(velocities) {
+            b.velocity = V::new(v[0], v[1], v[2]) * 1000.;
+            b.spin = V::new(v[3], v[4], v[5]);
+        }
+        Ok(())
+    }
     fn velocities(&self) -> Vec<[f64; 6]> {
         self.bodies[1..]
             .iter()
@@ -714,14 +697,17 @@ impl World {
         }
         self.joint_names = (0..6).map(|i| format!("joint_{i}")).collect();
         self.link_names = (0..6).map(|i| format!("link_{i}")).collect();
-        self.robot = Some(arm::coupled::Robot::load(
-            std::path::Path::new(mjcf),
-            &self.poses,
-            &self.shape,
-            false,
-            accessible,
-            paired,
-        ));
+        self.robot = Some(
+            arm::coupled::Robot::load(
+                std::path::Path::new(mjcf),
+                &self.poses,
+                &self.shape,
+                false,
+                accessible,
+                paired,
+            )
+            .map_err(|e| EngineError::new_err(format!("start_pick: {e}")))?,
+        );
         self.restart_settlement("arm_added");
         Ok(())
     }
@@ -950,5 +936,59 @@ impl World {
 
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add("EngineError", module.py().get_type::<EngineError>())?;
     module.add_class::<World>()
+}
+
+impl World {
+    fn step_inner(&mut self, count: usize) -> f32 {
+        let (center, inertia) = if self.parts.is_empty() {
+            let mass = tube::mass_with_annuli(&self.shape, &self.annuli);
+            (
+                mass.local_com.cast(),
+                (mass.reconstruct_inverse_inertia_matrix() * mass.mass()).cast(),
+            )
+        } else {
+            (Point3::origin(), M::zeros())
+        };
+        let geometry = Geometry {
+            table: &self.table,
+            shape: &self.shape,
+            annuli: &self.annuli,
+            center,
+            inertia,
+            parts: &self.parts,
+        };
+        let mut depth = 0f32;
+        for _ in 0..count {
+            let capture = if self.impulse_observer.enabled {
+                self.impulse_observer.last = None;
+                Some(crate::impulse_ledger::Capture::begin(&self.impulse_observer,
+                    self.tick, self.dt, self.bodies.len()-1, self.robot.is_some()))
+            } else { None };
+            depth = depth.max(advance_scene(
+                &geometry,
+                &mut self.poses,
+                &mut self.bodies,
+                &mut self.cache,
+                self.dt,
+                -9810. * V::z(),
+                self.robot
+                    .as_mut()
+                    .map(|r| (r, self.robot_step as f64 * self.dt)),
+            ));
+            if let Some(capture) = capture {
+                self.impulse_observer.last = Some(capture.finish());
+            }
+            self.tick += 1;
+            if self.settlement.enabled() {
+                let states = self.settlement_states();
+                self.settlement.observe(self.tick, states);
+            }
+            if self.robot.is_some() {
+                self.robot_step += 1;
+            }
+        }
+        depth / 1000.
+    }
 }

@@ -12,6 +12,8 @@ mod finite_integration;
 mod angular_block;
 #[cfg(test)]
 mod active_chart;
+#[cfg(test)]
+mod unreachable_pick;
 use rapier3d::parry::{bounding_volume::BoundingVolume, query::ContactManifoldsWorkspace};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -228,7 +230,7 @@ impl Robot {
         brick: &SharedShape,
         initial: &serde_json::Value,
     ) -> Self {
-        let mut robot = Self::load(path, poses, brick, false, false, true);
+        let mut robot = Self::load(path, poses, brick, false, false, true).expect("reliability fixture: robot loads");
         let q: [f64; 6] = serde_json::from_value(initial["joint_positions_rad"].clone()).unwrap();
         let dq: [f64; 6] = serde_json::from_value(initial["joint_velocities_rad_s"].clone()).unwrap();
         let first: [f64; 7] = serde_json::from_value(initial["arm_poses_m_wxyz"][0].clone()).unwrap();
@@ -355,7 +357,7 @@ impl Robot {
         original: bool,
         accessible: bool,
         paired: bool,
-    ) -> Self {
+    ) -> Result<Self, String> {
         let xml = std::fs::read_to_string(path).unwrap();
         let model = Arm::load(&xml);
         model.check_dynamics();
@@ -400,7 +402,15 @@ impl Robot {
             origin.translation.y + 0.1778,
             0.,
         ) - (if original { 0. } else { 0.85 }) * V::new(yaw.cos(), yaw.sin(), 0.);
-        Self::ik(&model, &mut q, origin.translation.z + GRIP_HEIGHT + 65.);
+        let seed = q;
+        if let Err(e) = Self::ik(&model, &mut q, origin.translation.z + GRIP_HEIGHT + 65.) {
+            // The default target only seeds the accessible search, which
+            // picks its own reachable target; otherwise it is the target.
+            if original || !accessible {
+                return Err(e);
+            }
+            q = seed;
+        }
         let mut robot = Self {
             external: None,
             model,
@@ -439,18 +449,28 @@ impl Robot {
                     robot.q[4] = angle + 0.048679515;
                     robot.base = V::new(p.translation.x - 244., p.translation.y + 0.1778, 0.)
                         - 0.85 * V::new(angle.cos(), angle.sin(), 0.);
-                    Self::ik(
+                    // A target with no IK solution (approach or grip
+                    // height) is excluded, never planned.
+                    if Self::ik(
                         &robot.model,
                         &mut robot.q,
                         p.translation.z + GRIP_HEIGHT + 65.,
-                    );
-                    let score = robot.clear_approach(poses, brick);
+                    )
+                    .is_err()
+                    {
+                        continue;
+                    }
+                    let Ok(score) = robot.clear_approach(poses, brick) else {
+                        continue;
+                    };
                     if best.is_none_or(|(cost, _, _, _)| score < cost) {
                         best = Some((score, i, robot.q, robot.base));
                     }
                 }
             }
-            let (cost, i, q, base) = best.expect("no upright target");
+            let Some((cost, i, q, base)) = best else {
+                return Err("no reachable upright target".into());
+            };
             println!("selected {i} cost {cost}");
             robot.target = i;
             robot.origin = poses[i];
@@ -458,14 +478,14 @@ impl Robot {
             robot.wrist_goal = q[4];
             robot.base = base;
         } else if !original {
-            robot.clear_approach(poses, brick);
+            robot.clear_approach(poses, brick)?;
         }
         println!(
             "target {} up {:?}",
             robot.target,
             robot.origin.rotation * V::z()
         );
-        robot
+        Ok(robot)
     }
     #[cfg(test)]
     pub(crate) fn reference_command(&mut self, u: [f64;6]) -> ([f64;6],[f64;6]) {
@@ -548,9 +568,9 @@ impl Robot {
         }
         forces
     }
-    fn clear_approach(&mut self, poses: &[Pose], brick: &SharedShape) -> f64 {
+    fn clear_approach(&mut self, poses: &[Pose], brick: &SharedShape) -> Result<f64, String> {
         let mut q = self.q;
-        Self::ik(&self.model, &mut q, self.origin.translation.z + GRIP_HEIGHT);
+        Self::ik(&self.model, &mut q, self.origin.translation.z + GRIP_HEIGHT)?;
         let frames = self.model.frames(q.into());
         let bounds: Vec<_> = poses
             .iter()
@@ -590,25 +610,30 @@ impl Robot {
         }
         println!("approach shift {:?} cost {}", best.1 - self.base, best.0);
         self.base = best.1;
-        best.0
+        Ok(best.0)
     }
-    fn ik(model: &Arm, q: &mut Q, z: f64) {
+    /// Planar IK for the gripper at height `z`. Returns Err (q left at the
+    /// last iterate) when no solution converges, e.g. a target above reach.
+    fn ik(model: &Arm, q: &mut Q, z: f64) -> Result<(), String> {
         for _ in 0..12 {
             q[3] = HALF_PI - q[1] - q[2];
             let frames = model.frames((*q).into());
             let p = frames[4].translation.vector;
             let error = rapier3d::na::Vector2::new(244. - p.x, z - p.z);
             if error.norm() < 1e-7 {
-                return;
+                return Ok(());
             }
             let (j, _) = jacobians(&frames, 4, p * 0.001);
             let jac =
                 rapier3d::na::Matrix2::from_fn(|r, c| 1000. * (j[(2 * r, 1 + c)] - j[(2 * r, 3)]));
-            let delta = jac.try_inverse().unwrap() * error;
+            let Some(inverse) = jac.try_inverse() else {
+                return Err(format!("unreachable z {z} q {q:?} (singular)"));
+            };
+            let delta = inverse * error;
             q[1] += delta[0];
             q[2] += delta[1];
         }
-        panic!("unreachable z {z} q {q:?}");
+        Err(format!("unreachable z {z} q {q:?}"))
     }
     pub fn prepare(
         &mut self,
@@ -627,11 +652,18 @@ impl Robot {
         if let Some(driver) = &self.external {
             goal = driver.goal;
         } else {
-            Self::ik(
+            // Runtime goal: on no solution keep the previous goal (the
+            // selected target was checked reachable at both end heights).
+            let previous = goal;
+            if Self::ik(
                 &self.model,
                 &mut goal,
                 self.origin.translation.z + GRIP_HEIGHT + height,
-            );
+            )
+            .is_err()
+            {
+                goal = previous;
+            }
             goal[0] = 0.;
             goal[4] = self.wrist_goal;
             goal[5] = 0.04 - 0.035 * smooth((t - 1.25) / 0.55);
