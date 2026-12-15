@@ -410,6 +410,18 @@ class FrameRenderer:
                 geom: np.concatenate((data.geom_xmat[geom], data.geom_xpos[geom])).copy()
                 for geom in self.visible
             }
+            # The loaded scene already carries these exact material values; recording
+            # them avoids re-pushing every BSDF (one Mitsuba shape update per geom) on
+            # the first incremental frame, which dominated first-update time in
+            # many-part scenes. Later appearance changes are still detected.
+            for geom in self.visible:
+                material = int(model.geom_matid[geom])
+                rgb = model.mat_rgba[material, :3] if material >= 0 else model.geom_rgba[geom, :3]
+                table = model.geom(geom).name == "table"
+                self.previous_materials[geom] = (
+                    tuple(profile["table_linear_rgb"] if table else rgb),
+                    profile["table_roughness"] if table else profile["plastic_roughness"],
+                    profile["plastic_ior"])
             import drjit as dr
 
             for geom in self.visible:

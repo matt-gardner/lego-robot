@@ -22,7 +22,7 @@ ALLOWED_VARIANTS = ("llvm_ad_rgb","metal_ad_rgb")
 _ALLOWED_ERRORS = frozenset(("RuntimeError","ValueError","TypeError","OSError","ImportError",
                             "MemoryError","AssertionError","ProviderError","PositionFKError"))
 _SOURCE_HASHES = {
-    "pathtrace_recordings.py":"e21b5da17e249fd3dd55b223fecbe257f48b22d39b3a605a18ac44ca1f6f6af8",
+    "pathtrace_recordings.py":"f7765ce079bb37b84ba87abf4b4b3b70151f41e94871235bae9484cd2a494ed8",
     "pathtrace_pile.py":"94827a57b9293a587bd9663e0b1b4bb84caa1e6d8dae171ac4d442d4486a8d48",
     "behavior_live_rgb.py":"79461c63623bdfc41a20dbb15b3202b2a75faad30947e7634d405ad717122e41",
     "renderer_profiles/pile_pathtrace_v1.json":"0ec54982c6b94be11281a283018bac9394e27fc7ad070aefb263cd4d0f0fcc79",
