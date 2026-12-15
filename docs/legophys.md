@@ -675,6 +675,39 @@ physics/serde types, solver/Cargo/features/geometry/motor/material/gates changed
 original protocol/bounds/exceptions and original grasp-slip RED remain. The
 ignored physical test is still **UNCOMMISSIONED and UNINVOKED**.
 
+### Passive producing-stage accounting: new BUILD/PURE ONLY allocation
+
+Historical physical001 separately ran exact69b155 native once: captured-state
+identity held for the sampled population while ALL three original slip gates
+stayed RED. That completed commission does NOT extend to this new native/test.
+Separate frozen plan d05041a, implementation19e2e95 plus final PURE protocol
+coverage9beec81 adds defaultOFF cfg(test,python) passive hooks, not a solver fix.
+Future design is one NEW live original05/OFF fixture1280prefix+EXACT2steps,
+max1282ticks, no restores or foreign native snapshot inputs. Actual goal/motor/
+bias, rows/J/response/inertia, global/local call/sweep update norms, linearized
+integration/drift and paired arm/pile repairs are recorded with strict ordering,
+fixed preallocated typed arenas and one shared8GiB total budget. Observer remains
+OFF; native World/Body/Row/Robot/Contact serde fields unchanged. No extra queries,
+sweeps, solver/settings/geometry/motor/threshold/friction/Cargo changes.
+
+Locked compile/non-test check PASS; exact4stagePURE +5existingPURE tests PASS,
+both independent decoders PASS. All are ordinary vectors/callbacks/JSON/sidecars;
+**ZERO World construction/deserialization/steps in this allocation**. A bounded
+reader reconstructs the first three existing ordinary control views exactly;
+no fresh O has been constructed or compared in the new native. DefaultOFF
+callbacks have0sideeffects; phase/cap/error/unwind and malformed streams reject.
+Current population57nonignored/22ignored, NOT full-suite execution. New binary
+SHA256 `6b717b329b9ad7bd8460c2a4cf4841123aef0c823626565af068fabbe07cfe63`.
+
+Future ignored stage test is **UNCOMMISSIONED and UNINVOKED**; actual packet
+cost/phase/control matches and numeric stage closure remain untested. Update
+norms are not physical-law residuals or force certificates. Original grasp-slip
+RED, older checkpoints and opaque-state limitations remain intact. Details and
+exact reproduction: `ORIGINAL05_STAGE_ACCOUNTING_PLAN.md`,
+`ORIGINAL05_STAGE_ACCOUNTING_SCHEMA.md`,
+`ORIGINAL05_STAGE_ACCOUNTING_BUILD_OUTCOME.md`. Parent review and a separate
+physical commission are required before any future capture; no runtime adoption.
+
 ### Opt-in motion-window settlement (0.3)
 
 ```python
