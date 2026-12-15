@@ -162,8 +162,8 @@ impl Baseline{
 }
 
 // Shared by the actual future harness and opaque PURE fault-injection tests.
-// First extraction deliberately retains the prior finalization semantics so
-// the reporting regression can be reproduced before its narrow correction.
+// A failed final write must not leave the retained/printed result claiming
+// complete; preserve every prior classification and attempt a guarded fallback.
 pub(super) struct Finalization{
     pub final_error:Option<super::continuation_control::Failure>,
     pub fallback_error:Option<super::continuation_control::Failure>,
@@ -172,6 +172,7 @@ pub(super) fn finalize_result(result:&mut serde_json::Value,mut write:impl FnMut
     use super::continuation_control::guarded;
     let final_error=guarded(||write("result.json",result)).err();
     let fallback_error=if final_error.is_some(){
+        result["accounting_complete"]=serde_json::Value::Bool(false);
         guarded(||write("emergency-result.json",&serde_json::json!({"prior_result":result,"final_error":final_error,"accounting_complete":false}))).err()
     }else{None};
     Finalization{final_error,fallback_error}
