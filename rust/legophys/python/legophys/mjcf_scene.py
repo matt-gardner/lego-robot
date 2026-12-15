@@ -60,6 +60,7 @@ def load(path: Path, assets: Path | None = None, qpos=None):
 
     If assets is omitted, meshdir resolves relative to the XML (as MJCF does).
     qpos defaults to model.qpos0; initial velocities are zero. No mj_step call.
+    Zero free bodies is valid: native catalog parts may be appended afterwards.
     """
     path = Path(path).resolve()
     xml = ET.parse(path)
@@ -102,7 +103,7 @@ def load(path: Path, assets: Path | None = None, qpos=None):
     mj.mj_fwdPosition(model, data)
     if model.nu != 6 or list(model.actuator_trnid[:, 0]) != list(range(6)):
         raise ValueError("expected canonical six position actuators in joint order")
-    if (model.njnt < 7 or np.any(model.jnt_type[:6] != mj.mjtJoint.mjJNT_HINGE)
+    if (model.njnt < 6 or np.any(model.jnt_type[:6] != mj.mjtJoint.mjJNT_HINGE)
             or list(model.jnt_qposadr[:6]) != list(range(6))
             or not np.allclose(model.jnt_axis[:6], [0, 0, 1], atol=0, rtol=0)):
         raise ValueError("expected six canonical z-axis hinges followed by free objects")

@@ -120,24 +120,15 @@ struct Description {
     objects: Vec<Object>,
 }
 
-// BEFORE-only test fixture exemption: no production binary contains this flag.
-#[cfg(test)]
-thread_local! {pub(super) static ALLOW_EMPTY_FIXTURE:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};}
-fn allow_empty_fixture()->bool {
-    #[cfg(test)] {return ALLOW_EMPTY_FIXTURE.with(|v|v.get());}
-    #[cfg(not(test))] {false}
-}
-
 pub(super) fn load(xml: &str, description: &str) -> PyResult<World> {
     let d: Description =
         serde_json::from_str(description).map_err(|e| PyValueError::new_err(e.to_string()))?;
     if !d.dt.is_finite()
         || d.dt <= 0.
-        || (d.objects.is_empty() && !allow_empty_fixture())
         || !d.base.valid()
         || d.q.iter().any(|x| !x.is_finite())
     {
-        return Err(PyValueError::new_err("invalid timestep or empty pile"));
+        return Err(PyValueError::new_err("invalid timestep, base pose or joint state"));
     }
     let n = d.objects.len();
     if (!d.body_names.is_empty() && d.body_names.len() != n)

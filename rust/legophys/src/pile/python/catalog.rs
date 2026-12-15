@@ -363,9 +363,16 @@ pub(super) fn append(
     xyz: [f64; 3],
     wxyz: [f64; 4],
 ) -> PyResult<usize> {
-    if world.robot.is_some() || world.parts.len() + 1 != world.poses.len() {
+    // A compiled MJCF scene already has one authoritative Part per free body.
+    // Robot presence is not an incompatibility. Keep every native body slot
+    // aligned and reject legacy homogeneous multi-body worlds explicitly.
+    if world.parts.len() + 1 != world.poses.len()
+        || world.bodies.len() != world.poses.len()
+        || world.body_names.len() + 1 != world.poses.len()
+        || world.qpos_offsets.len() > world.body_names.len()
+    {
         return Err(PyValueError::new_err(
-            "catalog append requires an arm-free empty or typed-parts world",
+            "catalog append requires aligned per-body geometry, poses, bodies and names; legacy homogeneous bodies must use typed scene loading",
         ));
     }
     let loaded = parse(text).map_err(PyValueError::new_err)?;
@@ -373,6 +380,8 @@ pub(super) fn append(
         .iso()
         .map_err(PyValueError::new_err)?;
     let id = world.poses.len();
+    // Native-only catalog bodies have no compiled MJCF qpos address. Preserve
+    // qpos_offsets as its original compiled-body prefix, never invent a slot.
     world.body_names.push(format!("{}#{id}", loaded.id));
     world.parts.push(loaded.part);
     world.bodies.push(loaded.body);
