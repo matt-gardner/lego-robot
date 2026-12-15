@@ -66,6 +66,12 @@ struct Material {
     measured: bool,
 }
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EndClipPlane {
+    normal: [f64;3],
+    offset_m: f64,
+}
+#[derive(Deserialize)]
 #[serde(tag = "kind", deny_unknown_fields)]
 enum Shape {
     #[serde(rename = "box")]
@@ -86,6 +92,8 @@ enum Shape {
         outer_radius_m: f64,
         inner_radius_m: f64,
         half_length_m: f64,
+        #[serde(default)]
+        end_clip_planes: Vec<EndClipPlane>,
     },
     #[serde(rename = "convex_hull")]
     ConvexHull {
@@ -230,7 +238,11 @@ pub(super) fn parse(text: &str) -> Result<Loaded, String> {
                 outer_radius_m,
                 inner_radius_m,
                 half_length_m,
+                end_clip_planes,
             } => {
+                if !end_clip_planes.is_empty() {
+                    return Err("annular_tube end_clip_planes is not implemented in this unclipped build; nonempty clips are never ignored".into());
+                }
                 if axis != "+Z" {
                     return Err("annular_tube axis must be explicit '+Z'; use pose quaternion for other attitudes".into());
                 }
@@ -341,4 +353,46 @@ pub(super) fn append(
     world.poses.push(pose);
     world.restart_settlement("spawn");
     Ok(id)
+}
+
+#[cfg(test)]
+mod runtime_annular_tests {
+    use super::*;
+    fn fixture()->serde_json::Value {
+        serde_json::json!({"schema":"rust-catalog-part-v1","schema_version":1,"part_id":"annular_runtime_pure",
+            "units":{"length":"m","mass":"kg","inertia":"kg*m^2"},
+            "frame":{"up":"+Z","handedness":"right","metres_per_ldu":0.0004,
+                "ldraw_to_body":[[1.,0.,0.],[0.,0.,1.],[0.,-1.,0.]]},
+            "inertial":{"mass_kg":0.00267,"center_of_mass_m":[0.0001,-0.0002,0.0003],
+                "principal_axes_wxyz":[(0.15f64).cos(),0.,0.,(0.15f64).sin()],
+                "diagonal_kg_m2":[2e-8,3e-8,4e-8],"model":"test_explicit_not_geometry_derived"},
+            "material":{"density_kg_m3":1050.,"friction":0.5,"measured":false},
+            "shapes":[{"kind":"annular_tube","axis":"+Z","pose":{"xyz":[0.,0.,0.],"quat":[1.,0.,0.,0.]},
+                "outer_radius_m":0.0024,"inner_radius_m":0.0016,"half_length_m":0.0008,"end_clip_planes":[]}],
+            "provenance":{"test":"stage1 runtime annular, zero dynamics"}})
+    }
+    #[test]
+    fn pure_annular_empty_clips_and_authoritative_inertials() {
+        let manifest=fixture();let text=manifest.to_string();let loaded=parse(&text).unwrap();
+        let supplied:Manifest=serde_json::from_str(&text).unwrap();let p=supplied.inertial;
+        let unit=arm::coupled::BRICK_KG;
+        assert_eq!(loaded.body.inverse_mass.to_bits(),(unit/p.mass_kg).to_bits());
+        let expected=V::from(p.center_of_mass_m)*1000.;
+        for i in 0..3 {assert_eq!(loaded.part.center[i].to_bits(),expected[i].to_bits());}
+        let rot=rotation(p.principal_axes_wxyz).unwrap().to_rotation_matrix();
+        let tensor=rot*M::from_diagonal(&V::from(p.diagonal_kg_m2.map(|v|unit*1e-6/v)))*rot.inverse();
+        for r in 0..3 {for c in 0..3 {assert_eq!(loaded.part.inverse_inertia[(r,c)].to_bits(),tensor[(r,c)].to_bits());}}
+        assert_eq!(loaded.part.annuli.len(),1);
+        let mut nofield=manifest.clone();nofield["shapes"][0].as_object_mut().unwrap().remove("end_clip_planes");
+        assert!(parse(&nofield.to_string()).is_ok());
+    }
+    #[test]
+    fn pure_annular_rejects_nonempty_clips_and_invalid_dimensions_axis() {
+        let mut v=fixture();v["shapes"][0]["end_clip_planes"]=serde_json::json!([{"normal":[0.,0.,1.],"offset_m":0.}]);
+        assert!(parse(&v.to_string()).err().unwrap().contains("never ignored"));
+        for key in ["inner_radius_m","outer_radius_m","half_length_m"] {
+            let mut v=fixture();v["shapes"][0][key]=serde_json::json!(0.);assert!(parse(&v.to_string()).is_err());
+        }
+        let mut v=fixture();v["shapes"][0]["axis"]=serde_json::json!("+Y");assert!(parse(&v.to_string()).is_err());
+    }
 }
