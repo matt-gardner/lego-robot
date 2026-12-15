@@ -1069,6 +1069,9 @@ fn advance_scene(
                 prediction,
                 &mut pair.manifolds,
             );
+            if speculative {
+                crate::witness::dedupe(&mut pair.manifolds);
+            }
             let mut deepest = 0.;
             let mut push = V::zeros();
             let mut witness = rapier3d::na::Point3::origin();
