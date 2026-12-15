@@ -118,7 +118,9 @@ class BehaviorLiveProvider:
     joins. Context/data/profile/callables and protected runtime observables are
     checked; legitimate renderer scene/mesh caches may evolve, not RGB caching.
     """
-    def __init__(self,context,renderer,*,expected_source_identity,render_profile,reuse_meshes,runtime_guard):
+    def __init__(self,context,renderer,*,expected_source_identity,render_profile,reuse_meshes,runtime_guard,
+                 split_static_guard=False):
+        self._split_static = split_static_guard
         self._context,self._renderer = context,renderer
         self._failed,self._failure = False,None
         self._diagnostics,self._seen_nonces = [],set()
@@ -145,6 +147,12 @@ class BehaviorLiveProvider:
             self._class_calls = {(owner,name):value for owner in type(renderer).__mro__ for name,value in vars(owner).items()
                                  if callable(value) or isinstance(value,(staticmethod,classmethod))}
             self._runtime_binding = self._check_owned()
+            if type(split_static_guard) is not bool: raise ProviderError("Explicit split_static_guard bool required")
+            if split_static_guard:
+                # Per guard: non-bulk model fields only. FULL serialized model is
+                # compared at slot 3 (join boundary), gating the whole join's output.
+                self._static_requester = context.request_full_static_check
+                context.enable_join_static_split()
         except Exception as error:
             self._poison("constructor",error,None)
 
@@ -240,6 +248,8 @@ class BehaviorLiveProvider:
             self._render_attempts += 1
             rgb = self._renderer.render(self._data,identity["source_row"])
             phase = "binding"
+            if self._split_static and slot == 3:
+                self._static_requester()
             self._context.verify_private_binding(binding)
             phase = "runtime"
             # FULL runtime file rehash once per join, on slot 3. Slots 0-2
@@ -270,7 +280,7 @@ class BehaviorLiveProvider:
 
 
 def create_actual_cpu_provider(*,xml_bytes,assets,mapping_json_bytes,expected_source_identity,reuse_meshes,
-                               variant="llvm_ad_rgb",prefill_materials=False):
+                               variant="llvm_ad_rgb",prefill_materials=False,split_static_guard=False):
     """DEFERRED optional-heavy actual factory; UNEXECUTED in source/mock qualification.
 
     Variant is an EXPLICIT argument: llvm_ad_rgb (default) or metal_ad_rgb only;
@@ -326,7 +336,8 @@ def create_actual_cpu_provider(*,xml_bytes,assets,mapping_json_bytes,expected_so
                     # FrameRenderer sets threads only for llvm; GPU pins the current value as-is.
                     thread_count=profile["threads"] if variant == "llvm_ad_rgb" else dr.thread_count())
         return BehaviorLiveProvider(context,renderer,expected_source_identity=expected_source_identity,
-                    render_profile=profile,reuse_meshes=reuse_meshes,runtime_guard=runtime)
+                    render_profile=profile,reuse_meshes=reuse_meshes,runtime_guard=runtime,
+                    split_static_guard=split_static_guard)
     except Exception as error:
         if context is not None:
             try:

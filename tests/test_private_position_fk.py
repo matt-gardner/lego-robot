@@ -386,6 +386,52 @@ def test_skip_preapply_guard_honoured_only_directly_after_verified_guard(monkeyp
     assert len(calls) == 2  # Previous op was apply, not verify -> ignored again.
 
 
+@pytest.mark.parametrize("change",["gravity","material","camera","qpos0","bodypose"])
+def test_split_static_mode_still_catches_nonbulk_mutation_on_every_guard(change):
+    ctx = context(); ctx.enable_join_static_split()
+    apply(ctx)
+    if change == "gravity": ctx.model.opt.gravity[2] += .1
+    elif change == "material": ctx.model.geom_rgba[0,0] += .1
+    elif change == "camera": ctx.model.cam_fovy[0] += .1
+    elif change == "qpos0": ctx.model.qpos0[0] += .1
+    elif change == "bodypose": ctx.model.body_pos[1,0] += .1
+    with pytest.raises(PositionFKError,match="non-bulk static model fields changed"):
+        apply(ctx)
+    with pytest.raises(PositionFKError,match="remains poisoned"):
+        apply(ctx)
+
+
+def mesh_context():
+    raw = xml(mesh=True)
+    assets = {"solid.stl": stl()}
+    return context(raw, assets)
+
+
+def test_split_static_mesh_mutation_passes_per_guard_but_full_join_check_poisons():
+    try:
+        ctx = mesh_context()
+    except Exception as error:
+        pytest.skip(f"mesh fixture unavailable: {error}")
+    if ctx.model.nmesh == 0: pytest.skip("fixture has no mesh")
+    ctx.enable_join_static_split()
+    binding = apply(ctx)
+    ctx.model.mesh_vert[0, 0] += 1e-3            # bulk mesh data mutated mid-join
+    binding = apply(ctx)                           # per-guard non-bulk check does not see it
+    ctx.request_full_static_check()               # join boundary
+    with pytest.raises(PositionFKError,match="serialized static model changed"):
+        ctx.verify_private_binding(binding)
+    with pytest.raises(PositionFKError,match="remains poisoned"):
+        apply(ctx)
+
+
+def test_split_static_full_check_passes_when_unchanged_and_default_mode_unchanged():
+    ctx = context(); ctx.enable_join_static_split()
+    binding = apply(ctx); ctx.request_full_static_check()
+    assert ctx.verify_private_binding(binding)["static_guard_cost"]["full_static"] is True
+    plain = context(); b = apply(plain)
+    assert plain.verify_private_binding(b)["static_guard_cost"]["full_static"] is True  # default: every guard full
+
+
 @pytest.mark.parametrize("task,world,folder,packet_rel,packet_sha,contract_sha,expected",[
     ("VIEW","seed-101","command-001","render-repeatability-audit-v1","5554fdcb338ab6e52630fb5028dfe77a7febac48ca5afdca9f8c69d466fe94d0","b2ecb83ca061f7b4a993ae4e787783ad898f872d57f98ebb629d2283931b56ac",7),
     ("GRASP","seed-102","command-002","render-audit-grasp-v1","748b8bb01a7f7ca67e4257e91b40063a0c275bf0ef8e066b31930f6343bd1fff","973b9c2b43c7e20db7bb9d3370a3486518d0084b4b086c99944721048ec5f88a",61),

@@ -206,6 +206,7 @@ class PrivatePositionFKContext:
         self._api,self._runtime_identity,self._source_identity = refs,runtime,deepcopy(actual)
         self._failed,self._failure = False,None
         self._file_stat_cache,self._full_rehash_pending,self._last_op_verified_guard = {},True,False
+        self._split_static,self._full_static_pending,self._nonbulk_baseline = False,False,None
         self._baseline_mjb,self._initial_mjb_cost = self._serialize_model()
         self._mjb_sha = self._initial_mjb_cost["sha256"]
         self._counts = {name:0 for name in _FUNCTIONS[:2]}
@@ -278,11 +279,61 @@ class PrivatePositionFKContext:
             except OSError as error: self._fail("installed identity file unreadable",file=name,error=str(error))
         self._full_rehash_pending = False
         file_cost = time.perf_counter()-file_start
-        raw,cost = self._serialize_model()
-        if raw != self._baseline_mjb:
-            self._fail("serialized static model changed",expected=self._mjb_sha,actual=cost["sha256"],mjb_bytes=cost["mjb_bytes"])
+        if self._split_static and not self._full_static_pending:
+            # Per-guard check of every NON-bulk model field (all scalar/struct fields
+            # and every array except mesh/BVH/flex/skin/texture/hfield bulk blocks).
+            start = time.perf_counter()
+            digest = self._nonbulk_digest()
+            if digest != self._nonbulk_baseline:
+                self._fail("non-bulk static model fields changed", expected=self._nonbulk_baseline, actual=digest)
+            cost = dict(nonbulk_sha256=digest, nonbulk_hash_s=time.perf_counter()-start, full_static=False)
+        else:
+            raw,cost = self._serialize_model()
+            if raw != self._baseline_mjb:
+                self._fail("serialized static model changed",expected=self._mjb_sha,actual=cost["sha256"],mjb_bytes=cost["mjb_bytes"])
+            cost["full_static"] = True
+            self._full_static_pending = False
         cost["installed_file_rehash_s"] = file_cost
         return cost
+
+    _BULK_PREFIXES = ("mesh_", "bvh_", "oct_", "flex", "skin_", "tex_", "hfield_")
+
+    def _nonbulk_digest(self):
+        h = hashlib.sha256(); model = self._model
+        for name in sorted(dir(model)):
+            if name.startswith("_") or name.startswith(self._BULK_PREFIXES):
+                continue
+            value = getattr(model, name, None)
+            if isinstance(value, np.ndarray):
+                h.update(name.encode()); h.update(str((value.dtype, value.shape)).encode())
+                h.update(np.ascontiguousarray(value).tobytes())
+        for struct in ("opt", "stat"):
+            obj = getattr(model, struct)
+            for name in sorted(dir(obj)):
+                if name.startswith("_"): continue
+                value = getattr(obj, name)
+                if isinstance(value, (int, float, np.ndarray)):
+                    h.update(f"{struct}.{name}".encode()); h.update(np.asarray(value).tobytes())
+        for group in ("global_", "quality", "headlight", "map", "scale", "rgba"):
+            obj = getattr(model.vis, group)
+            for name in sorted(dir(obj)):
+                if name.startswith("_"): continue
+                value = getattr(obj, name)
+                if isinstance(value, (int, float, np.ndarray)):
+                    h.update(f"vis.{group}.{name}".encode()); h.update(np.asarray(value).tobytes())
+        return h.hexdigest()
+
+    def enable_join_static_split(self):
+        """Opt-in: per guard check only non-bulk fields; the FULL serialized-model
+        comparison runs only when request_full_static_check() is pending (callers must
+        request it at a join boundary so it gates that join's output)."""
+        if self._failed: raise PositionFKError("PRIVATE context remains poisoned; no retry/repair")
+        self._nonbulk_baseline = self._nonbulk_digest()
+        self._split_static = True
+
+    def request_full_static_check(self):
+        """Force the next guard to compare the FULL serialized model (join boundary)."""
+        self._full_static_pending = True
 
     def verify_private_binding(self,binding,*,external_failure=None):
         """Nonmutating same-context external-use check; NO FK/assignment/recovery.

@@ -543,6 +543,32 @@ def test_unsupported_variant_rejected_by_provider_and_factory_before_any_import(
             expected_source_identity=SOURCE,reuse_meshes=True,variant=variant)
 
 
+def test_split_static_requests_full_check_only_on_slot3_and_failure_rejects_join():
+    context = FakeContext(); renderer = FakeRenderer(context); runtime = FakeRuntime()
+    requests = []
+    context.request_full_static_check = lambda: requests.append(len(renderer.calls))
+    context.enable_join_static_split = lambda: requests.append("enabled")
+    callback = BehaviorLiveProvider(context,renderer,expected_source_identity=SOURCE,render_profile=known_render_profile(),
+                                    reuse_meshes=True,runtime_guard=runtime,split_static_guard=True)
+    join_live_rgb(package(),callback,render_profile=known_render_profile())
+    assert requests == ["enabled", 4]          # enabled once; full check requested once, at slot 3 (after its render)
+    # Bulk/mesh mutation detected only by the slot-3 full check -> whole join rejected, context poisoned.
+    def full_check(): context.model.static = "mesh-mutated"
+    context.request_full_static_check = full_check
+    callback2 = BehaviorLiveProvider(context,renderer,expected_source_identity=SOURCE,render_profile=known_render_profile(),
+                                     reuse_meshes=True,runtime_guard=FakeRuntime(),split_static_guard=True)
+    with pytest.raises(ProviderError):
+        join_live_rgb(package(),callback2,render_profile=known_render_profile())
+    assert_dead(callback2,context)
+
+
+def test_split_static_guard_must_be_explicit_bool():
+    context = FakeContext(); renderer = FakeRenderer(context)
+    with pytest.raises(ProviderError):
+        BehaviorLiveProvider(context,renderer,expected_source_identity=SOURCE,render_profile=known_render_profile(),
+                             reuse_meshes=True,runtime_guard=FakeRuntime(),split_static_guard=1)
+
+
 def test_actual_factory_is_only_statically_inspected_never_invoked_or_SDK_imported():
     path = Path(__file__).resolve().parents[1]/"src/so101/behavior_live_provider.py"
     tree = ast.parse(path.read_text())
