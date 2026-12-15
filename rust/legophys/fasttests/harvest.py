@@ -31,7 +31,7 @@ LIMIT = float(os.environ.get("LIMIT", 0.5))
 
 def state_from_pile(pile_json, out):
     d = json.load(open(pile_json))
-    seed_dir = os.path.dirname(os.path.dirname(pile_json))
+    seed_dir = os.path.realpath(os.path.dirname(os.path.dirname(os.path.abspath(pile_json))))
     bodies = []
     for i, (p, pose, vel) in enumerate(zip(d["plan"], d["final_poses_xyzwxyz"], d["final_velocities"])):
         mp = os.path.join(seed_dir, "pieces", p["part_id"] + ".json")
