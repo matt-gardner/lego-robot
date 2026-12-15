@@ -46,6 +46,12 @@ def rapier_run(scene, steps, *, fixed=(0,), record_every=None, dt=0.002, iterati
     import subprocess
     bodies = [{"manifest": json.loads(m), "xyz": x, "wxyz": q, "fixed": i in fixed}
               for i, (m, x, q) in enumerate(scene.items)]
+    import oracle_geom
+    max_dev = 0.0
+    for b in bodies:
+        b["manifest"]["shapes"], dev = oracle_geom.convert(b["manifest"]["shapes"])
+        max_dev = max(max_dev, dev)
+    rapier_run.last_max_deviation_m = max_dev
     for i, v in enumerate(velocities or []):
         if v is not None and i not in fixed:
             bodies[i]["linvel"], bodies[i]["angvel"] = list(v[:3]), list(v[3:6])

@@ -706,6 +706,7 @@ def _harvested():
                 fr = oracles.rapier_run(sc, int(2.0 / DT), record_every=50)
                 R = np.array([[b[:3] for b in f["bodies"]] for f in fr])
                 det["rapier_target_mm"] = float(np.linalg.norm(R[:, i] - R[0, i], axis=1).max() * 1e3)
+                det["oracle_max_dev_um"] = oracles.rapier_run.last_max_deviation_m * 1e6
                 det["reference_holds"] = det["rapier_target_mm"] < spec.get("limit_mm", 1.0)
             except Exception as e:
                 det["rapier_error"] = repr(e)[:200]
@@ -933,8 +934,19 @@ def _overlap_scenes():
             o0 = ho.pair_overlap(w, ia, ib)
             w.step(int(2.0 / DT))
             o1 = ho.pair_overlap(w, ia, ib)
-            return result(o1 < 0.5, o1, 0.5, "mm pair overlap after 2 s (depenetration)", start_mm=o0,
-                          rapier_lego_scale_2s_mm=spec["rapier_overlap_2s_mm"], pair=spec["names"])
+            det = {"start_mm": o0, "pair": spec["names"], "harvest_rapier_2s_mm": spec["rapier_overlap_2s_mm"]}
+            try:
+                fr = oracles.rapier_run(sc, int(2.0 / DT), record_every=int(2.0 / DT))
+                sc2 = Scene()
+                for k, (m, x, q) in enumerate(sc.items):
+                    bb = fr[-1]["bodies"][k]
+                    sc2.add(m, bb[:3], bb[3:7])
+                det["rapier_2s_mm"] = ho.pair_overlap(sc2.build(), ia, ib)
+                det["reference_separates"] = det["rapier_2s_mm"] < 0.5
+                det["oracle_max_dev_um"] = oracles.rapier_run.last_max_deviation_m * 1e6
+            except Exception as e:
+                det["rapier_error"] = repr(e)[:200]
+            return result(o1 < 0.5, o1, 0.5, "mm pair overlap after 2 s (depenetration)", **det)
         fn.__doc__ = (f"Deep end-state overlap pair from B's rapier-mode smoke {spec['state']}: {spec['names']} start "
                       f"{spec['pile_overlap_mm']:.2f} mm overlapped; must push apart below 0.5 mm in 2 s "
                       f"(Lego-scale Rapier reaches {spec['rapier_overlap_2s_mm']:.2f} mm).")
@@ -942,6 +954,52 @@ def _overlap_scenes():
 
 
 _overlap_scenes()
+
+
+@scene("oracle_geometry_fidelity", ["oracle", "geometry"])
+def _():
+    """Every curved catalog primitive used by the suite's states, converted for the Rapier oracle
+    (oracle_geom.convert): (a) no oracle hull vertex lies outside the exact legophys solid (radius,
+    hole, half-length, clip planes), (b) analytic one-sided deviation (polygon sag) <= 5 µm."""
+    import glob
+    import oracle_geom
+    seen, worst_out, worst_dev, n = set(), 0.0, 0.0, 0
+    paths = set()
+    for f in glob.glob(os.path.join(HERE, "states", "*.json")):
+        for b in json.load(open(f))["bodies"]:
+            paths.add(b["manifest_path"])
+    for mp in sorted(paths):
+        if not os.path.exists(mp):
+            continue
+        m = json.load(open(mp))
+        for s in m["shapes"]:
+            if s["kind"] not in ("annular_tube", "cylinder") or (s["kind"] == "cylinder" and not s.get("end_clip_planes")):
+                continue
+            key = json.dumps(s, sort_keys=True)
+            if key in seen:
+                continue
+            seen.add(key)
+            n += 1
+            conv, dev = oracle_geom.convert([s])
+            worst_dev = max(worst_dev, dev)
+            R = oracle_geom._quat_rot(s["pose"]["quat"])
+            t = np.asarray(s["pose"]["xyz"])
+            ro = s.get("outer_radius_m", s.get("radius_m"))
+            ri = s.get("inner_radius_m", 0.0)
+            for c in conv:
+                v = np.asarray(c["vertices_m"])
+                loc = (v - t) @ R  # into primitive frame
+                r = np.hypot(loc[:, 0], loc[:, 1])
+                out = max(0.0, float((r - ro).max()), float((np.abs(loc[:, 2]) - s["half_length_m"]).max()))
+                if ri > 0:
+                    # inner face is a tangent chord: vertices at ri/cos >= ri, never inside the hole
+                    out = max(out, float((ri - r).max()))
+                for cl in s.get("end_clip_planes") or []:
+                    out = max(out, float((v @ np.asarray(cl["normal"]) - cl["offset_m"]).max()))
+                worst_out = max(worst_out, out)
+    worst = max(worst_out, worst_dev) * 1e6
+    return result(worst <= 5.0, worst, 5.0, "µm max oracle-vs-legophys deviation", primitives=n,
+                  material_outside_um=worst_out * 1e6, sag_um=worst_dev * 1e6)
 
 
 @scene("s110_squeeze_3070bph1", ["squeeze", "extracted"])

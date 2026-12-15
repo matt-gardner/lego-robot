@@ -41,6 +41,9 @@ fn main() {
     if let Some(e) = s["allowed_linear_error"].as_f64() {
         params.normalized_allowed_linear_error = e;
     }
+    if let Some(v) = s["max_corrective_velocity"].as_f64() {
+        params.normalized_max_corrective_velocity = v;
+    }
     if let Some(n) = s["solver_iterations"].as_u64() {
         params.num_solver_iterations = n as usize;
     }
@@ -65,6 +68,7 @@ fn main() {
         &mut bodies,
     );
     let mut handles = vec![];
+    let mut spawns: Vec<usize> = vec![];
     let mut clipped = 0usize;
     for b in s["bodies"].as_array().unwrap() {
         let m = &b["manifest"];
@@ -72,7 +76,8 @@ fn main() {
         let inertial = &m["inertial"];
         let pose = Isometry::from_parts(Translation::from(v3(&b["xyz"])), quat(&b["wxyz"]));
         let builder = if fixed { RigidBodyBuilder::fixed() } else { RigidBodyBuilder::dynamic() };
-        let mut builder = builder.position(pose).can_sleep(false);
+        let spawn_tick = b["spawn_tick"].as_u64().unwrap_or(0) as usize;
+        let mut builder = builder.position(pose).can_sleep(false).enabled(spawn_tick == 0);
         if !b["linvel"].is_null() {
             builder = builder.linvel(v3(&b["linvel"]));
         }
@@ -97,14 +102,24 @@ fn main() {
                     let e = v3(&sh["half_extents_m"]);
                     ColliderBuilder::cuboid(e.x, e.y, e.z)
                 }
+                "trimesh" => {
+                    let pts: Vec<Point<Real>> = sh["vertices_m"].as_array().unwrap().iter().map(|p| Point::from(v3(p))).collect();
+                    let idx: Vec<[u32; 3]> = sh["indices"].as_array().unwrap().iter()
+                        .map(|t| [t[0].as_u64().unwrap() as u32, t[1].as_u64().unwrap() as u32, t[2].as_u64().unwrap() as u32]).collect();
+                    ColliderBuilder::trimesh_with_flags(pts, idx,
+                        TriMeshFlags::ORIENTED | TriMeshFlags::MERGE_DUPLICATE_VERTICES | TriMeshFlags::FIX_INTERNAL_EDGES)
+                        .expect("trimesh")
+                }
                 "convex_hull" => {
                     let pts: Vec<Point<Real>> = sh["vertices_m"].as_array().unwrap().iter().map(|p| Point::from(v3(p))).collect();
                     ColliderBuilder::convex_hull(&pts).expect("hull")
                 }
-                // Manifest cylinders/tubes are Z-axial; Rapier cylinders are Y-axial.
-                // end_clip_planes are IGNORED (approximation, counted in the output).
+                // Manifest cylinders are Z-axial; Rapier cylinders are Y-axial. Clipped cylinders and
+                // annular tubes must be pre-converted by oracle_geom.py (bounded-deviation hulls).
                 "cylinder" => {
-                    if sh["end_clip_planes"].as_array().map_or(false, |c| !c.is_empty()) { clipped += 1; }
+                    if sh["end_clip_planes"].as_array().map_or(false, |c| !c.is_empty()) {
+                        panic!("clipped cylinder reached the oracle unconverted; use oracle_geom.convert");
+                    }
                     let r = sh["radius_m"].as_f64().unwrap();
                     let h = sh["half_length_m"].as_f64().unwrap();
                     let rot = Isometry::rotation(Vector::x() * std::f64::consts::FRAC_PI_2);
@@ -114,25 +129,7 @@ fn main() {
                         h_body, &mut bodies);
                     continue;
                 }
-                "annular_tube" => {
-                    if sh["end_clip_planes"].as_array().map_or(false, |c| !c.is_empty()) { clipped += 1; }
-                    let ro = sh["outer_radius_m"].as_f64().unwrap();
-                    let ri = sh["inner_radius_m"].as_f64().unwrap();
-                    let h = sh["half_length_m"].as_f64().unwrap();
-                    let n = 24;
-                    for k in 0..n {
-                        let (a0, a1) = (k as f64 * std::f64::consts::TAU / n as f64, (k + 1) as f64 * std::f64::consts::TAU / n as f64);
-                        let mut pts = vec![];
-                        for (rr, a) in [(ri, a0), (ri, a1), (ro, a0), (ro, a1)] {
-                            for z in [-h, h] { pts.push(Point::new(rr * a.cos(), rr * a.sin(), z)); }
-                        }
-                        colliders.insert_with_parent(
-                            ColliderBuilder::convex_hull(&pts).expect("segment").position(local).density(0.0).friction(friction)
-                                .friction_combine_rule(CoefficientCombineRule::Max).restitution(0.0).build(),
-                            h_body, &mut bodies);
-                    }
-                    continue;
-                }
+                "annular_tube" => panic!("annular_tube reached the oracle unconverted; use oracle_geom.convert"),
                 k => panic!("unsupported shape {k}"),
             };
             colliders.insert_with_parent(
@@ -143,6 +140,7 @@ fn main() {
             );
         }
         handles.push(h);
+        spawns.push(spawn_tick);
     }
     let gravity = Vector::new(0.0, 0.0, -9.81);
     let mut pipeline = PhysicsPipeline::new();
@@ -156,6 +154,9 @@ fn main() {
     let record = |bodies: &RigidBodySet, frames: &mut Vec<Value>, tick: usize| {
         let ps: Vec<Value> = handles.iter().map(|h| {
             let b = &bodies[*h];
+            if !b.is_enabled() {
+                return serde_json::json!([f64::NAN; 13].iter().map(|_| Value::Null).collect::<Vec<_>>());
+            }
             let p = b.position();
             let q = p.rotation.quaternion();
             let v = b.linvel();
@@ -167,6 +168,11 @@ fn main() {
     };
     record(&bodies, &mut frames, 0);
     for k in 1..=steps {
+        for (i, &st) in spawns.iter().enumerate() {
+            if st == k {
+                bodies[handles[i]].set_enabled(true);
+            }
+        }
         pipeline.step(&gravity, &params, &mut islands, &mut broad, &mut narrow, &mut bodies, &mut colliders,
                       &mut ij, &mut mj, &mut ccd, &(), &());
         if k % every == 0 || k == steps {

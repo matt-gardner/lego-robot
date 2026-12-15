@@ -306,30 +306,6 @@
   "oracle": "lego-scale"
  },
  {
-  "state": "b065__failed_attempt_s16_0001.json",
-  "target": 104,
-  "name": "3070b",
-  "dynamic": [
-   102
-  ],
-  "frozen": [
-   44,
-   86,
-   95,
-   96,
-   103,
-   105,
-   106,
-   108,
-   109
-  ],
-  "rapier_mm": 0.016302059175591545,
-  "harvest_lego_mm": 1.2155734095517559,
-  "graph": "gap",
-  "harvest_run": "h065a",
-  "oracle": "lego-scale"
- },
- {
   "state": "b065__failed_attempt_s3_0001.json",
   "target": 118,
   "name": "7567",
