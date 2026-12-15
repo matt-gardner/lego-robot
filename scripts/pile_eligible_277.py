@@ -297,6 +297,11 @@ def write_lists(rows, cur_native=None):
             reason = row['status'] if row['status'] != 'passed' else 'piece thinner than 0.3 mm (sticker/film)'
             excluded.append({'part_id': pid, 'reason': f"geometry: {reason}", 'detail': row.get('error') or row.get('fidelity')})
             continue
+        if row.get('body_method') == 'exact_two_prism_regions' and row.get('sliver_pieces'):
+            # simplicity rule: new decompositions are admitted only without slivers
+            excluded.append({'part_id': pid, 'reason': 'geometry: sliver piece (< 0.5 mm or < 2% of body)',
+                             'class': 'part_defect', 'detail': row['sliver_pieces']})
+            continue
         if not rp.exists():
             continue  # pending Rust check
         r = json.loads(rp.read_text())

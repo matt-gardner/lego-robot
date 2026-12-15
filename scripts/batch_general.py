@@ -105,7 +105,7 @@ def _one(entry, mode):
             shapes = G.merge_convex(body)+prims
             if method == 'exact_two_prism_regions':
                 full_m, _, _ = SRC.flatten(pid, intercept=False)
-                shapes = G.merge_within_body(G.merge_convex(body), full_m)+prims
+                shapes = G.absorb_slivers(G.merge_within_body(G.merge_convex(body), full_m), full_m)+prims
         row['thin_pieces_dropped'] = int(getattr(G, 'LAST_DROPPED', 0)) if method and method.startswith('exact') else 0
         if not shapes:
             row.update(status='too_thin_no_piece_over_0.3mm', seconds=round(time.time()-t0, 2))
@@ -133,6 +133,7 @@ def _one(entry, mode):
             return row
         row.update(status='passed' if ok else 'deviates', body_method=method, shapes=shapes,
                    shape_count=len(shapes), fidelity=f, dependencies=deps)
+        row['sliver_pieces'] = G.sliver_pieces(shapes)
         import collections as _c
         k = _c.Counter(s['kind'] for s in shapes)
         body_n = len(shapes)-k['cylinder']-k['annular_tube']

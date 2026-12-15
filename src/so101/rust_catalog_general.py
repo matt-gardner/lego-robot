@@ -1399,6 +1399,66 @@ def bsp_bodies(tris, max_leaves=400, min_vol=1e-13, plane_tol=1e-9):
     return shapes
 
 
+def sliver_pieces(shapes, min_thick=5e-4, min_frac=0.02):
+    """Indices of polyhedral pieces thinner than min_thick (smallest width) or
+    smaller than min_frac of the total polyhedral volume."""
+    polys = [(i, s) for i, s in enumerate(shapes) if s['kind'] in ('box', 'convex_hull')]
+    info = []
+    for i, s in polys:
+        if s['kind'] == 'box':
+            th = 2*min(s['half_extents_m']); vol = 8*float(np.prod(s['half_extents_m']))
+        else:
+            V = np.asarray(s['vertices_m'])
+            try:
+                h = ConvexHull(V); eq = h.equations; vol = h.volume
+                th = min((V @ e[:3]).max()-(V @ e[:3]).min() for e in eq)
+            except Exception:
+                th, vol = 0., 0.
+        info.append((i, th, vol))
+    tot = sum(v for _, _, v in info) or 1.
+    return [{'index': i, 'thickness_mm': round(th*1e3, 3), 'volume_frac': round(v/tot, 4)}
+            for i, th, v in info if th < min_thick or v/tot < min_frac]
+
+
+def absorb_slivers(shapes, source_tris, tol_mm=0.35, **kw):
+    """Try to absorb each sliver into a neighbouring polyhedral piece (convex hull
+    of both), accepting only if two-sided fidelity stays within tol_mm."""
+    shapes = list(shapes)
+    def verts(s):
+        if s['kind'] == 'box':
+            h = np.asarray(s['half_extents_m']); R = _rot(s['pose']['quat']); c = np.asarray(s['pose']['xyz'])
+            return np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)])*h @ R.T+c
+        return np.asarray(s['vertices_m'])
+    changed = True
+    while changed:
+        changed = False
+        for sv in sliver_pieces(shapes, **kw):
+            i = sv['index']; Vi = verts(shapes[i]); best = None
+            for j, s in enumerate(shapes):
+                if j == i or s['kind'] not in ('box', 'convex_hull'):
+                    continue
+                Vj = verts(s)
+                if np.any(np.maximum(Vi.min(0), Vj.min(0)) > np.minimum(Vi.max(0), Vj.max(0))+1e-7):
+                    continue
+                V = np.vstack([Vi, Vj]); V = V[ConvexHull(V).vertices]
+                cand = [x for k, x in enumerate(shapes) if k not in (i, j)]+[
+                    {'kind': 'convex_hull', 'pose': {'xyz': [0., 0, 0], 'quat': [1., 0, 0, 0]}, 'vertices_m': V.tolist()}]
+                f = fidelity(cand, source_tris)
+                dev = max(f['source_to_shapes_max_mm'], f['shapes_to_source_max_mm'])
+                if dev < tol_mm and (best is None or dev < best[0]):
+                    best = (dev, cand)
+            # also consider dropping the sliver outright (if neighbours already cover it within tolerance)
+            cand = [x for k, x in enumerate(shapes) if k != i]
+            f = fidelity(cand, source_tris)
+            dev = max(f['source_to_shapes_max_mm'], f['shapes_to_source_max_mm'])
+            if dev < tol_mm and (best is None or dev < best[0]):
+                best = (dev, cand)
+            if best:
+                shapes = best[1]; changed = True
+                break
+    return shapes
+
+
 def merge_within_body(pieces, tris, n_face=400, shrink=2e-5, max_iter=200):
     """Greedy pairwise replacement of two polyhedral pieces by the convex hull
     of both, when that hull lies inside the source body (overlaps allowed, the
