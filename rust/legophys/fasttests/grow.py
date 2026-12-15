@@ -12,9 +12,13 @@ def contact_graph(st, gap=0.0003):
         p = b["pose_xyz_wxyz"]
         sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
     w = sc.build()
-    # cold overlap query only reports penetration; lift by nothing, use small negative gaps
     g = {b["id"]: set() for b in st["bodies"]}
-    for a, b, d in w.current_contacts():
+    # overlaps at the recorded poses, plus every pair with cached manifold points after ONE native
+    # step (the engine's own contact query incl. near/speculative contacts within its prediction gap)
+    pairs = [(a, b) for a, b, _ in w.current_contacts()]
+    w.step(1)
+    pairs += [(a, b) for a, b, _ in w.solver_contact_methods()]
+    for a, b in pairs:
         if a > 0 and b > 0:
             g[a].add(b); g[b].add(a)
     return g

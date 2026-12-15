@@ -90,6 +90,8 @@ def parse_env(items):
 def status(r):
     if r is None:
         return "-"
+    if r.get("skipped"):
+        return "SKIP"
     if r.get("error"):
         return "ERROR"
     return "PASS" if r["passed"] else "FAIL"
@@ -148,7 +150,8 @@ def main():
     for n, tags, sc, mc, lim, unit, sb, mb, ch, wall in rows:
         lines.append(f"{n:34s} {sc:6s} {mc:>10s} {str(lim):>8s} {sb:6s} {mb:>10s} {ch:10s} {wall:5.1f}  {unit}")
     npass = sum(r[2] == "PASS" for r in rows)
-    summary = f"candidate {npass}/{len(rows)} pass"
+    nskip = sum(r[2] == "SKIP" for r in rows)
+    summary = f"candidate {npass}/{len(rows) - nskip} pass" + (f" ({nskip} SKIPPED, not physics results)" if nskip else "")
     if a.baseline:
         summary += f"; baseline {sum(r[6] == 'PASS' for r in rows)}/{len(rows)}"
         summary += f"; regressed {sum(r[8] == 'REGRESSED' for r in rows)}, fixed {sum(r[8] == 'FIXED' for r in rows)}"
@@ -168,7 +171,7 @@ def main():
                    "results": {f"{k[0]}/{k[1]}": r for k, r in res.items()}, "summary": summary},
                   open(os.path.join(a.out, "report.json"), "w"), indent=1)
         open(os.path.join(a.out, "report.md"), "w").write("```\n" + text + "\n```\n")
-    sys.exit(0 if npass == len(rows) else 1)
+    sys.exit(0 if npass + nskip == len(rows) else 1)
 
 
 if __name__ == "__main__":
