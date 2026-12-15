@@ -35,6 +35,13 @@ fn reference_hinge_n6_packet() {
         // Exact pre-refactor producing expressions; kept unchanged for comparison.
         let next_dq=dq+inv*(motor-bias)*0.002;
         let next_q=Q::from_fn(|i,_|q[i]+0.002*next_dq[i]+0.);
+        let mut shared_dq=dq;
+        velocity_kick(&mut shared_dq,inv,motor,bias,0.002);
+        assert_eq!(bits(shared_dq.iter().copied()),bits(next_dq.iter().copied()));
+        for i in 0..6 { for shift in [0.,-0.,0.001,-0.001] {
+            assert_eq!(coordinate_drift(q[i],shared_dq[i],0.002,shift).to_bits(),
+                (q[i]+0.002*next_dq[i]+shift).to_bits());
+        }}
         result.push(json!({"q":bits(q.iter().copied()),"dq":bits(dq.iter().copied()),
             "mass":bits(mass.iter().copied()),"bias":bits(bias.iter().copied()),
             "inverse_mass":bits(inv.iter().copied()),"motor":bits(motor.iter().copied()),

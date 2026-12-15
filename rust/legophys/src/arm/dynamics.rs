@@ -15,6 +15,9 @@ pub(super) struct Link {
 }
 
 impl Link {
+    pub(super) fn explicit(mass: f64, center: V, tensor: M) -> Self {
+        Self { mass, center, tensor }
+    }
     #[cfg(any(test, feature = "python"))]
     fn validate_compiled(&self, mass: f64, center: V, tensor: M) -> Result<(), String> {
         if !mass.is_finite() || !center.iter().chain(tensor.iter()).all(|v| v.is_finite()) {
@@ -112,10 +115,14 @@ mod inertia_guard_tests {
 }
 
 pub fn jacobians(frames: &[Pose; 6], i: usize, point_m: V) -> (Jacobian, Jacobian) {
-    let mut jv = Jacobian::zeros();
-    let mut jw = Jacobian::zeros();
+    chain_jacobians(frames, &[V::z(); 6], i, point_m)
+}
+fn chain_jacobians<const N: usize>(frames: &[Pose; N], axes: &[V; N], i: usize, point_m: V)
+    -> (SMatrix<f64,3,N>, SMatrix<f64,3,N>) {
+    let mut jv = SMatrix::<f64,3,N>::zeros();
+    let mut jw = SMatrix::<f64,3,N>::zeros();
     for j in 0..=i {
-        let z = frames[j].rotation * V::z();
+        let z = frames[j].rotation * axes[j];
         jw.set_column(j, &z);
         jv.set_column(
             j,
@@ -123,6 +130,44 @@ pub fn jacobians(frames: &[Pose; 6], i: usize, point_m: V) -> (Jacobian, Jacobia
         );
     }
     (jv, jw)
+}
+
+/// Shared actual articulation arithmetic; N6 retains original operation order.
+/// Frames are native millimetres, mass/tensor/COM/bias are SI, gravity is -9.81z.
+pub(super) fn chain_dynamics<const N: usize>(inertials: &[Link;N], frames: &[Pose;N],
+    axes: &[V;N], dq: SVector<f64,N>, armature: f64) -> (SMatrix<f64,N,N>, SVector<f64,N>) {
+    let mut mass = SMatrix::<f64,N,N>::identity() * armature;
+    let mut bias = SVector::<f64,N>::zeros();
+    let mut omega = V::zeros();
+    let mut alpha = V::zeros();
+    let mut acc = V::z() * 9.81;
+    let mut parent = V::zeros();
+    for (i, link) in inertials.iter().enumerate() {
+        let origin = frames[i].translation.vector * 0.001;
+        let r = origin - parent;
+        acc += alpha.cross(&r) + omega.cross(&omega.cross(&r));
+        parent = origin;
+        let rot = frames[i].rotation.to_rotation_matrix();
+        let rate = rot * axes[i] * dq[i];
+        alpha += omega.cross(&rate);
+        omega += rate;
+        let offset = rot * link.center;
+        let inertia = rot * link.tensor * rot.inverse();
+        let (jv, jw) = chain_jacobians(frames, axes, i, origin + offset);
+        mass += jv.transpose() * jv * link.mass + jw.transpose() * inertia * jw;
+        let force =
+            (acc + alpha.cross(&offset) + omega.cross(&omega.cross(&offset))) * link.mass;
+        let torque = inertia * alpha + omega.cross(&(inertia * omega));
+        bias += jv.transpose() * force + jw.transpose() * torque;
+    }
+    (mass, bias)
+}
+pub(super) fn velocity_kick<const N: usize>(dq: &mut SVector<f64,N>, inv: SMatrix<f64,N,N>,
+    motor: SVector<f64,N>, bias: SVector<f64,N>, dt: f64) {
+    *dq += inv * (motor - bias) * dt;
+}
+pub(super) fn coordinate_drift(q: f64, dq: f64, dt: f64, shift: f64) -> f64 {
+    q + dt * dq + shift
 }
 
 impl Arm {
@@ -157,31 +202,7 @@ impl Arm {
     }
     /// Generalized inertia and bias in SI. Propagate accelerations at zero qdd.
     pub fn dynamics(&self, frames: &[Pose; 6], dq: Q) -> (Mass, Q) {
-        let mut mass = Mass::identity() * self.armature;
-        let mut bias = Q::zeros();
-        let mut omega = V::zeros();
-        let mut alpha = V::zeros();
-        let mut acc = V::z() * 9.81;
-        let mut parent = V::zeros();
-        for (i, link) in self.inertials.iter().enumerate() {
-            let origin = frames[i].translation.vector * 0.001;
-            let r = origin - parent;
-            acc += alpha.cross(&r) + omega.cross(&omega.cross(&r));
-            parent = origin;
-            let rot = frames[i].rotation.to_rotation_matrix();
-            let rate = rot * V::z() * dq[i];
-            alpha += omega.cross(&rate);
-            omega += rate;
-            let offset = rot * link.center;
-            let inertia = rot * link.tensor * rot.inverse();
-            let (jv, jw) = jacobians(frames, i, origin + offset);
-            mass += jv.transpose() * jv * link.mass + jw.transpose() * inertia * jw;
-            let force =
-                (acc + alpha.cross(&offset) + omega.cross(&omega.cross(&offset))) * link.mass;
-            let torque = inertia * alpha + omega.cross(&(inertia * omega));
-            bias += jv.transpose() * force + jw.transpose() * torque;
-        }
-        (mass, bias)
+        chain_dynamics(&self.inertials, frames, &[V::z();6], dq, self.armature)
     }
     pub(super) fn check_dynamics(&self) {
         let frames = self.frames([0.2, -0.3, 0.4, -0.5, 0.6, 0.1]);

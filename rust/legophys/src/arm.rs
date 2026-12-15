@@ -10,6 +10,7 @@ use roxmltree::Node;
 type Pose = Isometry3<f64>;
 pub(crate) mod coupled;
 pub(crate) mod dynamics;
+pub mod revolute;
 use dynamics::Link;
 fn values<const N: usize>(n: Node, key: &str) -> [f64; N] {
     n.attribute(key)

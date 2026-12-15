@@ -668,7 +668,7 @@ impl Robot {
         }
         #[cfg(all(test, feature="python"))]
         self.passive_stage(stage::Event::BeforeActuation,Some(poses),bodies,&(t,dt,&goal,&mass,&bias,&motor));
-        self.dq += inv * (motor - bias) * dt;
+        super::dynamics::velocity_kick(&mut self.dq, inv, motor, bias, dt);
         #[cfg(all(test, feature="python"))]
         self.passive_stage(stage::Event::AfterActuation,Some(poses),bodies,&(t,dt,&goal,&mass,&bias,&motor));
         for f in &mut frames {
@@ -1129,7 +1129,7 @@ impl Robot {
             let [lo, hi] = self.model.limits[i];
             let before_q = self.q[i];
             let before_dq = self.dq[i];
-            let next = self.q[i] + dt * self.dq[i] + shift[i];
+            let next = super::dynamics::coordinate_drift(self.q[i], self.dq[i], dt, shift[i]);
             self.q[i] = next.clamp(lo, hi);
             if next != self.q[i] {
                 self.dq[i] = 0.;
