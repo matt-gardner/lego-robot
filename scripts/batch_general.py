@@ -80,6 +80,8 @@ def _one(entry, mode):
             row.update(status='needs_curved_body', seconds=round(time.time()-t0, 2))
             return row
         shapes = body+prims
+        if body:
+            shapes = G.merge_convex(body)+prims
         row['thin_pieces_dropped'] = int(getattr(G, 'LAST_DROPPED', 0)) if method and method.startswith('exact') else 0
         if not shapes:
             row.update(status='too_thin_no_piece_over_0.3mm', seconds=round(time.time()-t0, 2))
@@ -107,6 +109,10 @@ def _one(entry, mode):
             return row
         row.update(status='passed' if ok else 'deviates', body_method=method, shapes=shapes,
                    shape_count=len(shapes), fidelity=f, dependencies=deps)
+        import collections as _c
+        k = _c.Counter(s['kind'] for s in shapes)
+        body_n = len(shapes)-k['cylinder']-k['annular_tube']
+        row['over_fragmented'] = bool(body_n > 12 or k['convex_hull'] >= 8)
     except Exception as ex:
         row.update(status='error', error=f'{type(ex).__name__}: {ex}'[:300])
     row['seconds'] = round(time.time()-t0, 2)

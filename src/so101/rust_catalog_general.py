@@ -807,6 +807,53 @@ def approximate_body(tris, max_hulls=16, min_thickness=3e-4, threshold=0.03):
 
 
 # ------------------------------------------------------------- body pieces
+def merge_convex(shapes, rel=1e-9):
+    """Greedily merge pairs of polyhedral pieces whose union is itself convex
+    (hull volume == sum of volumes, i.e. no gap, no overlap). Exact union kept."""
+    def verts(s):
+        if s['kind'] == 'box':
+            h = np.asarray(s['half_extents_m']); R = _rot(s['pose']['quat']); c = np.asarray(s['pose']['xyz'])
+            return np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)])*h @ R.T+c
+        return np.asarray(s['vertices_m'])
+    poly = [s for s in shapes if s['kind'] in ('box', 'convex_hull')]
+    other = [s for s in shapes if s['kind'] not in ('box', 'convex_hull')]
+    items = [(verts(s), ConvexHull(verts(s)).volume) for s in poly]
+    changed = True
+    while changed:
+        changed = False
+        n = len(items)
+        best = None
+        for i in range(n):
+            vi, ai = items[i]; lo_i, hi_i = vi.min(0), vi.max(0)
+            for j in range(i+1, n):
+                vj, aj = items[j]
+                lo_j, hi_j = vj.min(0), vj.max(0)
+                if np.any(lo_i > hi_j+1e-9) or np.any(lo_j > hi_i+1e-9):
+                    continue
+                pts = np.vstack([vi, vj])
+                try:
+                    h = ConvexHull(pts)
+                except Exception:
+                    continue
+                if abs(h.volume-(ai+aj)) <= rel*max(h.volume, 1e-18)+1e-21:
+                    cand = (h.volume, i, j, pts[h.vertices])
+                    if best is None or cand[0] > best[0]:
+                        best = cand
+        if best:
+            _, i, j, v = best
+            items = [it for k, it in enumerate(items) if k not in (i, j)]+[(v, ConvexHull(v).volume)]
+            changed = True
+    out = []
+    for v, vol in items:
+        lo, hi = v.min(0), v.max(0)
+        if abs(np.prod(hi-lo)-vol) <= 1e-9*vol:
+            out.append({'kind': 'box', 'pose': {'xyz': ((lo+hi)/2).tolist(), 'quat': [1., 0, 0, 0]},
+                        'half_extents_m': ((hi-lo)/2).tolist()})
+        else:
+            out.append({'kind': 'convex_hull', 'pose': {'xyz': [0., 0, 0], 'quat': [1., 0, 0, 0]}, 'vertices_m': v.tolist()})
+    return out+other
+
+
 def winding(tris, pts, chunk=None):
     """Generalized winding number of points w.r.t. a triangle soup."""
     chunk = chunk or max(1, int(4e5//max(1, len(tris))))
