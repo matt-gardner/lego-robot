@@ -5,6 +5,7 @@ mod cold_static;
 pub mod collision;
 #[cfg(test)]
 mod contact_checks;
+mod cyl_witness;
 mod narrow_profile;
 #[cfg_attr(not(feature = "python"), allow(dead_code))]
 mod impulse_ledger;

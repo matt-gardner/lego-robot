@@ -1379,6 +1379,22 @@ fn advance_scene(
                 &mut pair.manifolds,
             );
             if speculative {
+                // Exact solid-cylinder witnesses (cyl_witness.rs); annular
+                // and end-clipped leaves stay with tube::refine / clipped.
+                let (aa, ab) = (geometry.annuli(a), geometry.annuli(b));
+                crate::cyl_witness::refine(
+                    shape_at(a),
+                    shape_at(b),
+                    &transforms[a].inv_mul(&transforms[b]),
+                    prediction,
+                    &mut pair.manifolds,
+                    |first, leaf| {
+                        let an = if first { aa } else { ab };
+                        an.contains_key(&leaf) || !an.end_clips(leaf).is_empty()
+                    },
+                );
+            }
+            if speculative {
                 crate::support_witness::support(
                     shape_at(a),
                     shape_at(b),
