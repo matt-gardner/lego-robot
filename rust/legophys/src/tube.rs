@@ -256,7 +256,41 @@ where
         EPA_PANICS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         None
     })
+    .filter(|c| {
+        // EPA consistency: a penetration along n cannot exceed the shapes'
+        // directional overlap h1(n) + h2(-n). Near exact touching against a
+        // much larger convex (the 400 mm table) EPA returned 15-77 mm depths
+        // for a 1.6 mm tube end (s1005 88646p05 phantom, cold query).
+        if c.dist >= 0. {
+            return true;
+        }
+        let n = *c.normal1;
+        // Penetration depth = min over directions d of h1(d) + h2(-d); any d
+        // bounds it. Test n and both frames' axes (both signs).
+        let overlap_along = |d: Vector3<f32>| {
+            let h1 = g1.local_support_point(&d).coords.dot(&d);
+            let d2 = pos12.inverse_transform_vector(&-d);
+            h1 + (pos12 * g2.local_support_point(&d2)).coords.dot(&-d)
+        };
+        let mut overlap = overlap_along(n);
+        for k in 0..3 {
+            let mut e = Vector3::zeros();
+            e[k] = 1.;
+            let f = pos12.transform_vector(&e);
+            for d in [e, -e, f, -f] {
+                overlap = overlap.min(overlap_along(d));
+            }
+        }
+        let ok = -c.dist <= overlap + 1e-3;
+        if !ok {
+            EPA_INCONSISTENT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        ok
+    })
 }
+
+/// Count of EPA results rejected by the directional-overlap consistency check.
+pub static EPA_INCONSISTENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 // A disk clipped by a half-space tangent to the bore. The union over
 // azimuth is the annulus. Each individual cap is convex with exact arcs.
@@ -860,6 +894,34 @@ fn seating_and_rims() {
             .len(),
         2
     );
+}
+
+#[cfg(test)]
+#[test]
+fn tube_end_on_large_table_never_reports_phantom_depth() {
+    // s1005 88646p05: a plate's tube end resting exactly on the 400 mm table
+    // got 15-77 mm EPA depths in the cold query. Sweep near-touching poses.
+    use rapier3d::parry::shape::Cuboid;
+    let tube = Tube { outer: Cylinder::new(0.8, 3.2), bore: 2.4 };
+    let table = Cuboid::new(Vector3::new(400., 400., 10.));
+    let mut worst = 0f32;
+    for k in 0..200 {
+        let yaw = k as f32 * 0.0137;
+        let dz = [0., 1e-4, -1e-4, 1e-5][k % 4];
+        let (x, y) = (-54.04 + k as f32 * 0.37, 40.27 - k as f32 * 0.21);
+        // Tube axis = world z (tube-local y), end face on the table top (z = 0).
+        let tube_world = Isometry3::from_parts(
+            rapier3d::na::Translation3::new(x, y, 0.8 + dz),
+            rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::z() * yaw)
+                * rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::x() * std::f32::consts::FRAC_PI_2),
+        );
+        let table_world = Isometry3::translation(0., 0., -10.);
+        let pose = tube_world.inv_mul(&table_world);
+        for c in tube.tilted_line(&pose, &table, 0.) {
+            worst = worst.max(-c.dist);
+        }
+    }
+    assert!(worst < 0.01, "phantom depth {worst} mm");
 }
 
 #[cfg(test)]
