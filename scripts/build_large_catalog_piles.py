@@ -81,6 +81,10 @@ def shape_points(part_text):
 
 
 def load_list(path, exclude_kinds=(), pieces_dir=None, engine_override=False):
+    p = Path(path)
+    withdrawn = p.with_name(p.stem + ".WITHDRAWN.json")
+    if withdrawn.exists():  # catalog worker's withdrawal marker (same rule as pile-eligible-277/load_pile_list.py)
+        raise SystemExit(f"refusing withdrawn pile list {p.name}: see {withdrawn}")
     raw = Path(path).read_bytes()
     listing = json.loads(raw)
     native = sha(Path(legophys._native.__file__).read_bytes())

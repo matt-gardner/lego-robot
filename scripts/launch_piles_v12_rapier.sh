@@ -15,4 +15,5 @@ for S in 20 40; do
     --status "legophys rapier-mode (LEGOPHYS_SOLVER=rapier, native $NATIVE); list-v23; settle $S s arm"
   $PY scripts/apply_hard_motion_gate.py $OUT
   $PY scripts/ejection_gate.py $OUT
+  $PY scripts/post_accept_gate.py $OUT
 done
