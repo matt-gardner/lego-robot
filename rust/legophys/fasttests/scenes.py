@@ -1391,6 +1391,22 @@ SCENES["v26_s536_2431pt6_tube_dropout_creep"] = (_v26_pile_scene(
     "drops out (5 ticks in 500). LP (depth 2) feasible at 0.72."), ("solver", "rapier", "creep", "slow"))
 
 
+@scene("ring_tilt_plate_on_two_tubes", ["contact", "tube", "analytic"])
+def _():
+    """Box plate (24x12x1.6 mm) resting on the end rings of two upright annular tubes (r 2.4/1.6 mm, 16 mm apart,
+    heights differ) so the plate sits tilted at 0.7, 0.78, 0.82, 0.85 and 1.0 deg (the s536 skirt-on-tube
+    geometry: A found tube.rs ring() rejects faces tilted more than ~0.81 deg and falls back to tilted_line).
+    Static equilibrium exists at every tilt (two supported rims, tiny slope << friction). Gate: at every tilt
+    the plate moves < 5 um and rotates < 0.05 deg over 2 s. 790c9d2: 8 rows per ring up to 0.80 deg (holds),
+    1 row per ring from 0.82 deg; it tips 2.0 deg at 0.82 and 0.38 deg at 1.0."""
+    import ring_tilt
+    rows = [ring_tilt.run(t) for t in (0.7, 0.78, 0.82, 0.85, 1.0)]
+    worst = max(rows, key=lambda r: (r["drift_mm"] / 0.005, r["rot_deg"] / 0.05))
+    bad = [r["tilt_deg"] for r in rows if r["drift_mm"] >= 0.005 or r["rot_deg"] >= 0.05]
+    return result(not bad, max(r["rot_deg"] for r in rows), 0.05, "deg worst plate rotation over 2 s (and drift < 5 um)",
+                  failing_tilts=bad, per_tilt=rows, worst=worst)
+
+
 @scene("s401_mid_cut_24299p01", ["solver", "extracted", "rapier", "triage"])
 def _():
     """Root-cause triage SOLVER case, minimal: v11 s401 at tick 12000 (0.6.7 snapshot, exported portable with
