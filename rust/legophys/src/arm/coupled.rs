@@ -668,7 +668,10 @@ impl Robot {
         }
         #[cfg(all(test, feature="python"))]
         self.passive_stage(stage::Event::BeforeActuation,Some(poses),bodies,&(t,dt,&goal,&mass,&bias,&motor));
-        super::dynamics::velocity_kick(&mut self.dq, inv, motor, bias, dt);
+        // Joint dry friction is passive, outside motor saturation. This stage
+        // is qualified only without simultaneous contact/limit constraints.
+        super::dry_friction::kick(&mut self.dq, inv, motor, bias, dt, [self.model.frictionloss;6])
+            .expect("invalid coupled joint dry-friction step");
         #[cfg(all(test, feature="python"))]
         self.passive_stage(stage::Event::AfterActuation,Some(poses),bodies,&(t,dt,&goal,&mass,&bias,&motor));
         for f in &mut frames {

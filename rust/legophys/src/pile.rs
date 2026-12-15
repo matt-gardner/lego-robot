@@ -145,6 +145,8 @@ pub(crate) mod python;
 
 #[cfg(test)]
 mod reference_suite;
+#[cfg(test)]
+mod reference_dry_friction;
 
 #[cfg(test)]
 mod checks {

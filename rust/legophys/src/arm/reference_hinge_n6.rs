@@ -11,6 +11,7 @@ fn bits(values: impl IntoIterator<Item=f64>) -> Vec<String> {
 fn reference_hinge_n6_packet() {
     let xml=std::fs::read_to_string(std::env::var("HINGE_ROBOT_XML").unwrap()).unwrap();
     let model=Arm::load(&xml);
+    assert_eq!(model.reference_friction_bound(),0.052,"canonical class dry-friction bound");
     model.check_dynamics();
     let raw=std::fs::read_to_string(std::env::var("HINGE_N6_STATES").unwrap()).unwrap();
     let mut inputs=vec![(Q::from([0.2,-0.3,0.4,-0.5,0.6,0.1]),Q::from([0.4,-0.2,0.1,0.3,-0.1,0.2]))];
@@ -38,6 +39,10 @@ fn reference_hinge_n6_packet() {
         let mut shared_dq=dq;
         velocity_kick(&mut shared_dq,inv,motor,bias,0.002);
         assert_eq!(bits(shared_dq.iter().copied()),bits(next_dq.iter().copied()));
+        let mut zero_friction_dq=dq;
+        let zero=crate::arm::dry_friction::kick(&mut zero_friction_dq,inv,motor,bias,0.002,[0.;6]).unwrap();
+        assert_eq!(zero.faces,0);
+        assert_eq!(bits(zero_friction_dq.iter().copied()),bits(next_dq.iter().copied()));
         for i in 0..6 { for shift in [0.,-0.,0.001,-0.001] {
             assert_eq!(coordinate_drift(q[i],shared_dq[i],0.002,shift).to_bits(),
                 (q[i]+0.002*next_dq[i]+shift).to_bits());

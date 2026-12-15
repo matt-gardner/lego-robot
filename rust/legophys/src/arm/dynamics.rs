@@ -171,9 +171,17 @@ pub(super) fn coordinate_drift(q: f64, dq: f64, dt: f64, shift: f64) -> f64 {
 }
 
 impl Arm {
-    // Test-only ordinary SI fixture metadata; not a native World snapshot.
+    #[cfg(test)]
+    pub(crate) fn reference_with_friction(mut self, bound:f64) -> Self {
+        assert!(bound.is_finite() && bound>=0.);self.frictionloss=bound;self
+    }
+    #[cfg(test)]
+    pub(crate) fn reference_friction_bound(&self)->f64 {self.frictionloss}
+    // Legacy authored ZERO-friction fixture metadata, not current engine scope
+    // or a native World snapshot. Callers must explicitly author zero friction.
     #[cfg(test)]
     pub(crate) fn reference_fixture(&self) -> serde_json::Value {
+        assert_eq!(self.frictionloss,0.,"legacy fixture excludes dry friction; explicit test-only selection required");
         serde_json::json!({
             "links": self.inertials.iter().zip(self.links.iter()).map(|(i,p)| {
                 let q = p.rotation.quaternion();

@@ -16,7 +16,7 @@ fn vec3(v: &Value) -> V {
     V::from(std::array::from_fn::<_,3,_>(|i|v[i].as_f64().unwrap()))
 }
 fn matrix(v: &Value) -> M { M::from_fn(|r,c| v[r][c].as_f64().unwrap()) }
-fn same_fixture(a: &Value, b: &Value) -> bool {
+pub(super) fn same_fixture(a: &Value, b: &Value) -> bool {
     match (a,b) {
         (Value::Number(x),Value::Number(y)) => (x.as_f64().unwrap()-y.as_f64().unwrap()).abs()<1e-14,
         (Value::Array(x),Value::Array(y)) => x.len()==y.len() && x.iter().zip(y).all(|(a,b)|same_fixture(a,b)),
@@ -46,7 +46,7 @@ fn reference_suite_pure_schema() {
     if std::env::var_os("LEGOPHYS_REFERENCE_SPEC").is_some() {
         let frozen=load();validate(&frozen);
         let xml=std::fs::read_to_string(std::env::var("LEGOPHYS_REFERENCE_ROBOT_XML").unwrap()).unwrap();
-        let model=crate::arm::Arm::load(&xml);
+        let model=crate::arm::Arm::load(&xml).reference_with_friction(0.);
         assert!(same_fixture(&model.reference_fixture(),&frozen["robot"]),"frozen fixture metadata mismatch");
     }
     let mut bad=valid.clone(); bad["cases"][0]["steps"]=json!(1001);
@@ -64,7 +64,7 @@ fn reference_suite_pure_schema() {
 #[ignore = "fixture export only: zero integration steps"]
 fn reference_suite_export_fixture() {
     let xml=std::fs::read_to_string(std::env::var("LEGOPHYS_REFERENCE_ROBOT_XML").unwrap()).unwrap();
-    let model=crate::arm::Arm::load(&xml);
+    let model=crate::arm::Arm::load(&xml).reference_with_friction(0.);
     emit(&mut exclusive("robot-fixture.json"),model.reference_fixture());
 }
 #[test]
@@ -83,7 +83,7 @@ fn reference_suite_frozen_baseline() {
         }
         if id==5 {
             let xml=std::fs::read_to_string(std::env::var("LEGOPHYS_REFERENCE_ROBOT_XML").unwrap()).unwrap();
-            let model=crate::arm::Arm::load(&xml);
+            let model=crate::arm::Arm::load(&xml).reference_with_friction(0.);
             assert!(same_fixture(&model.reference_fixture(),&spec["robot"]),"frozen fixture metadata mismatch");
             let q: [f64;6]=std::array::from_fn(|i|c["q0_rad"][i].as_f64().unwrap());
             let u: [f64;6]=std::array::from_fn(|i|c["command_Nm"][i].as_f64().unwrap());
