@@ -20,6 +20,7 @@ import legophys._native
 TABLE_Z = -.003
 DROP_GAP = .005  # spawn 5 mm above the local surface under each part's footprint
 BATCH_SETTLE_S = .6
+HEAP_MAX = .05  # prefer drop spots whose local surface is <= 5 cm above the table
 FPS = 30
 
 
@@ -150,18 +151,25 @@ def build_pile(rng, parts, count, batch, settle_s, region):
             # the local-height rule below, so xy overlap with earlier parts is allowed.
             center = (pts.max(0) + pts.min(0))[:2] / 2
             ext_lo, ext_hi = pts.min(0)[:2] - center, pts.max(0)[:2] - center
-            for _try in range(30):  # prefer a spot not above another part of this same batch
+            def local_top(xy):
+                lo_xy, hi_xy = pts.min(0)[:2] + xy, pts.max(0)[:2] + xy
+                top = TABLE_Z
+                for blo, bhi in boxes + batch_boxes:
+                    if np.all(np.minimum(hi_xy, bhi[:2]) > np.maximum(lo_xy, blo[:2])):
+                        top = max(top, float(bhi[2]))
+                return top
+            best = None
+            for _try in range(40):  # prefer the lowest free spot; avoid same-batch parts and tall stacks
                 xy = rng.uniform(-region, region, 2) - center
                 lo_t, hi_t = ext_lo + xy + center, ext_hi + xy + center
-                if not any(np.all(np.minimum(hi_t, bh[:2]) > np.maximum(lo_t, bl[:2])) for bl, bh in batch_boxes):
+                clash = any(np.all(np.minimum(hi_t, bh[:2]) > np.maximum(lo_t, bl[:2])) for bl, bh in batch_boxes)
+                top = local_top(xy)
+                score = top + (1. if clash else 0.)
+                if best is None or score < best[0]:
+                    best = (score, xy, top)
+                if not clash and top <= TABLE_Z + HEAP_MAX:
                     break
-            # Local drop height: just above whatever already lies under this footprint
-            # (existing bodies' rotated AABBs + parts already placed in this batch).
-            lo_xy, hi_xy = pts.min(0)[:2] + xy, pts.max(0)[:2] + xy
-            local = TABLE_Z
-            for blo, bhi in boxes + batch_boxes:
-                if np.all(np.minimum(hi_xy, bhi[:2]) > np.maximum(lo_xy, blo[:2])):
-                    local = max(local, float(bhi[2]))
+            _, xy, local = best
             z = local + DROP_GAP - pts[:, 2].min()
             batch_boxes.append((pts.min(0) + [xy[0], xy[1], z], pts.max(0) + [xy[0], xy[1], z]))
             xyz = [float(xy[0]), float(xy[1]), float(z)]
