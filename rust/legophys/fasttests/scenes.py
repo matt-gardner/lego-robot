@@ -1108,7 +1108,7 @@ def _():
     seen, worst_out, worst_dev, n = set(), 0.0, 0.0, 0
     paths = set()
     for f in glob.glob(os.path.join(HERE, "states", "*.json")):
-        for b in json.load(open(f))["bodies"]:
+        for b in json.load(open(f)).get("bodies", []):
             paths.add(b["manifest_path"])
     for mp in sorted(paths):
         if not os.path.exists(mp):
