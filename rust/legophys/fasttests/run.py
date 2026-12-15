@@ -55,7 +55,8 @@ def venv_for(wheel):
 def ensure_oracle():
     exe = os.path.join(CACHE, "oracle-target", "release", "fasttests-oracle-rapier")
     subprocess.run(["cargo", "build", "-q", "--release", "--locked"], cwd=os.path.join(HERE, "oracle_rapier"),
-                   env=dict(os.environ, CARGO_TARGET_DIR=os.path.join(CACHE, "oracle-target")), check=True)
+                   env=dict(os.environ, CARGO_TARGET_DIR=os.path.join(CACHE, "oracle-target")), check=True,
+                   capture_output=True)
     return exe
 
 
