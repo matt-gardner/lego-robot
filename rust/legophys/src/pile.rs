@@ -999,12 +999,14 @@ fn advance(
 /// impulse along the dominant axis is kept: the smaller opposing side is
 /// subtracted from both, proportionally per row (friction scaled with it).
 /// The contact law and the solve are unchanged; only the starting iterate.
-fn squeeze_free_warm_start(rows: &mut [Contact], a: &Body, b: &Body, weight_per_kg: f64, pair: (usize, usize)) {
-    let Some(axis) = rows
-        .iter()
-        .max_by(|x, y| x.normal.dot(&x.impulse).total_cmp(&y.normal.dot(&y.impulse)))
-        .filter(|c| c.normal.dot(&c.impulse) > 0.)
-        .map(|c| c.normal)
+fn squeeze_free_warm_start(rows: &mut [Contact], prev: &[V], a: &Body, b: &Body, weight_per_kg: f64, pair: (usize, usize)) {
+    // Loads of the last solve, speculative rows included (their warm start
+    // is zero, but they were the opposing side of the squeeze).
+    let load_of = |i: usize| rows[i].normal.dot(&prev[i]);
+    let Some(axis) = (0..rows.len())
+        .max_by(|&x, &y| load_of(x).total_cmp(&load_of(y)))
+        .filter(|&i| load_of(i) > 0.)
+        .map(|i| rows[i].normal)
     else {
         return;
     };
@@ -1013,23 +1015,29 @@ fn squeeze_free_warm_start(rows: &mut [Contact], a: &Body, b: &Body, weight_per_
         let light = a.inverse_mass.max(b.inverse_mass);
         if light > 0. {
             let limit = 100. * weight_per_kg / light;
-            for c in rows.iter() {
-                let load = c.normal.dot(&c.impulse);
+            for i in 0..rows.len() {
+                let load = load_of(i);
                 if load > limit {
-                    eprintln!("SQUEEZE pair {:?} warm load {load:.3e} > 100x static {:.3e}", pair, limit / 100.);
+                    eprintln!("SQUEEZE pair {:?} last load {load:.3e} > 100x static {:.3e}", pair, limit / 100.);
                 }
             }
         }
     }
     let (mut with, mut against) = (0f64, 0f64);
-    for c in rows.iter() {
-        let load = c.normal.dot(&c.impulse).max(0.);
-        let s = c.normal.dot(&axis);
+    for i in 0..rows.len() {
+        let load = load_of(i).max(0.);
+        let s = rows[i].normal.dot(&axis);
         if s > 0.5 {
             with += load * s;
         } else if s < -0.5 {
             against += load * -s;
         }
+    }
+    if !(with.is_finite() && against.is_finite()) {
+        for c in rows.iter_mut() {
+            c.impulse = V::zeros();
+        }
+        return;
     }
     let mut common = with.min(against);
     // Keep a bounded squeeze: a press fit (stud between tube walls) holds by
@@ -1160,6 +1168,7 @@ fn advance_scene(
                 );
             }
             let pair_first = contacts.len();
+            let mut pair_prev: Vec<V> = Vec::new();
             let mut deepest = 0.;
             let mut push = V::zeros();
             let mut witness = rapier3d::na::Point3::origin();
@@ -1189,7 +1198,13 @@ fn advance_scene(
                     }
                     if ahead {
                         // Speculative: no warm start; may close gap/dt this step.
+                        // Its last load still counts as the opposing side of
+                        // a squeeze (s65 cavity: warm top rows vs speculative
+                        // bottom rows grew x1.3 per tick to an explosion).
+                        pair_prev.push(p.data);
                         p.data = V::zeros();
+                    } else {
+                        pair_prev.push(p.data);
                     }
                     depth = depth.max(-p.dist);
                     if -p.dist > deepest {
@@ -1221,7 +1236,7 @@ fn advance_scene(
             if speculative {
                 // F4: rows were recorded per witness above.
                 let _ = witness;
-                squeeze_free_warm_start(&mut contacts[pair_first..], &bodies[a], &bodies[b], gravity.norm() * dt, (a, b));
+                squeeze_free_warm_start(&mut contacts[pair_first..], &pair_prev, &bodies[a], &bodies[b], gravity.norm() * dt, (a, b));
             } else {
                 let shift = push / (bodies[b].inverse_mass + bodies[a].inverse_mass);
                 corrections[b] += shift * bodies[b].inverse_mass;
