@@ -283,7 +283,7 @@ class Source:
         for name, M, t, a, b in groups:
             ex, ey, ez = M[:, 0], M[:, 1], M[:, 2]
             rx, rz, h = np.linalg.norm(ex), np.linalg.norm(ez), np.linalg.norm(ey)
-            if h == 0 or abs(rx-rz) > 1e-6*max(rx, 1) or abs(ex @ ey) > 1e-6 or abs(ez @ ey) > 1e-6 or abs(ex @ ez) > 1e-6:
+            if h == 0 or abs(rx-rz) > 1e-3*max(rx, 1) or abs(ex @ ey) > 1e-3*rx*h or abs(ez @ ey) > 1e-3*rz*h or abs(ex @ ez) > 1e-3*rx*rz:
                 continue
             axis = FRAME @ (ey/h)
             p0 = FRAME @ t/LDU
@@ -428,7 +428,11 @@ class Source:
                     shape['end_clip_planes'] = clips
                     natives.append(shape)
                 continue
-            w = inside_w(tris, [mid, mid+e1*fc['r']*1.5])
+            e2 = np.cross(ax, e1)
+            w = inside_w(tris, [mid]+[mid+d*fc['r']*1.1 for d in (e1, -e1, e2, -e2)])
+            if os.environ.get('DEBUG_CYL'):
+                print('solid probe r', round(fc['r']*2500, 2), np.round(w, 2))
+            w = [w[0], min(w[1:])]
             cont = False
             for s in prims:
                 if s['kind'] != 'cylinder' or abs(s['radius_m']-fc['r']) > 1e-9:
