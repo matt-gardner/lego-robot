@@ -990,6 +990,70 @@ fn advance(
         robot,
     )
 }
+/// Catalog piles: remove the undetermined squeeze from one body pair's warm
+/// start. Rows of the same pair whose normals oppose each other (a thin wall
+/// in a slot) can carry any equal and opposite normal load; the warm start
+/// carried that null-space component forward unchecked and it random-walked
+/// to ~1e6 x the physical load, until a row-set change released it on one side
+/// (s110 3070bph1 in a 0904 slot: 757 m/s in one step). Only the net normal
+/// impulse along the dominant axis is kept: the smaller opposing side is
+/// subtracted from both, proportionally per row (friction scaled with it).
+/// The contact law and the solve are unchanged; only the starting iterate.
+fn squeeze_free_warm_start(rows: &mut [Contact], a: &Body, b: &Body, weight_per_kg: f64, pair: (usize, usize)) {
+    let Some(axis) = rows
+        .iter()
+        .max_by(|x, y| x.normal.dot(&x.impulse).total_cmp(&y.normal.dot(&y.impulse)))
+        .filter(|c| c.normal.dot(&c.impulse) > 0.)
+        .map(|c| c.normal)
+    else {
+        return;
+    };
+    if std::env::var_os("LEGOPHYS_DIAG_SQUEEZE").is_some() {
+        // Diagnostic only: >100x the lighter body's static weight per step.
+        let light = a.inverse_mass.max(b.inverse_mass);
+        if light > 0. {
+            let limit = 100. * weight_per_kg / light;
+            for c in rows.iter() {
+                let load = c.normal.dot(&c.impulse);
+                if load > limit {
+                    eprintln!("SQUEEZE pair {:?} warm load {load:.3e} > 100x static {:.3e}", pair, limit / 100.);
+                }
+            }
+        }
+    }
+    let (mut with, mut against) = (0f64, 0f64);
+    for c in rows.iter() {
+        let load = c.normal.dot(&c.impulse).max(0.);
+        let s = c.normal.dot(&axis);
+        if s > 0.5 {
+            with += load * s;
+        } else if s < -0.5 {
+            against += load * -s;
+        }
+    }
+    let mut common = with.min(against);
+    // Keep a bounded squeeze: a press fit (stud between tube walls) holds by
+    // friction from exactly this common mode, so only the excess over 100x
+    // the lighter body's static weight per step is removed (the s110 squeeze
+    // was ~1e6x). Same threshold as the diagnostic.
+    let light = a.inverse_mass.max(b.inverse_mass);
+    if light > 0. {
+        common -= (100. * weight_per_kg / light).min(common);
+    }
+    if common <= 0. {
+        return;
+    }
+    let (keep_with, keep_against) = ((with - common) / with, (against - common) / against);
+    for c in rows.iter_mut() {
+        let s = c.normal.dot(&axis);
+        if s > 0.5 {
+            c.impulse *= keep_with;
+        } else if s < -0.5 {
+            c.impulse *= keep_against;
+        }
+    }
+}
+
 fn advance_scene(
     geometry: &Geometry,
     poses: &mut [Isometry3<f64>],
@@ -1095,6 +1159,7 @@ fn advance_scene(
                     &mut pair.manifolds,
                 );
             }
+            let pair_first = contacts.len();
             let mut deepest = 0.;
             let mut push = V::zeros();
             let mut witness = rapier3d::na::Point3::origin();
@@ -1156,6 +1221,7 @@ fn advance_scene(
             if speculative {
                 // F4: rows were recorded per witness above.
                 let _ = witness;
+                squeeze_free_warm_start(&mut contacts[pair_first..], &bodies[a], &bodies[b], gravity.norm() * dt, (a, b));
             } else {
                 let shift = push / (bodies[b].inverse_mass + bodies[a].inverse_mass);
                 corrections[b] += shift * bodies[b].inverse_mass;
