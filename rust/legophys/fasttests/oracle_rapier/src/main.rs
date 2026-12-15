@@ -119,7 +119,7 @@ fn main() {
                     let ro = sh["outer_radius_m"].as_f64().unwrap();
                     let ri = sh["inner_radius_m"].as_f64().unwrap();
                     let h = sh["half_length_m"].as_f64().unwrap();
-                    let n = 24;
+                    let n = s["tube_segments"].as_u64().unwrap_or(24) as usize;
                     for k in 0..n {
                         let (a0, a1) = (k as f64 * std::f64::consts::TAU / n as f64, (k + 1) as f64 * std::f64::consts::TAU / n as f64);
                         let mut pts = vec![];
