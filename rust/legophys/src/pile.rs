@@ -1220,6 +1220,25 @@ fn advance_scene(
                 break;
             }
         }
+        // Wedged rows with opposing normals re-add pushes whose translations
+        // cancel but whose rotations accumulate (seed 16: 0.05 rad/step at
+        // rest, then a whole-pile eruption). No single row asks a body to
+        // turn by more than target/|lever|; bound the body's turn by the
+        // largest such single-row request. Translation is not limited.
+        let mut limit = vec![0f64; turns.len()];
+        for &(a, b, _, target, ra, rb, ia, ib, _) in &rows {
+            for (i, r, inertia) in [(a, ra, ia), (b, rb, ib)] {
+                if inertia != V::zeros() && r.norm() > 1e-9 {
+                    limit[i] = limit[i].max(target / r.norm());
+                }
+            }
+        }
+        for (i, t) in turns.iter_mut().enumerate() {
+            let size = t.norm();
+            if size > limit[i] {
+                *t *= limit[i] / size;
+            }
+        }
     }
     if let Some((r, t)) = robot.as_mut() {
         times[0] = timing.elapsed().as_secs_f64() - times[1];
