@@ -33,7 +33,7 @@ def manifest(row, inert):
             'frame': {'up': '+Z', 'handedness': 'right', 'metres_per_ldu': .0004, 'ldraw_to_body': FRAME},
             'inertial': {'mass_kg': inert['mass_kg'], 'center_of_mass_m': inert['center_of_mass_m'],
                          'principal_axes_wxyz': Rotation.from_matrix(axes).as_quat(scalar_first=True).tolist(),
-                         'diagonal_kg_m2': diag.tolist(), 'model': 'nominal_uniform_ABS_grid_integrated_not_measured'},
+                         'diagonal_kg_m2': diag.tolist(), 'model': 'nominal_uniform_ABS_analytic_union_not_measured'},
             'material': {'density_kg_m3': 1050., 'friction': .5, 'measured': False},
             'shapes': shapes,
             'provenance': {'source': row.get('source'), 'description': row.get('description'),
