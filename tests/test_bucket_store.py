@@ -1,8 +1,8 @@
 import hashlib
 import pytest
 
-from so101.bucket_dashboard import BucketDashboard
-from so101.bucket_store import connection, current_inventory, import_current, publish_current
+from so101.bucket_store import (connection, current_image, current_inventory, import_current,
+                                publish_current)
 
 
 def fixture_document(root):
@@ -33,9 +33,8 @@ def test_import_is_self_contained_and_images_survive_legacy_removal(tmp_path):
     document, image = fixture_document(tmp_path)
     import_current(tmp_path, document)
     (tmp_path / "old/image.png").unlink()
-    browser = BucketDashboard(tmp_path)
-    assert browser.image("pile", 0) == (image, "image/png")
-    current = browser.snapshot()
+    assert current_image(tmp_path, "pile", 0) == (image, "image/png")
+    current = current_inventory(tmp_path)
     row = current["admitted_piles"][0]
     assert "snapshot_directory" not in row
     assert row["initial_images"][0]["path"].startswith("images/")
@@ -71,7 +70,7 @@ def test_publish_replaces_only_current_channel_and_collects_unreferenced_images(
     assert {row["id"] for row in current["problems"]["problems"]} == {"new-task", "measured-task"}
     assert current["calibration"] == document["calibration"]
     assert current["manifest"]["datasets"][0] == document["manifest"]["datasets"][1]
-    assert BucketDashboard(tmp_path).image("new-pile", 0) == (image, "image/png")
+    assert current_image(tmp_path, "new-pile", 0) == (image, "image/png")
     with connection(tmp_path) as db:
         assert db.execute("SELECT COUNT(*) FROM images").fetchone()[0] == 1
     assert manifest["admitted_piles"][0]["initial_images"][0]["path"] == "new.png"
@@ -101,5 +100,5 @@ def test_task_photos_are_not_imported_but_piece_coordinates_and_pile_image_are(t
     assert current["problems"]["problems"][0]["initial_images"] == []
     assert current["admitted_piles"][0]["pieces"] == pieces
     with pytest.raises(ValueError, match="Unknown"):
-        BucketDashboard(tmp_path).image("native-task", 0)
-    assert BucketDashboard(tmp_path).image("pile", 0) == (image, "image/png")
+        current_image(tmp_path, "native-task", 0)
+    assert current_image(tmp_path, "pile", 0) == (image, "image/png")
