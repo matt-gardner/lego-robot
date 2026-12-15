@@ -6,9 +6,29 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
-from so101.bucket_dashboard import BucketDashboard
+from so101 import bucket_store
 from so101.publish_photo_calibration import publish
 from scripts.sync_unassisted_calibration import refresh
+
+
+class StoreView:
+    """Read publications back from the bucket store that publish() writes.
+
+    The browser dashboard now projects canonical pile files instead, so it cannot
+    observe these store publications.
+    """
+
+    def __init__(self, root):
+        self.root = Path(root)
+
+    def snapshot(self):
+        return bucket_store.current_inventory(self.root)
+
+    def image(self, problem_id, index):
+        return bucket_store.current_image(self.root, problem_id, index)
+
+
+BucketDashboard = StoreView
 
 
 def inputs(tmp_path):

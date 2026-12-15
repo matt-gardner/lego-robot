@@ -44,10 +44,35 @@ def read_json(path: Path) -> dict:
     return value
 
 
+def empty_pile_metadata() -> dict:
+    """Metadata for a data root that has no published canonical piles."""
+    return {
+        "schema_version": 1, "buckets": [], "distance_pilots": [],
+        "calibration": {"groups": [], "protocol": {}, "complete": False,
+                        "qualification_status": "unmeasured"},
+        "manifest": {"datasets": []},
+    }
+
+
+def read_pile_metadata(root: Path) -> dict:
+    """Read piles/metadata.json; a root with no piles at all is an empty inventory."""
+    path = contained(root, root / "piles" / "metadata.json")
+    if not path.exists() and not path.is_symlink():
+        if any(_piles(root)):
+            raise FileNotFoundError("Canonical piles exist without metadata.json")
+        return empty_pile_metadata()
+    metadata = read_json(path)
+    if metadata["schema_version"] != 1:
+        raise ValueError("Unsupported canonical pile schema")
+    return metadata
+
+
 def _piles(root: Path):
     directory = root / "piles"
     if (directory / ".incomplete").exists():
         raise ValueError("Canonical pile import is incomplete")
+    if not directory.exists() and not directory.is_symlink():
+        return
     for path in sorted(directory.iterdir()):
         if PILE_NAME.fullmatch(path.name):
             contained(root, path)
@@ -70,9 +95,7 @@ def _client_pile(directory: Path, pile: dict) -> dict:
 
 def write_current_response(root: Path, output: BinaryIO) -> None:
     """Stream task records into one response without retaining a decoded population."""
-    metadata = read_json(contained(root, root / "piles" / "metadata.json"))
-    if metadata["schema_version"] != 1:
-        raise ValueError("Unsupported canonical pile schema")
+    metadata = read_pile_metadata(root)
     directories = list(_piles(root))
     fingerprint = hashlib.sha256()
     piles = []
@@ -172,17 +195,13 @@ def _summary_manifest(manifest: dict, snapshot_id: str) -> dict:
 
 
 def current_publication_detail(root: Path) -> bytes:
-    metadata = read_json(contained(root, root / "piles" / "metadata.json"))
-    if metadata["schema_version"] != 1:
-        raise ValueError("Unsupported canonical pile schema")
+    metadata = read_pile_metadata(root)
     return json.dumps(metadata, separators=(",", ":"), allow_nan=False).encode()
 
 
 def current_summary(root: Path, search: str = "") -> bytes:
     """Project tasks into pile/task counts; never retain the decoded task population."""
-    metadata = read_json(contained(root, root / "piles" / "metadata.json"))
-    if metadata["schema_version"] != 1:
-        raise ValueError("Unsupported canonical pile schema")
+    metadata = read_pile_metadata(root)
     fingerprint = hashlib.sha256()
     identities = set()
     rows = {}

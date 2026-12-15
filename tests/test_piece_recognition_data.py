@@ -131,8 +131,10 @@ class RecognitionDataTests(unittest.TestCase):
             self.assertEqual(len(scenes), 1)
             self.assertEqual(scenes[0]["labels"][0]["part_id"], "3001")
             self.assertEqual(scenes[0]["recovered_identities"], 1)
-            self.assertEqual(excluded, [{"source": str(root / "unresolved"),
-                                         "reason": "unresolved_exact_part_identity"}])
+            self.assertEqual(
+                [{**row, "source": str(Path(row["source"]).resolve())} for row in excluded],
+                [{"source": str((root / "unresolved").resolve()),
+                  "reason": "unresolved_exact_part_identity"}])
 
     def test_launch_preparation_is_only_argv_and_requires_immutable_image(self):
         script = Path(__file__).parents[1] / "scripts" / "prepare_piece_recognition_launch.py"
