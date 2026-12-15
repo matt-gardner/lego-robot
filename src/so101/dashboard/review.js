@@ -238,11 +238,17 @@ function renderPiles(newPiles, replays) {
 }
 
 function renderGeometry(geometry) {
-  sectionHead("geometry", geometry ? [[geometry.part], [`${geometry.original_geoms} original → ${geometry.solid_geoms} solid geoms in total`, geometry.solid_geoms < geometry.original_geoms ? "good" : "bad"]] : [],
-    geometry ? null : "No geometry comparison generated yet.",
-    geometry ? ["Physics uses only the collision pieces; rendering always uses the visual mesh.",
+  const currentCatalog = geometry?.schema === "catalog-review-v2";
+  const chips = !geometry ? [] : currentCatalog
+    ? [[geometry.part], [`${geometry.part_count} recent parts`]]
+    : [[geometry.part], [`${geometry.original_geoms} original → ${geometry.solid_geoms} solid geoms in total`, geometry.solid_geoms < geometry.original_geoms ? "good" : "bad"]];
+  const notes = !geometry ? [] : currentCatalog
+    ? [...(geometry.notes || []), `Catalog review refreshed ${geometry.generated_at}.`]
+    : ["Physics uses only the collision pieces; rendering always uses the visual mesh.",
       "Original collision is one 0.04 mm-thin plate per visual triangle; the solid version slices the part into flat layers of convex solids.",
-      `Generated ${geometry.generated_at} by so101.review_geometry.`] : []);
+      `Generated ${geometry.generated_at} by so101.review_geometry.`];
+  sectionHead("geometry", chips,
+    geometry ? null : "No geometry comparison generated yet.", notes);
   $("geometry-list").replaceChildren(...(geometry?.images || []).map(image => el("figure", {class: "geometry-figure"},
     el("img", {src: media("geometry", image.file), alt: image.caption, loading: "lazy", style: "max-width:100%"}),
     el("figcaption", {text: image.caption}))));
@@ -251,7 +257,9 @@ function renderGeometry(geometry) {
 fetch(`${reviewBase}/api/review`, {cache: "no-store"}).then(async response => {
   const body = await response.json();
   if (!response.ok) throw new Error(body.error || response.statusText);
-  $("status").textContent = `Sample generated ${body.generated_at} · seed ${body.seed}`;
+  const catalogUpdated = body.geometry?.schema === "catalog-review-v2"
+    ? ` · catalog refreshed ${body.geometry.generated_at}` : "";
+  $("status").textContent = `Sample generated ${body.generated_at} · seed ${body.seed}${catalogUpdated}`;
   renderTrajectories(body.trajectories);
   renderTeacher(body.teacher);
   renderPiles(body.new_piles, body.piles);

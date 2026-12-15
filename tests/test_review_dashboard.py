@@ -56,6 +56,28 @@ def test_review_merges_separately_published_geometry(review_server, tmp_path):
     assert body["schema_version"] == 1 and body["geometry"]["solid_geoms"] == 61
 
 
+def test_review_current_catalog_manifest_and_media_preserve_other_sections(review_server, tmp_path):
+    geometry = tmp_path / "review/geometry"
+    images = geometry / "current"
+    images.mkdir(parents=True)
+    media = b"catalog image route fixture"
+    (images / "3684c-comparison.png").write_bytes(media)
+    manifest = {
+        "schema": "catalog-review-v2", "part": "Current catalog work", "part_count": 1,
+        "generated_at": "2026-12-15T00:00:00+00:00",
+        "notes": ["Source/CAD only; independent checks and Rust test pending."],
+        "images": [{"file": "current/3684c-comparison.png", "caption": "3684c — source beside collision"}],
+    }
+    (geometry / "manifest.json").write_text(json.dumps(manifest))
+    with urlopen(review_server + "/api/review") as response:
+        body = json.load(response)
+    assert body["geometry"] == manifest
+    assert body["piles"] == {"items": []}
+    with urlopen(review_server + "/api/review/media?path=geometry/current/3684c-comparison.png") as response:
+        assert response.headers["Content-Type"] == "image/png"
+        assert response.read() == media
+
+
 @pytest.mark.parametrize("name", ["../secret.png", "index.json", "piles/missing.mp4", ""])
 def test_review_media_is_contained_to_review_media(review_server, name):
     with pytest.raises(HTTPError) as caught:

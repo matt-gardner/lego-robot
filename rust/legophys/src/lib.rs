@@ -10,6 +10,7 @@ mod narrow_profile;
 mod impulse_ledger;
 pub mod pile;
 mod rolling;
+mod patch_friction;
 pub mod settlement;
 mod static_manifold;
 mod soft;
@@ -221,6 +222,62 @@ fn solve_with(
     #[cfg(all(test, feature="python"))]
     stage::record(stage::Event::SolveEnd{returned_update_norm},||(&*b,stage::ContactView(contacts)));
     returned_update_norm
+}
+
+/// Catalog-pile variant of `solve_with` with patch friction (patch_friction.rs).
+/// Rows belonging to a patch must carry friction 0; the patches supply their
+/// tangential and torsional friction after each normal sweep. The robot path
+/// never calls this, so its arithmetic is untouched.
+fn solve_with_patches(
+    b: &mut [Body],
+    contacts: &mut [Contact],
+    patches: &mut [patch_friction::Patch],
+    limit: usize,
+    tolerance: f64,
+    mut extra: impl FnMut(&mut [Body]) -> f64,
+) -> f64 {
+    let mut factors = Vec::with_capacity(contacts.len());
+    for c in contacts.iter() {
+        let [a, d] = c.pair;
+        let [r, s] = c.arms;
+        let k = b[a].response(r) + b[d].response(s);
+        let n = c.normal;
+        let kn = n.dot(&(k * n));
+        factors.push((k, 1. / kn, 1. / (k.trace() - kn)));
+        c.apply(b, c.impulse);
+    }
+    patch_friction::warm_start(patches, b);
+    let mut residual = f64::INFINITY;
+    for _ in 0..limit {
+        residual = extra(b);
+        for (c, (k, m, t)) in contacts.iter_mut().zip(&factors) {
+            let [a, d] = c.pair;
+            let [r, s] = c.arms;
+            let n = c.normal;
+            let v = b[d].speed(s) - b[a].speed(r);
+            let old = n.dot(&c.impulse);
+            let load = (old - (n.dot(&v) + c.bias) * m).max(0.);
+            let slip = v + k * n * (load - old);
+            let trial = c.impulse - slip * (*t);
+            let tangent = trial - n * n.dot(&trial);
+            let radius = if c.bias > 0. { 0. } else { c.friction * load };
+            let next = n * load
+                + if tangent.norm_squared() > radius * radius {
+                    tangent.normalize() * radius
+                } else {
+                    tangent
+                };
+            let delta = next - c.impulse;
+            c.apply(b, delta);
+            c.impulse = next;
+            residual = residual.max(delta.norm_squared());
+        }
+        residual = residual.max(patch_friction::sweep(patches, contacts, b));
+        if residual <= tolerance * tolerance {
+            break;
+        }
+    }
+    residual.sqrt()
 }
 
 #[test]

@@ -372,7 +372,12 @@ def validate_manifest(part):
 def convert_part(catalog_root, entry, solid_root, *, maximum_samples=43, reconstruction_slice_m=None,
                  source_primitive_material=False, structural_family=False, hollow_shell_family=False,
                  stepped_shell_family=False, underside_pin_family=False, cut_ceiling_family=False,
-                 top_hollow_stud_family=False, protruding_tube_family=False):
+                 top_hollow_stud_family=False, protruding_tube_family=False, hollow_prism_family=False):
+    # The optional exact prism producer imports this module's shared manifest
+    # utilities; defer its import to avoid the deliberate module dependency cycle.
+    if hollow_prism_family:
+        from so101.rust_catalog_slope import convert_hollow_prism_source
+        return convert_hollow_prism_source(catalog_root, entry, maximum_samples=maximum_samples)
     part_id = entry["part_id"]
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", part_id) or part_id in (".", ".."):
         raise UnsupportedPart("invalid part ID")
