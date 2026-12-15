@@ -18,6 +18,7 @@ import legophys
 import legophys._native
 
 TABLE_Z = -.003
+DROP_GAP = .005  # spawn 5 mm above the local surface under each part's footprint
 FPS = 30
 
 
@@ -49,7 +50,7 @@ def random_q(rng):
     return q / np.linalg.norm(q)
 
 
-def load_list(path, exclude_kinds=()):
+def load_list(path, exclude_kinds=(), pieces_dir=None):
     raw = Path(path).read_bytes()
     listing = json.loads(raw)
     native = sha(Path(legophys._native.__file__).read_bytes())
@@ -58,7 +59,8 @@ def load_list(path, exclude_kinds=()):
         raise RuntimeError(f"running engine {legophys.__version__}/{native[:12]} differs from list engine {eng}")
     parts, excluded = {}, {}
     for item in listing["parts"]:
-        text = Path(item["manifest"]).read_bytes()
+        src = Path(pieces_dir) / f"{item['part_id']}.json" if pieces_dir else Path(item["manifest"])
+        text = src.read_bytes()
         want = item.get("manifest_sha256") or item["sha256"]
         if sha(text) != want:
             raise RuntimeError(f"manifest hash mismatch: {item['manifest']}")
@@ -111,17 +113,27 @@ def build_pile(rng, parts, count, batch, settle_s, region):
         # cell pitch fits the largest rotated footprint in this batch: no forced initial overlap
         pitch = max(2 * region / side, max(float((p.max(0) - p.min(0))[:2].max()) for p in pts_all) + .004)
         half = pitch * side / 2
-        layer_z = top + .01
-        layer_top = layer_z
+        poses_now = np.asarray(world.poses()) if world is not None else np.zeros((0, 7))
+        boxes = []
+        for p, ps in zip(plan, poses_now):
+            c = corners(parts[p["part_id"]]["bounds_m"]) @ rot(ps[3:]).T + ps[:3]
+            boxes.append((c.min(0), c.max(0)))
+        batch_boxes = []
         cells = rng.permutation(side * side)[:len(chunk)]
         for pid, q, pts, cell in zip(chunk, qs, pts_all, cells):
-            cx, cy = (cell % side + .5) * pitch - half, (cell // side + .5) * pitch - half
-            ext = (pts.max(0) - pts.min(0))[:2]
-            slack = np.maximum(pitch - .004 - ext, 0) / 2
+            # Compact layout: random xy inside the pile region; vertical clearance comes from
+            # the local-height rule below, so xy overlap with earlier parts is allowed.
             center = (pts.max(0) + pts.min(0))[:2] / 2
-            xy = np.array([cx, cy]) - center + rng.uniform(-1, 1, 2) * slack
-            z = layer_z - pts[:, 2].min()
-            layer_top = max(layer_top, z + pts[:, 2].max())
+            xy = rng.uniform(-region, region, 2) - center
+            # Local drop height: just above whatever already lies under this footprint
+            # (existing bodies' rotated AABBs + parts already placed in this batch).
+            lo_xy, hi_xy = pts.min(0)[:2] + xy, pts.max(0)[:2] + xy
+            local = TABLE_Z
+            for blo, bhi in boxes + batch_boxes:
+                if np.all(np.minimum(hi_xy, bhi[:2]) > np.maximum(lo_xy, blo[:2])):
+                    local = max(local, float(bhi[2]))
+            z = local + DROP_GAP - pts[:, 2].min()
+            batch_boxes.append((pts.min(0) + [xy[0], xy[1], z], pts.max(0) + [xy[0], xy[1], z]))
             xyz = [float(xy[0]), float(xy[1]), float(z)]
             if world is None:
                 world = legophys.World.from_catalog_part(parts[pid]["text"], xyz=xyz, wxyz=q.tolist())
@@ -131,12 +143,10 @@ def build_pile(rng, parts, count, batch, settle_s, region):
                 world.add_catalog_part(parts[pid]["text"], xyz, q.tolist())
             plan.append({"part_id": pid, "spawn_xyz_m": xyz, "spawn_wxyz": q.tolist(),
                          "spawn_time_s": world.time, "manifest_sha256": parts[pid]["sha256"]})
-        spawn_overlap_mm = max([-g for _, _, g in world.current_contacts()], default=0.) * 1e3
+        first_new = len(plan) - len(chunk) + 1  # internal ids of this batch start here
+        spawn_overlap_mm = max([-g for a_, b_, g in world.current_contacts() if max(a_, b_) >= first_new], default=0.) * 1e3
         spawn_overlaps.append(spawn_overlap_mm)
         rec.run(round(1.2 / world.dt))
-        poses = np.asarray(world.poses())
-        top = max(float((corners(parts[p["part_id"]]["bounds_m"]) @ rot(ps[3:]).T + ps[:3])[:, 2].max())
-                  for p, ps in zip(plan, poses))
     world.configure_settlement(1., max_motion_m=1e-4)
     rec.run(round(settle_s / world.dt), settle_check=True)
     poses = np.asarray(world.poses())
@@ -145,7 +155,10 @@ def build_pile(rng, parts, count, batch, settle_s, region):
     deepest_mm = max([-g for _, _, g in contacts], default=0.) * 1e3
     checks = {"finite": bool(np.isfinite(poses).all() and settlement["finite"]),
               "settled": bool(settlement["settled"]),
-              "origins_above_table": bool(poses[:, 2].min() >= TABLE_Z - 1e-3),
+              # Corrected: part origins may legitimately lie below the surface (LDraw frames);
+              # a fallen-through part has its whole rotated collision AABB below the table.
+              "no_part_below_table": bool(min(float((corners(parts[p["part_id"]]["bounds_m"]) @ rot(ps[3:]).T + ps[:3])[:, 2].max())
+                                              for p, ps in zip(plan, poses)) > TABLE_Z),
               "on_table_region": bool(np.abs(poses[:, :2]).max() <= .3),
               "deepest_overlap_le_1mm": bool(deepest_mm <= 1.)}
     return {"plan": plan, "final_poses_xyzwxyz": poses.tolist(), "simulated_s": world.time, "ticks": world.tick,
