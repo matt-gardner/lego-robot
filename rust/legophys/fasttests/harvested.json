@@ -195,5 +195,51 @@
   "rapier_mm": 0.3755982527890646,
   "lego066_mm": 23876589246743.375,
   "graph": "gap"
+ },
+ {
+  "state": "v22-067-s200-279__failed_attempt_s210_0001.json",
+  "target": 58,
+  "name": "3069bpzi",
+  "dynamic": [
+   44,
+   53
+  ],
+  "frozen": [
+   37,
+   41,
+   50,
+   54,
+   56,
+   65,
+   67
+  ],
+  "rapier_mm": 0.28280054949174416,
+  "lego067_mm": 1.3096802478336358,
+  "graph": "gap",
+  "harvest_build": "0.6.7 3f3901f3"
+ },
+ {
+  "state": "v22-067-s200-279__failed_attempt_s214_0001.json",
+  "target": 60,
+  "name": "26603px0",
+  "dynamic": [
+   46
+  ],
+  "frozen": [
+   4,
+   40,
+   43,
+   49,
+   50,
+   51,
+   53,
+   56,
+   57,
+   59
+  ],
+  "rapier_mm": 0.08017049317012646,
+  "lego067_mm": 89438.40898863021,
+  "graph": "gap",
+  "harvest_build": "0.6.7 3f3901f3"
  }
 ]

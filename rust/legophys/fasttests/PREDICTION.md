@@ -35,6 +35,27 @@ Suite: 40 scenes, about 30 s per wheel on 8 cores. Pile numbers come from existi
   - Treat a FIXED harvested scene as evidence that a failure mode was addressed.
   - Keep the 80-pile run for release counts. To make the suite predict counts, harvest scenes from EVERY build's pile runs (`harvest.py`), not only 0.6.6's, so the scene set is not biased toward one build.
 
+## Update: de-biased harvest (scene set at 42; harvested from 0.6.5, patch-friction, 0.6.7 and simpf piles)
+- New harvest rows: 0.6.5 68, f4e-patchf 24, 0.6.7 16, simpf 12.
+- They added only 2 scenes, both from 0.6.7 piles: s210 b58 and s214 b60.
+- No body from the 0.6.5, patch-friction or simpf piles met the bar "legophys moves and Rapier holds". Most of their creeping bodies were rapier_only or both_move. That points at a limit of cold extraction, not at clean piles.
+
+Suite pass count vs v22 pile pass rate (seeds 200–279; runs still in progress, so partial):
+
+| build | suite (42) | v22 piles |
+|---|---|---|
+| simpf 3fa9166 | 35/41 (+1 SKIP) | 10/18 = 56% |
+| 0.6.7 | 34/42 | 8/22 = 36% |
+| 0.6.5 | 32/42 | 8/20 = 40% |
+| 0.6.6 | 31/42 | 7/20 = 35% |
+| sq3 26be7b0 | 34/42 | n/a |
+
+- simpf ranks first on both measures, and 0.6.6 ranks last on both.
+- 0.6.5 and 0.6.7 are within noise of each other on piles (±11% at n≈20).
+- On the list-v12 80-seed runs, 0.6.5 and 0.6.6 swap order (46 vs 54).
+- Conclusion: the suite separates large differences (simpf vs the rest) but not differences of a few percent. Severity carries information that the pass count discards: simpf turns the explosions to tens of mm, where other builds reach 1e4–1e13 mm.
+- `--quick` is a 19-scene subset (about 20 s) for iteration. Run the full set (about 30 s) before release.
+
 ## Reference caveats
 - Rapier often moves cold-rebuilt pile bodies more than legophys does: 37/78 harvested bodies move in Rapier only. A cold rebuild of a pile state is not exactly at rest for either engine.
 - A scene counts as a defect only where Rapier holds within the limit.
