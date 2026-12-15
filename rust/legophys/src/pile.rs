@@ -103,6 +103,48 @@ struct Pair {
     static_face_rows: bool,
 }
 /// Curved convex leaves whose support point moves continuously with rotation.
+fn f1_stale(
+    first: &SharedShape,
+    second: &SharedShape,
+    relative: &Isometry3<f32>,
+    m: &ContactManifold<(), V>,
+) -> bool {
+    use rapier3d::parry::shape::SupportMap;
+    // Drift of a curved leaf's cached witness `w` from its current support
+    // point along `n` (leaf frame). Cylinders are measured exactly: a side
+    // contact's support is a generator line (compare in the cross-section),
+    // a flat cap contact has a disc support (never stale), a tilted cap
+    // contact has a unique rim point. Other curved leaves: always stale.
+    let lag = |leaf: Option<&SharedShape>, n: rapier3d::na::Vector3<f32>, w: rapier3d::na::Point3<f32>| -> Option<f32> {
+        let l = leaf?;
+        if !rolls(l) {
+            return Some(0.);
+        }
+        let c = l.as_cylinder()?;
+        let n = n.try_normalize(1e-6)?;
+        let s = c.local_support_point(&n);
+        if n.y.abs() > 0.5 {
+            return Some(if n.y.abs() > 0.999 { 0. } else { (s - w).norm() });
+        }
+        Some(rapier3d::na::Vector2::new(s.x - w.x, s.z - w.z).norm())
+    };
+    let (l1, l2) = (crate::collision::leaf(first, m.subshape1), crate::collision::leaf(second, m.subshape2));
+    if !(l1.is_some_and(rolls) || l2.is_some_and(rolls)) {
+        return false;
+    }
+    if m.points.is_empty() {
+        return true;
+    }
+    let local = m.subshape_pos1.unwrap_or_default().inverse() * relative * m.subshape_pos2.unwrap_or_default();
+    let n1 = m.local_n1;
+    let n2 = local.inverse_transform_vector(&-n1);
+    m.points.iter().any(|p| match (lag(l1, n1, p.local_p1), lag(l2, n2, p.local_p2)) {
+        (Some(a), Some(b)) => a.max(b) > 0.005,
+        _ => true,
+    })
+}
+
+/// Curved convex leaves whose support point moves continuously with rotation.
 fn rolls(shape: &SharedShape) -> bool {
     use rapier3d::parry::shape::ShapeType::*;
     let curved = |s: &dyn rapier3d::parry::shape::Shape| {
@@ -127,7 +169,7 @@ impl Pair {
         static_face_eligible: bool,
         prepared: Option<&crate::cold_static::GeometryCache>,
     ) {
-        self.update_with(first, second, relative, legacy_relative, static_face_eligible, prepared, 0.02, false)
+        self.update_with(first, second, relative, legacy_relative, static_face_eligible, prepared, 0.02, false, false)
     }
     /// F2: `prediction` exceeds 0.02 only when the pair can close by more
     /// than that in one step; the general narrow phase then reports
@@ -143,6 +185,7 @@ impl Pair {
         prepared: Option<&crate::cold_static::GeometryCache>,
         prediction: f32,
         catalog: bool,
+        scoped_f1: bool,
     ) {
         if static_face_eligible {
             let old = if self.static_face_rows {
@@ -173,7 +216,21 @@ impl Pair {
             // applies a rolling torque that injects energy. Force regeneration
             // (failing parry's normal-coherence test) while keeping the old
             // points for its feature-id warm-start transfer.
+            //
+            // Scoped (robot-free catalog piles): F1 applies only to manifolds
+            // whose own leaf is curved, and only when a curved leaf's cached
+            // witness has drifted from that leaf's current support point by
+            // more than the 5 um contact slop. Whole-compound per-tick
+            // regeneration (every Lego part has stud cylinders) made parry
+            // rebuild every leaf pair from scratch each tick; near touching
+            // that output is unstable (cylinder cap = square along the noisy
+            // GJK direction), giving one-tick load dropouts: s416 mid-settle
+            // 90498pt0/6180p03 load 97 -> 14 at ticks 141/171, s401_mid_cut
+            // free-fall ratchet 3.36 mm (Rapier 3.5e-11; scoped 4.8e-10).
             for m in &mut self.manifolds {
+                if scoped_f1 && !f1_stale(first, second, legacy_relative, m) {
+                    continue;
+                }
                 // A zero normal fails the coherence dot test for every
                 // relative rotation (copying n1 does not when R*n1 = -n1).
                 m.local_n2 = rapier3d::na::Vector3::zeros();
@@ -288,22 +345,53 @@ mod checks {
         // half-turn about y maps the table normal z to -z (coherence trap).
         for lying in [UnitQuaternion::<f32>::identity(), UnitQuaternion::from_scaled_axis(Vector3::y() * std::f32::consts::PI)] {
         for (catalog, stale) in [(true, false), (false, true)] {
+        for scoped in [false, true] {
+            if scoped && !catalog {
+                continue;
+            }
             let mut pair = Pair::default();
             let mut pose = Isometry3::from_parts(rapier3d::na::Translation3::new(0., 0., 17.599), lying.cast());
-            pair.update_with(&table, &shape, &pose, &pose.cast(), false, None, 0.02, catalog);
+            pair.update_with(&table, &shape, &pose, &pose.cast(), false, None, 0.02, catalog, scoped);
             let roll = UnitQuaternion::from_scaled_axis(Vector3::y() * 0.5f64.to_radians());
             pose.rotation = roll * pose.rotation;
             pose.translation.x += 7.6 * 0.5f64.to_radians();
-            pair.update_with(&table, &shape, &pose, &pose.cast(), false, None, 0.02, catalog);
+            pair.update_with(&table, &shape, &pose, &pose.cast(), false, None, 0.02, catalog, scoped);
             let worst = pair
                 .manifolds
                 .iter()
                 .flat_map(|m| m.points.iter().map(move |p| (m.subshape_pos1.unwrap_or_default() * p.local_p1).x))
                 .map(|x| (f64::from(x) - pose.translation.x).abs())
                 .fold(0., f64::max);
-            assert_eq!(worst > 0.03, stale, "catalog={catalog} lag {worst} mm");
+            assert_eq!(worst > 0.03, stale, "catalog={catalog} scoped={scoped} lag {worst} mm");
         }
         }
+        }
+    }
+
+    #[test]
+    fn scoped_f1_keeps_cached_box_leaf_manifolds_and_refreshes_rolled_cylinders() {
+        // Box leaves of a compound with a stud cylinder are never forced to
+        // regenerate in scoped mode; a rolled lying cylinder is (lag 66 um).
+        let table = SharedShape::cuboid(100., 100., 10.);
+        let part = SharedShape::compound(vec![
+            (Isometry3::identity(), SharedShape::cuboid(8., 8., 4.)),
+            (Isometry3::translation(0., 0., 4.85), SharedShape::cylinder(0.85, 2.4)),
+        ]);
+        let pose = Isometry3::translation(0., 0., 13.999);
+        let mut pair = Pair::default();
+        pair.update_with(&table, &part, &pose, &pose.cast(), false, None, 0.02, true, true);
+        assert!(!pair.manifolds.is_empty());
+        for m in &pair.manifolds {
+            assert!(!f1_stale(&table, &part, &pose.cast(), m), "box leaf manifold must not be forced stale");
+        }
+        let cyl = SharedShape::cylinder(16.4, 7.6);
+        let mut pose = Isometry3::translation(0., 0., 17.599);
+        let mut pair = Pair::default();
+        pair.update_with(&table, &cyl, &pose, &pose.cast(), false, None, 0.02, true, true);
+        assert!(pair.manifolds.iter().all(|m| !f1_stale(&table, &cyl, &pose.cast(), m)), "fresh witness is current");
+        pose.rotation = UnitQuaternion::from_scaled_axis(Vector3::y() * 0.5f64.to_radians()) * pose.rotation;
+        pose.translation.x += 7.6 * 0.5f64.to_radians();
+        assert!(pair.manifolds.iter().any(|m| f1_stale(&table, &cyl, &pose.cast(), m)), "rolled witness is stale");
     }
 
     #[test]
@@ -1168,6 +1256,7 @@ fn advance_scene(
                 geometry.prepared(b),
                 prediction,
                 speculative,
+                speculative && robot.is_none(),
             );
             if !pair.static_face_rows
                 && (robot.as_ref().is_some_and(|(r, _)| !r.legacy)
