@@ -138,9 +138,19 @@ def extract(state, targets, *, frozen=None, radius=0.03, dynamic=(), keep_veloci
     sc = Scene()
     sc.add(env, [0, 0, 0])
     ids = {}
+    vel = [[0.0] * 6]  # env body
     for t in free:
         b = byid[t]
         man = json.load(open(b["manifest_path"]))
         p = b["pose_xyz_wxyz"]
         ids[t] = sc.add(man, np.asarray(p[:3]) + shift, p[3:])
+        vel.append(list(b.get("vel", [0.0] * 6)) if keep_velocity else [0.0] * 6)
+    sc.velocities = vel
     return sc, ids, frozen
+
+
+def apply_velocities(w, sc):
+    """Set recorded velocities on a built World (needs the World.set_velocities API)."""
+    if not hasattr(w, "set_velocities"):
+        raise RuntimeError("this wheel has no World.set_velocities")
+    w.set_velocities(sc.velocities)
