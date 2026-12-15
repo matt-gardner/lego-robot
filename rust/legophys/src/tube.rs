@@ -430,6 +430,9 @@ impl Tube {
         let bore = self.bore as f32;
         let mut cap = Cap { cylinder: self.outer, axis: Vector3::x(), bore };
         let n = 24;
+        // Clusters are kept in fixed azimuth order (first sample index), not
+        // re-ranked by depth: near-equal depths otherwise swap the selected
+        // witnesses tick to tick and inject micro-jitter into resting piles.
         let mut found: Vec<Contact> = Vec::new();
         for i in 0..n {
             let a = i as f32 * std::f32::consts::TAU / n as f32;
@@ -438,14 +441,12 @@ impl Tube {
                 if c.dist <= prediction && (c.point1 - best.point1).norm() >= 1.0 {
                     if let Some(j) = found.iter().position(|f| (f.point1 - c.point1).norm() < 1.0) {
                         if c.dist < found[j].dist { found[j] = c; }
-                    } else {
+                    } else if found.len() < 3 {
                         found.push(c);
                     }
                 }
             }
         }
-        found.sort_by(|x, y| x.dist.total_cmp(&y.dist));
-        found.truncate(3);
         found
     }
 
