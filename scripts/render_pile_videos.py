@@ -121,7 +121,8 @@ def append_merged_part(world, asset, name, part, rgba=".92 .35 .06 1"):
                   rgba=rgba, group="2")
 
 
-def build_scene(pile, manifests, centre, eye, merge=False, fovy=40.):
+def build_scene(pile, manifests, centre, eye, merge=False, fovy=40., colors=None):
+    """colors: optional per-plan-instance rgba strings (presentation-only overrides)."""
     root = ET.fromstring('<mujoco model="pile_video"><compiler angle="radian"/><asset/><worldbody/></mujoco>')
     world, asset = root.find("worldbody"), root.find("asset")
     ET.SubElement(world, "geom", name="table", type="plane", size="5 5 .01", pos="0 0 -0.003", rgba=".82 .82 .79 1",
@@ -136,7 +137,7 @@ def build_scene(pile, manifests, centre, eye, merge=False, fovy=40.):
             if merge:
                 append_native_catalog_body(world, asset, f"part{n}", part, [0, 0, 0], [1, 0, 0, 0], merge_cells="all")
                 for g in world.find(f"body[@name='part{n}']").iter("geom"):
-                    g.set("rgba", PALETTE[n % len(PALETTE)])
+                    g.set("rgba", colors[n] if colors is not None else PALETTE[n % len(PALETTE)])
             else:
                 append_native_catalog_body(world, asset, f"part{n}", part, [0, 0, 0], [1, 0, 0, 0])
         except ValueError as error:
