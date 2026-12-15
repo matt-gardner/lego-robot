@@ -246,7 +246,14 @@ def main():
         k += 1
         count = int(rng.integers(a.min_parts, a.max_parts + 1))
         t0 = time.time()
-        r = build_pile(rng, parts, count, a.batch, a.settle_s, a.region_m)
+        try:
+            r = build_pile(rng, parts, count, a.batch, a.settle_s, a.region_m)
+        except BaseException as e:  # engine panic etc.: record as failed attempt, never hide
+            row = {"seed": a.seed, "attempt": k, "parts": count, "passed": False, "error": repr(e)[:500]}
+            with attempts_path.open("a") as f:
+                f.write(json.dumps(row) + "\n")
+            print(json.dumps(row), flush=True)
+            continue
         snap, frames, ftimes = r.pop("snapshot"), r.pop("frames"), r.pop("frame_times")
         row = {"seed": a.seed, "attempt": k, "parts": count, "passed": r["passed"], "checks": r["checks"],
                "deepest_overlap_mm": r["deepest_overlap_mm"], "max_spawn_overlap_mm": r["max_spawn_overlap_mm"],
