@@ -138,8 +138,10 @@ impl Pair {
             .unwrap();
     }
 }
-#[cfg(feature = "python")]
+#[cfg(all(feature = "python", not(test)))]
 mod python;
+#[cfg(all(feature = "python", test))]
+pub(crate) mod python;
 
 #[cfg(test)]
 mod checks {
@@ -949,6 +951,8 @@ fn advance_scene(
         let coupled = contacts
             .iter()
             .any(|c| touched[c.pair[0]] || touched[c.pair[1]]);
+        #[cfg(all(test, feature="python"))]
+        r.passive_stage(stage::Event::GlobalBegin,Some(poses),bodies,&(coupled,legacy,stage::ContactView(&contacts)));
         if coupled || legacy {
             solve_with(
                 bodies,
@@ -968,6 +972,8 @@ fn advance_scene(
             solve(bodies, &mut contacts, 24, 1e-6);
             solve_with(bodies, &mut [], 24, 1e-6, false, |b| r.sweep(b));
         }
+        #[cfg(all(test, feature="python"))]
+        r.passive_stage(stage::Event::GlobalEnd,Some(poses),bodies,&stage::ContactView(&contacts));
         if !legacy && !r.contacts.is_empty() {
             // Include the entire dynamic load path, never connecting islands
             // through the static tabletop.
@@ -1000,6 +1006,8 @@ fn advance_scene(
             };
             #[cfg(all(test, feature = "python"))]
             r.reliability_dump("pre_local",bodies,local.len(),None);
+            #[cfg(all(test, feature="python"))]
+            r.passive_stage(stage::Event::LocalBegin,Some(poses),bodies,&(limit,stage::ContactView(&local)));
             #[cfg(not(all(test, feature = "python")))]
             let residual = solve_with(bodies, &mut local, limit, 1e-6, false, |b| r.sweep(b));
             #[cfg(all(test, feature = "python"))]
@@ -1016,6 +1024,8 @@ fn advance_scene(
             };
             #[cfg(all(test, feature = "python"))]
             r.reliability_dump("post_local",bodies,local.len(),Some(residual));
+            #[cfg(all(test, feature="python"))]
+            r.passive_stage(stage::Event::LocalEnd,Some(poses),bodies,&(residual,stage::ContactView(&local)));
             if let Some(step) = AUDIT.with(|a| a.get()) {
                 r.audit_slip(step, bodies, residual);
             }
@@ -1025,7 +1035,11 @@ fn advance_scene(
         }
         times[3] = stage.elapsed().as_secs_f64();
         let stage = Instant::now();
+        #[cfg(all(test, feature="python"))]
+        r.passive_stage(stage::Event::ArmBegin,Some(poses),bodies,&(dt,&corrections,!legacy));
         r.integrate(dt, bodies, &corrections, !legacy);
+        #[cfg(all(test, feature="python"))]
+        r.passive_stage(stage::Event::ArmEnd,Some(poses),bodies,&(dt,&corrections,!legacy));
         times[4] = stage.elapsed().as_secs_f64();
     } else {
         if let Some(step) = AUDIT.with(|a| a.get()) {
@@ -1050,6 +1064,8 @@ fn advance_scene(
         }
         cache.get_mut(&key).unwrap().manifolds[mi].points[pi].data = c.impulse;
     }
+    #[cfg(all(test, feature="python"))]
+    if let Some((r,_))=robot.as_ref(){r.passive_stage(stage::Event::DriftBegin,Some(poses),bodies,&(dt,&corrections));}
     for i in 1..poses.len() {
         let center = geometry.center(i);
         if crate::impulse_ledger::active() && corrections[i] != V::zeros() {
@@ -1065,7 +1081,11 @@ fn advance_scene(
             "lost brick {i}"
         );
     }
+    #[cfg(all(test, feature="python"))]
+    if let Some((r,_))=robot.as_ref(){r.passive_stage(stage::Event::DriftEnd,Some(poses),bodies,&dt);}
     if let Some((r, _)) = robot {
+        #[cfg(all(test, feature="python"))]
+        r.passive_stage(stage::Event::RepairBegin,Some(poses),bodies,&());
         if !r.legacy {
             // Refresh constraints after integration. Each correction can
             // close a different gap, including gaps to bricks not previously
@@ -1134,6 +1154,8 @@ fn advance_scene(
                         let inverse = 1. / n.dot(&(k * n));
                         let closing = n.dot(&(bodies[a].speed(ra) - bodies[b].speed(rb))).max(0.);
                         let impulse = n * (closing * inverse);
+                        #[cfg(all(test, feature="python"))]
+                        if stage::enabled()&&(a==52||b==52){r.passive_stage(stage::Event::PileRepairBegin,Some(poses),bodies,&(pass,a,b,&ra,&rb,&n,overlap,inverse,closing,&impulse));}
                         bodies[a].apply(ra, -impulse);
                         bodies[b].apply(rb, impulse);
                         if crate::impulse_ledger::active() {
@@ -1162,6 +1184,8 @@ fn advance_scene(
                             bounds[id] = shape_at(id).compute_aabb(&poses[id].cast());
                             changed[id] = true;
                         }
+                        #[cfg(all(test, feature="python"))]
+                        if stage::enabled()&&(a==52||b==52){r.passive_stage(stage::Event::PileRepairEnd,Some(poses),bodies,&(pass,a,b,&correction));}
                     }
                 }
                 let stage = Instant::now();
@@ -1173,6 +1197,8 @@ fn advance_scene(
                 dirty = changed;
             }
         }
+        #[cfg(all(test, feature="python"))]
+        r.passive_stage(stage::Event::RepairEnd,Some(poses),bodies,&());
         if let Some(driver) = &mut r.external {
             times[6] = timing.elapsed().as_secs_f64() - times[..6].iter().sum::<f64>();
             for (total, value) in driver.profile.iter_mut().zip(times) {

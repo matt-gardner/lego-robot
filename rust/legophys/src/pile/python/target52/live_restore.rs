@@ -15,19 +15,19 @@ fn err(s:&str)->io::Error{io::Error::new(io::ErrorKind::InvalidData,s)}
 struct ObserverInspection<'a>{enabled:bool,instance_id:u64,epoch:u64,last:&'a Option<crate::impulse_ledger::Ledger>}
 #[derive(Serialize)]
 #[serde(rename="ContinuationObservations")]
-struct Observations<'a>{
+pub(super) struct Observations<'a>{
     poses:Vec<[f64;7]>,velocities:Vec<[f64;6]>,arm_poses:Vec<[f64;7]>,arm_velocities:Vec<[f64;6]>,
     arm_contacts:Vec<(usize,usize,f64)>,pick_state:Option<(usize,f64)>,arm_depth:f64,
     settlement_report:Value,impulse_observer:ObserverInspection<'a>,current_capture_active:bool,test_flags:Value,
 }
-fn observations(w:&World)->Observations<'_>{Observations{poses:w.poses(),velocities:w.velocities(),
+pub(super) fn observations(w:&World)->Observations<'_>{Observations{poses:w.poses(),velocities:w.velocities(),
     arm_poses:w.arm_poses(),arm_velocities:w.arm_velocities(),arm_contacts:w.arm_contacts(),pick_state:w.pick_state(),arm_depth:w.arm_depth(),
     settlement_report:prefix_identity::settlement_report(w),impulse_observer:ObserverInspection{enabled:w.impulse_observer.enabled,
         instance_id:w.impulse_observer.instance_id,epoch:w.impulse_observer.epoch,last:&w.impulse_observer.last},
     current_capture_active:crate::impulse_ledger::active(),test_flags:Robot::reliability_snapshot_inspection()}}
-fn off(){Robot::reliability_finite_configure(false);Robot::reliability_active_configure(false);Robot::reliability_angular(false);
+pub(super) fn off(){Robot::reliability_finite_configure(false);Robot::reliability_active_configure(false);Robot::reliability_angular(false);
     Robot::reliability_warm(false);Robot::reliability_block(false);Robot::reliability_context(None,"");AUDIT.with(|v|v.set(None));}
-fn protocol(w:&World,id:u64)->io::Result<()>{
+pub(super) fn protocol(w:&World,id:u64)->io::Result<()>{
     let flags=Robot::reliability_snapshot_inspection();
     if ["normal_block_enabled","projected_warm_flag","angular_block_enabled","old_active_chart_enabled","finite_stage_enabled"].iter().any(|k|flags[k]!=false)
         ||flags["normal_block_counts"]!=json!([0,0])||w.parts.len()!=0||w.settlement.enabled()
@@ -60,7 +60,7 @@ impl Case{
         "actual_order_fnv64_diagnostic_not_acceptance":format!("{:016x}",fingerprint(self.encoder.order_bytes()))})}
 }
 // Raw native bytes are NEVER read from any external file by this harness.
-fn capture(w:&World,label:&str,e:&mut Evidence,terminal:bool)->io::Result<Vec<u8>>{
+pub(super) fn capture(w:&World,label:&str,e:&mut Evidence,terminal:bool)->io::Result<Vec<u8>>{
     let expected=bincode::serialized_size(w).map_err(|x|err(&x.to_string()))?;
     if !e.budget.can_fit(expected,terminal){return Err(err("raw capture would exceed evidence budget"));}
     let before=bincode::serialize(w).map_err(|x|err(&x.to_string()))?;

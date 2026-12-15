@@ -116,7 +116,24 @@ pub(crate) struct Robot {
 pub(crate) const BRICK_KG: f64 = 0.00267006731413;
 const HALF_PI: f64 = std::f64::consts::FRAC_PI_2;
 const GRIP_HEIGHT: f64 = 96.;
+#[cfg(all(test, feature="python"))]
+use crate::pile::python::target52::stage_accounting as stage;
+#[cfg(all(test, feature="python"))]
+#[derive(serde::Serialize)]
+struct PassiveRobot<'a>{model:&'a Arm,q:&'a Q,dq:&'a Q,rows:&'a[Row],contacts:&'a[(usize,usize,f64)],
+    depth:f64,worst:(usize,usize,u32,f64),target:usize,base:&'a V,origin:&'a Pose,wrist_goal:f64,
+    hold:&'a Option<Pose>,slip:f64,original:bool,legacy:bool,paired:bool}
+#[cfg(all(test, feature="python"))]
+#[derive(serde::Serialize)]
+struct PassivePacket<'a,T:serde::Serialize>{robot:PassiveRobot<'a>,poses:Option<&'a[Pose]>,bodies:&'a[Body],extra:&'a T}
 impl Robot {
+    #[cfg(all(test, feature="python"))]
+    pub(crate) fn passive_stage<T:serde::Serialize>(&self,event:stage::Event,poses:Option<&[Pose]>,bodies:&[Body],extra:&T){
+        stage::record(event,||PassivePacket{robot:PassiveRobot{model:&self.model,q:&self.q,dq:&self.dq,rows:&self.rows,contacts:&self.contacts,
+            depth:self.depth,worst:self.worst,target:self.target,base:&self.base,origin:&self.origin,wrist_goal:self.wrist_goal,
+            hold:&self.hold,slip:self.slip,original:self.original,legacy:self.legacy,paired:self.paired},poses,bodies,extra});
+    }
+
     #[cfg(all(test, feature = "python"))]
     pub(crate) fn reliability_snapshot_inspection()->serde_json::Value{
         let (normal,counts,warm)=normal_block::inspection_flags();
@@ -609,7 +626,11 @@ impl Robot {
             crate::impulse_ledger::actuation(t, dt, self.q.into(), self.dq.into(), motor.into(), bias.into(),
                 std::array::from_fn(|r| std::array::from_fn(|c| mass[(r,c)])));
         }
+        #[cfg(all(test, feature="python"))]
+        self.passive_stage(stage::Event::BeforeActuation,Some(poses),bodies,&(t,dt,&goal,&mass,&bias,&motor));
         self.dq += inv * (motor - bias) * dt;
+        #[cfg(all(test, feature="python"))]
+        self.passive_stage(stage::Event::AfterActuation,Some(poses),bodies,&(t,dt,&goal,&mass,&bias,&motor));
         for f in &mut frames {
             f.translation.vector += self.base;
         }
@@ -814,6 +835,8 @@ impl Robot {
                 }
             }
         }
+        #[cfg(all(test, feature="python"))]
+        self.passive_stage(stage::Event::AfterWarm,Some(poses),bodies,&(t,dt));
     }
     pub(crate) fn audit(&self, step: usize, stage: &str) {
         for (&(i, b), pair) in &self.cache {
@@ -900,6 +923,8 @@ impl Robot {
         residual
     }
     pub fn sweep(&mut self, bodies: &mut [Body]) -> f64 {
+        #[cfg(all(test, feature="python"))]
+        self.passive_stage(stage::Event::ArmSweepBegin,None,bodies,&());
         let mut residual = 0f64;
         // A speculative row has no admissible tangent, so the existing
         // zero-brick-wrench squeeze direction is unavailable. Solve its two
@@ -960,6 +985,8 @@ impl Robot {
                 residual = residual.max(change.norm_squared());
             }
         }
+        #[cfg(all(test, feature="python"))]
+        self.passive_stage(stage::Event::ArmSweepEnd{max_update_squared:residual},None,bodies,&());
         residual
     }
     // Check the new geometry, not just linearized constraints from the old
@@ -1042,6 +1069,8 @@ impl Robot {
             let closing = (n.dot(&self.dq) - normal.dot(&bodies[b].speed(arm))).max(0.);
             let before_q = self.q;
             let before_dq = self.dq;
+            #[cfg(all(test, feature="python"))]
+            self.passive_stage(stage::Event::ArmRepairBegin,Some(poses),bodies,&(pass,b,&normal,&point,deepest,overlap,closing,coupled,&direction,scale,fraction));
             self.q -= direction * (fraction * overlap / scale);
             self.dq -= direction * (fraction * closing / scale);
             if crate::impulse_ledger::active() {
@@ -1083,6 +1112,8 @@ impl Robot {
                         None, None, Some(i), delta, [0.;6], false);
                 }
             }
+            #[cfg(all(test, feature="python"))]
+            self.passive_stage(stage::Event::ArmRepairEnd,Some(poses),bodies,&(pass,b,&before_q,&before_dq));
         }
     }
     pub fn integrate(&mut self, dt: f64, bodies: &[Body], corrections: &[V], project: bool) {
@@ -1106,6 +1137,8 @@ impl Robot {
                     if closing > 0. {
                         let before_dq = self.dq;
                         self.dq -= direction * (closing / effective);
+                        #[cfg(all(test, feature="python"))]
+                        stage::record(stage::Event::LinearVelocity,||(&before_dq,&self.dq,&self.q,row_index,closing,effective,dt));
                         if crate::impulse_ledger::active() {
                             crate::impulse_ledger::joint_from_row(row_index, "arm_linearized_velocity_stabilization",
                                 [0.;6], (self.dq-before_dq).into());
@@ -1118,7 +1151,11 @@ impl Robot {
                     if excess <= 1e-6 {
                         continue;
                     }
+                    #[cfg(all(test, feature="python"))]
+                    let passive_before_shift=stage::capture(||shift);
                     shift -= direction * (excess / effective);
+                    #[cfg(all(test, feature="python"))]
+                    stage::record(stage::Event::LinearPosition,||(&passive_before_shift,&shift,row_index,excess,effective,&direction));
                     violation = violation.max(excess);
                 }
                 if violation < 1e-5 {
@@ -1161,6 +1198,8 @@ impl Robot {
             if next != self.q[i] {
                 self.dq[i] = 0.;
             }
+            #[cfg(all(test, feature="python"))]
+            stage::record(stage::Event::JointIntegrate{joint:i},||(i,before_q,before_dq,self.q[i],self.dq[i],next,shift[i],lo,hi,dt));
             if crate::impulse_ledger::active() {
                 let delta_q = self.q[i]-(before_q+dt*before_dq);
                 let delta_dq = self.dq[i]-before_dq;

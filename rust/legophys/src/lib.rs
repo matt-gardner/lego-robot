@@ -15,6 +15,8 @@ pub mod tube;
 use rapier3d::na::{Matrix3, Vector3};
 type V = Vector3<f64>;
 type M = Matrix3<f64>;
+#[cfg(all(test, feature="python"))]
+use crate::pile::python::target52::stage_accounting as stage;
 
 // A cached separating axis can become degenerate as thin convex faces slide.
 // Recompute suspicious contacts from scratch, retaining any genuine overlap.
@@ -160,6 +162,8 @@ fn solve_with(
     warm_start: bool,
     mut extra: impl FnMut(&mut [Body]) -> f64,
 ) -> f64 {
+    #[cfg(all(test, feature="python"))]
+    stage::record(stage::Event::SolveBegin{limit,tolerance,warm_start,contacts:contacts.len()},||(&*b,stage::ContactView(contacts)));
     let mut factors = Vec::with_capacity(contacts.len());
     for c in contacts.iter() {
         let [a, d] = c.pair;
@@ -175,6 +179,8 @@ fn solve_with(
     }
     let mut residual = f64::INFINITY;
     for _ in 0..limit {
+        #[cfg(all(test, feature="python"))]
+        stage::record(stage::Event::SweepBegin,||());
         residual = extra(b);
         for (c, (k, m, t)) in contacts.iter_mut().zip(&factors) {
             let [a, d] = c.pair;
@@ -198,11 +204,16 @@ fn solve_with(
             c.impulse = next;
             residual = residual.max(delta.norm_squared());
         }
+        #[cfg(all(test, feature="python"))]
+        stage::record(stage::Event::SweepEnd{max_update_squared:residual},||());
         if residual <= tolerance * tolerance {
             break;
         }
     }
-    residual.sqrt()
+    let returned_update_norm=residual.sqrt();
+    #[cfg(all(test, feature="python"))]
+    stage::record(stage::Event::SolveEnd{returned_update_norm},||(&*b,stage::ContactView(contacts)));
+    returned_update_norm
 }
 
 #[test]

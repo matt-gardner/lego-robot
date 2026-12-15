@@ -17,6 +17,12 @@ mod continuation_control;
 mod continuation_pure;
 #[cfg(all(test, feature="python"))]
 mod live_restore;
+#[cfg(all(test, feature="python"))]
+pub(crate) mod stage_accounting;
+#[cfg(all(test, feature="python"))]
+mod stage_harness;
+#[cfg(all(test, feature="python"))]
+mod stage_pure;
 
 fn initial_world() -> (World, f64) {
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
