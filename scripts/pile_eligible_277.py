@@ -46,6 +46,10 @@ def manifest(row, inert):
 # older model are re-checked. clip-exact-1: clipped tube/cylinder moments use
 # exact per-(r, theta) axial extents (previously a coarse grid, up to ~0.4% off).
 INERTIAL_MODEL = 'clip-exact-1'
+# Solo-settle protocol: every upright/tipped settle runs unperturbed plus two
+# deterministic perturbations (+1e-5 rad about x with +1 um x; -1e-5 rad about y
+# with -1 um y). all pass = stable_pass, all fail = stable_fail, mixed = bistable.
+SETTLE_PROTOCOL = 'perturb3-1'
 
 
 def _has_clips(row):
@@ -133,36 +137,75 @@ def check(row):
         w = legophys.World.from_catalog_part(text, xyz=start, wxyz=[1, 0, 0, 0])
         p = w.body_mass_properties()[0]
         mass_ok = math.isclose(p['mass_kg'], m['inertial']['mass_kg'], rel_tol=1e-9)
-        w.configure_settlement(1., max_motion_m=1e-4)
-        for _ in range(0, 1500, 25):
-            w.step(25)
-        pose = np.asarray(w.poses()[0]); st = w.settlement(criterion='path')
-        res = {'part_id': pid, 'import': 'passed', 'mass_honored': mass_ok, 'drop_finite': bool(np.isfinite(pose).all()),
-               'drop_settled': bool(st['settled']), 'final_pose': pose.tolist(), 'engine': legophys.__version__,
-               'native_sha256': sha(nat.__file__)}
+        cloud = np.vstack([G.surface(s, 2e6, np.random.default_rng(1)) for s in m['shapes']])
+
+        def qmul(a, b):
+            w1, x1, y1, z1 = a; w2, x2, y2, z2 = b
+            return [w1*w2-x1*x2-y1*y2-z1*z2, w1*x2+x1*w2+y1*z2-z1*y2, w1*y2-x1*z2+y1*w2+z1*x2, w1*z2+x1*y2-y1*x2+z1*w2]
+
+        def settle(q, steps, dq=None, dxyz=(0., 0., 0.)):
+            """One solo settle; start lowest point 4 mm above the table."""
+            if dq is not None:
+                q = qmul(q, dq)
+            R = G._rot(q)
+            z0 = float((cloud @ R.T)[:, 2].min()) if dq is not None or q != [1, 0, 0, 0] else min(zs)
+            xyz = [dxyz[0], dxyz[1], table-z0+.004+dxyz[2]]
+            ws = legophys.World.from_catalog_part(text, xyz=xyz, wxyz=q)
+            ws.configure_settlement(1., max_motion_m=1e-4)
+            for _ in range(0, steps, 25):
+                ws.step(25)
+            fp = np.asarray(ws.poses()[0]); s2 = ws.settlement(criterion='path')
+            Rf = G._rot(fp[3:]); low = float((cloud @ Rf.T)[:, 2].min()+fp[2])
+            fin = bool(np.isfinite(fp).all())
+            return {'settled': bool(s2['settled']), 'finite': fin, 'start_xyz': xyz,
+                    'lowest_point_above_table_mm': round((low-table)*1e3, 3), 'final_pose': fp.tolist(),
+                    'passed': bool(fin and s2['settled'] and low > table-5e-4)}
+
+        # each settle runs unperturbed plus 2 tiny deterministic perturbations;
+        # mixed outcomes = bistable (marginal balance point), which does not exclude
+        e = 1e-5/2
+        PERT = [(None, (0., 0., 0.)), ([math.cos(e), math.sin(e), 0, 0], (1e-6, 0., 0.)),
+                ([math.cos(e), 0, -math.sin(e), 0], (0., -1e-6, 0.))]
+
+        def classify(q, steps):
+            runs = [settle(q, steps, dq, dx) for dq, dx in PERT]
+            n = sum(r['passed'] for r in runs)
+            return ('stable_pass' if n == len(runs) else 'stable_fail' if n == 0 else 'bistable'), runs
+
+        up_cls, up_runs = classify([1, 0, 0, 0], 1500)
+        pose = np.asarray(up_runs[0]['final_pose'])
+        res = {'part_id': pid, 'import': 'passed', 'mass_honored': mass_ok, 'drop_finite': up_runs[0]['finite'],
+               'drop_settled': up_runs[0]['settled'], 'final_pose': pose.tolist(), 'engine': legophys.__version__,
+               'native_sha256': sha(nat.__file__), 'settle_protocol': SETTLE_PROTOCOL}
+        stability = {'upright': up_cls}
         # solo settle in tipped orientations: catches parts that rest badly or
         # lose contact (e.g. tube side walls) before they reach piles
-        cloud = np.vstack([G.surface(s, 2e6, np.random.default_rng(1)) for s in m['shapes']])
-        com = np.asarray(m['inertial']['center_of_mass_m'])
         tipped = []
         for name, q in (('tip_x_90', [math.cos(math.pi/4), math.sin(math.pi/4), 0, 0]),
                         ('tip_y_90', [math.cos(math.pi/4), 0, math.sin(math.pi/4), 0]),
                         ('tip_xy_45', [0.8535534, 0.3535534, 0.3535534, -0.1464466])):
-            R = G._rot(q)
-            z0 = float((cloud @ R.T)[:, 2].min())
-            ws = legophys.World.from_catalog_part(text, xyz=[0., 0., table-z0+.004], wxyz=q)
-            ws.configure_settlement(1., max_motion_m=1e-4)
-            for _ in range(0, 2500, 25):
-                ws.step(25)
-            fp = np.asarray(ws.poses()[0]); s2 = ws.settlement(criterion='path')
-            Rf = G._rot(fp[3:]); low = float((cloud @ Rf.T)[:, 2].min()+fp[2])
-            ok = bool(np.isfinite(fp).all() and s2['settled'] and low > table-5e-4)
-            tipped.append({'orientation': name, 'settled': bool(s2['settled']), 'finite': bool(np.isfinite(fp).all()),
-                           'lowest_point_above_table_mm': round((low-table)*1e3, 3), 'passed': ok})
+            cls, runs = classify(q, 2500)
+            stability[name] = cls
+            b = runs[0]
+            tipped.append({'orientation': name, 'settled': b['settled'], 'finite': b['finite'],
+                           'lowest_point_above_table_mm': b['lowest_point_above_table_mm'], 'passed': cls != 'stable_fail',
+                           'stability': cls, 'runs_passed': [r['passed'] for r in runs]})
         res['tipped_settle'] = tipped
+        res['settle_stability'] = stability
+        res['upright_runs_passed'] = [r['passed'] for r in up_runs]
         res['tipped_all_passed'] = all(t['passed'] for t in tipped)
         res['has_annular_tube'] = any(s['kind'] == 'annular_tube' for s in m['shapes'])
-        res['eligible'] = mass_ok and res['drop_finite'] and res['drop_settled'] and res['tipped_all_passed']
+        res['eligible'] = mass_ok and up_cls != 'stable_fail' and res['tipped_all_passed']
+        bistable = sorted(k for k, v in stability.items() if v == 'bistable')
+        res['bistable'] = bistable
+        if res['eligible'] and bistable:
+            # flag in the manifest itself (provenance is free-form for the loader;
+            # verified below by re-importing the flagged text)
+            m['provenance']['settle_stability'] = {'bistable_orientations': bistable, 'protocol': SETTLE_PROTOCOL,
+                                                   'tested_manifest_text_sha256': hashlib.sha256(text.encode()).hexdigest()}
+            text = json.dumps(m, allow_nan=False)
+            wchk = legophys.World.from_catalog_part(text, xyz=start, wxyz=[1, 0, 0, 0])
+            assert math.isclose(wchk.body_mass_properties()[0]['mass_kg'], m['inertial']['mass_kg'], rel_tol=1e-9)
         if not res['eligible']:
             defects = audit(m)
             res['audit_defects'] = defects
@@ -261,10 +304,13 @@ def write_lists(rows, cur_native=None):
             continue  # tested on an older engine; pending re-check
         if _has_clips(row) and r.get('inertial_model') != INERTIAL_MODEL:
             continue  # mass properties pending recompute
+        if r.get('settle_protocol') != SETTLE_PROTOCOL and 'error' not in r:
+            continue  # pending re-check under the current settle protocol
         if r.get('eligible'):
             items.append({'part_id': pid, 'description': row.get('description'), 'tier': row.get('tier', 'exact'),
                           'shape_count': len(row['shapes']), 'max_deviation_mm': round(max(row['fidelity']['source_to_shapes_max_mm'], row['fidelity']['shapes_to_source_max_mm']), 3),
                           'has_annular_tube': r.get('has_annular_tube'),
+                          'bistable_orientations': r.get('bistable', []),
                           'manifest': r['manifest'], 'manifest_sha256': r['manifest_sha256'], 'check': r})
         else:
             reason = r.get('error') or ('mass not honoured' if not r.get('mass_honored') else
@@ -276,7 +322,7 @@ def write_lists(rows, cur_native=None):
             continue
     import legophys as _lp
     common = {'engine': {'version': _lp.__version__, 'wheel': WHEEL, 'wheel_sha256': sha(WHEEL), 'native_sha256': cur_native},
-              'criteria': 'standalone rigid part only (moved redirects, = aliases, ~ sub-components, non-rigid sheets/fabric/cardboard/stickers/hoses/flexible axles and cables/kNN flexible segments excluded; sticker shortcuts resolve to their base part); exact fidelity (< 0.35 mm both ways, no piece < 0.3 mm); legophys import (engine pinned in this file) with manifest mass honoured; 4 mm upright drop finite and settled within 3 s; solo settle from 3 tipped orientations (90 deg about x, 90 deg about y, 45/45) finite, settled within 5 s and never below the table',
+              'criteria': 'standalone rigid part only (moved redirects, = aliases, ~ sub-components, non-rigid sheets/fabric/cardboard/stickers/hoses/flexible axles and cables/kNN flexible segments excluded; sticker shortcuts resolve to their base part); exact fidelity (< 0.35 mm both ways, no piece < 0.3 mm); legophys import (engine pinned in this file) with manifest mass honoured; 4 mm upright drop finite and settled within 3 s; solo settle from 3 tipped orientations (90 deg about x, 90 deg about y, 45/45) finite, settled within 5 s and never below the table; each settle run unperturbed and with 2 deterministic perturbations (1e-5 rad, 1 um): a part is excluded only if some settle fails in all 3 runs (stable fail); mixed outcomes are flagged bistable, not excluded',
               'material': 'nominal ABS 1050 kg/m3, friction 0.5, unmeasured', 'catalog_parts_total': 24985}
     (OUT/'list.json').write_text(json.dumps({'schema': 'pile-eligible-parts-v2', **common, 'count': len(items), 'parts': items}, indent=1))
     (OUT/'excluded.json').write_text(json.dumps({'schema': 'pile-excluded-parts-v1', **common, 'count': len(excluded), 'parts': excluded}, indent=1))
@@ -294,7 +340,7 @@ def publish_version(min_growth=100, pending=0):
     versions = sorted(OUT.glob('list-v*.json'), key=lambda p: int(p.stem.split('-v')[1]))
     last = json.loads(versions[-1].read_text()) if versions else {'count': 0, 'version': 0, 'criteria': None, 'engine': {}}
     engine_changed = last.get('engine', {}).get('native_sha256') != cur['engine'].get('native_sha256')
-    model_changed = last.get('inertial_model') != INERTIAL_MODEL
+    model_changed = last.get('inertial_model') != INERTIAL_MODEL or last.get('settle_protocol') != SETTLE_PROTOCOL
     if engine_changed or model_changed:
         if pending:
             return None
@@ -302,6 +348,7 @@ def publish_version(min_growth=100, pending=0):
         return None
     cur['version'] = last['version']+1
     cur['inertial_model'] = INERTIAL_MODEL
+    cur['settle_protocol'] = SETTLE_PROTOCOL
     # changelog against the previous version: never change a part silently
     prev = {p['part_id']: p for p in last.get('parts', [])}
     now = {p['part_id']: p for p in cur['parts']}
@@ -350,6 +397,8 @@ def main():
                 return True   # geometry changed in a later converter pass
             if _has_clips(rows[pid]) and r.get('inertial_model') != INERTIAL_MODEL:
                 return True   # mass properties of clipped primitives were recomputed
+            if r.get('settle_protocol') != SETTLE_PROTOCOL:
+                return True   # settle protocol changed
             # admission always reflects the CURRENT engine build
             return r.get('native_sha256') != cur_native
         todo = [r for pid, r in rows.items() if r['status'] == 'passed' and (r.get('min_piece_thickness_mm') or 0) >= 0.3
