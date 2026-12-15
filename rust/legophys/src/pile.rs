@@ -180,8 +180,11 @@ impl Pair {
             }
         }
         let _parry = crate::narrow_profile::Span::new(5);
-        DefaultQueryDispatcher
-            .contact_manifolds(
+        // parry's EPA can panic (empty face heap) on a degenerate simplex,
+        // e.g. exact touching seeded from a cached normal. Retry once cold
+        // (no cached normals, points or workspace) instead of aborting.
+        let warm = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            DefaultQueryDispatcher.contact_manifolds(
                 legacy_relative,
                 first.as_ref(),
                 second.as_ref(),
@@ -189,7 +192,21 @@ impl Pair {
                 &mut self.manifolds,
                 &mut self.workspace,
             )
-            .unwrap();
+        }));
+        if !matches!(warm, Ok(Ok(()))) {
+            self.manifolds.clear();
+            self.workspace = None;
+            DefaultQueryDispatcher
+                .contact_manifolds(
+                    legacy_relative,
+                    first.as_ref(),
+                    second.as_ref(),
+                    prediction,
+                    &mut self.manifolds,
+                    &mut self.workspace,
+                )
+                .unwrap();
+        }
     }
 }
 #[cfg(all(feature = "python", not(test)))]
