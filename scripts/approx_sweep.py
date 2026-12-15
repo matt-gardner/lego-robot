@@ -32,7 +32,7 @@ def pick(rows_file, n):
 
 def init():
     import resource
-    resource.setrlimit(resource.RLIMIT_AS, (2200 << 20, 2200 << 20))
+    resource.setrlimit(resource.RLIMIT_AS, (4500 << 20, 4500 << 20))   # CoACD needs headroom; 2 workers in a 6 GB cgroup
 
 
 def one(task, out_dir):
@@ -61,13 +61,16 @@ def one(task, out_dir):
         # solo settles (isolated; never written to admission dirs)
         pe.OUT = Path(out_dir)/'check'; pe.RES = pe.OUT/f'results-{hb}-{th}'
         pe.RES.mkdir(parents=True, exist_ok=True)
-        row = {'part_id': pid, 'description': desc, 'shapes': json.loads(json.dumps(shapes, default=float)), 'tier': 'approximate'}
+        row = {'part_id': pid, 'description': desc, 'tier': 'approximate',
+               'shapes': json.loads(json.dumps(shapes, default=lambda o: o.tolist() if hasattr(o, 'tolist') else float(o)))}
         r = pe.check(row)
         rec.update(settle_eligible=r.get('eligible'), settle_stability=r.get('settle_stability'),
                    mass_honored=r.get('mass_honored'), check_error=r.get('error'), engine_native=r.get('native_sha256'))
         rec['shapes_json'] = row['shapes']
     except BaseException as e:
+        import traceback
         rec['error'] = f'{type(e).__name__}: {e}'[:300]
+        rec['traceback'] = traceback.format_exc()[-1500:]
     finally:
         signal.alarm(0)
     rec['seconds'] = round(time.time()-t0, 1)
