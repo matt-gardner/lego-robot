@@ -32,6 +32,9 @@ print('LEGOPHYS rows of target', tgt)
 for k, v in L.items():
     print(' ', k, len(v), 'touching', sum(1 for x in v if x[0] < 0.5), sorted(v)[:8])
 bodies = [{"manifest": json.loads(m), "xyz": x, "wxyz": q, "fixed": j == 0} for j, (m, x, q) in enumerate(sc.items)]
+import oracle_geom
+for bb in bodies:
+    bb["manifest"]["shapes"], _ = oracle_geom.convert(bb["manifest"]["shapes"])
 spec2 = {"dt": 0.002, "steps": 1, "record_every": 1, "table": {"half": [0.4, 0.4, 0.01], "center": [0, 0, -0.013], "friction": 1.0},
          "bodies": bodies, "dump_body": i, "dump_ticks": 1, "tube_segments": int(os.environ.get('TUBE_SEGMENTS', '24'))}
 out = subprocess.run([oracles.rapier_binary()], input=json.dumps(spec2), capture_output=True, text=True, check=True)
