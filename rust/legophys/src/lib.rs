@@ -3,6 +3,7 @@ mod annular_checks;
 pub mod arm;
 mod cold_static;
 pub mod collision;
+mod face_clip;
 #[cfg(test)]
 mod contact_checks;
 mod narrow_profile;

@@ -285,6 +285,8 @@ impl Pair {
             }
         }
         let _parry = crate::narrow_profile::Span::new(5);
+        let face_clip = catalog && std::env::var_os("LEGOPHYS_DIAG_NO_FACE_CLIP").is_none();
+        let old = if face_clip { self.manifolds.clone() } else { Vec::new() };
         // parry's EPA can panic (empty face heap) on a degenerate simplex,
         // e.g. exact touching seeded from a cached normal. Retry once cold
         // (no cached normals, points or workspace) instead of aborting.
@@ -311,6 +313,11 @@ impl Pair {
                     &mut self.workspace,
                 )
                 .unwrap();
+        }
+        if face_clip {
+            // 0.6.10: parry truncates hull support faces to 4 vertices; rebuild
+            // hull-face leaf manifolds from the full face (face_clip.rs).
+            crate::face_clip::refine(first.as_ref(), second.as_ref(), legacy_relative, prediction, &mut self.manifolds, &old);
         }
     }
 }
