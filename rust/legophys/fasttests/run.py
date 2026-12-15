@@ -167,14 +167,14 @@ def main():
         if b is not None:
             sc, sb = status(c), status(b)
             change = "" if (sc == sb or "SKIP" in (sc, sb)) else ("FIXED" if sc == "PASS" else ("REGRESSED" if sb == "PASS" else f"{sb}->{sc}"))
-        rows.append((n, ",".join(c.get("tags", [])), status(c), fmt(c), c.get("limit", ""), c.get("unit", ""),
+        rows.append((n, c.get("authority", "?").split(" ")[0], status(c), fmt(c), c.get("limit", ""), c.get("unit", ""),
                      status(b), fmt(b), change, c.get("wall_s", 0)))
     lines = []
-    head = f"{'scene':34s} {'cand':6s} {'metric':>10s} {'limit':>8s} {'base':6s} {'metric':>10s} {'change':10s} {'s':>5s}  unit"
+    head = f"{'scene':34s} {'authority':14s} {'cand':6s} {'metric':>10s} {'limit':>8s} {'base':6s} {'metric':>10s} {'change':10s} {'s':>5s}  unit"
     lines.append(head)
     lines.append("-" * len(head))
-    for n, tags, sc, mc, lim, unit, sb, mb, ch, wall in rows:
-        lines.append(f"{n:34s} {sc:6s} {mc:>10s} {str(lim):>8s} {sb:6s} {mb:>10s} {ch:10s} {wall:5.1f}  {unit}")
+    for n, auth, sc, mc, lim, unit, sb, mb, ch, wall in rows:
+        lines.append(f"{n:34s} {auth:14s} {sc:6s} {mc:>10s} {str(lim):>8s} {sb:6s} {mb:>10s} {ch:10s} {wall:5.1f}  {unit}")
     npass = sum(r[2] == "PASS" for r in rows)
     nskip = sum(r[2] == "SKIP" for r in rows)
     summary = f"candidate {npass}/{len(rows) - nskip} pass" + (f" ({nskip} SKIPPED, not physics results)" if nskip else "")

@@ -24,6 +24,7 @@ def main():
     import scenes
     fn, tags = scenes.SCENES[name]
     info["tags"] = list(tags)
+    info["authority"] = scenes.authority(name, tags)
     t0 = time.time()
     try:
         r = fn()

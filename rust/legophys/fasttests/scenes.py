@@ -667,6 +667,48 @@ def arm_identity(name, with_brick):
 
 import hashlib  # noqa: E402
 
+# ---------------------------------------------------------------- oracle authority
+# What each verdict rests on:
+#   analytic       closed-form physics / statics / exact LP
+#   rapier-held    Lego-scale Rapier reference (fidelity <= 5 um) holds/separates the same scene
+#   invariant      engine-independent geometric/numeric invariant (overlap, bit identity, reference-free sanity)
+#   legophys-only  no external reference; gated on legophys's own acceptance (generator gate, rest criterion)
+#   report-only    never gates
+AUTHORITY_OVERRIDES = {
+    "s123_edge_plate_1126pt0": "legophys-only (Rapier also jitters: NOT reference-confirmed)",
+    "s110_squeeze_warm_snapshot": "legophys-only (cross-build snapshot; SKIP if unrestorable)",
+    "s110_squeeze_3070bph1": "invariant (no ejection: speed bound)",
+    "phantom_65559_on_table": "invariant (overlap <= 0.1 mm)",
+    "oracle_geometry_fidelity": "invariant (oracle geometry check)",
+    "s203_wedge_3005p07": "analytic (A's 3D static LP: 0.86 of cone)",
+    "pile_s7_b71_3001p03": "rapier-held (CONFIG-SENSITIVE: lu 0.016/300 Hz cross-check moves it 1.38 mm)",
+    "pile_s208_full_cold_creep": "rapier-held",
+    "s203_wedge_partner_dynamic": "rapier-held (+ Rapier with legophys ingredients reproduces failure)",
+}
+
+
+def authority(name, tags):
+    if name in AUTHORITY_OVERRIDES:
+        return AUTHORITY_OVERRIDES[name]
+    t = set(tags)
+    if "report_only" in t:
+        return "report-only"
+    if "generation_sample" in t:
+        return "legophys-only (SMOKE, not a pile-rate predictor: generator acceptance + hard_motion)"
+    if "generation" in t:
+        return "legophys-only (generator acceptance + hard_motion)"
+    if "identity" in t:
+        return "invariant (bit-identical to 0.6.6 golden)"
+    if "overlap" in t or "penetration" in t:
+        return "rapier-held" if "rapier" in t else "invariant (overlap bound)"
+    if "harvested" in t or ("extracted" in t and "rapier" in t):
+        return "rapier-held"
+    if "analytic" in t or "static_lp" in t:
+        return "analytic"
+    if "rapier" in t:
+        return "analytic + rapier"
+    return "legophys-only (rest criterion)"
+
 
 @scene("arm_robot_only_identity", ["arm", "identity"])
 def _():
@@ -915,6 +957,9 @@ def _generation_scene(seed, parts=30, settle=10.0):
 
 for _s in (3, 4, 6):
     SCENES[f"generation_v22_s{_s}_30parts"] = (_generation_scene(_s), ("generation", "pile"))
+# Unbiased sample: fixed rule = seeds 1000..1007, NOT selected for discrimination.
+for _s in range(1000, 1008):
+    SCENES[f"generation_sample_v22_s{_s}"] = (_generation_scene(_s), ("generation", "generation_sample", "pile"))
 
 
 def _overlap_scenes():

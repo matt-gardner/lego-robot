@@ -56,6 +56,29 @@ Suite pass count vs v22 pile pass rate (seeds 200–279; runs still in progress,
 - Conclusion: the suite separates large differences (simpf vs the rest) but not differences of a few percent. Severity carries information that the pass count discards: simpf turns the explosions to tens of mm, where other builds reach 1e4–1e13 mm.
 - `--quick` is a 19-scene subset (about 20 s) for iteration. Run the full set (about 30 s) before release.
 
+## Generation sample vs v22 piles (unbiased fixed-rule seeds 1000–1007, 30 parts, settle 10 s)
+
+| build | generation sample (8) | discriminating 3 (s3, s4, s6) | v22 piles |
+|---|---|---|---|
+| 0.6.5 | 6/8 | 3/3 | 8/20 = 40% (seeds 200–219) |
+| 0.6.6 | 6/8 | 3/3 | 7/20 = 35% (seeds 200–219) |
+| 0.6.7 | 6/8 | 3/3 | 30/80 = 37.5% |
+| simpf 3fa9166 | 4/8 | 2/3 | 33/80 = 41% |
+| tube-cap (A) | 5/8 | 3/3 | no pile run |
+| rapier cd400bf (rapier mode) | (0/3 on the discriminating set) | 0/3 | 0/20 |
+
+- **The ranking does NOT match.**
+  - simpf is best on piles (41%) but worst on the generation sample (4/8).
+  - 0.6.5, 0.6.6 and 0.6.7 tie at 6/8.
+- **Statistics:**
+  - At n = 8, the binomial SE of a pass rate is about 17%.
+  - Pile differences between these builds are 35–41%; the SE is 5.4% at n = 80 and 11% at n = 20.
+  - So no sample of this size can rank them. Only gross failures separate, e.g. rapier mode: 0/20 piles, 0/3 generation.
+- **Scale mismatch:** generation scenes use 30 parts and 10 s of settling. Real piles use 60–150 parts and 20 s; creep and unsettled fractions grow with pile size and longer observation.
+- **Use:** the generation scenes are a smoke gate for gross formulation failures. They are not a pile-rate predictor.
+  - Detecting a 5% difference in pile pass rate needs hundreds of piles, at any pile size.
+  - Raising per-scene power would mean 60+ parts (2–4× wall time) and is still noise-limited.
+
 ## Reference caveats
 - Rapier often moves cold-rebuilt pile bodies more than legophys does: 37/78 harvested bodies move in Rapier only. A cold rebuild of a pile state is not exactly at rest for either engine.
 - A scene counts as a defect only where Rapier holds within the limit.
