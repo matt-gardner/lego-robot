@@ -686,7 +686,9 @@ def _harvested():
     if not os.path.exists(path):
         return
     for spec in json.load(open(path)):
-        seed = spec["state"].split("failed_attempt_")[1].split("_")[0]
+        st_name = spec["state"]
+        seed = (st_name.split("failed_attempt_")[1].split("_")[0] if "failed_attempt_" in st_name
+                else st_name.split("_")[1])
         name = f"pile_{seed}_b{spec['target']}_{spec['name']}"
 
         def fn(spec=spec):
@@ -697,17 +699,17 @@ def _harvested():
             i = ids[spec["target"]]
             moved = tr.drift(i, 0.0) * 1e3
             vmax = max(tr.speed(ids[b]) for b in [spec["target"]] + spec["dynamic"])
-            ok = moved < 1.0 and vmax < 1.0
+            ok = moved < spec.get("limit_mm", 1.0) and vmax < 1.0
             det = dict(max_speed=vmax, max_overlap_mm=float(tr.O.max() * 1e3), harvest_rapier_mm=spec["rapier_mm"],
                        dynamic=spec["dynamic"], frozen=len(spec["frozen"]))
             try:
                 fr = oracles.rapier_run(sc, int(2.0 / DT), record_every=50)
                 R = np.array([[b[:3] for b in f["bodies"]] for f in fr])
                 det["rapier_target_mm"] = float(np.linalg.norm(R[:, i] - R[0, i], axis=1).max() * 1e3)
-                det["reference_holds"] = det["rapier_target_mm"] < 1.0
+                det["reference_holds"] = det["rapier_target_mm"] < spec.get("limit_mm", 1.0)
             except Exception as e:
                 det["rapier_error"] = repr(e)[:200]
-            return result(ok, moved, 1.0, "mm target displacement in 2 s (and all free < 1 m/s)", **det)
+            return result(ok, moved, spec.get("limit_mm", 1.0), "mm target displacement in 2 s (and all free < 1 m/s)", **det)
         fn.__doc__ = (f"Harvested: {spec['state']} body {spec['target']} ({spec['name']}) + contact partners "
                       f"{spec['dynamic']} free, contact ring frozen, real table, cold from final poses. "
                       f"Rapier reference holds it ({spec['rapier_mm']:.2f} mm in 2 s).")
@@ -836,6 +838,37 @@ def _():
     # Must COME TO REST (the cold state carries a 0.29 mm overlap; Rapier rotates ~14° then stops):
     # rocking = sustained spin. Pass if max |ω| over 2–3 s < 0.05 rad/s.
     return result(spin_end < 0.05, spin_end, 0.05, "rad/s max spin 2-3 s (rocking)", **det)
+
+
+@scene("pile_s208_full_cold_creep", ["harvested", "creep", "rapier", "slow"])
+def _():
+    """0.6.7 v22 seed 208 at tick 12000 (data-helper snapshot rerun, exported on 3f3901f3), WHOLE pile
+    (141 bodies) rebuilt cold from poses, 1 s. 6396 (#8) and 19729p02 (#6) creep 0.52/0.48 mm in
+    legophys 0.6.7 — the same as the warm restore (0.53/0.48) and with set_velocities (0.54/0.49), so this
+    creep needs neither velocities nor warm-start state, only the whole neighbourhood. Rapier (Lego scale,
+    whole pile from the same state) moves them 0.09/0.02. Pass: both < 0.2 mm."""
+    st = load_state(f"{HERE}/states/warm067_s208_t12000.json")
+    sc = Scene()
+    for b in st["bodies"]:
+        p = b["pose_xyz_wxyz"]
+        sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
+    w = sc.build()
+    P0 = poses(w)[:, :3]
+    mx = np.zeros(len(P0))
+    for _ in range(20):
+        w.step(25)
+        mx = np.maximum(mx, np.linalg.norm(poses(w)[:, :3] - P0, axis=1))
+    m6, m8 = mx[5] * 1e3, mx[7] * 1e3
+    det = {"b6_mm": m6, "b8_mm": m8, "pile_median_mm": float(np.median(mx) * 1e3)}
+    try:
+        fr = oracles.rapier_run(sc, 500, fixed=(), record_every=50)
+        R = np.array([[b[:3] for b in f["bodies"]] for f in fr])
+        rm = np.linalg.norm(R - R[0], axis=2).max(0) * 1e3
+        det.update(rapier_b6_mm=float(rm[5]), rapier_b8_mm=float(rm[7]), rapier_median_mm=float(np.median(rm)))
+    except Exception as e:
+        det["rapier_error"] = repr(e)[:200]
+    worst = max(m6, m8)
+    return result(worst < 0.2, worst, 0.2, "mm max creep of #6/#8 in 1 s (whole pile)", **det)
 
 
 @scene("s110_squeeze_3070bph1", ["squeeze", "extracted"])
