@@ -88,3 +88,13 @@ Worst mover in the 2nd second of a 2 s continuation; Rapier (Lego scale) runs th
 | seed_00416 | 6636p08 | SOLVER | 0.114 | 0.076 | 0.081 | 0.011 | 0.031 |
 | seed_00418 | 825ap06 | SOLVER | 0.109 | 0.078 | 0.078 | 0.006 | 0.074 |
 | seed_00427 | 3070bpf3 | SOLVER_FRICTION | 1.848 | 0.265 | 1.362 | 0.960 | 0.118 |
+
+### Pass 3 addendum: gatewindow seeds 436/437/439 (tick 12000, warm, 0.6.7)
+
+| seed | mover | class | L | R | RC |
+|---|---|---|---|---|---|
+| seed_00436 | 43723a | PHYSICAL | 0.260 | 2.087 | 0.740 |
+| seed_00437 | 24307p01 | PHYSICAL | 0.116 | 1.181 | 1.365 |
+| seed_00439 | 3009pk2 | PHYSICAL | 0.231 | 1.125 | 0.731 |
+
+Pass 3 totals including the addendum (30 piles): PHYSICAL 15, SOLVER 7, SOLVER_FRICTION 1, SETTLED 7.
