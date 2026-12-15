@@ -1086,6 +1086,9 @@ fn advance_scene(
                 prediction,
                 &mut pair.manifolds,
             );
+            if speculative && !pair.static_face_rows {
+                crate::face_manifold::refine(shape_at(a), shape_at(b), &poses[a].inv_mul(&poses[b]), f64::from(prediction), &mut pair.manifolds);
+            }
             let mut deepest = 0.;
             let mut push = V::zeros();
             let mut witness = rapier3d::na::Point3::origin();
