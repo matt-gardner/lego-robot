@@ -97,5 +97,68 @@
   "state": "triage_seed_00437__failed_attempt_s437_0001.json",
   "R": 0.27048967587635997,
   "L_eff": 0.2825112327752853
+ },
+ {
+  "pile": "seed_00430/tick12000",
+  "name": "u8003d",
+  "body": 69,
+  "class": "SOLVER_mid",
+  "state": "mid12000_seed_00430.json",
+  "R": 0.06142685419195861,
+  "L_eff": 0.8781136954778807
+ },
+ {
+  "pile": "seed_00401/tick12000",
+  "name": "24299p01",
+  "body": 89,
+  "class": "SOLVER_mid",
+  "state": "mid12000_seed_00401.json",
+  "R": 0.3551058157364214,
+  "L_eff": 3.853333123242467
+ },
+ {
+  "pile": "seed_00418/tick12000",
+  "name": "825ap06",
+  "body": 11,
+  "class": "SOLVER_mid",
+  "state": "mid12000_seed_00418.json",
+  "R": 0.07761139810071908,
+  "L_eff": 0.10945549173353614
+ },
+ {
+  "pile": "seed_00419/tick12000",
+  "name": "4162p0a",
+  "body": 12,
+  "class": "SOLVER_mid",
+  "state": "mid12000_seed_00419.json",
+  "R": 0.05512502383756833,
+  "L_eff": 4.008482871713132
+ },
+ {
+  "pile": "seed_00405/tick12000",
+  "name": "3010pzl",
+  "body": 56,
+  "class": "SOLVER_mid",
+  "state": "mid12000_seed_00405.json",
+  "R": 0.0052483155811723315,
+  "L_eff": 0.23352419215079734
+ },
+ {
+  "pile": "seed_00426/tick12000",
+  "name": "3004p12",
+  "body": 3,
+  "class": "SOLVER_mid",
+  "state": "mid12000_seed_00426.json",
+  "R": 0.02852418120512602,
+  "L_eff": 0.8519851390640165
+ },
+ {
+  "pile": "seed_00427/tick12000",
+  "name": "3070bpf3",
+  "body": 135,
+  "class": "SOLVER_FRICTION_mid",
+  "state": "mid12000_seed_00427.json",
+  "R": 0.26478390230658566,
+  "L_eff": 1.8477766659083157
  }
 ]
