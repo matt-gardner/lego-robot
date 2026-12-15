@@ -9,6 +9,7 @@ mod narrow_profile;
 #[cfg_attr(not(feature = "python"), allow(dead_code))]
 mod impulse_ledger;
 pub mod pile;
+mod rolling;
 pub mod settlement;
 mod static_manifold;
 pub mod tube;

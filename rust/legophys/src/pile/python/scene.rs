@@ -178,6 +178,7 @@ pub(super) fn load(xml: &str, description: &str) -> PyResult<World> {
             shape: compound(object.geoms)?,
             annuli: crate::collision::Annuli::new(),
             friction: object.friction,
+            rolling_resistance: 0.,
             narrow_geometry: Default::default(),
         });
     }

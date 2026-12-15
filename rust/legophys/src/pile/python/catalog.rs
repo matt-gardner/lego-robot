@@ -64,6 +64,9 @@ struct Material {
     density_kg_m3: f64,
     friction: f64,
     measured: bool,
+    /// Optional rolling-resistance length (m); default rolling::NOMINAL_M.
+    #[serde(default)]
+    rolling_resistance_m: Option<f64>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -218,6 +221,7 @@ pub(super) fn parse(text: &str) -> Result<Loaded, String> {
         || m.material.friction < 0.
         || !m.material.density_kg_m3.is_finite()
         || m.material.density_kg_m3 <= 0.
+        || m.material.rolling_resistance_m.is_some_and(|r| !r.is_finite() || r < 0. || r > 1e-3)
     {
         return Err("invalid catalog material".into());
     }
@@ -346,6 +350,7 @@ pub(super) fn parse(text: &str) -> Result<Loaded, String> {
             center: Point3::from(center),
             inverse_inertia,
             friction: m.material.friction,
+            rolling_resistance: m.material.rolling_resistance_m.unwrap_or(crate::rolling::NOMINAL_M) * 1000.,
             narrow_geometry: Default::default(),
         },
         body: Body {

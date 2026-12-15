@@ -20,6 +20,8 @@ pub(crate) struct Part {
     center: rapier3d::na::Point3<f64>,
     inverse_inertia: M,
     friction: f64,
+    /// Rolling-resistance length in scene mm (manifest metres x 1000).
+    rolling_resistance: f64,
     #[cfg_attr(feature = "python", serde(skip))]
     narrow_geometry: crate::cold_static::GeometryCache,
 }
@@ -72,6 +74,13 @@ impl Geometry<'_> {
             self.inertia
         } else {
             self.parts[i - 1].inverse_inertia
+        }
+    }
+    fn rolling_resistance(&self, i: usize) -> f64 {
+        if i == 0 || self.parts.is_empty() {
+            0.
+        } else {
+            self.parts[i - 1].rolling_resistance
         }
     }
     fn friction(&self, i: usize) -> f64 {
@@ -325,6 +334,7 @@ mod checks {
                 center: mass.local_com.cast(),
                 inverse_inertia: inertia,
                 friction: 1.,
+                rolling_resistance: 0.,
                 narrow_geometry: Default::default(),
             }];
             let mut poses = vec![
@@ -378,6 +388,62 @@ mod checks {
         let released = trial(40f64.to_radians(), true);
         println!("typed static face stuck/slide/release {stuck}/{sliding}/{released} mm");
         assert!(stuck.abs() < 0.01 && sliding > 10. && released > 10.);
+    }
+
+    /// 0.6.5 rolling resistance (ROLLING_RESISTANCE_PLAN.md, T1/T2).
+    fn rolling_trial(shape: SharedShape, annuli: crate::collision::Annuli, z: f64, angle: f64, v0: f64, spin: f64, mu: f64, steps: usize) -> (f64, f64, f64) {
+        let table = SharedShape::cuboid(2000., 2000., 10.);
+        let mass = shape.mass_properties(1.);
+        let inertia = (mass.reconstruct_inverse_inertia_matrix() * mass.mass()).cast::<f64>();
+        let parts = vec![Part {
+            shape: shape.clone(),
+            annuli: annuli.clone(),
+            center: mass.local_com.cast(),
+            inverse_inertia: inertia,
+            friction: 1.,
+            rolling_resistance: mu,
+            narrow_geometry: Default::default(),
+        }];
+        let mut poses = vec![Isometry3::translation(0., 0., -10.), Isometry3::translation(0., 0., z)];
+        let mut bodies: Vec<_> = [0., 1.]
+            .map(|inverse_mass| Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass, inverse_inertia: M::zeros() })
+            .into();
+        bodies[1].velocity = V::x() * v0;
+        bodies[1].spin = V::y() * spin;
+        let mut cache = BTreeMap::new();
+        let gravity = 9810. * V::new(angle.sin(), 0., -angle.cos());
+        for _ in 0..steps {
+            let geometry = Geometry { table: &table, shape: &shape, annuli: &annuli, center: mass.local_com.cast(), inertia, parts: &parts };
+            advance_scene(&geometry, &mut poses, &mut bodies, &mut cache, 0.002, gravity, None);
+        }
+        (poses[1].translation.x, bodies[1].velocity.norm(), bodies[1].spin.norm())
+    }
+
+    #[test]
+    fn rolling_resistance_stops_rolling_but_not_slopes() {
+        let (r, h, mu) = (7.6, 16.4, 0.01);
+        let cylinder = || SharedShape::compound(vec![(Isometry3::identity(), SharedShape::cylinder(h, r))]);
+        let solid = crate::collision::Annuli::new();
+        // T1: solid cylinder (I = r^2/2 per unit mass) rolling at 66.5 mm/s.
+        let v0 = 66.5;
+        let predicted = 0.5 * 1.5 * v0 * v0 * r as f64 / (mu * 9810.);
+        let (x, v, w) = rolling_trial(cylinder(), solid.clone(), r as f64 - 0.001, 0., v0, v0 / r as f64, mu, 6000);
+        println!("T1 stop {x} mm (predicted {predicted}) v {v} w {w}");
+        assert!(v < 0.1 && w < 3e-3 && x > 0.8 * predicted && x < 1.25 * predicted);
+        // Without the law the same roll never stops (control).
+        let (_, v_free, _) = rolling_trial(cylinder(), solid.clone(), r as f64 - 0.001, 0., v0, v0 / r as f64, 0., 1000);
+        assert!(v_free > 0.5 * v0, "free roll {v_free}");
+        // T2: 5 degree slope, cylinder and annular tube roll down; a box on a
+        // slope beyond its 45 degree friction angle still slides.
+        let slope = 5f64.to_radians();
+        let (x, ..) = rolling_trial(cylinder(), solid.clone(), r as f64 - 0.001, slope, 0., 0., mu, 500);
+        let tube = crate::collision::Annuli::from([(0, 6.8f32)]);
+        let (xt, ..) = rolling_trial(cylinder(), tube, r as f64 - 0.001, slope, 0., 0., mu, 500);
+        let boxed = SharedShape::compound(vec![(Isometry3::identity(), SharedShape::cuboid(16., 8., 5.))]);
+        let (xb, ..) = rolling_trial(boxed.clone(), solid.clone(), 5., 50f64.to_radians(), 0., 0., mu, 500);
+        let (xs, ..) = rolling_trial(boxed, solid, 5., 40f64.to_radians(), 0., 0., mu, 500);
+        println!("T2 cylinder {x} tube {xt} box50 {xb} box40 {xs} mm");
+        assert!(x > 20. && xt > 20. && xb > 20. && xs.abs() < 0.01);
     }
 
     fn trial(x: f64, z: f64, angle: f64, steps: usize) -> (Isometry3<f64>, f64) {
@@ -1162,7 +1228,20 @@ fn advance_scene(
             }
         }
         let limit = if HOLD_PROBE.with(|s| s.get()) { 96 } else { 24 };
-        solve(bodies, &mut contacts, limit, 1e-6);
+        // 0.6.5 rolling resistance: catalog piles only, one hook. Scenes
+        // without catalog parts or loaded rows keep the exact prior call.
+        let mut rolling = if geometry.parts.is_empty() {
+            Vec::new()
+        } else {
+            crate::rolling::rows(&contacts, |a, b| {
+                geometry.rolling_resistance(a).max(geometry.rolling_resistance(b))
+            })
+        };
+        if rolling.is_empty() {
+            solve(bodies, &mut contacts, limit, 1e-6);
+        } else {
+            solve_with(bodies, &mut contacts, limit, 1e-6, true, |b| crate::rolling::sweep(&mut rolling, b));
+        }
     }
     for (c, (key, mi, pi)) in contacts.iter().zip(slots) {
         if crate::impulse_ledger::active() {
