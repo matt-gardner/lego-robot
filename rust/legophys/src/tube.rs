@@ -154,6 +154,18 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
                 let extra=t.tilted_extra(pose,support,margin,&contacts[0]);
                 contacts.extend(extra.into_iter().filter(|c|c.normal1.y.abs()>0.5));
             }
+            // Deep end-type interlock (stud straddling the rim): add the rim's
+            // lateral wall witnesses so the pair can separate sideways.
+            let deep_end=contacts.iter().any(|c|c.normal1.y.abs()>0.5 && c.dist< -0.05);
+            if deep_end && contacts.iter().all(|c|c.normal1.y.abs()>0.5) {
+                let w=t.tilted_rim_wall(pose,support,margin);
+                if std::env::var_os("LEGOPHYS_DIAG_RIM").is_some() {
+                    eprintln!("DIAG rim deep {:?} wall {:?}", contacts.iter().map(|c|(c.dist,c.normal1.y)).collect::<Vec<_>>(), w.iter().map(|c|(c.dist,*c.normal1)).collect::<Vec<_>>());
+                }
+                contacts.extend(w);
+            } else if std::env::var_os("LEGOPHYS_DIAG_RIM").is_some() && !contacts.is_empty() {
+                eprintln!("DIAG rim skip {:?}", contacts.iter().map(|c|(c.dist,c.normal1.y)).collect::<Vec<_>>());
+            }
         }
     }
     contacts
@@ -452,6 +464,44 @@ impl Tube {
             cap.axis = Vector3::new(a.cos(), 0., a.sin());
             if let Some(c) = contact_support_map_support_map(pose, &cap, other, prediction) {
                 if c.dist <= prediction && (c.point1 - best.point1).norm() >= 1.0 {
+                    if let Some(j) = found.iter().position(|f| (f.point1 - c.point1).norm() < 1.0) {
+                        if c.dist < found[j].dist { found[j] = c; }
+                    } else {
+                        found.push(c);
+                    }
+                }
+            }
+        }
+        found.sort_by(|x, y| x.dist.total_cmp(&y.dist));
+        found.truncate(3);
+        found
+    }
+
+    /// Wall-type witnesses of the annulus' outer rim against a convex
+    /// `other` (stud/tube interlocks). `tilted`'s caps reach across the
+    /// annulus up to the bore tangent, so against a stud straddling the rim
+    /// their minimum translation is axial even when the local escape is
+    /// sideways (pile s214: 34103 hollow stud vs an inverted 3001 stud, axial
+    /// -1.16 mm while the stud side clears the rim edge laterally at ~0.5 mm;
+    /// Lego-scale Rapier, whose tube is a union of thin convex segments,
+    /// reports that lateral contact and depenetrates). Query thin rim
+    /// segments (24 azimuths; each the circular segment of the outer disk
+    /// beyond a chord at outer*cos(pi/24), a convex subset of the real
+    /// annulus material) and keep their wall-type exact contacts
+    /// (|n1.y| < 0.5), deepest per 1 mm cluster, at most 3.
+    pub fn tilted_rim_wall(&self, pose: &Isometry3<f32>, other: &dyn SupportMap, prediction: f32) -> Vec<Contact> {
+        let n = 24;
+        let chord = self.outer.radius * (std::f32::consts::PI / n as f32).cos();
+        if chord <= self.bore as f32 {
+            return Vec::new();
+        }
+        let mut cap = Cap { cylinder: self.outer, axis: Vector3::x(), bore: chord };
+        let mut found: Vec<Contact> = Vec::new();
+        for i in 0..n {
+            let a = i as f32 * std::f32::consts::TAU / n as f32;
+            cap.axis = Vector3::new(a.cos(), 0., a.sin());
+            if let Some(c) = contact_support_map_support_map(pose, &cap, other, prediction) {
+                if c.dist <= prediction && c.normal1.y.abs() < 0.5 {
                     if let Some(j) = found.iter().position(|f| (f.point1 - c.point1).norm() < 1.0) {
                         if c.dist < found[j].dist { found[j] = c; }
                     } else {
