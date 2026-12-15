@@ -59,8 +59,12 @@ pub fn saturated_bodies(b: &[Body], contacts: &[Contact]) -> Vec<usize> {
             }
         }
     }
-    (0..b.len()).filter(|&i| hit[i]).collect()
+    (0..b.len()).filter(|&i| hit[i] && b[i].velocity.norm() <= CREEP && b[i].spin.norm() * 0.01 <= CREEP).collect()
 }
+/// M1 is quasi-static creep; impacts and tumbling keep PGS impulses (a stick
+/// imposed on a fast body would push its full momentum into fixed-assumed
+/// partners). 5 mm/s (linear, and spin × 1 cm) bounds the creep regime seen.
+const CREEP: f64 = 0.005;
 
 /// Returns true if a sticking solution was found and applied.
 pub fn refine_body(b: &mut [Body], contacts: &mut [Contact], body: usize) -> bool {
@@ -233,5 +237,40 @@ mod tests {
         assert_eq!((b[1].velocity, b[1].spin), (v0, w0));
         assert_eq!(c.iter().map(|k| k.impulse).collect::<Vec<_>>(), imp);
         assert!(v0.norm() > 1e-4, "slope must slide: {v0}");
+    }
+    /// Recorded s203 #21 subproblem (0.6.6 native 524768ea, tick 14001, 13 rows
+    /// against 88393 at 48° and 30145p01 at 76°). The static LP finds a holding
+    /// distribution at 0.86 of the cone; 0.6.6 PGS saturated 8–12 rows and crept.
+    /// Body 21's free velocity (its rows' impulses removed) is re-solved with a
+    /// fresh PGS of the production budget and then the block solve; #21 must
+    /// end at rest relative to its fixed partners with every row in its cone.
+    #[test]
+    fn s203_b21_recorded_wedge_sticks() {
+        let f: serde_json::Value = serde_json::from_str(include_str!("block_friction_s203_b21.json")).unwrap();
+        let v3 = |x: &serde_json::Value| V::new(x[0].as_f64().unwrap(), x[1].as_f64().unwrap(), x[2].as_f64().unwrap());
+        let m3 = |x: &serde_json::Value| M::from_fn(|i, j| x[i][j].as_f64().unwrap());
+        let ids: Vec<usize> = { let mut v: Vec<usize> = f["bodies"].as_object().unwrap().keys().map(|k| k.parse().unwrap()).collect(); v.sort(); v };
+        let idx = |i: usize| ids.iter().position(|&x| x == i).unwrap();
+        let mut b: Vec<Body> = ids.iter().map(|i| { let x = &f["bodies"][i.to_string()];
+            Body { velocity: v3(&x["velocity"]), spin: v3(&x["spin"]), inverse_mass: x["inverse_mass"].as_f64().unwrap(), inverse_inertia: m3(&x["inverse_inertia"]) } }).collect();
+        let me = idx(21);
+        let mut c: Vec<Contact> = f["rows"].as_array().unwrap().iter().map(|r| Contact {
+            pair: [idx(r["pair"][0].as_u64().unwrap() as usize), idx(r["pair"][1].as_u64().unwrap() as usize)],
+            arms: [v3(&r["arms"][0]), v3(&r["arms"][1])], normal: v3(&r["normal"]), friction: r["friction"].as_f64().unwrap(),
+            impulse: v3(&r["impulse"]), bias: 0. }).collect();
+        // partners fixed (static): only #21 is dynamic in this subproblem
+        for (k, x) in b.iter_mut().enumerate() { if k != me { x.inverse_mass = 0.; x.inverse_inertia = M::zeros(); x.velocity = V::zeros(); x.spin = V::zeros(); } }
+        // remove the recorded impulses from #21 -> its free (gravity-loaded) velocity
+        for k in &c { let s = if k.pair[1] == me { 1. } else { -1. }; let arm = k.arms[if s > 0. { 1 } else { 0 }];
+            let (im, ii) = (b[me].inverse_mass, b[me].inverse_inertia);
+            b[me].velocity -= k.impulse * (s * im); b[me].spin -= ii * arm.cross(&(k.impulse * s)); }
+        let rel = |b: &[Body], c: &[Contact]| c.iter().map(|k| (b[k.pair[1]].speed(k.arms[1]) - b[k.pair[0]].speed(k.arms[0])).norm()).fold(0f64, f64::max);
+        crate::solve(&mut b, &mut c, 512, 1e-6);
+        let pgs_slip = rel(&b, &c);
+        assert!(refine_body(&mut b, &mut c, me), "block solve must find the static solution (PGS slip {pgs_slip})");
+        let slip = rel(&b, &c);
+        assert!(slip < 1e-6, "#21 must stick: max row speed {slip} m/s (PGS left {pgs_slip})");
+        for k in &c { let ln = k.normal.dot(&k.impulse); assert!(ln >= -1e-15); assert!((k.impulse - k.normal * ln).norm() <= k.friction * ln * (1. + 1e-9) + 1e-15); }
+        eprintln!("s203 #21: PGS(512) max row speed {pgs_slip:.3e} m/s -> block {slip:.3e}");
     }
 }

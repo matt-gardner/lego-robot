@@ -948,7 +948,18 @@ impl World {
     }
 }
 
+/// Process-wide diagnostic counters (read-only): block friction tries/accepts
+/// and absorbed tube EPA panics.
+#[pyfunction]
+fn solver_counters() -> std::collections::HashMap<&'static str, u64> {
+    use std::sync::atomic::Ordering::Relaxed;
+    [("block_friction_tried", crate::block_friction::TRIED.load(Relaxed)),
+     ("block_friction_accepted", crate::block_friction::ACCEPTED.load(Relaxed)),
+     ("tube_epa_panics", crate::tube::EPA_PANICS.load(Relaxed))].into_iter().collect()
+}
+
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(solver_counters, module)?)?;
     module.add_class::<World>()
 }
