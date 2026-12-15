@@ -183,13 +183,15 @@ fn main() {
                         let other = if pair.collider1 == ch { pair.collider2 } else { pair.collider1 };
                         let ob = colliders[other].parent().map(|p| handles.iter().position(|x| *x == p).map(|i| i as i64).unwrap_or(-1)).unwrap_or(-2);
                         let flip = pair.collider1 != ch;
+                        let sub_self = bodies[h].colliders().iter().position(|c| *c == ch).map(|i| i as i64).unwrap_or(-1);
+                        let sub_other = colliders[other].parent().and_then(|p| bodies[p].colliders().iter().position(|c| *c == other)).map(|i| i as i64).unwrap_or(-1);
                         for m in &pair.manifolds {
                             let n = m.data.normal;
                             let ns = m.data.solver_contacts.len();
                             let pos1 = colliders[pair.collider1].position();
                             for (pi, p) in m.points.iter().enumerate() {
                                 let w = pos1 * p.local_p1;
-                                rows.push(serde_json::json!({"other": ob, "flip": flip, "normal": [n.x, n.y, n.z], "point": [w.x, w.y, w.z],
+                                rows.push(serde_json::json!({"other": ob, "sub_self": sub_self, "sub_other": sub_other, "flip": flip, "normal": [n.x, n.y, n.z], "point": [w.x, w.y, w.z],
                                     "dist": p.dist, "i": pi, "n_solver": ns, "n_points": m.points.len(),
                                     "impulse": p.data.impulse, "tangent_impulse": [p.data.tangent_impulse.x, p.data.tangent_impulse.y]}));
                             }
