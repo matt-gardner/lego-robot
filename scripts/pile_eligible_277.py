@@ -14,6 +14,7 @@ WHEEL = '/mnt/dockyard/lego-robot-data/outputs/physics-reference-suite-v1/catalo
 FRAME = [[1, 0, 0], [0, 0, 1], [0, -1, 0]]
 APPROX_CAP_MM = 0.5
 RES = OUT/'results2'   # admission v2: upright drop + 3 tipped solo settles
+BATCH = int(os.environ.get('BATCH', '100'))
 
 
 def sha(p):
@@ -273,7 +274,7 @@ def main():
                 and needs(pid)]
         if todo:
             with ProcessPoolExecutor(workers, max_tasks_per_child=50) as ex:
-                futs = [ex.submit(check, r) for r in todo[:400]]
+                futs = [ex.submit(check, r) for r in todo[:BATCH]]
                 for f in as_completed(futs):
                     try:
                         f.result()
@@ -285,7 +286,7 @@ def main():
             print('PUBLISHED', pub[0], pub[1], pub[2], flush=True)
             with open(OUT/'versions.log', 'a') as fh:
                 fh.write(json.dumps({'path': str(pub[0]), 'sha256': pub[1], 'count': pub[2], 'time': time.strftime('%Y-%m-%dT%H:%M:%S')})+'\n')
-        print(time.strftime('%H:%M:%S'), 'eligible', n, 'excluded', x, 'pending', max(0, len(todo)-400), flush=True)
+        print(time.strftime('%H:%M:%S'), 'eligible', n, 'excluded', x, 'pending', max(0, len(todo)-BATCH), flush=True)
         if not todo and os.environ.get('ONCE'):
             break
         if not todo:
