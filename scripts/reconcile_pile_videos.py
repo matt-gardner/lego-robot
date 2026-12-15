@@ -43,11 +43,14 @@ def _reject_detail(found) -> str:
 def reconcile(data: Path, only=(), apply=False, force=False) -> dict:
     """Return {run_name: {"todo": [pile dirs], "withdraw": [pile ids], "skipped": reason|None}}."""
     report = {}
-    for run in sorted((data / "lego-canonical").glob("piles-rust-v*")):
+    runs = sorted((data / "lego-canonical").glob("piles-rust-v*")) + sorted(
+        p for p in (data / "outputs").glob("pile-triage-*") if p.is_dir() and not p.name.endswith("-videos"))
+    for run in runs:
         if only and run.name not in only:
             continue
         parts = run.name.split("-")
-        out = data / "outputs" / f"piles-rust-{parts[2] if len(parts) > 2 else ''}-videos"
+        out = (data / "outputs" / f"piles-rust-{parts[2] if len(parts) > 2 else ''}-videos"
+               if run.name.startswith("piles-rust-") else data / "outputs" / f"{run.name}-videos")
         acc_path = run / "accepted.json"
         if not acc_path.exists():
             continue

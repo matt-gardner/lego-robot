@@ -23,6 +23,17 @@ def make(tmp_path, accepted, videos, rejected=()):
     return out / "locators.json"
 
 
+def test_diagnostic_triage_runs_under_outputs_are_reconciled(tmp_path):
+    run = tmp_path / "outputs/pile-triage-f1-ecb9252-v26"
+    run.mkdir(parents=True)
+    (run / "accepted.json").write_text(json.dumps({"accepted": [{"pile": "seed_00500/pile_0001"}]}))
+    (tmp_path / "lego-canonical").mkdir()
+    (tmp_path / "outputs/pile-triage-f1-ecb9252-v26-videos").mkdir()          # own output folder is not a run
+    report = module().reconcile(tmp_path)
+    assert list(report) == ["pile-triage-f1-ecb9252-v26"]
+    assert report["pile-triage-f1-ecb9252-v26"]["todo"] == [str(run / "seed_00500/pile_0001")]
+
+
 def test_new_run_without_output_folder_lists_all_accepted(tmp_path):
     run = tmp_path / "lego-canonical/piles-rust-v10-066-list23"
     run.mkdir(parents=True)
