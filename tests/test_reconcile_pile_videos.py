@@ -23,6 +23,14 @@ def make(tmp_path, accepted, videos, rejected=()):
     return out / "locators.json"
 
 
+def test_new_run_without_output_folder_lists_all_accepted(tmp_path):
+    run = tmp_path / "lego-canonical/piles-rust-v10-066-list23"
+    run.mkdir(parents=True)
+    (run / "accepted.json").write_text(json.dumps({"accepted": [{"pile": "seed_00301/pile_0001"}]}))
+    report = module().reconcile(tmp_path)["piles-rust-v10-066-list23"]
+    assert report["todo"] == [str(run / "seed_00301/pile_0001")]
+
+
 def test_todo_lists_unrendered_accepted_seed_piles(tmp_path):
     make(tmp_path, ["seed_00200/pile_0001", "seed_00201/pile_0001"], ["seed_00200_pile_0001"])
     report = module().reconcile(tmp_path)["piles-rust-v9-066"]

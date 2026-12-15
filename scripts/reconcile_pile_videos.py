@@ -33,12 +33,14 @@ def reconcile(data: Path, only=(), apply=False, force=False) -> dict:
         parts = run.name.split("-")
         out = data / "outputs" / f"piles-rust-{parts[2] if len(parts) > 2 else ''}-videos"
         acc_path = run / "accepted.json"
-        if not acc_path.exists() or not (out / "locators.json").exists():
+        if not acc_path.exists():
             continue
         acc = json.loads(acc_path.read_text())
         accepted = {_key(a["pile"]) for a in acc["accepted"]}
         rejected = {_key(a["pile"]): a for a in acc.get("rejected_ejection", [])}
-        loc = json.loads((out / "locators.json").read_text())
+        loc_path = out / "locators.json"
+        # A new run has no output folder yet: everything accepted is TODO.
+        loc = json.loads(loc_path.read_text()) if loc_path.exists() else {"videos": []}
         done = {v["pile_id"] for v in loc["videos"]}
         entry = {"todo": [], "withdraw": [], "skipped": None}
         if not accepted and not force:
