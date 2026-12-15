@@ -1439,6 +1439,34 @@ fn advance_scene(
                     }
                     continue;
                 }
+                // Coincident witnesses make the rows rank deficient: PGS then
+                // redistributes one load among them arbitrarily (s419: parry
+                // clipped a tile skirt edge across the sub-0.3 mm fillet facets
+                // of 6970's rounded hull corner, 6 rows within 2 um; one
+                // redistribution dropped the pair's support 620 -> 250 in a
+                // tick and the tile ratcheted). Merge witnesses closer than
+                // 10 um on both bodies, keeping the deeper one and summing
+                // the warm start.
+                let mut k = 0;
+                while k < m.points.len() {
+                    let mut j = k + 1;
+                    while j < m.points.len() {
+                        let (pk, pj) = (&m.points[k], &m.points[j]);
+                        if (pj.local_p1 - pk.local_p1).norm_squared() < 1e-4
+                            && (pj.local_p2 - pk.local_p2).norm_squared() < 1e-4
+                        {
+                            let q = m.points.swap_remove(j);
+                            let data = m.points[k].data + q.data;
+                            if q.dist < m.points[k].dist {
+                                m.points[k] = q;
+                            }
+                            m.points[k].data = data;
+                        } else {
+                            j += 1;
+                        }
+                    }
+                    k += 1;
+                }
                 for (pi, p) in m.points.iter_mut().enumerate() {
                     let ahead = p.dist > 0.005;
                     // F1: every not-yet-touching witness inside the prediction
