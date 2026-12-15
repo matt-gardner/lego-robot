@@ -103,6 +103,22 @@ impl Pair {
         static_face_eligible: bool,
         prepared: Option<&crate::cold_static::GeometryCache>,
     ) {
+        self.update_with(first, second, relative, legacy_relative, static_face_eligible, prepared, 0.02)
+    }
+    /// F2: `prediction` exceeds 0.02 only when the pair can close by more
+    /// than that in one step; the general narrow phase then reports
+    /// not-yet-touching witnesses so they can act as speculative contacts.
+    #[allow(clippy::too_many_arguments)]
+    fn update_with(
+        &mut self,
+        first: &SharedShape,
+        second: &SharedShape,
+        relative: &Isometry3<f64>,
+        legacy_relative: &Isometry3<f32>,
+        static_face_eligible: bool,
+        prepared: Option<&crate::cold_static::GeometryCache>,
+        prediction: f32,
+    ) {
         if static_face_eligible {
             let old = if self.static_face_rows {
                 self.manifolds.as_slice()
@@ -131,7 +147,7 @@ impl Pair {
                 legacy_relative,
                 first.as_ref(),
                 second.as_ref(),
-                0.02,
+                prediction,
                 &mut self.manifolds,
                 &mut self.workspace,
             )
@@ -852,10 +868,31 @@ fn advance_scene(
     let mut corrections = vec![V::zeros(); poses.len()];
     let shape_at = |i| geometry.shape(i);
     let transforms: Vec<_> = poses.iter().map(|p| p.cast::<f32>()).collect();
+    // F2: worst-case surface travel this step (mm), including this step's
+    // gravity. Bodies slower than the fixed 0.02 mm prediction keep the
+    // exact pre-F2 path, as do legacy (non-catalog) scenes.
+    let speculative = !geometry.parts.is_empty();
+    let sweep: Vec<f32> = transforms
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            if i == 0 || !speculative {
+                return 0.;
+            }
+            let aabb = shape_at(i).compute_aabb(p);
+            let com = (poses[i] * geometry.center(i)).cast::<f32>();
+            let reach = aabb.half_extents().norm() + (aabb.center() - com).norm();
+            let v = bodies[i].velocity + gravity * dt;
+            ((v.norm() + bodies[i].spin.norm() * reach as f64) * dt) as f32
+        })
+        .collect();
     let bounds: Vec<_> = transforms
         .iter()
         .enumerate()
-        .map(|(i, p)| shape_at(i).compute_aabb(p).loosened(0.01))
+        .map(|(i, p)| {
+            let aabb = shape_at(i).compute_aabb(p);
+            if sweep[i] > 0.02 { aabb.loosened(sweep[i]) } else { aabb.loosened(0.01) }
+        })
         .collect();
     cache.retain(|&(a, b), _| bounds[a].intersects(&bounds[b]));
     times[0] = timing.elapsed().as_secs_f64();
@@ -869,13 +906,16 @@ fn advance_scene(
             }
             let pair_clock = Instant::now();
             let pair = cache.entry((a, b)).or_default();
-            pair.update(
+            let reach = sweep[a] + sweep[b];
+            let prediction = if reach > 0.02 { reach } else { 0.02 };
+            pair.update_with(
                 shape_at(a),
                 shape_at(b),
                 &poses[a].inv_mul(&poses[b]),
                 &transforms[a].inv_mul(&transforms[b]),
                 a == 0 && !geometry.parts.is_empty(),
                 geometry.prepared(b),
+                prediction,
             );
             if !pair.static_face_rows
                 && (robot.as_ref().is_some_and(|(r, _)| !r.legacy)
@@ -900,7 +940,7 @@ fn advance_scene(
                 geometry.annuli(a),
                 geometry.annuli(b),
                 &transforms[a].inv_mul(&transforms[b]),
-                0.02,
+                prediction,
                 &mut pair.manifolds,
             );
             let mut deepest = 0.;
@@ -910,9 +950,14 @@ fn advance_scene(
                 let n =
                     (poses[a].rotation * (local.rotation * m.local_n1).cast::<f64>()).normalize();
                 for (pi, p) in m.points.iter_mut().enumerate() {
-                    if p.dist > 0.005 {
+                    let ahead = p.dist > 0.005;
+                    if ahead && (prediction <= 0.02 || pair.static_face_rows || p.dist > prediction) {
                         p.data = V::zeros();
                         continue;
+                    }
+                    if ahead {
+                        // Speculative: no warm start; may close gap/dt this step.
+                        p.data = V::zeros();
                     }
                     depth = depth.max(-p.dist);
                     if -p.dist > deepest {
@@ -929,6 +974,7 @@ fn advance_scene(
                         normal: n,
                         friction: geometry.friction(a).max(geometry.friction(b)),
                         impulse: p.data,
+                        bias: if ahead { f64::from(p.dist) / dt } else { 0. },
                     });
                     slots.push(((a, b), mi, pi));
                 }

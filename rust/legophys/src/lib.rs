@@ -139,6 +139,9 @@ pub struct Contact {
     pub normal: V,
     pub friction: f64,
     pub impulse: V,
+    /// Speculative closing allowance (gap / dt) for a not-yet-touching
+    /// witness; 0 for every touching contact, leaving its equation unchanged.
+    pub bias: f64,
 }
 
 impl Contact {
@@ -188,11 +191,11 @@ fn solve_with(
             let n = c.normal;
             let v = b[d].speed(s) - b[a].speed(r);
             let old = n.dot(&c.impulse);
-            let load = (old - n.dot(&v) * m).max(0.);
+            let load = (old - (n.dot(&v) + c.bias) * m).max(0.);
             let slip = v + k * n * (load - old);
             let trial = c.impulse - slip * (*t);
             let tangent = trial - n * n.dot(&trial);
-            let radius = c.friction * load;
+            let radius = if c.bias > 0. { 0. } else { c.friction * load };
             let next = n * load
                 + if tangent.norm_squared() > radius * radius {
                     tangent.normalize() * radius
@@ -217,6 +220,30 @@ fn solve_with(
 }
 
 #[test]
+fn speculative_bias_only_stops_overshoot() {
+    // F2: a contact 1 mm ahead with dt 2 ms allows closing at 500 mm/s.
+    for (incoming, expected) in [(-300., -300.), (-1500., -500.), (200., 200.)] {
+        let mut b = [
+            Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass: 0., inverse_inertia: M::zeros() },
+            Body { velocity: V::new(40., 0., incoming), spin: V::zeros(), inverse_mass: 1., inverse_inertia: M::identity() },
+        ];
+        let mut c = [Contact {
+            pair: [0, 1],
+            arms: [V::zeros(); 2],
+            normal: V::z(),
+            friction: 0.5,
+            impulse: V::zeros(),
+            bias: 1. / 0.002,
+        }];
+        solve(&mut b, &mut c, 64, 1e-12);
+        assert!((b[1].velocity.z - expected).abs() < 1e-9, "{incoming}: {}", b[1].velocity);
+        // No pull (non-negative load) and no friction before actual contact.
+        assert!(c[0].impulse.z >= 0.);
+        assert!(c[0].impulse.xy().norm() == 0.);
+    }
+}
+
+#[test]
 fn stick_slide_release() {
     let mut b = [
         Body {
@@ -238,6 +265,7 @@ fn stick_slide_release() {
         normal: V::z(),
         friction: 0.5,
         impulse: V::zeros(),
+        bias: 0.,
     }];
     for (incoming, expected) in [
         (V::new(0.2, 0., -1.), V::zeros()),
