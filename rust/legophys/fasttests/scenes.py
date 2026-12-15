@@ -183,6 +183,34 @@ def _():
                   stuck_gaps_m=stuck, gaps_m=gaps)
 
 
+@scene("crossed_walls_s10_report", ["overlap", "report_only", "catalog"])
+def _():
+    """REPORT-ONLY (B): 65552p01 wall spawned 12.5 mm through 2408p02's thin slab hull (s10_0005 t=5 on
+    0.6.8). Both bodies free on the real table, 2 s. Reports the pair's overlap; Lego-scale Rapier does not
+    resolve it either (B: 0.6.8 12.6 mm, Rapier 14.8 mm), so it cannot gate."""
+    import harvest_overlap as ho
+    spec = json.load(open(os.path.join(HERE, "states", "crossed_walls_s10_0005_t5.json")))
+    sc = Scene()
+    for p in spec["parts"]:
+        x = p["pose_xyzwxyz"]
+        sc.add(json.load(open(os.path.join(HERE, "parts", p["part_id"] + ".json"))), x[:3], x[3:])
+    w = sc.build()
+    o0 = ho.pair_overlap(w, 1, 2)
+    w.step(int(2.0 / DT))
+    o1 = ho.pair_overlap(w, 1, 2)
+    det = {"start_mm": o0}
+    try:
+        fr = oracles.rapier_run(sc, int(2.0 / DT), fixed=(), record_every=int(2.0 / DT))
+        sc2 = Scene()
+        for k, (m, x, q) in enumerate(sc.items):
+            bb = fr[-1]["bodies"][k]
+            sc2.add(m, bb[:3], bb[3:7])
+        det["rapier_2s_mm"] = ho.pair_overlap(sc2.build(), 1, 2)
+    except Exception as e:
+        det["rapier_error"] = repr(e)[:200]
+    return result(True, o1, float("inf"), "mm pair overlap after 2 s (report-only)", **det)
+
+
 @scene("incline_slide_35deg", ["friction", "analytic", "rapier"])
 def _():
     return incline_slide(math.radians(35), 0.03)

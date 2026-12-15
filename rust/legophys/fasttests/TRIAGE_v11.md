@@ -47,3 +47,44 @@ R1/RI are uninformative: 1-substep Rapier is unstable on whole piles (pile-media
 | seed_00416/failed_attempt_s416_0001 | 4345a | SOLVER | 0.149 | 0.188 | 0.067 | 0.082 | 7.639 | 7.413 |
 | seed_00401/failed_attempt_s401_0001 | 3846 | SOLVER | 0.178 | 0.160 | 0.064 | 0.075 | 0.501 | 1.920 |
 | seed_00426/failed_attempt_s426_0001 | 3068bp0k | SOLVER/FRICTION | 0.246 | 0.288 | 0.035 | 1.558 | 1.493 | 1.585 |
+
+## Pass 3: mid-settle (tick 12000, warm restore of the data helper's same-build snapshots, 0.6.7)
+
+Worst mover in the 2nd second of a 2 s continuation; Rapier (Lego scale) runs the whole pile from the same poses and velocities.
+
+| class | count |
+|---|---|
+| PHYSICAL | 12 |
+| SOLVER | 7 |
+| SETTLED | 7 |
+| SOLVER_FRICTION | 1 |
+
+| seed | mover | class | L | R | RC | L median | R median |
+|---|---|---|---|---|---|---|---|
+| seed_00400 | 3846p4g | PHYSICAL | 10.410 | 11.016 | 11.918 | 0.085 | 0.187 |
+| seed_00424 | 3070bptr | PHYSICAL | 1.876 | 1.689 | 10.107 | 0.043 | 0.199 |
+| seed_00435 | 2431pzc | PHYSICAL | 1.679 | 1.190 | 0.406 | 0.060 | 0.157 |
+| seed_00431 | 3068bph1 | PHYSICAL | 0.747 | 0.638 | 0.293 | 0.031 | 0.068 |
+| seed_00433 | 3010p14 | PHYSICAL | 0.539 | 0.280 | 0.444 | 0.040 | 0.341 |
+| seed_00414 | 49311ps0 | PHYSICAL | 0.357 | 5.652 | 1.735 | 0.055 | 0.117 |
+| seed_00420 | 87079px8 | PHYSICAL | 0.233 | 0.921 | 0.741 | 0.067 | 0.873 |
+| seed_00406 | 14395 | PHYSICAL | 0.199 | 0.269 | 0.478 | 0.016 | 0.059 |
+| seed_00423 | 3069bpf2 | PHYSICAL | 0.192 | 0.183 | 0.140 | 0.014 | 0.063 |
+| seed_00404 | 35480 | PHYSICAL | 0.163 | 0.566 | 0.546 | 0.003 | 0.055 |
+| seed_00429 | 6213p02 | PHYSICAL | 0.144 | 2.706 | 1.343 | 0.045 | 1.195 |
+| seed_00438 | 3846p4e | PHYSICAL | 0.136 | 1.090 | 0.715 | 0.007 | 0.079 |
+| seed_00408 | 3005pf2 | SETTLED | 0.097 | 0.390 | 0.571 | 0.009 | 0.017 |
+| seed_00432 | 87079p0b | SETTLED | 0.094 | 0.129 | 0.382 | 0.001 | 0.211 |
+| seed_00410 | 5850 | SETTLED | 0.092 | 0.061 | 0.015 | 0.017 | 0.030 |
+| seed_00402 | 6178p02 | SETTLED | 0.056 | 0.711 | 1.087 | 0.003 | 0.061 |
+| seed_00409 | 51739 | SETTLED | 0.047 | 0.003 | 0.017 | 0.002 | 0.011 |
+| seed_00434 | 3004pz8 | SETTLED | 0.025 | 0.565 | 0.782 | 0.002 | 0.053 |
+| seed_00412 | 2431pk1 | SETTLED | 0.025 | 0.076 | 0.150 | 0.002 | 0.029 |
+| seed_00419 | 4162p0a | SOLVER | 4.008 | 0.055 | 0.105 | 0.275 | 0.214 |
+| seed_00401 | 24299p01 | SOLVER | 3.853 | 0.355 | 0.215 | 0.028 | 0.081 |
+| seed_00430 | u8003d | SOLVER | 0.878 | 0.061 | 0.050 | 0.098 | 0.056 |
+| seed_00426 | 3004p12 | SOLVER | 0.852 | 0.029 | 0.051 | 0.048 | 0.170 |
+| seed_00405 | 3010pzl | SOLVER | 0.234 | 0.005 | 0.022 | 0.010 | 0.006 |
+| seed_00416 | 6636p08 | SOLVER | 0.114 | 0.076 | 0.081 | 0.011 | 0.031 |
+| seed_00418 | 825ap06 | SOLVER | 0.109 | 0.078 | 0.078 | 0.006 | 0.074 |
+| seed_00427 | 3070bpf3 | SOLVER_FRICTION | 1.848 | 0.265 | 1.362 | 0.960 | 0.118 |

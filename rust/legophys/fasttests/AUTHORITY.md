@@ -8,6 +8,7 @@ What each verdict rests on: **analytic** (closed form / exact LP), **rapier-held
 | incline_stick_088cone | analytic | Cube on slope needing 0.88 of the cone (the M1 utilisation level): must stick. |
 | incline_stick_095cone | analytic | Cube on slope needing 0.95 of the cone: must stick. |
 | incline_slide_gap_sweep | analytic | Cube on a 35° slope (μ 0.5 -> must slide, a = g(sinθ-μcosθ)) started at normal gaps 0, 1 nm, 4.9-6.9 nm, 1 µm, 10 µm and -1 µm (penetration). Analytically every case slides. 0.6.5-0.6.7 and simpf freeze the cube COMPLETE |
+| crossed_walls_s10_report | report-only | REPORT-ONLY (B): 65552p01 wall spawned 12.5 mm through 2408p02's thin slab hull (s10_0005 t=5 on 0.6.8). Both bodies free on the real table, 2 s. Reports the pair's overlap; Lego-scale Rapier does not resolve it either ( |
 | incline_slide_35deg | analytic |  |
 | incline_slide_30deg | analytic |  |
 | drop_cube_50mm | analytic |  |
