@@ -98,3 +98,57 @@ Worst mover in the 2nd second of a 2 s continuation; Rapier (Lego scale) runs th
 | seed_00439 | 3009pk2 | PHYSICAL | 0.231 | 1.125 | 0.731 |
 
 Pass 3 totals including the addendum (30 piles): PHYSICAL 15, SOLVER 7, SOLVER_FRICTION 1, SETTLED 7.
+
+## Static-equilibrium LP on the PHYSICAL movers (`static_lp_multi.py`)
+
+This is a second oracle, because Rapier is soft and can creep. It extends A's `static_lp.py` to a neighbourhood of free bodies:
+- **Free set:** the mover plus every body within DEPTH contact hops. DEPTH 1 and 2 were both run.
+- **Fixed:** the outer ring and the table.
+- **Contact rows:** every solver-eligible row (`cached_pile_contact_geometry`) after restoring the snapshot on its own build (0.6.7) and stepping 1 tick.
+- **Friction:** μ = max of the two catalog frictions; the table uses μ = 1. The cone is an inner 16-facet polygon.
+- **Search:** bisection on the uniform cone fraction s.
+
+Rule: if s_min < 0.9, the case moves to SOLVER; otherwise it stays PHYSICAL. Snapshots:
+- Pass 2: the end `world.snapshot`.
+- Pass 3: `tick12000.snapshot`.
+
+Raw rows: `staticlp_v11.jsonl` (d1, d2 and controls).
+
+| case | mover | s_min d1 | s_min d2 (free bodies) | verdict (d2) |
+|---|---|---|---|---|
+| p2 s437 | 3622p01 | 0.12 | 0.73 (16) | SOLVER |
+| p2 s418 | 3009ptl | 0.59 | 0.71 (8) | SOLVER |
+| p2 s420 | 3001pt2 | 0.58 | timeout | unresolved (SOLVER at d1) |
+| p2 s408 | 3005pf2 | infeasible | infeasible, even at μ×50 | PHYSICAL |
+| p2 s400 | 3008p0c | infeasible | infeasible, even at μ×50 | PHYSICAL |
+| p2 s431 | 3068bpg7 | 0.15 | 0.78 (14) | SOLVER |
+| p2 s436 | 43723a | 0.78 | 0.78 (12) | SOLVER |
+| p2 s439 | 3070bptp | 0.38 | 0.56 (18) | SOLVER |
+| p2 s429 | 3005pv0 | 0.20 | 0.69 (25) | SOLVER |
+| p2 s435 | 87994 | infeasible | infeasible (feasible at μ×50) | PHYSICAL |
+| p3 s400 | 3846p4g | 0.46 | infeasible | PHYSICAL |
+| p3 s414 | 49311ps0 | 0.60 | 0.74 (37) | SOLVER |
+| p3 s431 | 3068bph1 | 0.76 | 0.95 (36) | PHYSICAL |
+| p3 s404 | 35480 | 0.65 | 0.82 (23) | SOLVER |
+| p3 s433 | 3010p14 | 0.27 | 0.27 (9) | SOLVER |
+| p3 s420 | 87079px8 | 0.29 | 0.61 (24) | SOLVER |
+| p3 s406 | 14395 | 0.52 | 0.69 (33) | SOLVER |
+| p3 s423 | 3069bpf2 | 0.82 | 0.84 (19) | SOLVER |
+| p3 s435 | 2431pzc | infeasible | infeasible (feasible at μ×50) | PHYSICAL |
+| p3 s424 | 3070bptr | infeasible | infeasible, even at μ×50 | PHYSICAL |
+| p3 s438 | 3846p4e | 0.61 | 0.65 (8) | SOLVER |
+| p3 s429 | 6213p02 | 0.44 | 0.76 (24) | SOLVER |
+| p3 s436 | 43723a | infeasible | infeasible (feasible at μ×50) | PHYSICAL |
+| p3 s437 | 24307p01 | 0.86 | 0.86 (16) | SOLVER |
+| p3 s439 | 3009pk2 | 0.68 | 0.68 (28) | SOLVER |
+
+**Reclassification at depth 2** (the more conservative setting; s_min rises as the free set grows):
+- **Pass 2 (10 cases):** 6 move to SOLVER, 3 stay PHYSICAL, and s420 is unresolved because the solve timed out (d1 0.58).
+- **Pass 3 (15 cases):** 10 move to SOLVER and 5 stay PHYSICAL.
+- **Revised Pass 3 totals:** SOLVER 17, SOLVER_FRICTION 1, PHYSICAL 5, SETTLED 7.
+
+**Caveats:**
+- **Rigid-body LP.** The LP is statically indeterminate: any force split that balances the loads is allowed, and deformation compatibility is not imposed. Feasibility shows that a static solution *exists*. It does not show that a solver will reach that solution from the current velocities.
+- **Fixed ring.** The fixed outer ring can supply any reaction force. That is why s_min rises from d1 to d2, and some cases may cross 0.9 at d3.
+- **Controls barely separate.** Controls were run on 40 non-PHYSICAL movers: NOREPRO, SUBSTEP, SOLVER and SETTLED. Nearly all are feasible, with s 0.0–0.81, the same range as the PHYSICAL cases. So the LP rules cases *in* (an equilibrium exists). It does not rank how unstable a case is.
+- **Infeasibility is weaker evidence than feasibility.** One SETTLED control (p3 s408) is infeasible even at μ×50, which means its row set is missing a support. Treat the "infeasible, even at μ×50" verdicts (p2 s408, p2 s400, p3 s424) as missing contact rows at the snapshot, not as proven instability.
