@@ -18,6 +18,9 @@ import legophys
 import legophys._native
 
 TABLE_Z = -.003
+import os as _os
+SNAP_TICKS = sorted(int(t) for t in _os.environ.get("PILE_SNAPSHOT_TICKS", "").split(",") if t)
+SNAP_DIR = Path(_os.environ.get("PILE_SNAPSHOT_DIR", "."))
 LAST = {}
 DROP_GAP = .005  # spawn 5 mm above the local surface under each part's footprint
 BATCH_SETTLE_S = .6
@@ -118,7 +121,15 @@ class Recorder:
         done = 0
         while done < ticks:
             n = min(self.every, ticks - done)
-            self.w.step(n)
+            nxt = [t for t in SNAP_TICKS if self.w.tick < t <= self.w.tick + n]
+            if nxt:  # split the chunk so a diagnostic snapshot lands on an exact tick
+                k = nxt[0] - self.w.tick
+                self.w.step(k)
+                (SNAP_DIR / f"tick{self.w.tick}.snapshot").write_bytes(bytes(self.w.save()))
+                if n - k:
+                    self.w.step(n - k)
+            else:
+                self.w.step(n)
             done += n
             if n == self.every:
                 self.snap()
