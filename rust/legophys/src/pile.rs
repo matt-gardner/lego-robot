@@ -389,6 +389,7 @@ mod checks {
                     &mut poses,
                     &mut bodies,
                     &mut cache,
+                    None,
                     0.002,
                     gravity,
                     None,
@@ -429,9 +430,10 @@ mod checks {
         bodies[1].spin = V::y() * spin;
         let mut cache = BTreeMap::new();
         let gravity = 9810. * V::new(angle.sin(), 0., -angle.cos());
+        let mut rest: Option<Vec<u32>> = None;
         for _ in 0..steps {
             let geometry = Geometry { table: &table, shape: &shape, annuli: &annuli, center: mass.local_com.cast(), inertia, parts: &parts };
-            advance_scene(&geometry, &mut poses, &mut bodies, &mut cache, 0.002, gravity, None);
+            advance_scene(&geometry, &mut poses, &mut bodies, &mut cache, rest.as_mut(), 0.002, gravity, None);
         }
         (poses[1].translation.x, bodies[1].velocity.norm(), bodies[1].spin.norm())
     }
@@ -461,6 +463,86 @@ mod checks {
         let (xs, ..) = rolling_trial(boxed, solid, 5., 40f64.to_radians(), 0., 0., mu, 500);
         println!("T2 cylinder {x} tube {xt} box50 {xb} box40 {xs} mm");
         assert!(x > 20. && xt > 20. && xb > 20. && xs.abs() < 0.01);
+    }
+
+    /// 0.6.5 sleeping guard: sleeping must not freeze a body out of
+    /// equilibrium. Box (friction 1) on a slope given by gravity tilt.
+    fn sleep_trial(angle: f64, sleep: bool, steps: usize) -> (f64, u32) {
+        let table = SharedShape::cuboid(2000., 2000., 10.);
+        let shape = SharedShape::compound(vec![(Isometry3::identity(), SharedShape::cuboid(16., 8., 5.))]);
+        let mass = shape.mass_properties(1.);
+        let inertia = (mass.reconstruct_inverse_inertia_matrix() * mass.mass()).cast::<f64>();
+        let parts = vec![Part {
+            shape: shape.clone(), annuli: crate::collision::Annuli::new(), center: mass.local_com.cast(),
+            inverse_inertia: inertia, friction: 1., rolling_resistance: 0.01, narrow_geometry: Default::default(),
+        }];
+        let mut poses = vec![Isometry3::translation(0., 0., -10.), Isometry3::translation(0., 0., 5.)];
+        let mut bodies: Vec<_> = [0., 1.]
+            .map(|inverse_mass| Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass, inverse_inertia: M::zeros() })
+            .into();
+        let mut cache = BTreeMap::new();
+        let mut rest = Vec::new();
+        let gravity = 9810. * V::new(angle.sin(), 0., -angle.cos());
+        let mut slept = 0;
+        for _ in 0..steps {
+            let geometry = Geometry { table: &table, shape: &shape, annuli: &crate::collision::SOLID, center: mass.local_com.cast(), inertia, parts: &parts };
+            advance_scene(&geometry, &mut poses, &mut bodies, &mut cache, if sleep { Some(&mut rest) } else { None }, 0.002, gravity, None);
+            slept = slept.max(rest.get(1).copied().unwrap_or(0));
+        }
+        (poses[1].translation.x, slept)
+    }
+
+    #[test]
+    fn sleeping_freezes_equilibrium_but_never_a_creeping_body() {
+        // Equilibrium on 30 degrees: sleeps and stays put.
+        let (x, slept) = sleep_trial(30f64.to_radians(), true, 1500);
+        assert!(slept >= crate::islands::SLEEP_TICKS && x.abs() < 0.01, "equilibrium x {x} slept {slept}");
+        // Net acceleration ~5 mm/s^2 just past the 45-degree friction angle.
+        let creep = 45f64.to_radians() + (5. / 9810. / 2f64.sqrt()).asin();
+        let (free, _) = sleep_trial(creep, false, 2500);
+        let (with_sleep, _) = sleep_trial(creep, true, 2500);
+        println!("creep 5 s: no-sleep {free} mm, sleep {with_sleep} mm");
+        assert!(free > 10. && with_sleep > 0.9 * free, "creep frozen: {with_sleep} vs {free}");
+    }
+
+    #[test]
+    fn sleeping_body_wakes_on_new_contact() {
+        let table = SharedShape::cuboid(2000., 2000., 10.);
+        let shape = SharedShape::compound(vec![(Isometry3::identity(), SharedShape::cuboid(16., 8., 5.))]);
+        let mass = shape.mass_properties(1.);
+        let inertia = (mass.reconstruct_inverse_inertia_matrix() * mass.mass()).cast::<f64>();
+        let mk = || Part {
+            shape: shape.clone(), annuli: crate::collision::Annuli::new(), center: mass.local_com.cast(),
+            inverse_inertia: inertia, friction: 0.5, rolling_resistance: 0.01, narrow_geometry: Default::default(),
+        };
+        let parts = vec![mk(), mk()];
+        let mut poses = vec![Isometry3::translation(0., 0., -10.), Isometry3::translation(0., 0., 5.)];
+        let mut bodies: Vec<_> = [0., 1.]
+            .map(|inverse_mass| Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass, inverse_inertia: M::zeros() })
+            .into();
+        let mut cache = BTreeMap::new();
+        let mut rest = Vec::new();
+        let g = V::new(0., 0., -9810.);
+        let step = |poses: &mut Vec<Isometry3<f64>>, bodies: &mut Vec<Body>, cache: &mut BTreeMap<(usize, usize), Pair>, rest: &mut Vec<u32>| {
+            let geometry = Geometry { table: &table, shape: &shape, annuli: &crate::collision::SOLID, center: mass.local_com.cast(), inertia, parts: &parts };
+            advance_scene(&geometry, poses, bodies, cache, Some(rest), 0.002, g, None);
+        };
+        for _ in 0..300 { step(&mut poses, &mut bodies, &mut cache, &mut rest); }
+        assert!(rest[1] >= crate::islands::SLEEP_TICKS, "lone box must fall asleep: {}", rest[1]);
+        let z_asleep = poses[1].translation.z;
+        // drop a second box onto it from 20 mm
+        poses.push(Isometry3::translation(0., 0., 30.));
+        bodies.push(Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass: 1., inverse_inertia: M::zeros() });
+        let (mut woke, mut loaded) = (false, false);
+        for _ in 0..200 {
+            step(&mut poses, &mut bodies, &mut cache, &mut rest);
+            woke |= rest[1] < crate::islands::SLEEP_TICKS;
+            loaded |= cache.get(&(1, 2)).map_or(false, |p| p.manifolds.iter().any(|m| !m.points.is_empty()));
+        }
+        assert!(woke && loaded, "bottom box must wake when the top box arrives (woke {woke}, contact {loaded})");
+        // and both rest on the table, stacked, without interpenetration drift
+        assert!((poses[1].translation.z - z_asleep).abs() < 0.05, "bottom moved {}", poses[1].translation.z - z_asleep);
+        assert!((poses[2].translation.z - (z_asleep + 10.)).abs() < 0.1, "top at {}", poses[2].translation.z);
     }
 
     fn trial(x: f64, z: f64, angle: f64, steps: usize) -> (Isometry3<f64>, f64) {
@@ -985,6 +1067,7 @@ fn advance(
         poses,
         bodies,
         cache,
+        None,
         dt,
         gravity,
         robot,
@@ -995,6 +1078,7 @@ fn advance_scene(
     poses: &mut [Isometry3<f64>],
     bodies: &mut [Body],
     cache: &mut BTreeMap<(usize, usize), Pair>,
+    rest: Option<&mut Vec<u32>>,
     dt: f64,
     gravity: V,
     robot: Option<(&mut arm::coupled::Robot, f64)>,
@@ -1037,12 +1121,87 @@ fn advance_scene(
         })
         .collect();
     cache.retain(|&(a, b), _| bounds[a].intersects(&bounds[b]));
+    // 0.6.5 sleeping (catalog piles without a robot). A sleeping body keeps
+    // its pose, has zero velocity, skips gravity, and acts as static in any
+    // pair with an awake body. It wakes when a moving awake body's AABB
+    // reaches it (transitively within the step).
+    // 0.6.5 sleeping is OPT-IN (World.configure_sleeping); acceptance and
+    // generation run with it off, so sleeping can never make a pile pass.
+    let mut no_rest = Vec::new();
+    let sleeping = speculative && robot.is_none() && rest.is_some();
+    let rest: &mut Vec<u32> = match rest {
+        Some(r) => r,
+        None => &mut no_rest,
+    };
+    if sleeping {
+        rest.resize(poses.len(), 0);
+    }
+    let mut asleep: Vec<bool> = vec![false; poses.len()];
+    if sleeping {
+        // Island-level sleeping: bodies joined by any cached contact witness
+        // (table excluded) or by AABB proximity to a not-yet-resting body
+        // sleep or wake together, so a woken body is never squeezed between
+        // the table and frozen bodies resting on it.
+        let mut parent: Vec<usize> = (0..poses.len()).collect();
+        fn root(p: &mut [usize], mut i: usize) -> usize {
+            while p[i] != i { p[i] = p[p[i]]; i = p[i]; }
+            i
+        }
+        for (&(a, b), pair) in cache.iter() {
+            if a != 0 && pair.manifolds.iter().any(|m| !m.points.is_empty()) {
+                let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
+                parent[ra.max(rb)] = ra.min(rb);
+            }
+        }
+        for j in 1..poses.len() {
+            if rest[j] < crate::islands::SLEEP_TICKS {
+                for i in 1..poses.len() {
+                    if i != j && bounds[i].intersects(&bounds[j]) {
+                        let (ri, rj) = (root(&mut parent, i), root(&mut parent, j));
+                        parent[ri.max(rj)] = ri.min(rj);
+                    }
+                }
+            }
+        }
+        let mut island_rests = vec![true; poses.len()];
+        for i in 1..poses.len() {
+            if rest[i] < crate::islands::SLEEP_TICKS {
+                let r = root(&mut parent, i);
+                island_rests[r] = false;
+            }
+        }
+        for i in 1..poses.len() {
+            let r = root(&mut parent, i);
+            asleep[i] = island_rests[r];
+            if !asleep[i] && rest[i] >= crate::islands::SLEEP_TICKS {
+                // Woken by a non-resting island member (new contact or
+                // proximity): must re-qualify for the full SLEEP_TICKS.
+                rest[i] = 0;
+            }
+        }
+    }
+    let saved_mass: Vec<f64> = bodies.iter().map(|b| b.inverse_mass).collect();
+    for i in 1..poses.len() {
+        if asleep[i] {
+            bodies[i].inverse_mass = 0.;
+            bodies[i].velocity = V::zeros();
+            bodies[i].spin = V::zeros();
+        }
+    }
     times[0] = timing.elapsed().as_secs_f64();
     for b in 1..poses.len() {
-        bodies[b].velocity += gravity * dt;
-        let rot = poses[b].rotation.to_rotation_matrix();
-        bodies[b].inverse_inertia = rot * geometry.inertia(b) * rot.inverse();
+        if asleep[b] {
+            bodies[b].inverse_inertia = M::zeros();
+        } else {
+            bodies[b].velocity += gravity * dt;
+            let rot = poses[b].rotation.to_rotation_matrix();
+            bodies[b].inverse_inertia = rot * geometry.inertia(b) * rot.inverse();
+        }
         for a in 0..b {
+            if asleep[b] && (a == 0 || asleep[a]) {
+                // Sleeping pairs keep their cached manifolds untouched.
+                continue;
+            }
             if !bounds[a].intersects(&bounds[b]) {
                 continue;
             }
@@ -1355,19 +1514,42 @@ fn advance_scene(
         } else {
             24
         };
-        // 0.6.5 rolling resistance: catalog piles only, one hook. Scenes
-        // without catalog parts or loaded rows keep the exact prior call.
-        let mut rolling = if geometry.parts.is_empty() {
-            Vec::new()
+        // 0.6.5 perf (sleeping only): solve each contact island (connected
+        // through dynamic bodies only; the static table never joins islands)
+        // on its own, so a converged island stops at the residual test
+        // instead of running the global cap for one unconverged island
+        // elsewhere. Same budget and tolerance per island. With sleeping off
+        // the exact 0.6.6 global call below is kept (bit-identical).
+        if sleeping {
+            for island in crate::islands::partition(bodies.len(), &contacts, |i| i == 0 || asleep[i]) {
+                let mut local: Vec<Contact> = island.iter().map(|&i| contacts[i].clone()).collect();
+                let mut rolling = crate::rolling::rows(&local, |a, b| {
+                    geometry.rolling_resistance(a).max(geometry.rolling_resistance(b))
+                });
+                if rolling.is_empty() {
+                    solve(bodies, &mut local, limit, 1e-6);
+                } else {
+                    solve_with(bodies, &mut local, limit, 1e-6, true, |b| crate::rolling::sweep(&mut rolling, b));
+                }
+                for (&i, c) in island.iter().zip(local) {
+                    contacts[i].impulse = c.impulse;
+                }
+            }
         } else {
-            crate::rolling::rows(&contacts, |a, b| {
-                geometry.rolling_resistance(a).max(geometry.rolling_resistance(b))
-            })
-        };
-        if rolling.is_empty() {
-            solve(bodies, &mut contacts, limit, 1e-6);
-        } else {
-            solve_with(bodies, &mut contacts, limit, 1e-6, true, |b| crate::rolling::sweep(&mut rolling, b));
+            // 0.6.5 rolling resistance: catalog piles only, one hook. Scenes
+            // without catalog parts or loaded rows keep the exact prior call.
+            let mut rolling = if geometry.parts.is_empty() {
+                Vec::new()
+            } else {
+                crate::rolling::rows(&contacts, |a, b| {
+                    geometry.rolling_resistance(a).max(geometry.rolling_resistance(b))
+                })
+            };
+            if rolling.is_empty() {
+                solve(bodies, &mut contacts, limit, 1e-6);
+            } else {
+                solve_with(bodies, &mut contacts, limit, 1e-6, true, |b| crate::rolling::sweep(&mut rolling, b));
+            }
         }
     }
     for (c, (key, mi, pi)) in contacts.iter().zip(slots) {
@@ -1387,6 +1569,11 @@ fn advance_scene(
     #[cfg(all(test, feature="python"))]
     if let Some((r,_))=robot.as_ref(){r.passive_stage(stage::Event::DriftBegin,Some(poses),bodies,&(dt,&corrections));}
     for i in 1..poses.len() {
+        if asleep[i] {
+            // Sleeping: pose frozen; restore its real inverse mass/inertia.
+            bodies[i].inverse_mass = saved_mass[i];
+            continue;
+        }
         let center = geometry.center(i);
         if crate::impulse_ledger::active() && corrections[i] != V::zeros() {
             crate::impulse_ledger::pose("pile_preintegration_position_correction",
@@ -1403,6 +1590,23 @@ fn advance_scene(
             com.z.is_finite() && (com.z > -20. || !geometry.parts.is_empty()),
             "lost brick {i}"
         );
+    }
+    if sleeping {
+        // Rest counters after integration. Sleeping bodies keep counting and
+        // are re-validated every REVALIDATE_TICKS: the counter resets, the
+        // island wakes and must re-qualify against gravity and its supports.
+        for i in 1..poses.len() {
+            if asleep[i] {
+                rest[i] += 1;
+                if rest[i] >= crate::islands::SLEEP_TICKS + crate::islands::REVALIDATE_TICKS {
+                    rest[i] = 0;
+                }
+                continue;
+            }
+            let still = bodies[i].velocity.norm() < crate::islands::REST_SPEED
+                && bodies[i].spin.norm() < crate::islands::REST_SPIN;
+            rest[i] = if still { rest[i].saturating_add(1) } else { 0 };
+        }
     }
     #[cfg(all(test, feature="python"))]
     if let Some((r,_))=robot.as_ref(){r.passive_stage(stage::Event::DriftEnd,Some(poses),bodies,&dt);}
