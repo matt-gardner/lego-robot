@@ -343,7 +343,20 @@ class Source:
             ang = np.arctan2(perp @ e2, perp @ e1)
             bins = np.unique(np.round((ang+np.pi)/(2*np.pi)*16).astype(int) % 16)
             if len(bins) < 16:
-                continue
+                # partial coverage is fine when the cluster continues a native
+                # tube/pin of the same radius on the same axis (e.g. the part of an
+                # underside tube between stud4a's top and a valley roof, 3046)
+                cont_native = False
+                for s in prims:
+                    if s['kind'] not in ('annular_tube', 'cylinder'):
+                        continue
+                    radii = (s.get('radius_m'),) if s['kind'] == 'cylinder' else (s['outer_radius_m'], s['inner_radius_m'])
+                    R_ = _rot(s['pose']['quat']); c_ = np.asarray(s['pose']['xyz'])
+                    if any(rr is not None and abs(rr-cl[0]['r']) < 1e-9 for rr in radii) and abs(abs(R_[:, 2] @ ax)-1) < 1e-6 \
+                            and np.linalg.norm(np.cross(c_-base, ax)) < 1e-9:
+                        cont_native = True
+                if not cont_native:
+                    continue
             full.append({'r': cl[0]['r'], 'axis': ax, 'base': base, 'idx': idx, 'hmin': h.min(), 'hmax': h.max(),
                          'verts': v, 'h': h})
         used = set()
