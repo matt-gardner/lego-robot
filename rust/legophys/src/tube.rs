@@ -289,11 +289,16 @@ pub struct Tube {
 impl Tube {
     /// Local ring witnesses and outward normals against a finite box face.
     pub fn ring(&self, pose: &Isometry3<f32>, half: Vector3<f32>, margin: f32) -> Vec<Contact> {
+        // Reference face = the box face most aligned with the tube axis; the
+        // incident feature is the tube end ring. Gaps are measured along that
+        // face's normal, so the set is exact for any tilt as long as the ring
+        // points project inside the face (footprint test below); otherwise the
+        // contact is a box edge/vertex and the caller falls back. (Previously
+        // an |up| >= 0.9999 gate flipped a ~0.8 deg tilted skirt on a tube end
+        // between this producer and the GJK fallback every few ticks, moving
+        // the load point 0.33 mm: v26 s536 2431pt6 on 87079p0r.)
         let up = pose.rotation.inverse() * Vector3::y();
         let i = up.iamax();
-        if up[i].abs() < 0.9999 {
-            return Vec::new();
-        }
         let sign = pose.translation.y.signum();
         let mut axis = Vector3::zeros();
         axis[i] = up[i].signum() * sign;
@@ -306,6 +311,12 @@ impl Tube {
             return Vec::new();
         }
         let n = pose.rotation * axis;
+        // A penetrating ring point belongs to face i only if face i is its
+        // shallowest exit (point-wise SAT); otherwise a steeply tilted end
+        // reported side-face depths of 1.7-3.2 mm as face-i rows (s54).
+        let owns = |q: &Point3<f32>, gap: f32| {
+            gap >= 0. || (0..3).filter(|&j| j != i).all(|j| -gap <= half[j] - q[j].abs())
+        };
         let mut points = Vec::new();
         for k in 0..8 {
             let a = k as f32 * std::f32::consts::FRAC_PI_4;
@@ -317,8 +328,9 @@ impl Tube {
                 );
                 let mut q = pose.inverse_transform_point(&p);
                 let gap = -axis.dot(&q.coords) - half[i];
+                let owned = owns(&q, gap);
                 q[i] = -axis[i] * half[i];
-                if gap <= margin && (0..3).all(|j| q[j].abs() <= half[j] + 1e-6) {
+                if owned && gap <= margin && (0..3).all(|j| q[j].abs() <= half[j] + 1e-6) {
                     points.push(Contact::new(
                         p,
                         q,
@@ -328,6 +340,30 @@ impl Tube {
                     ));
                     break;
                 }
+            }
+        }
+        // Exact deepest outer-rim point toward a tilted face (max n.p on the
+        // rim); continuous with the samples as the tilt vanishes.
+        let tilt = Vector3::new(n.x, 0., n.z);
+        if tilt.norm() > 1e-6 {
+            let d = tilt.normalize() * self.outer.radius;
+            let p = Point3::new(d.x, sign * self.outer.half_height, d.z);
+            let mut q = pose.inverse_transform_point(&p);
+            let gap = -axis.dot(&q.coords) - half[i];
+            let owned = owns(&q, gap);
+            q[i] = -axis[i] * half[i];
+            if owned
+                && gap <= margin
+                && (0..3).all(|j| q[j].abs() <= half[j] + 1e-6)
+                && points.iter().all(|c: &Contact| (c.point1 - p).norm_squared() >= 0.01)
+            {
+                points.push(Contact::new(
+                    p,
+                    q,
+                    rapier3d::na::Unit::new_normalize(n),
+                    rapier3d::na::Unit::new_unchecked(-axis),
+                    gap,
+                ));
             }
         }
         points
@@ -860,6 +896,59 @@ fn seating_and_rims() {
             .len(),
         2
     );
+}
+
+#[cfg(test)]
+#[test]
+fn ring_is_continuous_across_small_face_tilts() {
+    // s536: a skirt face tilted ~0.8 deg on a tube end used to fall off the
+    // ring producer at |up| < 0.9999. The ring set must exist and vary
+    // continuously across that tilt, with the box-face normal, and include
+    // the exact deepest rim point.
+    let tube = Tube { outer: Cylinder::new(0.8, 3.2), bore: 2.4 };
+    let half = Vector3::new(6., 1., 6.);
+    let mut last: Option<(usize, f32)> = None;
+    for deg in [0.70f32, 0.79, 0.81, 0.82, 0.9] {
+        let a = deg.to_radians();
+        // Box centre above the tube end, face touching the deepest rim point.
+        let lift = 0.8 + 1. + 3.2 * a.tan() - 0.001;
+        let pose = Isometry3::new(Vector3::y() * lift, Vector3::x() * a);
+        let ring = tube.ring(&pose, half, 0.01);
+        assert!(!ring.is_empty(), "{deg} deg: no ring contacts");
+        let n = pose.rotation * -Vector3::y();
+        let deepest = ring.iter().map(|c| c.dist).fold(f32::INFINITY, f32::min);
+        for c in &ring {
+            assert!((*c.normal1 + n).norm() < 1e-4 || (*c.normal1 - n).norm() < 1e-4);
+            assert!((pose * c.point2 - c.point1 - *c.normal1 * c.dist).norm() < 1e-4, "witness consistency at {deg}");
+        }
+        if let Some((_, d)) = last {
+            assert!((deepest - d).abs() < 0.01, "deepest gap jumps {d} -> {deepest} at {deg} deg");
+        }
+        last = Some((ring.len(), deepest));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn ring_depths_never_exceed_the_solid_overlap() {
+    // s54: a steeply tilted box end reported 1.7-3.2 mm face-i depths for ring
+    // points that exit through a side face. No ring row may be deeper than
+    // the solid-cylinder vs box penetration.
+    use rapier3d::parry::shape::Cuboid;
+    let tube = Tube { outer: Cylinder::new(0.8, 3.2), bore: 2.4 };
+    let half = Vector3::new(1.0f32, 1.0, 4.0);
+    for deg in [0.5f32, 10., 25., 40.] {
+        for dx in [-2.8f32, 0., 2.8] {
+            let a = deg.to_radians();
+            let pose = Isometry3::new(Vector3::new(dx, 0.8 + 1. - 0.3, 0.), Vector3::z() * a);
+            let solid = rapier3d::parry::query::contact(
+                &Isometry3::identity(), &tube.outer, &pose, &Cuboid::new(half), 0.01).unwrap();
+            let bound = solid.map_or(0., |c| -c.dist);
+            for c in tube.ring(&pose, half, 0.01) {
+                assert!(-c.dist <= bound + 1e-3, "{deg} deg dx {dx}: ring depth {} > solid {bound}", -c.dist);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
