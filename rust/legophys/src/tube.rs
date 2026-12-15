@@ -144,56 +144,8 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
     if contacts.is_empty() && other_tube.is_none() {
         // Never reinterpret the empty bore as the outer-cylinder material.
         if let Some(support)=other.as_support_map() {contacts.extend(t.tilted_line(pose,support,margin));}
-        if let Some(c)=other.as_cuboid() {
-            if let Some(exact)=t.planar_wall(pose,c.half_extents,&contacts,margin) {contacts=exact;}
-        }
     }
     contacts
-}
-
-impl Tube {
-    /// Outer wall on a box face, exactly. The sampled cap search returns a
-    /// witness a few micrometres off the true support line (f32 GJK on a
-    /// curved support), which trails a rolling tube and leaves a gravity
-    /// torque. Snap the normal to the box face and place both end witnesses
-    /// analytically at axis point − r·n⊥, with depth from the face plane.
-    pub fn planar_wall(&self, pose: &Isometry3<f32>, half: Vector3<f32>, found: &[Contact], margin: f32) -> Option<Vec<Contact>> {
-        let first = found.first()?;
-        let n1 = *first.normal1;
-        let (i, d) = (0..3)
-            .map(|i| (i, (pose.rotation * Vector3::ith(i, 1.)).dot(&n1)))
-            .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))?;
-        if d.abs() < 0.999 {
-            return None;
-        }
-        let n = pose.rotation * Vector3::ith(i, d.signum());
-        let radial = Vector3::new(n.x, 0., n.z);
-        if n.y.abs() > 0.1 || radial.norm() < 1e-6 || first.point1.coords.dot(&radial) <= 0. {
-            return None; // end face or bore contact: keep the general producer
-        }
-        let u = radial.normalize();
-        let plane = n.dot(&pose.translation.vector) - half[i];
-        let mut out = Vec::new();
-        for s in [-1f32, 1.] {
-            let p = Point3::from(u * self.outer.radius + Vector3::y() * (s * self.outer.half_height));
-            let dist = plane - n.dot(&p.coords);
-            if dist > margin {
-                continue;
-            }
-            let q = pose.inverse_transform_point(&(p + n * dist));
-            if (0..3).any(|j| j != i && q[j].abs() > half[j] + 1e-4) {
-                continue;
-            }
-            out.push(Contact::new(
-                p,
-                q,
-                rapier3d::na::Unit::new_unchecked(n),
-                rapier3d::na::Unit::new_normalize(pose.rotation.inverse() * -n),
-                dist,
-            ));
-        }
-        (!out.is_empty()).then_some(out)
-    }
 }
 
 pub(crate) fn refine(
@@ -872,31 +824,4 @@ fn f3_tube_lying_on_table_wall() {
         rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::x() * std::f32::consts::FRAC_PI_2),
     );
     assert_eq!(tube.ring(&up, table.half_extents, 0.02).len(), 8);
-}
-
-#[cfg(test)]
-#[test]
-fn planar_wall_witness_is_exactly_below_axis() {
-    use rapier3d::parry::shape::Cuboid;
-    let tube = Tube { outer: Cylinder::new(156., 2.), bore: 1.2 };
-    let table = Cuboid::new(Vector3::new(400., 400., 10.));
-    for roll in [0.0f32, 0.37, 1.1, 2.9] {
-        for pen in [0.002f32, 0.005, 0.05] {
-            // Table below the tube in a rolled tube frame.
-            let rot = rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::y() * roll);
-            let pose = Isometry3::from_parts(
-                rapier3d::na::Translation3::from(rot * Vector3::new(0., 0., -(2. - pen) - 10.)),
-                rot,
-            );
-            let line = tube.tilted_line(&pose, &table, 0.02);
-            let exact = tube.planar_wall(&pose, table.half_extents, &line, 0.02).expect("wall");
-            assert_eq!(exact.len(), 2);
-            let down = rot * -Vector3::z();
-            for c in exact {
-                let off = c.point1.coords - Vector3::y() * c.point1.y - down * 2.;
-                assert!(off.norm() < 1e-5, "roll {roll}: offset {off:?}");
-                assert!((c.dist + pen).abs() < 1e-4, "{}", c.dist);
-            }
-        }
-    }
 }
