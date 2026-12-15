@@ -12,6 +12,7 @@ pub mod pile;
 mod rolling;
 pub mod settlement;
 mod static_manifold;
+mod soft;
 mod support_witness;
 pub mod tube;
 use rapier3d::na::{Matrix3, Vector3};
