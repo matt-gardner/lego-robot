@@ -1099,6 +1099,21 @@ mod squeeze_tests {
     }
 }
 
+/// Prototype knob: Rapier-style solver substeps for catalog piles without a
+/// robot (LEGOPHYS_SUBSTEPS, default 1 = unchanged path). Read once.
+fn substep_count() -> usize {
+    static K: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *K.get_or_init(|| {
+        std::env::var("LEGOPHYS_SUBSTEPS").ok().and_then(|s| s.parse().ok()).filter(|&k| k >= 1).unwrap_or(1)
+    })
+}
+
+/// Sweep cap per substep (LEGOPHYS_SUBSTEP_SWEEPS); None = ceil(limit / k).
+fn substep_sweeps() -> Option<usize> {
+    static S: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_SUBSTEP_SWEEPS").ok().and_then(|s| s.parse().ok()).filter(|&s| s >= 1))
+}
+
 fn advance_scene(
     geometry: &Geometry,
     poses: &mut [Isometry3<f64>],
@@ -1115,6 +1130,11 @@ fn advance_scene(
     let mut depth = 0f32;
     let mut contacts = Vec::new();
     let mut slots = Vec::new();
+    // Signed gap of each solver row at step start (substeps only).
+    let mut gaps: Vec<f64> = Vec::new();
+    // Substep motion (displacement, rotation) replacing the final explicit
+    // integration when LEGOPHYS_SUBSTEPS > 1 (catalog piles, no robot).
+    let mut substep_motion: Option<(Vec<V>, Vec<UnitQuaternion<f64>>)> = None;
     let mut corrections = vec![V::zeros(); poses.len()];
     let mut projections: Vec<(usize, usize, V, rapier3d::na::Point3<f64>)> = Vec::new();
     let shape_at = |i| geometry.shape(i);
@@ -1268,6 +1288,7 @@ fn advance_scene(
                         bias: if ahead { f64::from(p.dist) / dt } else { 0. },
                     });
                     slots.push(((a, b), mi, pi));
+                    gaps.push(f64::from(p.dist));
                 }
             }
             if speculative {
@@ -1307,6 +1328,7 @@ fn advance_scene(
         });
         contacts = order.iter().map(|&i| contacts[i].clone()).collect();
         slots = order.iter().map(|&i| slots[i]).collect();
+        gaps = order.iter().map(|&i| gaps[i]).collect();
     }
     let mut turns = vec![V::zeros(); poses.len()];
     if !projections.is_empty() {
@@ -1473,6 +1495,69 @@ fn advance_scene(
         } else {
             24
         };
+        let substeps = if speculative { substep_count() } else { 1 };
+        if substeps > 1 {
+            // Rapier-style substepping (num_solver_iterations = k): the
+            // manifolds of this step are reused, each row's gap is advanced
+            // linearly with the bodies' substep motion (as Rapier's solver
+            // contacts do), gravity is applied per substep, and positions are
+            // integrated after every substep. Sweep budget per substep:
+            // LEGOPHYS_SUBSTEP_SWEEPS (default ceil(limit / k), so the total
+            // cap is unchanged); same 1e-6 residual stop. Rows with gap
+            // > 0.005 are speculative (bias gap/h, no friction) exactly as at
+            // k = 1. Warm starts carry per-step totals and are split 1/k.
+            let k = substeps;
+            let h = dt / k as f64;
+            let per = substep_sweeps().unwrap_or((limit as usize).div_ceil(k));
+            let n = poses.len();
+            for b in 1..n {
+                bodies[b].velocity -= gravity * (dt - h);
+            }
+            let mut disp = vec![V::zeros(); n];
+            let mut turn = vec![V::zeros(); n];
+            let mut rot = vec![UnitQuaternion::identity(); n];
+            let mut total = vec![V::zeros(); contacts.len()];
+            for c in contacts.iter_mut() {
+                c.impulse /= k as f64;
+            }
+            for s in 0..k {
+                if s > 0 {
+                    for b in 1..n {
+                        bodies[b].velocity += gravity * h;
+                    }
+                }
+                for (c, g0) in contacts.iter_mut().zip(&gaps) {
+                    let [a, b] = c.pair;
+                    let moved = (disp[b] + turn[b].cross(&c.arms[1])) - (disp[a] + turn[a].cross(&c.arms[0]));
+                    let gap = g0 + c.normal.dot(&moved);
+                    c.bias = if gap > 0.005 { gap / h } else { 0. };
+                }
+                let mut rolling = if geometry.parts.is_empty() {
+                    Vec::new()
+                } else {
+                    crate::rolling::rows(&contacts, |a, b| {
+                        geometry.rolling_resistance(a).max(geometry.rolling_resistance(b))
+                    })
+                };
+                if rolling.is_empty() {
+                    solve(bodies, &mut contacts, per, 1e-6);
+                } else {
+                    solve_with(bodies, &mut contacts, per, 1e-6, true, |b| crate::rolling::sweep(&mut rolling, b));
+                }
+                for (t, c) in total.iter_mut().zip(&contacts) {
+                    *t += c.impulse;
+                }
+                for b in 1..n {
+                    disp[b] += bodies[b].velocity * h;
+                    turn[b] += bodies[b].spin * h;
+                    rot[b] = UnitQuaternion::from_scaled_axis(bodies[b].spin * h) * rot[b];
+                }
+            }
+            for (c, t) in contacts.iter_mut().zip(total) {
+                c.impulse = t;
+            }
+            substep_motion = Some((disp, rot));
+        } else {
         // 0.6.5 rolling resistance: catalog piles only, one hook. Scenes
         // without catalog parts or loaded rows keep the exact prior call.
         let mut rolling = if geometry.parts.is_empty() {
@@ -1486,6 +1571,7 @@ fn advance_scene(
             solve(bodies, &mut contacts, limit, 1e-6);
         } else {
             solve_with(bodies, &mut contacts, limit, 1e-6, true, |b| crate::rolling::sweep(&mut rolling, b));
+        }
         }
     }
     for (c, (key, mi, pi)) in contacts.iter().zip(slots) {
@@ -1510,9 +1596,12 @@ fn advance_scene(
             crate::impulse_ledger::pose("pile_preintegration_position_correction",
                 crate::impulse_ledger::Endpoint::body(i, None, false), corrections[i], V::zeros());
         }
-        let com = poses[i] * center + bodies[i].velocity * dt + corrections[i];
-        poses[i].rotation =
-            UnitQuaternion::from_scaled_axis(bodies[i].spin * dt) * poses[i].rotation;
+        let (step, spin) = match &substep_motion {
+            Some((disp, rot)) => (disp[i], rot[i]),
+            None => (bodies[i].velocity * dt, UnitQuaternion::from_scaled_axis(bodies[i].spin * dt)),
+        };
+        let com = poses[i] * center + step + corrections[i];
+        poses[i].rotation = spin * poses[i].rotation;
         if turns[i] != V::zeros() {
             poses[i].rotation = UnitQuaternion::from_scaled_axis(turns[i]) * poses[i].rotation;
         }
