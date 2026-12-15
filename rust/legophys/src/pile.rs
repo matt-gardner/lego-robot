@@ -990,7 +990,7 @@ fn advance_scene(
     let mut contacts = Vec::new();
     let mut slots = Vec::new();
     let mut corrections = vec![V::zeros(); poses.len()];
-    let mut projections: Vec<(usize, usize, V)> = Vec::new();
+    let mut projections: Vec<(usize, usize, V, rapier3d::na::Point3<f64>)> = Vec::new();
     let shape_at = |i| geometry.shape(i);
     let transforms: Vec<_> = poses.iter().map(|p| p.cast::<f32>()).collect();
     // F2: worst-case surface travel this step (mm), including this step's
@@ -1071,6 +1071,7 @@ fn advance_scene(
             );
             let mut deepest = 0.;
             let mut push = V::zeros();
+            let mut witness = rapier3d::na::Point3::origin();
             for (mi, m) in pair.manifolds.iter_mut().enumerate() {
                 let local = m.subshape_pos1.unwrap_or_default();
                 let n =
@@ -1093,8 +1094,15 @@ fn advance_scene(
                     if -p.dist > deepest {
                         deepest = -p.dist;
                         push = n * ((deepest as f64 - 0.005).clamp(0., 0.5) * 0.3);
+                        witness = poses[a] * (local * p.local_p1).cast::<f64>();
                     }
                     let point = poses[a] * (local * p.local_p1).cast::<f64>();
+                    if speculative && -p.dist > 0.005 {
+                        // F4: one projection row per penetrating witness, same
+                        // beta/slop/clamp, so face contacts project as a
+                        // translation and only genuine tilts rotate.
+                        projections.push((a, b, n * ((-p.dist as f64 - 0.005).clamp(0., 0.5) * 0.3), point));
+                    }
                     contacts.push(Contact {
                         pair: [a, b],
                         arms: [
@@ -1110,10 +1118,8 @@ fn advance_scene(
                 }
             }
             if speculative {
-                // F4: defer; resolved jointly below so load paths project.
-                if push != V::zeros() {
-                    projections.push((a, b, push));
-                }
+                // F4: rows were recorded per witness above.
+                let _ = witness;
             } else {
                 let shift = push / (bodies[b].inverse_mass + bodies[a].inverse_mass);
                 corrections[b] += shift * bodies[b].inverse_mass;
@@ -1128,26 +1134,42 @@ fn advance_scene(
     // share, so stacked load drives growing penetration. Project the same
     // per-pair targets sequentially, each pair seeing the corrections already
     // applied to its bodies (non-negative accumulated push per pair). An
-    // isolated pair receives exactly its former push.
+    // isolated pair receives its former push target, now shared between
+    // translation and rotation at the deepest witness (generalized mass), so
+    // a tilt is corrected instead of re-penetrating at alternate corners.
+    let mut turns = vec![V::zeros(); poses.len()];
     if !projections.is_empty() {
-        let mut applied = vec![0f64; projections.len()];
+        let coms: Vec<_> = (0..poses.len()).map(|i| poses[i] * geometry.center(i)).collect();
+        let rows: Vec<_> = projections
+            .iter()
+            .map(|&(a, b, push, point)| {
+                let target = push.norm();
+                let n = push / target;
+                let (ra, rb) = (point - coms[a], point - coms[b]);
+                let (ka, kb) = (ra.cross(&n), rb.cross(&n));
+                let (ia, ib) = (bodies[a].inverse_inertia * ka, bodies[b].inverse_inertia * kb);
+                let w = bodies[a].inverse_mass + bodies[b].inverse_mass + ka.dot(&ia) + kb.dot(&ib);
+                (a, b, n, target, ra, rb, ia, ib, w)
+            })
+            .collect();
+        let mut applied = vec![0f64; rows.len()];
         for _ in 0..64 {
             let mut change = 0f64;
-            for (k, &(a, b, push)) in projections.iter().enumerate() {
-                let w = bodies[b].inverse_mass + bodies[a].inverse_mass;
+            for (k, &(a, b, n, target, ra, rb, ia, ib, w)) in rows.iter().enumerate() {
                 if w <= 0. {
                     continue;
                 }
-                let target = push.norm();
-                let n = push / target;
-                let achieved = n.dot(&(corrections[b] - corrections[a]));
-                let delta = (target - achieved).max(-applied[k]);
+                let moved = (corrections[b] + turns[b].cross(&rb)) - (corrections[a] + turns[a].cross(&ra));
+                let delta = (target - n.dot(&moved)).max(-applied[k]);
                 if delta == 0. {
                     continue;
                 }
+                let l = delta / w;
                 applied[k] += delta;
-                corrections[b] += n * (delta * bodies[b].inverse_mass / w);
-                corrections[a] -= n * (delta * bodies[a].inverse_mass / w);
+                corrections[b] += n * (l * bodies[b].inverse_mass);
+                corrections[a] -= n * (l * bodies[a].inverse_mass);
+                turns[b] += ib * l;
+                turns[a] -= ia * l;
                 change = change.max(delta.abs());
             }
             if change < 1e-7 {
@@ -1309,6 +1331,9 @@ fn advance_scene(
         let com = poses[i] * center + bodies[i].velocity * dt + corrections[i];
         poses[i].rotation =
             UnitQuaternion::from_scaled_axis(bodies[i].spin * dt) * poses[i].rotation;
+        if turns[i] != V::zeros() {
+            poses[i].rotation = UnitQuaternion::from_scaled_axis(turns[i]) * poses[i].rotation;
+        }
         poses[i].translation.vector = com.coords - poses[i].rotation * center.coords;
         assert!(
             com.z.is_finite() && (com.z > -20. || !geometry.parts.is_empty()),
