@@ -32,6 +32,8 @@ struct World {
     cache: BTreeMap<(usize, usize), Pair>,
     /// 0.6.5 sleeping: consecutive at-rest ticks per body (catalog piles).
     rest: Vec<u32>,
+    /// Opt-in island sleeping (default off; never used for acceptance).
+    sleeping: bool,
     settlement: crate::settlement::Monitor,
     #[serde(skip)]
     impulse_observer: crate::impulse_ledger::Observer,
@@ -61,6 +63,7 @@ impl World {
             }],
             cache: BTreeMap::new(),
             rest: Vec::new(),
+            sleeping: false,
             settlement: crate::settlement::Monitor::default(),
             impulse_observer: crate::impulse_ledger::Observer::default(),
         }
@@ -338,7 +341,7 @@ impl World {
                 &mut self.poses,
                 &mut self.bodies,
                 &mut self.cache,
-                &mut self.rest,
+                if self.sleeping { Some(&mut self.rest) } else { None },
                 self.dt,
                 -9810. * V::z(),
                 self.robot
@@ -551,6 +554,18 @@ impl World {
     }
     fn clear_settlement(&mut self) {
         self.restart_settlement("cleared");
+    }
+    /// Opt-in island sleeping for catalog piles without a robot (0.6.5).
+    /// Off by default; acceptance and pile generation must keep it off.
+    fn configure_sleeping(&mut self, enabled: bool) {
+        self.sleeping = enabled;
+        self.rest.clear();
+    }
+    fn sleeping_bodies(&self) -> usize {
+        if !self.sleeping {
+            return 0;
+        }
+        self.rest.iter().skip(1).filter(|&&r| r >= crate::islands::SLEEP_TICKS).count()
     }
     #[pyo3(signature=(criterion="path"))]
     fn settlement<'py>(&self, py: Python<'py>, criterion: &str) -> PyResult<Bound<'py, PyDict>> {

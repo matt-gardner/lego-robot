@@ -7,6 +7,8 @@ use super::Contact;
 pub(crate) const REST_SPEED: f64 = 0.1;
 pub(crate) const REST_SPIN: f64 = 0.01;
 pub(crate) const SLEEP_TICKS: u32 = 50;
+/// A sleeping island is woken for re-validation after this many ticks asleep.
+pub(crate) const REVALIDATE_TICKS: u32 = 500;
 
 fn find(parent: &mut [usize], mut i: usize) -> usize {
     while parent[i] != i {

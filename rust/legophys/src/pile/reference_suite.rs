@@ -99,7 +99,7 @@ fn reference_suite_frozen_baseline() {
             emit(&mut out,json!({"case":id,"step":0,"q":q,"dq":dq}));
             for k in 0..n {
                 let (pre_dq,applied)=robot.reference_command(u);
-                advance_scene(&geo,&mut poses,&mut bodies,&mut cache,&mut Vec::new(),dt,V::new(0.,0.,-9810.),Some((&mut robot,k as f64*dt)));
+                advance_scene(&geo,&mut poses,&mut bodies,&mut cache,None,dt,V::new(0.,0.,-9810.),Some((&mut robot,k as f64*dt)));
                 let (q,dq,rows)=robot.reference_state();
                 assert!(cache.is_empty());
                 emit(&mut out,json!({"case":id,"step":k+1,"q":q,"dq":dq,
@@ -133,7 +133,7 @@ fn reference_suite_frozen_baseline() {
                 for sign in [-1.,1.] {
                     bodies[1].apply(V::x()*(sign*lever*1000.),V::y()*(sign*torque/(2.*lever)*dt*1000./BRICK_KG));
                 }
-                advance_scene(&geo,&mut poses,&mut bodies,&mut cache,&mut Vec::new(),dt,vec3(&c["gravity_m_s2"])*1000.,None);
+                advance_scene(&geo,&mut poses,&mut bodies,&mut cache,None,dt,vec3(&c["gravity_m_s2"])*1000.,None);
                 if id!=6 {assert!(cache.is_empty(),"unexpected no-contact fixture contact");}
             }
         }

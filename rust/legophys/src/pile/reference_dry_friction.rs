@@ -61,7 +61,7 @@ fn reference_dry_friction_paired() {
             let (q,dq,_)=robot.reference_state();emit(&mut f,json!({"slot":name,"step":0,"q":q,"dq":dq}));
             for k in 0..n {
                 let (pre_dq,motor)=robot.reference_command(u);
-                advance_scene(&geo,&mut poses,&mut bodies,&mut cache,&mut Vec::new(),0.002,V::new(0.,0.,-9810.),Some((&mut robot,k as f64*0.002)));
+                advance_scene(&geo,&mut poses,&mut bodies,&mut cache,None,0.002,V::new(0.,0.,-9810.),Some((&mut robot,k as f64*0.002)));
                 let (q,dq,rows)=robot.reference_state();assert!(cache.is_empty());
                 let observed=dry_friction::take_observation();
                 emit(&mut f,json!({"slot":name,"step":k+1,"q":q,"dq":dq,"contact_rows":rows,
