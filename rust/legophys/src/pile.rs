@@ -990,7 +990,7 @@ fn advance_scene(
     let mut contacts = Vec::new();
     let mut slots = Vec::new();
     let mut corrections = vec![V::zeros(); poses.len()];
-    let mut projections: Vec<(usize, usize, V, rapier3d::na::Point3<f64>)> = Vec::new();
+    let mut projections: Vec<(usize, usize, V, rapier3d::na::Point3<f64>, bool)> = Vec::new();
     let shape_at = |i| geometry.shape(i);
     let transforms: Vec<_> = poses.iter().map(|p| p.cast::<f32>()).collect();
     // F2: worst-case surface travel this step (mm), including this step's
@@ -1089,6 +1089,11 @@ fn advance_scene(
                     }
                     continue;
                 }
+                // F4b: a tilt correction needs a face patch. With a single
+                // penetrating witness in this manifold, rotating about it
+                // drives unrepresented material deeper and the projection
+                // rocks instead of lifting (live seeds 14/17).
+                let deep_rows = m.points.iter().filter(|p| -p.dist > 0.005).count();
                 for (pi, p) in m.points.iter_mut().enumerate() {
                     let ahead = p.dist > 0.005;
                     // F1: every not-yet-touching witness inside the prediction
@@ -1114,7 +1119,7 @@ fn advance_scene(
                         // F4: one projection row per penetrating witness, same
                         // beta/slop/clamp, so face contacts project as a
                         // translation and only genuine tilts rotate.
-                        projections.push((a, b, n * ((-p.dist as f64 - 0.005).clamp(0., 0.5) * 0.3), point));
+                        projections.push((a, b, n * ((-p.dist as f64 - 0.005).clamp(0., 0.5) * 0.3), point, deep_rows >= 2));
                     }
                     contacts.push(Contact {
                         pair: [a, b],
@@ -1172,11 +1177,11 @@ fn advance_scene(
         let coms: Vec<_> = (0..poses.len()).map(|i| poses[i] * geometry.center(i)).collect();
         let rows: Vec<_> = projections
             .iter()
-            .map(|&(a, b, push, point)| {
+            .map(|&(a, b, push, point, tilt)| {
                 let target = push.norm();
                 let n = push / target;
                 let (ra, rb) = (point - coms[a], point - coms[b]);
-                let (ka, kb) = (ra.cross(&n), rb.cross(&n));
+                let (ka, kb) = if tilt { (ra.cross(&n), rb.cross(&n)) } else { (V::zeros(), V::zeros()) };
                 let (ia, ib) = (bodies[a].inverse_inertia * ka, bodies[b].inverse_inertia * kb);
                 let w = bodies[a].inverse_mass + bodies[b].inverse_mass + ka.dot(&ia) + kb.dot(&ib);
                 (a, b, n, target, ra, rb, ia, ib, w)
