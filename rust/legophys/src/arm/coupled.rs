@@ -230,7 +230,7 @@ impl Robot {
         brick: &SharedShape,
         initial: &serde_json::Value,
     ) -> Self {
-        let mut robot = Self::load(path, poses, brick, false, false, true);
+        let mut robot = Self::load(path, poses, brick, false, false, true).expect("reliability fixture: robot loads");
         let q: [f64; 6] = serde_json::from_value(initial["joint_positions_rad"].clone()).unwrap();
         let dq: [f64; 6] = serde_json::from_value(initial["joint_velocities_rad_s"].clone()).unwrap();
         let first: [f64; 7] = serde_json::from_value(initial["arm_poses_m_wxyz"][0].clone()).unwrap();
