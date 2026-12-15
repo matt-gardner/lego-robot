@@ -875,6 +875,58 @@ def section_round_primitives(pg, axis, lo, hi, o):
     return shapes, covers
 
 
+def _convex_pieces_rays(region, tol=1e-12, depth=0):
+    """Convex decomposition by extending an edge at each reflex vertex until it
+    hits the boundary. Cuts follow the polygon's own edge lines, so neighbouring
+    slabs with similar sections get identical pieces (which then merge in 3D).
+    Returns a list of CCW vertex lists, or None if it fails."""
+    from shapely.geometry import Polygon, LineString
+    from shapely.ops import split
+    if depth > 40:
+        return None
+    polys = list(region.geoms) if hasattr(region, 'geoms') else [region]
+    out = []
+    for pg in polys:
+        pg = pg.buffer(0)
+        if pg.is_empty or pg.area < 1e-14:
+            continue
+        if pg.interiors:
+            return None
+        v = list(pg.exterior.coords)[:-1]
+        if not Polygon(v).exterior.is_ccw:
+            v = v[::-1]
+        n = len(v)
+        reflex = None
+        for i in range(n):
+            a, b, c = np.array(v[i-1]), np.array(v[i]), np.array(v[(i+1) % n])
+            cr = (b[0]-a[0])*(c[1]-b[1])-(b[1]-a[1])*(c[0]-b[0])
+            if cr < -1e-9*np.linalg.norm(b-a)*np.linalg.norm(c-b):
+                reflex = (a, b, c); break
+        if reflex is None:
+            out.append(v); continue
+        a, b, c = reflex
+        d = (b-a)/np.linalg.norm(b-a)
+        L = 4*max(pg.bounds[2]-pg.bounds[0], pg.bounds[3]-pg.bounds[1])
+        cut = LineString([tuple(b-d*1e-12), tuple(b+d*L)])
+        try:
+            parts = split(pg, cut)
+        except Exception:
+            return None
+        parts = [p for p in parts.geoms if p.area > 1e-16]
+        if len(parts) < 2:
+            # try the other edge
+            d = (b-c)/np.linalg.norm(b-c)
+            parts = [p for p in split(pg, LineString([tuple(b-d*1e-12), tuple(b+d*L)])).geoms if p.area > 1e-16]
+            if len(parts) < 2:
+                return None
+        for p in parts:
+            sub = _convex_pieces_rays(p, tol, depth+1)
+            if sub is None:
+                return None
+            out += sub
+    return out
+
+
 def _convex_pieces_2d(region, tol=1e-12):
     import shapely
     from shapely.geometry import Polygon
@@ -1176,14 +1228,37 @@ def two_prism_bodies(tris, max_regions=8):
                         merged[-1][1] = h
                     else:
                         merged.append([l, h, sec])
-                for l, h, sec in merged:
+                # overlapping maximal extrusions: each convex piece of a slab's
+                # section is extended over neighbouring slabs whose section still
+                # contains it; redundant candidates are then dropped (union kept)
+                from shapely.geometry import Polygon as _P
+                cands = []
+                for k, (l, h, sec) in enumerate(merged):
                     if sec is None or sec.is_empty:
                         continue
-                    for poly in _convex_pieces_2d(sec):
-                        if Polygon(poly).area < 1e-14:
+                    for poly in (_convex_pieces_rays(sec) or _convex_pieces_2d(sec)):
+                        P = _P(poly)
+                        if P.area < 1e-14:
                             continue
+                        a_, b_ = k, k
+                        while a_ > 0 and merged[a_-1][2] is not None and merged[a_-1][2].buffer(1e-10).contains(P):
+                            a_ -= 1
+                        while b_ < len(merged)-1 and merged[b_+1][2] is not None and merged[b_+1][2].buffer(1e-10).contains(P):
+                            b_ += 1
+                        key = (tuple(np.round(np.asarray(poly).ravel(), 9)), a_, b_)
+                        if any(c[3] == key for c in cands):
+                            continue
+                        cands.append((np.asarray(poly), merged[a_][0], merged[b_][1], key, P))
+                # drop candidates contained (2D and in range) in another
+                keep_c = []
+                for i, (poly, l, h, key, P) in enumerate(cands):
+                    if os.environ.get('TP_DEDUPE') and any(j != i and cands[j][1] <= l+1e-12 and cands[j][2] >= h-1e-12 and cands[j][4].buffer(1e-10).contains(P)
+                           and (cands[j][4].area > P.area or cands[j][2]-cands[j][1] > h-l or j < i) for j in range(len(cands))):
+                        continue
+                    keep_c.append((poly, l, h))
+                for poly, l, h in keep_c:
                         pts = []
-                        for v in np.asarray(poly):
+                        for v in poly:
                             for e in (l, h):
                                 q = np.zeros(3); q[axis] = e; q[o[0]], q[o[1]] = v
                                 pts.append(q)
@@ -1195,6 +1270,28 @@ def two_prism_bodies(tris, max_regions=8):
                             if min((W @ e[:3]).max()-(W @ e[:3]).min() for e in eqw) < 1e-5:
                                 continue   # numerical sliver along a split plane
                             pieces.append(W)
+                # greedy redundancy removal (sampled): drop pieces covered by the rest
+                if len(pieces) > 1 and not os.environ.get('TP_NO_REDUCE'):
+                    rng_ = np.random.default_rng(11)
+                    order = sorted(range(len(pieces)), key=lambda i: ConvexHull(pieces[i]).volume)
+                    alive = set(range(len(pieces)))
+                    eqs = [ConvexHull(W).equations for W in pieces]
+                    for i in order:
+                        W = pieces[i]; hW = ConvexHull(W)
+                        # sample inside W by random convex combos of vertices + near-face points
+                        lam = rng_.dirichlet(np.ones(len(W))*0.3, 3000); Q = lam @ W
+                        cov = np.zeros(len(Q), bool)
+                        for j in alive:
+                            if j != i:
+                                cov |= np.all(Q @ eqs[j][:, :3].T+eqs[j][:, 3] <= 1e-9, axis=1)
+                        if cov.all():
+                            alive.discard(i)
+                    reduced = [pieces[i] for i in sorted(alive)]
+                    Qr = np.random.default_rng(5).uniform(V.min(0), V.max(0), (20000, 3))
+                    Qr = Qr[inside_region(Qr, hs)]
+                    wr_ = winding(t, Qr) > 0.5
+                    if np.mean(cover(Qr, reduced) != wr_) <= np.mean(cover(Qr, pieces) != wr_):
+                        pieces = reduced
             if ok and (best is None or len(pieces) < len(best)):
                 best = pieces
         if os.environ.get('DEBUG_TP'):
