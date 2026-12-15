@@ -152,10 +152,11 @@ def main(pile_dir, out_dir):
         # Phase A: arm loaded, held at its initial joints for 2 s.
         w.control(q0.tolist())
         w.configure_settlement(1., max_motion_m=1e-4)
-        w.step(1000)
+        w.step(round(2.0 / w.dt))  # 2.0 s of native time, derived from w.dt
         s = w.settlement(criterion="path")
         cont = w.current_contacts()
-        report["phase_a_hold"] = {"pile_drift_m": pile_drift(), "settled": bool(s["settled"]), "finite": bool(s["finite"]),
+        report["dt_s"] = w.dt
+        report["phase_a_hold"] = {"duration_s": w.time, "pile_drift_m": pile_drift(), "settled": bool(s["settled"]), "finite": bool(s["finite"]),
             "deepest_overlap_mm": max([-g for _, _, g in cont], default=0.) * 1e3,
             "arm_contacts": len(w.current_arm_contacts()), "passed": bool(s["settled"] and pile_drift() < 1e-4)}
 
@@ -164,8 +165,9 @@ def main(pile_dir, out_dir):
         tracking, contacts_seen = [], 0
         for target in motion:
             w.control(target.tolist())
-            for _ in range(15):
-                w.step(50)
+            chunk = round(.1 / w.dt)
+            for _ in range(15):  # 15 x 0.1 s = 1.5 s per target
+                w.step(chunk)
                 contacts_seen += len(w.current_arm_contacts())
             tracking.append(float(np.abs(np.asarray(w.joints()) - target).max()))
         report["phase_b_motion"] = {"targets_rad": [m.tolist() for m in motion], "final_tracking_error_rad": tracking,
