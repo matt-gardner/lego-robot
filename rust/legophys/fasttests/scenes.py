@@ -446,6 +446,65 @@ def _():
     return frozen_hold(f"{HERE}/states/s203_tick14000.json", 21, 0.003, lp_cone_fraction_A=0.86)
 
 
+def contact_ring(state, bodies):
+    from grow import contact_graph
+    g = contact_graph(state)
+    ring = set()
+    for d in bodies:
+        ring |= g[d]
+    return sorted(ring - set(bodies))
+
+
+def extracted_vs_rapier(state_path, target, dynamic, seconds, limit_mm, **det):
+    """Target + `dynamic` partners free, their contact ring frozen, real table. Pass if the target
+    moves < limit. The Rapier reference runs the identical scene; its result is reported and the
+    scene is marked an engine defect only when Rapier holds (rapier_target_mm < limit)."""
+    st = load_state(state_path)
+    ring = contact_ring(st, [target] + list(dynamic))
+    sc, ids, frozen = extract(st, [target], frozen=ring, dynamic=dynamic)
+    w = sc.build()
+    tr = Trace(w, int(seconds / DT), every=25)
+    i = ids[target]
+    moved = tr.drift(i, 0.0) * 1e3
+    det.update(frozen=ring, partner_moved_mm={d: tr.drift(ids[d], 0.0) * 1e3 for d in dynamic},
+               max_overlap_mm=float(tr.O.max() * 1e3))
+    try:
+        fr = oracles.rapier_run(sc, int(seconds / DT), record_every=50)
+        R = np.array([[b[:3] for b in f["bodies"]] for f in fr])
+        det["rapier_target_mm"] = float(np.linalg.norm(R[:, i] - R[0, i], axis=1).max() * 1e3)
+        det["rapier_partner_mm"] = {d: float(np.linalg.norm(R[:, ids[d]] - R[0, ids[d]], axis=1).max() * 1e3)
+                                    for d in dynamic}
+        det["reference_holds"] = det["rapier_target_mm"] < limit_mm
+    except Exception as e:
+        det["rapier_error"] = repr(e)
+    return result(moved < limit_mm, moved, limit_mm, "mm target displacement in %g s" % seconds, **det)
+
+
+@scene("s203_wedge_partner_dynamic", ["M1", "extracted", "rapier"])
+def _():
+    """s203 tick14000: 3005p07 (#21) plus its 76° wall partner 30145p01 (#9) dynamic; #9's and #21's
+    other contacts (#2 88393, #6, #32) frozen, real table. Physics A: #9 tips on sparse support and
+    releases #21 (pile creep 0.6 mm/s). Rapier holds #21 (~0.3 mm)."""
+    return extracted_vs_rapier(f"{HERE}/states/s203_tick14000.json", 21, [9], 2.0, 1.0)
+
+
+@scene("s110_squeeze_warm_snapshot", ["squeeze", "snapshot_warm"])
+def _():
+    """B's s110 tick-15000 WARM snapshot (warm-start squeeze ~65 on the 0904 slot rows, written by
+    F4e native fecdd1c7). Mirrors rust/legophys/regress_s110_squeeze.py: 200 ticks, body 93 must stay
+    below 0.1 m/s (unfixed engines eject at tick 15092, ~757-847 m/s).
+    CAVEAT: cross-build World restore; valid only while the bincode layout is compatible. A restore
+    failure is reported as an ERROR, never a pass."""
+    import legophys
+    w = legophys.World.restore(open(f"{OUT}/pile-ejection-f4e-001/pre-onset-tick15000.snapshot", "rb").read())
+    worst = 0.0
+    for _ in range(200):
+        w.step(1)
+        v = w.velocities()[92]
+        worst = max(worst, math.sqrt(sum(x * x for x in v[:3])))
+    return result(worst < 0.1, worst, 0.1, "m/s max speed of 3070bph1 in 200 ticks", tick=w.tick)
+
+
 @scene("s110_squeeze_3070bph1", ["squeeze", "extracted"])
 def _():
     """s110 tick 15000 (F4e build state) target 93 (3070bph1) clamped by 0904 walls, cold start.

@@ -48,6 +48,7 @@ fn main() {
         &mut bodies,
     );
     let mut handles = vec![];
+    let mut clipped = 0usize;
     for b in s["bodies"].as_array().unwrap() {
         let m = &b["manifest"];
         let fixed = b["fixed"].as_bool().unwrap_or(false);
@@ -66,7 +67,8 @@ fn main() {
                 quat(&inertial["principal_axes_wxyz"]),
             ));
         }
-        let h = bodies.insert(builder.build());
+        let h_body = bodies.insert(builder.build());
+        let h = h_body;
         let friction = m["material"]["friction"].as_f64().unwrap();
         for sh in m["shapes"].as_array().unwrap() {
             let local = iso(&sh["pose"]);
@@ -78,6 +80,38 @@ fn main() {
                 "convex_hull" => {
                     let pts: Vec<Point<Real>> = sh["vertices_m"].as_array().unwrap().iter().map(|p| Point::from(v3(p))).collect();
                     ColliderBuilder::convex_hull(&pts).expect("hull")
+                }
+                // Manifest cylinders/tubes are Z-axial; Rapier cylinders are Y-axial.
+                // end_clip_planes are IGNORED (approximation, counted in the output).
+                "cylinder" => {
+                    if sh["end_clip_planes"].as_array().map_or(false, |c| !c.is_empty()) { clipped += 1; }
+                    let r = sh["radius_m"].as_f64().unwrap();
+                    let h = sh["half_length_m"].as_f64().unwrap();
+                    let rot = Isometry::rotation(Vector::x() * std::f64::consts::FRAC_PI_2);
+                    colliders.insert_with_parent(
+                        ColliderBuilder::cylinder(h, r).position(local * rot).density(0.0).friction(friction)
+                            .friction_combine_rule(CoefficientCombineRule::Max).restitution(0.0).build(),
+                        h_body, &mut bodies);
+                    continue;
+                }
+                "annular_tube" => {
+                    if sh["end_clip_planes"].as_array().map_or(false, |c| !c.is_empty()) { clipped += 1; }
+                    let ro = sh["outer_radius_m"].as_f64().unwrap();
+                    let ri = sh["inner_radius_m"].as_f64().unwrap();
+                    let h = sh["half_length_m"].as_f64().unwrap();
+                    let n = 24;
+                    for k in 0..n {
+                        let (a0, a1) = (k as f64 * std::f64::consts::TAU / n as f64, (k + 1) as f64 * std::f64::consts::TAU / n as f64);
+                        let mut pts = vec![];
+                        for (rr, a) in [(ri, a0), (ri, a1), (ro, a0), (ro, a1)] {
+                            for z in [-h, h] { pts.push(Point::new(rr * a.cos(), rr * a.sin(), z)); }
+                        }
+                        colliders.insert_with_parent(
+                            ColliderBuilder::convex_hull(&pts).expect("segment").position(local).density(0.0).friction(friction)
+                                .friction_combine_rule(CoefficientCombineRule::Max).restitution(0.0).build(),
+                            h_body, &mut bodies);
+                    }
+                    continue;
                 }
                 k => panic!("unsupported shape {k}"),
             };
@@ -119,5 +153,5 @@ fn main() {
             record(&bodies, &mut frames, k);
         }
     }
-    println!("{}", serde_json::json!({"engine": "rapier3d-f64 0.29.0", "frames": frames}));
+    println!("{}", serde_json::json!({"engine": "rapier3d-f64 0.29.0", "ignored_clip_shapes": clipped, "frames": frames}));
 }

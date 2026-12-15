@@ -119,30 +119,22 @@ def neighbours(state, targets, radius):
 
 
 def extract(state, targets, *, frozen=None, radius=0.03, dynamic=(), keep_velocity=False):
-    """Build a Scene: `targets` (+`dynamic`) free, the frozen set fused into one env body.
-
-    Content is shifted up by the plate thickness so bodies that touched the table now touch
-    the env base plate (friction = env friction, 0.5, not the table's 1.0 — documented)."""
+    """Build a Scene: `targets` (+`dynamic`) free, the frozen set fused into one env body."""
     from lp_scene import Scene
     byid = {b["id"]: b for b in state["bodies"]}
     frozen = list(frozen) if frozen is not None else neighbours(state, list(targets) + list(dynamic), radius)
     frozen = [f for f in frozen if f not in targets and f not in dynamic]
-    shift = np.array([0, 0, 2 * PLATE_HALF_Z])
+    shift = np.zeros(3)
     shapes = []
-    pts = []
     for f in frozen:
         b = byid[f]
         man = json.load(open(b["manifest_path"]))
         p = b["pose_xyz_wxyz"]
         shapes += transformed_shapes(man, p[:3], p[3:], shift)
-        pts.append(p[:2])
     free = list(targets) + list(dynamic)
-    for t in free:
-        pts.append(byid[t]["pose_xyz_wxyz"][:2])
-    pts = np.asarray(pts)
-    c = pts.mean(0)
-    half = np.maximum(np.abs(pts - c).max(0) + 0.03, 0.03)
-    env = env_manifest(shapes, plate_centre_xy=c, plate_half_xy=half)
+    # The env's base plate sits on the table far from the pile (COM over it), so pile bodies keep
+    # their real table contacts (table friction 1.0) and nothing is shifted.
+    env = env_manifest(shapes, plate_centre_xy=(0.3, 0.3), plate_half_xy=(0.05, 0.05))
     sc = Scene()
     sc.add(env, [0, 0, 0])
     ids = {}
