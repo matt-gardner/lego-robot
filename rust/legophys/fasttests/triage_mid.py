@@ -11,10 +11,22 @@ from lp_scene import DT, Scene
 MOVE = 0.1
 
 
+def _snap(seed_dir, tick):
+    if tick == "end":  # end state of a failed attempt (or the accepted pile)
+        import glob as _g
+        c = sorted(_g.glob(os.path.join(seed_dir, "failed_attempt_*", "world.snapshot"))) or \
+            sorted(_g.glob(os.path.join(seed_dir, "pile_*", "world.snapshot")))
+        return c[0] if c else None
+    p = os.path.join(seed_dir, f"tick{tick}.snapshot")
+    return p if os.path.exists(p) else None
+
+
 def run(seed_dir, tick, S=2.0):
-    snap = os.path.join(seed_dir, f"tick{tick}.snapshot")
+    snap = _snap(seed_dir, tick)
     w = legophys.World.restore(open(snap, "rb").read())
-    man = json.load(open(os.path.join(seed_dir, "run", "manifest.json")))
+    mp = os.path.join(seed_dir, "run", "manifest.json")
+    run_dir = os.path.dirname(mp) if os.path.exists(mp) else seed_dir
+    man = json.load(open(os.path.join(run_dir, "manifest.json")))
     names = [p["name"].split("#")[0] for p in w.body_mass_properties()]
     P, V = w.poses(), w.velocities()
     n = int(S / DT) // 25
@@ -32,7 +44,7 @@ def run(seed_dir, tick, S=2.0):
     sc = Scene()
     for p, nm in zip(P, names):
         sc.add(json.load(open(man["parts"][nm]["manifest"] if os.path.exists(man["parts"][nm]["manifest"])
-                              else os.path.join(seed_dir, "run", "pieces", nm + ".json"))), p[:3], p[3:])
+                              else os.path.join(run_dir, "pieces", nm + ".json"))), p[:3], p[3:])
     for key, extra in (("R", {}), ("RC", {"friction_model": "coulomb"})):
         fr = oracles.rapier_run(sc, int(S / DT), fixed=(), record_every=25, velocities=list(V), extra=extra)
         Y = np.array([[b[:3] for b in f["bodies"]] for f in fr])
@@ -53,8 +65,11 @@ def run(seed_dir, tick, S=2.0):
 
 def main():
     out, root = sys.argv[1], sys.argv[2]
-    tick = int(sys.argv[3]) if len(sys.argv) > 3 else 12000
-    dirs = sorted(d for d in glob.glob(os.path.join(root, "seed_*")) if os.path.exists(os.path.join(d, f"tick{tick}.snapshot")))
+    tick = sys.argv[3] if len(sys.argv) > 3 else "12000"
+    tick = tick if tick == "end" else int(tick)
+    dirs = sorted(d for d in glob.glob(os.path.join(root, "seed_*")) if os.path.isdir(d) and _snap(d, tick))
+    if tick == "end":  # only failed attempts
+        dirs = [d for d in dirs if glob.glob(os.path.join(d, "failed_attempt_*", "world.snapshot"))]
     if os.environ.get("SHARD"):
         a, b = map(int, os.environ["SHARD"].split("/"))
         dirs = dirs[a::b]
