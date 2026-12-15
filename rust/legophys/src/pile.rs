@@ -1156,6 +1156,12 @@ fn advance_scene(
             let pair = cache.entry((a, b)).or_default();
             let reach = sweep[a] + sweep[b];
             let prediction = if reach > 0.02 { reach } else { 0.02 };
+            // Rapier mode: rolling catalog pairs are regenerated every tick and
+            // tube/support refinement replaces parry's points, so no warm load
+            // survives; keep the previous final rows to transfer by proximity.
+            let rolling_warm = speculative && crate::rapier_soft::enabled() && (rolls(shape_at(a)) || rolls(shape_at(b)));
+            let old_rows = if rolling_warm { pair.manifolds.clone() } else { Vec::new() };
+            let old_static = pair.static_face_rows;
             pair.update_with(
                 shape_at(a),
                 shape_at(b),
@@ -1200,6 +1206,11 @@ fn advance_scene(
                     prediction,
                     &mut pair.manifolds,
                 );
+            }
+            if rolling_warm && old_static == pair.static_face_rows {
+                for m in &mut pair.manifolds {
+                    crate::static_manifold::warm_missing(m, &old_rows, f64::from(prediction));
+                }
             }
             let pair_first = contacts.len();
             let mut deepest = 0.;

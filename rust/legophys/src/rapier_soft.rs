@@ -66,7 +66,7 @@ impl Params {
             substeps: env_f64("LEGOPHYS_RAPIER_SUBSTEPS", d.substeps as f64) as usize,
             allowed_linear_error: env_f64("LEGOPHYS_RAPIER_ALLOWED_MM", d.allowed_linear_error),
             max_corrective_velocity: env_f64("LEGOPHYS_RAPIER_MAX_CORRECTIVE_MM_S", d.max_corrective_velocity),
-            anchor: true,
+            anchor: env_f64("LEGOPHYS_RAPIER_ANCHOR", 1.) != 0.,
         }
     }
     /// integration_parameters.rs contact_erp_inv_dt (dt = substep h).
@@ -175,6 +175,18 @@ pub fn step_with(p: Params, bodies: &mut [Body], contacts: &mut [Contact], separ
         }
     }
     let mut dp = vec![V::zeros(); bodies.len()];
+    if let Ok(spec) = std::env::var("LEGOPHYS_RAPIER_DUMP") {
+        // Diagnostic row dump for ticks "from-to" (stderr).
+        static TICK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let t = TICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (a, b) = spec.split_once('-').map(|(a, b)| (a.parse().unwrap_or(0), b.parse().unwrap_or(0))).unwrap_or((0, 0));
+        if t >= a && t <= b {
+            eprintln!("tick {t} patches {} w {:?}", patches.len(), bodies.last().map(|b| b.spin));
+            for (i, (c, r)) in contacts.iter().zip(&rows).enumerate() {
+                eprintln!("  row {i} pair {:?} active {} ra {:.5?} rb {:.5?} n {:.5?} sep {:.6e} ln {:.4e} bias {}", c.pair, r.active, c.arms[0].as_slice(), c.arms[1].as_slice(), c.normal.as_slice(), r.base_separation, r.lambda_n, c.bias);
+            }
+        }
+    }
     let mut dq = vec![UnitQuaternion::identity(); bodies.len()];
     for _ in 0..n_sub {
         for b in bodies.iter_mut() {

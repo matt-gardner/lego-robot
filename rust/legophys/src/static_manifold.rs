@@ -97,6 +97,42 @@ fn patch(
 
 /// One-to-one local-witness matching prevents a cached impulse being duplicated
 /// across multiple newly clipped contacts. Large moves/normal changes go cold.
+/// Rolling catalog pairs (rapier mode): parry's forced regeneration loses the
+/// feature-id warm transfer for regenerated curved-support points. Fill only
+/// points that came back cold from the nearest unused old point (same
+/// sub-shapes and normal, both witnesses within `prediction`).
+pub(crate) fn warm_missing(new: &mut ContactManifold<(), V>, old: &[ContactManifold<(), V>], prediction: f64) {
+    let Some(old) = old.iter().find(|m| {
+        m.subshape1 == new.subshape1
+            && m.subshape2 == new.subshape2
+            && m.local_n1.dot(&new.local_n1) > 0.99999
+    }) else {
+        return;
+    };
+    let mut used: Vec<bool> = old.points.iter().map(|p| new.points.iter().any(|q| q.data != V::zeros() && q.data == p.data)).collect();
+    let limit = prediction.max(1e-6).powi(2);
+    for point in new.points.iter_mut().filter(|p| p.data == V::zeros()) {
+        let candidate = old
+            .points
+            .iter()
+            .enumerate()
+            .filter(|(i, p)| !used[*i] && p.data != V::zeros())
+            .map(|(i, p)| {
+                let distance = (point.local_p1 - p.local_p1)
+                    .norm_squared()
+                    .max((point.local_p2 - p.local_p2).norm_squared())
+                    as f64;
+                (i, distance)
+            })
+            .filter(|(_, distance)| *distance < limit)
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((i, _)) = candidate {
+            used[i] = true;
+            point.data = old.points[i].data;
+        }
+    }
+}
+
 fn warm(new: &mut ContactManifold<(), V>, old: &[ContactManifold<(), V>], prediction: f64) {
     let Some(old) = old.iter().find(|m| {
         m.subshape1 == new.subshape1
