@@ -150,7 +150,11 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
         // Never reinterpret the empty bore as the outer-cylinder material.
         if let Some(support)=other.as_support_map() {
             contacts.extend(t.tilted_line(pose,support,margin));
-            if contacts.len()==1 && contacts[0].normal1.y.abs()>0.5 {
+            if contacts.len()==1 && contacts[0].normal1.y.abs()>0.5 && contacts[0].normal1.y.abs()<0.999 {
+                // Tilted ends only. A flat-parallel end (|n.y| >= 0.999) is left
+                // with its single witness: extra equal-depth cap contacts there
+                // flickered between azimuths tick to tick, and fixed rim samples
+                // still destabilised pile_s14_b20 under PGS (0.7 -> 6.3/60 mm).
                 let extra=t.tilted_extra(pose,support,margin,&contacts[0]);
                 contacts.extend(extra.into_iter().filter(|c|c.normal1.y.abs()>0.5));
             }
@@ -927,6 +931,14 @@ fn ridge_across_tube_end_touches_annulus_on_both_sides() {
     // ridge 5 um into the end face (tube frame: end at +0.8)
     let pose = Isometry3::translation(0., 0.8 - 0.005, 0.);
     let c = tube_contacts(&tube, &ridge, None, &[], &[], &pose, margin);
+    // Flat-parallel end: tube_contacts deliberately keeps ONE witness (extra
+    // flat-end witnesses destabilised pile_s14_b20 under PGS).
+    assert_eq!(c.len(), 1, "flat end keeps a single witness");
+    // tilted_extra itself finds the disjoint region across the bore.
+    let mut c2 = c.clone();
+    let support = ridge.as_support_map().unwrap();
+    c2.extend(tube.tilted_extra(&pose, support, margin, &c[0]));
+    let c = c2;
     let xs: Vec<f32> = c.iter().map(|k| k.point1.x).collect();
     assert!(xs.iter().any(|&x| x > 2.3) && xs.iter().any(|&x| x < -2.3), "need both sides of the bore: {xs:?}");
     for k in &c {
