@@ -40,7 +40,7 @@ for line in out.stderr.splitlines():
     rows = json.loads(line)['rows']; by = {}
     for r in rows:
         k = 'table' if r['other'] == -1 else names.get(r['other'], r['other'])
-        by.setdefault(k, []).append((round(r['dist'] * 1e6, 1), np.round(np.array(r['point']) * 1e3, 2).tolist(), np.round(r['normal'], 3).tolist(), r['n_solver']))
+        by.setdefault(k, []).append((round(r['dist'] * 1e6, 1), np.round(np.array(r['point']) * 1e3, 2).tolist(), np.round(r['normal'], 3).tolist(), r['n_solver'], 'sub', r.get('sub_self'), r.get('sub_other')))
     print('RAPIER points of target', tgt)
     for k, v in by.items():
         print(' ', k, len(v), 'touching', sum(1 for x in v if x[0] < 0.5), sorted(v)[:8])
