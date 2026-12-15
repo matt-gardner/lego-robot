@@ -9,7 +9,7 @@
 //! manifold's face plane (gap measured along the manifold normal from the
 //! deepest witness) and whose foot lies on the partner is added as an extra
 //! point of the same manifold. Curved leaves are excluded.
-use rapier3d::na::{Isometry3, Point3};
+use rapier3d::na::{Isometry3, Point3, Vector3};
 use rapier3d::parry::query::{ContactManifold, TrackedContact};
 use rapier3d::parry::shape::{PackedFeatureId, SharedShape};
 
@@ -34,6 +34,28 @@ fn vertices(shape: &SharedShape) -> Vec<Point3<f32>> {
     }
 }
 
+/// Face normal of a box/hull leaf within 3 degrees of `n`, whose face plane
+/// contains `p` (1 um), if any.
+fn face_normal(shape: &SharedShape, p: &Point3<f32>, n: &Vector3<f32>) -> Option<Vector3<f32>> {
+    let candidates: Vec<Vector3<f32>> = if shape.as_cuboid().is_some() {
+        vec![Vector3::x(), -Vector3::x(), Vector3::y(), -Vector3::y(), Vector3::z(), -Vector3::z()]
+    } else if let Some(h) = shape.as_convex_polyhedron() {
+        h.faces().iter().map(|f| *f.normal).collect()
+    } else {
+        return None;
+    };
+    let cos3 = 3f32.to_radians().cos();
+    let verts = vertices(shape);
+    candidates
+        .into_iter()
+        .filter(|c| c.dot(n) > cos3 && c.dot(n) < 1. - 1e-7)
+        .filter(|c| {
+            let top = verts.iter().map(|v| c.dot(&v.coords)).fold(f32::MIN, f32::max);
+            (top - c.dot(&p.coords)).abs() < 1e-3
+        })
+        .max_by(|a, b| a.dot(n).total_cmp(&b.dot(n)))
+}
+
 pub(crate) fn support<D: Copy + Default>(
     first: &SharedShape,
     second: &SharedShape,
@@ -54,6 +76,15 @@ pub(crate) fn support<D: Copy + Default>(
             continue;
         }
         let pos12 = m.subshape_pos1.unwrap_or_default().inverse() * relative * m.subshape_pos2.unwrap_or_default();
+        // F4e face snap (s123): an edge-edge manifold normal a few degrees off
+        // the leaf-1 face the witness lies on puts the face's other support
+        // far outside the band, so a plate overhanging a box edge rocked
+        // 0.2-0.28 mm deep. Only the support plane is snapped (<3 deg, witness
+        // on that face's plane); the manifold normal itself is unchanged.
+        let (n1, d_ref) = match face_normal(l1, &p_ref, &n1) {
+            Some(nf) => (nf, nf.dot(&(n1 * d_ref))),
+            None => (n1, d_ref),
+        };
         let mut found: Vec<(f32, Point3<f32>, Point3<f32>)> = Vec::new();
         for v2 in vertices(l2) {
             let v1 = pos12 * v2;
