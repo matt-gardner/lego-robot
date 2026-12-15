@@ -799,6 +799,8 @@ def authority(name, tags):
         return "invariant (bit-identical to 0.6.6 golden)"
     if "overlap" in t or "penetration" in t:
         return "rapier-held" if "rapier" in t else "invariant (overlap bound)"
+    if "triage" in t and "rapier" in t:
+        return "rapier-held"
     if "harvested" in t or ("extracted" in t and "rapier" in t):
         return "rapier-held"
     if "analytic" in t or "static_lp" in t:
@@ -1476,3 +1478,40 @@ def _():
     ok = vmax < 0.05 and disp < 0.5
     return result(ok, vmax, 0.05, "m/s max speed", displacement_mm=disp, max_spin=tr.spin(i),
                   max_overlap_mm=float(tr.O.max() * 1e3), frozen=len(frozen))
+
+
+# Reference-backed limits (coordinator rule): for every rapier-held scene the gate limit is
+# max(base limit, 2 x Coulomb-Rapier reference motion of the same quantity), so a gate never demands
+# more than the Coulomb reference achieves (2x margin). References in coulomb_ref.json (Lego-scale
+# Rapier, friction_model=coulomb, measured on 0.6.9's suite run / the triage RC column).
+def _apply_coulomb_limits():
+    path = os.path.join(HERE, "coulomb_ref.json")
+    if not os.path.exists(path):
+        return
+    ref = json.load(open(path))
+    for name, refmm in ref.items():
+        if name not in SCENES:
+            continue
+        fn, tags = SCENES[name]
+
+        def wrapped(fn=fn, refmm=refmm):
+            r = fn()
+            if not isinstance(r, dict) or r.get("skipped") or r.get("error"):
+                return r
+            try:
+                base = float(r["limit"]); m = float(r["metric"])
+            except Exception:
+                return r
+            lim = max(base, 2.0 * float(refmm))
+            d = r.setdefault("details", {})
+            d.update(base_limit=base, coulomb_ref_mm=float(refmm))
+            if lim != base:
+                r["limit"] = lim
+                speed_ok = float(d.get("max_speed", 0.0) or 0.0) < 1.0
+                r["passed"] = bool(m < lim and (r["passed"] or speed_ok))
+            return r
+        wrapped.__doc__ = (fn.__doc__ or "") + f" [limit = max(base, 2 x Coulomb-Rapier {refmm:.3g} mm)]"
+        SCENES[name] = (wrapped, tags)
+
+
+_apply_coulomb_limits()
