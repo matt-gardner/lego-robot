@@ -1,10 +1,29 @@
 //! Explicit per-leaf collision semantics. Shape layout never implies a bore.
 use rapier3d::parry::shape::SharedShape;
-use std::{collections::BTreeMap, ops::Deref};
+use std::{collections::BTreeMap, ops::{Deref,DerefMut}};
 
-/// Inner radii in internal millimetres, keyed by an explicit compound leaf ID.
-pub type Annuli = BTreeMap<u32, f32>;
-pub(crate) static SOLID: Annuli = BTreeMap::new();
+/// A leaf-local outward halfspace, n dot p <= offset_mm. Catalog input is BODY
+/// frame SI and is transformed explicitly at the loader boundary.
+#[derive(Clone,Debug)]
+#[cfg_attr(feature="python",derive(serde::Serialize,serde::Deserialize))]
+pub struct ClipPlane {pub normal:[f64;3],pub offset_mm:f64}
+
+/// Explicit inner radii plus optional native end clipping; layout implies neither.
+#[derive(Clone,Default)]
+#[cfg_attr(feature="python",derive(serde::Serialize,serde::Deserialize))]
+pub struct Annuli {radii:BTreeMap<u32,f32>,end_clips:BTreeMap<u32,Vec<ClipPlane>>}
+impl Annuli {
+    pub const fn new()->Self {Self{radii:BTreeMap::new(),end_clips:BTreeMap::new()}}
+    pub(crate) fn set_end_clips(&mut self,leaf:u32,planes:Vec<ClipPlane>) {self.end_clips.insert(leaf,planes);}
+    pub(crate) fn end_clips(&self,leaf:u32)->&[ClipPlane] {self.end_clips.get(&leaf).map_or(&[],Vec::as_slice)}
+    pub(crate) fn has_end_clips(&self)->bool {self.end_clips.values().any(|v|!v.is_empty())}
+    pub fn is_empty(&self)->bool {self.radii.is_empty() && !self.has_end_clips()}
+}
+impl Deref for Annuli {type Target=BTreeMap<u32,f32>;fn deref(&self)->&Self::Target {&self.radii}}
+impl DerefMut for Annuli {fn deref_mut(&mut self)->&mut Self::Target {&mut self.radii}}
+impl<const N:usize> From<[(u32,f32);N]> for Annuli {fn from(v:[(u32,f32);N])->Self {Self{radii:BTreeMap::from(v),end_clips:BTreeMap::new()}}}
+impl<'a> IntoIterator for &'a Annuli {type Item=(&'a u32,&'a f32);type IntoIter=std::collections::btree_map::Iter<'a,u32,f32>;fn into_iter(self)->Self::IntoIter {self.radii.iter()}}
+pub(crate) static SOLID: Annuli = Annuli::new();
 
 #[derive(Clone)]
 #[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
@@ -57,6 +76,11 @@ pub fn validate(shape: &SharedShape, annuli: &Annuli) -> Result<(), String> {
         })
     {
         return Err("annular metadata requires flat convex/support-map collision leaves".into());
+    }
+    for (&index,planes) in &annuli.end_clips {
+        let inner=annuli.get(&index).copied().unwrap_or(0.);
+        let cylinder=leaf(shape,index).and_then(|s|s.as_cylinder()).ok_or("end clips require cylinder leaf")?;
+        crate::tube::clipped::well_formed(cylinder,inner,planes)?;
     }
     for (&index, &inner) in annuli {
         let cylinder = leaf(shape, index)

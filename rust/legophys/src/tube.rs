@@ -1,6 +1,8 @@
 //! Annulus narrow phase in Parry's cylinder frame (Y axial, millimetres).
 use rapier3d::na::{Isometry3, Point3, Vector3};
 use rapier3d::parry::shape::SharedShape;
+#[path="tube_clipped.rs"]
+pub(crate) mod clipped;
 
 pub fn brick() -> crate::collision::CollisionShape {
     use rapier3d::na::{Quaternion, Translation3, UnitQuaternion};
@@ -101,6 +103,7 @@ pub(crate) fn mass_with_annuli(
     shape: &SharedShape,
     annuli: &crate::collision::Annuli,
 ) -> rapier3d::parry::mass_properties::MassProperties {
+    assert!(!annuli.has_end_clips(),"clipped round geometry requires authoritative supplied inertials; auto mass is unsupported");
     let mut mass = shape.mass_properties(1.);
     if let Some(c) = shape.as_compound() {
         for (index, (pose, _)) in c.shapes().iter().enumerate() {
@@ -125,6 +128,26 @@ fn tube(shape: &SharedShape, annuli: &crate::collision::Annuli, index: u32) -> O
     })
 }
 
+fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[crate::collision::ClipPlane],
+    other_clips:&[crate::collision::ClipPlane],pose:&Isometry3<f32>,margin:f32)->Vec<Contact> {
+    if !clips.is_empty() || !other_clips.is_empty() {
+        if other_tube.is_none() && !other_clips.is_empty() {
+            let Some(solid)=other.as_cylinder().and_then(|c|clipped::SolidClip::new(c,other_clips)) else {return Vec::new();};
+            return clipped::contact(t,clips,pose,&solid,None,margin);
+        }
+        return other.as_support_map().map_or_else(Vec::new,|support|
+            clipped::contact(t,clips,pose,support,other_tube.map(|b|(b,other_clips)),margin));
+    }
+    let mut contacts=if let Some(b)=other_tube {t.annular(pose,b,margin)}
+        else if let Some(c)=other.as_cuboid() {t.ring(pose,c.half_extents,margin)}
+        else if let Some(c)=other.as_cylinder() {t.lines(pose,*c,margin)} else {Vec::new()};
+    if contacts.is_empty() && other_tube.is_none() {
+        // Never reinterpret the empty bore as the outer-cylinder material.
+        if let Some(support)=other.as_support_map() {contacts.extend(t.tilted(pose,support,margin));}
+    }
+    contacts
+}
+
 pub(crate) fn refine(
     first: &SharedShape,
     second: &SharedShape,
@@ -142,31 +165,18 @@ pub(crate) fn refine(
         }
         let a = tube(first, first_annuli, m.subshape1);
         let b = tube(second, second_annuli, m.subshape2);
-        let (t, other, swap, other_tube) = match (a, b) {
-            (Some(t), b) => (t, leaf(second, m.subshape2), false, b),
-            (None, Some(t)) => (t, leaf(first, m.subshape1), true, None),
-            _ => continue,
-        };
+        let first_clips=first_annuli.end_clips(m.subshape1);
+        let second_clips=second_annuli.end_clips(m.subshape2);
         let local = m.subshape_pos1.unwrap_or_default().inverse()
             * relative
             * m.subshape_pos2.unwrap_or_default();
-        let pose = if swap { local.inverse() } else { local };
-        let mut contacts = if let Some(second_tube) = &other_tube {
-            t.annular(&pose, second_tube, margin)
-        } else if let Some(c) = other.as_cuboid() {
-            t.ring(&pose, c.half_extents, margin)
-        } else if let Some(c) = other.as_cylinder() {
-            t.lines(&pose, *c, margin)
-        } else {
-            Vec::new()
+        let (contacts,swap)=match (a,b) {
+            (Some(t),b)=>(tube_contacts(&t,leaf(second,m.subshape2),b.as_ref(),first_clips,second_clips,&local,margin),false),
+            (None,Some(t))=>(tube_contacts(&t,leaf(first,m.subshape1),None,second_clips,first_clips,&local.inverse(),margin),true),
+            (None,None) if !first_clips.is_empty() || !second_clips.is_empty()=>
+                (clipped::solid_contact(leaf(first,m.subshape1),first_clips,leaf(second,m.subshape2),second_clips,&local,margin),false),
+            _=>continue,
         };
-        if contacts.is_empty() && other_tube.is_none() {
-            // An outer-cylinder witness alone cannot certify annular material:
-            // it may span the empty bore. Never retain it as a hollow contact.
-            if let Some(support) = other.as_support_map() {
-                contacts.extend(t.tilted(&pose, support, margin));
-            }
-        }
         let mut old = std::mem::take(&mut m.points);
         for mut c in contacts {
             if swap {

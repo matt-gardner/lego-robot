@@ -491,7 +491,9 @@ impl World {
                     )
                     .map(|h| h.0)
                 };
-                let method = if !self.body_annuli(a).is_empty() || !self.body_annuli(b).is_empty() {
+                let method = if self.body_annuli(a).has_end_clips() || self.body_annuli(b).has_end_clips() {
+                    "native-clipped-round-support"
+                } else if !self.body_annuli(a).is_empty() || !self.body_annuli(b).is_empty() {
                     "native-annular-finite-search"
                 } else {
                     "f32-parry-manifold"

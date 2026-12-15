@@ -84,6 +84,8 @@ enum Shape {
         pose: Pose,
         radius_m: f64,
         half_length_m: f64,
+        #[serde(default)]
+        end_clip_planes: Vec<EndClipPlane>,
     },
     #[serde(rename = "annular_tube")]
     AnnularTube {
@@ -125,6 +127,22 @@ fn dimension(value: f64) -> Result<f32, String> {
     let result = millimetres(value)?;
     if result <= 0. {
         return Err("catalog dimensions must be strictly positive".into());
+    }
+    Ok(result)
+}
+
+fn local_clip_planes(clips:Vec<EndClipPlane>,pose:&Isometry3<f64>)->Result<Vec<crate::collision::ClipPlane>,String> {
+    if clips.len()>2 {return Err("round primitives support at most two end_clip_planes".into());}
+    let mut result=Vec::new();
+    for clip in clips {
+        let normal=V::from(clip.normal);
+        if !normal.iter().all(|v|v.is_finite()) || !clip.offset_m.is_finite() || (normal.norm_squared()-1.).abs()>1e-8 {
+            return Err("end_clip_planes require finite unit outward BODY-frame normals and offsets".into());
+        }
+        let local=pose.rotation.inverse()*normal;
+        let offset=clip.offset_m*1000.-normal.dot(&pose.translation.vector);
+        if !offset.is_finite() || !(offset as f32).is_finite() {return Err("unrepresentable end_clip_planes offset".into());}
+        result.push(crate::collision::ClipPlane{normal:local.into(),offset_mm:offset});
     }
     Ok(result)
 }
@@ -224,13 +242,16 @@ pub(super) fn parse(text: &str) -> Result<Loaded, String> {
                 pose,
                 radius_m,
                 half_length_m,
+                end_clip_planes,
             } => {
                 // Manifest cylinders are Z-axial; Parry cylinders are Y-axial.
                 let pose = pose.iso()? * Isometry3::rotation(V::x() * std::f64::consts::FRAC_PI_2);
-                (
-                    pose,
-                    SharedShape::cylinder(dimension(half_length_m)?, dimension(radius_m)?),
-                )
+                let clips=local_clip_planes(end_clip_planes,&pose)?;
+                crate::tube::clipped::well_formed_dimensions(radius_m*1000.,half_length_m*1000.,0.,&clips)?;
+                let shape=SharedShape::cylinder(dimension(half_length_m)?,dimension(radius_m)?);
+                crate::tube::clipped::well_formed(shape.as_cylinder().unwrap(),0.,&clips)?;
+                if !clips.is_empty() {annuli.set_end_clips(children.len() as u32,clips);}
+                (pose,shape)
             }
             Shape::AnnularTube {
                 pose,
@@ -240,8 +261,8 @@ pub(super) fn parse(text: &str) -> Result<Loaded, String> {
                 half_length_m,
                 end_clip_planes,
             } => {
-                if !end_clip_planes.is_empty() {
-                    return Err("annular_tube end_clip_planes is not implemented in this unclipped build; nonempty clips are never ignored".into());
+                if end_clip_planes.len()>2 {
+                    return Err("annular_tube supports at most two end_clip_planes".into());
                 }
                 if axis != "+Z" {
                     return Err("annular_tube axis must be explicit '+Z'; use pose quaternion for other attitudes".into());
@@ -251,11 +272,16 @@ pub(super) fn parse(text: &str) -> Result<Loaded, String> {
                 if inner >= outer {
                     return Err("annular_tube requires 0 < inner_radius_m < outer_radius_m".into());
                 }
-                annuli.insert(children.len() as u32, inner);
-                (
-                    pose.iso()? * Isometry3::rotation(V::x() * std::f64::consts::FRAC_PI_2),
-                    SharedShape::cylinder(dimension(half_length_m)?, outer),
-                )
+                let pose=pose.iso()? * Isometry3::rotation(V::x() * std::f64::consts::FRAC_PI_2);
+                let local_clips=local_clip_planes(end_clip_planes,&pose)?;
+                // Admission uses declared f64 SI dimensions as well as native
+                // f32 bounds: rounding a nominal end must not invent a sliver.
+                crate::tube::clipped::well_formed_dimensions(outer_radius_m*1000.,half_length_m*1000.,inner_radius_m*1000.,&local_clips)?;
+                let shape=SharedShape::cylinder(dimension(half_length_m)?,outer);
+                crate::tube::clipped::well_formed(shape.as_cylinder().unwrap(),inner,&local_clips)?;
+                annuli.insert(children.len() as u32,inner);
+                if !local_clips.is_empty() {annuli.set_end_clips(children.len() as u32,local_clips);}
+                (pose,shape)
             }
             Shape::ConvexHull { pose, vertices_m } => {
                 vertex_count += vertices_m.len();
@@ -387,9 +413,36 @@ mod runtime_annular_tests {
         assert!(parse(&nofield.to_string()).is_ok());
     }
     #[test]
-    fn pure_annular_rejects_nonempty_clips_and_invalid_dimensions_axis() {
+    fn pure_solid_cylinder_clips_use_body_frame_and_supplied_inertials() {
+        let mut v=fixture();
+        v["shapes"][0]=serde_json::json!({"kind":"cylinder","radius_m":0.0024,"half_length_m":0.0008,
+            "pose":{"xyz":[0.001,0.,0.002],"quat":[(0.5f64).sqrt(),(0.5f64).sqrt(),0.,0.]},
+            "end_clip_planes":[{"normal":[0.,0.,1.],"offset_m":0.0015}]});
+        let loaded=parse(&v.to_string()).unwrap();assert!(loaded.part.annuli.has_end_clips());
+        assert_eq!(loaded.part.annuli.len(),0,"a clipped solid is NOT an annulus");
+        let original=parse(&fixture().to_string()).unwrap();
+        assert_eq!(loaded.body.inverse_mass.to_bits(),original.body.inverse_mass.to_bits());
+        for r in 0..3 {assert_eq!(loaded.part.center[r].to_bits(),original.part.center[r].to_bits());
+            for c in 0..3 {assert_eq!(loaded.part.inverse_inertia[(r,c)].to_bits(),original.part.inverse_inertia[(r,c)].to_bits());}}
+        let clip=&loaded.part.annuli.end_clips(0)[0];let child=&loaded.part.shape.as_compound().unwrap().shapes()[0].0;
+        for point in [V::zeros(),V::new(1.,2.,-1.)] {
+            let body=child.cast::<f64>()*Point3::from(point);
+            let local=V::from(clip.normal).dot(&point)-clip.offset_mm;
+            assert!((local-(body.z-1.5)).abs()<1e-6,"clip offset must be BODY frame, not tube local");
+        }
+    }
+    #[test]
+    fn pure_annular_accepts_valid_body_clips_and_rejects_invalid_geometry() {
         let mut v=fixture();v["shapes"][0]["end_clip_planes"]=serde_json::json!([{"normal":[0.,0.,1.],"offset_m":0.}]);
-        assert!(parse(&v.to_string()).err().unwrap().contains("never ignored"));
+        let clipped=parse(&v.to_string()).unwrap();assert_eq!(clipped.part.annuli.end_clips(0).len(),1);
+        let original=parse(&fixture().to_string()).unwrap();
+        assert_eq!(clipped.body.inverse_mass.to_bits(),original.body.inverse_mass.to_bits());
+        for r in 0..3 {assert_eq!(clipped.part.center[r].to_bits(),original.part.center[r].to_bits());
+            for c in 0..3 {assert_eq!(clipped.part.inverse_inertia[(r,c)].to_bits(),original.part.inverse_inertia[(r,c)].to_bits());}}
+        let mut bad=v.clone();bad["shapes"][0]["end_clip_planes"][0]["normal"]=serde_json::json!([0.,0.,0.]);
+        assert!(parse(&bad.to_string()).is_err());
+        let mut bad=v.clone();bad["shapes"][0]["end_clip_planes"][0]["offset_m"]=serde_json::json!(-0.0008);
+        assert!(parse(&bad.to_string()).is_err());
         for key in ["inner_radius_m","outer_radius_m","half_length_m"] {
             let mut v=fixture();v["shapes"][0][key]=serde_json::json!(0.);assert!(parse(&v.to_string()).is_err());
         }
