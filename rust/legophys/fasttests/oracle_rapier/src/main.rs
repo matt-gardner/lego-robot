@@ -45,6 +45,15 @@ fn main() {
     if let Some(w) = s["warmstart_coefficient"].as_f64() {
         params.warmstart_coefficient = w;
     }
+    if let Some(f) = s["contact_natural_frequency"].as_f64() {
+        params.contact_natural_frequency = f;
+    }
+    if let Some(v) = s["normalized_max_corrective_velocity"].as_f64() {
+        params.normalized_max_corrective_velocity = v;
+    }
+    if let Some(e) = s["normalized_allowed_linear_error"].as_f64() {
+        params.normalized_allowed_linear_error = e;
+    }
     let t = &s["table"];
     let table = bodies.insert(RigidBodyBuilder::fixed().translation(v3(&t["center"])).build());
     colliders.insert_with_parent(
