@@ -60,10 +60,13 @@ def main():
     log = (a.out / 'results.jsonl').open('x')
     results = []
 
-    def record(name, ok, **m):
+    def record(name, ok, report_only=None, **m):
+        # report_only: reason string; the check is recorded but never gates.
         rec = dict(check=name, passed=bool(ok), **m)
+        if report_only:
+            rec['report_only'] = report_only
         results.append(rec); log.write(json.dumps(rec) + '\n'); log.flush()
-        print(('PASS ' if ok else 'FAIL ') + name, json.dumps(m)[:300], flush=True)
+        print(('REPORT ' if report_only else '') + ('PASS ' if ok else 'FAIL ') + name, json.dumps(m)[:300], flush=True)
 
     def settled_world(w, seconds):
         w.configure_settlement(1.0, 1e-4)
@@ -128,6 +131,12 @@ def main():
         record('repro005_' + '+'.join(b_['part_id'] for b_ in bodies), ok and deep <= CLEAN_OVERLAP_M, worst_path_m=path, deepest_m=deep)
 
     # 8. Three fixed large pile seeds, replayed from recorded spawn plans.
+    # REPORT-ONLY (coordinator ruling, 0.6.9): a recorded spawn plan is only
+    # meaningful on the engine that recorded it; any trajectory change puts
+    # spawns into occupied space (spawn_invalidated). The 0.1 mm spawn check
+    # is kept unchanged. Pile acceptance for new physics is by fresh generator
+    # piles that check their own spawn overlap (40-pile diagnostic, 80-pile).
+    REPLAY_REPORT_ONLY = 'replay of another engine\'s spawn plan; fresh generator piles gate instead'
     for root in PILE_SEEDS:
         pile = json.loads((root / 'pile.json').read_text())
         plan = sorted(pile['plan'], key=lambda p: p['spawn_time_s'])
@@ -154,13 +163,13 @@ def main():
                                    other=(pa if pb == new else pb), overlap_mm=-g * 1e3)
                     break
         if invalid:
-            record('pile_' + root.parent.name + '/' + root.name, False, spawn_invalidated=invalid,
+            record('pile_' + root.parent.name + '/' + root.name, False, report_only=REPLAY_REPORT_ONLY, spawn_invalidated=invalid,
                    parts=len(plan), wall_s=round(time.time() - t0, 1))
             continue
         total = pile['simulated_s']
         w.step(max(0, round((total - 1.0 - w.time) / w.dt)))
         ok, path, deep = settled_world(w, 1.0)
-        record('pile_' + root.parent.name + '/' + root.name, ok and deep <= CLEAN_OVERLAP_M, parts=len(plan),
+        record('pile_' + root.parent.name + '/' + root.name, ok and deep <= CLEAN_OVERLAP_M, report_only=REPLAY_REPORT_ONLY, parts=len(plan),
                simulated_s=total, worst_path_m=path, deepest_m=deep, wall_s=round(time.time() - t0, 1))
 
     # 9-10. Robot-only 8+8 bit guard and N6 52-fixture guard (native test binary).
@@ -184,8 +193,10 @@ def main():
         record('arm_robot_only_8plus8', False, not_run=True)
         record('n6_52_fixture', False, not_run=True)
 
-    summary = dict(version=a.version, native_sha256=a.native_sha, passed=all(r['passed'] for r in results),
-                   failed=[r['check'] for r in results if not r['passed']], checks=len(results))
+    gates = [r for r in results if not r.get('report_only')]
+    summary = dict(version=a.version, native_sha256=a.native_sha, passed=all(r['passed'] for r in gates),
+                   failed=[r['check'] for r in gates if not r['passed']], checks=len(gates),
+                   report_only=[dict(check=r['check'], passed=r['passed'], reason=r['report_only']) for r in results if r.get('report_only')])
     (a.out / 'SUMMARY.json').write_text(json.dumps(summary, indent=1) + '\n')
     print(json.dumps(summary))
 
