@@ -171,12 +171,117 @@ def mesh_volume(vertices, faces):
     return float(np.einsum("ij,ij->i", v[:, 0], np.cross(v[:, 1], v[:, 2])).sum()/6)
 
 
-def append_native_catalog_body(worldbody, asset, name: str, part: dict, xyz, wxyz) -> None:
+def _hull_mesh(points):
+    """Outward-oriented triangle faces of the convex hull of points."""
+    from scipy.spatial import ConvexHull
+    hull = ConvexHull(points); centre = points.mean(0); faces = []
+    for simplex in hull.simplices:
+        a, b, c = points[simplex]
+        faces.append(simplex if np.cross(b-a, c-a) @ (a-centre) >= 0 else simplex[[0, 2, 1]])
+    return points, np.asarray(faces, dtype=int)
+
+
+def merged_cell_mesh(part: dict):
+    """All non-cylinder cells of a part as ONE flat-shaded triangle mesh in the part frame.
+
+    Returns (vertices[3T,3], normals[3T,3]) with unshared vertices and explicit face
+    normals, or None if the part has no such cells. Unclipped cylinders are excluded
+    (kept as exact MuJoCo cylinder geoms). Same cell geometry as the per-cell path:
+    box/convex_hull hulls, 64-segment tubes, clipped wedge unions.
+    """
+    tris = []
+    for shape in part["shapes"]:
+        kind = shape["kind"]
+        if kind == "cylinder" and not shape.get("end_clip_planes"):
+            continue
+        if kind in ("box", "convex_hull"):
+            v, f = _hull_mesh(catalog_cell_vertices(shape))
+        elif kind in CURVED_KINDS:
+            curved_dimensions(shape)
+            v, f = clipped_curved_mesh(shape) if shape.get("end_clip_planes") else unclipped_tube_mesh(shape)
+        else:
+            raise ValueError(f"unsupported explicit catalog cell: {kind}")
+        v = v @ _rotation(shape["pose"]["quat"]).T + np.asarray(shape["pose"]["xyz"], float)
+        tris.append(v[f])
+    if not tris:
+        return None
+    tri = np.concatenate(tris)
+    normal = np.cross(tri[:, 1]-tri[:, 0], tri[:, 2]-tri[:, 0])
+    keep = np.linalg.norm(normal, axis=1) > 1e-14
+    tri, normal = tri[keep], normal[keep]/np.linalg.norm(normal[keep], axis=1, keepdims=True)
+    return tri.reshape(-1, 3), np.repeat(normal, 3, 0)
+
+
+def _smooth_cylinder(shape):
+    """Closed CURVED_SEGMENTS-segment cylinder with RADIAL side normals (smooth shading,
+    like Mitsuba's analytic cylinder) and flat caps. Returns (tri[T,3,3], nrm[T,3,3])."""
+    outer, _, half = curved_dimensions(shape)
+    n = CURVED_SEGMENTS
+    a = np.linspace(0, 2*np.pi, n, endpoint=False); c, s = np.cos(a), np.sin(a)
+    tris, nrms = [], []
+    for i in range(n):
+        j = (i+1) % n
+        p = lambda k, z: np.array([outer*c[k], outer*s[k], z]); r = lambda k: np.array([c[k], s[k], 0.])
+        tris += [[p(i, -half), p(j, -half), p(j, half)], [p(i, -half), p(j, half), p(i, half)]]
+        nrms += [[r(i), r(j), r(j)], [r(i), r(j), r(i)]]
+        up, dn = np.array([0, 0, 1.]), np.array([0, 0, -1.])
+        tris += [[np.array([0, 0, half]), p(i, half), p(j, half)], [np.array([0, 0, -half]), p(j, -half), p(i, -half)]]
+        nrms += [[up]*3, [dn]*3]
+    return np.asarray(tris), np.asarray(nrms)
+
+
+def merged_part_mesh(part: dict):
+    """EVERY cell of a part (cylinders included) as ONE triangle mesh in the part frame.
+
+    Cylinders: 64-segment with radial side normals (smooth, approximating the analytic
+    cylinder); all other cells flat-shaded as in merged_cell_mesh. Returns
+    (vertices[3T,3], normals[3T,3])."""
+    v_flat = merged_cell_mesh(part)
+    tri_all, nrm_all = [], []
+    if v_flat is not None:
+        tri_all.append(v_flat[0].reshape(-1, 3, 3)); nrm_all.append(v_flat[1].reshape(-1, 3, 3))
+    for shape in part["shapes"]:
+        if shape["kind"] == "cylinder" and not shape.get("end_clip_planes"):
+            t, nm = _smooth_cylinder(shape)
+            R = _rotation(shape["pose"]["quat"]); tvec = np.asarray(shape["pose"]["xyz"], float)
+            tri_all.append(t @ R.T + tvec); nrm_all.append(nm @ R.T)
+    return np.concatenate(tri_all).reshape(-1, 3), np.concatenate(nrm_all).reshape(-1, 3)
+
+
+def append_native_catalog_body(worldbody, asset, name: str, part: dict, xyz, wxyz, *, merge_cells=False) -> None:
     """Native-contact counterpart of rust_demonstrations.append_catalog_body.
 
     Identical element structure for box/convex_hull except contype=conaffinity=0;
     adds exact cylinders and appearance-only tube / clipped meshes.
+
+    merge_cells=True (renderer performance): all non-cylinder cells become ONE
+    flat-shaded appearance mesh per part, so a renderer updates one mesh per moving
+    part instead of one per cell; unclipped cylinders stay exact cylinder geoms.
     """
+    if merge_cells not in (False, True, "all"):
+        raise ValueError("merge_cells must be False, True or 'all'")
+    if merge_cells:
+        body = ET.SubElement(worldbody, "body", name=name, pos=_numbers(xyz), quat=_numbers(wxyz))
+        ET.SubElement(body, "freejoint", name=f"{name}_free")
+        inertial = part["inertial"]
+        ET.SubElement(body, "inertial", pos=_numbers(inertial["center_of_mass_m"]),
+                      quat=_numbers(inertial["principal_axes_wxyz"]), mass=str(inertial["mass_kg"]),
+                      diaginertia=_numbers(inertial["diagonal_kg_m2"]))
+        common = dict(contype="0", conaffinity="0", friction=f"{part['material']['friction']} .005 .0001",
+                      rgba=".92 .35 .06 1", group="2")
+        merged = merged_part_mesh(part) if merge_cells == "all" else merged_cell_mesh(part)
+        if merged is not None:
+            vertices, normals = merged
+            ET.SubElement(asset, "mesh", name=f"{name}__cells", vertex=_numbers(vertices.ravel()),
+                          normal=_numbers(normals.ravel()), face=" ".join(str(i) for i in range(len(vertices))))
+            ET.SubElement(body, "geom", name=f"{name}__cells", type="mesh", mesh=f"{name}__cells", **common)
+        for index, shape in enumerate(part["shapes"]):
+            if merge_cells != "all" and shape["kind"] == "cylinder" and not shape.get("end_clip_planes"):
+                outer, _, half = curved_dimensions(shape)
+                ET.SubElement(body, "geom", name=f"{name}__solid_{index}", type="cylinder",
+                              size=_numbers((outer, half)), pos=_numbers(shape["pose"]["xyz"]),
+                              quat=_numbers(shape["pose"]["quat"]), **common)
+        return
     body = ET.SubElement(worldbody, "body", name=name, pos=_numbers(xyz), quat=_numbers(wxyz))
     ET.SubElement(body, "freejoint", name=f"{name}_free")
     inertial = part["inertial"]

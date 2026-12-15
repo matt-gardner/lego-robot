@@ -53,6 +53,32 @@ def reference_volume(shape, samples=400_000, seed=0):
     return inside.mean()*(2*outer)**2*2*half
 
 
+def test_merge_cells_modes_compile_and_reduce_geoms():
+    value = part(HULL, BOX, CYL, TUBE, SLOPE_TUBE)
+    per = emit(ccc.append_native_catalog_body, value).findall(".//geom")
+    def run(mode):
+        root = ET.fromstring("<mujoco><asset/><worldbody/></mujoco>")
+        ccc.append_native_catalog_body(root.find("worldbody"), root.find("asset"), "p", value,
+                                       [.2, .01, .02], [1, 0, 0, 0], merge_cells=mode)
+        model = mj.MjModel.from_xml_string(ET.tostring(root, encoding="unicode"))
+        assert not model.geom_contype.any() and not model.geom_conaffinity.any()
+        return model
+    merged, merged_all = run(True), run("all")
+    assert len(per) == 5 and merged.ngeom == 2 and merged_all.ngeom == 1
+    assert sorted(merged.geom_type.tolist()) == sorted([int(mj.mjtGeom.mjGEOM_MESH), int(mj.mjtGeom.mjGEOM_CYLINDER)])
+    with pytest.raises(ValueError):
+        run(1)
+
+
+def test_merged_part_mesh_volume_matches_cells():
+    value = part(BOX, {**CYL, "pose": IDENT})
+    vertices, _ = ccc.merged_part_mesh(value)
+    tri = vertices.reshape(-1, 3, 3)
+    volume = np.einsum("ij,ij->i", tri[:, 0], np.cross(tri[:, 1], tri[:, 2])).sum()/6
+    exact = 8*.008*.004*.0008 + math.pi*.0024**2*.0016
+    assert abs(volume-exact)/exact < 2e-3
+
+
 def test_rust_demonstrations_source_is_byte_identical_to_base():
     base = subprocess.check_output(["git", "-C", str(ROOT), "show", f"{BASE}:src/so101/rust_demonstrations.py"])
     current = (ROOT/"src/so101/rust_demonstrations.py").read_bytes()
