@@ -17,7 +17,7 @@ DATA = Path("/Library/MgardnerWeb/private/data/lego-robot-data")
 
 
 def run_version(run_name: str):
-    m = re.match(r"piles-rust-(v\d+)", run_name)
+    m = re.match(r"piles-rust-(v\d+[a-z]*)(?:-|$)", run_name)  # v11b (a rerun) must not alias v11
     return m.group(1) if m else None
 
 

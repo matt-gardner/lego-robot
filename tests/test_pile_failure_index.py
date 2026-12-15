@@ -19,6 +19,7 @@ def test_run_version():
     mod = module()
     assert mod.run_version("piles-rust-v10-066-list23") == "v10"
     assert mod.run_version("piles-rust-v9-066") == "v9"
+    assert mod.run_version("piles-rust-v11b-067-list23-settle40") == "v11b"
 
 
 def test_join_marks_visible_sorts_and_attaches_classes():
