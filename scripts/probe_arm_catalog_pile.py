@@ -50,6 +50,68 @@ def arm_xml(out):
     return out
 
 
+def ik(model, data, q_seed, tip_xyz):
+    """Position-only FK fit of the fixed-jaw tip midpoint, gripper pointing down (planning only)."""
+    from scipy.optimize import least_squares
+    tips = [model.geom(n).id for n in ("fixed_jaw_sph_tip2", "fixed_jaw_sph_tip3")]
+    grip = model.body("gripper").id
+
+    def residual(arm):
+        data.qpos[:5] = arm
+        mj.mj_kinematics(model, data)
+        mj.mj_fwdPosition(model, data)
+        down = data.xmat[grip].reshape(3, 3)[:, 2]
+        return np.r_[(data.geom_xpos[tips].mean(0) - tip_xyz) * 100., (down[2] + 1.) * .1]
+    fit = least_squares(residual, np.asarray(q_seed[:5]),
+                        bounds=(model.jnt_range[:5, 0] + 1e-5, model.jnt_range[:5, 1] - 1e-5), max_nfev=300)
+    return fit.x, float(np.linalg.norm(residual(fit.x)[:3]) / 100.)
+
+
+def grasp_probe(w, model, data, ids, q0):
+    """ONE scripted close+lift on the highest free part: engine probe only, never a demonstration.
+
+    Slip uses so101.grasp_slip (original coupled.rs definition, unchanged strict 100 um gate),
+    anchored at the first sample after the close settles, sampled every native tick.
+    """
+    from so101 import grasp_slip
+    poses = np.asarray(w.poses())
+    target = max(ids, key=lambda i: poses[i, 2])
+    p = poses[target, :3]
+    out = {"target_body_index": target, "scripted_engine_probe_not_demonstration": True}
+    times, link4, body = [], [], []
+
+    def run(goal, seconds, sample):
+        w.control(goal.tolist())
+        for _ in range(int(round(seconds / w.dt))):
+            w.step(1)
+            if sample:
+                times.append(w.time)
+                link4.append(w.arm_poses()[4])
+                body.append(w.poses()[target])
+    opened = q0.copy()
+    opened[5] = model.jnt_range[5, 1] * .9
+    above, err1 = ik(model, data, q0, p + [0, 0, .05])
+    at, err2 = ik(model, data, above, p + [0, 0, .005])
+    lift, err3 = ik(model, data, at, p + [0, 0, .065])
+    out["ik_residual_m"] = [err1, err2, err3]
+    if max(out["ik_residual_m"]) > .005:
+        out.update(status="not_run_ik_unreachable", passed=False)
+        return out
+    run(np.r_[above, opened[5]], 1.5, False)
+    run(np.r_[at, opened[5]], 1.5, False)
+    closed = model.jnt_range[5, 0]
+    run(np.r_[at, closed], 1.0, False)
+    z0 = float(w.poses()[target][2])
+    anchor = w.time
+    run(np.r_[at, closed], .5, True)
+    run(np.r_[lift, closed], 2.0, True)
+    run(np.r_[lift, closed], 1.0, True)
+    slip = grasp_slip.grasp_slip_m(times, link4, body, anchor_time_s=anchor)
+    out["grade"] = grasp_slip.grade(float(w.poses()[target][2]) - z0, slip, float(w.arm_depth()))
+    out.update(status="ran", anchor_time_s=anchor, samples=len(times), passed=out["grade"]["passed"])
+    return out
+
+
 def main(pile_dir, out_dir):
     pile_dir, out_dir = Path(pile_dir), Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=False)
@@ -102,8 +164,9 @@ def main(pile_dir, out_dir):
         report["phase_b_motion"] = {"targets_rad": [m.tolist() for m in motion], "final_tracking_error_rad": tracking,
             "arm_contact_samples": contacts_seen, "pile_drift_m": pile_drift(),
             "passed": bool(contacts_seen == 0 and max(tracking) < .02 and pile_drift() < 1e-4)}
+        report["phase_c_grasp_slip_probe"] = grasp_probe(w, model, data, ids, q0)
     (out_dir / "report.json").write_text(json.dumps(report, indent=1))
-    print(json.dumps({k: report[k] for k in ("phase_a_hold", "phase_b_motion")}, indent=1))
+    print(json.dumps({k: report[k] for k in ("phase_a_hold", "phase_b_motion", "phase_c_grasp_slip_probe")}, indent=1))
     return w, model, data, ids, report
 
 
