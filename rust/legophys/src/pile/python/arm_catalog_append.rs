@@ -6,6 +6,7 @@ fn bits(v:impl IntoIterator<Item=f64>)->Vec<String> {
     v.into_iter().map(|x|{assert!(x.is_finite());format!("{:016x}",x.to_bits())}).collect()
 }
 fn fixture()->World {
+    pyo3::prepare_freethreaded_python(); // standalone test executable only
     let root=std::path::PathBuf::from(std::env::var("ARM_APPEND_FIXTURE").unwrap());
     let xml=std::fs::read_to_string(root.join("arm-no-free.xml")).unwrap();
     let desc=std::fs::read_to_string(root.join("compiled-robot-only.json")).unwrap();
