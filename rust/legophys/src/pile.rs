@@ -1114,7 +1114,11 @@ fn advance_scene(
                         // F4: one projection row per penetrating witness, same
                         // beta/slop/clamp, so face contacts project as a
                         // translation and only genuine tilts rotate.
-                        projections.push((a, b, n * ((-p.dist as f64 - 0.005).clamp(0., 0.5) * 0.3), point));
+                        let mid = if std::env::var("LEGOPHYS_DIAG_MID").is_ok() {
+                            let p2 = poses[b] * (m.subshape_pos2.unwrap_or_default() * p.local_p2).cast::<f64>();
+                            rapier3d::na::Point3::from((point.coords + p2.coords) * 0.5)
+                        } else { point };
+                        projections.push((a, b, n * ((-p.dist as f64 - 0.005).clamp(0., 0.5) * 0.3), mid));
                     }
                     contacts.push(Contact {
                         pair: [a, b],
@@ -1177,7 +1181,8 @@ fn advance_scene(
                 let n = push / target;
                 let (ra, rb) = (point - coms[a], point - coms[b]);
                 let (ka, kb) = (ra.cross(&n), rb.cross(&n));
-                let (ia, ib) = (bodies[a].inverse_inertia * ka, bodies[b].inverse_inertia * kb);
+                let (ia, ib) = if std::env::var("LEGOPHYS_DIAG_NO_TURN").is_ok() { (V::zeros(), V::zeros()) } else { (bodies[a].inverse_inertia * ka, bodies[b].inverse_inertia * kb) };
+                let (ka, kb) = if std::env::var("LEGOPHYS_DIAG_NO_TURN").is_ok() { (V::zeros(), V::zeros()) } else { (ka, kb) };
                 let w = bodies[a].inverse_mass + bodies[b].inverse_mass + ka.dot(&ia) + kb.dot(&ib);
                 (a, b, n, target, ra, rb, ia, ib, w)
             })
@@ -1370,6 +1375,9 @@ fn advance_scene(
                 crate::impulse_ledger::Endpoint::body(i, None, false), corrections[i], V::zeros());
         }
         let com = poses[i] * center + bodies[i].velocity * dt + corrections[i];
+        if std::env::var("LEGOPHYS_DIAG_ERUPT").is_ok() && (bodies[i].velocity.norm() > 1500. || bodies[i].spin.norm() > 300. || corrections[i].norm() > 0.6 || turns[i].norm() > 0.05) {
+            eprintln!("ERUPT body {i} v {:.1} w {:.1} corr {:.4} turn {:.4} ncontacts {}", bodies[i].velocity.norm(), bodies[i].spin.norm(), corrections[i].norm(), turns[i].norm(), contacts.iter().filter(|c| c.pair.contains(&i)).count());
+        }
         poses[i].rotation =
             UnitQuaternion::from_scaled_axis(bodies[i].spin * dt) * poses[i].rotation;
         if turns[i] != V::zeros() {

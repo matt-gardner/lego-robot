@@ -144,9 +144,16 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
     if contacts.is_empty() && other_tube.is_none() {
         // Never reinterpret the empty bore as the outer-cylinder material.
         if let Some(support)=other.as_support_map() {contacts.extend(t.tilted_line(pose,support,margin));}
+        let before=contacts.iter().map(|c|c.dist).fold(f32::INFINITY,f32::min);
         if let Some(c)=other.as_cuboid() {
             if let Some(exact)=t.planar_wall(pose,c.half_extents,&contacts,margin) {contacts=exact;}
         }
+        if std::env::var("LEGOPHYS_DIAG_TUBE").is_ok() {
+            eprintln!("TUBEDBG ring-empty; tilted min {before} -> final {:?} up_in_other {:?} pose_t {:?}",
+                contacts.iter().map(|c|(c.dist,c.normal1.into_inner())).collect::<Vec<_>>(), pose.rotation.inverse()*Vector3::y(), pose.translation.vector);
+        }
+    } else if std::env::var("LEGOPHYS_DIAG_TUBE").is_ok() {
+        eprintln!("TUBEDBG primary {:?}", contacts.iter().map(|c|c.dist).collect::<Vec<_>>());
     }
     contacts
 }
