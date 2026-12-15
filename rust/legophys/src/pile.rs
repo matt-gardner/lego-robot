@@ -1526,9 +1526,8 @@ fn advance_scene(
                 }
             }
             if soft {
-                // LEGOPHYS_SOLVER=rapier: patch rows solved inside the substeps.
-                // Rolling resistance is not part of the Rapier formulation.
-                soft_delta = Some(crate::rapier_soft::step(bodies, &mut contacts, &separations, dt, gravity, &mut patches));
+                // LEGOPHYS_SOLVER=rapier: patch and rolling rows solved inside the substeps.
+                soft_delta = Some(crate::rapier_soft::step(bodies, &mut contacts, &separations, dt, gravity, &mut patches, &mut rolling));
             } else {
                 solve_with_patches(bodies, &mut contacts, &mut patches, limit, 1e-6, |b| crate::rolling::sweep(&mut rolling, b));
             }

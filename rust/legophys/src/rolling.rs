@@ -38,6 +38,14 @@ pub(crate) fn rows(contacts: &[Contact], mu: impl Fn(usize, usize) -> f64) -> Ve
     rows
 }
 
+/// Substepped callers (rapier mode): bounds are per-substep loads, so the
+/// accumulated impulse restarts every substep (no warm start, as per tick).
+pub(crate) fn reset(rows: &mut [Row]) {
+    for r in rows {
+        r.impulse = V::zeros();
+    }
+}
+
 /// One projected sweep; returns the largest squared impulse update.
 pub(crate) fn sweep(rows: &mut [Row], b: &mut [Body]) -> f64 {
     let mut residual = 0f64;

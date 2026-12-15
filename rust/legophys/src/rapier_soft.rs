@@ -48,13 +48,15 @@ pub struct Params {
     pub allowed_linear_error: f64,
     /// mm/s
     pub max_corrective_velocity: f64,
+    /// Position-level tangent anchor (Rapier `update`); off only in tests.
+    pub anchor: bool,
 }
 
 impl Params {
     pub fn lego_scale() -> Self {
         // length_unit 1 mm: normalized_allowed_linear_error 0.001 * 1 mm,
         // normalized_max_corrective_velocity 10 * 1 mm (per second).
-        Params { natural_frequency: 700., damping_ratio: 5., substeps: 8, allowed_linear_error: 0.001, max_corrective_velocity: 10. }
+        Params { natural_frequency: 700., damping_ratio: 5., substeps: 8, allowed_linear_error: 0.001, max_corrective_velocity: 10., anchor: true }
     }
     fn from_env() -> Self {
         let d = Self::lego_scale();
@@ -64,6 +66,7 @@ impl Params {
             substeps: env_f64("LEGOPHYS_RAPIER_SUBSTEPS", d.substeps as f64) as usize,
             allowed_linear_error: env_f64("LEGOPHYS_RAPIER_ALLOWED_MM", d.allowed_linear_error),
             max_corrective_velocity: env_f64("LEGOPHYS_RAPIER_MAX_CORRECTIVE_MM_S", d.max_corrective_velocity),
+            anchor: true,
         }
     }
     /// integration_parameters.rs contact_erp_inv_dt (dt = substep h).
@@ -108,15 +111,18 @@ fn tangent_basis(n: V) -> [V; 2] {
 
 /// One full step. Caller already added `gravity * dt` (removed here, re-added
 /// per substep). Returns per-body (COM delta position, delta rotation).
-pub fn step(bodies: &mut [Body], contacts: &mut [Contact], separations: &[f64], dt: f64, gravity: V, patches: &mut [crate::patch_friction::Patch]) -> Vec<(V, UnitQuaternion<f64>)> {
-    step_with(params(), bodies, contacts, separations, dt, gravity, patches)
+pub fn step(bodies: &mut [Body], contacts: &mut [Contact], separations: &[f64], dt: f64, gravity: V, patches: &mut [crate::patch_friction::Patch], rolling: &mut [crate::rolling::Row]) -> Vec<(V, UnitQuaternion<f64>)> {
+    step_with(params(), bodies, contacts, separations, dt, gravity, patches, rolling)
 }
 
 /// `patches`: Rapier Simplified friction chunks (A's patch_friction); their
 /// rows carry friction 0 so the per-row tangent part is inert for them.
 /// Per substep: patch update (anchor rhs), warmstart, sweep after the
 /// normals of every PGS / stabilization iteration (no anchor in the latter).
-pub fn step_with(p: Params, bodies: &mut [Body], contacts: &mut [Contact], separations: &[f64], dt: f64, gravity: V, patches: &mut [crate::patch_friction::Patch]) -> Vec<(V, UnitQuaternion<f64>)> {
+/// `rolling`: 0.6.5 catalog rolling resistance, swept after the patches
+/// (not part of Rapier; keeps legophys rolling semantics).
+#[allow(clippy::too_many_arguments)]
+pub fn step_with(p: Params, bodies: &mut [Body], contacts: &mut [Contact], separations: &[f64], dt: f64, gravity: V, patches: &mut [crate::patch_friction::Patch], rolling: &mut [crate::rolling::Row]) -> Vec<(V, UnitQuaternion<f64>)> {
     let n_sub = p.substeps.max(1);
     let h = dt / n_sub as f64;
     let inv_h = 1. / h;
@@ -187,14 +193,17 @@ pub fn step_with(p: Params, bodies: &mut [Body], contacts: &mut [Contact], separ
                 let dist = r.base_separation + ds.dot(&c.normal);
                 let rhs_wo_bias = dist.max(0.) * inv_h;
                 let rhs_bias = ((dist + p.allowed_linear_error) * erp_inv_dt).clamp(-p.max_corrective_velocity, 0.);
-                let anchor = Vector2::new(r.tangents[0].dot(&ds), r.tangents[1].dot(&ds)) * inv_h;
+                let anchor = if p.anchor { Vector2::new(r.tangents[0].dot(&ds), r.tangents[1].dot(&ds)) * inv_h } else { Vector2::zeros() };
                 (rhs_wo_bias, rhs_wo_bias + rhs_bias, anchor)
             })
             .collect();
         let deltas: Vec<(V, UnitQuaternion<f64>)> = dp.iter().copied().zip(dq.iter().copied()).collect();
         for pt in patches.iter_mut() {
-            pt.update(&deltas, h);
+            if p.anchor {
+                pt.update(&deltas, h);
+            }
         }
+        crate::rolling::reset(rolling);
         // warmstart
         for (c, r) in contacts.iter().zip(&rows) {
             if r.active {
@@ -205,6 +214,7 @@ pub fn step_with(p: Params, bodies: &mut [Body], contacts: &mut [Contact], separ
         solve(bodies, contacts, &mut rows, &rhs, cfm, true);
         write_back(contacts, &rows);
         crate::patch_friction::sweep(patches, contacts, bodies);
+        crate::rolling::sweep(rolling, bodies);
         for (i, b) in bodies.iter().enumerate() {
             if b.inverse_mass == 0. {
                 continue;
@@ -218,6 +228,7 @@ pub fn step_with(p: Params, bodies: &mut [Body], contacts: &mut [Contact], separ
         solve(bodies, contacts, &mut rows, &rhs, 1., false);
         write_back(contacts, &rows);
         crate::patch_friction::sweep(patches, contacts, bodies);
+        crate::rolling::sweep(rolling, bodies);
     }
     write_back(contacts, &rows);
     dp.into_iter().zip(dq).collect()
@@ -299,6 +310,10 @@ mod tests {
     }
 
     fn cube_on_incline(deg: f64, steps: usize, patch: bool) -> (f64, f64) {
+        cube_on_incline_with(Params::lego_scale(), deg, steps, patch)
+    }
+
+    fn cube_on_incline_with(p: Params, deg: f64, steps: usize, patch: bool) -> (f64, f64) {
         let a = deg.to_radians();
         let g = 9810. * V::new(a.sin(), 0., -a.cos());
         let m = 5.12e-4;
@@ -324,7 +339,7 @@ mod tests {
                     k.impulse = k.normal * k.normal.dot(&k.impulse);
                 }
             }
-            let d = step_with(Params::lego_scale(), &mut b, &mut c, &vec![z; 4], 0.002, g, &mut patches);
+            let d = step_with(p, &mut b, &mut c, &vec![z; 4], 0.002, g, &mut patches, &mut []);
             if let Some(p) = patches.first() {
                 warm = (p.tangent, p.twist);
             }
@@ -349,5 +364,18 @@ mod tests {
             if (x - expected).abs() >= 0.02 * expected { errs.push(format!("patch {patch} slide {x} vs {expected}")); }
         }
         assert!(errs.is_empty(), "{errs:?}");
+    }
+
+    /// PURE: the patch tangent anchor acts. Box at 0.88 of the friction cone,
+    /// 3 substeps: creep with the anchor ON is smaller than with it OFF.
+    #[test]
+    fn patch_anchor_reduces_creep_at_088_cone() {
+        let deg = (0.88f64 * 0.5).atan().to_degrees();
+        let on = Params { substeps: 3, ..Params::lego_scale() };
+        let off = Params { anchor: false, ..on };
+        let (x_on, _) = cube_on_incline_with(on, deg, 1500, true);
+        let (x_off, _) = cube_on_incline_with(off, deg, 1500, true);
+        eprintln!("creep on {x_on} off {x_off}");
+        assert!(x_on.abs() < x_off.abs(), "anchor on {x_on} off {x_off}");
     }
 }
