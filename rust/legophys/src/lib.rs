@@ -159,6 +159,11 @@ pub fn solve(b: &mut [Body], contacts: &mut [Contact], limit: usize, tolerance: 
     solve_with(b, contacts, limit, tolerance, true, |_| 0.)
 }
 
+thread_local! {
+    /// Diag (LEGOPHYS_DIAG_PGS): per-sweep (max normal update², max tangent update², argmax row).
+    pub(crate) static PGS_TRACE: std::cell::RefCell<Option<Vec<(f64, f64, usize)>>> = const { std::cell::RefCell::new(None) };
+}
+
 fn solve_with(
     b: &mut [Body],
     contacts: &mut [Contact],
@@ -183,11 +188,13 @@ fn solve_with(
         }
     }
     let mut residual = f64::INFINITY;
+    let tracing = PGS_TRACE.with(|t| t.borrow().is_some());
     for _ in 0..limit {
         #[cfg(all(test, feature="python"))]
         stage::record(stage::Event::SweepBegin,||());
         residual = extra(b);
-        for (c, (k, m, t)) in contacts.iter_mut().zip(&factors) {
+        let (mut rn, mut rt, mut arg, mut best) = (0f64, 0f64, 0usize, 0f64);
+        for (ci, (c, (k, m, t))) in contacts.iter_mut().zip(&factors).enumerate() {
             let [a, d] = c.pair;
             let [r, s] = c.arms;
             let n = c.normal;
@@ -208,6 +215,19 @@ fn solve_with(
             c.apply(b, delta);
             c.impulse = next;
             residual = residual.max(delta.norm_squared());
+            if tracing {
+                let dn = n.dot(&delta);
+                let dt = (delta - n * dn).norm_squared();
+                rn = rn.max(dn * dn);
+                rt = rt.max(dt);
+                if delta.norm_squared() > best {
+                    best = delta.norm_squared();
+                    arg = ci;
+                }
+            }
+        }
+        if tracing {
+            PGS_TRACE.with(|t| if let Some(v) = t.borrow_mut().as_mut() { v.push((rn, rt, arg)) });
         }
         #[cfg(all(test, feature="python"))]
         stage::record(stage::Event::SweepEnd{max_update_squared:residual},||());

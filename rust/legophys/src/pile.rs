@@ -1463,6 +1463,34 @@ fn advance_scene(
                 );
             }
             let pair_first = contacts.len();
+            if std::env::var_os("LEGOPHYS_DIAG_XDEDUP").is_some() {
+                // Diag: merge coincident witnesses across manifolds of the pair
+                // (body-frame points < 10 um on both bodies, normals within 1e-4).
+                let ms = &mut pair.manifolds;
+                for i in 0..ms.len() {
+                    for j in (i + 1)..ms.len() {
+                        let (lo, hi) = ms.split_at_mut(j);
+                        let (mi, mj) = (&mut lo[i], &mut hi[0]);
+                        let (a1, a2) = (mi.subshape_pos1.unwrap_or_default(), mi.subshape_pos2.unwrap_or_default());
+                        let (b1, b2) = (mj.subshape_pos1.unwrap_or_default(), mj.subshape_pos2.unwrap_or_default());
+                        if (a1 * mi.local_n1).dot(&(b1 * mj.local_n1)) < 0.9999 {
+                            continue;
+                        }
+                        let mut k = 0;
+                        while k < mj.points.len() {
+                            let q = &mj.points[k];
+                            let (q1, q2) = (b1 * q.local_p1, b2 * q.local_p2);
+                            if let Some(p) = mi.points.iter_mut().find(|p| (a1 * p.local_p1 - q1).norm_squared() < 1e-4 && (a2 * p.local_p2 - q2).norm_squared() < 1e-4) {
+                                p.data += q.data;
+                                p.dist = p.dist.min(q.dist);
+                                mj.points.swap_remove(k);
+                            } else {
+                                k += 1;
+                            }
+                        }
+                    }
+                }
+            }
             let mut pair_prev: Vec<V> = Vec::new();
             let mut deepest = 0.;
             let mut push = V::zeros();
@@ -1802,10 +1830,60 @@ fn advance_scene(
                     };
                 }
                 let mut rolling = rolling_base.clone();
+                let diag = std::env::var_os("LEGOPHYS_DIAG_PGS").is_some();
+                let warm: Vec<V> = if diag { contacts.iter().map(|c| c.impulse).collect() } else { Vec::new() };
+                if diag {
+                    crate::PGS_TRACE.with(|t| *t.borrow_mut() = Some(Vec::new()));
+                }
                 if rolling.is_empty() {
                     solve(bodies, &mut contacts, per, 1e-6);
                 } else {
                     solve_with(bodies, &mut contacts, per, 1e-6, true, |b| crate::rolling::sweep(&mut rolling, b));
+                }
+                if diag {
+                    let tr = crate::PGS_TRACE.with(|t| t.borrow_mut().take()).unwrap_or_default();
+                    let at = |i: usize| tr.get(i.min(tr.len().saturating_sub(1))).map_or((0., 0.), |r| (r.0.sqrt(), r.1.sqrt()));
+                    let curve: Vec<String> = [0usize, 1, 3, 7, 15, 31, 63, 127].iter().map(|&i| { let (a, t) = at(i); format!("{a:.1e}/{t:.1e}") }).collect();
+                    let (num, den) = contacts.iter().zip(&warm).fold((0., 0.), |(n, d), (c, w)| (n + (c.impulse - w).norm(), d + c.impulse.norm()));
+                    let last = tr.last().map_or(0, |r| r.2);
+                    let lc = &contacts[last.min(contacts.len().saturating_sub(1))];
+                    let mut dup = 0usize;
+                    let mut cone = 0usize;
+                    if s == 0 {
+                        for (i, c) in contacts.iter().enumerate() {
+                            if contacts[..i].iter().any(|d| d.pair == c.pair && d.normal.dot(&c.normal) > 0.9999 && (d.arms[1] - c.arms[1]).norm() < 0.01) {
+                                dup += 1;
+                            }
+                        }
+                    }
+                    for c in contacts.iter() {
+                        let l = c.normal.dot(&c.impulse);
+                        if l > 1e-9 && (c.impulse - c.normal * l).norm() >= 0.999 * c.friction * l {
+                            cone += 1;
+                        }
+                    }
+                    let mut same = 0usize;
+                    if s == 0 {
+                        let mut shown = 0;
+                        for (i, c) in contacts.iter().enumerate() {
+                            if let Some(j) = (0..i).find(|&j| { let d = &contacts[j]; d.pair == c.pair && d.normal.dot(&c.normal) > 0.9999 && (d.arms[1] - c.arms[1]).norm() < 0.01 }) {
+                                if slots[j].1 == slots[i].1 {
+                                    same += 1;
+                                } else if shown < 6 {
+                                    shown += 1;
+                                    let (mi, mj) = (&cache[&slots[i].0].manifolds[slots[i].1], &cache[&slots[j].0].manifolds[slots[j].1]);
+                                    eprintln!("DUP pair {:?} leaves {}/{} vs {}/{} n {:.3?} load {:.2}/{:.2}", c.pair, mj.subshape1, mj.subshape2, mi.subshape1, mi.subshape2, c.normal.as_slice(), contacts[j].normal.dot(&contacts[j].impulse), c.normal.dot(&c.impulse));
+                                }
+                            }
+                        }
+                    }
+                    let dup = format!("{dup} (same-manifold {same}) cone {cone}");
+                    eprintln!(
+                        "PGS s{s} rows {} sweeps {} n/t {} warm_rel {:.3} argmax pair {:?} load {:.2} |t| {:.2} mu*load {:.2} bias {:.2e} dup {dup}",
+                        contacts.len(), tr.len(), curve.join(" "), num / den.max(1e-30), lc.pair,
+                        lc.normal.dot(&lc.impulse), (lc.impulse - lc.normal * lc.normal.dot(&lc.impulse)).norm(),
+                        lc.friction * lc.normal.dot(&lc.impulse), lc.bias
+                    );
                 }
                 for (t, c) in total.iter_mut().zip(&contacts) {
                     *t += c.impulse;
