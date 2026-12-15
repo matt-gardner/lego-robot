@@ -9,7 +9,7 @@ import json, math, os, sys, hashlib
 from pathlib import Path
 import numpy as np
 
-OUT = Path('/mnt/dockyard/lego-robot-data/outputs/rust-catalog-v2/current-review-268')
+OUT = Path(os.environ.get('REVIEW_OUT', '/mnt/dockyard/lego-robot-data/outputs/rust-catalog-v2/current-review-268'))
 LD = '/mnt/dockyard/lego-robot-data/lego-canonical/pieces/source/ldraw'
 CAP_MM = 0.5
 # (part, intended tier)
@@ -96,11 +96,17 @@ def render():
             rtxt = 'Rust import/drop: NOT TESTED (' + rust.get('reason', '') + ')'
         elif rust.get('import_status') != 'passed':
             rtxt = f"Rust {rust.get('engine')}: import FAILED ({rust.get('error', '')[:80]})"
+        elif 'tipped_all_passed' in rust:
+            nt = sum(t['passed'] for t in rust.get('tipped_settle', []))
+            rtxt = (f"Rust {rust['engine']}: import passed; 4 mm drop {'settled' if rust['drop_settled'] else 'NOT settled'}; "
+                    f"tipped solo settles {nt}/{len(rust.get('tipped_settle', []))} passed")
         else:
             rtxt = (f"Rust {rust['engine']}: import passed; 4 mm drop {'settled' if rust['drop_settled'] else 'NOT settled'}; "
                     f"2-copy stack {'settled' if rust['stack_settled'] else 'NOT settled'}")
         tier = {'exact': 'EXACT', 'approximate': 'APPROXIMATE', 'exact_method_deviates': 'EXACT METHOD DEVIATES'}[rec['tier']]
         verdict = 'admitted' if rec['status'] == 'passed' else f"NOT admitted (> {CAP_MM} mm cap)" if rec['status'] == 'failed_cap' else 'NOT admitted'
+        if rec['status'] == 'passed' and 'eligible' in rust and not rust['eligible']:
+            verdict = f"geometry passed, NOT pile-eligible ({rust.get('failure_class', 'rust check failed').replace('_', ' ')})"
         caption = f"{tier} tier, {verdict}: {rec['shape_count']} shapes, max deviation {rec['max_deviation_mm']:.2f} mm. {rtxt}"
         # --- comparison (254 style)
         pts = np.concatenate([src.reshape(-1, 3), coll.reshape(-1, 3)])
@@ -110,7 +116,7 @@ def render():
         canvas = Image.new('RGB', (1280, 1520), 'white'); d = ImageDraw.Draw(canvas)
         desc = next((e['description'] for e in json.loads(Path('/mnt/dockyard/lego-robot-data/lego-canonical/pieces/catalog.json').read_text())['parts'] if e['part_id'] == pid), '')
         d.text((40, 24), f'{pid} - {desc}'[:80], fill='#182331', font=font(27))
-        colour = '#1d6b35' if rec['status'] == 'passed' else '#9b2c2c'
+        colour = '#1d6b35' if rec['status'] == 'passed' and rust.get('eligible', True) else '#9b2c2c'
         y = 74
         for line in [caption[i:i+110] for i in range(0, len(caption), 110)]:
             d.text((40, y), line, fill=colour, font=font(20)); y += 26
@@ -164,5 +170,39 @@ def render():
     print('locators', loc, sha(loc))
 
 
+def build_rows():
+    """Review records straight from converter rows + admission results (no re-derivation)."""
+    from so101 import rust_catalog_general as G
+    src = G.Source(LD)
+    OUT.mkdir(parents=True, exist_ok=True); os.chmod(OUT, 0o755)
+    rows = {}
+    for f in os.environ['ROW_FILES'].split(':'):
+        for l in Path(f).read_text().splitlines():
+            if l.strip():
+                r = json.loads(l); rows[r['part_id']] = r
+    res_dir = Path('/mnt/dockyard/lego-robot-data/outputs/rust-catalog-v2/pile-eligible-277/results2')
+    for pid, _ in PARTS:
+        row = rows[pid]
+        dev = max(row['fidelity']['source_to_shapes_max_mm'], row['fidelity']['shapes_to_source_max_mm'])
+        shapes = [{k: v for k, v in s.items() if k != '_eq'} for s in row['shapes']]
+        rec = {'part_id': pid, 'intended': 'random_recent', 'tier': 'exact', 'status': row['status'],
+               'method': row['body_method'], 'shape_count': len(shapes), 'max_deviation_mm': round(dev, 3),
+               'fidelity': row['fidelity'], 'shapes': shapes, 'inertial': G.inertial([dict(s) for s in shapes])}
+        (OUT/f'{pid}.build.json').write_text(json.dumps(rec, default=lambda o: o.tolist() if hasattr(o, 'tolist') else float(o)))
+        full, _, _ = src.flatten(pid, intercept=False)
+        np.save(OUT/f'{pid}.source.npy', full)
+        rp = res_dir/f'{pid}.json'
+        if rp.exists():
+            r = json.loads(rp.read_text())
+            if r.get('shapes_sha256') and r['shapes_sha256'] != hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest():
+                rust = {'tested': False, 'reason': 'admission result is for older geometry'}
+            else:
+                rust = {'tested': True, 'import_status': r.get('import'), **r}
+        else:
+            rust = {'tested': False, 'reason': 'admission check pending'}
+        (OUT/f'{pid}.rust.json').write_text(json.dumps(rust))
+        print(pid, rec['shape_count'], rec['max_deviation_mm'], rust.get('tested'), rust.get('eligible'), flush=True)
+
+
 if __name__ == '__main__':
-    {'build': build, 'rust': rust, 'render': render}[sys.argv[1]]()
+    {'build': build, 'build_rows': build_rows, 'rust': rust, 'render': render}[sys.argv[1]]()
