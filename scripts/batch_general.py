@@ -69,6 +69,8 @@ def _one(entry, mode):
                 # try every axis: the detected one may not give the simplest body
                 # (2422 bracket: x gives 34 shapes, z gives 19)
                 for axis in [axis0]+[a for a in range(3) if a != axis0]:
+                  if axis != axis0 and best is not None and (time.time()-t0 > 20 or (not best[0][0] and best[0][1] <= 12)):
+                      break   # extra axes only when cheap and the detected axis gave a poor body (big baseplates timed out)
                   for arcs in (True, False):
                     G.ARCS_ENABLED = arcs
                     try:
