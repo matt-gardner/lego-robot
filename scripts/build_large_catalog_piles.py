@@ -149,6 +149,8 @@ def build_pile(rng, parts, count, batch, settle_s, region):
               "on_table_region": bool(np.abs(poses[:, :2]).max() <= .3),
               "deepest_overlap_le_1mm": bool(deepest_mm <= 1.)}
     return {"plan": plan, "final_poses_xyzwxyz": poses.tolist(), "simulated_s": world.time, "ticks": world.tick,
+            "final_velocities": [list(v) for v in world.velocities()],
+            "final_overlaps_internal_ids": [list(c) for c in contacts],
             "dt_s": world.dt, "settlement": settlement, "deepest_overlap_mm": deepest_mm,
             "max_spawn_overlap_mm": max(spawn_overlaps),
             "clean_overlap_le_0p1mm": bool(deepest_mm <= .1), "overlap_count": len(contacts),
