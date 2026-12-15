@@ -1,5 +1,30 @@
 # Rapier pile baseline
 
+## External controlled-dynamics slice (not runtime qualification)
+
+**Rust engine NOT fully qualified. Original grasp-slip RED preserved.**
+The first isolated MuJoCo comparative suite froze six fixtures/metrics before one
+bounded CPU baseline: four Rust parity passes against adequate references
+(free fall, prescribed-force translation, principal-axis torque and **controlled
+six-joint dynamics; dry friction excluded**). The genuine single-hinge case has
+an adequate reference but a Rust adapter GAP, not a pass. The finite kinetic
+sliding case has an UNSUITABLE MuJoCo reference, so Rust is NOT ASSESSABLE there.
+No adequate-reference parity failure was found; do not invent a solver fix from
+this result. Canonical .052 Nm dry friction remains UNSUPPORTED/COVERAGE GAP.
+
+This used actual native integration/articulation/contact code via test-only
+adapters, 370 native and 570 reference steps, no warmup or repeat. No production
+settings/laws/geometry were changed. MuJoCo is comparison-only, never a production,
+collector, trainer or fallback engine. No pile creation/settling, resting/stack/
+grasp stability or hardware-force authority is drawn from it. Existing REDs and
+all historical evidence below remain unchanged.
+
+Exact frozen fixture, tolerance rationale, harness and measured outcomes:
+`rust/legophys/REFERENCE_SUITE_V1_{SPEC.json,FREEZE.md,PINS.md,OUTCOME.md}`.
+Raw bundle root: `physics-reference-suite-v1/baseline-001/` under the external
+physics output directory. Stop after the one baseline for coordinator selection;
+this is not task repair, collection/training permission or engine adoption.
+
 Run from `outputs/solid_brick_v1/after-100`:
 
 ```
