@@ -58,7 +58,20 @@ def _merge_coaxial(shapes):
                 m['pose'] = {'xyz': (ca+axa*(lo+hi)/2).tolist(), 'quat': a['pose']['quat']}
                 m['half_length_m'] = (hi-lo)/2
                 if a['kind'] == 'annular_tube':
-                    m['end_clip_planes'] = a.get('end_clip_planes', [])+b.get('end_clip_planes', [])
+                    # a clip that would cut the other segment is the junction
+                    # face between them (e.g. raw tube top meeting a native
+                    # hollow stud), not a real cut of the merged tube
+                    def rim(s, ax_, c_, r_):
+                        e1 = np.cross(ax_, [1, 0, 0] if abs(ax_[0]) < .9 else [0, 1, 0]); e1 /= np.linalg.norm(e1); e2 = np.cross(ax_, e1)
+                        return np.array([c_+ax_*z*s['half_length_m']+r_*(math.cos(t)*e1+math.sin(t)*e2)
+                                         for z in (-1, 1) for t in np.linspace(0, 2*math.pi, 16, endpoint=False)])
+                    keep = []
+                    for own, other, (axo, co, ro_) in ((a, b, (axb, cb, rb)), (b, a, (axa, ca, ra))):
+                        pts_o = rim(other, axo, co, ro_[0])
+                        for cl in own.get('end_clip_planes', []):
+                            if np.all(pts_o @ np.asarray(cl['normal']) <= cl['offset_m']+1e-7):
+                                keep.append(cl)
+                    m['end_clip_planes'] = keep
                 m['source_primitive'] = f"{a.get('source_primitive')}+{b.get('source_primitive')}"
                 shapes = [s for k, s in enumerate(shapes) if k not in (i, j)]+[m]
                 changed = True
@@ -93,6 +106,43 @@ def _tube_shape(mid, axis, ro, ri, half):
         return {'kind': 'annular_tube', 'axis': '+Z', 'pose': pose, 'outer_radius_m': ro, 'inner_radius_m': ri,
                 'half_length_m': half, 'end_clip_planes': [], 'source_primitive': 'raw_cylinder_pair'}
     return {'kind': 'cylinder', 'pose': pose, 'radius_m': ro, 'half_length_m': half, 'source_primitive': 'raw_cylinder'}
+
+
+def _junction_centre(pts, s, c, ax):
+    """Fan centre that keeps every cap triangle planar for a junction loop lying
+    on at most two of the native's bounding planes (flat end + clip planes):
+    a point on both planes' intersection line, nearest the axis. None if the
+    loop is not on one or two such planes."""
+    planes = [(ax, ax @ (c+ax*s['half_length_m'])), (-ax, -ax @ (c-ax*s['half_length_m']))]
+    planes += [(np.asarray(cl['normal'], float), cl['offset_m']) for cl in s.get('end_clip_planes', [])]
+    uniq = []
+    for n, d in planes:
+        if not any(np.allclose(n, m, atol=1e-7) and abs(d-e) < 1e-9 for m, e in uniq):
+            uniq.append((n, d))
+    planes = uniq
+    on = [np.abs(pts @ n-d) < 1e-7 for n, d in planes]
+    used = [i for i, m in enumerate(on) if m.any()]
+    if not np.all(np.any(on, axis=0)):
+        return None
+    used = [i for i in used if on[i].sum() >= 2]
+    if len(used) == 1:
+        n, d = planes[used[0]]
+        return pts.mean(0) if np.all(on[used[0]]) else None
+    if len(used) != 2:
+        return None
+    (n1, d1), (n2, d2) = planes[used[0]], planes[used[1]]
+    u = np.cross(n1, n2)
+    if np.linalg.norm(u) < 1e-9:
+        return None
+    # point on both planes nearest to the axis point at the loop's mean height
+    A = np.vstack([n1, n2, u]); b = np.array([d1, d2, u @ c])
+    p = np.linalg.solve(A, b)
+    # slide along the line to the point nearest the axis
+    u /= np.linalg.norm(u); w = np.cross(ax, u)
+    if np.linalg.norm(w) > 1e-9:
+        rel = p-c; t = -(rel-np.outer([rel @ ax], ax)[0]) @ (u-ax*(u @ ax))/max(1e-12, np.linalg.norm(u-ax*(u @ ax))**2)
+        p = p+u*t
+    return p
 
 
 def _close_openings(tris, natives, tol=1e-9):
@@ -130,7 +180,7 @@ def _close_openings(tris, natives, tol=1e-9):
         if not loop or len(loop) < 3:
             continue
         pts = np.array([point[k] for k in loop])
-        ok = False
+        ok = False; centre_override = None
         for s in natives:
             R = _rot(s['pose']['quat']); c = np.asarray(s['pose']['xyz']); ax = R[:, 2]
             r = s.get('radius_m', s.get('outer_radius_m'))
@@ -138,8 +188,20 @@ def _close_openings(tris, natives, tol=1e-9):
                 rel = pts-end
                 if np.all(np.abs(rel @ ax) < 1e-7) and np.all(np.linalg.norm(rel-np.outer(rel @ ax, ax), axis=1) <= r*1.001):
                     ok = True
+            # clipped junction: loop lies on the native's own lateral surface
+            # (outer or inner radius) within its axial extent, e.g. an underside
+            # tube meeting a sloped roof (3039)
+            if not ok and s.get('end_clip_planes'):
+                rel = pts-c; h = rel @ ax; rad = np.linalg.norm(rel-np.outer(h, ax), axis=1)
+                for rr in (r, s.get('inner_radius_m', 0.)):
+                    if rr > 0 and np.all(np.abs(rad-rr) < 1e-6) and np.all(np.abs(h) <= s['half_length_m']+1e-7):
+                        ok = _junction_centre(pts, s, c, ax)
+                        if ok is not None:
+                            centre_override = ok; ok = True
+                        else:
+                            ok = False
         if ok:
-            centre = pts.mean(0)
+            centre = centre_override if centre_override is not None else pts.mean(0)
             for i in range(len(pts)):
                 added.append([centre, pts[i], pts[(i+1) % len(pts)]])
     if added:
@@ -294,13 +356,22 @@ class Source:
                         continue
                     on = np.abs(end_v @ nn-dd) < 1e-7
                     if on.sum() >= 3:
-                        # outward = away from the tube's own material: the opposite
-                        # end of the cylinder (a mid-height wall probe can lie beyond
-                        # a steep cut on one side, which flipped 3039's slope clip)
-                        other_v = fc['verts'][fc['h'] < midh] if which == 'max' else fc['verts'][fc['h'] > midh]
-                        probe = other_v.mean(0) if len(other_v) else fc['base']+fc['axis']*midh
-                        out = nn if probe @ nn < dd else -nn
-                        planes.append({'normal': out.tolist(), 'offset_m': float(out @ end_v[on][0])})
+                        # outward = the side with no cylinder surface beyond it (a
+                        # real cut bounds the whole cluster); if surface lies on
+                        # both sides it is an intermediate ring, not a cut. (Probe
+                        # points flipped 3039's slope clip; 3665's axis ends are
+                        # equidistant from its cut.)
+                        sv = fc['verts'] @ nn-dd
+                        npos, nneg = int((sv > 1e-7).sum()), int((sv < -1e-7).sum())
+                        if min(npos, nneg) > 0.1*len(sv):
+                            if os.environ.get('DEBUG_CYL'):
+                                print('clip rejected (surface both sides)', nn.round(3), dd, 'sv range mm', round(sv.min()*1e3, 3), round(sv.max()*1e3, 3), 'n+', npos, 'n-', nneg)
+                            continue
+                        # a few stray vertices beyond the cut (LDraw seam slivers)
+                        # are tolerated here; the fidelity gate bounds any error
+                        out = nn if npos <= nneg else -nn
+                        off = float(out @ end_v[on][0])
+                        planes.append({'normal': out.tolist(), 'offset_m': off})
             # dedupe
             seen, res = set(), []
             for p in planes:
@@ -346,6 +417,8 @@ class Source:
                     shape = _tube_shape(mid, ax, ro, ri, (hi-lo)/2)
                     clips = clip_planes(outer_fc, [('max', outer_fc['hmax']), ('min', outer_fc['hmin'])])
                     if len(clips) > 2:
+                        if os.environ.get('DEBUG_CYL'):
+                            print('tube rejected: clips', clips)
                         # engine supports 0-2 planes; more means this is not a cleanly
                         # cut tube -> keep the raw faces instead of a bogus native
                         continue
