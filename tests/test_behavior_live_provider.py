@@ -480,6 +480,34 @@ def test_exact_AST_verifier_checks_each_array_dtype_and_shape_even_if_rawbytes_e
     assert harness._failed and harness.stage_calls == 0
 
 
+def test_explicit_metal_variant_provider_runs_with_fake_renderer_and_pins_variant():
+    context = FakeContext()
+    renderer = FakeRenderer(context)
+    renderer.variant = "metal_ad_rgb"  # Fake string only; no SDK.
+    callback = BehaviorLiveProvider(context,renderer,expected_source_identity=SOURCE,
+        render_profile=known_render_profile(),reuse_meshes=True,runtime_guard=FakeRuntime())
+    joined = join_live_rgb(package(),callback,render_profile=known_render_profile())
+    assert len(joined["joined_public_observation"]["RGB"]) == 4 and len(renderer.calls) == 4
+    renderer.variant = "llvm_ad_rgb"  # Silent switch away from the pinned variant is rejected.
+    with pytest.raises(ProviderError): callback(request(row=1,nonce="c"*32))
+    assert_dead(callback,context)
+
+
+@pytest.mark.parametrize("variant",["cuda_ad_rgb","scalar_rgb","auto",None])
+def test_unsupported_variant_rejected_by_provider_and_factory_before_any_import(variant):
+    context = FakeContext()
+    renderer = FakeRenderer(context)
+    renderer.variant = variant
+    with pytest.raises(ProviderError):
+        BehaviorLiveProvider(context,renderer,expected_source_identity=SOURCE,
+            render_profile=known_render_profile(),reuse_meshes=True,runtime_guard=FakeRuntime())
+    assert context.failed and renderer.calls == []
+    from so101.behavior_live_provider import create_actual_cpu_provider
+    with pytest.raises(ProviderError):  # Fails at the variant check; heavy imports remain blocked.
+        create_actual_cpu_provider(xml_bytes=b"",assets={},mapping_json_bytes=b"",
+            expected_source_identity=SOURCE,reuse_meshes=True,variant=variant)
+
+
 def test_actual_factory_is_only_statically_inspected_never_invoked_or_SDK_imported():
     path = Path(__file__).resolve().parents[1]/"src/so101/behavior_live_provider.py"
     tree = ast.parse(path.read_text())
@@ -490,7 +518,9 @@ def test_actual_factory_is_only_statically_inspected_never_invoked_or_SDK_import
     constructors = [node for node in ast.walk(factory) if isinstance(node,ast.Call) and isinstance(node.func,ast.Attribute) and node.func.attr == "FrameRenderer"]
     assert len(constructors) == 1
     keywords = {item.arg:item.value for item in constructors[0].keywords}
-    assert ast.literal_eval(keywords["variant"]) == "llvm_ad_rgb"
+    assert isinstance(keywords["variant"],ast.Name) and keywords["variant"].id == "variant"
+    defaults = {a.arg:d for a,d in zip(factory.args.kwonlyargs,factory.args.kw_defaults)}
+    assert ast.literal_eval(defaults["variant"]) == "llvm_ad_rgb"
     assert isinstance(keywords["reuse_meshes"],ast.Name) and keywords["reuse_meshes"].id == "reuse_meshes"
     assert ast.unparse(constructors[0].args[0]) == "context.model"
     assert not any(isinstance(node,ast.Call) and isinstance(node.func,ast.Attribute) and node.func.attr == "gpu_variant" for node in ast.walk(factory))

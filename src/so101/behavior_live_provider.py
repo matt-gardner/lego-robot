@@ -17,6 +17,8 @@ from so101.behavior_live_rgb import IDENTITY_KEYS, _rgb_array, known_render_prof
 
 
 SCHEMA = "PRIVATE-behavior-live-CPU-provider-v1"
+# Explicit caller choice only; never auto-selected, no fallback between them.
+ALLOWED_VARIANTS = ("llvm_ad_rgb","metal_ad_rgb")
 _ALLOWED_ERRORS = frozenset(("RuntimeError","ValueError","TypeError","OSError","ImportError",
                             "MemoryError","AssertionError","ProviderError","PositionFKError"))
 _SOURCE_HASHES = {
@@ -121,6 +123,8 @@ class BehaviorLiveProvider:
         try:
             self._context_verifier = context.verify_private_binding
             if type(reuse_meshes) is not bool: raise ProviderError("Explicit reuse_meshes bool required")
+            if renderer.variant not in ALLOWED_VARIANTS: raise ProviderError("Unsupported renderer variant")
+            self._variant = renderer.variant
             _same(render_profile,known_render_profile(),"complete unchanged known PROFILE")
             _same(context.source_binding,expected_source_identity,"private source identity")
             self._source,self._profile = deepcopy(expected_source_identity),deepcopy(render_profile)
@@ -168,7 +172,7 @@ class BehaviorLiveProvider:
             raise ProviderError("Owned model/data substitution")
         _same(self._context.source_binding,self._source,"unchanged private source")
         if (self._renderer.profile is not self._profile_object or getattr(self._renderer,"mi",None) is not self._renderer_runtime
-                or self._renderer.variant != "llvm_ad_rgb"
+                or self._renderer.variant != self._variant
                 or type(self._renderer.reuse_meshes) is not bool or self._renderer.reuse_meshes != self._reuse):
             raise ProviderError("Renderer profile/configuration substituted")
         _same(self._renderer.profile,self._profile,"unchanged renderer PROFILE")
@@ -249,16 +253,19 @@ class BehaviorLiveProvider:
             self._poison(phase,error,binding)
 
 
-def create_actual_cpu_provider(*,xml_bytes,assets,mapping_json_bytes,expected_source_identity,reuse_meshes):
+def create_actual_cpu_provider(*,xml_bytes,assets,mapping_json_bytes,expected_source_identity,reuse_meshes,
+                               variant="llvm_ad_rgb"):
     """DEFERRED optional-heavy actual factory; UNEXECUTED in source/mock qualification.
 
-    CPU llvm_ad_rgb ONLY; process-local variant/thread setup is production
+    Variant is an EXPLICIT argument: llvm_ad_rgb (default) or metal_ad_rgb only;
+    never gpu_variant() auto-selection or fallback. Process-local variant/thread setup is production
     FrameRenderer's own constructor, not CLI/global configuration or GPU fallback.
     No source/XML/model/profile rewriting or implicit runtime adoption.
     """
     context = None
     try:
         if type(reuse_meshes) is not bool: raise ProviderError("Explicit reuse config required")
+        if variant not in ALLOWED_VARIANTS: raise ProviderError("Explicit supported variant required; no fallback")
         directory = Path(__file__).resolve().parent
         source_files = [Path(__file__).resolve()]
         for relative,expected in _SOURCE_HASHES.items():
@@ -276,7 +283,7 @@ def create_actual_cpu_provider(*,xml_bytes,assets,mapping_json_bytes,expected_so
         import drjit as dr
         import sys
         profile = known_render_profile()
-        renderer = production.FrameRenderer(context.model,profile,variant="llvm_ad_rgb",reuse_meshes=reuse_meshes)
+        renderer = production.FrameRenderer(context.model,profile,variant=variant,reuse_meshes=reuse_meshes)
         modules = {"mitsuba":mi,"drjit":dr}
         handles = {"module.mitsuba":lambda:sys.modules["mitsuba"],"module.drjit":lambda:sys.modules["drjit"]}
         for prefix,module,names in (
@@ -288,7 +295,9 @@ def create_actual_cpu_provider(*,xml_bytes,assets,mapping_json_bytes,expected_so
             for name in names:
                 handles[prefix+"."+name] = lambda _module=module,_name=name:getattr(_module,_name)
         runtime = _RuntimePin(handles=handles,modules=modules,
-                    files=source_files+_package_files(mi)+_package_files(dr),variant="llvm_ad_rgb",thread_count=profile["threads"])
+                    files=source_files+_package_files(mi)+_package_files(dr),variant=variant,
+                    # FrameRenderer sets threads only for llvm; GPU pins the current value as-is.
+                    thread_count=profile["threads"] if variant == "llvm_ad_rgb" else dr.thread_count())
         return BehaviorLiveProvider(context,renderer,expected_source_identity=expected_source_identity,
                     render_profile=profile,reuse_meshes=reuse_meshes,runtime_guard=runtime)
     except Exception as error:
