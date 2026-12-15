@@ -19,6 +19,7 @@ import legophys._native
 
 TABLE_Z = -.003
 DROP_GAP = .005  # spawn 5 mm above the local surface under each part's footprint
+BATCH_SETTLE_S = .6
 FPS = 30
 
 
@@ -50,6 +51,29 @@ def random_q(rng):
     return q / np.linalg.norm(q)
 
 
+def shape_points(part_text):
+    """Tight sample points of all collision shapes in the part frame (for drop heights)."""
+    pts = []
+    for s in json.loads(part_text)["shapes"]:
+        k = s["kind"]
+        if k == "box":
+            h = np.asarray(s["half_extents_m"])
+            local = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]) * h
+        elif k == "convex_hull":
+            local = np.asarray(s["vertices_m"], float)
+        elif k in ("cylinder", "annular_tube"):
+            r = s.get("radius_m", s.get("outer_radius_m"))
+            a = np.linspace(0, 2 * np.pi, 24, endpoint=False)
+            ring = np.stack([r * np.cos(a), r * np.sin(a)], 1)
+            hl = s["half_length_m"]
+            local = np.vstack([np.c_[ring, np.full(24, z)] for z in (-hl, hl)])
+        else:
+            raise ValueError(f"unknown shape kind {k}")
+        q = s["pose"]["quat"]
+        pts.append(local @ rot(q).T + np.asarray(s["pose"]["xyz"]))
+    return np.vstack(pts)
+
+
 def load_list(path, exclude_kinds=(), pieces_dir=None):
     raw = Path(path).read_bytes()
     listing = json.loads(raw)
@@ -71,7 +95,8 @@ def load_list(path, exclude_kinds=(), pieces_dir=None):
         w = legophys.World.from_catalog_part(text.decode(), xyz=[0., 0., 1.], wxyz=[1., 0., 0., 0.])
         p = w.body_mass_properties()[0]
         parts[item["part_id"]] = {"text": text.decode(), "sha256": want, "manifest": item["manifest"],
-                                  "bounds_m": p["collision_bounds_m"], "mass_kg": p["mass_kg"]}
+                                  "bounds_m": p["collision_bounds_m"], "mass_kg": p["mass_kg"],
+                                  "points": shape_points(text.decode())}
     return raw, listing, parts, native, excluded
 
 
@@ -109,14 +134,14 @@ def build_pile(rng, parts, count, batch, settle_s, region):
         chunk = ids[start:start+batch]
         side = math.ceil(math.sqrt(len(chunk)))
         qs = [random_q(rng) for _ in chunk]
-        pts_all = [corners(parts[pid]["bounds_m"]) @ rot(q).T for pid, q in zip(chunk, qs)]
+        pts_all = [parts[pid]["points"] @ rot(q).T for pid, q in zip(chunk, qs)]
         # cell pitch fits the largest rotated footprint in this batch: no forced initial overlap
         pitch = max(2 * region / side, max(float((p.max(0) - p.min(0))[:2].max()) for p in pts_all) + .004)
         half = pitch * side / 2
         poses_now = np.asarray(world.poses()) if world is not None else np.zeros((0, 7))
         boxes = []
         for p, ps in zip(plan, poses_now):
-            c = corners(parts[p["part_id"]]["bounds_m"]) @ rot(ps[3:]).T + ps[:3]
+            c = parts[p["part_id"]]["points"] @ rot(ps[3:]).T + ps[:3]
             boxes.append((c.min(0), c.max(0)))
         batch_boxes = []
         cells = rng.permutation(side * side)[:len(chunk)]
@@ -124,7 +149,12 @@ def build_pile(rng, parts, count, batch, settle_s, region):
             # Compact layout: random xy inside the pile region; vertical clearance comes from
             # the local-height rule below, so xy overlap with earlier parts is allowed.
             center = (pts.max(0) + pts.min(0))[:2] / 2
-            xy = rng.uniform(-region, region, 2) - center
+            ext_lo, ext_hi = pts.min(0)[:2] - center, pts.max(0)[:2] - center
+            for _try in range(30):  # prefer a spot not above another part of this same batch
+                xy = rng.uniform(-region, region, 2) - center
+                lo_t, hi_t = ext_lo + xy + center, ext_hi + xy + center
+                if not any(np.all(np.minimum(hi_t, bh[:2]) > np.maximum(lo_t, bl[:2])) for bl, bh in batch_boxes):
+                    break
             # Local drop height: just above whatever already lies under this footprint
             # (existing bodies' rotated AABBs + parts already placed in this batch).
             lo_xy, hi_xy = pts.min(0)[:2] + xy, pts.max(0)[:2] + xy
@@ -146,7 +176,7 @@ def build_pile(rng, parts, count, batch, settle_s, region):
         first_new = len(plan) - len(chunk) + 1  # internal ids of this batch start here
         spawn_overlap_mm = max([-g for a_, b_, g in world.current_contacts() if max(a_, b_) >= first_new], default=0.) * 1e3
         spawn_overlaps.append(spawn_overlap_mm)
-        rec.run(round(1.2 / world.dt))
+        rec.run(round(BATCH_SETTLE_S / world.dt))
     world.configure_settlement(1., max_motion_m=1e-4)
     rec.run(round(settle_s / world.dt), settle_check=True)
     poses = np.asarray(world.poses())
@@ -178,7 +208,7 @@ def main():
     ap.add_argument("--piles", type=int, default=5)
     ap.add_argument("--min-parts", type=int, default=60)
     ap.add_argument("--max-parts", type=int, default=150)
-    ap.add_argument("--batch", type=int, default=16)
+    ap.add_argument("--batch", type=int, default=6)
     ap.add_argument("--region-m", type=float, default=.04)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--settle-s", type=float, default=15.)
