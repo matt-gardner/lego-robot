@@ -1,0 +1,49 @@
+# Root-cause triage (v11, 0.6.7 native 3f3901f3)
+
+Whole pile rebuilt cold from the end poses, plus a warm restore of the pile's own snapshot. Mover motion is measured in the SECOND second (after each engine's transient), on legophys (L = max(cold, warm)) and on Lego-scale Rapier: R = 8 substeps, RC = Coulomb, R1/RI = 1 substep.
+R1/RI are uninformative: 1-substep Rapier is unstable on whole piles (pile-median motion several mm).
+
+| class | count | meaning |
+|---|---|---|
+| NOREPRO | 19 | the end state does not move in legophys (the failure happened earlier in generation; needs a mid-settle snapshot) |
+| PHYSICAL | 10 | Rapier also moves it about as much: a genuinely unstable configuration |
+| SOLVER | 5 | legophys moves, Rapier (8 substeps) holds: a legophys solver/contact defect (substep vs contact-set needs A's contacts_sbs) |
+| SOLVER/FRICTION | 1 | as SOLVER, and Rapier with Coulomb friction also moves: friction-model sensitive |
+
+| pile | mover | final class | L cold | L warm | R | RC | R1 | RI |
+|---|---|---|---|---|---|---|---|---|
+| seed_00433/failed_attempt_s433_0001 | 3069bp0j | NOREPRO | 0.049 | 0.090 | 2.240 | 2.053 | 13.502 | 19.947 |
+| seed_00414/failed_attempt_s414_0001 | 40940 | NOREPRO | 0.076 | 0.000 | 0.075 | 0.503 | 0.099 | 0.000 |
+| seed_00410/failed_attempt_s410_0001 | 2408p04 | NOREPRO | 0.071 | 0.073 | 0.122 | 0.122 | 1.775 | 12.483 |
+| seed_00411/pile_0001 | 3010 | NOREPRO | 0.001 | 0.067 | 0.159 | 0.162 | 5.980 | 5.025 |
+| seed_00424/failed_attempt_s424_0001 | 4162p1l | NOREPRO | 0.048 | 0.063 | 0.019 | 0.028 | 1.687 | 0.887 |
+| seed_00438/failed_attempt_s438_0001 | 3846p4y | NOREPRO | 0.031 | 0.061 | 0.106 | 0.177 | 2.751 | 4.655 |
+| seed_00434/pile_0001 | 4162p19 | NOREPRO | 0.032 | 0.043 | 0.097 | 0.065 | 8.053 | 6.838 |
+| seed_00404/failed_attempt_s404_0001 | 3068bpx9 | NOREPRO | 0.041 | 0.033 | 0.264 | 0.230 | 1.851 | 4.832 |
+| seed_00427/failed_attempt_s427_0001 | u8029c01 | NOREPRO | 0.024 | 0.036 | 0.232 | 0.321 | 4.016 | 4.876 |
+| seed_00430/failed_attempt_s430_0001 | 6112 | NOREPRO | 0.035 | 0.028 | 0.903 | 0.843 | 3.202 | 9.093 |
+| seed_00403/pile_0001 | 3009pti | NOREPRO | 0.031 | 0.011 | 9.345 | 8.969 | 1.977 | 1.765 |
+| seed_00406/failed_attempt_s406_0001 | 3068bp84 | NOREPRO | 0.015 | 0.030 | 0.128 | 0.297 | 2.187 | 1.995 |
+| seed_00415/pile_0001 | 3010pzx | NOREPRO | 0.026 | 0.021 | 0.027 | 0.232 | 13.793 | 32.797 |
+| seed_00417/pile_0001 | 3044a | NOREPRO | 0.004 | 0.026 | 0.052 | 0.058 | 2.640 | 5.537 |
+| seed_00432/pile_0001 | 87079p0b | NOREPRO | 0.009 | 0.018 | 0.060 | 0.144 | 3.345 | 4.341 |
+| seed_00409/failed_attempt_s409_0001 | 3008p24 | NOREPRO | 0.012 | 0.013 | 0.060 | 0.062 | 3.641 | 1.645 |
+| seed_00419/failed_attempt_s419_0001 | 30321 | NOREPRO | 0.008 | 0.009 | 0.142 | 0.170 | 2.204 | 1.450 |
+| seed_00412/failed_attempt_s412_0001 | 3005pf1 | NOREPRO | 0.000 | 0.000 | 0.086 | 0.089 | 3.827 | 4.865 |
+| seed_00428/pile_0001 | 3846p40 | NOREPRO | 0.000 | 0.000 | 0.023 | 0.013 | 1.971 | 1.971 |
+| seed_00420/failed_attempt_s420_0001 | 3001pt2 | PHYSICAL | 0.736 | 0.402 | 0.466 | 1.473 | 1.501 | 11.986 |
+| seed_00400/failed_attempt_s400_0001 | 3008p0c | PHYSICAL | 0.583 | 0.466 | 1.097 | 3.197 | 7.406 | 11.727 |
+| seed_00431/failed_attempt_s431_0001 | 3068bpg7 | PHYSICAL | 0.216 | 0.459 | 0.696 | 0.453 | 1.933 | 5.333 |
+| seed_00436/failed_attempt_s436_0001 | 43723a | PHYSICAL | 0.189 | 0.379 | 0.360 | 1.030 | 5.076 | 1.183 |
+| seed_00437/failed_attempt_s437_0001 | 3622p01 | PHYSICAL | 0.283 | 0.034 | 0.270 | 0.219 | 4.103 | 5.531 |
+| seed_00429/failed_attempt_s429_0001 | 3005pv0 | PHYSICAL | 0.148 | 0.158 | 0.874 | 1.804 | 33.728 | 23.129 |
+| seed_00418/failed_attempt_s418_0001 | 3009ptl | PHYSICAL | 0.108 | 0.141 | 1.933 | 1.705 | 10.418 | 10.831 |
+| seed_00408/failed_attempt_s408_0001 | 3005pf2 | PHYSICAL | 0.135 | 0.035 | 0.540 | 0.419 | 0.299 | 0.560 |
+| seed_00435/failed_attempt_s435_0001 | 87994 | PHYSICAL | 0.126 | 0.110 | 1.515 | 2.389 | 7.820 | 20.330 |
+| seed_00439/failed_attempt_s439_0001 | 3070bptp | PHYSICAL | 0.111 | 0.111 | 0.174 | 0.240 | 3.871 | 4.907 |
+| seed_00423/failed_attempt_s423_0001 | 6636p06 | SOLVER | 6.255 | 11.424 | 0.203 | 0.194 | 3.293 | 5.680 |
+| seed_00402/pile_0001 | 87079px9 | SOLVER | 0.255 | 0.475 | 0.064 | 0.108 | 15.373 | 2.533 |
+| seed_00405/failed_attempt_s405_0001 | 60601p01 | SOLVER | 0.204 | 0.224 | 0.011 | 0.007 | 9.809 | 7.141 |
+| seed_00416/failed_attempt_s416_0001 | 4345a | SOLVER | 0.149 | 0.188 | 0.067 | 0.082 | 7.639 | 7.413 |
+| seed_00401/failed_attempt_s401_0001 | 3846 | SOLVER | 0.178 | 0.160 | 0.064 | 0.075 | 0.501 | 1.920 |
+| seed_00426/failed_attempt_s426_0001 | 3068bp0k | SOLVER/FRICTION | 0.246 | 0.288 | 0.035 | 1.558 | 1.493 | 1.585 |

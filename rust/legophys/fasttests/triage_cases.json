@@ -1,0 +1,101 @@
+[
+ {
+  "pile": "seed_00423/failed_attempt_s423_0001",
+  "name": "6636p06",
+  "body": 105,
+  "class": "SOLVER",
+  "state": "triage_seed_00423__failed_attempt_s423_0001.json",
+  "R": 0.2033604946556484,
+  "L_eff": 11.424326934960572
+ },
+ {
+  "pile": "seed_00402/pile_0001",
+  "name": "87079px9",
+  "body": 31,
+  "class": "SOLVER",
+  "state": "triage_seed_00402__pile_0001.json",
+  "R": 0.06374199648563304,
+  "L_eff": 0.4753252578767582
+ },
+ {
+  "pile": "seed_00405/failed_attempt_s405_0001",
+  "name": "60601p01",
+  "body": 86,
+  "class": "SOLVER",
+  "state": "triage_seed_00405__failed_attempt_s405_0001.json",
+  "R": 0.011065994416935974,
+  "L_eff": 0.22412213948576215
+ },
+ {
+  "pile": "seed_00416/failed_attempt_s416_0001",
+  "name": "4345a",
+  "body": 73,
+  "class": "SOLVER",
+  "state": "triage_seed_00416__failed_attempt_s416_0001.json",
+  "R": 0.06708421930474605,
+  "L_eff": 0.18835601392104495
+ },
+ {
+  "pile": "seed_00401/failed_attempt_s401_0001",
+  "name": "3846",
+  "body": 1,
+  "class": "SOLVER",
+  "state": "triage_seed_00401__failed_attempt_s401_0001.json",
+  "R": 0.0635070827469287,
+  "L_eff": 0.17812841811064556
+ },
+ {
+  "pile": "seed_00426/failed_attempt_s426_0001",
+  "name": "3068bp0k",
+  "body": 39,
+  "class": "SOLVER_FRICTION",
+  "state": "triage_seed_00426__failed_attempt_s426_0001.json",
+  "R": 0.03496355467122761,
+  "L_eff": 0.2879790712714602
+ },
+ {
+  "pile": "seed_00420/failed_attempt_s420_0001",
+  "name": "3001pt2",
+  "body": 109,
+  "class": "PHYSICAL",
+  "state": "triage_seed_00420__failed_attempt_s420_0001.json",
+  "R": 0.46578364436645403,
+  "L_eff": 0.7357162834094728
+ },
+ {
+  "pile": "seed_00400/failed_attempt_s400_0001",
+  "name": "3008p0c",
+  "body": 83,
+  "class": "PHYSICAL",
+  "state": "triage_seed_00400__failed_attempt_s400_0001.json",
+  "R": 1.097439483717867,
+  "L_eff": 0.5828845685980003
+ },
+ {
+  "pile": "seed_00431/failed_attempt_s431_0001",
+  "name": "3068bpg7",
+  "body": 66,
+  "class": "PHYSICAL",
+  "state": "triage_seed_00431__failed_attempt_s431_0001.json",
+  "R": 0.695797567166378,
+  "L_eff": 0.4593096479399598
+ },
+ {
+  "pile": "seed_00436/failed_attempt_s436_0001",
+  "name": "43723a",
+  "body": 92,
+  "class": "PHYSICAL",
+  "state": "triage_seed_00436__failed_attempt_s436_0001.json",
+  "R": 0.3603377394435016,
+  "L_eff": 0.37857405350112755
+ },
+ {
+  "pile": "seed_00437/failed_attempt_s437_0001",
+  "name": "3622p01",
+  "body": 88,
+  "class": "PHYSICAL",
+  "state": "triage_seed_00437__failed_attempt_s437_0001.json",
+  "R": 0.27048967587635997,
+  "L_eff": 0.2825112327752853
+ }
+]

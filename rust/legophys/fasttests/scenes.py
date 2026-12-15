@@ -1148,6 +1148,44 @@ SCENES["solo_drop_60602_v22_mass"] = (_solo_drop_scene("60602-v22-old-mass.json"
                                       ("solo_drop", "report_only", "catalog"))
 
 
+def _triage_scenes():
+    path = os.path.join(HERE, "triage_cases.json")
+    if not os.path.exists(path):
+        return
+    for c in json.load(open(path)):
+        seed = c["pile"].split("/")[0].replace("seed_00", "s")
+        name = f"triage_{c['class'].lower()}_{seed}_{c['name']}"
+
+        def fn(c=c):
+            st = load_state(os.path.join(HERE, "states", c["state"]))
+            sc = Scene()
+            for b in st["bodies"]:
+                p = b["pose_xyz_wxyz"]
+                sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
+            w = sc.build()
+            if hasattr(w, "set_velocities"):
+                w.set_velocities([b.get("vel", [0] * 6) for b in st["bodies"]])
+            i = c["body"] - 1
+            n = 40  # 2 s in 25-tick chunks; measure the second second
+            for k in range(n):
+                w.step(25)
+                if k == n // 2 - 1:
+                    p0 = np.array(w.poses())[i, :3]
+                    m = 0.0
+                if k >= n // 2:
+                    m = max(m, float(np.linalg.norm(np.array(w.poses())[i, :3] - p0)))
+            m *= 1e3
+            return result(m < 0.1, m, 0.1, "mm mover motion in 2nd second (whole pile, cold)",
+                          triage_class=c["class"], rapier_mm=c["R"], legophys067_mm=c["L_eff"], pile=c["pile"])
+        fn.__doc__ = (f"Root-cause triage case {c['pile']} worst mover {c['name']} (body {c['body']}), class {c['class']}: "
+                      f"whole pile rebuilt cold from the end poses, motion in the 2nd second. 0.6.7 moves it "
+                      f"{c['L_eff']:.2f} mm; Lego-scale Rapier (8 substeps) {c['R']:.3f} mm.")
+        SCENES[name] = (fn, ("triage", "rapier", "slow"))
+
+
+_triage_scenes()
+
+
 @scene("s110_squeeze_3070bph1", ["squeeze", "extracted"])
 def _():
     """s110 tick 15000 (F4e build state) target 93 (3070bph1) clamped by 0904 walls, cold start.
