@@ -617,6 +617,37 @@ def _():
                   methods=[list(c) for c in w.current_contacts_with_methods()][:4])
 
 
+@scene("arm_pick_primitive_after100", ["arm", "grasp", "report_only"])
+def _():
+    """REPORT-ONLY: legacy primitive pick; does NOT exercise catalog-pile contact and is NOT grasp coverage.
+    Primitive 3001 bricks dropped per
+    outputs/solid_brick_v1/after-100/drops.json (100 bodies), 1300 settle ticks, then the native paired,
+    accessible pick of an upright target with the SO-101 (lego-canonical robot-model/so101.xml): 5000
+    pick ticks. Reports lift (mm), slip (mm) and arm depth; check_python.py's own criterion is
+    lift >= 60 mm, slip < 0.1 mm, arm depth < 0.05 mm. Shows whether pile changes make grasp worse."""
+    import legophys
+    root = os.path.abspath(os.path.join(HERE, "..", "..", "..", "outputs", "solid_brick_v1", "after-100"))
+    robot = "/mnt/dockyard/lego-robot-data/lego-canonical/piles/assets/robot-model/so101.xml"
+    w = legophys.World.primitive_3001()
+    step = 0
+    for ev in json.load(open(os.path.join(root, "drops.json")))["events"]:
+        target = round(500 * ev["simulation_time_s"])
+        w.step(target - step)
+        step = target
+        w.add_event(json.dumps(ev["placements"]))
+    w.step(1300)
+    w.start_pick(robot, accessible=True, paired=True)
+    tgt, _ = w.pick_state()
+    z0 = w.poses()[tgt - 1][2]
+    w.step(5000)
+    lift = (w.poses()[tgt - 1][2] - z0) * 1e3
+    slip = w.pick_state()[1] * 1e3
+    depth = w.arm_depth() * 1e3
+    ok = lift >= 60 and slip < 0.1 and depth < 0.05
+    return result(True, slip, float("inf"), "mm slip (report-only; legacy primitive pick)", lift_mm=lift,
+                  arm_depth_mm=depth, target=tgt, own_criterion_passed=ok)
+
+
 # ---------------------------------------------------------------- arm identity
 
 ARM_FIXTURE = f"{OUT}/physics-reference-suite-v1/arm-catalog-append-001/fixture"
@@ -682,6 +713,7 @@ AUTHORITY_OVERRIDES = {
     "oracle_geometry_fidelity": "invariant (oracle geometry check)",
     "s203_wedge_3005p07": "analytic (A's 3D static LP: 0.86 of cone)",
     "pile_s7_b71_3001p03": "rapier-held (CONFIG-SENSITIVE: lu 0.016/300 Hz cross-check moves it 1.38 mm)",
+    "arm_pick_primitive_after100": "report-only: legacy primitive pick; does not exercise catalog-pile contact",
     "pile_s208_full_cold_creep": "rapier-held",
     "s203_wedge_partner_dynamic": "rapier-held (+ Rapier with legophys ingredients reproduces failure)",
 }

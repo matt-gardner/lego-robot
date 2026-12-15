@@ -126,6 +126,8 @@ def main():
     ap.add_argument("--baseline-env", action="append")
     ap.add_argument("-j", type=int, default=8)
     ap.add_argument("--slow", action="store_true", help="also run 'slow' whole-pile scenes (~50 s each)")
+    ap.add_argument("--oracle-cross", action="store_true",
+                    help="run the Rapier oracle at the documented-usage cross-check config (lu 0.016, 300 Hz)")
     ap.add_argument("--only")
     ap.add_argument("--quick", action="store_true", help="iteration subset; run the full set before release")
     ap.add_argument("--quick-max", type=int, default=24)
@@ -134,6 +136,8 @@ def main():
     a = ap.parse_args()
 
     t_start = time.time()
+    if a.oracle_cross:
+        os.environ["FASTTESTS_ORACLE_EXTRA"] = json.dumps({"length_unit": 0.016, "contact_hz": 300.0})
     ensure_oracle()
     engines = {"candidate": (venv_for(a.wheel), parse_env(a.env))}
     if a.baseline:
