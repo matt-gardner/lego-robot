@@ -123,7 +123,8 @@ inside the ephemeral comparisonarena, not nativeobjects/snapshots. Metadata
 limits:4096entries perallowedmap,128contextframes; excess stopsINCOMPLETE_RESOURCE,
 neverdrops data. The per-viewpayload limit7.5MiB is part of the16MiB totalbudget,
 not a claim that arbitrary16MiBpayloads always fit with scratch/history. Total evidencecap
-8GiB including512MiB RESERVED for terminal/divergence. On cap/error stop as
+8GiB including512MiB RESERVED for terminal/divergence, with1MiB of that kept for final error/
+summary output (no increase of8GiB total). On cap/error stop as
 INCOMPLETE_RESOURCE, retain data, neverdrop fields/continue silently or retune.
 Pure synthetic/existingcapturedJSON replay (ordinarydata, NOTWorlddecode) will
 measure compactsize/cost before commissioning; report actual benchmark scope

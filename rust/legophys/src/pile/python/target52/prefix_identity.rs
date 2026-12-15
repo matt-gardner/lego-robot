@@ -13,7 +13,7 @@ fn json_file(path:&Path,v:&Value){
     let mut f=std::io::BufWriter::new(file);serde_json::to_writer(&mut f,v).unwrap();f.write_all(b"\n").unwrap();f.flush().unwrap();
 }
 fn graph<T:Serialize+?Sized>(v:&T)->Value{lossless_fields::capture(v).unwrap()}
-fn settlement_report(w:&World)->Value{
+pub(super) fn settlement_report(w:&World)->Value{
     let r=w.settlement.report();let bodies:Vec<_>=r.bodies.iter().map(|b|json!({
         "spec_kind":b.spec.kind,"spec_id":graph(&b.spec.id),"spec_name":b.spec.name,
         "spec_radius_m":graph(&b.spec.radius_m),"finite":b.finite,

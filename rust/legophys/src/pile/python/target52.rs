@@ -7,6 +7,14 @@ mod finite_world;
 mod lossless_fields;
 #[cfg(all(test, feature="python"))]
 mod prefix_identity;
+#[cfg(all(test, feature="python"))]
+mod continuation_view;
+#[cfg(all(test, feature="python"))]
+mod continuation_evidence;
+#[cfg(all(test, feature="python"))]
+mod continuation_pure;
+#[cfg(all(test, feature="python"))]
+mod live_restore;
 
 fn initial_world() -> (World, f64) {
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
