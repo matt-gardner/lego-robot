@@ -58,8 +58,22 @@ def _one(entry, mode):
         if body is None and len(tris):
             axis = G.prism_axis(tris)
             if axis is not None:
-                body = G.prism_bodies(tris, axis)
-                method = f'exact_prism_axis{axis}' if body is not None else None
+                full0, _, _ = SRC.flatten(pid, intercept=False)
+                best = None
+                for arcs in (True, False):
+                    G.ARCS_ENABLED = arcs
+                    b = G.prism_bodies(tris, axis)
+                    if b is None:
+                        continue
+                    f0 = G.fidelity(b+prims, full0)
+                    good = f0['source_to_shapes_max_mm'] < TOL_MM and f0['shapes_to_source_max_mm'] < TOL_MM
+                    key = (not good, len(b))
+                    if best is None or key < best[0]:
+                        best = (key, b, arcs, int(getattr(G, 'LAST_DROPPED', 0)))
+                G.ARCS_ENABLED = True
+                if best:
+                    body = best[1]; G.LAST_DROPPED = best[3]
+                    method = f'exact_prism_axis{axis}' + ('_round_sections' if best[2] else '')
         if body is None and mode == 'all':
             body, method = G.body_hulls(tris), 'coacd'
         if body is None:

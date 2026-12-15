@@ -471,6 +471,185 @@ def _section(tris, axis, level):
     return unary_union(keep) if keep else None
 
 
+def _circle(p, q, r):
+    ax, ay = p; bx, by = q; cx, cy = r
+    d = 2*(ax*(by-cy)+bx*(cy-ay)+cx*(ay-by))
+    if abs(d) < 1e-18:
+        return None
+    ux = ((ax*ax+ay*ay)*(by-cy)+(bx*bx+by*by)*(cy-ay)+(cx*cx+cy*cy)*(ay-by))/d
+    uy = ((ax*ax+ay*ay)*(cx-bx)+(bx*bx+by*by)*(ax-cx)+(cx*cx+cy*cy)*(bx-ax))/d
+    return np.array([ux, uy]), math.hypot(ax-ux, ay-uy)
+
+
+def extract_arcs(poly, min_pts=5, tol=2e-7):
+    """Replace runs of >=min_pts consecutive CONVEX co-circular vertices of a CCW
+    ring by their chord. Returns (new ring, [(centre, radius, a, b)])."""
+    pts = [np.asarray(p, float) for p in poly]
+    # drop collinear T-junction vertices (LDraw facets split by neighbours)
+    changed = True
+    while changed and len(pts) > 3:
+        changed = False
+        for i in range(len(pts)):
+            a, b, c = pts[i-1], pts[i], pts[(i+1) % len(pts)]
+            cr = (b[0]-a[0])*(c[1]-b[1])-(b[1]-a[1])*(c[0]-b[0])
+            if abs(cr) <= 1e-9*np.linalg.norm(c-a)**2:
+                del pts[i]; changed = True; break
+    poly = [tuple(p) for p in pts]
+    n = len(pts)
+    if n < min_pts+2:
+        return poly, []
+    def convex_at(i):
+        a, b, c = pts[i-1], pts[i], pts[(i+1) % n]
+        return (b[0]-a[0])*(c[1]-b[1])-(b[1]-a[1])*(c[0]-b[0]) > 0
+    on = [False]*n
+    arcs = []
+    used = [False]*n
+    start = 0
+    # rotate so we start at a non-arc vertex if possible
+    for i in range(n):
+        if not convex_at(i):
+            start = i; break
+    i = 0
+    order = [(start+k) % n for k in range(n)]
+    k = 0
+    while k < n:
+        best = None
+        for L in range(n-1, min_pts-1, -1):
+            if k+L > n:
+                continue
+            idx = order[k:k+L]
+            c = _circle(pts[idx[0]], pts[idx[L//2]], pts[idx[-1]])
+            if c is None or c[1] > 1:
+                continue
+            ctr, r = c
+            if all(abs(np.linalg.norm(pts[j]-ctr)-r) < tol*max(1, r*1e3) for j in idx) and all(convex_at(j) for j in idx[1:-1]):
+                # equal chord lengths -> regular facets of one source circle
+                seg = [np.linalg.norm(pts[idx[t+1]]-pts[idx[t]]) for t in range(L-1)]
+                if max(seg)-min(seg) < 2e-3*max(seg):
+                    best = (L, ctr, r); break
+        if best:
+            L, ctr, r = best
+            idx = order[k:k+L]
+            arcs.append((ctr, r, pts[idx[0]], pts[idx[-1]], pts[idx[L//2]]))
+            for j in idx[1:-1]:
+                used[j] = True
+            k += L-1
+        else:
+            k += 1
+    ring = [tuple(pts[j]) for j in range(n) if not used[j]]
+    return ring, arcs
+
+
+def find_arcs(ring, min_pts=4, tol=2e-7):
+    """Runs of consecutive co-circular, equally spaced, convex vertices of a
+    CCW ring -> [(centre, radius, [vertices...])]. Collinear T-junctions are
+    removed first."""
+    pts = [np.asarray(p, float) for p in ring]
+    changed = True
+    while changed and len(pts) > 3:
+        changed = False
+        for i in range(len(pts)):
+            a, b, c = pts[i-1], pts[i], pts[(i+1) % len(pts)]
+            if abs((b[0]-a[0])*(c[1]-b[1])-(b[1]-a[1])*(c[0]-b[0])) <= 1e-9*np.linalg.norm(c-a)**2:
+                del pts[i]; changed = True; break
+    n = len(pts)
+    def convex_at(i):
+        a, b, c = pts[i-1], pts[i], pts[(i+1) % n]
+        return (b[0]-a[0])*(c[1]-b[1])-(b[1]-a[1])*(c[0]-b[0]) > 0
+    start = next((i for i in range(n) if not convex_at(i)), 0)
+    order = [(start+k) % n for k in range(n)]
+    arcs, k = [], 0
+    while k < n:
+        best = None
+        for L in range(n-2, min_pts-1, -1):
+            if k+L > n:
+                continue
+            idx = order[k:k+L]
+            c = _circle(pts[idx[0]], pts[idx[L//2]], pts[idx[-1]])
+            if c is None:
+                continue
+            ctr, r = c
+            if r > 1 or not all(abs(np.linalg.norm(pts[j]-ctr)-r) < tol*max(1, r*1e3) for j in idx):
+                continue
+            if not all(convex_at(j) for j in idx[1:-1]):
+                continue
+            seg = [np.linalg.norm(pts[idx[t+1]]-pts[idx[t]]) for t in range(L-1)]
+            if max(seg)-min(seg) < 2e-3*max(seg):
+                best = (ctr, r, [pts[j] for j in idx]); break
+        if best:
+            arcs.append(best); k += len(best[2])-1
+        else:
+            k += 1
+    return arcs
+
+
+def _arc_angle(ctr, p):
+    return math.atan2(p[1]-ctr[1], p[0]-ctr[0])
+
+
+def section_round_primitives(pg, axis, lo, hi, o):
+    """Round primitives inside one section polygon (exact source vertices).
+    Returns (shapes, polygons they cover)."""
+    from shapely.geometry import Polygon
+    shapes, covers = [], []
+    ext = list(pg.exterior.coords)[:-1]
+    if not Polygon(ext).exterior.is_ccw:
+        ext = ext[::-1]
+    outer = find_arcs(ext)
+    holes = []
+    for h in pg.interiors:
+        hr = list(h.coords)[:-1]
+        if not Polygon(hr).exterior.is_ccw:
+            hr = hr[::-1]
+        holes += find_arcs(hr)
+    used_h = set()
+    def place(ctr):
+        c3 = np.zeros(3); c3[axis] = (lo+hi)/2; c3[o[0]], c3[o[1]] = ctr
+        ax3 = np.zeros(3); ax3[axis] = 1.
+        return c3, ax3
+    def plane_through(p, q, keep_side_pt):
+        d = q-p; n2 = np.array([d[1], -d[0]]); n2 /= np.linalg.norm(n2)
+        if n2 @ (keep_side_pt-p) > 0:
+            n2 = -n2
+        n3 = np.zeros(3); n3[o[0]], n3[o[1]] = n2
+        p3 = np.zeros(3); p3[o[0]], p3[o[1]] = p
+        return {'normal': n3.tolist(), 'offset_m': float(n3 @ p3)}
+    for ctr, r, vs in outer:
+        span = (_arc_angle(ctr, vs[-1])-_arc_angle(ctr, vs[0])) % (2*math.pi)
+        # concentric inner arc on a hole -> annular sector (<= 180 deg)
+        partner = None
+        for j, (c2, r2, v2) in enumerate(holes):
+            if j not in used_h and np.linalg.norm(c2-ctr) < 1e-7 and r2 < r:
+                partner = j; break
+        mid = vs[len(vs)//2]
+        if partner is not None and span <= math.pi+1e-6:
+            c2, r2, v2 = holes[partner]
+            # keep the outer arc's angular range only
+            a0, a1 = _arc_angle(ctr, vs[0]), _arc_angle(ctr, vs[-1])
+            inner = [p for p in v2 if (( _arc_angle(ctr, p)-a0) % (2*math.pi)) <= span+1e-6]
+            if len(inner) >= 2:
+                used_h.add(partner)
+                c3, ax3 = place(ctr)
+                tube = _tube_shape(c3, ax3, r, r2, (hi-lo)/2)
+                clips = []
+                for edge in (vs[0], vs[-1]):
+                    clips.append(plane_through(ctr, edge, mid))
+                if span >= math.pi-1e-6:
+                    clips = [plane_through(vs[0], vs[-1], mid)]
+                tube['end_clip_planes'] = clips; tube['source_primitive'] = 'section_annular_sector'
+                shapes.append(tube)
+                inner_sorted = sorted(inner, key=lambda p: (_arc_angle(ctr, p)-a0) % (2*math.pi))
+                covers.append(Polygon([tuple(p) for p in vs]+[tuple(p) for p in reversed(inner_sorted)]))
+                continue
+        c3, ax3 = place(ctr)
+        cyl = _tube_shape(c3, ax3, r, 0., (hi-lo)/2)
+        cyl['end_clip_planes'] = [plane_through(vs[0], vs[-1], mid)]
+        cyl['source_primitive'] = 'section_arc_segment'
+        shapes.append(cyl)
+        covers.append(Polygon([tuple(p) for p in vs]))
+    return shapes, covers
+
+
 def _convex_pieces_2d(region, tol=1e-12):
     import shapely
     from shapely.geometry import Polygon
@@ -518,6 +697,20 @@ def _convex_pieces_2d(region, tol=1e-12):
         pieces = [p for k, p in enumerate(pieces) if k not in (i, j)]+[m]
 
 
+ARCS_ENABLED = True
+
+
+def _seg_area(arc):
+    ctr, r, a, b, mid = arc
+    chord = np.linalg.norm(b-a)
+    th = 2*math.asin(min(1., chord/(2*r)))
+    # major arc if the arc midpoint is on the far side of the centre
+    m2 = (a+b)/2
+    if np.dot(mid-m2, ctr-m2) > 0:
+        th = 2*math.pi-th
+    return 0.5*r*r*(th-math.sin(th))
+
+
 def prism_bodies(tris, axis, max_pieces=64, min_thickness=3e-4):
     """Exact piecewise-prism decomposition along `axis` (no extended cuts)."""
     from shapely.geometry import Polygon
@@ -548,6 +741,27 @@ def prism_bodies(tris, axis, max_pieces=64, min_thickness=3e-4):
         if hi-lo < min_thickness:
             LAST_DROPPED += 1
             continue
+        if ARCS_ENABLED:
+            from shapely.ops import unary_union
+            polys = list(sec.geoms) if hasattr(sec, 'geoms') else [sec]
+            rest = []
+            for pg in polys:
+                prim, covers = section_round_primitives(pg, axis, lo, hi, o)
+                remainder = pg
+                ok = True
+                for cv in covers:
+                    if not cv.is_valid or cv.area <= 0 or cv.difference(pg.buffer(1e-9)).area > 1e-12*max(1, cv.area):
+                        ok = False; break
+                    remainder = remainder.difference(cv)
+                if not ok:
+                    rest.append(pg); continue
+                shapes.extend(prim)
+                remainder = remainder.buffer(0)
+                if not remainder.is_empty and remainder.area > 1e-14:
+                    rest.append(remainder)
+            sec = unary_union(rest) if rest else None
+            if sec is None or sec.is_empty:
+                continue
         for poly in _convex_pieces_2d(sec):
             pts2 = np.asarray(poly)
             if Polygon(poly).area < 1e-14:
