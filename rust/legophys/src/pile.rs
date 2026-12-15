@@ -101,6 +101,10 @@ struct Pair {
     workspace: Option<ContactManifoldsWorkspace>,
     /// Whether cached witnesses came from the explicit static-face producer.
     static_face_rows: bool,
+    /// F2b: manifold count before sweep-witness rows were appended; the
+    /// appended rows are dropped before the next narrow-phase update.
+    #[cfg_attr(feature = "python", serde(default))]
+    sweep_base: Option<usize>,
 }
 /// Curved convex leaves whose support point moves continuously with rotation.
 fn rolls(shape: &SharedShape) -> bool {
@@ -1046,6 +1050,9 @@ fn advance_scene(
             }
             let pair_clock = Instant::now();
             let pair = cache.entry((a, b)).or_default();
+            if let Some(n) = pair.sweep_base.take() {
+                pair.manifolds.truncate(n);
+            }
             let reach = sweep[a] + sweep[b];
             let prediction = if reach > 0.02 { reach } else { 0.02 };
             pair.update_with(
@@ -1084,8 +1091,18 @@ fn advance_scene(
                 prediction,
                 &mut pair.manifolds,
             );
-            if speculative && spin_sweep[a] + spin_sweep[b] > 0.02 {
+            if speculative && spin_sweep[a] + spin_sweep[b] > 0.02 && std::env::var("LEGOPHYS_NOEXT").is_err() {
+                pair.sweep_base = Some(pair.manifolds.len());
                 crate::sweep_witness::extend(
+                    shape_at(a),
+                    shape_at(b),
+                    &transforms[a].inv_mul(&transforms[b]),
+                    prediction,
+                    &mut pair.manifolds,
+                );
+            }
+            if speculative && std::env::var("LEGOPHYS_SUPPORT").is_ok() {
+                crate::sweep_witness::support(
                     shape_at(a),
                     shape_at(b),
                     &transforms[a].inv_mul(&transforms[b]),
