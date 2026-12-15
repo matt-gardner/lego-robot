@@ -18,20 +18,33 @@ pub(crate) struct Row {
     normal: V,
     bound: f64,
     impulse: V,
+    /// Largest single-contact load seen; its contact defines `normal`.
+    peak: f64,
 }
 
-/// One row per contacting pair, with mu(a, b) in scene units (mm).
+/// One row per contacting pair, with mu(a, b) in scene units (mm). The row's
+/// rolling/spin split uses the normal of the pair's most-loaded contact: an
+/// unloaded speculative contact on another leaf (e.g. a stud side touching a
+/// wall) must not define it, or rocking about the loaded contact can align
+/// with that foreign normal and be classed as unresisted spin.
 pub(crate) fn rows(contacts: &[Contact], mu: impl Fn(usize, usize) -> f64) -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
     for c in contacts {
         let load = c.normal.dot(&c.impulse).max(0.);
         match rows.iter_mut().find(|r| r.pair == c.pair) {
-            Some(r) => r.bound += load * mu(c.pair[0], c.pair[1]),
+            Some(r) => {
+                r.bound += load * mu(c.pair[0], c.pair[1]);
+                if load > r.peak {
+                    r.peak = load;
+                    r.normal = c.normal;
+                }
+            }
             None => rows.push(Row {
                 pair: c.pair,
                 normal: c.normal,
                 bound: load * mu(c.pair[0], c.pair[1]),
                 impulse: V::zeros(),
+                peak: load,
             }),
         }
     }
@@ -93,5 +106,22 @@ mod tests {
         assert!((b[1].spin.y - 0.8).abs() < 1e-12);
         // No load, no row.
         assert!(rows(&[contact(0.)], |_, _| 0.01).is_empty());
+    }
+
+    #[test]
+    fn pair_row_normal_comes_from_the_loaded_contact() {
+        // First contact unloaded with normal x; loaded one with normal z.
+        // Rocking about x is rolling for the loaded contact and must be
+        // resisted (previously classed as spin about the unloaded normal).
+        let unloaded = Contact { normal: V::x(), impulse: V::zeros(), ..contact(0.) };
+        let mut b = bodies(V::new(0.1, 0., 0.));
+        let mut r = rows(&[unloaded.clone(), contact(10.)], |_, _| 0.01);
+        sweep(&mut r, &mut b);
+        assert!(b[1].spin.x.abs() < 1e-15, "rocking about x stopped: {}", b[1].spin.x);
+        // Spin about the loaded normal stays unresisted.
+        let mut b = bodies(V::new(0., 0., 0.3));
+        let mut r = rows(&[unloaded, contact(10.)], |_, _| 0.01);
+        sweep(&mut r, &mut b);
+        assert_eq!(b[1].spin.z, 0.3);
     }
 }
