@@ -999,14 +999,16 @@ fn advance(
 /// impulse along the dominant axis is kept: the smaller opposing side is
 /// subtracted from both, proportionally per row (friction scaled with it).
 /// The contact law and the solve are unchanged; only the starting iterate.
-fn squeeze_free_warm_start(rows: &mut [Contact], prev: &[V], a: &Body, b: &Body, weight_per_kg: f64, pair: (usize, usize)) {
+/// Returns whether the pair is in squeeze: its opposing common-mode load of
+/// the last solve exceeded the bound (soft rows this tick, see advance_scene).
+fn squeeze_free_warm_start(rows: &mut [Contact], prev: &[V], a: &Body, b: &Body, weight_per_kg: f64, pair: (usize, usize)) -> bool {
     if rows.iter().zip(prev).any(|(c, p)| !(c.impulse.iter().all(|x| x.is_finite()) && p.iter().all(|x| x.is_finite()))) {
         // A non-finite warm start or last load (s65 on 0.6.7: inf - inf =
         // NaN poisoned the pose -> "lost brick") is dropped, never solved on.
         for c in rows.iter_mut() {
             c.impulse = V::zeros();
         }
-        return;
+        return false;
     }
     // Loads of the last solve, speculative rows included (their warm start
     // is zero, but they were the opposing side of the squeeze).
@@ -1016,7 +1018,7 @@ fn squeeze_free_warm_start(rows: &mut [Contact], prev: &[V], a: &Body, b: &Body,
         .filter(|&i| load_of(i) > 0.)
         .map(|i| rows[i].normal)
     else {
-        return;
+        return false;
     };
     if std::env::var_os("LEGOPHYS_DIAG_SQUEEZE").is_some() {
         // Diagnostic only: >100x the lighter body's static weight per step.
@@ -1045,7 +1047,7 @@ fn squeeze_free_warm_start(rows: &mut [Contact], prev: &[V], a: &Body, b: &Body,
         for c in rows.iter_mut() {
             c.impulse = V::zeros();
         }
-        return;
+        return false;
     }
     let mut common = with.min(against);
     // Keep a bounded squeeze: a press fit (stud between tube walls) holds by
@@ -1057,7 +1059,7 @@ fn squeeze_free_warm_start(rows: &mut [Contact], prev: &[V], a: &Body, b: &Body,
         common -= (100. * weight_per_kg / light).min(common);
     }
     if common <= 0. {
-        return;
+        return false;
     }
     let (keep_with, keep_against) = ((with - common) / with, (against - common) / against);
     for c in rows.iter_mut() {
@@ -1068,13 +1070,14 @@ fn squeeze_free_warm_start(rows: &mut [Contact], prev: &[V], a: &Body, b: &Body,
             c.impulse *= keep_against;
         }
     }
+    true
 }
 
 #[cfg(test)]
 mod squeeze_tests {
     use super::*;
     fn row(normal: V, load: f64) -> Contact {
-        Contact { pair: [0, 1], arms: [V::zeros(); 2], normal, friction: 0.5, impulse: normal * load, bias: 0. }
+        Contact { pair: [0, 1], arms: [V::zeros(); 2], normal, friction: 0.5, impulse: normal * load, bias: 0., cfm: 1. }
     }
     fn body(inverse_mass: f64) -> Body {
         Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass, inverse_inertia: M::zeros() }
@@ -1114,6 +1117,9 @@ fn advance_scene(
     let mut times = [0.; 7];
     let mut depth = 0f32;
     let mut contacts = Vec::new();
+    // Signed witness distance per row, and bodies of squeezed pairs (below).
+    let mut row_dist: Vec<f64> = Vec::new();
+    let mut soft_bodies: Vec<usize> = Vec::new();
     let mut slots = Vec::new();
     let mut corrections = vec![V::zeros(); poses.len()];
     let mut projections: Vec<(usize, usize, V, rapier3d::na::Point3<f64>)> = Vec::new();
@@ -1266,20 +1272,53 @@ fn advance_scene(
                         friction: geometry.friction(a).max(geometry.friction(b)),
                         impulse: p.data,
                         bias: if ahead { f64::from(p.dist) / dt } else { 0. },
+                        cfm: 1.,
                     });
+                    row_dist.push(f64::from(p.dist));
                     slots.push(((a, b), mi, pi));
                 }
             }
             if speculative {
                 // F4: rows were recorded per witness above.
                 let _ = witness;
-                squeeze_free_warm_start(&mut contacts[pair_first..], &pair_prev, &bodies[a], &bodies[b], gravity.norm() * dt, (a, b));
+                if squeeze_free_warm_start(&mut contacts[pair_first..], &pair_prev, &bodies[a], &bodies[b], gravity.norm() * dt, (a, b)) {
+                    soft_bodies.push(a);
+                    soft_bodies.push(b);
+                }
             } else {
                 let shift = push / (bodies[b].inverse_mass + bodies[a].inverse_mass);
                 corrections[b] += shift * bodies[b].inverse_mass;
                 corrections[a] -= shift * bodies[a].inverse_mass;
             }
             times[1] += pair_clock.elapsed().as_secs_f64();
+        }
+    }
+    // Squeeze softening (0.6.8): a catalog pair in squeeze (squeeze v2's
+    // criterion above: opposing common-mode last load > 100x the lighter
+    // body's static weight per step) is the rigid-wedge explosion signature
+    // (s49/s65/s214: internal squeeze grows ~x1.3 per tick; Lego-scale
+    // Rapier, whose contacts are soft, holds them). For this tick only, every
+    // touching catalog normal row of the squeezed pair's dynamic bodies
+    // (body-level, so a squeeze shared across two pairs is never half soft)
+    // uses Rapier 0.29's ERP/CFM at 700 Hz (the lowest contact frequency that
+    // keeps stack_10 within 0.05 mm; damping 5, allowed error 1 um, corrective
+    // cap 10 mm/s; integration_parameters.rs with h = one tick) and starts
+    // cold: the stored (bounded) squeeze released through CFM ejected s110's
+    // 3070bph1 at 4.5 m/s. All other rows stay exactly rigid. Per-tick
+    // deterministic, no hysteresis. Robot scenes are excluded.
+    if speculative && robot.is_none() && !soft_bodies.is_empty() {
+        soft_bodies.retain(|&i| bodies[i].inverse_mass > 0.);
+        let (hz, zeta, allowed, max_corr) = (700., 5., 0.001, 10.);
+        let w = hz * std::f64::consts::TAU;
+        let erp_inv_dt = w / (dt * w + 2. * zeta);
+        let ie = 1. / (dt * erp_inv_dt) - 1.;
+        let cfm = 1. / (1. + ie * ie / ((1. + ie) * 4. * zeta * zeta));
+        for (c, &d) in contacts.iter_mut().zip(&row_dist) {
+            if c.bias == 0. && (soft_bodies.contains(&c.pair[0]) || soft_bodies.contains(&c.pair[1])) {
+                c.cfm = cfm;
+                c.bias = ((d + allowed) * erp_inv_dt).clamp(-max_corr, 0.);
+                c.impulse = V::zeros();
+            }
         }
     }
     // F4: pairwise position pushes applied simultaneously cancel across a
