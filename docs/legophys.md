@@ -1,5 +1,19 @@
 # Rapier pile baseline
 
+## Case4 follow-up: genuine one-coordinate hinge coverage
+
+A separate bounded follow-up adds `arm::revolute::RevoluteJoint` (fixed-anchor,
+no contact/limits/dry friction) through the actual shared articulated mass/bias,
+velocity-kick and coordinate-drift core. Existing N6 robot fixture arithmetic was
+proved bit-for-bit unchanged on52 existing inputs BEFORE the one case4-only
+rerun. That200-step native/200-step reference run passed frozen parity against
+an adequate, byte-unchanged reference fixture. The original case4 GAP remains
+historical; this new narrow API closes that controlled coverage slot, not the
+six-joint XML loader or articulated contact coverage. No runtime adoption.
+See `rust/legophys/REFERENCE_HINGE_V1_{PLAN,PINS,OUTCOME}.md`.
+Original grasp-slip RED, unsuitable sliding reference and unsupported canonical
+dry friction remain unchanged. Engine NOT fully qualified.
+
 ## External controlled-dynamics slice (not runtime qualification)
 
 **Rust engine NOT fully qualified. Original grasp-slip RED preserved.**
