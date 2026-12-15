@@ -132,10 +132,18 @@ def train(data, *, steps=400, seed=0, lr=1e-3):
         with torch.no_grad():
             pred = model(Xe).numpy() * sy + my
         base = np.broadcast_to(my, Ye.shape)  # train-mean baseline
+        raw = np.stack([r[0] for r in rows])
+        repeat_cmd = np.tile(raw[:, 66:72], 50)   # last previous command, held 50 steps
+        hold_q = np.tile(raw[:, 18:24], 50)       # current joints, held 50 steps
         return {"rows": len(rows), "commands": sorted({r[3] for r in rows}), "phrases": sorted({r[2] for r in rows}),
                 "mse_normalized": float((((pred - Ye) / sy) ** 2).mean()),
                 "mae_rad": float(np.abs(pred - Ye).mean()),
-                "train_mean_baseline_mae_rad": float(np.abs(base - Ye).mean())}
+                "train_mean_baseline_mae_rad": float(np.abs(base - Ye).mean()),
+                "repeat_last_command_baseline_mae_rad": float(np.abs(repeat_cmd - Ye).mean()),
+                "hold_current_joints_baseline_mae_rad": float(np.abs(hold_q - Ye).mean()),
+                "per_phrase_mae_rad": {ph: {"model": float(np.abs(pred[m] - Ye[m]).mean()),
+                                            "repeat_last_command": float(np.abs(repeat_cmd[m] - Ye[m]).mean())}
+                                       for ph in PHRASES if (m := np.array([r[2] == ph for r in rows])).any()}}
     return {"label": LABEL, "steps": steps, "seed": seed, "lr": lr, "feature_dim": int(X.shape[1]),
             "curve": curve, "train_eval": evaluate(data["train"]), "heldout_eval": evaluate(data["validation"]),
             "heldout_coverage_note": "Original splits: held-out = ONE view trajectory only (seed-103). "
