@@ -1190,12 +1190,13 @@ mod squeeze_tests {
     }
 }
 
-/// Prototype knob: Rapier-style solver substeps for catalog piles without a
-/// robot (LEGOPHYS_SUBSTEPS, default 1 = unchanged path). Read once.
+/// Solver substeps for catalog piles without a robot: default 4, Rapier 0.29's
+/// default `num_solver_iterations` (substep count). LEGOPHYS_SUBSTEPS=k
+/// overrides (1 = the 0.6.8 single-step path). Read once.
 fn substep_count() -> usize {
     static K: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *K.get_or_init(|| {
-        std::env::var("LEGOPHYS_SUBSTEPS").ok().and_then(|s| s.parse().ok()).filter(|&k| k >= 1).unwrap_or(1)
+        std::env::var("LEGOPHYS_SUBSTEPS").ok().and_then(|s| s.parse().ok()).filter(|&k| k >= 1).unwrap_or(4)
     })
 }
 
