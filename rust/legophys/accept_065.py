@@ -10,9 +10,11 @@ Usage:
   It enables the arm 8+8-tick and N6 52-fixture bit guards; if it is omitted,
   those two checks are reported NOT RUN, and the suite cannot pass.
 
-Gates are unchanged from their sources. Pile gates: path settlement over 1 s,
-1e-4 m, plus deepest cold overlap <= 0.1 mm (the generator's
-clean_overlap_le_0p1mm). Each check writes a record line to OUTDIR/results.jsonl.
+Gates are unchanged from their sources. Minimal repros are hard gates. Piles:
+a live statistical test of 20 fixed-seed piles from the data worker's generator,
+each gated on finite and deepest overlap <= 1 mm; the check passes if >= 80% are
+accepted, and it reports the overlap distribution and ms/tick against part count.
+Each check writes a record line to OUTDIR/results.jsonl.
 """
 import argparse, hashlib, json, math, os, subprocess, sys, time, traceback
 from pathlib import Path
@@ -23,11 +25,9 @@ OUT = DATA / 'outputs'
 B = OUT / 'physics-pile-defects-b'
 ARM = OUT / 'physics-reference-suite-v1/arm-catalog-append-001'
 N6_SHA = '5c1699d990ec91bcceca139b1d587e1b7a3ab6f685d022b287cb9a1a4f6b756f'
-PILE_SEEDS = [  # fixed seeds, recorded plans (inputs only; no snapshots)
-    DATA / 'lego-canonical/piles-rust-v4-064f3f2f1/failed_attempt_s10_0005',
-    DATA / 'lego-canonical/piles-rust-v6-064f3f2f1/failed_attempt_s30_0001',
-    DATA / 'lego-canonical/piles-rust-v6-064f3f2f1/failed_attempt_s30_0002',
-]
+PILE_SEEDS = list(range(1, 21))  # fixed live-generator seeds
+PILE_WORKERS = 8
+LIST_SHA = '63cefb13e9a95f87b71aa20f6a670ff61afddc09ca7cfe0027789333d1382f8d'
 CLEAN_OVERLAP_M = 1e-4
 
 
@@ -127,26 +127,39 @@ def main():
         ok, path, deep = settled_world(w, 5.)
         record('repro005_' + '+'.join(b_['part_id'] for b_ in bodies), ok and deep <= CLEAN_OVERLAP_M, worst_path_m=path, deepest_m=deep)
 
-    # 8. Three fixed large pile seeds, replayed from recorded spawn plans.
-    for root in PILE_SEEDS:
-        pile = json.loads((root / 'pile.json').read_text())
-        plan = sorted(pile['plan'], key=lambda p: p['spawn_time_s'])
-        pieces = root.parent / 'pieces'
-        w = None; t0 = time.time()
-        for p in plan:
-            text = (pieces / f"{p['part_id']}.json").read_text()
-            assert hashlib.sha256(text.encode()).hexdigest() == p['manifest_sha256']
-            if w is not None and p['spawn_time_s'] > w.time:
-                w.step(round((p['spawn_time_s'] - w.time) / w.dt))
-            if w is None:
-                w = l.World.from_catalog_part(text, xyz=p['spawn_xyz_m'], wxyz=p['spawn_wxyz'])
-            else:
-                w.add_catalog_part(text, p['spawn_xyz_m'], p['spawn_wxyz'])
-        total = pile['simulated_s']
-        w.step(max(0, round((total - 1.0 - w.time) / w.dt)))
-        ok, path, deep = settled_world(w, 1.0)
-        record('pile_' + root.parent.name + '/' + root.name, ok and deep <= CLEAN_OVERLAP_M, parts=len(plan),
-               simulated_s=total, worst_path_m=path, deepest_m=deep, wall_s=round(time.time() - t0, 1))
+    # 8. Live statistical pile test (coordinator: replaces chaotic replays).
+    # 20 fixed seeds with the data worker's generator on the candidate wheel;
+    # per-pile gate finite and deepest overlap <= 1 mm; suite needs >= 80%.
+    gen = OUT / 'pile-generator-001/build_large_catalog_piles.py'
+    lst = OUT / 'rust-catalog-v2/pile-eligible-277/list-v12.json'
+    assert sha(lst) == LIST_SHA
+    from concurrent.futures import ThreadPoolExecutor
+    def one(seed):
+        d = a.out / f'piles/seed{seed:02d}'
+        d.mkdir(parents=True)
+        r = subprocess.run([sys.executable, gen, '--eligible', lst, '--output', d, '--piles', '1', '--max-attempts', '1',
+                            '--seed', str(seed), '--settle-s', '20', '--engine-override', '--status', f'accept_065 {a.version}'],
+                           env=env, capture_output=True, text=True, timeout=7200)
+        (d / 'generator.log').write_text(r.stdout + r.stderr)
+        rows = [json.loads(x) for x in (d / 'attempts.jsonl').read_text().splitlines()] if (d / 'attempts.jsonl').exists() else []
+        return seed, r.returncode, rows[-1] if rows else {}
+    with ThreadPoolExecutor(PILE_WORKERS) as ex:
+        piles = list(ex.map(one, PILE_SEEDS))
+    accepted, overlaps, timing = 0, [], []
+    for seed, rc, row in piles:
+        ok = rc == 0 and 'error' not in row and row.get('checks', {}).get('finite') is True \
+            and row.get('deepest_overlap_mm') is not None and row['deepest_overlap_mm'] <= 1.0
+        accepted += ok
+        overlaps.append(row.get('deepest_overlap_mm'))
+        if row.get('simulated_s') and row.get('wall_s'):
+            timing.append((row.get('parts'), 1e3 * row['wall_s'] / (row['simulated_s'] / 0.002)))
+        log.write(json.dumps(dict(pile_seed=seed, rc=rc, accepted=ok, row=row)) + '\n')
+    fraction = accepted / len(PILE_SEEDS)
+    ov = sorted(x for x in overlaps if x is not None)
+    q = lambda f: ov[min(len(ov) - 1, int(f * len(ov)))] if ov else None
+    record('live_piles_20', fraction >= 0.8, accepted=accepted, n=len(PILE_SEEDS), fraction=fraction,
+           overlap_mm_quantiles=dict(min=q(0), median=q(.5), p90=q(.9), max=ov[-1] if ov else None),
+           ms_per_tick_vs_parts=sorted(timing))
 
     # 9-10. Robot-only 8+8 bit guard and N6 52-fixture guard (native test binary).
     if a.test_binary:
