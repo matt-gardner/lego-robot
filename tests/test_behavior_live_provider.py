@@ -202,7 +202,7 @@ def test_fake_end_to_end_package_join_provider_fakeFK_renderer_four_ordered_slot
     assert context.events == ["fake_full_rehash"]+["fake_FK","fake_render","fake_verify"]*4 or \
         context.events == sum((["fake_full_rehash"]*(s == 0)+["fake_FK","fake_render","fake_verify"] for s in range(4)),[])
     assert context.skips == [False,True,True,True]
-    # Light checks except ONE full runtime rehash per join on slot 3 (#272-2).
+    # Light checks except ONE full runtime rehash per join on slot 3.
     assert callback._runtime.calls[1:] == [False,False,False]*3+[False,False,True]
     public = joined["joined_public_observation"]
     for key in ("joint_positions_rad","joint_velocities_rad_s","previous_commands_rad","command"):
@@ -365,7 +365,7 @@ def test_bad_fake_FK_return_binding_and_pre_render_guard_fail_without_renderer_c
         elif change == "guard_failure": context.model.static = "mutated"
     context.apply_effect = effect
     with pytest.raises(ProviderError): callback(request())
-    # #272: the redundant pre-render static guard was removed (real FK already
+    # The redundant pre-render static guard was removed (real FK already
     # guards after FK). A model change slipped in after FK is caught by the
     # FULL post-render binding check; the RGB is never returned.
     assert context.fk_calls == 1 and len(renderer.calls) == (1 if change == "guard_failure" else 0)

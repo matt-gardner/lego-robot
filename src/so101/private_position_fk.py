@@ -269,7 +269,7 @@ class PrivatePositionFKContext:
             try:
                 stat = path.stat()
                 key = (stat.st_ino,stat.st_size,stat.st_mtime_ns)
-                # #272(3): unchanged (inode,size,mtime_ns) since a full rehash skips
+                # Unchanged (inode,size,mtime_ns) since a full rehash skips
                 # rehashing; a full rehash is forced at every join boundary.
                 if full_rehash or self._file_stat_cache.get(name) != key:
                     sha = _digest(path.read_bytes())
@@ -331,7 +331,7 @@ class PrivatePositionFKContext:
     def apply_portable_state(self,state,*,expected_source_identity,expected_state_sha256,skip_preapply_guard=False):
         """Assign complete qpos only; actual own local FK, no foreign operands.
 
-        skip_preapply_guard (#272-1) is honoured ONLY when the last operation on
+        skip_preapply_guard is honoured ONLY when the last operation on
         this context was a successful verify_private_binding guard; otherwise the
         full pre-apply guard runs. The post-FK guard always runs.
         """
