@@ -54,6 +54,23 @@ def test_withdraw_is_dry_run_unless_applied_and_records_ejection(tmp_path):
     assert "withdrawn" not in videos["seed_00135_failed_attempt_s135_0001"]  # failure renders untouched
 
 
+def test_any_rejected_list_names_the_cause_and_upgrades_generic_reasons(tmp_path):
+    loc = make(tmp_path, ["seed_00200/pile_0001"], ["seed_00200_pile_0001", "seed_00402_pile_0001"])
+    mod = module()
+    mod.reconcile(tmp_path, apply=True)                                   # no cause yet: generic reason
+    v = {x["pile_id"]: x for x in json.loads(loc.read_text())["videos"]}["seed_00402_pile_0001"]
+    assert v["withdrawn_reason"] == "not in accepted.json 'accepted'"
+    acc = tmp_path / "lego-canonical/piles-rust-v9-066/accepted.json"
+    d = json.loads(acc.read_text())
+    d["rejected_post_accept"] = [{"pile": "seed_00402/pile_0001", "post_accept_worst_part": "87079px9",
+                                  "post_accept_max_net_mm": 1.571}]
+    acc.write_text(json.dumps(d))
+    assert mod.reconcile(tmp_path, apply=True)["piles-rust-v9-066"]["withdraw"] == ["seed_00402_pile_0001"]
+    v = {x["pile_id"]: x for x in json.loads(loc.read_text())["videos"]}["seed_00402_pile_0001"]
+    assert "rejected_post_accept: part 87079px9 moved 1.57 mm" in v["withdrawn_reason"]
+    assert mod.reconcile(tmp_path)["piles-rust-v9-066"]["withdraw"] == []  # idempotent
+
+
 def test_empty_accepted_list_never_mass_withdraws_without_force(tmp_path):
     loc = make(tmp_path, [], ["pile_0001", "pile_0002"])
     mod = module()

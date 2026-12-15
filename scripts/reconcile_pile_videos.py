@@ -24,6 +24,22 @@ def _withdraw(video: dict, reason: str) -> None:
                               else "WITHDRAWN - not for Review. " + prev)
 
 
+def _reject_detail(found) -> str:
+    """Human-readable cause from any rejected_* list in accepted.json."""
+    if not found:
+        return ""
+    name, r = found
+    if name == "rejected_ejection":
+        return (f"; {name}: part {r['part_hspeed']} at {r['hspeed']:.2f} m/s, "
+                f"travel {r['travel'] * 1e3:.0f} mm")
+    if name == "rejected_post_accept":
+        return (f"; {name}: part {r.get('post_accept_worst_part')} moved "
+                f"{r.get('post_accept_max_net_mm', float('nan')):.2f} mm net after acceptance")
+    extras = ", ".join(f"{k}={v:.3g}" if isinstance(v, float) else f"{k}={v}"
+                       for k, v in r.items() if k != "pile" and isinstance(v, (int, float, str)))[:200]
+    return f"; {name}: {extras}"
+
+
 def reconcile(data: Path, only=(), apply=False, force=False) -> dict:
     """Return {run_name: {"todo": [pile dirs], "withdraw": [pile ids], "skipped": reason|None}}."""
     report = {}
@@ -37,7 +53,8 @@ def reconcile(data: Path, only=(), apply=False, force=False) -> dict:
             continue
         acc = json.loads(acc_path.read_text())
         accepted = {_key(a["pile"]) for a in acc["accepted"]}
-        rejected = {_key(a["pile"]): a for a in acc.get("rejected_ejection", [])}
+        rejected = {_key(a["pile"]): (name, a) for name, rows in acc.items()
+                    if name.startswith("rejected_") and isinstance(rows, list) for a in rows}
         loc_path = out / "locators.json"
         # A new run has no output folder yet: everything accepted is TODO.
         loc = json.loads(loc_path.read_text()) if loc_path.exists() else {"videos": []}
@@ -48,12 +65,15 @@ def reconcile(data: Path, only=(), apply=False, force=False) -> dict:
         else:
             for v in loc["videos"]:
                 pid = v["pile_id"]
-                if "failed_attempt" in pid or v.get("withdrawn") or pid in accepted:
+                if "failed_attempt" in pid or pid in accepted:
                     continue
-                r = rejected.get(pid)
-                _withdraw(v, f"not in {acc_path.name} 'accepted'" + (
-                    f"; rejected_ejection: part {r['part_hspeed']} at {r['hspeed']:.2f} m/s, "
-                    f"travel {r['travel'] * 1e3:.0f} mm" if r else ""))
+                reason = f"not in {acc_path.name} 'accepted'" + _reject_detail(rejected.get(pid))
+                if v.get("withdrawn"):
+                    if v.get("withdrawn_reason") != reason and pid in rejected:   # a gate now names the cause
+                        v["withdrawn_reason"] = reason
+                        entry["withdraw"].append(pid)
+                    continue
+                _withdraw(v, reason)
                 entry["withdraw"].append(pid)
             if entry["withdraw"] and apply:
                 (out / "locators.json").write_text(json.dumps(loc, indent=1))
