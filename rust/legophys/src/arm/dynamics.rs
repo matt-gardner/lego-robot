@@ -123,6 +123,23 @@ pub fn jacobians(frames: &[Pose; 6], i: usize, point_m: V) -> (Jacobian, Jacobia
 }
 
 impl Arm {
+    // Test-only ordinary SI fixture metadata; not a native World snapshot.
+    #[cfg(test)]
+    pub(crate) fn reference_fixture(&self) -> serde_json::Value {
+        serde_json::json!({
+            "links": self.inertials.iter().zip(self.links.iter()).map(|(i,p)| {
+                let q = p.rotation.quaternion();
+                serde_json::json!({"mass_kg":i.mass,"com_m":i.center.as_slice(),
+                    "tensor_kg_m2":(0..3).map(|r|(0..3).map(|c|i.tensor[(r,c)]).collect::<Vec<_>>()).collect::<Vec<_>>(),
+                    "pos_m":(p.translation.vector*0.001).as_slice(),"quat_wxyz":[q.w,q.i,q.j,q.k]})
+            }).collect::<Vec<_>>(),
+            "limits_rad":self.limits,"kp_Nm_per_rad":self.kp,
+            "damping_Nm_s_per_rad":self.kv,"torque_limit_Nm":self.torque,
+            "armature_kg_m2":self.armature,"frictionloss_Nm":0.0,
+            "canonical_dry_friction_unsupported_Nm":0.052,
+            "proxy_sphere_radius_m":0.001})
+    }
+
     #[cfg(feature = "python")]
     pub(crate) fn validate_compiled_inertials(
         &self,

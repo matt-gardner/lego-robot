@@ -116,6 +116,9 @@ pub(crate) struct Robot {
     pub slip: f64,
 }
 
+#[cfg(test)]
+thread_local! { static REFERENCE_EXPECTED_TORQUE: std::cell::RefCell<Option<Q>> = const { std::cell::RefCell::new(None) }; }
+
 pub(crate) const BRICK_KG: f64 = 0.00267006731413;
 const HALF_PI: f64 = std::f64::consts::FRAC_PI_2;
 const GRIP_HEIGHT: f64 = 96.;
@@ -464,7 +467,36 @@ impl Robot {
         );
         robot
     }
-    #[cfg(feature = "python")]
+    #[cfg(test)]
+    pub(crate) fn reference_command(&mut self, u: [f64;6]) -> ([f64;6],[f64;6]) {
+        let before: [f64;6] = self.dq.into();
+        let mut applied = [0.;6];
+        for i in 0..6 {
+            let goal = self.q[i] + u[i]/self.model.kp;
+            let [lo,hi] = self.model.limits[i];
+            assert!(goal > lo && goal < hi, "reference command would hit control limit");
+            self.external.as_mut().unwrap().goal[i] = goal;
+            let actual = (self.model.kp*(goal-self.q[i])-self.model.kv*self.dq[i])
+                .clamp(-self.model.torque,self.model.torque);
+            let expected = u[i]-self.model.kv*self.dq[i];
+            assert!((actual-expected).abs()<1e-12 && expected.abs()<self.model.torque,
+                "reference command torque algebra/clamp mismatch");
+            applied[i] = actual;
+        }
+        REFERENCE_EXPECTED_TORQUE.with(|slot| { assert!(slot.borrow().is_none()); *slot.borrow_mut()=Some(Q::from(applied)); });
+        (before,applied)
+    }
+    #[cfg(test)]
+    pub(crate) fn reference_state(&self) -> ([f64;6],[f64;6],usize) {
+        REFERENCE_EXPECTED_TORQUE.with(|slot|assert!(slot.borrow().is_none(),"actual actuation hook not consumed"));
+        for i in 0..6 { let [lo,hi]=self.model.limits[i];
+            assert!(self.q[i]>lo+1e-6 && self.q[i]<hi-1e-6,"reference joint limit hit"); }
+        assert!(self.rows.is_empty() && self.contacts.is_empty(),"unexpected reference robot contact");
+        assert!(self.external.as_ref().unwrap().self_contacts.is_empty(),"reference self contact");
+        (self.q.into(), self.dq.into(),self.rows.len())
+    }
+
+    #[cfg(any(test, feature = "python"))]
     pub fn driven(
         mut model: Arm,
         base: Pose,
@@ -622,6 +654,11 @@ impl Robot {
             (self.model.kp * (control - self.q[i]) - self.model.kv * self.dq[i])
                 .clamp(-self.model.torque, self.model.torque)
         });
+        #[cfg(test)]
+        REFERENCE_EXPECTED_TORQUE.with(|slot| { if let Some(expected)=slot.borrow_mut().take() {
+            assert!(self.external.is_some(), "reference requires external mode: no bias feedforward");
+            assert!((motor-expected).amax()<1e-12,"actual full six-axis motor differs from frozen open-loop/damping algebra");
+        }});
         if let Some(driver) = &mut self.external {
             driver.balance = [self.q[5], self.dq[5], motor[5], bias[5], 0., 0., 0., 0., 0.];
         }

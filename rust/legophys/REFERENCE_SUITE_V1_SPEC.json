@@ -1,0 +1,62 @@
+{
+  "schema": "legophys-external-reference-v1",
+  "mujoco_version": "3.17.0",
+  "robot_source_sha256": "982c02c027ec0c62d3459d0a6eb00dfb7dc13a451992e72ce99addc71f209805",
+  "dt_s": 0.002,
+  "body": {
+    "mass_kg": 0.125,
+    "com_m": [0, 0, 0],
+    "box_half_m": [0.015625, 0.03125, 0.0625],
+    "box_tensor_kg_m2": [[0.00020345052083333332, 0, 0], [0, 0.00017293294270833332, 0], [0, 0, 0.00005086263020833333]],
+    "sphere_radius_m": 0.015625,
+    "sphere_tensor_kg_m2": [[0.00001220703125, 0, 0], [0, 0.00001220703125, 0], [0, 0, 0.00001220703125]],
+    "torque_couple_lever_m": 0.015625,
+    "initial_quat_wxyz": [1, 0, 0, 0],
+    "initial_spin_rad_s": [0, 0, 0],
+    "table_half_m": [1, 1, 0.01],
+    "table_center_m": [0, 0, -0.01],
+    "native_body_material_mu": 0.5,
+    "native_table_material_mu": 1,
+    "effective_sliding_mu": 1,
+    "mujoco_geom_material_mu": 1,
+    "mujoco_torsional_rolling_friction": [0, 0]
+  },
+  "hinge": {
+    "mass_kg": 0.125,
+    "com_m": [0, 0, -0.125],
+    "box_half_m": [0.0078125, 0.0078125, 0.125],
+    "tensor_kg_m2": [[0.0006535847981770834, 0, 0], [0, 0.0006535847981770834, 0], [0, 0, 0.000005086263020833333]],
+    "axis": [0, 1, 0],
+    "armature_kg_m2": 0,
+    "damping_Nm_s_per_rad": 0,
+    "frictionloss_Nm": 0,
+    "limits": "none; finite interval has no impacts",
+    "rust_status": "GAP: actual Arm loader requires six hinges"
+  },
+  "robot": {
+    "armature_kg_m2": 0.028,
+    "canonical_dry_friction_unsupported_Nm": 0.052,
+    "damping_Nm_s_per_rad": 3.331,
+    "frictionloss_Nm": 0,
+    "kp_Nm_per_rad": 998.22,
+    "limits_rad": [[-1.91986,1.91986],[-1.7453293,1.7453293],[-1.69,1.69],[-1.658063,1.658063],[-2.7438473,2.8412063],[-0.174533,1.7453292]],
+    "links": [
+      {"com_m":[-0.0307604,-0.000017,-0.0252713],"mass_kg":0.100006,"pos_m":[0.0388353,0,0.0624],"quat_wxyz":[0,0,-1,0],"tensor_kg_m2":[[0.000083759,7.55525e-8,-1.16342e-6],[7.55525e-8,0.0000810403,1.54663e-7],[-1.16342e-6,1.54663e-7,0.0000239783]]},
+      {"com_m":[-0.089847,-0.008382,0.018409],"mass_kg":0.103,"pos_m":[-0.0303992,-0.0182778,-0.0542],"quat_wxyz":[0.5,-0.5,-0.5,-0.5],"tensor_kg_m2":[[0.0000408002,-0.0000197819,-4.03016e-8],[-0.0000197819,0.000147318,8.97326e-9],[-4.03016e-8,8.97326e-9,0.000142487]]},
+      {"com_m":[-0.09807,0.0032438,0.018283],"mass_kg":0.104,"pos_m":[-0.11257,-0.028,0],"quat_wxyz":[0.7071067811865475,0,0,0.7071067811865475],"tensor_kg_m2":[[0.0000287438,7.41152e-6,1.26409e-6],[7.41152e-6,0.000159844,-4.90188e-8],[1.26409e-6,-4.90188e-8,0.00014529]]},
+      {"com_m":[-0.000103312,-0.0386143,0.0281156],"mass_kg":0.079,"pos_m":[-0.13490000000000002,0.005200000000000001,0],"quat_wxyz":[0.7071067811865475,0,0,-0.7071067811865475],"tensor_kg_m2":[[0.0000368263,1.7893e-8,-5.28128e-8],[1.7893e-8,0.000025391,3.6412e-6],[-5.28128e-8,3.6412e-6,0.000021]]},
+      {"com_m":[0.00005953935645732945,0.0070612769133049265,-0.026698692433196607],"mass_kg":0.10044399999999999,"pos_m":[5.55112e-17,-0.0611,0.0181],"quat_wxyz":[0.017209108230571014,-0.017209108230571014,0.7068973380865913,0.7068973380865913],"tensor_kg_m2":[[0.00006343769672804805,3.6703838765620564e-7,-5.902908803022163e-6],[3.6703838765620564e-7,0.00004711853091732752,8.316733728986097e-6],[-5.902908803022163e-6,8.316733728986097e-6,0.0000692718863458192]]},
+      {"com_m":[-0.001575,-0.0300244,0.0192755],"mass_kg":0.012,"pos_m":[0.0202,0.0188,-0.023400000000000004],"quat_wxyz":[0.7071067811865475,0.7071067811865475,0,0],"tensor_kg_m2":[[6.61427e-6,-3.19807e-7,-5.90717e-9],[-3.19807e-7,1.89032e-6,-1.09945e-7],[-5.90717e-9,-1.09945e-7,5.28738e-6]]}
+    ],
+    "proxy_sphere_radius_m": 0.001,
+    "torque_limit_Nm": 2.94
+  },
+  "cases": [
+    {"id":1,"name":"No-contact free fall","steps":100,"z0_m":1,"v0_m_s":[0,0,0],"gravity_m_s2":[0,0,-9.81],"force_N":[0,0,0],"torque_z_Nm":0,"adequacy_bounds":{"position_m":0.0019620001,"velocity_m_s":1e-8,"acceleration_m_s2":1e-6},"parity_bounds":{"position_m":0.00002,"velocity_m_s":0.0001}},
+    {"id":2,"name":"Prescribed-force free translation","steps":100,"z0_m":1,"v0_m_s":[0,0,0],"gravity_m_s2":[0,0,0],"force_N":[0.25,0,0],"torque_z_Nm":0,"adequacy_bounds":{"position_m":0.0004000001,"velocity_m_s":1e-8,"acceleration_m_s2":1e-6},"parity_bounds":{"position_m":0.00002,"velocity_m_s":0.0001}},
+    {"id":3,"name":"Principal-z prescribed torque","steps":100,"z0_m":1,"v0_m_s":[0,0,0],"gravity_m_s2":[0,0,0],"force_N":[0,0,0],"torque_z_Nm":0.001,"adequacy_bounds":{"angle_rad":0.0039321601,"angular_velocity_rad_s":1e-8,"angular_acceleration_rad_s2":1e-6},"parity_bounds":{"angle_rad":0.0002,"angular_velocity_rad_s":0.001}},
+    {"id":4,"name":"Single hinge in gravity (Rust adapter GAP)","steps":200,"q0_rad":0.3,"gravity_m_s2":[0,0,-9.81],"adequacy_bounds":{"angle_rad":0.005,"angular_velocity_rad_s":0.02,"relative_energy":0.02},"parity_bounds":{}},
+    {"id":5,"name":"Controlled six-joint dynamics; dry friction excluded","steps":50,"q0_rad":[0.2,-0.3,0.4,-0.5,0.6,0.04],"command_Nm":[0.05,-0.1,0.08,-0.03,0.02,0.01],"gravity_m_s2":[0,0,-9.81],"adequacy_bounds":{"initial_mass_error_kg_m2":1e-10,"initial_gravity_bias_error_Nm":1e-9,"initial_acceleration_error_rad_s2":1e-7,"energy_work_error_J":0.0005},"parity_bounds":{"angle_rad":0.00002,"angular_velocity_rad_s":0.0005,"applied_torque_Nm":0.002}},
+    {"id":6,"name":"Finite kinetic sphere sliding on planar slab; still moving","steps":20,"z0_m":0.015625,"v0_m_s":[2,0,0],"gravity_m_s2":[0,0,-9.81],"force_N":[0,0,0],"torque_z_Nm":0,"adequacy_bounds":{"velocity_m_s":0.02,"angular_velocity_rad_s":3.2,"horizontal_position_m":0.0005,"normal_momentum_error_kg_m_s":0.0025,"height_error_m":0.0001},"parity_bounds":{"position_m":0.0005,"velocity_m_s":0.02,"angular_velocity_rad_s":3.2}}
+  ]
+}

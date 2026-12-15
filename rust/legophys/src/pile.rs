@@ -144,6 +144,9 @@ mod python;
 pub(crate) mod python;
 
 #[cfg(test)]
+mod reference_suite;
+
+#[cfg(test)]
 mod checks {
     use super::*;
     #[test]
