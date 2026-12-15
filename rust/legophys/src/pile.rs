@@ -1581,6 +1581,76 @@ fn advance_scene(
         slots = order.iter().map(|&i| slots[i]).collect();
         gaps = order.iter().map(|&i| gaps[i]).collect();
     }
+    // Row-level coalescing of coincident rows (same pair, normals within
+    // 1e-4, both arms within 10 um, both touching): compound leaves sharing an
+    // edge/corner each report the same contact (s419: 235 of 1842 rows), and
+    // duplicate rows make PGS stall. One solver row per coincident point; the
+    // solved impulse is split back to the members by warm load (equal if none)
+    // before the cache write-back, so manifolds and their warm starts are
+    // untouched. Catalog scenes without a robot only.
+    let mut expand: Option<(Vec<Contact>, Vec<((usize, usize), usize, usize)>, Vec<(usize, f64)>)> = None;
+    if speculative && robot.is_none() && contacts.len() > 1 {
+        let mut reps: std::collections::HashMap<[usize; 2], Vec<usize>> = std::collections::HashMap::new();
+        let mut rep_of = vec![usize::MAX; contacts.len()];
+        let mut kept: Vec<usize> = Vec::new();
+        for i in 0..contacts.len() {
+            let c = &contacts[i];
+            let list = reps.entry(c.pair).or_default();
+            let hit = if c.bias == 0. {
+                list.iter().copied().find(|&k| {
+                    let d = &contacts[kept[k]];
+                    d.bias == 0.
+                        && d.normal.dot(&c.normal) > 0.9999
+                        && (d.arms[0] - c.arms[0]).norm() < 0.01
+                        && (d.arms[1] - c.arms[1]).norm() < 0.01
+                })
+            } else {
+                None
+            };
+            match hit {
+                Some(k) => rep_of[i] = k,
+                None => {
+                    rep_of[i] = kept.len();
+                    list.push(kept.len());
+                    kept.push(i);
+                }
+            }
+        }
+        if kept.len() < contacts.len() {
+            let mut total = vec![0f64; kept.len()];
+            let mut count = vec![0usize; kept.len()];
+            for (i, c) in contacts.iter().enumerate() {
+                total[rep_of[i]] += c.normal.dot(&c.impulse).max(0.);
+                count[rep_of[i]] += 1;
+            }
+            let weights: Vec<(usize, f64)> = contacts
+                .iter()
+                .enumerate()
+                .map(|(i, c)| {
+                    let r = rep_of[i];
+                    let w = if total[r] > 0. { c.normal.dot(&c.impulse).max(0.) / total[r] } else { 1. / count[r] as f64 };
+                    (r, w)
+                })
+                .collect();
+            let mut merged: Vec<Contact> = kept.iter().map(|&i| contacts[i].clone()).collect();
+            for m in merged.iter_mut() {
+                m.impulse = V::zeros();
+            }
+            for (i, c) in contacts.iter().enumerate() {
+                merged[rep_of[i]].impulse += c.impulse;
+            }
+            let merged_gaps: Vec<f64> = kept.iter().map(|&i| gaps[i]).collect();
+            let mut merged_gaps = merged_gaps;
+            for (i, g) in gaps.iter().enumerate() {
+                merged_gaps[rep_of[i]] = merged_gaps[rep_of[i]].min(*g);
+            }
+            let full = std::mem::replace(&mut contacts, merged);
+            let full_slots = std::mem::take(&mut slots);
+            slots = kept.iter().map(|&i| full_slots[i]).collect();
+            gaps = merged_gaps;
+            expand = Some((full, full_slots, weights));
+        }
+    }
     let mut turns = vec![V::zeros(); poses.len()];
     if !projections.is_empty() {
         let coms: Vec<_> = (0..poses.len()).map(|i| poses[i] * geometry.center(i)).collect();
@@ -1836,6 +1906,13 @@ fn advance_scene(
             solve_with(bodies, &mut contacts, limit, 1e-6, true, |b| crate::rolling::sweep(&mut rolling, b));
         }
         }
+    }
+    if let Some((mut full, full_slots, weights)) = expand.take() {
+        for (c, &(r, w)) in full.iter_mut().zip(&weights) {
+            c.impulse = contacts[r].impulse * w;
+        }
+        contacts = full;
+        slots = full_slots;
     }
     for (c, (key, mi, pi)) in contacts.iter().zip(slots) {
         if crate::impulse_ledger::active() {
