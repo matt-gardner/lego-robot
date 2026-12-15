@@ -657,6 +657,24 @@ unserialized/intrasweep states remainUNRESOLVED; no actualcontinuation result,
 original52repair, calibratedforce or runtimeadoption follows. Parent must inspect
 and separately commission ANYphysicalinvocation. PreviousfivepathRED/3BLOCKED intact.
 
+Harness-only correction `1966f5b`, atop the frozen ed8c9d95 delivery, fixes two
+precommission source-audit findings: exact comparison now precedes fallible
+telemetry and retains simultaneous divergence/error classifications; terminal
+phases/cases are ordinary-unwind guarded, with a small best-effort summary before
+terminal work and a fallback after final-write failure. No lagging control is
+stepped or aligned. Checkpoint-001 remains immutable; correction is separate.
+Scoped locked release/python compile PASS, **five PURE tests PASS** (69 filtered),
+independent decoder PASS, **zero World calls**. The five required opaque-byte
+ordering fixtures, telemetry unwind, nine terminal phase success/error/unwind
+combinations and case/summary recovery checks passed. Expected injected panic
+hooks are caught; no universal abort/OOM/kill safety or IO atomicity claim.
+Current source population54 nonignored/20 ignored, NOT full-suite execution.
+New binary SHA256 `69b15511172e776dd1d8f7273ad1cdcd330f143dcef51c6b8da72aa9eb0faae7`;
+exact commands/receipts in `ORIGINAL05_HARNESS_CORRECTION_OUTCOME.md`. No native
+physics/serde types, solver/Cargo/features/geometry/motor/material/gates changed;
+original protocol/bounds/exceptions and original grasp-slip RED remain. The
+ignored physical test is still **UNCOMMISSIONED and UNINVOKED**.
+
 ### Opt-in motion-window settlement (0.3)
 
 ```python
