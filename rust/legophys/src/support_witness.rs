@@ -9,7 +9,7 @@
 //! manifold's face plane (gap measured along the manifold normal from the
 //! deepest witness) and whose foot lies on the partner is added as an extra
 //! point of the same manifold. Curved leaves are excluded.
-use rapier3d::na::{Isometry3, Point3};
+use rapier3d::na::{Isometry3, Point3, Vector3};
 use rapier3d::parry::query::{ContactManifold, TrackedContact};
 use rapier3d::parry::shape::{PackedFeatureId, SharedShape};
 
@@ -80,9 +80,40 @@ pub(crate) fn support<D: Copy + Default>(
             found.push((gap, u1, q2));
         }
         found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // Keep the support polygon, not just the deepest cluster: a 40-vertex
+        // flat face truncated to its 12 deepest vertices left the far end of a
+        // resting 30321 unsupported and it rocked 0.7 mm deep (s135). Take the
+        // extreme point along 8 in-plane directions first, then the deepest.
+        if found.len() > MAX_EXTRA {
+            let t1 = n1.cross(&if n1.x.abs() < 0.9 { Vector3::x() } else { Vector3::y() }).normalize();
+            let t2 = n1.cross(&t1);
+            let mut keep: Vec<usize> = Vec::new();
+            for k in 0..8 {
+                let a = k as f32 * std::f32::consts::FRAC_PI_4;
+                let dir = t1 * a.cos() + t2 * a.sin();
+                let best = (0..found.len()).max_by(|&i, &j| dir.dot(&found[i].1.coords).total_cmp(&dir.dot(&found[j].1.coords))).unwrap();
+                if !keep.contains(&best) {
+                    keep.push(best);
+                }
+            }
+            for i in 0..found.len() {
+                if keep.len() >= MAX_EXTRA {
+                    break;
+                }
+                if !keep.contains(&i) {
+                    keep.push(i);
+                }
+            }
+            found = keep.into_iter().map(|i| found[i]).collect();
+        }
         found.truncate(MAX_EXTRA);
         for (gap, q1, q2) in found {
-            if m.points.iter().any(|p| (p.local_p1 - q1).norm_squared() < 1e-6) {
+            // Near-coincident rows (the same vertex reached from both
+            // leaves, or a parry witness a few um away) make the row set
+            // degenerate: opposing/duplicate rows split load arbitrarily and
+            // warm starts accumulate (s110 3070bph1 ejection). 50 um apart
+            // in both frames counts as the same witness.
+            if m.points.iter().any(|p| (p.local_p1 - q1).norm_squared() < 2.5e-3 || (p.local_p2 - q2).norm_squared() < 2.5e-3) {
                 continue;
             }
             let mut c = TrackedContact::new(q1, q2, PackedFeatureId::UNKNOWN, PackedFeatureId::UNKNOWN, gap);
