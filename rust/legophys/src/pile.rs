@@ -217,7 +217,7 @@ impl Pair {
             // (failing parry's normal-coherence test) while keeping the old
             // points for its feature-id warm-start transfer.
             //
-            // Scoped (robot-free catalog piles): F1 applies only to manifolds
+            // Scoped (all catalog scenes, robot included): F1 applies only to manifolds
             // whose own leaf is curved, and only when a curved leaf's cached
             // witness has drifted from that leaf's current support point by
             // more than the 5 um contact slop. Whole-compound per-tick
@@ -1283,7 +1283,7 @@ fn advance_scene(
                 geometry.prepared(b),
                 prediction,
                 speculative,
-                speculative && robot.is_none(),
+                speculative,
             );
             if !pair.static_face_rows
                 && (robot.as_ref().is_some_and(|(r, _)| !r.legacy)
