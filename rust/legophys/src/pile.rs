@@ -1069,6 +1069,15 @@ fn advance_scene(
                 prediction,
                 &mut pair.manifolds,
             );
+            if speculative && prediction > 0.02 {
+                crate::sweep_witness::extend(
+                    shape_at(a),
+                    shape_at(b),
+                    &transforms[a].inv_mul(&transforms[b]),
+                    prediction,
+                    &mut pair.manifolds,
+                );
+            }
             if speculative {
                 crate::witness::dedupe(&mut pair.manifolds);
             }
