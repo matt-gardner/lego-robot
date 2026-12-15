@@ -42,7 +42,7 @@ def check(d):
 
 run = Path(sys.argv[1])
 acc, rej = [], []
-for sd in sorted(run.glob("seed_*")):
+for sd in sorted(run.glob("seed_*")) + [run]:
     for d in sorted(sd.glob("pile_*")):
         w = check(d)
         (d / "gate-ejection.json").write_text(json.dumps(w, indent=1))
