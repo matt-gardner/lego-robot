@@ -12,6 +12,9 @@ from pathlib import Path
 import numpy as np
 
 TABLE_Z = -.003
+# PRIVATE: derived from settled poses (a pose oracle). Coordinator-side pile
+# selection statistics only; never inside pile dirs or any collector/LM path.
+OUT = Path("/mnt/dockyard/lego-robot-data/outputs/pile-target-analysis-v2")
 
 
 def rot(q):
@@ -57,7 +60,7 @@ def annotate(root):
                 and (r["min_xy_aabb_gap_m"] or 1) > .01]
         out = {"schema": "pile-target-candidates-v1", "pile": d.name, "not_task_admission": True,
                "free_upright_clear_10mm": free, "parts": rows}
-        (d / "target-candidates.json").write_text(json.dumps(out, indent=1))
+        (OUT / f"{d.name}-target-candidates.json").write_text(json.dumps(out, indent=1))
         summary.append((d.name, len(rows), len(free)))
     return summary
 
