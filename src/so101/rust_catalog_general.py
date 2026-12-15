@@ -683,6 +683,47 @@ def _full_circle(ring, tol=2e-7):
     return ctr, float(r.mean())
 
 
+def arch_primitives(pg, axis, lo, hi, o, haus_tol=3e-4):
+    """Section = convex polygon H minus one disc (an arch / concave arc cut into
+    a convex outline) -> one annular tube, inner radius = arc radius, clipped
+    by H's edges (needs MAX_CLIPS >= edges). Returns (shapes, covers)."""
+    from shapely.geometry import Polygon, Point
+    if MAX_CLIPS < 3 or pg.interiors:
+        return [], []
+    ext = list(pg.exterior.coords)[:-1]
+    if not Polygon(ext).exterior.is_ccw:
+        ext = ext[::-1]
+    arcs = [a for a in find_arcs(ext[::-1]) if len(a[2]) >= 4]
+    if len(arcs) != 1:
+        return [], []
+    ctr, r, _vs = arcs[0][0], arcs[0][1], arcs[0][2]
+    H = pg.convex_hull
+    hv = np.asarray(H.exterior.coords)[:-1]
+    keep = [hv[i] for i in range(len(hv)) if abs((hv[i][0]-hv[i-1][0])*(hv[(i+1) % len(hv)][1]-hv[i-1][1]) -
+                                                  (hv[i][1]-hv[i-1][1])*(hv[(i+1) % len(hv)][0]-hv[i-1][0])) > 1e-14]
+    hv = np.asarray(keep)
+    if len(hv) > MAX_CLIPS:
+        return [], []
+    if not Polygon(hv).exterior.is_ccw:
+        hv = hv[::-1]
+    model = Polygon(hv).difference(Point(ctr).buffer(r, 256))
+    if model.is_empty or model.symmetric_difference(pg).area > 0.02*pg.area or \
+            model.hausdorff_distance(pg) > haus_tol:
+        return [], []
+    outer = max(np.linalg.norm(v-ctr) for v in hv)*1.0001
+    c3 = np.zeros(3); c3[axis] = (lo+hi)/2; c3[o[0]], c3[o[1]] = ctr
+    ax3 = np.zeros(3); ax3[axis] = 1.
+    tube = _tube_shape(c3, ax3, outer, r, (hi-lo)/2)
+    clips = []
+    for a, b in zip(hv, np.roll(hv, -1, axis=0)):
+        d = b-a; n2 = np.array([d[1], -d[0]]); n2 /= np.linalg.norm(n2)
+        n3 = np.zeros(3); n3[o[0]], n3[o[1]] = n2
+        p3 = np.zeros(3); p3[o[0]], p3[o[1]] = a
+        clips.append({'normal': n3.tolist(), 'offset_m': float(n3 @ p3)})
+    tube['end_clip_planes'] = clips; tube['source_primitive'] = 'arch_cell'
+    return [tube], [pg]
+
+
 def holed_wall_primitives(pg, axis, lo, hi, o):
     """Section polygon with round through-holes -> one clipped annular tube per
     hole cell (needs MAX_CLIPS >= edges of the cell). Returns (shapes, covers)."""
@@ -711,8 +752,15 @@ def holed_wall_primitives(pg, axis, lo, hi, o):
         prev = nxt
         if cell.geom_type != 'Polygon':
             return [], []
-        cell = cell.simplify(0)
+        cell = cell.simplify(1e-9)
         cv = np.asarray(cell.exterior.coords)[:-1]
+        # drop collinear vertices (shapely may keep them at tolerance 0)
+        keep = []
+        for i in range(len(cv)):
+            a, b, c_ = cv[i-1], cv[i], cv[(i+1) % len(cv)]
+            if abs((b[0]-a[0])*(c_[1]-a[1])-(b[1]-a[1])*(c_[0]-a[0])) > 1e-14:
+                keep.append(b)
+        cv = np.asarray(keep)
         disc = Polygon([(ctr[0]+r*math.cos(t), ctr[1]+r*math.sin(t)) for t in np.linspace(0, 2*math.pi, 64, endpoint=False)])
         if len(cv) > MAX_CLIPS or not Polygon(cv).buffer(1e-9).contains(disc):
             return [], []   # cell too complex or hole not inside its own cell
@@ -893,6 +941,8 @@ def prism_bodies(tris, axis, max_pieces=64, min_thickness=3e-4):
             rest = []
             for pg in polys:
                 prim, covers = holed_wall_primitives(pg, axis, lo, hi, o)
+                if not prim:
+                    prim, covers = arch_primitives(pg, axis, lo, hi, o)
                 if not prim:
                     prim, covers = section_round_primitives(pg, axis, lo, hi, o)
                 remainder = pg
@@ -1200,20 +1250,21 @@ def surface(shape, density, rng):
     for cl in shape.get('end_clip_planes', []):
         n = np.asarray(cl['normal']); keep = pts @ n <= cl['offset_m']
         pts = pts[keep]
-        # sample the clip face itself (inside the annulus)
-        m = max(64, int(math.pi*(ro*ro-ri*ri)*density*2))
-        rr = np.sqrt(rng.uniform(ri*ri, ro*ro, m)); a = rng.uniform(0, 2*math.pi, m)
-        zz = rng.uniform(-hl, hl, m)
-        cand = np.column_stack([rr*np.cos(a), rr*np.sin(a), zz]) @ R.T+c
-        # project candidates onto the plane along the axis
-        ax = R[:, 2]; denom = ax @ n
-        if abs(denom) > 1e-9:
-            cand = cand+np.outer((cl['offset_m']-cand @ n)/denom, ax)
-            loc = (cand-c) @ R
-            ok = np.abs(loc[:, 2]) <= hl
-            for other in shape.get('end_clip_planes', []):
+        # sample the clip face itself: the plane's intersection with the
+        # (otherwise clipped) annulus, by rejection over a square on the plane
+        e1 = np.cross(n, [1, 0, 0] if abs(n[0]) < .9 else [0, 1, 0]); e1 /= np.linalg.norm(e1); e2 = np.cross(n, e1)
+        p0 = c+n*(cl['offset_m']-c @ n)
+        L = ro+hl
+        m = max(64, int((2*L)**2*density))
+        uv = rng.uniform(-L, L, (m, 2))
+        cand = p0+np.outer(uv[:, 0], e1)+np.outer(uv[:, 1], e2)
+        loc = (cand-c) @ R
+        rad = np.hypot(loc[:, 0], loc[:, 1])
+        ok = (np.abs(loc[:, 2]) <= hl) & (rad <= ro) & (rad >= ri)
+        for other in shape.get('end_clip_planes', []):
+            if other is not cl:
                 ok &= cand @ np.asarray(other['normal']) <= other['offset_m']+1e-12
-            pts = np.vstack([pts, cand[ok]])
+        pts = np.vstack([pts, cand[ok]])
     return pts
 
 

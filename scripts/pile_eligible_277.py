@@ -79,8 +79,8 @@ def audit(m):
             n = np.asarray(c['normal'])
             if abs(np.linalg.norm(n)-1) > 1e-6:
                 defects.append(f'shape {i+1}: non-unit clip normal')
-        if len(s.get('end_clip_planes', [])) > 2:
-            defects.append(f'shape {i+1}: more than 2 clip planes')
+        if len(s.get('end_clip_planes', [])) > int(os.environ.get('MAX_CLIPS', '2')):
+            defects.append(f"shape {i+1}: more than {os.environ.get('MAX_CLIPS', '2')} clip planes")
         if k in ('cylinder', 'annular_tube') and s.get('end_clip_planes'):
             pts = G.surface(s, 2e7, np.random.default_rng(2))
             if len(pts) < 50:

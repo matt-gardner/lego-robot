@@ -56,23 +56,29 @@ def _one(entry, mode):
             body = G.grid_boxes(tris, tris)
             method = 'exact_rectilinear_grid_boxes' if body is not None else None
         if body is None and len(tris):
-            axis = G.prism_axis(tris)
-            if axis is not None:
+            axis0 = G.prism_axis(tris)
+            if axis0 is not None:
                 full0, _, _ = SRC.flatten(pid, intercept=False)
                 best = None
-                for arcs in (True, False):
+                # try every axis: the detected one may not give the simplest body
+                # (2422 bracket: x gives 34 shapes, z gives 19)
+                for axis in [axis0]+[a for a in range(3) if a != axis0]:
+                  for arcs in (True, False):
                     G.ARCS_ENABLED = arcs
-                    b = G.prism_bodies(tris, axis)
+                    try:
+                        b = G.prism_bodies(tris, axis)
+                    except Exception:
+                        b = None
                     if b is None:
                         continue
                     f0 = G.fidelity(b+prims, full0)
                     good = f0['source_to_shapes_max_mm'] < TOL_MM and f0['shapes_to_source_max_mm'] < TOL_MM
                     key = (not good, len(b))
                     if best is None or key < best[0]:
-                        best = (key, b, arcs, int(getattr(G, 'LAST_DROPPED', 0)))
+                        best = (key, b, arcs, int(getattr(G, 'LAST_DROPPED', 0)), axis)
                 G.ARCS_ENABLED = True
                 if best:
-                    body = best[1]; G.LAST_DROPPED = best[3]
+                    body = best[1]; G.LAST_DROPPED = best[3]; axis = best[4]
                     method = f'exact_prism_axis{axis}' + ('_round_sections' if best[2] else '')
         if body is None and mode == 'all':
             body, method = G.body_hulls(tris), 'coacd'
