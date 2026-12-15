@@ -306,6 +306,29 @@ def test_replaced_public_api_rejected_before_apply_and_poison_persists(monkeypat
         apply(ctx)
 
 
+@pytest.mark.parametrize("failure", ["serializer_exception", "missing_public_API"])
+def test_pre_apply_guard_exception_preserves_failure_and_cannot_be_repaired(monkeypatch, failure):
+    ctx = context()
+    before = {name:getattr(ctx.data,name).tobytes() for name in ARRAYS}
+
+    def unavailable_serializer():
+        raise RuntimeError("simulated serialization failure, not an actual allocation or native failure")
+
+    with monkeypatch.context() as temporary:
+        if failure == "serializer_exception":
+            temporary.setattr(ctx,"_serialize_model",unavailable_serializer)
+        else:
+            temporary.delattr(mj,"mj_sizeModel")
+        with pytest.raises(PositionFKError,match="poisoned"):
+            apply(ctx)
+    assert {name:getattr(ctx.data,name).tobytes() for name in ARRAYS} == before
+    assert ctx.failure_evidence["reason"] == "pre-apply guard failure"
+    assert ctx.failure_evidence["error_type"] == ("RuntimeError" if failure == "serializer_exception" else "AttributeError")
+    # Restoring the failed API/serializer cannot silently rehabilitate a context.
+    with pytest.raises(PositionFKError,match="remains poisoned"):
+        apply(ctx)
+
+
 def test_installed_file_identity_failure_preserved_without_editing_real_files(monkeypatch):
     ctx = context()
     read = Path.read_bytes

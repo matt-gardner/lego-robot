@@ -284,7 +284,15 @@ class PrivatePositionFKContext:
         for (_,address),pose in zip(self._layout,state["body_poses_xyz_wxyz"],strict=True):
             staged[address:address+7] = pose
         # All values/mapping/coverage/source checked BEFORE touching actual data.
-        before_cost = self._guard()
+        # Serialization/API failures before assignment must poison the context
+        # just like guard failures after the position stages.
+        try:
+            before_cost = self._guard()
+        except Exception as error:
+            if not self._failed:
+                self._fail("pre-apply guard failure",error_type=type(error).__name__,error=str(error),
+                           expected_static_mjb_sha256=self._mjb_sha)
+            raise
         assigned = staged.tobytes()
         self._data.qpos[:] = staged
         start = time.perf_counter()
