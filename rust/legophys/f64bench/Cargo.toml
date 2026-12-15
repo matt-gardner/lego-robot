@@ -1,0 +1,8 @@
+[package]
+name = "f64bench"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+parry3d = "0.17.6"
+parry3d-f64 = "0.17.6"
