@@ -25,7 +25,17 @@ use crate::{Body, Contact, V};
 use rapier3d::na::UnitQuaternion;
 
 pub const SUBSTEPS: usize = 4;
-const CONTACT_HERTZ: f64 = 30.;
+/// Box2D's b2WorldDef.contactHertz. Box2D's default (30 Hz) is chosen for
+/// metre-scale bodies: a resting soft contact settles at s = -g / omega^2
+/// (derivable from b2SolveContact's soft row at equilibrium), 69 um at the
+/// static 2 x 30 Hz, which is 14x the 5 um slop at Lego scale. Box2D allows
+/// any contactHertz up to its stability cap 0.125 / h (world.c), so this
+/// port uses the cap: 250 Hz dynamic / 500 Hz static at h = 0.5 ms, i.e.
+/// 4 um / 1 um sink per body weight. LEGOPHYS_SOFT_HERTZ overrides (sweeps).
+fn contact_hertz() -> f64 {
+    static H: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *H.get_or_init(|| std::env::var("LEGOPHYS_SOFT_HERTZ").ok().and_then(|s| s.parse().ok()).unwrap_or(f64::INFINITY))
+}
 const DAMPING_RATIO: f64 = 10.;
 const MAX_PUSH: f64 = 3000.;
 
@@ -74,7 +84,7 @@ fn tangent_basis(n: V) -> [V; 2] {
 pub fn step(bodies: &mut [Body], contacts: &mut [Contact], separations: &[f64], dt: f64, gravity: V) -> Vec<(V, UnitQuaternion<f64>)> {
     let h = dt / SUBSTEPS as f64;
     let inv_h = 1. / h;
-    let hertz = CONTACT_HERTZ.min(0.125 * inv_h);
+    let hertz = contact_hertz().min(0.125 * inv_h);
     let contact_soft = make_soft(hertz, DAMPING_RATIO, h);
     let static_soft = make_soft(2. * hertz, DAMPING_RATIO, h);
     for b in bodies.iter_mut() {
@@ -210,7 +220,10 @@ mod tests {
         // Box2D's soft contact rests at a small steady overlap (no drift).
         let (p1, _) = run(0., 250);
         let (p, c) = run(0., 500);
-        assert!(p.z > -0.1 && (p.z - p1.z).abs() < 1e-4 && p.x.abs() < 1e-9, "sink {p} vs {p1}");
+        assert!(p.z > -0.005 && (p.z - p1.z).abs() < 1e-4 && p.x.abs() < 1e-9, "sink {p} vs {p1}");
+        // equilibrium of the soft row: s = -g / omega^2 (static 2 x 250 Hz)
+        let w = 2. * std::f64::consts::PI * 500.;
+        assert!((p.z + 9810. / (w * w)).abs() < 2e-4, "sink {} vs analytic {}", p.z, -9810. / (w * w));
         assert!((c[0].impulse.z - 9810. * 0.002 / SUBSTEPS as f64).abs() < 1e-6, "{}", c[0].impulse.z);
     }
 
