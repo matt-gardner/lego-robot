@@ -119,3 +119,22 @@ or runtime adoption. Source remains separate; old d6c24481 checkout clean.
 Stop after immutable handoff for parent independent qualification. No further
 sweep, candidate, factory, perturbation, prefix/capture or source experiment
 inferred from this PASS.
+
+## Exact scoped qualification commands (not another baseline allocation)
+
+```bash
+CARGO_TARGET_DIR=/workspace/lego-physics-original05-local256-numeric/rust/legophys/target-local256 cargo test --offline --locked --release --features python --manifest-path rust/legophys/Cargo.toml --no-run
+CARGO_TARGET_DIR=/workspace/lego-physics-original05-local256-numeric/rust/legophys/target-local256 cargo test --offline --locked --release --features python --manifest-path rust/legophys/Cargo.toml local256_pure_ -- --list --include-ignored
+mkdir /path/NEW-pure-output
+# Remove physical output/source/binary/model vars as preserved actual command.
+CARGO_TARGET_DIR=/workspace/lego-physics-original05-local256-numeric/rust/legophys/target-local256 \
+ LEGOPHYS_LOCAL256_INPUT=/path/checkpoint-001/input-001/input.json \
+ LEGOPHYS_LOCAL256_EXPECTED=/path/checkpoint-001/input-001/expected.json \
+ LEGOPHYS_LOCAL256_PURE_OUTPUT=/path/NEW-pure-output \
+ cargo test --offline --locked --release --features python --manifest-path rust/legophys/Cargo.toml local256_pure_ -- --include-ignored --nocapture
+CARGO_TARGET_DIR=/workspace/lego-physics-original05-local256-numeric/rust/legophys/target-local256 cargo check --offline --locked --release --features python --manifest-path rust/legophys/Cargo.toml
+```
+
+The already-consumed direct numeric baseline argv/environment and executable
+SHA are recorded in execution-001/preflight.json/launch-attempt.json/exit.json;
+not permission to repeat it. No physical command is included or authorized.
