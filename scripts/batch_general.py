@@ -31,6 +31,12 @@ def one(entry, mode):
     with open(OUT_DIR/'started.log', 'a') as fh:
         fh.write(entry['part_id']+'\n')
     signal.alarm(120)
+    # hard per-part CPU cap: SIGALRM cannot interrupt long C calls (shapely/numpy),
+    # so also cap CPU time; exceeding it kills the worker, which the pool-restart
+    # loop records as a crashed part and resumes
+    import resource, time as _t
+    used = int(_t.process_time())+1
+    resource.setrlimit(resource.RLIMIT_CPU, (used+180, resource.getrlimit(resource.RLIMIT_CPU)[1]))
     try:
         return _one(entry, mode)
     except BaseException as ex:  # MemoryError/TimeoutError recorded, never fatal
