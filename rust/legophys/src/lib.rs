@@ -144,9 +144,6 @@ pub struct Contact {
     /// Speculative closing allowance (gap / dt) for a not-yet-touching
     /// witness; 0 for every touching contact, leaving its equation unchanged.
     pub bias: f64,
-    /// Rapier `contact_cfm_factor` for the normal row; exactly 1 = rigid and
-    /// leaves the equation unchanged (squeeze softening sets it, pile.rs).
-    pub cfm: f64,
 }
 
 impl Contact {
@@ -196,11 +193,7 @@ fn solve_with(
             let n = c.normal;
             let v = b[d].speed(s) - b[a].speed(r);
             let old = n.dot(&c.impulse);
-            let load = if c.cfm < 1. {
-                (c.cfm * (old - (n.dot(&v) + c.bias) * m)).max(0.)
-            } else {
-                (old - (n.dot(&v) + c.bias) * m).max(0.)
-            };
+            let load = (old - (n.dot(&v) + c.bias) * m).max(0.);
             let slip = v + k * n * (load - old);
             let trial = c.impulse - slip * (*t);
             let tangent = trial - n * n.dot(&trial);
@@ -229,43 +222,6 @@ fn solve_with(
 }
 
 #[test]
-fn soft_squeeze_rows_release_without_ejection_and_stay_bounded() {
-    // PURE regression for 0.6.8 squeeze softening (pile.rs). A light body
-    // (0.1 g) wedged between two static walls, 50 um into each, with
-    // off-centre rows (a lever, as s110's 3070bph1 between 0904 walls).
-    // Soft rows: Rapier ERP/CFM at 700 Hz, h = 2 ms, cold start.
-    let dt = 0.002;
-    let w = 700. * std::f64::consts::TAU;
-    let erp_inv_dt = w / (dt * w + 10.);
-    let ie = 1. / (dt * erp_inv_dt) - 1.;
-    let cfm = 1. / (1. + ie * ie / ((1. + ie) * 100.));
-    let bias = ((-0.05 + 0.001) * erp_inv_dt).clamp(-10., 0.);
-    let fixed = || Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass: 0., inverse_inertia: M::zeros() };
-    let mut b = [fixed(), fixed(), Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass: 1e4, inverse_inertia: M::identity() * 1e4 }];
-    let row = |pair: [usize; 2], normal: V, arm: V| Contact { pair, arms: [V::zeros(), arm], normal, friction: 0.5, impulse: V::zeros(), bias, cfm };
-    let mut c = [row([0, 2], V::x(), V::new(-4., 1., 0.)), row([1, 2], -V::x(), V::new(4., -3., 0.))];
-    // Cold start (the release that ejected s110 at 4.5 m/s from a warm start).
-    solve(&mut b, &mut c, 512, 1e-6);
-    let v = b[2].velocity.norm();
-    assert!(v.is_finite() && v <= 10. + 1e-6, "release speed {v} mm/s exceeds the 10 mm/s corrective cap");
-    // An s65-style jam held for 200 ticks with warm starts stays finite and
-    // bounded (the rigid wedge grew ~x1.3 per tick and exploded).
-    let mut peaks = Vec::new();
-    for _ in 0..200 {
-        b[2].velocity += V::new(0., 0., -9810. * dt);
-        solve(&mut b, &mut c, 512, 1e-6);
-        peaks.push(c.iter().map(|r| r.impulse.norm()).fold(0., f64::max));
-        assert!(b[2].velocity.iter().all(|x| x.is_finite()));
-    }
-    // Held by friction: loads settle well under squeeze v2's bound (100x the
-    // body's static weight per step) and do not grow tick over tick.
-    let weight = 1e-4 * 9810. * dt;
-    let (early, late) = (peaks[..100].iter().cloned().fold(0., f64::max), peaks[100..].iter().cloned().fold(0., f64::max));
-    assert!(late < 100. * weight, "soft wedge load {late} above the squeeze bound");
-    assert!(late <= early * 1.05, "soft wedge load still growing: {early} -> {late}");
-}
-
-#[test]
 fn speculative_bias_only_stops_overshoot() {
     // F2: a contact 1 mm ahead with dt 2 ms allows closing at 500 mm/s.
     for (incoming, expected) in [(-300., -300.), (-1500., -500.), (200., 200.)] {
@@ -280,7 +236,6 @@ fn speculative_bias_only_stops_overshoot() {
             friction: 0.5,
             impulse: V::zeros(),
             bias: 1. / 0.002,
-            cfm: 1.,
         }];
         solve(&mut b, &mut c, 64, 1e-12);
         assert!((b[1].velocity.z - expected).abs() < 1e-9, "{incoming}: {}", b[1].velocity);
@@ -313,7 +268,6 @@ fn stick_slide_release() {
         friction: 0.5,
         impulse: V::zeros(),
         bias: 0.,
-        cfm: 1.,
     }];
     for (incoming, expected) in [
         (V::new(0.2, 0., -1.), V::zeros()),

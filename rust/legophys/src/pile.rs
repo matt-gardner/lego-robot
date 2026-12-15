@@ -1165,10 +1165,41 @@ fn squeeze_free_warm_start(rows: &mut [Contact], prev: &[V], a: &Body, b: &Body,
 mod squeeze_tests {
     use super::*;
     fn row(normal: V, load: f64) -> Contact {
-        Contact { pair: [0, 1], arms: [V::zeros(); 2], normal, friction: 0.5, impulse: normal * load, bias: 0., cfm: 1. }
+        Contact { pair: [0, 1], arms: [V::zeros(); 2], normal, friction: 0.5, impulse: normal * load, bias: 0. }
     }
     fn body(inverse_mass: f64) -> Body {
         Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass, inverse_inertia: M::zeros() }
+    }
+    #[test]
+    fn rigid_warm_squeeze_releases_without_ejection_and_stays_bounded() {
+        // Replaces the 0.6.8 soft-squeeze test (softening removed in 0.6.9):
+        // a 0.1 g body wedged between two static walls carrying a huge warm
+        // squeeze (s110-style). The rigid path must release it without an
+        // ejection and keep the jam within the 100x static-weight bound.
+        let dt = 0.002;
+        let weight_per_kg = 9810. * dt;
+        let fixed = || Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass: 0., inverse_inertia: M::zeros() };
+        let light = Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass: 1e4, inverse_inertia: M::identity() * 1e4 };
+        let mut b = [fixed(), fixed(), light];
+        let wall = |pair: [usize; 2], normal: V, arm: V| Contact { pair, arms: [V::zeros(), arm], normal, friction: 0.5, impulse: normal * 1e3, bias: 0. };
+        let mut c = vec![wall([0, 2], V::x(), V::new(-4., 1., 0.)), wall([1, 2], -V::x(), V::new(4., -3., 0.))];
+        let bound = 100. * weight_per_kg / 1e4;
+        let mut peaks = Vec::new();
+        for tick in 0..200 {
+            b[2].velocity += V::new(0., 0., -9810. * dt);
+            let prev: Vec<V> = c.iter().map(|r| r.impulse).collect();
+            squeeze_free_warm_start(&mut c, &prev, &b[0], &b[2], weight_per_kg, (0, 2));
+            solve(&mut b, &mut c, 512, 1e-9);
+            // No ejection: only gravity's free-fall speed is allowed; the
+            // released squeeze adds no wall-normal speed or spin.
+            let off_gravity = V::new(b[2].velocity.x, b[2].velocity.y, 0.).norm() + b[2].spin.norm();
+            let v = b[2].velocity.norm();
+            assert!(v.is_finite() && off_gravity < 1e-6 && v <= 9810. * dt * (tick + 1) as f64 + 1e-6, "ejected at tick {tick}: v {} w {} loads {:?}", b[2].velocity, b[2].spin, c.iter().map(|r| r.impulse).collect::<Vec<_>>());
+            peaks.push(c.iter().map(|r| r.normal.dot(&r.impulse)).fold(0., f64::max));
+        }
+        let (early, late) = (peaks[..100].iter().cloned().fold(0., f64::max), peaks[100..].iter().cloned().fold(0., f64::max));
+        assert!(late <= bound * (1. + 1e-9), "jam load {late} above bound {bound}");
+        assert!(late <= early * 1.05 + 1e-12, "jam still growing: {early} -> {late}");
     }
     #[test]
     fn non_finite_squeeze_drops_warm_start_instead_of_nan() {
@@ -1221,9 +1252,6 @@ fn advance_scene(
     let mut times = [0.; 7];
     let mut depth = 0f32;
     let mut contacts = Vec::new();
-    // Signed witness distance per row, and bodies of squeezed pairs (below).
-    let mut row_dist: Vec<f64> = Vec::new();
-    let mut soft_bodies: Vec<usize> = Vec::new();
     let mut slots = Vec::new();
     // Signed gap of each solver row at step start (substeps only).
     let mut gaps: Vec<f64> = Vec::new();
@@ -1382,9 +1410,7 @@ fn advance_scene(
                         friction: geometry.friction(a).max(geometry.friction(b)),
                         impulse: p.data,
                         bias: if ahead { f64::from(p.dist) / dt } else { 0. },
-                        cfm: 1.,
                     });
-                    row_dist.push(f64::from(p.dist));
                     slots.push(((a, b), mi, pi));
                     gaps.push(f64::from(p.dist));
                 }
@@ -1392,10 +1418,7 @@ fn advance_scene(
             if speculative {
                 // F4: rows were recorded per witness above.
                 let _ = witness;
-                if squeeze_free_warm_start(&mut contacts[pair_first..], &pair_prev, &bodies[a], &bodies[b], gravity.norm() * dt, (a, b)) {
-                    soft_bodies.push(a);
-                    soft_bodies.push(b);
-                }
+                squeeze_free_warm_start(&mut contacts[pair_first..], &pair_prev, &bodies[a], &bodies[b], gravity.norm() * dt, (a, b));
             } else {
                 let shift = push / (bodies[b].inverse_mass + bodies[a].inverse_mass);
                 corrections[b] += shift * bodies[b].inverse_mass;
@@ -1404,34 +1427,10 @@ fn advance_scene(
             times[1] += pair_clock.elapsed().as_secs_f64();
         }
     }
-    // Squeeze softening (0.6.8): a catalog pair in squeeze (squeeze v2's
-    // criterion above: opposing common-mode last load > 100x the lighter
-    // body's static weight per step) is the rigid-wedge explosion signature
-    // (s49/s65/s214: internal squeeze grows ~x1.3 per tick; Lego-scale
-    // Rapier, whose contacts are soft, holds them). For this tick only, every
-    // touching catalog normal row of the squeezed pair's dynamic bodies
-    // (body-level, so a squeeze shared across two pairs is never half soft)
-    // uses Rapier 0.29's ERP/CFM at 700 Hz (the lowest contact frequency that
-    // keeps stack_10 within 0.05 mm; damping 5, allowed error 1 um, corrective
-    // cap 10 mm/s; integration_parameters.rs with h = one tick) and starts
-    // cold: the stored (bounded) squeeze released through CFM ejected s110's
-    // 3070bph1 at 4.5 m/s. All other rows stay exactly rigid. Per-tick
-    // deterministic, no hysteresis. Robot scenes are excluded.
-    if speculative && robot.is_none() && !soft_bodies.is_empty() {
-        soft_bodies.retain(|&i| bodies[i].inverse_mass > 0.);
-        let (hz, zeta, allowed, max_corr) = (700., 5., 0.001, 10.);
-        let w = hz * std::f64::consts::TAU;
-        let erp_inv_dt = w / (dt * w + 2. * zeta);
-        let ie = 1. / (dt * erp_inv_dt) - 1.;
-        let cfm = 1. / (1. + ie * ie / ((1. + ie) * 4. * zeta * zeta));
-        for (c, &d) in contacts.iter_mut().zip(&row_dist) {
-            if c.bias == 0. && (soft_bodies.contains(&c.pair[0]) || soft_bodies.contains(&c.pair[1])) {
-                c.cfm = cfm;
-                c.bias = ((d + allowed) * erp_inv_dt).clamp(-max_corr, 0.);
-                c.impulse = V::zeros();
-            }
-        }
-    }
+    // (0.6.8's squeeze softening is removed in 0.6.9: with Rapier-style
+    // substeps and scoped F1 the s49/s65/s214 squeeze explosions no longer
+    // form, and the soft rows let steady clamps creep: pile_s54 4.16 mm vs
+    // 0.62 rigid.)
     // F4: pairwise position pushes applied simultaneously cancel across a
     // sandwiched light part (table below, heavy part above): the light part
     // is pushed both ways and the heavy part gets only m_l/(m_l+m_h) of its
@@ -1673,11 +1672,7 @@ fn advance_scene(
                     // bodies (dist = info.dist + (p1 - p2).n at current poses).
                     let moved = (disp[b] + (rot[b] * c.arms[1] - c.arms[1])) - (disp[a] + (rot[a] * c.arms[0] - c.arms[0]));
                     let gap = g0 + c.normal.dot(&moved);
-                    c.bias = if c.cfm < 1. {
-                        // Squeeze-softened row (0.6.8): keep its Rapier rhs bias.
-                        let w = 700. * std::f64::consts::TAU;
-                        ((gap + 0.001) * (w / (dt * w + 10.))).clamp(-10., 0.)
-                    } else if gap > 0.005 {
+                    c.bias = if gap > 0.005 {
                         gap / h
                     } else {
                         0.

@@ -147,11 +147,11 @@ def main():
                 # replay is no longer a pile this engine built (s10_0005: parts
                 # spawned 10-12 mm inside 2408p02). Fail fast, with the reason.
                 new = len(w.poses())
-                hits = [(a, b, g) for a, b, g in w.current_contacts() if new in (a, b) and -g > 1e-4]
+                hits = [(pa, pb, g) for pa, pb, g in w.current_contacts() if new in (pa, pb) and -g > 1e-4]
                 if hits:
-                    a, b, g = min(hits, key=lambda x: x[2])
+                    pa, pb, g = min(hits, key=lambda x: x[2])
                     invalid = dict(spawn_time_s=p['spawn_time_s'], part_id=p['part_id'], body=new,
-                                   other=(a if b == new else b), overlap_mm=-g * 1e3)
+                                   other=(pa if pb == new else pb), overlap_mm=-g * 1e3)
                     break
         if invalid:
             record('pile_' + root.parent.name + '/' + root.name, False, spawn_invalidated=invalid,
