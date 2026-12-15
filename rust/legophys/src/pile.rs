@@ -1403,6 +1403,10 @@ fn advance_scene(
                 crate::impulse_ledger::Endpoint::body(i, None, false), corrections[i], V::zeros());
         }
         let com = poses[i] * center + bodies[i].velocity * dt + corrections[i];
+        if bodies[i].velocity.norm() > 1500. || bodies[i].spin.norm() > 300. || corrections[i].norm() > 0.3 || turns[i].norm() > 0.02 {
+            let rows: Vec<_> = contacts.iter().filter(|c| c.pair.contains(&i)).map(|c| (c.pair, (c.normal * 1000.).map(|x| x.round() / 1000.), c.bias > 0.)).take(12).collect();
+            eprintln!("ERUPT body {i} v {:.1} vel {:?} w {:.1} corr {:.4} turn {:.4} nrows {} rows {:?}", bodies[i].velocity.norm(), bodies[i].velocity.map(|x| x.round()), bodies[i].spin.norm(), corrections[i].norm(), turns[i].norm(), contacts.iter().filter(|c| c.pair.contains(&i)).count(), rows);
+        }
         poses[i].rotation =
             UnitQuaternion::from_scaled_axis(bodies[i].spin * dt) * poses[i].rotation;
         if turns[i] != V::zeros() {
