@@ -769,6 +769,8 @@ AUTHORITY_OVERRIDES = {
     "solo_drop_60602_v22_mass": "report-only: bistable ~6.9 deg lean; settle verdict flips with 1e-5 mass/inertia changes in BOTH legophys and Rapier",
     "pile_s208_full_cold_creep": "rapier-held",
     "v26_s524_5259_whole_pile_creep": "rapier-held (Rapier 0.099 mm vs legophys ~7 mm)",
+    "v26_s501_3245cpz8_projection_creep": "rapier-held (Rapier 0.001 mm)",
+    "v26_s536_2431pt6_tube_dropout_creep": "rapier-held (Rapier 0.03 mm)",
     "hard068_v22s225_1126pt0_formation": "GATE, invariant (overlap bound): wedge must not FORM (needs set_velocities)",
     "hard068_v22s225_1126pt0_wedged": "report-only TARGET: depenetrate an existing 1.5 mm thin-rib wedge",
     "hard068_v12s6_annular_phantom_41539": "GATE, invariant (overlap bound): no phantom annular overlap",
@@ -1328,7 +1330,8 @@ def _():
     bodies) rebuilt cold from poses + velocities. ecb9252 moves 5259 (#36) 7.2 mm in the 2nd second, and
     ef210c0 (final 0.6.9) 6.9 mm; the pile median is 0.25-0.3 mm. Lego-scale Rapier, from the same state:
     5259 0.099 mm. Static LP (depth 2): feasible at cone fraction 0.32. No contact dropouts or flips are
-    flagged. Collective: cuts with up to 34 free bodies and a frozen ring hold (<= 0.011 mm).
+    flagged. Collective: cuts with up to 34 free bodies and a frozen ring hold (<= 0.011 mm). B's diagnosis: the F4
+    position projection drives it (diag wheel with LEGOPHYS_DIAG_NO_PROJ: 1e-8 mm).
     Gate: 5259 < 1 mm in the 2nd second. Needs set_velocities; otherwise SKIP."""
     st = load_state(os.path.join(HERE, "states", "ecb9252_mid12000_seed_00524.json"))
     sc = Scene()
@@ -1348,6 +1351,44 @@ def _():
     mv = np.linalg.norm(X[20:] - X[19], axis=2).max(0) * 1e3
     return result(mv[35] < 1.0, float(mv[35]), 1.0, "mm 5259 motion in 2nd second (whole pile, cold)",
                   pile_median_mm=float(np.median(mv)), rapier_mm=0.099)
+
+
+def _v26_pile_scene(state, body, name, limit, doc):
+    def fn():
+        st = load_state(os.path.join(HERE, "states", state))
+        sc = Scene()
+        for b in st["bodies"]:
+            p = b["pose_xyz_wxyz"]
+            sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
+        w = sc.build()
+        if not hasattr(w, "set_velocities"):
+            return {"passed": False, "skipped": True, "metric": float("nan"), "limit": limit, "unit": "SKIP",
+                    "details": {"note": "needs World.set_velocities"}}
+        w.set_velocities([b["vel"] for b in st["bodies"]])
+        X = []
+        for _k in range(40):
+            w.step(25)
+            X.append(np.asarray(w.poses())[:, :3])
+        X = np.array(X)
+        mv = np.linalg.norm(X[20:] - X[19], axis=2).max(0) * 1e3
+        return result(mv[body - 1] < limit, float(mv[body - 1]), limit, f"mm {name} motion in 2nd second (whole pile, cold)",
+                      pile_median_mm=float(np.median(mv)))
+    fn.__doc__ = doc
+    return fn
+
+
+SCENES["v26_s501_3245cpz8_projection_creep"] = (_v26_pile_scene(
+    "ef210c0_12000_seed_00501.json", 3, "3245cpz8", 0.1,
+    "ef210c0 list-v26 seed 501, tick 12000, mid-settle class SOLVER. Whole pile (141 bodies) cold from poses + "
+    "velocities: ef210c0 moves 3245cpz8 (#3) 0.164 mm and 790c9d2 0.16 mm in the 2nd second; Lego-scale Rapier "
+    "0.001 mm. B's no-projection diag wheel (LEGOPHYS_DIAG_NO_PROJ): 0.000 mm, so the F4 position projection drives "
+    "it, as in s524. LP (depth 2) feasible at 0.27; no contact dropouts or flips."), ("solver", "rapier", "creep", "slow"))
+SCENES["v26_s536_2431pt6_tube_dropout_creep"] = (_v26_pile_scene(
+    "ef210c0_12000_seed_00536.json", 73, "2431pt6", 0.1,
+    "ef210c0 list-v26 seed 536, tick 12000, mid-settle class SOLVER. Whole pile (138 bodies) cold from poses + "
+    "velocities: ef210c0 0.25 mm, 790c9d2 0.62 mm, no-projection diag 0.79 mm (so NOT the projection); "
+    "Lego-scale Rapier 0.03 mm. contact_scan: load-bearing 2431pt6:box <-> 87079p0r:annular_tube pair "
+    "drops out (5 ticks in 500). LP (depth 2) feasible at 0.72."), ("solver", "rapier", "creep", "slow"))
 
 
 @scene("s401_mid_cut_24299p01", ["solver", "extracted", "rapier", "triage"])
