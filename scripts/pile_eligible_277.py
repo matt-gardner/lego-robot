@@ -250,8 +250,18 @@ def main():
                 for l in Path(f).read_text().splitlines():
                     if l.strip():
                         r = json.loads(l); rows[r['part_id']] = r
+        import legophys._native as _nat
+        cur_native = sha(_nat.__file__)
+
+        def needs(pid):
+            rp = RES/f'{pid}.json'
+            if not rp.exists():
+                return True
+            r = json.loads(rp.read_text())
+            # engine-defect exclusions are re-tested on every new engine build
+            return r.get('failure_class') == 'engine_defect' and r.get('native_sha256') != cur_native
         todo = [r for pid, r in rows.items() if r['status'] == 'passed' and (r.get('min_piece_thickness_mm') or 0) >= 0.3
-                and not (RES/f'{pid}.json').exists()]
+                and needs(pid)]
         if todo:
             with ProcessPoolExecutor(workers, max_tasks_per_child=50) as ex:
                 futs = [ex.submit(check, r) for r in todo[:400]]
