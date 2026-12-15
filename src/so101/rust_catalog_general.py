@@ -587,6 +587,77 @@ def _arc_angle(ctr, p):
     return math.atan2(p[1]-ctr[1], p[0]-ctr[0])
 
 
+MAX_CLIPS = int(os.environ.get('MAX_CLIPS', '2'))   # engine limit per shape (#282 raises to 4)
+
+
+def _full_circle(ring, tol=2e-7):
+    pts = [np.asarray(p, float) for p in ring]
+    changed = True
+    while changed and len(pts) > 3:
+        changed = False
+        for i in range(len(pts)):
+            a, b, c = pts[i-1], pts[i], pts[(i+1) % len(pts)]
+            if abs((b[0]-a[0])*(c[1]-b[1])-(b[1]-a[1])*(c[0]-b[0])) <= 1e-9*np.linalg.norm(c-a)**2:
+                del pts[i]; changed = True; break
+    if len(pts) < 8:
+        return None
+    ctr = np.mean(pts, axis=0)
+    r = np.array([np.linalg.norm(p-ctr) for p in pts])
+    if r.max()-r.min() > max(tol, 2e-3*r.mean()):
+        return None
+    return ctr, float(r.mean())
+
+
+def holed_wall_primitives(pg, axis, lo, hi, o):
+    """Section polygon with round through-holes -> one clipped annular tube per
+    hole cell (needs MAX_CLIPS >= edges of the cell). Returns (shapes, covers)."""
+    from shapely.geometry import Polygon, LineString, box as sbox
+    from shapely.ops import split
+    if MAX_CLIPS < 3 or not pg.interiors:
+        return [], []
+    holes = []
+    for h in pg.interiors:
+        c = _full_circle(list(h.coords)[:-1])
+        if c is None:
+            return [], []
+        holes.append(c)
+    ext = Polygon(pg.exterior)
+    if abs(ext.convex_hull.area-ext.area) > 1e-12*ext.area:
+        return [], []
+    # cut the exterior into one cell per hole along the longer bbox axis
+    minx, miny, maxx, maxy = ext.bounds
+    k = 0 if (maxx-minx) >= (maxy-miny) else 1
+    holes.sort(key=lambda c: c[0][k])
+    cells, prev = [], (minx if k == 0 else miny)
+    for i, (ctr, r) in enumerate(holes):
+        nxt = ((holes[i+1][0][k]+ctr[k])/2) if i+1 < len(holes) else (maxx if k == 0 else maxy)
+        cut = sbox(prev, miny-1, nxt, maxy+1) if k == 0 else sbox(minx-1, prev, maxx+1, nxt)
+        cell = ext.intersection(cut)
+        prev = nxt
+        if cell.geom_type != 'Polygon':
+            return [], []
+        cell = cell.simplify(0)
+        cv = np.asarray(cell.exterior.coords)[:-1]
+        disc = Polygon([(ctr[0]+r*math.cos(t), ctr[1]+r*math.sin(t)) for t in np.linspace(0, 2*math.pi, 64, endpoint=False)])
+        if len(cv) > MAX_CLIPS or not Polygon(cv).buffer(1e-9).contains(disc):
+            return [], []   # cell too complex or hole not inside its own cell
+        if not Polygon(cv).exterior.is_ccw:
+            cv = cv[::-1]
+        outer = max(np.linalg.norm(v-ctr) for v in cv)*1.0001
+        c3 = np.zeros(3); c3[axis] = (lo+hi)/2; c3[o[0]], c3[o[1]] = ctr
+        ax3 = np.zeros(3); ax3[axis] = 1.
+        tube = _tube_shape(c3, ax3, outer, r, (hi-lo)/2)
+        clips = []
+        for a, b in zip(cv, np.roll(cv, -1, axis=0)):
+            d = b-a; n2 = np.array([d[1], -d[0]]); n2 /= np.linalg.norm(n2)   # outward for CCW
+            n3 = np.zeros(3); n3[o[0]], n3[o[1]] = n2
+            p3 = np.zeros(3); p3[o[0]], p3[o[1]] = a
+            clips.append({'normal': n3.tolist(), 'offset_m': float(n3 @ p3)})
+        tube['end_clip_planes'] = clips; tube['source_primitive'] = 'holed_wall_cell'
+        cells.append(tube)
+    return cells, [pg]   # the cells exactly tile the holed polygon
+
+
 def section_round_primitives(pg, axis, lo, hi, o):
     """Round primitives inside one section polygon (exact source vertices).
     Returns (shapes, polygons they cover)."""
@@ -746,7 +817,9 @@ def prism_bodies(tris, axis, max_pieces=64, min_thickness=3e-4):
             polys = list(sec.geoms) if hasattr(sec, 'geoms') else [sec]
             rest = []
             for pg in polys:
-                prim, covers = section_round_primitives(pg, axis, lo, hi, o)
+                prim, covers = holed_wall_primitives(pg, axis, lo, hi, o)
+                if not prim:
+                    prim, covers = section_round_primitives(pg, axis, lo, hi, o)
                 remainder = pg
                 ok = True
                 for cv in covers:
