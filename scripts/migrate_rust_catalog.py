@@ -21,6 +21,25 @@ os.environ["OMP_NUM_THREADS"] = "1"
 from so101.rust_catalog import atomic_json, digest, inventory, staging_lock
 
 
+def apply_memory_limit(memory_mb, *, platform=None, setrlimit=None):
+    """Cap worker address space; Darwin rejects finite RLIMIT_AS, so skip it there.
+
+    Returns True when the limit was applied. A refused limit is never a part rejection.
+    """
+    import resource
+    import sys
+    platform = sys.platform if platform is None else platform
+    setrlimit = resource.setrlimit if setrlimit is None else setrlimit
+    limit = memory_mb*1024*1024
+    try:
+        setrlimit(resource.RLIMIT_AS, (limit, limit))
+    except (ValueError, OSError):
+        if platform != "darwin":
+            raise
+        return False
+    return True
+
+
 def conversion_worker(catalog_root, entry, solid_root, destination, maximum_samples,
                       reconstruction_slice_m, memory_mb, source_primitive_material, structural_family, hollow_shell_family,
                       stepped_shell_family, underside_pin_family, cut_ceiling_family, top_hollow_stud_family,
@@ -28,8 +47,7 @@ def conversion_worker(catalog_root, entry, solid_root, destination, maximum_samp
     import resource
     from so101.rust_catalog import convert_part, source_primitive_reference, structural_family_summary
     try:
-        limit = memory_mb*1024*1024
-        resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+        apply_memory_limit(memory_mb)
         if scan:
             reference = source_primitive_reference(catalog_root, entry, structural_family=True,
                                                    hollow_shell_family=hollow_shell_family, stepped_shell_family=stepped_shell_family,

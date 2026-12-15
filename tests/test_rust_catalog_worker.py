@@ -135,3 +135,18 @@ def test_real_parallel_exec_workers_exit_and_checkpoint_all_geometry_rejections(
         assert receipt["worker"]["response_written"] is True
         assert "primitive identity" in receipt["result"]["reason"]
     assert not list(output.glob(".worker-*.json"))
+
+
+@pytest.mark.parametrize("error", [ValueError("current limit exceeds maximum limit"), OSError(22, "EINVAL")])
+def test_refused_memory_limit_is_skipped_on_darwin_not_a_rejection(error):
+    driver = driver_module()
+
+    def refuse(*_):
+        raise error
+
+    assert driver.apply_memory_limit(64, platform="darwin", setrlimit=refuse) is False
+    with pytest.raises(type(error)):
+        driver.apply_memory_limit(64, platform="linux", setrlimit=refuse)
+    calls = []
+    assert driver.apply_memory_limit(64, platform="linux", setrlimit=lambda *a: calls.append(a)) is True
+    assert calls[0][1] == (64*1024*1024, 64*1024*1024)

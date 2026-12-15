@@ -79,3 +79,21 @@ def test_json_reader_sizes_its_buffer_to_the_file_without_weakening_limits(tmp_p
     monkeypatch.setattr(pile_directory, "MAX_JSON_BYTES", 8)
     with pytest.raises(ValueError, match="byte limit"):
         read_json(path)
+
+
+def test_missing_pile_metadata_is_empty_inventory(tmp_path):
+    inventory = current_inventory(tmp_path)
+    assert inventory["admitted_piles"] == []
+    assert inventory["problems"] == {"problems": [], "buckets": []}
+    assert inventory["distance_pilots"] == []
+    assert inventory["manifest"]["datasets"] == []
+    (tmp_path / "piles").mkdir()
+    assert current_inventory(tmp_path)["admitted_piles"] == []
+    json.loads(pile_directory.current_summary(tmp_path))
+    assert json.loads(pile_directory.current_publication_detail(tmp_path))["buckets"] == []
+
+
+def test_piles_without_metadata_still_fail(tmp_path):
+    (tmp_path / "piles" / "pile_0001" / "tasks").mkdir(parents=True)
+    with pytest.raises(FileNotFoundError, match="without metadata"):
+        current_inventory(tmp_path)
