@@ -920,6 +920,7 @@ fn advance_scene(
     let mut contacts = Vec::new();
     let mut slots = Vec::new();
     let mut corrections = vec![V::zeros(); poses.len()];
+    let mut projections: Vec<(usize, usize, V)> = Vec::new();
     let shape_at = |i| geometry.shape(i);
     let transforms: Vec<_> = poses.iter().map(|p| p.cast::<f32>()).collect();
     // F2: worst-case surface travel this step (mm), including this step's
@@ -1038,10 +1039,50 @@ fn advance_scene(
                     slots.push(((a, b), mi, pi));
                 }
             }
-            let shift = push / (bodies[b].inverse_mass + bodies[a].inverse_mass);
-            corrections[b] += shift * bodies[b].inverse_mass;
-            corrections[a] -= shift * bodies[a].inverse_mass;
+            if speculative {
+                // F4: defer; resolved jointly below so load paths project.
+                if push != V::zeros() {
+                    projections.push((a, b, push));
+                }
+            } else {
+                let shift = push / (bodies[b].inverse_mass + bodies[a].inverse_mass);
+                corrections[b] += shift * bodies[b].inverse_mass;
+                corrections[a] -= shift * bodies[a].inverse_mass;
+            }
             times[1] += pair_clock.elapsed().as_secs_f64();
+        }
+    }
+    // F4: pairwise position pushes applied simultaneously cancel across a
+    // sandwiched light part (table below, heavy part above): the light part
+    // is pushed both ways and the heavy part gets only m_l/(m_l+m_h) of its
+    // share, so stacked load drives growing penetration. Project the same
+    // per-pair targets sequentially, each pair seeing the corrections already
+    // applied to its bodies (non-negative accumulated push per pair). An
+    // isolated pair receives exactly its former push.
+    if !projections.is_empty() {
+        let mut applied = vec![0f64; projections.len()];
+        for _ in 0..64 {
+            let mut change = 0f64;
+            for (k, &(a, b, push)) in projections.iter().enumerate() {
+                let w = bodies[b].inverse_mass + bodies[a].inverse_mass;
+                if w <= 0. {
+                    continue;
+                }
+                let target = push.norm();
+                let n = push / target;
+                let achieved = n.dot(&(corrections[b] - corrections[a]));
+                let delta = (target - achieved).max(-applied[k]);
+                if delta == 0. {
+                    continue;
+                }
+                applied[k] += delta;
+                corrections[b] += n * (delta * bodies[b].inverse_mass / w);
+                corrections[a] -= n * (delta * bodies[a].inverse_mass / w);
+                change = change.max(delta.abs());
+            }
+            if change < 1e-7 {
+                break;
+            }
         }
     }
     if let Some((r, t)) = robot.as_mut() {
