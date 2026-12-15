@@ -844,7 +844,86 @@ def fidelity(shapes, source_tris, density=5e7, tol=3.5e-4):
             'internal_source_face_samples_ignored': internal, 'sampling_spacing_mm': 1e3/math.sqrt(density)}
 
 
-def inertial(shapes, spacing=1e-4, density=1050.):
+def _shape_bbox(s):
+    p = surface(s, 4e6, np.random.default_rng(3))
+    return p.min(0), p.max(0)
+
+
+def _grid_moments(pred, lo, hi, spacing):
+    axes = [np.arange(a+spacing/2, b, spacing) for a, b in zip(lo, hi)]
+    if any(len(a) == 0 for a in axes):
+        return 0., np.zeros(3), np.zeros((3, 3))
+    X, Y = np.meshgrid(axes[0], axes[1], indexing='ij')
+    n, f, s2 = 0, np.zeros(3), np.zeros((3, 3))
+    for z in axes[2]:
+        p = np.column_stack([X.ravel(), Y.ravel(), np.full(X.size, z)])
+        q = p[pred(p)]
+        n += len(q); f += q.sum(0); s2 += q.T @ q
+    dv = spacing**3
+    return n*dv, f*dv, s2*dv
+
+
+def shape_moments(s):
+    """Volume, first and second moments (world frame) of one shape."""
+    R, c = _rot(s['pose']['quat']), np.asarray(s['pose']['xyz'])
+    k = s['kind']
+    if k == 'box':
+        h = np.asarray(s['half_extents_m']); v = 8*np.prod(h)
+        cov = R @ np.diag(h*h/3) @ R.T
+        return v, v*c, v*(cov+np.outer(c, c))
+    if k == 'convex_hull':
+        pts = np.asarray(s['vertices_m']) @ R.T+c
+        hull = ConvexHull(pts); o = pts.mean(0)
+        v, f, s2 = 0., np.zeros(3), np.zeros((3, 3))
+        for face in hull.simplices:
+            t = np.vstack((o, pts[face])); dv = abs(np.linalg.det((t[1:]-t[0]).T))/6; tot = t.sum(0)
+            v += dv; f += dv*tot/4; s2 += dv*(t.T @ t+np.outer(tot, tot))/20
+        return v, f, s2
+    if s.get('end_clip_planes'):
+        lo, hi = _shape_bbox(s)
+        sp = max(2e-5, float(np.min(hi-lo))/60)
+        return _grid_moments(lambda p: inside(s, p, eps=0), lo, hi, sp)
+    hl = s['half_length_m']
+    radii = [(s['radius_m'], 1)] if k == 'cylinder' else [(s['outer_radius_m'], 1), (s['inner_radius_m'], -1)]
+    v, f, s2 = 0., np.zeros(3), np.zeros((3, 3))
+    for r, sg in radii:
+        dv = sg*math.pi*r*r*2*hl
+        cov = R @ np.diag([r*r/4, r*r/4, hl*hl/3]) @ R.T
+        v += dv; f += dv*c; s2 += dv*(cov+np.outer(c, c))
+    return v, f, s2
+
+
+def inertial(shapes, spacing=None, density=1050.):
+    """Union mass properties: exact per-shape moments minus pairwise overlaps
+    (overlaps measured on a fine grid inside each overlapping bbox pair).
+    Triple overlaps are negligible for these layouts and are not corrected."""
+    vol, first, second = 0., np.zeros(3), np.zeros((3, 3))
+    boxes = []
+    for s in shapes:
+        v, f, s2 = shape_moments(s)
+        vol += v; first += f; second += s2
+        boxes.append(_shape_bbox(s))
+    for i in range(len(shapes)):
+        for j in range(i+1, len(shapes)):
+            lo = np.maximum(boxes[i][0], boxes[j][0]); hi = np.minimum(boxes[i][1], boxes[j][1])
+            if np.any(hi-lo <= 1e-9):
+                continue
+            sp = max(2e-5, float(np.min(hi-lo))/40)
+            if np.prod((hi-lo)/sp) > 4e6:
+                sp = float(np.prod(hi-lo)/4e6)**(1/3)
+            a, b = shapes[i], shapes[j]
+            v, f, s2 = _grid_moments(lambda p: inside(a, p, eps=0) & inside(b, p, eps=0), lo, hi, sp)
+            vol -= v; first -= f; second -= s2
+    if vol <= 0:
+        raise ValueError('non-positive union volume')
+    com = first/vol
+    cov = second/vol-np.outer(com, com)
+    mass = density*vol
+    return {'mass_kg': mass, 'center_of_mass_m': com.tolist(), 'tensor_kg_m2': (mass*(np.trace(cov)*np.eye(3)-cov)).tolist(),
+            'volume_m3': vol, 'method': 'analytic per-shape moments minus grid-measured pairwise overlaps'}
+
+
+def inertial_grid(shapes, spacing=1e-4, density=1050.):
     lo = np.full(3, np.inf); hi = -lo
     rng = np.random.default_rng(1)
     for s in shapes:

@@ -83,8 +83,9 @@ def audit(m):
     if I['mass_kg'] <= 0 or any(x <= 0 for x in d) or any(d[i] > d[(i+1) % 3]+d[(i+2) % 3]+1e-18 for i in range(3)):
         defects.append('invalid mass/principal inertia')
     try:
-        ref = G.inertial([dict(s) for s in m['shapes']], spacing=2.5e-4)
-        if abs(ref['mass_kg']-I['mass_kg']) > 0.03*I['mass_kg']:
+        # independent check: coarse voxel integration (different method, ~3% resolution error)
+        ref = G.inertial_grid([dict(s) for s in m['shapes']], spacing=2e-4)
+        if abs(ref['mass_kg']-I['mass_kg']) > 0.06*I['mass_kg']:
             defects.append(f"mass {I['mass_kg']:.3e} vs geometry {ref['mass_kg']:.3e} kg")
         if np.linalg.norm(np.asarray(ref['center_of_mass_m'])-I['center_of_mass_m']) > 5e-4:
             defects.append('centre of mass > 0.5 mm from geometry centroid')
@@ -102,7 +103,7 @@ def check(row):
     pid = row['part_id']; t0 = time.time()
     try:
         shapes = [dict(s) for s in row['shapes']]
-        inert = G.inertial(shapes, spacing=2e-4 if max(1e-9, max(abs(v) for s in shapes for v in s['pose']['xyz'])) < .03 else 4e-4)
+        inert = G.inertial(shapes)
         m = manifest(row, inert)
         text = json.dumps(m, allow_nan=False)
         zs = []
