@@ -342,18 +342,41 @@ class Source:
                 if continues_native or np.any((w[:, 0] > 0.9) & (w[:, 1] < 0.1)):
                     outer_fc = fc if fc['r'] > d['r'] else d
                     shape = _tube_shape(mid, ax, ro, ri, (hi-lo)/2)
+                    clips = clip_planes(outer_fc, [('max', outer_fc['hmax']), ('min', outer_fc['hmin'])])
+                    if len(clips) > 2:
+                        # engine supports 0-2 planes; more means this is not a cleanly
+                        # cut tube -> keep the raw faces instead of a bogus native
+                        continue
                     used.update((i, partner)); remove.update(fc['idx']); remove.update(d['idx'])
                     for k in end_caps(ax, fc['base'], (lo, hi), ri, ro):
                         remove.update(range(*caps[k]['range']))
-                    clips = clip_planes(outer_fc, [('max', outer_fc['hmax']), ('min', outer_fc['hmin'])])
                     shape['end_clip_planes'] = clips
                     natives.append(shape)
                 continue
             w = inside_w(tris, [mid, mid+e1*fc['r']*1.5])
-            if w[0] > 0.9 and w[1] < 0.1:
+            cont = False
+            for s in prims:
+                if s['kind'] != 'cylinder' or abs(s['radius_m']-fc['r']) > 1e-9:
+                    continue
+                R_ = _rot(s['pose']['quat']); c_ = np.asarray(s['pose']['xyz'])
+                if abs(abs(R_[:, 2] @ ax)-1) > 1e-6 or np.linalg.norm(np.cross(c_-fc['base'], ax)) > 1e-9:
+                    continue
+                sc = (c_-fc['base']) @ ax
+                if min(abs(sc+s['half_length_m']-fc['hmin']), abs(sc-s['half_length_m']-fc['hmax']),
+                       abs(sc+s['half_length_m']-fc['hmax']), abs(sc-s['half_length_m']-fc['hmin'])) < 1e-9:
+                    cont = True
+            if cont or (w[0] > 0.9 and w[1] < 0.1):
                 clips = clip_planes(fc, [('max', fc['hmax']), ('min', fc['hmin'])])
+                if len(clips) > 2:
+                    continue
                 if clips:
-                    continue  # clipped SOLID cylinder: engine has no clip for cylinder yet; keep raw faces
+                    shape = _tube_shape(mid, ax, fc['r'], 0., (fc['hmax']-fc['hmin'])/2)
+                    shape['end_clip_planes'] = clips
+                    used.add(i); remove.update(fc['idx'])
+                    for k in end_caps(ax, fc['base'], (fc['hmin'], fc['hmax']), 0, fc['r']):
+                        remove.update(range(*caps[k]['range']))
+                    natives.append(shape)
+                    continue
                 shape = _tube_shape(mid, ax, fc['r'], 0., (fc['hmax']-fc['hmin'])/2)
                 used.add(i); remove.update(fc['idx'])
                 for k in end_caps(ax, fc['base'], (fc['hmin'], fc['hmax']), 0, fc['r']):
