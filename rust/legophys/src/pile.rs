@@ -1076,6 +1076,16 @@ fn advance_scene(
                 let local = m.subshape_pos1.unwrap_or_default();
                 let n =
                     (poses[a].rotation * (local.rotation * m.local_n1).cast::<f64>()).normalize();
+                if !(n.iter().all(|v| v.is_finite()) && (n.norm() - 1.).abs() < 1e-6) {
+                    // A degenerate producer row (e.g. parry GJK at exactly
+                    // zero distance) can carry a zero normal; normalising it
+                    // gives NaN, which poisons the solve ("lost brick").
+                    // A row without a direction cannot constrain anything.
+                    for p in m.points.iter_mut() {
+                        p.data = V::zeros();
+                    }
+                    continue;
+                }
                 for (pi, p) in m.points.iter_mut().enumerate() {
                     let ahead = p.dist > 0.005;
                     // F1: every not-yet-touching witness inside the prediction
