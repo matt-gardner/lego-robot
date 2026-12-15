@@ -28,6 +28,124 @@ PRIMS = {'stud.dat': (6, 0), 'stud3.dat': (4, 0), 'stud3a.dat': (4, 0),
          'stud2.dat': (6, 4), 'stud2a.dat': (6, 4), 'stud4.dat': (8, 6), 'stud4a.dat': (8, 6)}
 
 
+def _merge_coaxial(shapes):
+    """Join touching coaxial cylinders/tubes of identical radii into one."""
+    shapes = list(shapes)
+    def info(s):
+        R = _rot(s['pose']['quat']); ax = R[:, 2]; c = np.asarray(s['pose']['xyz'])
+        radii = (s.get('radius_m'), 0.) if s['kind'] == 'cylinder' else (s['outer_radius_m'], s['inner_radius_m'])
+        return ax, c, radii
+    changed = True
+    while changed:
+        changed = False
+        for i in range(len(shapes)):
+            for j in range(i+1, len(shapes)):
+                a, b = shapes[i], shapes[j]
+                if a['kind'] != b['kind'] or a['kind'] not in ('cylinder', 'annular_tube'):
+                    continue
+                axa, ca, ra = info(a); axb, cb, rb = info(b)
+                if abs(abs(axa @ axb)-1) > 1e-9 or np.linalg.norm(np.cross(cb-ca, axa)) > 1e-9 or \
+                        any(abs(x-y) > 1e-12 for x, y in zip(ra, rb)):
+                    continue
+                ha, hb = a['half_length_m'], b['half_length_m']
+                sa, sb = 0., (cb-ca) @ axa
+                lo_a, hi_a, lo_b, hi_b = -ha, ha, sb-hb, sb+hb
+                if abs(hi_a-lo_b) > 1e-9 and abs(hi_b-lo_a) > 1e-9:
+                    continue
+                lo, hi = min(lo_a, lo_b), max(hi_a, hi_b)
+                m = dict(a)
+                m['pose'] = {'xyz': (ca+axa*(lo+hi)/2).tolist(), 'quat': a['pose']['quat']}
+                m['half_length_m'] = (hi-lo)/2
+                if a['kind'] == 'annular_tube':
+                    m['end_clip_planes'] = a.get('end_clip_planes', [])+b.get('end_clip_planes', [])
+                m['source_primitive'] = f"{a.get('source_primitive')}+{b.get('source_primitive')}"
+                shapes = [s for k, s in enumerate(shapes) if k not in (i, j)]+[m]
+                changed = True
+                break
+            if changed:
+                break
+    return shapes
+
+
+def inside_w(tris, points):
+    return winding(tris, np.asarray(points))
+
+
+CYL_FAMILY = {'4-4cyli.dat', '4-4cylo.dat', '4-4cylc.dat', '4-4disc.dat',
+              *(f'4-4ring{n}.dat' for n in range(1, 100))}
+import re as _re
+PARTIAL_CYL = _re.compile(r'^(\d+)-(\d+)cyl(?:i|o|c|s|s2|i2)?\.dat$')
+
+
+def _tube_shape(mid, axis, ro, ri, half):
+    z = np.array([0, 0, 1.]); axis = np.asarray(axis)/np.linalg.norm(axis)
+    c = float(np.clip(z @ axis, -1, 1))
+    if c > 1-1e-12:
+        q = [1., 0, 0, 0]
+    elif c < -1+1e-12:
+        q = [0., 1, 0, 0]
+    else:
+        a = np.cross(z, axis); a /= np.linalg.norm(a); th = math.acos(c)
+        q = [math.cos(th/2), *(math.sin(th/2)*a)]
+    pose = {'xyz': np.asarray(mid).tolist(), 'quat': [float(v) for v in q]}
+    if ri:
+        return {'kind': 'annular_tube', 'axis': '+Z', 'pose': pose, 'outer_radius_m': ro, 'inner_radius_m': ri,
+                'half_length_m': half, 'end_clip_planes': [], 'source_primitive': 'raw_cylinder_pair'}
+    return {'kind': 'cylinder', 'pose': pose, 'radius_m': ro, 'half_length_m': half, 'source_primitive': 'raw_cylinder'}
+
+
+def _close_openings(tris, natives, tol=1e-9):
+    """Cap boundary loops that lie on the attached end face of a removed native."""
+    from collections import defaultdict
+    key = lambda v: tuple(np.round(v*1e9).astype(np.int64))
+    edges = defaultdict(int); point = {}
+    for t in tris:
+        for i in range(3):
+            a, b = key(t[i]), key(t[(i+1) % 3])
+            point[a], point[b] = t[i], t[(i+1) % 3]
+            edges[(a, b)] += 1
+    boundary = {(a, b) for (a, b), n in edges.items() if edges.get((b, a), 0) == 0}
+    if not boundary:
+        return tris
+    nxt = defaultdict(list)
+    for a, b in boundary:
+        nxt[b].append(a)          # walk reversed edges -> correctly oriented cap
+    added = []
+    seen = set()
+    for start in list(nxt):
+        if start in seen:
+            continue
+        loop, cur = [start], start
+        while True:
+            seen.add(cur)
+            if not nxt[cur]:
+                loop = None; break
+            cur = nxt[cur][0]
+            if cur == start:
+                break
+            if cur in seen:
+                loop = None; break
+            loop.append(cur)
+        if not loop or len(loop) < 3:
+            continue
+        pts = np.array([point[k] for k in loop])
+        ok = False
+        for s in natives:
+            R = _rot(s['pose']['quat']); c = np.asarray(s['pose']['xyz']); ax = R[:, 2]
+            r = s.get('radius_m', s.get('outer_radius_m'))
+            for end in (c+ax*s['half_length_m'], c-ax*s['half_length_m']):
+                rel = pts-end
+                if np.all(np.abs(rel @ ax) < 1e-7) and np.all(np.linalg.norm(rel-np.outer(rel @ ax, ax), axis=1) <= r*1.001):
+                    ok = True
+        if ok:
+            centre = pts.mean(0)
+            for i in range(len(pts)):
+                added.append([centre, pts[i], pts[(i+1) % len(pts)]])
+    if added:
+        tris = np.vstack([tris, np.asarray(added)])
+    return tris
+
+
 class Source:
     def __init__(self, ldraw_root):
         self.root = Path(ldraw_root)
@@ -40,8 +158,9 @@ class Source:
                 return c
         raise ValueError(f'missing LDraw file {name}')
 
-    def flatten(self, part_id, intercept=True):
+    def flatten(self, part_id, intercept=True, groups=None):
         tris, prims, deps = [], [], set()
+        tagged = []   # (kind, M, t, first, last) for cylinder-family primitive surfaces
 
         def visit(key, M, t, inverted, stack):
             if key in stack:
@@ -69,7 +188,10 @@ class Source:
                         if shape is not None:
                             prims.append(shape); deps.add(child); invert_next = False
                             continue
+                    first = len(tris)
                     visit(child, M2, t2, inverted ^ invert_next ^ (np.linalg.det(m) < 0), stack+(key,))
+                    if groups is not None and child.startswith('p/') and (base in CYL_FAMILY or PARTIAL_CYL.match(base)):
+                        tagged.append((base, M2, t2, first, len(tris)))
                     invert_next = False
                 elif f[0] in ('3', '4'):
                     n = int(f[0])
@@ -79,10 +201,152 @@ class Source:
                         tris.append(tri[[0, 2, 1]] if cw ^ inverted else tri)
         visit(self.resolve(part_id+'.dat'), np.eye(3), np.zeros(3), False, ())
         tris = np.asarray(tris).reshape(-1, 3, 3) @ FRAME.T/LDU
+        if groups is not None:
+            groups.extend(tagged)
+            return tris, prims, sorted(deps)
         if len(tris):
             area = np.linalg.norm(np.cross(tris[:, 1]-tris[:, 0], tris[:, 2]-tris[:, 0]), axis=1)
             tris = tris[area > 1e-14]
         return tris, prims, sorted(deps)
+
+    def flatten_with_cylinders(self, part_id):
+        """Flatten, then turn full-circle solid pins / annular tubes made of
+        raw cylinder primitives into native shapes (classified by winding)."""
+        groups = []
+        tris, prims, deps = self.flatten(part_id, groups=groups)
+        if len(tris) == 0:
+            return tris, prims, deps
+        cyl, caps = [], []
+        for name, M, t, a, b in groups:
+            ex, ey, ez = M[:, 0], M[:, 1], M[:, 2]
+            rx, rz, h = np.linalg.norm(ex), np.linalg.norm(ez), np.linalg.norm(ey)
+            if h == 0 or abs(rx-rz) > 1e-6*max(rx, 1) or abs(ex @ ey) > 1e-6 or abs(ez @ ey) > 1e-6 or abs(ex @ ez) > 1e-6:
+                continue
+            axis = FRAME @ (ey/h)
+            p0 = FRAME @ t/LDU
+            m = PARTIAL_CYL.match(name)
+            if m:
+                cyl.append({'frac': int(m.group(1))/int(m.group(2)), 'axis': axis, 'p0': p0, 'r': rx/LDU, 'range': (a, b)})
+            elif name in ('4-4disc.dat',) or name.startswith('4-4ring'):
+                inner, outer = (0., 1.) if name == '4-4disc.dat' else (float(name[7:-4]), float(name[7:-4])+1)
+                caps.append({'axis': axis, 'p0': p0, 'ri': inner*rx/LDU, 'ro': outer*rx/LDU, 'range': (a, b)})
+        remove, natives = set(), []
+
+        def coaxial(c, d):
+            return abs(abs(c['axis'] @ d['axis'])-1) < 1e-6 and np.linalg.norm(np.cross(d['p0']-c['p0'], c['axis'])) < 1e-9
+
+        # clusters: coaxial cylinder surfaces of one radius with full angular coverage
+        clusters = []
+        for c in cyl:
+            for cl in clusters:
+                if coaxial(cl[0], c) and abs(cl[0]['r']-c['r']) < 1e-9:
+                    cl.append(c); break
+            else:
+                clusters.append([c])
+        full = []
+        for cl in clusters:
+            # angular coverage per axial band; require >= 360 deg somewhere
+            idx = [i for c in cl for i in range(*c['range'])]
+            if not idx:
+                continue
+            ax = cl[0]['axis']; base = cl[0]['p0']
+            v = tris[idx].reshape(-1, 3)
+            rel = v-base; h = rel @ ax
+            perp = rel-np.outer(h, ax)
+            e1 = np.cross(ax, [1, 0, 0] if abs(ax[0]) < .9 else [0, 1, 0]); e1 /= np.linalg.norm(e1); e2 = np.cross(ax, e1)
+            ang = np.arctan2(perp @ e2, perp @ e1)
+            bins = np.unique(np.round((ang+np.pi)/(2*np.pi)*16).astype(int) % 16)
+            if len(bins) < 16:
+                continue
+            full.append({'r': cl[0]['r'], 'axis': ax, 'base': base, 'idx': idx, 'hmin': h.min(), 'hmax': h.max(),
+                         'verts': v, 'h': h})
+        used = set()
+
+        def end_caps(ax, base, ends, ri, ro):
+            hit = []
+            for k, cap in enumerate(caps):
+                if abs(abs(cap['axis'] @ ax)-1) < 1e-6 and np.linalg.norm(np.cross(cap['p0']-base, ax)) < 1e-9 \
+                        and any(abs((cap['p0']-base) @ ax-e) < 1e-9 for e in ends) \
+                        and cap['ri'] >= ri-1e-9 and cap['ro'] <= ro+1e-9:
+                    hit.append(k)
+            return hit
+
+        def clip_planes(fc, material_ends):
+            """Body faces through a slanted cylinder end -> outward clip planes."""
+            planes = []
+            rest_idx = np.setdiff1d(np.arange(len(tris)), np.array(sorted(remove | set(fc['idx'])), int))
+            cand = tris[rest_idx]
+            n = np.cross(cand[:, 1]-cand[:, 0], cand[:, 2]-cand[:, 0]); n /= np.linalg.norm(n, axis=1)[:, None]
+            d = np.einsum('ij,ij->i', n, cand[:, 0])
+            uniq = {tuple(np.round(np.append(a, b), 9)) for a, b in zip(n, d)}
+            midh = (fc['hmin']+fc['hmax'])/2
+            for which, e in material_ends:
+                end_v = fc['verts'][fc['h'] > midh] if which == 'max' else fc['verts'][fc['h'] < midh]
+                if np.allclose((end_v-fc['base']) @ fc['axis'], e, atol=1e-9):
+                    continue  # flat end: the axial extent already bounds it
+                for k in uniq:
+                    nn, dd = np.array(k[:3]), k[3]
+                    if abs(nn @ fc['axis']) < 1e-6:
+                        continue
+                    on = np.abs(end_v @ nn-dd) < 1e-7
+                    if on.sum() >= 3:
+                        out = nn if ((nn @ fc['axis']) > 0) == (which == 'max') else -nn
+                        planes.append({'normal': out.tolist(), 'offset_m': float(out @ end_v[on][0])})
+            # dedupe
+            seen, res = set(), []
+            for p in planes:
+                key = tuple(np.round(p['normal'] + [p['offset_m']], 9))
+                if key not in seen:
+                    seen.add(key); res.append(p)
+            return res
+
+        for i, fc in enumerate(full):
+            if i in used:
+                continue
+            ax = fc['axis']
+            mid = fc['base']+ax*(fc['hmin']+fc['hmax'])/2
+            e1 = np.cross(ax, [1, 0, 0] if abs(ax[0]) < .9 else [0, 1, 0]); e1 /= np.linalg.norm(e1)
+            partner = None
+            for j, d in enumerate(full):
+                if j != i and j not in used and abs(abs(d['axis'] @ ax)-1) < 1e-6 and \
+                        np.linalg.norm(np.cross(d['base']-fc['base'], ax)) < 1e-9 and abs(d['r']-fc['r']) > 1e-9:
+                    partner = j; break
+            if partner is not None:
+                d = full[partner]
+                ro, ri = max(fc['r'], d['r']), min(fc['r'], d['r'])
+                lo, hi = min(fc['hmin'], d['hmin']), max(fc['hmax'], d['hmax'])
+                mid = fc['base']+ax*(lo+hi)/2
+                w = inside_w(tris, [mid+e1*(ro+ri)/2, mid])
+                if w[0] > 0.9 and w[1] < 0.1:
+                    outer_fc = fc if fc['r'] > d['r'] else d
+                    shape = _tube_shape(mid, ax, ro, ri, (hi-lo)/2)
+                    used.update((i, partner)); remove.update(fc['idx']); remove.update(d['idx'])
+                    for k in end_caps(ax, fc['base'], (lo, hi), ri, ro):
+                        remove.update(range(*caps[k]['range']))
+                    clips = clip_planes(outer_fc, [('max', outer_fc['hmax']), ('min', outer_fc['hmin'])])
+                    shape['end_clip_planes'] = clips
+                    natives.append(shape)
+                continue
+            w = inside_w(tris, [mid, mid+e1*fc['r']*1.5])
+            if w[0] > 0.9 and w[1] < 0.1:
+                clips = clip_planes(fc, [('max', fc['hmax']), ('min', fc['hmin'])])
+                if clips:
+                    continue  # clipped SOLID cylinder: engine has no clip for cylinder yet; keep raw faces
+                shape = _tube_shape(mid, ax, fc['r'], 0., (fc['hmax']-fc['hmin'])/2)
+                used.add(i); remove.update(fc['idx'])
+                for k in end_caps(ax, fc['base'], (fc['hmin'], fc['hmax']), 0, fc['r']):
+                    remove.update(range(*caps[k]['range']))
+                natives.append(shape)
+        if remove:
+            keep = np.ones(len(tris), bool); keep[list(remove)] = False
+            rest = tris[keep]
+            # close the body where a removed pin/tube was attached through an opening
+            rest = _close_openings(rest, natives)
+            tris = rest
+        if len(tris):
+            area = np.linalg.norm(np.cross(tris[:, 1]-tris[:, 0], tris[:, 2]-tris[:, 0]), axis=1)
+            tris = tris[area > 1e-14]
+        return tris, _merge_coaxial(prims+natives), deps
 
 
 def _native(name, M, t):
@@ -114,9 +378,158 @@ def _native(name, M, t):
     return {'kind': 'cylinder', 'pose': pose, 'radius_m': outer*rx/LDU, 'half_length_m': half, 'source_primitive': name}
 
 
+# ------------------------------------------------------------- prism bodies
+def prism_axis(tris, tol=1e-7):
+    """Axis A such that every face is either perpendicular to A (cap) or has a
+    normal perpendicular to A (wall). Then the body is piecewise a prism."""
+    n = np.cross(tris[:, 1]-tris[:, 0], tris[:, 2]-tris[:, 0])
+    n /= np.linalg.norm(n, axis=1)[:, None]
+    for a in range(3):
+        c = np.abs(n[:, a])
+        if np.all((c < tol) | (c > 1-tol)):
+            return a
+    return None
+
+
+def _section(tris, axis, level):
+    """2D material region of the body at coordinate `level` along axis."""
+    import shapely
+    from shapely.geometry import LineString, Polygon
+    from shapely.ops import polygonize, unary_union
+    o = [i for i in range(3) if i != axis]
+    segs = []
+    for t in tris:
+        d = t[:, axis]-level
+        if d.min() >= 0 or d.max() <= 0:
+            continue
+        pts = []
+        for i in range(3):
+            a, b = t[i], t[(i+1) % 3]
+            da, db = d[i], d[(i+1) % 3]
+            if (da < 0) != (db < 0):
+                p = a+(b-a)*(da/(da-db))
+                pts.append((round(p[o[0]], 12), round(p[o[1]], 12)))
+        if len(pts) == 2 and pts[0] != pts[1]:
+            segs.append(LineString(pts))
+    if not segs:
+        return None
+    faces = list(polygonize(unary_union(segs)))
+    if not faces:
+        return None
+    # classify each planar face of the arrangement by winding at an interior point
+    keep = []
+    for f in faces:
+        p = f.representative_point()
+        q = np.zeros(3); q[axis] = level; q[o[0]], q[o[1]] = p.x, p.y
+        if winding(tris, q[None])[0] > 0.5:
+            keep.append(f)
+    return unary_union(keep) if keep else None
+
+
+def _convex_pieces_2d(region, tol=1e-12):
+    import shapely
+    from shapely.geometry import Polygon
+    tri = shapely.constrained_delaunay_triangles(region)
+    pieces = [list(Polygon(t).exterior.coords)[:-1] for t in tri.geoms]
+    pieces = [p if Polygon(p).exterior.is_ccw else p[::-1] for p in pieces]
+
+    def cross(o, a, b):
+        return (a[0]-o[0])*(b[1]-o[1])-(a[1]-o[1])*(b[0]-o[0])
+
+    def clean(p):
+        p = list(p); ch = True
+        while ch and len(p) > 3:
+            ch = False
+            for i in range(len(p)):
+                if abs(cross(p[i-1], p[i], p[(i+1) % len(p)])) <= tol:
+                    del p[i]; ch = True; break
+        return p
+
+    def convex(p):
+        return all(cross(p[i-1], p[i], p[(i+1) % len(p)]) > -tol for i in range(len(p)))
+
+    def merge(p, q):
+        for i in range(len(p)):
+            a, b = p[i], p[(i+1) % len(p)]
+            for j in range(len(q)):
+                if q[j] == b and q[(j+1) % len(q)] == a:
+                    path = [p[(i+1+k) % len(p)] for k in range(len(p))]
+                    path += [q[(j+1+k) % len(q)] for k in range(1, len(q)-1)]
+                    m = clean(path)
+                    return m if convex(m) else None
+        return None
+    while True:
+        best = None
+        for i in range(len(pieces)):
+            for j in range(i+1, len(pieces)):
+                m = merge(pieces[i], pieces[j])
+                if m is not None:
+                    area = Polygon(m).area
+                    if best is None or area > best[0]:
+                        best = (area, i, j, m)
+        if best is None:
+            return pieces
+        _, i, j, m = best
+        pieces = [p for k, p in enumerate(pieces) if k not in (i, j)]+[m]
+
+
+def prism_bodies(tris, axis, max_pieces=64, min_thickness=3e-4):
+    """Exact piecewise-prism decomposition along `axis` (no extended cuts)."""
+    from shapely.geometry import Polygon
+    levels = np.unique(np.round(tris[:, :, axis].ravel(), 10))
+    if len(levels) > 120:
+        return None
+    o = [i for i in range(3) if i != axis]
+    slabs = []
+    for lo, hi in zip(levels[:-1], levels[1:]):
+        sec = _section(tris, axis, (lo+hi)/2)
+        slabs.append([lo, hi, sec])
+    # merge consecutive slabs with identical sections
+    merged = []
+    for lo, hi, sec in slabs:
+        if merged and ((sec is None and merged[-1][2] is None) or
+                       (sec is not None and merged[-1][2] is not None and sec.symmetric_difference(merged[-1][2]).area < 1e-14)):
+            merged[-1][1] = hi
+        else:
+            merged.append([lo, hi, sec])
+    shapes = []
+    for lo, hi, sec in merged:
+        if sec is None or sec.is_empty:
+            continue
+        if hi-lo < min_thickness:
+            continue
+        for poly in _convex_pieces_2d(sec):
+            pts2 = np.asarray(poly)
+            if Polygon(poly).area < 1e-14:
+                continue
+            # 2D min width
+            w = min((np.abs((pts2-pts2[i]) @ np.array([-(pts2[(i+1) % len(pts2)]-pts2[i])[1], (pts2[(i+1) % len(pts2)]-pts2[i])[0]]))
+                     .max()/np.linalg.norm(pts2[(i+1) % len(pts2)]-pts2[i])) for i in range(len(pts2)))
+            if w < min_thickness:
+                continue
+            v = []
+            for lev in (lo, hi):
+                for x, y in poly:
+                    q = np.zeros(3); q[axis] = lev; q[o[0]], q[o[1]] = x, y
+                    v.append(q)
+            v = np.asarray(v)
+            bl, bh = v.min(0), v.max(0)
+            if len(poly) == 4 and np.allclose(np.sort(np.unique(np.round(pts2, 12), axis=0), axis=0).shape, (4, 2)) and \
+                    all(np.isclose(abs(pts2[(i+1) % 4]-pts2[i]).min(), 0, atol=1e-12) for i in range(4)):
+                shapes.append({'kind': 'box', 'pose': {'xyz': ((bl+bh)/2).tolist(), 'quat': [1., 0, 0, 0]},
+                               'half_extents_m': ((bh-bl)/2).tolist()})
+            else:
+                shapes.append({'kind': 'convex_hull', 'pose': {'xyz': [0., 0, 0], 'quat': [1., 0, 0, 0]},
+                               'vertices_m': v.tolist()})
+            if len(shapes) > max_pieces:
+                return None
+    return shapes
+
+
 # ------------------------------------------------------------- body pieces
-def winding(tris, pts, chunk=4096):
+def winding(tris, pts, chunk=None):
     """Generalized winding number of points w.r.t. a triangle soup."""
+    chunk = chunk or max(1, int(4e5//max(1, len(tris))))
     out = np.zeros(len(pts))
     for s in range(0, len(pts), chunk):
         p = pts[s:s+chunk][:, None, :]
@@ -134,7 +547,24 @@ def axis_aligned(tris, tol=1e-9):
     return bool(np.all(np.abs(n).max(1) > 1-tol))
 
 
-def grid_boxes(tris, solid_tris, max_boxes=64):
+def grid_boxes(tris, solid_tris, max_boxes=64, min_thickness=3e-4):
+    best = None
+    for order in ((0, 1, 2), (1, 2, 0), (2, 0, 1), (0, 2, 1), (1, 0, 2), (2, 1, 0)):
+        boxes = _grid_boxes(tris, solid_tris, max_boxes, order)
+        if boxes is None:
+            continue
+        thin = sum(2*min(b['half_extents_m']) < min_thickness for b in boxes)
+        key = (thin, len(boxes))
+        if best is None or key < best[0]:
+            best = (key, boxes)
+    if best is None:
+        return None
+    # pieces thinner than min_thickness are dropped; the caller's fidelity
+    # check decides whether the part still passes without them.
+    return [b for b in best[1] if 2*min(b['half_extents_m']) >= min_thickness]
+
+
+def _grid_boxes(tris, solid_tris, max_boxes, order):
     """Exact rectilinear body: cells between the source's own coordinate planes,
     classified by winding number, merged greedily into maximal boxes."""
     coords = [np.unique(np.round(tris[:, :, k].ravel(), 10)) for k in range(3)]
@@ -144,8 +574,13 @@ def grid_boxes(tris, solid_tris, max_boxes=64):
     X, Y, Z = np.meshgrid(cx, cy, cz, indexing='ij')
     centres = np.column_stack([X.ravel(), Y.ravel(), Z.ravel()])
     occ = (winding(solid_tris, centres) > 0.5).reshape(X.shape)
+    # greedy growth along the requested axis order, via transposition
+    perm = list(order)
+    occ_t = np.transpose(occ, perm)
+    coords_t = [coords[a] for a in perm]
     boxes = []
-    used = np.zeros_like(occ)
+    used = np.zeros_like(occ_t)
+    occ = occ_t
     for idx in zip(*np.nonzero(occ)):
         if used[idx]:
             continue
@@ -160,8 +595,10 @@ def grid_boxes(tris, solid_tris, max_boxes=64):
         while k2+1 < occ.shape[2] and occ[i:i2+1, j:j2+1, k2+1].all() and not used[i:i2+1, j:j2+1, k2+1].any():
             k2 += 1
         used[i:i2+1, j:j2+1, k:k2+1] = True
-        lo = np.array([coords[0][i], coords[1][j], coords[2][k]])
-        hi = np.array([coords[0][i2+1], coords[1][j2+1], coords[2][k2+1]])
+        lo_t = np.array([coords_t[0][i], coords_t[1][j], coords_t[2][k]])
+        hi_t = np.array([coords_t[0][i2+1], coords_t[1][j2+1], coords_t[2][k2+1]])
+        lo, hi = np.empty(3), np.empty(3)
+        lo[perm], hi[perm] = lo_t, hi_t
         boxes.append({'kind': 'box', 'pose': {'xyz': ((lo+hi)/2).tolist(), 'quat': [1., 0, 0, 0]},
                       'half_extents_m': ((hi-lo)/2).tolist()})
         if len(boxes) > max_boxes:
@@ -214,6 +651,8 @@ def inside(shape, p, eps=1e-9):
         eq = _hull_eq(shape)
         return np.all(q @ eq[:, :3].T+eq[:, 3] <= eps, axis=1)
     r = np.hypot(q[:, 0], q[:, 1]); ok = np.abs(q[:, 2]) <= shape['half_length_m']+eps
+    for c in shape.get('end_clip_planes', []):
+        ok &= p @ np.asarray(c['normal']) <= c['offset_m']+eps
     if k == 'cylinder':
         return ok & (r <= shape['radius_m']+eps)
     return ok & (r <= shape['outer_radius_m']+eps) & (r >= shape['inner_radius_m']-eps)
@@ -254,7 +693,25 @@ def surface(shape, density, rng):
     for s in (-1, 1):
         rr = np.sqrt(rng.uniform(ri*ri, ro*ro, n)); a = rng.uniform(0, 2*math.pi, n)
         pts.append(np.column_stack([rr*np.cos(a), rr*np.sin(a), np.full(n, s*hl)]))
-    return np.vstack(pts) @ R.T+c
+    pts = np.vstack(pts) @ R.T+c
+    for cl in shape.get('end_clip_planes', []):
+        n = np.asarray(cl['normal']); keep = pts @ n <= cl['offset_m']
+        pts = pts[keep]
+        # sample the clip face itself (inside the annulus)
+        m = max(64, int(math.pi*(ro*ro-ri*ri)*density*2))
+        rr = np.sqrt(rng.uniform(ri*ri, ro*ro, m)); a = rng.uniform(0, 2*math.pi, m)
+        zz = rng.uniform(-hl, hl, m)
+        cand = np.column_stack([rr*np.cos(a), rr*np.sin(a), zz]) @ R.T+c
+        # project candidates onto the plane along the axis
+        ax = R[:, 2]; denom = ax @ n
+        if abs(denom) > 1e-9:
+            cand = cand+np.outer((cl['offset_m']-cand @ n)/denom, ax)
+            loc = (cand-c) @ R
+            ok = np.abs(loc[:, 2]) <= hl
+            for other in shape.get('end_clip_planes', []):
+                ok &= cand @ np.asarray(other['normal']) <= other['offset_m']+1e-12
+            pts = np.vstack([pts, cand[ok]])
+    return pts
 
 
 def fidelity(shapes, source_tris, density=5e7):

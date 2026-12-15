@@ -15,18 +15,36 @@ SRC = None
 
 def init():
     global SRC
+    import resource, signal
+    resource.setrlimit(resource.RLIMIT_AS, (3 << 30, 3 << 30))
+
+    def alarm(*_):
+        raise TimeoutError('part exceeded 120 s budget')
+    signal.signal(signal.SIGALRM, alarm)
     from so101 import rust_catalog_general as G
     SRC = G.Source(ROOT/'source/ldraw')
 
 
 def one(entry, mode):
+    import signal
+    signal.alarm(120)
+    try:
+        return _one(entry, mode)
+    except BaseException as ex:  # MemoryError/TimeoutError recorded, never fatal
+        return {'part_id': entry['part_id'], 'description': entry.get('description'), 'status': 'error',
+                'error': f'{type(ex).__name__}: {ex}'[:300]}
+    finally:
+        signal.alarm(0)
+
+
+def _one(entry, mode):
     from so101 import rust_catalog_general as G
     import numpy as np
     pid = entry['part_id']; t0 = time.time()
     row = {'part_id': pid, 'description': entry.get('description'), 'catalog_status': entry.get('status'),
            'source': entry.get('source')}
     try:
-        tris, prims, deps = SRC.flatten(pid)
+        tris, prims, deps = SRC.flatten_with_cylinders(pid)
         row['native_primitives'] = len(prims)
         body, method = None, None
         if len(tris) == 0:
@@ -34,17 +52,38 @@ def one(entry, mode):
         elif G.axis_aligned(tris):
             body = G.grid_boxes(tris, tris)
             method = 'exact_rectilinear_grid_boxes' if body is not None else None
+        if body is None and len(tris):
+            axis = G.prism_axis(tris)
+            if axis is not None:
+                body = G.prism_bodies(tris, axis)
+                method = f'exact_prism_axis{axis}' if body is not None else None
         if body is None and mode == 'all':
             body, method = G.body_hulls(tris), 'coacd'
         if body is None:
             row.update(status='needs_curved_body', seconds=round(time.time()-t0, 2))
             return row
         shapes = body+prims
+        if not shapes:
+            row.update(status='too_thin_no_piece_over_0.3mm', seconds=round(time.time()-t0, 2))
+            return row
         full, _, _ = SRC.flatten(pid, intercept=False)
         f = G.fidelity(shapes, full)
         ok = f['source_to_shapes_max_mm'] < TOL_MM and f['shapes_to_source_max_mm'] < TOL_MM
         for s in shapes:
             s.pop('_eq', None)
+        thick = []
+        for s in shapes:
+            if s['kind'] == 'box':
+                thick.append(2*min(s['half_extents_m']))
+            elif s['kind'] == 'convex_hull':
+                from scipy.spatial import ConvexHull
+                v = np.asarray(s['vertices_m']); eq = ConvexHull(v).equations
+                thick.append(float(min((v @ e[:3]).max()-(v @ e[:3]).min() for e in eq)))
+            elif s['kind'] == 'cylinder':
+                thick.append(min(2*s['radius_m'], 2*s['half_length_m']))
+            else:
+                thick.append(min(s['outer_radius_m']-s['inner_radius_m'], 2*s['half_length_m']))
+        row['min_piece_thickness_mm'] = round(min(thick)*1e3, 4) if thick else None
         row.update(status='passed' if ok else 'deviates', body_method=method, shapes=shapes,
                    shape_count=len(shapes), fidelity=f, dependencies=deps)
     except Exception as ex:
