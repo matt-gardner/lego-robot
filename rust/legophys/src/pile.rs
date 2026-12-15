@@ -999,14 +999,15 @@ fn advance(
 /// impulse along the dominant axis is kept: the smaller opposing side is
 /// subtracted from both, proportionally per row (friction scaled with it).
 /// The contact law and the solve are unchanged; only the starting iterate.
-fn squeeze_free_warm_start(rows: &mut [Contact], a: &Body, b: &Body, weight_per_kg: f64, pair: (usize, usize)) {
+/// Returns whether the pair was in squeeze (common mode above the bound).
+fn squeeze_free_warm_start(rows: &mut [Contact], a: &Body, b: &Body, weight_per_kg: f64, pair: (usize, usize)) -> bool {
     let Some(axis) = rows
         .iter()
         .max_by(|x, y| x.normal.dot(&x.impulse).total_cmp(&y.normal.dot(&y.impulse)))
         .filter(|c| c.normal.dot(&c.impulse) > 0.)
         .map(|c| c.normal)
     else {
-        return;
+        return false;
     };
     if std::env::var_os("LEGOPHYS_DIAG_SQUEEZE").is_some() {
         // Diagnostic only: >100x the lighter body's static weight per step.
@@ -1041,7 +1042,7 @@ fn squeeze_free_warm_start(rows: &mut [Contact], a: &Body, b: &Body, weight_per_
         common -= (100. * weight_per_kg / light).min(common);
     }
     if common <= 0. {
-        return;
+        return false;
     }
     let (keep_with, keep_against) = ((with - common) / with, (against - common) / against);
     for c in rows.iter_mut() {
@@ -1052,6 +1053,7 @@ fn squeeze_free_warm_start(rows: &mut [Contact], a: &Body, b: &Body, weight_per_
             c.impulse *= keep_against;
         }
     }
+    true
 }
 
 fn advance_scene(
@@ -1069,6 +1071,8 @@ fn advance_scene(
     let mut times = [0.; 7];
     let mut depth = 0f32;
     let mut contacts = Vec::new();
+    // Signed witness distance per contact row (soft-row bias, ingredient b).
+    let mut row_dist: Vec<f64> = Vec::new();
     let mut slots = Vec::new();
     let mut corrections = vec![V::zeros(); poses.len()];
     let mut projections: Vec<(usize, usize, V, rapier3d::na::Point3<f64>)> = Vec::new();
@@ -1239,26 +1243,34 @@ fn advance_scene(
                         normal: n,
                         friction: geometry.friction(a).max(geometry.friction(b)),
                         impulse: p.data,
-                        bias: if ahead {
-                            f64::from(p.dist) / dt
-                        } else if let Some((erp_inv_dt, _, max_corr)) = soft {
-                            // Rapier rhs_bias (touching rows only).
-                            ((f64::from(p.dist) + 0.001) * erp_inv_dt).clamp(-max_corr, 0.)
-                        } else {
-                            0.
-                        },
-                        cfm: match soft {
-                            Some((_, cfm, _)) if !ahead => cfm,
-                            _ => 1.,
-                        },
+                        bias: if ahead { f64::from(p.dist) / dt } else { 0. },
+                        cfm: 1.,
                     });
+                    row_dist.push(f64::from(p.dist));
                     slots.push(((a, b), mi, pi));
                 }
             }
             if speculative {
                 // F4: rows were recorded per witness above.
                 let _ = witness;
-                squeeze_free_warm_start(&mut contacts[pair_first..], &bodies[a], &bodies[b], gravity.norm() * dt, (a, b));
+                let squeezed = squeeze_free_warm_start(&mut contacts[pair_first..], &bodies[a], &bodies[b], gravity.norm() * dt, (a, b));
+                // Rapier ingredient (b), targeted: the pair's touching normal
+                // rows are soft (Rapier ERP/CFM) only this tick while the pair
+                // is in squeeze (squeeze v2's criterion: opposing common-mode
+                // warm load > 100x the lighter body's static weight per step)
+                // or a witness is deeper than the projection range (0.5 mm).
+                // Otherwise exactly rigid. Per-tick deterministic, no hysteresis.
+                if let Some((erp_inv_dt, cfm, max_corr)) = soft {
+                    let deep = row_dist[pair_first..].iter().any(|&d| -d > 0.5);
+                    if squeezed || deep {
+                        for (c, &d) in contacts[pair_first..].iter_mut().zip(&row_dist[pair_first..]) {
+                            if c.bias == 0. {
+                                c.cfm = cfm;
+                                c.bias = ((d + 0.001) * erp_inv_dt).clamp(-max_corr, 0.);
+                            }
+                        }
+                    }
+                }
             } else {
                 let shift = push / (bodies[b].inverse_mass + bodies[a].inverse_mass);
                 corrections[b] += shift * bodies[b].inverse_mass;
