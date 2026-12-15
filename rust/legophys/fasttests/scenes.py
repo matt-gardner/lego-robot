@@ -1214,6 +1214,57 @@ def _triage_scenes():
 _triage_scenes()
 
 
+def _hard068_world(state):
+    st = load_state(os.path.join(HERE, "states", state))
+    sc = Scene()
+    for b in st["bodies"]:
+        p = b["pose_xyz_wxyz"]
+        sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
+    w = sc.build()
+    hv = hasattr(w, "set_velocities")
+    if hv:
+        w.set_velocities([b["vel"] for b in st["bodies"]])
+    return w, [b["name"] for b in st["bodies"]], hv
+
+
+@scene("hard068_v12s6_annular_phantom_41539", ["hard068", "overlap", "slow"])
+def _():
+    """0.6.8 combined (41584d2) hard failure v12 seed 6: generator reported deepest overlap 10.8 mm. The pile is
+    still; the overlap is a single-tick phantom from native-annular-finite-search on table vs 41539 (annular
+    tubes), at 20-27 mm while the plate does not move. Whole pile (100 bodies), cold from the tick-5035 state
+    (poses + velocities, exported from the bit-identical 41584d2 rerun), 300 ticks checked every tick.
+    Gate: deepest reported overlap <= 1 mm (the generator's own gate). Reproduces cold on 41584d2 (42 mm), d4d7cdd and
+    0.6.7 (25 mm); 6fd0d59 (F1 scope) passes at 0.016 mm. The solo plate on the table is clean."""
+    w, names, hv = _hard068_world("hard068_s6_t5035.json")
+    worst, who = 0.0, None
+    for _k in range(300):
+        w.step(1)
+        for a, b, g in w.current_contacts():
+            if -g > worst:
+                worst, who = -g, (names[a - 1] if a else "table", names[b - 1], w.tick)
+    return result(worst * 1e3 <= 1.0, worst * 1e3, 1.0, "mm deepest reported overlap in 300 ticks",
+                  pair=who, velocities_applied=hv)
+
+
+@scene("hard068_v22s225_1126pt0_wedged", ["hard068", "overlap", "depenetrate", "slow"])
+def _():
+    """0.6.8 combined (41584d2) hard failure v22 seed 225 (1126pt0 overlap 1.61 mm, 28.7 rad/s at 13.87 s).
+    1126pt0 (spawned 10.8 s) is already wedged 1.45-1.61 mm into 6881a by 11.87 s and stays there; the spin
+    is the jitter of that stuck pair. Whole pile (138 bodies, all spawned), cold from tick 6835 (poses +
+    velocities, bit-identical 41584d2 rerun), 1 s. Gate: deepest overlap at the end <= 1 mm (depenetrated) and
+    1126pt0 spin < 100 rad/s throughout. Every build tested so far (41584d2, d4d7cdd, set_velocities ee774e9b,
+    6fd0d59) keeps ~1.4-1.5 mm: the f32-parry-manifold pair does not depenetrate."""
+    w, names, hv = _hard068_world("hard068_s225_t6835.json")
+    i = names.index("1126pt0")
+    spin = 0.0
+    for _k in range(100):
+        w.step(5)
+        spin = max(spin, float(np.linalg.norm(np.asarray(w.velocities())[i, 3:])))
+    ov = max_overlap(w) * 1e3
+    return result(ov <= 1.0 and spin < 100.0, ov, 1.0, "mm deepest overlap after 1 s (and 1126pt0 spin < 100 rad/s)",
+                  spin_rad_s=spin, velocities_applied=hv)
+
+
 @scene("s401_mid_cut_24299p01", ["solver", "extracted", "rapier", "triage"])
 def _():
     """Root-cause triage SOLVER case, minimal: v11 s401 at tick 12000 (0.6.7 snapshot, exported portable with
