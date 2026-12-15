@@ -21,11 +21,14 @@ poses = {}
 for sleep in (False, True):
     w = build(sleep); w.step(round(.5 / w.dt))
     times = []; asleep = []
+    s0 = legophys._native.stage_seconds()
     for _ in range(N // 50):
         t0 = time.perf_counter(); w.step(50); times.append((time.perf_counter() - t0) / 50 * 1e3)
         asleep.append(w.sleeping_bodies() if sleep else 0)
+    s1 = legophys._native.stage_seconds()
+    stage = {k: (s1[i] - s0[i]) / N * 1e3 for i, k in enumerate(('collide_ms', 'solve_ms', 'scene_ms'))}
     poses[sleep] = np.asarray(w.poses())
     out['sleep' if sleep else 'nosleep'] = {'ms_per_tick_mean': float(np.mean(times)), 'ms_per_tick_last200': float(np.mean(times[-4:])),
-                                            'sleeping_bodies_end': asleep[-1], 'sleeping_max': max(asleep)}
+                                            'sleeping_bodies_end': asleep[-1], 'sleeping_max': max(asleep), **stage}
 out['max_pose_diff_m'] = float(np.abs(poses[True][:, :3] - poses[False][:, :3]).max())
 print(json.dumps(out))

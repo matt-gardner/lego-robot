@@ -1502,6 +1502,7 @@ fn advance_scene(
                 audit_pair("warm", step, a, b, &pair.manifolds);
             }
         }
+        let solve_clock = Instant::now();
         let limit = if HOLD_PROBE.with(|s| s.get()) {
             96
         } else if speculative {
@@ -1551,7 +1552,9 @@ fn advance_scene(
                 solve_with(bodies, &mut contacts, limit, 1e-6, true, |b| crate::rolling::sweep(&mut rolling, b));
             }
         }
+        STAGE_NS[1].fetch_add(solve_clock.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
     }
+    STAGE_NS[0].fetch_add((times[1] * 1e9) as u64, std::sync::atomic::Ordering::Relaxed);
     for (c, (key, mi, pi)) in contacts.iter().zip(slots) {
         if crate::impulse_ledger::active() {
             let pair = &cache[&key];
@@ -1733,5 +1736,11 @@ fn advance_scene(
             }
         }
     }
+    STAGE_NS[2].fetch_add(timing.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
     depth
 }
+
+/// Diagnostic wall-time accumulators (ns): [pair collision, catalog solve,
+/// whole advance_scene]. Read-only; no physics effect.
+pub static STAGE_NS: [std::sync::atomic::AtomicU64; 3] =
+    [std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)];
