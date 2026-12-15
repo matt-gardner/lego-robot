@@ -74,12 +74,12 @@ def shape_points(part_text):
     return np.vstack(pts)
 
 
-def load_list(path, exclude_kinds=(), pieces_dir=None):
+def load_list(path, exclude_kinds=(), pieces_dir=None, engine_override=False):
     raw = Path(path).read_bytes()
     listing = json.loads(raw)
     native = sha(Path(legophys._native.__file__).read_bytes())
     eng = listing.get("engine", {})
-    if eng and (eng.get("version") != legophys.__version__ or eng.get("native_sha256") != native):
+    if eng and not engine_override and (eng.get("version") != legophys.__version__ or eng.get("native_sha256") != native):
         raise RuntimeError(f"running engine {legophys.__version__}/{native[:12]} differs from list engine {eng}")
     parts, excluded = {}, {}
     for item in listing["parts"]:
@@ -215,12 +215,16 @@ def main():
     ap.add_argument("--max-attempts", type=int, default=0)
     ap.add_argument("--exclude-shape-kind", action="append", default=[])
     ap.add_argument("--status", default="", help="provisional status label recorded in every pile")
+    ap.add_argument("--engine-override", action="store_true",
+                    help="run on a different engine than the list's admission engine (recorded in every output)")
+    ap.add_argument("--pieces-dir", default=None)
     a = ap.parse_args()
-    raw, listing, parts, native, excluded = load_list(a.eligible, a.exclude_shape_kind)
+    raw, listing, parts, native, excluded = load_list(a.eligible, a.exclude_shape_kind, a.pieces_dir, a.engine_override)
     a.output.mkdir(parents=True, exist_ok=True)
     engine = {"engine": "legophys", "version": legophys.__version__, "native_sha256": native,
               "note": "development engine, not the collector's pinned engine"}
     source = {"path": str(a.eligible), "sha256": sha(raw), "excluded_shape_kinds": a.exclude_shape_kind,
+              "list_admission_engine": listing.get("engine"), "engine_override": a.engine_override,
               "excluded_parts": excluded, "status": a.status or None}
     (a.output / "pieces").mkdir(exist_ok=True)
     for pid, v in parts.items():
