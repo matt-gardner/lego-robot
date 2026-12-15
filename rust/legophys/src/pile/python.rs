@@ -955,7 +955,9 @@ fn solver_counters() -> std::collections::HashMap<&'static str, u64> {
     use std::sync::atomic::Ordering::Relaxed;
     [("block_friction_tried", crate::block_friction::TRIED.load(Relaxed)),
      ("block_friction_accepted", crate::block_friction::ACCEPTED.load(Relaxed)),
-     ("tube_epa_panics", crate::tube::EPA_PANICS.load(Relaxed))].into_iter().collect()
+     ("tube_epa_panics", crate::tube::EPA_PANICS.load(Relaxed)),
+     ("catalog_solves", crate::block_friction::SOLVES.load(Relaxed)),
+     ("catalog_sweeps", crate::block_friction::SWEEPS.load(Relaxed))].into_iter().collect()
 }
 
 /// Diagnostic stage wall times in seconds (read-only, process-wide).

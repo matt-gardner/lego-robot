@@ -19,6 +19,11 @@ use crate::{Body, Contact, V};
 
 pub static ACCEPTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static TRIED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Catalog solves and PGS sweeps actually used (diagnostic).
+pub static SOLVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static SWEEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// PGS sweeps between block passes while unconverged.
+pub const BLOCK_EVERY: usize = 32;
 
 const SAT: f64 = 0.999; // row counts as at the cone
 const STICK_TOL: f64 = 1e-6; // m/s residual relative velocity at loaded rows
@@ -247,16 +252,19 @@ mod tests {
     #[test]
     fn s203_b21_recorded_wedge_sticks() {
         let f: serde_json::Value = serde_json::from_str(include_str!("block_friction_s203_b21.json")).unwrap();
-        let v3 = |x: &serde_json::Value| V::new(x[0].as_f64().unwrap(), x[1].as_f64().unwrap(), x[2].as_f64().unwrap());
-        let m3 = |x: &serde_json::Value| M::from_fn(|i, j| x[i][j].as_f64().unwrap());
+        // fixture is SI; the engine solves in mm (gravity 9810 mm/s^2), so
+        // convert: lengths/velocities x1e3, inverse inertia x1e-6, impulses x1e3.
+        let v3 = |x: &serde_json::Value| V::new(x[0].as_f64().unwrap(), x[1].as_f64().unwrap(), x[2].as_f64().unwrap()) * 1e3;
+        let w3 = |x: &serde_json::Value| V::new(x[0].as_f64().unwrap(), x[1].as_f64().unwrap(), x[2].as_f64().unwrap());
+        let m3 = |x: &serde_json::Value| M::from_fn(|i, j| x[i][j].as_f64().unwrap()) * 1e-6;
         let ids: Vec<usize> = { let mut v: Vec<usize> = f["bodies"].as_object().unwrap().keys().map(|k| k.parse().unwrap()).collect(); v.sort(); v };
         let idx = |i: usize| ids.iter().position(|&x| x == i).unwrap();
         let mut b: Vec<Body> = ids.iter().map(|i| { let x = &f["bodies"][i.to_string()];
-            Body { velocity: v3(&x["velocity"]), spin: v3(&x["spin"]), inverse_mass: x["inverse_mass"].as_f64().unwrap(), inverse_inertia: m3(&x["inverse_inertia"]) } }).collect();
+            Body { velocity: v3(&x["velocity"]), spin: w3(&x["spin"]), inverse_mass: x["inverse_mass"].as_f64().unwrap(), inverse_inertia: m3(&x["inverse_inertia"]) } }).collect();
         let me = idx(21);
         let mut c: Vec<Contact> = f["rows"].as_array().unwrap().iter().map(|r| Contact {
             pair: [idx(r["pair"][0].as_u64().unwrap() as usize), idx(r["pair"][1].as_u64().unwrap() as usize)],
-            arms: [v3(&r["arms"][0]), v3(&r["arms"][1])], normal: v3(&r["normal"]), friction: r["friction"].as_f64().unwrap(),
+            arms: [v3(&r["arms"][0]), v3(&r["arms"][1])], normal: w3(&r["normal"]), friction: r["friction"].as_f64().unwrap(),
             impulse: v3(&r["impulse"]), bias: 0. }).collect();
         // partners fixed (static): only #21 is dynamic in this subproblem
         for (k, x) in b.iter_mut().enumerate() { if k != me { x.inverse_mass = 0.; x.inverse_inertia = M::zeros(); x.velocity = V::zeros(); x.spin = V::zeros(); } }
@@ -265,8 +273,16 @@ mod tests {
             let (im, ii) = (b[me].inverse_mass, b[me].inverse_inertia);
             b[me].velocity -= k.impulse * (s * im); b[me].spin -= ii * arm.cross(&(k.impulse * s)); }
         let rel = |b: &[Body], c: &[Contact]| c.iter().map(|k| (b[k.pair[1]].speed(k.arms[1]) - b[k.pair[0]].speed(k.arms[0])).norm()).fold(0f64, f64::max);
+        {
+            // ingredient probe: same rows and free velocity, COLD (no warm impulses)
+            let (mut bc, mut cc) = (b.iter().map(|x| Body { ..*x }).collect::<Vec<_>>(), c.clone());
+            for k in cc.iter_mut() { k.impulse = V::zeros(); }
+            let r = crate::solve(&mut bc, &mut cc, 512, 1e-6);
+            eprintln!("s203 #21 cold PGS(512): residual {r:.3e} body |v| {:.3e} mm/s |w| {:.3e}", bc[me].velocity.norm(), bc[me].spin.norm());
+        }
         crate::solve(&mut b, &mut c, 512, 1e-6);
         let pgs_slip = rel(&b, &c);
+        eprintln!("s203 #21 warm PGS(512): body |v| {:.3e} mm/s |w| {:.3e}", b[me].velocity.norm(), b[me].spin.norm());
         assert!(refine_body(&mut b, &mut c, me), "block solve must find the static solution (PGS slip {pgs_slip})");
         let slip = rel(&b, &c);
         assert!(slip < 1e-6, "#21 must stick: max row speed {slip} m/s (PGS left {pgs_slip})");

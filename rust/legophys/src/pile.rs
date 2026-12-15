@@ -1365,15 +1365,47 @@ fn advance_scene(
                 geometry.rolling_resistance(a).max(geometry.rolling_resistance(b))
             })
         };
-        let residual = if rolling.is_empty() {
-            solve(bodies, &mut contacts, limit, 1e-6)
-        } else {
-            solve_with(bodies, &mut contacts, limit, 1e-6, true, |b| crate::rolling::sweep(&mut rolling, b))
-        };
-        // M1 block friction solve: catalog piles only, and only when the
-        // global solve exited unconverged; converged ticks are unchanged.
-        if speculative && !geometry.parts.is_empty() && residual > 1e-6 {
-            crate::block_friction::refine(bodies, &mut contacts);
+        // M1 block friction, interleaved (catalog piles only): PGS runs in
+        // chunks of BLOCK_EVERY sweeps with the same total cap and residual
+        // stop; between unconverged chunks, quasi-static bodies stuck at the
+        // cone get their exact local solve, so the global iteration can
+        // converge instead of running to the cap. When no body qualifies the
+        // chunked sweeps are identical to one uninterrupted solve.
+        let blocks = speculative && !geometry.parts.is_empty();
+        let chunk = if blocks { crate::block_friction::BLOCK_EVERY.min(limit) } else { limit };
+        let mut used = 0;
+        let mut residual;
+        loop {
+            let n = chunk.min(limit - used);
+            let mut swept = 0usize;
+            residual = if rolling.is_empty() {
+                solve_with(bodies, &mut contacts, n, 1e-6, used == 0, |_| { swept += 1; 0. })
+            } else {
+                solve_with(bodies, &mut contacts, n, 1e-6, used == 0, |b| { swept += 1; crate::rolling::sweep(&mut rolling, b) })
+            };
+            used += swept;
+            if residual <= 1e-6 || used >= limit || !blocks {
+                break;
+            }
+            if crate::block_friction::refine(bodies, &mut contacts) == 0 && crate::block_friction::saturated_bodies(bodies, &contacts).is_empty() {
+                // nothing to fix: finish the remaining budget uninterrupted
+                let n = limit - used;
+                swept = 0;
+                residual = if rolling.is_empty() {
+                    solve_with(bodies, &mut contacts, n, 1e-6, false, |_| { swept += 1; 0. })
+                } else {
+                    solve_with(bodies, &mut contacts, n, 1e-6, false, |b| { swept += 1; crate::rolling::sweep(&mut rolling, b) })
+                };
+                used = limit.min(used + swept);
+                break;
+            }
+        }
+        if blocks {
+            crate::block_friction::SWEEPS.fetch_add(used as u64, std::sync::atomic::Ordering::Relaxed);
+            crate::block_friction::SOLVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if residual > 1e-6 {
+                crate::block_friction::refine(bodies, &mut contacts);
+            }
         }
         STAGE_NS[1].fetch_add(solve_clock.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
     }
