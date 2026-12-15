@@ -74,7 +74,15 @@ def one(task, out_dir):
     return rec
 
 
+if __name__ == '__main__' and len(sys.argv) > 1 and sys.argv[1] == '--one':
+    init()
+    task = json.loads(sys.argv[2])
+    print('RESULT '+json.dumps(one(tuple(task), sys.argv[3]), default=float))
+    sys.exit(0)
+
 if __name__ == '__main__':
+    import subprocess
+    from concurrent.futures import ThreadPoolExecutor
     out = Path(sys.argv[1]); out.mkdir(parents=True, exist_ok=True)
     n = int(sys.argv[3]) if len(sys.argv) > 3 else 9
     parts = pick(sys.argv[2], n)
@@ -86,13 +94,24 @@ if __name__ == '__main__':
             r = json.loads(l); done.add((r['part_id'], r['hull_budget'], r['threshold']))
     tasks = [(s, p, d, hb, th) for s, p, d in parts for hb in BUDGETS for th in THRESHOLDS if (p, hb, th) not in done]
     print('parts', len(parts), 'tasks', len(tasks), flush=True)
-    with open(resf, 'a') as fh, ProcessPoolExecutor(int(os.environ.get('WORKERS', '3')), initializer=init) as ex:
-        futs = [ex.submit(one, t, str(out)) for t in tasks]
+    def run_one(t):
+        # one subprocess per task: a CoACD std::bad_alloc abort only loses that task
+        try:
+            p = subprocess.run([sys.executable, '-W', 'ignore', __file__, '--one', json.dumps(t), str(out)],
+                               capture_output=True, text=True, timeout=900)
+            for line in p.stdout.splitlines():
+                if line.startswith('RESULT '):
+                    return json.loads(line[7:])
+            err = (p.stderr.strip().splitlines() or ['no output'])[-1]
+        except subprocess.TimeoutExpired:
+            err = 'subprocess timeout 900 s'
+        s, pid, d, hb, th = t
+        return {'stratum': s, 'part_id': pid, 'description': d, 'hull_budget': hb, 'threshold': th,
+                'error': f'process died: {err}'[:300]}
+    with open(resf, 'a') as fh, ThreadPoolExecutor(int(os.environ.get('WORKERS', '3'))) as ex:
+        futs = [ex.submit(run_one, t) for t in tasks]
         for k, fu in enumerate(as_completed(futs)):
-            try:
-                r = fu.result()
-            except Exception as e:
-                r = {'error': repr(e)}
+            r = fu.result()
             fh.write(json.dumps(r)+'\n'); fh.flush()
             if k % 20 == 0:
                 print(k, flush=True)
