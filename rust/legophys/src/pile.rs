@@ -169,6 +169,29 @@ fn f1_stale(
     }
 }
 
+/// Merge witnesses closer than 10 um on both bodies (keep the deeper, sum
+/// the warm start); see the s419 note at the call site.
+fn merge_coincident(points: &mut Vec<rapier3d::parry::query::TrackedContact<V>>) {
+    let mut k = 0;
+    while k < points.len() {
+        let mut j = k + 1;
+        while j < points.len() {
+            let (pk, pj) = (&points[k], &points[j]);
+            if (pj.local_p1 - pk.local_p1).norm_squared() < 1e-4 && (pj.local_p2 - pk.local_p2).norm_squared() < 1e-4 {
+                let q = points.swap_remove(j);
+                let data = points[k].data + q.data;
+                if q.dist < points[k].dist {
+                    points[k] = q;
+                }
+                points[k].data = data;
+            } else {
+                j += 1;
+            }
+        }
+        k += 1;
+    }
+}
+
 /// Curved convex leaves whose support point moves continuously with rotation.
 fn rolls(shape: &SharedShape) -> bool {
     use rapier3d::parry::shape::ShapeType::*;
@@ -464,6 +487,25 @@ mod checks {
         let rocked = Isometry3::from_parts(plate_world.translation, UnitQuaternion::from_scaled_axis(Vector3::y() * 3f64.to_radians()));
         let rel = cyl_world.inv_mul(&rocked);
         assert!(pair.manifolds.iter().any(|m| f1_stale(&cyl, &plate, &rel.cast(), m)), "rocked plate moves the rim support");
+    }
+
+    #[test]
+    fn coincident_witnesses_merge_keeping_the_deeper_and_the_total_warm_start() {
+        use rapier3d::parry::{query::TrackedContact, shape::PackedFeatureId};
+        let p = |x: f32, dist: f32, load: f64| {
+            let mut c = TrackedContact::new(
+                rapier3d::na::Point3::new(x, 0., 0.), rapier3d::na::Point3::new(x, 0., 0.),
+                PackedFeatureId::UNKNOWN, PackedFeatureId::UNKNOWN, dist);
+            c.data = V::new(0., 0., load);
+            c
+        };
+        // s419 shape: rows 2 um apart, plus one 0.1 mm away (kept).
+        let mut pts = vec![p(0., -0.005, 300.), p(0.002, -0.006, 20.), p(0.004, -0.004, 1.), p(0.1, -0.005, 7.)];
+        merge_coincident(&mut pts);
+        assert_eq!(pts.len(), 2);
+        let merged = pts.iter().find(|c| c.local_p1.x < 0.05).unwrap();
+        assert_eq!(merged.dist, -0.006);
+        assert_eq!(merged.data.z, 321.);
     }
 
     #[test]
@@ -1447,26 +1489,7 @@ fn advance_scene(
                 // tick and the tile ratcheted). Merge witnesses closer than
                 // 10 um on both bodies, keeping the deeper one and summing
                 // the warm start.
-                let mut k = 0;
-                while k < m.points.len() {
-                    let mut j = k + 1;
-                    while j < m.points.len() {
-                        let (pk, pj) = (&m.points[k], &m.points[j]);
-                        if (pj.local_p1 - pk.local_p1).norm_squared() < 1e-4
-                            && (pj.local_p2 - pk.local_p2).norm_squared() < 1e-4
-                        {
-                            let q = m.points.swap_remove(j);
-                            let data = m.points[k].data + q.data;
-                            if q.dist < m.points[k].dist {
-                                m.points[k] = q;
-                            }
-                            m.points[k].data = data;
-                        } else {
-                            j += 1;
-                        }
-                    }
-                    k += 1;
-                }
+                merge_coincident(&mut m.points);
                 for (pi, p) in m.points.iter_mut().enumerate() {
                     let ahead = p.dist > 0.005;
                     // F1: every not-yet-touching witness inside the prediction
