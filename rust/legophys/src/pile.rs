@@ -264,6 +264,7 @@ impl Pair {
                 )
                 .unwrap();
         }
+        crate::gjk_normal::guard(first, second, legacy_relative, prediction, &mut self.manifolds);
     }
 }
 #[cfg(all(feature = "python", not(test)))]
