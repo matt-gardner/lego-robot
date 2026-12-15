@@ -41,15 +41,29 @@ def check(d):
 
 
 run = Path(sys.argv[1])
-acc, rej = [], []
+import importlib.util  # noqa: E402
+_s = importlib.util.spec_from_file_location("hard_motion", "/mnt/dockyard/lego-robot-data/outputs/legophys-0.6.6-release/hard_motion.py")
+hm = importlib.util.module_from_spec(_s)
+_s.loader.exec_module(hm)
+acc, rej, rej_hm = [], [], []
 for sd in sorted(run.glob("seed_*")) + [run]:
     for d in sorted(sd.glob("pile_*")):
         w = check(d)
         (d / "gate-ejection.json").write_text(json.dumps(w, indent=1))
-        (rej if w["ejected"] else acc).append({"pile": str(d.relative_to(run)), **{k: w[k] for k in ("hspeed", "travel", "part_hspeed", "part_travel")}})
+        m = hm.check_attempt(d)  # evaluated here for EVERY candidate; acceptance requires an explicit False
+        (d / "gate-hard-motion.json").write_text(json.dumps(m, indent=1))
+        row = {"pile": str(d.relative_to(run)), **{k: w[k] for k in ("hspeed", "travel", "part_hspeed", "part_travel")},
+               "hard_motion": m.get("hard"), "hm_lin": m.get("lin"), "hm_ang": m.get("ang")}
+        if m.get("hard") is not False:
+            rej_hm.append(row)
+        elif w["ejected"]:
+            rej.append(row)
+        else:
+            acc.append(row)
 hm = run / "hard-motion-gate.json"
 (run / "accepted.json").write_text(json.dumps({
-    "accepted": acc, "rejected_ejection": rej,
-    "gates": ["generator checks (pile_* only)", "hard_motion.py (hard-motion-gate.json)", "ejection_gate.py whole-run"],
+    "accepted": acc, "rejected_ejection": rej, "rejected_hard_motion": rej_hm,
+    "gates": ["generator checks (pile_* only)", "hard_motion.py evaluated per pile here (gate-hard-motion.json; must be explicitly false)", "ejection_gate.py whole-run"],
     "note": "Only piles listed under 'accepted' are accepted. pile.json records are not rewritten by this gate."}, indent=1))
-print(json.dumps({"accepted": len(acc), "rejected_ejection": [r["pile"] for r in rej]}))
+print(json.dumps({"accepted": len(acc), "rejected_ejection": [r["pile"] for r in rej],
+                  "rejected_hard_motion": [r["pile"] for r in rej_hm]}))
