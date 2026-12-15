@@ -1080,6 +1080,9 @@ fn advance_scene(
             }
             if speculative {
                 crate::witness::dedupe(&mut pair.manifolds);
+                if !pair.static_face_rows {
+                    crate::face_manifold::refine(shape_at(a), shape_at(b), &poses[a].inv_mul(&poses[b]), f64::from(prediction), &mut pair.manifolds);
+                }
             }
             let mut deepest = 0.;
             let mut push = V::zeros();

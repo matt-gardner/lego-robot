@@ -12,6 +12,7 @@ pub mod pile;
 mod rolling;
 mod witness;
 mod sweep_witness;
+mod face_manifold;
 pub mod settlement;
 mod static_manifold;
 pub mod tube;
