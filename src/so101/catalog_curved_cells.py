@@ -258,7 +258,7 @@ def append_native_catalog_body(worldbody, asset, name: str, part: dict, xyz, wxy
     flat-shaded appearance mesh per part, so a renderer updates one mesh per moving
     part instead of one per cell; unclipped cylinders stay exact cylinder geoms.
     """
-    if merge_cells not in (False, True, "all"):
+    if not (type(merge_cells) is bool or merge_cells == "all"):
         raise ValueError("merge_cells must be False, True or 'all'")
     if merge_cells:
         body = ET.SubElement(worldbody, "body", name=name, pos=_numbers(xyz), quat=_numbers(wxyz))
