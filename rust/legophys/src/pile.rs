@@ -888,6 +888,10 @@ fn run(shape: &crate::collision::CollisionShape, tape: &Value, push: bool) -> Ve
 
 thread_local! { static AUDIT: std::cell::Cell<Option<usize>> = const {std::cell::Cell::new(None)}; }
 thread_local! { static HOLD_PROBE: std::cell::Cell<bool> = const {std::cell::Cell::new(false)}; }
+/// Catalog solve stop: largest per-row velocity change in a sweep (mm/s).
+/// 1e-4 mm/s is 1/1000 of the settlement rate (1e-4 m over 1 s); a whole
+/// second at that error moves a body 0.1 µm.
+const CATALOG_VTOL: f64 = 1e-4;
 pub(crate) fn audit_pair(
     stage: &str,
     step: usize,
@@ -1364,10 +1368,22 @@ fn advance_scene(
                 geometry.rolling_resistance(a).max(geometry.rolling_resistance(b))
             })
         };
-        if rolling.is_empty() {
-            solve(bodies, &mut contacts, limit, 1e-6);
+        let solve_clock = Instant::now();
+        let mut swept = 0u64;
+        // Catalog stop test in velocity units (see lib::solve_with_mode):
+        // stop when no row's velocity changes by more than CATALOG_VTOL in a
+        // sweep. Budget (cap) unchanged.
+        let (vel, tol) = if geometry.parts.is_empty() { (false, 1e-6) } else { (true, CATALOG_VTOL) };
+        let residual = if rolling.is_empty() {
+            crate::solve_with_mode(bodies, &mut contacts, limit, tol, true, vel, |_| { swept += 1; 0. })
+        } else if vel {
+            crate::solve_with_mode(bodies, &mut contacts, limit, tol, true, vel, |b| { swept += 1; crate::rolling::sweep_velocity(&mut rolling, b) })
         } else {
-            solve_with(bodies, &mut contacts, limit, 1e-6, true, |b| crate::rolling::sweep(&mut rolling, b));
+            solve_with(bodies, &mut contacts, limit, 1e-6, true, |b| { swept += 1; crate::rolling::sweep(&mut rolling, b) })
+        };
+        if !geometry.parts.is_empty() {
+            let load = contacts.iter().map(|c| c.normal.dot(&c.impulse)).fold(0f64, f64::max);
+            crate::solve_stats::note(swept, limit as u64, residual, load, solve_clock.elapsed().as_nanos() as u64);
         }
     }
     for (c, (key, mi, pi)) in contacts.iter().zip(slots) {

@@ -10,6 +10,7 @@ mod narrow_profile;
 mod impulse_ledger;
 pub mod pile;
 mod rolling;
+pub mod solve_stats;
 pub mod settlement;
 mod static_manifold;
 mod support_witness;
@@ -165,6 +166,24 @@ fn solve_with(
     limit: usize,
     tolerance: f64,
     warm_start: bool,
+    extra: impl FnMut(&mut [Body]) -> f64,
+) -> f64 {
+    solve_with_mode(b, contacts, limit, tolerance, warm_start, false, extra)
+}
+
+/// `velocity_residual`: the stop test compares the largest per-row velocity
+/// change of the sweep (|Δimpulse| / effective mass, scene mm/s) with
+/// `tolerance` instead of the raw impulse change. The impulse form is not
+/// scale-free: catalog impulses are ~1e2 (density-unit g·mm/s), so the 1e-6
+/// impulse stop never fires and every catalog solve ran to its cap.
+/// `extra` must then also return a squared velocity-scale residual.
+pub(crate) fn solve_with_mode(
+    b: &mut [Body],
+    contacts: &mut [Contact],
+    limit: usize,
+    tolerance: f64,
+    warm_start: bool,
+    velocity_residual: bool,
     mut extra: impl FnMut(&mut [Body]) -> f64,
 ) -> f64 {
     #[cfg(all(test, feature="python"))]
@@ -207,7 +226,12 @@ fn solve_with(
             let delta = next - c.impulse;
             c.apply(b, delta);
             c.impulse = next;
-            residual = residual.max(delta.norm_squared());
+            residual = residual.max(if velocity_residual {
+                // |Δv| along the row ≈ |Δimpulse| · kn (kn = 1 / m)
+                delta.norm_squared() / (m * m)
+            } else {
+                delta.norm_squared()
+            });
         }
         #[cfg(all(test, feature="python"))]
         stage::record(stage::Event::SweepEnd{max_update_squared:residual},||());

@@ -948,7 +948,16 @@ impl World {
     }
 }
 
+/// Catalog solve diagnostics: [solves, sweeps, solves at cap, solve seconds,
+/// last returned update norm, last max normal impulse] (read-only).
+#[pyfunction]
+#[pyo3(name = "solve_stats")]
+fn py_solve_stats() -> [f64; 6] {
+    crate::solve_stats::snapshot()
+}
+
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(py_solve_stats, module)?)?;
     module.add_class::<World>()
 }

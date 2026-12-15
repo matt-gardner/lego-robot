@@ -40,6 +40,16 @@ pub(crate) fn rows(contacts: &[Contact], mu: impl Fn(usize, usize) -> f64) -> Ve
 
 /// One projected sweep; returns the largest squared impulse update.
 pub(crate) fn sweep(rows: &mut [Row], b: &mut [Body]) -> f64 {
+    sweep_mode(rows, b, false)
+}
+
+/// Velocity-scale residual for the catalog stop test: the squared surface
+/// speed change |Δω|·L at L = 10 mm (one 1x1 brick height) per row.
+pub(crate) fn sweep_velocity(rows: &mut [Row], b: &mut [Body]) -> f64 {
+    sweep_mode(rows, b, true)
+}
+
+fn sweep_mode(rows: &mut [Row], b: &mut [Body], velocity: bool) -> f64 {
     let mut residual = 0f64;
     for r in rows.iter_mut() {
         let [a, d] = r.pair;
@@ -60,7 +70,12 @@ pub(crate) fn sweep(rows: &mut [Row], b: &mut [Body]) -> f64 {
         b[d].spin += b[d].inverse_inertia * delta;
         b[a].spin -= b[a].inverse_inertia * delta;
         r.impulse = next;
-        residual = residual.max(delta.norm_squared());
+        residual = residual.max(if velocity {
+            let dw = (b[a].inverse_inertia + b[d].inverse_inertia) * delta;
+            dw.norm_squared() * 100.
+        } else {
+            delta.norm_squared()
+        });
     }
     residual
 }
