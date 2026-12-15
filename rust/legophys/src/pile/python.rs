@@ -679,14 +679,17 @@ impl World {
         }
         self.joint_names = (0..6).map(|i| format!("joint_{i}")).collect();
         self.link_names = (0..6).map(|i| format!("link_{i}")).collect();
-        self.robot = Some(arm::coupled::Robot::load(
-            std::path::Path::new(mjcf),
-            &self.poses,
-            &self.shape,
-            false,
-            accessible,
-            paired,
-        ));
+        self.robot = Some(
+            arm::coupled::Robot::load(
+                std::path::Path::new(mjcf),
+                &self.poses,
+                &self.shape,
+                false,
+                accessible,
+                paired,
+            )
+            .map_err(|e| EngineError::new_err(format!("start_pick: {e}")))?,
+        );
         self.restart_settlement("arm_added");
         Ok(())
     }

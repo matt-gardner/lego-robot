@@ -649,7 +649,7 @@ fn run(shape: &crate::collision::CollisionShape, tape: &Value, push: bool) -> Ve
                     std::env::args().any(|v| v == "--original"),
                     std::env::args().any(|v| v == "--accessible"),
                     std::env::args().any(|v| v == "--paired"),
-                ));
+                ).unwrap_or_else(|e| panic!("{e}")));
             }
             if std::env::args().any(|v| v == "--targets") {
                 for (i, p) in poses.iter().enumerate().skip(1) {
