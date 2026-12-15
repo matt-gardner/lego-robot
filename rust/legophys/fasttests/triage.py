@@ -49,9 +49,11 @@ def population(v):
 
 
 def rapier_move(sc, vel, steps, idx, extra):
+    """Mover displacement in the SECOND half of the run (after the cold-start transient), plus pile median."""
     fr = oracles.rapier_run(sc, steps, fixed=(), record_every=25, velocities=vel, extra=extra)
     X = np.array([[b[:3] for b in f["bodies"]] for f in fr])
-    mv = np.linalg.norm(X - X[0], axis=2).max(0) * 1e3
+    h = len(X) // 2
+    mv = np.linalg.norm(X[h:] - X[h], axis=2).max(0) * 1e3
     return float(mv[idx]), float(np.median(mv))
 
 
@@ -93,9 +95,13 @@ def run_case(root, c, S):
         row["legophys_velocities"] = True
     P0 = np.array(w.poses())[:, :3]
     mx = np.zeros(len(P0)); vmax = 0.0
+    n = int(S / DT) // 25
     t0 = time.time()
-    for _ in range(int(S / DT) // 25):
+    for k in range(n):
         w.step(25)
+        if k == n // 2 - 1:
+            P0 = np.array(w.poses())[:, :3]
+            mx = np.zeros(len(P0))
         mx = np.maximum(mx, np.linalg.norm(np.array(w.poses())[:, :3] - P0, axis=1))
         vmax = max(vmax, float(np.linalg.norm(np.array(w.velocities())[:, :3], axis=1).max()))
     row.update(L=float(mx[idx] * 1e3), L_median=float(np.median(mx) * 1e3), L_vmax=vmax, L_wall=time.time() - t0)
@@ -106,8 +112,11 @@ def run_case(root, c, S):
     if os.path.exists(snap) and native == pile_native:
         ww = legophys.World.restore(open(snap, "rb").read())
         Q0 = np.array(ww.poses())[idx, :3]; m = 0.0
-        for _ in range(int(S / DT) // 25):
+        n = int(S / DT) // 25
+        for k in range(n):
             ww.step(25)
+            if k == n // 2 - 1:
+                Q0 = np.array(ww.poses())[idx, :3]; m = 0.0
             m = max(m, float(np.linalg.norm(np.array(ww.poses())[idx, :3] - Q0)))
         row["L_warm"] = m * 1e3
     steps = int(S / DT)
@@ -119,7 +128,9 @@ def run_case(root, c, S):
             row[key + "_error"] = repr(e)[:200]
             row[key] = float("nan")
     row["oracle_max_dev_um"] = oracles.rapier_run.last_max_deviation_m * 1e6
-    row["class"] = classify(row["L"], row["L_vmax"], row["R"], row["R1"], row["RC"], row["RI"])
+    Leff = max(row["L"], row.get("L_warm", 0.0))
+    row["L_eff"] = Leff
+    row["class"] = classify(Leff, row["L_vmax"], row["R"], row["R1"], row["RC"], row["RI"])
     return row
 
 
