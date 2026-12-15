@@ -951,7 +951,11 @@ fn advance_scene(
                     (poses[a].rotation * (local.rotation * m.local_n1).cast::<f64>()).normalize();
                 for (pi, p) in m.points.iter_mut().enumerate() {
                     let ahead = p.dist > 0.005;
-                    if ahead && (prediction <= 0.02 || pair.static_face_rows || p.dist > prediction) {
+                    // F1: every not-yet-touching witness inside the prediction
+                    // band (static face rows included) is a speculative row, so
+                    // a corner the solver would otherwise ignore for one step
+                    // cannot free-fall through the surface and be pushed out.
+                    if ahead && (!speculative || p.dist > prediction) {
                         p.data = V::zeros();
                         continue;
                     }
