@@ -5,6 +5,9 @@ wedge_lp_2d: minimum friction-cone fraction for a body held by point contacts in
 """
 from __future__ import annotations
 
+import json
+import os
+
 import numpy as np
 from scipy.optimize import linprog
 
@@ -60,6 +63,8 @@ def rapier_run(scene, steps, *, fixed=(0,), record_every=None, dt=0.002, iterati
     if iterations:
         spec["solver_iterations"] = iterations
     spec.update(extra or {})
+    if os.environ.get("FASTTESTS_ORACLE_EXTRA"):
+        spec.update(json.loads(os.environ["FASTTESTS_ORACLE_EXTRA"]))
     out = subprocess.run([rapier_binary()], input=json.dumps(spec), capture_output=True, text=True, check=True)
     return json.loads(out.stdout)["frames"]
 
