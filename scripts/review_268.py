@@ -75,6 +75,24 @@ def rust():
         print(pid, {k: rust.get(k) for k in ('tested', 'import_status', 'drop_settled', 'stack_settled', 'error')}, flush=True)
 
 
+def _admission_state(rec):
+    """Real admission state: 'admitted (list-vN)' only if the latest published
+    pile list contains this part with exactly these shapes; otherwise a candidate."""
+    import glob
+    lists = sorted(glob.glob('/mnt/dockyard/lego-robot-data/outputs/rust-catalog-v2/pile-eligible-277/list-v*.json'),
+                   key=lambda p: int(p.rsplit('-v', 1)[1][:-5]))
+    if not lists:
+        return 'CANDIDATE (not admitted)'
+    d = json.loads(Path(lists[-1]).read_text())
+    want = hashlib.sha256(json.dumps(rec['shapes'], sort_keys=True).encode()).hexdigest()
+    for p in d['parts']:
+        if p['part_id'] == rec['part_id']:
+            if p.get('check', {}).get('shapes_sha256') == want:
+                return f"admitted ({Path(lists[-1]).stem})"
+            return f"CANDIDATE, not admitted ({Path(lists[-1]).stem} has different geometry)"
+    return f"CANDIDATE, not admitted (not in {Path(lists[-1]).stem})"
+
+
 def render():
     from PIL import Image, ImageDraw, ImageFont
     import importlib.util
@@ -104,7 +122,7 @@ def render():
             rtxt = (f"Rust {rust['engine']}: import passed; 4 mm drop {'settled' if rust['drop_settled'] else 'NOT settled'}; "
                     f"2-copy stack {'settled' if rust['stack_settled'] else 'NOT settled'}")
         tier = {'exact': 'EXACT', 'approximate': 'APPROXIMATE', 'exact_method_deviates': 'EXACT METHOD DEVIATES'}[rec['tier']]
-        verdict = 'admitted' if rec['status'] == 'passed' else f"NOT admitted (> {CAP_MM} mm cap)" if rec['status'] == 'failed_cap' else 'NOT admitted'
+        verdict = _admission_state(rec) if rec['status'] == 'passed' else f"NOT admitted (> {CAP_MM} mm cap)" if rec['status'] == 'failed_cap' else 'NOT admitted'
         if rec['status'] == 'passed' and 'eligible' in rust and not rust['eligible']:
             verdict = f"geometry passed, NOT pile-eligible ({rust.get('failure_class', 'rust check failed').replace('_', ' ')})"
         caption = f"{tier} tier, {verdict}: {rec['shape_count']} shapes, max deviation {rec['max_deviation_mm']:.2f} mm. {rtxt}"
@@ -180,7 +198,7 @@ def build_rows():
         for l in Path(f).read_text().splitlines():
             if l.strip():
                 r = json.loads(l); rows[r['part_id']] = r
-    res_dir = Path('/mnt/dockyard/lego-robot-data/outputs/rust-catalog-v2/pile-eligible-277/results2')
+    res_dir = Path(os.environ.get('RES_DIR', '/mnt/dockyard/lego-robot-data/outputs/rust-catalog-v2/pile-eligible-277/results2'))
     for pid, _ in PARTS:
         row = rows[pid]
         dev = max(row['fidelity']['source_to_shapes_max_mm'], row['fidelity']['shapes_to_source_max_mm'])

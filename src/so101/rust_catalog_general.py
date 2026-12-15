@@ -1624,6 +1624,44 @@ def _grid_moments(pred, lo, hi, spacing):
     return n*dv, f*dv, s2*dv
 
 
+def _clipped_round_moments(s, nr=24, nth=2880):
+    """Moments of a clipped cylinder/annular tube: Gauss-Legendre in r, midpoint
+    in theta, and the axial extent per (r, theta) computed exactly from the
+    clip planes (each plane is linear in z), integrated in z in closed form."""
+    R, c = _rot(s['pose']['quat']), np.asarray(s['pose']['xyz'])
+    hl = s['half_length_m']
+    ro = s.get('radius_m', s.get('outer_radius_m')); ri = s.get('inner_radius_m', 0.) if s['kind'] != 'cylinder' else 0.
+    x, w = np.polynomial.legendre.leggauss(nr)
+    r = (ro-ri)/2*x+(ro+ri)/2; wr = w*(ro-ri)/2
+    th = (np.arange(nth)+0.5)*2*math.pi/nth; wth = 2*math.pi/nth
+    RR, TT = np.meshgrid(r, th, indexing='ij'); W = (wr[:, None]*wth)*RR
+    X, Y = RR*np.cos(TT), RR*np.sin(TT)
+    zlo = np.full(X.shape, -hl); zhi = np.full(X.shape, hl)
+    for cl in s['end_clip_planes']:
+        n = R.T @ np.asarray(cl['normal'], float)          # plane in local frame
+        d = cl['offset_m']-np.asarray(cl['normal']) @ c
+        a = n[2]; b = d-n[0]*X-n[1]*Y                      # a*z <= b
+        if abs(a) < 1e-15:
+            bad = b < 0
+            zhi = np.where(bad, zlo, zhi)
+        elif a > 0:
+            zhi = np.minimum(zhi, b/a)
+        else:
+            zlo = np.maximum(zlo, b/a)
+    L = np.clip(zhi-zlo, 0, None)
+    zm1 = np.where(L > 0, (zhi**2-zlo**2)/2, 0.); zm2 = np.where(L > 0, (zhi**3-zlo**3)/3, 0.)
+    v = float(np.sum(W*L))
+    # local first and second moments
+    f = np.array([np.sum(W*L*X), np.sum(W*L*Y), np.sum(W*zm1)])
+    S = np.zeros((3, 3))
+    S[0, 0] = np.sum(W*L*X*X); S[1, 1] = np.sum(W*L*Y*Y); S[2, 2] = np.sum(W*zm2)
+    S[0, 1] = S[1, 0] = np.sum(W*L*X*Y); S[0, 2] = S[2, 0] = np.sum(W*X*zm1); S[1, 2] = S[2, 1] = np.sum(W*Y*zm1)
+    # to world: p = R q + c
+    fw = R @ f+v*c
+    s2 = R @ S @ R.T+np.outer(R @ f, c)+np.outer(c, R @ f)+v*np.outer(c, c)
+    return v, fw, s2
+
+
 def shape_moments(s):
     """Volume, first and second moments (world frame) of one shape."""
     R, c = _rot(s['pose']['quat']), np.asarray(s['pose']['xyz'])
@@ -1641,9 +1679,7 @@ def shape_moments(s):
             v += dv; f += dv*tot/4; s2 += dv*(t.T @ t+np.outer(tot, tot))/20
         return v, f, s2
     if s.get('end_clip_planes'):
-        lo, hi = _shape_bbox(s)
-        sp = max(2e-5, float(np.min(hi-lo))/60)
-        return _grid_moments(lambda p: inside(s, p, eps=0), lo, hi, sp)
+        return _clipped_round_moments(s)
     hl = s['half_length_m']
     radii = [(s['radius_m'], 1)] if k == 'cylinder' else [(s['outer_radius_m'], 1), (s['inner_radius_m'], -1)]
     v, f, s2 = 0., np.zeros(3), np.zeros((3, 3))
