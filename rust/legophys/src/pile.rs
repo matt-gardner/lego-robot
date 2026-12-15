@@ -136,8 +136,18 @@ fn f1_stale(
         return true;
     }
     let local = m.subshape_pos1.unwrap_or_default().inverse() * relative * m.subshape_pos2.unwrap_or_default();
-    let n1 = m.local_n1;
-    let n2 = local.inverse_transform_vector(&-n1);
+    // The cached normal is fixed in the leaf that generated it, so it only
+    // tracks the current geometry on a non-rolling (flat) leaf. When leaf 2
+    // is flat and leaf 1 curved, derive both from local_n2; measuring a curved
+    // leaf's support along its own cached normal always finds the cached
+    // witness current (s1005: a 1x1 brick wall rocking on a stud rim kept a
+    // rim witness whose recomputed gap reached -7.8 um, and the correction
+    // pumped the rocking against rolling resistance for 10 s).
+    let (n1, n2) = if !l2.is_some_and(rolls) && l1.is_some_and(rolls) && m.local_n2.norm_squared() > 0.5 {
+        (local.transform_vector(&-m.local_n2), m.local_n2)
+    } else {
+        (m.local_n1, local.inverse_transform_vector(&-m.local_n1))
+    };
     // A tilted cap contact has a unique support (rim) point, but parry
     // clips a multi-point patch on the cap; only the rim point can coincide
     // with the support, so a tilted-cap leaf is current when its nearest
@@ -431,6 +441,29 @@ mod checks {
         extra.local_p2 = rapier3d::na::Point3::new(0., extra.local_p2.y, 0.);
         m.points.push(extra);
         assert!(!f1_stale(&table, &cyl, &pose.cast(), &pair.manifolds[0]), "cap-patch point is not a stale rim witness");
+    }
+
+    #[test]
+    fn scoped_f1_curved_leaf_lag_uses_the_flat_leaf_normal() {
+        // Stud cylinder (leaf 1) tilted 15 deg under a flat plate (leaf 2)
+        // touching it at the cap rim. Rocking the plate 3 deg moves the rim
+        // support around the rim; measured along the cylinder's own cached
+        // normal the old witness was always "current" (s1005 rocker).
+        let cyl = SharedShape::cylinder(0.8, 2.4);
+        let plate = SharedShape::cuboid(10., 10., 1.);
+        let tilt = UnitQuaternion::from_scaled_axis(Vector3::x() * (90f64 - 15.).to_radians());
+        let top = 0.8 * 15f64.to_radians().cos() + 2.4 * 15f64.to_radians().sin();
+        // Plate pose relative to the cylinder (cylinder frame = first).
+        let plate_world = Isometry3::translation(0., 0., top + 1. - 0.001);
+        let cyl_world = Isometry3::from_parts(rapier3d::na::Translation3::identity(), tilt);
+        let rel = cyl_world.inv_mul(&plate_world);
+        let mut pair = Pair::default();
+        pair.update_with(&cyl, &plate, &rel, &rel.cast(), false, None, 0.02, true, true);
+        assert!(!pair.manifolds.is_empty());
+        assert!(pair.manifolds.iter().all(|m| !f1_stale(&cyl, &plate, &rel.cast(), m)), "fresh rim witness is current");
+        let rocked = Isometry3::from_parts(plate_world.translation, UnitQuaternion::from_scaled_axis(Vector3::y() * 3f64.to_radians()));
+        let rel = cyl_world.inv_mul(&rocked);
+        assert!(pair.manifolds.iter().any(|m| f1_stale(&cyl, &plate, &rel.cast(), m)), "rocked plate moves the rim support");
     }
 
     #[test]
