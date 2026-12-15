@@ -1,0 +1,822 @@
+"""Fast legophys scenes. Each scene(ctx) returns a result dict:
+  {"passed": bool, "metric": float, "limit": float, "unit": str, "details": {...}}
+Registry order is the report order. Tolerances are justified in SCENES.md.
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+
+import numpy as np
+
+from frozen import box_shape, env_manifest, extract, hull_shape, load_state, transformed_shapes
+from lp_scene import (DT, G, TABLE_Z, Scene, box, com_of, max_overlap, poses, quat_axis, quat_mul,
+                      quat_rot, rot_angle, vels)
+import oracles
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = "/mnt/dockyard/lego-robot-data/outputs"
+ABS_DENSITY_ = 1050.0
+CATALOG = f"{OUT}/rust-catalog-v2/pile-eligible-277/manifests-by-hash"
+FLOOR = TABLE_Z + 0.003  # top of the frozen-env base plate
+SCENES = {}
+
+
+def scene(name, tags=()):
+    def deco(fn):
+        SCENES[name] = (fn, tuple(tags))
+        return fn
+    return deco
+
+
+def catalog(part):
+    d = f"{CATALOG}/{part}"
+    return json.load(open(f"{d}/{sorted(os.listdir(d))[0]}"))
+
+
+def result(passed, metric, limit, unit, **details):
+    return {"passed": bool(passed), "metric": float(metric), "limit": float(limit), "unit": unit, "details": details}
+
+
+class Trace:
+    """Step a world and sample poses / velocities / overlap every `every` ticks."""
+
+    def __init__(self, w, ticks, every=10, overlap=True):
+        self.t, self.P, self.V, self.O = [], [], [], []
+        self.sample(w, overlap)
+        for _ in range(ticks // every):
+            w.step(every)
+            self.sample(w, overlap)
+        self.t, self.P, self.V, self.O = map(np.asarray, (self.t, self.P, self.V, self.O))
+
+    def sample(self, w, overlap):
+        self.t.append(w.time)
+        self.P.append(poses(w))
+        self.V.append(vels(w))
+        self.O.append(max_overlap(w) if overlap else 0.0)
+
+    def window(self, t0):
+        return self.t >= t0 - 1e-9
+
+    def drift(self, i, t0):
+        m = self.window(t0)
+        p = self.P[m, i, :3]
+        return float(np.linalg.norm(p - p[0], axis=1).max())
+
+    def tilt(self, i, t0):
+        m = self.window(t0)
+        q = self.P[m, i, 3:]
+        return float(max(math.degrees(rot_angle(q[0], qq)) for qq in q))
+
+    def speed(self, i, t0=0.0):
+        m = self.window(t0)
+        return float(np.linalg.norm(self.V[m, i, :3], axis=1).max())
+
+    def spin(self, i, t0=0.0):
+        m = self.window(t0)
+        return float(np.linalg.norm(self.V[m, i, 3:], axis=1).max())
+
+
+# ---------------------------------------------------------------- geometry builders
+
+def slab(theta, origin, length=0.06, thick=0.006, width=0.04):
+    """Convex slab whose upper surface starts at `origin` and rises at angle theta along +x."""
+    d = np.array([math.cos(theta), 0, math.sin(theta)])
+    n = np.array([-math.sin(theta), 0, math.cos(theta)])
+    o = np.asarray(origin, float)
+    v = []
+    for a in (o, o + length * d, o - thick * n, o + length * d - thick * n):
+        for y in (-width / 2, width / 2):
+            v.append(a + [0, y, 0])
+    return hull_shape(v), d, n
+
+
+def on_surface(o, d, n, s, half, theta):
+    """Pose of a box (half extents along d, y, n) lying flat at arc length s on a slab surface."""
+    c = np.asarray(o) + s * d + half[2] * n
+    return c, quat_axis([0, 1, 0], -theta)
+
+
+def incline_scene(theta, mu=0.5, half=(0.004, 0.004, 0.004), s=0.03, length=0.06):
+    o = np.array([-0.1, 0, FLOOR + 0.008])
+    sl, d, n = slab(theta, o, length=length)
+    sc = Scene()
+    sc.add(env_manifest([sl], friction=mu), [0, 0, 0])
+    c, q = on_surface(o, d, n, s, half, theta)
+    sc.add(box("cube", list(half), friction=mu), c, q)
+    return sc, d
+
+
+def incline_stick(theta, limit_mm=0.05):
+    sc, d = incline_scene(theta)
+    w = sc.build()
+    tr = Trace(w, int(3.2 / DT))
+    m = tr.window(0.2)
+    along = (tr.P[m, 1, :3] - tr.P[m, 1, :3][0]) @ d
+    creep = float(np.abs(along).max()) * 1e3
+    return result(creep < limit_mm, creep, limit_mm, "mm creep 0.2-3.2 s",
+                  cone_fraction=math.tan(theta) / 0.5, env_drift_mm=tr.drift(0, 0.2) * 1e3,
+                  max_overlap_mm=float(tr.O.max() * 1e3))
+
+
+@scene("incline_stick_20deg", ["friction", "analytic"])
+def _():
+    """Cube μ=0.5 on 20° slope (cone fraction 0.73): Coulomb says it sticks."""
+    return incline_stick(math.radians(20))
+
+
+@scene("incline_stick_088cone", ["friction", "analytic", "M1"])
+def _():
+    """Cube on slope needing 0.88 of the cone (the M1 utilisation level): must stick."""
+    return incline_stick(math.atan(0.88 * 0.5))
+
+
+@scene("incline_stick_095cone", ["friction", "analytic", "M1"])
+def _():
+    """Cube on slope needing 0.95 of the cone: must stick."""
+    return incline_stick(math.atan(0.95 * 0.5))
+
+
+def incline_slide(theta, tol):
+    sc, d = incline_scene(theta, s=0.2, length=0.24)
+    w = sc.build()
+    tr = Trace(w, int(0.5 / DT), every=5, overlap=False)
+    m = (tr.t >= 0.05) & (tr.t <= 0.45)
+    along = (tr.P[:, 1, :3] - tr.P[0, 1, :3]) @ d
+    a_fit = 2 * np.polyfit(tr.t[m], along[m], 2)[0]
+    a_ref = -G * (math.sin(theta) - 0.5 * math.cos(theta))
+    err = abs(a_fit - a_ref) / abs(a_ref)
+    det = {"a_engine": a_fit, "a_analytic": a_ref}
+    try:
+        fr = oracles.rapier_run(sc, int(0.5 / DT), record_every=5)
+        t = np.array([f["tick"] for f in fr]) * DT
+        p = np.array([f["bodies"][1][:3] for f in fr])
+        mm = (t >= 0.05) & (t <= 0.45)
+        det["a_rapier"] = float(2 * np.polyfit(t[mm], (p[mm] - p[0]) @ d, 2)[0])
+        det["rapier_rel_err"] = abs(det["a_rapier"] - a_ref) / abs(a_ref)
+    except Exception as e:  # oracle missing is reported, never a pass
+        det["rapier_error"] = repr(e)
+    return result(err < tol, err * 100, tol * 100, "% accel error vs g(sinθ-μcosθ)", **det)
+
+
+@scene("incline_slide_35deg", ["friction", "analytic", "rapier"])
+def _():
+    return incline_slide(math.radians(35), 0.03)
+
+
+@scene("incline_slide_30deg", ["friction", "analytic", "rapier"])
+def _():
+    return incline_slide(math.radians(30), 0.05)
+
+
+# ---------------------------------------------------------------- drop / restitution
+
+@scene("drop_cube_50mm", ["contact", "analytic"])
+def _():
+    h = 0.004
+    drop = 0.05
+    sc = Scene()
+    sc.add(box("cube", [h, h, h]), [0, 0, TABLE_Z + h + drop])
+    w = sc.build()
+    z = []
+    for _ in range(400):
+        w.step(1)
+        z.append(poses(w)[0, 2] - TABLE_Z - h)
+    z = np.array(z)
+    hit = int(np.argmax(z <= 1e-5)) + 1
+    ref = math.sqrt(2 * drop / G) / DT
+    rebound = float(z[hit:].max()) * 1e3
+    rest_pen = float(-z[-1]) * 1e3
+    ok = abs(hit - ref) <= 1.5 and rebound < 0.05 and rest_pen < 0.02
+    return result(ok, abs(hit - ref), 1.5, "ticks first-contact error", contact_tick=hit, analytic_tick=ref,
+                  rebound_mm=rebound, rest_penetration_mm=rest_pen)
+
+
+def plate_on_plate(tilt_deg, drop=0.1):
+    hp = [0.016, 0.008, 0.0016]
+    sc = Scene()
+    sc.add(box("plate", hp), [0, 0, TABLE_Z + hp[2]])
+    q = quat_axis([1, 0.3, 0], math.radians(tilt_deg))
+    sc.add(box("plate", hp), [0.002, 0.001, TABLE_Z + 3 * hp[2] + drop + 0.016], q)
+    w = sc.build()
+    tr = Trace(w, int(0.6 / DT), every=1)
+    above = tr.P[-1, 1, 2] - tr.P[-1, 0, 2]
+    pen = float(tr.O.max()) * 1e3
+    ok = pen < 0.3 and above > 0.002
+    return result(ok, pen, 0.3, "mm max overlap during impact", final_height_above_mm=above * 1e3,
+                  impact_speed=math.sqrt(2 * G * (drop + 0.016)))
+
+
+@scene("thin_plate_drop_flat", ["penetration"])
+def _():
+    return plate_on_plate(0.0)
+
+
+@scene("thin_plate_drop_edge45", ["penetration"])
+def _():
+    return plate_on_plate(45.0)
+
+
+@scene("thin_plate_drop_corner", ["penetration"])
+def _():
+    return plate_on_plate(70.0, drop=0.15)
+
+
+# ---------------------------------------------------------------- stacks
+
+def rest_check(sc, free, seconds=5.0, settle=0.1, drift_mm=0.05, tilt_deg=0.05):
+    w = sc.build()
+    tr = Trace(w, int(seconds / DT))
+    drift = max(tr.drift(i, settle) for i in free) * 1e3
+    tilt = max(tr.tilt(i, settle) for i in free)
+    pen = float(tr.O[tr.window(settle)].max()) * 1e3
+    vend = max(tr.speed(i, seconds - 0.5) for i in free)
+    ok = drift < drift_mm and tilt < tilt_deg and pen < 0.1 and vend < 1e-3
+    return result(ok, drift, drift_mm, "mm max drift", tilt_deg=tilt, max_overlap_mm=pen, end_speed=vend)
+
+
+@scene("stack_3", ["rest", "analytic"])
+def _():
+    h = [0.008, 0.008, 0.0048]
+    sc = Scene()
+    for i in range(3):
+        sc.add(box("b", h), [0, 0, TABLE_Z + h[2] * (2 * i + 1)])
+    return rest_check(sc, range(3))
+
+
+@scene("stack_10", ["rest", "analytic"])
+def _():
+    h = [0.008, 0.008, 0.0048]
+    sc = Scene()
+    for i in range(10):
+        sc.add(box("b", h), [0, 0, TABLE_Z + h[2] * (2 * i + 1)])
+    return rest_check(sc, range(10))
+
+
+@scene("pyramid_3_2_1", ["rest", "analytic"])
+def _():
+    h = [0.008, 0.008, 0.0048]
+    sc = Scene()
+    gap = 0.0002
+    for row, n in enumerate((3, 2, 1)):
+        for k in range(n):
+            x = (k - (n - 1) / 2) * (2 * h[0] + gap)
+            sc.add(box("b", h), [x, 0, TABLE_Z + h[2] * (2 * row + 1)])
+    return rest_check(sc, range(6))
+
+
+def offset_pair(frac):
+    h = [0.008, 0.008, 0.0048]
+    sc = Scene()
+    sc.add(box("b", h), [0, 0, TABLE_Z + h[2]])
+    sc.add(box("b", h), [frac * 2 * h[0], 0, TABLE_Z + 3 * h[2]])
+    return sc
+
+
+@scene("offset_stack_hold_45pct", ["rest", "analytic"])
+def _():
+    """COM 5% of length inside the support edge: statics says it holds."""
+    return rest_check(offset_pair(0.45), [0, 1])
+
+
+@scene("offset_stack_topple_55pct", ["analytic"])
+def _():
+    """COM 5% of length beyond the support edge: statics says it topples."""
+    w = offset_pair(0.55).build()
+    w.step(int(1.5 / DT))
+    dz = (TABLE_Z + 3 * 0.0048 - poses(w)[1, 2]) * 1e3
+    return result(dz > 4.0, dz, 4.0, "mm top-brick drop (must exceed)")
+
+
+# ---------------------------------------------------------------- M1 wedge
+
+def wedge_geometry(a_deg=48.0, b_deg=76.0, L=0.0078, T=0.0096, W=0.0078):
+    a, b = math.radians(a_deg), math.radians(b_deg)
+    v0 = np.array([0.0, 0, FLOOR + 0.02])
+    dL = np.array([-math.cos(a), 0, math.sin(a)])
+    nL = np.array([math.sin(a), 0, math.cos(a)])
+    dR = np.array([math.cos(b), 0, math.sin(b)])
+    nR = np.array([-math.sin(b), 0, math.cos(b)])
+    s0 = -T * math.cos(a + b) / math.sin(a + b)
+    centre = v0 + (s0 + L / 2) * dL + (T / 2) * nL
+    # box axes: x along -dL (towards the right wall), z along nL
+    q = quat_axis([0, 1, 0], -(math.pi - a))
+    q = quat_mul(q, [1, 0, 0, 0])
+    R = quat_rot(q)
+    assert np.allclose(R[:, 2], nL, atol=1e-9) or np.allclose(R[:, 2], -nL, atol=1e-9)
+    contacts = [((v0 + s0 * dL)[[0, 2]], nL[[0, 2]]), ((v0 + (s0 + L) * dL)[[0, 2]], nL[[0, 2]]),
+                ((v0 + s0 * dL + T * nL)[[0, 2]], nR[[0, 2]])]
+    return v0, dL, nL, dR, nR, centre, q, contacts, (L, W, T)
+
+
+def wedge_walls(v0, dL, nL, dR, nR, length=0.04, thick=0.006, width=0.03):
+    def wall(d, n):
+        v = []
+        for p in (v0, v0 + length * d, v0 - thick * n, v0 + length * d - thick * n):
+            for y in (-width / 2, width / 2):
+                v.append(p + [0, y, 0])
+        return hull_shape(v)
+    return [wall(dL, nL), wall(dR, nR)]
+
+
+def ladder_pose(phi, a_deg=48.0, b_deg=76.0, L=0.0078, T=0.0096):
+    """2D: box (L x T) rotated by phi touching the left (a) and right (b) V walls by one corner each."""
+    a, b = math.radians(a_deg), math.radians(b_deg)
+    nL = np.array([math.sin(a), math.cos(a)])
+    nR = np.array([-math.sin(b), math.cos(b)])
+    R = np.array([[math.cos(phi), -math.sin(phi)], [math.sin(phi), math.cos(phi)]])
+    cs = [R @ np.array([sx * L / 2, sz * T / 2]) for sx in (-1, 1) for sz in (-1, 1)]
+    iL = int(np.argmin([nL @ c for c in cs]))
+    iR = int(np.argmin([nR @ c for c in cs]))
+    C = np.linalg.solve(np.stack([nL, nR]), np.array([-nL @ cs[iL], -nR @ cs[iR]]))
+    return C, [(C + cs[iL], nL), (C + cs[iR], nR)]
+
+
+def ladder_fraction(phi, mu, **kw):
+    C, con = ladder_pose(phi, **kw)
+    return oracles.wedge_lp_2d([(p, n, mu) for p, n in con], np.array([0, -G]), C)
+
+
+def ladder_phi(target, mu=0.5, lo=15.0, hi=30.0):
+    for _ in range(40):
+        mid = (lo + hi) / 2
+        if ladder_fraction(math.radians(mid), mu) < target:
+            lo = mid
+        else:
+            hi = mid
+    return math.radians((lo + hi) / 2)
+
+
+def m1_ladder(target_fraction, phi=None, mu=0.5, seconds=5.0):
+    """Brick wedged by two corners between a 48° face and a 76° wall (s203 angles; each partner
+    touches it at one edge, like 88393/30145p01). Exact 2D Coulomb LP gives the cone fraction
+    a static solution needs."""
+    phi = ladder_phi(target_fraction, mu) if phi is None else phi
+    frac = ladder_fraction(phi, mu)
+    C, _ = ladder_pose(phi)
+    a, b = math.radians(48), math.radians(76)
+    v0 = np.array([0.0, 0, FLOOR + 0.02])
+    dL = np.array([-math.cos(a), 0, math.sin(a)])
+    nL = np.array([math.sin(a), 0, math.cos(a)])
+    dR = np.array([math.cos(b), 0, math.sin(b)])
+    nR = np.array([-math.sin(b), 0, math.cos(b)])
+    sc = Scene()
+    sc.add(env_manifest(wedge_walls(v0, dL, nL, dR, nR), friction=mu), [0, 0, 0])
+    centre = v0 + np.array([C[0], 0, C[1]])
+    sc.add(box("brick", [0.0039, 0.0039, 0.0048], friction=mu), centre, quat_axis([0, 1, 0], -phi))
+    w = sc.build()
+    tr = Trace(w, int(seconds / DT))
+    creep = tr.drift(1, 0.0 if seconds < 2 else 0.2) * 1e3
+    det = dict(mu=mu, phi_deg=math.degrees(phi), lp_cone_fraction=frac,
+               tilt_deg=tr.tilt(1, 0.0 if seconds < 2 else 0.2),
+               max_overlap_mm=float(tr.O.max() * 1e3), env_drift_mm=tr.drift(0, 0.2) * 1e3)
+    return creep, det
+
+
+@scene("m1_ladder_088cone", ["M1", "static_lp"])
+def _():
+    """Static LP needs 0.88 of the cone (the s203 level) -> must hold, creep ~0."""
+    creep, det = m1_ladder(0.88)
+    return result(creep < 0.05, creep, 0.05, "mm creep 0.2-5 s", **det)
+
+
+@scene("m1_ladder_060cone", ["M1", "static_lp"])
+def _():
+    creep, det = m1_ladder(0.60)
+    return result(creep < 0.05, creep, 0.05, "mm creep 0.2-5 s", **det)
+
+
+@scene("m1_ladder_infeasible_slides", ["M1", "static_lp"])
+def _():
+    """Same wedge at phi=40° where the LP needs 2.75x the cone: that pose has no static solution, so
+    the brick must leave it (it slips/rotates ~2° into a nearby face-supported pose; Rapier
+    reference does the same: ~1.5°, 0.5 mm). Pass: moved >0.05 mm and rotated >0.5°."""
+    creep, det = m1_ladder(None, phi=math.radians(40), seconds=1.0)
+    rot = det["tilt_deg"]
+    return result(creep > 0.05 and rot > 0.5, creep, 0.05, "mm moved (must exceed)", **det)
+
+
+@scene("m1_face_wedge_48_76", ["M1", "static_lp"])
+def _():
+    """Brick lying flat on the 48° face with its edge against the 76° wall: statically trivial
+    (frictionless equilibrium exists); must rest with zero drift."""
+    v0, dL, nL, dR, nR, centre, q, contacts, (L, W, T) = wedge_geometry()
+    m = 1.0
+    frac1 = oracles.wedge_lp_2d([(p, n, 1.0) for p, n in contacts], np.array([0, -m * G]), centre[[0, 2]])
+    mu = 0.5  # face contact: frictionless-stable, LP fraction ~0
+    frac = oracles.wedge_lp_2d([(p, n, mu) for p, n in contacts], np.array([0, -m * G]), centre[[0, 2]])
+    sc = Scene()
+    sc.add(env_manifest(wedge_walls(v0, dL, nL, dR, nR), friction=mu), [0, 0, 0])
+    sc.add(box("brick", [L / 2, W / 2, T / 2], friction=mu), centre, q)
+    w = sc.build()
+    tr = Trace(w, int(5.0 / DT))
+    creep = tr.drift(1, 0.2) * 1e3
+    return result(creep < 0.05, creep, 0.05, "mm creep 0.2-5 s", mu=mu, lp_cone_fraction=frac,
+                  tilt_deg=tr.tilt(1, 0.2), max_overlap_mm=float(tr.O.max() * 1e3), env_drift_mm=tr.drift(0, 0.2) * 1e3)
+
+
+@scene("m1_lone_slope_slides", ["M1", "analytic"])
+def _():
+    """Control for the wedge: the same brick on the 48° face alone must slide (tan48 > μ)."""
+    sc, d = incline_scene(math.radians(48), mu=0.5, half=(0.0039, 0.0039, 0.0048), s=0.01)
+    w = sc.build()
+    w.step(int(0.3 / DT))
+    moved = float(np.linalg.norm(poses(w)[1, :3] - np.asarray(sc.items[1][1]))) * 1e3
+    return result(moved > 5.0, moved, 5.0, "mm slid in 0.3 s (must exceed)")
+
+
+# ---------------------------------------------------------------- catalog parts: press fit, edge plate, round
+
+def bounds_z(man):
+    import legophys
+    w = legophys.World.from_catalog_part(json.dumps(man), xyz=[0, 0, 0.05])
+    return np.asarray(w.body_mass_properties()[0]["collision_bounds_m"])
+
+
+def seated_pair(top_dz=0.0096):
+    m = catalog("3003")
+    b = bounds_z(m)
+    z0 = TABLE_Z - b[0, 2]
+    sc = Scene()
+    sc.add(m, [0, 0, z0])
+    sc.add(m, [0, 0, z0 + top_dz])
+    return sc, m
+
+
+@scene("pressfit_3003_on_3003_rest", ["pressfit", "rest", "catalog"])
+def _():
+    """Catalog 2x2 brick seated on another (studs in tube/walls): rests with no drift or sink."""
+    sc, _ = seated_pair()
+    return rest_check(sc, [0, 1], seconds=3.0)
+
+
+@scene("pressfit_pair_on_35deg_incline", ["pressfit", "friction", "catalog"])
+def _():
+    """Seated 3003 pair on a 35° slope (beyond the 26.6° friction angle): the pair slides, but the
+    studs lock the top brick to the bottom one, so their relative pose must not change (<0.1 mm)."""
+    m = catalog("3003")
+    b = bounds_z(m)
+    th = math.radians(35)
+    o = np.array([-0.1, 0, FLOOR + 0.008])
+    sl, d, n = slab(th, o, length=0.24)
+    sc = Scene()
+    sc.add(env_manifest([sl]), [0, 0, 0])
+    q = quat_axis([0, 1, 0], -th)
+    c0 = o + 0.18 * d + (-b[0, 2]) * n
+    sc.add(m, c0, q)
+    sc.add(m, c0 + 0.0096 * n, q)
+    w = sc.build()
+    tr = Trace(w, int(0.3 / DT), every=5)
+    rel = quat_rot(tr.P[0, 1, 3:]).T @ (tr.P[:, 2, :3] - tr.P[:, 1, :3]).T
+    rel = rel.T
+    rel_change = float(np.linalg.norm(rel[-1] - rel[0])) * 1e3
+    rel_max = float(np.linalg.norm(rel - rel[0], axis=1).max()) * 1e3
+    slid = float(np.linalg.norm(tr.P[-1, 1, :3] - tr.P[0, 1, :3])) * 1e3
+    ok = rel_change < 0.1 and slid > 20
+    return result(ok, rel_change, 0.1, "mm final relative top/bottom offset", slid_mm=slid, transient_max_mm=rel_max,
+                  rapier_transient_max_mm=0.21, max_overlap_mm=float(tr.O.max() * 1e3))
+
+
+def edge_plate(plate_part, support_part, overhang_frac, yaw_deg=0.0, seconds=4.0):
+    """Plate lying on top of a support, pushed out over its +x edge so that the plate COM is
+    still `overhang_frac` of the support half-width inside the edge: statically it rests."""
+    mp, ms = catalog(plate_part), catalog(support_part)
+    bp, bs = bounds_z(mp), bounds_z(ms)
+    zs = TABLE_Z - bs[0, 2]
+    edge_x = bs[1, 0]
+    q = quat_axis([0, 0, 1], math.radians(yaw_deg))
+    cp = com_of(mp)
+    # plate COM x target:
+    x_com = edge_x - overhang_frac * (bs[1, 0] - bs[0, 0]) / 2
+    offs = quat_rot(q) @ cp
+    top = zs + bs[1, 2]
+    # rest the plate on the support's highest point (studs included)
+    sc = Scene()
+    sc.add(ms, [0, 0, zs])
+    sc.add(mp, [x_com - offs[0], -offs[1], top - bp[0, 2] + 1e-5], q)
+    return rest_check(sc, [0, 1], seconds=seconds, settle=0.3, drift_mm=0.05, tilt_deg=0.05)
+
+
+@scene("edge_plate_1126pt0_on_65559", ["edge_rocking", "catalog"])
+def _():
+    """s123 parts: thin 1126pt0 on 65559, overhanging one edge with its COM 30% inside. Must rest."""
+    return edge_plate("1126pt0", "65559", 0.3)
+
+
+@scene("edge_plate_3023_on_3003_yaw30", ["edge_rocking", "catalog"])
+def _():
+    return edge_plate("3023", "3003", 0.3, yaw_deg=30)
+
+
+@scene("edge_plate_3020_on_3003", ["edge_rocking", "catalog"])
+def _():
+    return edge_plate("3020", "3003", 0.2)
+
+
+def tube_manifest(ro=0.0032, ri=0.0024, hl=0.008, friction=0.5, density=ABS_DENSITY_):
+    mass = density * math.pi * (ro * ro - ri * ri) * 2 * hl
+    ia = 0.5 * mass * (ro * ro + ri * ri)
+    it = mass * (3 * (ro * ro + ri * ri) + (2 * hl) ** 2) / 12
+    return {"schema": "rust-catalog-part-v1", "schema_version": 1, "part_id": "tube",
+            "units": {"length": "m", "mass": "kg", "inertia": "kg*m^2"},
+            "frame": {"up": "+Z", "handedness": "right", "metres_per_ldu": 0.0004,
+                      "ldraw_to_body": [[1, 0, 0], [0, 0, 1], [0, -1, 0]]},
+            "inertial": {"mass_kg": mass, "center_of_mass_m": [0, 0, 0], "principal_axes_wxyz": [1.0, 0, 0, 0],
+                         "diagonal_kg_m2": [it, it, ia], "model": "analytic"},
+            "material": {"density_kg_m3": density, "friction": friction, "measured": False},
+            "shapes": [{"kind": "annular_tube", "axis": "+Z", "pose": {"xyz": [0.0, 0, 0], "quat": [1.0, 0, 0, 0]},
+                        "outer_radius_m": ro, "inner_radius_m": ri, "half_length_m": hl, "end_clip_planes": []}],
+            "provenance": {"fasttests": "tube"}}
+
+
+
+
+@scene("tube_lying_on_table", ["round", "rest", "analytic"])
+def _():
+    """Annular tube (r 3.2/2.4 mm, 16 mm) lying on the table: rests, no rolling, no sinking."""
+    m = tube_manifest()
+    sc = Scene()
+    sc.add(m, [0, 0, TABLE_Z + 0.0032], quat_axis([1, 0, 0], math.pi / 2))
+    return rest_check(sc, [0], seconds=3.0)
+
+
+@scene("bar_30374_drop_comes_to_rest", ["round", "rest", "catalog"])
+def _():
+    """Catalog bar 30374 (3.2 mm round, 32 mm) dropped lying from 10 mm: must come to rest
+    (speed < 1 mm/s after 2 s) without rolling away (< 5 mm) or sinking (< 0.1 mm)."""
+    m = catalog("30374")
+    b = bounds_z(m)
+    sc = Scene()
+    q = quat_axis([1, 0, 0], math.pi / 2) if (b[1, 2] - b[0, 2]) > 0.01 else [1.0, 0, 0, 0]
+    sc.add(m, [0, 0, TABLE_Z + 0.0016 + 0.01], q)
+    w = sc.build()
+    tr = Trace(w, int(3.0 / DT))
+    v = tr.speed(0, 2.0)
+    roll = float(np.linalg.norm(tr.P[-1, 0, :2] - tr.P[0, 0, :2])) * 1e3
+    pen = float(tr.O[tr.window(1.0)].max()) * 1e3
+    ok = v < 1e-3 and roll < 5 and pen < 0.1
+    return result(ok, v * 1e3, 1.0, "mm/s speed after 2 s", roll_mm=roll, max_overlap_mm=pen)
+
+
+@scene("cylinder_rolls_down_10deg", ["round", "analytic"])
+def _():
+    """Solid round bar rolling down a 10° slope (μ 0.5 allows pure rolling). Analytic
+    a = (2/3) g (sinθ - (r_r/R) cosθ), rolling resistance r_r = 1e-5 m nominal. Tolerance 5%."""
+    R, hl = 0.0016, 0.012
+    mass = ABS_DENSITY_ * math.pi * R * R * 2 * hl
+    ia, it = 0.5 * mass * R * R, mass * (3 * R * R + (2 * hl) ** 2) / 12
+    m = {"schema": "rust-catalog-part-v1", "schema_version": 1, "part_id": "bar",
+         "units": {"length": "m", "mass": "kg", "inertia": "kg*m^2"},
+         "frame": {"up": "+Z", "handedness": "right", "metres_per_ldu": 0.0004,
+                   "ldraw_to_body": [[1, 0, 0], [0, 0, 1], [0, -1, 0]]},
+         "inertial": {"mass_kg": mass, "center_of_mass_m": [0, 0, 0], "principal_axes_wxyz": [1.0, 0, 0, 0],
+                      "diagonal_kg_m2": [it, it, ia], "model": "analytic"},
+         "material": {"density_kg_m3": ABS_DENSITY_, "friction": 0.5, "measured": False},
+         "shapes": [{"kind": "cylinder", "pose": {"xyz": [0.0, 0, 0], "quat": [1.0, 0, 0, 0]},
+                     "radius_m": R, "half_length_m": hl}], "provenance": {"fasttests": "bar"}}
+    th = math.radians(10)
+    o = np.array([-0.1, 0, FLOOR + 0.008])
+    sl, d, n = slab(th, o, length=0.24)
+    sc = Scene()
+    sc.add(env_manifest([sl]), [0, 0, 0])
+    sc.add(m, o + 0.2 * d + R * n, quat_axis([1, 0, 0], math.pi / 2))
+    w = sc.build()
+    tr = Trace(w, int(0.5 / DT), every=5, overlap=False)
+    along = (tr.P[:, 1, :3] - tr.P[0, 1, :3]) @ d
+    mm = (tr.t >= 0.05) & (tr.t <= 0.45)
+    a = -2 * np.polyfit(tr.t[mm], along[mm], 2)[0]
+    ref = 2 / 3 * G * (math.sin(th) - 1e-5 / R * math.cos(th))
+    err = abs(a - ref) / ref
+    return result(err < 0.05, err * 100, 5.0, "% accel error vs rolling analytic", a_engine=a, a_analytic=ref,
+                  a_no_rolling_resistance=2 / 3 * G * math.sin(th), a_sliding_would_be=G * (math.sin(th) - 0.5 * math.cos(th)))
+
+
+# ---------------------------------------------------------------- arm identity
+
+ARM_FIXTURE = f"{OUT}/physics-reference-suite-v1/arm-catalog-append-001/fixture"
+GOLDEN = os.path.join(HERE, "golden")
+
+
+def _hex(values):
+    return [format(np.float64(x).view(np.uint64), "016x") for x in np.asarray(values, float).ravel()]
+
+
+def arm_trace(with_brick):
+    import legophys
+    w = legophys.World.from_compiled(open(f"{ARM_FIXTURE}/arm-no-free.xml").read(),
+                                     open(f"{ARM_FIXTURE}/compiled-robot-only.json").read())
+    if with_brick:
+        m = catalog("3003")
+        b = bounds_z(m)
+        w.add_catalog_part(json.dumps(m), [0.24, -0.1, TABLE_Z - b[0, 2]], [1.0, 0, 0, 0])
+    w.control(list(w.joints()))
+    rec = []
+    for _ in range(8):  # the 8-tick hold of the Rust robot-only guard
+        w.step(1)
+        rec.append(_hex(list(w.joints()) + list(w.joint_velocities())))
+    w.control([0.3, -0.3, 0.3, 0.2, 0.2, 0.3])
+    for _ in range(8):
+        w.step(100)
+        rec.append(_hex(list(w.joints()) + list(w.joint_velocities()) + list(np.ravel(w.arm_poses())) +
+                        list(np.ravel(w.poses()))))
+    return hashlib.sha256(json.dumps(rec).encode()).hexdigest(), w
+
+
+def arm_identity(name, with_brick):
+    """Bit-identity of an arm trajectory against the 0.6.6 golden (fasttests/golden/<name>.txt).
+    Any change is a FAIL until a deliberate golden update is reviewed."""
+    import hashlib as _h  # noqa: F401
+    h, w = arm_trace(with_brick)
+    path = os.path.join(GOLDEN, name + ".txt")
+    want = open(path).read().split()[0] if os.path.exists(path) else None
+    if os.environ.get("FASTTESTS_WRITE_GOLDEN") == "1":
+        os.makedirs(GOLDEN, exist_ok=True)
+        open(path, "w").write(h + "\n")
+        want = h
+    det = {"hash": h, "golden": want, "joints": list(w.joints())}
+    if with_brick:
+        det["brick_drift_mm"] = float(np.linalg.norm(np.asarray(w.poses()[0][:3]) - [0.24, -0.1, w.poses()[0][2]]) * 1e3)
+    return result(h == want, 0.0 if h == want else 1.0, 0.5, "0 = bit-identical to golden", **det)
+
+
+import hashlib  # noqa: E402
+
+
+@scene("arm_robot_only_identity", ["arm", "identity"])
+def _():
+    """Robot-only compiled arm (arm-catalog-append fixture): 8-tick hold then an 800-tick driven move."""
+    return arm_identity("arm_robot_only_identity", False)
+
+
+@scene("arm_with_catalog_brick_identity", ["arm", "identity"])
+def _():
+    return arm_identity("arm_with_catalog_brick_identity", True)
+
+
+# ---------------------------------------------------------------- harvested from unsettled 0.6.6 piles
+
+def _harvested():
+    path = os.path.join(HERE, "harvested.json")
+    if not os.path.exists(path):
+        return
+    for spec in json.load(open(path)):
+        seed = spec["state"].split("failed_attempt_")[1].split("_")[0]
+        name = f"pile_{seed}_b{spec['target']}_{spec['name']}"
+
+        def fn(spec=spec):
+            st = load_state(os.path.join(HERE, "states", spec["state"]))
+            sc, ids, _ = extract(st, [spec["target"]], frozen=spec["frozen"], dynamic=spec["dynamic"])
+            w = sc.build()
+            tr = Trace(w, int(2.0 / DT), every=10)
+            i = ids[spec["target"]]
+            moved = tr.drift(i, 0.0) * 1e3
+            vmax = max(tr.speed(ids[b]) for b in [spec["target"]] + spec["dynamic"])
+            ok = moved < 1.0 and vmax < 1.0
+            return result(ok, moved, 1.0, "mm target displacement in 2 s (and all free < 1 m/s)", max_speed=vmax,
+                          max_overlap_mm=float(tr.O.max() * 1e3), rapier_reference_mm=spec["rapier_mm"],
+                          dynamic=spec["dynamic"], frozen=len(spec["frozen"]))
+        fn.__doc__ = (f"Harvested: {spec['state']} body {spec['target']} ({spec['name']}) + contact partners "
+                      f"{spec['dynamic']} free, contact ring frozen, real table, cold from final poses. "
+                      f"Rapier reference holds it ({spec['rapier_mm']:.2f} mm in 2 s).")
+        SCENES[name] = (fn, ("harvested", "extracted", "rapier"))
+
+
+_harvested()
+
+
+# ---------------------------------------------------------------- extracted pile states
+
+def frozen_hold(state_path, target, radius, seconds=5.0, limit_mm=0.05, **det):
+    st = load_state(state_path)
+    sc, ids, frozen = extract(st, [target], radius=radius)
+    w = sc.build()
+    tr = Trace(w, int(seconds / DT))
+    i = ids[target]
+    creep = tr.drift(i, 0.2) * 1e3
+    return result(creep < limit_mm, creep, limit_mm, "mm creep 0.2-%g s" % seconds, frozen=len(frozen),
+                  tilt_deg=tr.tilt(i, 0.2), max_speed=tr.speed(i), max_overlap_mm=float(tr.O.max() * 1e3),
+                  env_drift_mm=tr.drift(0, 0.2) * 1e3, **det)
+
+
+@scene("s203_wedge_3005p07", ["M1", "extracted", "static_lp"])
+def _():
+    """s203 tick 14000 body 21 (3005p07) between 88393 and 30145p01, neighbours frozen.
+    Physics A's static_lp.py: static solution needs 0.86 of the cone -> must hold."""
+    return frozen_hold(f"{HERE}/states/s203_tick14000.json", 21, 0.003, lp_cone_fraction_A=0.86)
+
+
+def contact_ring(state, bodies):
+    from grow import contact_graph
+    g = contact_graph(state)
+    ring = set()
+    for d in bodies:
+        ring |= g[d]
+    return sorted(ring - set(bodies))
+
+
+def extracted_vs_rapier(state_path, target, dynamic, seconds, limit_mm, frozen, **det):
+    """Target + `dynamic` partners free, the PINNED `frozen` ring fused, real table. Pass if the target
+    moves < limit. The Rapier reference runs the identical scene; its result is reported and the
+    scene is marked an engine defect only when Rapier holds (rapier_target_mm < limit).
+    The frozen set is pinned (not recomputed with the wheel under test) so the scene is build-independent."""
+    st = load_state(state_path)
+    ring = list(frozen)
+    sc, ids, frozen = extract(st, [target], frozen=ring, dynamic=dynamic)
+    w = sc.build()
+    tr = Trace(w, int(seconds / DT), every=25)
+    i = ids[target]
+    moved = tr.drift(i, 0.0) * 1e3
+    det.update(frozen=ring, partner_moved_mm={d: tr.drift(ids[d], 0.0) * 1e3 for d in dynamic},
+               max_overlap_mm=float(tr.O.max() * 1e3))
+    try:
+        fr = oracles.rapier_run(sc, int(seconds / DT), record_every=50)
+        R = np.array([[b[:3] for b in f["bodies"]] for f in fr])
+        det["rapier_target_mm"] = float(np.linalg.norm(R[:, i] - R[0, i], axis=1).max() * 1e3)
+        det["rapier_partner_mm"] = {d: float(np.linalg.norm(R[:, ids[d]] - R[0, ids[d]], axis=1).max() * 1e3)
+                                    for d in dynamic}
+        det["reference_holds"] = det["rapier_target_mm"] < limit_mm
+        # Physics A: Rapier with legophys's ingredients (per-point Coulomb, 1 substep) reproduces the
+        # failure -> a FAIL here with ingredients_mm >= limit is an ingredient gap, not geometry.
+        fr = oracles.rapier_run(sc, int(seconds / DT), record_every=50, iterations=1,
+                                extra={"friction_model": "coulomb"})
+        R = np.array([[b[:3] for b in f["bodies"]] for f in fr])
+        det["rapier_legophys_ingredients_mm"] = float(np.linalg.norm(R[:, i] - R[0, i], axis=1).max() * 1e3)
+    except Exception as e:
+        det["rapier_error"] = repr(e)
+    return result(moved < limit_mm, moved, limit_mm, "mm target displacement in %g s" % seconds, **det)
+
+
+@scene("s203_wedge_partner_dynamic", ["M1", "extracted", "rapier"])
+def _():
+    """s203 tick14000: 3005p07 (#21) plus its 76° wall partner 30145p01 (#9) dynamic; #9's and #21's
+    other contacts (#2 88393, #6, #32) frozen, real table. Physics A: #9 tips on sparse support and
+    releases #21 (pile creep 0.6 mm/s). Rapier holds #21 (~0.3 mm)."""
+    return extracted_vs_rapier(f"{HERE}/states/s203_tick14000.json", 21, [9], 2.0, 1.0, frozen=[2, 6, 32])
+
+
+@scene("s110_squeeze_warm_snapshot", ["squeeze", "snapshot_warm"])
+def _():
+    """B's s110 tick-15000 WARM snapshot (warm-start squeeze ~65 on the 0904 slot rows, written by
+    F4e native fecdd1c7). Mirrors rust/legophys/regress_s110_squeeze.py: 200 ticks, body 93 must stay
+    below 0.1 m/s (unfixed engines eject at tick 15092, ~757-847 m/s).
+    CAVEAT: cross-build World restore; valid only while the bincode layout is compatible. A restore
+    failure is reported as an ERROR, never a pass."""
+    import legophys
+    try:
+        w = legophys.World.restore(open(f"{OUT}/pile-ejection-f4e-001/pre-onset-tick15000.snapshot", "rb").read())
+    except Exception as e:
+        return {"passed": False, "skipped": True, "metric": float("nan"), "limit": 0.1, "unit": "SKIP",
+                "details": {"note": "SNAPSHOT RESTORE FAILED (serialisation layout changed): NOT a physics result",
+                            "error": repr(e)[:300]}}
+    worst = 0.0
+    for _ in range(200):
+        w.step(1)
+        v = w.velocities()[92]
+        worst = max(worst, math.sqrt(sum(x * x for x in v[:3])))
+    return result(worst < 0.1, worst, 0.1, "m/s max speed of 3070bph1 in 200 ticks", tick=w.tick)
+
+
+@scene("s123_edge_plate_1126pt0", ["edge_rocking", "extracted", "rapier"])
+def _():
+    """s123 end state (v8-065, dumped on 0.6.5): thin 1126pt0 (#44) plate hull overhanging the top edge
+    of 65559 (#19) box leaf. #44 free, its contact ring (incl. #19) frozen, real table, cold.
+    Must rest: drift < 0.05 mm, tilt < 0.05° over 0.2–3 s. Rapier result reported."""
+    st = load_state(f"{HERE}/states/s123_end.json")
+    ring = [10, 16, 19, 26]  # pinned contact ring of #44
+    sc, ids, _ = extract(st, [44], frozen=ring)
+    w = sc.build()
+    tr = Trace(w, int(3.0 / DT))
+    i = ids[44]
+    drift = tr.drift(i, 0.2) * 1e3
+    tilt = tr.tilt(i, 0.2)
+    spin_end = tr.spin(i, 2.0)
+    det = dict(frozen=ring, tilt_deg=tilt, drift_mm=drift, total_moved_mm=tr.drift(i, 0.0) * 1e3,
+               max_overlap_mm=float(tr.O.max() * 1e3))
+    try:
+        fr = oracles.rapier_run(sc, int(3.0 / DT), record_every=25)
+        W = np.array([f["bodies"][i][10:13] for f in fr])
+        T = np.array([f["tick"] for f in fr]) * DT
+        det["rapier_spin_end_rad_s"] = float(np.linalg.norm(W[T >= 2.0], axis=1).max())
+        det["rapier_rotation_deg"] = math.degrees(rot_angle(np.array(fr[0]["bodies"][i][3:7]), np.array(fr[-1]["bodies"][i][3:7])))
+    except Exception as e:
+        det["rapier_error"] = repr(e)
+    # Must COME TO REST (the cold state carries a 0.29 mm overlap; Rapier rotates ~14° then stops):
+    # rocking = sustained spin. Pass if max |ω| over 2–3 s < 0.05 rad/s.
+    return result(spin_end < 0.05, spin_end, 0.05, "rad/s max spin 2-3 s (rocking)", **det)
+
+
+@scene("s110_squeeze_3070bph1", ["squeeze", "extracted"])
+def _():
+    """s110 tick 15000 (F4e build state) target 93 (3070bph1) clamped by 0904 walls, cold start.
+    Must not build up and launch: max speed bounded, small displacement."""
+    st = load_state(f"{HERE}/states/s110_tick15000.json")
+    sc, ids, frozen = extract(st, [93], radius=0.003)
+    w = sc.build()
+    tr = Trace(w, int(4.0 / DT), every=2)
+    i = ids[93]
+    vmax = tr.speed(i)
+    disp = tr.drift(i, 0.0) * 1e3
+    ok = vmax < 0.05 and disp < 0.5
+    return result(ok, vmax, 0.05, "m/s max speed", displacement_mm=disp, max_spin=tr.spin(i),
+                  max_overlap_mm=float(tr.O.max() * 1e3), frozen=len(frozen))

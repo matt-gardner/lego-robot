@@ -1,0 +1,16 @@
+[package]
+name = "fasttests-oracle-rapier"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Test-only reference engine (Rapier, f64) for the legophys fast test suite. Never a dynamics fallback."
+
+[workspace]
+
+[dependencies]
+rapier3d-f64 = "=0.29.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+debug = false
