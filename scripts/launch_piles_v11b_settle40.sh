@@ -11,3 +11,4 @@ nice -n 10 $PY scripts/run_piles_parallel.py --python $PY --workers "${WORKERS:-
   --status "paired settle-40 arm of v11; legophys 0.6.7 (native 3f3901f3c0c9, metadata 0.6.6); list-v23 admitted on 0.6.6"
 $PY scripts/apply_hard_motion_gate.py $OUT
 $PY scripts/ejection_gate.py $OUT
+$PY scripts/post_accept_gate.py $OUT
