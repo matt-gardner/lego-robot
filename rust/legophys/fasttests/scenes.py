@@ -1,0 +1,462 @@
+"""Fast legophys scenes. Each scene(ctx) returns a result dict:
+  {"passed": bool, "metric": float, "limit": float, "unit": str, "details": {...}}
+Registry order is the report order. Tolerances are justified in SCENES.md.
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+
+import numpy as np
+
+from frozen import box_shape, env_manifest, extract, hull_shape, load_state, transformed_shapes
+from lp_scene import (DT, G, TABLE_Z, Scene, box, com_of, max_overlap, poses, quat_axis, quat_mul,
+                      quat_rot, rot_angle, vels)
+import oracles
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = "/mnt/dockyard/lego-robot-data/outputs"
+CATALOG = f"{OUT}/rust-catalog-v2/pile-eligible-277/manifests-by-hash"
+FLOOR = TABLE_Z + 0.003  # top of the frozen-env base plate
+SCENES = {}
+
+
+def scene(name, tags=()):
+    def deco(fn):
+        SCENES[name] = (fn, tuple(tags))
+        return fn
+    return deco
+
+
+def catalog(part):
+    d = f"{CATALOG}/{part}"
+    return json.load(open(f"{d}/{sorted(os.listdir(d))[0]}"))
+
+
+def result(passed, metric, limit, unit, **details):
+    return {"passed": bool(passed), "metric": float(metric), "limit": float(limit), "unit": unit, "details": details}
+
+
+class Trace:
+    """Step a world and sample poses / velocities / overlap every `every` ticks."""
+
+    def __init__(self, w, ticks, every=10, overlap=True):
+        self.t, self.P, self.V, self.O = [], [], [], []
+        self.sample(w, overlap)
+        for _ in range(ticks // every):
+            w.step(every)
+            self.sample(w, overlap)
+        self.t, self.P, self.V, self.O = map(np.asarray, (self.t, self.P, self.V, self.O))
+
+    def sample(self, w, overlap):
+        self.t.append(w.time)
+        self.P.append(poses(w))
+        self.V.append(vels(w))
+        self.O.append(max_overlap(w) if overlap else 0.0)
+
+    def window(self, t0):
+        return self.t >= t0 - 1e-9
+
+    def drift(self, i, t0):
+        m = self.window(t0)
+        p = self.P[m, i, :3]
+        return float(np.linalg.norm(p - p[0], axis=1).max())
+
+    def tilt(self, i, t0):
+        m = self.window(t0)
+        q = self.P[m, i, 3:]
+        return float(max(math.degrees(rot_angle(q[0], qq)) for qq in q))
+
+    def speed(self, i, t0=0.0):
+        m = self.window(t0)
+        return float(np.linalg.norm(self.V[m, i, :3], axis=1).max())
+
+    def spin(self, i, t0=0.0):
+        m = self.window(t0)
+        return float(np.linalg.norm(self.V[m, i, 3:], axis=1).max())
+
+
+# ---------------------------------------------------------------- geometry builders
+
+def slab(theta, origin, length=0.06, thick=0.006, width=0.04):
+    """Convex slab whose upper surface starts at `origin` and rises at angle theta along +x."""
+    d = np.array([math.cos(theta), 0, math.sin(theta)])
+    n = np.array([-math.sin(theta), 0, math.cos(theta)])
+    o = np.asarray(origin, float)
+    v = []
+    for a in (o, o + length * d, o - thick * n, o + length * d - thick * n):
+        for y in (-width / 2, width / 2):
+            v.append(a + [0, y, 0])
+    return hull_shape(v), d, n
+
+
+def on_surface(o, d, n, s, half, theta):
+    """Pose of a box (half extents along d, y, n) lying flat at arc length s on a slab surface."""
+    c = np.asarray(o) + s * d + half[2] * n
+    return c, quat_axis([0, 1, 0], -theta)
+
+
+def incline_scene(theta, mu=0.5, half=(0.004, 0.004, 0.004), s=0.03, length=0.06):
+    o = np.array([-0.1, 0, FLOOR + 0.008])
+    sl, d, n = slab(theta, o, length=length)
+    sc = Scene()
+    sc.add(env_manifest([sl], friction=mu), [0, 0, 0])
+    c, q = on_surface(o, d, n, s, half, theta)
+    sc.add(box("cube", list(half), friction=mu), c, q)
+    return sc, d
+
+
+def incline_stick(theta, limit_mm=0.05):
+    sc, d = incline_scene(theta)
+    w = sc.build()
+    tr = Trace(w, int(3.2 / DT))
+    m = tr.window(0.2)
+    along = (tr.P[m, 1, :3] - tr.P[m, 1, :3][0]) @ d
+    creep = float(np.abs(along).max()) * 1e3
+    return result(creep < limit_mm, creep, limit_mm, "mm creep 0.2-3.2 s",
+                  cone_fraction=math.tan(theta) / 0.5, env_drift_mm=tr.drift(0, 0.2) * 1e3,
+                  max_overlap_mm=float(tr.O.max() * 1e3))
+
+
+@scene("incline_stick_20deg", ["friction", "analytic"])
+def _():
+    """Cube μ=0.5 on 20° slope (cone fraction 0.73): Coulomb says it sticks."""
+    return incline_stick(math.radians(20))
+
+
+@scene("incline_stick_088cone", ["friction", "analytic", "M1"])
+def _():
+    """Cube on slope needing 0.88 of the cone (the M1 utilisation level): must stick."""
+    return incline_stick(math.atan(0.88 * 0.5))
+
+
+@scene("incline_stick_095cone", ["friction", "analytic", "M1"])
+def _():
+    """Cube on slope needing 0.95 of the cone: must stick."""
+    return incline_stick(math.atan(0.95 * 0.5))
+
+
+def incline_slide(theta, tol):
+    sc, d = incline_scene(theta, s=0.2, length=0.24)
+    w = sc.build()
+    tr = Trace(w, int(0.5 / DT), every=5, overlap=False)
+    m = (tr.t >= 0.05) & (tr.t <= 0.45)
+    along = (tr.P[:, 1, :3] - tr.P[0, 1, :3]) @ d
+    a_fit = 2 * np.polyfit(tr.t[m], along[m], 2)[0]
+    a_ref = -G * (math.sin(theta) - 0.5 * math.cos(theta))
+    err = abs(a_fit - a_ref) / abs(a_ref)
+    det = {"a_engine": a_fit, "a_analytic": a_ref}
+    try:
+        fr = oracles.rapier_run(sc, int(0.5 / DT), record_every=5)
+        t = np.array([f["tick"] for f in fr]) * DT
+        p = np.array([f["bodies"][1][:3] for f in fr])
+        mm = (t >= 0.05) & (t <= 0.45)
+        det["a_rapier"] = float(2 * np.polyfit(t[mm], (p[mm] - p[0]) @ d, 2)[0])
+        det["rapier_rel_err"] = abs(det["a_rapier"] - a_ref) / abs(a_ref)
+    except Exception as e:  # oracle missing is reported, never a pass
+        det["rapier_error"] = repr(e)
+    return result(err < tol, err * 100, tol * 100, "% accel error vs g(sinθ-μcosθ)", **det)
+
+
+@scene("incline_slide_35deg", ["friction", "analytic", "rapier"])
+def _():
+    return incline_slide(math.radians(35), 0.03)
+
+
+@scene("incline_slide_30deg", ["friction", "analytic", "rapier"])
+def _():
+    return incline_slide(math.radians(30), 0.05)
+
+
+# ---------------------------------------------------------------- drop / restitution
+
+@scene("drop_cube_50mm", ["contact", "analytic"])
+def _():
+    h = 0.004
+    drop = 0.05
+    sc = Scene()
+    sc.add(box("cube", [h, h, h]), [0, 0, TABLE_Z + h + drop])
+    w = sc.build()
+    z = []
+    for _ in range(400):
+        w.step(1)
+        z.append(poses(w)[0, 2] - TABLE_Z - h)
+    z = np.array(z)
+    hit = int(np.argmax(z <= 1e-5)) + 1
+    ref = math.sqrt(2 * drop / G) / DT
+    rebound = float(z[hit:].max()) * 1e3
+    rest_pen = float(-z[-1]) * 1e3
+    ok = abs(hit - ref) <= 1.5 and rebound < 0.05 and rest_pen < 0.02
+    return result(ok, abs(hit - ref), 1.5, "ticks first-contact error", contact_tick=hit, analytic_tick=ref,
+                  rebound_mm=rebound, rest_penetration_mm=rest_pen)
+
+
+def plate_on_plate(tilt_deg, drop=0.1):
+    hp = [0.016, 0.008, 0.0016]
+    sc = Scene()
+    sc.add(box("plate", hp), [0, 0, TABLE_Z + hp[2]])
+    q = quat_axis([1, 0.3, 0], math.radians(tilt_deg))
+    sc.add(box("plate", hp), [0.002, 0.001, TABLE_Z + 3 * hp[2] + drop + 0.016], q)
+    w = sc.build()
+    tr = Trace(w, int(0.6 / DT), every=1)
+    above = tr.P[-1, 1, 2] - tr.P[-1, 0, 2]
+    pen = float(tr.O.max()) * 1e3
+    ok = pen < 0.3 and above > 0.002
+    return result(ok, pen, 0.3, "mm max overlap during impact", final_height_above_mm=above * 1e3,
+                  impact_speed=math.sqrt(2 * G * (drop + 0.016)))
+
+
+@scene("thin_plate_drop_flat", ["penetration"])
+def _():
+    return plate_on_plate(0.0)
+
+
+@scene("thin_plate_drop_edge45", ["penetration"])
+def _():
+    return plate_on_plate(45.0)
+
+
+@scene("thin_plate_drop_corner", ["penetration"])
+def _():
+    return plate_on_plate(70.0, drop=0.15)
+
+
+# ---------------------------------------------------------------- stacks
+
+def rest_check(sc, free, seconds=5.0, settle=0.1, drift_mm=0.05, tilt_deg=0.05):
+    w = sc.build()
+    tr = Trace(w, int(seconds / DT))
+    drift = max(tr.drift(i, settle) for i in free) * 1e3
+    tilt = max(tr.tilt(i, settle) for i in free)
+    pen = float(tr.O[tr.window(settle)].max()) * 1e3
+    vend = max(tr.speed(i, seconds - 0.5) for i in free)
+    ok = drift < drift_mm and tilt < tilt_deg and pen < 0.1 and vend < 1e-3
+    return result(ok, drift, drift_mm, "mm max drift", tilt_deg=tilt, max_overlap_mm=pen, end_speed=vend)
+
+
+@scene("stack_3", ["rest", "analytic"])
+def _():
+    h = [0.008, 0.008, 0.0048]
+    sc = Scene()
+    for i in range(3):
+        sc.add(box("b", h), [0, 0, TABLE_Z + h[2] * (2 * i + 1)])
+    return rest_check(sc, range(3))
+
+
+@scene("stack_10", ["rest", "analytic"])
+def _():
+    h = [0.008, 0.008, 0.0048]
+    sc = Scene()
+    for i in range(10):
+        sc.add(box("b", h), [0, 0, TABLE_Z + h[2] * (2 * i + 1)])
+    return rest_check(sc, range(10))
+
+
+@scene("pyramid_3_2_1", ["rest", "analytic"])
+def _():
+    h = [0.008, 0.008, 0.0048]
+    sc = Scene()
+    gap = 0.0002
+    for row, n in enumerate((3, 2, 1)):
+        for k in range(n):
+            x = (k - (n - 1) / 2) * (2 * h[0] + gap)
+            sc.add(box("b", h), [x, 0, TABLE_Z + h[2] * (2 * row + 1)])
+    return rest_check(sc, range(6))
+
+
+def offset_pair(frac):
+    h = [0.008, 0.008, 0.0048]
+    sc = Scene()
+    sc.add(box("b", h), [0, 0, TABLE_Z + h[2]])
+    sc.add(box("b", h), [frac * 2 * h[0], 0, TABLE_Z + 3 * h[2]])
+    return sc
+
+
+@scene("offset_stack_hold_45pct", ["rest", "analytic"])
+def _():
+    """COM 5% of length inside the support edge: statics says it holds."""
+    return rest_check(offset_pair(0.45), [0, 1])
+
+
+@scene("offset_stack_topple_55pct", ["analytic"])
+def _():
+    """COM 5% of length beyond the support edge: statics says it topples."""
+    w = offset_pair(0.55).build()
+    w.step(int(1.5 / DT))
+    dz = (TABLE_Z + 3 * 0.0048 - poses(w)[1, 2]) * 1e3
+    return result(dz > 4.0, dz, 4.0, "mm top-brick drop (must exceed)")
+
+
+# ---------------------------------------------------------------- M1 wedge
+
+def wedge_geometry(a_deg=48.0, b_deg=76.0, L=0.0078, T=0.0096, W=0.0078):
+    a, b = math.radians(a_deg), math.radians(b_deg)
+    v0 = np.array([0.0, 0, FLOOR + 0.02])
+    dL = np.array([-math.cos(a), 0, math.sin(a)])
+    nL = np.array([math.sin(a), 0, math.cos(a)])
+    dR = np.array([math.cos(b), 0, math.sin(b)])
+    nR = np.array([-math.sin(b), 0, math.cos(b)])
+    s0 = -T * math.cos(a + b) / math.sin(a + b)
+    centre = v0 + (s0 + L / 2) * dL + (T / 2) * nL
+    # box axes: x along -dL (towards the right wall), z along nL
+    q = quat_axis([0, 1, 0], -(math.pi - a))
+    q = quat_mul(q, [1, 0, 0, 0])
+    R = quat_rot(q)
+    assert np.allclose(R[:, 2], nL, atol=1e-9) or np.allclose(R[:, 2], -nL, atol=1e-9)
+    contacts = [((v0 + s0 * dL)[[0, 2]], nL[[0, 2]]), ((v0 + (s0 + L) * dL)[[0, 2]], nL[[0, 2]]),
+                ((v0 + s0 * dL + T * nL)[[0, 2]], nR[[0, 2]])]
+    return v0, dL, nL, dR, nR, centre, q, contacts, (L, W, T)
+
+
+def wedge_walls(v0, dL, nL, dR, nR, length=0.04, thick=0.006, width=0.03):
+    def wall(d, n):
+        v = []
+        for p in (v0, v0 + length * d, v0 - thick * n, v0 + length * d - thick * n):
+            for y in (-width / 2, width / 2):
+                v.append(p + [0, y, 0])
+        return hull_shape(v)
+    return [wall(dL, nL), wall(dR, nR)]
+
+
+def ladder_pose(phi, a_deg=48.0, b_deg=76.0, L=0.0078, T=0.0096):
+    """2D: box (L x T) rotated by phi touching the left (a) and right (b) V walls by one corner each."""
+    a, b = math.radians(a_deg), math.radians(b_deg)
+    nL = np.array([math.sin(a), math.cos(a)])
+    nR = np.array([-math.sin(b), math.cos(b)])
+    R = np.array([[math.cos(phi), -math.sin(phi)], [math.sin(phi), math.cos(phi)]])
+    cs = [R @ np.array([sx * L / 2, sz * T / 2]) for sx in (-1, 1) for sz in (-1, 1)]
+    iL = int(np.argmin([nL @ c for c in cs]))
+    iR = int(np.argmin([nR @ c for c in cs]))
+    C = np.linalg.solve(np.stack([nL, nR]), np.array([-nL @ cs[iL], -nR @ cs[iR]]))
+    return C, [(C + cs[iL], nL), (C + cs[iR], nR)]
+
+
+def ladder_fraction(phi, mu, **kw):
+    C, con = ladder_pose(phi, **kw)
+    return oracles.wedge_lp_2d([(p, n, mu) for p, n in con], np.array([0, -G]), C)
+
+
+def ladder_phi(target, mu=0.5, lo=15.0, hi=30.0):
+    for _ in range(40):
+        mid = (lo + hi) / 2
+        if ladder_fraction(math.radians(mid), mu) < target:
+            lo = mid
+        else:
+            hi = mid
+    return math.radians((lo + hi) / 2)
+
+
+def m1_ladder(target_fraction, phi=None, mu=0.5, seconds=5.0):
+    """Brick wedged by two corners between a 48° face and a 76° wall (s203 angles; each partner
+    touches it at one edge, like 88393/30145p01). Exact 2D Coulomb LP gives the cone fraction
+    a static solution needs."""
+    phi = ladder_phi(target_fraction, mu) if phi is None else phi
+    frac = ladder_fraction(phi, mu)
+    C, _ = ladder_pose(phi)
+    a, b = math.radians(48), math.radians(76)
+    v0 = np.array([0.0, 0, FLOOR + 0.02])
+    dL = np.array([-math.cos(a), 0, math.sin(a)])
+    nL = np.array([math.sin(a), 0, math.cos(a)])
+    dR = np.array([math.cos(b), 0, math.sin(b)])
+    nR = np.array([-math.sin(b), 0, math.cos(b)])
+    sc = Scene()
+    sc.add(env_manifest(wedge_walls(v0, dL, nL, dR, nR), friction=mu), [0, 0, 0])
+    centre = v0 + np.array([C[0], 0, C[1]])
+    sc.add(box("brick", [0.0039, 0.0039, 0.0048], friction=mu), centre, quat_axis([0, 1, 0], -phi))
+    w = sc.build()
+    tr = Trace(w, int(seconds / DT))
+    creep = tr.drift(1, 0.0 if seconds < 2 else 0.2) * 1e3
+    det = dict(mu=mu, phi_deg=math.degrees(phi), lp_cone_fraction=frac,
+               tilt_deg=tr.tilt(1, 0.0 if seconds < 2 else 0.2),
+               max_overlap_mm=float(tr.O.max() * 1e3), env_drift_mm=tr.drift(0, 0.2) * 1e3)
+    return creep, det
+
+
+@scene("m1_ladder_088cone", ["M1", "static_lp"])
+def _():
+    """Static LP needs 0.88 of the cone (the s203 level) -> must hold, creep ~0."""
+    creep, det = m1_ladder(0.88)
+    return result(creep < 0.05, creep, 0.05, "mm creep 0.2-5 s", **det)
+
+
+@scene("m1_ladder_060cone", ["M1", "static_lp"])
+def _():
+    creep, det = m1_ladder(0.60)
+    return result(creep < 0.05, creep, 0.05, "mm creep 0.2-5 s", **det)
+
+
+@scene("m1_ladder_infeasible_slides", ["M1", "static_lp"])
+def _():
+    """Same wedge at phi=40° where the LP needs 2.75x the cone: that pose has no static solution, so
+    the brick must leave it (it slips/rotates ~2° into a nearby face-supported pose; Rapier
+    reference does the same: ~1.5°, 0.5 mm). Pass: moved >0.05 mm and rotated >0.5°."""
+    creep, det = m1_ladder(None, phi=math.radians(40), seconds=1.0)
+    rot = det["tilt_deg"]
+    return result(creep > 0.05 and rot > 0.5, creep, 0.05, "mm moved (must exceed)", **det)
+
+
+@scene("m1_face_wedge_48_76", ["M1", "static_lp"])
+def _():
+    """Brick lying flat on the 48° face with its edge against the 76° wall: statically trivial
+    (frictionless equilibrium exists); must rest with zero drift."""
+    v0, dL, nL, dR, nR, centre, q, contacts, (L, W, T) = wedge_geometry()
+    m = 1.0
+    frac1 = oracles.wedge_lp_2d([(p, n, 1.0) for p, n in contacts], np.array([0, -m * G]), centre[[0, 2]])
+    mu = 0.5  # face contact: frictionless-stable, LP fraction ~0
+    frac = oracles.wedge_lp_2d([(p, n, mu) for p, n in contacts], np.array([0, -m * G]), centre[[0, 2]])
+    sc = Scene()
+    sc.add(env_manifest(wedge_walls(v0, dL, nL, dR, nR), friction=mu), [0, 0, 0])
+    sc.add(box("brick", [L / 2, W / 2, T / 2], friction=mu), centre, q)
+    w = sc.build()
+    tr = Trace(w, int(5.0 / DT))
+    creep = tr.drift(1, 0.2) * 1e3
+    return result(creep < 0.05, creep, 0.05, "mm creep 0.2-5 s", mu=mu, lp_cone_fraction=frac,
+                  tilt_deg=tr.tilt(1, 0.2), max_overlap_mm=float(tr.O.max() * 1e3), env_drift_mm=tr.drift(0, 0.2) * 1e3)
+
+
+@scene("m1_lone_slope_slides", ["M1", "analytic"])
+def _():
+    """Control for the wedge: the same brick on the 48° face alone must slide (tan48 > μ)."""
+    sc, d = incline_scene(math.radians(48), mu=0.5, half=(0.0039, 0.0039, 0.0048), s=0.01)
+    w = sc.build()
+    w.step(int(0.3 / DT))
+    moved = float(np.linalg.norm(poses(w)[1, :3] - np.asarray(sc.items[1][1]))) * 1e3
+    return result(moved > 5.0, moved, 5.0, "mm slid in 0.3 s (must exceed)")
+
+
+# ---------------------------------------------------------------- extracted pile states
+
+def frozen_hold(state_path, target, radius, seconds=5.0, limit_mm=0.05, **det):
+    st = load_state(state_path)
+    sc, ids, frozen = extract(st, [target], radius=radius)
+    w = sc.build()
+    tr = Trace(w, int(seconds / DT))
+    i = ids[target]
+    creep = tr.drift(i, 0.2) * 1e3
+    return result(creep < limit_mm, creep, limit_mm, "mm creep 0.2-%g s" % seconds, frozen=len(frozen),
+                  tilt_deg=tr.tilt(i, 0.2), max_speed=tr.speed(i), max_overlap_mm=float(tr.O.max() * 1e3),
+                  env_drift_mm=tr.drift(0, 0.2) * 1e3, **det)
+
+
+@scene("s203_wedge_3005p07", ["M1", "extracted", "static_lp"])
+def _():
+    """s203 tick 14000 body 21 (3005p07) between 88393 and 30145p01, neighbours frozen.
+    Physics A's static_lp.py: static solution needs 0.86 of the cone -> must hold."""
+    return frozen_hold(f"{HERE}/states/s203_tick14000.json", 21, 0.003, lp_cone_fraction_A=0.86)
+
+
+@scene("s110_squeeze_3070bph1", ["squeeze", "extracted"])
+def _():
+    """s110 tick 15000 (F4e build state) target 93 (3070bph1) clamped by 0904 walls, cold start.
+    Must not build up and launch: max speed bounded, small displacement."""
+    st = load_state(f"{HERE}/states/s110_tick15000.json")
+    sc, ids, frozen = extract(st, [93], radius=0.003)
+    w = sc.build()
+    tr = Trace(w, int(4.0 / DT), every=2)
+    i = ids[93]
+    vmax = tr.speed(i)
+    disp = tr.drift(i, 0.0) * 1e3
+    ok = vmax < 0.05 and disp < 0.5
+    return result(ok, vmax, 0.05, "m/s max speed", displacement_mm=disp, max_spin=tr.spin(i),
+                  max_overlap_mm=float(tr.O.max() * 1e3), frozen=len(frozen))

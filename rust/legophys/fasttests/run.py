@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""legophys fast physics suite runner.
+
+  python3 rust/legophys/fasttests/run.py --wheel CANDIDATE.whl [--baseline BASELINE.whl]
+         [--env LEGOPHYS_SOLVER=soft] [--baseline-env K=V] [-j 8] [--only substr,...] [--out DIR]
+
+Each wheel is installed NON-editable (uv, --no-deps) into a cached venv keyed by the wheel sha256;
+every scene runs in its own subprocess, records the loaded native .so path + sha256 and refuses
+to run if the sha differs from the one measured at install. Prints a pass/fail table with the
+baseline comparison and writes report.json + report.md into --out.
+"""
+from __future__ import annotations
+
+import argparse
+import concurrent.futures as cf
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CACHE = os.path.expanduser(os.environ.get("FASTTESTS_CACHE", "~/.cache/ft"))
+DEPS = ["numpy>=1.26", "scipy>=1.11"]
+
+
+def sha256(path):
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def venv_for(wheel):
+    wsha = sha256(wheel)
+    venv = os.path.join(CACHE, "venv-" + wsha[:16])
+    py = os.path.join(venv, "bin", "python")
+    marker = os.path.join(venv, ".fasttests-wheel")
+    if not os.path.exists(marker):
+        subprocess.run(["uv", "venv", "-q", "--clear", "-p", "3.12", venv], check=True)
+        env = dict(os.environ, VIRTUAL_ENV=venv)
+        subprocess.run(["uv", "pip", "install", "-q", "--python", py, *DEPS], check=True, env=env)
+        subprocess.run(["uv", "pip", "install", "-q", "--python", py, "--no-deps", "--reinstall", wheel],
+                       check=True, env=env)
+        with open(marker, "w") as f:
+            f.write(wheel + "\n" + wsha + "\n")
+    out = subprocess.run([py, "-c", "import legophys,hashlib;p=legophys._native.__file__;"
+                          "print(p);print(hashlib.sha256(open(p,'rb').read()).hexdigest());print(legophys.__version__)"],
+                         check=True, capture_output=True, text=True, cwd="/").stdout.split()
+    if "site-packages" not in out[0]:
+        sys.exit(f"{wheel}: legophys is not a non-editable site-packages install ({out[0]})")
+    return {"wheel": os.path.abspath(wheel), "wheel_sha256": wsha, "python": py, "native_path": out[0],
+            "native_sha256": out[1], "version": out[2]}
+
+
+def ensure_oracle():
+    exe = os.path.join(CACHE, "oracle-target", "release", "fasttests-oracle-rapier")
+    if not os.path.exists(exe):
+        subprocess.run(["cargo", "build", "-q", "--release", "--locked"], cwd=os.path.join(HERE, "oracle_rapier"),
+                       env=dict(os.environ, CARGO_TARGET_DIR=os.path.join(CACHE, "oracle-target")), check=True)
+    return exe
+
+
+def scene_names():
+    out = subprocess.run([sys.executable, "-c", "import scenes,json;print(json.dumps(list(scenes.SCENES)))"],
+                         cwd=HERE, capture_output=True, text=True)
+    if out.returncode == 0:
+        return json.loads(out.stdout)
+    return None
+
+
+def run_scene(eng, name, extra_env, timeout):
+    env = dict(os.environ, FASTTESTS_EXPECT_NATIVE=eng["native_sha256"], PYTHONDONTWRITEBYTECODE="1", **extra_env)
+    t0 = time.time()
+    try:
+        p = subprocess.run([eng["python"], os.path.join(HERE, "worker.py"), name], capture_output=True, text=True,
+                           env=env, timeout=timeout, cwd=HERE)
+        line = [l for l in p.stdout.splitlines() if l.startswith("FASTTESTS_RESULT ")]
+        if not line:
+            return {"scene": name, "passed": False, "error": f"exit {p.returncode}: {p.stderr[-800:]}",
+                    "wall_s": time.time() - t0}
+        return json.loads(line[-1][len("FASTTESTS_RESULT "):])
+    except subprocess.TimeoutExpired:
+        return {"scene": name, "passed": False, "error": f"timeout {timeout}s", "wall_s": time.time() - t0}
+
+
+def parse_env(items):
+    return dict(i.split("=", 1) for i in items or [])
+
+
+def status(r):
+    if r is None:
+        return "-"
+    if r.get("error"):
+        return "ERROR"
+    return "PASS" if r["passed"] else "FAIL"
+
+
+def fmt(r):
+    if r is None or "metric" not in r:
+        return ""
+    return f"{r['metric']:.3g}"
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--wheel", required=True)
+    ap.add_argument("--baseline")
+    ap.add_argument("--env", action="append", help="K=V for the candidate (e.g. LEGOPHYS_SOLVER=soft)")
+    ap.add_argument("--baseline-env", action="append")
+    ap.add_argument("-j", type=int, default=8)
+    ap.add_argument("--only")
+    ap.add_argument("--timeout", type=float, default=240)
+    ap.add_argument("--out")
+    a = ap.parse_args()
+
+    t_start = time.time()
+    ensure_oracle()
+    engines = {"candidate": (venv_for(a.wheel), parse_env(a.env))}
+    if a.baseline:
+        engines["baseline"] = (venv_for(a.baseline), parse_env(a.baseline_env))
+    names = json.loads(subprocess.run([engines["candidate"][0]["python"], "-c",
+                                       "import scenes,json;print(json.dumps(list(scenes.SCENES)))"],
+                                      cwd=HERE, capture_output=True, text=True, check=True).stdout)
+    if a.only:
+        keys = a.only.split(",")
+        names = [n for n in names if any(k in n for k in keys)]
+    jobs = {}
+    with cf.ThreadPoolExecutor(a.j) as ex:
+        for label, (eng, env) in engines.items():
+            for n in names:
+                jobs[(label, n)] = ex.submit(run_scene, eng, n, env, a.timeout)
+        res = {k: f.result() for k, f in jobs.items()}
+
+    rows = []
+    for n in names:
+        c = res[("candidate", n)]
+        b = res.get(("baseline", n))
+        change = ""
+        if b is not None:
+            sc, sb = status(c), status(b)
+            change = "" if sc == sb else ("FIXED" if sc == "PASS" else ("REGRESSED" if sb == "PASS" else f"{sb}->{sc}"))
+        rows.append((n, ",".join(c.get("tags", [])), status(c), fmt(c), c.get("limit", ""), c.get("unit", ""),
+                     status(b), fmt(b), change, c.get("wall_s", 0)))
+    lines = []
+    head = f"{'scene':34s} {'cand':6s} {'metric':>10s} {'limit':>8s} {'base':6s} {'metric':>10s} {'change':10s} {'s':>5s}  unit"
+    lines.append(head)
+    lines.append("-" * len(head))
+    for n, tags, sc, mc, lim, unit, sb, mb, ch, wall in rows:
+        lines.append(f"{n:34s} {sc:6s} {mc:>10s} {str(lim):>8s} {sb:6s} {mb:>10s} {ch:10s} {wall:5.1f}  {unit}")
+    npass = sum(r[2] == "PASS" for r in rows)
+    summary = f"candidate {npass}/{len(rows)} pass"
+    if a.baseline:
+        summary += f"; baseline {sum(r[6] == 'PASS' for r in rows)}/{len(rows)}"
+        summary += f"; regressed {sum(r[8] == 'REGRESSED' for r in rows)}, fixed {sum(r[8] == 'FIXED' for r in rows)}"
+    summary += f"; wall {time.time() - t_start:.0f}s"
+    lines.append(summary)
+    for label, (eng, env) in engines.items():
+        lines.append(f"{label}: {eng['version']} wheel {eng['wheel']} sha256 {eng['wheel_sha256'][:16]} "
+                     f"native {eng['native_sha256']} env {env or '{}'}")
+    errs = [(k, r["error"]) for k, r in res.items() if r.get("error")]
+    for k, e in errs:
+        lines.append(f"ERROR {k}: {e.strip().splitlines()[-1] if e.strip() else e}")
+    text = "\n".join(lines)
+    print(text)
+    if a.out:
+        os.makedirs(a.out, exist_ok=True)
+        json.dump({"engines": {k: {"engine": v[0], "env": v[1]} for k, v in engines.items()},
+                   "results": {f"{k[0]}/{k[1]}": r for k, r in res.items()}, "summary": summary},
+                  open(os.path.join(a.out, "report.json"), "w"), indent=1)
+        open(os.path.join(a.out, "report.md"), "w").write("```\n" + text + "\n```\n")
+    sys.exit(0 if npass == len(rows) else 1)
+
+
+if __name__ == "__main__":
+    main()
