@@ -550,8 +550,12 @@ def test_actual_factory_is_only_statically_inspected_never_invoked_or_SDK_import
     assert not any(isinstance(node,ast.Import) and any(alias.name.split('.')[0] in _HEAVY for alias in node.names) for node in top)
     assert not any(isinstance(node,ast.ImportFrom) and node.module and node.module.endswith(("private_position_fk","pathtrace_recordings")) for node in top)
     factory = next(node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name == "create_actual_cpu_provider")
-    constructors = [node for node in ast.walk(factory) if isinstance(node,ast.Call) and isinstance(node.func,ast.Attribute) and node.func.attr == "FrameRenderer"]
+    constructors = [node for node in ast.walk(factory) if isinstance(node,ast.Call) and isinstance(node.func,ast.Name) and node.func.id == "renderer_class"]
     assert len(constructors) == 1
+    src = ast.unparse(factory)
+    assert "renderer_class = production.FrameRenderer" in src and "renderer_class = live.PrefilledFrameRenderer" in src
+    defaults = {a.arg:d for a,d in zip(factory.args.kwonlyargs,factory.args.kw_defaults)}
+    assert ast.literal_eval(defaults["prefill_materials"]) is False
     keywords = {item.arg:item.value for item in constructors[0].keywords}
     assert isinstance(keywords["variant"],ast.Name) and keywords["variant"].id == "variant"
     defaults = {a.arg:d for a,d in zip(factory.args.kwonlyargs,factory.args.kw_defaults)}

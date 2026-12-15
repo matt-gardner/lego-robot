@@ -21,8 +21,9 @@ SCHEMA = "PRIVATE-behavior-live-CPU-provider-v1"
 ALLOWED_VARIANTS = ("llvm_ad_rgb","metal_ad_rgb")
 _ALLOWED_ERRORS = frozenset(("RuntimeError","ValueError","TypeError","OSError","ImportError",
                             "MemoryError","AssertionError","ProviderError","PositionFKError"))
+_LIVE_RENDERER_SHA256 = "5d5637138a8640a16662ee4d0b07d61de7be5dff888e71c769bf6cb67650744c"
 _SOURCE_HASHES = {
-    "pathtrace_recordings.py":"f7765ce079bb37b84ba87abf4b4b3b70151f41e94871235bae9484cd2a494ed8",
+    "pathtrace_recordings.py":"e21b5da17e249fd3dd55b223fecbe257f48b22d39b3a605a18ac44ca1f6f6af8",
     "pathtrace_pile.py":"94827a57b9293a587bd9663e0b1b4bb84caa1e6d8dae171ac4d442d4486a8d48",
     "behavior_live_rgb.py":"79461c63623bdfc41a20dbb15b3202b2a75faad30947e7634d405ad717122e41",
     "renderer_profiles/pile_pathtrace_v1.json":"0ec54982c6b94be11281a283018bac9394e27fc7ad070aefb263cd4d0f0fcc79",
@@ -269,7 +270,7 @@ class BehaviorLiveProvider:
 
 
 def create_actual_cpu_provider(*,xml_bytes,assets,mapping_json_bytes,expected_source_identity,reuse_meshes,
-                               variant="llvm_ad_rgb"):
+                               variant="llvm_ad_rgb",prefill_materials=False):
     """DEFERRED optional-heavy actual factory; UNEXECUTED in source/mock qualification.
 
     Variant is an EXPLICIT argument: llvm_ad_rgb (default) or metal_ad_rgb only;
@@ -298,7 +299,18 @@ def create_actual_cpu_provider(*,xml_bytes,assets,mapping_json_bytes,expected_so
         import drjit as dr
         import sys
         profile = known_render_profile()
-        renderer = production.FrameRenderer(context.model,profile,variant=variant,reuse_meshes=reuse_meshes)
+        if type(prefill_materials) is not bool: raise ProviderError("Explicit prefill_materials bool required")
+        if prefill_materials:
+            # Opt-in subclass in its own module; pathtrace_recordings.py stays pinned/unchanged.
+            from so101 import live_frame_renderer as live
+            path = Path(live.__file__).resolve()
+            if hashlib.sha256(path.read_bytes()).hexdigest() != _LIVE_RENDERER_SHA256:
+                raise ProviderError("Live renderer source pin changed")
+            source_files.append(path)
+            renderer_class = live.PrefilledFrameRenderer
+        else:
+            renderer_class = production.FrameRenderer
+        renderer = renderer_class(context.model,profile,variant=variant,reuse_meshes=reuse_meshes)
         modules = {"mitsuba":mi,"drjit":dr}
         handles = {"module.mitsuba":lambda:sys.modules["mitsuba"],"module.drjit":lambda:sys.modules["drjit"]}
         for prefix,module,names in (
