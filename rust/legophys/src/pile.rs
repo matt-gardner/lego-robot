@@ -1159,7 +1159,7 @@ fn advance_scene(
             // Rapier mode: rolling catalog pairs are regenerated every tick and
             // tube/support refinement replaces parry's points, so no warm load
             // survives; keep the previous final rows to transfer by proximity.
-            let rolling_warm = speculative && crate::rapier_soft::enabled() && (rolls(shape_at(a)) || rolls(shape_at(b)));
+            let rolling_warm = speculative && robot.is_none() && crate::rapier_soft::enabled() && (rolls(shape_at(a)) || rolls(shape_at(b)));
             let old_rows = if rolling_warm { pair.manifolds.clone() } else { Vec::new() };
             let old_static = pair.static_face_rows;
             pair.update_with(
