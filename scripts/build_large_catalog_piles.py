@@ -1,0 +1,326 @@
+"""Large tabletop piles from a pile-eligible catalog list, native Rust only, with
+full generation pose recordings for video rendering.
+
+Parts are sampled uniformly over the whole eligible list (by part ID), dropped in
+batches above the current pile top using the engine's own collision bounds,
+then settled. Every body pose is recorded every 1/30 s of simulated time for the
+WHOLE generation (bodies not yet spawned are NaN). No MuJoCo, no replay.
+"""
+import argparse
+import hashlib
+import json
+import math
+import time
+from pathlib import Path
+
+import numpy as np
+import legophys
+import legophys._native
+
+TABLE_Z = -.003
+import os as _os
+SNAP_TICKS = sorted(int(t) for t in _os.environ.get("PILE_SNAPSHOT_TICKS", "").split(",") if t)
+HIRATE_FROM = int(_os.environ.get("PILE_HIRATE_FROM_TICK", "0") or 0)  # per-tick poses after this tick
+SNAP_DIR = Path(_os.environ.get("PILE_SNAPSHOT_DIR", "."))
+LAST = {}
+DROP_GAP = .005  # spawn 5 mm above the local surface under each part's footprint
+BATCH_SETTLE_S = .6
+HEAP_MAX = .05  # prefer drop spots whose local surface is <= 5 cm above the table
+FPS = 30
+
+
+def sha(b):
+    return hashlib.sha256(b).hexdigest()
+
+
+def rot(q):
+    w, x, y, z = q
+    return np.array([[1-2*(y*y+z*z), 2*(x*y-w*z), 2*(x*z+w*y)],
+                     [2*(x*y+w*z), 1-2*(x*x+z*z), 2*(y*z-w*x)],
+                     [2*(x*z-w*y), 2*(y*z+w*x), 1-2*(x*x+y*y)]])
+
+
+def qmul(a, b):
+    w1, x1, y1, z1 = a
+    w2, x2, y2, z2 = b
+    return np.array([w1*w2-x1*x2-y1*y2-z1*z2, w1*x2+x1*w2+y1*z2-z1*y2,
+                     w1*y2-x1*z2+y1*w2+z1*x2, w1*z2+x1*y2-y1*x2+z1*w2])
+
+
+def corners(b):
+    lo, hi = np.asarray(b)
+    return np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
+
+
+def random_q(rng):
+    q = rng.normal(size=4)  # uniform random orientation
+    return q / np.linalg.norm(q)
+
+
+def shape_points(part_text):
+    """Tight sample points of all collision shapes in the part frame (for drop heights)."""
+    pts = []
+    for s in json.loads(part_text)["shapes"]:
+        k = s["kind"]
+        if k == "box":
+            h = np.asarray(s["half_extents_m"])
+            local = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]) * h
+        elif k == "convex_hull":
+            local = np.asarray(s["vertices_m"], float)
+        elif k in ("cylinder", "annular_tube"):
+            r = s.get("radius_m", s.get("outer_radius_m"))
+            a = np.linspace(0, 2 * np.pi, 24, endpoint=False)
+            ring = np.stack([r * np.cos(a), r * np.sin(a)], 1)
+            hl = s["half_length_m"]
+            local = np.vstack([np.c_[ring, np.full(24, z)] for z in (-hl, hl)])
+        else:
+            raise ValueError(f"unknown shape kind {k}")
+        q = s["pose"]["quat"]
+        pts.append(local @ rot(q).T + np.asarray(s["pose"]["xyz"]))
+    return np.vstack(pts)
+
+
+def load_list(path, exclude_kinds=(), pieces_dir=None, engine_override=False):
+    raw = Path(path).read_bytes()
+    listing = json.loads(raw)
+    native = sha(Path(legophys._native.__file__).read_bytes())
+    eng = listing.get("engine", {})
+    if eng and not engine_override and (eng.get("version") != legophys.__version__ or eng.get("native_sha256") != native):
+        raise RuntimeError(f"running engine {legophys.__version__}/{native[:12]} differs from list engine {eng}")
+    parts, excluded = {}, {}
+    for item in listing["parts"]:
+        src = Path(pieces_dir) / f"{item['part_id']}.json" if pieces_dir else Path(item["manifest"])
+        text = src.read_bytes()
+        want = item.get("manifest_sha256") or item["sha256"]
+        if sha(text) != want:
+            raise RuntimeError(f"manifest hash mismatch: {item['manifest']}")
+        kinds = {s["kind"] for s in json.loads(text)["shapes"]}
+        if kinds & set(exclude_kinds):
+            excluded[item["part_id"]] = sorted(kinds & set(exclude_kinds))
+            continue
+        w = legophys.World.from_catalog_part(text.decode(), xyz=[0., 0., 1.], wxyz=[1., 0., 0., 0.])
+        p = w.body_mass_properties()[0]
+        parts[item["part_id"]] = {"text": text.decode(), "sha256": want, "manifest": item["manifest"],
+                                  "bounds_m": p["collision_bounds_m"], "mass_kg": p["mass_kg"],
+                                  "points": shape_points(text.decode())}
+    return raw, listing, parts, native, excluded
+
+
+class Recorder:
+    def __init__(self, world, total):
+        self.w, self.total, self.frames, self.times = world, total, [], []
+        self.every = max(1, round(1 / FPS / world.dt))
+        self.hi, self.hi_t = [], []
+
+    def snap(self):
+        p = np.full((self.total, 7), np.nan, np.float32)
+        cur = np.asarray(self.w.poses(), np.float32)
+        p[:len(cur)] = cur
+        self.frames.append(p)
+        self.times.append(self.w.time)
+
+    def run(self, ticks, settle_check=False):
+        done = 0
+        while done < ticks:
+            n = min(self.every, ticks - done)
+            nxt = [t for t in SNAP_TICKS if self.w.tick < t <= self.w.tick + n]
+            if nxt:  # split the chunk so a diagnostic snapshot lands on an exact tick
+                k = nxt[0] - self.w.tick
+                self.w.step(k)
+                (SNAP_DIR / f"tick{self.w.tick}.snapshot").write_bytes(bytes(self.w.save()))
+                if n - k:
+                    self.w.step(n - k)
+            elif HIRATE_FROM and self.w.tick + n > HIRATE_FROM:
+                for _ in range(n):  # per-tick recording for gate-window diagnosis (same total stepping)
+                    self.w.step(1)
+                    if self.w.tick > HIRATE_FROM:
+                        self.hi.append(np.asarray(self.w.poses(), np.float64))
+                        self.hi_t.append(self.w.time)
+            else:
+                self.w.step(n)
+            done += n
+            if n == self.every:
+                self.snap()
+            if settle_check and self.w.time > 1.5 and self.w.settlement(criterion="path")["settled"]:
+                return True
+        return False
+
+
+def build_pile(rng, parts, count, batch, settle_s, region):
+    ids = [str(x) for x in rng.choice(sorted(parts), size=count, replace=True)]
+    plan, world, rec = [], None, None
+    LAST["plan"] = plan  # exposed so an engine exception can still dump the exact spawn plan
+    spawn_overlaps = []
+    top = TABLE_Z
+    for start in range(0, count, batch):
+        chunk = ids[start:start+batch]
+        side = math.ceil(math.sqrt(len(chunk)))
+        qs = [random_q(rng) for _ in chunk]
+        pts_all = [parts[pid]["points"] @ rot(q).T for pid, q in zip(chunk, qs)]
+        # cell pitch fits the largest rotated footprint in this batch: no forced initial overlap
+        pitch = max(2 * region / side, max(float((p.max(0) - p.min(0))[:2].max()) for p in pts_all) + .004)
+        half = pitch * side / 2
+        poses_now = np.asarray(world.poses()) if world is not None else np.zeros((0, 7))
+        boxes = []
+        for p, ps in zip(plan, poses_now):
+            c = parts[p["part_id"]]["points"] @ rot(ps[3:]).T + ps[:3]
+            boxes.append((c.min(0), c.max(0)))
+        batch_boxes = []
+        cells = rng.permutation(side * side)[:len(chunk)]
+        for pid, q, pts, cell in zip(chunk, qs, pts_all, cells):
+            # Compact layout: random xy inside the pile region; vertical clearance comes from
+            # the local-height rule below, so xy overlap with earlier parts is allowed.
+            center = (pts.max(0) + pts.min(0))[:2] / 2
+            ext_lo, ext_hi = pts.min(0)[:2] - center, pts.max(0)[:2] - center
+            def local_top(xy):
+                lo_xy, hi_xy = pts.min(0)[:2] + xy, pts.max(0)[:2] + xy
+                top = TABLE_Z
+                for blo, bhi in boxes + batch_boxes:
+                    if np.all(np.minimum(hi_xy, bhi[:2]) > np.maximum(lo_xy, blo[:2])):
+                        top = max(top, float(bhi[2]))
+                return top
+            best = None
+            for _try in range(40):  # prefer the lowest free spot; avoid same-batch parts and tall stacks
+                xy = rng.uniform(-region, region, 2) - center
+                lo_t, hi_t = ext_lo + xy + center, ext_hi + xy + center
+                clash = any(np.all(np.minimum(hi_t, bh[:2]) > np.maximum(lo_t, bl[:2])) for bl, bh in batch_boxes)
+                top = local_top(xy)
+                score = top + (1. if clash else 0.)
+                if best is None or score < best[0]:
+                    best = (score, xy, top)
+                if not clash and top <= TABLE_Z + HEAP_MAX:
+                    break
+            _, xy, local = best
+            z = local + DROP_GAP - pts[:, 2].min()
+            batch_boxes.append((pts.min(0) + [xy[0], xy[1], z], pts.max(0) + [xy[0], xy[1], z]))
+            xyz = [float(xy[0]), float(xy[1]), float(z)]
+            if world is None:
+                world = legophys.World.from_catalog_part(parts[pid]["text"], xyz=xyz, wxyz=q.tolist())
+                rec = Recorder(world, count)
+                rec.snap()
+            else:
+                world.add_catalog_part(parts[pid]["text"], xyz, q.tolist())
+            plan.append({"part_id": pid, "spawn_xyz_m": xyz, "spawn_wxyz": q.tolist(),
+                         "spawn_time_s": world.time, "manifest_sha256": parts[pid]["sha256"]})
+        first_new = len(plan) - len(chunk) + 1  # internal ids of this batch start here
+        spawn_overlap_mm = max([-g for a_, b_, g in world.current_contacts() if max(a_, b_) >= first_new], default=0.) * 1e3
+        spawn_overlaps.append(spawn_overlap_mm)
+        rec.run(round(BATCH_SETTLE_S / world.dt))
+    world.configure_settlement(1., max_motion_m=1e-4)
+    rec.run(round(settle_s / world.dt), settle_check=True)
+    if not rec.times or rec.times[-1] != world.time:
+        rec.snap()  # final frame exactly at the end state, so the recording matches final poses
+    poses = np.asarray(world.poses())
+    settlement = world.settlement(criterion="path")
+    contacts = world.current_contacts()
+    deepest_mm = max([-g for _, _, g in contacts], default=0.) * 1e3
+    checks = {"finite": bool(np.isfinite(poses).all() and settlement["finite"]),
+              "settled": bool(settlement["settled"]),
+              # Corrected: part origins may legitimately lie below the surface (LDraw frames);
+              # a fallen-through part has its whole rotated collision AABB below the table.
+              "no_part_below_table": bool(min(float((corners(parts[p["part_id"]]["bounds_m"]) @ rot(ps[3:]).T + ps[:3])[:, 2].max())
+                                              for p, ps in zip(plan, poses)) > TABLE_Z),
+              "on_table_region": bool(np.abs(poses[:, :2]).max() <= .3),
+              "deepest_overlap_le_1mm": bool(deepest_mm <= 1.)}
+    return {"plan": plan, "final_poses_xyzwxyz": poses.tolist(), "simulated_s": world.time, "ticks": world.tick,
+            "final_velocities": [list(v) for v in world.velocities()],
+            "final_overlaps_internal_ids": [list(c) for c in contacts],
+            "dt_s": world.dt, "settlement": settlement, "deepest_overlap_mm": deepest_mm,
+            "max_spawn_overlap_mm": max(spawn_overlaps),
+            "clean_overlap_le_0p1mm": bool(deepest_mm <= .1), "overlap_count": len(contacts),
+            "checks": checks, "passed": all(checks.values()),
+            "snapshot": bytes(world.save()), "frames": np.stack(rec.frames), "frame_times": np.asarray(rec.times),
+            "hirate": (np.stack(rec.hi), np.asarray(rec.hi_t)) if rec.hi else None}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--eligible", type=Path, required=True)
+    ap.add_argument("--output", type=Path, required=True)
+    ap.add_argument("--piles", type=int, default=5)
+    ap.add_argument("--min-parts", type=int, default=60)
+    ap.add_argument("--max-parts", type=int, default=150)
+    ap.add_argument("--batch", type=int, default=6)
+    ap.add_argument("--region-m", type=float, default=.04)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--settle-s", type=float, default=15.)
+    ap.add_argument("--max-attempts", type=int, default=0)
+    ap.add_argument("--exclude-shape-kind", action="append", default=[])
+    ap.add_argument("--status", default="", help="provisional status label recorded in every pile")
+    ap.add_argument("--engine-override", action="store_true",
+                    help="run on a different engine than the list's admission engine (recorded in every output)")
+    ap.add_argument("--pieces-dir", default=None)
+    a = ap.parse_args()
+    raw, listing, parts, native, excluded = load_list(a.eligible, a.exclude_shape_kind, a.pieces_dir, a.engine_override)
+    a.output.mkdir(parents=True, exist_ok=True)
+    engine = {"engine": "legophys", "version": legophys.__version__, "native_sha256": native,
+              "note": "development engine, not the collector's pinned engine"}
+    source = {"path": str(a.eligible), "sha256": sha(raw), "excluded_shape_kinds": a.exclude_shape_kind,
+              "list_admission_engine": listing.get("engine"), "engine_override": a.engine_override,
+              "excluded_parts": excluded, "status": a.status or None}
+    (a.output / "pieces").mkdir(exist_ok=True)
+    for pid, v in parts.items():
+        (a.output / "pieces" / f"{pid}.json").write_text(v["text"])
+    rng = np.random.default_rng(a.seed)
+    attempts_path = a.output / "attempts.jsonl"
+    n = len(list(a.output.glob("pile_*")))
+    k = 0
+    limit = a.max_attempts or a.piles * 3
+    while n < a.piles and k < limit:
+        k += 1
+        count = int(rng.integers(a.min_parts, a.max_parts + 1))
+        t0 = time.time()
+        try:
+            r = build_pile(rng, parts, count, a.batch, a.settle_s, a.region_m)
+        except BaseException as e:  # engine panic etc.: record as failed attempt, never hide
+            row = {"seed": a.seed, "attempt": k, "parts": count, "passed": False, "error": repr(e)[:500]}
+            d = a.output / f"error_attempt_s{a.seed}_{k:04d}"
+            d.mkdir()
+            (d / "spawn-plan.json").write_text(json.dumps({"error": repr(e)[:2000], "engine": engine,
+                "pile_eligible_list": source, "count": count, "plan_spawned_before_error": LAST.get("plan", [])}, indent=1))
+            row["spawn_plan"] = str(d / "spawn-plan.json")
+            with attempts_path.open("a") as f:
+                f.write(json.dumps(row) + "\n")
+            print(json.dumps(row), flush=True)
+            continue
+        snap, frames, ftimes = r.pop("snapshot"), r.pop("frames"), r.pop("frame_times")
+        row = {"seed": a.seed, "attempt": k, "parts": count, "passed": r["passed"], "checks": r["checks"],
+               "deepest_overlap_mm": r["deepest_overlap_mm"], "max_spawn_overlap_mm": r["max_spawn_overlap_mm"],
+               "clean_overlap_le_0p1mm": r["clean_overlap_le_0p1mm"],
+               "simulated_s": r["simulated_s"], "wall_s": time.time() - t0,
+               "distinct_part_ids": len({p["part_id"] for p in r["plan"]})}
+        if r["passed"]:
+            n += 1
+            d = a.output / f"pile_{n:04d}"
+        else:
+            d = a.output / f"failed_attempt_s{a.seed}_{k:04d}"
+        if True:
+            d.mkdir()
+            (d / "world.snapshot").write_bytes(snap)
+            hr = r.pop("hirate", None)
+            if hr is not None:
+                np.savez_compressed(d / "hirate-poses.npz", poses_xyzwxyz=hr[0], time_s=hr[1],
+                                    from_tick=HIRATE_FROM, note="every tick after from_tick, float64")
+            np.savez_compressed(d / "generation-poses.npz", poses_xyzwxyz=frames, time_s=ftimes,
+                                part_ids=np.asarray([p["part_id"] for p in r["plan"]]))
+            (d / "pile.json").write_text(json.dumps({"schema": "rust-catalog-pile-v3", "status": a.status or None,
+                "acceptance": "PASSED" if r["passed"] else "FAILED (not a pile; recording kept for review)", "engine": engine,
+                "pile_eligible_list": source, **r, "snapshot_sha256": sha(snap),
+                "generation_recording": {"path": "generation-poses.npz", "fps_sim_time": FPS,
+                    "frames": int(len(frames)), "sha256": sha((d / "generation-poses.npz").read_bytes()),
+                    "note": "actual generation run, every 1/30 s of sim time; NaN = not yet spawned; table z=-0.003"}},
+                indent=1))
+            row["pile"] = d.name
+        with attempts_path.open("a") as f:
+            f.write(json.dumps(row) + "\n")
+        print(json.dumps(row), flush=True)
+    (a.output / "manifest.json").write_text(json.dumps({"schema": "rust-catalog-pile-set-v3", "engine": engine,
+        "pile_eligible_list": source,
+        "parts": {p: {k2: v[k2] for k2 in ("manifest", "sha256", "bounds_m", "mass_kg")} for p, v in parts.items()},
+        "published_piles": n, "attempts_log": "attempts.jsonl", "table_z_m": TABLE_Z,
+        "limitations": ["Native settled-pile checks only; not grasp/clutch/force/hardware qualification",
+                        "Nominal unmeasured material"]}, indent=1))
+
+
+if __name__ == "__main__":
+    main()
