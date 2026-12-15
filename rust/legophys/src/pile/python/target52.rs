@@ -71,7 +71,7 @@ fn target52_cold_initial_qualification() {
         let audit = std::env::var_os("LEGOPHYS_TARGET52_AUDIT").is_some()
             && (1279..=1281).contains(&step);
         AUDIT.with(|a| a.set(audit.then_some(step)));
-        w.step(1);
+        w.step_inner(1);
         AUDIT.with(|a| a.set(None));
         if audit {
             println!("TARGET52_STAGE {}", serde_json::json!({"pick_step":step,
@@ -106,20 +106,20 @@ fn target52_same_transition_counterfactual() {
     arm::coupled::Robot::reliability_block(false);
     let (mut original, _) = initial_world();
     let start_z = original.poses()[51][2];
-    original.step(1280); // Immediately BEFORE the previously measured burst.
+    original.step_inner(1280); // Immediately BEFORE the previously measured burst.
     let snapshot = bincode::serialize(&original).unwrap(); // This exact test native only.
     let mut intervention: World = bincode::deserialize(&snapshot).unwrap();
     arm::coupled::Robot::reliability_context(Some(1280),"baseline");
-    original.step(1);
+    original.step_inner(1);
     arm::coupled::Robot::reliability_context(None,"");
-    original.step(5000-1281);
+    original.step_inner(5000-1281);
     let before_slip = original.pick_state().unwrap().1;
     assert_eq!(before_slip, 0.00024635767404602494); // Existing05 cold task exactly.
     arm::coupled::Robot::reliability_block(true);
     arm::coupled::Robot::reliability_context(Some(1280),"normal_block");
-    intervention.step(1);
+    intervention.step_inner(1);
     arm::coupled::Robot::reliability_context(None,"");
-    intervention.step(5000-1281);
+    intervention.step_inner(5000-1281);
     let lift = intervention.poses()[51][2]-start_z;
     let slip = intervention.pick_state().unwrap().1;
     let depth = intervention.arm_depth();
