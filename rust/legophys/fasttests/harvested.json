@@ -241,5 +241,218 @@
   "lego067_mm": 89438.40898863021,
   "graph": "gap",
   "harvest_build": "0.6.7 3f3901f3"
+ },
+ {
+  "state": "live40-066-4afae4c__failed_attempt_s7_0001.json",
+  "target": 71,
+  "name": "3001p03",
+  "dynamic": [
+   47,
+   113,
+   122
+  ],
+  "frozen": [
+   52,
+   66,
+   77,
+   87,
+   108,
+   137
+  ],
+  "rapier_mm": 0.007111496768886069,
+  "harvest_lego_mm": 1.534611052252628,
+  "graph": "gap",
+  "harvest_run": "h2a",
+  "oracle": "lego-scale"
+ },
+ {
+  "state": "b065__failed_attempt_s14_0001.json",
+  "target": 27,
+  "name": "3070bp0s",
+  "dynamic": [
+   24,
+   46
+  ],
+  "frozen": [
+   19,
+   25,
+   26,
+   28,
+   29,
+   30,
+   31,
+   33,
+   34,
+   35,
+   36,
+   38,
+   39,
+   40,
+   43,
+   44,
+   45,
+   49,
+   50,
+   52,
+   56,
+   61,
+   70,
+   72
+  ],
+  "rapier_mm": 0.15122532444868114,
+  "harvest_lego_mm": 2913.953997493135,
+  "graph": "gap",
+  "harvest_run": "h065a",
+  "oracle": "lego-scale"
+ },
+ {
+  "state": "b065__failed_attempt_s16_0001.json",
+  "target": 104,
+  "name": "3070b",
+  "dynamic": [
+   102
+  ],
+  "frozen": [
+   44,
+   86,
+   95,
+   96,
+   103,
+   105,
+   106,
+   108,
+   109
+  ],
+  "rapier_mm": 0.016302059175591545,
+  "harvest_lego_mm": 1.2155734095517559,
+  "graph": "gap",
+  "harvest_run": "h065a",
+  "oracle": "lego-scale"
+ },
+ {
+  "state": "b065__failed_attempt_s3_0001.json",
+  "target": 118,
+  "name": "7567",
+  "dynamic": [
+   68,
+   127
+  ],
+  "frozen": [
+   39,
+   48,
+   54,
+   57,
+   63,
+   66,
+   83,
+   119
+  ],
+  "rapier_mm": 0.07156502394776607,
+  "harvest_lego_mm": 1.2852512047681945,
+  "graph": "gap",
+  "harvest_run": "h065a",
+  "oracle": "lego-scale"
+ },
+ {
+  "state": "live41-80-065-release__failed_attempt_s52_0001.json",
+  "target": 52,
+  "name": "60237",
+  "dynamic": [
+   7,
+   71,
+   95,
+   101
+  ],
+  "frozen": [
+   5,
+   11,
+   21,
+   30,
+   36,
+   45,
+   62,
+   68
+  ],
+  "rapier_mm": 0.013435285627440749,
+  "harvest_lego_mm": 2251784.4188062726,
+  "graph": "gap",
+  "harvest_run": "h065b",
+  "oracle": "lego-scale"
+ },
+ {
+  "state": "live41-80-065-release__failed_attempt_s73_0001.json",
+  "target": 80,
+  "name": "2408",
+  "dynamic": [
+   38,
+   50,
+   51,
+   77,
+   89,
+   95,
+   101,
+   102,
+   114,
+   120,
+   125
+  ],
+  "frozen": [
+   13,
+   26,
+   55,
+   57,
+   63,
+   69,
+   76,
+   78,
+   90,
+   106,
+   113,
+   119,
+   129,
+   132
+  ],
+  "rapier_mm": 0.003586477335322517,
+  "harvest_lego_mm": 6.120184644169814,
+  "graph": "gap",
+  "harvest_run": "h065b",
+  "oracle": "lego-scale"
+ },
+ {
+  "state": "live40-f4e-patchf-65f558f__failed_attempt_s19_0001.json",
+  "target": 99,
+  "name": "3622p06",
+  "dynamic": [
+   16,
+   21,
+   40
+  ],
+  "frozen": [
+   12,
+   20,
+   23,
+   26,
+   27,
+   29,
+   30,
+   31,
+   35,
+   38,
+   44,
+   46,
+   47,
+   49,
+   58,
+   65,
+   74,
+   81,
+   84,
+   96
+  ],
+  "rapier_mm": 0.006323416792888756,
+  "harvest_lego_mm": 8.222780967421967,
+  "graph": "gap",
+  "harvest_run": "hpf",
+  "oracle": "lego-scale"
  }
 ]
