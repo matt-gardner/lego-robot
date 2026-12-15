@@ -261,7 +261,7 @@ where
         // directional overlap h1(n) + h2(-n). Near exact touching against a
         // much larger convex (the 400 mm table) EPA returned 15-77 mm depths
         // for a 1.6 mm tube end (s1005 88646p05 phantom, cold query).
-        if c.dist >= 0. {
+        if c.dist >= 0. || !COLD_QUERY.with(|f| f.get()) {
             return true;
         }
         let n = *c.normal1;
@@ -291,6 +291,14 @@ where
 
 /// Count of EPA results rejected by the directional-overlap consistency check.
 pub static EPA_INCONSISTENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+thread_local! {
+    /// Set while the cold (reporting/acceptance) depth query runs. The
+    /// consistency check only rejects there: in the solver, dropping or
+    /// replacing an inconsistent EPA row changed pile motion (s14_b27, s208),
+    /// while the phantoms it removes are reporting artefacts at prediction 0.
+    pub(crate) static COLD_QUERY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 // A disk clipped by a half-space tangent to the bore. The union over
 // azimuth is the annulus. Each individual cap is convex with exact arcs.
@@ -905,6 +913,7 @@ fn tube_end_on_large_table_never_reports_phantom_depth() {
     let tube = Tube { outer: Cylinder::new(0.8, 3.2), bore: 2.4 };
     let table = Cuboid::new(Vector3::new(400., 400., 10.));
     let mut worst = 0f32;
+    COLD_QUERY.with(|f| f.set(true));
     for k in 0..200 {
         let yaw = k as f32 * 0.0137;
         let dz = [0., 1e-4, -1e-4, 1e-5][k % 4];
@@ -921,6 +930,7 @@ fn tube_end_on_large_table_never_reports_phantom_depth() {
             worst = worst.max(-c.dist);
         }
     }
+    COLD_QUERY.with(|f| f.set(false));
     assert!(worst < 0.01, "phantom depth {worst} mm");
 }
 

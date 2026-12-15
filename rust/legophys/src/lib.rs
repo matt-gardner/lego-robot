@@ -85,6 +85,7 @@ fn deepest_contact_with_annuli(
             &mut None,
         )
         .unwrap();
+    tube::COLD_QUERY.with(|f| f.set(true));
     tube::refine(
         first,
         second,
@@ -94,6 +95,7 @@ fn deepest_contact_with_annuli(
         0.,
         &mut manifolds,
     );
+    tube::COLD_QUERY.with(|f| f.set(false));
     let mut result = None;
     let mut deepest = 0.;
     for m in manifolds {
