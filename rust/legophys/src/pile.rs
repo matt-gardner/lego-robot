@@ -1032,21 +1032,43 @@ fn advance_scene(
     if sleeping {
         rest.resize(poses.len(), 0);
     }
-    let mut asleep: Vec<bool> = (0..poses.len())
-        .map(|i| sleeping && i > 0 && rest[i] >= crate::islands::SLEEP_TICKS)
-        .collect();
+    let mut asleep: Vec<bool> = vec![false; poses.len()];
     if sleeping {
-        // Only direct AABB neighbours of a body that moved last step wake;
-        // they wake their own neighbours next step only if they then move.
-        let moving: Vec<usize> = (1..poses.len()).filter(|&i| !asleep[i] && rest[i] == 0).collect();
-        for &j in &moving {
-            for i in 1..poses.len() {
-                if asleep[i] && bounds[i].intersects(&bounds[j]) {
-                    asleep[i] = false;
-                    // Awake but not "moving": cannot wake others unless it moves.
-                    rest[i] = 1;
+        // Island-level sleeping: bodies joined by any cached contact witness
+        // (table excluded) or by AABB proximity to a not-yet-resting body
+        // sleep or wake together, so a woken body is never squeezed between
+        // the table and frozen bodies resting on it.
+        let mut parent: Vec<usize> = (0..poses.len()).collect();
+        fn root(p: &mut [usize], mut i: usize) -> usize {
+            while p[i] != i { p[i] = p[p[i]]; i = p[i]; }
+            i
+        }
+        for (&(a, b), pair) in cache.iter() {
+            if a != 0 && pair.manifolds.iter().any(|m| !m.points.is_empty()) {
+                let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
+                parent[ra.max(rb)] = ra.min(rb);
+            }
+        }
+        for j in 1..poses.len() {
+            if rest[j] < crate::islands::SLEEP_TICKS {
+                for i in 1..poses.len() {
+                    if i != j && bounds[i].intersects(&bounds[j]) {
+                        let (ri, rj) = (root(&mut parent, i), root(&mut parent, j));
+                        parent[ri.max(rj)] = ri.min(rj);
+                    }
                 }
             }
+        }
+        let mut island_rests = vec![true; poses.len()];
+        for i in 1..poses.len() {
+            if rest[i] < crate::islands::SLEEP_TICKS {
+                let r = root(&mut parent, i);
+                island_rests[r] = false;
+            }
+        }
+        for i in 1..poses.len() {
+            let r = root(&mut parent, i);
+            asleep[i] = island_rests[r];
         }
     }
     let saved_mass: Vec<f64> = bodies.iter().map(|b| b.inverse_mass).collect();
@@ -1443,10 +1465,6 @@ fn advance_scene(
             let still = bodies[i].velocity.norm() < crate::islands::REST_SPEED
                 && bodies[i].spin.norm() < crate::islands::REST_SPIN;
             rest[i] = if still { rest[i].saturating_add(1) } else { 0 };
-            if rest[i] >= crate::islands::SLEEP_TICKS {
-                bodies[i].velocity = V::zeros();
-                bodies[i].spin = V::zeros();
-            }
         }
     }
     #[cfg(all(test, feature="python"))]
