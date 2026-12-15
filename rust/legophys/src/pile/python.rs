@@ -11,6 +11,8 @@ mod scene;
 #[cfg(test)]
 mod arm_catalog_append;
 #[cfg(test)]
+mod phantom_65559;
+#[cfg(test)]
 pub(crate) mod target52;
 
 #[pyclass(module = "legophys._native")]
