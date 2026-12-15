@@ -111,7 +111,7 @@ def render():
         # --- comparison (254 style)
         pts = np.concatenate([src.reshape(-1, 3), coll.reshape(-1, 3)])
         centre = (pts.min(0)+pts.max(0))/2
-        span = float(np.ptp(pts, axis=0).max())*1.15
+        span = float(np.linalg.norm(np.ptp(pts, axis=0)))*1.05   # full 3D diagonal: never crops
         ns254['SPAN'] = max(span, .012)
         canvas = Image.new('RGB', (1280, 1520), 'white'); d = ImageDraw.Draw(canvas)
         desc = next((e['description'] for e in json.loads(Path('/mnt/dockyard/lego-robot-data/lego-canonical/pieces/catalog.json').read_text())['parts'] if e['part_id'] == pid), '')
