@@ -341,6 +341,51 @@ def test_installed_file_identity_failure_preserved_without_editing_real_files(mo
     print(json.dumps(dict(expected_negative_mutation="simulated_file_bytes",guard_failure_preserved=ctx.failure_evidence),sort_keys=True))
 
 
+def test_272_stat_cache_skips_unchanged_files_but_full_rehash_at_join_detects_content_change(monkeypatch):
+    ctx = context()
+    apply(ctx)  # First guard performs a full rehash and fills the (inode,size,mtime_ns) cache.
+    read = Path.read_bytes
+    own_source = Path(__file__).resolve().parents[1]/"src/so101/private_position_fk.py"
+    monkeypatch.setattr(Path,"read_bytes",lambda path: b'simulated changed source bytes' if path == own_source else read(path))
+    apply(ctx)  # Same stat key: documented, approved trade-off — not rehashed within a join.
+    ctx.request_full_rehash()  # Join boundary.
+    with pytest.raises(PositionFKError,match="identity file changed"):
+        apply(ctx)
+    assert ctx.failure_evidence["file"] == "bridge_source"
+
+
+def test_272_stat_key_change_triggers_rehash_and_detection(monkeypatch):
+    ctx = context()
+    apply(ctx)
+    read, stat = Path.read_bytes, Path.stat
+    own_source = Path(__file__).resolve().parents[1]/"src/so101/private_position_fk.py"
+    monkeypatch.setattr(Path,"read_bytes",lambda path: b'changed' if path == own_source else read(path))
+    class S:
+        def __init__(self,s): self.st_ino,self.st_size,self.st_mtime_ns = s.st_ino,s.st_size,s.st_mtime_ns+1
+    monkeypatch.setattr(Path,"stat",lambda path,*a,**k: S(stat(path)) if path == own_source else stat(path,*a,**k))
+    with pytest.raises(PositionFKError,match="identity file changed"):
+        apply(ctx)
+
+
+def test_272_skip_preapply_guard_honoured_only_directly_after_verified_guard(monkeypatch):
+    ctx = context()
+    calls = []
+    guard = ctx._guard
+    monkeypatch.setattr(ctx,"_guard",lambda: calls.append(1) or guard())
+    value = state(); digest = sha(canonical(value))
+    binding = ctx.apply_portable_state(value,expected_source_identity=ctx.source_binding,
+                                       expected_state_sha256=digest,skip_preapply_guard=True)
+    assert len(calls) == 2  # Ignored: no preceding verified guard -> full pre-apply guard ran.
+    ctx.verify_private_binding(binding); calls.clear()
+    ctx.apply_portable_state(value,expected_source_identity=ctx.source_binding,
+                             expected_state_sha256=digest,skip_preapply_guard=True)
+    assert len(calls) == 1  # Honoured: only the post-FK guard.
+    calls.clear()
+    ctx.apply_portable_state(value,expected_source_identity=ctx.source_binding,
+                             expected_state_sha256=digest,skip_preapply_guard=True)
+    assert len(calls) == 2  # Previous op was apply, not verify -> ignored again.
+
+
 @pytest.mark.parametrize("task,world,folder,packet_rel,packet_sha,contract_sha,expected",[
     ("VIEW","seed-101","command-001","render-repeatability-audit-v1","5554fdcb338ab6e52630fb5028dfe77a7febac48ca5afdca9f8c69d466fe94d0","b2ecb83ca061f7b4a993ae4e787783ad898f872d57f98ebb629d2283931b56ac",7),
     ("GRASP","seed-102","command-002","render-audit-grasp-v1","748b8bb01a7f7ca67e4257e91b40063a0c275bf0ef8e066b31930f6343bd1fff","973b9c2b43c7e20db7bb9d3370a3486518d0084b4b086c99944721048ec5f88a",61),

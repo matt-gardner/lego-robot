@@ -137,7 +137,7 @@ class BehaviorLiveProvider:
             self._renderer_runtime = getattr(renderer,"mi",None)
             self._reuse,self._runtime = reuse_meshes,runtime_guard
             self._methods = {(kind,name):_callable_key(getattr(obj,name)) for kind,obj,names in (
-                ("context",context,("apply_portable_state","verify_private_binding")),
+                ("context",context,("apply_portable_state","verify_private_binding","request_full_rehash")),
                 ("renderer",renderer,("render",)),("runtime",runtime_guard,("verify",))) for name in names}
             # Pin every renderer-class callable as well as an instance render override.
             self._renderer_class = type(renderer)
@@ -221,8 +221,12 @@ class BehaviorLiveProvider:
             state = deepcopy(request["state"])
             phase = "binding"
             self._fk_attempts += 1
+            slot = identity["slot"]
+            if slot == 0: self._context.request_full_rehash()  # #272(3): full FK file rehash every join.
             binding = self._context.apply_portable_state(state,expected_source_identity=deepcopy(self._source),
-                                expected_state_sha256=identity["state_canonical_sha256"])
+                                expected_state_sha256=identity["state_canonical_sha256"],
+                                # #272(1): slots 1-3 follow this provider's own post-render guard.
+                                skip_preapply_guard=slot != 0)
             if _sha(state) != identity["state_canonical_sha256"]: raise ProviderError("FK mutated supplied fullstate")
             _same(binding["source_content_identity"],self._source,"returned FK source")
             if binding["recorded_fullstate_canonical_sha256"] != identity["state_canonical_sha256"]:
@@ -237,7 +241,11 @@ class BehaviorLiveProvider:
             phase = "binding"
             self._context.verify_private_binding(binding)
             phase = "runtime"
-            self._check_owned()
+            # #272(2): FULL runtime file rehash once per join, on slot 3. Slots 0-2
+            # RGB are PROVISIONAL: join_live_rgb returns nothing unless all four
+            # callbacks (incl. this final full check) succeed, so a failure here
+            # invalidates the whole join. Do not consume slot RGB outside a join.
+            self._check_owned(full=slot == 3)
             phase = "protocol"
             if _sha(request) != original: raise ProviderError("Callback request changed during provider use")
             _rgb_array(rgb,owned=False)

@@ -205,6 +205,7 @@ class PrivatePositionFKContext:
         self._layout,self._mapping = layout,deepcopy(mapping)
         self._api,self._runtime_identity,self._source_identity = refs,runtime,deepcopy(actual)
         self._failed,self._failure = False,None
+        self._file_stat_cache,self._full_rehash_pending,self._last_op_verified_guard = {},True,False
         self._baseline_mjb,self._initial_mjb_cost = self._serialize_model()
         self._mjb_sha = self._initial_mjb_cost["sha256"]
         self._counts = {name:0 for name in _FUNCTIONS[:2]}
@@ -262,10 +263,20 @@ class PrivatePositionFKContext:
             if getattr(mj._functions,name) is not expected[name]: self._fail("underlying binding API replaced",API=name)
         if mj.__version__ != self._runtime_identity["mujoco_version"]: self._fail("installed version changed")
         file_start = time.perf_counter()
+        full_rehash = self._full_rehash_pending
         for name,info in self._runtime_identity["installed_files"].items():
-            try: sha = _digest(Path(info["path"]).read_bytes())
+            path = Path(info["path"])
+            try:
+                stat = path.stat()
+                key = (stat.st_ino,stat.st_size,stat.st_mtime_ns)
+                # #272(3): unchanged (inode,size,mtime_ns) since a full rehash skips
+                # rehashing; a full rehash is forced at every join boundary.
+                if full_rehash or self._file_stat_cache.get(name) != key:
+                    sha = _digest(path.read_bytes())
+                    if sha != info["sha256"]: self._fail("installed identity file changed",file=name,expected=info["sha256"],actual=sha)
+                    self._file_stat_cache[name] = key
             except OSError as error: self._fail("installed identity file unreadable",file=name,error=str(error))
-            if sha != info["sha256"]: self._fail("installed identity file changed",file=name,expected=info["sha256"],actual=sha)
+        self._full_rehash_pending = False
         file_cost = time.perf_counter()-file_start
         raw,cost = self._serialize_model()
         if raw != self._baseline_mjb:
@@ -302,6 +313,7 @@ class PrivatePositionFKContext:
             actual = {name:dict(dtype=str(getattr(self._data,name).dtype),shape=list(getattr(self._data,name).shape),
                         sha256=_digest(getattr(self._data,name).tobytes())) for name in ARRAYS}
             _same(actual,binding["local_FK_binding"],"same-context exact eight-array binding")
+            self._last_op_verified_guard = True
             return dict(PRIVATE=True,source_content_identity=deepcopy(self._source_identity),
                         local_FK_binding=actual,serialized_static_sha256=self._mjb_sha,static_guard_cost=guard,
                         scope="same-context current binding only; no FK, cross-host canonical or provider proof")
@@ -312,9 +324,20 @@ class PrivatePositionFKContext:
                 self._fail("private binding verification failure",error_type=kind)
             raise
 
-    def apply_portable_state(self,state,*,expected_source_identity,expected_state_sha256):
-        """Assign complete qpos only; actual own local FK, no foreign operands."""
+    def request_full_rehash(self):
+        """Force the next guard to rehash every installed file (join boundary)."""
+        self._full_rehash_pending = True
+
+    def apply_portable_state(self,state,*,expected_source_identity,expected_state_sha256,skip_preapply_guard=False):
+        """Assign complete qpos only; actual own local FK, no foreign operands.
+
+        skip_preapply_guard (#272-1) is honoured ONLY when the last operation on
+        this context was a successful verify_private_binding guard; otherwise the
+        full pre-apply guard runs. The post-FK guard always runs.
+        """
         if self._failed: raise PositionFKError("PRIVATE context remains poisoned; no retry/repair")
+        skip = bool(skip_preapply_guard) and self._last_op_verified_guard
+        self._last_op_verified_guard = False
         _same(self._source_identity,expected_source_identity,"context source identity")
         _state(state)  # Shape/finite only, including quaternion shape. No unit-norm gate/repair.
         if _sha(state) != expected_state_sha256: raise PositionFKError("Recorded fullstate content identity mismatch")
@@ -327,7 +350,7 @@ class PrivatePositionFKContext:
         # Serialization/API failures before assignment must poison the context
         # just like guard failures after the position stages.
         try:
-            before_cost = self._guard()
+            before_cost = None if skip else self._guard()
         except Exception as error:
             if not self._failed:
                 self._fail("pre-apply guard failure",error_type=type(error).__name__,error=str(error),

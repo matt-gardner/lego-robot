@@ -77,12 +77,17 @@ class FakeContext:
         self.failed = False
         self.fk_calls,self.verify_calls = 0,0
         self.events = []
+        self.skips = []
         self.apply_effect = None
 
     @property
     def source_binding(self): return deepcopy(self.source)
 
-    def apply_portable_state(self,state,*,expected_source_identity,expected_state_sha256):
+    def request_full_rehash(self):
+        self.events.append("fake_full_rehash")
+
+    def apply_portable_state(self,state,*,expected_source_identity,expected_state_sha256,skip_preapply_guard=False):
+        self.skips.append(skip_preapply_guard)
         if self.failed: raise RuntimeError("fake context unusable")
         if self.model.static != "original":
             self.failed = True
@@ -194,9 +199,11 @@ def test_fake_end_to_end_package_join_provider_fakeFK_renderer_four_ordered_slot
     assert context.fk_calls == len(renderer.calls) == 4
     assert [frame for _,frame in renderer.calls] == [1,2,3,4]
     assert all(data is context.data for data,_ in renderer.calls)
-    assert context.events == ["fake_FK","fake_render","fake_verify"]*4
-    # Light pre-use checks, FULL post-render runtime check gating every RGB (#272).
-    assert callback._runtime.calls[1:] == [False,False,True]*4
+    assert context.events == ["fake_full_rehash"]+["fake_FK","fake_render","fake_verify"]*4 or \
+        context.events == sum((["fake_full_rehash"]*(s == 0)+["fake_FK","fake_render","fake_verify"] for s in range(4)),[])
+    assert context.skips == [False,True,True,True]
+    # Light checks except ONE full runtime rehash per join on slot 3 (#272-2).
+    assert callback._runtime.calls[1:] == [False,False,False]*3+[False,False,True]
     public = joined["joined_public_observation"]
     for key in ("joint_positions_rad","joint_velocities_rad_s","previous_commands_rad","command"):
         assert public[key] == supplied["public_actor_payload"][key]
@@ -217,9 +224,21 @@ def test_fake_end_to_end_package_join_provider_fakeFK_renderer_four_ordered_slot
 
 def test_full_post_render_runtime_check_still_gates_output_when_only_file_rehash_fails():
     callback,context,renderer,runtime = provider()
-    runtime.fail_on_rehash_after_render = renderer  # Simulated file change between FK and render.
-    with pytest.raises(ProviderError): callback(request())
-    assert len(renderer.calls) == 1 and runtime.calls[-1] is True
+    runtime.fail_on_rehash_after_render = renderer  # Simulated file change during the join.
+    with pytest.raises(ProviderError): join_live_rgb(package(),callback,render_profile=known_render_profile())
+    assert len(renderer.calls) == 4 and runtime.calls[-1] is True
+    assert_dead(callback,context)
+
+
+@pytest.mark.parametrize("during_slot",[0,1,2])
+def test_file_change_during_slots_0_to_2_rejects_whole_join_output(during_slot):
+    callback,context,renderer,runtime = provider()
+    def effect(data,rgb):
+        if len(renderer.calls) == during_slot+1: runtime.fail_on_rehash_after_render = renderer
+    renderer.effect = effect
+    with pytest.raises(ProviderError):
+        join_live_rgb(package(),callback,render_profile=known_render_profile())  # No joined output returned.
+    assert len(renderer.calls) == 4  # Slots 0-2 RGB were provisional; slot-3 full check rejected the join.
     assert_dead(callback,context)
 
 
