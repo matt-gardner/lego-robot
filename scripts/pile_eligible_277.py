@@ -41,6 +41,58 @@ def manifest(row, inert):
                            'fidelity': row.get('fidelity'), 'converter_commit': os.environ.get('COMMIT', 'unknown')}}
 
 
+def audit(m):
+    """Geometry/manifest sanity independent of the engine. Returns list of defects."""
+    import numpy as np
+    from scipy.spatial import ConvexHull
+    from so101 import rust_catalog_general as G
+    defects = []
+    for i, s in enumerate(m['shapes']):
+        k = s['kind']
+        q = np.asarray(s['pose']['quat']); xyz = np.asarray(s['pose']['xyz'])
+        if not (np.isfinite(q).all() and np.isfinite(xyz).all()) or abs(np.linalg.norm(q)-1) > 1e-6:
+            defects.append(f'shape {i+1}: invalid pose')
+        if k == 'box':
+            t = 2*min(s['half_extents_m'])
+        elif k == 'convex_hull':
+            v = np.asarray(s['vertices_m'])
+            try:
+                h = ConvexHull(v)
+            except Exception:
+                defects.append(f'shape {i+1}: degenerate hull'); continue
+            if h.volume < 1e-12:
+                defects.append(f'shape {i+1}: near-zero hull volume {h.volume:.2e} m3')
+            t = min((v @ e[:3]).max()-(v @ e[:3]).min() for e in h.equations)
+        elif k == 'cylinder':
+            t = min(2*s['radius_m'], 2*s['half_length_m'])
+        else:
+            t = min(s['outer_radius_m']-s['inner_radius_m'], 2*s['half_length_m'])
+        if t < 3e-4:
+            defects.append(f'shape {i+1}: sliver {t*1e3:.3f} mm thick')
+        for c in s.get('end_clip_planes', []):
+            n = np.asarray(c['normal'])
+            if abs(np.linalg.norm(n)-1) > 1e-6:
+                defects.append(f'shape {i+1}: non-unit clip normal')
+        if len(s.get('end_clip_planes', [])) > 2:
+            defects.append(f'shape {i+1}: more than 2 clip planes')
+        if k in ('cylinder', 'annular_tube') and s.get('end_clip_planes'):
+            pts = G.surface(s, 2e7, np.random.default_rng(2))
+            if len(pts) < 50:
+                defects.append(f'shape {i+1}: clip planes remove (almost) the whole primitive')
+    I = m['inertial']; d = I['diagonal_kg_m2']
+    if I['mass_kg'] <= 0 or any(x <= 0 for x in d) or any(d[i] > d[(i+1) % 3]+d[(i+2) % 3]+1e-18 for i in range(3)):
+        defects.append('invalid mass/principal inertia')
+    try:
+        ref = G.inertial([dict(s) for s in m['shapes']], spacing=2.5e-4)
+        if abs(ref['mass_kg']-I['mass_kg']) > 0.03*I['mass_kg']:
+            defects.append(f"mass {I['mass_kg']:.3e} vs geometry {ref['mass_kg']:.3e} kg")
+        if np.linalg.norm(np.asarray(ref['center_of_mass_m'])-I['center_of_mass_m']) > 5e-4:
+            defects.append('centre of mass > 0.5 mm from geometry centroid')
+    except Exception as e:
+        defects.append(f'geometry integration failed: {e}'[:120])
+    return defects
+
+
 def check(row):
     import resource
     resource.setrlimit(resource.RLIMIT_AS, (1500 << 20, 1500 << 20))
@@ -94,16 +146,41 @@ def check(row):
         res['tipped_all_passed'] = all(t['passed'] for t in tipped)
         res['has_annular_tube'] = any(s['kind'] == 'annular_tube' for s in m['shapes'])
         res['eligible'] = mass_ok and res['drop_finite'] and res['drop_settled'] and res['tipped_all_passed']
-        mpath = OUT/'manifests'/f'{pid}.json'
+        if not res['eligible']:
+            defects = audit(m)
+            res['audit_defects'] = defects
+            res['failure_class'] = 'part_defect' if defects else 'engine_defect'
+            failing = [t for t in tipped if not t['passed']]
+            res['repro'] = {'manifest_text_sha256': hashlib.sha256(text.encode()).hexdigest(),
+                            'upright': {'start_xyz': start, 'settled': res['drop_settled'], 'finite': res['drop_finite'], 'final_pose': res['final_pose']},
+                            'failing_orientations': failing, 'mass_honored': mass_ok}
+        mhash = hashlib.sha256(text.encode()).hexdigest()
         if res['eligible']:
-            mpath.write_text(text); os.chmod(mpath, 0o644)
-            res['manifest'] = str(mpath); res['manifest_sha256'] = sha(mpath)
+            # content-addressed and write-once: a published list version always
+            # pins the exact bytes it names; changed geometry gets a new path
+            d = OUT/'manifests-by-hash'/pid; d.mkdir(parents=True, exist_ok=True)
+            mpath = d/f'{mhash[:20]}.json'
+            if not mpath.exists():
+                tmp = mpath.with_suffix('.tmp'); tmp.write_text(text); os.chmod(tmp, 0o444); tmp.replace(mpath)
+            assert sha(mpath) == mhash
+            res['manifest'] = str(mpath); res['manifest_sha256'] = mhash
         else:
             rej = OUT/'manifests-rejected'; rej.mkdir(exist_ok=True)
             (rej/f'{pid}.json').write_text(text)
             res['rejected_manifest'] = str(rej/f'{pid}.json')
     except Exception as e:
         res = {'part_id': pid, 'import': 'error', 'eligible': False, 'error': f'{type(e).__name__}: {e}'[:300]}
+        try:
+            defects = audit(m)
+            res['audit_defects'] = defects
+            res['failure_class'] = 'part_defect' if defects else 'engine_defect'
+        except Exception:
+            res['failure_class'] = 'part_defect'
+        try:
+            import legophys._native as nat2
+            res['native_sha256'] = sha(nat2.__file__)
+        except Exception:
+            pass
     res['seconds'] = round(time.time()-t0, 1)
     (RES/f'{pid}.json').write_text(json.dumps(res))
     return res
@@ -131,7 +208,10 @@ def write_lists(rows):
             reason = r.get('error') or ('mass not honoured' if not r.get('mass_honored') else
                      'upright drop not settled/finite' if not (r.get('drop_settled') and r.get('drop_finite')) else
                      'tipped solo settle failed: '+', '.join(t['orientation'] for t in r.get('tipped_settle', []) if not t['passed']))
-            excluded.append({'part_id': pid, 'reason': f'rust 0.6.2: {reason}'})
+            excluded.append({'part_id': pid, 'reason': f'rust 0.6.2: {reason}', 'class': r.get('failure_class', 'part_defect'),
+                             'audit_defects': r.get('audit_defects'), 'tested_native_sha256': r.get('native_sha256'),
+                             'repro': r.get('repro')})
+            continue
     common = {'engine': {'version': '0.6.2', 'wheel': WHEEL, 'wheel_sha256': sha(WHEEL)},
               'criteria': 'exact fidelity (< 0.35 mm both ways, no piece < 0.3 mm); legophys 0.6.2 import with manifest mass honoured; 4 mm upright drop finite and settled within 3 s; solo settle from 3 tipped orientations (90 deg about x, 90 deg about y, 45/45) finite, settled within 5 s and never below the table',
               'material': 'nominal ABS 1050 kg/m3, friction 0.5, unmeasured', 'catalog_parts_total': 24985}
