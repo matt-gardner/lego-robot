@@ -145,6 +145,29 @@ def _junction_centre(pts, s, c, ax):
     return p
 
 
+def _reduce_clips(shape, clips, tris, n=4000):
+    """Drop clip planes whose cut-away part of the shape lies entirely inside the
+    source body (overlap with body material is harmless in a union). Returns
+    the smallest such subset with <= MAX_CLIPS planes, or None."""
+    from itertools import combinations
+    rng = np.random.default_rng(7)
+    R, c = _rot(shape['pose']['quat']), np.asarray(shape['pose']['xyz'])
+    ro = shape.get('outer_radius_m', shape.get('radius_m')); ri = shape.get('inner_radius_m', 0.)
+    hl = shape['half_length_m']
+    rr = np.sqrt(rng.uniform(ri*ri, ro*ro, n)); a = rng.uniform(0, 2*math.pi, n); z = rng.uniform(-hl, hl, n)
+    P = np.column_stack([rr*np.cos(a), rr*np.sin(a), z]) @ R.T+c
+    W = winding(tris, P) > 0.5
+    for k in range(MAX_CLIPS, 0, -1):
+        for keep in combinations(range(len(clips)), k):
+            kept = [clips[i] for i in keep]
+            inside_kept = np.all([P @ np.asarray(cl['normal']) <= cl['offset_m']+1e-12 for cl in kept], axis=0)
+            inside_all = np.all([P @ np.asarray(cl['normal']) <= cl['offset_m']+1e-12 for cl in clips], axis=0)
+            extra = inside_kept & ~inside_all
+            if extra.any() and W[extra].mean() > 0.999:
+                return kept
+    return None
+
+
 def _close_openings(tris, natives, tol=1e-9):
     """Cap boundary loops that lie on the attached end face of a removed native."""
     from collections import defaultdict
@@ -416,11 +439,13 @@ class Source:
                     outer_fc = fc if fc['r'] > d['r'] else d
                     shape = _tube_shape(mid, ax, ro, ri, (hi-lo)/2)
                     clips = clip_planes(outer_fc, [('max', outer_fc['hmax']), ('min', outer_fc['hmin'])])
-                    if len(clips) > 2:
+                    if len(clips) > MAX_CLIPS:
+                        clips = _reduce_clips(shape, clips, tris)
+                    if clips is None or len(clips) > MAX_CLIPS:
                         if os.environ.get('DEBUG_CYL'):
                             print('tube rejected: clips', clips)
-                        # engine supports 0-2 planes; more means this is not a cleanly
-                        # cut tube -> keep the raw faces instead of a bogus native
+                        # more planes than the engine supports and none can be
+                        # dropped -> keep the raw faces instead of a bogus native
                         continue
                     used.update((i, partner)); remove.update(fc['idx']); remove.update(d['idx'])
                     for k in end_caps(ax, fc['base'], (lo, hi), ri, ro):
@@ -446,8 +471,10 @@ class Source:
                     cont = True
             if cont or (w[0] > 0.9 and w[1] < 0.1):
                 clips = clip_planes(fc, [('max', fc['hmax']), ('min', fc['hmin'])])
-                if len(clips) > 2:
-                    continue
+                if len(clips) > MAX_CLIPS:
+                    clips = _reduce_clips(_tube_shape(mid, ax, fc['r'], 0., (fc['hmax']-fc['hmin'])/2), clips, tris)
+                    if clips is None:
+                        continue
                 if clips:
                     shape = _tube_shape(mid, ax, fc['r'], 0., (fc['hmax']-fc['hmin'])/2)
                     shape['end_clip_planes'] = clips
@@ -1009,6 +1036,177 @@ def approximate_body(tris, max_hulls=16, min_thickness=3e-4, threshold=0.03):
 
 
 # ------------------------------------------------------------- body pieces
+def _clip_convex(V, nn, dd, tol=1e-12):
+    """Keep the part of convex polytope V (vertices) with n·p <= d. None if empty."""
+    s = V @ nn-dd
+    if s.max() <= tol:
+        return V
+    if s.min() >= -tol:
+        return None
+    hull = ConvexHull(V)
+    edges = {tuple(sorted((simp[i], simp[(i+1) % 3]))) for simp in hull.simplices for i in range(3)}
+    cut = [V[i]+s[i]/(s[i]-s[j])*(V[j]-V[i]) for i, j in edges
+           if (s[i] < -tol and s[j] > tol) or (s[j] < -tol and s[i] > tol)]
+    W = np.vstack([V[s <= tol]]+([np.array(cut)] if cut else []))
+    return W if len(W) >= 4 else None
+
+
+def two_prism_bodies(tris, max_regions=8):
+    """Bodies whose sloped faces are each invariant along x or along y (corner,
+    double, hip/valley slopes): split the footprint by the vertical planes
+    through hip/valley edges; inside each region the body is an exact prism
+    along x or y. Each region = prism pieces of that axis's section (taken
+    inside the region) clipped by the region's vertical planes. Returns hull
+    shapes (already clipped) or None. Exactness is left to the fidelity gate."""
+    from shapely.geometry import Polygon
+    t = np.asarray(tris, float)
+    n = np.cross(t[:, 1]-t[:, 0], t[:, 2]-t[:, 0]); a = np.linalg.norm(n, axis=1)
+    ok = a > 1e-14; t, n = t[ok], n[ok]/a[ok][:, None]
+    horiz = np.hypot(n[:, 0], n[:, 1]) > 1e-6
+    xinv = horiz & (np.abs(n[:, 0]) < 1e-6)      # normal has no x: invariant along x
+    yinv = horiz & (np.abs(n[:, 1]) < 1e-6)
+    other = horiz & ~xinv & ~yinv
+    slanted_x = xinv & (np.abs(n[:, 2]) > 1e-6); slanted_y = yinv & (np.abs(n[:, 2]) > 1e-6)
+    if not (slanted_x.any() and slanted_y.any()):
+        return None
+    # vertical-but-oblique faces (e.g. hip edges of walls) are allowed only if
+    # they lie on a split plane; collect split planes from hip/valley edges
+    key = lambda v: tuple(np.round(v*1e9).astype(np.int64))
+    owner = {}
+    for i in np.nonzero(slanted_x | slanted_y)[0]:
+        for k in range(3):
+            e = tuple(sorted((key(t[i][k]), key(t[i][(k+1) % 3]))))
+            owner.setdefault(e, []).append(i)
+    planes = []
+    for e, idx in owner.items():
+        if len(idx) < 2 or not (slanted_x[idx].any() and slanted_y[idx].any()):
+            continue
+        p0, p1 = np.array(e[0])/1e9, np.array(e[1])/1e9
+        dvec = p1-p0; dh = np.array([dvec[0], dvec[1], 0.])
+        if np.linalg.norm(dh) < 1e-9:
+            continue
+        nn = np.cross(dh, [0, 0, 1.]); nn /= np.linalg.norm(nn)
+        if (nn[0], nn[1]) < (0, 0):
+            nn = -nn
+        pl = (nn, float(nn @ p0))
+        if not any(np.allclose(nn, q[0], atol=1e-7) and abs(pl[1]-q[1]) < 1e-9 for q in planes):
+            planes.append(pl)
+    if not planes:
+        return None
+    if os.environ.get('DEBUG_TP'):
+        print('split planes', [(q[0].round(3), round(q[1]*1e3, 3)) for q in planes])
+    # oblique vertical faces must lie on one of the split planes
+    for i in np.nonzero(other)[0]:
+        if abs(n[i, 2]) > 1e-6 or not any(abs(abs(n[i] @ q[0])-1) < 1e-7 and abs(abs(t[i][0] @ q[0])-abs(q[1])) < 1e-9 for q in planes):
+            return None
+    lo, hi = t.reshape(-1, 3).min(0), t.reshape(-1, 3).max(0)
+    pad = 1e-6
+    box = np.array([[x, y, z] for x in (lo[0]-pad, hi[0]+pad) for y in (lo[1]-pad, hi[1]+pad) for z in (lo[2]-pad, hi[2]+pad)])
+    regions = [(box, [])]
+    for nn, dd in planes:
+        nxt = []
+        for V, hs in regions:
+            for sgn in (1, -1):
+                W = _clip_convex(V, sgn*nn, sgn*dd)
+                if W is not None and ConvexHull(W).volume > 1e-15:
+                    nxt.append((W, hs+[(sgn*nn, sgn*dd)]))
+        regions = nxt
+        if len(regions) > max_regions:
+            return None
+    def inside_region(Q, hs):
+        return np.all([Q @ nn <= dd+1e-12 for nn, dd in hs], axis=0) if hs else np.ones(len(Q), bool)
+
+    def cover(Q, pieces):
+        cov = np.zeros(len(Q), bool)
+        for W in pieces:
+            eq = ConvexHull(W).equations
+            cov |= np.all(Q @ eq[:, :3].T+eq[:, 3] <= 1e-9, axis=1)
+        return cov
+
+    levels_all = {ax_: np.unique(np.round(t[:, :, ax_].ravel(), 10)) for ax_ in (0, 1)}
+    shapes = []
+    for V, hs in regions:
+        best = None
+        for axis in (0, 1):
+            o = [i for i in range(3) if i != axis]
+            lv = levels_all[axis]
+            vmin, vmax = V[:, axis].min(), V[:, axis].max()
+            lv = np.unique(np.concatenate([[max(vmin, lo[axis])], lv[(lv > vmin) & (lv < vmax)], [min(vmax, hi[axis])]]))
+            pieces, ok, slabs = [], True, []
+            for l, h in zip(lv[:-1], lv[1:]):
+                if h-l < 1e-9:
+                    continue
+                slab_best = None
+                # section at either slab end (just inside): the end deeper in the
+                # region sees the region's invariant body for every cross point
+                for level in (l+min(2e-6, (h-l)/4), h-min(2e-6, (h-l)/4)):
+                    sec = _section(t, axis, level)
+                    sp = []
+                    if sec is not None and not sec.is_empty:
+                        for poly in _convex_pieces_2d(sec):
+                            if Polygon(poly).area < 1e-14:
+                                continue
+                            pts = []
+                            for v in np.asarray(poly):
+                                for e in (l, h):
+                                    q = np.zeros(3); q[axis] = e; q[o[0]], q[o[1]] = v
+                                    pts.append(q)
+                            W = np.array(pts)
+                            for nn, dd in hs:
+                                W = _clip_convex(W, nn, dd) if W is not None else None
+                            if W is not None and ConvexHull(W).volume > 1e-15:
+                                sp.append(W)
+                    rng = np.random.default_rng(int(level*1e7) & 0xffff)
+                    Q = rng.uniform(np.where(np.arange(3) == axis, l, V.min(0)), np.where(np.arange(3) == axis, h, V.max(0)), (1500, 3))
+                    Q = Q[inside_region(Q, hs)]
+                    if not len(Q):
+                        slab_best = (0., sp, sec); break
+                    err = float(np.mean((winding(t, Q) > 0.5) != cover(Q, sp)))
+                    if slab_best is None or err < slab_best[0]:
+                        slab_best = (err, sp, sec)
+                if slab_best[0] > 0.003:
+                    ok = False; break
+                slabs.append([l, h, slab_best[2]])
+            if ok:
+                # merge consecutive slabs with identical sections, then extrude+clip
+                merged = []
+                for l, h, sec in slabs:
+                    if merged and ((sec is None and merged[-1][2] is None) or (sec is not None and merged[-1][2] is not None and
+                                   sec.symmetric_difference(merged[-1][2]).area < 1e-14)):
+                        merged[-1][1] = h
+                    else:
+                        merged.append([l, h, sec])
+                for l, h, sec in merged:
+                    if sec is None or sec.is_empty:
+                        continue
+                    for poly in _convex_pieces_2d(sec):
+                        if Polygon(poly).area < 1e-14:
+                            continue
+                        pts = []
+                        for v in np.asarray(poly):
+                            for e in (l, h):
+                                q = np.zeros(3); q[axis] = e; q[o[0]], q[o[1]] = v
+                                pts.append(q)
+                        W = np.array(pts)
+                        for nn, dd in hs:
+                            W = _clip_convex(W, nn, dd) if W is not None else None
+                        if W is not None and ConvexHull(W).volume > 1e-15:
+                            eqw = ConvexHull(W).equations
+                            if min((W @ e[:3]).max()-(W @ e[:3]).min() for e in eqw) < 1e-5:
+                                continue   # numerical sliver along a split plane
+                            pieces.append(W)
+            if ok and (best is None or len(pieces) < len(best)):
+                best = pieces
+        if os.environ.get('DEBUG_TP'):
+            print('region', V.min(0).round(4), V.max(0).round(4), 'pieces', None if best is None else len(best))
+        if best is None:
+            return None
+        for W in best:
+            h_ = ConvexHull(W)
+            shapes.append({'kind': 'convex_hull', 'pose': {'xyz': [0., 0, 0], 'quat': [1., 0, 0, 0]}, 'vertices_m': W[h_.vertices].tolist()})
+    return shapes
+
+
 def bsp_bodies(tris, max_leaves=400, min_vol=1e-13, plane_tol=1e-9):
     """Exact polyhedral decomposition of a closed (possibly non-prismatic)
     triangle body by a solid BSP on its own face planes: every leaf cell is a
@@ -1375,7 +1573,7 @@ def fidelity(shapes, source_tris, density=5e7, tol=3.5e-4, detail=0):
         keep = np.ones(len(p), bool)
         for j, o in enumerate(shapes):
             if j != i:
-                keep &= ~inside(o, p, eps=1e-9)
+                keep &= ~inside(o, p, eps=1e-5)   # 10 um: coincident faces / numerical slivers are interior
         outer.append(p[keep])
     a = np.linalg.norm(np.cross(source_tris[:, 1]-source_tris[:, 0], source_tris[:, 2]-source_tris[:, 0]), axis=1)/2
     n = rng.poisson(a*density)+(a > 0)

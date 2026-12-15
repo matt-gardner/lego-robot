@@ -86,6 +86,13 @@ def _one(entry, mode):
                 if best:
                     body = best[1]; G.LAST_DROPPED = best[3]; axis = best[4]
                     method = f'exact_prism_axis{axis}' + ('_round_sections' if best[2] else '')
+        if body is None and len(tris) and not G.axis_aligned(tris):
+            try:
+                b2 = G.two_prism_bodies(tris)
+            except Exception:
+                b2 = None
+            if b2:
+                body, method = b2, 'exact_two_prism_regions'
         if body is None and mode == 'all':
             body, method = G.body_hulls(tris), 'coacd'
         if body is None:
