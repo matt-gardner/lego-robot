@@ -45,6 +45,7 @@ RECIPE_PINS = {**{p: CONSTRUCTIVE_PRIMITIVES[p] for p in (
     'source/ldraw/parts/3678a.dat': '72d80d3923fbc7dadfaa0ea0bc54025a6fd279673b3168b2f38f247487442e15',
     'source/ldraw/parts/s/3678as01.dat': '7887db811e3195d0b530018586daabba91df5e8ad85c1b031f8826d27a7ac3d3',
     'source/ldraw/parts/3684a.dat': '8288af210cb4a34aa452ce633be16234881a72e78dff894e1110b58280f99cb0',
+    'source/ldraw/parts/3684c.dat': 'a7e6b34ebf31c5a8e52de28b76aa278018056864128d795607dd5256cd47a651',
     'source/ldraw/parts/s/3684s01.dat': 'e1b120e33a0483acfb0134d1ed07637fb7647a0180ca1b20a05b25d87ce73e00',
     'source/ldraw/p/stud2.dat': '5ed3702c7d7000bfac2906f12b74ae312c59194a8e3b504952820c826b51c810',
     'source/ldraw/p/4-4ring2.dat': '6fb38804b1f5e9bee8c0b80caf1397b09454fc58b048dc19045b6f37c8762ab0',
@@ -100,6 +101,7 @@ HOLLOW_STUD_75_2X2_TALL = {'half_width':20,'stud_centres':(-10,10),'stud_radii':
     'outer_profile':((0,-10),(68,-30),(72,-30),(72,10),(0,10)),
     'cavity_profiles':(((4,-8),(67,-26),(72,-26),(72,6),(4,6)),),
     'ceiling_segments':((-26,-8,(0,2,7,-48)),(-8,6,(0,1,0,4)))}
+SOLID_STUD_75_2X2_TALL = {**HOLLOW_STUD_75_2X2_TALL,'stud_radii':(6,0)}
 ANNULAR_SUPPORT_33_3X2 = {'half_width':20,'stud_centres':(-10,10),
     'support_origins':((0,-10),(0,-30)),'support_radii':(8,6),
     'outer_profile':((0,-10),(20,-50),(24,-50),(24,10),(0,10)),
@@ -683,6 +685,7 @@ def prove_slope_source(root,entry,*,recipe=None):
                   ANNULAR_SUPPORT_2X4 if 'source/ldraw/parts/s/3037s01.dat' in paths else
                   ANNULAR_SUPPORT_2X3 if 'source/ldraw/parts/s/3038s01.dat' in paths else
                   ANNULAR_SUPPORT_2X2 if 'source/ldraw/parts/s/3039s01.dat' in paths else
+                  SOLID_STUD_75_2X2_TALL if 'source/ldraw/parts/3684c.dat' in paths else
                   HOLLOW_STUD_75_2X2_TALL if 'source/ldraw/parts/s/3684s01.dat' in paths else
                   NO_SUPPORT_65_2X2_TALL if 'source/ldraw/parts/s/3678as01.dat' in paths else
                   NO_SUPPORT_2X1 if 'source/ldraw/parts/3040a.dat' in paths else SOLID_SUPPORT_2X1)
@@ -824,6 +827,21 @@ def labelled_material_probes(proof):
             ('right_wall',(18,22,0),True),('front_wall',(0,22,-8),True),
             ('back_wall',(0,22,8),True),('below_part_air',(0,25,0),False),
             ('exterior_air',(22,22,0),False),('back_apex_material',(0,2,9),True)]
+    if proof['recipe'] == SOLID_STUD_75_2X2_TALL:
+        witnesses = [('tube_bore_air',(0,50,-10),False),('tube_wall_after_Y39_join',(7,50,-10),True),
+            ('tube_actual_Y72_end',(7,71,-10),True),('below_tall_part_air',(7,73,-10),False),
+            ('no_fake_Y39_bore_cap',(0,40,-10),False),('outside_tube_facet_air',(8.1,50,-10),False),
+            ('finite_shell_join_material',(7.8,6,-9.5),True),('sloped_bore_air',(0,31,-15),False),
+            ('sloped_bore_ceiling_material',(0,27,-15),True),('front_cavity_air',(12,65,-24),False),
+            ('literal_steep_roof_material',(12,40,-20),True),('above_literal_roof_air',(12,30,-20),False),
+            ('left_tall_wall',(-18,50,-15),True),('right_tall_wall',(18,50,-15),True),
+            ('front_wall',(0,70,-28),True),('back_wall',(0,30,8),True)]
+        for center in (-10,10):
+            witnesses.extend([(f'solid_stud_core_NO_BORE_{center}',(center,-2,0),True),
+                (f'solid_stud_near_cap_{center}',(center,-3.9,0),True),
+                (f'continuous_stud_body_material_{center}',(center,1,0),True),
+                (f'cavity_below_body_roof_{center}',(center,5,0),False),
+                (f'above_solid_stud_air_{center}',(center,-5,0),False)])
     if proof['recipe'] == HOLLOW_STUD_75_2X2_TALL:
         witnesses = [('tube_bore_air',(0,50,-10),False),('tube_wall_after_Y39_join',(7,50,-10),True),
             ('tube_actual_Y72_end',(7,71,-10),True),('below_tall_part_air',(7,73,-10),False),
@@ -979,7 +997,8 @@ def convert_hollow_prism_source(root,entry,*,maximum_samples=43):
                 'support_origins_xz_ldu':[list(p) for p in _support_origins(proof['recipe'])],
                 'stud_origins_xz_ldu':[list(p) for p in _stud_origins(proof['recipe'])],
                 **({'stud_radii_ldu':list(proof['recipe']['stud_radii']),
-                    'stud_bore_termination':'original_source_body_roof_Y0_blind_floor_retained'}
+                    'stud_bore_termination':('original_source_body_roof_Y0_blind_floor_retained'
+                        if proof['recipe']['stud_radii'][1] else 'NO_BORE_solid_studs')}
                    if 'stud_radii' in proof['recipe'] else {}),
                 **({'support_y_bounds_ldu':list(proof['recipe']['support_y_bounds'])}
                    if 'support_y_bounds' in proof['recipe'] else {}),

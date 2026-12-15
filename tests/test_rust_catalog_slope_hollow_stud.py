@@ -29,7 +29,7 @@ def proof(actual_source):
     return slope.prove_slope_source(*actual_source[:2])
 
 
-def independent_CAD():
+def independent_CAD(stud_bore=4):
     # Literal outer/cavity profiles, separate from producer decoding/clipping.
     shell = shell_CAD(20,(0,0),(),(),
         outer_profile=[(0,-10),(68,-30),(72,-30),(72,10),(0,10)],
@@ -60,7 +60,9 @@ def independent_CAD():
         for profile in (flat,inclined):
             loft([(x,max(F(4),-24-F(7,2)*z),z) for x,z in profile],[(x,72,z) for x,z in profile],sign)
     for center in (-10,10):
-        for radius,sign in ((6,1),(4,-1)):
+        for radius,sign in ((6,1),(stud_bore,-1)):
+            if not radius:
+                continue
             # Subtract ONLY inside the stud heightY[-4,0]. Body roofY0 remains
             # the original blind floor; do not extend bore throughY4 ceiling.
             loft([(radius*x+center,-4,radius*z) for x,z in radial],
