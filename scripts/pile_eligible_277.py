@@ -10,7 +10,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 OUT = Path('/mnt/dockyard/lego-robot-data/outputs/rust-catalog-v2/pile-eligible-277')
-WHEEL = '/mnt/dockyard/lego-robot-data/outputs/physics-reference-suite-v1/catalog-clipped-runtime-002/wheels/legophys-0.6.2-cp312-cp312-manylinux_2_35_aarch64.whl'
+WHEEL = os.environ.get('WHEEL', '/mnt/dockyard/lego-robot-data/outputs/physics-reference-suite-v1/catalog-clipped-runtime-002/wheels/legophys-0.6.2-cp312-cp312-manylinux_2_35_aarch64.whl')
 FRAME = [[1, 0, 0], [0, 0, 1], [0, -1, 0]]
 APPROX_CAP_MM = 0.5
 RES = OUT/'results2'   # admission v2: upright drop + 3 tipped solo settles
@@ -194,7 +194,7 @@ def check(row):
     return res
 
 
-def write_lists(rows):
+def write_lists(rows, cur_native=None):
     items, excluded = [], []
     for pid, row in sorted(rows.items()):
         rp = RES/f'{pid}.json'
@@ -207,6 +207,8 @@ def write_lists(rows):
         if not rp.exists():
             continue  # pending Rust check
         r = json.loads(rp.read_text())
+        if cur_native and r.get('native_sha256') != cur_native:
+            continue  # tested on an older engine; pending re-check
         if r.get('eligible'):
             items.append({'part_id': pid, 'description': row.get('description'), 'tier': row.get('tier', 'exact'),
                           'shape_count': len(row['shapes']), 'max_deviation_mm': round(max(row['fidelity']['source_to_shapes_max_mm'], row['fidelity']['shapes_to_source_max_mm']), 3),
@@ -216,12 +218,13 @@ def write_lists(rows):
             reason = r.get('error') or ('mass not honoured' if not r.get('mass_honored') else
                      'upright drop not settled/finite' if not (r.get('drop_settled') and r.get('drop_finite')) else
                      'tipped solo settle failed: '+', '.join(t['orientation'] for t in r.get('tipped_settle', []) if not t['passed']))
-            excluded.append({'part_id': pid, 'reason': f'rust 0.6.2: {reason}', 'class': r.get('failure_class', 'part_defect'),
+            excluded.append({'part_id': pid, 'reason': f"rust {r.get('engine', '?')}: {reason}", 'class': r.get('failure_class', 'part_defect'),
                              'audit_defects': r.get('audit_defects'), 'tested_native_sha256': r.get('native_sha256'),
                              'repro': r.get('repro')})
             continue
-    common = {'engine': {'version': '0.6.2', 'wheel': WHEEL, 'wheel_sha256': sha(WHEEL)},
-              'criteria': 'exact fidelity (< 0.35 mm both ways, no piece < 0.3 mm); legophys 0.6.2 import with manifest mass honoured; 4 mm upright drop finite and settled within 3 s; solo settle from 3 tipped orientations (90 deg about x, 90 deg about y, 45/45) finite, settled within 5 s and never below the table',
+    import legophys as _lp
+    common = {'engine': {'version': _lp.__version__, 'wheel': WHEEL, 'wheel_sha256': sha(WHEEL), 'native_sha256': cur_native},
+              'criteria': 'exact fidelity (< 0.35 mm both ways, no piece < 0.3 mm); legophys import (engine pinned in this file) with manifest mass honoured; 4 mm upright drop finite and settled within 3 s; solo settle from 3 tipped orientations (90 deg about x, 90 deg about y, 45/45) finite, settled within 5 s and never below the table',
               'material': 'nominal ABS 1050 kg/m3, friction 0.5, unmeasured', 'catalog_parts_total': 24985}
     (OUT/'list.json').write_text(json.dumps({'schema': 'pile-eligible-parts-v2', **common, 'count': len(items), 'parts': items}, indent=1))
     (OUT/'excluded.json').write_text(json.dumps({'schema': 'pile-excluded-parts-v1', **common, 'count': len(excluded), 'parts': excluded}, indent=1))
@@ -230,13 +233,18 @@ def write_lists(rows):
     return len(items), len(excluded)
 
 
-def publish_version(min_growth=100):
-    """Freeze list.json as list-vN.json when it grew enough; returns (path, sha) or None."""
+def publish_version(min_growth=100, pending=0):
+    """Freeze list.json as list-vN.json when it grew enough; returns (path, sha) or None.
+    On an engine change, publish only once every part has been re-checked."""
     import legophys._native as nat
     cur = json.loads((OUT/'list.json').read_text())
     versions = sorted(OUT.glob('list-v*.json'), key=lambda p: int(p.stem.split('-v')[1]))
-    last = json.loads(versions[-1].read_text()) if versions else {'count': 0, 'version': 0, 'criteria': None}
-    if cur['count']-last['count'] < min_growth and last.get('criteria') == cur['criteria']:
+    last = json.loads(versions[-1].read_text()) if versions else {'count': 0, 'version': 0, 'criteria': None, 'engine': {}}
+    engine_changed = last.get('engine', {}).get('native_sha256') != cur['engine'].get('native_sha256')
+    if engine_changed:
+        if pending:
+            return None
+    elif cur['count']-last['count'] < min_growth and last.get('criteria') == cur['criteria']:
         return None
     cur['version'] = last['version']+1
     cur['engine']['native_sha256'] = sha(nat.__file__)
@@ -268,10 +276,15 @@ def main():
             r = json.loads(rp.read_text())
             if r.get('shapes_sha256') != _shapes_sha(rows[pid]):
                 return True   # geometry changed in a later converter pass
-            # engine-defect exclusions are re-tested on every new engine build
-            return r.get('failure_class') == 'engine_defect' and r.get('native_sha256') != cur_native
+            # admission always reflects the CURRENT engine build
+            return r.get('native_sha256') != cur_native
         todo = [r for pid, r in rows.items() if r['status'] == 'passed' and (r.get('min_piece_thickness_mm') or 0) >= 0.3
                 and needs(pid)]
+        # engine-defect exclusions first when a new engine arrives
+        def prio(r):
+            rp = RES/f"{r['part_id']}.json"
+            return 0 if rp.exists() and json.loads(rp.read_text()).get('failure_class') == 'engine_defect' else 1
+        todo.sort(key=prio)
         if todo:
             with ProcessPoolExecutor(workers, max_tasks_per_child=50) as ex:
                 futs = [ex.submit(check, r) for r in todo[:BATCH]]
@@ -280,8 +293,8 @@ def main():
                         f.result()
                     except Exception as e:
                         print('worker error', e, flush=True)
-        n, x = write_lists(rows)
-        pub = publish_version(int(os.environ.get('MIN_GROWTH', '100')))
+        n, x = write_lists(rows, cur_native)
+        pub = publish_version(int(os.environ.get('MIN_GROWTH', '100')), max(0, len(todo)-BATCH))
         if pub:
             print('PUBLISHED', pub[0], pub[1], pub[2], flush=True)
             with open(OUT/'versions.log', 'a') as fh:
