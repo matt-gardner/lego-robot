@@ -1,6 +1,8 @@
 //! Annulus narrow phase in Parry's cylinder frame (Y axial, millimetres).
 use rapier3d::na::{Isometry3, Point3, Vector3};
 use rapier3d::parry::shape::SharedShape;
+#[path="tube_clipped.rs"]
+pub(crate) mod clipped;
 
 pub fn brick() -> crate::collision::CollisionShape {
     use rapier3d::na::{Quaternion, Translation3, UnitQuaternion};
@@ -101,6 +103,7 @@ pub(crate) fn mass_with_annuli(
     shape: &SharedShape,
     annuli: &crate::collision::Annuli,
 ) -> rapier3d::parry::mass_properties::MassProperties {
+    assert!(!annuli.has_end_clips(),"clipped round geometry requires authoritative supplied inertials; auto mass is unsupported");
     let mut mass = shape.mass_properties(1.);
     if let Some(c) = shape.as_compound() {
         for (index, (pose, _)) in c.shapes().iter().enumerate() {
@@ -125,6 +128,26 @@ fn tube(shape: &SharedShape, annuli: &crate::collision::Annuli, index: u32) -> O
     })
 }
 
+fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[crate::collision::ClipPlane],
+    other_clips:&[crate::collision::ClipPlane],pose:&Isometry3<f32>,margin:f32)->Vec<Contact> {
+    if !clips.is_empty() || !other_clips.is_empty() {
+        if other_tube.is_none() && !other_clips.is_empty() {
+            let Some(solid)=other.as_cylinder().and_then(|c|clipped::SolidClip::new(c,other_clips)) else {return Vec::new();};
+            return clipped::contact(t,clips,pose,&solid,None,margin);
+        }
+        return other.as_support_map().map_or_else(Vec::new,|support|
+            clipped::contact(t,clips,pose,support,other_tube.map(|b|(b,other_clips)),margin));
+    }
+    let mut contacts=if let Some(b)=other_tube {t.annular(pose,b,margin)}
+        else if let Some(c)=other.as_cuboid() {t.ring(pose,c.half_extents,margin)}
+        else if let Some(c)=other.as_cylinder() {t.lines(pose,*c,margin)} else {Vec::new()};
+    if contacts.is_empty() && other_tube.is_none() {
+        // Never reinterpret the empty bore as the outer-cylinder material.
+        if let Some(support)=other.as_support_map() {contacts.extend(t.tilted_line(pose,support,margin));}
+    }
+    contacts
+}
+
 pub(crate) fn refine(
     first: &SharedShape,
     second: &SharedShape,
@@ -142,31 +165,18 @@ pub(crate) fn refine(
         }
         let a = tube(first, first_annuli, m.subshape1);
         let b = tube(second, second_annuli, m.subshape2);
-        let (t, other, swap, other_tube) = match (a, b) {
-            (Some(t), b) => (t, leaf(second, m.subshape2), false, b),
-            (None, Some(t)) => (t, leaf(first, m.subshape1), true, None),
-            _ => continue,
-        };
+        let first_clips=first_annuli.end_clips(m.subshape1);
+        let second_clips=second_annuli.end_clips(m.subshape2);
         let local = m.subshape_pos1.unwrap_or_default().inverse()
             * relative
             * m.subshape_pos2.unwrap_or_default();
-        let pose = if swap { local.inverse() } else { local };
-        let mut contacts = if let Some(second_tube) = &other_tube {
-            t.annular(&pose, second_tube, margin)
-        } else if let Some(c) = other.as_cuboid() {
-            t.ring(&pose, c.half_extents, margin)
-        } else if let Some(c) = other.as_cylinder() {
-            t.lines(&pose, *c, margin)
-        } else {
-            Vec::new()
+        let (contacts,swap)=match (a,b) {
+            (Some(t),b)=>(tube_contacts(&t,leaf(second,m.subshape2),b.as_ref(),first_clips,second_clips,&local,margin),false),
+            (None,Some(t))=>(tube_contacts(&t,leaf(first,m.subshape1),None,second_clips,first_clips,&local.inverse(),margin),true),
+            (None,None) if !first_clips.is_empty() || !second_clips.is_empty()=>
+                (clipped::solid_contact(leaf(first,m.subshape1),first_clips,leaf(second,m.subshape2),second_clips,&local,margin),false),
+            _=>continue,
         };
-        if contacts.is_empty() && other_tube.is_none() {
-            // An outer-cylinder witness alone cannot certify annular material:
-            // it may span the empty bore. Never retain it as a hollow contact.
-            if let Some(support) = other.as_support_map() {
-                contacts.extend(t.tilted(&pose, support, margin));
-            }
-        }
         let mut old = std::mem::take(&mut m.points);
         for mut c in contacts {
             if swap {
@@ -202,9 +212,37 @@ pub(crate) fn refine(
     manifolds.extend(extra);
 }
 use rapier3d::parry::{
-    query::{details::contact_support_map_support_map, Contact},
+    query::Contact,
     shape::{Cylinder, SupportMap},
 };
+
+/// Count of parry EPA panics absorbed on the tube/annular support-map path.
+pub static EPA_PANICS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// parry's support-map contact, guarded. parry 0.17 EPA can panic
+/// (`epa3.rs:317`, empty face heap) on a degenerate exactly-touching simplex;
+/// this call is stateless, so a retry would repeat it. EPA only runs for
+/// penetrating/touching pairs at that degenerate configuration, so the row is
+/// dropped for this tick (other rows of the pair are unaffected) and counted.
+/// Successful calls are returned unchanged (bit-identical).
+fn contact_support_map_support_map<G1, G2>(
+    pos12: &rapier3d::parry::math::Isometry<rapier3d::parry::math::Real>,
+    g1: &G1,
+    g2: &G2,
+    prediction: rapier3d::parry::math::Real,
+) -> Option<Contact>
+where
+    G1: ?Sized + SupportMap,
+    G2: ?Sized + SupportMap,
+{
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        rapier3d::parry::query::details::contact_support_map_support_map(pos12, g1, g2, prediction)
+    }))
+    .unwrap_or_else(|_| {
+        EPA_PANICS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        None
+    })
+}
 
 // A disk clipped by a half-space tangent to the bore. The union over
 // azimuth is the annulus. Each individual cap is convex with exact arcs.
@@ -245,6 +283,14 @@ impl Tube {
         let sign = pose.translation.y.signum();
         let mut axis = Vector3::zeros();
         axis[i] = up[i].signum() * sign;
+        // F3: axis alignment alone does not make this an end-face contact.
+        // The tube centre must lie beyond the box face the ring is pressed
+        // against; otherwise a tube lying on its wall, axis parallel to a
+        // distant box face, was given a ring as deep as the whole box.
+        let centre = pose.inverse_transform_point(&Point3::origin());
+        if -axis.dot(&centre.coords) <= half[i] {
+            return Vec::new();
+        }
         let n = pose.rotation * axis;
         let mut points = Vec::new();
         for k in 0..8 {
@@ -359,6 +405,51 @@ impl Tube {
             step *= 0.5;
         }
         best.filter(|c| c.dist <= prediction)
+    }
+
+    /// `tilted` plus line support for wall contacts. A tube resting on its
+    /// outer (or bore) wall touches along a generator line; a single witness
+    /// is a pivot that cannot resist rocking or spin. Repeat the exact cap
+    /// query, at the witness azimuth, on thin slices at both tube ends.
+    pub fn tilted_line(
+        &self,
+        pose: &Isometry3<f32>,
+        other: &dyn SupportMap,
+        prediction: f32,
+    ) -> Vec<Contact> {
+        let Some(best) = self.tilted(pose, other, prediction) else {
+            return Vec::new();
+        };
+        let n = *best.normal1;
+        if n.y.abs() > 0.1 {
+            return vec![best];
+        }
+        let radial = Vector3::new(n.x, 0., n.z).normalize();
+        // Outer wall pushes outward; a bore wall contact pushes inward.
+        let axis = if best.point1.coords.dot(&radial) > 0. { radial } else { -radial };
+        let half = (self.outer.half_height * 0.05).min(0.2);
+        let cap = Cap {
+            cylinder: Cylinder::new(half, self.outer.radius),
+            axis,
+            bore: self.bore as f32,
+        };
+        let mut out = Vec::new();
+        for s in [-1f32, 1.] {
+            let y = s * (self.outer.half_height - half);
+            let shift = Isometry3::translation(0., -y, 0.);
+            if let Some(mut c) =
+                contact_support_map_support_map(&(shift * pose), &cap, other, prediction)
+            {
+                if c.dist <= prediction && c.normal1.dot(&n) > 0.99 {
+                    c.point1.y += y;
+                    out.push(c);
+                }
+            }
+        }
+        if out.len() < 2 {
+            return vec![best];
+        }
+        out
     }
 
     /// Parallel annular end patches. Explicit circle intersections supplement
@@ -722,4 +813,43 @@ fn seating_and_rims() {
             .len(),
         2
     );
+}
+
+#[cfg(test)]
+#[test]
+fn f3_tube_lying_on_table_wall() {
+    use rapier3d::parry::shape::Cuboid;
+    // Part 127 (internal mm): outer 7.6, bore 7.2, half length 16.4, lying on
+    // its outer wall on a 400 mm table slab. Tube axis = tube-local Y.
+    let tube = Tube { outer: Cylinder::new(16.4, 7.6), bore: 7.2 };
+    let table = Cuboid::new(Vector3::new(400., 400., 10.));
+    for pen in [0.01f32, 0.05, 0.2, 0.39, 1.0, 3.0] {
+        // yaw 0 aligns the tube axis with a distant table side face (F3 RED).
+        for yaw in [0.0f32, 0.3, 1.0] {
+            let pose = Isometry3::from_parts(
+                rapier3d::na::Translation3::new(0., 0., -(7.6 - pen) - 10.),
+                rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::z() * yaw),
+            );
+            // No end-face ring: the tube is not end-on to any table face.
+            assert!(tube.ring(&pose, table.half_extents, 0.02).is_empty(), "pen {pen} yaw {yaw}");
+            // Line support: two wall witnesses at both ends, true depth, -Z normal.
+            let line = tube.tilted_line(&pose, &table, 0.02);
+            assert_eq!(line.len(), 2, "pen {pen} yaw {yaw}");
+            let ys: Vec<f32> = line.iter().map(|c| c.point1.y).collect();
+            assert!(ys[0] < -15. && ys[1] > 15., "{ys:?}");
+            for c in line {
+                assert!((c.dist + pen).abs() < 1e-3, "pen {pen}: {}", c.dist);
+                assert!(c.normal1.z < -0.9999);
+            }
+        }
+    }
+    // Separated beyond prediction: nothing.
+    let pose = Isometry3::translation(0., 0., -7.7 - 10.);
+    assert!(tube.tilted_line(&pose, &table, 0.02).is_empty());
+    // End-on resting keeps the ring path.
+    let up = Isometry3::from_parts(
+        rapier3d::na::Translation3::new(0., -16.4 - 10. + 0.01, 0.),
+        rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::x() * std::f32::consts::FRAC_PI_2),
+    );
+    assert_eq!(tube.ring(&up, table.half_extents, 0.02).len(), 8);
 }

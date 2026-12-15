@@ -1,5 +1,17 @@
 use super::dynamics::{jacobians, Jacobian, Q};
 use super::*;
+mod normal_block;
+mod row_sweep;
+#[cfg(all(test, feature="python"))]
+mod local256_numeric;
+#[cfg(all(test, feature = "python"))]
+mod reliability;
+#[cfg(all(test, feature = "python"))]
+mod finite_integration;
+#[cfg(test)]
+mod angular_block;
+#[cfg(test)]
+mod active_chart;
 use rapier3d::parry::{bounding_volume::BoundingVolume, query::ContactManifoldsWorkspace};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -104,10 +116,131 @@ pub(crate) struct Robot {
     pub slip: f64,
 }
 
+#[cfg(test)]
+thread_local! { static REFERENCE_EXPECTED_TORQUE: std::cell::RefCell<Option<Q>> = const { std::cell::RefCell::new(None) }; }
+
 pub(crate) const BRICK_KG: f64 = 0.00267006731413;
 const HALF_PI: f64 = std::f64::consts::FRAC_PI_2;
 const GRIP_HEIGHT: f64 = 96.;
+#[cfg(all(test, feature="python"))]
+use crate::pile::python::target52::stage_accounting as stage;
+#[cfg(all(test, feature="python"))]
+#[derive(serde::Serialize)]
+struct PassiveRobot<'a>{model:&'a Arm,q:&'a Q,dq:&'a Q,rows:&'a[Row],contacts:&'a[(usize,usize,f64)],
+    depth:f64,worst:(usize,usize,u32,f64),target:usize,base:&'a V,origin:&'a Pose,wrist_goal:f64,
+    hold:&'a Option<Pose>,slip:f64,original:bool,legacy:bool,paired:bool}
+#[cfg(all(test, feature="python"))]
+#[derive(serde::Serialize)]
+struct PassivePacket<'a,T:serde::Serialize>{robot:PassiveRobot<'a>,poses:Option<&'a[Pose]>,bodies:&'a[Body],extra:&'a T}
 impl Robot {
+    #[cfg(all(test, feature="python"))]
+    pub(crate) fn passive_stage<T:serde::Serialize>(&self,event:stage::Event,poses:Option<&[Pose]>,bodies:&[Body],extra:&T){
+        stage::record(event,||PassivePacket{robot:PassiveRobot{model:&self.model,q:&self.q,dq:&self.dq,rows:&self.rows,contacts:&self.contacts,
+            depth:self.depth,worst:self.worst,target:self.target,base:&self.base,origin:&self.origin,wrist_goal:self.wrist_goal,
+            hold:&self.hold,slip:self.slip,original:self.original,legacy:self.legacy,paired:self.paired},poses,bodies,extra});
+    }
+
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_snapshot_inspection()->serde_json::Value{
+        let (normal,counts,warm)=normal_block::inspection_flags();
+        serde_json::json!({"normal_block_enabled":normal,"normal_block_counts":counts,
+            "projected_warm_flag":warm,"angular_block_enabled":angular_block::enabled(),
+            "old_active_chart_enabled":active_chart::enabled(),"finite_stage_enabled":finite_integration::enabled()})
+    }
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_finite_configure(enabled:bool){finite_integration::configure(enabled);}
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_finite_stats()->serde_json::Value{finite_integration::stats()}
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_finite_event_count()->usize{finite_integration::event_count()}
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_finite_step(&mut self,bodies:&mut[Body],pile_empty:bool,limit:usize)->Option<(usize,Option<f64>)>{
+        finite_integration::step(self,bodies,pile_empty,limit)
+    }
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_finite_finish(sweeps:usize,residual:f64){finite_integration::finish(sweeps,residual);}
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_all_finite(&self)->bool{
+        self.q.iter().chain(self.dq.iter()).all(|v|v.is_finite())
+            &&self.rows.iter().all(|r|r.impulse.iter().chain(r.torque.iter()).chain(r.normal.iter()).chain(r.arm.iter())
+                .chain(r.jac.iter()).chain(r.response.iter()).chain(r.angular.iter()).chain(r.spin_response.iter())
+                .chain(r.k.iter()).chain([&r.approach_speed,&r.gap]).all(|v|v.is_finite()))
+    }
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_active_configure(enabled:bool){active_chart::configure(enabled);}
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_active_multiplier(enabled:bool){active_chart::configure_multiplier(enabled);}
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_active_stats()->serde_json::Value{active_chart::stats()}
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_active_step(&mut self,bodies:&mut[Body],pile_empty:bool,limit:usize)->(usize,Option<f64>){
+        active_chart::step(self,bodies,pile_empty,limit)
+    }
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_geometry_linear_modes(&mut self,packet:&serde_json::Value,path:&std::path::Path)->bool{
+        reliability::geometry_linear_modes(self,packet,path)
+    }
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_pgs_chart_hybrid(&mut self,packet:&serde_json::Value,path:&std::path::Path)->bool{
+        reliability::pgs_chart_hybrid(self,packet,path)
+    }
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_original_pgs_trace(&mut self,packet:&serde_json::Value,path:&std::path::Path){
+        reliability::original_pgs_trace(self,packet,path);
+    }
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_native_chart(&mut self, packet:&serde_json::Value,comparison:&serde_json::Value) {
+        reliability::native_chart(self,packet,comparison,false);
+    }
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_native_multiplier_chart(&mut self, packet:&serde_json::Value,comparison:&serde_json::Value) {
+        reliability::native_chart(self,packet,comparison,true);
+    }
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_root(&mut self, packet: &serde_json::Value, witness: &serde_json::Value) {
+        reliability::replay_root(self,packet,witness);
+    }
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_warm(enabled: bool) { normal_block::project_warm_config(enabled); }
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_warm_enabled() -> bool { normal_block::project_warm_enabled() }
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_angular(enabled: bool) { angular_block::configure(enabled); }
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_angular_enabled() -> bool { angular_block::enabled() }
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_context(step: Option<usize>, label: &str) {
+        reliability::set(step,label);
+    }
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_dump(&self, stage: &str, bodies: &[Body], pile_rows: usize, residual: Option<f64>) {
+        reliability::dump(self,stage,bodies,pile_rows,residual);
+    }
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn reliability_block(enabled: bool) -> [usize;2] {
+        normal_block::test_config(enabled)
+    }
+    // Regression-only physical initial conditions. No serialized World/cache input.
+    #[cfg(all(test, feature = "python"))]
+    pub(crate) fn from_reliability_fixture(
+        path: &Path,
+        poses: &[Pose],
+        brick: &SharedShape,
+        initial: &serde_json::Value,
+    ) -> Self {
+        let mut robot = Self::load(path, poses, brick, false, false, true);
+        let q: [f64; 6] = serde_json::from_value(initial["joint_positions_rad"].clone()).unwrap();
+        let dq: [f64; 6] = serde_json::from_value(initial["joint_velocities_rad_s"].clone()).unwrap();
+        let first: [f64; 7] = serde_json::from_value(initial["arm_poses_m_wxyz"][0].clone()).unwrap();
+        robot.q = Q::from(q);
+        robot.dq = Q::from(dq);
+        robot.base = V::new(first[0], first[1], first[2]) * 1000.
+            - robot.model.frames(q)[0].translation.vector;
+        robot.target = initial["target"].as_u64().unwrap() as usize;
+        robot.origin = poses[robot.target];
+        robot.wrist_goal = q[4];
+        robot
+    }
     pub fn frames(&self) -> [Pose; 6] {
         self.model.frames(self.q.into()).map(|mut p| {
             p.translation.vector += self.base;
@@ -334,7 +467,36 @@ impl Robot {
         );
         robot
     }
-    #[cfg(feature = "python")]
+    #[cfg(test)]
+    pub(crate) fn reference_command(&mut self, u: [f64;6]) -> ([f64;6],[f64;6]) {
+        let before: [f64;6] = self.dq.into();
+        let mut applied = [0.;6];
+        for i in 0..6 {
+            let goal = self.q[i] + u[i]/self.model.kp;
+            let [lo,hi] = self.model.limits[i];
+            assert!(goal > lo && goal < hi, "reference command would hit control limit");
+            self.external.as_mut().unwrap().goal[i] = goal;
+            let actual = (self.model.kp*(goal-self.q[i])-self.model.kv*self.dq[i])
+                .clamp(-self.model.torque,self.model.torque);
+            let expected = u[i]-self.model.kv*self.dq[i];
+            assert!((actual-expected).abs()<1e-12 && expected.abs()<self.model.torque,
+                "reference command torque algebra/clamp mismatch");
+            applied[i] = actual;
+        }
+        REFERENCE_EXPECTED_TORQUE.with(|slot| { assert!(slot.borrow().is_none()); *slot.borrow_mut()=Some(Q::from(applied)); });
+        (before,applied)
+    }
+    #[cfg(test)]
+    pub(crate) fn reference_state(&self) -> ([f64;6],[f64;6],usize) {
+        REFERENCE_EXPECTED_TORQUE.with(|slot|assert!(slot.borrow().is_none(),"actual actuation hook not consumed"));
+        for i in 0..6 { let [lo,hi]=self.model.limits[i];
+            assert!(self.q[i]>lo+1e-6 && self.q[i]<hi-1e-6,"reference joint limit hit"); }
+        assert!(self.rows.is_empty() && self.contacts.is_empty(),"unexpected reference robot contact");
+        assert!(self.external.as_ref().unwrap().self_contacts.is_empty(),"reference self contact");
+        (self.q.into(), self.dq.into(),self.rows.len())
+    }
+
+    #[cfg(any(test, feature = "python"))]
     pub fn driven(
         mut model: Arm,
         base: Pose,
@@ -492,6 +654,11 @@ impl Robot {
             (self.model.kp * (control - self.q[i]) - self.model.kv * self.dq[i])
                 .clamp(-self.model.torque, self.model.torque)
         });
+        #[cfg(test)]
+        REFERENCE_EXPECTED_TORQUE.with(|slot| { if let Some(expected)=slot.borrow_mut().take() {
+            assert!(self.external.is_some(), "reference requires external mode: no bias feedforward");
+            assert!((motor-expected).amax()<1e-12,"actual full six-axis motor differs from frozen open-loop/damping algebra");
+        }});
         if let Some(driver) = &mut self.external {
             driver.balance = [self.q[5], self.dq[5], motor[5], bias[5], 0., 0., 0., 0., 0.];
         }
@@ -499,7 +666,14 @@ impl Robot {
             crate::impulse_ledger::actuation(t, dt, self.q.into(), self.dq.into(), motor.into(), bias.into(),
                 std::array::from_fn(|r| std::array::from_fn(|c| mass[(r,c)])));
         }
-        self.dq += inv * (motor - bias) * dt;
+        #[cfg(all(test, feature="python"))]
+        self.passive_stage(stage::Event::BeforeActuation,Some(poses),bodies,&(t,dt,&goal,&mass,&bias,&motor));
+        // Joint dry friction is passive, outside motor saturation. This stage
+        // is qualified only without simultaneous contact/limit constraints.
+        super::dry_friction::kick(&mut self.dq, inv, motor, bias, dt, [self.model.frictionloss;6])
+            .expect("invalid coupled joint dry-friction step");
+        #[cfg(all(test, feature="python"))]
+        self.passive_stage(stage::Event::AfterActuation,Some(poses),bodies,&(t,dt,&goal,&mass,&bias,&motor));
         for f in &mut frames {
             f.translation.vector += self.base;
         }
@@ -563,13 +737,27 @@ impl Robot {
                 );
                 for (mi, m) in pair.manifolds.iter_mut().enumerate() {
                     let local = m.subshape_pos1.unwrap_or_default();
-                    let normal =
-                        (f.rotation * (local.rotation * m.local_n1).cast::<f64>()).normalize();
+                    // A degenerate (zero) manifold normal from GJK at exact
+                    // touching must never become a NaN row; drop it cold.
+                    let Some(normal) =
+                        (f.rotation * (local.rotation * m.local_n1).cast::<f64>()).try_normalize(0.)
+                    else {
+                        for pt in m.points.iter_mut() {
+                            pt.data = V::zeros();
+                        }
+                        continue;
+                    };
                     for (pi, pt) in m.points.iter_mut().enumerate() {
                         pair.gap = pair.gap.min(f64::from(pt.dist));
                         let speculative = pt.dist > 0.005;
                         if speculative {
-                            pt.data = V::zeros();
+                            #[cfg(test)]
+                            let retained = if normal_block::project_warm_enabled() {
+                                normal_block::projected_warm(normal,pt.data)
+                            } else { V::zeros() };
+                            #[cfg(not(test))]
+                            let retained = V::zeros();
+                            pt.data = retained;
                             if self.legacy {
                                 continue;
                             }
@@ -649,9 +837,11 @@ impl Robot {
                             continue;
                         }
                         let local = m.subshape_pos1.unwrap_or_default();
-                        let normal = (frames[i].rotation
+                        let Some(normal) = (frames[i].rotation
                             * (local.rotation * m.local_n1).cast::<f64>())
-                        .normalize();
+                        .try_normalize(0.) else {
+                            continue;
+                        };
                         for p in m.points {
                             if p.dist > 0.005 {
                                 continue;
@@ -698,6 +888,8 @@ impl Robot {
                 }
             }
         }
+        #[cfg(all(test, feature="python"))]
+        self.passive_stage(stage::Event::AfterWarm,Some(poses),bodies,&(t,dt));
     }
     pub(crate) fn audit(&self, step: usize, stage: &str) {
         for (&(i, b), pair) in &self.cache {
@@ -738,91 +930,12 @@ impl Robot {
             );
         }
     }
-    // Equal and opposite impulses along the line joining two witnesses
-    // exert zero wrench on the brick. Only the arm contributes compliance.
-    fn squeeze(&mut self) -> f64 {
-        let mut residual = 0f64;
-        for j in 1..self.rows.len() {
-            let (before, after) = self.rows.split_at_mut(j);
-            let b = &mut after[0];
-            if b.slot.0 != 5 || b.slot.1 == 0 || b.approach_speed != 0. {
-                continue;
-            }
-            for a in before {
-                if a.slot.0 != 4 || a.slot.1 != b.slot.1 || a.approach_speed != 0. {
-                    continue;
-                }
-                let Some(axis) = (b.arm - a.arm).try_normalize(1e-9) else {
-                    continue;
-                };
-                let na = a.normal.dot(&axis);
-                let nb = -b.normal.dot(&axis);
-                if na < std::f64::consts::FRAC_1_SQRT_2 || nb < std::f64::consts::FRAC_1_SQRT_2 {
-                    continue;
-                }
-                let jac = (a.jac - b.jac).transpose() * axis;
-                let response = (a.response - b.response).transpose() * axis;
-                let k = jac.dot(&response);
-                if k <= 1e-14 {
-                    continue;
-                }
-                let mut delta = jac.dot(&self.dq) / k;
-                if delta < 0. {
-                    for row in [&*a, &*b] {
-                        let n = row.normal;
-                        let load = row.impulse.dot(&n);
-                        let slack = load - (row.impulse - n * load).norm();
-                        delta = delta.max(-slack.max(0.) / std::f64::consts::SQRT_2);
-                    }
-                }
-                a.impulse += axis * delta;
-                b.impulse -= axis * delta;
-                self.dq -= response * delta;
-                residual = residual.max(delta * delta);
-            }
-        }
-        residual
-    }
     pub fn sweep(&mut self, bodies: &mut [Body]) -> f64 {
-        let mut residual = 0f64;
-        if self.paired {
-            residual = self.squeeze();
-        }
-        for r in &mut self.rows {
-            let b = &mut bodies[r.slot.1];
-            let v = b.speed(r.arm) - r.jac * self.dq;
-            let n = r.normal;
-            let kn = n.dot(&(r.k * n));
-            let old = r.impulse.dot(&n);
-            let load = (old - (v.dot(&n) + r.approach_speed) / kn).max(0.);
-            let trial = r.impulse - (v + r.k * n * (load - old)) / (r.k.trace() - kn);
-            let tangent = trial - n * n.dot(&trial);
-            let next = n * load
-                + if r.approach_speed > 0. {
-                    V::zeros()
-                } else {
-                    tangent.cap_magnitude(load)
-                };
-            let delta = next - r.impulse;
-            b.apply(r.arm, delta);
-            self.dq -= r.response.transpose() * delta;
-            r.impulse = next;
-            residual = residual.max(delta.norm_squared());
-            if !self.legacy && r.approach_speed == 0. && r.slot.0 >= 4 && r.slot.1 != 0 {
-                // MJCF condim=6: torsion and rolling radii in millimetres.
-                let response = b.inverse_inertia + r.angular * r.spin_response.transpose();
-                let spin = b.spin - r.angular * self.dq;
-                let trial = r.torque - spin / response.trace();
-                let axial = trial.dot(&n);
-                let next = n * axial.clamp(-5. * load, 5. * load)
-                    + (trial - n * axial).cap_magnitude(0.5 * load);
-                let change = next - r.torque;
-                b.spin += b.inverse_inertia * change;
-                self.dq -= r.spin_response.transpose() * change;
-                r.torque = next;
-                residual = residual.max(change.norm_squared());
-            }
-        }
+        #[cfg(all(test, feature="python"))]
+        self.passive_stage(stage::Event::ArmSweepBegin,None,bodies,&());
+        let residual=row_sweep::sweep(&mut self.rows,&mut self.dq,bodies,self.paired,self.legacy);
+        #[cfg(all(test, feature="python"))]
+        self.passive_stage(stage::Event::ArmSweepEnd{max_update_squared:residual},None,bodies,&());
         residual
     }
     // Check the new geometry, not just linearized constraints from the old
@@ -905,6 +1018,8 @@ impl Robot {
             let closing = (n.dot(&self.dq) - normal.dot(&bodies[b].speed(arm))).max(0.);
             let before_q = self.q;
             let before_dq = self.dq;
+            #[cfg(all(test, feature="python"))]
+            self.passive_stage(stage::Event::ArmRepairBegin,Some(poses),bodies,&(pass,b,&normal,&point,deepest,overlap,closing,coupled,&direction,scale,fraction));
             self.q -= direction * (fraction * overlap / scale);
             self.dq -= direction * (fraction * closing / scale);
             if crate::impulse_ledger::active() {
@@ -946,6 +1061,8 @@ impl Robot {
                         None, None, Some(i), delta, [0.;6], false);
                 }
             }
+            #[cfg(all(test, feature="python"))]
+            self.passive_stage(stage::Event::ArmRepairEnd,Some(poses),bodies,&(pass,b,&before_q,&before_dq));
         }
     }
     pub fn integrate(&mut self, dt: f64, bodies: &[Body], corrections: &[V], project: bool) {
@@ -969,6 +1086,8 @@ impl Robot {
                     if closing > 0. {
                         let before_dq = self.dq;
                         self.dq -= direction * (closing / effective);
+                        #[cfg(all(test, feature="python"))]
+                        stage::record(stage::Event::LinearVelocity,||(&before_dq,&self.dq,&self.q,row_index,closing,effective,dt));
                         if crate::impulse_ledger::active() {
                             crate::impulse_ledger::joint_from_row(row_index, "arm_linearized_velocity_stabilization",
                                 [0.;6], (self.dq-before_dq).into());
@@ -981,7 +1100,11 @@ impl Robot {
                     if excess <= 1e-6 {
                         continue;
                     }
+                    #[cfg(all(test, feature="python"))]
+                    let passive_before_shift=stage::capture(||shift);
                     shift -= direction * (excess / effective);
+                    #[cfg(all(test, feature="python"))]
+                    stage::record(stage::Event::LinearPosition,||(&passive_before_shift,&shift,row_index,excess,effective,&direction));
                     violation = violation.max(excess);
                 }
                 if violation < 1e-5 {
@@ -1019,11 +1142,13 @@ impl Robot {
             let [lo, hi] = self.model.limits[i];
             let before_q = self.q[i];
             let before_dq = self.dq[i];
-            let next = self.q[i] + dt * self.dq[i] + shift[i];
+            let next = super::dynamics::coordinate_drift(self.q[i], self.dq[i], dt, shift[i]);
             self.q[i] = next.clamp(lo, hi);
             if next != self.q[i] {
                 self.dq[i] = 0.;
             }
+            #[cfg(all(test, feature="python"))]
+            stage::record(stage::Event::JointIntegrate{joint:i},||(i,before_q,before_dq,self.q[i],self.dq[i],next,shift[i],lo,hi,dt));
             if crate::impulse_ledger::active() {
                 let delta_q = self.q[i]-(before_q+dt*before_dq);
                 let delta_dq = self.dq[i]-before_dq;

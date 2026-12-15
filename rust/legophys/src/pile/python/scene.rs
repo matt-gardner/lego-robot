@@ -125,11 +125,10 @@ pub(super) fn load(xml: &str, description: &str) -> PyResult<World> {
         serde_json::from_str(description).map_err(|e| PyValueError::new_err(e.to_string()))?;
     if !d.dt.is_finite()
         || d.dt <= 0.
-        || d.objects.is_empty()
         || !d.base.valid()
         || d.q.iter().any(|x| !x.is_finite())
     {
-        return Err(PyValueError::new_err("invalid timestep or empty pile"));
+        return Err(PyValueError::new_err("invalid timestep, base pose or joint state"));
     }
     let n = d.objects.len();
     if (!d.body_names.is_empty() && d.body_names.len() != n)
@@ -179,6 +178,7 @@ pub(super) fn load(xml: &str, description: &str) -> PyResult<World> {
             shape: compound(object.geoms)?,
             annuli: crate::collision::Annuli::new(),
             friction: object.friction,
+            rolling_resistance: 0.,
             narrow_geometry: Default::default(),
         });
     }

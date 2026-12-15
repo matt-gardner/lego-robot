@@ -10,6 +10,8 @@ use roxmltree::Node;
 type Pose = Isometry3<f64>;
 pub(crate) mod coupled;
 pub(crate) mod dynamics;
+pub mod revolute;
+pub(super) mod dry_friction;
 use dynamics::Link;
 fn values<const N: usize>(n: Node, key: &str) -> [f64; N] {
     n.attribute(key)
@@ -37,6 +39,7 @@ pub struct Arm {
     kv: f64,
     torque: f64,
     armature: f64,
+    frictionloss: f64,
 }
 impl Arm {
     pub fn load(xml: &str) -> Self {
@@ -63,6 +66,10 @@ impl Arm {
             .children()
             .find(|n| n.has_tag_name("joint"))
             .unwrap();
+        let frictionloss:f64=joint.attribute("frictionloss").map(|v|v.parse().unwrap()).unwrap_or(0.);
+        assert!(frictionloss.is_finite() && frictionloss>=0.,"invalid joint dry-friction bound");
+        assert!(joints.iter().all(|j|j.attribute("frictionloss").is_none_or(|v|v.parse::<f64>().unwrap()==frictionloss)),
+            "per-joint dry-friction override unsupported by canonical six-hinge loader");
         Self {
             inertials: std::array::from_fn(|i| Link::read(joints[i].parent().unwrap())),
             links: std::array::from_fn(|i| {
@@ -80,6 +87,7 @@ impl Arm {
             kv: values::<1>(motor, "kv")[0] + values::<1>(joint, "damping")[0],
             torque: values::<2>(motor, "forcerange")[1],
             armature: values::<1>(joint, "armature")[0],
+            frictionloss,
         }
     }
     pub fn frames(&self, q: [f64; 6]) -> [Pose; 6] {
@@ -191,6 +199,7 @@ fn grasp(arm: &Arm, shape: &SharedShape, friction: f64) {
                         normal: (pose.rotation * m.local_n1.cast::<f64>()).normalize(),
                         friction: if i == 2 { 1. } else { friction },
                         impulse: p.data,
+                        bias: 0.,
                     });
                     slots.push((i, j, k));
                 }

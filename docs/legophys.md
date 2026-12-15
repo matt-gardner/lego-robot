@@ -1,5 +1,44 @@
 # Rapier pile baseline
 
+## Case4 follow-up: genuine one-coordinate hinge coverage
+
+A separate bounded follow-up adds `arm::revolute::RevoluteJoint` (fixed-anchor,
+no contact/limits/dry friction) through the actual shared articulated mass/bias,
+velocity-kick and coordinate-drift core. Existing N6 robot fixture arithmetic was
+proved bit-for-bit unchanged on52 existing inputs BEFORE the one case4-only
+rerun. That200-step native/200-step reference run passed frozen parity against
+an adequate, byte-unchanged reference fixture. The original case4 GAP remains
+historical; this new narrow API closes that controlled coverage slot, not the
+six-joint XML loader or articulated contact coverage. No runtime adoption.
+See `rust/legophys/REFERENCE_HINGE_V1_{PLAN,PINS,OUTCOME}.md`.
+Original grasp-slip RED, unsuitable sliding reference and unsupported canonical
+dry friction remain unchanged. Engine NOT fully qualified.
+
+## External controlled-dynamics slice (not runtime qualification)
+
+**Rust engine NOT fully qualified. Original grasp-slip RED preserved.**
+The first isolated MuJoCo comparative suite froze six fixtures/metrics before one
+bounded CPU baseline: four Rust parity passes against adequate references
+(free fall, prescribed-force translation, principal-axis torque and **controlled
+six-joint dynamics; dry friction excluded**). The genuine single-hinge case has
+an adequate reference but a Rust adapter GAP, not a pass. The finite kinetic
+sliding case has an UNSUITABLE MuJoCo reference, so Rust is NOT ASSESSABLE there.
+No adequate-reference parity failure was found; do not invent a solver fix from
+this result. Canonical .052 Nm dry friction remains UNSUPPORTED/COVERAGE GAP.
+
+This used actual native integration/articulation/contact code via test-only
+adapters, 370 native and 570 reference steps, no warmup or repeat. No production
+settings/laws/geometry were changed. MuJoCo is comparison-only, never a production,
+collector, trainer or fallback engine. No pile creation/settling, resting/stack/
+grasp stability or hardware-force authority is drawn from it. Existing REDs and
+all historical evidence below remain unchanged.
+
+Exact frozen fixture, tolerance rationale, harness and measured outcomes:
+`rust/legophys/REFERENCE_SUITE_V1_{SPEC.json,FREEZE.md,PINS.md,OUTCOME.md}`.
+Raw bundle root: `physics-reference-suite-v1/baseline-001/` under the external
+physics output directory. Stop after the one baseline for coordinator selection;
+this is not task repair, collection/training permission or engine adoption.
+
 Run from `outputs/solid_brick_v1/after-100`:
 
 ```
@@ -468,6 +507,281 @@ annular grasping, arbitrary hollow material meshes, hardware calibration, clutch
 and broad catalog/pile qualification remain outside this evidence. Preserve old
 0.4 environments/snapshots/receipts; adopt 0.5 only via a deliberate new build,
 fresh worlds and snapshot frame **05**.
+
+### Original target52 physical-state regression (cold-cache reconstruction)
+
+`capture_target52.py` recovers all 100 public body poses/COM velocities, six
+joint positions/velocities and arm frames from a **fresh** exact original
+instrumented 0.4 replay. It checks all 5000 original per-tick public digests
+against `physics-grasp-target52-diagnosis/baseline04.json` before emitting
+`fixtures/target52-cold-initial.json`. No incoming World snapshot is read.
+The original 0.239002538 mm warm-history slip failure remains preserved.
+
+The numeric fixture deliberately does **not** export contact caches. Its
+consumer starts cold at original tick2700, with target52 fixed, the original
+paired height/IK/bias-compensated PD controller, dt2ms and unchanged 5000-tick
+lift/slip/depth gates (60/0.1/0.05mm). This is a new cold-cache task regression,
+not exact continuation of the old warm-cache trajectory. The test-only importer
+is not a production or cross-build snapshot API. Initial arm frames reconstruct
+to within 3.34e-16; geometry remains the corresponding engine's primitive3001.
+
+A bounded comparison on Linux aarch64 found:
+
+| Engine | Lift mm | Max slip mm | Arm depth mm | Result |
+|---|---:|---:|---:|---|
+| Original 0.4 `b90f0dc`, cold |64.922866|0.032130364|0.029810932|PASS|
+| Current 0.5 `5fac16e`, cold |65.149161|0.246357674|0.029609270|FAIL|
+| Experimental 0.6 normal block, cold from start |64.932767|0.012698547|0.029609270|PASS|
+| Same unchanged 0.5 prefix through pick1279, then normal block |65.050975|0.132120441|0.029609270|**FAIL**|
+
+The original cold control therefore does not reproduce the original warm burst;
+current0.5 nevertheless has a reproducible **same-target physical initial-state**
+failure. At current pick1280 the fixed jaw loses its actual-contact warm row,
+opposite-jaw warm rows remain and the unchanged local solve's last update
+residual jumps from7.9e-7 to4.02914. A large preprojection velocity/spin error
+reaches integration; the next slip sample fails. This motivates a focused
+mixed actual/speculative coupled-normal investigation, not altered geometry,
+cache clearing, extra solver budgets, weaker gates or a target100 substitution.
+The residual is the native impulse-update metric, not force certification.
+
+Reproduce the explicit expensive, gate-asserting regression (requires the pinned
+robot XML, SHA256 `982c02c027ec0c62d3459d0a6eb00dfb7dc13a451992e72ce99addc71f209805`
+and its original sibling assets):
+
+```sh
+LEGOPHYS_TARGET52_ROBOT="$ROBOT" cargo test --locked --release --features python \
+  --manifest-path rust/legophys/Cargo.toml target52_cold_initial_qualification \
+  -- --ignored --nocapture
+```
+
+Set `LEGOPHYS_TARGET52_AUDIT=1` for the existing native textual audit at
+pick1279..1281. This observer does not change budgets or dynamics.
+
+**Experimental 0.6 is not recommended for adoption yet.** The added mixed-jaw
+normal block enumerates all four active sets of the exact 2x2 unilateral normal
+subproblem, with tangential/rolling/twisting impulses fixed during that block.
+It includes both rigid-body and generalized-arm cross responses. The subsequent
+original scalar rows retain their original Coulomb/rolling/twisting laws. No
+compliance, regularization, solver cutoff, force, material, geometry, timestep,
+outer sweep ceiling or outcome gate changes. Each sweep now does extra block
+work; there is no equal-work or performance claim. This is intentionally changed
+dynamics, NOT an observational noninterference patch.
+
+The full-from-start pass does **not** close the previously observed transition:
+a predeclared same-state intervention reproduces original0.5 slip exactly with
+a TEST-ONLY block bypass through pick1279, clones that **same exact test-native**
+state with bincode, then enables the block for the remaining3720 ticks. This
+still fails0.1mm at0.132120441mm. Both the unchanged0.5 baseline failure and this
+stronger RED falsifier are retained. The test-only bypass is not serialized and
+is not a public/runtime setting. Full-task pass involved earlier trajectory
+changes; the remaining mixed normal/tangent/angular coupling needs diagnosis.
+Run the RED falsifier explicitly with `target52_same_transition_counterfactual`
+and `-- --ignored --nocapture`. Never relabel it as a pass or erase it.
+
+The experimental package is explicitly0.6.0 with snapshot frame06. Neither old04
+nor05 snapshots may be loaded into it; even matching06/version labels do not
+replace exact-native identity verification. Active collection/training remains
+unchanged0.4. `qualify_normal_block.py` replays existing teacher and partial real
+command actions from fresh XML/qpos, validates new-native observer-off/on exact
+physical transitions and model impulse accounting, and recomputes the original
+unmodified teacher grader. It does not certify complete four-command collection,
+general grasp reliability, arm/static/generalized/physical-angular force
+accuracy, or hardware forces. Historical observational qualification scripts
+remain pinned to their historical native builds and are not new0.6 assertions.
+
+### Test-only original-law geometry elimination: numeric population, not task repair
+
+`rust/legophys/GEOMETRY_LINEAR_MODE_PLAN.md` (frozen69bf16f) and
+`GEOMETRY_LINEAR_MODE_OUTCOME.md` document a finite6x6 law-mode elimination
+implemented only under cfg(test), sourcea1a0767. Audited original rigid-contact
+geometry determines sliding/rolling directions for BOTH roles and BOTH signs;
+original response matrices, force cones, affine momentum and ONE unchanged
+native sweep decide acceptance. No geometry/operator regularization, forcedspin,
+root initializer, law/tolerance/force-limit change or longer iterative solve.
+
+The ONE frozen13-case cohort passes NUMERIC_ONLY: five hard real packets cost
+17charged block units each (not equal-flop PGS equivalents), native update norms
+≤2.436e-11; symmetric original no-op and seven analytic original-PGS controls
+also pass at unchanged1e-6. All four finite candidates are evaluated and only
+one admitted for each hard packet. Row-permutation/world-rotation velocity
+errors≤5.173e-12. The previously failed baseline-prelocal packet now passes this
+NUMERIC test, but every earlier failed cohort/task outcome remains preserved.
+Ordinary49tests pass in both default/python configurations (overlapping, not
+98unique tests); python has16ignored tests, including expensive/manual probes.
+
+No World integration, runtime wheel/adoption, task-slip rescue or calibrated
+force claim follows. The retained root still spins about[-3.08625,7.60604,.000155697]
+rad/s. Active collection remains unchanged04; next eligibility/degeneracy/law-mode
+falsifiers need a separate frozen phase before execution. Exact-native snapshot
+isolation remains mandatory; numeric row protocols are not World snapshots.
+
+### Test-only producing-stage finite6x6 integration: five-path protocol remains RED
+
+`ORIGINAL52_FINITE_INTEGRATION_PLAN.md` (5095217), sourcef008ba0 in isolated
+branchphysics/original52-finite-integration from parentqualifiedafeddb4, wires
+the unchanged finite6x6 factory only under cfg(test,python), defaultOFF, after
+unchanged24global sweeps and inside the same256local work ceiling. Trial
+admission is transactional and uses only actual current rows/Body/dq, never
+numeric packets/root witnesses. No production/runtime change.
+
+The ONE frozen five-path attempt is RED: both5000tick cold06paths match parent
+control exactly and each other, BUT coldON has0eligible factory attempts across
+4578local stages, so provides NO finite-admission/transaction coverage. ONE
+1280tick prefix is finite, but its same-build bincode clones fail the frozen
+re-serialized-byte equality gate. All3reached suffixes are explicitly BLOCKED,
+not executed/repaired/rerun. Actual Worldticks11280 versus planned22440; allfive
+outcomes and first failure retained. Original13numeric reports/witnesses remain
+byte-identical and ordinary49overlappingtests pass/python17ignored.
+`ORIGINAL52_FINITE_INTEGRATION_OUTCOME.md` records exact evidence/limits.
+
+Snapshot byte mismatch is NOT yet diagnosed as physical divergence or harmless
+map ordering; no original snapshot bytes persisted. Do not waive that gate,
+clear caches, normalize states, claim the reached controls reproduced, or call
+coldPASS an original grasp-slip repair. A separately scoped component-level
+snapshot diagnosis is needed; no runtime adoption/force certification follows.
+
+### New1280prefix snapshot diagnostic: serialized values equal, workspace map order differs
+
+`ORIGINAL52_PREFIX_IDENTITY_PLAN.md` (d0ce989), instrumentationa700cef in NEW
+isolated77e4-derived worktree, executes exactlyONE original1280tickprefix then
+only same-NEW-build serialization/inventory, no suffix/finite candidate. Five
+raw/inventory states O,A1,B1,A2,B2 preserve every serializedtypedvalue/floatbit,
+mapactualorder and vectororder. All499map keyedcontents/9563f64/112488f32bits
+and publicgetters match;28workspace.sub_detectors maps reorderfirstclone and21
+secondround. RawO→A1/B1diff349bytes;independentA1/B1equal;secondrounddiff164bytes.
+All five readonlyinspection mutationguards pass. Separate observerinstanceid
+changes are explicitly observational, not a hidden physicsdifference.
+
+A clearly POST-CAPTURE independent fixedLEstream reconstruction (79fbcd6)
+reproduces all five1108006-byte native streams from typedORDEREDgraphs exactly,
+without writing/loading/reordering a native snapshot. Full serialized coverage
+is demonstrated; private mapcapacity/hasher and process-local opaque cache
+behavior remainUNRESOLVED. H1notfalsified forCAPTUREDFIELDS, NOT a harmless-
+continuation/globalcache-equality or original52task-slip repair claim.
+`ORIGINAL52_PREFIX_IDENTITY_OUTCOME.md` contains exact hashes/paths/scope.
+
+Old f008fivepath remainsRED/3BLOCKED: its byte gate was NOT waived or retried.
+No physicalsuffix, runtimewheel/adoption, dependency/canonicalserializer patch,
+force/root/spin certification or newWorldcommission follows. Currentpython
+population50nonignored/18ignored includes one newpure schema test; this phase
+ran ONLY thatpuretest and oneignoredprefixcapture, not all50ordinarytests.
+
+### Original05 live/first-restore identity harness: BUILD/PURE ONLY, not commissioned
+
+`ORIGINAL05_LIVE_RESTORE_CONTROL_PLAN.md` (initialfreeze13fb535; current exact
+plan in checkpoint) and implementation076161b add only cfg(test,python)
+comparison/evidence/harness modules in a NEWdd178-derived worktree. The future
+ignored experiment would keep originalO LIVE/never-deserialized, make A/Bfirst
+restores once in SAMEbuild and compare fixed3720controls after one1280prefix
+(max12440ticks). It has NOT been invoked or commissioned; currentWorldcalls0.
+
+WholeWorldserializedfields inclstaticgeometry/model/material traversed every
+posttick in exacttypedbytes. Onlytwo source-proved preciselytypedworkspace maps
+permit entry-order differences; actualorders retained separately. Onlyscoped
+observerinstanceID is observationallyexcluded and losslesslyrecorded. Allother
+values/bits/map/vectororders strict; no hash-only acceptance. Staggeredfirstdiff
+stops before advancing laggingcontrol; no alignment, clone-until-equal or oldgatewaiver.
+
+Finalcompile/PURE3testsPASS + independentdecoder:24explicitpredicatecontrols,
+all5ALREADYcapturedJSONprojections/actualmaporders/IDs recoveredexactly,
+staticgeometrybit and realorderdeltas and3recordstream losslesslyreconstructed,
+resourcecapwriters failbeforeoverrun. Fullview4,197,135B, order52,926B; no static
+fields dropped. Currentpythonpopulation52nonignored/20ignored, NOTall52rerun;
+onlyexplicitpurefilter(includingignoredJSONfixture)executed. Source/binary/caps/
+costs and scope in `ORIGINAL05_LIVE_RESTORE_BUILD_OUTCOME.md`.
+
+No Worldconstruction/deserialization/steps/newsolver/parameter/features/Cargo/
+runtimewheel/main/shared/teacher/service change in thisbuildphase. Private/
+unserialized/intrasweep states remainUNRESOLVED; no actualcontinuation result,
+original52repair, calibratedforce or runtimeadoption follows. Parent must inspect
+and separately commission ANYphysicalinvocation. PreviousfivepathRED/3BLOCKED intact.
+
+Harness-only correction `1966f5b`, atop the frozen ed8c9d95 delivery, fixes two
+precommission source-audit findings: exact comparison now precedes fallible
+telemetry and retains simultaneous divergence/error classifications; terminal
+phases/cases are ordinary-unwind guarded, with a small best-effort summary before
+terminal work and a fallback after final-write failure. No lagging control is
+stepped or aligned. Checkpoint-001 remains immutable; correction is separate.
+Scoped locked release/python compile PASS, **five PURE tests PASS** (69 filtered),
+independent decoder PASS, **zero World calls**. The five required opaque-byte
+ordering fixtures, telemetry unwind, nine terminal phase success/error/unwind
+combinations and case/summary recovery checks passed. Expected injected panic
+hooks are caught; no universal abort/OOM/kill safety or IO atomicity claim.
+Current source population54 nonignored/20 ignored, NOT full-suite execution.
+New binary SHA256 `69b15511172e776dd1d8f7273ad1cdcd330f143dcef51c6b8da72aa9eb0faae7`;
+exact commands/receipts in `ORIGINAL05_HARNESS_CORRECTION_OUTCOME.md`. No native
+physics/serde types, solver/Cargo/features/geometry/motor/material/gates changed;
+original protocol/bounds/exceptions and original grasp-slip RED remain. The
+ignored physical test is still **UNCOMMISSIONED and UNINVOKED**.
+
+### Passive producing-stage accounting: new BUILD/PURE ONLY allocation
+
+Historical physical001 separately ran exact69b155 native once: captured-state
+identity held for the sampled population while ALL three original slip gates
+stayed RED. That completed commission does NOT extend to this new native/test.
+Separate frozen plan d05041a, implementation19e2e95 plus final PURE protocol
+coverage9beec81 adds defaultOFF cfg(test,python) passive hooks, not a solver fix.
+Future design is one NEW live original05/OFF fixture1280prefix+EXACT2steps,
+max1282ticks, no restores or foreign native snapshot inputs. Actual goal/motor/
+bias, rows/J/response/inertia, global/local call/sweep update norms, linearized
+integration/drift and paired arm/pile repairs are recorded with strict ordering,
+fixed preallocated typed arenas and one shared8GiB total budget. Observer remains
+OFF; native World/Body/Row/Robot/Contact serde fields unchanged. No extra queries,
+sweeps, solver/settings/geometry/motor/threshold/friction/Cargo changes.
+
+Locked compile/non-test check PASS; exact4stagePURE +5existingPURE tests PASS,
+both independent decoders PASS. All are ordinary vectors/callbacks/JSON/sidecars;
+**ZERO World construction/deserialization/steps in this allocation**. A bounded
+reader reconstructs the first three existing ordinary control views exactly;
+no fresh O has been constructed or compared in the new native. DefaultOFF
+callbacks have0sideeffects; phase/cap/error/unwind and malformed streams reject.
+Current population57nonignored/22ignored, NOT full-suite execution. New binary
+SHA256 `6b717b329b9ad7bd8460c2a4cf4841123aef0c823626565af068fabbe07cfe63`.
+
+Future ignored stage test is **UNCOMMISSIONED and UNINVOKED**; actual packet
+cost/phase/control matches and numeric stage closure remain untested. Update
+norms are not physical-law residuals or force certificates. Original grasp-slip
+RED, older checkpoints and opaque-state limitations remain intact. Details and
+exact reproduction: `ORIGINAL05_STAGE_ACCOUNTING_PLAN.md`,
+`ORIGINAL05_STAGE_ACCOUNTING_SCHEMA.md`,
+`ORIGINAL05_STAGE_ACCOUNTING_BUILD_OUTCOME.md`. Parent review and a separate
+physical commission are required before any future capture; no runtime adoption.
+
+Later narrow correction42a59c5 fixes retained/printed stage completeness after a
+final-write failure. The actual harness and PURE fixtures share one small writer
+helper; prior-logic extraction d0b1327 demonstrably FAILED returned-error/unwind
+expectations before the one-statement flag correction. All8 finalization cases
+nowPASS; final scoped5stage+5existingPURE and both decodersPASS, zero Worldcalls.
+New binary SHA256 `49bc2e889f69ac010f004cd154e7bcdea6cf68fd28faff17fcbb7670d6e93c4b`.
+Checkpoint001 immutable; correction in separate checkpoint002. Prior error
+classifications/nonzero assertion preserved; fallback best effort, no atomicity
+claim. Hooks/solver/arithmetic/serde/types/caps/predicate/input unchanged; current
+population58nonignored/22ignored, not full-suite execution. Exact RED/GREEN
+receipts: `ORIGINAL05_STAGE_FINALIZATION_CORRECTION.md`. No physical commission.
+
+### Exact original-core local256 numeric reproduction (not a repair)
+
+Independent d6c24481-derived branch `physics/original05-local256-numeric` froze
+plan d0f0634 and rawbit packet pins067737e before shared-core325cee4. Original
+squeeze/sweep arithmetic now has ONE shared implementation in coupled/row_sweep;
+Robot::sweep retains its existing recorder hooks and delegates to it. A numeric
+component loader calls the SAME core without World/Robot/model geometry loading.
+Mechanical source-token audit preserves operations/order/paired/legacy/flags.
+
+Checkout-specific locked/offline release/python compile/PURE qualification passed
+before ONE allowed baseline:2PURE tests (zero native sweeps), then exactly256
+original shared-core sweeps reproduced all captured Begin/End states and LocalEnd
+BIT-FOR-BIT,1913binary64 numeric fields/state plus strict slot/order checks.
+Final ACTUAL returned norm bits40101dd7b258c50f (=4.029143129985882) match capture;
+still above1e-6, NOT solver convergence, force calibration or task repair.
+New executable SHAb5658017b432877508794fef477921750c2b3807bc23b234076788b0790e012e.
+World construction/deserialization/steps/FK/collision/geometry calls0; no extra
+sweep/perturbation/candidate/warm removal/root initializer. Old warm/slow-PGS
+history and13case numeric-only roots were recovered, not relabeled novel fixes.
+No runtime adoption/push or claim for unexecuted flag/legacy/contact families.
+Details: ORIGINAL05_LOCAL256_NUMERIC_PLAN.md, ORIGINAL05_LOCAL256_PACKET_PINS.md,
+ORIGINAL05_LOCAL256_NUMERIC_OUTCOME.md. Source worktree separate; physical stage
+capture49bc2e and original grasp-slip RED preserved. Parent qualification follows.
 
 ### Opt-in motion-window settlement (0.3)
 

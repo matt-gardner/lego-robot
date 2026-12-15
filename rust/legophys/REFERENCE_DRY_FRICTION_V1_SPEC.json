@@ -1,0 +1,42 @@
+{
+  "schema":"legophys-dry-friction-v1",
+  "law_commit":"c60d63ec606d09a606c8da912e749235dc550ad0",
+  "law_sha256":"5274fddefacf9f1de202b6c9578781d6004193ac7120773070d8daa924114d2f",
+  "original_spec_sha256":"430806d18fe3afbae4ebb425b798b44ecb35d7b509dc215b8f5db2beaa22b6f7",
+  "canonical_xml_sha256":"982c02c027ec0c62d3459d0a6eb00dfb7dc13a451992e72ce99addc71f209805",
+  "dt_s":0.002,
+  "frictionloss_Nm":0.052,
+  "mujoco_version":"3.17.0",
+  "mujoco_solref_friction":[0.02,1],
+  "mujoco_solimp_friction":[0.9,0.95,0.001,0.5,2],
+  "declared_steps_per_engine":450,
+  "unchanged_reference_parameters":"Original frozen Euler, eulerdamp disabled, Newton100,tolerance1e-12; no contact or limit activation; dry-friction default regularization unchanged",
+  "no_contact_friction_interaction_authority":true,
+  "slots":[
+    {
+      "id":"hold","steps":200,"q0_rad":0.3,"dq0_rad_s":0,"torque_Nm":0,
+      "original_fixture":"hinge + case4 geometry, fulltensor, units, gravity, axis; armature/damping0, no contacts/limits",
+      "adequacy_bounds":{"angle_drift_rad":0.0000125,"rate_rad_s":0.000125,"friction_force_excess_Nm":1e-10},
+      "parity_bounds":{"angle_rad":0.00005,"angular_velocity_rad_s":0.0005}
+    },
+    {
+      "id":"slip","steps":200,"q0_rad":0.6,"dq0_rad_s":0,"torque_Nm":0,
+      "original_fixture":"SAME original hinge; only declared q0 and friction differ from original case4",
+      "adequacy_bounds":{"angle_rad":0.005,"angular_velocity_rad_s":0.02,"relative_energy_work":0.02,"sliding_force_error_Nm":8.145968119303385e-7,"friction_force_excess_Nm":1e-10},
+      "clear_slip_rate_rad_s":0.02,"minimum_deceleration_rad_s":0.05,
+      "parity_bounds":{"angle_rad":0.00005,"angular_velocity_rad_s":0.0005}
+    },
+    {
+      "id":"arm","steps":50,
+      "original_fixture":"ALL original robot properties, case5 q0/dq0/commands/limits/damping/armature/gravity/proxies, plus canonical frictionloss.052 for all6",
+      "adequacy_bounds":{"initial_mass_error_kg_m2":1e-10,"initial_gravity_bias_error_Nm":1e-9,"energy_work_error_J":0.0005,"friction_force_excess_Nm":1e-10,"ideal_one_step_rate_error_rad_s":0.0000025},
+      "parity_bounds":{"angle_rad":0.00002,"angular_velocity_rad_s":0.0005,"applied_torque_Nm":0.002}
+    }
+  ],
+  "independent_oracles":{
+    "hinge":"Piecewise scalar equation J*qdd=-mgl*sin(q)-F*sign(dq), at rest choose balancing force if |mgl*sin(q)|<=F; slip direction=-sign(gravitybias). DOP853 rtol1e-12,atol1e-13, terminal dq=0 event with direction opposite slip prevents initial-root false stop; then hold if admissible. At most one stop/restart event for these declared fixtures; unexpected event -> STOP.",
+    "arm":"Independent geometric physical M from frozen mass/COM/fulltensor+armature; per-state ideal box-QP friction oracle from full M and instrumented MJ actual non-friction demand, NOT a new engine trajectory. Deterministic independent Python/NumPy active-face calculation, at most729 faces, strict box and roundoff KKT. Input M/bias/actuation identity+energy checks separately retained.",
+    "passivity":"Maximum positive instantaneous passive friction power <=512*f64eps*max(1e-12W,max absolute friction power), not a physical threshold or fitted allowance"
+  },
+  "error_policy":"Exclusive STARTED before one native outer run then three MJ slots; unexpected runtime/instrumentation error STOP preservepartial no retry. Behavioral inadequacy/failure remains counted; unsuitable reference => Rust not assessable. No full-suite or other cases."
+}

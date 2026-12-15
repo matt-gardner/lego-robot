@@ -1,0 +1,255 @@
+//! Native curved cylinder/halfspace support, then annular tangent-cap union.
+//! No polygonized cylinder, filled bore, post-hoc witness deletion or auto mass.
+use super::*;
+use crate::collision::ClipPlane;
+use rapier3d::na::Matrix3;
+type D=Vector3<f64>;
+fn n(p:&ClipPlane)->D {D::from(p.normal)}
+fn plane(normal:D,offset_mm:f64)->ClipPlane {ClipPlane{normal:normal.into(),offset_mm}}
+
+/// Closed cylinder intersected with linear halfspaces. Candidate strata are:
+/// three planes; curved cylinder+two planes; curved cylinder+one plane. A linear
+/// objective attains its maximum on one of these strata. Curves remain exact.
+struct ConvexCylinder {r:f64,planes:Vec<ClipPlane>,points:Vec<D>}
+impl ConvexCylinder {
+    fn new(r:f64,h:f64,extra:&[ClipPlane])->Option<Self> {
+        let mut planes=vec![plane(D::y(),h),plane(-D::y(),h)];planes.extend_from_slice(extra);
+        let mut s=Self{r,planes,points:vec![]};let count=s.planes.len();
+        for i in 0..count {
+            let a=s.planes[i].clone();let na=n(&a);
+            if na.y!=0. {for (x,z) in [(r,0.),(-r,0.),(0.,r),(0.,-r)] {
+                s.add(D::new(x,(a.offset_mm-na.x*x-na.z*z)/na.y,z));
+            }}
+            for j in i+1..count {
+                let b=s.planes[j].clone();let nb=n(&b);let u=na.cross(&nb);let den=u.norm_squared();
+                if den>0. {
+                    let p=(nb.cross(&u)*a.offset_mm+u.cross(&na)*b.offset_mm)/den;
+                    let aa=u.x*u.x+u.z*u.z;let bb=2.*(p.x*u.x+p.z*u.z);let cc=p.x*p.x+p.z*p.z-r*r;
+                    if aa>0. {
+                        let discriminant=bb*bb-4.*aa*cc;
+                        let roundoff=256.*f64::EPSILON*(bb*bb+(4.*aa*cc).abs()).max(1e-300);
+                        if discriminant>=-roundoff {
+                            let root=discriminant.max(0.).sqrt();
+                            let q=-0.5*(bb+if bb>=0. {root}else{-root});
+                            if q!=0. {s.add(p+u*(q/aa));s.add(p+u*(cc/q));}
+                            else {s.add(p+u*(-bb/(2.*aa)));}
+                        }
+                    }
+                }
+                for k in j+1..count {
+                    let c=&s.planes[k];
+                    let matrix=Matrix3::from_rows(&[na.transpose(),nb.transpose(),n(c).transpose()]);
+                    if let Some(inv)=matrix.try_inverse() {s.add(inv*D::new(a.offset_mm,b.offset_mm,c.offset_mm));}
+                }
+            }
+        }
+        // Bounded cylinder ensures an extremum. Fixed strata seed the valid
+        // convex set; a zero-volume cap is allowed as a boundary subset only.
+        if s.points.is_empty() {
+            for d in [D::x(),-D::x(),D::z(),-D::z(),D::y(),-D::y()] {
+                if let Some(p)=s.curved_best(&d) {s.add(p);break;}
+            }
+        }
+        (!s.points.is_empty()).then_some(s)
+    }
+    fn feasible(&self,p:&D)->bool {
+        if !p.iter().all(|v|v.is_finite()) {return false;}
+        let radial=p.x*p.x+p.z*p.z;let square=self.r*self.r;
+        radial.is_finite() && radial<=square+256.*f64::EPSILON*radial.max(square).max(1e-300)
+            && self.planes.iter().all(|a| {
+                let products=n(a).component_mul(p);
+                let tolerance=256.*f64::EPSILON*(products.abs().sum()+a.offset_mm.abs()).max(1e-300);
+                products.sum()<=a.offset_mm+tolerance
+            })
+    }
+    fn add(&mut self,p:D) {if self.feasible(&p) {self.points.push(p);}}
+    fn curved_best(&self,d:&D)->Option<D> {
+        let mut best:Option<D>=None;
+        for a in &self.planes {
+            let normal=n(a);if normal.y==0. {continue;}
+            let effective=D::new(d.x-d.y*normal.x/normal.y,0.,d.z-d.y*normal.z/normal.y);
+            let length=effective.norm();if length==0. || !length.is_finite() {continue;}
+            let radial=effective*(self.r/length);
+            let p=D::new(radial.x,(a.offset_mm-normal.x*radial.x-normal.z*radial.z)/normal.y,radial.z);
+            if self.feasible(&p) && best.as_ref().is_none_or(|old|d.dot(&p)>d.dot(old)) {best=Some(p);}
+        }
+        best
+    }
+    fn support(&self,d:&D)->D {
+        let mut best=*self.points.iter().max_by(|a,b|d.dot(a).total_cmp(&d.dot(b))).unwrap();
+        if let Some(p)=self.curved_best(d) {if d.dot(&p)>d.dot(&best) {best=p;}}
+        best
+    }
+}
+
+/// Correct strict volume check for 1–2 end planes. Sequentially require a plane
+/// to leave points strictly above its minimum support on the current solid.
+/// With <=2 radial halfspaces there is always a nonzero radial recession
+/// direction; any positive-volume clipped cylinder therefore reaches the outer
+/// radius and retains positive annular material when inner<outer.
+pub(crate) fn well_formed(cylinder:&Cylinder,inner:f32,clips:&[ClipPlane])->Result<(),String> {
+    well_formed_dimensions(cylinder.radius as f64,cylinder.half_height as f64,inner as f64,clips)
+}
+pub(crate) fn well_formed_dimensions(r:f64,h:f64,inner:f64,clips:&[ClipPlane])->Result<(),String> {
+    if clips.len()>2 {return Err("round primitives support at most two end_clip_planes".into());}
+    if !r.is_finite() || !h.is_finite() || !(h>0. && inner>=0. && inner<r) {return Err("invalid clipped radii or half length".into());}
+    let mut previous=Vec::new();
+    for clip in clips {
+        let normal=n(clip);
+        if !normal.iter().all(|v|v.is_finite()) || !clip.offset_mm.is_finite() || !(clip.offset_mm as f32).is_finite() || (normal.norm_squared()-1.).abs()>1e-8 {
+            return Err("end_clip_planes require finite unit outward normals and finite offsets".into());
+        }
+        let solid=ConvexCylinder::new(r,h,&previous).ok_or("empty clipped cylinder")?;
+        let point=solid.support(&-normal);let minimum=normal.dot(&point);
+        let tolerance=512.*f64::EPSILON*(normal.component_mul(&point).abs().sum()+clip.offset_mm.abs()).max(1e-300);
+        if clip.offset_mm-minimum<=tolerance {return Err("end_clip_planes leave empty, zero-volume or unrepresentable material".into());}
+        previous.push(clip.clone());
+    }
+    Ok(())
+}
+
+enum CapShape {Plain(Cap),Clipped(ConvexCylinder)}
+impl CapShape {
+    fn new(t:&Tube,clips:&[ClipPlane],axis:Vector3<f32>)->Option<Self> {
+        if clips.is_empty() {return Some(Self::Plain(Cap{cylinder:t.outer,axis,bore:t.bore as f32}));}
+        let mut planes=clips.to_vec();planes.push(plane(-axis.cast::<f64>().normalize(),-t.bore));
+        ConvexCylinder::new(t.outer.radius as f64,t.outer.half_height as f64,&planes).map(Self::Clipped)
+    }
+}
+impl SupportMap for CapShape {
+    fn local_support_point(&self,d:&Vector3<f32>)->Point3<f32> {
+        match self {Self::Plain(p)=>p.local_support_point(d),Self::Clipped(p)=>p.support(&d.cast::<f64>()).cast::<f32>().into()}
+    }
+}
+pub(crate) struct SolidClip(ConvexCylinder);
+impl SolidClip {
+    pub(crate) fn new(cylinder:&Cylinder,clips:&[ClipPlane])->Option<Self> {
+        ConvexCylinder::new(cylinder.radius as f64,cylinder.half_height as f64,clips).map(Self)
+    }
+}
+impl SupportMap for SolidClip {
+    fn local_support_point(&self,d:&Vector3<f32>)->Point3<f32> {
+        self.0.support(&d.cast::<f64>()).cast::<f32>().into()
+    }
+}
+pub(crate) fn solid_contact(first:&SharedShape,first_clips:&[ClipPlane],second:&SharedShape,
+    second_clips:&[ClipPlane],pose:&Isometry3<f32>,prediction:f32)->Vec<Contact> {
+    let a=if first_clips.is_empty(){None}else{first.as_cylinder().and_then(|c|SolidClip::new(c,first_clips))};
+    let b=if second_clips.is_empty(){None}else{second.as_cylinder().and_then(|c|SolidClip::new(c,second_clips))};
+    let asupport=a.as_ref().map(|s|s as &dyn SupportMap).or_else(||if first_clips.is_empty(){first.as_support_map()}else{None});
+    let bsupport=b.as_ref().map(|s|s as &dyn SupportMap).or_else(||if second_clips.is_empty(){second.as_support_map()}else{None});
+    match (asupport,bsupport) {(Some(a),Some(b))=>contact_support_map_support_map(pose,a,b,prediction).into_iter().collect(),_=>Vec::new()}
+}
+
+fn angles(t:&Tube,clips:&[ClipPlane],center:Vector3<f32>)->Vec<f32> {
+    let mut angles=(0..12).map(|k|k as f32*std::f32::consts::TAU/12.).collect::<Vec<_>>();
+    if center.x!=0. || center.z!=0. {angles.push(center.z.atan2(center.x));}
+    if !clips.is_empty() {
+        if let Some(outer)=ConvexCylinder::new(t.outer.radius as f64,t.outer.half_height as f64,clips) {
+            // Actual support strata provide seeds even for a thin clipped crescent,
+            // rather than declaring it empty when a fixed azimuth grid misses it.
+            for p in &outer.points {if p.x.hypot(p.z)>t.bore {angles.push(p.z.atan2(p.x) as f32);}}
+            let a=n(&clips[0]);let mut recession=D::new(-a.z,0.,a.x);
+            if recession.norm_squared()==0. {recession=if clips.len()==2 {-D::new(clips[1].normal[0],0.,clips[1].normal[2])}else{D::x()};}
+            if recession.norm_squared()==0. {recession=D::x();}
+            if clips.len()==2 && n(&clips[1]).dot(&recession)>0. {recession=-recession;}
+            let p=outer.support(&recession);angles.push(p.z.atan2(p.x) as f32);
+        }
+    }
+    angles.sort_by(f32::total_cmp);angles.dedup_by(|a,b|a.to_bits()==b.to_bits());
+    angles
+}
+
+pub(crate) fn contact(t:&Tube,clips:&[ClipPlane],pose:&Isometry3<f32>,other:&dyn SupportMap,
+    other_tube:Option<(&Tube,&[ClipPlane])>,prediction:f32)->Vec<Contact> {
+    let first_angles=angles(t,clips,pose.translation.vector);
+    let second_angles=other_tube.map(|(b,c)|angles(b,c,pose.inverse().translation.vector)).unwrap_or_else(||vec![0.]);
+    let mut best:Option<Contact>=None;let mut selected=(0f32,0f32);
+    let mut consider=|a:f32,b:f32,margin:f32| {
+        let Some(first)=CapShape::new(t,clips,Vector3::new(a.cos(),0.,a.sin())) else {return;};
+        let found=if let Some((tube,planes))=other_tube {
+            let Some(second)=CapShape::new(tube,planes,Vector3::new(b.cos(),0.,b.sin())) else {return;};
+            contact_support_map_support_map(pose,&first,&second,margin)
+        }else{contact_support_map_support_map(pose,&first,other,margin)};
+        if let Some(c)=found {if best.as_ref().is_none_or(|old|c.dist<old.dist) {best=Some(c);selected=(a,b);}}
+    };
+    let initial_margin=prediction+(t.bore as f32+other_tube.map_or(0.,|(t,_)|t.bore as f32))*(1.-(std::f32::consts::TAU/24.).cos());
+    for &a in &first_angles {for &b in &second_angles {consider(a,b,initial_margin);}}
+    drop(consider);
+    let mut step=std::f32::consts::TAU/12.;
+    for _ in 0..8 {
+        let origin=selected;step*=0.5;
+        for i in -1..=1 {for j in if other_tube.is_some(){-1..=1}else{0..=0} {
+            if i==0 && j==0 {continue;}
+            let a=origin.0+i as f32*step;let b=origin.1+j as f32*step;
+            let Some(first)=CapShape::new(t,clips,Vector3::new(a.cos(),0.,a.sin())) else {continue;};
+            let margin=prediction+(t.bore as f32+other_tube.map_or(0.,|(t,_)|t.bore as f32))*(1.-(step*0.5).cos());
+            let found=if let Some((tube,planes))=other_tube {
+                let Some(second)=CapShape::new(tube,planes,Vector3::new(b.cos(),0.,b.sin())) else {continue;};
+                contact_support_map_support_map(pose,&first,&second,margin)
+            }else{contact_support_map_support_map(pose,&first,other,margin)};
+            if let Some(c)=found {if best.as_ref().is_none_or(|old|c.dist<old.dist) {best=Some(c);selected=(a,b);}}
+        }}
+    }
+    best.filter(|c|c.dist<=prediction).into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pure_curved_clipped_support_and_empty_validation() {
+        let c=Cylinder::new(4.,3.2);let clips=[plane(D::new(0.,1.,0.),1.)];
+        well_formed(&c,2.4,&clips).unwrap();
+        let support=ConvexCylinder::new(3.2,4.,&clips).unwrap();
+        let top=support.support(&D::y());assert!((top.y-1.).abs()<1e-12);
+        let slope=plane(D::new(0.6,0.8,0.),0.5);
+        let solid=ConvexCylinder::new(3.2,4.,&[slope.clone()]).unwrap();
+        for d in [D::x(),-D::x(),D::y(),-D::y(),D::new(0.3,1.,0.7)] {
+            let p=solid.support(&d);assert!(solid.feasible(&p));
+            assert!(n(&slope).dot(&p)<=slope.offset_mm+1e-12);
+        }
+        assert!(well_formed(&c,2.4,&[plane(D::y(),-4.)]).is_err());
+        assert!(well_formed(&c,2.4,&[plane(D::y(),0.),plane(-D::y(),-1.)]).is_err());
+        assert!(well_formed(&c,2.4,&[plane(D::new(0.,2.,0.),1.)]).is_err());
+        let redundant=ConvexCylinder::new(3.2,4.,&[plane(D::y(),1e30)]).unwrap();
+        let p=redundant.support(&D::new(1.,1.,0.));
+        assert!(p.x.hypot(p.z)<=3.2+1e-12 && p.y<=4.+1e-12,"redundant far plane must not enlarge the cylinder");
+    }
+    #[test]
+    fn pure_cut_face_removed_volume_and_bore_are_real_material() {
+        let t=Tube{outer:Cylinder::new(4.,3.2),bore:2.4};
+        let clips=[plane(D::y(),0.)];let b=rapier3d::parry::shape::Cuboid::new(Vector3::repeat(0.1));
+        assert!(contact(&t,&clips,&Isometry3::translation(2.8,1.,0.),&b,None,0.).is_empty());
+        assert!(contact(&t,&clips,&Isometry3::translation(0.,-1.,0.),&b,None,0.).is_empty());
+        let hits=contact(&t,&clips,&Isometry3::translation(2.8,0.05,0.),&b,None,0.);
+        assert!(!hits.is_empty(),"cut surface must generate NEW contacts, not just delete old outer witnesses");
+        let c=&hits[0];assert!((c.dist+0.05).abs()<2e-5 && c.normal1.y>0.999 && c.point1.y.abs()<2e-5,"{c:?}");
+        let normal=D::new(0.6,0.8,0.);let slope=[plane(normal,0.5)];
+        let p=D::new(2.8,(0.5-0.6*2.8)/0.8,0.);
+        let center=p+normal*0.05;
+        let hits=contact(&t,&slope,&Isometry3::translation(center.x as f32,center.y as f32,0.),&b,None,0.);
+        assert!(!hits.is_empty());let c=&hits[0];
+        assert!(c.normal1.cast::<f64>().dot(&normal)>0.999 && (normal.dot(&c.point1.coords.cast::<f64>())-0.5).abs()<3e-5,"{c:?}");
+    }
+    #[test]
+    fn pure_solid_cylinder_clips_have_no_accidental_bore() {
+        let cylinder=SharedShape::cylinder(4.,3.2);
+        let box_shape=SharedShape::cuboid(0.1,0.1,0.1);let clips=[plane(D::y(),0.)];
+        well_formed(cylinder.as_cylinder().unwrap(),0.,&clips).unwrap();
+        assert!(solid_contact(&cylinder,&clips,&box_shape,&[],&Isometry3::translation(0.,1.,0.),0.).is_empty());
+        let hits=solid_contact(&cylinder,&clips,&box_shape,&[],&Isometry3::translation(0.,0.05,0.),0.);
+        assert!(!hits.is_empty());let c=&hits[0];
+        assert!((c.dist+0.05).abs()<2e-5 && c.normal1.y>0.999 && c.point1.y.abs()<2e-5,"{c:?}");
+    }
+    #[test]
+    fn pure_both_clipped_annuli_honor_their_own_cut_faces() {
+        let a=Tube{outer:Cylinder::new(4.,3.2),bore:2.4};
+        let b=Tube{outer:Cylinder::new(4.,3.2),bore:2.4};
+        let lower=[plane(D::y(),0.)];let upper=[plane(-D::y(),0.)];
+        assert!(contact(&a,&lower,&Isometry3::translation(0.,1.,0.),&b.outer,Some((&b,&upper)),0.).is_empty());
+        let hits=contact(&a,&lower,&Isometry3::translation(0.,-0.05,0.),&b.outer,Some((&b,&upper)),0.);
+        assert!(!hits.is_empty());let c=&hits[0];
+        assert!((c.dist+0.05).abs()<3e-5 && c.normal1.y>0.999,"{c:?}");
+    }
+}

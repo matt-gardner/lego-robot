@@ -64,6 +64,15 @@ struct Material {
     density_kg_m3: f64,
     friction: f64,
     measured: bool,
+    /// Optional rolling-resistance length (m); default rolling::NOMINAL_M.
+    #[serde(default)]
+    rolling_resistance_m: Option<f64>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EndClipPlane {
+    normal: [f64;3],
+    offset_m: f64,
 }
 #[derive(Deserialize)]
 #[serde(tag = "kind", deny_unknown_fields)]
@@ -78,6 +87,8 @@ enum Shape {
         pose: Pose,
         radius_m: f64,
         half_length_m: f64,
+        #[serde(default)]
+        end_clip_planes: Vec<EndClipPlane>,
     },
     #[serde(rename = "annular_tube")]
     AnnularTube {
@@ -86,6 +97,8 @@ enum Shape {
         outer_radius_m: f64,
         inner_radius_m: f64,
         half_length_m: f64,
+        #[serde(default)]
+        end_clip_planes: Vec<EndClipPlane>,
     },
     #[serde(rename = "convex_hull")]
     ConvexHull {
@@ -117,6 +130,22 @@ fn dimension(value: f64) -> Result<f32, String> {
     let result = millimetres(value)?;
     if result <= 0. {
         return Err("catalog dimensions must be strictly positive".into());
+    }
+    Ok(result)
+}
+
+fn local_clip_planes(clips:Vec<EndClipPlane>,pose:&Isometry3<f64>)->Result<Vec<crate::collision::ClipPlane>,String> {
+    if clips.len()>2 {return Err("round primitives support at most two end_clip_planes".into());}
+    let mut result=Vec::new();
+    for clip in clips {
+        let normal=V::from(clip.normal);
+        if !normal.iter().all(|v|v.is_finite()) || !clip.offset_m.is_finite() || (normal.norm_squared()-1.).abs()>1e-8 {
+            return Err("end_clip_planes require finite unit outward BODY-frame normals and offsets".into());
+        }
+        let local=pose.rotation.inverse()*normal;
+        let offset=clip.offset_m*1000.-normal.dot(&pose.translation.vector);
+        if !offset.is_finite() || !(offset as f32).is_finite() {return Err("unrepresentable end_clip_planes offset".into());}
+        result.push(crate::collision::ClipPlane{normal:local.into(),offset_mm:offset});
     }
     Ok(result)
 }
@@ -192,6 +221,7 @@ pub(super) fn parse(text: &str) -> Result<Loaded, String> {
         || m.material.friction < 0.
         || !m.material.density_kg_m3.is_finite()
         || m.material.density_kg_m3 <= 0.
+        || m.material.rolling_resistance_m.is_some_and(|r| !r.is_finite() || r < 0. || r > 1e-3)
     {
         return Err("invalid catalog material".into());
     }
@@ -216,13 +246,16 @@ pub(super) fn parse(text: &str) -> Result<Loaded, String> {
                 pose,
                 radius_m,
                 half_length_m,
+                end_clip_planes,
             } => {
                 // Manifest cylinders are Z-axial; Parry cylinders are Y-axial.
                 let pose = pose.iso()? * Isometry3::rotation(V::x() * std::f64::consts::FRAC_PI_2);
-                (
-                    pose,
-                    SharedShape::cylinder(dimension(half_length_m)?, dimension(radius_m)?),
-                )
+                let clips=local_clip_planes(end_clip_planes,&pose)?;
+                crate::tube::clipped::well_formed_dimensions(radius_m*1000.,half_length_m*1000.,0.,&clips)?;
+                let shape=SharedShape::cylinder(dimension(half_length_m)?,dimension(radius_m)?);
+                crate::tube::clipped::well_formed(shape.as_cylinder().unwrap(),0.,&clips)?;
+                if !clips.is_empty() {annuli.set_end_clips(children.len() as u32,clips);}
+                (pose,shape)
             }
             Shape::AnnularTube {
                 pose,
@@ -230,7 +263,11 @@ pub(super) fn parse(text: &str) -> Result<Loaded, String> {
                 outer_radius_m,
                 inner_radius_m,
                 half_length_m,
+                end_clip_planes,
             } => {
+                if end_clip_planes.len()>2 {
+                    return Err("annular_tube supports at most two end_clip_planes".into());
+                }
                 if axis != "+Z" {
                     return Err("annular_tube axis must be explicit '+Z'; use pose quaternion for other attitudes".into());
                 }
@@ -239,11 +276,16 @@ pub(super) fn parse(text: &str) -> Result<Loaded, String> {
                 if inner >= outer {
                     return Err("annular_tube requires 0 < inner_radius_m < outer_radius_m".into());
                 }
-                annuli.insert(children.len() as u32, inner);
-                (
-                    pose.iso()? * Isometry3::rotation(V::x() * std::f64::consts::FRAC_PI_2),
-                    SharedShape::cylinder(dimension(half_length_m)?, outer),
-                )
+                let pose=pose.iso()? * Isometry3::rotation(V::x() * std::f64::consts::FRAC_PI_2);
+                let local_clips=local_clip_planes(end_clip_planes,&pose)?;
+                // Admission uses declared f64 SI dimensions as well as native
+                // f32 bounds: rounding a nominal end must not invent a sliver.
+                crate::tube::clipped::well_formed_dimensions(outer_radius_m*1000.,half_length_m*1000.,inner_radius_m*1000.,&local_clips)?;
+                let shape=SharedShape::cylinder(dimension(half_length_m)?,outer);
+                crate::tube::clipped::well_formed(shape.as_cylinder().unwrap(),inner,&local_clips)?;
+                annuli.insert(children.len() as u32,inner);
+                if !local_clips.is_empty() {annuli.set_end_clips(children.len() as u32,local_clips);}
+                (pose,shape)
             }
             Shape::ConvexHull { pose, vertices_m } => {
                 vertex_count += vertices_m.len();
@@ -308,6 +350,7 @@ pub(super) fn parse(text: &str) -> Result<Loaded, String> {
             center: Point3::from(center),
             inverse_inertia,
             friction: m.material.friction,
+            rolling_resistance: m.material.rolling_resistance_m.unwrap_or(crate::rolling::NOMINAL_M) * 1000.,
             narrow_geometry: Default::default(),
         },
         body: Body {
@@ -325,9 +368,16 @@ pub(super) fn append(
     xyz: [f64; 3],
     wxyz: [f64; 4],
 ) -> PyResult<usize> {
-    if world.robot.is_some() || world.parts.len() + 1 != world.poses.len() {
+    // A compiled MJCF scene already has one authoritative Part per free body.
+    // Robot presence is not an incompatibility. Keep every native body slot
+    // aligned and reject legacy homogeneous multi-body worlds explicitly.
+    if world.parts.len() + 1 != world.poses.len()
+        || world.bodies.len() != world.poses.len()
+        || world.body_names.len() + 1 != world.poses.len()
+        || world.qpos_offsets.len() > world.body_names.len()
+    {
         return Err(PyValueError::new_err(
-            "catalog append requires an arm-free empty or typed-parts world",
+            "catalog append requires aligned per-body geometry, poses, bodies and names; legacy homogeneous bodies must use typed scene loading",
         ));
     }
     let loaded = parse(text).map_err(PyValueError::new_err)?;
@@ -335,10 +385,81 @@ pub(super) fn append(
         .iso()
         .map_err(PyValueError::new_err)?;
     let id = world.poses.len();
+    // Native-only catalog bodies have no compiled MJCF qpos address. Preserve
+    // qpos_offsets as its original compiled-body prefix, never invent a slot.
     world.body_names.push(format!("{}#{id}", loaded.id));
     world.parts.push(loaded.part);
     world.bodies.push(loaded.body);
     world.poses.push(pose);
     world.restart_settlement("spawn");
     Ok(id)
+}
+
+#[cfg(test)]
+mod runtime_annular_tests {
+    use super::*;
+    fn fixture()->serde_json::Value {
+        serde_json::json!({"schema":"rust-catalog-part-v1","schema_version":1,"part_id":"annular_runtime_pure",
+            "units":{"length":"m","mass":"kg","inertia":"kg*m^2"},
+            "frame":{"up":"+Z","handedness":"right","metres_per_ldu":0.0004,
+                "ldraw_to_body":[[1.,0.,0.],[0.,0.,1.],[0.,-1.,0.]]},
+            "inertial":{"mass_kg":0.00267,"center_of_mass_m":[0.0001,-0.0002,0.0003],
+                "principal_axes_wxyz":[(0.15f64).cos(),0.,0.,(0.15f64).sin()],
+                "diagonal_kg_m2":[2e-8,3e-8,4e-8],"model":"test_explicit_not_geometry_derived"},
+            "material":{"density_kg_m3":1050.,"friction":0.5,"measured":false},
+            "shapes":[{"kind":"annular_tube","axis":"+Z","pose":{"xyz":[0.,0.,0.],"quat":[1.,0.,0.,0.]},
+                "outer_radius_m":0.0024,"inner_radius_m":0.0016,"half_length_m":0.0008,"end_clip_planes":[]}],
+            "provenance":{"test":"stage1 runtime annular, zero dynamics"}})
+    }
+    #[test]
+    fn pure_annular_empty_clips_and_authoritative_inertials() {
+        let manifest=fixture();let text=manifest.to_string();let loaded=parse(&text).unwrap();
+        let supplied:Manifest=serde_json::from_str(&text).unwrap();let p=supplied.inertial;
+        let unit=arm::coupled::BRICK_KG;
+        assert_eq!(loaded.body.inverse_mass.to_bits(),(unit/p.mass_kg).to_bits());
+        let expected=V::from(p.center_of_mass_m)*1000.;
+        for i in 0..3 {assert_eq!(loaded.part.center[i].to_bits(),expected[i].to_bits());}
+        let rot=rotation(p.principal_axes_wxyz).unwrap().to_rotation_matrix();
+        let tensor=rot*M::from_diagonal(&V::from(p.diagonal_kg_m2.map(|v|unit*1e-6/v)))*rot.inverse();
+        for r in 0..3 {for c in 0..3 {assert_eq!(loaded.part.inverse_inertia[(r,c)].to_bits(),tensor[(r,c)].to_bits());}}
+        assert_eq!(loaded.part.annuli.len(),1);
+        let mut nofield=manifest.clone();nofield["shapes"][0].as_object_mut().unwrap().remove("end_clip_planes");
+        assert!(parse(&nofield.to_string()).is_ok());
+    }
+    #[test]
+    fn pure_solid_cylinder_clips_use_body_frame_and_supplied_inertials() {
+        let mut v=fixture();
+        v["shapes"][0]=serde_json::json!({"kind":"cylinder","radius_m":0.0024,"half_length_m":0.0008,
+            "pose":{"xyz":[0.001,0.,0.002],"quat":[(0.5f64).sqrt(),(0.5f64).sqrt(),0.,0.]},
+            "end_clip_planes":[{"normal":[0.,0.,1.],"offset_m":0.0015}]});
+        let loaded=parse(&v.to_string()).unwrap();assert!(loaded.part.annuli.has_end_clips());
+        assert_eq!(loaded.part.annuli.len(),0,"a clipped solid is NOT an annulus");
+        let original=parse(&fixture().to_string()).unwrap();
+        assert_eq!(loaded.body.inverse_mass.to_bits(),original.body.inverse_mass.to_bits());
+        for r in 0..3 {assert_eq!(loaded.part.center[r].to_bits(),original.part.center[r].to_bits());
+            for c in 0..3 {assert_eq!(loaded.part.inverse_inertia[(r,c)].to_bits(),original.part.inverse_inertia[(r,c)].to_bits());}}
+        let clip=&loaded.part.annuli.end_clips(0)[0];let child=&loaded.part.shape.as_compound().unwrap().shapes()[0].0;
+        for point in [V::zeros(),V::new(1.,2.,-1.)] {
+            let body=child.cast::<f64>()*Point3::from(point);
+            let local=V::from(clip.normal).dot(&point)-clip.offset_mm;
+            assert!((local-(body.z-1.5)).abs()<1e-6,"clip offset must be BODY frame, not tube local");
+        }
+    }
+    #[test]
+    fn pure_annular_accepts_valid_body_clips_and_rejects_invalid_geometry() {
+        let mut v=fixture();v["shapes"][0]["end_clip_planes"]=serde_json::json!([{"normal":[0.,0.,1.],"offset_m":0.}]);
+        let clipped=parse(&v.to_string()).unwrap();assert_eq!(clipped.part.annuli.end_clips(0).len(),1);
+        let original=parse(&fixture().to_string()).unwrap();
+        assert_eq!(clipped.body.inverse_mass.to_bits(),original.body.inverse_mass.to_bits());
+        for r in 0..3 {assert_eq!(clipped.part.center[r].to_bits(),original.part.center[r].to_bits());
+            for c in 0..3 {assert_eq!(clipped.part.inverse_inertia[(r,c)].to_bits(),original.part.inverse_inertia[(r,c)].to_bits());}}
+        let mut bad=v.clone();bad["shapes"][0]["end_clip_planes"][0]["normal"]=serde_json::json!([0.,0.,0.]);
+        assert!(parse(&bad.to_string()).is_err());
+        let mut bad=v.clone();bad["shapes"][0]["end_clip_planes"][0]["offset_m"]=serde_json::json!(-0.0008);
+        assert!(parse(&bad.to_string()).is_err());
+        for key in ["inner_radius_m","outer_radius_m","half_length_m"] {
+            let mut v=fixture();v["shapes"][0][key]=serde_json::json!(0.);assert!(parse(&v.to_string()).is_err());
+        }
+        let mut v=fixture();v["shapes"][0]["axis"]=serde_json::json!("+Y");assert!(parse(&v.to_string()).is_err());
+    }
 }
