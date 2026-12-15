@@ -1113,13 +1113,15 @@ def _solo_drop_scene(fname, start_z):
         return result(True, 0.0 if settled else 1.0, float("inf"), "1 = unsettled (report-only: bistable lean)", **det)
     fn.__doc__ = (f"Catalog helper's 4 mm upright solo drop of 60602 ({fname}): World.from_catalog_part at "
                   f"z={start_z} (lowest point 4 mm above the table), configure_settlement(1 s, 0.1 mm), 3 s, "
-                  f"settlement(path) must be settled. Sensitivity case: 0.1-0.4 % mass change flips it on 0.6.6.")
+                  f"settlement(path) must be settled. Sensitivity case: 0.1-0.4 % mass change flips it on 0.6.6; "
+                  f"so does a 4e-13 m change of start height (0.026993825 vs 0.026993825417262685 swaps the "
+                  f"v24/old verdicts on 0.6.6).")
     return fn
 
 
-SCENES["solo_drop_60602_v24_mass"] = (_solo_drop_scene("60602-v24-clip-exact-1.json", 0.026993825),
+SCENES["solo_drop_60602_v24_mass"] = (_solo_drop_scene("60602-v24-clip-exact-1.json", 0.026993825417262685),
                                       ("solo_drop", "report_only", "catalog"))
-SCENES["solo_drop_60602_v22_mass"] = (_solo_drop_scene("60602-v22-old-mass.json", 0.026993825),
+SCENES["solo_drop_60602_v22_mass"] = (_solo_drop_scene("60602-v22-old-mass.json", 0.026993825417262685),
                                       ("solo_drop", "report_only", "catalog"))
 
 
