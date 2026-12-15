@@ -17,7 +17,7 @@ def init(out_dir):
     global SRC, OUT_DIR
     OUT_DIR = Path(out_dir)
     import resource, signal
-    resource.setrlimit(resource.RLIMIT_AS, (3 << 30, 3 << 30))
+    resource.setrlimit(resource.RLIMIT_AS, (1800 << 20, 1800 << 20))
 
     def alarm(*_):
         raise TimeoutError('part exceeded 120 s budget')
@@ -88,6 +88,9 @@ def _one(entry, mode):
             else:
                 thick.append(min(s['outer_radius_m']-s['inner_radius_m'], 2*s['half_length_m']))
         row['min_piece_thickness_mm'] = round(min(thick)*1e3, 4) if thick else None
+        if thick and min(thick) < 3e-4:
+            row.update(status='too_thin_piece_under_0.3mm', seconds=round(time.time()-t0, 2))
+            return row
         row.update(status='passed' if ok else 'deviates', body_method=method, shapes=shapes,
                    shape_count=len(shapes), fidelity=f, dependencies=deps)
     except Exception as ex:
