@@ -3,7 +3,7 @@ bodies that fall through the table (z < -0.02 m) with first time, and overlaps.
 Usage: python replay_pile.py pile.json T [--keep i,j,...]"""
 import hashlib, json, pathlib, sys, time
 import legophys as l
-PIECES = pathlib.Path("/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v3/pieces")
+PIECES = pathlib.Path(sys.argv[1]).resolve().parent.parent / "pieces"
 pile = json.loads(pathlib.Path(sys.argv[1]).read_text())
 T = float(sys.argv[2])
 keep = None

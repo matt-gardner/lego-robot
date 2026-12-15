@@ -2,7 +2,7 @@
 time beyond 0.1 mm, with both bodies' speeds then and 0.02 s before."""
 import json, pathlib, sys
 import legophys as l
-PIECES = pathlib.Path("/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v3/pieces")
+PIECES = pathlib.Path(sys.argv[1]).resolve().parent.parent / "pieces"
 pile = json.loads(pathlib.Path(sys.argv[1]).read_text()); T = float(sys.argv[2])
 plan = sorted([(i, e) for i, e in enumerate(pile["plan"]) if e["spawn_time_s"] <= T], key=lambda x: (x[1]["spawn_time_s"], x[0]))
 w, body, seen, hist = None, {}, {}, []
