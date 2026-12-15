@@ -87,9 +87,14 @@ def parse_env(items):
     return dict(i.split("=", 1) for i in items or [])
 
 
+def nongating(r):
+    a = (r or {}).get("authority", "")
+    return a.startswith("report-only") or a.startswith("Coulomb-PHYSICAL")
+
+
 def severity(r):
-    """0 for PASS/SKIP; log10(1 + metric/limit) for a FAIL (1 for 'must exceed' scenes); 10 for ERROR."""
-    if r is None or r.get("skipped") or r.get("passed"):
+    """0 for PASS/SKIP/REPORT; log10(1 + metric/limit) for a FAIL (1 for 'must exceed' scenes); 10 for ERROR."""
+    if r is None or r.get("skipped") or r.get("passed") or (nongating(r) and not r.get("error")):
         return 0.0
     if r.get("error"):
         return 10.0
@@ -109,6 +114,8 @@ def status(r):
         return "SKIP"
     if r.get("error"):
         return "ERROR"
+    if nongating(r):
+        return "REPORT"
     return "PASS" if r["passed"] else "FAIL"
 
 
@@ -170,7 +177,7 @@ def main():
         change = ""
         if b is not None:
             sc, sb = status(c), status(b)
-            change = "" if (sc == sb or "SKIP" in (sc, sb)) else ("FIXED" if sc == "PASS" else ("REGRESSED" if sb == "PASS" else f"{sb}->{sc}"))
+            change = "" if (sc == sb or "SKIP" in (sc, sb) or "REPORT" in (sc, sb)) else ("FIXED" if sc == "PASS" else ("REGRESSED" if sb == "PASS" else f"{sb}->{sc}"))
         rows.append((n, c.get("authority", "?").split(" ")[0], status(c), fmt(c), c.get("limit", ""), c.get("unit", ""),
                      status(b), fmt(b), change, c.get("wall_s", 0)))
     lines = []
@@ -180,11 +187,11 @@ def main():
     for n, auth, sc, mc, lim, unit, sb, mb, ch, wall in rows:
         lines.append(f"{n:34s} {auth:14s} {sc:6s} {mc:>10s} {str(lim):>8s} {sb:6s} {mb:>10s} {ch:10s} {wall:5.1f}  {unit}")
     npass = sum(r[2] == "PASS" for r in rows)
-    nskip = sum(r[2] == "SKIP" for r in rows)
-    summary = f"candidate {npass}/{len(rows) - nskip} pass" + (f" ({nskip} SKIPPED, not physics results)" if nskip else "")
+    nskip = sum(r[2] in ("SKIP", "REPORT") for r in rows)
+    summary = f"candidate {npass}/{len(rows) - nskip} pass" + (f" ({nskip} SKIPPED/REPORT-only, not gating)" if nskip else "")
     summary += f" [severity {sum(severity(res[('candidate', n)]) for n in names):.1f}]"
     if a.baseline:
-        summary += f"; baseline {sum(r[6] == 'PASS' for r in rows)}/{len(rows)}"
+        summary += f"; baseline {sum(r[6] == 'PASS' for r in rows)}/{sum(r[6] not in ('SKIP', 'REPORT') for r in rows)}"
         summary += f" [severity {sum(severity(res.get(('baseline', n))) for n in names):.1f}]"
         summary += f"; regressed {sum(r[8] == 'REGRESSED' for r in rows)}, fixed {sum(r[8] == 'FIXED' for r in rows)}"
     summary += f"; wall {time.time() - t_start:.0f}s"

@@ -1,8 +1,10 @@
 #!/bin/bash
 # export + cold repro (eb43428) + noproj diag + contact_scan for listed cases "seed:snap:body"
 cd /mnt/dockyard/lego-robot-data/outputs/physics-fasttests-001/repo/rust/legophys/fasttests
-P=~/.cache/ft/venv-828549ce629eb126/bin/python; NP=~/.cache/ft/venv-a9065188b5efc5f6/bin/python
-R=/mnt/dockyard/lego-robot-data/outputs/pile-check80-eb43428-v26
+P=~/.cache/ft/venv-828549ce629eb126/bin/python
+R=${R:-/mnt/dockyard/lego-robot-data/outputs/pile-check80-eb43428-v26}
+NP=${NP:-$HOME/.cache/ft/venv-3211084483f66f9c/bin/python}  # 1b53ebb depth-split diag (noproj on 819d0f1 base)
+PFX=${PFX:-eb43428}
 for c in "$@"; do
   IFS=: read s snap b <<< "$c"
   $P - <<EOF
@@ -13,9 +15,9 @@ w=legophys.World.restore(open(f,'rb').read())
 names=[p['name'].split('#')[0] for p in w.body_mass_properties()]
 nat=hashlib.sha256(open(legophys._native.__file__,'rb').read()).hexdigest()
 bodies=[{'id':i+1,'name':n,'manifest_path':os.path.join(d,'pieces',n+'.json'),'pose_xyz_wxyz':list(p),'vel':list(v)} for i,(n,p,v) in enumerate(zip(names,w.poses(),w.velocities()))]
-json.dump({'schema':'fasttests-pile-state-v1','source':f,'tick':w.tick,'native_sha256':nat,'bodies':bodies},open('states/eb43428_'+snap+'_'+'$s'+'.json','w'))
+json.dump({'schema':'fasttests-pile-state-v1','source':f,'tick':w.tick,'native_sha256':nat,'bodies':bodies},open('states/$PFX'+'_'+snap+'_'+'$s'+'.json','w'))
 EOF
-  S=states/eb43428_${snap}_$s.json
+  S=states/${PFX}_${snap}_$s.json
   echo "== $s $snap body $b"
   $P pile_move.py $S $b
   LEGOPHYS_DIAG_NO_PROJ=1 $NP pile_move.py $S $b
