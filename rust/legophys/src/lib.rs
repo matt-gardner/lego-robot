@@ -10,6 +10,7 @@ mod narrow_profile;
 mod impulse_ledger;
 pub mod pile;
 mod rolling;
+mod witness;
 pub mod settlement;
 mod static_manifold;
 pub mod tube;

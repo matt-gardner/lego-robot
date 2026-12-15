@@ -1068,6 +1068,9 @@ fn advance_scene(
                 prediction,
                 &mut pair.manifolds,
             );
+            if speculative {
+                crate::witness::dedupe(&mut pair.manifolds);
+            }
             let mut deepest = 0.;
             let mut push = V::zeros();
             for (mi, m) in pair.manifolds.iter_mut().enumerate() {
