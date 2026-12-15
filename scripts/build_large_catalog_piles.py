@@ -20,6 +20,7 @@ import legophys._native
 TABLE_Z = -.003
 import os as _os
 SNAP_TICKS = sorted(int(t) for t in _os.environ.get("PILE_SNAPSHOT_TICKS", "").split(",") if t)
+HIRATE_FROM = int(_os.environ.get("PILE_HIRATE_FROM_TICK", "0") or 0)  # per-tick poses after this tick
 SNAP_DIR = Path(_os.environ.get("PILE_SNAPSHOT_DIR", "."))
 LAST = {}
 DROP_GAP = .005  # spawn 5 mm above the local surface under each part's footprint
@@ -109,6 +110,7 @@ class Recorder:
     def __init__(self, world, total):
         self.w, self.total, self.frames, self.times = world, total, [], []
         self.every = max(1, round(1 / FPS / world.dt))
+        self.hi, self.hi_t = [], []
 
     def snap(self):
         p = np.full((self.total, 7), np.nan, np.float32)
@@ -128,6 +130,12 @@ class Recorder:
                 (SNAP_DIR / f"tick{self.w.tick}.snapshot").write_bytes(bytes(self.w.save()))
                 if n - k:
                     self.w.step(n - k)
+            elif HIRATE_FROM and self.w.tick + n > HIRATE_FROM:
+                for _ in range(n):  # per-tick recording for gate-window diagnosis (same total stepping)
+                    self.w.step(1)
+                    if self.w.tick > HIRATE_FROM:
+                        self.hi.append(np.asarray(self.w.poses(), np.float64))
+                        self.hi_t.append(self.w.time)
             else:
                 self.w.step(n)
             done += n
@@ -221,7 +229,8 @@ def build_pile(rng, parts, count, batch, settle_s, region):
             "max_spawn_overlap_mm": max(spawn_overlaps),
             "clean_overlap_le_0p1mm": bool(deepest_mm <= .1), "overlap_count": len(contacts),
             "checks": checks, "passed": all(checks.values()),
-            "snapshot": bytes(world.save()), "frames": np.stack(rec.frames), "frame_times": np.asarray(rec.times)}
+            "snapshot": bytes(world.save()), "frames": np.stack(rec.frames), "frame_times": np.asarray(rec.times),
+            "hirate": (np.stack(rec.hi), np.asarray(rec.hi_t)) if rec.hi else None}
 
 
 def main():
@@ -288,6 +297,10 @@ def main():
         if True:
             d.mkdir()
             (d / "world.snapshot").write_bytes(snap)
+            hr = r.pop("hirate", None)
+            if hr is not None:
+                np.savez_compressed(d / "hirate-poses.npz", poses_xyzwxyz=hr[0], time_s=hr[1],
+                                    from_tick=HIRATE_FROM, note="every tick after from_tick, float64")
             np.savez_compressed(d / "generation-poses.npz", poses_xyzwxyz=frames, time_s=ftimes,
                                 part_ids=np.asarray([p["part_id"] for p in r["plan"]]))
             (d / "pile.json").write_text(json.dumps({"schema": "rust-catalog-pile-v3", "status": a.status or None,
