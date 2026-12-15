@@ -871,7 +871,7 @@ fn advance_scene(
     // F2: worst-case surface travel this step (mm), including this step's
     // gravity. Bodies slower than the fixed 0.02 mm prediction keep the
     // exact pre-F2 path, as do legacy (non-catalog) scenes.
-    let speculative = !geometry.parts.is_empty();
+    let speculative = !geometry.parts.is_empty() && std::env::var("LEGOPHYS_MEASURE_NO_SPEC").is_err();
     let sweep: Vec<f32> = transforms
         .iter()
         .enumerate()

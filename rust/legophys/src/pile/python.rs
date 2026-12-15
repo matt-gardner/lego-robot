@@ -39,7 +39,7 @@ impl World {
     fn with_shape(shape: SharedShape) -> Self {
         Self {
             parts: vec![],
-            dt: 0.002,
+            dt: std::env::var("LEGOPHYS_MEASURE_DT").ok().and_then(|s| s.parse().ok()).unwrap_or(0.002),
             robot: None,
             robot_step: 0,
             tick: 0,
