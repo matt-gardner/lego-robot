@@ -97,6 +97,23 @@ fn stage_accounting_pure_bounds_errors_unwinds_disabled(){
         "typed_payload_bound_rejected_before_output":true,"callback_unwind_recorded":true,"complete_opaque_stream_status":r.status(),"native_calls":0}));
 }
 #[test]
+#[ignore="data-dependent PURE ordinary comparison sidecars only; no native World"]
+fn stage_accounting_pure_existing_three_control_views(){
+    let input=std::env::var("LEGOPHYS_STAGE_PURE_CONTROL_DELTA").expect("existing ordinary common-view delta, NEVER native snapshot");
+    assert!(Path::new(&input).extension().is_some_and(|p|p=="delta"));
+    let mut baseline=Baseline::new(std::fs::File::open(input).unwrap());let mut cases=Vec::new();
+    for frame in 0..3{
+        let expected=baseline.next().unwrap();assert_eq!(&expected[..8],b"LGCMPV1\0");
+        let actual=expected.to_vec();let same=super::continuation_control::compare_then_record(Some(expected),&actual,||Ok(()));assert!(!same.stop());
+        let mut changed=actual.clone();let last=changed.len()-1;changed[last]^=1;
+        let different=super::continuation_control::compare_then_record(Some(expected),&changed,||Err(io::Error::other("injected boundary IO")));
+        assert_eq!(different.difference,Some(last));assert!(different.telemetry_failure.is_some());
+        bytes(&format!("real-control-{frame}.view"),expected);
+        cases.push(json!({"frame":frame,"bytes":expected.len(),"exact_replay":true,"changed_bit_and_IO_independently_rejected":true}));
+    }
+    assert!(baseline.next().is_err());artifact("stage-existing-control-views.json",&json!({"cases":cases,"native_calls":0}));
+}
+#[test]
 fn stage_accounting_pure_vector_sums_and_baseline_bytes(){
     let initial=[1.,2.,3.];let deltas=[[0.25,-0.5,1.],[0.5,0.25,-0.5],[-0.25,0.25,-0.5]];
     let final_state=[1.5,2.,3.];let sum=std::array::from_fn::<_,3,_>(|i|initial[i]+deltas.iter().map(|d|d[i]).sum::<f64>());
