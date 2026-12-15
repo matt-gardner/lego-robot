@@ -31,7 +31,7 @@ for i, e in plan:
 while w.time < T - 1e-9:
     w.step(25); check()
 inv = {b: i for i, b in body.items()}
-ov = sorted((round(g * 1e3, 3), inv.get(a, "table"), inv[b]) for a, b, g in w.current_contacts() if g < -1e-4)
+ov = sorted((round(g * 1e3, 3), str(inv.get(a, "table")), str(inv[b])) for a, b, g in w.current_contacts() if g < -1e-4)
 print(json.dumps({"t": round(w.time, 3), "wall_s": round(time.perf_counter() - t0, 1), "parts": len(body),
                   "fell_through_plan_idx_time": {f"{i}:{pile['plan'][i]['part_id']}": t for i, t in sorted(fell.items(), key=lambda x: x[1])},
                   "overlaps_gt_0.1mm(mm,a,b plan idx)": ov[:12]}))

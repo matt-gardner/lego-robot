@@ -1312,8 +1312,10 @@ fn advance_scene(
         } else if speculative {
             // F4 (a), coordinator-approved: catalog piles keep the 1e-6
             // residual stop but may iterate past 24 when load paths have
-            // not converged (never fewer than before).
-            std::env::var("LEGOPHYS_MEASURE_CATALOG_ITERS").ok().and_then(|s| s.parse().ok()).unwrap_or(256)
+            // not converged (never fewer than before). 512 is the smallest
+            // tested cap keeping 1–3 plate stacks under 2–235x heavier
+            // plates within 1 mm walk-out over 2 s (probe_f4_load*.py).
+            512
         } else {
             24
         };
