@@ -14,7 +14,9 @@ MOVE = 0.1
 def run(seed_dir, tick, S=2.0):
     snap = os.path.join(seed_dir, f"tick{tick}.snapshot")
     w = legophys.World.restore(open(snap, "rb").read())
-    man = json.load(open(os.path.join(seed_dir, "run", "manifest.json")))
+    mp = os.path.join(seed_dir, "run", "manifest.json")
+    run_dir = os.path.dirname(mp) if os.path.exists(mp) else seed_dir
+    man = json.load(open(os.path.join(run_dir, "manifest.json")))
     names = [p["name"].split("#")[0] for p in w.body_mass_properties()]
     P, V = w.poses(), w.velocities()
     n = int(S / DT) // 25
@@ -32,7 +34,7 @@ def run(seed_dir, tick, S=2.0):
     sc = Scene()
     for p, nm in zip(P, names):
         sc.add(json.load(open(man["parts"][nm]["manifest"] if os.path.exists(man["parts"][nm]["manifest"])
-                              else os.path.join(seed_dir, "run", "pieces", nm + ".json"))), p[:3], p[3:])
+                              else os.path.join(run_dir, "pieces", nm + ".json"))), p[:3], p[3:])
     for key, extra in (("R", {}), ("RC", {"friction_model": "coulomb"})):
         fr = oracles.rapier_run(sc, int(S / DT), fixed=(), record_every=25, velocities=list(V), extra=extra)
         Y = np.array([[b[:3] for b in f["bodies"]] for f in fr])
