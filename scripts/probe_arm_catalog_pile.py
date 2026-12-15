@@ -132,11 +132,14 @@ def main(pile_dir, out_dir):
         w, names, _, _ = load(xml, ASSETS, model.qpos0.copy())
         n_mj = len(w.poses())
         final = np.asarray(pile["final_poses_xyzwxyz"])
+        ids = []
         for row, pose in zip(pile["plan"], final):
             text = (pieces / f"{row['part_id']}.json").read_bytes()
             assert sha(text) == row["manifest_sha256"]
-            w.add_catalog_part(text.decode(), (pose[:3] + PILE_OFFSET).tolist(), pose[3:].tolist())
-        ids = list(range(n_mj, n_mj + len(final)))
+            body_id = w.add_catalog_part(text.decode(), (pose[:3] + PILE_OFFSET).tolist(), pose[3:].tolist())
+            ids.append(body_id - 1)  # internal body ID (table=0) -> poses() index
+        if ids != list(range(n_mj, n_mj + len(final))):
+            raise RuntimeError(f"unexpected catalog body order: {ids}")
         start = np.asarray(w.poses())
         q0 = np.asarray(w.joints())
         report["mapping"] = w.mapping()
