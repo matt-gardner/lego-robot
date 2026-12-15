@@ -119,13 +119,14 @@ def render(rpv, pile_dir: Path, out: Path, profile, label, fps, orbit_seconds):
     if not w.isOpened():
         raise RuntimeError("H.264 encoder unavailable")
     caption = f"{label} | {name}: {len(pile['plan'])} parts | presentation only"
+    header = (label, f"{name}: {len(pile['plan'])} parts | presentation only, not training data")
 
     def shot(pose, overlay):
         data.qpos[:] = pose.reshape(-1); mj.mj_kinematics(model, data); mj.mj_camlight(model, data)
         img = cv2.cvtColor(r.render(data, 0), cv2.COLOR_RGB2BGR)
         if img.shape[:2] != (H, W):
             raise RuntimeError(f"renderer returned {img.shape[:2]}, expected {(H, W)}")
-        for y, text in ((24, caption), (H - 14, overlay)):
+        for y, text in ((24, header[0]), (50, header[1]), (H - 14, overlay)):
             cv2.putText(img, text, (12, y), cv2.FONT_HERSHEY_SIMPLEX, .6, (0, 0, 0), 4, cv2.LINE_AA)
             cv2.putText(img, text, (12, y), cv2.FONT_HERSHEY_SIMPLEX, .6, (255, 255, 255), 1, cv2.LINE_AA)
         return img
