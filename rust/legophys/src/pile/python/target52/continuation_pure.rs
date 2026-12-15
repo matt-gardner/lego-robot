@@ -216,6 +216,9 @@ fn live_restore_pure_existing_json_replay(){
     assert_eq!(delta::apply_delta(baseline.as_ref().unwrap(),&encoded).unwrap(),e.bytes());
     datafile("static-geometry-bit-before.bytes",baseline.as_ref().unwrap());datafile("static-geometry-bit-after.bytes",e.bytes());datafile("static-geometry-bit.delta",&encoded);
     datafile("static-geometry-bit-mutated.view",e.bytes());datafile("static-geometry-bit-mutated.order",e.order_bytes());
+    let mut sequence=Vec::new();delta::write_delta(&mut sequence,&[],baseline.as_ref().unwrap()).unwrap();
+    delta::write_delta(&mut sequence,baseline.as_ref().unwrap(),e.bytes()).unwrap();delta::write_delta(&mut sequence,e.bytes(),baseline.as_ref().unwrap()).unwrap();
+    datafile("three-record-pure-comparison.delta",&sequence);
     artifact("static-geometry-bit-mutation.json",&json!({"ordinary_JSON_only":true,"pointer":pointer,"before":old_hex,"after":new_hex,"rejected":true,"lossless_delta_reconstruction":true}));drop(geometry);
     let mut modified_type=original.clone();visit(&mut modified_type,&mut |n|{if n["kind"]=="struct"&&n["meta"]["name"]=="SubDetector"{n["meta"]["name"]=json!("UnprovedSubDetector");}});
     assert!(e.encode(&Replay(&modified_type),&obs(1)).is_err(),"matching outermap names must NOT whitelist new value types");

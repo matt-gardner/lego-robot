@@ -35,7 +35,6 @@ def order_records(data):
 
 
 def allowed(ctx):
-    tails=[]
     for owner in ('Pair','Cache'):
         prefix=[('s','World'),('f','cache'),('mv',),('s','Pair')] if owner=='Pair' else [('s','World'),('f','robot'),('s','Robot'),('f','cache'),('mv',),('s','Cache')]
         for kind,name in ((3,'CompositeShapeCompositeShapeContactManifoldsWorkspace'),(4,'CompositeShapeShapeContactManifoldsWorkspace')):
@@ -138,6 +137,29 @@ def apply_delta(old,data):
     return bytes(out)
 
 
+def iter_delta_file(path):
+    """Stream/reconstruct concatenated comparison sidecar records, not Worlds."""
+    old=b''
+    with Path(path).open('rb') as f:
+        record=0
+        while True:
+            header=f.read(24)
+            if not header:return
+            if len(header)!=24:raise ValueError('truncated delta log header')
+            previous=int.from_bytes(header[:8],'little');size=int.from_bytes(header[8:16],'little');count=int.from_bytes(header[16:],'little')
+            if previous!=len(old) or size>16*1024*1024 or count>size+1:raise ValueError('delta log base/size/count cap')
+            out=bytearray(old[:size]);out.extend(b'\x00'*(size-len(out)));last=0
+            for _ in range(count):
+                span=f.read(16)
+                if len(span)!=16:raise ValueError('truncated delta log span')
+                start=int.from_bytes(span[:8],'little');n=int.from_bytes(span[8:],'little');end=start+n
+                if start<last or end>size:raise ValueError('delta log range')
+                payload=f.read(n)
+                if len(payload)!=n:raise ValueError('truncated delta log payload')
+                out[start:end]=payload;last=end
+            old=bytes(out);yield record,old;record+=1
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--pure',type=Path,required=True);p.add_argument('--capture',type=Path,required=True);p.add_argument('--output',type=Path,required=True);a=p.parse_args()
     cases={}
@@ -166,7 +188,11 @@ def main():
         if d.exists():
             delta_results[stem]=apply_delta(before.read_bytes(),d.read_bytes())==after.read_bytes()
             if not delta_results[stem]:raise ValueError('independent delta decoder failed')
+    sequence=list(iter_delta_file(a.pure/'three-record-pure-comparison.delta'))
+    expected_sequence=[(a.pure/'static-geometry-bit-before.bytes').read_bytes(),(a.pure/'static-geometry-bit-after.bytes').read_bytes(),(a.pure/'static-geometry-bit-before.bytes').read_bytes()]
+    if [v for _,v in sequence]!=expected_sequence:raise ValueError('streaming multi-record delta reconstruction failed')
     result=dict(schema='independent-pure-continuation-view-losslessness-v1',cases=cases,delta_reconstruction=delta_results,
+        streaming_three_record_delta_log_exact=True,
         no_world_construction_deserialization_steps=True,no_native_solver_projection_map_lu_calls=True,
         native_World_snapshot_or_executable_physics_objects_written_or_loaded=False,static_geometry_mutation_full_projection_exact=True,all5_world_projections_exact=all(c['every_typed_world_field_bit_and_actual_map_order_exact'] for c in cases.values()))
     with a.output.open('x') as out:out.write(json.dumps(result,indent=2)+'\n')

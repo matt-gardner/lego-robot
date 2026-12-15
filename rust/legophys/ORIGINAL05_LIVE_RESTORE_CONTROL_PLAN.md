@@ -13,7 +13,7 @@ mass/material/motor/timestep/24+256budget/feature/dependency/runtime change.
 
 ## Selected question / prospective population
 
-H: the never-serialized ORIGINAL and TWO first restored controls evolve with
+H: the never-DESERIALIZED ORIGINAL keptLIVE and TWO first restored controls evolve with
 identical CAPTURED physics values/bits, ordered vectors/manifolds/rows/warmdata,
 controls and declared getters/reports at each compared posttick. Any captured
 physicsdifference falsifies H, with no opaque-cache/global equivalence inference.
@@ -21,6 +21,8 @@ physicsdifference falsifies H, with no opaque-cache/global equivalence inference
 If separately commissioned: exactlyONEfreshinitial_world, original05 controls
 (normalblockOFF,finiteOFF,oldactive/angular/projectedwarmOFF), step1280ONCE.
 Keep original O LIVE; persist original rawbytes/fulltypedgraph BEFORErestore.
+O is necessarily serialized for inspection/forking; it is NEVER restored or
+roundtripped. "Never-serialized original" is not a literal claim.
 Create A and B ONCE by deserialize of that originalbuffer in THIS SAMEnewbuild;
 persist their initialrawbytes/graphs; no additional clones/re-cloning/roundtrip-
 until-equal. Require Araw==Braw exactly; Ocomparison uses §2newprospective

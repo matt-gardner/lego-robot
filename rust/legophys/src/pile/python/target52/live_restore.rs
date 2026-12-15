@@ -166,7 +166,15 @@ fn run(e:&mut Evidence,p:&mut Progress)->io::Result<Value>{
 fn original05_live_first_restore_controls(){
     let folder=std::env::var("LEGOPHYS_LIVE_RESTORE_OUTPUT").expect("new output path only after separate parent commission");
     let source=std::env::var("LEGOPHYS_LIVE_RESTORE_SOURCE").unwrap();let binary=std::env::var("LEGOPHYS_LIVE_RESTORE_BINARY_SHA256").unwrap();
+    let robot_path=std::env::var("LEGOPHYS_TARGET52_ROBOT").expect("pinned original XML and sibling assets, parent pre/post SHA checks");
+    let robot_bytes=std::fs::read(&robot_path).unwrap();
+    let fixture=include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"),"/fixtures/target52-cold-initial.json"));
     let mut e=Evidence::new(Path::new(&folder)).unwrap();
+    e.bytes("input-so101.xml",&robot_bytes,false).unwrap();e.bytes("input-target52-cold-initial.json",fixture,false).unwrap();
+    e.json("input-provenance.json",&json!({"robot_xml_path":robot_path,"robot_xml_bytes":robot_bytes.len(),
+        "robot_xml_fnv64_diagnostic":format!("{:016x}",fingerprint(&robot_bytes)),"expected_robot_sha256_from_protocol":"982c02c027ec0c62d3459d0a6eb00dfb7dc13a451992e72ce99addc71f209805",
+        "fixture_bytes":fixture.len(),"fixture_fnv64_diagnostic":format!("{:016x}",fingerprint(fixture)),
+        "copied_inputs_are_provenance_not_snapshot_or_state_injection":true,"actual_SHA_and_sibling_assets_require_parent_pre_post_validation":true}),false).unwrap();
     e.json("invocation.json",&json!({"schema":"original05-live-first-restore-invocation-v1",
         "plan":"ORIGINAL05_LIVE_RESTORE_CONTROL_PLAN.md@13fb535","implementation":source,"test_binary_sha256":binary,
         "prospective_world_ticks":12440,"planned_prefix_count":1,"planned_first_restores":2,
