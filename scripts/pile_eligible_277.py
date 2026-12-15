@@ -289,6 +289,7 @@ def publish_version(min_growth=100, pending=0):
     """Freeze list.json as list-vN.json when it grew enough; returns (path, sha) or None.
     On an engine change, publish only once every part has been re-checked."""
     import legophys._native as nat
+    import numpy as np
     cur = json.loads((OUT/'list.json').read_text())
     versions = sorted(OUT.glob('list-v*.json'), key=lambda p: int(p.stem.split('-v')[1]))
     last = json.loads(versions[-1].read_text()) if versions else {'count': 0, 'version': 0, 'criteria': None, 'engine': {}}
