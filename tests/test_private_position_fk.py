@@ -341,7 +341,7 @@ def test_installed_file_identity_failure_preserved_without_editing_real_files(mo
     print(json.dumps(dict(expected_negative_mutation="simulated_file_bytes",guard_failure_preserved=ctx.failure_evidence),sort_keys=True))
 
 
-def test_272_stat_cache_skips_unchanged_files_but_full_rehash_at_join_detects_content_change(monkeypatch):
+def test_stat_cache_skips_unchanged_files_but_full_rehash_at_join_detects_content_change(monkeypatch):
     ctx = context()
     apply(ctx)  # First guard performs a full rehash and fills the (inode,size,mtime_ns) cache.
     read = Path.read_bytes
@@ -354,7 +354,7 @@ def test_272_stat_cache_skips_unchanged_files_but_full_rehash_at_join_detects_co
     assert ctx.failure_evidence["file"] == "bridge_source"
 
 
-def test_272_stat_key_change_triggers_rehash_and_detection(monkeypatch):
+def test_stat_key_change_triggers_rehash_and_detection(monkeypatch):
     ctx = context()
     apply(ctx)
     read, stat = Path.read_bytes, Path.stat
@@ -367,7 +367,7 @@ def test_272_stat_key_change_triggers_rehash_and_detection(monkeypatch):
         apply(ctx)
 
 
-def test_272_skip_preapply_guard_honoured_only_directly_after_verified_guard(monkeypatch):
+def test_skip_preapply_guard_honoured_only_directly_after_verified_guard(monkeypatch):
     ctx = context()
     calls = []
     guard = ctx._guard
