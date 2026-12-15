@@ -49,6 +49,34 @@ Python3.12.3, NumPy2.2.6, SciPy1.18.1. No env install/change or renderer/GPU.
 unsuitable reference.** No adequate-reference parity failure exists in this
 slice. Agreement is not real-world validation and does not clear original slip.
 
+### Pre-run derivation of the close position/angle bounds (clarification #259)
+
+These bounds were NOT fitted to the observed trajectories. They were committed
+in both numeric spec and freeze prose at d20daad3d531eb94435ad1f2adf036817b7a3cb2
+BEFORE the sole baseline command. Their closeness to the measured error is the
+predicted behavior of velocity-first semiimplicit Euler at constant acceleration.
+With v[k+1]=v[k]+a*h and x[k+1]=x[k]+h*v[k+1], after n steps T=n*h:
+
+- x[n]=x0+T*v0+(a*h²/2)*n*(n+1).
+- Exact continuous x(T)=x0+T*v0+(a*h²/2)*n².
+- Hence the deterministic truncation error is a*T*h/2 (per component); its
+  maximum over initial+all positive step times occurs at terminal T.
+
+Case1: .5*9.81*.2*.002=.001962m; the pre-run bound adds1e-10m for roundoff,
+result .0019620001m. Case2: a=.25/.125=2m/s², so
+.5*2*.2*.002=.0004m, bound .0004000001m. Case3 has fixed principal axis,
+Izz=(.125/3)*((1/64)²+(1/32)²)=.00005086263020833333kgm²,
+alpha=.001/Izz=19.6608rad/s². The same derivation for omega/angle gives
+.5*19.6608*.2*.002=.00393216rad, bound .0039321601rad after1e-10rad roundoff
+allowance. Orientation stays below pi, so its principal z rotation angle has
+no wrapping ambiguity. Off-axis dynamics are deliberately outside this case.
+
+Thus near-equality to these bounds confirms the anticipated first-order
+integration error, not independent evidence that a tolerance was postfit.
+The velocity/acceleration checks and separate physically scaled Rust/MJ parity
+bounds were also frozen before execution. Original spec, frozen prose, raw
+baseline, checkpoint and all numerical bounds remain UNCHANGED by this clarification.
+
 ### 1 — Free fall
 
 MJ analytical max position error .0019619999999996862m vs frozen semiimplicit
