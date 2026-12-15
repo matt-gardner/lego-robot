@@ -189,6 +189,8 @@ def build_pile(rng, parts, count, batch, settle_s, region):
         rec.run(round(BATCH_SETTLE_S / world.dt))
     world.configure_settlement(1., max_motion_m=1e-4)
     rec.run(round(settle_s / world.dt), settle_check=True)
+    if not rec.times or rec.times[-1] != world.time:
+        rec.snap()  # final frame exactly at the end state, so the recording matches final poses
     poses = np.asarray(world.poses())
     settlement = world.settlement(criterion="path")
     contacts = world.current_contacts()
