@@ -226,7 +226,6 @@ pub fn step_with(p: Params, bodies: &mut [Body], contacts: &mut [Contact], separ
         solve(bodies, contacts, &mut rows, &rhs, cfm, true);
         write_back(contacts, &rows);
         crate::patch_friction::sweep(patches, contacts, bodies);
-        crate::rolling::sweep(rolling, bodies);
         for (i, b) in bodies.iter().enumerate() {
             if b.inverse_mass == 0. {
                 continue;
@@ -240,6 +239,9 @@ pub fn step_with(p: Params, bodies: &mut [Body], contacts: &mut [Contact], separ
         solve(bodies, contacts, &mut rows, &rhs, 1., false);
         write_back(contacts, &rows);
         crate::patch_friction::sweep(patches, contacts, bodies);
+        // Rolling resistance only in the stabilization pass: in the biased
+        // pass it resists the spin the position bias uses to correct tilt,
+        // and stack_10 drifted 0.054 mm (0.009 here; tube/bar/cylinder pass).
         crate::rolling::sweep(rolling, bodies);
     }
     write_back(contacts, &rows);
