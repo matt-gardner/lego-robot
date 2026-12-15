@@ -1559,6 +1559,18 @@ fn advance_scene(
             for c in contacts.iter_mut() {
                 c.impulse /= k as f64;
             }
+            // 0.6.5 rolling resistance, built ONCE per tick as at k = 1 (bound
+            // from the step's warm loads, here already split 1/k) and restarted
+            // every substep. Rebuilding per substep from substep warm loads
+            // dropped the rows of fast-rolling contacts (generation_sample
+            // s1005: bar 30374 rolled off the table at ~230 mm/s).
+            let rolling_base = if geometry.parts.is_empty() {
+                Vec::new()
+            } else {
+                crate::rolling::rows(&contacts, |a, b| {
+                    geometry.rolling_resistance(a).max(geometry.rolling_resistance(b))
+                })
+            };
             for s in 0..k {
                 if s > 0 {
                     for b in 1..n {
@@ -1581,13 +1593,7 @@ fn advance_scene(
                         0.
                     };
                 }
-                let mut rolling = if geometry.parts.is_empty() {
-                    Vec::new()
-                } else {
-                    crate::rolling::rows(&contacts, |a, b| {
-                        geometry.rolling_resistance(a).max(geometry.rolling_resistance(b))
-                    })
-                };
+                let mut rolling = rolling_base.clone();
                 if rolling.is_empty() {
                     solve(bodies, &mut contacts, per, 1e-6);
                 } else {
