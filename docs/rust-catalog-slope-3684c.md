@@ -60,7 +60,54 @@ slope/height, raw1e-40 group shift, shadows and identity borrowing must reject.
 Mass/COM/FULLtensor compare directly to independent complete CAD, not just a
 claimed difference from a name. Source/native status remainsnot_run for native.
 
-## Scoped source regression and retention plan; execution holds
+## Completed SOURCE/CAD-only results (not native qualification)
+
+Construction/source pins were committed BEFORE execution at
+`506017d182ee13d576fc2f87d27bf96eff21ed39`. Narrow source-only evidence auditor
+was added at`b04907e424d645c43b64b7eedf5d29f1fa9e0119`.
+Actual3684c passes47disjoint cells/320original source triangles, exact coverage/
+closed original-source reference/full bounds and26material-air witnesses.
+Independent COMPLETE solid-body CAD matches volume/mass/COM/FULLtensor.
+Source exact volume is`494888014683629/11718750000`LDU³; nominal mass is
+0.00283788583140181kg; COM=[0,-.0021529031883319814,-.014604273051230132]m.
+Full tensor kg*m²:
+[[2.745561581421582e-7,0,0],
+ [0,2.974661231553372e-7,-3.1274848888190674e-8],
+ [0,-3.1274848888190674e-8,1.3961854290233335e-7]].
+
+Exact positive-Y body/tube cells equal3684a verbatim, no old material removed.
+Constructive difference is ONLY the two radius4 faceted stud-core columns;
+exact added volume=`153076504/390625`LDU³. Independent polygon integrals give
+added nominal mass2.6334057136128e-5kg (~26.334mg), not zero/inherited mass.
+Compared with actual3684a mass0.0028115517742656666kg, actual difference is
+2.6334057136143292e-5kg, matching the independently integrated expected delta.
+Independent full parallel-axis addition reproduces the changed COM and ALL
+fulltensor terms. This is not a name-based inference or diagonal-only check.
+
+46focused source/CAD controls passed0skip47.82s, including retained original
+hollow-recipe rejection/strict finite masks. Allowed SOURCE/CAD-only scoped
+regression passed308tests0skip262.24s; no native/World/drop/render-preview/print
+request. Exact cmp-verified log`solid-stud-3684c-source-scoped-308-pass.txt`
+SHA256`28bad58ec01953f8c2c3b542f0591f921dfb6955a867f7f17da0e02154e9b0fd`.
+Source-only production stage065 passed5.73s with unchanged120s/2048MiB worker,
+43samples/axis; no Rustbinary config, native result file or preview exists.
+Reproducible audit`solid-stud-3684c-source-CAD-066.json` SHA256
+`a57df6157fce63881deafcdb8f5f6ebd390016d493448723e03ab34a10be7e6c`
+binds source graph/code/CAD/staged asset and explicitly asserts legophys NOT
+imported and native statusHELD_UNEXECUTED. Stage/CAD audit cannot confer a native
+pass, and no global source-only/native counters are revised.
+
+Read-locked exact replay:27prior roots/25historical native artifact rows READ
+but NOTexecuted, plus eight newer sourceproofs, all geometry/inertial dicts
+identical.25shared read locks held; union/report/receipt/asset bytes rechecked
+unchanged. Scoped old37proof replay plus these8retains all45prior proofmembers.
+Genuine parent3298p02 pre-import rejection remains byte-identical SHA256
+`bf9ce22b259cd7450c71a98c475b4b581647e4bac222d1451ab1e66714a28a48`,
+unsupported/no native check. Retention067SHA256
+`c350cd2a16d53aa025a57ba236ce841a31559b91153305c69cb20a9267ed5484`.
+All named data artifacts are under`/mnt/dockyard/lego-robot-data/outputs/rust-catalog-v2`.
+
+## Scoped source regression and retention contract; execution holds
 
 Allowed scope: tests/test_rust_catalog_prism.py, tests/test_rust_catalog_slope*.py,
 tests/test_rust_catalog_material_metadata.py, tests/test_rust_catalog_worker.py.
