@@ -97,6 +97,43 @@ fn stage_accounting_pure_bounds_errors_unwinds_disabled(){
         "typed_payload_bound_rejected_before_output":true,"callback_unwind_recorded":true,"complete_opaque_stream_status":r.status(),"native_calls":0}));
 }
 #[test]
+fn stage_accounting_pure_finalization_reporting(){
+    let mut cases=Vec::new();let mut failed_expectations=Vec::new();
+    for (name,mode,fallback_mode,initial_complete,prior_errors) in [
+        ("success_complete",0,0,true,false),("returned_error_clears_complete",1,0,true,false),
+        ("ordinary_unwind_clears_complete",2,0,true,false),("success_keeps_prior_incomplete",0,0,false,true),
+        ("returned_error_preserves_prior_errors",1,0,false,true),("ordinary_unwind_preserves_prior_errors",2,0,false,true),
+        ("primary_and_fallback_returned_errors",1,1,true,false),("fallback_unwind_preserves_prior_errors",1,2,false,true),
+    ]{
+        let mut result=json!({"accounting_complete":initial_complete,
+            "run_error":if prior_errors{json!({"kind":"PRIOR_RUN_ERROR"})}else{json!(null)},
+            "control_mismatch":if prior_errors{json!({"boundary":1,"offset":17})}else{json!(null)},
+            "independent_boundary_errors":if prior_errors{json!(["prior boundary error"])}else{json!([])},
+            "recorder":if prior_errors{json!({"failure":"prior recorder failure"})}else{json!({"failure":null})},
+            "terminal_errors":if prior_errors{json!(["prior terminal error"])}else{json!([])}});
+        let prior=result.clone();let writes=RefCell::new(Vec::new());
+        let finalized=stage::finalize_result(&mut result,|path,value|{
+            writes.borrow_mut().push((path.to_owned(),value.clone()));
+            if path=="result.json"{match mode{1=>return Err(io::Error::other("injected final write returned error")),2=>panic!("injected final write unwind"),_=>{}}}
+            else{match fallback_mode{1=>return Err(io::Error::other("injected fallback returned error")),2=>panic!("injected fallback unwind"),_=>{}}}Ok(())
+        });
+        let expected_complete=initial_complete&&mode==0;
+        let complete_truthful=result["accounting_complete"]==expected_complete;
+        let printed_truthful=serde_json::from_str::<serde_json::Value>(&result.to_string()).unwrap()["accounting_complete"]==expected_complete;
+        let prior_preserved=["run_error","control_mismatch","independent_boundary_errors","recorder","terminal_errors"].iter().all(|k|result[*k]==prior[*k]);
+        let expected_process_pass=initial_complete&&mode==0;
+        let exact_assert_behavior=(initial_complete&&finalized.final_error.is_none())==expected_process_pass;
+        let writes=writes.into_inner();let fallback=mode==0||(writes.len()==2&&writes[1].0=="emergency-result.json"&&writes[1].1["accounting_complete"]==false&&writes[1].1["prior_result"]["accounting_complete"]==false);
+        let passed=complete_truthful&&printed_truthful&&prior_preserved&&exact_assert_behavior&&fallback&&(finalized.fallback_error.is_some()==(fallback_mode!=0));
+        if !passed{failed_expectations.push(name);}
+        cases.push(json!({"case":name,"passed":passed,"expected_complete":expected_complete,"retained_complete":result["accounting_complete"],
+            "printed_complete_truthful":printed_truthful,"prior_classifications_preserved":prior_preserved,"exact_process_assert_behavior":exact_assert_behavior,
+            "fallback_truthful_when_needed":fallback,"final_error":finalized.final_error,"fallback_error":finalized.fallback_error,"retained_result":result}));
+    }
+    artifact("stage-finalization-controls.json",&json!({"cases":cases,"failed_expectations":failed_expectations,"native_calls":0}));
+    assert!(failed_expectations.is_empty(),"finalization reporting failed expectations: {failed_expectations:?}");
+}
+#[test]
 #[ignore="data-dependent PURE ordinary comparison sidecars only; no native World"]
 fn stage_accounting_pure_existing_three_control_views(){
     let input=std::env::var("LEGOPHYS_STAGE_PURE_CONTROL_DELTA").expect("existing ordinary common-view delta, NEVER native snapshot");

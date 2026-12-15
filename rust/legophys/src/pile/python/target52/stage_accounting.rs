@@ -160,3 +160,19 @@ impl Baseline{
         self.len=n;self.records+=1;Ok(&self.frame[..n])
     }
 }
+
+// Shared by the actual future harness and opaque PURE fault-injection tests.
+// First extraction deliberately retains the prior finalization semantics so
+// the reporting regression can be reproduced before its narrow correction.
+pub(super) struct Finalization{
+    pub final_error:Option<super::continuation_control::Failure>,
+    pub fallback_error:Option<super::continuation_control::Failure>,
+}
+pub(super) fn finalize_result(result:&mut serde_json::Value,mut write:impl FnMut(&str,&serde_json::Value)->io::Result<()>)->Finalization{
+    use super::continuation_control::guarded;
+    let final_error=guarded(||write("result.json",result)).err();
+    let fallback_error=if final_error.is_some(){
+        guarded(||write("emergency-result.json",&serde_json::json!({"prior_result":result,"final_error":final_error,"accounting_complete":false}))).err()
+    }else{None};
+    Finalization{final_error,fallback_error}
+}

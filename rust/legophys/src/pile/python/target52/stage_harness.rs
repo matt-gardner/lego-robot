@@ -97,8 +97,8 @@ fn original05_passive_stage_accounting_once(){
         &&terminal_errors.is_empty()&&emergency_error.is_none();
     let mut result=core;result["accounting_complete"]=json!(complete);result["terminal_errors"]=json!(terminal_errors);
     result["emergency_summary_error"]=json!(emergency_error);result["boundary_reserved_bytes"]=json!(e.budget.used);
-    let final_error=guarded(||e.final_json("result.json",&result)).err();
-    if final_error.is_some(){let _=guarded(||e.final_json("emergency-result.json",&json!({"prior_result":result,"final_error":final_error,"accounting_complete":false})));}
+    let finalized=stage::finalize_result(&mut result,|name,value|e.final_json(name,value));
+    if finalized.final_error.is_some(){eprintln!("PASSIVE_STAGE_FINAL_WRITE {:?}; fallback {:?}",finalized.final_error,finalized.fallback_error);}
     println!("ORIGINAL05_PASSIVE_STAGE {result}");
-    assert!(complete&&final_error.is_none(),"incomplete/falsified stage accounting; preserve partials, no retry");
+    assert!(complete&&finalized.final_error.is_none(),"incomplete/falsified stage accounting; preserve partials, no retry");
 }
