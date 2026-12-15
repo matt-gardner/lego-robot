@@ -916,6 +916,34 @@ for _s in (3, 4, 6):
     SCENES[f"generation_v22_s{_s}_30parts"] = (_generation_scene(_s), ("generation", "pile"))
 
 
+def _overlap_scenes():
+    path = os.path.join(HERE, "harvested_overlap.json")
+    if not os.path.exists(path):
+        return
+    for spec in json.load(open(path)):
+        seed = spec["state"].split("failed_attempt_")[1].split("_")[0]
+        name = f"depenetrate_{seed}_{spec['names'][0]}_{spec['names'][1]}"
+
+        def fn(spec=spec):
+            import harvest_overlap as ho
+            st = load_state(os.path.join(HERE, "states", spec["state"]))
+            sc, ids, _ = extract(st, [spec["a"]], frozen=spec["frozen"], dynamic=spec["dynamic"])
+            w = sc.build()
+            ia, ib = ids[spec["a"]] + 1, ids[spec["b"]] + 1
+            o0 = ho.pair_overlap(w, ia, ib)
+            w.step(int(2.0 / DT))
+            o1 = ho.pair_overlap(w, ia, ib)
+            return result(o1 < 0.5, o1, 0.5, "mm pair overlap after 2 s (depenetration)", start_mm=o0,
+                          rapier_lego_scale_2s_mm=spec["rapier_overlap_2s_mm"], pair=spec["names"])
+        fn.__doc__ = (f"Deep end-state overlap pair from B's rapier-mode smoke {spec['state']}: {spec['names']} start "
+                      f"{spec['pile_overlap_mm']:.2f} mm overlapped; must push apart below 0.5 mm in 2 s "
+                      f"(Lego-scale Rapier reaches {spec['rapier_overlap_2s_mm']:.2f} mm).")
+        SCENES[name] = (fn, ("overlap", "harvested", "rapier"))
+
+
+_overlap_scenes()
+
+
 @scene("s110_squeeze_3070bph1", ["squeeze", "extracted"])
 def _():
     """s110 tick 15000 (F4e build state) target 93 (3070bph1) clamped by 0904 walls, cold start.
