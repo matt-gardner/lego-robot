@@ -17,6 +17,7 @@ import oracles
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = "/mnt/dockyard/lego-robot-data/outputs"
+ABS_DENSITY_ = 1050.0
 CATALOG = f"{OUT}/rust-catalog-v2/pile-eligible-277/manifests-by-hash"
 FLOOR = TABLE_Z + 0.003  # top of the frozen-env base plate
 SCENES = {}
@@ -423,6 +424,265 @@ def _():
     w.step(int(0.3 / DT))
     moved = float(np.linalg.norm(poses(w)[1, :3] - np.asarray(sc.items[1][1]))) * 1e3
     return result(moved > 5.0, moved, 5.0, "mm slid in 0.3 s (must exceed)")
+
+
+# ---------------------------------------------------------------- catalog parts: press fit, edge plate, round
+
+def bounds_z(man):
+    import legophys
+    w = legophys.World.from_catalog_part(json.dumps(man), xyz=[0, 0, 0.05])
+    return np.asarray(w.body_mass_properties()[0]["collision_bounds_m"])
+
+
+def seated_pair(top_dz=0.0096):
+    m = catalog("3003")
+    b = bounds_z(m)
+    z0 = TABLE_Z - b[0, 2]
+    sc = Scene()
+    sc.add(m, [0, 0, z0])
+    sc.add(m, [0, 0, z0 + top_dz])
+    return sc, m
+
+
+@scene("pressfit_3003_on_3003_rest", ["pressfit", "rest", "catalog"])
+def _():
+    """Catalog 2x2 brick seated on another (studs in tube/walls): rests with no drift or sink."""
+    sc, _ = seated_pair()
+    return rest_check(sc, [0, 1], seconds=3.0)
+
+
+@scene("pressfit_pair_on_35deg_incline", ["pressfit", "friction", "catalog"])
+def _():
+    """Seated 3003 pair on a 35° slope (beyond the 26.6° friction angle): the pair slides, but the
+    studs lock the top brick to the bottom one, so their relative pose must not change (<0.1 mm)."""
+    m = catalog("3003")
+    b = bounds_z(m)
+    th = math.radians(35)
+    o = np.array([-0.1, 0, FLOOR + 0.008])
+    sl, d, n = slab(th, o, length=0.24)
+    sc = Scene()
+    sc.add(env_manifest([sl]), [0, 0, 0])
+    q = quat_axis([0, 1, 0], -th)
+    c0 = o + 0.18 * d + (-b[0, 2]) * n
+    sc.add(m, c0, q)
+    sc.add(m, c0 + 0.0096 * n, q)
+    w = sc.build()
+    tr = Trace(w, int(0.3 / DT), every=5)
+    rel = quat_rot(tr.P[0, 1, 3:]).T @ (tr.P[:, 2, :3] - tr.P[:, 1, :3]).T
+    rel = rel.T
+    rel_change = float(np.linalg.norm(rel[-1] - rel[0])) * 1e3
+    rel_max = float(np.linalg.norm(rel - rel[0], axis=1).max()) * 1e3
+    slid = float(np.linalg.norm(tr.P[-1, 1, :3] - tr.P[0, 1, :3])) * 1e3
+    ok = rel_change < 0.1 and slid > 20
+    return result(ok, rel_change, 0.1, "mm final relative top/bottom offset", slid_mm=slid, transient_max_mm=rel_max,
+                  rapier_transient_max_mm=0.21, max_overlap_mm=float(tr.O.max() * 1e3))
+
+
+def edge_plate(plate_part, support_part, overhang_frac, yaw_deg=0.0, seconds=4.0):
+    """Plate lying on top of a support, pushed out over its +x edge so that the plate COM is
+    still `overhang_frac` of the support half-width inside the edge: statically it rests."""
+    mp, ms = catalog(plate_part), catalog(support_part)
+    bp, bs = bounds_z(mp), bounds_z(ms)
+    zs = TABLE_Z - bs[0, 2]
+    edge_x = bs[1, 0]
+    q = quat_axis([0, 0, 1], math.radians(yaw_deg))
+    cp = com_of(mp)
+    # plate COM x target:
+    x_com = edge_x - overhang_frac * (bs[1, 0] - bs[0, 0]) / 2
+    offs = quat_rot(q) @ cp
+    top = zs + bs[1, 2]
+    # rest the plate on the support's highest point (studs included)
+    sc = Scene()
+    sc.add(ms, [0, 0, zs])
+    sc.add(mp, [x_com - offs[0], -offs[1], top - bp[0, 2] + 1e-5], q)
+    return rest_check(sc, [0, 1], seconds=seconds, settle=0.3, drift_mm=0.05, tilt_deg=0.05)
+
+
+@scene("edge_plate_1126pt0_on_65559", ["edge_rocking", "catalog"])
+def _():
+    """s123 parts: thin 1126pt0 on 65559, overhanging one edge with its COM 30% inside. Must rest."""
+    return edge_plate("1126pt0", "65559", 0.3)
+
+
+@scene("edge_plate_3023_on_3003_yaw30", ["edge_rocking", "catalog"])
+def _():
+    return edge_plate("3023", "3003", 0.3, yaw_deg=30)
+
+
+@scene("edge_plate_3020_on_3003", ["edge_rocking", "catalog"])
+def _():
+    return edge_plate("3020", "3003", 0.2)
+
+
+def tube_manifest(ro=0.0032, ri=0.0024, hl=0.008, friction=0.5, density=ABS_DENSITY_):
+    mass = density * math.pi * (ro * ro - ri * ri) * 2 * hl
+    ia = 0.5 * mass * (ro * ro + ri * ri)
+    it = mass * (3 * (ro * ro + ri * ri) + (2 * hl) ** 2) / 12
+    return {"schema": "rust-catalog-part-v1", "schema_version": 1, "part_id": "tube",
+            "units": {"length": "m", "mass": "kg", "inertia": "kg*m^2"},
+            "frame": {"up": "+Z", "handedness": "right", "metres_per_ldu": 0.0004,
+                      "ldraw_to_body": [[1, 0, 0], [0, 0, 1], [0, -1, 0]]},
+            "inertial": {"mass_kg": mass, "center_of_mass_m": [0, 0, 0], "principal_axes_wxyz": [1.0, 0, 0, 0],
+                         "diagonal_kg_m2": [it, it, ia], "model": "analytic"},
+            "material": {"density_kg_m3": density, "friction": friction, "measured": False},
+            "shapes": [{"kind": "annular_tube", "axis": "+Z", "pose": {"xyz": [0.0, 0, 0], "quat": [1.0, 0, 0, 0]},
+                        "outer_radius_m": ro, "inner_radius_m": ri, "half_length_m": hl, "end_clip_planes": []}],
+            "provenance": {"fasttests": "tube"}}
+
+
+
+
+@scene("tube_lying_on_table", ["round", "rest", "analytic"])
+def _():
+    """Annular tube (r 3.2/2.4 mm, 16 mm) lying on the table: rests, no rolling, no sinking."""
+    m = tube_manifest()
+    sc = Scene()
+    sc.add(m, [0, 0, TABLE_Z + 0.0032], quat_axis([1, 0, 0], math.pi / 2))
+    return rest_check(sc, [0], seconds=3.0)
+
+
+@scene("bar_30374_drop_comes_to_rest", ["round", "rest", "catalog"])
+def _():
+    """Catalog bar 30374 (3.2 mm round, 32 mm) dropped lying from 10 mm: must come to rest
+    (speed < 1 mm/s after 2 s) without rolling away (< 5 mm) or sinking (< 0.1 mm)."""
+    m = catalog("30374")
+    b = bounds_z(m)
+    sc = Scene()
+    q = quat_axis([1, 0, 0], math.pi / 2) if (b[1, 2] - b[0, 2]) > 0.01 else [1.0, 0, 0, 0]
+    sc.add(m, [0, 0, TABLE_Z + 0.0016 + 0.01], q)
+    w = sc.build()
+    tr = Trace(w, int(3.0 / DT))
+    v = tr.speed(0, 2.0)
+    roll = float(np.linalg.norm(tr.P[-1, 0, :2] - tr.P[0, 0, :2])) * 1e3
+    pen = float(tr.O[tr.window(1.0)].max()) * 1e3
+    ok = v < 1e-3 and roll < 5 and pen < 0.1
+    return result(ok, v * 1e3, 1.0, "mm/s speed after 2 s", roll_mm=roll, max_overlap_mm=pen)
+
+
+@scene("cylinder_rolls_down_10deg", ["round", "analytic"])
+def _():
+    """Solid round bar rolling down a 10° slope (μ 0.5 allows pure rolling). Analytic
+    a = (2/3) g (sinθ - (r_r/R) cosθ), rolling resistance r_r = 1e-5 m nominal. Tolerance 5%."""
+    R, hl = 0.0016, 0.012
+    mass = ABS_DENSITY_ * math.pi * R * R * 2 * hl
+    ia, it = 0.5 * mass * R * R, mass * (3 * R * R + (2 * hl) ** 2) / 12
+    m = {"schema": "rust-catalog-part-v1", "schema_version": 1, "part_id": "bar",
+         "units": {"length": "m", "mass": "kg", "inertia": "kg*m^2"},
+         "frame": {"up": "+Z", "handedness": "right", "metres_per_ldu": 0.0004,
+                   "ldraw_to_body": [[1, 0, 0], [0, 0, 1], [0, -1, 0]]},
+         "inertial": {"mass_kg": mass, "center_of_mass_m": [0, 0, 0], "principal_axes_wxyz": [1.0, 0, 0, 0],
+                      "diagonal_kg_m2": [it, it, ia], "model": "analytic"},
+         "material": {"density_kg_m3": ABS_DENSITY_, "friction": 0.5, "measured": False},
+         "shapes": [{"kind": "cylinder", "pose": {"xyz": [0.0, 0, 0], "quat": [1.0, 0, 0, 0]},
+                     "radius_m": R, "half_length_m": hl}], "provenance": {"fasttests": "bar"}}
+    th = math.radians(10)
+    o = np.array([-0.1, 0, FLOOR + 0.008])
+    sl, d, n = slab(th, o, length=0.24)
+    sc = Scene()
+    sc.add(env_manifest([sl]), [0, 0, 0])
+    sc.add(m, o + 0.2 * d + R * n, quat_axis([1, 0, 0], math.pi / 2))
+    w = sc.build()
+    tr = Trace(w, int(0.5 / DT), every=5, overlap=False)
+    along = (tr.P[:, 1, :3] - tr.P[0, 1, :3]) @ d
+    mm = (tr.t >= 0.05) & (tr.t <= 0.45)
+    a = -2 * np.polyfit(tr.t[mm], along[mm], 2)[0]
+    ref = 2 / 3 * G * (math.sin(th) - 1e-5 / R * math.cos(th))
+    err = abs(a - ref) / ref
+    return result(err < 0.05, err * 100, 5.0, "% accel error vs rolling analytic", a_engine=a, a_analytic=ref,
+                  a_no_rolling_resistance=2 / 3 * G * math.sin(th), a_sliding_would_be=G * (math.sin(th) - 0.5 * math.cos(th)))
+
+
+# ---------------------------------------------------------------- arm identity
+
+ARM_FIXTURE = f"{OUT}/physics-reference-suite-v1/arm-catalog-append-001/fixture"
+GOLDEN = os.path.join(HERE, "golden")
+
+
+def _hex(values):
+    return [format(np.float64(x).view(np.uint64), "016x") for x in np.asarray(values, float).ravel()]
+
+
+def arm_trace(with_brick):
+    import legophys
+    w = legophys.World.from_compiled(open(f"{ARM_FIXTURE}/arm-no-free.xml").read(),
+                                     open(f"{ARM_FIXTURE}/compiled-robot-only.json").read())
+    if with_brick:
+        m = catalog("3003")
+        b = bounds_z(m)
+        w.add_catalog_part(json.dumps(m), [0.24, -0.1, TABLE_Z - b[0, 2]], [1.0, 0, 0, 0])
+    w.control(list(w.joints()))
+    rec = []
+    for _ in range(8):  # the 8-tick hold of the Rust robot-only guard
+        w.step(1)
+        rec.append(_hex(list(w.joints()) + list(w.joint_velocities())))
+    w.control([0.3, -0.3, 0.3, 0.2, 0.2, 0.3])
+    for _ in range(8):
+        w.step(100)
+        rec.append(_hex(list(w.joints()) + list(w.joint_velocities()) + list(np.ravel(w.arm_poses())) +
+                        list(np.ravel(w.poses()))))
+    return hashlib.sha256(json.dumps(rec).encode()).hexdigest(), w
+
+
+def arm_identity(name, with_brick):
+    """Bit-identity of an arm trajectory against the 0.6.6 golden (fasttests/golden/<name>.txt).
+    Any change is a FAIL until a deliberate golden update is reviewed."""
+    import hashlib as _h  # noqa: F401
+    h, w = arm_trace(with_brick)
+    path = os.path.join(GOLDEN, name + ".txt")
+    want = open(path).read().split()[0] if os.path.exists(path) else None
+    if os.environ.get("FASTTESTS_WRITE_GOLDEN") == "1":
+        os.makedirs(GOLDEN, exist_ok=True)
+        open(path, "w").write(h + "\n")
+        want = h
+    det = {"hash": h, "golden": want, "joints": list(w.joints())}
+    if with_brick:
+        det["brick_drift_mm"] = float(np.linalg.norm(np.asarray(w.poses()[0][:3]) - [0.24, -0.1, w.poses()[0][2]]) * 1e3)
+    return result(h == want, 0.0 if h == want else 1.0, 0.5, "0 = bit-identical to golden", **det)
+
+
+import hashlib  # noqa: E402
+
+
+@scene("arm_robot_only_identity", ["arm", "identity"])
+def _():
+    """Robot-only compiled arm (arm-catalog-append fixture): 8-tick hold then an 800-tick driven move."""
+    return arm_identity("arm_robot_only_identity", False)
+
+
+@scene("arm_with_catalog_brick_identity", ["arm", "identity"])
+def _():
+    return arm_identity("arm_with_catalog_brick_identity", True)
+
+
+# ---------------------------------------------------------------- harvested from unsettled 0.6.6 piles
+
+def _harvested():
+    path = os.path.join(HERE, "harvested.json")
+    if not os.path.exists(path):
+        return
+    for spec in json.load(open(path)):
+        seed = spec["state"].split("failed_attempt_")[1].split("_")[0]
+        name = f"pile_{seed}_b{spec['target']}_{spec['name']}"
+
+        def fn(spec=spec):
+            st = load_state(os.path.join(HERE, "states", spec["state"]))
+            sc, ids, _ = extract(st, [spec["target"]], frozen=spec["frozen"], dynamic=spec["dynamic"])
+            w = sc.build()
+            tr = Trace(w, int(2.0 / DT), every=10)
+            i = ids[spec["target"]]
+            moved = tr.drift(i, 0.0) * 1e3
+            vmax = max(tr.speed(ids[b]) for b in [spec["target"]] + spec["dynamic"])
+            ok = moved < 1.0 and vmax < 1.0
+            return result(ok, moved, 1.0, "mm target displacement in 2 s (and all free < 1 m/s)", max_speed=vmax,
+                          max_overlap_mm=float(tr.O.max() * 1e3), rapier_reference_mm=spec["rapier_mm"],
+                          dynamic=spec["dynamic"], frozen=len(spec["frozen"]))
+        fn.__doc__ = (f"Harvested: {spec['state']} body {spec['target']} ({spec['name']}) + contact partners "
+                      f"{spec['dynamic']} free, contact ring frozen, real table, cold from final poses. "
+                      f"Rapier reference holds it ({spec['rapier_mm']:.2f} mm in 2 s).")
+        SCENES[name] = (fn, ("harvested", "extracted", "rapier"))
+
+
+_harvested()
 
 
 # ---------------------------------------------------------------- extracted pile states
