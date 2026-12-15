@@ -720,6 +720,30 @@ claim. Hooks/solver/arithmetic/serde/types/caps/predicate/input unchanged; curre
 population58nonignored/22ignored, not full-suite execution. Exact RED/GREEN
 receipts: `ORIGINAL05_STAGE_FINALIZATION_CORRECTION.md`. No physical commission.
 
+### Exact original-core local256 numeric reproduction (not a repair)
+
+Independent d6c24481-derived branch `physics/original05-local256-numeric` froze
+plan d0f0634 and rawbit packet pins067737e before shared-core325cee4. Original
+squeeze/sweep arithmetic now has ONE shared implementation in coupled/row_sweep;
+Robot::sweep retains its existing recorder hooks and delegates to it. A numeric
+component loader calls the SAME core without World/Robot/model geometry loading.
+Mechanical source-token audit preserves operations/order/paired/legacy/flags.
+
+Checkout-specific locked/offline release/python compile/PURE qualification passed
+before ONE allowed baseline:2PURE tests (zero native sweeps), then exactly256
+original shared-core sweeps reproduced all captured Begin/End states and LocalEnd
+BIT-FOR-BIT,1913binary64 numeric fields/state plus strict slot/order checks.
+Final ACTUAL returned norm bits40101dd7b258c50f (=4.029143129985882) match capture;
+still above1e-6, NOT solver convergence, force calibration or task repair.
+New executable SHAb5658017b432877508794fef477921750c2b3807bc23b234076788b0790e012e.
+World construction/deserialization/steps/FK/collision/geometry calls0; no extra
+sweep/perturbation/candidate/warm removal/root initializer. Old warm/slow-PGS
+history and13case numeric-only roots were recovered, not relabeled novel fixes.
+No runtime adoption/push or claim for unexecuted flag/legacy/contact families.
+Details: ORIGINAL05_LOCAL256_NUMERIC_PLAN.md, ORIGINAL05_LOCAL256_PACKET_PINS.md,
+ORIGINAL05_LOCAL256_NUMERIC_OUTCOME.md. Source worktree separate; physical stage
+capture49bc2e and original grasp-slip RED preserved. Parent qualification follows.
+
 ### Opt-in motion-window settlement (0.3)
 
 ```python
