@@ -1,0 +1,164 @@
+[
+ {
+  "pile": "seed_00423/failed_attempt_s423_0001",
+  "name": "6636p06",
+  "body": 105,
+  "class": "SOLVER",
+  "state": "triage_seed_00423__failed_attempt_s423_0001.json",
+  "R": 0.2033604946556484,
+  "L_eff": 11.424326934960572
+ },
+ {
+  "pile": "seed_00402/pile_0001",
+  "name": "87079px9",
+  "body": 31,
+  "class": "SOLVER",
+  "state": "triage_seed_00402__pile_0001.json",
+  "R": 0.06374199648563304,
+  "L_eff": 0.4753252578767582
+ },
+ {
+  "pile": "seed_00405/failed_attempt_s405_0001",
+  "name": "60601p01",
+  "body": 86,
+  "class": "SOLVER",
+  "state": "triage_seed_00405__failed_attempt_s405_0001.json",
+  "R": 0.011065994416935974,
+  "L_eff": 0.22412213948576215
+ },
+ {
+  "pile": "seed_00416/failed_attempt_s416_0001",
+  "name": "4345a",
+  "body": 73,
+  "class": "SOLVER",
+  "state": "triage_seed_00416__failed_attempt_s416_0001.json",
+  "R": 0.06708421930474605,
+  "L_eff": 0.18835601392104495
+ },
+ {
+  "pile": "seed_00401/failed_attempt_s401_0001",
+  "name": "3846",
+  "body": 1,
+  "class": "SOLVER",
+  "state": "triage_seed_00401__failed_attempt_s401_0001.json",
+  "R": 0.0635070827469287,
+  "L_eff": 0.17812841811064556
+ },
+ {
+  "pile": "seed_00426/failed_attempt_s426_0001",
+  "name": "3068bp0k",
+  "body": 39,
+  "class": "SOLVER_FRICTION",
+  "state": "triage_seed_00426__failed_attempt_s426_0001.json",
+  "R": 0.03496355467122761,
+  "L_eff": 0.2879790712714602
+ },
+ {
+  "pile": "seed_00420/failed_attempt_s420_0001",
+  "name": "3001pt2",
+  "body": 109,
+  "class": "PHYSICAL",
+  "state": "triage_seed_00420__failed_attempt_s420_0001.json",
+  "R": 0.46578364436645403,
+  "L_eff": 0.7357162834094728
+ },
+ {
+  "pile": "seed_00400/failed_attempt_s400_0001",
+  "name": "3008p0c",
+  "body": 83,
+  "class": "PHYSICAL",
+  "state": "triage_seed_00400__failed_attempt_s400_0001.json",
+  "R": 1.097439483717867,
+  "L_eff": 0.5828845685980003
+ },
+ {
+  "pile": "seed_00431/failed_attempt_s431_0001",
+  "name": "3068bpg7",
+  "body": 66,
+  "class": "PHYSICAL",
+  "state": "triage_seed_00431__failed_attempt_s431_0001.json",
+  "R": 0.695797567166378,
+  "L_eff": 0.4593096479399598
+ },
+ {
+  "pile": "seed_00436/failed_attempt_s436_0001",
+  "name": "43723a",
+  "body": 92,
+  "class": "PHYSICAL",
+  "state": "triage_seed_00436__failed_attempt_s436_0001.json",
+  "R": 0.3603377394435016,
+  "L_eff": 0.37857405350112755
+ },
+ {
+  "pile": "seed_00437/failed_attempt_s437_0001",
+  "name": "3622p01",
+  "body": 88,
+  "class": "PHYSICAL",
+  "state": "triage_seed_00437__failed_attempt_s437_0001.json",
+  "R": 0.27048967587635997,
+  "L_eff": 0.2825112327752853
+ },
+ {
+  "pile": "seed_00430/tick12000",
+  "name": "u8003d",
+  "body": 69,
+  "class": "SOLVER_mid",
+  "state": "mid12000_seed_00430.json",
+  "R": 0.06142685419195861,
+  "L_eff": 0.8781136954778807
+ },
+ {
+  "pile": "seed_00401/tick12000",
+  "name": "24299p01",
+  "body": 89,
+  "class": "SOLVER_mid",
+  "state": "mid12000_seed_00401.json",
+  "R": 0.3551058157364214,
+  "L_eff": 3.853333123242467
+ },
+ {
+  "pile": "seed_00418/tick12000",
+  "name": "825ap06",
+  "body": 11,
+  "class": "SOLVER_mid",
+  "state": "mid12000_seed_00418.json",
+  "R": 0.07761139810071908,
+  "L_eff": 0.10945549173353614
+ },
+ {
+  "pile": "seed_00419/tick12000",
+  "name": "4162p0a",
+  "body": 12,
+  "class": "SOLVER_mid",
+  "state": "mid12000_seed_00419.json",
+  "R": 0.05512502383756833,
+  "L_eff": 4.008482871713132
+ },
+ {
+  "pile": "seed_00405/tick12000",
+  "name": "3010pzl",
+  "body": 56,
+  "class": "SOLVER_mid",
+  "state": "mid12000_seed_00405.json",
+  "R": 0.0052483155811723315,
+  "L_eff": 0.23352419215079734
+ },
+ {
+  "pile": "seed_00426/tick12000",
+  "name": "3004p12",
+  "body": 3,
+  "class": "SOLVER_mid",
+  "state": "mid12000_seed_00426.json",
+  "R": 0.02852418120512602,
+  "L_eff": 0.8519851390640165
+ },
+ {
+  "pile": "seed_00427/tick12000",
+  "name": "3070bpf3",
+  "body": 135,
+  "class": "SOLVER_FRICTION_mid",
+  "state": "mid12000_seed_00427.json",
+  "R": 0.26478390230658566,
+  "L_eff": 1.8477766659083157
+ }
+]
