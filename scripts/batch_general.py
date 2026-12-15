@@ -13,8 +13,9 @@ TOL_MM = 0.35
 SRC = None
 
 
-def init():
-    global SRC
+def init(out_dir):
+    global SRC, OUT_DIR
+    OUT_DIR = Path(out_dir)
     import resource, signal
     resource.setrlimit(resource.RLIMIT_AS, (3 << 30, 3 << 30))
 
@@ -27,6 +28,8 @@ def init():
 
 def one(entry, mode):
     import signal
+    with open(OUT_DIR/'started.log', 'a') as fh:
+        fh.write(entry['part_id']+'\n')
     signal.alarm(120)
     try:
         return _one(entry, mode)
@@ -63,6 +66,7 @@ def _one(entry, mode):
             row.update(status='needs_curved_body', seconds=round(time.time()-t0, 2))
             return row
         shapes = body+prims
+        row['thin_pieces_dropped'] = int(getattr(G, 'LAST_DROPPED', 0)) if method and method.startswith('exact') else 0
         if not shapes:
             row.update(status='too_thin_no_piece_over_0.3mm', seconds=round(time.time()-t0, 2))
             return row
@@ -96,6 +100,23 @@ def main():
     ap = argparse.ArgumentParser(); ap.add_argument('out'); ap.add_argument('--mode', default='rect')
     ap.add_argument('--workers', type=int, default=4); ap.add_argument('--limit', type=int, default=0)
     a = ap.parse_args()
+    from concurrent.futures.process import BrokenProcessPool
+    for attempt in range(50):
+        try:
+            run(a)
+            return
+        except BrokenProcessPool:
+            out = Path(a.out); rows = out/'rows.jsonl'
+            done = {json.loads(l)['part_id'] for l in rows.read_text().splitlines() if l.strip()}
+            started = {l.strip() for l in (out/'started.log').read_text().splitlines()} if (out/'started.log').exists() else set()
+            crashed = sorted(started-done)
+            with rows.open('a') as fh:
+                for pid in crashed:
+                    fh.write(json.dumps({'part_id': pid, 'status': 'error', 'error': 'worker process crashed (OOM/abort) on this part or a concurrent one'})+'\n')
+            print('worker pool broke; recorded', len(crashed), 'in-flight parts as crashed; resuming', flush=True)
+
+
+def run(a):
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     rows = out/'rows.jsonl'
     done = set()
@@ -106,7 +127,7 @@ def main():
         entries = entries[:a.limit]
     print('todo', len(entries), 'done', len(done), flush=True)
     n = 0
-    with rows.open('a') as fh, ProcessPoolExecutor(a.workers, initializer=init) as ex:
+    with rows.open('a') as fh, ProcessPoolExecutor(a.workers, initializer=init, initargs=(str(out),)) as ex:
         futs = [ex.submit(one, e, a.mode) for e in entries]
         for fut in as_completed(futs):
             r = fut.result(); fh.write(json.dumps(r)+'\n'); fh.flush(); n += 1

@@ -15,6 +15,7 @@ Run with the private venv (.venv-geo: numpy, scipy, trimesh, coacd).
 from __future__ import annotations
 
 import math
+import os
 from pathlib import Path
 
 import numpy as np
@@ -261,6 +262,9 @@ class Source:
             full.append({'r': cl[0]['r'], 'axis': ax, 'base': base, 'idx': idx, 'hmin': h.min(), 'hmax': h.max(),
                          'verts': v, 'h': h})
         used = set()
+        if os.environ.get('DEBUG_CYL'):
+            print('clusters', [(len(cl), round(cl[0]['r']*2500, 2)) for cl in clusters],
+                  'full', [(round(f_['r']*2500, 2), round(f_['hmin']*2500, 1), round(f_['hmax']*2500, 1)) for f_ in full])
 
         def end_caps(ax, base, ends, ri, ro):
             hit = []
@@ -290,7 +294,10 @@ class Source:
                         continue
                     on = np.abs(end_v @ nn-dd) < 1e-7
                     if on.sum() >= 3:
-                        out = nn if ((nn @ fc['axis']) > 0) == (which == 'max') else -nn
+                        # outward = away from the tube's own material (its mid-height annulus)
+                        e1 = np.cross(fc['axis'], [1, 0, 0] if abs(fc['axis'][0]) < .9 else [0, 1, 0]); e1 /= np.linalg.norm(e1)
+                        probe = fc['base']+fc['axis']*midh+e1*fc['r']*0.95
+                        out = nn if probe @ nn < dd else -nn
                         planes.append({'normal': out.tolist(), 'offset_m': float(out @ end_v[on][0])})
             # dedupe
             seen, res = set(), []
@@ -316,8 +323,23 @@ class Source:
                 ro, ri = max(fc['r'], d['r']), min(fc['r'], d['r'])
                 lo, hi = min(fc['hmin'], d['hmin']), max(fc['hmax'], d['hmax'])
                 mid = fc['base']+ax*(lo+hi)/2
-                w = inside_w(tris, [mid+e1*(ro+ri)/2, mid])
-                if w[0] > 0.9 and w[1] < 0.1:
+                probes = []
+                for fr in (0.1, 0.3, 0.5, 0.7, 0.9):
+                    m_ = fc['base']+ax*(lo+(hi-lo)*fr)
+                    probes += [m_+e1*(ro+ri)/2, m_]
+                w = inside_w(tris, probes).reshape(-1, 2)
+                continues_native = False
+                for s in prims:
+                    if s['kind'] != 'annular_tube' or abs(s['outer_radius_m']-ro) > 1e-9 or abs(s['inner_radius_m']-ri) > 1e-9:
+                        continue
+                    R_ = _rot(s['pose']['quat']); c_ = np.asarray(s['pose']['xyz'])
+                    if abs(abs(R_[:, 2] @ ax)-1) > 1e-6 or np.linalg.norm(np.cross(c_-fc['base'], ax)) > 1e-9:
+                        continue
+                    sc = (c_-fc['base']) @ ax
+                    if min(abs(sc+s['half_length_m']-lo), abs(sc-s['half_length_m']-hi),
+                           abs(sc+s['half_length_m']-hi), abs(sc-s['half_length_m']-lo)) < 1e-9:
+                        continues_native = True
+                if continues_native or np.any((w[:, 0] > 0.9) & (w[:, 1] < 0.1)):
                     outer_fc = fc if fc['r'] > d['r'] else d
                     shape = _tube_shape(mid, ax, ro, ri, (hi-lo)/2)
                     used.update((i, partner)); remove.update(fc['idx']); remove.update(d['idx'])
@@ -493,10 +515,13 @@ def prism_bodies(tris, axis, max_pieces=64, min_thickness=3e-4):
         else:
             merged.append([lo, hi, sec])
     shapes = []
+    global LAST_DROPPED
+    LAST_DROPPED = 0
     for lo, hi, sec in merged:
         if sec is None or sec.is_empty:
             continue
         if hi-lo < min_thickness:
+            LAST_DROPPED += 1
             continue
         for poly in _convex_pieces_2d(sec):
             pts2 = np.asarray(poly)
@@ -506,6 +531,7 @@ def prism_bodies(tris, axis, max_pieces=64, min_thickness=3e-4):
             w = min((np.abs((pts2-pts2[i]) @ np.array([-(pts2[(i+1) % len(pts2)]-pts2[i])[1], (pts2[(i+1) % len(pts2)]-pts2[i])[0]]))
                      .max()/np.linalg.norm(pts2[(i+1) % len(pts2)]-pts2[i])) for i in range(len(pts2)))
             if w < min_thickness:
+                LAST_DROPPED += 1
                 continue
             v = []
             for lev in (lo, hi):
@@ -561,7 +587,10 @@ def grid_boxes(tris, solid_tris, max_boxes=64, min_thickness=3e-4):
         return None
     # pieces thinner than min_thickness are dropped; the caller's fidelity
     # check decides whether the part still passes without them.
-    return [b for b in best[1] if 2*min(b['half_extents_m']) >= min_thickness]
+    global LAST_DROPPED
+    kept = [b for b in best[1] if 2*min(b['half_extents_m']) >= min_thickness]
+    LAST_DROPPED = len(best[1])-len(kept)
+    return kept
 
 
 def _grid_boxes(tris, solid_tris, max_boxes, order):
@@ -714,7 +743,7 @@ def surface(shape, density, rng):
     return pts
 
 
-def fidelity(shapes, source_tris, density=5e7):
+def fidelity(shapes, source_tris, density=5e7, tol=3.5e-4):
     rng = np.random.default_rng(0)
     raw, outer = [], []
     for i, s in enumerate(shapes):
@@ -724,13 +753,30 @@ def fidelity(shapes, source_tris, density=5e7):
             if j != i:
                 keep &= ~inside(o, p, eps=1e-9)
         outer.append(p[keep])
-    src = _sample_tris(source_tris, density, rng)
+    a = np.linalg.norm(np.cross(source_tris[:, 1]-source_tris[:, 0], source_tris[:, 2]-source_tris[:, 0]), axis=1)/2
+    n = rng.poisson(a*density)+(a > 0)
+    idx = np.repeat(np.arange(len(source_tris)), n)
+    u, v = rng.random(len(idx)), rng.random(len(idx)); f = u+v > 1; u[f], v[f] = 1-u[f], 1-v[f]
+    t = source_tris[idx]
+    src = t[:, 0]+u[:, None]*(t[:, 1]-t[:, 0])+v[:, None]*(t[:, 2]-t[:, 0])
+    nrm = np.cross(t[:, 1]-t[:, 0], t[:, 2]-t[:, 0]); nrm /= np.linalg.norm(nrm, axis=1)[:, None]
     d1 = cKDTree(np.vstack(raw)).query(src)[0]
+    # LDraw often draws faces INSIDE material (primitive sheets through a wall).
+    # A source face is a real boundary only if the source solid changes across it.
+    far = np.nonzero(d1 > tol)[0]
+    internal = 0
+    if len(far):
+        far = far[:20000]
+        w_plus = winding(source_tris, src[far]+nrm[far]*2e-5)
+        w_minus = winding(source_tris, src[far]-nrm[far]*2e-5)
+        fake = (w_plus > 0.5) == (w_minus > 0.5)
+        d1[far[fake]] = 0
+        internal = int(fake.sum())
     out = np.vstack(outer)
     d2 = cKDTree(src).query(out)[0] if len(out) else np.zeros(1)
     return {'source_to_shapes_max_mm': float(d1.max()*1e3), 'source_to_shapes_p99_mm': float(np.percentile(d1, 99)*1e3),
             'shapes_to_source_max_mm': float(d2.max()*1e3), 'shapes_to_source_p99_mm': float(np.percentile(d2, 99)*1e3),
-            'sampling_spacing_mm': 1e3/math.sqrt(density)}
+            'internal_source_face_samples_ignored': internal, 'sampling_spacing_mm': 1e3/math.sqrt(density)}
 
 
 def inertial(shapes, spacing=1e-4, density=1050.):
