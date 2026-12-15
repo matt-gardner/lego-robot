@@ -1146,9 +1146,13 @@ fn advance_scene(
                             point - poses[b] * geometry.center(b),
                         ],
                         normal: n,
-                        friction: geometry.friction(a).max(geometry.friction(b)),
+                        friction: if ahead { 0. } else { geometry.friction(a).max(geometry.friction(b)) },
                         impulse: p.data,
-                        bias: if ahead { f64::from(p.dist) / dt } else { 0. },
+                        // Catalog rows close at most their positive gap per
+                        // step, touching (<= 5 um) or speculative alike, so a
+                        // row hovering at the 5 um boundary no longer
+                        // switches between "hold" and "close" (98280 kick).
+                        bias: if speculative { f64::from(p.dist).max(0.) / dt } else { 0. },
                     });
                     slots.push(((a, b), mi, pi));
                 }

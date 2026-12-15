@@ -197,7 +197,10 @@ fn solve_with(
             let slip = v + k * n * (load - old);
             let trial = c.impulse - slip * (*t);
             let tangent = trial - n * n.dot(&trial);
-            let radius = if c.bias > 0. { 0. } else { c.friction * load };
+            // Rows not yet in contact carry friction 0 from their producer
+            // (pile.rs); the kernel no longer infers it from bias, because
+            // touching catalog rows with a positive gap carry a bias too.
+            let radius = c.friction * load;
             let next = n * load
                 + if tangent.norm_squared() > radius * radius {
                     tangent.normalize() * radius
@@ -233,7 +236,7 @@ fn speculative_bias_only_stops_overshoot() {
             pair: [0, 1],
             arms: [V::zeros(); 2],
             normal: V::z(),
-            friction: 0.5,
+            friction: 0.,
             impulse: V::zeros(),
             bias: 1. / 0.002,
         }];
