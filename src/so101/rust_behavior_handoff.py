@@ -32,6 +32,10 @@ POPULATION = {
 CUTOFFS = {120: 18, 121: 19, 122: 19, 123: 18}
 CONTROL_NAMES = {'rust_behavior_collection.py', 'rust_camera_teacher.py',
                  'rust_camera_pixel_support.py', 'rust_release_observer.py'}
+HISTORICAL_FILES = frozenset(
+    '/workspace/lego-data-scale/src/so101/' + name for name in CONTROL_NAMES
+) | {'/workspace/lego-data-scale/.venv/lib/python3.12/site-packages/legophys/'
+     '_native.cpython-312-aarch64-linux-gnu.so'}
 EXPOSURE_TOOL = 'command-5f2fa447-cbc6-420e-93d5-bcf16fffabbf'
 SETUP_JOB = 'command-e4f18bcb-9b8a-4abb-b95e-f94f8b0b5eef'
 ABSENCE_JOB = 'command-067eb4e4-aa15-4f10-9e25-d497fc9f7969'
@@ -83,18 +87,69 @@ def safe_path(path, scopes):
     return resolved
 
 
+def _pin_fields(item):
+    require(isinstance(item, dict) and set(item) == {'path', 'bytes', 'sha256'},
+            'unsupported full-pin fields')
+    require(type(item['bytes']) is int and item['bytes'] >= 0, 'malformed pin length')
+    require(isinstance(item['sha256'], str) and re.fullmatch('[0-9a-f]{64}', item['sha256']),
+            'malformed digest')
+
+
+def _logical_path(path):
+    """Validate an explicit logical spelling without requiring a peer file to exist."""
+    path = Path(path)
+    require(path.is_absolute() and '..' not in path.parts, 'nonabsolute/traversing logical path')
+    for component in (path, *path.parents):
+        require(not component.is_symlink(), 'symlink logical path unsupported')
+    return path
+
+
 class Pins:
-    def __init__(self, scopes):
+    def __init__(self, scopes, *, file_providers=(), provider_roots=(), historical_pins=()):
         self.scopes = tuple(Path(p).resolve(strict=True) for p in scopes)
-        self.checked = {}
+        self.checked, self.providers, self.provider_expected = {}, {}, {}
+        roots = tuple(_logical_path(p).resolve(strict=True) for p in provider_roots)
+        require(all(p.is_dir() for p in roots), 'provider root is not a directory')
+        self.provider_roots = roots
+        historical = {}
+        for item in historical_pins:
+            _pin_fields(item)
+            logical = _logical_path(item['path'])
+            require(logical not in historical, 'duplicate historical header pin')
+            historical[logical] = item
+        pairs = file_providers.items() if isinstance(file_providers, dict) else file_providers
+        for pair in pairs:
+            require(isinstance(pair, (tuple, list)) and len(pair) == 2, 'malformed file-provider pair')
+            logical, actual = _logical_path(pair[0]), pair[1]
+            require(str(logical) in HISTORICAL_FILES and logical in historical,
+                    'file provider is not an allowed existing historical header pin')
+            require(logical not in self.providers, 'duplicate logical file provider')
+            require(bool(roots), 'file providers require explicit provider roots')
+            actual = safe_path(actual, roots)
+            require(str(actual) not in HISTORICAL_FILES and actual != logical,
+                    'provider chains/self-mapping unsupported')
+            expected = historical[logical]
+            require(actual.stat().st_size == expected['bytes'] and digest(actual) == expected['sha256'],
+                    'historical provider size/hash mismatch')
+            self.providers[logical] = actual
+            self.provider_expected[logical] = (expected['bytes'], expected['sha256'])
+
+    def _location(self, path, scopes=None):
+        logical = _logical_path(path)
+        if logical in self.providers:
+            require(scopes is None or any(logical.is_relative_to(p) for p in scopes),
+                    'provider cannot satisfy a world/data-scoped reference')
+            return logical, safe_path(self.providers[logical], self.provider_roots)
+        actual = safe_path(logical, scopes or self.scopes)
+        return actual, actual
 
     def pin(self, item, scopes=None):
-        require(isinstance(item, dict) and {'path', 'bytes', 'sha256'} <= item.keys(), 'malformed full pin')
-        path = safe_path(item['path'], scopes or self.scopes)
-        require(type(item['bytes']) is int and item['bytes'] >= 0, 'malformed pin length')
-        require(isinstance(item['sha256'], str) and re.fullmatch('[0-9a-f]{64}', item['sha256']), 'malformed digest')
+        _pin_fields(item)
+        path, actual = self._location(item['path'], scopes)
         value = (item['bytes'], item['sha256'])
-        require(path.stat().st_size == value[0] and digest(path) == value[1], 'changed input pin')
+        require(path not in self.provider_expected or value == self.provider_expected[path],
+                'provider conflicts with historical header identity')
+        require(actual.stat().st_size == value[0] and digest(actual) == value[1], 'changed input pin')
         require(path not in self.checked or self.checked[path] == value, 'competing pins')
         self.checked[path] = value
         return path
@@ -110,20 +165,31 @@ class Pins:
                 self.walk(child)
 
     def ref(self, path, sha=None, members=None):
-        path = safe_path(path, self.scopes)
+        path, _ = self._location(path)
         require(path in self.checked and (members is None or path in members), 'unpinned/foreign reference')
         require(sha is None or sha == self.checked[path][1], 'reference hash mismatch')
         size, actual_sha = self.checked[path]
+        # Construct, never return/copy an untrusted input dictionary.
         return {'path': str(path), 'bytes': size, 'sha256': actual_sha}
 
     def sha_ref(self, path, sha):
-        """Hash-only source link from an already pinned scene; never parse geometry."""
+        """Hash-only geometry link: historical providers cannot resolve data links."""
+        require(_logical_path(path) not in self.providers, 'provider cannot satisfy a geometry source link')
         path = safe_path(path, self.scopes)
         return self.ref(self.pin({'path': str(path), 'bytes': path.stat().st_size, 'sha256': sha}))
 
     def recheck(self):
+        require(set(self.providers) <= self.checked.keys(), 'unused/unlisted historical provider')
         for path, (size, sha) in self.checked.items():
-            require(path.stat().st_size == size and digest(path) == sha, 'input changed during preparation')
+            _, actual = self._location(path)
+            require(actual.stat().st_size == size and digest(actual) == sha, 'input changed during preparation')
+
+    def provider_provenance(self):
+        return [{'logical_pin': self.ref(logical),
+                 'verified_counterpart': {'path': str(actual), 'bytes': self.checked[logical][0],
+                                          'sha256': self.checked[logical][1]},
+                 'historical_producer_commit': SOURCE, 'method': 'ORDINARY_FILE_SIZE_SHA256_ONLY_NO_LOAD'}
+                for logical, actual in sorted(self.providers.items())]
 
 
 def _no_promotion(value):
@@ -212,7 +278,7 @@ def _provenance(pins, packet, base, world_plans):
         seen.add(relative)
         copy = pins.pin(entry['immutable_copy'], (base,))
         require(original != copy and original.read_bytes() == copy.read_bytes(), 'disclosure copy changed')
-        result.append({'reason_code': relative, 'original': entry['original'], 'immutable_copy': entry['immutable_copy']})
+        result.append({'reason_code': relative, 'original': pins.ref(original), 'immutable_copy': pins.ref(copy)})
     shared = load(base / 'batch007-shared-context-exposure-001.json')
     require(shared['nonuse_software_provable'] is False and shared['exposure_tool_id'] == EXPOSURE_TOOL,
             'shared exposure limitation changed')
@@ -249,15 +315,17 @@ def _provenance(pins, packet, base, world_plans):
     return result
 
 
-def _prepare(inventory, freeze_path, allowed_roots, expected_inventory_sha256, expected_freeze_sha256):
+def _prepare(inventory, freeze_path, allowed_roots, expected_inventory_sha256, expected_freeze_sha256,
+             file_providers, provider_roots):
     inventory, freeze_path = Path(inventory), Path(freeze_path)
     base = freeze_path.parent.resolve(strict=True)
-    pins = Pins((base, *allowed_roots))
     inventory = safe_path(inventory, (base,))
     require(digest(inventory) == expected_inventory_sha256, 'handoff digest differs from trusted caller pin')
     packet = load(inventory)
     require(packet['schema'] == SCHEMA, 'unsupported handoff schema')
     _no_promotion(packet)
+    pins = Pins((base, *allowed_roots), file_providers=file_providers, provider_roots=provider_roots,
+                historical_pins=[packet['native'], *packet['control_sources']])
     pins.walk(packet)
     freeze_path = safe_path(freeze_path, (base,))
     ref = packet['original_prospective_freeze']
@@ -465,7 +533,7 @@ def _prepare(inventory, freeze_path, allowed_roots, expected_inventory_sha256, e
                     support_plans[str(path)] = binding
         plans.append({'root': name, 'family_id': entry['family_id'], 'split': 'train',
                       'original_journal_is_mutable_not_pinned': str(original),
-                      'immutable_event_prefix': entry['immutable_copied_event_prefix'],
+                      'immutable_event_prefix': pins.ref(copied),
                       'prefix_mode': 'EXACT_STOPPED_FULL_EQUALITY_NO_SUFFIX',
                       'ordered_commands': command_plans, 'ordered_events': event_plans,
                       'all_v3_support_bindings': list(support_plans.values()),
@@ -490,7 +558,8 @@ def _prepare(inventory, freeze_path, allowed_roots, expected_inventory_sha256, e
             'qualified_useful_successes': 'UNASSESSED_NOT_COMPUTED', 'admitted': False,
             'training_ready_starts': 0, 'source_head': SOURCE,
             'input_handoff': {'path': str(inventory), 'sha256': expected_inventory_sha256},
-            'original_freeze': packet['original_prospective_freeze'],
+            'original_freeze': pins.ref(freeze_path),
+            'file_provider_provenance': pins.provider_provenance(),
             'integrity_pins': [{'path': str(p), 'bytes': n, 'sha256': h} for p, (n, h) in sorted(pins.checked.items())],
             'counts': {'worlds': 4, 'attempts': 16, 'events': 152, 'completed_events': 151,
                        'zero_tick_refusals': 1, 'producer_physical_successes': 13, 'physical_failures': 3,
@@ -507,18 +576,31 @@ def _prepare(inventory, freeze_path, allowed_roots, expected_inventory_sha256, e
 
 
 def prepare_handoff(inventory, freeze_path, *, allowed_roots=(), expected_inventory_sha256=HANDOFF_SHA,
-                    expected_freeze_sha256=FREEZE_SHA):
+                    expected_freeze_sha256=FREEZE_SHA, file_providers=(), provider_roots=()):
     """Return a pointer/count-only plan. Expected hashes must be trusted by caller.
 
-    Additional roots permit pinned historical source/native FILE HASH reads only.
-    They do not authorize any imports, loading, execution, replay or admission.
+    Additional roots permit pinned source/native FILE HASH reads only. Explicit
+    file_providers is a sequence of (exact historical logical path, local file)
+    pairs (or a dictionary); duplicates reject. Only the five HISTORICAL_FILES
+    already declared in the packet's controls/native header may be mapped, and
+    counterpart files must match size/SHA inside explicit provider_roots. Logical
+    input paths/bytes stay unchanged; counterpart provenance is separate. There
+    is no discovery/fallback, import, loading, execution, replay or admission.
     Tests may explicitly bind synthetic ordinary-file packet hashes.
     """
     try:
-        return _prepare(inventory, freeze_path, allowed_roots, expected_inventory_sha256, expected_freeze_sha256)
+        return _prepare(inventory, freeze_path, allowed_roots, expected_inventory_sha256,
+                        expected_freeze_sha256, file_providers, provider_roots)
     except (KeyError, TypeError, IndexError, AttributeError, OSError, StopIteration, json.JSONDecodeError):
         # Never echo arbitrary JSON/private field values or raw parser snippets.
         raise ValueError('malformed, incomplete or inaccessible handoff input') from None
+
+
+def _provider_pair(value):
+    pieces = value.split('=', 1)
+    if len(pieces) != 2 or not all(pieces):
+        raise argparse.ArgumentTypeError('file provider requires LOGICAL=LOCAL')
+    return tuple(pieces)
 
 
 def main():
@@ -526,13 +608,19 @@ def main():
     parser.add_argument('--inventory', type=Path, required=True)
     parser.add_argument('--freeze', type=Path, required=True)
     parser.add_argument('--allow-pin-root', type=Path, action='append', default=[])
+    parser.add_argument('--file-provider', type=_provider_pair, action='append', default=[], metavar='LOGICAL=LOCAL')
+    parser.add_argument('--allow-provider-root', type=Path, action='append', default=[])
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
+    require(len({str(_logical_path(pair[0])) for pair in args.file_provider}) == len(args.file_provider),
+            'duplicate logical CLI file provider')
     output = args.output.absolute()
-    scopes = [args.freeze.parent.resolve(), *(p.resolve() for p in args.allow_pin_root)]
+    scopes = [args.freeze.parent.resolve(), *(p.resolve() for p in args.allow_pin_root),
+              *(p.resolve() for p in args.allow_provider_root)]
     require('..' not in output.parts and not output.is_symlink()
             and not any(output.resolve().is_relative_to(p) for p in scopes), 'output overlaps input scope')
-    report = prepare_handoff(args.inventory, args.freeze, allowed_roots=args.allow_pin_root)
+    report = prepare_handoff(args.inventory, args.freeze, allowed_roots=args.allow_pin_root,
+                             file_providers=args.file_provider, provider_roots=args.allow_provider_root)
     require(output.parent.is_dir(), 'output parent missing')
     with output.open('x') as stream:
         json.dump(report, stream, indent=2, allow_nan=False); stream.write('\n')

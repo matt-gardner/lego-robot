@@ -55,11 +55,11 @@ class Packet:
         refresh(self.packet)
         put(self.inventory, self.packet)
 
-    def prepare(self):
+    def prepare(self, **kwargs):
         self.seal()
         return h.prepare_handoff(self.inventory, self.freeze,
                                  expected_inventory_sha256=h.digest(self.inventory),
-                                 expected_freeze_sha256=h.digest(self.freeze))
+                                 expected_freeze_sha256=h.digest(self.freeze), **kwargs)
 
     def root(self, seed):
         return self.base / f'seed-{seed}'
@@ -432,3 +432,146 @@ def test_module_import_is_stdlib_only_and_does_not_import_native():
         "assert not any(k in sys.modules for k in ('legophys','mujoco','numpy','torch','so101.rust_behavior_validation','so101.rust_behavior_collection'))"],
         capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+# Parent RED proof, incorporated in the existing allocated test file.
+@pytest.mark.parametrize('location', ['freeze', 'journal_prefix', 'disclosure_original', 'disclosure_copy'])
+def test_unknown_pin_metadata_cannot_escape_pointer_only_output(packet, location):
+    marker = 'SYNTHETIC_NONPUBLIC_METADATA_MUST_NOT_BE_EMITTED'
+    if location == 'freeze':
+        target = packet.packet['original_prospective_freeze']
+    elif location == 'journal_prefix':
+        target = packet.entry(120)['immutable_copied_event_prefix']
+    elif location == 'disclosure_original':
+        target = packet.packet['teacher_provenance']['exposure_disclosures'][0]['original']
+    else:
+        target = packet.packet['teacher_provenance']['exposure_disclosures'][0]['immutable_copy']
+    target['unexpected_nonpublic_metadata'] = marker
+    try:
+        plan = packet.prepare()
+    except ValueError:
+        return
+    assert marker not in json.dumps(plan), 'Preparation copied non-allowlisted metadata into its public report'
+
+
+@pytest.mark.parametrize('location', ['header', 'world', 'command', 'provenance', 'source_pin', 'native_pin'])
+def test_other_unknown_metadata_not_copied(packet, location):
+    marker = 'SYNTHETIC_NONPUBLIC_OTHER_METADATA'
+    target = {'header': packet.packet, 'world': packet.entry(120),
+              'command': packet.entry(120)['commands'][0],
+              'provenance': packet.packet['teacher_provenance'],
+              'source_pin': packet.packet['control_sources'][0], 'native_pin': packet.packet['native']}[location]
+    target['unknown_nested'] = {'nonpublic': marker}
+    try:
+        result = packet.prepare()
+    except ValueError:
+        return
+    assert marker not in json.dumps(result)
+
+
+@pytest.fixture
+def provider_packet(packet, tmp_path, monkeypatch):
+    """Five truly absent SYNTHETIC logical files; production allowlist not changed.
+
+    This test-only path profile avoids creating/renaming any real peer checkout.
+    Counterparts are ordinary text/binary fixture bytes, never imported/loaded.
+    """
+    providers = tmp_path / 'providers'; providers.mkdir()
+    missing = tmp_path / 'missing-peer-checkout'
+    pairs = []
+    for item in [*packet.packet['control_sources'], packet.packet['native']]:
+        original = Path(item['path'])
+        actual = put(providers / original.name, original.read_bytes())
+        logical = missing / original.name
+        item['path'] = str(logical)
+        pairs.append((str(logical), str(actual)))
+    monkeypatch.setattr(h, 'HISTORICAL_FILES', frozenset(a for a, _ in pairs))
+    packet.seal()
+    return packet, pairs, providers
+
+
+def test_production_provider_allowlist_exactly_five_files():
+    assert h.HISTORICAL_FILES == frozenset(
+        ['/workspace/lego-data-scale/src/so101/' + name for name in h.CONTROL_NAMES]
+        + ['/workspace/lego-data-scale/.venv/lib/python3.12/site-packages/legophys/_native.cpython-312-aarch64-linux-gnu.so'])
+
+
+def test_missing_logical_files_explicit_exact_providers_work(provider_packet):
+    packet, pairs, providers = provider_packet
+    assert all(not Path(logical).exists() for logical, _ in pairs)
+    before = packet.inventory.read_bytes()
+    result = packet.prepare(file_providers=pairs, provider_roots=[providers])
+    assert packet.inventory.read_bytes() == before
+    provenance = result['file_provider_provenance']
+    assert len(provenance) == 5
+    assert {x['logical_pin']['path'] for x in provenance} == {x[0] for x in pairs}
+    assert {x['verified_counterpart']['path'] for x in provenance} == {x[1] for x in pairs}
+    for item in provenance:
+        assert set(item['logical_pin']) == set(item['verified_counterpart']) == {'path', 'bytes', 'sha256'}
+        assert item['logical_pin']['sha256'] == item['verified_counterpart']['sha256']
+        assert item['method'] == 'ORDINARY_FILE_SIZE_SHA256_ONLY_NO_LOAD'
+    assert result['counts']['events'] == 152 and result['qualified_useful_successes'] == 'UNASSESSED_NOT_COMPUTED'
+    assert result['admitted'] is False and result['training_ready_starts'] == 0
+
+
+def test_missing_logical_files_no_silent_fallback(provider_packet):
+    packet, _, providers = provider_packet
+    with pytest.raises(ValueError):
+        packet.prepare(provider_roots=[providers])
+
+
+@pytest.mark.parametrize('kind', ['wrong_hash', 'wrong_size', 'no_roots', 'escape', 'symlink',
+                                 'counterpart_traversal', 'logical_traversal', 'duplicate',
+                                 'unknown', 'world', 'support', 'unlisted', 'extra_pair_field'])
+def test_provider_rejections(provider_packet, tmp_path, kind):
+    packet, pairs, providers = provider_packet
+    pairs = list(pairs); roots = [providers]
+    logical, actual = pairs[0]; actual = Path(actual)
+    if kind == 'wrong_hash': actual.write_bytes(b'X' * actual.stat().st_size)
+    elif kind == 'wrong_size': actual.write_bytes(actual.read_bytes() + b'extra')
+    elif kind == 'no_roots': roots = []
+    elif kind == 'escape': pairs[0] = (logical, str(put(tmp_path / 'outside-provider.bin', actual.read_bytes())))
+    elif kind == 'symlink':
+        link = providers / 'link'; link.symlink_to(actual); pairs[0] = (logical, str(link))
+    elif kind == 'counterpart_traversal': pairs[0] = (logical, str(providers / '..' / providers.name / actual.name))
+    elif kind == 'logical_traversal': pairs[0] = (str(Path(logical).parent / '..' / Path(logical).parent.name / Path(logical).name), str(actual))
+    elif kind == 'duplicate': pairs.append(pairs[0])
+    elif kind == 'unknown': pairs[0] = (str(packet.base / 'unknown-code.py'), str(actual))
+    elif kind == 'world': pairs[0] = (str(packet.root(120) / 'scene.json'), str(actual))
+    elif kind == 'support': pairs[0] = (str(packet.root(120) / 'current-push-support.json'), str(actual))
+    elif kind == 'unlisted': packet.packet['control_sources'].pop(0)
+    else: pairs[0] = (logical, str(actual), {'unexpected_metadata': 'not permitted'})
+    with pytest.raises(ValueError):
+        packet.prepare(file_providers=pairs, provider_roots=roots)
+
+
+def test_counterpart_changed_during_preparation_fails(provider_packet, monkeypatch):
+    packet, pairs, providers = provider_packet
+    original = h._provenance
+    def corrupt_after_reads(*args, **kwargs):
+        result = original(*args, **kwargs)
+        p = Path(pairs[0][1]); p.write_bytes(b'X' * p.stat().st_size)
+        return result
+    monkeypatch.setattr(h, '_provenance', corrupt_after_reads)
+    with pytest.raises(ValueError, match='input changed'):
+        packet.prepare(file_providers=pairs, provider_roots=[providers])
+
+
+def test_cli_duplicate_provider_rejected_before_preparation(packet, monkeypatch):
+    logical = sorted(h.HISTORICAL_FILES)[0]
+    pair = logical + '=' + str(packet.base / 'native-bytes.bin')
+    monkeypatch.setattr(sys, 'argv', ['adapter', '--inventory', str(packet.inventory), '--freeze', str(packet.freeze),
+        '--file-provider', pair, '--file-provider', pair, '--output', str(packet.base.parent / 'output.json')])
+    def forbidden(*args, **kwargs):
+        raise AssertionError('duplicate CLI mapping reached preparation')
+    monkeypatch.setattr(h, 'prepare_handoff', forbidden)
+    with pytest.raises(ValueError, match='duplicate logical CLI'):
+        h.main()
+
+
+def test_provider_mapping_never_satisfies_geometry_links(provider_packet):
+    packet, pairs, providers = provider_packet
+    pins = h.Pins([packet.base], file_providers=pairs, provider_roots=[providers],
+                  historical_pins=[packet.packet['native'], *packet.packet['control_sources']])
+    with pytest.raises(ValueError, match='geometry'):
+        pins.sha_ref(pairs[0][0], h.digest(pairs[0][1]))
