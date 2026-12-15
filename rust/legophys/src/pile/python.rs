@@ -30,6 +30,8 @@ struct World {
     poses: Vec<Isometry3<f64>>,
     bodies: Vec<Body>,
     cache: BTreeMap<(usize, usize), Pair>,
+    /// 0.6.5 sleeping: consecutive at-rest ticks per body (catalog piles).
+    rest: Vec<u32>,
     settlement: crate::settlement::Monitor,
     #[serde(skip)]
     impulse_observer: crate::impulse_ledger::Observer,
@@ -58,6 +60,7 @@ impl World {
                 inverse_inertia: M::zeros(),
             }],
             cache: BTreeMap::new(),
+            rest: Vec::new(),
             settlement: crate::settlement::Monitor::default(),
             impulse_observer: crate::impulse_ledger::Observer::default(),
         }
@@ -335,6 +338,7 @@ impl World {
                 &mut self.poses,
                 &mut self.bodies,
                 &mut self.cache,
+                &mut self.rest,
                 self.dt,
                 -9810. * V::z(),
                 self.robot
