@@ -116,9 +116,12 @@ class FakeContext:
 
 
 class FakeRuntime:
-    def __init__(self): self.good = True
-    def verify(self):
+    def __init__(self): self.good,self.calls,self.fail_on_rehash_after_render = True,[],None
+    def verify(self,*,rehash_files=True):
         if not self.good: raise RuntimeError("PRIVATE runtime failure payload must not leak998877")
+        self.calls.append(rehash_files)
+        if rehash_files and self.fail_on_rehash_after_render is not None and self.fail_on_rehash_after_render.calls:
+            raise RuntimeError("fake installed file changed")
         return dict(PRIVATE=True,API_names=["fake.render"],files={"fake-provider":"4"*64},scope="MOCK ONLY")
 
 
@@ -191,7 +194,9 @@ def test_fake_end_to_end_package_join_provider_fakeFK_renderer_four_ordered_slot
     assert context.fk_calls == len(renderer.calls) == 4
     assert [frame for _,frame in renderer.calls] == [1,2,3,4]
     assert all(data is context.data for data,_ in renderer.calls)
-    assert context.events == ["fake_FK","fake_verify","fake_render","fake_verify"]*4
+    assert context.events == ["fake_FK","fake_render","fake_verify"]*4
+    # Light pre-use checks, FULL post-render runtime check gating every RGB (#272).
+    assert callback._runtime.calls[1:] == [False,False,True]*4
     public = joined["joined_public_observation"]
     for key in ("joint_positions_rad","joint_velocities_rad_s","previous_commands_rad","command"):
         assert public[key] == supplied["public_actor_payload"][key]
@@ -208,6 +213,14 @@ def test_fake_end_to_end_package_join_provider_fakeFK_renderer_four_ordered_slot
     assert "998877" not in json.dumps(diagnostics)
     assert "body_poses_xyz_wxyz" not in public and "action_targets_rad" not in public
     assert joined["reference_metadata"]["actual_freshness_verified"] is False
+
+
+def test_full_post_render_runtime_check_still_gates_output_when_only_file_rehash_fails():
+    callback,context,renderer,runtime = provider()
+    runtime.fail_on_rehash_after_render = renderer  # Simulated file change between FK and render.
+    with pytest.raises(ProviderError): callback(request())
+    assert len(renderer.calls) == 1 and runtime.calls[-1] is True
+    assert_dead(callback,context)
 
 
 def test_model_static_change_before_callback_is_rejected_by_fake_preapply_guard():
@@ -333,7 +346,10 @@ def test_bad_fake_FK_return_binding_and_pre_render_guard_fail_without_renderer_c
         elif change == "guard_failure": context.model.static = "mutated"
     context.apply_effect = effect
     with pytest.raises(ProviderError): callback(request())
-    assert context.fk_calls == 1 and renderer.calls == []
+    # #272: the redundant pre-render static guard was removed (real FK already
+    # guards after FK). A model change slipped in after FK is caught by the
+    # FULL post-render binding check; the RGB is never returned.
+    assert context.fk_calls == 1 and len(renderer.calls) == (1 if change == "guard_failure" else 0)
     assert_dead(callback,context)
 
 

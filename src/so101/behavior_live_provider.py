@@ -77,7 +77,8 @@ class _RuntimePin:
         if type(threads) is not int or threads != self._threads:
             raise ProviderError("CPU runtime thread setting mismatch")
 
-    def verify(self):
+    def verify(self,*,rehash_files=True):
+        """Full check; rehash_files=False keeps API/module/state checks only (cheap)."""
         for name,getter in self._getters.items():
             if getter() is not self._handles[name]: raise ProviderError("Runtime API replaced")
         for record in self._modules.values():
@@ -86,6 +87,8 @@ class _RuntimePin:
                     or tuple(getattr(module,"__path__",()) or ()) != record["path"]):
                 raise ProviderError("Runtime module version/locator changed")
         self._check_state()
+        if not rehash_files:
+            return None
         for path,sha in self._files.items():
             if hashlib.sha256(Path(path).read_bytes()).hexdigest() != sha:
                 raise ProviderError("Runtime source/binary file changed")
@@ -165,7 +168,7 @@ class BehaviorLiveProvider:
                 pass  # Context must remain poisoned; never recover/retry or expose backend text.
         raise ProviderError("CPU provider permanently unusable; private failure recorded") from None
 
-    def _check_owned(self):
+    def _check_owned(self,full=True):
         if self._context is not self._owned_context or self._renderer is not self._owned_renderer:
             raise ProviderError("Provider object substitution")
         if self._context.model is not self._model or self._context.data is not self._data or self._renderer.model is not self._model:
@@ -182,7 +185,7 @@ class BehaviorLiveProvider:
         for (kind,name),key in self._methods.items():
             obj = {"context":self._context,"renderer":self._renderer,"runtime":self._runtime}[kind]
             if not _same_callable(getattr(obj,name),key): raise ProviderError("Provider callable replaced")
-        return self._runtime.verify()
+        return self._runtime.verify() if full else self._runtime.verify(rehash_files=False)
 
     def _request(self,request):
         _keys(request,frozenset(("state","identity")),"exact callback request")
@@ -211,7 +214,10 @@ class BehaviorLiveProvider:
             identity = self._request(request)
             original = _sha(request)
             phase = "runtime"
-            self._check_owned()
+            # Pre-use checks are LIGHT (no installed-file rehash). Every RGB is still
+            # gated by the FULL post-render binding + runtime checks below, so no
+            # output is returned without full verification (#272 latency change).
+            self._check_owned(full=False)
             state = deepcopy(request["state"])
             phase = "binding"
             self._fk_attempts += 1
@@ -221,9 +227,10 @@ class BehaviorLiveProvider:
             _same(binding["source_content_identity"],self._source,"returned FK source")
             if binding["recorded_fullstate_canonical_sha256"] != identity["state_canonical_sha256"]:
                 raise ProviderError("Returned FK recorded-state identity mismatch")
-            self._context.verify_private_binding(binding)
+            # apply_portable_state already ran its full post-FK static guard; nothing
+            # but in-memory checks ran since, so a second pre-render guard is redundant.
             phase = "runtime"
-            self._check_owned()
+            self._check_owned(full=False)
             phase = "render"
             self._render_attempts += 1
             rgb = self._renderer.render(self._data,identity["source_row"])
