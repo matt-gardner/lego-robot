@@ -955,6 +955,9 @@ def _generation_scene(seed, parts=30, settle=10.0):
 
 for _s in (3, 4, 6):
     SCENES[f"generation_v22_s{_s}_30parts"] = (_generation_scene(_s), ("generation", "pile"))
+# Unbiased sample: fixed rule = seeds 1000..1007, NOT selected for discrimination.
+for _s in range(1000, 1008):
+    SCENES[f"generation_sample_v22_s{_s}"] = (_generation_scene(_s), ("generation", "generation_sample", "pile"))
 
 
 def _overlap_scenes():
