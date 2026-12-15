@@ -35,12 +35,21 @@ with open(out, 'a') as f:
             w = sc.build()
             P0 = np.array(w.poses())[:, :3]
             mx = np.zeros(len(P0)); vmax = 0.0; t0 = time.time()
-            for _ in range(int(S / DT) // 25):
+            n = int(S / DT) // 25
+            P1 = None; mx2 = np.zeros(len(P0))
+            for k in range(n):
                 w.step(25)
-                mx = np.maximum(mx, np.linalg.norm(np.array(w.poses())[:, :3] - P0, axis=1))
+                P = np.array(w.poses())[:, :3]
+                mx = np.maximum(mx, np.linalg.norm(P - P0, axis=1))
+                if k + 1 == n // 2:
+                    P1 = P
+                elif P1 is not None:
+                    mx2 = np.maximum(mx2, np.linalg.norm(P - P1, axis=1))
                 vmax = max(vmax, float(np.linalg.norm(np.array(w.velocities())[:, :3], axis=1).max()))
             idx = c['body'] - 1
             row = dict(pile=c['pile'], source=c['source'], body=c['body'], L=float(mx[idx] * 1e3),
+                       L2=float(mx2[idx] * 1e3), max2_mm=float(mx2.max() * 1e3), median2_mm=float(np.median(mx2) * 1e3),
+                       movers2_0p1=int((mx2 > 1e-4).sum()),
                        max_mm=float(mx.max() * 1e3), median_mm=float(np.median(mx) * 1e3),
                        movers_0p1=int((mx > 1e-4).sum()), vmax=vmax, wall=time.time() - t0, n=len(P0))
         except Exception as e:
