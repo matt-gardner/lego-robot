@@ -242,8 +242,6 @@ pub fn step_with(p: Params, bodies: &mut [Body], contacts: &mut [Contact], separ
         // Rolling resistance only in the stabilization pass: in the biased
         // pass it resists the spin the position bias uses to correct tilt,
         // and stack_10 drifted 0.054 mm (0.009 here; tube/bar/cylinder pass).
-        // Bounds follow this substep's normal loads (see rolling::rebound).
-        crate::rolling::rebound(rolling, contacts);
         crate::rolling::sweep(rolling, bodies);
     }
     write_back(contacts, &rows);
