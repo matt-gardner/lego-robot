@@ -1137,6 +1137,23 @@ fn advance_scene(
     // isolated pair receives its former push target, now shared between
     // translation and rotation at the deepest witness (generalized mass), so
     // a tilt is corrected instead of re-penetrating at alternate corners.
+    // F4 (b): order solver rows bottom-up along the load path (static table
+    // rows first, then by contact height) so one Gauss-Seidel sweep carries
+    // weight downward to the support. Catalog scenes only; rows themselves,
+    // budgets and tolerances are unchanged.
+    if speculative && contacts.len() > 1 {
+        let mut order: Vec<usize> = (0..contacts.len()).collect();
+        let key = |c: &Contact| {
+            let p = poses[c.pair[0]] * geometry.center(c.pair[0]) + c.arms[0];
+            (c.pair[0] != 0, p.z)
+        };
+        order.sort_by(|&i, &j| {
+            let (a, b) = (key(&contacts[i]), key(&contacts[j]));
+            a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+        });
+        contacts = order.iter().map(|&i| contacts[i].clone()).collect();
+        slots = order.iter().map(|&i| slots[i]).collect();
+    }
     let mut turns = vec![V::zeros(); poses.len()];
     if !projections.is_empty() {
         let coms: Vec<_> = (0..poses.len()).map(|i| poses[i] * geometry.center(i)).collect();
@@ -1290,7 +1307,16 @@ fn advance_scene(
                 audit_pair("warm", step, a, b, &pair.manifolds);
             }
         }
-        let limit = if HOLD_PROBE.with(|s| s.get()) { 96 } else { 24 };
+        let limit = if HOLD_PROBE.with(|s| s.get()) {
+            96
+        } else if speculative {
+            // F4 (a), coordinator-approved: catalog piles keep the 1e-6
+            // residual stop but may iterate past 24 when load paths have
+            // not converged (never fewer than before).
+            std::env::var("LEGOPHYS_MEASURE_CATALOG_ITERS").ok().and_then(|s| s.parse().ok()).unwrap_or(256)
+        } else {
+            24
+        };
         // 0.6.5 rolling resistance: catalog piles only, one hook. Scenes
         // without catalog parts or loaded rows keep the exact prior call.
         let mut rolling = if geometry.parts.is_empty() {
