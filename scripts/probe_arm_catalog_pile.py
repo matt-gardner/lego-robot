@@ -156,6 +156,8 @@ def main(pile_dir, out_dir):
         s = w.settlement(criterion="path")
         cont = w.current_contacts()
         report["dt_s"] = w.dt
+        if not abs(w.time - 2.0) < w.dt:
+            raise AssertionError(f"phase A ran {w.time} s, expected 2.0 s at dt={w.dt}")
         report["phase_a_hold"] = {"duration_s": w.time, "pile_drift_m": pile_drift(), "settled": bool(s["settled"]), "finite": bool(s["finite"]),
             "deepest_overlap_mm": max([-g for _, _, g in cont], default=0.) * 1e3,
             "arm_contacts": len(w.current_arm_contacts()), "passed": bool(s["settled"] and pile_drift() < 1e-4)}
@@ -166,6 +168,7 @@ def main(pile_dir, out_dir):
         for target in motion:
             w.control(target.tolist())
             chunk = round(.1 / w.dt)
+            assert abs(chunk * w.dt - .1) < 1e-12, "dt does not divide 0.1 s"
             for _ in range(15):  # 15 x 0.1 s = 1.5 s per target
                 w.step(chunk)
                 contacts_seen += len(w.current_arm_contacts())

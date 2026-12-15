@@ -144,7 +144,11 @@ def train(data, *, steps=400, seed=0, lr=1e-3):
                 "per_phrase_mae_rad": {ph: {"model": float(np.abs(pred[m] - Ye[m]).mean()),
                                             "repeat_last_command": float(np.abs(repeat_cmd[m] - Ye[m]).mean())}
                                        for ph in PHRASES if (m := np.array([r[2] == ph for r in rows])).any()}}
+    weights = {f"w{i}": layer.weight.detach().numpy().copy() for i, layer in enumerate(model) if hasattr(layer, "weight")}
+    weights |= {f"b{i}": layer.bias.detach().numpy().copy() for i, layer in enumerate(model) if hasattr(layer, "bias")}
+    weights |= {"mx": mx, "sx": sx, "my": my, "sy": sy}
     return {"label": LABEL, "steps": steps, "seed": seed, "lr": lr, "feature_dim": int(X.shape[1]),
+            "_weights": weights,
             "curve": curve, "train_eval": evaluate(data["train"]), "heldout_eval": evaluate(data["validation"]),
             "heldout_coverage_note": "Original splits: held-out = ONE view trajectory only (seed-103). "
                                      "No held-out grasp/place/push."}
