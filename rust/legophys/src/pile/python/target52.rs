@@ -12,6 +12,8 @@ mod continuation_view;
 #[cfg(all(test, feature="python"))]
 mod continuation_evidence;
 #[cfg(all(test, feature="python"))]
+mod continuation_control;
+#[cfg(all(test, feature="python"))]
 mod continuation_pure;
 #[cfg(all(test, feature="python"))]
 mod live_restore;

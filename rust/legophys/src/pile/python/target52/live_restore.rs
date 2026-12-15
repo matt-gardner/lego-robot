@@ -1,8 +1,9 @@
 //! FUTURE IGNORED physical harness. CURRENT allocation is BUILD/PURE ONLY.
 //! No invocation until a separately selected parent commission. No candidates.
 use super::*;
-use super::continuation_view::{Encoder,first_difference,fingerprint};
+use super::continuation_view::{Encoder,fingerprint};
 use super::continuation_evidence::{Evidence,delta_size};
+use super::continuation_control::{compare_then_record,guarded,terminal_phases,recover_cases,recovery_summary};
 use serde::Serialize;
 use serde_json::{json,Value};
 use std::io;
@@ -82,18 +83,26 @@ fn public_record(c:&Case,e:&mut Evidence)->io::Result<()>{
     header.extend_from_slice(&c.observer_id.to_le_bytes());header.extend_from_slice(&(c.encoder.observations().len()as u64).to_le_bytes());
     e.append_parts(&format!("{}-public-observations.rawbits",c.label),&[&header,c.encoder.observations()])
 }
+fn terminal_case(c:&mut Case,e:&mut Evidence,reason:&Value)->Value{
+    // These are read-only attempts, including on lagging controls. Never step.
+    let label=format!("terminal-{}-suffix{}",c.label,c.suffix_steps);
+    let (encode_error,captured)=terminal_phases(&mut (&mut *c,&mut *e),|(c,_)|c.encode(),
+        |(c,e)|capture(&c.world,&label,e,true).map(|_|()));
+    let capture_error=captured.err();
+    let view_error=guarded(||{if encode_error.is_some(){return Err(err("view not emitted: encoder did not capture actual current state"));}
+        e.bytes(&format!("{label}.view"),c.encoder.bytes(),true)}).err();
+    let order_error=guarded(||{if encode_error.is_some(){return Err(err("order not emitted: encoder did not capture actual current state"));}
+        e.bytes(&format!("{label}.order"),c.encoder.order_bytes(),true)}).err();
+    let (record,record_error)=match guarded(||Ok(c.record())){Ok(v)=>(v,None),Err(f)=>(json!({"case":c.label,"suffix_steps_completed":c.suffix_steps}),Some(f))};
+    json!({"record":record,"record_error":record_error,"encode_error":encode_error,"capture_error":capture_error,
+        "view_error":view_error,"order_error":order_error,"terminal_and_first_divergence_same_saved_state":reason["kind"]!="COMPLETED"})
+}
 fn terminal(cases:&mut[Case],e:&mut Evidence,reason:&Value)->Vec<Value>{
-    let mut records=Vec::new();
-    for c in cases{
-        // Read-only encode may be repeated for a lagging control, never World.step.
-        let encode_error=c.encode().err().map(|x|x.to_string());
-        let label=format!("terminal-{}-suffix{}",c.label,c.suffix_steps);
-        let capture_error=capture(&c.world,&label,e,true).err().map(|x|x.to_string());
-        let view_error=if encode_error.is_none(){e.bytes(&format!("{label}.view"),c.encoder.bytes(),true).err().map(|x|x.to_string())}else{Some("view not emitted: encoder did not capture actual current state".into())};
-        let order_error=if encode_error.is_none(){e.bytes(&format!("{label}.order"),c.encoder.order_bytes(),true).err().map(|x|x.to_string())}else{Some("order not emitted: encoder did not capture actual current state".into())};
-        records.push(json!({"record":c.record(),"encode_error":encode_error,"capture_error":capture_error,
-            "view_error":view_error,"order_error":order_error,"terminal_and_first_divergence_same_saved_state":reason["kind"]!="COMPLETED"}));
-    }records
+    // Shared opaque-callback recovery helper catches whole-case unwinds and
+    // continues later cases; no retries of a failed case/phase or native step.
+    let results=recover_cases(cases,|c|Ok(terminal_case(c,e,reason)));
+    results.into_iter().zip(cases.iter()).map(|(result,c)|match result{
+        Ok(v)=>v,Err(f)=>json!({"case":c.label,"suffix_steps_completed":c.suffix_steps,"terminal_case_error":f})}).collect()
 }
 fn routine_round(cases:&[Case],round:usize,e:&mut Evidence)->io::Result<()>{
     let line=serde_json::to_vec(&json!({"round":round,"exact_comparisons_passed":true,
@@ -119,21 +128,37 @@ fn run(e:&mut Evidence,p:&mut Progress)->io::Result<Value>{
     p.cases.push(Case::new("B",first_b,encoders.next().unwrap()));let b_bytes=capture(&p.cases[2].world,"initial-B",e,false)?;
     let start_z=p.start_z.unwrap();let cases=&mut p.cases;
     let mut reason=json!({"kind":"COMPLETED"});let mut mismatch=false;let mut completed=0usize;
-    for c in cases.iter_mut(){c.encode()?;public_record(c,e)?;}
-    if a_bytes!=b_bytes{reason=json!({"kind":"INITIAL_A_B_RAW_MISMATCH","no_recloning":true});}
-    if reason["kind"]=="COMPLETED"{
-        for i in [1,2]{if let Some(offset)=first_difference(cases[0].encoder.bytes(),cases[i].encoder.bytes()){
-            reason=json!({"kind":"INITIAL_CAPTURED_PHYSICS_DIFFERENCE","case":cases[i].label,"first_typed_byte_offset":offset});mismatch=true;break;}}
+    let mut telemetry_errors=Vec::new();
+    // Initial boundaries use the same compare-before-IO policy. Construction,
+    // raw captures and the two once-only restores above remain unchanged.
+    for i in 0..cases.len(){
+        if let Err(error)=cases[i].encode(){reason=json!({"kind":"INITIAL_CONTROL_RESOURCE_OR_PROTOCOL_ERROR","case":cases[i].label,"error":error.to_string()});break;}
+        let inspected=compare_then_record(if i==0{None}else{Some(cases[0].encoder.bytes())},cases[i].encoder.bytes(),||public_record(&cases[i],e));
+        let stop=inspected.stop();
+        if let Some(offset)=inspected.difference{reason=json!({"kind":"INITIAL_CAPTURED_PHYSICS_DIFFERENCE","case":cases[i].label,"first_typed_byte_offset":offset});mismatch=true;}
+        if let Some(failure)=inspected.telemetry_failure{
+            telemetry_errors.push(json!({"case":cases[i].label,"boundary":"INITIAL","failure":failure}));
+            if !mismatch{reason=json!({"kind":"EVIDENCE_RESOURCE_OR_IO_ERROR","case":cases[i].label,"boundary":"INITIAL"});}
+        }
+        if stop{break;}
     }
+    if reason["kind"]=="COMPLETED"&&a_bytes!=b_bytes{reason=json!({"kind":"INITIAL_A_B_RAW_MISMATCH","no_recloning":true});}
     if reason["kind"]=="COMPLETED"{
         routine_round(cases,0,e)?;for c in cases.iter_mut(){c.encoder.commit();}
         'rounds:for round in 1..=3720{
             for i in 0..3{
                 if let Err(error)=cases[i].step(){reason=json!({"kind":"CONTROL_RESOURCE_OR_PROTOCOL_ERROR","case":cases[i].label,"round":round,"error":error.to_string()});break 'rounds;}
-                if let Err(error)=public_record(&cases[i],e){reason=json!({"kind":"EVIDENCE_RESOURCE_OR_IO_ERROR","case":cases[i].label,"round":round,"error":error.to_string()});break 'rounds;}
-                if i>0{if let Some(offset)=first_difference(cases[0].encoder.bytes(),cases[i].encoder.bytes()){
+                let inspected=compare_then_record(if i==0{None}else{Some(cases[0].encoder.bytes())},cases[i].encoder.bytes(),||public_record(&cases[i],e));
+                let stop=inspected.stop();
+                if let Some(offset)=inspected.difference{
                     reason=json!({"kind":"CAPTURED_PHYSICS_EVOLUTION_DIFFERENCE","case":cases[i].label,"round":round,
-                        "first_typed_byte_offset":offset,"other_controls_not_advanced_to_align":true});mismatch=true;break 'rounds;}}
+                        "first_typed_byte_offset":offset,"other_controls_not_advanced_to_align":true});mismatch=true;
+                }
+                if let Some(failure)=inspected.telemetry_failure{
+                    telemetry_errors.push(json!({"case":cases[i].label,"round":round,"failure":failure}));
+                    if !mismatch{reason=json!({"kind":"EVIDENCE_RESOURCE_OR_IO_ERROR","case":cases[i].label,"round":round});}
+                }
+                if stop{break 'rounds;}
             }
             if let Err(error)=routine_round(cases,round,e){reason=json!({"kind":"EVIDENCE_RESOURCE_OR_IO_ERROR","round":round,"error":error.to_string()});break;}
             completed=round;for c in cases.iter_mut(){c.encoder.commit();}
@@ -149,7 +174,7 @@ fn run(e:&mut Evidence,p:&mut Progress)->io::Result<Value>{
     }).collect::<Vec<_>>();
     let complete=completed==3720&&reason["kind"]=="COMPLETED";
     let reproduced=complete&&controls.iter().all(|v|v["original05_expected_slip_exact"]==true);
-    Ok(json!({"schema":"original05-live-first-restore-control-result-v1","reason":reason,
+    Ok(json!({"schema":"original05-live-first-restore-control-result-v2","reason":reason,"independent_telemetry_errors":telemetry_errors,
         "initial_A_B_raw_equal":initial_ab_raw_equal,"initial_prefix_tick":prefix_tick,"prefix_ticks":1280,"prefix_count":1,
         "continuation_rounds_recorded":completed,"actual_continuation_steps":cases.iter().map(|c|c.suffix_steps).sum::<usize>(),
         "actual_total_world_ticks":1280+cases.iter().map(|c|c.suffix_steps).sum::<usize>(),
@@ -184,18 +209,36 @@ fn original05_live_first_restore_controls(){
     let mut result=match caught{Ok(Ok(v))=>v,Ok(Err(error))=>json!({"status":"INCOMPLETE_RESOURCE_CAPTURE_OR_PROTOCOL","error":error.to_string(),"no_replacement_prefix":true}),
         Err(_)=>json!({"status":"INCOMPLETE_NATIVE_OR_CAPTURE_PANIC","no_replacement_prefix":true})};
     let reason=result.get("reason").cloned().unwrap_or_else(||json!({"kind":"INCOMPLETE"}));
-    let terminal_records=terminal(&mut progress.cases,&mut e,&reason);
-    let complete_capture=progress.cases.len()==3&&terminal_records.iter().all(|v|["encode_error","capture_error","view_error","order_error"].iter().all(|k|v[*k].is_null()));
+    // A small best-effort summary is attempted BEFORE risky terminal work.
+    // Existing mismatch and run/telemetry errors are copied, never replaced by
+    // later recovery failures. All writes still share the unchanged 8GiB cap.
+    let recovery_core=recovery_summary(&result,progress.cases.iter().map(|c|json!({"case":c.label,"suffix_steps_completed":c.suffix_steps,
+        "tick":c.world.tick,"robot_step":c.world.robot_step,"partial_native_tick_possible":c.last_native_attempt_panicked})).collect());
+    let emergency_summary_error=guarded(||e.final_json("run-emergency-summary.json",&recovery_core)).err();
+    let (terminal_records,terminal_recovery_error)=match guarded(||Ok(terminal(&mut progress.cases,&mut e,&reason))){
+        Ok(v)=>(v,None),Err(f)=>(Vec::new(),Some(f))};
+    let complete_capture=progress.cases.len()==3&&terminal_records.len()==3&&terminal_recovery_error.is_none()
+        &&terminal_records.iter().all(|v|v.get("record").is_some()&&["terminal_case_error","record_error","encode_error","capture_error","view_error","order_error"].iter().all(|k|v[*k].is_null()));
     let prefix_ticks=if progress.prefix_complete{1280}else{progress.cases.first().zip(progress.prefix_start_tick).map_or(0,|(c,start)|c.world.tick.saturating_sub(start).min(1280)as usize)};
     result["progress_even_on_early_error"]=json!({"construction_attempted":progress.construction_attempted,
         "prefix_complete":progress.prefix_complete,"actual_completed_prefix_ticks":prefix_ticks,"restore_attempts":progress.restore_attempts,
-        "constructed_cases":progress.cases.iter().map(|c|c.record()).collect::<Vec<_>>(),
+        "constructed_cases":progress.cases.iter().map(|c|match guarded(||Ok(c.record())){Ok(v)=>v,Err(f)=>json!({"case":c.label,"suffix_steps_completed":c.suffix_steps,"record_error":f})}).collect::<Vec<_>>(),
         "completed_total_world_ticks":prefix_ticks+progress.cases.iter().map(|c|c.suffix_steps).sum::<usize>(),
         "partial_native_tick_possible":!progress.prefix_complete||progress.cases.iter().any(|c|c.last_native_attempt_panicked)});
     result["terminal_and_first_divergence_records"]=json!(terminal_records);result["capture_complete"]=json!(complete_capture);
+    result["terminal_recovery_error"]=json!(terminal_recovery_error);result["emergency_summary_error"]=json!(emergency_summary_error);
     result["reserved_evidence_bytes_after_captures"]=json!(e.budget.used);
-    if !complete_capture{result["captured_evolution_H_held_for_full_population"]=json!(false);}
-    e.final_json("result.json",&result).unwrap();println!("ORIGINAL05_LIVE_RESTORE {result}");
-    assert!(result["captured_evolution_H_held_for_full_population"]==true&&result["original05_control_reproduced"]==true,
+    if !complete_capture||emergency_summary_error.is_some(){result["captured_evolution_H_held_for_full_population"]=json!(false);}
+    let final_result_error=guarded(||e.final_json("result.json",&result)).err();
+    if final_result_error.is_some(){
+        result["captured_evolution_H_held_for_full_population"]=json!(false);
+        let fallback=json!({"prior_run_summary":recovery_core,"terminal_capture_complete":complete_capture,
+            "terminal_recovery_error":result["terminal_recovery_error"],"emergency_summary_error":result["emergency_summary_error"],
+            "final_result_error":final_result_error,"captured_evolution_H_held_for_full_population":false});
+        let fallback_error=guarded(||e.final_json("emergency-result.json",&fallback)).err();
+        eprintln!("ORIGINAL05_RECOVERY final_error={final_result_error:?} fallback_error={fallback_error:?}");
+    }
+    println!("ORIGINAL05_LIVE_RESTORE {result}");
+    assert!(final_result_error.is_none()&&result["captured_evolution_H_held_for_full_population"]==true&&result["original05_control_reproduced"]==true,
         "identity/control H failed or incomplete; retain all evidence, no rerun");
 }
