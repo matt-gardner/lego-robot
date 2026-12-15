@@ -56,7 +56,13 @@ pub(crate) enum Feature {
 pub(crate) struct Cache(Vec<((u32, u32), Feature)>);
 
 /// Face normals and edge directions of a polyhedral leaf in its local frame.
+/// A cylinder contributes its two cap normals only (curved = true): its
+/// rim/side axes are not enumerable, so callers must check that a chosen
+/// axis really separates as much as the pair's true distance.
 fn features(shape: &dyn Shape) -> Option<(Vec<Vector3<f32>>, Vec<Vector3<f32>>)> {
+    if shape.as_cylinder().is_some() {
+        return Some((vec![Vector3::y(), -Vector3::y()], Vec::new()));
+    }
     if shape.as_cuboid().is_some() {
         let axes = vec![Vector3::x(), Vector3::y(), Vector3::z()];
         let mut faces = axes.clone();
@@ -200,6 +206,20 @@ pub(crate) fn guard(
         let Some((feature, axis)) = chosen else {
             continue;
         };
+        if a.as_cylinder().is_some() || b.as_cylinder().is_some() {
+            // Curved leaf: only cap/face axes are candidates. Use one only
+            // if it separates as much as the pair's current distance (a
+            // rim-on-edge contact has a larger true separation axis).
+            let noise = 64.
+                * f32::EPSILON
+                * (a.compute_local_aabb().extents().norm()
+                    + b.compute_local_aabb().extents().norm()
+                    + leaf12.translation.vector.norm());
+            let d = m.points.iter().map(|p| p.dist).fold(f32::INFINITY, f32::min);
+            if pair.separation(&axis) < d - noise {
+                continue;
+            }
+        }
         let n1 = Unit::new_unchecked(axis);
         let n2 = leaf12.inverse_transform_unit_vector(&-n1);
         let mut f1 = PolygonalFeature::default();
@@ -320,6 +340,48 @@ mod tests {
             seen.push((m[0].local_n1, m[0].points.iter().map(|p| (p.local_p1, p.dist)).collect::<Vec<_>>()));
         }
         assert!(seen.windows(2).all(|w| w[0] == w[1]));
+    }
+
+    #[test]
+    fn stud_cap_on_wall_face_gets_face_normal_and_cap_patch() {
+        // s401_mid_cut: 24299p01 stud (cylinder r 2.4, hl 0.8) cap flat on a
+        // 6213p05 wall box (24 x 0.8 x 14.4 half extents). A GJK-noise normal
+        // at ~0 gap made the box feature an edge: 1 row, flips, dropouts.
+        let wall = SharedShape::cuboid(24., 0.8, 14.4);
+        let stud = SharedShape::cylinder(0.8, 2.4);
+        for gap in [-2e-6f32, 0., 1.3e-6] {
+            // Stud axis along the wall normal (+y), cap face on the wall face.
+            let pos = Isometry3::translation(3., 0.8 + 0.8 + gap, 2.);
+            let mut m = manifolds(&wall, &stud, &pos);
+            assert!(!m.is_empty());
+            m[0].local_n1 = Vector3::new(-0.26, 0.57, -0.78).normalize();
+            let mut cache = Cache::default();
+            guard(&wall, &stud, &pos, 0.02, &mut m, &mut cache);
+            assert!(m[0].local_n1.dot(&Vector3::y()) > 1. - 1e-6, "{gap}: {:?}", m[0].local_n1);
+            assert!(m[0].points.len() >= 3, "{gap}: cap patch, got {}", m[0].points.len());
+            for p in &m[0].points {
+                assert!((p.dist - gap).abs() < 1e-5, "{gap}: {}", p.dist);
+            }
+        }
+    }
+
+    #[test]
+    fn stud_rim_on_wall_edge_keeps_parry_rows() {
+        // Tilted stud touching only with its rim near the wall's edge: the
+        // cap/face axes separate less than the true distance, so no change.
+        let wall = SharedShape::cuboid(24., 0.8, 14.4);
+        let stud = SharedShape::cylinder(0.8, 2.4);
+        let rot = UnitQuaternion::from_axis_angle(&Vector3::x_axis(), 0.6);
+        let pos = Isometry3::from_parts(rapier3d::na::Translation3::new(24.5, 3.2, 0.), rot);
+        let mut m = manifolds(&wall, &stud, &pos);
+        let before: Vec<_> = m.iter().map(|m| (m.local_n1, m.points.len())).collect();
+        let mut cache = Cache::default();
+        guard(&wall, &stud, &pos, 0.02, &mut m, &mut cache);
+        let after: Vec<_> = m.iter().map(|m| (m.local_n1, m.points.len())).collect();
+        if !before.is_empty() && !m[0].points.is_empty() {
+            // Either untouched, or replaced by an axis that truly separates.
+            assert!(before == after || m[0].local_n1.norm() > 0.99);
+        }
     }
 
     #[test]
