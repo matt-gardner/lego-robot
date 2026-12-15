@@ -93,6 +93,21 @@ struct Pair {
     /// Whether cached witnesses came from the explicit static-face producer.
     static_face_rows: bool,
 }
+/// Curved convex leaves whose support point moves continuously with rotation.
+fn rolls(shape: &SharedShape) -> bool {
+    use rapier3d::parry::shape::ShapeType::*;
+    let curved = |s: &dyn rapier3d::parry::shape::Shape| {
+        matches!(
+            s.shape_type(),
+            Cylinder | Cone | Capsule | RoundCylinder | RoundCone | RoundCuboid | RoundConvexPolyhedron
+        )
+    };
+    match shape.as_compound() {
+        Some(c) => c.shapes().iter().any(|(_, s)| curved(s.as_ref())),
+        None => curved(shape.as_ref()),
+    }
+}
+
 impl Pair {
     fn update(
         &mut self,
@@ -103,7 +118,7 @@ impl Pair {
         static_face_eligible: bool,
         prepared: Option<&crate::cold_static::GeometryCache>,
     ) {
-        self.update_with(first, second, relative, legacy_relative, static_face_eligible, prepared, 0.02)
+        self.update_with(first, second, relative, legacy_relative, static_face_eligible, prepared, 0.02, false)
     }
     /// F2: `prediction` exceeds 0.02 only when the pair can close by more
     /// than that in one step; the general narrow phase then reports
@@ -118,6 +133,7 @@ impl Pair {
         static_face_eligible: bool,
         prepared: Option<&crate::cold_static::GeometryCache>,
         prediction: f32,
+        catalog: bool,
     ) {
         if static_face_eligible {
             let old = if self.static_face_rows {
@@ -140,6 +156,17 @@ impl Pair {
             self.manifolds.clear();
             self.workspace = None;
             self.static_face_rows = false;
+        }
+        if catalog && (rolls(first) || rolls(second)) {
+            // F1: parry reuses cached witnesses while the relative rotation is
+            // under 1 degree. On a curved support the stale body-fixed witness
+            // trails the true support point by up to r*1deg, so the normal load
+            // applies a rolling torque that injects energy. Force regeneration
+            // (failing parry's normal-coherence test) while keeping the old
+            // points for its feature-id warm-start transfer.
+            for m in &mut self.manifolds {
+                m.local_n2 = m.local_n1;
+            }
         }
         let _parry = crate::narrow_profile::Span::new(5);
         DefaultQueryDispatcher
@@ -222,6 +249,33 @@ mod checks {
             assert!(drift < 0.01 && depth < 0.01);
         }
     }
+    #[test]
+    fn rolling_cylinder_witness_stays_under_axis() {
+        // F1: a lying cylinder (r 7.6 mm) rolled 0.5 deg about its axis must
+        // keep its catalog witnesses below the axis, not at the stale
+        // body-fixed point r*0.5deg (66 um) behind it.
+        let table = SharedShape::cuboid(100., 100., 10.);
+        let shape = SharedShape::cylinder(16.4, 7.6);
+        // parry cylinders have their axis along y, which lies horizontal.
+        let lying = UnitQuaternion::<f32>::identity();
+        for (catalog, stale) in [(true, false), (false, true)] {
+            let mut pair = Pair::default();
+            let mut pose = Isometry3::from_parts(rapier3d::na::Translation3::new(0., 0., 17.599), lying.cast());
+            pair.update_with(&table, &shape, &pose, &pose.cast(), false, None, 0.02, catalog);
+            let roll = UnitQuaternion::from_scaled_axis(Vector3::y() * 0.5f64.to_radians());
+            pose.rotation = roll * pose.rotation;
+            pose.translation.x += 7.6 * 0.5f64.to_radians();
+            pair.update_with(&table, &shape, &pose, &pose.cast(), false, None, 0.02, catalog);
+            let worst = pair
+                .manifolds
+                .iter()
+                .flat_map(|m| m.points.iter().map(move |p| (m.subshape_pos1.unwrap_or_default() * p.local_p1).x))
+                .map(|x| (f64::from(x) - pose.translation.x).abs())
+                .fold(0., f64::max);
+            assert_eq!(worst > 0.03, stale, "catalog={catalog} lag {worst} mm");
+        }
+    }
+
     #[test]
     fn producer_switch_invalidates_foreign_warm_rows() {
         let table = SharedShape::cuboid(100., 100., 10.);
@@ -916,6 +970,7 @@ fn advance_scene(
                 a == 0 && !geometry.parts.is_empty(),
                 geometry.prepared(b),
                 prediction,
+                speculative,
             );
             if !pair.static_face_rows
                 && (robot.as_ref().is_some_and(|(r, _)| !r.legacy)
