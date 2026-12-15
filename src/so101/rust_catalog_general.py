@@ -1825,6 +1825,8 @@ def fidelity(shapes, source_tris, density=5e7, tol=3.5e-4, detail=0):
         return {'source_far': [(src[i]*1e3).round(2).tolist()+[round(d1[i]*1e3, 2)] for i in o1],
                 'shapes_far': [(out[i]*1e3).round(2).tolist()+[round(d2[i]*1e3, 2)] for i in o2] if len(out) else []}
     return {'source_to_shapes_max_mm': float(d1.max()*1e3), 'source_to_shapes_p99_mm': float(np.percentile(d1, 99)*1e3),
+            'source_to_shapes_p95_mm': float(np.percentile(d1, 95)*1e3),
+            'shapes_to_source_p95_mm': float(np.percentile(d2, 95)*1e3),
             'shapes_to_source_max_mm': float(d2.max()*1e3), 'shapes_to_source_p99_mm': float(np.percentile(d2, 99)*1e3),
             'internal_source_face_samples_ignored': internal, 'sampling_spacing_mm': 1e3/math.sqrt(density)}
 
