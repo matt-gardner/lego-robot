@@ -10,6 +10,7 @@ mod narrow_profile;
 mod impulse_ledger;
 pub mod pile;
 mod rolling;
+mod islands;
 mod witness;
 pub mod settlement;
 mod static_manifold;
@@ -183,10 +184,13 @@ fn solve_with(
         }
     }
     let mut residual = f64::INFINITY;
+    let mut diag = (0usize, 0f64);
     for _ in 0..limit {
+        diag.0 += 1;
         #[cfg(all(test, feature="python"))]
         stage::record(stage::Event::SweepBegin,||());
         residual = extra(b);
+        diag.1 = residual;
         for (c, (k, m, t)) in contacts.iter_mut().zip(&factors) {
             let [a, d] = c.pair;
             let [r, s] = c.arms;
@@ -216,6 +220,11 @@ fn solve_with(
         }
     }
     let returned_update_norm=residual.sqrt();
+    if std::env::var_os("LEGOPHYS_PERF_DIAG").is_some() && contacts.len() > 20 {
+        // TEMP diagnostic, never shipped.
+        let worst = contacts.iter().map(|c| c.normal.dot(&c.impulse)).fold(0f64, f64::max);
+        eprintln!("DIAG sweeps {} rows {} residual {:.3e} extra {:.3e} tol2 {:.1e} max_load {:.3e}", diag.0, contacts.len(), residual, diag.1, tolerance*tolerance, worst);
+    }
     #[cfg(all(test, feature="python"))]
     stage::record(stage::Event::SolveEnd{returned_update_norm},||(&*b,stage::ContactView(contacts)));
     returned_update_norm

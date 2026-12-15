@@ -372,6 +372,7 @@ mod checks {
                     &mut poses,
                     &mut bodies,
                     &mut cache,
+                    &mut Vec::new(),
                     0.002,
                     gravity,
                     None,
@@ -412,9 +413,10 @@ mod checks {
         bodies[1].spin = V::y() * spin;
         let mut cache = BTreeMap::new();
         let gravity = 9810. * V::new(angle.sin(), 0., -angle.cos());
+        let mut rest = Vec::new();
         for _ in 0..steps {
             let geometry = Geometry { table: &table, shape: &shape, annuli: &annuli, center: mass.local_com.cast(), inertia, parts: &parts };
-            advance_scene(&geometry, &mut poses, &mut bodies, &mut cache, 0.002, gravity, None);
+            advance_scene(&geometry, &mut poses, &mut bodies, &mut cache, &mut rest, 0.002, gravity, None);
         }
         (poses[1].translation.x, bodies[1].velocity.norm(), bodies[1].spin.norm())
     }
@@ -968,6 +970,7 @@ fn advance(
         poses,
         bodies,
         cache,
+        &mut Vec::new(),
         dt,
         gravity,
         robot,
@@ -978,6 +981,7 @@ fn advance_scene(
     poses: &mut [Isometry3<f64>],
     bodies: &mut [Body],
     cache: &mut BTreeMap<(usize, usize), Pair>,
+    rest: &mut Vec<u32>,
     dt: f64,
     gravity: V,
     robot: Option<(&mut arm::coupled::Robot, f64)>,
@@ -1020,12 +1024,53 @@ fn advance_scene(
         })
         .collect();
     cache.retain(|&(a, b), _| bounds[a].intersects(&bounds[b]));
+    // 0.6.5 sleeping (catalog piles without a robot). A sleeping body keeps
+    // its pose, has zero velocity, skips gravity, and acts as static in any
+    // pair with an awake body. It wakes when a moving awake body's AABB
+    // reaches it (transitively within the step).
+    let sleeping = speculative && robot.is_none();
+    if sleeping {
+        rest.resize(poses.len(), 0);
+    }
+    let mut asleep: Vec<bool> = (0..poses.len())
+        .map(|i| sleeping && i > 0 && rest[i] >= crate::islands::SLEEP_TICKS)
+        .collect();
+    if sleeping {
+        // Only direct AABB neighbours of a body that moved last step wake;
+        // they wake their own neighbours next step only if they then move.
+        let moving: Vec<usize> = (1..poses.len()).filter(|&i| !asleep[i] && rest[i] == 0).collect();
+        for &j in &moving {
+            for i in 1..poses.len() {
+                if asleep[i] && bounds[i].intersects(&bounds[j]) {
+                    asleep[i] = false;
+                    // Awake but not "moving": cannot wake others unless it moves.
+                    rest[i] = 1;
+                }
+            }
+        }
+    }
+    let saved_mass: Vec<f64> = bodies.iter().map(|b| b.inverse_mass).collect();
+    for i in 1..poses.len() {
+        if asleep[i] {
+            bodies[i].inverse_mass = 0.;
+            bodies[i].velocity = V::zeros();
+            bodies[i].spin = V::zeros();
+        }
+    }
     times[0] = timing.elapsed().as_secs_f64();
     for b in 1..poses.len() {
-        bodies[b].velocity += gravity * dt;
-        let rot = poses[b].rotation.to_rotation_matrix();
-        bodies[b].inverse_inertia = rot * geometry.inertia(b) * rot.inverse();
+        if asleep[b] {
+            bodies[b].inverse_inertia = M::zeros();
+        } else {
+            bodies[b].velocity += gravity * dt;
+            let rot = poses[b].rotation.to_rotation_matrix();
+            bodies[b].inverse_inertia = rot * geometry.inertia(b) * rot.inverse();
+        }
         for a in 0..b {
+            if asleep[b] && (a == 0 || asleep[a]) {
+                // Sleeping pairs keep their cached manifolds untouched.
+                continue;
+            }
             if !bounds[a].intersects(&bounds[b]) {
                 continue;
             }
@@ -1322,19 +1367,31 @@ fn advance_scene(
         } else {
             24
         };
-        // 0.6.5 rolling resistance: catalog piles only, one hook. Scenes
-        // without catalog parts or loaded rows keep the exact prior call.
-        let mut rolling = if geometry.parts.is_empty() {
-            Vec::new()
+        // 0.6.5 perf: solve each contact island (connected through dynamic
+        // bodies only; the static table never joins islands) on its own, so
+        // a converged island stops at the residual test instead of running
+        // the global cap for one unconverged island elsewhere in the pile.
+        if !geometry.parts.is_empty() {
+            let rel: f64 = std::env::var("LEGOPHYS_PERF_REL").ok().and_then(|s| s.parse().ok()).unwrap_or(0.);
+            for island in crate::islands::partition(bodies.len(), &contacts, |i| i == 0 || asleep[i]) {
+                let mut local: Vec<Contact> = island.iter().map(|&i| contacts[i].clone()).collect();
+                let mut rolling = crate::rolling::rows(&local, |a, b| {
+                    if std::env::var_os("LEGOPHYS_PERF_NOROLL").is_some() { 0. } else {
+                    geometry.rolling_resistance(a).max(geometry.rolling_resistance(b)) }
+                });
+                let scale = local.iter().map(|c| c.normal.dot(&c.impulse)).fold(0f64, f64::max);
+                let tolerance = 1e-6f64.max(rel * scale);
+                if rolling.is_empty() {
+                    solve(bodies, &mut local, limit, tolerance);
+                } else {
+                    solve_with(bodies, &mut local, limit, tolerance, true, |b| crate::rolling::sweep(&mut rolling, b));
+                }
+                for (&i, c) in island.iter().zip(local) {
+                    contacts[i].impulse = c.impulse;
+                }
+            }
         } else {
-            crate::rolling::rows(&contacts, |a, b| {
-                geometry.rolling_resistance(a).max(geometry.rolling_resistance(b))
-            })
-        };
-        if rolling.is_empty() {
             solve(bodies, &mut contacts, limit, 1e-6);
-        } else {
-            solve_with(bodies, &mut contacts, limit, 1e-6, true, |b| crate::rolling::sweep(&mut rolling, b));
         }
     }
     for (c, (key, mi, pi)) in contacts.iter().zip(slots) {
@@ -1354,6 +1411,11 @@ fn advance_scene(
     #[cfg(all(test, feature="python"))]
     if let Some((r,_))=robot.as_ref(){r.passive_stage(stage::Event::DriftBegin,Some(poses),bodies,&(dt,&corrections));}
     for i in 1..poses.len() {
+        if asleep[i] {
+            // Sleeping: pose frozen; restore its real inverse mass/inertia.
+            bodies[i].inverse_mass = saved_mass[i];
+            continue;
+        }
         let center = geometry.center(i);
         if crate::impulse_ledger::active() && corrections[i] != V::zeros() {
             crate::impulse_ledger::pose("pile_preintegration_position_correction",
@@ -1370,6 +1432,22 @@ fn advance_scene(
             com.z.is_finite() && (com.z > -20. || !geometry.parts.is_empty()),
             "lost brick {i}"
         );
+    }
+    if sleeping {
+        // Rest counters after integration; a body sleeps after SLEEP_TICKS
+        // consecutive ticks below the rest speeds (velocity zeroed).
+        for i in 1..poses.len() {
+            if asleep[i] {
+                continue;
+            }
+            let still = bodies[i].velocity.norm() < crate::islands::REST_SPEED
+                && bodies[i].spin.norm() < crate::islands::REST_SPIN;
+            rest[i] = if still { rest[i].saturating_add(1) } else { 0 };
+            if rest[i] >= crate::islands::SLEEP_TICKS {
+                bodies[i].velocity = V::zeros();
+                bodies[i].spin = V::zeros();
+            }
+        }
     }
     #[cfg(all(test, feature="python"))]
     if let Some((r,_))=robot.as_ref(){r.passive_stage(stage::Event::DriftEnd,Some(poses),bodies,&dt);}
