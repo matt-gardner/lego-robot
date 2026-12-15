@@ -770,6 +770,9 @@ AUTHORITY_OVERRIDES = {
     "pile_s208_full_cold_creep": "rapier-held",
     "v26_s524_5259_whole_pile_creep": "rapier-held (Rapier 0.099 mm vs legophys ~7 mm)",
     "v26_s501_3245cpz8_projection_creep": "rapier-held (Rapier 0.001 mm)",
+    "c80_s674_3069bph_creep": "rapier-held (Rapier 0.028 mm)",
+    "c80_s678_18671_creep": "rapier-held (Rapier 0.09 mm)",
+    "c80_s671_925_cylinder_dropout": "rapier-held (Rapier 0.11 mm)",
     "v26_s536_2431pt6_tube_dropout_creep": "rapier-held (Rapier 0.03 mm)",
     "hard068_v22s225_1126pt0_formation": "GATE, invariant (overlap bound): wedge must not FORM (needs set_velocities)",
     "hard068_v22s225_1126pt0_wedged": "report-only TARGET: depenetrate an existing 1.5 mm thin-rib wedge",
@@ -1405,6 +1408,23 @@ def _():
     bad = [r["tilt_deg"] for r in rows if r["drift_mm"] >= 0.005 or r["rot_deg"] >= 0.05]
     return result(not bad, max(r["rot_deg"] for r in rows), 0.05, "deg worst plate rotation over 2 s (and drift < 5 um)",
                   failing_tilts=bad, per_tilt=rows, worst=worst)
+
+
+SCENES["c80_s674_3069bph_creep"] = (_v26_pile_scene(
+    "eb43428_12000_seed_00674.json", 98, "3069bph", 0.1,
+    "check80 eb43428 seed 674, tick 12000, SOLVER. Whole pile cold: eb43428 1.08 mm (warm 2.29), Lego-scale Rapier "
+    "0.028 mm; B's no-projection diag 0.002 mm. contact_scan: 3069bph:box <-> 2454b:convex_hull load-bearing dropouts "
+    "(23/500) and 4864ap71 box-box. Projection-driven with contact churn."), ("solver", "rapier", "creep", "slow"))
+SCENES["c80_s678_18671_creep"] = (_v26_pile_scene(
+    "eb43428_12000_seed_00678.json", 2, "18671", 0.1,
+    "check80 eb43428 seed 678, tick 12000, SOLVER. Whole pile cold: eb43428 0.73 mm, Rapier 0.09 mm, no-projection "
+    "diag 0.000 mm; no contact dropouts/flips. Pure projection case (like s524/s501)."), ("solver", "rapier", "creep", "slow"))
+SCENES["c80_s671_925_cylinder_dropout"] = (_v26_pile_scene(
+    "eb43428_end_seed_00671.json", 11, "925", 0.1,
+    "check80 eb43428 seed 671 end state (pile rejected: 896<->925 overlap 1.54 mm, persistent real "
+    "f32-parry-manifold wedge, phantom_check). Whole pile cold: 925 moves 0.87 mm, Rapier 0.11 mm, no-projection "
+    "diag 0.000 mm. contact_scan: 925:box <-> 896:cylinder load-bearing pair drops out ~50-60/500 ticks."),
+    ("solver", "rapier", "creep", "slow"))
 
 
 @scene("s401_mid_cut_24299p01", ["solver", "extracted", "rapier", "triage"])
