@@ -958,8 +958,16 @@ fn solver_counters() -> std::collections::HashMap<&'static str, u64> {
      ("tube_epa_panics", crate::tube::EPA_PANICS.load(Relaxed))].into_iter().collect()
 }
 
+/// Diagnostic stage wall times in seconds (read-only, process-wide).
+#[pyfunction]
+fn stage_seconds() -> [f64; 3] {
+    use std::sync::atomic::Ordering::Relaxed;
+    [0, 1, 2].map(|i| crate::pile::STAGE_NS[i].load(Relaxed) as f64 * 1e-9)
+}
+
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(solver_counters, module)?)?;
+    module.add_function(wrap_pyfunction!(stage_seconds, module)?)?;
     module.add_class::<World>()
 }
