@@ -211,6 +211,44 @@ pub(crate) fn contact(t:&Tube,clips:&[ClipPlane],pose:&Isometry3<f32>,other:&dyn
     best.filter(|c|c.dist<=prediction).into_iter().collect()
 }
 
+/// A clipped annulus lying with one of its flat faces (an end face or a cut
+/// plane) on a box face. The general producer returns only the deepest
+/// witness, a pivot on which a plate rocks and sinks. Emit every material
+/// vertex of that face, with exact depth from the snapped box-face plane.
+pub(crate) fn flat_face(t:&Tube,clips:&[ClipPlane],pose:&Isometry3<f32>,half:Vector3<f32>,
+    found:&[Contact],margin:f32)->Option<Vec<Contact>> {
+    let first=found.first()?;
+    let n1=first.normal1.cast::<f64>();
+    let (r,h)=(t.outer.radius as f64,t.outer.half_height as f64);
+    let solid=ConvexCylinder::new(r,h,clips)?;
+    let face=solid.planes.iter().find(|p|n(p).dot(&n1)>0.999)?.clone();
+    let rot=pose.rotation.cast::<f64>();
+    let (i,d)=(0..3).map(|i|(i,(rot*D::ith(i,1.)).dot(&n1)))
+        .max_by(|a,b|a.1.abs().total_cmp(&b.1.abs()))?;
+    if d.abs()<0.999 {return None;}
+    // The producer's own box-side witness must lie on that box face (not a
+    // distant parallel face of the slab, cf. F3).
+    let w2=first.point2.cast::<f64>();
+    if (w2[i]*-d.signum()-half[i] as f64).abs()>1e-3*(half[i] as f64).max(1.) {return None;}
+    let nb=rot*D::ith(i,d.signum());
+    let plane=nb.dot(&pose.translation.vector.cast::<f64>())-half[i] as f64;
+    let scale=r.max(h).max(face.offset_mm.abs()).max(1.);
+    let mut out=Vec::new();
+    for p in &solid.points {
+        if (n(&face).dot(p)-face.offset_mm).abs()>1e-9*scale {continue;}
+        if p.x.hypot(p.z)<t.bore-1e-9*scale {continue;} // bore: no material
+        let dist=plane-nb.dot(p);
+        if dist>margin as f64 {continue;}
+        let q=pose.cast::<f64>().inverse_transform_point(&(Point3::from(*p)+nb*dist));
+        if (0..3).any(|j|j!=i && q[j].abs()>half[j] as f64+1e-4) {continue;}
+        if out.iter().any(|c:&Contact|(c.point1.coords.cast::<f64>()-p).norm()<1e-6*scale) {continue;}
+        let n32=nb.cast::<f32>();
+        out.push(Contact::new(Point3::from(p.cast::<f32>()),q.cast::<f32>(),
+            rapier3d::na::Unit::new_normalize(n32),rapier3d::na::Unit::new_normalize(pose.rotation.inverse()*-n32),dist as f32));
+    }
+    (out.len()>=2).then_some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,6 +306,26 @@ mod tests {
         let hits=contact(&a,&lower,&Isometry3::translation(0.,-0.05,0.),&b.outer,Some((&b,&upper)),0.);
         assert!(!hits.is_empty());let c=&hits[0];
         assert!((c.dist+0.05).abs()<3e-5 && c.normal1.y>0.999,"{c:?}");
+    }
+    #[test]
+    fn pure_clipped_arch_plate_face_down_has_full_face_support() {
+        // 15254-like arch plate: 48x19.2 mm rectangle minus an r=16 bore,
+        // 1.6 mm thick; lying on a table on its end face.
+        let t=Tube{outer:Cylinder::new(0.8,30.74),bore:16.};
+        let clips=[plane(D::x(),24.),plane(D::z(),0.),plane(-D::x(),24.),plane(-D::z(),19.2)];
+        well_formed(&t.outer,16.,&clips).unwrap();
+        let table=rapier3d::parry::shape::Cuboid::new(Vector3::new(400.,10.,400.));
+        for pen in [0.002f32,0.05] {
+            let pose=Isometry3::translation(0.,-(0.8-pen)-10.,0.);
+            let found=contact(&t,&clips,&pose,&table,None,0.02);
+            assert!(!found.is_empty());
+            let face=flat_face(&t,&clips,&pose,table.half_extents,&found,0.02).expect("face");
+            assert_eq!(face.len(),4,"{face:?}");
+            for c in &face {
+                assert!((c.dist+pen).abs()<1e-4 && c.normal1.y < -0.9999,"{c:?}");
+                assert!((c.point1.x.abs()-24.).abs()<1e-3,"corner {c:?}");
+            }
+        }
     }
     #[test]
     fn pure_four_plane_wall_with_round_hole() {

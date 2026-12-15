@@ -135,8 +135,12 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
             let Some(solid)=other.as_cylinder().and_then(|c|clipped::SolidClip::new(c,other_clips)) else {return Vec::new();};
             return clipped::contact(t,clips,pose,&solid,None,margin);
         }
-        return other.as_support_map().map_or_else(Vec::new,|support|
+        let found=other.as_support_map().map_or_else(Vec::new,|support|
             clipped::contact(t,clips,pose,support,other_tube.map(|b|(b,other_clips)),margin));
+        if let (Some(c),None,true)=(other.as_cuboid(),other_tube,other_clips.is_empty()) {
+            if let Some(face)=clipped::flat_face(t,clips,pose,c.half_extents,&found,margin) {return face;}
+        }
+        return found;
     }
     let mut contacts=if let Some(b)=other_tube {t.annular(pose,b,margin)}
         else if let Some(c)=other.as_cuboid() {t.ring(pose,c.half_extents,margin)}
