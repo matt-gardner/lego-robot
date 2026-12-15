@@ -1011,6 +1011,21 @@ fn advance_scene(
             ((v.norm() + bodies[i].spin.norm() * reach as f64) * dt) as f32
         })
         .collect();
+    // F2b: rotational part of each body's sweep (mm/step). Sweep witnesses
+    // only matter when a leaf's far corner outruns its closest point.
+    let spin_sweep: Vec<f32> = transforms
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            if i == 0 || !speculative {
+                return 0.;
+            }
+            let aabb = shape_at(i).compute_aabb(p);
+            let com = (poses[i] * geometry.center(i)).cast::<f32>();
+            let reach = aabb.half_extents().norm() + (aabb.center() - com).norm();
+            (bodies[i].spin.norm() * reach as f64 * dt) as f32
+        })
+        .collect();
     let bounds: Vec<_> = transforms
         .iter()
         .enumerate()
@@ -1069,7 +1084,7 @@ fn advance_scene(
                 prediction,
                 &mut pair.manifolds,
             );
-            if speculative && prediction > 0.02 {
+            if speculative && spin_sweep[a] + spin_sweep[b] > 0.02 {
                 crate::sweep_witness::extend(
                     shape_at(a),
                     shape_at(b),
