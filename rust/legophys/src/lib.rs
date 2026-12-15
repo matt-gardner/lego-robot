@@ -261,7 +261,11 @@ fn solve_with_patches(
             let n = c.normal;
             let v = b[d].speed(s) - b[a].speed(r);
             let old = n.dot(&c.impulse);
-            let load = (old - (n.dot(&v) + c.bias) * m).max(0.);
+            let load = if c.cfm < 1. {
+                (c.cfm * (old - (n.dot(&v) + c.bias) * m)).max(0.)
+            } else {
+                (old - (n.dot(&v) + c.bias) * m).max(0.)
+            };
             let slip = v + k * n * (load - old);
             let trial = c.impulse - slip * (*t);
             let tangent = trial - n * n.dot(&trial);

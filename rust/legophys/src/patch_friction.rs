@@ -180,7 +180,7 @@ mod tests {
             Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass: 0., inverse_inertia: M::zeros() },
             Body { velocity: V::new(4., 0., 0.), spin: V::zeros(), inverse_mass: 1., inverse_inertia: M::zeros() },
         ];
-        let c = |x: f64, load: f64| Contact { pair: [0, 1], arms: [V::new(x, 0., 0.), V::new(x, 0., 0.)], normal: V::z(), friction: 0., impulse: V::z() * load, bias: 0. };
+        let c = |x: f64, load: f64| Contact { pair: [0, 1], arms: [V::new(x, 0., 0.), V::new(x, 0., 0.)], normal: V::z(), friction: 0., impulse: V::z() * load, bias: 0., cfm: 1. };
         let contacts = [c(-1., 9.), c(1., 1.)];
         let mus = [0.5, 0.5];
         let mut p = build(&contacts, &mus, &b, vec![vec![0, 1]], |_| (V::zeros(), 0.));

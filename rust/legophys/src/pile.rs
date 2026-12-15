@@ -1700,6 +1700,53 @@ fn advance_scene(
                     geometry.rolling_resistance(a).max(geometry.rolling_resistance(b))
                 })
             };
+            // Patch ("Simplified") friction inside substeps, as Rapier builds
+            // its ContactWithTwistFriction constraints once per step and
+            // solves them every substep: patches are built once here (warm
+            // tangent/twist split 1/k like the rows), solved each substep,
+            // and the per-step totals are stored for the next warm start.
+            let mut sub_patches: Option<(Vec<crate::patch_friction::Patch>, Vec<((usize, usize), usize, usize)>)> = None;
+            if !geometry.parts.is_empty() {
+                let mut groups: Vec<Vec<usize>> = Vec::new();
+                let mut keys: Vec<((usize, usize), usize)> = Vec::new();
+                for (i, (key, mi, _)) in slots.iter().enumerate() {
+                    if gaps[i] > 0.005 {
+                        continue;
+                    }
+                    match keys.iter().position(|q| *q == (*key, *mi)) {
+                        Some(g) => groups[g].push(i),
+                        None => {
+                            keys.push((*key, *mi));
+                            groups.push(vec![i]);
+                        }
+                    }
+                }
+                let mut ckeys: Vec<((usize, usize), usize, usize)> = Vec::new();
+                let mut cgroups: Vec<Vec<usize>> = Vec::new();
+                for (g, rows) in groups.into_iter().enumerate() {
+                    for (ci, chunk) in crate::patch_friction::chunks(vec![rows]).into_iter().enumerate() {
+                        ckeys.push((keys[g].0, keys[g].1, ci));
+                        cgroups.push(chunk);
+                    }
+                }
+                let mus: Vec<f64> = contacts.iter().map(|c| c.friction).collect();
+                let mut patches = crate::patch_friction::build(&contacts, &mus, bodies, cgroups, |gi| {
+                    let (key, mi, ci) = ckeys[gi];
+                    cache.get(&key).and_then(|p| p.patch.iter().find(|e| e.0 == (mi, ci)).map(|e| e.1)).unwrap_or((V::zeros(), 0.))
+                });
+                for p in patches.iter_mut() {
+                    p.tangent /= k as f64;
+                    p.twist /= k as f64;
+                    for &i in &p.rows {
+                        contacts[i].friction = 0.;
+                        let n = contacts[i].normal;
+                        contacts[i].impulse = n * n.dot(&contacts[i].impulse);
+                    }
+                }
+                sub_patches = Some((patches, ckeys));
+            }
+            let mut patch_total: Vec<(V, f64)> =
+                sub_patches.as_ref().map_or(Vec::new(), |(p, _)| vec![(V::zeros(), 0.); p.len()]);
             for s in 0..k {
                 if s > 0 {
                     for b in 1..n {
@@ -1723,7 +1770,13 @@ fn advance_scene(
                     };
                 }
                 let mut rolling = rolling_base.clone();
-                if rolling.is_empty() {
+                if let Some((patches, _)) = sub_patches.as_mut() {
+                    solve_with_patches(bodies, &mut contacts, patches, per, 1e-6, |b| crate::rolling::sweep(&mut rolling, b));
+                    for (t, p) in patch_total.iter_mut().zip(patches.iter()) {
+                        t.0 += p.tangent;
+                        t.1 += p.twist;
+                    }
+                } else if rolling.is_empty() {
                     solve(bodies, &mut contacts, per, 1e-6);
                 } else {
                     solve_with(bodies, &mut contacts, per, 1e-6, true, |b| crate::rolling::sweep(&mut rolling, b));
@@ -1739,6 +1792,17 @@ fn advance_scene(
             }
             for (c, t) in contacts.iter_mut().zip(total) {
                 c.impulse = t;
+            }
+            if let Some((_, ckeys)) = sub_patches {
+                for p in cache.values_mut() {
+                    p.patch.clear();
+                }
+                for (gi, t) in patch_total.into_iter().enumerate() {
+                    let (key, mi, ci) = ckeys[gi];
+                    if let Some(pair) = cache.get_mut(&key) {
+                        pair.patch.push(((mi, ci), t));
+                    }
+                }
             }
             substep_motion = Some((disp, rot));
         } else {
