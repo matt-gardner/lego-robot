@@ -663,15 +663,8 @@ def summarize_run(root: Path, validation_fraction: float = .2, salt: str = "rust
     return summary
 
 
-def catalog_cell_vertices(shape: dict, *, allow_curved: bool = False):
-    """Exact local support vertices for supported catalog cells; never fill a hole.
-
-    allow_curved=False (default, pinned 0.4 path): ONLY convex_hull/box; any
-    other kind raises, unchanged. allow_curved=True additionally returns
-    CONSERVATIVE support vertices for cylinder/annular_tube: a circumscribed
-    CURVED_SEGMENTS-gon prism at the outer radius, so derived bounds always
-    contain the true solid (never inside it). These are bounds, not geometry.
-    """
+def catalog_cell_vertices(shape: dict):
+    """Exact local support vertices for supported catalog cells; never fill a hole."""
     import itertools
     import numpy as np
     if shape["kind"] == "convex_hull":
@@ -683,11 +676,6 @@ def catalog_cell_vertices(shape: dict, *, allow_curved: bool = False):
         if size.shape != (3,) or not np.isfinite(size).all() or np.any(size <= 0):
             raise ValueError("invalid catalog box half extents")
         vertices = np.asarray(list(itertools.product((-1., 1.), repeat=3)))*size
-    elif allow_curved and shape["kind"] in ("cylinder", "annular_tube"):
-        radius, half = _curved_cell_dimensions(shape)
-        angles = np.linspace(0, 2*np.pi, CURVED_SEGMENTS, endpoint=False)
-        ring = radius/np.cos(np.pi/CURVED_SEGMENTS)*np.stack([np.cos(angles), np.sin(angles)], 1)
-        vertices = np.concatenate([np.c_[ring, np.full(len(ring), z)] for z in (-half, half)])
     else:
         raise ValueError(f"unsupported explicit catalog cell: {shape['kind']}")
     if not np.isfinite(vertices).all():
@@ -695,87 +683,24 @@ def catalog_cell_vertices(shape: dict, *, allow_curved: bool = False):
     return vertices
 
 
-CURVED_SEGMENTS = 64
-
-
-def _curved_cell_dimensions(shape: dict):
-    """Validated (outer radius, half length) of a +Z cylinder/annular_tube cell."""
-    import math
-    if shape["kind"] == "cylinder":
-        radius, half = float(shape["radius_m"]), float(shape["half_length_m"])
-        inner = 0.0
-    else:
-        if shape.get("axis") != "+Z" or shape.get("end_clip_planes"):
-            raise ValueError("unsupported annular_tube axis/clip planes")
-        radius, inner, half = (float(shape[k]) for k in ("outer_radius_m", "inner_radius_m", "half_length_m"))
-        if not 0 < inner < radius:
-            raise ValueError("invalid annular_tube radii")
-    if not all(math.isfinite(v) for v in (radius, half, inner)) or radius <= 0 or half <= 0:
-        raise ValueError("invalid curved catalog cell dimensions")
-    return radius, half
-
-
-def annular_tube_appearance_mesh(shape: dict):
-    """Closed CURVED_SEGMENTS-segment tube mesh (vertices, faces): APPEARANCE ONLY.
-
-    Max chordal error outer_radius*(1-cos(pi/CURVED_SEGMENTS)) (~3.9 um at 3.2 mm).
-    Never a contact surface: MuJoCo would convexify it and fill the bore.
-    """
-    import numpy as np
-    outer, half = _curved_cell_dimensions(shape)
-    inner = float(shape["inner_radius_m"])
-    n = CURVED_SEGMENTS
-    angles = np.linspace(0, 2*np.pi, n, endpoint=False)
-    vertices = np.concatenate([np.stack([r*np.cos(angles), r*np.sin(angles), np.full(n, z)], 1)
-                               for r, z in ((outer, -half), (outer, half), (inner, -half), (inner, half))])
-    o0, o1, i0, i1 = 0, n, 2*n, 3*n
-    faces = []
-    for i in range(n):
-        j = (i+1) % n
-        faces += [(o0+i, o0+j, o1+j), (o0+i, o1+j, o1+i),   # outer wall
-                  (i0+i, i1+j, i0+j), (i0+i, i1+i, i1+j),   # inner (bore) wall
-                  (o1+i, o1+j, i1+j), (o1+i, i1+j, i1+i),   # top annulus
-                  (o0+i, i0+j, o0+j), (o0+i, i0+i, i0+j)]   # bottom annulus
-    return vertices, np.asarray(faces, dtype=int)
-
-
-def append_catalog_body(worldbody, asset, name: str, part: dict, xyz, wxyz, *,
-                        native_contact: bool = False) -> None:
-    """Emit catalog cells as MJCF geoms.
-
-    native_contact=False (default, pinned 0.4 path): exact convex/box cells with
-    visible shared render/contact roles (contype=conaffinity=1); curved cells are
-    refused exactly as before. native_contact=True: the native Rust engine owns
-    contact (typed catalog parts), so EVERY geom is contype=conaffinity=0
-    (appearance/FK only) and curved cells are allowed: cylinder -> exact MuJoCo
-    cylinder geom; annular_tube -> CURVED_SEGMENTS-segment appearance-only mesh.
-    """
+def append_catalog_body(worldbody, asset, name: str, part: dict, xyz, wxyz) -> None:
+    """Emit exact convex/box cells with visible shared render/contact roles."""
     def numbers(values):
         return " ".join(format(float(value), ".17g") for value in values)
-    if type(native_contact) is not bool:
-        raise ValueError("native_contact must be an explicit bool")
     body = ET.SubElement(worldbody, "body", name=name, pos=numbers(xyz), quat=numbers(wxyz))
     ET.SubElement(body, "freejoint", name=f"{name}_free")
     inertial = part["inertial"]
     ET.SubElement(body, "inertial", pos=numbers(inertial["center_of_mass_m"]),
                   quat=numbers(inertial["principal_axes_wxyz"]), mass=str(inertial["mass_kg"]),
                   diaginertia=numbers(inertial["diagonal_kg_m2"]))
-    contact = "0" if native_contact else "1"
     for index, shape in enumerate(part["shapes"]):
-        vertices = catalog_cell_vertices(shape, allow_curved=native_contact)
+        vertices = catalog_cell_vertices(shape)
         geom_name = f"{name}__solid_{index}"
         attributes = dict(name=geom_name, pos=numbers(shape["pose"]["xyz"]),
-            quat=numbers(shape["pose"]["quat"]), contype=contact, conaffinity=contact,
+            quat=numbers(shape["pose"]["quat"]), contype="1", conaffinity="1",
             friction=f"{part['material']['friction']} .005 .0001", rgba=".92 .35 .06 1", group="2")
         if shape["kind"] == "box":
             attributes.update(type="box", size=numbers(shape["half_extents_m"]))
-        elif shape["kind"] == "cylinder":
-            attributes.update(type="cylinder", size=numbers(_curved_cell_dimensions(shape)))
-        elif shape["kind"] == "annular_tube":
-            tube_vertices, faces = annular_tube_appearance_mesh(shape)
-            ET.SubElement(asset, "mesh", name=geom_name, vertex=numbers(tube_vertices.ravel()),
-                          face=" ".join(str(int(i)) for i in faces.ravel()))
-            attributes.update(type="mesh", mesh=geom_name)
         else:
             ET.SubElement(asset, "mesh", name=geom_name, vertex=numbers(vertices.ravel()))
             attributes.update(type="mesh", mesh=geom_name)
