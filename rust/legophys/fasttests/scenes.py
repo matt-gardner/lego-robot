@@ -735,6 +735,12 @@ def extracted_vs_rapier(state_path, target, dynamic, seconds, limit_mm, **det):
         det["rapier_partner_mm"] = {d: float(np.linalg.norm(R[:, ids[d]] - R[0, ids[d]], axis=1).max() * 1e3)
                                     for d in dynamic}
         det["reference_holds"] = det["rapier_target_mm"] < limit_mm
+        # Physics A: Rapier with legophys's ingredients (per-point Coulomb, 1 substep) reproduces the
+        # failure -> a FAIL here with ingredients_mm >= limit is an ingredient gap, not geometry.
+        fr = oracles.rapier_run(sc, int(seconds / DT), record_every=50, iterations=1,
+                                extra={"friction_model": "coulomb"})
+        R = np.array([[b[:3] for b in f["bodies"]] for f in fr])
+        det["rapier_legophys_ingredients_mm"] = float(np.linalg.norm(R[:, i] - R[0, i], axis=1).max() * 1e3)
     except Exception as e:
         det["rapier_error"] = repr(e)
     return result(moved < limit_mm, moved, limit_mm, "mm target displacement in %g s" % seconds, **det)

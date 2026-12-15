@@ -39,7 +39,7 @@ def rapier_binary():
                           os.path.expanduser("~/.cache/ft/oracle-target/release/fasttests-oracle-rapier"))
 
 
-def rapier_run(scene, steps, *, fixed=(0,), record_every=None, dt=0.002, iterations=None):
+def rapier_run(scene, steps, *, fixed=(0,), record_every=None, dt=0.002, iterations=None, extra=None):
     """Run a lp_scene.Scene in the test-only Rapier reference. Returns frames[k]['bodies'][i] =
     [x,y,z,qw,qx,qy,qz,vx,vy,vz,wx,wy,wz]. Box/hull shapes only."""
     import json
@@ -50,6 +50,7 @@ def rapier_run(scene, steps, *, fixed=(0,), record_every=None, dt=0.002, iterati
             "table": {"half": [0.4, 0.4, 0.01], "center": [0, 0, -0.013], "friction": 1.0}, "bodies": bodies}
     if iterations:
         spec["solver_iterations"] = iterations
+    spec.update(extra or {})
     out = subprocess.run([rapier_binary()], input=json.dumps(spec), capture_output=True, text=True, check=True)
     return json.loads(out.stdout)["frames"]
 
