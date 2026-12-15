@@ -138,10 +138,25 @@ fn f1_stale(
     let local = m.subshape_pos1.unwrap_or_default().inverse() * relative * m.subshape_pos2.unwrap_or_default();
     let n1 = m.local_n1;
     let n2 = local.inverse_transform_vector(&-n1);
-    m.points.iter().any(|p| match (lag(l1, n1, p.local_p1), lag(l2, n2, p.local_p2)) {
+    // A tilted cap contact has a unique support (rim) point, but parry
+    // clips a multi-point patch on the cap; only the rim point can coincide
+    // with the support, so a tilted-cap leaf is current when its nearest
+    // witness is (min over points). Generator/other leaves: every point.
+    let rim = |leaf: Option<&SharedShape>, n: rapier3d::na::Vector3<f32>| {
+        leaf.and_then(|l| l.as_cylinder()).is_some() && n.try_normalize(1e-6).is_some_and(|n| n.y.abs() > 0.5 && n.y.abs() <= 0.999)
+    };
+    let side = |leaf: Option<&SharedShape>, n: rapier3d::na::Vector3<f32>, sel: fn(&rapier3d::parry::query::TrackedContact<V>) -> rapier3d::na::Point3<f32>| -> Option<f32> {
+        let mut it = m.points.iter().map(|p| lag(leaf, n, sel(p)));
+        if rim(leaf, n) {
+            it.try_fold(f32::INFINITY, |a, l| l.map(|l| a.min(l)))
+        } else {
+            it.try_fold(0f32, |a, l| l.map(|l| a.max(l)))
+        }
+    };
+    match (side(l1, n1, |p| p.local_p1), side(l2, n2, |p| p.local_p2)) {
         (Some(a), Some(b)) => a.max(b) > 0.005,
         _ => true,
-    })
+    }
 }
 
 /// Curved convex leaves whose support point moves continuously with rotation.
@@ -392,6 +407,30 @@ mod checks {
         pose.rotation = UnitQuaternion::from_scaled_axis(Vector3::y() * 0.5f64.to_radians()) * pose.rotation;
         pose.translation.x += 7.6 * 0.5f64.to_radians();
         assert!(pair.manifolds.iter().any(|m| f1_stale(&table, &cyl, &pose.cast(), m)), "rolled witness is stale");
+    }
+
+    #[test]
+    fn scoped_f1_tilted_cap_patch_is_current_when_rim_point_is() {
+        // A tilted cap contact has one support (rim) point, but parry may
+        // clip a multi-point cap patch; the non-rim patch points are not a
+        // stale witness. Previously each such manifold regenerated every
+        // tick (s208: 160 -> 49 forced regenerations in 3 ticks, creep
+        // 0.48 -> 0.06 mm).
+        let table = SharedShape::cuboid(100., 100., 10.);
+        let cyl = SharedShape::cylinder(0.85, 2.4);
+        let tilt = UnitQuaternion::from_scaled_axis(Vector3::x() * (90f64 - 10.).to_radians());
+        // Axis tilted 10 deg from the table normal; rim point at z = 10.
+        let lowest = 0.85 * 10f64.to_radians().cos() + 2.4 * 10f64.to_radians().sin();
+        let pose = Isometry3::from_parts(rapier3d::na::Translation3::new(0., 0., 10. + lowest - 0.001), tilt);
+        let mut pair = Pair::default();
+        pair.update_with(&table, &cyl, &pose, &pose.cast(), false, None, 0.02, true, true);
+        assert!(!pair.manifolds.is_empty());
+        assert!(pair.manifolds.iter().all(|m| !f1_stale(&table, &cyl, &pose.cast(), m)), "fresh rim witness is current");
+        let m = &mut pair.manifolds[0];
+        let mut extra = m.points[0];
+        extra.local_p2 = rapier3d::na::Point3::new(0., extra.local_p2.y, 0.);
+        m.points.push(extra);
+        assert!(!f1_stale(&table, &cyl, &pose.cast(), &pair.manifolds[0]), "cap-patch point is not a stale rim witness");
     }
 
     #[test]
