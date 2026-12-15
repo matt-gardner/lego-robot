@@ -737,8 +737,16 @@ impl Robot {
                 );
                 for (mi, m) in pair.manifolds.iter_mut().enumerate() {
                     let local = m.subshape_pos1.unwrap_or_default();
-                    let normal =
-                        (f.rotation * (local.rotation * m.local_n1).cast::<f64>()).normalize();
+                    // A degenerate (zero) manifold normal from GJK at exact
+                    // touching must never become a NaN row; drop it cold.
+                    let Some(normal) =
+                        (f.rotation * (local.rotation * m.local_n1).cast::<f64>()).try_normalize(0.)
+                    else {
+                        for pt in m.points.iter_mut() {
+                            pt.data = V::zeros();
+                        }
+                        continue;
+                    };
                     for (pi, pt) in m.points.iter_mut().enumerate() {
                         pair.gap = pair.gap.min(f64::from(pt.dist));
                         let speculative = pt.dist > 0.005;
@@ -829,9 +837,11 @@ impl Robot {
                             continue;
                         }
                         let local = m.subshape_pos1.unwrap_or_default();
-                        let normal = (frames[i].rotation
+                        let Some(normal) = (frames[i].rotation
                             * (local.rotation * m.local_n1).cast::<f64>())
-                        .normalize();
+                        .try_normalize(0.) else {
+                            continue;
+                        };
                         for p in m.points {
                             if p.dist > 0.005 {
                                 continue;
