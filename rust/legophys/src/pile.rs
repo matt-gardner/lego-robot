@@ -1181,7 +1181,7 @@ fn advance_scene(
     // rows first, then by contact height) so one Gauss-Seidel sweep carries
     // weight downward to the support. Catalog scenes only; rows themselves,
     // budgets and tolerances are unchanged.
-    if speculative && contacts.len() > 1 {
+    if speculative && !soft && contacts.len() > 1 {
         let mut order: Vec<usize> = (0..contacts.len()).collect();
         let key = |c: &Contact| {
             let p = poses[c.pair[0]] * geometry.center(c.pair[0]) + c.arms[0];

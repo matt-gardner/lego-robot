@@ -25,6 +25,19 @@ use crate::{Body, Contact, V};
 use rapier3d::na::UnitQuaternion;
 
 pub const SUBSTEPS: usize = 4;
+fn env_usize(key: &str, default: usize) -> usize {
+    std::env::var(key).ok().and_then(|s| s.parse().ok()).filter(|&n| n > 0).unwrap_or(default)
+}
+/// Box2D's b2WorldDef subStepCount (default 4); LEGOPHYS_SOFT_SUBSTEPS overrides.
+fn substeps() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| env_usize("LEGOPHYS_SOFT_SUBSTEPS", SUBSTEPS))
+}
+/// Box2D's ITERATIONS / RELAX_ITERATIONS (solver.c, both 1).
+fn iterations() -> (usize, usize) {
+    static N: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
+    *N.get_or_init(|| (env_usize("LEGOPHYS_SOFT_ITERS", 1), env_usize("LEGOPHYS_SOFT_RELAX", 1)))
+}
 /// Box2D's b2WorldDef.contactHertz. Box2D's default (30 Hz) is chosen for
 /// metre-scale bodies: a resting soft contact settles at s = -g / omega^2
 /// (derivable from b2SolveContact's soft row at equilibrium), 69 um at the
@@ -66,9 +79,19 @@ pub fn enabled() -> bool {
 struct Row {
     normal_mass: f64,
     tangents: [V; 2],
-    tangent_mass: [f64; 2],
+    /// Inverse of the 2x2 tangent-plane effective mass (rows: t1, t2). The
+    /// two tangents are solved as one block, then projected onto the circular
+    /// cone (Rapier's 3D friction); per-axis sequential updates with unequal
+    /// axis masses skewed the impulse off the slip direction (0.468 vs 0.5).
+    tangent_mass: rapier3d::na::Matrix2<f64>,
     base_separation: f64,
     soft: Softness,
+    /// false for a duplicate of an earlier row of the same pair (same point
+    /// within 10 um, same normal): legophys producers can emit one witness
+    /// twice; Box2D's manifold has unique points, and with one iteration
+    /// per pass a duplicate doubles that corner's friction (yaw spin-up on
+    /// the 35 deg incline).
+    active: bool,
 }
 
 fn tangent_basis(n: V) -> [V; 2] {
@@ -82,7 +105,7 @@ fn tangent_basis(n: V) -> [V; 2] {
 /// `separations[i]` is row i's signed gap at collision time. Returns per-body
 /// (centre-of-mass delta position, delta rotation) for the full step.
 pub fn step(bodies: &mut [Body], contacts: &mut [Contact], separations: &[f64], dt: f64, gravity: V) -> Vec<(V, UnitQuaternion<f64>)> {
-    let h = dt / SUBSTEPS as f64;
+    let h = dt / substeps() as f64;
     let inv_h = 1. / h;
     let hertz = contact_hertz().min(0.125 * inv_h);
     let contact_soft = make_soft(hertz, DAMPING_RATIO, h);
@@ -102,10 +125,11 @@ pub fn step(bodies: &mut [Body], contacts: &mut [Contact], separations: &[f64], 
             let n = c.normal;
             let kn = n.dot(&(k * n));
             let tangents = tangent_basis(n);
-            let tangent_mass = tangents.map(|t| {
-                let kt = t.dot(&(k * t));
-                if kt > 0. { 1. / kt } else { 0. }
-            });
+            let tangent_mass = {
+                let [t1, t2] = tangents;
+                let m = rapier3d::na::Matrix2::new(t1.dot(&(k * t1)), t1.dot(&(k * t2)), t2.dot(&(k * t1)), t2.dot(&(k * t2)));
+                m.try_inverse().unwrap_or_else(rapier3d::na::Matrix2::zeros)
+            };
             let fixed = bodies[a].inverse_mass == 0. || bodies[b].inverse_mass == 0.;
             Row {
                 normal_mass: if kn > 0. { 1. / kn } else { 0. },
@@ -113,21 +137,41 @@ pub fn step(bodies: &mut [Body], contacts: &mut [Contact], separations: &[f64], 
                 tangent_mass,
                 base_separation: sep,
                 soft: if fixed { static_soft } else { contact_soft },
+                active: true,
             }
         })
         .collect();
+    let mut rows = rows;
+    for i in 0..contacts.len() {
+        let dup = (0..i).any(|j| {
+            rows[j].active
+                && contacts[j].pair == contacts[i].pair
+                && (contacts[j].arms[0] - contacts[i].arms[0]).norm() < 0.01
+                && (contacts[j].arms[1] - contacts[i].arms[1]).norm() < 0.01
+                && contacts[j].normal.dot(&contacts[i].normal) > 0.9999
+        });
+        if dup {
+            rows[i].active = false;
+            contacts[i].impulse = V::zeros();
+        }
+    }
     let mut dp = vec![V::zeros(); bodies.len()];
     let mut dq = vec![UnitQuaternion::identity(); bodies.len()];
-    for _ in 0..SUBSTEPS {
+    let (iters, relax) = iterations();
+    for _ in 0..substeps() {
         for b in bodies.iter_mut() {
             if b.inverse_mass > 0. {
                 b.velocity += gravity * h;
             }
         }
-        for c in contacts.iter() {
-            c.apply(bodies, c.impulse);
+        for (c, row) in contacts.iter().zip(&rows) {
+            if row.active {
+                c.apply(bodies, c.impulse);
+            }
         }
-        solve(bodies, contacts, &rows, &dp, &dq, inv_h, true);
+        for _ in 0..iters {
+            solve(bodies, contacts, &rows, &dp, &dq, inv_h, true);
+        }
         for (i, b) in bodies.iter().enumerate() {
             if b.inverse_mass == 0. {
                 continue;
@@ -135,47 +179,87 @@ pub fn step(bodies: &mut [Body], contacts: &mut [Contact], separations: &[f64], 
             dp[i] += b.velocity * h;
             dq[i] = UnitQuaternion::from_scaled_axis(b.spin * h) * dq[i];
         }
-        solve(bodies, contacts, &rows, &dp, &dq, inv_h, false);
+        for _ in 0..relax {
+            solve(bodies, contacts, &rows, &dp, &dq, inv_h, false);
+        }
     }
     dp.into_iter().zip(dq).collect()
 }
 
 fn solve(bodies: &mut [Body], contacts: &mut [Contact], rows: &[Row], dp: &[V], dq: &[UnitQuaternion<f64>], inv_h: f64, use_bias: bool) {
-    for (c, row) in contacts.iter_mut().zip(rows) {
-        let [a, b] = c.pair;
-        let [ra, rb] = c.arms;
-        let n = c.normal;
-        let ds = (dp[b] + (dq[b] * rb - rb)) - (dp[a] + (dq[a] * ra - ra));
-        let s = row.base_separation + ds.dot(&n);
-        let (mut bias, mut mass_scale, mut impulse_scale) = (0., 1., 0.);
-        if s > 0. {
-            bias = s * inv_h;
-        } else if use_bias {
-            bias = (row.soft.bias_rate * s).max(-MAX_PUSH);
-            mass_scale = row.soft.mass_scale;
-            impulse_scale = row.soft.impulse_scale;
+    // b2SolveOverflowContacts: per constraint (body pair), all normal points
+    // first, then friction for all points. Rows of one pair are contiguous.
+    let mut start = 0;
+    while start < contacts.len() {
+        let mut end = start + 1;
+        while end < contacts.len() && contacts[end].pair == contacts[start].pair {
+            end += 1;
         }
-        let vn = n.dot(&(bodies[b].speed(rb) - bodies[a].speed(ra)));
-        let old = n.dot(&c.impulse);
-        let tangent_old = c.impulse - n * old;
-        let incr = -row.normal_mass * mass_scale * (vn + bias) - impulse_scale * old;
-        let new = (old + incr).max(0.);
-        c.apply(bodies, n * (new - old));
-        let mut tangent = tangent_old;
-        for (t, m) in row.tangents.iter().zip(row.tangent_mass) {
-            let vt = t.dot(&(bodies[b].speed(rb) - bodies[a].speed(ra)));
-            let dt_imp = *t * (-m * vt);
-            c.apply(bodies, dt_imp);
-            tangent += dt_imp;
+        for i in start..end {
+            if rows[i].active {
+                normal(bodies, &mut contacts[i], &rows[i], dp, dq, inv_h, use_bias);
+            }
         }
-        let max = c.friction * new;
-        if tangent.norm_squared() > max * max {
-            let clamped = if max > 0. { tangent.normalize() * max } else { V::zeros() };
-            c.apply(bodies, clamped - tangent);
-            tangent = clamped;
+        for i in start..end {
+            if rows[i].active {
+                friction(bodies, &mut contacts[i], &rows[i]);
+            }
         }
-        c.impulse = n * new + tangent;
+        start = end;
     }
+}
+
+fn normal(bodies: &mut [Body], c: &mut Contact, row: &Row, dp: &[V], dq: &[UnitQuaternion<f64>], inv_h: f64, use_bias: bool) {
+    let [a, b] = c.pair;
+    let [ra, rb] = c.arms;
+    let n = c.normal;
+    let ds = (dp[b] + (dq[b] * rb - rb)) - (dp[a] + (dq[a] * ra - ra));
+    let s = row.base_separation + ds.dot(&n);
+    let (mut bias, mut mass_scale, mut impulse_scale) = (0., 1., 0.);
+    if s > 0. {
+        bias = s * inv_h;
+    } else if use_bias {
+        bias = (row.soft.bias_rate * s).max(-MAX_PUSH);
+        mass_scale = row.soft.mass_scale;
+        impulse_scale = row.soft.impulse_scale;
+    }
+    let vn = n.dot(&(bodies[b].speed(rb) - bodies[a].speed(ra)));
+    let old = n.dot(&c.impulse);
+    let tangent = c.impulse - n * old;
+    let incr = -row.normal_mass * mass_scale * (vn + bias) - impulse_scale * old;
+    let new = (old + incr).max(0.);
+    c.apply(bodies, n * (new - old));
+    c.impulse = n * new + tangent;
+}
+
+fn friction(bodies: &mut [Body], c: &mut Contact, row: &Row) {
+    let [a, b] = c.pair;
+    let [ra, rb] = c.arms;
+    let n = c.normal;
+    let load = n.dot(&c.impulse);
+    let tangent_old = c.impulse - n * load;
+    let mut tangent = tangent_old;
+    let [t1, t2] = row.tangents;
+    let rel = bodies[b].speed(rb) - bodies[a].speed(ra);
+    let vt = rapier3d::na::Vector2::new(t1.dot(&rel), t2.dot(&rel));
+    let l = row.tangent_mass * (-vt);
+    let d = t1 * l.x + t2 * l.y;
+    c.apply(bodies, d);
+    tangent += d;
+    let max = c.friction * load;
+    if tangent.norm_squared() > max * max {
+        // Sliding: kinetic friction acts against the slip velocity (maximum
+        // dissipation). Projecting the GS trial onto the cone instead kept a
+        // balanced lateral component between corners (internal tangential
+        // null space carried by the warm start), which used ~6% of the cone
+        // and made a sliding cube slide 15% too fast.
+        let slip = rel - n * n.dot(&rel);
+        let dir = if slip.norm() > 1e-6 { -slip.normalize() } else { tangent.normalize() };
+        let clamped = if max > 0. { dir * max } else { V::zeros() };
+        c.apply(bodies, clamped - tangent);
+        tangent = clamped;
+    }
+    c.impulse = n * load + tangent;
 }
 
 #[cfg(test)]
@@ -188,6 +272,33 @@ mod tests {
     }
     fn ground_row() -> Vec<Contact> {
         vec![Contact { pair: [0, 1], arms: [V::zeros(); 2], normal: V::z(), friction: 0.5, impulse: V::zeros(), bias: 0. }]
+    }
+
+    #[test]
+    fn cube_four_corners_slides_at_analytic_rate() {
+        // 8 mm cube (density 1e-6 kg/mm^3 -> 5.12e-4 kg), four corner rows on
+        // a static plane, gravity tilted by theta about y.
+        for deg in [30f64, 35.] {
+            let a = deg.to_radians();
+            let g = 9810. * V::new(a.sin(), 0., -a.cos());
+            let m = 5.12e-4;
+            let i = m * (64. + 64.) / 12.;
+            let mut b = [body(0.), Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass: 1. / m, inverse_inertia: M::identity() / i }];
+            let corners = [V::new(4., 4., -4.), V::new(4., -4., -4.), V::new(-4., -4., -4.), V::new(-4., 4., -4.)];
+            let mut c: Vec<Contact> = corners.iter().map(|&r| Contact { pair: [0, 1], arms: [V::zeros(), r], normal: V::z(), friction: 0.5, impulse: V::zeros(), bias: 0. }).collect();
+            let mut x = 0.;
+            let mut z = 0.;
+            for _ in 0..250 {
+                b[1].velocity += g * 0.002;
+                let seps = vec![z; 4];
+                // anchors on the plane side follow the body (fixed per step)
+                let d = step(&mut b, &mut c, &seps, 0.002, g);
+                x += d[1].0.x;
+                z += d[1].0.z;
+            }
+            let expected = 0.5 * 9810. * (a.sin() - 0.5 * a.cos()) * 0.25;
+            assert!((x - expected).abs() < 0.02 * expected, "{deg}: x {x} vs {expected}, spin {}", b[1].spin);
+        }
     }
 
     #[test]
