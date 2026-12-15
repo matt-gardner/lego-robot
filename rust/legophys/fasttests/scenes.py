@@ -871,6 +871,26 @@ def _():
     return result(worst < 0.2, worst, 0.2, "mm max creep of #6/#8 in 1 s (whole pile)", **det)
 
 
+@scene("perf_ms_per_tick_s203_pile", ["perf", "report_only"])
+def _():
+    """REPORT-ONLY (always passes): wall ms/tick for 300 ticks of the s203 tick-14000 pile (88 bodies)
+    rebuilt cold from poses, after 50 warm-up ticks. Machine load average is recorded alongside;
+    compare wheels only at similar load (run with -j 1 / --only perf for clean numbers)."""
+    import time as _t
+    st = load_state(f"{HERE}/states/s203_tick14000.json")
+    sc = Scene()
+    for b in st["bodies"]:
+        p = b["pose_xyz_wxyz"]
+        sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
+    w = sc.build()
+    w.step(50)
+    t0 = _t.perf_counter()
+    w.step(300)
+    ms = (_t.perf_counter() - t0) / 300 * 1e3
+    return result(True, ms, float("inf"), "ms/tick (report-only)", loadavg_1m=os.getloadavg()[0],
+                  cpus=os.cpu_count(), bodies=len(st["bodies"]))
+
+
 @scene("s110_squeeze_3070bph1", ["squeeze", "extracted"])
 def _():
     """s110 tick 15000 (F4e build state) target 93 (3070bph1) clamped by 0904 walls, cold start.

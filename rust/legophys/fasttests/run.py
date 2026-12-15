@@ -166,7 +166,7 @@ def main():
         change = ""
         if b is not None:
             sc, sb = status(c), status(b)
-            change = "" if sc == sb else ("FIXED" if sc == "PASS" else ("REGRESSED" if sb == "PASS" else f"{sb}->{sc}"))
+            change = "" if (sc == sb or "SKIP" in (sc, sb)) else ("FIXED" if sc == "PASS" else ("REGRESSED" if sb == "PASS" else f"{sb}->{sc}"))
         rows.append((n, ",".join(c.get("tags", [])), status(c), fmt(c), c.get("limit", ""), c.get("unit", ""),
                      status(b), fmt(b), change, c.get("wall_s", 0)))
     lines = []
