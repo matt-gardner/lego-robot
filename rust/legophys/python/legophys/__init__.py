@@ -2,5 +2,5 @@
 from ._native import World
 from ._native import EngineError
 
-__version__ = "0.6.9"
+__version__ = "0.6.9+prims1"
 __all__ = ["World"]

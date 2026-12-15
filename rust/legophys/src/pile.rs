@@ -175,7 +175,7 @@ fn rolls(shape: &SharedShape) -> bool {
     let curved = |s: &dyn rapier3d::parry::shape::Shape| {
         matches!(
             s.shape_type(),
-            Cylinder | Cone | Capsule | RoundCylinder | RoundCone | RoundCuboid | RoundConvexPolyhedron
+            Ball | Cylinder | Cone | Capsule | RoundCylinder | RoundCone | RoundCuboid | RoundConvexPolyhedron
         )
     };
     match shape.as_compound() {

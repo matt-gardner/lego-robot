@@ -105,6 +105,29 @@ enum Shape {
         pose: Pose,
         vertices_m: Vec<[f64; 3]>,
     },
+    /// #279: native parry ball.
+    #[serde(rename = "sphere")]
+    Sphere {
+        pose: Pose,
+        radius_m: f64,
+    },
+    /// #279: native parry cone, Z-axial in the manifest; base disc at
+    /// z = -half_length_m, apex at z = +half_length_m (pose frame).
+    #[serde(rename = "cone")]
+    Cone {
+        pose: Pose,
+        radius_m: f64,
+        half_length_m: f64,
+    },
+    /// #279: native parry round cylinder, Z-axial. radius_m and half_length_m
+    /// are the OUTER extents including the rounded border.
+    #[serde(rename = "rounded_cylinder")]
+    RoundedCylinder {
+        pose: Pose,
+        radius_m: f64,
+        half_length_m: f64,
+        border_radius_m: f64,
+    },
 }
 #[derive(Deserialize)]
 struct Manifest {
@@ -311,6 +334,21 @@ pub(super) fn parse(text: &str) -> Result<Loaded, String> {
                     return Err("zero-volume catalog convex hull".into());
                 }
                 (pose.iso()?, shape)
+            }
+            Shape::Sphere { pose, radius_m } => (pose.iso()?, SharedShape::ball(dimension(radius_m)?)),
+            Shape::Cone { pose, radius_m, half_length_m } => {
+                // Manifest cones are Z-axial (apex +Z); Parry cones are Y-axial (apex +Y).
+                let pose = pose.iso()? * Isometry3::rotation(V::x() * std::f64::consts::FRAC_PI_2);
+                (pose, SharedShape::cone(dimension(half_length_m)?, dimension(radius_m)?))
+            }
+            Shape::RoundedCylinder { pose, radius_m, half_length_m, border_radius_m } => {
+                let pose = pose.iso()? * Isometry3::rotation(V::x() * std::f64::consts::FRAC_PI_2);
+                let border = dimension(border_radius_m)?;
+                let core_r = dimension(radius_m - border_radius_m)
+                    .map_err(|_| "rounded_cylinder requires border_radius_m < radius_m")?;
+                let core_h = dimension(half_length_m - border_radius_m)
+                    .map_err(|_| "rounded_cylinder requires border_radius_m < half_length_m")?;
+                (pose, SharedShape::round_cylinder(core_h, core_r, border))
             }
         };
         let geometric = shape.mass_properties(1.);

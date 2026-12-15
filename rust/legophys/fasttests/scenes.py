@@ -1439,3 +1439,7 @@ def _():
     ok = vmax < 0.05 and disp < 0.5
     return result(ok, vmax, 0.05, "m/s max speed", displacement_mm=disp, max_spin=tr.spin(i),
                   max_overlap_mm=float(tr.O.max() * 1e3), frozen=len(frozen))
+
+
+# #279/#282 primitive scenes (additive registrations; run under `import scenes`)
+import scenes_primitives  # noqa: E402,F401
