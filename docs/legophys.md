@@ -708,6 +708,18 @@ exact reproduction: `ORIGINAL05_STAGE_ACCOUNTING_PLAN.md`,
 `ORIGINAL05_STAGE_ACCOUNTING_BUILD_OUTCOME.md`. Parent review and a separate
 physical commission are required before any future capture; no runtime adoption.
 
+Later narrow correction42a59c5 fixes retained/printed stage completeness after a
+final-write failure. The actual harness and PURE fixtures share one small writer
+helper; prior-logic extraction d0b1327 demonstrably FAILED returned-error/unwind
+expectations before the one-statement flag correction. All8 finalization cases
+nowPASS; final scoped5stage+5existingPURE and both decodersPASS, zero Worldcalls.
+New binary SHA256 `49bc2e889f69ac010f004cd154e7bcdea6cf68fd28faff17fcbb7670d6e93c4b`.
+Checkpoint001 immutable; correction in separate checkpoint002. Prior error
+classifications/nonzero assertion preserved; fallback best effort, no atomicity
+claim. Hooks/solver/arithmetic/serde/types/caps/predicate/input unchanged; current
+population58nonignored/22ignored, not full-suite execution. Exact RED/GREEN
+receipts: `ORIGINAL05_STAGE_FINALIZATION_CORRECTION.md`. No physical commission.
+
 ### Opt-in motion-window settlement (0.3)
 
 ```python

@@ -160,3 +160,15 @@ capture; errors and difference retained independently; stop before next tick.
 Native snapshots from any future run remain SAME EXACT NATIVE ONLY. This new
 binary must NOT load physical001's older .bin outputs. Ordinary comparison
 sidecars are not native snapshots or authority to run an experiment.
+
+## Later finalization-only correction (no wire/physics/cap change)
+
+Shared `finalize_result` is called by the REAL ignored harness and opaque PURE
+fixtures. On returned primary final-write error OR ordinary unwind, it first
+clears the retained `accounting_complete` flag, then attempts guarded best-effort
+fallback containing the corrected result and original write error. Prior run,
+control, boundary, recorder and terminal classifications remain untouched.
+Caller prints this same Value and retains its exact nonzero assertion condition.
+Fallback error/unwind is independent; already-written primary bytes may remain
+partial/stale, not an IO-atomicity claim. RED proof d0b1327 preceded fix42a59c5;
+see `ORIGINAL05_STAGE_FINALIZATION_CORRECTION.md`. No stage capture executed.
