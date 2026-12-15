@@ -10,6 +10,7 @@ mod narrow_profile;
 mod impulse_ledger;
 pub mod pile;
 mod rolling;
+mod block_friction;
 pub mod settlement;
 mod static_manifold;
 mod support_witness;

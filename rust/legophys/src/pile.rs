@@ -1364,10 +1364,15 @@ fn advance_scene(
                 geometry.rolling_resistance(a).max(geometry.rolling_resistance(b))
             })
         };
-        if rolling.is_empty() {
-            solve(bodies, &mut contacts, limit, 1e-6);
+        let residual = if rolling.is_empty() {
+            solve(bodies, &mut contacts, limit, 1e-6)
         } else {
-            solve_with(bodies, &mut contacts, limit, 1e-6, true, |b| crate::rolling::sweep(&mut rolling, b));
+            solve_with(bodies, &mut contacts, limit, 1e-6, true, |b| crate::rolling::sweep(&mut rolling, b))
+        };
+        // M1 block friction solve: catalog piles only, and only when the
+        // global solve exited unconverged; converged ticks are unchanged.
+        if speculative && !geometry.parts.is_empty() && residual > 1e-6 {
+            crate::block_friction::refine(bodies, &mut contacts);
         }
     }
     for (c, (key, mi, pi)) in contacts.iter().zip(slots) {
