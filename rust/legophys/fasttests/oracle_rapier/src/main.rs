@@ -36,6 +36,15 @@ fn main() {
     if let Some(n) = s["solver_iterations"].as_u64() {
         params.num_solver_iterations = n as usize;
     }
+    if let Some(n) = s["pgs_iterations"].as_u64() {
+        params.num_internal_pgs_iterations = n as usize;
+    }
+    if s["friction_model"].as_str() == Some("coulomb") {
+        params.friction_model = FrictionModel::Coulomb;
+    }
+    if let Some(w) = s["warmstart_coefficient"].as_f64() {
+        params.warmstart_coefficient = w;
+    }
     let t = &s["table"];
     let table = bodies.insert(RigidBodyBuilder::fixed().translation(v3(&t["center"])).build());
     colliders.insert_with_parent(
@@ -151,6 +160,33 @@ fn main() {
                       &mut ij, &mut mj, &mut ccd, &(), &());
         if k % every == 0 || k == steps {
             record(&bodies, &mut frames, k);
+        }
+        // Optional contact dump: every manifold touching body index `dump_body`
+        // for the first `dump_ticks` ticks (points in world frame).
+        if let Some(bi) = s["dump_body"].as_u64() {
+            if k <= s["dump_ticks"].as_u64().unwrap_or(10) as usize {
+                let h = handles[bi as usize];
+                let mut rows = vec![];
+                for &ch in bodies[h].colliders() {
+                    for pair in narrow.contact_pairs_with(ch) {
+                        let other = if pair.collider1 == ch { pair.collider2 } else { pair.collider1 };
+                        let ob = colliders[other].parent().map(|p| handles.iter().position(|x| *x == p).map(|i| i as i64).unwrap_or(-1)).unwrap_or(-2);
+                        let flip = pair.collider1 != ch;
+                        for m in &pair.manifolds {
+                            let n = m.data.normal;
+                            let ns = m.data.solver_contacts.len();
+                            let pos1 = colliders[pair.collider1].position();
+                            for (pi, p) in m.points.iter().enumerate() {
+                                let w = pos1 * p.local_p1;
+                                rows.push(serde_json::json!({"other": ob, "flip": flip, "normal": [n.x, n.y, n.z], "point": [w.x, w.y, w.z],
+                                    "dist": p.dist, "i": pi, "n_solver": ns, "n_points": m.points.len(),
+                                    "impulse": p.data.impulse, "tangent_impulse": [p.data.tangent_impulse.x, p.data.tangent_impulse.y]}));
+                            }
+                        }
+                    }
+                }
+                eprintln!("{}", serde_json::json!({"tick": k, "rows": rows}));
+            }
         }
     }
     println!("{}", serde_json::json!({"engine": "rapier3d-f64 0.29.0", "ignored_clip_shapes": clipped, "frames": frames}));
