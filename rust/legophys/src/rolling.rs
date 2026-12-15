@@ -17,25 +17,52 @@ pub(crate) struct Row {
     normal: V,
     bound: f64,
     impulse: V,
+    /// mu_r of the pair (scene mm), for `rebound`.
+    mu: f64,
 }
 
 /// One row per contacting pair, with mu(a, b) in scene units (mm).
 pub(crate) fn rows(contacts: &[Contact], mu: impl Fn(usize, usize) -> f64) -> Vec<Row> {
+    let mut rows = rows_all(contacts, mu);
+    rows.retain(|r| r.bound > 0.);
+    rows
+}
+
+/// As `rows`, keeping pairs whose warm load is zero (substepped callers
+/// rebound them from the current substep's loads).
+pub(crate) fn rows_all(contacts: &[Contact], mu: impl Fn(usize, usize) -> f64) -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
     for c in contacts {
         let load = c.normal.dot(&c.impulse).max(0.);
+        let m = mu(c.pair[0], c.pair[1]);
         match rows.iter_mut().find(|r| r.pair == c.pair) {
-            Some(r) => r.bound += load * mu(c.pair[0], c.pair[1]),
+            Some(r) => r.bound += load * m,
             None => rows.push(Row {
                 pair: c.pair,
                 normal: c.normal,
-                bound: load * mu(c.pair[0], c.pair[1]),
+                bound: load * m,
                 impulse: V::zeros(),
+                mu: m,
             }),
         }
     }
-    rows.retain(|r| r.bound > 0.);
     rows
+}
+
+/// Substepped callers (rapier mode): bound each row by mu_r times the pair's
+/// CURRENT normal load (`contacts[i].impulse` after the substep's normal
+/// solve). The tick-start warm load is zero whenever a rolling body moves its
+/// contact by more than the warm-transfer radius per tick (a 1 mm pin rolling
+/// at 480 mm/s on the table never decelerated: generation_v22_s3).
+pub(crate) fn rebound(rows: &mut [Row], contacts: &[Contact]) {
+    for r in rows.iter_mut() {
+        r.bound = 0.;
+    }
+    for c in contacts {
+        if let Some(r) = rows.iter_mut().find(|r| r.pair == c.pair) {
+            r.bound += c.normal.dot(&c.impulse).max(0.) * r.mu;
+        }
+    }
 }
 
 /// Substepped callers (rapier mode): bounds are per-substep loads, so the

@@ -1484,6 +1484,11 @@ fn advance_scene(
         // without catalog parts or loaded rows keep the exact prior call.
         let mut rolling = if geometry.parts.is_empty() {
             Vec::new()
+        } else if soft && crate::rapier_soft::enabled() {
+            // Rapier mode rebounds rows from each substep's loads (rows_all).
+            crate::rolling::rows_all(&contacts, |a, b| {
+                geometry.rolling_resistance(a).max(geometry.rolling_resistance(b))
+            })
         } else {
             crate::rolling::rows(&contacts, |a, b| {
                 geometry.rolling_resistance(a).max(geometry.rolling_resistance(b))
