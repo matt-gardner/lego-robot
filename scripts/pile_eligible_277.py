@@ -5,7 +5,7 @@ python pile_eligible_277.py ROWS.jsonl [ROWS2.jsonl ...]
 Later files override earlier ones per part. Writes
   pile-eligible-277/manifests/<id>.json, results/<id>.json, list.json, excluded.json
 """
-import hashlib, json, math, os, sys, time
+import hashlib, json, math, os, re, sys, time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
@@ -194,9 +194,46 @@ def check(row):
     return res
 
 
+LDRAW_PARTS = Path('/mnt/dockyard/lego-robot-data/lego-canonical/pieces/source/ldraw/parts')
+NON_RIGID_CATS = ('Sheet Fabric', 'Sheet Cardboard', 'Sheet Plastic', 'Sticker', 'Hose', 'String', 'Rubber Band')
+NON_RIGID_WORDS = re.compile(r'^(Sheet |Cardboard |Sticker |Fabric |Cloth |String |Rubber Band |Cable Flexible)')
+
+
+def catalog_identity(pid, desc):
+    """Return None for a real standalone rigid part, else {'reason', 'resolved_to'?}.
+    Moved/alias/sub-component entries are not separate pieces; stickers have no
+    collision so a sticker shortcut is its base part; flexible parts are non_rigid."""
+    try:
+        text = (LDRAW_PARTS/f'{pid}.dat').read_text(errors='ignore')
+    except OSError:
+        return None
+    head = [l.strip() for l in text.splitlines() if l.startswith('0 ')]
+    cat = next((l.split(None, 2)[2] for l in head if l.startswith('0 !CATEGORY')), '')
+    refs = [l.split()[-1].lower() for l in text.splitlines() if l.startswith('1 ')]
+    desc = (desc or (head[0][2:] if head else '')).strip()
+    if desc.startswith('~Moved to') or cat == 'Moved':
+        return {'reason': 'moved_redirect', 'resolved_to': desc.split('Moved to', 1)[1].strip()}
+    if desc.startswith('='):
+        return {'reason': 'alias', 'resolved_to': refs[0][:-4] if len(refs) == 1 else None}
+    if desc.startswith('~') or desc.startswith('_'):
+        return {'reason': 'sub_component' if desc.startswith('~') else 'non_standalone_variant'}
+    if cat in NON_RIGID_CATS or NON_RIGID_WORDS.match(desc.lstrip('~')):
+        return {'reason': 'non_rigid'}
+    if cat == 'Sticker Shortcut':
+        base = next((r[:-4] for r in refs if (LDRAW_PARTS/r).exists() and
+                     '!CATEGORY Sticker' not in (LDRAW_PARTS/r).read_text(errors='ignore')[:600]
+                     and not (LDRAW_PARTS/r).read_text(errors='ignore').startswith('0 Sticker')), None)
+        return {'reason': 'sticker_shortcut_uses_base_geometry', 'resolved_to': base}
+    return None
+
+
 def write_lists(rows, cur_native=None):
     items, excluded = [], []
     for pid, row in sorted(rows.items()):
+        ident = catalog_identity(pid, row.get('description'))
+        if ident:
+            excluded.append({'part_id': pid, 'reason': f"catalog: {ident['reason']}", 'class': 'catalog_identity', **ident})
+            continue
         rp = RES/f'{pid}.json'
         ok_geom = row['status'] == 'passed' and (row.get('min_piece_thickness_mm') or 0) >= 0.3 and (row.get('tier', 'exact') == 'exact' or
                   max(row['fidelity']['source_to_shapes_max_mm'], row['fidelity']['shapes_to_source_max_mm']) <= APPROX_CAP_MM)
@@ -224,7 +261,7 @@ def write_lists(rows, cur_native=None):
             continue
     import legophys as _lp
     common = {'engine': {'version': _lp.__version__, 'wheel': WHEEL, 'wheel_sha256': sha(WHEEL), 'native_sha256': cur_native},
-              'criteria': 'exact fidelity (< 0.35 mm both ways, no piece < 0.3 mm); legophys import (engine pinned in this file) with manifest mass honoured; 4 mm upright drop finite and settled within 3 s; solo settle from 3 tipped orientations (90 deg about x, 90 deg about y, 45/45) finite, settled within 5 s and never below the table',
+              'criteria': 'standalone rigid part only (moved redirects, = aliases, ~ sub-components, non-rigid sheets/fabric/cardboard/stickers/hoses excluded; sticker shortcuts resolve to their base part); exact fidelity (< 0.35 mm both ways, no piece < 0.3 mm); legophys import (engine pinned in this file) with manifest mass honoured; 4 mm upright drop finite and settled within 3 s; solo settle from 3 tipped orientations (90 deg about x, 90 deg about y, 45/45) finite, settled within 5 s and never below the table',
               'material': 'nominal ABS 1050 kg/m3, friction 0.5, unmeasured', 'catalog_parts_total': 24985}
     (OUT/'list.json').write_text(json.dumps({'schema': 'pile-eligible-parts-v2', **common, 'count': len(items), 'parts': items}, indent=1))
     (OUT/'excluded.json').write_text(json.dumps({'schema': 'pile-excluded-parts-v1', **common, 'count': len(excluded), 'parts': excluded}, indent=1))
