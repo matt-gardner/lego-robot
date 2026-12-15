@@ -500,6 +500,8 @@ def prism_bodies(tris, axis, max_pieces=64, min_thickness=3e-4):
     from shapely.geometry import Polygon
     levels = np.unique(np.round(tris[:, :, axis].ravel(), 10))
     if len(levels) > 120:
+        levels = _feature_coords(tris, axis)
+    if len(levels) > 120:
         return None
     o = [i for i in range(3) if i != axis]
     slabs = []
@@ -552,6 +554,21 @@ def prism_bodies(tris, axis, max_pieces=64, min_thickness=3e-4):
     return shapes
 
 
+def approximate_body(tris, max_hulls=16, min_thickness=3e-4, threshold=0.03):
+    """APPROXIMATE tier: CoACD convex hulls (<=max_hulls), sliver-guarded."""
+    hulls = body_hulls(tris, threshold=threshold, max_hulls=max_hulls)
+    kept = []
+    for s in hulls:
+        if s['kind'] == 'box':
+            t = 2*min(s['half_extents_m'])
+        else:
+            v = np.asarray(s['vertices_m']); eq = ConvexHull(v).equations
+            t = min((v @ e[:3]).max()-(v @ e[:3]).min() for e in eq)
+        if t >= min_thickness:
+            kept.append(s)
+    return kept, len(hulls)-len(kept)
+
+
 # ------------------------------------------------------------- body pieces
 def winding(tris, pts, chunk=None):
     """Generalized winding number of points w.r.t. a triangle soup."""
@@ -593,10 +610,35 @@ def grid_boxes(tris, solid_tris, max_boxes=64, min_thickness=3e-4):
     return kept
 
 
+def _feature_coords(tris, axis):
+    """Coordinates where the solid can change: vertices on non-coplanar
+    (feature) edges. Printed patterns subdivide flat faces into many coplanar
+    triangles; their interior vertices are not features and are ignored."""
+    from collections import defaultdict
+    key = lambda v: tuple(np.round(v*1e9).astype(np.int64))
+    n = np.cross(tris[:, 1]-tris[:, 0], tris[:, 2]-tris[:, 0]); n /= np.linalg.norm(n, axis=1)[:, None]
+    d = np.einsum('ij,ij->i', n, tris[:, 0])
+    plane = [tuple(np.round(np.append(a, b*1e6), 6)) for a, b in zip(n, d)]
+    edges = defaultdict(set)
+    for i, t in enumerate(tris):
+        for j in range(3):
+            a, b = key(t[j]), key(t[(j+1) % 3])
+            edges[(min(a, b), max(a, b))].add(plane[i])
+    coords = set()
+    for (a, b), planes in edges.items():
+        if len(planes) != 1:
+            coords.add(round(a[axis]*1e-9, 10)); coords.add(round(b[axis]*1e-9, 10))
+    # include bounding extents always
+    coords.add(round(float(tris[:, :, axis].min()), 10)); coords.add(round(float(tris[:, :, axis].max()), 10))
+    return np.unique(np.array(sorted(coords)))
+
+
 def _grid_boxes(tris, solid_tris, max_boxes, order):
     """Exact rectilinear body: cells between the source's own coordinate planes,
     classified by winding number, merged greedily into maximal boxes."""
     coords = [np.unique(np.round(tris[:, :, k].ravel(), 10)) for k in range(3)]
+    if any(len(c) > 80 for c in coords):
+        coords = [_feature_coords(tris, k) for k in range(3)]
     if any(len(c) > 80 for c in coords):
         return None
     cx, cy, cz = [(c[:-1]+c[1:])/2 for c in coords]
