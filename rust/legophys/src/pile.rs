@@ -1073,6 +1073,10 @@ fn advance_scene(
     let mut contacts = Vec::new();
     // Signed witness distance per contact row (soft-row bias, ingredient b).
     let mut row_dist: Vec<f64> = Vec::new();
+    // Dynamic bodies of squeezed (or deep) pairs this tick: all their touching
+    // catalog normal rows go soft together, so a squeeze between two pairs
+    // (s110: body 93 between 0904 walls) is never half soft, half rigid.
+    let mut soft_bodies: Vec<usize> = Vec::new();
     let mut slots = Vec::new();
     let mut corrections = vec![V::zeros(); poses.len()];
     let mut projections: Vec<(usize, usize, V, rapier3d::na::Point3<f64>)> = Vec::new();
@@ -1260,15 +1264,14 @@ fn advance_scene(
                 // warm load > 100x the lighter body's static weight per step)
                 // or a witness is deeper than the projection range (0.5 mm).
                 // Otherwise exactly rigid. Per-tick deterministic, no hysteresis.
-                if let Some((erp_inv_dt, cfm, max_corr)) = soft {
-                    let deep = row_dist[pair_first..].iter().any(|&d| -d > 0.5);
+                if let Some(_) = soft {
+                    let deep = std::env::var_os("LEGOPHYS_PGS_SOFT_NO_DEEP").is_none() && row_dist[pair_first..].iter().any(|&d| -d > 0.5);
                     if squeezed || deep {
-                        for (c, &d) in contacts[pair_first..].iter_mut().zip(&row_dist[pair_first..]) {
-                            if c.bias == 0. {
-                                c.cfm = cfm;
-                                c.bias = ((d + 0.001) * erp_inv_dt).clamp(-max_corr, 0.);
-                            }
+                        if std::env::var_os("LEGOPHYS_DIAG_SOFT").is_some() {
+                            eprintln!("DIAG soft pair {:?} squeezed {squeezed} deep {deep}", (a, b));
                         }
+                        soft_bodies.push(a);
+                        soft_bodies.push(b);
                     }
                 }
             } else {
@@ -1304,6 +1307,20 @@ fn advance_scene(
         });
         contacts = order.iter().map(|&i| contacts[i].clone()).collect();
         slots = order.iter().map(|&i| slots[i]).collect();
+    }
+    if let Some((erp_inv_dt, cfm, max_corr)) = soft {
+        soft_bodies.retain(|&i| bodies[i].inverse_mass > 0.);
+        if !soft_bodies.is_empty() {
+            for (c, &d) in contacts.iter_mut().zip(&row_dist) {
+                if c.bias == 0. && (soft_bodies.contains(&c.pair[0]) || soft_bodies.contains(&c.pair[1])) {
+                    c.cfm = cfm;
+                    c.bias = ((d + 0.001) * erp_inv_dt).clamp(-max_corr, 0.);
+                    if std::env::var_os("LEGOPHYS_PGS_SOFT_COLD").is_some() {
+                        c.impulse = V::zeros();
+                    }
+                }
+            }
+        }
     }
     let mut turns = vec![V::zeros(); poses.len()];
     if !projections.is_empty() {
