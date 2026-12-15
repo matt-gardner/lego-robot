@@ -1078,6 +1078,14 @@ fn advance_scene(
     // gravity. Bodies slower than the fixed 0.02 mm prediction keep the
     // exact pre-F2 path, as do legacy (non-catalog) scenes.
     let speculative = !geometry.parts.is_empty();
+    // Rapier ingredient (a): cap the per-tick projection at Rapier's Lego-scale
+    // max corrective velocity (10 mm/s, i.e. 0.02 mm per 2 ms tick). Catalog
+    // piles without a robot only; f64::INFINITY keeps the prior value exactly.
+    let projection_cap = if speculative && robot.is_none() {
+        std::env::var("LEGOPHYS_PGS_PROJECTION_CAP_MM_S").ok().and_then(|s| s.parse::<f64>().ok()).map_or(f64::INFINITY, |v| v * dt)
+    } else {
+        f64::INFINITY
+    };
     let sweep: Vec<f32> = transforms
         .iter()
         .enumerate()
@@ -1202,7 +1210,7 @@ fn advance_scene(
                         // F4: one projection row per penetrating witness, same
                         // beta/slop/clamp, so face contacts project as a
                         // translation and only genuine tilts rotate.
-                        projections.push((a, b, n * ((-p.dist as f64 - 0.005).clamp(0., 0.5) * 0.3), point));
+                        projections.push((a, b, n * ((-p.dist as f64 - 0.005).clamp(0., 0.5) * 0.3).min(projection_cap), point));
                     }
                     contacts.push(Contact {
                         pair: [a, b],
