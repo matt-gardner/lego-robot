@@ -13,6 +13,7 @@ mod rolling;
 mod face_manifold;
 pub mod settlement;
 mod static_manifold;
+mod support_witness;
 pub mod tube;
 use rapier3d::na::{Matrix3, Vector3};
 type V = Vector3<f64>;
