@@ -82,6 +82,19 @@ impl Evidence{
         let file=std::fs::OpenOptions::new().append(true).create(true).open(self.root.join(name))?;
         let mut f=std::io::BufWriter::new(file);write_delta(&mut f,old,new)?;f.flush()}
 }
+pub(super) fn pure_writer_cap_checks()->io::Result<()>{
+    let mut budget=Budget::new(64,16)?;let mut output=Vec::new();
+    {let mut w=CheckedWriter{writer:&mut output,budget:&mut budget,terminal:false,final_summary:false};
+        w.write_all(&[7;48])?;if w.write_all(&[8]).is_ok(){return Err(invalid("routine writer overran cap"));}}
+    if output!=vec![7;48]||budget.used!=48{return Err(invalid("writer mutated before rejecting cap"));}
+    let mut budget=Budget::new(4*SUMMARY_RESERVE,2*SUMMARY_RESERVE)?;budget.used=2*SUMMARY_RESERVE;let mut out=Vec::new();
+    {let mut w=CheckedWriter{writer:&mut out,budget:&mut budget,terminal:true,final_summary:false};
+        w.write_all(&vec![0;SUMMARY_RESERVE as usize])?;if w.write_all(&[1]).is_ok(){return Err(invalid("terminal writer consumed summary reserve"));}}
+    if out.len()!=SUMMARY_RESERVE as usize||budget.used!=3*SUMMARY_RESERVE{return Err(invalid("terminal writer failed closed incorrectly"));}
+    {let mut w=CheckedWriter{writer:&mut out,budget:&mut budget,terminal:true,final_summary:true};
+        w.write_all(&vec![1;SUMMARY_RESERVE as usize])?;if w.write_all(&[2]).is_ok(){return Err(invalid("final summary writer overran total"));}}
+    if out.len()!=2*SUMMARY_RESERVE as usize||budget.used!=budget.cap{return Err(invalid("final writer not lossless"));}Ok(())
+}
 struct CheckedWriter<'a,W>{writer:W,budget:&'a mut Budget,terminal:bool,final_summary:bool}
 impl<W:Write> Write for CheckedWriter<'_,W>{
     fn write(&mut self,v:&[u8])->io::Result<usize>{if self.final_summary{self.budget.reserve(v.len()as u64,true)?;}else{reserve_capture(self.budget,v.len()as u64,self.terminal)?;}self.writer.write(v)}

@@ -167,7 +167,8 @@ fn live_restore_pure_delta_and_caps(){
     assert!(Encoder::new().unwrap().encode(&Replay(&overmeta),&obs(1)).is_err());
     let mut deep=scalar("u64","0");for _ in 0..129{deep=json!({"kind":"newtype_struct","meta":{"name":"Depth"},"value":deep});}
     assert!(Encoder::new().unwrap().encode(&Replay(&deep),&obs(1)).is_err());
-    artifact("delta-and-cap-controls.json",&json!({"cases":records,"budget_before_overrun":true,"main_and_order_cap_before_write":true,
+    delta::pure_writer_cap_checks().unwrap();
+    artifact("delta-and-cap-controls.json",&json!({"cases":records,"budget_before_overrun":true,"actual_writer_output_unchanged_on_overrun_reject":true,"main_and_order_cap_before_write":true,
         "metadata4096_context128_caps_before_growth":true,"final1MiB_reserved_inside512MiB_terminal":true,"world_calls":0}));
 }
 
