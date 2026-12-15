@@ -210,6 +210,28 @@ def convex_prism(profile, low, high, *, axis=0):
     return ExactCell(tuple(faces)).validate()
 
 
+def bounded_halfspace_cell(bounds, planes=()):
+    """Construct an exact bounded convex polytope, not a fitted point hull.
+
+    The box is an explicit construction operand. Every source producer must
+    independently prove all resulting material faces after applying its exact
+    roof/cavity halfspaces; the whole-part bounding box is never admission.
+    """
+    bounds = tuple(tuple(rational(v) for v in row) for row in bounds)
+    if len(bounds) != 2 or any(len(row) != 3 for row in bounds):
+        raise UnsupportedPart('bounded halfspace cell requires two3D bounds')
+    low,high = bounds
+    if any(b <= a for a,b in zip(low,high)):
+        raise UnsupportedPart('bounded halfspace cell needs positive extents')
+    y,z,Y,Z = low[1],low[2],high[1],high[2]
+    result = convex_prism(((y,z),(Y,z),(Y,Z),(y,Z)),low[0],high[0])
+    for plane in planes:
+        result = result.clip(plane)
+        if result is None:
+            raise UnsupportedPart('bounded halfspace intersection is empty')
+    return result
+
+
 def disjoint_hollow_prism(outer, cavity, supports=()):
     """Outer minus convex open cavity plus source-clipped disjoint supports.
 
@@ -263,6 +285,45 @@ def disjoint_hollow_prism_voids(outer, cavities, supports=()):
         if remainder:
             raise UnsupportedPart('support escapes the proved void partition')
         if any(support.intersect(previous) is not None for previous in accepted):
+            raise UnsupportedPart('source-clipped supports overlap in volume')
+        accepted.append(support)
+    return [*cells,*accepted]
+
+
+def disjoint_hollow_polyhedra(outers, cavities, supports=()):
+    """Material from DISJOINT positive and void partitions, never either hull.
+
+    This permits a real reentrant outer roof. Both partitions are checked for
+    positive-volume overlap, and each void is exactly contained in the union
+    of the outer components. Prior single-outer recipes retain their cells.
+    """
+    outers,cavities = tuple(outers),tuple(cavities)
+    if len(outers) == 1:
+        return disjoint_hollow_prism_voids(outers[0],cavities,supports)
+    if not outers or not cavities:
+        raise UnsupportedPart('explicit positive and void partitions required')
+    for i,outer in enumerate(outers):
+        if any(outer.intersect(prior) is not None for prior in outers[:i]):
+            raise UnsupportedPart('positive outer partition overlaps in volume')
+    for i,cavity in enumerate(cavities):
+        if any(cavity.intersect(prior) is not None for prior in cavities[:i]):
+            raise UnsupportedPart('void partition overlaps in volume')
+        remainder = [cavity]
+        for outer in outers:
+            remainder = [piece for cell in remainder for piece in cell.subtract(outer)]
+        if remainder:
+            raise UnsupportedPart('void partition escapes positive outer union')
+    cells = list(outers)
+    for cavity in cavities:
+        cells = [piece for cell in cells for piece in cell.subtract(cavity)]
+    accepted = []
+    for support in supports:
+        remainder = [support]
+        for cavity in cavities:
+            remainder = [piece for cell in remainder for piece in cell.subtract(cavity)]
+        if remainder:
+            raise UnsupportedPart('support escapes the proved void partition')
+        if any(support.intersect(prior) is not None for prior in accepted):
             raise UnsupportedPart('source-clipped supports overlap in volume')
         accepted.append(support)
     return [*cells,*accepted]

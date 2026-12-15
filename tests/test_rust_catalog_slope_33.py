@@ -30,7 +30,7 @@ def proof(actual_source):
     return slope.prove_slope_source(*actual_source)
 
 
-def independent_CAD():
+def independent_CAD(width=20,columns=(0,),stud_centres=(-10,10)):
     """Signed analytic boundary of explicit NONconvex cavity, not void cells.
 
     Source coordinates are hand enumerated separately from both the source
@@ -54,10 +54,10 @@ def independent_CAD():
             j = (i+1)%len(profile)
             face([low[i],low[j],high[j],high[i]],sign)
 
-    prism_x([(0,-10),(20,-50),(24,-50),(24,10),(0,10)],20,1)
+    prism_x([(0,-10),(20,-50),(24,-50),(24,10),(0,10)],width,1)
     # The y20 front shelf is REAL. Its concave corner must remain distinct
     # from both a hulled cavity and an unbounded extension of the roof slope.
-    prism_x([(4,-10),(20,-42),(20,-46),(24,-46),(24,6),(4,6)],16,-1)
+    prism_x([(4,-10),(20,-42),(20,-46),(24,-46),(24,6),(4,6)],width-4,-1)
     profile = [(float(F(x)),float(F(z))) for x,z in PROFILE]
 
     def loft(bottom,top,sign):
@@ -72,13 +72,14 @@ def independent_CAD():
                 polygon = polygon[::-1]
             face(polygon,sign)
 
-    for z0 in (-10,-30):
-        for radius,sign in ((8,1),(6,-1)):
-            for half in (profile[:9],profile[8:]+profile[:1]):
-                bottom = [(radius*x,max(4,-1-(radius*z+z0)/2),radius*z+z0) for x,z in half]
-                top = [(radius*x,24,radius*z+z0) for x,z in half]
-                loft(bottom,top,sign)
-    for center in (-10,10):
+    for center in columns:
+        for z0 in (-10,-30):
+            for radius,sign in ((8,1),(6,-1)):
+                for half in (profile[:9],profile[8:]+profile[:1]):
+                    bottom = [(radius*x+center,max(4,-1-(radius*z+z0)/2),radius*z+z0) for x,z in half]
+                    top = [(radius*x+center,24,radius*z+z0) for x,z in half]
+                    loft(bottom,top,sign)
+    for center in stud_centres:
         loft([(6*x+center,-4,6*z) for x,z in profile],[(6*x+center,0,6*z) for x,z in profile],1)
     return np.array(triangles) @ np.asarray(rc.FRAME).T*rc.LDU
 

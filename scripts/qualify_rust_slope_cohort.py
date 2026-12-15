@@ -14,14 +14,14 @@ import hashlib
 import json
 from pathlib import Path
 
-from so101.rust_catalog import atomic_json, digest
+from so101.rust_catalog import atomic_json, digest, validate_manifest
 from migrate_rust_catalog import main as migrate
 
 BASES = ('3040b','3039','3037')
 
 
-def select_cohort(entries):
-    population = [e for e in entries if e.get('base_part_id') in BASES and e['part_id'] not in BASES]
+def select_cohort(entries,bases=BASES):
+    population = [e for e in entries if e.get('base_part_id') in bases and e['part_id'] not in bases]
     selected,excluded = [],[]
     for entry in population:
         if entry.get('mjcf'):
@@ -39,13 +39,20 @@ def recovery_selection(selected,receipts):
             receipts[part]['coverage']['reason'].startswith('worker process exceeded ')]
 
 
-def prove_receipt(directory,receipt):
+def prove_receipt(directory,receipt,*,source_root=None,entry=None):
     if receipt['coverage']['migration_status'] != 'geometry_checked':
         return None
     assert receipt['worker']['exitcode'] == 0 and receipt['worker']['response_written'] is True
     asset = directory/receipt['asset']
     assert digest(asset) == receipt['asset_sha256']
     part = json.loads(asset.read_text())
+    assert part['part_id'] == receipt['coverage']['part_id']
+    validate_manifest(part)
+    if entry is not None:
+        assert part['provenance']['source'] == entry['source']
+    if source_root is not None:
+        for dependency in part['provenance']['dependencies']:
+            assert digest(source_root/dependency['path']) == dependency['sha256']
     assert part['validation']['source_face_coverage']['status'] == 'passed'
     assert part['validation']['independent_source_boundary_closure']['status'] == 'passed'
     assert part['validation']['geometry']['status'] == 'passed_sampled'
@@ -61,36 +68,62 @@ def main():
     parser.add_argument('--catalog',type=Path,required=True)
     parser.add_argument('--solid-root',type=Path,required=True)
     parser.add_argument('--output',type=Path,required=True)
-    parser.add_argument('--recover-from',type=Path,
+    parser.add_argument('--base',action='append',default=[],
+        help='Explicit declared-base selection only, not a geometry/runtime pass; defaults to original three slopes')
+    prior = parser.add_mutually_exclusive_group()
+    prior.add_argument('--recover-from',type=Path,
         help='Stopped prior cohort: NEW producer/output for only timeout or unattempted roots')
+    prior.add_argument('--seed-from',type=Path,
+        help='Completed geometry-only prototype receipts; preserve successes/genuine failures, run only unfinished roots')
     args = parser.parse_args()
+    if args.output.resolve().is_relative_to(args.catalog.parent.resolve()):
+        parser.error('output must be outside canonical catalog before writing cohort metadata')
     catalog_hash = digest(args.catalog)
     entries = json.loads(args.catalog.read_text())['parts']
-    population,all_selected,excluded = select_cohort(entries)
+    entry_by_id = {entry['part_id']:entry for entry in entries}
+    bases = tuple(dict.fromkeys(args.base or BASES))
+    if args.base and any(base not in entry_by_id for base in bases):
+        parser.error('explicit base must exist in the source catalog')
+    population,all_selected,excluded = select_cohort(entries,bases)
     selected = all_selected
     previous,snapshot = {},{}
-    if args.recover_from:
-        assert args.output.resolve() != args.recover_from.resolve()
+    prior_directory = args.recover_from or args.seed_from
+    if prior_directory:
+        assert args.output.resolve() != prior_directory.resolve()
         # Read-only lock proves no prior driver is still writing its cohort.
-        with (args.recover_from/'.migration.lock').open('rb') as lock:
+        with (prior_directory/'.migration.lock').open('rb') as lock:
             fcntl.flock(lock,fcntl.LOCK_SH|fcntl.LOCK_NB)
-            prior_selection = json.loads((args.recover_from/'selection.json').read_text())
-            assert prior_selection['source_catalog_sha256'] == catalog_hash
-            assert prior_selection['selected'] == all_selected
+            configuration = json.loads((prior_directory/'configuration.json').read_text())
+            assert configuration['source_catalog_sha256'] == catalog_hash
+            assert 'rust_engine_binary_sha256' not in configuration, 'source cohort seed must be geometry-only'
+            if args.recover_from:
+                prior_selection = json.loads((prior_directory/'selection.json').read_text())
+                assert prior_selection['source_catalog_sha256'] == catalog_hash
+                assert prior_selection['selected'] == all_selected
+            else:
+                prior_ids = {path.stem for path in (prior_directory/'receipts').glob('*.json')}
+                assert prior_ids <= set(all_selected), 'prototype contains roots outside explicit base selection'
+            prior_fingerprint = hashlib.sha256(json.dumps(configuration,sort_keys=True).encode()).hexdigest()
             for part in all_selected:
-                path = args.recover_from/'receipts'/f'{part}.json'
+                path = prior_directory/'receipts'/f'{part}.json'
                 if path.is_file():
-                    previous[part] = json.loads(path.read_text())
-            snapshot = {str(path):digest(path) for path in sorted(args.recover_from.rglob('*')) if path.is_file()}
+                    receipt = json.loads(path.read_text())
+                    assert receipt['coverage']['part_id'] == part
+                    assert receipt['fingerprint'] == prior_fingerprint
+                    prove_receipt(prior_directory,receipt,source_root=args.catalog.parent,entry=entry_by_id[part])
+                    previous[part] = receipt
+            snapshot = {str(path):digest(path) for path in sorted(prior_directory.rglob('*')) if path.is_file()}
             selected = recovery_selection(all_selected,previous)
     selection = {'schema':'rust-catalog-bounded-slope-selection-v1','source_catalog_sha256':catalog_hash,
         'cohort_selector_sha256':digest(__file__),
-        'declared_bases':BASES,'population':len(population),'selected':selected,'selected_count':len(selected),
+        'declared_bases':bases,'population':len(population),'selected':selected,'selected_count':len(selected),
         'complete_declared_print_population':all_selected,'complete_declared_print_count':len(all_selected),
         'excluded':excluded,'base_and_decoration_counts':dict(Counter(
             e.get('base_part_id','')+':'+e.get('decoration','') for e in population)),
         'selection_basis':'declared_base_relationship_for_selection_only_never_geometry_or_runtime_inheritance',
         'recovery_from':str(args.recover_from) if args.recover_from else None,
+        'seed_from':str(args.seed_from) if args.seed_from else None,
+        'prior_receipt_reuse_rule':'retain_verified_geometry_successes_and_genuine_rejections_never_inherit_native_passes',
         'preserved_prior_file_sha256':snapshot,
         'prior_completed_receipts':len(previous),'prior_statuses':dict(Counter(
             r['coverage']['migration_status'] for r in previous.values())),
@@ -115,8 +148,8 @@ def main():
     proved = []
     receipt_pins = {}
     for part,receipt in receipts.items():
-        directory = args.output if part in fresh else args.recover_from
-        record = prove_receipt(directory,receipt)
+        directory = args.output if part in fresh else prior_directory
+        record = prove_receipt(directory,receipt,source_root=args.catalog.parent,entry=entry_by_id[part])
         if record:
             proved.append(record)
         receipt_pins[part] = {'path':str(directory/'receipts'/f'{part}.json'),
