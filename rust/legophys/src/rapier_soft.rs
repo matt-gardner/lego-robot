@@ -217,6 +217,19 @@ pub fn step_with(p: Params, bodies: &mut [Body], contacts: &mut [Contact], separ
         }
         crate::rolling::reset(rolling);
         // warmstart
+        // DIAGNOSTIC ONLY (A, s208): LEGOPHYS_RAPIER_WARMSTART=<coef> scales the
+        // stored impulses before warm-starting (Rapier `impulse *= warmstart_coeff`).
+        let wcoef = env_f64("LEGOPHYS_RAPIER_WARMSTART", 1.);
+        if wcoef != 1. {
+            for r in rows.iter_mut() {
+                r.lambda_n *= wcoef;
+                r.lambda_t *= wcoef;
+            }
+            for pt in patches.iter_mut() {
+                pt.tangent *= wcoef;
+                pt.twist *= wcoef;
+            }
+        }
         for (c, r) in contacts.iter().zip(&rows) {
             if r.active {
                 c.apply(bodies, c.normal * r.lambda_n + r.tangents[0] * r.lambda_t.x + r.tangents[1] * r.lambda_t.y);
