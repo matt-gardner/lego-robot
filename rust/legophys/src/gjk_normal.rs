@@ -31,8 +31,11 @@ use rapier3d::parry::query::{DefaultQueryDispatcher, PersistentQueryDispatcher};
 
 type V = Vector3<f64>;
 
-/// Angle (rad) above which a GJK normal disagrees with the SAT axis.
-const ANGLE: f32 = 1e-3;
+/// Angle (rad) above which a GJK normal is treated as degenerate. f32 GJK
+/// normals at µm gaps are routinely 5-13 mrad off on table contacts
+/// (generation s1007); rebuilding those changes the feature set tick to
+/// tick, so only gross errors (the incline freeze: 0.6 rad) are replaced.
+const ANGLE: f32 = 0.1;
 
 /// Face normals and edge directions of a polyhedral leaf in its local frame.
 fn features(shape: &dyn Shape) -> Option<(Vec<Vector3<f32>>, Vec<Vector3<f32>>)> {
@@ -146,6 +149,7 @@ pub(crate) fn guard(
         let mut f2 = PolygonalFeature::default();
         pfm1.local_support_feature(&n1, &mut f1);
         pfm2.local_support_feature(&n2, &mut f2);
+        let gjk_n = m.local_n1;
         let old = std::mem::take(&mut m.points);
         PolygonalFeature::contacts(&leaf12, &leaf12.inverse(), &n1, &n2, &f1, &f2, m, false);
         m.points.retain(|p| p.dist <= prediction);
@@ -156,6 +160,16 @@ pub(crate) fn guard(
         m.local_n1 = *n1;
         m.local_n2 = *n2;
         m.match_contacts(&old);
+        if std::env::var_os("LEGOPHYS_DIAG_GJK").is_some() {
+            eprintln!(
+                "GJKFIX sub {}/{} gjk_n {:?} sat_n {:?} old_d {:?} new_d {:?}",
+                m.subshape1, m.subshape2,
+                old.first().map(|_| ()).and(Some(gjk_n)),
+                axis,
+                old.iter().map(|p| p.dist).collect::<Vec<_>>(),
+                m.points.iter().map(|p| p.dist).collect::<Vec<_>>()
+            );
+        }
         fixed += 1;
     }
     fixed
