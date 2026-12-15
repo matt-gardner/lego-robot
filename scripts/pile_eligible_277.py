@@ -42,6 +42,16 @@ def manifest(row, inert):
                            'fidelity': row.get('fidelity'), 'converter_commit': os.environ.get('COMMIT', 'unknown')}}
 
 
+# Version of the mass-property model; parts whose result was computed with an
+# older model are re-checked. clip-exact-1: clipped tube/cylinder moments use
+# exact per-(r, theta) axial extents (previously a coarse grid, up to ~0.4% off).
+INERTIAL_MODEL = 'clip-exact-1'
+
+
+def _has_clips(row):
+    return any(s.get('end_clip_planes') for s in row.get('shapes', []))
+
+
 def _shapes_sha(row):
     return hashlib.sha256(json.dumps([{k: v for k, v in s.items() if k not in ('_eq',)} for s in row.get('shapes', [])],
                                      sort_keys=True).encode()).hexdigest()
@@ -190,6 +200,7 @@ def check(row):
             pass
     res['seconds'] = round(time.time()-t0, 1)
     res['shapes_sha256'] = _shapes_sha(row)
+    res['inertial_model'] = INERTIAL_MODEL
     (RES/f'{pid}.json').write_text(json.dumps(res))
     return res
 
@@ -248,6 +259,8 @@ def write_lists(rows, cur_native=None):
         r = json.loads(rp.read_text())
         if cur_native and r.get('native_sha256') != cur_native:
             continue  # tested on an older engine; pending re-check
+        if _has_clips(row) and r.get('inertial_model') != INERTIAL_MODEL:
+            continue  # mass properties pending recompute
         if r.get('eligible'):
             items.append({'part_id': pid, 'description': row.get('description'), 'tier': row.get('tier', 'exact'),
                           'shape_count': len(row['shapes']), 'max_deviation_mm': round(max(row['fidelity']['source_to_shapes_max_mm'], row['fidelity']['shapes_to_source_max_mm']), 3),
@@ -280,12 +293,31 @@ def publish_version(min_growth=100, pending=0):
     versions = sorted(OUT.glob('list-v*.json'), key=lambda p: int(p.stem.split('-v')[1]))
     last = json.loads(versions[-1].read_text()) if versions else {'count': 0, 'version': 0, 'criteria': None, 'engine': {}}
     engine_changed = last.get('engine', {}).get('native_sha256') != cur['engine'].get('native_sha256')
-    if engine_changed:
+    model_changed = last.get('inertial_model') != INERTIAL_MODEL
+    if engine_changed or model_changed:
         if pending:
             return None
     elif cur['count']-last['count'] < min_growth and last.get('criteria') == cur['criteria']:
         return None
     cur['version'] = last['version']+1
+    cur['inertial_model'] = INERTIAL_MODEL
+    # changelog against the previous version: never change a part silently
+    prev = {p['part_id']: p for p in last.get('parts', [])}
+    now = {p['part_id']: p for p in cur['parts']}
+    changed = sorted(k for k in now.keys() & prev.keys() if now[k]['manifest_sha256'] != prev[k]['manifest_sha256'])
+    detail = {}
+    for k in changed:
+        try:
+            a = json.loads(Path(prev[k]['manifest']).read_text())['inertial']; b = json.loads(Path(now[k]['manifest']).read_text())['inertial']
+            detail[k] = {'mass_rel_change': (b['mass_kg']-a['mass_kg'])/a['mass_kg'],
+                         'com_shift_m': float(np.linalg.norm(np.subtract(b['center_of_mass_m'], a['center_of_mass_m']))),
+                         'principal_moment_max_rel_change': float(np.max(np.abs(np.subtract(sorted(b['diagonal_kg_m2']), sorted(a['diagonal_kg_m2'])))/np.array(sorted(a['diagonal_kg_m2']))))}
+        except Exception as e:
+            detail[k] = {'error': repr(e)}
+    cur['changelog'] = {'from_version': last['version'], 'added': sorted(now.keys()-prev.keys()),
+                        'removed': sorted(prev.keys()-now.keys()), 'manifest_changed': changed,
+                        'manifest_change_detail': detail,
+                        'engine_changed': engine_changed, 'inertial_model_changed': model_changed}
     cur['engine']['native_sha256'] = sha(nat.__file__)
     cur['note'] = 'Incremental, immutable version; later versions are new files.'
     p = OUT/f"list-v{cur['version']}.json"
@@ -315,6 +347,8 @@ def main():
             r = json.loads(rp.read_text())
             if r.get('shapes_sha256') != _shapes_sha(rows[pid]):
                 return True   # geometry changed in a later converter pass
+            if _has_clips(rows[pid]) and r.get('inertial_model') != INERTIAL_MODEL:
+                return True   # mass properties of clipped primitives were recomputed
             # admission always reflects the CURRENT engine build
             return r.get('native_sha256') != cur_native
         todo = [r for pid, r in rows.items() if r['status'] == 'passed' and (r.get('min_piece_thickness_mm') or 0) >= 0.3
