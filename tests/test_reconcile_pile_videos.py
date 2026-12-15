@@ -1,0 +1,63 @@
+import importlib.util
+import json
+from pathlib import Path
+
+
+def module():
+    path = Path(__file__).resolve().parents[1] / "scripts/reconcile_pile_videos.py"
+    spec = importlib.util.spec_from_file_location("reconcile_pile_videos", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def make(tmp_path, accepted, videos, rejected=()):
+    run = tmp_path / "lego-canonical/piles-rust-v9-066"
+    run.mkdir(parents=True)
+    (run / "accepted.json").write_text(json.dumps({"accepted": [{"pile": p} for p in accepted],
+                                                   "rejected_ejection": list(rejected)}))
+    out = tmp_path / "outputs/piles-rust-v9-videos"
+    out.mkdir(parents=True)
+    (out / "locators.json").write_text(json.dumps({"videos": [
+        {"pile_id": v, "visual_review": "clean"} for v in videos]}))
+    return out / "locators.json"
+
+
+def test_new_run_without_output_folder_lists_all_accepted(tmp_path):
+    run = tmp_path / "lego-canonical/piles-rust-v10-066-list23"
+    run.mkdir(parents=True)
+    (run / "accepted.json").write_text(json.dumps({"accepted": [{"pile": "seed_00301/pile_0001"}]}))
+    report = module().reconcile(tmp_path)["piles-rust-v10-066-list23"]
+    assert report["todo"] == [str(run / "seed_00301/pile_0001")]
+
+
+def test_todo_lists_unrendered_accepted_seed_piles(tmp_path):
+    make(tmp_path, ["seed_00200/pile_0001", "seed_00201/pile_0001"], ["seed_00200_pile_0001"])
+    report = module().reconcile(tmp_path)["piles-rust-v9-066"]
+    assert report["withdraw"] == []
+    assert report["todo"] == [str(tmp_path / "lego-canonical/piles-rust-v9-066/seed_00201/pile_0001")]
+
+
+def test_withdraw_is_dry_run_unless_applied_and_records_ejection(tmp_path):
+    rej = {"pile": "seed_00212/pile_0001", "hspeed": 1.6, "travel": 0.21, "part_hspeed": "3004p20"}
+    loc = make(tmp_path, ["seed_00200/pile_0001"],
+               ["seed_00200_pile_0001", "seed_00212_pile_0001", "seed_00135_failed_attempt_s135_0001"], [rej])
+    mod = module()
+    assert mod.reconcile(tmp_path)["piles-rust-v9-066"]["withdraw"] == ["seed_00212_pile_0001"]
+    assert "withdrawn" not in json.loads(loc.read_text())["videos"][1]
+    mod.reconcile(tmp_path, apply=True)
+    videos = {v["pile_id"]: v for v in json.loads(loc.read_text())["videos"]}
+    assert videos["seed_00212_pile_0001"]["withdrawn"] is True
+    assert "3004p20 at 1.60 m/s" in videos["seed_00212_pile_0001"]["withdrawn_reason"]
+    assert videos["seed_00212_pile_0001"]["visual_review"].startswith("WITHDRAWN")
+    assert "withdrawn" not in videos["seed_00200_pile_0001"]
+    assert "withdrawn" not in videos["seed_00135_failed_attempt_s135_0001"]  # failure renders untouched
+
+
+def test_empty_accepted_list_never_mass_withdraws_without_force(tmp_path):
+    loc = make(tmp_path, [], ["pile_0001", "pile_0002"])
+    mod = module()
+    report = mod.reconcile(tmp_path, apply=True)["piles-rust-v9-066"]
+    assert report["withdraw"] == [] and "empty" in report["skipped"]
+    assert not any(v.get("withdrawn") for v in json.loads(loc.read_text())["videos"])
+    assert mod.reconcile(tmp_path, apply=True, force=True)["piles-rust-v9-066"]["withdraw"] == ["pile_0001", "pile_0002"]

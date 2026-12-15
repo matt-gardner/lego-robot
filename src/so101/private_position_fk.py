@@ -201,9 +201,12 @@ class PrivatePositionFKContext:
         layout = _layout(model,mapping)
         self = cls.__new__(cls)
         self._model,self._data = model,refs["MjData"](model)
+        self._owned_model,self._owned_data = self._model,self._data
         self._layout,self._mapping = layout,deepcopy(mapping)
         self._api,self._runtime_identity,self._source_identity = refs,runtime,deepcopy(actual)
         self._failed,self._failure = False,None
+        self._file_stat_cache,self._full_rehash_pending,self._last_op_verified_guard = {},True,False
+        self._split_static,self._full_static_pending,self._nonbulk_baseline = False,False,None
         self._baseline_mjb,self._initial_mjb_cost = self._serialize_model()
         self._mjb_sha = self._initial_mjb_cost["sha256"]
         self._counts = {name:0 for name in _FUNCTIONS[:2]}
@@ -261,20 +264,131 @@ class PrivatePositionFKContext:
             if getattr(mj._functions,name) is not expected[name]: self._fail("underlying binding API replaced",API=name)
         if mj.__version__ != self._runtime_identity["mujoco_version"]: self._fail("installed version changed")
         file_start = time.perf_counter()
+        full_rehash = self._full_rehash_pending
         for name,info in self._runtime_identity["installed_files"].items():
-            try: sha = _digest(Path(info["path"]).read_bytes())
+            path = Path(info["path"])
+            try:
+                stat = path.stat()
+                key = (stat.st_ino,stat.st_size,stat.st_mtime_ns)
+                # Unchanged (inode,size,mtime_ns) since a full rehash skips
+                # rehashing; a full rehash is forced at every join boundary.
+                if full_rehash or self._file_stat_cache.get(name) != key:
+                    sha = _digest(path.read_bytes())
+                    if sha != info["sha256"]: self._fail("installed identity file changed",file=name,expected=info["sha256"],actual=sha)
+                    self._file_stat_cache[name] = key
             except OSError as error: self._fail("installed identity file unreadable",file=name,error=str(error))
-            if sha != info["sha256"]: self._fail("installed identity file changed",file=name,expected=info["sha256"],actual=sha)
+        self._full_rehash_pending = False
         file_cost = time.perf_counter()-file_start
-        raw,cost = self._serialize_model()
-        if raw != self._baseline_mjb:
-            self._fail("serialized static model changed",expected=self._mjb_sha,actual=cost["sha256"],mjb_bytes=cost["mjb_bytes"])
+        if self._split_static and not self._full_static_pending:
+            # Per-guard check of every NON-bulk model field (all scalar/struct fields
+            # and every array except mesh/BVH/flex/skin/texture/hfield bulk blocks).
+            start = time.perf_counter()
+            digest = self._nonbulk_digest()
+            if digest != self._nonbulk_baseline:
+                self._fail("non-bulk static model fields changed", expected=self._nonbulk_baseline, actual=digest)
+            cost = dict(nonbulk_sha256=digest, nonbulk_hash_s=time.perf_counter()-start, full_static=False)
+        else:
+            raw,cost = self._serialize_model()
+            if raw != self._baseline_mjb:
+                self._fail("serialized static model changed",expected=self._mjb_sha,actual=cost["sha256"],mjb_bytes=cost["mjb_bytes"])
+            cost["full_static"] = True
+            self._full_static_pending = False
         cost["installed_file_rehash_s"] = file_cost
         return cost
 
-    def apply_portable_state(self,state,*,expected_source_identity,expected_state_sha256):
-        """Assign complete qpos only; actual own local FK, no foreign operands."""
+    _BULK_PREFIXES = ("mesh_", "bvh_", "oct_", "flex", "skin_", "tex_", "hfield_")
+
+    def _nonbulk_digest(self):
+        h = hashlib.sha256(); model = self._model
+        for name in sorted(dir(model)):
+            if name.startswith("_") or name.startswith(self._BULK_PREFIXES):
+                continue
+            value = getattr(model, name, None)
+            if isinstance(value, np.ndarray):
+                h.update(name.encode()); h.update(str((value.dtype, value.shape)).encode())
+                h.update(np.ascontiguousarray(value).tobytes())
+        for struct in ("opt", "stat"):
+            obj = getattr(model, struct)
+            for name in sorted(dir(obj)):
+                if name.startswith("_"): continue
+                value = getattr(obj, name)
+                if isinstance(value, (int, float, np.ndarray)):
+                    h.update(f"{struct}.{name}".encode()); h.update(np.asarray(value).tobytes())
+        for group in ("global_", "quality", "headlight", "map", "scale", "rgba"):
+            obj = getattr(model.vis, group)
+            for name in sorted(dir(obj)):
+                if name.startswith("_"): continue
+                value = getattr(obj, name)
+                if isinstance(value, (int, float, np.ndarray)):
+                    h.update(f"vis.{group}.{name}".encode()); h.update(np.asarray(value).tobytes())
+        return h.hexdigest()
+
+    def enable_join_static_split(self):
+        """Opt-in: per guard check only non-bulk fields; the FULL serialized-model
+        comparison runs only when request_full_static_check() is pending (callers must
+        request it at a join boundary so it gates that join's output)."""
         if self._failed: raise PositionFKError("PRIVATE context remains poisoned; no retry/repair")
+        self._nonbulk_baseline = self._nonbulk_digest()
+        self._split_static = True
+
+    def request_full_static_check(self):
+        """Force the next guard to compare the FULL serialized model (join boundary)."""
+        self._full_static_pending = True
+
+    def verify_private_binding(self,binding,*,external_failure=None):
+        """Nonmutating same-context external-use check; NO FK/assignment/recovery.
+
+        Guards and all eight raw-array bindings must still match. An allowlisted
+        external failure permanently poisons even an otherwise unchanged context.
+        Evidence remains PRIVATE; no raw request/state/exception text is exposed.
+        """
+        if self._failed: raise PositionFKError("PRIVATE context remains poisoned; no retry/repair")
+        try:
+            if self._model is not self._owned_model or self._data is not self._owned_data:
+                self._fail("owned private model/data identity replaced")
+            guard = self._guard()  # Preserve FULL MJB/API/file guard, including e924 failure behavior.
+            if external_failure is not None:
+                _keys(external_failure,frozenset(("reason_code","error_type")),"private external failure")
+                if (external_failure["reason_code"] not in ("constructor","runtime","render","binding","protocol")
+                        or external_failure["error_type"] not in ("Exception","RuntimeError","ValueError","TypeError",
+                            "OSError","ImportError","MemoryError","AssertionError","ProviderError","PositionFKError")):
+                    raise PositionFKError("Unsupported private external failure code/type")
+                self._fail("external provider failure",reason_code=external_failure["reason_code"],
+                           error_type=external_failure["error_type"])
+            if type(binding) is not dict or binding.get("schema") != SCHEMA or binding.get("PRIVATE") is not True:
+                raise PositionFKError("Exact PRIVATE binding required")
+            _same(binding["source_content_identity"],self._source_identity,"private source identity")
+            static = binding["serialized_static_model"]
+            if static["sha256"] != self._mjb_sha or static["mjb_bytes"] != len(self._baseline_mjb):
+                raise PositionFKError("Private serialized static identity mismatch")
+            actual = {name:dict(dtype=str(getattr(self._data,name).dtype),shape=list(getattr(self._data,name).shape),
+                        sha256=_digest(getattr(self._data,name).tobytes())) for name in ARRAYS}
+            _same(actual,binding["local_FK_binding"],"same-context exact eight-array binding")
+            self._last_op_verified_guard = True
+            return dict(PRIVATE=True,source_content_identity=deepcopy(self._source_identity),
+                        local_FK_binding=actual,serialized_static_sha256=self._mjb_sha,static_guard_cost=guard,
+                        scope="same-context current binding only; no FK, cross-host canonical or provider proof")
+        except Exception as error:
+            if not self._failed:
+                allowed = ("RuntimeError","ValueError","TypeError","OSError","ImportError","MemoryError","AssertionError","PositionFKError")
+                kind = type(error).__name__ if type(error).__name__ in allowed else "Exception"
+                self._fail("private binding verification failure",error_type=kind)
+            raise
+
+    def request_full_rehash(self):
+        """Force the next guard to rehash every installed file (join boundary)."""
+        self._full_rehash_pending = True
+
+    def apply_portable_state(self,state,*,expected_source_identity,expected_state_sha256,skip_preapply_guard=False):
+        """Assign complete qpos only; actual own local FK, no foreign operands.
+
+        skip_preapply_guard is honoured ONLY when the last operation on
+        this context was a successful verify_private_binding guard; otherwise the
+        full pre-apply guard runs. The post-FK guard always runs.
+        """
+        if self._failed: raise PositionFKError("PRIVATE context remains poisoned; no retry/repair")
+        skip = bool(skip_preapply_guard) and self._last_op_verified_guard
+        self._last_op_verified_guard = False
         _same(self._source_identity,expected_source_identity,"context source identity")
         _state(state)  # Shape/finite only, including quaternion shape. No unit-norm gate/repair.
         if _sha(state) != expected_state_sha256: raise PositionFKError("Recorded fullstate content identity mismatch")
@@ -287,7 +401,7 @@ class PrivatePositionFKContext:
         # Serialization/API failures before assignment must poison the context
         # just like guard failures after the position stages.
         try:
-            before_cost = self._guard()
+            before_cost = None if skip else self._guard()
         except Exception as error:
             if not self._failed:
                 self._fail("pre-apply guard failure",error_type=type(error).__name__,error=str(error),
