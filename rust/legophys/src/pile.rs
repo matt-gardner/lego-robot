@@ -1031,7 +1031,15 @@ fn squeeze_free_warm_start(rows: &mut [Contact], a: &Body, b: &Body, weight_per_
             against += load * -s;
         }
     }
-    let common = with.min(against);
+    let mut common = with.min(against);
+    // Keep a bounded squeeze: a press fit (stud between tube walls) holds by
+    // friction from exactly this common mode, so only the excess over 100x
+    // the lighter body's static weight per step is removed (the s110 squeeze
+    // was ~1e6x). Same threshold as the diagnostic.
+    let light = a.inverse_mass.max(b.inverse_mass);
+    if light > 0. {
+        common -= (100. * weight_per_kg / light).min(common);
+    }
     if common <= 0. {
         return;
     }
