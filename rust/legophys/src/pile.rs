@@ -101,6 +101,9 @@ struct Pair {
     workspace: Option<ContactManifoldsWorkspace>,
     /// Whether cached witnesses came from the explicit static-face producer.
     static_face_rows: bool,
+    /// DIAG (variant B): deepest penetration (mm) at the previous tick.
+    #[cfg_attr(feature = "python", serde(skip))]
+    last_deepest: f64,
 }
 /// Curved convex leaves whose support point moves continuously with rotation.
 fn f1_stale(
@@ -1309,6 +1312,61 @@ fn substep_sweeps() -> Option<usize> {
     *S.get_or_init(|| std::env::var("LEGOPHYS_SUBSTEP_SWEEPS").ok().and_then(|s| s.parse().ok()).filter(|&s| s >= 1))
 }
 
+/// DIAG (variant A): LEGOPHYS_DEPTH=erp replaces the per-tick F4 position
+/// projection on the substep path with Rapier's per-substep ERP bias on
+/// touching rows plus an unbiased stabilization solve after integration.
+fn substep_erp() -> bool {
+    static E: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *E.get_or_init(|| std::env::var("LEGOPHYS_DEPTH").is_ok_and(|v| v == "erp" || v == "erp+split"))
+}
+
+/// LEGOPHYS_DEPTH=split: Bullet's split impulse (btSequentialImpulseConstraintSolver,
+/// Bullet 2.8x/3.x) replaces the per-tick F4 position projection on the
+/// substep path. Parameters as Bullet's btContactSolverInfo defaults:
+/// m_erp2 = 0.8, m_linearSlop = 0, m_splitImpulseTurnErp = 0.1;
+/// m_splitImpulsePenetrationThreshold is a length (Bullet -0.04 m for metre
+/// scale bodies) and is a parameter here (mm, default 0: every penetrating
+/// row is split). Env overrides for diagnosis.
+fn substep_split() -> Option<(f64, f64, f64, f64)> {
+    static S: std::sync::OnceLock<Option<(f64, f64, f64, f64)>> = std::sync::OnceLock::new();
+    *S.get_or_init(|| {
+        if !std::env::var("LEGOPHYS_DEPTH").is_ok_and(|v| v == "split" || v == "erp+split") {
+            return None;
+        }
+        let g = |k: &str, d: f64| std::env::var(k).ok().and_then(|s| s.parse().ok()).unwrap_or(d);
+        Some((g("LEGOPHYS_SPLIT_ERP2", 0.8), g("LEGOPHYS_SPLIT_SLOP", 0.), g("LEGOPHYS_SPLIT_TURN_ERP", 0.1), g("LEGOPHYS_SPLIT_THRESHOLD", 0.)))
+    })
+}
+
+/// Rapier ERP parameters at lego scale (mm), as the oracle: natural
+/// frequency, allowed error, corrective cap. Env overrides for diagnosis.
+fn erp_params() -> (f64, f64, f64) {
+    static P: std::sync::OnceLock<(f64, f64, f64)> = std::sync::OnceLock::new();
+    *P.get_or_init(|| {
+        let g = |k: &str, d: f64| std::env::var(k).ok().and_then(|s| s.parse().ok()).unwrap_or(d);
+        (g("LEGOPHYS_ERP_HZ", 700.), g("LEGOPHYS_ERP_ALLOWED", 0.001), g("LEGOPHYS_ERP_MAXCORR", 10.))
+    })
+}
+
+/// DIAG (variant B): LEGOPHYS_PROJ_GROW="grow,hard" (mm): project a pair only
+/// when its deepest overlap grew by more than `grow` since the last tick or
+/// exceeds `hard`. Unset = always project (unchanged).
+fn proj_growing() -> Option<(f64, f64)> {
+    static S: std::sync::OnceLock<Option<(f64, f64)>> = std::sync::OnceLock::new();
+    *S.get_or_init(|| {
+        let v = std::env::var("LEGOPHYS_PROJ_GROW").ok()?;
+        let (g, h) = v.split_once(',')?;
+        Some((g.parse().ok()?, h.parse().ok()?))
+    })
+}
+
+/// DIAG (variant B): projection slack (mm) below which depth is not
+/// projected; default 0.005 (unchanged).
+fn proj_slack() -> f64 {
+    static S: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_PROJ_SLACK").ok().and_then(|s| s.parse().ok()).unwrap_or(0.005))
+}
+
 fn advance_scene(
     geometry: &Geometry,
     poses: &mut [Isometry3<f64>],
@@ -1421,6 +1479,7 @@ fn advance_scene(
                 );
             }
             let pair_first = contacts.len();
+            let proj_first = projections.len();
             let mut pair_prev: Vec<V> = Vec::new();
             let mut deepest = 0.;
             let mut push = V::zeros();
@@ -1466,11 +1525,11 @@ fn advance_scene(
                         witness = poses[a] * (local * p.local_p1).cast::<f64>();
                     }
                     let point = poses[a] * (local * p.local_p1).cast::<f64>();
-                    if speculative && -p.dist > 0.005 {
+                    if speculative && -p.dist as f64 > proj_slack() {
                         // F4: one projection row per penetrating witness, same
                         // beta/slop/clamp, so face contacts project as a
                         // translation and only genuine tilts rotate.
-                        projections.push((a, b, n * ((-p.dist as f64 - 0.005).clamp(0., 0.5) * 0.3), point));
+                        projections.push((a, b, n * ((-p.dist as f64 - proj_slack()).clamp(0., 0.5) * 0.3), point));
                     }
                     contacts.push(Contact {
                         pair: [a, b],
@@ -1488,6 +1547,16 @@ fn advance_scene(
                 }
             }
             if speculative {
+                if let Some((grow, hard)) = proj_growing() {
+                    // DIAG variant B: a persistent shallow overlap (not growing
+                    // since last tick, under `hard` mm) is not re-projected
+                    // every tick; the projection only fights new or deep depth.
+                    let d = f64::from(deepest);
+                    if d <= pair.last_deepest + grow && d < hard {
+                        projections.truncate(proj_first);
+                    }
+                    pair.last_deepest = d;
+                }
                 // F4: rows were recorded per witness above.
                 let _ = witness;
                 squeeze_free_warm_start(&mut contacts[pair_first..], &pair_prev, &bodies[a], &bodies[b], gravity.norm() * dt, (a, b));
@@ -1531,7 +1600,7 @@ fn advance_scene(
         gaps = order.iter().map(|&i| gaps[i]).collect();
     }
     let mut turns = vec![V::zeros(); poses.len()];
-    if !projections.is_empty() {
+    if !projections.is_empty() && std::env::var_os("LEGOPHYS_DIAG_NO_PROJ").is_none() && !(speculative && (substep_erp() || substep_split().is_some()) && substep_count() > 1 && proj_growing().is_none()) {
         let coms: Vec<_> = (0..poses.len()).map(|i| poses[i] * geometry.center(i)).collect();
         let rows: Vec<_> = projections
             .iter()
@@ -1709,6 +1778,12 @@ fn advance_scene(
             let k = substeps;
             let h = dt / k as f64;
             let per = substep_sweeps().unwrap_or((limit as usize).div_ceil(k));
+            let erp = substep_erp();
+            let split = substep_split();
+            let close_band = std::env::var_os("LEGOPHYS_CLOSE_BAND").is_some();
+            let (hz, allowed, max_corr) = erp_params();
+            let w = hz * std::f64::consts::TAU;
+            let erp_inv_dt = w / (h * w + 10.);
             let n = poses.len();
             for b in 1..n {
                 bodies[b].velocity -= gravity * (dt - h);
@@ -1738,14 +1813,39 @@ fn advance_scene(
                         bodies[b].velocity += gravity * h;
                     }
                 }
+                let mut push_rows: Vec<Contact> = Vec::new();
                 for (c, g0) in contacts.iter_mut().zip(&gaps) {
                     let [a, b] = c.pair;
                     // Rapier update(): contact points move rigidly with their
                     // bodies (dist = info.dist + (p1 - p2).n at current poses).
                     let moved = (disp[b] + (rot[b] * c.arms[1] - c.arms[1])) - (disp[a] + (rot[a] * c.arms[0] - c.arms[0]));
                     let gap = g0 + c.normal.dot(&moved);
-                    c.bias = if gap > 0.005 {
+                    c.bias = if gap > 0.005 || (close_band && gap > 0.) {
+                        // Rapier: rhs = dist / dt for any dist > 0 (close band
+                        // 0 < gap <= 5 um included when LEGOPHYS_CLOSE_BAND).
                         gap / h
+                    } else if let Some((erp2, slop, _, threshold)) = split.filter(|s| !erp || gap + s.1 <= s.3) {
+                        // Bullet setupContactConstraint: penetration =
+                        // distance + linearSlop; positionalError =
+                        // -penetration * erp2 / timeStep for penetration < 0.
+                        // Split rows (penetration <= threshold) carry it in
+                        // rhsPenetration (push pass); others in rhs (Baumgarte).
+                        let penetration = gap + slop;
+                        if penetration < 0. {
+                            let positional = -penetration * erp2 / h;
+                            if penetration <= threshold {
+                                push_rows.push(Contact { impulse: V::zeros(), friction: 0., bias: -positional, ..c.clone() });
+                                0.
+                            } else {
+                                -positional
+                            }
+                        } else {
+                            0.
+                        }
+                    } else if erp {
+                        // Rapier: -max(0, depth - allowed) * erp_inv_dt,
+                        // capped at the max corrective velocity.
+                        ((gap + allowed).min(0.) * erp_inv_dt).max(-max_corr)
                     } else {
                         0.
                     };
@@ -1756,13 +1856,54 @@ fn advance_scene(
                 } else {
                     solve_with(bodies, &mut contacts, per, 1e-6, true, |b| crate::rolling::sweep(&mut rolling, b));
                 }
-                for (t, c) in total.iter_mut().zip(&contacts) {
-                    *t += c.impulse;
+                // Rapier integrates positions with the biased velocities,
+                // then removes the bias with an unbiased stabilization solve
+                // (velocities only).
+                let mut stab = Vec::new();
+                if erp {
+                    for b in 1..n {
+                        stab.push((bodies[b].velocity, bodies[b].spin));
+                    }
+                    for c in contacts.iter_mut() {
+                        if c.bias < 0. {
+                            c.bias = 0.;
+                        }
+                    }
                 }
                 for b in 1..n {
-                    disp[b] += bodies[b].velocity * h;
-                    turn[b] += bodies[b].spin * h;
-                    rot[b] = UnitQuaternion::from_scaled_axis(bodies[b].spin * h) * rot[b];
+                    let (v, w) = if erp { stab[b - 1] } else { (bodies[b].velocity, bodies[b].spin) };
+                    disp[b] += v * h;
+                    turn[b] += w * h;
+                    rot[b] = UnitQuaternion::from_scaled_axis(w * h) * rot[b];
+                }
+                if let (Some((_, _, turn_erp, _)), false) = (split, push_rows.is_empty()) {
+                    // Bullet solveGroupCacheFriendlySplitImpulseIterations:
+                    // normal-only rows on separate push/turn velocities (zero
+                    // at the start of the step), accumulated push impulse
+                    // clamped >= 0 (resolveSplitPenetrationImpulse), same
+                    // iteration budget as the velocity pass. The real
+                    // velocities are untouched. btSolverBody::
+                    // writebackVelocityAndTransform then integrates the
+                    // transform with pushVelocity and turnVelocity *
+                    // splitImpulseTurnErp.
+                    let mut pushed: Vec<Body> = bodies.iter().map(|b| Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass: b.inverse_mass, inverse_inertia: b.inverse_inertia }).collect();
+                    solve_with(&mut pushed, &mut push_rows, per, 1e-6, false, |_| 0.);
+                    for b in 1..n {
+                        let (v, w) = (pushed[b].velocity, pushed[b].spin * turn_erp);
+                        disp[b] += v * h;
+                        turn[b] += w * h;
+                        rot[b] = UnitQuaternion::from_scaled_axis(w * h) * rot[b];
+                    }
+                }
+                if erp && std::env::var_os("LEGOPHYS_ERP_NOSTAB").is_none() {
+                    if rolling.is_empty() {
+                        solve_with(bodies, &mut contacts, per, 1e-6, false, |_| 0.);
+                    } else {
+                        solve_with(bodies, &mut contacts, per, 1e-6, false, |b| crate::rolling::sweep(&mut rolling, b));
+                    }
+                }
+                for (t, c) in total.iter_mut().zip(&contacts) {
+                    *t += c.impulse;
                 }
             }
             for (c, t) in contacts.iter_mut().zip(total) {
