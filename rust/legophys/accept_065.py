@@ -145,11 +145,13 @@ def main():
         return seed, r.returncode, rows[-1] if rows else {}
     with ThreadPoolExecutor(PILE_WORKERS) as ex:
         piles = list(ex.map(one, PILE_SEEDS))
-    accepted, overlaps, timing = 0, [], []
+    accepted, clean, overlaps, timing = 0, 0, [], []
     for seed, rc, row in piles:
-        ok = rc == 0 and 'error' not in row and row.get('checks', {}).get('finite') is True \
-            and row.get('deepest_overlap_mm') is not None and row['deepest_overlap_mm'] <= 1.0
+        # Full unchanged generator acceptance: finite, settled (1 s / 1e-4 m),
+        # no part below table, on table region, deepest overlap <= 1 mm.
+        ok = rc == 0 and 'error' not in row and row.get('passed') is True
         accepted += ok
+        clean += bool(ok and row.get('clean_overlap_le_0p1mm'))
         overlaps.append(row.get('deepest_overlap_mm'))
         if row.get('simulated_s') and row.get('wall_s'):
             timing.append((row.get('parts'), 1e3 * row['wall_s'] / (row['simulated_s'] / 0.002)))
@@ -158,6 +160,7 @@ def main():
     ov = sorted(x for x in overlaps if x is not None)
     q = lambda f: ov[min(len(ov) - 1, int(f * len(ov)))] if ov else None
     record('live_piles_20', fraction >= 0.8, accepted=accepted, n=len(PILE_SEEDS), fraction=fraction,
+           clean_0p1mm_fraction=clean / len(PILE_SEEDS),
            overlap_mm_quantiles=dict(min=q(0), median=q(.5), p90=q(.9), max=ov[-1] if ov else None),
            ms_per_tick_vs_parts=sorted(timing))
 
