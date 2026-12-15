@@ -1009,6 +1009,101 @@ def approximate_body(tris, max_hulls=16, min_thickness=3e-4, threshold=0.03):
 
 
 # ------------------------------------------------------------- body pieces
+def bsp_bodies(tris, max_leaves=400, min_vol=1e-13, plane_tol=1e-9):
+    """Exact polyhedral decomposition of a closed (possibly non-prismatic)
+    triangle body by a solid BSP on its own face planes: every leaf cell is a
+    convex polytope entirely inside or outside, classified by winding. The
+    inside leaves tile the body exactly (faceted LDraw curves included) and are
+    then merged by merge_convex. Returns hull shapes or None if too complex."""
+    t = np.asarray(tris, float)
+    n = np.cross(t[:, 1]-t[:, 0], t[:, 2]-t[:, 0]); a = np.linalg.norm(n, axis=1)
+    ok = a > 1e-14; t, n = t[ok], n[ok]/a[ok][:, None]
+    d = np.einsum('ij,ij->i', n, t[:, 0])
+    # canonical planes (normal sign-fixed) with the triangles lying on them
+    keys = {}
+    pid = np.empty(len(t), int)
+    for i, (nn, dd) in enumerate(zip(n, d)):
+        s = 1. if (nn[0], nn[1], nn[2]) > (0, 0, 0) else -1.
+        k = tuple(np.round(np.append(nn*s, dd*s), 7))
+        pid[i] = keys.setdefault(k, len(keys))
+    planes = np.array([list(k) for k in keys])           # (P,4): n, d
+    lo, hi = t.reshape(-1, 3).min(0), t.reshape(-1, 3).max(0)
+    box = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
+    leaves = []
+
+    def split(V, nn, dd):
+        """Split convex polytope (vertices V) by plane -> (back, front) vertex sets."""
+        s = V @ nn-dd
+        if s.max() <= plane_tol:
+            return V, None
+        if s.min() >= -plane_tol:
+            return None, V
+        hull = ConvexHull(V)
+        edges = set()
+        for simp in hull.simplices:
+            for i in range(3):
+                e = tuple(sorted((simp[i], simp[(i+1) % 3])))
+                edges.add(e)
+        cut = []
+        for i, j in edges:
+            if (s[i] < -plane_tol and s[j] > plane_tol) or (s[j] < -plane_tol and s[i] > plane_tol):
+                u = s[i]/(s[i]-s[j]); cut.append(V[i]+u*(V[j]-V[i]))
+        cut = np.array(cut) if cut else np.zeros((0, 3))
+        on = V[np.abs(s) <= plane_tol]
+        back = np.vstack([V[s < -plane_tol], on, cut]); front = np.vstack([V[s > plane_tol], on, cut])
+        return back, front
+
+    def vol(V):
+        try:
+            return ConvexHull(V).volume
+        except Exception:
+            return 0.
+
+    # iterative BSP: (cell vertices, indices of triangles whose plane still cuts it)
+    stack = [(box, np.arange(len(t)))]
+    while stack:
+        V, idx = stack.pop()
+        if vol(V) < min_vol:
+            continue
+        # keep only triangles that actually intersect this cell's plane span
+        cand = None
+        if len(idx):
+            # choose the plane cutting the cell that has the most triangles
+            pl, cnt = np.unique(pid[idx], return_counts=True)
+            for p_ in pl[np.argsort(-cnt)]:
+                nn, dd = planes[p_, :3], planes[p_, 3]
+                s = V @ nn-dd
+                if s.max() > plane_tol and s.min() < -plane_tol:
+                    cand = p_; break
+        if cand is None:
+            c = V.mean(0)
+            if winding(t, c[None])[0] > 0.5:
+                leaves.append(V)
+                if len(leaves) > max_leaves:
+                    return None
+            continue
+        nn, dd = planes[cand, :3], planes[cand, 3]
+        back, front = split(V, nn, dd)
+        rest = idx[pid[idx] != cand]
+        for W in (back, front):
+            if W is None or len(W) < 4:
+                continue
+            # triangles relevant to W: any vertex strictly on W's side of the plane
+            side = (t[rest] @ nn-dd)
+            keep = rest[np.any(side > plane_tol, axis=1)] if W is front else rest[np.any(side < -plane_tol, axis=1)]
+            stack.append((W, keep))
+        if len(stack) > 20*max_leaves:
+            return None
+    shapes = []
+    for V in leaves:
+        try:
+            h = ConvexHull(V); v = V[h.vertices]
+        except Exception:
+            continue
+        shapes.append({'kind': 'convex_hull', 'pose': {'xyz': [0., 0, 0], 'quat': [1., 0, 0, 0]}, 'vertices_m': v.tolist()})
+    return shapes
+
+
 def merge_convex(shapes, rel=1e-9):
     """Greedily merge pairs of polyhedral pieces whose union is itself convex
     (hull volume == sum of volumes, i.e. no gap, no overlap). Exact union kept."""
