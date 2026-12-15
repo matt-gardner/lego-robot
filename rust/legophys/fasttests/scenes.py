@@ -891,6 +891,31 @@ def _():
                   cpus=os.cpu_count(), bodies=len(st["bodies"]))
 
 
+def _generation_scene(seed, parts=30, settle=10.0):
+    def fn():
+        import generation
+        r = generation.generate(seed, parts, settle)
+        import shutil
+        shutil.rmtree(r.get("dir", ""), ignore_errors=True)
+        failed = [k for k, v in (r.get("checks") or {}).items() if not v]
+        if r.get("hard_motion"):
+            failed.append("hard_motion")
+        if r.get("error"):
+            failed.append("error")
+        return result(r["passed"], len(failed), 0.5, "failed generator checks (0 = pile accepted)",
+                      failed=failed, deepest_overlap_mm=r.get("deepest_overlap_mm"), simulated_s=r.get("simulated_s"),
+                      generator_wall_s=r.get("wall_s"), error=(r.get("error") or None))
+    fn.__doc__ = (f"GENERATION: the real generator (scripts/build_large_catalog_piles.py) builds one list-v22 pile "
+                  f"of {parts} parts, seed {seed}, settle {settle} s, from scratch on this wheel; gate = the generator's own "
+                  f"acceptance (finite, settled, on table, deepest overlap <= 1 mm) + hard_motion. "
+                  f"0.6.7 accepts it; rapier-mode cd400bf does not.")
+    return fn
+
+
+for _s in (3, 4, 6):
+    SCENES[f"generation_v22_s{_s}_30parts"] = (_generation_scene(_s), ("generation", "pile"))
+
+
 @scene("s110_squeeze_3070bph1", ["squeeze", "extracted"])
 def _():
     """s110 tick 15000 (F4e build state) target 93 (3070bph1) clamped by 0904 walls, cold start.

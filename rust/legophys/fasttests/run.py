@@ -150,7 +150,7 @@ def main():
         quick = ("incline_slide_35deg", "incline_stick_095cone", "thin_plate_drop_edge45", "stack_10",
                  "m1_ladder_088cone", "pressfit_3003_on_3003_rest", "tube_lying_on_table",
                  "arm_robot_only_identity", "s203_wedge_partner_dynamic", "s123_edge_plate_1126pt0",
-                 "s110_squeeze_warm_snapshot")
+                 "s110_squeeze_warm_snapshot", "generation_v22_s4_30parts")
         names = [n for n in names if n in quick or n.startswith("pile_")][: a.quick_max]
     jobs = {}
     with cf.ThreadPoolExecutor(a.j) as ex:
