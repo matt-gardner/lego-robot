@@ -143,7 +143,13 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
         else if let Some(c)=other.as_cylinder() {t.lines(pose,*c,margin)} else {Vec::new()};
     if contacts.is_empty() && other_tube.is_none() {
         // Never reinterpret the empty bore as the outer-cylinder material.
-        if let Some(support)=other.as_support_map() {contacts.extend(t.tilted_line(pose,support,margin));}
+        if let Some(support)=other.as_support_map() {
+            contacts.extend(t.tilted_line(pose,support,margin));
+            if contacts.len()==1 && contacts[0].normal1.y.abs()>0.5 {
+                let extra=t.tilted_extra(pose,support,margin,&contacts[0]);
+                contacts.extend(extra.into_iter().filter(|c|c.normal1.y.abs()>0.5));
+            }
+        }
     }
     contacts
 }
@@ -405,6 +411,38 @@ impl Tube {
             step *= 0.5;
         }
         best.filter(|c| c.dist <= prediction)
+    }
+
+    /// Additional disjoint touching regions of the annulus against a convex
+    /// `other`. The annulus is the union of the convex caps `tilted` searches;
+    /// `tilted` keeps only the deepest cap contact. A hull feature can touch
+    /// the end annulus in two places at once (pile_s426_b39: a 3068 tile tube
+    /// end on a 3009-type hull, touching 3.9 mm apart; Rapier, whose tube is a
+    /// union of convex segments, reports both even at 192 segments). Return
+    /// the exact cap contacts at 24 azimuths that touch (dist <= prediction)
+    /// at least 1 mm from `best` and from each other (deepest per cluster),
+    /// at most 3. Every witness is an exact contact of real annulus material.
+    pub fn tilted_extra(&self, pose: &Isometry3<f32>, other: &dyn SupportMap, prediction: f32, best: &Contact) -> Vec<Contact> {
+        let bore = self.bore as f32;
+        let mut cap = Cap { cylinder: self.outer, axis: Vector3::x(), bore };
+        let n = 24;
+        let mut found: Vec<Contact> = Vec::new();
+        for i in 0..n {
+            let a = i as f32 * std::f32::consts::TAU / n as f32;
+            cap.axis = Vector3::new(a.cos(), 0., a.sin());
+            if let Some(c) = contact_support_map_support_map(pose, &cap, other, prediction) {
+                if c.dist <= prediction && (c.point1 - best.point1).norm() >= 1.0 {
+                    if let Some(j) = found.iter().position(|f| (f.point1 - c.point1).norm() < 1.0) {
+                        if c.dist < found[j].dist { found[j] = c; }
+                    } else {
+                        found.push(c);
+                    }
+                }
+            }
+        }
+        found.sort_by(|x, y| x.dist.total_cmp(&y.dist));
+        found.truncate(3);
+        found
     }
 
     /// `tilted` plus line support for wall contacts. A tube resting on its
