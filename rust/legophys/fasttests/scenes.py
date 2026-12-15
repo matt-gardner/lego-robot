@@ -160,6 +160,29 @@ def incline_slide(theta, tol):
     return result(err < tol, err * 100, tol * 100, "% accel error vs g(sinθ-μcosθ)", **det)
 
 
+@scene("incline_slide_gap_sweep", ["friction", "analytic", "contact"])
+def _():
+    """Cube on a 35° slope (μ 0.5 -> must slide, a = g(sinθ-μcosθ)) started at normal gaps
+    0, 1 nm, 4.9-6.9 nm, 1 µm, 10 µm and -1 µm (penetration). Analytically every case slides.
+    0.6.5-0.6.7 and simpf freeze the cube COMPLETELY (zero velocity, it does not even fall) for gaps
+    ~4.9-6.9 nm; rapier mode does not. Pass: every start slides (speed > 0.1 m/s after 0.2 s)."""
+    import legophys
+    th = math.radians(35)
+    n = np.array([-math.sin(th), 0, math.cos(th)])
+    sc, d = incline_scene(th, s=0.2, length=0.24)
+    (me, xe, qe), (mb, xb, qb) = sc.items
+    gaps = [0.0, 1e-9, 4.9e-9, 5.4e-9, 5.9e-9, 6.4e-9, 6.85e-9, 1e-6, 1e-5, -1e-6]
+    stuck = []
+    for g in gaps:
+        w = legophys.World.from_catalog_part(me, xyz=[0, 0, 0], wxyz=qe)
+        w.add_catalog_part(mb, list(np.asarray(xb) + g * n), qb)
+        w.step(100)
+        if float(np.linalg.norm(np.array(w.velocities())[1, :3])) < 0.1:
+            stuck.append(g)
+    return result(not stuck, len(stuck), 0.5, "starts that fail to slide (of %d)" % len(gaps),
+                  stuck_gaps_m=stuck, gaps_m=gaps)
+
+
 @scene("incline_slide_35deg", ["friction", "analytic", "rapier"])
 def _():
     return incline_slide(math.radians(35), 0.03)

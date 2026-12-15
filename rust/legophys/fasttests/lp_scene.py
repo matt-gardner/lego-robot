@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 
 import numpy as np
 
@@ -147,6 +148,9 @@ class Scene:
         q = np.asarray(wxyz, float)
         q = q / np.linalg.norm(q)
         text = man if isinstance(man, str) else json.dumps(man)
+        eps = float(os.environ.get("FASTTESTS_PERTURB_M", "0") or 0)
+        if eps:
+            xyz = [float(x) + eps * (1 + (len(self.items) % 3)) for x in xyz]
         self.items.append((text, [float(x) for x in xyz], [float(x) for x in q]))
         return len(self.items) - 1
 

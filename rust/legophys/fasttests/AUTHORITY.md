@@ -7,6 +7,7 @@ What each verdict rests on: **analytic** (closed form / exact LP), **rapier-held
 | incline_stick_20deg | analytic | Cube μ=0.5 on 20° slope (cone fraction 0.73): Coulomb says it sticks. |
 | incline_stick_088cone | analytic | Cube on slope needing 0.88 of the cone (the M1 utilisation level): must stick. |
 | incline_stick_095cone | analytic | Cube on slope needing 0.95 of the cone: must stick. |
+| incline_slide_gap_sweep | analytic | Cube on a 35° slope (μ 0.5 -> must slide, a = g(sinθ-μcosθ)) started at normal gaps 0, 1 nm, 4.9-6.9 nm, 1 µm, 10 µm and -1 µm (penetration). Analytically every case slides. 0.6.5-0.6.7 and simpf freeze the cube COMPLETE |
 | incline_slide_35deg | analytic |  |
 | incline_slide_30deg | analytic |  |
 | drop_cube_50mm | analytic |  |
