@@ -176,8 +176,16 @@ fn solve_with(
         let k = b[a].response(r) + b[d].response(s);
         let n = c.normal;
         let kn = n.dot(&(k * n));
-        // Trace bounds the largest eigenvalue in the tangent plane.
-        factors.push((k, 1. / kn, 1. / (k.trace() - kn)));
+        // Exact tangent-plane effective mass (Rapier: two 1D friction rows
+        // with their own effective masses, jointly clamped to the cone).
+        let t1 = if n.x.abs() < 0.9 { n.cross(&V::x()) } else { n.cross(&V::y()) }.normalize();
+        let t2 = n.cross(&t1);
+        let (k11, k12, k22) = (t1.dot(&(k * t1)), t1.dot(&(k * t2)), t2.dot(&(k * t2)));
+        let det = k11 * k22 - k12 * k12;
+        // Per-row tangent effective masses k11 = t1.K.t1, k22 = t2.K.t2.
+        let inv = [k11, 0., k22];
+        let _ = (k12, det);
+        factors.push((k, 1. / kn, (t1, t2, inv)));
         if warm_start {
             c.apply(b, c.impulse);
         }
@@ -195,8 +203,16 @@ fn solve_with(
             let old = n.dot(&c.impulse);
             let load = (old - (n.dot(&v) + c.bias) * m).max(0.);
             let slip = v + k * n * (load - old);
-            let trial = c.impulse - slip * (*t);
-            let tangent = trial - n * n.dot(&trial);
+            let (t1, t2, inv) = t;
+            // Rapier-style: two 1D tangent rows solved sequentially with their
+            // own effective masses (velocity refreshed between them), then the
+            // pair clamped jointly to the friction disc.
+            let s1 = t1.dot(&slip);
+            let d1 = if inv[0] > 0. { -s1 / inv[0] } else { 0. };
+            let slip2 = slip + k * (*t1 * d1);
+            let s2 = t2.dot(&slip2);
+            let d2 = if inv[2] > 0. { -s2 / inv[2] } else { 0. };
+            let tangent = (c.impulse - n * old) + *t1 * d1 + *t2 * d2;
             let radius = if c.bias > 0. { 0. } else { c.friction * load };
             let next = n * load
                 + if tangent.norm_squared() > radius * radius {
@@ -219,6 +235,20 @@ fn solve_with(
     #[cfg(all(test, feature="python"))]
     stage::record(stage::Event::SolveEnd{returned_update_norm},||(&*b,stage::ContactView(contacts)));
     returned_update_norm
+}
+
+#[test]
+fn exact_tangent_step_stops_sticking_slip_in_one_sweep() {
+    // A sticking contact (well inside the cone) must have its tangential
+    // velocity removed by one exact 2D step; the old isotropic bound
+    // 1/(trace-kn) took half the step (slip halves per sweep).
+    let mut b = [
+        Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass: 0., inverse_inertia: M::zeros() },
+        Body { velocity: V::new(0.3, -0.2, -1.), spin: V::zeros(), inverse_mass: 1., inverse_inertia: M::zeros() },
+    ];
+    let mut c = [Contact { pair: [0, 1], arms: [V::zeros(); 2], normal: V::z(), friction: 0.5, impulse: V::zeros(), bias: 0. }];
+    solve(&mut b, &mut c, 1, 0.);
+    assert!(b[1].velocity.xy().norm() < 1e-12, "{:?}", b[1].velocity);
 }
 
 #[test]
