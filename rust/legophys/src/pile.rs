@@ -165,7 +165,9 @@ impl Pair {
             // (failing parry's normal-coherence test) while keeping the old
             // points for its feature-id warm-start transfer.
             for m in &mut self.manifolds {
-                m.local_n2 = m.local_n1;
+                // A zero normal fails the coherence dot test for every
+                // relative rotation (copying n1 does not when R*n1 = -n1).
+                m.local_n2 = rapier3d::na::Vector3::zeros();
             }
         }
         let _parry = crate::narrow_profile::Span::new(5);
@@ -256,8 +258,9 @@ mod checks {
         // body-fixed point r*0.5deg (66 um) behind it.
         let table = SharedShape::cuboid(100., 100., 10.);
         let shape = SharedShape::cylinder(16.4, 7.6);
-        // parry cylinders have their axis along y, which lies horizontal.
-        let lying = UnitQuaternion::<f32>::identity();
+        // parry cylinders have their axis along y, which lies horizontal. The
+        // half-turn about y maps the table normal z to -z (coherence trap).
+        for lying in [UnitQuaternion::<f32>::identity(), UnitQuaternion::from_scaled_axis(Vector3::y() * std::f32::consts::PI)] {
         for (catalog, stale) in [(true, false), (false, true)] {
             let mut pair = Pair::default();
             let mut pose = Isometry3::from_parts(rapier3d::na::Translation3::new(0., 0., 17.599), lying.cast());
@@ -273,6 +276,7 @@ mod checks {
                 .map(|x| (f64::from(x) - pose.translation.x).abs())
                 .fold(0., f64::max);
             assert_eq!(worst > 0.03, stale, "catalog={catalog} lag {worst} mm");
+        }
         }
     }
 
