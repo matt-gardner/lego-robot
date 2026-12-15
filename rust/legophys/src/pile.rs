@@ -1039,6 +1039,14 @@ fn advance(
 /// subtracted from both, proportionally per row (friction scaled with it).
 /// The contact law and the solve are unchanged; only the starting iterate.
 fn squeeze_free_warm_start(rows: &mut [Contact], prev: &[V], a: &Body, b: &Body, weight_per_kg: f64, pair: (usize, usize)) {
+    if rows.iter().zip(prev).any(|(c, p)| !(c.impulse.iter().all(|x| x.is_finite()) && p.iter().all(|x| x.is_finite()))) {
+        // A non-finite warm start or last load (s65 on 0.6.7: inf - inf =
+        // NaN poisoned the pose -> "lost brick") is dropped, never solved on.
+        for c in rows.iter_mut() {
+            c.impulse = V::zeros();
+        }
+        return;
+    }
     // Loads of the last solve, speculative rows included (their warm start
     // is zero, but they were the opposing side of the squeeze).
     let load_of = |i: usize| rows[i].normal.dot(&prev[i]);
@@ -1098,6 +1106,35 @@ fn squeeze_free_warm_start(rows: &mut [Contact], prev: &[V], a: &Body, b: &Body,
         } else if s < -0.5 {
             c.impulse *= keep_against;
         }
+    }
+}
+
+#[cfg(test)]
+mod squeeze_tests {
+    use super::*;
+    fn row(normal: V, load: f64) -> Contact {
+        Contact { pair: [0, 1], arms: [V::zeros(); 2], normal, friction: 0.5, impulse: normal * load, bias: 0. }
+    }
+    fn body(inverse_mass: f64) -> Body {
+        Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass, inverse_inertia: M::zeros() }
+    }
+    #[test]
+    fn non_finite_squeeze_drops_warm_start_instead_of_nan() {
+        // s65 (0.6.7): infinite opposing loads gave (inf - inf) / inf = NaN.
+        let mut rows = vec![row(V::z(), f64::INFINITY), row(-V::z(), f64::INFINITY)];
+        let prev: Vec<V> = rows.iter().map(|c| c.impulse).collect();
+        squeeze_free_warm_start(&mut rows, &prev, &body(0.), &body(1e3), 19.62, (0, 1));
+        assert!(rows.iter().all(|c| c.impulse == V::zeros()));
+    }
+    #[test]
+    fn speculative_opposing_side_bounds_the_warm_squeeze() {
+        // touching row warm 1e3 down, speculative row (warm 0, last load 1e3) up
+        let mut rows = vec![row(-V::z(), 1e3), row(V::z(), 0.)];
+        let prev = vec![-V::z() * 1e3, V::z() * 1e3];
+        squeeze_free_warm_start(&mut rows, &prev, &body(0.), &body(1e3), 19.62, (0, 1));
+        let keep = -V::z().dot(&rows[0].impulse);
+        // 100 x static weight per step of the 1 g body is kept
+        assert!(keep.is_finite() && (keep - 100. * 19.62 / 1e3).abs() < 1e-9, "{keep}");
     }
 }
 
