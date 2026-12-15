@@ -179,7 +179,7 @@ def main():
     ap.add_argument("--min-parts", type=int, default=60)
     ap.add_argument("--max-parts", type=int, default=150)
     ap.add_argument("--batch", type=int, default=16)
-    ap.add_argument("--region-m", type=float, default=.07)
+    ap.add_argument("--region-m", type=float, default=.04)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--settle-s", type=float, default=15.)
     ap.add_argument("--max-attempts", type=int, default=0)
