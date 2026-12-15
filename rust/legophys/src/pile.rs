@@ -101,6 +101,8 @@ struct Pair {
     workspace: Option<ContactManifoldsWorkspace>,
     /// Whether cached witnesses came from the explicit static-face producer.
     static_face_rows: bool,
+    /// Patch-friction warm impulses (tangent, twist) per manifold index.
+    patch: Vec<(V, f64)>,
 }
 /// Curved convex leaves whose support point moves continuously with rotation.
 fn f1_stale(
@@ -549,6 +551,43 @@ mod checks {
         let (xs, ..) = rolling_trial(boxed, solid, 5., 40f64.to_radians(), 0., 0., mu, 500);
         println!("T2 cylinder {x} tube {xt} box50 {xb} box40 {xs} mm");
         assert!(x > 20. && xt > 20. && xb > 20. && xs.abs() < 0.01);
+    }
+
+    #[test]
+    fn patch_friction_slide_decelerates_at_mu_g_and_spin_decays() {
+        // Box 32x16x10 mm on the table (pair friction max(1, 1) = 1).
+        let run = |v0: V, w0: V, steps: usize| {
+            let table = SharedShape::cuboid(2000., 2000., 10.);
+            let shape = SharedShape::compound(vec![(Isometry3::identity(), SharedShape::cuboid(16., 8., 5.))]);
+            let mass = shape.mass_properties(1.);
+            let inertia = (mass.reconstruct_inverse_inertia_matrix() * mass.mass()).cast::<f64>();
+            let parts = vec![Part {
+                shape: shape.clone(), annuli: crate::collision::Annuli::new(), center: mass.local_com.cast(),
+                inverse_inertia: inertia, friction: 1., rolling_resistance: 0., narrow_geometry: Default::default(),
+            }];
+            let mut poses = vec![Isometry3::translation(0., 0., -10.), Isometry3::translation(0., 0., 5.)];
+            let mut bodies: Vec<_> = [0., 1.]
+                .map(|inverse_mass| Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass, inverse_inertia: M::zeros() })
+                .into();
+            let mut cache = BTreeMap::new();
+            // Settle, then launch.
+            for k in 0..steps + 100 {
+                if k == 100 {
+                    bodies[1].velocity = v0;
+                    bodies[1].spin = w0;
+                }
+                let geometry = Geometry { table: &table, shape: &shape, annuli: &crate::collision::SOLID, center: mass.local_com.cast(), inertia, parts: &parts };
+                advance_scene(&geometry, &mut poses, &mut bodies, &mut cache, 0.002, -9810. * V::z(), None);
+            }
+            (poses[1].translation.x, bodies[1].velocity.norm(), bodies[1].spin.z.abs())
+        };
+        let v0 = 500.;
+        let predicted = v0 * v0 / (2. * 9810.);
+        let (x, v, _) = run(V::x() * v0, V::zeros(), 500);
+        println!("slide {x} mm (predicted {predicted}) v {v}");
+        assert!(v < 1e-6 && (x / predicted - 1.).abs() < 0.15);
+        let (_, _, w) = run(V::zeros(), V::z() * 10., 500);
+        assert!(w < 1e-6, "spin left {w}");
     }
 
     fn trial(x: f64, z: f64, angle: f64, steps: usize) -> (Isometry3<f64>, f64) {
@@ -1712,10 +1751,52 @@ fn advance_scene(
                 geometry.rolling_resistance(a).max(geometry.rolling_resistance(b))
             })
         };
-        if rolling.is_empty() {
-            solve(bodies, &mut contacts, limit, 1e-6);
+        if geometry.parts.is_empty() {
+            if rolling.is_empty() {
+                solve(bodies, &mut contacts, limit, 1e-6);
+            } else {
+                solve_with(bodies, &mut contacts, limit, 1e-6, true, |b| crate::rolling::sweep(&mut rolling, b));
+            }
         } else {
-            solve_with(bodies, &mut contacts, limit, 1e-6, true, |b| crate::rolling::sweep(&mut rolling, b));
+            // 0.6.6 candidate: patch friction for catalog piles (non-robot).
+            let mut groups: Vec<Vec<usize>> = Vec::new();
+            let mut keys: Vec<((usize, usize), usize)> = Vec::new();
+            for (i, (key, mi, _)) in slots.iter().enumerate() {
+                if contacts[i].bias > 0. {
+                    continue;
+                }
+                match keys.iter().position(|k| *k == (*key, *mi)) {
+                    Some(g) => groups[g].push(i),
+                    None => {
+                        keys.push((*key, *mi));
+                        groups.push(vec![i]);
+                    }
+                }
+            }
+            let mut patches = crate::patch_friction::build(&contacts, groups, |gi| {
+                let (key, mi) = keys[gi];
+                cache.get(&key).and_then(|p| p.patch.get(mi).copied()).unwrap_or((V::zeros(), 0.))
+            });
+            for p in &patches {
+                for &i in &p.rows {
+                    contacts[i].friction = 0.;
+                    let n = contacts[i].normal;
+                    contacts[i].impulse = n * n.dot(&contacts[i].impulse);
+                }
+            }
+            solve_with_patches(bodies, &mut contacts, &mut patches, limit, 1e-6, |b| crate::rolling::sweep(&mut rolling, b));
+            for p in cache.values_mut() {
+                p.patch.clear();
+            }
+            for (gi, p) in patches.iter().enumerate() {
+                let (key, mi) = keys[gi];
+                if let Some(pair) = cache.get_mut(&key) {
+                    if pair.patch.len() <= mi {
+                        pair.patch.resize(mi + 1, (V::zeros(), 0.));
+                    }
+                    pair.patch[mi] = (p.tangent, p.twist);
+                }
+            }
         }
         }
     }
