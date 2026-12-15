@@ -32,7 +32,15 @@ fn main() {
     let mut colliders = ColliderSet::new();
     let mut params = IntegrationParameters::default();
     params.dt = dt;
-    params.length_unit = s["length_unit"].as_f64().unwrap_or(0.01);
+    params.length_unit = s["length_unit"].as_f64().unwrap_or(0.001);
+    // Lego scale by default: Rapier's 30 Hz metre-scale contact softness sinks 16 mm boxes ~1 mm;
+    // 700 Hz, 8 solver iterations, length_unit 1 mm: 3-stack sink 0.009 mm, 10-stack 0.06 mm, stable
+    // (1000 Hz jitters a 10-stack at dt 2 ms; <=300 Hz lets it collapse). See ORACLE_SCALE.md.
+    params.contact_natural_frequency = s["contact_hz"].as_f64().unwrap_or(700.0);
+    params.num_solver_iterations = 8;
+    if let Some(e) = s["allowed_linear_error"].as_f64() {
+        params.normalized_allowed_linear_error = e;
+    }
     if let Some(n) = s["solver_iterations"].as_u64() {
         params.num_solver_iterations = n as usize;
     }
@@ -67,6 +75,9 @@ fn main() {
         let mut builder = builder.position(pose).can_sleep(false);
         if !b["linvel"].is_null() {
             builder = builder.linvel(v3(&b["linvel"]));
+        }
+        if !b["angvel"].is_null() {
+            builder = builder.angvel(v3(&b["angvel"]));
         }
         if !fixed {
             builder = builder.additional_mass_properties(MassProperties::with_principal_inertia_frame(

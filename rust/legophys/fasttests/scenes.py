@@ -371,6 +371,13 @@ def m1_ladder(target_fraction, phi=None, mu=0.5, seconds=5.0):
     det = dict(mu=mu, phi_deg=math.degrees(phi), lp_cone_fraction=frac,
                tilt_deg=tr.tilt(1, 0.0 if seconds < 2 else 0.2),
                max_overlap_mm=float(tr.O.max() * 1e3), env_drift_mm=tr.drift(0, 0.2) * 1e3)
+    try:
+        fr = oracles.rapier_run(sc, int(seconds / DT), record_every=50)
+        R = np.array([f["bodies"][1][:3] for f in fr])
+        k0 = 0 if seconds < 2 else 5
+        det["rapier_moved_mm"] = float(np.linalg.norm(R[k0:] - R[k0], axis=1).max() * 1e3)
+    except Exception as e:
+        det["rapier_error"] = repr(e)[:200]
     return creep, det
 
 
@@ -592,6 +599,24 @@ def _():
                   a_no_rolling_resistance=2 / 3 * G * math.sin(th), a_sliding_would_be=G * (math.sin(th) - 0.5 * math.cos(th)))
 
 
+@scene("phantom_65559_on_table", ["interpenetration", "contact", "catalog"])
+def _():
+    """B: single 65559 (s123 pieces) on the real table at a logged pose with a 5e-7 rad tilt. On 0.6.7 the
+    tube side-wall fallback reports a phantom table overlap of 175 mm (native-annular-finite-search).
+    Pass: worst current_contacts overlap at t=0 and after 1 s both < 0.1 mm."""
+    m = json.load(open("/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v8-065/seed_00123/pieces/65559.json"))
+    sc = Scene()
+    sc.add(m, [2.500144712991599e-06, 5.004221934667638e-07, 0.006600008577864693],
+           [0.9999999997217683, 4.907036792612557e-07, 2.7384102403119436e-08, 2.358432589968869e-05])
+    w = sc.build()
+    o0 = max_overlap(w)
+    w.step(int(1.0 / DT))
+    o1 = max_overlap(w)
+    worst = max(o0, o1) * 1e3
+    return result(worst < 0.1, worst, 0.1, "mm worst overlap (t=0, t=1 s)", t0_mm=o0 * 1e3, t1_mm=o1 * 1e3,
+                  methods=[list(c) for c in w.current_contacts_with_methods()][:4])
+
+
 # ---------------------------------------------------------------- arm identity
 
 ARM_FIXTURE = f"{OUT}/physics-reference-suite-v1/arm-catalog-append-001/fixture"
@@ -673,9 +698,16 @@ def _harvested():
             moved = tr.drift(i, 0.0) * 1e3
             vmax = max(tr.speed(ids[b]) for b in [spec["target"]] + spec["dynamic"])
             ok = moved < 1.0 and vmax < 1.0
-            return result(ok, moved, 1.0, "mm target displacement in 2 s (and all free < 1 m/s)", max_speed=vmax,
-                          max_overlap_mm=float(tr.O.max() * 1e3), rapier_reference_mm=spec["rapier_mm"],
-                          dynamic=spec["dynamic"], frozen=len(spec["frozen"]))
+            det = dict(max_speed=vmax, max_overlap_mm=float(tr.O.max() * 1e3), harvest_rapier_mm=spec["rapier_mm"],
+                       dynamic=spec["dynamic"], frozen=len(spec["frozen"]))
+            try:
+                fr = oracles.rapier_run(sc, int(2.0 / DT), record_every=50)
+                R = np.array([[b[:3] for b in f["bodies"]] for f in fr])
+                det["rapier_target_mm"] = float(np.linalg.norm(R[:, i] - R[0, i], axis=1).max() * 1e3)
+                det["reference_holds"] = det["rapier_target_mm"] < 1.0
+            except Exception as e:
+                det["rapier_error"] = repr(e)[:200]
+            return result(ok, moved, 1.0, "mm target displacement in 2 s (and all free < 1 m/s)", **det)
         fn.__doc__ = (f"Harvested: {spec['state']} body {spec['target']} ({spec['name']}) + contact partners "
                       f"{spec['dynamic']} free, contact ring frozen, real table, cold from final poses. "
                       f"Rapier reference holds it ({spec['rapier_mm']:.2f} mm in 2 s).")

@@ -54,9 +54,8 @@ def venv_for(wheel):
 
 def ensure_oracle():
     exe = os.path.join(CACHE, "oracle-target", "release", "fasttests-oracle-rapier")
-    if not os.path.exists(exe):
-        subprocess.run(["cargo", "build", "-q", "--release", "--locked"], cwd=os.path.join(HERE, "oracle_rapier"),
-                       env=dict(os.environ, CARGO_TARGET_DIR=os.path.join(CACHE, "oracle-target")), check=True)
+    subprocess.run(["cargo", "build", "-q", "--release", "--locked"], cwd=os.path.join(HERE, "oracle_rapier"),
+                   env=dict(os.environ, CARGO_TARGET_DIR=os.path.join(CACHE, "oracle-target")), check=True)
     return exe
 
 
@@ -85,6 +84,21 @@ def run_scene(eng, name, extra_env, timeout):
 
 def parse_env(items):
     return dict(i.split("=", 1) for i in items or [])
+
+
+def severity(r):
+    """0 for PASS/SKIP; log10(1 + metric/limit) for a FAIL (1 for 'must exceed' scenes); 10 for ERROR."""
+    if r is None or r.get("skipped") or r.get("passed"):
+        return 0.0
+    if r.get("error"):
+        return 10.0
+    try:
+        if "must exceed" in r.get("unit", ""):
+            return 1.0
+        import math
+        return math.log10(1 + abs(float(r["metric"])) / float(r["limit"]))
+    except Exception:
+        return 1.0
 
 
 def status(r):
@@ -161,8 +175,10 @@ def main():
     npass = sum(r[2] == "PASS" for r in rows)
     nskip = sum(r[2] == "SKIP" for r in rows)
     summary = f"candidate {npass}/{len(rows) - nskip} pass" + (f" ({nskip} SKIPPED, not physics results)" if nskip else "")
+    summary += f" [severity {sum(severity(res[('candidate', n)]) for n in names):.1f}]"
     if a.baseline:
         summary += f"; baseline {sum(r[6] == 'PASS' for r in rows)}/{len(rows)}"
+        summary += f" [severity {sum(severity(res.get(('baseline', n))) for n in names):.1f}]"
         summary += f"; regressed {sum(r[8] == 'REGRESSED' for r in rows)}, fixed {sum(r[8] == 'FIXED' for r in rows)}"
     summary += f"; wall {time.time() - t_start:.0f}s"
     lines.append(summary)
