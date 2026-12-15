@@ -337,8 +337,11 @@ def publish_version(min_growth=100, pending=0):
     import legophys._native as nat
     import numpy as np
     cur = json.loads((OUT/'list.json').read_text())
-    versions = sorted(OUT.glob('list-v*.json'), key=lambda p: int(p.stem.split('-v')[1]))
-    last = json.loads(versions[-1].read_text()) if versions else {'count': 0, 'version': 0, 'criteria': None, 'engine': {}}
+    versions = sorted((p for p in OUT.glob('list-v*.json') if '.' not in p.stem), key=lambda p: int(p.stem.split('-v')[1]))
+    top = int(versions[-1].stem.split('-v')[1]) if versions else 0
+    valid = [p for p in versions if not p.with_name(p.stem+'.WITHDRAWN.json').exists()]
+    # compare against the latest NON-withdrawn version (what consumers actually use)
+    last = json.loads(valid[-1].read_text()) if valid else {'count': 0, 'version': 0, 'criteria': None, 'engine': {}}
     engine_changed = last.get('engine', {}).get('native_sha256') != cur['engine'].get('native_sha256')
     model_changed = last.get('inertial_model') != INERTIAL_MODEL or last.get('settle_protocol') != SETTLE_PROTOCOL
     if engine_changed or model_changed:
@@ -346,25 +349,38 @@ def publish_version(min_growth=100, pending=0):
             return None
     elif cur['count']-last['count'] < min_growth and last.get('criteria') == cur['criteria']:
         return None
-    cur['version'] = last['version']+1
+    cur['version'] = top+1
     cur['inertial_model'] = INERTIAL_MODEL
     cur['settle_protocol'] = SETTLE_PROTOCOL
-    # changelog against the previous version: never change a part silently
+    # changelog against the previous valid version: never change a part silently.
+    # PHYSICAL changes (geometry, mass, inertia, COM, settle-stability flags) are
+    # listed separately from provenance-only byte changes.
     prev = {p['part_id']: p for p in last.get('parts', [])}
     now = {p['part_id']: p for p in cur['parts']}
     changed = sorted(k for k in now.keys() & prev.keys() if now[k]['manifest_sha256'] != prev[k]['manifest_sha256'])
-    detail = {}
+    physical, provenance_only = {}, []
     for k in changed:
         try:
-            a = json.loads(Path(prev[k]['manifest']).read_text())['inertial']; b = json.loads(Path(now[k]['manifest']).read_text())['inertial']
-            detail[k] = {'mass_rel_change': (b['mass_kg']-a['mass_kg'])/a['mass_kg'],
-                         'com_shift_m': float(np.linalg.norm(np.subtract(b['center_of_mass_m'], a['center_of_mass_m']))),
-                         'principal_moment_max_rel_change': float(np.max(np.abs(np.subtract(sorted(b['diagonal_kg_m2']), sorted(a['diagonal_kg_m2'])))/np.array(sorted(a['diagonal_kg_m2']))))}
+            ma = json.loads(Path(prev[k]['manifest']).read_text()); mb = json.loads(Path(now[k]['manifest']).read_text())
+            a, b = ma['inertial'], mb['inertial']
+            d = {'mass_rel_change': (b['mass_kg']-a['mass_kg'])/a['mass_kg'],
+                 'com_shift_m': float(np.linalg.norm(np.subtract(b['center_of_mass_m'], a['center_of_mass_m']))),
+                 'principal_moment_max_rel_change': float(np.max(np.abs(np.subtract(sorted(b['diagonal_kg_m2']), sorted(a['diagonal_kg_m2'])))/np.array(sorted(a['diagonal_kg_m2'])))),
+                 'geometry_changed': ma['shapes'] != mb['shapes'],
+                 'bistable_before': prev[k].get('bistable_orientations', []), 'bistable_after': now[k].get('bistable_orientations', [])}
+            if (d['geometry_changed'] or abs(d['mass_rel_change']) > 1e-6 or d['com_shift_m'] > 1e-9
+                    or d['principal_moment_max_rel_change'] > 1e-6 or d['bistable_before'] != d['bistable_after']):
+                physical[k] = d
+            else:
+                provenance_only.append(k)
         except Exception as e:
-            detail[k] = {'error': repr(e)}
-    cur['changelog'] = {'from_version': last['version'], 'added': sorted(now.keys()-prev.keys()),
-                        'removed': sorted(prev.keys()-now.keys()), 'manifest_changed': changed,
-                        'manifest_change_detail': detail,
+            physical[k] = {'error': repr(e)}
+    cur['changelog'] = {'from_version': last['version'],
+                        'skipped_withdrawn_versions': [int(p.stem.split('-v')[1]) for p in versions if p not in valid],
+                        'added': sorted(now.keys()-prev.keys()), 'removed': sorted(prev.keys()-now.keys()),
+                        'physical_changes': physical,
+                        'physical_change_thresholds': 'mass/inertia rel > 1e-6, COM > 1 nm, any geometry or bistable-flag change',
+                        'provenance_only_changes': provenance_only,
                         'engine_changed': engine_changed, 'inertial_model_changed': model_changed}
     cur['engine']['native_sha256'] = sha(nat.__file__)
     cur['note'] = 'Incremental, immutable version; later versions are new files.'

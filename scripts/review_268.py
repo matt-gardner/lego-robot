@@ -79,7 +79,8 @@ def _admission_state(rec):
     """Real admission state: 'admitted (list-vN)' only if the latest published
     pile list contains this part with exactly these shapes; otherwise a candidate."""
     import glob
-    lists = sorted(glob.glob('/mnt/dockyard/lego-robot-data/outputs/rust-catalog-v2/pile-eligible-277/list-v*.json'),
+    lists = sorted((p for p in glob.glob('/mnt/dockyard/lego-robot-data/outputs/rust-catalog-v2/pile-eligible-277/list-v*.json')
+                    if '.' not in Path(p).stem and not Path(p).with_name(Path(p).stem+'.WITHDRAWN.json').exists()),
                    key=lambda p: int(p.rsplit('-v', 1)[1][:-5]))
     if not lists:
         return 'CANDIDATE (not admitted)'
