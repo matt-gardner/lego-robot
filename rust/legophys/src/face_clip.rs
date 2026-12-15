@@ -165,8 +165,10 @@ pub(crate) fn refine(
         }
         let f2: Vec<Point3<f32>> = f2l.iter().map(|p| pos12 * p).collect();
         let fn2 = pos12 * fn2l;
-        // Face-face only: both faces roughly opposed along the normal.
-        if fn1.dot(&n1) < 0.95 || fn2.dot(&-n1) < 0.95 {
+        // Face-face only: both faces opposed along the normal and parallel to
+        // each other within ~2 degrees (a tilted face pair touches at an
+        // edge or vertex, which parry's own manifold already handles).
+        if fn1.dot(&n1) < 0.95 || fn2.dot(&-n1) < 0.95 || fn1.dot(&-fn2) < 0.9994 {
             continue;
         }
         // Reference: the face best aligned with the manifold normal.
@@ -180,6 +182,11 @@ pub(crate) fn refine(
             continue;
         }
         let pts = reduce(pts, &rn);
+        // Only ever add support: keep parry's manifold unless the full face
+        // gives more contacts than the truncated feature did.
+        if pts.len() <= m.points.len() {
+            continue;
+        }
         let prev: Vec<&TrackedContact<V>> = old
             .iter()
             .filter(|o| o.subshape1 == m.subshape1 && o.subshape2 == m.subshape2)
@@ -207,6 +214,15 @@ pub(crate) fn refine(
             });
         }
         let n = if ref1 { rn } else { -rn };
+        if std::env::var_os("LEGOPHYS_DIAG_FACE_CLIP_LOG").is_some() {
+            eprintln!(
+                "FACE_CLIP sub ({}, {}) ref1 {} parry {} pts min dist {:.4} -> {} pts min dist {:.4}; n1 {:?} -> {:?}",
+                m.subshape1, m.subshape2, ref1, m.points.len(),
+                m.points.iter().map(|p| p.dist).fold(f32::INFINITY, f32::min),
+                points.len(), points.iter().map(|p| p.dist).fold(f32::INFINITY, f32::min),
+                m.local_n1.as_slice(), n.as_slice()
+            );
+        }
         m.local_n1 = n;
         m.local_n2 = pos12.inverse_transform_vector(&-n);
         m.points = points;
