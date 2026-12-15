@@ -144,6 +144,9 @@ pub struct Contact {
     /// Speculative closing allowance (gap / dt) for a not-yet-touching
     /// witness; 0 for every touching contact, leaving its equation unchanged.
     pub bias: f64,
+    /// Rapier-style constraint force mixing factor for the normal row
+    /// (`contact_cfm_factor`); exactly 1 means rigid and leaves the equation unchanged.
+    pub cfm: f64,
 }
 
 impl Contact {
@@ -193,7 +196,11 @@ fn solve_with(
             let n = c.normal;
             let v = b[d].speed(s) - b[a].speed(r);
             let old = n.dot(&c.impulse);
-            let load = (old - (n.dot(&v) + c.bias) * m).max(0.);
+            let load = if c.cfm < 1. {
+                (c.cfm * (old - (n.dot(&v) + c.bias) * m)).max(0.)
+            } else {
+                (old - (n.dot(&v) + c.bias) * m).max(0.)
+            };
             let slip = v + k * n * (load - old);
             let trial = c.impulse - slip * (*t);
             let tangent = trial - n * n.dot(&trial);
@@ -236,6 +243,7 @@ fn speculative_bias_only_stops_overshoot() {
             friction: 0.5,
             impulse: V::zeros(),
             bias: 1. / 0.002,
+            cfm: 1.,
         }];
         solve(&mut b, &mut c, 64, 1e-12);
         assert!((b[1].velocity.z - expected).abs() < 1e-9, "{incoming}: {}", b[1].velocity);
@@ -268,6 +276,7 @@ fn stick_slide_release() {
         friction: 0.5,
         impulse: V::zeros(),
         bias: 0.,
+        cfm: 1.,
     }];
     for (incoming, expected) in [
         (V::new(0.2, 0., -1.), V::zeros()),

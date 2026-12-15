@@ -1086,6 +1086,24 @@ fn advance_scene(
     } else {
         f64::INFINITY
     };
+    // Rapier ingredient (b): ERP/CFM softness on catalog normal rows
+    // (LEGOPHYS_PGS_SOFT_HZ = contact natural frequency; damping ratio 5,
+    // allowed error 1 um, max corrective velocity LEGOPHYS_PGS_PROJECTION_CAP_MM_S
+    // or 10 mm/s). integration_parameters.rs formulas with dt = one tick.
+    let soft: Option<(f64, f64, f64)> = if speculative && robot.is_none() {
+        std::env::var("LEGOPHYS_PGS_SOFT_HZ").ok().and_then(|s| s.parse::<f64>().ok()).map(|hz| {
+            let w = hz * std::f64::consts::TAU;
+            let zeta = 5.;
+            let erp_inv_dt = w / (dt * w + 2. * zeta);
+            let erp = dt * erp_inv_dt;
+            let ie = 1. / erp - 1.;
+            let cfm = 1. / (1. + ie * ie / ((1. + ie) * 4. * zeta * zeta));
+            let max_corr = std::env::var("LEGOPHYS_PGS_PROJECTION_CAP_MM_S").ok().and_then(|s| s.parse::<f64>().ok()).unwrap_or(10.);
+            (erp_inv_dt, cfm, max_corr)
+        })
+    } else {
+        None
+    };
     let sweep: Vec<f32> = transforms
         .iter()
         .enumerate()
@@ -1221,7 +1239,18 @@ fn advance_scene(
                         normal: n,
                         friction: geometry.friction(a).max(geometry.friction(b)),
                         impulse: p.data,
-                        bias: if ahead { f64::from(p.dist) / dt } else { 0. },
+                        bias: if ahead {
+                            f64::from(p.dist) / dt
+                        } else if let Some((erp_inv_dt, _, max_corr)) = soft {
+                            // Rapier rhs_bias (touching rows only).
+                            ((f64::from(p.dist) + 0.001) * erp_inv_dt).clamp(-max_corr, 0.)
+                        } else {
+                            0.
+                        },
+                        cfm: match soft {
+                            Some((_, cfm, _)) if !ahead => cfm,
+                            _ => 1.,
+                        },
                     });
                     slots.push(((a, b), mi, pi));
                 }
