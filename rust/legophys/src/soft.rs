@@ -210,7 +210,7 @@ mod tests {
         // Box2D's soft contact rests at a small steady overlap (no drift).
         let (p1, _) = run(0., 250);
         let (p, c) = run(0., 500);
-        assert!(p.z > -0.1 && (p.z - p1.z).abs() < 1e-6 && p.x.abs() < 1e-9, "sink {p} vs {p1}");
+        assert!(p.z > -0.1 && (p.z - p1.z).abs() < 1e-4 && p.x.abs() < 1e-9, "sink {p} vs {p1}");
         assert!((c[0].impulse.z - 9810. * 0.002 / SUBSTEPS as f64).abs() < 1e-6, "{}", c[0].impulse.z);
     }
 

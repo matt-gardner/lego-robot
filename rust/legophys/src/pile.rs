@@ -1006,6 +1006,9 @@ fn advance_scene(
     let mut depth = 0f32;
     let mut contacts = Vec::new();
     let mut slots = Vec::new();
+    let mut separations: Vec<f64> = Vec::new();
+    let soft = !geometry.parts.is_empty() && robot.is_none() && crate::soft::enabled();
+    let mut soft_delta: Option<Vec<(V, UnitQuaternion<f64>)>> = None;
     let mut corrections = vec![V::zeros(); poses.len()];
     let mut projections: Vec<(usize, usize, V, rapier3d::na::Point3<f64>)> = Vec::new();
     let shape_at = |i| geometry.shape(i);
@@ -1151,6 +1154,7 @@ fn advance_scene(
                         bias: if ahead { f64::from(p.dist) / dt } else { 0. },
                     });
                     slots.push(((a, b), mi, pi));
+                    separations.push(f64::from(p.dist));
                 }
             }
             if speculative {
@@ -1189,8 +1193,13 @@ fn advance_scene(
         });
         contacts = order.iter().map(|&i| contacts[i].clone()).collect();
         slots = order.iter().map(|&i| slots[i]).collect();
+        separations = order.iter().map(|&i| separations[i]).collect();
     }
     let mut turns = vec![V::zeros(); poses.len()];
+    if soft {
+        // Soft step: no position projection (Box2D v3 soft step).
+        projections.clear();
+    }
     if !projections.is_empty() {
         let coms: Vec<_> = (0..poses.len()).map(|i| poses[i] * geometry.center(i)).collect();
         let rows: Vec<_> = projections
@@ -1364,7 +1373,9 @@ fn advance_scene(
                 geometry.rolling_resistance(a).max(geometry.rolling_resistance(b))
             })
         };
-        if rolling.is_empty() {
+        if soft {
+            soft_delta = Some(crate::soft::step(bodies, &mut contacts, &separations, dt, gravity));
+        } else if rolling.is_empty() {
             solve(bodies, &mut contacts, limit, 1e-6);
         } else {
             solve_with(bodies, &mut contacts, limit, 1e-6, true, |b| crate::rolling::sweep(&mut rolling, b));
@@ -1392,9 +1403,15 @@ fn advance_scene(
             crate::impulse_ledger::pose("pile_preintegration_position_correction",
                 crate::impulse_ledger::Endpoint::body(i, None, false), corrections[i], V::zeros());
         }
-        let com = poses[i] * center + bodies[i].velocity * dt + corrections[i];
-        poses[i].rotation =
-            UnitQuaternion::from_scaled_axis(bodies[i].spin * dt) * poses[i].rotation;
+        let com = if let Some(d) = &soft_delta {
+            let c = poses[i] * center + d[i].0;
+            poses[i].rotation = d[i].1 * poses[i].rotation;
+            c
+        } else {
+            let c = poses[i] * center + bodies[i].velocity * dt + corrections[i];
+            poses[i].rotation = UnitQuaternion::from_scaled_axis(bodies[i].spin * dt) * poses[i].rotation;
+            c
+        };
         if turns[i] != V::zeros() {
             poses[i].rotation = UnitQuaternion::from_scaled_axis(turns[i]) * poses[i].rotation;
         }
