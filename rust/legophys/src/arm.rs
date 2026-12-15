@@ -199,6 +199,7 @@ fn grasp(arm: &Arm, shape: &SharedShape, friction: f64) {
                         normal: (pose.rotation * m.local_n1.cast::<f64>()).normalize(),
                         friction: if i == 2 { 1. } else { friction },
                         impulse: p.data,
+                        bias: 0.,
                     });
                     slots.push((i, j, k));
                 }
