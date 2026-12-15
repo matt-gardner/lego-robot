@@ -1191,6 +1191,24 @@ fn advance_scene(
                 (a, b, n, target, ra, rb, ia, ib, w)
             })
             .collect();
+        // F4d: a pair whose own rows carry opposing normals is wedged (two
+        // leaves through each other); no translation satisfies both, and
+        // the sequential passes keep re-adding pushes that sum to mm per
+        // step (seed 16 eruption). Rows of such pairs push at most their own
+        // target in total. Stack pairs (one consistent normal) are unaffected.
+        let mut wedged = std::collections::BTreeSet::new();
+        {
+            let mut by_pair: BTreeMap<(usize, usize), Vec<V>> = BTreeMap::new();
+            for r in &rows {
+                by_pair.entry((r.0, r.1)).or_default().push(r.2);
+            }
+            for (key, ns) in by_pair {
+                if ns.iter().enumerate().any(|(i, x)| ns[i + 1..].iter().any(|y| x.dot(y) < -0.5)) {
+                    wedged.insert(key);
+                }
+            }
+        }
+        let capped: Vec<bool> = rows.iter().map(|r| wedged.contains(&(r.0, r.1))).collect();
         let mut applied = vec![0f64; rows.len()];
         for _ in 0..64 {
             let mut change = 0f64;
@@ -1199,7 +1217,10 @@ fn advance_scene(
                     continue;
                 }
                 let moved = (corrections[b] + turns[b].cross(&rb)) - (corrections[a] + turns[a].cross(&ra));
-                let delta = (target - n.dot(&moved)).max(-applied[k]);
+                let mut delta = (target - n.dot(&moved)).max(-applied[k]);
+                if capped[k] {
+                    delta = delta.min(target - applied[k]);
+                }
                 if delta == 0. {
                     continue;
                 }
