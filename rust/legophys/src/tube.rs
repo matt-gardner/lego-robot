@@ -212,9 +212,37 @@ pub(crate) fn refine(
     manifolds.extend(extra);
 }
 use rapier3d::parry::{
-    query::{details::contact_support_map_support_map, Contact},
+    query::Contact,
     shape::{Cylinder, SupportMap},
 };
+
+/// Count of parry EPA panics absorbed on the tube/annular support-map path.
+pub static EPA_PANICS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// parry's support-map contact, guarded. parry 0.17 EPA can panic
+/// (`epa3.rs:317`, empty face heap) on a degenerate exactly-touching simplex;
+/// this call is stateless, so a retry would repeat it. EPA only runs for
+/// penetrating/touching pairs at that degenerate configuration, so the row is
+/// dropped for this tick (other rows of the pair are unaffected) and counted.
+/// Successful calls are returned unchanged (bit-identical).
+fn contact_support_map_support_map<G1, G2>(
+    pos12: &rapier3d::parry::math::Isometry<rapier3d::parry::math::Real>,
+    g1: &G1,
+    g2: &G2,
+    prediction: rapier3d::parry::math::Real,
+) -> Option<Contact>
+where
+    G1: ?Sized + SupportMap,
+    G2: ?Sized + SupportMap,
+{
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        rapier3d::parry::query::details::contact_support_map_support_map(pos12, g1, g2, prediction)
+    }))
+    .unwrap_or_else(|_| {
+        EPA_PANICS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        None
+    })
+}
 
 // A disk clipped by a half-space tangent to the bore. The union over
 // azimuth is the annulus. Each individual cap is convex with exact arcs.
