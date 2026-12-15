@@ -619,7 +619,8 @@ def _():
 
 @scene("arm_pick_primitive_after100", ["arm", "grasp", "report_only"])
 def _():
-    """REPORT-ONLY (known RED area: grasp slip). Primitive 3001 bricks dropped per
+    """REPORT-ONLY: legacy primitive pick; does NOT exercise catalog-pile contact and is NOT grasp coverage.
+    Primitive 3001 bricks dropped per
     outputs/solid_brick_v1/after-100/drops.json (100 bodies), 1300 settle ticks, then the native paired,
     accessible pick of an upright target with the SO-101 (lego-canonical robot-model/so101.xml): 5000
     pick ticks. Reports lift (mm), slip (mm) and arm depth; check_python.py's own criterion is
@@ -643,7 +644,7 @@ def _():
     slip = w.pick_state()[1] * 1e3
     depth = w.arm_depth() * 1e3
     ok = lift >= 60 and slip < 0.1 and depth < 0.05
-    return result(True, slip, float("inf"), "mm slip (report-only; known RED area)", lift_mm=lift,
+    return result(True, slip, float("inf"), "mm slip (report-only; legacy primitive pick)", lift_mm=lift,
                   arm_depth_mm=depth, target=tgt, own_criterion_passed=ok)
 
 
@@ -712,7 +713,7 @@ AUTHORITY_OVERRIDES = {
     "oracle_geometry_fidelity": "invariant (oracle geometry check)",
     "s203_wedge_3005p07": "analytic (A's 3D static LP: 0.86 of cone)",
     "pile_s7_b71_3001p03": "rapier-held (CONFIG-SENSITIVE: lu 0.016/300 Hz cross-check moves it 1.38 mm)",
-    "arm_pick_primitive_after100": "report-only (known RED: grasp slip; shows if pile changes worsen grasp)",
+    "arm_pick_primitive_after100": "report-only: legacy primitive pick; does not exercise catalog-pile contact",
     "pile_s208_full_cold_creep": "rapier-held",
     "s203_wedge_partner_dynamic": "rapier-held (+ Rapier with legophys ingredients reproduces failure)",
 }
