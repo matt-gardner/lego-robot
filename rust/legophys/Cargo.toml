@@ -1,6 +1,6 @@
 [package]
 name = "legophys"
-version = "0.6.4+f3f2"
+version = "0.6.4+f3f2f1"
 edition = "2021"
 
 [lib]
