@@ -1214,6 +1214,40 @@ def _triage_scenes():
 _triage_scenes()
 
 
+@scene("s401_mid_cut_24299p01", ["solver", "extracted", "rapier", "triage"])
+def _():
+    """Root-cause triage SOLVER case, minimal: v11 s401 at tick 12000 (0.6.7 snapshot, exported portable with
+    velocities). 24299p01 (#89) + 2 contact partners free with their recorded velocities, the contact ring
+    (10 bodies) frozen, real table. 0.6.7 moves 24299p01 3.4 mm in the 2nd second; Lego-scale Rapier 0.000 mm.
+    Needs World.set_velocities (A's API); without it the scene starts at rest and reports so."""
+    spec = json.load(open(os.path.join(HERE, "states", "s401_mid_cut.json")))
+    st = load_state(os.path.join(HERE, "states", spec["state"]))
+    sc, ids, _ = extract(st, [spec["target"]], frozen=spec["frozen"], dynamic=spec["dynamic"], keep_velocity=True)
+    w = sc.build()
+    has_v = hasattr(w, "set_velocities")
+    if not has_v:
+        return {"passed": False, "skipped": True, "metric": float("nan"), "limit": 0.1, "unit": "SKIP",
+                "details": {"note": "wheel lacks World.set_velocities; the repro needs the recorded velocities"}}
+    w.set_velocities(sc.velocities)
+    i = ids[spec["target"]]
+    for k in range(40):
+        w.step(25)
+        if k == 19:
+            p0 = np.array(w.poses())[i, :3]
+            m = 0.0
+        if k >= 20:
+            m = max(m, float(np.linalg.norm(np.array(w.poses())[i, :3] - p0)))
+    det = {"velocities_applied": has_v}
+    try:
+        fr = oracles.rapier_run(sc, 1000, record_every=25, velocities=sc.velocities)
+        R = np.array([f["bodies"][i][:3] for f in fr])
+        h = len(R) // 2
+        det["rapier_mm"] = float(np.linalg.norm(R[h:] - R[h], axis=1).max() * 1e3)
+    except Exception as e:
+        det["rapier_error"] = repr(e)[:200]
+    return result(m * 1e3 < 0.1, m * 1e3, 0.1, "mm mover motion in 2nd second", **det)
+
+
 @scene("s110_squeeze_3070bph1", ["squeeze", "extracted"])
 def _():
     """s110 tick 15000 (F4e build state) target 93 (3070bph1) clamped by 0904 walls, cold start.
