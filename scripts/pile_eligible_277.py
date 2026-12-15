@@ -41,6 +41,11 @@ def manifest(row, inert):
                            'fidelity': row.get('fidelity'), 'converter_commit': os.environ.get('COMMIT', 'unknown')}}
 
 
+def _shapes_sha(row):
+    return hashlib.sha256(json.dumps([{k: v for k, v in s.items() if k not in ('_eq',)} for s in row.get('shapes', [])],
+                                     sort_keys=True).encode()).hexdigest()
+
+
 def audit(m):
     """Geometry/manifest sanity independent of the engine. Returns list of defects."""
     import numpy as np
@@ -183,6 +188,7 @@ def check(row):
         except Exception:
             pass
     res['seconds'] = round(time.time()-t0, 1)
+    res['shapes_sha256'] = _shapes_sha(row)
     (RES/f'{pid}.json').write_text(json.dumps(res))
     return res
 
@@ -259,6 +265,8 @@ def main():
             if not rp.exists():
                 return True
             r = json.loads(rp.read_text())
+            if r.get('shapes_sha256') != _shapes_sha(rows[pid]):
+                return True   # geometry changed in a later converter pass
             # engine-defect exclusions are re-tested on every new engine build
             return r.get('failure_class') == 'engine_defect' and r.get('native_sha256') != cur_native
         todo = [r for pid, r in rows.items() if r['status'] == 'passed' and (r.get('min_piece_thickness_mm') or 0) >= 0.3
