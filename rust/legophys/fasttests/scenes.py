@@ -714,6 +714,8 @@ AUTHORITY_OVERRIDES = {
     "s203_wedge_3005p07": "analytic (A's 3D static LP: 0.86 of cone)",
     "pile_s7_b71_3001p03": "rapier-held (CONFIG-SENSITIVE: lu 0.016/300 Hz cross-check moves it 1.38 mm)",
     "arm_pick_primitive_after100": "report-only: legacy primitive pick; does not exercise catalog-pile contact",
+    "solo_drop_60602_v24_mass": "report-only: bistable ~6.9 deg lean; settle verdict flips with 1e-5 mass/inertia changes in BOTH legophys and Rapier",
+    "solo_drop_60602_v22_mass": "report-only: bistable ~6.9 deg lean; settle verdict flips with 1e-5 mass/inertia changes in BOTH legophys and Rapier",
     "pile_s208_full_cold_creep": "rapier-held",
     "s203_wedge_partner_dynamic": "rapier-held (+ Rapier with legophys ingredients reproduces failure)",
 }
@@ -1077,6 +1079,48 @@ def _():
     worst = max(worst_out, worst_dev) * 1e6
     return result(worst <= 5.0, worst, 5.0, "µm max oracle-vs-legophys deviation", primitives=n,
                   material_outside_um=worst_out * 1e6, sag_um=worst_dev * 1e6)
+
+
+def _solo_drop_scene(fname, start_z):
+    def fn():
+        import legophys
+        text = open(os.path.join(HERE, "parts", fname)).read()
+        w = legophys.World.from_catalog_part(text, xyz=[0, 0, start_z], wxyz=[1, 0, 0, 0])
+        w.configure_settlement(1.0, max_motion_m=1e-4)
+        for _ in range(60):
+            w.step(25)
+        s = w.settlement(criterion="path")
+        settled = bool(s["settled"])
+        pose = w.poses()[0]
+        tilt = math.degrees(rot_angle([1, 0, 0, 0], pose[3:]))
+        det = {"settled": settled, "worst_path_mm": float(s.get("worst_motion_m", 0)) * 1e3, "final_tilt_deg": tilt,
+               "final_pose": list(pose)}
+        try:
+            sc = Scene()
+            sc.add(json.loads(text), [0, 0, start_z])
+            fr = oracles.rapier_run(sc, 1500, fixed=(), record_every=5)
+            X = np.array([f["bodies"][0] for f in fr], float)
+            T = np.array([f["tick"] for f in fr]) * DT
+            m = T >= 2.0 - 1e-9
+            path = np.linalg.norm(np.diff(X[m, :3], axis=0), axis=1).sum()
+            qd = np.abs(np.sum(X[m][1:, 3:7] * X[m][:-1, 3:7], axis=1)).clip(0, 1)
+            rad = w.body_mass_properties()[0]["collision_radius_m"]
+            det["rapier_path_last1s_mm"] = float((path + (2 * np.arccos(qd)).sum() * rad) * 1e3)
+            det["rapier_settles"] = det["rapier_path_last1s_mm"] <= 0.1
+            det["rapier_final_tilt_deg"] = math.degrees(rot_angle([1, 0, 0, 0], X[-1, 3:7]))
+        except Exception as e:
+            det["rapier_error"] = repr(e)[:200]
+        return result(True, 0.0 if settled else 1.0, float("inf"), "1 = unsettled (report-only: bistable lean)", **det)
+    fn.__doc__ = (f"Catalog helper's 4 mm upright solo drop of 60602 ({fname}): World.from_catalog_part at "
+                  f"z={start_z} (lowest point 4 mm above the table), configure_settlement(1 s, 0.1 mm), 3 s, "
+                  f"settlement(path) must be settled. Sensitivity case: 0.1-0.4 % mass change flips it on 0.6.6.")
+    return fn
+
+
+SCENES["solo_drop_60602_v24_mass"] = (_solo_drop_scene("60602-v24-clip-exact-1.json", 0.026993825),
+                                      ("solo_drop", "report_only", "catalog"))
+SCENES["solo_drop_60602_v22_mass"] = (_solo_drop_scene("60602-v22-old-mass.json", 0.026993825),
+                                      ("solo_drop", "report_only", "catalog"))
 
 
 @scene("s110_squeeze_3070bph1", ["squeeze", "extracted"])
