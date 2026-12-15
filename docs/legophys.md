@@ -1,5 +1,18 @@
 # Rapier pile baseline
 
+## Joint dry-friction controlled slice (not runtime adoption)
+
+Canonical .052Nm load-independent joint friction is now represented by a coupled
+full-mass force-bounded constraint in the owned development branch. Zero-friction
+N6 fixture results remain bit-identical. One frozen paired run: slip/deceleration
+reference ADEQUATE and Rust PASS; hold and six-joint soft MuJoCo references
+UNSUITABLE, so Rust NOT ASSESSABLE there. Contact/friction interaction is explicitly
+OUT OF SCOPE, not repaired or qualified. Original grasp-slip RED preserved;
+engine NOT fully qualified. No production/collector change or adoption.
+See `rust/legophys/REFERENCE_DRY_FRICTION_V1_{LAW.md,SPEC.json,PINS.md,OUTCOME.md}`.
+Earlier reports below remain historical; their missing-friction labels do not
+claim this new no-contact slice covers joint/contact coupling or hardware forces.
+
 ## Case4 follow-up: genuine one-coordinate hinge coverage
 
 A separate bounded follow-up adds `arm::revolute::RevoluteJoint` (fixed-anchor,
