@@ -1,0 +1,254 @@
+//! Full-face clipping for convex-hull leaf pairs (0.6.10).
+//!
+//! parry 0.17.6 (and 0.24.0, used by the Rapier oracle) builds a
+//! polyhedron's support feature from only the FIRST 4 vertices of the best
+//! face (`ConvexPolyhedron::local_support_feature`,
+//! src/shape/convex_polyhedron.rs: `num_vertices_or_edges.min(4)`, with a
+//! TODO to pick the 4 that maximise the area). Lego hull faces with rounded
+//! or filleted corners have dozens of vertices, so the "face" handed to
+//! polygonal clipping is a sliver at one corner and a plate resting on a
+//! hull face gets a single contact point (s524: 911 hull / 28535 box, one row
+//! 97 um deep at one edge). One point cannot carry the load at velocity
+//! level; the F4 position projection then props the part up every tick and
+//! ratchets the pile.
+//!
+//! This rebuilds such a leaf-pair manifold from the full face polygons:
+//! the reference face (best aligned with the manifold normal) clips the
+//! incident face (Sutherland-Hodgman against the reference side planes),
+//! clipped points within the prediction distance become contacts, reduced to
+//! at most 4 that keep the deepest point and maximise the supported area.
+//! parry itself is untouched; manifolds whose leaves have no face with more
+//! than 4 vertices are left exactly as parry produced them.
+use rapier3d::na::{Isometry3, Point3, Unit, Vector3};
+use rapier3d::parry::query::{ContactManifold, TrackedContact};
+use rapier3d::parry::shape::{PackedFeatureId, PolygonalFeature, PolygonalFeatureMap, Shape};
+
+type V = rapier3d::na::Vector3<f64>;
+
+/// Support face polygon of a leaf for `dir` (leaf frame), in boundary order,
+/// with its outward normal. Full face for hulls; parry's feature otherwise.
+fn face(shape: &dyn Shape, dir: &Vector3<f32>) -> Option<(Vec<Point3<f32>>, Vector3<f32>, bool)> {
+    let dir = Unit::try_new(*dir, 1e-9)?;
+    if let Some(hull) = shape.as_convex_polyhedron() {
+        let (fid, f) = hull
+            .faces()
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.normal.dot(&dir).total_cmp(&b.1.normal.dot(&dir)))?;
+        let _ = fid;
+        let i1 = f.first_vertex_or_edge as usize;
+        let n = f.num_vertices_or_edges as usize;
+        let pts = hull.vertices_adj_to_face()[i1..i1 + n].iter().map(|&v| hull.points()[v as usize]).collect();
+        return Some((pts, *f.normal, n > 4));
+    }
+    let mut feat = PolygonalFeature::default();
+    if let Some(c) = shape.as_cuboid() {
+        c.local_support_feature(&dir, &mut feat);
+    } else {
+        return None;
+    }
+    if feat.num_vertices < 3 {
+        return None;
+    }
+    let pts: Vec<_> = feat.vertices[..feat.num_vertices].to_vec();
+    let n = (pts[1] - pts[0]).cross(&(pts[2] - pts[0]));
+    let n = if n.dot(&dir) < 0. { -n } else { n };
+    Some((pts, n.try_normalize(1e-12)?, false))
+}
+
+fn hull_leaf(shape: &dyn Shape) -> bool {
+    shape.as_convex_polyhedron().is_some()
+}
+
+/// Clip `poly` (in the reference face plane frame) by the half-spaces inside
+/// every edge of the convex reference polygon `reference` with normal `n`.
+fn clip(mut poly: Vec<Point3<f32>>, reference: &[Point3<f32>], n: &Vector3<f32>) -> Vec<Point3<f32>> {
+    let k = reference.len();
+    // Orientation: inward side of each edge is towards the centroid.
+    let c = reference.iter().fold(Vector3::zeros(), |s, p| s + p.coords) / k as f32;
+    for i in 0..k {
+        let (a, b) = (reference[i], reference[(i + 1) % k]);
+        let mut side = n.cross(&(b - a));
+        if side.dot(&(c - a.coords)) < 0. {
+            side = -side;
+        }
+        let inside = |p: &Point3<f32>| side.dot(&(p - a));
+        let mut out = Vec::with_capacity(poly.len() + 2);
+        for j in 0..poly.len() {
+            let (p, q) = (poly[j], poly[(j + 1) % poly.len()]);
+            let (dp, dq) = (inside(&p), inside(&q));
+            if dp >= 0. {
+                out.push(p);
+            }
+            if (dp >= 0.) != (dq >= 0.) {
+                let t = dp / (dp - dq);
+                out.push(p + (q - p) * t);
+            }
+        }
+        poly = out;
+        if poly.is_empty() {
+            break;
+        }
+    }
+    poly
+}
+
+/// At most 4 contacts: the deepest, the farthest from it, then the points
+/// maximising triangle and quad area (Box2D/Bullet-style manifold reduction).
+fn reduce(pts: Vec<(Point3<f32>, f32)>, n: &Vector3<f32>) -> Vec<(Point3<f32>, f32)> {
+    if pts.len() <= 4 {
+        return pts;
+    }
+    let mut keep = Vec::with_capacity(4);
+    let i0 = (0..pts.len()).min_by(|&a, &b| pts[a].1.total_cmp(&pts[b].1)).unwrap();
+    keep.push(i0);
+    let p0 = pts[i0].0;
+    let i1 = (0..pts.len()).max_by(|&a, &b| (pts[a].0 - p0).norm_squared().total_cmp(&(pts[b].0 - p0).norm_squared())).unwrap();
+    keep.push(i1);
+    let p1 = pts[i1].0;
+    let area = |p: &Point3<f32>, a: &Point3<f32>, b: &Point3<f32>| (a - p).cross(&(b - p)).dot(n);
+    let i2 = (0..pts.len()).max_by(|&a, &b| area(&p0, &p1, &pts[a].0).abs().total_cmp(&area(&p0, &p1, &pts[b].0).abs())).unwrap();
+    keep.push(i2);
+    let p2 = pts[i2].0;
+    // Fourth: largest area added on the side opposite p2 of the p0-p1 edge.
+    let s2 = area(&p0, &p1, &p2).signum();
+    let i3 = (0..pts.len())
+        .filter(|i| !keep.contains(i))
+        .max_by(|&a, &b| {
+            let fa = -s2 * area(&p0, &p1, &pts[a].0);
+            let fb = -s2 * area(&p0, &p1, &pts[b].0);
+            fa.total_cmp(&fb)
+        });
+    if let Some(i3) = i3 {
+        keep.push(i3);
+    }
+    keep.sort();
+    keep.dedup();
+    keep.into_iter().map(|i| pts[i]).collect()
+}
+
+fn leaf<'a>(shape: &'a dyn Shape, sub: u32) -> &'a dyn Shape {
+    match shape.as_compound() {
+        Some(c) => c.shapes()[sub as usize].1.as_ref(),
+        None => shape,
+    }
+}
+
+/// Rebuild hull-face leaf-pair manifolds from full face polygons (see module
+/// docs). `old` are this pair's manifolds from the previous tick (after the
+/// solver wrote their impulses), used to carry warm starts by position.
+pub(crate) fn refine(
+    first: &dyn Shape,
+    second: &dyn Shape,
+    relative: &Isometry3<f32>,
+    prediction: f32,
+    manifolds: &mut [ContactManifold<(), V>],
+    old: &[ContactManifold<(), V>],
+) {
+    for m in manifolds.iter_mut() {
+        let (s1, s2) = (leaf(first, m.subshape1), leaf(second, m.subshape2));
+        if !(hull_leaf(s1) || hull_leaf(s2)) {
+            continue;
+        }
+        let n1 = m.local_n1;
+        if !(n1.iter().all(|x| x.is_finite()) && (n1.norm() - 1.).abs() < 1e-3) {
+            continue;
+        }
+        let pos1 = m.subshape_pos1.unwrap_or_else(Isometry3::identity);
+        let pos2 = m.subshape_pos2.unwrap_or_else(Isometry3::identity);
+        // Leaf-2 frame -> leaf-1 frame.
+        let pos12 = pos1.inv_mul(&(relative * pos2));
+        let Some((f1, fn1, big1)) = face(s1, &n1) else { continue };
+        let Some((f2l, fn2l, big2)) = face(s2, &(pos12.inverse_transform_vector(&-n1))) else { continue };
+        if !(big1 || big2) {
+            continue;
+        }
+        let f2: Vec<Point3<f32>> = f2l.iter().map(|p| pos12 * p).collect();
+        let fn2 = pos12 * fn2l;
+        // Face-face only: both faces roughly opposed along the normal.
+        if fn1.dot(&n1) < 0.95 || fn2.dot(&-n1) < 0.95 {
+            continue;
+        }
+        // Reference: the face best aligned with the manifold normal.
+        let ref1 = fn1.dot(&n1) >= fn2.dot(&-n1);
+        let (rf, rn, inc) = if ref1 { (&f1, fn1, &f2) } else { (&f2, fn2, &f1) };
+        let clipped = clip(inc.clone(), rf, &rn);
+        // Signed distance of each incident point from the reference plane.
+        let pts: Vec<(Point3<f32>, f32)> =
+            clipped.into_iter().map(|p| (p, (p - rf[0]).dot(&rn))).filter(|(_, d)| *d <= prediction).collect();
+        if pts.is_empty() {
+            continue;
+        }
+        let pts = reduce(pts, &rn);
+        let prev: Vec<&TrackedContact<V>> = old
+            .iter()
+            .filter(|o| o.subshape1 == m.subshape1 && o.subshape2 == m.subshape2)
+            .flat_map(|o| o.points.iter())
+            .collect();
+        let mut points = Vec::with_capacity(pts.len());
+        for (k, (p, d)) in pts.into_iter().enumerate() {
+            // Contact on each leaf: the incident point and its projection on
+            // the reference plane; dist along n1 (negative = penetration).
+            let on_ref = p - rn * d;
+            let (p1, p2) = if ref1 { (on_ref, p) } else { (p, on_ref) };
+            let data = prev
+                .iter()
+                .filter(|o| (o.local_p1 - p1).norm() < 0.2)
+                .min_by(|a, b| (a.local_p1 - p1).norm().total_cmp(&(b.local_p1 - p1).norm()))
+                .map(|o| o.data)
+                .unwrap_or_else(V::zeros);
+            points.push(TrackedContact {
+                local_p1: p1,
+                local_p2: pos12.inverse_transform_point(&p2),
+                dist: d,
+                fid1: PackedFeatureId::face(1000 + k as u32),
+                fid2: PackedFeatureId::face(1000 + k as u32),
+                data,
+            });
+        }
+        let n = if ref1 { rn } else { -rn };
+        m.local_n1 = n;
+        m.local_n2 = pos12.inverse_transform_vector(&-n);
+        m.points = points;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rapier3d::parry::query::{DefaultQueryDispatcher, PersistentQueryDispatcher};
+    use rapier3d::parry::shape::SharedShape;
+
+    /// A 12-gon hull plate (radius 30, 2 thick) under a 40 x 6 box resting
+    /// 0.05 deep across it: full-face clipping must give support at both
+    /// ends of the box, not one corner point.
+    #[test]
+    fn many_vertex_hull_face_supports_box_at_both_ends() {
+        let mut pts = Vec::new();
+        for z in [-1f32, 1.] {
+            for i in 0..12 {
+                let a = i as f32 / 12. * std::f32::consts::TAU;
+                pts.push(Point3::new(30. * a.cos(), 30. * a.sin(), z));
+            }
+        }
+        let hull = SharedShape::convex_hull(&pts).unwrap();
+        let top = hull.as_convex_polyhedron().unwrap().faces().iter().filter(|f| f.normal.z > 0.99).map(|f| f.num_vertices_or_edges).max();
+        assert!(top.unwrap_or(0) > 4, "test hull's top face should have >4 vertices: {top:?}");
+        let boxs = SharedShape::cuboid(20., 3., 1.);
+        let rel = Isometry3::translation(0., 0., 2. - 0.05);
+        let mut manifolds: Vec<ContactManifold<(), V>> = Vec::new();
+        let mut ws = None;
+        DefaultQueryDispatcher
+            .contact_manifolds(&rel, hull.as_ref(), boxs.as_ref(), 0.02, &mut manifolds, &mut ws)
+            .unwrap();
+        refine(hull.as_ref(), boxs.as_ref(), &rel, 0.02, &mut manifolds, &[]);
+        let p: Vec<_> = manifolds.iter().flat_map(|m| m.points.iter()).collect();
+        assert!(p.len() >= 3, "rows {}", p.len());
+        let xs: Vec<f32> = p.iter().map(|c| c.local_p1.x).collect();
+        let span = xs.iter().cloned().fold(f32::MIN, f32::max) - xs.iter().cloned().fold(f32::MAX, f32::min);
+        assert!(span > 39., "support span {span} (box is 40 long)");
+        for c in &p {
+            assert!((c.dist + 0.05).abs() < 1e-3, "depth {}", c.dist);
+        }
+    }
+}
