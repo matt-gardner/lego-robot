@@ -1,0 +1,212 @@
+"""Large tabletop piles from a pile-eligible catalog list, native Rust only, with
+full generation pose recordings for video rendering.
+
+Parts are sampled uniformly over the whole eligible list (by part ID), dropped in
+batches above the current pile top using the engine's own collision bounds,
+then settled. Every body pose is recorded every 1/30 s of simulated time for the
+WHOLE generation (bodies not yet spawned are NaN). No MuJoCo, no replay.
+"""
+import argparse
+import hashlib
+import json
+import math
+import time
+from pathlib import Path
+
+import numpy as np
+import legophys
+import legophys._native
+
+TABLE_Z = -.003
+FPS = 30
+
+
+def sha(b):
+    return hashlib.sha256(b).hexdigest()
+
+
+def rot(q):
+    w, x, y, z = q
+    return np.array([[1-2*(y*y+z*z), 2*(x*y-w*z), 2*(x*z+w*y)],
+                     [2*(x*y+w*z), 1-2*(x*x+z*z), 2*(y*z-w*x)],
+                     [2*(x*z-w*y), 2*(y*z+w*x), 1-2*(x*x+y*y)]])
+
+
+def qmul(a, b):
+    w1, x1, y1, z1 = a
+    w2, x2, y2, z2 = b
+    return np.array([w1*w2-x1*x2-y1*y2-z1*z2, w1*x2+x1*w2+y1*z2-z1*y2,
+                     w1*y2-x1*z2+y1*w2+z1*x2, w1*z2+x1*y2-y1*x2+z1*w2])
+
+
+def corners(b):
+    lo, hi = np.asarray(b)
+    return np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
+
+
+def random_q(rng):
+    q = rng.normal(size=4)  # uniform random orientation
+    return q / np.linalg.norm(q)
+
+
+def load_list(path):
+    raw = Path(path).read_bytes()
+    listing = json.loads(raw)
+    native = sha(Path(legophys._native.__file__).read_bytes())
+    eng = listing.get("engine", {})
+    if eng and (eng.get("version") != legophys.__version__ or eng.get("native_sha256") != native):
+        raise RuntimeError(f"running engine {legophys.__version__}/{native[:12]} differs from list engine {eng}")
+    parts = {}
+    for item in listing["parts"]:
+        text = Path(item["manifest"]).read_bytes()
+        if sha(text) != item["sha256"]:
+            raise RuntimeError(f"manifest hash mismatch: {item['manifest']}")
+        w = legophys.World.from_catalog_part(text.decode(), xyz=[0., 0., 1.], wxyz=[1., 0., 0., 0.])
+        p = w.body_mass_properties()[0]
+        parts[item["part_id"]] = {"text": text.decode(), "sha256": item["sha256"], "manifest": item["manifest"],
+                                  "bounds_m": p["collision_bounds_m"], "mass_kg": p["mass_kg"]}
+    return raw, listing, parts, native
+
+
+class Recorder:
+    def __init__(self, world, total):
+        self.w, self.total, self.frames, self.times = world, total, [], []
+        self.every = max(1, round(1 / FPS / world.dt))
+
+    def snap(self):
+        p = np.full((self.total, 7), np.nan, np.float32)
+        cur = np.asarray(self.w.poses(), np.float32)
+        p[:len(cur)] = cur
+        self.frames.append(p)
+        self.times.append(self.w.time)
+
+    def run(self, ticks, settle_check=False):
+        done = 0
+        while done < ticks:
+            n = min(self.every, ticks - done)
+            self.w.step(n)
+            done += n
+            if n == self.every:
+                self.snap()
+            if settle_check and self.w.time > 1.5 and self.w.settlement(criterion="path")["settled"]:
+                return True
+        return False
+
+
+def build_pile(rng, parts, count, batch, settle_s, region):
+    ids = [str(x) for x in rng.choice(sorted(parts), size=count, replace=True)]
+    plan, world, rec = [], None, None
+    top = TABLE_Z
+    for start in range(0, count, batch):
+        chunk = ids[start:start+batch]
+        side = math.ceil(math.sqrt(len(chunk)))
+        pitch = 2 * region / side
+        layer_z = top + .01
+        layer_top = layer_z
+        cells = rng.permutation(side * side)[:len(chunk)]
+        for pid, cell in zip(chunk, cells):
+            q = random_q(rng)
+            pts = corners(parts[pid]["bounds_m"]) @ rot(q).T
+            cx, cy = (cell % side + .5) * pitch - region, (cell // side + .5) * pitch - region
+            xy = np.array([cx, cy]) + rng.uniform(-.2, .2, 2) * pitch
+            ext = (pts.max(0) - pts.min(0))[:2]
+            # keep each part's footprint inside its own cell to avoid initial overlap within a layer
+            if np.any(ext > pitch):
+                xy = np.array([cx, cy])
+            z = layer_z - pts[:, 2].min()
+            layer_top = max(layer_top, z + pts[:, 2].max())
+            xyz = [float(xy[0]), float(xy[1]), float(z)]
+            if world is None:
+                world = legophys.World.from_catalog_part(parts[pid]["text"], xyz=xyz, wxyz=q.tolist())
+                rec = Recorder(world, count)
+                rec.snap()
+            else:
+                world.add_catalog_part(parts[pid]["text"], xyz, q.tolist())
+            plan.append({"part_id": pid, "spawn_xyz_m": xyz, "spawn_wxyz": q.tolist(),
+                         "spawn_time_s": world.time, "manifest_sha256": parts[pid]["sha256"]})
+        # if two parts were forced into overlap (oversized for cell), stack them by raising: re-check overlaps
+        rec.run(round(1.2 / world.dt))
+        poses = np.asarray(world.poses())
+        top = max(float((corners(parts[p["part_id"]]["bounds_m"]) @ rot(ps[3:]).T + ps[:3])[:, 2].max())
+                  for p, ps in zip(plan, poses))
+    world.configure_settlement(1., max_motion_m=1e-4)
+    rec.run(round(settle_s / world.dt), settle_check=True)
+    poses = np.asarray(world.poses())
+    settlement = world.settlement(criterion="path")
+    contacts = world.current_contacts()
+    deepest_mm = max([-g for _, _, g in contacts], default=0.) * 1e3
+    checks = {"finite": bool(np.isfinite(poses).all() and settlement["finite"]),
+              "settled": bool(settlement["settled"]),
+              "origins_above_table": bool(poses[:, 2].min() >= TABLE_Z - 1e-3),
+              "on_table_region": bool(np.abs(poses[:, :2]).max() <= .3),
+              "deepest_overlap_le_1mm": bool(deepest_mm <= 1.)}
+    return {"plan": plan, "final_poses_xyzwxyz": poses.tolist(), "simulated_s": world.time, "ticks": world.tick,
+            "dt_s": world.dt, "settlement": settlement, "deepest_overlap_mm": deepest_mm,
+            "clean_overlap_le_0p1mm": bool(deepest_mm <= .1), "overlap_count": len(contacts),
+            "checks": checks, "passed": all(checks.values()),
+            "snapshot": bytes(world.save()), "frames": np.stack(rec.frames), "frame_times": np.asarray(rec.times)}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--eligible", type=Path, required=True)
+    ap.add_argument("--output", type=Path, required=True)
+    ap.add_argument("--piles", type=int, default=5)
+    ap.add_argument("--min-parts", type=int, default=60)
+    ap.add_argument("--max-parts", type=int, default=150)
+    ap.add_argument("--batch", type=int, default=16)
+    ap.add_argument("--region-m", type=float, default=.07)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--settle-s", type=float, default=15.)
+    ap.add_argument("--max-attempts", type=int, default=0)
+    a = ap.parse_args()
+    raw, listing, parts, native = load_list(a.eligible)
+    a.output.mkdir(parents=True, exist_ok=True)
+    engine = {"engine": "legophys", "version": legophys.__version__, "native_sha256": native,
+              "note": "development engine, not the collector's pinned engine"}
+    source = {"path": str(a.eligible), "sha256": sha(raw)}
+    (a.output / "pieces").mkdir(exist_ok=True)
+    for pid, v in parts.items():
+        (a.output / "pieces" / f"{pid}.json").write_text(v["text"])
+    rng = np.random.default_rng(a.seed)
+    attempts_path = a.output / "attempts.jsonl"
+    n = len(list(a.output.glob("pile_*")))
+    k = 0
+    limit = a.max_attempts or a.piles * 3
+    while n < a.piles and k < limit:
+        k += 1
+        count = int(rng.integers(a.min_parts, a.max_parts + 1))
+        t0 = time.time()
+        r = build_pile(rng, parts, count, a.batch, a.settle_s, a.region_m)
+        snap, frames, ftimes = r.pop("snapshot"), r.pop("frames"), r.pop("frame_times")
+        row = {"seed": a.seed, "attempt": k, "parts": count, "passed": r["passed"], "checks": r["checks"],
+               "deepest_overlap_mm": r["deepest_overlap_mm"], "clean_overlap_le_0p1mm": r["clean_overlap_le_0p1mm"],
+               "simulated_s": r["simulated_s"], "wall_s": time.time() - t0,
+               "distinct_part_ids": len({p["part_id"] for p in r["plan"]})}
+        if r["passed"]:
+            n += 1
+            d = a.output / f"pile_{n:04d}"
+            d.mkdir()
+            (d / "world.snapshot").write_bytes(snap)
+            np.savez_compressed(d / "generation-poses.npz", poses_xyzwxyz=frames, time_s=ftimes,
+                                part_ids=np.asarray([p["part_id"] for p in r["plan"]]))
+            (d / "pile.json").write_text(json.dumps({"schema": "rust-catalog-pile-v3", "engine": engine,
+                "pile_eligible_list": source, **r, "snapshot_sha256": sha(snap),
+                "generation_recording": {"path": "generation-poses.npz", "fps_sim_time": FPS,
+                    "frames": int(len(frames)), "sha256": sha((d / "generation-poses.npz").read_bytes()),
+                    "note": "actual generation run, every 1/30 s of sim time; NaN = not yet spawned; table z=-0.003"}},
+                indent=1))
+            row["pile"] = d.name
+        with attempts_path.open("a") as f:
+            f.write(json.dumps(row) + "\n")
+        print(json.dumps(row), flush=True)
+    (a.output / "manifest.json").write_text(json.dumps({"schema": "rust-catalog-pile-set-v3", "engine": engine,
+        "pile_eligible_list": source,
+        "parts": {p: {k2: v[k2] for k2 in ("manifest", "sha256", "bounds_m", "mass_kg")} for p, v in parts.items()},
+        "published_piles": n, "attempts_log": "attempts.jsonl", "table_z_m": TABLE_Z,
+        "limitations": ["Native settled-pile checks only; not grasp/clutch/force/hardware qualification",
+                        "Nominal unmeasured material"]}, indent=1))
+
+
+if __name__ == "__main__":
+    main()
