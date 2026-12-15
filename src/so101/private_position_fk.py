@@ -201,6 +201,7 @@ class PrivatePositionFKContext:
         layout = _layout(model,mapping)
         self = cls.__new__(cls)
         self._model,self._data = model,refs["MjData"](model)
+        self._owned_model,self._owned_data = self._model,self._data
         self._layout,self._mapping = layout,deepcopy(mapping)
         self._api,self._runtime_identity,self._source_identity = refs,runtime,deepcopy(actual)
         self._failed,self._failure = False,None
@@ -271,6 +272,45 @@ class PrivatePositionFKContext:
             self._fail("serialized static model changed",expected=self._mjb_sha,actual=cost["sha256"],mjb_bytes=cost["mjb_bytes"])
         cost["installed_file_rehash_s"] = file_cost
         return cost
+
+    def verify_private_binding(self,binding,*,external_failure=None):
+        """Nonmutating same-context external-use check; NO FK/assignment/recovery.
+
+        Guards and all eight raw-array bindings must still match. An allowlisted
+        external failure permanently poisons even an otherwise unchanged context.
+        Evidence remains PRIVATE; no raw request/state/exception text is exposed.
+        """
+        if self._failed: raise PositionFKError("PRIVATE context remains poisoned; no retry/repair")
+        try:
+            if self._model is not self._owned_model or self._data is not self._owned_data:
+                self._fail("owned private model/data identity replaced")
+            guard = self._guard()  # Preserve FULL MJB/API/file guard, including e924 failure behavior.
+            if external_failure is not None:
+                _keys(external_failure,frozenset(("reason_code","error_type")),"private external failure")
+                if (external_failure["reason_code"] not in ("constructor","runtime","render","binding","protocol")
+                        or external_failure["error_type"] not in ("Exception","RuntimeError","ValueError","TypeError",
+                            "OSError","ImportError","MemoryError","AssertionError","ProviderError","PositionFKError")):
+                    raise PositionFKError("Unsupported private external failure code/type")
+                self._fail("external provider failure",reason_code=external_failure["reason_code"],
+                           error_type=external_failure["error_type"])
+            if type(binding) is not dict or binding.get("schema") != SCHEMA or binding.get("PRIVATE") is not True:
+                raise PositionFKError("Exact PRIVATE binding required")
+            _same(binding["source_content_identity"],self._source_identity,"private source identity")
+            static = binding["serialized_static_model"]
+            if static["sha256"] != self._mjb_sha or static["mjb_bytes"] != len(self._baseline_mjb):
+                raise PositionFKError("Private serialized static identity mismatch")
+            actual = {name:dict(dtype=str(getattr(self._data,name).dtype),shape=list(getattr(self._data,name).shape),
+                        sha256=_digest(getattr(self._data,name).tobytes())) for name in ARRAYS}
+            _same(actual,binding["local_FK_binding"],"same-context exact eight-array binding")
+            return dict(PRIVATE=True,source_content_identity=deepcopy(self._source_identity),
+                        local_FK_binding=actual,serialized_static_sha256=self._mjb_sha,static_guard_cost=guard,
+                        scope="same-context current binding only; no FK, cross-host canonical or provider proof")
+        except Exception as error:
+            if not self._failed:
+                allowed = ("RuntimeError","ValueError","TypeError","OSError","ImportError","MemoryError","AssertionError","PositionFKError")
+                kind = type(error).__name__ if type(error).__name__ in allowed else "Exception"
+                self._fail("private binding verification failure",error_type=kind)
+            raise
 
     def apply_portable_state(self,state,*,expected_source_identity,expected_state_sha256):
         """Assign complete qpos only; actual own local FK, no foreign operands."""
