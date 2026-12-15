@@ -141,7 +141,8 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
     let mut contacts=if let Some(b)=other_tube {t.annular(pose,b,margin)}
         else if let Some(c)=other.as_cuboid() {t.ring(pose,c.half_extents,margin)}
         else if let Some(c)=other.as_cylinder() {t.lines(pose,*c,margin)} else {Vec::new()};
-    if contacts.is_empty() && other_tube.is_none() {
+    let end_on=other.as_cuboid().is_some_and(|c|t.end_on(pose,c.half_extents));
+    if contacts.is_empty() && other_tube.is_none() && !end_on {
         // Never reinterpret the empty bore as the outer-cylinder material.
         if let Some(support)=other.as_support_map() {contacts.extend(t.tilted_line(pose,support,margin));}
     }
@@ -246,6 +247,22 @@ pub struct Tube {
 
 impl Tube {
     /// Local ring witnesses and outward normals against a finite box face.
+    /// Whether the end-face ring regime applies (axis aligned with a box axis
+    /// and the tube centre beyond the pressed face). When it does, `ring` is
+    /// authoritative: no ring point means no contact, never a side-wall
+    /// fallback (which is meaningless for an end face).
+    pub fn end_on(&self, pose: &Isometry3<f32>, half: Vector3<f32>) -> bool {
+        let up = pose.rotation.inverse() * Vector3::y();
+        let i = up.iamax();
+        if up[i].abs() < 0.9999 {
+            return false;
+        }
+        let mut axis = Vector3::zeros();
+        axis[i] = up[i].signum() * pose.translation.y.signum();
+        let centre = pose.inverse_transform_point(&Point3::origin());
+        -axis.dot(&centre.coords) > half[i]
+    }
+
     pub fn ring(&self, pose: &Isometry3<f32>, half: Vector3<f32>, margin: f32) -> Vec<Contact> {
         let up = pose.rotation.inverse() * Vector3::y();
         let i = up.iamax();
@@ -265,8 +282,20 @@ impl Tube {
         }
         let n = pose.rotation * axis;
         let mut points = Vec::new();
-        for k in 0..8 {
-            let a = k as f32 * std::f32::consts::FRAC_PI_4;
+        // The deepest rim point of each end ring, analytically: the rim
+        // direction most aligned with the box face normal (-axis, in the
+        // tube frame). Fixed azimuth samples alone can all sit just above
+        // the face while the true rim minimum penetrates (3068bp91: a 0.2 um
+        // rim contact read as nothing, then as a bogus 1.79 mm fallback).
+        let radial = Vector3::new(n.x, 0., n.z);
+        let deepest = radial.try_normalize(1e-9).map(|r| r.z.atan2(r.x));
+        let mut angles: Vec<f32> = (0..8).map(|k| k as f32 * std::f32::consts::FRAC_PI_4).collect();
+        if let Some(d) = deepest {
+            let step = std::f32::consts::FRAC_PI_4;
+            let k = ((d.rem_euclid(std::f32::consts::TAU) / step).round() as usize) % 8;
+            angles[k] = d;
+        }
+        for a in angles {
             for radius in [self.outer.radius, self.bore as f32] {
                 let p = Point3::new(
                     radius * a.cos(),
@@ -824,4 +853,26 @@ fn f3_tube_lying_on_table_wall() {
         rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::x() * std::f32::consts::FRAC_PI_2),
     );
     assert_eq!(tube.ring(&up, table.half_extents, 0.02).len(), 8);
+}
+
+#[cfg(test)]
+#[test]
+fn end_on_ring_reads_true_rim_depth_under_tiny_tilt() {
+    // 3068bp91 underside tube (outer 3.2, bore 2.4, half length 0.8 mm) on its
+    // end face, tilted 0.6 mrad, lowest rim point 0.2 um into the table.
+    use rapier3d::parry::shape::{Cuboid, SharedShape};
+    let tube = Tube { outer: Cylinder::new(0.8, 3.2), bore: 2.4 };
+    let table = Cuboid::new(Vector3::new(400., 400., 10.));
+    for yaw in [0.0f32, 0.2, 0.39, 1.3] {
+        let tilt = rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::new(yaw.cos(), 0., yaw.sin()) * 6e-4);
+        // Table below the tube's -Y end: table frame = tube frame rotated
+        // so that table +Z points along tube +Y, then tilted.
+        let base = rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::x() * -std::f32::consts::FRAC_PI_2);
+        let rot = tilt * base;
+        let drop = 3.2 * 6e-4; // rim sag from the tilt
+        let pose = Isometry3::from_parts(rapier3d::na::Translation3::new(0., -(0.8 + 10. - drop + 2e-4), 0.), rot);
+        let hits = tube_contacts(&tube, &SharedShape::new(table), None, &[], &[], &pose, 0.);
+        let deepest = hits.iter().map(|c| c.dist).fold(0f32, f32::min);
+        assert!(!hits.is_empty() && deepest > -0.01 && deepest < 1e-4, "yaw {yaw}: {deepest} {}", hits.len());
+    }
 }
