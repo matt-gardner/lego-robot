@@ -145,7 +145,11 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
         // Never reinterpret the empty bore as the outer-cylinder material.
         if let Some(support)=other.as_support_map() {
             contacts.extend(t.tilted_line(pose,support,margin));
-            if contacts.len()==1 && contacts[0].normal1.y.abs()>0.5 && contacts[0].normal1.y.abs()<0.999 {
+            if contacts.len()==1 && contacts[0].normal1.y.abs()>0.5 && contacts[0].normal1.y.abs()<0.999
+                // Shallow contacts only: extra end witnesses on a deep
+                // interpenetration (crossed_walls_s10: 12.5 mm crossing) add
+                // opposing rows that lock the pair instead of resolving it.
+                && contacts[0].dist > -0.5 {
                 // Tilted ends only. A flat-parallel end (|n.y| >= 0.999) is left
                 // with its single witness: extra equal-depth cap contacts there
                 // flickered between azimuths tick to tick, and fixed rim samples
