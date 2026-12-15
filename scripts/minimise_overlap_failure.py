@@ -62,7 +62,8 @@ def minimise(parts, plan, a, b_, total_s, threshold):
 if __name__ == "__main__":
     pile = json.loads(Path(sys.argv[1]).read_text())
     pieces = sys.argv[2]
-    raw, listing, parts, native, _ = b.load_list(pile["pile_eligible_list"]["path"], pieces_dir=pieces)
+    raw, listing, parts, native, _ = b.load_list(pile["pile_eligible_list"]["path"], pieces_dir=pieces,
+                                                 engine_override=bool(pile["pile_eligible_list"].get("engine_override")))
     plan = pile["plan"]
     a_id, b_id, g = min(pile["final_overlaps_internal_ids"], key=lambda c: c[2])
     if len(sys.argv) > 4:
