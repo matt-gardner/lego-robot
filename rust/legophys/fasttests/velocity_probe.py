@@ -13,7 +13,9 @@ st = load_state(ST)
 sc = Scene()
 for b in st["bodies"]:
     p = b["pose_xyz_wxyz"]; sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
-w = sc.build(); w.set_velocities([b["vel"] for b in st["bodies"]])
+w = sc.build()
+if os.environ.get("NOVEL") != "1":
+    w.set_velocities([b["vel"] for b in st["bodies"]])
 P0 = np.array(w.poses())[:, :3]; mx = np.zeros(len(P0))
 for _ in range(20):
     w.step(25); mx = np.maximum(mx, np.linalg.norm(np.array(w.poses())[:, :3] - P0, axis=1))

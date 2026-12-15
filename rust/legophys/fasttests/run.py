@@ -125,6 +125,7 @@ def main():
     ap.add_argument("--env", action="append", help="K=V for the candidate (e.g. LEGOPHYS_SOLVER=soft)")
     ap.add_argument("--baseline-env", action="append")
     ap.add_argument("-j", type=int, default=8)
+    ap.add_argument("--slow", action="store_true", help="also run 'slow' whole-pile scenes (~50 s each)")
     ap.add_argument("--only")
     ap.add_argument("--quick", action="store_true", help="iteration subset; run the full set before release")
     ap.add_argument("--quick-max", type=int, default=24)
@@ -138,7 +139,8 @@ def main():
     if a.baseline:
         engines["baseline"] = (venv_for(a.baseline), parse_env(a.baseline_env))
     names = json.loads(subprocess.run([engines["candidate"][0]["python"], "-c",
-                                       "import scenes,json;print(json.dumps(list(scenes.SCENES)))"],
+                                       "import scenes,json;print(json.dumps([n for n,(f,t) in scenes.SCENES.items() "
+                                       "if %r or 'slow' not in t]))" % bool(a.slow)],
                                       cwd=HERE, capture_output=True, text=True, check=True).stdout)
     if a.only:
         keys = a.only.split(",")
