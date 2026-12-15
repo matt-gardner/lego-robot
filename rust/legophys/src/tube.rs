@@ -141,7 +141,12 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
     let mut contacts=if let Some(b)=other_tube {t.annular(pose,b,margin)}
         else if let Some(c)=other.as_cuboid() {t.ring(pose,c.half_extents,margin)}
         else if let Some(c)=other.as_cylinder() {t.lines(pose,*c,margin)} else {Vec::new()};
-    if contacts.is_empty() && other_tube.is_none() {
+    // F3c (end_on part): when the end-face ring regime applies, `ring` is
+    // authoritative; no ring point means no contact. The side-wall fallback
+    // against a large box face returned EPA garbage: 65559's underside tubes
+    // above the table at a 5e-7 rad tilt read -175 mm (soft-mode edge plates).
+    let end_on=other.as_cuboid().is_some_and(|c|t.end_on(pose,c.half_extents));
+    if contacts.is_empty() && other_tube.is_none() && !end_on {
         // Never reinterpret the empty bore as the outer-cylinder material.
         if let Some(support)=other.as_support_map() {contacts.extend(t.tilted_line(pose,support,margin));}
     }
@@ -274,6 +279,21 @@ pub struct Tube {
 
 impl Tube {
     /// Local ring witnesses and outward normals against a finite box face.
+    /// Whether the end-face ring regime applies (axis aligned with a box axis
+    /// and the tube centre beyond the pressed face); `ring` is then
+    /// authoritative.
+    pub fn end_on(&self, pose: &Isometry3<f32>, half: Vector3<f32>) -> bool {
+        let up = pose.rotation.inverse() * Vector3::y();
+        let i = up.iamax();
+        if up[i].abs() < 0.9999 {
+            return false;
+        }
+        let mut axis = Vector3::zeros();
+        axis[i] = up[i].signum() * pose.translation.y.signum();
+        let centre = pose.inverse_transform_point(&Point3::origin());
+        -axis.dot(&centre.coords) > half[i]
+    }
+
     pub fn ring(&self, pose: &Isometry3<f32>, half: Vector3<f32>, margin: f32) -> Vec<Contact> {
         let up = pose.rotation.inverse() * Vector3::y();
         let i = up.iamax();
