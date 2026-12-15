@@ -693,6 +693,8 @@ def authority(name, tags):
     t = set(tags)
     if "report_only" in t:
         return "report-only"
+    if "generation_sample" in t:
+        return "legophys-only (SMOKE, not a pile-rate predictor: generator acceptance + hard_motion)"
     if "generation" in t:
         return "legophys-only (generator acceptance + hard_motion)"
     if "identity" in t:
