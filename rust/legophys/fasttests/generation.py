@@ -38,6 +38,11 @@ def generate(seed, parts, settle_s, timeout=600):
         spec.loader.exec_module(hm)
         m = hm.check_attempt(__import__("pathlib").Path(d))
         res.update(hard_motion=bool(m["hard"]), hard_lin=m["lin"], hard_ang=m["ang"])
+        try:
+            s = json.load(open(os.path.join(d, "pile.json"))).get("settlement") or {}
+            res["settle_worst_path_mm"] = float(s.get("worst_path_m", float("nan"))) * 1e3
+        except Exception:
+            pass
     res["passed"] = bool(res["generator_passed"] and not res.get("hard_motion", False) and not res.get("error"))
     return res
 

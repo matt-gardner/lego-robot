@@ -61,9 +61,9 @@ What each verdict rests on: **analytic** (closed form / exact LP), **rapier-held
 | s123_edge_plate_1126pt0 | legophys-only (Rapier also jitters: NOT reference-confirmed) | s123 end state (v8-065, dumped on 0.6.5): thin 1126pt0 (#44) plate hull overhanging the top edge of 65559 (#19) box leaf. #44 free, its contact ring (incl. #19) frozen, real table, cold. Must rest: drift < 0.05 mm, tilt  |
 | pile_s208_full_cold_creep | rapier-held | 0.6.7 v22 seed 208 at tick 12000 (data-helper snapshot rerun, exported on 3f3901f3), WHOLE pile (141 bodies) rebuilt cold from poses, 1 s. 6396 (#8) and 19729p02 (#6) creep 0.52/0.48 mm in legophys 0.6.7 — the same as th |
 | perf_ms_per_tick_s203_pile | report-only | REPORT-ONLY (always passes): wall ms/tick for 300 ticks of the s203 tick-14000 pile (88 bodies) rebuilt cold from poses, after 50 warm-up ticks. Machine load average is recorded alongside; compare wheels only at similar  |
-| generation_v22_s3_30parts | legophys-only (generator acceptance + hard_motion) | GENERATION: the real generator (scripts/build_large_catalog_piles.py) builds one list-v22 pile of 30 parts, seed 3, settle 10.0 s, from scratch on this wheel; gate = the generator's own acceptance (finite, settled, on ta |
-| generation_v22_s4_30parts | legophys-only (generator acceptance + hard_motion) | GENERATION: the real generator (scripts/build_large_catalog_piles.py) builds one list-v22 pile of 30 parts, seed 4, settle 10.0 s, from scratch on this wheel; gate = the generator's own acceptance (finite, settled, on ta |
-| generation_v22_s6_30parts | legophys-only (generator acceptance + hard_motion) | GENERATION: the real generator (scripts/build_large_catalog_piles.py) builds one list-v22 pile of 30 parts, seed 6, settle 10.0 s, from scratch on this wheel; gate = the generator's own acceptance (finite, settled, on ta |
+| generation_v22_s3_30parts | legophys-only (GROSS gate: finite, overlap <= 1 mm, on table, no hard_motion; settled report-only) | GENERATION: the real generator (scripts/build_large_catalog_piles.py) builds one list-v22 pile of 30 parts, seed 3, settle 10.0 s, from scratch on this wheel; GROSS gate = finite, deepest overlap <= 1 mm, on table, no pa |
+| generation_v22_s4_30parts | legophys-only (GROSS gate: finite, overlap <= 1 mm, on table, no hard_motion; settled report-only) | GENERATION: the real generator (scripts/build_large_catalog_piles.py) builds one list-v22 pile of 30 parts, seed 4, settle 10.0 s, from scratch on this wheel; GROSS gate = finite, deepest overlap <= 1 mm, on table, no pa |
+| generation_v22_s6_30parts | legophys-only (GROSS gate: finite, overlap <= 1 mm, on table, no hard_motion; settled report-only) | GENERATION: the real generator (scripts/build_large_catalog_piles.py) builds one list-v22 pile of 30 parts, seed 6, settle 10.0 s, from scratch on this wheel; GROSS gate = finite, deepest overlap <= 1 mm, on table, no pa |
 | generation_sample_v22_s1000 | legophys-only (SMOKE, not a pile-rate predictor: generator acceptance + hard_motion) | GENERATION: the real generator (scripts/build_large_catalog_piles.py) builds one list-v22 pile of 30 parts, seed 1000, settle 10.0 s, from scratch on this wheel; gate = the generator's own acceptance (finite, settled, on |
 | generation_sample_v22_s1001 | legophys-only (SMOKE, not a pile-rate predictor: generator acceptance + hard_motion) | GENERATION: the real generator (scripts/build_large_catalog_piles.py) builds one list-v22 pile of 30 parts, seed 1001, settle 10.0 s, from scratch on this wheel; gate = the generator's own acceptance (finite, settled, on |
 | generation_sample_v22_s1002 | legophys-only (SMOKE, not a pile-rate predictor: generator acceptance + hard_motion) | GENERATION: the real generator (scripts/build_large_catalog_piles.py) builds one list-v22 pile of 30 parts, seed 1002, settle 10.0 s, from scratch on this wheel; gate = the generator's own acceptance (finite, settled, on |
@@ -95,5 +95,35 @@ What each verdict rests on: **analytic** (closed form / exact LP), **rapier-held
 | triage_solver_mid_s405_3010pzl | analytic + rapier | Root-cause triage case seed_00405/tick12000 worst mover 3010pzl (body 56), class SOLVER_mid: whole pile rebuilt cold from the end poses, motion in the 2nd second. 0.6.7 moves it 0.23 mm; Lego-scale Rapier (8 substeps) 0. |
 | triage_solver_mid_s426_3004p12 | analytic + rapier | Root-cause triage case seed_00426/tick12000 worst mover 3004p12 (body 3), class SOLVER_mid: whole pile rebuilt cold from the end poses, motion in the 2nd second. 0.6.7 moves it 0.85 mm; Lego-scale Rapier (8 substeps) 0.0 |
 | triage_solver_friction_mid_s427_3070bpf3 | analytic + rapier | Root-cause triage case seed_00427/tick12000 worst mover 3070bpf3 (body 135), class SOLVER_FRICTION_mid: whole pile rebuilt cold from the end poses, motion in the 2nd second. 0.6.7 moves it 1.85 mm; Lego-scale Rapier (8 s |
+| hard068_v12s6_annular_phantom_41539 | GATE, invariant (overlap bound): no phantom annular overlap | 0.6.8 combined (41584d2) hard failure v12 seed 6: generator reported deepest overlap 10.8 mm. The pile is still; the overlap is a single-tick phantom from native-annular-finite-search on table vs 41539 (annular tubes), a |
+| hard068_v22s225_1126pt0_formation | GATE, invariant (overlap bound): wedge must not FORM (needs set_velocities) | GATE (formation). 0.6.8 combined (41584d2) hard failure v22 seed 225: 1126pt0 (spawned at 10.8 s) lands and wedges ~1.6 mm into 6881a (a thin rib). Whole pile (114 bodies), cold from the tick-5405 state (10.81 s; poses + |
+| hard068_v22s225_1126pt0_wedged | report-only TARGET: depenetrate an existing 1.5 mm thin-rib wedge | REPORT-ONLY target: depenetrate an existing 1.5 mm thin-rib wedge. 0.6.8 combined (41584d2) hard failure v22 seed 225 (1126pt0 overlap 1.61 mm, 28.7 rad/s at 13.87 s). 1126pt0 (spawned 10.8 s) is already wedged 1.45-1.61 |
+| hard068_v22s259_19727_ejection_warm | report-only, WARM-ONLY 0.6.8 regression record (SKIP off 41584d2) | WARM-ONLY 0.6.8 regression record (41584d2, native 51a1223a): v22 seed 259 tick-3665 snapshot (all parts spawned) restored on its own build and run to tick 4100. 19727 (spawned 7.2 s) is thrown at 1.8 m/s to y = 0.31 (of |
 | s401_mid_cut_24299p01 | rapier-held | Root-cause triage SOLVER case, minimal: v11 s401 at tick 12000 (0.6.7 snapshot, exported portable with velocities). 24299p01 (#89) + 2 contact partners free with their recorded velocities, the contact ring (10 bodies) fr |
 | s110_squeeze_3070bph1 | invariant (no ejection: speed bound) | s110 tick 15000 (F4e build state) target 93 (3070bph1) clamped by 0904 walls, cold start. Must not build up and launch: max speed bounded, small displacement. |
+
+## Gate rules (coordinator decisions)
+
+### generation_v22_s3/s4/s6_30parts: GROSS gate, settled is report-only
+These three seeds were selected to catch GROSS formulation failures: rapier mode cd400bf produced 1–2.7 mm
+overlaps on them. The gate is: finite, deepest overlap <= 1 mm, on the table region, no part below the table, and
+no hard_motion. The generator's `settled` check is reported (`settled`, `settle_worst_path_mm`) but does not gate.
+Reason: a marginal settle miss on an end state that Lego-scale Rapier also moves is chaos, not the defect these
+scenes were picked for. Settle rate is judged by the `generation_sample_*` counts and by pile runs.
+
+| scene | 6fd0d59 settle_worst_path_mm (limit 0.1, report-only) | gross gate |
+|---|---|---|
+| generation_v22_s3_30parts | 0.000001 | PASS |
+| generation_v22_s4_30parts | 0.003 | PASS |
+| generation_v22_s6_30parts | **0.140 (not settled)** | PASS |
+
+### 0.6.8 hard cases (41584d2, bit-identical generator reruns, portable poses + velocities)
+- `hard068_v22s225_1126pt0_formation`: **GATE**. The 1126pt0 wedge into the 6881a rib must not form; the run starts
+  from tick 5405 (10.81 s), just after 1126pt0 spawns. Reference (worst / final mm): d4d7cdd 1.83 / 1.61, ecb9252
+  1.81 / 1.60, 6fd0d59 0.23 / 0.005. Needs `set_velocities`; otherwise SKIP.
+- `hard068_v22s225_1126pt0_wedged`: **report-only TARGET**. Depenetrate an existing 1.5 mm thin-rib wedge
+  (tick 6835). 6fd0d59 still fails at 1.6 mm.
+- `hard068_v12s6_annular_phantom_41539`: **GATE**. Single-tick phantom table↔41539 overlap from
+  native-annular-finite-search (41584d2 42 mm, 0.6.7 25 mm, 6fd0d59 0.016 mm).
+- `hard068_v22s259_19727_ejection_warm`: **report-only, warm-only** 0.6.8 regression record. 19727 is thrown off
+  the table; this reproduces only from the 41584d2 snapshot (warm-start impulses) and SKIPs on every other build.

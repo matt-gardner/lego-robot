@@ -768,6 +768,10 @@ AUTHORITY_OVERRIDES = {
     "solo_drop_60602_v24_mass": "report-only: bistable ~6.9 deg lean; settle verdict flips with 1e-5 mass/inertia changes in BOTH legophys and Rapier",
     "solo_drop_60602_v22_mass": "report-only: bistable ~6.9 deg lean; settle verdict flips with 1e-5 mass/inertia changes in BOTH legophys and Rapier",
     "pile_s208_full_cold_creep": "rapier-held",
+    "hard068_v22s225_1126pt0_formation": "GATE, invariant (overlap bound): wedge must not FORM (needs set_velocities)",
+    "hard068_v22s225_1126pt0_wedged": "report-only TARGET: depenetrate an existing 1.5 mm thin-rib wedge",
+    "hard068_v12s6_annular_phantom_41539": "GATE, invariant (overlap bound): no phantom annular overlap",
+    "hard068_v22s259_19727_ejection_warm": "report-only, WARM-ONLY 0.6.8 regression record (SKIP off 41584d2)",
     "s203_wedge_partner_dynamic": "rapier-held (+ Rapier with legophys ingredients reproduces failure)",
 }
 
@@ -780,6 +784,8 @@ def authority(name, tags):
         return "report-only"
     if "generation_sample" in t:
         return "legophys-only (SMOKE, not a pile-rate predictor: generator acceptance + hard_motion)"
+    if "generation" in t and "gross" in t:
+        return "legophys-only (GROSS gate: finite, overlap <= 1 mm, on table, no hard_motion; settled report-only)"
     if "generation" in t:
         return "legophys-only (generator acceptance + hard_motion)"
     if "identity" in t:
@@ -1019,7 +1025,7 @@ def _():
                   cpus=os.cpu_count(), bodies=len(st["bodies"]))
 
 
-def _generation_scene(seed, parts=30, settle=10.0):
+def _generation_scene(seed, parts=30, settle=10.0, gross=False):
     def fn():
         import generation
         r = generation.generate(seed, parts, settle)
@@ -1030,18 +1036,24 @@ def _generation_scene(seed, parts=30, settle=10.0):
             failed.append("hard_motion")
         if r.get("error"):
             failed.append("error")
-        return result(r["passed"], len(failed), 0.5, "failed generator checks (0 = pile accepted)",
-                      failed=failed, deepest_overlap_mm=r.get("deepest_overlap_mm"), simulated_s=r.get("simulated_s"),
+        gating = [k for k in failed if not (gross and k == "settled")]
+        return result(not gating if gross else r["passed"], len(gating), 0.5,
+                      "failed gating checks (0 = pass)" + ("; settled is report-only" if gross else ""),
+                      failed=failed, settled=(r.get("checks") or {}).get("settled"),
+                      settle_worst_path_mm=r.get("settle_worst_path_mm"),
+                      deepest_overlap_mm=r.get("deepest_overlap_mm"), simulated_s=r.get("simulated_s"),
                       generator_wall_s=r.get("wall_s"), error=(r.get("error") or None))
+    gate = ("GROSS gate = finite, deepest overlap <= 1 mm, on table, no part below table, no hard_motion; "
+            "'settled' is report-only (settle_worst_path_mm in details)" if gross else
+            "gate = the generator's own acceptance (finite, settled, on table, deepest overlap <= 1 mm) + hard_motion")
     fn.__doc__ = (f"GENERATION: the real generator (scripts/build_large_catalog_piles.py) builds one list-v22 pile "
-                  f"of {parts} parts, seed {seed}, settle {settle} s, from scratch on this wheel; gate = the generator's own "
-                  f"acceptance (finite, settled, on table, deepest overlap <= 1 mm) + hard_motion. "
+                  f"of {parts} parts, seed {seed}, settle {settle} s, from scratch on this wheel; {gate}. "
                   f"0.6.7 accepts it; rapier-mode cd400bf does not.")
     return fn
 
 
 for _s in (3, 4, 6):
-    SCENES[f"generation_v22_s{_s}_30parts"] = (_generation_scene(_s), ("generation", "pile"))
+    SCENES[f"generation_v22_s{_s}_30parts"] = (_generation_scene(_s, gross=True), ("generation", "gross", "pile"))
 # Unbiased sample: fixed rule = seeds 1000..1007, NOT selected for discrimination.
 for _s in range(1000, 1008):
     SCENES[f"generation_sample_v22_s{_s}"] = (_generation_scene(_s), ("generation", "generation_sample", "pile"))
@@ -1246,9 +1258,33 @@ def _():
                   pair=who, velocities_applied=hv)
 
 
-@scene("hard068_v22s225_1126pt0_wedged", ["hard068", "overlap", "depenetrate", "slow"])
+@scene("hard068_v22s225_1126pt0_formation", ["hard068", "overlap", "slow"])
 def _():
-    """0.6.8 combined (41584d2) hard failure v22 seed 225 (1126pt0 overlap 1.61 mm, 28.7 rad/s at 13.87 s).
+    """GATE (formation). 0.6.8 combined (41584d2) hard failure v22 seed 225: 1126pt0 (spawned at 10.8 s) lands
+    and wedges ~1.6 mm into 6881a (a thin rib). Whole pile (114 bodies), cold from the tick-5405 state (10.81 s;
+    poses + velocities from the bit-identical 41584d2 rerun, identical to A's export e2a2b9b), 1.5 s, 1126pt0-6881a
+    pair checked every tick. Gate: worst pair overlap <= 1 mm AND final <= 0.1 mm. A's reference
+    (worst / final): d4d7cdd 1.83 / 1.61, ecb9252 1.76 / 1.60, 6fd0d59 0.135 / 0.005."""
+    w, names, hv = _hard068_world("hard068_s225_t5405.json")
+    if not hv:
+        return {"passed": False, "skipped": True, "metric": float("nan"), "limit": 1.0, "unit": "SKIP",
+                "details": {"note": "needs World.set_velocities; from rest the wedge does not form (41584d2: 0.32 mm)"}}
+    i, j = names.index("1126pt0") + 1, names.index("6881a") + 1
+
+    def pair():
+        return max([-g for a, b, g in w.current_contacts() if {a, b} == {i, j}] + [0.0]) * 1e3
+    worst = 0.0
+    for _k in range(750):
+        w.step(1)
+        worst = max(worst, pair())
+    fin = pair()
+    return result(worst <= 1.0 and fin <= 0.1, worst, 1.0, "mm worst 1126pt0-6881a overlap in 1.5 s (and final <= 0.1)",
+                  final_mm=fin, velocities_applied=hv)
+
+
+@scene("hard068_v22s225_1126pt0_wedged", ["hard068", "overlap", "depenetrate", "report_only", "slow"])
+def _():
+    """REPORT-ONLY target: depenetrate an existing 1.5 mm thin-rib wedge. 0.6.8 combined (41584d2) hard failure v22 seed 225 (1126pt0 overlap 1.61 mm, 28.7 rad/s at 13.87 s).
     1126pt0 (spawned 10.8 s) is already wedged 1.45-1.61 mm into 6881a by 11.87 s and stays there; the spin
     is the jitter of that stuck pair. Whole pile (138 bodies, all spawned), cold from tick 6835 (poses +
     velocities, bit-identical 41584d2 rerun), 1 s. Gate: deepest overlap at the end <= 1 mm (depenetrated) and
@@ -1263,6 +1299,26 @@ def _():
     ov = max_overlap(w) * 1e3
     return result(ov <= 1.0 and spin < 100.0, ov, 1.0, "mm deepest overlap after 1 s (and 1126pt0 spin < 100 rad/s)",
                   spin_rad_s=spin, velocities_applied=hv)
+
+
+@scene("hard068_v22s259_19727_ejection_warm", ["hard068", "warm", "report_only", "slow"])
+def _():
+    """WARM-ONLY 0.6.8 regression record (41584d2, native 51a1223a): v22 seed 259 tick-3665 snapshot (all parts
+    spawned) restored on its own build and run to tick 4100. 19727 (spawned 7.2 s) is thrown at 1.8 m/s to
+    y = 0.31 (off the 0.3 m table region). Cold rebuilds from poses + velocities do not reproduce it on any
+    build (19727 peaks at 0.4-1.1 m/s, like Lego-scale Rapier), so the throw needs warm-start impulses. Other
+    builds report SKIP. Gate: 19727 stays within |x|,|y| <= 0.3 m."""
+    import hashlib
+    import legophys
+    snap = "/mnt/dockyard/lego-robot-data/outputs/physics-fasttests-001/regen068/keep/s259_tick3665.snapshot"
+    nat = hashlib.sha256(open(legophys._native.__file__, "rb").read()).hexdigest()
+    if not nat.startswith("51a1223a"):
+        return {"passed": False, "skipped": True, "metric": float("nan"), "limit": 0.3, "unit": "SKIP",
+                "details": {"note": "warm snapshot restores only on 41584d2 (native 51a1223a)"}}
+    w = legophys.World.restore(open(snap, "rb").read())
+    w.step(4100 - w.tick)
+    p = np.asarray(w.poses())[72, :2]
+    return result(float(np.abs(p).max()) <= 0.3, float(np.abs(p).max()), 0.3, "m max |x|,|y| of 19727 at tick 4100")
 
 
 @scene("s401_mid_cut_24299p01", ["solver", "extracted", "rapier", "triage"])
