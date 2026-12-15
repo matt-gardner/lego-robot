@@ -13,7 +13,7 @@ one() {
   PILE_SNAPSHOT_TICKS=12000 PILE_SNAPSHOT_DIR=$D nice -n 10 $PY scripts/build_large_catalog_piles.py \
     --seed $s --output $D --piles 1 --max-attempts 1 \
     --eligible /mnt/dockyard/lego-robot-data/outputs/rust-catalog-v2/pile-eligible-277/list-v26.json \
-    --engine-override --settle-s 20 --status "DIAGNOSTIC $TAG; list-v26 admitted on 0.6.6; not production" > $D.log 2>&1
+    --engine-override --settle-s 20 --status "${STATUS_PREFIX:-DIAGNOSTIC} $TAG; list-v26 admitted on 0.6.6${STATUS_SUFFIX-; not production}" > $D.log 2>&1
   echo "done $s rc=$?"
 }
 export -f one; export PY OUT TAG
