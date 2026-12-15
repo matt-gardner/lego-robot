@@ -1567,9 +1567,19 @@ fn advance_scene(
                 }
                 for (c, g0) in contacts.iter_mut().zip(&gaps) {
                     let [a, b] = c.pair;
-                    let moved = (disp[b] + turn[b].cross(&c.arms[1])) - (disp[a] + turn[a].cross(&c.arms[0]));
+                    // Rapier update(): contact points move rigidly with their
+                    // bodies (dist = info.dist + (p1 - p2).n at current poses).
+                    let moved = (disp[b] + (rot[b] * c.arms[1] - c.arms[1])) - (disp[a] + (rot[a] * c.arms[0] - c.arms[0]));
                     let gap = g0 + c.normal.dot(&moved);
-                    c.bias = if gap > 0.005 { gap / h } else { 0. };
+                    c.bias = if c.cfm < 1. {
+                        // Squeeze-softened row (0.6.8): keep its Rapier rhs bias.
+                        let w = 700. * std::f64::consts::TAU;
+                        ((gap + 0.001) * (w / (dt * w + 10.))).clamp(-10., 0.)
+                    } else if gap > 0.005 {
+                        gap / h
+                    } else {
+                        0.
+                    };
                 }
                 let mut rolling = if geometry.parts.is_empty() {
                     Vec::new()
