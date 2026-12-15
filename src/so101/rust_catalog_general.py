@@ -294,9 +294,11 @@ class Source:
                         continue
                     on = np.abs(end_v @ nn-dd) < 1e-7
                     if on.sum() >= 3:
-                        # outward = away from the tube's own material (its mid-height annulus)
-                        e1 = np.cross(fc['axis'], [1, 0, 0] if abs(fc['axis'][0]) < .9 else [0, 1, 0]); e1 /= np.linalg.norm(e1)
-                        probe = fc['base']+fc['axis']*midh+e1*fc['r']*0.95
+                        # outward = away from the tube's own material: the opposite
+                        # end of the cylinder (a mid-height wall probe can lie beyond
+                        # a steep cut on one side, which flipped 3039's slope clip)
+                        other_v = fc['verts'][fc['h'] < midh] if which == 'max' else fc['verts'][fc['h'] > midh]
+                        probe = other_v.mean(0) if len(other_v) else fc['base']+fc['axis']*midh
                         out = nn if probe @ nn < dd else -nn
                         planes.append({'normal': out.tolist(), 'offset_m': float(out @ end_v[on][0])})
             # dedupe
@@ -1142,7 +1144,7 @@ def surface(shape, density, rng):
     return pts
 
 
-def fidelity(shapes, source_tris, density=5e7, tol=3.5e-4):
+def fidelity(shapes, source_tris, density=5e7, tol=3.5e-4, detail=0):
     rng = np.random.default_rng(0)
     raw, outer = [], []
     for i, s in enumerate(shapes):
@@ -1173,6 +1175,10 @@ def fidelity(shapes, source_tris, density=5e7, tol=3.5e-4):
         internal = int(fake.sum())
     out = np.vstack(outer)
     d2 = cKDTree(src).query(out)[0] if len(out) else np.zeros(1)
+    if detail:
+        o1 = np.argsort(-d1)[:detail]; o2 = np.argsort(-d2)[:detail]
+        return {'source_far': [(src[i]*1e3).round(2).tolist()+[round(d1[i]*1e3, 2)] for i in o1],
+                'shapes_far': [(out[i]*1e3).round(2).tolist()+[round(d2[i]*1e3, 2)] for i in o2] if len(out) else []}
     return {'source_to_shapes_max_mm': float(d1.max()*1e3), 'source_to_shapes_p99_mm': float(np.percentile(d1, 99)*1e3),
             'shapes_to_source_max_mm': float(d2.max()*1e3), 'shapes_to_source_p99_mm': float(np.percentile(d2, 99)*1e3),
             'internal_source_face_samples_ignored': internal, 'sampling_spacing_mm': 1e3/math.sqrt(density)}
