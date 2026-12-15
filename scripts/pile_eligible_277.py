@@ -13,6 +13,7 @@ OUT = Path('/mnt/dockyard/lego-robot-data/outputs/rust-catalog-v2/pile-eligible-
 WHEEL = '/mnt/dockyard/lego-robot-data/outputs/physics-reference-suite-v1/catalog-clipped-runtime-002/wheels/legophys-0.6.2-cp312-cp312-manylinux_2_35_aarch64.whl'
 FRAME = [[1, 0, 0], [0, 0, 1], [0, -1, 0]]
 APPROX_CAP_MM = 0.5
+RES = OUT/'results2'   # admission v2: upright drop + 3 tipped solo settles
 
 
 def sha(p):
@@ -70,22 +71,48 @@ def check(row):
         res = {'part_id': pid, 'import': 'passed', 'mass_honored': mass_ok, 'drop_finite': bool(np.isfinite(pose).all()),
                'drop_settled': bool(st['settled']), 'final_pose': pose.tolist(), 'engine': legophys.__version__,
                'native_sha256': sha(nat.__file__)}
-        res['eligible'] = mass_ok and res['drop_finite'] and res['drop_settled']
+        # solo settle in tipped orientations: catches parts that rest badly or
+        # lose contact (e.g. tube side walls) before they reach piles
+        cloud = np.vstack([G.surface(s, 2e6, np.random.default_rng(1)) for s in m['shapes']])
+        com = np.asarray(m['inertial']['center_of_mass_m'])
+        tipped = []
+        for name, q in (('tip_x_90', [math.cos(math.pi/4), math.sin(math.pi/4), 0, 0]),
+                        ('tip_y_90', [math.cos(math.pi/4), 0, math.sin(math.pi/4), 0]),
+                        ('tip_xy_45', [0.8535534, 0.3535534, 0.3535534, -0.1464466])):
+            R = G._rot(q)
+            z0 = float((cloud @ R.T)[:, 2].min())
+            ws = legophys.World.from_catalog_part(text, xyz=[0., 0., table-z0+.004], wxyz=q)
+            ws.configure_settlement(1., max_motion_m=1e-4)
+            for _ in range(0, 2500, 25):
+                ws.step(25)
+            fp = np.asarray(ws.poses()[0]); s2 = ws.settlement(criterion='path')
+            Rf = G._rot(fp[3:]); low = float((cloud @ Rf.T)[:, 2].min()+fp[2])
+            ok = bool(np.isfinite(fp).all() and s2['settled'] and low > table-5e-4)
+            tipped.append({'orientation': name, 'settled': bool(s2['settled']), 'finite': bool(np.isfinite(fp).all()),
+                           'lowest_point_above_table_mm': round((low-table)*1e3, 3), 'passed': ok})
+        res['tipped_settle'] = tipped
+        res['tipped_all_passed'] = all(t['passed'] for t in tipped)
+        res['has_annular_tube'] = any(s['kind'] == 'annular_tube' for s in m['shapes'])
+        res['eligible'] = mass_ok and res['drop_finite'] and res['drop_settled'] and res['tipped_all_passed']
         mpath = OUT/'manifests'/f'{pid}.json'
         if res['eligible']:
             mpath.write_text(text); os.chmod(mpath, 0o644)
             res['manifest'] = str(mpath); res['manifest_sha256'] = sha(mpath)
+        else:
+            rej = OUT/'manifests-rejected'; rej.mkdir(exist_ok=True)
+            (rej/f'{pid}.json').write_text(text)
+            res['rejected_manifest'] = str(rej/f'{pid}.json')
     except Exception as e:
         res = {'part_id': pid, 'import': 'error', 'eligible': False, 'error': f'{type(e).__name__}: {e}'[:300]}
     res['seconds'] = round(time.time()-t0, 1)
-    (OUT/'results'/f'{pid}.json').write_text(json.dumps(res))
+    (RES/f'{pid}.json').write_text(json.dumps(res))
     return res
 
 
 def write_lists(rows):
     items, excluded = [], []
     for pid, row in sorted(rows.items()):
-        rp = OUT/'results'/f'{pid}.json'
+        rp = RES/f'{pid}.json'
         ok_geom = row['status'] == 'passed' and (row.get('min_piece_thickness_mm') or 0) >= 0.3 and (row.get('tier', 'exact') == 'exact' or
                   max(row['fidelity']['source_to_shapes_max_mm'], row['fidelity']['shapes_to_source_max_mm']) <= APPROX_CAP_MM)
         if not ok_geom:
@@ -98,12 +125,15 @@ def write_lists(rows):
         if r.get('eligible'):
             items.append({'part_id': pid, 'description': row.get('description'), 'tier': row.get('tier', 'exact'),
                           'shape_count': len(row['shapes']), 'max_deviation_mm': round(max(row['fidelity']['source_to_shapes_max_mm'], row['fidelity']['shapes_to_source_max_mm']), 3),
-                          'manifest': r['manifest'], 'manifest_sha256': r['manifest_sha256']})
+                          'has_annular_tube': r.get('has_annular_tube'),
+                          'manifest': r['manifest'], 'manifest_sha256': r['manifest_sha256'], 'check': r})
         else:
-            reason = r.get('error') or ('mass not honoured' if not r.get('mass_honored') else 'drop not settled/finite')
+            reason = r.get('error') or ('mass not honoured' if not r.get('mass_honored') else
+                     'upright drop not settled/finite' if not (r.get('drop_settled') and r.get('drop_finite')) else
+                     'tipped solo settle failed: '+', '.join(t['orientation'] for t in r.get('tipped_settle', []) if not t['passed']))
             excluded.append({'part_id': pid, 'reason': f'rust 0.6.2: {reason}'})
     common = {'engine': {'version': '0.6.2', 'wheel': WHEEL, 'wheel_sha256': sha(WHEEL)},
-              'criteria': 'exact fidelity (< 0.35 mm both ways, no piece < 0.3 mm) or approximate <= 0.5 mm; legophys 0.6.2 import with manifest mass honoured; 4 mm upright drop finite and settled within 3 s',
+              'criteria': 'exact fidelity (< 0.35 mm both ways, no piece < 0.3 mm); legophys 0.6.2 import with manifest mass honoured; 4 mm upright drop finite and settled within 3 s; solo settle from 3 tipped orientations (90 deg about x, 90 deg about y, 45/45) finite, settled within 5 s and never below the table',
               'material': 'nominal ABS 1050 kg/m3, friction 0.5, unmeasured', 'catalog_parts_total': 24985}
     (OUT/'list.json').write_text(json.dumps({'schema': 'pile-eligible-parts-v2', **common, 'count': len(items), 'parts': items}, indent=1))
     (OUT/'excluded.json').write_text(json.dumps({'schema': 'pile-excluded-parts-v1', **common, 'count': len(excluded), 'parts': excluded}, indent=1))
@@ -112,8 +142,24 @@ def write_lists(rows):
     return len(items), len(excluded)
 
 
+def publish_version(min_growth=100):
+    """Freeze list.json as list-vN.json when it grew enough; returns (path, sha) or None."""
+    import legophys._native as nat
+    cur = json.loads((OUT/'list.json').read_text())
+    versions = sorted(OUT.glob('list-v*.json'), key=lambda p: int(p.stem.split('-v')[1]))
+    last = json.loads(versions[-1].read_text()) if versions else {'count': 0, 'version': 0, 'criteria': None}
+    if cur['count']-last['count'] < min_growth and last.get('criteria') == cur['criteria']:
+        return None
+    cur['version'] = last['version']+1
+    cur['engine']['native_sha256'] = sha(nat.__file__)
+    cur['note'] = 'Incremental, immutable version; later versions are new files.'
+    p = OUT/f"list-v{cur['version']}.json"
+    p.write_text(json.dumps(cur, indent=1)); os.chmod(p, 0o444)
+    return p, sha(p), cur['count']
+
+
 def main():
-    for d in ('manifests', 'results'):
+    for d in ('manifests', 'results2'):
         (OUT/d).mkdir(parents=True, exist_ok=True)
     os.chmod(OUT, 0o755)
     workers = int(os.environ.get('WORKERS', '3'))
@@ -125,7 +171,7 @@ def main():
                     if l.strip():
                         r = json.loads(l); rows[r['part_id']] = r
         todo = [r for pid, r in rows.items() if r['status'] == 'passed' and (r.get('min_piece_thickness_mm') or 0) >= 0.3
-                and not (OUT/'results'/f'{pid}.json').exists()]
+                and not (RES/f'{pid}.json').exists()]
         if todo:
             with ProcessPoolExecutor(workers, max_tasks_per_child=50) as ex:
                 futs = [ex.submit(check, r) for r in todo[:400]]
@@ -135,6 +181,11 @@ def main():
                     except Exception as e:
                         print('worker error', e, flush=True)
         n, x = write_lists(rows)
+        pub = publish_version(int(os.environ.get('MIN_GROWTH', '100')))
+        if pub:
+            print('PUBLISHED', pub[0], pub[1], pub[2], flush=True)
+            with open(OUT/'versions.log', 'a') as fh:
+                fh.write(json.dumps({'path': str(pub[0]), 'sha256': pub[1], 'count': pub[2], 'time': time.strftime('%Y-%m-%dT%H:%M:%S')})+'\n')
         print(time.strftime('%H:%M:%S'), 'eligible', n, 'excluded', x, 'pending', max(0, len(todo)-400), flush=True)
         if not todo and os.environ.get('ONCE'):
             break
