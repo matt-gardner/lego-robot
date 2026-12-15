@@ -19,7 +19,7 @@ def build(tilt_deg, gap=2e-6):
     tubes = []
     for x, extra in ((-L / 2, 0.0), (L / 2, dz)):
         tubes.append({"kind": "annular_tube", "axis": "+Z", "pose": {"xyz": [x, 0.0, base + HL + extra], "quat": [1.0, 0, 0, 0]},
-                      "outer_radius_m": RO, "inner_radius_m": RI, "half_length_m": HL + extra if False else HL, "end_clip_planes": []})
+                      "outer_radius_m": RO, "inner_radius_m": RI, "half_length_m": HL})
     # tube 2 must reach the table: lengthen by dz/2 each side -> simpler: raise it on a box pedestal
     ped = {"kind": "box", "pose": {"xyz": [L / 2, 0.0, base + dz / 2], "quat": [1.0, 0, 0, 0]},
            "half_extents_m": [RO, RO, max(dz / 2, 1e-6)]}
