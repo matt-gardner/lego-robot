@@ -101,6 +101,9 @@ struct Pair {
     workspace: Option<ContactManifoldsWorkspace>,
     /// Whether cached witnesses came from the explicit static-face producer.
     static_face_rows: bool,
+    /// Touching feature per polyhedral manifold (gjk_normal).
+    #[cfg_attr(feature = "python", serde(default))]
+    features: crate::gjk_normal::Cache,
 }
 /// Curved convex leaves whose support point moves continuously with rotation.
 fn rolls(shape: &SharedShape) -> bool {
@@ -207,7 +210,7 @@ impl Pair {
                 )
                 .unwrap();
         }
-        crate::gjk_normal::guard(first, second, legacy_relative, prediction, &mut self.manifolds);
+        crate::gjk_normal::guard(first, second, legacy_relative, prediction, &mut self.manifolds, &mut self.features);
     }
 }
 #[cfg(all(feature = "python", not(test)))]
