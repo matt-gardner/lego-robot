@@ -263,7 +263,7 @@ def write_lists(rows, cur_native=None):
             continue
     import legophys as _lp
     common = {'engine': {'version': _lp.__version__, 'wheel': WHEEL, 'wheel_sha256': sha(WHEEL), 'native_sha256': cur_native},
-              'criteria': 'standalone rigid part only (moved redirects, = aliases, ~ sub-components, non-rigid sheets/fabric/cardboard/stickers/hoses excluded; sticker shortcuts resolve to their base part); exact fidelity (< 0.35 mm both ways, no piece < 0.3 mm); legophys import (engine pinned in this file) with manifest mass honoured; 4 mm upright drop finite and settled within 3 s; solo settle from 3 tipped orientations (90 deg about x, 90 deg about y, 45/45) finite, settled within 5 s and never below the table',
+              'criteria': 'standalone rigid part only (moved redirects, = aliases, ~ sub-components, non-rigid sheets/fabric/cardboard/stickers/hoses/flexible axles and cables/kNN flexible segments excluded; sticker shortcuts resolve to their base part); exact fidelity (< 0.35 mm both ways, no piece < 0.3 mm); legophys import (engine pinned in this file) with manifest mass honoured; 4 mm upright drop finite and settled within 3 s; solo settle from 3 tipped orientations (90 deg about x, 90 deg about y, 45/45) finite, settled within 5 s and never below the table',
               'material': 'nominal ABS 1050 kg/m3, friction 0.5, unmeasured', 'catalog_parts_total': 24985}
     (OUT/'list.json').write_text(json.dumps({'schema': 'pile-eligible-parts-v2', **common, 'count': len(items), 'parts': items}, indent=1))
     (OUT/'excluded.json').write_text(json.dumps({'schema': 'pile-excluded-parts-v1', **common, 'count': len(excluded), 'parts': excluded}, indent=1))
