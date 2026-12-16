@@ -205,26 +205,29 @@ fn solve_with(
         // Per-row tangent effective masses k11 = t1.K.t1, k22 = t2.K.t2.
         let inv = [k11, 0., k22];
         let _ = (k12, det);
-        factors.push((k, 1. / kn, (t1, t2, inv)));
+        factors.push((k, 1. / kn, (t1, t2, inv), k * n));
         if warm_start {
             c.apply(b, c.impulse);
         }
     }
     let mut residual = f64::INFINITY;
     let mut sweeps_run = 0usize;
+    let prof = narrow_profile::enabled();
+    let mut worst = (-1f64, [0usize, 0usize]);
     for _ in 0..limit {
         sweeps_run += 1;
         #[cfg(all(test, feature="python"))]
         stage::record(stage::Event::SweepBegin,||());
         residual = extra(b);
-        for (c, (k, m, t)) in contacts.iter_mut().zip(&factors) {
+        for (c, (k, m, t, kn_vec)) in contacts.iter_mut().zip(&factors) {
             let [a, d] = c.pair;
             let [r, s] = c.arms;
             let n = c.normal;
             let v = b[d].speed(s) - b[a].speed(r);
             let old = n.dot(&c.impulse);
             let load = (old - (n.dot(&v) + c.bias) * m).max(0.);
-            let slip = v + k * n * (load - old);
+            // (k * n) is constant per row: precomputed, bit-identical to k * n * x.
+            let slip = v + kn_vec * (load - old);
             let (t1, t2, inv) = t;
             // Rapier-style: two 1D tangent rows solved sequentially with their
             // own effective masses (velocity refreshed between them), then the
@@ -246,6 +249,13 @@ fn solve_with(
             c.apply(b, delta);
             c.impulse = next;
             residual = residual.max(delta.norm_squared());
+            if prof && delta.norm_squared() > worst.0 {
+                worst = (delta.norm_squared(), c.pair);
+            }
+        }
+        if prof {
+            narrow_profile::curve(sweeps_run - 1, residual, worst.1);
+            worst = (-1., [0, 0]);
         }
         #[cfg(all(test, feature="python"))]
         stage::record(stage::Event::SweepEnd{max_update_squared:residual},||());
