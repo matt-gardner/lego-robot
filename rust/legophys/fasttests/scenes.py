@@ -2775,4 +2775,24 @@ def _():
     return result(depth < 0.1, depth, 0.1, "mm cold overlap at rest on stud tops")
 
 
+@scene("stress_lost_brick_extreme_speculative", ["stress", "invariant"])
+def _():
+    """L1: s14 bodies at ~1e9 mm moving 1e8 m/s / 3e9 rad/s (states/s14_lost_brick_t194.json). A speculative
+    row 2.9e9 mm long used A's point for B's arm; n.K.n cancelled negative, PGS diverged and the pose went NaN
+    ('lost brick' EngineError on 0.6.11 defaults). Gate: 20 steps, no EngineError, all poses finite."""
+    st = json.load(open(os.path.join(HERE, "states", "s14_lost_brick_t194.json")))
+    sc = Scene()
+    for b in st["bodies"]:
+        p = b["pose_xyz_wxyz"]
+        sc.add(b["manifest"], p[:3], p[3:])
+    w = sc.build()
+    w.set_velocities([b["vel"] for b in st["bodies"]])
+    try:
+        w.step(20)
+    except Exception as e:  # legophys.EngineError
+        return result(False, 1.0, 0.5, "1 = EngineError/non-finite", error=str(e)[:200])
+    ok = bool(np.isfinite(np.asarray(w.poses())).all())
+    return result(ok, 0.0 if ok else 1.0, 0.5, "1 = EngineError/non-finite")
+
+
 _apply_coulomb_limits()
