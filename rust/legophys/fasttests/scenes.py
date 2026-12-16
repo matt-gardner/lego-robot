@@ -1594,7 +1594,8 @@ def _():
     paths = set()
     for f in glob.glob(os.path.join(HERE, "states", "*.json")):
         for b in json.load(open(f)).get("bodies", []):
-            paths.add(b["manifest_path"])
+            if "manifest_path" in b:          # inline-manifest states (s14_*_launch) carry no path
+                paths.add(b["manifest_path"])
     for mp in sorted(paths):
         if not os.path.exists(mp):
             continue
