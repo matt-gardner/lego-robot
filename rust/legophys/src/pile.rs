@@ -303,7 +303,7 @@ impl Pair {
             }
         }
         let _parry = crate::narrow_profile::Span::new(5);
-        let face_clip = catalog && std::env::var_os("LEGOPHYS_DIAG_NO_FACE_CLIP").is_none();
+        let face_clip = catalog && !crate::env_flag!("LEGOPHYS_DIAG_NO_FACE_CLIP");
         let old = if face_clip { self.manifolds.clone() } else { Vec::new() };
         // parry's EPA can panic (empty face heap) on a degenerate simplex,
         // e.g. exact touching seeded from a cached normal. Retry once cold
@@ -1325,7 +1325,7 @@ fn squeeze_free_warm_start(rows: &mut [Contact], prev: &[V], a: &Body, b: &Body,
     else {
         return false;
     };
-    if std::env::var_os("LEGOPHYS_DIAG_SQUEEZE").is_some() {
+    if crate::env_flag!("LEGOPHYS_DIAG_SQUEEZE") {
         // Diagnostic only: >100x the lighter body's static weight per step.
         let light = a.inverse_mass.max(b.inverse_mass);
         if light > 0. {

@@ -209,7 +209,7 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
     }
     let mut contacts=if let Some(b)=other_tube {t.annular(pose,b,margin)}
         else if let Some(c)=other.as_cuboid() {t.ring(pose,c.half_extents,margin)}
-        else if let Some(h)=other.as_convex_polyhedron().filter(|_|std::env::var_os("LEGOPHYS_NO_RING_HULL").is_none()) {t.ring_hull(pose,h,margin)}
+        else if let Some(h)=other.as_convex_polyhedron().filter(|_|!crate::env_flag!("LEGOPHYS_NO_RING_HULL")) {t.ring_hull(pose,h,margin)}
         else if let Some(c)=other.as_cylinder() {t.lines(pose,*c,margin)} else {Vec::new()};
     if contacts.is_empty() && other_tube.is_none() {
         // Never reinterpret the empty bore as the outer-cylinder material.
@@ -228,7 +228,7 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
                 contacts.extend(extra.into_iter().filter(|c|c.normal1.y.abs()>0.5));
             }
             if contacts.len()==1 && contacts[0].normal1.y.abs()>=0.999 && contacts[0].dist>-0.5
-                && std::env::var_os("LEGOPHYS_NO_RING_EDGE").is_none() {
+                && !crate::env_flag!("LEGOPHYS_NO_RING_EDGE") {
                 if let Some(c)=other.as_cuboid() {
                     let extra=t.ring_edge(pose,c.half_extents,margin,&contacts[0]);
                     contacts.extend(extra);

@@ -18,6 +18,17 @@ pub mod tube;
 use rapier3d::na::{Matrix3, Vector3};
 type V = Vector3<f64>;
 type M = Matrix3<f64>;
+
+/// Diagnostic env switches read once per process (hot-path `env::var_os`
+/// takes the environment lock on every call). Same semantics for switches
+/// set before the process starts, which is how every caller uses them.
+macro_rules! env_flag {
+    ($name:literal) => {{
+        static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *S.get_or_init(|| std::env::var_os($name).is_some())
+    }};
+}
+pub(crate) use env_flag;
 #[cfg(all(test, feature="python"))]
 use crate::pile::python::target52::stage_accounting as stage;
 
