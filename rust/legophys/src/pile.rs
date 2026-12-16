@@ -1249,6 +1249,10 @@ fn squeeze_free_warm_start(rows: &mut [Contact], prev: &[V], a: &Body, b: &Body,
     if squeeze_keep_bound() {
         return squeeze_free_warm_start_bounded(rows, prev, a, b, weight_per_kg, pair);
     }
+    squeeze_free_warm_start_zero(rows, prev)
+}
+
+fn squeeze_free_warm_start_zero(rows: &mut [Contact], prev: &[V]) -> bool {
     if rows.iter().zip(prev).any(|(c, p)| !(c.impulse.iter().all(|x| x.is_finite()) && p.iter().all(|x| x.is_finite()))) {
         for c in rows.iter_mut() {
             c.impulse = V::zeros();
@@ -1434,7 +1438,7 @@ mod squeeze_tests {
         // modes are dropped, the net (unopposed) load is kept.
         let mut rows = vec![row(-V::z(), 5.), row(V::z(), 7.), row(V::x(), 3.), row(-V::x(), 3.)];
         let prev: Vec<V> = rows.iter().map(|c| c.impulse).collect();
-        squeeze_free_warm_start(&mut rows, &prev, &body(1e-1), &body(1e3), 19.62, (0, 1));
+        squeeze_free_warm_start_zero(&mut rows, &prev);
         let n: Vec<f64> = rows.iter().map(|c| c.normal.dot(&c.impulse)).collect();
         assert!(n[0].abs() < 1e-12 && (n[1] - 2.).abs() < 1e-12 && n[2].abs() < 1e-12 && n[3].abs() < 1e-12, "{n:?}");
     }
@@ -1453,7 +1457,7 @@ mod squeeze_tests {
             if bounded {
                 squeeze_free_warm_start_bounded(&mut c, &prev, &b[0], &b[2], 9810. * dt, (0, 2));
             } else {
-                squeeze_free_warm_start(&mut c, &prev, &b[0], &b[2], 9810. * dt, (0, 2));
+                squeeze_free_warm_start_zero(&mut c, &prev);
             }
             b[2].velocity += V::new(0., 0., -9810.) * dt;
             solve(&mut b, &mut c, 64, 1e-9);
