@@ -31,15 +31,15 @@ def one(rel):
         c = np.vstack([np.zeros(seg.shape[1]), np.cumsum(seg, 0)])
         return c[K:] - c[:-K]  # (n_windows, bodies); window i covers frames i..i+K -> starts at i/FPS s
     wp, wr = windows(dtr), windows(drot)
-    def onset(win, thr):
+    def onset(win, thr, scale):
         hit = np.argwhere(win > thr)
         if not len(hit):
             return None
         i, j = hit[np.argmin(hit[:, 0])]
-        return {"t_start_s": round(i / FPS, 3), "part": plan[j]["part_id"], "index": int(j), "value": float(win[i, j])}
+        return {"t_start_s": round(i / FPS, 3), "part": plan[j]["part_id"], "index": int(j), "value": float(win[i, j] * scale)}
     return {"pile": rel, "native": native[:12], "seconds": SECONDS,
             "max_window_path_mm": float(wp.max() * 1e3), "max_window_rot_rad": float(wr.max()),
-            "path_onset": onset(wp, PATH_M), "rot_onset": onset(wr, ROT),
+            "path_onset": onset(wp, PATH_M, 1e3), "rot_onset": onset(wr, ROT, 1.),  # values in mm / rad
             "path_thr_mm": PATH_M * 1e3, "rot_thr_rad": ROT}
 
 
