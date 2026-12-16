@@ -2159,13 +2159,13 @@ fn advance_scene(
                 },
                 1e-6,
                 true,
-                |b| r.sweep(b),
+                |b, _| r.sweep(b),
             );
         } else {
             // No dynamic body belongs to both constraint sets. Each can
             // terminate on its own residual without waking the other set.
             solve(bodies, &mut contacts, 24, 1e-6);
-            solve_with(bodies, &mut [], 24, 1e-6, false, |b| r.sweep(b));
+            solve_with(bodies, &mut [], 24, 1e-6, false, |b, _| r.sweep(b));
         }
         drop(global_span);
         #[cfg(all(test, feature="python"))]
@@ -2206,17 +2206,17 @@ fn advance_scene(
             #[cfg(all(test, feature="python"))]
             r.passive_stage(stage::Event::LocalBegin,Some(poses),bodies,&(limit,stage::ContactView(&local)));
             #[cfg(not(all(test, feature = "python")))]
-            let residual = solve_with(bodies, &mut local, limit, 1e-6, false, |b| r.sweep(b));
+            let residual = solve_with(bodies, &mut local, limit, 1e-6, false, |b, _| r.sweep(b));
             #[cfg(all(test, feature = "python"))]
             let residual = {
                 if let Some((charged,accepted))=r.reliability_finite_step(bodies,local.is_empty(),limit){
                     assert!(charged<=limit);let mut sweeps=0;
-                    let residual=accepted.unwrap_or_else(||solve_with(bodies,&mut local,limit-charged,1e-6,false,|b|{sweeps+=1;r.sweep(b)}));
+                    let residual=accepted.unwrap_or_else(||solve_with(bodies,&mut local,limit-charged,1e-6,false,|b, _|{sweeps+=1;r.sweep(b)}));
                     arm::coupled::Robot::reliability_finite_finish(sweeps,residual);residual
                 }else{
                     let (charged,accepted)=r.reliability_active_step(bodies,local.is_empty(),limit);
                     assert!(charged<=limit);
-                    accepted.unwrap_or_else(||solve_with(bodies,&mut local,limit-charged,1e-6,false,|b|r.sweep(b)))
+                    accepted.unwrap_or_else(||solve_with(bodies,&mut local,limit-charged,1e-6,false,|b, _|r.sweep(b)))
                 }
             };
             #[cfg(all(test, feature = "python"))]
@@ -2418,7 +2418,7 @@ fn advance_scene(
                     solve(bodies, &mut contacts, per, 1e-6);
                 } else {
                     crate::rolling::begin(&contacts, bodies);
-                    solve_with(bodies, &mut contacts, per, 1e-6, true, |b| crate::rolling::sweep(&mut rolling, b));
+                    solve_with(bodies, &mut contacts, per, 1e-6, true, |b, c| crate::rolling::sweep(&mut rolling, b, c));
                     if let Some(db) = crate::env_flag_usize("LEGOPHYS_DIAG_ROLL_BODY") {
                         crate::rolling::debug_rows(&rolling, db);
                     }
@@ -2482,7 +2482,7 @@ fn advance_scene(
             solve(bodies, &mut contacts, limit, 1e-6);
         } else {
             crate::rolling::begin(&contacts, bodies);
-            solve_with(bodies, &mut contacts, limit, 1e-6, true, |b| crate::rolling::sweep(&mut rolling, b));
+            solve_with(bodies, &mut contacts, limit, 1e-6, true, |b, c| crate::rolling::sweep(&mut rolling, b, c));
             crate::rolling::end();
         }
         }

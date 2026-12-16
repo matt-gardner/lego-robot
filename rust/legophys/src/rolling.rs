@@ -161,8 +161,8 @@ fn patch_of(i: usize) -> u32 {
     PATCHES.with(|p| p.borrow().get(i).copied().unwrap_or(u32::MAX))
 }
 
-/// Called by solve_with after each sweep; a no-op unless a live rolling solve
-/// is running.
+/// Called by rolling::sweep at the start of each live-bound sweep; a no-op
+/// unless a live rolling solve is running.
 pub(crate) fn publish_loads(contacts: &[Contact], _b: &[Body]) {
     if !ACTIVE.with(|a| a.get()) {
         return;
@@ -285,9 +285,14 @@ pub(crate) fn debug_rows(rows: &[Row], body: usize) {
 }
 
 /// One projected sweep; returns the largest squared impulse update.
-pub(crate) fn sweep(rows: &mut [Row], b: &mut [Body]) -> f64 {
+pub(crate) fn sweep(rows: &mut [Row], b: &mut [Body], contacts: &[Contact]) -> f64 {
     let live_on = live() && ACTIVE.with(|a| a.get());
     if live_on {
+        // Loads as they stand at the start of this sweep. Identical to the
+        // former publish after the previous sweep (nothing touches the
+        // contacts between the end of one sweep and the next sweep's extra());
+        // for sweep 1 it equals begin()'s start-of-solve publish.
+        publish_loads(contacts, b);
         // Borrow the published loads in place (no per-sweep copy).
         LOADV.with(|l| sweep_with(rows, b, Some(&l.borrow())))
     } else {
@@ -359,12 +364,12 @@ mod tests {
         // bound = 0.01 * 10 = 0.1; stopping 0.1 rad/s needs 0.05 -> stops.
         let mut b = bodies(V::new(0.1, 0., 0.3));
         let mut r = rows(&[contact(10.)], |_, _| 0.01);
-        sweep(&mut r, &mut b);
+        sweep(&mut r, &mut b, &[]);
         assert!(b[1].spin.x.abs() < 1e-15 && b[1].spin.z == 0.3);
         // 1 rad/s needs 0.5 > 0.1 -> slows by exactly 2 * 0.1.
         let mut b = bodies(V::new(0., 1., 0.));
         let mut r = rows(&[contact(10.)], |_, _| 0.01);
-        sweep(&mut r, &mut b);
+        sweep(&mut r, &mut b, &[]);
         assert!((b[1].spin.y - 0.8).abs() < 1e-12);
         // No load: no row with the 0.6.5 warm bound; a zero-bound row (no
         // effect until the pair carries load) with the live bound.
