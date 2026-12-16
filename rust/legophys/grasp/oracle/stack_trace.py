@@ -46,6 +46,13 @@ class Proxy:
                 if np.linalg.norm(J) > 1e-7:
                     out.append((tuple(r["subshapes"]), round(r["signed_gap_m"] * 1e6, 1), np.round(n, 2).tolist(), np.round(J * 1e3, 3).tolist()))
             out.sort(key=lambda x: -np.linalg.norm(x[3]))
+            def sums(pair):
+                N = np.zeros(3)
+                for r in w.cached_pile_contact_geometry():
+                    if set(r["pair"]) == pair and r["solver_eligible"]:
+                        N += np.array(r.get("solver_impulse_world_ns") or [0, 0, 0])
+                return np.round(N * 1e3, 3).tolist()
+            out = [("SUM top->sup", sums({1, 2}), "SUM table-sup", sums({0, 2}))] + out
             print(f"t {t:.4f} speeds m/s {np.round(sp, 4).tolist()} z_mm {np.round(P[:, 2] * 1e3, 3).tolist()} x_mm {np.round(P[:, 0] * 1e3, 3).tolist()}"
                   f" arm {[(a, b, round(d * 1e6, 1)) for a, b, d in w.current_arm_contacts()][:6]} rows(top J mNs) {out[:5]}", flush=True)
 
