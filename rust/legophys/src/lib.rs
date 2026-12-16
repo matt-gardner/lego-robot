@@ -214,6 +214,95 @@ fn pgs_cfm() -> f64 {
     *S.get_or_init(|| std::env::var("LEGOPHYS_CFM").ok().and_then(|s| s.parse().ok()).filter(|f: &f64| *f > 0. && *f <= 1.).unwrap_or(1.))
 }
 
+fn block_eps() -> f64 {
+    // Relative diagonal regularisation of the block Delassus matrix: coplanar
+    // face rows make it singular; this picks a near-minimum-norm solution.
+    static S: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_BLOCK_EPS").ok().and_then(|s| s.parse().ok()).unwrap_or(1e-3))
+}
+
+fn block_max() -> usize {
+    static S: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_BLOCK").ok().and_then(|s| s.parse().ok()).unwrap_or(0))
+}
+
+/// DIAG LEGOPHYS_BLOCK=max_rows: direct (active-set) solve of the NORMAL
+/// subproblem of all rows, interleaved every 8 PGS sweeps; friction impulses
+/// are held fixed during it and re-solved by the following PGS sweeps.
+/// Delassus W_ij = s_i s_j n_i . (m^-1 n_j + (I^-1 (r_j x n_j)) x r_i) summed
+/// over the bodies the two rows share (s = -1 on pair[0], +1 on pair[1]).
+fn block_normal_solve(b: &mut [Body], contacts: &mut [Contact]) {
+    use rapier3d::na::{DMatrix, DVector};
+    let n = contacts.len();
+    if n == 0 {
+        return;
+    }
+    let rel = |b: &[Body], c: &Contact| c.normal.dot(&(b[c.pair[1]].speed(c.arms[1]) - b[c.pair[0]].speed(c.arms[0])));
+    let mut w = DMatrix::<f64>::zeros(n, n);
+    for i in 0..n {
+        for j in 0..n {
+            let (ci, cj) = (&contacts[i], &contacts[j]);
+            let mut v = 0.;
+            for (si, ki, ri) in [(-1., ci.pair[0], ci.arms[0]), (1., ci.pair[1], ci.arms[1])] {
+                for (sj, kj, rj) in [(-1., cj.pair[0], cj.arms[0]), (1., cj.pair[1], cj.arms[1])] {
+                    if ki != kj || b[ki].inverse_mass == 0. {
+                        continue;
+                    }
+                    let body = &b[ki];
+                    let dv = cj.normal * body.inverse_mass + (body.inverse_inertia * rj.cross(&cj.normal)).cross(&ri);
+                    v += si * sj * ci.normal.dot(&dv);
+                }
+            }
+            w[(i, j)] = v;
+        }
+    }
+    let lam0: Vec<f64> = contacts.iter().map(|c| c.normal.dot(&c.impulse)).collect();
+    // Target: u_i + bias_i >= 0 with lambda_i >= 0, complementary.
+    let u: Vec<f64> = contacts.iter().map(|c| rel(b, c) + c.bias).collect();
+    let mut active: Vec<bool> = (0..n).map(|i| lam0[i] > 0. || u[i] < 0.).collect();
+    let mut dl = vec![0.; n];
+    for _ in 0..8 {
+        let idx: Vec<usize> = (0..n).filter(|&i| active[i]).collect();
+        if idx.is_empty() {
+            break;
+        }
+        let m = idx.len();
+        let mut a = DMatrix::<f64>::zeros(m, m);
+        let mut r = DVector::<f64>::zeros(m);
+        for (p, &i) in idx.iter().enumerate() {
+            for (q, &j) in idx.iter().enumerate() {
+                a[(p, q)] = w[(i, j)];
+            }
+            a[(p, p)] += block_eps() * w[(i, i)].abs().max(1e-12);
+            r[p] = -u[i];
+        }
+        let Some(x) = a.clone().lu().solve(&r) else { return };
+        dl = vec![0.; n];
+        for (p, &i) in idx.iter().enumerate() {
+            dl[i] = x[p];
+        }
+        // Drop rows whose total normal impulse would go negative.
+        let mut changed = false;
+        for &i in &idx {
+            if lam0[i] + dl[i] < 0. {
+                active[i] = false;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    for i in 0..n {
+        let d = (lam0[i] + dl[i]).max(0.) - lam0[i];
+        if d != 0. {
+            let delta = contacts[i].normal * d;
+            contacts[i].apply(b, delta);
+            contacts[i].impulse += delta;
+        }
+    }
+}
+
 /// DIAG LEGOPHYS_PGS_INNER (default 1 = off).
 pub(crate) fn pgs_inner() -> usize {
     static S: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
@@ -334,6 +423,9 @@ fn solve_with(
         }
         #[cfg(all(test, feature="python"))]
         stage::record(stage::Event::SweepEnd{max_update_squared:residual},||());
+        if block_max() > 0 && count <= block_max() && sweep % 8 == 7 {
+            block_normal_solve(b, contacts);
+        }
         if residual <= tolerance * tolerance {
             break;
         }
