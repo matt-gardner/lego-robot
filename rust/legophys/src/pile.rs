@@ -1735,6 +1735,9 @@ fn advance_scene(
     let mut turns = vec![V::zeros(); poses.len()];
     np_::counts(contacts.len(), candidate_pairs);
     let projection_span = np_::Span::new(np_::PROJECTION);
+    if std::env::var_os("LEGOPHYS_DIAG_NO_PROJ").is_some() {
+        projections.clear();
+    }
     if !projections.is_empty() {
         let coms: Vec<_> = (0..poses.len()).map(|i| poses[i] * geometry.center(i)).collect();
         let rows: Vec<_> = projections
@@ -1771,6 +1774,17 @@ fn advance_scene(
             }
             if change < 1e-7 {
                 break;
+            }
+        }
+        if let Some(body) = std::env::var("LEGOPHYS_DIAG_PROJ_BODY").ok().and_then(|s| s.parse::<usize>().ok()) {
+            for (k, &(a, b, n, target, _, _, _, _, w)) in rows.iter().enumerate() {
+                if a == body || b == body {
+                    eprintln!("PROJ row pair ({a},{b}) n {:?} target_mm {:.6} applied_mm {:.6} w {:.3e}", n.as_slice(), target, applied[k], w);
+                }
+            }
+            if body < corrections.len() {
+                let up = corrections[body].z;
+                eprintln!("PROJ body {body} dx_mm {:?} turn {:?} com_dz_mm {:.6}", corrections[body].as_slice(), turns[body].as_slice(), up);
             }
         }
     }
