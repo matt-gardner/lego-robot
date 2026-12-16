@@ -30,9 +30,15 @@ pub(crate) const NAMES: [&str; STAGES] = [
     "arm_integrate",
     "arm_sweep",
     "arm_prep_manifolds",
+    "arm_prep_bounds",
+    "arm_prep_dynamics",
+    "arm_prep_kick",
 ];
-pub(crate) const STAGES: usize = 24;
+pub(crate) const STAGES: usize = 27;
+pub(crate) const ARM_PREP_KICK: usize = 26;
 pub(crate) const ARM_PREP_MANIFOLDS: usize = 23;
+pub(crate) const ARM_PREP_BOUNDS: usize = 24;
+pub(crate) const ARM_PREP_DYNAMICS: usize = 25;
 pub(crate) const ARM_PREPARE: usize = 18;
 pub(crate) const ARM_GLOBAL: usize = 19;
 pub(crate) const ARM_LOCAL: usize = 20;
