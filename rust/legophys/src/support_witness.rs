@@ -119,6 +119,31 @@ mod tests {
     use rapier3d::parry::query::{ContactManifold, DefaultQueryDispatcher, PersistentQueryDispatcher};
 
     #[test]
+    fn tilted_cylinder_cap_gets_rim_rows_around_its_deepest_point() {
+        // Stud-like cylinder (r 2.4, half height 0.85) tilted 6 deg over a
+        // slab, lowest rim point 10 um into it: the rim support point and its
+        // in-band neighbours must be rows (s1021 projection pump).
+        let slab = SharedShape::cuboid(50., 5., 50.);
+        let cyl = SharedShape::cylinder(0.85, 2.4);
+        let tilt = 6f32.to_radians();
+        let low = 0.85 * tilt.cos() + 2.4 * tilt.sin();
+        let rel = Isometry3::new(Vector3::new(0., 5. + low - 0.010, 0.), Vector3::new(0., 0., tilt));
+        let mut ms: Vec<ContactManifold<(), ()>> = Vec::new();
+        DefaultQueryDispatcher.contact_manifolds(&rel, &*slab, &*cyl, 0.05, &mut ms, &mut None).unwrap();
+        support(&slab, &cyl, &rel, 0.05, &mut ms);
+        let pts: Vec<_> = ms.iter().flat_map(|m| m.points.iter()).collect();
+        let deepest = pts.iter().map(|p| p.dist).fold(f32::INFINITY, f32::min);
+        assert!((deepest + 0.010).abs() < 1e-3, "deepest {deepest}");
+        // neighbours within the 50 um band on the low side, beyond the support
+        let near = pts.iter().filter(|p| p.dist < 0.04).count();
+        assert!(near >= 3, "{:?}", pts.iter().map(|p| (p.local_p2, p.dist)).collect::<Vec<_>>());
+        for p in &pts {
+            let q = rel * p.local_p2;
+            assert!((q.y - 5. - p.dist).abs() < 2e-3, "{} vs {}", q.y - 5., p.dist);
+        }
+    }
+
+    #[test]
     fn tilted_tile_sunk_into_slab_gets_far_edge_support() {
         // 8x3.2x8 tile tilted 0.02 rad, one edge 0.5 mm into a slab top: the
         // whole near side (and the far side, 0.16 mm higher) must be supported.
