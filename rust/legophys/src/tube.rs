@@ -72,7 +72,9 @@ pub(crate) fn invalid_axis(
 /// -4.46 mm with n=(-0.24,0,-0.97); the one-shot contact query gives
 /// -3e-7 mm and +-1 um pose changes give 0.001 mm). Rebuilding the pair from
 /// scratch reproduces it, so a manifold that fails the separating-axis bound
-/// is replaced by the exact one-shot leaf contact. Off: LEGOPHYS_NO_CYL_BOX_REPAIR=1.
+/// is replaced by the exact one-shot leaf contact. The same repair covers
+/// box/hull leaves whose depth exceeds the exact f64 SAT depth (cold_static).
+/// Off (both): LEGOPHYS_NO_CYL_BOX_REPAIR=1 (alias LEGOPHYS_NO_INVALID_MANIFOLD_REPAIR=1).
 pub(crate) fn repair_invalid(
     first: &SharedShape,
     second: &SharedShape,
@@ -80,7 +82,11 @@ pub(crate) fn repair_invalid(
     rows: &mut [rapier3d::parry::query::ContactManifold<(), super::V>],
 ) {
     static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *OFF.get_or_init(|| std::env::var_os("LEGOPHYS_NO_CYL_BOX_REPAIR").is_some_and(|v| v != "0")) {
+    if *OFF.get_or_init(|| {
+        ["LEGOPHYS_NO_CYL_BOX_REPAIR", "LEGOPHYS_NO_INVALID_MANIFOLD_REPAIR"]
+            .iter()
+            .any(|k| std::env::var_os(k).is_some_and(|v| v != "0"))
+    }) {
         return;
     }
     for m in rows.iter_mut() {
@@ -131,7 +137,18 @@ fn invalid_manifold(
         } else if let (Some(c), Some(s)) = (b.as_cylinder(), a.as_cuboid()) {
             (c, s, local.inverse())
         } else {
-            return false;
+            // Box/hull leaves: the depth cannot exceed the exact f64 SAT depth
+            // (cold_static). parry's polyhedron-cuboid SAT at exact touch returned
+            // the 400 mm table's far y = -400 face at -616.7 mm for an SO-101 jaw
+            // hull grazing the top (SAT 6e-6 mm), and the arm repair jumped the
+            // gripper 0.9 rad. Leaves cold_static does not cover are not judged.
+            let rel = local.cast::<f64>();
+            let exact = crate::cold_static::depth(a, b, &rel).or_else(|_| crate::cold_static::depth(b, a, &rel.inverse()));
+            return match exact {
+                Ok(Some(d)) => f64::from(depth) > d + 0.001,
+                Ok(None) => true,
+                Err(()) => false,
+            };
         };
         let rot = pose.rotation;
         let y = Vector3::y();
