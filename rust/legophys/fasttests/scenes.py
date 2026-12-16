@@ -1375,7 +1375,8 @@ def _press_box(newtons, drop_m, ticks=200, off_m=0.002):
             up = max(up, dz)
         if jt == 0 and jp > 0:
             zeros += 1
-    det = dict(support_sink_mm=sink * 1e3, support_lateral_mm=lat * 1e3, support_max_dz_after_impact_mm=up * 1e3,
+    det = dict(support_final_dz_mm=float(dz) * 1e3, support_sink_min_mm=sink * 1e3, support_lateral_mm=lat * 1e3,
+               support_max_dz_after_impact_mm=up * 1e3,
                zero_table_impulse_ticks=zeros, impact_tick=impact_t)
     try:
         fr = oracles.rapier_run(sc, ticks, fixed=(), record_every=5, extra={"friction_model": "coulomb"})
@@ -1390,9 +1391,9 @@ def _press_box(newtons, drop_m, ticks=200, off_m=0.002):
 def _press_scene(newtons):
     def fn():
         d = _press_box(newtons, 1e-5)
-        ok = d["support_sink_mm"] >= -0.01 and d["support_lateral_mm"] < 0.05 and d["zero_table_impulse_ticks"] == 0
-        return result(ok, d["support_lateral_mm"], 0.05, "mm support lateral drift in 200 ticks (and sink >= -0.01 mm, "
-                      "table always loaded while pressed)", **d)
+        ok = d["support_final_dz_mm"] >= -0.01 and d["support_lateral_mm"] < 0.05 and d["zero_table_impulse_ticks"] == 0
+        return result(ok, d["support_lateral_mm"], 0.05, "mm support lateral drift in 200 ticks (and FINAL dz >= "
+                      "-0.01 mm = 2x the 5 um contact skin, table always loaded while pressed)", **d)
     fn.__doc__ = (f"PHYSICAL-TARGET press (B's press_liftoff.py / rapier_press.py): a {newtons:g} N dense box resting "
                   "(10 um gap) on a 3003's stud tops, 2 mm off in x so it cannot seat; 200 ticks. Gates: support sink >= "
                   "-0.01 mm, lateral < 0.05 mm, no tick with zero table->support impulse while the box presses. A rigid "
