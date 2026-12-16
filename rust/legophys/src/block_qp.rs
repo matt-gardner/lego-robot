@@ -58,8 +58,8 @@ thread_local! { static FALLBACKS: std::cell::Cell<u64> = const { std::cell::Cell
 /// Totals line for LEGOPHYS_BLOCK_STATS (printed every 1000 solves and by callers).
 fn report(s: &Stats) {
     eprintln!(
-        "BLOCKQPSTATS solves {} mean_iters {:.2} max_iters {} capped_applied {} capped_skipped {} infeasible {} nonfinite {} mass_not_spd {} dense_fallbacks {} nnls_s {:.3} total_s {:.3}",
-        s.solves, s.iters as f64 / s.solves.max(1) as f64, s.max_iters, s.capped_applied, s.capped_skipped, s.infeasible, s.nonfinite, s.mass_not_spd, FALLBACKS.with(|c| c.get()), s.nnls_s, s.total_s
+        "BLOCKQPSTATS solves {} mean_iters {:.2} max_iters {} capped_applied {} capped_skipped {} infeasible {} nonfinite {} mass_not_spd {} dense_fallbacks {} nnls_s {:.3} stage2_s {:.3} total_s {:.3}",
+        s.solves, s.iters as f64 / s.solves.max(1) as f64, s.max_iters, s.capped_applied, s.capped_skipped, s.infeasible, s.nonfinite, s.mass_not_spd, FALLBACKS.with(|c| c.get()), s.nnls_s, S2T.with(|c| c.get()), s.total_s
     );
 }
 
@@ -251,6 +251,7 @@ impl FactorOld {
 }
 
 thread_local! {
+    static S2T: std::cell::Cell<f64> = const { std::cell::Cell::new(0.) };
     static TRIP: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static KKT: std::cell::RefCell<(u64, u64)> = const { std::cell::RefCell::new((0, 0)) };
     static EQ: std::cell::RefCell<(u64, u64, u64, f64, f64)> = const { std::cell::RefCell::new((0, 0, 0, 0., 0.)) };
@@ -296,6 +297,8 @@ fn canonical(jrow: &DMatrix<f64>, kfull: &DMatrix<f64>, h: &DVector<f64>, lam_st
     let l0 = DVector::<f64>::from_fn(act.len(), |r, _| if old { lam_old[act[r]].max(0.) } else { 0. });
     let c = g.transpose() * &la;
     let cn = c.norm().max(1e-300);
+    // Roundoff scale of G^T lambda: max row norm of G.
+    let gabs = (0..g.nrows()).map(|r| g.row(r).norm()).fold(0f64, f64::max);
     let resid = |mu: &DVector<f64>| -> (DVector<f64>, DVector<f64>) {
         let lam = (&l0 + &g * mu).map(|x| x.max(0.));
         let f = g.transpose() * &lam - &c;
@@ -311,18 +314,19 @@ fn canonical(jrow: &DMatrix<f64>, kfull: &DMatrix<f64>, h: &DVector<f64>, lam_st
     let mut it = 0;
     while it < 100 {
         it += 1;
-        if f.norm() <= 1e-8 * cn {
+        if f.norm() <= (1e-8 * cn).max(1e-12 * gabs * lam.norm()) {
             ok = true;
             break;
         }
-        let mut jac = DMatrix::<f64>::zeros(dim, dim);
-        for (r, x) in lam.iter().enumerate() {
-            if *x > 0. {
-                let row = g.row(r);
-                jac += row.transpose() * row;
-            }
-        }
-        let Ok(step) = jac.svd(true, true).solve(&(-&f), 1e-12) else { break };
+        let pos: Vec<usize> = (0..lam.len()).filter(|&r| lam[r] > 0.).collect();
+        let gp = DMatrix::<f64>::from_fn(pos.len(), dim, |r, c| g[(pos[r], c)]);
+        let mut jac = gp.transpose() * &gp;
+        let tr = jac.trace().max(1e-300);
+        for d in 0..dim { jac[(d, d)] += 1e-13 * tr; }
+        let step = match jac.clone().cholesky() {
+            Some(ch) => ch.solve(&(-&f)),
+            None => { let Ok(s) = jac.svd(true, true).solve(&(-&f), 1e-12) else { break }; s }
+        };
         let phi = |l: &DVector<f64>, m_: &DVector<f64>| 0.5 * l.norm_squared() - c.dot(m_);
         let (p0, mut t) = (phi(&lam, &mu), 1.);
         let slope = f.dot(&step);
@@ -890,7 +894,9 @@ pub(crate) fn solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], stats: 
         }
     }
     let lam = &z / denom;
+    let t_s2 = std::time::Instant::now();
     let lam = if stage2_on() && denom.is_finite() && denom > 1e-12 { canonical(&jrow, kfull, &h, &lam, &lam0) } else { lam };
+    S2T.with(|c| c.set(c.get() + t_s2.elapsed().as_secs_f64()));
     let ok_denom = denom.is_finite() && denom > 1e-12;
     let finite = lam.iter().all(|x| x.is_finite());
     // Primal feasibility of the (possibly capped) iterate.
