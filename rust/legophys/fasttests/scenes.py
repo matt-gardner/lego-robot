@@ -1331,6 +1331,28 @@ def _stack_place(fx_name, stop_on_contact=False):
                   place_correction_captured_mm=fx.get("place_correction_mm"))
 
 
+@scene("stress_d1_repair_owner_arm_3003_19729", ["arm", "pile", "invariant", "stress"])
+def _():
+    """D1 vs robot repair loop (stress-robust d1-repair-owner). pile_pick_top_ramped's spawn puts 19729p06 5.6 mm
+    into a 3003 (fixture parts 0 and 5, arm world, open-gripper control). The post-integration repair loop pushed
+    the interlocked pair along its single deepest normal, against D1's pair-level exit, every pass: overlap held
+    at 1.4-1.8 mm for 300 ticks (LEGOPHYS_D1_REPAIR_SHARED=1). Fixed: repair defers D1-interlocked pairs to D1
+    -> 0 by tick 100. Gate: max cold overlap over ticks 200..300 <= 0.1 mm."""
+    import legophys
+    fx = json.load(open(os.path.join(HERE, "fixtures", "pile_pick_top_ramped.json")))
+    w = legophys.World.from_compiled(fx["compiled"]["xml"], fx["compiled"]["description"])
+    for i in (0, 5):
+        p = fx["parts"][i]
+        w.add_catalog_part(json.dumps(p["manifest"]), p["xyz"], p["wxyz"])
+    w.control(list(map(float, fx["schedule"][0][0])))
+    worst = 0.0
+    for t in range(30):
+        w.step(10)
+        if t >= 19:
+            worst = max([worst] + [-g for _a, _b, g in w.current_contacts()])
+    return result(worst * 1e3 <= 0.1, worst * 1e3, 0.1, "mm max cold overlap, ticks 200-300")
+
+
 @scene("pile_pick_top_ramped", ["arm", "grasp", "pile", "analytic", "slow", "report_only", "release"])
 def _():
     """RAMPED PILE PICK (perf/arm helper's arm_regression pile_pick_top with --lift-s 2, servo-main 131b676;
