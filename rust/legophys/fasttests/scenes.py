@@ -778,6 +778,8 @@ AUTHORITY_OVERRIDES = {
     "c80b4_s618_2422_creep": "Coulomb-PHYSICAL (oracle annulus faceting damps it: Rapier 0.009/0.006/0.29/0.60 mm at 52/100/196/392 segments; legophys 1.72)",
     "c80b4_s637_3497_u9386_overlap": "report-only: end-state wedge, Rapier also keeps it at 1.63 mm (formation variant gates)",
     "b700_s713_3187_tube_flip_creep": "rapier-held (Rapier Coulomb 0.169 mm)",
+    "c80b4_s606_3068bpz2_creep": "rapier-held (Rapier Coulomb 0.11 mm)",
+    "c80b4_s614_6565_creep": "rapier-held (Rapier Coulomb 0.598 mm)",
     "v26_s536_2431pt6_tube_dropout_creep": "rapier-held (Rapier 0.03 mm)",
     "hard068_v22s225_1126pt0_formation": "GATE, invariant (overlap bound): wedge must not FORM (needs set_velocities)",
     "hard068_v22s225_1126pt0_wedged": "report-only TARGET: depenetrate an existing 1.5 mm thin-rib wedge",
