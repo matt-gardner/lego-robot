@@ -254,6 +254,21 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
                     }
                 }
             }
+            // Hull partners (s14_b27: 3068bpx6 short tube vs 0904 hull) take the same
+            // exact exit via hull ∩ end-slab vertices. Off: LEGOPHYS_NO_ANNULUS_EXIT_HULL.
+            if let Some(h)=other.as_convex_polyhedron().filter(|_|!crate::env_flag!("LEGOPHYS_NO_ANNULUS_EXIT_HULL")) {
+                if !contacts.is_empty() && contacts.iter().all(|c|c.normal1.y.abs()<0.1) && contacts.iter().any(|c|c.dist<0.) {
+                    let n=*contacts[0].normal1;
+                    if let Some((d,e))=t.annulus_exit_min_hull(pose,h,&[n,-n,Vector3::y(),-Vector3::y()]) {
+                        let nd=rapier3d::na::Unit::new_normalize(d);
+                        for k in contacts.iter_mut() {
+                            let p1=k.point1;
+                            let p2=pose.inverse_transform_point(&(p1 - *nd*e));
+                            *k=Contact::new(p1,p2,nd,rapier3d::na::Unit::new_normalize(pose.rotation.inverse()* -*nd),-e);
+                        }
+                    }
+                }
+            }
         }
     }
     contacts
@@ -475,24 +490,31 @@ impl Tube {
     /// in the tube frame, axis y) with the annulus solid: the box meets the finite
     /// outer cylinder AND its part inside the end slab is not wholly inside the bore.
     fn box_meets_annulus(&self, box_pose: &Isometry3<f32>, half: Vector3<f32>) -> bool {
-        use rapier3d::parry::shape::Cuboid;
+        let corners: Vec<Point3<f32>> = (0..8).map(|k| Point3::new(
+            if k & 1 == 0 { -half.x } else { half.x }, if k & 2 == 0 { -half.y } else { half.y }, if k & 4 == 0 { -half.z } else { half.z })).collect();
+        let mut edges = Vec::new();
+        for a in 0..8u32 { for bit in [1u32, 2, 4] { if a & bit == 0 { edges.push((a, a | bit)); } } }
+        self.poly_meets_annulus(box_pose, &rapier3d::parry::shape::Cuboid::new(half), &corners, &edges)
+    }
+
+    /// The same exact test for any convex polytope given by local vertices and edges
+    /// (box, convex hull): its intersection with the end slab is the convex polytope
+    /// whose vertices are the in-slab vertices plus edge ∩ end-plane crossings, and it
+    /// lies inside the (convex) bore iff all those vertices do.
+    fn poly_meets_annulus(&self, pose: &Isometry3<f32>, shape: &dyn rapier3d::parry::shape::Shape,
+                          local: &[Point3<f32>], edges: &[(u32, u32)]) -> bool {
         let cyl = self.outer;
-        if !rapier3d::parry::query::intersection_test(&Isometry3::identity(), &cyl, box_pose, &Cuboid::new(half)).unwrap_or(true) {
+        if !rapier3d::parry::query::intersection_test(&Isometry3::identity(), &cyl, pose, shape).unwrap_or(true) {
             return false;
         }
         let h = cyl.half_height;
-        let corners: Vec<Point3<f32>> = (0..8).map(|k| box_pose * Point3::new(
-            if k & 1 == 0 { -half.x } else { half.x }, if k & 2 == 0 { -half.y } else { half.y }, if k & 4 == 0 { -half.z } else { half.z })).collect();
+        let corners: Vec<Point3<f32>> = local.iter().map(|p| pose * p).collect();
         let mut verts: Vec<Point3<f32>> = corners.iter().copied().filter(|p| p.y.abs() <= h).collect();
-        for a in 0..8 {
-            for bit in [1usize, 2, 4] {
-                let b = a | bit;
-                if b == a { continue; }
-                let (p, q) = (corners[a], corners[b]);
-                for y in [-h, h] {
-                    if (p.y - y) * (q.y - y) < 0. {
-                        verts.push(p + (q - p) * ((y - p.y) / (q.y - p.y)));
-                    }
+        for &(a, b) in edges {
+            let (p, q) = (corners[a as usize], corners[b as usize]);
+            for y in [-h, h] {
+                if (p.y - y) * (q.y - y) < 0. {
+                    verts.push(p + (q - p) * ((y - p.y) / (q.y - p.y)));
                 }
             }
         }
@@ -501,6 +523,52 @@ impl Tube {
         }
         let bore = self.bore as f32;
         !verts.iter().all(|p| p.x.hypot(p.z) < bore)
+    }
+
+    /// Hull analogue of `annulus_exit_min` (exact hull ∩ slab vertices).
+    pub(crate) fn annulus_exit_min_hull(&self, pose: &Isometry3<f32>, hull: &rapier3d::parry::shape::ConvexPolyhedron,
+                                        dirs: &[Vector3<f32>]) -> Option<(Vector3<f32>, f32)> {
+        let local = hull.points();
+        let edges: Vec<(u32, u32)> = hull.edges().iter().map(|e| (e.vertices[0], e.vertices[1])).collect();
+        let reach = local.iter().map(|p| p.coords.norm()).fold(0f32, f32::max);
+        let meets = |p: &Isometry3<f32>| self.poly_meets_annulus(p, hull, local, &edges);
+        self.exit_min_by(pose, reach, &meets, dirs)
+    }
+
+    fn exit_min_by(&self, pose: &Isometry3<f32>, reach: f32, meets: &dyn Fn(&Isometry3<f32>) -> bool,
+                   dirs: &[Vector3<f32>]) -> Option<(Vector3<f32>, f32)> {
+        let mut best: Option<(Vector3<f32>, f32)> = None;
+        for &d in dirs {
+            let d = d.normalize();
+            if let Some(e) = self.exit_by(pose, reach, meets, d) {
+                if best.is_none_or(|b| e < b.1) { best = Some((d, e)); }
+            }
+        }
+        best
+    }
+
+    fn exit_by(&self, pose: &Isometry3<f32>, reach: f32, meets: &dyn Fn(&Isometry3<f32>) -> bool, d: Vector3<f32>) -> Option<f32> {
+        let at = |t: f32| Isometry3::from_parts((pose.translation.vector + d * t).into(), pose.rotation);
+        if !meets(pose) {
+            return None;
+        }
+        let l = pose.translation.vector.norm() + reach + self.outer.radius + self.outer.half_height + 1.;
+        let n = 512;
+        let mut lo = 0.;
+        for k in 1..=n {
+            let t = l * k as f32 / n as f32;
+            if !meets(&at(t)) {
+                let mut hi = t;
+                for _ in 0..40 {
+                    let m = 0.5 * (lo + hi);
+                    if meets(&at(m)) { lo = m } else { hi = m }
+                    if hi - lo < 1e-6 { break; }
+                }
+                return Some(hi);
+            }
+            lo = t;
+        }
+        None
     }
 
     /// Smallest translation along unit `d` (tube frame) that separates the box from
@@ -1369,6 +1437,32 @@ fn tilted_bore_and_outer_contacts() {
         pose.translation.vector.x = 3.3;
         let outer = tube.tilted(&pose, shape, 0.).unwrap();
         assert!(outer.normal1.x > 0.9 && outer.dist < -0.05, "{outer:?}");
+    }
+}
+
+#[test]
+fn annulus_exit_hull_matches_box() {
+    // A convex hull of a box's corners must give the box's exact exit, and a
+    // non-box hull (wedge) must give an exit at which it no longer meets the annulus.
+    let tube = Tube { outer: Cylinder::new(0.8, 2.4), bore: 1.6 };
+    let half = Vector3::new(1.0f32, 2.0, 3.0);
+    let mut v = Vec::new();
+    for x in [-1f32, 1.] { for y in [-1f32, 1.] { for z in [-1f32, 1.] { v.push(Point3::new(x * half.x, y * half.y, z * half.z)); } } }
+    let hull = SharedShape::convex_hull(&v).unwrap();
+    let hull = hull.as_convex_polyhedron().unwrap();
+    let dirs = [Vector3::x(), -Vector3::x(), Vector3::y(), -Vector3::y()];
+    for (x, rot) in [(2.8f32, 0f32), (1.9, 0.1), (3.2, -0.3), (2.2, 0.7)] {
+        let pose = Isometry3::new(Vector3::new(x, 0.3, 0.2), Vector3::new(0.05, rot, 0.02));
+        let b = tube.annulus_exit_min(&pose, half, &dirs);
+        let h = tube.annulus_exit_min_hull(&pose, hull, &dirs);
+        match (b, h) {
+            (Some((db, eb)), Some((dh, eh))) => {
+                assert!((eb - eh).abs() < 1e-4, "x {x}: box {eb} hull {eh}");
+                assert!((db - dh).norm() < 1e-6);
+            }
+            (None, None) => {}
+            o => panic!("x {x}: {o:?}"),
+        }
     }
 }
 
