@@ -1430,6 +1430,20 @@ SCENES["c80_s671_925_cylinder_dropout"] = (_v26_pile_scene(
     ("solver", "rapier", "creep", "slow"))
 
 
+@scene("drop_rebound_corner_on_brick", ["impact", "report_only"])
+def _():
+    """REPORT (limits not agreed): 3008 and 3245a dropped corner-first from 0.2 and 0.45 m onto a resting 3001,
+    4 mm off-centre. Metric: worst post-impact translational energy ratio (peak translational KE in 0.15 s after
+    impact / KE at impact). Lego-scale Rapier Coulomb: 0.04-0.12 (worst 0.12); 0.6.9 and 0.6.10 4b480c1: 0.27-0.37.
+    Peak horizontal speeds are up to 1.6x Rapier (3245a 0.45 m: 0.87 vs 0.55 m/s). Table drops do NOT show the
+    excess (legophys rebounds less than Rapier there). See drop_rebound.py for the full matrix."""
+    import drop_rebound as d
+    rows = [d.run_legophys(p, h, "corner", "3001") for p in ("3008", "3245a") for h in (0.2, 0.45)]
+    worst = max(r["trans_ratio"] for r in rows if r)
+    return result(worst <= 0.24, worst, 0.24, "worst translational energy ratio (Rapier Coulomb worst 0.12, 2x = 0.24)",
+                  per_case=rows, rapier_coulomb_worst=0.12)
+
+
 @scene("s401_mid_cut_24299p01", ["solver", "extracted", "rapier", "triage"])
 def _():
     """Root-cause triage SOLVER case, minimal: v11 s401 at tick 12000 (0.6.7 snapshot, exported portable with
