@@ -187,6 +187,16 @@ std::thread_local! {
     pub(crate) static TBIAS: std::cell::RefCell<Vec<V>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+pub(crate) fn squeeze_cfm() -> bool {
+    std::env::var_os("LEGOPHYS_CFM_SQUEEZE").is_some()
+}
+
+std::thread_local! {
+    /// DIAG LEGOPHYS_CFM_SQUEEZE: rows that get CFM (detected squeeze sets),
+    /// set by the pile substep path; empty = all rows (plain LEGOPHYS_CFM).
+    pub(crate) static CFM_ROWS: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 pub(crate) fn pgs_cfm_active() -> bool {
     std::env::var_os("LEGOPHYS_CFM").is_some() && std::env::var_os("LEGOPHYS_CFM_NOSTAB").is_none()
 }
@@ -269,6 +279,10 @@ fn solve_with(
     let outer = if inner > 1 { limit.div_ceil(inner) } else { limit };
     let tbias: Vec<V> = TBIAS.with(|t| std::mem::take(&mut *t.borrow_mut()));
     let tbias = if tbias.len() == count { tbias } else { Vec::new() };
+    let cfm_rows: Vec<bool> = CFM_ROWS.with(|t| std::mem::take(&mut *t.borrow_mut()));
+    let cfm_rows = if cfm_rows.len() == count { cfm_rows } else { Vec::new() };
+    // Squeeze-only CFM: with LEGOPHYS_CFM_SQUEEZE but no flagged rows, no CFM.
+    let cfm = if squeeze_cfm() && !cfm_rows.iter().any(|&f| f) { 1. } else { cfm };
     for sweep in 0..outer {
         #[cfg(all(test, feature="python"))]
         stage::record(stage::Event::SweepBegin,||());
@@ -291,7 +305,7 @@ fn solve_with(
             let load = if sor == 1. { raw.max(0.) } else { (old + sor * (raw - old)).max(0.) };
             // DIAG LEGOPHYS_CFM=f: Rapier soft-contact regularisation of the
             // normal row, new = f * (old - m dvel) (f = 1 / (1 + cfm_coeff)).
-            let load = if cfm < 1. { (cfm * raw).max(0.) } else { load };
+            let load = if cfm < 1. && (cfm_rows.is_empty() || cfm_rows[i]) { (cfm * raw).max(0.) } else { load };
             let slip = v + k * n * (load - old);
             // Rapier tangent rhs: target tangential velocity cancels the
             // witness points' tangential drift this step.

@@ -1405,6 +1405,69 @@ fn tangent_bias_on() -> bool {
     *S.get_or_init(|| std::env::var_os("LEGOPHYS_TANGENT_BIAS").is_some())
 }
 
+fn shock_sweeps() -> Option<usize> {
+    static S: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_SHOCK").ok().and_then(|s| s.parse().ok()).filter(|&n: &usize| n > 0))
+}
+
+/// DIAG LEGOPHYS_SHOCK=n: shock propagation (Guendelman et al. 2003) after the
+/// regular solve. Bodies get support levels by BFS from the table (body 0)
+/// over touching rows (gap <= 5 um). Level by level, bottom-up, rows between
+/// level L-1 and L are re-solved n sweeps with the lower body frozen (infinite
+/// mass), so a heavy load from above cannot drive a supported body down.
+fn shock_pass(bodies: &mut [Body], contacts: &mut [Contact], gaps: &[f64], sweeps: usize) {
+    let n = bodies.len();
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (c, g) in contacts.iter().zip(gaps) {
+        if *g <= 0.005 {
+            let [a, b] = c.pair;
+            adj[a].push(b);
+            adj[b].push(a);
+        }
+    }
+    let mut level = vec![usize::MAX; n];
+    level[0] = 0;
+    let mut queue = std::collections::VecDeque::from([0usize]);
+    while let Some(u) = queue.pop_front() {
+        for &v in &adj[u] {
+            if level[v] == usize::MAX {
+                level[v] = level[u] + 1;
+                queue.push_back(v);
+            }
+        }
+    }
+    let max_level = level.iter().filter(|&&l| l != usize::MAX).max().copied().unwrap_or(0);
+    for l in 1..=max_level {
+        let rows: Vec<usize> = (0..contacts.len())
+            .filter(|&i| {
+                let [a, b] = contacts[i].pair;
+                gaps[i] <= 0.005 && level[a] != level[b] && level[a].max(level[b]) == l && level[a].min(level[b]) == l - 1
+            })
+            .collect();
+        if rows.is_empty() {
+            continue;
+        }
+        let mut frozen: Vec<(usize, f64, M)> = Vec::new();
+        for b in 0..n {
+            if level[b] == l - 1 && bodies[b].inverse_mass > 0. {
+                frozen.push((b, bodies[b].inverse_mass, bodies[b].inverse_inertia));
+                bodies[b].inverse_mass = 0.;
+                bodies[b].inverse_inertia = M::zeros();
+            }
+        }
+        let mut local: Vec<Contact> = rows.iter().map(|&i| contacts[i].clone()).collect();
+        // Continue from the regular solve's impulses (already applied).
+        solve_with(bodies, &mut local, sweeps, 1e-9, false, |_| 0.);
+        for (k, &i) in rows.iter().enumerate() {
+            contacts[i].impulse = local[k].impulse;
+        }
+        for (b, im, ii) in frozen {
+            bodies[b].inverse_mass = im;
+            bodies[b].inverse_inertia = ii;
+        }
+    }
+}
+
 fn pinch_on() -> bool {
     static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *S.get_or_init(|| std::env::var_os("LEGOPHYS_PINCH").is_some())
@@ -1879,6 +1942,28 @@ fn advance_scene(
             // s1005: bar 30374 rolled off the table at ~230 mm/s).
             let base_friction: Vec<f64> = contacts.iter().map(|c| c.friction).collect();
             let mut tb = vec![V::zeros(); contacts.len()];
+            // LEGOPHYS_CFM_SQUEEZE: squeeze sets = touching rows (gap <= 5 um)
+            // of one body pair whose normals oppose another such row of the
+            // same pair (a slot / two-sided fit). Only these get CFM.
+            let squeeze_rows: Vec<bool> = if crate::squeeze_cfm() {
+                let mut by_pair: std::collections::HashMap<[usize; 2], Vec<usize>> = Default::default();
+                for (i, (c, g)) in contacts.iter().zip(&gaps).enumerate() {
+                    if *g <= 0.005 {
+                        by_pair.entry(c.pair).or_default().push(i);
+                    }
+                }
+                let mut f = vec![false; contacts.len()];
+                for rows in by_pair.values() {
+                    for &i in rows {
+                        if rows.iter().any(|&j| contacts[i].normal.dot(&contacts[j].normal) < -0.5) {
+                            f[i] = true;
+                        }
+                    }
+                }
+                f
+            } else {
+                Vec::new()
+            };
             let rolling_base = if geometry.parts.is_empty() {
                 Vec::new()
             } else {
@@ -1942,10 +2027,16 @@ fn advance_scene(
                 if tangent_bias_on() {
                     crate::TBIAS.with(|t| *t.borrow_mut() = tb.clone());
                 }
+                if !squeeze_rows.is_empty() {
+                    crate::CFM_ROWS.with(|t| *t.borrow_mut() = squeeze_rows.clone());
+                }
                 if rolling.is_empty() {
                     solve(bodies, &mut contacts, per, 1e-6);
                 } else {
                     solve_with(bodies, &mut contacts, per, 1e-6, true, |b| crate::rolling::sweep(&mut rolling, b));
+                }
+                if let Some(sweeps) = shock_sweeps() {
+                    shock_pass(bodies, &mut contacts, &gaps, sweeps);
                 }
                 for (t, c) in total.iter_mut().zip(&contacts) {
                     *t += c.impulse;
