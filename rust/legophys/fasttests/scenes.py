@@ -1225,7 +1225,7 @@ def _():
     (= max(0.1, 2 x MuJoCo 0.0014-0.0071 mm), perf helper's mj_stack_ref.py on the exact held-brick path) AND the top
     3003 rests on it: rel z within 0.5 mm of 9.6 (seated) or 11.2 (resting on the studs, same in both engines),
     xy offset <= 2 mm, tilt <= 1 deg. Perf helper: A 0.042, servo-main 0.044 mm."""
-    return _stack_place("stack_place_3003.json")
+    return _stack_place("stack_place_3003_press.json", stop_on_contact=True)
 
 
 @scene("stack_place_3003_on_3003_press", ["arm", "place", "stack", "stress"])
@@ -1236,7 +1236,12 @@ def _():
     return _stack_place("stack_place_3003_press.json")
 
 
-def _stack_place(fx_name):
+def _stack_place(fx_name, stop_on_contact=False):
+    """Replay a captured stack-place schedule. stop_on_contact=True ports grasp_stress.py @26aa49d run() 215-232:
+    after each place-descent waypoint segment, stop if held<->support current contact gap <= 1e-5 m, command the
+    measured pose (joints[:5], gripper closed), hold 0.5 s, then release (open over 1 s) and retract. The descent
+    waypoints come from the --place-press capture (which never stops): segments between the pre-place 1000-tick
+    pause and the 1000-tick hold before release."""
     import legophys
     fx = json.load(open(os.path.join(HERE, "fixtures", fx_name)))
     w = legophys.World.from_compiled(fx["compiled"]["xml"], fx["compiled"]["description"])
@@ -1244,21 +1249,42 @@ def _stack_place(fx_name):
     top, sup = ids
     s0 = np.asarray(fx["parts"][1]["xyz"])
     drift = 0.0
-    for g, ticks in fx["schedule"]:
+    sch = fx["schedule"]
+    rel_idx = next(i for i in range(len(sch) - 1, 0, -1) if sch[i][0][5] < -0.17)   # last closed-gripper segment
+    hold_i = rel_idx                                                                 # 1000-tick hold
+    pause_i = max(i for i in range(hold_i) if sch[i][1] >= 1000)                      # pre-place pause
+    stop_at = None
+
+    def run(g, ticks):
+        nonlocal drift
         w.control(list(map(float, g)))
         for _k in range(0, ticks, 20):
             w.step(min(20, ticks - _k))
             drift = max(drift, float(np.linalg.norm(np.asarray(w.poses()[sup][:3]) - s0)))
+    for i, (g, ticks) in enumerate(sch):
+        if stop_on_contact and stop_at is not None and i <= hold_i:
+            continue
+        if stop_on_contact and stop_at is not None and i == hold_i + 1:
+            g = list(stop_pose[:5]) + [g[5]]                                           # release at the stop pose
+        run(g, ticks)
+        if stop_on_contact and stop_at is None and pause_i < i < hold_i:
+            if any({a, b} == {top + 1, sup + 1} and gap <= 1e-5 for a, b, gap in w.current_contacts()):
+                stop_at = i
+                stop_pose = list(w.joints()[:5]) + [g[5]]
+                run(stop_pose, sch[hold_i][1])
     P = np.asarray(w.poses())
+    final_xy = float(np.linalg.norm(P[sup][:2] - s0[:2]))     # harness metric: final support xy displacement
     Rs = quat_rot(P[sup][3:])
     rel = Rs.T @ (P[top][:3] - P[sup][:3])
     zt, zs = quat_rot(P[top][3:])[:, 2], Rs[:, 2]
     tilt = math.degrees(math.acos(min(1.0, abs(float(zt @ zs)))))     # z-axis tilt; yaw is free
     seated = bool(min(abs(rel[2] - 0.0096), abs(rel[2] - 0.0112)) <= 5e-4
                   and float(np.hypot(rel[0], rel[1])) <= 2e-3 and tilt <= 1.0)
-    return result(drift * 1e3 <= 0.1 and seated, drift * 1e3, 0.1,
-                  "mm max support displacement (and top seated on support, tilt <= 1 deg)",
-                  rel_xyz_mm=(rel * 1e3).round(3).tolist(), tilt_deg=tilt, top_seated=seated)
+    return result(final_xy * 1e3 <= 0.1 and seated, final_xy * 1e3, 0.1,
+                  "mm final support xy displacement (grasp_stress support_drift_mm; and top seated on support)",
+                  max_3d_transient_mm=drift * 1e3,
+                  rel_xyz_mm=(rel * 1e3).round(3).tolist(), tilt_deg=tilt, top_seated=seated,
+                  stopped_at_segment=stop_at, stop_time_s=None if stop_at is None else round(w.time, 3))
 
 
 @scene("pile_pick_top_ramped", ["arm", "grasp", "pile", "analytic", "slow"])
