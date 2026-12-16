@@ -1390,6 +1390,11 @@ fn pinch_rows(contacts: &[Contact], gaps: &[f64]) -> Vec<bool> {
     p
 }
 
+fn unified_fade() -> f64 {
+    static S: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_UNIFIED_FADE").ok().and_then(|s| s.parse().ok()).filter(|&f: &f64| f > 0.).unwrap_or(0.01))
+}
+
 fn pinch_on() -> bool {
     static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *S.get_or_init(|| std::env::var_os("LEGOPHYS_PINCH").is_some())
@@ -1623,10 +1628,29 @@ fn advance_scene(
             let p = poses[c.pair[0]] * geometry.center(c.pair[0]) + c.arms[0];
             (c.pair[0] != 0, p.z)
         };
+        if crate::pgs_inner() > 1 {
+            // DIAG LEGOPHYS_PGS_INNER: keep each pair's rows contiguous (pairs
+            // ordered by their lowest row) so the solver can iterate a pair
+            // block locally.
+            let mut low: std::collections::HashMap<[usize; 2], (bool, f64)> = Default::default();
+            for c in &contacts {
+                let k = key(c);
+                let e = low.entry(c.pair).or_insert(k);
+                if (k.0, k.1) < (e.0, e.1) || (k.0 == e.0 && k.1 < e.1) {
+                    *e = k;
+                }
+            }
+            order.sort_by(|&i, &j| {
+                let (ci, cj) = (&contacts[i], &contacts[j]);
+                let (a, b) = (low[&ci.pair], low[&cj.pair]);
+                a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(ci.pair.cmp(&cj.pair)).then(key(ci).1.total_cmp(&key(cj).1))
+            });
+        } else {
         order.sort_by(|&i, &j| {
             let (a, b) = (key(&contacts[i]), key(&contacts[j]));
             a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
         });
+        }
         contacts = order.iter().map(|&i| contacts[i].clone()).collect();
         slots = order.iter().map(|&i| slots[i]).collect();
         gaps = order.iter().map(|&i| gaps[i]).collect();
@@ -1840,6 +1864,7 @@ fn advance_scene(
             // every substep. Rebuilding per substep from substep warm loads
             // dropped the rows of fast-rolling contacts (generation_sample
             // s1005: bar 30374 rolled off the table at ~230 mm/s).
+            let base_friction: Vec<f64> = contacts.iter().map(|c| c.friction).collect();
             let rolling_base = if geometry.parts.is_empty() {
                 Vec::new()
             } else {
@@ -1859,7 +1884,7 @@ fn advance_scene(
                     // bodies (dist = info.dist + (p1 - p2).n at current poses).
                     let moved = (disp[b] + (rot[b] * c.arms[1] - c.arms[1])) - (disp[a] + (rot[a] * c.arms[0] - c.arms[0]));
                     let gap = g0 + c.normal.dot(&moved);
-                    c.bias = if gap > 0.005 {
+                    c.bias = if gap > 0.005 || (gap > 0. && crate::unified_row()) {
                         gap / h
                     } else if pinch[ci] {
                         // Pinch: Rapier's velocity-level depenetration bias on a
@@ -1871,6 +1896,14 @@ fn advance_scene(
                     } else {
                         0.
                     };
+                    if crate::unified_row() {
+                        // Friction capped by the row's own load, faded out
+                        // continuously over the touching band (full at
+                        // gap <= 0, zero at gap >= UNIFIED_FADE mm): no 5 um
+                        // cliff, and no friction from far-ahead rows.
+                        let fade = unified_fade();
+                        c.friction = base_friction[ci] * (1. - gap / fade).clamp(0., 1.);
+                    }
                 }
                 let mut rolling = rolling_base.clone();
                 if rolling.is_empty() {

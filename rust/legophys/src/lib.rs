@@ -171,6 +171,21 @@ fn pgs_variant() -> (f64, bool) {
     })
 }
 
+/// LEGOPHYS_UNIFIED_ROW: one row law for every row within prediction
+/// (A's arm fix, shared): approach allowance max(dist, 0)/dt for any positive
+/// gap (no 5 um cut), friction always capped by the row's own normal load
+/// (no speculative friction zeroing), warm impulse kept across the boundary.
+pub(crate) fn unified_row() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var_os("LEGOPHYS_UNIFIED_ROW").is_some())
+}
+
+/// DIAG LEGOPHYS_PGS_INNER (default 1 = off).
+pub(crate) fn pgs_inner() -> usize {
+    static S: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_PGS_INNER").ok().and_then(|s| s.parse().ok()).filter(|&m: &usize| m >= 1).unwrap_or(1))
+}
+
 fn solve_with(
     b: &mut [Body],
     contacts: &mut [Contact],
@@ -205,14 +220,37 @@ fn solve_with(
     let mut residual = f64::INFINITY;
     let (sor, sym) = pgs_variant();
     let count = contacts.len();
-    for sweep in 0..limit {
+    let inner = pgs_inner();
+    // DIAG LEGOPHYS_PGS_INNER=m: each outer sweep visits every pair block
+    // (consecutive rows of one body pair) m times in a row; outer sweeps are
+    // ceil(limit / m), so the row-update budget is unchanged.
+    let schedule: Vec<usize> = if inner > 1 {
+        let mut s = Vec::with_capacity(count * inner);
+        let mut i = 0;
+        while i < count {
+            let mut j = i + 1;
+            while j < count && contacts[j].pair == contacts[i].pair {
+                j += 1;
+            }
+            for _ in 0..inner {
+                s.extend(i..j);
+            }
+            i = j;
+        }
+        s
+    } else {
+        (0..count).collect()
+    };
+    let outer = if inner > 1 { limit.div_ceil(inner) } else { limit };
+    for sweep in 0..outer {
         #[cfg(all(test, feature="python"))]
         stage::record(stage::Event::SweepBegin,||());
         residual = extra(b);
-        for idx in 0..count {
+        let total = schedule.len();
+        for idx in 0..total {
             // DIAG LEGOPHYS_PGS_SYM: alternate forward/backward sweeps
             // (symmetric Gauss-Seidel). Default: forward only.
-            let i = if sym && sweep % 2 == 1 { count - 1 - idx } else { idx };
+            let i = if sym && sweep % 2 == 1 { schedule[total - 1 - idx] } else { schedule[idx] };
             let c = &mut contacts[i];
             let (k, m, t) = &factors[i];
             let [a, d] = c.pair;
@@ -235,7 +273,7 @@ fn solve_with(
             let s2 = t2.dot(&slip2);
             let d2 = if inv[2] > 0. { -s2 / inv[2] } else { 0. };
             let tangent = (c.impulse - n * old) + *t1 * d1 + *t2 * d2;
-            let radius = if c.bias > 0. { 0. } else { c.friction * load };
+            let radius = if c.bias > 0. && !unified_row() { 0. } else { c.friction * load };
             let next = n * load
                 + if tangent.norm_squared() > radius * radius {
                     tangent.normalize() * radius
