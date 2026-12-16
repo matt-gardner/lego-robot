@@ -1272,8 +1272,9 @@ def _():
     ENERGY BOUND (coordinator: the flat 0.1 m/s bound is invalid for bodies that fall freely after being pushed off
     their seat): with restitution 0 and an effectively infinite-mass pusher at v_p = 20 mm/s, contact can give a
     part at most ~5 v_p = 0.1 m/s; any speed beyond that must come from gravitational potential energy released
-    since it was last that high. So for every part and sample:
-        |v| <= 0.1 m/s + sqrt(2 g (z_max - z)),   z_max = the part's highest COM z since the settle.
+    since it was last that high. So for every part and sample (true COM, velocities() = COM velocity + world spin):
+        KE_trans + KE_rot <= 1/2 m (0.1 m/s)^2 + m g (z_COM,max - z_COM),   z_COM,max = highest COM z since the settle.
+    (Coordinator fix after A's energy balance energy-b26.md: the first version used the body ORIGIN z and |v|.)
     A part that speeds up without dropping (pumped by contacts) violates it; a free tumble off the stack does not.
     Metric = max over parts/samples of |v| / bound (PASS iff <= 1). The old flat horizontal metric is reported.
     A: ramp scene 0.179 m/s flat on 0.6.13 and gjk-dup-0615, the peak being a 6213 sliding off its seat and
@@ -1287,11 +1288,25 @@ def _():
     hmax, hwho, hwhen = 0.0, None, None
     ratio, rwho, rwhen, rdet = 0.0, None, None, {}
     zmax = None; prev = None
+    from lp_scene import quat_rot
+    mps = w.body_mass_properties()
+    M = np.array([mps[j]["mass_kg"] for j in ids]); CL = np.array([mps[j]["center_of_mass_m"] for j in ids])
+    IB = [np.array(mps[j]["tensor_kg_m2"]) for j in ids]
+
+    def com_z(P):
+        return np.array([P[n, 2] + (np.asarray(quat_rot(P[n, 3:7])) @ CL[k])[2] for k, n in enumerate(ids)])
+
+    def ke(P, V):   # velocities() = COM velocity + world-frame spin (A's energy-b26 finite-difference check)
+        out = np.empty(len(ids))
+        for k, n in enumerate(ids):
+            R = np.asarray(quat_rot(P[n, 3:7])); v = V[n, :3]; om = V[n, 3:]
+            out[k] = 0.5 * M[k] * v @ v + 0.5 * om @ (R @ IB[k] @ R.T) @ om
+        return out
     for i, (g, ticks) in enumerate(fx["schedule"]):
         g = np.asarray(g, float)
         if i == 0:
             w.control(list(map(float, g))); w.step(ticks); prev = g
-            zmax = np.asarray(w.poses())[ids, 2].copy()
+            zmax = com_z(np.asarray(w.poses()))
             continue
         ramped = i >= ramp["from_segment"]
         for k in range(1, ticks + 1):
@@ -1301,18 +1316,20 @@ def _():
                 w.control(list(map(float, g)))
             w.step(1)
             if k % 5 == 0 or k == ticks:
-                V = np.asarray(w.velocities())[ids, :3]; z = np.asarray(w.poses())[ids, 2]
-                zmax = np.maximum(zmax, z)
-                h = np.linalg.norm(V[:, :2], axis=1); s = np.linalg.norm(V, axis=1)
-                bound = 0.1 + np.sqrt(2 * G * np.maximum(0.0, zmax - z))
-                r = s / bound
+                P = np.asarray(w.poses()); Va = np.asarray(w.velocities())
+                z = com_z(P); zmax = np.maximum(zmax, z)
+                h = np.linalg.norm(Va[ids, :2], axis=1)
+                E = ke(P, Va)
+                budget = 0.5 * M * 0.1 ** 2 + M * G * np.maximum(0.0, zmax - z)
+                r = E / budget
                 if h.max() > hmax:
                     hmax, hwho, hwhen = float(h.max()), names[int(h.argmax())], round(w.time, 3)
                 if r.max() > ratio:
                     j = int(r.argmax()); ratio, rwho, rwhen = float(r[j]), names[j], round(w.time, 3)
-                    rdet = {"speed_m_s": float(s[j]), "drop_mm": float((zmax[j] - z[j]) * 1e3), "bound_m_s": float(bound[j])}
+                    rdet = {"KE_uJ": float(E[j] * 1e6), "budget_uJ": float(budget[j] * 1e6),
+                            "com_drop_mm": float((zmax[j] - z[j]) * 1e3)}
         prev = g
-    return result(ratio <= 1.0, ratio, 1.0, "max |v| / (0.1 m/s + sqrt(2 g drop)) over parts (energy bound; 20 mm/s ramped push)",
+    return result(ratio <= 1.0, ratio, 1.0, "max KE_total / (1/2 m 0.1^2 + m g COM-drop) over parts (energy bound; 20 mm/s ramped push)",
                   worst=rwho, at_s=rwhen, **rdet, flat_horizontal_max_m_s=hmax, flat_fastest=hwho, flat_at_s=hwhen,
                   arm_depth_mm=float(w.arm_depth()) * 1e3, deepest_overlap_mm=max_overlap(w) * 1e3)
 
