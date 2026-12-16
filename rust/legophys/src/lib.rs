@@ -6,6 +6,7 @@ mod depen;
 mod spin_predict;
 pub mod collision;
 mod face_clip;
+mod flat_patch;
 mod face_normal;
 #[cfg(test)]
 mod contact_checks;
