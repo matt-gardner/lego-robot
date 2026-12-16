@@ -162,7 +162,7 @@ fn depth_stale(
     let Ok(Some(c)) = rapier3d::parry::query::contact(&Isometry3::identity(), l1.as_ref(), &local, l2.as_ref(), 0.) else {
         return false;
     };
-    let stale = c.dist < deep.dist - 0.005;
+    let stale = c.dist < 0. && c.dist < deep.dist - 0.005;
     if stale && crate::env_flag!("LEGOPHYS_DIAG_DEPTH_STALE") {
         use rapier3d::parry::query::{DefaultQueryDispatcher, PersistentQueryDispatcher};
         let mut fresh: Vec<ContactManifold<(), V>> = Vec::new();
