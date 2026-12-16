@@ -538,9 +538,36 @@ fn block_range(b: &mut [Body], all: &mut [Contact], rows: &[usize]) {
         }
         after = after.max((lam0[i] + d[i]).min(u[i] + du).abs());
     }
-    let accept = after.is_finite() && after <= before;
+    let accept_local = after.is_finite() && after <= before;
+    // Whole-island guard: every row touching a block body sees the velocity
+    // change; rows elsewhere are unchanged, so compare against the max over
+    // all rows of this solve.
+    let (mut ibefore, mut iafter) = (0f64, 0f64);
+    if accept_local {
+        let mut lam_new: std::collections::HashMap<usize, f64> = Default::default();
+        for i in 0..n { lam_new.insert(rows[i], lam0[i] + d[i]); }
+        for (ci, c) in all.iter().enumerate() {
+            let lam = c.normal.dot(&c.impulse);
+            let uu = rel(b, c) + c.bias;
+            ibefore = ibefore.max(lam.min(uu).abs());
+            let mut du = 0.;
+            let mut touched = false;
+            for (s, k, r) in [(-1., c.pair[0], c.arms[0]), (1., c.pair[1], c.arms[1])] {
+                if let Some(slot) = bodies.iter().position(|&x| x == k) {
+                    touched = true;
+                    let o = &dvk[slot];
+                    let dvel = V::new(o[0], o[1], o[2]) + V::new(o[3], o[4], o[5]).cross(&r);
+                    du += s * c.normal.dot(&dvel);
+                }
+            }
+            let l2 = lam_new.get(&ci).copied().unwrap_or(lam);
+            iafter = iafter.max(if touched { l2.min(uu + du).abs() } else { lam.min(uu).abs() });
+        }
+    }
+    let accept = accept_local && iafter.is_finite() && iafter <= ibefore;
     if block_stats() {
-        eprintln!("BLOCKRANGE n {n} k {kb} before {before:.3e} after {after:.3e} {}", if accept { "accept" } else { "skip" });
+        eprintln!("BLOCKRANGE n {n} k {kb} before {before:.3e} after {after:.3e} island {ibefore:.3e} {iafter:.3e} {}",
+                  if accept { "accept" } else if accept_local { "skip_island" } else { "skip" });
     }
     if !accept {
         return;
