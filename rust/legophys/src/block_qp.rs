@@ -264,6 +264,7 @@ fn nnls_variant() -> u8 {
     *S.get_or_init(|| match std::env::var("LEGOPHYS_BLOCK_QP_NNLS").ok().as_deref() {
         Some("dense") => 1,
         Some("inc") => 2,
+        Some("gi") => 3,
         _ => 0,
     })
 }
@@ -559,9 +560,83 @@ fn nnls_dense(e: &DMatrix<f64>, f: &DVector<f64>, cap: usize, iters: &mut usize,
     }
 }
 
+#[allow(dead_code)]
+/// Goldfarb–Idnani dual active-set QP with identity Hessian:
+/// min ½|v|² s.t. a_i·v ≥ h_i. Returns multipliers (n) or None if infeasible/capped.
+/// The active set stays linearly independent (dependent constraints are never added).
+fn gi(a: &DMatrix<f64>, h: &DVector<f64>, cap: usize, iters: &mut usize) -> Option<DVector<f64>> {
+    let (n, dim) = (a.nrows(), a.ncols());
+    let an: Vec<f64> = (0..n).map(|i| a.row(i).norm().max(1e-300)).collect();
+    let mut v = DVector::<f64>::zeros(dim);
+    let mut act: Vec<usize> = Vec::new();
+    let mut u: Vec<f64> = Vec::new();
+    let mut in_act = vec![false; n];
+    loop {
+        let s = a * &v - h;
+        let vn = v.norm();
+        let mut best: Option<(usize, f64)> = None;
+        for i in 0..n {
+            let tol = 1e-12 * (an[i] * vn + h[i].abs()) + 1e-300;
+            if !in_act[i] && s[i] < -tol {
+                let sc = s[i] / an[i];
+                if best.is_none_or(|(_, b)| sc < b) { best = Some((i, sc)); }
+            }
+        }
+        let Some((p, _)) = best else {
+            let mut lam = DVector::<f64>::zeros(n);
+            for (c, &i) in act.iter().enumerate() { lam[i] = u[c]; }
+            return Some(lam);
+        };
+        let np = a.row(p).transpose();
+        let mut up = 0.;
+        loop {
+            *iters += 1;
+            if *iters > cap { return None; }
+            let k = act.len();
+            let (z, r) = if k == 0 {
+                (np.clone(), DVector::<f64>::zeros(0))
+            } else {
+                let nt = DMatrix::<f64>::from_fn(dim, k, |rr, c| a[(act[c], rr)]);
+                let qr = nt.qr();
+                let q = qr.q();
+                let rm = qr.r();
+                let qtn = q.transpose() * &np;
+                let z = &np - &q * &qtn;
+                let r = rm.solve_upper_triangular(&qtn)?;
+                (z, r)
+            };
+            let sp = a.row(p).dot(&v.transpose()) - h[p];
+            let zn = z.dot(&np);
+            let t1 = if z.norm() > 1e-12 * an[p] { -sp / zn } else { f64::INFINITY };
+            let (mut t2, mut kd) = (f64::INFINITY, usize::MAX);
+            for c in 0..k {
+                if r[c] > 0. {
+                    let t = u[c] / r[c];
+                    if t < t2 { t2 = t; kd = c; }
+                }
+            }
+            let t = t1.min(t2);
+            if !t.is_finite() { return None; }
+            for c in 0..k { u[c] -= t * r[c]; }
+            up += t;
+            if t1.is_finite() { v.axpy(t, &z, 1.); }
+            if t1 <= t2 {
+                act.push(p);
+                u.push(up);
+                in_act[p] = true;
+                break;
+            }
+            in_act[act[kd]] = false;
+            act.remove(kd);
+            u.remove(kd);
+        }
+    }
+}
+
 struct Geo {
     jrow: DMatrix<f64>,
     kfull: DMatrix<f64>,
+    a: DMatrix<f64>,
     /// E with an empty last row (h is filled per call).
     e: DMatrix<f64>,
 }
@@ -618,7 +693,7 @@ fn geometry(b: &[Body], all: &[Contact], rows: &[usize]) -> Option<Geo> {
     let a = &jrow * &cfull;
     let mut e = DMatrix::<f64>::zeros(dim + 1, n);
     e.view_mut((0, 0), (dim, n)).copy_from(&a.transpose());
-    Some(Geo { jrow, kfull, e })
+    Some(Geo { jrow, kfull, e, a })
 }
 
 pub(crate) fn solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], stats: bool) {
@@ -667,7 +742,12 @@ pub(crate) fn solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], stats: 
         2 => nnls,
         _ => if std::env::var_os("LEGOPHYS_BLOCK_QP_DENSE").is_some() || dim <= 48 { nnls_dense } else { nnls },
     };
-    let (z, capped) = solver(&e, &f, cap, &mut iters, if warm_on() { &warm } else { &[] });
+    let (z, capped) = if nnls_variant() == 3 {
+        match gi(&geo.a, &h, 50 * (dim + n), &mut iters) {
+            Some(l) => (l, false),
+            None => (DVector::<f64>::from_element(n, f64::NAN), true),
+        }
+    } else { solver(&e, &f, cap, &mut iters, if warm_on() { &warm } else { &[] }) };
     if std::env::var_os("LEGOPHYS_BLOCK_QP_CMP").is_some() {
         let mut i2 = 0;
         let (z2, c2) = nnls_dense(&e, &f, cap, &mut i2, if warm_on() { &warm } else { &[] });
@@ -677,12 +757,22 @@ pub(crate) fn solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], stats: 
         }
     }
     let t_nnls = t_nnls.elapsed().as_secs_f64();
-    let denom = 1. - h.dot(&z);
+    let denom = if nnls_variant() == 3 { if capped { f64::NAN } else { 1. } } else { 1. - h.dot(&z) };
     if std::env::var_os("LEGOPHYS_BLOCK_QP_EQUIV").is_some() && denom.is_finite() && denom > 1e-12 {
         // Per-solve equivalence on identical inputs: dense vs incremental stage one, each
         // followed by stage two; compare w* and the canonical lambda.
         let run = |dense: bool| -> Option<(DVector<f64>, DVector<f64>)> {
             let mut it = 0;
+            if !dense && nnls_variant() == 3 {
+                let ls = gi(&geo.a, &h, 50 * (dim + n), &mut it)?;
+                // KKT for GI: primal feasibility, complementarity
+                let w = kfull * (jrow.transpose() * &ls);
+                let sl = jrow * &w - &h;
+                let sc = h.amax().max(1e-300);
+                let bad = (0..n).any(|i| sl[i] < -1e-9 * sc || (ls[i] > 0. && sl[i].abs() > 1e-9 * sc) || ls[i] < 0.);
+                if bad { KKT.with(|k| k.borrow_mut().1 += 1); }
+                return Some((w, canonical(jrow, kfull, &h, &ls, &lam0)));
+            }
             let (zz, cc) = if dense { nnls_dense(&e, &f, cap, &mut it, &warm) } else { nnls(&e, &f, cap, &mut it, &warm) };
             {
                 let r = &f - &e * &zz;
@@ -698,11 +788,23 @@ pub(crate) fn solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], stats: 
             if cc || !(dd > 1e-12) { return None; }
             let ls = &zz / dd;
             let w = kfull * (jrow.transpose() * &ls);
+            if dense {
+                let sl = jrow * &w - &h;
+                let sc = h.amax().max(1e-300);
+                let bad = (0..n).any(|i| sl[i] < -1e-9 * sc || (ls[i] > 0. && sl[i].abs() > 1e-9 * sc));
+                if bad { KKT.with(|k| k.borrow_mut().0 += 1000); }
+            }
             Some((w, canonical(jrow, kfull, &h, &ls, &lam0)))
         };
         if let (Some((w1, l1)), Some((w2, l2))) = (run(true), run(false)) {
             let dw = (&w1 - &w2).norm() / w1.norm().max(1e-300);
             let dl = (&l1 - &l2).norm() / l1.norm().max(1e-300);
+            if dw > 1e-6 && std::env::var_os("LEGOPHYS_BLOCK_QP_EQUIV_O").is_some() {
+                let mi = kfull.clone().try_inverse().unwrap();
+                let (o1, o2) = (0.5 * w1.dot(&(&mi * &w1)), 0.5 * w2.dot(&(&mi * &w2)));
+                let (s1, s2) = ((jrow * &w1 - &h).min(), (jrow * &w2 - &h).min());
+                eprintln!("EQO dw {dw:.2e} obj dense {o1:.12e} gi {o2:.12e} minslack {s1:.3e} {s2:.3e} hmax {:.3e}", h.amax());
+            }
             if dw > 1e-2 && std::env::var_os("LEGOPHYS_BLOCK_QP_EQUIV_V").is_some() {
                 let mut i1 = 0; let mut i2 = 0;
                 let (za, _) = nnls_dense(&e, &f, cap, &mut i1, &warm);
