@@ -221,5 +221,6 @@ pub(super) fn load(xml: &str, description: &str) -> PyResult<World> {
         settlement: crate::settlement::Monitor::default(),
         statics: vec![],
         impulse_observer: crate::impulse_ledger::Observer::default(),
+        poisoned: None,
     })
 }
