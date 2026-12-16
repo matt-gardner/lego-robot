@@ -1428,6 +1428,35 @@ def _():
     return result(worst * 1e3 <= 0.05, worst * 1e3, 0.05, "mm max cold overlap of a landing baseplate")
 
 
+@scene("stress_fn2_s758_hull_creep_2nd_second", ["pile", "creep", "rapier", "stress", "slow"])
+def _():
+    """FN2 (stress-robust fn2): s758 b740 end state, whole pile cold, 2 s. parry's near-zero GJK normal on
+    hull/box face contacts is up to 9 deg off (300/901 hull, 261/6330 box manifolds > 1 deg); with t1v the
+    hull body 16 creeps 3.25 mm in the 2nd second (body 31 1.79). FN2: 0.0. Gate: worst body displacement over
+    ticks 500-1000 <= max(0.1 mm, 2x Rapier-Coulomb on the same state)."""
+    from frozen import load_state
+    st = load_state(os.path.join(HERE, "states", "b740_end_seed_00758.json"))
+    sc = Scene()
+    for b in st["bodies"]:
+        p = list(b["pose_xyz_wxyz"]); sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
+    w = sc.build()
+    w.step(500)
+    P1 = np.asarray(w.poses())[:, :3].copy()
+    w.step(500)
+    d = np.linalg.norm(np.asarray(w.poses())[:, :3] - P1, axis=1)
+    worst, who = float(d.max()) * 1e3, int(d.argmax()) + 1
+    lim, det = 0.1, {}
+    try:
+        fr = oracles.rapier_run(sc, 1000, fixed=(), record_every=500, extra={"friction_model": "coulomb"})
+        R = np.array([f["bodies"] for f in fr], float)[:, :, :3]
+        rw = float(np.linalg.norm(R[-1] - R[-2], axis=1).max()) * 1e3
+        det["rapier_coulomb_worst_mm"] = rw
+        lim = max(lim, 2 * rw)
+    except Exception as e:
+        det["rapier_error"] = repr(e)[:200]
+    return result(worst <= lim, worst, lim, "mm worst body displacement in the 2nd second", body=who, **det)
+
+
 @scene("pile_pick_top_ramped", ["arm", "grasp", "pile", "analytic", "slow", "report_only", "release"])
 def _():
     """RAMPED PILE PICK (perf/arm helper's arm_regression pile_pick_top with --lift-s 2, servo-main 131b676;
