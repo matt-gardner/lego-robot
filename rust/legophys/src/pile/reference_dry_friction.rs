@@ -53,7 +53,7 @@ fn reference_dry_friction_paired() {
             let mut robot=Robot::driven(model,Isometry3::identity(),std::array::from_fn(|_|sphere.clone()),q,Default::default());
             let table=SharedShape::cuboid(1000.,1000.,10.);
             let geo=Geometry{table:&table,shape:&sphere,annuli:&crate::collision::SOLID,
-                center:rapier3d::na::Point3::origin(),inertia:M::identity(),parts:&[],static_friction:&[]};
+                center:rapier3d::na::Point3::origin(),inertia:M::identity(),parts:&[],static_friction:&[],table_annuli:&crate::collision::SOLID,static_parts:None};
             let mut poses=[Isometry3::translation(0.,0.,-10000.)];
             let mut bodies=[Body{velocity:V::zeros(),spin:V::zeros(),inverse_mass:0.,inverse_inertia:M::zeros()}];
             let mut cache=BTreeMap::new();

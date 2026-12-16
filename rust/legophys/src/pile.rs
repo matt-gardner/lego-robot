@@ -33,8 +33,35 @@ pub(crate) struct Geometry<'a> {
     center: rapier3d::na::Point3<f64>,
     inertia: M,
     parts: &'a [Part],
-    /// Friction of static boxes appended to the table compound (leaf k+1).
+    /// Friction of static leaves appended to the table compound (leaf k+1).
     static_friction: &'a [f64],
+    /// Per-leaf collision semantics of the table compound (static catalog
+    /// parts' annular tubes / end clips). SOLID without static parts.
+    table_annuli: &'a crate::collision::Annuli,
+    /// Static catalog parts in the table compound (None without them).
+    static_parts: Option<&'a StaticLeaves>,
+}
+
+/// The table compound's static catalog part leaves follow its plain-table +
+/// static-box prefix. A pair whose body cannot reach a part leaf this step
+/// collides with the prefix (the same shape and leaf ids as without parts,
+/// so the static-face producer and its warm rows are unchanged); a pair
+/// that can reach one collides with the whole compound through the general
+/// producer (curved/hull/annular leaves are not static-face eligible).
+pub(crate) struct StaticLeaves {
+    pub(crate) prefix: SharedShape,
+    /// World AABBs of the part leaves.
+    pub(crate) bounds: Vec<rapier3d::parry::bounding_volume::Aabb>,
+}
+impl Geometry<'_> {
+    /// Body-0 shape for the pair (0, b) given b's (loosened) world bounds.
+    fn table_for(&self, b_bounds: &rapier3d::parry::bounding_volume::Aabb) -> &SharedShape {
+        use rapier3d::parry::bounding_volume::BoundingVolume;
+        match self.static_parts {
+            Some(s) if !s.bounds.iter().any(|l| l.intersects(b_bounds)) => &s.prefix,
+            _ => self.table,
+        }
+    }
 }
 impl Geometry<'_> {
     /// Pair friction for a manifold on body `a` (leaf `sub_a`) and `b`.
@@ -64,7 +91,7 @@ impl Geometry<'_> {
     }
     pub fn annuli(&self, i: usize) -> &crate::collision::Annuli {
         if i == 0 {
-            &crate::collision::SOLID
+            self.table_annuli
         } else if self.parts.is_empty() {
             self.annuli
         } else {
@@ -628,6 +655,8 @@ mod checks {
                     inertia,
                     parts: &parts,
                     static_friction: &[],
+                    table_annuli: &crate::collision::SOLID,
+                    static_parts: None,
                 };
                 advance_scene(
                     &geometry,
@@ -695,6 +724,8 @@ mod checks {
                     inertia,
                     parts: &parts,
                     static_friction: &[1.],
+                    table_annuli: &crate::collision::SOLID,
+                    static_parts: None,
                 };
                 advance_scene(&geometry, &mut poses, &mut bodies, &mut cache, 0.002, gravity, None);
                 x.push(poses[1].translation.x);
@@ -734,7 +765,7 @@ mod checks {
         let mut cache = BTreeMap::new();
         let gravity = 9810. * V::new(angle.sin(), 0., -angle.cos());
         for _ in 0..steps {
-            let geometry = Geometry { table: &table, shape: &shape, annuli: &annuli, center: mass.local_com.cast(), inertia, parts: &parts, static_friction: &[] };
+            let geometry = Geometry { table: &table, shape: &shape, annuli: &annuli, center: mass.local_com.cast(), inertia, parts: &parts, static_friction: &[], table_annuli: &crate::collision::SOLID, static_parts: None };
             advance_scene(&geometry, &mut poses, &mut bodies, &mut cache, 0.002, gravity, None);
         }
         (poses[1].translation.x, bodies[1].velocity.norm(), bodies[1].spin.norm())
@@ -1286,6 +1317,8 @@ fn advance(
             inertia,
             parts: &[],
             static_friction: &[],
+            table_annuli: &crate::collision::SOLID,
+            static_parts: None,
         },
         poses,
         bodies,
@@ -1533,9 +1566,22 @@ fn advance_scene(
                 continue;
             }
             let pair_clock = Instant::now();
+            // Static catalog parts: body 0 is the plain table + box prefix
+            // unless b can reach a part leaf (StaticLeaves).
+            let shape_at = |i: usize| if i == 0 { geometry.table_for(&bounds[b]) } else { geometry.shape(i) };
             candidate_pairs += 1;
             let span = np_::Span::new(np_::UPDATE_WITH);
             let pair = cache.entry((a, b)).or_default();
+            if a == 0 && geometry.static_parts.is_some() {
+                // Rows from the whole compound cannot be reinterpreted by the
+                // prefix (leaf ids past it do not exist there).
+                let leaves = shape_at(0).as_compound().map_or(1, |c| c.shapes().len());
+                if pair.manifolds.iter().any(|m| m.subshape1 as usize >= leaves) {
+                    pair.manifolds.clear();
+                    pair.workspace = None;
+                    pair.static_face_rows = false;
+                }
+            }
             let reach = sweep[a] + sweep[b];
             let prediction = if reach > 0.02 { reach } else { 0.02 };
             pair.update_with(
@@ -1694,7 +1740,10 @@ fn advance_scene(
                 let _ = witness;
                 // D1: deep interlock -> one pair-level translation along the
                 // compound pair's minimum exit direction (see depen.rs).
-                if a > 0 && crate::depen::enabled() {
+                // Body 0 joins only through static catalog parts (an
+                // interlock with a fused static environment); the plain
+                // table / box path is unchanged.
+                if (a > 0 || geometry.static_parts.is_some()) && crate::depen::enabled() {
                     let deep: Vec<(V, f64)> = contacts[pair_first..]
                         .iter()
                         .zip(&gaps[pair_first..])
