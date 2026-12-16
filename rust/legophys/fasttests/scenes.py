@@ -860,16 +860,16 @@ def _grasp_slip_hold(rec):
 
 for _fx in ("grasp_3003_0p2_0p05.json", "grasp_3003_0p18_0p05.json"):
     _n = _fx[len("grasp_"):-5]
-    SCENES[f"grasp_{_n}_friction_hold"] = (_grasp_hold_scene(_fx), ("arm", "grasp", "analytic", "slow"))
+    SCENES[f"grasp_{_n}_friction_hold"] = (_grasp_hold_scene(_fx), ("arm", "grasp", "analytic"))
 _fn = _grasp_hold_scene("grasp_3003_0p2_0p05.json", ramp_lift_s=4.0)
 _fn.__doc__ = ("CONTROL (slow lift). As grasp_3003_0p2_0p05_friction_hold, but the lift goal is a 4 s smoothstep "
                "ramp (low acceleration) instead of a step. Same analytic gate (slip <= 0.1 mm). Passing here while "
                "the step-lift scene fails = acceleration-dependent grip slip; a fix must pass both. Perf helper "
                "(linear ramps, 38 N/jaw): step 264 um, 0.5 s 85 um, 2 s 3.4 um, 8 s 0.87 um.")
-SCENES["grasp_3003_0p2_0p05_friction_hold_slow_lift"] = (_fn, ("arm", "grasp", "analytic", "slow"))
+SCENES["grasp_3003_0p2_0p05_friction_hold_slow_lift"] = (_fn, ("arm", "grasp", "analytic"))
 
 
-@scene("grasp_3003_0p2_0p05_no_jaw_penetration", ["arm", "grasp", "invariant", "slow"])
+@scene("grasp_3003_0p2_0p05_no_jaw_penetration", ["arm", "grasp", "invariant"])
 def _():
     """INVARIANT. Same grasp as grasp_3003_0p2_0p05_friction_hold: max arm_depth over the whole sequence
     (approach, close at max squeeze, lift, hold) <= 0.05 mm (coupled.rs strict arm-depth limit)."""
@@ -877,7 +877,7 @@ def _():
     return result(rec["depth"] * 1e3 <= 0.05, rec["depth"] * 1e3, 0.05, "mm max arm penetration")
 
 
-@scene("grasp_3003_0p2_0p05_release_drops", ["arm", "grasp", "analytic", "slow"])
+@scene("grasp_3003_0p2_0p05_release_drops", ["arm", "grasp", "analytic"])
 def _():
     """ANALYTIC release. Same grasp, then the gripper opens (goal = the approach opening) for 1 s at the lifted
     pose: N -> 0, so friction cannot hold and the brick must fall back to the table (final z within 2 mm of its
@@ -926,7 +926,7 @@ def _servo_step_scene(start_name):
 
 
 for _s in ("q0", "approach", "descend"):
-    SCENES[f"servo_step_response_{_s}"] = (_servo_step_scene(_s), ("arm", "servo", "mujoco", "slow"))
+    SCENES[f"servo_step_response_{_s}"] = (_servo_step_scene(_s), ("arm", "servo", "mujoco"))
 AUTHORITY_SERVO = "mujoco-held (MJCF actuator semantics; MuJoCo is a trusted servo/arm-dynamics oracle)"
 
 
@@ -1000,6 +1000,119 @@ def _():
     return result(drop >= 11.0, drop, 11.0, "mm plate drop in 2 s (must fall: no squeeze)")
 
 
+def _link_manifest(name, geoms, friction=1.0):
+    """Kinematic jaw link for the Rapier oracle: description geoms (link frame) -> manifest shapes.
+    box: size = half extents; mesh: convex hull of its vertices; sphere/capsule: convex hull of samples."""
+    shapes = []
+    for g in geoms:
+        k, s, pose = g["kind"], g["size"], g["pose"]
+        if k == "box":
+            shapes.append({"kind": "box", "pose": pose, "half_extents_m": list(s)})
+            continue
+        if k == "mesh":
+            v = np.asarray(g["vertices"], float).reshape(-1, 3)
+        elif k == "sphere":
+            shapes.append({"kind": "sphere", "pose": pose, "radius_m": s[0]})
+            continue
+        elif k == "capsule":
+            shapes.append({"kind": "capsule", "pose": pose, "radius_m": s[0], "half_length_m": s[1]})
+            continue
+        else:
+            continue
+        R = quat_rot(pose["quat"])
+        shapes.append({"kind": "convex_hull", "pose": {"xyz": [0.0, 0, 0], "quat": [1.0, 0, 0, 0]},
+                       "vertices_m": (v @ R.T + np.asarray(pose["xyz"])).tolist()})
+    return {"schema": "rust-catalog-part-v1", "schema_version": 1, "part_id": name,
+            "units": {"length": "m", "mass": "kg", "inertia": "kg*m^2"},
+            "frame": {"up": "+Z", "handedness": "right", "metres_per_ldu": 0.0004,
+                      "ldraw_to_body": [[1, 0, 0], [0, 0, 1], [0, -1, 0]]},
+            "inertial": {"mass_kg": 1.0, "center_of_mass_m": [0, 0, 0], "principal_axes_wxyz": [1.0, 0, 0, 0],
+                         "diagonal_kg_m2": [1e-3, 1e-3, 1e-3], "model": "analytic"},
+            "material": {"density_kg_m3": 1000.0, "friction": friction, "measured": False},
+            "shapes": shapes, "provenance": {"fasttests": name}}
+
+
+@scene("grasp_3003_0p2_0p05_rapier_jaw_on_brick", ["arm", "grasp", "rapier"])
+def _():
+    """RAPIER jaw-on-brick (no arm articulation). Replays the grasp_3003_0p2_0p05 step-lift on legophys, records
+    the gripper (link 4) and moving-jaw (link 5) poses every tick from the close on, and drives those links as
+    position-based kinematic bodies (compiled collision geoms: boxes, mesh hulls, exact tip spheres/capsule) in
+    Lego-scale Rapier (Coulomb, dt 0.5 ms) with the 3003 dynamic. A kinematic jaw cannot apply the servo's 38 N,
+    so the squeeze is modelled as a stiff interference: the moving jaw is shifted SQUEEZE toward the brick.
+    Rapier slip vs squeeze (af166cc jaw path): 20 um no grasp, 50 um 0.61 mm, 100 um 0.25 mm, 300 um 0.062 mm
+    (friction-limited until stiff), so 300 um is the reference. Gate: legophys slip <= max(0.1 mm, 2 x Rapier).
+    af166cc: legophys 0.264 mm vs Rapier 0.062 mm -> FAIL; jaws do not move relative to each other (0 mm) and
+    the brick rotates only 0.135 deg in the jaw frame."""
+    return _jaw_on_brick(3e-4)
+
+
+def _jaw_on_brick(SQUEEZE_M):
+    """Shared body of grasp_3003_0p2_0p05_rapier_jaw_on_brick (SQUEEZE_M = moving-jaw interference, m)."""
+    import legophys
+    fx = json.load(open(os.path.join(HERE, "fixtures", "grasp_3003_0p2_0p05.json")))
+    desc = json.loads(fx["compiled"]["description"])
+    w = legophys.World.from_compiled(fx["compiled"]["xml"], fx["compiled"]["description"])
+    p = fx["parts"][0]
+    tgt = w.add_catalog_part(json.dumps(p["manifest"]), p["xyz"], p["wxyz"])
+    names = ["q0", "approach", "descend", "close", "settle", "lift", "hold"]
+    path4, path5, link4, brick, phase = [], [], [], [], []
+    b0 = None
+    for i, (g, ticks) in enumerate(fx["schedule"]):
+        nm = names[i]
+        w.control(list(map(float, g)))
+        if i < 3:
+            w.step(ticks)
+            continue
+        if b0 is None:
+            b0 = list(w.poses()[tgt - 1])
+        for k in range(ticks):
+            w.step(1)
+            a = w.arm_poses()
+            path4.append(list(a[4])); path5.append(list(a[5]))
+            if nm == "close" and k == ticks - 1:
+                b_close = list(w.poses()[tgt - 1])
+            if k % 10 == 9 and nm != "close":
+                link4.append(list(a[4])); brick.append(list(w.poses()[tgt - 1])); phase.append(nm)
+    lp = _grasp_slip({"t": list(range(len(phase))), "phase": phase, "link4": link4, "brick": brick},
+                     ("settle", "lift", "hold"))[0]
+    # A kinematic jaw at legophys's exact pose leaves ~1 um interference: below Rapier's allowed linear error, so
+    # no squeeze. Model the servo squeeze as a stiff interference: shift the moving jaw 20 um toward the brick
+    # (constant, in its own frame, along pad -> brick centre at the end of the close).
+    n_close = fx["schedule"][3][1]
+    f5, bc = path5[n_close - 1], b_close
+    pads = [np.asarray(g["pose"]["xyz"]) for g in desc["links"][5] if g["kind"] == "sphere"]
+    pad = np.mean(pads, axis=0)
+    R5 = quat_rot(f5[3:])
+    d_world = np.asarray(bc[:3]) - (R5 @ pad + np.asarray(f5[:3]))
+    d_world[2] = 0.0
+    d_world /= np.linalg.norm(d_world)
+    d_local = R5.T @ d_world * SQUEEZE_M
+    path5 = [list(np.asarray(q[:3]) + quat_rot(q[3:]) @ d_local) + list(q[3:]) for q in path5]
+    sc = Scene()
+    sc.add(p["manifest"], b0[:3], b0[3:])
+    sc.add(_link_manifest("gripper", desc["links"][4]), path4[0][:3], path4[0][3:])
+    sc.add(_link_manifest("moving_jaw", desc["links"][5]), path5[0][:3], path5[0][3:])
+    det = {"legophys_slip_mm": lp * 1e3}
+    try:
+        fr = oracles.rapier_run(sc, len(path4), fixed=(), dt=w.dt, record_every=10, kinematic={1: path4, 2: path5},
+                                extra={"friction_model": "coulomb"})
+        n_close = fx["schedule"][3][1]
+        R = [(f["bodies"][1], f["bodies"][0]) for f in fr if f["tick"] > n_close]
+        anchor, rs = None, 0.0
+        for f4, bb in R:
+            r = _rel_t(f4[:7], bb[:7])
+            anchor = r if anchor is None else anchor
+            rs = max(rs, float(np.linalg.norm(r - anchor)))
+        lift_r = (fr[-1]["bodies"][0][2] - b0[2]) * 1e3
+        det.update(rapier_slip_mm=rs * 1e3, rapier_lift_mm=lift_r, legophys_lift_mm=(brick[-1][2] - b0[2]) * 1e3)
+        limit = max(0.1, 2 * rs * 1e3)
+    except Exception as e:
+        det["rapier_error"] = repr(e)[:300]
+        limit = 0.1
+    return result(lp * 1e3 <= limit, lp * 1e3, limit, "mm legophys brick slip in jaw frame (limit max(0.1, 2x Rapier))",
+                  **det)
+
+
 # ---------------------------------------------------------------- oracle authority
 # What each verdict rests on:
 #   analytic       closed-form physics / statics / exact LP
@@ -1040,6 +1153,7 @@ AUTHORITY_OVERRIDES = {
     "pile_s14_b27_3070bp0s": "Coulomb-PHYSICAL (Coulomb Rapier moves 1.73 mm > 1.0 limit; Simplified 0.15)",
     "generation_sample_v22_s1005": "report-only: open-table history (off-table roll; not an engine failure under the v13 table rim)",
     "grasp_3003_0p2_0p05_no_jaw_penetration": "invariant (arm depth <= 0.05 mm, coupled.rs strict limit)",
+    "grasp_3003_0p2_0p05_rapier_jaw_on_brick": "report-only: kinematic-jaw Rapier reference is ill-conditioned (squeeze must be modelled as interference; on 0.6.9's jaw path the same 300 um squeeze slips 3.76 mm vs 0.062 mm on af166cc's)",
     **{f"pinch_hold_plate_{t}_{m}": f"analytic + rapier-held (Rapier {r} mm drop; B: no velocity-level "
        "depenetration bias -> no squeeze from interference; known FAIL)"
        for t, r in (("10um", "0.0001"), ("50um", "0.0006")) for m in ("static", "frozen")},
@@ -2119,7 +2233,7 @@ def _formation_depth(att, frame, pair, ticks, limit):
                   worst_mm=worst)
 
 
-@scene("b860_s882_sink_formation", ["overlap", "sink", "formation", "slow"])
+@scene("b860_s882_sink_formation", ["overlap", "sink", "formation"])
 def _():
     """GATE (formation). Production batch_860 seed 882: u568 (#30) <-> 10202p01 (#36) sinks to 1.69 mm
     (DEPENETRATION at tick 12000 / end). Rebuilt from generation-poses.npz frame 136 (B's gen_pair_replay.py =
@@ -2129,7 +2243,7 @@ def _():
                             "seed_00882/failed_attempt_s882_0001", 136, (30, 36), 600, 0.05)
 
 
-@scene("b860_s868_cylcap_sink_formation", ["overlap", "sink", "formation", "slow"])
+@scene("b860_s868_cylcap_sink_formation", ["overlap", "sink", "formation"])
 def _():
     """GATE (formation). Production batch_860 seed 868: u9386 (#51) lands flat on 0902's (#12) hull face and sinks
     to 1.62 mm (recording frames 178-183, t 6.27-6.44 s; s637 cyl-cap class, A). Rebuilt from frame 177, 500
