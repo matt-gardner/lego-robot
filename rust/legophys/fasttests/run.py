@@ -72,7 +72,7 @@ def scene_names():
     return None
 
 
-LONG_SCENES = {"tile_s1003_sw8_4162p0a_ensemble", "creep_v12b_s745_2445_ensemble", "creep_v12h_s1238_u8040_ensemble", "v13_s1047_3001p05_settle_ensemble", "v13_s974_u8101_settle_ensemble", "v26_s536_2431pt6_tube_dropout_ensemble", "c80b4_s614_6565_creep", "b740_s758_u151_annular_dropout", "triage_solver_mid_s419_4162p0a",
+LONG_SCENES = {"v13_s1112_3068bp0h_settle_ensemble", "tile_s1003_sw8_4162p0a_ensemble", "creep_v12b_s745_2445_ensemble", "creep_v12h_s1238_u8040_ensemble", "v13_s1047_3001p05_settle_ensemble", "v13_s974_u8101_settle_ensemble", "v26_s536_2431pt6_tube_dropout_ensemble", "c80b4_s614_6565_creep", "b740_s758_u151_annular_dropout", "triage_solver_mid_s419_4162p0a",
                "s14_squeeze_launch_early"}  # n=20 ensemble gates: 6x the per-scene timeout
 
 

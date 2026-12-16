@@ -1507,6 +1507,8 @@ AUTHORITY_OVERRIDES = {
     "v13_s974_u8101_settle_creep": "rapier-held (Rapier 0.055 mm)",
     "v13_s974_u8101_settle_ensemble": "rapier-held (Rapier 0.055 mm; n=20 nudge ensemble)",
     "v13_s1047_3001p05_settle_creep": "rapier-held (Rapier 0.062 mm)",
+    "v13_s1112_3068bp0h_settle_creep": "rapier-held (Rapier 0.038 mm)",
+    "v13_s1112_3068bp0h_settle_ensemble": "rapier-held (Rapier 0.038 mm; n=20 nudge ensemble)",
     "v13_s1047_3001p05_settle_ensemble": "rapier-held (Rapier 0.062 mm; n=20 nudge ensemble)",
     "creep_v12b_s745_2445": "report-only: authority UNDETERMINED (impacts helper retracted Rapier-holds: subset lacked lean support 3865; with it Rapier moves 0.26-0.39 mm; awaiting 0.15 m hi-res subset)",
     "tile_s1003_sw8_4162p0a_rest": "legophys-only (energy/spin at rest; A's body_rise gate)",
@@ -2191,6 +2193,20 @@ def _s1047_ensemble():
 
 
 SCENES["v13_s1047_3001p05_settle_ensemble"] = (_s1047_ensemble, ("contact", "rapier", "ensemble", "slow", "release"))
+
+SCENES["v13_s1112_3068bp0h_settle_creep"] = (_v26_pile_scene(
+    "v13_seed_01112.json", 6, "3068bp0h", 0.1,
+    "v13 production batch_1110-1149 seed 1112, generator 'settled' failure (triage ENGINE). Whole pile (78 bodies + 4 "
+    "rim boxes) cold: 0.6.12 moves 3068bp0h (#6) 0.208 mm in the 2nd second; Rapier 0.038 mm, overlap 0.005 mm. "
+    "rc-d1-curved and ds3: 0.0."), ("contact", "rapier", "creep", "slow"))
+
+
+def _s1112_ensemble():
+    """Release-tier n=20 nudge ensemble of v13_s1112_3068bp0h_settle_creep (body 6, limit 0.1)."""
+    return _nudge_ensemble("v13_seed_01112.json", 6, 0.1)
+
+
+SCENES["v13_s1112_3068bp0h_settle_ensemble"] = (_s1112_ensemble, ("contact", "rapier", "ensemble", "slow", "release"))
 
 # Impacts helper's not-settled creep targets (helper/physics-stress-impact/tools d9575b0; outputs/physics-stress-impact/
 # creep/check.jsonl). Gate body is 1-based here (their index is 0-based).
