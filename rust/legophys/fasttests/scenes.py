@@ -1842,6 +1842,29 @@ def _gen_frame_world(attempt, frame):
     return sc, vel, [pl["part_id"] for pl in d["plan"]]
 
 
+@scene("b860_s882_sink_formation", ["overlap", "sink", "formation", "slow"])
+def _():
+    """GATE (formation). Production batch_860 seed 882: u568 (#30) <-> 10202p01 (#36) sinks to 1.69 mm
+    (DEPENETRATION at tick 12000 / end). Rebuilt from generation-poses.npz frame 136 (B's gen_pair_replay.py =
+    A's gen_replay construction), 600 ticks. Gate: final u568-10202p01 depth <= 0.05 mm. Needs set_velocities.
+    0.6.9 FAIL 0.380 mm (worst 0.415, still sinking); af166cc PASS 0.005 mm (worst 0.412)."""
+    att = "/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v12b-069-list26/batch_860-899/seed_00882/failed_attempt_s882_0001"
+    sc, vel, _ = _gen_frame_world(att, 136)
+    w = sc.build()
+    if not hasattr(w, "set_velocities"):
+        return {"passed": False, "skipped": True, "metric": float("nan"), "limit": 0.05, "unit": "SKIP",
+                "details": {"note": "needs World.set_velocities"}}
+    w.set_velocities(vel)
+
+    def depth():
+        return max([-g for a, c, g in w.current_contacts() if {a, c} == {30, 36}] + [0.0]) * 1e3
+    worst = depth()
+    for _k in range(12):
+        w.step(50); worst = max(worst, depth())
+    d = depth()
+    return result(d <= 0.05, d, 0.05, "mm u568-10202p01 depth after 600 ticks (formation)", worst_mm=worst)
+
+
 @scene("b780_s793_bar_wedge_end", ["overlap", "wedge", "report_only", "slow"])
 def _():
     """REPORT (end state): s793 pile.json final poses + velocities, 100 ticks; 0903-2705 overlap (1.67 mm recorded,
