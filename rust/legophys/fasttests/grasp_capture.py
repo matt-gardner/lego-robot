@@ -38,6 +38,12 @@ class Proxy:
             cap["pre_ticks"] += n
         return self._w.step(n)
 
+    def arm_ik(self, *args, **kw):
+        r = self._w.arm_ik(*args, **kw)
+        cap.setdefault("ik_calls", []).append({"segment": len(cap["schedule"]), "args": [list(a) if isinstance(a, (list, tuple)) else a for a in args],
+                                               "kw": kw, "q": list(r[0])})
+        return r
+
     def add_catalog_part(self, text, xyz, wxyz):
         cap["parts"].append({"manifest": json.loads(text), "xyz": list(map(float, xyz)), "wxyz": list(map(float, wxyz)),
                              "at_tick": int(self._w.tick)})

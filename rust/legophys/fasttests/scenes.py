@@ -1254,6 +1254,25 @@ def _stack_place(fx_name, stop_on_contact=False):
     hold_i = rel_idx                                                                 # 1000-tick hold
     pause_i = max(i for i in range(hold_i) if sch[i][1] >= 1000)                      # pre-place pause
     stop_at = None
+    # Live --place-correct (grasp_stress 26aa49d lines 207-219): re-measure err = held_xy - support_xy at the end of
+    # transport_settle on THIS build and re-IK every descent/retract waypoint at the captured position shifted by
+    # -(err_live - err_captured), seeds chained from the live solutions. Needs World.arm_ik (servo-main builds);
+    # otherwise the captured joint goals are replayed (correction baked in from the capture build).
+    calls = {c["segment"]: c for c in fx.get("ik_calls", []) if c["segment"] > pause_i}
+    live_ik = hasattr(w, "arm_ik") and bool(calls) and fx.get("place_correction_mm") is not None
+    delta, seed = np.zeros(2), None
+    corr_live = None
+
+    def goal_for(i, g):
+        nonlocal seed
+        if not (live_ik and i in calls):
+            return g
+        c = calls[i]
+        pos = list(c["args"][0]); pos[0] -= delta[0]; pos[1] -= delta[1]
+        sd = seed if seed is not None else c["args"][2]
+        q = w.arm_ik(pos, c["args"][1], list(map(float, sd)), *c["args"][3:], **c["kw"])[0]
+        seed = list(q[:5]) + [g[5]]
+        return seed
 
     def run(g, ticks):
         nonlocal drift
@@ -1264,8 +1283,16 @@ def _stack_place(fx_name, stop_on_contact=False):
     for i, (g, ticks) in enumerate(sch):
         if stop_on_contact and stop_at is not None and i <= hold_i:
             continue
+        if i == pause_i + 1 and live_ik:
+            P_ = np.asarray(w.poses())
+            corr_live = (P_[top][:2] - P_[sup][:2])
+            delta = corr_live - np.asarray(fx["place_correction_mm"]) * 1e-3
         if stop_on_contact and stop_at is not None and i == hold_i + 1:
             g = list(stop_pose[:5]) + [g[5]]                                           # release at the stop pose
+        elif i > pause_i:
+            g = goal_for(i, g)
+            if live_ik and i not in calls and seed is not None and i in (hold_i, hold_i + 1):
+                g = list(seed[:5]) + [sch[i][0][5]]
         run(g, ticks)
         if stop_on_contact and stop_at is None and pause_i < i < hold_i:
             if any({a, b} == {top + 1, sup + 1} and gap <= 1e-5 for a, b, gap in w.current_contacts()):
@@ -1284,7 +1311,10 @@ def _stack_place(fx_name, stop_on_contact=False):
                   "mm final support xy displacement (grasp_stress support_drift_mm; and top seated on support)",
                   max_3d_transient_mm=drift * 1e3,
                   rel_xyz_mm=(rel * 1e3).round(3).tolist(), tilt_deg=tilt, top_seated=seated,
-                  stopped_at_segment=stop_at, stop_time_s=None if stop_at is None else round(w.time, 3))
+                  stopped_at_segment=stop_at, stop_time_s=None if stop_at is None else round(w.time, 3),
+                  live_place_correct=live_ik,
+                  place_correction_live_mm=None if corr_live is None else (corr_live * 1e3).round(3).tolist(),
+                  place_correction_captured_mm=fx.get("place_correction_mm"))
 
 
 @scene("pile_pick_top_ramped", ["arm", "grasp", "pile", "analytic", "slow"])
