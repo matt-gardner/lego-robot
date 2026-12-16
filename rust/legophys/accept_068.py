@@ -179,8 +179,15 @@ def main():
         e = dict(os.environ, ARM_APPEND_FIXTURE=str(ARM / 'fixture'), ARM_APPEND_OUTPUT=str(a.out / 'robot-only.jsonl'))
         r = subprocess.run([a.test_binary, '--exact', 'pile::python::arm_catalog_append::arm_catalog_robot_only_bit_guard',
                             '--ignored', '--nocapture', '--test-threads=1'], env=e, capture_output=True, text=True, timeout=600)
-        same = r.returncode == 0 and (a.out / 'robot-only.jsonl').read_bytes() == (ARM / 'before/robot-only.jsonl').read_bytes()
-        record('arm_robot_only_8plus8', same, test_binary_sha=tb_sha, rc=r.returncode)
+        # Golden keyed by engine version and servo mode (0.6.12: implicit MuJoCo
+        # position-actuator servo is the default). The 0.6.11 golden stays as
+        # evidence and still gates explicit-servo runs bit-exactly.
+        explicit = os.environ.get('LEGOPHYS_SERVO_EXPLICIT') == '1' or os.environ.get('LEGOPHYS_SERVO_IMPLICIT') == '0'
+        vt = tuple(int(x) for x in a.version.split('.')[:3])
+        golden = ARM / ('before/robot-only.jsonl' if vt < (0, 6, 12) or explicit
+                        else 'before-0.6.12-servo-implicit/robot-only.jsonl')
+        same = r.returncode == 0 and (a.out / 'robot-only.jsonl').read_bytes() == golden.read_bytes()
+        record('arm_robot_only_8plus8', same, test_binary_sha=tb_sha, rc=r.returncode, golden=str(golden.relative_to(ARM)))
         lst = subprocess.run([a.test_binary, '--list', '--ignored'], capture_output=True, text=True).stdout
         name = next(x.rsplit(': ', 1)[0] for x in lst.splitlines() if 'reference_hinge_n6_packet' in x)
         e = dict(os.environ, HINGE_N6_OUTPUT=str(a.out / 'n6.json'),
