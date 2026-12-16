@@ -229,33 +229,48 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
 
 /// Exact memo of `tilted_block`: a pure function of the tube, the other
 /// shape (held alive by the entry, so its address cannot be reused), the
-/// pose, the margin and the cold-query flag (env switches are fixed per
-/// process outside unit tests). Resting bodies repeat bitwise-identical
-/// queries every tick (rest88: 43% of tilted calls). The cache policy only
-/// decides when to recompute, never what is returned.
-/// LEGOPHYS_NO_TILTED_MEMO=1 disables it.
+/// pose, the margin and the cold-query flag. Every switch the block or its
+/// callees read (e.g. LEGOPHYS_TUBE_TILTED_EARLY_STOP, NO_RING_EDGE,
+/// NO_ANNULUS_EXIT, NO_ANNULUS_EXIT_HULL) is an
+/// env_flag! fixed per process outside unit tests, so it cannot change
+/// between a store and a hit. The only side effects are the write-only
+/// EPA_PANICS/EPA_INCONSISTENT counters and the PRODUCER diagnostic label;
+/// the label is stored with the entry and restored on a hit. Resting bodies
+/// repeat bitwise-identical queries every tick (rest88: 43% of tilted
+/// calls). The cache policy only decides when to recompute, never what is
+/// returned. LEGOPHYS_NO_TILTED_MEMO=1 disables it. Off in unit tests
+/// (switches are read live there) unless a test forces it via MEMO_FORCE.
 fn tilted_memo(t:&Tube,other:&SharedShape,pose:&Isometry3<f32>,margin:f32)->Vec<Contact> {
-    if cfg!(test) || crate::env_flag!("LEGOPHYS_NO_TILTED_MEMO") {
+    if (cfg!(test) && !MEMO_FORCE.with(|f|f.get())) || crate::env_flag!("LEGOPHYS_NO_TILTED_MEMO") {
         return tilted_block(t,other,pose,margin);
     }
     type Key=([u32;10],u64,usize,bool);
+    type Entry=(SharedShape,Vec<Contact>,&'static str);
     thread_local! {
-        static MEMO: std::cell::RefCell<std::collections::HashMap<Key,(SharedShape,Vec<Contact>)>> = Default::default();
+        static MEMO: std::cell::RefCell<std::collections::HashMap<Key,Entry>> = Default::default();
     }
     let v=pose.translation.vector;let q=pose.rotation.coords;
     let bits=[v.x,v.y,v.z,q.x,q.y,q.z,q.w,margin,t.outer.radius,t.outer.half_height].map(f32::to_bits);
     let key:Key=(bits,t.bore.to_bits(),std::sync::Arc::as_ptr(&other.0) as *const u8 as usize,COLD_QUERY.with(|f|f.get()));
-    if let Some(hit)=MEMO.with(|m|m.borrow().get(&key).map(|(_,c)|c.clone())) {
+    if let Some((hit,prod))=MEMO.with(|m|m.borrow().get(&key).map(|(_,c,p)|(c.clone(),*p))) {
+        set_prod(prod);
+        MEMO_HITS.with(|h|h.set(h.get()+1));
         return hit;
     }
     let out=tilted_block(t,other,pose,margin);
+    let prod=PRODUCER.with(|p|p.get());
     MEMO.with(|m|{
         let mut m=m.borrow_mut();
         // Bounded: a full table is dropped (moving piles rarely repeat).
         if m.len()>=8192 { m.clear(); }
-        m.insert(key,(other.clone(),out.clone()));
+        m.insert(key,(other.clone(),out.clone(),prod));
     });
     out
+}
+thread_local! {
+    /// Unit tests only: run tilted_memo's cache under cfg(test).
+    static MEMO_FORCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static MEMO_HITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 fn tilted_block(t:&Tube,other:&SharedShape,pose:&Isometry3<f32>,margin:f32)->Vec<Contact> {
@@ -1852,6 +1867,66 @@ fn depth_fuzz_records_are_oracle_exact() {
             assert!(tube.box_meets_annulus(&at(depth - 2e-2), half), "{}: separated before {depth}", r.name);
         }
     }
+}
+
+#[test]
+fn tilted_memo_returns_bitwise_fresh_output() {
+    fn bits(c: &[Contact]) -> Vec<u32> {
+        c.iter().flat_map(|c| {
+            c.point1.coords.iter().chain(c.point2.coords.iter()).chain(c.normal1.iter()).chain(c.normal2.iter())
+                .copied().chain([c.dist]).map(f32::to_bits).collect::<Vec<_>>()
+        }).collect()
+    }
+    let run = |t: &Tube, s: &SharedShape, p: &Isometry3<f32>, forced: bool| {
+        MEMO_FORCE.with(|f| f.set(forced));
+        let r = tube_contacts(t, s, None, &[], &[], p, 0.078);
+        MEMO_FORCE.with(|f| f.set(false));
+        (r, PRODUCER.with(|x| x.get()))
+    };
+    let mut cases: Vec<(Tube, SharedShape, Isometry3<f32>)> = Vec::new();
+    // Tilted rim on a box (tilted_line/box), several yaws.
+    let tube = Tube { outer: Cylinder::new(0.8, 3.2), bore: 2.4 };
+    let table = SharedShape::cuboid(400., 400., 10.);
+    for k in 0..6 {
+        let yaw = k as f32 * 0.0131;
+        let rot = rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::y() * (0.37 + yaw))
+            * rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::x() * (std::f32::consts::FRAC_PI_2 + 15f32.to_radians()));
+        let tube_world = Isometry3::from_parts(rapier3d::na::Translation3::new(1.3, -2.1, 3.0), rot);
+        let table_world = Isometry3::translation(0., 0., -10.);
+        cases.push((Tube { outer: tube.outer, bore: tube.bore }, table.clone(), tube_world.inv_mul(&table_world)));
+    }
+    // Hull partner through the exact annulus exit (depth-fuzz r155).
+    let v = vec![
+        Point3::new(1.997906, -20.622428, 8.606839), Point3::new(2.104121, -20.444152, -7.391815),
+        Point3::new(0.570985, 8.313338, -7.081544), Point3::new(0.517878, 8.224200, 0.917783),
+        Point3::new(1.912731, -19.024789, 8.624076), Point3::new(3.595602, -20.537375, 8.618394),
+        Point3::new(3.701817, -20.359099, -7.380260), Point3::new(2.168681, 8.398391, -7.069989),
+        Point3::new(2.115574, 8.309253, 0.929338), Point3::new(3.510427, -18.939737, 8.635631),
+    ];
+    cases.push((Tube { outer: Cylinder::new(4.0, 3.2), bore: 2.4 }, SharedShape::convex_hull(&v).unwrap(), Isometry3::identity()));
+    let mut tilted_seen = 0;
+    for (t, s, p) in &cases {
+        let (fresh, fp) = run(t, s, p, false);
+        if fp.starts_with("tilted_line") {
+            tilted_seen += 1;
+        }
+        let h0 = MEMO_HITS.with(|h| h.get());
+        let (miss, mp) = run(t, s, p, true);
+        let (hit, hp) = run(t, s, p, true);
+        assert_eq!(MEMO_HITS.with(|h| h.get()), h0 + u64::from(fp.starts_with("tilted_line")), "repeat must hit");
+        assert_eq!(bits(&miss), bits(&fresh));
+        assert_eq!(bits(&hit), bits(&fresh));
+        assert_eq!((mp, hp), (fp, fp), "producer label restored on a hit");
+        // One-ulp pose perturbation: a different key, fresh output.
+        let mut q = *p;
+        q.translation.vector.x = f32::from_bits(q.translation.vector.x.to_bits() + 1);
+        let (pf, _) = run(t, s, &q, false);
+        let h1 = MEMO_HITS.with(|h| h.get());
+        let (pm, _) = run(t, s, &q, true);
+        assert_eq!(MEMO_HITS.with(|h| h.get()), h1, "perturbed pose must miss");
+        assert_eq!(bits(&pm), bits(&pf));
+    }
+    assert!(tilted_seen >= 2, "cases must reach the memoised tilted block ({tilted_seen})");
 }
 
 #[test]
