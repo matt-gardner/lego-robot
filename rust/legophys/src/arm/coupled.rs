@@ -809,6 +809,34 @@ impl Robot {
                         &mut pair.workspace,
                     )
                     .unwrap();
+                // parry 0.17 pfm_pfm (3D) always appends GJK's closest point
+                // (UNKNOWN features) after the clipped feature contacts, with
+                // no duplicate check: on a vertex-face contact it is the same
+                // point twice (push_pile_v4_0001: jaw link 4 vs 3010, two
+                // bit-identical rows; PGS split the load and launched the brick
+                // at 0.66 m/s). Drop exactly that duplicate at the producer.
+                if crate::env_flag!("LEGOPHYS_DIAG_DUMP_GJK_DUP") {
+                    use rapier3d::parry::shape::PackedFeatureId;
+                    for m in pair.manifolds.iter() {
+                        let dup = m.points.iter().any(|p| p.fid1 == PackedFeatureId::UNKNOWN && m.points.iter().any(|q| q.fid1 != PackedFeatureId::UNKNOWN && q.local_p1 == p.local_p1 && q.local_p2 == p.local_p2));
+                        if dup {
+                            let leaf = |s: &dyn rapier3d::parry::shape::Shape, k: u32| s.as_compound().map(|c| (c.shapes()[k as usize].0, c.shapes()[k as usize].1.clone()));
+                            if let (Some((p1, l1)), Some((p2, l2))) = (leaf(self.shapes[i].as_ref(), m.subshape1), leaf(geometry.shape(b).as_ref(), m.subshape2)) {
+                                let rel = p1.inverse() * f.inv_mul(p).cast::<f32>() * p2;
+                                eprintln!("GJKDUP {}", serde_json::json!({
+                                    "hull": l1.as_convex_polyhedron().map(|h| h.points().iter().map(|v| [v.x, v.y, v.z]).collect::<Vec<_>>()),
+                                    "cuboid": l2.as_cuboid().map(|c| [c.half_extents.x, c.half_extents.y, c.half_extents.z]),
+                                    "rel_t": [rel.translation.x, rel.translation.y, rel.translation.z],
+                                    "rel_q": [rel.rotation.w, rel.rotation.i, rel.rotation.j, rel.rotation.k],
+                                    "n1": [m.local_n1.x, m.local_n1.y, m.local_n1.z],
+                                }));
+                            }
+                        }
+                    }
+                }
+                if !crate::env_flag!("LEGOPHYS_NO_GJK_DUPLICATE_DROP") {
+                    crate::pile::drop_gjk_duplicates(&mut pair.manifolds);
+                }
                 if !self.legacy {
                     refresh_deep_pair(
                         &self.shapes[i],
