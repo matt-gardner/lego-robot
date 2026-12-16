@@ -358,7 +358,7 @@ fn solve_with(
         }
         #[cfg(all(test, feature="python"))]
         stage::record(stage::Event::SweepEnd{max_update_squared:residual},||());
-        rolling::publish_loads(contacts);
+        rolling::publish_loads(contacts, b);
         if residual <= tolerance * tolerance {
             break;
         }
