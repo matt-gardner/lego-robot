@@ -1128,6 +1128,10 @@ impl Robot {
             #[cfg(all(test, feature="python"))]
             self.passive_stage(stage::Event::ArmRepairBegin,Some(poses),bodies,&(pass,b,&normal,&point,deepest,overlap,closing,coupled,&direction,scale,fraction));
             self.q -= direction * (fraction * overlap / scale);
+            if std::env::var_os("LEGOPHYS_DIAG_ARM_JUMP").is_some() && (direction * (fraction * overlap / scale)).amax() > 0.05 {
+                eprintln!("ARM_JUMP project pass {} link {} body {} deepest {:.5} overlap {:.5} scale {:.3e} dq {:?}",
+                    pass, link, b, deepest, overlap, scale, (direction * (fraction * overlap / scale)).as_slice());
+            }
             self.dq -= direction * (fraction * closing / scale);
             if crate::impulse_ledger::active() {
                 crate::impulse_ledger::joint_change("arm_postintegration_geometric_stabilization",
@@ -1210,6 +1214,11 @@ impl Robot {
                     #[cfg(all(test, feature="python"))]
                     let passive_before_shift=stage::capture(||shift);
                     shift -= direction * (excess / effective);
+                    if std::env::var_os("LEGOPHYS_DIAG_ARM_JUMP").is_some() && (direction * (excess / effective)).amax() > 0.05 {
+                        eprintln!("ARM_JUMP integrate row {:?} gap {:.5} approach {:.4} excess {:.5} effective {:.3e} dshift {:?} n {:?} predicted {:?}",
+                            row.slot, row.gap, row.approach_speed, excess, effective,
+                            (direction * (excess / effective)).as_slice(), row.normal.as_slice(), predicted.as_slice());
+                    }
                     #[cfg(all(test, feature="python"))]
                     stage::record(stage::Event::LinearPosition,||(&passive_before_shift,&shift,row_index,excess,effective,&direction));
                     violation = violation.max(excess);
