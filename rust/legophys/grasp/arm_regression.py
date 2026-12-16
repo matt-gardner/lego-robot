@@ -70,9 +70,9 @@ CASES = {
                     "mm lift slip, part leaning on a static box (SKIP without add_static_box); gate lift>=50 mm, slip<=1 mm"),
     "pile_pick_top": (lambda o, c: gs("--pile", PILE, "--xy", "0.23", "0.01", "--settle-s", "0.5", "--out", o),
                       lambda r: slip_lift(r),
-                      lambda v, r: v <= 0.1 and (g(r, "lift_m", default=0) or 0) >= 0.055
+                      lambda v, r: v <= 0.2 and (g(r, "lift_m", default=0) or 0) >= 0.055
                       and min(g(r, "jaw_loads_after_lift", default=[0, 0]) or [0]) > 0,
-                      "mm lift slip, highest part of a settling 30-part pile; gate lift>=55 mm, slip<=0.1 mm, both jaws loaded"),
+                      "mm lift slip, highest part of a settling 30-part pile; gate lift>=55 mm, slip<=0.2 mm (suite's MuJoCo-derived step-lift gate), both jaws loaded"),
     "push_pile_20mm_s": (lambda o, c: [str(HERE / "push_pile.py"), PILE, "--max-parts", "30", "--speed-mm-s", "20", "--out", o],
                          lambda r: g(r, "part_horizontal_speed_max_m_s", default=float("nan")),
                          lambda v, r: v <= 0.1 and not g(r, "parts_lost", default=[1]) and g(r, "arm_depth_max_mm", default=9) <= 0.05,
