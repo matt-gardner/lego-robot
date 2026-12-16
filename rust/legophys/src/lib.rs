@@ -237,6 +237,47 @@ thread_local! {
         std::cell::Cell::new(std::env::var("LEGOPHYS_NO_ROW_SKIP").is_ok_and(|v| v == "1"));
 }
 
+fn resid_tol() -> Option<f64> {
+    static S: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_RESID_TOL").ok().and_then(|s| s.parse().ok()).filter(|t: &f64| *t > 0.))
+}
+fn resid_cap() -> usize {
+    static S: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_RESID_CAP").ok().and_then(|s| s.parse().ok()).filter(|&c: &usize| c >= 1).unwrap_or(4))
+}
+fn diag_sweeps() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var_os("LEGOPHYS_DIAG_SWEEPS").is_some())
+}
+
+/// Max complementarity residual over the rows, in velocity units:
+/// normal |min(slack, lambda_n * k_n)| with slack = n.v_rel + bias; Coulomb:
+/// sticking rows (|t| < mu lambda_n) |v_t|, sliding rows the part of v_t not
+/// opposite to the friction impulse.
+fn complementarity_residual(b: &[Body], contacts: &[Contact], factors: &[(M, f64, (V, V, [f64; 3]), V)]) -> f64 {
+    let mut worst = 0f64;
+    for (c, f) in contacts.iter().zip(factors) {
+        let v = b[c.pair[1]].speed(c.arms[1]) - b[c.pair[0]].speed(c.arms[0]);
+        let n = c.normal;
+        let vn = n.dot(&v);
+        let ln = n.dot(&c.impulse);
+        let rn = (vn + c.bias).min(ln / f.1).abs();
+        let vt = v - n * vn;
+        let ti = c.impulse - n * ln;
+        let cap = c.friction * ln.max(0.);
+        let rt = if ln <= 0. {
+            0.
+        } else if ti.norm() < cap * (1. - 1e-6) {
+            vt.norm()
+        } else {
+            let d = ti / ti.norm().max(1e-300);
+            (vt + d * vt.norm()).norm()
+        };
+        worst = worst.max(rn).max(rt);
+    }
+    worst
+}
+
 fn solve_with(
     b: &mut [Body],
     contacts: &mut [Contact],
@@ -303,7 +344,14 @@ fn solve_with(
         x.inverse_mass.to_bits() == 0 && x.inverse_inertia.iter().all(|e| e.to_bits() == 0)
             && x.velocity.iter().chain(x.spin.iter()).all(|e| e.to_bits() == 0)
     }).collect();
-    for _ in 0..limit {
+    // DIAG LEGOPHYS_RESID_TOL=tol (velocity units, mm/s): residual-driven
+    // stopping. Sweep until the max complementarity residual (normal and
+    // Coulomb) is <= tol, checked every 4 sweeps, up to LEGOPHYS_RESID_CAP x
+    // the sweep budget (default 4); the update-size early exit is disabled.
+    let resid_tol = resid_tol();
+    let cap = if resid_tol.is_some() { limit * resid_cap() } else { limit };
+    let mut last_resid = f64::NAN;
+    for _ in 0..cap {
         sweeps_run += 1;
         #[cfg(all(test, feature="python"))]
         stage::record(stage::Event::SweepBegin,||());
@@ -397,9 +445,22 @@ fn solve_with(
         #[cfg(all(test, feature="python"))]
         stage::record(stage::Event::SweepEnd{max_update_squared:residual},||());
         rolling::publish_loads(contacts, b);
+        if let Some(tol) = resid_tol {
+            if sweeps_run % 4 == 0 || sweeps_run == cap {
+                last_resid = complementarity_residual(b, contacts, &factors);
+                if last_resid <= tol {
+                    break;
+                }
+            }
+            continue;
+        }
         if residual <= tolerance * tolerance {
             break;
         }
+    }
+    if diag_sweeps() {
+        let r = if last_resid.is_nan() { complementarity_residual(b, contacts, &factors) } else { last_resid };
+        eprintln!("SOLVESWEEPS rows {} sweeps {sweeps_run} limit {limit} cap {cap} resid {r:.3e}", contacts.len());
     }
     let returned_update_norm=residual.sqrt();
     narrow_profile::sweeps(sweeps_run);
