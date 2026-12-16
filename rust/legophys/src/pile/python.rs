@@ -863,6 +863,11 @@ impl World {
         result.set_item("exact_bounds_tests", stats.exact_bounds_tests)?;
         result.set_item("exact_bounds_rejects", stats.exact_bounds_rejects)?;
         result.set_item("points_for_exact_bounds", stats.points_for_exact_bounds)?;
+        result.set_item("solver_rows", stats.solver_rows)?;
+        result.set_item("candidate_pairs", stats.candidate_pairs)?;
+        result.set_item("sweeps", stats.sweeps)?;
+        result.set_item("islands", stats.islands)?;
+        result.set_item("largest_island_rows", stats.largest_island_rows)?;
         Ok(result)
     }
     fn profile(&self) -> Option<[f64; 7]> {
