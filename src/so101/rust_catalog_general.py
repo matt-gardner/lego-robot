@@ -1710,7 +1710,7 @@ def _rot(q):
 
 
 def _hull_eq(shape):
-    if '_eq' not in shape:
+    if not isinstance(shape.get('_eq'), np.ndarray):   # absent, or a JSON-round-tripped list
         shape['_eq'] = ConvexHull(np.asarray(shape['vertices_m'])).equations
     return shape['_eq']
 

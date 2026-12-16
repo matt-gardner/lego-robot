@@ -62,7 +62,8 @@ def one(task, out_dir):
         # 1.5 GB, which a process that just ran CoACD can no longer satisfy
         import subprocess, tempfile
         row = {'part_id': pid, 'description': desc, 'tier': 'approximate',
-               'shapes': json.loads(json.dumps(shapes, default=lambda o: o.tolist() if hasattr(o, 'tolist') else float(o)))}
+               'shapes': json.loads(json.dumps([{k: v for k, v in s.items() if k != '_eq'} for s in shapes],
+                                               default=lambda o: o.tolist() if hasattr(o, 'tolist') else float(o)))}
         with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as tf:
             json.dump({'row': row, 'res': str(Path(out_dir)/'check'/f'results-{hb}-{th}')}, tf)
         p = subprocess.run([sys.executable, '-W', 'ignore', __file__, '--check', tf.name], capture_output=True, text=True, timeout=600)
