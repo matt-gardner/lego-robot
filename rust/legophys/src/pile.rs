@@ -1585,6 +1585,7 @@ fn advance_scene(
             }
             let reach = sweep[a] + sweep[b];
             let prediction = if reach > 0.02 { reach } else { 0.02 };
+            let rim_prev = if speculative { crate::support_witness::snapshot(&pair.manifolds) } else { Vec::new() };
             pair.update_with(
                 shape_at(a),
                 shape_at(b),
@@ -1635,12 +1636,19 @@ fn advance_scene(
             drop(span);
             let span = np_::Span::new(np_::SUPPORT);
             if speculative {
-                crate::support_witness::support(
+                if let Some(db) = crate::env_flag_usize("LEGOPHYS_DIAG_PRED_BODY") {
+                    if a == db || b == db { eprintln!("RIMPAIR ({a},{b})"); }
+                }
+                let (na, nb) = (geometry.annuli(a), geometry.annuli(b));
+                crate::support_witness::support_filtered(
                     shape_at(a),
                     shape_at(b),
                     &transforms[a].inv_mul(&transforms[b]),
                     prediction,
                     &mut pair.manifolds,
+                    &rim_prev,
+                    |s1, s2| na.get(&s1).is_some() || nb.get(&s2).is_some()
+                        || !na.end_clips(s1).is_empty() || !nb.end_clips(s2).is_empty(),
                 );
             }
             drop(span);
@@ -1710,6 +1718,13 @@ fn advance_scene(
                 merge_coincident(&mut m.points);
                 for (pi, p) in m.points.iter_mut().enumerate() {
                     let ahead = p.dist > 0.005;
+                    if let Some(db) = crate::env_flag_usize("LEGOPHYS_DIAG_PRED_BODY") {
+                        if a == db || b == db {
+                            eprintln!("PRED pair ({a},{b}) sub ({},{}) pt {pi} dist_um {:.2} prediction_um {:.2} sweep_um ({:.2},{:.2}) eligible {}",
+                                m.subshape1, m.subshape2, p.dist * 1e3, prediction * 1e3, sweep[a] * 1e3, sweep[b] * 1e3,
+                                !(ahead && (!speculative || p.dist > prediction)));
+                        }
+                    }
                     // F1: every not-yet-touching witness inside the prediction
                     // band (static face rows included) is a speculative row, so
                     // a corner the solver would otherwise ignore for one step
@@ -1854,6 +1869,9 @@ fn advance_scene(
     let mut turns = vec![V::zeros(); poses.len()];
     np_::counts(contacts.len(), candidate_pairs);
     let projection_span = np_::Span::new(np_::PROJECTION);
+    if std::env::var_os("LEGOPHYS_DIAG_NO_PROJ").is_some() {
+        projections.clear();
+    }
     if !projections.is_empty() {
         let coms: Vec<_> = (0..poses.len()).map(|i| poses[i] * geometry.center(i)).collect();
         let rows: Vec<_> = projections
@@ -1899,6 +1917,17 @@ fn advance_scene(
             }
             for i in 1..poses.len() {
                 eprintln!("PROJC {i} corr {:.4?} turn {:.4?}", corrections[i].as_slice(), turns[i].as_slice());
+            }
+        }
+        if let Some(body) = std::env::var("LEGOPHYS_DIAG_PROJ_BODY").ok().and_then(|s| s.parse::<usize>().ok()) {
+            for (k, &(a, b, n, target, _, _, _, _, w)) in rows.iter().enumerate() {
+                if a == body || b == body {
+                    eprintln!("PROJ row pair ({a},{b}) n {:?} target_mm {:.6} applied_mm {:.6} w {:.3e}", n.as_slice(), target, applied[k], w);
+                }
+            }
+            if body < corrections.len() {
+                let up = corrections[body].z;
+                eprintln!("PROJ body {body} dx_mm {:?} turn {:?} com_dz_mm {:.6}", corrections[body].as_slice(), turns[body].as_slice(), up);
             }
         }
     }
@@ -2059,6 +2088,8 @@ fn advance_scene(
             let mut rot = vec![UnitQuaternion::identity(); n];
             let mut total = vec![V::zeros(); contacts.len()];
             let n_orig = contacts.len();
+            let gap_body = crate::env_flag_usize("LEGOPHYS_DIAG_GAP_BODY");
+            let mut lin_gap = vec![0f64; contacts.len()];
             for c in contacts.iter_mut() {
                 c.impulse /= k as f64;
             }
@@ -2192,10 +2223,40 @@ fn advance_scene(
                 for (t, c) in total.iter_mut().zip(&contacts) {
                     *t += c.impulse;
                 }
+                if let Some(db) = gap_body {
+                    // First-order (Jacobian) gap change this substep at the
+                    // row's current arms, from post-solve velocities.
+                    for (ci, c) in contacts.iter().enumerate() {
+                        let [a, b] = c.pair;
+                        if a != db && b != db { continue; }
+                        let (ra, rb) = (rot[a] * c.arms[0], rot[b] * c.arms[1]);
+                        let va = if a == 0 { V::zeros() } else { bodies[a].velocity + bodies[a].spin.cross(&ra) };
+                        let vb = bodies[b].velocity + bodies[b].spin.cross(&rb);
+                        if let Some(l) = lin_gap.get_mut(ci) { *l += c.normal.dot(&(vb - va)) * h; }
+                    }
+                }
                 for b in 1..n {
                     disp[b] += bodies[b].velocity * h;
                     turn[b] += bodies[b].spin * h;
                     rot[b] = UnitQuaternion::from_scaled_axis(bodies[b].spin * h) * rot[b];
+                }
+            }
+            if let Some(db) = gap_body {
+                for (ci, (c, g0)) in contacts.iter().zip(&gaps).enumerate() {
+                    let [a, b] = c.pair;
+                    if a != db && b != db { continue; }
+                    let moved = (disp[b] + (rot[b] * c.arms[1] - c.arms[1])) - (disp[a] + (rot[a] * c.arms[0] - c.arms[0]));
+                    let rigid = c.normal.dot(&moved);
+                    let pmoved = (corrections[b] + turns[b].cross(&c.arms[1])) - (corrections[a] + turns[a].cross(&c.arms[0]));
+                    let p = poses[c.pair[0]] * geometry.center(c.pair[0]) + c.arms[0];
+                    eprintln!("GAP row ({a},{b}) p {:.3} {:.3} {:.3} g0_um {:.3} lin_um {:.3} rigid_um {:.3} second_um {:.3} proj_um {:.3} end_um {:.3} jn {:.4e}",
+                        p.x, p.y, p.z, g0 * 1e3, lin_gap[ci] * 1e3, rigid * 1e3, (rigid - lin_gap[ci]) * 1e3,
+                        c.normal.dot(&pmoved) * 1e3, (g0 + rigid + c.normal.dot(&pmoved)) * 1e3, c.impulse);
+                }
+                if db < n {
+                    let m = 1. / bodies[db].inverse_mass;
+                    eprintln!("GAPBODY {db} vel_dz_um {:.3} proj_dz_um {:.3} dPE_vel {:.4e} dPE_proj {:.4e}",
+                        disp[db].z * 1e3, corrections[db].z * 1e3, m * gravity.norm() * disp[db].z, m * gravity.norm() * corrections[db].z);
                 }
             }
             for (c, t) in contacts.iter_mut().zip(total) {

@@ -72,6 +72,13 @@ fn refresh_deep_pair(
 
 /// Use the same narrow phase for correction and admission: closest-point
 /// queries can disagree with clipped face manifolds on thin compound walls.
+/// DIAG: cached usize env value for diagnostic probes (None when unset/invalid).
+pub(crate) fn env_flag_usize(name: &'static str) -> Option<usize> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<&'static str, Option<usize>>>> = std::sync::OnceLock::new();
+    let map = CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    *map.lock().unwrap().entry(name).or_insert_with(|| std::env::var(name).ok().and_then(|s| s.parse().ok()))
+}
+
 fn deepest_contact(
     first: &rapier3d::parry::shape::SharedShape,
     second: &rapier3d::parry::shape::SharedShape,

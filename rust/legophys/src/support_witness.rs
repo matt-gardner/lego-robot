@@ -9,11 +9,21 @@
 //! manifold's face plane (gap measured along the manifold normal from the
 //! deepest witness) and whose foot lies on the partner is added as an extra
 //! point of the same manifold. Curved leaves are excluded.
-use rapier3d::na::{Isometry3, Point3};
+use rapier3d::na::{Isometry3, Point3, Vector3};
+use rapier3d::parry::shape::SupportMap;
 use rapier3d::parry::query::{ContactManifold, TrackedContact};
 use rapier3d::parry::shape::{PackedFeatureId, SharedShape};
 
 const MAX_EXTRA: usize = 12;
+
+/// A cap is flat on the face when 1 - cos(tilt) is below this (~0.26 deg):
+/// a geometric degeneracy test, since a flat cap has no unique deepest rim
+/// point and parry's cap polygon already spans it.
+const FLAT_CAP: f32 = 1e-5;
+
+fn flat_cos() -> f32 {
+    FLAT_CAP
+}
 
 fn vertices(shape: &SharedShape) -> Vec<Point3<f32>> {
     if let Some(c) = shape.as_cuboid() {
@@ -41,6 +51,50 @@ pub(crate) fn support<D: Copy + Default>(
     band: f32,
     manifolds: &mut [ContactManifold<(), D>],
 ) {
+    support_warm(first, second, relative, band, manifolds, &[]);
+}
+
+/// Extra witnesses carry no parry feature id, so parry's refresh cannot keep
+/// their warm start. Snapshot them before the refresh.
+pub(crate) fn snapshot<D: Copy>(manifolds: &[ContactManifold<(), D>]) -> Vec<(u32, u32, Point3<f32>, D)> {
+    let mut v = Vec::new();
+    for m in manifolds {
+        for p in &m.points {
+            if p.fid1 == PackedFeatureId::UNKNOWN && p.fid2 == PackedFeatureId::UNKNOWN {
+                v.push((m.subshape1, m.subshape2, p.local_p1, p.data));
+            }
+        }
+    }
+    v
+}
+
+/// As `support`, but a new cylinder rim witness inherits the warm start of
+/// last step's witness at the same rim sample (same leaves, within half the
+/// 15 deg spacing on a stud cap: 0.3 mm).
+pub(crate) fn support_warm<D: Copy + Default>(
+    first: &SharedShape,
+    second: &SharedShape,
+    relative: &Isometry3<f32>,
+    band: f32,
+    manifolds: &mut [ContactManifold<(), D>],
+    prev: &[(u32, u32, Point3<f32>, D)],
+) {
+    support_filtered(first, second, relative, band, manifolds, prev, |_, _| false);
+}
+
+/// `annular(l1, l2)`: either leaf is an annular tube or clipped round leaf.
+/// Its parry shape is the solid hull and tube::refine owns its rows (a stud
+/// inside the hole touches nothing), so cap witnesses are not produced for
+/// it (b740_s758: rim rows of 0903/0904 studs against u151's solid hull).
+pub(crate) fn support_filtered<D: Copy + Default>(
+    first: &SharedShape,
+    second: &SharedShape,
+    relative: &Isometry3<f32>,
+    band: f32,
+    manifolds: &mut [ContactManifold<(), D>],
+    prev: &[(u32, u32, Point3<f32>, D)],
+    annular: impl Fn(u32, u32) -> bool,
+) {
     for m in manifolds.iter_mut() {
         let Some(deep) = m.points.iter().min_by(|a, b| a.dist.total_cmp(&b.dist)) else { continue };
         if deep.dist > 0.005 {
@@ -50,12 +104,65 @@ pub(crate) fn support<D: Copy + Default>(
         let Some(n1) = m.local_n1.try_normalize(1e-6) else { continue };
         let Some(l1) = crate::collision::leaf(first, m.subshape1) else { continue };
         let Some(l2) = crate::collision::leaf(second, m.subshape2) else { continue };
-        if l1.as_cylinder().is_some() || l2.as_cylinder().is_some() {
+        let pos12 = m.subshape_pos1.unwrap_or_default().inverse() * relative * m.subshape_pos2.unwrap_or_default();
+        // A cylinder leaf (stud cap) has no vertices; its deepest point
+        // against the manifold plane is its support point along the normal.
+        // Without it a tilted cap rocking about two parry witnesses has no
+        // row at the rim point that actually goes deepest: s1021 (3710 stud
+        // under 925p0b) re-clipped to a witness 1.5 mm from both rows at
+        // -18.5 um, and F4 then lifted depth no row had resisted (pump).
+        let cyl_pts = |l: &SharedShape, dir: Vector3<f32>| -> Vec<Point3<f32>> {
+            let Some(c) = l.as_cylinder() else { return vertices(l) };
+            // Cap contacts only (normal within 45 deg of the axis): a side
+            // contact is a curved line contact the plane test cannot model
+            // (side rows broke rolling and pile_s49/s210/s19).
+            let d = dir.try_normalize(1e-6).unwrap_or_default();
+            if d.y.abs() < std::f32::consts::FRAC_1_SQRT_2 {
+                return Vec::new();
+            }
+            // A cap flat on the face has no unique deepest rim point; parry's
+            // cap polygon already spans it (extra rows broke the seated
+            // pressfit pair on the 35 deg slope).
+            if 1. - d.y.abs() < flat_cos() {
+                return Vec::new();
+            }
+            // Support point plus the facing cap rim sampled every 15 deg: as
+            // the relative tilt azimuth swings the deepest rim point migrates
+            // (s1021: 0.8 mm per tick, -5..-13 um at the new point), so the
+            // neighbours of the support need rows too. Band/foot filters and
+            // MAX_EXTRA (deepest first) select the ones that matter.
+            let y = c.half_height.copysign(d.y);
+            let s = c.local_support_point(&dir);
+            if std::env::var_os("LEGOPHYS_DIAG_RIM_RING").is_none() {
+                // Minimal coverage: the deepest rim point and its two 15 deg
+                // neighbours (a full ring on a squeezed cap is a set of
+                // near-parallel redundant rows: pile_s49 exploded).
+                let a0 = s.z.atan2(s.x);
+                let mut v = vec![s];
+                for k in [-1f32, 1.] {
+                    let a = a0 + k * std::f32::consts::PI / 12.;
+                    v.push(Point3::new(c.radius * a.cos(), y, c.radius * a.sin()));
+                }
+                return v;
+            }
+            let mut v = if std::env::var_os("LEGOPHYS_DIAG_RIM_NO_SUPPORT").is_some() { Vec::new() } else { vec![s] };
+            for k in 0..24 {
+                let a = k as f32 * std::f32::consts::PI / 12.;
+                v.push(Point3::new(c.radius * a.cos(), y, c.radius * a.sin()));
+            }
+            v
+        };
+        // Cylinder-cylinder pairs keep the old exclusion (both surfaces
+        // curved; the plane test is not a model of either).
+        if l1.as_cylinder().is_some() && l2.as_cylinder().is_some() {
             continue;
         }
-        let pos12 = m.subshape_pos1.unwrap_or_default().inverse() * relative * m.subshape_pos2.unwrap_or_default();
+        let cyl_any = l1.as_cylinder().is_some() || l2.as_cylinder().is_some();
+        if cyl_any && annular(m.subshape1, m.subshape2) {
+            continue;
+        }
         let mut found: Vec<(f32, Point3<f32>, Point3<f32>)> = Vec::new();
-        for v2 in vertices(l2) {
+        for v2 in cyl_pts(l2, pos12.inverse_transform_vector(&-n1)) {
             let v1 = pos12 * v2;
             let gap = n1.dot(&(v1 - p_ref));
             if !gap.is_finite() || gap > band || gap < d_ref - 1e-4 {
@@ -68,7 +175,7 @@ pub(crate) fn support<D: Copy + Default>(
             found.push((gap, foot, v2));
         }
         let on2 = p_ref + n1 * d_ref;
-        for u1 in vertices(l1) {
+        for u1 in cyl_pts(l1, n1) {
             let gap = n1.dot(&(on2 - u1));
             if !gap.is_finite() || gap > band || gap < d_ref - 1e-4 {
                 continue;
@@ -80,13 +187,28 @@ pub(crate) fn support<D: Copy + Default>(
             found.push((gap, u1, q2));
         }
         found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if std::env::var_os("LEGOPHYS_DIAG_RIM_TOUCH").is_some() {
+            found.retain(|f| f.0 <= 0.005);
+        }
         found.truncate(MAX_EXTRA);
+        let cyl_pair = l1.as_cylinder().is_some() || l2.as_cylinder().is_some();
+        let dedup = if cyl_pair && std::env::var_os("LEGOPHYS_DIAG_RIM_RING").is_none() { 0.25 } else { 1e-6 };
         for (gap, q1, q2) in found {
-            if m.points.iter().any(|p| (p.local_p1 - q1).norm_squared() < 1e-6) {
+            if m.points.iter().any(|p| (p.local_p1 - q1).norm_squared() < dedup) {
                 continue;
+            }
+            if cyl_pair && std::env::var_os("LEGOPHYS_DIAG_RIM_LOG").is_some() {
+                eprintln!("RIM sub ({},{}) n1 {:?} gap_um {:.2} d_ref_um {:.2} q1 {:?} existing {}", m.subshape1, m.subshape2, n1.as_slice(), gap * 1e3, d_ref * 1e3, q1.coords.as_slice(), m.points.len());
             }
             let mut c = TrackedContact::new(q1, q2, PackedFeatureId::UNKNOWN, PackedFeatureId::UNKNOWN, gap);
             c.data = D::default();
+            if cyl_pair && std::env::var_os("LEGOPHYS_DIAG_RIM_COLD").is_none() {
+                if let Some(p) = prev.iter().filter(|p| p.0 == m.subshape1 && p.1 == m.subshape2)
+                    .map(|p| ((p.2 - q1).norm_squared(), p.3)).filter(|p| p.0 < 0.09)
+                    .min_by(|a, b| a.0.total_cmp(&b.0)) {
+                    c.data = p.1;
+                }
+            }
             m.points.push(c);
         }
     }
@@ -97,6 +219,31 @@ mod tests {
     use super::*;
     use rapier3d::na::Vector3;
     use rapier3d::parry::query::{ContactManifold, DefaultQueryDispatcher, PersistentQueryDispatcher};
+
+    #[test]
+    fn tilted_cylinder_cap_gets_rim_rows_around_its_deepest_point() {
+        // Stud-like cylinder (r 2.4, half height 0.85) tilted 6 deg over a
+        // slab, lowest rim point 10 um into it: the rim support point and its
+        // in-band neighbours must be rows (s1021 projection pump).
+        let slab = SharedShape::cuboid(50., 5., 50.);
+        let cyl = SharedShape::cylinder(0.85, 2.4);
+        let tilt = 6f32.to_radians();
+        let low = 0.85 * tilt.cos() + 2.4 * tilt.sin();
+        let rel = Isometry3::new(Vector3::new(0., 5. + low - 0.010, 0.), Vector3::new(0., 0., tilt));
+        let mut ms: Vec<ContactManifold<(), ()>> = Vec::new();
+        DefaultQueryDispatcher.contact_manifolds(&rel, &*slab, &*cyl, 0.05, &mut ms, &mut None).unwrap();
+        support(&slab, &cyl, &rel, 0.05, &mut ms);
+        let pts: Vec<_> = ms.iter().flat_map(|m| m.points.iter()).collect();
+        let deepest = pts.iter().map(|p| p.dist).fold(f32::INFINITY, f32::min);
+        assert!((deepest + 0.010).abs() < 1e-3, "deepest {deepest}");
+        // neighbours within the 50 um band on the low side, beyond the support
+        let near = pts.iter().filter(|p| p.dist < 0.04).count();
+        assert!(near >= 3, "{:?}", pts.iter().map(|p| (p.local_p2, p.dist)).collect::<Vec<_>>());
+        for p in &pts {
+            let q = rel * p.local_p2;
+            assert!((q.y - 5. - p.dist).abs() < 2e-3, "{} vs {}", q.y - 5., p.dist);
+        }
+    }
 
     #[test]
     fn tilted_tile_sunk_into_slab_gets_far_edge_support() {
