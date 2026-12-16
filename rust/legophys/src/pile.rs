@@ -1469,6 +1469,9 @@ fn advance_scene(
     robot: Option<(&mut arm::coupled::Robot, f64)>,
 ) -> f32 {
     let mut robot = robot;
+    use crate::narrow_profile as np_;
+    let _step_span = np_::Span::new(np_::STEP_TOTAL);
+    let bounds_span = np_::Span::new(np_::BOUNDS);
     crate::impulse_ledger::gravity(bodies, gravity, dt);
     let timing = Instant::now();
     let mut times = [0.; 7];
@@ -1512,6 +1515,8 @@ fn advance_scene(
         .collect();
     cache.retain(|&(a, b), _| bounds[a].intersects(&bounds[b]));
     times[0] = timing.elapsed().as_secs_f64();
+    drop(bounds_span);
+    let mut candidate_pairs = 0usize;
     for b in 1..poses.len() {
         bodies[b].velocity += gravity * dt;
         let rot = poses[b].rotation.to_rotation_matrix();
@@ -1521,6 +1526,8 @@ fn advance_scene(
                 continue;
             }
             let pair_clock = Instant::now();
+            candidate_pairs += 1;
+            let span = np_::Span::new(np_::UPDATE_WITH);
             let pair = cache.entry((a, b)).or_default();
             let reach = sweep[a] + sweep[b];
             let prediction = if reach > 0.02 { reach } else { 0.02 };
@@ -1535,6 +1542,8 @@ fn advance_scene(
                 speculative,
                 speculative,
             );
+            drop(span);
+            let span = np_::Span::new(np_::REFRESH_DEEP);
             if !pair.static_face_rows
                 && (robot.as_ref().is_some_and(|(r, _)| !r.legacy)
                     || tube::invalid_axis(
@@ -1558,6 +1567,8 @@ fn advance_scene(
                     &mut pair.manifolds,
                 );
             }
+            drop(span);
+            let span = np_::Span::new(np_::TUBE_REFINE);
             tube::refine(
                 shape_at(a),
                 shape_at(b),
@@ -1567,6 +1578,8 @@ fn advance_scene(
                 prediction,
                 &mut pair.manifolds,
             );
+            drop(span);
+            let span = np_::Span::new(np_::SUPPORT);
             if speculative {
                 crate::support_witness::support(
                     shape_at(a),
@@ -1576,6 +1589,8 @@ fn advance_scene(
                     &mut pair.manifolds,
                 );
             }
+            drop(span);
+            let _rows_span = np_::Span::new(np_::ROWS);
             let pair_first = contacts.len();
             let mut pair_prev: Vec<V> = Vec::new();
             let mut deepest = 0.;
@@ -1682,6 +1697,7 @@ fn advance_scene(
     // weight downward to the support. Catalog scenes only; rows themselves,
     // budgets and tolerances are unchanged.
     if speculative && contacts.len() > 1 {
+        let _sort_span = np_::Span::new(np_::ROW_SORT);
         let mut order: Vec<usize> = (0..contacts.len()).collect();
         let key = |c: &Contact| {
             let p = poses[c.pair[0]] * geometry.center(c.pair[0]) + c.arms[0];
@@ -1696,6 +1712,8 @@ fn advance_scene(
         gaps = order.iter().map(|&i| gaps[i]).collect();
     }
     let mut turns = vec![V::zeros(); poses.len()];
+    np_::counts(contacts.len(), candidate_pairs);
+    let projection_span = np_::Span::new(np_::PROJECTION);
     if !projections.is_empty() {
         let coms: Vec<_> = (0..poses.len()).map(|i| poses[i] * geometry.center(i)).collect();
         let rows: Vec<_> = projections
@@ -1735,6 +1753,7 @@ fn advance_scene(
             }
         }
     }
+    drop(projection_span);
     if let Some((r, t)) = robot.as_mut() {
         times[0] = timing.elapsed().as_secs_f64() - times[1];
         let stage = Instant::now();
@@ -1890,6 +1909,7 @@ fn advance_scene(
             // every substep. Rebuilding per substep from substep warm loads
             // dropped the rows of fast-rolling contacts (generation_sample
             // s1005: bar 30374 rolled off the table at ~230 mm/s).
+            let rolling_span = np_::Span::new(np_::ROLLING);
             let rolling_base = if geometry.parts.is_empty() {
                 Vec::new()
             } else {
@@ -1897,6 +1917,28 @@ fn advance_scene(
                     geometry.rolling_resistance(a).max(geometry.rolling_resistance(b))
                 })
             };
+            drop(rolling_span);
+            let _solve_span = np_::Span::new(np_::SOLVE);
+            if np_::enabled() {
+                let mut parent: Vec<usize> = (0..n).collect();
+                fn find(p: &mut [usize], mut x: usize) -> usize {
+                    while p[x] != x { p[x] = p[p[x]]; x = p[x]; }
+                    x
+                }
+                for c in contacts.iter() {
+                    let [a, b] = c.pair;
+                    if a != 0 {
+                        let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
+                        parent[ra] = rb;
+                    }
+                }
+                let mut rows = vec![0usize; n];
+                for c in contacts.iter() {
+                    let r = find(&mut parent, c.pair[1]);
+                    rows[r] += 1;
+                }
+                np_::islands(rows.iter().filter(|&&r| r > 0).count(), rows.iter().copied().max().unwrap_or(0));
+            }
             for s in 0..k {
                 if s > 0 {
                     for b in 1..n {
@@ -1951,6 +1993,7 @@ fn advance_scene(
         }
         }
     }
+    let _writeback_span = np_::Span::new(np_::WRITEBACK);
     for (c, (key, mi, pi)) in contacts.iter().zip(slots) {
         if crate::impulse_ledger::active() {
             let pair = &cache[&key];
