@@ -650,8 +650,13 @@ impl Tube {
                 }
             }
             let witness = best.as_ref()?;
+            // Refine to the last pass unless the witness is exact (a flat
+            // end). Stopping at the first in-band witness made the depth
+            // depend on the prediction band (s988: +2 um at the solver's
+            // band vs -9 um cold; tilted_tube_rim_depth_does_not_depend...).
             if witness.normal1.y.abs() > 0.99999
-                || witness.point1.coords.dot(&*witness.normal1) > 0. && witness.dist <= prediction
+                || crate::env_flag!("LEGOPHYS_TUBE_TILTED_EARLY_STOP")
+                    && witness.point1.coords.dot(&*witness.normal1) > 0. && witness.dist <= prediction
             {
                 break;
             }
@@ -1255,6 +1260,40 @@ fn tube_end_on_large_table_never_reports_phantom_depth() {
     }
     COLD_QUERY.with(|f| f.set(false));
     assert!(worst < 0.01, "phantom depth {worst} mm");
+}
+
+#[cfg(test)]
+#[test]
+fn tilted_tube_rim_depth_does_not_depend_on_the_prediction_band() {
+    // s988: a 3766 tube end tilted ~15 deg into a 6179 tile, rim 9 um deep.
+    // The azimuth search stopped at the first in-band witness, so with the
+    // solver's 0.078 mm band it returned a coarse sample at +2 um (no row
+    // carried the overlap) while the cold query (band 0) found -9 um.
+    use rapier3d::parry::shape::Cuboid;
+    let tube = Tube { outer: Cylinder::new(0.8, 3.2), bore: 2.4 };
+    let table = Cuboid::new(Vector3::new(400., 400., 10.));
+    let table_world = Isometry3::translation(0., 0., -10.);
+    let tilt = 15f32.to_radians();
+    let mut worst = 0f32;
+    for k in 0..40 {
+        let yaw = k as f32 * 0.0131;
+        let rot = rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::y() * (0.37 + yaw))
+            * rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::x() * (std::f32::consts::FRAC_PI_2 + tilt))
+            * rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::y() * yaw * 7.);
+        // Exact lowest material point: the outer rim of either end.
+        let lowest = (0..7200).flat_map(|i| {
+            let a = i as f32 * std::f32::consts::TAU / 7200.;
+            [-0.8f32, 0.8].map(|y| (rot * Vector3::new(3.2 * a.cos(), y, 3.2 * a.sin())).z)
+        }).fold(f32::INFINITY, f32::min);
+        let deep = 0.009;
+        let tube_world = Isometry3::from_parts(rapier3d::na::Translation3::new(1.3, -2.1, -lowest - deep), rot);
+        let pose = tube_world.inv_mul(&table_world);
+        for band in [0f32, 0.02, 0.078] {
+            let c = tube.tilted(&pose, &table, band).expect("touching");
+            worst = worst.max((-c.dist - deep).abs());
+        }
+    }
+    assert!(worst < 0.001, "depth error {worst} mm");
 }
 
 #[cfg(test)]
