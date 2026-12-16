@@ -69,7 +69,17 @@ def main():
     w.control(list(map(float, path[0])))
     w.step(round(1. / w.dt))
     seg_ticks = max(1, round(.005 / (a.speed_mm_s * 1e-3) / w.dt))
-    depth, vmax, lost = 0., 0., set()
+    depth, vmax, lost, peak, peak_hist = 0., 0., set(), None, None
+    import collections
+    hist = collections.deque(maxlen=200)
+    import os
+    WATCH = [float(x) for x in os.environ["PUSH_WATCH"].split(",")] if os.environ.get("PUSH_WATCH") else None
+    if WATCH:
+        WATCH[2] = int(WATCH[2])
+    watch_log = []
+    ledger_on = bool(WATCH) and os.environ.get("PUSH_LEDGER") == "1"
+    if ledger_on:
+        w.configure_impulse_ledger(True)
     ticks0 = w.tick
     tw = time.time()
     for q in path[1:] + [np.r_[robot.ik(w, "grasp", (end + [0, 0, .06]).tolist(), radial + math.pi / 2, seed=list(path[-1]))[0][:5], closed]]:
@@ -78,7 +88,28 @@ def main():
             w.step(1)
             depth = max(depth, float(w.arm_depth()))
             v = np.asarray(w.velocities())[ids, :3]
-            vmax = max(vmax, float(np.linalg.norm(v, axis=1).max()))
+            sp = np.linalg.norm(v, axis=1)
+            hist.append((w.time, sp, [list(c) for c in w.current_arm_contacts()]))
+            if WATCH and WATCH[0] <= w.time <= WATCH[1]:
+                b = WATCH[2]
+                led = (w.impulse_ledger(b).get("last_native_interval") or {}) if ledger_on else {}
+                prs = [[p["producer"], p["a"].get("link_id"), p["a"].get("body_id"), p["b"].get("body_id"),
+                        sum(x * x for x in p["normal_impulse_on_b_world_ns"]) ** .5, p["signed_gap_m"], p["speculative"]]
+                       for p in led.get("pairs", []) if p.get("phase") == "solver_final"]
+                prs = [x for x in prs if x[4] > 1e-9]
+                watch_log.append({"t": round(w.time, 4), "speed": float(sp[ids.index(b - 1)]),
+                                  "v": v[ids.index(b - 1)].tolist(),
+                                  "contacts": [list(c) for c in w.current_contacts_with_methods() if b in c[:2]],
+                                  "arm_contacts_all": [list(c) for c in w.current_arm_contacts()],
+                                  "ledger_rows": prs,
+                                  "top_speeds": sorted(((float(s), i + 1) for s, i in zip(sp, ids)), reverse=True)[:4]})
+            if float(sp.max()) > vmax:
+                k = int(sp.argmax())
+                peak_hist = [(round(t, 4), float(s[k]), [c for c in ac if c[1] == ids[k] + 1]) for t, s, ac in list(hist)[-120::4]]
+                peak = {"t": w.time, "part_index": ids[k], "v_m_s": v[k].tolist(),
+                        "z_mm": float(np.asarray(w.poses())[ids[k]][2] * 1e3),
+                        "arm_contacts": [list(c) for c in w.current_arm_contacts() if c[1] == ids[k] + 1]}
+            vmax = max(vmax, float(sp.max()))
             P = np.asarray(w.poses())[ids]
             for i, p in zip(ids, P):
                 if not np.isfinite(p).all() or p[2] < TABLE_Z - .02 or np.abs(p[:2]).max() > .5:
@@ -89,7 +120,7 @@ def main():
     deepest = max([-g for _, _, g in w.current_contacts()], default=0.) * 1e3
     rep = {"record_kind": "ENGINE_PROBE_NOT_DEMONSTRATION", "pile": str(a.pile), "parts": len(ids),
            "speed_mm_s": a.speed_mm_s, "height_mm": a.height_mm, "robot_file_sha256": robot.sha256,
-           "settle_drift_mm": settle_drift * 1e3, "arm_depth_max_mm": depth * 1e3, "part_speed_max_m_s": vmax,
+           "settle_drift_mm": settle_drift * 1e3, "arm_depth_max_mm": depth * 1e3, "part_speed_max_m_s": vmax, "peak": peak, "peak_history": peak_hist, "watch": watch_log,
            "parts_lost": sorted(lost), "final_deepest_overlap_mm": deepest,
            "push_ticks": push_ticks, "ms_per_tick_push": wall / max(1, push_ticks) * 1e3, "wall_total_s": time.time() - t0}
     print(json.dumps(rep, indent=1))
