@@ -273,6 +273,78 @@ pub(crate) fn correct<D: Copy + Default>(
     }
 }
 
+/// FN2: normal-only correction for polyhedral (cuboid/hull) leaf pairs.
+///
+/// parry's near-zero-distance GJK normal is off for hull/box pairs too
+/// (s758 b740_end: hull 300/901, box 261/6330 manifolds > 1 deg, max 8.8
+/// deg; rest88 hull 350/1050). Rebuilding the points (FN1-style) lost
+/// face_clip's full-face patch (s203 wedge creep 2.8 mm), so here only the
+/// NORMAL is replaced: when the SAT face (support over the face interior,
+/// gap in [-SHALLOW, band]) exists, the manifold takes that face normal and
+/// every parry point is re-expressed on it (foot on the face plane, gap
+/// along n); warm starts stay on their points. Runs before face_clip, whose
+/// reference face then follows the corrected normal.
+/// Off: LEGOPHYS_NO_FACE_NORMAL_POLY=1 (and LEGOPHYS_NO_FACE_NORMAL).
+pub(crate) fn correct_poly<D>(
+    first: &dyn Shape,
+    second: &dyn Shape,
+    relative: &Isometry3<f32>,
+    band: f32,
+    manifolds: &mut [ContactManifold<(), D>],
+) {
+    use std::sync::OnceLock;
+    static ON: OnceLock<bool> = OnceLock::new();
+    if !enabled() || !*ON.get_or_init(|| std::env::var_os("LEGOPHYS_NO_FACE_NORMAL_POLY").is_none()) {
+        return;
+    }
+    for m in manifolds.iter_mut() {
+        if m.points.is_empty() {
+            continue;
+        }
+        let (Some(l1), Some(l2)) = (leaf(first, m.subshape1), leaf(second, m.subshape2)) else { continue };
+        if vertices(l1).is_none() || vertices(l2).is_none() {
+            continue;
+        }
+        let pos12 = m.subshape_pos1.unwrap_or_default().inverse() * relative * m.subshape_pos2.unwrap_or_default();
+        let pos21 = pos12.inverse();
+        let (Some(s1), Some(s2)) = (face_side(l1, l2, &pos12), face_side(l2, l1, &pos21)) else { continue };
+        let face_is_1 = s1.0 >= s2.0;
+        let (face, other, pos, (gap, k, n)) = if face_is_1 { (l1, l2, pos12, s1) } else { (l2, l1, pos21, s2) };
+        if !(gap >= -SHALLOW && gap <= band) {
+            continue;
+        }
+        let Some(sm) = other.as_support_map() else { continue };
+        let s = pos * sm.local_support_point(&pos.inverse_transform_vector(&-n));
+        if !in_face(face, k, &(s - n * gap)) {
+            continue;
+        }
+        let d = faces(face).unwrap()[k].1;
+        if survey() {
+            let parry_n = if face_is_1 { m.local_n1 } else { m.local_n2 };
+            eprintln!("FN2 {:.4}", parry_n.normalize().dot(&n).clamp(-1., 1.).acos().to_degrees());
+        }
+        for p in m.points.iter_mut() {
+            // partner point in the face leaf frame
+            let q = if face_is_1 { pos * p.local_p2 } else { pos * p.local_p1 };
+            let g = n.dot(&q.coords) - d;
+            let foot = q - n * g;
+            if face_is_1 {
+                p.local_p1 = foot;
+            } else {
+                p.local_p2 = foot;
+            }
+            p.dist = g;
+        }
+        if face_is_1 {
+            m.local_n1 = n;
+            m.local_n2 = pos21 * -n;
+        } else {
+            m.local_n2 = n;
+            m.local_n1 = pos12 * -n;
+        }
+    }
+}
+
 /// T1v: speculative vertex rows for a polyhedral leaf falling onto a face.
 ///
 /// parry builds a polyhedral manifold from the incident FEATURE: a plate
@@ -461,6 +533,30 @@ mod tests {
         assert!(g[..2].iter().all(|g| (g - 2. * 87. * 1f32.to_radians().sin() - 0.001).abs() < 0.01), "{g:?}");
         assert!((out[0].local_n1 - Vector3::z()).norm() < 1e-6);
         assert!(speculative_vertices(&table, &plate, &pos, 1.0, std::slice::from_ref(&m)).is_empty());
+    }
+
+    /// FN2 PURE: a box 1e-7 mm above a table face, its parry manifold
+    /// carrying a 9-deg-off normal: the normal becomes the face normal and
+    /// each point's gap is its height above the face; points are kept.
+    #[test]
+    fn fn2_poly_manifold_gets_face_normal_points_kept() {
+        let table = Cuboid::new(Vector3::new(50., 50., 5.));
+        let b = Cuboid::new(Vector3::new(4., 2., 1.));
+        let pos = Isometry3::translation(1., 2., 6. + 1e-7);
+        let mut m = ContactManifold::<(), f32>::with_data(0, 0, ());
+        for (x, y) in [(-4f32, -2f32), (4., -2.), (4., 2.), (-4., 2.)] {
+            let q = Point3::new(x, y, -1.);
+            let mut t = TrackedContact::new(Point3::new(1. + x, 2. + y, 5.), q, PackedFeatureId::UNKNOWN, PackedFeatureId::UNKNOWN, 0.);
+            t.data = 7.;
+            m.points.push(t);
+        }
+        let bad = UnitQuaternion::from_axis_angle(&Vector3::x_axis(), 9f32.to_radians()) * Vector3::z();
+        m.local_n1 = bad;
+        correct_poly(&table, &b, &pos, 0.02, std::slice::from_mut(&mut m));
+        assert!((m.local_n1 - Vector3::z()).norm() < 1e-6);
+        assert!((m.local_n2 + Vector3::z()).norm() < 1e-6);
+        assert_eq!(m.points.len(), 4);
+        assert!(m.points.iter().all(|p| p.dist.abs() < 1e-5 && p.data == 7.));
     }
 
     /// A box resting flat on a box face: normal = face normal, 4 corners.

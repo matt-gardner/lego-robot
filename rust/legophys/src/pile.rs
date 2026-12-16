@@ -409,6 +409,11 @@ impl Pair {
                 )
                 .unwrap();
         }
+        if catalog {
+            // FN2: exact SAT face normal for shallow polyhedral face contacts
+            // (parry's near-zero GJK normal is up to 9 deg off); points kept.
+            crate::face_normal::correct_poly(first.as_ref(), second.as_ref(), legacy_relative, prediction, &mut self.manifolds);
+        }
         if face_clip {
             // 0.6.10: parry truncates hull support faces to 4 vertices; rebuild
             // hull-face leaf manifolds from the full face (face_clip.rs).
