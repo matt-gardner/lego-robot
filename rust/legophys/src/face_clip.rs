@@ -44,6 +44,10 @@ fn face(shape: &dyn Shape, dir: &Vector3<f32>) -> Option<(Vec<Point3<f32>>, Vect
     let mut feat = PolygonalFeature::default();
     if let Some(c) = shape.as_cuboid() {
         c.local_support_feature(&dir, &mut feat);
+    } else if let Some(c) = shape.as_cylinder() {
+        // Cap: parry's 4 rim points (an inscribed square, all on the true
+        // rim); a side segment has 2 vertices and is rejected below.
+        c.local_support_feature(&dir, &mut feat);
     } else {
         return None;
     }
@@ -283,6 +287,40 @@ mod tests {
         assert!(span > 39., "support span {span} (box is 40 long)");
         for c in &p {
             assert!((c.dist + 0.05).abs() < 1e-3, "depth {}", c.dist);
+        }
+    }
+
+    /// s637 (u9386 base disc on 3497's hull face): a flat r 5.33 disc
+    /// resting 0.05 deep, off-centre, on a 12-gon hull face. parry clips its
+    /// cap square against the 4-vertex hull sliver and keeps one rim point;
+    /// the disc pivots about it and sinks 1.6 mm through the plate. The full
+    /// face must support the cap at >= 3 rim points spanning the disc.
+    #[test]
+    fn many_vertex_hull_face_supports_cylinder_cap() {
+        let mut pts = Vec::new();
+        for z in [-1f32, 1.] {
+            for i in 0..12 {
+                let a = i as f32 / 12. * std::f32::consts::TAU;
+                pts.push(Point3::new(30. * a.cos(), 30. * a.sin(), z));
+            }
+        }
+        let hull = SharedShape::convex_hull(&pts).unwrap();
+        // parry cylinders are y-axis: rotate the axis onto +z.
+        let disc = SharedShape::cylinder(0.8, 5.33);
+        let rot = rapier3d::na::UnitQuaternion::from_axis_angle(&Vector3::x_axis(), std::f32::consts::FRAC_PI_2);
+        let rel = Isometry3::from_parts(rapier3d::na::Translation3::new(12., -7., 1. + 0.8 - 0.05), rot);
+        let mut manifolds: Vec<ContactManifold<(), V>> = Vec::new();
+        DefaultQueryDispatcher
+            .contact_manifolds(&rel, hull.as_ref(), disc.as_ref(), 0.02, &mut manifolds, &mut None)
+            .unwrap();
+        let before: usize = manifolds.iter().map(|m| m.points.len()).sum();
+        refine(hull.as_ref(), disc.as_ref(), &rel, 0.02, &mut manifolds, &[]);
+        let p: Vec<_> = manifolds.iter().flat_map(|m| m.points.iter()).collect();
+        assert!(p.len() >= 3, "rows {} (parry {before})", p.len());
+        for c in &p {
+            assert!((c.dist + 0.05).abs() < 1e-3, "depth {}", c.dist);
+            let r = ((c.local_p1.x - 12.).powi(2) + (c.local_p1.y + 7.).powi(2)).sqrt();
+            assert!((r - 5.33).abs() < 1e-3, "witness off the rim: r {r}");
         }
     }
 
