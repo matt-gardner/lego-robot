@@ -21,6 +21,9 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+# Default baseline: legophys 0.6.11 release (main 6509a42, tag legophys-v0.6.11).
+DEFAULT_BASELINE = ("/mnt/dockyard/lego-robot-data/outputs/legophys-0.6.11-release/wheels/"
+                    "legophys-0.6.11-cp312-cp312-manylinux_2_35_aarch64.whl")
 CACHE = os.path.expanduser(os.environ.get("FASTTESTS_CACHE", "~/.cache/ft"))
 DEPS = ["numpy>=1.26", "scipy>=1.11"]
 
@@ -131,7 +134,8 @@ def fmt(r):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--wheel", required=True)
-    ap.add_argument("--baseline")
+    ap.add_argument("--baseline", help="baseline wheel (default: the 0.6.11 release wheel)")
+    ap.add_argument("--no-baseline", action="store_true", help="run the candidate only")
     ap.add_argument("--env", action="append", help="K=V for the candidate (e.g. LEGOPHYS_SOLVER=soft)")
     ap.add_argument("--baseline-env", action="append")
     ap.add_argument("-j", type=int, default=8)
@@ -150,6 +154,8 @@ def main():
         os.environ["FASTTESTS_ORACLE_EXTRA"] = json.dumps({"length_unit": 0.016, "contact_hz": 300.0})
     ensure_oracle()
     engines = {"candidate": (venv_for(a.wheel), parse_env(a.env))}
+    if a.baseline is None and not a.no_baseline and os.path.exists(DEFAULT_BASELINE):
+        a.baseline = DEFAULT_BASELINE
     if a.baseline:
         engines["baseline"] = (venv_for(a.baseline), parse_env(a.baseline_env))
     names = json.loads(subprocess.run([engines["candidate"][0]["python"], "-c",
