@@ -1062,6 +1062,16 @@ impl World {
         result.set_item("largest_island_rows", stats.largest_island_rows)?;
         result.set_item("row_updates", stats.row_updates)?;
         result.set_item("zero_delta_updates", stats.zero_delta_updates)?;
+        result.set_item("zero_plus_hits", stats.zero_plus_hits)?;
+        {
+            let pr: Vec<(usize, usize, u64, u64, u64)> = crate::narrow_profile::PAIR_ROWS.with(|m| {
+                let mut v: Vec<_> = m.borrow().iter().map(|(k, c)| (k[0], k[1], c[0], c[1], c[2])).collect();
+                if reset { m.borrow_mut().clear(); }
+                v.sort_unstable();
+                v
+            });
+            result.set_item("pair_rows", pr)?;
+        }
         Ok(result)
     }
     fn profile(&self) -> Option<[f64; 7]> {

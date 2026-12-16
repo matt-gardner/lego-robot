@@ -229,6 +229,10 @@ pub fn solve(b: &mut [Body], contacts: &mut [Contact], limit: usize, tolerance: 
     solve_with(b, contacts, limit, tolerance, true, |_| 0.)
 }
 
+/// 0.6.14 zero-impulse fast path; LEGOPHYS_NO_ZERO_PLUS=1 restores the full row update.
+fn zero_plus() -> bool {
+    !crate::env_flag!("LEGOPHYS_NO_ZERO_PLUS")
+}
 fn bits_eq(x: &V, y: &V) -> bool {
     x.x.to_bits() == y.x.to_bits() && x.y.to_bits() == y.y.to_bits() && x.z.to_bits() == y.z.to_bits()
 }
@@ -304,6 +308,11 @@ fn solve_with(
         x.inverse_mass.to_bits() == 0 && x.inverse_inertia.iter().all(|e| e.to_bits() == 0)
             && x.velocity.iter().chain(x.spin.iter()).all(|e| e.to_bits() == 0)
     }).collect();
+    if narrow_profile::pair_rows_on() {
+        for c in contacts.iter() {
+            narrow_profile::pair_row(c.pair, 0);
+        }
+    }
     for _ in 0..limit {
         sweeps_run += 1;
         #[cfg(all(test, feature="python"))]
@@ -336,6 +345,22 @@ fn solve_with(
             let v = b[d].speed(s) - b[a].speed(r);
             let old = n.dot(&c.impulse);
             let load = (old - (n.dot(&v) + c.bias) * m).max(0.);
+            // 0.6.14 zero-impulse fast path (off: LEGOPHYS_NO_ZERO_PLUS=1): a
+            // row carrying no impulse whose normal load stays 0 has friction
+            // radius 0, so its update is exactly zero up to the sign of zero.
+            // Store +0 (+0 and -0 are the same impulse) and skip the tangent
+            // work and the (no-op) applies.
+            if load == 0. && old == 0. && c.impulse == V::zeros() && zero_plus() {
+                c.impulse = V::zeros();
+                if skip_rows {
+                    seen[ci] = (true, version[a], version[d]);
+                }
+                if prof {
+                    narrow_profile::zero_delta(true);
+                    narrow_profile::zero_plus_hit();
+                }
+                continue;
+            }
             // (k * n) is constant per row: precomputed, bit-identical to k * n * x.
             let slip = v + kn_vec * (load - old);
             let (t1, t2, inv) = t;
@@ -389,6 +414,12 @@ fn solve_with(
             }
             if prof {
                 narrow_profile::zero_delta(delta == V::zeros());
+            }
+            if narrow_profile::pair_rows_on() {
+                narrow_profile::pair_row(c.pair, 1);
+                if delta != V::zeros() {
+                    narrow_profile::pair_row(c.pair, 2);
+                }
             }
         }
         if prof {

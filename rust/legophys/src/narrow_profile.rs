@@ -78,6 +78,22 @@ pub(crate) struct Stats {
     pub largest_island_rows: u64,
     pub row_updates: u64,
     pub zero_delta_updates: u64,
+    pub zero_plus_hits: u64,
+}
+pub(crate) fn zero_plus_hit() {
+    STATS.with(|cell| cell.borrow_mut().zero_plus_hits += 1);
+}
+thread_local! {
+    /// DIAG LEGOPHYS_DIAG_PAIR_ROWS=1: per body pair (rows per solve summed,
+    /// row updates, non-zero updates). Excluded from physics.
+    pub(crate) static PAIR_ROWS: RefCell<std::collections::HashMap<[usize; 2], [u64; 3]>> = RefCell::new(Default::default());
+}
+pub(crate) fn pair_rows_on() -> bool {
+    static S: OnceLock<bool> = OnceLock::new();
+    *S.get_or_init(|| std::env::var_os("LEGOPHYS_DIAG_PAIR_ROWS").is_some())
+}
+pub(crate) fn pair_row(pair: [usize; 2], slot: usize) {
+    PAIR_ROWS.with(|m| m.borrow_mut().entry(pair).or_default()[slot] += 1);
 }
 pub(crate) fn zero_delta(zero: bool) {
     STATS.with(|cell| {
