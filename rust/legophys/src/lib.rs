@@ -601,6 +601,7 @@ fn solve_with(
     let block_rows = if block_rows.len() == count { block_rows } else { Vec::new() };
     let heavy_bodies: Vec<bool> = BLOCK_HEAVY.with(|t| std::mem::take(&mut *t.borrow_mut()));
     let mut bcache = BlockCache::new();
+    block_qp::begin_solve();
     let mut sweeps_run = 0usize;
     let prof = narrow_profile::enabled();
     let mut worst = (-1f64, [0usize, 0usize]);

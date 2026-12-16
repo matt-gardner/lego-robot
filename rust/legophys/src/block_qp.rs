@@ -315,12 +315,23 @@ fn nnls_dense(e: &DMatrix<f64>, f: &DVector<f64>, cap: usize, iters: &mut usize,
     }
 }
 
-pub(crate) fn solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], stats: bool) {
+struct Geo {
+    jrow: DMatrix<f64>,
+    kfull: DMatrix<f64>,
+    /// E with an empty last row (h is filled per call).
+    e: DMatrix<f64>,
+}
+thread_local! {
+    /// Per-solve_with cache: J, K, C and A = J C depend only on normals, arms
+    /// and inverse mass/inertia, all constant within one solve_with call.
+    static GEO: std::cell::RefCell<std::collections::HashMap<Vec<usize>, Option<std::rc::Rc<Geo>>>> = Default::default();
+}
+/// Called at the start of each solve_with (geometry may change between calls).
+pub(crate) fn begin_solve() {
+    GEO.with(|g| g.borrow_mut().clear());
+}
+fn geometry(b: &[Body], all: &[Contact], rows: &[usize]) -> Option<Geo> {
     let n = rows.len();
-    if n == 0 {
-        return;
-    }
-    let t_start = std::time::Instant::now();
     let mut bodies: Vec<usize> = Vec::new();
     for &i in rows {
         for &k in &all[i].pair {
@@ -331,9 +342,9 @@ pub(crate) fn solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], stats: 
     }
     let kb = bodies.len();
     let dim = 6 * kb;
-    let contacts: Vec<Contact> = rows.iter().map(|&i| all[i].clone()).collect();
     let mut jrow = DMatrix::<f64>::zeros(n, dim);
-    for (i, c) in contacts.iter().enumerate() {
+    for (i, &ri) in rows.iter().enumerate() {
+        let c = &all[ri];
         for (s, k, r) in [(-1., c.pair[0], c.arms[0]), (1., c.pair[1], c.arms[1])] {
             if b[k].inverse_mass == 0. {
                 continue;
@@ -355,19 +366,41 @@ pub(crate) fn solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], stats: 
         m6.fixed_view_mut::<3, 3>(3, 3).copy_from(&b[k].inverse_inertia);
         let Some(ch) = m6.cholesky() else {
             STATS.with(|s| s.borrow_mut().mass_not_spd += 1);
-            return;
+            return None;
         };
         kfull.view_mut((6 * s, 6 * s), (6, 6)).copy_from(&m6);
         cfull.view_mut((6 * s, 6 * s), (6, 6)).copy_from(&ch.l());
     }
+    let a = &jrow * &cfull;
+    let mut e = DMatrix::<f64>::zeros(dim + 1, n);
+    e.view_mut((0, 0), (dim, n)).copy_from(&a.transpose());
+    Some(Geo { jrow, kfull, e })
+}
+
+pub(crate) fn solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], stats: bool) {
+    let n = rows.len();
+    if n == 0 {
+        return;
+    }
+    let t_start = std::time::Instant::now();
+    let geo = GEO.with(|g| {
+        let mut g = g.borrow_mut();
+        if !g.contains_key(rows) {
+            let v = geometry(b, all, rows).map(std::rc::Rc::new);
+            g.insert(rows.to_vec(), v);
+        }
+        g.get(rows).unwrap().clone()
+    });
+    let Some(geo) = geo else { return };
+    let (jrow, kfull) = (&geo.jrow, &geo.kfull);
+    let mut e = geo.e.clone();
+    let dim = e.nrows() - 1;
+    let contacts: Vec<Contact> = rows.iter().map(|&i| all[i].clone()).collect();
     let rel = |b: &[Body], c: &Contact| c.normal.dot(&(b[c.pair[1]].speed(c.arms[1]) - b[c.pair[0]].speed(c.arms[0])));
     let lam0 = DVector::<f64>::from_iterator(n, contacts.iter().map(|c| c.normal.dot(&c.impulse)));
     let u = DVector::<f64>::from_iterator(n, contacts.iter().map(|c| rel(b, c) + c.bias));
-    let u_free = &u - &jrow * (&kfull * (jrow.transpose() * &lam0));
-    let a = &jrow * &cfull;
+    let u_free = &u - jrow * (kfull * (jrow.transpose() * &lam0));
     let h = -u_free;
-    let mut e = DMatrix::<f64>::zeros(dim + 1, n);
-    e.view_mut((0, 0), (dim, n)).copy_from(&a.transpose());
     for i in 0..n {
         e[(dim, i)] = h[i];
     }
@@ -390,8 +423,8 @@ pub(crate) fn solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], stats: 
     let finite = lam.iter().all(|x| x.is_finite());
     // Primal feasibility of the (possibly capped) iterate.
     let viol = if ok_denom && finite {
-        let w = &kfull * (jrow.transpose() * &lam);
-        let unew = &jrow * &w - &h;
+        let w = kfull * (jrow.transpose() * &lam);
+        let unew = jrow * &w - &h;
         let scale = u.amax().max(1e-12);
         unew.iter().fold(0f64, |m, x| m.max((-x).max(0.))) / scale
     } else {
