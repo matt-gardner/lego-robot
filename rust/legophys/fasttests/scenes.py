@@ -1353,6 +1353,30 @@ def _():
     return result(worst * 1e3 <= 0.1, worst * 1e3, 0.1, "mm max cold overlap, ticks 200-300")
 
 
+@scene("stress_face_normal_rolling_bar_30374", ["rolling", "invariant", "stress"])
+def _():
+    """FN1 (stress-robust face-normal): bar 30374 (cylinder r 1.6, half-length 16 mm) in pure rolling at 50 rad/s
+    on the table, LEGOPHYS_SUBSTEP_SWEEPS=136 conditions of the law scene. parry's near-zero-distance GJK normal
+    for cylinder-side vs table cuboid came back 12/23/64 deg off at ticks 152/170/211 (single-point manifold),
+    kicking omega_x to -0.76 rad/s and v_z to -15 mm/s. A flat table cannot produce either. Gate: max |omega_x|
+    and |omega_z| over 500 ticks <= 0.01 rad/s (FN1: 1e-5; LEGOPHYS_NO_FACE_NORMAL=1: 0.92)."""
+    m = json.load(open("/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v12b-069-list26/batch_740-779/"
+                       "seed_00745/pieces/30374.json"))
+    r = 0.0016
+    sc = Scene()
+    sc.add(m, [0.0, 0.016, TABLE_Z + r - 5e-6], quat_axis([1, 0, 0], -math.pi / 2))
+    w = sc.build()
+    w.set_velocities([[50.0 * r, 0, 0, 0, 50.0, 0]])
+    worst, vz = 0.0, 0.0
+    for _k in range(500):
+        w.step(1)
+        v = np.asarray(w.velocities())[0]
+        worst = max(worst, abs(float(v[3])), abs(float(v[5])))
+        vz = max(vz, abs(float(v[2])))
+    return result(worst <= 0.01, worst, 0.01, "rad/s max off-axis spin of a bar rolling on a flat table",
+                  max_abs_vz_mm_s=vz * 1e3)
+
+
 @scene("pile_pick_top_ramped", ["arm", "grasp", "pile", "analytic", "slow", "report_only", "release"])
 def _():
     """RAMPED PILE PICK (perf/arm helper's arm_regression pile_pick_top with --lift-s 2, servo-main 131b676;

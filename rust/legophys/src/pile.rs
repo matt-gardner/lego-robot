@@ -332,6 +332,7 @@ impl Pair {
         let _parry = crate::narrow_profile::Span::new(5);
         let face_clip = catalog && !crate::env_flag!("LEGOPHYS_DIAG_NO_FACE_CLIP");
         let old = if face_clip { self.manifolds.clone() } else { Vec::new() };
+        let old_fn = if catalog && crate::face_normal::enabled() { self.manifolds.clone() } else { Vec::new() };
         // parry's EPA can panic (empty face heap) on a degenerate simplex,
         // e.g. exact touching seeded from a cached normal. Retry once cold
         // (no cached normals, points or workspace) instead of aborting.
@@ -358,6 +359,13 @@ impl Pair {
                     &mut self.workspace,
                 )
                 .unwrap();
+        }
+        if catalog {
+            // FN1: parry's near-zero-distance GJK normal on a planar face is
+            // degenerate (rolling bar: 12-64 deg off); the face side has a
+            // closed form (face_normal.rs). Before face_clip, whose reference
+            // face follows the manifold normal.
+            crate::face_normal::correct(first.as_ref(), second.as_ref(), legacy_relative, prediction, &mut self.manifolds, &old_fn);
         }
         if face_clip {
             // 0.6.10: parry truncates hull support faces to 4 vertices; rebuild

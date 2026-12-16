@@ -1,0 +1,257 @@
+//! Exact face-normal contacts for a convex leaf on a planar face (FN1).
+//!
+//! parry's GJK/EPA returns a degenerate normal at near-zero distance: a
+//! 30374 bar (cylinder side) rolling on the table cuboid gets single-point
+//! manifolds with normals 12, 23 and 64 degrees off the table normal at gaps
+//! of 1e-7 to 2e-8 mm (fasttests rolling_resistance_bar_30374_law, ticks
+//! 152/170/211 at 136 sweeps). Each one kicks the bar (omega_x -0.76 rad/s,
+//! v_z -15 mm/s at tick 170), and the trajectory is chaotic from there on.
+//!
+//! The face side of such a contact has a closed form. Over the face
+//! candidates of a cuboid/convex-hull leaf, the partner leaf's support point
+//! along -n gives the gap n.s - d. The contact face is the one of largest
+//! gap (SAT over face normals of both leaves). When that gap is within
+//! [-SHALLOW, band] and the support's foot lies inside the face, the face
+//! normal IS the contact normal: the partner lies entirely on the outer side
+//! of the plane at height >= gap, so its distance is exactly gap. The
+//! manifold is then rebuilt with that normal and the partner's support
+//! points along -n tilted by EPS towards +-u, +-v (line/patch extremes:
+//! cylinder side -> both ends, box -> corners). Points within FLAT of the
+//! deepest are kept. Edges, vertices, deep and non-face contacts keep
+//! parry's manifold. Off: LEGOPHYS_NO_FACE_NORMAL=1.
+use rapier3d::na::{Isometry3, Point3, Unit, Vector3};
+use rapier3d::parry::query::{ContactManifold, TrackedContact};
+use rapier3d::parry::shape::{PackedFeatureId, Shape};
+
+/// Deepest penetration handled here (mm); deeper contacts stay with parry/D1.
+pub(crate) const SHALLOW: f32 = 0.02;
+/// Inside-face margin (mm), as cap_contact.
+pub(crate) const INSIDE: f32 = 1e-4;
+const EPS: f32 = 0.05;
+/// Same-height tolerance (mm). A support from a tilted direction on a curved
+/// surface sits r*EPS^2/2 higher (r 1.6 mm: 2 um) and is dropped; flat-patch
+/// extremes (line ends, corners) are level to float precision.
+const FLAT: f32 = 2e-4;
+const MERGE: f32 = 0.01;
+
+pub(crate) fn enabled() -> bool {
+    use std::sync::OnceLock;
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LEGOPHYS_NO_FACE_NORMAL").is_none())
+}
+
+/// Face planes (outward unit normal, offset d, index) of a planar-faced leaf.
+pub(crate) fn faces(shape: &dyn Shape) -> Option<Vec<(Vector3<f32>, f32, usize)>> {
+    if let Some(c) = shape.as_cuboid() {
+        let mut v = Vec::new();
+        for i in 0..3 {
+            for s in [-1f32, 1.] {
+                let mut n = Vector3::zeros();
+                n[i] = s;
+                v.push((n, c.half_extents[i], v.len()));
+            }
+        }
+        Some(v)
+    } else if let Some(h) = shape.as_convex_polyhedron() {
+        Some(h.faces().iter().enumerate().map(|(k, f)| {
+            let p = h.points()[h.vertices_adj_to_face()[f.first_vertex_or_edge as usize] as usize];
+            (f.normal.into_inner(), f.normal.dot(&p.coords), k)
+        }).collect())
+    } else {
+        None
+    }
+}
+
+/// Is the foot `q` (on face `k`'s plane) inside that face by INSIDE?
+pub(crate) fn in_face(shape: &dyn Shape, k: usize, q: &Point3<f32>) -> bool {
+    if let Some(c) = shape.as_cuboid() {
+        let axis = k / 2;
+        (0..3).all(|j| j == axis || q[j].abs() <= c.half_extents[j] - INSIDE)
+    } else if let Some(h) = shape.as_convex_polyhedron() {
+        let me = h.faces()[k].normal;
+        h.faces().iter().enumerate().all(|(j, f)| {
+            if j == k || f.normal.dot(&me) > 1. - 1e-6 {
+                return true;
+            }
+            let p = h.points()[h.vertices_adj_to_face()[f.first_vertex_or_edge as usize] as usize];
+            f.normal.dot(&(q - p)) <= -INSIDE
+        })
+    } else {
+        false
+    }
+}
+
+fn leaf(shape: &dyn Shape, index: u32) -> Option<&dyn Shape> {
+    match shape.as_compound() {
+        Some(c) => c.shapes().get(index as usize).map(|s| s.1.as_ref()),
+        None => (index == 0).then_some(shape),
+    }
+}
+
+/// Face-side contact of `other` (pose `pos` in the face leaf's frame):
+/// (normal, gap, [(gap, foot on face, point on other in other's frame)]).
+pub(crate) struct FaceHit {
+    pub n: Vector3<f32>,
+    pub gap: f32,
+    pub points: Vec<(f32, Point3<f32>, Point3<f32>)>,
+}
+
+fn face_side(face: &dyn Shape, other: &dyn Shape, pos: &Isometry3<f32>) -> Option<(f32, usize, Vector3<f32>)> {
+    let sm = other.as_support_map()?;
+    let fs = faces(face)?;
+    let support = |dir: &Vector3<f32>| pos * sm.local_support_point(&pos.inverse_transform_vector(dir));
+    fs.iter()
+        .map(|(n, d, k)| (n.dot(&support(&-n).coords) - d, *k, *n))
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+}
+
+/// Exact face contact of `other` on `face` (frames as `face_side`), or None
+/// when the contact is not a shallow support-over-face-interior case.
+pub(crate) fn face_contact(face: &dyn Shape, other: &dyn Shape, pos: &Isometry3<f32>, band: f32) -> Option<FaceHit> {
+    let (gap, k, n) = face_side(face, other, pos)?;
+    if !(gap >= -SHALLOW && gap <= band) {
+        return None;
+    }
+    let sm = other.as_support_map()?;
+    let d = faces(face)?[k].1;
+    let u = Unit::new_normalize(if n.x.abs() < 0.9 { n.cross(&Vector3::x()) } else { n.cross(&Vector3::y()) }).into_inner();
+    let v = n.cross(&u);
+    let mut points: Vec<(f32, Point3<f32>, Point3<f32>)> = Vec::new();
+    for t in [Vector3::zeros(), u, -u, v, -v] {
+        let dir = -n + t * EPS;
+        let q_other = sm.local_support_point(&pos.inverse_transform_vector(&dir));
+        let s = pos * q_other;
+        let g = n.dot(&s.coords) - d;
+        let foot = s - n * g;
+        if g > gap + FLAT {
+            continue;
+        }
+        if !in_face(face, k, &foot) {
+            // Part of the support patch overhangs the face boundary: an
+            // edge-clipped patch, parry's (and face_clip's) territory.
+            return None;
+        }
+        if points.iter().any(|p| (p.1 - foot).norm() < MERGE) {
+            continue;
+        }
+        points.push((g, foot, q_other));
+    }
+    // The deepest point itself must be over the face interior.
+    if points.first().map_or(true, |p| p.0 > gap + 1e-6) {
+        return None;
+    }
+    Some(FaceHit { n, gap, points })
+}
+
+/// Replace shallow face-contact manifolds by the exact face normal and
+/// support points. `old` carries last step's manifolds (warm starts).
+pub(crate) fn correct<D: Copy + Default>(
+    first: &dyn Shape,
+    second: &dyn Shape,
+    relative: &Isometry3<f32>,
+    band: f32,
+    manifolds: &mut [ContactManifold<(), D>],
+    old: &[ContactManifold<(), D>],
+) {
+    if !enabled() {
+        return;
+    }
+    for m in manifolds.iter_mut() {
+        if m.points.is_empty() {
+            continue;
+        }
+        let (Some(l1), Some(l2)) = (leaf(first, m.subshape1), leaf(second, m.subshape2)) else { continue };
+        let pos12 = m.subshape_pos1.unwrap_or_default().inverse() * relative * m.subshape_pos2.unwrap_or_default();
+        let pos21 = pos12.inverse();
+        // SAT over both leaves' face normals: the side of larger gap owns it.
+        let s1 = face_side(l1, l2, &pos12).map(|s| s.0);
+        let s2 = face_side(l2, l1, &pos21).map(|s| s.0);
+        let face_is_1 = match (s1, s2) {
+            (Some(a), Some(b)) => a >= b,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => continue,
+        };
+        let hit = if face_is_1 { face_contact(l1, l2, &pos12, band) } else { face_contact(l2, l1, &pos21, band) };
+        let Some(hit) = hit else { continue };
+        let prev: Vec<(Point3<f32>, D)> = old
+            .iter()
+            .filter(|o| o.subshape1 == m.subshape1 && o.subshape2 == m.subshape2)
+            .flat_map(|o| o.points.iter().map(|p| (p.local_p1, p.data)))
+            .collect();
+        let mut pts = Vec::new();
+        for (g, foot, on_other) in hit.points {
+            let (p1, p2) = if face_is_1 { (foot, on_other) } else { (on_other, foot) };
+            let mut t = TrackedContact::new(p1, p2, PackedFeatureId::UNKNOWN, PackedFeatureId::UNKNOWN, g);
+            t.data = prev
+                .iter()
+                .map(|p| ((p.0 - p1).norm_squared(), p.1))
+                .filter(|p| p.0 < 0.09)
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|p| p.1)
+                .unwrap_or_default();
+            pts.push(t);
+        }
+        if face_is_1 {
+            m.local_n1 = hit.n;
+            m.local_n2 = pos21 * -hit.n;
+        } else {
+            m.local_n2 = hit.n;
+            m.local_n1 = pos12 * -hit.n;
+        }
+        m.points = pts;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rapier3d::na::UnitQuaternion;
+    use rapier3d::parry::shape::{Cuboid, Cylinder};
+
+    /// FN1 PURE: a 30374-sized cylinder (r 1.6, half-length 16) lying on a
+    /// table cuboid, rolled about its own axis through 0..360 deg at gaps
+    /// from 5 um penetration to 1e-7 mm: the manifold normal is the table
+    /// normal to 1e-4 and both ends are carried (2 points, equal gaps).
+    #[test]
+    fn fn1_rolling_cylinder_on_face_keeps_face_normal_at_every_phase() {
+        let table = Cuboid::new(Vector3::new(200., 200., 5.));
+        let bar = Cylinder::new(16., 1.6);
+        for gap in [-0.005f32, 0., 1e-7, 2e-8, 0.004] {
+            for deg in (0..360).step_by(7) {
+                let roll = UnitQuaternion::from_axis_angle(&Vector3::y_axis(), (deg as f32).to_radians());
+                // cylinder axis (local y) -> world y, rolled about it.
+                let pos = Isometry3::from_parts(Vector3::new(3., 1., 5. + 1.6 + gap).into(), roll);
+                let hit = face_contact(&table, &bar, &pos, 0.02).expect("face contact");
+                assert!((hit.n - Vector3::z()).norm() < 1e-4, "deg {deg} gap {gap} n {:?}", hit.n);
+                assert!((hit.gap - gap).abs() < 2e-4, "deg {deg} gap {gap} got {}", hit.gap);
+                assert_eq!(hit.points.len(), 2, "deg {deg}: {:?}", hit.points);
+                let ys: Vec<f32> = hit.points.iter().map(|p| p.1.y).collect();
+                assert!(ys.iter().any(|y| (y - 17.).abs() < 0.01) && ys.iter().any(|y| (y + 15.).abs() < 0.01), "{ys:?}");
+            }
+        }
+    }
+
+    /// Over an edge (foot outside the face) and deep contacts keep parry.
+    #[test]
+    fn fn1_edge_and_deep_contacts_are_left_to_parry() {
+        let table = Cuboid::new(Vector3::new(10., 10., 5.));
+        let bar = Cylinder::new(16., 1.6);
+        let over_edge = Isometry3::translation(0., 10.5, 5. + 1.6);
+        assert!(face_contact(&table, &bar, &over_edge, 0.02).is_none());
+        let deep = Isometry3::translation(0., 0., 5. + 1.6 - 0.5);
+        assert!(face_contact(&table, &bar, &deep, 0.02).is_none());
+    }
+
+    /// A box resting flat on a box face: normal = face normal, 4 corners.
+    #[test]
+    fn fn1_box_on_box_face_gives_corners() {
+        let table = Cuboid::new(Vector3::new(50., 50., 5.));
+        let b = Cuboid::new(Vector3::new(4., 2., 1.));
+        let yaw = UnitQuaternion::from_axis_angle(&Vector3::z_axis(), 0.3);
+        let pos = Isometry3::from_parts(Vector3::new(1., 2., 6. + 1e-7).into(), yaw);
+        let hit = face_contact(&table, &b, &pos, 0.02).unwrap();
+        assert!((hit.n - Vector3::z()).norm() < 1e-6);
+        assert!(hit.points.len() >= 2 && hit.points.len() <= 5, "{:?}", hit.points);
+    }
+}
