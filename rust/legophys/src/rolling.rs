@@ -126,6 +126,28 @@ fn merge_planes(contacts: &[Contact], rows: &[Row], row_of: &[u32]) -> (Vec<Row>
     for k in 0..np {
         map[k] = group_of[k] as u32;
     }
+    if std::env::var_os("LEGOPHYS_DIAG_MERGE_COUNT").is_some() && out.len() < np {
+        eprintln!("MERGE np {} -> {}", np, out.len());
+    }
+    if std::env::var_os("LEGOPHYS_DIAG_MERGE_KEEP_ORDER").is_some() {
+        // DIAG: emit groups in order of their first original row (the
+        // unmerged rows() order) instead of pair-key order.
+        let mut first = vec![usize::MAX; out.len()];
+        for k in 0..np {
+            let g = group_of[k];
+            first[g] = first[g].min(k);
+        }
+        let mut order: Vec<usize> = (0..out.len()).collect();
+        order.sort_by_key(|&g| first[g]);
+        let mut newpos = vec![0usize; out.len()];
+        for (p, &g) in order.iter().enumerate() {
+            newpos[g] = p;
+        }
+        out = order.iter().map(|&g| out[g].clone()).collect();
+        for m in map.iter_mut() {
+            *m = newpos[*m as usize] as u32;
+        }
+    }
     for (i, c) in contacts.iter().enumerate() {
         let g = map[row_of[i] as usize] as usize;
         out[g].bound += c.normal.dot(&c.impulse).max(0.) * out[g].mu;
