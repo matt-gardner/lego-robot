@@ -370,6 +370,7 @@ fn nnls(e: &DMatrix<f64>, f: &DVector<f64>, cap: usize, iters: &mut usize, warm:
     let mut passive = vec![false; m];
     let tol = 1e-12 * e.amax().max(1e-300) * (m as f64);
     let cn: Vec<f64> = (0..m).map(|j| e.column(j).norm().max(1e-300)).collect();
+    let fnorm = f.norm();
     let g = e.transpose() * f;
     let mut blocked = vec![false; m];
     let mut fac = Factor::new(e.nrows(), f);
@@ -422,7 +423,7 @@ fn nnls(e: &DMatrix<f64>, f: &DVector<f64>, cap: usize, iters: &mut usize, warm:
         let rn = ez.norm();
         let mut best: Option<(usize, f64)> = None;
         for j in 0..m {
-            let tj = 1e-12 * cn[j] * rn;
+            let tj = 1e-12 * cn[j] * rn + 1e-14 * cn[j] * fnorm;
             if !passive[j] && !blocked[j] && w[j] > tj && best.is_none_or(|(_, v)| w[j] / cn[j] > v) {
                 best = Some((j, w[j] / cn[j]));
             }
@@ -452,7 +453,7 @@ fn nnls(e: &DMatrix<f64>, f: &DVector<f64>, cap: usize, iters: &mut usize, warm:
             let mut blk = usize::MAX;
             for (c, &i) in fac.cols.iter().enumerate() {
                 if s[c] <= 0. {
-                    let a = z[i] / (z[i] - s[c]);
+                    let a = if z[i] > 0. { z[i] / (z[i] - s[c]) } else { 0. };
                     if a < alpha { alpha = a; blk = i; }
                 }
             }
@@ -484,6 +485,7 @@ fn nnls_dense(e: &DMatrix<f64>, f: &DVector<f64>, cap: usize, iters: &mut usize,
     let tol = 1e-12 * e.amax().max(1e-300) * (m as f64);
     let _ = tol;
     let cn: Vec<f64> = (0..m).map(|j| e.column(j).norm().max(1e-300)).collect();
+    let fnorm = f.norm();
     // Memory O(r*m): never form E^T E. The passive-set LS uses the Gram of
     // E_P's columns only (|P| <= r), the dual is two O(r*m) products.
     let ls = |p: &[usize]| -> Option<DVector<f64>> {
@@ -519,7 +521,7 @@ fn nnls_dense(e: &DMatrix<f64>, f: &DVector<f64>, cap: usize, iters: &mut usize,
         let rn = ez.norm();
         let mut best: Option<(usize, f64)> = None;
         for j in 0..m {
-            if !passive[j] && w[j] > 1e-12 * cn[j] * rn && best.is_none_or(|(_, v)| w[j] / cn[j] > v) {
+            if !passive[j] && w[j] > 1e-12 * cn[j] * rn + 1e-14 * cn[j] * fnorm && best.is_none_or(|(_, v)| w[j] / cn[j] > v) {
                 best = Some((j, w[j] / cn[j]));
             }
         }
@@ -542,7 +544,7 @@ fn nnls_dense(e: &DMatrix<f64>, f: &DVector<f64>, cap: usize, iters: &mut usize,
             let mut blk = usize::MAX;
             for (c, &i) in p.iter().enumerate() {
                 if s[c] <= 0. {
-                    let a = z[i] / (z[i] - s[c]);
+                    let a = if z[i] > 0. { z[i] / (z[i] - s[c]) } else { 0. };
                     if a < alpha { alpha = a; blk = i; }
                 }
             }
