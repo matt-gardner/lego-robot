@@ -1525,6 +1525,7 @@ fn advance_scene(
     let mut substep_motion: Option<(Vec<V>, Vec<UnitQuaternion<f64>>)> = None;
     let mut corrections = vec![V::zeros(); poses.len()];
     let mut spin_witnesses: Vec<(usize, usize)> = Vec::new();
+    let mut d1_pairs: Vec<(usize, usize)> = Vec::new();
     let mut projections: Vec<(usize, usize, V, rapier3d::na::Point3<f64>, bool)> = Vec::new();
     let shape_at = |i| geometry.shape(i);
     let transforms: Vec<_> = poses.iter().map(|p| p.cast::<f32>()).collect();
@@ -1800,6 +1801,7 @@ fn advance_scene(
                         .map(|(c, g)| (c.normal, -g))
                         .collect();
                     if crate::depen::interlocked(&deep) {
+                        d1_pairs.push((a, b));
                         let d1_clock = Instant::now();
                         let inv = poses[a].rotation.inverse();
                         let mut by_depth = deep.clone();
@@ -2398,6 +2400,17 @@ fn advance_scene(
                             continue;
                         };
                         if overlap <= 0.025 {
+                            continue;
+                        }
+                        // D1 owns the depenetration of an interlocked pair
+                        // (one pair-level translation per tick). This
+                        // loop's single deepest-normal push fights it: a
+                        // part interlocked in a 3003's cavity (pile_pick
+                        // bodies 1/6, 5.6 mm at spawn) was pushed back along
+                        // a different face normal every pass, so the
+                        // overlap never fell below 1.4 mm and every tick
+                        // ran all 48 passes. Off: LEGOPHYS_D1_REPAIR_SHARED=1.
+                        if d1_pairs.contains(&(a, b)) && std::env::var_os("LEGOPHYS_D1_REPAIR_SHARED").is_none() {
                             continue;
                         }
                         if pass == 47 {
