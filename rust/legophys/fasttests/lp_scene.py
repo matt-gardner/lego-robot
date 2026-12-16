@@ -147,6 +147,16 @@ class Scene:
     def add(self, man, xyz, wxyz=(1.0, 0, 0, 0)):
         q = np.asarray(wxyz, float)
         q = q / np.linalg.norm(q)
+        em = os.environ.get("FASTTESTS_ENV_MASS")
+        if em:
+            m_ = json.loads(man) if isinstance(man, str) else man
+            if m_.get("part_id") == "fasttests_frozen_env":
+                # Probe for the frozen-env question: rescale the fused env body's mass and inertia.
+                m_ = json.loads(json.dumps(m_))
+                s = float(em) / float(m_["inertial"]["mass_kg"])
+                m_["inertial"]["mass_kg"] = float(em)
+                m_["inertial"]["diagonal_kg_m2"] = [d * s for d in m_["inertial"]["diagonal_kg_m2"]]
+                man = m_
         text = man if isinstance(man, str) else json.dumps(man)
         eps = float(os.environ.get("FASTTESTS_PERTURB_M", "0") or 0)
         if eps:

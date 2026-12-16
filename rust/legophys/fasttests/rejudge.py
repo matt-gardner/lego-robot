@@ -141,6 +141,40 @@ def report(out):
     print("cross table: rows = state origin, cols = build it fails on (cold)")
     for a in builds:
         print(" ", a, {b: sum(1 for r in rows if r["origin"] == a and r["fails"].get(b)) for b in builds})
+    headline(out, rows, builds, ev, orc)
+
+
+def headline(out, rows, builds, ev, orc):
+    """Matt's scoring rule: a legitimate-physics failure is NOT an engine failure. Per build, over the SAME states:
+    ENGINE = fails cold on this build AND Rapier-Coulomb holds this build's worst body (< max(0.1, 0.5 x legophys));
+    PHYSICAL = fails and Rapier moves it comparably; OVERLAP = fails only by > 1 mm overlap (counted as engine);
+    WARM_ONLY = the state fails on no build cold (needs the warm history; not scored);
+    NO_REF = fails but no oracle row."""
+    n = len(rows)
+    print(f"\nHEADLINE (engine-attributable failures; {n} states)")
+    out_rows = {}
+    for b in builds:
+        c = {"ENGINE": 0, "PHYSICAL": 0, "NO_REF": 0, "WARM_ONLY": 0, "PASS": 0}
+        for r in rows:
+            s = r["state"]; e = ev[s].get(b)
+            if e is None or e.get("fails") is None:
+                continue
+            if r["label"] == "TRAJECTORY_OR_WARM":
+                c["WARM_ONLY"] += 1; continue
+            if not e["fails"]:
+                c["PASS"] += 1; continue
+            mv = orc.get(s, {}).get("rapier_mv")
+            if mv is None:
+                c["NO_REF"] += 1
+            elif e["overlap_mm"] > OVL or mv[e["worst_body"] - 1] < max(MOVE, 0.5 * e["worst_mm"]):
+                c["ENGINE"] += 1
+            else:
+                c["PHYSICAL"] += 1
+        scored = n - c["WARM_ONLY"]
+        out_rows[b] = c
+        print(f"  {b:10s} ENGINE {c['ENGINE']:3d}/{scored} ({100 * c['ENGINE'] / max(1, scored):.1f}%)   "
+              f"physical {c['PHYSICAL']}   warm-only/chaos {c['WARM_ONLY']}   no-ref {c['NO_REF']}   pass {c['PASS']}")
+    json.dump(out_rows, open(os.path.join(out, "headline.json"), "w"), indent=1)
 
 
 if __name__ == "__main__":
