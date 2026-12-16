@@ -512,10 +512,7 @@ def _():
     return rest_check(sc, [0, 1], seconds=3.0)
 
 
-@scene("pressfit_pair_on_35deg_incline", ["pressfit", "friction", "catalog"])
-def _():
-    """Seated 3003 pair on a 35° slope (beyond the 26.6° friction angle): the pair slides, but the
-    studs lock the top brick to the bottom one, so their relative pose must not change (<0.1 mm)."""
+def _pressfit_incline(ticks):
     m = catalog("3003")
     b = bounds_z(m)
     th = math.radians(35)
@@ -528,15 +525,51 @@ def _():
     sc.add(m, c0, q)
     sc.add(m, c0 + 0.0096 * n, q)
     w = sc.build()
-    tr = Trace(w, int(0.3 / DT), every=5)
+    tr = Trace(w, ticks, every=5)
     rel = quat_rot(tr.P[0, 1, 3:]).T @ (tr.P[:, 2, :3] - tr.P[:, 1, :3]).T
     rel = rel.T
     rel_change = float(np.linalg.norm(rel[-1] - rel[0])) * 1e3
     rel_max = float(np.linalg.norm(rel - rel[0], axis=1).max()) * 1e3
     slid = float(np.linalg.norm(tr.P[-1, 1, :3] - tr.P[0, 1, :3])) * 1e3
+    return sc, rel_change, rel_max, slid, float(tr.O.max() * 1e3)
+
+
+@scene("pressfit_pair_on_35deg_incline_slide", ["pressfit", "friction", "catalog"])
+def _():
+    """Seated 3003 pair on a 35° slope (beyond the 26.6° friction angle): the pair slides, but the
+    studs lock the top brick to the bottom one, so their relative pose must not change (<0.1 mm).
+    225 ticks: ends before the slab-end impact (B: the pair hits the slab bottom / floor at ~0.73 m/s near
+    tick 240; the post-impact unseating is pressfit_pair_on_35deg_incline_impact, REPORT)."""
+    _sc, rel_change, rel_max, slid, ov = _pressfit_incline(225)
     ok = rel_change < 0.1 and slid > 20
-    return result(ok, rel_change, 0.1, "mm final relative top/bottom offset", slid_mm=slid, transient_max_mm=rel_max,
-                  rapier_transient_max_mm=0.21, max_overlap_mm=float(tr.O.max() * 1e3))
+    det = dict(slid_mm=slid, transient_max_mm=rel_max, max_overlap_mm=ov)
+    try:
+        fr = oracles.rapier_run(_sc, 225, fixed=(0,), record_every=5, extra={"friction_model": "coulomb"})
+        P = np.array([[b[:7] for b in f["bodies"]] for f in fr])
+        r = np.array([quat_rot(P[0, 1, 3:]).T @ (p[2, :3] - p[1, :3]) for p in P])
+        det["rapier_coulomb_transient_max_mm"] = float(np.linalg.norm(r - r[0], axis=1).max() * 1e3)
+    except Exception as e:
+        det["rapier_error"] = repr(e)[:200]
+    return result(ok, rel_change, 0.1, "mm final relative top/bottom offset", **det)
+
+
+@scene("pressfit_pair_on_35deg_incline_impact", ["pressfit", "friction", "catalog", "report_only"])
+def _():
+    """REPORT: the same pair over 750 ticks, i.e. through the ~0.73 m/s slab-end / floor impact (tick ~240).
+    Post-impact unseating is NOT gated: clutch (stud interference hold) is deliberately not modelled. Both
+    engines unseat the top brick: legophys 0.6.11 18.3 mm final (19.0 transient), 0.6.9 19.0 (19.4); Rapier-
+    Coulomb 15.4 final (18.5 transient); B's Rapier run 19.6 / 19.9 mm."""
+    sc, rel_change, rel_max, slid, ov = _pressfit_incline(750)
+    det = dict(slid_mm=slid, transient_max_mm=rel_max, max_overlap_mm=ov)
+    try:
+        fr = oracles.rapier_run(sc, 750, fixed=(0,), record_every=5, extra={"friction_model": "coulomb"})
+        P = np.array([[b[:7] for b in f["bodies"]] for f in fr])
+        r = np.array([quat_rot(P[0, 1, 3:]).T @ (p[2, :3] - p[1, :3]) for p in P])
+        det["rapier_coulomb_transient_max_mm"] = float(np.linalg.norm(r - r[0], axis=1).max() * 1e3)
+        det["rapier_coulomb_final_mm"] = float(np.linalg.norm(r[-1] - r[0]) * 1e3)
+    except Exception as e:
+        det["rapier_error"] = repr(e)[:200]
+    return result(True, rel_change, float("inf"), "mm final relative top/bottom offset (report-only)", **det)
 
 
 def edge_plate(plate_part, support_part, overhang_frac, yaw_deg=0.0, seconds=4.0):
@@ -1227,12 +1260,12 @@ AUTHORITY_OVERRIDES = {
     "arm_pick_primitive_after100": "report-only: legacy primitive pick; does not exercise catalog-pile contact",
     "solo_drop_60602_v24_mass": "report-only: bistable ~6.9 deg lean; settle verdict flips with 1e-5 mass/inertia changes in BOTH legophys and Rapier",
     "solo_drop_60602_v22_mass": "report-only: bistable ~6.9 deg lean; settle verdict flips with 1e-5 mass/inertia changes in BOTH legophys and Rapier",
-    "pile_s208_full_cold_creep": "rapier-held",
-    "v26_s524_5259_whole_pile_creep": "rapier-held (Rapier 0.099 mm vs legophys ~7 mm)",
-    "v26_s501_3245cpz8_projection_creep": "rapier-held (Rapier 0.001 mm)",
-    "c80_s674_3069bph_creep": "rapier-held (Rapier 0.028 mm)",
-    "c80_s678_18671_creep": "rapier-held (Rapier 0.09 mm)",
-    "c80_s671_925_cylinder_dropout": "rapier-held (Rapier 0.11 mm)",
+    "pile_s208_full_cold_creep": "rapier-held (Rapier Coulomb 0.066 mm, 1 s whole pile)",
+    "v26_s524_5259_whole_pile_creep": "rapier-held (Rapier Coulomb 0.070 mm; Simplified 0.099; legophys ~7 mm)",
+    "v26_s501_3245cpz8_projection_creep": "rapier-held (Rapier Coulomb 0.011 mm; Simplified 0.001)",
+    "c80_s674_3069bph_creep": "rapier-held (Rapier Coulomb 0.021 mm; Simplified 0.028)",
+    "c80_s678_18671_creep": "rapier-held (Rapier Coulomb 0.113 mm; Simplified 0.09)",
+    "c80_s671_925_cylinder_dropout": "rapier-held (Rapier Coulomb 0.155 mm; Simplified 0.11)",
     "c80b4_s618_2422_creep": "Coulomb-PHYSICAL (oracle annulus faceting damps it: Rapier 0.009/0.006/0.29/0.60 mm at 52/100/196/392 segments; legophys 1.72)",
     "c80b4_s637_3497_u9386_overlap": "report-only: end-state wedge, Rapier also keeps it at 1.63 mm (formation variant gates)",
     "b700_s713_3187_tube_flip_creep": "rapier-held (Rapier Coulomb 0.169 mm)",
@@ -1240,7 +1273,7 @@ AUTHORITY_OVERRIDES = {
     "b740_s758_u151_annular_dropout": "rapier-held (Rapier Coulomb 0.16 mm)",
     "c80b4_s614_6565_creep": "rapier-held ENSEMBLE (n=20 nudges; Rapier Coulomb single 0.598 mm, limit 1.196)",
     "c80b4_s614_6565_creep_single": "report-only: single run is bimodal under sub-um nudges (use the ensemble gate)",
-    "v26_s536_2431pt6_tube_dropout_creep": "rapier-held (Rapier 0.03 mm)",
+    "v26_s536_2431pt6_tube_dropout_creep": "rapier-held (Rapier Coulomb 0.142 mm; Simplified 0.03)",
     "hard068_v22s225_1126pt0_formation": "GATE, invariant (overlap bound): wedge must not FORM (needs set_velocities)",
     "hard068_v22s225_1126pt0_wedged": "report-only TARGET: depenetrate an existing 1.5 mm thin-rib wedge",
     "hard068_v12s6_annular_phantom_41539": "GATE, invariant (overlap bound): no phantom annular overlap",
@@ -1833,7 +1866,7 @@ def _():
     X = np.array(X)
     mv = np.linalg.norm(X[20:] - X[19], axis=2).max(0) * 1e3
     return result(mv[35] < 1.0, float(mv[35]), 1.0, "mm 5259 motion in 2nd second (whole pile, cold)",
-                  pile_median_mm=float(np.median(mv)), rapier_mm=0.099)
+                  pile_median_mm=float(np.median(mv)), rapier_simplified_mm=0.099)
 
 
 def _v26_pile_scene(state, body, name, limit, doc):
