@@ -267,6 +267,7 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
                 if !contacts.is_empty() && contacts.iter().all(|c|c.normal1.y.abs()<0.1) && contacts.iter().any(|c|c.dist<0.) {
                     let n=*contacts[0].normal1;
                     if let Some((d,e))=t.annulus_exit_min_hull(pose,h,&[n,-n,Vector3::y(),-Vector3::y()]) {
+                        set_prod("tilted_line/hull+EXIT");
                         let nd=rapier3d::na::Unit::new_normalize(d);
                         for k in contacts.iter_mut() {
                             let p1=k.point1;
@@ -1769,6 +1770,34 @@ fn depth_fuzz_records_are_oracle_exact() {
 fn depth_fuzz_r4_1976_ownership() {
     std::env::set_var("FUZZ_TEST_1976", "1");
     depth_fuzz_records_are_oracle_exact();
+}
+
+#[test]
+fn depth_fuzz_hull_record_r155_is_oracle_exact() {
+    // Depth-fuzz r155 (3003 tube vs 3684a slope hull, record pose; hull vertices in the tube frame, mm). Before
+    // the hull annulus exit the side-line row reported 0.377 mm (oracle point-depth lower bound 0.795) and
+    // jumped to ~2.4 mm under tiny pose changes.
+    let tube = Tube { outer: Cylinder::new(4.0, 3.2), bore: 2.4 };
+    let v = vec![
+        Point3::new(1.997906, -20.622428, 8.606839), Point3::new(2.104121, -20.444152, -7.391815),
+        Point3::new(0.570985, 8.313338, -7.081544), Point3::new(0.517878, 8.224200, 0.917783),
+        Point3::new(1.912731, -19.024789, 8.624076), Point3::new(3.595602, -20.537375, 8.618394),
+        Point3::new(3.701817, -20.359099, -7.380260), Point3::new(2.168681, 8.398391, -7.069989),
+        Point3::new(2.115574, 8.309253, 0.929338), Point3::new(3.510427, -18.939737, 8.635631),
+    ];
+    let shape = SharedShape::convex_hull(&v).unwrap();
+    let hull = shape.as_convex_polyhedron().unwrap();
+    let edges: Vec<(u32, u32)> = hull.edges().iter().map(|e| (e.vertices[0], e.vertices[1])).collect();
+    let meets = |p: &Isometry3<f32>| tube.poly_meets_annulus(p, hull, hull.points(), &edges);
+    let pose = Isometry3::identity();
+    let rows = tube_contacts(&tube, &shape, None, &[], &[], &pose, 0.01);
+    let deep = rows.iter().min_by(|a, b| a.dist.total_cmp(&b.dist)).expect("rows");
+    let depth = -deep.dist;
+    assert!(depth >= 0.795 - 0.02, "depth {depth} below oracle lower bound 0.795");
+    let n = *deep.normal1;
+    let at = |s: f32| Isometry3::from_parts((n * s).into(), pose.rotation);
+    assert!(!meets(&at(depth + 2e-3)), "still overlapping after {depth}");
+    assert!(meets(&at(depth - 2e-2)), "separated before {depth}");
 }
 
 #[test]
