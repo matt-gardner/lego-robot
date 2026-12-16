@@ -1488,7 +1488,8 @@ fn squeeze_free_warm_start(rows: &mut [Contact], prev: &[V], a: &Body, b: &Body,
         return false;
     }
     let mut common = with.min(against);
-    if crate::env_flag!("LEGOPHYS_SQUEEZE_MINNORM") {
+    // Compiled default since 0.6.15; off-switch LEGOPHYS_NO_SQUEEZE_MINNORM.
+    if !crate::env_flag!("LEGOPHYS_NO_SQUEEZE_MINNORM") {
         // Trigger: only a pair with a last load > 100x the lighter body's static
         // weight per step is min-normed. This threshold separates a pathological
         // (self-cancelling, compounding) squeeze from ordinary statically
