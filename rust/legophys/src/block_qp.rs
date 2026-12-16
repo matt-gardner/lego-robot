@@ -251,6 +251,7 @@ impl FactorOld {
 }
 
 thread_local! {
+    static TRIP: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static KKT: std::cell::RefCell<(u64, u64)> = const { std::cell::RefCell::new((0, 0)) };
     static EQ: std::cell::RefCell<(u64, u64, u64, f64, f64)> = const { std::cell::RefCell::new((0, 0, 0, 0., 0.)) };
 }
@@ -560,12 +561,18 @@ fn nnls_dense(e: &DMatrix<f64>, f: &DVector<f64>, cap: usize, iters: &mut usize,
     }
 }
 
+fn gi_zt() -> f64 {
+    static S: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_BLOCK_QP_GI_ZT").ok().and_then(|s| s.parse().ok()).unwrap_or(1e-8))
+}
 #[allow(dead_code)]
 /// Goldfarb–Idnani dual active-set QP with identity Hessian:
 /// min ½|v|² s.t. a_i·v ≥ h_i. Returns multipliers (n) or None if infeasible/capped.
 /// The active set stays linearly independent (dependent constraints are never added).
 fn gi(a: &DMatrix<f64>, h: &DVector<f64>, cap: usize, iters: &mut usize) -> Option<DVector<f64>> {
     let (n, dim) = (a.nrows(), a.ncols());
+    let at = &a.transpose();
+    let mut fac = Factor::new(dim, &DVector::<f64>::zeros(dim));
     let an: Vec<f64> = (0..n).map(|i| a.row(i).norm().max(1e-300)).collect();
     let mut v = DVector::<f64>::zeros(dim);
     let mut act: Vec<usize> = Vec::new();
@@ -593,21 +600,19 @@ fn gi(a: &DMatrix<f64>, h: &DVector<f64>, cap: usize, iters: &mut usize) -> Opti
             *iters += 1;
             if *iters > cap { return None; }
             let k = act.len();
-            let (z, r) = if k == 0 {
-                (np.clone(), DVector::<f64>::zeros(0))
+            let qtn = fac.q.transpose() * &np;
+            let mut z = DVector::<f64>::zeros(dim);
+            for c in k..dim {
+                z.axpy(qtn[c], &fac.q.column(c), 1.);
+            }
+            let r = if k == 0 {
+                DVector::<f64>::zeros(0)
             } else {
-                let nt = DMatrix::<f64>::from_fn(dim, k, |rr, c| a[(act[c], rr)]);
-                let qr = nt.qr();
-                let q = qr.q();
-                let rm = qr.r();
-                let qtn = q.transpose() * &np;
-                let z = &np - &q * &qtn;
-                let r = rm.solve_upper_triangular(&qtn)?;
-                (z, r)
+                fac.r.view((0, 0), (k, k)).into_owned().solve_upper_triangular(&qtn.rows(0, k).into_owned())?
             };
             let sp = a.row(p).dot(&v.transpose()) - h[p];
             let zn = z.dot(&np);
-            let t1 = if z.norm() > 1e-12 * an[p] { -sp / zn } else { f64::INFINITY };
+            let t1 = if z.norm() > gi_zt() * an[p] { -sp / zn } else { f64::INFINITY };
             let (mut t2, mut kd) = (f64::INFINITY, usize::MAX);
             for c in 0..k {
                 if r[c] > 0. {
@@ -621,11 +626,13 @@ fn gi(a: &DMatrix<f64>, h: &DVector<f64>, cap: usize, iters: &mut usize) -> Opti
             up += t;
             if t1.is_finite() { v.axpy(t, &z, 1.); }
             if t1 <= t2 {
+                if !fac.add(at, p) { return None; }
                 act.push(p);
                 u.push(up);
                 in_act[p] = true;
                 break;
             }
+            fac.remove(kd);
             in_act[act[kd]] = false;
             act.remove(kd);
             u.remove(kd);
@@ -863,6 +870,13 @@ pub(crate) fn solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], stats: 
     });
     if !apply {
         return;
+    }
+    {
+        let dl = &lam - &lam0;
+        let dv = kfull * (jrow.transpose() * &dl);
+        if dv.amax() > 1.0 {
+            TRIP.with(|t| { let c = t.get() + 1; t.set(c); if c <= 20 || c % 1000 == 0 { eprintln!("BLOCKQPTRIP count {c} n {n} dim {dim} max_dv {:.3e} max_lam {:.3e}", dv.amax(), lam.amax()); } });
+        }
     }
     for i in 0..n {
         let d = lam[i] - lam0[i];
