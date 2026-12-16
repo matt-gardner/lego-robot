@@ -224,6 +224,11 @@ pub(crate) fn block_on() -> bool {
     block_max() > 0
 }
 
+fn block_cg_tol() -> f64 {
+    static S: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_BLOCK_CG_TOL").ok().and_then(|s| s.parse().ok()).unwrap_or(1e-8))
+}
+
 fn block_tail() -> usize {
     static S: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *S.get_or_init(|| std::env::var("LEGOPHYS_BLOCK_TAIL").ok().and_then(|s| s.parse().ok()).unwrap_or(16))
@@ -297,7 +302,38 @@ fn block_normal_solve(b: &mut [Body], all: &mut [Contact], rows: &[usize]) {
             a[(p, p)] += block_eps() * w[(i, i)].abs().max(1e-12);
             r[p] = -u[i];
         }
-        let Some(x) = a.clone().lu().solve(&r) else { return };
+        let x = if m <= block_max() {
+            let Some(x) = a.clone().lu().solve(&r) else { return };
+            x
+        } else {
+            // Oversized block: Jacobi-preconditioned conjugate gradient on the
+            // (symmetric, PSD + eps diag) active-set system.
+            let dinv: Vec<f64> = (0..m).map(|p| 1. / a[(p, p)].max(1e-300)).collect();
+            let mut x = DVector::<f64>::zeros(m);
+            let mut res = r.clone();
+            let mut z = DVector::<f64>::from_iterator(m, (0..m).map(|p| res[p] * dinv[p]));
+            let mut p = z.clone();
+            let mut rz = res.dot(&z);
+            let r0 = r.dot(&r).max(1e-300);
+            let tol = block_cg_tol() * block_cg_tol() * r0;
+            let mut it = 0;
+            while res.dot(&res) > tol && it < 4 * m {
+                let ap = &a * &p;
+                let alpha = rz / p.dot(&ap);
+                x += &p * alpha;
+                res -= &ap * alpha;
+                z = DVector::<f64>::from_iterator(m, (0..m).map(|q| res[q] * dinv[q]));
+                let rz2 = res.dot(&z);
+                p = &z + &p * (rz2 / rz);
+                rz = rz2;
+                it += 1;
+            }
+            let rr = res.dot(&res);
+            if std::env::var_os("LEGOPHYS_BLOCK_STATS").is_some() {
+                eprintln!("BLOCKCG {m} iters {it} rel_res {:.1e}", (rr / r.dot(&r).max(1e-300)).sqrt());
+            }
+            x
+        };
         dl = vec![0.; n];
         for (p, &i) in idx.iter().enumerate() {
             dl[i] = x[p];
@@ -470,9 +506,9 @@ fn solve_with(
             let islands = per_body;
             for rows in islands.values() {
                 if std::env::var_os("LEGOPHYS_BLOCK_STATS").is_some() {
-                    eprintln!("BLOCKISLAND {} {}", rows.len(), if rows.len() <= block_max() { "solved" } else { "over-cap" });
+                    eprintln!("BLOCKISLAND {} {}", rows.len(), if rows.len() <= block_max() { "direct" } else { "cg" });
                 }
-                if rows.len() <= block_max() {
+                {
                     block_normal_solve(b, contacts, rows);
                 }
             }
