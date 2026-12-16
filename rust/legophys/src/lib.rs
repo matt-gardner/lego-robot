@@ -278,6 +278,11 @@ fn block_normal_solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], cache
     let (mut t_lu, mut t_cg, mut factorisations) = (0f64, 0f64, 0usize);
     let contacts: Vec<Contact> = rows.iter().map(|&i| all[i].clone()).collect();
     let rel = |b: &[Body], c: &Contact| c.normal.dot(&(b[c.pair[1]].speed(c.arms[1]) - b[c.pair[0]].speed(c.arms[0])));
+    if n > block_max() {
+        // Oversized block: matrix-free CG (memory O(rows), never a dense W).
+        block_normal_solve_mf(b, all, rows, &contacts);
+        return;
+    }
     let entry = cache.entry(rows.to_vec()).or_insert_with(|| {
     let mut w = DMatrix::<f64>::zeros(n, n);
     for i in 0..n {
@@ -394,6 +399,113 @@ fn block_normal_solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], cache
     if stats {
         eprintln!("BLOCKTIME n {n} nnz {nnz} w_s {t_w:.3e} lu_s {t_lu:.3e} cg_s {t_cg:.3e} factors {factorisations} total_s {:.3e}",
                   t_all.elapsed().as_secs_f64());
+    }
+}
+
+/// Matrix-free version of the oversized-block path: the same active-set
+/// iteration and Jacobi-PCG on W[S,S] + eps*|diag| with W = J M^-1 J^T applied
+/// through per-body impulse accumulators. Memory and per-matvec work are
+/// O(rows + bodies) instead of O(rows^2).
+fn block_normal_solve_mf(b: &mut [Body], all: &mut [Contact], rows: &[usize], contacts: &[Contact]) {
+    let n = rows.len();
+    let rel = |b: &[Body], c: &Contact| c.normal.dot(&(b[c.pair[1]].speed(c.arms[1]) - b[c.pair[0]].speed(c.arms[0])));
+    // Local body index map.
+    let mut bodies: Vec<usize> = contacts.iter().flat_map(|c| c.pair).filter(|&k| b[k].inverse_mass > 0.).collect();
+    bodies.sort_unstable();
+    bodies.dedup();
+    let loc = |k: usize| bodies.binary_search(&k).ok();
+    let sides: Vec<[(f64, Option<usize>, V); 2]> = contacts.iter().map(|c| {
+        [(-1., loc(c.pair[0]), c.arms[0]), (1., loc(c.pair[1]), c.arms[1])]
+    }).collect();
+    // W x restricted to the active set (x zero elsewhere), returning all rows.
+    let matvec = |x: &[f64], act: &[bool], out: &mut [f64]| {
+        let mut lin = vec![V::zeros(); bodies.len()];
+        let mut ang = vec![V::zeros(); bodies.len()];
+        for i in 0..n {
+            if !act[i] || x[i] == 0. { continue; }
+            for &(s, l, r) in &sides[i] {
+                if let Some(l) = l {
+                    let j = contacts[i].normal * (s * x[i]);
+                    lin[l] += j;
+                    ang[l] += r.cross(&j);
+                }
+            }
+        }
+        for i in 0..n {
+            let mut v = 0.;
+            for &(s, l, r) in &sides[i] {
+                if let Some(l) = l {
+                    let body = &b[bodies[l]];
+                    let dv = lin[l] * body.inverse_mass + (body.inverse_inertia * ang[l]).cross(&r);
+                    v += s * contacts[i].normal.dot(&dv);
+                }
+            }
+            out[i] = v;
+        }
+    };
+    let diag: Vec<f64> = (0..n).map(|i| {
+        let c = &contacts[i];
+        let mut v = 0.;
+        for (si, ki, ri) in [(-1., c.pair[0], c.arms[0]), (1., c.pair[1], c.arms[1])] {
+            for (sj, kj, rj) in [(-1., c.pair[0], c.arms[0]), (1., c.pair[1], c.arms[1])] {
+                if ki != kj || b[ki].inverse_mass == 0. { continue; }
+                let body = &b[ki];
+                let dv = c.normal * body.inverse_mass + (body.inverse_inertia * rj.cross(&c.normal)).cross(&ri);
+                v += si * sj * c.normal.dot(&dv);
+            }
+        }
+        v
+    }).collect();
+    let eps = block_eps();
+    let lam0: Vec<f64> = contacts.iter().map(|c| c.normal.dot(&c.impulse)).collect();
+    let u: Vec<f64> = contacts.iter().map(|c| rel(b, c) + c.bias).collect();
+    let mut active: Vec<bool> = (0..n).map(|i| lam0[i] > 0. || u[i] < 0.).collect();
+    let mut dl = vec![0.; n];
+    let dot = |a: &[f64], c: &[f64], act: &[bool]| (0..n).filter(|&i| act[i]).map(|i| a[i] * c[i]).sum::<f64>();
+    let mut ap = vec![0.; n];
+    for _ in 0..8 {
+        let m = active.iter().filter(|&&a| a).count();
+        if m == 0 { break; }
+        let dg: Vec<f64> = (0..n).map(|i| diag[i] + eps * diag[i].abs().max(1e-12)).collect();
+        let r: Vec<f64> = (0..n).map(|i| if active[i] { -u[i] } else { 0. }).collect();
+        let mut x = vec![0.; n];
+        let mut res = r.clone();
+        let mut z: Vec<f64> = (0..n).map(|i| res[i] / dg[i].max(1e-300)).collect();
+        let mut p = z.clone();
+        let mut rz = dot(&res, &z, &active);
+        let r0 = dot(&r, &r, &active).max(1e-300);
+        let tol = block_cg_tol() * block_cg_tol() * r0;
+        let mut it = 0;
+        while dot(&res, &res, &active) > tol && it < 4 * m {
+            matvec(&p, &active, &mut ap);
+            for i in 0..n { if active[i] { ap[i] += (dg[i] - diag[i]) * p[i]; } }
+            let alpha = rz / dot(&p, &ap, &active);
+            for i in 0..n {
+                if active[i] { x[i] += alpha * p[i]; res[i] -= alpha * ap[i]; }
+            }
+            for i in 0..n { z[i] = if active[i] { res[i] / dg[i].max(1e-300) } else { 0. }; }
+            let rz2 = dot(&res, &z, &active);
+            for i in 0..n { p[i] = z[i] + p[i] * (rz2 / rz); }
+            rz = rz2;
+            it += 1;
+        }
+        if block_stats() {
+            eprintln!("BLOCKCGMF {m} iters {it} rel_res {:.1e}", (dot(&res, &res, &active) / r0).sqrt());
+        }
+        dl = x;
+        let mut changed = false;
+        for i in 0..n {
+            if active[i] && lam0[i] + dl[i] < 0. { active[i] = false; changed = true; }
+        }
+        if !changed { break; }
+    }
+    for i in 0..n {
+        let d = (lam0[i] + dl[i]).max(0.) - lam0[i];
+        if d != 0. {
+            let delta = contacts[i].normal * d;
+            all[rows[i]].apply(b, delta);
+            all[rows[i]].impulse += delta;
+        }
     }
 }
 
@@ -542,9 +654,11 @@ fn solve_with(
                 }
             }
             let islands = per_body;
-            for rows in islands.values() {
+            for (body, rows) in islands.iter() {
                 if block_stats() {
-                    eprintln!("BLOCKISLAND {} {}", rows.len(), if rows.len() <= block_max() { "direct" } else { "cg" });
+                    let mut others: Vec<usize> = rows.iter().map(|&i| { let p = contacts[i].pair; if p[0] == *body { p[1] } else { p[0] } }).collect();
+                    others.sort_unstable(); others.dedup();
+                    eprintln!("BLOCKISLAND {} {} body {} invm {:.3e} neighbours {} count {}", rows.len(), if rows.len() <= block_max() { "direct" } else { "cg" }, body, b[*body].inverse_mass, others.len(), count);
                 }
                 {
                     block_normal_solve(b, contacts, rows, &mut bcache);
