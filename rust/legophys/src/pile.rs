@@ -1629,6 +1629,13 @@ fn advance_scene(
                 merge_coincident(&mut m.points);
                 for (pi, p) in m.points.iter_mut().enumerate() {
                     let ahead = p.dist > 0.005;
+                    if let Some(db) = crate::env_flag_usize("LEGOPHYS_DIAG_PRED_BODY") {
+                        if a == db || b == db {
+                            eprintln!("PRED pair ({a},{b}) sub ({},{}) pt {pi} dist_um {:.2} prediction_um {:.2} sweep_um ({:.2},{:.2}) eligible {}",
+                                m.subshape1, m.subshape2, p.dist * 1e3, prediction * 1e3, sweep[a] * 1e3, sweep[b] * 1e3,
+                                !(ahead && (!speculative || p.dist > prediction)));
+                        }
+                    }
                     // F1: every not-yet-touching witness inside the prediction
                     // band (static face rows included) is a speculative row, so
                     // a corner the solver would otherwise ignore for one step
