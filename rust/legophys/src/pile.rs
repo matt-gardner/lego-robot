@@ -1352,6 +1352,49 @@ fn substep_count() -> usize {
     })
 }
 
+/// LEGOPHYS_PINCH: Rapier ERP parameters at lego scale (mm), as the oracle
+/// (natural frequency 700 Hz, allowed error 1 um, corrective cap 10 mm/s).
+/// ABS check: contact stiffness ~E*L = 2.3 GPa * 1 mm = 2.3e6 N/m gives a
+/// 1 g plate an elastic rate ~4.8e4 rad/s, above the 700 Hz ERP rate, so the
+/// ERP velocity (w * depth) never exceeds the elastic restoring rate.
+fn pinch_params() -> (f64, f64, f64) {
+    static P: std::sync::OnceLock<(f64, f64, f64)> = std::sync::OnceLock::new();
+    *P.get_or_init(|| {
+        let g = |k: &str, d: f64| std::env::var(k).ok().and_then(|s| s.parse().ok()).unwrap_or(d);
+        (g("LEGOPHYS_PINCH_HZ", 700.), g("LEGOPHYS_PINCH_ALLOWED", 0.001), g("LEGOPHYS_PINCH_MAXCORR", 10.))
+    })
+}
+
+/// LEGOPHYS_PINCH: rows that, with another penetrating row, push one body from
+/// opposite sides (any pairs; a brick between two others is two pairs).
+/// Lateral normals only (|n.z| < 0.5): an interference fit (stud in tube,
+/// plate between walls) is horizontal; vertical opposing loads are ordinary
+/// weight-bearing stacks.
+fn pinch_rows(contacts: &[Contact], gaps: &[f64]) -> Vec<bool> {
+    let (_, allowed, _) = pinch_params();
+    let mut by_body: std::collections::HashMap<usize, Vec<(usize, V)>> = Default::default();
+    for (i, (c, g)) in contacts.iter().zip(gaps).enumerate() {
+        if *g < -allowed && c.normal.z.abs() < 0.5 {
+            by_body.entry(c.pair[1]).or_default().push((i, c.normal));
+            by_body.entry(c.pair[0]).or_default().push((i, -c.normal));
+        }
+    }
+    let mut p = vec![false; contacts.len()];
+    for rows in by_body.values() {
+        for &(i, u) in rows {
+            if rows.iter().any(|&(_, v)| u.dot(&v) < -0.5) {
+                p[i] = true;
+            }
+        }
+    }
+    p
+}
+
+fn pinch_on() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var_os("LEGOPHYS_PINCH").is_some())
+}
+
 /// Sweep cap per substep (LEGOPHYS_SUBSTEP_SWEEPS); None = ceil(limit / k).
 fn substep_sweeps() -> Option<usize> {
     static S: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
@@ -1588,6 +1631,13 @@ fn advance_scene(
         slots = order.iter().map(|&i| slots[i]).collect();
         gaps = order.iter().map(|&i| gaps[i]).collect();
     }
+    let pinch = if pinch_on() && speculative { pinch_rows(&contacts, &gaps) } else { vec![false; contacts.len()] };
+    if pinch.iter().any(|&p| p) {
+        // Pinch rows keep their interference: no position projection for them
+        // (the depenetration bias is what makes the squeeze).
+        let pinched: std::collections::HashSet<[usize; 2]> = contacts.iter().zip(&pinch).filter(|(_, &p)| p).map(|(c, _)| c.pair).collect();
+        projections.retain(|&(a, b, push, _)| !(pinched.contains(&[a, b]) && push.z.abs() < 0.5 * push.norm()));
+    }
     let mut turns = vec![V::zeros(); poses.len()];
     if !projections.is_empty() {
         let coms: Vec<_> = (0..poses.len()).map(|i| poses[i] * geometry.center(i)).collect();
@@ -1778,6 +1828,13 @@ fn advance_scene(
             for c in contacts.iter_mut() {
                 c.impulse /= k as f64;
             }
+            // Pinch rows (LEGOPHYS_PINCH, computed before projection): no
+            // carried warm start (the squeeze is re-derived each solve).
+            for (c, &q) in contacts.iter_mut().zip(&pinch) {
+                if q {
+                    c.impulse = V::zeros();
+                }
+            }
             // 0.6.5 rolling resistance, built ONCE per tick as at k = 1 (bound
             // from the step's warm loads, here already split 1/k) and restarted
             // every substep. Rebuilding per substep from substep warm loads
@@ -1796,7 +1853,7 @@ fn advance_scene(
                         bodies[b].velocity += gravity * h;
                     }
                 }
-                for (c, g0) in contacts.iter_mut().zip(&gaps) {
+                for (ci, (c, g0)) in contacts.iter_mut().zip(&gaps).enumerate() {
                     let [a, b] = c.pair;
                     // Rapier update(): contact points move rigidly with their
                     // bodies (dist = info.dist + (p1 - p2).n at current poses).
@@ -1804,6 +1861,13 @@ fn advance_scene(
                     let gap = g0 + c.normal.dot(&moved);
                     c.bias = if gap > 0.005 {
                         gap / h
+                    } else if pinch[ci] {
+                        // Pinch: Rapier's velocity-level depenetration bias on a
+                        // two-sided interference, so a press fit makes normal
+                        // force (and friction) every solve.
+                        let (hz, allowed, max_corr) = pinch_params();
+                        let w = hz * std::f64::consts::TAU;
+                        ((gap + allowed).min(0.) * (w / (h * w + 10.))).max(-max_corr)
                     } else {
                         0.
                     };
