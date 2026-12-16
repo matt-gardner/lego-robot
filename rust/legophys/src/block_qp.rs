@@ -890,6 +890,7 @@ pub(crate) fn solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], stats: 
     let t_start = std::time::Instant::now();
     let geo = GEO.with(|g| {
         let mut g = g.borrow_mut();
+        if crate::env_flag!("LEGOPHYS_BLOCK_QP_NOGEOCACHE") { g.clear(); }
         if !g.contains_key(rows) {
             let v = geometry(b, all, rows).map(std::rc::Rc::new);
             g.insert(rows.to_vec(), v);
@@ -1089,12 +1090,30 @@ pub(crate) fn solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], stats: 
             }
         }
     }
+    let ke = |b: &[Body]| -> f64 {
+        let mut ks: Vec<usize> = contacts.iter().flat_map(|c| c.pair).filter(|&k| b[k].inverse_mass > 0.).collect();
+        ks.sort_unstable(); ks.dedup();
+        ks.iter().map(|&k| {
+            let m = 1. / b[k].inverse_mass;
+            let iw = b[k].inverse_inertia.try_inverse().unwrap_or_else(rapier3d::na::Matrix3::zeros);
+            0.5 * m * b[k].velocity.norm_squared() + 0.5 * b[k].spin.dot(&(iw * b[k].spin))
+        }).sum()
+    };
+    let ke_log = std::env::var_os("LEGOPHYS_BLOCK_QP_KELOG").is_some();
+    let ke0 = if ke_log { ke(b) } else { 0. };
     for i in 0..n {
         let d = lam[i] - lam0[i];
         if d != 0. {
             let delta = contacts[i].normal * d;
             all[rows[i]].apply(b, delta);
             all[rows[i]].impulse += delta;
+        }
+    }
+    if ke_log {
+        let ke1 = ke(b);
+        if ke1 > ke0 * 1.01 + 1e-9 {
+            let c = DVLOGN.with(|t| { let c = t.get() + 1; t.set(c); c });
+            if c <= 40 { eprintln!("KEUP {c} solve {} n {n} dim {dim} ke {ke0:.4e} -> {ke1:.4e}", STATS.with(|s| s.borrow().solves)); }
         }
     }
 }
