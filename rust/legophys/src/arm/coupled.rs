@@ -122,6 +122,10 @@ pub(crate) struct Robot {
 thread_local! { static REFERENCE_EXPECTED_TORQUE: std::cell::RefCell<Option<Q>> = const { std::cell::RefCell::new(None) }; }
 
 pub(crate) const BRICK_KG: f64 = 0.00267006731413;
+fn servo_implicit() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_SERVO_IMPLICIT").ok().as_deref() == Some("1"))
+}
 const HALF_PI: f64 = std::f64::consts::FRAC_PI_2;
 const GRIP_HEIGHT: f64 = 96.;
 #[cfg(all(test, feature="python"))]
@@ -679,8 +683,16 @@ impl Robot {
             }
         }
         let mut frames = self.model.frames(self.q.into());
-        let (mass, bias) = self.model.dynamics(&frames, self.dq);
-        let inv = mass.try_inverse().unwrap();
+        let frames_mass = self.model.dynamics(&frames, self.dq);
+        let (mut mass, bias) = frames_mass;
+        let implicit = servo_implicit();
+        // LEGOPHYS_SERVO_IMPLICIT=1 (experiment, changes arm numerics): MuJoCo
+        // position-actuator semantics. The forcerange clamp applies to the
+        // actuator force kp*e - kv_act*dq only; passive joint damping is NOT
+        // clamped; damping (always) and kv_act (while unsaturated) are
+        // integrated implicitly (implicitfast): M' = M + dt*diag(D_eff).
+        let kv_act = if implicit { self.model.kv - self.model.damping } else { self.model.kv };
+        let mut saturated = [false; 6];
         let motor = Q::from_fn(|i, _| {
             let [lo, hi] = self.model.limits[i];
             let control = (goal[i]
@@ -690,9 +702,21 @@ impl Robot {
                     bias[i] / self.model.kp
                 })
             .clamp(lo, hi);
-            (self.model.kp * (control - self.q[i]) - self.model.kv * self.dq[i])
-                .clamp(-self.model.torque, self.model.torque)
+            let raw = self.model.kp * (control - self.q[i]) - kv_act * self.dq[i];
+            let clamped = raw.clamp(-self.model.torque, self.model.torque);
+            saturated[i] = clamped != raw;
+            if implicit {
+                clamped - self.model.damping * self.dq[i]
+            } else {
+                clamped
+            }
         });
+        if implicit {
+            for i in 0..6 {
+                mass[(i, i)] += dt * (self.model.damping + if saturated[i] { 0. } else { kv_act });
+            }
+        }
+        let inv = mass.try_inverse().unwrap();
         #[cfg(test)]
         REFERENCE_EXPECTED_TORQUE.with(|slot| { if let Some(expected)=slot.borrow_mut().take() {
             assert!(self.external.is_some(), "reference requires external mode: no bias feedforward");
