@@ -60,20 +60,31 @@ pub(crate) fn support<D: Copy + Default>(
         // -18.5 um, and F4 then lifted depth no row had resisted (pump).
         let cyl_pts = |l: &SharedShape, dir: Vector3<f32>| -> Vec<Point3<f32>> {
             let Some(c) = l.as_cylinder() else { return vertices(l) };
-            // Support point plus the cap rims sampled every 15 deg: as the
-            // relative tilt azimuth swings the deepest rim point migrates
+            // Cap contacts only (normal within 45 deg of the axis): a side
+            // contact is a curved line contact the plane test cannot model
+            // (side rows broke rolling and pile_s49/s210/s19).
+            let d = dir.try_normalize(1e-6).unwrap_or_default();
+            if d.y.abs() < std::f32::consts::FRAC_1_SQRT_2 {
+                return Vec::new();
+            }
+            // Support point plus the facing cap rim sampled every 15 deg: as
+            // the relative tilt azimuth swings the deepest rim point migrates
             // (s1021: 0.8 mm per tick, -5..-13 um at the new point), so the
             // neighbours of the support need rows too. Band/foot filters and
             // MAX_EXTRA (deepest first) select the ones that matter.
-            let mut v = vec![c.local_support_point(&dir)];
+            let y = c.half_height.copysign(d.y);
+            let mut v = if std::env::var_os("LEGOPHYS_DIAG_RIM_NO_SUPPORT").is_some() { Vec::new() } else { vec![c.local_support_point(&dir)] };
             for k in 0..24 {
                 let a = k as f32 * std::f32::consts::PI / 12.;
-                for y in [-c.half_height, c.half_height] {
-                    v.push(Point3::new(c.radius * a.cos(), y, c.radius * a.sin()));
-                }
+                v.push(Point3::new(c.radius * a.cos(), y, c.radius * a.sin()));
             }
             v
         };
+        // Cylinder-cylinder pairs keep the old exclusion (both surfaces
+        // curved; the plane test is not a model of either).
+        if l1.as_cylinder().is_some() && l2.as_cylinder().is_some() {
+            continue;
+        }
         let mut found: Vec<(f32, Point3<f32>, Point3<f32>)> = Vec::new();
         for v2 in cyl_pts(l2, pos12.inverse_transform_vector(&-n1)) {
             let v1 = pos12 * v2;
@@ -100,6 +111,9 @@ pub(crate) fn support<D: Copy + Default>(
             found.push((gap, u1, q2));
         }
         found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if std::env::var_os("LEGOPHYS_DIAG_RIM_TOUCH").is_some() {
+            found.retain(|f| f.0 <= 0.005);
+        }
         found.truncate(MAX_EXTRA);
         for (gap, q1, q2) in found {
             if m.points.iter().any(|p| (p.local_p1 - q1).norm_squared() < 1e-6) {
