@@ -323,11 +323,17 @@ impl Pair {
             if let Some(rows) = crate::static_manifold::generate_cached(
                 first, second, relative, band, old, prepared,
             ) {
+                if crate::env_flag!("LEGOPHYS_DIAG_STATIC_SWITCH") && !self.static_face_rows {
+                    eprintln!("STATICSWITCH on rows={}", rows.iter().map(|m| m.points.len()).sum::<usize>());
+                }
                 self.manifolds = rows;
                 self.workspace = None;
                 self.static_face_rows = true;
                 return;
             }
+        }
+        if self.static_face_rows && crate::env_flag!("LEGOPHYS_DIAG_STATIC_SWITCH") {
+            eprintln!("STATICSWITCH off eligible={static_face_eligible}");
         }
         if self.static_face_rows {
             // Producer switches cannot reinterpret another method's feature IDs,

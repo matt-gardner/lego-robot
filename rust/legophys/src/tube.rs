@@ -275,6 +275,20 @@ pub(crate) fn refine_warm(
     let mut extra = Vec::new();
     for m in manifolds.iter_mut() {
         if m.points.is_empty() {
+            if crate::env_flag!("LEGOPHYS_DIAG_TUBE_GATE") {
+                let a = tube(first, first_annuli, m.subshape1);
+                let b = tube(second, second_annuli, m.subshape2);
+                let local = m.subshape_pos1.unwrap_or_default().inverse() * relative * m.subshape_pos2.unwrap_or_default();
+                let n = match (a, b) {
+                    (Some(t), b) => tube_contacts(&t, leaf(second, m.subshape2), b.as_ref(), first_annuli.end_clips(m.subshape1), second_annuli.end_clips(m.subshape2), &local, margin),
+                    (None, Some(t)) => tube_contacts(&t, leaf(first, m.subshape1), None, second_annuli.end_clips(m.subshape2), first_annuli.end_clips(m.subshape1), &local.inverse(), margin),
+                    _ => Vec::new(),
+                };
+                if !n.is_empty() {
+                    eprintln!("TUBEGATE empty-parry ({},{}) would_emit={} min_dist_um={:.2}", m.subshape1, m.subshape2, n.len(),
+                        n.iter().map(|c| c.dist).fold(f32::INFINITY, f32::min) * 1e3);
+                }
+            }
             continue;
         }
         let a = tube(first, first_annuli, m.subshape1);
