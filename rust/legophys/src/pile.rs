@@ -1525,6 +1525,7 @@ fn advance_scene(
     let mut substep_motion: Option<(Vec<V>, Vec<UnitQuaternion<f64>>)> = None;
     let mut corrections = vec![V::zeros(); poses.len()];
     let mut spin_witnesses: Vec<(usize, usize)> = Vec::new();
+    let mut d1_pairs: Vec<(usize, usize)> = Vec::new();
     let mut projections: Vec<(usize, usize, V, rapier3d::na::Point3<f64>, bool)> = Vec::new();
     let shape_at = |i| geometry.shape(i);
     let transforms: Vec<_> = poses.iter().map(|p| p.cast::<f32>()).collect();
@@ -1586,6 +1587,7 @@ fn advance_scene(
             let reach = sweep[a] + sweep[b];
             let prediction = if reach > 0.02 { reach } else { 0.02 };
             let rim_prev = if speculative { crate::support_witness::snapshot(&pair.manifolds) } else { Vec::new() };
+            let fn_old = if speculative && crate::face_normal::enabled() { pair.manifolds.clone() } else { Vec::new() };
             pair.update_with(
                 shape_at(a),
                 shape_at(b),
@@ -1597,6 +1599,23 @@ fn advance_scene(
                 speculative,
                 speculative,
             );
+            if speculative {
+                // FN1: parry's near-zero-distance GJK normal for a lying
+                // cylinder on a planar face is degenerate (rolling bar: 12-64
+                // deg off); the face side has a closed form (face_normal.rs).
+                // Annular leaves belong to tube::refine.
+                let (na, nb) = (geometry.annuli(a), geometry.annuli(b));
+                crate::face_normal::correct(
+                    shape_at(a).as_ref(),
+                    shape_at(b).as_ref(),
+                    &transforms[a].inv_mul(&transforms[b]),
+                    prediction,
+                    &mut pair.manifolds,
+                    &fn_old,
+                    |s1, s2| na.get(&s1).is_some() || nb.get(&s2).is_some()
+                        || !na.end_clips(s1).is_empty() || !nb.end_clips(s2).is_empty(),
+                );
+            }
             drop(span);
             let span = np_::Span::new(np_::REFRESH_DEEP);
             if !pair.static_face_rows
@@ -1800,6 +1819,7 @@ fn advance_scene(
                         .map(|(c, g)| (c.normal, -g))
                         .collect();
                     if crate::depen::interlocked(&deep) {
+                        d1_pairs.push((a, b));
                         let d1_clock = Instant::now();
                         let inv = poses[a].rotation.inverse();
                         let mut by_depth = deep.clone();
@@ -1807,7 +1827,22 @@ fn advance_scene(
                         let normals: Vec<_> = by_depth.iter().take(6).map(|(n, _)| (inv * n).cast::<f32>()).collect();
                         let rel = transforms[a].inv_mul(&transforms[b]);
                         let rel64 = poses[a].inv_mul(&poses[b]);
+                        let probes = std::cell::Cell::new(0u32);
                         let depth = |t: f64, d: &rapier3d::na::Vector3<f32>| {
+                            probes.set(probes.get() + 1);
+                            let mut moved = rel64;
+                            moved.translation.vector += d.cast::<f64>() * t;
+                            // minimum_translation only tests depth <= 0.005: use the
+                            // exact early-exit predicate (LEGOPHYS_D1_FULL_QUERY=1: old path;
+                            // LEGOPHYS_D1_CHECK=1: run both and assert agreement).
+                            if !crate::env_flag!("LEGOPHYS_D1_FULL_QUERY") {
+                                let deep = crate::cold_deeper_than(shape_at(a), shape_at(b), geometry.annuli(a), geometry.annuli(b), &moved, 0.005);
+                                if crate::env_flag!("LEGOPHYS_D1_CHECK") {
+                                    let full = deepest_contact_with_annuli(shape_at(a), shape_at(b), geometry.annuli(a), geometry.annuli(b), &moved).map_or(0., |(o, _, _)| o);
+                                    assert_eq!(deep, !(full <= 0.005), "D1 predicate mismatch t {t} full {full}");
+                                }
+                                return if deep { 1.0 } else { 0.0 };
+                            }
                             let mut moved = rel64;
                             moved.translation.vector += d.cast::<f64>() * t;
                             deepest_contact_with_annuli(shape_at(a), shape_at(b), geometry.annuli(a), geometry.annuli(b), &moved)
@@ -1816,7 +1851,7 @@ fn advance_scene(
                         if let Some((exit, d)) = crate::depen::minimum_translation(shape_at(a).as_ref(), shape_at(b).as_ref(), &rel, &normals, depth) {
                             let target = (exit - 0.005).clamp(0., 0.5) * 0.3;
                             if std::env::var_os("LEGOPHYS_DIAG_PROJ").is_some() {
-                                eprintln!("D1 {a}/{b} rows {} exit {exit:.3} ms {:.2} d {:?} deep {:?} im {} {}", deep.len(), d1_clock.elapsed().as_secs_f64() * 1e3, (poses[a].rotation * d.cast::<f64>()).as_slice(), deep.iter().map(|(n, g)| (format!("{:.2?}", n.as_slice()), (g * 1e3).round() / 1e3)).collect::<Vec<_>>(), bodies[a].inverse_mass, bodies[b].inverse_mass);
+                                eprintln!("D1 {a}/{b} rows {} probes {} exit {exit:.3} ms {:.2} d {:?} deep {:?} im {} {}", deep.len(), probes.get(), d1_clock.elapsed().as_secs_f64() * 1e3, (poses[a].rotation * d.cast::<f64>()).as_slice(), deep.iter().map(|(n, g)| (format!("{:.2?}", n.as_slice()), (g * 1e3).round() / 1e3)).collect::<Vec<_>>(), bodies[a].inverse_mass, bodies[b].inverse_mass);
                             }
                             projections.truncate(proj_first);
                             if target > 0. {
@@ -2389,6 +2424,17 @@ fn advance_scene(
                             continue;
                         };
                         if overlap <= 0.025 {
+                            continue;
+                        }
+                        // D1 owns the depenetration of an interlocked pair
+                        // (one pair-level translation per tick). This
+                        // loop's single deepest-normal push fights it: a
+                        // part interlocked in a 3003's cavity (pile_pick
+                        // bodies 1/6, 5.6 mm at spawn) was pushed back along
+                        // a different face normal every pass, so the
+                        // overlap never fell below 1.4 mm and every tick
+                        // ran all 48 passes. Off: LEGOPHYS_D1_REPAIR_SHARED=1.
+                        if crate::depen::repair_defers(&d1_pairs, a, b, std::env::var_os("LEGOPHYS_D1_REPAIR_SHARED").is_some()) {
                             continue;
                         }
                         if pass == 47 {

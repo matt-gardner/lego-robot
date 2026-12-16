@@ -6,6 +6,7 @@ mod depen;
 mod spin_predict;
 pub mod collision;
 mod face_clip;
+mod face_normal;
 #[cfg(test)]
 mod contact_checks;
 mod narrow_profile;
@@ -91,6 +92,43 @@ fn deepest_contact(
         &collision::Annuli::new(),
         relative,
     )
+}
+/// Exact predicate form of `deepest_contact_with_annuli(..).map_or(0, depth) > thr`:
+/// repair and refine act on each manifold independently, so manifolds are
+/// processed one at a time (deepest raw first) and the query stops at the
+/// first point deeper than `thr`. Same points, same f32->f64 comparison.
+pub(crate) fn cold_deeper_than(
+    first: &rapier3d::parry::shape::SharedShape,
+    second: &rapier3d::parry::shape::SharedShape,
+    first_annuli: &collision::Annuli,
+    second_annuli: &collision::Annuli,
+    relative: &rapier3d::na::Isometry3<f64>,
+    thr: f64,
+) -> bool {
+    use rapier3d::parry::query::{
+        ContactManifold, DefaultQueryDispatcher, PersistentQueryDispatcher,
+    };
+    let rel32 = relative.cast();
+    let mut manifolds = Vec::<ContactManifold<(), V>>::new();
+    DefaultQueryDispatcher
+        .contact_manifolds(&rel32, first.as_ref(), second.as_ref(), 0., &mut manifolds, &mut None)
+        .unwrap();
+    let raw = |m: &ContactManifold<(), V>| m.points.iter().map(|p| p.dist).fold(f32::INFINITY, f32::min);
+    let mut order: Vec<usize> = (0..manifolds.len()).collect();
+    order.sort_by(|&x, &y| raw(&manifolds[x]).total_cmp(&raw(&manifolds[y])));
+    let mut one = Vec::with_capacity(4);
+    for i in order {
+        one.clear();
+        one.push(manifolds[i].clone());
+        tube::repair_invalid(first, second, &rel32, &mut one);
+        tube::COLD_QUERY.with(|f| f.set(true));
+        tube::refine(first, second, first_annuli, second_annuli, &rel32, 0., &mut one);
+        tube::COLD_QUERY.with(|f| f.set(false));
+        if one.iter().any(|m| m.points.iter().any(|p| -f64::from(p.dist) > thr)) {
+            return true;
+        }
+    }
+    false
 }
 fn deepest_contact_with_annuli(
     first: &rapier3d::parry::shape::SharedShape,
