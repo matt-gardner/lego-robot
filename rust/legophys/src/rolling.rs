@@ -40,6 +40,13 @@ pub(crate) fn rows(contacts: &[Contact], mu: impl Fn(usize, usize) -> f64) -> Ve
 }
 
 /// One projected sweep; returns the largest squared impulse update.
+pub(crate) fn debug_rows(rows: &[Row], body: usize) {
+    for r in rows.iter().filter(|r| r.pair.contains(&body)) {
+        eprintln!("ROLL pair {:?} n {:?} bound {:.4e} impulse {:.4e}", r.pair, r.normal.as_slice(), r.bound, r.impulse.norm());
+    }
+}
+
+/// One projected sweep; returns the largest squared impulse update.
 pub(crate) fn sweep(rows: &mut [Row], b: &mut [Body]) -> f64 {
     let mut residual = 0f64;
     for r in rows.iter_mut() {
