@@ -435,6 +435,22 @@ mod reference_dry_friction;
 mod checks {
     use super::*;
     #[test]
+    fn cc1_missed_only_when_post_band_reaches_a_new_neighbour() {
+        use rapier3d::parry::bounding_volume::Aabb;
+        use rapier3d::na::Point3;
+        let bx = |x: f32| Aabb::new(Point3::new(x, 0., 0.), Point3::new(x + 1., 1., 1.));
+        // static floor far away, body 1 at x=0, neighbour 2 with a 1.0 mm gap.
+        let aabbs = [Aabb::new(Point3::new(-50., -50., -60.), Point3::new(50., 50., -50.)), bx(0.), bx(2.)];
+        // faster than predicted but still short of the neighbour: covered.
+        assert!(!cc1_missed(&aabbs, &[0., 0.02, 0.02], &[0., 0.4, 0.02]));
+        // post-solve sweep reaches a neighbour the rows never saw: miss.
+        assert!(cc1_missed(&aabbs, &[0., 0.02, 0.02], &[0., 1.2, 0.02]));
+        // neighbour already within the pre band: rows exist, no miss.
+        assert!(!cc1_missed(&aabbs, &[0., 1.1, 0.02], &[0., 3.0, 0.02]));
+        // slower than predicted never fires.
+        assert!(!cc1_missed(&aabbs, &[0., 3.0, 0.02], &[0., 1.2, 0.02]));
+    }
+    #[test]
     fn ring_and_seated_hold() {
         let shape = tube::brick();
         let mass = tube::mass(&shape);
@@ -1577,6 +1593,96 @@ fn substep_sweeps() -> Option<usize> {
     *S.get_or_init(|| std::env::var("LEGOPHYS_SUBSTEP_SWEEPS").ok().and_then(|s| s.parse().ok()).filter(|&s| s >= 1))
 }
 
+thread_local! {
+    /// CC1 second pass: per body (sweep floor mm, predicted spin) from the
+    /// first pass's post-solve velocities.
+    static CC1_HINT: std::cell::RefCell<Option<Vec<(f32, V)>>> = const { std::cell::RefCell::new(None) };
+    /// Per-body band (mm) the last advance_scene built its rows with.
+    static CC1_USED: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// CC1 miss test (PURE): does any body whose post-solve band exceeds the band
+/// its rows were built with (`pre`) now reach, with its post-solve swept box,
+/// a neighbour its pre-solve box did not reach? Index 0 is the static world.
+pub(crate) fn cc1_missed(aabbs: &[rapier3d::parry::bounding_volume::Aabb], pre: &[f32], post: &[f32]) -> bool {
+    use rapier3d::parry::bounding_volume::BoundingVolume;
+    let loose = |i: usize, s: f32| if s > 0.02 { aabbs[i].loosened(s) } else { aabbs[i].loosened(0.01) };
+    (1..aabbs.len()).filter(|&i| post[i] > pre[i]).any(|i| {
+        let a1 = loose(i, post[i]);
+        let a0 = loose(i, pre[i]);
+        (0..aabbs.len()).any(|j| {
+            j != i && {
+                let (p, q) = if j == 0 { (0., 0.) } else { (pre[j], pre[j].max(post[j])) };
+                a1.intersects(&loose(j, q)) && !a0.intersects(&loose(j, p))
+            }
+        })
+    })
+}
+
+fn body_reach(geometry: &Geometry, pose: &Isometry3<f64>, i: usize) -> f64 {
+    let aabb = geometry.shape(i).compute_aabb(&pose.cast::<f32>());
+    let com = (pose * geometry.center(i)).cast::<f32>();
+    f64::from(aabb.half_extents().norm() + (aabb.center() - com).norm())
+}
+
+/// CC1: in-tick spin re-collision. The rows of a tick are built with each
+/// body's swept band from its START-of-tick velocity (F2 / S1 / T1v). An
+/// impact inside the solve can give a light body far more motion than that
+/// band covers (s1269: a 16.8 g plate lands off-centre on a 0.6 g tile, which
+/// leaves the solve at 205 rad/s = 23 deg per tick and sweeps 2.0 mm into its
+/// neighbour where no row existed). When a body's post-solve swept motion
+/// exceeds the band its rows were built with, the tick is redone from its
+/// start with bands and spin predictions taken from those post-solve
+/// velocities (S1/T1v then cover the new motion). Never fires at rest:
+/// post-solve motion there is at or below the pre-solve band.
+/// Catalog piles without a robot. Off: LEGOPHYS_NO_CC1=1.
+pub(crate) fn advance_scene_cc1(
+    geometry: &Geometry,
+    poses: &mut [Isometry3<f64>],
+    bodies: &mut [Body],
+    cache: &mut BTreeMap<(usize, usize), Pair>,
+    dt: f64,
+    gravity: V,
+    robot: Option<(&mut arm::coupled::Robot, f64)>,
+) -> f32 {
+    let on = robot.is_none() && !geometry.parts.is_empty() && !crate::env_flag!("LEGOPHYS_NO_CC1");
+    if !on {
+        return advance_scene(geometry, poses, bodies, cache, dt, gravity, robot);
+    }
+    let p0 = poses.to_vec();
+    let b0: Vec<(V, V)> = bodies.iter().map(|b| (b.velocity, b.spin)).collect();
+    let band = |i: usize, v: &V, w: &V| ((v.norm() + w.norm() * body_reach(geometry, &p0[i], i)) * dt) as f32;
+    let depth = advance_scene(geometry, poses, bodies, cache, dt, gravity, None);
+    // The bands the first pass's rows were actually built with.
+    let mut pre: Vec<f32> = CC1_USED.with(|u| std::mem::take(&mut *u.borrow_mut()));
+    pre[0] = 0.;
+    let post: Vec<f32> = (0..bodies.len()).map(|i| if i == 0 { 0. } else { band(i, &bodies[i].velocity, &bodies[i].spin) }).collect();
+    if !(1..bodies.len()).any(|i| post[i] > pre[i]) {
+        return depth;
+    }
+    // Only a miss matters: a body whose post-solve swept box reaches a
+    // neighbour its pre-solve box (the one its rows were built from) did not.
+    // Faster-than-predicted motion that stays among existing rows is covered.
+    let aabbs: Vec<_> = (0..bodies.len()).map(|i| geometry.shape(i).compute_aabb(&p0[i].cast::<f32>())).collect();
+    if !cc1_missed(&aabbs, &pre, &post) {
+        return depth;
+    }
+    if crate::env_flag_usize("LEGOPHYS_DIAG_CC1").is_some() {
+        let worst = (1..bodies.len()).max_by(|&x, &y| (post[x] - pre[x]).total_cmp(&(post[y] - pre[y]))).unwrap();
+        eprintln!("CC1 redo: body {worst} band {:.3} -> {:.3} mm v0 {:.1} w0 {:.1} v1 {:.1} w1 {:.1}", pre[worst], post[worst], b0[worst].0.norm(), b0[worst].1.norm(), bodies[worst].velocity.norm(), bodies[worst].spin.norm());
+    }
+    let hint: Vec<(f32, V)> = (0..bodies.len()).map(|i| (post[i].max(0.), bodies[i].spin)).collect();
+    poses.copy_from_slice(&p0);
+    for (b, (v, w)) in bodies.iter_mut().zip(&b0) {
+        b.velocity = *v;
+        b.spin = *w;
+    }
+    CC1_HINT.with(|h| *h.borrow_mut() = Some(hint));
+    let d2 = advance_scene(geometry, poses, bodies, cache, dt, gravity, None);
+    CC1_HINT.with(|h| *h.borrow_mut() = None);
+    d2
+}
+
 fn advance_scene(
     geometry: &Geometry,
     poses: &mut [Isometry3<f64>],
@@ -1622,9 +1728,13 @@ fn advance_scene(
             let com = (poses[i] * geometry.center(i)).cast::<f32>();
             let reach = aabb.half_extents().norm() + (aabb.center() - com).norm();
             let v = bodies[i].velocity + gravity * dt;
-            ((v.norm() + bodies[i].spin.norm() * reach as f64) * dt) as f32
+            let own = ((v.norm() + bodies[i].spin.norm() * reach as f64) * dt) as f32;
+            // CC1 second pass: the band covers the first pass's post-solve motion.
+            CC1_HINT.with(|h| h.borrow().as_ref().map_or(own, |hv| own.max(hv[i].0)))
         })
         .collect();
+    // CC1 trigger compares post-solve motion with exactly these bands.
+    CC1_USED.with(|u| *u.borrow_mut() = sweep.iter().map(|s| s.max(0.02)).collect());
     let bounds: Vec<_> = transforms
         .iter()
         .enumerate()
@@ -1767,13 +1877,20 @@ fn advance_scene(
             // (spin_predict.rs). Appended for this tick only; removed after
             // the impulse write-back so parry's workspace never sees it.
             if speculative && crate::spin_predict::enabled() {
+                // CC1 second pass: predict with the first pass's post-solve spin.
+                let pbody = |i: usize| Body {
+                    velocity: bodies[i].velocity,
+                    spin: CC1_HINT.with(|h| h.borrow().as_ref().map_or(bodies[i].spin, |hv| hv[i].1)),
+                    inverse_mass: bodies[i].inverse_mass,
+                    inverse_inertia: bodies[i].inverse_inertia,
+                };
                 let err = |i: usize| {
                     if i == 0 {
                         return 0.;
                     }
                     let s = shape_at(i).compute_local_bounding_sphere();
                     let reach = f64::from(s.radius) + (s.center.cast::<f64>() - geometry.center(i)).norm();
-                    crate::spin_predict::spin_error(&bodies[i], reach, dt)
+                    crate::spin_predict::spin_error(&pbody(i), reach, dt)
                 };
                 if err(a).max(err(b)) > 0.02 {
                     // Only a witness the current rows do not already carry:
@@ -1786,7 +1903,7 @@ fn advance_scene(
                         .flat_map(|m| m.points.iter())
                         .map(|p| -f64::from(p.dist))
                         .fold(0., f64::max);
-                    let next = |i: usize| crate::spin_predict::predict(&poses[i], &geometry.center(i), &bodies[i], dt);
+                    let next = |i: usize| crate::spin_predict::predict(&poses[i], &geometry.center(i), &pbody(i), dt);
                     if let Some(m) = crate::spin_predict::witness(
                         shape_at(a), shape_at(b), geometry.annuli(a), geometry.annuli(b),
                         &poses[a], &poses[b], &next(a), &next(b), current + 0.02,
