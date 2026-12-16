@@ -2950,4 +2950,47 @@ def _():
                   overlap_mm=depth, reported_ids=sorted(ids))
 
 
+@scene("rim_corner_6141_slide_2ms", ["rim", "v13", "round", "impact", "rapier"])
+def _():
+    """Rim fuzz (rim_fuzz.py seed 3 #27): round plate 6141 sliding at 2 m/s into the +x wall near the corner,
+    oblique (vy 0.84 m/s). The wall-friction impulse spins it to ~260 rad/s in the impact tick; the curved rim
+    rotates ~0.5 rad within one step, so the linearised speculative row under-predicts and the cold rim overlap
+    peaks at 1.07 mm (Rapier-Coulomb, same walls: 1.59 mm at frame 9). Gate: never leaves the table
+    (|x|,|y| <= rim inner face), ends at rest on the table, peak rim overlap <= max(0.1, 1.25 x Rapier)."""
+    m = catalog("6141")
+    x0 = [0.35944738907715196, 0.35944738907715196, 0.0035526109228480422]
+    q0 = [-0.6882198713351366, -0.04905776345115868, 0.5670522923510898, 0.4498871439416694]
+    vel = [[1.8161528437661116, 0.837609006685259, 0.0, 0, 0, 0]]
+    sc = Scene()
+    sc.add(m, x0, q0)
+    w, why = _rim_world(sc)
+    if w is None:
+        return {"passed": False, "skipped": True, "metric": float("nan"), "limit": 0.1, "unit": "SKIP",
+                "details": {"note": why}}
+    w.set_velocities(vel)
+    deep, inside = 0.0, True
+    for _t in range(600):
+        w.step(1)
+        p = w.poses()[0]
+        inside = inside and max(abs(p[0]), abs(p[1])) <= RIM_INNER
+        deep = max([deep] + [-g * 1e3 for a, b, g in w.current_contacts() if a >= 1_000_000])
+    v_end = float(np.linalg.norm(np.asarray(w.velocities()[0])[:3]))
+    det = dict(v_end_mm_s=v_end * 1e3, inside=inside)
+    lim = 0.1
+    try:
+        R = _rim_rapier(sc, 300, velocities=vel, record_every=1)
+        rd = 0.0
+        for t in range(R.shape[0]):
+            s2 = Scene()
+            s2.add(m, list(R[t, 0, :3]), list(R[t, 0, 3:7]))
+            w2, _ = _rim_world(s2)
+            rd = max([rd] + [-g * 1e3 for a, b, g in w2.current_contacts() if a >= 1_000_000])
+        det["rapier_coulomb_peak_overlap_mm"] = rd
+        lim = max(0.1, 1.25 * rd)
+    except Exception as e:
+        det["rapier_error"] = repr(e)[:200]
+    ok = inside and v_end < 0.005 and deep <= lim
+    return result(ok, deep, lim, "mm peak rim overlap (and on table, at rest)", **det)
+
+
 _apply_coulomb_limits()
