@@ -7,6 +7,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np
 import legophys, oracles
 from lp_scene import DT, Scene
+from frozen import add_static_boxes_to_oracle_scene, state_static_boxes
 
 MOVE = 0.1
 
@@ -48,9 +49,11 @@ def run(seed_dir, tick, S=2.0):
     for p, nm in zip(P, names):
         sc.add(json.load(open(man["parts"][nm]["manifest"] if os.path.exists(man["parts"][nm]["manifest"])
                               else os.path.join(run_dir, "pieces", nm + ".json"))), p[:3], p[3:])
+    statics = add_static_boxes_to_oracle_scene(sc, {"static_boxes": state_static_boxes(w)})
+    nb = len(names)
     for key, extra in (("R", {}), ("RC", {"friction_model": "coulomb"})):
-        fr = oracles.rapier_run(sc, int(S / DT), fixed=(), record_every=25, velocities=list(V), extra=extra)
-        Y = np.array([[b[:3] for b in f["bodies"]] for f in fr])
+        fr = oracles.rapier_run(sc, int(S / DT), fixed=statics, record_every=25, velocities=list(V), extra=extra)
+        Y = np.array([[b[:3] for b in f["bodies"][:nb]] for f in fr])
         hh = len(Y) // 2
         rm = np.linalg.norm(Y[hh:] - Y[hh], axis=2).max(0) * 1e3
         row[key] = float(rm[i]); row[key + "_median"] = float(np.median(rm)); row[key + "_n_moving"] = int((rm > MOVE).sum())

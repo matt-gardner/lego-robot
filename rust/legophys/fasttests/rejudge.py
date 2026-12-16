@@ -27,8 +27,10 @@ def export(run, tag, out):
         bodies = [{"id": i + 1, "name": n, "manifest_path": os.path.join(pieces, n + ".json"), "pose_xyz_wxyz": list(p), "vel": list(v)}
                   for i, (n, p, v) in enumerate(zip(names, w.poses(), w.velocities()))]
         failed = [k for k, v in pj["checks"].items() if not v]
+        from frozen import state_static_boxes
         json.dump({"schema": "fasttests-pile-state-v1", "source": d, "run_tag": tag, "seed": seed, "failed_checks": failed,
-                   "native_sha256": nat, "bodies": bodies}, open(os.path.join(out, "states", f"{tag}__{seed}.json"), "w"))
+                   "native_sha256": nat, "bodies": bodies, "static_boxes": state_static_boxes(w)},
+                  open(os.path.join(out, "states", f"{tag}__{seed}.json"), "w"))
         print("exported", tag, seed, failed)
 
 
@@ -37,7 +39,12 @@ def cold(st, seconds=2.0):
     sc = Scene()
     for b in st["bodies"]:
         p = b["pose_xyz_wxyz"]; sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
-    w = sc.build(); w.set_velocities([b["vel"] for b in st["bodies"]])
+    w = sc.build()
+    from frozen import apply_static_boxes
+    why = apply_static_boxes(w, st)
+    if why:
+        return {"skipped": why, "worst_mm": float("nan"), "worst_body": 0, "worst_name": "", "overlap_mm": float("nan")}
+    w.set_velocities([b["vel"] for b in st["bodies"]])
     X = []
     n = int(seconds / DT) // 25
     for _ in range(n):
@@ -60,7 +67,8 @@ def evaluate(out, btag):
             if k in done:
                 continue
             r = cold(json.load(open(s)))
-            r.update(state=k, build=btag, native=nat, fails=bool(r["worst_mm"] > MOVE or r["overlap_mm"] > OVL))
+            r.update(state=k, build=btag, native=nat, fails=None if r.get("skipped") else
+                     bool(r["worst_mm"] > MOVE or r["overlap_mm"] > OVL))
             f.write(json.dumps(r) + "\n"); f.flush(); print(json.dumps(r), flush=True)
 
 
@@ -77,10 +85,13 @@ def oracle(out):
             st = json.load(open(s)); sc = Scene()
             for b in st["bodies"]:
                 p = b["pose_xyz_wxyz"]; sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
+            from frozen import add_static_boxes_to_oracle_scene
+            statics = add_static_boxes_to_oracle_scene(sc, st)
+            nb = len(st["bodies"])
             try:
-                fr = oracles.rapier_run(sc, int(2.0 / DT), fixed=(), record_every=25, velocities=[b["vel"] for b in st["bodies"]],
+                fr = oracles.rapier_run(sc, int(2.0 / DT), fixed=statics, record_every=25, velocities=[b["vel"] for b in st["bodies"]],
                                         extra={"friction_model": "coulomb"})
-                X = np.array([[b[:3] for b in fr_["bodies"]] for fr_ in fr]); h = len(X) // 2
+                X = np.array([[b[:3] for b in fr_["bodies"][:nb]] for fr_ in fr]); h = len(X) // 2
                 mv = np.linalg.norm(X[h:] - X[h], axis=2).max(0) * 1e3
                 r = {"state": k, "rapier_mv": mv.tolist(), "geom_tol": os.environ.get("FASTTESTS_GEOM_TOL", "5e-6")}
             except Exception as e:

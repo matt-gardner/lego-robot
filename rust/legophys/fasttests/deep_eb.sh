@@ -15,7 +15,8 @@ w=legophys.World.restore(open(f,'rb').read())
 names=[p['name'].split('#')[0] for p in w.body_mass_properties()]
 nat=hashlib.sha256(open(legophys._native.__file__,'rb').read()).hexdigest()
 bodies=[{'id':i+1,'name':n,'manifest_path':os.path.join(d,'pieces',n+'.json'),'pose_xyz_wxyz':list(p),'vel':list(v)} for i,(n,p,v) in enumerate(zip(names,w.poses(),w.velocities()))]
-json.dump({'schema':'fasttests-pile-state-v1','source':f,'tick':w.tick,'native_sha256':nat,'bodies':bodies},open('states/$PFX'+'_'+snap+'_'+'$s'+'.json','w'))
+from frozen import state_static_boxes
+json.dump({'schema':'fasttests-pile-state-v1','source':f,'tick':w.tick,'native_sha256':nat,'bodies':bodies,'static_boxes':state_static_boxes(w)},open('states/$PFX'+'_'+snap+'_'+'$s'+'.json','w'))
 EOF
   S=states/${PFX}_${snap}_$s.json
   echo "== $s $snap body $b"

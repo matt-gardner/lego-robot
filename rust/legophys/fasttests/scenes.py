@@ -10,7 +10,8 @@ import os
 
 import numpy as np
 
-from frozen import box_shape, env_manifest, extract, hull_shape, load_state, transformed_shapes
+from frozen import (apply_static_boxes, box_shape, env_manifest, extract, hull_shape, load_state,
+                    transformed_shapes)
 from lp_scene import (DT, G, TABLE_Z, Scene, box, com_of, max_overlap, poses, quat_axis, quat_mul,
                       quat_rot, rot_angle, vels)
 import oracles
@@ -1631,6 +1632,10 @@ def _v26_pile_scene(state, body, name, limit, doc):
             p = b["pose_xyz_wxyz"]
             sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
         w = sc.build()
+        why = apply_static_boxes(w, st)
+        if why:
+            return {"passed": False, "skipped": True, "metric": float("nan"), "limit": limit, "unit": "SKIP",
+                    "details": {"note": why}}
         if not hasattr(w, "set_velocities"):
             return {"passed": False, "skipped": True, "metric": float("nan"), "limit": limit, "unit": "SKIP",
                     "details": {"note": "needs World.set_velocities"}}
