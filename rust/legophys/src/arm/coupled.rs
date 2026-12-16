@@ -800,6 +800,18 @@ impl Robot {
                 );
                 for (mi, m) in pair.manifolds.iter_mut().enumerate() {
                     let local = m.subshape_pos1.unwrap_or_default();
+                    if i >= 4 && std::env::var_os("LEGOPHYS_DIAG_ARM_MANIFOLD_LOG").is_some() && !m.points.is_empty() {
+                        let kind = |s: &dyn rapier3d::parry::shape::Shape, k: u32| {
+                            let l = s.as_compound().map(|c| c.shapes()[k as usize].1.as_ref()).unwrap_or(s);
+                            format!("{:?}", l.shape_type())
+                        };
+                        eprintln!(
+                            "ARM_MANIFOLD t {:.4} link {} sub {} {} vs body {} sub {} {} n1 {:?} pts {:?}",
+                            t, i, m.subshape1, kind(self.shapes[i].as_ref(), m.subshape1), b, m.subshape2,
+                            kind(geometry.shape(b).as_ref(), m.subshape2), m.local_n1.as_slice(),
+                            m.points.iter().map(|p| (p.dist, p.local_p1.coords.as_slice().to_vec())).collect::<Vec<_>>()
+                        );
+                    }
                     // A degenerate (zero) manifold normal from GJK at exact
                     // touching must never become a NaN row; drop it cold.
                     let Some(normal) =
