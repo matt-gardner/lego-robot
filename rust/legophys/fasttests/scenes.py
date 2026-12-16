@@ -1317,7 +1317,7 @@ def _stack_place(fx_name, stop_on_contact=False):
                   place_correction_captured_mm=fx.get("place_correction_mm"))
 
 
-@scene("pile_pick_top_ramped", ["arm", "grasp", "pile", "analytic", "slow"])
+@scene("pile_pick_top_ramped", ["arm", "grasp", "pile", "analytic", "slow", "report_only"])
 def _():
     """RAMPED PILE PICK (perf/arm helper's arm_regression pile_pick_top with --lift-s 2, servo-main 131b676;
     captured fixture). 30 parts of piles-rust-v4-064f3f2/pile_0001 + offset (0.23, 0.01), settle 0.5 s; the
@@ -2147,7 +2147,7 @@ def _s614_ensemble():
                   over_limit=over, n=20, values=vals)
 
 
-SCENES["c80b4_s614_6565_creep"] = (_s614_ensemble, ("solver", "rapier", "creep", "ensemble", "slow"))
+SCENES["c80b4_s614_6565_creep"] = (_s614_ensemble, ("solver", "rapier", "creep", "ensemble", "slow", "release"))
 SCENES["c80b4_s614_6565_creep_single"] = (_v26_pile_scene(
     "c80b4_end_seed_00614.json", 26, "6565", 0.1,
     "check80 4b480c1 seed 614 end state, SOLVER. Whole pile cold: 4b480c1 moves 6565 5.14 mm in the 2nd second; "
