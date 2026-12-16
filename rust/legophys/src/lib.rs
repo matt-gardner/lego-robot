@@ -163,6 +163,15 @@ pub fn solve(b: &mut [Body], contacts: &mut [Contact], limit: usize, tolerance: 
     solve_with(b, contacts, limit, tolerance, true, |_| 0.)
 }
 
+fn bits_eq(x: &V, y: &V) -> bool {
+    x.x.to_bits() == y.x.to_bits() && x.y.to_bits() == y.y.to_bits() && x.z.to_bits() == y.z.to_bits()
+}
+thread_local! {
+    /// LEGOPHYS_NO_ROW_SKIP=1 restores the full sweep (A/B identity checks).
+    static SKIP_DISABLED: std::cell::Cell<bool> =
+        std::cell::Cell::new(std::env::var("LEGOPHYS_NO_ROW_SKIP").is_ok_and(|v| v == "1"));
+}
+
 fn solve_with(
     b: &mut [Body],
     contacts: &mut [Contact],
@@ -198,13 +207,41 @@ fn solve_with(
     let mut sweeps_run = 0usize;
     let prof = narrow_profile::enabled();
     let mut worst = (-1f64, [0usize, 0usize]);
+    // Exact skip of no-op rows: a row whose last update was exactly zero and
+    // whose two bodies are bitwise unchanged since then would compute the
+    // same zero update again (the row update is a pure function of its two
+    // bodies' velocity/spin and its own impulse), so it is skipped.
+    let skip_rows = !SKIP_DISABLED.with(|d| d.get());
+    let mut version = vec![0u32; if skip_rows { b.len() } else { 0 }];
+    let mut seen: Vec<(bool, u32, u32)> = vec![(false, 0, 0); if skip_rows { contacts.len() } else { 0 }];
+    let mut before: Vec<(V, V)> = Vec::new();
     for _ in 0..limit {
         sweeps_run += 1;
         #[cfg(all(test, feature="python"))]
         stage::record(stage::Event::SweepBegin,||());
+        if skip_rows {
+            before.clear();
+            before.extend(b.iter().map(|x| (x.velocity, x.spin)));
+        }
         residual = extra(b);
-        for (c, (k, m, t, kn_vec)) in contacts.iter_mut().zip(&factors) {
+        if skip_rows {
+            for (i, (x, (v0, s0))) in b.iter().zip(&before).enumerate() {
+                if !bits_eq(&x.velocity, v0) || !bits_eq(&x.spin, s0) {
+                    version[i] = version[i].wrapping_add(1);
+                }
+            }
+        }
+        for (ci, (c, (k, m, t, kn_vec))) in contacts.iter_mut().zip(&factors).enumerate() {
             let [a, d] = c.pair;
+            if skip_rows {
+                let (z, va, vd) = seen[ci];
+                if z && version[a] == va && version[d] == vd {
+                    if prof {
+                        narrow_profile::zero_delta(true);
+                    }
+                    continue;
+                }
+            }
             let [r, s] = c.arms;
             let n = c.normal;
             let v = b[d].speed(s) - b[a].speed(r);
@@ -230,11 +267,29 @@ fn solve_with(
                     tangent
                 };
             let delta = next - c.impulse;
+            let zero = skip_rows && delta == V::zeros() && bits_eq(&next, &c.impulse);
+            let pre = if zero { Some([b[a].velocity, b[a].spin, b[d].velocity, b[d].spin]) } else { None };
             c.apply(b, delta);
             c.impulse = next;
             residual = residual.max(delta.norm_squared());
+            if skip_rows {
+                // A zero update can still flip a signed zero (-0 + 0 = +0): count
+                // any bit change as a body change so skipping stays bit-exact.
+                let changed_a = pre.map_or(true, |p| !bits_eq(&p[0], &b[a].velocity) || !bits_eq(&p[1], &b[a].spin));
+                let changed_d = pre.map_or(true, |p| !bits_eq(&p[2], &b[d].velocity) || !bits_eq(&p[3], &b[d].spin));
+                if changed_a {
+                    version[a] = version[a].wrapping_add(1);
+                }
+                if changed_d {
+                    version[d] = version[d].wrapping_add(1);
+                }
+                seen[ci] = (zero && !changed_a && !changed_d, version[a], version[d]);
+            }
             if prof && delta.norm_squared() > worst.0 {
                 worst = (delta.norm_squared(), c.pair);
+            }
+            if prof {
+                narrow_profile::zero_delta(delta == V::zeros());
             }
         }
         if prof {

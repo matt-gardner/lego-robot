@@ -1757,7 +1757,9 @@ fn advance_scene(
     if let Some((r, t)) = robot.as_mut() {
         times[0] = timing.elapsed().as_secs_f64() - times[1];
         let stage = Instant::now();
+        let prep_span = np_::Span::new(np_::ARM_PREPARE);
         r.prepare(*t, dt, poses, bodies, geometry);
+        drop(prep_span);
         #[cfg(all(test, feature = "python"))]
         r.reliability_dump("prepared",bodies,contacts.len(),None);
         if let Some(step) = AUDIT.with(|a| a.get()) {
@@ -1773,6 +1775,7 @@ fn advance_scene(
             .any(|c| touched[c.pair[0]] || touched[c.pair[1]]);
         #[cfg(all(test, feature="python"))]
         r.passive_stage(stage::Event::GlobalBegin,Some(poses),bodies,&(coupled,legacy,stage::ContactView(&contacts)));
+        let global_span = np_::Span::new(np_::ARM_GLOBAL);
         if coupled || legacy {
             solve_with(
                 bodies,
@@ -1792,8 +1795,10 @@ fn advance_scene(
             solve(bodies, &mut contacts, 24, 1e-6);
             solve_with(bodies, &mut [], 24, 1e-6, false, |b| r.sweep(b));
         }
+        drop(global_span);
         #[cfg(all(test, feature="python"))]
         r.passive_stage(stage::Event::GlobalEnd,Some(poses),bodies,&stage::ContactView(&contacts));
+        let _local_span = np_::Span::new(np_::ARM_LOCAL);
         if !legacy && !r.contacts.is_empty() {
             // Include the entire dynamic load path, never connecting islands
             // through the static tabletop.
@@ -1854,6 +1859,8 @@ fn advance_scene(
             }
         }
         times[3] = stage.elapsed().as_secs_f64();
+        drop(_local_span);
+        let _int_span = np_::Span::new(np_::ARM_INTEGRATE);
         let stage = Instant::now();
         #[cfg(all(test, feature="python"))]
         r.passive_stage(stage::Event::ArmBegin,Some(poses),bodies,&(dt,&corrections,!legacy));
@@ -1861,6 +1868,7 @@ fn advance_scene(
         #[cfg(all(test, feature="python"))]
         r.passive_stage(stage::Event::ArmEnd,Some(poses),bodies,&(dt,&corrections,!legacy));
         times[4] = stage.elapsed().as_secs_f64();
+        drop(_int_span);
     } else {
         if let Some(step) = AUDIT.with(|a| a.get()) {
             for (&(a, b), pair) in cache.iter() {
