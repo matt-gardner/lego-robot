@@ -101,6 +101,10 @@ def run(a):
 
     def go(goal, seconds, name, sample=True):
         w.control(list(map(float, goal)))
+        if support is not None and name in ("transport_settle", "place", "release", "retract"):
+            rep.setdefault("support_track", []).append(
+                {"phase_start": name, "t": w.time, "support_xyz_mm": [x * 1e3 for x in w.poses()[support][:3]],
+                 "target_xyz_mm": [x * 1e3 for x in w.poses()[target][:3]]})
         for _ in range(int(round(seconds / w.dt))):
             w.step(1)
             depth.append(float(w.arm_depth()))
@@ -172,6 +176,10 @@ def run(a):
             go(q, seg, "transport")
         go(qs[-1] if qs else np.r_[lift, a.close], 0.5, "transport_settle")
         place_dz = -lo[2] + a.place_extra_mm * 1e-3 if a.stack else 0.
+        if support is not None and a.place_correct:
+            err_xy = np.asarray(w.poses()[target][:2]) - np.asarray(w.poses()[support][:2])
+            dst = dst - np.r_[err_xy, 0.]
+            rep["place_correction_mm"] = (err_xy * 1e3).tolist()
         down, *_ = robot.ik(w, "grasp", (dst - [0, 0, a.lift_dz - place_dz]).tolist(), heading, seed=list(seed_t))
         go(np.r_[down[:5], a.close], 1.5, "place")
         go(np.r_[down[:5], opened], 1.0, "release")
@@ -232,6 +240,7 @@ if __name__ == "__main__":
     ap.add_argument("--spawn-lift-mm", type=float, default=0.)
     ap.add_argument("--settle-s", type=float, default=0.5)
     ap.add_argument("--stack", action="store_true", help="place onto a second identical part at the transport destination")
+    ap.add_argument("--place-correct", action="store_true", help="shift the place goal by the measured brick-vs-support xy error")
     ap.add_argument("--place-extra-mm", type=float, default=0.)
     ap.add_argument("--transport-mm", type=float, default=0.)
     ap.add_argument("--transport-speed-mm-s", type=float, default=300.)
