@@ -1,3 +1,8 @@
+/// Contact slop (mm): the depth tolerance within which two producers of the
+/// same pair contact agree. Shared by depth_stale (cached witness vs exact
+/// depth) and the tube-face consistency check (face row vs exact annulus
+/// depth) so there is one number, not one per call site.
+pub(crate) const CONTACT_SLOP: f32 = 0.005;
 #[cfg(test)]
 mod annular_checks;
 pub mod arm;

@@ -220,19 +220,26 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
         // the outer cylinder is real rim material: use FN1's closed form.
         if other.as_cuboid().is_some() || other.as_convex_polyhedron().is_some() {
             let outer = rapier3d::parry::shape::Cylinder::new(t.outer.half_height, t.outer.radius);
+            if crate::env_flag!("LEGOPHYS_DIAG_TUBE_FACE") {
+                let raw = crate::face_normal::face_contact(other.as_ref(), &outer, &pose.inverse(), margin);
+                let tl = other.as_support_map().and_then(|s| t.tilted(pose, s, margin));
+                let axis_in_box = pose.inverse().rotation * Vector3::y();
+                eprintln!("TFDEC raw {:?} tilted {:?} axis_box {:?} centre_box {:?}",
+                    raw.as_ref().map(|h| ((h.gap * 1e4).round() / 10., h.n.as_slice().to_vec(), h.points.len())),
+                    tl.as_ref().map(|c| ((c.dist * 1e4).round() / 10., (pose.inverse().rotation * -c.normal1.into_inner()).as_slice().to_vec(), c.point2.coords.as_slice().to_vec())),
+                    axis_in_box.as_slice(), pose.inverse().translation.vector.as_slice());
+            }
             if let Some(hit) = crate::face_normal::face_contact(other.as_ref(), &outer, &pose.inverse(), margin)
                 .filter(|h| !crate::env_flag!("LEGOPHYS_EXP_TUBE_FACE_AXIAL") || (pose.inverse().rotation * Vector3::y()).dot(&h.n).abs() > 0.5)
-                // Point-wise SAT, as ring()'s `owns`: a penetrating witness
-                // belongs to this face only if it is the witness's shallowest
-                // exit. face_side's min-penetration face choice otherwise
-                // gave a tube end straddling a box edge a SIDE-face row that
-                // pushed it sideways (primitive after-100 drop: brick 63
-                // launched at 32 m/s, "lost brick").
-                .filter(|h| crate::face_normal::faces(other.as_ref()).is_some_and(|fs| h.points.iter().all(|(g, foot, _)| {
-                    if *g >= 0. { return true; }
-                    let s = foot + h.n * *g;
-                    fs.iter().all(|(n, d, _)| (n - h.n).norm() < 1e-6 || d - n.dot(&s.coords) >= -*g)
-                }))) {
+                // Depth consistency: the face row must carry the pair's exact
+                // annulus penetration (tilted(): exact cap search) within
+                // CONTACT_SLOP. face_side's min-penetration face choice near a
+                // box edge otherwise gave a tube end a SIDE-face row 10 um
+                // deep that is not the pair's contact (primitive after-100
+                // drop: brick 63 launched at 32 m/s, "lost brick"); such
+                // pairs keep the existing producer.
+                .filter(|h| other.as_support_map().and_then(|s| t.tilted(pose, s, margin))
+                    .is_some_and(|best| (h.gap - best.dist).abs() <= crate::CONTACT_SLOP)) {
                 debug_assert!(hit.n.iter().all(|v| v.is_finite()) && (hit.n.norm() - 1.).abs() < 1e-4, "tube face normal {:?}", hit.n);
                 if crate::env_flag!("LEGOPHYS_DIAG_TUBE_FACE") {
                     eprintln!("TUBEFACE gap_um {:.2} n {:?} pts {:?} kind {:?}", hit.gap * 1e3, hit.n.as_slice(),
