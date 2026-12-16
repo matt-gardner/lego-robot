@@ -789,6 +789,7 @@ AUTHORITY_OVERRIDES = {
     "hard068_v22s259_19727_ejection_warm": "report-only, WARM-ONLY 0.6.8 regression record (SKIP off 41584d2)",
     "s203_wedge_partner_dynamic": "Coulomb-PHYSICAL (Simplified-friction Rapier holds 0.007 mm; Coulomb Rapier moves 10.25 mm, like legophys)",
     "pile_s14_b27_3070bp0s": "Coulomb-PHYSICAL (Coulomb Rapier moves 1.73 mm > 1.0 limit; Simplified 0.15)",
+    "generation_sample_v22_s1005": "report-only: open-table history (off-table roll; not an engine failure under the v13 table rim)",
 }
 
 
@@ -1706,6 +1707,119 @@ def _():
     err = abs(a_fit - a_law) / a_law * 100
     return result(err <= 5.0, err, 5.0, "% error of fitted deceleration vs mu_r law (40.9 mm/s^2)",
                   a_fit_mm_s2=a_fit, a_law_mm_s2=a_law, v_end_mm_s=v[-1] * 1e3)
+
+
+# v13 table rim (data helper, helper/data/pile-generator-v13-rim @ 525eaef RIM / rim_boxes()): 4 static cuboids
+# on the engine table's edge (table = fixed cuboid 400x400x10 mm half extents), outer faces |x|,|y| = 0.400,
+# 5 mm thick (inner faces 0.395), z from the table plane (-0.003) to +0.012 (15 mm).
+RIM_INNER = 0.395
+RIM_BOXES = [((0.0025, 0.4, 0.0075), (sx * 0.3975, 0.0, 0.0045)) for sx in (1, -1)] + \
+            [((0.4, 0.0025, 0.0075), (0.0, sy * 0.3975, 0.0045)) for sy in (1, -1)]
+
+
+def _rim_world(sc):
+    """legophys world = dynamic scene + the 4 rim walls via World.add_static_box (A's 0.6.11 addition).
+    The exact signature is not yet published: try the likely forms; None -> caller SKIPs."""
+    w = sc.build()
+    f = getattr(w, "add_static_box", None)
+    if f is None:
+        return None, "needs World.add_static_box (v13 rim)"
+    for half, c in RIM_BOXES:
+        err = None
+        for call in (lambda: f(list(half), list(c)), lambda: f(list(half), list(c), [1.0, 0, 0, 0]),
+                     lambda: f(half_extents=list(half), xyz=list(c))):
+            try:
+                call(); err = None; break
+            except TypeError as e:
+                err = e
+        if err is not None:
+            return None, "add_static_box signature not recognised: " + repr(err)[:120]
+    return w, None
+
+
+def _rim_rapier(sc, steps, velocities=None, record_every=10):
+    """Rapier-Coulomb reference with the rim walls as fixed cuboids appended after the dynamic bodies."""
+    import copy
+    rs = copy.deepcopy(sc)
+    n = len(sc.items)
+    for k, (half, c) in enumerate(RIM_BOXES):
+        rs.add(box(f"rim{k}", list(half)), list(c))
+    fr = oracles.rapier_run(rs, steps, fixed=tuple(range(n, n + 4)), record_every=record_every,
+                            velocities=velocities, extra={"friction_model": "coulomb"})
+    return np.array([f["bodies"][:n] for f in fr], float)
+
+
+@scene("rim_bar_30374_rolls_into_rim", ["rim", "v13", "rolling", "rapier"])
+def _():
+    """v13 RIM. Bar 30374 (r 1.6 mm, axis along y) rolling at 0.3 m/s (+x) from x = 0.34 into the +x rim wall
+    (inner face 0.395). 3 s. Gate: never passes the wall face by > 0.1 mm, ends on the
+    table (z within 0.1 mm of rest, i.e. not on/over the 15 mm wall), and stops: final speed <= max(5 mm/s, 2x
+    Rapier-Coulomb). Reference: Lego-scale Rapier, friction_model=coulomb, same walls as fixed cuboids."""
+    import glob
+    f = glob.glob("/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v12b-069-list26/batch_740-779/seed_00745/pieces/30374.json")[0]
+    man = json.load(open(f))
+    r, v0 = 0.0016, 0.3
+    z_rest = TABLE_Z + r - 5e-6
+    sc = Scene()
+    sc.add(man, [0.34, 0.0, z_rest], quat_axis([1, 0, 0], -math.pi / 2))
+    vel = [[v0, 0, 0, 0, v0 / r, 0]]
+    w, why = _rim_world(sc)
+    if w is None:
+        return {"passed": False, "skipped": True, "metric": float("nan"), "limit": 0.1, "unit": "SKIP",
+                "details": {"note": why}}
+    w.set_velocities(vel)
+    tr = Trace(w, int(3.0 / DT))
+    x = tr.P[:, 0, 0]
+    past = float((x + r - RIM_INNER).max() * 1e3)
+    z_err = abs(float(tr.P[-1, 0, 2]) - z_rest) * 1e3
+    v_end = float(np.linalg.norm(tr.V[-1, 0, :3]))
+    on = bool(np.abs(tr.P[:, 0, :2]).max() <= RIM_INNER)
+    det = dict(max_x_m=float(x.max()), final_x_m=float(x[-1]), final_z_err_mm=z_err, v_end_mm_s=v_end * 1e3,
+               on_table_throughout=on)
+    v_lim = 5e-3
+    try:
+        R = _rim_rapier(sc, int(3.0 / DT), velocities=vel)
+        det.update(rapier_coulomb_past_mm=float((R[:, 0, 0] + r - RIM_INNER).max() * 1e3),
+                   rapier_coulomb_final_x_m=float(R[-1, 0, 0]),
+                   rapier_coulomb_v_end_mm_s=float(np.linalg.norm(R[-1, 0, 7:10]) * 1e3))
+        v_lim = max(v_lim, 2 * det["rapier_coulomb_v_end_mm_s"] * 1e-3)
+    except Exception as e:
+        det["rapier_error"] = repr(e)[:200]
+    det["v_limit_mm_s"] = v_lim * 1e3
+    ok = on and past <= 0.1 and z_err <= 0.1 and v_end <= v_lim
+    return result(ok, past, 0.1, "mm past the rim inner face (and on table, z at rest, stopped)", **det)
+
+
+@scene("rim_tube_79306f1_rests_against_rim", ["rim", "v13", "round", "rest", "rapier"])
+def _():
+    """v13 RIM. Round tube 79306-f1 (annulus r 2.0/1.2 mm, 16 mm) lying on the table, axis along y, its side
+    touching the +x rim wall (inner face 0.395). 3 s. Gate: no creep (COM drift <= 0.05 mm over 0.1-3 s) and no
+    wall penetration (x + R - 0.395 <= 0.01 mm). Rapier-Coulomb, walls as fixed cuboids: hi-res (tol 7.8e-8)
+    drift 0.020 mm, penetration -0.005 mm (default-res 0.151 mm drift is annulus faceting)."""
+    import glob
+    f = glob.glob("/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v12b-069-list26/batch_740-779/seed_00740/pieces/79306-f1.json")[0]
+    man = json.load(open(f))
+    R_o = 0.002
+    sc = Scene()   # shape axis is body +x; yaw 90 deg -> world +y
+    sc.add(man, [RIM_INNER - R_o - 5e-6, 0.0, TABLE_Z + R_o - 5e-6], quat_axis([0, 0, 1], math.pi / 2))
+    w, why = _rim_world(sc)
+    if w is None:
+        return {"passed": False, "skipped": True, "metric": float("nan"), "limit": 0.05, "unit": "SKIP",
+                "details": {"note": why}}
+    tr = Trace(w, int(3.0 / DT))
+    win = tr.window(0.1)
+    P = tr.P[win, 0, :3]
+    drift = float(np.linalg.norm(P - P[0], axis=1).max() * 1e3)
+    pen = float((tr.P[:, 0, 0] + R_o - RIM_INNER).max() * 1e3)
+    det = dict(wall_penetration_mm=pen, max_overlap_mm=float(tr.O.max() * 1e3), final_x_m=float(tr.P[-1, 0, 0]))
+    try:
+        Rr = _rim_rapier(sc, int(3.0 / DT))
+        det.update(rapier_coulomb_drift_mm=float(np.linalg.norm(Rr[5:, 0, :3] - Rr[5, 0, :3], axis=1).max() * 1e3),
+                   rapier_coulomb_wall_penetration_mm=float((Rr[:, 0, 0] + R_o - RIM_INNER).max() * 1e3))
+    except Exception as e:
+        det["rapier_error"] = repr(e)[:200]
+    return result(drift <= 0.05 and pen <= 0.01, drift, 0.05, "mm COM drift 0.1-3 s (and wall penetration <= 0.01 mm)",
+                  **det)
 
 
 def _gen_frame_world(attempt, frame):
