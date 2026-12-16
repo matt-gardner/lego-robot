@@ -343,10 +343,17 @@ impl Tube {
         // The tube centre must lie beyond the box face the ring is pressed
         // against; otherwise a tube lying on its wall, axis parallel to a
         // distant box face, was given a ring as deep as the whole box.
+        // A thin tube (u151 belt, half length 0.6 mm) sunk more than its half
+        // length has its centre inside the box although face i is still its
+        // nearest exit (s731: 1.22 mm, the F3 test dropped the ring, leaving one
+        // weak rim row, and without projection the belt fell through). Then
+        // keep a penetrating sample only if face i is its shallowest exit
+        // (point-wise SAT), which still rejects the F3 configuration.
         let centre = pose.inverse_transform_point(&Point3::origin());
-        if -axis.dot(&centre.coords) <= half[i] {
-            return Vec::new();
-        }
+        let centre_beyond = -axis.dot(&centre.coords) > half[i];
+        let owns = |q: &Point3<f32>, gap: f32| {
+            gap >= 0. || (0..3).filter(|&j| j != i).all(|j| -gap <= half[j] - q[j].abs())
+        };
         let n = pose.rotation * axis;
         let mut points = Vec::new();
         for k in 0..8 {
@@ -359,8 +366,9 @@ impl Tube {
                 );
                 let mut q = pose.inverse_transform_point(&p);
                 let gap = -axis.dot(&q.coords) - half[i];
+                let owned = centre_beyond || owns(&q, gap);
                 q[i] = -axis[i] * half[i];
-                if gap <= margin && (0..3).all(|j| q[j].abs() <= half[j] + 1e-6) {
+                if owned && gap <= margin && (0..3).all(|j| q[j].abs() <= half[j] + 1e-6) {
                     points.push(Contact::new(
                         p,
                         q,
@@ -932,6 +940,29 @@ fn tube_end_on_large_table_never_reports_phantom_depth() {
     }
     COLD_QUERY.with(|f| f.set(false));
     assert!(worst < 0.01, "phantom depth {worst} mm");
+}
+
+#[cfg(test)]
+#[test]
+fn thin_tube_sunk_past_half_length_keeps_its_ring() {
+    // s731 u151 belt (r 8.05/6.9, half length 0.6) flat on the table, sunk
+    // 1.2 mm: the end ring is still the nearest exit and must give rows.
+    use rapier3d::parry::shape::Cuboid;
+    let tube = Tube { outer: Cylinder::new(0.6, 8.05), bore: 6.9 };
+    let half = Cuboid::new(Vector3::new(400., 400., 10.)).half_extents;
+    for sunk in [0.3f32, 0.59, 0.61, 1.0, 1.19] {
+        // Tube axis = world z (tube-local y); bottom end at table top - sunk.
+        let tube_world = Isometry3::from_parts(
+            rapier3d::na::Translation3::new(5., -3., 0.6 - sunk),
+            rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::x() * std::f32::consts::FRAC_PI_2),
+        );
+        let table_world = Isometry3::translation(0., 0., -10.);
+        let ring = tube.ring(&tube_world.inv_mul(&table_world), half, 0.01);
+        assert_eq!(ring.len(), 8, "sunk {sunk}: {} rows", ring.len());
+        for c in &ring {
+            assert!((-c.dist - sunk).abs() < 1e-3, "sunk {sunk}: depth {}", -c.dist);
+        }
+    }
 }
 
 #[cfg(test)]
