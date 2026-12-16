@@ -214,11 +214,21 @@ def run(a):
         place_goal_xy.append(np.asarray(w.poses()[target][:2]) + (place_pos[:2] - (np.asarray(robot.site_pose(w, "grasp", w.joints())[:2]))))
         # Cartesian descent: IK every 2 mm, 50 mm/s, then the last 10 mm at 20 mm/s (>= 0.5 s).
         seed_p, total = np.r_[seed_t[:5], a.close], float(dst[2] - place_pos[2])
-        zs = list(np.arange(dst[2] - .002, place_pos[2], -.002)) + [place_pos[2]]
+        zs = [z for z in np.arange(dst[2] - .002, place_pos[2] + .010, -.002)] + \
+             list(np.arange(min(dst[2] - .002, place_pos[2] + .010), place_pos[2], -.0005)) + [place_pos[2]]
+        zprev = float(dst[2])
+        rep["place_stop"] = None
         for zc in zs:
             q, ep, er, ok = robot.ik(w, "grasp", [float(place_pos[0]), float(place_pos[1]), float(zc)], heading, seed=list(seed_p))
             seed_p = np.r_[q[:5], a.close]
-            go(seed_p, .002 / (0.02 if zc - place_pos[2] < .010 else 0.05), "place")
+            go(seed_p, max(zprev - float(zc), 1e-4) / (0.02 if zc - place_pos[2] < .010 else 0.05), "place")
+            zprev = float(zc)
+            touch = support is not None and any({x, y} == {target + 1, support + 1} and g <= 1e-5 for x, y, g in w.current_contacts())
+            if touch and not a.place_press:
+                # Contact-stop (a real controller): hold the measured arm pose instead of pressing to seat depth.
+                seed_p = np.r_[np.asarray(w.joints())[:5], a.close]
+                rep["place_stop"] = {"t": w.time, "commanded_z_m": float(zc), "remaining_mm": float((zc - place_pos[2]) * 1e3)}
+                break
         go(seed_p, 0.5, "place")
         down = seed_p
         go(np.r_[down[:5], opened], 1.0, "release")
@@ -287,6 +297,7 @@ if __name__ == "__main__":
     ap.add_argument("--tilt-deg", type=float, default=0.)
     ap.add_argument("--spawn-lift-mm", type=float, default=0.)
     ap.add_argument("--settle-s", type=float, default=0.5)
+    ap.add_argument("--place-press", action="store_true", help="stress: keep commanding seat depth after held-support contact (~50 N servo press)")
     ap.add_argument("--stack", action="store_true", help="place onto a second identical part at the transport destination")
     ap.add_argument("--place-correct", action="store_true", help="shift the place goal by the measured brick-vs-support xy error")
     ap.add_argument("--place-extra-mm", type=float, default=0.)

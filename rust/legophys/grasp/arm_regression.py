@@ -49,6 +49,11 @@ CASES = {
                       lambda v, r: v <= 2. and g(r, "place", "tilt_deg", default=99) <= 1.
                       and g(r, "place_max_lateral_excursion_mm", default=99) <= 2.,
                       "mm placement xy error after 80 mm transport at 100 mm/s (Cartesian 2 mm IK descent); gate <=2 mm, tilt <=1 deg, max lateral excursion during place <=2 mm"),
+    "stack_place_3003_press50N": (lambda o, c: gs("--xy", "0.2", "0.05", "--transport-mm", "-60", "--transport-speed-mm-s", "100", "--stack",
+                                                   "--place-correct", "--place-press", "--out", o),
+                                  lambda r: g(r, "stack", "support_drift_mm", default=float("nan")),
+                                  lambda v, r: v <= 0.1,
+                                  "STRESS: mm support displacement when the servo keeps pressing to seat depth (~50 N, top cannot seat); gate 0.1 mm (B engine defect)"),
     "stack_place_3003": (lambda o, c: gs("--xy", "0.2", "0.05", "--transport-mm", "-60", "--transport-speed-mm-s", "100", "--stack",
                                           "--place-correct", "--out", o),
                          lambda r: g(r, "stack", "support_drift_mm", default=float("nan")),
