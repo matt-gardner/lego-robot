@@ -125,6 +125,14 @@ pub fn interlocked(rows: &[(Vector3<f64>, f64)]) -> bool {
     deep.iter().enumerate().any(|(i, (n, _))| deep[i + 1..].iter().any(|(m, _)| n.dot(m) < 0.))
 }
 
+/// One-sided hook candidate: the deepest row (> 0.5 mm) when some other
+/// penetrating row opposes it; the caller then checks with an exact query
+/// whether a translation by that depth along its normal exits.
+pub fn one_sided_candidate(rows: &[(Vector3<f64>, f64)]) -> Option<(Vector3<f64>, f64)> {
+    let (n, d) = *rows.iter().filter(|r| r.1 > 0.5).max_by(|x, y| x.1.total_cmp(&y.1))?;
+    rows.iter().any(|(m, _)| n.dot(m) < 0.).then_some((n, d))
+}
+
 /// Robot repair loop ownership: a pair D1 depenetrated this tick is left to
 /// D1 (its single deepest-normal push would fight D1's pair-level exit).
 /// `shared` = LEGOPHYS_D1_REPAIR_SHARED (old behaviour). Order-insensitive.
@@ -147,6 +155,15 @@ mod tests {
         assert!(!repair_defers(&pairs, 1, 11, false));
         assert!(!repair_defers(&[], 1, 6, false));
         assert!(!repair_defers(&pairs, 1, 6, true));
+    }
+
+    #[test]
+    fn d1_one_sided_candidate_needs_a_deep_row_and_an_opposing_row() {
+        let z = Vector3::z();
+        assert_eq!(one_sided_candidate(&[(z, 2.5), (-z, 0.02)]).map(|c| c.1), Some(2.5));
+        assert!(one_sided_candidate(&[(z, 2.5), (z, 1.0)]).is_none());
+        assert!(one_sided_candidate(&[(z, 0.4), (-z, 0.02)]).is_none());
+        assert!(one_sided_candidate(&[]).is_none());
     }
 
     #[test]
