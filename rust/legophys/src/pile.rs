@@ -1479,6 +1479,12 @@ fn advance_scene(
                     &mut pair.manifolds,
                     &mut pair.workspace,
                 );
+                tube::repair_invalid(
+                    shape_at(a),
+                    shape_at(b),
+                    &transforms[a].inv_mul(&transforms[b]),
+                    &mut pair.manifolds,
+                );
             }
             tube::refine(
                 shape_at(a),
