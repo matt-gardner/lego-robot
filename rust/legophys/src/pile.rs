@@ -132,7 +132,7 @@ impl Geometry<'_> {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 #[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
 struct Pair {
     manifolds: Vec<ContactManifold<(), V>>,
@@ -1653,18 +1653,9 @@ pub(crate) fn advance_scene_cc1(
     // The redo must start from the same warm start: the first pass writes its
     // impulses back into the pair cache, and warm-starting the redo with them
     // would apply the impact a second time. Snapshot only the impulses
-    // (pair, leaf pair, feature pair) -> data; the parry workspace is kept.
+    // (the whole pair cache, parry workspaces included, is restored).
     // LEGOPHYS_CC1_KEEP_WARM=1: old behaviour (A/B).
-    type WKey = (usize, usize, u32, u32, u32, u32);
-    let warm_key = |k: &(usize, usize), m: &ContactManifold<(), V>, c: &rapier3d::parry::query::TrackedContact<V>| -> WKey {
-        (k.0, k.1, m.subshape1, m.subshape2, c.fid1.0, c.fid2.0)
-    };
-    let c0: Option<std::collections::HashMap<WKey, V>> = (!crate::env_flag!("LEGOPHYS_CC1_KEEP_WARM")).then(|| {
-        cache
-            .iter()
-            .flat_map(|(k, p)| p.manifolds.iter().flat_map(move |m| m.points.iter().map(move |c| (warm_key(k, m, c), c.data))))
-            .collect()
-    });
+    let c0 = (!crate::env_flag!("LEGOPHYS_CC1_KEEP_WARM")).then(|| cache.clone());
     let b0: Vec<(V, V)> = bodies.iter().map(|b| (b.velocity, b.spin)).collect();
     let band = |i: usize, v: &V, w: &V| ((v.norm() + w.norm() * body_reach(geometry, &p0[i], i)) * dt) as f32;
     let depth = advance_scene(geometry, poses, bodies, cache, dt, gravity, None);
@@ -1693,14 +1684,7 @@ pub(crate) fn advance_scene_cc1(
         b.spin = *w;
     }
     if let Some(c0) = c0 {
-        for (k, p) in cache.iter_mut() {
-            for m in &mut p.manifolds {
-                let (s1, s2) = (m.subshape1, m.subshape2);
-                for c in &mut m.points {
-                    c.data = c0.get(&(k.0, k.1, s1, s2, c.fid1.0, c.fid2.0)).copied().unwrap_or_else(V::zeros);
-                }
-            }
-        }
+        *cache = c0;
     }
     CC1_HINT.with(|h| *h.borrow_mut() = Some(hint));
     let d2 = advance_scene(geometry, poses, bodies, cache, dt, gravity, None);
