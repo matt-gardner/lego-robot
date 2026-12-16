@@ -197,9 +197,13 @@ fn tube(shape: &SharedShape, annuli: &crate::collision::Annuli, index: u32) -> O
     })
 }
 
+thread_local! { static PRODUCER: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") }; }
+fn set_prod(s: &'static str) { PRODUCER.with(|p| p.set(s)); }
+
 fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[crate::collision::ClipPlane],
     other_clips:&[crate::collision::ClipPlane],pose:&Isometry3<f32>,margin:f32)->Vec<Contact> {
     if !clips.is_empty() || !other_clips.is_empty() {
+        set_prod("clipped");
         if other_tube.is_none() && !other_clips.is_empty() {
             let Some(solid)=other.as_cylinder().and_then(|c|clipped::SolidClip::new(c,other_clips)) else {return Vec::new();};
             return clipped::contact(t,clips,pose,&solid,None,margin);
@@ -207,11 +211,14 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
         return other.as_support_map().map_or_else(Vec::new,|support|
             clipped::contact(t,clips,pose,support,other_tube.map(|b|(b,other_clips)),margin));
     }
+    set_prod(if other_tube.is_some() {"annular"} else if other.as_cuboid().is_some() {"ring"}
+        else if other.as_convex_polyhedron().is_some() {"ring_hull"} else if other.as_cylinder().is_some() {"lines"} else {"none"});
     let mut contacts=if let Some(b)=other_tube {t.annular(pose,b,margin)}
         else if let Some(c)=other.as_cuboid() {t.ring(pose,c.half_extents,margin)}
         else if let Some(h)=other.as_convex_polyhedron().filter(|_|!crate::env_flag!("LEGOPHYS_NO_RING_HULL")) {t.ring_hull(pose,h,margin)}
         else if let Some(c)=other.as_cylinder() {t.lines(pose,*c,margin)} else {Vec::new()};
     if contacts.is_empty() && other_tube.is_none() {
+        set_prod(if other.as_convex_polyhedron().is_some() {"tilted_line/hull"} else if other.as_cuboid().is_some() {"tilted_line/box"} else {"tilted_line/other"});
         // Never reinterpret the empty bore as the outer-cylinder material.
         if let Some(support)=other.as_support_map() {
             contacts.extend(t.tilted_line(pose,support,margin));
@@ -311,6 +318,10 @@ pub(crate) fn refine_warm(
                 (clipped::solid_contact(leaf(first,m.subshape1),first_clips,leaf(second,m.subshape2),second_clips,&local,margin),false),
             _=>continue,
         };
+        if crate::env_flag!("LEGOPHYS_DIAG_TUBE_PRODUCER") {
+            eprintln!("TUBEPROD sub ({},{}) swap {} via {} n {} ny {:.3} min_dist {:.4}", m.subshape1, m.subshape2, swap,
+                PRODUCER.with(|p| p.get()), contacts.len(), contacts.first().map_or(9., |c| c.normal1.y), contacts.iter().map(|c| c.dist).fold(f32::MAX, f32::min));
+        }
         let mut old = std::mem::take(&mut m.points);
         for mut c in contacts {
             if swap {
