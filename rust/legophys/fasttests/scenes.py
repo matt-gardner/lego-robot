@@ -1107,3 +1107,28 @@ def _pillars(ratio, seconds=3.0):
 for _r in (500, 1000, 2500):
     scene(f"stress_mass_ratio_{_r}", ["stress", "report_only"])(lambda r=_r: _pillars(r))
 scene("stress_mass_ratio_5000", ["stress", "analytic"])(lambda: _pillars(5000))
+
+
+def _wall_hit(speed, edge, seconds=0.3):
+    """Brick sliding at `speed` m/s into a 5 mm static wall (World.add_static_box)."""
+    sc = Scene()
+    if edge:
+        sc.add(box("b", [0.004, 0.004, 0.0016]), [-0.05, 0, TABLE_Z + 0.004 + 1e-4], quat_axis([1, 0, 0], math.pi / 2))
+    else:
+        sc.add(box("b", [0.004, 0.004, 0.0016]), [-0.05, 0, TABLE_Z + 0.0016 + 1e-4])
+    w = sc.build()
+    if not hasattr(w, "add_static_box"):
+        return {"passed": False, "skipped": True, "metric": float("nan"), "limit": 0.0, "unit": "SKIP",
+                "details": {"reason": "no World.add_static_box in this build"}}
+    w.add_static_box([0.0, 0, TABLE_Z + 0.01], [0.0025, 0.03, 0.01], [1, 0, 0, 0], None)
+    w.set_velocities([[speed, 0, 0, 0, 0, 0]])
+    tr = Trace(w, int(seconds / DT), every=1)
+    xmax = float(tr.P[:, 0, 0].max()) * 1e3
+    # wall face at x = -2.5 mm; brick half-length 4 mm => contact centre x = -6.5 mm
+    return result(xmax < -6.0, xmax, -6.0, "mm max brick x (wall face -2.5, contact at -6.5)",
+                  max_overlap_mm=float(tr.O.max()) * 1e3)
+
+
+for _v in (5, 30):
+    scene(f"stress_static_wall_{_v}ms_flat", ["stress", "analytic", "static_box"])(lambda v=_v: _wall_hit(v, False))
+    scene(f"stress_static_wall_{_v}ms_edge", ["stress", "analytic", "static_box"])(lambda v=_v: _wall_hit(v, True))
