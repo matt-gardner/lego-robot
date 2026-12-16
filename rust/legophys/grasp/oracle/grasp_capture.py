@@ -59,7 +59,7 @@ import legophys.robot_file as rf  # robot-file harness (servo branch) builds via
 rf.World = W
 sys.argv = ["grasp_stress.py"] + args
 try:
-    runpy.run_path("rust/legophys/grasp/grasp_stress.py", run_name="__main__")
+    runpy.run_path(__import__("os").environ.get("GRASP_HARNESS", "rust/legophys/grasp/grasp_stress.py"), run_name="__main__")
 finally:
     pass
 cap["source"] = {"harness": "helper/physics-stress-perf/grasp grasp_stress.py @d5b54ec", "args": args}
