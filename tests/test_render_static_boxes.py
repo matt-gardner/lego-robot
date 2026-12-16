@@ -27,6 +27,25 @@ def test_static_boxes_are_world_fixed_appearance_only_geoms():
     assert geoms[0].get("size") == "0.2 0.0025 0.0075" and geoms[1].get("quat") == "1 0 0 0"
 
 
+def test_pile_static_geometry_is_drawn_exactly_and_unknown_types_rejected():
+    mod = module()
+    import mujoco
+    rim = [{"name": "rim_px", "type": "box", "pos": [0.3975, 0, 0.0045], "half_size": [0.0025, 0.4, 0.0075],
+            "quat": [1, 0, 0, 0]},
+           {"name": "rim_ny", "type": "box", "pos": [0, -0.3975, 0.0045], "half_size": [0.4, 0.0025, 0.0075],
+            "quat": [1, 0, 0, 0]}]
+    c, e = np.zeros(3), np.array([0, -0.3, 0.35])
+    model = mujoco.MjModel.from_xml_string(mod.build_scene({"plan": [], "static_geometry": rim}, {}, c, e)[0])
+    names = [mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, i) for i in range(model.ngeom)]
+    assert names == ["table", "rim_px", "rim_ny"]
+    i = names.index("rim_px")
+    assert model.geom_pos[i] == pytest.approx([0.3975, 0, 0.0045])
+    assert model.geom_size[i] == pytest.approx([0.0025, 0.4, 0.0075])
+    assert mod.build_scene({"plan": [], "static_geometry": []}, {}, c, e)[0] == mod.build_scene({"plan": []}, {}, c, e)[0]
+    with pytest.raises(ValueError, match="unsupported static_geometry"):
+        mod.build_scene({"plan": [], "static_geometry": [{"type": "mesh"}]}, {}, c, e)
+
+
 def test_build_scene_without_rim_is_unchanged_and_with_rim_compiles():
     mod = module()
     import mujoco

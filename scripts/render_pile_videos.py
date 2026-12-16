@@ -135,13 +135,24 @@ def append_static_boxes(world, boxes, rgba=".82 .82 .79 1"):
         ET.SubElement(world, "geom", **attrs)
 
 
+def pile_static_boxes(pile):
+    """Static boxes declared by the generator in pile.json "static_geometry" (e.g. the v13 tray
+    rim). Draw exactly what is listed; non-box entries are rejected rather than silently dropped."""
+    out = []
+    for g in pile.get("static_geometry") or []:
+        if g.get("type") != "box":
+            raise ValueError(f"unsupported static_geometry type: {g.get('type')!r}")
+        out.append(g)
+    return out
+
+
 def build_scene(pile, manifests, centre, eye, merge=False, fovy=40., colors=None, static_boxes=()):
     """colors: optional per-plan-instance rgba strings (presentation-only overrides)."""
     root = ET.fromstring('<mujoco model="pile_video"><compiler angle="radian"/><asset/><worldbody/></mujoco>')
     world, asset = root.find("worldbody"), root.find("asset")
     ET.SubElement(world, "geom", name="table", type="plane", size="5 5 .01", pos="0 0 -0.003", rgba=".82 .82 .79 1",
                   contype="0", conaffinity="0")
-    append_static_boxes(world, static_boxes)
+    append_static_boxes(world, list(static_boxes) or pile_static_boxes(pile))
     fwd = (centre-eye)/np.linalg.norm(centre-eye); x = np.cross(fwd, [0, 0, 1.]); x /= np.linalg.norm(x); y = np.cross(-fwd, x)
     ET.SubElement(world, "camera", name="wrist_cam", mode="fixed", pos=" ".join(map(str, eye)),
                   xyaxes=" ".join(map(str, np.r_[x, y])), fovy=f"{fovy:.3f}")
