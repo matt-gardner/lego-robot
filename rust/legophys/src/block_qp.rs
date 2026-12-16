@@ -282,11 +282,18 @@ fn canonical(jrow: &DMatrix<f64>, kfull: &DMatrix<f64>, h: &DVector<f64>, lam_st
     let dim = jrow.ncols();
     let w = kfull * (jrow.transpose() * lam_star);
     let slack = jrow * &w - h; // J w + u_free >= 0
-    let scale = slack.amax().max(h.amax()).max(1e-12);
-    let act: Vec<usize> = (0..n).filter(|&i| slack[i] <= 1e-9 * scale || lam_star[i] > 0.).collect();
+    let old = std::env::var("LEGOPHYS_BLOCK_QP_STAGE2").ok().as_deref() == Some("old");
+    let act: Vec<usize> = if old {
+        let scale = slack.amax().max(h.amax()).max(1e-12);
+        (0..n).filter(|&i| slack[i] <= 1e-9 * scale || lam_star[i] > 0.).collect()
+    } else {
+        let wn = w.norm();
+        (0..n).filter(|&i| lam_star[i] > 0. || slack[i] <= 1e-9 * (jrow.row(i).norm() * wn + h[i].abs())).collect()
+    };
     let g = DMatrix::<f64>::from_fn(act.len(), dim, |r, c| jrow[(act[r], c)]);
     let la = DVector::<f64>::from_fn(act.len(), |r, _| lam_star[act[r]]);
-    let l0 = DVector::<f64>::from_fn(act.len(), |r, _| lam_old[act[r]].max(0.));
+    // Default: history-free min-norm multipliers (lambda_ref = 0); "old": closest to lambda_old.
+    let l0 = DVector::<f64>::from_fn(act.len(), |r, _| if old { lam_old[act[r]].max(0.) } else { 0. });
     let c = g.transpose() * &la;
     let cn = c.norm().max(1e-300);
     let resid = |mu: &DVector<f64>| -> (DVector<f64>, DVector<f64>) {
@@ -295,6 +302,10 @@ fn canonical(jrow: &DMatrix<f64>, kfull: &DMatrix<f64>, h: &DVector<f64>, lam_st
         (lam, f)
     };
     let mut mu = DVector::<f64>::zeros(dim);
+    if !old && act.len() > 0 {
+        // Start where G mu ~ lambda* so the active pattern is nonempty.
+        if let Ok(m0) = g.clone().svd(true, true).solve(&la, 1e-12) { mu = m0; }
+    }
     let (mut lam, mut f) = resid(&mu);
     let mut ok = false;
     let mut it = 0;
@@ -570,6 +581,9 @@ fn gi_zt() -> f64 {
 /// min ½|v|² s.t. a_i·v ≥ h_i. Returns multipliers (n) or None if infeasible/capped.
 /// The active set stays linearly independent (dependent constraints are never added).
 fn gi(a: &DMatrix<f64>, h: &DVector<f64>, cap: usize, iters: &mut usize) -> Option<DVector<f64>> {
+    gi_z(a, h, cap, iters, gi_zt())
+}
+fn gi_z(a: &DMatrix<f64>, h: &DVector<f64>, cap: usize, iters: &mut usize, zt: f64) -> Option<DVector<f64>> {
     let (n, dim) = (a.nrows(), a.ncols());
     let at = &a.transpose();
     let mut fac = Factor::new(dim, &DVector::<f64>::zeros(dim));
@@ -612,7 +626,7 @@ fn gi(a: &DMatrix<f64>, h: &DVector<f64>, cap: usize, iters: &mut usize) -> Opti
             };
             let sp = a.row(p).dot(&v.transpose()) - h[p];
             let zn = z.dot(&np);
-            let t1 = if z.norm() > gi_zt() * an[p] { -sp / zn } else { f64::INFINITY };
+            let t1 = if z.norm() > zt * an[p] { -sp / zn } else { f64::INFINITY };
             let (mut t2, mut kd) = (f64::INFINITY, usize::MAX);
             for c in 0..k {
                 if r[c] > 0. {
@@ -770,14 +784,15 @@ pub(crate) fn solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], stats: 
         // followed by stage two; compare w* and the canonical lambda.
         let run = |dense: bool| -> Option<(DVector<f64>, DVector<f64>)> {
             let mut it = 0;
-            if !dense && nnls_variant() == 3 {
-                let ls = gi(&geo.a, &h, 50 * (dim + n), &mut it)?;
+            let ref_zt: Option<f64> = std::env::var("LEGOPHYS_BLOCK_QP_EQUIV_REF_ZT").ok().and_then(|s| s.parse().ok());
+            if (!dense && nnls_variant() == 3) || (dense && ref_zt.is_some()) {
+                let ls = gi_z(&geo.a, &h, 50 * (dim + n), &mut it, if dense { ref_zt.unwrap() } else { gi_zt() })?;
                 // KKT for GI: primal feasibility, complementarity
                 let w = kfull * (jrow.transpose() * &ls);
                 let sl = jrow * &w - &h;
                 let sc = h.amax().max(1e-300);
                 let bad = (0..n).any(|i| sl[i] < -1e-9 * sc || (ls[i] > 0. && sl[i].abs() > 1e-9 * sc) || ls[i] < 0.);
-                if bad { KKT.with(|k| k.borrow_mut().1 += 1); }
+                if bad { KKT.with(|k| { let mut k = k.borrow_mut(); if dense { k.0 += 1 } else { k.1 += 1 } }); }
                 return Some((w, canonical(jrow, kfull, &h, &ls, &lam0)));
             }
             let (zz, cc) = if dense { nnls_dense(&e, &f, cap, &mut it, &warm) } else { nnls(&e, &f, cap, &mut it, &warm) };
@@ -873,7 +888,7 @@ pub(crate) fn solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], stats: 
     }
     {
         let dl = &lam - &lam0;
-        let dv = kfull * (jrow.transpose() * &dl);
+        let dv = jrow * (kfull * (jrow.transpose() * &dl));
         if dv.amax() > 1.0 {
             TRIP.with(|t| { let c = t.get() + 1; t.set(c); if c <= 20 || c % 1000 == 0 { eprintln!("BLOCKQPTRIP count {c} n {n} dim {dim} max_dv {:.3e} max_lam {:.3e}", dv.amax(), lam.amax()); } });
         }
