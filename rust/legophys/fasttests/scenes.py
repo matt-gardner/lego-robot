@@ -1399,6 +1399,35 @@ def _():
                   worst_path_m=s["worst_path_m"], settled=bool(s["settled"]))
 
 
+@scene("stress_t1v_baseplate_3867_lands_flat", ["penetration", "invariant", "stress", "T1"])
+def _():
+    """T1v (stress-robust t1-vertices): v13 s1133 body 52 = 3867p02 baseplate (hull 40 vertices, 174 mm) alone on
+    the table from its t = 6.94 s generation frame (velocity from frame differences): lands on one edge and rotates
+    flat at 13 rad/s. parry's feature manifold only carries the touching edge; the far edge (3 mm up, closing
+    3.7 mm/tick) had no row: 0.73 mm deep in one tick (1.64 mm in the pile). Gate: max cold overlap over 150 ticks
+    <= 0.05 mm (T1v 0.014; LEGOPHYS_NO_T1_VERTICES=1: 0.73)."""
+    st = json.load(open("/mnt/dockyard/lego-robot-data/outputs/physics-fasttests-001/s1133/states/v13__seed_01133.json"))
+    man = json.load(open(st["bodies"][51]["manifest_path"]))
+    d = np.load("/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v13-0612-list26/batch_1110-1149/seed_01133/"
+                "failed_attempt_s1133_0001/generation-poses.npz")
+    t, P = d["time_s"], d["poses_xyzwxyz"].astype(float)
+    j = int(np.argmin(abs(t - 6.94)))
+    p0, pm, pp = P[j, 51], P[j - 1, 51], P[j + 1, 51]
+    h = t[j + 1] - t[j - 1]
+    def qmul(a, b):
+        w1, x1, y1, z1 = a; w2, x2, y2, z2 = b
+        return np.array([w1*w2-x1*x2-y1*y2-z1*z2, w1*x2+x1*w2+y1*z2-z1*y2, w1*y2-x1*z2+y1*w2+z1*x2, w1*z2+x1*y2-y1*x2+z1*w2])
+    dq = qmul(pp[3:], pm[3:] * np.array([1, -1, -1, -1])); dq = dq if dq[0] >= 0 else -dq
+    ang = 2 * np.arccos(min(1.0, dq[0])); ax = dq[1:] / (np.linalg.norm(dq[1:]) + 1e-12)
+    sc = Scene(); sc.add(man, p0[:3].tolist(), p0[3:].tolist())
+    w = sc.build(); w.set_velocities([list((pp[:3] - pm[:3]) / h) + list(ax * ang / h)])
+    worst = 0.0
+    for _k in range(150):
+        w.step(1)
+        worst = max([worst] + [-g for *_, g in w.current_contacts()])
+    return result(worst * 1e3 <= 0.05, worst * 1e3, 0.05, "mm max cold overlap of a landing baseplate")
+
+
 @scene("pile_pick_top_ramped", ["arm", "grasp", "pile", "analytic", "slow", "report_only", "release"])
 def _():
     """RAMPED PILE PICK (perf/arm helper's arm_regression pile_pick_top with --lift-s 2, servo-main 131b676;

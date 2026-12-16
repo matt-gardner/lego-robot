@@ -1825,6 +1825,21 @@ fn advance_scene(
                 }
             }
             let _rows_span = np_::Span::new(np_::ROWS);
+            if speculative && prediction > 0.02 {
+                // T1v: speculative rows at partner vertices within the swept
+                // band that parry's feature-based manifold leaves out
+                // (face_normal::speculative_vertices). This tick only.
+                for m in crate::face_normal::speculative_vertices(
+                    shape_at(a).as_ref(),
+                    shape_at(b).as_ref(),
+                    &transforms[a].inv_mul(&transforms[b]),
+                    prediction,
+                    &pair.manifolds,
+                ) {
+                    pair.manifolds.push(m);
+                    spin_witnesses.push((a, b));
+                }
+            }
             let pair_first = contacts.len();
             let proj_first = projections.len();
             let mut pair_prev: Vec<V> = Vec::new();
