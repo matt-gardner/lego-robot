@@ -76,6 +76,7 @@ pub(super) fn sweep(rows:&mut[Row],dq:&mut Q,bodies:&mut[Body],paired:bool,legac
     }
     let unified = !legacy && !arm_speculative_cliff();
     for r in rows.iter_mut() {
+        let unified = unified && !(unified_part() & 16 != 0 && r.slot.1 == 0);
         let b = &mut bodies[r.slot.1];
         let v = b.speed(r.arm) - r.jac * *dq;
         let n = r.normal;
@@ -105,7 +106,7 @@ pub(super) fn sweep(rows:&mut[Row],dq:&mut Q,bodies:&mut[Body],paired:bool,legac
         };
         let tangent = trial - n * n.dot(&trial);
         let next = n * load
-            + if r.approach_speed > 0. && !unified {
+            + if r.approach_speed > 0. && (!unified || (unified_part() & 2 != 0 && r.gap > 0.005)) {
                 V::zeros()
             } else {
                 tangent.cap_magnitude(load)
@@ -115,7 +116,7 @@ pub(super) fn sweep(rows:&mut[Row],dq:&mut Q,bodies:&mut[Body],paired:bool,legac
         *dq -= r.response.transpose() * delta;
         r.impulse = next;
         residual = residual.max(delta.norm_squared());
-        if !legacy && (unified || r.approach_speed == 0.) && r.slot.0 >= 4 && r.slot.1 != 0 {
+        if !legacy && ((unified && !(unified_part() & 4 != 0 && r.gap > 0.005)) || r.approach_speed == 0.) && r.slot.0 >= 4 && r.slot.1 != 0 {
             // MJCF condim=6: torsion and rolling radii in millimetres.
             let response = b.inverse_inertia + r.angular * r.spin_response.transpose();
             let spin = b.spin - r.angular * *dq;

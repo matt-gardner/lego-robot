@@ -132,6 +132,13 @@ fn servo_implicit() -> bool {
     })
 }
 /// Off-switch for the unified arm band law: restores the 5 um speculative cut.
+pub(crate) fn unified_part() -> u32 {
+    // DIAG LEGOPHYS_DIAG_UNIFIED_PART bitmask (restore one old ingredient each):
+    // 1 zero warm on rows > 5 um, 2 no friction > 5 um, 4 no torsion > 5 um,
+    // 8 zero approach for 0 < gap <= 5 um.
+    static S: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_DIAG_UNIFIED_PART").ok().and_then(|s| s.parse().ok()).unwrap_or(0))
+}
 pub(crate) fn arm_speculative_cliff() -> bool {
     static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *S.get_or_init(|| std::env::var("LEGOPHYS_ARM_SPECULATIVE_CLIFF").ok().as_deref() == Some("1"))
@@ -848,7 +855,7 @@ impl Robot {
                         // kept. The old 5 um cut zeroed warm impulse + friction of a LOADED
                         // jaw row whose frozen gap crept past 5 um (3001 step lift at 2.2 N:
                         // both jaw loads 2.2 N -> 0.008 N in one tick, brick dropped).
-                        let unified = !self.legacy && !arm_speculative_cliff();
+                        let unified = !self.legacy && !arm_speculative_cliff() && !(unified_part() & 16 != 0 && b == 0);
                         if speculative && !unified {
                             #[cfg(test)]
                             let retained = if normal_block::project_warm_enabled() {
@@ -863,6 +870,9 @@ impl Robot {
                         } else if !speculative {
                             self.contacts.push((i, b, pt.dist as f64));
                         }
+                        if speculative && unified && unified_part() & 1 != 0 {
+                            pt.data = V::zeros();
+                        }
                         if -f64::from(pt.dist) > self.depth {
                             self.depth = -f64::from(pt.dist);
                             self.worst = (i, b, m.subshape1, t);
@@ -871,7 +881,7 @@ impl Robot {
                         let arm = point - p * geometry.center(b);
                         let (linear, angular) = jacobians(&frames, i, point.coords * 0.001);
                         let jac = linear * 1000.;
-                        let approach_speed = if unified {
+                        let approach_speed = if unified && !(unified_part() & 8 != 0 && !speculative) {
                             f64::from(pt.dist).max(0.) / dt
                         } else if speculative {
                             f64::from(pt.dist) / dt
