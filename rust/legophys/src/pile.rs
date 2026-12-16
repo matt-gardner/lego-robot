@@ -241,9 +241,40 @@ fn f1_stale(
     }
 }
 
+/// parry 0.17's polyhedral manifold (pfm_pfm, 3D) appends GJK's closest point
+/// with UNKNOWN feature ids after the clipped feature contacts and never checks
+/// it against them; when that point IS a clipped vertex (vertex-face contact)
+/// the manifold carries the same witness twice, a rank-deficient row pair.
+/// Remove the UNKNOWN-feature point when a feature point has bit-identical
+/// local points on both bodies (exact duplicate only; no distance threshold).
+/// The duplicate's warm impulse is added to the kept witness and the deeper
+/// of the two (marginally different) gaps is kept, so the pair's load and
+/// depth are unchanged; only the rank-deficient second row goes.
+pub(crate) fn drop_gjk_duplicates(manifolds: &mut [rapier3d::parry::query::ContactManifold<(), V>]) {
+    use rapier3d::parry::shape::PackedFeatureId;
+    for m in manifolds.iter_mut() {
+        let mut k = 0;
+        while k < m.points.len() {
+            let p = &m.points[k];
+            let twin = (p.fid1 == PackedFeatureId::UNKNOWN && p.fid2 == PackedFeatureId::UNKNOWN)
+                .then(|| m.points.iter().position(|q| q.fid1 != PackedFeatureId::UNKNOWN
+                    && q.local_p1 == p.local_p1 && q.local_p2 == p.local_p2))
+                .flatten();
+            if let Some(j) = twin {
+                let q = m.points.remove(k);
+                let j = if j > k { j - 1 } else { j };
+                m.points[j].data += q.data;
+                m.points[j].dist = m.points[j].dist.min(q.dist);
+            } else {
+                k += 1;
+            }
+        }
+    }
+}
+
 /// Merge witnesses closer than 10 um on both bodies (keep the deeper, sum
 /// the warm start); see the s419 note at the call site.
-fn merge_coincident(points: &mut Vec<rapier3d::parry::query::TrackedContact<V>>) {
+pub(crate) fn merge_coincident(points: &mut Vec<rapier3d::parry::query::TrackedContact<V>>) {
     let mut k = 0;
     while k < points.len() {
         let mut j = k + 1;
@@ -434,6 +465,75 @@ mod reference_dry_friction;
 #[cfg(test)]
 mod checks {
     use super::*;
+    #[test]
+    fn drop_gjk_duplicates_removes_parrys_repeated_vertex_witness() {
+        // push_pile_v4_0001 jaw (link 4 ConvexPolyhedron leaf 6) vs 3010
+        // Cuboid leaf 2 at t 11.2640, exactly as parry 0.17 pfm_pfm returned
+        // it (LEGOPHYS_DIAG_ARM_STAGE, before any legophys stage): four
+        // clipped feature witnesses plus GJK's closest point appended with
+        // UNKNOWN features, bit-identical to the first. (A cold re-query of
+        // the captured leaf pose does not reproduce the bit-exact repeat,
+        // which needs parry's warm GJK seed and the full-precision pose, so
+        // the manifold itself is the fixture.)
+        use rapier3d::na::Point3;
+        use rapier3d::parry::query::{ContactManifold, TrackedContact};
+        use rapier3d::parry::shape::PackedFeatureId;
+        let fid = |v: u32| PackedFeatureId(v);
+        let mut m = ContactManifold::<(), V>::with_data(6, 2, ());
+        let q2 = Point3::new(0.5f32, -0.8, 1.6);
+        for (d, p, f1, f2, w) in [
+            (-2.0851898e-4f32, [-3.7428546f32, 3.3331518, 37.99939], fid(2147484575), fid(2147483890), 1.0),
+            (1.6291544e-3, [-3.7268014, 3.3994567, 38.002167], fid(2147484955), fid(2147483890), 0.5),
+            (0.6092394, [-3.613675, 2.8552303, 39.443085], fid(2147484575), fid(2147483899), 0.0),
+            (0.6175335, [-3.541206, 3.1545515, 39.455612], fid(2147484955), fid(2147483899), 0.0),
+            (-2.0863028e-4, [-3.7428546, 3.3331518, 37.99939], PackedFeatureId::UNKNOWN, PackedFeatureId::UNKNOWN, 2.0),
+        ] {
+            let mut t = TrackedContact::new(Point3::from(p), if f1 == PackedFeatureId::UNKNOWN || p[2] < 38.0 { q2 } else { Point3::new(p[0], p[1], 0.) }, f1, f2, d);
+            t.data = V::new(0., 0., w);
+            m.points.push(t);
+        }
+        let mut ms = vec![m];
+        drop_gjk_duplicates(&mut ms);
+        let pts = &ms[0].points;
+        assert_eq!(pts.len(), 4, "exactly the GJK copy is removed");
+        assert!(pts.iter().all(|p| p.fid1 != PackedFeatureId::UNKNOWN), "only feature witnesses remain");
+        assert!((pts.iter().map(|p| p.data.z).sum::<f64>() - 3.5).abs() < 1e-12, "warm load conserved");
+        let kept = pts.iter().find(|p| p.local_p1 == Point3::new(-3.7428546, 3.3331518, 37.99939)).unwrap();
+        assert!((kept.dist - -2.0863028e-4).abs() < 1e-12, "deeper gap kept");
+        // a lone UNKNOWN point (no feature twin) is kept
+        let mut lone = ContactManifold::<(), V>::with_data(0, 0, ());
+        lone.points.push(TrackedContact::new(Point3::origin(), Point3::origin(), PackedFeatureId::UNKNOWN, PackedFeatureId::UNKNOWN, -1e-3));
+        let mut ls = vec![lone];
+        drop_gjk_duplicates(&mut ls);
+        assert_eq!(ls[0].points.len(), 1);
+    }
+    #[test]
+    fn merge_coincident_collapses_bit_identical_arm_witnesses() {
+        // push_pile_v4_0001: the jaw (link 4) vs 3010 manifold carried two
+        // bit-identical witnesses at -0.2085 um; the arm path now merges
+        // them (arm/coupled.rs) as the pile path does. Keep the deeper one,
+        // sum the warm start, leave distinct witnesses alone.
+        use rapier3d::na::Point3;
+        use rapier3d::parry::{query::TrackedContact, shape::PackedFeatureId};
+        let mk = |p: [f32; 3], q: [f32; 3], d: f32, w: f64| {
+            let mut t = TrackedContact::new(Point3::from(p), Point3::from(q), PackedFeatureId::UNKNOWN, PackedFeatureId::UNKNOWN, d);
+            t.data = V::new(0., 0., w);
+            t
+        };
+        let a = [-3.7428546f32, 3.3331518, 37.99939];
+        let b = [-0.8, 0.8, 1.2f32];
+        let mut pts = vec![
+            mk(a, b, -2.0851898e-4, 1.0),
+            mk([-3.7268014, 3.3994567, 38.002167], [-0.7, 0.9, 1.2], 1.6291544e-3, 0.5),
+            mk([-3.613675, 2.8552303, 39.443085], [0.6, 0.1, 1.2], 0.6092394, 0.0),
+            mk(a, b, -2.0863028e-4, 2.0),
+        ];
+        merge_coincident(&mut pts);
+        assert_eq!(pts.len(), 3, "bit-identical pair must merge, distinct witnesses stay");
+        let m = pts.iter().find(|p| (p.local_p1 - Point3::from(a)).norm() < 1e-6).unwrap();
+        assert!((m.dist - -2.0863028e-4).abs() < 1e-12, "keeps the deeper witness");
+        assert!((m.data.z - 3.0).abs() < 1e-12, "sums the warm start");
+    }
     #[test]
     fn cc1_missed_only_when_post_band_reaches_a_new_neighbour() {
         use rapier3d::parry::bounding_volume::Aabb;
