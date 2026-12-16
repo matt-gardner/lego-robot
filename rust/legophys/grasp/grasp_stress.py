@@ -74,6 +74,8 @@ def run(a):
         rep["status"] = "ik_unreachable"
         return rep
     times, link4, body, depth, phase = [], [], [], [], []
+    trace = []
+    rep["jaw_trace"] = trace
 
     def go(goal, seconds, name, sample=True):
         w.control(list(map(float, goal)))
@@ -82,6 +84,11 @@ def run(a):
             depth.append(float(w.arm_depth()))
             if sample:
                 times.append(w.time); link4.append(w.arm_poses()[4]); body.append(w.poses()[target]); phase.append(name)
+                if name == "lift" and len(trace) < 600:
+                    trace.append({"t": round(w.time, 4), "phase": name, "q5": w.joints()[5], "dq5": w.joint_velocities()[5],
+                                  "arm_contacts": [list(c) for c in w.current_arm_contacts()],
+                                  "jaw_loads": list(w.jaw_loads(target + 1)),
+                                  "brick_in_link4_m": [float(x) for x in rel(link4[-1], body[-1])[0]]})
     high, _ = ik(contact + [0, 0, .12], heading, np.r_[above, q0[5]])
     if high is not None:
         go(np.r_[high, opened], 1.5, "raise", False)
@@ -120,7 +127,8 @@ def run(a):
                       float(np.linalg.norm(grasp_slip._inv_mul(hold0, r)[0])) if hold0 else 0.))
         if ph in ("settle_grip", "lift"):
             h0 = h0 or r
-            lift_vec.append((round(t, 4), ph, [float(x) for x in grasp_slip._inv_mul(h0, r)[0]]))
+            d = grasp_slip._inv_mul(h0, r)
+            lift_vec.append((round(t, 4), ph, [float(x) for x in d[0]], 2 * math.acos(min(1., abs(d[1][0])))))
     hold = [c for c in curve if c[1] == "hold"]
     lift_m = float(w.poses()[target][2]) - z0
     rep.update(status="ran", lift_m=lift_m, slip_total_m=slip,
