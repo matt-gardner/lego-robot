@@ -1219,8 +1219,8 @@ AUTHORITY_OVERRIDES = {
     "grasp_3003_0p2_0p05_no_jaw_penetration": "invariant (arm depth <= 0.05 mm, coupled.rs strict limit)",
     "s14_squeeze_launch_early": "rapier-held (Rapier-Coulomb 0.21 m/s; gate 1 m/s)",
     "grasp_3003_0p2_0p05_rapier_jaw_on_brick": "report-only: kinematic-jaw Rapier reference is ill-conditioned (squeeze must be modelled as interference; on 0.6.9's jaw path the same 300 um squeeze slips 3.76 mm vs 0.062 mm on af166cc's)",
-    **{f"pinch_hold_plate_{t}_{m}": f"analytic + rapier-held (Rapier {r} mm drop; B: no velocity-level "
-       "depenetration bias -> no squeeze from interference; known FAIL)"
+    **{f"pinch_hold_plate_{t}_{m}": f"report-only: clutch / interference hold deliberately NOT modelled (Matt's "
+       f"decision); Rapier {r} mm drop kept for reference"
        for t, r in (("10um", "0.0001"), ("50um", "0.0006")) for m in ("static", "frozen")},
 }
 
