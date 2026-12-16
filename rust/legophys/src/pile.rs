@@ -1792,7 +1792,22 @@ fn advance_scene(
                         let normals: Vec<_> = by_depth.iter().take(6).map(|(n, _)| (inv * n).cast::<f32>()).collect();
                         let rel = transforms[a].inv_mul(&transforms[b]);
                         let rel64 = poses[a].inv_mul(&poses[b]);
+                        let probes = std::cell::Cell::new(0u32);
                         let depth = |t: f64, d: &rapier3d::na::Vector3<f32>| {
+                            probes.set(probes.get() + 1);
+                            let mut moved = rel64;
+                            moved.translation.vector += d.cast::<f64>() * t;
+                            // minimum_translation only tests depth <= 0.005: use the
+                            // exact early-exit predicate (LEGOPHYS_D1_FULL_QUERY=1: old path;
+                            // LEGOPHYS_D1_CHECK=1: run both and assert agreement).
+                            if !crate::env_flag!("LEGOPHYS_D1_FULL_QUERY") {
+                                let deep = crate::cold_deeper_than(shape_at(a), shape_at(b), geometry.annuli(a), geometry.annuli(b), &moved, 0.005);
+                                if crate::env_flag!("LEGOPHYS_D1_CHECK") {
+                                    let full = deepest_contact_with_annuli(shape_at(a), shape_at(b), geometry.annuli(a), geometry.annuli(b), &moved).map_or(0., |(o, _, _)| o);
+                                    assert_eq!(deep, !(full <= 0.005), "D1 predicate mismatch t {t} full {full}");
+                                }
+                                return if deep { 1.0 } else { 0.0 };
+                            }
                             let mut moved = rel64;
                             moved.translation.vector += d.cast::<f64>() * t;
                             deepest_contact_with_annuli(shape_at(a), shape_at(b), geometry.annuli(a), geometry.annuli(b), &moved)
@@ -1801,7 +1816,7 @@ fn advance_scene(
                         if let Some((exit, d)) = crate::depen::minimum_translation(shape_at(a).as_ref(), shape_at(b).as_ref(), &rel, &normals, depth) {
                             let target = (exit - 0.005).clamp(0., 0.5) * 0.3;
                             if std::env::var_os("LEGOPHYS_DIAG_PROJ").is_some() {
-                                eprintln!("D1 {a}/{b} rows {} exit {exit:.3} ms {:.2} d {:?} deep {:?} im {} {}", deep.len(), d1_clock.elapsed().as_secs_f64() * 1e3, (poses[a].rotation * d.cast::<f64>()).as_slice(), deep.iter().map(|(n, g)| (format!("{:.2?}", n.as_slice()), (g * 1e3).round() / 1e3)).collect::<Vec<_>>(), bodies[a].inverse_mass, bodies[b].inverse_mass);
+                                eprintln!("D1 {a}/{b} rows {} probes {} exit {exit:.3} ms {:.2} d {:?} deep {:?} im {} {}", deep.len(), probes.get(), d1_clock.elapsed().as_secs_f64() * 1e3, (poses[a].rotation * d.cast::<f64>()).as_slice(), deep.iter().map(|(n, g)| (format!("{:.2?}", n.as_slice()), (g * 1e3).round() / 1e3)).collect::<Vec<_>>(), bodies[a].inverse_mass, bodies[b].inverse_mass);
                             }
                             projections.truncate(proj_first);
                             if target > 0. {
