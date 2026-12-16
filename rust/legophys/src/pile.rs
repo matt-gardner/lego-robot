@@ -2218,7 +2218,7 @@ fn advance_scene(
                 if rolling.is_empty() {
                     solve(bodies, &mut contacts, per, 1e-6);
                 } else {
-                    crate::rolling::begin(&contacts);
+                    crate::rolling::begin(&contacts, bodies);
                     solve_with(bodies, &mut contacts, per, 1e-6, true, |b| crate::rolling::sweep(&mut rolling, b));
                     crate::rolling::end();
                 }
@@ -2278,7 +2278,7 @@ fn advance_scene(
         if rolling.is_empty() {
             solve(bodies, &mut contacts, limit, 1e-6);
         } else {
-            crate::rolling::begin(&contacts);
+            crate::rolling::begin(&contacts, bodies);
             solve_with(bodies, &mut contacts, limit, 1e-6, true, |b| crate::rolling::sweep(&mut rolling, b));
             crate::rolling::end();
         }
