@@ -220,7 +220,49 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
     if contacts.is_empty() && other_tube.is_none() {
         set_prod(if other.as_convex_polyhedron().is_some() {"tilted_line/hull"} else if other.as_cuboid().is_some() {"tilted_line/box"} else {"tilted_line/other"});
         // Never reinterpret the empty bore as the outer-cylinder material.
-        if let Some(support)=other.as_support_map() {
+        if other.as_support_map().is_some() {
+            contacts.extend(tilted_memo(t,other,pose,margin));
+        }
+    }
+    contacts
+}
+
+/// Exact memo of `tilted_block`: a pure function of the tube, the other
+/// shape (held alive by the entry, so its address cannot be reused), the
+/// pose, the margin and the cold-query flag (env switches are fixed per
+/// process outside unit tests). Resting bodies repeat bitwise-identical
+/// queries every tick (rest88: 43% of tilted calls). The cache policy only
+/// decides when to recompute, never what is returned.
+/// LEGOPHYS_NO_TILTED_MEMO=1 disables it.
+fn tilted_memo(t:&Tube,other:&SharedShape,pose:&Isometry3<f32>,margin:f32)->Vec<Contact> {
+    if cfg!(test) || crate::env_flag!("LEGOPHYS_NO_TILTED_MEMO") {
+        return tilted_block(t,other,pose,margin);
+    }
+    type Key=([u32;10],u64,usize,bool);
+    thread_local! {
+        static MEMO: std::cell::RefCell<std::collections::HashMap<Key,(SharedShape,Vec<Contact>)>> = Default::default();
+    }
+    let v=pose.translation.vector;let q=pose.rotation.coords;
+    let bits=[v.x,v.y,v.z,q.x,q.y,q.z,q.w,margin,t.outer.radius,t.outer.half_height].map(f32::to_bits);
+    let key:Key=(bits,t.bore.to_bits(),std::sync::Arc::as_ptr(&other.0) as *const u8 as usize,COLD_QUERY.with(|f|f.get()));
+    if let Some(hit)=MEMO.with(|m|m.borrow().get(&key).map(|(_,c)|c.clone())) {
+        return hit;
+    }
+    let out=tilted_block(t,other,pose,margin);
+    MEMO.with(|m|{
+        let mut m=m.borrow_mut();
+        // Bounded: a full table is dropped (moving piles rarely repeat).
+        if m.len()>=8192 { m.clear(); }
+        m.insert(key,(other.clone(),out.clone()));
+    });
+    out
+}
+
+fn tilted_block(t:&Tube,other:&SharedShape,pose:&Isometry3<f32>,margin:f32)->Vec<Contact> {
+    let mut contacts=Vec::new();
+    {
+        {
+            let support=other.as_support_map().unwrap();
             contacts.extend(t.tilted_line(pose,support,margin));
             if contacts.len()==1 && contacts[0].normal1.y.abs()>0.5 && contacts[0].normal1.y.abs()<0.999
                 // Shallow contacts only: extra end witnesses on a deep
@@ -914,6 +956,9 @@ impl Tube {
         let mut best: Option<Contact> = None;
         let mut angle = 0.;
         let mut step = std::f32::consts::TAU / 12.;
+        if std::env::var_os("LEGOPHYS_DIAG_TILTED_STATS").is_some() {
+            Self::tilted_stats(pose, other, prediction, self);
+        }
         for pass in 0..9 {
             let base = angle;
             let range = if pass == 0 { 0..12 } else { -1..2 };
@@ -947,7 +992,31 @@ impl Tube {
         best.filter(|c| c.dist <= prediction)
     }
 
-    /// A flat tube end (normal along the axis) resting on a box EDGE that lies
+    fn tilted_stats(pose: &Isometry3<f32>, other: &dyn SupportMap, prediction: f32, t: &Tube) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    static SAME: AtomicU64 = AtomicU64::new(0);
+    thread_local! {
+        static SEEN: std::cell::RefCell<std::collections::HashSet<Vec<u32>>> = Default::default();
+    }
+    let mut k: Vec<u32> = pose.translation.vector.iter().chain(pose.rotation.coords.iter()).map(|x| x.to_bits()).collect();
+    k.push(prediction.to_bits());
+    k.push(t.outer.radius.to_bits());
+    k.push(t.outer.half_height.to_bits());
+    let p = other as *const dyn SupportMap as *const u8 as usize as u64;
+    k.push(p as u32);
+    k.push((p >> 32) as u32);
+    let hit = SEEN.with(|s| !s.borrow_mut().insert(k));
+    let n = CALLS.fetch_add(1, Relaxed) + 1;
+    if hit {
+        SAME.fetch_add(1, Relaxed);
+    }
+    if n % 500 == 0 {
+        eprintln!("TILTED calls {} repeat {}", n, SAME.load(Relaxed));
+    }
+}
+
+/// A flat tube end (normal along the axis) resting on a box EDGE that lies
     /// in the end plane: a line contact across the annulus. `tilted_line`
     /// returns one deepest witness there and `ring` does not apply (the axis
     /// is not along a box face normal), so the pair pivots about one point
