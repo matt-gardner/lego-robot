@@ -56,6 +56,22 @@ def run(a):
     q_spawn = grasp_slip._qmul(tuple(yaw_q(a.yaw_deg)), (math.cos(h), math.sin(h), 0., 0.))
     zmin = float((corners @ rotm(q_spawn).T)[:, 2].min())
     target = w.add_catalog_part(text, [a.xy[0], a.xy[1], TABLE_Z - zmin + 1e-5 + a.spawn_lift_mm * 1e-3], list(q_spawn)) - 1
+    if a.pile:
+        pile = json.loads((Path(a.pile) / "pile.json").read_text())
+        pieces = Path(a.pile).parent / "pieces"
+        w, robot = robot_file.load(a.robot)
+        pids = []
+        for row, pose in list(zip(pile["plan"], pile["final_poses_xyzwxyz"]))[:a.pile_parts]:
+            t_ = (pieces / f"{row['part_id']}.json").read_text()
+            pids.append((w.add_catalog_part(t_, (np.asarray(pose[:3]) + [a.xy[0], a.xy[1], 0.]).tolist(), pose[3:]) - 1, t_))
+        w.control(list(w.joints()))
+        w.step(round(a.pile_settle_s / w.dt))
+        P = np.asarray(w.poses())
+        target, text = max(pids, key=lambda it: P[it[0]][2])
+        props = legophys.World.from_catalog_part(text, xyz=[0, 0, 1], wxyz=[1, 0, 0, 0]).body_mass_properties()[0]
+        lo, hi = (np.asarray(v) for v in props["collision_bounds_m"])
+        corners = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
+        rep["pile_target"] = {"body_index": target, "part": json.loads(text).get("part_id", ""), "mass_kg": props["mass_kg"]}
     support = None
     if a.stack:
         sx, sy = a.xy[0], a.xy[1] + a.transport_mm * 1e-3
@@ -236,6 +252,9 @@ if __name__ == "__main__":
     ap.add_argument("--close", type=float, default=-0.17453)
     ap.add_argument("--grip-dz", type=float, default=0.0)
     ap.add_argument("--lift-dz", type=float, default=0.06)
+    ap.add_argument("--pile", help="pile dir (pile.json + ../pieces): grasp its highest part instead of a spawned brick")
+    ap.add_argument("--pile-parts", type=int, default=30)
+    ap.add_argument("--pile-settle-s", type=float, default=1.0)
     ap.add_argument("--tilt-deg", type=float, default=0.)
     ap.add_argument("--spawn-lift-mm", type=float, default=0.)
     ap.add_argument("--settle-s", type=float, default=0.5)
