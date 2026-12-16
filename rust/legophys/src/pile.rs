@@ -1803,7 +1803,7 @@ fn advance_scene(
             {
                 2048
             } else {
-                256
+                std::env::var("LEGOPHYS_DIAG_ARM_LOCAL_SWEEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(256)
             };
             #[cfg(all(test, feature = "python"))]
             r.reliability_dump("pre_local",bodies,local.len(),None);

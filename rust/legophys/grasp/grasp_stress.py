@@ -76,6 +76,9 @@ def run(a):
     times, link4, body, depth, phase = [], [], [], [], []
     trace = []
     rep["jaw_trace"] = trace
+    ledger = bool(int(__import__("os").environ.get("GRASP_LEDGER", "0")))
+    if ledger:
+        w.configure_impulse_ledger(True)
 
     def go(goal, seconds, name, sample=True):
         w.control(list(map(float, goal)))
@@ -85,9 +88,26 @@ def run(a):
             if sample:
                 times.append(w.time); link4.append(w.arm_poses()[4]); body.append(w.poses()[target]); phase.append(name)
                 if name == "lift" and len(trace) < 600:
+                    led = w.impulse_ledger(target + 1) if ledger else None
+                    corr = {}
+                    for c in ((led or {}).get("last_native_interval") or {}).get("pose_corrections", []):
+                        v = corr.setdefault(c["producer"], [0., 0., 0.])
+                        for k in range(3):
+                            v[k] += c["com_translation_world_m"][k]
+                    l4 = grasp_slip._pose(link4[-1])
+                    rows = []
+                    for p in ((led or {}).get("last_native_interval") or {}).get("pairs", []):
+                        ends = (p["a"], p["b"])
+                        links = [e.get("link_id") for e in ends if e.get("link_id") is not None]
+                        if links and any(e.get("body_id") == target + 1 for e in ends) and p.get("phase") == "solver_final":
+                            nrm = sum(x * x for x in p["normal_impulse_on_b_world_ns"]) ** .5
+                            tan = sum(x * x for x in p["tangent_impulse_on_b_world_ns"]) ** .5
+                            rows.append([links[0], bool(p["speculative"]), p["signed_gap_m"], nrm, tan, p.get("producer")])
+                    corr_l4 = {k: [float(x) for x in grasp_slip._rotate(grasp_slip._qconj(l4[1]), v)] for k, v in corr.items()}
                     trace.append({"t": round(w.time, 4), "phase": name, "q5": w.joints()[5], "dq5": w.joint_velocities()[5],
                                   "arm_contacts": [list(c) for c in w.current_arm_contacts()],
                                   "jaw_loads": list(w.jaw_loads(target + 1)),
+                                  "pose_corrections_link4_m": corr_l4, "jaw_rows": rows,
                                   "brick_in_link4_m": [float(x) for x in rel(link4[-1], body[-1])[0]]})
     high, _ = ik(contact + [0, 0, .12], heading, np.r_[above, q0[5]])
     if high is not None:
