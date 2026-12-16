@@ -7,9 +7,11 @@
 //! 152/170/211 at 136 sweeps). Each one kicks the bar (omega_x -0.76 rad/s,
 //! v_z -15 mm/s at tick 170), and the trajectory is chaotic from there on.
 //!
-//! The face side of such a contact has a closed form. Over the face
-//! candidates of a cuboid/convex-hull leaf, the partner leaf's support point
-//! along -n gives the gap n.s - d. The contact face is the one of largest
+//! The face side of such a contact has a closed form. Scope: a solid
+//! (non-annular) cylinder lying with its SIDE on a cuboid/convex-hull face
+//! (|axis . n| <= SIDE); caps are cap_contact's, polyhedral pairs keep
+//! parry + face_clip (a broader v1 regressed box/stud/hull scenes). Over the
+//! face candidates, the cylinder's support along -n gives the gap n.s - d. The contact face is the one of largest
 //! gap (SAT over face normals of both leaves). When that gap is within
 //! [-SHALLOW, band] and the support's foot lies inside the face, the face
 //! normal IS the contact normal: the partner lies entirely on the outer side
@@ -30,6 +32,9 @@ pub(crate) const SHALLOW: f32 = 0.02;
 /// Inside-face margin (mm), as cap_contact.
 pub(crate) const INSIDE: f32 = 1e-4;
 const EPS: f32 = 0.05;
+/// A cylinder lies on the face (side contact) when |axis . n| is below this
+/// (0.06 deg); tilted cylinders touch with a cap rim (cap_contact / parry).
+pub(crate) const SIDE: f32 = 1e-3;
 const MERGE: f32 = 0.01;
 
 pub(crate) fn enabled() -> bool {
@@ -156,31 +161,36 @@ pub(crate) fn correct<D: Copy + Default>(
     band: f32,
     manifolds: &mut [ContactManifold<(), D>],
     old: &[ContactManifold<(), D>],
+    annular: impl Fn(u32, u32) -> bool,
 ) {
     if !enabled() {
         return;
     }
     for m in manifolds.iter_mut() {
-        if m.points.is_empty() {
+        if m.points.is_empty() || annular(m.subshape1, m.subshape2) {
             continue;
         }
         let (Some(l1), Some(l2)) = (leaf(first, m.subshape1), leaf(second, m.subshape2)) else { continue };
         let pos12 = m.subshape_pos1.unwrap_or_default().inverse() * relative * m.subshape_pos2.unwrap_or_default();
         let pos21 = pos12.inverse();
-        // SAT over both leaves' face normals: the side of larger gap owns it.
-        let s1 = face_side(l1, l2, &pos12).map(|s| s.0);
-        let s2 = face_side(l2, l1, &pos21).map(|s| s.0);
-        let face_is_1 = match (s1, s2) {
-            (Some(a), Some(b)) => a >= b,
-            (Some(_), None) => true,
-            (None, Some(_)) => false,
-            (None, None) => continue,
+        // Scope: a solid cylinder's SIDE on a planar face (the measured
+        // parry defect). Caps are cap_contact's; polyhedral pairs keep
+        // parry + face_clip.
+        let face_is_1 = match (l1.as_cylinder().is_some(), l2.as_cylinder().is_some()) {
+            (false, true) => true,
+            (true, false) => false,
+            _ => continue,
         };
-        let hit = if face_is_1 { face_contact(l1, l2, &pos12, band) } else { face_contact(l2, l1, &pos21, band) };
+        let (face, cyl, pos) = if face_is_1 { (l1, l2, &pos12) } else { (l2, l1, &pos21) };
+        let Some((_, _, n)) = face_side(face, cyl, pos) else { continue };
+        if (pos.rotation * Vector3::y()).dot(&n).abs() > SIDE {
+            continue;
+        }
+        let hit = face_contact(face, cyl, pos, band);
         if std::env::var_os("LEGOPHYS_DIAG_FACE_NORMAL").is_some() {
             eprintln!(
-                "FN ({},{}) face_is_1 {face_is_1} sat {:?}/{:?} band {band:.4} parry_pts {} -> {:?}",
-                m.subshape1, m.subshape2, s1, s2, m.points.len(),
+                "FN ({},{}) face_is_1 {face_is_1} band {band:.4} parry_pts {} -> {:?}",
+                m.subshape1, m.subshape2, m.points.len(),
                 hit.as_ref().map(|h| (h.gap, h.points.len()))
             );
         }

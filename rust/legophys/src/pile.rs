@@ -332,7 +332,6 @@ impl Pair {
         let _parry = crate::narrow_profile::Span::new(5);
         let face_clip = catalog && !crate::env_flag!("LEGOPHYS_DIAG_NO_FACE_CLIP");
         let old = if face_clip { self.manifolds.clone() } else { Vec::new() };
-        let old_fn = if catalog && crate::face_normal::enabled() { self.manifolds.clone() } else { Vec::new() };
         // parry's EPA can panic (empty face heap) on a degenerate simplex,
         // e.g. exact touching seeded from a cached normal. Retry once cold
         // (no cached normals, points or workspace) instead of aborting.
@@ -359,13 +358,6 @@ impl Pair {
                     &mut self.workspace,
                 )
                 .unwrap();
-        }
-        if catalog {
-            // FN1: parry's near-zero-distance GJK normal on a planar face is
-            // degenerate (rolling bar: 12-64 deg off); the face side has a
-            // closed form (face_normal.rs). Before face_clip, whose reference
-            // face follows the manifold normal.
-            crate::face_normal::correct(first.as_ref(), second.as_ref(), legacy_relative, prediction, &mut self.manifolds, &old_fn);
         }
         if face_clip {
             // 0.6.10: parry truncates hull support faces to 4 vertices; rebuild
@@ -1595,6 +1587,7 @@ fn advance_scene(
             let reach = sweep[a] + sweep[b];
             let prediction = if reach > 0.02 { reach } else { 0.02 };
             let rim_prev = if speculative { crate::support_witness::snapshot(&pair.manifolds) } else { Vec::new() };
+            let fn_old = if speculative && crate::face_normal::enabled() { pair.manifolds.clone() } else { Vec::new() };
             pair.update_with(
                 shape_at(a),
                 shape_at(b),
@@ -1606,6 +1599,23 @@ fn advance_scene(
                 speculative,
                 speculative,
             );
+            if speculative {
+                // FN1: parry's near-zero-distance GJK normal for a lying
+                // cylinder on a planar face is degenerate (rolling bar: 12-64
+                // deg off); the face side has a closed form (face_normal.rs).
+                // Annular leaves belong to tube::refine.
+                let (na, nb) = (geometry.annuli(a), geometry.annuli(b));
+                crate::face_normal::correct(
+                    shape_at(a).as_ref(),
+                    shape_at(b).as_ref(),
+                    &transforms[a].inv_mul(&transforms[b]),
+                    prediction,
+                    &mut pair.manifolds,
+                    &fn_old,
+                    |s1, s2| na.get(&s1).is_some() || nb.get(&s2).is_some()
+                        || !na.end_clips(s1).is_empty() || !nb.end_clips(s2).is_empty(),
+                );
+            }
             drop(span);
             let span = np_::Span::new(np_::REFRESH_DEEP);
             if !pair.static_face_rows
