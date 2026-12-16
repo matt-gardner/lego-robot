@@ -1951,6 +1951,8 @@ fn advance_scene(
             let mut turn = vec![V::zeros(); n];
             let mut rot = vec![UnitQuaternion::identity(); n];
             let mut total = vec![V::zeros(); contacts.len()];
+            let gap_body = crate::env_flag_usize("LEGOPHYS_DIAG_GAP_BODY");
+            let mut lin_gap = vec![0f64; contacts.len()];
             for c in contacts.iter_mut() {
                 c.impulse /= k as f64;
             }
@@ -2016,10 +2018,40 @@ fn advance_scene(
                 for (t, c) in total.iter_mut().zip(&contacts) {
                     *t += c.impulse;
                 }
+                if let Some(db) = gap_body {
+                    // First-order (Jacobian) gap change this substep at the
+                    // row's current arms, from post-solve velocities.
+                    for (ci, c) in contacts.iter().enumerate() {
+                        let [a, b] = c.pair;
+                        if a != db && b != db { continue; }
+                        let (ra, rb) = (rot[a] * c.arms[0], rot[b] * c.arms[1]);
+                        let va = if a == 0 { V::zeros() } else { bodies[a].velocity + bodies[a].spin.cross(&ra) };
+                        let vb = bodies[b].velocity + bodies[b].spin.cross(&rb);
+                        lin_gap[ci] += c.normal.dot(&(vb - va)) * h;
+                    }
+                }
                 for b in 1..n {
                     disp[b] += bodies[b].velocity * h;
                     turn[b] += bodies[b].spin * h;
                     rot[b] = UnitQuaternion::from_scaled_axis(bodies[b].spin * h) * rot[b];
+                }
+            }
+            if let Some(db) = gap_body {
+                for (ci, (c, g0)) in contacts.iter().zip(&gaps).enumerate() {
+                    let [a, b] = c.pair;
+                    if a != db && b != db { continue; }
+                    let moved = (disp[b] + (rot[b] * c.arms[1] - c.arms[1])) - (disp[a] + (rot[a] * c.arms[0] - c.arms[0]));
+                    let rigid = c.normal.dot(&moved);
+                    let pmoved = (corrections[b] + turns[b].cross(&c.arms[1])) - (corrections[a] + turns[a].cross(&c.arms[0]));
+                    let p = poses[c.pair[0]] * geometry.center(c.pair[0]) + c.arms[0];
+                    eprintln!("GAP row ({a},{b}) p {:.3} {:.3} {:.3} g0_um {:.3} lin_um {:.3} rigid_um {:.3} second_um {:.3} proj_um {:.3} end_um {:.3} jn {:.4e}",
+                        p.x, p.y, p.z, g0 * 1e3, lin_gap[ci] * 1e3, rigid * 1e3, (rigid - lin_gap[ci]) * 1e3,
+                        c.normal.dot(&pmoved) * 1e3, (g0 + rigid + c.normal.dot(&pmoved)) * 1e3, c.impulse);
+                }
+                if db < n {
+                    let m = 1. / bodies[db].inverse_mass;
+                    eprintln!("GAPBODY {db} vel_dz_um {:.3} proj_dz_um {:.3} dPE_vel {:.4e} dPE_proj {:.4e}",
+                        disp[db].z * 1e3, corrections[db].z * 1e3, m * gravity.norm() * disp[db].z, m * gravity.norm() * corrections[db].z);
                 }
             }
             for (c, t) in contacts.iter_mut().zip(total) {
