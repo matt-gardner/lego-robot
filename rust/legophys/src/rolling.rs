@@ -91,7 +91,7 @@ pub(crate) fn publish_loads(contacts: &[Contact], b: &[Body]) {
             let vt = (rel - c.normal * c.normal.dot(&rel)).norm();
             let scale = (b[q].spin - b[p].spin).norm() * c.arms[1].norm().max(c.arms[0].norm())
                 + (b[q].velocity - b[p].velocity).norm();
-            let slipping = ln > 0. && vt > 1e-3 * scale + 1e-6;
+            let slipping = ln > 0. && vt > 1e-2 * scale + 1e-6;
             let e = l.entry((c.pair, patch_of(i))).or_insert(0.);
             if slipping || *e < 0. {
                 *e = -1.;
