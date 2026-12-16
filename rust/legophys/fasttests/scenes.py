@@ -1708,6 +1708,71 @@ def _():
                   a_fit_mm_s2=a_fit, a_law_mm_s2=a_law, v_end_mm_s=v[-1] * 1e3)
 
 
+def _gen_frame_world(attempt, frame):
+    """A's gen_replay.py construction: poses at recorded frame F, finite-difference velocities F->F+1,
+    unspawned parts parked far away."""
+    d = json.load(open(os.path.join(attempt, "pile.json")))
+    z = np.load(os.path.join(attempt, "generation-poses.npz"))
+    P, Tm = z["poses_xyzwxyz"], z["time_s"]
+
+    def qmul(a, c):
+        w1, x1, y1, z1 = a; w2, x2, y2, z2 = c
+        return np.array([w1*w2-x1*x2-y1*y2-z1*z2, w1*x2+x1*w2+y1*z2-z1*y2, w1*y2-x1*z2+y1*w2+z1*x2, w1*z2+x1*y2-y1*x2+z1*w2])
+    sc, vel = Scene(), []
+    for k, pl in enumerate(d["plan"]):
+        m = json.load(open(os.path.join(attempt, "..", "pieces", pl["part_id"] + ".json")))
+        p, q = P[frame, k], P[frame + 1, k]
+        if not (np.all(np.isfinite(p)) and np.all(np.isfinite(q))):
+            sc.add(m, [5.0 + k, 5.0, 1.0], [1, 0, 0, 0]); vel.append([0] * 6); continue
+        h = Tm[frame + 1] - Tm[frame]
+        dq = qmul(q[3:], p[3:] * np.array([1, -1, -1, -1]))
+        if dq[0] < 0:
+            dq = -dq
+        ang = 2 * np.arctan2(np.linalg.norm(dq[1:]), dq[0])
+        ax = dq[1:] / (np.linalg.norm(dq[1:]) + 1e-30)
+        sc.add(m, p[:3], p[3:]); vel.append(list((q[:3] - p[:3]) / h) + list(ax * ang / h))
+    return sc, vel, [pl["part_id"] for pl in d["plan"]]
+
+
+@scene("b780_s793_bar_wedge_end", ["overlap", "wedge", "report_only", "slow"])
+def _():
+    """REPORT (end state): s793 pile.json final poses + velocities, 100 ticks; 0903-2705 overlap (1.67 mm recorded,
+    persistent f32-parry-manifold wedge). The formation variant gates."""
+    att = "/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v12b-069-list26/batch_780-819/seed_00793/failed_attempt_s793_0001"
+    pj = json.load(open(os.path.join(att, "pile.json")))
+    sc = Scene()
+    for pl, ps in zip(pj["plan"], pj["final_poses_xyzwxyz"]):
+        sc.add(json.load(open(os.path.join(att, "..", "pieces", pl["part_id"] + ".json"))), ps[:3], ps[3:])
+    w = sc.build()
+    if hasattr(w, "set_velocities"):
+        w.set_velocities(pj["final_velocities"])
+    w.step(100)
+    o = max([-g for a, c, g in w.current_contacts() if {a, c} == {48, 74}] + [0.0]) * 1e3
+    return result(o <= 0.1, o, 0.1, "mm 0903-2705 overlap after 100 ticks (end state)")
+
+
+@scene("b780_s793_bar_wedge_formation", ["overlap", "wedge", "slow"])
+def _():
+    """GATE (formation). Production batch_780 seed 793: 0903 <-> 2705 (bar) wedge, 1.67 mm persistent at the end.
+    Rebuilt from generation-poses.npz frame 276 (A's gen_replay.py construction: finite-difference velocities,
+    unspawned parts parked), 400 ticks. Gate: final 0903-2705 overlap <= 0.1 mm. A: 7547731 0.487 mm, bar-face
+    58f9539 0.005 mm. Needs set_velocities."""
+    att = "/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v12b-069-list26/batch_780-819/seed_00793/failed_attempt_s793_0001"
+    sc, vel, names = _gen_frame_world(att, 276)
+    i, j = names.index("0903") + 1, names.index("2705") + 1
+    w = sc.build()
+    if not hasattr(w, "set_velocities"):
+        return {"passed": False, "skipped": True, "metric": float("nan"), "limit": 0.1, "unit": "SKIP",
+                "details": {"note": "needs World.set_velocities"}}
+    w.set_velocities(vel)
+    worst = 0.0
+    for _k in range(400):
+        w.step(1)
+        worst = max([worst] + [-g for a, c, g in w.current_contacts() if {a, c} == {i, j}])
+    o = max([-g for a, c, g in w.current_contacts() if {a, c} == {i, j}] + [0.0]) * 1e3
+    return result(o <= 0.1, o, 0.1, "mm final 0903-2705 overlap after 400 ticks", worst_mm=worst * 1e3)
+
+
 @scene("s401_mid_cut_24299p01", ["solver", "extracted", "rapier", "triage"])
 def _():
     """Root-cause triage SOLVER case, minimal: v11 s401 at tick 12000 (0.6.7 snapshot, exported portable with
