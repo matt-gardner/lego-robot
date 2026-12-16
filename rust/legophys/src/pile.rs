@@ -33,8 +33,35 @@ pub(crate) struct Geometry<'a> {
     center: rapier3d::na::Point3<f64>,
     inertia: M,
     parts: &'a [Part],
-    /// Friction of static boxes appended to the table compound (leaf k+1).
+    /// Friction of static leaves appended to the table compound (leaf k+1).
     static_friction: &'a [f64],
+    /// Per-leaf collision semantics of the table compound (static catalog
+    /// parts' annular tubes / end clips). SOLID without static parts.
+    table_annuli: &'a crate::collision::Annuli,
+    /// Static catalog parts in the table compound (None without them).
+    static_parts: Option<&'a StaticLeaves>,
+}
+
+/// The table compound's static catalog part leaves follow its plain-table +
+/// static-box prefix. A pair whose body cannot reach a part leaf this step
+/// collides with the prefix (the same shape and leaf ids as without parts,
+/// so the static-face producer and its warm rows are unchanged); a pair
+/// that can reach one collides with the whole compound through the general
+/// producer (curved/hull/annular leaves are not static-face eligible).
+pub(crate) struct StaticLeaves {
+    pub(crate) prefix: SharedShape,
+    /// World AABBs of the part leaves.
+    pub(crate) bounds: Vec<rapier3d::parry::bounding_volume::Aabb>,
+}
+impl Geometry<'_> {
+    /// Body-0 shape for the pair (0, b) given b's (loosened) world bounds.
+    fn table_for(&self, b_bounds: &rapier3d::parry::bounding_volume::Aabb) -> &SharedShape {
+        use rapier3d::parry::bounding_volume::BoundingVolume;
+        match self.static_parts {
+            Some(s) if !s.bounds.iter().any(|l| l.intersects(b_bounds)) => &s.prefix,
+            _ => self.table,
+        }
+    }
 }
 impl Geometry<'_> {
     /// Pair friction for a manifold on body `a` (leaf `sub_a`) and `b`.
@@ -64,7 +91,7 @@ impl Geometry<'_> {
     }
     pub fn annuli(&self, i: usize) -> &crate::collision::Annuli {
         if i == 0 {
-            &crate::collision::SOLID
+            self.table_annuli
         } else if self.parts.is_empty() {
             self.annuli
         } else {
@@ -628,6 +655,8 @@ mod checks {
                     inertia,
                     parts: &parts,
                     static_friction: &[],
+                    table_annuli: &crate::collision::SOLID,
+                    static_parts: None,
                 };
                 advance_scene(
                     &geometry,
@@ -695,6 +724,8 @@ mod checks {
                     inertia,
                     parts: &parts,
                     static_friction: &[1.],
+                    table_annuli: &crate::collision::SOLID,
+                    static_parts: None,
                 };
                 advance_scene(&geometry, &mut poses, &mut bodies, &mut cache, 0.002, gravity, None);
                 x.push(poses[1].translation.x);
@@ -734,7 +765,7 @@ mod checks {
         let mut cache = BTreeMap::new();
         let gravity = 9810. * V::new(angle.sin(), 0., -angle.cos());
         for _ in 0..steps {
-            let geometry = Geometry { table: &table, shape: &shape, annuli: &annuli, center: mass.local_com.cast(), inertia, parts: &parts, static_friction: &[] };
+            let geometry = Geometry { table: &table, shape: &shape, annuli: &annuli, center: mass.local_com.cast(), inertia, parts: &parts, static_friction: &[], table_annuli: &crate::collision::SOLID, static_parts: None };
             advance_scene(&geometry, &mut poses, &mut bodies, &mut cache, 0.002, gravity, None);
         }
         (poses[1].translation.x, bodies[1].velocity.norm(), bodies[1].spin.norm())
@@ -1286,6 +1317,8 @@ fn advance(
             inertia,
             parts: &[],
             static_friction: &[],
+            table_annuli: &crate::collision::SOLID,
+            static_parts: None,
         },
         poses,
         bodies,
@@ -1518,6 +1551,57 @@ fn block_k() -> f64 {
     *S.get_or_init(|| std::env::var("LEGOPHYS_BLOCK_K").ok().and_then(|s| s.parse().ok()).unwrap_or(10.))
 }
 
+/// Block trigger (DIAG LEGOPHYS_BLOCK): sets BLOCK_ROWS / BLOCK_HEAVY for the
+/// next solve_with over `contacts`.
+///
+/// Heavy load: a body whose summed warm normal row load exceeds K times its
+/// own weight impulse m g h (K = LEGOPHYS_BLOCK_K, default 10).
+/// LEGOPHYS_BLOCK_LIGHT additionally requires the ill-conditioning source: a
+/// dynamic neighbour more than K times heavier, OR an externally loaded
+/// neighbour (or the body itself) — `ext[i]` is the warm impulse applied to
+/// body i by constraints outside `contacts` (arm/servo rows); a body with
+/// ext[i] > K m g h acts as an infinitely heavy neighbour.
+pub(crate) fn set_block_trigger(bodies: &[Body], contacts: &[Contact], gravity: V, h: f64, ext: Option<&[f64]>) {
+    let n = bodies.len();
+    let kfac = block_k();
+    let weight = |i: usize| kfac * gravity.norm() * h / bodies[i].inverse_mass;
+    let mut load = vec![0f64; n];
+    for c in contacts.iter() {
+        let l = c.normal.dot(&c.impulse).max(0.);
+        load[c.pair[0]] += l;
+        load[c.pair[1]] += l;
+    }
+    let heavy: Vec<bool> = (0..n).map(|i| bodies[i].inverse_mass > 0. && load[i] > weight(i)).collect();
+    let heavy: Vec<bool> = if std::env::var_os("LEGOPHYS_BLOCK_LIGHT").is_some() {
+        let pressed: Vec<bool> = (0..n).map(|i| {
+            bodies[i].inverse_mass > 0. && ext.is_some_and(|e| e.get(i).is_some_and(|&x| x > weight(i)))
+        }).collect();
+        // A pressed body is coupled to arm rows the block cannot see; it acts
+        // as a heavy neighbour but is not itself blocked (LEGOPHYS_BLOCK_PRESSED=1
+        // restores blocking it).
+        let block_pressed = std::env::var_os("LEGOPHYS_BLOCK_PRESSED").is_some();
+        let mut ratio = if block_pressed { pressed.clone() } else { vec![false; n] };
+        for c in contacts.iter() {
+            let [a, b] = c.pair;
+            let (ia, ib) = (bodies[a].inverse_mass, bodies[b].inverse_mass);
+            if ia > 0. && ib > 0. {
+                if ib * kfac < ia || pressed[b] { ratio[a] = true; }
+                if ia * kfac < ib || pressed[a] { ratio[b] = true; }
+            }
+        }
+        (0..n).map(|i| heavy[i] && ratio[i] && (block_pressed || !pressed[i])).collect()
+    } else {
+        heavy
+    };
+    let rows: Vec<bool> = contacts.iter().map(|c| heavy[c.pair[0]] || heavy[c.pair[1]]).collect();
+    if rows.iter().any(|&r| r) {
+        crate::BLOCK_ROWS.with(|t| *t.borrow_mut() = rows);
+        crate::BLOCK_HEAVY.with(|t| *t.borrow_mut() = heavy);
+    } else {
+        crate::BLOCK_ROWS.with(|t| *t.borrow_mut() = vec![false; contacts.len()]);
+    }
+}
+
 fn shock_sweeps() -> Option<usize> {
     static S: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
     *S.get_or_init(|| std::env::var("LEGOPHYS_SHOCK").ok().and_then(|s| s.parse().ok()).filter(|&n: &usize| n > 0))
@@ -1617,7 +1701,7 @@ fn advance_scene(
     // integration when LEGOPHYS_SUBSTEPS > 1 (catalog piles, no robot).
     let mut substep_motion: Option<(Vec<V>, Vec<UnitQuaternion<f64>>)> = None;
     let mut corrections = vec![V::zeros(); poses.len()];
-    let mut projections: Vec<(usize, usize, V, rapier3d::na::Point3<f64>)> = Vec::new();
+    let mut projections: Vec<(usize, usize, V, rapier3d::na::Point3<f64>, bool)> = Vec::new();
     let shape_at = |i| geometry.shape(i);
     let transforms: Vec<_> = poses.iter().map(|p| p.cast::<f32>()).collect();
     // F2: worst-case surface travel this step (mm), including this step's
@@ -1659,9 +1743,22 @@ fn advance_scene(
                 continue;
             }
             let pair_clock = Instant::now();
+            // Static catalog parts: body 0 is the plain table + box prefix
+            // unless b can reach a part leaf (StaticLeaves).
+            let shape_at = |i: usize| if i == 0 { geometry.table_for(&bounds[b]) } else { geometry.shape(i) };
             candidate_pairs += 1;
             let span = np_::Span::new(np_::UPDATE_WITH);
             let pair = cache.entry((a, b)).or_default();
+            if a == 0 && geometry.static_parts.is_some() {
+                // Rows from the whole compound cannot be reinterpreted by the
+                // prefix (leaf ids past it do not exist there).
+                let leaves = shape_at(0).as_compound().map_or(1, |c| c.shapes().len());
+                if pair.manifolds.iter().any(|m| m.subshape1 as usize >= leaves) {
+                    pair.manifolds.clear();
+                    pair.workspace = None;
+                    pair.static_face_rows = false;
+                }
+            }
             let reach = sweep[a] + sweep[b];
             let prediction = if reach > 0.02 { reach } else { 0.02 };
             pair.update_with(
@@ -1725,6 +1822,7 @@ fn advance_scene(
             drop(span);
             let _rows_span = np_::Span::new(np_::ROWS);
             let pair_first = contacts.len();
+            let proj_first = projections.len();
             let mut pair_prev: Vec<V> = Vec::new();
             let mut deepest = 0.;
             let mut push = V::zeros();
@@ -1784,7 +1882,7 @@ fn advance_scene(
                         // F4: one projection row per penetrating witness, same
                         // beta/slop/clamp, so face contacts project as a
                         // translation and only genuine tilts rotate.
-                        projections.push((a, b, n * ((-p.dist as f64 - 0.005).clamp(0., 0.5) * 0.3), point));
+                        projections.push((a, b, n * ((-p.dist as f64 - 0.005).clamp(0., 0.5) * 0.3), point, false));
                     }
                     contacts.push(Contact {
                         pair: [a, b],
@@ -1817,6 +1915,44 @@ fn advance_scene(
             if speculative {
                 // F4: rows were recorded per witness above.
                 let _ = witness;
+                // D1: deep interlock -> one pair-level translation along the
+                // compound pair's minimum exit direction (see depen.rs).
+                // Body 0 joins only through static catalog parts (an
+                // interlock with a fused static environment); the plain
+                // table / box path is unchanged.
+                if (a > 0 || geometry.static_parts.is_some()) && crate::depen::enabled() {
+                    let deep: Vec<(V, f64)> = contacts[pair_first..]
+                        .iter()
+                        .zip(&gaps[pair_first..])
+                        .filter(|(_, g)| **g < -0.005)
+                        .map(|(c, g)| (c.normal, -g))
+                        .collect();
+                    if crate::depen::interlocked(&deep) {
+                        let d1_clock = Instant::now();
+                        let inv = poses[a].rotation.inverse();
+                        let mut by_depth = deep.clone();
+                        by_depth.sort_by(|x, y| y.1.total_cmp(&x.1));
+                        let normals: Vec<_> = by_depth.iter().take(6).map(|(n, _)| (inv * n).cast::<f32>()).collect();
+                        let rel = transforms[a].inv_mul(&transforms[b]);
+                        let rel64 = poses[a].inv_mul(&poses[b]);
+                        let depth = |t: f64, d: &rapier3d::na::Vector3<f32>| {
+                            let mut moved = rel64;
+                            moved.translation.vector += d.cast::<f64>() * t;
+                            deepest_contact_with_annuli(shape_at(a), shape_at(b), geometry.annuli(a), geometry.annuli(b), &moved)
+                                .map_or(0., |(o, _, _)| o)
+                        };
+                        if let Some((exit, d)) = crate::depen::minimum_translation(shape_at(a).as_ref(), shape_at(b).as_ref(), &rel, &normals, depth) {
+                            let target = (exit - 0.005).clamp(0., 0.5) * 0.3;
+                            if std::env::var_os("LEGOPHYS_DIAG_PROJ").is_some() {
+                                eprintln!("D1 {a}/{b} rows {} exit {exit:.3} ms {:.2} d {:?} deep {:?} im {} {}", deep.len(), d1_clock.elapsed().as_secs_f64() * 1e3, (poses[a].rotation * d.cast::<f64>()).as_slice(), deep.iter().map(|(n, g)| (format!("{:.2?}", n.as_slice()), (g * 1e3).round() / 1e3)).collect::<Vec<_>>(), bodies[a].inverse_mass, bodies[b].inverse_mass);
+                            }
+                            projections.truncate(proj_first);
+                            if target > 0. {
+                                projections.push((a, b, (poses[a].rotation * d.cast::<f64>()) * target, witness, true));
+                            }
+                        }
+                    }
+                }
                 squeeze_free_warm_start(&mut contacts[pair_first..], &pair_prev, &bodies[a], &bodies[b], gravity.norm() * dt, (a, b));
             } else {
                 let shift = push / (bodies[b].inverse_mass + bodies[a].inverse_mass);
@@ -1882,7 +2018,7 @@ fn advance_scene(
         // Pinch rows keep their interference: no position projection for them
         // (the depenetration bias is what makes the squeeze).
         let pinched: std::collections::HashSet<[usize; 2]> = contacts.iter().zip(&pinch).filter(|(_, &p)| p).map(|(c, _)| c.pair).collect();
-        projections.retain(|&(a, b, push, _)| !(pinched.contains(&[a, b]) && push.z.abs() < 0.5 * push.norm()));
+        projections.retain(|&(a, b, push, _, _)| !(pinched.contains(&[a, b]) && push.z.abs() < 0.5 * push.norm()));
     }
     if std::env::var_os("LEGOPHYS_DIAG_NO_PROJ").is_some() {
         projections.clear();
@@ -1894,10 +2030,10 @@ fn advance_scene(
         let coms: Vec<_> = (0..poses.len()).map(|i| poses[i] * geometry.center(i)).collect();
         let rows: Vec<_> = projections
             .iter()
-            .map(|&(a, b, push, point)| {
+            .map(|&(a, b, push, point, translate)| {
                 let target = push.norm();
                 let n = push / target;
-                let (ra, rb) = (point - coms[a], point - coms[b]);
+                let (ra, rb) = if translate { (V::zeros(), V::zeros()) } else { (point - coms[a], point - coms[b]) };
                 let (ka, kb) = (ra.cross(&n), rb.cross(&n));
                 let (ia, ib) = (bodies[a].inverse_inertia * ka, bodies[b].inverse_inertia * kb);
                 let w = bodies[a].inverse_mass + bodies[b].inverse_mass + ka.dot(&ia) + kb.dot(&ib);
@@ -1928,6 +2064,15 @@ fn advance_scene(
                 break;
             }
         }
+        if std::env::var_os("LEGOPHYS_DIAG_PROJ").is_some() {
+            for (k, &(a, b, n, target, ra, rb, _, _, w)) in rows.iter().enumerate() {
+                let moved = (corrections[b] + turns[b].cross(&rb)) - (corrections[a] + turns[a].cross(&ra));
+                eprintln!("PROJ {a}/{b} n {:.3?} target {target:.4} applied {:.4} achieved {:.4} w {w:.3e}", n.as_slice(), applied[k], n.dot(&moved));
+            }
+            for i in 1..poses.len() {
+                eprintln!("PROJC {i} corr {:.4?} turn {:.4?}", corrections[i].as_slice(), turns[i].as_slice());
+            }
+        }
     }
     drop(projection_span);
     if let Some((r, t)) = robot.as_mut() {
@@ -1952,6 +2097,10 @@ fn advance_scene(
         #[cfg(all(test, feature="python"))]
         r.passive_stage(stage::Event::GlobalBegin,Some(poses),bodies,&(coupled,legacy,stage::ContactView(&contacts)));
         let global_span = np_::Span::new(np_::ARM_GLOBAL);
+        if crate::block_on() && (coupled || legacy) {
+            let ext = r.body_loads(bodies.len());
+            set_block_trigger(bodies, &contacts, gravity, dt, Some(&ext));
+        }
         if coupled || legacy {
             solve_with(
                 bodies,
@@ -2009,6 +2158,10 @@ fn advance_scene(
             r.reliability_dump("pre_local",bodies,local.len(),None);
             #[cfg(all(test, feature="python"))]
             r.passive_stage(stage::Event::LocalBegin,Some(poses),bodies,&(limit,stage::ContactView(&local)));
+            if crate::block_on() {
+                let ext = r.body_loads(bodies.len());
+                set_block_trigger(bodies, &local, gravity, dt, Some(&ext));
+            }
             #[cfg(not(all(test, feature = "python")))]
             let residual = solve_with(bodies, &mut local, limit, 1e-6, false, |b| r.sweep(b));
             #[cfg(all(test, feature = "python"))]
@@ -2214,48 +2367,7 @@ fn advance_scene(
                     crate::CFM_ROWS.with(|t| *t.borrow_mut() = squeeze_rows.clone());
                 }
                 if crate::block_on() {
-                    // Heavy-load island trigger (physical): a body whose
-                    // summed normal load (warm, per substep) exceeds K times
-                    // its own weight impulse m g h. K = LEGOPHYS_BLOCK_K
-                    // (default 10: a stack of up to ten equal bricks never
-                    // triggers; a press or a >10:1 mass ratio does). All rows
-                    // touching such a body form the block.
-                    let kfac = block_k();
-                    let mut load = vec![0f64; n];
-                    for c in contacts.iter() {
-                        let l = c.normal.dot(&c.impulse).max(0.);
-                        load[c.pair[0]] += l;
-                        load[c.pair[1]] += l;
-                    }
-                    let heavy: Vec<bool> = (0..n).map(|i| {
-                        bodies[i].inverse_mass > 0. && load[i] > kfac * gravity.norm() * h / bodies[i].inverse_mass
-                    }).collect();
-                    // Light side only (LEGOPHYS_BLOCK_LIGHT): the ill-conditioning
-                    // of a heavy-load contact lives on the LIGHT body; a body
-                    // is blocked only if some dynamic neighbour is more than K
-                    // times heavier (big plates carrying many light parts are
-                    // not blocked; their light parts are).
-                    let heavy: Vec<bool> = if std::env::var_os("LEGOPHYS_BLOCK_LIGHT").is_some() {
-                        let mut ratio = vec![false; n];
-                        for c in contacts.iter() {
-                            let [a, b] = c.pair;
-                            let (ia, ib) = (bodies[a].inverse_mass, bodies[b].inverse_mass);
-                            if ia > 0. && ib > 0. {
-                                if ib * kfac < ia { ratio[a] = true; } // b heavier than K x a
-                                if ia * kfac < ib { ratio[b] = true; }
-                            }
-                        }
-                        (0..n).map(|i| heavy[i] && ratio[i]).collect()
-                    } else {
-                        heavy
-                    };
-                    let rows: Vec<bool> = contacts.iter().map(|c| heavy[c.pair[0]] || heavy[c.pair[1]]).collect();
-                    if rows.iter().any(|&r| r) {
-                        crate::BLOCK_ROWS.with(|t| *t.borrow_mut() = rows);
-                        crate::BLOCK_HEAVY.with(|t| *t.borrow_mut() = heavy.clone());
-                    } else {
-                        crate::BLOCK_ROWS.with(|t| *t.borrow_mut() = vec![false; contacts.len()]);
-                    }
+                    set_block_trigger(bodies, &contacts, gravity, h, None);
                 }
                 if rolling.is_empty() {
                     solve(bodies, &mut contacts, per, 1e-6);

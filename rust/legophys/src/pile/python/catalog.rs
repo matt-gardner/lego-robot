@@ -152,7 +152,7 @@ fn local_clip_planes(clips:Vec<EndClipPlane>,pose:&Isometry3<f64>)->Result<Vec<c
 
 pub(super) struct Loaded {
     id: String,
-    part: Part,
+    pub(super) part: Part,
     body: Body,
 }
 
