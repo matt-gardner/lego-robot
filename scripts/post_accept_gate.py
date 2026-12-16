@@ -13,11 +13,18 @@ import numpy as np
 import legophys
 import legophys._native
 
-SECONDS, REJECT_M, FLAG_M = 5., 1e-3, 1e-4
+import os
+# Defaults are the established rule (5 s, reject > 1 mm, flag > 0.1 mm). A coordinator-decided rule change can be
+# applied with POST_ACCEPT_SECONDS / POST_ACCEPT_REJECT_MM / POST_ACCEPT_FLAG_MM; the values are recorded in the
+# gate name in accepted.json and the sidecar cache is keyed on them.
+SECONDS = float(os.environ.get("POST_ACCEPT_SECONDS", 5.))
+REJECT_M = float(os.environ.get("POST_ACCEPT_REJECT_MM", 1.)) * 1e-3
+FLAG_M = float(os.environ.get("POST_ACCEPT_FLAG_MM", .1)) * 1e-3
 run = Path(sys.argv[1])
 native = hashlib.sha256(Path(legophys._native.__file__).read_bytes()).hexdigest()
 A = json.loads((run / "accepted.json").read_text())
-gate_name = f"post_accept_gate.py: {SECONDS:g} s continuation from end snapshot, reject max net > 1 mm, flag > 0.1 mm"
+gate_name = (f"post_accept_gate.py: {SECONDS:g} s continuation from end snapshot, reject max net > {REJECT_M * 1e3:g} mm, "
+             f"flag > {FLAG_M * 1e3:g} mm")
 if gate_name in A.get("gates", []):
     sys.exit("accepted.json already has the post-accept gate")
 pre = run / "accepted-pre-stability.json"
@@ -29,11 +36,16 @@ def measure(d):
     p = json.loads((d / "pile.json").read_text())
     if p["engine"]["native_sha256"] != native:
         raise SystemExit(f"{d}: written by {p['engine']['native_sha256'][:12]}, running {native[:12]} (same build required)")
-    g = d / "gate-post-accept.json"
+    # 5 s keeps the historical sidecar name; other durations get their own file so existing sidecars are never overwritten
+    g = d / ("gate-post-accept.json" if SECONDS == 5. else f"gate-post-accept-{SECONDS:g}s.json")
     if g.exists():
         r = json.loads(g.read_text())
         if r.get("native_sha256") == native and r.get("seconds") == SECONDS:
+            # thresholds may differ from the run that wrote the sidecar: re-derive the decision from the measurement
+            r["rejected"] = r["max_net_mm"] > REJECT_M * 1e3
+            r["not_fully_at_rest"] = r["max_net_mm"] > FLAG_M * 1e3
             return r
+        raise SystemExit(f"{g}: existing sidecar for another build/duration; refusing to overwrite")
     w = legophys.World.restore((d / "world.snapshot").read_bytes())
     x0 = np.asarray(w.poses())[:, :3]; prev = x0; path = np.zeros(len(x0))
     for _ in range(round(SECONDS / w.dt / 10)):
