@@ -1113,6 +1113,38 @@ def _jaw_on_brick(SQUEEZE_M):
                   **det)
 
 
+def _s14_launch_scene(fname, ref):
+    def fn():
+        st = json.load(open(os.path.join(HERE, "states", fname)))
+        sc = Scene()
+        for b in st["bodies"]:
+            p = b["pose_xyz_wxyz"]
+            sc.add(b["manifest"], p[:3], p[3:])
+        w = sc.build()
+        w.set_velocities([b["vel"] for b in st["bodies"]])
+        vm, who = 0.0, None
+        for _k in range(100):
+            w.step(5)
+            v = np.linalg.norm(np.asarray(w.velocities())[:, :3], axis=1)
+            if v.max() > vm:
+                vm, who = float(v.max()), st["bodies"][int(v.argmax())]["name"]
+        return result(vm < 1.0, vm, 1.0, "m/s max body speed in 1 s (no squeeze launch)", fastest=who,
+                      max_overlap_mm=max_overlap(w) * 1e3)
+    fn.__doc__ = ("STRESS (s14 squeeze launch, robustness helper's outputs/physics-stress-robust/s14-squeeze-launch/"
+                  f"{fname.replace('_launch.json', '.bin')}): s14 3070bp0s wedge (frozen env + 3070bp0s + 0904 + 3001p03), "
+                  "rebuilt COLD from the snapshot's poses + velocities (portable; warm impulses dropped), 1 s. Gate: no "
+                  f"body faster than 1 m/s (gravity alone gives < 0.01 m/s here). {ref}")
+    return fn
+
+
+SCENES["s14_squeeze_launch_early"] = (_s14_launch_scene(
+    "s14_early_launch.json", "Rapier-Coulomb 0.21 m/s. 0.6.9 0.004 m/s PASS; 0.6.11 release 4.04 m/s FAIL "
+    "(3070bp0s launched; REGRESSION vs 0.6.9; warm restore 5.9 m/s)."), ("stress", "squeeze", "ejection", "rapier"))
+SCENES["s14_squeeze_launch_t566"] = (_s14_launch_scene(
+    "s14_t566_launch.json", "REPORT: the t566 snapshot is already mid-launch (Rapier-Coulomb also 17.9 m/s); "
+    "0.6.9 and 0.6.11 17.8 m/s."), ("stress", "squeeze", "ejection", "report_only"))
+
+
 # ---------------------------------------------------------------- oracle authority
 # What each verdict rests on:
 #   analytic       closed-form physics / statics / exact LP
@@ -1153,6 +1185,7 @@ AUTHORITY_OVERRIDES = {
     "pile_s14_b27_3070bp0s": "Coulomb-PHYSICAL (Coulomb Rapier moves 1.73 mm > 1.0 limit; Simplified 0.15)",
     "generation_sample_v22_s1005": "report-only: open-table history (off-table roll; not an engine failure under the v13 table rim)",
     "grasp_3003_0p2_0p05_no_jaw_penetration": "invariant (arm depth <= 0.05 mm, coupled.rs strict limit)",
+    "s14_squeeze_launch_early": "rapier-held (Rapier-Coulomb 0.21 m/s; gate 1 m/s)",
     "grasp_3003_0p2_0p05_rapier_jaw_on_brick": "report-only: kinematic-jaw Rapier reference is ill-conditioned (squeeze must be modelled as interference; on 0.6.9's jaw path the same 300 um squeeze slips 3.76 mm vs 0.062 mm on af166cc's)",
     **{f"pinch_hold_plate_{t}_{m}": f"analytic + rapier-held (Rapier {r} mm drop; B: no velocity-level "
        "depenetration bias -> no squeeze from interference; known FAIL)"
