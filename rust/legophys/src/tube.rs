@@ -220,7 +220,8 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
         // the outer cylinder is real rim material: use FN1's closed form.
         if other.as_cuboid().is_some() || other.as_convex_polyhedron().is_some() {
             let outer = rapier3d::parry::shape::Cylinder::new(t.outer.half_height, t.outer.radius);
-            if let Some(hit) = crate::face_normal::face_contact(other.as_ref(), &outer, &pose.inverse(), margin) {
+            if let Some(hit) = crate::face_normal::face_contact(other.as_ref(), &outer, &pose.inverse(), margin)
+                .filter(|h| !crate::env_flag!("LEGOPHYS_EXP_TUBE_FACE_AXIAL") || (pose.inverse().rotation * Vector3::y()).dot(&h.n).abs() > 0.5) {
                 debug_assert!(hit.n.iter().all(|v| v.is_finite()) && (hit.n.norm() - 1.).abs() < 1e-4, "tube face normal {:?}", hit.n);
                 if crate::env_flag!("LEGOPHYS_DIAG_TUBE_FACE") {
                     eprintln!("TUBEFACE gap_um {:.2} n {:?} pts {:?} kind {:?}", hit.gap * 1e3, hit.n.as_slice(),
