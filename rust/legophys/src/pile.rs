@@ -2044,14 +2044,38 @@ fn advance_scene(
                     // touching such a body form the block.
                     let kfac = block_k();
                     let mut load = vec![0f64; n];
+                    // Net support against gravity: the vector sum of the
+                    // rows' warm impulses on the body, along -g. Opposing
+                    // (squeeze) common modes cancel here, so a ratcheting
+                    // slot cannot trigger the block by itself.
+                    let up = -gravity.normalize();
                     for c in contacts.iter() {
-                        let l = c.normal.dot(&c.impulse).max(0.);
-                        load[c.pair[0]] += l;
-                        load[c.pair[1]] += l;
+                        let j = c.normal * c.normal.dot(&c.impulse).max(0.);
+                        load[c.pair[1]] += j.dot(&up);
+                        load[c.pair[0]] -= j.dot(&up);
                     }
                     let heavy: Vec<bool> = (0..n).map(|i| {
                         bodies[i].inverse_mass > 0. && load[i] > kfac * gravity.norm() * h / bodies[i].inverse_mass
                     }).collect();
+                    // Light side only (LEGOPHYS_BLOCK_LIGHT): the ill-conditioning
+                    // of a heavy-load contact lives on the LIGHT body; a body
+                    // is blocked only if some dynamic neighbour is more than K
+                    // times heavier (big plates carrying many light parts are
+                    // not blocked; their light parts are).
+                    let heavy: Vec<bool> = if std::env::var_os("LEGOPHYS_BLOCK_LIGHT").is_some() {
+                        let mut ratio = vec![false; n];
+                        for c in contacts.iter() {
+                            let [a, b] = c.pair;
+                            let (ia, ib) = (bodies[a].inverse_mass, bodies[b].inverse_mass);
+                            if ia > 0. && ib > 0. {
+                                if ib * kfac < ia { ratio[a] = true; } // b heavier than K x a
+                                if ia * kfac < ib { ratio[b] = true; }
+                            }
+                        }
+                        (0..n).map(|i| heavy[i] && ratio[i]).collect()
+                    } else {
+                        heavy
+                    };
                     let rows: Vec<bool> = contacts.iter().map(|c| heavy[c.pair[0]] || heavy[c.pair[1]]).collect();
                     if rows.iter().any(|&r| r) {
                         crate::BLOCK_ROWS.with(|t| *t.borrow_mut() = rows);
