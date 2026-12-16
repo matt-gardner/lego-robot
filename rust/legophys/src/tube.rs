@@ -540,6 +540,94 @@ impl Tube {
         }
         best
     }
+    /// (b) Exact end-ring witnesses against box face `i`. The gap is linear over the
+    /// end annulus, so its extremes over the region (annulus ∩ face rectangle) lie at
+    /// region vertices: rectangle corners inside the annulus, rectangle edges ∩ the two
+    /// circles, and the outer-circle point deepest along the face normal. The 8 fixed
+    /// azimuths are kept as candidates. Each candidate passes the same slab/ownership
+    /// filters as the sampled ring. Output: the deepest point plus up to 3 spread
+    /// points (greedy max-min distance), so a seated ring keeps planar support.
+    /// Depth-fuzz r3/687, r4/1976, r4/3327, r5/578: the sampled azimuths missed the
+    /// strip-edge corner (rows 0.04-0.30 mm vs true >= 0.20-0.46). Off: LEGOPHYS_RING_SAMPLED.
+    #[allow(clippy::too_many_arguments)]
+    fn ring_exact(&self, pose: &Isometry3<f32>, half: Vector3<f32>, margin: f32, i: usize,
+                  axis: Vector3<f32>, sign: f32, centre_beyond: bool) -> Vec<Contact> {
+        let y0 = sign * self.outer.half_height;
+        let (ro, ri) = (self.outer.radius, self.bore as f32);
+        let n = pose.rotation * axis;
+        let mut cand: Vec<Point3<f32>> = Vec::new();
+        for k in 0..8 {
+            let a = k as f32 * std::f32::consts::FRAC_PI_4;
+            for r in [ro, ri] { cand.push(Point3::new(r * a.cos(), y0, r * a.sin())); }
+        }
+        // Deepest outer-circle point: gap = -n.p + c, so maximise n.p.
+        let g = Vector3::new(n.x, 0., n.z);
+        if g.norm() > 1e-6 {
+            let g = g.normalize() * ro;
+            cand.push(Point3::new(g.x, y0, g.z));
+        }
+        let m = pose.rotation.inverse().to_rotation_matrix().into_inner();
+        let base = pose.inverse_transform_point(&Point3::new(0., y0, 0.));
+        let others: Vec<usize> = (0..3).filter(|&j| j != i).collect();
+        for &j in &others {
+            for r in [ro, ri] {
+                let (a, b, c) = (r * m[(j, 0)], r * m[(j, 2)], base[j]);
+                let rr = a.hypot(b);
+                if rr < 1e-9 { continue; }
+                let phi = b.atan2(a);
+                for v in [-half[j], half[j]] {
+                    let x = (v - c) / rr;
+                    if x.abs() > 1. { continue; }
+                    let d = x.acos();
+                    for th in [phi + d, phi - d] { cand.push(Point3::new(r * th.cos(), y0, r * th.sin())); }
+                }
+            }
+        }
+        let rot = pose.rotation.to_rotation_matrix().into_inner();
+        if rot[(1, i)].abs() > 1e-6 {
+            for sj in [-1f32, 1.] {
+                for sk in [-1f32, 1.] {
+                    let mut q = Point3::origin();
+                    q[others[0]] = sj * half[others[0]];
+                    q[others[1]] = sk * half[others[1]];
+                    let p0 = pose * q;
+                    let s = (y0 - p0.y) / rot[(1, i)];
+                    let p = Point3::new(p0.x + rot[(0, i)] * s, y0, p0.z + rot[(2, i)] * s);
+                    let rad = p.x.hypot(p.z);
+                    if rad <= ro + 1e-6 && rad >= ri - 1e-6 { cand.push(p); }
+                }
+            }
+        }
+        let owns = |q: &Point3<f32>, gap: f32| {
+            gap >= 0. || (0..3).filter(|&j| j != i).all(|j| -gap <= half[j] - q[j].abs())
+        };
+        let mut pts: Vec<(f32, Point3<f32>, Point3<f32>)> = Vec::new();
+        for p in cand {
+            let mut q = pose.inverse_transform_point(&p);
+            let gap = -axis.dot(&q.coords) - half[i];
+            let in_slab = gap >= -2. * half[i] || crate::env_flag!("LEGOPHYS_RING_NO_SLAB_BOUND");
+            let owned = in_slab && (centre_beyond || owns(&q, gap));
+            q[i] = -axis[i] * half[i];
+            if owned && gap <= margin && (0..3).all(|j| q[j].abs() <= half[j] + 1e-5) {
+                pts.push((gap, p, q));
+            }
+        }
+        if pts.is_empty() { return Vec::new(); }
+        pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut keep = vec![0usize];
+        while keep.len() < 4 {
+            let best = (0..pts.len()).filter(|k| !keep.contains(k)).map(|k| {
+                let d = keep.iter().map(|&s| (pts[s].1 - pts[k].1).norm()).fold(f32::MAX, f32::min);
+                (k, d)
+            }).max_by(|a, b| a.1.total_cmp(&b.1));
+            match best { Some((k, d)) if d > 0.1 => keep.push(k), _ => break }
+        }
+        keep.into_iter().map(|k| {
+            let (gap, p, q) = pts[k];
+            Contact::new(p, q, rapier3d::na::Unit::new_normalize(n), rapier3d::na::Unit::new_unchecked(-axis), gap)
+        }).collect()
+    }
+
     /// Local ring witnesses and outward normals against a finite box face.
     pub fn ring(&self, pose: &Isometry3<f32>, half: Vector3<f32>, margin: f32) -> Vec<Contact> {
         let up = pose.rotation.inverse() * Vector3::y();
@@ -566,6 +654,9 @@ impl Tube {
             gap >= 0. || (0..3).filter(|&j| j != i).all(|j| -gap <= half[j] - q[j].abs())
         };
         let n = pose.rotation * axis;
+        if !crate::env_flag!("LEGOPHYS_RING_SAMPLED") {
+            return self.ring_exact(pose, half, margin, i, axis, sign, centre_beyond);
+        }
         let mut points = Vec::new();
         for k in 0..8 {
             let a = k as f32 * std::f32::consts::FRAC_PI_4;
@@ -1364,7 +1455,8 @@ fn seating_and_rims() {
     for slope in [0., 0.001] {
         let pose = Isometry3::new(Vector3::y() * 5., Vector3::x() * slope);
         let ring = tube.ring(&pose, Vector3::new(6., 1., 6.), 0.01);
-        assert_eq!(ring.len(), 8);
+        // Exact ring: deepest plus 3 spread points (was 8 fixed azimuths).
+        assert_eq!(ring.len(), 4);
         for p in ring {
             assert!((pose * p.point2 - p.point1 - *p.normal1 * p.dist).norm() < 1e-5);
         }
@@ -1458,7 +1550,7 @@ fn thin_tube_sunk_past_half_length_keeps_its_ring() {
         );
         let table_world = Isometry3::translation(0., 0., -10.);
         let ring = tube.ring(&tube_world.inv_mul(&table_world), half, 0.01);
-        assert_eq!(ring.len(), 8, "sunk {sunk}: {} rows", ring.len());
+        assert_eq!(ring.len(), 4, "sunk {sunk}: {} rows", ring.len());
         for c in &ring {
             assert!((-c.dist - sunk).abs() < 1e-3, "sunk {sunk}: depth {}", -c.dist);
         }
@@ -1501,7 +1593,39 @@ fn f3_tube_lying_on_table_wall() {
         rapier3d::na::Translation3::new(0., -16.4 - 10. + 0.01, 0.),
         rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::x() * std::f32::consts::FRAC_PI_2),
     );
-    assert_eq!(tube.ring(&up, table.half_extents, 0.02).len(), 8);
+    assert_eq!(tube.ring(&up, table.half_extents, 0.02).len(), 4);
+}
+
+#[test]
+fn exact_ring_finds_the_deepest_point_of_a_narrow_strip() {
+    // Depth-fuzz r3/687 geometry class: a narrow box face (strip) crossing the
+    // annulus wall, slightly tilted. The fixed 8 azimuths miss the deepest region
+    // vertex (strip edge ∩ outer circle); the exact ring must match a dense brute
+    // force over annulus ∩ face rectangle.
+    let tube = Tube { outer: Cylinder::new(0.8, 2.4), bore: 1.6 };
+    let half = Vector3::new(0.3, 1., 6.);
+    for (x, yaw) in [(1.9f32, 0.3f32), (2.2, -0.7), (1.5, 1.1)] {
+        let pose = Isometry3::from_parts(
+            rapier3d::na::Translation3::new(x * yaw.cos(), 0.8 + 1. - 0.05, x * yaw.sin()),
+            rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::new(0.02, -yaw, 0.03)),
+        );
+        let mut brute = f32::MAX;
+        for a in 0..3600 {
+            let t = a as f32 * std::f32::consts::TAU / 3600.;
+            for k in 0..=80 {
+                let r = 1.6 + 0.8 * k as f32 / 80.;
+                let q = pose.inverse_transform_point(&Point3::new(r * t.cos(), 0.8, r * t.sin()));
+                if q.x.abs() <= half.x && q.z.abs() <= half.z { brute = brute.min(-q.y - half.y); }
+            }
+        }
+        let exact = tube.ring(&pose, half, 0.01);
+        let deepest = exact.iter().map(|c| c.dist).fold(f32::MAX, f32::min);
+        assert!(exact.len() <= 4 && !exact.is_empty());
+        assert!((deepest - brute).abs() < 2e-4, "x {x}: exact {deepest} brute {brute}");
+        for c in &exact {
+            assert!((pose * c.point2 - c.point1 - *c.normal1 * c.dist).norm() < 1e-5);
+        }
+    }
 }
 
 #[test]
