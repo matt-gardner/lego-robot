@@ -33,8 +33,18 @@ def rel():
 
 anchor, worst, when, z0 = None, 0.0, None, float(data.xpos[bid][2])
 nmax = 0.0
+per_phase = {}
+# Artefact check (mj_grasp_artefact2.py): MuJoCo's servo path from q0 differs from legophys's (up to 1.07 rad
+# mid-transient) and its fixed-jaw tip sweeps through the brick during DESCEND. Not a contact artefact but a
+# trajectory difference, so start MuJoCo AT the descend pose (static clearance >= 1.0 mm) and run close onward.
+data.qpos[:6] = fx["schedule"][2][0]
+data.qvel[:] = 0
+mj.mj_forward(model, data)
+z0 = float(data.xpos[bid][2])
 for i, (g, ticks) in enumerate(fx["schedule"]):
     nm = names[i] if i < len(names) else "x"
+    if i < 3:
+        continue
     data.ctrl[:6] = g
     for k in range(ticks):
         mj.mj_step(model, data)
@@ -44,6 +54,7 @@ for i, (g, ticks) in enumerate(fx["schedule"]):
             d = float(np.linalg.norm(r - anchor))
             if d > worst:
                 worst, when = d, (round(float(data.time), 4), nm)
+            per_phase[nm] = max(per_phase.get(nm, 0.0), d * 1e3)
     if nm == "lift":
         f6 = np.zeros(6)
         for c in range(data.ncon):
@@ -52,5 +63,5 @@ for i, (g, ticks) in enumerate(fx["schedule"]):
                 mj.mj_contactForce(model, data, c, f6)
                 nmax = max(nmax, abs(f6[0]))
 print(json.dumps({"fixture": sys.argv[1], "mujoco": mj.__version__, "floor_added": not has_floor,
-                  "slip_mm": worst * 1e3, "worst_at": when, "lift_mm": (float(data.xpos[bid][2]) - z0) * 1e3,
+                  "slip_mm": worst * 1e3, "worst_at": when, "slip_mm_cum_by_phase": per_phase, "lift_mm": (float(data.xpos[bid][2]) - z0) * 1e3,
                   "max_brick_contact_normal_N_end_lift": nmax}))
