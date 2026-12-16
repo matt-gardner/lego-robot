@@ -221,7 +221,18 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
         if other.as_cuboid().is_some() || other.as_convex_polyhedron().is_some() {
             let outer = rapier3d::parry::shape::Cylinder::new(t.outer.half_height, t.outer.radius);
             if let Some(hit) = crate::face_normal::face_contact(other.as_ref(), &outer, &pose.inverse(), margin)
-                .filter(|h| !crate::env_flag!("LEGOPHYS_EXP_TUBE_FACE_AXIAL") || (pose.inverse().rotation * Vector3::y()).dot(&h.n).abs() > 0.5) {
+                .filter(|h| !crate::env_flag!("LEGOPHYS_EXP_TUBE_FACE_AXIAL") || (pose.inverse().rotation * Vector3::y()).dot(&h.n).abs() > 0.5)
+                // Point-wise SAT, as ring()'s `owns`: a penetrating witness
+                // belongs to this face only if it is the witness's shallowest
+                // exit. face_side's min-penetration face choice otherwise
+                // gave a tube end straddling a box edge a SIDE-face row that
+                // pushed it sideways (primitive after-100 drop: brick 63
+                // launched at 32 m/s, "lost brick").
+                .filter(|h| crate::face_normal::faces(other.as_ref()).is_some_and(|fs| h.points.iter().all(|(g, foot, _)| {
+                    if *g >= 0. { return true; }
+                    let s = foot + h.n * *g;
+                    fs.iter().all(|(n, d, _)| (n - h.n).norm() < 1e-6 || d - n.dot(&s.coords) >= -*g)
+                }))) {
                 debug_assert!(hit.n.iter().all(|v| v.is_finite()) && (hit.n.norm() - 1.).abs() < 1e-4, "tube face normal {:?}", hit.n);
                 if crate::env_flag!("LEGOPHYS_DIAG_TUBE_FACE") {
                     eprintln!("TUBEFACE gap_um {:.2} n {:?} pts {:?} kind {:?}", hit.gap * 1e3, hit.n.as_slice(),
