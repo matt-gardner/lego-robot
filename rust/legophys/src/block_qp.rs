@@ -572,6 +572,10 @@ fn nnls_dense(e: &DMatrix<f64>, f: &DVector<f64>, cap: usize, iters: &mut usize,
     }
 }
 
+fn gi_warm() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var_os("LEGOPHYS_BLOCK_QP_GI_WARM").is_some())
+}
 fn gi_zt() -> f64 {
     static S: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
     *S.get_or_init(|| std::env::var("LEGOPHYS_BLOCK_QP_GI_ZT").ok().and_then(|s| s.parse().ok()).unwrap_or(1e-8))
@@ -584,6 +588,11 @@ fn gi(a: &DMatrix<f64>, h: &DVector<f64>, cap: usize, iters: &mut usize) -> Opti
     gi_z(a, h, cap, iters, gi_zt())
 }
 fn gi_z(a: &DMatrix<f64>, h: &DVector<f64>, cap: usize, iters: &mut usize, zt: f64) -> Option<DVector<f64>> {
+    gi_w(a, h, cap, iters, zt, &[])
+}
+/// Warm start: equality-QP on the (independent subset of the) previous
+/// support; if its multipliers are > 0 it is a valid dual-feasible GI state.
+fn gi_w(a: &DMatrix<f64>, h: &DVector<f64>, cap: usize, iters: &mut usize, zt: f64, warm: &[usize]) -> Option<DVector<f64>> {
     let (n, dim) = (a.nrows(), a.ncols());
     let at = &a.transpose();
     let mut fac = Factor::new(dim, &DVector::<f64>::zeros(dim));
@@ -592,6 +601,35 @@ fn gi_z(a: &DMatrix<f64>, h: &DVector<f64>, cap: usize, iters: &mut usize, zt: f
     let mut act: Vec<usize> = Vec::new();
     let mut u: Vec<f64> = Vec::new();
     let mut in_act = vec![false; n];
+    if !warm.is_empty() {
+        *iters += 1;
+        let mut f2 = Factor::new(dim, &DVector::<f64>::zeros(dim));
+        for &i in warm {
+            if f2.cols.len() < dim {
+                // Same acceptance as the GI loop: null-space component > zt |a_i|.
+                let qtn = f2.q.transpose() * a.row(i).transpose();
+                let k = f2.cols.len();
+                let zn = qtn.rows(k, dim - k).norm();
+                if zn > zt * an[i] { let _ = f2.add(at, i); }
+            }
+        }
+        let k = f2.cols.len();
+        if k > 0 {
+            let r = f2.r.view((0, 0), (k, k)).into_owned();
+            let hw = DVector::<f64>::from_fn(k, |c, _| h[f2.cols[c]]);
+            if let Some(y) = r.transpose().solve_lower_triangular(&hw) {
+                if let Some(uu) = r.solve_upper_triangular(&y) {
+                    if uu.iter().all(|x| *x > 0. && x.is_finite()) {
+                        v = f2.q.columns(0, k) * &y;
+                        act = f2.cols.clone();
+                        u = uu.iter().copied().collect();
+                        for &i in &act { in_act[i] = true; }
+                        fac = f2;
+                    }
+                }
+            }
+        }
+    }
     loop {
         let s = a * &v - h;
         let vn = v.norm();
@@ -764,7 +802,7 @@ pub(crate) fn solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], stats: 
         _ => if std::env::var_os("LEGOPHYS_BLOCK_QP_DENSE").is_some() || dim <= 48 { nnls_dense } else { nnls },
     };
     let (z, capped) = if nnls_variant() == 3 {
-        match gi(&geo.a, &h, 50 * (dim + n), &mut iters) {
+        match gi_w(&geo.a, &h, 50 * (dim + n), &mut iters, gi_zt(), if gi_warm() { &warm } else { &[] }) {
             Some(l) => (l, false),
             None => (DVector::<f64>::from_element(n, f64::NAN), true),
         }
@@ -786,7 +824,7 @@ pub(crate) fn solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], stats: 
             let mut it = 0;
             let ref_zt: Option<f64> = std::env::var("LEGOPHYS_BLOCK_QP_EQUIV_REF_ZT").ok().and_then(|s| s.parse().ok());
             if (!dense && nnls_variant() == 3) || (dense && ref_zt.is_some()) {
-                let ls = gi_z(&geo.a, &h, 50 * (dim + n), &mut it, if dense { ref_zt.unwrap() } else { gi_zt() })?;
+                let ls = gi_w(&geo.a, &h, 50 * (dim + n), &mut it, if dense { ref_zt.unwrap() } else { gi_zt() }, if !dense && gi_warm() { &warm } else { &[] })?;
                 // KKT for GI: primal feasibility, complementarity
                 let w = kfull * (jrow.transpose() * &ls);
                 let sl = jrow * &w - &h;
