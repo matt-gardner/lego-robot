@@ -2044,15 +2044,10 @@ fn advance_scene(
                     // touching such a body form the block.
                     let kfac = block_k();
                     let mut load = vec![0f64; n];
-                    // Net support against gravity: the vector sum of the
-                    // rows' warm impulses on the body, along -g. Opposing
-                    // (squeeze) common modes cancel here, so a ratcheting
-                    // slot cannot trigger the block by itself.
-                    let up = -gravity.normalize();
                     for c in contacts.iter() {
-                        let j = c.normal * c.normal.dot(&c.impulse).max(0.);
-                        load[c.pair[1]] += j.dot(&up);
-                        load[c.pair[0]] -= j.dot(&up);
+                        let l = c.normal.dot(&c.impulse).max(0.);
+                        load[c.pair[0]] += l;
+                        load[c.pair[1]] += l;
                     }
                     let heavy: Vec<bool> = (0..n).map(|i| {
                         bodies[i].inverse_mass > 0. && load[i] > kfac * gravity.norm() * h / bodies[i].inverse_mass
