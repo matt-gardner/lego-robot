@@ -435,6 +435,22 @@ mod reference_dry_friction;
 mod checks {
     use super::*;
     #[test]
+    fn cc1_missed_only_when_post_band_reaches_a_new_neighbour() {
+        use rapier3d::parry::bounding_volume::Aabb;
+        use rapier3d::na::Point3;
+        let bx = |x: f32| Aabb::new(Point3::new(x, 0., 0.), Point3::new(x + 1., 1., 1.));
+        // static floor far away, body 1 at x=0, neighbour 2 with a 1.0 mm gap.
+        let aabbs = [Aabb::new(Point3::new(-50., -50., -60.), Point3::new(50., 50., -50.)), bx(0.), bx(2.)];
+        // faster than predicted but still short of the neighbour: covered.
+        assert!(!cc1_missed(&aabbs, &[0., 0.02, 0.02], &[0., 0.4, 0.02]));
+        // post-solve sweep reaches a neighbour the rows never saw: miss.
+        assert!(cc1_missed(&aabbs, &[0., 0.02, 0.02], &[0., 1.2, 0.02]));
+        // neighbour already within the pre band: rows exist, no miss.
+        assert!(!cc1_missed(&aabbs, &[0., 1.1, 0.02], &[0., 3.0, 0.02]));
+        // slower than predicted never fires.
+        assert!(!cc1_missed(&aabbs, &[0., 3.0, 0.02], &[0., 1.2, 0.02]));
+    }
+    #[test]
     fn ring_and_seated_hold() {
         let shape = tube::brick();
         let mass = tube::mass(&shape);
@@ -1585,6 +1601,24 @@ thread_local! {
     static CC1_USED: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// CC1 miss test (PURE): does any body whose post-solve band exceeds the band
+/// its rows were built with (`pre`) now reach, with its post-solve swept box,
+/// a neighbour its pre-solve box did not reach? Index 0 is the static world.
+pub(crate) fn cc1_missed(aabbs: &[rapier3d::parry::bounding_volume::Aabb], pre: &[f32], post: &[f32]) -> bool {
+    use rapier3d::parry::bounding_volume::BoundingVolume;
+    let loose = |i: usize, s: f32| if s > 0.02 { aabbs[i].loosened(s) } else { aabbs[i].loosened(0.01) };
+    (1..aabbs.len()).filter(|&i| post[i] > pre[i]).any(|i| {
+        let a1 = loose(i, post[i]);
+        let a0 = loose(i, pre[i]);
+        (0..aabbs.len()).any(|j| {
+            j != i && {
+                let (p, q) = if j == 0 { (0., 0.) } else { (pre[j], pre[j].max(post[j])) };
+                a1.intersects(&loose(j, q)) && !a0.intersects(&loose(j, p))
+            }
+        })
+    })
+}
+
 fn body_reach(geometry: &Geometry, pose: &Isometry3<f64>, i: usize) -> f64 {
     let aabb = geometry.shape(i).compute_aabb(&pose.cast::<f32>());
     let com = (pose * geometry.center(i)).cast::<f32>();
@@ -1630,16 +1664,7 @@ pub(crate) fn advance_scene_cc1(
     // neighbour its pre-solve box (the one its rows were built from) did not.
     // Faster-than-predicted motion that stays among existing rows is covered.
     let aabbs: Vec<_> = (0..bodies.len()).map(|i| geometry.shape(i).compute_aabb(&p0[i].cast::<f32>())).collect();
-    let loose = |i: usize, s: f32| if s > 0.02 { aabbs[i].loosened(s) } else { aabbs[i].loosened(0.01) };
-    let missed = (1..bodies.len()).filter(|&i| post[i] > pre[i]).any(|i| {
-        let a1 = loose(i, post[i]);
-        let a0 = loose(i, pre[i]);
-        (0..bodies.len()).any(|j| j != i && {
-            let bj = loose(j, if j == 0 { 0. } else { pre[j].max(post[j]) });
-            a1.intersects(&bj) && !a0.intersects(&loose(j, if j == 0 { 0. } else { pre[j] }))
-        })
-    });
-    if !missed {
+    if !cc1_missed(&aabbs, &pre, &post) {
         return depth;
     }
     if crate::env_flag_usize("LEGOPHYS_DIAG_CC1").is_some() {
