@@ -62,6 +62,17 @@ def load(path: Path, assets: Path | None = None, qpos=None):
     qpos defaults to model.qpos0; initial velocities are zero. No mj_step call.
     Zero free bodies is valid: native catalog parts may be appended afterwards.
     """
+    source, description, model, data, names, radii = compile_scene(path, assets, qpos)
+    world = World.from_compiled(source, json.dumps(description, allow_nan=False))
+    for frame, body in zip(world.arm_poses(), model.jnt_bodyid[:6], strict=True):
+        np.testing.assert_allclose(frame[:3], data.xpos[body], atol=1e-7)
+        assert abs(np.dot(frame[3:], data.xquat[body])) > 1 - 1e-8
+    return world, names, np.asarray(radii), model.opt.timestep
+
+
+def compile_scene(path: Path, assets: Path | None = None, qpos=None):
+    """MuJoCo compile step of `load`: (normalized MJCF source, from_compiled description, model, data,
+    body names, radii). Used by `load` and by the one-time robot-file converter."""
     path = Path(path).resolve()
     xml = ET.parse(path)
     compiler = xml.find("compiler")
@@ -205,8 +216,4 @@ def load(path: Path, assets: Path | None = None, qpos=None):
                for group, body in zip(links, model.jnt_bodyid[:6], strict=True)],
         link_inertials=[welded_inertia(model, data, body) for body in model.jnt_bodyid[:6]],
         allowed=list(self_pairs(model, links)))
-    world = World.from_compiled(source, json.dumps(description, allow_nan=False))
-    for frame, body in zip(world.arm_poses(), model.jnt_bodyid[:6], strict=True):
-        np.testing.assert_allclose(frame[:3], data.xpos[body], atol=1e-7)
-        assert abs(np.dot(frame[3:], data.xquat[body])) > 1 - 1e-8
-    return world, names, np.asarray(radii), model.opt.timestep
+    return source, description, model, data, names, radii

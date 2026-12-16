@@ -13,6 +13,28 @@ mod arm_catalog_append;
 #[cfg(test)]
 pub(crate) mod target52;
 
+/// First reported id of a static box (ids are STATIC_ID_BASE + k, never body ids).
+pub(crate) const STATIC_ID_BASE: usize = 1_000_000;
+/// Snapshot trailer carrying static boxes (present only when there are any).
+const STATICS_TRAILER: &[u8] = b"LPSTATICS\x01";
+/// Benchmark table: fixed cuboid, half extents (mm), centre (mm, world).
+const TABLE_HALF_MM: [f32; 3] = [400., 400., 10.];
+const TABLE_CENTER_MM: [f64; 3] = [0., 0., -13.];
+/// Table material friction (Geometry::friction(0)).
+const TABLE_FRICTION: f64 = 1.;
+
+/// A fixed, infinite-mass cuboid added with World.add_static_box. Stored in
+/// scene mm, world frame. It becomes leaf k+1 of the table (body 0) compound,
+/// so every table code path (static face rows, F1, projection with infinite
+/// mass, warm starts keyed by pair) treats it exactly like the table.
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+struct StaticBox {
+    center: [f64; 3],
+    half: [f64; 3],
+    wxyz: [f64; 4],
+    friction: f64,
+}
+
 #[pyclass(module = "legophys._native")]
 #[derive(serde::Serialize, serde::Deserialize)]
 struct World {
@@ -32,8 +54,74 @@ struct World {
     bodies: Vec<Body>,
     cache: BTreeMap<(usize, usize), Pair>,
     settlement: crate::settlement::Monitor,
+    /// Fixed cuboids appended to the table compound (World.add_static_box).
+    /// Empty: the table is the plain benchmark cuboid, exactly as before.
+    /// Not part of the bincode body (so snapshots without statics stay
+    /// byte-identical and old fixtures still load); save() appends them as a
+    /// trailer only when present.
+    #[serde(skip)]
+    statics: Vec<StaticBox>,
     #[serde(skip)]
     impulse_observer: crate::impulse_ledger::Observer,
+    /// N1: set when a step panicked or left a non-finite pose/velocity.
+    /// Further steps refuse with EngineError instead of carrying NaN forward;
+    /// reset()/restore() of a good snapshot clears it. Not serialised.
+    #[serde(skip)]
+    poisoned: Option<String>,
+}
+
+impl World {
+    /// Table shape: the plain cuboid when there are no statics (unchanged
+    /// default path), else a compound of the table cuboid (leaf 0) and the
+    /// static boxes (leaves 1..), in the table body frame.
+    fn rebuild_table(&mut self) {
+        if self.statics.is_empty() {
+            self.table = SharedShape::cuboid(TABLE_HALF_MM[0], TABLE_HALF_MM[1], TABLE_HALF_MM[2]);
+            return;
+        }
+        let table_pose = self.poses[0];
+        let mut leaves = vec![(Isometry3::identity(), SharedShape::cuboid(TABLE_HALF_MM[0], TABLE_HALF_MM[1], TABLE_HALF_MM[2]))];
+        for s in &self.statics {
+            let world = Isometry3::from_parts(
+                rapier3d::na::Translation3::new(s.center[0], s.center[1], s.center[2]),
+                UnitQuaternion::from_quaternion(Quaternion::new(s.wxyz[0], s.wxyz[1], s.wxyz[2], s.wxyz[3])),
+            );
+            let local: Isometry3<f32> = table_pose.inv_mul(&world).cast();
+            leaves.push((local, SharedShape::cuboid(s.half[0] as f32, s.half[1] as f32, s.half[2] as f32)));
+        }
+        self.table = SharedShape::compound(leaves);
+        // Table pairs hold manifolds/workspaces for the old shape.
+        self.cache.retain(|&(a, _), _| a != 0);
+    }
+    /// Reported id of body-0 leaf `sub` (0 = table, k+1 = static box k).
+    fn table_leaf_id(&self, sub: u32) -> usize {
+        if sub == 0 || self.statics.is_empty() { 0 } else { STATIC_ID_BASE + sub as usize - 1 }
+    }
+    /// Cached pairs with body-0 manifolds split by reported id (table / each
+    /// static box). Without statics this is exactly the cache, in order.
+    fn reported_pairs(&self) -> Vec<((usize, usize), bool, Vec<&ContactManifold<(), V>>)> {
+        let mut out: Vec<((usize, usize), bool, Vec<&ContactManifold<(), V>>)> = Vec::new();
+        for (&(a, b), pair) in &self.cache {
+            if a != 0 || self.statics.is_empty() {
+                out.push(((a, b), pair.static_face_rows, pair.manifolds.iter().collect()));
+                continue;
+            }
+            let mut groups: BTreeMap<usize, Vec<&ContactManifold<(), V>>> = BTreeMap::new();
+            for m in &pair.manifolds {
+                groups.entry(self.table_leaf_id(m.subshape1)).or_default().push(m);
+            }
+            if groups.is_empty() {
+                groups.insert(0, Vec::new());
+            }
+            for (id, ms) in groups {
+                out.push(((id, b), pair.static_face_rows, ms));
+            }
+        }
+        out
+    }
+    fn static_frictions(&self) -> Vec<f64> {
+        self.statics.iter().map(|s| s.friction).collect()
+    }
 }
 
 impl World {
@@ -60,7 +148,9 @@ impl World {
             }],
             cache: BTreeMap::new(),
             settlement: crate::settlement::Monitor::default(),
+            statics: vec![],
             impulse_observer: crate::impulse_ledger::Observer::default(),
+            poisoned: None,
         }
     }
     fn body_annuli(&self, id: usize) -> &crate::collision::Annuli {
@@ -258,6 +348,45 @@ impl World {
             })
             .collect()
     }
+    /// Add a fixed, infinite-mass cuboid (SI: centre m, half extents m, wxyz).
+    /// Friction defaults to the table material (1.0). Returns its static id
+    /// (STATIC_ID_BASE + k), reported in contacts instead of body ids. There is
+    /// no restitution parameter: the engine's contacts are inelastic.
+    #[pyo3(signature = (center_xyz, half_extents, wxyz, friction=None))]
+    fn add_static_box(&mut self, center_xyz: [f64; 3], half_extents: [f64; 3], wxyz: [f64; 4], friction: Option<f64>) -> PyResult<usize> {
+        if self.parts.is_empty() {
+            return Err(PyValueError::new_err("add_static_box requires a catalog world (from_catalog_part)"));
+        }
+        let finite = center_xyz.iter().chain(&half_extents).chain(&wxyz).all(|v| v.is_finite());
+        let n = wxyz.iter().map(|v| v * v).sum::<f64>().sqrt();
+        if !finite || half_extents.iter().any(|&h| h <= 0.) || (n - 1.).abs() > 1e-6 {
+            return Err(PyValueError::new_err("static box needs finite centre, positive half extents and a unit wxyz"));
+        }
+        let friction = friction.unwrap_or(TABLE_FRICTION);
+        if !friction.is_finite() || friction < 0. {
+            return Err(PyValueError::new_err("friction must be finite and >= 0"));
+        }
+        self.statics.push(StaticBox {
+            center: center_xyz.map(|v| v * 1000.),
+            half: half_extents.map(|v| v * 1000.),
+            wxyz,
+            friction,
+        });
+        self.rebuild_table();
+        Ok(STATIC_ID_BASE + self.statics.len() - 1)
+    }
+    /// Static boxes as (id, centre m, half extents m, wxyz, friction).
+    fn static_boxes(&self) -> Vec<(usize, [f64; 3], [f64; 3], [f64; 4], f64)> {
+        self.statics
+            .iter()
+            .enumerate()
+            .map(|(k, s)| (STATIC_ID_BASE + k, s.center.map(|v| v * 0.001), s.half.map(|v| v * 0.001), s.wxyz, s.friction))
+            .collect()
+    }
+    /// Benchmark table (read-only): (centre m, half extents m, friction).
+    fn table_extents(&self) -> ([f64; 3], [f64; 3], f64) {
+        (TABLE_CENTER_MM.map(|v| v * 0.001), TABLE_HALF_MM.map(|v| v as f64 * 0.001), TABLE_FRICTION)
+    }
     fn add(&mut self, xyz: [f64; 3], wxyz: [f64; 4]) -> PyResult<usize> {
         if !self.parts.is_empty() {
             return Err(PyValueError::new_err(
@@ -309,16 +438,32 @@ impl World {
     /// Steps `count` ticks. A panic inside the engine raises
     /// legophys.EngineError (a RuntimeError) with the tick and message.
     fn step(&mut self, count: usize) -> PyResult<f32> {
+        if let Some(why) = &self.poisoned {
+            return Err(EngineError::new_err(format!(
+                "world is poisoned ({why}); reset() or restore() a good snapshot before stepping")));
+        }
         let start = self.tick;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.step_inner(count)));
-        result.map_err(|e| {
-            let msg = e
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
-                .unwrap_or_else(|| "unknown panic".into());
-            EngineError::new_err(format!("engine panic during step({count}) from tick {start} (now tick {}): {msg}", self.tick))
-        })
+        let finite = self.poses.iter().all(|p| p.translation.vector.iter().chain(p.rotation.coords.iter()).all(|x| x.is_finite()))
+            && self.bodies.iter().all(|b| b.velocity.iter().chain(b.spin.iter()).all(|x| x.is_finite()));
+        match result {
+            Ok(depth) if finite => Ok(depth),
+            Ok(_) => {
+                let msg = format!("non-finite pose or velocity after step({count}) from tick {start} (now tick {})", self.tick);
+                self.poisoned = Some(msg.clone());
+                Err(EngineError::new_err(msg))
+            }
+            Err(e) => {
+                let msg = e
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+                    .unwrap_or_else(|| "unknown panic".into());
+                let msg = format!("engine panic during step({count}) from tick {start} (now tick {}): {msg}", self.tick);
+                self.poisoned = Some(msg.clone());
+                Err(EngineError::new_err(msg))
+            }
+        }
     }
     /// Toggle observational recording only; this does not change solver quality.
     #[pyo3(signature=(enabled=true))]
@@ -373,6 +518,63 @@ impl World {
     }
     fn joints(&self) -> Option<[f64; 6]> {
         self.robot.as_ref().map(|r| r.q.into())
+    }
+    /// Native forward kinematics: the six link frames (x, y, z m, w, x, y, z)
+    /// at joint vector `q`, or the world pose of a site on `link` at
+    /// `local_xyz_m`/`local_wxyz` when `link` is given. Pure: no state change.
+    #[pyo3(signature=(q, link=None, local_xyz_m=[0.;3], local_wxyz=[1.,0.,0.,0.]))]
+    fn arm_fk(&self, q: [f64; 6], link: Option<usize>, local_xyz_m: [f64; 3], local_wxyz: [f64; 4]) -> PyResult<Vec<[f64; 7]>> {
+        let robot = self.robot.as_ref().ok_or_else(|| PyValueError::new_err("no arm"))?;
+        if !q.iter().all(|x| x.is_finite()) {
+            return Err(PyValueError::new_err("invalid joint vector"));
+        }
+        let frames = robot.frames_at(q);
+        let out = |p: &Isometry3<f64>| {
+            let t = p.translation.vector / 1000.;
+            let r = p.rotation.quaternion();
+            [t.x, t.y, t.z, r.w, r.i, r.j, r.k]
+        };
+        match link {
+            None => Ok(frames.iter().map(out).collect()),
+            Some(l) if l < 6 => Ok(vec![out(&arm::kinematics::site(&frames, l, &local_pose(local_xyz_m, local_wxyz)))]),
+            Some(_) => Err(PyValueError::new_err("link must be 0..5")),
+        }
+    }
+    /// Native damped-least-squares IK (robot_sim.ik algorithm) for a site on
+    /// `link`: reach `position_m` with the site body's rotation equal to
+    /// `desired_rot` (3x3 row-major; default yaw-about-vertical from `yaw`).
+    /// Returns (q[6], position error m, rotation error rad, converged).
+    #[pyo3(signature=(position_m, yaw=0., seed=None, link=4, local_xyz_m=[0.,0.,-0.096], local_wxyz=[1.,0.,0.,0.],
+                      desired_rot=None, position_tolerance_m=2e-4, rotation_tolerance=0.01, iterations=180, restarts=11))]
+    #[allow(clippy::too_many_arguments)]
+    fn arm_ik(&self, position_m: [f64; 3], yaw: f64, seed: Option<[f64; 6]>, link: usize, local_xyz_m: [f64; 3],
+              local_wxyz: [f64; 4], desired_rot: Option<[[f64; 3]; 3]>, position_tolerance_m: f64,
+              rotation_tolerance: f64, iterations: usize, restarts: usize) -> PyResult<([f64; 6], f64, f64, bool)> {
+        let robot = self.robot.as_ref().ok_or_else(|| PyValueError::new_err("no arm"))?;
+        if link > 5 || !position_m.iter().chain(&[yaw]).all(|x| x.is_finite()) {
+            return Err(PyValueError::new_err("invalid IK request"));
+        }
+        let desired = match desired_rot {
+            Some(m) => M::from_fn(|r, c| m[r][c]),
+            None => *rapier3d::na::Rotation3::from_axis_angle(&V::z_axis(), yaw).matrix(),
+        };
+        let req = arm::kinematics::IkRequest {
+            link,
+            local: local_pose(local_xyz_m, local_wxyz),
+            position: V::from(position_m) * 1000.,
+            desired,
+            seed: seed.unwrap_or(robot.q.into()),
+            position_tolerance: position_tolerance_m * 1000.,
+            rotation_tolerance,
+            rotation_weight: 60.,
+            iterations,
+            restarts,
+        };
+        let (q, ep, er, ok) = arm::kinematics::ik(|q| robot.frames_at(q), robot.limits(), &req);
+        Ok((q, ep / 1000., er, ok))
+    }
+    fn arm_limits(&self) -> Option<[[f64; 2]; 6]> {
+        self.robot.as_ref().map(|r| r.limits())
     }
     /// Seconds per native tick, not the trainer action interval.
     #[getter]
@@ -488,6 +690,20 @@ impl World {
                         table_overlap(shape(a), shape(b), &rel).map(|h| h.0),
                         "benchmark-table-support",
                     )
+                } else if a == 0 && !self.statics.is_empty() {
+                    // Table and each static box separately, reported under their own ids.
+                    let leaves = self.table.as_compound().map(|c| c.shapes().to_vec()).unwrap_or_default();
+                    for (k, (leaf_pose, leaf)) in leaves.iter().enumerate() {
+                        let leaf_rel = leaf_pose.cast::<f64>().inv_mul(&rel);
+                        let d = match crate::cold_static::depth(leaf, shape(b), &leaf_rel) {
+                            Ok(d) => d,
+                            Err(()) => deepest_contact_with_annuli(leaf, shape(b), &crate::collision::SOLID, self.body_annuli(b), &leaf_rel).map(|h| h.0),
+                        };
+                        if let Some(d) = d {
+                            hits.push((self.table_leaf_id(k as u32), b, -d * 0.001, "f64-static-polyhedral-sat"));
+                        }
+                    }
+                    continue;
                 } else if a == 0 {
                     match crate::cold_static::depth(shape(a), shape(b), &rel) {
                         Ok(depth) => (depth, "f64-static-polyhedral-sat"),
@@ -621,6 +837,10 @@ impl World {
         )?;
         Ok(d)
     }
+    /// Diagnostic: drain per-sweep solver residual records (sweep, max squared update, worst row pair).
+    fn solver_curves(&self) -> Vec<(u32, f64, [usize; 2])> {
+        crate::narrow_profile::take_curves()
+    }
     /// Opt-in current-thread inner narrowphase counters; not snapshot/physical state.
     #[pyo3(signature=(reset=false))]
     fn narrow_profile<'py>(&self, py: Python<'py>, reset: bool) -> PyResult<Bound<'py, PyDict>> {
@@ -647,6 +867,13 @@ impl World {
         result.set_item("exact_bounds_tests", stats.exact_bounds_tests)?;
         result.set_item("exact_bounds_rejects", stats.exact_bounds_rejects)?;
         result.set_item("points_for_exact_bounds", stats.points_for_exact_bounds)?;
+        result.set_item("solver_rows", stats.solver_rows)?;
+        result.set_item("candidate_pairs", stats.candidate_pairs)?;
+        result.set_item("sweeps", stats.sweeps)?;
+        result.set_item("islands", stats.islands)?;
+        result.set_item("largest_island_rows", stats.largest_island_rows)?;
+        result.set_item("row_updates", stats.row_updates)?;
+        result.set_item("zero_delta_updates", stats.zero_delta_updates)?;
         Ok(result)
     }
     fn profile(&self) -> Option<[f64; 7]> {
@@ -743,8 +970,8 @@ impl World {
         py: Python<'py>,
     ) -> PyResult<Vec<Bound<'py, PyDict>>> {
         let mut rows = Vec::new();
-        for (&(a, b), pair) in &self.cache {
-            for manifold in &pair.manifolds {
+        for ((a, b), _, manifolds) in self.reported_pairs() {
+            for manifold in manifolds {
                 let first = manifold.subshape_pos1.unwrap_or_default();
                 let second = manifold.subshape_pos2.unwrap_or_default();
                 let n1: [f64; 3] = (first.rotation * manifold.local_n1).cast::<f64>().into();
@@ -777,16 +1004,17 @@ impl World {
     }
     /// Producer identity for cached pile/static rows, not arm/self rows.
     fn solver_contact_methods(&self) -> Vec<(usize, usize, &'static str)> {
-        self.cache
-            .iter()
-            .filter(|(_, pair)| pair.manifolds.iter().any(|m| !m.points.is_empty()))
-            .map(|(&(a, b), pair)| {
+        self.reported_pairs()
+            .into_iter()
+            .filter(|(_, _, ms)| ms.iter().any(|m| !m.points.is_empty()))
+            .map(|((a, b), static_face_rows, _)| {
+                let a0 = if a >= STATIC_ID_BASE { 0 } else { a };
                 (
                     a,
                     b,
-                    if pair.static_face_rows {
+                    if static_face_rows {
                         "f64-static-face-clipping"
-                    } else if !self.body_annuli(a).is_empty() || !self.body_annuli(b).is_empty() {
+                    } else if !self.body_annuli(a0).is_empty() || !self.body_annuli(b).is_empty() {
                         "native-annular-finite-search"
                     } else {
                         "f32-parry-manifold"
@@ -796,11 +1024,10 @@ impl World {
             .collect()
     }
     fn contacts(&self) -> Vec<(usize, usize, f32)> {
-        self.cache
-            .iter()
-            .filter_map(|(&(a, b), pair)| {
-                pair.manifolds
-                    .iter()
+        self.reported_pairs()
+            .into_iter()
+            .filter_map(|((a, b), _, ms)| {
+                ms.iter()
                     .flat_map(|m| m.points.iter())
                     .map(|p| p.dist)
                     .filter(|d| *d <= 0.005)
@@ -810,10 +1037,11 @@ impl World {
             .collect()
     }
     fn deepest_feature(&self, a: usize, b: usize) -> Option<(u32, u32, f32, [f32; 3])> {
-        self.cache
-            .get(&(a, b))?
-            .manifolds
-            .iter()
+        self.reported_pairs()
+            .into_iter()
+            .find(|(p, _, _)| *p == (a, b))?
+            .2
+            .into_iter()
             .flat_map(|m| {
                 let normal = m.subshape_pos1.unwrap_or_default().rotation * m.local_n1;
                 m.points
@@ -885,14 +1113,13 @@ impl World {
         Ok(best)
     }
     fn support_impulses(&self, id: usize) -> Vec<(usize, f64)> {
-        self.cache
-            .iter()
-            .filter_map(|(&(a, b), pair)| {
+        self.reported_pairs()
+            .into_iter()
+            .filter_map(|((a, b), _, ms)| {
                 if id != a && id != b {
                     return None;
                 }
-                let z = pair
-                    .manifolds
+                let z = ms
                     .iter()
                     .flat_map(|m| &m.points)
                     .map(|p| p.data.z)
@@ -903,8 +1130,14 @@ impl World {
     }
     fn save<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let data = bincode::serialize(self).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let mut framed = b"LEGOPHYS\x00\x06".to_vec();
+        // Format 6 is kept byte-identical for arm-free worlds; worlds with an
+        // arm use format 7 (0.6.12: Arm gained `damping`).
+        let mut framed = if self.robot.is_some() { b"LEGOPHYS\x00\x07".to_vec() } else { b"LEGOPHYS\x00\x06".to_vec() };
         framed.extend(data);
+        if !self.statics.is_empty() {
+            framed.extend_from_slice(STATICS_TRAILER);
+            framed.extend(bincode::serialize(&self.statics).map_err(|e| PyValueError::new_err(e.to_string()))?);
+        }
         Ok(PyBytes::new(py, &framed))
     }
     /// Restore a trusted same-build snapshot in place, including tick and controls.
@@ -920,11 +1153,30 @@ impl World {
     }
     #[staticmethod]
     fn restore(data: &[u8]) -> PyResult<Self> {
-        let data = data.strip_prefix(b"LEGOPHYS\x00\x06").ok_or_else(|| {
-            PyValueError::new_err("unsupported snapshot format (requires legophys 0.6 same exact native build)")
-        })?;
-        let mut world: Self =
-            bincode::deserialize(data).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        // Format 7 (0.6.12): Arm gained `damping`. Format 6 has the identical
+        // layout for arm-free worlds (robot = None), so those still restore;
+        // a format-6 world with an arm is rejected (never silently defaulted).
+        let (data, legacy) = if let Some(d) = data.strip_prefix(b"LEGOPHYS\x00\x07") {
+            (d, false)
+        } else if let Some(d) = data.strip_prefix(b"LEGOPHYS\x00\x06") {
+            (d, true)
+        } else {
+            return Err(PyValueError::new_err("unsupported snapshot format (requires legophys 0.6 same exact native build)"));
+        };
+        let mut cursor = std::io::Cursor::new(data);
+        let parsed: Result<Self, _> = bincode::deserialize_from(&mut cursor);
+        if legacy && !parsed.as_ref().is_ok_and(|w| w.robot.is_none()) {
+            return Err(PyValueError::new_err(
+                "snapshot format 6 with an arm is not restorable on format 7 (0.6.12 arm servo damping layout); rebuild the arm world from its robot file",
+            ));
+        }
+        let mut world: Self = parsed.map_err(|e| PyValueError::new_err(e.to_string()))?;
+        // Static boxes ride in an optional trailer after the world.
+        let rest = &data[cursor.position() as usize..];
+        if !rest.is_empty() {
+            let trailer = rest.strip_prefix(STATICS_TRAILER).ok_or_else(|| PyValueError::new_err("trailing bytes after snapshot"))?;
+            world.statics = bincode::deserialize(trailer).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        }
         crate::collision::validate(&world.shape, &world.annuli).map_err(PyValueError::new_err)?;
         for part in &world.parts {
             crate::collision::validate(&part.shape, &part.annuli).map_err(PyValueError::new_err)?;
@@ -942,6 +1194,14 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<World>()
 }
 
+fn local_pose(xyz_m: [f64; 3], wxyz: [f64; 4]) -> Isometry3<f64> {
+    let [w, x, y, z] = wxyz;
+    Isometry3::from_parts(
+        (V::from(xyz_m) * 1000.).into(),
+        UnitQuaternion::new_normalize(rapier3d::na::Quaternion::new(w, x, y, z)),
+    )
+}
+
 impl World {
     fn step_inner(&mut self, count: usize) -> f32 {
         let (center, inertia) = if self.parts.is_empty() {
@@ -953,6 +1213,7 @@ impl World {
         } else {
             (Point3::origin(), M::zeros())
         };
+        let static_friction = self.static_frictions();
         let geometry = Geometry {
             table: &self.table,
             shape: &self.shape,
@@ -960,6 +1221,7 @@ impl World {
             center,
             inertia,
             parts: &self.parts,
+            static_friction: &static_friction,
         };
         let mut depth = 0f32;
         for _ in 0..count {

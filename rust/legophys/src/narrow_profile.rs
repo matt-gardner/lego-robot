@@ -3,18 +3,63 @@
 use std::{cell::RefCell, sync::OnceLock, time::Instant};
 
 #[cfg(feature = "python")]
-pub(crate) const NAMES: [&str; 6] = [
+pub(crate) const NAMES: [&str; STAGES] = [
     "generate_total",
     "prepare_static_polys",
     "prepare_dynamic_polys",
     "sat_pairs",
     "clip_patches",
     "parry_manifolds",
+    // Pile step phases (advance_scene, catalog path).
+    "step_total",
+    "bounds_broadphase",
+    "pair_update_with",
+    "pair_refresh_deep",
+    "pair_tube_refine",
+    "pair_support_witness",
+    "pair_rows",
+    "row_sort",
+    "projection",
+    "rolling_rows",
+    "solve",
+    "writeback_integrate",
+    // Arm path (pile.rs robot branch).
+    "arm_prepare",
+    "arm_solve_global",
+    "arm_solve_local",
+    "arm_integrate",
+    "arm_sweep",
+    "arm_prep_manifolds",
+    "arm_prep_bounds",
+    "arm_prep_dynamics",
+    "arm_prep_kick",
 ];
+pub(crate) const STAGES: usize = 27;
+pub(crate) const ARM_PREP_KICK: usize = 26;
+pub(crate) const ARM_PREP_MANIFOLDS: usize = 23;
+pub(crate) const ARM_PREP_BOUNDS: usize = 24;
+pub(crate) const ARM_PREP_DYNAMICS: usize = 25;
+pub(crate) const ARM_PREPARE: usize = 18;
+pub(crate) const ARM_GLOBAL: usize = 19;
+pub(crate) const ARM_LOCAL: usize = 20;
+pub(crate) const ARM_INTEGRATE: usize = 21;
+pub(crate) const ARM_SWEEP: usize = 22;
+pub(crate) const STEP_TOTAL: usize = 6;
+pub(crate) const BOUNDS: usize = 7;
+pub(crate) const UPDATE_WITH: usize = 8;
+pub(crate) const REFRESH_DEEP: usize = 9;
+pub(crate) const TUBE_REFINE: usize = 10;
+pub(crate) const SUPPORT: usize = 11;
+pub(crate) const ROWS: usize = 12;
+pub(crate) const ROW_SORT: usize = 13;
+pub(crate) const PROJECTION: usize = 14;
+pub(crate) const ROLLING: usize = 15;
+pub(crate) const SOLVE: usize = 16;
+pub(crate) const WRITEBACK: usize = 17;
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Stats {
-    pub seconds: [f64; 6],
-    pub calls: [u64; 6],
+    pub seconds: [f64; STAGES],
+    pub calls: [u64; STAGES],
     pub static_polys: u64,
     pub dynamic_polys: u64,
     pub dynamic_points: u64,
@@ -26,6 +71,58 @@ pub(crate) struct Stats {
     pub exact_bounds_tests: u64,
     pub exact_bounds_rejects: u64,
     pub points_for_exact_bounds: u64,
+    pub solver_rows: u64,
+    pub candidate_pairs: u64,
+    pub sweeps: u64,
+    pub islands: u64,
+    pub largest_island_rows: u64,
+    pub row_updates: u64,
+    pub zero_delta_updates: u64,
+}
+pub(crate) fn zero_delta(zero: bool) {
+    STATS.with(|cell| {
+        let mut s = cell.borrow_mut();
+        s.row_updates += 1;
+        s.zero_delta_updates += zero as u64;
+    });
+}
+thread_local! {
+    /// Diagnostic only: per-sweep max squared update of every solve, appended
+    /// (solve boundary = sweep index 0), and the pair of the worst row in the
+    /// final sweep of each solve.
+    pub(crate) static CURVES: RefCell<Vec<(u32, f64, [usize; 2])>> = const { RefCell::new(Vec::new()) };
+}
+pub(crate) fn curve(sweep: usize, residual: f64, worst: [usize; 2]) {
+    if enabled() {
+        CURVES.with(|c| c.borrow_mut().push((sweep as u32, residual, worst)));
+    }
+}
+#[cfg(feature = "python")]
+pub(crate) fn take_curves() -> Vec<(u32, f64, [usize; 2])> {
+    CURVES.with(|c| std::mem::take(&mut *c.borrow_mut()))
+}
+pub(crate) fn sweeps(n: usize) {
+    if enabled() {
+        STATS.with(|cell| cell.borrow_mut().sweeps += n as u64);
+    }
+}
+pub(crate) fn islands(count: usize, largest_rows: usize) {
+    if enabled() {
+        STATS.with(|cell| {
+            let mut s = cell.borrow_mut();
+            s.islands += count as u64;
+            s.largest_island_rows += largest_rows as u64;
+        });
+    }
+}
+pub(crate) fn counts(rows: usize, pairs: usize) {
+    if enabled() {
+        STATS.with(|cell| {
+            let mut s = cell.borrow_mut();
+            s.solver_rows += rows as u64;
+            s.candidate_pairs += pairs as u64;
+        });
+    }
 }
 thread_local! { static STATS:RefCell<Stats>=RefCell::new(Stats::default()); }
 static ENABLED: OnceLock<bool> = OnceLock::new();

@@ -64,7 +64,65 @@ pub(crate) fn invalid_axis(
     relative: &Isometry3<f32>,
     rows: &[rapier3d::parry::query::ContactManifold<(), super::V>],
 ) -> bool {
-    rows.iter().any(|m| {
+    rows.iter().any(|m| invalid_manifold(first, second, relative, m))
+}
+
+/// P1: parry's cylinder-cuboid manifold can report a deep, tilted phantom
+/// row at exact touching (3003 resting on a 3003 stud top offset (4,2) mm:
+/// -4.46 mm with n=(-0.24,0,-0.97); the one-shot contact query gives
+/// -3e-7 mm and +-1 um pose changes give 0.001 mm). Rebuilding the pair from
+/// scratch reproduces it, so a manifold that fails the separating-axis bound
+/// is replaced by the exact one-shot leaf contact. The same repair covers
+/// box/hull leaves whose depth exceeds the exact f64 SAT depth (cold_static).
+/// Off (both): LEGOPHYS_NO_CYL_BOX_REPAIR=1 (alias LEGOPHYS_NO_INVALID_MANIFOLD_REPAIR=1).
+pub(crate) fn repair_invalid(
+    first: &SharedShape,
+    second: &SharedShape,
+    relative: &Isometry3<f32>,
+    rows: &mut [rapier3d::parry::query::ContactManifold<(), super::V>],
+) {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *OFF.get_or_init(|| {
+        ["LEGOPHYS_NO_CYL_BOX_REPAIR", "LEGOPHYS_NO_INVALID_MANIFOLD_REPAIR"]
+            .iter()
+            .any(|k| std::env::var_os(k).is_some_and(|v| v != "0"))
+    }) {
+        return;
+    }
+    for m in rows.iter_mut() {
+        if !invalid_manifold(first, second, relative, m) {
+            continue;
+        }
+        let a = leaf(first, m.subshape1);
+        let b = leaf(second, m.subshape2);
+        let pos1 = m.subshape_pos1.unwrap_or_default();
+        let pos2 = relative * m.subshape_pos2.unwrap_or_default();
+        let (fa, fb) = m.points.first().map_or(
+            (rapier3d::parry::shape::PackedFeatureId::UNKNOWN, rapier3d::parry::shape::PackedFeatureId::UNKNOWN),
+            |p| (p.fid1, p.fid2),
+        );
+        m.points.clear();
+        if let Ok(Some(c)) = rapier3d::parry::query::contact(&pos1, a.as_ref(), &pos2, b.as_ref(), 0.) {
+            m.local_n1 = pos1.rotation.inverse() * *c.normal1;
+            m.local_n2 = pos2.rotation.inverse() * *c.normal2;
+            m.points.push(rapier3d::parry::query::TrackedContact::new(
+                pos1.inverse() * c.point1,
+                pos2.inverse() * c.point2,
+                fa,
+                fb,
+                c.dist,
+            ));
+        }
+    }
+}
+
+fn invalid_manifold(
+    first: &SharedShape,
+    second: &SharedShape,
+    relative: &Isometry3<f32>,
+    m: &rapier3d::parry::query::ContactManifold<(), super::V>,
+) -> bool {
+    {
         let depth = m.points.iter().map(|p| -p.dist).fold(0., f32::max);
         if depth <= 0.03 {
             return false;
@@ -79,7 +137,18 @@ pub(crate) fn invalid_axis(
         } else if let (Some(c), Some(s)) = (b.as_cylinder(), a.as_cuboid()) {
             (c, s, local.inverse())
         } else {
-            return false;
+            // Box/hull leaves: the depth cannot exceed the exact f64 SAT depth
+            // (cold_static). parry's polyhedron-cuboid SAT at exact touch returned
+            // the 400 mm table's far y = -400 face at -616.7 mm for an SO-101 jaw
+            // hull grazing the top (SAT 6e-6 mm), and the arm repair jumped the
+            // gripper 0.9 rad. Leaves cold_static does not cover are not judged.
+            let rel = local.cast::<f64>();
+            let exact = crate::cold_static::depth(a, b, &rel).or_else(|_| crate::cold_static::depth(b, a, &rel.inverse()));
+            return match exact {
+                Ok(Some(d)) => f64::from(depth) > d + 0.001,
+                Ok(None) => true,
+                Err(()) => false,
+            };
         };
         let rot = pose.rotation;
         let y = Vector3::y();
@@ -91,7 +160,7 @@ pub(crate) fn invalid_axis(
                     + box_shape.half_extents.dot(&(rot.inverse() * n).abs());
                 extent - pose.translation.vector.dot(n).abs() + 0.001 < depth
             })
-    })
+    }
 }
 
 pub(crate) fn mass(
@@ -140,7 +209,7 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
     }
     let mut contacts=if let Some(b)=other_tube {t.annular(pose,b,margin)}
         else if let Some(c)=other.as_cuboid() {t.ring(pose,c.half_extents,margin)}
-        else if let Some(h)=other.as_convex_polyhedron().filter(|_|std::env::var_os("LEGOPHYS_NO_RING_HULL").is_none()) {t.ring_hull(pose,h,margin)}
+        else if let Some(h)=other.as_convex_polyhedron().filter(|_|!crate::env_flag!("LEGOPHYS_NO_RING_HULL")) {t.ring_hull(pose,h,margin)}
         else if let Some(c)=other.as_cylinder() {t.lines(pose,*c,margin)} else {Vec::new()};
     if contacts.is_empty() && other_tube.is_none() {
         // Never reinterpret the empty bore as the outer-cylinder material.
@@ -159,7 +228,7 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
                 contacts.extend(extra.into_iter().filter(|c|c.normal1.y.abs()>0.5));
             }
             if contacts.len()==1 && contacts[0].normal1.y.abs()>=0.999 && contacts[0].dist>-0.5
-                && std::env::var_os("LEGOPHYS_NO_RING_EDGE").is_none() {
+                && !crate::env_flag!("LEGOPHYS_NO_RING_EDGE") {
                 if let Some(c)=other.as_cuboid() {
                     let extra=t.ring_edge(pose,c.half_extents,margin,&contacts[0]);
                     contacts.extend(extra);
@@ -1014,6 +1083,36 @@ impl Tube {
             (gap, normal)
         }
     }
+}
+
+#[test]
+fn p1_cylinder_box_phantom_depth_is_repaired() {
+    // Exact leaves of a catalog 3003 stud (cylinder) and the top 3003's
+    // shell box when the top rests on the stud tops offset (4,2) mm.
+    use rapier3d::na::{Quaternion, Translation3, UnitQuaternion};
+    use rapier3d::parry::query::{ContactManifold, DefaultQueryDispatcher, PersistentQueryDispatcher};
+    let pa = Isometry3::from_parts(Translation3::new(4.0, -4.0, 0.8),
+        UnitQuaternion::from_quaternion(Quaternion::new(0.70710677, 0.70710677, 0.0, 0.0)));
+    let pb = Isometry3::from_parts(Translation3::new(3.9999998, -5.2, 6.4),
+        UnitQuaternion::from_quaternion(Quaternion::new(1.0, 1.12335194e-7, 1.3598362e-8, 3.5136763e-10)));
+    let first = SharedShape::compound(vec![(pa, SharedShape::cylinder(0.8, 2.4))]);
+    let second = SharedShape::compound(vec![(Isometry3::identity(), SharedShape::cuboid(8.0, 0.8, 4.8))]);
+    let mut rows = Vec::<ContactManifold<(), super::V>>::new();
+    DefaultQueryDispatcher.contact_manifolds(&pb, first.as_ref(), second.as_ref(), 0., &mut rows, &mut None).unwrap();
+    let deepest = |rows: &[ContactManifold<(), super::V>]| rows.iter().flat_map(|m| m.points.iter().map(|p| -p.dist)).fold(0f32, f32::max);
+    // In the full 3003 compound parry returned this exact phantom row (dist
+    // -4.4616, n1 = (-0.2425, 0, -0.9701)); in isolation it is exact, so
+    // inject the recorded row and check the repair restores the touch.
+    assert!(!rows.is_empty() && deepest(&rows) < 0.01);
+    rows[0].local_n1 = Vector3::new(-0.2425357, 1.0816971e-7, -0.9701425);
+    for p in rows[0].points.iter_mut() {
+        p.dist = -4.461552;
+    }
+    let before = deepest(&rows);
+    repair_invalid(&first, &second, &pb, &mut rows);
+    let after = deepest(&rows);
+    eprintln!("phantom {before} -> {after}");
+    assert!(after < 0.01, "repaired depth {after} (parry {before})");
 }
 
 #[test]

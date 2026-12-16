@@ -1,7 +1,7 @@
 //! Load-independent joint friction; exact law frozen before code at c60d63e.
 //! No contact/limit constraints are solved here. No hardware-force certificate.
 use super::dynamics::velocity_kick;
-use rapier3d::na::{DMatrix, DVector, SMatrix, SVector};
+use rapier3d::na::{SMatrix, SVector};
 
 pub(super) struct FrictionStep<const N:usize> {
     pub free_velocity: SVector<f64,N>,
@@ -22,6 +22,20 @@ pub(super) fn kick<const N:usize>(dq:&mut SVector<f64,N>, inv:SMatrix<f64,N,N>,
     #[cfg(test)] if let Ok(ref step)=result {record(&before,dq,&inv,&motor,&bias,dt,&friction,step);}
     result
 }
+macro_rules! face_solve {
+    ($k:literal, $interior:expr, $state:expr, $inv:expr, $free:expr, $p:expr) => {{
+        let (interior, state, inv, free, p) = ($interior, $state, $inv, $free, $p);
+        let block=SMatrix::<f64,$k,$k>::from_fn(|r,c|inv[(interior[r],interior[c])]);
+        let rhs=SVector::<f64,$k>::from_fn(|r,_| {
+            let i=interior[r];
+            -free[i]-(0..N).filter(|j|state[*j]!=0).map(|j|inv[(i,j)]*p[j]).sum::<f64>()
+        });
+        match block.lu().solve(&rhs) {
+            Some(solution)=>{for (r,&i) in interior.iter().enumerate() {p[i]=solution[r];} true}
+            None=>false,
+        }
+    }};
+}
 fn solve_kick<const N:usize>(dq:&mut SVector<f64,N>, inv:SMatrix<f64,N,N>,
     motor:SVector<f64,N>, bias:SVector<f64,N>, dt:f64, friction:[f64;N])
     -> Result<FrictionStep<N>,String> {
@@ -37,7 +51,7 @@ fn solve_kick<const N:usize>(dq:&mut SVector<f64,N>, inv:SMatrix<f64,N,N>,
     }
     let norm=inv.row_iter().map(|row|row.iter().map(|x|x.abs()).sum::<f64>()).fold(0.,f64::max);
     if (inv-inv.transpose()).amax()>512.*f64::EPSILON*norm
-        || DMatrix::from_fn(N,N,|r,c|inv[(r,c)]).cholesky().is_none() {
+        || inv.cholesky().is_none() {
         return Err("dry-friction inverse mass is not symmetric positive definite".into());
     }
     let limits=SVector::<f64,N>::from_fn(|i,_|dt*friction[i]);
@@ -51,22 +65,30 @@ fn solve_kick<const N:usize>(dq:&mut SVector<f64,N>, inv:SMatrix<f64,N,N>,
         let mut digits=code;
         let mut state=[0u8;N];
         let mut p=SVector::<f64,N>::zeros();
-        let mut interior=Vec::new();
+        let mut ibuf=[0usize;6];
+        let mut ilen=0usize;
         let mut duplicate=false;
         for i in 0..N {
             state[i]=(digits%3) as u8;digits/=3;
             if limits[i]==0. { if state[i]!=0 {duplicate=true;} continue; }
-            match state[i] {0=>interior.push(i),1=>p[i]=-limits[i],_=>p[i]=limits[i]}
+            match state[i] {0=>{ibuf[ilen]=i;ilen+=1;},1=>p[i]=-limits[i],_=>p[i]=limits[i]}
         }
+        let interior=&ibuf[..ilen];
         if duplicate {continue;}
         if !interior.is_empty() {
-            let block=DMatrix::from_fn(interior.len(),interior.len(),|r,c|inv[(interior[r],interior[c])]);
-            let rhs=DVector::from_fn(interior.len(),|r,_| {
-                let i=interior[r];
-                -free[i]-(0..N).filter(|j|state[*j]!=0).map(|j|inv[(i,j)]*p[j]).sum::<f64>()
-            });
-            let Some(solution)=block.lu().solve(&rhs) else {continue;};
-            for (r,&i) in interior.iter().enumerate() {p[i]=solution[r];}
+            // Stack-allocated (const-size) copy of the same nalgebra LU as the
+            // former DMatrix path: generic over the dimension, so identical
+            // arithmetic, without 3^N heap allocations per step.
+            let ok=match interior.len() {
+                1=>face_solve!(1,interior,&state,&inv,&free,&mut p),
+                2=>face_solve!(2,interior,&state,&inv,&free,&mut p),
+                3=>face_solve!(3,interior,&state,&inv,&free,&mut p),
+                4=>face_solve!(4,interior,&state,&inv,&free,&mut p),
+                5=>face_solve!(5,interior,&state,&inv,&free,&mut p),
+                6=>face_solve!(6,interior,&state,&inv,&free,&mut p),
+                _=>unreachable!(),
+            };
+            if !ok {continue;}
         }
         if interior.iter().any(|&i|p[i]<=-limits[i] || p[i]>=limits[i]) {continue;}
         // No feasibility clipping; a boundary face assigns its bound exactly.
