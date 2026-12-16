@@ -1672,6 +1672,9 @@ fn advance_scene(
         let pinched: std::collections::HashSet<[usize; 2]> = contacts.iter().zip(&pinch).filter(|(_, &p)| p).map(|(c, _)| c.pair).collect();
         projections.retain(|&(a, b, push, _)| !(pinched.contains(&[a, b]) && push.z.abs() < 0.5 * push.norm()));
     }
+    if std::env::var_os("LEGOPHYS_DIAG_NO_PROJ").is_some() {
+        projections.clear();
+    }
     let mut turns = vec![V::zeros(); poses.len()];
     if !projections.is_empty() {
         let coms: Vec<_> = (0..poses.len()).map(|i| poses[i] * geometry.center(i)).collect();
