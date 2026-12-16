@@ -24,8 +24,15 @@ type M = Matrix3<f64>;
 /// set before the process starts, which is how every caller uses them.
 macro_rules! env_flag {
     ($name:literal) => {{
-        static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *S.get_or_init(|| std::env::var_os($name).is_some())
+        // Unit tests toggle some switches at runtime (face_clip, tube): read live there.
+        #[cfg(test)]
+        let v = std::env::var_os($name).is_some();
+        #[cfg(not(test))]
+        let v = {
+            static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            *S.get_or_init(|| std::env::var_os($name).is_some())
+        };
+        v
     }};
 }
 pub(crate) use env_flag;
