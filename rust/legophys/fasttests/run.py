@@ -21,10 +21,10 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-# Default baseline: legophys 0.6.12 release (main 733d3b3, tag legophys-v0.6.12; implicit servo default).
+# Default baseline: legophys 0.6.13 release (main 2af634f, tag legophys-v0.6.13; wheel sha256 d84f614c, native 0648c157).
 DEFAULT_BASELINE = os.environ.get("FASTTESTS_BASELINE") or (
-    "/mnt/dockyard/lego-robot-data/outputs/legophys-0.6.12-release/wheels/"
-    "legophys-0.6.12-cp312-cp312-manylinux_2_35_aarch64.whl")
+    "/mnt/dockyard/lego-robot-data/outputs/legophys-0.6.13-release/wheels/"
+    "legophys-0.6.13-cp312-cp312-manylinux_2_35_aarch64.whl")
 CACHE = os.path.expanduser(os.environ.get("FASTTESTS_CACHE", "~/.cache/ft"))
 DEPS = ["numpy>=1.26", "scipy>=1.11"]
 
