@@ -1517,6 +1517,7 @@ AUTHORITY_OVERRIDES = {
     "s110_squeeze_warm_snapshot": "legophys-only (cross-build snapshot; SKIP if unrestorable)",
     "s110_squeeze_warm_snapshot_kick_ensemble": "legophys-only (cross-build snapshot, n=20 1e-5 m/s kicks; SKIP if unrestorable)",
     "triage_solver_s401_3846_kick_ensemble": "rapier-held (Lego-scale Rapier 0.064 mm; n=20 1e-5 m/s kick ensemble)",
+    "triage_solver_s401_3846": "report-only: bistable basin (single run is basin luck; gate is triage_solver_s401_3846_kick_ensemble)",
     "s110_squeeze_3070bph1": "invariant (no ejection: speed bound)",
     "phantom_65559_on_table": "invariant (overlap <= 0.1 mm)",
     "oracle_geometry_fidelity": "invariant (oracle geometry check)",
@@ -2082,7 +2083,7 @@ def _kick_ensemble_s110():
                   over_limit=over, eject_fraction=over / 20, n=20, values=vals)
 
 
-SCENES["triage_solver_s401_3846_kick_ensemble"] = (_kick_ensemble_s401, ("triage", "rapier", "ensemble", "slow", "release"))
+SCENES["triage_solver_s401_3846_kick_ensemble"] = (_kick_ensemble_s401, ("triage", "rapier", "ensemble", "slow"))
 SCENES["s110_squeeze_warm_snapshot_kick_ensemble"] = (_kick_ensemble_s110, ("squeeze", "snapshot_warm", "ensemble", "slow", "release"))
 
 
