@@ -872,6 +872,8 @@ impl World {
         result.set_item("sweeps", stats.sweeps)?;
         result.set_item("islands", stats.islands)?;
         result.set_item("largest_island_rows", stats.largest_island_rows)?;
+        result.set_item("row_updates", stats.row_updates)?;
+        result.set_item("zero_delta_updates", stats.zero_delta_updates)?;
         Ok(result)
     }
     fn profile(&self) -> Option<[f64; 7]> {

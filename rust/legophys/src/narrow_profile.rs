@@ -23,8 +23,19 @@ pub(crate) const NAMES: [&str; STAGES] = [
     "rolling_rows",
     "solve",
     "writeback_integrate",
+    // Arm path (pile.rs robot branch).
+    "arm_prepare",
+    "arm_solve_global",
+    "arm_solve_local",
+    "arm_integrate",
+    "arm_sweep",
 ];
-pub(crate) const STAGES: usize = 18;
+pub(crate) const STAGES: usize = 23;
+pub(crate) const ARM_PREPARE: usize = 18;
+pub(crate) const ARM_GLOBAL: usize = 19;
+pub(crate) const ARM_LOCAL: usize = 20;
+pub(crate) const ARM_INTEGRATE: usize = 21;
+pub(crate) const ARM_SWEEP: usize = 22;
 pub(crate) const STEP_TOTAL: usize = 6;
 pub(crate) const BOUNDS: usize = 7;
 pub(crate) const UPDATE_WITH: usize = 8;
@@ -57,6 +68,15 @@ pub(crate) struct Stats {
     pub sweeps: u64,
     pub islands: u64,
     pub largest_island_rows: u64,
+    pub row_updates: u64,
+    pub zero_delta_updates: u64,
+}
+pub(crate) fn zero_delta(zero: bool) {
+    STATS.with(|cell| {
+        let mut s = cell.borrow_mut();
+        s.row_updates += 1;
+        s.zero_delta_updates += zero as u64;
+    });
 }
 thread_local! {
     /// Diagnostic only: per-sweep max squared update of every solve, appended
