@@ -2168,7 +2168,19 @@ fn advance_scene(
                         .filter(|(_, g)| **g < -0.005)
                         .map(|(c, g)| (c.normal, -g))
                         .collect();
-                    if crate::depen::interlocked(&deep) {
+                    // One-sided hook (s1269): a row deeper than the 0.5 mm clamp
+                    // opposed by any penetrating row, where translating B by that
+                    // row's depth along its own normal still leaves the pair
+                    // penetrating (exact cold query): per-witness pushes cancel
+                    // as in a two-sided interlock. Off: LEGOPHYS_D1_TWO_SIDED_ONLY=1.
+                    let one_sided = !crate::depen::interlocked(&deep)
+                        && !crate::env_flag!("LEGOPHYS_D1_TWO_SIDED_ONLY")
+                        && crate::depen::one_sided_candidate(&deep).is_some_and(|(n, d)| {
+                            let mut moved = poses[a].inv_mul(&poses[b]);
+                            moved.translation.vector += poses[a].rotation.inverse() * n * (d + 0.05);
+                            crate::cold_deeper_than(shape_at(a), shape_at(b), geometry.annuli(a), geometry.annuli(b), &moved, 0.005)
+                        });
+                    if crate::depen::interlocked(&deep) || one_sided {
                         d1_pairs.push((a, b));
                         let d1_clock = Instant::now();
                         let inv = poses[a].rotation.inverse();
