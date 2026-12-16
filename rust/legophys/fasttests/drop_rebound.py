@@ -42,12 +42,21 @@ def metrics(V, mass, I, R):
     if k0 is None:
         return None
     pre = 0.5 * mass * float(np.dot(V[k0 - 1, :3], V[k0 - 1, :3]))
-    win = range(k0, min(len(vz), k0 + int(0.15 / DT)))
+    # impulse complete: first tick after k0 where the part is in free flight (dv == g dt within 2%) for 2 ticks;
+    # if it never leaves contact within 50 ms, use k0 + 25 ticks
+    g = np.array([0, 0, -9.81 * DT])
+    free = [k for k in range(k0 + 1, min(len(V) - 1, k0 + 25))
+            if np.linalg.norm(V[k, :3] - V[k - 1, :3] - g) < 0.02 * 9.81 * DT and np.linalg.norm(V[k + 1, :3] - V[k, :3] - g) < 0.02 * 9.81 * DT]
+    k1 = free[0] if free else min(len(V) - 1, k0 + 25)
+    win = range(k1, min(len(vz), k0 + int(0.15 / DT)))
+    if len(win) == 0:
+        win = range(k1, k1 + 1)
     hs = max(float(np.linalg.norm(V[k, :2])) for k in win); up = max(max(float(vz[k]), 0.0) for k in win)
-    ke = [0.5 * mass * float(V[k, :3] @ V[k, :3]) + 0.5 * float(V[k, 3:] @ (R[k] @ I @ R[k].T) @ V[k, 3:]) for k in win]
-    kt = [0.5 * mass * float(V[k, :3] @ V[k, :3]) for k in list(win)[2:]]
-    return {"t_impact": round(k0 * DT, 4), "v_impact": round(float(-vz[k0 - 1]), 3), "peak_hspeed": round(hs, 4),
-            "peak_up": round(up, 4), "energy_ratio": round(max(ke) / pre, 4), "trans_ratio": round(max(kt) / pre, 4) if kt else None}
+    ke = [0.5 * mass * float(V[k1, :3] @ V[k1, :3]) + 0.5 * float(V[k1, 3:] @ (R[k1] @ I @ R[k1].T) @ V[k1, 3:])]
+    kt = [0.5 * mass * float(V[k1, :3] @ V[k1, :3])]
+    hs1 = float(np.linalg.norm(V[k1, :2]))
+    return {"t_impact": round(k0 * DT, 4), "impulse_ticks": int(k1 - k0), "left_contact": bool(free), "v_impact": round(float(-vz[k0 - 1]), 3),
+            "release_hspeed": round(hs1, 4), "peak_hspeed": round(hs, 4), "peak_up": round(up, 4), "energy_ratio": round(max(ke) / pre, 4), "trans_ratio": round(max(kt) / pre, 4)}
 
 
 def run_legophys(part, h, ori, base=None):
