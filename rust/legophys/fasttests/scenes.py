@@ -1515,6 +1515,8 @@ SCENES["s14_squeeze_launch_early"] = (_s14_ensemble, ("stress", "squeeze", "ejec
 AUTHORITY_OVERRIDES = {
     "s123_edge_plate_1126pt0": "legophys-only (Rapier also jitters: NOT reference-confirmed)",
     "s110_squeeze_warm_snapshot": "legophys-only (cross-build snapshot; SKIP if unrestorable)",
+    "s110_squeeze_warm_snapshot_kick_ensemble": "legophys-only (cross-build snapshot, n=20 1e-5 m/s kicks; SKIP if unrestorable)",
+    "triage_solver_s401_3846_kick_ensemble": "rapier-held (Lego-scale Rapier 0.064 mm; n=20 1e-5 m/s kick ensemble)",
     "s110_squeeze_3070bph1": "invariant (no ejection: speed bound)",
     "phantom_65559_on_table": "invariant (overlap <= 0.1 mm)",
     "oracle_geometry_fidelity": "invariant (oracle geometry check)",
@@ -2023,6 +2025,65 @@ def _triage_scenes():
 
 
 _triage_scenes()
+
+
+def _kick_world_s401(k):
+    st = load_state(os.path.join(HERE, "states", "triage_seed_00401__failed_attempt_s401_0001.json"))
+    sc = Scene()
+    for b in st["bodies"]:
+        p = b["pose_xyz_wxyz"]; sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
+    w = sc.build()
+    V = np.array([b.get("vel", [0] * 6) for b in st["bodies"]], float)
+    V[:, :3] += np.random.default_rng(k).normal(0, 1e-5, (len(V), 3))
+    w.set_velocities(V.tolist())
+    return w
+
+
+def _kick_ensemble_s401():
+    """n=20 KICK ensemble of triage_solver_s401_3846 (A2: bistable on rc3; a 1e-5 m/s random kick makes even the
+    early-stop build creep on some seeds). Run k: every body's linear velocity += N(0, 1e-5 m/s) (rng seed k), whole
+    pile cold, 3846 (body 1) motion in the 2nd second; worst mover per run reported. PASS iff median <= 0.1 and
+    <= 50% of runs creep."""
+    vals, worst = [], []
+    for k in range(20):
+        w = _kick_world_s401(k)
+        P = []
+        for _ in range(40):
+            w.step(25); P.append(np.asarray(w.poses())[:, :3])
+        P = np.array(P); mv = np.linalg.norm(P[20:] - P[19], axis=2).max(0) * 1e3
+        vals.append(float(mv[0])); worst.append((int(mv.argmax()) + 1, float(mv.max())))
+    med = float(np.median(vals)); over = sum(v > 0.1 for v in vals)
+    return result(med <= 0.1 and over <= 10, med, 0.1, "mm median 3846 motion over 20 kicks (and <= 50% creep)",
+                  over_limit=over, creep_fraction=over / 20, n=20, values=vals, worst_mover_per_run=worst)
+
+
+def _kick_ensemble_s110():
+    """n=20 KICK ensemble of s110_squeeze_warm_snapshot: restore the tick-15000 warm snapshot, add N(0, 1e-5 m/s) to
+    every body's linear velocity (rng seed k), 200 ticks, max speed of 3070bph1 (#93). PASS iff median < 0.1 m/s and
+    <= 50% of runs over. Cross-build restore: a restore failure is SKIP, never a pass."""
+    import legophys
+    snap = open(f"{OUT}/pile-ejection-f4e-001/pre-onset-tick15000.snapshot", "rb").read()
+    vals = []
+    for k in range(20):
+        try:
+            w = legophys.World.restore(snap)
+        except Exception as e:
+            return {"passed": False, "skipped": True, "metric": float("nan"), "limit": 0.1, "unit": "SKIP",
+                    "details": {"note": "SNAPSHOT RESTORE FAILED: NOT a physics result", "error": repr(e)[:300]}}
+        V = np.asarray(w.velocities(), float).copy()
+        V[:, :3] += np.random.default_rng(k).normal(0, 1e-5, (len(V), 3))
+        w.set_velocities(V.tolist())
+        worst = 0.0
+        for _ in range(200):
+            w.step(1); worst = max(worst, float(np.linalg.norm(np.asarray(w.velocities())[92][:3])))
+        vals.append(worst)
+    med = float(np.median(vals)); over = sum(v >= 0.1 for v in vals)
+    return result(med < 0.1 and over <= 10, med, 0.1, "m/s median max speed of 3070bph1 over 20 kicks",
+                  over_limit=over, eject_fraction=over / 20, n=20, values=vals)
+
+
+SCENES["triage_solver_s401_3846_kick_ensemble"] = (_kick_ensemble_s401, ("triage", "rapier", "ensemble", "slow", "release"))
+SCENES["s110_squeeze_warm_snapshot_kick_ensemble"] = (_kick_ensemble_s110, ("squeeze", "snapshot_warm", "ensemble", "slow", "release"))
 
 
 def _hard068_world(state):
