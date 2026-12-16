@@ -49,6 +49,10 @@ fn squeeze(rows:&mut[Row],dq:&mut Q)->f64{
 }
 
 pub(super) fn sweep(rows:&mut[Row],dq:&mut Q,bodies:&mut[Body],paired:bool,legacy:bool)->f64{
+    fn exact_tangent() -> bool {
+        static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *S.get_or_init(|| std::env::var("LEGOPHYS_ARM_EXACT_TANGENT").ok().as_deref() == Some("1"))
+    }
     let mut residual = 0f64;
     // A speculative row has no admissible tangent, so the existing
     // zero-brick-wrench squeeze direction is unavailable. Solve its two
@@ -77,7 +81,27 @@ pub(super) fn sweep(rows:&mut[Row],dq:&mut Q,bodies:&mut[Body],paired:bool,legac
         let kn = n.dot(&(r.k * n));
         let old = r.impulse.dot(&n);
         let load = (old - (v.dot(&n) + r.approach_speed) / kn).max(0.);
-        let trial = r.impulse - (v + r.k * n * (load - old)) / (r.k.trace() - kn);
+        let trial = if exact_tangent() {
+            // EXPERIMENT LEGOPHYS_ARM_EXACT_TANGENT=1: exact 2x2 tangent-plane
+            // effective mass (as the pile solver since 0.6.x) instead of the
+            // isotropic 1/(tr K - kn) step, which under-corrects anisotropic
+            // coupled-arm K so sticking rows keep slipping.
+            let slip = v + r.k * n * (load - old);
+            let t1 = if n.x.abs() < 0.9 { n.cross(&V::x()) } else { n.cross(&V::y()) }.normalize();
+            let t2 = n.cross(&t1);
+            let (k11, k12, k22) = (t1.dot(&(r.k * t1)), t1.dot(&(r.k * t2)), t2.dot(&(r.k * t2)));
+            let det = k11 * k22 - k12 * k12;
+            let (s1, s2) = (t1.dot(&slip), t2.dot(&slip));
+            if det > 0. {
+                let d1 = -(k22 * s1 - k12 * s2) / det;
+                let d2 = -(k11 * s2 - k12 * s1) / det;
+                r.impulse + n * (load - old) + t1 * d1 + t2 * d2
+            } else {
+                r.impulse - (v + r.k * n * (load - old)) / (r.k.trace() - kn)
+            }
+        } else {
+            r.impulse - (v + r.k * n * (load - old)) / (r.k.trace() - kn)
+        };
         let tangent = trial - n * n.dot(&trial);
         let next = n * load
             + if r.approach_speed > 0. {
