@@ -21,11 +21,18 @@ _half = [(_hi[0] - _lo[0]) / 2, (_hi[1] - _lo[1]) / 2, (_top - _lo[2]) / 2]
 _ctr = [(_hi[0] + _lo[0]) / 2, (_hi[1] + _lo[1]) / 2, (_top + _lo[2]) / 2]
 MU = float(__import__("os").environ.get("MJ_BRICK_MU", "0.5"))
 q = p["wxyz"]
+if __import__("os").environ.get("MJ_BRICK_FROM"):  # start from the legophys settled pose (grasp_stress report)
+    _ts = json.load(open(__import__("os").environ["MJ_BRICK_FROM"]))["target_settled"]
+    p = dict(p, xyz=_ts["xyz_m"]); q = _ts["wxyz"]
 brick = (f'<body name="brick" pos="{p["xyz"][0]} {p["xyz"][1]} {p["xyz"][2]}" quat="{q[0]} {q[1]} {q[2]} {q[3]}"><freejoint/>'
          f'<geom type="box" size="{_half[0]} {_half[1]} {_half[2]}" pos="{_ctr[0]} {_ctr[1]} {_ctr[2]}" mass="{mass}" '
          f'friction="{MU} 5e-3 5e-4" condim="6"/></body>')
 has_floor = 'type="plane"' in xml
 floor = '' if has_floor else '<geom name="ft_floor" type="plane" size="1 1 0.1" pos="0 0 -0.003"/>'
+for sb in fx.get("static_boxes", []):
+    c, h, qq = sb["center"], sb["half"], sb["wxyz"]
+    floor += (f'<geom type="box" pos="{c[0]} {c[1]} {c[2]}" size="{h[0]} {h[1]} {h[2]}" '
+              f'quat="{qq[0]} {qq[1]} {qq[2]} {qq[3]}" friction="{MU} 5e-3 5e-4"/>')
 xml = xml.replace("</worldbody>", floor + brick + "</worldbody>", 1)
 model = mj.MjModel.from_xml_string(xml)
 if __import__("os").environ.get("MJ_CONDIM"):
