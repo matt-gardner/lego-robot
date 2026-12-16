@@ -13,6 +13,26 @@ mod arm_catalog_append;
 #[cfg(test)]
 pub(crate) mod target52;
 
+/// First reported id of a static box (ids are STATIC_ID_BASE + k, never body ids).
+pub(crate) const STATIC_ID_BASE: usize = 1_000_000;
+/// Benchmark table: fixed cuboid, half extents (mm), centre (mm, world).
+const TABLE_HALF_MM: [f32; 3] = [400., 400., 10.];
+const TABLE_CENTER_MM: [f64; 3] = [0., 0., -13.];
+/// Table material friction (Geometry::friction(0)).
+const TABLE_FRICTION: f64 = 1.;
+
+/// A fixed, infinite-mass cuboid added with World.add_static_box. Stored in
+/// scene mm, world frame. It becomes leaf k+1 of the table (body 0) compound,
+/// so every table code path (static face rows, F1, projection with infinite
+/// mass, warm starts keyed by pair) treats it exactly like the table.
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+struct StaticBox {
+    center: [f64; 3],
+    half: [f64; 3],
+    wxyz: [f64; 4],
+    friction: f64,
+}
+
 #[pyclass(module = "legophys._native")]
 #[derive(serde::Serialize, serde::Deserialize)]
 struct World {
@@ -32,8 +52,66 @@ struct World {
     bodies: Vec<Body>,
     cache: BTreeMap<(usize, usize), Pair>,
     settlement: crate::settlement::Monitor,
+    /// Fixed cuboids appended to the table compound (World.add_static_box).
+    /// Empty: the table is the plain benchmark cuboid, exactly as before.
+    #[serde(default)]
+    statics: Vec<StaticBox>,
     #[serde(skip)]
     impulse_observer: crate::impulse_ledger::Observer,
+}
+
+impl World {
+    /// Table shape: the plain cuboid when there are no statics (unchanged
+    /// default path), else a compound of the table cuboid (leaf 0) and the
+    /// static boxes (leaves 1..), in the table body frame.
+    fn rebuild_table(&mut self) {
+        if self.statics.is_empty() {
+            self.table = SharedShape::cuboid(TABLE_HALF_MM[0], TABLE_HALF_MM[1], TABLE_HALF_MM[2]);
+            return;
+        }
+        let table_pose = self.poses[0];
+        let mut leaves = vec![(Isometry3::identity(), SharedShape::cuboid(TABLE_HALF_MM[0], TABLE_HALF_MM[1], TABLE_HALF_MM[2]))];
+        for s in &self.statics {
+            let world = Isometry3::from_parts(
+                rapier3d::na::Translation3::new(s.center[0], s.center[1], s.center[2]),
+                UnitQuaternion::from_quaternion(Quaternion::new(s.wxyz[0], s.wxyz[1], s.wxyz[2], s.wxyz[3])),
+            );
+            let local: Isometry3<f32> = table_pose.inv_mul(&world).cast();
+            leaves.push((local, SharedShape::cuboid(s.half[0] as f32, s.half[1] as f32, s.half[2] as f32)));
+        }
+        self.table = SharedShape::compound(leaves);
+        // Table pairs hold manifolds/workspaces for the old shape.
+        self.cache.retain(|&(a, _), _| a != 0);
+    }
+    /// Reported id of body-0 leaf `sub` (0 = table, k+1 = static box k).
+    fn table_leaf_id(&self, sub: u32) -> usize {
+        if sub == 0 || self.statics.is_empty() { 0 } else { STATIC_ID_BASE + sub as usize - 1 }
+    }
+    /// Cached pairs with body-0 manifolds split by reported id (table / each
+    /// static box). Without statics this is exactly the cache, in order.
+    fn reported_pairs(&self) -> Vec<((usize, usize), bool, Vec<&ContactManifold<(), V>>)> {
+        let mut out: Vec<((usize, usize), bool, Vec<&ContactManifold<(), V>>)> = Vec::new();
+        for (&(a, b), pair) in &self.cache {
+            if a != 0 || self.statics.is_empty() {
+                out.push(((a, b), pair.static_face_rows, pair.manifolds.iter().collect()));
+                continue;
+            }
+            let mut groups: BTreeMap<usize, Vec<&ContactManifold<(), V>>> = BTreeMap::new();
+            for m in &pair.manifolds {
+                groups.entry(self.table_leaf_id(m.subshape1)).or_default().push(m);
+            }
+            if groups.is_empty() {
+                groups.insert(0, Vec::new());
+            }
+            for (id, ms) in groups {
+                out.push(((id, b), pair.static_face_rows, ms));
+            }
+        }
+        out
+    }
+    fn static_frictions(&self) -> Vec<f64> {
+        self.statics.iter().map(|s| s.friction).collect()
+    }
 }
 
 impl World {
@@ -60,6 +138,7 @@ impl World {
             }],
             cache: BTreeMap::new(),
             settlement: crate::settlement::Monitor::default(),
+            statics: vec![],
             impulse_observer: crate::impulse_ledger::Observer::default(),
         }
     }
@@ -257,6 +336,45 @@ impl World {
                 Ok(row)
             })
             .collect()
+    }
+    /// Add a fixed, infinite-mass cuboid (SI: centre m, half extents m, wxyz).
+    /// Friction defaults to the table material (1.0). Returns its static id
+    /// (STATIC_ID_BASE + k), reported in contacts instead of body ids. There is
+    /// no restitution parameter: the engine's contacts are inelastic.
+    #[pyo3(signature = (center_xyz, half_extents, wxyz, friction=None))]
+    fn add_static_box(&mut self, center_xyz: [f64; 3], half_extents: [f64; 3], wxyz: [f64; 4], friction: Option<f64>) -> PyResult<usize> {
+        if self.parts.is_empty() {
+            return Err(PyValueError::new_err("add_static_box requires a catalog world (from_catalog_part)"));
+        }
+        let finite = center_xyz.iter().chain(&half_extents).chain(&wxyz).all(|v| v.is_finite());
+        let n = wxyz.iter().map(|v| v * v).sum::<f64>().sqrt();
+        if !finite || half_extents.iter().any(|&h| h <= 0.) || (n - 1.).abs() > 1e-6 {
+            return Err(PyValueError::new_err("static box needs finite centre, positive half extents and a unit wxyz"));
+        }
+        let friction = friction.unwrap_or(TABLE_FRICTION);
+        if !friction.is_finite() || friction < 0. {
+            return Err(PyValueError::new_err("friction must be finite and >= 0"));
+        }
+        self.statics.push(StaticBox {
+            center: center_xyz.map(|v| v * 1000.),
+            half: half_extents.map(|v| v * 1000.),
+            wxyz,
+            friction,
+        });
+        self.rebuild_table();
+        Ok(STATIC_ID_BASE + self.statics.len() - 1)
+    }
+    /// Static boxes as (id, centre m, half extents m, wxyz, friction).
+    fn static_boxes(&self) -> Vec<(usize, [f64; 3], [f64; 3], [f64; 4], f64)> {
+        self.statics
+            .iter()
+            .enumerate()
+            .map(|(k, s)| (STATIC_ID_BASE + k, s.center.map(|v| v * 0.001), s.half.map(|v| v * 0.001), s.wxyz, s.friction))
+            .collect()
+    }
+    /// Benchmark table (read-only): (centre m, half extents m, friction).
+    fn table_extents(&self) -> ([f64; 3], [f64; 3], f64) {
+        (TABLE_CENTER_MM.map(|v| v * 0.001), TABLE_HALF_MM.map(|v| v as f64 * 0.001), TABLE_FRICTION)
     }
     fn add(&mut self, xyz: [f64; 3], wxyz: [f64; 4]) -> PyResult<usize> {
         if !self.parts.is_empty() {
@@ -488,6 +606,20 @@ impl World {
                         table_overlap(shape(a), shape(b), &rel).map(|h| h.0),
                         "benchmark-table-support",
                     )
+                } else if a == 0 && !self.statics.is_empty() {
+                    // Table and each static box separately, reported under their own ids.
+                    let leaves = self.table.as_compound().map(|c| c.shapes().to_vec()).unwrap_or_default();
+                    for (k, (leaf_pose, leaf)) in leaves.iter().enumerate() {
+                        let leaf_rel = leaf_pose.cast::<f64>().inv_mul(&rel);
+                        let d = match crate::cold_static::depth(leaf, shape(b), &leaf_rel) {
+                            Ok(d) => d,
+                            Err(()) => deepest_contact_with_annuli(leaf, shape(b), &crate::collision::SOLID, self.body_annuli(b), &leaf_rel).map(|h| h.0),
+                        };
+                        if let Some(d) = d {
+                            hits.push((self.table_leaf_id(k as u32), b, -d * 0.001, "f64-static-polyhedral-sat"));
+                        }
+                    }
+                    continue;
                 } else if a == 0 {
                     match crate::cold_static::depth(shape(a), shape(b), &rel) {
                         Ok(depth) => (depth, "f64-static-polyhedral-sat"),
@@ -743,8 +875,8 @@ impl World {
         py: Python<'py>,
     ) -> PyResult<Vec<Bound<'py, PyDict>>> {
         let mut rows = Vec::new();
-        for (&(a, b), pair) in &self.cache {
-            for manifold in &pair.manifolds {
+        for ((a, b), _, manifolds) in self.reported_pairs() {
+            for manifold in manifolds {
                 let first = manifold.subshape_pos1.unwrap_or_default();
                 let second = manifold.subshape_pos2.unwrap_or_default();
                 let n1: [f64; 3] = (first.rotation * manifold.local_n1).cast::<f64>().into();
@@ -777,16 +909,17 @@ impl World {
     }
     /// Producer identity for cached pile/static rows, not arm/self rows.
     fn solver_contact_methods(&self) -> Vec<(usize, usize, &'static str)> {
-        self.cache
-            .iter()
-            .filter(|(_, pair)| pair.manifolds.iter().any(|m| !m.points.is_empty()))
-            .map(|(&(a, b), pair)| {
+        self.reported_pairs()
+            .into_iter()
+            .filter(|(_, _, ms)| ms.iter().any(|m| !m.points.is_empty()))
+            .map(|((a, b), static_face_rows, _)| {
+                let a0 = if a >= STATIC_ID_BASE { 0 } else { a };
                 (
                     a,
                     b,
-                    if pair.static_face_rows {
+                    if static_face_rows {
                         "f64-static-face-clipping"
-                    } else if !self.body_annuli(a).is_empty() || !self.body_annuli(b).is_empty() {
+                    } else if !self.body_annuli(a0).is_empty() || !self.body_annuli(b).is_empty() {
                         "native-annular-finite-search"
                     } else {
                         "f32-parry-manifold"
@@ -796,11 +929,10 @@ impl World {
             .collect()
     }
     fn contacts(&self) -> Vec<(usize, usize, f32)> {
-        self.cache
-            .iter()
-            .filter_map(|(&(a, b), pair)| {
-                pair.manifolds
-                    .iter()
+        self.reported_pairs()
+            .into_iter()
+            .filter_map(|((a, b), _, ms)| {
+                ms.iter()
                     .flat_map(|m| m.points.iter())
                     .map(|p| p.dist)
                     .filter(|d| *d <= 0.005)
@@ -810,10 +942,11 @@ impl World {
             .collect()
     }
     fn deepest_feature(&self, a: usize, b: usize) -> Option<(u32, u32, f32, [f32; 3])> {
-        self.cache
-            .get(&(a, b))?
-            .manifolds
-            .iter()
+        self.reported_pairs()
+            .into_iter()
+            .find(|(p, _, _)| *p == (a, b))?
+            .2
+            .into_iter()
             .flat_map(|m| {
                 let normal = m.subshape_pos1.unwrap_or_default().rotation * m.local_n1;
                 m.points
@@ -885,14 +1018,13 @@ impl World {
         Ok(best)
     }
     fn support_impulses(&self, id: usize) -> Vec<(usize, f64)> {
-        self.cache
-            .iter()
-            .filter_map(|(&(a, b), pair)| {
+        self.reported_pairs()
+            .into_iter()
+            .filter_map(|((a, b), _, ms)| {
                 if id != a && id != b {
                     return None;
                 }
-                let z = pair
-                    .manifolds
+                let z = ms
                     .iter()
                     .flat_map(|m| &m.points)
                     .map(|p| p.data.z)
@@ -953,6 +1085,7 @@ impl World {
         } else {
             (Point3::origin(), M::zeros())
         };
+        let static_friction = self.static_frictions();
         let geometry = Geometry {
             table: &self.table,
             shape: &self.shape,
@@ -960,6 +1093,7 @@ impl World {
             center,
             inertia,
             parts: &self.parts,
+            static_friction: &static_friction,
         };
         let mut depth = 0f32;
         for _ in 0..count {
