@@ -140,6 +140,7 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
     }
     let mut contacts=if let Some(b)=other_tube {t.annular(pose,b,margin)}
         else if let Some(c)=other.as_cuboid() {t.ring(pose,c.half_extents,margin)}
+        else if let Some(h)=other.as_convex_polyhedron().filter(|_|std::env::var_os("LEGOPHYS_NO_RING_HULL").is_none()) {t.ring_hull(pose,h,margin)}
         else if let Some(c)=other.as_cylinder() {t.lines(pose,*c,margin)} else {Vec::new()};
     if contacts.is_empty() && other_tube.is_none() {
         // Never reinterpret the empty bore as the outer-cylinder material.
@@ -376,6 +377,59 @@ impl Tube {
                         rapier3d::na::Unit::new_unchecked(-axis),
                         gap,
                     ));
+                    break;
+                }
+            }
+        }
+        points
+    }
+
+    /// End-on ring witnesses against a convex-hull face (the hull analogue of
+    /// `ring`). A tube end resting flat on a hull face otherwise keeps a single
+    /// rim witness (tilted_line, flat-parallel case): a 1x2 plate on its two
+    /// tubes then has one row per tube, i.e. line support, and is held up only
+    /// by the F4 projection (s1018 35480 on 819 drops 1.6 mm without it;
+    /// ring_tilt_plate_on_two_tubes). The face is the hull face whose outward
+    /// normal is antiparallel to the facing end within the same 0.9999 as
+    /// `ring`; each ring sample keeps its foot only if the foot lies on that
+    /// face polygon (the hull's own point projection), so no witness is
+    /// invented beyond the face.
+    pub fn ring_hull(
+        &self,
+        pose: &Isometry3<f32>,
+        hull: &rapier3d::parry::shape::ConvexPolyhedron,
+        margin: f32,
+    ) -> Vec<Contact> {
+        use rapier3d::parry::query::PointQuery;
+        let up = pose.rotation.inverse() * Vector3::y();
+        let centre = pose.inverse_transform_point(&Point3::origin());
+        let faces = hull.faces();
+        let vertex = |i: usize| hull.points()[hull.vertices_adj_to_face()[faces[i].first_vertex_or_edge as usize] as usize];
+        let height = |i: usize| faces[i].normal.dot(&(centre - vertex(i)));
+        // Axis-aligned faces with the tube centre outside their plane; the
+        // nearest such plane is the one the end is pressed against.
+        let Some(fi) = (0..faces.len())
+            .filter(|&i| faces[i].normal.dot(&up).abs() >= 0.9999 && height(i) > 0.)
+            .min_by(|&a, &b| height(a).total_cmp(&height(b)))
+        else {
+            return Vec::new();
+        };
+        let nf = *faces[fi].normal;
+        let c = nf.dot(&up);
+        // The cap facing the face has outward normal sign*up = -nf.
+        let sign = -c.signum();
+        let v0 = vertex(fi);
+        let n1 = rapier3d::na::Unit::new_normalize(pose.rotation * -nf);
+        let mut points = Vec::new();
+        for k in 0..8 {
+            let a = k as f32 * std::f32::consts::FRAC_PI_4;
+            for radius in [self.outer.radius, self.bore as f32] {
+                let p = Point3::new(radius * a.cos(), sign * self.outer.half_height, radius * a.sin());
+                let q = pose.inverse_transform_point(&p);
+                let gap = nf.dot(&(q - v0));
+                let foot = q - nf * gap;
+                if gap <= margin && (hull.project_local_point(&foot, false).point - foot).norm() < 1e-4 {
+                    points.push(Contact::new(p, foot, n1, rapier3d::na::Unit::new_unchecked(nf), gap));
                     break;
                 }
             }
@@ -1024,6 +1078,36 @@ fn f3_tube_lying_on_table_wall() {
         rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::x() * std::f32::consts::FRAC_PI_2),
     );
     assert_eq!(tube.ring(&up, table.half_extents, 0.02).len(), 8);
+}
+
+#[test]
+fn tube_end_on_hull_face_gets_ring_from_the_facing_face() {
+    // s1018: 35480's tube ends pressed against 819's hull BOTTOM face (the
+    // plate lies on top). A box-shaped hull, tube end-on to the -Z face from
+    // below and to the +Z face from above: 8 ring witnesses on the facing
+    // face at the true depth; tilted past the ring alignment: none.
+    let mut v = Vec::new();
+    for x in [-20f32, 20.] { for y in [-20f32, 20.] { for z in [-1.6f32, 1.6] { v.push(Point3::new(x + 50., y, z)); } } }
+    let hull = SharedShape::convex_hull(&v).unwrap();
+    let hull = hull.as_convex_polyhedron().unwrap();
+    let tube = Tube { outer: Cylinder::new(0.8, 2.4), bore: 1.6 };
+    for (below, z) in [(true, -1.6f32 - 0.8 + 0.03), (false, 1.6 + 0.8 - 0.03)] {
+        // Tube frame: Y axial. pose maps hull frame -> tube frame.
+        let tube_in_hull = Isometry3::from_parts(
+            rapier3d::na::Translation3::new(55., 3., z),
+            rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::x() * std::f32::consts::FRAC_PI_2),
+        );
+        let pose = tube_in_hull.inverse();
+        let ring = tube.ring_hull(&pose, hull, 0.02);
+        assert_eq!(ring.len(), 8, "below {below}");
+        for c in &ring {
+            assert!((c.dist + 0.03).abs() < 1e-4, "below {below}: {}", c.dist);
+            assert!((c.normal2.z - if below { -1. } else { 1. }).abs() < 1e-6, "below {below}: {:?}", c.normal2);
+            assert!((c.point2.z - if below { -1.6 } else { 1.6 }).abs() < 1e-4);
+        }
+        let tilted = Isometry3::rotation(Vector3::y() * 0.02) * tube_in_hull;
+        assert!(tube.ring_hull(&tilted.inverse(), hull, 0.02).is_empty());
+    }
 }
 
 #[test]
