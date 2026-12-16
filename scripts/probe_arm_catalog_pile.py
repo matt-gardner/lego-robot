@@ -1,8 +1,8 @@
 """SO-101 arm + piles-rust-v2 catalog pile in one native legophys world (adapter probe).
 
-Engine probe only, never a demonstration. No MuJoCo dynamics: mj_step is patched
-to raise. MuJoCo is used only to compile the arm MJCF and compute FK for
-planning the probe's joint targets.
+Engine probe only, never a demonstration. No MuJoCo: the arm is loaded from the legophys
+robot file (rust/legophys/robot/so101.legophys-robot.json, converted once from the canonical
+template) and joint targets are planned with the native legophys IK (World.arm_ik).
 """
 import hashlib
 import json
@@ -10,13 +10,15 @@ import math
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from unittest.mock import patch
 
-import mujoco as mj
 import numpy as np
 import legophys
 import legophys._native
-from legophys.mjcf_scene import load
+from legophys import robot_file
+
+ROBOT = Path(__file__).resolve().parents[1] / "rust/legophys/robot/so101.legophys-robot.json"
+# Fixed-jaw tip midpoint (fixed_jaw_sph_tip2/3) in the gripper (link 4) frame.
+TIP_LOCAL_M = [-0.0081, 0.0, -0.0975]
 
 DATA = Path("/mnt/dockyard/lego-robot-data")
 TEMPLATE = DATA / "lego-canonical/piles/sft/50d51bd1-continuous-grasp-v2-unwalled/families/pile_0001-01e402dc2401/model.xml"
@@ -50,24 +52,21 @@ def arm_xml(out):
     return out
 
 
-def ik(model, data, q_seed, tip_xyz):
-    """Position-only FK fit of the fixed-jaw tip midpoint, gripper pointing down (planning only)."""
-    from scipy.optimize import least_squares
-    tips = [model.geom(n).id for n in ("fixed_jaw_sph_tip2", "fixed_jaw_sph_tip3")]
-    grip = model.body("gripper").id
+def ik(w, q_seed, tip_xyz):
+    """Native legophys IK of the fixed-jaw tip midpoint, jaws pointing down (planning only).
 
-    def residual(arm):
-        data.qpos[:5] = arm
-        mj.mj_kinematics(model, data)
-        mj.mj_fwdPosition(model, data)
-        down = data.xmat[grip].reshape(3, 3)[:, 2]
-        return np.r_[(data.geom_xpos[tips].mean(0) - tip_xyz) * 100., (down[2] + 1.) * .1]
-    fit = least_squares(residual, np.asarray(q_seed[:5]),
-                        bounds=(model.jnt_range[:5, 0] + 1e-5, model.jnt_range[:5, 1] - 1e-5), max_nfev=300)
-    return fit.x, float(np.linalg.norm(residual(fit.x)[:3]) / 100.)
+    Jaws point down when the gripper frame's z axis points UP (so101.robot_sim.ik convention: desired
+    rotation Rz(yaw)); the former MuJoCo fit's (z[2] + 1) residual asked for the opposite. The native IK
+    fixes the full rotation, so yaw is set radially (atan2(y, x) of the target)."""
+    yaw = math.atan2(tip_xyz[1], tip_xyz[0])
+    c, s = math.cos(yaw), math.sin(yaw)
+    down = [[c, -s, 0.], [s, c, 0.], [0., 0., 1.]]  # Rz(yaw)
+    q, err, _, _ = w.arm_ik([float(x) for x in tip_xyz], 0., [float(x) for x in q_seed], 4, TIP_LOCAL_M,
+                           [1., 0., 0., 0.], down, 2e-4, 0.05)
+    return np.asarray(q[:5]), float(err)
 
 
-def grasp_probe(w, model, data, ids, q0):
+def grasp_probe(w, limits, ids, q0):
     """ONE scripted close+lift on the highest free part: engine probe only, never a demonstration.
 
     Slip uses so101.grasp_slip (original coupled.rs definition, unchanged strict 100 um gate),
@@ -90,17 +89,17 @@ def grasp_probe(w, model, data, ids, q0):
                 link4.append(w.arm_poses()[4])
                 body.append(w.poses()[target])
     opened = q0.copy()
-    opened[5] = model.jnt_range[5, 1] * .9
-    above, err1 = ik(model, data, q0, p + [0, 0, .05])
-    at, err2 = ik(model, data, above, p + [0, 0, .005])
-    lift, err3 = ik(model, data, at, p + [0, 0, .065])
+    opened[5] = limits[5][1] * .9
+    above, err1 = ik(w, q0, p + [0, 0, .05])
+    at, err2 = ik(w, np.r_[above, q0[5]], p + [0, 0, .005])
+    lift, err3 = ik(w, np.r_[at, q0[5]], p + [0, 0, .065])
     out["ik_residual_m"] = [err1, err2, err3]
     if max(out["ik_residual_m"]) > .005:
         out.update(status="not_run_ik_unreachable", passed=False)
         return out
     run(np.r_[above, opened[5]], 1.5, False)
     run(np.r_[at, opened[5]], 1.5, False)
-    closed = model.jnt_range[5, 0]
+    closed = limits[5][0]
     run(np.r_[at, closed], 1.0, False)
     z0 = float(w.poses()[target][2])
     anchor = w.time
@@ -125,11 +124,9 @@ def main(pile_dir, out_dir):
               "engine": {"version": legophys.__version__, "native_sha256": sha(Path(legophys._native.__file__).read_bytes()),
                          "note": "development engine, not collector's pinned engine"},
               "pile_offset_m": PILE_OFFSET.tolist(), "probe_only_not_demonstration": True}
-    xml = arm_xml(out_dir / "arm.xml")
-    model = mj.MjModel.from_xml_path(str(xml))
-    data = mj.MjData(model)
-    with patch.object(mj, "mj_step", side_effect=AssertionError("MuJoCo dynamics forbidden")):
-        w, names, _, _ = load(xml, ASSETS, model.qpos0.copy())
+    w, robot = robot_file.load(ROBOT)
+    report["robot_file_sha256"] = robot.sha256
+    if True:
         n_mj = len(w.poses())
         final = np.asarray(pile["final_poses_xyzwxyz"])
         ids = []
@@ -176,10 +173,10 @@ def main(pile_dir, out_dir):
         report["phase_b_motion"] = {"targets_rad": [m.tolist() for m in motion], "final_tracking_error_rad": tracking,
             "arm_contact_samples": contacts_seen, "pile_drift_m": pile_drift(),
             "passed": bool(contacts_seen == 0 and max(tracking) < .02 and pile_drift() < 1e-4)}
-        report["phase_c_grasp_slip_probe"] = grasp_probe(w, model, data, ids, q0)
+        report["phase_c_grasp_slip_probe"] = grasp_probe(w, w.arm_limits(), ids, q0)
     (out_dir / "ENGINE-PROBE-report.json").write_text(json.dumps(report, indent=1))
     print(json.dumps({k: report[k] for k in ("phase_a_hold", "phase_b_motion", "phase_c_grasp_slip_probe")}, indent=1))
-    return w, model, data, ids, report
+    return w, robot, ids, report
 
 
 if __name__ == "__main__":
