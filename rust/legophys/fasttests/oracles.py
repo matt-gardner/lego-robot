@@ -42,13 +42,18 @@ def rapier_binary():
                           os.path.expanduser("~/.cache/ft/oracle-target/release/fasttests-oracle-rapier"))
 
 
-def rapier_run(scene, steps, *, fixed=(0,), record_every=None, dt=0.002, iterations=None, extra=None, velocities=None):
+def rapier_run(scene, steps, *, fixed=(0,), record_every=None, dt=0.002, iterations=None, extra=None, velocities=None,
+               kinematic=None):
     """Run a lp_scene.Scene in the test-only Rapier reference. Returns frames[k]['bodies'][i] =
-    [x,y,z,qw,qx,qy,qz,vx,vy,vz,wx,wy,wz]. `velocities[i]` = [vx,vy,vz,wx,wy,wz] (world, SI) or None."""
+    [x,y,z,qw,qx,qy,qz,vx,vy,vz,wx,wy,wz]. `velocities[i]` = [vx,vy,vz,wx,wy,wz] (world, SI) or None.
+    `kinematic` = {i: [[x,y,z,qw,qx,qy,qz] per tick]}: body i follows that pose path (position-based kinematic)."""
     import json
     import subprocess
     bodies = [{"manifest": json.loads(m), "xyz": x, "wxyz": q, "fixed": i in fixed}
               for i, (m, x, q) in enumerate(scene.items)]
+    for i, path in (kinematic or {}).items():
+        bodies[i]["kinematic_path"] = [list(map(float, p)) for p in path]
+        bodies[i]["fixed"] = False
     import oracle_geom
     max_dev = 0.0
     for b in bodies:

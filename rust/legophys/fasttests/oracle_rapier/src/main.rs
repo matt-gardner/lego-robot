@@ -69,13 +69,23 @@ fn main() {
     );
     let mut handles = vec![];
     let mut spawns: Vec<usize> = vec![];
+    let mut kins: Vec<Option<Vec<Isometry<Real>>>> = vec![];
     let mut clipped = 0usize;
     for b in s["bodies"].as_array().unwrap() {
         let m = &b["manifest"];
         let fixed = b["fixed"].as_bool().unwrap_or(false);
+        // Optional kinematic path: one [x,y,z,qw,qx,qy,qz] target pose per tick (pose after tick k = path[k-1],
+        // clamped to the last entry). Used for jaw-on-brick scenes without the arm articulation.
+        let kin: Option<Vec<Isometry<Real>>> = b["kinematic_path"].as_array().map(|a| a.iter().map(|p| {
+            Isometry::from_parts(Translation::new(p[0].as_f64().unwrap(), p[1].as_f64().unwrap(), p[2].as_f64().unwrap()),
+                                 quat(&Value::Array(p.as_array().unwrap()[3..7].to_vec())))
+        }).collect());
+        let fixed = fixed && kin.is_none();
         let inertial = &m["inertial"];
         let pose = Isometry::from_parts(Translation::from(v3(&b["xyz"])), quat(&b["wxyz"]));
-        let builder = if fixed { RigidBodyBuilder::fixed() } else { RigidBodyBuilder::dynamic() };
+        let builder = if fixed { RigidBodyBuilder::fixed() }
+            else if kin.is_some() { RigidBodyBuilder::kinematic_position_based() }
+            else { RigidBodyBuilder::dynamic() };
         let spawn_tick = b["spawn_tick"].as_u64().unwrap_or(0) as usize;
         let mut builder = builder.position(pose).can_sleep(false).enabled(spawn_tick == 0);
         if !b["linvel"].is_null() {
@@ -84,7 +94,7 @@ fn main() {
         if !b["angvel"].is_null() {
             builder = builder.angvel(v3(&b["angvel"]));
         }
-        if !fixed {
+        if !fixed && kin.is_none() {
             builder = builder.additional_mass_properties(MassProperties::with_principal_inertia_frame(
                 Point::from(v3(&inertial["center_of_mass_m"])),
                 inertial["mass_kg"].as_f64().unwrap(),
@@ -141,6 +151,7 @@ fn main() {
         }
         handles.push(h);
         spawns.push(spawn_tick);
+        kins.push(kin);
     }
     let gravity = Vector::new(0.0, 0.0, -9.81);
     let mut pipeline = PhysicsPipeline::new();
@@ -171,6 +182,13 @@ fn main() {
         for (i, &st) in spawns.iter().enumerate() {
             if st == k {
                 bodies[handles[i]].set_enabled(true);
+            }
+        }
+        for (i, kp) in kins.iter().enumerate() {
+            if let Some(path) = kp {
+                if !path.is_empty() {
+                    bodies[handles[i]].set_next_kinematic_position(path[(k - 1).min(path.len() - 1)]);
+                }
             }
         }
         pipeline.step(&gravity, &params, &mut islands, &mut broad, &mut narrow, &mut bodies, &mut colliders,
