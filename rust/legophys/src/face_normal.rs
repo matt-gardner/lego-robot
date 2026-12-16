@@ -16,9 +16,11 @@
 //! of the plane at height >= gap, so its distance is exactly gap. The
 //! manifold is then rebuilt with that normal and the partner's support
 //! points along -n tilted by EPS towards +-u, +-v (line/patch extremes:
-//! cylinder side -> both ends, box -> corners). Points within FLAT of the
-//! deepest are kept. Edges, vertices, deep and non-face contacts keep
-//! parry's manifold. Off: LEGOPHYS_NO_FACE_NORMAL=1.
+//! cylinder side -> both ends, box -> corners). A tilted support is kept
+//! (at its own gap, if within the band: speculative) only when it is a patch
+//! extreme, i.e. the same point at twice the tilt; supports sliding with the
+//! tilt are a curved surface's own line and dropped. Edges, vertices, deep
+//! and non-face contacts keep parry's manifold. Off: LEGOPHYS_NO_FACE_NORMAL=1.
 use rapier3d::na::{Isometry3, Point3, Unit, Vector3};
 use rapier3d::parry::query::{ContactManifold, TrackedContact};
 use rapier3d::parry::shape::{PackedFeatureId, Shape};
@@ -28,10 +30,6 @@ pub(crate) const SHALLOW: f32 = 0.02;
 /// Inside-face margin (mm), as cap_contact.
 pub(crate) const INSIDE: f32 = 1e-4;
 const EPS: f32 = 0.05;
-/// Same-height tolerance (mm). A support from a tilted direction on a curved
-/// surface sits r*EPS^2/2 higher (r 1.6 mm: 2 um) and is dropped; flat-patch
-/// extremes (line ends, corners) are level to float precision.
-const FLAT: f32 = 2e-4;
 const MERGE: f32 = 0.01;
 
 pub(crate) fn enabled() -> bool {
@@ -123,8 +121,14 @@ pub(crate) fn face_contact(face: &dyn Shape, other: &dyn Shape, pos: &Isometry3<
         let s = pos * q_other;
         let g = n.dot(&s.coords) - d;
         let foot = s - n * g;
-        if g > gap + FLAT {
-            continue;
+        if t != Vector3::zeros() {
+            // A patch extreme (line end, corner) is the same point at twice
+            // the tilt; a support that slides with the tilt is a curved
+            // surface's own deepest line and adds nothing.
+            let q2 = sm.local_support_point(&pos.inverse_transform_vector(&(-n + t * (2. * EPS))));
+            if (q2 - q_other).norm() > 1e-4 || g > band {
+                continue;
+            }
         }
         if !in_face(face, k, &foot) {
             // Part of the support patch overhangs the face boundary: an
@@ -173,6 +177,13 @@ pub(crate) fn correct<D: Copy + Default>(
             (None, None) => continue,
         };
         let hit = if face_is_1 { face_contact(l1, l2, &pos12, band) } else { face_contact(l2, l1, &pos21, band) };
+        if std::env::var_os("LEGOPHYS_DIAG_FACE_NORMAL").is_some() {
+            eprintln!(
+                "FN ({},{}) face_is_1 {face_is_1} sat {:?}/{:?} band {band:.4} parry_pts {} -> {:?}",
+                m.subshape1, m.subshape2, s1, s2, m.points.len(),
+                hit.as_ref().map(|h| (h.gap, h.points.len()))
+            );
+        }
         let Some(hit) = hit else { continue };
         let prev: Vec<(Point3<f32>, D)> = old
             .iter()
@@ -241,6 +252,23 @@ mod tests {
         assert!(face_contact(&table, &bar, &over_edge, 0.02).is_none());
         let deep = Isometry3::translation(0., 0., 5. + 1.6 - 0.5);
         assert!(face_contact(&table, &bar, &deep, 0.02).is_none());
+    }
+
+    /// A slightly yawed bar approaching a wall face: both ends are carried,
+    /// the trailing one as a speculative point at its own (larger) gap
+    /// (rim_bar: dropping it let the far end pass the wall by 0.73 mm).
+    #[test]
+    fn fn1_yawed_bar_keeps_trailing_end_as_speculative_point() {
+        let wall = Cuboid::new(Vector3::new(2.5, 400., 7.5));
+        let bar = Cylinder::new(16., 1.6);
+        let yaw = UnitQuaternion::from_axis_angle(&Vector3::z_axis(), 0.002);
+        let pos = Isometry3::from_parts(Vector3::new(-2.5 - 1.6 - 0.05, 0., 0.).into(), yaw);
+        let hit = face_contact(&wall, &bar, &pos, 0.6).unwrap();
+        assert!((hit.n + Vector3::x()).norm() < 1e-6);
+        assert_eq!(hit.points.len(), 2, "{:?}", hit.points);
+        let mut g: Vec<f32> = hit.points.iter().map(|p| p.0).collect();
+        g.sort_by(f32::total_cmp);
+        assert!((g[1] - g[0] - 32. * 0.002).abs() < 1e-3, "{g:?}");
     }
 
     /// A box resting flat on a box face: normal = face normal, 4 corners.
