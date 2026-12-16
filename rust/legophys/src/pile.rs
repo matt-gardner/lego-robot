@@ -1538,6 +1538,7 @@ fn advance_scene(
             let pair = cache.entry((a, b)).or_default();
             let reach = sweep[a] + sweep[b];
             let prediction = if reach > 0.02 { reach } else { 0.02 };
+            let rim_prev = if speculative { crate::support_witness::snapshot(&pair.manifolds) } else { Vec::new() };
             pair.update_with(
                 shape_at(a),
                 shape_at(b),
@@ -1588,12 +1589,13 @@ fn advance_scene(
             drop(span);
             let span = np_::Span::new(np_::SUPPORT);
             if speculative {
-                crate::support_witness::support(
+                crate::support_witness::support_warm(
                     shape_at(a),
                     shape_at(b),
                     &transforms[a].inv_mul(&transforms[b]),
                     prediction,
                     &mut pair.manifolds,
+                    &rim_prev,
                 );
             }
             drop(span);

@@ -16,9 +16,13 @@ use rapier3d::parry::shape::{PackedFeatureId, SharedShape};
 
 const MAX_EXTRA: usize = 12;
 
-/// DIAG: 1 - cos(tilt) below which a cap counts as flat (LEGOPHYS_DIAG_RIM_FLAT, default 1e-5 ~ 0.26 deg).
+/// A cap is flat on the face when 1 - cos(tilt) is below this (~0.26 deg):
+/// a geometric degeneracy test, since a flat cap has no unique deepest rim
+/// point and parry's cap polygon already spans it.
+const FLAT_CAP: f32 = 1e-5;
+
 fn flat_cos() -> f32 {
-    std::env::var("LEGOPHYS_DIAG_RIM_FLAT").ok().and_then(|s| s.parse().ok()).unwrap_or(1e-5)
+    FLAT_CAP
 }
 
 fn vertices(shape: &SharedShape) -> Vec<Point3<f32>> {
@@ -46,6 +50,34 @@ pub(crate) fn support<D: Copy + Default>(
     relative: &Isometry3<f32>,
     band: f32,
     manifolds: &mut [ContactManifold<(), D>],
+) {
+    support_warm(first, second, relative, band, manifolds, &[]);
+}
+
+/// Extra witnesses carry no parry feature id, so parry's refresh cannot keep
+/// their warm start. Snapshot them before the refresh.
+pub(crate) fn snapshot<D: Copy>(manifolds: &[ContactManifold<(), D>]) -> Vec<(u32, u32, Point3<f32>, D)> {
+    let mut v = Vec::new();
+    for m in manifolds {
+        for p in &m.points {
+            if p.fid1 == PackedFeatureId::UNKNOWN && p.fid2 == PackedFeatureId::UNKNOWN {
+                v.push((m.subshape1, m.subshape2, p.local_p1, p.data));
+            }
+        }
+    }
+    v
+}
+
+/// As `support`, but a new cylinder rim witness inherits the warm start of
+/// last step's witness at the same rim sample (same leaves, within half the
+/// 15 deg spacing on a stud cap: 0.3 mm).
+pub(crate) fn support_warm<D: Copy + Default>(
+    first: &SharedShape,
+    second: &SharedShape,
+    relative: &Isometry3<f32>,
+    band: f32,
+    manifolds: &mut [ContactManifold<(), D>],
+    prev: &[(u32, u32, Point3<f32>, D)],
 ) {
     for m in manifolds.iter_mut() {
         let Some(deep) = m.points.iter().min_by(|a, b| a.dist.total_cmp(&b.dist)) else { continue };
@@ -150,6 +182,13 @@ pub(crate) fn support<D: Copy + Default>(
             }
             let mut c = TrackedContact::new(q1, q2, PackedFeatureId::UNKNOWN, PackedFeatureId::UNKNOWN, gap);
             c.data = D::default();
+            if cyl_pair && std::env::var_os("LEGOPHYS_DIAG_RIM_COLD").is_none() {
+                if let Some(p) = prev.iter().filter(|p| p.0 == m.subshape1 && p.1 == m.subshape2)
+                    .map(|p| ((p.2 - q1).norm_squared(), p.3)).filter(|p| p.0 < 0.09)
+                    .min_by(|a, b| a.0.total_cmp(&b.0)) {
+                    c.data = p.1;
+                }
+            }
             m.points.push(c);
         }
     }
