@@ -329,12 +329,23 @@ pub struct Tube {
     pub bore: f64,
 }
 
+/// End-on regime of `ring` / `ring_hull`: tube axis within acos(0.999) =
+/// 2.56 deg of the face normal. This is the complement of `tilted_extra`
+/// (|n.y| < 0.999), so every tilted end gets a multi-witness producer. With
+/// 0.9999 (0.81 deg), ends tilted 0.81-2.56 deg fell to `tilted_line`'s single
+/// deepest witness: two rings then support a plate on two points on one line
+/// and it tips (ring_tilt_plate_on_two_tubes: 2.0 deg at 0.82 deg tilt; s536).
+/// Ring samples carry their exact per-point gap along the face normal and are
+/// kept only within the prediction margin, so a tilted ring gets witnesses
+/// only on the arc that really lies near the face.
+const END_ON: f32 = 0.999;
+
 impl Tube {
     /// Local ring witnesses and outward normals against a finite box face.
     pub fn ring(&self, pose: &Isometry3<f32>, half: Vector3<f32>, margin: f32) -> Vec<Contact> {
         let up = pose.rotation.inverse() * Vector3::y();
         let i = up.iamax();
-        if up[i].abs() < 0.9999 {
+        if up[i].abs() < END_ON {
             return Vec::new();
         }
         let sign = pose.translation.y.signum();
@@ -409,7 +420,7 @@ impl Tube {
         // Axis-aligned faces with the tube centre outside their plane; the
         // nearest such plane is the one the end is pressed against.
         let Some(fi) = (0..faces.len())
-            .filter(|&i| faces[i].normal.dot(&up).abs() >= 0.9999 && height(i) > 0.)
+            .filter(|&i| faces[i].normal.dot(&up).abs() >= END_ON && height(i) > 0.)
             .min_by(|&a, &b| height(a).total_cmp(&height(b)))
         else {
             return Vec::new();
@@ -1107,6 +1118,36 @@ fn tube_end_on_hull_face_gets_ring_from_the_facing_face() {
         }
         let tilted = Isometry3::rotation(Vector3::y() * 0.02) * tube_in_hull;
         assert!(tube.ring_hull(&tilted.inverse(), hull, 0.02).is_empty());
+    }
+}
+
+#[test]
+fn tilted_end_between_ring_and_tilted_extra_keeps_ring_witnesses() {
+    // ring_tilt_plate_on_two_tubes: tube end tilted 0.82-2.4 deg on a box face
+    // (outside 0.9999, inside tilted_extra's |n.y| >= 0.999 exclusion) had one
+    // witness. Ring samples within the margin must remain, each with its exact
+    // gap: rim height above the face = h - r*sin(t)*cos(a) for azimuth a.
+    use rapier3d::parry::shape::Cuboid;
+    let tube = Tube { outer: Cylinder::new(4., 2.4), bore: 1.6 };
+    let half = Vector3::new(20f32, 20., 1.);
+    for deg in [0.82f32, 1.5, 2.4] {
+        let t = deg.to_radians();
+        // Box face +Z at z=1. Tube axis tilted by t about box Y; lowest rim point 0.005 deep.
+        let rot = rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::y() * t)
+            * rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::x() * std::f32::consts::FRAC_PI_2);
+        let low = 4. * t.cos() - 2.4 * t.sin();
+        let tube_in_box = Isometry3::from_parts(rapier3d::na::Translation3::new(0., 0., 1. + low - 0.005), rot);
+        let _ = Cuboid::new(half);
+        let ring = tube.ring(&tube_in_box.inverse(), half, 0.02);
+        assert!(ring.len() >= 3, "{deg} deg: {} witnesses", ring.len());
+        for c in &ring {
+            let world = tube_in_box * c.point1;
+            assert!((c.dist - (world.z - 1.)).abs() < 1e-4, "{deg}: dist {} vs {}", c.dist, world.z - 1.);
+            assert!(c.dist <= 0.02);
+        }
+        let ys: Vec<f32> = ring.iter().map(|c| (tube_in_box * c.point1).y).collect();
+        let span = ys.iter().cloned().fold(f32::MIN, f32::max) - ys.iter().cloned().fold(f32::MAX, f32::min);
+        assert!(span > 1., "{deg} deg: witnesses on one line (y span {span})");
     }
 }
 
