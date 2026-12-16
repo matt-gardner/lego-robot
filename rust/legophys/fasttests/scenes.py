@@ -1353,6 +1353,52 @@ def _():
     return result(worst * 1e3 <= 0.1, worst * 1e3, 0.1, "mm max cold overlap, ticks 200-300")
 
 
+@scene("stress_face_normal_rolling_bar_30374", ["rolling", "invariant", "stress"])
+def _():
+    """FN1 (stress-robust face-normal): bar 30374 (cylinder r 1.6, half-length 16 mm) in pure rolling at 50 rad/s
+    on the table, LEGOPHYS_SUBSTEP_SWEEPS=136 conditions of the law scene. parry's near-zero-distance GJK normal
+    for cylinder-side vs table cuboid came back 12/23/64 deg off at ticks 152/170/211 (single-point manifold),
+    kicking omega_x to -0.76 rad/s and v_z to -15 mm/s. A flat table cannot produce either. Gate: max |omega_x|
+    and |omega_z| over 500 ticks <= 0.01 rad/s (FN1: 1e-5; LEGOPHYS_NO_FACE_NORMAL=1: 0.92)."""
+    m = json.load(open("/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v12b-069-list26/batch_740-779/"
+                       "seed_00745/pieces/30374.json"))
+    r = 0.0016
+    sc = Scene()
+    sc.add(m, [0.0, 0.016, TABLE_Z + r - 5e-6], quat_axis([1, 0, 0], -math.pi / 2))
+    w = sc.build()
+    w.set_velocities([[50.0 * r, 0, 0, 0, 50.0, 0]])
+    worst, vz = 0.0, 0.0
+    for _k in range(500):
+        w.step(1)
+        v = np.asarray(w.velocities())[0]
+        worst = max(worst, abs(float(v[3])), abs(float(v[5])))
+        vz = max(vz, abs(float(v[2])))
+    return result(worst <= 0.01, worst, 0.01, "rad/s max off-axis spin of a bar rolling on a flat table",
+                  max_abs_vz_mm_s=vz * 1e3)
+
+
+@scene("stress_face_normal_lying_cylinder_settles", ["rolling", "invariant", "stress"])
+def _():
+    """FN1 must-not-regress (accept_068 cylinder_case1 in fast form): 127 as a solid cylinder (r 7.6, half 16.4 mm)
+    dropped tilted from 50 mm, lies at an oblique yaw. FN1 v3 used a world tangent basis, kept ONE end and the
+    cylinder rocked in a 1 s limit cycle (deep 39 um) forever. Gate: settled (path, 1e-4 m/s) over the last 2 s
+    of 12 s and cold overlap <= 0.01 mm."""
+    import legophys
+    m = json.load(open("/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v3/pieces/127.json"))
+    s0 = m["shapes"][0]
+    m["shapes"] = [{"kind": "cylinder", "pose": s0["pose"], "radius_m": s0["outer_radius_m"],
+                    "half_length_m": s0["half_length_m"]}]
+    q = [0.69, 0.69, 0.2, 0.1]; nq = math.sqrt(sum(x * x for x in q)); q = [x / nq for x in q]
+    w = legophys.World.from_catalog_part(json.dumps(m), xyz=[0, 0, 0.05], wxyz=q)
+    w.step(5000)
+    w.configure_settlement(1.0, 1e-4)
+    w.step(1000)
+    s = w.settlement("path")
+    deep = max([-g for *_, g in w.current_contacts()], default=0.)
+    return result(bool(s["settled"]) and deep <= 1e-5, deep * 1e3, 0.01, "mm cold overlap (and settled)",
+                  worst_path_m=s["worst_path_m"], settled=bool(s["settled"]))
+
+
 @scene("pile_pick_top_ramped", ["arm", "grasp", "pile", "analytic", "slow", "report_only", "release"])
 def _():
     """RAMPED PILE PICK (perf/arm helper's arm_regression pile_pick_top with --lift-s 2, servo-main 131b676;
