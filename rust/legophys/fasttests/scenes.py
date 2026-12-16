@@ -890,6 +890,45 @@ def _():
                   jaw_loads_open=rec["loads"].get("open"))
 
 
+def _servo_step_scene(start_name):
+    def fn():
+        import legophys
+        ref = json.load(open(os.path.join(HERE, "fixtures", "servo_step_mujoco_ref.json")))
+        fx = json.load(open(os.path.join(HERE, "fixtures", ref["fixture"])))
+        rows, worst, worst_final = [], 0.0, 0.0
+        for r in ref["runs"]:
+            if r["start"] != start_name:
+                continue
+            w = legophys.World.from_compiled(fx["compiled"]["xml"], fx["compiled"]["description"])
+            w.control(r["start_q"])
+            w.step(int(round(2.0 / w.dt)))          # settle at the start goal (MuJoCo starts exactly there)
+            settle_err = float(np.abs(np.asarray(w.joints()) - r["start_q"]).max())
+            w.control(r["goal"])
+            e = 0.0
+            for k, qm in enumerate(r["q"][1:]):
+                w.step(r["every_ticks"])
+                e = max(e, float(np.abs(np.asarray(w.joints()) - qm).max()))
+            ef = float(np.abs(np.asarray(w.joints()) - r["q"][-1]).max())
+            worst, worst_final = max(worst, e), max(worst_final, ef)
+            rows.append(dict(joint=r["joint"], max_err_rad=round(e, 4), final_err_rad=round(ef, 4),
+                             settle_err_rad=round(settle_err, 5), lp_final=np.round(w.joints(), 4).tolist(),
+                             mj_final=np.round(r["q"][-1], 4).tolist()))
+        return result(worst <= 0.02, worst, 0.02, "rad max |q_legophys - q_MuJoCo| over 0.5 s, 6 joint steps",
+                      worst_final_rad=worst_final, runs=rows)
+    fn.__doc__ = (f"MuJoCo-referenced SERVO STEP RESPONSE from the '{start_name}' pose of the grasp fixture (same "
+                  "SO-101 MJCF). Each joint's goal steps +0.2 rad (servo saturates at forcerange 2.94 N m); "
+                  "legophys q(t) vs MuJoCo q(t) (fixtures/servo_step_mujoco_ref.json, servo_step_ref.py; MuJoCo "
+                  "actuator_force matches kp(goal-q)-kv dq clamped to 1e-13 N m). Gate: max joint error <= 0.02 "
+                  "rad. First run (af166cc): 0.14-0.49 rad; legophys under-shoots (j0 0.128 vs 0.200 rad at 0.5 s), "
+                  "over-shoots j1 (0.34 vs 0.20) and drifts wrist_roll +0.19 rad when other joints step.")
+    return fn
+
+
+for _s in ("q0", "approach", "descend"):
+    SCENES[f"servo_step_response_{_s}"] = (_servo_step_scene(_s), ("arm", "servo", "mujoco", "slow"))
+AUTHORITY_SERVO = "mujoco-held (MJCF actuator semantics; MuJoCo is a trusted servo/arm-dynamics oracle)"
+
+
 # ---------------------------------------------------------------- oracle authority
 # What each verdict rests on:
 #   analytic       closed-form physics / statics / exact LP
@@ -937,6 +976,8 @@ def authority(name, tags):
     if name in AUTHORITY_OVERRIDES:
         return AUTHORITY_OVERRIDES[name]
     t = set(tags)
+    if "mujoco" in t:
+        return AUTHORITY_SERVO
     if "report_only" in t:
         return "report-only"
     if "generation_sample" in t:
