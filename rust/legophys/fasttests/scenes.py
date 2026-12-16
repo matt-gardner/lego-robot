@@ -1509,6 +1509,8 @@ AUTHORITY_OVERRIDES = {
     "v13_s1047_3001p05_settle_creep": "rapier-held (Rapier 0.062 mm)",
     "v13_s1047_3001p05_settle_ensemble": "rapier-held (Rapier 0.062 mm; n=20 nudge ensemble)",
     "creep_v12b_s745_2445": "rapier-held (Rapier-Coulomb hi-res < 2e-6 mm)",
+    "tile_s1003_sw8_4162p0a_rest": "legophys-only (energy/spin at rest; A's body_rise gate)",
+    "tile_s1003_sw8_4162p0a_ensemble": "legophys-only (energy/spin at rest; n=20 nudge ensemble)",
     "creep_v12h_s1238_u8040": "rapier-held (Rapier-Coulomb <= 0.03 mm)",
     "creep_v12b_s745_2445_ensemble": "rapier-held (Rapier-Coulomb hi-res < 2e-6 mm; n=20 nudge ensemble)",
     "creep_v12h_s1238_u8040_ensemble": "rapier-held (Rapier-Coulomb <= 0.03 mm; n=20 nudge ensemble)",
@@ -2218,6 +2220,62 @@ def _creep1238_ensemble():
 
 SCENES["creep_v12b_s745_2445_ensemble"] = (_creep745_ensemble, ("creep", "rapier", "ensemble", "slow", "release"))
 SCENES["creep_v12h_s1238_u8040_ensemble"] = (_creep1238_ensemble, ("creep", "rapier", "ensemble", "slow", "release"))
+
+# A's s1003-sw8 tile (body_rise.py, helper/physics-a/simplified-friction): 4162p0a = plan index 11 (0-based) of
+# cyl-rim/gen-s1003-sw8/failed_attempt_s1003_0001, rebuilt from pile.json final poses; 'warm' = final velocities
+# applied, 'cold' = zero velocities; 1000 ticks. Gate (A): KE over the 2nd half <= 0.01 uJ AND |w_end| <= 0.1 rad/s,
+# both modes. rc-d1-fn1-cap 0/0; ds3 KE 0.33 uJ, w_end 5.8 (warm) / 2.3 (cold).
+TILE1003 = "/mnt/dockyard/lego-robot-data/outputs/physics-a-wheels/cyl-rim/gen-s1003-sw8/failed_attempt_s1003_0001"
+
+
+def _tile_run(b=11, dx=0.0, ticks=1000):
+    from lp_scene import quat_rot
+    pj = json.load(open(os.path.join(TILE1003, "pile.json")))
+    pieces = os.path.join(os.path.dirname(TILE1003), "pieces")
+    out = {}
+    for mode in ("warm", "cold"):
+        sc = Scene()
+        for i, (p, ps) in enumerate(zip(pj["plan"], pj["final_poses_xyzwxyz"])):
+            xyz = list(ps[:3])
+            if i == b:
+                xyz[0] += dx
+            sc.add(json.load(open(os.path.join(pieces, p["part_id"] + ".json"))), xyz, ps[3:])
+        w = sc.build()
+        if mode == "warm":
+            w.set_velocities(pj["final_velocities"])
+        mp = w.body_mass_properties()[b]
+        m, I = mp["mass_kg"], np.array(mp["tensor_kg_m2"])
+        ke = []
+        for k in range(ticks):
+            w.step(1)
+            if k >= ticks // 2:
+                P = np.asarray(w.poses())[b]; V = np.asarray(w.velocities())[b]
+                R = np.asarray(quat_rot(P[3:]))
+                ke.append((0.5 * m * float(V[:3] @ V[:3]) + 0.5 * float(V[3:] @ (R @ I @ R.T) @ V[3:])) * 1e6)
+        out[mode] = {"ke2_max_uJ": float(max(ke)), "w_end": float(np.linalg.norm(np.asarray(w.velocities())[b][3:]))}
+    score = max(max(v["ke2_max_uJ"] / 0.01, v["w_end"] / 0.1) for v in out.values())
+    return score, out
+
+
+@scene("tile_s1003_sw8_4162p0a_rest", ["energy", "contact", "slow"])
+def _tile_single():
+    """A's s1003-sw8 tile at rest: score = max over warm/cold of KE_2nd_half_max/0.01 uJ and w_end/0.1 rad/s;
+    PASS iff score <= 1."""
+    s, out = _tile_run()
+    return result(s <= 1.0, s, 1.0, "x limit (max of KE2/0.01 uJ, w_end/0.1 rad/s; warm and cold)", **out)
+
+
+@scene("tile_s1003_sw8_4162p0a_ensemble", ["energy", "contact", "ensemble", "slow", "release"])
+def _tile_ensemble():
+    """n=20 nudge ensemble of tile_s1003_sw8_4162p0a_rest (body 11 x += k*4e-8). PASS iff median score <= 1 and
+    <= 50% of runs over."""
+    vals, det = [], []
+    for k in range(20):
+        s, out = _tile_run(dx=k * 4e-8)
+        vals.append(s); det.append(out)
+    med = float(np.median(vals)); over = sum(v > 1 for v in vals)
+    return result(med <= 1 and over <= 10, med, 1.0, "median x limit over 20 nudges (and <= 50% over)",
+                  over_limit=over, n=20, values=vals, runs=det)
 
 
 @scene("ring_tilt_plate_on_two_tubes", ["contact", "tube", "analytic"])
