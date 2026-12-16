@@ -1145,6 +1145,38 @@ SCENES["s14_squeeze_launch_t566"] = (_s14_launch_scene(
     "0.6.9 and 0.6.11 17.8 m/s."), ("stress", "squeeze", "ejection", "report_only"))
 
 
+@scene("push_pile_v4_0001_horizontal_speed_bound", ["arm", "push", "analytic", "slow"])
+def _():
+    """ANALYTIC push bound (perf/arm helper's push_pile.py, servo-main a868e35; fixture captured with
+    grasp_capture.py). 30 parts of piles-rust-v4-064f3f2/pile_0001 at final poses + (0.23, 0.01), settle 1 s;
+    the closed gripper then sweeps 8 mm above the table through the pile centre at 20 mm/s (joint goals between
+    IK waypoints every 5 mm), and retracts. With restitution 0 and an effectively infinite-mass pusher, a struck
+    body's HORIZONTAL speed is bounded by the pusher's contact speed (no amplification through e=0 chains).
+    Gate: max horizontal part speed after the settle <= 0.1 m/s (5x the 20 mm/s sweep; vertical excluded: parts
+    pushed off the stack fall freely). Perf helper (servo-implicit build, every tick): body 16 at 0.53 m/s
+    horizontal on the table. Here (every 5 ticks): 0.6.9 0.46 m/s, 0.6.11 0.43 m/s, servo-implicit 0.38 m/s -> FAIL
+    on all. B owns the fix. ~22 s."""
+    import legophys
+    fx = json.load(open(os.path.join(HERE, "fixtures", "push_pile_v4_0001_20mm_s.json")))
+    w = legophys.World.from_compiled(fx["compiled"]["xml"], fx["compiled"]["description"])
+    ids = [w.add_catalog_part(json.dumps(p["manifest"]), p["xyz"], p["wxyz"]) - 1 for p in fx["parts"]]
+    vmax, who, when = 0.0, None, None
+    for i, (g, ticks) in enumerate(fx["schedule"]):
+        w.control(list(map(float, g)))
+        if i == 0:
+            w.step(ticks)
+            continue
+        for _k in range(0, ticks, 5):
+            w.step(min(5, ticks - _k))
+            v = np.asarray(w.velocities())[ids, :2]
+            s = np.linalg.norm(v, axis=1)
+            if s.max() > vmax:
+                vmax, who, when = float(s.max()), fx["parts"][int(s.argmax())]["manifest"]["part_id"], round(w.time, 3)
+    return result(vmax <= 0.1, vmax, 0.1, "m/s max horizontal part speed during the push (bound 5x sweep speed)",
+                  fastest=who, at_s=when, arm_depth_mm=float(w.arm_depth()) * 1e3,
+                  deepest_overlap_mm=max_overlap(w) * 1e3)
+
+
 # ---------------------------------------------------------------- oracle authority
 # What each verdict rests on:
 #   analytic       closed-form physics / statics / exact LP

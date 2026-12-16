@@ -3,11 +3,15 @@ fixture: from_compiled (xml, description), the brick (manifest text, pose) and t
 (goal, ticks). Run in a venv with mujoco, from the grasp worktree root:
     PYTHONPATH=src python <fasttests>/grasp_capture.py OUT.json -- <grasp_stress args>
 """
-import json, sys, runpy
+import json, os, sys, runpy
 
 out, args = sys.argv[1], sys.argv[sys.argv.index("--") + 1:]
 import legophys
-import legophys.mjcf_scene as ms
+try:
+    import legophys.mjcf_scene as ms
+except ImportError:
+    import types
+    ms = types.SimpleNamespace()
 
 Real = legophys.World
 cap = {"compiled": None, "parts": [], "schedule": []}
@@ -55,11 +59,17 @@ class W:
 
 W.from_catalog_part = staticmethod(Real.from_catalog_part)
 ms.World = W
-sys.argv = ["grasp_stress.py"] + args
 try:
-    runpy.run_path("rust/legophys/grasp/grasp_stress.py", run_name="__main__")
+    import legophys.robot_file as rf
+    rf.World = W
+except ImportError:
+    pass
+script = os.environ.get("CAPTURE_SCRIPT", "rust/legophys/grasp/grasp_stress.py")
+sys.argv = [script] + args
+try:
+    runpy.run_path(script, run_name="__main__")
 finally:
     pass
-cap["source"] = {"harness": "helper/physics-stress-perf/grasp grasp_stress.py @d5b54ec", "args": args}
+cap["source"] = {"harness": os.environ.get("CAPTURE_SCRIPT", "grasp_stress.py"), "args": args}
 json.dump(cap, open(out, "w"))
 print("captured", len(cap["schedule"]), "segments", sum(t for _, t in cap["schedule"]), "ticks", len(cap["parts"]), "parts")
