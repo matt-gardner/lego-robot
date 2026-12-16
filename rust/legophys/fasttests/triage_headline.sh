@@ -43,11 +43,15 @@ for p in rej:
         except Exception:
             row = {"pile": p, "label": "ERROR", "err": r.stderr[-300:]}
     else:
-        row = {"pile": p, "label": "STABILITY_PENDING"}
+        r = subprocess.run([sys.executable, "stability_headline.py", d], capture_output=True, text=True)
+        try:
+            row = json.loads(r.stdout.strip().splitlines()[-1])
+            row["label"] = {"PHYSICAL_WARM": "PHYSICAL"}.get(row["label"], row["label"])
+        except Exception:
+            row = {"pile": p, "label": "ERROR", "err": r.stderr[-300:]}
     row["gate"] = gate
     rows.append(row); print(json.dumps(row), flush=True)
-# stability / hard-motion rejects: cold rebuild of the accepted pile + Rapier-Coulomb (rejudge machinery)
-pend = [r for r in rows if r["label"] == "STABILITY_PENDING"]
+pend = []
 if pend:
     sys.path.insert(0, os.getcwd())
     import rejudge
@@ -91,6 +95,6 @@ print(f"HEADLINE  ENGINE {eng}/{n} ({100 * eng / max(1, n):.1f}%)   PHYSICAL {ph
       f"pending {gc['PENDING']}   error {gc['ERROR']}")
 print("generator failures:", gen)
 for r in gates:
-    print(" gate", r.get("gate"), r.get("pile"), r.get("label"), {k: r[k] for k in ("part", "legophys_peak_hspeed", "rapier_coulomb_peak_hspeed", "worst_name", "worst_mm", "rapier_mm", "overlap_mm") if k in r})
+    print(" gate", r.get("gate"), r.get("pile"), r.get("label"), {k: r[k] for k in ("part", "legophys_peak_hspeed", "rapier_coulomb_peak_hspeed", "warm_worst", "warm_max_net_mm", "rapier_net_on_warm_worst_mm", "cold_max_net_mm", "rapier_net_on_cold_worst_mm") if k in r})
 EOF
 cat $OUT/HEADLINE.txt
