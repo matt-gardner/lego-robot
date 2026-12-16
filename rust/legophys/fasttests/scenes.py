@@ -1508,6 +1508,10 @@ AUTHORITY_OVERRIDES = {
     "v13_s974_u8101_settle_ensemble": "rapier-held (Rapier 0.055 mm; n=20 nudge ensemble)",
     "v13_s1047_3001p05_settle_creep": "rapier-held (Rapier 0.062 mm)",
     "v13_s1047_3001p05_settle_ensemble": "rapier-held (Rapier 0.062 mm; n=20 nudge ensemble)",
+    "creep_v12b_s745_2445": "rapier-held (Rapier-Coulomb hi-res < 2e-6 mm)",
+    "creep_v12h_s1238_u8040": "rapier-held (Rapier-Coulomb <= 0.03 mm)",
+    "creep_v12b_s745_2445_ensemble": "rapier-held (Rapier-Coulomb hi-res < 2e-6 mm; n=20 nudge ensemble)",
+    "creep_v12h_s1238_u8040_ensemble": "rapier-held (Rapier-Coulomb <= 0.03 mm; n=20 nudge ensemble)",
     "hard068_v22s225_1126pt0_formation": "GATE, invariant (overlap bound): wedge must not FORM (needs set_velocities)",
     "hard068_v22s225_1126pt0_wedged": "report-only TARGET: depenetrate an existing 1.5 mm thin-rib wedge",
     "hard068_v12s6_annular_phantom_41539": "GATE, invariant (overlap bound): no phantom annular overlap",
@@ -2185,6 +2189,35 @@ def _s1047_ensemble():
 
 
 SCENES["v13_s1047_3001p05_settle_ensemble"] = (_s1047_ensemble, ("contact", "rapier", "ensemble", "slow", "release"))
+
+# Impacts helper's not-settled creep targets (helper/physics-stress-impact/tools d9575b0; outputs/physics-stress-impact/
+# creep/check.jsonl). Gate body is 1-based here (their index is 0-based).
+_CREEP745 = "creep_piles-rust-v12b-069-list26__batch_740-779__seed_00745__failed_attempt_s745_0001.json"
+_CREEP1238 = "creep_piles-rust-v12h-list26-069__batch_1200-1239__seed_001238__failed_attempt_s1238_0001.json"
+SCENES["creep_v12b_s745_2445"] = (_v26_pile_scene(
+    _CREEP745, 103, "2445", 0.1,
+    "v12b seed 745 not-settled attempt (impacts helper). Whole pile (127 bodies) cold: 2445 (#103) moves 0.28-0.54 mm "
+    "in the 2nd second on 0.6.12 and 0.22-0.51 on rc-d1-curved (5/5 +-1 um perturbations); Rapier-Coulomb hi-res "
+    "< 2e-6 mm (5/5)."), ("creep", "rapier", "slow", "release"))
+SCENES["creep_v12h_s1238_u8040"] = (_v26_pile_scene(
+    _CREEP1238, 67, "u8040", 0.1,
+    "v12h seed 1238 not-settled attempt (impacts helper). Whole pile (114 bodies) cold: u8040 (#67) 0.31-0.33 mm on "
+    "0.6.12 (5/5); rc-d1-curved exact 0.23, perturbed <= 4e-6; Rapier <= 0.03 mm. Body #61 3068bpa1 (5.2 mm on rc-d1 "
+    "exact) is partly physical in Rapier (0.06/0.39) and is not gated."), ("creep", "rapier", "slow", "release"))
+
+
+def _creep745_ensemble():
+    """Release-tier n=20 nudge ensemble of creep_v12b_s745_2445 (body 103, limit 0.1)."""
+    return _nudge_ensemble(_CREEP745, 103, 0.1)
+
+
+def _creep1238_ensemble():
+    """Release-tier n=20 nudge ensemble of creep_v12h_s1238_u8040 (body 67, limit 0.1)."""
+    return _nudge_ensemble(_CREEP1238, 67, 0.1)
+
+
+SCENES["creep_v12b_s745_2445_ensemble"] = (_creep745_ensemble, ("creep", "rapier", "ensemble", "slow", "release"))
+SCENES["creep_v12h_s1238_u8040_ensemble"] = (_creep1238_ensemble, ("creep", "rapier", "ensemble", "slow", "release"))
 
 
 @scene("ring_tilt_plate_on_two_tubes", ["contact", "tube", "analytic"])
