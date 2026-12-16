@@ -51,6 +51,9 @@ thread_local! {
     static PUBLIST: std::cell::RefCell<Vec<(u32, u32)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+fn plane_merge() -> bool {
+    crate::env_flag!("LEGOPHYS_ROLLING_PLANE_MERGE")
+}
 fn diag_bound() -> bool {
     static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *S.get_or_init(|| std::env::var_os("LEGOPHYS_DIAG_ROLL_BOUND").is_some())
@@ -144,21 +147,35 @@ pub(crate) fn rows(contacts: &[Contact], mu: impl Fn(usize, usize) -> f64) -> Ve
     let mut rows: Vec<Row> = Vec::new();
     let mut index: std::collections::HashMap<Key, usize> = Default::default();
     let mut row_of: Vec<u32> = Vec::with_capacity(contacts.len());
+    let plane_merge = plane_merge();
+    let mut by_pair: std::collections::HashMap<[usize; 2], Vec<usize>> = Default::default();
     for (i, c) in contacts.iter().enumerate() {
         let load = c.normal.dot(&c.impulse).max(0.);
         let m = mu(c.pair[0], c.pair[1]);
         let patch = patch_of(i);
-        let k = *index.entry((c.pair, patch)).or_insert_with(|| {
-            rows.push(Row {
-                pair: c.pair,
-                patch,
-                normal: c.normal,
-                bound: 0.,
-                impulse: V::zeros(),
-                mu: m,
-            });
-            rows.len() - 1
-        });
+        // Prototype (LEGOPHYS_ROLLING_PLANE_MERGE=1): one row per distinct
+        // contact PLANE of the pair (normals within ~10 deg share a row),
+        // instead of one per patch.
+        let found = if plane_merge {
+            by_pair.get(&c.pair).and_then(|ks| ks.iter().copied().find(|&k| rows[k].normal.dot(&c.normal) > 0.985))
+        } else {
+            None
+        };
+        let k = match found {
+            Some(k) => k,
+            None => *index.entry((c.pair, if plane_merge { u32::MAX - 1 - by_pair.get(&c.pair).map_or(0, |v| v.len()) as u32 } else { patch })).or_insert_with(|| {
+                rows.push(Row {
+                    pair: c.pair,
+                    patch,
+                    normal: c.normal,
+                    bound: 0.,
+                    impulse: V::zeros(),
+                    mu: m,
+                });
+                by_pair.entry(c.pair).or_default().push(rows.len() - 1);
+                rows.len() - 1
+            }),
+        };
         rows[k].bound += load * m;
         row_of.push(k as u32);
     }
