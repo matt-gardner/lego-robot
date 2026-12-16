@@ -1392,7 +1392,12 @@ fn pinch_rows(contacts: &[Contact], gaps: &[f64]) -> Vec<bool> {
 
 fn unified_fade() -> f64 {
     static S: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *S.get_or_init(|| std::env::var("LEGOPHYS_UNIFIED_FADE").ok().and_then(|s| s.parse().ok()).filter(|&f: &f64| f > 0.).unwrap_or(0.01))
+    *S.get_or_init(|| match std::env::var("LEGOPHYS_UNIFIED_FADE").ok().as_deref() {
+        Some("cut") => -1.,
+        Some("skin") => -2.,
+        Some("skincut") => -3.,
+        v => v.and_then(|s| s.parse().ok()).filter(|&f: &f64| f > 0.).unwrap_or(0.01),
+    })
 }
 
 fn pinch_on() -> bool {
@@ -1884,7 +1889,12 @@ fn advance_scene(
                     // bodies (dist = info.dist + (p1 - p2).n at current poses).
                     let moved = (disp[b] + (rot[b] * c.arms[1] - c.arms[1])) - (disp[a] + (rot[a] * c.arms[0] - c.arms[0]));
                     let gap = g0 + c.normal.dot(&moved);
-                    c.bias = if gap > 0.005 || (gap > 0. && crate::unified_row()) {
+                    c.bias = if unified_fade() <= -2. {
+                        // LEGOPHYS_UNIFIED_FADE=skin: continuous allowance
+                        // measured from the 5 um contact skin (0 inside it,
+                        // so the old law below 5 um; gap/h - skin/h beyond).
+                        (gap - 0.005).max(0.) / h
+                    } else if gap > 0.005 || (gap > 0. && crate::unified_row()) {
                         gap / h
                     } else if pinch[ci] {
                         // Pinch: Rapier's velocity-level depenetration bias on a
@@ -1902,7 +1912,18 @@ fn advance_scene(
                         // gap <= 0, zero at gap >= UNIFIED_FADE mm): no 5 um
                         // cliff, and no friction from far-ahead rows.
                         let fade = unified_fade();
-                        c.friction = base_friction[ci] * (1. - gap / fade).clamp(0., 1.);
+                        c.friction = if fade == -2. {
+                            base_friction[ci]
+                        } else if fade == -3. {
+                            // skincut: skin-offset bias, friction zero beyond the skin.
+                            if gap > 0.005 { 0. } else { base_friction[ci] }
+                        } else if fade < 0. {
+                            // LEGOPHYS_UNIFIED_FADE=cut: bias continuity only;
+                            // friction kept exactly as before (zero beyond 5 um).
+                            if gap > 0.005 { 0. } else { base_friction[ci] }
+                        } else {
+                            base_friction[ci] * (1. - gap / fade).clamp(0., 1.)
+                        };
                     }
                 }
                 let mut rolling = rolling_base.clone();
