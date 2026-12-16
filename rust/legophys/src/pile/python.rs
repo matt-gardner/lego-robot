@@ -621,6 +621,10 @@ impl World {
         )?;
         Ok(d)
     }
+    /// Diagnostic: drain per-sweep solver residual records (sweep, max squared update, worst row pair).
+    fn solver_curves(&self) -> Vec<(u32, f64, [usize; 2])> {
+        crate::narrow_profile::take_curves()
+    }
     /// Opt-in current-thread inner narrowphase counters; not snapshot/physical state.
     #[pyo3(signature=(reset=false))]
     fn narrow_profile<'py>(&self, py: Python<'py>, reset: bool) -> PyResult<Bound<'py, PyDict>> {
