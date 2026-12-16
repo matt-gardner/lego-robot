@@ -85,9 +85,13 @@ def main():
         w.configure_impulse_ledger(True)
     ticks0 = w.tick
     tw = time.time()
+    # Goals ramp linearly between consecutive IK waypoints over seg_ticks, so the closed gripper sweeps at
+    # --speed-mm-s. A goal step per waypoint made the servo jump each 5 mm at ~0.3 m/s and then stop.
+    q_prev = np.asarray(path[0], float)
     for q in path[1:] + [np.r_[robot.ik(w, "grasp", (end + [0, 0, .06]).tolist(), radial + math.pi / 2, seed=list(path[-1]))[0][:5], closed]]:
-        w.control(list(map(float, q)))
-        for _ in range(seg_ticks):
+        q = np.asarray(q, float)
+        for _j in range(seg_ticks):
+            w.control(list(map(float, q_prev + (q - q_prev) * ((_j + 1) / seg_ticks))))
             w.step(1)
             depth = max(depth, float(w.arm_depth()))
             v = np.asarray(w.velocities())[ids, :3]
@@ -127,6 +131,7 @@ def main():
             for i, p in zip(ids, P):
                 if not np.isfinite(p).all() or p[2] < TABLE_Z - .02 or np.abs(p[:2]).max() > .5:
                     lost.add(i)
+        q_prev = q
     push_ticks = w.tick - ticks0
     wall = time.time() - tw
     w.step(round(2. / w.dt))

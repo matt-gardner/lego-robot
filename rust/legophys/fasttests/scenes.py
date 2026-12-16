@@ -1229,6 +1229,47 @@ def _():
                   deepest_overlap_mm=max_overlap(w) * 1e3)
 
 
+@scene("push_pile_v4_0001_ramp_horizontal_speed_bound", ["arm", "push", "analytic", "slow"])
+def _():
+    """ANALYTIC push bound at a REAL 20 mm/s sweep. Same parts, settle, IK waypoints and segment lengths as
+    push_pile_v4_0001_horizontal_speed_bound. Only the goal timing differs: push_pile.py now ramps the joint
+    goal linearly between consecutive 5 mm waypoints over each 500-tick segment (fixture
+    push_pile_v4_0001_20mm_s_ramp.json, derived by ramp_push_fixture.py). The step-goal capture made the
+    servo jump each waypoint at ~0.3 m/s (link 4 contact point -0.31 m/s at t 4.52 s on 0.6.13 and later
+    builds) and then stop, so its 0.1 m/s bound was not a property of a 20 mm/s push. Gate as before: max
+    horizontal part speed after the settle <= 0.1 m/s (5x the sweep), sampled every 5 ticks. ~22 s."""
+    import legophys
+    fx = json.load(open(os.path.join(HERE, "fixtures", "push_pile_v4_0001_20mm_s_ramp.json")))
+    ramp = fx["ramp"]
+    w = legophys.World.from_compiled(fx["compiled"]["xml"], fx["compiled"]["description"])
+    ids = [w.add_catalog_part(json.dumps(p["manifest"]), p["xyz"], p["wxyz"]) - 1 for p in fx["parts"]]
+    vmax, who, when = 0.0, None, None
+    prev = None
+    for i, (g, ticks) in enumerate(fx["schedule"]):
+        g = np.asarray(g, float)
+        if i == 0:
+            w.control(list(map(float, g)))
+            w.step(ticks)
+            prev = g
+            continue
+        ramped = i >= ramp["from_segment"]
+        for k in range(1, ticks + 1):
+            if ramped and k <= ramp["ticks"]:
+                w.control(list(map(float, prev + (g - prev) * (k / ramp["ticks"]))))
+            elif k == 1 or (ramped and k == ramp["ticks"] + 1):
+                w.control(list(map(float, g)))
+            w.step(1)
+            if k % 5 == 0 or k == ticks:
+                v = np.asarray(w.velocities())[ids, :2]
+                s = np.linalg.norm(v, axis=1)
+                if s.max() > vmax:
+                    vmax, who, when = float(s.max()), fx["parts"][int(s.argmax())]["manifest"]["part_id"], round(w.time, 3)
+        prev = g
+    return result(vmax <= 0.1, vmax, 0.1, "m/s max horizontal part speed during a ramped 20 mm/s push (bound 5x sweep speed)",
+                  fastest=who, at_s=when, arm_depth_mm=float(w.arm_depth()) * 1e3,
+                  deepest_overlap_mm=max_overlap(w) * 1e3)
+
+
 @scene("stack_place_3003_on_3003", ["arm", "place", "stack"])
 def _():
     """STACK-PLACE (perf/arm helper's grasp_stress.py --stack --place-correct, servo-main 26aa49d: waypointed
