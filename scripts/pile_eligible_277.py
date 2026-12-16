@@ -230,6 +230,8 @@ def check(row):
             res['rejected_manifest'] = str(rej/f'{pid}.json')
     except Exception as e:
         res = {'part_id': pid, 'import': 'error', 'eligible': False, 'error': f'{type(e).__name__}: {e}'[:300]}
+        import traceback as _tb
+        res['traceback'] = _tb.format_exc()[-1200:]
         try:
             defects = audit(m)
             res['audit_defects'] = defects
