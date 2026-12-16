@@ -2086,6 +2086,51 @@ SCENES["triage_solver_s401_3846_kick_ensemble"] = (_kick_ensemble_s401, ("triage
 SCENES["s110_squeeze_warm_snapshot_kick_ensemble"] = (_kick_ensemble_s110, ("squeeze", "snapshot_warm", "ensemble", "slow", "release"))
 
 
+def _gen_end_kick_ensemble(attempt, n=20):
+    """v13 warm-only settle failures as a portable n=20 KICK ensemble (coordinator: s1074/s988 release question).
+    Rebuild cold from pile.json final poses + velocities + the v13 rim static boxes (no snapshot restore, so it is
+    like-for-like on every build), linear velocities += N(0, 1e-5 m/s) for runs k > 0 (run 0 exact), 2 s; metric =
+    worst per-body path length in the 2nd second (the generator's 'path' settle rule, limit 0.1 mm).
+    PASS iff median <= 0.1 and <= 50% of runs over."""
+    pj = json.load(open(os.path.join(attempt, "pile.json")))
+    pieces = os.path.join(os.path.dirname(attempt), "pieces")
+    mans = [json.load(open(os.path.join(pieces, p["part_id"] + ".json"))) for p in pj["plan"]]
+    boxes = [(g["pos"], g["half_size"], g.get("quat", [1.0, 0, 0, 0])) for g in pj.get("static_geometry", [])
+             if g.get("type") == "box"]
+    vals = []
+    for k in range(n):
+        sc = Scene()
+        for m, ps in zip(mans, pj["final_poses_xyzwxyz"]):
+            sc.add(m, ps[:3], ps[3:])
+        w = sc.build()
+        if boxes and not hasattr(w, "add_static_box"):
+            return {"passed": False, "skipped": True, "metric": float("nan"), "limit": 0.1, "unit": "SKIP",
+                    "details": {"note": "needs World.add_static_box (v13 rim)"}}
+        for c, h, q in boxes:
+            w.add_static_box(list(c), list(h), list(q))
+        V = np.asarray(pj["final_velocities"], float).copy()
+        if k:
+            V[:, :3] += np.random.default_rng(k).normal(0, 1e-5, (len(V), 3))
+        w.set_velocities(V.tolist())
+        P = [np.asarray(w.poses())[:, :3]]
+        for _ in range(1000):
+            w.step(1); P.append(np.asarray(w.poses())[:, :3])
+        st = np.linalg.norm(np.diff(np.array(P), axis=0), axis=2)
+        vals.append(float(st[500:].sum(0).max() * 1e3))
+    med = float(np.median(vals)); over = sum(v > 0.1 for v in vals)
+    return result(med <= 0.1 and over <= n // 2, med, 0.1, "mm median worst 2nd-second path over 20 kicks (cold)",
+                  over_limit=over, n=n, values=vals)
+
+
+_V13 = "/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v13-0612-list26"
+SCENES["v13_s1074_warmonly_kick_ensemble"] = (
+    lambda: _gen_end_kick_ensemble(f"{_V13}/batch_1070-1109/seed_01074/failed_attempt_s1074_0001"),
+    ("settle", "warm_only", "ensemble", "slow", "release"))
+SCENES["v13_s988_warmonly_kick_ensemble"] = (
+    lambda: _gen_end_kick_ensemble(f"{_V13}/batch_950-989/seed_00988/failed_attempt_s988_0001"),
+    ("settle", "warm_only", "ensemble", "slow", "release"))
+
+
 def _hard068_world(state):
     st = load_state(os.path.join(HERE, "states", state))
     sc = Scene()
