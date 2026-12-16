@@ -13,6 +13,9 @@ Configuration (environment; defaults reproduce the established rule byte-for-byt
                          (path criteria use poses sampled at 30 fps; catches chattering parts with small net motion)
   POST_ACCEPT_WORKERS    parallel piles (default 1). Each pile is an independent restored world, so per-pile results
                          do not depend on the worker count; results are collected in input order.
+  POST_ACCEPT_COLD=1     also run a COLD pass: rebuild the pile from pile.json (sha-checked manifests, final poses,
+                         zero velocity, same rim) and apply the same rule; a pile is rejected if either pass fails.
+                         Cold results go to <sidecar>-cold.json (off by default; defaults are unchanged).
 Non-default durations or enabled path criteria use their own sidecar name; existing sidecars are never overwritten.
 usage: post_accept_gate.py RUN_DIR"""
 import hashlib
@@ -32,6 +35,7 @@ PATH_M = float(os.environ["POST_ACCEPT_PATH_MM"]) * 1e-3 if os.environ.get("POST
 ROT_RAD = float(os.environ["POST_ACCEPT_ROT_RAD"]) if os.environ.get("POST_ACCEPT_ROT_RAD") else None
 WORKERS = int(os.environ.get("POST_ACCEPT_WORKERS", 1))
 USE_PATH = PATH_M is not None or ROT_RAD is not None
+COLD = os.environ.get("POST_ACCEPT_COLD") == "1"
 FPS, WINDOW_S = 30, 1.
 native = hashlib.sha256(Path(legophys._native.__file__).read_bytes()).hexdigest()
 gate_name = (f"post_accept_gate.py: {SECONDS:g} s continuation from end snapshot, reject max net > {REJECT_M * 1e3:g} mm, "
@@ -40,6 +44,8 @@ if USE_PATH:
     parts = ([f"translation path > {PATH_M * 1e3:g} mm"] if PATH_M is not None else []) + \
             ([f"rotation path > {ROT_RAD:g} rad"] if ROT_RAD is not None else [])
     gate_name += f"; reject {' or '.join(parts)} in any sliding {WINDOW_S:g} s window ({FPS} fps poses)"
+if COLD:
+    gate_name += "; + cold rebuild pass (pile.json poses, zero velocity, same rim) with the same rule; reject if either pass fails"
 
 
 def sidecar_name():
@@ -66,21 +72,86 @@ def max_window(seg):
     return (c[k:] - c[:-k]).max(0)
 
 
-def measure(d):
+def check_build(d):
     p = json.loads((d / "pile.json").read_text())
     if p["engine"]["native_sha256"] != native:
         raise RuntimeError(f"{d}: written by {p['engine']['native_sha256'][:12]}, running {native[:12]} (same build required)")
-    g = d / sidecar_name()
+    return p
+
+
+def cached(g):
     if g.exists():
         r = json.loads(g.read_text())
         if r.get("native_sha256") == native and r.get("seconds") == SECONDS:
             return decide(r)
         raise RuntimeError(f"{g}: existing sidecar for another build/duration; refusing to overwrite")
+    return None
+
+
+def measure(d):
+    """WARM pass: continue the saved end world (velocities and solver state included)."""
+    p = check_build(d)
+    g = d / sidecar_name()
+    r = cached(g)
+    if r is not None:
+        return r
     w = legophys.World.restore((d / "world.snapshot").read_bytes())
+    r = continue_and_measure(w, p)
+    r.pop("_initial_pose_err_m")  # warm sidecar keeps its established schema
+    g.write_text(json.dumps(r, indent=1))
+    return r
+
+
+def cold_sidecar_name():
+    return sidecar_name()[:-len(".json")] + "-cold.json"
+
+
+def cold_world(p):
+    """Rebuild from pile.json: plan manifests (sha-checked), final poses, zero velocity, same rim boxes."""
+    lst = json.loads(Path(p["pile_eligible_list"]["path"]).read_text())
+    manifest = {i["part_id"]: i["manifest"] for i in lst["parts"]}
+    texts, w = {}, None
+    for pl, ps in zip(p["plan"], p["final_poses_xyzwxyz"]):
+        pid = pl["part_id"]
+        if pid not in texts:
+            b = Path(manifest[pid]).read_bytes()
+            if hashlib.sha256(b).hexdigest() != pl["manifest_sha256"]:
+                raise RuntimeError(f"manifest hash mismatch for {pid}")
+            texts[pid] = b.decode()
+        xyz, q = [float(v) for v in ps[:3]], [float(v) for v in ps[3:]]
+        if w is None:
+            w = legophys.World.from_catalog_part(texts[pid], xyz=xyz, wxyz=q)
+            for c, h in ((p.get("scene") or {}).get("rim") or {}).get("boxes", []):
+                w.add_static_box([float(v) for v in c], [float(v) for v in h], [1., 0., 0., 0.])
+        else:
+            w.add_catalog_part(texts[pid], xyz, q)
+    return w
+
+
+def measure_cold(d):
+    """COLD pass: what an RL reset that rebuilds the pile from pile.json would see."""
+    p = check_build(d)
+    g = d / cold_sidecar_name()
+    r = cached(g)
+    if r is not None:
+        return r
+    w = cold_world(p)
+    r = continue_and_measure(w, p)
+    r.update(cold_rebuild=True, cold_rebuild_pose_err_m=r.pop("_initial_pose_err_m"))
+    g.write_text(json.dumps(r, indent=1))
+    return r
+
+
+def measure_both(d):
+    return measure(d), (measure_cold(d) if COLD else None)
+
+
+def continue_and_measure(w, p):
     total = round(SECONDS / w.dt)
     legacy = set(range(10, round(SECONDS / w.dt / 10) * 10 + 1, 10))  # established 10-tick net/path sampling
     frames = {round(k / FPS / w.dt) for k in range(1, int(SECONDS * FPS) + 1)} if USE_PATH else set()
     P0 = np.asarray(w.poses())
+    init_err = float(np.abs(P0[:, :3] - np.asarray(p["final_poses_xyzwxyz"])[:, :3]).max())
     x0 = P0[:, :3]; prev = x0; path = np.zeros(len(x0))
     fx, fq = [P0[:, :3]], [P0[:, 3:]]
     t = 0
@@ -112,7 +183,7 @@ def measure(d):
                  window_movers=[[p["plan"][j]["part_id"], round(float(wp[j] * 1e3), 3), round(float(wr[j]), 4)]
                                 for j in np.argsort(-wp)[:20]])
     decide(r)
-    g.write_text(json.dumps(r, indent=1))
+    r["_initial_pose_err_m"] = init_err
     return r
 
 
@@ -128,19 +199,32 @@ def main():
     if WORKERS > 1:
         import multiprocessing as mp
         pool = mp.get_context("fork").Pool(WORKERS)
-        results = pool.imap(measure, dirs)  # ordered: same output order as the serial path
+        results = pool.imap(measure_both, dirs)  # ordered: same output order as the serial path
     else:
-        pool, results = None, map(measure, dirs)
+        pool, results = None, map(measure_both, dirs)
     keep, rej = [], []
     try:
-        for e, r in zip(A["accepted"], results):
+        for e, (r, c) in zip(A["accepted"], results):
             e = dict(e, post_accept_max_net_mm=r["max_net_mm"], post_accept_max_path_mm=r["max_path_mm"],
                      post_accept_worst_part=r["worst_part"], not_fully_at_rest=r["not_fully_at_rest"])
             if USE_PATH:
                 e.update(post_accept_max_window_path_mm=r["max_window_path_mm"], post_accept_max_window_rot_rad=r["max_window_rot_rad"],
                          post_accept_rejected_path=r["rejected_path"], post_accept_rejected_rot=r["rejected_rot"])
-            (rej if r["rejected"] else keep).append(e)
-            print(json.dumps({"pile": e["pile"], "max_net_mm": round(r["max_net_mm"], 4), "rejected": r["rejected"]}), flush=True)
+            rejected = r["rejected"]
+            if c is not None:
+                e.update(post_accept_rejected_warm=r["rejected"], post_accept_rejected_cold=c["rejected"],
+                         post_accept_cold_max_net_mm=c["max_net_mm"], post_accept_cold_worst_part=c["worst_part"],
+                         post_accept_cold_not_fully_at_rest=c["not_fully_at_rest"])
+                if USE_PATH:
+                    e.update(post_accept_cold_max_window_path_mm=c["max_window_path_mm"],
+                             post_accept_cold_max_window_rot_rad=c["max_window_rot_rad"],
+                             post_accept_cold_rejected_path=c["rejected_path"], post_accept_cold_rejected_rot=c["rejected_rot"])
+                rejected = rejected or c["rejected"]
+            (rej if rejected else keep).append(e)
+            line = {"pile": e["pile"], "max_net_mm": round(r["max_net_mm"], 4), "rejected": rejected}
+            if c is not None:
+                line.update(cold_max_net_mm=round(c["max_net_mm"], 4), rejected_warm=r["rejected"], rejected_cold=c["rejected"])
+            print(json.dumps(line), flush=True)
     except RuntimeError as err:
         sys.exit(str(err))
     finally:
