@@ -18,6 +18,12 @@ pub(crate) fn enabled() -> bool {
     *S.get_or_init(|| std::env::var("LEGOPHYS_BLOCK_QP").ok().as_deref() == Some("1"))
 }
 
+/// LEGOPHYS_BLOCK_QP_COLD=1 disables the warm-started passive set.
+fn warm_on() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var_os("LEGOPHYS_BLOCK_QP_COLD").is_none())
+}
+
 #[derive(Default)]
 struct Stats {
     solves: u64,
@@ -27,30 +33,54 @@ struct Stats {
     capped_skipped: u64,
     infeasible: u64,
     nonfinite: u64,
+    nnls_s: f64,
+    total_s: f64,
 }
 thread_local! { static STATS: std::cell::RefCell<Stats> = std::cell::RefCell::new(Stats::default()); }
 
 /// Totals line for LEGOPHYS_BLOCK_STATS (printed every 1000 solves and by callers).
 fn report(s: &Stats) {
     eprintln!(
-        "BLOCKQPSTATS solves {} mean_iters {:.2} max_iters {} capped_applied {} capped_skipped {} infeasible {} nonfinite {}",
-        s.solves, s.iters as f64 / s.solves.max(1) as f64, s.max_iters, s.capped_applied, s.capped_skipped, s.infeasible, s.nonfinite
+        "BLOCKQPSTATS solves {} mean_iters {:.2} max_iters {} capped_applied {} capped_skipped {} infeasible {} nonfinite {} nnls_s {:.3} total_s {:.3}",
+        s.solves, s.iters as f64 / s.solves.max(1) as f64, s.max_iters, s.capped_applied, s.capped_skipped, s.infeasible, s.nonfinite, s.nnls_s, s.total_s
     );
 }
 
 /// Lawson-Hanson NNLS: min |E z - f|, z >= 0 (E is r x m with small r).
 /// Returns (z, hit_cap). Each inner step counts one iteration.
-fn nnls(e: &DMatrix<f64>, f: &DVector<f64>, cap: usize, iters: &mut usize) -> (DVector<f64>, bool) {
+fn nnls(e: &DMatrix<f64>, f: &DVector<f64>, cap: usize, iters: &mut usize, warm: &[usize]) -> (DVector<f64>, bool) {
     let m = e.ncols();
     let mut z = DVector::<f64>::zeros(m);
     let mut passive = vec![false; m];
     let tol = 1e-12 * e.amax().max(1e-300) * (m as f64);
+    // Normal equations on the passive set from the precomputed Gram E^T E
+    // (|P| <= 6k+1, small); SVD fallback when the Cholesky factor fails.
+    let gram = e.transpose() * e;
+    let etf = e.transpose() * f;
     let ls = |p: &[usize]| -> Option<DVector<f64>> {
+        let gp = DMatrix::<f64>::from_fn(p.len(), p.len(), |r, c| gram[(p[r], p[c])]);
+        let rhs = DVector::<f64>::from_fn(p.len(), |r, _| etf[p[r]]);
+        if let Some(ch) = gp.cholesky() {
+            return Some(ch.solve(&rhs));
+        }
         let ep = DMatrix::<f64>::from_fn(e.nrows(), p.len(), |r, c| e[(r, p[c])]);
         ep.svd(true, true).solve(f, 1e-14).ok()
     };
+    // Warm start from the previous support when its LS solution is strictly
+    // positive (a valid Lawson-Hanson state); otherwise start cold.
+    if !warm.is_empty() {
+        *iters += 1;
+        if let Some(s) = ls(warm) {
+            if (0..warm.len()).all(|c| s[c] > 0.) {
+                for (c, &i) in warm.iter().enumerate() {
+                    z[i] = s[c];
+                    passive[i] = true;
+                }
+            }
+        }
+    }
     loop {
-        let w = e.transpose() * (f - e * &z);
+        let w = &etf - &gram * &z;
         let mut best: Option<(usize, f64)> = None;
         for j in 0..m {
             if !passive[j] && w[j] > tol && best.is_none_or(|(_, v)| w[j] > v) {
@@ -94,6 +124,7 @@ pub(crate) fn solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], stats: 
     if n == 0 {
         return;
     }
+    let t_start = std::time::Instant::now();
     let mut bodies: Vec<usize> = Vec::new();
     for &i in rows {
         for &k in &all[i].pair {
@@ -145,7 +176,15 @@ pub(crate) fn solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], stats: 
     f[dim] = 1.;
     let mut iters = 0;
     let cap = 3 * (dim + 1);
-    let (z, capped) = nnls(&e, &f, cap, &mut iters);
+    let mut warm: Vec<usize> = (0..n).filter(|&i| lam0[i] > 0.).collect();
+    if warm.len() > dim + 1 {
+        warm.sort_by(|&x, &y| lam0[y].partial_cmp(&lam0[x]).unwrap_or(std::cmp::Ordering::Equal));
+        warm.truncate(dim + 1);
+        warm.sort_unstable();
+    }
+    let t_nnls = std::time::Instant::now();
+    let (z, capped) = nnls(&e, &f, cap, &mut iters, if warm_on() { &warm } else { &[] });
+    let t_nnls = t_nnls.elapsed().as_secs_f64();
     let denom = 1. - h.dot(&z);
     let lam = &z / denom;
     let ok_denom = denom.is_finite() && denom > 1e-12;
@@ -163,6 +202,8 @@ pub(crate) fn solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], stats: 
     STATS.with(|s| {
         let mut s = s.borrow_mut();
         s.solves += 1;
+        s.nnls_s += t_nnls;
+        s.total_s += t_start.elapsed().as_secs_f64();
         s.iters += iters as u64;
         s.max_iters = s.max_iters.max(iters as u64);
         if !ok_denom {
