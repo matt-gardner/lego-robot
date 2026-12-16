@@ -17,8 +17,8 @@ for f in files:
             if p not in TXT: TXT[p] = open(find(p)).read(); MAN[p] = json.loads(TXT[p])
         ma, mb = MAN[r["A"]], MAN[r["B"]]
         probe = legophys.World.from_catalog_part(TXT[r["B"]], xyz=[0, 0, 0.5], wxyz=[1, 0, 0, 0])
-        lo = np.array(probe.body_mass_properties()[0]["collision_bounds_m"][0])
-        dz = -(0.5 + lo[2]) + 1e-5
+        lo = np.array(probe.body_mass_properties()[0]["collision_bounds_m"][0]); tc, th, _ = probe.table_extents()
+        dz = (tc[2] + th[2]) - lo[2] - 0.5 + 1e-5
         xa = (np.array(r["xyz"]) + [0, 0, dz]).tolist(); xb = [0, 0, 0.5 + dz]
         w = legophys.World.from_catalog_part(TXT[r["A"]], xyz=xa, wxyz=r["wxyz"])
         w.add_catalog_part(TXT[r["B"]], xb, [1, 0, 0, 0])
