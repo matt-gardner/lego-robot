@@ -38,6 +38,10 @@ pub struct Arm {
     pads: [(Pose, SharedShape); 2],
     kp: f64,
     kv: f64,
+    /// Passive joint damping (Nm s/rad), already included in `kv` (legacy
+    /// clamped explicit PD). Used separately only by LEGOPHYS_SERVO_IMPLICIT.
+    /// (Adds a field: snapshots of arm worlds from older builds no longer restore.)
+    damping: f64,
     torque: f64,
     armature: f64,
     frictionloss: f64,
@@ -86,6 +90,7 @@ impl Arm {
             }),
             kp: values::<1>(motor, "kp")[0],
             kv: values::<1>(motor, "kv")[0] + values::<1>(joint, "damping")[0],
+            damping: values::<1>(joint, "damping")[0],
             torque: values::<2>(motor, "forcerange")[1],
             armature: values::<1>(joint, "armature")[0],
             frictionloss,
