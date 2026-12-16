@@ -1397,6 +1397,13 @@ fn erp_params() -> (f64, f64, f64) {
     })
 }
 
+/// DIAG: LEGOPHYS_DIAG_SUBSTEP_TRACE=body prints that body's rows and
+/// velocity after every substep solve (energy audits).
+fn substep_trace_body() -> Option<usize> {
+    static S: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_DIAG_SUBSTEP_TRACE").ok().and_then(|s| s.parse().ok()))
+}
+
 /// DIAG (variant B): LEGOPHYS_PROJ_GROW="grow,hard" (mm): project a pair only
 /// when its deepest overlap grew by more than `grow` since the last tick or
 /// exceeds `hard`. Unset = always project (unchanged).
@@ -1481,6 +1488,7 @@ fn advance_scene(
             let pair = cache.entry((a, b)).or_default();
             let reach = sweep[a] + sweep[b];
             let prediction = if reach > 0.02 { reach } else { 0.02 };
+            crate::face_clip::TAG.with(|t| t.set((a, b)));
             pair.update_with(
                 shape_at(a),
                 shape_at(b),
@@ -1962,6 +1970,19 @@ fn advance_scene(
                 }
                 for (t, c) in total.iter_mut().zip(&contacts) {
                     *t += c.impulse;
+                }
+                if let Some(tb) = substep_trace_body() {
+                    if tb < n {
+                        for (c, g0) in contacts.iter().zip(&gaps) {
+                            if c.pair.contains(&tb) {
+                                eprintln!(
+                                    "SUBTRACE s {s} pair {:?} gap0 {:.5} bias {:.3} n {:?} arm_b {:?} imp {:?}",
+                                    c.pair, g0, c.bias, c.normal.as_slice(), c.arms[if c.pair[1] == tb { 1 } else { 0 }].as_slice(), c.impulse.as_slice()
+                                );
+                            }
+                        }
+                        eprintln!("SUBTRACE s {s} body {tb} v {:?} w {:?}", bodies[tb].velocity.as_slice(), bodies[tb].spin.as_slice());
+                    }
                 }
             }
             for (c, t) in contacts.iter_mut().zip(total) {

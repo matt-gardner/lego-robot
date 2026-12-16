@@ -25,6 +25,11 @@ use rapier3d::parry::shape::{PackedFeatureId, PolygonalFeature, PolygonalFeature
 
 type V = rapier3d::na::Vector3<f64>;
 
+thread_local! {
+    /// Diagnostic only: body pair being refined (for LEGOPHYS_DIAG_FACE_CLIP_LOG).
+    pub(crate) static TAG: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
 /// Support face polygon of a leaf for `dir` (leaf frame), in boundary order,
 /// with its outward normal. Full face for hulls; parry's feature otherwise.
 fn face(shape: &dyn Shape, dir: &Vector3<f32>) -> Option<(Vec<Point3<f32>>, Vector3<f32>, bool)> {
@@ -193,34 +198,49 @@ pub(crate) fn refine(
             .flat_map(|o| o.points.iter())
             .collect();
         let mut points = Vec::with_capacity(pts.len());
+        let mut p1s = Vec::with_capacity(pts.len());
         for (k, (p, d)) in pts.into_iter().enumerate() {
             // Contact on each leaf: the incident point and its projection on
             // the reference plane; dist along n1 (negative = penetration).
             let on_ref = p - rn * d;
             let (p1, p2) = if ref1 { (on_ref, p) } else { (p, on_ref) };
-            let data = prev
-                .iter()
-                .filter(|o| (o.local_p1 - p1).norm() < 0.2)
-                .min_by(|a, b| (a.local_p1 - p1).norm().total_cmp(&(b.local_p1 - p1).norm()))
-                .map(|o| o.data)
-                .unwrap_or_else(V::zeros);
+            p1s.push(p1);
             points.push(TrackedContact {
                 local_p1: p1,
                 local_p2: pos12.inverse_transform_point(&p2),
                 dist: d,
                 fid1: PackedFeatureId::face(1000 + k as u32),
                 fid2: PackedFeatureId::face(1000 + k as u32),
-                data,
+                data: V::zeros(),
             });
+        }
+        // Warm starts: each previous point's impulse goes to exactly one new
+        // point (its nearest within 0.2 mm), so the pair's total warm load is
+        // conserved; copying it to every nearby new point multiplied it
+        // (s110 warm snapshot: 0.016 -> 0.095 m/s first-tick kick).
+        for o in &prev {
+            if let Some((j, dist)) = p1s
+                .iter()
+                .enumerate()
+                .map(|(j, q)| (j, (o.local_p1 - q).norm()))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+            {
+                if dist < 0.2 {
+                    points[j].data += o.data;
+                }
+            }
         }
         let n = if ref1 { rn } else { -rn };
         if std::env::var_os("LEGOPHYS_DIAG_FACE_CLIP_LOG").is_some() {
             eprintln!(
-                "FACE_CLIP sub ({}, {}) ref1 {} parry {} pts min dist {:.4} -> {} pts min dist {:.4}; n1 {:?} -> {:?}",
+                "FACE_CLIP pair {:?} sub ({}, {}) ref1 {} parry {} pts min dist {:.4} -> {} pts min dist {:.4}; n1 {:?} -> {:?}; warm parry {:.3e} -> {:.3e}",
+                TAG.with(|t| t.get()),
                 m.subshape1, m.subshape2, ref1, m.points.len(),
                 m.points.iter().map(|p| p.dist).fold(f32::INFINITY, f32::min),
                 points.len(), points.iter().map(|p| p.dist).fold(f32::INFINITY, f32::min),
-                m.local_n1.as_slice(), n.as_slice()
+                m.local_n1.as_slice(), n.as_slice(),
+                m.points.iter().map(|p| p.data.norm()).sum::<f64>(),
+                points.iter().map(|p| p.data.norm()).sum::<f64>()
             );
         }
         m.local_n1 = n;
