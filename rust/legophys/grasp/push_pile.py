@@ -1,0 +1,101 @@
+"""Arm pushes through a settled catalog pile (ENGINE PROBE). Native robot file + native IK; no MuJoCo.
+
+    LEGOPHYS_SERVO_IMPLICIT=1 PYTHONPATH=src python rust/legophys/grasp/push_pile.py PILE_DIR [--speed-mm-s 50] [--height-mm 8] [--out f.json]
+
+The pile (pile.json final poses, pieces/ manifests) is translated to PILE_OFFSET in front of the arm and held
+1 s (settle drift recorded). The closed gripper then sweeps a straight line through the pile centre at
+--height-mm above the table (joint-space ramp between IK waypoints every 5 mm), then retracts upward.
+Reports: max arm penetration, max part speed, max part kinetic energy, parts lost (non-finite, below table,
+off table), deepest pile overlap at the end, wall time per tick.
+"""
+import argparse, json, math, sys, time
+from pathlib import Path
+
+import numpy as np
+
+REPO = Path(__file__).resolve().parents[3]
+sys.path[:0] = [str(REPO / "src")]
+from legophys import robot_file  # noqa: E402
+
+ROBOT = REPO / "rust/legophys/robot/so101.legophys-robot.json"
+PILE_OFFSET = np.array([.23, .01, 0.])
+TABLE_Z = -.003
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("pile", type=Path)
+    ap.add_argument("--speed-mm-s", type=float, default=50.)
+    ap.add_argument("--height-mm", type=float, default=8.)
+    ap.add_argument("--max-parts", type=int, default=40)
+    ap.add_argument("--out")
+    a = ap.parse_args()
+    pile = json.loads((a.pile / "pile.json").read_text())
+    pieces = a.pile.parent / "pieces"
+    w, robot = robot_file.load(ROBOT)
+    ids, masses = [], []
+    for row, pose in list(zip(pile["plan"], pile["final_poses_xyzwxyz"]))[:a.max_parts]:
+        text = (pieces / f"{row['part_id']}.json").read_text()
+        ids.append(w.add_catalog_part(text, (np.asarray(pose[:3]) + PILE_OFFSET).tolist(), pose[3:]) - 1)
+    masses = np.array([p["mass_kg"] for p in w.body_mass_properties()])[ids] if hasattr(w, "body_mass_properties") else None
+    q0 = np.asarray(w.joints())
+    w.control(q0.tolist())
+    p0 = np.asarray(w.poses())[ids, :3]
+    t0 = time.time()
+    w.step(round(1. / w.dt))
+    settle_drift = float(np.linalg.norm(np.asarray(w.poses())[ids, :3] - p0, axis=1).max())
+    P = np.asarray(w.poses())[ids, :3]
+    c = P.mean(0)
+    half = float(np.abs(P[:, :2] - c[:2]).max()) + .03
+    z = TABLE_Z + a.height_mm * 1e-3 + .0024
+    radial = math.atan2(c[1], c[0])
+    perp = np.array([-math.sin(radial), math.cos(radial), 0.])
+    start, end = c + perp * half, c - perp * half
+    start[2] = end[2] = z
+    closed = w.arm_limits()[5][0]
+    seed = np.r_[q0[:5], closed]
+    path = []
+    for k in range(int(np.linalg.norm(end - start) / .005) + 1):
+        p = start + (end - start) * k / max(1, int(np.linalg.norm(end - start) / .005))
+        q, err, _, ok = robot.ik(w, "grasp", p.tolist(), radial + math.pi / 2, seed=list(seed))
+        if not ok:
+            print(json.dumps({"status": "ik_unreachable", "at": p.tolist(), "err_m": err}))
+            return
+        seed = np.r_[q[:5], closed]
+        path.append(seed.copy())
+    above = robot.ik(w, "grasp", (start + [0, 0, .06]).tolist(), radial + math.pi / 2, seed=list(path[0]))[0]
+    w.control(list(np.r_[above[:5], closed]))
+    w.step(round(1.5 / w.dt))
+    w.control(list(map(float, path[0])))
+    w.step(round(1. / w.dt))
+    seg_ticks = max(1, round(.005 / (a.speed_mm_s * 1e-3) / w.dt))
+    depth, vmax, lost = 0., 0., set()
+    ticks0 = w.tick
+    tw = time.time()
+    for q in path[1:] + [np.r_[robot.ik(w, "grasp", (end + [0, 0, .06]).tolist(), radial + math.pi / 2, seed=list(path[-1]))[0][:5], closed]]:
+        w.control(list(map(float, q)))
+        for _ in range(seg_ticks):
+            w.step(1)
+            depth = max(depth, float(w.arm_depth()))
+            v = np.asarray(w.velocities())[ids, :3]
+            vmax = max(vmax, float(np.linalg.norm(v, axis=1).max()))
+            P = np.asarray(w.poses())[ids]
+            for i, p in zip(ids, P):
+                if not np.isfinite(p).all() or p[2] < TABLE_Z - .02 or np.abs(p[:2]).max() > .5:
+                    lost.add(i)
+    push_ticks = w.tick - ticks0
+    wall = time.time() - tw
+    w.step(round(2. / w.dt))
+    deepest = max([-g for _, _, g in w.current_contacts()], default=0.) * 1e3
+    rep = {"record_kind": "ENGINE_PROBE_NOT_DEMONSTRATION", "pile": str(a.pile), "parts": len(ids),
+           "speed_mm_s": a.speed_mm_s, "height_mm": a.height_mm, "robot_file_sha256": robot.sha256,
+           "settle_drift_mm": settle_drift * 1e3, "arm_depth_max_mm": depth * 1e3, "part_speed_max_m_s": vmax,
+           "parts_lost": sorted(lost), "final_deepest_overlap_mm": deepest,
+           "push_ticks": push_ticks, "ms_per_tick_push": wall / max(1, push_ticks) * 1e3, "wall_total_s": time.time() - t0}
+    print(json.dumps(rep, indent=1))
+    if a.out:
+        Path(a.out).write_text(json.dumps(rep, indent=1))
+
+
+if __name__ == "__main__":
+    main()
