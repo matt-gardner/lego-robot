@@ -256,14 +256,29 @@ fn block_max() -> usize {
 /// are held fixed during it and re-solved by the following PGS sweeps.
 /// Delassus W_ij = s_i s_j n_i . (m^-1 n_j + (I^-1 (r_j x n_j)) x r_i) summed
 /// over the bodies the two rows share (s = -1 on pair[0], +1 on pair[1]).
-fn block_normal_solve(b: &mut [Body], all: &mut [Contact], rows: &[usize]) {
+/// Per-solve_with cache: W depends only on normals, arms and inverse
+/// mass/inertia, all constant within one solve_with call, so W and the LU of
+/// any active subsystem are bitwise the same on every invocation.
+pub(crate) type BlockCache = std::collections::HashMap<
+    Vec<usize>,
+    (rapier3d::na::DMatrix<f64>, Vec<(Vec<usize>, rapier3d::na::LU<f64, rapier3d::na::Dyn, rapier3d::na::Dyn>)>),
+>;
+fn block_stats() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var_os("LEGOPHYS_BLOCK_STATS").is_some())
+}
+fn block_normal_solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], cache: &mut BlockCache) {
     use rapier3d::na::{DMatrix, DVector};
     let n = rows.len();
     if n == 0 {
         return;
     }
+    let stats = block_stats();
+    let t_all = std::time::Instant::now();
+    let (mut t_lu, mut t_cg, mut factorisations) = (0f64, 0f64, 0usize);
     let contacts: Vec<Contact> = rows.iter().map(|&i| all[i].clone()).collect();
     let rel = |b: &[Body], c: &Contact| c.normal.dot(&(b[c.pair[1]].speed(c.arms[1]) - b[c.pair[0]].speed(c.arms[0])));
+    let entry = cache.entry(rows.to_vec()).or_insert_with(|| {
     let mut w = DMatrix::<f64>::zeros(n, n);
     for i in 0..n {
         for j in 0..n {
@@ -282,6 +297,11 @@ fn block_normal_solve(b: &mut [Body], all: &mut [Contact], rows: &[usize]) {
             w[(i, j)] = v;
         }
     }
+    (w, Vec::new())
+    });
+    let (w, lus) = (&entry.0, &mut entry.1);
+    let t_w = t_all.elapsed().as_secs_f64();
+    let nnz = w.iter().filter(|x| **x != 0.).count();
     let lam0: Vec<f64> = contacts.iter().map(|c| c.normal.dot(&c.impulse)).collect();
     // Target: u_i + bias_i >= 0 with lambda_i >= 0, complementary.
     let u: Vec<f64> = contacts.iter().map(|c| rel(b, c) + c.bias).collect();
@@ -303,9 +323,21 @@ fn block_normal_solve(b: &mut [Body], all: &mut [Contact], rows: &[usize]) {
             r[p] = -u[i];
         }
         let x = if m <= block_max() {
-            let Some(x) = a.clone().lu().solve(&r) else { return };
+            let t0 = std::time::Instant::now();
+            let pos = lus.iter().position(|(k, _)| *k == idx);
+            let pos = match pos {
+                Some(p) => p,
+                None => {
+                    lus.push((idx.clone(), a.clone().lu()));
+                    factorisations += 1;
+                    lus.len() - 1
+                }
+            };
+            let Some(x) = lus[pos].1.solve(&r) else { return };
+            t_lu += t0.elapsed().as_secs_f64();
             x
         } else {
+            let t0 = std::time::Instant::now();
             // Oversized block: Jacobi-preconditioned conjugate gradient on the
             // (symmetric, PSD + eps diag) active-set system.
             let dinv: Vec<f64> = (0..m).map(|p| 1. / a[(p, p)].max(1e-300)).collect();
@@ -329,9 +361,10 @@ fn block_normal_solve(b: &mut [Body], all: &mut [Contact], rows: &[usize]) {
                 it += 1;
             }
             let rr = res.dot(&res);
-            if std::env::var_os("LEGOPHYS_BLOCK_STATS").is_some() {
+            if block_stats() {
                 eprintln!("BLOCKCG {m} iters {it} rel_res {:.1e}", (rr / r.dot(&r).max(1e-300)).sqrt());
             }
+            t_cg += t0.elapsed().as_secs_f64();
             x
         };
         dl = vec![0.; n];
@@ -357,6 +390,10 @@ fn block_normal_solve(b: &mut [Body], all: &mut [Contact], rows: &[usize]) {
             all[rows[i]].apply(b, delta);
             all[rows[i]].impulse += delta;
         }
+    }
+    if stats {
+        eprintln!("BLOCKTIME n {n} nnz {nnz} w_s {t_w:.3e} lu_s {t_lu:.3e} cg_s {t_cg:.3e} factors {factorisations} total_s {:.3e}",
+                  t_all.elapsed().as_secs_f64());
     }
 }
 
@@ -432,6 +469,7 @@ fn solve_with(
     let cfm_rows = if cfm_rows.len() == count { cfm_rows } else { Vec::new() };
     // Squeeze-only CFM: with LEGOPHYS_CFM_SQUEEZE but no flagged rows, no CFM.
     let cfm = if squeeze_cfm() && !cfm_rows.iter().any(|&f| f) { 1. } else { cfm };
+    let mut bcache = BlockCache::new();
     for sweep in 0..outer {
         #[cfg(all(test, feature="python"))]
         stage::record(stage::Event::SweepBegin,||());
@@ -505,11 +543,11 @@ fn solve_with(
             }
             let islands = per_body;
             for rows in islands.values() {
-                if std::env::var_os("LEGOPHYS_BLOCK_STATS").is_some() {
+                if block_stats() {
                     eprintln!("BLOCKISLAND {} {}", rows.len(), if rows.len() <= block_max() { "direct" } else { "cg" });
                 }
                 {
-                    block_normal_solve(b, contacts, rows);
+                    block_normal_solve(b, contacts, rows, &mut bcache);
                 }
             }
         }
