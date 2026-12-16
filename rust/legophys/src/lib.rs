@@ -267,9 +267,15 @@ fn block_stats() -> bool {
     static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *S.get_or_init(|| std::env::var_os("LEGOPHYS_BLOCK_STATS").is_some())
 }
-fn block_woodbury_on() -> bool {
-    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *S.get_or_init(|| std::env::var_os("LEGOPHYS_BLOCK_WOODBURY").is_some_and(|v| v == "1"))
+/// 0 = off, 1 = every block (LEGOPHYS_BLOCK_WOODBURY=1), 2 = only blocks over
+/// the dense-LU cap, i.e. in place of CG (LEGOPHYS_BLOCK_WOODBURY=cg).
+fn block_woodbury_mode() -> u8 {
+    static S: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *S.get_or_init(|| match std::env::var("LEGOPHYS_BLOCK_WOODBURY").ok().as_deref() {
+        Some("1") => 1,
+        Some("cg") => 2,
+        _ => 0,
+    })
 }
 /// DIAG LEGOPHYS_BLOCK_WOODBURY=1: the same active-set normal block, solved
 /// through its low-rank structure. W = sum_b U_b K_b U_b^T over the distinct
@@ -419,7 +425,8 @@ fn block_normal_solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], cache
     if n == 0 {
         return;
     }
-    if block_woodbury_on() && block_woodbury(b, all, rows) {
+    let wb = block_woodbury_mode();
+    if (wb == 1 || (wb == 2 && n > block_max())) && block_woodbury(b, all, rows) {
         return;
     }
     let stats = block_stats();
