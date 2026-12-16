@@ -779,6 +779,7 @@ AUTHORITY_OVERRIDES = {
     "c80b4_s637_3497_u9386_overlap": "report-only: end-state wedge, Rapier also keeps it at 1.63 mm (formation variant gates)",
     "b700_s713_3187_tube_flip_creep": "rapier-held (Rapier Coulomb 0.169 mm)",
     "c80b4_s606_3068bpz2_creep": "rapier-held (Rapier Coulomb 0.11 mm)",
+    "b740_s758_u151_annular_dropout": "rapier-held (Rapier Coulomb 0.16 mm)",
     "c80b4_s614_6565_creep": "rapier-held (Rapier Coulomb 0.598 mm)",
     "v26_s536_2431pt6_tube_dropout_creep": "rapier-held (Rapier 0.03 mm)",
     "hard068_v22s225_1126pt0_formation": "GATE, invariant (overlap bound): wedge must not FORM (needs set_velocities)",
@@ -1495,6 +1496,12 @@ SCENES["b700_s713_3187_tube_flip_creep"] = (_v26_pile_scene(
     "normal) / B (projection)."), ("solver", "rapier", "creep", "tube", "slow"))
 
 
+SCENES["b740_s758_u151_annular_dropout"] = (_v26_pile_scene(
+    "b740_end_seed_00758.json", 31, "u151", 0.1,
+    "Production batch_740 seed 758 end state, SOLVER/producer. Whole pile cold: 0.6.9 moves u151 2.05 mm in the 2nd "
+    "second; Rapier Coulomb 0.16 mm (limit -> 0.32). contact_scan: load-bearing u151:annular_tube <-> 3009p01:cylinder "
+    "drops out on 68/500 ticks (and vs 3067ap02); no-projection diag only partly fixes it (0.18 mm). -> A."),
+    ("solver", "rapier", "creep", "tube", "slow"))
 SCENES["c80b4_s614_6565_creep"] = (_v26_pile_scene(
     "c80b4_end_seed_00614.json", 26, "6565", 0.1,
     "check80 4b480c1 seed 614 end state, SOLVER. Whole pile cold: 4b480c1 moves 6565 5.14 mm in the 2nd second; "
@@ -1601,6 +1608,38 @@ SCENES["s1003_3005pt4_stud_rock"][0].__doc__ = (
     "A's s1003 attempt: 3005pt4 balanced on its stud (rim 6.6 deg, exact single row verified), cold from pile.json "
     "final poses + velocities, 1000 ticks. Gate: KE+PE over 1-2 s <= E(0) + 0.01 uJ. A: +0.4 uJ/s on 267dafb; "
     "no-projection settles in 0.6 s. Projection-class -> B.")
+
+
+@scene("clip4_wall_cell_rests", ["round", "rest", "primitive282"])
+def _():
+    """#282 (ported from scenes_primitives.py on helper/catalog/legophys-prims-279-282 2cf34d92): one holed-wall cell
+    (annulus r 1.6 mm hole, clipped by 4 end_clip_planes to an 8 x 9.6 mm rectangle, 1.6 mm thick) lying flat on
+    the table: rests, no sink. Needs #282 end_clip_planes support (b466b41). B: clip4-face 1a7675b 1.4e-5 mm;
+    LEGOPHYS_NO_CLIP_FACE_WITNESSES=1 fails (2.27 mm, 41 deg, 5.46 mm overlap)."""
+    ro, ri, hl = 0.0065, 0.0016, 0.0008
+    clips = [{"normal": [1.0, 0, 0], "offset_m": 0.004}, {"normal": [-1.0, 0, 0], "offset_m": 0.004},
+             {"normal": [0, 1.0, 0], "offset_m": 0.0048}, {"normal": [0, -1.0, 0], "offset_m": 0.0048}]
+    vol = 0.008 * 0.0096 * 0.0016 - math.pi * ri * ri * 0.0016
+    m = ABS_DENSITY_ * vol
+    diag = (m * (0.0096 ** 2 + 0.0016 ** 2) / 12, m * (0.008 ** 2 + 0.0016 ** 2) / 12, m * (0.008 ** 2 + 0.0096 ** 2) / 12)
+    man = {"schema": "rust-catalog-part-v1", "schema_version": 1, "part_id": "wallcell",
+           "units": {"length": "m", "mass": "kg", "inertia": "kg*m^2"},
+           "frame": {"up": "+Z", "handedness": "right", "metres_per_ldu": 0.0004,
+                     "ldraw_to_body": [[1, 0, 0], [0, 0, 1], [0, -1, 0]]},
+           "inertial": {"mass_kg": m, "center_of_mass_m": [0, 0, 0], "principal_axes_wxyz": [1.0, 0, 0, 0],
+                        "diagonal_kg_m2": list(diag), "model": "analytic"},
+           "material": {"density_kg_m3": ABS_DENSITY_, "friction": 0.5, "measured": False},
+           "shapes": [{"kind": "annular_tube", "axis": "+Z", "pose": {"xyz": [0.0, 0, 0], "quat": [1.0, 0, 0, 0]},
+                       "outer_radius_m": ro, "inner_radius_m": ri, "half_length_m": hl, "end_clip_planes": clips}],
+           "provenance": {"fasttests": "wallcell"}}
+    sc = Scene()
+    sc.add(man, [0, 0, TABLE_Z + hl])
+    try:
+        w = sc.build()
+    except Exception as e:
+        return {"passed": False, "skipped": True, "metric": float("nan"), "limit": 0.05, "unit": "SKIP",
+                "details": {"note": "build failed (needs #282 end_clip_planes): " + repr(e)[:160]}}
+    return rest_check(sc, [0], seconds=3.0)
 
 
 @scene("s401_mid_cut_24299p01", ["solver", "extracted", "rapier", "triage"])

@@ -1,0 +1,25 @@
+batch batch_740-779
+40 attempts {('PASS',): 30, ('settled',): 7, ('settled', 'deepest_overlap_le_1mm'): 2, ('settled', 'no_part_below_table', 'on_table_region'): 1}
+== mid
+{'SETTLED': 5, 'SOLVER': 3, 'SOLVER_FRICTION': 1, 'PHYSICAL': 3}
+  seed_00778 38 30374 PHYSICAL L 193044.561 R 193043.334 RC 193043.334
+  seed_00767 24 3010p02 SOLVER L 3.631 R 0.028 RC 0.023
+  seed_00748 91 6213p05 SOLVER L 0.985 R 0.12 RC 0.074
+  seed_00745 113 2431pzb SOLVER_FRICTION L 0.517 R 0.112 RC 0.269
+  seed_00758 31 u151 SOLVER L 0.438 R 0.069 RC 0.01
+  seed_00753 73 3024px0 PHYSICAL L 0.436 R 0.754 RC 0.667
+  seed_00768 114 3710py0 PHYSICAL L 0.397 R 0.67 RC 0.494
+== end
+{'PHYSICAL': 6, 'SOLVER': 3, 'SETTLED': 1}
+  seed_00778 38 30374 PHYSICAL L 306840.224 R 306838.997 RC 306838.997
+  seed_00745 93 3069bpz7 PHYSICAL L 3.102 R 3.226 RC 0.026
+  seed_00758 31 u151 SOLVER L 2.195 R 0.246 RC 0.16
+  seed_00767 24 3010p02 SOLVER L 2.011 R 0.014 RC 0.01
+  seed_00748 81 38799 SOLVER L 0.611 R 0.05 RC 0.008
+  seed_00753 73 3024px0 PHYSICAL L 0.436 R 0.526 RC 1.509
+  seed_00768 114 3710py0 PHYSICAL L 0.414 R 0.506 RC 0.399
+  seed_00759 100 3245cp01 PHYSICAL L 0.123 R 0.112 RC 0.12
+  seed_00743 102 92438 PHYSICAL L 0.107 R 3.358 RC 3.253
+== phantom
+{"pile": "/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v12b-069-list26/batch_740-779/seed_00745/failed_attempt_s745_0001", "recorded_mm": 1.6000865697860718, "at_snapshot": ["3865#17", "30374#44", 1.6, "f32-parry-manifold"], "ticks_gt_1mm": 200, "of": 200, "pair_depth_min_max": [1.327, 1.633], "max_body_move_mm": 0.11477589408111395, "worst_in_window": ["3865#17", "30374#44", 1.633, "f32-parry-manifold"]}
+{"pile": "/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v12b-069-list26/batch_740-779/seed_00767/failed_attempt_s767_0001", "recorded_mm": 1.696324110031128, "at_snapshot": ["51595#35", "3009pti#64", 1.696, "f32-parry-manifold"], "ticks_gt_1mm": 200, "of": 200, "pair_depth_min_max": [1.511, 1.723], "max_body_move_mm": 0.2737021187183622, "worst_in_window": ["51595#35", "3009pti#64", 1.723, "f32-parry-manifold"]}
