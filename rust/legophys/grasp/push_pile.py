@@ -70,6 +70,7 @@ def main():
     w.step(round(1. / w.dt))
     seg_ticks = max(1, round(.005 / (a.speed_mm_s * 1e-3) / w.dt))
     depth, vmax, lost, peak, peak_hist = 0., 0., set(), None, None
+    hmax = 0.
     import collections
     hist = collections.deque(maxlen=200)
     import os
@@ -91,6 +92,7 @@ def main():
             depth = max(depth, float(w.arm_depth()))
             v = np.asarray(w.velocities())[ids, :3]
             sp = np.linalg.norm(v, axis=1)
+            hmax = max(hmax, float(np.linalg.norm(v[:, :2], axis=1).max()))
             hist.append((w.time, sp, [list(c) for c in w.current_arm_contacts()]))
             for te in EXPORT:
                 if abs(w.time - te) < w.dt / 2:
@@ -131,7 +133,7 @@ def main():
     deepest = max([-g for _, _, g in w.current_contacts()], default=0.) * 1e3
     rep = {"record_kind": "ENGINE_PROBE_NOT_DEMONSTRATION", "pile": str(a.pile), "parts": len(ids),
            "speed_mm_s": a.speed_mm_s, "height_mm": a.height_mm, "robot_file_sha256": robot.sha256,
-           "settle_drift_mm": settle_drift * 1e3, "arm_depth_max_mm": depth * 1e3, "part_speed_max_m_s": vmax, "peak": peak, "peak_history": peak_hist, "watch": watch_log,
+           "settle_drift_mm": settle_drift * 1e3, "arm_depth_max_mm": depth * 1e3, "part_speed_max_m_s": vmax, "part_horizontal_speed_max_m_s": hmax, "peak": peak, "peak_history": peak_hist, "watch": watch_log,
            "parts_lost": sorted(lost), "final_deepest_overlap_mm": deepest,
            "push_ticks": push_ticks, "ms_per_tick_push": wall / max(1, push_ticks) * 1e3, "wall_total_s": time.time() - t0}
     print(json.dumps(rep, indent=1))
