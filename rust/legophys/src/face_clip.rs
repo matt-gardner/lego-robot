@@ -292,6 +292,10 @@ mod tests {
     use rapier3d::parry::query::{DefaultQueryDispatcher, PersistentQueryDispatcher};
     use rapier3d::parry::shape::SharedShape;
 
+    /// Serialises tests that read or set the LEGOPHYS_NO_EDGE_FACE_CLIP
+    /// process environment (cargo runs tests in parallel threads).
+    static EDGE_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// A 12-gon hull plate (radius 30, 2 thick) under a 40 x 6 box resting
     /// 0.05 deep across it: full-face clipping must give support at both
     /// ends of the box, not one corner point.
@@ -364,6 +368,7 @@ mod tests {
     /// face must support the line at both ends.
     #[test]
     fn many_vertex_hull_face_supports_lying_cylinder_at_both_ends() {
+        let _env = EDGE_ENV.lock().unwrap_or_else(|e| e.into_inner());
         let mut pts = Vec::new();
         for z in [-1f32, 1.] {
             for i in 0..12 {
@@ -395,6 +400,7 @@ mod tests {
     /// face must support the edge at both ends (parry: one endpoint).
     #[test]
     fn many_vertex_hull_face_supports_box_edge_at_both_ends() {
+        let _env = EDGE_ENV.lock().unwrap_or_else(|e| e.into_inner());
         let mut pts = Vec::new();
         for z in [-1f32, 1.] {
             for i in 0..12 {
