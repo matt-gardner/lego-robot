@@ -348,7 +348,7 @@ fn canonical(jrow: &DMatrix<f64>, kfull: &DMatrix<f64>, h: &DVector<f64>, lam_st
         }
         it = gi_it;
     }
-    if !old && s2mode.as_deref() != Some("newton") && s2mode.as_deref() != Some("null") {
+    if !old && s2mode.as_deref() != Some("newton") && s2mode.as_deref() != Some("null") && act.len() <= 1024 {
         let k = act.len();
         let mut a2 = DMatrix::<f64>::zeros(dim + k, k);
         a2.view_mut((0, 0), (dim, k)).copy_from(&g.transpose());
