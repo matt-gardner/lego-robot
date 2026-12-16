@@ -704,6 +704,7 @@ impl Robot {
                 goal[5] = 0.09 - 0.094 * smooth((t - 1.25) / 0.55);
             }
         }
+        let dyn_span = crate::narrow_profile::Span::new(crate::narrow_profile::ARM_PREP_DYNAMICS);
         let mut frames = self.model.frames(self.q.into());
         let frames_mass = self.model.dynamics(&frames, self.dq);
         let (mut mass, bias) = frames_mass;
@@ -755,13 +756,16 @@ impl Robot {
         self.passive_stage(stage::Event::BeforeActuation,Some(poses),bodies,&(t,dt,&goal,&mass,&bias,&motor));
         // Joint dry friction is passive, outside motor saturation. This stage
         // is qualified only without simultaneous contact/limit constraints.
+        let kick_span = crate::narrow_profile::Span::new(crate::narrow_profile::ARM_PREP_KICK);
         super::dry_friction::kick(&mut self.dq, inv, motor, bias, dt, [self.model.frictionloss;6])
             .expect("invalid coupled joint dry-friction step");
+        drop(kick_span);
         #[cfg(all(test, feature="python"))]
         self.passive_stage(stage::Event::AfterActuation,Some(poses),bodies,&(t,dt,&goal,&mass,&bias,&motor));
         for f in &mut frames {
             f.translation.vector += self.base;
         }
+        drop(dyn_span);
         let relative = frames[4].inv_mul(&poses[self.target]);
         if self.external.is_none() && t >= 1.9 {
             let held = self.hold.get_or_insert(relative);
@@ -772,6 +776,7 @@ impl Robot {
         self.contacts.clear();
         self.rows.clear();
         let margin = if self.legacy { 0.01 } else { 0.6 };
+        let bounds_span = crate::narrow_profile::Span::new(crate::narrow_profile::ARM_PREP_BOUNDS);
         let bounds: Vec<_> = poses
             .iter()
             .enumerate()
@@ -784,6 +789,7 @@ impl Robot {
             .collect();
         self.cache
             .retain(|&(i, b), _| links[i].intersects(&bounds[b]));
+        drop(bounds_span);
         for (i, f) in frames.iter().enumerate() {
             for (b, p) in poses.iter().enumerate() {
                 if !links[i].intersects(&bounds[b]) {
