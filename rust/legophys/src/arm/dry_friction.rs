@@ -1,7 +1,7 @@
 //! Load-independent joint friction; exact law frozen before code at c60d63e.
 //! No contact/limit constraints are solved here. No hardware-force certificate.
 use super::dynamics::velocity_kick;
-use rapier3d::na::{DMatrix, SMatrix, SVector};
+use rapier3d::na::{SMatrix, SVector};
 
 pub(super) struct FrictionStep<const N:usize> {
     pub free_velocity: SVector<f64,N>,
@@ -51,7 +51,7 @@ fn solve_kick<const N:usize>(dq:&mut SVector<f64,N>, inv:SMatrix<f64,N,N>,
     }
     let norm=inv.row_iter().map(|row|row.iter().map(|x|x.abs()).sum::<f64>()).fold(0.,f64::max);
     if (inv-inv.transpose()).amax()>512.*f64::EPSILON*norm
-        || DMatrix::from_fn(N,N,|r,c|inv[(r,c)]).cholesky().is_none() {
+        || inv.cholesky().is_none() {
         return Err("dry-friction inverse mass is not symmetric positive definite".into());
     }
     let limits=SVector::<f64,N>::from_fn(|i,_|dt*friction[i]);
