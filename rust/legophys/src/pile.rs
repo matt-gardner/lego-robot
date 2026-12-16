@@ -1264,7 +1264,7 @@ fn squeeze_free_warm_start(rows: &mut [Contact], prev: &[V], a: &Body, b: &Body,
     // the lighter body's static weight per step is removed (the s110 squeeze
     // was ~1e6x). Same threshold as the diagnostic.
     let light = a.inverse_mass.max(b.inverse_mass);
-    if light > 0. {
+    if light > 0. && std::env::var_os("LEGOPHYS_SQUEEZE_ZERO").is_none() {
         common -= (100. * weight_per_kg / light).min(common);
     }
     if common <= 0. {
