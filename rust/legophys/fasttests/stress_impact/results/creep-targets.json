@@ -1,0 +1,51 @@
+{
+ "note": "ENGINE-CREEP not-settled failures (legophys cold moves >= 0.1 mm in the 2nd of 2 s, Rapier-Coulomb holds the same body) that STILL move cold-rebuilt on 0.6.12 release (native 10a9917f). Portable states (fasttests-pile-state-v1).",
+ "targets": [
+  {
+   "attempt": "piles-rust-v12b-069-list26/batch_740-779/seed_00745/failed_attempt_s745_0001",
+   "class": "ENGINE-CREEP",
+   "oracle_weak": false,
+   "worst_part": "3069bpz7",
+   "worst_body": 92,
+   "bodies": 127,
+   "Lw_mm": 3.1018328178056125,
+   "Lc_own_mm": 1.8136525686640925,
+   "own_native": "28c85e41",
+   "cold_0611_mm": 0.4036640432411916,
+   "cold_0612_mm": 0.4036640432411916,
+   "cold_0611_moves": true,
+   "cold_0612_moves": true,
+   "Ls_mm": 3.0113371617438015e-06,
+   "RH_subset_mm": 140.67855867712404,
+   "RW_whole_mm": 4.2911322779870265,
+   "oracle_on_worst_mm": 0.023963154503166138,
+   "perturbed_moved_of_3": 3,
+   "chaos_flag": false,
+   "state": "/workspace/settle-scratch/st-q2r41_r1/state.json",
+   "state_durable": "/mnt/dockyard/lego-robot-data/outputs/physics-stress-impact/settle/states/piles-rust-v12b-069-list26__batch_740-779__seed_00745__failed_attempt_s745_0001.json"
+  },
+  {
+   "attempt": "piles-rust-v12h-list26-069/batch_1200-1239/seed_001238/failed_attempt_s1238_0001",
+   "class": "ENGINE-CREEP",
+   "oracle_weak": false,
+   "worst_part": "u8040",
+   "worst_body": 66,
+   "bodies": 114,
+   "Lw_mm": 0.3279612479513569,
+   "Lc_own_mm": 0.3150812921924471,
+   "own_native": "28c85e41",
+   "cold_0611_mm": 0.3209454671184176,
+   "cold_0612_mm": 0.3209454671184176,
+   "cold_0611_moves": true,
+   "cold_0612_moves": true,
+   "Ls_mm": 1.329698232297321,
+   "RH_subset_mm": 0.4416096441682329,
+   "RW_whole_mm": 0.3251059491978162,
+   "oracle_on_worst_mm": 0.0048592641697067784,
+   "perturbed_moved_of_3": 3,
+   "chaos_flag": false,
+   "state": "/workspace/settle-scratch/st-_i2458xh/state.json",
+   "state_durable": "/mnt/dockyard/lego-robot-data/outputs/physics-stress-impact/settle/states/piles-rust-v12h-list26-069__batch_1200-1239__seed_001238__failed_attempt_s1238_0001.json"
+  }
+ ]
+}

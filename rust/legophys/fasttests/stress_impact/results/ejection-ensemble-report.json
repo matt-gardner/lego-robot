@@ -1,0 +1,1731 @@
+{
+ "counts": {
+  "PHYSICAL": 26,
+  "ENGINE-EXCESS": 23,
+  "MIXED": 6
+ },
+ "counts_by_build": {
+  "069": {
+   "PHYSICAL": 12,
+   "ENGINE-EXCESS": 11,
+   "MIXED": 3
+  },
+  "0611": {
+   "PHYSICAL": 14,
+   "MIXED": 3,
+   "ENGINE-EXCESS": 12
+  }
+ },
+ "rows": [
+  {
+   "build_batch": "069",
+   "pile": "seed_001213/pile_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 1.512,
+   "R_median": 1.697,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 1.0,
+   "verdict": "PHYSICAL",
+   "legophys_substeps": {
+    "1": {
+     "median": 0.52,
+     "P_gt1": 0.0,
+     "n": 8
+    },
+    "16": {
+     "median": 1.51,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "4": {
+     "median": 1.511,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 1.486,
+     "P_gt1": 1.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "069",
+   "pile": "seed_001205/pile_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 1.431,
+   "R_median": 1.553,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 1.0,
+   "verdict": "PHYSICAL",
+   "legophys_substeps": {
+    "1": {
+     "median": 1.457,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "16": {
+     "median": 1.454,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "4": {
+     "median": 1.435,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 1.429,
+     "P_gt1": 1.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "069",
+   "pile": "seed_001212/pile_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 1.779,
+   "R_median": 2.18,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 1.0,
+   "verdict": "PHYSICAL",
+   "legophys_substeps": {
+    "1": {
+     "median": 1.772,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "16": {
+     "median": 1.813,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "4": {
+     "median": 1.755,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 1.635,
+     "P_gt1": 1.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "069",
+   "pile": "seed_001201/pile_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 1.55,
+   "R_median": 0.552,
+   "L_P_gt1": 0.75,
+   "R_P_gt1": 0.0,
+   "verdict": "ENGINE-EXCESS",
+   "legophys_substeps": {
+    "1": {
+     "median": 0.998,
+     "P_gt1": 0.5,
+     "n": 8
+    },
+    "16": {
+     "median": 0.991,
+     "P_gt1": 0.0,
+     "n": 8
+    },
+    "4": {
+     "median": 0.976,
+     "P_gt1": 0.38,
+     "n": 8
+    },
+    "8": {
+     "median": 0.929,
+     "P_gt1": 0.12,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "069",
+   "pile": "seed_001218/pile_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 1.331,
+   "R_median": 1.4,
+   "L_P_gt1": 0.75,
+   "R_P_gt1": 1.0,
+   "verdict": "PHYSICAL",
+   "legophys_substeps": {
+    "1": {
+     "median": 0.948,
+     "P_gt1": 0.0,
+     "n": 8
+    },
+    "16": {
+     "median": 1.144,
+     "P_gt1": 0.88,
+     "n": 8
+    },
+    "4": {
+     "median": 1.339,
+     "P_gt1": 0.88,
+     "n": 8
+    },
+    "8": {
+     "median": 1.321,
+     "P_gt1": 0.88,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "069",
+   "pile": "seed_001207/pile_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 1.898,
+   "R_median": 0.963,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 0.5,
+   "verdict": "ENGINE-EXCESS",
+   "legophys_substeps": {
+    "1": {
+     "median": 1.064,
+     "P_gt1": 0.62,
+     "n": 8
+    },
+    "16": {
+     "median": 1.985,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "4": {
+     "median": 1.87,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 1.953,
+     "P_gt1": 1.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "069",
+   "pile": "seed_001216/pile_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 2.348,
+   "R_median": 0.969,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 0.5,
+   "verdict": "ENGINE-EXCESS",
+   "legophys_substeps": {
+    "1": {
+     "median": 1.53,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "16": {
+     "median": 2.092,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "4": {
+     "median": 2.515,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 2.216,
+     "P_gt1": 1.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "069",
+   "pile": "seed_001217/pile_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 1.661,
+   "R_median": 0.337,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 0.0,
+   "verdict": "ENGINE-EXCESS",
+   "legophys_substeps": {
+    "1": {
+     "median": 1.255,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "16": {
+     "median": 0.626,
+     "P_gt1": 0.0,
+     "n": 8
+    },
+    "4": {
+     "median": 1.66,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 1.335,
+     "P_gt1": 0.75,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "069",
+   "pile": "seed_001209/pile_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 1.088,
+   "R_median": 0.134,
+   "L_P_gt1": 0.5,
+   "R_P_gt1": 0.0,
+   "verdict": "ENGINE-EXCESS",
+   "legophys_substeps": {
+    "1": {
+     "median": 0.408,
+     "P_gt1": 0.0,
+     "n": 8
+    },
+    "16": {
+     "median": 0.087,
+     "P_gt1": 0.0,
+     "n": 8
+    },
+    "4": {
+     "median": 1.22,
+     "P_gt1": 0.75,
+     "n": 8
+    },
+    "8": {
+     "median": 0.054,
+     "P_gt1": 0.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "069",
+   "pile": "seed_001224/pile_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 1.193,
+   "R_median": 1.158,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 1.0,
+   "verdict": "PHYSICAL",
+   "legophys_substeps": {
+    "1": {
+     "median": 1.02,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "16": {
+     "median": 1.118,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "4": {
+     "median": 1.192,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 1.167,
+     "P_gt1": 1.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "069",
+   "pile": "seed_001225/pile_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 1.47,
+   "R_median": 0.896,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 0.0,
+   "verdict": "ENGINE-EXCESS",
+   "legophys_substeps": {
+    "1": {
+     "median": 1.258,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "16": {
+     "median": 1.692,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "4": {
+     "median": 1.518,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 1.698,
+     "P_gt1": 1.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "069",
+   "pile": "seed_001221/pile_0001",
+   "early_snapshot": true,
+   "n": 4,
+   "L_median": 1.698,
+   "R_median": 1.585,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 1.0,
+   "verdict": "PHYSICAL",
+   "legophys_substeps": {
+    "1": {
+     "median": 1.703,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "16": {
+     "median": 1.702,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "4": {
+     "median": 1.702,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 1.702,
+     "P_gt1": 1.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "069",
+   "pile": "seed_001200/pile_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 1.391,
+   "R_median": 0.51,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 0.25,
+   "verdict": "ENGINE-EXCESS",
+   "legophys_substeps": {
+    "1": {
+     "median": 1.392,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "16": {
+     "median": 1.269,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "4": {
+     "median": 1.416,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 1.44,
+     "P_gt1": 1.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "069",
+   "pile": "seed_001231/pile_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 1.103,
+   "R_median": 0.846,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 0.0,
+   "verdict": "ENGINE-EXCESS",
+   "legophys_substeps": {
+    "1": {
+     "median": 0.682,
+     "P_gt1": 0.0,
+     "n": 8
+    },
+    "16": {
+     "median": 0.834,
+     "P_gt1": 0.25,
+     "n": 8
+    },
+    "4": {
+     "median": 1.179,
+     "P_gt1": 0.88,
+     "n": 8
+    },
+    "8": {
+     "median": 1.044,
+     "P_gt1": 0.62,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "069",
+   "pile": "seed_001214/pile_0001",
+   "early_snapshot": true,
+   "n": 4,
+   "L_median": 1.091,
+   "R_median": 0.939,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 0.0,
+   "verdict": "MIXED",
+   "legophys_substeps": {
+    "1": {
+     "median": 1.262,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "16": {
+     "median": 1.262,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "4": {
+     "median": 1.262,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 1.262,
+     "P_gt1": 1.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "069",
+   "pile": "seed_001239/pile_0001",
+   "early_snapshot": true,
+   "n": 4,
+   "L_median": 0.663,
+   "R_median": 0.661,
+   "L_P_gt1": 0.0,
+   "R_P_gt1": 0.0,
+   "verdict": "MIXED",
+   "legophys_substeps": {
+    "1": {
+     "median": 1.396,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "16": {
+     "median": 1.396,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "4": {
+     "median": 1.396,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 1.396,
+     "P_gt1": 1.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "069",
+   "pile": "seed_001203/pile_0001",
+   "early_snapshot": true,
+   "n": 4,
+   "L_median": 1.277,
+   "R_median": 1.427,
+   "L_P_gt1": 0.75,
+   "R_P_gt1": 0.5,
+   "verdict": "PHYSICAL",
+   "legophys_substeps": {
+    "1": {
+     "median": 1.556,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "16": {
+     "median": 1.556,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "4": {
+     "median": 1.556,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 1.556,
+     "P_gt1": 1.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "069",
+   "pile": "seed_001210/failed_attempt_s1210_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 2.467,
+   "R_median": 0.92,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 0.25,
+   "verdict": "ENGINE-EXCESS",
+   "legophys_substeps": {
+    "1": {
+     "median": 1.031,
+     "P_gt1": 0.75,
+     "n": 8
+    },
+    "16": {
+     "median": 2.29,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "4": {
+     "median": 2.306,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 2.086,
+     "P_gt1": 1.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "069",
+   "pile": "seed_001223/failed_attempt_s1223_0001",
+   "early_snapshot": true,
+   "n": 4,
+   "L_median": 1.429,
+   "R_median": 0.075,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 0.0,
+   "verdict": "ENGINE-EXCESS",
+   "legophys_substeps": {
+    "1": {
+     "median": 1.538,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "16": {
+     "median": 1.538,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "4": {
+     "median": 1.538,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 1.538,
+     "P_gt1": 1.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "069",
+   "pile": "seed_001208/failed_attempt_s1208_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 2.375,
+   "R_median": 0.633,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 0.0,
+   "verdict": "ENGINE-EXCESS",
+   "legophys_substeps": {
+    "1": {
+     "median": 1.455,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "16": {
+     "median": 2.215,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "4": {
+     "median": 2.257,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 2.101,
+     "P_gt1": 1.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "069",
+   "pile": "seed_001215/failed_attempt_s1215_0001",
+   "early_snapshot": true,
+   "n": 4,
+   "L_median": 1.517,
+   "R_median": 2.14,
+   "L_P_gt1": 0.75,
+   "R_P_gt1": 1.0,
+   "verdict": "PHYSICAL",
+   "legophys_substeps": {
+    "1": {
+     "median": 2.238,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "16": {
+     "median": 2.238,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "4": {
+     "median": 2.238,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 2.238,
+     "P_gt1": 1.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "069",
+   "pile": "seed_001204/failed_attempt_s1204_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 1.976,
+   "R_median": 2.097,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 1.0,
+   "verdict": "PHYSICAL",
+   "legophys_substeps": {
+    "1": {
+     "median": 1.626,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "16": {
+     "median": 2.006,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "4": {
+     "median": 1.972,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 1.986,
+     "P_gt1": 1.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "069",
+   "pile": "seed_001228/failed_attempt_s1228_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 0.831,
+   "R_median": 0.246,
+   "L_P_gt1": 0.25,
+   "R_P_gt1": 0.25,
+   "verdict": "MIXED",
+   "legophys_substeps": {
+    "1": {
+     "median": 1.498,
+     "P_gt1": 0.88,
+     "n": 8
+    },
+    "16": {
+     "median": 1.246,
+     "P_gt1": 0.62,
+     "n": 8
+    },
+    "4": {
+     "median": 1.028,
+     "P_gt1": 0.62,
+     "n": 8
+    },
+    "8": {
+     "median": 1.206,
+     "P_gt1": 0.88,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "069",
+   "pile": "seed_001229/pile_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 1.39,
+   "R_median": 1.495,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 1.0,
+   "verdict": "PHYSICAL",
+   "legophys_substeps": {}
+  },
+  {
+   "build_batch": "069",
+   "pile": "seed_001234/failed_attempt_s1234_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 1.921,
+   "R_median": 1.36,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 1.0,
+   "verdict": "PHYSICAL",
+   "legophys_substeps": {}
+  },
+  {
+   "build_batch": "069",
+   "pile": "seed_001220/pile_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 2.016,
+   "R_median": 1.711,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 1.0,
+   "verdict": "PHYSICAL",
+   "legophys_substeps": {}
+  },
+  {
+   "build_batch": "0611",
+   "pile": "seed_001205/pile_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 1.271,
+   "R_median": 1.629,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 1.0,
+   "verdict": "PHYSICAL",
+   "legophys_substeps": {
+    "1": {
+     "median": 0.638,
+     "P_gt1": 0.0,
+     "n": 8
+    },
+    "16": {
+     "median": 1.404,
+     "P_gt1": 0.62,
+     "n": 8
+    },
+    "4": {
+     "median": 1.213,
+     "P_gt1": 0.62,
+     "n": 8
+    },
+    "8": {
+     "median": 1.253,
+     "P_gt1": 0.62,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "0611",
+   "pile": "seed_001210/pile_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 1.309,
+   "R_median": 1.478,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 1.0,
+   "verdict": "PHYSICAL",
+   "legophys_substeps": {
+    "1": {
+     "median": 0.291,
+     "P_gt1": 0.0,
+     "n": 8
+    },
+    "16": {
+     "median": 1.295,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "4": {
+     "median": 1.309,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 1.307,
+     "P_gt1": 1.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "0611",
+   "pile": "seed_001212/pile_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 1.629,
+   "R_median": 1.9,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 1.0,
+   "verdict": "PHYSICAL",
+   "legophys_substeps": {
+    "1": {
+     "median": 1.455,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "16": {
+     "median": 1.525,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "4": {
+     "median": 1.66,
+     "P_gt1": 0.88,
+     "n": 8
+    },
+    "8": {
+     "median": 1.282,
+     "P_gt1": 0.88,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "0611",
+   "pile": "seed_001207/pile_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 0.665,
+   "R_median": 0.516,
+   "L_P_gt1": 0.0,
+   "R_P_gt1": 0.0,
+   "verdict": "MIXED",
+   "legophys_substeps": {
+    "1": {
+     "median": 0.544,
+     "P_gt1": 0.0,
+     "n": 8
+    },
+    "16": {
+     "median": 0.633,
+     "P_gt1": 0.0,
+     "n": 8
+    },
+    "4": {
+     "median": 0.665,
+     "P_gt1": 0.0,
+     "n": 8
+    },
+    "8": {
+     "median": 0.693,
+     "P_gt1": 0.12,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "0611",
+   "pile": "seed_001202/pile_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 1.445,
+   "R_median": 1.264,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 1.0,
+   "verdict": "PHYSICAL",
+   "legophys_substeps": {
+    "1": {
+     "median": 1.139,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "16": {
+     "median": 1.579,
+     "P_gt1": 0.88,
+     "n": 8
+    },
+    "4": {
+     "median": 1.478,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 1.433,
+     "P_gt1": 1.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "0611",
+   "pile": "seed_001215/pile_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 0.596,
+   "R_median": 1.129,
+   "L_P_gt1": 0.0,
+   "R_P_gt1": 0.75,
+   "verdict": "PHYSICAL",
+   "legophys_substeps": {
+    "1": {
+     "median": 0.314,
+     "P_gt1": 0.0,
+     "n": 8
+    },
+    "16": {
+     "median": 0.893,
+     "P_gt1": 0.38,
+     "n": 8
+    },
+    "4": {
+     "median": 1.13,
+     "P_gt1": 0.5,
+     "n": 8
+    },
+    "8": {
+     "median": 1.316,
+     "P_gt1": 1.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "0611",
+   "pile": "seed_001204/pile_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 1.491,
+   "R_median": 0.56,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 0.0,
+   "verdict": "ENGINE-EXCESS",
+   "legophys_substeps": {
+    "1": {
+     "median": 1.232,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "16": {
+     "median": 1.423,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "4": {
+     "median": 1.488,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 1.468,
+     "P_gt1": 1.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "0611",
+   "pile": "seed_001217/pile_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 1.807,
+   "R_median": 0.194,
+   "L_P_gt1": 0.75,
+   "R_P_gt1": 0.25,
+   "verdict": "ENGINE-EXCESS",
+   "legophys_substeps": {
+    "1": {
+     "median": 1.196,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "16": {
+     "median": 1.137,
+     "P_gt1": 0.62,
+     "n": 8
+    },
+    "4": {
+     "median": 1.711,
+     "P_gt1": 0.62,
+     "n": 8
+    },
+    "8": {
+     "median": 1.045,
+     "P_gt1": 0.5,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "0611",
+   "pile": "seed_001211/pile_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 1.461,
+   "R_median": 0.562,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 0.0,
+   "verdict": "ENGINE-EXCESS",
+   "legophys_substeps": {
+    "1": {
+     "median": 1.299,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "16": {
+     "median": 1.3,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "4": {
+     "median": 1.401,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 1.397,
+     "P_gt1": 1.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "0611",
+   "pile": "seed_001223/pile_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 1.346,
+   "R_median": 1.354,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 1.0,
+   "verdict": "PHYSICAL",
+   "legophys_substeps": {
+    "1": {
+     "median": 0.446,
+     "P_gt1": 0.0,
+     "n": 8
+    },
+    "16": {
+     "median": 1.378,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "4": {
+     "median": 1.346,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 1.07,
+     "P_gt1": 1.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "0611",
+   "pile": "seed_001221/pile_0001",
+   "early_snapshot": true,
+   "n": 4,
+   "L_median": 0.869,
+   "R_median": 1.153,
+   "L_P_gt1": 0.25,
+   "R_P_gt1": 0.5,
+   "verdict": "PHYSICAL",
+   "legophys_substeps": {
+    "1": {
+     "median": 1.086,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "16": {
+     "median": 1.163,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "4": {
+     "median": 1.153,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 1.148,
+     "P_gt1": 1.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "0611",
+   "pile": "seed_001220/pile_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 2.063,
+   "R_median": 0.516,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 0.0,
+   "verdict": "ENGINE-EXCESS",
+   "legophys_substeps": {
+    "1": {
+     "median": 2.285,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "16": {
+     "median": 0.106,
+     "P_gt1": 0.0,
+     "n": 8
+    },
+    "4": {
+     "median": 2.028,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 1.985,
+     "P_gt1": 0.75,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "0611",
+   "pile": "seed_001233/pile_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 1.47,
+   "R_median": 0.434,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 0.0,
+   "verdict": "ENGINE-EXCESS",
+   "legophys_substeps": {
+    "1": {
+     "median": 1.245,
+     "P_gt1": 0.75,
+     "n": 8
+    },
+    "16": {
+     "median": 1.026,
+     "P_gt1": 0.5,
+     "n": 8
+    },
+    "4": {
+     "median": 1.35,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 1.036,
+     "P_gt1": 0.75,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "0611",
+   "pile": "seed_001229/pile_0001",
+   "early_snapshot": true,
+   "n": 4,
+   "L_median": 0.963,
+   "R_median": 0.244,
+   "L_P_gt1": 0.25,
+   "R_P_gt1": 0.0,
+   "verdict": "MIXED",
+   "legophys_substeps": {
+    "1": {
+     "median": 0.982,
+     "P_gt1": 0.38,
+     "n": 8
+    },
+    "16": {
+     "median": 1.011,
+     "P_gt1": 0.75,
+     "n": 8
+    },
+    "4": {
+     "median": 1.058,
+     "P_gt1": 0.88,
+     "n": 8
+    },
+    "8": {
+     "median": 1.041,
+     "P_gt1": 0.88,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "0611",
+   "pile": "seed_001238/pile_0001",
+   "early_snapshot": true,
+   "n": 4,
+   "L_median": 1.882,
+   "R_median": 0.637,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 0.25,
+   "verdict": "ENGINE-EXCESS",
+   "legophys_substeps": {
+    "1": {
+     "median": 1.771,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "16": {
+     "median": 1.771,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "4": {
+     "median": 1.771,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 1.771,
+     "P_gt1": 1.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "0611",
+   "pile": "seed_001227/pile_0001",
+   "early_snapshot": true,
+   "n": 4,
+   "L_median": 0.829,
+   "R_median": 0.942,
+   "L_P_gt1": 0.0,
+   "R_P_gt1": 0.0,
+   "verdict": "MIXED",
+   "legophys_substeps": {
+    "1": {
+     "median": 1.061,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "16": {
+     "median": 1.099,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "4": {
+     "median": 1.073,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 1.015,
+     "P_gt1": 1.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "0611",
+   "pile": "seed_001236/pile_0001",
+   "early_snapshot": true,
+   "n": 4,
+   "L_median": 1.196,
+   "R_median": 1.808,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 1.0,
+   "verdict": "PHYSICAL",
+   "legophys_substeps": {
+    "1": {
+     "median": 1.489,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "16": {
+     "median": 1.489,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "4": {
+     "median": 1.489,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 1.489,
+     "P_gt1": 1.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "0611",
+   "pile": "seed_001219/pile_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 1.664,
+   "R_median": 0.528,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 0.0,
+   "verdict": "ENGINE-EXCESS",
+   "legophys_substeps": {
+    "1": {
+     "median": 1.533,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "16": {
+     "median": 1.494,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "4": {
+     "median": 1.656,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 1.561,
+     "P_gt1": 1.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "0611",
+   "pile": "seed_001226/pile_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 1.617,
+   "R_median": 2.07,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 1.0,
+   "verdict": "PHYSICAL",
+   "legophys_substeps": {
+    "1": {
+     "median": 0.905,
+     "P_gt1": 0.0,
+     "n": 8
+    },
+    "16": {
+     "median": 1.385,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "4": {
+     "median": 1.446,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 1.393,
+     "P_gt1": 1.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "0611",
+   "pile": "seed_001206/failed_attempt_s1206_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 2.469,
+   "R_median": 0.369,
+   "L_P_gt1": 0.75,
+   "R_P_gt1": 0.0,
+   "verdict": "ENGINE-EXCESS",
+   "legophys_substeps": {
+    "1": {
+     "median": 0.796,
+     "P_gt1": 0.0,
+     "n": 8
+    },
+    "16": {
+     "median": 1.027,
+     "P_gt1": 0.62,
+     "n": 8
+    },
+    "4": {
+     "median": 2.701,
+     "P_gt1": 0.88,
+     "n": 8
+    },
+    "8": {
+     "median": 0.291,
+     "P_gt1": 0.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "0611",
+   "pile": "seed_001224/failed_attempt_s1224_0001",
+   "early_snapshot": true,
+   "n": 4,
+   "L_median": 1.197,
+   "R_median": 1.04,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 1.0,
+   "verdict": "PHYSICAL",
+   "legophys_substeps": {
+    "1": {
+     "median": 1.226,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "16": {
+     "median": 1.473,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "4": {
+     "median": 1.184,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 1.184,
+     "P_gt1": 1.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "0611",
+   "pile": "seed_001232/failed_attempt_s1232_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 1.324,
+   "R_median": 0.602,
+   "L_P_gt1": 0.75,
+   "R_P_gt1": 0.0,
+   "verdict": "ENGINE-EXCESS",
+   "legophys_substeps": {
+    "1": {
+     "median": 0.984,
+     "P_gt1": 0.38,
+     "n": 8
+    },
+    "16": {
+     "median": 1.118,
+     "P_gt1": 0.62,
+     "n": 8
+    },
+    "4": {
+     "median": 1.289,
+     "P_gt1": 0.62,
+     "n": 8
+    },
+    "8": {
+     "median": 1.234,
+     "P_gt1": 0.75,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "0611",
+   "pile": "seed_001218/failed_attempt_s1218_0001",
+   "early_snapshot": true,
+   "n": 4,
+   "L_median": 1.825,
+   "R_median": 1.556,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 0.75,
+   "verdict": "PHYSICAL",
+   "legophys_substeps": {
+    "1": {
+     "median": 2.215,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "16": {
+     "median": 2.215,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "4": {
+     "median": 2.215,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 2.215,
+     "P_gt1": 1.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "0611",
+   "pile": "seed_001203/failed_attempt_s1203_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 1.553,
+   "R_median": 1.536,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 1.0,
+   "verdict": "PHYSICAL",
+   "legophys_substeps": {
+    "1": {
+     "median": 2.212,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "16": {
+     "median": 1.718,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "4": {
+     "median": 1.568,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 1.498,
+     "P_gt1": 1.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "0611",
+   "pile": "seed_001214/failed_attempt_s1214_0001",
+   "early_snapshot": true,
+   "n": 4,
+   "L_median": 1.656,
+   "R_median": 0.101,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 0.0,
+   "verdict": "ENGINE-EXCESS",
+   "legophys_substeps": {
+    "1": {
+     "median": 1.627,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "16": {
+     "median": 1.627,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "4": {
+     "median": 1.627,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 1.627,
+     "P_gt1": 1.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "0611",
+   "pile": "seed_001239/failed_attempt_s1239_0001",
+   "early_snapshot": true,
+   "n": 4,
+   "L_median": 2.122,
+   "R_median": 0.003,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 0.0,
+   "verdict": "ENGINE-EXCESS",
+   "legophys_substeps": {
+    "1": {
+     "median": 2.157,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "16": {
+     "median": 2.157,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "4": {
+     "median": 2.157,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 2.157,
+     "P_gt1": 1.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "0611",
+   "pile": "seed_001234/pile_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 1.36,
+   "R_median": 1.688,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 1.0,
+   "verdict": "PHYSICAL",
+   "legophys_substeps": {
+    "1": {
+     "median": 1.502,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "16": {
+     "median": 1.438,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "4": {
+     "median": 1.322,
+     "P_gt1": 1.0,
+     "n": 8
+    },
+    "8": {
+     "median": 1.29,
+     "P_gt1": 1.0,
+     "n": 8
+    }
+   }
+  },
+  {
+   "build_batch": "0611",
+   "pile": "seed_001201/pile_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 1.42,
+   "R_median": 0.433,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 0.0,
+   "verdict": "ENGINE-EXCESS",
+   "legophys_substeps": {}
+  },
+  {
+   "build_batch": "0611",
+   "pile": "seed_001230/pile_0001",
+   "early_snapshot": false,
+   "n": 4,
+   "L_median": 2.405,
+   "R_median": 1.89,
+   "L_P_gt1": 1.0,
+   "R_P_gt1": 1.0,
+   "verdict": "PHYSICAL",
+   "legophys_substeps": {}
+  }
+ ]
+}

@@ -97,7 +97,7 @@ def main():
     # local subset around the worst mover (warm worst if warm moved, else cold worst)
     c = i if row["Lw"] >= MOVE else row["Lc_worst"]
     xy = np.array([b["pose_xyz_wxyz"][:2] for b in Sx["bodies"]])
-    sub = [k for k in range(len(Sx["bodies"])) if np.linalg.norm(xy[k] - xy[c]) < 0.10]
+    sub = [k for k in range(len(Sx["bodies"])) if np.linalg.norm(xy[k] - xy[c]) < 0.05]  # 0.10 OOMed hi-res (6 GB)
     sb = [Sx["bodies"][k] for k in sub]
     w = build(sb).build(); w.set_velocities([b["vel"] for b in sb])
     ms = movers(w); row["Ls"] = float(ms.max()); row["n_sub"] = len(sub)
@@ -107,7 +107,9 @@ def main():
         fr = oracles.rapier_run(build(sb), NB * 25, fixed=(), record_every=25, velocities=[b["vel"] for b in sb],
                                 extra={"friction_model": "coulomb"})
         X = np.array([[b[:3] for b in f["bodies"]] for f in fr]); h = len(X) // 2
-        row["RH"] = float((np.linalg.norm(X[h:] - X[h - 1], axis=2).max(0) * 1e3).max())
+        mR = np.linalg.norm(X[h:] - X[h - 1], axis=2).max(0) * 1e3
+        row["RH"] = float(mR.max()); row["RH_worst_global"] = sub[int(np.argmax(mR))]
+        row["RH_on_worst"] = float(mR[sub.index(c)])
     except Exception as e:
         row["RH"] = None; row["RH_error"] = str(e)[-200:]
     Lw, Lc, Ls, RH = row["Lw"], row["Lc"], row["Ls"], row["RH"]
@@ -117,7 +119,8 @@ def main():
         fr = oracles.rapier_run(build(Sx["bodies"]), NB * 25, fixed=(), record_every=25,
                                 velocities=[b["vel"] for b in Sx["bodies"]], extra={"friction_model": "coulomb"})
         X = np.array([[b[:3] for b in f["bodies"]] for f in fr]); h = len(X) // 2
-        row["RW"] = float((np.linalg.norm(X[h:] - X[h - 1], axis=2).max(0) * 1e3).max())
+        mW = np.linalg.norm(X[h:] - X[h - 1], axis=2).max(0) * 1e3
+        row["RW"] = float(mW.max()); row["RW_worst"] = int(np.argmax(mW)); row["RW_on_worst"] = float(mW[c])
     except Exception as e:
         row["RW"] = None; row["RW_error"] = str(e)[-200:]
     RW = row["RW"]
