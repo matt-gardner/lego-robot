@@ -2795,4 +2795,33 @@ def _():
     return result(ok, 0.0 if ok else 1.0, 0.5, "1 = EngineError/non-finite")
 
 
+@scene("static_catalog_part_matches_heavy_body", ["stress", "static_part", "catalog"])
+def _():
+    """World.add_static_catalog_part: 3001 dropped 23.4 mm onto a 3003 that is (a) a static catalog part,
+    (b) a dynamic 3003 of 10000x mass. A static part must behave like an immovable body: same rest height
+    (+-0.1 mm), never moves, no overlap > 0.05 mm, cold contacts report its static id. SKIP without the API."""
+    import legophys
+    if not hasattr(legophys.World, "add_static_catalog_part"):
+        return result(True, float("nan"), 0.1, "SKIP")
+    mb, mt = catalog("3003"), catalog("3001")
+    base_xyz, top_xyz = [0, 0, TABLE_Z + 0.0096], [0, 0, TABLE_Z + 0.033]
+    w = legophys.World.from_catalog_part(json.dumps(mt), xyz=top_xyz, wxyz=[1, 0, 0, 0])
+    sid = w.add_static_catalog_part(json.dumps(mb), base_xyz, [1, 0, 0, 0])
+    w.step(500)
+    z_static = w.poses()[0][2] * 1e3
+    ids = {a for a, _, _ in w.current_contacts()}
+    depth = max_overlap(w) * 1e3
+    heavy = json.loads(json.dumps(mb))
+    heavy["inertial"]["mass_kg"] *= 1e4
+    heavy["inertial"]["diagonal_kg_m2"] = [v * 1e4 for v in heavy["inertial"]["diagonal_kg_m2"]]
+    h = legophys.World.from_catalog_part(json.dumps(heavy), xyz=base_xyz, wxyz=[1, 0, 0, 0])
+    h.add_catalog_part(json.dumps(mt), top_xyz, [1, 0, 0, 0])
+    h.step(500)
+    z_heavy = h.poses()[1][2] * 1e3
+    err = abs(z_static - z_heavy)
+    ok = err < 0.1 and depth < 0.05 and sid in ids and w.static_catalog_parts()[0][1] == base_xyz
+    return result(ok, err, 0.1, "mm rest height |static - 1e4x heavy dynamic|", z_static=z_static, z_heavy=z_heavy,
+                  overlap_mm=depth, reported_ids=sorted(ids))
+
+
 _apply_coulomb_limits()
