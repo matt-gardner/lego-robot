@@ -960,7 +960,9 @@ impl World {
     }
     fn save<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let data = bincode::serialize(self).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let mut framed = b"LEGOPHYS\x00\x06".to_vec();
+        // Format 6 is kept byte-identical for arm-free worlds; worlds with an
+        // arm use format 7 (0.6.12: Arm gained `damping`).
+        let mut framed = if self.robot.is_some() { b"LEGOPHYS\x00\x07".to_vec() } else { b"LEGOPHYS\x00\x06".to_vec() };
         framed.extend(data);
         Ok(PyBytes::new(py, &framed))
     }
@@ -977,11 +979,23 @@ impl World {
     }
     #[staticmethod]
     fn restore(data: &[u8]) -> PyResult<Self> {
-        let data = data.strip_prefix(b"LEGOPHYS\x00\x06").ok_or_else(|| {
-            PyValueError::new_err("unsupported snapshot format (requires legophys 0.6 same exact native build)")
-        })?;
-        let mut world: Self =
-            bincode::deserialize(data).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        // Format 7 (0.6.12): Arm gained `damping`. Format 6 has the identical
+        // layout for arm-free worlds (robot = None), so those still restore;
+        // a format-6 world with an arm is rejected (never silently defaulted).
+        let (data, legacy) = if let Some(d) = data.strip_prefix(b"LEGOPHYS\x00\x07") {
+            (d, false)
+        } else if let Some(d) = data.strip_prefix(b"LEGOPHYS\x00\x06") {
+            (d, true)
+        } else {
+            return Err(PyValueError::new_err("unsupported snapshot format (requires legophys 0.6 same exact native build)"));
+        };
+        let parsed: Result<Self, _> = bincode::deserialize(data);
+        if legacy && !parsed.as_ref().is_ok_and(|w| w.robot.is_none()) {
+            return Err(PyValueError::new_err(
+                "snapshot format 6 with an arm is not restorable on format 7 (0.6.12 arm servo damping layout); rebuild the arm world from its robot file",
+            ));
+        }
+        let mut world: Self = parsed.map_err(|e| PyValueError::new_err(e.to_string()))?;
         crate::collision::validate(&world.shape, &world.annuli).map_err(PyValueError::new_err)?;
         for part in &world.parts {
             crate::collision::validate(&part.shape, &part.annuli).map_err(PyValueError::new_err)?;
