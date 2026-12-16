@@ -780,6 +780,7 @@ impl Robot {
                 let pair = self.cache.entry((i, b)).or_default();
                 pair.start = f.inv_mul(p);
                 pair.gap = f64::from(margin);
+                let manifold_span = crate::narrow_profile::Span::new(crate::narrow_profile::ARM_PREP_MANIFOLDS);
                 DefaultQueryDispatcher
                     .contact_manifolds(
                         &f.inv_mul(p).cast(),
@@ -808,6 +809,7 @@ impl Robot {
                     margin,
                     &mut pair.manifolds,
                 );
+                drop(manifold_span);
                 for (mi, m) in pair.manifolds.iter_mut().enumerate() {
                     let local = m.subshape_pos1.unwrap_or_default();
                     if i >= 4 && crate::env_flag!("LEGOPHYS_DIAG_ARM_MANIFOLD_LOG") && !m.points.is_empty() {
