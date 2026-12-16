@@ -239,9 +239,11 @@ def _():
     ref = math.sqrt(2 * drop / G) / DT
     rebound = float(z[hit:].max()) * 1e3
     rest_pen = float(-z[-1]) * 1e3
-    ok = abs(hit - ref) <= 1.5 and rebound < 0.05 and rest_pen < 0.02
+    # reference-backed: max(0.02, 2 x Rapier-Coulomb resting depth 0.0015 mm) = 0.02 (unchanged)
+    ok = abs(hit - ref) <= 1.5 and rebound < 0.05 and rest_pen < max(0.02, 2 * 0.0015)
     return result(ok, abs(hit - ref), 1.5, "ticks first-contact error", contact_tick=hit, analytic_tick=ref,
-                  rebound_mm=rebound, rest_penetration_mm=rest_pen)
+                  rebound_mm=rebound, rest_penetration_mm=rest_pen, rest_pen_limit_mm=max(0.02, 2 * 0.0015),
+                  rapier_coulomb_rest_pen_mm=0.0015)
 
 
 def plate_on_plate(tilt_deg, drop=0.1):
@@ -1489,6 +1491,11 @@ SCENES["b700_s713_3187_tube_flip_creep"] = (_v26_pile_scene(
     "normal) / B (projection)."), ("solver", "rapier", "creep", "tube", "slow"))
 
 
+SCENES["c80b4_s614_6565_creep"] = (_v26_pile_scene(
+    "c80b4_end_seed_00614.json", 26, "6565", 0.1,
+    "check80 4b480c1 seed 614 end state, SOLVER. Whole pile cold: 4b480c1 moves 6565 5.14 mm in the 2nd second; "
+    "Rapier Coulomb 0.598 mm (limit -> 1.2); B's no-projection diag 0.025 mm (projection -> B). contact_scan: small "
+    "6565:hull <-> table and 90498 dropouts."), ("solver", "rapier", "creep", "slow"))
 SCENES["c80b4_s606_3068bpz2_creep"] = (_v26_pile_scene(
     "c80b4_12000_seed_00606.json", 46, "3068bpz2", 0.1,
     "check80 0.6.10 candidate 4b480c1, seed 606, tick 12000, SOLVER. Whole pile cold: 4b480c1 moves 3068bpz2 9.1 mm "
