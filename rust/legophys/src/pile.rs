@@ -2258,6 +2258,7 @@ fn advance_scene(
                 let loads: Vec<_> = contacts.iter().filter(|c| c.pair.contains(&db)).map(|c| (c.pair, c.normal.dot(&c.impulse))).collect();
                 eprintln!("ROLLLOAD {loads:?}");
             }
+            crate::rolling::set_patches(slots.iter().map(|s| s.1 as u32));
             let rolling_base = if geometry.parts.is_empty() {
                 Vec::new()
             } else {
@@ -2377,10 +2378,12 @@ fn advance_scene(
                 if rolling.is_empty() {
                     solve(bodies, &mut contacts, per, 1e-6);
                 } else {
+                    crate::rolling::begin(&contacts, bodies);
                     solve_with(bodies, &mut contacts, per, 1e-6, true, |b| crate::rolling::sweep(&mut rolling, b));
                     if let Some(db) = crate::env_flag_usize("LEGOPHYS_DIAG_ROLL_BODY") {
                         crate::rolling::debug_rows(&rolling, db);
                     }
+                    crate::rolling::end();
                 }
                 for (t, c) in total.iter_mut().zip(&contacts) {
                     *t += c.impulse;
@@ -2428,6 +2431,7 @@ fn advance_scene(
         } else {
         // 0.6.5 rolling resistance: catalog piles only, one hook. Scenes
         // without catalog parts or loaded rows keep the exact prior call.
+        crate::rolling::set_patches(slots.iter().map(|s| s.1 as u32));
         let mut rolling = if geometry.parts.is_empty() {
             Vec::new()
         } else {
@@ -2438,7 +2442,9 @@ fn advance_scene(
         if rolling.is_empty() {
             solve(bodies, &mut contacts, limit, 1e-6);
         } else {
+            crate::rolling::begin(&contacts, bodies);
             solve_with(bodies, &mut contacts, limit, 1e-6, true, |b| crate::rolling::sweep(&mut rolling, b));
+            crate::rolling::end();
         }
         }
     }
