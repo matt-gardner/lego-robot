@@ -217,10 +217,16 @@ fn pgs_cfm() -> f64 {
 std::thread_local! {
     /// DIAG LEGOPHYS_BLOCK with the pile trigger: rows of heavy-load islands.
     pub(crate) static BLOCK_ROWS: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+    pub(crate) static BLOCK_HEAVY: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 pub(crate) fn block_on() -> bool {
     block_max() > 0
+}
+
+fn block_tail() -> usize {
+    static S: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_BLOCK_TAIL").ok().and_then(|s| s.parse().ok()).unwrap_or(16))
 }
 
 fn block_every() -> usize {
@@ -386,6 +392,7 @@ fn solve_with(
     let cfm_rows: Vec<bool> = CFM_ROWS.with(|t| std::mem::take(&mut *t.borrow_mut()));
     let block_rows: Vec<bool> = BLOCK_ROWS.with(|t| std::mem::take(&mut *t.borrow_mut()));
     let block_rows = if block_rows.len() == count { block_rows } else { Vec::new() };
+    let heavy_bodies: Vec<bool> = BLOCK_HEAVY.with(|t| std::mem::take(&mut *t.borrow_mut()));
     let cfm_rows = if cfm_rows.len() == count { cfm_rows } else { Vec::new() };
     // Squeeze-only CFM: with LEGOPHYS_CFM_SQUEEZE but no flagged rows, no CFM.
     let cfm = if squeeze_cfm() && !cfm_rows.iter().any(|&f| f) { 1. } else { cfm };
@@ -440,32 +447,31 @@ fn solve_with(
         }
         #[cfg(all(test, feature="python"))]
         stage::record(stage::Event::SweepEnd{max_update_squared:residual},||());
-        if block_max() > 0 && sweep % block_every() == block_every() - 1 && !block_rows.is_empty() {
-            // Islands: connected components (by shared non-static body) of the
-            // flagged rows, each solved directly if it has <= block_max rows.
+        if block_max() > 0 && sweep % block_every() == block_every() - 1 && !block_rows.is_empty()
+            // The block is a normal-load CORRECTION: never in the last
+            // LEGOPHYS_BLOCK_TAIL sweeps (default 16), so the final impulses
+            // are PGS's own joint normal+friction distribution over
+            // redundant rows, warm-started by the block's corrected totals.
+            && sweep + block_tail() < outer
+        {
+            // Per-body blocks (block Gauss-Seidel over heavy bodies): for each
+            // body touched by flagged rows, its own rows form one block
+            // (neighbours' velocities as they stand). Blocks are small and
+            // bounded by one body's contact count, so no island chaining.
             let flagged: Vec<usize> = (0..count).filter(|&i| block_rows[i]).collect();
-            let mut parent: Vec<usize> = (0..flagged.len()).collect();
-            fn find(p: &mut [usize], x: usize) -> usize { let mut r = x; while p[r] != r { r = p[r]; } let mut y = x; while p[y] != r { let n = p[y]; p[y] = r; y = n; } r }
-            let mut owner: std::collections::HashMap<usize, usize> = Default::default();
-            for (k, &i) in flagged.iter().enumerate() {
+            let mut per_body: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
+            for &i in &flagged {
                 for &body in &contacts[i].pair {
-                    if b[body].inverse_mass == 0. {
-                        continue;
-                    }
-                    if let Some(&o) = owner.get(&body) {
-                        let (ra, rb) = (find(&mut parent, k), find(&mut parent, o));
-                        parent[ra] = rb;
-                    } else {
-                        owner.insert(body, k);
+                    if b[body].inverse_mass > 0. && heavy_bodies.get(body).copied().unwrap_or(false) {
+                        per_body.entry(body).or_default().push(i);
                     }
                 }
             }
-            let mut islands: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
-            for k in 0..flagged.len() {
-                let r = find(&mut parent, k);
-                islands.entry(r).or_default().push(flagged[k]);
-            }
+            let islands = per_body;
             for rows in islands.values() {
+                if std::env::var_os("LEGOPHYS_BLOCK_STATS").is_some() {
+                    eprintln!("BLOCKISLAND {} {}", rows.len(), if rows.len() <= block_max() { "solved" } else { "over-cap" });
+                }
                 if rows.len() <= block_max() {
                     block_normal_solve(b, contacts, rows);
                 }

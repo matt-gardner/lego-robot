@@ -2055,6 +2055,7 @@ fn advance_scene(
                     let rows: Vec<bool> = contacts.iter().map(|c| heavy[c.pair[0]] || heavy[c.pair[1]]).collect();
                     if rows.iter().any(|&r| r) {
                         crate::BLOCK_ROWS.with(|t| *t.borrow_mut() = rows);
+                        crate::BLOCK_HEAVY.with(|t| *t.borrow_mut() = heavy.clone());
                     } else {
                         crate::BLOCK_ROWS.with(|t| *t.borrow_mut() = vec![false; contacts.len()]);
                     }
