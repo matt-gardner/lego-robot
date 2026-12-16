@@ -1433,6 +1433,43 @@ for _N in (5, 50):
     SCENES[f"impact_heavy_on_light_{_N}N"] = (_impact_scene(float(_N)), ("press", "impact", "stress", "report_only"))
 
 
+def _s14_ensemble(n=20, scale=4e-8):
+    """ENSEMBLE GATE (coordinator; B + perf helper: algebraically equivalent solver changes - CG vs Woodbury,
+    agreeing to 1e-9 per solve - swing the single run from 1.39 to 34.8 m/s). s14_early_launch.json (inline
+    manifests), 3070bp0s (body 2) nudged x += k*0.04 um, k=0..n-1; cold, 1 s; per run the max body speed. Fails if
+    the median > 1 m/s or more than 50% of runs exceed 1 m/s. The Rapier-Coulomb ensemble over the same nudges is
+    computed alongside."""
+    st = json.load(open(os.path.join(HERE, "states", "s14_early_launch.json")))
+    vals, rvals = [], []
+    for k in range(n):
+        sc = Scene()
+        for i, b in enumerate(st["bodies"]):
+            p = list(b["pose_xyz_wxyz"])
+            if i == 1:
+                p[0] += k * scale
+            sc.add(b["manifest"], p[:3], p[3:])
+        w = sc.build()
+        w.set_velocities([b["vel"] for b in st["bodies"]])
+        vm = 0.0
+        for _k in range(100):
+            w.step(5)
+            vm = max(vm, float(np.linalg.norm(np.asarray(w.velocities())[:, :3], axis=1).max()))
+        vals.append(vm)
+        try:
+            fr = oracles.rapier_run(sc, 500, fixed=(0,), record_every=5, velocities=[b["vel"] for b in st["bodies"]],
+                                    extra={"friction_model": "coulomb"})
+            rvals.append(max(float(np.linalg.norm(np.array(x["bodies"])[1:, 7:10], axis=1).max()) for x in fr))
+        except Exception:
+            pass
+    med = float(np.median(vals)); over = sum(v > 1.0 for v in vals)
+    return result(med <= 1.0 and over <= n // 2, med, 1.0, f"m/s median max body speed over {n} nudges (and <= 50% over 1 m/s)",
+                  over_limit=over, n=n, values=vals, rapier_coulomb_median=float(np.median(rvals)) if rvals else None,
+                  rapier_coulomb_over=sum(v > 1.0 for v in rvals), rapier_values=rvals)
+
+
+SCENES["s14_squeeze_launch_early"] = (_s14_ensemble, ("stress", "squeeze", "ejection", "rapier", "ensemble", "slow"))
+
+
 # ---------------------------------------------------------------- oracle authority
 # What each verdict rests on:
 #   analytic       closed-form physics / statics / exact LP
@@ -1459,7 +1496,7 @@ AUTHORITY_OVERRIDES = {
     "c80_s671_925_cylinder_dropout": "rapier-held (Rapier Coulomb 0.155 mm; Simplified 0.11)",
     "c80b4_s618_2422_creep": "Coulomb-PHYSICAL (oracle annulus faceting damps it: Rapier 0.009/0.006/0.29/0.60 mm at 52/100/196/392 segments; legophys 1.72)",
     "c80b4_s637_3497_u9386_overlap": "report-only: end-state wedge, Rapier also keeps it at 1.63 mm (formation variant gates)",
-    "b700_s713_3187_tube_flip_creep": "rapier-held (Rapier Coulomb 0.169 mm)",
+    "b700_s713_3187_tube_flip_creep": "rapier-held (hi-res tol 7.8e-8 Coulomb Rapier 23.6 mm -> limit 47.3 mm; default-res 0.169 was annulus faceting)",
     "c80b4_s606_3068bpz2_creep": "rapier-held (Rapier Coulomb 0.11 mm)",
     "b740_s758_u151_annular_dropout": "rapier-held (Rapier Coulomb 0.16 mm)",
     "c80b4_s614_6565_creep": "rapier-held ENSEMBLE (n=20 nudges; Rapier Coulomb single 0.598 mm, limit 1.196)",
@@ -1469,7 +1506,7 @@ AUTHORITY_OVERRIDES = {
     "hard068_v22s225_1126pt0_wedged": "report-only TARGET: depenetrate an existing 1.5 mm thin-rib wedge",
     "hard068_v12s6_annular_phantom_41539": "GATE, invariant (overlap bound): no phantom annular overlap",
     "hard068_v22s259_19727_ejection_warm": "report-only, WARM-ONLY 0.6.8 regression record (SKIP off 41584d2)",
-    "s203_wedge_partner_dynamic": "Coulomb-PHYSICAL (Simplified-friction Rapier holds 0.007 mm; Coulomb Rapier moves 10.25 mm, like legophys)",
+    "s203_wedge_partner_dynamic": "rapier-held (hi-res tol 7.8e-8 Coulomb Rapier holds 0.014 mm; default-res 10.25 mm was annulus faceting; limit 1.0)",
     "pile_s14_b27_3070bp0s": "Coulomb-PHYSICAL (Coulomb Rapier moves 1.73 mm > 1.0 limit; Simplified 0.15)",
     "generation_sample_v22_s1005": "report-only: open-table history (off-table roll; not an engine failure under the v13 table rim)",
     "grasp_3003_0p2_0p05_no_jaw_penetration": "invariant (arm depth <= 0.05 mm, coupled.rs strict limit)",

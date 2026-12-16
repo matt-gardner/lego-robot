@@ -1,5 +1,5 @@
 {
- "b700_s713_3187_tube_flip_creep": 0.169,
+ "b700_s713_3187_tube_flip_creep": 23.6362,
  "b740_s758_u151_annular_dropout": 0.16,
  "c80_s671_925_cylinder_dropout": 0.155,
  "c80_s674_3069bph_creep": 0.021,
@@ -25,7 +25,7 @@
  "pile_s65_b69_u8004d": 0.004247551887919588,
  "pile_s73_b80_2408": 0.008347760459158304,
  "pile_s7_b71_3001p03": 0.005813056555945425,
- "s203_wedge_partner_dynamic": 10.254801801640793,
+ "s203_wedge_partner_dynamic": 0.0143,
  "s401_mid_cut_24299p01": 6.303927897548445e-11,
  "triage_physical_s400_3008p0c": 3.197145184744213,
  "triage_physical_s420_3001pt2": 1.4730767129499105,
