@@ -1349,6 +1349,75 @@ def _():
                   lift_mm=lift, jaw_loads=loads, arm_depth_mm=float(w.arm_depth()) * 1e3)
 
 
+def _press_box(newtons, drop_m, ticks=200, off_m=0.002):
+    """B's press_liftoff.py (PRESS_BOX_N geometry): 3003 support on the table; dense 16x16x8 mm box of weight
+    `newtons` on its stud tops, offset off_m in x (cannot seat), box centre z = z0 + bounds_max_z + half_z + drop."""
+    from lp_scene import ABS_DENSITY
+    m = catalog("3003"); b = bounds_z(m); z0 = TABLE_Z - b[0, 2]
+    half = [0.008, 0.008, 0.004]
+    dens = newtons / G / (8 * half[0] * half[1] * half[2])
+    sc = Scene(); sc.add(m, [0, 0, z0])
+    sc.add(box("presser", half, density=dens), [off_m, 0, z0 + b[1, 2] + half[2] + drop_m])
+    w = sc.build()
+    P0 = np.array(w.poses())
+    zeros, sink, lat, up, impact_t = 0, 0.0, 0.0, -1e9, None
+    for t in range(1, ticks + 1):
+        w.step(1)
+        rows = w.cached_pile_contact_geometry()
+        jt = sum(np.array(r["solver_impulse_world_ns"])[2] for r in rows if 0 in r["pair"] and 1 in r["pair"])
+        jp = sum(np.linalg.norm(r["solver_impulse_world_ns"]) for r in rows if set(r["pair"]) == {1, 2})
+        p = np.array(w.poses())
+        dz = p[0, 2] - P0[0, 2]
+        sink = min(sink, dz); lat = max(lat, float(np.linalg.norm(p[0, :2] - P0[0, :2])))
+        if jp > 0 and impact_t is None:
+            impact_t = t
+        if impact_t is not None:
+            up = max(up, dz)
+        if jt == 0 and jp > 0:
+            zeros += 1
+    det = dict(support_sink_mm=sink * 1e3, support_lateral_mm=lat * 1e3, support_max_dz_after_impact_mm=up * 1e3,
+               zero_table_impulse_ticks=zeros, impact_tick=impact_t)
+    try:
+        fr = oracles.rapier_run(sc, ticks, fixed=(), record_every=5, extra={"friction_model": "coulomb"})
+        R = np.array([f["bodies"][0][:3] for f in fr])
+        det.update(rapier_coulomb_lateral_mm=float(np.linalg.norm(R[:, :2] - R[0, :2], axis=1).max() * 1e3),
+                   rapier_coulomb_max_dz_mm=float((R[:, 2] - R[0, 2]).max() * 1e3))
+    except Exception as e:
+        det["rapier_error"] = repr(e)[:200]
+    return det
+
+
+def _press_scene(newtons):
+    def fn():
+        d = _press_box(newtons, 1e-5)
+        ok = d["support_sink_mm"] >= -0.01 and d["support_lateral_mm"] < 0.05 and d["zero_table_impulse_ticks"] == 0
+        return result(ok, d["support_lateral_mm"], 0.05, "mm support lateral drift in 200 ticks (and sink >= -0.01 mm, "
+                      "table always loaded while pressed)", **d)
+    fn.__doc__ = (f"PHYSICAL-TARGET press (B's press_liftoff.py / rapier_press.py): a {newtons:g} N dense box resting "
+                  "(10 um gap) on a 3003's stud tops, 2 mm off in x so it cannot seat; 200 ticks. Gates: support sink >= "
+                  "-0.01 mm, lateral < 0.05 mm, no tick with zero table->support impulse while the box presses. A rigid "
+                  "support pressed into the table cannot move. Rapier-Coulomb fails it too (5 N 270 um lateral, 50 N "
+                  "ejects) so the target is physical, not the oracle. B: 0.6.11 5 N PASS, 50 N FAIL (10.4 mm ejection).")
+    return fn
+
+
+def _impact_scene(newtons):
+    def fn():
+        d = _press_box(newtons, 0.0096)
+        ok = d["support_lateral_mm"] < 1.0 and d["support_max_dz_after_impact_mm"] < 0.1
+        return result(ok, d["support_lateral_mm"], 1.0, "mm support lateral (and support dz after impact < 0.1 mm) "
+                      "(report-only)", **d)
+    fn.__doc__ = (f"REPORT (physical target): the same {newtons:g} N box dropped ~9.6 mm (0.43 m/s at contact) onto "
+                  "the 3003's studs, 2 mm off-centre. Target: no ejection - support lateral < 1 mm, never airborne "
+                  "(dz < +0.1 mm after impact). B: 0.6.11 kicks the support up 190-735 um and 0.6-12 mm sideways.")
+    return fn
+
+
+for _N in (5, 50):
+    SCENES[f"press_{_N}N_on_brick"] = (_press_scene(float(_N)), ("press", "stress", "physical_target"))
+    SCENES[f"impact_heavy_on_light_{_N}N"] = (_impact_scene(float(_N)), ("press", "impact", "stress", "report_only"))
+
+
 # ---------------------------------------------------------------- oracle authority
 # What each verdict rests on:
 #   analytic       closed-form physics / statics / exact LP
@@ -1390,6 +1459,8 @@ AUTHORITY_OVERRIDES = {
     "generation_sample_v22_s1005": "report-only: open-table history (off-table roll; not an engine failure under the v13 table rim)",
     "grasp_3003_0p2_0p05_no_jaw_penetration": "invariant (arm depth <= 0.05 mm, coupled.rs strict limit)",
     "s14_squeeze_launch_early": "rapier-held (Rapier-Coulomb 0.21 m/s; gate 1 m/s)",
+    "press_5N_on_brick": "physical-target (rigid support cannot move; Rapier-Coulomb also fails: 270 um lateral)",
+    "press_50N_on_brick": "physical-target (rigid support cannot move; Rapier-Coulomb also fails: ejects)",
     "grasp_3003_0p2_0p05_rapier_jaw_on_brick": "report-only: kinematic-jaw Rapier reference is ill-conditioned (squeeze must be modelled as interference; on 0.6.9's jaw path the same 300 um squeeze slips 3.76 mm vs 0.062 mm on af166cc's)",
     **{f"pinch_hold_plate_{t}_{m}": f"report-only: clutch / interference hold deliberately NOT modelled (Matt's "
        f"decision); Rapier {r} mm drop kept for reference"
