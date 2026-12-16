@@ -122,6 +122,10 @@ def run(a):
     z0 = float(w.poses()[target][2])
     rep["gripper_q_after_close"] = float(w.joints()[5])
     rep["arm_contacts_after_close"] = [list(c) for c in w.current_arm_contacts()][:12]
+    if __import__("os").environ.get("GRASP_DUMP_CLOSE"):
+        Path(__import__("os").environ["GRASP_DUMP_CLOSE"]).write_text(json.dumps({
+            "q": list(map(float, w.joints())), "brick_pose": list(map(float, w.poses()[target])),
+            "arm_poses": [list(map(float, p)) for p in w.arm_poses()], "part": a.part}))
     anchor = w.time
     go(np.r_[at, a.close], .5, "settle_grip")
     if a.lift_s > 0:
