@@ -33,8 +33,19 @@ pub(crate) struct Geometry<'a> {
     center: rapier3d::na::Point3<f64>,
     inertia: M,
     parts: &'a [Part],
+    /// Friction of static boxes appended to the table compound (leaf k+1).
+    static_friction: &'a [f64],
 }
 impl Geometry<'_> {
+    /// Pair friction for a manifold on body `a` (leaf `sub_a`) and `b`.
+    fn pair_friction(&self, a: usize, sub_a: u32, b: usize) -> f64 {
+        let fa = if a == 0 && sub_a >= 1 && (sub_a as usize) <= self.static_friction.len() {
+            self.static_friction[sub_a as usize - 1]
+        } else {
+            self.friction(a)
+        };
+        fa.max(self.friction(b))
+    }
     pub fn shape(&self, i: usize) -> &SharedShape {
         if i == 0 {
             self.table
@@ -616,6 +627,7 @@ mod checks {
                     center: mass.local_com.cast(),
                     inertia,
                     parts: &parts,
+                    static_friction: &[],
                 };
                 advance_scene(
                     &geometry,
@@ -638,6 +650,65 @@ mod checks {
         let released = trial(40f64.to_radians(), true);
         println!("typed static face stuck/slide/release {stuck}/{sliding}/{released} mm");
         assert!(stuck.abs() < 0.01 && sliding > 10. && released > 10.);
+    }
+
+    /// World.add_static_box: a static wall is a further leaf of the table
+    /// (body 0) compound. A box pushed against it by a 60 deg gravity tilt
+    /// (tan 60 > mu = 1: it slides without the wall) must rest against the
+    /// wall: no creep, no sinking into it.
+    #[test]
+    fn box_rests_against_static_wall() {
+        let table_pose = Isometry3::translation(0., 0., -10.);
+        let wall_world = Isometry3::translation(8. + 2. + 0.001, 0., 10.);
+        let table = SharedShape::compound(vec![
+            (Isometry3::identity(), SharedShape::cuboid(1000., 1000., 10.)),
+            (table_pose.inv_mul(&wall_world).cast(), SharedShape::cuboid(2., 20., 10.)),
+        ]);
+        let shape = SharedShape::cuboid(8., 8., 5.);
+        let mass = shape.mass_properties(1.);
+        let inertia = (mass.reconstruct_inverse_inertia_matrix() * mass.mass()).cast::<f64>();
+        let parts = vec![Part {
+            shape: shape.clone(),
+            annuli: crate::collision::Annuli::new(),
+            center: mass.local_com.cast(),
+            inverse_inertia: inertia,
+            friction: 1.,
+            rolling_resistance: 0.,
+            narrow_geometry: Default::default(),
+        }];
+        let run = |with_wall: bool| {
+            let tbl = if with_wall { table.clone() } else { SharedShape::cuboid(1000., 1000., 10.) };
+            let mut poses = vec![table_pose, Isometry3::translation(0., 0., 5.)];
+            let mut bodies: Vec<_> = [0., 1.]
+                .map(|inverse_mass| Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass, inverse_inertia: M::zeros() })
+                .into();
+            let mut cache = BTreeMap::new();
+            let tilt = 60f64.to_radians();
+            let gravity = 9810. * V::new(tilt.sin(), 0., -tilt.cos());
+            let mut x = vec![];
+            for _ in 0..1500 {
+                let geometry = Geometry {
+                    table: &tbl,
+                    shape: &shape,
+                    annuli: &crate::collision::SOLID,
+                    center: mass.local_com.cast(),
+                    inertia,
+                    parts: &parts,
+                    static_friction: &[1.],
+                };
+                advance_scene(&geometry, &mut poses, &mut bodies, &mut cache, 0.002, gravity, None);
+                x.push(poses[1].translation.x);
+            }
+            x
+        };
+        let free = run(false);
+        assert!(free[1499] > 100., "without the wall it slides: {}", free[1499]);
+        let x = run(true);
+        let creep = (x[1499] - x[499]).abs();
+        println!("box against static wall: x {:.5} mm, creep 1-3 s {:.2e} mm", x[1499], creep);
+        // Wall face at x = 8.001; the box (half 8) starts 1 um from it at x = 0.
+        assert!(x[1499] < 0.001 + 0.006 && x[1499] > -0.05, "x {}", x[1499]);
+        assert!(creep < 1e-3, "creep {creep}");
     }
 
     /// 0.6.5 rolling resistance (ROLLING_RESISTANCE_PLAN.md, T1/T2).
@@ -663,7 +734,7 @@ mod checks {
         let mut cache = BTreeMap::new();
         let gravity = 9810. * V::new(angle.sin(), 0., -angle.cos());
         for _ in 0..steps {
-            let geometry = Geometry { table: &table, shape: &shape, annuli: &annuli, center: mass.local_com.cast(), inertia, parts: &parts };
+            let geometry = Geometry { table: &table, shape: &shape, annuli: &annuli, center: mass.local_com.cast(), inertia, parts: &parts, static_friction: &[] };
             advance_scene(&geometry, &mut poses, &mut bodies, &mut cache, 0.002, gravity, None);
         }
         (poses[1].translation.x, bodies[1].velocity.norm(), bodies[1].spin.norm())
@@ -1214,6 +1285,7 @@ fn advance(
             center,
             inertia,
             parts: &[],
+            static_friction: &[],
         },
         poses,
         bodies,
@@ -1572,7 +1644,7 @@ fn advance_scene(
                             point - poses[b] * geometry.center(b),
                         ],
                         normal: n,
-                        friction: geometry.friction(a).max(geometry.friction(b)),
+                        friction: geometry.pair_friction(a, m.subshape1, b),
                         impulse: p.data,
                         bias: if ahead { f64::from(p.dist) / dt } else { 0. },
                     });
