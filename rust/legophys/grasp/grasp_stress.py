@@ -136,6 +136,34 @@ def run(a):
     except Exception as e:
         rep["jaw_loads_after_lift"] = repr(e)[:160]
     go(np.r_[lift, a.close], a.hold_s, "hold")
+    if a.transport_mm > 0:
+        dst = contact + [0., a.transport_mm * 1e-3, a.lift_dz]
+        src = contact + [0., 0., a.lift_dz]
+        n = max(1, int(a.transport_mm / 5))
+        seed_t, qs = np.r_[lift, a.close], []
+        for k in range(1, n + 1):
+            q, ep, er, ok = robot.ik(w, "grasp", (src + (dst - src) * k / n).tolist(), heading, seed=list(seed_t))
+            if not ok:
+                rep["transport_status"] = "ik_unreachable"
+                break
+            seed_t = np.r_[q[:5], a.close]
+            qs.append(seed_t.copy())
+        seg = 5e-3 / (a.transport_speed_mm_s * 1e-3)
+        for q in qs:
+            go(q, seg, "transport")
+        go(qs[-1] if qs else np.r_[lift, a.close], 0.5, "transport_settle")
+        down, *_ = robot.ik(w, "grasp", (dst - [0, 0, a.lift_dz]).tolist(), heading, seed=list(seed_t))
+        go(np.r_[down[:5], a.close], 1.5, "place")
+        go(np.r_[down[:5], opened], 1.0, "release")
+        up, *_ = robot.ik(w, "grasp", dst.tolist(), heading, seed=list(np.r_[down[:5], opened]))
+        go(np.r_[up[:5], opened], 1.0, "retract")
+        w.step(round(1. / w.dt))
+        fp = np.asarray(w.poses()[target])
+        want = np.r_[p[:2] + [0., a.transport_mm * 1e-3]]
+        zax = grasp_slip._rotate(grasp_slip._qnorm(tuple(fp[3:])), (0., 0., 1.))
+        rep["place"] = {"xy_error_mm": float(np.linalg.norm(fp[:2] - want) * 1e3), "z_mm": float(fp[2] * 1e3),
+                        "tilt_deg": math.degrees(math.acos(max(-1., min(1., zax[2])))),
+                        "speed_after_m_s": float(np.linalg.norm(w.velocities()[target][:3]))}
     slip = grasp_slip.grasp_slip_m(times, link4, body, anchor_time_s=anchor)
     held, hold0, curve, lift_vec, h0 = None, None, [], [], None
     for t, f, b, ph in zip(times, link4, body, phase):
@@ -169,6 +197,8 @@ if __name__ == "__main__":
     ap.add_argument("--close", type=float, default=-0.17453)
     ap.add_argument("--grip-dz", type=float, default=0.0)
     ap.add_argument("--lift-dz", type=float, default=0.06)
+    ap.add_argument("--transport-mm", type=float, default=0.)
+    ap.add_argument("--transport-speed-mm-s", type=float, default=300.)
     ap.add_argument("--lift-s", type=float, default=0.)
     ap.add_argument("--clearance", type=float, default=0.001)
     ap.add_argument("--heading-offset", type=float, default=0.)
