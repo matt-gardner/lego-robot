@@ -1234,7 +1234,71 @@ fn advance(
 /// The contact law and the solve are unchanged; only the starting iterate.
 /// Returns whether the pair is in squeeze: its opposing common-mode load of
 /// the last solve exceeded the bound (soft rows this tick, see advance_scene).
+/// S1 (0.6.12): drop the whole opposing-row common mode of the warm start,
+/// along every squeeze axis of the pair. A warm common mode is a nullspace
+/// component PGS keeps and adds to; on an over-constrained pair (s14_b27:
+/// 0904 in a slot of the dynamic 20 kg frozen env, table below) it ratcheted
+/// x1.3-2 per tick from 0.2 N s (cold solve) to 2e3 N s, rocked the env by
+/// its couple and launched bodies at 1442 m/s. Halving it per tick still
+/// ran away; trimming only the max-load axis left a second vertical axis.
+/// Press fits keep holding: each solve re-derives its squeeze by friction
+/// (pressfit_3003_on_3003_rest, pressfit_pair_on_35deg_incline,
+/// m1_face_wedge_48_76 and the s110 squeezes pass).
+/// Off (0.6.11 100x bounded single-axis carry): LEGOPHYS_SQUEEZE_KEEP_BOUND=1.
 fn squeeze_free_warm_start(rows: &mut [Contact], prev: &[V], a: &Body, b: &Body, weight_per_kg: f64, pair: (usize, usize)) -> bool {
+    if squeeze_keep_bound() {
+        return squeeze_free_warm_start_bounded(rows, prev, a, b, weight_per_kg, pair);
+    }
+    if rows.iter().zip(prev).any(|(c, p)| !(c.impulse.iter().all(|x| x.is_finite()) && p.iter().all(|x| x.is_finite()))) {
+        for c in rows.iter_mut() {
+            c.impulse = V::zeros();
+        }
+        return false;
+    }
+    let loads: Vec<f64> = rows.iter().zip(prev).map(|(c, p)| c.normal.dot(p)).collect();
+    let mut done = vec![false; rows.len()];
+    let mut changed = false;
+    while let Some(axis) = (0..rows.len())
+        .filter(|&i| !done[i] && loads[i] > 0.)
+        .max_by(|&x, &y| loads[x].total_cmp(&loads[y]))
+        .map(|i| rows[i].normal)
+    {
+        let claimed: Vec<usize> =
+            (0..rows.len()).filter(|&i| !done[i] && rows[i].normal.dot(&axis).abs() > 0.5).collect();
+        let (mut with, mut against) = (0f64, 0f64);
+        for &i in &claimed {
+            let s = rows[i].normal.dot(&axis);
+            let load = loads[i].max(0.);
+            if s > 0. { with += load * s } else { against += load * -s }
+        }
+        if !(with.is_finite() && against.is_finite()) {
+            for c in rows.iter_mut() {
+                c.impulse = V::zeros();
+            }
+            return false;
+        }
+        let common = with.min(against);
+        if common > 0. {
+            let (keep_with, keep_against) = ((with - common) / with, (against - common) / against);
+            for &i in &claimed {
+                let s = rows[i].normal.dot(&axis);
+                rows[i].impulse *= if s > 0. { keep_with } else { keep_against };
+            }
+            changed = true;
+        }
+        for i in claimed {
+            done[i] = true;
+        }
+    }
+    changed
+}
+
+fn squeeze_keep_bound() -> bool {
+    static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *F.get_or_init(|| std::env::var_os("LEGOPHYS_EXP_SQUEEZE_ZERO").is_none())
+}
+
+fn squeeze_free_warm_start_bounded(rows: &mut [Contact], prev: &[V], a: &Body, b: &Body, weight_per_kg: f64, pair: (usize, usize)) -> bool {
     if rows.iter().zip(prev).any(|(c, p)| !(c.impulse.iter().all(|x| x.is_finite()) && p.iter().all(|x| x.is_finite()))) {
         // A non-finite warm start or last load (s65 on 0.6.7: inf - inf =
         // NaN poisoned the pose -> "lost brick") is dropped, never solved on.
@@ -1359,10 +1423,49 @@ mod squeeze_tests {
         // touching row warm 1e3 down, speculative row (warm 0, last load 1e3) up
         let mut rows = vec![row(-V::z(), 1e3), row(V::z(), 0.)];
         let prev = vec![-V::z() * 1e3, V::z() * 1e3];
-        squeeze_free_warm_start(&mut rows, &prev, &body(0.), &body(1e3), 19.62, (0, 1));
+        squeeze_free_warm_start_bounded(&mut rows, &prev, &body(0.), &body(1e3), 19.62, (0, 1));
         let keep = -V::z().dot(&rows[0].impulse);
-        // 100 x static weight per step of the 1 g body is kept
+        // 0.6.11 path: 100 x static weight per step of the 1 g body is kept
         assert!(keep.is_finite() && (keep - 100. * 19.62 / 1e3).abs() < 1e-9, "{keep}");
+    }
+    #[test]
+    fn s1_warm_common_mode_dropped_on_every_axis() {
+        // Two squeeze axes (vertical slot + horizontal wedge): both common
+        // modes are dropped, the net (unopposed) load is kept.
+        let mut rows = vec![row(-V::z(), 5.), row(V::z(), 7.), row(V::x(), 3.), row(-V::x(), 3.)];
+        let prev: Vec<V> = rows.iter().map(|c| c.impulse).collect();
+        squeeze_free_warm_start(&mut rows, &prev, &body(1e-1), &body(1e3), 19.62, (0, 1));
+        let n: Vec<f64> = rows.iter().map(|c| c.normal.dot(&c.impulse)).collect();
+        assert!(n[0].abs() < 1e-12 && (n[1] - 2.).abs() < 1e-12 && n[2].abs() < 1e-12 && n[3].abs() < 1e-12, "{n:?}");
+    }
+    fn pinch_slide(bounded: bool) -> V {
+        // A 1 g plate pinched between two static walls (normals +-x) with
+        // gravity -z, no other support: only a squeeze plus friction holds it.
+        let dt = 0.002;
+        let fixed = || Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass: 0., inverse_inertia: M::zeros() };
+        let light = Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass: 1e3, inverse_inertia: M::zeros() };
+        let mut b = [fixed(), fixed(), light];
+        let wall = |pair: [usize; 2], normal: V| Contact { pair, arms: [V::zeros(); 2], normal, friction: 0.5, impulse: normal * 1., bias: 0. };
+        let mut c = vec![wall([0, 2], V::x()), wall([1, 2], -V::x())];
+        let mut moved = V::zeros();
+        for _ in 0..200 {
+            let prev: Vec<V> = c.iter().map(|r| r.impulse).collect();
+            if bounded {
+                squeeze_free_warm_start_bounded(&mut c, &prev, &b[0], &b[2], 9810. * dt, (0, 2));
+            } else {
+                squeeze_free_warm_start(&mut c, &prev, &b[0], &b[2], 9810. * dt, (0, 2));
+            }
+            b[2].velocity += V::new(0., 0., -9810.) * dt;
+            solve(&mut b, &mut c, 64, 1e-9);
+            moved += b[2].velocity * dt;
+        }
+        moved
+    }
+    #[test]
+    fn s1_pinch_hold_probe() {
+        let (bounded, zero) = (pinch_slide(true), pinch_slide(false));
+        eprintln!("pinch slide bounded {bounded:?} zero {zero:?}");
+        assert!(bounded.norm() < 1e-6, "bounded carry must hold the pinch: {bounded:?}");
     }
 }
 
