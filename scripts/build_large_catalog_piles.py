@@ -159,7 +159,7 @@ def generator_provenance():
     here = Path(__file__).resolve()
     def git(*args):
         return subprocess.run(["git", "-C", str(here.parent), *args], capture_output=True, text=True).stdout.strip()
-    return {"commit": git("rev-parse", "HEAD") or None, "dirty": bool(git("status", "--porcelain", "--", ".")),
+    return {"commit": git("rev-parse", "HEAD") or None, "dirty": bool(git("status", "--porcelain")),
             "script_sha256": sha(here.read_bytes()), "spawn_rule": SPAWN_RULE}
 
 
@@ -293,13 +293,16 @@ def main():
                     help="run on a different engine than the list's admission engine (recorded in every output)")
     ap.add_argument("--pieces-dir", default=None)
     a = ap.parse_args()
+    gen = generator_provenance()
+    if _os.environ.get("PILE_REQUIRE_CLEAN") == "1" and (gen["dirty"] or not gen["commit"]):
+        raise SystemExit(f"refusing to generate: generator tree dirty or uncommitted ({gen})")
     raw, listing, parts, native, excluded = load_list(a.eligible, a.exclude_shape_kind, a.pieces_dir, a.engine_override)
     a.output.mkdir(parents=True, exist_ok=True)
     engine = {"engine": "legophys", "version": legophys.__version__, "native_sha256": native,
               "note": "development engine, not the collector's pinned engine"}
     source = {"path": str(a.eligible), "sha256": sha(raw), "excluded_shape_kinds": a.exclude_shape_kind,
               "list_admission_engine": listing.get("engine"), "engine_override": a.engine_override,
-              "excluded_parts": excluded, "status": a.status or None, "generator": generator_provenance()}
+              "excluded_parts": excluded, "status": a.status or None, "generator": gen}
     (a.output / "pieces").mkdir(exist_ok=True)
     for pid, v in parts.items():
         (a.output / "pieces" / f"{pid}.json").write_text(v["text"])
