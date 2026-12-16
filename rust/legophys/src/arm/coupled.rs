@@ -810,7 +810,7 @@ impl Robot {
                 );
                 for (mi, m) in pair.manifolds.iter_mut().enumerate() {
                     let local = m.subshape_pos1.unwrap_or_default();
-                    if i >= 4 && std::env::var_os("LEGOPHYS_DIAG_ARM_MANIFOLD_LOG").is_some() && !m.points.is_empty() {
+                    if i >= 4 && crate::env_flag!("LEGOPHYS_DIAG_ARM_MANIFOLD_LOG") && !m.points.is_empty() {
                         let kind = |s: &dyn rapier3d::parry::shape::Shape, k: u32| {
                             let l = s.as_compound().map(|c| c.shapes()[k as usize].1.as_ref()).unwrap_or(s);
                             format!("{:?}", l.shape_type())
