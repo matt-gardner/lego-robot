@@ -234,6 +234,17 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
                 let extra=t.tilted_extra(pose,support,margin,&contacts[0]);
                 contacts.extend(extra.into_iter().filter(|c|c.normal1.y.abs()>0.5));
             }
+            // Tilted stud jammed in the bore (non-parallel axes, so `lines` is
+            // empty): add the exact deepest witness on the opposite wall.
+            // Off: LEGOPHYS_NO_BORE_OPPOSITE.
+            if other.as_cylinder().is_some() && !contacts.is_empty() && !crate::env_flag!("LEGOPHYS_NO_BORE_OPPOSITE")
+                && contacts.iter().all(|c|c.normal1.y.abs()<=0.5 && c.dist<0.)
+                && contacts[0].point1.x.hypot(contacts[0].point1.z) < 0.5*(t.bore as f32+t.outer.radius) {
+                if let Some(c)=t.bore_opposite(pose,support,margin,&contacts[0]) {
+                    set_prod("tilted_line/bore+OPP");
+                    contacts.push(c);
+                }
+            }
             if contacts.len()==1 && contacts[0].normal1.y.abs()>=0.999 && contacts[0].dist>-0.5
                 && !crate::env_flag!("LEGOPHYS_NO_RING_EDGE") {
                 if let Some(c)=other.as_cuboid() {
@@ -1052,6 +1063,39 @@ impl Tube {
             }
         }
         found
+    }
+
+    /// The deepest exact cap contact on the far side of the bore from `best`
+    /// (normal opposing `best`'s), refined in azimuth like `tilted`. A stud
+    /// tilted in a bore of its own radius interferes with the wall at every
+    /// azimuth; `best` alone is a radial push that only deepens the opposite
+    /// wall, so the deepest side alternates each tick (s1161: 26603p04 tube
+    /// on a 68297 stud tilted 8.7 deg, 47 vs 35 um, +-8 um/tick ping-pong).
+    pub fn bore_opposite(&self, pose: &Isometry3<f32>, other: &dyn SupportMap, prediction: f32, best: &Contact) -> Option<Contact> {
+        let bore = self.bore as f32;
+        let mut cap = Cap { cylinder: self.outer, axis: Vector3::x(), bore };
+        let n0 = *best.normal1;
+        let mut found: Option<(Contact, f32)> = None;
+        let mut step = std::f32::consts::TAU / 24.;
+        for pass in 0..9 {
+            let base = found.as_ref().map_or(0., |f| f.1);
+            let range = if pass == 0 { 0..24 } else { -1..2 };
+            for i in range {
+                if pass != 0 && i == 0 { continue; }
+                let a = base + i as f32 * step;
+                cap.axis = Vector3::new(a.cos(), 0., a.sin());
+                let margin = prediction + bore * (1. - (step * 0.5).cos());
+                if let Some(c) = contact_support_map_support_map(pose, &cap, other, margin) {
+                    if c.normal1.dot(&n0) < 0. && c.normal1.y.abs() <= 0.5
+                        && found.as_ref().is_none_or(|f| c.dist < f.0.dist) {
+                        found = Some((c, a));
+                    }
+                }
+            }
+            found.as_ref()?;
+            step *= 0.5;
+        }
+        found.map(|f| f.0).filter(|c| c.dist <= prediction)
     }
 
     /// `tilted` plus line support for wall contacts. A tube resting on its
@@ -1986,4 +2030,45 @@ fn ridge_across_tube_end_touches_annulus_on_both_sides() {
     let c = tube_contacts(&tube, &ridge, None, &[], &[], &tilted, margin);
     assert!(c.len() <= 2 && !(c.iter().any(|k| k.point1.x > 2.3) && c.iter().any(|k| k.point1.x < -2.3)),
         "tilted tube must not get a far-side witness: {:?}", c.iter().map(|k| (k.point1.x, k.dist)).collect::<Vec<_>>());
+}
+
+#[test]
+fn tilted_stud_jammed_in_bore_gets_witnesses_on_both_walls() {
+    // s1161: 26603p04 annular tube (r_in 2.4, r_out 3.2, half 0.8) on a 68297
+    // stud (r 2.4, half 0.8) tilted 8.7 deg, 1.049 mm axial offset: the stud
+    // interferes with the bore wall at every azimuth. One deepest witness
+    // flipped wall each tick; both walls must carry an exact witness.
+    let tube = Tube { outer: Cylinder::new(0.8, 3.2), bore: 2.4 };
+    let stud = SharedShape::cylinder(0.8, 2.4);
+    let rot = rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::new(0.3f32, 0., 1.).normalize() * 8.71f32.to_radians());
+    // Stud axis crosses the tube axis mid-overlap (y 0.525), offset 20/42 um.
+    let c0 = Vector3::new(-0.020, 0.525, -0.042) + rot * Vector3::new(0., 0.524, 0.);
+    let pose = Isometry3::from_parts(rapier3d::na::Translation3::from(c0), rot);
+    let c = tube_contacts(&tube, &stud, None, &[], &[], &pose, 0.02);
+    assert!(c.len() >= 2, "rows: {:?}", c.iter().map(|k| (k.normal1, k.dist)).collect::<Vec<_>>());
+    let n0 = *c[0].normal1;
+    let opp: Vec<_> = c.iter().filter(|k| k.normal1.dot(&n0) < 0.).collect();
+    assert!(!opp.is_empty(), "no witness on the opposite wall");
+    // Exact depth: brute-force deepest radial interference of the stud surface
+    // inside the tube's wall slab on each side.
+    let (mut d0, mut d1) = (0f32, 0f32);
+    for i in 0..720 {
+        let a = i as f32 * std::f32::consts::TAU / 720.;
+        for j in 0..=160 {
+            let y = -0.8 + 1.6 * j as f32 / 160.;
+            let p = pose * Point3::new(2.4 * a.cos(), y, 2.4 * a.sin());
+            if p.y.abs() > 0.8 { continue; }
+            let r = p.x.hypot(p.z);
+            let side = Vector3::new(p.x, 0., p.z).dot(&n0) < 0.;
+            let pen = (r - 2.4).min(3.2 - r);
+            if side { d0 = d0.max(pen) } else { d1 = d1.max(pen) }
+        }
+    }
+    assert!((-c[0].dist - d0).abs() < 2e-3 || (-c[0].dist - d1).abs() < 2e-3, "best {} vs {d0}/{d1}", c[0].dist);
+    let o = opp.iter().map(|k| -k.dist).fold(0f32, f32::max);
+    assert!(d0 > 0.005 && d1 > 0.005, "geometry must interfere on both walls: {d0} {d1}");
+    assert!((o - d0.min(d1)).abs() < 2e-3 || (o - d0.max(d1)).abs() < 2e-3, "opposite {o} vs {d0}/{d1}");
+    for k in &c {
+        assert!((pose * k.point2 - k.point1 - *k.normal1 * k.dist).norm() < 1e-3);
+    }
 }
