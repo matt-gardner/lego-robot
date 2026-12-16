@@ -275,6 +275,7 @@ fn block_woodbury_mode() -> u8 {
         Some("1") => 1,
         Some("cg") => 2,
         Some("range") => 3,
+        Some("qp") => 4,
         _ => 0,
     })
 }
@@ -517,6 +518,45 @@ fn block_range(b: &mut [Body], all: &mut [Contact], rows: &[usize]) {
         }
     }
     // Guard: complementarity residual before/after (u' = u + W d via body velocity change K U^T d).
+    if block_stats() {
+        let idx: Vec<usize> = (0..n).filter(|&i| active[i]).collect();
+        let m = idx.len();
+        if m > 0 {
+            let mut a = DMatrix::<f64>::zeros(m, m);
+            let mut r = DVector::<f64>::zeros(m);
+            for (p, &i) in idx.iter().enumerate() {
+                for (q, &j) in idx.iter().enumerate() {
+                    let mut v = 0.;
+                    for (sa, ua) in &ucols[i] {
+                        for (sb, ub) in &ucols[j] {
+                            if sa == sb {
+                                for x in 0..6 { for y in 0..6 { v += ua[x] * kmat[*sa][(x, y)] * ub[y]; } }
+                            }
+                        }
+                    }
+                    a[(p, q)] = v;
+                }
+                r[p] = -u[i];
+            }
+            for p in 0..m { let d0 = a[(p, p)]; a[(p, p)] += block_eps() * d0.abs().max(1e-12); }
+            if let Some(x) = a.lu().solve(&r) {
+                let (mut dmax, mut xmax) = (0f64, 0f64);
+                for (p, &i) in idx.iter().enumerate() { dmax = dmax.max((x[p] - dl[i]).abs()); xmax = xmax.max(x[p].abs()); }
+                eprintln!("BLOCKRANGECMP m {m} k {kb} maxdiff {dmax:.3e} max_epslu {xmax:.3e}");
+            }
+        }
+    }
+    if std::env::var_os("LEGOPHYS_BLOCK_RANGE_NOGUARD").is_some() {
+        for i in 0..n {
+            let d = (lam0[i] + dl[i]).max(0.) - lam0[i];
+            if d != 0. {
+                let delta = contacts[i].normal * d;
+                all[rows[i]].apply(b, delta);
+                all[rows[i]].impulse += delta;
+            }
+        }
+        return;
+    }
     let d: Vec<f64> = (0..n).map(|i| (lam0[i] + dl[i]).max(0.) - lam0[i]).collect();
     let mut dv = vec![[0f64; 6]; kb];
     for i in 0..n {
@@ -580,11 +620,146 @@ fn block_range(b: &mut [Body], all: &mut [Contact], rows: &[usize]) {
         }
     }
 }
+/// Lawson-Hanson NNLS: min |E z - f|, z >= 0. E is r x m (r small).
+fn nnls(e: &rapier3d::na::DMatrix<f64>, f: &rapier3d::na::DVector<f64>, iters: &mut usize) -> rapier3d::na::DVector<f64> {
+    use rapier3d::na::{DMatrix, DVector};
+    let m = e.ncols();
+    let mut z = DVector::<f64>::zeros(m);
+    let mut passive = vec![false; m];
+    let tol = 1e-12 * e.amax().max(1e-300) * (m as f64);
+    let ls = |p: &[usize]| -> Option<DVector<f64>> {
+        let ep = DMatrix::<f64>::from_fn(e.nrows(), p.len(), |r, c| e[(r, p[c])]);
+        ep.svd(true, true).solve(f, 1e-14).ok()
+    };
+    for _outer in 0..3 * m + 10 {
+        let w = e.transpose() * (f - e * &z);
+        let mut best = None;
+        for j in 0..m {
+            if !passive[j] && w[j] > tol && best.is_none_or(|(_, v)| w[j] > v) {
+                best = Some((j, w[j]));
+            }
+        }
+        let Some((j, _)) = best else { break };
+        passive[j] = true;
+        loop {
+            *iters += 1;
+            let p: Vec<usize> = (0..m).filter(|&i| passive[i]).collect();
+            let Some(s) = ls(&p) else { return z };
+            if p.iter().enumerate().all(|(c, _)| s[c] > 0.) {
+                for (c, &i) in p.iter().enumerate() { z[i] = s[c]; }
+                break;
+            }
+            let mut alpha = f64::INFINITY;
+            for (c, &i) in p.iter().enumerate() {
+                if s[c] <= 0. {
+                    alpha = alpha.min(z[i] / (z[i] - s[c]));
+                }
+            }
+            for (c, &i) in p.iter().enumerate() {
+                z[i] += alpha * (s[c] - z[i]);
+                if z[i] <= tol {
+                    z[i] = 0.;
+                    passive[i] = false;
+                }
+            }
+            if *iters > 20 * m + 100 { return z; }
+        }
+    }
+    z
+}
+/// DIAG LEGOPHYS_BLOCK_WOODBURY=qp: the block LCP as its velocity-space QP
+/// min 1/2 w^T M w s.t. J w + u_free >= 0 over the 6k DOF of the block's
+/// dynamic bodies (u_free = u - J K J^T lambda_old: velocity error without the
+/// block rows' own impulses). Solved as a least-distance program via NNLS
+/// (Lawson-Hanson), with y = C^-1 w, K = C C^T; the NNLS solution gives basic
+/// multipliers lambda >= 0 (no nullspace load), applied as lambda - lambda_old.
+fn block_qp(b: &mut [Body], all: &mut [Contact], rows: &[usize]) {
+    use rapier3d::na::{DMatrix, DVector, Matrix6};
+    let n = rows.len();
+    let mut bodies: Vec<usize> = Vec::new();
+    for &i in rows {
+        for &k in &all[i].pair {
+            if b[k].inverse_mass != 0. && !bodies.contains(&k) {
+                bodies.push(k);
+            }
+        }
+    }
+    let kb = bodies.len();
+    let dim = 6 * kb;
+    let contacts: Vec<Contact> = rows.iter().map(|&i| all[i].clone()).collect();
+    let mut jrow = DMatrix::<f64>::zeros(n, dim);
+    for (i, c) in contacts.iter().enumerate() {
+        for (s, k, r) in [(-1., c.pair[0], c.arms[0]), (1., c.pair[1], c.arms[1])] {
+            if b[k].inverse_mass == 0. {
+                continue;
+            }
+            let slot = bodies.iter().position(|&x| x == k).unwrap();
+            let rn = r.cross(&c.normal);
+            for (a, v) in [c.normal.x, c.normal.y, c.normal.z, rn.x, rn.y, rn.z].into_iter().enumerate() {
+                jrow[(i, 6 * slot + a)] += s * v;
+            }
+        }
+    }
+    let mut kfull = DMatrix::<f64>::zeros(dim, dim);
+    let mut cfull = DMatrix::<f64>::zeros(dim, dim);
+    for (s, &k) in bodies.iter().enumerate() {
+        let mut m6 = Matrix6::<f64>::zeros();
+        for d in 0..3 { m6[(d, d)] = b[k].inverse_mass; }
+        m6.fixed_view_mut::<3, 3>(3, 3).copy_from(&b[k].inverse_inertia);
+        let Some(ch) = m6.cholesky() else { return };
+        kfull.view_mut((6 * s, 6 * s), (6, 6)).copy_from(&m6);
+        cfull.view_mut((6 * s, 6 * s), (6, 6)).copy_from(&ch.l());
+    }
+    let rel = |b: &[Body], c: &Contact| c.normal.dot(&(b[c.pair[1]].speed(c.arms[1]) - b[c.pair[0]].speed(c.arms[0])));
+    let lam0 = DVector::<f64>::from_iterator(n, contacts.iter().map(|c| c.normal.dot(&c.impulse)));
+    let u = DVector::<f64>::from_iterator(n, contacts.iter().map(|c| rel(b, c) + c.bias));
+    // u_free = u - J K J^T lambda_old
+    let u_free = &u - &jrow * (&kfull * (jrow.transpose() * &lam0));
+    // LDP: min |y|^2/2 s.t. A y >= h, A = J C, h = -u_free.
+    let a = &jrow * &cfull;
+    let h = -u_free;
+    let mut e = DMatrix::<f64>::zeros(dim + 1, n);
+    e.view_mut((0, 0), (dim, n)).copy_from(&a.transpose());
+    for i in 0..n { e[(dim, i)] = h[i]; }
+    let mut f = DVector::<f64>::zeros(dim + 1);
+    f[dim] = 1.;
+    let mut iters = 0;
+    let z = nnls(&e, &f, &mut iters);
+    let denom = 1. - h.dot(&z);
+    if !(denom.is_finite() && denom > 1e-12) {
+        if block_stats() { eprintln!("BLOCKQP n {n} k {kb} iters {iters} infeasible"); }
+        return;
+    }
+    let lam = &z / denom;
+    if !lam.iter().all(|x| x.is_finite()) {
+        return;
+    }
+    if block_stats() {
+        let w = &kfull * (jrow.transpose() * &lam);
+        let unew = &jrow * &w - &h; // J w + u_free
+        let viol = unew.iter().fold(0f64, |m, x| m.max((-x).max(0.)));
+        let comp = lam.iter().zip(unew.iter()).fold(0f64, |m, (l, x)| m.max((l * x).abs()));
+        let nz = lam.iter().filter(|x| **x > 0.).count();
+        eprintln!("BLOCKQP n {n} k {kb} iters {iters} nonzero {nz} viol {viol:.2e} comp {comp:.2e} lam_max {:.3e} lam0_max {:.3e}",
+                  lam.amax(), lam0.amax());
+    }
+    for i in 0..n {
+        let d = lam[i] - lam0[i];
+        if d != 0. {
+            let delta = contacts[i].normal * d;
+            all[rows[i]].apply(b, delta);
+            all[rows[i]].impulse += delta;
+        }
+    }
+}
 fn block_normal_solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], cache: &mut BlockCache) {
     use rapier3d::na::{DMatrix, DVector};
     let n = rows.len();
     if n == 0 {
         return;
+    }
+    if block_woodbury_mode() == 4 {
+        return block_qp(b, all, rows);
     }
     if block_woodbury_mode() == 3 {
         return block_range(b, all, rows);
