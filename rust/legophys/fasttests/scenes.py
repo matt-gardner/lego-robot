@@ -1842,27 +1842,42 @@ def _gen_frame_world(attempt, frame):
     return sc, vel, [pl["part_id"] for pl in d["plan"]]
 
 
+def _formation_depth(att, frame, pair, ticks, limit):
+    sc, vel, _ = _gen_frame_world(att, frame)
+    w = sc.build()
+    if not hasattr(w, "set_velocities"):
+        return {"passed": False, "skipped": True, "metric": float("nan"), "limit": limit, "unit": "SKIP",
+                "details": {"note": "needs World.set_velocities"}}
+    w.set_velocities(vel)
+
+    def depth():
+        return max([-g for a, c, g in w.current_contacts() if {a, c} == set(pair)] + [0.0]) * 1e3
+    worst = depth()
+    for _k in range(ticks // 50):
+        w.step(50); worst = max(worst, depth())
+    d = depth()
+    return result(d <= limit, d, limit, "mm pair %d-%d depth after %d ticks (formation)" % (pair + (ticks,)),
+                  worst_mm=worst)
+
+
 @scene("b860_s882_sink_formation", ["overlap", "sink", "formation", "slow"])
 def _():
     """GATE (formation). Production batch_860 seed 882: u568 (#30) <-> 10202p01 (#36) sinks to 1.69 mm
     (DEPENETRATION at tick 12000 / end). Rebuilt from generation-poses.npz frame 136 (B's gen_pair_replay.py =
     A's gen_replay construction), 600 ticks. Gate: final u568-10202p01 depth <= 0.05 mm. Needs set_velocities.
     0.6.9 FAIL 0.380 mm (worst 0.415, still sinking); af166cc PASS 0.005 mm (worst 0.412)."""
-    att = "/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v12b-069-list26/batch_860-899/seed_00882/failed_attempt_s882_0001"
-    sc, vel, _ = _gen_frame_world(att, 136)
-    w = sc.build()
-    if not hasattr(w, "set_velocities"):
-        return {"passed": False, "skipped": True, "metric": float("nan"), "limit": 0.05, "unit": "SKIP",
-                "details": {"note": "needs World.set_velocities"}}
-    w.set_velocities(vel)
+    return _formation_depth("/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v12b-069-list26/batch_860-899/"
+                            "seed_00882/failed_attempt_s882_0001", 136, (30, 36), 600, 0.05)
 
-    def depth():
-        return max([-g for a, c, g in w.current_contacts() if {a, c} == {30, 36}] + [0.0]) * 1e3
-    worst = depth()
-    for _k in range(12):
-        w.step(50); worst = max(worst, depth())
-    d = depth()
-    return result(d <= 0.05, d, 0.05, "mm u568-10202p01 depth after 600 ticks (formation)", worst_mm=worst)
+
+@scene("b860_s868_cylcap_sink_formation", ["overlap", "sink", "formation", "slow"])
+def _():
+    """GATE (formation). Production batch_860 seed 868: u9386 (#51) lands flat on 0902's (#12) hull face and sinks
+    to 1.62 mm (recording frames 178-183, t 6.27-6.44 s; s637 cyl-cap class, A). Rebuilt from frame 177, 500
+    ticks. Gate: FINAL 0902-u9386 depth <= 0.05 mm (max reaches 0.14 mm transiently on af166cc; not gated).
+    A: 267dafb 1.643 mm (reproduces), af166cc 0.000 mm. Here: 0.6.9 FAIL 1.624 mm, af166cc PASS 0.000."""
+    return _formation_depth("/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v12b-069-list26/batch_860-899/"
+                            "seed_00868/failed_attempt_s868_0001", 177, (12, 51), 500, 0.05)
 
 
 @scene("b780_s793_bar_wedge_end", ["overlap", "wedge", "report_only", "slow"])
