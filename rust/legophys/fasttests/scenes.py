@@ -1492,7 +1492,7 @@ def authority(name, tags):
     if "report_only" in t:
         return "report-only"
     if "generation_sample" in t:
-        return "legophys-only (SMOKE, not a pile-rate predictor: generator acceptance + hard_motion)"
+        return "report-only per seed (chaotic generator; generation_sample_v22_aggregate gates: <= 2 of 8 fail)"
     if "generation" in t and "gross" in t:
         return "legophys-only (GROSS gate: finite, overlap <= 1 mm, on table, no hard_motion; settled report-only)"
     if "generation" in t:
@@ -1753,7 +1753,8 @@ def _generation_scene(seed, parts=30, settle=10.0, gross=False):
                       failed=failed, settled=(r.get("checks") or {}).get("settled"),
                       settle_worst_path_mm=r.get("settle_worst_path_mm"),
                       deepest_overlap_mm=r.get("deepest_overlap_mm"), simulated_s=r.get("simulated_s"),
-                      generator_wall_s=r.get("wall_s"), error=(r.get("error") or None))
+                      generator_wall_s=r.get("wall_s"), error=(r.get("error") or None),
+                      sample_passed=bool(not gating if gross else r["passed"]))
     gate = ("GROSS gate = finite, deepest overlap <= 1 mm, on table, no part below table, no hard_motion; "
             "'settled' is report-only (settle_worst_path_mm in details)" if gross else
             "gate = the generator's own acceptance (finite, settled, on table, deepest overlap <= 1 mm) + hard_motion")
