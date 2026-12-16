@@ -1,7 +1,7 @@
 #!/bin/bash
 # export + cold repro (eb43428) + noproj diag + contact_scan for listed cases "seed:snap:body"
 cd /mnt/dockyard/lego-robot-data/outputs/physics-fasttests-001/repo/rust/legophys/fasttests
-P=~/.cache/ft/venv-828549ce629eb126/bin/python
+P=${P:-$HOME/.cache/ft/venv-828549ce629eb126/bin/python}
 R=${R:-/mnt/dockyard/lego-robot-data/outputs/pile-check80-eb43428-v26}
 NP=${NP:-$HOME/.cache/ft/venv-3211084483f66f9c/bin/python}  # 1b53ebb depth-split diag (noproj on 819d0f1 base)
 PFX=${PFX:-eb43428}

@@ -1489,6 +1489,36 @@ SCENES["b700_s713_3187_tube_flip_creep"] = (_v26_pile_scene(
     "normal) / B (projection)."), ("solver", "rapier", "creep", "tube", "slow"))
 
 
+SCENES["c80b4_s606_3068bpz2_creep"] = (_v26_pile_scene(
+    "c80b4_12000_seed_00606.json", 46, "3068bpz2", 0.1,
+    "check80 0.6.10 candidate 4b480c1, seed 606, tick 12000, SOLVER. Whole pile cold: 4b480c1 moves 3068bpz2 9.1 mm "
+    "in the 2nd second; Rapier Coulomb 0.11 mm (limit -> 0.22); B's no-projection diag 0.000 mm. No contact flags. "
+    "Projection -> B."), ("solver", "rapier", "creep", "slow"))
+SCENES["c80b4_s618_2422_creep"] = (_v26_pile_scene(
+    "c80b4_12000_seed_00618.json", 16, "2422", 0.1,
+    "check80 4b480c1 seed 618, tick 12000, SOLVER. Whole pile cold: 2422 moves 1.72 mm (pile median 0); Rapier "
+    "Coulomb 0.009 mm. NOT projection: no-projection diag still 1.38 mm; ring-owns 1628ec4 1.72 mm. contact_scan "
+    "spikes on 493/500 ticks but no dropout/flip flags."), ("solver", "rapier", "creep", "slow"))
+
+
+@scene("c80b4_s637_3497_u9386_overlap", ["overlap", "tube", "slow"])
+def _():
+    """check80 4b480c1 seed 637 end state (pile rejected on overlap): 3497 <-> u9386 1.58 mm,
+    native-annular-finite-search, persistent over 200 ticks while still (phantom_check: real). Whole pile cold,
+    100 ticks. Gate: pair overlap at tick 100 <= 0.1 mm. 4b480c1 1.605 mm; ring-owns 1628ec4 1.605 mm (not fixed)."""
+    st = load_state(os.path.join(HERE, "states", "c80b4_end_seed_00637.json"))
+    sc = Scene()
+    for b in st["bodies"]:
+        p = b["pose_xyz_wxyz"]
+        sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
+    w = sc.build()
+    if hasattr(w, "set_velocities"):
+        w.set_velocities([b["vel"] for b in st["bodies"]])
+    w.step(100)
+    o = max([-g for a, c, g in w.current_contacts() if {a, c} == {29, 34}] + [0.0]) * 1e3
+    return result(o <= 0.1, o, 0.1, "mm 3497-u9386 overlap at tick 100 (whole pile)")
+
+
 @scene("s401_mid_cut_24299p01", ["solver", "extracted", "rapier", "triage"])
 def _():
     """Root-cause triage SOLVER case, minimal: v11 s401 at tick 12000 (0.6.7 snapshot, exported portable with
