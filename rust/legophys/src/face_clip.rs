@@ -165,14 +165,32 @@ pub(crate) fn refine(
         }
         let f2: Vec<Point3<f32>> = f2l.iter().map(|p| pos12 * p).collect();
         let fn2 = pos12 * fn2l;
-        // Face-face only: both faces opposed along the normal and parallel to
-        // each other within ~2 degrees (a tilted face pair touches at an
-        // edge or vertex, which parry's own manifold already handles).
-        if fn1.dot(&n1) < 0.95 || fn2.dot(&-n1) < 0.95 || fn1.dot(&-fn2) < 0.9994 {
+        // Face-face: both faces opposed along the normal and parallel to
+        // each other within ~2 degrees. Edge-face (0.6.11, s3_b118): the
+        // manifold normal is a >4-vertex hull face's normal (within ~2 deg)
+        // but the other leaf touches it with a tilted face, i.e. along an
+        // edge; parry clips that edge against the 4-vertex sliver and keeps
+        // one endpoint (7567 wall edge on 30321 glass: 1 row where Rapier has
+        // 3, 33 mm apart). Then the full hull face is the reference and the
+        // other leaf's support polygon is clipped against it; only points
+        // within the prediction distance (the touching edge) are kept.
+        // LEGOPHYS_NO_EDGE_FACE_CLIP disables the edge-face case.
+        let parallel = fn1.dot(&n1) >= 0.95 && fn2.dot(&-n1) >= 0.95 && fn1.dot(&-fn2) >= 0.9994;
+        let edge_ref = if parallel || std::env::var_os("LEGOPHYS_NO_EDGE_FACE_CLIP").is_some() {
+            None
+        } else if big1 && fn1.dot(&n1) >= 0.9994 {
+            Some(true)
+        } else if big2 && fn2.dot(&-n1) >= 0.9994 {
+            Some(false)
+        } else {
+            None
+        };
+        if !parallel && edge_ref.is_none() {
             continue;
         }
-        // Reference: the face best aligned with the manifold normal.
-        let ref1 = fn1.dot(&n1) >= fn2.dot(&-n1);
+        // Reference: the face best aligned with the manifold normal (the big
+        // hull face in the edge-face case).
+        let ref1 = edge_ref.unwrap_or(fn1.dot(&n1) >= fn2.dot(&-n1));
         let (rf, rn, inc) = if ref1 { (&f1, fn1, &f2) } else { (&f2, fn2, &f1) };
         let clipped = clip(inc.clone(), rf, &rn);
         // Signed distance of each incident point from the reference plane.
@@ -266,5 +284,51 @@ mod tests {
         for c in &p {
             assert!((c.dist + 0.05).abs() < 1e-3, "depth {}", c.dist);
         }
+    }
+
+    /// Edge-face (s3_b118): a 40 long box rolled 30 deg about its long axis
+    /// rests on one long edge 0.05 deep on a 12-gon hull face. The full
+    /// face must support the edge at both ends (parry: one endpoint).
+    #[test]
+    fn many_vertex_hull_face_supports_box_edge_at_both_ends() {
+        let mut pts = Vec::new();
+        for z in [-1f32, 1.] {
+            for i in 0..12 {
+                let a = i as f32 / 12. * std::f32::consts::TAU;
+                pts.push(Point3::new(30. * a.cos(), 30. * a.sin(), z));
+            }
+        }
+        let hull = SharedShape::convex_hull(&pts).unwrap();
+        let boxs = SharedShape::cuboid(20., 3., 1.);
+        let roll = rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::x() * 30f32.to_radians());
+        // Lowest box edge (y = +-3, z = -1 rolled) at z = 1 - 0.05.
+        let low = (roll * Vector3::new(0., -3., -1.)).z.min((roll * Vector3::new(0., 3., -1.)).z);
+        let rel = Isometry3::from_parts(rapier3d::na::Translation3::new(0., 0., 1. - 0.05 - low), roll);
+        let run = |off: bool| {
+            if off {
+                std::env::set_var("LEGOPHYS_NO_EDGE_FACE_CLIP", "1");
+            } else {
+                std::env::remove_var("LEGOPHYS_NO_EDGE_FACE_CLIP");
+            }
+            let mut manifolds: Vec<ContactManifold<(), V>> = Vec::new();
+            let mut ws = None;
+            DefaultQueryDispatcher
+                .contact_manifolds(&rel, hull.as_ref(), boxs.as_ref(), 0.02, &mut manifolds, &mut ws)
+                .unwrap();
+            refine(hull.as_ref(), boxs.as_ref(), &rel, 0.02, &mut manifolds, &[]);
+            std::env::remove_var("LEGOPHYS_NO_EDGE_FACE_CLIP");
+            manifolds.iter().flat_map(|m| m.points.iter().map(|c| (c.local_p1, c.dist))).collect::<Vec<_>>()
+        };
+        let span = |p: &[(Point3<f32>, f32)]| {
+            let xs: Vec<f32> = p.iter().map(|c| c.0.x).collect();
+            xs.iter().cloned().fold(f32::MIN, f32::max) - xs.iter().cloned().fold(f32::MAX, f32::min)
+        };
+        let on = run(false);
+        assert!(on.len() >= 2 && span(&on) > 39., "rows {} span {}", on.len(), span(&on));
+        for c in &on {
+            assert!((c.1 + 0.05).abs() < 1e-3, "depth {}", c.1);
+        }
+        let off = run(true);
+        assert!(off.len() < 2 || span(&off) < 39., "parry alone already spans the edge: {} rows", off.len());
     }
 }
