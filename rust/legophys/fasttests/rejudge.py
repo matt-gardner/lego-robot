@@ -48,15 +48,24 @@ def cold(st, seconds=2.0):
     if why:
         return {"skipped": why, "worst_mm": float("nan"), "worst_body": 0, "worst_name": "", "overlap_mm": float("nan")}
     w.set_velocities([b["vel"] for b in st["bodies"]])
-    X = []
+    X, Y = [], []
     n = int(seconds / DT) // 25
-    for _ in range(n):
-        w.step(25); X.append(np.asarray(w.poses())[:, :3])
+    for k in range(n):
+        if k >= n // 2:          # 2nd second: sample every 5 ticks for the path metric (chatter; coordinator)
+            for _ in range(5):
+                w.step(5); Y.append(np.asarray(w.poses())[:, :3])
+            X.append(Y[-1])
+        else:
+            w.step(25); X.append(np.asarray(w.poses())[:, :3])
     X = np.array(X); h = n // 2
     mv = np.linalg.norm(X[h:] - X[h - 1], axis=2).max(0) * 1e3
+    Y = np.concatenate([X[h - 1][None], np.array(Y)])
+    pth = np.linalg.norm(np.diff(Y, axis=0), axis=2).sum(0) * 1e3
     ov = max([-g for a, c, g in w.current_contacts()] + [0.0]) * 1e3
-    i = int(np.argmax(mv))
-    return {"worst_mm": float(mv[i]), "worst_body": i + 1, "worst_name": st["bodies"][i]["name"], "overlap_mm": float(ov)}
+    i = int(np.argmax(mv)); j = int(np.argmax(pth))
+    return {"worst_mm": float(mv[i]), "worst_body": i + 1, "worst_name": st["bodies"][i]["name"], "overlap_mm": float(ov),
+            "worst_path_mm": float(pth[j]), "path_body": j + 1, "path_name": st["bodies"][j]["name"],
+            "net_of_path_body_mm": float(mv[j])}
 
 
 def evaluate(out, btag):
@@ -71,7 +80,7 @@ def evaluate(out, btag):
                 continue
             r = cold(json.load(open(s)))
             r.update(state=k, build=btag, native=nat, fails=None if r.get("skipped") else
-                     bool(r["worst_mm"] > MOVE or r["overlap_mm"] > OVL))
+                     bool(r["worst_mm"] > MOVE or r["overlap_mm"] > OVL or r.get("worst_path_mm", 0) > MOVE))
             f.write(json.dumps(r) + "\n"); f.flush(); print(json.dumps(r), flush=True)
 
 
@@ -92,11 +101,13 @@ def oracle(out):
             statics = add_static_boxes_to_oracle_scene(sc, st)
             nb = len(st["bodies"])
             try:
-                fr = oracles.rapier_run(sc, int(2.0 / DT), fixed=statics, record_every=25, velocities=[b["vel"] for b in st["bodies"]],
+                fr = oracles.rapier_run(sc, int(2.0 / DT), fixed=statics, record_every=5, velocities=[b["vel"] for b in st["bodies"]],
                                         extra={"friction_model": "coulomb"})
                 X = np.array([[b[:3] for b in fr_["bodies"][:nb]] for fr_ in fr]); h = len(X) // 2
                 mv = np.linalg.norm(X[h:] - X[h], axis=2).max(0) * 1e3
-                r = {"state": k, "rapier_mv": mv.tolist(), "geom_tol": os.environ.get("FASTTESTS_GEOM_TOL", "5e-6")}
+                pth = np.linalg.norm(np.diff(X[h:], axis=0), axis=2).sum(0) * 1e3
+                r = {"state": k, "rapier_mv": mv.tolist(), "rapier_path": pth.tolist(),
+                     "geom_tol": os.environ.get("FASTTESTS_GEOM_TOL", "5e-6")}
             except Exception as e:
                 r = {"state": k, "error": repr(e)[:200]}
             f.write(json.dumps(r) + "\n"); f.flush(); print(k, "oracle done", flush=True)
@@ -147,6 +158,21 @@ def report(out):
     headline(out, rows, builds, ev, orc)
 
 
+def path_engine(e, o):
+    """Path rule (coordinator, chatter): legophys 2nd-second path of its worst-path body > 2 x Rapier's path for the
+    same body (and > 0.1 mm). Needs eval + oracle rows with path fields; False if absent (older rows)."""
+    if "worst_path_mm" not in e or "rapier_path" not in o:
+        return False
+    rp = o["rapier_path"][e["path_body"] - 1]
+    return e["worst_path_mm"] > MOVE and e["worst_path_mm"] > 2 * rp
+
+
+def chatter(e):
+    """Chatter signature: path >> net (>= 10x) and path > 1 mm. Without a spin-friction reference such a body is
+    UNDETERMINED_SPIN rather than PHYSICAL (Rapier-Coulomb has no torsional / rolling friction)."""
+    return e.get("worst_path_mm", 0) > 1.0 and e["worst_path_mm"] >= 10 * max(e.get("net_of_path_body_mm", 0), 1e-9)
+
+
 def headline(out, rows, builds, ev, orc):
     """Matt's scoring rule: a legitimate-physics failure is NOT an engine failure. Per build, over the SAME states:
     ENGINE = fails cold on this build AND Rapier-Coulomb holds this build's worst body (< max(0.1, 0.5 x legophys));
@@ -171,12 +197,17 @@ def headline(out, rows, builds, ev, orc):
                 c["NO_REF"] += 1
             elif e["overlap_mm"] > OVL or mv[e["worst_body"] - 1] < max(MOVE, 0.5 * e["worst_mm"]):
                 c["ENGINE"] += 1
+            elif path_engine(e, orc.get(s, {})):
+                c["ENGINE"] += 1; c["ENGINE_PATH"] = c.get("ENGINE_PATH", 0) + 1
+            elif chatter(e):
+                c["UNDETERMINED_SPIN"] = c.get("UNDETERMINED_SPIN", 0) + 1
             else:
                 c["PHYSICAL"] += 1
         scored = n - c["WARM_ONLY"]
         out_rows[b] = c
         print(f"  {b:10s} ENGINE {c['ENGINE']:3d}/{scored} ({100 * c['ENGINE'] / max(1, scored):.1f}%)   "
-              f"physical {c['PHYSICAL']}   warm-only/chaos {c['WARM_ONLY']}   no-ref {c['NO_REF']}   pass {c['PASS']}")
+              f"physical {c['PHYSICAL']}   warm-only/chaos {c['WARM_ONLY']}   no-ref {c['NO_REF']}   pass {c['PASS']}"
+              f"   [of ENGINE by path rule: {c.get('ENGINE_PATH', 0)}; undetermined-spin {c.get('UNDETERMINED_SPIN', 0)}]")
     json.dump(out_rows, open(os.path.join(out, "headline.json"), "w"), indent=1)
 
 
