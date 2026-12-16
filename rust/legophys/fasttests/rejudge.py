@@ -12,11 +12,14 @@ sys.path.insert(0, HERE)
 MOVE, OVL = 0.1, 1.0
 
 
-def export(run, tag, out):
+def export(run, tag, out, piles=None):
+    """Export failed attempts (default) or, with `piles` = ["seed_x/pile_0001", ...], gate-rejected accepted piles."""
     import legophys
     os.makedirs(os.path.join(out, "states"), exist_ok=True)
     nat = hashlib.sha256(open(legophys._native.__file__, "rb").read()).hexdigest()
-    for f in sorted(glob.glob(os.path.join(run, "seed_*", "failed_attempt_*", "world.snapshot"))):
+    snaps = ([os.path.join(run, p, "world.snapshot") for p in piles] if piles is not None else
+             sorted(glob.glob(os.path.join(run, "seed_*", "failed_attempt_*", "world.snapshot"))))
+    for f in snaps:
         d = os.path.dirname(f); seed = os.path.basename(os.path.dirname(d))
         pj = json.load(open(os.path.join(d, "pile.json")))
         if pj["engine"]["native_sha256"] != nat:
