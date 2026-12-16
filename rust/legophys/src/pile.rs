@@ -1405,6 +1405,11 @@ fn tangent_bias_on() -> bool {
     *S.get_or_init(|| std::env::var_os("LEGOPHYS_TANGENT_BIAS").is_some())
 }
 
+fn block_k() -> f64 {
+    static S: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_BLOCK_K").ok().and_then(|s| s.parse().ok()).unwrap_or(10.))
+}
+
 fn shock_sweeps() -> Option<usize> {
     static S: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
     *S.get_or_init(|| std::env::var("LEGOPHYS_SHOCK").ok().and_then(|s| s.parse().ok()).filter(|&n: &usize| n > 0))
@@ -2029,6 +2034,30 @@ fn advance_scene(
                 }
                 if !squeeze_rows.is_empty() {
                     crate::CFM_ROWS.with(|t| *t.borrow_mut() = squeeze_rows.clone());
+                }
+                if crate::block_on() {
+                    // Heavy-load island trigger (physical): a body whose
+                    // summed normal load (warm, per substep) exceeds K times
+                    // its own weight impulse m g h. K = LEGOPHYS_BLOCK_K
+                    // (default 10: a stack of up to ten equal bricks never
+                    // triggers; a press or a >10:1 mass ratio does). All rows
+                    // touching such a body form the block.
+                    let kfac = block_k();
+                    let mut load = vec![0f64; n];
+                    for c in contacts.iter() {
+                        let l = c.normal.dot(&c.impulse).max(0.);
+                        load[c.pair[0]] += l;
+                        load[c.pair[1]] += l;
+                    }
+                    let heavy: Vec<bool> = (0..n).map(|i| {
+                        bodies[i].inverse_mass > 0. && load[i] > kfac * gravity.norm() * h / bodies[i].inverse_mass
+                    }).collect();
+                    let rows: Vec<bool> = contacts.iter().map(|c| heavy[c.pair[0]] || heavy[c.pair[1]]).collect();
+                    if rows.iter().any(|&r| r) {
+                        crate::BLOCK_ROWS.with(|t| *t.borrow_mut() = rows);
+                    } else {
+                        crate::BLOCK_ROWS.with(|t| *t.borrow_mut() = vec![false; contacts.len()]);
+                    }
                 }
                 if rolling.is_empty() {
                     solve(bodies, &mut contacts, per, 1e-6);

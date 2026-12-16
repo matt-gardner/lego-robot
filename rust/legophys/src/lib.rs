@@ -214,6 +214,15 @@ fn pgs_cfm() -> f64 {
     *S.get_or_init(|| std::env::var("LEGOPHYS_CFM").ok().and_then(|s| s.parse().ok()).filter(|f: &f64| *f > 0. && *f <= 1.).unwrap_or(1.))
 }
 
+std::thread_local! {
+    /// DIAG LEGOPHYS_BLOCK with the pile trigger: rows of heavy-load islands.
+    pub(crate) static BLOCK_ROWS: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn block_on() -> bool {
+    block_max() > 0
+}
+
 fn block_eps() -> f64 {
     // Relative diagonal regularisation of the block Delassus matrix: coplanar
     // face rows make it singular; this picks a near-minimum-norm solution.
@@ -231,12 +240,13 @@ fn block_max() -> usize {
 /// are held fixed during it and re-solved by the following PGS sweeps.
 /// Delassus W_ij = s_i s_j n_i . (m^-1 n_j + (I^-1 (r_j x n_j)) x r_i) summed
 /// over the bodies the two rows share (s = -1 on pair[0], +1 on pair[1]).
-fn block_normal_solve(b: &mut [Body], contacts: &mut [Contact]) {
+fn block_normal_solve(b: &mut [Body], all: &mut [Contact], rows: &[usize]) {
     use rapier3d::na::{DMatrix, DVector};
-    let n = contacts.len();
+    let n = rows.len();
     if n == 0 {
         return;
     }
+    let contacts: Vec<Contact> = rows.iter().map(|&i| all[i].clone()).collect();
     let rel = |b: &[Body], c: &Contact| c.normal.dot(&(b[c.pair[1]].speed(c.arms[1]) - b[c.pair[0]].speed(c.arms[0])));
     let mut w = DMatrix::<f64>::zeros(n, n);
     for i in 0..n {
@@ -297,8 +307,8 @@ fn block_normal_solve(b: &mut [Body], contacts: &mut [Contact]) {
         let d = (lam0[i] + dl[i]).max(0.) - lam0[i];
         if d != 0. {
             let delta = contacts[i].normal * d;
-            contacts[i].apply(b, delta);
-            contacts[i].impulse += delta;
+            all[rows[i]].apply(b, delta);
+            all[rows[i]].impulse += delta;
         }
     }
 }
@@ -369,6 +379,8 @@ fn solve_with(
     let tbias: Vec<V> = TBIAS.with(|t| std::mem::take(&mut *t.borrow_mut()));
     let tbias = if tbias.len() == count { tbias } else { Vec::new() };
     let cfm_rows: Vec<bool> = CFM_ROWS.with(|t| std::mem::take(&mut *t.borrow_mut()));
+    let block_rows: Vec<bool> = BLOCK_ROWS.with(|t| std::mem::take(&mut *t.borrow_mut()));
+    let block_rows = if block_rows.len() == count { block_rows } else { Vec::new() };
     let cfm_rows = if cfm_rows.len() == count { cfm_rows } else { Vec::new() };
     // Squeeze-only CFM: with LEGOPHYS_CFM_SQUEEZE but no flagged rows, no CFM.
     let cfm = if squeeze_cfm() && !cfm_rows.iter().any(|&f| f) { 1. } else { cfm };
@@ -423,8 +435,11 @@ fn solve_with(
         }
         #[cfg(all(test, feature="python"))]
         stage::record(stage::Event::SweepEnd{max_update_squared:residual},||());
-        if block_max() > 0 && count <= block_max() && sweep % 8 == 7 {
-            block_normal_solve(b, contacts);
+        if block_max() > 0 && sweep % 8 == 7 {
+            let rows: Vec<usize> = (0..count).filter(|&i| !block_rows.is_empty() && block_rows[i]).collect();
+            if !rows.is_empty() && rows.len() <= block_max() {
+                block_normal_solve(b, contacts, &rows);
+            }
         }
         if residual <= tolerance * tolerance {
             break;
