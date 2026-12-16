@@ -104,6 +104,9 @@ struct Pair {
     /// DIAG (variant B): deepest penetration (mm) at the previous tick.
     #[cfg_attr(feature = "python", serde(skip))]
     last_deepest: f64,
+    /// DIAG (load-steady correction): summed normal load at the previous tick.
+    #[cfg_attr(feature = "python", serde(skip))]
+    last_load: f64,
 }
 /// Curved convex leaves whose support point moves continuously with rotation.
 fn f1_stale(
@@ -1397,6 +1400,26 @@ fn erp_params() -> (f64, f64, f64) {
     })
 }
 
+/// DIAG: LEGOPHYS_PROJ_STEADY=frac enables the load-steady gravity correction
+/// (relative tick-to-tick change of a pair's summed normal load counted steady).
+fn proj_steady() -> Option<f64> {
+    static S: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_PROJ_STEADY").ok().and_then(|s| s.parse().ok()))
+}
+
+fn substep_trace_body_proj() -> Option<usize> {
+    static S: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_DIAG_PROJ_LOG").ok().and_then(|s| s.parse().ok()))
+}
+
+/// DIAG: depth (mm) above which the F4 projection stays as the depenetration
+/// net under LEGOPHYS_PROJ_STEADY (LEGOPHYS_PROJ_DEEP, default 0.1 = the
+/// generator's clean-overlap bound).
+fn proj_deep() -> f64 {
+    static S: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_PROJ_DEEP").ok().and_then(|s| s.parse().ok()).unwrap_or(0.1))
+}
+
 fn proj_table_hard() -> Option<f64> {
     static S: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
     *S.get_or_init(|| std::env::var("LEGOPHYS_PROJ_TABLE_HARD").ok().and_then(|s| s.parse().ok()))
@@ -1444,6 +1467,7 @@ fn advance_scene(
     let mut substep_motion: Option<(Vec<V>, Vec<UnitQuaternion<f64>>)> = None;
     let mut corrections = vec![V::zeros(); poses.len()];
     let mut projections: Vec<(usize, usize, V, rapier3d::na::Point3<f64>)> = Vec::new();
+    let mut proj_noturn: Vec<usize> = Vec::new();
     let shape_at = |i| geometry.shape(i);
     let transforms: Vec<_> = poses.iter().map(|p| p.cast::<f32>()).collect();
     // F2: worst-case surface travel this step (mm), including this step's
@@ -1623,6 +1647,31 @@ fn advance_scene(
                     }
                     pair.last_deepest = d;
                 }
+                if let Some(steady) = proj_steady() {
+                    // DIAG (B, load-steady gravity correction; coordinator-approved
+                    // experiment): deep overlaps (> 0.05 mm) keep the F4 projection
+                    // (depenetration net). A shallow overlap is corrected only if
+                    // the pair's summed normal load is steady tick to tick (a
+                    // resting support, not a rocking contact), and only as a
+                    // translation along gravity (no torque, so no work on the
+                    // rocking mode). Otherwise it gets no position correction.
+                    let d = f64::from(deepest);
+                    let load: f64 = contacts[pair_first..].iter().zip(&pair_prev).map(|(c, p)| c.normal.dot(p).max(0.)).sum();
+                    let is_steady = load > 0. && (load - pair.last_load).abs() <= steady * load.max(pair.last_load);
+                    pair.last_load = load;
+                    if d < proj_deep() {
+                        if is_steady {
+                            let up = -gravity.normalize();
+                            for k in proj_first..projections.len() {
+                                let (pa, pb, push, point) = projections[k];
+                                projections[k] = (pa, pb, up * push.dot(&up), point);
+                                proj_noturn.push(k);
+                            }
+                        } else {
+                            projections.truncate(proj_first);
+                        }
+                    }
+                }
                 // F4: rows were recorded per witness above.
                 let _ = witness;
                 squeeze_free_warm_start(&mut contacts[pair_first..], &pair_prev, &bodies[a], &bodies[b], gravity.norm() * dt, (a, b));
@@ -1670,16 +1719,22 @@ fn advance_scene(
         let coms: Vec<_> = (0..poses.len()).map(|i| poses[i] * geometry.center(i)).collect();
         let rows: Vec<_> = projections
             .iter()
-            .map(|&(a, b, push, point)| {
+            .enumerate()
+            .map(|(k, &(a, b, push, point))| {
+                if let Some(tb) = substep_trace_body_proj() {
+                    if a == tb || b == tb {
+                        eprintln!("PROJROW pair ({a}, {b}) push {:?} noturn {}", push.as_slice(), proj_noturn.contains(&k));
+                    }
+                }
                 let target = push.norm();
-                let n = push / target;
+                let n = if target > 1e-12 { push / target } else { V::z() };
                 let (ra, rb) = (point - coms[a], point - coms[b]);
                 let (ka, kb) = (ra.cross(&n), rb.cross(&n));
                 // DIAG LEGOPHYS_PROJ_NO_TURN: translation-only projection.
-                let no_turn = std::env::var_os("LEGOPHYS_PROJ_NO_TURN").is_some();
+                let no_turn = std::env::var_os("LEGOPHYS_PROJ_NO_TURN").is_some() || proj_noturn.contains(&k);
                 let (ka, kb) = if no_turn { (V::zeros(), V::zeros()) } else { (ka, kb) };
                 let (ia, ib) = (bodies[a].inverse_inertia * ka, bodies[b].inverse_inertia * kb);
-                let w = bodies[a].inverse_mass + bodies[b].inverse_mass + ka.dot(&ia) + kb.dot(&ib);
+                let w = if target > 1e-12 { bodies[a].inverse_mass + bodies[b].inverse_mass + ka.dot(&ia) + kb.dot(&ib) } else { 0. };
                 (a, b, n, target, ra, rb, ia, ib, w)
             })
             .collect();
