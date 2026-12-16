@@ -221,6 +221,11 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
         if other.as_cuboid().is_some() || other.as_convex_polyhedron().is_some() {
             let outer = rapier3d::parry::shape::Cylinder::new(t.outer.half_height, t.outer.radius);
             if let Some(hit) = crate::face_normal::face_contact(other.as_ref(), &outer, &pose.inverse(), margin) {
+                debug_assert!(hit.n.iter().all(|v| v.is_finite()) && (hit.n.norm() - 1.).abs() < 1e-4, "tube face normal {:?}", hit.n);
+                if crate::env_flag!("LEGOPHYS_DIAG_TUBE_FACE") {
+                    eprintln!("TUBEFACE gap_um {:.2} n {:?} pts {:?} kind {:?}", hit.gap * 1e3, hit.n.as_slice(),
+                        hit.points.iter().map(|p| ((p.0 * 1e4).round() / 10., p.2.coords.as_slice().to_vec())).collect::<Vec<_>>(), other.shape_type());
+                }
                 let n1 = rapier3d::na::Unit::new_normalize(pose.rotation * -hit.n);
                 let n2 = rapier3d::na::Unit::new_normalize(hit.n);
                 return hit.points.iter().map(|(g, foot, q)| Contact::new(*q, *foot, n1, n2, *g)).collect();
