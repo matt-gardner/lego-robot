@@ -1404,6 +1404,11 @@ fn substep_trace_body() -> Option<usize> {
     *S.get_or_init(|| std::env::var("LEGOPHYS_DIAG_SUBSTEP_TRACE").ok().and_then(|s| s.parse().ok()))
 }
 
+fn proj_table_hard() -> Option<f64> {
+    static S: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_PROJ_TABLE_HARD").ok().and_then(|s| s.parse().ok()))
+}
+
 /// DIAG (variant B): LEGOPHYS_PROJ_GROW="grow,hard" (mm): project a pair only
 /// when its deepest overlap grew by more than `grow` since the last tick or
 /// exceeds `hard`. Unset = always project (unchanged).
@@ -1618,6 +1623,9 @@ fn advance_scene(
                     // since last tick, under `hard` mm) is not re-projected
                     // every tick; the projection only fights new or deep depth.
                     let d = f64::from(deepest);
+                    // LEGOPHYS_PROJ_TABLE_HARD (mm): separate hard threshold
+                    // for pairs with the static table (a == 0).
+                    let hard = if a == 0 { proj_table_hard().unwrap_or(hard) } else { hard };
                     if d <= pair.last_deepest + grow && d < hard {
                         projections.truncate(proj_first);
                     }
@@ -1675,6 +1683,9 @@ fn advance_scene(
                 let n = push / target;
                 let (ra, rb) = (point - coms[a], point - coms[b]);
                 let (ka, kb) = (ra.cross(&n), rb.cross(&n));
+                // DIAG LEGOPHYS_PROJ_NO_TURN: translation-only projection.
+                let no_turn = std::env::var_os("LEGOPHYS_PROJ_NO_TURN").is_some();
+                let (ka, kb) = if no_turn { (V::zeros(), V::zeros()) } else { (ka, kb) };
                 let (ia, ib) = (bodies[a].inverse_inertia * ka, bodies[b].inverse_inertia * kb);
                 let w = bodies[a].inverse_mass + bodies[b].inverse_mass + ka.dot(&ia) + kb.dot(&ib);
                 (a, b, n, target, ra, rb, ia, ib, w)
