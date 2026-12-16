@@ -937,6 +937,8 @@ impl World {
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("EngineError", module.py().get_type::<EngineError>())?;
+    // Single version source: Cargo.toml (pyproject's version is dynamic).
+    module.add("__version__", env!("CARGO_PKG_VERSION"))?;
     module.add_class::<World>()
 }
 

@@ -45,15 +45,20 @@ def reconcile(data: Path, only=(), apply=False, force=False) -> dict:
     report = {}
     runs = sorted((data / "lego-canonical").glob("piles-rust-v*")) + sorted(
         p for p in (data / "outputs").glob("pile-triage-*") if p.is_dir() and not p.name.endswith("-videos"))
+    units = []                                   # (report name, dir holding accepted.json, top run dir, batch?)
     for run in runs:
-        if only and run.name not in only:
+        if (run / "accepted.json").exists():
+            units.append((run.name, run, run, False))
+        else:                                    # batched layout: run/batch_*/accepted.json, each batch a unit
+            units += [(f"{run.name}/{b.name}", b, run, True)
+                      for b in sorted(run.glob("batch_*")) if (b / "accepted.json").exists()]
+    for name_, acc_dir, run, batch in units:
+        if only and name_ not in only and run.name not in only:
             continue
         parts = run.name.split("-")
         out = (data / "outputs" / f"piles-rust-{parts[2] if len(parts) > 2 else ''}-videos"
                if run.name.startswith("piles-rust-") else data / "outputs" / f"{run.name}-videos")
-        acc_path = run / "accepted.json"
-        if not acc_path.exists():
-            continue
+        acc_path = acc_dir / "accepted.json"
         acc = json.loads(acc_path.read_text())
         accepted = {_key(a["pile"]) for a in acc["accepted"]}
         rejected = {_key(a["pile"]): (name, a) for name, rows in acc.items()
@@ -70,6 +75,8 @@ def reconcile(data: Path, only=(), apply=False, force=False) -> dict:
                 pid = v["pile_id"]
                 if "failed_attempt" in pid or pid in accepted:
                     continue
+                if batch and not str(v.get("seed_dir", "")).startswith(str(acc_dir) + "/"):
+                    continue                     # another batch's video: judged by that batch's accepted.json
                 reason = f"not in {acc_path.name} 'accepted'" + _reject_detail(rejected.get(pid))
                 if v.get("withdrawn"):
                     if v.get("withdrawn_reason") != reason and pid in rejected:   # a gate now names the cause
@@ -80,9 +87,9 @@ def reconcile(data: Path, only=(), apply=False, force=False) -> dict:
                 entry["withdraw"].append(pid)
             if entry["withdraw"] and apply:
                 (out / "locators.json").write_text(json.dumps(loc, indent=1))
-        entry["todo"] = [str(run / k.replace("_pile", "/pile", 1)) if k.startswith("seed_") else str(run / k)
+        entry["todo"] = [str(acc_dir / k.replace("_pile", "/pile", 1)) if k.startswith("seed_") else str(acc_dir / k)
                          for k in sorted(accepted - done)]
-        report[run.name] = entry
+        report[name_] = entry
     return report
 
 

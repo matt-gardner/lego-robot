@@ -135,7 +135,7 @@ fn dimension(value: f64) -> Result<f32, String> {
 }
 
 fn local_clip_planes(clips:Vec<EndClipPlane>,pose:&Isometry3<f64>)->Result<Vec<crate::collision::ClipPlane>,String> {
-    if clips.len()>2 {return Err("round primitives support at most two end_clip_planes".into());}
+    if clips.len()>4 {return Err("round primitives support at most four end_clip_planes".into());}
     let mut result=Vec::new();
     for clip in clips {
         let normal=V::from(clip.normal);
@@ -265,8 +265,8 @@ pub(super) fn parse(text: &str) -> Result<Loaded, String> {
                 half_length_m,
                 end_clip_planes,
             } => {
-                if end_clip_planes.len()>2 {
-                    return Err("annular_tube supports at most two end_clip_planes".into());
+                if end_clip_planes.len()>4 {
+                    return Err("annular_tube supports at most four end_clip_planes".into());
                 }
                 if axis != "+Z" {
                     return Err("annular_tube axis must be explicit '+Z'; use pose quaternion for other attitudes".into());

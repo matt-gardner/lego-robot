@@ -23,6 +23,22 @@ def make(tmp_path, accepted, videos, rejected=()):
     return out / "locators.json"
 
 
+def test_batched_run_reconciles_each_batch_without_touching_other_batches(tmp_path):
+    run = tmp_path / "lego-canonical/piles-rust-v12-069-list26"
+    for b, seeds in (("batch_700-739", ["seed_00700"]), ("batch_740-779", ["seed_00740"])):
+        (run / b).mkdir(parents=True)
+        (run / b / "accepted.json").write_text(json.dumps({"accepted": [{"pile": f"{s}/pile_0001"} for s in seeds]}))
+    out = tmp_path / "outputs/piles-rust-v12-videos"
+    out.mkdir(parents=True)
+    (out / "locators.json").write_text(json.dumps({"videos": [
+        {"pile_id": "seed_00700_pile_0001", "seed_dir": str(run / "batch_700-739/seed_00700/pile_0001")},
+        {"pile_id": "seed_00701_pile_0001", "seed_dir": str(run / "batch_700-739/seed_00701/pile_0001")}]}))
+    report = module().reconcile(tmp_path)
+    a, b = report["piles-rust-v12-069-list26/batch_700-739"], report["piles-rust-v12-069-list26/batch_740-779"]
+    assert a["withdraw"] == ["seed_00701_pile_0001"] and a["todo"] == []
+    assert b["withdraw"] == [] and b["todo"] == [str(run / "batch_740-779/seed_00740/pile_0001")]
+
+
 def test_diagnostic_triage_runs_under_outputs_are_reconciled(tmp_path):
     run = tmp_path / "outputs/pile-triage-f1-ecb9252-v26"
     run.mkdir(parents=True)
