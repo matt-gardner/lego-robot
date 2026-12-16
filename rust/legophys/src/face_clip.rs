@@ -391,6 +391,42 @@ mod tests {
     /// 0.05 deep across it: full-face clipping must give support at both
     /// ends of the box, not one corner point.
     #[test]
+    fn box_face_on_a_hull_ridge_gets_both_ridge_ends() {
+        // s1063 geometry (3010p0d wall slab, half 16 x 0.8 x 4.8 mm, vs the neighbour's thin hull
+        // slab whose filleted long edge crosses the box's y = -0.8 face; hull vertices in the box
+        // frame). parry kept ONE witness that jumped between face corners each tick; the patch
+        // must hold the crossing at both ends of the box face.
+        let v: Vec<Point3<f32>> = [
+            [26.23759, -1.01502, -47.0176], [26.79573, -1.28146, -47.10262], [27.31372, -1.59576, -46.95211], [132.74477, -73.86857, 12.08665],
+            [133.14379, -74.18287, 12.44964], [133.36297, -74.44928, 12.96994], [133.36913, -74.62732, 13.56827], [133.16114, -74.68979, 14.15359],
+            [72.18793, -74.68515, 123.04485], [71.7976, -74.62263, 123.52806], [71.28427, -74.44455, 123.83549], [70.72614, -74.17812, 123.92051],
+            [70.20814, -73.86381, 123.77], [-35.22291, -1.591, 64.73124], [-35.62192, -1.2767, 64.36825], [-35.84111, -1.01029, 63.84795],
+            [-35.84727, -0.83226, 63.24963], [-35.63928, -0.76978, 62.6643], [25.33393, -0.77442, -46.22696], [25.72426, -0.83695, -46.71017],
+            [25.52098, -2.38815, -47.4188], [26.07911, -2.65459, -47.50383], [26.5971, -2.9689, -47.35331], [132.02816, -75.2417, 11.68545],
+            [132.42717, -75.556, 12.04844], [132.64636, -75.82241, 12.56874], [132.65251, -76.00045, 13.16706], [132.44453, -76.06293, 13.75238],
+            [71.47132, -76.05828, 122.64365], [71.08098, -75.99576, 123.12686], [70.56765, -75.81769, 123.43428], [70.00952, -75.55125, 123.51931],
+            [69.49153, -75.23694, 123.36879], [-35.93952, -2.96414, 64.33003], [-36.33854, -2.64984, 63.96704], [-36.55772, -2.38343, 63.44674],
+            [-36.56388, -2.20539, 62.84842], [-36.35589, -2.14291, 62.2631], [24.61732, -2.14756, -46.62817], [25.00765, -2.21008, -47.11138],
+        ].iter().map(|p| Point3::new(p[0], p[1], p[2])).collect();
+        let hull = SharedShape::convex_hull(&v).unwrap();
+        let boxs = SharedShape::cuboid(16., 0.8, 4.8);
+        let rel = Isometry3::identity();
+        let mut manifolds: Vec<ContactManifold<(), V>> = Vec::new();
+        let mut ws = None;
+        DefaultQueryDispatcher.contact_manifolds(&rel, boxs.as_ref(), hull.as_ref(), 0.02, &mut manifolds, &mut ws).unwrap();
+        refine(boxs.as_ref(), hull.as_ref(), &rel, 0.02, &mut manifolds, &[]);
+        let p: Vec<_> = manifolds.iter().filter(|m| m.local_n1.y < -0.99).flat_map(|m| m.points.iter()).collect();
+        assert!(p.len() >= 2, "rows {}", p.len());
+        let zs: Vec<f32> = p.iter().map(|c| c.local_p1.z).collect();
+        let span = zs.iter().cloned().fold(f32::MIN, f32::max) - zs.iter().cloned().fold(f32::MAX, f32::min);
+        // the crossing runs across the whole 9.6 mm face height
+        assert!(span > 9.5, "span {span}");
+        for c in &p {
+            assert!(c.local_p1.y.abs() - 0.8 < 1e-4 && c.dist < 0.02, "row {:?} {}", c.local_p1, c.dist);
+        }
+    }
+
+    #[test]
     fn many_vertex_hull_face_supports_box_at_both_ends() {
         let mut pts = Vec::new();
         for z in [-1f32, 1.] {
