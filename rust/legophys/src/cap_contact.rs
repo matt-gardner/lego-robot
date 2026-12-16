@@ -104,6 +104,10 @@ pub(crate) fn cap_face(face: &SharedShape, cyl: &SharedShape, cyl_pose: &Isometr
         }
         pts.push((depth, foot, cyl_pose.inverse_transform_point(&p)));
     }
+    if crate::env_flag!("LEGOPHYS_DIAG_CAP_POINTS") {
+        eprintln!("CAPPTS n={} tilt_deg={:.4} r_mm={:.3} band_um={:.2} support_um={:.2}", pts.len(),
+            (cos.min(1.)).acos().to_degrees(), c.radius, band * 1e3, pts.first().map_or(f32::NAN, |p| p.0 * 1e3));
+    }
     Some(CapHit { n, d, k, points: pts })
 }
 
