@@ -1039,6 +1039,9 @@ AUTHORITY_OVERRIDES = {
     "pile_s14_b27_3070bp0s": "Coulomb-PHYSICAL (Coulomb Rapier moves 1.73 mm > 1.0 limit; Simplified 0.15)",
     "generation_sample_v22_s1005": "report-only: open-table history (off-table roll; not an engine failure under the v13 table rim)",
     "grasp_3003_0p2_0p05_no_jaw_penetration": "invariant (arm depth <= 0.05 mm, coupled.rs strict limit)",
+    **{f"pinch_hold_plate_{t}_{m}": f"analytic + rapier-held (Rapier {r} mm drop; B: no velocity-level "
+       "depenetration bias -> no squeeze from interference; known FAIL)"
+       for t, r in (("10um", "0.0001"), ("50um", "0.0006")) for m in ("static", "frozen")},
 }
 
 
