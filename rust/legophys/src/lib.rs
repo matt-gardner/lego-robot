@@ -734,6 +734,21 @@ fn solve_with(
                     let mut others: Vec<usize> = rows.iter().map(|&i| { let p = contacts[i].pair; if p[0] == *body { p[1] } else { p[0] } }).collect();
                     others.sort_unstable(); others.dedup();
                     eprintln!("BLOCKISLAND {} {} body {} invm {:.3e} neighbours {} count {}", rows.len(), if rows.len() <= block_max() { "direct" } else { "cg" }, body, b[*body].inverse_mass, others.len(), count);
+                    if rows.len() > 1000 {
+                        let mut per: std::collections::BTreeMap<usize, (usize, std::collections::HashSet<[i64; 6]>)> = Default::default();
+                        for &i in rows.iter() {
+                            let c = &contacts[i];
+                            let o = if c.pair[0] == *body { c.pair[1] } else { c.pair[0] };
+                            let arm = if c.pair[0] == *body { c.arms[0] } else { c.arms[1] };
+                            let q = |x: f64| (x * 1e4).round() as i64; // 0.1 um / 1e-4
+                            let e = per.entry(o).or_default();
+                            e.0 += 1;
+                            e.1.insert([q(arm.x), q(arm.y), q(arm.z), q(c.normal.x), q(c.normal.y), q(c.normal.z)]);
+                        }
+                        for (o, (n, u)) in per {
+                            eprintln!("BLOCKPAIR body {} other {} invm_other {:.3e} rows {} distinct {}", body, o, b[o].inverse_mass, n, u.len());
+                        }
+                    }
                 }
                 {
                     block_normal_solve(b, contacts, rows, &mut bcache);
