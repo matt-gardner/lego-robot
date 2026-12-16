@@ -644,8 +644,16 @@ fn solve_with(
                 }
             }
         }
+        let block_sweep = block_max() > 0 && sweep % block_every() == block_every() - 1 && !block_rows.is_empty() && sweep + block_tail() < outer;
+        let pgs_skip_block = block_sweep && crate::env_flag!("LEGOPHYS_DIAG_PGS_SKIP_BLOCK_ROWS");
+        let pgs_nobias = block_sweep && crate::env_flag!("LEGOPHYS_DIAG_PGS_NOBIAS_ON_BLOCK");
         for (ci, (c, (k, m, t, kn_vec))) in contacts.iter_mut().zip(&factors).enumerate() {
             let [a, d] = c.pair;
+            if pgs_skip_block && ci < block_rows.len() && block_rows[ci]
+                && c.pair.iter().any(|&q| b[q].inverse_mass > 0. && heavy_bodies.get(q).copied().unwrap_or(false)) {
+                continue;
+            }
+            let cbias = if pgs_nobias { 0. } else { c.bias };
             if skip_rows {
                 let (z, va, vd) = seen[ci];
                 if z && version[a] == va && version[d] == vd {
@@ -659,7 +667,7 @@ fn solve_with(
             let n = c.normal;
             let v = b[d].speed(s) - b[a].speed(r);
             let old = n.dot(&c.impulse);
-            let load = (old - (n.dot(&v) + c.bias) * m).max(0.);
+            let load = (old - (n.dot(&v) + cbias) * m).max(0.);
             // (k * n) is constant per row: precomputed, bit-identical to k * n * x.
             let slip = v + kn_vec * (load - old);
             let (t1, t2, inv) = t;
