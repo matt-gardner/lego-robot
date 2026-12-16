@@ -915,6 +915,7 @@ AUTHORITY_OVERRIDES = {
     "s203_wedge_partner_dynamic": "Coulomb-PHYSICAL (Simplified-friction Rapier holds 0.007 mm; Coulomb Rapier moves 10.25 mm, like legophys)",
     "pile_s14_b27_3070bp0s": "Coulomb-PHYSICAL (Coulomb Rapier moves 1.73 mm > 1.0 limit; Simplified 0.15)",
     "generation_sample_v22_s1005": "report-only: open-table history (off-table roll; not an engine failure under the v13 table rim)",
+    "grasp_3003_0p2_0p05_no_jaw_penetration": "invariant (arm depth <= 0.05 mm, coupled.rs strict limit)",
 }
 
 
