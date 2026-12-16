@@ -773,6 +773,7 @@ AUTHORITY_OVERRIDES = {
     "c80_s674_3069bph_creep": "rapier-held (Rapier 0.028 mm)",
     "c80_s678_18671_creep": "rapier-held (Rapier 0.09 mm)",
     "c80_s671_925_cylinder_dropout": "rapier-held (Rapier 0.11 mm)",
+    "b700_s713_3187_tube_flip_creep": "rapier-held (Rapier Coulomb 0.169 mm)",
     "v26_s536_2431pt6_tube_dropout_creep": "rapier-held (Rapier 0.03 mm)",
     "hard068_v22s225_1126pt0_formation": "GATE, invariant (overlap bound): wedge must not FORM (needs set_velocities)",
     "hard068_v22s225_1126pt0_wedged": "report-only TARGET: depenetrate an existing 1.5 mm thin-rib wedge",
@@ -1468,7 +1469,7 @@ def _():
     native-annular-finite-search), alone, cold. Gate: u151-table overlap at tick 50 <= 0.1 mm.
     0.6.9 and 0.6.10 4b480c1: 0.37 mm at tick 50 (0.005 by tick 100, slow push-out); A ring-owns 1628ec4: 0.005."""
     ov = _u151_sunk(False)
-    return result(ov[49] <= 0.1, ov[49], 0.1, "mm u151-table overlap at tick 50", tick1_mm=ov[0], tick100_mm=ov[-1])
+    return result(ov[49] <= 0.01, ov[49], 0.01, "mm u151-table overlap at tick 50", tick1_mm=ov[0], tick100_mm=ov[-1])
 
 
 @scene("u151_sunk_in_table_pile", ["overlap", "depenetrate", "tube", "slow"])
@@ -1477,7 +1478,15 @@ def _():
     in the table on 0.6.9 and 4b480c1 for 500 ticks (the production overlap rejection). A ring-owns 1628ec4:
     0.005 mm by tick 50. Gate: overlap at tick 100 <= 0.1 mm."""
     ov = _u151_sunk(True)
-    return result(ov[-1] <= 0.1, ov[-1], 0.1, "mm u151-table overlap at tick 100 (whole pile)", tick50_mm=ov[49])
+    return result(ov[-1] <= 0.01, ov[-1], 0.01, "mm u151-table overlap at tick 100 (whole pile)", tick50_mm=ov[49])
+
+
+SCENES["b700_s713_3187_tube_flip_creep"] = (_v26_pile_scene(
+    "v12b700_12000_seed_00713.json", 2, "3187", 0.1,
+    "Production batch_700 seed 713, tick 12000, SOLVER. Whole pile cold: 0.6.9 moves 3187 (#2) 3.8 mm in the 2nd "
+    "second; Lego-scale Rapier 0.169 mm (Coulomb ref, limit -> 2x = 0.34). contact_scan: 3187:annular_tube <-> "
+    "7452:annular_tube load-bearing normal FLIPs (54/500 ticks); B's no-projection diag 0.000 mm. Shared A (tube-tube "
+    "normal) / B (projection)."), ("solver", "rapier", "creep", "tube", "slow"))
 
 
 @scene("s401_mid_cut_24299p01", ["solver", "extracted", "rapier", "triage"])
