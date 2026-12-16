@@ -751,6 +751,131 @@ def arm_identity(name, with_brick):
 
 import hashlib  # noqa: E402
 
+# ---------------------------------------------------------------- grasp (catalog brick, compiled SO-101)
+# Fixtures captured (grasp_capture.py) from the perf/arm helper's harness helper/physics-stress-perf/grasp
+# grasp_stress.py @d5b54ec: from_compiled (xml, description), the brick, and the control() goal schedule
+# [q0 settle, approach, descend, close (gripper -0.1745 = max squeeze), settle 0.5 s, lift 6 cm / 2 s, hold 1 s].
+GRASP_MU = 1.0   # jaw geom friction 1 (MJCF collision_gripper); pair = max(jaw, brick 0.5) = 1
+
+
+def _rel_t(f, b):
+    """Translation of pose b in the frame of pose f (x,y,z,qw,qx,qy,qz)."""
+    return quat_rot(f[3:]).T @ (np.asarray(b[:3]) - np.asarray(f[:3]))
+
+
+_GRASP_CACHE = {}
+
+
+def _grasp_replay(fx_name, extra=()):
+    key = (fx_name, json.dumps(list(extra)))
+    if key in _GRASP_CACHE:
+        return _GRASP_CACHE[key]
+    import legophys
+    fx = json.load(open(os.path.join(HERE, "fixtures", fx_name)))
+    w = legophys.World.from_compiled(fx["compiled"]["xml"], fx["compiled"]["description"])
+    p = fx["parts"][0]
+    tgt = w.add_catalog_part(json.dumps(p["manifest"]), p["xyz"], p["wxyz"])
+    names = ["q0", "approach", "descend", "close", "settle", "lift", "hold"]
+    sched = [(g, t, names[i] if i < len(names) else "extra%d" % i) for i, (g, t) in enumerate(fx["schedule"])]
+    sched += [(list(g), int(t), nm) for g, t, nm in extra]
+    rec = {"t": [], "phase": [], "link4": [], "brick": [], "depth": 0.0, "loads": {}}
+    for g, ticks, nm in sched:
+        w.control(list(map(float, g)))
+        every = 10 if nm in ("settle", "lift", "hold") or nm.startswith("open") else ticks
+        k = 0
+        while k < ticks:
+            n = min(every, ticks - k)
+            w.step(n); k += n
+            rec["depth"] = max(rec["depth"], float(w.arm_depth()))
+            if nm in ("settle", "lift", "hold") or nm.startswith("open"):
+                rec["t"].append(w.time); rec["phase"].append(nm)
+                rec["link4"].append(list(w.arm_poses()[4])); rec["brick"].append(list(w.poses()[tgt - 1]))
+        rec["loads"][nm] = list(w.jaw_loads(tgt))
+    rec["mass"] = float(w.body_mass_properties()[tgt - 1]["mass_kg"])
+    rec["z_table_rest"] = p["xyz"][2]
+    _GRASP_CACHE[key] = rec
+    return rec
+
+
+def _grasp_slip(rec, phases):
+    anchor, worst, when = None, 0.0, None
+    for t, ph, f, b in zip(rec["t"], rec["phase"], rec["link4"], rec["brick"]):
+        r = _rel_t(f, b)
+        anchor = r if anchor is None else anchor
+        if ph in phases:
+            d = float(np.linalg.norm(r - anchor))
+            if d > worst:
+                worst, when = d, (round(t, 4), ph)
+    return worst, when
+
+
+def _lift_accel(rec):
+    z = np.array([b[2] for b, ph in zip(rec["brick"], rec["phase"]) if ph == "lift"])
+    t = np.array([t for t, ph in zip(rec["t"], rec["phase"]) if ph == "lift"])
+    a = np.gradient(np.gradient(z, t), t)
+    return float(np.abs(a).max())
+
+
+def _grasp_hold_scene(fx_name):
+    def fn():
+        rec = _grasp_replay(fx_name)
+        n = min(rec["loads"]["lift"])
+        a = _lift_accel(rec)
+        need = rec["mass"] * (G + a)
+        margin = 2 * GRASP_MU * n / need
+        slip, when = _grasp_slip(rec, ("settle", "lift", "hold"))
+        lift = (rec["brick"][-1][2] - rec["z_table_rest"]) * 1e3
+        ok = margin >= 1.5 and slip * 1e3 <= 0.1
+        return result(ok, slip * 1e3, 0.1, "mm brick slip in the jaw (link-4) frame over settle/lift/hold "
+                      "(friction-hold margin >= 1.5 => analytic slip 0)", margin=margin, jaw_N_min=n,
+                      jaw_loads_lift=rec["loads"]["lift"], lift_accel_max_m_s2=a, need_N=need, worst_at=when,
+                      lift_mm=lift, hold_slip_mm=_grasp_slip_hold(rec) * 1e3)
+    fn.__doc__ = (f"ANALYTIC friction hold. Compiled SO-101 pinches a catalog 3003 ({fx_name}; perf/arm helper's "
+                  "harness), lifts 6 cm in 2 s and holds 1 s. With jaw normal force N per jaw (jaw_loads), mu = 1 "
+                  "and peak lift acceleration a, a rigid grip holds iff 2 mu N >= m (g + a); margin ~5000x here, so "
+                  "the brick must not move in the jaw frame. Gate: margin >= 1.5 and slip <= 0.1 mm (coupled.rs "
+                  "strict slip limit). Perf helper: af166cc slips 0.26-1.36 mm during the lift.")
+    return fn
+
+
+def _grasp_slip_hold(rec):
+    anchor, worst = None, 0.0
+    for ph, f, b in zip(rec["phase"], rec["link4"], rec["brick"]):
+        if ph != "hold":
+            continue
+        r = _rel_t(f, b)
+        anchor = r if anchor is None else anchor
+        worst = max(worst, float(np.linalg.norm(r - anchor)))
+    return worst
+
+
+for _fx in ("grasp_3003_0p2_0p05.json", "grasp_3003_0p18_0p05.json"):
+    _n = _fx[len("grasp_"):-5]
+    SCENES[f"grasp_{_n}_friction_hold"] = (_grasp_hold_scene(_fx), ("arm", "grasp", "analytic", "slow"))
+
+
+@scene("grasp_3003_0p2_0p05_no_jaw_penetration", ["arm", "grasp", "invariant", "slow"])
+def _():
+    """INVARIANT. Same grasp as grasp_3003_0p2_0p05_friction_hold: max arm_depth over the whole sequence
+    (approach, close at max squeeze, lift, hold) <= 0.05 mm (coupled.rs strict arm-depth limit)."""
+    rec = _grasp_replay("grasp_3003_0p2_0p05.json")
+    return result(rec["depth"] * 1e3 <= 0.05, rec["depth"] * 1e3, 0.05, "mm max arm penetration")
+
+
+@scene("grasp_3003_0p2_0p05_release_drops", ["arm", "grasp", "analytic", "slow"])
+def _():
+    """ANALYTIC release. Same grasp, then the gripper opens (goal = the approach opening) for 1 s at the lifted
+    pose: N -> 0, so friction cannot hold and the brick must fall back to the table (final z within 2 mm of its
+    table rest height; it was 60 mm up)."""
+    import copy
+    fx = json.load(open(os.path.join(HERE, "fixtures", "grasp_3003_0p2_0p05.json")))
+    g = copy.copy(fx["schedule"][-1][0]); g[5] = fx["schedule"][1][0][5]
+    rec = _grasp_replay("grasp_3003_0p2_0p05.json", extra=[(g, 2000, "open")])
+    dz = (rec["brick"][-1][2] - rec["z_table_rest"]) * 1e3
+    return result(abs(dz) <= 2.0, abs(dz), 2.0, "mm |final brick z - table rest z| after opening",
+                  jaw_loads_open=rec["loads"].get("open"))
+
+
 # ---------------------------------------------------------------- oracle authority
 # What each verdict rests on:
 #   analytic       closed-form physics / statics / exact LP
