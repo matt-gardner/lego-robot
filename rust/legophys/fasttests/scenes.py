@@ -1481,6 +1481,27 @@ def _():
     return result(mx <= 2.0 and zmin > -0.01, mx, 2.0, "m/s max body speed (and none below the table)", min_z_m=zmin)
 
 
+@scene("stress_s1269_one_sided_interlock_3069_3068", ["pile", "penetration", "invariant", "stress", "D1"])
+def _():
+    """PRODUCTION (v13 s1269): 3069bpc0 <-> 3068bpg6 cold rebuild at 2.50 mm, held at 2.52 mm for 2 s on 0.6.12 and
+    rc-0613 (Rapier worst mover 0.07 mm). The pair alone reproduces it. D1 does not fire: every row deeper than
+    0.5 mm points one way (n = (0.959, 0.048, 0.279), up to 2.50 mm) and the opposing rows are shallow (0.014-0.052
+    mm), so depen::interlocked() is false; per-witness projection +n / -n targets cancel. Exact exit along +n is
+    ~4 mm (depth plateaus at 1.5 mm between 1 and 2 mm). Gate: pair cold depth after 500 ticks <= 0.1 mm."""
+    from scenes import load_state as _ls
+    st = _ls("/mnt/dockyard/lego-robot-data/outputs/physics-fasttests-001/triage/"
+             "headline-piles-rust-v13-0612-list26-batch_1230-1269/states/v13__seed_01269.json")
+    names = [b["name"] for b in st["bodies"]]
+    sc = Scene()
+    for nm in ("3069bpc0", "3068bpg6"):
+        b = st["bodies"][names.index(nm)]; p = b["pose_xyz_wxyz"]
+        sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
+    w = sc.build()
+    w.step(500)
+    d = max([-g for a, b_, g in w.current_contacts() if {a, b_} == {1, 2}], default=0.0) * 1e3
+    return result(d <= 0.1, d, 0.1, "mm pair cold depth after 1 s (one-sided deep interlock)")
+
+
 @scene("pile_pick_top_ramped", ["arm", "grasp", "pile", "analytic", "slow", "report_only", "release"])
 def _():
     """RAMPED PILE PICK (perf/arm helper's arm_regression pile_pick_top with --lift-s 2, servo-main 131b676;
