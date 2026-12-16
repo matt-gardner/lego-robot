@@ -26,6 +26,8 @@ LAST = {}
 DROP_GAP = .005  # spawn 5 mm above the local surface under each part's footprint
 BATCH_SETTLE_S = .6
 HEAP_MAX = .05  # prefer drop spots whose local surface is <= 5 cm above the table
+HIGHDROP = False
+HIGHDROP_M = (0.3, 0.5)  # v12h-highdrop drop-gap range (m)
 SPAWN_RULE = ("v12b-defer: local surface from settled (speed <= 0.05 m/s) parts only; this batch's spawns and "
               "still-moving parts are obstacles; parts with no obstacle-free spot are deferred to the next batch")
 MOVING_SPEED = .05  # m/s: faster earlier parts are treated as in flight, not as surface
@@ -222,7 +224,8 @@ def build_pile(rng, parts, count, batch, settle_s, region):
                 deferrals += 1
                 continue
             _, xy, local = best
-            z = local + DROP_GAP - pts[:, 2].min()
+            gap = rng.uniform(*HIGHDROP_M) if HIGHDROP else DROP_GAP  # v12h: fixed 0.3-0.5 m above local surface
+            z = local + gap - pts[:, 2].min()
             batch_boxes.append((pts.min(0) + [xy[0], xy[1], z], pts.max(0) + [xy[0], xy[1], z]))
             xyz = [float(xy[0]), float(xy[1]), float(z)]
             if world is None:
@@ -292,7 +295,14 @@ def main():
     ap.add_argument("--engine-override", action="store_true",
                     help="run on a different engine than the list's admission engine (recorded in every output)")
     ap.add_argument("--pieces-dir", default=None)
+    ap.add_argument("--spawn-rule", choices=["v12b-defer", "v12h-highdrop"], default="v12b-defer",
+                    help="v12h-highdrop: as v12b but each part's lowest point spawns 0.3-0.5 m (uniform) above the local surface")
     a = ap.parse_args()
+    global HIGHDROP, SPAWN_RULE
+    if a.spawn_rule == "v12h-highdrop":
+        HIGHDROP = True
+        SPAWN_RULE = ("v12h-highdrop: v12b-defer placement, but drop gap uniform "
+                      f"{HIGHDROP_M[0]}-{HIGHDROP_M[1]} m above the settled local surface")
     gen = generator_provenance()
     if _os.environ.get("PILE_REQUIRE_CLEAN") == "1" and (gen["dirty"] or not gen["commit"]):
         raise SystemExit(f"refusing to generate: generator tree dirty or uncommitted ({gen})")
