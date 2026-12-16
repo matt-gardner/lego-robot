@@ -218,9 +218,10 @@ pub(crate) fn contact(t:&Tube,clips:&[ClipPlane],pose:&Isometry3<f32>,other:&dyn
     let best=best.filter(|c|c.dist<=prediction);
     let Some(best)=best else {return Vec::new();};
     let mut out=vec![best];
-    if !clips.is_empty() && std::env::var_os("LEGOPHYS_NO_CLIP_FACE_WITNESSES").is_none() {
-        // Same normal family only (a face patch), within the prediction band,
-        // at least 1 mm from every kept point; deepest first, at most 8.
+    if !clips.is_empty() && best.normal1.y.abs()>0.999 && std::env::var_os("LEGOPHYS_NO_CLIP_FACE_WITNESSES").is_none() {
+        // End-face contacts only (normal along the tube axis, local y): same
+        // normal family, within the prediction band, at least 1 mm from every
+        // kept point; deepest first, at most 8.
         seeds.retain(|c|c.dist<=prediction && c.normal1.dot(&best.normal1)>0.999);
         seeds.sort_by(|x,y|x.dist.total_cmp(&y.dist));
         for c in seeds {
