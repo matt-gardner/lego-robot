@@ -53,24 +53,118 @@ pub(crate) fn flush_stats() {
     STATS.with(|s| report(&s.borrow()));
 }
 thread_local! { static STATS: std::cell::RefCell<Stats> = std::cell::RefCell::new(Stats::default()); }
+thread_local! { static FALLBACKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
 
 /// Totals line for LEGOPHYS_BLOCK_STATS (printed every 1000 solves and by callers).
 fn report(s: &Stats) {
     eprintln!(
-        "BLOCKQPSTATS solves {} mean_iters {:.2} max_iters {} capped_applied {} capped_skipped {} infeasible {} nonfinite {} mass_not_spd {} nnls_s {:.3} total_s {:.3}",
-        s.solves, s.iters as f64 / s.solves.max(1) as f64, s.max_iters, s.capped_applied, s.capped_skipped, s.infeasible, s.nonfinite, s.mass_not_spd, s.nnls_s, s.total_s
+        "BLOCKQPSTATS solves {} mean_iters {:.2} max_iters {} capped_applied {} capped_skipped {} infeasible {} nonfinite {} mass_not_spd {} dense_fallbacks {} nnls_s {:.3} total_s {:.3}",
+        s.solves, s.iters as f64 / s.solves.max(1) as f64, s.max_iters, s.capped_applied, s.capped_skipped, s.infeasible, s.nonfinite, s.mass_not_spd, FALLBACKS.with(|c| c.get()), s.nnls_s, s.total_s
     );
 }
 
-/// Incremental Cholesky/QR factor of E_P: R upper-triangular with
-/// R^T R = E_P^T E_P over the ordered passive columns `cols`.
+/// Incremental QR factor of E_P (Givens updates, explicit Q): E_P = Q R with
+/// Q r x r orthogonal, R upper-triangular over the ordered passive columns
+/// `cols`; qtf = Q^T f. Same conditioning as a fresh QR (not squared).
 struct Factor {
+    q: DMatrix<f64>,
     r: DMatrix<f64>,
+    qtf: DVector<f64>,
     cols: Vec<usize>,
 }
 impl Factor {
+    fn new(cap: usize, f: &DVector<f64>) -> Self {
+        Factor { q: DMatrix::identity(cap, cap), r: DMatrix::zeros(cap, cap), qtf: f.clone(), cols: Vec::with_capacity(cap) }
+    }
+    /// Rotate rows a, b (a = b - 1 or any pair) of the Q^T-space by (c, s).
+    fn rot(&mut self, a: usize, b: usize, c: f64, s: f64, rcol0: usize) {
+        let nr = self.r.ncols();
+        for t in rcol0..nr {
+            let (x, y) = (self.r[(a, t)], self.r[(b, t)]);
+            self.r[(a, t)] = c * x + s * y;
+            self.r[(b, t)] = -s * x + c * y;
+        }
+        let (x, y) = (self.qtf[a], self.qtf[b]);
+        self.qtf[a] = c * x + s * y;
+        self.qtf[b] = -s * x + c * y;
+        for t in 0..self.q.nrows() {
+            let (x, y) = (self.q[(t, a)], self.q[(t, b)]);
+            self.q[(t, a)] = c * x + s * y;
+            self.q[(t, b)] = -s * x + c * y;
+        }
+    }
+    fn add(&mut self, e: &DMatrix<f64>, j: usize) -> bool {
+        let p = self.cols.len();
+        let rr = self.r.nrows();
+        if p >= rr {
+            return false;
+        }
+        let ej = e.column(j);
+        let v = self.q.transpose() * ej;
+        for k in 0..rr {
+            self.r[(k, p)] = v[k];
+        }
+        // Zero entries p+1.. of the new column with Givens from the bottom.
+        for k in (p + 1..rr).rev() {
+            let (a, b) = (self.r[(k - 1, p)], self.r[(k, p)]);
+            if b == 0. {
+                continue;
+            }
+            let h = a.hypot(b);
+            self.rot(k - 1, k, a / h, b / h, p);
+        }
+        if !(self.r[(p, p)].abs() > 1e-12 * ej.norm().max(1e-300)) {
+            for k in 0..rr {
+                self.r[(k, p)] = 0.;
+            }
+            return false;
+        }
+        self.cols.push(j);
+        true
+    }
+    fn remove(&mut self, pos: usize) {
+        let p = self.cols.len();
+        let rr = self.r.nrows();
+        for c in pos..p - 1 {
+            for t in 0..rr {
+                self.r[(t, c)] = self.r[(t, c + 1)];
+            }
+        }
+        for t in 0..rr {
+            self.r[(t, p - 1)] = 0.;
+        }
+        for k in pos..p - 1 {
+            let (a, b) = (self.r[(k, k)], self.r[(k + 1, k)]);
+            if b == 0. {
+                continue;
+            }
+            let h = a.hypot(b);
+            self.rot(k, k + 1, a / h, b / h, k);
+        }
+        self.cols.remove(pos);
+    }
+    /// LS solution on the passive set: R_P s = (Q^T f)[0..p].
+    fn solve(&self, _g: &DVector<f64>) -> Vec<f64> {
+        let p = self.cols.len();
+        let mut s = vec![0.; p];
+        for k in (0..p).rev() {
+            let mut v = self.qtf[k];
+            for t in k + 1..p {
+                v -= self.r[(k, t)] * s[t];
+            }
+            s[k] = v / self.r[(k, k)];
+        }
+        s
+    }
+}
+struct FactorOld {
+    r: DMatrix<f64>,
+    cols: Vec<usize>,
+}
+#[allow(dead_code)]
+impl FactorOld {
     fn new(cap: usize) -> Self {
-        Factor { r: DMatrix::zeros(cap, cap), cols: Vec::with_capacity(cap) }
+        FactorOld { r: DMatrix::zeros(cap, cap), cols: Vec::with_capacity(cap) }
     }
     fn add(&mut self, e: &DMatrix<f64>, j: usize) -> bool {
         let p = self.cols.len();
@@ -88,7 +182,7 @@ impl Factor {
         }
         let nn = ej.norm_squared();
         let d2 = nn - l.iter().map(|x| x * x).sum::<f64>();
-        if !(d2 > 1e-14 * nn.max(1e-300)) {
+        if !(d2 > 1e-10 * nn.max(1e-300)) {
             return false;
         }
         for k in 0..p {
@@ -166,24 +260,42 @@ fn nnls(e: &DMatrix<f64>, f: &DVector<f64>, cap: usize, iters: &mut usize, warm:
     let mut passive = vec![false; m];
     let tol = 1e-12 * e.amax().max(1e-300) * (m as f64);
     let g = e.transpose() * f;
-    let mut fac = Factor::new(e.nrows());
+    let mut blocked = vec![false; m];
+    let mut fac = Factor::new(e.nrows(), f);
     if !warm.is_empty() {
         *iters += 1;
-        let mut ok = true;
+        // Dependent warm columns are left out (QR is exact on the rest).
         for &i in warm {
-            if !fac.add(e, i) {
-                ok = false;
-                break;
-            }
+            let _ = fac.add(e, i);
         }
-        let s = if ok { fac.solve(&g) } else { Vec::new() };
-        if ok && s.iter().all(|x| *x > 0.) {
+        let s = fac.solve(&g);
+        if s.iter().all(|x| *x > 0.) {
             for (c, &i) in fac.cols.iter().enumerate() {
                 z[i] = s[c];
                 passive[i] = true;
             }
         } else {
-            fac = Factor::new(e.nrows());
+            fac = Factor::new(e.nrows(), f);
+        }
+    }
+    if false {
+        *iters += 1;
+        // Warm start: min-norm LS (SVD) on the whole previous support. If it is
+        // strictly positive and KKT-optimal, return it (temporal coherence of
+        // the possibly non-unique multipliers); otherwise solve incrementally
+        // from cold.
+        let ep = DMatrix::<f64>::from_fn(e.nrows(), warm.len(), |r, c| e[(r, warm[c])]);
+        if let Ok(s) = ep.svd(true, true).solve(f, 1e-14) {
+            if s.iter().all(|x| *x > 0.) {
+                let mut zw = DVector::<f64>::zeros(m);
+                for (c, &i) in warm.iter().enumerate() {
+                    zw[i] = s[c];
+                }
+                let w = e.transpose() * (f - e * &zw);
+                if (0..m).all(|j| zw[j] > 0. || w[j] <= tol) {
+                    return (zw, false);
+                }
+            }
         }
     }
     loop {
@@ -196,13 +308,17 @@ fn nnls(e: &DMatrix<f64>, f: &DVector<f64>, cap: usize, iters: &mut usize, warm:
         let w = e.transpose() * ez;
         let mut best: Option<(usize, f64)> = None;
         for j in 0..m {
-            if !passive[j] && w[j] > tol && best.is_none_or(|(_, v)| w[j] > v) {
+            if !passive[j] && !blocked[j] && w[j] > tol && best.is_none_or(|(_, v)| w[j] > v) {
                 best = Some((j, w[j]));
             }
         }
         let Some((j, _)) = best else { return (z, false) };
         if !fac.add(e, j) {
-            return (z, true);
+            // Numerically dependent on the passive columns (accurate QR): it
+            // cannot reduce the LS residual; exclude it for this solve.
+            blocked[j] = true;
+            FALLBACKS.with(|c| c.set(c.get() + 1));
+            continue;
         }
         passive[j] = true;
         loop {
@@ -415,7 +531,19 @@ pub(crate) fn solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], stats: 
         warm.sort_unstable();
     }
     let t_nnls = std::time::Instant::now();
-    let (z, capped) = nnls(&e, &f, cap, &mut iters, if warm_on() { &warm } else { &[] });
+    // Small systems (k <= 8 bodies): dense SVD-backed NNLS (its min-norm warm
+    // start keeps the non-unique multipliers temporally coherent); larger:
+    // incremental QR (O(r^2) per update).
+    let solver = if std::env::var_os("LEGOPHYS_BLOCK_QP_DENSE").is_some() || dim <= 48 { nnls_dense } else { nnls };
+    let (z, capped) = solver(&e, &f, cap, &mut iters, if warm_on() { &warm } else { &[] });
+    if std::env::var_os("LEGOPHYS_BLOCK_QP_CMP").is_some() {
+        let mut i2 = 0;
+        let (z2, c2) = nnls_dense(&e, &f, cap, &mut i2, if warm_on() { &warm } else { &[] });
+        let (r1, r2) = ((&e * &z - &f).norm(), (&e * &z2 - &f).norm());
+        if (r1 - r2).abs() > 1e-9 * (1. + r2) || capped != c2 {
+            eprintln!("QPCMP n {n} dim {dim} inc_res {r1:.6e} dense_res {r2:.6e} capped {capped} {c2} iters {iters} {i2} warm {}", warm.len());
+        }
+    }
     let t_nnls = t_nnls.elapsed().as_secs_f64();
     let denom = 1. - h.dot(&z);
     let lam = &z / denom;
