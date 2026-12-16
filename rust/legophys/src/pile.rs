@@ -2065,7 +2065,14 @@ fn advance_scene(
                             if crate::env_flag_usize("LEGOPHYS_DIAG_RIM_BODY").is_some_and(|d| d == a || d == b) {
                                 eprintln!("RIMBIAS ({a},{b}) sin_a {sin_a:.4} w {:.3} perp {perp:.3e} sink_um {:.4}", w.norm(), 0.5 * r * perp / sin_a * h * h * 1e3);
                             }
-                            -(0.5 * r * perp / sin_a * h * (2 * s + 1) as f64)
+                            // Exact sink R sin a (1 - cos(phi' t)), phi' =
+                            // |da_perp| / sin a (bounded by 2 R sin a for a fast
+                            // near-flat wobble; the quadratic is its small-angle
+                            // form). Partner-surface rotation (w_other acting on
+                            // n) is ignored: second order, table/slow partners.
+                            let rate = perp.sqrt() / sin_a;
+                            let sep = |t: f64| r * sin_a * (1. - (rate * t).min(std::f64::consts::PI).cos());
+                            -(sep((s + 1) as f64 * h) - sep(s as f64 * h)) / h
                         } else {
                             0.
                         }

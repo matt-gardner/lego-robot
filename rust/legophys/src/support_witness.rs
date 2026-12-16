@@ -197,6 +197,11 @@ pub(crate) fn support_filtered<D: Copy + Default>(
         let cyl_pair = l1.as_cylinder().is_some() || l2.as_cylinder().is_some();
         let dedup = if cyl_pair && std::env::var_os("LEGOPHYS_DIAG_RIM_RING").is_none() { 0.25 } else { 1e-6 };
         let mut moved = vec![false; m.points.len()];
+        if cyl_pair && std::env::var_os("LEGOPHYS_DIAG_RIM_LOG").is_some() {
+            eprintln!("RIMFOUND n1 {:?} d_ref_um {:.2} found {:?} existing {:?}", n1.as_slice(), d_ref * 1e3,
+                found.iter().map(|f| (f.0 * 1e3, f.1.coords.as_slice().to_vec())).collect::<Vec<_>>(),
+                m.points.iter().map(|p| (p.dist * 1e3, p.local_p1.coords.as_slice().to_vec())).collect::<Vec<_>>());
+        }
         for (gap, q1, q2) in found {
             if let Some(k) = (0..moved.len()).find(|&k| (m.points[k].local_p1 - q1).norm_squared() < dedup) {
                 // A cap rim witness near an existing (polygon-vertex) one: the
@@ -297,6 +302,30 @@ mod tests {
         for p in &pts {
             let q = rel * p.local_p2;
             assert!((q.y - 5. - p.dist).abs() < 2e-3, "{} vs {}", q.y - 5., p.dist);
+        }
+    }
+
+    #[test]
+    #[ignore = "open producer defect: parry's cap-on-face manifold normal is 2.3 deg off the face at az 36 (n1 [0.030, 0.999, 0.026]), so the support and depth are measured against the wrong plane (-3.6 um vs -10 um)"]
+    fn rim_support_moves_polygon_witness_onto_exact_cylinder_depth() {
+        // Cap tilted 17.5 deg about an axis 20 deg off the parry polygon
+        // vertices: the exact lowest rim point is deeper than any vertex.
+        let slab = SharedShape::cuboid(50., 5., 50.);
+        let cyl = SharedShape::cylinder(0.85, 2.4);
+        let tilt = 17.5f32.to_radians();
+        let low = 0.85 * tilt.cos() + 2.4 * tilt.sin();
+        // Sweep the tilt azimuth so the exact rim support falls between and
+        // near parry's cap-polygon vertices (within the 0.5 mm dedup).
+        for deg in (0..90).step_by(3) {
+            let az = (deg as f32).to_radians();
+            let axis = Vector3::new(az.cos(), 0., az.sin());
+            let rot = rapier3d::na::UnitQuaternion::from_axis_angle(&rapier3d::na::Unit::new_normalize(axis), tilt);
+            let rel = Isometry3::from_parts(Vector3::new(0., 5. + low - 0.010, 0.).into(), rot);
+            let mut ms: Vec<ContactManifold<(), ()>> = Vec::new();
+            DefaultQueryDispatcher.contact_manifolds(&rel, &*slab, &*cyl, 0.05, &mut ms, &mut None).unwrap();
+            support(&slab, &cyl, &rel, 0.05, &mut ms);
+            let deepest = ms.iter().flat_map(|m| m.points.iter()).map(|p| p.dist).fold(f32::INFINITY, f32::min);
+            assert!((deepest + 0.010).abs() < 2e-4, "az {deg}: deepest {deepest} vs analytic -0.010");
         }
     }
 
