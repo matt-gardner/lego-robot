@@ -108,7 +108,18 @@ pub(crate) fn cap_face(face: &SharedShape, cyl: &SharedShape, cyl_pose: &Isometr
     let u0 = -(n - a * n.dot(&a)).normalize();
     let w0 = a.cross(&u0);
     let mut pts = Vec::new();
-    for (j, ang) in [0f32, -15f32.to_radians(), 15f32.to_radians()].into_iter().enumerate() {
+    // Support plus the facing rim every 15 deg inside the swept prediction
+    // band: at rest (band 20 um) that is the support and its 15 deg
+    // neighbours only; a fast-rolling cap (s1003: support migrating >15
+    // deg per tick) gets the rim it can reach this step.
+    let mut angs = vec![0f32];
+    for k in 1..12 {
+        let a = k as f32 * 15f32.to_radians();
+        angs.push(a);
+        angs.push(-a);
+    }
+    angs.push(std::f32::consts::PI);
+    for (j, ang) in angs.into_iter().enumerate() {
         let u = u0 * ang.cos() + w0 * ang.sin();
         let p = ctr + u * c.radius;
         let depth = n.dot(&p.coords) - d;
