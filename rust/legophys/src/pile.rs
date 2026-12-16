@@ -1604,13 +1604,20 @@ fn advance_scene(
                 let (na, nb) = (geometry.annuli(a), geometry.annuli(b));
                 let annular = |s1: u32, s2: u32| na.get(&s1).is_some() || nb.get(&s2).is_some()
                     || !na.end_clips(s1).is_empty() || !nb.end_clips(s2).is_empty();
-                crate::support_witness::cap_face_normal(
-                    shape_at(a),
-                    shape_at(b),
-                    &transforms[a].inv_mul(&transforms[b]),
-                    &mut pair.manifolds,
-                    annular,
-                );
+                // The table's static-face producer (f64, own feature ids)
+                // keeps its manifolds; analytic caps are for native pairs.
+                let caps_analytic = !pair.static_face_rows;
+                if caps_analytic {
+                    crate::cap_contact::apply(
+                        shape_at(a),
+                        shape_at(b),
+                        &transforms[a].inv_mul(&transforms[b]),
+                        prediction,
+                        &mut pair.manifolds,
+                        &rim_prev,
+                        annular,
+                    );
+                }
                 crate::support_witness::support_filtered(
                     shape_at(a),
                     shape_at(b),
@@ -1619,6 +1626,7 @@ fn advance_scene(
                     &mut pair.manifolds,
                     &rim_prev,
                     annular,
+                    caps_analytic,
                 );
             }
             drop(span);

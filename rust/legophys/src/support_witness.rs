@@ -79,7 +79,7 @@ pub(crate) fn support_warm<D: Copy + Default>(
     manifolds: &mut [ContactManifold<(), D>],
     prev: &[(u32, u32, Point3<f32>, D)],
 ) {
-    support_filtered(first, second, relative, band, manifolds, prev, |_, _| false);
+    support_filtered(first, second, relative, band, manifolds, prev, |_, _| false, true);
 }
 
 /// `annular(l1, l2)`: either leaf is an annular tube or clipped round leaf.
@@ -94,6 +94,7 @@ pub(crate) fn support_filtered<D: Copy + Default>(
     manifolds: &mut [ContactManifold<(), D>],
     prev: &[(u32, u32, Point3<f32>, D)],
     annular: impl Fn(u32, u32) -> bool,
+    caps_analytic: bool,
 ) {
     for m in manifolds.iter_mut() {
         let Some(deep) = m.points.iter().min_by(|a, b| a.dist.total_cmp(&b.dist)) else { continue };
@@ -159,6 +160,14 @@ pub(crate) fn support_filtered<D: Copy + Default>(
         }
         let cyl_any = l1.as_cylinder().is_some() || l2.as_cylinder().is_some();
         if cyl_any && annular(m.subshape1, m.subshape2) {
+            continue;
+        }
+        // Cap-on-face contacts are produced analytically (cap_contact);
+        // edges/vertices keep parry's manifold. The sampled rim path below
+        // remains only behind the LEGOPHYS_CAP_CONTACT_OFF off-switch.
+        if cyl_any && caps_analytic && std::env::var_os("LEGOPHYS_CAP_CONTACT_OFF").is_none()
+            && (std::env::var_os("LEGOPHYS_DIAG_CAP_EDGE_SAMPLE").is_none()
+                || m.points.iter().all(|p| p.fid1 == PackedFeatureId::UNKNOWN && p.fid2 == PackedFeatureId::UNKNOWN)) {
             continue;
         }
         // A cylinder rim point may be deeper than parry's deepest (polygon
@@ -234,91 +243,6 @@ pub(crate) fn support_filtered<D: Copy + Default>(
     }
 }
 
-/// Normal of the unique face whose plane holds `p` (within 0.1 um) on a
-/// cuboid or convex polyhedron; None at edges/vertices (two or more planes)
-/// or for other shapes. parry's cuboid feature query returns Unknown here.
-fn face_interior_normal(shape: &SharedShape, p: &Point3<f32>) -> Option<Vector3<f32>> {
-    const ON: f32 = 1e-4;
-    let mut hit: Option<Vector3<f32>> = None;
-    let mut count = 0;
-    if let Some(c) = shape.as_cuboid() {
-        for i in 0..3 {
-            for s in [-1f32, 1.] {
-                if (p[i] * s - c.half_extents[i]).abs() < ON {
-                    let mut n = Vector3::zeros();
-                    n[i] = s;
-                    hit = Some(n);
-                    count += 1;
-                }
-            }
-        }
-    } else if let Some(h) = shape.as_convex_polyhedron() {
-        for f in h.faces() {
-            let v = h.points()[h.vertices_adj_to_face()[f.first_vertex_or_edge as usize] as usize];
-            if f.normal.dot(&(p - v)).abs() < ON {
-                hit = Some(f.normal.into_inner());
-                count += 1;
-            }
-        }
-    }
-    if count == 1 { hit } else { None }
-}
-
-/// Cylinder cap on a polyhedral face: parry takes the manifold normal from its
-/// polygonal cylinder feature, up to 2.3 deg off the face (17.5 deg cap, tilt
-/// azimuth 36 deg: depth -3.6 um vs the true -10 um). When the partner feature
-/// at the deepest witness is a face interior, use that face's normal and
-/// re-measure every witness against the face plane. Edges/vertices keep
-/// parry's closest-feature normal. Off: LEGOPHYS_CAP_FACE_NORMAL_OFF.
-pub(crate) fn cap_face_normal<D>(
-    first: &SharedShape,
-    second: &SharedShape,
-    relative: &Isometry3<f32>,
-    manifolds: &mut [ContactManifold<(), D>],
-    annular: impl Fn(u32, u32) -> bool,
-) {
-    if std::env::var_os("LEGOPHYS_CAP_FACE_NORMAL_OFF").is_some() {
-        return;
-    }
-    for m in manifolds.iter_mut() {
-        let Some(l1) = crate::collision::leaf(first, m.subshape1) else { continue };
-        let Some(l2) = crate::collision::leaf(second, m.subshape2) else { continue };
-        let (c1, c2) = (l1.as_cylinder().is_some(), l2.as_cylinder().is_some());
-        if c1 == c2 || annular(m.subshape1, m.subshape2) {
-            continue;
-        }
-        let Some(k) = (0..m.points.len()).min_by(|&i, &j| m.points[i].dist.total_cmp(&m.points[j].dist)) else { continue };
-        let pos12 = m.subshape_pos1.unwrap_or_default().inverse() * relative * m.subshape_pos2.unwrap_or_default();
-        let deep = &m.points[k];
-        let (dfid1, dfid2, dp1, dp2) = (deep.fid1, deep.fid2, deep.local_p1, deep.local_p2);
-        if c2 {
-            // partner (face) is leaf 1
-            let Some(n1) = face_interior_normal(l1, &dp1) else { continue };
-            if std::env::var_os("LEGOPHYS_DIAG_RIM_LOG").is_some() {
-                eprintln!("CAPN dp1 {:?} n1 {:?} -> {:?}", dp1.coords.as_slice(), m.local_n1.as_slice(), n1.as_slice());
-            }
-            let plane = dp1;
-            for p in m.points.iter_mut() {
-                let q = pos12 * p.local_p2;
-                p.dist = n1.dot(&(q - plane));
-                p.local_p1 = q - n1 * p.dist;
-            }
-            m.local_n1 = n1;
-            m.local_n2 = pos12.inverse_transform_vector(&-n1);
-        } else {
-            let Some(n2) = face_interior_normal(l2, &dp2) else { continue };
-            let plane = dp2;
-            for p in m.points.iter_mut() {
-                let q = pos12.inverse_transform_point(&p.local_p1);
-                p.dist = n2.dot(&(q - plane));
-                p.local_p2 = q - n2 * p.dist;
-            }
-            m.local_n2 = n2;
-            m.local_n1 = pos12 * -n2;
-        }
-    }
-}
-
 /// Deepest touching rim witness of a tilted cylinder cap against a
 /// non-cylinder, non-annular leaf: (cylinder side 0|1, point index, cap axis
 /// in that leaf's frame, rim radius). None for side, flat or annular contacts.
@@ -366,71 +290,6 @@ mod tests {
     use rapier3d::parry::query::{ContactManifold, DefaultQueryDispatcher, PersistentQueryDispatcher};
 
     #[test]
-    fn tilted_cylinder_cap_gets_rim_rows_around_its_deepest_point() {
-        // Stud-like cylinder (r 2.4, half height 0.85) tilted 6 deg over a
-        // slab, lowest rim point 10 um into it: the rim support point and its
-        // in-band neighbours must be rows (s1021 projection pump).
-        let slab = SharedShape::cuboid(50., 5., 50.);
-        let cyl = SharedShape::cylinder(0.85, 2.4);
-        let tilt = 6f32.to_radians();
-        let low = 0.85 * tilt.cos() + 2.4 * tilt.sin();
-        let rel = Isometry3::new(Vector3::new(0., 5. + low - 0.010, 0.), Vector3::new(0., 0., tilt));
-        let mut ms: Vec<ContactManifold<(), ()>> = Vec::new();
-        DefaultQueryDispatcher.contact_manifolds(&rel, &*slab, &*cyl, 0.05, &mut ms, &mut None).unwrap();
-        support(&slab, &cyl, &rel, 0.05, &mut ms);
-        let pts: Vec<_> = ms.iter().flat_map(|m| m.points.iter()).collect();
-        let deepest = pts.iter().map(|p| p.dist).fold(f32::INFINITY, f32::min);
-        assert!((deepest + 0.010).abs() < 1e-3, "deepest {deepest}");
-        // neighbours within the 50 um band on the low side, beyond the support
-        let near = pts.iter().filter(|p| p.dist < 0.04).count();
-        assert!(near >= 3, "{:?}", pts.iter().map(|p| (p.local_p2, p.dist)).collect::<Vec<_>>());
-        for p in &pts {
-            let q = rel * p.local_p2;
-            assert!((q.y - 5. - p.dist).abs() < 2e-3, "{} vs {}", q.y - 5., p.dist);
-        }
-    }
-
-    #[test]
-    fn rim_support_moves_polygon_witness_onto_exact_cylinder_depth() {
-        // Cap tilted 17.5 deg about an axis 20 deg off the parry polygon
-        // vertices: the exact lowest rim point is deeper than any vertex.
-        let slab = SharedShape::cuboid(50., 5., 50.);
-        let cyl = SharedShape::cylinder(0.85, 2.4);
-        let tilt = 17.5f32.to_radians();
-        let low = 0.85 * tilt.cos() + 2.4 * tilt.sin();
-        // Sweep the tilt azimuth so the exact rim support falls between and
-        // near parry's cap-polygon vertices (within the 0.5 mm dedup).
-        let mut dropouts = Vec::new();
-        for deg in (0..360).step_by(3) {
-            let az = (deg as f32).to_radians();
-            let axis = Vector3::new(az.cos(), 0., az.sin());
-            let rot = rapier3d::na::UnitQuaternion::from_axis_angle(&rapier3d::na::Unit::new_normalize(axis), tilt);
-            let rel = Isometry3::from_parts(Vector3::new(0., 5. + low - 0.010, 0.).into(), rot);
-            let mut ms: Vec<ContactManifold<(), ()>> = Vec::new();
-            DefaultQueryDispatcher.contact_manifolds(&rel, &*slab, &*cyl, 0.05, &mut ms, &mut None).unwrap();
-            cap_face_normal(&slab, &cyl, &rel, &mut ms, |_, _| false);
-            support(&slab, &cyl, &rel, 0.05, &mut ms);
-            // Known parry dropout (not fixed here): at az 45 + k*90 the cap
-            // manifold is missing and a single zero-distance manifold with a
-            // side normal [0.71, 0, 0.71] at a point 9 um below the face is
-            // returned instead. Recorded; asserted separately (ignored test).
-            let dropout = !ms.iter().any(|m| m.points.iter().any(|p| p.dist < -0.001));
-            if dropout {
-                eprintln!("az {deg}: parry cap-manifold dropout");
-                dropouts.push(deg);
-                continue;
-            }
-            for m in ms.iter().filter(|m| m.points.iter().any(|p| p.dist < -0.001)) {
-                let ang = m.local_n1.normalize().dot(&Vector3::y()).clamp(-1., 1.).acos().to_degrees();
-                assert!(ang < 0.01, "az {deg}: normal {ang} deg off the face");
-            }
-            let deepest = ms.iter().flat_map(|m| m.points.iter()).map(|p| p.dist).fold(f32::INFINITY, f32::min);
-            assert!((deepest + 0.010).abs() < 2e-4, "az {deg}: deepest {deepest} vs analytic -0.010");
-        }
-        assert!(dropouts.len() <= 4, "dropouts {dropouts:?}");
-    }
-
-    #[test]
     #[ignore = "open parry defect: cylinder cap on a cuboid face at tilt azimuth 135 deg yields no cap manifold (only a zero-distance side-normal manifold)"]
     fn tilted_cap_manifold_exists_at_every_azimuth() {
         let slab = SharedShape::cuboid(50., 5., 50.);
@@ -445,31 +304,6 @@ mod tests {
             DefaultQueryDispatcher.contact_manifolds(&rel, &*slab, &*cyl, 0.05, &mut ms, &mut None).unwrap();
             assert!(ms.iter().any(|m| m.points.iter().any(|p| p.dist < -0.001)), "az {deg}: no cap manifold");
         }
-    }
-
-    #[test]
-    fn cap_over_box_edge_keeps_closest_feature_normal() {
-        // Cap tilted 17.5 deg with its lowest rim point past a box edge: the
-        // partner feature is the edge, so the parry normal is kept.
-        let slab = SharedShape::cuboid(2., 5., 50.);
-        let cyl = SharedShape::cylinder(0.85, 2.4);
-        let tilt = 17.5f32.to_radians();
-        let rot = rapier3d::na::UnitQuaternion::from_axis_angle(&Vector3::z_axis(), -tilt);
-        // cap lowest towards +x, beyond the x = 2 edge: the box edge bites
-        // the cap face 10 um
-        let rel = Isometry3::from_parts(Vector3::new(2.6, 5. - 0.01 - 0.6 * tilt.sin() + 0.85 * tilt.cos(), 0.).into(), rot);
-        let mut ms: Vec<ContactManifold<(), ()>> = Vec::new();
-        DefaultQueryDispatcher.contact_manifolds(&rel, &*slab, &*cyl, 0.05, &mut ms, &mut None).unwrap();
-        let before: Vec<_> = ms.iter().map(|m| (m.local_n1, m.points.iter().map(|p| (p.fid1.is_face(), p.dist)).collect::<Vec<_>>())).collect();
-        cap_face_normal(&slab, &cyl, &rel, &mut ms, |_, _| false);
-        for (m, (n, pts)) in ms.iter().zip(&before) {
-            let deep_face = pts.iter().min_by(|a, b| a.1.total_cmp(&b.1)).map(|p| p.0);
-            if deep_face == Some(false) {
-                assert_eq!(m.local_n1, *n, "edge contact normal must be unchanged");
-            }
-        }
-        assert!(before.iter().any(|(_, pts)| pts.iter().min_by(|a, b| a.1.total_cmp(&b.1)).is_some_and(|p| !p.0)),
-            "fixture must produce an edge/vertex deepest feature: {before:?}");
     }
 
     #[test]
