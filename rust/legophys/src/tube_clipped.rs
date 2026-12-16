@@ -203,7 +203,7 @@ fn face_patch(s:&ConvexCylinder,other:&SharedShape,pose:&Isometry3<f32>,c:&Conta
         for k in 0..64 {let th=k as f64*std::f64::consts::TAU/64.;let (x,z)=(s.r*th.cos(),s.r*th.sin());caps.push(D::new(x,(face.offset_mm-f.x*x-f.z*z)/f.y,z));}
     }
     let region=crate::flat_patch::Region{f,off:face.offset_mm,points:caps,inside:&inside_cap,crossings:&crossings};
-    let pts=crate::flat_patch::patch(&region,other,pose,prediction)?;
+    let pts=crate::flat_patch::patch(&region,other.as_ref(),pose,prediction)?;
     let inv=pose.inverse();
     let n2=inv.rotation*(-f).cast::<f32>();
     Some(pts.into_iter().map(|(gap,p,x)|{
@@ -310,7 +310,11 @@ mod tests {
             let span=xs.iter().cloned().fold(f32::MIN,f32::max)-xs.iter().cloned().fold(f32::MAX,f32::min);
             // chord of the half disc at z = 1.5: 2 sqrt(16 - 2.25)
             assert!((span-2.*(16f32-2.25).sqrt()).abs()<1e-3,"tilt {tilt}: span {span}");
-            for c in &rows {assert!((c.dist+0.2).abs()<2e-3,"tilt {tilt}: depth {}",c.dist);}
+            // the two chord ends are at the full depth; any interior strip row is no deeper
+            let lo=rows.iter().min_by(|a,b|a.point1.x.total_cmp(&b.point1.x)).unwrap();
+            let hi=rows.iter().max_by(|a,b|a.point1.x.total_cmp(&b.point1.x)).unwrap();
+            for c in [lo,hi] {assert!((c.dist+0.2).abs()<2e-3,"tilt {tilt}: end depth {}",c.dist);}
+            for c in &rows {assert!(c.dist>=-0.2-2e-3,"tilt {tilt}: depth {}",c.dist);}
         }
     }
     #[test]

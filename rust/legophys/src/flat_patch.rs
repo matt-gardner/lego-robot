@@ -13,7 +13,7 @@
 //! the normal (exact line-polytope entry). The deepest point plus up to 3 points of maximal
 //! spread are returned. Frame 1 holds the region; `pose` maps polytope frame 2 -> frame 1.
 use rapier3d::na::{Isometry3, Point3, Vector3};
-use rapier3d::parry::shape::SharedShape;
+use rapier3d::parry::shape::Shape;
 
 pub(crate) type D = Vector3<f64>;
 
@@ -30,7 +30,7 @@ pub(crate) struct Region<'a> {
 }
 
 /// Vertices and edges of a cuboid or convex-hull leaf, in its own frame.
-pub(crate) fn polytope(other: &SharedShape) -> Option<(Vec<Point3<f32>>, Vec<(usize, usize)>)> {
+pub(crate) fn polytope(other: &dyn Shape) -> Option<(Vec<Point3<f32>>, Vec<(usize, usize)>)> {
     if let Some(c) = other.as_cuboid() {
         let h = c.half_extents;
         let v: Vec<Point3<f32>> = (0..8)
@@ -91,9 +91,9 @@ pub(crate) fn box_face_points(half: Vector3<f32>, axis: usize, s: f64) -> Vec<D>
 }
 
 /// (gap, point on the region, point on the polytope), frame 1; at most 4, deepest first.
-pub(crate) fn patch(r: &Region, other: &SharedShape, pose: &Isometry3<f32>, prediction: f32) -> Option<Vec<(f64, D, D)>> {
+pub(crate) fn patch(r: &Region, other: &dyn Shape, pose: &Isometry3<f32>, prediction: f32) -> Option<Vec<(f64, D, D)>> {
     let (pv, pe) = polytope(other)?;
-    let pfaces = crate::face_normal::faces(other.as_ref())?;
+    let pfaces = crate::face_normal::faces(other)?;
     let f = r.f;
     let pred = prediction as f64;
     let gap_of = |x: &D| f.dot(x) - r.off;
@@ -118,7 +118,7 @@ pub(crate) fn patch(r: &Region, other: &SharedShape, pose: &Isometry3<f32>, pred
     };
     let mut pts: Vec<(f64, D, D)> = Vec::new();
     let xs: Vec<D> = pv.iter().map(|q| (*pose * q).coords.cast::<f64>()).collect();
-    let mut push = |x: D, pts: &mut Vec<(f64, D, D)>| {
+    let push = |x: D, pts: &mut Vec<(f64, D, D)>| {
         let g = gap_of(&x);
         let p = x - f * g;
         if g <= pred && (r.inside)(&p) {
@@ -157,15 +157,26 @@ pub(crate) fn patch(r: &Region, other: &SharedShape, pose: &Isometry3<f32>, pred
         return None;
     }
     pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // Deepest, farthest from it, then the points maximising the triangle and the quad area
+    // (face_clip's reduction): a supported face keeps its corners.
+    let area = |a: &D, b: &D, c: &D| (b - a).cross(&(c - a)).dot(&f);
     let mut keep = vec![0usize];
-    while keep.len() < 4 {
-        let best = (0..pts.len())
-            .filter(|i| !keep.contains(i))
-            .map(|i| (i, keep.iter().map(|&j| (pts[j].1 - pts[i].1).norm()).fold(f64::MAX, f64::min)))
-            .max_by(|a, b| a.1.total_cmp(&b.1));
-        match best {
-            Some((i, d)) if d > 0.1 => keep.push(i),
-            _ => break,
+    let p0 = pts[0].1;
+    if let Some(i1) = (1..pts.len()).max_by(|&a, &b| (pts[a].1 - p0).norm().total_cmp(&(pts[b].1 - p0).norm())) {
+        if (pts[i1].1 - p0).norm() > 0.1 {
+            keep.push(i1);
+            let p1 = pts[i1].1;
+            if let Some(i2) = (1..pts.len()).filter(|i| *i != i1).max_by(|&a, &b| area(&p0, &p1, &pts[a].1).abs().total_cmp(&area(&p0, &p1, &pts[b].1).abs())) {
+                let s2 = area(&p0, &p1, &pts[i2].1);
+                if s2.abs() > 1e-3 {
+                    keep.push(i2);
+                    if let Some(i3) = (1..pts.len()).filter(|i| !keep.contains(i)).max_by(|&a, &b| (-s2.signum() * area(&p0, &p1, &pts[a].1)).total_cmp(&(-s2.signum() * area(&p0, &p1, &pts[b].1)))) {
+                        if -s2.signum() * area(&p0, &p1, &pts[i3].1) > 1e-3 {
+                            keep.push(i3);
+                        }
+                    }
+                }
+            }
         }
     }
     Some(keep.into_iter().map(|i| pts[i]).collect())

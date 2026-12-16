@@ -144,6 +144,94 @@ fn leaf<'a>(shape: &'a dyn Shape, sub: u32) -> &'a dyn Shape {
     }
 }
 
+/// Box face lying on (or crossed by) a hull (s1063/s1271: 3010 wall face on a hull whose
+/// touching feature is an edge/vertices, not a >4-vertex face, so the clip above never ran
+/// and parry kept ONE witness that jumped between face corners each tick). When the manifold
+/// normal is face-on to a box face (the face-face 0.9994 of this module), rebuild the
+/// manifold from the exact flat patch (flat_patch.rs) if it gives more support.
+/// Off: LEGOPHYS_NO_BOX_FACE_PATCH.
+fn box_face_patch(
+    s1: &dyn Shape,
+    s2: &dyn Shape,
+    pos12: &Isometry3<f32>,
+    prediction: f32,
+    m: &mut ContactManifold<(), V>,
+    old: &[ContactManifold<(), V>],
+) -> bool {
+    let swap = match (s1.as_cuboid().is_some(), s2.as_convex_polyhedron().is_some(), s2.as_cuboid().is_some(), s1.as_convex_polyhedron().is_some()) {
+        (true, true, _, _) => false,
+        (_, _, true, true) => true,
+        _ => return false,
+    };
+    let (bx, hull, pose, nb) = if swap {
+        (s2.as_cuboid().unwrap(), s1, pos12.inverse(), pos12.inverse_transform_vector(&-m.local_n1))
+    } else {
+        (s1.as_cuboid().unwrap(), s2, *pos12, m.local_n1)
+    };
+    let i = nb.iamax();
+    if nb[i].abs() < 0.9994 {
+        return false;
+    }
+    let s = nb[i].signum() as f64;
+    let half = bx.half_extents;
+    let mut f = crate::flat_patch::D::zeros();
+    f[i] = s;
+    let inside = crate::flat_patch::box_face_inside(half, i);
+    let crossings = crate::flat_patch::box_face_crossings(half, i);
+    let region = crate::flat_patch::Region {
+        f,
+        off: half[i] as f64,
+        points: crate::flat_patch::box_face_points(half, i, s),
+        inside: &inside,
+        crossings: &crossings,
+    };
+    let Some(pts) = crate::flat_patch::patch(&region, hull, &pose, prediction) else { return false };
+    if pts.len() <= m.points.len() {
+        return false;
+    }
+    let prev: Vec<&TrackedContact<V>> = old
+        .iter()
+        .filter(|o| o.subshape1 == m.subshape1 && o.subshape2 == m.subshape2)
+        .flat_map(|o| o.points.iter())
+        .collect();
+    let mut points = Vec::with_capacity(pts.len());
+    for (k, (gap, p, x)) in pts.into_iter().enumerate() {
+        // p on the box face (box frame), x on the hull (box frame).
+        let (pb, xb) = (Point3::from(p.cast::<f32>()), Point3::from(x.cast::<f32>()));
+        let (l1, l2) = if swap {
+            // box frame = leaf 2 frame; hull point x is on leaf 1, box point p on leaf 2.
+            (pos12 * xb, pb)
+        } else {
+            (pb, pos12.inverse_transform_point(&xb))
+        };
+        let data = prev
+            .iter()
+            .filter(|o| (o.local_p1 - l1).norm() < 0.2)
+            .min_by(|a, b| (a.local_p1 - l1).norm().total_cmp(&(b.local_p1 - l1).norm()))
+            .map(|o| o.data)
+            .unwrap_or_else(V::zeros);
+        points.push(TrackedContact {
+            local_p1: l1,
+            local_p2: l2,
+            dist: gap as f32,
+            fid1: PackedFeatureId::face(2000 + k as u32),
+            fid2: PackedFeatureId::face(2000 + k as u32),
+            data,
+        });
+    }
+    let fb = f.cast::<f32>();
+    if swap {
+        // leaf 1 = hull: n1 points hull -> box = -(box face normal), in leaf-1 frame.
+        m.local_n1 = pos12 * -fb;
+        m.local_n2 = fb;
+    } else {
+        m.local_n1 = fb;
+        m.local_n2 = pos12.inverse_transform_vector(&-fb);
+    }
+    m.points = points;
+    true
+}
+
 /// Rebuild hull-face leaf-pair manifolds from full face polygons (see module
 /// docs). `old` are this pair's manifolds from the previous tick (after the
 /// solver wrote their impulses), used to carry warm starts by position.
@@ -168,6 +256,9 @@ pub(crate) fn refine(
         let pos2 = m.subshape_pos2.unwrap_or_else(Isometry3::identity);
         // Leaf-2 frame -> leaf-1 frame.
         let pos12 = pos1.inv_mul(&(relative * pos2));
+        if !crate::env_flag!("LEGOPHYS_NO_BOX_FACE_PATCH") && box_face_patch(s1, s2, &pos12, prediction, m, old) {
+            continue;
+        }
         let Some((f1, fn1, big1)) = face(s1, &n1) else { continue };
         let Some((f2l, fn2l, big2)) = face(s2, &(pos12.inverse_transform_vector(&-n1))) else { continue };
         if !(big1 || big2) {
