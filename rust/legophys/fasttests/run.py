@@ -140,6 +140,8 @@ def main():
     ap.add_argument("--baseline-env", action="append")
     ap.add_argument("-j", type=int, default=8)
     ap.add_argument("--slow", action="store_true", help="also run 'slow' whole-pile scenes (~50 s each)")
+    ap.add_argument("--release", action="store_true",
+                    help="release-candidate tier: --slow plus 'release' scenes (n=20 ensembles); run only on release candidates")
     ap.add_argument("--oracle-cross", action="store_true",
                     help="run the Rapier oracle at the documented-usage cross-check config (lu 0.016, 300 Hz)")
     ap.add_argument("--only")
@@ -160,7 +162,8 @@ def main():
         engines["baseline"] = (venv_for(a.baseline), parse_env(a.baseline_env))
     names = json.loads(subprocess.run([engines["candidate"][0]["python"], "-c",
                                        "import scenes,json;print(json.dumps([n for n,(f,t) in scenes.SCENES.items() "
-                                       "if %r or 'slow' not in t]))" % bool(a.slow)],
+                                       "if (%r or 'slow' not in t) and (%r or 'release' not in t)]))"
+                                       % (bool(a.slow or a.release), bool(a.release))],
                                       cwd=HERE, capture_output=True, text=True, check=True).stdout)
     if a.only:
         keys = a.only.split(",")
