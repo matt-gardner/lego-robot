@@ -1610,6 +1610,74 @@ fn f3_tube_lying_on_table_wall() {
 }
 
 #[test]
+fn depth_fuzz_records_are_oracle_exact() {
+    // Exact leaf geometries of the depth-fuzz under-reports (robustness helper depth-fuzz r3-r6; extracted by
+    // fzgeom.py: box pose in the tube frame, mm). Before a57ff8e/7950b43 the producers reported 0.04-0.45 mm.
+    // Side-line records: the reported depth must reach the oracle point-depth lower bound, and the box moved by
+    // that depth along the row normal must just clear the annulus. Ring records: the deepest row must equal a
+    // dense brute force over end annulus ∩ face rectangle.
+    struct Rec { name: &'static str, tube: [f32; 3], half: [f32; 3], t: [f32; 3], rv: [f32; 3], lb: f32, ring: bool }
+    let recs = [
+        Rec { name: "r6/29", tube: [0.8, 3.2, 2.4], half: [0.8, 6.4, 4.0], t: [1.212827, -0.275624, 1.525239], rv: [1.281476, -1.145879, 1.140504], lb: 0.7995, ring: false },
+        Rec { name: "r3/1353/0", tube: [0.8, 3.2, 2.4], half: [8.0, 0.8, 4.8], t: [1.708256, 2.339816, 5.490315], rv: [1.112203, -1.207364, 1.206320], lb: 0.7995, ring: false },
+        Rec { name: "r3/1353/1", tube: [0.8, 3.2, 2.4], half: [0.8, 3.2, 4.8], t: [-2.157576, 2.147118, -1.780051], rv: [1.112203, -1.207364, 1.206320], lb: 0.7995, ring: false },
+        Rec { name: "r3/687", tube: [0.8, 3.2, 2.4], half: [0.6, 6.4, 0.8], t: [0.515224, -1.323739, 0.080949], rv: [-1.593600, 0.017909, 0.069245], lb: 0.3547, ring: true },
+        Rec { name: "r4/3327", tube: [0.8, 3.2, 2.4], half: [15.0, 0.6, 0.8], t: [0.212610, 1.082638, -1.067503], rv: [-1.553061, -0.019495, -0.067092], lb: 0.5578, ring: true },
+        Rec { name: "r5/578", tube: [0.6, 8.05, 6.9], half: [7.2, 3.2, 0.8], t: [7.979537, -1.156865, 1.881440], rv: [1.544009, -0.070579, 0.049895], lb: 0.3382, ring: true },
+    ];
+    // r4/1976 at its record pose (box half 0.6 x 7.0 x 0.2): ring 0.293 vs brute 0.452 / oracle lb 0.395. The
+    // deepest end points are rejected by the point-wise SAT ownership rule (their shallowest box exit is the
+    // 0.2 mm face). Open; see depth_fuzz_r4_1976_ownership (ignored). It passes at the fzcw P1 pose.
+    let recs: Vec<Rec> = if std::env::var_os("FUZZ_TEST_1976").is_some() {
+        vec![Rec { name: "r4/1976", tube: [0.8, 3.2, 2.4], half: [0.6, 7.0, 0.2], t: [-0.437575, 0.633229, -0.275930], rv: [-1.598874, 0.070271, 0.067405], lb: 0.3953, ring: true }]
+    } else { recs.into_iter().collect() };
+    for r in &recs {
+        let tube = Tube { outer: Cylinder::new(r.tube[0], r.tube[1]), bore: r.tube[2] as f64 };
+        let half = Vector3::new(r.half[0], r.half[1], r.half[2]);
+        let pose = Isometry3::new(Vector3::new(r.t[0], r.t[1], r.t[2]), Vector3::new(r.rv[0], r.rv[1], r.rv[2]));
+        let rows = tube_contacts(&tube, &SharedShape::cuboid(half.x, half.y, half.z), None, &[], &[], &pose, 0.01);
+        assert!(!rows.is_empty(), "{}: no rows", r.name);
+        let deep = rows.iter().min_by(|a, b| a.dist.total_cmp(&b.dist)).unwrap();
+        let depth = -deep.dist;
+        if std::env::var_os("FUZZ_TEST_DEBUG").is_some() { eprintln!("{}: depth {depth} n1 {:?} rows {}", r.name, deep.normal1.into_inner(), rows.len()); }
+        assert!(std::env::var_os("FUZZ_TEST_DEBUG").is_some() || depth >= r.lb - 0.02, "{}: depth {depth} below oracle lower bound {}", r.name, r.lb);
+        if r.ring {
+            // Brute force: the box face the ring presses is the one whose normal is most anti-parallel to the axis.
+            let up = pose.rotation.inverse() * Vector3::y();
+            let i = up.iamax();
+            let sign = pose.translation.y.signum();
+            let axis_i = up[i].signum() * sign;
+            let (h, ro, ri) = (r.tube[0], r.tube[1], r.tube[2]);
+            let mut brute = f32::MAX;
+            for a in 0..7200 {
+                let th = a as f32 * std::f32::consts::TAU / 7200.;
+                for k in 0..=100 {
+                    let rad = ri + (ro - ri) * k as f32 / 100.;
+                    let q = pose.inverse_transform_point(&Point3::new(rad * th.cos(), sign * h, rad * th.sin()));
+                    if (0..3).filter(|&j| j != i).all(|j| q[j].abs() <= half[j]) {
+                        brute = brute.min(-axis_i * q[i] - half[i]);
+                    }
+                }
+            }
+            if std::env::var_os("FUZZ_TEST_DEBUG").is_some() { eprintln!("   brute {brute}"); continue; }
+            assert!((deep.dist - brute).abs() < 3e-3, "{}: ring {} vs brute {brute}", r.name, deep.dist);
+        } else {
+            let n = *deep.normal1;
+            let at = |s: f32| Isometry3::from_parts((pose.translation.vector + n * s).into(), pose.rotation);
+            assert!(!tube.box_meets_annulus(&at(depth + 2e-3), half), "{}: still overlapping after {depth}", r.name);
+            assert!(tube.box_meets_annulus(&at(depth - 2e-2), half), "{}: separated before {depth}", r.name);
+        }
+    }
+}
+
+#[test]
+#[ignore = "open: r4/1976 ownership-rule under-report at the record pose (0.293 vs 0.452)"]
+fn depth_fuzz_r4_1976_ownership() {
+    std::env::set_var("FUZZ_TEST_1976", "1");
+    depth_fuzz_records_are_oracle_exact();
+}
+
+#[test]
 fn exact_ring_finds_the_deepest_point_of_a_narrow_strip() {
     // Depth-fuzz r3/687 geometry class: a narrow box face (strip) crossing the
     // annulus wall, slightly tilted. The fixed 8 azimuths miss the deepest region
