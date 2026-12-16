@@ -1030,6 +1030,7 @@ impl Robot {
     pub fn sweep(&mut self, bodies: &mut [Body]) -> f64 {
         #[cfg(all(test, feature="python"))]
         self.passive_stage(stage::Event::ArmSweepBegin,None,bodies,&());
+        let _s = crate::narrow_profile::Span::new(crate::narrow_profile::ARM_SWEEP);
         let residual=row_sweep::sweep(&mut self.rows,&mut self.dq,bodies,self.paired,self.legacy);
         #[cfg(all(test, feature="python"))]
         self.passive_stage(stage::Event::ArmSweepEnd{max_update_squared:residual},None,bodies,&());
