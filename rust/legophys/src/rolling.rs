@@ -215,6 +215,21 @@ pub(crate) fn publish_loads(contacts: &[Contact], _b: &[Body]) {
     });
 }
 fn build_publist(contacts: &[Contact]) {
+    if let Some(db) = crate::env_flag_usize("LEGOPHYS_DIAG_PERSIST_BODY") {
+        let (mut t, mut cold, mut tb, mut cb) = (0, 0, 0, 0);
+        let mut cold_pairs: Vec<[usize; 2]> = Vec::new();
+        for c in contacts.iter().filter(|c| c.bias <= 0.) {
+            let isc = c.normal.dot(&c.impulse) <= 0.;
+            t += 1;
+            if isc { cold += 1; }
+            if c.pair.contains(&db) {
+                tb += 1;
+                if isc { cb += 1; cold_pairs.push(c.pair); }
+            }
+        }
+        cold_pairs.dedup();
+        eprintln!("PERSIST all_touch {t} all_cold {cold} body {db} touch {tb} cold {cb} cold_pairs {cold_pairs:?}");
+    }
     PUBLIST.with(|pl| {
         let mut pl = pl.borrow_mut();
         pl.clear();
