@@ -787,6 +787,9 @@ impl Tube {
         };
         let n = *best.normal1;
         if n.y.abs() > 0.1 {
+            if crate::env_flag!("LEGOPHYS_DIAG_TILTED_LINE") {
+                eprintln!("TLINE end n.y={:.4} d_um={:.2}", n.y, best.dist * 1e3);
+            }
             return vec![best];
         }
         let radial = Vector3::new(n.x, 0., n.z).normalize();
@@ -812,7 +815,13 @@ impl Tube {
             }
         }
         if out.len() < 2 {
+            if crate::env_flag!("LEGOPHYS_DIAG_TILTED_LINE") {
+                eprintln!("TLINE fallback ends={} best_d_um={:.2} n=({:.4},{:.4},{:.4}) pred_um={:.1}", out.len(), best.dist * 1e3, n.x, n.y, n.z, prediction * 1e3);
+            }
             return vec![best];
+        }
+        if crate::env_flag!("LEGOPHYS_DIAG_TILTED_LINE") {
+            eprintln!("TLINE two d_um={:.2},{:.2}", out[0].dist * 1e3, out[1].dist * 1e3);
         }
         out
     }
