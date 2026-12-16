@@ -734,9 +734,6 @@ impl Tube {
             gap >= 0. || (0..3).filter(|&j| j != i).all(|j| -gap <= half[j] - q[j].abs())
         };
         let n = pose.rotation * axis;
-        if !crate::env_flag!("LEGOPHYS_RING_SAMPLED") {
-            return self.ring_exact(pose, half, margin, i, axis, sign, centre_beyond);
-        }
         let mut points = Vec::new();
         for k in 0..8 {
             let a = k as f32 * std::f32::consts::FRAC_PI_4;
@@ -767,6 +764,12 @@ impl Tube {
                     break;
                 }
             }
+        }
+        // (b) A fully seated ring (all 8 azimuths owned) keeps its 8 sampled rows
+        // exactly (rest behaviour, arm_with_catalog_brick_identity golden). A partial
+        // ring uses the exact region vertices. Off: LEGOPHYS_RING_SAMPLED.
+        if points.len() < 8 && !crate::env_flag!("LEGOPHYS_RING_SAMPLED") {
+            return self.ring_exact(pose, half, margin, i, axis, sign, centre_beyond);
         }
         points
     }
@@ -1561,8 +1564,7 @@ fn seating_and_rims() {
     for slope in [0., 0.001] {
         let pose = Isometry3::new(Vector3::y() * 5., Vector3::x() * slope);
         let ring = tube.ring(&pose, Vector3::new(6., 1., 6.), 0.01);
-        // Exact ring: deepest plus 3 spread points (was 8 fixed azimuths).
-        assert_eq!(ring.len(), 4);
+        assert_eq!(ring.len(), 8);
         for p in ring {
             assert!((pose * p.point2 - p.point1 - *p.normal1 * p.dist).norm() < 1e-5);
         }
@@ -1656,7 +1658,7 @@ fn thin_tube_sunk_past_half_length_keeps_its_ring() {
         );
         let table_world = Isometry3::translation(0., 0., -10.);
         let ring = tube.ring(&tube_world.inv_mul(&table_world), half, 0.01);
-        assert_eq!(ring.len(), 4, "sunk {sunk}: {} rows", ring.len());
+        assert_eq!(ring.len(), 8, "sunk {sunk}: {} rows", ring.len());
         for c in &ring {
             assert!((-c.dist - sunk).abs() < 1e-3, "sunk {sunk}: depth {}", -c.dist);
         }
@@ -1699,7 +1701,7 @@ fn f3_tube_lying_on_table_wall() {
         rapier3d::na::Translation3::new(0., -16.4 - 10. + 0.01, 0.),
         rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::x() * std::f32::consts::FRAC_PI_2),
     );
-    assert_eq!(tube.ring(&up, table.half_extents, 0.02).len(), 4);
+    assert_eq!(tube.ring(&up, table.half_extents, 0.02).len(), 8);
 }
 
 #[test]
