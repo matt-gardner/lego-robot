@@ -184,11 +184,20 @@ fn main() {
             if k <= s["dump_ticks"].as_u64().unwrap_or(10) as usize {
                 let h = handles[bi as usize];
                 let mut rows = vec![];
+                let leaf_of = |c: ColliderHandle| -> (i64, i64, String) {
+                    let co = &colliders[c];
+                    let b = co.parent();
+                    let bi_ = b.map(|p| handles.iter().position(|x| *x == p).map(|i| i as i64).unwrap_or(-1)).unwrap_or(-2);
+                    let li = b.map(|p| bodies[p].colliders().iter().position(|x| *x == c).map(|i| i as i64).unwrap_or(-1)).unwrap_or(-1);
+                    (bi_, li, format!("{:?}", co.shape().shape_type()))
+                };
                 for &ch in bodies[h].colliders() {
                     for pair in narrow.contact_pairs_with(ch) {
                         let other = if pair.collider1 == ch { pair.collider2 } else { pair.collider1 };
                         let ob = colliders[other].parent().map(|p| handles.iter().position(|x| *x == p).map(|i| i as i64).unwrap_or(-1)).unwrap_or(-2);
                         let flip = pair.collider1 != ch;
+                        let (_, l1, s1) = leaf_of(pair.collider1);
+                        let (_, l2, s2) = leaf_of(pair.collider2);
                         for m in &pair.manifolds {
                             let n = m.data.normal;
                             let ns = m.data.solver_contacts.len();
@@ -197,6 +206,8 @@ fn main() {
                                 let w = pos1 * p.local_p1;
                                 rows.push(serde_json::json!({"other": ob, "flip": flip, "normal": [n.x, n.y, n.z], "point": [w.x, w.y, w.z],
                                     "dist": p.dist, "i": pi, "n_solver": ns, "n_points": m.points.len(),
+                                    "leaf1": l1, "shape1": s1, "leaf2": l2, "shape2": s2,
+                                    "fid1": format!("{:?}", p.fid1), "fid2": format!("{:?}", p.fid2),
                                     "impulse": p.data.impulse, "tangent_impulse": [p.data.tangent_impulse.x, p.data.tangent_impulse.y]}));
                             }
                         }
