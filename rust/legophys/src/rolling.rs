@@ -131,6 +131,9 @@ fn merge_planes(contacts: &[Contact], rows: &[Row], row_of: &[u32]) -> (Vec<Row>
     (out, map)
 }
 
+fn persist_only() -> bool {
+    crate::env_flag!("LEGOPHYS_ROLLING_PERSIST")
+}
 fn plane_merge() -> bool {
     crate::env_flag!("LEGOPHYS_ROLLING_PLANE_MERGE")
 }
@@ -196,6 +199,13 @@ fn build_publist(contacts: &[Contact]) {
                 // Touching rows only: a speculative row (bias = gap/h > 0) is
                 // not yet in contact and carries no rolling resistance.
                 if c.bias > 0. {
+                    continue;
+                }
+                // LEGOPHYS_ROLLING_PERSIST: only contacts that were already
+                // carrying load at the start of the solve (warm-started,
+                // persisting contact) feed the live bound; contacts created
+                // within the tick (impacts) carry no rolling resistance.
+                if persist_only() && c.normal.dot(&c.impulse) <= 0. {
                     continue;
                 }
                 if let Some(&k) = ro.get(i) {
