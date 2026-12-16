@@ -73,7 +73,20 @@ pub(crate) fn support<D: Copy + Default>(
             // neighbours of the support need rows too. Band/foot filters and
             // MAX_EXTRA (deepest first) select the ones that matter.
             let y = c.half_height.copysign(d.y);
-            let mut v = if std::env::var_os("LEGOPHYS_DIAG_RIM_NO_SUPPORT").is_some() { Vec::new() } else { vec![c.local_support_point(&dir)] };
+            let s = c.local_support_point(&dir);
+            if std::env::var_os("LEGOPHYS_DIAG_RIM_RING").is_none() {
+                // Minimal coverage: the deepest rim point and its two 15 deg
+                // neighbours (a full ring on a squeezed cap is a set of
+                // near-parallel redundant rows: pile_s49 exploded).
+                let a0 = s.z.atan2(s.x);
+                let mut v = vec![s];
+                for k in [-1f32, 1.] {
+                    let a = a0 + k * std::f32::consts::PI / 12.;
+                    v.push(Point3::new(c.radius * a.cos(), y, c.radius * a.sin()));
+                }
+                return v;
+            }
+            let mut v = if std::env::var_os("LEGOPHYS_DIAG_RIM_NO_SUPPORT").is_some() { Vec::new() } else { vec![s] };
             for k in 0..24 {
                 let a = k as f32 * std::f32::consts::PI / 12.;
                 v.push(Point3::new(c.radius * a.cos(), y, c.radius * a.sin()));
@@ -115,8 +128,10 @@ pub(crate) fn support<D: Copy + Default>(
             found.retain(|f| f.0 <= 0.005);
         }
         found.truncate(MAX_EXTRA);
+        let cyl_pair = l1.as_cylinder().is_some() || l2.as_cylinder().is_some();
+        let dedup = if cyl_pair && std::env::var_os("LEGOPHYS_DIAG_RIM_RING").is_none() { 0.25 } else { 1e-6 };
         for (gap, q1, q2) in found {
-            if m.points.iter().any(|p| (p.local_p1 - q1).norm_squared() < 1e-6) {
+            if m.points.iter().any(|p| (p.local_p1 - q1).norm_squared() < dedup) {
                 continue;
             }
             let mut c = TrackedContact::new(q1, q2, PackedFeatureId::UNKNOWN, PackedFeatureId::UNKNOWN, gap);
