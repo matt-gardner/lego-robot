@@ -649,6 +649,7 @@ impl Tube {
             bore,
         };
         let mut best: Option<Contact> = None;
+        let mut diag_early: Option<(usize, Contact)> = None;
         let mut angle = 0.;
         let mut step = std::f32::consts::TAU / 12.;
         for pass in 0..9 {
@@ -673,13 +674,34 @@ impl Tube {
             // end). Stopping at the first in-band witness made the depth
             // depend on the prediction band (s988: +2 um at the solver's
             // band vs -9 um cold; tilted_tube_rim_depth_does_not_depend...).
+            let early = witness.point1.coords.dot(&*witness.normal1) > 0. && witness.dist <= prediction;
+            if early && diag_early.is_none() && (crate::env_flag!("LEGOPHYS_DIAG_TILTED") || std::env::var_os("LEGOPHYS_DIAG_TILTED_MIX").is_some()) {
+                diag_early = Some((pass, witness.clone()));
+            }
             if witness.normal1.y.abs() > 0.99999
-                || crate::env_flag!("LEGOPHYS_TUBE_TILTED_EARLY_STOP")
-                    && witness.point1.coords.dot(&*witness.normal1) > 0. && witness.dist <= prediction
+                || crate::env_flag!("LEGOPHYS_TUBE_TILTED_EARLY_STOP") && early
             {
                 break;
             }
             step *= 0.5;
+        }
+        if crate::env_flag!("LEGOPHYS_DIAG_TILTED") {
+            let f = |c: &Contact| format!("d={:.4} n1=({:.4},{:.4},{:.4}) p1=({:.3},{:.3},{:.3}) p2=({:.3},{:.3},{:.3})",
+                c.dist, c.normal1.x, c.normal1.y, c.normal1.z, c.point1.x, c.point1.y, c.point1.z, c.point2.x, c.point2.y, c.point2.z);
+            let fin = best.as_ref().map(f).unwrap_or_default();
+            match &diag_early {
+                Some((p, e)) => eprintln!("TILTED pred={:.4} early@{} {} | final {}", prediction, p, f(e), fin),
+                None => eprintln!("TILTED pred={:.4} early=none | final {}", prediction, fin),
+            }
+        }
+        if let (Ok(mix), Some((_, e)), Some(b)) = (std::env::var("LEGOPHYS_DIAG_TILTED_MIX"), &diag_early, best.as_mut()) {
+            // diag only: "early_normal" keeps the refined depth/points with the early normal; "early_depth" the reverse.
+            match mix.as_str() {
+                "early_normal" => { b.normal1 = e.normal1; b.normal2 = e.normal2; }
+                "early_depth" => { let (n1, n2) = (b.normal1, b.normal2); *b = e.clone(); b.normal1 = n1; b.normal2 = n2; }
+                "early_all" => { *b = e.clone(); }
+                _ => {}
+            }
         }
         best.filter(|c| c.dist <= prediction)
     }
