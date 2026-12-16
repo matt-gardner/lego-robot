@@ -314,6 +314,11 @@ impl Pair {
                 )
                 .unwrap();
         }
+        if catalog && std::env::var_os("LEGOPHYS_NO_GAP_NORMAL").is_none() {
+            // GJK direction below f32 resolution is arbitrary; restore the
+            // maximum-separation face axis (gap_normal.rs).
+            crate::gap_normal::repair(first.as_ref(), second.as_ref(), legacy_relative, prediction, &mut self.manifolds);
+        }
         if face_clip {
             // 0.6.10: parry truncates hull support faces to 4 vertices; rebuild
             // hull-face leaf manifolds from the full face (face_clip.rs).

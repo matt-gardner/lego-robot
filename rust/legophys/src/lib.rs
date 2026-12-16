@@ -6,6 +6,7 @@ pub mod collision;
 mod face_clip;
 #[cfg(test)]
 mod contact_checks;
+mod gap_normal;
 mod narrow_profile;
 #[cfg_attr(not(feature = "python"), allow(dead_code))]
 mod impulse_ledger;
