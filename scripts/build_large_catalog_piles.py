@@ -26,10 +26,33 @@ LAST = {}
 DROP_GAP = .005  # spawn 5 mm above the local surface under each part's footprint
 BATCH_SETTLE_S = .6
 HEAP_MAX = .05  # prefer drop spots whose local surface is <= 5 cm above the table
+# v13-rim tray rim (Matt, via coordinator). Engine table = fixed cuboid half extents 400x400x10 mm with its
+# top at the table surface (legophys src/pile/python.rs:53, per Physics B). Rim outer faces sit on the table
+# edge; walls are inside the footprint. Single source of truth: change sizes here only.
+RIM = {"rule": "v13-rim", "table_half_extent_m": 0.400, "thickness_m": 0.005, "height_above_table_m": 0.015,
+       "friction": "table material (engine default)"}
+
+
+def rim_boxes(rim=RIM, table_z=None):
+    """Four static walls: (centre_xyz_m, half_extents_m). Corners overlap (static geometry)."""
+    tz = TABLE_Z if table_z is None else table_z
+    e, t, h = rim["table_half_extent_m"], rim["thickness_m"], rim["height_above_table_m"]
+    c, zc = e - t / 2, tz + h / 2
+    return [([+c, 0., zc], [t / 2, e, h / 2]), ([-c, 0., zc], [t / 2, e, h / 2]),
+            ([0., +c, zc], [e, t / 2, h / 2]), ([0., -c, zc], [e, t / 2, h / 2])]
+
+
+def add_rim(world, rim=RIM):
+    """Add the rim via the engine's static-box API; refuse (never fake with dynamic bodies) if absent."""
+    if not hasattr(world, "add_static_box"):
+        raise SystemExit("v13-rim requires World.add_static_box (not in this legophys build)")
+    return [world.add_static_box(list(map(float, c)), list(map(float, h)), [1., 0., 0., 0.]) for c, h in rim_boxes(rim)]
 SPAWN_RULE = ("v12b-defer: local surface from settled (speed <= 0.05 m/s) parts only; this batch's spawns and "
               "still-moving parts are obstacles; parts with no obstacle-free spot are deferred to the next batch")
 MOVING_SPEED = .05  # m/s: faster earlier parts are treated as in flight, not as surface
 MAX_WAITS = 20  # consecutive empty batches before moving parts are treated as surface (recorded)
+USE_RIM = False
+RIM_IDS = []
 FPS = 30
 
 
@@ -227,6 +250,8 @@ def build_pile(rng, parts, count, batch, settle_s, region):
             xyz = [float(xy[0]), float(xy[1]), float(z)]
             if world is None:
                 world = legophys.World.from_catalog_part(parts[pid]["text"], xyz=xyz, wxyz=q.tolist())
+                if USE_RIM:
+                    RIM_IDS[:] = add_rim(world)
                 rec = Recorder(world, count)
                 rec.snap()
             else:
@@ -253,6 +278,8 @@ def build_pile(rng, parts, count, batch, settle_s, region):
     poses = np.asarray(world.poses())
     settlement = world.settlement(criterion="path")
     contacts = world.current_contacts()
+    rim_ids = set(RIM_IDS)
+    rim_touch = sorted({(b if a in rim_ids else a) for a, b, g in contacts if (a in rim_ids) != (b in rim_ids)})
     deepest_mm = max([-g for _, _, g in contacts], default=0.) * 1e3
     checks = {"finite": bool(np.isfinite(poses).all() and settlement["finite"]),
               "settled": bool(settlement["settled"]),
@@ -267,6 +294,11 @@ def build_pile(rng, parts, count, batch, settle_s, region):
             "final_overlaps_internal_ids": [list(c) for c in contacts],
             "dt_s": world.dt, "settlement": settlement, "deepest_overlap_mm": deepest_mm,
             "max_spawn_overlap_mm": max(spawn_overlaps), "spawn_deferrals": deferrals,
+            "scene": {"rim": dict(RIM, boxes=rim_boxes(), static_ids=list(RIM_IDS)) if USE_RIM else None},
+            "static_geometry": [{"name": n, "type": "box", "pos": c, "half_size": h, "quat": [1., 0., 0., 0.]}
+                                for n, (c, h) in zip(["rim_px", "rim_nx", "rim_py", "rim_ny"], rim_boxes())] if USE_RIM else [],
+            "rim_contact_parts": [{"internal_id": i, "part_id": plan[i - 1]["part_id"]} for i in rim_touch
+                                  if 1 <= i <= len(plan)] if USE_RIM else None,
             "spawn_waits": total_waits, "spawn_waits_exhausted": waits_exhausted,
             "max_spawn_height_above_table_m": max(p["spawn_xyz_m"][2] for p in plan) - TABLE_Z,
             "clean_overlap_le_0p1mm": bool(deepest_mm <= .1), "overlap_count": len(contacts),
@@ -292,7 +324,11 @@ def main():
     ap.add_argument("--engine-override", action="store_true",
                     help="run on a different engine than the list's admission engine (recorded in every output)")
     ap.add_argument("--pieces-dir", default=None)
+    ap.add_argument("--scene-rule", choices=["none", "v13-rim"], default="none",
+                    help="v13-rim adds the static tray rim (RIM constant); needs World.add_static_box")
     a = ap.parse_args()
+    global USE_RIM
+    USE_RIM = a.scene_rule == "v13-rim"
     gen = generator_provenance()
     if _os.environ.get("PILE_REQUIRE_CLEAN") == "1" and (gen["dirty"] or not gen["commit"]):
         raise SystemExit(f"refusing to generate: generator tree dirty or uncommitted ({gen})")
