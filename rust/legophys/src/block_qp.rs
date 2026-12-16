@@ -251,6 +251,7 @@ impl FactorOld {
 }
 
 thread_local! {
+    static GIFAIL: std::cell::RefCell<[u64; 3]> = const { std::cell::RefCell::new([0; 3]) };
     static S2T: std::cell::Cell<f64> = const { std::cell::Cell::new(0.) };
     static TRIP: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static KKT: std::cell::RefCell<(u64, u64)> = const { std::cell::RefCell::new((0, 0)) };
@@ -312,7 +313,59 @@ fn canonical(jrow: &DMatrix<f64>, kfull: &DMatrix<f64>, h: &DVector<f64>, lam_st
     let (mut lam, mut f) = resid(&mu);
     let mut ok = false;
     let mut it = 0;
-    while it < 100 {
+    let s2mode = std::env::var("LEGOPHYS_BLOCK_QP_STAGE2").ok();
+    if !old && s2mode.as_deref() == Some("null") {
+        // Null-space form (no equalities): lambda = P lam* + N y with
+        // P = projector onto range(G), N orthonormal basis of null(G^T);
+        // min |y|^2 s.t. N y >= -P lam*. Feasible (y = N^T lam*), strictly convex.
+        let k = act.len();
+        let mut gi_it = 0;
+        let svd = g.clone().svd(true, false);
+        let uu = svd.u.as_ref().unwrap();
+        let smax = svd.singular_values.max().max(1e-300);
+        let keep: Vec<usize> = (0..svd.singular_values.len()).filter(|&i| svd.singular_values[i] > 1e-10 * smax).collect();
+        let ur = DMatrix::<f64>::from_fn(k, keep.len(), |r, c| uu[(r, keep[c])]);
+        let pl = &ur * (ur.transpose() * &la);
+        let m = k - keep.len();
+        let solved = if m == 0 {
+            Some(pl.clone())
+        } else {
+            let proj = DMatrix::<f64>::identity(k, k) - &ur * ur.transpose();
+            let ps = proj.svd(true, false);
+            let pu = ps.u.as_ref().unwrap();
+            let mut idx: Vec<usize> = (0..k).collect();
+            idx.sort_by(|&x, &y| ps.singular_values[y].partial_cmp(&ps.singular_values[x]).unwrap_or(std::cmp::Ordering::Equal));
+            let nb = DMatrix::<f64>::from_fn(k, m, |r, c| pu[(r, idx[c])]);
+            let mut gi_it2 = 0;
+            let res = gi_w(&nb, &(-&pl), 50 * (m + k), &mut gi_it2, 1e-8, &[]).map(|mu| &pl + &nb * (nb.transpose() * mu));
+            gi_it = gi_it2;
+            res
+        };
+        if let Some(vv) = solved {
+            lam = vv.map(|x| x.max(0.));
+            f = g.transpose() * &lam - &c;
+            ok = true;
+        }
+        it = gi_it;
+    }
+    if !old && s2mode.as_deref() != Some("newton") && s2mode.as_deref() != Some("null") {
+        let k = act.len();
+        let mut a2 = DMatrix::<f64>::zeros(dim + k, k);
+        a2.view_mut((0, 0), (dim, k)).copy_from(&g.transpose());
+        for r in 0..k { a2[(dim + r, r)] = 1.; }
+        let mut h2 = DVector::<f64>::zeros(dim + k);
+        h2.rows_mut(0, dim).copy_from(&c);
+        let mut gi_it = 0;
+        let s2zt: f64 = std::env::var("LEGOPHYS_BLOCK_QP_S2_ZT").ok().and_then(|s| s.parse().ok()).unwrap_or(1e-8);
+        if let Some((_, vv)) = gi_core(&a2, &h2, dim, 50 * (dim + k), &mut gi_it, s2zt, &[]) {
+            // GI enforces lambda >= -tol; clip roundoff.
+            lam = vv.map(|x| x.max(0.));
+            f = g.transpose() * &lam - &c;
+            ok = true;
+        }
+        it = gi_it;
+    }
+    while !ok && it < 100 {
         it += 1;
         if f.norm() <= (1e-8 * cn).max(1e-12 * gabs * lam.norm()) {
             ok = true;
@@ -368,8 +421,8 @@ fn canonical(jrow: &DMatrix<f64>, kfull: &DMatrix<f64>, h: &DVector<f64>, lam_st
             s.3 = s.3.max(cons);
             s.4 += dold;
             if s.0 % 1000 == 0 {
-                eprintln!("BLOCKQPSTAGE2 solves {} fallback {} mean_newton {:.2} max_w_consistency {:.2e} mean_dlam_old {:.3e}",
-                          s.0, s.1, s.2 as f64 / s.0 as f64, s.3, s.4 / s.0 as f64);
+                eprintln!("BLOCKQPSTAGE2 solves {} fallback {} mean_newton {:.2} max_w_consistency {:.2e} mean_dlam_old {:.3e} gifail cap/inf/add {:?}",
+                          s.0, s.1, s.2 as f64 / s.0 as f64, s.3, s.4 / s.0 as f64, GIFAIL.with(|c| *c.borrow()));
             }
         });
     }
@@ -597,6 +650,11 @@ fn gi_z(a: &DMatrix<f64>, h: &DVector<f64>, cap: usize, iters: &mut usize, zt: f
 /// Warm start: equality-QP on the (independent subset of the) previous
 /// support; if its multipliers are > 0 it is a valid dual-feasible GI state.
 fn gi_w(a: &DMatrix<f64>, h: &DVector<f64>, cap: usize, iters: &mut usize, zt: f64, warm: &[usize]) -> Option<DVector<f64>> {
+    gi_core(a, h, 0, cap, iters, zt, warm).map(|(l, _)| l)
+}
+/// Rows 0..neq of `a` are equalities (added first, never dropped; dependent
+/// ones are skipped, assumed consistent). Returns (multipliers, primal v).
+fn gi_core(a: &DMatrix<f64>, h: &DVector<f64>, neq: usize, cap: usize, iters: &mut usize, zt: f64, warm: &[usize]) -> Option<(DVector<f64>, DVector<f64>)> {
     let (n, dim) = (a.nrows(), a.ncols());
     let at = &a.transpose();
     let mut fac = Factor::new(dim, &DVector::<f64>::zeros(dim));
@@ -605,6 +663,7 @@ fn gi_w(a: &DMatrix<f64>, h: &DVector<f64>, cap: usize, iters: &mut usize, zt: f
     let mut act: Vec<usize> = Vec::new();
     let mut u: Vec<f64> = Vec::new();
     let mut in_act = vec![false; n];
+    let mut skipped: Vec<usize> = Vec::new();
     if !warm.is_empty() {
         *iters += 1;
         let mut f2 = Factor::new(dim, &DVector::<f64>::zeros(dim));
@@ -634,12 +693,34 @@ fn gi_w(a: &DMatrix<f64>, h: &DVector<f64>, cap: usize, iters: &mut usize, zt: f
             }
         }
     }
+    for i in 0..neq {
+        in_act[i] = true;
+        let sgn = if a.row(i).dot(&v.transpose()) - h[i] < 0. { 1. } else { -1. };
+        let np = a.row(i).transpose() * sgn;
+        let k = act.len();
+        let qtn = fac.q.transpose() * &np;
+        let mut z = DVector::<f64>::zeros(dim);
+        for c in k..dim {
+            z.axpy(qtn[c], &fac.q.column(c), 1.);
+        }
+        if !(z.norm() > zt * an[i]) { continue; }
+        let r = if k == 0 { DVector::<f64>::zeros(0) } else {
+            fac.r.view((0, 0), (k, k)).into_owned().solve_upper_triangular(&qtn.rows(0, k).into_owned())?
+        };
+        let sp = sgn * (a.row(i).dot(&v.transpose()) - h[i]);
+        let t = -sp / z.dot(&np);
+        for c in 0..k { u[c] -= t * r[c]; }
+        v.axpy(t, &z, 1.);
+        if !fac.add(at, i) { continue; }
+        act.push(i);
+        u.push(t * sgn);
+    }
     loop {
         let s = a * &v - h;
         let vn = v.norm();
         let mut best: Option<(usize, f64)> = None;
         for i in 0..n {
-            let tol = 1e-12 * (an[i] * vn + h[i].abs()) + 1e-300;
+            let tol = (if neq > 0 { 1e-9 } else { 1e-12 }) * (an[i] * vn + h[i].abs()) + 1e-300;
             if !in_act[i] && s[i] < -tol {
                 let sc = s[i] / an[i];
                 if best.is_none_or(|(_, b)| sc < b) { best = Some((i, sc)); }
@@ -648,13 +729,13 @@ fn gi_w(a: &DMatrix<f64>, h: &DVector<f64>, cap: usize, iters: &mut usize, zt: f
         let Some((p, _)) = best else {
             let mut lam = DVector::<f64>::zeros(n);
             for (c, &i) in act.iter().enumerate() { lam[i] = u[c]; }
-            return Some(lam);
+            return Some((lam, v));
         };
         let np = a.row(p).transpose();
         let mut up = 0.;
         loop {
             *iters += 1;
-            if *iters > cap { return None; }
+            if *iters > cap { GIFAIL.with(|c| c.borrow_mut()[0] += 1); return None; }
             let k = act.len();
             let qtn = fac.q.transpose() * &np;
             let mut z = DVector::<f64>::zeros(dim);
@@ -671,18 +752,24 @@ fn gi_w(a: &DMatrix<f64>, h: &DVector<f64>, cap: usize, iters: &mut usize, zt: f
             let t1 = if z.norm() > zt * an[p] { -sp / zn } else { f64::INFINITY };
             let (mut t2, mut kd) = (f64::INFINITY, usize::MAX);
             for c in 0..k {
-                if r[c] > 0. {
+                if r[c] > 0. && act[c] >= neq {
                     let t = u[c] / r[c];
                     if t < t2 { t2 = t; kd = c; }
                 }
             }
             let t = t1.min(t2);
-            if !t.is_finite() { return None; }
+            if !t.is_finite() {
+                // p is (numerically) dependent on the active set with no
+                // droppable multiplier: accept roundoff-level violations.
+                if false && neq > 0 && up == 0. && sp.abs() <= 1e-7 * v.amax() { in_act[p] = true; skipped.push(p); break; }
+                if false && up == 0. && sp.abs() <= 1e-8 * (an[p] * v.norm() + h[p].abs()) { in_act[p] = true; skipped.push(p); break; }
+                GIFAIL.with(|c| c.borrow_mut()[1] += 1); return None;
+            }
             for c in 0..k { u[c] -= t * r[c]; }
             up += t;
             if t1.is_finite() { v.axpy(t, &z, 1.); }
             if t1 <= t2 {
-                if !fac.add(at, p) { return None; }
+                if !fac.add(at, p) { GIFAIL.with(|c| c.borrow_mut()[2] += 1); return None; }
                 act.push(p);
                 u.push(up);
                 in_act[p] = true;
@@ -951,6 +1038,36 @@ pub(crate) fn solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], stats: 
 mod tests {
     use super::*;
     use rapier3d::na::{Matrix3, Vector3};
+    #[test]
+    fn gi_stage2_feasible_never_fails() {
+        let mut seed = 99u64;
+        let mut rnd = || { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); ((seed >> 11) as f64 / (1u64 << 53) as f64) * 2. - 1. };
+        let mut fails = Vec::new();
+        for trial in 0..300 {
+            let dim = 6 + 6 * (trial % 3);
+            let k = dim / 2 + trial % 40;
+            // Rank-deficient G: rows from few distinct normals (duplicated contacts).
+            let base = DMatrix::<f64>::from_fn(4 + trial % 8, dim, |_, _| rnd());
+            let g = DMatrix::<f64>::from_fn(k, dim, |r, c| base[(r % base.nrows(), c)] * (1. + 0.0 * r as f64));
+            let la = DVector::<f64>::from_fn(k, |_, _| { let x = rnd(); if x > 0. { x } else { 0. } });
+            let c = g.transpose() * &la;
+            let mut a2 = DMatrix::<f64>::zeros(dim + k, k);
+            a2.view_mut((0, 0), (dim, k)).copy_from(&g.transpose());
+            for r in 0..k { a2[(dim + r, r)] = 1.; }
+            let mut h2 = DVector::<f64>::zeros(dim + k);
+            h2.rows_mut(0, dim).copy_from(&c);
+            let mut it = 0;
+            match gi_core(&a2, &h2, dim, 50 * (dim + k), &mut it, 1e-8, &[]) {
+                None => fails.push((trial, k, dim, "none")),
+                Some((_, v)) => {
+                    let e = (g.transpose() * &v - &c).norm() / c.norm().max(1e-300);
+                    if e > 1e-8 || v.min() < -1e-9 { fails.push((trial, k, dim, "bad")); }
+                    if v.norm() > la.norm() * (1. + 1e-9) { fails.push((trial, k, dim, "notmin")); }
+                }
+            }
+        }
+        assert!(fails.is_empty(), "{} fails: {:?}", fails.len(), &fails[..fails.len().min(6)]);
+    }
     #[test]
     fn incremental_nnls_matches_dense_warm() {
         let mut seed = 777u64;
