@@ -1489,6 +1489,16 @@ fn squeeze_free_warm_start(rows: &mut [Contact], prev: &[V], a: &Body, b: &Body,
     }
     let mut common = with.min(against);
     if crate::env_flag!("LEGOPHYS_SQUEEZE_MINNORM") {
+        // Trigger: only a pair with a last load > 100x the lighter body's static
+        // weight per step is min-normed. This threshold separates a pathological
+        // (self-cancelling, compounding) squeeze from ordinary statically
+        // indeterminate support, whose normal-load split is not unique and is
+        // carried by the warm start together with the friction it supports.
+        // Evidence: applying min-norm to every warm start
+        // (LEGOPHYS_SQUEEZE_MINNORM_ALWAYS=1) regressed 9 --slow scenes on the
+        // 0.6.15 base (press_5N 0.004->0.103, s203_wedge 1e-10->4.16, s14_b20,
+        // s430, s426, s401 kick ensemble, c80_s678, clip4_wall_cell, arm
+        // identity): resting stacks creep when their support is redistributed.
         let light = a.inverse_mass.max(b.inverse_mass);
         let excessive = crate::env_flag!("LEGOPHYS_SQUEEZE_MINNORM_ALWAYS")
             || (light > 0. && (0..rows.len()).any(|i| load_of(i) > 100. * weight_per_kg / light));
