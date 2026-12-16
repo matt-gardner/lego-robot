@@ -1,0 +1,144 @@
+"""Paired re-judge (see REJUDGE.md).
+  export: python rejudge.py export RUN_DIR TAG OUTDIR            (run with RUN_DIR's own build: restores world.snapshot)
+  eval:   python rejudge.py eval OUTDIR BUILD_TAG                 (run with each build's python; cold rebuild of every state)
+  oracle: python rejudge.py oracle OUTDIR                         (Rapier-Coulomb; FASTTESTS_GEOM_TOL respected)
+  report: python rejudge.py report OUTDIR
+State metric (per build): worst body motion in the 2nd second of a 2 s cold run (mm) and deepest overlap at the end
+(mm). A state 'fails' on a build if worst motion > 0.1 mm or overlap > 1 mm."""
+import glob, hashlib, json, os, sys
+import numpy as np
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+MOVE, OVL = 0.1, 1.0
+
+
+def export(run, tag, out):
+    import legophys
+    os.makedirs(os.path.join(out, "states"), exist_ok=True)
+    nat = hashlib.sha256(open(legophys._native.__file__, "rb").read()).hexdigest()
+    for f in sorted(glob.glob(os.path.join(run, "seed_*", "failed_attempt_*", "world.snapshot"))):
+        d = os.path.dirname(f); seed = os.path.basename(os.path.dirname(d))
+        pj = json.load(open(os.path.join(d, "pile.json")))
+        if pj["engine"]["native_sha256"] != nat:
+            print("skip (native mismatch)", d); continue
+        w = legophys.World.restore(open(f, "rb").read())
+        names = [p["name"].split("#")[0] for p in w.body_mass_properties()]
+        pieces = os.path.join(os.path.dirname(d), "pieces")
+        bodies = [{"id": i + 1, "name": n, "manifest_path": os.path.join(pieces, n + ".json"), "pose_xyz_wxyz": list(p), "vel": list(v)}
+                  for i, (n, p, v) in enumerate(zip(names, w.poses(), w.velocities()))]
+        failed = [k for k, v in pj["checks"].items() if not v]
+        json.dump({"schema": "fasttests-pile-state-v1", "source": d, "run_tag": tag, "seed": seed, "failed_checks": failed,
+                   "native_sha256": nat, "bodies": bodies}, open(os.path.join(out, "states", f"{tag}__{seed}.json"), "w"))
+        print("exported", tag, seed, failed)
+
+
+def cold(st, seconds=2.0):
+    from lp_scene import Scene, DT
+    sc = Scene()
+    for b in st["bodies"]:
+        p = b["pose_xyz_wxyz"]; sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
+    w = sc.build(); w.set_velocities([b["vel"] for b in st["bodies"]])
+    X = []
+    n = int(seconds / DT) // 25
+    for _ in range(n):
+        w.step(25); X.append(np.asarray(w.poses())[:, :3])
+    X = np.array(X); h = n // 2
+    mv = np.linalg.norm(X[h:] - X[h - 1], axis=2).max(0) * 1e3
+    ov = max([-g for a, c, g in w.current_contacts()] + [0.0]) * 1e3
+    i = int(np.argmax(mv))
+    return {"worst_mm": float(mv[i]), "worst_body": i + 1, "worst_name": st["bodies"][i]["name"], "overlap_mm": float(ov)}
+
+
+def evaluate(out, btag):
+    import legophys
+    nat = hashlib.sha256(open(legophys._native.__file__, "rb").read()).hexdigest()[:8]
+    path = os.path.join(out, f"eval_{btag}.jsonl")
+    done = {json.loads(l)["state"] for l in open(path)} if os.path.exists(path) else set()
+    with open(path, "a") as f:
+        for s in sorted(glob.glob(os.path.join(out, "states", "*.json"))):
+            k = os.path.basename(s)
+            if k in done:
+                continue
+            r = cold(json.load(open(s)))
+            r.update(state=k, build=btag, native=nat, fails=bool(r["worst_mm"] > MOVE or r["overlap_mm"] > OVL))
+            f.write(json.dumps(r) + "\n"); f.flush(); print(json.dumps(r), flush=True)
+
+
+def oracle(out):
+    import oracles
+    from lp_scene import Scene, DT
+    path = os.path.join(out, "oracle.jsonl")
+    done = {json.loads(l)["state"] for l in open(path)} if os.path.exists(path) else set()
+    with open(path, "a") as f:
+        for s in sorted(glob.glob(os.path.join(out, "states", "*.json"))):
+            k = os.path.basename(s)
+            if k in done:
+                continue
+            st = json.load(open(s)); sc = Scene()
+            for b in st["bodies"]:
+                p = b["pose_xyz_wxyz"]; sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
+            try:
+                fr = oracles.rapier_run(sc, int(2.0 / DT), fixed=(), record_every=25, velocities=[b["vel"] for b in st["bodies"]],
+                                        extra={"friction_model": "coulomb"})
+                X = np.array([[b[:3] for b in fr_["bodies"]] for fr_ in fr]); h = len(X) // 2
+                mv = np.linalg.norm(X[h:] - X[h], axis=2).max(0) * 1e3
+                r = {"state": k, "rapier_mv": mv.tolist(), "geom_tol": os.environ.get("FASTTESTS_GEOM_TOL", "5e-6")}
+            except Exception as e:
+                r = {"state": k, "error": repr(e)[:200]}
+            f.write(json.dumps(r) + "\n"); f.flush(); print(k, "oracle done", flush=True)
+
+
+def report(out):
+    ev = {}
+    for p in glob.glob(os.path.join(out, "eval_*.jsonl")):
+        for l in open(p):
+            r = json.loads(l); ev.setdefault(r["state"], {})[r["build"]] = r
+    orc = {json.loads(l)["state"]: json.loads(l) for l in open(os.path.join(out, "oracle.jsonl"))} if os.path.exists(os.path.join(out, "oracle.jsonl")) else {}
+    builds = sorted({b for v in ev.values() for b in v})
+    rows = []
+    for s, v in sorted(ev.items()):
+        st = json.load(open(os.path.join(out, "states", s)))
+        origin = st["run_tag"]
+        own = v.get(origin)
+        fails = {b: v[b]["fails"] for b in builds if b in v}
+        # Rapier on the worst mover of the origin build
+        o = orc.get(s, {}); rmv = None
+        if own and "rapier_mv" in o:
+            rmv = o["rapier_mv"][own["worst_body"] - 1]
+        if not any(fails.values()):
+            label = "TRAJECTORY_OR_WARM"
+        elif rmv is not None and own and rmv >= max(MOVE, 0.5 * own["worst_mm"]) and own["overlap_mm"] <= OVL:
+            label = "PHYSICAL"
+        elif all(fails.values()):
+            label = "SHARED_ENGINE"
+        else:
+            label = "ENGINE_DIFF"
+        rows.append({"state": s, "origin": origin, "failed_checks": st["failed_checks"], "label": label, "fails": fails,
+                     "worst": {b: round(v[b]["worst_mm"], 3) for b in builds if b in v},
+                     "overlap": {b: round(v[b]["overlap_mm"], 3) for b in builds if b in v},
+                     "rapier_worst_mover_mm": None if rmv is None else round(rmv, 4)})
+    with open(os.path.join(out, "report.jsonl"), "w") as f:
+        for r in rows:
+            f.write(json.dumps(r) + "\n")
+    print("builds:", builds)
+    for b in builds:
+        mine = [r for r in rows if r["origin"] == b]
+        from collections import Counter
+        print(b, "failed piles", len(mine), dict(Counter(r["label"] for r in mine)),
+              "engine-attributable (fails cold on own build, Rapier holds):",
+              sum(1 for r in mine if r["fails"].get(b) and r["label"] != "PHYSICAL"))
+    print("cross table: rows = state origin, cols = build it fails on (cold)")
+    for a in builds:
+        print(" ", a, {b: sum(1 for r in rows if r["origin"] == a and r["fails"].get(b)) for b in builds})
+
+
+if __name__ == "__main__":
+    cmd = sys.argv[1]
+    if cmd == "export":
+        export(sys.argv[2], sys.argv[3], sys.argv[4])
+    elif cmd == "eval":
+        evaluate(sys.argv[2], sys.argv[3])
+    elif cmd == "oracle":
+        oracle(sys.argv[2])
+    else:
+        report(sys.argv[2])
