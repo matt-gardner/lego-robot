@@ -162,6 +162,15 @@ pub fn solve(b: &mut [Body], contacts: &mut [Contact], limit: usize, tolerance: 
     solve_with(b, contacts, limit, tolerance, true, |_| 0.)
 }
 
+/// DIAG solver variants (defaults = plain forward PGS, bit-identical).
+fn pgs_variant() -> (f64, bool) {
+    static S: std::sync::OnceLock<(f64, bool)> = std::sync::OnceLock::new();
+    *S.get_or_init(|| {
+        let sor = std::env::var("LEGOPHYS_PGS_SOR").ok().and_then(|s| s.parse().ok()).filter(|w: &f64| *w > 0. && *w < 2.).unwrap_or(1.);
+        (sor, std::env::var_os("LEGOPHYS_PGS_SYM").is_some())
+    })
+}
+
 fn solve_with(
     b: &mut [Body],
     contacts: &mut [Contact],
@@ -194,17 +203,27 @@ fn solve_with(
         }
     }
     let mut residual = f64::INFINITY;
-    for _ in 0..limit {
+    let (sor, sym) = pgs_variant();
+    let count = contacts.len();
+    for sweep in 0..limit {
         #[cfg(all(test, feature="python"))]
         stage::record(stage::Event::SweepBegin,||());
         residual = extra(b);
-        for (c, (k, m, t)) in contacts.iter_mut().zip(&factors) {
+        for idx in 0..count {
+            // DIAG LEGOPHYS_PGS_SYM: alternate forward/backward sweeps
+            // (symmetric Gauss-Seidel). Default: forward only.
+            let i = if sym && sweep % 2 == 1 { count - 1 - idx } else { idx };
+            let c = &mut contacts[i];
+            let (k, m, t) = &factors[i];
             let [a, d] = c.pair;
             let [r, s] = c.arms;
             let n = c.normal;
             let v = b[d].speed(s) - b[a].speed(r);
             let old = n.dot(&c.impulse);
-            let load = (old - (n.dot(&v) + c.bias) * m).max(0.);
+            let raw = old - (n.dot(&v) + c.bias) * m;
+            // DIAG LEGOPHYS_PGS_SOR=w: over-relaxed normal update (w = 1 is
+            // plain PGS, bit-identical).
+            let load = if sor == 1. { raw.max(0.) } else { (old + sor * (raw - old)).max(0.) };
             let slip = v + k * n * (load - old);
             let (t1, t2, inv) = t;
             // Rapier-style: two 1D tangent rows solved sequentially with their
