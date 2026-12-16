@@ -138,6 +138,42 @@ pub(crate) fn cap_face(face: &SharedShape, cyl: &SharedShape, cyl_pose: &Isometr
     Some(CapHit { n, points: pts })
 }
 
+/// (ii') Predicted-support witness (extends S1's end-of-step rotation
+/// prediction, spin_predict::predict, to slow rotation on a curved rim):
+/// the rim point that is deepest at the rotation-predicted end-of-step pose,
+/// as an ordinary bias-0 row at its CURRENT gap. On a tilted cap whose tilt
+/// azimuth turns, the current support's material row cannot stop the new
+/// support sinking by R sin a (1 - cos dphi); a row at the new support's
+/// material point does, without demanding any separation (non-working).
+/// None when the predicted support is the current one (no rotation) or the
+/// predicted contact is not a cap-on-face-interior case.
+pub(crate) fn predicted_support(
+    face: &SharedShape,
+    cyl: &SharedShape,
+    cyl_pose: &Isometry3<f32>,
+    cyl_next: &Isometry3<f32>,
+    band: f32,
+) -> Option<(f32, Point3<f32>, Point3<f32>)> {
+    let next = cap_face(face, cyl, cyl_next, band)?;
+    let &(_, _, q) = next.points.first()?; // support at the predicted pose (cylinder frame)
+    let now = cap_face(face, cyl, cyl_pose, band)?;
+    if (now.n - next.n).norm() > 1e-6 {
+        return None; // contact face changes: S1 / parry territory
+    }
+    if now.points.first().is_some_and(|p| (p.2 - q).norm_squared() < 1e-10) {
+        return None;
+    }
+    let n = now.n;
+    let fs = faces(face)?;
+    let (_, d, _) = *fs.iter().find(|f| (f.0 - n).norm() < 1e-6)?;
+    let p = cyl_pose * q;
+    let gap = n.dot(&p.coords) - d;
+    if gap > band {
+        return None;
+    }
+    Some((gap, p - n * gap, q))
+}
+
 /// Replace cap-on-face manifolds by the analytic contact. Returns true when
 /// any manifold was replaced.
 pub(crate) fn apply<D: Copy + Default>(
@@ -148,6 +184,7 @@ pub(crate) fn apply<D: Copy + Default>(
     manifolds: &mut [ContactManifold<(), D>],
     prev: &[(u32, u32, Point3<f32>, D)],
     annular: impl Fn(u32, u32) -> bool,
+    next_relative: Option<Isometry3<f32>>,
 ) {
     if std::env::var_os("LEGOPHYS_CAP_CONTACT_OFF").is_some() {
         return;
@@ -178,6 +215,20 @@ pub(crate) fn apply<D: Copy + Default>(
             m.local_n2 = hit.n;
             m.local_n1 = pos12 * -hit.n;
         }
+        if let Some(next_rel) = next_relative.filter(|_| std::env::var_os("LEGOPHYS_NO_PREDICTED_SUPPORT").is_none()) {
+            let next12 = m.subshape_pos1.unwrap_or_default().inverse() * next_rel * m.subshape_pos2.unwrap_or_default();
+            let ps = if c2 { predicted_support(l1, l2, &pos12, &next12, band) } else { predicted_support(l2, l1, &pos12.inverse(), &next12.inverse(), band) };
+            if let Some((depth, foot, on_cyl)) = ps {
+                let (p1, p2) = if c2 { (foot, on_cyl) } else { (on_cyl, foot) };
+                if !pts.iter().any(|t| (t.local_p1 - p1).norm_squared() < 1e-4) {
+                    let mut t = TrackedContact::new(p1, p2, PackedFeatureId::UNKNOWN, PackedFeatureId::UNKNOWN, depth);
+                    t.data = prev.iter().filter(|p| p.0 == m.subshape1 && p.1 == m.subshape2)
+                        .map(|p| ((p.2 - p1).norm_squared(), p.3)).filter(|p| p.0 < 0.09)
+                        .min_by(|a, b| a.0.total_cmp(&b.0)).map(|p| p.1).unwrap_or_default();
+                    pts.push(t);
+                }
+            }
+        }
         m.points = pts;
     }
 }
@@ -191,7 +242,7 @@ mod tests {
         let cyl = SharedShape::cylinder(0.85, 2.4);
         let mut ms: Vec<ContactManifold<(), ()>> = Vec::new();
         DefaultQueryDispatcher.contact_manifolds(rel, &**slab, &*cyl, 0.05, &mut ms, &mut None).unwrap();
-        apply(slab, &cyl, rel, 0.05, &mut ms, &[], |_, _| false);
+        apply(slab, &cyl, rel, 0.05, &mut ms, &[], |_, _| false, None);
         ms
     }
 

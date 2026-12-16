@@ -1453,10 +1453,12 @@ fn table_fixed_prediction() -> bool {
     *F.get_or_init(|| std::env::var_os("LEGOPHYS_TABLE_FIXED_PREDICTION").is_some_and(|v| v != "0"))
 }
 
-/// Off-switch for the rolling-rim curvature target (LEGOPHYS_RIM_CURVATURE_OFF=1).
+/// The rolling-rim curvature target is OUT (s614 ensemble regression; it
+/// injects energy on exact cap contacts). DIAG opt-in only:
+/// LEGOPHYS_DIAG_RIM_CURVATURE=1. Replaced by the (ii') predicted-support row.
 fn rim_curvature_off() -> bool {
     static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *OFF.get_or_init(|| std::env::var_os("LEGOPHYS_RIM_CURVATURE_OFF").is_some())
+    *OFF.get_or_init(|| std::env::var_os("LEGOPHYS_DIAG_RIM_CURVATURE").is_none())
 }
 
 fn substep_count() -> usize {
@@ -1608,6 +1610,10 @@ fn advance_scene(
                 // keeps its manifolds; analytic caps are for native pairs.
                 let caps_analytic = !pair.static_face_rows;
                 if caps_analytic {
+                    // (ii') S1 rotation-only end-of-step prediction for the
+                    // predicted-support row (spin_predict::predict).
+                    let next = |i: usize| if i == 0 { poses[i] } else { crate::spin_predict::predict(&poses[i], &geometry.center(i), &bodies[i], dt) };
+                    let next_rel = next(a).inv_mul(&next(b)).cast::<f32>();
                     crate::cap_contact::apply(
                         shape_at(a),
                         shape_at(b),
@@ -1616,6 +1622,7 @@ fn advance_scene(
                         &mut pair.manifolds,
                         &rim_prev,
                         annular,
+                        Some(next_rel),
                     );
                 }
                 crate::support_witness::support_filtered(
