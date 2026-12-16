@@ -95,6 +95,21 @@ def onset_time(times, xyz, rest_threshold_m, rest_seconds=REST_SECONDS):
     return float(t[0])
 
 
+def off_table_time(times, xyz, table_z=-0.003, below_m=0.05):
+    """First recorded time the body is more than below_m under the table surface (it left the
+    table and is falling; there is no floor). None if it never does. Unspawned frames (z<-1 parked
+    or NaN) before the body first appears are ignored."""
+    times = np.asarray(times, float)
+    z = np.asarray(xyz, float)[:, 2]
+    valid = np.isfinite(z)
+    spawned = np.nonzero(valid & (z > -1))[0]
+    if not len(spawned):
+        return None
+    after = np.arange(len(z)) >= spawned[0]
+    hit = np.nonzero(after & valid & (z < table_z - below_m))[0]
+    return float(times[hit[0]]) if len(hit) else None
+
+
 def rank_movers(metrics, gate_worst=None, top=3):
     """Gate's worst first (authoritative), then by recorded path."""
     order = [int(i) for i in np.argsort(-metrics["path_m"])]
@@ -316,6 +331,11 @@ def diagnose(rpv, pile_dir: Path, out: Path, profile, top=3):
                  peak_ang_speed_rad_s=float(m["peak_ang_speed_rps"][bi]),
                  onset_s=None if math.isnan(m["onset_s"][bi]) else float(m["onset_s"][bi]))
             for k, bi in enumerate(worst, 1)]
+    for r_ in rows:
+        left = off_table_time(times, poses[:, r_["index"], :3])
+        if left is not None:
+            r_["off_table_s"] = left
+            r_["annotation"] = "rolled/slid off the table edge and then fell freely; not an explosion"
     gate = {k: s.get(k) for k in ("status", "worst_path_index", "worst_path_m", "worst_envelope_m", "max_motion_m",
                                   "window_s", "start_tick", "end_tick")}
     moving = int((m["envelope_m"] >= floor).sum())
@@ -323,7 +343,11 @@ def diagnose(rpv, pile_dir: Path, out: Path, profile, top=3):
                   recorded_frames_in_window=m["frames"], parts=len(pile["plan"]), parts_moving_over_floor=moving,
                   gate=gate, top_movers=rows, videos=videos, presentation_only=True, not_for_training=True)
     (out / "metrics.json").write_text(json.dumps(result, indent=1))
-    lines = [f"# {pile_dir.parent.name}/{pile_dir.name}",
+    lines = [f"# {pile_dir.parent.name}/{pile_dir.name}"]
+    lines += [f"ANNOTATION: #{r_['index']} {r_['part_id']} left the table at t={r_['off_table_s']:.2f} s and then fell "
+              "freely (no floor below the table); its large distance/speed is free fall, not an explosion."
+              for r_ in rows if "off_table_s" in r_]
+    lines += [
              f"Gate window {t0:.2f}-{t1:.2f} s ({m['frames']} recorded frames). Gate verdict: {s.get('status')}; "
              f"gate worst #{s.get('worst_path_index')} path {1e3*(s.get('worst_path_m') or 0):.2f} mm, envelope "
              f"{1e3*(s.get('worst_envelope_m') or 0):.2f} mm (1 kHz ticks; limit {1e3*floor:.2g} mm).",

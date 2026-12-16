@@ -103,6 +103,73 @@ struct Pair {
     static_face_rows: bool,
 }
 /// Curved convex leaves whose support point moves continuously with rotation.
+fn f1_stale(
+    first: &SharedShape,
+    second: &SharedShape,
+    relative: &Isometry3<f32>,
+    m: &ContactManifold<(), V>,
+) -> bool {
+    use rapier3d::parry::shape::SupportMap;
+    // Drift of a curved leaf's cached witness `w` from its current support
+    // point along `n` (leaf frame). Cylinders are measured exactly: a side
+    // contact's support is a generator line (compare in the cross-section),
+    // a flat cap contact has a disc support (never stale), a tilted cap
+    // contact has a unique rim point. Other curved leaves: always stale.
+    let lag = |leaf: Option<&SharedShape>, n: rapier3d::na::Vector3<f32>, w: rapier3d::na::Point3<f32>| -> Option<f32> {
+        let l = leaf?;
+        if !rolls(l) {
+            return Some(0.);
+        }
+        let c = l.as_cylinder()?;
+        let n = n.try_normalize(1e-6)?;
+        let s = c.local_support_point(&n);
+        if n.y.abs() > 0.5 {
+            return Some(if n.y.abs() > 0.999 { 0. } else { (s - w).norm() });
+        }
+        Some(rapier3d::na::Vector2::new(s.x - w.x, s.z - w.z).norm())
+    };
+    let (l1, l2) = (crate::collision::leaf(first, m.subshape1), crate::collision::leaf(second, m.subshape2));
+    if !(l1.is_some_and(rolls) || l2.is_some_and(rolls)) {
+        return false;
+    }
+    if m.points.is_empty() {
+        return true;
+    }
+    let local = m.subshape_pos1.unwrap_or_default().inverse() * relative * m.subshape_pos2.unwrap_or_default();
+    // The cached normal is fixed in the leaf that generated it, so it only
+    // tracks the current geometry on a non-rolling (flat) leaf. When leaf 2
+    // is flat and leaf 1 curved, derive both from local_n2; measuring a curved
+    // leaf's support along its own cached normal always finds the cached
+    // witness current (s1005: a 1x1 brick wall rocking on a stud rim kept a
+    // rim witness whose recomputed gap reached -7.8 um, and the correction
+    // pumped the rocking against rolling resistance for 10 s).
+    let (n1, n2) = if !l2.is_some_and(rolls) && l1.is_some_and(rolls) && m.local_n2.norm_squared() > 0.5 {
+        (local.transform_vector(&-m.local_n2), m.local_n2)
+    } else {
+        (m.local_n1, local.inverse_transform_vector(&-m.local_n1))
+    };
+    // A tilted cap contact has a unique support (rim) point, but parry
+    // clips a multi-point patch on the cap; only the rim point can coincide
+    // with the support, so a tilted-cap leaf is current when its nearest
+    // witness is (min over points). Generator/other leaves: every point.
+    let rim = |leaf: Option<&SharedShape>, n: rapier3d::na::Vector3<f32>| {
+        leaf.and_then(|l| l.as_cylinder()).is_some() && n.try_normalize(1e-6).is_some_and(|n| n.y.abs() > 0.5 && n.y.abs() <= 0.999)
+    };
+    let side = |leaf: Option<&SharedShape>, n: rapier3d::na::Vector3<f32>, sel: fn(&rapier3d::parry::query::TrackedContact<V>) -> rapier3d::na::Point3<f32>| -> Option<f32> {
+        let mut it = m.points.iter().map(|p| lag(leaf, n, sel(p)));
+        if rim(leaf, n) {
+            it.try_fold(f32::INFINITY, |a, l| l.map(|l| a.min(l)))
+        } else {
+            it.try_fold(0f32, |a, l| l.map(|l| a.max(l)))
+        }
+    };
+    match (side(l1, n1, |p| p.local_p1), side(l2, n2, |p| p.local_p2)) {
+        (Some(a), Some(b)) => a.max(b) > 0.005,
+        _ => true,
+    }
+}
+
+/// Curved convex leaves whose support point moves continuously with rotation.
 fn rolls(shape: &SharedShape) -> bool {
     use rapier3d::parry::shape::ShapeType::*;
     let curved = |s: &dyn rapier3d::parry::shape::Shape| {
@@ -127,7 +194,7 @@ impl Pair {
         static_face_eligible: bool,
         prepared: Option<&crate::cold_static::GeometryCache>,
     ) {
-        self.update_with(first, second, relative, legacy_relative, static_face_eligible, prepared, 0.02, false)
+        self.update_with(first, second, relative, legacy_relative, static_face_eligible, prepared, 0.02, false, false)
     }
     /// F2: `prediction` exceeds 0.02 only when the pair can close by more
     /// than that in one step; the general narrow phase then reports
@@ -143,6 +210,7 @@ impl Pair {
         prepared: Option<&crate::cold_static::GeometryCache>,
         prediction: f32,
         catalog: bool,
+        scoped_f1: bool,
     ) {
         if static_face_eligible {
             let old = if self.static_face_rows {
@@ -173,7 +241,21 @@ impl Pair {
             // applies a rolling torque that injects energy. Force regeneration
             // (failing parry's normal-coherence test) while keeping the old
             // points for its feature-id warm-start transfer.
+            //
+            // Scoped (all catalog scenes, robot included): F1 applies only to manifolds
+            // whose own leaf is curved, and only when a curved leaf's cached
+            // witness has drifted from that leaf's current support point by
+            // more than the 5 um contact slop. Whole-compound per-tick
+            // regeneration (every Lego part has stud cylinders) made parry
+            // rebuild every leaf pair from scratch each tick; near touching
+            // that output is unstable (cylinder cap = square along the noisy
+            // GJK direction), giving one-tick load dropouts: s416 mid-settle
+            // 90498pt0/6180p03 load 97 -> 14 at ticks 141/171, s401_mid_cut
+            // free-fall ratchet 3.36 mm (Rapier 3.5e-11; scoped 4.8e-10).
             for m in &mut self.manifolds {
+                if scoped_f1 && !f1_stale(first, second, legacy_relative, m) {
+                    continue;
+                }
                 // A zero normal fails the coherence dot test for every
                 // relative rotation (copying n1 does not when R*n1 = -n1).
                 m.local_n2 = rapier3d::na::Vector3::zeros();
@@ -288,22 +370,100 @@ mod checks {
         // half-turn about y maps the table normal z to -z (coherence trap).
         for lying in [UnitQuaternion::<f32>::identity(), UnitQuaternion::from_scaled_axis(Vector3::y() * std::f32::consts::PI)] {
         for (catalog, stale) in [(true, false), (false, true)] {
+        for scoped in [false, true] {
+            if scoped && !catalog {
+                continue;
+            }
             let mut pair = Pair::default();
             let mut pose = Isometry3::from_parts(rapier3d::na::Translation3::new(0., 0., 17.599), lying.cast());
-            pair.update_with(&table, &shape, &pose, &pose.cast(), false, None, 0.02, catalog);
+            pair.update_with(&table, &shape, &pose, &pose.cast(), false, None, 0.02, catalog, scoped);
             let roll = UnitQuaternion::from_scaled_axis(Vector3::y() * 0.5f64.to_radians());
             pose.rotation = roll * pose.rotation;
             pose.translation.x += 7.6 * 0.5f64.to_radians();
-            pair.update_with(&table, &shape, &pose, &pose.cast(), false, None, 0.02, catalog);
+            pair.update_with(&table, &shape, &pose, &pose.cast(), false, None, 0.02, catalog, scoped);
             let worst = pair
                 .manifolds
                 .iter()
                 .flat_map(|m| m.points.iter().map(move |p| (m.subshape_pos1.unwrap_or_default() * p.local_p1).x))
                 .map(|x| (f64::from(x) - pose.translation.x).abs())
                 .fold(0., f64::max);
-            assert_eq!(worst > 0.03, stale, "catalog={catalog} lag {worst} mm");
+            assert_eq!(worst > 0.03, stale, "catalog={catalog} scoped={scoped} lag {worst} mm");
         }
         }
+        }
+    }
+
+    #[test]
+    fn scoped_f1_keeps_cached_box_leaf_manifolds_and_refreshes_rolled_cylinders() {
+        // Box leaves of a compound with a stud cylinder are never forced to
+        // regenerate in scoped mode; a rolled lying cylinder is (lag 66 um).
+        let table = SharedShape::cuboid(100., 100., 10.);
+        let part = SharedShape::compound(vec![
+            (Isometry3::identity(), SharedShape::cuboid(8., 8., 4.)),
+            (Isometry3::translation(0., 0., 4.85), SharedShape::cylinder(0.85, 2.4)),
+        ]);
+        let pose = Isometry3::translation(0., 0., 13.999);
+        let mut pair = Pair::default();
+        pair.update_with(&table, &part, &pose, &pose.cast(), false, None, 0.02, true, true);
+        assert!(!pair.manifolds.is_empty());
+        for m in &pair.manifolds {
+            assert!(!f1_stale(&table, &part, &pose.cast(), m), "box leaf manifold must not be forced stale");
+        }
+        let cyl = SharedShape::cylinder(16.4, 7.6);
+        let mut pose = Isometry3::translation(0., 0., 17.599);
+        let mut pair = Pair::default();
+        pair.update_with(&table, &cyl, &pose, &pose.cast(), false, None, 0.02, true, true);
+        assert!(pair.manifolds.iter().all(|m| !f1_stale(&table, &cyl, &pose.cast(), m)), "fresh witness is current");
+        pose.rotation = UnitQuaternion::from_scaled_axis(Vector3::y() * 0.5f64.to_radians()) * pose.rotation;
+        pose.translation.x += 7.6 * 0.5f64.to_radians();
+        assert!(pair.manifolds.iter().any(|m| f1_stale(&table, &cyl, &pose.cast(), m)), "rolled witness is stale");
+    }
+
+    #[test]
+    fn scoped_f1_tilted_cap_patch_is_current_when_rim_point_is() {
+        // A tilted cap contact has one support (rim) point, but parry may
+        // clip a multi-point cap patch; the non-rim patch points are not a
+        // stale witness. Previously each such manifold regenerated every
+        // tick (s208: 160 -> 49 forced regenerations in 3 ticks, creep
+        // 0.48 -> 0.06 mm).
+        let table = SharedShape::cuboid(100., 100., 10.);
+        let cyl = SharedShape::cylinder(0.85, 2.4);
+        let tilt = UnitQuaternion::from_scaled_axis(Vector3::x() * (90f64 - 10.).to_radians());
+        // Axis tilted 10 deg from the table normal; rim point at z = 10.
+        let lowest = 0.85 * 10f64.to_radians().cos() + 2.4 * 10f64.to_radians().sin();
+        let pose = Isometry3::from_parts(rapier3d::na::Translation3::new(0., 0., 10. + lowest - 0.001), tilt);
+        let mut pair = Pair::default();
+        pair.update_with(&table, &cyl, &pose, &pose.cast(), false, None, 0.02, true, true);
+        assert!(!pair.manifolds.is_empty());
+        assert!(pair.manifolds.iter().all(|m| !f1_stale(&table, &cyl, &pose.cast(), m)), "fresh rim witness is current");
+        let m = &mut pair.manifolds[0];
+        let mut extra = m.points[0];
+        extra.local_p2 = rapier3d::na::Point3::new(0., extra.local_p2.y, 0.);
+        m.points.push(extra);
+        assert!(!f1_stale(&table, &cyl, &pose.cast(), &pair.manifolds[0]), "cap-patch point is not a stale rim witness");
+    }
+
+    #[test]
+    fn scoped_f1_curved_leaf_lag_uses_the_flat_leaf_normal() {
+        // Stud cylinder (leaf 1) tilted 15 deg under a flat plate (leaf 2)
+        // touching it at the cap rim. Rocking the plate 3 deg moves the rim
+        // support around the rim; measured along the cylinder's own cached
+        // normal the old witness was always "current" (s1005 rocker).
+        let cyl = SharedShape::cylinder(0.8, 2.4);
+        let plate = SharedShape::cuboid(10., 10., 1.);
+        let tilt = UnitQuaternion::from_scaled_axis(Vector3::x() * (90f64 - 15.).to_radians());
+        let top = 0.8 * 15f64.to_radians().cos() + 2.4 * 15f64.to_radians().sin();
+        // Plate pose relative to the cylinder (cylinder frame = first).
+        let plate_world = Isometry3::translation(0., 0., top + 1. - 0.001);
+        let cyl_world = Isometry3::from_parts(rapier3d::na::Translation3::identity(), tilt);
+        let rel = cyl_world.inv_mul(&plate_world);
+        let mut pair = Pair::default();
+        pair.update_with(&cyl, &plate, &rel, &rel.cast(), false, None, 0.02, true, true);
+        assert!(!pair.manifolds.is_empty());
+        assert!(pair.manifolds.iter().all(|m| !f1_stale(&cyl, &plate, &rel.cast(), m)), "fresh rim witness is current");
+        let rocked = Isometry3::from_parts(plate_world.translation, UnitQuaternion::from_scaled_axis(Vector3::y() * 3f64.to_radians()));
+        let rel = cyl_world.inv_mul(&rocked);
+        assert!(pair.manifolds.iter().any(|m| f1_stale(&cyl, &plate, &rel.cast(), m)), "rocked plate moves the rim support");
     }
 
     #[test]
@@ -649,7 +809,7 @@ fn run(shape: &crate::collision::CollisionShape, tape: &Value, push: bool) -> Ve
                     std::env::args().any(|v| v == "--original"),
                     std::env::args().any(|v| v == "--accessible"),
                     std::env::args().any(|v| v == "--paired"),
-                ));
+                ).unwrap_or_else(|e| panic!("{e}")));
             }
             if std::env::args().any(|v| v == "--targets") {
                 for (i, p) in poses.iter().enumerate().skip(1) {
@@ -999,37 +1159,55 @@ fn advance(
 /// impulse along the dominant axis is kept: the smaller opposing side is
 /// subtracted from both, proportionally per row (friction scaled with it).
 /// The contact law and the solve are unchanged; only the starting iterate.
-fn squeeze_free_warm_start(rows: &mut [Contact], a: &Body, b: &Body, weight_per_kg: f64, pair: (usize, usize)) {
-    let Some(axis) = rows
-        .iter()
-        .max_by(|x, y| x.normal.dot(&x.impulse).total_cmp(&y.normal.dot(&y.impulse)))
-        .filter(|c| c.normal.dot(&c.impulse) > 0.)
-        .map(|c| c.normal)
+/// Returns whether the pair is in squeeze: its opposing common-mode load of
+/// the last solve exceeded the bound (soft rows this tick, see advance_scene).
+fn squeeze_free_warm_start(rows: &mut [Contact], prev: &[V], a: &Body, b: &Body, weight_per_kg: f64, pair: (usize, usize)) -> bool {
+    if rows.iter().zip(prev).any(|(c, p)| !(c.impulse.iter().all(|x| x.is_finite()) && p.iter().all(|x| x.is_finite()))) {
+        // A non-finite warm start or last load (s65 on 0.6.7: inf - inf =
+        // NaN poisoned the pose -> "lost brick") is dropped, never solved on.
+        for c in rows.iter_mut() {
+            c.impulse = V::zeros();
+        }
+        return false;
+    }
+    // Loads of the last solve, speculative rows included (their warm start
+    // is zero, but they were the opposing side of the squeeze).
+    let load_of = |i: usize| rows[i].normal.dot(&prev[i]);
+    let Some(axis) = (0..rows.len())
+        .max_by(|&x, &y| load_of(x).total_cmp(&load_of(y)))
+        .filter(|&i| load_of(i) > 0.)
+        .map(|i| rows[i].normal)
     else {
-        return;
+        return false;
     };
     if std::env::var_os("LEGOPHYS_DIAG_SQUEEZE").is_some() {
         // Diagnostic only: >100x the lighter body's static weight per step.
         let light = a.inverse_mass.max(b.inverse_mass);
         if light > 0. {
             let limit = 100. * weight_per_kg / light;
-            for c in rows.iter() {
-                let load = c.normal.dot(&c.impulse);
+            for i in 0..rows.len() {
+                let load = load_of(i);
                 if load > limit {
-                    eprintln!("SQUEEZE pair {:?} warm load {load:.3e} > 100x static {:.3e}", pair, limit / 100.);
+                    eprintln!("SQUEEZE pair {:?} last load {load:.3e} > 100x static {:.3e}", pair, limit / 100.);
                 }
             }
         }
     }
     let (mut with, mut against) = (0f64, 0f64);
-    for c in rows.iter() {
-        let load = c.normal.dot(&c.impulse).max(0.);
-        let s = c.normal.dot(&axis);
+    for i in 0..rows.len() {
+        let load = load_of(i).max(0.);
+        let s = rows[i].normal.dot(&axis);
         if s > 0.5 {
             with += load * s;
         } else if s < -0.5 {
             against += load * -s;
         }
+    }
+    if !(with.is_finite() && against.is_finite()) {
+        for c in rows.iter_mut() {
+            c.impulse = V::zeros();
+        }
+        return false;
     }
     let mut common = with.min(against);
     // Keep a bounded squeeze: a press fit (stud between tube walls) holds by
@@ -1041,7 +1219,7 @@ fn squeeze_free_warm_start(rows: &mut [Contact], a: &Body, b: &Body, weight_per_
         common -= (100. * weight_per_kg / light).min(common);
     }
     if common <= 0. {
-        return;
+        return false;
     }
     let (keep_with, keep_against) = ((with - common) / with, (against - common) / against);
     for c in rows.iter_mut() {
@@ -1052,6 +1230,83 @@ fn squeeze_free_warm_start(rows: &mut [Contact], a: &Body, b: &Body, weight_per_
             c.impulse *= keep_against;
         }
     }
+    true
+}
+
+#[cfg(test)]
+mod squeeze_tests {
+    use super::*;
+    fn row(normal: V, load: f64) -> Contact {
+        Contact { pair: [0, 1], arms: [V::zeros(); 2], normal, friction: 0.5, impulse: normal * load, bias: 0. }
+    }
+    fn body(inverse_mass: f64) -> Body {
+        Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass, inverse_inertia: M::zeros() }
+    }
+    #[test]
+    fn rigid_warm_squeeze_releases_without_ejection_and_stays_bounded() {
+        // Replaces the 0.6.8 soft-squeeze test (softening removed in 0.6.9):
+        // a 0.1 g body wedged between two static walls carrying a huge warm
+        // squeeze (s110-style). The rigid path must release it without an
+        // ejection and keep the jam within the 100x static-weight bound.
+        let dt = 0.002;
+        let weight_per_kg = 9810. * dt;
+        let fixed = || Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass: 0., inverse_inertia: M::zeros() };
+        let light = Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass: 1e4, inverse_inertia: M::identity() * 1e4 };
+        let mut b = [fixed(), fixed(), light];
+        let wall = |pair: [usize; 2], normal: V, arm: V| Contact { pair, arms: [V::zeros(), arm], normal, friction: 0.5, impulse: normal * 1e3, bias: 0. };
+        let mut c = vec![wall([0, 2], V::x(), V::new(-4., 1., 0.)), wall([1, 2], -V::x(), V::new(4., -3., 0.))];
+        let bound = 100. * weight_per_kg / 1e4;
+        let mut peaks = Vec::new();
+        for tick in 0..200 {
+            b[2].velocity += V::new(0., 0., -9810. * dt);
+            let prev: Vec<V> = c.iter().map(|r| r.impulse).collect();
+            squeeze_free_warm_start(&mut c, &prev, &b[0], &b[2], weight_per_kg, (0, 2));
+            solve(&mut b, &mut c, 512, 1e-9);
+            // No ejection: only gravity's free-fall speed is allowed; the
+            // released squeeze adds no wall-normal speed or spin.
+            let off_gravity = V::new(b[2].velocity.x, b[2].velocity.y, 0.).norm() + b[2].spin.norm();
+            let v = b[2].velocity.norm();
+            assert!(v.is_finite() && off_gravity < 1e-6 && v <= 9810. * dt * (tick + 1) as f64 + 1e-6, "ejected at tick {tick}: v {} w {} loads {:?}", b[2].velocity, b[2].spin, c.iter().map(|r| r.impulse).collect::<Vec<_>>());
+            peaks.push(c.iter().map(|r| r.normal.dot(&r.impulse)).fold(0., f64::max));
+        }
+        let (early, late) = (peaks[..100].iter().cloned().fold(0., f64::max), peaks[100..].iter().cloned().fold(0., f64::max));
+        assert!(late <= bound * (1. + 1e-9), "jam load {late} above bound {bound}");
+        assert!(late <= early * 1.05 + 1e-12, "jam still growing: {early} -> {late}");
+    }
+    #[test]
+    fn non_finite_squeeze_drops_warm_start_instead_of_nan() {
+        // s65 (0.6.7): infinite opposing loads gave (inf - inf) / inf = NaN.
+        let mut rows = vec![row(V::z(), f64::INFINITY), row(-V::z(), f64::INFINITY)];
+        let prev: Vec<V> = rows.iter().map(|c| c.impulse).collect();
+        squeeze_free_warm_start(&mut rows, &prev, &body(0.), &body(1e3), 19.62, (0, 1));
+        assert!(rows.iter().all(|c| c.impulse == V::zeros()));
+    }
+    #[test]
+    fn speculative_opposing_side_bounds_the_warm_squeeze() {
+        // touching row warm 1e3 down, speculative row (warm 0, last load 1e3) up
+        let mut rows = vec![row(-V::z(), 1e3), row(V::z(), 0.)];
+        let prev = vec![-V::z() * 1e3, V::z() * 1e3];
+        squeeze_free_warm_start(&mut rows, &prev, &body(0.), &body(1e3), 19.62, (0, 1));
+        let keep = -V::z().dot(&rows[0].impulse);
+        // 100 x static weight per step of the 1 g body is kept
+        assert!(keep.is_finite() && (keep - 100. * 19.62 / 1e3).abs() < 1e-9, "{keep}");
+    }
+}
+
+/// Solver substeps for catalog piles without a robot: default 4, Rapier 0.29's
+/// default `num_solver_iterations` (substep count). LEGOPHYS_SUBSTEPS=k
+/// overrides (1 = the 0.6.8 single-step path). Read once.
+fn substep_count() -> usize {
+    static K: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *K.get_or_init(|| {
+        std::env::var("LEGOPHYS_SUBSTEPS").ok().and_then(|s| s.parse().ok()).filter(|&k| k >= 1).unwrap_or(4)
+    })
+}
+
+/// Sweep cap per substep (LEGOPHYS_SUBSTEP_SWEEPS); None = ceil(limit / k).
+fn substep_sweeps() -> Option<usize> {
+    static S: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_SUBSTEP_SWEEPS").ok().and_then(|s| s.parse().ok()).filter(|&s| s >= 1))
 }
 
 fn advance_scene(
@@ -1070,6 +1325,11 @@ fn advance_scene(
     let mut depth = 0f32;
     let mut contacts = Vec::new();
     let mut slots = Vec::new();
+    // Signed gap of each solver row at step start (substeps only).
+    let mut gaps: Vec<f64> = Vec::new();
+    // Substep motion (displacement, rotation) replacing the final explicit
+    // integration when LEGOPHYS_SUBSTEPS > 1 (catalog piles, no robot).
+    let mut substep_motion: Option<(Vec<V>, Vec<UnitQuaternion<f64>>)> = None;
     let mut corrections = vec![V::zeros(); poses.len()];
     let mut projections: Vec<(usize, usize, V, rapier3d::na::Point3<f64>)> = Vec::new();
     let shape_at = |i| geometry.shape(i);
@@ -1123,6 +1383,7 @@ fn advance_scene(
                 geometry.prepared(b),
                 prediction,
                 speculative,
+                speculative,
             );
             if !pair.static_face_rows
                 && (robot.as_ref().is_some_and(|(r, _)| !r.legacy)
@@ -1160,6 +1421,7 @@ fn advance_scene(
                 );
             }
             let pair_first = contacts.len();
+            let mut pair_prev: Vec<V> = Vec::new();
             let mut deepest = 0.;
             let mut push = V::zeros();
             let mut witness = rapier3d::na::Point3::origin();
@@ -1189,7 +1451,13 @@ fn advance_scene(
                     }
                     if ahead {
                         // Speculative: no warm start; may close gap/dt this step.
+                        // Its last load still counts as the opposing side of
+                        // a squeeze (s65 cavity: warm top rows vs speculative
+                        // bottom rows grew x1.3 per tick to an explosion).
+                        pair_prev.push(p.data);
                         p.data = V::zeros();
+                    } else {
+                        pair_prev.push(p.data);
                     }
                     depth = depth.max(-p.dist);
                     if -p.dist > deepest {
@@ -1216,12 +1484,13 @@ fn advance_scene(
                         bias: if ahead { f64::from(p.dist) / dt } else { 0. },
                     });
                     slots.push(((a, b), mi, pi));
+                    gaps.push(f64::from(p.dist));
                 }
             }
             if speculative {
                 // F4: rows were recorded per witness above.
                 let _ = witness;
-                squeeze_free_warm_start(&mut contacts[pair_first..], &bodies[a], &bodies[b], gravity.norm() * dt, (a, b));
+                squeeze_free_warm_start(&mut contacts[pair_first..], &pair_prev, &bodies[a], &bodies[b], gravity.norm() * dt, (a, b));
             } else {
                 let shift = push / (bodies[b].inverse_mass + bodies[a].inverse_mass);
                 corrections[b] += shift * bodies[b].inverse_mass;
@@ -1230,6 +1499,10 @@ fn advance_scene(
             times[1] += pair_clock.elapsed().as_secs_f64();
         }
     }
+    // (0.6.8's squeeze softening is removed in 0.6.9: with Rapier-style
+    // substeps and scoped F1 the s49/s65/s214 squeeze explosions no longer
+    // form, and the soft rows let steady clamps creep: pile_s54 4.16 mm vs
+    // 0.62 rigid.)
     // F4: pairwise position pushes applied simultaneously cancel across a
     // sandwiched light part (table below, heavy part above): the light part
     // is pushed both ways and the heavy part gets only m_l/(m_l+m_h) of its
@@ -1255,6 +1528,7 @@ fn advance_scene(
         });
         contacts = order.iter().map(|&i| contacts[i].clone()).collect();
         slots = order.iter().map(|&i| slots[i]).collect();
+        gaps = order.iter().map(|&i| gaps[i]).collect();
     }
     let mut turns = vec![V::zeros(); poses.len()];
     if !projections.is_empty() {
@@ -1421,6 +1695,81 @@ fn advance_scene(
         } else {
             24
         };
+        let substeps = if speculative { substep_count() } else { 1 };
+        if substeps > 1 {
+            // Rapier-style substepping (num_solver_iterations = k): the
+            // manifolds of this step are reused, each row's gap is advanced
+            // linearly with the bodies' substep motion (as Rapier's solver
+            // contacts do), gravity is applied per substep, and positions are
+            // integrated after every substep. Sweep budget per substep:
+            // LEGOPHYS_SUBSTEP_SWEEPS (default ceil(limit / k), so the total
+            // cap is unchanged); same 1e-6 residual stop. Rows with gap
+            // > 0.005 are speculative (bias gap/h, no friction) exactly as at
+            // k = 1. Warm starts carry per-step totals and are split 1/k.
+            let k = substeps;
+            let h = dt / k as f64;
+            let per = substep_sweeps().unwrap_or((limit as usize).div_ceil(k));
+            let n = poses.len();
+            for b in 1..n {
+                bodies[b].velocity -= gravity * (dt - h);
+            }
+            let mut disp = vec![V::zeros(); n];
+            let mut turn = vec![V::zeros(); n];
+            let mut rot = vec![UnitQuaternion::identity(); n];
+            let mut total = vec![V::zeros(); contacts.len()];
+            for c in contacts.iter_mut() {
+                c.impulse /= k as f64;
+            }
+            // 0.6.5 rolling resistance, built ONCE per tick as at k = 1 (bound
+            // from the step's warm loads, here already split 1/k) and restarted
+            // every substep. Rebuilding per substep from substep warm loads
+            // dropped the rows of fast-rolling contacts (generation_sample
+            // s1005: bar 30374 rolled off the table at ~230 mm/s).
+            let rolling_base = if geometry.parts.is_empty() {
+                Vec::new()
+            } else {
+                crate::rolling::rows(&contacts, |a, b| {
+                    geometry.rolling_resistance(a).max(geometry.rolling_resistance(b))
+                })
+            };
+            for s in 0..k {
+                if s > 0 {
+                    for b in 1..n {
+                        bodies[b].velocity += gravity * h;
+                    }
+                }
+                for (c, g0) in contacts.iter_mut().zip(&gaps) {
+                    let [a, b] = c.pair;
+                    // Rapier update(): contact points move rigidly with their
+                    // bodies (dist = info.dist + (p1 - p2).n at current poses).
+                    let moved = (disp[b] + (rot[b] * c.arms[1] - c.arms[1])) - (disp[a] + (rot[a] * c.arms[0] - c.arms[0]));
+                    let gap = g0 + c.normal.dot(&moved);
+                    c.bias = if gap > 0.005 {
+                        gap / h
+                    } else {
+                        0.
+                    };
+                }
+                let mut rolling = rolling_base.clone();
+                if rolling.is_empty() {
+                    solve(bodies, &mut contacts, per, 1e-6);
+                } else {
+                    solve_with(bodies, &mut contacts, per, 1e-6, true, |b| crate::rolling::sweep(&mut rolling, b));
+                }
+                for (t, c) in total.iter_mut().zip(&contacts) {
+                    *t += c.impulse;
+                }
+                for b in 1..n {
+                    disp[b] += bodies[b].velocity * h;
+                    turn[b] += bodies[b].spin * h;
+                    rot[b] = UnitQuaternion::from_scaled_axis(bodies[b].spin * h) * rot[b];
+                }
+            }
+            for (c, t) in contacts.iter_mut().zip(total) {
+                c.impulse = t;
+            }
+            substep_motion = Some((disp, rot));
+        } else {
         // 0.6.5 rolling resistance: catalog piles only, one hook. Scenes
         // without catalog parts or loaded rows keep the exact prior call.
         let mut rolling = if geometry.parts.is_empty() {
@@ -1434,6 +1783,7 @@ fn advance_scene(
             solve(bodies, &mut contacts, limit, 1e-6);
         } else {
             solve_with(bodies, &mut contacts, limit, 1e-6, true, |b| crate::rolling::sweep(&mut rolling, b));
+        }
         }
     }
     for (c, (key, mi, pi)) in contacts.iter().zip(slots) {
@@ -1458,9 +1808,12 @@ fn advance_scene(
             crate::impulse_ledger::pose("pile_preintegration_position_correction",
                 crate::impulse_ledger::Endpoint::body(i, None, false), corrections[i], V::zeros());
         }
-        let com = poses[i] * center + bodies[i].velocity * dt + corrections[i];
-        poses[i].rotation =
-            UnitQuaternion::from_scaled_axis(bodies[i].spin * dt) * poses[i].rotation;
+        let (step, spin) = match &substep_motion {
+            Some((disp, rot)) => (disp[i], rot[i]),
+            None => (bodies[i].velocity * dt, UnitQuaternion::from_scaled_axis(bodies[i].spin * dt)),
+        };
+        let com = poses[i] * center + step + corrections[i];
+        poses[i].rotation = spin * poses[i].rotation;
         if turns[i] != V::zeros() {
             poses[i].rotation = UnitQuaternion::from_scaled_axis(turns[i]) * poses[i].rotation;
         }

@@ -143,7 +143,21 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
         else if let Some(c)=other.as_cylinder() {t.lines(pose,*c,margin)} else {Vec::new()};
     if contacts.is_empty() && other_tube.is_none() {
         // Never reinterpret the empty bore as the outer-cylinder material.
-        if let Some(support)=other.as_support_map() {contacts.extend(t.tilted_line(pose,support,margin));}
+        if let Some(support)=other.as_support_map() {
+            contacts.extend(t.tilted_line(pose,support,margin));
+            if contacts.len()==1 && contacts[0].normal1.y.abs()>0.5 && contacts[0].normal1.y.abs()<0.999
+                // Shallow contacts only: extra end witnesses on a deep
+                // interpenetration (crossed_walls_s10: 12.5 mm crossing) add
+                // opposing rows that lock the pair instead of resolving it.
+                && contacts[0].dist > -0.5 {
+                // Tilted ends only. A flat-parallel end (|n.y| >= 0.999) is left
+                // with its single witness: extra equal-depth cap contacts there
+                // flickered between azimuths tick to tick, and fixed rim samples
+                // still destabilised pile_s14_b20 under PGS (0.7 -> 6.3/60 mm).
+                let extra=t.tilted_extra(pose,support,margin,&contacts[0]);
+                contacts.extend(extra.into_iter().filter(|c|c.normal1.y.abs()>0.5));
+            }
+        }
     }
     contacts
 }
@@ -405,6 +419,39 @@ impl Tube {
             step *= 0.5;
         }
         best.filter(|c| c.dist <= prediction)
+    }
+
+    /// Additional disjoint touching regions of the annulus against a convex
+    /// `other`. The annulus is the union of the convex caps `tilted` searches;
+    /// `tilted` keeps only the deepest cap contact. A hull feature can touch
+    /// the end annulus in two places at once (pile_s426_b39: a 3068 tile tube
+    /// end on a 3009-type hull, touching 3.9 mm apart; Rapier, whose tube is a
+    /// union of convex segments, reports both even at 192 segments). Return
+    /// the exact cap contacts at 24 azimuths that touch (dist <= prediction)
+    /// at least 1 mm from `best` and from each other (deepest per cluster),
+    /// at most 3. Every witness is an exact contact of real annulus material.
+    pub fn tilted_extra(&self, pose: &Isometry3<f32>, other: &dyn SupportMap, prediction: f32, best: &Contact) -> Vec<Contact> {
+        let bore = self.bore as f32;
+        let mut cap = Cap { cylinder: self.outer, axis: Vector3::x(), bore };
+        let n = 24;
+        // Clusters are kept in fixed azimuth order (first sample index), not
+        // re-ranked by depth: near-equal depths otherwise swap the selected
+        // witnesses tick to tick and inject micro-jitter into resting piles.
+        let mut found: Vec<Contact> = Vec::new();
+        for i in 0..n {
+            let a = i as f32 * std::f32::consts::TAU / n as f32;
+            cap.axis = Vector3::new(a.cos(), 0., a.sin());
+            if let Some(c) = contact_support_map_support_map(pose, &cap, other, prediction) {
+                if c.dist <= prediction && (c.point1 - best.point1).norm() >= 1.0 {
+                    if let Some(j) = found.iter().position(|f| (f.point1 - c.point1).norm() < 1.0) {
+                        if c.dist < found[j].dist { found[j] = c; }
+                    } else if found.len() < 3 {
+                        found.push(c);
+                    }
+                }
+            }
+        }
+        found
     }
 
     /// `tilted` plus line support for wall contacts. A tube resting on its
@@ -852,4 +899,42 @@ fn f3_tube_lying_on_table_wall() {
         rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::x() * std::f32::consts::FRAC_PI_2),
     );
     assert_eq!(tube.ring(&up, table.half_extents, 0.02).len(), 8);
+}
+
+#[test]
+fn ridge_across_tube_end_touches_annulus_on_both_sides() {
+    // pile_s426_b39 class: a convex hull edge crosses a tube's END annulus.
+    // The edge passes over the empty bore, so the annulus is touched in two
+    // disjoint regions (x > bore and x < -bore). One witness left a pivot.
+    let tube = Tube { outer: Cylinder::new(0.8, 3.2), bore: 2.4_f32 as f64 };
+    let ridge = SharedShape::convex_hull(&[
+        Point3::new(-5., 0., 0.), Point3::new(5., 0., 0.),
+        Point3::new(-5., 2., -2.), Point3::new(5., 2., -2.),
+        Point3::new(-5., 2., 2.), Point3::new(5., 2., 2.),
+    ]).unwrap();
+    let margin = 0.02;
+    // ridge 5 um into the end face (tube frame: end at +0.8)
+    let pose = Isometry3::translation(0., 0.8 - 0.005, 0.);
+    let c = tube_contacts(&tube, &ridge, None, &[], &[], &pose, margin);
+    // Flat-parallel end: tube_contacts deliberately keeps ONE witness (extra
+    // flat-end witnesses destabilised pile_s14_b20 under PGS).
+    assert_eq!(c.len(), 1, "flat end keeps a single witness");
+    // tilted_extra itself finds the disjoint region across the bore.
+    let mut c2 = c.clone();
+    let support = ridge.as_support_map().unwrap();
+    c2.extend(tube.tilted_extra(&pose, support, margin, &c[0]));
+    let c = c2;
+    let xs: Vec<f32> = c.iter().map(|k| k.point1.x).collect();
+    assert!(xs.iter().any(|&x| x > 2.3) && xs.iter().any(|&x| x < -2.3), "need both sides of the bore: {xs:?}");
+    for k in &c {
+        assert!(k.dist <= margin && k.dist > -0.01, "depth {}", k.dist);
+        assert!(k.normal1.y > 0.99, "end-face normal {:?}", k.normal1);
+        // witness pairs are consistent: pose*p2 = p1 + n1*dist
+        assert!((pose * k.point2 - k.point1 - *k.normal1 * k.dist).norm() < 1e-3);
+    }
+    // A tilted tube on the same ridge, clear of one side by > margin: one side only.
+    let tilted = Isometry3::new(Vector3::new(0., 0.8 - 0.005, 0.), Vector3::z() * 0.05);
+    let c = tube_contacts(&tube, &ridge, None, &[], &[], &tilted, margin);
+    assert!(c.len() <= 2 && !(c.iter().any(|k| k.point1.x > 2.3) && c.iter().any(|k| k.point1.x < -2.3)),
+        "tilted tube must not get a far-side witness: {:?}", c.iter().map(|k| (k.point1.x, k.dist)).collect::<Vec<_>>());
 }

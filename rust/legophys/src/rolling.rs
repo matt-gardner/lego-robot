@@ -12,6 +12,7 @@ use super::{Body, Contact, V};
 /// c_rr ~0.001-0.003 for hard polymer on a hard surface, times a 4-8 mm radius.
 pub(crate) const NOMINAL_M: f64 = 1.0e-5;
 
+#[derive(Clone)]
 pub(crate) struct Row {
     pair: [usize; 2],
     normal: V,

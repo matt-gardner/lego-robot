@@ -55,6 +55,18 @@ def test_onset_is_end_of_last_rest_and_nan_when_at_rest():
     assert math.isnan(mod.onset_time(t2, parked, 1e-4))
 
 
+def test_off_table_fall_is_detected_after_spawn_only():
+    mod = module()
+    t, p = recording(1, seconds=4.0)
+    p[:15, 0, 2] = -10                                                # parked before spawn: ignored
+    fall = t > 2.0
+    p[fall, 0, 2] = -0.5 * 9.81 * (t[fall] - 2.0) ** 2               # rolls off at 2 s and falls
+    left = mod.off_table_time(t, p[:, 0, :3])
+    assert 2.0 < left < 2.2
+    t2, still = recording(1)
+    assert mod.off_table_time(t2, still[:, 0, :3]) is None
+
+
 def test_angular_speed_from_quaternions():
     mod = module()
     t, p = recording(1, seconds=1.0)
