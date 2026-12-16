@@ -194,7 +194,9 @@ fn solve_with(
         }
     }
     let mut residual = f64::INFINITY;
+    let mut sweeps_run = 0usize;
     for _ in 0..limit {
+        sweeps_run += 1;
         #[cfg(all(test, feature="python"))]
         stage::record(stage::Event::SweepBegin,||());
         residual = extra(b);
@@ -235,6 +237,7 @@ fn solve_with(
         }
     }
     let returned_update_norm=residual.sqrt();
+    narrow_profile::sweeps(sweeps_run);
     #[cfg(all(test, feature="python"))]
     stage::record(stage::Event::SolveEnd{returned_update_norm},||(&*b,stage::ContactView(contacts)));
     returned_update_norm
