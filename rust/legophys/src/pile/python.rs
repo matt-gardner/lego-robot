@@ -1065,6 +1065,16 @@ impl World {
         result.set_item("rows_computed", stats.rows_computed)?;
         result.set_item("roll_rows", stats.roll_rows)?;
         result.set_item("roll_active", stats.roll_active)?;
+        result.set_item("zero_plus_hits", stats.zero_plus_hits)?;
+        {
+            let pr: Vec<(usize, usize, u64, u64, u64)> = crate::narrow_profile::PAIR_ROWS.with(|m| {
+                let mut v: Vec<_> = m.borrow().iter().map(|(k, c)| (k[0], k[1], c[0], c[1], c[2])).collect();
+                if reset { m.borrow_mut().clear(); }
+                v.sort_unstable();
+                v
+            });
+            result.set_item("pair_rows", pr)?;
+        }
         Ok(result)
     }
     fn profile(&self) -> Option<[f64; 7]> {
