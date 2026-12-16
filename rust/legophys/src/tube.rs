@@ -788,7 +788,7 @@ impl Tube {
         let n = *best.normal1;
         if n.y.abs() > 0.1 {
             if crate::env_flag!("LEGOPHYS_DIAG_TILTED_LINE") {
-                eprintln!("TLINE end n.y={:.4} d_um={:.2}", n.y, best.dist * 1e3);
+                eprintln!("TLINE end n.y={:.4} d_um={:.2} h={:.2} r={:.2} p1=({:.2},{:.2},{:.2})", n.y, best.dist * 1e3, self.outer.half_height, self.outer.radius, best.point1.x, best.point1.y, best.point1.z);
             }
             return vec![best];
         }
@@ -811,17 +811,19 @@ impl Tube {
                 if c.dist <= prediction && c.normal1.dot(&n) > 0.99 {
                     c.point1.y += y;
                     out.push(c);
+                } else if crate::env_flag!("LEGOPHYS_DIAG_TILTED_LINE") {
+                    eprintln!("TLINE reject end s={s} d_um={:.2} dot={:.5} pred_um={:.1}", c.dist * 1e3, c.normal1.dot(&n), prediction * 1e3);
                 }
             }
         }
         if out.len() < 2 {
             if crate::env_flag!("LEGOPHYS_DIAG_TILTED_LINE") {
-                eprintln!("TLINE fallback ends={} best_d_um={:.2} n=({:.4},{:.4},{:.4}) pred_um={:.1}", out.len(), best.dist * 1e3, n.x, n.y, n.z, prediction * 1e3);
+                eprintln!("TLINE fallback ends={} best_d_um={:.2} n=({:.4},{:.4},{:.4}) pred_um={:.1} h={:.2} r={:.2}", out.len(), best.dist * 1e3, n.x, n.y, n.z, prediction * 1e3, self.outer.half_height, self.outer.radius);
             }
             return vec![best];
         }
         if crate::env_flag!("LEGOPHYS_DIAG_TILTED_LINE") {
-            eprintln!("TLINE two d_um={:.2},{:.2}", out[0].dist * 1e3, out[1].dist * 1e3);
+            eprintln!("TLINE two d_um={:.2},{:.2} h={:.2} r={:.2}", out[0].dist * 1e3, out[1].dist * 1e3, self.outer.half_height, self.outer.radius);
         }
         out
     }
