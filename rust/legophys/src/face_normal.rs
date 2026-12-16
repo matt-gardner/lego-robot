@@ -298,11 +298,16 @@ pub(crate) fn correct_poly<D>(
         return;
     }
     for m in manifolds.iter_mut() {
-        if m.points.is_empty() {
+        // Scope: GJK's normal degenerates at near-zero distance only; at
+        // larger separations its normal is the exact closest-pair direction
+        // (and the SAT here is O(faces x vertices): gen30 +40% per tick when
+        // it ran for every speculative manifold).
+        if m.points.is_empty() || m.points.iter().map(|p| p.dist).fold(f32::INFINITY, f32::min) > SHALLOW {
             continue;
         }
         let (Some(l1), Some(l2)) = (leaf(first, m.subshape1), leaf(second, m.subshape2)) else { continue };
-        if vertices(l1).is_none() || vertices(l2).is_none() {
+        let poly = |s: &dyn Shape| s.as_cuboid().is_some() || s.as_convex_polyhedron().is_some();
+        if !poly(l1) || !poly(l2) {
             continue;
         }
         let pos12 = m.subshape_pos1.unwrap_or_default().inverse() * relative * m.subshape_pos2.unwrap_or_default();
