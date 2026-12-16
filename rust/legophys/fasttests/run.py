@@ -22,8 +22,9 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # Default baseline: legophys 0.6.12 release (main 733d3b3, tag legophys-v0.6.12; implicit servo default).
-DEFAULT_BASELINE = ("/mnt/dockyard/lego-robot-data/outputs/legophys-0.6.12-release/wheels/"
-                    "legophys-0.6.12-cp312-cp312-manylinux_2_35_aarch64.whl")
+DEFAULT_BASELINE = os.environ.get("FASTTESTS_BASELINE") or (
+    "/mnt/dockyard/lego-robot-data/outputs/legophys-0.6.12-release/wheels/"
+    "legophys-0.6.12-cp312-cp312-manylinux_2_35_aarch64.whl")
 CACHE = os.path.expanduser(os.environ.get("FASTTESTS_CACHE", "~/.cache/ft"))
 DEPS = ["numpy>=1.26", "scipy>=1.11"]
 
@@ -156,6 +157,9 @@ def main():
         os.environ["FASTTESTS_ORACLE_EXTRA"] = json.dumps({"length_unit": 0.016, "contact_hz": 300.0})
     ensure_oracle()
     engines = {"candidate": (venv_for(a.wheel), parse_env(a.env))}
+    if a.baseline is None and not a.no_baseline and not os.path.exists(DEFAULT_BASELINE):
+        print(f"WARNING: default baseline {DEFAULT_BASELINE} not found; running candidate only "
+              "(set --baseline or FASTTESTS_BASELINE)", file=sys.stderr)
     if a.baseline is None and not a.no_baseline and os.path.exists(DEFAULT_BASELINE):
         a.baseline = DEFAULT_BASELINE
     if a.baseline:
