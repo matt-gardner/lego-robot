@@ -126,6 +126,16 @@ fn servo_implicit() -> bool {
     static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *S.get_or_init(|| std::env::var("LEGOPHYS_SERVO_IMPLICIT").ok().as_deref() == Some("1"))
 }
+/// Off-switch for the unified arm band law: restores the 5 um speculative cut.
+pub(crate) fn arm_speculative_cliff() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_ARM_SPECULATIVE_CLIFF").ok().as_deref() == Some("1"))
+}
+/// Row is in contact for the solver's pairing heuristics (squeeze, normal block):
+/// unified law -> within the 5 um band by gap; old law -> zero approach speed.
+fn touching(r: &Row, legacy: bool) -> bool {
+    if legacy || arm_speculative_cliff() { r.approach_speed == 0. } else { r.gap <= 0.005 }
+}
 const HALF_PI: f64 = std::f64::consts::FRAC_PI_2;
 const GRIP_HEIGHT: f64 = 96.;
 #[cfg(all(test, feature="python"))]
@@ -825,7 +835,15 @@ impl Robot {
                     for (pi, pt) in m.points.iter_mut().enumerate() {
                         pair.gap = pair.gap.min(f64::from(pt.dist));
                         let speculative = pt.dist > 0.005;
-                        if speculative {
+                        // 0.6.12 unified band law (LEGOPHYS_ARM_SPECULATIVE_CLIFF=1 restores
+                        // the old cut): every row within the prediction obeys the same law,
+                        // a positive gap may close (approach = gap/dt) but never pull, the
+                        // friction/torsion caps are the row's own load, and warm impulses are
+                        // kept. The old 5 um cut zeroed warm impulse + friction of a LOADED
+                        // jaw row whose frozen gap crept past 5 um (3001 step lift at 2.2 N:
+                        // both jaw loads 2.2 N -> 0.008 N in one tick, brick dropped).
+                        let unified = !self.legacy && !arm_speculative_cliff();
+                        if speculative && !unified {
                             #[cfg(test)]
                             let retained = if normal_block::project_warm_enabled() {
                                 normal_block::projected_warm(normal,pt.data)
@@ -836,7 +854,7 @@ impl Robot {
                             if self.legacy {
                                 continue;
                             }
-                        } else {
+                        } else if !speculative {
                             self.contacts.push((i, b, pt.dist as f64));
                         }
                         if -f64::from(pt.dist) > self.depth {
@@ -847,7 +865,9 @@ impl Robot {
                         let arm = point - p * geometry.center(b);
                         let (linear, angular) = jacobians(&frames, i, point.coords * 0.001);
                         let jac = linear * 1000.;
-                        let approach_speed = if speculative {
+                        let approach_speed = if unified {
+                            f64::from(pt.dist).max(0.) / dt
+                        } else if speculative {
                             f64::from(pt.dist) / dt
                         } else {
                             0.
@@ -856,6 +876,8 @@ impl Robot {
                             && normal.dot(&(jac * self.dq - bodies[b].speed(arm))) + 5.
                                 < approach_speed
                         {
+                            // Separating faster than the gap can close: no row this tick.
+                            pt.data = V::zeros();
                             continue;
                         }
                         let response = jac * inv * (BRICK_KG * 1e-6);

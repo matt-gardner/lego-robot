@@ -4,16 +4,16 @@ use super::*;
 
 // Equal and opposite impulses along the line joining two witnesses
 // exert zero wrench on the brick. Only the arm contributes compliance.
-fn squeeze(rows:&mut[Row],dq:&mut Q)->f64{
+fn squeeze(rows:&mut[Row],dq:&mut Q,legacy:bool)->f64{
     let mut residual = 0f64;
     for j in 1..rows.len() {
         let (before, after) = rows.split_at_mut(j);
         let b = &mut after[0];
-        if b.slot.0 != 5 || b.slot.1 == 0 || b.approach_speed != 0. {
+        if b.slot.0 != 5 || b.slot.1 == 0 || !touching(b, legacy) {
             continue;
         }
         for a in before {
-            if a.slot.0 != 4 || a.slot.1 != b.slot.1 || a.approach_speed != 0. {
+            if a.slot.0 != 4 || a.slot.1 != b.slot.1 || !touching(a, legacy) {
                 continue;
             }
             let Some(axis) = (b.arm - a.arm).try_normalize(1e-9) else {
@@ -65,15 +65,16 @@ pub(super) fn sweep(rows:&mut[Row],dq:&mut Q,bodies:&mut[Body],paired:bool,legac
         if b.slot.0 != 5 || b.slot.1 == 0 { continue; }
         for a in before {
             if a.slot.0 != 4 || a.slot.1 != b.slot.1
-                || (a.approach_speed == 0. && b.approach_speed == 0.) {
+                || (touching(a, legacy) && touching(b, legacy)) {
                 continue;
             }
             residual = residual.max(normal_block::pair(a,b,&mut bodies[b.slot.1],dq));
         }
     }
     if paired {
-        residual = squeeze(rows,dq);
+        residual = squeeze(rows,dq,legacy);
     }
+    let unified = !legacy && !arm_speculative_cliff();
     for r in rows.iter_mut() {
         let b = &mut bodies[r.slot.1];
         let v = b.speed(r.arm) - r.jac * *dq;
@@ -104,7 +105,7 @@ pub(super) fn sweep(rows:&mut[Row],dq:&mut Q,bodies:&mut[Body],paired:bool,legac
         };
         let tangent = trial - n * n.dot(&trial);
         let next = n * load
-            + if r.approach_speed > 0. {
+            + if r.approach_speed > 0. && !unified {
                 V::zeros()
             } else {
                 tangent.cap_magnitude(load)
@@ -114,7 +115,7 @@ pub(super) fn sweep(rows:&mut[Row],dq:&mut Q,bodies:&mut[Body],paired:bool,legac
         *dq -= r.response.transpose() * delta;
         r.impulse = next;
         residual = residual.max(delta.norm_squared());
-        if !legacy && r.approach_speed == 0. && r.slot.0 >= 4 && r.slot.1 != 0 {
+        if !legacy && (unified || r.approach_speed == 0.) && r.slot.0 >= 4 && r.slot.1 != 0 {
             // MJCF condim=6: torsion and rolling radii in millimetres.
             let response = b.inverse_inertia + r.angular * r.spin_response.transpose();
             let spin = b.spin - r.angular * *dq;
