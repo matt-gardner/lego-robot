@@ -31,7 +31,8 @@ for f in files:
             j = judge_rows(ma, mb, r["leafA"], r["leafB"], P, rows)
             bad = (j[3] > TOL) if r["kind"] == "over" else (j[4] > TOL)
             ticks.append((bad, None if j[0] is None else round(j[0], 3), j[2], j[3] if r["kind"] == "over" else j[4]))
-        cls = ("bad-all" if all(t[0] for t in ticks) else "bad-some" if any(t[0] for t in ticks) else "clean") + ("" if imp > 0 else "/ZERO-IMPULSE")
+        deep = any((t[2] or 0) > 0.5 for t in ticks)  # beyond the 0.5 mm projection clamp projection is expected
+        cls = ("bad-all" if all(t[0] for t in ticks) else "bad-some" if any(t[0] for t in ticks) else "clean") + ("" if imp > 0 or deep else "/ZERO-IMPULSE")
         counts[cls] = counts.get(cls, 0) + 1
         print(cls, os.path.basename(f), r["trial"], r["kind"], r["A"], r["leafA"], r["B"], r["leafB"], "max pair impulse %.2e" % imp, "ticks (bad,row,lb,excess):", ticks, flush=True)
 print(counts)
