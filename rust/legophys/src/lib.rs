@@ -541,6 +541,11 @@ pub(crate) fn pgs_inner() -> usize {
     *S.get_or_init(|| std::env::var("LEGOPHYS_PGS_INNER").ok().and_then(|s| s.parse().ok()).filter(|&m: &usize| m >= 1).unwrap_or(1))
 }
 
+/// DIAG LEGOPHYS_DIAG_MU_SCALE=x scales every solver friction radius (default 1).
+fn mu_scale() -> f64 {
+    static S: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_DIAG_MU_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1.))
+}
 fn bits_eq(x: &V, y: &V) -> bool {
     x.x.to_bits() == y.x.to_bits() && x.y.to_bits() == y.y.to_bits() && x.z.to_bits() == y.z.to_bits()
 }
@@ -667,7 +672,7 @@ fn solve_with(
             let s2 = t2.dot(&slip2);
             let d2 = if inv[2] > 0. { -s2 / inv[2] } else { 0. };
             let tangent = (c.impulse - n * old) + *t1 * d1 + *t2 * d2;
-            let radius = if c.bias > 0. && !unified_row() { 0. } else { c.friction * load };
+            let radius = if c.bias > 0. && !unified_row() { 0. } else { c.friction * mu_scale() * load };
             let next = n * load
                 + if tangent.norm_squared() > radius * radius {
                     tangent.normalize() * radius
