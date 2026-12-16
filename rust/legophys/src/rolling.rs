@@ -15,27 +15,149 @@ pub(crate) const NOMINAL_M: f64 = 1.0e-5;
 #[derive(Clone)]
 pub(crate) struct Row {
     pair: [usize; 2],
+    /// Contact patch (leaf-pair manifold index within the body pair) in live
+    /// mode; 0 (one row per body pair, 0.6.5) otherwise.
+    patch: u32,
     normal: V,
     bound: f64,
     impulse: V,
+    /// Rolling-resistance length mu_r of the pair (live bound = mu * load).
+    mu: f64,
+}
+
+/// Live rolling bound (default): the bound tracks the pair's CURRENT normal
+/// impulse, refreshed after every solver sweep (as the Coulomb cones track
+/// lambda_n), and every contacting pair keeps its row even with zero warm
+/// load (cold/new rows: s974 u8101 had rolling resistance on 13/300 ticks).
+/// LEGOPHYS_ROLLING_WARM_BOUND=1 restores the 0.6.5 warm-load bound.
+pub(crate) fn live() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var_os("LEGOPHYS_ROLLING_WARM_BOUND").is_none_or(|v| v == "0"))
+}
+
+type Key = ([usize; 2], u32);
+
+thread_local! {
+    /// Per-row summed normal impulse after the latest sweep (indexed like the
+    /// rows from `rows()`), published by solve_with while ACTIVE is set.
+    static LOADV: std::cell::RefCell<Vec<f64>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Contact index -> rolling row index (u32::MAX: none), set by rows().
+    static ROW_OF: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+    static NROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Patch id per contact row, in contact order (set by the pile step).
+    static PATCHES: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn diag_bound() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var_os("LEGOPHYS_DIAG_ROLL_BOUND").is_some())
+}
+
+/// Patch ids (manifold index within the body pair) for the step's contact
+/// rows, in contact order: rows are per contact PATCH, not per body pair (a
+/// table and a static rim wall are both body 0; a brick can sit on a stud top
+/// and touch a tube side of the same neighbour). Rows beyond the list
+/// (substep-added speculative rows) get patch u32::MAX.
+pub(crate) fn set_patches(ids: impl Iterator<Item = u32>) {
+    PATCHES.with(|p| {
+        let mut p = p.borrow_mut();
+        p.clear();
+        p.extend(ids);
+    });
+}
+
+fn patch_of(i: usize) -> u32 {
+    if !live() {
+        return 0;
+    }
+    PATCHES.with(|p| p.borrow().get(i).copied().unwrap_or(u32::MAX))
+}
+
+/// Called by solve_with after each sweep; a no-op unless a live rolling solve
+/// is running.
+pub(crate) fn publish_loads(contacts: &[Contact], _b: &[Body]) {
+    if !ACTIVE.with(|a| a.get()) {
+        return;
+    }
+    LOADV.with(|l| {
+        let mut l = l.borrow_mut();
+        l.clear();
+        l.resize(NROWS.with(|n| n.get()), 0.);
+        ROW_OF.with(|ro| {
+            let ro = ro.borrow();
+            for (i, c) in contacts.iter().enumerate() {
+                // Touching rows only: a speculative row (bias = gap/h > 0) is
+                // not yet in contact and carries no rolling resistance.
+                if c.bias > 0. {
+                    continue;
+                }
+                if let Some(&k) = ro.get(i) {
+                    if (k as usize) < l.len() {
+                        l[k as usize] += c.normal.dot(&c.impulse).max(0.);
+                    }
+                }
+            }
+        });
+    });
+}
+
+/// Bracket a solve_with call whose extra() is `sweep`: begin() publishes the
+/// warm (start-of-solve) loads for sweep 1, end() clears.
+pub(crate) fn begin(contacts: &[Contact], b: &[Body]) {
+    if live() {
+        ACTIVE.with(|a| a.set(true));
+        publish_loads(contacts, b);
+    }
+}
+pub(crate) fn end() {
+    ACTIVE.with(|a| a.set(false));
+    LOADV.with(|l| l.borrow_mut().clear());
 }
 
 /// One row per contacting pair, with mu(a, b) in scene units (mm).
 pub(crate) fn rows(contacts: &[Contact], mu: impl Fn(usize, usize) -> f64) -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
-    for c in contacts {
+    let mut index: std::collections::HashMap<Key, usize> = Default::default();
+    let mut row_of: Vec<u32> = Vec::with_capacity(contacts.len());
+    for (i, c) in contacts.iter().enumerate() {
         let load = c.normal.dot(&c.impulse).max(0.);
-        match rows.iter_mut().find(|r| r.pair == c.pair) {
-            Some(r) => r.bound += load * mu(c.pair[0], c.pair[1]),
-            None => rows.push(Row {
+        let m = mu(c.pair[0], c.pair[1]);
+        let patch = patch_of(i);
+        let k = *index.entry((c.pair, patch)).or_insert_with(|| {
+            rows.push(Row {
                 pair: c.pair,
+                patch,
                 normal: c.normal,
-                bound: load * mu(c.pair[0], c.pair[1]),
+                bound: 0.,
                 impulse: V::zeros(),
-            }),
+                mu: m,
+            });
+            rows.len() - 1
+        });
+        rows[k].bound += load * m;
+        row_of.push(k as u32);
+    }
+    let keep: Vec<bool> = if live() && std::env::var_os("LEGOPHYS_DIAG_ROLL_WARM_PAIRS").is_none() {
+        rows.iter().map(|r| r.mu > 0.).collect()
+    } else {
+        rows.iter().map(|r| r.bound > 0.).collect()
+    };
+    let mut remap = vec![u32::MAX; rows.len()];
+    let mut next = 0u32;
+    for (k, &kp) in keep.iter().enumerate() {
+        if kp {
+            remap[k] = next;
+            next += 1;
         }
     }
-    rows.retain(|r| r.bound > 0.);
+    let mut k = 0;
+    rows.retain(|_| { let r = keep[k]; k += 1; r });
+    for r in row_of.iter_mut() {
+        *r = remap[*r as usize];
+    }
+    ROW_OF.with(|ro| *ro.borrow_mut() = row_of);
+    NROWS.with(|n| n.set(rows.len()));
     rows
 }
 
@@ -49,7 +171,19 @@ pub(crate) fn debug_rows(rows: &[Row], body: usize) {
 /// One projected sweep; returns the largest squared impulse update.
 pub(crate) fn sweep(rows: &mut [Row], b: &mut [Body]) -> f64 {
     let mut residual = 0f64;
-    for r in rows.iter_mut() {
+    let live_on = live() && ACTIVE.with(|a| a.get());
+    let loads: Vec<f64> = if live_on { LOADV.with(|l| l.borrow().clone()) } else { Vec::new() };
+    for (ri, r) in rows.iter_mut().enumerate() {
+        if live_on {
+            r.bound = r.mu * loads.get(ri).copied().unwrap_or(0.);
+        }
+        if diag_bound() {
+            eprintln!("ROLLB {:?}/{} n {:.2?} bound {:.6e} imp {:.6e}", r.pair, r.patch, r.normal.as_slice(), r.bound, r.impulse.norm());
+        }
+        if r.bound == 0. && r.impulse == V::zeros() {
+            // Unloaded patch with no impulse: the projected update is zero.
+            continue;
+        }
         let [a, d] = r.pair;
         let n = r.normal;
         let w = b[d].spin - b[a].spin;
@@ -98,7 +232,8 @@ mod tests {
         let mut r = rows(&[contact(10.)], |_, _| 0.01);
         sweep(&mut r, &mut b);
         assert!((b[1].spin.y - 0.8).abs() < 1e-12);
-        // No load, no row.
-        assert!(rows(&[contact(0.)], |_, _| 0.01).is_empty());
+        // No load: no row with the 0.6.5 warm bound; a zero-bound row (no
+        // effect until the pair carries load) with the live bound.
+        assert_eq!(rows(&[contact(0.)], |_, _| 0.01).is_empty(), !live());
     }
 }
