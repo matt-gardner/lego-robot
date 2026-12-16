@@ -1515,7 +1515,8 @@ def _():
     """GATE (formation). check80 4b480c1 seed 637: 3497 wedges 1.6 mm into u9386 at ~3.3 s. Whole pile cold from the
     tick-1560 state (3.12 s; poses + velocities from a bit-identical 4b480c1 rerun), 300 ticks.
     Gate: final 3497-u9386 overlap <= 0.1 mm. 4b480c1: 1.63 mm (worst 1.65); A cyl-cap-clip 649fed8: 0.000 (worst 0.45).
-    Needs set_velocities; otherwise SKIP."""
+    Needs set_velocities; otherwise SKIP. START-TICK SENSITIVE: from tick 1505 even 4b480c1 clears it (0.0 mm);
+    from 1560/1600 4b480c1 wedges (1.63/1.63). Tick 1560 accepted by the coordinator."""
     st = load_state(os.path.join(HERE, "states", "c80b4_s637_t1560.json"))
     names = [b["name"] for b in st["bodies"]]
     i, j = names.index("3497") + 1, names.index("u9386") + 1
@@ -1552,6 +1553,52 @@ def _():
     w.step(100)
     o = max([-g for a, c, g in w.current_contacts() if {a, c} == {29, 34}] + [0.0]) * 1e3
     return result(o <= 0.1, o, 0.1, "mm 3497-u9386 overlap at tick 100 (whole pile)")
+
+
+def _energy_scene(attempt, body0, eps_uj=0.01):
+    def fn():
+        pj = json.load(open(os.path.join(attempt, "pile.json")))
+        pieces = os.path.join(os.path.dirname(attempt), "pieces")
+        sc = Scene()
+        for p, ps in zip(pj["plan"], pj["final_poses_xyzwxyz"]):
+            sc.add(json.load(open(os.path.join(pieces, p["part_id"] + ".json"))), ps[:3], ps[3:])
+        w = sc.build()
+        if not hasattr(w, "set_velocities"):
+            return {"passed": False, "skipped": True, "metric": float("nan"), "limit": eps_uj, "unit": "SKIP",
+                    "details": {"note": "needs World.set_velocities"}}
+        w.set_velocities(pj["final_velocities"])
+        mp = w.body_mass_properties()[body0]
+        m, I, cl = mp["mass_kg"], np.array(mp["tensor_kg_m2"]), np.array(mp["center_of_mass_m"])
+
+        def energy():
+            P = np.asarray(w.poses())[body0]; V = np.asarray(w.velocities())[body0]
+            R = np.asarray(quat_rot(P[3:])); com = P[:3] + R @ cl
+            return (0.5 * m * float(V[:3] @ V[:3]) + 0.5 * float(V[3:] @ (R @ I @ R.T) @ V[3:]) + m * G * float(com[2])) * 1e6
+        E = [energy()]
+        for _k in range(1000):
+            w.step(1)
+            E.append(energy())
+        E = np.array(E)
+        rise = float(E[500:].max() - E[0])
+        return result(rise <= eps_uj, rise, eps_uj, "uJ max(E over 1-2 s) - E(0) (target KE+PE must not rise)",
+                      E0_uJ=float(E[0]), E_last_range_uJ=float(E[500:].max() - E[500:].min()))
+    return fn
+
+
+SCENES["s1009_3024ptc3_stud_wobble"] = (_energy_scene(
+    "/mnt/dockyard/lego-robot-data/outputs/physics-a-wheels/cyl-cap-clip/s1009_cap/failed_attempt_s1009_0001", 3),
+    ("energy", "projection", "slow"))
+SCENES["s1009_3024ptc3_stud_wobble"][0].__doc__ = (
+    "A's s1009 attempt: 3024ptc3 (upside-down 1x1 plate) wobbling on its stud, cold from pile.json final poses + "
+    "velocities, 1000 ticks. Gate: target KE+PE over 1-2 s never exceeds E(0) + 0.01 uJ. A: 79c5d55 fluctuates "
+    "+-0.25 uJ for 2000 ticks; no-projection diag settles within 200 ticks. Projection-class -> B.")
+SCENES["s1003_3005pt4_stud_rock"] = (_energy_scene(
+    "/mnt/dockyard/lego-robot-data/outputs/physics-a-wheels/edge-face-clip/s1003/ftgen-s1003-tca6_clw/failed_attempt_s1003_0001", 26),
+    ("energy", "projection", "slow"))
+SCENES["s1003_3005pt4_stud_rock"][0].__doc__ = (
+    "A's s1003 attempt: 3005pt4 balanced on its stud (rim 6.6 deg, exact single row verified), cold from pile.json "
+    "final poses + velocities, 1000 ticks. Gate: KE+PE over 1-2 s <= E(0) + 0.01 uJ. A: +0.4 uJ/s on 267dafb; "
+    "no-projection settles in 0.6 s. Projection-class -> B.")
 
 
 @scene("s401_mid_cut_24299p01", ["solver", "extracted", "rapier", "triage"])

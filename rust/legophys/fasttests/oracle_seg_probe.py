@@ -9,7 +9,7 @@ st = json.load(open(sys.argv[1])); i = int(sys.argv[2]) - 1
 sc = Scene()
 for x in st["bodies"]:
     p = x["pose_xyz_wxyz"]; sc.add(json.load(open(x["manifest_path"])), p[:3], p[3:])
-fr = oracles.rapier_run(sc, int(2.0 / DT), fixed=(), record_every=25, velocities=[x["vel"] for x in st["bodies"]],
+fr = oracles.rapier_run(sc, int(2.0 / DT), fixed=(), record_every=25, velocities=[x.get("vel", [0.0] * 6) for x in st["bodies"]],
                         extra={"friction_model": "coulomb"})
 X = np.array([[b[:3] for b in f["bodies"]] for f in fr]); h = len(X) // 2
 mv = np.linalg.norm(X[h:] - X[h], axis=2).max(0) * 1e3
