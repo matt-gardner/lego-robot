@@ -323,7 +323,7 @@ fn solve_with(
         }
         let t_extra = prof.then(std::time::Instant::now);
         residual = extra(b);
-        if let Some(t) = t_extra { narrow_profile::add_time(narrow_profile::ROLLING, t.elapsed().as_secs_f64()); }
+        if let Some(t) = t_extra { narrow_profile::add_time(narrow_profile::ROLLING_SWEEP, t.elapsed().as_secs_f64()); }
         if skip_rows {
             for (i, (x, (v0, s0))) in b.iter().zip(&before).enumerate() {
                 if !bits_eq(&x.velocity, v0) || !bits_eq(&x.spin, s0) {
@@ -433,7 +433,7 @@ fn solve_with(
         stage::record(stage::Event::SweepEnd{max_update_squared:residual},||());
         let t_pub = prof.then(std::time::Instant::now);
         rolling::publish_loads(contacts, b);
-        if let Some(t) = t_pub { narrow_profile::add_time(narrow_profile::PROJECTION, t.elapsed().as_secs_f64()); }
+        if let Some(t) = t_pub { narrow_profile::add_time(narrow_profile::ROLLING_PUBLISH, t.elapsed().as_secs_f64()); }
         if residual <= tolerance * tolerance {
             break;
         }
