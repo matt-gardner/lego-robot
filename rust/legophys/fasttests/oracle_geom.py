@@ -17,7 +17,7 @@ import os
 
 import numpy as np
 
-TOL = 5e-6
+TOL = float(os.environ.get("FASTTESTS_GEOM_TOL", "5e-6"))  # /4 -> ~2x segments, /16 -> ~4x
 
 
 def _quat_rot(q):

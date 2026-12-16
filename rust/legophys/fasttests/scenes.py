@@ -775,6 +775,8 @@ AUTHORITY_OVERRIDES = {
     "c80_s674_3069bph_creep": "rapier-held (Rapier 0.028 mm)",
     "c80_s678_18671_creep": "rapier-held (Rapier 0.09 mm)",
     "c80_s671_925_cylinder_dropout": "rapier-held (Rapier 0.11 mm)",
+    "c80b4_s618_2422_creep": "Coulomb-PHYSICAL (oracle annulus faceting damps it: Rapier 0.009/0.006/0.29/0.60 mm at 52/100/196/392 segments; legophys 1.72)",
+    "c80b4_s637_3497_u9386_overlap": "report-only: end-state wedge, Rapier also keeps it at 1.63 mm (formation variant gates)",
     "b700_s713_3187_tube_flip_creep": "rapier-held (Rapier Coulomb 0.169 mm)",
     "v26_s536_2431pt6_tube_dropout_creep": "rapier-held (Rapier 0.03 mm)",
     "hard068_v22s225_1126pt0_formation": "GATE, invariant (overlap bound): wedge must not FORM (needs set_velocities)",
@@ -1506,6 +1508,32 @@ SCENES["c80b4_s618_2422_creep"] = (_v26_pile_scene(
     "check80 4b480c1 seed 618, tick 12000, SOLVER. Whole pile cold: 2422 moves 1.72 mm (pile median 0); Rapier "
     "Coulomb 0.009 mm. NOT projection: no-projection diag still 1.38 mm; ring-owns 1628ec4 1.72 mm. contact_scan "
     "spikes on 493/500 ticks but no dropout/flip flags."), ("solver", "rapier", "creep", "slow"))
+
+
+@scene("c80b4_s637_wedge_formation", ["overlap", "tube", "slow"])
+def _():
+    """GATE (formation). check80 4b480c1 seed 637: 3497 wedges 1.6 mm into u9386 at ~3.3 s. Whole pile cold from the
+    tick-1560 state (3.12 s; poses + velocities from a bit-identical 4b480c1 rerun), 300 ticks.
+    Gate: final 3497-u9386 overlap <= 0.1 mm. 4b480c1: 1.63 mm (worst 1.65); A cyl-cap-clip 649fed8: 0.000 (worst 0.45).
+    Needs set_velocities; otherwise SKIP."""
+    st = load_state(os.path.join(HERE, "states", "c80b4_s637_t1560.json"))
+    names = [b["name"] for b in st["bodies"]]
+    i, j = names.index("3497") + 1, names.index("u9386") + 1
+    sc = Scene()
+    for b in st["bodies"]:
+        p = b["pose_xyz_wxyz"]
+        sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
+    w = sc.build()
+    if not hasattr(w, "set_velocities"):
+        return {"passed": False, "skipped": True, "metric": float("nan"), "limit": 0.1, "unit": "SKIP",
+                "details": {"note": "needs World.set_velocities"}}
+    w.set_velocities([b["vel"] for b in st["bodies"]])
+    worst = 0.0
+    for _k in range(300):
+        w.step(1)
+        worst = max([worst] + [-g for a, c, g in w.current_contacts() if {a, c} == {i, j}])
+    o = max([-g for a, c, g in w.current_contacts() if {a, c} == {i, j}] + [0.0]) * 1e3
+    return result(o <= 0.1, o, 0.1, "mm final 3497-u9386 overlap after 300 ticks (whole pile)", worst_mm=worst * 1e3)
 
 
 @scene("c80b4_s637_3497_u9386_overlap", ["overlap", "tube", "slow"])
