@@ -929,6 +929,76 @@ for _s in ("q0", "approach", "descend"):
 AUTHORITY_SERVO = "mujoco-held (MJCF actuator semantics; MuJoCo is a trusted servo/arm-dynamics oracle)"
 
 
+def _pinch_scene(interference_m, use_static):
+    def fn():
+        """(doc set below)"""
+        plate_h = (0.002, 0.008, 0.008)          # 4 x 16 x 16 mm ABS plate, 1.08 g
+        wall_h = (0.005, 0.02, 0.02)
+        cz = TABLE_Z + 0.02
+        xw = plate_h[0] + wall_h[0] - interference_m
+        sc = Scene()
+        sc.add(box("pinch_plate", list(plate_h)), [0.0, 0.0, cz])
+        w = sc.build()
+        mode = "static"
+        if use_static:
+            if not hasattr(w, "add_static_box"):
+                return {"passed": False, "skipped": True, "metric": float("nan"), "limit": 0.05, "unit": "SKIP",
+                        "details": {"note": "needs World.add_static_box"}}
+            for s in (1, -1):
+                w.add_static_box([s * xw, 0.0, cz], list(wall_h), [1.0, 0, 0, 0])
+        else:
+            mode = "frozen (1000x-dense walls on the table)"
+            sc = Scene()
+            sc.add(box("pinch_plate", list(plate_h)), [0.0, 0.0, cz])
+            for s in (1, -1):
+                sc.add(box("pinch_wall", list(wall_h), density=ABS_DENSITY_ * 1000), [s * xw, 0.0, cz])
+            w = sc.build()
+        z0 = float(w.poses()[0][2])
+        worst, ov = 0.0, 0.0
+        for _k in range(20):
+            w.step(50)
+            worst = max(worst, abs(float(w.poses()[0][2]) - z0))
+            ov = max(ov, max_overlap(w))
+        drop = worst * 1e3
+        return result(drop <= 0.05 and ov * 1e3 <= 0.1, drop, 0.05, "mm max plate drop in 2 s (pinch must hold)",
+                      max_overlap_mm=ov * 1e3, walls=mode, interference_mm=interference_m * 1e3,
+                      plate_mass_g=float(w.body_mass_properties()[0]["mass_kg"]) * 1e3)
+    return fn
+
+
+for _i, _tag in ((1e-5, "10um"), (5e-5, "50um")):
+    for _st in (True, False):
+        _nm = f"pinch_hold_plate_{_tag}_{'static' if _st else 'frozen'}"
+        _f = _pinch_scene(_i, _st)
+        _f.__doc__ = (f"ANALYTIC pinch hold (robustness helper's s1_pinch_hold_probe, squeeze-ratchet 9be0ed6, as a "
+                      f"world scene). A 1.08 g plate (4 x 16 x 16 mm) is pinched between two "
+                      f"{'static boxes (add_static_box)' if _st else 'frozen walls (1000x-dense boxes on the table)'} "
+                      f"with {_i * 1e3:.2f} mm interference per side, 20 mm above the table, no other support. Any "
+                      f"squeeze N >= m g / (2 mu) holds it; the interference must keep one (bounded warm carry), so "
+                      f"the plate must not slide. Gate: drop <= 0.05 mm in 2 s and overlap <= 0.1 mm. Rapier "
+                      f"(fixed walls, Simplified and Coulomb) holds: drop 0.0001 / 0.0006 mm at 10 / 50 um, falls 12 mm "
+                      f"at 0 um. Legophys 0.6.9 / af166cc / static-box: falls 12 mm onto the table (FAIL).")
+        SCENES[_nm] = (_f, ("pinch", "analytic", "rapier", "static_box" if _st else "frozen"))
+
+
+@scene("pinch_zero_interference_plate_falls", ["pinch", "analytic", "control"])
+def _():
+    """CONTROL for pinch_hold_*: same plate and frozen walls with ZERO interference (touching, no squeeze): no
+    normal force, so friction cannot hold it and it must fall to the table (drop >= 11 mm in 2 s; 12 mm = table).
+    Rapier: 12.0 mm. Guards against a 'fix' that holds by sticking rather than by squeeze + friction."""
+    plate_h, wall_h = (0.002, 0.008, 0.008), (0.005, 0.02, 0.02)
+    cz = TABLE_Z + 0.02
+    sc = Scene()
+    sc.add(box("pinch_plate", list(plate_h)), [0.0, 0.0, cz])
+    for s in (1, -1):
+        sc.add(box("pinch_wall", list(wall_h), density=ABS_DENSITY_ * 1000), [s * (plate_h[0] + wall_h[0] + 5e-6), 0.0, cz])
+    w = sc.build()
+    z0 = float(w.poses()[0][2])
+    w.step(1000)
+    drop = (z0 - float(w.poses()[0][2])) * 1e3
+    return result(drop >= 11.0, drop, 11.0, "mm plate drop in 2 s (must fall: no squeeze)")
+
+
 # ---------------------------------------------------------------- oracle authority
 # What each verdict rests on:
 #   analytic       closed-form physics / statics / exact LP
