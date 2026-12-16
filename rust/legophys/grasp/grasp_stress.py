@@ -45,12 +45,31 @@ def run(a):
     props = legophys.World.from_catalog_part(text, xyz=[0, 0, 1], wxyz=[1, 0, 0, 0]).body_mass_properties()[0]
     lo, hi = (np.asarray(v) for v in props["collision_bounds_m"])
     rep["mass_kg"], rep["bounds_m"] = props["mass_kg"], props["collision_bounds_m"]
-    target = w.add_catalog_part(text, [a.xy[0], a.xy[1], TABLE_Z - lo[2] + 1e-5], yaw_q(a.yaw_deg)) - 1
+    corners = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
+
+    def rotm(q):
+        w_, x, y, z = q
+        return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - w_ * z), 2 * (x * z + w_ * y)],
+                         [2 * (x * y + w_ * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w_ * x)],
+                         [2 * (x * z - w_ * y), 2 * (y * z + w_ * x), 1 - 2 * (x * x + y * y)]])
+    h = math.radians(a.tilt_deg) / 2
+    q_spawn = grasp_slip._qmul(tuple(yaw_q(a.yaw_deg)), (math.cos(h), math.sin(h), 0., 0.))
+    zmin = float((corners @ rotm(q_spawn).T)[:, 2].min())
+    target = w.add_catalog_part(text, [a.xy[0], a.xy[1], TABLE_Z - zmin + 1e-5 + a.spawn_lift_mm * 1e-3], list(q_spawn)) - 1
+    support = None
+    if a.stack:
+        sx, sy = a.xy[0], a.xy[1] + a.transport_mm * 1e-3
+        support = w.add_catalog_part(text, [sx, sy, TABLE_Z - lo[2] + 1e-5], yaw_q(a.yaw_deg)) - 1
     q0 = np.asarray(w.joints())
     w.control(q0.tolist())
-    w.step(round(0.5 / w.dt))
-    p = np.asarray(w.poses()[target][:3])
-    top = p[2] + hi[2]
+    w.step(round(a.settle_s / w.dt))
+    pose_t = np.asarray(w.poses()[target])
+    wc = corners @ rotm(pose_t[3:]).T + pose_t[:3]
+    rep["target_settled"] = {"xyz_m": pose_t[:3].tolist(), "wxyz": pose_t[3:].tolist(),
+                             "world_aabb_m": [wc.min(0).tolist(), wc.max(0).tolist()]}
+    p = np.r_[(wc.min(0) + wc.max(0))[:2] / 2, pose_t[2]]
+    top = float(wc.max(0)[2])
+    wlo, whi = wc.min(0) - np.r_[p[:2], 0], wc.max(0) - np.r_[p[:2], 0]
     opened = lim[5, 0] + .55 * (lim[5, 1] - lim[5, 0])
 
     def ik(pos, heading, seed):
@@ -61,7 +80,7 @@ def run(a):
         # Fixed jaw tip spheres reach gripper x = -0.00735 from the grasp site: shift the site so the
         # open fixed jaw clears the brick's -x face by --clearance.
         gx = np.array([math.cos(heading), math.sin(heading), 0.])
-        half = float(np.abs(gx[:2]) @ np.maximum(np.abs(lo[:2]), np.abs(hi[:2])))
+        half = float(np.abs(gx[:2]) @ np.maximum(np.abs(wlo[:2]), np.abs(whi[:2])))
         contact = np.r_[p[:2] - gx[:2] * (half + a.clearance - 0.00735), top + .0024 + a.grip_dz]
         at, e2 = ik(contact, heading, q0)
         seed = q0 if at is None else np.r_[at, q0[5]]
@@ -136,10 +155,10 @@ def run(a):
     except Exception as e:
         rep["jaw_loads_after_lift"] = repr(e)[:160]
     go(np.r_[lift, a.close], a.hold_s, "hold")
-    if a.transport_mm > 0:
+    if a.transport_mm != 0:
         dst = contact + [0., a.transport_mm * 1e-3, a.lift_dz]
         src = contact + [0., 0., a.lift_dz]
-        n = max(1, int(a.transport_mm / 5))
+        n = max(1, int(abs(a.transport_mm) / 5))
         seed_t, qs = np.r_[lift, a.close], []
         for k in range(1, n + 1):
             q, ep, er, ok = robot.ik(w, "grasp", (src + (dst - src) * k / n).tolist(), heading, seed=list(seed_t))
@@ -152,7 +171,8 @@ def run(a):
         for q in qs:
             go(q, seg, "transport")
         go(qs[-1] if qs else np.r_[lift, a.close], 0.5, "transport_settle")
-        down, *_ = robot.ik(w, "grasp", (dst - [0, 0, a.lift_dz]).tolist(), heading, seed=list(seed_t))
+        place_dz = -lo[2] + a.place_extra_mm * 1e-3 if a.stack else 0.
+        down, *_ = robot.ik(w, "grasp", (dst - [0, 0, a.lift_dz - place_dz]).tolist(), heading, seed=list(seed_t))
         go(np.r_[down[:5], a.close], 1.5, "place")
         go(np.r_[down[:5], opened], 1.0, "release")
         up, *_ = robot.ik(w, "grasp", dst.tolist(), heading, seed=list(np.r_[down[:5], opened]))
@@ -164,6 +184,17 @@ def run(a):
         rep["place"] = {"xy_error_mm": float(np.linalg.norm(fp[:2] - want) * 1e3), "z_mm": float(fp[2] * 1e3),
                         "tilt_deg": math.degrees(math.acos(max(-1., min(1., zax[2])))),
                         "speed_after_m_s": float(np.linalg.norm(w.velocities()[target][:3]))}
+        if support is not None:
+            sp_ = np.asarray(w.poses()[support])
+            rel_s = grasp_slip._inv_mul(grasp_slip._pose(sp_), grasp_slip._pose(fp))
+            rep["stack"] = {"rel_xyz_mm": [x * 1e3 for x in rel_s[0]], "expected_rel_z_mm": -lo[2] * 1e3,
+                            "seat_z_error_mm": (rel_s[0][2] + lo[2]) * 1e3,
+                            "xy_offset_mm": math.hypot(rel_s[0][0], rel_s[0][1]) * 1e3,
+                            "rel_tilt_deg": math.degrees(2 * math.acos(min(1., math.sqrt(rel_s[1][0] ** 2 + rel_s[1][3] ** 2)))),
+                            "support_drift_mm": float(np.linalg.norm(sp_[:3] - np.array([a.xy[0], a.xy[1] + a.transport_mm * 1e-3, sp_[2]])) * 1e3)}
+            # release stability: 2 s more, top must not move
+            f0 = np.asarray(w.poses()[target][:3]); w.step(round(2. / w.dt))
+            rep["stack"]["post_release_2s_drift_mm"] = float(np.linalg.norm(np.asarray(w.poses()[target][:3]) - f0) * 1e3)
     slip = grasp_slip.grasp_slip_m(times, link4, body, anchor_time_s=anchor)
     held, hold0, curve, lift_vec, h0 = None, None, [], [], None
     for t, f, b, ph in zip(times, link4, body, phase):
@@ -197,6 +228,11 @@ if __name__ == "__main__":
     ap.add_argument("--close", type=float, default=-0.17453)
     ap.add_argument("--grip-dz", type=float, default=0.0)
     ap.add_argument("--lift-dz", type=float, default=0.06)
+    ap.add_argument("--tilt-deg", type=float, default=0.)
+    ap.add_argument("--spawn-lift-mm", type=float, default=0.)
+    ap.add_argument("--settle-s", type=float, default=0.5)
+    ap.add_argument("--stack", action="store_true", help="place onto a second identical part at the transport destination")
+    ap.add_argument("--place-extra-mm", type=float, default=0.)
     ap.add_argument("--transport-mm", type=float, default=0.)
     ap.add_argument("--transport-speed-mm-s", type=float, default=300.)
     ap.add_argument("--lift-s", type=float, default=0.)

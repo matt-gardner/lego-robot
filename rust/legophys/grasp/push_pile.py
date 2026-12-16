@@ -77,6 +77,8 @@ def main():
     if WATCH:
         WATCH[2] = int(WATCH[2])
     watch_log = []
+    EXPORT = [float(x) for x in os.environ.get("PUSH_EXPORT", "").split(",") if x]
+    exports = []
     ledger_on = bool(WATCH) and os.environ.get("PUSH_LEDGER") == "1"
     if ledger_on:
         w.configure_impulse_ledger(True)
@@ -90,6 +92,15 @@ def main():
             v = np.asarray(w.velocities())[ids, :3]
             sp = np.linalg.norm(v, axis=1)
             hist.append((w.time, sp, [list(c) for c in w.current_arm_contacts()]))
+            for te in EXPORT:
+                if abs(w.time - te) < w.dt / 2:
+                    PP, VV = np.asarray(w.poses()), np.asarray(w.velocities())
+                    exports.append({"t": w.time, "schema": "pile-state-v1 (fasttests load_state compatible bodies)",
+                                    "note": "pile-only export from push_pile (arm removed); velocities = World.velocities() rows",
+                                    "bodies": [{"id": i + 1, "name": prow["part_id"], "manifest_path": str(pieces / f"{prow['part_id']}.json"),
+                                                "pose_xyz_wxyz": PP[i].tolist(), "vel": VV[i].tolist()}
+                                               for i, prow in zip(ids, pile["plan"])],
+                                    "arm_poses": w.arm_poses(), "arm_contacts": [list(c) for c in w.current_arm_contacts()]})
             if WATCH and WATCH[0] <= w.time <= WATCH[1]:
                 b = WATCH[2]
                 led = (w.impulse_ledger(b).get("last_native_interval") or {}) if ledger_on else {}
@@ -126,6 +137,8 @@ def main():
     print(json.dumps(rep, indent=1))
     if a.out:
         Path(a.out).write_text(json.dumps(rep, indent=1))
+    for e in exports:
+        Path(f"{a.out or 'push'}.state_t{e['t']:.4f}.json").write_text(json.dumps(e, indent=1))
 
 
 if __name__ == "__main__":
