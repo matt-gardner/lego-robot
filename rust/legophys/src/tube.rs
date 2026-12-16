@@ -163,6 +163,9 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
                 if let Some(c)=other.as_cuboid() {
                     let extra=t.ring_edge(pose,c.half_extents,margin,&contacts[0]);
                     contacts.extend(extra);
+                } else if let Some(h)=other.as_convex_polyhedron().filter(|_|std::env::var_os("LEGOPHYS_NO_RING_EDGE_HULL").is_none()) {
+                    let extra=t.ring_edge_hull(pose,h,margin,&contacts[0]);
+                    contacts.extend(extra);
                 }
             }
         }
@@ -554,9 +557,6 @@ impl Tube {
     /// `prediction`, >= 1 mm from `best` and each other. The end points move
     /// continuously with the pose, so they do not flicker like azimuth samples.
     pub fn ring_edge(&self, pose: &Isometry3<f32>, half: Vector3<f32>, prediction: f32, best: &Contact) -> Vec<Contact> {
-        let s = best.normal1.y.signum();
-        let h = self.outer.half_height;
-        let (r, bore) = (self.outer.radius, self.bore as f32);
         let q = best.point2;
         let mut edge = None;
         for i in 0..3 {
@@ -577,6 +577,44 @@ impl Tube {
             }
         }
         let Some((a, b)) = edge else { return Vec::new() };
+        self.edge_line_witnesses(pose, a, b, prediction, best)
+    }
+
+    /// `ring_edge` for a convex hull: the hull edge through `best.point2`
+    /// (the deepest witness, so the edge is the hull's support feature along
+    /// the tube axis) is clipped against the annulus exactly as for a box
+    /// edge. Runs only after `ring_hull` found no end-on face.
+    pub fn ring_edge_hull(
+        &self,
+        pose: &Isometry3<f32>,
+        hull: &rapier3d::parry::shape::ConvexPolyhedron,
+        prediction: f32,
+        best: &Contact,
+    ) -> Vec<Contact> {
+        let q = best.point2;
+        let pts = hull.points();
+        let edge = hull
+            .edges()
+            .iter()
+            .map(|e| (pts[e.vertices.x as usize], pts[e.vertices.y as usize]))
+            .map(|(a, b)| {
+                let d = b - a;
+                let t = ((q - a).dot(&d) / d.norm_squared().max(1e-12)).clamp(0., 1.);
+                ((a + d * t - q).norm(), a, b)
+            })
+            .filter(|(off, _, _)| *off < 0.05)
+            .min_by(|x, y| x.0.total_cmp(&y.0));
+        let Some((_, a, b)) = edge else { return Vec::new() };
+        self.edge_line_witnesses(pose, a, b, prediction, best)
+    }
+
+    /// Exact witnesses of a straight support edge `a`-`b` (other-leaf frame)
+    /// lying within END_ON of a flat tube end: the end points of the edge's
+    /// segments over the annulus, within the prediction band.
+    fn edge_line_witnesses(&self, pose: &Isometry3<f32>, a: Point3<f32>, b: Point3<f32>, prediction: f32, best: &Contact) -> Vec<Contact> {
+        let s = best.normal1.y.signum();
+        let h = self.outer.half_height;
+        let (r, bore) = (self.outer.radius, self.bore as f32);
         let (pa, pb) = (pose * a, pose * b);
         let d = pb - pa;
         if d.y.abs() > (1. - END_ON * END_ON).sqrt() * d.norm() {
@@ -1278,6 +1316,34 @@ fn flat_tube_end_on_box_edge_off_switch() {
 }
 
 #[test]
+fn flat_tube_end_on_hull_edge_gets_line_witnesses() {
+    // Same geometry as flat_tube_end_on_box_edge_gets_line_witnesses, but the
+    // plate is a convex hull (catalog parts are mostly hulls): before
+    // ring_edge_hull the pair kept tilted_line's single pivot witness.
+    let tube = Tube { outer: Cylinder::new(0.6, 8.05), bore: 6.9_f32 as f64 };
+    let half = Vector3::new(31.2f32, 0.8, 4.);
+    let mut v = Vec::new();
+    for x in [-1f32, 1.] { for y in [-1f32, 1.] { for z in [-1f32, 1.] { v.push(Point3::new(x * half.x, y * half.y, z * half.z)); } } }
+    let shape = SharedShape::convex_hull(&v).unwrap();
+    let rot = rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::x() * (-23f32).to_radians());
+    let top = rot * Vector3::new(0., half.y, half.z);
+    let depth = 0.05;
+    let pose = Isometry3::from_parts(
+        rapier3d::na::Translation3::new(0., -0.6 + depth - top.y, -top.z), rot);
+    let c = tube_contacts(&tube, &shape, None, &[], &[], &pose, 0.02);
+    let xs: Vec<f32> = c.iter().map(|k| k.point1.x).collect();
+    assert!(c.len() >= 3, "line contact needs several witnesses: {xs:?}");
+    assert!(xs.iter().any(|&x| x > 6.8) && xs.iter().any(|&x| x < -6.8), "both sides of the bore: {xs:?}");
+    for k in &c {
+        assert!((k.dist + depth).abs() < 1e-3, "depth {}", k.dist);
+        assert!(k.normal1.y < -0.999);
+        let r = k.point1.x.hypot(k.point1.z);
+        assert!(r <= 8.05 + 1e-3 && r >= 6.9 - 1e-3, "witness off the annulus: r {r}");
+        assert!((pose * k.point2 - k.point1 - *k.normal1 * k.dist).norm() < 1e-3);
+    }
+}
+
+#[test]
 fn ridge_across_tube_end_touches_annulus_on_both_sides() {
     // pile_s426_b39 class: a convex hull edge crosses a tube's END annulus.
     // The edge passes over the empty bore, so the annulus is touched in two
@@ -1292,13 +1358,11 @@ fn ridge_across_tube_end_touches_annulus_on_both_sides() {
     // ridge 5 um into the end face (tube frame: end at +0.8)
     let pose = Isometry3::translation(0., 0.8 - 0.005, 0.);
     let c = tube_contacts(&tube, &ridge, None, &[], &[], &pose, margin);
-    // Flat-parallel end: tube_contacts deliberately keeps ONE witness (extra
-    // flat-end witnesses destabilised pile_s14_b20 under PGS).
-    assert_eq!(c.len(), 1, "flat end keeps a single witness");
-    // tilted_extra itself finds the disjoint region across the bore.
-    let mut c2 = c.clone();
-    let support = ridge.as_support_map().unwrap();
-    c2.extend(tube.tilted_extra(&pose, support, margin, &c[0]));
+    // Flat-parallel end on a hull ridge: ring_edge_hull adds the ridge's exact
+    // segment end points over the annulus (no azimuth samples, which
+    // destabilised pile_s14_b20 under PGS; that scene guards this).
+    assert!(c.len() >= 2, "flat end on a ridge gets the ridge's line witnesses: {}", c.len());
+    let c2 = c.clone();
     let c = c2;
     let xs: Vec<f32> = c.iter().map(|k| k.point1.x).collect();
     assert!(xs.iter().any(|&x| x > 2.3) && xs.iter().any(|&x| x < -2.3), "need both sides of the bore: {xs:?}");
