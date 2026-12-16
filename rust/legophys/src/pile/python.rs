@@ -15,6 +15,8 @@ pub(crate) mod target52;
 
 /// First reported id of a static box (ids are STATIC_ID_BASE + k, never body ids).
 pub(crate) const STATIC_ID_BASE: usize = 1_000_000;
+/// Snapshot trailer carrying static boxes (present only when there are any).
+const STATICS_TRAILER: &[u8] = b"LPSTATICS\x01";
 /// Benchmark table: fixed cuboid, half extents (mm), centre (mm, world).
 const TABLE_HALF_MM: [f32; 3] = [400., 400., 10.];
 const TABLE_CENTER_MM: [f64; 3] = [0., 0., -13.];
@@ -54,7 +56,10 @@ struct World {
     settlement: crate::settlement::Monitor,
     /// Fixed cuboids appended to the table compound (World.add_static_box).
     /// Empty: the table is the plain benchmark cuboid, exactly as before.
-    #[serde(default)]
+    /// Not part of the bincode body (so snapshots without statics stay
+    /// byte-identical and old fixtures still load); save() appends them as a
+    /// trailer only when present.
+    #[serde(skip)]
     statics: Vec<StaticBox>,
     #[serde(skip)]
     impulse_observer: crate::impulse_ledger::Observer,
@@ -1037,6 +1042,10 @@ impl World {
         let data = bincode::serialize(self).map_err(|e| PyValueError::new_err(e.to_string()))?;
         let mut framed = b"LEGOPHYS\x00\x06".to_vec();
         framed.extend(data);
+        if !self.statics.is_empty() {
+            framed.extend_from_slice(STATICS_TRAILER);
+            framed.extend(bincode::serialize(&self.statics).map_err(|e| PyValueError::new_err(e.to_string()))?);
+        }
         Ok(PyBytes::new(py, &framed))
     }
     /// Restore a trusted same-build snapshot in place, including tick and controls.
@@ -1055,8 +1064,14 @@ impl World {
         let data = data.strip_prefix(b"LEGOPHYS\x00\x06").ok_or_else(|| {
             PyValueError::new_err("unsupported snapshot format (requires legophys 0.6 same exact native build)")
         })?;
+        let mut cursor = std::io::Cursor::new(data);
         let mut world: Self =
-            bincode::deserialize(data).map_err(|e| PyValueError::new_err(e.to_string()))?;
+            bincode::deserialize_from(&mut cursor).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let rest = &data[cursor.position() as usize..];
+        if !rest.is_empty() {
+            let trailer = rest.strip_prefix(STATICS_TRAILER).ok_or_else(|| PyValueError::new_err("trailing bytes after snapshot"))?;
+            world.statics = bincode::deserialize(trailer).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        }
         crate::collision::validate(&world.shape, &world.annuli).map_err(PyValueError::new_err)?;
         for part in &world.parts {
             crate::collision::validate(&part.shape, &part.annuli).map_err(PyValueError::new_err)?;
