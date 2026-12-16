@@ -268,6 +268,9 @@ pub(crate) fn refine(
                 .position(|v| (v.local_p1 - c.point1).norm_squared() < 0.01)
             {
                 p.data = old.swap_remove(i).data;
+                if std::env::var_os("LEGOPHYS_DIAG_TUBE_COLD").is_some() {
+                    p.data = Default::default();
+                }
             }
             if !m.points.is_empty() && m.local_n1.dot(&c.normal1) < 0.99999 {
                 let mut row = m.clone();
@@ -499,6 +502,9 @@ impl Tube {
                 let gap = nf.dot(&(q - v0));
                 let foot = q - nf * gap;
                 if gap <= margin && (hull.project_local_point(&foot, false).point - foot).norm() < 1e-4 {
+                    if std::env::var_os("LEGOPHYS_DIAG_RING_HULL_LOG").is_some() {
+                        eprintln!("RINGHULL cos {:.6} face {} nf {:?} height {:.4} gap {:.5} r {}", c.abs(), fi, nf.as_slice(), height(fi), gap, radius);
+                    }
                     points.push(Contact::new(p, foot, n1, rapier3d::na::Unit::new_unchecked(nf), gap));
                     break;
                 }
