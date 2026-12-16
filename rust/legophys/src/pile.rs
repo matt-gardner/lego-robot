@@ -449,6 +449,12 @@ mod checks {
         assert!(!cc1_missed(&aabbs, &[0., 1.1, 0.02], &[0., 3.0, 0.02]));
         // slower than predicted never fires.
         assert!(!cc1_missed(&aabbs, &[0., 3.0, 0.02], &[0., 1.2, 0.02]));
+        // per-body flags, exact distance veto: the box reaches the neighbour
+        // but the shapes' true distance is beyond the post-solve bands.
+        let pre = [0., 0.02, 0.02];
+        let post = [0., 1.2, 0.02];
+        assert_eq!(cc1_missed_bodies(&aabbs, &pre, &post, |_, _, _, _| true), vec![false, true, false]);
+        assert_eq!(cc1_missed_bodies(&aabbs, &pre, &post, |_, _, _, _| false), vec![false, false, false]);
     }
     #[test]
     fn ring_and_seated_hold() {
@@ -1605,18 +1611,56 @@ thread_local! {
 /// its rows were built with (`pre`) now reach, with its post-solve swept box,
 /// a neighbour its pre-solve box did not reach? Index 0 is the static world.
 pub(crate) fn cc1_missed(aabbs: &[rapier3d::parry::bounding_volume::Aabb], pre: &[f32], post: &[f32]) -> bool {
+    cc1_missed_new(aabbs, pre, post, |_, _| false)
+}
+
+/// As `cc1_missed`, but a neighbour the body already has a pair (rows) with
+/// (`known(i, j)`, i < j) is not a miss.
+pub(crate) fn cc1_missed_new(
+    aabbs: &[rapier3d::parry::bounding_volume::Aabb],
+    pre: &[f32],
+    post: &[f32],
+    known: impl Fn(usize, usize) -> bool,
+) -> bool {
     use rapier3d::parry::bounding_volume::BoundingVolume;
     let loose = |i: usize, s: f32| if s > 0.02 { aabbs[i].loosened(s) } else { aabbs[i].loosened(0.01) };
     (1..aabbs.len()).filter(|&i| post[i] > pre[i]).any(|i| {
         let a1 = loose(i, post[i]);
         let a0 = loose(i, pre[i]);
         (0..aabbs.len()).any(|j| {
-            j != i && {
+            j != i && !known(i.min(j), i.max(j)) && {
                 let (p, q) = if j == 0 { (0., 0.) } else { (pre[j], pre[j].max(post[j])) };
                 a1.intersects(&loose(j, q)) && !a0.intersects(&loose(j, p))
             }
         })
     })
+}
+
+/// Bodies whose post-solve swept box reaches a neighbour the pre-solve box
+/// did not (the movers of a CC1 miss; the static world is never flagged).
+pub(crate) fn cc1_missed_bodies(
+    aabbs: &[rapier3d::parry::bounding_volume::Aabb],
+    pre: &[f32],
+    post: &[f32],
+    exact: impl Fn(usize, usize, f32, f32) -> bool,
+) -> Vec<bool> {
+    use rapier3d::parry::bounding_volume::BoundingVolume;
+    let loose = |i: usize, s: f32| if s > 0.02 { aabbs[i].loosened(s) } else { aabbs[i].loosened(0.01) };
+    (0..aabbs.len())
+        .map(|i| {
+            i > 0 && post[i] > pre[i] && {
+                let a1 = loose(i, post[i]);
+                let a0 = loose(i, pre[i]);
+                (0..aabbs.len()).any(|j| {
+                    j != i && {
+                        let (p, q) = if j == 0 { (0., 0.) } else { (pre[j], pre[j].max(post[j])) };
+                        a1.intersects(&loose(j, q)) && !a0.intersects(&loose(j, p))
+                            && exact(i, j, pre[i].max(0.02) + p.max(0.02), post[i] + q)
+                    }
+                })
+            }
+        })
+        .collect()
 }
 
 fn body_reach(geometry: &Geometry, pose: &Isometry3<f64>, i: usize) -> f64 {
@@ -1670,14 +1714,35 @@ pub(crate) fn advance_scene_cc1(
     // neighbour its pre-solve box (the one its rows were built from) did not.
     // Faster-than-predicted motion that stays among existing rows is covered.
     let aabbs: Vec<_> = (0..bodies.len()).map(|i| geometry.shape(i).compute_aabb(&p0[i].cast::<f32>())).collect();
-    if !cc1_missed(&aabbs, &pre, &post) {
+    let exact_on = !crate::env_flag!("LEGOPHYS_CC1_AABB_ONLY");
+    let exact = |i: usize, j: usize, pre_sum: f32, post_sum: f32| {
+        !exact_on || {
+            let (ti, tj) = (p0[i].cast::<f32>(), p0[j].cast::<f32>());
+            rapier3d::parry::query::distance(&ti, geometry.shape(i).as_ref(), &tj, geometry.shape(j).as_ref())
+                .map_or(true, |d| d <= post_sum && d > pre_sum)
+        }
+    };
+    let flags = cc1_missed_bodies(&aabbs, &pre, &post, exact);
+    if !flags.iter().any(|&f| f) {
         return depth;
     }
     if crate::env_flag_usize("LEGOPHYS_DIAG_CC1").is_some() {
         let worst = (1..bodies.len()).max_by(|&x, &y| (post[x] - pre[x]).total_cmp(&(post[y] - pre[y]))).unwrap();
         eprintln!("CC1 redo: body {worst} band {:.3} -> {:.3} mm v0 {:.1} w0 {:.1} v1 {:.1} w1 {:.1}", pre[worst], post[worst], b0[worst].0.norm(), b0[worst].1.norm(), bodies[worst].velocity.norm(), bodies[worst].spin.norm());
     }
-    let hint: Vec<(f32, V)> = (0..bodies.len()).map(|i| (post[i].max(0.), bodies[i].spin)).collect();
+    let null_hint = crate::env_flag!("LEGOPHYS_CC1_NULL_HINT");
+    let band_only = crate::env_flag!("LEGOPHYS_CC1_BAND_ONLY");
+    let spin_only = crate::env_flag!("LEGOPHYS_CC1_SPIN_ONLY");
+    let flags = if crate::env_flag!("LEGOPHYS_CC1_ALL_BODIES") { vec![true; bodies.len()] } else { flags };
+    let hint: Vec<(f32, V)> = (0..bodies.len())
+        .map(|i| {
+            if null_hint {
+                (0., b0[i].1)
+            } else {
+                (if spin_only || !flags[i] { 0. } else { post[i].max(0.) }, if band_only { b0[i].1 } else { bodies[i].spin })
+            }
+        })
+        .collect();
     poses.copy_from_slice(&p0);
     for (b, (v, w)) in bodies.iter_mut().zip(&b0) {
         b.velocity = *v;
