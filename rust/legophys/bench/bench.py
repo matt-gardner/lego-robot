@@ -18,7 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 FT = os.path.join(REPO, "rust", "legophys", "fasttests")
 LIST = "/mnt/dockyard/lego-robot-data/outputs/rust-catalog-v2/pile-eligible-277/list-v22.json"
-SCEN = ["gen30", "gen80", "gen150", "rest88", "rest150", "arm"]
+SCEN = ["gen30", "gen80", "gen150", "rest88", "rest150", "arm", "armpush"]
 
 
 def h(*arrs):
@@ -85,6 +85,39 @@ def child(name, out):
         hh, w = scenes.arm_trace(True)
         wall = time.perf_counter() - t0
         res.update(wall_s=wall, ticks=808, ms_per_tick=wall / 808 * 1e3, hash=hh)
+    elif name == "armpush":
+        # SO-101 robot file + 30-part catalog pile (piles-rust-v4 pile_0001); closed gripper sweeps 8 mm above the
+        # table at 20 mm/s through the pile centre (IK waypoints every 5 mm). Timed: the push only.
+        import math
+        from pathlib import Path
+        from legophys import robot_file
+        pdir = Path("/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v4-064f3f2/pile_0001")
+        pile = json.loads((pdir / "pile.json").read_text())
+        w, robot = robot_file.load(os.environ.get("LEGOPHYS_BENCH_ROBOT", os.path.join(REPO, "rust/legophys/robot/so101.legophys-robot.json")))
+        for row, pose in list(zip(pile["plan"], pile["final_poses_xyzwxyz"]))[:30]:
+            w.add_catalog_part((pdir.parent / "pieces" / f"{row['part_id']}.json").read_text(),
+                               (np.asarray(pose[:3]) + [.23, .01, 0.]).tolist(), pose[3:])
+        q0 = np.asarray(w.joints()); w.control(q0.tolist()); w.step(round(.5 / w.dt))
+        P = np.asarray(w.poses())[:, :3]; c = P.mean(0)
+        half = float(np.abs(P[:, :2] - c[:2]).max()) + .03
+        radial = math.atan2(c[1], c[0]); perp = np.array([-math.sin(radial), math.cos(radial), 0.])
+        start, end = c + perp * half, c - perp * half
+        start[2] = end[2] = -.003 + .008 + .0024
+        closed = w.arm_limits()[5][0]; seed = np.r_[q0[:5], closed]; path = []
+        n = int(np.linalg.norm(end - start) / .005)
+        for k in range(n + 1):
+            q, _, _, ok = robot.ik(w, "grasp", (start + (end - start) * k / n).tolist(), radial + math.pi / 2, seed=list(seed))
+            seed = np.r_[q[:5], closed]; path.append(seed.copy())
+        w.control(list(map(float, path[0]))); w.step(round(1. / w.dt))
+        seg = round(.005 / .02 / w.dt)
+        rec, t = [], 0.
+        for q in path[1:]:
+            w.control(list(map(float, q)))
+            t0 = time.perf_counter(); w.step(seg); t += time.perf_counter() - t0
+            rec.append(np.r_[np.asarray(w.poses(), np.float64).ravel(), np.asarray(w.arm_poses(), np.float64).ravel()])
+        ticks = seg * (len(path) - 1)
+        res.update(wall_s=t, ticks=ticks, ms_per_tick=t / ticks * 1e3, bodies=len(P),
+                   contacts_end=len(w.current_contacts()), hash=h(np.stack(rec), np.asarray(w.velocities(), np.float64)))
     if os.environ.get("LEGOPHYS_PROFILE_NARROW") == "1":
         res["profile"] = w.narrow_profile()
     return res
