@@ -1443,7 +1443,9 @@ mod squeeze_tests {
 /// overrides (1 = the 0.6.8 single-step path). Read once.
 fn spec_arm_a() -> bool {
     static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *F.get_or_init(|| std::env::var_os("LEGOPHYS_SPEC_ARM_A").is_some_and(|v| v != "0"))
+    // L1 is opt-in (LEGOPHYS_SPEC_ARM_B=1): B's own witness changed seated
+    // stud/tube slides and a wedge (B's gates); L2 (robust kn) fixes t194.
+    *F.get_or_init(|| std::env::var_os("LEGOPHYS_SPEC_ARM_B").is_none_or(|v| v == "0"))
 }
 
 fn table_fixed_prediction() -> bool {
