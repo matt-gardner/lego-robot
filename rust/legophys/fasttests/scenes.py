@@ -1317,7 +1317,7 @@ def _stack_place(fx_name, stop_on_contact=False):
                   place_correction_captured_mm=fx.get("place_correction_mm"))
 
 
-@scene("pile_pick_top_ramped", ["arm", "grasp", "pile", "analytic", "slow", "report_only"])
+@scene("pile_pick_top_ramped", ["arm", "grasp", "pile", "analytic", "slow", "report_only", "release"])
 def _():
     """RAMPED PILE PICK (perf/arm helper's arm_regression pile_pick_top with --lift-s 2, servo-main 131b676;
     captured fixture). 30 parts of piles-rust-v4-064f3f2/pile_0001 + offset (0.23, 0.01), settle 0.5 s; the
@@ -1330,7 +1330,7 @@ def _():
     w = legophys.World.from_compiled(fx["compiled"]["xml"], fx["compiled"]["description"])
     for p in fx["parts"]:
         w.add_catalog_part(json.dumps(p["manifest"]), p["xyz"], p["wxyz"])
-    tgt = 6
+    tgt = 7          # harness pile_target body_index 6 is 0-based in the pile; the capture added a 3003 first
     sch = fx["schedule"]
     i_close = next(i for i, (g, _t) in enumerate(sch) if g[5] < -0.17)
     anchor, slip, z_start = None, 0.0, None
