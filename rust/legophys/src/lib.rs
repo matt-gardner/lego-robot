@@ -101,28 +101,27 @@ fn deepest_contact_with_annuli(
     let mut deepest = 0.;
     for m in manifolds {
         let local = m.subshape_pos1.unwrap_or_default();
-        // A penetration can never exceed the overlap of the two leaves' bounding
-        // boxes along the normal. parry's polyhedron-cuboid SAT at exact touch can
-        // return the far side face of a large cuboid (SO-101 jaw hull on the
-        // 400 mm table: -616 mm on the y = -400 face while the jaw grazes the top),
-        // which the geometric repair turned into a 0.9 rad gripper jump.
+        // A cold point can never be deeper than the exact f64 SAT depth of its
+        // two leaves (cold_static, box vs box/hull). parry's polyhedron-cuboid SAT
+        // at exact touch can return the far side face of a large cuboid (SO-101
+        // jaw hull grazing the 400 mm table: -616 mm on the y = -400 face), which
+        // the arm geometric repair turned into a 0.9 rad gripper jump. Pairs that
+        // cold_static does not cover (round leaves) keep parry's points.
         let leaf = |s: &rapier3d::parry::shape::SharedShape, k: u32| {
             s.as_compound().map(|c| c.shapes()[k as usize].1.clone()).unwrap_or_else(|| s.clone())
         };
         let (l1, l2) = (leaf(first, m.subshape1), leaf(second, m.subshape2));
-        let rel12 = local.inv_mul(&(relative.cast::<f32>() * m.subshape_pos2.unwrap_or_default()));
-        let (a1, a2) = (l1.compute_local_aabb(), l2.compute_aabb(&rel12));
-        let overlap = a1.mins.sup(&a2.mins);
-        let span = a1.maxs.inf(&a2.maxs) - overlap.coords;
-        let bound = if span.iter().all(|x| *x >= 0.) {
-            m.local_n1.abs().dot(&span.coords)
-        } else {
-            -1.
+        let rel12 = local.cast::<f64>().inv_mul(&(relative * m.subshape_pos2.unwrap_or_default().cast::<f64>()));
+        let exact = cold_static::depth(&l2, &l1, &rel12.inverse()).or_else(|_| cold_static::depth(&l1, &l2, &rel12));
+        let bound = match exact {
+            Ok(Some(d)) => d,
+            Ok(None) => -1.,
+            Err(()) => f64::INFINITY,
         };
         for point in m.points {
-            if point.dist < 0. && -point.dist > bound + 1e-3 {
+            if point.dist < 0. && -f64::from(point.dist) > bound + 1e-3 {
                 if std::env::var_os("LEGOPHYS_DIAG_ARM_JUMP").is_some() {
-                    eprintln!("DEEPEST_REJECT sub ({}, {}) dist {} bound {}", m.subshape1, m.subshape2, point.dist, bound);
+                    eprintln!("DEEPEST_REJECT sub ({}, {}) dist {} exact {}", m.subshape1, m.subshape2, point.dist, bound);
                 }
                 continue;
             }

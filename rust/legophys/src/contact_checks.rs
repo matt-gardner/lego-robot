@@ -67,8 +67,10 @@ fn exact_cold_plate_fixture_has_constructive_micrometre_escape_not_30mm_depth() 
             .map(|p| (pose * (child.cast::<f64>() * p.cast::<f64>())).z)
             .fold(f64::INFINITY, f64::min);
     assert!(bound > 0. && bound < 0.005); // Millimetres: constructive <5um escape.
-    let old = deepest_contact(&table, &proxy, &pose).unwrap().0;
-    assert!(old > 30. && old < 31.); // Exact reproduction of the bad cold manifold.
+    // 0.6.12: the bad cold manifold (parry reported ~30.5 mm here) is now
+    // rejected against the exact SAT depth; any reported depth is the true one.
+    let old = deepest_contact(&table, &proxy, &pose).map(|c| c.0);
+    assert!(old.map_or(true, |d| d <= bound + 1e-3), "{old:?}");
     let measured = cold_static::depth(&table, &proxy, &pose).unwrap().unwrap();
     assert!((measured - bound).abs() < 1e-8);
     let escaped = Isometry3::translation(0., 0., bound + 0.0001) * pose;
@@ -102,5 +104,5 @@ fn exact_cold_plate_fixture_has_constructive_micrometre_escape_not_30mm_depth() 
         .unwrap()
         .0;
     assert!((source_depth - measured).abs() < 1e-6);
-    println!("old manifold={old} mm; SAT={measured} mm; constructive escape={bound} mm; source={source_depth} mm");
+    println!("old manifold={old:?} mm; SAT={measured} mm; constructive escape={bound} mm; source={source_depth} mm");
 }
