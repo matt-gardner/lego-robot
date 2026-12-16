@@ -780,7 +780,8 @@ AUTHORITY_OVERRIDES = {
     "b700_s713_3187_tube_flip_creep": "rapier-held (Rapier Coulomb 0.169 mm)",
     "c80b4_s606_3068bpz2_creep": "rapier-held (Rapier Coulomb 0.11 mm)",
     "b740_s758_u151_annular_dropout": "rapier-held (Rapier Coulomb 0.16 mm)",
-    "c80b4_s614_6565_creep": "rapier-held (Rapier Coulomb 0.598 mm)",
+    "c80b4_s614_6565_creep": "rapier-held ENSEMBLE (n=20 nudges; Rapier Coulomb single 0.598 mm, limit 1.196)",
+    "c80b4_s614_6565_creep_single": "report-only: single run is bimodal under sub-um nudges (use the ensemble gate)",
     "v26_s536_2431pt6_tube_dropout_creep": "rapier-held (Rapier 0.03 mm)",
     "hard068_v22s225_1126pt0_formation": "GATE, invariant (overlap bound): wedge must not FORM (needs set_velocities)",
     "hard068_v22s225_1126pt0_wedged": "report-only TARGET: depenetrate an existing 1.5 mm thin-rib wedge",
@@ -1502,7 +1503,40 @@ SCENES["b740_s758_u151_annular_dropout"] = (_v26_pile_scene(
     "second; Rapier Coulomb 0.16 mm (limit -> 0.32). contact_scan: load-bearing u151:annular_tube <-> 3009p01:cylinder "
     "drops out on 68/500 ticks (and vs 3067ap02); no-projection diag only partly fixes it (0.18 mm). -> A."),
     ("solver", "rapier", "creep", "tube", "slow"))
-SCENES["c80b4_s614_6565_creep"] = (_v26_pile_scene(
+def _s614_ensemble():
+    """ENSEMBLE GATE (coordinator decision). check80 4b480c1 seed 614 end state: 6565 (body 26) nudged by
+    x += k * 0.04 um, k = 0..19; whole pile cold, 6565 motion in the 2nd second per run. Fails if the median exceeds
+    the limit (1.196 mm = 2 x Rapier-Coulomb 0.598) OR more than 50% of runs exceed it. Single runs are bimodal
+    (~0.1-0.5 mm or 1.5-5.2 mm) on every build. n=20 reference: b72bea2 5/20 over, median 0.42; clip4-face
+    1a7675b 6/20, median 0.19 (Fisher p = 1.0). Rapier-Coulomb over the same nudges: see coulomb_ref / docs."""
+    st = load_state(os.path.join(HERE, "states", "c80b4_end_seed_00614.json"))
+    lim = 1.196
+    vals = []
+    for k in range(20):
+        sc = Scene()
+        for i, b in enumerate(st["bodies"]):
+            p = list(b["pose_xyz_wxyz"])
+            if i == 25:
+                p[0] += k * 4e-8
+            sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
+        w = sc.build()
+        if not hasattr(w, "set_velocities"):
+            return {"passed": False, "skipped": True, "metric": float("nan"), "limit": lim, "unit": "SKIP",
+                    "details": {"note": "needs World.set_velocities"}}
+        w.set_velocities([b["vel"] for b in st["bodies"]])
+        X = []
+        for _k in range(40):
+            w.step(25)
+            X.append(np.asarray(w.poses())[25, :3])
+        X = np.array(X)
+        vals.append(float(np.linalg.norm(X[20:] - X[19], axis=1).max() * 1e3))
+    med = float(np.median(vals)); over = sum(v > lim for v in vals)
+    return result(med <= lim and over <= 10, med, lim, "mm median 6565 motion over 20 nudges (and <= 50% over limit)",
+                  over_limit=over, n=20, values=vals)
+
+
+SCENES["c80b4_s614_6565_creep"] = (_s614_ensemble, ("solver", "rapier", "creep", "ensemble", "slow"))
+SCENES["c80b4_s614_6565_creep_single"] = (_v26_pile_scene(
     "c80b4_end_seed_00614.json", 26, "6565", 0.1,
     "check80 4b480c1 seed 614 end state, SOLVER. Whole pile cold: 4b480c1 moves 6565 5.14 mm in the 2nd second; "
     "Rapier Coulomb 0.598 mm (limit -> 1.2); B's no-projection diag 0.025 mm (projection -> B). contact_scan: small "
@@ -1640,6 +1674,38 @@ def _():
         return {"passed": False, "skipped": True, "metric": float("nan"), "limit": 0.05, "unit": "SKIP",
                 "details": {"note": "build failed (needs #282 end_clip_planes): " + repr(e)[:160]}}
     return rest_check(sc, [0], seconds=3.0)
+
+
+@scene("rolling_resistance_bar_30374_law", ["rolling", "analytic", "law"])
+def _():
+    """LAW CHECK, NOT PHYSICAL TRUTH: tests the UNMEASURED rolling-resistance law (rolling.rs NOMINAL_M = 10 um,
+    ROLLING_RESISTANCE_PLAN.md). Bar 30374 (cylinder r 1.6 mm, half-length 16 mm) lying on the table, axis along y,
+    in pure rolling at omega = 50 rad/s (v = omega r along x). Gate: linear-fit deceleration over 0.1-1.0 s within
+    +-5% of a = mu_r g / (r (1 + I/(m r^2))) = 40.9 mm/s^2 (solid cylinder). Rapier has no rolling resistance and is
+    not the authority. A: spin_bar.py gives 40.5-41 mm/s^2 on 58f9539."""
+    import glob
+    f = glob.glob("/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v12b-069-list26/batch_740-779/seed_00745/pieces/30374.json")[0]
+    man = json.load(open(f))
+    r, mu_r = 0.0016, 1.0e-5
+    q = quat_axis([1, 0, 0], -math.pi / 2)          # body +z (cylinder axis) -> world +y
+    sc = Scene()
+    sc.add(man, [0.0, 0.016, TABLE_Z + r - 5e-6], q)   # rest depth = 5 um contact offset (no initial kick)
+    w = sc.build()
+    if not hasattr(w, "set_velocities"):
+        return {"passed": False, "skipped": True, "metric": float("nan"), "limit": 5.0, "unit": "SKIP",
+                "details": {"note": "needs World.set_velocities"}}
+    omega = 50.0
+    w.set_velocities([[omega * r, 0, 0, 0, omega, 0]])
+    t, v = [], []
+    for k in range(500):
+        w.step(1)
+        if (k + 1) * DT >= 0.1:
+            t.append((k + 1) * DT); v.append(float(np.asarray(w.velocities())[0][0]))
+    a_fit = -float(np.polyfit(t, v, 1)[0]) * 1e3
+    a_law = mu_r * G / (r * 1.5) * 1e3
+    err = abs(a_fit - a_law) / a_law * 100
+    return result(err <= 5.0, err, 5.0, "% error of fitted deceleration vs mu_r law (40.9 mm/s^2)",
+                  a_fit_mm_s2=a_fit, a_law_mm_s2=a_law, v_end_mm_s=v[-1] * 1e3)
 
 
 @scene("s401_mid_cut_24299p01", ["solver", "extracted", "rapier", "triage"])
