@@ -42,6 +42,11 @@ def rim_boxes(rim=RIM, table_z=None):
             ([0., +c, zc], [e, t / 2, h / 2]), ([0., -c, zc], [e, t / 2, h / 2])]
 
 
+def region_limit_m():
+    """on_table_region bound: rim inner face for v13-rim, else the legacy 0.3 m."""
+    return RIM["table_half_extent_m"] - RIM["thickness_m"] if USE_RIM else 0.3
+
+
 def add_rim(world, rim=RIM):
     """Add the rim via the engine's static-box API; refuse (never fake with dynamic bodies) if absent."""
     if not hasattr(world, "add_static_box"):
@@ -287,7 +292,10 @@ def build_pile(rng, parts, count, batch, settle_s, region):
               # a fallen-through part has its whole rotated collision AABB below the table.
               "no_part_below_table": bool(min(float((corners(parts[p["part_id"]]["bounds_m"]) @ rot(ps[3:]).T + ps[:3])[:, 2].max())
                                               for p, ps in zip(plan, poses)) > TABLE_Z),
-              "on_table_region": bool(np.abs(poses[:, :2]).max() <= .3),
+              # v13-rim: the region is the rim interior (inner faces, from RIM). The legacy 0.3 m bound was an
+              # ad-hoc "still on the table" sanity check with no reach/camera basis; with a rim, the rim defines
+              # the table. Non-rim runs (v12b, frozen b99bc78) keep 0.3 m for comparability.
+              "on_table_region": bool(np.abs(poses[:, :2]).max() <= region_limit_m()),
               "deepest_overlap_le_1mm": bool(deepest_mm <= 1.)}
     return {"plan": plan, "final_poses_xyzwxyz": poses.tolist(), "simulated_s": world.time, "ticks": world.tick,
             "final_velocities": [list(v) for v in world.velocities()],
@@ -295,6 +303,7 @@ def build_pile(rng, parts, count, batch, settle_s, region):
             "dt_s": world.dt, "settlement": settlement, "deepest_overlap_mm": deepest_mm,
             "max_spawn_overlap_mm": max(spawn_overlaps), "spawn_deferrals": deferrals,
             "scene": {"rim": dict(RIM, boxes=rim_boxes(), static_ids=list(RIM_IDS)) if USE_RIM else None},
+            "on_table_region_limit_m": region_limit_m(),
             "static_geometry": [{"name": n, "type": "box", "pos": c, "half_size": h, "quat": [1., 0., 0., 0.]}
                                 for n, (c, h) in zip(["rim_px", "rim_nx", "rim_py", "rim_ny"], rim_boxes())] if USE_RIM else [],
             "rim_contact_parts": [{"internal_id": i, "part_id": plan[i - 1]["part_id"]} for i in rim_touch
