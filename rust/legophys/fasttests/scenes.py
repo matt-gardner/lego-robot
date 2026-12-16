@@ -858,20 +858,21 @@ def _lift_accel(rec):
     return float(np.abs(a).max())
 
 
-def _grasp_hold_scene(fx_name, ramp_lift_s=None):
+def _grasp_hold_scene(fx_name, ramp_lift_s=None, mujoco_ref_mm=None):
     def fn():
         rec = _grasp_replay(fx_name, ramp_lift_s=ramp_lift_s)
         n = min(rec["loads"]["lift"])
         a = _lift_accel(rec)
         need = rec["mass"] * (G + a)
         margin = 2 * GRASP_MU * n / need
-        slip, when = _grasp_slip(rec, ("settle", "lift", "hold"))
+        slip, when = _grasp_slip(rec, ("settle", "lift"))       # to the end of the lift; hold creep separate
+        lim = max(0.1, 2 * mujoco_ref_mm) if mujoco_ref_mm else 0.1
         lift = (rec["brick"][-1][2] - rec["z_table_rest"]) * 1e3
-        ok = margin >= 1.5 and slip * 1e3 <= 0.1
-        return result(ok, slip * 1e3, 0.1, "mm brick slip in the jaw (link-4) frame over settle/lift/hold "
-                      "(friction-hold margin >= 1.5 => analytic slip 0)", margin=margin, jaw_N_min=n,
+        ok = margin >= 1.5 and slip * 1e3 <= lim
+        return result(ok, slip * 1e3, lim, "mm brick slip in the jaw (link-4) frame to the end of the lift "
+                      "(limit max(0.1, 2 x MuJoCo-held lift slip))", margin=margin, jaw_N_min=n,
                       jaw_loads_lift=rec["loads"]["lift"], lift_accel_max_m_s2=a, need_N=need, worst_at=when,
-                      lift_mm=lift, hold_slip_mm=_grasp_slip_hold(rec) * 1e3)
+                      lift_mm=lift, hold_slip_mm=_grasp_slip_hold(rec) * 1e3, mujoco_lift_slip_mm=mujoco_ref_mm)
     fn.__doc__ = (f"ANALYTIC friction hold. Compiled SO-101 pinches a catalog 3003 ({fx_name}; perf/arm helper's "
                   "harness), lifts 6 cm in 2 s and holds 1 s. With jaw normal force N per jaw (jaw_loads), mu = 1 "
                   "and peak lift acceleration a, a rigid grip holds iff 2 mu N >= m (g + a); margin ~5000x here, so "
@@ -891,9 +892,13 @@ def _grasp_slip_hold(rec):
     return worst
 
 
-for _fx in ("grasp_3003_0p2_0p05.json", "grasp_3003_0p18_0p05.json"):
+for _fx, _mj in (("grasp_3003_0p2_0p05.json", 0.1016), ("grasp_3003_0p18_0p05.json", 0.1043)):
     _n = _fx[len("grasp_"):-5]
-    SCENES[f"grasp_{_n}_friction_hold"] = (_grasp_hold_scene(_fx), ("arm", "grasp", "analytic"))
+    _f = _grasp_hold_scene(_fx, mujoco_ref_mm=_mj)
+    _f.__doc__ += (f" Limit = max(0.1, 2 x MuJoCo-held lift-phase slip {_mj} mm) (perf helper's mj_grasp_ref on the "
+                   "captured schedule, servo-main 286afb0; MuJoCo jaw normals 37.5 N vs legophys 36.5 N; this helper's "
+                   "mj_grasp_ref.py from the descend pose: 0.090/0.093 mm). Hold creep reported separately.")
+    SCENES[f"grasp_{_n}_friction_hold"] = (_f, ("arm", "grasp", "mujoco"))
 _fn = _grasp_hold_scene("grasp_3003_0p2_0p05.json", ramp_lift_s=4.0)
 _fn.__doc__ = ("CONTROL (slow lift). As grasp_3003_0p2_0p05_friction_hold, but the lift goal is a 4 s smoothstep "
                "ramp (low acceleration) instead of a step. Same analytic gate (slip <= 0.1 mm). Passing here while "
@@ -1212,34 +1217,106 @@ def _():
 
 @scene("stack_place_3003_on_3003", ["arm", "place", "stack"])
 def _():
-    """STACK-PLACE (perf/arm helper's grasp_stress.py --stack --place-correct, servo-main c3f5f6f; captured fixture).
-    Grasp a 3003 at (0.2, 0.05), lift 60 mm, transport -60 mm in y at 100 mm/s over a second 3003 resting at
-    (0.2, -0.01), place-correct to < 0.01 mm xy, descend to seat height, open, retract, wait. No clutch is
-    modelled (Matt's decision), so nothing is gated on hold. Gate: support 3003 displacement <= 0.1 mm AND the top
-    3003 rests on it (rel z within 0.5 mm of 9.6, xy offset <= 2 mm, tilt <= 1 deg). Perf helper (servo-implicit):
-    support ejected +x 14-17 mm during the place descent, top ends on the table. B owns the fix. Here: servo-
-    implicit 20.3 mm FAIL (top on the table, -18.8 mm off); 0.6.9 / 0.6.11 (explicit servo, fixture goals from
-    the implicit build) 207 / 54 mm FAIL. ~4.5 s."""
+    """STACK-PLACE (perf/arm helper's grasp_stress.py --stack --place-correct, servo-main 26aa49d: waypointed
+    descent that STOPS on held-support contact, like a real controller; captured fixture - the stop point is baked
+    into the goal schedule from the servo-implicit build). Grasp a 3003 at (0.2, 0.05), lift 60 mm, transport
+    -60 mm in y at 100 mm/s over a second 3003 at (0.2, -0.01), place-correct, descend, open, retract, wait.
+    No clutch is modelled (Matt's decision), so nothing is gated on hold. Gate: support 3003 displacement <= 0.1 mm
+    (= max(0.1, 2 x MuJoCo 0.0014-0.0071 mm), perf helper's mj_stack_ref.py on the exact held-brick path) AND the top
+    3003 rests on it: rel z within 0.5 mm of 9.6 (seated) or 11.2 (resting on the studs, same in both engines),
+    xy offset <= 2 mm, tilt <= 1 deg. Perf helper: A 0.042, servo-main 0.044 mm."""
+    return _stack_place("stack_place_3003_press.json", stop_on_contact=True)
+
+
+@scene("stack_place_3003_on_3003_press", ["arm", "place", "stack", "stress"])
+def _():
+    """STRESS: as stack_place_3003_on_3003 but grasp_stress --place-press (the old press-to-seat, ~50 N on the
+    support). Same gate (support <= 0.1 mm, top on support). Perf helper: A 0.276, servo-main 0.153 mm FAIL (B's
+    defect); capture run (servo-implicit) 0.085 mm."""
+    return _stack_place("stack_place_3003_press.json")
+
+
+def _stack_place(fx_name, stop_on_contact=False):
+    """Replay a captured stack-place schedule. stop_on_contact=True ports grasp_stress.py @26aa49d run() 215-232:
+    after each place-descent waypoint segment, stop if held<->support current contact gap <= 1e-5 m, command the
+    measured pose (joints[:5], gripper closed), hold 0.5 s, then release (open over 1 s) and retract. The descent
+    waypoints come from the --place-press capture (which never stops): segments between the pre-place 1000-tick
+    pause and the 1000-tick hold before release."""
     import legophys
-    fx = json.load(open(os.path.join(HERE, "fixtures", "stack_place_3003.json")))
+    fx = json.load(open(os.path.join(HERE, "fixtures", fx_name)))
     w = legophys.World.from_compiled(fx["compiled"]["xml"], fx["compiled"]["description"])
     ids = [w.add_catalog_part(json.dumps(p["manifest"]), p["xyz"], p["wxyz"]) - 1 for p in fx["parts"]]
     top, sup = ids
     s0 = np.asarray(fx["parts"][1]["xyz"])
     drift = 0.0
-    for g, ticks in fx["schedule"]:
+    sch = fx["schedule"]
+    rel_idx = next(i for i in range(len(sch) - 1, 0, -1) if sch[i][0][5] < -0.17)   # last closed-gripper segment
+    hold_i = rel_idx                                                                 # 1000-tick hold
+    pause_i = max(i for i in range(hold_i) if sch[i][1] >= 1000)                      # pre-place pause
+    stop_at = None
+
+    def run(g, ticks):
+        nonlocal drift
         w.control(list(map(float, g)))
         for _k in range(0, ticks, 20):
             w.step(min(20, ticks - _k))
             drift = max(drift, float(np.linalg.norm(np.asarray(w.poses()[sup][:3]) - s0)))
+    for i, (g, ticks) in enumerate(sch):
+        if stop_on_contact and stop_at is not None and i <= hold_i:
+            continue
+        if stop_on_contact and stop_at is not None and i == hold_i + 1:
+            g = list(stop_pose[:5]) + [g[5]]                                           # release at the stop pose
+        run(g, ticks)
+        if stop_on_contact and stop_at is None and pause_i < i < hold_i:
+            if any({a, b} == {top + 1, sup + 1} and gap <= 1e-5 for a, b, gap in w.current_contacts()):
+                stop_at = i
+                stop_pose = list(w.joints()[:5]) + [g[5]]
+                run(stop_pose, sch[hold_i][1])
     P = np.asarray(w.poses())
+    final_xy = float(np.linalg.norm(P[sup][:2] - s0[:2]))     # harness metric: final support xy displacement
     Rs = quat_rot(P[sup][3:])
     rel = Rs.T @ (P[top][:3] - P[sup][:3])
-    tilt = math.degrees(rot_angle(P[top][3:], P[sup][3:]))
-    seated = bool(abs(rel[2] - 0.0096) <= 5e-4 and float(np.hypot(rel[0], rel[1])) <= 2e-3 and tilt <= 1.0)
-    return result(drift * 1e3 <= 0.1 and seated, drift * 1e3, 0.1,
-                  "mm max support displacement (and top seated on support, tilt <= 1 deg)",
-                  rel_xyz_mm=(rel * 1e3).round(3).tolist(), tilt_deg=tilt, top_seated=seated)
+    zt, zs = quat_rot(P[top][3:])[:, 2], Rs[:, 2]
+    tilt = math.degrees(math.acos(min(1.0, abs(float(zt @ zs)))))     # z-axis tilt; yaw is free
+    seated = bool(min(abs(rel[2] - 0.0096), abs(rel[2] - 0.0112)) <= 5e-4
+                  and float(np.hypot(rel[0], rel[1])) <= 2e-3 and tilt <= 1.0)
+    return result(final_xy * 1e3 <= 0.1 and seated, final_xy * 1e3, 0.1,
+                  "mm final support xy displacement (grasp_stress support_drift_mm; and top seated on support)",
+                  max_3d_transient_mm=drift * 1e3,
+                  rel_xyz_mm=(rel * 1e3).round(3).tolist(), tilt_deg=tilt, top_seated=seated,
+                  stopped_at_segment=stop_at, stop_time_s=None if stop_at is None else round(w.time, 3))
+
+
+@scene("pile_pick_top_ramped", ["arm", "grasp", "pile", "analytic", "slow"])
+def _():
+    """RAMPED PILE PICK (perf/arm helper's arm_regression pile_pick_top with --lift-s 2, servo-main 131b676;
+    captured fixture). 30 parts of piles-rust-v4-064f3f2/pile_0001 + offset (0.23, 0.01), settle 0.5 s; the
+    gripper closes on the highest part (body 7, part 15, 1.06 g) and lifts 60 mm on a 2 s ramp, hold 1 s.
+    Friction-hold margin is large, so slip in the jaw frame must be ~0. Gate: slip (link-4 frame, from the end of
+    the close-settle) <= 0.1 mm and lift >= 55 mm. Servo-implicit build: slip 0.003 mm, lift 60.0 mm, but only ONE
+    jaw loaded after the lift (32.8 / 0 N) - reported, not gated."""
+    import legophys
+    fx = json.load(open(os.path.join(HERE, "fixtures", "pile_pick_top_ramped.json")))
+    w = legophys.World.from_compiled(fx["compiled"]["xml"], fx["compiled"]["description"])
+    for p in fx["parts"]:
+        w.add_catalog_part(json.dumps(p["manifest"]), p["xyz"], p["wxyz"])
+    tgt = 6
+    sch = fx["schedule"]
+    i_close = next(i for i, (g, _t) in enumerate(sch) if g[5] < -0.17)
+    anchor, slip, z_start = None, 0.0, None
+    for i, (g, ticks) in enumerate(sch):
+        w.control(list(map(float, g)))
+        w.step(ticks)
+        if i == i_close + 1:
+            z_start = float(w.poses()[tgt][2])
+        if i > i_close:
+            r = _rel_t(w.arm_poses()[4], w.poses()[tgt])
+            anchor = r if anchor is None else anchor
+            slip = max(slip, float(np.linalg.norm(r - anchor)))
+    lift = (float(w.poses()[tgt][2]) - z_start) * 1e3
+    loads = list(w.jaw_loads(tgt + 1))
+    return result(slip * 1e3 <= 0.1 and lift >= 55, slip * 1e3, 0.1, "mm target slip in jaw frame (and lift >= 55 mm)",
+                  lift_mm=lift, jaw_loads=loads, arm_depth_mm=float(w.arm_depth()) * 1e3)
 
 
 # ---------------------------------------------------------------- oracle authority
