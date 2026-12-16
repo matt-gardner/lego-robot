@@ -18,6 +18,58 @@ pub(crate) struct Row {
     normal: V,
     bound: f64,
     impulse: V,
+    /// Rolling-resistance length mu_r of the pair (live bound = mu * load).
+    mu: f64,
+}
+
+/// Live rolling bound (default): the bound tracks the pair's CURRENT normal
+/// impulse, refreshed after every solver sweep (as the Coulomb cones track
+/// lambda_n), and every contacting pair keeps its row even with zero warm
+/// load (cold/new rows: s974 u8101 had rolling resistance on 13/300 ticks).
+/// LEGOPHYS_ROLLING_WARM_BOUND=1 restores the 0.6.5 warm-load bound.
+pub(crate) fn live() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var_os("LEGOPHYS_ROLLING_WARM_BOUND").is_none_or(|v| v == "0"))
+}
+
+thread_local! {
+    /// Per-pair summed normal impulse after the latest sweep, published by
+    /// solve_with while ACTIVE is set (only around rolling solves).
+    static LOADS: std::cell::RefCell<std::collections::HashMap<[usize; 2], f64>> = Default::default();
+    static ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Called by solve_with after each sweep; a no-op unless a live rolling solve
+/// is running.
+pub(crate) fn publish_loads(contacts: &[Contact]) {
+    if !ACTIVE.with(|a| a.get()) {
+        return;
+    }
+    LOADS.with(|l| {
+        let mut l = l.borrow_mut();
+        l.clear();
+        for c in contacts {
+            // Touching rows only: a speculative row (bias = gap/h > 0) is not
+            // yet in contact and carries no rolling resistance.
+            if c.bias > 0. {
+                continue;
+            }
+            *l.entry(c.pair).or_insert(0.) += c.normal.dot(&c.impulse).max(0.);
+        }
+    });
+}
+
+/// Bracket a solve_with call whose extra() is `sweep`: begin() publishes the
+/// warm (start-of-solve) loads for sweep 1, end() clears.
+pub(crate) fn begin(contacts: &[Contact]) {
+    if live() {
+        ACTIVE.with(|a| a.set(true));
+        publish_loads(contacts);
+    }
+}
+pub(crate) fn end() {
+    ACTIVE.with(|a| a.set(false));
+    LOADS.with(|l| l.borrow_mut().clear());
 }
 
 /// One row per contacting pair, with mu(a, b) in scene units (mm).
@@ -25,17 +77,23 @@ pub(crate) fn rows(contacts: &[Contact], mu: impl Fn(usize, usize) -> f64) -> Ve
     let mut rows: Vec<Row> = Vec::new();
     for c in contacts {
         let load = c.normal.dot(&c.impulse).max(0.);
+        let m = mu(c.pair[0], c.pair[1]);
         match rows.iter_mut().find(|r| r.pair == c.pair) {
-            Some(r) => r.bound += load * mu(c.pair[0], c.pair[1]),
+            Some(r) => r.bound += load * m,
             None => rows.push(Row {
                 pair: c.pair,
                 normal: c.normal,
-                bound: load * mu(c.pair[0], c.pair[1]),
+                bound: load * m,
                 impulse: V::zeros(),
+                mu: m,
             }),
         }
     }
-    rows.retain(|r| r.bound > 0.);
+    if live() {
+        rows.retain(|r| r.mu > 0.);
+    } else {
+        rows.retain(|r| r.bound > 0.);
+    }
     rows
 }
 
@@ -49,7 +107,14 @@ pub(crate) fn debug_rows(rows: &[Row], body: usize) {
 /// One projected sweep; returns the largest squared impulse update.
 pub(crate) fn sweep(rows: &mut [Row], b: &mut [Body]) -> f64 {
     let mut residual = 0f64;
+    let live_on = live() && ACTIVE.with(|a| a.get());
     for r in rows.iter_mut() {
+        if live_on {
+            r.bound = r.mu * LOADS.with(|l| l.borrow().get(&r.pair).copied().unwrap_or(0.));
+        }
+        if std::env::var_os("LEGOPHYS_DIAG_ROLL_BOUND").is_some() {
+            eprintln!("ROLLB {:?} bound {:.6e} imp {:.6e}", r.pair, r.bound, r.impulse.norm());
+        }
         let [a, d] = r.pair;
         let n = r.normal;
         let w = b[d].spin - b[a].spin;
@@ -98,7 +163,8 @@ mod tests {
         let mut r = rows(&[contact(10.)], |_, _| 0.01);
         sweep(&mut r, &mut b);
         assert!((b[1].spin.y - 0.8).abs() < 1e-12);
-        // No load, no row.
-        assert!(rows(&[contact(0.)], |_, _| 0.01).is_empty());
+        // No load: no row with the 0.6.5 warm bound; a zero-bound row (no
+        // effect until the pair carries load) with the live bound.
+        assert_eq!(rows(&[contact(0.)], |_, _| 0.01).is_empty(), !live());
     }
 }

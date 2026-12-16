@@ -2269,10 +2269,12 @@ fn advance_scene(
                 if rolling.is_empty() {
                     solve(bodies, &mut contacts, per, 1e-6);
                 } else {
+                    crate::rolling::begin(&contacts);
                     solve_with(bodies, &mut contacts, per, 1e-6, true, |b| crate::rolling::sweep(&mut rolling, b));
                     if let Some(db) = crate::env_flag_usize("LEGOPHYS_DIAG_ROLL_BODY") {
                         crate::rolling::debug_rows(&rolling, db);
                     }
+                    crate::rolling::end();
                 }
                 for (t, c) in total.iter_mut().zip(&contacts) {
                     *t += c.impulse;
@@ -2330,7 +2332,9 @@ fn advance_scene(
         if rolling.is_empty() {
             solve(bodies, &mut contacts, limit, 1e-6);
         } else {
+            crate::rolling::begin(&contacts);
             solve_with(bodies, &mut contacts, limit, 1e-6, true, |b| crate::rolling::sweep(&mut rolling, b));
+            crate::rolling::end();
         }
         }
     }
