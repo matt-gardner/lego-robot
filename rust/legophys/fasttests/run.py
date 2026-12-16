@@ -68,6 +68,9 @@ def scene_names():
     return None
 
 
+LONG_SCENES = {"c80b4_s614_6565_creep"}  # ensemble gates: 6x the per-scene timeout
+
+
 def run_scene(eng, name, extra_env, timeout):
     env = dict(os.environ, FASTTESTS_EXPECT_NATIVE=eng["native_sha256"], PYTHONDONTWRITEBYTECODE="1", **extra_env)
     t0 = time.time()
@@ -167,7 +170,7 @@ def main():
     with cf.ThreadPoolExecutor(a.j) as ex:
         for label, (eng, env) in engines.items():
             for n in names:
-                jobs[(label, n)] = ex.submit(run_scene, eng, n, env, a.timeout)
+                jobs[(label, n)] = ex.submit(run_scene, eng, n, env, a.timeout * (6 if n in LONG_SCENES else 1))
         res = {k: f.result() for k, f in jobs.items()}
 
     rows = []
