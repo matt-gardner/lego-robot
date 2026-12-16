@@ -738,6 +738,11 @@ fn solve_with(
                     let mut others: Vec<usize> = rows.iter().map(|&i| { let p = contacts[i].pair; if p[0] == *body { p[1] } else { p[0] } }).collect();
                     others.sort_unstable(); others.dedup();
                     eprintln!("BLOCKISLAND {} {} body {} invm {:.3e} neighbours {} count {}", rows.len(), if rows.len() <= block_max() { "direct" } else { "cg" }, body, b[*body].inverse_mass, others.len(), count);
+                    let neg: Vec<(usize, f64)> = rows.iter().filter(|&&i| contacts[i].bias < 0.).map(|&i| (i, contacts[i].bias)).collect();
+                    if !neg.is_empty() {
+                        eprintln!("BLOCKBIAS body {} sep_rows {} min_bias {:.3e} rows {:?}", body, neg.len(),
+                            neg.iter().map(|r| r.1).fold(0f64, f64::min), neg.iter().take(4).collect::<Vec<_>>());
+                    }
                     if rows.len() > 1000 {
                         let mut per: std::collections::BTreeMap<usize, (usize, std::collections::HashSet<[i64; 6]>)> = Default::default();
                         for &i in rows.iter() {
