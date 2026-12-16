@@ -43,7 +43,8 @@ def child(name, out):
         r = g.build_pile(rng, parts, int(name[3:]), 6, 2.0, 0.04)
         wall = time.perf_counter() - t0
         res.update(wall_s=wall, ticks=r["ticks"], ms_per_tick=wall / r["ticks"] * 1e3, passed=r["passed"],
-                   bodies=len(r["plan"]), contacts_end=r["overlap_count"],
+                   bodies=len(r["plan"]), contacts_end=r["overlap_count"], checks=r["checks"],
+                   deepest_overlap_mm=r["deepest_overlap_mm"], settled_s=r["simulated_s"],
                    hash=h(r["frames"], np.asarray(r["final_poses_xyzwxyz"], np.float64),
                           np.asarray(r["final_velocities"], np.float64)))
         if name == "gen150":

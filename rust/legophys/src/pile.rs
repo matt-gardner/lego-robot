@@ -1358,6 +1358,91 @@ fn substep_sweeps() -> Option<usize> {
     *S.get_or_init(|| std::env::var("LEGOPHYS_SUBSTEP_SWEEPS").ok().and_then(|s| s.parse().ok()).filter(|&s| s >= 1))
 }
 
+/// EXPERIMENT (off by default; changes numerics when on). LEGOPHYS_SLEEP=1
+/// puts island-wide quiet catalog bodies to sleep (Rapier-style): an island
+/// (contact graph without the table) whose every body moved slower than
+/// LEGOPHYS_SLEEP_V mm/s (default 0.1, linear + angular x reach) for
+/// LEGOPHYS_SLEEP_TICKS consecutive ticks (default 100) is frozen: no
+/// gravity, narrowphase, rows or integration; cached manifolds and warm
+/// starts are kept. Any awake body whose swept bounds touch a sleeper wakes
+/// the sleeper's whole island before narrowphase. Robot scenes never sleep.
+pub(crate) fn sleep_config() -> Option<(f64, u32)> {
+    static C: std::sync::OnceLock<Option<(f64, u32)>> = std::sync::OnceLock::new();
+    *C.get_or_init(|| {
+        (std::env::var("LEGOPHYS_SLEEP").ok().as_deref() == Some("1")).then(|| {
+            let v = std::env::var("LEGOPHYS_SLEEP_V").ok().and_then(|s| s.parse().ok()).unwrap_or(0.1);
+            let t = std::env::var("LEGOPHYS_SLEEP_TICKS").ok().and_then(|s| s.parse().ok()).unwrap_or(100);
+            (v, t)
+        })
+    })
+}
+
+/// Experimental sleeping: returns per-body asleep flags for this tick and
+/// zeroes sleeper velocities. See `sleep_config`.
+fn sleep_islands(
+    count: &mut [u32],
+    cache: &BTreeMap<(usize, usize), Pair>,
+    bounds: &[rapier3d::parry::bounding_volume::Aabb],
+    bodies: &mut [Body],
+) -> Vec<bool> {
+    let n = count.len();
+    let (_, ticks) = sleep_config().unwrap_or((0.1, 100));
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn find(p: &mut [usize], mut x: usize) -> usize {
+        while p[x] != x {
+            p[x] = p[p[x]];
+            x = p[x];
+        }
+        x
+    }
+    for (&(a, b), pair) in cache {
+        if a == 0 {
+            continue;
+        }
+        if pair.manifolds.iter().any(|m| m.points.iter().any(|p| p.dist <= 0.02)) {
+            let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
+            parent[ra] = rb;
+        }
+    }
+    let root: Vec<usize> = (0..n).map(|i| find(&mut parent, i)).collect();
+    let mut quiet = vec![true; n];
+    for i in 1..n {
+        if count[i] < ticks {
+            quiet[root[i]] = false;
+        }
+    }
+    let mut asleep: Vec<bool> = (0..n).map(|i| i != 0 && quiet[root[i]]).collect();
+    // Wake every sleeping island touched by an awake body; repeat, since a
+    // woken island may touch another sleeping one.
+    loop {
+        let mut woke = false;
+        for b in 1..n {
+            for a in 1..b {
+                if asleep[a] != asleep[b] && bounds[a].intersects(&bounds[b]) {
+                    let r = root[if asleep[a] { a } else { b }];
+                    for i in 1..n {
+                        if root[i] == r {
+                            asleep[i] = false;
+                            count[i] = 0;
+                        }
+                    }
+                    woke = true;
+                }
+            }
+        }
+        if !woke {
+            break;
+        }
+    }
+    for i in 1..n {
+        if asleep[i] {
+            bodies[i].velocity = V::zeros();
+            bodies[i].spin = V::zeros();
+        }
+    }
+    asleep
+}
+
 fn advance_scene(
     geometry: &Geometry,
     poses: &mut [Isometry3<f64>],
@@ -1366,6 +1451,20 @@ fn advance_scene(
     dt: f64,
     gravity: V,
     robot: Option<(&mut arm::coupled::Robot, f64)>,
+) -> f32 {
+    advance_scene_with(geometry, poses, bodies, cache, dt, gravity, robot, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn advance_scene_with(
+    geometry: &Geometry,
+    poses: &mut [Isometry3<f64>],
+    bodies: &mut [Body],
+    cache: &mut BTreeMap<(usize, usize), Pair>,
+    dt: f64,
+    gravity: V,
+    robot: Option<(&mut arm::coupled::Robot, f64)>,
+    mut sleep: Option<&mut Vec<u32>>,
 ) -> f32 {
     let mut robot = robot;
     use crate::narrow_profile as np_;
@@ -1415,13 +1514,22 @@ fn advance_scene(
     cache.retain(|&(a, b), _| bounds[a].intersects(&bounds[b]));
     times[0] = timing.elapsed().as_secs_f64();
     drop(bounds_span);
+    let asleep = match sleep.as_deref_mut() {
+        Some(count) => sleep_islands(count, cache, &bounds, bodies),
+        None => vec![false; poses.len()],
+    };
     let mut candidate_pairs = 0usize;
     for b in 1..poses.len() {
-        bodies[b].velocity += gravity * dt;
+        if !asleep[b] {
+            bodies[b].velocity += gravity * dt;
+        }
         let rot = poses[b].rotation.to_rotation_matrix();
         bodies[b].inverse_inertia = rot * geometry.inertia(b) * rot.inverse();
         for a in 0..b {
             if !bounds[a].intersects(&bounds[b]) {
+                continue;
+            }
+            if asleep[b] && (a == 0 || asleep[a]) {
                 continue;
             }
             let pair_clock = Instant::now();
@@ -1788,7 +1896,9 @@ fn advance_scene(
             let per = substep_sweeps().unwrap_or((limit as usize).div_ceil(k));
             let n = poses.len();
             for b in 1..n {
-                bodies[b].velocity -= gravity * (dt - h);
+                if !asleep[b] {
+                    bodies[b].velocity -= gravity * (dt - h);
+                }
             }
             let mut disp = vec![V::zeros(); n];
             let mut turn = vec![V::zeros(); n];
@@ -1835,7 +1945,9 @@ fn advance_scene(
             for s in 0..k {
                 if s > 0 {
                     for b in 1..n {
-                        bodies[b].velocity += gravity * h;
+                        if !asleep[b] {
+                            bodies[b].velocity += gravity * h;
+                        }
                     }
                 }
                 for (c, g0) in contacts.iter_mut().zip(&gaps) {
@@ -1904,6 +2016,9 @@ fn advance_scene(
     #[cfg(all(test, feature="python"))]
     if let Some((r,_))=robot.as_ref(){r.passive_stage(stage::Event::DriftBegin,Some(poses),bodies,&(dt,&corrections));}
     for i in 1..poses.len() {
+        if asleep[i] {
+            continue;
+        }
         let center = geometry.center(i);
         if crate::impulse_ledger::active() && corrections[i] != V::zeros() {
             crate::impulse_ledger::pose("pile_preintegration_position_correction",
@@ -1923,6 +2038,17 @@ fn advance_scene(
             com.z.is_finite() && (com.z > -20. || !geometry.parts.is_empty()),
             "lost brick {i}"
         );
+    }
+    if let Some(count) = sleep.as_deref_mut() {
+        let (threshold, _) = sleep_config().unwrap_or((0.1, 100));
+        for i in 1..poses.len() {
+            if asleep[i] {
+                continue;
+            }
+            let reach = shape_at(i).compute_local_aabb().half_extents().norm() as f64;
+            let speed = bodies[i].velocity.norm() + bodies[i].spin.norm() * reach;
+            count[i] = if speed < threshold { count[i].saturating_add(1) } else { 0 };
+        }
     }
     #[cfg(all(test, feature="python"))]
     if let Some((r,_))=robot.as_ref(){r.passive_stage(stage::Event::DriftEnd,Some(poses),bodies,&dt);}

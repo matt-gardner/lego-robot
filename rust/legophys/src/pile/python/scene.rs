@@ -220,5 +220,6 @@ pub(super) fn load(xml: &str, description: &str) -> PyResult<World> {
         cache: BTreeMap::new(),
         settlement: crate::settlement::Monitor::default(),
         impulse_observer: crate::impulse_ledger::Observer::default(),
+        sleep: Vec::new(),
     })
 }

@@ -34,6 +34,10 @@ struct World {
     settlement: crate::settlement::Monitor,
     #[serde(skip)]
     impulse_observer: crate::impulse_ledger::Observer,
+    /// Experimental sleeping (LEGOPHYS_SLEEP=1): per-body quiet-tick counters.
+    /// Not snapshotted: a restored world starts fully awake.
+    #[serde(skip)]
+    sleep: Vec<u32>,
 }
 
 impl World {
@@ -61,6 +65,7 @@ impl World {
             cache: BTreeMap::new(),
             settlement: crate::settlement::Monitor::default(),
             impulse_observer: crate::impulse_ledger::Observer::default(),
+            sleep: Vec::new(),
         }
     }
     fn body_annuli(&self, id: usize) -> &crate::collision::Annuli {
@@ -977,7 +982,11 @@ impl World {
                 Some(crate::impulse_ledger::Capture::begin(&self.impulse_observer,
                     self.tick, self.dt, self.bodies.len()-1, self.robot.is_some()))
             } else { None };
-            depth = depth.max(advance_scene(
+            let sleeping = sleep_config().is_some() && self.robot.is_none() && !self.parts.is_empty();
+            if sleeping {
+                self.sleep.resize(self.bodies.len(), 0);
+            }
+            depth = depth.max(advance_scene_with(
                 &geometry,
                 &mut self.poses,
                 &mut self.bodies,
@@ -987,6 +996,7 @@ impl World {
                 self.robot
                     .as_mut()
                     .map(|r| (r, self.robot_step as f64 * self.dt)),
+                if sleeping { Some(&mut self.sleep) } else { None },
             ));
             if let Some(capture) = capture {
                 self.impulse_observer.last = Some(capture.finish());
