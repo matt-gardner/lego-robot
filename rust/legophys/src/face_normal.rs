@@ -117,7 +117,13 @@ pub(crate) fn face_contact(face: &dyn Shape, other: &dyn Shape, pos: &Isometry3<
     }
     let sm = other.as_support_map()?;
     let d = faces(face)?[k].1;
-    let u = Unit::new_normalize(if n.x.abs() < 0.9 { n.cross(&Vector3::x()) } else { n.cross(&Vector3::y()) }).into_inner();
+    // Tangent basis: along a cylinder's axis when there is one (its line
+    // contact ends are then the +-u extremes), else arbitrary.
+    let axis = other.as_cylinder().map(|_| pos.rotation * Vector3::y()).map(|a| a - n * n.dot(&a)).filter(|a| a.norm() > 1e-3);
+    let u = match axis {
+        Some(a) => a.normalize(),
+        None => Unit::new_normalize(if n.x.abs() < 0.9 { n.cross(&Vector3::x()) } else { n.cross(&Vector3::y()) }).into_inner(),
+    };
     let v = n.cross(&u);
     let mut points: Vec<(f32, Point3<f32>, Point3<f32>)> = Vec::new();
     for t in [Vector3::zeros(), u, -u, v, -v] {
@@ -152,6 +158,37 @@ pub(crate) fn face_contact(face: &dyn Shape, other: &dyn Shape, pos: &Isometry3<
     Some(FaceHit { n, gap, points })
 }
 
+fn survey() -> bool {
+    use std::sync::OnceLock;
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LEGOPHYS_DIAG_FN_SURVEY").is_some())
+}
+
+/// DIAG survey (LEGOPHYS_DIAG_FN_SURVEY): for every manifold whose deepest
+/// parry point is within 1 um, compare parry's normal with the exact face
+/// contact (if the pair is a shallow support-over-face-interior case) and
+/// print `FNSURVEY kind deg` (kind = partner leaf: cyl/hull/box).
+fn survey_manifold<D>(m: &ContactManifold<(), D>, l1: &dyn Shape, l2: &dyn Shape, pos12: &Isometry3<f32>, pos21: &Isometry3<f32>, band: f32) {
+    let Some(dmin) = m.points.iter().map(|p| p.dist).min_by(f32::total_cmp) else { return };
+    if dmin.abs() > 1e-3 {
+        return;
+    }
+    let s1 = face_side(l1, l2, pos12).map(|s| s.0);
+    let s2 = face_side(l2, l1, pos21).map(|s| s.0);
+    let face_is_1 = match (s1, s2) {
+        (Some(a), Some(b)) => a >= b,
+        (Some(_), None) => true,
+        (None, Some(_)) => false,
+        (None, None) => return,
+    };
+    let (face, other, pos) = if face_is_1 { (l1, l2, pos12) } else { (l2, l1, pos21) };
+    let Some(hit) = face_contact(face, other, pos, band) else { return };
+    let parry_n = if face_is_1 { m.local_n1 } else { m.local_n2 };
+    let c = parry_n.normalize().dot(&hit.n).clamp(-1., 1.);
+    let kind = if other.as_cylinder().is_some() { "cyl" } else if other.as_convex_polyhedron().is_some() { "hull" } else if other.as_cuboid().is_some() { "box" } else { "other" };
+    eprintln!("FNSURVEY {kind} {:.4}", c.acos().to_degrees());
+}
+
 /// Replace shallow face-contact manifolds by the exact face normal and
 /// support points. `old` carries last step's manifolds (warm starts).
 pub(crate) fn correct<D: Copy + Default>(
@@ -173,17 +210,29 @@ pub(crate) fn correct<D: Copy + Default>(
         let (Some(l1), Some(l2)) = (leaf(first, m.subshape1), leaf(second, m.subshape2)) else { continue };
         let pos12 = m.subshape_pos1.unwrap_or_default().inverse() * relative * m.subshape_pos2.unwrap_or_default();
         let pos21 = pos12.inverse();
+        if survey() {
+            survey_manifold(m, l1, l2, &pos12, &pos21, band);
+        }
         // Scope: a solid cylinder's SIDE on a planar face (the measured
         // parry defect). Caps are cap_contact's; polyhedral pairs keep
         // parry + face_clip.
+        let poly = std::env::var_os("LEGOPHYS_FACE_NORMAL_POLY").is_some();
         let face_is_1 = match (l1.as_cylinder().is_some(), l2.as_cylinder().is_some()) {
             (false, true) => true,
             (true, false) => false,
+            (false, false) if poly => {
+                match (face_side(l1, l2, &pos12).map(|s| s.0), face_side(l2, l1, &pos21).map(|s| s.0)) {
+                    (Some(a), Some(b)) => a >= b,
+                    (Some(_), None) => true,
+                    (None, Some(_)) => false,
+                    (None, None) => continue,
+                }
+            }
             _ => continue,
         };
         let (face, cyl, pos) = if face_is_1 { (l1, l2, &pos12) } else { (l2, l1, &pos21) };
         let Some((_, _, n)) = face_side(face, cyl, pos) else { continue };
-        if (pos.rotation * Vector3::y()).dot(&n).abs() > SIDE {
+        if cyl.as_cylinder().is_some() && (pos.rotation * Vector3::y()).dot(&n).abs() > SIDE {
             continue;
         }
         let hit = face_contact(face, cyl, pos, band);
@@ -279,6 +328,22 @@ mod tests {
         let mut g: Vec<f32> = hit.points.iter().map(|p| p.0).collect();
         g.sort_by(f32::total_cmp);
         assert!((g[1] - g[0] - 32. * 0.002).abs() < 1e-3, "{g:?}");
+    }
+
+    /// A lying cylinder at any yaw keeps both ends (accept cylinder_case1:
+    /// an oblique tangent basis kept one point and it rocked forever).
+    #[test]
+    fn fn1_lying_cylinder_at_any_yaw_keeps_both_ends() {
+        let table = Cuboid::new(Vector3::new(200., 200., 5.));
+        let bar = Cylinder::new(16.4, 7.6);
+        for deg in (0..180).step_by(11) {
+            let yaw = UnitQuaternion::from_axis_angle(&Vector3::z_axis(), (deg as f32).to_radians());
+            let pos = Isometry3::from_parts(Vector3::new(1., 2., 5. + 7.6 - 0.005).into(), yaw);
+            let hit = face_contact(&table, &bar, &pos, 0.04).unwrap();
+            assert_eq!(hit.points.len(), 2, "yaw {deg}: {:?}", hit.points);
+            let d = (hit.points[0].1 - hit.points[1].1).norm();
+            assert!((d - 32.8).abs() < 0.01, "yaw {deg}: ends {d}");
+        }
     }
 
     /// A box resting flat on a box face: normal = face normal, 4 corners.

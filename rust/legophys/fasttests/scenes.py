@@ -1377,6 +1377,28 @@ def _():
                   max_abs_vz_mm_s=vz * 1e3)
 
 
+@scene("stress_face_normal_lying_cylinder_settles", ["rolling", "invariant", "stress"])
+def _():
+    """FN1 must-not-regress (accept_068 cylinder_case1 in fast form): 127 as a solid cylinder (r 7.6, half 16.4 mm)
+    dropped tilted from 50 mm, lies at an oblique yaw. FN1 v3 used a world tangent basis, kept ONE end and the
+    cylinder rocked in a 1 s limit cycle (deep 39 um) forever. Gate: settled (path, 1e-4 m/s) over the last 2 s
+    of 12 s and cold overlap <= 0.01 mm."""
+    import legophys
+    m = json.load(open("/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v3/pieces/127.json"))
+    s0 = m["shapes"][0]
+    m["shapes"] = [{"kind": "cylinder", "pose": s0["pose"], "radius_m": s0["outer_radius_m"],
+                    "half_length_m": s0["half_length_m"]}]
+    q = [0.69, 0.69, 0.2, 0.1]; nq = math.sqrt(sum(x * x for x in q)); q = [x / nq for x in q]
+    w = legophys.World.from_catalog_part(json.dumps(m), xyz=[0, 0, 0.05], wxyz=q)
+    w.step(5000)
+    w.configure_settlement(1.0, 1e-4)
+    w.step(1000)
+    s = w.settlement("path")
+    deep = max([-g for *_, g in w.current_contacts()], default=0.)
+    return result(bool(s["settled"]) and deep <= 1e-5, deep * 1e3, 0.01, "mm cold overlap (and settled)",
+                  worst_path_m=s["worst_path_m"], settled=bool(s["settled"]))
+
+
 @scene("pile_pick_top_ramped", ["arm", "grasp", "pile", "analytic", "slow", "report_only", "release"])
 def _():
     """RAMPED PILE PICK (perf/arm helper's arm_regression pile_pick_top with --lift-s 2, servo-main 131b676;
