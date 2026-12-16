@@ -10,6 +10,7 @@ mod face_normal;
 #[cfg(test)]
 mod contact_checks;
 mod narrow_profile;
+mod block_qp;
 #[cfg_attr(not(feature = "python"), allow(dead_code))]
 mod impulse_ledger;
 pub mod pile;
@@ -228,6 +229,365 @@ pub fn solve(b: &mut [Body], contacts: &mut [Contact], limit: usize, tolerance: 
     solve_with(b, contacts, limit, tolerance, true, |_| 0.)
 }
 
+/// DIAG solver variants (defaults = plain forward PGS, bit-identical).
+fn pgs_variant() -> (f64, bool) {
+    static S: std::sync::OnceLock<(f64, bool)> = std::sync::OnceLock::new();
+    *S.get_or_init(|| {
+        let sor = std::env::var("LEGOPHYS_PGS_SOR").ok().and_then(|s| s.parse().ok()).filter(|w: &f64| *w > 0. && *w < 2.).unwrap_or(1.);
+        (sor, std::env::var_os("LEGOPHYS_PGS_SYM").is_some())
+    })
+}
+
+/// LEGOPHYS_UNIFIED_ROW: one row law for every row within prediction
+/// (A's arm fix, shared): approach allowance max(dist, 0)/dt for any positive
+/// gap (no 5 um cut), friction always capped by the row's own normal load
+/// (no speculative friction zeroing), warm impulse kept across the boundary.
+pub(crate) fn unified_row() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var_os("LEGOPHYS_UNIFIED_ROW").is_some())
+}
+
+std::thread_local! {
+    /// DIAG LEGOPHYS_TANGENT_BIAS: per-row tangential drift velocity (Rapier's
+    /// tangent rhs bias (p1 - p2).t / dt), set by the pile substep path for the
+    /// next solve only; empty = none.
+    pub(crate) static TBIAS: std::cell::RefCell<Vec<V>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn squeeze_cfm() -> bool {
+    std::env::var_os("LEGOPHYS_CFM_SQUEEZE").is_some()
+}
+
+std::thread_local! {
+    /// DIAG LEGOPHYS_CFM_SQUEEZE: rows that get CFM (detected squeeze sets),
+    /// set by the pile substep path; empty = all rows (plain LEGOPHYS_CFM).
+    pub(crate) static CFM_ROWS: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn pgs_cfm_active() -> bool {
+    std::env::var_os("LEGOPHYS_CFM").is_some() && std::env::var_os("LEGOPHYS_CFM_NOSTAB").is_none()
+}
+
+std::thread_local! {
+    /// DIAG: true while running Rapier's hard no-bias stabilisation pass.
+    pub(crate) static CFM_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn pgs_cfm() -> f64 {
+    if CFM_OFF.with(|c| c.get()) {
+        return 1.;
+    }
+    static S: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_CFM").ok().and_then(|s| s.parse().ok()).filter(|f: &f64| *f > 0. && *f <= 1.).unwrap_or(1.))
+}
+
+std::thread_local! {
+    /// DIAG LEGOPHYS_BLOCK with the pile trigger: rows of heavy-load islands.
+    pub(crate) static BLOCK_ROWS: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+    pub(crate) static BLOCK_HEAVY: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn block_on() -> bool {
+    block_max() > 0
+}
+
+fn block_cg_tol() -> f64 {
+    static S: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_BLOCK_CG_TOL").ok().and_then(|s| s.parse().ok()).unwrap_or(1e-8))
+}
+
+fn block_tail() -> usize {
+    static S: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_BLOCK_TAIL").ok().and_then(|s| s.parse().ok()).unwrap_or(16))
+}
+
+fn block_every() -> usize {
+    static S: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_BLOCK_EVERY").ok().and_then(|s| s.parse().ok()).filter(|&n: &usize| n > 0).unwrap_or(8))
+}
+
+fn block_eps() -> f64 {
+    // Relative diagonal regularisation of the block Delassus matrix: coplanar
+    // face rows make it singular; this picks a near-minimum-norm solution.
+    static S: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_BLOCK_EPS").ok().and_then(|s| s.parse().ok()).unwrap_or(1e-3))
+}
+
+fn block_max() -> usize {
+    static S: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_BLOCK").ok().and_then(|s| s.parse().ok()).unwrap_or(0))
+}
+
+/// DIAG LEGOPHYS_BLOCK=max_rows: direct (active-set) solve of the NORMAL
+/// subproblem of all rows, interleaved every 8 PGS sweeps; friction impulses
+/// are held fixed during it and re-solved by the following PGS sweeps.
+/// Delassus W_ij = s_i s_j n_i . (m^-1 n_j + (I^-1 (r_j x n_j)) x r_i) summed
+/// over the bodies the two rows share (s = -1 on pair[0], +1 on pair[1]).
+/// Per-solve_with cache: W depends only on normals, arms and inverse
+/// mass/inertia, all constant within one solve_with call, so W and the LU of
+/// any active subsystem are bitwise the same on every invocation.
+pub(crate) type BlockCache = std::collections::HashMap<
+    Vec<usize>,
+    (rapier3d::na::DMatrix<f64>, Vec<(Vec<usize>, rapier3d::na::LU<f64, rapier3d::na::Dyn, rapier3d::na::Dyn>)>),
+>;
+fn block_stats() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var_os("LEGOPHYS_BLOCK_STATS").is_some())
+}
+pub(crate) fn block_stats_pub() -> bool {
+    block_stats()
+}
+fn block_normal_solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], cache: &mut BlockCache) {
+    use rapier3d::na::{DMatrix, DVector};
+    let n = rows.len();
+    if n == 0 {
+        return;
+    }
+    if block_qp::enabled() {
+        return block_qp::solve(b, all, rows, block_stats());
+    }
+    let stats = block_stats();
+    let t_all = std::time::Instant::now();
+    let (mut t_lu, mut t_cg, mut factorisations) = (0f64, 0f64, 0usize);
+    let contacts: Vec<Contact> = rows.iter().map(|&i| all[i].clone()).collect();
+    let rel = |b: &[Body], c: &Contact| c.normal.dot(&(b[c.pair[1]].speed(c.arms[1]) - b[c.pair[0]].speed(c.arms[0])));
+    if n > block_max() {
+        // Oversized block: matrix-free CG (memory O(rows), never a dense W).
+        block_normal_solve_mf(b, all, rows, &contacts);
+        return;
+    }
+    let entry = cache.entry(rows.to_vec()).or_insert_with(|| {
+    let mut w = DMatrix::<f64>::zeros(n, n);
+    for i in 0..n {
+        for j in 0..n {
+            let (ci, cj) = (&contacts[i], &contacts[j]);
+            let mut v = 0.;
+            for (si, ki, ri) in [(-1., ci.pair[0], ci.arms[0]), (1., ci.pair[1], ci.arms[1])] {
+                for (sj, kj, rj) in [(-1., cj.pair[0], cj.arms[0]), (1., cj.pair[1], cj.arms[1])] {
+                    if ki != kj || b[ki].inverse_mass == 0. {
+                        continue;
+                    }
+                    let body = &b[ki];
+                    let dv = cj.normal * body.inverse_mass + (body.inverse_inertia * rj.cross(&cj.normal)).cross(&ri);
+                    v += si * sj * ci.normal.dot(&dv);
+                }
+            }
+            w[(i, j)] = v;
+        }
+    }
+    (w, Vec::new())
+    });
+    let (w, lus) = (&entry.0, &mut entry.1);
+    let t_w = t_all.elapsed().as_secs_f64();
+    let nnz = w.iter().filter(|x| **x != 0.).count();
+    let lam0: Vec<f64> = contacts.iter().map(|c| c.normal.dot(&c.impulse)).collect();
+    // Target: u_i + bias_i >= 0 with lambda_i >= 0, complementary.
+    let u: Vec<f64> = contacts.iter().map(|c| rel(b, c) + c.bias).collect();
+    let mut active: Vec<bool> = (0..n).map(|i| lam0[i] > 0. || u[i] < 0.).collect();
+    let mut dl = vec![0.; n];
+    for _ in 0..8 {
+        let idx: Vec<usize> = (0..n).filter(|&i| active[i]).collect();
+        if idx.is_empty() {
+            break;
+        }
+        let m = idx.len();
+        let mut a = DMatrix::<f64>::zeros(m, m);
+        let mut r = DVector::<f64>::zeros(m);
+        for (p, &i) in idx.iter().enumerate() {
+            for (q, &j) in idx.iter().enumerate() {
+                a[(p, q)] = w[(i, j)];
+            }
+            a[(p, p)] += block_eps() * w[(i, i)].abs().max(1e-12);
+            r[p] = -u[i];
+        }
+        let x = if m <= block_max() {
+            let t0 = std::time::Instant::now();
+            let pos = lus.iter().position(|(k, _)| *k == idx);
+            let pos = match pos {
+                Some(p) => p,
+                None => {
+                    lus.push((idx.clone(), a.clone().lu()));
+                    factorisations += 1;
+                    lus.len() - 1
+                }
+            };
+            let Some(x) = lus[pos].1.solve(&r) else { return };
+            t_lu += t0.elapsed().as_secs_f64();
+            x
+        } else {
+            let t0 = std::time::Instant::now();
+            // Oversized block: Jacobi-preconditioned conjugate gradient on the
+            // (symmetric, PSD + eps diag) active-set system.
+            let dinv: Vec<f64> = (0..m).map(|p| 1. / a[(p, p)].max(1e-300)).collect();
+            let mut x = DVector::<f64>::zeros(m);
+            let mut res = r.clone();
+            let mut z = DVector::<f64>::from_iterator(m, (0..m).map(|p| res[p] * dinv[p]));
+            let mut p = z.clone();
+            let mut rz = res.dot(&z);
+            let r0 = r.dot(&r).max(1e-300);
+            let tol = block_cg_tol() * block_cg_tol() * r0;
+            let mut it = 0;
+            while res.dot(&res) > tol && it < 4 * m {
+                let ap = &a * &p;
+                let alpha = rz / p.dot(&ap);
+                x += &p * alpha;
+                res -= &ap * alpha;
+                z = DVector::<f64>::from_iterator(m, (0..m).map(|q| res[q] * dinv[q]));
+                let rz2 = res.dot(&z);
+                p = &z + &p * (rz2 / rz);
+                rz = rz2;
+                it += 1;
+            }
+            let rr = res.dot(&res);
+            if block_stats() {
+                eprintln!("BLOCKCG {m} iters {it} rel_res {:.1e}", (rr / r.dot(&r).max(1e-300)).sqrt());
+            }
+            t_cg += t0.elapsed().as_secs_f64();
+            x
+        };
+        dl = vec![0.; n];
+        for (p, &i) in idx.iter().enumerate() {
+            dl[i] = x[p];
+        }
+        // Drop rows whose total normal impulse would go negative.
+        let mut changed = false;
+        for &i in &idx {
+            if lam0[i] + dl[i] < 0. {
+                active[i] = false;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    for i in 0..n {
+        let d = (lam0[i] + dl[i]).max(0.) - lam0[i];
+        if d != 0. {
+            let delta = contacts[i].normal * d;
+            all[rows[i]].apply(b, delta);
+            all[rows[i]].impulse += delta;
+        }
+    }
+    if stats {
+        eprintln!("BLOCKTIME n {n} nnz {nnz} w_s {t_w:.3e} lu_s {t_lu:.3e} cg_s {t_cg:.3e} factors {factorisations} total_s {:.3e}",
+                  t_all.elapsed().as_secs_f64());
+    }
+}
+
+/// Matrix-free version of the oversized-block path: the same active-set
+/// iteration and Jacobi-PCG on W[S,S] + eps*|diag| with W = J M^-1 J^T applied
+/// through per-body impulse accumulators. Memory and per-matvec work are
+/// O(rows + bodies) instead of O(rows^2).
+fn block_normal_solve_mf(b: &mut [Body], all: &mut [Contact], rows: &[usize], contacts: &[Contact]) {
+    let n = rows.len();
+    let rel = |b: &[Body], c: &Contact| c.normal.dot(&(b[c.pair[1]].speed(c.arms[1]) - b[c.pair[0]].speed(c.arms[0])));
+    // Local body index map.
+    let mut bodies: Vec<usize> = contacts.iter().flat_map(|c| c.pair).filter(|&k| b[k].inverse_mass > 0.).collect();
+    bodies.sort_unstable();
+    bodies.dedup();
+    let loc = |k: usize| bodies.binary_search(&k).ok();
+    let sides: Vec<[(f64, Option<usize>, V); 2]> = contacts.iter().map(|c| {
+        [(-1., loc(c.pair[0]), c.arms[0]), (1., loc(c.pair[1]), c.arms[1])]
+    }).collect();
+    // W x restricted to the active set (x zero elsewhere), returning all rows.
+    let matvec = |x: &[f64], act: &[bool], out: &mut [f64]| {
+        let mut lin = vec![V::zeros(); bodies.len()];
+        let mut ang = vec![V::zeros(); bodies.len()];
+        for i in 0..n {
+            if !act[i] || x[i] == 0. { continue; }
+            for &(s, l, r) in &sides[i] {
+                if let Some(l) = l {
+                    let j = contacts[i].normal * (s * x[i]);
+                    lin[l] += j;
+                    ang[l] += r.cross(&j);
+                }
+            }
+        }
+        for i in 0..n {
+            let mut v = 0.;
+            for &(s, l, r) in &sides[i] {
+                if let Some(l) = l {
+                    let body = &b[bodies[l]];
+                    let dv = lin[l] * body.inverse_mass + (body.inverse_inertia * ang[l]).cross(&r);
+                    v += s * contacts[i].normal.dot(&dv);
+                }
+            }
+            out[i] = v;
+        }
+    };
+    let diag: Vec<f64> = (0..n).map(|i| {
+        let c = &contacts[i];
+        let mut v = 0.;
+        for (si, ki, ri) in [(-1., c.pair[0], c.arms[0]), (1., c.pair[1], c.arms[1])] {
+            for (sj, kj, rj) in [(-1., c.pair[0], c.arms[0]), (1., c.pair[1], c.arms[1])] {
+                if ki != kj || b[ki].inverse_mass == 0. { continue; }
+                let body = &b[ki];
+                let dv = c.normal * body.inverse_mass + (body.inverse_inertia * rj.cross(&c.normal)).cross(&ri);
+                v += si * sj * c.normal.dot(&dv);
+            }
+        }
+        v
+    }).collect();
+    let eps = block_eps();
+    let lam0: Vec<f64> = contacts.iter().map(|c| c.normal.dot(&c.impulse)).collect();
+    let u: Vec<f64> = contacts.iter().map(|c| rel(b, c) + c.bias).collect();
+    let mut active: Vec<bool> = (0..n).map(|i| lam0[i] > 0. || u[i] < 0.).collect();
+    let mut dl = vec![0.; n];
+    let dot = |a: &[f64], c: &[f64], act: &[bool]| (0..n).filter(|&i| act[i]).map(|i| a[i] * c[i]).sum::<f64>();
+    let mut ap = vec![0.; n];
+    for _ in 0..8 {
+        let m = active.iter().filter(|&&a| a).count();
+        if m == 0 { break; }
+        let dg: Vec<f64> = (0..n).map(|i| diag[i] + eps * diag[i].abs().max(1e-12)).collect();
+        let r: Vec<f64> = (0..n).map(|i| if active[i] { -u[i] } else { 0. }).collect();
+        let mut x = vec![0.; n];
+        let mut res = r.clone();
+        let mut z: Vec<f64> = (0..n).map(|i| res[i] / dg[i].max(1e-300)).collect();
+        let mut p = z.clone();
+        let mut rz = dot(&res, &z, &active);
+        let r0 = dot(&r, &r, &active).max(1e-300);
+        let tol = block_cg_tol() * block_cg_tol() * r0;
+        let mut it = 0;
+        while dot(&res, &res, &active) > tol && it < 4 * m {
+            matvec(&p, &active, &mut ap);
+            for i in 0..n { if active[i] { ap[i] += (dg[i] - diag[i]) * p[i]; } }
+            let alpha = rz / dot(&p, &ap, &active);
+            for i in 0..n {
+                if active[i] { x[i] += alpha * p[i]; res[i] -= alpha * ap[i]; }
+            }
+            for i in 0..n { z[i] = if active[i] { res[i] / dg[i].max(1e-300) } else { 0. }; }
+            let rz2 = dot(&res, &z, &active);
+            for i in 0..n { p[i] = z[i] + p[i] * (rz2 / rz); }
+            rz = rz2;
+            it += 1;
+        }
+        if block_stats() {
+            eprintln!("BLOCKCGMF {m} iters {it} rel_res {:.1e}", (dot(&res, &res, &active) / r0).sqrt());
+        }
+        dl = x;
+        let mut changed = false;
+        for i in 0..n {
+            if active[i] && lam0[i] + dl[i] < 0. { active[i] = false; changed = true; }
+        }
+        if !changed { break; }
+    }
+    for i in 0..n {
+        let d = (lam0[i] + dl[i]).max(0.) - lam0[i];
+        if d != 0. {
+            let delta = contacts[i].normal * d;
+            all[rows[i]].apply(b, delta);
+            all[rows[i]].impulse += delta;
+        }
+    }
+}
+
+/// DIAG LEGOPHYS_PGS_INNER (default 1 = off).
+pub(crate) fn pgs_inner() -> usize {
+    static S: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_PGS_INNER").ok().and_then(|s| s.parse().ok()).filter(|&m: &usize| m >= 1).unwrap_or(1))
+}
+
 fn bits_eq(x: &V, y: &V) -> bool {
     x.x.to_bits() == y.x.to_bits() && x.y.to_bits() == y.y.to_bits() && x.z.to_bits() == y.z.to_bits()
 }
@@ -285,6 +645,13 @@ fn solve_with(
         }
     }
     let mut residual = f64::INFINITY;
+    let count = contacts.len();
+    let outer = limit;
+    let block_rows: Vec<bool> = BLOCK_ROWS.with(|t| std::mem::take(&mut *t.borrow_mut()));
+    let block_rows = if block_rows.len() == count { block_rows } else { Vec::new() };
+    let heavy_bodies: Vec<bool> = BLOCK_HEAVY.with(|t| std::mem::take(&mut *t.borrow_mut()));
+    let mut bcache = BlockCache::new();
+    block_qp::begin_solve();
     let mut sweeps_run = 0usize;
     let prof = narrow_profile::enabled();
     let mut worst = (-1f64, [0usize, 0usize]);
@@ -303,7 +670,7 @@ fn solve_with(
         x.inverse_mass.to_bits() == 0 && x.inverse_inertia.iter().all(|e| e.to_bits() == 0)
             && x.velocity.iter().chain(x.spin.iter()).all(|e| e.to_bits() == 0)
     }).collect();
-    for _ in 0..limit {
+    for sweep in 0..limit {
         sweeps_run += 1;
         #[cfg(all(test, feature="python"))]
         stage::record(stage::Event::SweepBegin,||());
@@ -347,7 +714,7 @@ fn solve_with(
             let s2 = t2.dot(&slip2);
             let d2 = if inv[2] > 0. { -s2 / inv[2] } else { 0. };
             let tangent = (c.impulse - n * old) + *t1 * d1 + *t2 * d2;
-            let radius = if c.bias > 0. { 0. } else { c.friction * load };
+            let radius = if c.bias > 0. && !unified_row() { 0. } else { c.friction * load };
             let next = n * load
                 + if tangent.norm_squared() > radius * radius {
                     tangent.normalize() * radius
@@ -396,6 +763,53 @@ fn solve_with(
         }
         #[cfg(all(test, feature="python"))]
         stage::record(stage::Event::SweepEnd{max_update_squared:residual},||());
+        if block_max() > 0 && sweep % block_every() == block_every() - 1 && !block_rows.is_empty()
+            // The block is a normal-load CORRECTION: never in the last
+            // LEGOPHYS_BLOCK_TAIL sweeps (default 16), so the final impulses
+            // are PGS's own joint normal+friction distribution over
+            // redundant rows, warm-started by the block's corrected totals.
+            && sweep + block_tail() < outer
+        {
+            // Per-body blocks (block Gauss-Seidel over heavy bodies): for each
+            // body touched by flagged rows, its own rows form one block
+            // (neighbours' velocities as they stand). Blocks are small and
+            // bounded by one body's contact count, so no island chaining.
+            let flagged: Vec<usize> = (0..count).filter(|&i| block_rows[i]).collect();
+            let mut per_body: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
+            for &i in &flagged {
+                for &body in &contacts[i].pair {
+                    if b[body].inverse_mass > 0. && heavy_bodies.get(body).copied().unwrap_or(false) {
+                        per_body.entry(body).or_default().push(i);
+                    }
+                }
+            }
+            let islands = per_body;
+            for (body, rows) in islands.iter() {
+                if block_stats() {
+                    let mut others: Vec<usize> = rows.iter().map(|&i| { let p = contacts[i].pair; if p[0] == *body { p[1] } else { p[0] } }).collect();
+                    others.sort_unstable(); others.dedup();
+                    eprintln!("BLOCKISLAND {} {} body {} invm {:.3e} neighbours {} count {}", rows.len(), if rows.len() <= block_max() { "direct" } else { "cg" }, body, b[*body].inverse_mass, others.len(), count);
+                    if rows.len() > 1000 {
+                        let mut per: std::collections::BTreeMap<usize, (usize, std::collections::HashSet<[i64; 6]>)> = Default::default();
+                        for &i in rows.iter() {
+                            let c = &contacts[i];
+                            let o = if c.pair[0] == *body { c.pair[1] } else { c.pair[0] };
+                            let arm = if c.pair[0] == *body { c.arms[0] } else { c.arms[1] };
+                            let q = |x: f64| (x * 1e4).round() as i64; // 0.1 um / 1e-4
+                            let e = per.entry(o).or_default();
+                            e.0 += 1;
+                            e.1.insert([q(arm.x), q(arm.y), q(arm.z), q(c.normal.x), q(c.normal.y), q(c.normal.z)]);
+                        }
+                        for (o, (n, u)) in per {
+                            eprintln!("BLOCKPAIR body {} other {} invm_other {:.3e} rows {} distinct {}", body, o, b[o].inverse_mass, n, u.len());
+                        }
+                    }
+                }
+                {
+                    block_normal_solve(b, contacts, rows, &mut bcache);
+                }
+            }
+        }
         if residual <= tolerance * tolerance {
             break;
         }

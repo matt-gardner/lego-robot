@@ -1471,7 +1471,7 @@ fn squeeze_free_warm_start(rows: &mut [Contact], prev: &[V], a: &Body, b: &Body,
     // the lighter body's static weight per step is removed (the s110 squeeze
     // was ~1e6x). Same threshold as the diagnostic.
     let light = a.inverse_mass.max(b.inverse_mass);
-    if light > 0. {
+    if light > 0. && std::env::var_os("LEGOPHYS_SQUEEZE_ZERO").is_none() {
         common -= (100. * weight_per_kg / light).min(common);
     }
     if common <= 0. {
@@ -1569,6 +1569,132 @@ fn substep_count() -> usize {
     *K.get_or_init(|| {
         std::env::var("LEGOPHYS_SUBSTEPS").ok().and_then(|s| s.parse().ok()).filter(|&k| k >= 1).unwrap_or(4)
     })
+}
+
+/// LEGOPHYS_PINCH: Rapier ERP parameters at lego scale (mm), as the oracle
+/// (natural frequency 700 Hz, allowed error 1 um, corrective cap 10 mm/s).
+/// ABS check: contact stiffness ~E*L = 2.3 GPa * 1 mm = 2.3e6 N/m gives a
+/// 1 g plate an elastic rate ~4.8e4 rad/s, above the 700 Hz ERP rate, so the
+/// ERP velocity (w * depth) never exceeds the elastic restoring rate.
+fn pinch_params() -> (f64, f64, f64) {
+    static P: std::sync::OnceLock<(f64, f64, f64)> = std::sync::OnceLock::new();
+    *P.get_or_init(|| {
+        let g = |k: &str, d: f64| std::env::var(k).ok().and_then(|s| s.parse().ok()).unwrap_or(d);
+        (g("LEGOPHYS_PINCH_HZ", 700.), g("LEGOPHYS_PINCH_ALLOWED", 0.001), g("LEGOPHYS_PINCH_MAXCORR", 10.))
+    })
+}
+
+/// LEGOPHYS_PINCH: rows that, with another penetrating row, push one body from
+/// opposite sides (any pairs; a brick between two others is two pairs).
+/// Lateral normals only (|n.z| < 0.5): an interference fit (stud in tube,
+/// plate between walls) is horizontal; vertical opposing loads are ordinary
+/// weight-bearing stacks.
+fn pinch_rows(contacts: &[Contact], gaps: &[f64]) -> Vec<bool> {
+    let (_, allowed, _) = pinch_params();
+    let mut by_body: std::collections::HashMap<usize, Vec<(usize, V)>> = Default::default();
+    for (i, (c, g)) in contacts.iter().zip(gaps).enumerate() {
+        if *g < -allowed && c.normal.z.abs() < 0.5 {
+            by_body.entry(c.pair[1]).or_default().push((i, c.normal));
+            by_body.entry(c.pair[0]).or_default().push((i, -c.normal));
+        }
+    }
+    let mut p = vec![false; contacts.len()];
+    for rows in by_body.values() {
+        for &(i, u) in rows {
+            if rows.iter().any(|&(_, v)| u.dot(&v) < -0.5) {
+                p[i] = true;
+            }
+        }
+    }
+    p
+}
+
+fn unified_fade() -> f64 {
+    static S: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *S.get_or_init(|| match std::env::var("LEGOPHYS_UNIFIED_FADE").ok().as_deref() {
+        Some("cut") => -1.,
+        Some("skin") => -2.,
+        Some("skincut") => -3.,
+        v => v.and_then(|s| s.parse().ok()).filter(|&f: &f64| f > 0.).unwrap_or(0.01),
+    })
+}
+
+fn tangent_bias_on() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var_os("LEGOPHYS_TANGENT_BIAS").is_some())
+}
+
+fn block_k() -> f64 {
+    static S: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_BLOCK_K").ok().and_then(|s| s.parse().ok()).unwrap_or(10.))
+}
+
+fn shock_sweeps() -> Option<usize> {
+    static S: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_SHOCK").ok().and_then(|s| s.parse().ok()).filter(|&n: &usize| n > 0))
+}
+
+/// DIAG LEGOPHYS_SHOCK=n: shock propagation (Guendelman et al. 2003) after the
+/// regular solve. Bodies get support levels by BFS from the table (body 0)
+/// over touching rows (gap <= 5 um). Level by level, bottom-up, rows between
+/// level L-1 and L are re-solved n sweeps with the lower body frozen (infinite
+/// mass), so a heavy load from above cannot drive a supported body down.
+fn shock_pass(bodies: &mut [Body], contacts: &mut [Contact], gaps: &[f64], sweeps: usize) {
+    let n = bodies.len();
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (c, g) in contacts.iter().zip(gaps) {
+        if *g <= 0.005 {
+            let [a, b] = c.pair;
+            adj[a].push(b);
+            adj[b].push(a);
+        }
+    }
+    let mut level = vec![usize::MAX; n];
+    level[0] = 0;
+    let mut queue = std::collections::VecDeque::from([0usize]);
+    while let Some(u) = queue.pop_front() {
+        for &v in &adj[u] {
+            if level[v] == usize::MAX {
+                level[v] = level[u] + 1;
+                queue.push_back(v);
+            }
+        }
+    }
+    let max_level = level.iter().filter(|&&l| l != usize::MAX).max().copied().unwrap_or(0);
+    for l in 1..=max_level {
+        let rows: Vec<usize> = (0..contacts.len())
+            .filter(|&i| {
+                let [a, b] = contacts[i].pair;
+                gaps[i] <= 0.005 && level[a] != level[b] && level[a].max(level[b]) == l && level[a].min(level[b]) == l - 1
+            })
+            .collect();
+        if rows.is_empty() {
+            continue;
+        }
+        let mut frozen: Vec<(usize, f64, M)> = Vec::new();
+        for b in 0..n {
+            if level[b] == l - 1 && bodies[b].inverse_mass > 0. {
+                frozen.push((b, bodies[b].inverse_mass, bodies[b].inverse_inertia));
+                bodies[b].inverse_mass = 0.;
+                bodies[b].inverse_inertia = M::zeros();
+            }
+        }
+        let mut local: Vec<Contact> = rows.iter().map(|&i| contacts[i].clone()).collect();
+        // Continue from the regular solve's impulses (already applied).
+        solve_with(bodies, &mut local, sweeps, 1e-9, false, |_| 0.);
+        for (k, &i) in rows.iter().enumerate() {
+            contacts[i].impulse = local[k].impulse;
+        }
+        for (b, im, ii) in frozen {
+            bodies[b].inverse_mass = im;
+            bodies[b].inverse_inertia = ii;
+        }
+    }
+}
+
+fn pinch_on() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var_os("LEGOPHYS_PINCH").is_some())
 }
 
 /// Sweep cap per substep (LEGOPHYS_SUBSTEP_SWEEPS); None = ceil(limit / k).
@@ -2033,13 +2159,42 @@ fn advance_scene(
             let p = poses[c.pair[0]] * geometry.center(c.pair[0]) + c.arms[0];
             (c.pair[0] != 0, p.z)
         };
+        if crate::pgs_inner() > 1 {
+            // DIAG LEGOPHYS_PGS_INNER: keep each pair's rows contiguous (pairs
+            // ordered by their lowest row) so the solver can iterate a pair
+            // block locally.
+            let mut low: std::collections::HashMap<[usize; 2], (bool, f64)> = Default::default();
+            for c in &contacts {
+                let k = key(c);
+                let e = low.entry(c.pair).or_insert(k);
+                if (k.0, k.1) < (e.0, e.1) || (k.0 == e.0 && k.1 < e.1) {
+                    *e = k;
+                }
+            }
+            order.sort_by(|&i, &j| {
+                let (ci, cj) = (&contacts[i], &contacts[j]);
+                let (a, b) = (low[&ci.pair], low[&cj.pair]);
+                a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(ci.pair.cmp(&cj.pair)).then(key(ci).1.total_cmp(&key(cj).1))
+            });
+        } else {
         order.sort_by(|&i, &j| {
             let (a, b) = (key(&contacts[i]), key(&contacts[j]));
             a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
         });
+        }
         contacts = order.iter().map(|&i| contacts[i].clone()).collect();
         slots = order.iter().map(|&i| slots[i]).collect();
         gaps = order.iter().map(|&i| gaps[i]).collect();
+    }
+    let pinch = if pinch_on() && speculative { pinch_rows(&contacts, &gaps) } else { vec![false; contacts.len()] };
+    if pinch.iter().any(|&p| p) {
+        // Pinch rows keep their interference: no position projection for them
+        // (the depenetration bias is what makes the squeeze).
+        let pinched: std::collections::HashSet<[usize; 2]> = contacts.iter().zip(&pinch).filter(|(_, &p)| p).map(|(c, _)| c.pair).collect();
+        projections.retain(|&(a, b, push, _)| !(pinched.contains(&[a, b]) && push.z.abs() < 0.5 * push.norm()));
+    }
+    if std::env::var_os("LEGOPHYS_DIAG_NO_PROJ").is_some() {
+        projections.clear();
     }
     let mut turns = vec![V::zeros(); poses.len()];
     np_::counts(contacts.len(), candidate_pairs);
@@ -2268,6 +2423,13 @@ fn advance_scene(
             for c in contacts.iter_mut() {
                 c.impulse /= k as f64;
             }
+            // Pinch rows (LEGOPHYS_PINCH, computed before projection): no
+            // carried warm start (the squeeze is re-derived each solve).
+            for (c, &q) in contacts.iter_mut().zip(&pinch) {
+                if q {
+                    c.impulse = V::zeros();
+                }
+            }
             // 0.6.5 rolling resistance, built ONCE per tick as at k = 1 (bound
             // from the step's warm loads, here already split 1/k) and restarted
             // every substep. Rebuilding per substep from substep warm loads
@@ -2278,6 +2440,30 @@ fn advance_scene(
                 let loads: Vec<_> = contacts.iter().filter(|c| c.pair.contains(&db)).map(|c| (c.pair, c.normal.dot(&c.impulse))).collect();
                 eprintln!("ROLLLOAD {loads:?}");
             }
+            let base_friction: Vec<f64> = contacts.iter().map(|c| c.friction).collect();
+            let mut tb = vec![V::zeros(); contacts.len()];
+            // LEGOPHYS_CFM_SQUEEZE: squeeze sets = touching rows (gap <= 5 um)
+            // of one body pair whose normals oppose another such row of the
+            // same pair (a slot / two-sided fit). Only these get CFM.
+            let squeeze_rows: Vec<bool> = if crate::squeeze_cfm() {
+                let mut by_pair: std::collections::HashMap<[usize; 2], Vec<usize>> = Default::default();
+                for (i, (c, g)) in contacts.iter().zip(&gaps).enumerate() {
+                    if *g <= 0.005 {
+                        by_pair.entry(c.pair).or_default().push(i);
+                    }
+                }
+                let mut f = vec![false; contacts.len()];
+                for rows in by_pair.values() {
+                    for &i in rows {
+                        if rows.iter().any(|&j| contacts[i].normal.dot(&contacts[j].normal) < -0.5) {
+                            f[i] = true;
+                        }
+                    }
+                }
+                f
+            } else {
+                Vec::new()
+            };
             let rolling_base = if geometry.parts.is_empty() {
                 Vec::new()
             } else {
@@ -2313,17 +2499,51 @@ fn advance_scene(
                         bodies[b].velocity += gravity * h;
                     }
                 }
-                for (c, g0) in contacts.iter_mut().zip(&gaps) {
+                for (ci, (c, g0)) in contacts.iter_mut().zip(&gaps).enumerate() {
                     let [a, b] = c.pair;
                     // Rapier update(): contact points move rigidly with their
                     // bodies (dist = info.dist + (p1 - p2).n at current poses).
                     let moved = (disp[b] + (rot[b] * c.arms[1] - c.arms[1])) - (disp[a] + (rot[a] * c.arms[0] - c.arms[0]));
+                    if tangent_bias_on() {
+                        tb[ci] = (moved - c.normal * c.normal.dot(&moved)) / h;
+                    }
                     let gap = g0 + c.normal.dot(&moved);
-                    c.bias = if gap > 0.005 {
+                    c.bias = if unified_fade() <= -2. {
+                        // LEGOPHYS_UNIFIED_FADE=skin: continuous allowance
+                        // measured from the 5 um contact skin (0 inside it,
+                        // so the old law below 5 um; gap/h - skin/h beyond).
+                        (gap - 0.005).max(0.) / h
+                    } else if gap > 0.005 || (gap > 0. && crate::unified_row()) {
                         gap / h
+                    } else if pinch[ci] {
+                        // Pinch: Rapier's velocity-level depenetration bias on a
+                        // two-sided interference, so a press fit makes normal
+                        // force (and friction) every solve.
+                        let (hz, allowed, max_corr) = pinch_params();
+                        let w = hz * std::f64::consts::TAU;
+                        ((gap + allowed).min(0.) * (w / (h * w + 10.))).max(-max_corr)
                     } else {
                         0.
                     };
+                    if crate::unified_row() {
+                        // Friction capped by the row's own load, faded out
+                        // continuously over the touching band (full at
+                        // gap <= 0, zero at gap >= UNIFIED_FADE mm): no 5 um
+                        // cliff, and no friction from far-ahead rows.
+                        let fade = unified_fade();
+                        c.friction = if fade == -2. {
+                            base_friction[ci]
+                        } else if fade == -3. {
+                            // skincut: skin-offset bias, friction zero beyond the skin.
+                            if gap > 0.005 { 0. } else { base_friction[ci] }
+                        } else if fade < 0. {
+                            // LEGOPHYS_UNIFIED_FADE=cut: bias continuity only;
+                            // friction kept exactly as before (zero beyond 5 um).
+                            if gap > 0.005 { 0. } else { base_friction[ci] }
+                        } else {
+                            base_friction[ci] * (1. - gap / fade).clamp(0., 1.)
+                        };
+                    }
                 }
                 // S1 per substep (DIAG, opt-in LEGOPHYS_SPIN_PREDICT_SUBSTEP=1:
                 // no gain on rim_corner_6141, breaks cylinder_rolls_down_10deg
@@ -2394,6 +2614,56 @@ fn advance_scene(
                     }
                 }
                 let mut rolling = rolling_base.clone();
+                if tangent_bias_on() {
+                    crate::TBIAS.with(|t| *t.borrow_mut() = tb.clone());
+                }
+                if !squeeze_rows.is_empty() {
+                    crate::CFM_ROWS.with(|t| *t.borrow_mut() = squeeze_rows.clone());
+                }
+                if crate::block_on() {
+                    // Heavy-load island trigger (physical): a body whose
+                    // summed normal load (warm, per substep) exceeds K times
+                    // its own weight impulse m g h. K = LEGOPHYS_BLOCK_K
+                    // (default 10: a stack of up to ten equal bricks never
+                    // triggers; a press or a >10:1 mass ratio does). All rows
+                    // touching such a body form the block.
+                    let kfac = block_k();
+                    let mut load = vec![0f64; n];
+                    for c in contacts.iter() {
+                        let l = c.normal.dot(&c.impulse).max(0.);
+                        load[c.pair[0]] += l;
+                        load[c.pair[1]] += l;
+                    }
+                    let heavy: Vec<bool> = (0..n).map(|i| {
+                        bodies[i].inverse_mass > 0. && load[i] > kfac * gravity.norm() * h / bodies[i].inverse_mass
+                    }).collect();
+                    // Light side only (LEGOPHYS_BLOCK_LIGHT): the ill-conditioning
+                    // of a heavy-load contact lives on the LIGHT body; a body
+                    // is blocked only if some dynamic neighbour is more than K
+                    // times heavier (big plates carrying many light parts are
+                    // not blocked; their light parts are).
+                    let heavy: Vec<bool> = if std::env::var_os("LEGOPHYS_BLOCK_LIGHT").is_some() {
+                        let mut ratio = vec![false; n];
+                        for c in contacts.iter() {
+                            let [a, b] = c.pair;
+                            let (ia, ib) = (bodies[a].inverse_mass, bodies[b].inverse_mass);
+                            if ia > 0. && ib > 0. {
+                                if ib * kfac < ia { ratio[a] = true; } // b heavier than K x a
+                                if ia * kfac < ib { ratio[b] = true; }
+                            }
+                        }
+                        (0..n).map(|i| heavy[i] && ratio[i]).collect()
+                    } else {
+                        heavy
+                    };
+                    let rows: Vec<bool> = contacts.iter().map(|c| heavy[c.pair[0]] || heavy[c.pair[1]]).collect();
+                    if rows.iter().any(|&r| r) {
+                        crate::BLOCK_ROWS.with(|t| *t.borrow_mut() = rows);
+                        crate::BLOCK_HEAVY.with(|t| *t.borrow_mut() = heavy.clone());
+                    } else {
+                        crate::BLOCK_ROWS.with(|t| *t.borrow_mut() = vec![false; contacts.len()]);
+                    }
+                }
                 if rolling.is_empty() {
                     solve(bodies, &mut contacts, per, 1e-6);
                 } else {
@@ -2401,6 +2671,9 @@ fn advance_scene(
                     if let Some(db) = crate::env_flag_usize("LEGOPHYS_DIAG_ROLL_BODY") {
                         crate::rolling::debug_rows(&rolling, db);
                     }
+                }
+                if let Some(sweeps) = shock_sweeps() {
+                    shock_pass(bodies, &mut contacts, &gaps, sweeps);
                 }
                 for (t, c) in total.iter_mut().zip(&contacts) {
                     *t += c.impulse;
@@ -2421,6 +2694,14 @@ fn advance_scene(
                     disp[b] += bodies[b].velocity * h;
                     turn[b] += bodies[b].spin * h;
                     rot[b] = UnitQuaternion::from_scaled_axis(bodies[b].spin * h) * rot[b];
+                }
+                if crate::pgs_cfm_active() {
+                    // Rapier: after position integration, a hard (cfm = 1)
+                    // velocity pass on the same rows (2 iterations), so the
+                    // soft solve's compliance velocity does not persist.
+                    crate::CFM_OFF.with(|c| c.set(true));
+                    solve_with(bodies, &mut contacts, 2, 0., false, |_| 0.);
+                    crate::CFM_OFF.with(|c| c.set(false));
                 }
             }
             if let Some(db) = gap_body {
