@@ -248,6 +248,29 @@ pub(crate) fn refine(
     margin: f32,
     manifolds: &mut Vec<rapier3d::parry::query::ContactManifold<(), super::V>>,
 ) {
+    refine_warm(first, second, first_annuli, second_annuli, relative, margin, manifolds, &[]);
+}
+
+/// As `refine`; `prev` is the pair's pre-refresh snapshot of id-less witness
+/// rows (support_witness::snapshot). Annular rows carry no parry feature id,
+/// so parry's refresh drops them and `old` below no longer holds them: a
+/// rolling u8101 tube rested on cold rows 287 of 300 ticks (s974), which also
+/// zeroed its rolling-resistance bound (warm load * mu_r). A new annular row
+/// inherits the warm start of last step's row on the same leaves within the
+/// same 0.1 mm used for `old`. Off: LEGOPHYS_NO_TUBE_WARM.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn refine_warm(
+    first: &SharedShape,
+    second: &SharedShape,
+    first_annuli: &crate::collision::Annuli,
+    second_annuli: &crate::collision::Annuli,
+    relative: &Isometry3<f32>,
+    margin: f32,
+    manifolds: &mut Vec<rapier3d::parry::query::ContactManifold<(), super::V>>,
+    prev: &[(u32, u32, rapier3d::na::Point3<f32>, super::V)],
+) {
+    let prev: &[_] = if std::env::var_os("LEGOPHYS_NO_TUBE_WARM").is_some() { &[] } else { prev };
+    let mut used = vec![false; prev.len()];
     use rapier3d::parry::{query::TrackedContact, shape::PackedFeatureId};
     let mut extra = Vec::new();
     for m in manifolds.iter_mut() {
@@ -285,6 +308,17 @@ pub(crate) fn refine(
                 .position(|v| (v.local_p1 - c.point1).norm_squared() < 0.01)
             {
                 p.data = old.swap_remove(i).data;
+            }
+            // parry's refreshed point at the same place carries no load (the
+            // loaded annular row was id-less and dropped by the refresh).
+            if p.data == super::V::zeros() {
+                if let Some(i) = (0..prev.len()).find(|&i| {
+                    !used[i] && prev[i].0 == m.subshape1 && prev[i].1 == m.subshape2
+                        && (prev[i].2 - c.point1).norm_squared() < 0.01
+                }) {
+                    used[i] = true;
+                    p.data = prev[i].3;
+                }
             }
             if !m.points.is_empty() && m.local_n1.dot(&c.normal1) < 0.99999 {
                 let mut row = m.clone();

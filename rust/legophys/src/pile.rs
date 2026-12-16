@@ -1624,7 +1624,14 @@ fn advance_scene(
             }
             drop(span);
             let span = np_::Span::new(np_::TUBE_REFINE);
-            tube::refine(
+            if let Some(db) = crate::env_flag_usize("LEGOPHYS_DIAG_ROLL_BODY") {
+                if a == db || b == db {
+                    let warm = rim_prev.iter().filter(|p| p.3.norm() > 0.).count();
+                    eprintln!("TUBEPREV ({a},{b}) prev {} warm {} cur {:?}", rim_prev.len(), warm,
+                        pair.manifolds.iter().map(|m| (m.subshape1, m.subshape2, m.points.len(), m.points.iter().filter(|p| p.data.norm() > 0.).count())).collect::<Vec<_>>());
+                }
+            }
+            tube::refine_warm(
                 shape_at(a),
                 shape_at(b),
                 geometry.annuli(a),
@@ -1632,7 +1639,14 @@ fn advance_scene(
                 &transforms[a].inv_mul(&transforms[b]),
                 prediction,
                 &mut pair.manifolds,
+                &rim_prev,
             );
+            if let Some(db) = crate::env_flag_usize("LEGOPHYS_DIAG_ROLL_BODY") {
+                if a == db || b == db {
+                    eprintln!("TUBEPOST ({a},{b}) {:?}", pair.manifolds.iter().filter(|m| !m.points.is_empty())
+                        .map(|m| (m.subshape1, m.subshape2, m.points.iter().map(|p| (p.dist * 1e3, p.data.norm())).collect::<Vec<_>>())).collect::<Vec<_>>());
+                }
+            }
             drop(span);
             let span = np_::Span::new(np_::SUPPORT);
             if speculative {
@@ -2114,6 +2128,10 @@ fn advance_scene(
             // dropped the rows of fast-rolling contacts (generation_sample
             // s1005: bar 30374 rolled off the table at ~230 mm/s).
             let rolling_span = np_::Span::new(np_::ROLLING);
+            if let Some(db) = crate::env_flag_usize("LEGOPHYS_DIAG_ROLL_BODY") {
+                let loads: Vec<_> = contacts.iter().filter(|c| c.pair.contains(&db)).map(|c| (c.pair, c.normal.dot(&c.impulse))).collect();
+                eprintln!("ROLLLOAD {loads:?}");
+            }
             let rolling_base = if geometry.parts.is_empty() {
                 Vec::new()
             } else {
