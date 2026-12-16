@@ -10,7 +10,7 @@ sweeps = [int(s) for s in (sys.argv[3] if len(sys.argv) > 3 else "112,120,128,13
 eng = run.venv_for(wheel)
 vals = {}
 for s in sweeps:
-    r = run.run_scene(eng, "rolling_resistance_bar_30374_law", {"LEGOPHYS_SUBSTEP_SWEEPS": str(s)}, 240)
+    r = run.run_scene(eng, "rolling_resistance_bar_30374_law_single", {"LEGOPHYS_SUBSTEP_SWEEPS": str(s)}, 240)
     vals[s] = r.get("details", {}).get("a_fit_mm_s2", float("nan"))
 a = list(vals.values())
 print(json.dumps({"tag": tag, "native": eng["native_sha256"][:8], "a_fit": vals, "median": statistics.median(a),
