@@ -9,6 +9,8 @@ sc = Scene()
 for pl, p in zip(d["plan"], d["final_poses_xyzwxyz"]):
     sc.add(json.load(open(os.path.join(dd, "..", "pieces", pl["part_id"] + ".json"))), p[:3], p[3:])
 w = sc.build()
+if os.environ.get("WARM"):
+    w.set_velocities(d["final_velocities"])
 mins = []
 for t in range(T):
     w.step(1)
