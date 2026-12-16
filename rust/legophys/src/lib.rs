@@ -684,6 +684,7 @@ fn solve_with(
             && x.velocity.iter().chain(x.spin.iter()).all(|e| e.to_bits() == 0)
     }).collect();
     let mut fcap = vec![f64::INFINITY; contacts.len()];
+    let mut block_touched = vec![false; contacts.len()];
     for sweep in 0..limit {
         sweeps_run += 1;
         #[cfg(all(test, feature="python"))]
@@ -829,6 +830,9 @@ fn solve_with(
                     } else {
                         block_normal_solve(b, contacts, rows, &mut bcache);
                     }
+                    for &i in rows.iter() {
+                        if i < block_touched.len() { block_touched[i] = true; }
+                    }
                     // The block changed these bodies' velocities outside the
                     // row loop: invalidate the zero-update skip cache for them
                     // (the per-sweep `before` snapshot is taken after this).
@@ -847,6 +851,32 @@ fn solve_with(
         }
     }
     let returned_update_norm=residual.sqrt();
+    // LEGOPHYS_BLOCK_NOWARM (diag): rows a block solve touched in this solve
+    // carry no warm start out (impulse already applied to velocities; only the
+    // stored value feeding the next tick is cleared). Also logs the stored
+    // load's net-vs-sum ratio over touched rows (LEGOPHYS_BLOCK_NULLSPACE).
+    if block_touched.iter().any(|&t| t) {
+        if std::env::var_os("LEGOPHYS_BLOCK_NULLSPACE").is_some() {
+            let mut per: std::collections::BTreeMap<[usize; 2], (V, f64)> = Default::default();
+            for (c, &t) in contacts.iter().zip(&block_touched) {
+                if t {
+                    let e = per.entry(c.pair).or_insert((V::zeros(), 0.));
+                    e.0 += c.impulse;
+                    e.1 += c.impulse.norm();
+                }
+            }
+            let (mut worst, mut wp, mut ws) = (1f64, [0, 0], 0f64);
+            for (p, (net, sum)) in per {
+                if sum > 1e-3 && net.norm() / sum < worst { worst = net.norm() / sum; wp = p; ws = sum; }
+            }
+            eprintln!("BLOCKNULL worst_pair {wp:?} net/sum {worst:.3e} sum {ws:.3e}");
+        }
+        if std::env::var_os("LEGOPHYS_BLOCK_NOWARM").is_some() {
+            for (c, &t) in contacts.iter_mut().zip(&block_touched) {
+                if t { c.impulse = V::zeros(); }
+            }
+        }
+    }
     narrow_profile::sweeps(sweeps_run);
     #[cfg(all(test, feature="python"))]
     stage::record(stage::Event::SolveEnd{returned_update_norm},||(&*b,stage::ContactView(contacts)));
