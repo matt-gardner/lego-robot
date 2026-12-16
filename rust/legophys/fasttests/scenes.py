@@ -1503,6 +1503,7 @@ AUTHORITY_OVERRIDES = {
     "c80b4_s614_6565_creep_single": "report-only: single run is bimodal under sub-um nudges (use the ensemble gate)",
     "v26_s536_2431pt6_tube_dropout_creep": "rapier-held (Rapier Coulomb 0.142 mm; Simplified 0.03)",
     "v26_s536_2431pt6_tube_dropout_ensemble": "rapier-held (Rapier Coulomb 0.142 mm; Simplified 0.03; n=20 nudge ensemble)",
+    "v13_s974_u8101_settle_creep": "rapier-held (Rapier 0.055 mm)",
     "hard068_v22s225_1126pt0_formation": "GATE, invariant (overlap bound): wedge must not FORM (needs set_velocities)",
     "hard068_v22s225_1126pt0_wedged": "report-only TARGET: depenetrate an existing 1.5 mm thin-rib wedge",
     "hard068_v12s6_annular_phantom_41539": "GATE, invariant (overlap bound): no phantom annular overlap",
@@ -2150,6 +2151,13 @@ def _s536_ensemble():
 
 
 SCENES["v26_s536_2431pt6_tube_dropout_ensemble"] = (_s536_ensemble, ("solver", "rapier", "ensemble", "slow", "release"))
+
+SCENES["v13_s974_u8101_settle_creep"] = (_v26_pile_scene(
+    "v13_seed_00974.json", 69, "u8101", 0.1,
+    "v13 production batch_950-989 seed 974, generator 'settled' failure (triage ENGINE). Whole pile (116 bodies + 4 "
+    "static rim boxes) cold from poses + velocities: 0.6.12 moves u8101 (#69) 0.235 mm in the 2nd second, A's sw8 "
+    "0.238 mm, every other body < 0.003 mm; Rapier 0.055 mm, overlap 0.006 mm. Limit 0.1 mm (v26 creep rule)."),
+    ("contact", "rapier", "creep", "slow"))
 
 
 @scene("ring_tilt_plate_on_two_tubes", ["contact", "tube", "analytic"])
