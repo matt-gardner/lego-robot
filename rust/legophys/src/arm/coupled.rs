@@ -1026,6 +1026,16 @@ impl Robot {
             }
         }
     }
+    /// Warm arm-row impulse magnitude per pile body (block trigger's external load).
+    pub(crate) fn body_loads(&self, n: usize) -> Vec<f64> {
+        let mut out = vec![0f64; n];
+        for row in &self.rows {
+            if row.slot.1 != 0 && row.slot.1 < n {
+                out[row.slot.1] += row.impulse.norm();
+            }
+        }
+        out
+    }
     pub(crate) fn audit_slip(&self, step: usize, bodies: &[Body], residual: f64) {
         for row in &self.rows {
             let (link, b, _, _) = row.slot;

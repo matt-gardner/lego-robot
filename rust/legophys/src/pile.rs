@@ -1518,6 +1518,53 @@ fn block_k() -> f64 {
     *S.get_or_init(|| std::env::var("LEGOPHYS_BLOCK_K").ok().and_then(|s| s.parse().ok()).unwrap_or(10.))
 }
 
+/// Block trigger (DIAG LEGOPHYS_BLOCK): sets BLOCK_ROWS / BLOCK_HEAVY for the
+/// next solve_with over `contacts`.
+///
+/// Heavy load: a body whose summed warm normal row load exceeds K times its
+/// own weight impulse m g h (K = LEGOPHYS_BLOCK_K, default 10).
+/// LEGOPHYS_BLOCK_LIGHT additionally requires the ill-conditioning source: a
+/// dynamic neighbour more than K times heavier, OR an externally loaded
+/// neighbour (or the body itself) — `ext[i]` is the warm impulse applied to
+/// body i by constraints outside `contacts` (arm/servo rows); a body with
+/// ext[i] > K m g h acts as an infinitely heavy neighbour.
+pub(crate) fn set_block_trigger(bodies: &[Body], contacts: &[Contact], gravity: V, h: f64, ext: Option<&[f64]>) {
+    let n = bodies.len();
+    let kfac = block_k();
+    let weight = |i: usize| kfac * gravity.norm() * h / bodies[i].inverse_mass;
+    let mut load = vec![0f64; n];
+    for c in contacts.iter() {
+        let l = c.normal.dot(&c.impulse).max(0.);
+        load[c.pair[0]] += l;
+        load[c.pair[1]] += l;
+    }
+    let heavy: Vec<bool> = (0..n).map(|i| bodies[i].inverse_mass > 0. && load[i] > weight(i)).collect();
+    let heavy: Vec<bool> = if std::env::var_os("LEGOPHYS_BLOCK_LIGHT").is_some() {
+        let pressed: Vec<bool> = (0..n).map(|i| {
+            bodies[i].inverse_mass > 0. && ext.is_some_and(|e| e.get(i).is_some_and(|&x| x > weight(i)))
+        }).collect();
+        let mut ratio = pressed.clone();
+        for c in contacts.iter() {
+            let [a, b] = c.pair;
+            let (ia, ib) = (bodies[a].inverse_mass, bodies[b].inverse_mass);
+            if ia > 0. && ib > 0. {
+                if ib * kfac < ia || pressed[b] { ratio[a] = true; }
+                if ia * kfac < ib || pressed[a] { ratio[b] = true; }
+            }
+        }
+        (0..n).map(|i| heavy[i] && ratio[i]).collect()
+    } else {
+        heavy
+    };
+    let rows: Vec<bool> = contacts.iter().map(|c| heavy[c.pair[0]] || heavy[c.pair[1]]).collect();
+    if rows.iter().any(|&r| r) {
+        crate::BLOCK_ROWS.with(|t| *t.borrow_mut() = rows);
+        crate::BLOCK_HEAVY.with(|t| *t.borrow_mut() = heavy);
+    } else {
+        crate::BLOCK_ROWS.with(|t| *t.borrow_mut() = vec![false; contacts.len()]);
+    }
+}
+
 fn shock_sweeps() -> Option<usize> {
     static S: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
     *S.get_or_init(|| std::env::var("LEGOPHYS_SHOCK").ok().and_then(|s| s.parse().ok()).filter(|&n: &usize| n > 0))
@@ -1952,6 +1999,10 @@ fn advance_scene(
         #[cfg(all(test, feature="python"))]
         r.passive_stage(stage::Event::GlobalBegin,Some(poses),bodies,&(coupled,legacy,stage::ContactView(&contacts)));
         let global_span = np_::Span::new(np_::ARM_GLOBAL);
+        if crate::block_on() && (coupled || legacy) {
+            let ext = r.body_loads(bodies.len());
+            set_block_trigger(bodies, &contacts, gravity, dt, Some(&ext));
+        }
         if coupled || legacy {
             solve_with(
                 bodies,
@@ -2009,6 +2060,10 @@ fn advance_scene(
             r.reliability_dump("pre_local",bodies,local.len(),None);
             #[cfg(all(test, feature="python"))]
             r.passive_stage(stage::Event::LocalBegin,Some(poses),bodies,&(limit,stage::ContactView(&local)));
+            if crate::block_on() {
+                let ext = r.body_loads(bodies.len());
+                set_block_trigger(bodies, &local, gravity, dt, Some(&ext));
+            }
             #[cfg(not(all(test, feature = "python")))]
             let residual = solve_with(bodies, &mut local, limit, 1e-6, false, |b| r.sweep(b));
             #[cfg(all(test, feature = "python"))]
@@ -2214,48 +2269,7 @@ fn advance_scene(
                     crate::CFM_ROWS.with(|t| *t.borrow_mut() = squeeze_rows.clone());
                 }
                 if crate::block_on() {
-                    // Heavy-load island trigger (physical): a body whose
-                    // summed normal load (warm, per substep) exceeds K times
-                    // its own weight impulse m g h. K = LEGOPHYS_BLOCK_K
-                    // (default 10: a stack of up to ten equal bricks never
-                    // triggers; a press or a >10:1 mass ratio does). All rows
-                    // touching such a body form the block.
-                    let kfac = block_k();
-                    let mut load = vec![0f64; n];
-                    for c in contacts.iter() {
-                        let l = c.normal.dot(&c.impulse).max(0.);
-                        load[c.pair[0]] += l;
-                        load[c.pair[1]] += l;
-                    }
-                    let heavy: Vec<bool> = (0..n).map(|i| {
-                        bodies[i].inverse_mass > 0. && load[i] > kfac * gravity.norm() * h / bodies[i].inverse_mass
-                    }).collect();
-                    // Light side only (LEGOPHYS_BLOCK_LIGHT): the ill-conditioning
-                    // of a heavy-load contact lives on the LIGHT body; a body
-                    // is blocked only if some dynamic neighbour is more than K
-                    // times heavier (big plates carrying many light parts are
-                    // not blocked; their light parts are).
-                    let heavy: Vec<bool> = if std::env::var_os("LEGOPHYS_BLOCK_LIGHT").is_some() {
-                        let mut ratio = vec![false; n];
-                        for c in contacts.iter() {
-                            let [a, b] = c.pair;
-                            let (ia, ib) = (bodies[a].inverse_mass, bodies[b].inverse_mass);
-                            if ia > 0. && ib > 0. {
-                                if ib * kfac < ia { ratio[a] = true; } // b heavier than K x a
-                                if ia * kfac < ib { ratio[b] = true; }
-                            }
-                        }
-                        (0..n).map(|i| heavy[i] && ratio[i]).collect()
-                    } else {
-                        heavy
-                    };
-                    let rows: Vec<bool> = contacts.iter().map(|c| heavy[c.pair[0]] || heavy[c.pair[1]]).collect();
-                    if rows.iter().any(|&r| r) {
-                        crate::BLOCK_ROWS.with(|t| *t.borrow_mut() = rows);
-                        crate::BLOCK_HEAVY.with(|t| *t.borrow_mut() = heavy.clone());
-                    } else {
-                        crate::BLOCK_ROWS.with(|t| *t.borrow_mut() = vec![false; contacts.len()]);
-                    }
+                    set_block_trigger(bodies, &contacts, gravity, h, None);
                 }
                 if rolling.is_empty() {
                     solve(bodies, &mut contacts, per, 1e-6);
