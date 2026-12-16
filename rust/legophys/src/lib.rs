@@ -7,6 +7,7 @@ mod face_clip;
 #[cfg(test)]
 mod contact_checks;
 mod narrow_profile;
+mod block_qp;
 #[cfg_attr(not(feature = "python"), allow(dead_code))]
 mod impulse_ledger;
 pub mod pile;
@@ -291,6 +292,9 @@ fn block_normal_solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], cache
     let n = rows.len();
     if n == 0 {
         return;
+    }
+    if block_qp::enabled() {
+        return block_qp::solve(b, all, rows, block_stats());
     }
     let stats = block_stats();
     let t_all = std::time::Instant::now();
