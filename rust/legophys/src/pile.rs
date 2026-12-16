@@ -1453,6 +1453,12 @@ fn table_fixed_prediction() -> bool {
     *F.get_or_init(|| std::env::var_os("LEGOPHYS_TABLE_FIXED_PREDICTION").is_some_and(|v| v != "0"))
 }
 
+/// Off-switch for the rolling-rim curvature target (LEGOPHYS_RIM_CURVATURE_OFF=1).
+fn rim_curvature_off() -> bool {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OFF.get_or_init(|| std::env::var_os("LEGOPHYS_RIM_CURVATURE_OFF").is_some())
+}
+
 fn substep_count() -> usize {
     static K: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *K.get_or_init(|| {
@@ -1487,6 +1493,9 @@ fn advance_scene(
     let mut slots = Vec::new();
     // Signed gap of each solver row at step start (substeps only).
     let mut gaps: Vec<f64> = Vec::new();
+    // Per solver row: Some((cylinder body, world cap axis, rim radius mm)) for
+    // the deepest touching rim witness of a tilted cylinder cap (substeps).
+    let mut rims: Vec<Option<(usize, V, f64)>> = Vec::new();
     // Substep motion (displacement, rotation) replacing the final explicit
     // integration when LEGOPHYS_SUBSTEPS > 1 (catalog piles, no robot).
     let mut substep_motion: Option<(Vec<V>, Vec<UnitQuaternion<f64>>)> = None;
@@ -1635,7 +1644,24 @@ fn advance_scene(
                 // 10 um on both bodies, keeping the deeper one and summing
                 // the warm start.
                 merge_coincident(&mut m.points);
+                let (na, nb) = (geometry.annuli(a), geometry.annuli(b));
+                let rim = if speculative && !rim_curvature_off() {
+                    crate::support_witness::rim_support(shape_at(a), shape_at(b), m,
+                        na.get(&m.subshape1).is_some() || nb.get(&m.subshape2).is_some()
+                            || !na.end_clips(m.subshape1).is_empty() || !nb.end_clips(m.subshape2).is_empty())
+                } else { None };
+                if crate::env_flag_usize("LEGOPHYS_DIAG_RIM_BODY").is_some_and(|d| d == a || d == b) {
+                    let l1 = crate::collision::leaf(shape_at(a), m.subshape1).map(|l| l.as_cylinder().is_some());
+                    let l2 = crate::collision::leaf(shape_at(b), m.subshape2).map(|l| l.as_cylinder().is_some());
+                    eprintln!("RIMMF ({a},{b}) sub ({},{}) cyl {:?}/{:?} n1 {:?} n2 {:?} rim {:?} pts {:?}", m.subshape1, m.subshape2, l1, l2,
+                        m.local_n1.as_slice(), m.local_n2.as_slice(), rim.map(|r| (r.0, r.1)),
+                        m.points.iter().map(|p| (p.dist * 1e3, p.local_p1.coords.as_slice().to_vec())).take(3).collect::<Vec<_>>());
+                }
                 for (pi, p) in m.points.iter_mut().enumerate() {
+                    let rim_row = rim.and_then(|(side, k, axis, r)| (k == pi).then(|| {
+                        let (body, pos) = if side == 0 { (a, local) } else { (b, local2) };
+                        (body, poses[body].rotation * (pos.rotation * axis).cast::<f64>(), f64::from(r))
+                    }));
                     let ahead = p.dist > 0.005;
                     if let Some(db) = crate::env_flag_usize("LEGOPHYS_DIAG_PRED_BODY") {
                         if a == db || b == db {
@@ -1701,6 +1727,7 @@ fn advance_scene(
                     });
                     slots.push(((a, b), mi, pi));
                     gaps.push(f64::from(p.dist));
+                    rims.push(if ahead { None } else { rim_row });
                 }
             }
             if speculative {
@@ -1746,6 +1773,7 @@ fn advance_scene(
         contacts = order.iter().map(|&i| contacts[i].clone()).collect();
         slots = order.iter().map(|&i| slots[i]).collect();
         gaps = order.iter().map(|&i| gaps[i]).collect();
+        rims = order.iter().map(|&i| rims[i]).collect();
     }
     let mut turns = vec![V::zeros(); poses.len()];
     np_::counts(contacts.len(), candidate_pairs);
@@ -2005,7 +2033,10 @@ fn advance_scene(
                         bodies[b].velocity += gravity * h;
                     }
                 }
-                for (c, g0) in contacts.iter_mut().zip(&gaps) {
+                for ((c, g0), rim) in contacts.iter_mut().zip(&gaps).zip(&rims) {
+                    if rim.is_some() && crate::env_flag_usize("LEGOPHYS_DIAG_RIM_BODY").is_some_and(|d| d == c.pair[0] || d == c.pair[1]) {
+                        eprintln!("RIMROW {:?} g0_um {:.2}", c.pair, g0 * 1e3);
+                    }
                     let [a, b] = c.pair;
                     // Rapier update(): contact points move rigidly with their
                     // bodies (dist = info.dist + (p1 - p2).n at current poses).
@@ -2013,6 +2044,31 @@ fn advance_scene(
                     let gap = g0 + c.normal.dot(&moved);
                     c.bias = if gap > 0.005 {
                         gap / h
+                    } else if let Some((body, axis0, r)) = *rim {
+                        // Rolling-rim curvature: the deepest rim point of a
+                        // tilted cap migrates as the tilt azimuth turns, so the
+                        // material witness must separate by the second-order
+                        // sink s = R |da_perp|^2 h^2 / (2 sin a) for the new
+                        // support to stay on the surface (4162p0a on a 3005
+                        // stud: -0.27 um/tick otherwise, lifted by F4 = pump).
+                        let other = if body == a { b } else { a };
+                        let axis = rot[body] * axis0;
+                        let w = bodies[body].spin - if other == 0 { V::zeros() } else { bodies[other].spin };
+                        let n = c.normal;
+                        let tilt = axis - n * axis.dot(&n);
+                        let sin_a = tilt.norm();
+                        if sin_a > 1e-9 {
+                            let t = tilt / sin_a;
+                            let da = w.cross(&axis);
+                            let da = da - n * da.dot(&n);
+                            let perp = (da - t * da.dot(&t)).norm_squared();
+                            if crate::env_flag_usize("LEGOPHYS_DIAG_RIM_BODY").is_some_and(|d| d == a || d == b) {
+                                eprintln!("RIMBIAS ({a},{b}) sin_a {sin_a:.4} w {:.3} perp {perp:.3e} sink_um {:.4}", w.norm(), 0.5 * r * perp / sin_a * h * h * 1e3);
+                            }
+                            -(0.5 * r * perp / sin_a * h * (2 * s + 1) as f64)
+                        } else {
+                            0.
+                        }
                     } else {
                         0.
                     };

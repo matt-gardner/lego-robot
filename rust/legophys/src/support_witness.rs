@@ -161,11 +161,14 @@ pub(crate) fn support_filtered<D: Copy + Default>(
         if cyl_any && annular(m.subshape1, m.subshape2) {
             continue;
         }
+        // A cylinder rim point may be deeper than parry's deepest (polygon
+        // vertex) witness: it is the exact support (foot-on-partner checked).
+        let (deep2, deep1) = (l2.as_cylinder().is_some(), l1.as_cylinder().is_some());
         let mut found: Vec<(f32, Point3<f32>, Point3<f32>)> = Vec::new();
         for v2 in cyl_pts(l2, pos12.inverse_transform_vector(&-n1)) {
             let v1 = pos12 * v2;
             let gap = n1.dot(&(v1 - p_ref));
-            if !gap.is_finite() || gap > band || gap < d_ref - 1e-4 {
+            if !gap.is_finite() || gap > band || (gap < d_ref - 1e-4 && !deep2) {
                 continue;
             }
             let foot = v1 - n1 * gap;
@@ -177,7 +180,7 @@ pub(crate) fn support_filtered<D: Copy + Default>(
         let on2 = p_ref + n1 * d_ref;
         for u1 in cyl_pts(l1, n1) {
             let gap = n1.dot(&(on2 - u1));
-            if !gap.is_finite() || gap > band || gap < d_ref - 1e-4 {
+            if !gap.is_finite() || gap > band || (gap < d_ref - 1e-4 && !deep1) {
                 continue;
             }
             let q2 = pos12.inverse_transform_point(&(u1 + n1 * gap));
@@ -193,8 +196,20 @@ pub(crate) fn support_filtered<D: Copy + Default>(
         found.truncate(MAX_EXTRA);
         let cyl_pair = l1.as_cylinder().is_some() || l2.as_cylinder().is_some();
         let dedup = if cyl_pair && std::env::var_os("LEGOPHYS_DIAG_RIM_RING").is_none() { 0.25 } else { 1e-6 };
+        let mut moved = vec![false; m.points.len()];
         for (gap, q1, q2) in found {
-            if m.points.iter().any(|p| (p.local_p1 - q1).norm_squared() < dedup) {
+            if let Some(k) = (0..moved.len()).find(|&k| (m.points[k].local_p1 - q1).norm_squared() < dedup) {
+                // A cap rim witness near an existing (polygon-vertex) one: the
+                // rim point is the exact support, up to R sin a (1 - cos 12 deg)
+                // ~ 16 um deeper on a 17 deg cap (4162p0a on a 3005 stud), so
+                // move the existing row onto it instead of dropping it (no
+                // extra, redundant row; its warm start is kept).
+                if cyl_pair && dedup > 1e-6 && !moved[k] && gap < m.points[k].dist && std::env::var_os("LEGOPHYS_DIAG_RIM_NO_MOVE").is_none() {
+                    m.points[k].local_p1 = q1;
+                    m.points[k].local_p2 = q2;
+                    m.points[k].dist = gap;
+                    moved[k] = true;
+                }
                 continue;
             }
             if cyl_pair && std::env::var_os("LEGOPHYS_DIAG_RIM_LOG").is_some() {
@@ -212,6 +227,46 @@ pub(crate) fn support_filtered<D: Copy + Default>(
             m.points.push(c);
         }
     }
+}
+
+/// Deepest touching rim witness of a tilted cylinder cap against a
+/// non-cylinder, non-annular leaf: (cylinder side 0|1, point index, cap axis
+/// in that leaf's frame, rim radius). None for side, flat or annular contacts.
+pub(crate) fn rim_support<D>(
+    first: &SharedShape,
+    second: &SharedShape,
+    m: &ContactManifold<(), D>,
+    annular: bool,
+) -> Option<(u8, usize, Vector3<f32>, f32)> {
+    if annular {
+        return None;
+    }
+    let l1 = crate::collision::leaf(first, m.subshape1)?;
+    let l2 = crate::collision::leaf(second, m.subshape2)?;
+    let (side, c, n) = match (l1.as_cylinder(), l2.as_cylinder()) {
+        (Some(c), None) => (0u8, c, m.local_n1),
+        (None, Some(c)) => (1u8, c, m.local_n2),
+        _ => return None,
+    };
+    let d = n.try_normalize(1e-6)?;
+    if d.y.abs() < std::f32::consts::FRAC_1_SQRT_2 || 1. - d.y.abs() < FLAT_CAP {
+        return None;
+    }
+    let mut best: Option<(usize, f32)> = None;
+    for (k, p) in m.points.iter().enumerate() {
+        if p.dist > 0.005 {
+            continue;
+        }
+        let q = if side == 0 { p.local_p1 } else { p.local_p2 };
+        let r = (q.x * q.x + q.z * q.z).sqrt();
+        if (r - c.radius).abs() > 1e-3 || (q.y.abs() - c.half_height).abs() > 1e-3 {
+            continue;
+        }
+        if best.map_or(true, |b| p.dist < b.1) {
+            best = Some((k, p.dist));
+        }
+    }
+    best.map(|(k, _)| (side, k, Vector3::y(), c.radius))
 }
 
 #[cfg(test)]
