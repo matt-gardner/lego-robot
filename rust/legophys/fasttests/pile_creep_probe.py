@@ -50,7 +50,13 @@ def energy(s, i):
     Iw = Rm @ np.asarray(mp[i]["tensor_kg_m2"], float) @ Rm.T
     return 0.5 * mp[i]["mass_kg"] * v @ v, 0.5 * o @ Iw @ o, mp[i]["mass_kg"] * 9.81 * c[2]
 n = int(round(S / dt)); X = []
+PROJ_TICKS = {int(x) for x in os.environ.get("PROJ_DIAG_TICKS", "").split(",") if x}
 for k in range(1, n + 1):
+    if PROJ_TICKS:
+        if k in PROJ_TICKS:
+            os.environ["LEGOPHYS_DIAG_PROJ_BODY"] = str(B); print(f"--- PROJ diag tick {k}", flush=True)
+        else:
+            os.environ.pop("LEGOPHYS_DIAG_PROJ_BODY", None)
     rec = k in ROW
     if rec:
         w.configure_impulse_ledger(True); s0 = snap()
@@ -85,8 +91,9 @@ for k in range(1, n + 1):
             slope = float(np.degrees(np.arccos(np.clip(abs(nrm[2]), 0, 1))))
             nm = "table" if other["kind"] == "static" and other.get("body_id") == 0 else (
                 f"static{other.get('body_id')}" if other["kind"] == "static" else (f"arm{other['link_id']}" if other["kind"] == "arm" else f"b{oid}:{mp[oid]['name'].split('#')[0]}"))
-            print(f"{nm:>16} {str(mine['subshape_id']):>5} {r['producer'] + '/' + r['phase']:<44} {Jn:>10.3e} {Jt/Jn if Jn > 0 else float('nan'):>6.3f} {mu:>4.2f} "
-                  f"{slope:>6.2f} {str(np.round(pv*1e3, 3).tolist()):>24} {vn*1e3:>7.3f} {vt*1e3:>7.3f} {r['signed_gap_m']*1e6:>7.2f} {Wr*1e9:>8.4f}")
+            print(f"{nm:>16} {str(mine['subshape_id']) + '/' + str(other.get('subshape_id')):>7} {r['producer'] + '/' + r['phase']:<44} {Jn:>10.3e} {Jt/Jn if Jn > 0 else float('nan'):>6.3f} {mu:>4.2f} "
+                  f"{slope:>6.2f} {str(np.round(pv*1e3, 3).tolist()):>24} {vn*1e3:>7.3f} {vt*1e3:>7.3f} {r['signed_gap_m']*1e6:>7.2f} {Wr*1e9:>8.4f}"
+                  f"  n_into_me {np.round(nrm, 4).tolist()} pt_mm {np.round(p*1e3, 4).tolist()}")
         Wg = -mp[B]["mass_kg"] * 9.81 * va[2] * dt
         dKE = (KT1 + KR1) - (KT0 + KR0)
         dx = (s1[B][0] - s0[B][0]); vint = (s1[B][1]) * dt
