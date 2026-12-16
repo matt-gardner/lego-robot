@@ -58,8 +58,8 @@ thread_local! { static FALLBACKS: std::cell::Cell<u64> = const { std::cell::Cell
 /// Totals line for LEGOPHYS_BLOCK_STATS (printed every 1000 solves and by callers).
 fn report(s: &Stats) {
     eprintln!(
-        "BLOCKQPSTATS solves {} mean_iters {:.2} max_iters {} capped_applied {} capped_skipped {} infeasible {} nonfinite {} mass_not_spd {} dense_fallbacks {} nnls_s {:.3} stage2_s {:.3} total_s {:.3}",
-        s.solves, s.iters as f64 / s.solves.max(1) as f64, s.max_iters, s.capped_applied, s.capped_skipped, s.infeasible, s.nonfinite, s.mass_not_spd, FALLBACKS.with(|c| c.get()), s.nnls_s, S2T.with(|c| c.get()), s.total_s
+        "BLOCKQPSTATS solves {} mean_iters {:.2} max_iters {} capped_applied {} capped_skipped {} infeasible {} nonfinite {} mass_not_spd {} dense_fallbacks {} nnls_s {:.3} stage2_s {:.3} s2_skipped {} total_s {:.3}",
+        s.solves, s.iters as f64 / s.solves.max(1) as f64, s.max_iters, s.capped_applied, s.capped_skipped, s.infeasible, s.nonfinite, s.mass_not_spd, FALLBACKS.with(|c| c.get()), s.nnls_s, S2T.with(|c| c.get()), S2SKIP.with(|c| c.get()), s.total_s
     );
 }
 
@@ -251,6 +251,7 @@ impl FactorOld {
 }
 
 thread_local! {
+    static S2SKIP: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static GIFAIL: std::cell::RefCell<[u64; 3]> = const { std::cell::RefCell::new([0; 3]) };
     static S2T: std::cell::Cell<f64> = const { std::cell::Cell::new(0.) };
     static TRIP: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -268,7 +269,8 @@ fn nnls_variant() -> u8 {
         Some("dense") => 1,
         Some("inc") => 2,
         Some("gi") => 3,
-        _ => 0,
+        Some("auto") => 0,
+        _ => 3,
     })
 }
 thread_local! {
@@ -294,6 +296,37 @@ fn canonical(jrow: &DMatrix<f64>, kfull: &DMatrix<f64>, h: &DVector<f64>, lam_st
     };
     let g = DMatrix::<f64>::from_fn(act.len(), dim, |r, c| jrow[(act[r], c)]);
     let la = DVector::<f64>::from_fn(act.len(), |r, _| lam_star[act[r]]);
+    // Exact skip: A is exactly the GI active set (no extra zero-slack rows)
+    // and GI never activates a dependent row, so G_A has full row rank and
+    // G_A^T lambda = c has the unique solution lambda* (LEGOPHYS_BLOCK_QP_S2_NOSKIP=1 disables).
+    let mut act = act;
+    let mut g = g;
+    let mut la = la;
+    // Exact restriction to the dependent rows: lambda_i is unique on A iff
+    // e_i lies in range(G_A), i.e. leverage |U_r(i,:)|^2 = 1. Only rows in
+    // the support of null(G_A^T) (leverage < 1) are re-solved; the rest keep
+    // lambda*. Empty set = skip. LEGOPHYS_BLOCK_QP_S2_NOSKIP=1 disables.
+    let mut fixed_rest = false;
+    if !old && nnls_variant() == 3 && std::env::var_os("LEGOPHYS_BLOCK_QP_S2_NOSKIP").is_none() && !act.is_empty() {
+        let svd = g.clone().svd(true, false);
+        let uu = svd.u.as_ref().unwrap();
+        let smax = svd.singular_values.max().max(1e-300);
+        let keep: Vec<usize> = (0..svd.singular_values.len()).filter(|&i| svd.singular_values[i] > 1e-10 * smax).collect();
+        let free: Vec<usize> = (0..act.len())
+            .filter(|&r| keep.iter().map(|&c| uu[(r, c)] * uu[(r, c)]).sum::<f64>() < 1. - 1e-9)
+            .collect();
+        if free.is_empty() {
+            S2SKIP.with(|c| c.set(c.get() + 1));
+            return lam_star.clone();
+        }
+        if free.len() < act.len() {
+            act = free.iter().map(|&r| act[r]).collect();
+            g = DMatrix::<f64>::from_fn(act.len(), dim, |r, c| jrow[(act[r], c)]);
+            la = DVector::<f64>::from_fn(act.len(), |r, _| lam_star[act[r]]);
+            fixed_rest = true;
+        }
+    }
+    let _ = fixed_rest;
     // Default: history-free min-norm multipliers (lambda_ref = 0); "old": closest to lambda_old.
     let l0 = DVector::<f64>::from_fn(act.len(), |r, _| if old { lam_old[act[r]].max(0.) } else { 0. });
     let c = g.transpose() * &la;
@@ -400,7 +433,7 @@ fn canonical(jrow: &DMatrix<f64>, kfull: &DMatrix<f64>, h: &DVector<f64>, lam_st
             break;
         }
     }
-    let mut out = DVector::<f64>::zeros(n);
+    let mut out = lam_star.clone();
     let use_star = !ok || !lam.iter().all(|x| x.is_finite());
     if use_star {
         out.copy_from(lam_star);
@@ -631,7 +664,7 @@ fn nnls_dense(e: &DMatrix<f64>, f: &DVector<f64>, cap: usize, iters: &mut usize,
 
 fn gi_warm() -> bool {
     static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *S.get_or_init(|| std::env::var_os("LEGOPHYS_BLOCK_QP_GI_WARM").is_some())
+    *S.get_or_init(|| std::env::var_os("LEGOPHYS_BLOCK_QP_GI_COLD").is_none())
 }
 fn gi_zt() -> f64 {
     static S: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
