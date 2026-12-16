@@ -766,12 +766,26 @@ def arm_trace(with_brick):
     return hashlib.sha256(json.dumps(rec).encode()).hexdigest(), w
 
 
+def _servo_mode():
+    """'explicit' (0.6.11 servo, or LEGOPHYS_SERVO_EXPLICIT=1 on >= 0.6.12) or 'implicit' (0.6.12 default, or
+    LEGOPHYS_SERVO_IMPLICIT=1 on servo-main builds). A: SERVO_EXPLICIT reproduces 0.6.11 byte-for-byte."""
+    import legophys
+    if os.environ.get("LEGOPHYS_SERVO_EXPLICIT") == "1":
+        return "explicit"
+    if os.environ.get("LEGOPHYS_SERVO_IMPLICIT") == "1":
+        return "implicit"
+    v = tuple(int(x) for x in legophys.__version__.split(".")[:3])
+    return "implicit" if v >= (0, 6, 12) else "explicit"
+
+
 def arm_identity(name, with_brick):
-    """Bit-identity of an arm trajectory against the 0.6.6 golden (fasttests/golden/<name>.txt).
-    Any change is a FAIL until a deliberate golden update is reviewed."""
+    """Bit-identity of an arm trajectory against the golden for this servo mode:
+    fasttests/golden/<name>.txt (explicit servo, 0.6.6-0.6.11) or golden/<name>__implicit.txt (0.6.12 implicit
+    servo default). Any change is a FAIL until a deliberate golden update is reviewed."""
     import hashlib as _h  # noqa: F401
     h, w = arm_trace(with_brick)
-    path = os.path.join(GOLDEN, name + ".txt")
+    mode = _servo_mode()
+    path = os.path.join(GOLDEN, name + ("" if mode == "explicit" else "__implicit") + ".txt")
     want = open(path).read().split()[0] if os.path.exists(path) else None
     if os.environ.get("FASTTESTS_WRITE_GOLDEN") == "1":
         os.makedirs(GOLDEN, exist_ok=True)
@@ -2260,6 +2274,16 @@ def _s758_ensemble():
 
 S758_LIMIT = 0.32   # provisional = 2 x single-run Rapier-Coulomb 0.16; replaced by 2 x hi-res ensemble median
 SCENES["b740_s758_u151_annular_dropout"] = (_s758_ensemble, ("solver", "rapier", "creep", "tube", "ensemble", "slow", "release"))
+
+
+def _s419_ensemble():
+    """ENSEMBLE GATE (sweep audit, SWEEP_AUDIT.md: single run P/P/F at LEGOPHYS_SUBSTEP_SWEEPS 120/128/136,
+    0.16/0.15/0.38 mm vs 0.211). Triage mid12000 seed 419, 4162p0a (body 12) nudged x += k*0.04 um, k=0..19; whole
+    pile cold, motion in the 2nd second. Limit 0.211 = 2 x Rapier-Coulomb 0.105 (coulomb_ref)."""
+    return _nudge_ensemble("mid12000_seed_00419.json", 12, 0.2108619688907742)
+
+
+SCENES["triage_solver_mid_s419_4162p0a"] = (_s419_ensemble, ("triage", "rapier", "ensemble", "slow", "release"))
 SCENES["c80b4_s614_6565_creep_single"] = (_v26_pile_scene(
     "c80b4_end_seed_00614.json", 26, "6565", 0.1,
     "check80 4b480c1 seed 614 end state, SOLVER. Whole pile cold: 4b480c1 moves 6565 5.14 mm in the 2nd second; "
