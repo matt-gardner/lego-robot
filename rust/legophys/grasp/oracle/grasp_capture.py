@@ -42,6 +42,11 @@ class Proxy:
                              "at_tick": int(self._w.tick)})
         return self._w.add_catalog_part(text, xyz, wxyz)
 
+    def add_static_box(self, center, half, wxyz, mat=None):
+        cap.setdefault("static_boxes", []).append({"center": list(map(float, center)), "half": list(map(float, half)),
+                                                   "wxyz": list(map(float, wxyz))})
+        return self._w.add_static_box(center, half, wxyz, mat)
+
     def __getattr__(self, k):
         return getattr(self._w, k)
 
