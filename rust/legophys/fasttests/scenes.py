@@ -1508,7 +1508,7 @@ def _s614_ensemble():
     x += k * 0.04 um, k = 0..19; whole pile cold, 6565 motion in the 2nd second per run. Fails if the median exceeds
     the limit (1.196 mm = 2 x Rapier-Coulomb 0.598) OR more than 50% of runs exceed it. Single runs are bimodal
     (~0.1-0.5 mm or 1.5-5.2 mm) on every build. n=20 reference: b72bea2 5/20 over, median 0.42; clip4-face
-    1a7675b 6/20, median 0.19 (Fisher p = 1.0). Rapier-Coulomb over the same nudges: see coulomb_ref / docs."""
+    1a7675b 6/20, median 0.19 (Fisher p = 1.0). Rapier-Coulomb over the same 20 nudges: 2/20 over, median 0.29 mm."""
     st = load_state(os.path.join(HERE, "states", "c80b4_end_seed_00614.json"))
     lim = 1.196
     vals = []
