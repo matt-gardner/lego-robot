@@ -17,7 +17,7 @@ for ((b=0; b<BATCHES; b++)); do
   mkdir -p $OUT
   GEN=$(git rev-parse --short HEAD)
   one() {
-    s=$1; D=$OUT/seed_00$s; mkdir -p $D
+    s=$1; D=$OUT/$(printf 'seed_%05d' $s); mkdir -p $D
     PILE_SNAPSHOT_TICKS=12000 PILE_SNAPSHOT_DIR=$D nice -n 10 $PY scripts/build_large_catalog_piles.py \
       --seed $s --output $D --piles 1 --max-attempts 1 --scene-rule v13-rim \
       --eligible /mnt/dockyard/lego-robot-data/outputs/rust-catalog-v2/pile-eligible-277/list-v26.json \
