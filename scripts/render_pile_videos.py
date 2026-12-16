@@ -146,13 +146,35 @@ def pile_static_boxes(pile):
     return out
 
 
+TABLE_Z = -0.003
+TABLE_HALF_XY = 0.4          # engine table: 800 x 800 mm (v13-rim)
+TABLE_SLAB_THICKNESS = 0.025 # presentation only: gives the slab a visible edge
+TABLE_LINEAR_RGB = (0.48, 0.46, 0.42)  # pathtrace profile table_linear_rgb
+
+
+def _srgb(linear):
+    return [12.92 * c if c <= 0.0031308 else 1.055 * c ** (1 / 2.4) - 0.055 for c in linear]
+
+
 def build_scene(pile, manifests, centre, eye, merge=False, fovy=40., colors=None, static_boxes=()):
-    """colors: optional per-plan-instance rgba strings (presentation-only overrides)."""
+    """colors: optional per-plan-instance rgba strings (presentation-only overrides).
+    v13-rim piles (non-empty static_geometry) draw the table as the engine's 800x800 mm slab
+    (named "table", so it keeps the renderer's table material) on a floor plane of the same
+    colour; all other piles keep the original infinite table plane byte-for-byte."""
     root = ET.fromstring('<mujoco model="pile_video"><compiler angle="radian"/><asset/><worldbody/></mujoco>')
     world, asset = root.find("worldbody"), root.find("asset")
-    ET.SubElement(world, "geom", name="table", type="plane", size="5 5 .01", pos="0 0 -0.003", rgba=".82 .82 .79 1",
-                  contype="0", conaffinity="0")
-    append_static_boxes(world, list(static_boxes) or pile_static_boxes(pile))
+    boxes = list(static_boxes) or pile_static_boxes(pile)
+    if boxes:
+        t = TABLE_SLAB_THICKNESS
+        floor_rgba = " ".join(f"{c:.6f}" for c in _srgb(TABLE_LINEAR_RGB)) + " 1"
+        ET.SubElement(world, "geom", name="floor", type="plane", size="5 5 .01", pos=f"0 0 {TABLE_Z - t:.6g}",
+                      rgba=floor_rgba, contype="0", conaffinity="0")
+        ET.SubElement(world, "geom", name="table", type="box", size=f"{TABLE_HALF_XY} {TABLE_HALF_XY} {t / 2:.6g}",
+                      pos=f"0 0 {TABLE_Z - t / 2:.6g}", rgba=".82 .82 .79 1", contype="0", conaffinity="0")
+    else:
+        ET.SubElement(world, "geom", name="table", type="plane", size="5 5 .01", pos="0 0 -0.003", rgba=".82 .82 .79 1",
+                      contype="0", conaffinity="0")
+    append_static_boxes(world, boxes)
     fwd = (centre-eye)/np.linalg.norm(centre-eye); x = np.cross(fwd, [0, 0, 1.]); x /= np.linalg.norm(x); y = np.cross(-fwd, x)
     ET.SubElement(world, "camera", name="wrist_cam", mode="fixed", pos=" ".join(map(str, eye)),
                   xyaxes=" ".join(map(str, np.r_[x, y])), fovy=f"{fovy:.3f}")
