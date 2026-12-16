@@ -79,7 +79,7 @@ pub(crate) fn support_warm<D: Copy + Default>(
     manifolds: &mut [ContactManifold<(), D>],
     prev: &[(u32, u32, Point3<f32>, D)],
 ) {
-    support_filtered(first, second, relative, band, manifolds, prev, |_, _| false);
+    support_filtered(first, second, relative, band, manifolds, prev, |_, _| false, true);
 }
 
 /// `annular(l1, l2)`: either leaf is an annular tube or clipped round leaf.
@@ -94,6 +94,7 @@ pub(crate) fn support_filtered<D: Copy + Default>(
     manifolds: &mut [ContactManifold<(), D>],
     prev: &[(u32, u32, Point3<f32>, D)],
     annular: impl Fn(u32, u32) -> bool,
+    caps_analytic: bool,
 ) {
     for m in manifolds.iter_mut() {
         let Some(deep) = m.points.iter().min_by(|a, b| a.dist.total_cmp(&b.dist)) else { continue };
@@ -159,6 +160,12 @@ pub(crate) fn support_filtered<D: Copy + Default>(
         }
         let cyl_any = l1.as_cylinder().is_some() || l2.as_cylinder().is_some();
         if cyl_any && annular(m.subshape1, m.subshape2) {
+            continue;
+        }
+        // Cap-on-face contacts are produced analytically (cap_contact);
+        // the sampled rim path remains for the table's static-face pairs
+        // and behind the LEGOPHYS_CAP_CONTACT_OFF off-switch.
+        if cyl_any && caps_analytic && std::env::var_os("LEGOPHYS_CAP_CONTACT_OFF").is_none() {
             continue;
         }
         let mut found: Vec<(f32, Point3<f32>, Point3<f32>)> = Vec::new();
@@ -232,6 +239,7 @@ mod tests {
         let rel = Isometry3::new(Vector3::new(0., 5. + low - 0.010, 0.), Vector3::new(0., 0., tilt));
         let mut ms: Vec<ContactManifold<(), ()>> = Vec::new();
         DefaultQueryDispatcher.contact_manifolds(&rel, &*slab, &*cyl, 0.05, &mut ms, &mut None).unwrap();
+        crate::cap_contact::apply(&slab, &cyl, &rel, 0.05, &mut ms, &[], |_, _| false, None);
         support(&slab, &cyl, &rel, 0.05, &mut ms);
         let pts: Vec<_> = ms.iter().flat_map(|m| m.points.iter()).collect();
         let deepest = pts.iter().map(|p| p.dist).fold(f32::INFINITY, f32::min);
