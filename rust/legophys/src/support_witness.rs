@@ -79,6 +79,22 @@ pub(crate) fn support_warm<D: Copy + Default>(
     manifolds: &mut [ContactManifold<(), D>],
     prev: &[(u32, u32, Point3<f32>, D)],
 ) {
+    support_filtered(first, second, relative, band, manifolds, prev, |_, _| false);
+}
+
+/// `annular(l1, l2)`: either leaf is an annular tube or clipped round leaf.
+/// Its parry shape is the solid hull and tube::refine owns its rows (a stud
+/// inside the hole touches nothing), so cap witnesses are not produced for
+/// it (b740_s758: rim rows of 0903/0904 studs against u151's solid hull).
+pub(crate) fn support_filtered<D: Copy + Default>(
+    first: &SharedShape,
+    second: &SharedShape,
+    relative: &Isometry3<f32>,
+    band: f32,
+    manifolds: &mut [ContactManifold<(), D>],
+    prev: &[(u32, u32, Point3<f32>, D)],
+    annular: impl Fn(u32, u32) -> bool,
+) {
     for m in manifolds.iter_mut() {
         let Some(deep) = m.points.iter().min_by(|a, b| a.dist.total_cmp(&b.dist)) else { continue };
         if deep.dist > 0.005 {
@@ -139,6 +155,10 @@ pub(crate) fn support_warm<D: Copy + Default>(
         // Cylinder-cylinder pairs keep the old exclusion (both surfaces
         // curved; the plane test is not a model of either).
         if l1.as_cylinder().is_some() && l2.as_cylinder().is_some() {
+            continue;
+        }
+        let cyl_any = l1.as_cylinder().is_some() || l2.as_cylinder().is_some();
+        if cyl_any && annular(m.subshape1, m.subshape2) {
             continue;
         }
         let mut found: Vec<(f32, Point3<f32>, Point3<f32>)> = Vec::new();

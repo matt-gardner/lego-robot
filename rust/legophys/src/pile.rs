@@ -1589,13 +1589,19 @@ fn advance_scene(
             drop(span);
             let span = np_::Span::new(np_::SUPPORT);
             if speculative {
-                crate::support_witness::support_warm(
+                if let Some(db) = crate::env_flag_usize("LEGOPHYS_DIAG_PRED_BODY") {
+                    if a == db || b == db { eprintln!("RIMPAIR ({a},{b})"); }
+                }
+                let (na, nb) = (geometry.annuli(a), geometry.annuli(b));
+                crate::support_witness::support_filtered(
                     shape_at(a),
                     shape_at(b),
                     &transforms[a].inv_mul(&transforms[b]),
                     prediction,
                     &mut pair.manifolds,
                     &rim_prev,
+                    |s1, s2| na.get(&s1).is_some() || nb.get(&s2).is_some()
+                        || !na.end_clips(s1).is_empty() || !nb.end_clips(s2).is_empty(),
                 );
             }
             drop(span);
