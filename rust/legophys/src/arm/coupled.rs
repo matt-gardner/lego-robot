@@ -831,6 +831,14 @@ impl Robot {
                 drop(manifold_span);
                 for (mi, m) in pair.manifolds.iter_mut().enumerate() {
                     let local = m.subshape_pos1.unwrap_or_default();
+                    // Coincident witnesses make the arm rows rank deficient
+                    // exactly as on the pile path (pile.rs merge_coincident,
+                    // s419): push_pile_v4_0001's jaw (link 4) carried two
+                    // bit-identical witnesses on a 3010 and PGS redistributed
+                    // the load until the brick launched at 0.66 m/s. Same merge.
+                    if !crate::env_flag!("LEGOPHYS_NO_ARM_MERGE_COINCIDENT") {
+                        crate::pile::merge_coincident(&mut m.points);
+                    }
                     if i >= 4 && crate::env_flag!("LEGOPHYS_DIAG_ARM_MANIFOLD_LOG") && !m.points.is_empty() {
                         let kind = |s: &dyn rapier3d::parry::shape::Shape, k: u32| {
                             let l = s.as_compound().map(|c| c.shapes()[k as usize].1.as_ref()).unwrap_or(s);

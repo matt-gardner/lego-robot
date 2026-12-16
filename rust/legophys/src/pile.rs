@@ -243,7 +243,7 @@ fn f1_stale(
 
 /// Merge witnesses closer than 10 um on both bodies (keep the deeper, sum
 /// the warm start); see the s419 note at the call site.
-fn merge_coincident(points: &mut Vec<rapier3d::parry::query::TrackedContact<V>>) {
+pub(crate) fn merge_coincident(points: &mut Vec<rapier3d::parry::query::TrackedContact<V>>) {
     let mut k = 0;
     while k < points.len() {
         let mut j = k + 1;
@@ -434,6 +434,33 @@ mod reference_dry_friction;
 #[cfg(test)]
 mod checks {
     use super::*;
+    #[test]
+    fn merge_coincident_collapses_bit_identical_arm_witnesses() {
+        // push_pile_v4_0001: the jaw (link 4) vs 3010 manifold carried two
+        // bit-identical witnesses at -0.2085 um; the arm path now merges
+        // them (arm/coupled.rs) as the pile path does. Keep the deeper one,
+        // sum the warm start, leave distinct witnesses alone.
+        use rapier3d::na::Point3;
+        use rapier3d::parry::{query::TrackedContact, shape::PackedFeatureId};
+        let mk = |p: [f32; 3], q: [f32; 3], d: f32, w: f64| {
+            let mut t = TrackedContact::new(Point3::from(p), Point3::from(q), PackedFeatureId::UNKNOWN, PackedFeatureId::UNKNOWN, d);
+            t.data = V::new(0., 0., w);
+            t
+        };
+        let a = [-3.7428546f32, 3.3331518, 37.99939];
+        let b = [-0.8, 0.8, 1.2f32];
+        let mut pts = vec![
+            mk(a, b, -2.0851898e-4, 1.0),
+            mk([-3.7268014, 3.3994567, 38.002167], [-0.7, 0.9, 1.2], 1.6291544e-3, 0.5),
+            mk([-3.613675, 2.8552303, 39.443085], [0.6, 0.1, 1.2], 0.6092394, 0.0),
+            mk(a, b, -2.0863028e-4, 2.0),
+        ];
+        merge_coincident(&mut pts);
+        assert_eq!(pts.len(), 3, "bit-identical pair must merge, distinct witnesses stay");
+        let m = pts.iter().find(|p| (p.local_p1 - Point3::from(a)).norm() < 1e-6).unwrap();
+        assert!((m.dist - -2.0863028e-4).abs() < 1e-12, "keeps the deeper witness");
+        assert!((m.data.z - 3.0).abs() < 1e-12, "sums the warm start");
+    }
     #[test]
     fn ring_and_seated_hold() {
         let shape = tube::brick();
