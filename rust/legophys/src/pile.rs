@@ -1966,10 +1966,18 @@ fn advance_scene(
                     let one_sided = !crate::depen::interlocked(&deep)
                         && !crate::env_flag!("LEGOPHYS_D1_TWO_SIDED_ONLY")
                         && crate::depen::one_sided_candidate(&deep).is_some_and(|(n, d)| {
-                            let mut moved = poses[a].inv_mul(&poses[b]);
+                            let rel0 = poses[a].inv_mul(&poses[b]);
+                            // The rows' depth must be real: the exact (annulus-aware)
+                            // cold query also finds the pair deeper than the 0.5 mm clamp.
+                            let real = crate::cold_deeper_than(shape_at(a), shape_at(b), geometry.annuli(a), geometry.annuli(b), &rel0, 0.5);
+                            let mut moved = rel0;
                             moved.translation.vector += poses[a].rotation.inverse() * n * (d + 0.05);
-                            crate::cold_deeper_than(shape_at(a), shape_at(b), geometry.annuli(a), geometry.annuli(b), &moved, 0.005)
+                            real && crate::cold_deeper_than(shape_at(a), shape_at(b), geometry.annuli(a), geometry.annuli(b), &moved, 0.005)
                         });
+                    if one_sided && crate::env_flag_usize("LEGOPHYS_DIAG_D1").is_some() {
+                        let (n, d) = crate::depen::one_sided_candidate(&deep).unwrap();
+                        eprintln!("D1 one-sided: pair ({a},{b}) depth {d:.3} mm n {:.3?} rows {}", n.as_slice(), deep.len());
+                    }
                     if crate::depen::interlocked(&deep) || one_sided {
                         d1_pairs.push((a, b));
                         let d1_clock = Instant::now();
