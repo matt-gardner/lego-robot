@@ -232,6 +232,13 @@ fn solve_with(
     let mut version = vec![0u32; if skip_rows { b.len() } else { 0 }];
     let mut seen: Vec<(bool, u32, u32)> = vec![(false, 0, 0); if skip_rows { contacts.len() } else { 0 }];
     let mut before: Vec<(V, V)> = Vec::new();
+    // A body with zero inverse mass/inertia and +0 velocity/spin is an exact
+    // fixed point of apply(): +0 + (x * 0) = +0 for every finite x (including
+    // -0 products), so its apply is skipped.
+    let fixed: Vec<bool> = b.iter().map(|x| {
+        x.inverse_mass.to_bits() == 0 && x.inverse_inertia.iter().all(|e| e.to_bits() == 0)
+            && x.velocity.iter().chain(x.spin.iter()).all(|e| e.to_bits() == 0)
+    }).collect();
     for _ in 0..limit {
         sweeps_run += 1;
         #[cfg(all(test, feature="python"))]
@@ -286,7 +293,12 @@ fn solve_with(
             let delta = next - c.impulse;
             let zero = skip_rows && delta == V::zeros() && bits_eq(&next, &c.impulse);
             let pre = if zero { Some([b[a].velocity, b[a].spin, b[d].velocity, b[d].spin]) } else { None };
-            c.apply(b, delta);
+            if !fixed[a] {
+                b[a].apply(c.arms[0], -delta);
+            }
+            if !fixed[d] {
+                b[d].apply(c.arms[1], delta);
+            }
             c.impulse = next;
             residual = residual.max(delta.norm_squared());
             if skip_rows {
