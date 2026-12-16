@@ -5,7 +5,7 @@ W=$1; O=$2; mkdir -p $O
 Py=/workspace/lego-physics-reliability/.venv/bin/python
 Q=/workspace/lego-physics-simpf/rust/legophys
 FT=/workspace/wt-ft-suite2/rust/legophys/fasttests
-R=/mnt/dockyard/lego-robot-data/outputs/physics-stress-robust/rc2/legophys-0.6.12-cp312-cp312-manylinux_2_35_aarch64.whl
+R=${BASE:-/mnt/dockyard/lego-robot-data/outputs/physics-stress-robust/rc2/legophys-0.6.12-cp312-cp312-manylinux_2_35_aarch64.whl}
 L=/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v13-0612-list26
 for tag in cand rc2; do
   whl=$W; [ $tag = rc2 ] && whl=$R
