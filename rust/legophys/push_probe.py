@@ -23,7 +23,7 @@ for i, (g, ticks) in enumerate(fx["schedule"]):
         s = np.linalg.norm(V[:, :2], axis=1)
         k = int(s.argmax())
         hist.append((tick, k, float(s[k])))
-        if s[k] > best[0]:
+        if s[k] > best[0] and tick <= int(os.environ.get("PROBE_MAX_TICK", "10**9").replace("10**9", "1000000000")):
             best = (float(s[k]), k, tick)
             snap = dict(tick=tick, k=k, v_before=V0[k].tolist(), v_after=V[k].tolist(),
                         arm=[str(c)[:200] for c in (w.current_arm_contacts() or [])],
