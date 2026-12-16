@@ -1457,6 +1457,77 @@ def _():
     return result(worst <= lim, worst, lim, "mm worst body displacement in the 2nd second", body=who, **det)
 
 
+@scene("stress_s1264_wedge_blowup_snapshot", ["pile", "explosion", "invariant", "stress"])
+def _():
+    """PRODUCTION BLOW-UP (v13 seed 1264 on 0.6.12: 29/148 bodies end below z = -1 m, min -2663 m). Replay of the
+    spawn plan on 0.6.12, saved at tick 6980 (stress-robust s1264save.py). Onset tick 6996/6997: 3003px0 (body 69)
+    wedged in 48288p03 (body 29) with opposing rows (normals (0.14,-0.98,-0.1) / (0.6,0.8,0) / (-0.75,0.61,0.27)
+    on leaf 8); the pair's normal impulse escalates x2 per tick (0.28 -> 18 N s over 7 ticks) at only 0.05-0.35 mm
+    depth, body 69 spins to 1700 rad/s and launches 3001p05 at 22.7 m/s. 0.6.12 max speed 22.7 m/s; rc2 9.18;
+    rc-0613 (FN2 or T1v, each alone) 0.865 = the speed carried in from the snapshot. Gate: max body speed over
+    120 ticks <= 2 m/s and no body below the table."""
+    import legophys
+    p = "/mnt/dockyard/lego-robot-data/outputs/physics-stress-robust/s1264/tick6980_v612.snapshot"
+    data = open(p, "rb").read()
+    try:
+        w = legophys.World.restore(data)
+    except TypeError:
+        w = legophys.World.restore(p)
+    mx = 0.0
+    for _k in range(120):
+        w.step(1)
+        mx = max(mx, float(np.linalg.norm(np.asarray(w.velocities())[:, :3], axis=1).max()))
+    zmin = float(np.asarray(w.poses())[:, 2].min())
+    return result(mx <= 2.0 and zmin > -0.01, mx, 2.0, "m/s max body speed (and none below the table)", min_z_m=zmin)
+
+
+@scene("stress_s1269_one_sided_interlock_3069_3068", ["pile", "penetration", "invariant", "stress", "D1"])
+def _():
+    """PRODUCTION (v13 s1269): 3069bpc0 <-> 3068bpg6 cold rebuild at 2.50 mm, held at 2.52 mm for 2 s on 0.6.12 and
+    rc-0613 (Rapier worst mover 0.07 mm). The pair alone reproduces it. D1 does not fire: every row deeper than
+    0.5 mm points one way (n = (0.959, 0.048, 0.279), up to 2.50 mm) and the opposing rows are shallow (0.014-0.052
+    mm), so depen::interlocked() is false; per-witness projection +n / -n targets cancel. Exact exit along +n is
+    ~4 mm (depth plateaus at 1.5 mm between 1 and 2 mm). Gate: pair cold depth after 500 ticks <= 0.1 mm."""
+    from scenes import load_state as _ls
+    st = _ls("/mnt/dockyard/lego-robot-data/outputs/physics-fasttests-001/triage/"
+             "headline-piles-rust-v13-0612-list26-batch_1230-1269/states/v13__seed_01269.json")
+    names = [b["name"] for b in st["bodies"]]
+    sc = Scene()
+    for nm in ("3069bpc0", "3068bpg6"):
+        b = st["bodies"][names.index(nm)]; p = b["pose_xyz_wxyz"]
+        sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
+    w = sc.build()
+    w.step(500)
+    d = max([-g for a, b_, g in w.current_contacts() if {a, b_} == {1, 2}], default=0.0) * 1e3
+    return result(d <= 0.1, d, 0.1, "mm pair cold depth after 1 s (one-sided deep interlock)")
+
+
+@scene("stress_cc1_s1269_spin_impact_recollision", ["pile", "penetration", "tunnelling", "invariant", "stress", "CC1"])
+def _():
+    """PRODUCTION (v13 s1269 upstream cause): 0.6.12 state at tick 2425, 48 bodies. Plate 48288p02 (16.8 g, 0.6 m/s)
+    lands off-centre on tile 3068bpg6 (0.6 g), which leaves the solve at ~205 rad/s and sweeps 2.0 mm (0.6.12: 2.55
+    mm, then held as a one-sided interlock) into 3069bpc0, where the start-of-tick band built no row. Rapier from the
+    same state: 137 rad/s, 0.78 mm. CC1 (redo the tick with post-solve bands when the swept box reaches a new
+    neighbour): 116 rad/s, 0.078 mm. Gate: pair (3069bpc0, 3068bpg6) max depth over 40 ticks <= 0.3 mm."""
+    import legophys
+    s = json.load(open("/mnt/dockyard/lego-robot-data/outputs/physics-stress-robust/s1269/cc1/st2425.json"))
+    w = None
+    for p, q in zip(s["paths"], s["poses"]):
+        t = open(p).read()
+        if w is None:
+            w = legophys.World.from_catalog_part(t, xyz=q[:3], wxyz=q[3:])
+            for g in s["static"]:
+                w.add_static_box(g["pos"], g["half_size"], g["quat"])
+        else:
+            w.add_catalog_part(t, q[:3], q[3:])
+    w.set_velocities(s["vel"])
+    md = 0.0
+    for _k in range(40):
+        w.step(1)
+        md = max(md, max([-g for a, b_, g in w.current_contacts() if {a, b_} == {26, 39}], default=0.0) * 1e3)
+    return result(md <= 0.3, md, 0.3, "mm max pair depth over 40 ticks after the off-centre plate impact")
+
+
 @scene("pile_pick_top_ramped", ["arm", "grasp", "pile", "analytic", "slow", "report_only", "release"])
 def _():
     """RAMPED PILE PICK (perf/arm helper's arm_regression pile_pick_top with --lift-s 2, servo-main 131b676;
