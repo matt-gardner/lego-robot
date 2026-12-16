@@ -43,9 +43,34 @@ for p in rej:
         except Exception:
             row = {"pile": p, "label": "ERROR", "err": r.stderr[-300:]}
     else:
-        row = {"pile": p, "label": "PENDING (" + gate + ": classifier not implemented; report raw)"}
+        row = {"pile": p, "label": "STABILITY_PENDING"}
     row["gate"] = gate
     rows.append(row); print(json.dumps(row), flush=True)
+# stability / hard-motion rejects: cold rebuild of the accepted pile + Rapier-Coulomb (rejudge machinery)
+pend = [r for r in rows if r["label"] == "STABILITY_PENDING"]
+if pend:
+    sys.path.insert(0, os.getcwd())
+    import rejudge
+    G = os.path.join(OUT, "gates")
+    rejudge.export(B, "gate", G, piles=[r["pile"] for r in pend])
+    rejudge.evaluate(G, "gate")
+    rejudge.oracle(G)
+    ev = {json.loads(l)["state"]: json.loads(l) for l in open(os.path.join(G, "eval_gate.jsonl"))}
+    orc = {json.loads(l)["state"]: json.loads(l) for l in open(os.path.join(G, "oracle.jsonl"))}
+    for r in pend:
+        s = "gate__" + r["pile"].split("/")[0] + ".json"
+        e, o = ev.get(s), orc.get(s, {})
+        if e is None:
+            r["label"] = "ERROR"; continue
+        r.update(worst_mm=e["worst_mm"], worst_name=e["worst_name"], overlap_mm=e["overlap_mm"])
+        if not e["fails"]:
+            r["label"] = "WARM_ONLY"
+        elif "rapier_mv" not in o:
+            r["label"] = "NO_REF"
+        else:
+            rm = o["rapier_mv"][e["worst_body"] - 1]; r["rapier_mm"] = rm
+            r["label"] = "ENGINE" if (e["overlap_mm"] > 1.0 or rm < max(0.1, 0.5 * e["worst_mm"])) else "PHYSICAL"
+        print(json.dumps(r), flush=True)
 json.dump(rows, open(os.path.join(OUT, "gate_rejects.json"), "w"), indent=1)
 EOF
 # 3. combined HEADLINE
@@ -66,6 +91,6 @@ print(f"HEADLINE  ENGINE {eng}/{n} ({100 * eng / max(1, n):.1f}%)   PHYSICAL {ph
       f"pending {gc['PENDING']}   error {gc['ERROR']}")
 print("generator failures:", gen)
 for r in gates:
-    print(" gate", r.get("gate"), r.get("pile"), r.get("label"), {k: r[k] for k in ("part", "legophys_peak_hspeed", "rapier_coulomb_peak_hspeed") if k in r})
+    print(" gate", r.get("gate"), r.get("pile"), r.get("label"), {k: r[k] for k in ("part", "legophys_peak_hspeed", "rapier_coulomb_peak_hspeed", "worst_name", "worst_mm", "rapier_mm", "overlap_mm") if k in r})
 EOF
 cat $OUT/HEADLINE.txt
