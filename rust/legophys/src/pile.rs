@@ -1474,6 +1474,21 @@ fn advance_scene(
             let mut deepest = 0.;
             let mut push = V::zeros();
             let mut witness = rapier3d::na::Point3::origin();
+            if speculative && std::env::var_os("LEGOPHYS_NO_RIM_NORMAL").is_none() {
+                // Corner/edge onto a cylinder rim: take the normal of the
+                // feature crossed this step (rim_normal.rs).
+                let (ca, cb) = (poses[a] * geometry.center(a), poses[b] * geometry.center(b));
+                let (va, wa, vb, wb) = (bodies[a].velocity, bodies[a].spin, bodies[b].velocity, bodies[b].spin);
+                crate::rim_normal::repair(
+                    shape_at(a).as_ref(),
+                    shape_at(b).as_ref(),
+                    &transforms[a].inv_mul(&transforms[b]),
+                    &poses[a],
+                    |x| (vb + wb.cross(&(x - cb))) - (va + wa.cross(&(x - ca))),
+                    dt,
+                    &mut pair.manifolds,
+                );
+            }
             for (mi, m) in pair.manifolds.iter_mut().enumerate() {
                 let local = m.subshape_pos1.unwrap_or_default();
                 let n =
