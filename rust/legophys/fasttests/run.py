@@ -151,6 +151,9 @@ def main():
     ap.add_argument("--quick-max", type=int, default=24)
     ap.add_argument("--timeout", type=float, default=240)
     ap.add_argument("--out")
+    ap.add_argument("--static-env", choices=("0", "1"), default=os.environ.get("FASTTESTS_STATIC_ENV", "0"),
+                    help="run-level env mode for ALL engines: 1 = truly static env (needs World.add_static_catalog_part "
+                         "in every wheel; errors otherwise). Default 0 until a release ships the API.")
     a = ap.parse_args()
 
     t_start = time.time()
@@ -165,6 +168,20 @@ def main():
         a.baseline = DEFAULT_BASELINE
     if a.baseline:
         engines["baseline"] = (venv_for(a.baseline), parse_env(a.baseline_env))
+    # Env mode is ONE run-level setting applied to every engine (coordinator): never compare static vs dynamic.
+    for label, (eng, env) in engines.items():
+        if "FASTTESTS_STATIC_ENV" in env:
+            sys.exit(f"ERROR: FASTTESTS_STATIC_ENV is run-level; use --static-env {{0,1}}, not --env/--baseline-env ({label})")
+        env["FASTTESTS_STATIC_ENV"] = a.static_env
+    os.environ.pop("FASTTESTS_STATIC_ENV", None)
+    if a.static_env == "1":
+        for label, (eng, env) in engines.items():
+            ok = subprocess.run([eng["python"], "-c", "import legophys,sys;sys.exit(0 if hasattr(legophys.World,'add_static_catalog_part') else 1)"],
+                                cwd=HERE, capture_output=True).returncode == 0
+            if not ok:
+                sys.exit(f"ERROR: --static-env 1 but {label} wheel lacks World.add_static_catalog_part; "
+                         "both engines must support it (use --static-env 0 or a static-capable baseline)")
+    print(f"env mode: {'STATIC' if a.static_env == '1' else 'DYNAMIC'} (all engines)", file=sys.stderr)
     names = json.loads(subprocess.run([engines["candidate"][0]["python"], "-c",
                                        "import scenes,json;print(json.dumps([n for n,(f,t) in scenes.SCENES.items() "
                                        "if (%r or 'slow' not in t) and (%r or 'release' not in t)]))"
