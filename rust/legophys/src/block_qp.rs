@@ -10,6 +10,9 @@
 //! nullspace load. Delta = lambda - lambda_old is applied through the rows.
 //! No epsilon, no residual guards; finite check, infeasibility and
 //! iteration-cap outcomes are counted under LEGOPHYS_BLOCK_STATS.
+//! Normal rows only: friction impulses are untouched here (as on the LU
+//! path); the following PGS sweeps re-solve friction against the corrected
+//! normal loads. Memory is O(n * 6k): E^T E is never formed.
 use crate::{Body, Contact};
 use rapier3d::na::{DMatrix, DVector, Matrix6};
 
@@ -33,16 +36,29 @@ struct Stats {
     capped_skipped: u64,
     infeasible: u64,
     nonfinite: u64,
+    mass_not_spd: u64,
     nnls_s: f64,
     total_s: f64,
+}
+impl Drop for Stats {
+    fn drop(&mut self) {
+        if self.solves > 0 && std::env::var_os("LEGOPHYS_BLOCK_STATS").is_some() {
+            report(self);
+        }
+    }
+}
+/// Print the running totals now (also printed every 1000 solves and at thread exit).
+#[allow(dead_code)]
+pub(crate) fn flush_stats() {
+    STATS.with(|s| report(&s.borrow()));
 }
 thread_local! { static STATS: std::cell::RefCell<Stats> = std::cell::RefCell::new(Stats::default()); }
 
 /// Totals line for LEGOPHYS_BLOCK_STATS (printed every 1000 solves and by callers).
 fn report(s: &Stats) {
     eprintln!(
-        "BLOCKQPSTATS solves {} mean_iters {:.2} max_iters {} capped_applied {} capped_skipped {} infeasible {} nonfinite {} nnls_s {:.3} total_s {:.3}",
-        s.solves, s.iters as f64 / s.solves.max(1) as f64, s.max_iters, s.capped_applied, s.capped_skipped, s.infeasible, s.nonfinite, s.nnls_s, s.total_s
+        "BLOCKQPSTATS solves {} mean_iters {:.2} max_iters {} capped_applied {} capped_skipped {} infeasible {} nonfinite {} mass_not_spd {} nnls_s {:.3} total_s {:.3}",
+        s.solves, s.iters as f64 / s.solves.max(1) as f64, s.max_iters, s.capped_applied, s.capped_skipped, s.infeasible, s.nonfinite, s.mass_not_spd, s.nnls_s, s.total_s
     );
 }
 
@@ -53,17 +69,15 @@ fn nnls(e: &DMatrix<f64>, f: &DVector<f64>, cap: usize, iters: &mut usize, warm:
     let mut z = DVector::<f64>::zeros(m);
     let mut passive = vec![false; m];
     let tol = 1e-12 * e.amax().max(1e-300) * (m as f64);
-    // Normal equations on the passive set from the precomputed Gram E^T E
-    // (|P| <= 6k+1, small); SVD fallback when the Cholesky factor fails.
-    let gram = e.transpose() * e;
-    let etf = e.transpose() * f;
+    // Memory O(r*m): never form E^T E. The passive-set LS uses the Gram of
+    // E_P's columns only (|P| <= r), the dual is two O(r*m) products.
     let ls = |p: &[usize]| -> Option<DVector<f64>> {
-        let gp = DMatrix::<f64>::from_fn(p.len(), p.len(), |r, c| gram[(p[r], p[c])]);
-        let rhs = DVector::<f64>::from_fn(p.len(), |r, _| etf[p[r]]);
+        let ep = DMatrix::<f64>::from_fn(e.nrows(), p.len(), |r, c| e[(r, p[c])]);
+        let gp = ep.transpose() * &ep;
+        let rhs = ep.transpose() * f;
         if let Some(ch) = gp.cholesky() {
             return Some(ch.solve(&rhs));
         }
-        let ep = DMatrix::<f64>::from_fn(e.nrows(), p.len(), |r, c| e[(r, p[c])]);
         ep.svd(true, true).solve(f, 1e-14).ok()
     };
     // Warm start from the previous support when its LS solution is strictly
@@ -80,7 +94,13 @@ fn nnls(e: &DMatrix<f64>, f: &DVector<f64>, cap: usize, iters: &mut usize, warm:
         }
     }
     loop {
-        let w = &etf - &gram * &z;
+        let mut ez = f.clone();
+        for (j, zj) in z.iter().enumerate() {
+            if *zj != 0. {
+                ez.axpy(-*zj, &e.column(j), 1.);
+            }
+        }
+        let w = e.transpose() * ez;
         let mut best: Option<(usize, f64)> = None;
         for j in 0..m {
             if !passive[j] && w[j] > tol && best.is_none_or(|(_, v)| w[j] > v) {
@@ -157,7 +177,10 @@ pub(crate) fn solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], stats: 
             m6[(d, d)] = b[k].inverse_mass;
         }
         m6.fixed_view_mut::<3, 3>(3, 3).copy_from(&b[k].inverse_inertia);
-        let Some(ch) = m6.cholesky() else { return };
+        let Some(ch) = m6.cholesky() else {
+            STATS.with(|s| s.borrow_mut().mass_not_spd += 1);
+            return;
+        };
         kfull.view_mut((6 * s, 6 * s), (6, 6)).copy_from(&m6);
         cfull.view_mut((6 * s, 6 * s), (6, 6)).copy_from(&ch.l());
     }
@@ -227,5 +250,40 @@ pub(crate) fn solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], stats: 
             all[rows[i]].apply(b, delta);
             all[rows[i]].impulse += delta;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rapier3d::na::{Matrix3, Vector3};
+    fn rss_bytes() -> u64 {
+        let s = std::fs::read_to_string("/proc/self/statm").unwrap();
+        s.split_whitespace().nth(1).unwrap().parse::<u64>().unwrap() * 4096
+    }
+    /// 1e5 table rows on one falling body: memory stays O(n * 6k) (no n x n
+    /// Gram), the result is primal-feasible and stops the fall.
+    #[test]
+    fn qp_block_1e5_rows_bounded_memory() {
+        let n = 100_000;
+        let mut b = vec![
+            Body { velocity: Vector3::zeros(), spin: Vector3::zeros(), inverse_mass: 0., inverse_inertia: Matrix3::zeros() },
+            Body { velocity: Vector3::new(0., 0., -1.), spin: Vector3::zeros(), inverse_mass: 1., inverse_inertia: Matrix3::identity() * 0.1 },
+        ];
+        let mut all: Vec<Contact> = (0..n)
+            .map(|i| {
+                let a = i as f64 * 0.618;
+                let arm = Vector3::new(a.cos() * 8., a.sin() * 8., -5.);
+                Contact { pair: [0, 1], arms: [Vector3::zeros(), arm], normal: Vector3::z(), friction: 0.5, impulse: Vector3::zeros(), bias: 0. }
+            })
+            .collect();
+        let rows: Vec<usize> = (0..n).collect();
+        let before = rss_bytes();
+        solve(&mut b, &mut all, &rows, false);
+        let grown = rss_bytes().saturating_sub(before);
+        // Dense n x n would be 80 GB; O(n * 7) f64 matrices are ~ tens of MB.
+        assert!(grown < 512 << 20, "RSS grew {} MB", grown >> 20);
+        assert!(b[1].velocity.z.abs() < 1e-6, "vz {}", b[1].velocity.z);
+        assert!(all.iter().all(|c| c.impulse.z >= 0.));
     }
 }
