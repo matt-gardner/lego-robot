@@ -757,6 +757,7 @@ impl Robot {
                         &mut pair.manifolds,
                         &mut pair.workspace,
                     );
+                    crate::tube::repair_invalid(&self.shapes[i], geometry.shape(b), &pair.start.cast(), &mut pair.manifolds);
                 }
                 crate::tube::refine(
                     &self.shapes[i],
