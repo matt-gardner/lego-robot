@@ -226,7 +226,7 @@ impl Contact {
 /// World-space impulses persist between calls. Normals point from A to B.
 /// Returns the last maximum impulse update so callers can detect nonconvergence.
 pub fn solve(b: &mut [Body], contacts: &mut [Contact], limit: usize, tolerance: f64) -> f64 {
-    solve_with(b, contacts, limit, tolerance, true, |_| 0.)
+    solve_with(b, contacts, limit, tolerance, true, |_, _| 0.)
 }
 
 /// 0.6.14 zero-impulse fast path; LEGOPHYS_NO_ZERO_PLUS=1 restores the full row update.
@@ -248,7 +248,7 @@ fn solve_with(
     limit: usize,
     tolerance: f64,
     warm_start: bool,
-    mut extra: impl FnMut(&mut [Body]) -> f64,
+    mut extra: impl FnMut(&mut [Body], &[Contact]) -> f64,
 ) -> f64 {
     #[cfg(all(test, feature="python"))]
     stage::record(stage::Event::SolveBegin{limit,tolerance,warm_start,contacts:contacts.len()},||(&*b,stage::ContactView(contacts)));
@@ -321,9 +321,9 @@ fn solve_with(
             before.clear();
             before.extend(b.iter().map(|x| (x.velocity, x.spin)));
         }
-        let t_extra = prof.then(std::time::Instant::now);
-        residual = extra(b);
-        if let Some(t) = t_extra { narrow_profile::add_time(narrow_profile::ROLLING, t.elapsed().as_secs_f64()); }
+        // extra() sees the contacts as they stand at the start of the sweep
+        // (the live rolling bound reads its loads here).
+        residual = extra(b, contacts);
         if skip_rows {
             for (i, (x, (v0, s0))) in b.iter().zip(&before).enumerate() {
                 if !bits_eq(&x.velocity, v0) || !bits_eq(&x.spin, s0) {
@@ -416,7 +416,6 @@ fn solve_with(
             }
             if prof {
                 narrow_profile::zero_delta(delta == V::zeros());
-                narrow_profile::computed_row();
             }
             if narrow_profile::pair_rows_on() {
                 narrow_profile::pair_row(c.pair, 1);
@@ -431,9 +430,6 @@ fn solve_with(
         }
         #[cfg(all(test, feature="python"))]
         stage::record(stage::Event::SweepEnd{max_update_squared:residual},||());
-        let t_pub = prof.then(std::time::Instant::now);
-        rolling::publish_loads(contacts, b);
-        if let Some(t) = t_pub { narrow_profile::add_time(narrow_profile::PROJECTION, t.elapsed().as_secs_f64()); }
         if residual <= tolerance * tolerance {
             break;
         }

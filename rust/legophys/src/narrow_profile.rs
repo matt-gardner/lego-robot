@@ -33,8 +33,14 @@ pub(crate) const NAMES: [&str; STAGES] = [
     "arm_prep_bounds",
     "arm_prep_dynamics",
     "arm_prep_kick",
+    // solve_with extra() per sweep (rolling sweep) and the live-bound load
+    // publish per sweep: per-SWEEP timers, not row builds.
+    "rolling_sweep",
+    "rolling_publish",
 ];
-pub(crate) const STAGES: usize = 27;
+pub(crate) const STAGES: usize = 29;
+pub(crate) const ROLLING_SWEEP: usize = 27;
+pub(crate) const ROLLING_PUBLISH: usize = 28;
 pub(crate) const ARM_PREP_KICK: usize = 26;
 pub(crate) const ARM_PREP_MANIFOLDS: usize = 23;
 pub(crate) const ARM_PREP_BOUNDS: usize = 24;
