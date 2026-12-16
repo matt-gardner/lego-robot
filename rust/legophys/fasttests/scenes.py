@@ -1522,7 +1522,8 @@ AUTHORITY_OVERRIDES = {
     "phantom_65559_on_table": "invariant (overlap <= 0.1 mm)",
     "oracle_geometry_fidelity": "invariant (oracle geometry check)",
     "s203_wedge_3005p07": "analytic (A's 3D static LP: 0.86 of cone)",
-    "pile_s7_b71_3001p03": "rapier-held (CONFIG-SENSITIVE: lu 0.016/300 Hz cross-check moves it 1.38 mm)",
+    "pile_s7_b71_3001p03": "report-only: bimodal basin (B: ~0.2 vs ~1.4 mm under 1e-6 jitter; gate is pile_s7_b71_3001p03_jitter_ensemble)",
+    "pile_s7_b71_3001p03_jitter_ensemble": "rapier-held (CONFIG-SENSITIVE: lu 0.016/300 Hz cross-check moves it 1.38 mm; n=20 1e-6 m pose-jitter ensemble)",
     "arm_pick_primitive_after100": "report-only: legacy primitive pick; does not exercise catalog-pile contact",
     "solo_drop_60602_v24_mass": "report-only: bistable ~6.9 deg lean; settle verdict flips with 1e-5 mass/inertia changes in BOTH legophys and Rapier",
     "solo_drop_60602_v22_mass": "report-only: bistable ~6.9 deg lean; settle verdict flips with 1e-5 mass/inertia changes in BOTH legophys and Rapier",
@@ -1651,6 +1652,37 @@ def _harvested():
 
 
 _harvested()
+
+
+def _harvested_jitter_ensemble(scene_name, n=20, sigma=1e-6):
+    """n=20 POSE-JITTER ensemble of a harvested scene (B: pile_s7_b71_3001p03 is bimodal, ~0.2 vs ~1.4 mm, so the
+    single run is basin luck). Run k: the target + dynamic partners' positions += N(0, sigma) per axis (rng seed k;
+    run 0 exact), same extraction / frozen ring / 2 s cold run / metric as the single scene. PASS iff median < limit
+    and <= 50% of runs over."""
+    spec = next(s for s in json.load(open(os.path.join(HERE, "harvested.json")))
+                if scene_name.endswith(f"_b{s['target']}_{s['name']}") and
+                (s["state"].split("failed_attempt_")[1].split("_")[0] if "failed_attempt_" in s["state"]
+                 else s["state"].split("_")[1]) == scene_name.split("_")[1])
+    lim = spec.get("limit_mm", 1.0)
+    st = load_state(os.path.join(HERE, "states", spec["state"]))
+    vals = []
+    for k in range(n):
+        sc, ids, _ = extract(st, [spec["target"]], frozen=spec["frozen"], dynamic=spec["dynamic"])
+        if k:
+            rng = np.random.default_rng(k)
+            for b in [spec["target"]] + spec["dynamic"]:
+                j = ids[b]; m_, x_, q_ = sc.items[j]
+                sc.items[j] = (m_, list(np.asarray(x_, float) + rng.normal(0, sigma, 3)), q_)
+        w = sc.build()
+        tr = Trace(w, int(2.0 / DT), every=10)
+        vals.append(float(tr.drift(ids[spec["target"]], 0.0) * 1e3))
+    med = float(np.median(vals)); over = sum(v >= lim for v in vals)
+    return result(med < lim and over <= n // 2, med, lim, f"mm median target displacement over {n} jitters (sigma {sigma:g} m)",
+                  over_limit=over, n=n, values=vals)
+
+
+SCENES["pile_s7_b71_3001p03_jitter_ensemble"] = (lambda: _harvested_jitter_ensemble("pile_s7_b71_3001p03"),
+                                                 ("harvested", "extracted", "rapier", "ensemble", "slow"))
 
 
 # ---------------------------------------------------------------- extracted pile states
