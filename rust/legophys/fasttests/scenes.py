@@ -1754,7 +1754,9 @@ def _():
     """v13 RIM. Bar 30374 (r 1.6 mm, axis along y) rolling at 0.3 m/s (+x) from x = 0.34 into the +x rim wall
     (inner face 0.395). 3 s. Gate: never passes the wall face by > 0.1 mm, ends on the
     table (z within 0.1 mm of rest, i.e. not on/over the 15 mm wall), and stops: final speed <= max(5 mm/s, 2x
-    Rapier-Coulomb). Reference: Lego-scale Rapier, friction_model=coulomb, same walls as fixed cuboids."""
+    Rapier-Coulomb). Reference: Lego-scale Rapier, friction_model=coulomb, same walls as fixed cuboids: stops
+    0.43 mm short of the face, rebounds and rolls back at 14 mm/s (no rolling resistance in Rapier), ends at
+    z = rest -0.002 mm -> speed limit 28 mm/s."""
     import glob
     f = glob.glob("/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v12b-069-list26/batch_740-779/seed_00745/pieces/30374.json")[0]
     man = json.load(open(f))
