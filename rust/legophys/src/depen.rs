@@ -125,11 +125,29 @@ pub fn interlocked(rows: &[(Vector3<f64>, f64)]) -> bool {
     deep.iter().enumerate().any(|(i, (n, _))| deep[i + 1..].iter().any(|(m, _)| n.dot(m) < 0.))
 }
 
+/// Robot repair loop ownership: a pair D1 depenetrated this tick is left to
+/// D1 (its single deepest-normal push would fight D1's pair-level exit).
+/// `shared` = LEGOPHYS_D1_REPAIR_SHARED (old behaviour). Order-insensitive.
+pub fn repair_defers(d1_pairs: &[(usize, usize)], a: usize, b: usize, shared: bool) -> bool {
+    !shared && d1_pairs.iter().any(|&(x, y)| (x, y) == (a, b) || (y, x) == (a, b))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use rapier3d::parry::query;
     use rapier3d::parry::shape::{Compound, Cuboid, SharedShape};
+
+    #[test]
+    fn d1_repair_defers_only_interlocked_pairs() {
+        let pairs = [(1, 6), (3, 9)];
+        assert!(repair_defers(&pairs, 1, 6, false));
+        assert!(repair_defers(&pairs, 6, 1, false));
+        assert!(repair_defers(&pairs, 9, 3, false));
+        assert!(!repair_defers(&pairs, 1, 11, false));
+        assert!(!repair_defers(&[], 1, 6, false));
+        assert!(!repair_defers(&pairs, 1, 6, true));
+    }
 
     #[test]
     fn d1_interlocked_compounds_separate_along_one_direction() {

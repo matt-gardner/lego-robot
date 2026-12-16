@@ -2410,7 +2410,7 @@ fn advance_scene(
                         // a different face normal every pass, so the
                         // overlap never fell below 1.4 mm and every tick
                         // ran all 48 passes. Off: LEGOPHYS_D1_REPAIR_SHARED=1.
-                        if d1_pairs.contains(&(a, b)) && std::env::var_os("LEGOPHYS_D1_REPAIR_SHARED").is_none() {
+                        if crate::depen::repair_defers(&d1_pairs, a, b, std::env::var_os("LEGOPHYS_D1_REPAIR_SHARED").is_some()) {
                             continue;
                         }
                         if pass == 47 {
