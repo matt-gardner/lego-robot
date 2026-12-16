@@ -1718,22 +1718,14 @@ RIM_BOXES = [((0.0025, 0.4, 0.0075), (sx * 0.3975, 0.0, 0.0045)) for sx in (1, -
 
 
 def _rim_world(sc):
-    """legophys world = dynamic scene + the 4 rim walls via World.add_static_box (A's 0.6.11 addition).
-    The exact signature is not yet published: try the likely forms; None -> caller SKIPs."""
+    """legophys world = dynamic scene + the 4 rim walls via A's World.add_static_box(center_xyz, half_extents,
+    wxyz, friction=None -> table material 1.0) (helper/physics-a/static-box 76a2d8b). None -> caller SKIPs."""
     w = sc.build()
     f = getattr(w, "add_static_box", None)
     if f is None:
         return None, "needs World.add_static_box (v13 rim)"
     for half, c in RIM_BOXES:
-        err = None
-        for call in (lambda: f(list(half), list(c)), lambda: f(list(half), list(c), [1.0, 0, 0, 0]),
-                     lambda: f(half_extents=list(half), xyz=list(c))):
-            try:
-                call(); err = None; break
-            except TypeError as e:
-                err = e
-        if err is not None:
-            return None, "add_static_box signature not recognised: " + repr(err)[:120]
+        f(list(c), list(half), [1.0, 0, 0, 0])
     return w, None
 
 
@@ -1743,7 +1735,7 @@ def _rim_rapier(sc, steps, velocities=None, record_every=10):
     rs = copy.deepcopy(sc)
     n = len(sc.items)
     for k, (half, c) in enumerate(RIM_BOXES):
-        rs.add(box(f"rim{k}", list(half)), list(c))
+        rs.add(box(f"rim{k}", list(half), friction=1.0), list(c))   # table material, as legophys statics
     fr = oracles.rapier_run(rs, steps, fixed=tuple(range(n, n + 4)), record_every=record_every,
                             velocities=velocities, extra={"friction_model": "coulomb"})
     return np.array([f["bodies"][:n] for f in fr], float)
@@ -1754,9 +1746,9 @@ def _():
     """v13 RIM. Bar 30374 (r 1.6 mm, axis along y) rolling at 0.3 m/s (+x) from x = 0.34 into the +x rim wall
     (inner face 0.395). 3 s. Gate: never passes the wall face by > 0.1 mm, ends on the
     table (z within 0.1 mm of rest, i.e. not on/over the 15 mm wall), and stops: final speed <= max(5 mm/s, 2x
-    Rapier-Coulomb). Reference: Lego-scale Rapier, friction_model=coulomb, same walls as fixed cuboids: stops
-    0.43 mm short of the face, rebounds and rolls back at 14 mm/s (no rolling resistance in Rapier), ends at
-    z = rest -0.002 mm -> speed limit 28 mm/s."""
+    Rapier-Coulomb). Reference: Lego-scale Rapier, friction_model=coulomb, same walls as fixed cuboids (friction 1.0): 0.38 mm
+    transient impact overlap, rebounds and rolls back at 14 mm/s (no rolling resistance in Rapier), ends at
+    z = rest -0.002 mm -> speed limit 28 mm/s. static-box 76a2d8b: 0.007 mm past, stops at the face (v 0)."""
     import glob
     f = glob.glob("/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v12b-069-list26/batch_740-779/seed_00745/pieces/30374.json")[0]
     man = json.load(open(f))
