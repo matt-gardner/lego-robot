@@ -1501,6 +1501,7 @@ AUTHORITY_OVERRIDES = {
     "b740_s758_u151_annular_dropout": "rapier-held (Rapier Coulomb 0.16 mm)",
     "c80b4_s614_6565_creep": "rapier-held ENSEMBLE (n=20 nudges; Rapier Coulomb single 0.598 mm, limit 1.196)",
     "c80b4_s614_6565_creep_single": "report-only: single run is bimodal under sub-um nudges (use the ensemble gate)",
+    "rolling_resistance_bar_30374_law_single": "report-only: single run at the default sweep cap is sweep luck (use the sweep-ensemble gate)",
     "v26_s536_2431pt6_tube_dropout_creep": "rapier-held (Rapier Coulomb 0.142 mm; Simplified 0.03)",
     "v26_s536_2431pt6_tube_dropout_ensemble": "rapier-held (Rapier Coulomb 0.142 mm; Simplified 0.03; n=20 nudge ensemble)",
     "v13_s974_u8101_settle_creep": "rapier-held (Rapier 0.055 mm)",
@@ -2493,8 +2494,8 @@ def _():
     return rest_check(sc, [0], seconds=3.0)
 
 
-@scene("rolling_resistance_bar_30374_law", ["rolling", "analytic", "law"])
-def _():
+@scene("rolling_resistance_bar_30374_law_single", ["rolling", "analytic", "law"])
+def _rolling_single():
     """LAW CHECK, NOT PHYSICAL TRUTH: tests the UNMEASURED rolling-resistance law (rolling.rs NOMINAL_M = 10 um,
     ROLLING_RESISTANCE_PLAN.md). Bar 30374 (cylinder r 1.6 mm, half-length 16 mm) lying on the table, axis along y,
     in pure rolling at omega = 50 rad/s (v = omega r along x). Gate: linear-fit deceleration over 0.1-1.0 s within
@@ -2523,6 +2524,36 @@ def _():
     err = abs(a_fit - a_law) / a_law * 100
     return result(err <= 5.0, err, 5.0, "% error of fitted deceleration vs mu_r law (40.9 mm/s^2)",
                   a_fit_mm_s2=a_fit, a_law_mm_s2=a_law, v_end_mm_s=v[-1] * 1e3)
+
+
+ROLLING_SWEEPS = (112, 120, 128, 136, 144, 256)
+
+
+@scene("rolling_resistance_bar_30374_law", ["rolling", "analytic", "law", "ensemble"])
+def _rolling_sweep_ensemble():
+    """SWEEP ENSEMBLE GATE (coordinator, replaces the single run, which passed at 128 sweeps by luck: 1.9%).
+    Runs rolling_resistance_bar_30374_law_single in a fresh process at LEGOPHYS_SUBSTEP_SWEEPS = 112/120/128/136/
+    144/256 (the engine reads the env once per process). Gate: |median a_fit - 40.87| / 40.87 <= 5% (the law's own
+    tolerance, from the analytic target only). Spread (max - min) is REPORT. Recorded at commit: 0.6.12 median 43.75
+    (+7.0%, spread 13.5), integ-0613-rc 45.94 (+12.4%), B rolling-live bc4ebd0c 44.86 (+9.8%, spread 6.7): all FAIL
+    = known real high bias, assigned to B."""
+    import subprocess, statistics, sys as _sys
+    vals = {}
+    for s in ROLLING_SWEEPS:
+        env = dict(os.environ, LEGOPHYS_SUBSTEP_SWEEPS=str(s))
+        p = subprocess.run([_sys.executable, os.path.join(HERE, "worker.py"), "rolling_resistance_bar_30374_law_single"],
+                           capture_output=True, text=True, env=env, cwd=HERE, timeout=240)
+        line = [l for l in p.stdout.splitlines() if l.startswith("FASTTESTS_RESULT ")]
+        r = json.loads(line[-1][len("FASTTESTS_RESULT "):]) if line else {}
+        if r.get("skipped"):
+            return r
+        vals[s] = r.get("details", {}).get("a_fit_mm_s2", float("nan"))
+    a_law = 1.0e-5 * G / (0.0016 * 1.5) * 1e3
+    med = statistics.median(vals.values())
+    err = abs(med - a_law) / a_law * 100
+    return result(err <= 5.0, err, 5.0, "% error of sweep-median a_fit vs mu_r law (40.9 mm/s^2)",
+                  a_fit_by_sweeps=vals, median_mm_s2=med, spread_mm_s2=max(vals.values()) - min(vals.values()),
+                  a_law_mm_s2=a_law)
 
 
 # v13 table rim (data helper, helper/data/pile-generator-v13-rim @ 525eaef RIM / rim_boxes()): 4 static cuboids
