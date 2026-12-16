@@ -29,10 +29,12 @@ pub(crate) struct Row {
 /// impulse, refreshed after every solver sweep (as the Coulomb cones track
 /// lambda_n), and every contacting pair keeps its row even with zero warm
 /// load (cold/new rows: s974 u8101 had rolling resistance on 13/300 ticks).
-/// LEGOPHYS_ROLLING_WARM_BOUND=1 restores the 0.6.5 warm-load bound.
+/// LEGOPHYS_ROLLING_LIVE_BOUND=1 opts in to the live bound; the default is
+/// the 0.6.5 warm-load bound (live regressed s203_wedge and
+/// static_catalog_part_matches_heavy_body; see rc-0614 notes).
 pub(crate) fn live() -> bool {
     static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *S.get_or_init(|| std::env::var_os("LEGOPHYS_ROLLING_WARM_BOUND").is_none_or(|v| v == "0"))
+    *S.get_or_init(|| std::env::var_os("LEGOPHYS_ROLLING_LIVE_BOUND").is_some_and(|v| v == "1"))
 }
 
 type Key = ([usize; 2], u32);
