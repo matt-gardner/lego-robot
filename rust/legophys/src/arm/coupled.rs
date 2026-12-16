@@ -244,10 +244,17 @@ impl Robot {
         robot
     }
     pub fn frames(&self) -> [Pose; 6] {
-        self.model.frames(self.q.into()).map(|mut p| {
+        self.frames_at(self.q.into())
+    }
+    /// Link frames (mm) at an arbitrary joint vector; pure, no state change.
+    pub fn frames_at(&self, q: [f64; 6]) -> [Pose; 6] {
+        self.model.frames(q).map(|mut p| {
             p.translation.vector += self.base;
             p
         })
+    }
+    pub fn limits(&self) -> [[f64; 2]; 6] {
+        self.model.limits()
     }
     #[cfg(feature = "python")]
     pub fn settlement_radii(&self) -> [f64; 6] {

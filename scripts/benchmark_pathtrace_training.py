@@ -52,16 +52,21 @@ def psnr(image: np.ndarray, reference: np.ndarray) -> float:
 
 
 def record_trajectory(model, frames: int, stride: int) -> list[np.ndarray]:
-    """Drive arm joints smoothly with physics stepping; keep only qpos per saved frame."""
+    """Drive arm joints smoothly (kinematic interpolation, no MuJoCo dynamics); keep qpos per saved frame.
+
+    MuJoCo dynamics are banned project-wide: joints are set directly toward the same smooth goal
+    ramp the old mj_step servo version tracked; free bodies keep their initial poses."""
     data = mujoco.MjData(model)
     mujoco.mj_forward(model, data)
     rng = np.random.default_rng(0)
     goal = rng.uniform(-.4, .4, model.nu)
+    joints = model.actuator_trnid[:, 0]
+    adr = model.jnt_qposadr[joints]
+    lo, hi = model.jnt_range[joints, 0], model.jnt_range[joints, 1]
     poses = []
     for frame in range(frames):
-        for _ in range(stride):
-            data.ctrl[:] = goal * min(1, (frame + 1) / frames)
-            mujoco.mj_step(model, data)
+        data.qpos[adr] = np.clip(goal * min(1, (frame + 1) / frames), lo, hi)
+        mujoco.mj_kinematics(model, data)
         poses.append(data.qpos.copy())
     return poses
 

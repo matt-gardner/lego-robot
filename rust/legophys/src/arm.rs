@@ -10,6 +10,7 @@ use roxmltree::Node;
 type Pose = Isometry3<f64>;
 pub(crate) mod coupled;
 pub(crate) mod dynamics;
+pub(crate) mod kinematics;
 pub mod revolute;
 pub(super) mod dry_friction;
 use dynamics::Link;
@@ -89,6 +90,9 @@ impl Arm {
             armature: values::<1>(joint, "armature")[0],
             frictionloss,
         }
+    }
+    pub fn limits(&self) -> [[f64; 2]; 6] {
+        self.limits
     }
     pub fn frames(&self, q: [f64; 6]) -> [Pose; 6] {
         let mut p = Pose::identity();

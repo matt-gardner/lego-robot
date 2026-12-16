@@ -374,6 +374,63 @@ impl World {
     fn joints(&self) -> Option<[f64; 6]> {
         self.robot.as_ref().map(|r| r.q.into())
     }
+    /// Native forward kinematics: the six link frames (x, y, z m, w, x, y, z)
+    /// at joint vector `q`, or the world pose of a site on `link` at
+    /// `local_xyz_m`/`local_wxyz` when `link` is given. Pure: no state change.
+    #[pyo3(signature=(q, link=None, local_xyz_m=[0.;3], local_wxyz=[1.,0.,0.,0.]))]
+    fn arm_fk(&self, q: [f64; 6], link: Option<usize>, local_xyz_m: [f64; 3], local_wxyz: [f64; 4]) -> PyResult<Vec<[f64; 7]>> {
+        let robot = self.robot.as_ref().ok_or_else(|| PyValueError::new_err("no arm"))?;
+        if !q.iter().all(|x| x.is_finite()) {
+            return Err(PyValueError::new_err("invalid joint vector"));
+        }
+        let frames = robot.frames_at(q);
+        let out = |p: &Isometry3<f64>| {
+            let t = p.translation.vector / 1000.;
+            let r = p.rotation.quaternion();
+            [t.x, t.y, t.z, r.w, r.i, r.j, r.k]
+        };
+        match link {
+            None => Ok(frames.iter().map(out).collect()),
+            Some(l) if l < 6 => Ok(vec![out(&arm::kinematics::site(&frames, l, &local_pose(local_xyz_m, local_wxyz)))]),
+            Some(_) => Err(PyValueError::new_err("link must be 0..5")),
+        }
+    }
+    /// Native damped-least-squares IK (robot_sim.ik algorithm) for a site on
+    /// `link`: reach `position_m` with the site body's rotation equal to
+    /// `desired_rot` (3x3 row-major; default yaw-about-vertical from `yaw`).
+    /// Returns (q[6], position error m, rotation error rad, converged).
+    #[pyo3(signature=(position_m, yaw=0., seed=None, link=4, local_xyz_m=[0.,0.,-0.096], local_wxyz=[1.,0.,0.,0.],
+                      desired_rot=None, position_tolerance_m=2e-4, rotation_tolerance=0.01, iterations=180, restarts=11))]
+    #[allow(clippy::too_many_arguments)]
+    fn arm_ik(&self, position_m: [f64; 3], yaw: f64, seed: Option<[f64; 6]>, link: usize, local_xyz_m: [f64; 3],
+              local_wxyz: [f64; 4], desired_rot: Option<[[f64; 3]; 3]>, position_tolerance_m: f64,
+              rotation_tolerance: f64, iterations: usize, restarts: usize) -> PyResult<([f64; 6], f64, f64, bool)> {
+        let robot = self.robot.as_ref().ok_or_else(|| PyValueError::new_err("no arm"))?;
+        if link > 5 || !position_m.iter().chain(&[yaw]).all(|x| x.is_finite()) {
+            return Err(PyValueError::new_err("invalid IK request"));
+        }
+        let desired = match desired_rot {
+            Some(m) => M::from_fn(|r, c| m[r][c]),
+            None => *rapier3d::na::Rotation3::from_axis_angle(&V::z_axis(), yaw).matrix(),
+        };
+        let req = arm::kinematics::IkRequest {
+            link,
+            local: local_pose(local_xyz_m, local_wxyz),
+            position: V::from(position_m) * 1000.,
+            desired,
+            seed: seed.unwrap_or(robot.q.into()),
+            position_tolerance: position_tolerance_m * 1000.,
+            rotation_tolerance,
+            rotation_weight: 60.,
+            iterations,
+            restarts,
+        };
+        let (q, ep, er, ok) = arm::kinematics::ik(|q| robot.frames_at(q), robot.limits(), &req);
+        Ok((q, ep / 1000., er, ok))
+    }
+    fn arm_limits(&self) -> Option<[[f64; 2]; 6]> {
+        self.robot.as_ref().map(|r| r.limits())
+    }
     /// Seconds per native tick, not the trainer action interval.
     #[getter]
     fn dt(&self) -> f64 {
@@ -940,6 +997,14 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     // Single version source: Cargo.toml (pyproject's version is dynamic).
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;
     module.add_class::<World>()
+}
+
+fn local_pose(xyz_m: [f64; 3], wxyz: [f64; 4]) -> Isometry3<f64> {
+    let [w, x, y, z] = wxyz;
+    Isometry3::from_parts(
+        (V::from(xyz_m) * 1000.).into(),
+        UnitQuaternion::new_normalize(rapier3d::na::Quaternion::new(w, x, y, z)),
+    )
 }
 
 impl World {
