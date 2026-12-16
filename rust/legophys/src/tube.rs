@@ -140,6 +140,7 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
     }
     let mut contacts=if let Some(b)=other_tube {t.annular(pose,b,margin)}
         else if let Some(c)=other.as_cuboid() {t.ring(pose,c.half_extents,margin)}
+        else if let Some(h)=other.as_convex_polyhedron().filter(|_|std::env::var_os("LEGOPHYS_NO_RING_HULL").is_none()) {t.ring_hull(pose,h,margin)}
         else if let Some(c)=other.as_cylinder() {t.lines(pose,*c,margin)} else {Vec::new()};
     if contacts.is_empty() && other_tube.is_none() {
         // Never reinterpret the empty bore as the outer-cylinder material.
@@ -156,6 +157,13 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
                 // still destabilised pile_s14_b20 under PGS (0.7 -> 6.3/60 mm).
                 let extra=t.tilted_extra(pose,support,margin,&contacts[0]);
                 contacts.extend(extra.into_iter().filter(|c|c.normal1.y.abs()>0.5));
+            }
+            if contacts.len()==1 && contacts[0].normal1.y.abs()>=0.999 && contacts[0].dist>-0.5
+                && std::env::var_os("LEGOPHYS_NO_RING_EDGE").is_none() {
+                if let Some(c)=other.as_cuboid() {
+                    let extra=t.ring_edge(pose,c.half_extents,margin,&contacts[0]);
+                    contacts.extend(extra);
+                }
             }
         }
     }
@@ -256,6 +264,48 @@ where
         EPA_PANICS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         None
     })
+    .filter(|c| {
+        // EPA consistency: a penetration along n cannot exceed the shapes'
+        // directional overlap h1(n) + h2(-n). Near exact touching against a
+        // much larger convex (the 400 mm table) EPA returned 15-77 mm depths
+        // for a 1.6 mm tube end (s1005 88646p05 phantom, cold query).
+        if c.dist >= 0. || !COLD_QUERY.with(|f| f.get()) {
+            return true;
+        }
+        let n = *c.normal1;
+        // Penetration depth = min over directions d of h1(d) + h2(-d); any d
+        // bounds it. Test n and both frames' axes (both signs).
+        let overlap_along = |d: Vector3<f32>| {
+            let h1 = g1.local_support_point(&d).coords.dot(&d);
+            let d2 = pos12.inverse_transform_vector(&-d);
+            h1 + (pos12 * g2.local_support_point(&d2)).coords.dot(&-d)
+        };
+        let mut overlap = overlap_along(n);
+        for k in 0..3 {
+            let mut e = Vector3::zeros();
+            e[k] = 1.;
+            let f = pos12.transform_vector(&e);
+            for d in [e, -e, f, -f] {
+                overlap = overlap.min(overlap_along(d));
+            }
+        }
+        let ok = -c.dist <= overlap + 1e-3;
+        if !ok {
+            EPA_INCONSISTENT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        ok
+    })
+}
+
+/// Count of EPA results rejected by the directional-overlap consistency check.
+pub static EPA_INCONSISTENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+thread_local! {
+    /// Set while the cold (reporting/acceptance) depth query runs. The
+    /// consistency check only rejects there: in the solver, dropping or
+    /// replacing an inconsistent EPA row changed pile motion (s14_b27, s208),
+    /// while the phantoms it removes are reporting artefacts at prediction 0.
+    pub(crate) static COLD_QUERY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 // A disk clipped by a half-space tangent to the bore. The union over
@@ -286,12 +336,23 @@ pub struct Tube {
     pub bore: f64,
 }
 
+/// End-on regime of `ring` / `ring_hull`: tube axis within acos(0.999) =
+/// 2.56 deg of the face normal. This is the complement of `tilted_extra`
+/// (|n.y| < 0.999), so every tilted end gets a multi-witness producer. With
+/// 0.9999 (0.81 deg), ends tilted 0.81-2.56 deg fell to `tilted_line`'s single
+/// deepest witness: two rings then support a plate on two points on one line
+/// and it tips (ring_tilt_plate_on_two_tubes: 2.0 deg at 0.82 deg tilt; s536).
+/// Ring samples carry their exact per-point gap along the face normal and are
+/// kept only within the prediction margin, so a tilted ring gets witnesses
+/// only on the arc that really lies near the face.
+const END_ON: f32 = 0.999;
+
 impl Tube {
     /// Local ring witnesses and outward normals against a finite box face.
     pub fn ring(&self, pose: &Isometry3<f32>, half: Vector3<f32>, margin: f32) -> Vec<Contact> {
         let up = pose.rotation.inverse() * Vector3::y();
         let i = up.iamax();
-        if up[i].abs() < 0.9999 {
+        if up[i].abs() < END_ON {
             return Vec::new();
         }
         let sign = pose.translation.y.signum();
@@ -301,10 +362,17 @@ impl Tube {
         // The tube centre must lie beyond the box face the ring is pressed
         // against; otherwise a tube lying on its wall, axis parallel to a
         // distant box face, was given a ring as deep as the whole box.
+        // A thin tube (u151 belt, half length 0.6 mm) sunk more than its half
+        // length has its centre inside the box although face i is still its
+        // nearest exit (s731: 1.22 mm, the F3 test dropped the ring, leaving one
+        // weak rim row, and without projection the belt fell through). Then
+        // keep a penetrating sample only if face i is its shallowest exit
+        // (point-wise SAT), which still rejects the F3 configuration.
         let centre = pose.inverse_transform_point(&Point3::origin());
-        if -axis.dot(&centre.coords) <= half[i] {
-            return Vec::new();
-        }
+        let centre_beyond = -axis.dot(&centre.coords) > half[i];
+        let owns = |q: &Point3<f32>, gap: f32| {
+            gap >= 0. || (0..3).filter(|&j| j != i).all(|j| -gap <= half[j] - q[j].abs())
+        };
         let n = pose.rotation * axis;
         let mut points = Vec::new();
         for k in 0..8 {
@@ -317,8 +385,9 @@ impl Tube {
                 );
                 let mut q = pose.inverse_transform_point(&p);
                 let gap = -axis.dot(&q.coords) - half[i];
+                let owned = centre_beyond || owns(&q, gap);
                 q[i] = -axis[i] * half[i];
-                if gap <= margin && (0..3).all(|j| q[j].abs() <= half[j] + 1e-6) {
+                if owned && gap <= margin && (0..3).all(|j| q[j].abs() <= half[j] + 1e-6) {
                     points.push(Contact::new(
                         p,
                         q,
@@ -326,6 +395,59 @@ impl Tube {
                         rapier3d::na::Unit::new_unchecked(-axis),
                         gap,
                     ));
+                    break;
+                }
+            }
+        }
+        points
+    }
+
+    /// End-on ring witnesses against a convex-hull face (the hull analogue of
+    /// `ring`). A tube end resting flat on a hull face otherwise keeps a single
+    /// rim witness (tilted_line, flat-parallel case): a 1x2 plate on its two
+    /// tubes then has one row per tube, i.e. line support, and is held up only
+    /// by the F4 projection (s1018 35480 on 819 drops 1.6 mm without it;
+    /// ring_tilt_plate_on_two_tubes). The face is the hull face whose outward
+    /// normal is antiparallel to the facing end within the same 0.9999 as
+    /// `ring`; each ring sample keeps its foot only if the foot lies on that
+    /// face polygon (the hull's own point projection), so no witness is
+    /// invented beyond the face.
+    pub fn ring_hull(
+        &self,
+        pose: &Isometry3<f32>,
+        hull: &rapier3d::parry::shape::ConvexPolyhedron,
+        margin: f32,
+    ) -> Vec<Contact> {
+        use rapier3d::parry::query::PointQuery;
+        let up = pose.rotation.inverse() * Vector3::y();
+        let centre = pose.inverse_transform_point(&Point3::origin());
+        let faces = hull.faces();
+        let vertex = |i: usize| hull.points()[hull.vertices_adj_to_face()[faces[i].first_vertex_or_edge as usize] as usize];
+        let height = |i: usize| faces[i].normal.dot(&(centre - vertex(i)));
+        // Axis-aligned faces with the tube centre outside their plane; the
+        // nearest such plane is the one the end is pressed against.
+        let Some(fi) = (0..faces.len())
+            .filter(|&i| faces[i].normal.dot(&up).abs() >= END_ON && height(i) > 0.)
+            .min_by(|&a, &b| height(a).total_cmp(&height(b)))
+        else {
+            return Vec::new();
+        };
+        let nf = *faces[fi].normal;
+        let c = nf.dot(&up);
+        // The cap facing the face has outward normal sign*up = -nf.
+        let sign = -c.signum();
+        let v0 = vertex(fi);
+        let n1 = rapier3d::na::Unit::new_normalize(pose.rotation * -nf);
+        let mut points = Vec::new();
+        for k in 0..8 {
+            let a = k as f32 * std::f32::consts::FRAC_PI_4;
+            for radius in [self.outer.radius, self.bore as f32] {
+                let p = Point3::new(radius * a.cos(), sign * self.outer.half_height, radius * a.sin());
+                let q = pose.inverse_transform_point(&p);
+                let gap = nf.dot(&(q - v0));
+                let foot = q - nf * gap;
+                if gap <= margin && (hull.project_local_point(&foot, false).point - foot).norm() < 1e-4 {
+                    points.push(Contact::new(p, foot, n1, rapier3d::na::Unit::new_unchecked(nf), gap));
                     break;
                 }
             }
@@ -419,6 +541,80 @@ impl Tube {
             step *= 0.5;
         }
         best.filter(|c| c.dist <= prediction)
+    }
+
+    /// A flat tube end (normal along the axis) resting on a box EDGE that lies
+    /// in the end plane: a line contact across the annulus. `tilted_line`
+    /// returns one deepest witness there and `ring` does not apply (the axis
+    /// is not along a box face normal), so the pair pivots about one point
+    /// (s819: a u151 belt on a 925p05 plate edge crept 2.3 mm). Clip the
+    /// supporting edge (the one through `best.point2`, within 2.56 deg of the
+    /// end plane) against the annulus and return the exact end points of the
+    /// clipped segments (up to two, either side of the bore) that are within
+    /// `prediction`, >= 1 mm from `best` and each other. The end points move
+    /// continuously with the pose, so they do not flicker like azimuth samples.
+    pub fn ring_edge(&self, pose: &Isometry3<f32>, half: Vector3<f32>, prediction: f32, best: &Contact) -> Vec<Contact> {
+        let s = best.normal1.y.signum();
+        let h = self.outer.half_height;
+        let (r, bore) = (self.outer.radius, self.bore as f32);
+        let q = best.point2;
+        let mut edge = None;
+        for i in 0..3 {
+            let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+            for sj in [-1f32, 1.] {
+                for sk in [-1f32, 1.] {
+                    let mut a = Point3::origin();
+                    a[j] = sj * half[j];
+                    a[k] = sk * half[k];
+                    let mut b = a;
+                    a[i] = -half[i];
+                    b[i] = half[i];
+                    let off = (q[j] - a[j]).hypot(q[k] - a[k]);
+                    if off < 0.05 && q[i].abs() <= half[i] + 0.05 {
+                        edge = Some((a, b));
+                    }
+                }
+            }
+        }
+        let Some((a, b)) = edge else { return Vec::new() };
+        let (pa, pb) = (pose * a, pose * b);
+        let d = pb - pa;
+        if d.y.abs() > (1. - END_ON * END_ON).sqrt() * d.norm() {
+            return Vec::new();
+        }
+        // Parameter interval of the segment inside a circle in the XZ plane.
+        let inside = |rad: f32| -> Option<(f32, f32)> {
+            let qa = d.x * d.x + d.z * d.z;
+            let qb = 2. * (pa.x * d.x + pa.z * d.z);
+            let qc = pa.x * pa.x + pa.z * pa.z - rad * rad;
+            let disc = qb * qb - 4. * qa * qc;
+            if qa < 1e-12 || disc <= 0. { return None; }
+            let sq = disc.sqrt();
+            Some(((-qb - sq) / (2. * qa), (-qb + sq) / (2. * qa)))
+        };
+        let Some((o0, o1)) = inside(r) else { return Vec::new() };
+        let (o0, o1) = (o0.max(0.), o1.min(1.));
+        if o0 >= o1 { return Vec::new(); }
+        let mut segs = vec![(o0, o1)];
+        if let Some((i0, i1)) = inside(bore) {
+            segs = vec![(o0, o1.min(i0)), (o0.max(i1), o1)];
+        }
+        let n2 = rapier3d::na::Unit::new_normalize(pose.rotation.inverse() * -best.normal1.into_inner());
+        let mut out: Vec<Contact> = Vec::new();
+        for (t0, t1) in segs {
+            if t1 - t0 < 1e-6 { continue; }
+            for t in [t0, t1] {
+                let p2 = a + (b - a) * t;
+                let p = pose * p2;
+                let gap = s * p.y - h;
+                let p1 = Point3::new(p.x, s * h, p.z);
+                if gap <= prediction && gap > -0.5 && (p1 - best.point1).norm() >= 1.0
+                    && out.iter().all(|c| (c.point1 - p1).norm() >= 1.0) && out.len() < 4 {
+                    out.push(Contact::new(p1, p2, best.normal1, n2, gap));
+                }
+            }
+        }
+        out
     }
 
     /// Additional disjoint touching regions of the annulus against a convex
@@ -700,6 +896,7 @@ impl Tube {
             bore: other.bore as f32,
         };
         let mut best: Option<Contact> = None;
+        let mut grid: Vec<Contact> = Vec::new();
         let mut angles = (0., 0.);
         let mut step = std::f32::consts::TAU / 12.;
         for pass in 0..9 {
@@ -719,6 +916,9 @@ impl Tube {
                     if let Some(contact) =
                         contact_support_map_support_map(pose, &first, &second, margin)
                     {
+                        if pass == 0 && contact.dist <= prediction {
+                            grid.push(contact.clone());
+                        }
                         if best.as_ref().is_none_or(|old| contact.dist < old.dist) {
                             best = Some(contact);
                             angles = (a, b);
@@ -767,7 +967,25 @@ impl Tube {
         if patch.len() > 1 {
             patch
         } else {
-            vec![contact]
+            // Disjoint touching regions of two non-parallel annuli: keeping
+            // only the deepest cap pair made the witness alternate tick to
+            // tick between two bore-rim regions ~1.5 mm apart (production
+            // batch_700 s713 3187/7452: normal flipping ~32 deg, 3187 crept
+            // 3.8 mm). Add the exact cap-pair contacts of the first search
+            // grid that touch at least 1 mm from the deepest and from each
+            // other (deepest per cluster, at most 2). Each is an exact contact
+            // of real annulus material.
+            grid.sort_by(|a, b| a.dist.total_cmp(&b.dist));
+            let mut rows = vec![contact];
+            for c in grid {
+                if rows.len() >= 3 {
+                    break;
+                }
+                if rows.iter().all(|r| (r.point1 - c.point1).norm() >= 1.0) {
+                    rows.push(c);
+                }
+            }
+            rows
         }
     }
 
@@ -864,6 +1082,59 @@ fn seating_and_rims() {
 
 #[cfg(test)]
 #[test]
+fn tube_end_on_large_table_never_reports_phantom_depth() {
+    // s1005 88646p05: a plate's tube end resting exactly on the 400 mm table
+    // got 15-77 mm EPA depths in the cold query. Sweep near-touching poses.
+    use rapier3d::parry::shape::Cuboid;
+    let tube = Tube { outer: Cylinder::new(0.8, 3.2), bore: 2.4 };
+    let table = Cuboid::new(Vector3::new(400., 400., 10.));
+    let mut worst = 0f32;
+    COLD_QUERY.with(|f| f.set(true));
+    for k in 0..200 {
+        let yaw = k as f32 * 0.0137;
+        let dz = [0., 1e-4, -1e-4, 1e-5][k % 4];
+        let (x, y) = (-54.04 + k as f32 * 0.37, 40.27 - k as f32 * 0.21);
+        // Tube axis = world z (tube-local y), end face on the table top (z = 0).
+        let tube_world = Isometry3::from_parts(
+            rapier3d::na::Translation3::new(x, y, 0.8 + dz),
+            rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::z() * yaw)
+                * rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::x() * std::f32::consts::FRAC_PI_2),
+        );
+        let table_world = Isometry3::translation(0., 0., -10.);
+        let pose = tube_world.inv_mul(&table_world);
+        for c in tube.tilted_line(&pose, &table, 0.) {
+            worst = worst.max(-c.dist);
+        }
+    }
+    COLD_QUERY.with(|f| f.set(false));
+    assert!(worst < 0.01, "phantom depth {worst} mm");
+}
+
+#[cfg(test)]
+#[test]
+fn thin_tube_sunk_past_half_length_keeps_its_ring() {
+    // s731 u151 belt (r 8.05/6.9, half length 0.6) flat on the table, sunk
+    // 1.2 mm: the end ring is still the nearest exit and must give rows.
+    use rapier3d::parry::shape::Cuboid;
+    let tube = Tube { outer: Cylinder::new(0.6, 8.05), bore: 6.9 };
+    let half = Cuboid::new(Vector3::new(400., 400., 10.)).half_extents;
+    for sunk in [0.3f32, 0.59, 0.61, 1.0, 1.19] {
+        // Tube axis = world z (tube-local y); bottom end at table top - sunk.
+        let tube_world = Isometry3::from_parts(
+            rapier3d::na::Translation3::new(5., -3., 0.6 - sunk),
+            rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::x() * std::f32::consts::FRAC_PI_2),
+        );
+        let table_world = Isometry3::translation(0., 0., -10.);
+        let ring = tube.ring(&tube_world.inv_mul(&table_world), half, 0.01);
+        assert_eq!(ring.len(), 8, "sunk {sunk}: {} rows", ring.len());
+        for c in &ring {
+            assert!((-c.dist - sunk).abs() < 1e-3, "sunk {sunk}: depth {}", -c.dist);
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn f3_tube_lying_on_table_wall() {
     use rapier3d::parry::shape::Cuboid;
     // Part 127 (internal mm): outer 7.6, bore 7.2, half length 16.4, lying on
@@ -899,6 +1170,111 @@ fn f3_tube_lying_on_table_wall() {
         rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::x() * std::f32::consts::FRAC_PI_2),
     );
     assert_eq!(tube.ring(&up, table.half_extents, 0.02).len(), 8);
+}
+
+#[test]
+fn tube_end_on_hull_face_gets_ring_from_the_facing_face() {
+    // s1018: 35480's tube ends pressed against 819's hull BOTTOM face (the
+    // plate lies on top). A box-shaped hull, tube end-on to the -Z face from
+    // below and to the +Z face from above: 8 ring witnesses on the facing
+    // face at the true depth; tilted past the ring alignment: none.
+    let mut v = Vec::new();
+    for x in [-20f32, 20.] { for y in [-20f32, 20.] { for z in [-1.6f32, 1.6] { v.push(Point3::new(x + 50., y, z)); } } }
+    let hull = SharedShape::convex_hull(&v).unwrap();
+    let hull = hull.as_convex_polyhedron().unwrap();
+    let tube = Tube { outer: Cylinder::new(0.8, 2.4), bore: 1.6 };
+    for (below, z) in [(true, -1.6f32 - 0.8 + 0.03), (false, 1.6 + 0.8 - 0.03)] {
+        // Tube frame: Y axial. pose maps hull frame -> tube frame.
+        let tube_in_hull = Isometry3::from_parts(
+            rapier3d::na::Translation3::new(55., 3., z),
+            rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::x() * std::f32::consts::FRAC_PI_2),
+        );
+        let pose = tube_in_hull.inverse();
+        let ring = tube.ring_hull(&pose, hull, 0.02);
+        assert_eq!(ring.len(), 8, "below {below}");
+        for c in &ring {
+            assert!((c.dist + 0.03).abs() < 1e-4, "below {below}: {}", c.dist);
+            assert!((c.normal2.z - if below { -1. } else { 1. }).abs() < 1e-6, "below {below}: {:?}", c.normal2);
+            assert!((c.point2.z - if below { -1.6 } else { 1.6 }).abs() < 1e-4);
+        }
+        let tilted = Isometry3::rotation(Vector3::y() * 0.02) * tube_in_hull;
+        assert!(tube.ring_hull(&tilted.inverse(), hull, 0.02).is_empty());
+    }
+}
+
+#[test]
+fn tilted_end_between_ring_and_tilted_extra_keeps_ring_witnesses() {
+    // ring_tilt_plate_on_two_tubes: tube end tilted 0.82-2.4 deg on a box face
+    // (outside 0.9999, inside tilted_extra's |n.y| >= 0.999 exclusion) had one
+    // witness. Ring samples within the margin must remain, each with its exact
+    // gap: rim height above the face = h - r*sin(t)*cos(a) for azimuth a.
+    use rapier3d::parry::shape::Cuboid;
+    let tube = Tube { outer: Cylinder::new(4., 2.4), bore: 1.6 };
+    let half = Vector3::new(20f32, 20., 1.);
+    for deg in [0.82f32, 1.5, 2.4] {
+        let t = deg.to_radians();
+        // Box face +Z at z=1. Tube axis tilted by t about box Y; lowest rim point 0.005 deep.
+        let rot = rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::y() * t)
+            * rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::x() * std::f32::consts::FRAC_PI_2);
+        let low = 4. * t.cos() - 2.4 * t.sin();
+        let tube_in_box = Isometry3::from_parts(rapier3d::na::Translation3::new(0., 0., 1. + low - 0.005), rot);
+        let _ = Cuboid::new(half);
+        let ring = tube.ring(&tube_in_box.inverse(), half, 0.02);
+        assert!(ring.len() >= 3, "{deg} deg: {} witnesses", ring.len());
+        for c in &ring {
+            let world = tube_in_box * c.point1;
+            assert!((c.dist - (world.z - 1.)).abs() < 1e-4, "{deg}: dist {} vs {}", c.dist, world.z - 1.);
+            assert!(c.dist <= 0.02);
+        }
+        let ys: Vec<f32> = ring.iter().map(|c| (tube_in_box * c.point1).y).collect();
+        let span = ys.iter().cloned().fold(f32::MIN, f32::max) - ys.iter().cloned().fold(f32::MAX, f32::min);
+        assert!(span > 1., "{deg} deg: witnesses on one line (y span {span})");
+    }
+}
+
+#[test]
+fn flat_tube_end_on_box_edge_gets_line_witnesses() {
+    // s819: u151 belt end (flat, normal along the tube axis) on a 925p05
+    // plate EDGE; the plate face is tilted 23 deg, so `ring` does not apply
+    // and the pair rested on one witness and crept 2.3 mm. The edge crosses
+    // the annulus on both sides of the bore.
+    use rapier3d::parry::shape::Cuboid;
+    let tube = Tube { outer: Cylinder::new(0.6, 8.05), bore: 6.9_f32 as f64 };
+    let half = Vector3::new(31.2f32, 0.8, 4.);
+    let rot = rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::x() * (-23f32).to_radians());
+    let top = rot * Vector3::new(0., half.y, half.z);
+    let depth = 0.05;
+    let pose = Isometry3::from_parts(
+        rapier3d::na::Translation3::new(0., -0.6 + depth - top.y, -top.z), rot);
+    let shape = SharedShape::new(Cuboid::new(half));
+    let margin = 0.02;
+    let c = tube_contacts(&tube, &shape, None, &[], &[], &pose, margin);
+    let xs: Vec<f32> = c.iter().map(|k| k.point1.x).collect();
+    assert!(c.len() >= 3, "line contact needs several witnesses: {xs:?}");
+    assert!(xs.iter().any(|&x| x > 6.8) && xs.iter().any(|&x| x < -6.8), "both sides of the bore: {xs:?}");
+    for k in &c {
+        assert!((k.dist + depth).abs() < 1e-3, "depth {}", k.dist);
+        assert!(k.normal1.y < -0.999);
+        let r = k.point1.x.hypot(k.point1.z);
+        assert!(r <= 8.05 + 1e-3 && r >= 6.9 - 1e-3, "witness off the annulus: r {r}");
+        assert!((pose * k.point2 - k.point1 - *k.normal1 * k.dist).norm() < 1e-3);
+    }
+}
+
+#[test]
+#[ignore = "sets LEGOPHYS_NO_RING_EDGE; races parallel tests. Run alone: --ignored --test-threads=1"]
+fn flat_tube_end_on_box_edge_off_switch() {
+    use rapier3d::parry::shape::Cuboid;
+    let tube = Tube { outer: Cylinder::new(0.6, 8.05), bore: 6.9_f32 as f64 };
+    let half = Vector3::new(31.2f32, 0.8, 4.);
+    let rot = rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::x() * (-23f32).to_radians());
+    let top = rot * Vector3::new(0., half.y, half.z);
+    let pose = Isometry3::from_parts(rapier3d::na::Translation3::new(0., -0.55 - top.y, -top.z), rot);
+    let shape = SharedShape::new(Cuboid::new(half));
+    std::env::set_var("LEGOPHYS_NO_RING_EDGE", "1");
+    let off = tube_contacts(&tube, &shape, None, &[], &[], &pose, 0.02);
+    std::env::remove_var("LEGOPHYS_NO_RING_EDGE");
+    assert_eq!(off.len(), 1, "off-switch restores the single witness");
 }
 
 #[test]
