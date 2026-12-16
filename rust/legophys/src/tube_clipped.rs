@@ -91,7 +91,7 @@ pub(crate) fn well_formed(cylinder:&Cylinder,inner:f32,clips:&[ClipPlane])->Resu
     well_formed_dimensions(cylinder.radius as f64,cylinder.half_height as f64,inner as f64,clips)
 }
 pub(crate) fn well_formed_dimensions(r:f64,h:f64,inner:f64,clips:&[ClipPlane])->Result<(),String> {
-    if clips.len()>2 {return Err("round primitives support at most two end_clip_planes".into());}
+    if clips.len()>4 {return Err("round primitives support at most four end_clip_planes".into());}
     if !r.is_finite() || !h.is_finite() || !(h>0. && inner>=0. && inner<r) {return Err("invalid clipped radii or half length".into());}
     let mut previous=Vec::new();
     for clip in clips {
@@ -104,6 +104,23 @@ pub(crate) fn well_formed_dimensions(r:f64,h:f64,inner:f64,clips:&[ClipPlane])->
         let tolerance=512.*f64::EPSILON*(normal.component_mul(&point).abs().sum()+clip.offset_mm.abs()).max(1e-300);
         if clip.offset_mm-minimum<=tolerance {return Err("end_clip_planes leave empty, zero-volume or unrepresentable material".into());}
         previous.push(clip.clone());
+    }
+    // #282: with 3–4 planes the kept convex region can lie entirely inside
+    // the bore. Radial distance is convex, so its maximum over the clipped
+    // solid is at an extreme point: a plane-intersection vertex or a point of
+    // the outer curved wall. Require wall material (radius above the bore).
+    if inner>0. && !clips.is_empty() {
+        let solid=ConvexCylinder::new(r,h,clips).ok_or("empty clipped cylinder")?;
+        let mut reach=solid.points.iter().map(|p|p.x.hypot(p.z)).fold(0.,f64::max);
+        for k in 0..64 {
+            let a=k as f64*std::f64::consts::TAU/64.;
+            for y in [-1.,0.,1.] {
+                if let Some(p)=solid.curved_best(&D::new(a.cos(),y,a.sin())) {reach=reach.max(p.x.hypot(p.z));}
+            }
+        }
+        if reach<=inner*(1.+1e-9)+1e-9 {
+            return Err("end_clip_planes keep no annular wall material (clipped region lies within the bore)".into());
+        }
     }
     Ok(())
 }
@@ -165,13 +182,20 @@ pub(crate) fn contact(t:&Tube,clips:&[ClipPlane],pose:&Isometry3<f32>,other:&dyn
     let first_angles=angles(t,clips,pose.translation.vector);
     let second_angles=other_tube.map(|(b,c)|angles(b,c,pose.inverse().translation.vector)).unwrap_or_else(||vec![0.]);
     let mut best:Option<Contact>=None;let mut selected=(0f32,0f32);
+    // #282 (B): clipped tubes keep the seed contacts too, so a flat clipped
+    // end face resting on a surface gets a face manifold (clip4 wall cell on
+    // the table had ONE witness at a clip corner and pivoted/sank 3.5 mm).
+    let mut seeds:Vec<Contact>=Vec::new();
     let mut consider=|a:f32,b:f32,margin:f32| {
         let Some(first)=CapShape::new(t,clips,Vector3::new(a.cos(),0.,a.sin())) else {return;};
         let found=if let Some((tube,planes))=other_tube {
             let Some(second)=CapShape::new(tube,planes,Vector3::new(b.cos(),0.,b.sin())) else {return;};
             contact_support_map_support_map(pose,&first,&second,margin)
         }else{contact_support_map_support_map(pose,&first,other,margin)};
-        if let Some(c)=found {if best.as_ref().is_none_or(|old|c.dist<old.dist) {best=Some(c);selected=(a,b);}}
+        if let Some(c)=found {
+            if !clips.is_empty() {seeds.push(c);}
+            if best.as_ref().is_none_or(|old|c.dist<old.dist) {best=Some(c);selected=(a,b);}
+        }
     };
     let initial_margin=prediction+(t.bore as f32+other_tube.map_or(0.,|(t,_)|t.bore as f32))*(1.-(std::f32::consts::TAU/24.).cos());
     for &a in &first_angles {for &b in &second_angles {consider(a,b,initial_margin);}}
@@ -191,12 +215,45 @@ pub(crate) fn contact(t:&Tube,clips:&[ClipPlane],pose:&Isometry3<f32>,other:&dyn
             if let Some(c)=found {if best.as_ref().is_none_or(|old|c.dist<old.dist) {best=Some(c);selected=(a,b);}}
         }}
     }
-    best.filter(|c|c.dist<=prediction).into_iter().collect()
+    let best=best.filter(|c|c.dist<=prediction);
+    let Some(best)=best else {return Vec::new();};
+    let mut out=vec![best];
+    if !clips.is_empty() && best.normal1.y.abs()>0.999 && std::env::var_os("LEGOPHYS_NO_CLIP_FACE_WITNESSES").is_none() {
+        // End-face contacts only (normal along the tube axis, local y): same
+        // normal family, within the prediction band, at least 1 mm from every
+        // kept point; deepest first, at most 8.
+        seeds.retain(|c|c.dist<=prediction && c.normal1.dot(&best.normal1)>0.999);
+        seeds.sort_by(|x,y|x.dist.total_cmp(&y.dist));
+        for c in seeds {
+            if out.len()>=8 {break;}
+            if out.iter().all(|k|(k.point1-c.point1).norm()>=1.) {out.push(c);}
+        }
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pure_clipped_flat_end_face_gets_a_face_manifold() {
+        // #282 clip4 wall cell (annulus r 6.5 / bore 1.6, half length 0.8,
+        // clipped to an 8 x 9.6 rectangle) resting 5 um into a table: the
+        // contact set must span the face (it was ONE clip-corner witness, the
+        // cell pivoted on it and sank 3.5 mm in clip4_wall_cell_rests).
+        let t=Tube{outer:Cylinder::new(0.8,6.5),bore:1.6};
+        let clips=[plane(D::x(),4.),plane(-D::x(),4.),plane(D::z(),4.8),plane(-D::z(),4.8)];
+        let table=rapier3d::parry::shape::Cuboid::new(Vector3::new(50.,1.,50.));
+        let hits=contact(&t,&clips,&Isometry3::translation(0.,-1.8+0.005,0.),&table,None,0.02);
+        assert!(hits.len()>=3,"{} contacts",hits.len());
+        let (xs,zs):(Vec<f32>,Vec<f32>)=hits.iter().map(|c|(c.point1.x,c.point1.z)).unzip();
+        let span=|v:&[f32]|v.iter().cloned().fold(f32::MIN,f32::max)-v.iter().cloned().fold(f32::MAX,f32::min);
+        assert!(span(&xs)>=4. && span(&zs)>=4.,"support span x {} z {}",span(&xs),span(&zs));
+        for c in &hits {
+            assert!((c.dist+0.005).abs()<1e-4 && c.normal1.y< -0.999,"{c:?}");
+            assert!(c.point1.x.abs()<=4.+1e-4 && c.point1.z.abs()<=4.8+1e-4,"witness outside the clipped face: {c:?}");
+        }
+    }
     #[test]
     fn pure_curved_clipped_support_and_empty_validation() {
         let c=Cylinder::new(4.,3.2);let clips=[plane(D::new(0.,1.,0.),1.)];
@@ -251,5 +308,37 @@ mod tests {
         let hits=contact(&a,&lower,&Isometry3::translation(0.,-0.05,0.),&b.outer,Some((&b,&upper)),0.);
         assert!(!hits.is_empty());let c=&hits[0];
         assert!((c.dist+0.05).abs()<3e-5 && c.normal1.y>0.999,"{c:?}");
+    }
+    #[test]
+    fn pure_four_plane_wall_with_round_hole() {
+        // #282: 16x16x1.6 mm wall with a 2.4 mm-radius through-hole. Hole axis
+        // is the tube axis (Y); outer radius = square half-diagonal.
+        let t=Tube{outer:Cylinder::new(0.8,8.*std::f32::consts::SQRT_2+0.01),bore:2.4};
+        let square=[plane(D::x(),8.),plane(-D::x(),8.),plane(D::z(),8.),plane(-D::z(),8.)];
+        well_formed(&t.outer,2.4,&square).unwrap();
+        // Region entirely inside the bore keeps no wall material.
+        let inside=[plane(D::x(),1.),plane(-D::x(),1.),plane(D::z(),1.),plane(-D::z(),1.)];
+        assert!(well_formed(&t.outer,2.4,&inside).is_err());
+        // More than four planes is rejected.
+        let mut five=square.to_vec();five.push(plane(D::y(),0.5));
+        assert!(well_formed(&t.outer,2.4,&five).is_err());
+        let b=rapier3d::parry::shape::Cuboid::new(Vector3::repeat(0.1));
+        // Flat cut face at x=8.
+        let hits=contact(&t,&square,&Isometry3::translation(8.05,0.,3.),&b,None,0.);
+        assert!(!hits.is_empty());let c=&hits[0];
+        assert!((c.dist+0.05).abs()<3e-5 && c.normal1.x>0.999 && (c.point1.x-8.).abs()<3e-5,"{c:?}");
+        // Top face of the wall.
+        let hits=contact(&t,&square,&Isometry3::translation(5.,0.85,-4.),&b,None,0.);
+        assert!(!hits.is_empty());let c=&hits[0];
+        assert!((c.dist+0.05).abs()<3e-5 && c.normal1.y>0.999,"{c:?}");
+        // Peg in the hole pressing the bore wall (-x side of the hole).
+        let hits=contact(&t,&square,&Isometry3::translation(-2.35,0.,0.),&b,None,0.);
+        assert!(!hits.is_empty());let c=&hits[0];
+        // Box corner (-2.45, ±0.1) lies at radius 2.452: true depth 0.052.
+        let expect=-((2.45f32).hypot(0.1)-2.4);
+        assert!((c.dist-expect).abs()<3e-4 && c.normal1.x>0.99,"bore wall: {c:?}");
+        // Free hole centre and cut-away corner region: no material.
+        assert!(contact(&t,&square,&Isometry3::translation(0.,0.,0.),&b,None,0.).is_empty());
+        assert!(contact(&t,&square,&Isometry3::translation(8.5,0.,8.5),&b,None,0.).is_empty());
     }
 }
