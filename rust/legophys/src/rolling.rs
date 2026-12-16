@@ -129,9 +129,11 @@ fn merge_planes(contacts: &[Contact], rows: &[Row], row_of: &[u32]) -> (Vec<Row>
     if std::env::var_os("LEGOPHYS_DIAG_MERGE_COUNT").is_some() && out.len() < np {
         eprintln!("MERGE np {} -> {}", np, out.len());
     }
-    if std::env::var_os("LEGOPHYS_DIAG_MERGE_KEEP_ORDER").is_some() {
-        // DIAG: emit groups in order of their first original row (the
-        // unmerged rows() order) instead of pair-key order.
+    if std::env::var_os("LEGOPHYS_DIAG_MERGE_KEY_ORDER").is_none() {
+        // Emit groups in order of their first original row (the unmerged
+        // rows() order), so merge changes the solve only where it actually
+        // merges. LEGOPHYS_DIAG_MERGE_KEY_ORDER=1 restores the old pair-key
+        // order (s14_b27 order-sensitivity repro).
         let mut first = vec![usize::MAX; out.len()];
         for k in 0..np {
             let g = group_of[k];
