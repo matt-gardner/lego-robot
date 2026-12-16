@@ -51,6 +51,86 @@ thread_local! {
     static PUBLIST: std::cell::RefCell<Vec<(u32, u32)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// B's exact same-plane rule (LEGOPHYS_ROLLING_PLANE_MERGE=1): patches of
+/// one body pair share a row iff, against the group's seed (seeds in order of
+/// descending load): both touching; |n1.(p2-p1)| <= slop and |n2.(p1-p2)| <=
+/// slop; 1 - n1.n2 <= (slop/L)^2 / 2 with L = max(tangential separation,
+/// e1, e2, 1e-3). p = load-weighted centroid (geometric if unloaded) of the
+/// patch's contact points (arms from body A's centre: common origin per
+/// pair); e = max point distance from p. Returns (rows, patch row -> row).
+fn merge_planes(contacts: &[Contact], rows: &[Row], row_of: &[u32]) -> (Vec<Row>, Vec<u32>) {
+    const SLOP: f64 = 0.005;
+    let np = rows.len();
+    let mut load = vec![0f64; np];
+    let mut wsum = vec![V::zeros(); np];
+    let mut gsum = vec![V::zeros(); np];
+    let mut cnt = vec![0usize; np];
+    let mut touching = vec![true; np];
+    for (i, c) in contacts.iter().enumerate() {
+        let k = row_of[i] as usize;
+        let l = c.normal.dot(&c.impulse).max(0.);
+        load[k] += l;
+        wsum[k] += c.arms[0] * l;
+        gsum[k] += c.arms[0];
+        cnt[k] += 1;
+        if c.bias > 0. {
+            touching[k] = false;
+        }
+    }
+    let p: Vec<V> = (0..np).map(|k| if load[k] > 0. { wsum[k] / load[k] } else { gsum[k] / cnt[k].max(1) as f64 }).collect();
+    let mut ext = vec![0f64; np];
+    for (i, c) in contacts.iter().enumerate() {
+        let k = row_of[i] as usize;
+        ext[k] = ext[k].max((c.arms[0] - p[k]).norm());
+    }
+    let ok = |s: usize, k: usize| -> bool {
+        if !(touching[s] && touching[k]) {
+            return false;
+        }
+        let (n1, n2) = (rows[s].normal, rows[k].normal);
+        let dp = p[k] - p[s];
+        if n1.dot(&dp).abs() > SLOP || n2.dot(&-dp).abs() > SLOP {
+            return false;
+        }
+        let nb = (n1 + n2).normalize();
+        let d = (dp - nb * nb.dot(&dp)).norm();
+        let l = d.max(ext[s]).max(ext[k]).max(1e-3);
+        1. - n1.dot(&n2) <= 0.5 * (SLOP / l) * (SLOP / l)
+    };
+    let mut by_pair: std::collections::BTreeMap<[usize; 2], Vec<usize>> = Default::default();
+    for k in 0..np {
+        by_pair.entry(rows[k].pair).or_default().push(k);
+    }
+    let mut map = vec![u32::MAX; np];
+    let mut out: Vec<Row> = Vec::new();
+    // Deterministic: pairs in key order, patches by descending load (ties by index).
+    let mut group_of = vec![usize::MAX; np];
+    for (_, mut ks) in by_pair {
+        ks.sort_by(|&x, &y| load[y].total_cmp(&load[x]).then(x.cmp(&y)));
+        let mut seeds: Vec<usize> = Vec::new();
+        for &k in &ks {
+            if let Some(&s) = seeds.iter().find(|&&s| ok(s, k)) {
+                group_of[k] = group_of[s];
+            } else {
+                seeds.push(k);
+                group_of[k] = out.len();
+                let mut r = rows[k].clone();
+                r.bound = 0.;
+                out.push(r);
+            }
+        }
+    }
+    // Bounds summed in contact order (as the live publish does).
+    for k in 0..np {
+        map[k] = group_of[k] as u32;
+    }
+    for (i, c) in contacts.iter().enumerate() {
+        let g = map[row_of[i] as usize] as usize;
+        out[g].bound += c.normal.dot(&c.impulse).max(0.) * out[g].mu;
+    }
+    (out, map)
+}
+
 fn plane_merge() -> bool {
     crate::env_flag!("LEGOPHYS_ROLLING_PLANE_MERGE")
 }
@@ -147,37 +227,30 @@ pub(crate) fn rows(contacts: &[Contact], mu: impl Fn(usize, usize) -> f64) -> Ve
     let mut rows: Vec<Row> = Vec::new();
     let mut index: std::collections::HashMap<Key, usize> = Default::default();
     let mut row_of: Vec<u32> = Vec::with_capacity(contacts.len());
-    let plane_merge = plane_merge();
-    let mut by_pair: std::collections::HashMap<[usize; 2], Vec<usize>> = Default::default();
     for (i, c) in contacts.iter().enumerate() {
         let load = c.normal.dot(&c.impulse).max(0.);
         let m = mu(c.pair[0], c.pair[1]);
         let patch = patch_of(i);
-        // Prototype (LEGOPHYS_ROLLING_PLANE_MERGE=1): one row per distinct
-        // contact PLANE of the pair (normals within ~10 deg share a row),
-        // instead of one per patch.
-        let found = if plane_merge {
-            by_pair.get(&c.pair).and_then(|ks| ks.iter().copied().find(|&k| rows[k].normal.dot(&c.normal) > 0.985))
-        } else {
-            None
-        };
-        let k = match found {
-            Some(k) => k,
-            None => *index.entry((c.pair, if plane_merge { u32::MAX - 1 - by_pair.get(&c.pair).map_or(0, |v| v.len()) as u32 } else { patch })).or_insert_with(|| {
-                rows.push(Row {
-                    pair: c.pair,
-                    patch,
-                    normal: c.normal,
-                    bound: 0.,
-                    impulse: V::zeros(),
-                    mu: m,
-                });
-                by_pair.entry(c.pair).or_default().push(rows.len() - 1);
-                rows.len() - 1
-            }),
-        };
+        let k = *index.entry((c.pair, patch)).or_insert_with(|| {
+            rows.push(Row {
+                pair: c.pair,
+                patch,
+                normal: c.normal,
+                bound: 0.,
+                impulse: V::zeros(),
+                mu: m,
+            });
+            rows.len() - 1
+        });
         rows[k].bound += load * m;
         row_of.push(k as u32);
+    }
+    if plane_merge() {
+        let (merged, map) = merge_planes(contacts, &rows, &row_of);
+        rows = merged;
+        for r in row_of.iter_mut() {
+            *r = map[*r as usize];
+        }
     }
     let keep: Vec<bool> = if live() && std::env::var_os("LEGOPHYS_DIAG_ROLL_WARM_PAIRS").is_none() {
         rows.iter().map(|r| r.mu > 0.).collect()
