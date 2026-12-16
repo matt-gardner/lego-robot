@@ -187,6 +187,23 @@ std::thread_local! {
     pub(crate) static TBIAS: std::cell::RefCell<Vec<V>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+pub(crate) fn pgs_cfm_active() -> bool {
+    std::env::var_os("LEGOPHYS_CFM").is_some() && std::env::var_os("LEGOPHYS_CFM_NOSTAB").is_none()
+}
+
+std::thread_local! {
+    /// DIAG: true while running Rapier's hard no-bias stabilisation pass.
+    pub(crate) static CFM_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn pgs_cfm() -> f64 {
+    if CFM_OFF.with(|c| c.get()) {
+        return 1.;
+    }
+    static S: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_CFM").ok().and_then(|s| s.parse().ok()).filter(|f: &f64| *f > 0. && *f <= 1.).unwrap_or(1.))
+}
+
 /// DIAG LEGOPHYS_PGS_INNER (default 1 = off).
 pub(crate) fn pgs_inner() -> usize {
     static S: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
@@ -226,6 +243,7 @@ fn solve_with(
     }
     let mut residual = f64::INFINITY;
     let (sor, sym) = pgs_variant();
+    let cfm = pgs_cfm();
     let count = contacts.len();
     let inner = pgs_inner();
     // DIAG LEGOPHYS_PGS_INNER=m: each outer sweep visits every pair block
@@ -271,6 +289,9 @@ fn solve_with(
             // DIAG LEGOPHYS_PGS_SOR=w: over-relaxed normal update (w = 1 is
             // plain PGS, bit-identical).
             let load = if sor == 1. { raw.max(0.) } else { (old + sor * (raw - old)).max(0.) };
+            // DIAG LEGOPHYS_CFM=f: Rapier soft-contact regularisation of the
+            // normal row, new = f * (old - m dvel) (f = 1 / (1 + cfm_coeff)).
+            let load = if cfm < 1. { (cfm * raw).max(0.) } else { load };
             let slip = v + k * n * (load - old);
             // Rapier tangent rhs: target tangential velocity cancels the
             // witness points' tangential drift this step.

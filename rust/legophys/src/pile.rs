@@ -1955,6 +1955,14 @@ fn advance_scene(
                     turn[b] += bodies[b].spin * h;
                     rot[b] = UnitQuaternion::from_scaled_axis(bodies[b].spin * h) * rot[b];
                 }
+                if crate::pgs_cfm_active() {
+                    // Rapier: after position integration, a hard (cfm = 1)
+                    // velocity pass on the same rows (2 iterations), so the
+                    // soft solve's compliance velocity does not persist.
+                    crate::CFM_OFF.with(|c| c.set(true));
+                    solve_with(bodies, &mut contacts, 2, 0., false, |_| 0.);
+                    crate::CFM_OFF.with(|c| c.set(false));
+                }
             }
             for (c, t) in contacts.iter_mut().zip(total) {
                 c.impulse = t;
