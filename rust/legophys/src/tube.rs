@@ -234,6 +234,26 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
                     contacts.extend(extra);
                 }
             }
+            // (a) Side line against a box that cuts INTO the annulus wall: the
+            // probe-slice witnesses measure the slice's own escape, and the side
+            // whose face the slice reaches first need not be the side of least
+            // material (depth-fuzz r3/1353, r4/1652: rows 0.04-0.46 mm pushing
+            // the box 5.7-6.1 mm the long way; cheapest exit 2.36 / 1.97 mm).
+            // Re-derive normal and depth from the exact annulus exit distance over
+            // the candidate directions +-side, +-axis. Off: LEGOPHYS_NO_ANNULUS_EXIT.
+            if let Some(c)=other.as_cuboid().filter(|_|!crate::env_flag!("LEGOPHYS_NO_ANNULUS_EXIT")) {
+                if !contacts.is_empty() && contacts.iter().all(|c|c.normal1.y.abs()<0.1) && contacts.iter().any(|c|c.dist<0.) {
+                    let n=*contacts[0].normal1;
+                    if let Some((d,e))=t.annulus_exit_min(pose,c.half_extents,&[n,-n,Vector3::y(),-Vector3::y()]) {
+                        let nd=rapier3d::na::Unit::new_normalize(d);
+                        for k in contacts.iter_mut() {
+                            let p1=k.point1;
+                            let p2=pose.inverse_transform_point(&(p1 - *nd*e));
+                            *k=Contact::new(p1,p2,nd,rapier3d::na::Unit::new_normalize(pose.rotation.inverse()* -*nd),-e);
+                        }
+                    }
+                }
+            }
         }
     }
     contacts
@@ -451,6 +471,75 @@ pub struct Tube {
 const END_ON: f32 = 0.999;
 
 impl Tube {
+    /// Exact non-convex overlap test of a box (half extents `half`, pose `box_pose`
+    /// in the tube frame, axis y) with the annulus solid: the box meets the finite
+    /// outer cylinder AND its part inside the end slab is not wholly inside the bore.
+    fn box_meets_annulus(&self, box_pose: &Isometry3<f32>, half: Vector3<f32>) -> bool {
+        use rapier3d::parry::shape::Cuboid;
+        let cyl = self.outer;
+        if !rapier3d::parry::query::intersection_test(&Isometry3::identity(), &cyl, box_pose, &Cuboid::new(half)).unwrap_or(true) {
+            return false;
+        }
+        let h = cyl.half_height;
+        let corners: Vec<Point3<f32>> = (0..8).map(|k| box_pose * Point3::new(
+            if k & 1 == 0 { -half.x } else { half.x }, if k & 2 == 0 { -half.y } else { half.y }, if k & 4 == 0 { -half.z } else { half.z })).collect();
+        let mut verts: Vec<Point3<f32>> = corners.iter().copied().filter(|p| p.y.abs() <= h).collect();
+        for a in 0..8 {
+            for bit in [1usize, 2, 4] {
+                let b = a | bit;
+                if b == a { continue; }
+                let (p, q) = (corners[a], corners[b]);
+                for y in [-h, h] {
+                    if (p.y - y) * (q.y - y) < 0. {
+                        verts.push(p + (q - p) * ((y - p.y) / (q.y - p.y)));
+                    }
+                }
+            }
+        }
+        if verts.is_empty() {
+            return false;
+        }
+        let bore = self.bore as f32;
+        !verts.iter().all(|p| p.x.hypot(p.z) < bore)
+    }
+
+    /// Smallest translation along unit `d` (tube frame) that separates the box from
+    /// the annulus, or None if they do not overlap now. Scan then bisect (to 1e-6 mm).
+    pub(crate) fn annulus_exit(&self, pose: &Isometry3<f32>, half: Vector3<f32>, d: Vector3<f32>) -> Option<f32> {
+        let at = |t: f32| Isometry3::from_parts((pose.translation.vector + d * t).into(), pose.rotation);
+        if !self.box_meets_annulus(pose, half) {
+            return None;
+        }
+        let l = pose.translation.vector.norm() + half.norm() + self.outer.radius + self.outer.half_height + 1.;
+        let n = 512;
+        let mut lo = 0.;
+        for k in 1..=n {
+            let t = l * k as f32 / n as f32;
+            if !self.box_meets_annulus(&at(t), half) {
+                let mut hi = t;
+                for _ in 0..40 {
+                    let m = 0.5 * (lo + hi);
+                    if self.box_meets_annulus(&at(m), half) { lo = m } else { hi = m }
+                    if hi - lo < 1e-6 { break; }
+                }
+                return Some(hi);
+            }
+            lo = t;
+        }
+        None
+    }
+
+    /// Cheapest exit over candidate directions (first minimum in the given order).
+    pub(crate) fn annulus_exit_min(&self, pose: &Isometry3<f32>, half: Vector3<f32>, dirs: &[Vector3<f32>]) -> Option<(Vector3<f32>, f32)> {
+        let mut best: Option<(Vector3<f32>, f32)> = None;
+        for &d in dirs {
+            let d = d.normalize();
+            if let Some(e) = self.annulus_exit(pose, half, d) {
+                if best.is_none_or(|b| e < b.1) { best = Some((d, e)); }
+            }
+        }
+        best
+    }
     /// Local ring witnesses and outward normals against a finite box face.
     pub fn ring(&self, pose: &Isometry3<f32>, half: Vector3<f32>, margin: f32) -> Vec<Contact> {
         let up = pose.rotation.inverse() * Vector3::y();
@@ -1190,6 +1279,47 @@ fn tilted_bore_and_outer_contacts() {
         let outer = tube.tilted(&pose, shape, 0.).unwrap();
         assert!(outer.normal1.x > 0.9 && outer.dist < -0.05, "{outer:?}");
     }
+}
+
+#[test]
+fn annulus_exit_is_exact_and_picks_cheapest_side() {
+    let tube = Tube { outer: Cylinder::new(0.8, 3.2), bore: 2.4_f32 as f64 };
+    let half = Vector3::new(0.2, 0.3, 0.2);
+    let dirs = [Vector3::x(), -Vector3::x(), Vector3::y(), -Vector3::y()];
+    let at = |x: f32| Isometry3::translation(x, 0., 0.);
+    // Out of the outer wall along +x: the face nearest the axis (x - 0.2) must clear 3.2.
+    let out_x = 3.2f32 + 0.2;
+    // Wholly into the bore along -x: x + 0.2 < sqrt(2.4^2 - 0.2^2).
+    let in_x = (2.4f32 * 2.4 - 0.04).sqrt() - 0.2;
+    // Inside the wall material: cheapest is out through the outer wall.
+    let (d, e) = tube.annulus_exit_min(&at(2.8), half, &dirs).unwrap();
+    assert!((d - Vector3::x()).norm() < 1e-6 && (e - (out_x - 2.8)).abs() < 1e-4, "{d:?} {e}");
+    // Across the inner wall: cheapest is into the bore.
+    let (d, e) = tube.annulus_exit_min(&at(2.4), half, &dirs).unwrap();
+    assert!((d + Vector3::x()).norm() < 1e-6 && (e - (2.4 - in_x)).abs() < 1e-4, "{d:?} {e}");
+    // Wholly inside the bore: no contact.
+    assert!(tube.annulus_exit_min(&at(1.5), half, &dirs).is_none());
+    // Axial exit when cheaper (box straddling the end plane).
+    let (d, e) = tube.annulus_exit_min(&Isometry3::translation(2.8, 1.0, 0.), half, &dirs).unwrap();
+    assert!((d - Vector3::y()).norm() < 1e-6 && (e - 0.1).abs() < 1e-4, "{d:?} {e}");
+    // Sweep across the wall: depth is continuous (min of the two exits); the
+    // normal switches once, at the tie x* = (out_x + in_x) / 2, and nowhere else.
+    let tie = 0.5 * (out_x + in_x);
+    let mut prev: Option<(Vector3<f32>, f32)> = None;
+    let mut switches = 0;
+    for k in 0..=200 {
+        let x = 2.3 + k as f32 * 0.005;
+        let (d, e) = tube.annulus_exit_min(&at(x), half, &dirs).unwrap();
+        let want = (out_x - x).min(x - in_x);
+        // GJK's intersection tolerance is ~1e-4 mm at this scale.
+        assert!((e - want).abs() < 3e-4, "x {x}: {e} vs {want}");
+        if let Some((pd, pe)) = prev {
+            assert!((e - pe).abs() < 0.0056, "depth jump at {x}");
+            if (d - pd).norm() > 1e-3 { switches += 1; assert!((x - tie).abs() < 0.006, "switch at {x}, tie {tie}"); }
+        }
+        prev = Some((d, e));
+    }
+    assert_eq!(switches, 1);
 }
 
 #[test]
