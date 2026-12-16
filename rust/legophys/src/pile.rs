@@ -1488,6 +1488,14 @@ fn squeeze_free_warm_start(rows: &mut [Contact], prev: &[V], a: &Body, b: &Body,
         return false;
     }
     let mut common = with.min(against);
+    if crate::env_flag!("LEGOPHYS_SQUEEZE_MINNORM") {
+        let light = a.inverse_mass.max(b.inverse_mass);
+        let excessive = crate::env_flag!("LEGOPHYS_SQUEEZE_MINNORM_ALWAYS")
+            || (light > 0. && (0..rows.len()).any(|i| load_of(i) > 100. * weight_per_kg / light));
+        if excessive && squeeze_minnorm(rows) {
+            return true;
+        }
+    }
     // Keep a bounded squeeze: a press fit (stud between tube walls) holds by
     // friction from exactly this common mode, so only the excess over 100x
     // the lighter body's static weight per step is removed (the s110 squeeze
@@ -1511,6 +1519,62 @@ fn squeeze_free_warm_start(rows: &mut [Contact], prev: &[V], a: &Body, b: &Body,
     true
 }
 
+/// LEGOPHYS_SQUEEZE_MINNORM: replace the pair's warm normal loads lambda by the
+/// minimum-norm non-negative loads lambda' with the same net wrench on body B
+/// (G lambda' = G lambda, G columns = [n_i; r_i x n_i]): the self-cancelling
+/// (internal) part is removed along every axis, the true support kept. Solved
+/// in the 6-D dual: lambda' = max(0, G^T y), Newton on G max(0, G^T y) = w.
+/// Each row's warm impulse (normal + tangential) is scaled by lambda'_i/lambda_i.
+fn squeeze_minnorm(rows: &mut [Contact]) -> bool {
+    use rapier3d::na::{DMatrix, DVector};
+    let m = rows.len();
+    // Wrench columns: force n, torque on B (r_b x n) and torque on A (r_a x n;
+    // constant-zero rows are harmless for a static A).
+    let dimw = 9;
+    let col = |c: &Contact| {
+        let (tb, ta) = (c.arms[1].cross(&c.normal), c.arms[0].cross(&c.normal));
+        DVector::from_vec(vec![c.normal.x, c.normal.y, c.normal.z, tb.x, tb.y, tb.z, ta.x, ta.y, ta.z])
+    };
+    let lam: Vec<f64> = rows.iter().map(|c| c.normal.dot(&c.impulse).max(0.)).collect();
+    let g: Vec<DVector<f64>> = rows.iter().map(col).collect();
+    let mut w = DVector::zeros(dimw);
+    for i in 0..m {
+        w += &g[i] * lam[i];
+    }
+    if w.norm() == 0. {
+        return false;
+    }
+    let scale = g.iter().map(|x| x.norm()).fold(0f64, f64::max).max(1e-300);
+    let mut y = DVector::zeros(dimw);
+    let mut ok = false;
+    for _ in 0..60 {
+        let mut f = -&w;
+        let mut h = DMatrix::zeros(dimw, dimw);
+        for i in 0..m {
+            let s = g[i].dot(&y);
+            if s > 0. {
+                f += &g[i] * s;
+                h += &g[i] * g[i].transpose();
+            }
+        }
+        if f.norm() <= 1e-9 * w.norm() {
+            ok = true;
+            break;
+        }
+        let reg = 1e-12 * scale * scale + if h.norm() == 0. { 1. } else { 0. };
+        let Some(dy) = (h + DMatrix::identity(dimw, dimw) * reg).lu().solve(&(-f)) else { break };
+        y += dy;
+    }
+    if !ok || !y.iter().all(|x| x.is_finite()) {
+        return false;
+    }
+    for i in 0..m {
+        let new = g[i].dot(&y).max(0.);
+        rows[i].impulse = if lam[i] > 0. { rows[i].impulse * (new / lam[i]).min(1.) } else { rows[i].impulse };
+    }
+    true
+}
+
 #[cfg(test)]
 mod squeeze_tests {
     use super::*;
@@ -1519,6 +1583,25 @@ mod squeeze_tests {
     }
     fn body(inverse_mass: f64) -> Body {
         Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass, inverse_inertia: M::zeros() }
+    }
+    #[test]
+    fn squeeze_minnorm_removes_multiaxial_common_mode_keeps_net_wrench() {
+        // s14_b27-style: a body squeezed along z (huge, balanced) and along x
+        // (smaller, balanced) with a small net upward support. The single-axis
+        // common-mode removal only treats the max-load axis; min-norm must
+        // remove the balanced part on BOTH axes and keep the net force.
+        let mut rows = vec![
+            row(V::z(), 1e6 + 10.),
+            row(-V::z(), 1e6),
+            row(V::x(), 3e5),
+            row(-V::x(), 3e5),
+        ];
+        let net0: V = rows.iter().map(|c| c.impulse).sum();
+        assert!(squeeze_minnorm(&mut rows));
+        let net1: V = rows.iter().map(|c| c.impulse).sum();
+        let total: f64 = rows.iter().map(|c| c.normal.dot(&c.impulse)).sum();
+        assert!((net1 - net0).norm() < 1e-6 * 1e6, "net changed {net0:?} -> {net1:?}");
+        assert!(total < 20., "balanced loads not removed: total {total}");
     }
     #[test]
     fn rigid_warm_squeeze_releases_without_ejection_and_stays_bounded() {

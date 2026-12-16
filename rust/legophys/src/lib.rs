@@ -253,6 +253,8 @@ fn solve_with(
     #[cfg(all(test, feature="python"))]
     stage::record(stage::Event::SolveBegin{limit,tolerance,warm_start,contacts:contacts.len()},||(&*b,stage::ContactView(contacts)));
     let mut factors = Vec::with_capacity(contacts.len());
+    let ke_body = crate::env_flag_usize("LEGOPHYS_DIAG_KE_BODY").filter(|&db| db < b.len() && contacts.iter().any(|c| c.pair.contains(&db)));
+    let ke_entry = ke_body.map(|db| (db, b[db].velocity, b[db].spin, contacts.iter().map(|c| c.impulse).collect::<Vec<V>>()));
     for c in contacts.iter() {
         let [a, d] = c.pair;
         let [r, s] = c.arms;
@@ -289,6 +291,7 @@ fn solve_with(
             c.apply(b, c.impulse);
         }
     }
+    let mut ke_diag = ke_entry.map(|(db, v0, w0, warm)| (db, v0, w0, b[db].velocity, b[db].spin, warm));
     let mut residual = f64::INFINITY;
     let mut sweeps_run = 0usize;
     let prof = narrow_profile::enabled();
@@ -435,6 +438,24 @@ fn solve_with(
         }
     }
     let returned_update_norm=residual.sqrt();
+    if let Some((db, v0, w0, v1, w1, warm)) = ke_diag.take() {
+        let ke = |v: V, w: V| 0.5 * v.norm_squared() / b[db].inverse_mass.max(1e-300) + 0.5 * w.norm_squared() * 0.; // linear KE only
+        eprintln!("KEDIAG body {db} entry v {:.4?} |v| {:.4} w {:.3} | after_warm v {:.4?} |v| {:.4} w {:.3} | end v {:.4?} |v| {:.4} w {:.3} | KE entry {:.4e} warm {:.4e} end {:.4e}",
+            v0.as_slice(), v0.norm(), w0.norm(), v1.as_slice(), v1.norm(), w1.norm(), b[db].velocity.as_slice(), b[db].velocity.norm(), b[db].spin.norm(),
+            ke(v0, w0), ke(v1, w1), ke(b[db].velocity, b[db].spin));
+        let (sw, sf) = contacts.iter().enumerate().filter(|(_, c)| c.pair.contains(&db))
+            .fold((0f64, 0f64), |(x, y), (i, c)| (x + c.normal.dot(&warm[i]).max(0.), y + c.normal.dot(&c.impulse).max(0.)));
+        eprintln!("KESUM body {db} warm_sum {sw:.4e} end_sum {sf:.4e} growth {:.4}", sf / sw.max(1e-300));
+        let mut rows: Vec<(usize, f64)> = contacts.iter().enumerate().filter(|(_, c)| c.pair.contains(&db)).map(|(i, c)| (i, c.impulse.norm().max(warm[i].norm()))).collect();
+        rows.sort_by(|x, y| y.1.total_cmp(&x.1));
+        for &(i, _) in rows.iter().take(12) {
+            let c = &contacts[i];
+            let sgn = if c.pair[1] == db { 1. } else { -1. };
+            eprintln!("KEROW {:?} n {:.3?} bias {:.4e} warm_n {:.4e} final_n {:.4e} final_t {:.4e} dv_on_body_n {:.4e}",
+                c.pair, c.normal.as_slice(), c.bias, c.normal.dot(&warm[i]), c.normal.dot(&c.impulse),
+                (c.impulse - c.normal * c.normal.dot(&c.impulse)).norm(), sgn * c.normal.dot(&c.impulse) * b[db].inverse_mass);
+        }
+    }
     narrow_profile::sweeps(sweeps_run);
     #[cfg(all(test, feature="python"))]
     stage::record(stage::Event::SolveEnd{returned_update_norm},||(&*b,stage::ContactView(contacts)));
