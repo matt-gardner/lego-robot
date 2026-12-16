@@ -1235,6 +1235,12 @@ fn advance(
 /// Returns whether the pair is in squeeze: its opposing common-mode load of
 /// the last solve exceeded the bound (soft rows this tick, see advance_scene).
 fn squeeze_free_warm_start(rows: &mut [Contact], prev: &[V], a: &Body, b: &Body, weight_per_kg: f64, pair: (usize, usize)) -> bool {
+    if std::env::var_os("LEGOPHYS_DIAG_NO_WARM").is_some() {
+        for c in rows.iter_mut() {
+            c.impulse = V::zeros();
+        }
+        return false;
+    }
     if rows.iter().zip(prev).any(|(c, p)| !(c.impulse.iter().all(|x| x.is_finite()) && p.iter().all(|x| x.is_finite()))) {
         // A non-finite warm start or last load (s65 on 0.6.7: inf - inf =
         // NaN poisoned the pose -> "lost brick") is dropped, never solved on.
@@ -1245,15 +1251,28 @@ fn squeeze_free_warm_start(rows: &mut [Contact], prev: &[V], a: &Body, b: &Body,
     }
     // Loads of the last solve, speculative rows included (their warm start
     // is zero, but they were the opposing side of the squeeze).
-    let load_of = |i: usize| rows[i].normal.dot(&prev[i]);
+    let loads: Vec<f64> = (0..rows.len()).map(|i| rows[i].normal.dot(&prev[i])).collect();
+    let load_of = |i: usize| loads[i];
+    // S1: a pair can be squeezed along several axes at once (s14_b27: 0904
+    // embedded in the frozen env, opposing rows horizontally AND vertically).
+    // Removing only the max-load axis left the other common mode to double
+    // per tick until it leaked as a 1442 m/s launch. Repeat on the rows not
+    // yet assigned to an axis. Off: LEGOPHYS_SQUEEZE_SINGLE_AXIS=1.
+    let mut done = vec![false; rows.len()];
+    let mut changed = false;
+    for round in 0..rows.len() {
     let Some(axis) = (0..rows.len())
+        .filter(|&i| !done[i])
         .max_by(|&x, &y| load_of(x).total_cmp(&load_of(y)))
         .filter(|&i| load_of(i) > 0.)
         .map(|i| rows[i].normal)
     else {
-        return false;
+        break;
     };
-    if std::env::var_os("LEGOPHYS_DIAG_SQUEEZE").is_some() {
+    if round > 0 && squeeze_single_axis() {
+        break;
+    }
+    if round == 0 && std::env::var_os("LEGOPHYS_DIAG_SQUEEZE").is_some() {
         // Diagnostic only: >100x the lighter body's static weight per step.
         let light = a.inverse_mass.max(b.inverse_mass);
         if light > 0. {
@@ -1268,6 +1287,9 @@ fn squeeze_free_warm_start(rows: &mut [Contact], prev: &[V], a: &Body, b: &Body,
     }
     let (mut with, mut against) = (0f64, 0f64);
     for i in 0..rows.len() {
+        if done[i] {
+            continue;
+        }
         let load = load_of(i).max(0.);
         let s = rows[i].normal.dot(&axis);
         if s > 0.5 {
@@ -1291,19 +1313,25 @@ fn squeeze_free_warm_start(rows: &mut [Contact], prev: &[V], a: &Body, b: &Body,
     if light > 0. {
         common -= (100. * weight_per_kg / light).min(common);
     }
-    if common <= 0. {
-        return false;
-    }
-    let (keep_with, keep_against) = ((with - common) / with, (against - common) / against);
-    for c in rows.iter_mut() {
-        let s = c.normal.dot(&axis);
-        if s > 0.5 {
-            c.impulse *= keep_with;
-        } else if s < -0.5 {
-            c.impulse *= keep_against;
+    let claimed: Vec<usize> = (0..rows.len()).filter(|&i| !done[i] && rows[i].normal.dot(&axis).abs() > 0.5).collect();
+    if common > 0. {
+        let (keep_with, keep_against) = ((with - common) / with, (against - common) / against);
+        for &i in &claimed {
+            let s = rows[i].normal.dot(&axis);
+            rows[i].impulse *= if s > 0. { keep_with } else { keep_against };
         }
+        changed = true;
     }
-    true
+    for i in claimed {
+        done[i] = true;
+    }
+    }
+    changed
+}
+
+fn squeeze_single_axis() -> bool {
+    static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *F.get_or_init(|| std::env::var_os("LEGOPHYS_SQUEEZE_SINGLE_AXIS").is_some_and(|v| v != "0"))
 }
 
 #[cfg(test)]
@@ -1618,7 +1646,7 @@ fn advance_scene(
         gaps = order.iter().map(|&i| gaps[i]).collect();
     }
     let mut turns = vec![V::zeros(); poses.len()];
-    if !projections.is_empty() {
+    if !projections.is_empty() && std::env::var_os("LEGOPHYS_DIAG_NO_PROJ").is_none() {
         let coms: Vec<_> = (0..poses.len()).map(|i| poses[i] * geometry.center(i)).collect();
         let rows: Vec<_> = projections
             .iter()
