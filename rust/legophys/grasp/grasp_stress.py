@@ -53,9 +53,19 @@ def run(a):
                          [2 * (x * y + w_ * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w_ * x)],
                          [2 * (x * z - w_ * y), 2 * (y * z + w_ * x), 1 - 2 * (x * x + y * y)]])
     h = math.radians(a.tilt_deg) / 2
-    q_spawn = grasp_slip._qmul(tuple(yaw_q(a.yaw_deg)), (math.cos(h), math.sin(h), 0., 0.))
+    if a.lean_box:
+        # Tilt about y (top toward +x) and lean on a static box placed on +x.
+        q_spawn = grasp_slip._qmul(tuple(yaw_q(a.yaw_deg)), (math.cos(h), 0., math.sin(h), 0.))
+    else:
+        q_spawn = grasp_slip._qmul(tuple(yaw_q(a.yaw_deg)), (math.cos(h), math.sin(h), 0., 0.))
     zmin = float((corners @ rotm(q_spawn).T)[:, 2].min())
     target = w.add_catalog_part(text, [a.xy[0], a.xy[1], TABLE_Z - zmin + 1e-5 + a.spawn_lift_mm * 1e-3], list(q_spawn)) - 1
+    if a.lean_box:
+        rc = corners @ rotm(q_spawn).T + [a.xy[0], a.xy[1], TABLE_Z - zmin + 1e-5]
+        face_x = float(rc[:, 0].max()) + 1e-4
+        bh = np.array([.01, .03, .02])
+        rep["lean_box"] = {"center_m": [face_x + bh[0], a.xy[1], TABLE_Z + bh[2]], "half_m": bh.tolist(),
+                           "id": w.add_static_box([face_x + float(bh[0]), a.xy[1], TABLE_Z + float(bh[2])], bh.tolist(), [1., 0., 0., 0.], None)}
     if a.pile:
         pile = json.loads((Path(a.pile) / "pile.json").read_text())
         pieces = Path(a.pile).parent / "pieces"
@@ -255,6 +265,7 @@ if __name__ == "__main__":
     ap.add_argument("--pile", help="pile dir (pile.json + ../pieces): grasp its highest part instead of a spawned brick")
     ap.add_argument("--pile-parts", type=int, default=30)
     ap.add_argument("--pile-settle-s", type=float, default=1.0)
+    ap.add_argument("--lean-box", action="store_true", help="tilt about y and lean on a static box (needs add_static_box)")
     ap.add_argument("--tilt-deg", type=float, default=0.)
     ap.add_argument("--spawn-lift-mm", type=float, default=0.)
     ap.add_argument("--settle-s", type=float, default=0.5)
