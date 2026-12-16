@@ -312,7 +312,9 @@ fn solve_with(
             before.clear();
             before.extend(b.iter().map(|x| (x.velocity, x.spin)));
         }
+        let t_extra = prof.then(std::time::Instant::now);
         residual = extra(b);
+        if let Some(t) = t_extra { narrow_profile::add_time(narrow_profile::ROLLING, t.elapsed().as_secs_f64()); }
         if skip_rows {
             for (i, (x, (v0, s0))) in b.iter().zip(&before).enumerate() {
                 if !bits_eq(&x.velocity, v0) || !bits_eq(&x.spin, s0) {
@@ -389,6 +391,7 @@ fn solve_with(
             }
             if prof {
                 narrow_profile::zero_delta(delta == V::zeros());
+                narrow_profile::computed_row();
             }
         }
         if prof {
@@ -397,7 +400,9 @@ fn solve_with(
         }
         #[cfg(all(test, feature="python"))]
         stage::record(stage::Event::SweepEnd{max_update_squared:residual},||());
+        let t_pub = prof.then(std::time::Instant::now);
         rolling::publish_loads(contacts, b);
+        if let Some(t) = t_pub { narrow_profile::add_time(narrow_profile::PROJECTION, t.elapsed().as_secs_f64()); }
         if residual <= tolerance * tolerance {
             break;
         }

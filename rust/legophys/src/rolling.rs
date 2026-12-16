@@ -47,6 +47,8 @@ thread_local! {
     static ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Patch id per contact row, in contact order (set by the pile step).
     static PATCHES: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// (contact, rolling row) of touching rows, built once per solve in begin().
+    static PUBLIST: std::cell::RefCell<Vec<(u32, u32)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 fn diag_bound() -> bool {
@@ -80,12 +82,33 @@ pub(crate) fn publish_loads(contacts: &[Contact], _b: &[Body]) {
     if !ACTIVE.with(|a| a.get()) {
         return;
     }
+    // Exact fast form: (contact, row) pairs of touching rows are fixed for the
+    // solve (bias and the row map do not change inside solve_with), so they
+    // are listed once in begin(); sums run in the same contact order.
     LOADV.with(|l| {
         let mut l = l.borrow_mut();
-        l.clear();
-        l.resize(NROWS.with(|n| n.get()), 0.);
+        let n = NROWS.with(|n| n.get());
+        if l.len() != n {
+            l.clear();
+            l.resize(n, 0.);
+        } else {
+            l.iter_mut().for_each(|x| *x = 0.);
+        }
+        PUBLIST.with(|pl| {
+            for &(i, k) in pl.borrow().iter() {
+                let c = &contacts[i as usize];
+                l[k as usize] += c.normal.dot(&c.impulse).max(0.);
+            }
+        });
+    });
+}
+fn build_publist(contacts: &[Contact]) {
+    PUBLIST.with(|pl| {
+        let mut pl = pl.borrow_mut();
+        pl.clear();
         ROW_OF.with(|ro| {
             let ro = ro.borrow();
+            let n = NROWS.with(|n| n.get());
             for (i, c) in contacts.iter().enumerate() {
                 // Touching rows only: a speculative row (bias = gap/h > 0) is
                 // not yet in contact and carries no rolling resistance.
@@ -93,8 +116,8 @@ pub(crate) fn publish_loads(contacts: &[Contact], _b: &[Body]) {
                     continue;
                 }
                 if let Some(&k) = ro.get(i) {
-                    if (k as usize) < l.len() {
-                        l[k as usize] += c.normal.dot(&c.impulse).max(0.);
+                    if (k as usize) < n {
+                        pl.push((i as u32, k));
                     }
                 }
             }
@@ -107,6 +130,7 @@ pub(crate) fn publish_loads(contacts: &[Contact], _b: &[Body]) {
 pub(crate) fn begin(contacts: &[Contact], b: &[Body]) {
     if live() {
         ACTIVE.with(|a| a.set(true));
+        build_publist(contacts);
         publish_loads(contacts, b);
     }
 }
@@ -170,14 +194,23 @@ pub(crate) fn debug_rows(rows: &[Row], body: usize) {
 
 /// One projected sweep; returns the largest squared impulse update.
 pub(crate) fn sweep(rows: &mut [Row], b: &mut [Body]) -> f64 {
-    let mut residual = 0f64;
     let live_on = live() && ACTIVE.with(|a| a.get());
-    let loads: Vec<f64> = if live_on { LOADV.with(|l| l.borrow().clone()) } else { Vec::new() };
+    if live_on {
+        // Borrow the published loads in place (no per-sweep copy).
+        LOADV.with(|l| sweep_with(rows, b, Some(&l.borrow())))
+    } else {
+        sweep_with(rows, b, None)
+    }
+}
+fn sweep_with(rows: &mut [Row], b: &mut [Body], loads: Option<&[f64]>) -> f64 {
+    let mut residual = 0f64;
+    let mut active = 0u64;
+    let diag = diag_bound();
     for (ri, r) in rows.iter_mut().enumerate() {
-        if live_on {
+        if let Some(loads) = loads {
             r.bound = r.mu * loads.get(ri).copied().unwrap_or(0.);
         }
-        if diag_bound() {
+        if diag {
             eprintln!("ROLLB {:?}/{} n {:.2?} bound {:.6e} imp {:.6e}", r.pair, r.patch, r.normal.as_slice(), r.bound, r.impulse.norm());
         }
         if r.bound == 0. && r.impulse == V::zeros() {
@@ -199,11 +232,20 @@ pub(crate) fn sweep(rows: &mut [Row], b: &mut [Body]) -> f64 {
         let trial = trial - n * n.dot(&trial);
         let next = if trial.norm() > r.bound { trial.normalize() * r.bound } else { trial };
         let delta = next - r.impulse;
-        b[d].spin += b[d].inverse_inertia * delta;
-        b[a].spin -= b[a].inverse_inertia * delta;
+        active += 1;
+        // A ±0 delta leaves every nonzero spin component unchanged (x + ±0 = x,
+        // I·(±0) = ±0): skip the apply when no component is zero (exact).
+        let nz = |s: &V| s.iter().all(|e| *e != 0.);
+        if !(delta == V::zeros() && nz(&b[d].spin)) {
+            b[d].spin += b[d].inverse_inertia * delta;
+        }
+        if !(delta == V::zeros() && nz(&b[a].spin)) {
+            b[a].spin -= b[a].inverse_inertia * delta;
+        }
         r.impulse = next;
         residual = residual.max(delta.norm_squared());
     }
+    crate::narrow_profile::roll_counts(rows.len() as u64, active);
     residual
 }
 
