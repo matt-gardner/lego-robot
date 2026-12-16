@@ -140,6 +140,31 @@ struct Pair {
     /// Whether cached witnesses came from the explicit static-face producer.
     static_face_rows: bool,
 }
+/// A cached manifold whose deepest witness is shallower than the exact
+/// convex depth of its leaf pair by more than the 5 um contact slop: parry's coherence reuse missed a deeper
+/// feature (s1133 baseplate corner, 1.64 mm).
+fn depth_stale(
+    first: &SharedShape,
+    second: &SharedShape,
+    relative: &Isometry3<f32>,
+    m: &ContactManifold<(), V>,
+) -> bool {
+    let Some(deep) = m.points.iter().min_by(|a, b| a.dist.total_cmp(&b.dist)) else { return false };
+    let Some(l2) = crate::collision::leaf(second, m.subshape2) else { return false };
+    // Curved leaves are F1's (and annular tubes tube::refine's) business.
+    if rolls(l2) || crate::collision::leaf(first, m.subshape1).is_some_and(rolls) {
+        return false;
+    }
+    let local = m.subshape_pos1.unwrap_or_default().inverse() * relative * m.subshape_pos2.unwrap_or_default();
+    let Some(l1) = crate::collision::leaf(first, m.subshape1) else { return false };
+    // Exact convex depth of this leaf pair (GJK/EPA) vs the cached deepest
+    // witness.
+    let Ok(Some(c)) = rapier3d::parry::query::contact(&Isometry3::identity(), l1.as_ref(), &local, l2.as_ref(), 0.) else {
+        return false;
+    };
+    c.dist < deep.dist - 0.005
+}
+
 /// Curved convex leaves whose support point moves continuously with rotation.
 fn f1_stale(
     first: &SharedShape,
@@ -329,6 +354,22 @@ impl Pair {
                 m.local_n2 = rapier3d::na::Vector3::zeros();
             }
         }
+        if catalog && !crate::env_flag!("LEGOPHYS_NO_DEPTH_STALE") {
+            // Depth-stale manifolds (s1133): parry keeps cached feature
+            // witnesses while the relative rotation is under 1 degree. A
+            // baseplate that landed with one corner 1.64 mm into the table
+            // kept a two-point manifold at +2..+4 um and was then motionless
+            // for 12 s: no row ever saw the corner, so neither the solve nor
+            // F4 could depenetrate it (a cold rebuild does). If the leaf's
+            // exact support along the manifold normal lies deeper than the
+            // manifold's deepest witness by more than the 5 um contact slop,
+            // the cached manifold is stale: force regeneration exactly as F1.
+            for m in &mut self.manifolds {
+                if depth_stale(first, second, legacy_relative, m) {
+                    m.local_n2 = rapier3d::na::Vector3::zeros();
+                }
+            }
+        }
         let _parry = crate::narrow_profile::Span::new(5);
         let face_clip = catalog && !crate::env_flag!("LEGOPHYS_DIAG_NO_FACE_CLIP");
         let old = if face_clip { self.manifolds.clone() } else { Vec::new() };
@@ -483,6 +524,29 @@ mod checks {
         let mut slow = Pair::default();
         slow.update_with(&table, &part, &pose, &pose.cast(), true, None, 0.02, true, true);
         assert!(slow.manifolds.iter().all(|m| m.points.is_empty()));
+    }
+
+    #[test]
+    fn depth_stale_regenerates_a_coherent_manifold_that_misses_a_deep_corner() {
+        // s1133: a wide hull plate rests flat (cached two-face manifold),
+        // then rotates 0.5 deg (under parry's 1 deg coherence reuse) so one
+        // corner is ~0.7 mm into the table. The warm manifold must see it.
+        let table = SharedShape::cuboid(200., 200., 10.);
+        let h = 87.;
+        let pts: Vec<_> = [(-h, -h), (h, -h), (h, h), (-h, h)].iter()
+            .flat_map(|&(x, y)| [rapier3d::na::Point3::new(x, y, -1.6f32), rapier3d::na::Point3::new(x, y, 1.6)])
+            .collect();
+        let plate = SharedShape::compound(vec![(Isometry3::identity(), SharedShape::convex_hull(&pts).unwrap())]);
+        let tilt = rapier3d::na::UnitQuaternion::from_euler_angles(0., 0.5f64.to_radians(), 0.);
+        let rest = Isometry3::from_parts(rapier3d::na::Translation3::new(0., 0., 10. + 1.6 + 87. * 0.5f64.to_radians().sin() + 0.3), tilt);
+        let mut pair = Pair::default();
+        pair.update_with(&table, &plate, &rest, &rest.cast(), false, None, 0.5, true, true);
+        // the same orientation, landed: lowest corner 1 mm in
+        let tilted = Isometry3::from_parts(rapier3d::na::Translation3::new(0., 0., rest.translation.z - 1.3), tilt);
+        pair.update_with(&table, &plate, &tilted, &tilted.cast(), false, None, 0.5, true, true);
+        let deepest = pair.manifolds.iter().flat_map(|m| m.points.iter()).map(|p| p.dist).fold(f32::INFINITY, f32::min);
+        let exact = -1.0f32;
+        assert!((deepest - exact).abs() < 0.01, "deepest {deepest} vs exact {exact}");
     }
 
     #[test]
