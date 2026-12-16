@@ -16,3 +16,14 @@
 | c80b4_s614_6565_creep_single, stress_mass_ratio_2500 | report-only | | | | | not gated |
 
 All other 148 scenes give the same verdict at 120, 128 and 136.
+
+## Oracle limitation: s614 long window (coordinator, 0.6.13)
+
+The 2000-tick s614 window cannot be judged against Rapier. From the c80b4 s614 end state, Rapier-Coulomb sinks 6565
+by 3-5 mm within the first 100-200 ticks: default tolerance in 16/16 runs, hi-res tolerance (FASTTESTS_GEOM_TOL
+7.8e-8) in 3/3 completed runs (k=1-3: collapse at ticks 200/150/175, dz@2000 -5.19/-3.35/-3.01 mm). This is an
+immediate start-state sink (oracle geometry / initial-contact artefact), not the slow ~tick-1000-1600 collapse seen
+on 0.6.12 and integ-0613-sw8 (20/20). The hi-res arm runs one ~3 GB process at a time under the 6 GB container cap,
+so it was stopped after 3 runs. Decision: keep the 1000-tick ensemble gate (`c80b4_s614_6565_creep`) and report
+the 2000-tick legophys-only no-collapse count as REPORT (`c80b4_s614_6565_long_window`): 0.6.12 20/20 collapse,
+rc-d1-curved / rc0613-cap (0.6.13) 0/20.

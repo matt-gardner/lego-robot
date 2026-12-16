@@ -2632,6 +2632,35 @@ def _s614_ensemble():
 SCENES["c80b4_s614_6565_creep"] = (_s614_ensemble, ("solver", "rapier", "creep", "ensemble", "slow", "release"))
 
 
+def _s614_long_window():
+    """REPORT (coordinator): s614 2000-tick no-collapse check, legophys only (no Rapier authority: the hi-res
+    Rapier-Coulomb reference itself sinks 3-5 mm by tick 150-200 from this start state, see SWEEP_AUDIT.md).
+    Same 20 nudges as the ensemble gate; dz(6565) vs t0 over 2000 ticks; collapse = first dz < -1 mm.
+    0.6.12 / integ-0613-sw8: 20/20 collapse (ticks 925-1725, dz@2000 ~ -2.77 mm); rc-d1-curved / 0.6.13: 0/20."""
+    st = load_state(os.path.join(HERE, "states", "c80b4_end_seed_00614.json"))
+    vel = [b["vel"] for b in st["bodies"]]; coll, dz2000 = [], []
+    for k in range(20):
+        sc = Scene()
+        for i, b in enumerate(st["bodies"]):
+            p = list(b["pose_xyz_wxyz"])
+            if i == 25:
+                p[0] += k * 4e-8
+            sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
+        w = sc.build(); w.set_velocities(vel)
+        z0 = float(np.asarray(w.poses())[25, 2]); ct = None
+        for t in range(0, 2000, 25):
+            w.step(25); dz = (float(np.asarray(w.poses())[25, 2]) - z0) * 1e3
+            if ct is None and dz < -1.0:
+                ct = t + 25
+        coll.append(ct); dz2000.append(dz)
+    n = sum(c is not None for c in coll)
+    return result(True, float(n), float("inf"), "runs (of 20) where 6565 collapses (dz < -1 mm) within 2000 ticks; REPORT",
+                  collapse_ticks=coll, dz2000_mm=dz2000, dz2000_median_mm=float(np.median(dz2000)))
+
+
+SCENES["c80b4_s614_6565_long_window"] = (_s614_long_window, ("solver", "creep", "ensemble", "slow", "release", "report_only"))
+
+
 def _s758_ensemble():
     """ENSEMBLE GATE (coordinator; B: the single run passes on 0.6.11 only at LEGOPHYS_SUBSTEP_SWEEPS 128 - 120,
     127, 129, 136 give 3.4-5.4 mm). Production batch_740 seed 758 end state, u151 (body 31) nudged x += k*0.04 um,
