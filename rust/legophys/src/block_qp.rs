@@ -251,6 +251,9 @@ impl FactorOld {
 }
 
 thread_local! {
+    static DVLOGN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static RAWDV: std::cell::Cell<f64> = const { std::cell::Cell::new(0.) };
+    static TRIPREJ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static S2SKIP: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static GIFAIL: std::cell::RefCell<[u64; 3]> = const { std::cell::RefCell::new([0; 3]) };
     static S2T: std::cell::Cell<f64> = const { std::cell::Cell::new(0.) };
@@ -900,7 +903,7 @@ pub(crate) fn solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], stats: 
     let contacts: Vec<Contact> = rows.iter().map(|&i| all[i].clone()).collect();
     let rel = |b: &[Body], c: &Contact| c.normal.dot(&(b[c.pair[1]].speed(c.arms[1]) - b[c.pair[0]].speed(c.arms[0])));
     let lam0 = DVector::<f64>::from_iterator(n, contacts.iter().map(|c| c.normal.dot(&c.impulse)));
-    let u = DVector::<f64>::from_iterator(n, contacts.iter().map(|c| rel(b, c) + c.bias));
+    let u = DVector::<f64>::from_iterator(n, contacts.iter().map(|c| rel(b, c) + if crate::env_flag!("LEGOPHYS_BLOCK_QP_NOBIAS") { 0. } else { c.bias }));
     let u_free = &u - jrow * (kfull * (jrow.transpose() * &lam0));
     let h = -u_free;
     for i in 0..n {
@@ -1053,8 +1056,37 @@ pub(crate) fn solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], stats: 
     {
         let dl = &lam - &lam0;
         let dv = jrow * (kfull * (jrow.transpose() * &dl));
-        if dv.amax() > 1.0 {
-            TRIP.with(|t| { let c = t.get() + 1; t.set(c); if c <= 20 || c % 1000 == 0 { eprintln!("BLOCKQPTRIP count {c} n {n} dim {dim} max_dv {:.3e} max_lam {:.3e}", dv.amax(), lam.amax()); } });
+        let vpre: Vec<f64> = (0..n).map(|i| rel(b, &contacts[i])).collect();
+        // Trip (B): a row at rest-ish (|v_n| < 0.1 pre) gets |dv_n| > 1, or
+        // the post normal velocity exceeds 1 m/s on a row that was below it.
+        let trip = (0..n).any(|i| (vpre[i].abs() < 0.1 && dv[i].abs() > 1.0) || ((vpre[i] + dv[i]).abs() > 1.0 && vpre[i].abs() <= 1.0));
+        if dv.amax() > RAWDV.with(|c| c.get()) { RAWDV.with(|c| c.set(dv.amax())); }
+        if std::env::var_os("LEGOPHYS_BLOCK_QP_DVLOG").is_some() && dv.amax() > 0.05 {
+            let c = DVLOGN.with(|t| { let c = t.get() + 1; t.set(c); c });
+            if c <= 60 {
+                let imax = (0..n).max_by(|&x, &y| dv[x].abs().total_cmp(&dv[y].abs())).unwrap();
+                let ct = &contacts[imax];
+                eprintln!("DVLOG {c} solve {} n {n} dim {dim} max_dv {:.3e} row {imax} pair {:?} vpre {:.3e} lam0 {:.3e} lam {:.3e} bias {:.3e} max_vpre {:.3e}",
+                    STATS.with(|s| s.borrow().solves), dv[imax], ct.pair, vpre[imax], lam0[imax], lam[imax], ct.bias, vpre.iter().fold(0f64, |m, x| m.max(x.abs())));
+            }
+        }
+        if trip {
+            let c = TRIP.with(|t| { let c = t.get() + 1; t.set(c); c });
+            if c <= 20 || c % 1000 == 0 {
+                eprintln!("BLOCKQPTRIP count {c} n {n} dim {dim} max_dv {:.3e} max_lam {:.3e} raw_max_dv_so_far {:.3e}", dv.amax(), lam.amax(), RAWDV.with(|c| c.get()));
+            }
+            if c == 1 && std::env::var_os("LEGOPHYS_BLOCK_QP_TRIP_DUMP").is_some() {
+                for i in 0..n {
+                    let ct = &contacts[i];
+                    let tang = ct.impulse - ct.normal * ct.normal.dot(&ct.impulse);
+                    eprintln!("TRIPROW {i} pair {:?} lam0 {:.4e} lam {:.4e} bias {:.4e} vpre {:.4e} dv {:.4e} tang {:.4e} fric {:.3} n {:?}",
+                        ct.pair, lam0[i], lam[i], ct.bias, vpre[i], dv[i], tang.norm(), ct.friction, ct.normal.as_slice());
+                }
+            }
+            if crate::env_flag!("LEGOPHYS_BLOCK_QP_TRIP_REJECT") {
+                TRIPREJ.with(|t| t.set(t.get() + 1));
+                return;
+            }
         }
     }
     for i in 0..n {
