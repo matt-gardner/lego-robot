@@ -9,7 +9,8 @@
 //! manifold's face plane (gap measured along the manifold normal from the
 //! deepest witness) and whose foot lies on the partner is added as an extra
 //! point of the same manifold. Curved leaves are excluded.
-use rapier3d::na::{Isometry3, Point3};
+use rapier3d::na::{Isometry3, Point3, Vector3};
+use rapier3d::parry::shape::SupportMap;
 use rapier3d::parry::query::{ContactManifold, TrackedContact};
 use rapier3d::parry::shape::{PackedFeatureId, SharedShape};
 
@@ -50,12 +51,31 @@ pub(crate) fn support<D: Copy + Default>(
         let Some(n1) = m.local_n1.try_normalize(1e-6) else { continue };
         let Some(l1) = crate::collision::leaf(first, m.subshape1) else { continue };
         let Some(l2) = crate::collision::leaf(second, m.subshape2) else { continue };
-        if l1.as_cylinder().is_some() || l2.as_cylinder().is_some() {
-            continue;
-        }
         let pos12 = m.subshape_pos1.unwrap_or_default().inverse() * relative * m.subshape_pos2.unwrap_or_default();
+        // A cylinder leaf (stud cap) has no vertices; its deepest point
+        // against the manifold plane is its support point along the normal.
+        // Without it a tilted cap rocking about two parry witnesses has no
+        // row at the rim point that actually goes deepest: s1021 (3710 stud
+        // under 925p0b) re-clipped to a witness 1.5 mm from both rows at
+        // -18.5 um, and F4 then lifted depth no row had resisted (pump).
+        let cyl_pts = |l: &SharedShape, dir: Vector3<f32>| -> Vec<Point3<f32>> {
+            let Some(c) = l.as_cylinder() else { return vertices(l) };
+            // Support point plus the cap rims sampled every 15 deg: as the
+            // relative tilt azimuth swings the deepest rim point migrates
+            // (s1021: 0.8 mm per tick, -5..-13 um at the new point), so the
+            // neighbours of the support need rows too. Band/foot filters and
+            // MAX_EXTRA (deepest first) select the ones that matter.
+            let mut v = vec![c.local_support_point(&dir)];
+            for k in 0..24 {
+                let a = k as f32 * std::f32::consts::PI / 12.;
+                for y in [-c.half_height, c.half_height] {
+                    v.push(Point3::new(c.radius * a.cos(), y, c.radius * a.sin()));
+                }
+            }
+            v
+        };
         let mut found: Vec<(f32, Point3<f32>, Point3<f32>)> = Vec::new();
-        for v2 in vertices(l2) {
+        for v2 in cyl_pts(l2, pos12.inverse_transform_vector(&-n1)) {
             let v1 = pos12 * v2;
             let gap = n1.dot(&(v1 - p_ref));
             if !gap.is_finite() || gap > band || gap < d_ref - 1e-4 {
@@ -68,7 +88,7 @@ pub(crate) fn support<D: Copy + Default>(
             found.push((gap, foot, v2));
         }
         let on2 = p_ref + n1 * d_ref;
-        for u1 in vertices(l1) {
+        for u1 in cyl_pts(l1, n1) {
             let gap = n1.dot(&(on2 - u1));
             if !gap.is_finite() || gap > band || gap < d_ref - 1e-4 {
                 continue;
