@@ -243,6 +243,11 @@ def run(a):
             f0 = np.asarray(w.poses()[target][:3]); w.step(round(2. / w.dt))
             rep["stack"]["post_release_2s_drift_mm"] = float(np.linalg.norm(np.asarray(w.poses()[target][:3]) - f0) * 1e3)
     slip = grasp_slip.grasp_slip_m(times, link4, body, anchor_time_s=anchor)
+    if __import__("os").environ.get("GRASP_TRAJ_OUT"):
+        json.dump({"dt": w.dt, "table_z": TABLE_Z, "bounds_m": rep["bounds_m"], "mass_kg": rep["mass_kg"],
+                   "support_spawn": [a.xy[0], a.xy[1] + a.transport_mm * 1e-3, TABLE_Z - float(lo[2]) + 1e-5] if support is not None else None,
+                   "yaw_deg": a.yaw_deg, "t": times, "phase": phase, "target_pose": [list(map(float, b)) for b in body]},
+                  open(__import__("os").environ["GRASP_TRAJ_OUT"], "w"))
     held, hold0, curve, lift_vec, h0 = None, None, [], [], None
     for t, f, b, ph in zip(times, link4, body, phase):
         r = rel(f, b)
