@@ -223,6 +223,11 @@ pub(crate) fn block_on() -> bool {
     block_max() > 0
 }
 
+fn block_every() -> usize {
+    static S: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_BLOCK_EVERY").ok().and_then(|s| s.parse().ok()).filter(|&n: &usize| n > 0).unwrap_or(8))
+}
+
 fn block_eps() -> f64 {
     // Relative diagonal regularisation of the block Delassus matrix: coplanar
     // face rows make it singular; this picks a near-minimum-norm solution.
@@ -435,10 +440,35 @@ fn solve_with(
         }
         #[cfg(all(test, feature="python"))]
         stage::record(stage::Event::SweepEnd{max_update_squared:residual},||());
-        if block_max() > 0 && sweep % 8 == 7 {
-            let rows: Vec<usize> = (0..count).filter(|&i| !block_rows.is_empty() && block_rows[i]).collect();
-            if !rows.is_empty() && rows.len() <= block_max() {
-                block_normal_solve(b, contacts, &rows);
+        if block_max() > 0 && sweep % block_every() == block_every() - 1 && !block_rows.is_empty() {
+            // Islands: connected components (by shared non-static body) of the
+            // flagged rows, each solved directly if it has <= block_max rows.
+            let flagged: Vec<usize> = (0..count).filter(|&i| block_rows[i]).collect();
+            let mut parent: Vec<usize> = (0..flagged.len()).collect();
+            fn find(p: &mut [usize], x: usize) -> usize { let mut r = x; while p[r] != r { r = p[r]; } let mut y = x; while p[y] != r { let n = p[y]; p[y] = r; y = n; } r }
+            let mut owner: std::collections::HashMap<usize, usize> = Default::default();
+            for (k, &i) in flagged.iter().enumerate() {
+                for &body in &contacts[i].pair {
+                    if b[body].inverse_mass == 0. {
+                        continue;
+                    }
+                    if let Some(&o) = owner.get(&body) {
+                        let (ra, rb) = (find(&mut parent, k), find(&mut parent, o));
+                        parent[ra] = rb;
+                    } else {
+                        owner.insert(body, k);
+                    }
+                }
+            }
+            let mut islands: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
+            for k in 0..flagged.len() {
+                let r = find(&mut parent, k);
+                islands.entry(r).or_default().push(flagged[k]);
+            }
+            for rows in islands.values() {
+                if rows.len() <= block_max() {
+                    block_normal_solve(b, contacts, rows);
+                }
             }
         }
         if residual <= tolerance * tolerance {
