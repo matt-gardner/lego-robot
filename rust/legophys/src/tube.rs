@@ -158,6 +158,13 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
                 let extra=t.tilted_extra(pose,support,margin,&contacts[0]);
                 contacts.extend(extra.into_iter().filter(|c|c.normal1.y.abs()>0.5));
             }
+            if contacts.len()==1 && contacts[0].normal1.y.abs()>=0.999 && contacts[0].dist>-0.5
+                && std::env::var_os("LEGOPHYS_NO_RING_EDGE").is_none() {
+                if let Some(c)=other.as_cuboid() {
+                    let extra=t.ring_edge(pose,c.half_extents,margin,&contacts[0]);
+                    contacts.extend(extra);
+                }
+            }
         }
     }
     contacts
@@ -534,6 +541,80 @@ impl Tube {
             step *= 0.5;
         }
         best.filter(|c| c.dist <= prediction)
+    }
+
+    /// A flat tube end (normal along the axis) resting on a box EDGE that lies
+    /// in the end plane: a line contact across the annulus. `tilted_line`
+    /// returns one deepest witness there and `ring` does not apply (the axis
+    /// is not along a box face normal), so the pair pivots about one point
+    /// (s819: a u151 belt on a 925p05 plate edge crept 2.3 mm). Clip the
+    /// supporting edge (the one through `best.point2`, within 2.56 deg of the
+    /// end plane) against the annulus and return the exact end points of the
+    /// clipped segments (up to two, either side of the bore) that are within
+    /// `prediction`, >= 1 mm from `best` and each other. The end points move
+    /// continuously with the pose, so they do not flicker like azimuth samples.
+    pub fn ring_edge(&self, pose: &Isometry3<f32>, half: Vector3<f32>, prediction: f32, best: &Contact) -> Vec<Contact> {
+        let s = best.normal1.y.signum();
+        let h = self.outer.half_height;
+        let (r, bore) = (self.outer.radius, self.bore as f32);
+        let q = best.point2;
+        let mut edge = None;
+        for i in 0..3 {
+            let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+            for sj in [-1f32, 1.] {
+                for sk in [-1f32, 1.] {
+                    let mut a = Point3::origin();
+                    a[j] = sj * half[j];
+                    a[k] = sk * half[k];
+                    let mut b = a;
+                    a[i] = -half[i];
+                    b[i] = half[i];
+                    let off = (q[j] - a[j]).hypot(q[k] - a[k]);
+                    if off < 0.05 && q[i].abs() <= half[i] + 0.05 {
+                        edge = Some((a, b));
+                    }
+                }
+            }
+        }
+        let Some((a, b)) = edge else { return Vec::new() };
+        let (pa, pb) = (pose * a, pose * b);
+        let d = pb - pa;
+        if d.y.abs() > (1. - END_ON * END_ON).sqrt() * d.norm() {
+            return Vec::new();
+        }
+        // Parameter interval of the segment inside a circle in the XZ plane.
+        let inside = |rad: f32| -> Option<(f32, f32)> {
+            let qa = d.x * d.x + d.z * d.z;
+            let qb = 2. * (pa.x * d.x + pa.z * d.z);
+            let qc = pa.x * pa.x + pa.z * pa.z - rad * rad;
+            let disc = qb * qb - 4. * qa * qc;
+            if qa < 1e-12 || disc <= 0. { return None; }
+            let sq = disc.sqrt();
+            Some(((-qb - sq) / (2. * qa), (-qb + sq) / (2. * qa)))
+        };
+        let Some((o0, o1)) = inside(r) else { return Vec::new() };
+        let (o0, o1) = (o0.max(0.), o1.min(1.));
+        if o0 >= o1 { return Vec::new(); }
+        let mut segs = vec![(o0, o1)];
+        if let Some((i0, i1)) = inside(bore) {
+            segs = vec![(o0, o1.min(i0)), (o0.max(i1), o1)];
+        }
+        let n2 = rapier3d::na::Unit::new_normalize(pose.rotation.inverse() * -best.normal1.into_inner());
+        let mut out: Vec<Contact> = Vec::new();
+        for (t0, t1) in segs {
+            if t1 - t0 < 1e-6 { continue; }
+            for t in [t0, t1] {
+                let p2 = a + (b - a) * t;
+                let p = pose * p2;
+                let gap = s * p.y - h;
+                let p1 = Point3::new(p.x, s * h, p.z);
+                if gap <= prediction && gap > -0.5 && (p1 - best.point1).norm() >= 1.0
+                    && out.iter().all(|c| (c.point1 - p1).norm() >= 1.0) && out.len() < 4 {
+                    out.push(Contact::new(p1, p2, best.normal1, n2, gap));
+                }
+            }
+        }
+        out
     }
 
     /// Additional disjoint touching regions of the annulus against a convex
@@ -1149,6 +1230,39 @@ fn tilted_end_between_ring_and_tilted_extra_keeps_ring_witnesses() {
         let span = ys.iter().cloned().fold(f32::MIN, f32::max) - ys.iter().cloned().fold(f32::MAX, f32::min);
         assert!(span > 1., "{deg} deg: witnesses on one line (y span {span})");
     }
+}
+
+#[test]
+fn flat_tube_end_on_box_edge_gets_line_witnesses() {
+    // s819: u151 belt end (flat, normal along the tube axis) on a 925p05
+    // plate EDGE; the plate face is tilted 23 deg, so `ring` does not apply
+    // and the pair rested on one witness and crept 2.3 mm. The edge crosses
+    // the annulus on both sides of the bore.
+    use rapier3d::parry::shape::Cuboid;
+    let tube = Tube { outer: Cylinder::new(0.6, 8.05), bore: 6.9_f32 as f64 };
+    let half = Vector3::new(31.2f32, 0.8, 4.);
+    let rot = rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::x() * (-23f32).to_radians());
+    let top = rot * Vector3::new(0., half.y, half.z);
+    let depth = 0.05;
+    let pose = Isometry3::from_parts(
+        rapier3d::na::Translation3::new(0., -0.6 + depth - top.y, -top.z), rot);
+    let shape = SharedShape::new(Cuboid::new(half));
+    let margin = 0.02;
+    let c = tube_contacts(&tube, &shape, None, &[], &[], &pose, margin);
+    let xs: Vec<f32> = c.iter().map(|k| k.point1.x).collect();
+    assert!(c.len() >= 3, "line contact needs several witnesses: {xs:?}");
+    assert!(xs.iter().any(|&x| x > 6.8) && xs.iter().any(|&x| x < -6.8), "both sides of the bore: {xs:?}");
+    for k in &c {
+        assert!((k.dist + depth).abs() < 1e-3, "depth {}", k.dist);
+        assert!(k.normal1.y < -0.999);
+        let r = k.point1.x.hypot(k.point1.z);
+        assert!(r <= 8.05 + 1e-3 && r >= 6.9 - 1e-3, "witness off the annulus: r {r}");
+        assert!((pose * k.point2 - k.point1 - *k.normal1 * k.dist).norm() < 1e-3);
+    }
+    std::env::set_var("LEGOPHYS_NO_RING_EDGE", "1");
+    let off = tube_contacts(&tube, &shape, None, &[], &[], &pose, margin);
+    std::env::remove_var("LEGOPHYS_NO_RING_EDGE");
+    assert_eq!(off.len(), 1, "off-switch restores the single witness");
 }
 
 #[test]
