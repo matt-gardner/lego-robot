@@ -1400,6 +1400,11 @@ fn unified_fade() -> f64 {
     })
 }
 
+fn tangent_bias_on() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var_os("LEGOPHYS_TANGENT_BIAS").is_some())
+}
+
 fn pinch_on() -> bool {
     static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *S.get_or_init(|| std::env::var_os("LEGOPHYS_PINCH").is_some())
@@ -1870,6 +1875,7 @@ fn advance_scene(
             // dropped the rows of fast-rolling contacts (generation_sample
             // s1005: bar 30374 rolled off the table at ~230 mm/s).
             let base_friction: Vec<f64> = contacts.iter().map(|c| c.friction).collect();
+            let mut tb = vec![V::zeros(); contacts.len()];
             let rolling_base = if geometry.parts.is_empty() {
                 Vec::new()
             } else {
@@ -1888,6 +1894,9 @@ fn advance_scene(
                     // Rapier update(): contact points move rigidly with their
                     // bodies (dist = info.dist + (p1 - p2).n at current poses).
                     let moved = (disp[b] + (rot[b] * c.arms[1] - c.arms[1])) - (disp[a] + (rot[a] * c.arms[0] - c.arms[0]));
+                    if tangent_bias_on() {
+                        tb[ci] = (moved - c.normal * c.normal.dot(&moved)) / h;
+                    }
                     let gap = g0 + c.normal.dot(&moved);
                     c.bias = if unified_fade() <= -2. {
                         // LEGOPHYS_UNIFIED_FADE=skin: continuous allowance
@@ -1927,6 +1936,9 @@ fn advance_scene(
                     }
                 }
                 let mut rolling = rolling_base.clone();
+                if tangent_bias_on() {
+                    crate::TBIAS.with(|t| *t.borrow_mut() = tb.clone());
+                }
                 if rolling.is_empty() {
                     solve(bodies, &mut contacts, per, 1e-6);
                 } else {

@@ -180,6 +180,13 @@ pub(crate) fn unified_row() -> bool {
     *S.get_or_init(|| std::env::var_os("LEGOPHYS_UNIFIED_ROW").is_some())
 }
 
+std::thread_local! {
+    /// DIAG LEGOPHYS_TANGENT_BIAS: per-row tangential drift velocity (Rapier's
+    /// tangent rhs bias (p1 - p2).t / dt), set by the pile substep path for the
+    /// next solve only; empty = none.
+    pub(crate) static TBIAS: std::cell::RefCell<Vec<V>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// DIAG LEGOPHYS_PGS_INNER (default 1 = off).
 pub(crate) fn pgs_inner() -> usize {
     static S: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
@@ -242,6 +249,8 @@ fn solve_with(
         (0..count).collect()
     };
     let outer = if inner > 1 { limit.div_ceil(inner) } else { limit };
+    let tbias: Vec<V> = TBIAS.with(|t| std::mem::take(&mut *t.borrow_mut()));
+    let tbias = if tbias.len() == count { tbias } else { Vec::new() };
     for sweep in 0..outer {
         #[cfg(all(test, feature="python"))]
         stage::record(stage::Event::SweepBegin,||());
@@ -263,6 +272,9 @@ fn solve_with(
             // plain PGS, bit-identical).
             let load = if sor == 1. { raw.max(0.) } else { (old + sor * (raw - old)).max(0.) };
             let slip = v + k * n * (load - old);
+            // Rapier tangent rhs: target tangential velocity cancels the
+            // witness points' tangential drift this step.
+            let slip = if tbias.is_empty() { slip } else { slip + tbias[i] };
             let (t1, t2, inv) = t;
             // Rapier-style: two 1D tangent rows solved sequentially with their
             // own effective masses (velocity refreshed between them), then the
