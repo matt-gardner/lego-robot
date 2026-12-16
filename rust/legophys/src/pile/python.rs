@@ -11,6 +11,8 @@ mod scene;
 #[cfg(test)]
 mod arm_catalog_append;
 #[cfg(test)]
+mod static_parts;
+#[cfg(test)]
 pub(crate) mod target52;
 
 /// First reported id of a static box (ids are STATIC_ID_BASE + k, never body ids).
@@ -34,6 +36,23 @@ struct StaticBox {
     wxyz: [f64; 4],
     friction: f64,
 }
+
+/// A fixed, infinite-mass catalog part added with
+/// World.add_static_catalog_part: every collision leaf of the manifest
+/// (hulls, boxes, cylinders, annular tubes with their end clips) becomes a
+/// further leaf of the table compound, after the static boxes. The manifest
+/// text is kept so snapshots can rebuild the per-leaf collision semantics.
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+struct StaticPart {
+    manifest: String,
+    /// World pose, scene mm / wxyz.
+    xyz_mm: [f64; 3],
+    wxyz: [f64; 4],
+    friction: f64,
+}
+/// First reported id of a static catalog part (STATIC_PART_ID_BASE + j).
+pub(crate) const STATIC_PART_ID_BASE: usize = STATIC_ID_BASE + 500_000;
+const STATIC_PARTS_TRAILER: &[u8] = b"LPSTATPRT\x01";
 
 #[pyclass(module = "legophys._native")]
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -61,6 +80,19 @@ struct World {
     /// trailer only when present.
     #[serde(skip)]
     statics: Vec<StaticBox>,
+    /// Static catalog parts (World.add_static_catalog_part), leaves after
+    /// the boxes. Empty: no change anywhere. Own snapshot trailer.
+    #[serde(skip)]
+    static_parts: Vec<StaticPart>,
+    /// Derived from statics/static_parts (rebuilt on add and restore):
+    /// reported id and friction of table leaf k+1, and the table compound's
+    /// per-leaf annuli/end clips.
+    #[serde(skip)]
+    table_leaves: Vec<(usize, f64)>,
+    #[serde(skip)]
+    table_annuli: crate::collision::Annuli,
+    #[serde(skip)]
+    static_leaves: Option<crate::pile::StaticLeaves>,
     #[serde(skip)]
     impulse_observer: crate::impulse_ledger::Observer,
     /// N1: set when a step panicked or left a non-finite pose/velocity.
@@ -71,14 +103,44 @@ struct World {
 }
 
 impl World {
+    /// Framed snapshot (see save()).
+    fn snapshot_bytes(&self) -> PyResult<Vec<u8>> {
+        let data = bincode::serialize(self).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        // Format 6 is kept byte-identical for arm-free worlds; worlds with an
+        // arm use format 7 (0.6.12: Arm gained `damping`).
+        let mut framed = if self.robot.is_some() { b"LEGOPHYS\x00\x07".to_vec() } else { b"LEGOPHYS\x00\x06".to_vec() };
+        framed.extend(data);
+        if !self.statics.is_empty() {
+            framed.extend_from_slice(STATICS_TRAILER);
+            framed.extend(bincode::serialize(&self.statics).map_err(|e| PyValueError::new_err(e.to_string()))?);
+        }
+        if !self.static_parts.is_empty() {
+            framed.extend_from_slice(STATIC_PARTS_TRAILER);
+            framed.extend(bincode::serialize(&self.static_parts).map_err(|e| PyValueError::new_err(e.to_string()))?);
+        }
+        Ok(framed)
+    }
     /// Table shape: the plain cuboid when there are no statics (unchanged
     /// default path), else a compound of the table cuboid (leaf 0) and the
     /// static boxes (leaves 1..), in the table body frame.
     fn rebuild_table(&mut self) {
-        if self.statics.is_empty() {
+        if self.statics.is_empty() && self.static_parts.is_empty() {
             self.table = SharedShape::cuboid(TABLE_HALF_MM[0], TABLE_HALF_MM[1], TABLE_HALF_MM[2]);
+            self.table_leaves.clear();
+            self.table_annuli = crate::collision::Annuli::new();
             return;
         }
+        let mut leaves = self.box_leaves();
+        for (local, leaf) in self.static_part_leaves() {
+            leaves.push((local, leaf));
+        }
+        self.table = SharedShape::compound(leaves);
+        self.rebuild_table_metadata();
+        // Table pairs hold manifolds/workspaces for the old shape.
+        self.cache.retain(|&(a, _), _| a != 0);
+    }
+    /// Plain table (leaf 0) + static boxes (leaves 1..), table body frame.
+    fn box_leaves(&self) -> Vec<(Isometry3<f32>, SharedShape)> {
         let table_pose = self.poses[0];
         let mut leaves = vec![(Isometry3::identity(), SharedShape::cuboid(TABLE_HALF_MM[0], TABLE_HALF_MM[1], TABLE_HALF_MM[2]))];
         for s in &self.statics {
@@ -89,20 +151,90 @@ impl World {
             let local: Isometry3<f32> = table_pose.inv_mul(&world).cast();
             leaves.push((local, SharedShape::cuboid(s.half[0] as f32, s.half[1] as f32, s.half[2] as f32)));
         }
-        self.table = SharedShape::compound(leaves);
-        // Table pairs hold manifolds/workspaces for the old shape.
-        self.cache.retain(|&(a, _), _| a != 0);
+        leaves
     }
-    /// Reported id of body-0 leaf `sub` (0 = table, k+1 = static box k).
+    /// Static catalog part leaves in the table body frame, in order.
+    fn static_part_leaves(&self) -> Vec<(Isometry3<f32>, SharedShape)> {
+        let table_pose = self.poses[0];
+        let mut out = vec![];
+        for p in &self.static_parts {
+            // Parsed again from the stored manifest: identical leaves on
+            // add and on restore (validated at add time).
+            let loaded = catalog::parse(&p.manifest).expect("static part manifest validated at add");
+            let world = Isometry3::from_parts(
+                rapier3d::na::Translation3::new(p.xyz_mm[0], p.xyz_mm[1], p.xyz_mm[2]),
+                UnitQuaternion::from_quaternion(Quaternion::new(p.wxyz[0], p.wxyz[1], p.wxyz[2], p.wxyz[3])),
+            );
+            let frame = table_pose.inv_mul(&world);
+            match loaded.part.shape.as_compound() {
+                Some(c) => {
+                    for (pose, leaf) in c.shapes() {
+                        out.push(((frame * pose.cast::<f64>()).cast(), leaf.clone()));
+                    }
+                }
+                None => out.push((frame.cast(), loaded.part.shape.clone())),
+            }
+        }
+        out
+    }
+    /// Reported ids, frictions and annuli of table leaves 1.. (derived state;
+    /// the table shape itself travels in snapshots).
+    fn rebuild_table_metadata(&mut self) {
+        self.table_leaves.clear();
+        self.table_annuli = crate::collision::Annuli::new();
+        self.static_leaves = if self.static_parts.is_empty() {
+            None
+        } else {
+            let boxes = self.box_leaves();
+            let prefix = if boxes.len() == 1 { boxes[0].1.clone() } else { SharedShape::compound(boxes) };
+            let table_pose: Isometry3<f32> = self.poses[0].cast();
+            let bounds = self.static_part_leaves().iter().map(|(local, leaf)| leaf.compute_aabb(&(table_pose * local))).collect();
+            Some(crate::pile::StaticLeaves { prefix, bounds })
+        };
+        for (k, s) in self.statics.iter().enumerate() {
+            self.table_leaves.push((STATIC_ID_BASE + k, s.friction));
+        }
+        for (j, p) in self.static_parts.iter().enumerate() {
+            let loaded = catalog::parse(&p.manifest).expect("static part manifest validated at add");
+            let count = loaded.part.shape.as_compound().map_or(1, |c| c.shapes().len()) as u32;
+            let first = self.table_leaves.len() as u32 + 1;
+            for leaf in 0..count {
+                if let Some(&inner) = loaded.part.annuli.get(&leaf) {
+                    self.table_annuli.insert(first + leaf, inner);
+                }
+                let clips = loaded.part.annuli.end_clips(leaf);
+                if !clips.is_empty() {
+                    self.table_annuli.set_end_clips(first + leaf, clips.to_vec());
+                }
+                self.table_leaves.push((STATIC_PART_ID_BASE + j, p.friction));
+            }
+        }
+    }
+    /// Collision semantics of table leaf `k` as a standalone shape (key 0).
+    fn table_leaf_annuli(&self, k: u32) -> crate::collision::Annuli {
+        let mut out = crate::collision::Annuli::new();
+        if let Some(&inner) = self.table_annuli.get(&k) {
+            out.insert(0, inner);
+        }
+        let clips = self.table_annuli.end_clips(k);
+        if !clips.is_empty() {
+            out.set_end_clips(0, clips.to_vec());
+        }
+        out
+    }
+    fn has_statics(&self) -> bool {
+        !self.statics.is_empty() || !self.static_parts.is_empty()
+    }
+    /// Reported id of body-0 leaf `sub` (0 = table, else its static's id).
     fn table_leaf_id(&self, sub: u32) -> usize {
-        if sub == 0 || self.statics.is_empty() { 0 } else { STATIC_ID_BASE + sub as usize - 1 }
+        if sub == 0 { 0 } else { self.table_leaves.get(sub as usize - 1).map_or(0, |l| l.0) }
     }
     /// Cached pairs with body-0 manifolds split by reported id (table / each
     /// static box). Without statics this is exactly the cache, in order.
     fn reported_pairs(&self) -> Vec<((usize, usize), bool, Vec<&ContactManifold<(), V>>)> {
         let mut out: Vec<((usize, usize), bool, Vec<&ContactManifold<(), V>>)> = Vec::new();
         for (&(a, b), pair) in &self.cache {
-            if a != 0 || self.statics.is_empty() {
+            if a != 0 || !self.has_statics() {
                 out.push(((a, b), pair.static_face_rows, pair.manifolds.iter().collect()));
                 continue;
             }
@@ -120,7 +252,7 @@ impl World {
         out
     }
     fn static_frictions(&self) -> Vec<f64> {
-        self.statics.iter().map(|s| s.friction).collect()
+        self.table_leaves.iter().map(|l| l.1).collect()
     }
 }
 
@@ -149,13 +281,17 @@ impl World {
             cache: BTreeMap::new(),
             settlement: crate::settlement::Monitor::default(),
             statics: vec![],
+            static_parts: vec![],
+            table_leaves: vec![],
+            table_annuli: crate::collision::Annuli::new(),
+            static_leaves: None,
             impulse_observer: crate::impulse_ledger::Observer::default(),
             poisoned: None,
         }
     }
     fn body_annuli(&self, id: usize) -> &crate::collision::Annuli {
         if id == 0 {
-            &crate::collision::SOLID
+            &self.table_annuli
         } else if self.parts.is_empty() {
             &self.annuli
         } else {
@@ -374,6 +510,47 @@ impl World {
         });
         self.rebuild_table();
         Ok(STATIC_ID_BASE + self.statics.len() - 1)
+    }
+    /// Add a fixed, infinite-mass catalog part (manifest JSON text, world
+    /// pose: xyz m, unit wxyz). Every collision leaf of the manifest (hulls,
+    /// boxes, cylinders, annular tubes and their end clips) becomes a leaf
+    /// of the table compound, so it takes the same static paths as the table
+    /// and static boxes (T1 swept prediction, static face rows where the
+    /// leaf is a box, infinite-mass projection). Friction defaults to the
+    /// manifest material. Returns its static id (STATIC_PART_ID_BASE + j),
+    /// reported in contacts instead of a body id. The manifest's inertial
+    /// data is ignored (the part never moves).
+    #[pyo3(signature = (manifest, xyz, wxyz, friction=None))]
+    fn add_static_catalog_part(&mut self, manifest: &str, xyz: [f64; 3], wxyz: [f64; 4], friction: Option<f64>) -> PyResult<usize> {
+        if self.parts.is_empty() {
+            return Err(PyValueError::new_err("add_static_catalog_part requires a catalog world (from_catalog_part)"));
+        }
+        let n = wxyz.iter().map(|v| v * v).sum::<f64>().sqrt();
+        if !xyz.iter().chain(&wxyz).all(|v| v.is_finite()) || (n - 1.).abs() > 1e-6 {
+            return Err(PyValueError::new_err("static part needs a finite position and a unit wxyz"));
+        }
+        let loaded = catalog::parse(manifest).map_err(PyValueError::new_err)?;
+        let friction = friction.unwrap_or(loaded.part.friction);
+        if !friction.is_finite() || friction < 0. {
+            return Err(PyValueError::new_err("friction must be finite and >= 0"));
+        }
+        if loaded.part.shape.as_compound().is_some_and(|c| c.shapes().iter().any(|(_, s)| s.as_compound().is_some())) {
+            return Err(PyValueError::new_err("static part leaves must be flat (no nested compounds)"));
+        }
+        self.static_parts.push(StaticPart { manifest: manifest.to_owned(), xyz_mm: xyz.map(|v| v * 1000.), wxyz, friction });
+        self.rebuild_table();
+        Ok(STATIC_PART_ID_BASE + self.static_parts.len() - 1)
+    }
+    /// Static catalog parts as (id, xyz m, wxyz, friction, leaf count).
+    fn static_catalog_parts(&self) -> Vec<(usize, [f64; 3], [f64; 4], f64, usize)> {
+        self.static_parts
+            .iter()
+            .enumerate()
+            .map(|(j, p)| {
+                let id = STATIC_PART_ID_BASE + j;
+                (id, p.xyz_mm.map(|v| v * 0.001), p.wxyz, p.friction, self.table_leaves.iter().filter(|l| l.0 == id).count())
+            })
+            .collect()
     }
     /// Static boxes as (id, centre m, half extents m, wxyz, friction).
     fn static_boxes(&self) -> Vec<(usize, [f64; 3], [f64; 3], [f64; 4], f64)> {
@@ -690,18 +867,29 @@ impl World {
                         table_overlap(shape(a), shape(b), &rel).map(|h| h.0),
                         "benchmark-table-support",
                     )
-                } else if a == 0 && !self.statics.is_empty() {
-                    // Table and each static box separately, reported under their own ids.
+                } else if a == 0 && self.has_statics() {
+                    // Table and each static separately, reported under their own ids
+                    // (a static catalog part: its deepest leaf).
                     let leaves = self.table.as_compound().map(|c| c.shapes().to_vec()).unwrap_or_default();
+                    let mut deepest: BTreeMap<usize, f64> = BTreeMap::new();
                     for (k, (leaf_pose, leaf)) in leaves.iter().enumerate() {
                         let leaf_rel = leaf_pose.cast::<f64>().inv_mul(&rel);
-                        let d = match crate::cold_static::depth(leaf, shape(b), &leaf_rel) {
-                            Ok(d) => d,
-                            Err(()) => deepest_contact_with_annuli(leaf, shape(b), &crate::collision::SOLID, self.body_annuli(b), &leaf_rel).map(|h| h.0),
+                        let leaf_annuli = self.table_leaf_annuli(k as u32);
+                        let d = if !leaf_annuli.is_empty() {
+                            deepest_contact_with_annuli(leaf, shape(b), &leaf_annuli, self.body_annuli(b), &leaf_rel).map(|h| h.0)
+                        } else {
+                            match crate::cold_static::depth(leaf, shape(b), &leaf_rel) {
+                                Ok(d) => d,
+                                Err(()) => deepest_contact_with_annuli(leaf, shape(b), &crate::collision::SOLID, self.body_annuli(b), &leaf_rel).map(|h| h.0),
+                            }
                         };
                         if let Some(d) = d {
-                            hits.push((self.table_leaf_id(k as u32), b, -d * 0.001, "f64-static-polyhedral-sat"));
+                            let e = deepest.entry(self.table_leaf_id(k as u32)).or_insert(d);
+                            *e = e.max(d);
                         }
+                    }
+                    for (id, d) in deepest {
+                        hits.push((id, b, -d * 0.001, "f64-static-polyhedral-sat"));
                     }
                     continue;
                 } else if a == 0 {
@@ -1129,16 +1317,7 @@ impl World {
             .collect()
     }
     fn save<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
-        let data = bincode::serialize(self).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        // Format 6 is kept byte-identical for arm-free worlds; worlds with an
-        // arm use format 7 (0.6.12: Arm gained `damping`).
-        let mut framed = if self.robot.is_some() { b"LEGOPHYS\x00\x07".to_vec() } else { b"LEGOPHYS\x00\x06".to_vec() };
-        framed.extend(data);
-        if !self.statics.is_empty() {
-            framed.extend_from_slice(STATICS_TRAILER);
-            framed.extend(bincode::serialize(&self.statics).map_err(|e| PyValueError::new_err(e.to_string()))?);
-        }
-        Ok(PyBytes::new(py, &framed))
+        Ok(PyBytes::new(py, &self.snapshot_bytes()?))
     }
     /// Restore a trusted same-build snapshot in place, including tick and controls.
     fn reset(&mut self, data: &[u8]) -> PyResult<()> {
@@ -1171,12 +1350,27 @@ impl World {
             ));
         }
         let mut world: Self = parsed.map_err(|e| PyValueError::new_err(e.to_string()))?;
-        // Static boxes ride in an optional trailer after the world.
-        let rest = &data[cursor.position() as usize..];
-        if !rest.is_empty() {
-            let trailer = rest.strip_prefix(STATICS_TRAILER).ok_or_else(|| PyValueError::new_err("trailing bytes after snapshot"))?;
-            world.statics = bincode::deserialize(trailer).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        // Static boxes / static catalog parts ride in optional trailers.
+        let mut rest = &data[cursor.position() as usize..];
+        if let Some(t) = rest.strip_prefix(STATICS_TRAILER) {
+            let mut c = std::io::Cursor::new(t);
+            world.statics = bincode::deserialize_from(&mut c).map_err(|e| PyValueError::new_err(e.to_string()))?;
+            rest = &t[c.position() as usize..];
         }
+        if let Some(t) = rest.strip_prefix(STATIC_PARTS_TRAILER) {
+            let mut c = std::io::Cursor::new(t);
+            let parts: Vec<StaticPart> = bincode::deserialize_from(&mut c).map_err(|e| PyValueError::new_err(e.to_string()))?;
+            for p in &parts {
+                catalog::parse(&p.manifest).map_err(PyValueError::new_err)?;
+            }
+            world.static_parts = parts;
+            rest = &t[c.position() as usize..];
+        }
+        if !rest.is_empty() {
+            return Err(PyValueError::new_err("trailing bytes after snapshot"));
+        }
+        // Derived leaf ids/frictions/annuli; the table shape itself was saved.
+        world.rebuild_table_metadata();
         crate::collision::validate(&world.shape, &world.annuli).map_err(PyValueError::new_err)?;
         for part in &world.parts {
             crate::collision::validate(&part.shape, &part.annuli).map_err(PyValueError::new_err)?;
@@ -1222,6 +1416,8 @@ impl World {
             inertia,
             parts: &self.parts,
             static_friction: &static_friction,
+            table_annuli: &self.table_annuli,
+            static_parts: self.static_leaves.as_ref(),
         };
         let mut depth = 0f32;
         for _ in 0..count {
