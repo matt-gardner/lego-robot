@@ -13,7 +13,7 @@
 //! Normal rows only: friction impulses are untouched here (as on the LU
 //! path); the following PGS sweeps re-solve friction against the corrected
 //! normal loads. Memory is O(n * 6k): E^T E is never formed.
-use crate::{Body, Contact};
+use crate::{Body, Contact, V};
 use rapier3d::na::{DMatrix, DVector, Matrix6};
 
 pub(crate) fn enabled() -> bool {
@@ -1052,6 +1052,20 @@ pub(crate) fn solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], stats: 
     });
     if !apply {
         return;
+    }
+    if std::env::var_os("LEGOPHYS_BLOCK_QP_NULLDIAG").is_some() {
+        // Per pair: sum of |lambda| and |sum lambda n| for input (lam0) and output (lam).
+        let mut per: std::collections::BTreeMap<[usize; 2], (f64, V, f64, V, usize)> = Default::default();
+        for i in 0..n {
+            let e = per.entry(contacts[i].pair).or_insert((0., V::zeros(), 0., V::zeros(), 0));
+            e.0 += lam0[i].abs(); e.1 += contacts[i].normal * lam0[i];
+            e.2 += lam[i].abs(); e.3 += contacts[i].normal * lam[i];
+            e.4 += 1;
+        }
+        if let Some((p, (s0, n0, s1, n1, k))) = per.into_iter().max_by(|a, b| (a.1 .2).total_cmp(&(b.1 .2))) {
+            let nact = (0..n).filter(|&i| lam[i] > 0.).count();
+            eprintln!("QPNULL pair {p:?} rows {k} in_sum {s0:.3e} in_net {:.3e} out_sum {s1:.3e} out_net {:.3e} n {n} dim {dim} active {nact}", n0.norm(), n1.norm());
+        }
     }
     {
         let dl = &lam - &lam0;
