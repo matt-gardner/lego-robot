@@ -345,8 +345,11 @@ impl Tube {
     pub fn ring(&self, pose: &Isometry3<f32>, half: Vector3<f32>, margin: f32) -> Vec<Contact> {
         let up = pose.rotation.inverse() * Vector3::y();
         let i = up.iamax();
-        if up[i].abs() < END_ON {
+        if up[i].abs() < END_ON || (std::env::var_os("LEGOPHYS_DIAG_END_ON_OLD").is_some() && up[i].abs() < 0.9999) {
             return Vec::new();
+        }
+        if std::env::var_os("LEGOPHYS_DIAG_END_ON_LOG").is_some() && up[i].abs() < 0.9999 {
+            eprintln!("ENDON ring tilt_deg {:.3} half {:?} pose_t {:?} r {}", up[i].abs().acos().to_degrees(), half.as_slice(), pose.translation.vector.as_slice(), self.outer.radius);
         }
         let sign = pose.translation.y.signum();
         let mut axis = Vector3::zeros();
