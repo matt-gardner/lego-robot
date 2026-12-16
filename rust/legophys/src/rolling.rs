@@ -15,6 +15,9 @@ pub(crate) const NOMINAL_M: f64 = 1.0e-5;
 #[derive(Clone)]
 pub(crate) struct Row {
     pair: [usize; 2],
+    /// Contact patch (leaf-pair manifold index within the body pair) in live
+    /// mode; 0 (one row per body pair, 0.6.5) otherwise.
+    patch: u32,
     normal: V,
     bound: f64,
     impulse: V,
@@ -32,11 +35,35 @@ pub(crate) fn live() -> bool {
     *S.get_or_init(|| std::env::var_os("LEGOPHYS_ROLLING_WARM_BOUND").is_none_or(|v| v == "0"))
 }
 
+type Key = ([usize; 2], u32);
+
 thread_local! {
-    /// Per-pair summed normal impulse after the latest sweep, published by
+    /// Per-patch summed normal impulse after the latest sweep, published by
     /// solve_with while ACTIVE is set (only around rolling solves).
-    static LOADS: std::cell::RefCell<std::collections::HashMap<[usize; 2], f64>> = Default::default();
+    static LOADS: std::cell::RefCell<std::collections::HashMap<Key, f64>> = Default::default();
     static ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Patch id per contact row, in contact order (set by the pile step).
+    static PATCHES: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Patch ids (manifold index within the body pair) for the step's contact
+/// rows, in contact order: rows are per contact PATCH, not per body pair (a
+/// table and a static rim wall are both body 0; a brick can sit on a stud top
+/// and touch a tube side of the same neighbour). Rows beyond the list
+/// (substep-added speculative rows) get patch u32::MAX.
+pub(crate) fn set_patches(ids: impl Iterator<Item = u32>) {
+    PATCHES.with(|p| {
+        let mut p = p.borrow_mut();
+        p.clear();
+        p.extend(ids);
+    });
+}
+
+fn patch_of(i: usize) -> u32 {
+    if !live() {
+        return 0;
+    }
+    PATCHES.with(|p| p.borrow().get(i).copied().unwrap_or(u32::MAX))
 }
 
 /// Called by solve_with after each sweep; a no-op unless a live rolling solve
@@ -48,7 +75,7 @@ pub(crate) fn publish_loads(contacts: &[Contact], b: &[Body]) {
     LOADS.with(|l| {
         let mut l = l.borrow_mut();
         l.clear();
-        for c in contacts {
+        for (i, c) in contacts.iter().enumerate() {
             // Touching rows only: a speculative row (bias = gap/h > 0) is not
             // yet in contact and carries no rolling resistance.
             if c.bias > 0. {
@@ -65,7 +92,7 @@ pub(crate) fn publish_loads(contacts: &[Contact], b: &[Body]) {
             let scale = (b[q].spin - b[p].spin).norm() * c.arms[1].norm().max(c.arms[0].norm())
                 + (b[q].velocity - b[p].velocity).norm();
             let slipping = ln > 0. && vt > 1e-3 * scale + 1e-6;
-            let e = l.entry(c.pair).or_insert(0.);
+            let e = l.entry((c.pair, patch_of(i))).or_insert(0.);
             if slipping || *e < 0. {
                 *e = -1.;
             } else {
@@ -96,13 +123,15 @@ pub(crate) fn end() {
 /// One row per contacting pair, with mu(a, b) in scene units (mm).
 pub(crate) fn rows(contacts: &[Contact], mu: impl Fn(usize, usize) -> f64) -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
-    for c in contacts {
+    for (i, c) in contacts.iter().enumerate() {
         let load = c.normal.dot(&c.impulse).max(0.);
         let m = mu(c.pair[0], c.pair[1]);
-        match rows.iter_mut().find(|r| r.pair == c.pair) {
+        let patch = patch_of(i);
+        match rows.iter_mut().find(|r| r.pair == c.pair && r.patch == patch) {
             Some(r) => r.bound += load * m,
             None => rows.push(Row {
                 pair: c.pair,
+                patch,
                 normal: c.normal,
                 bound: load * m,
                 impulse: V::zeros(),
@@ -124,10 +153,10 @@ pub(crate) fn sweep(rows: &mut [Row], b: &mut [Body]) -> f64 {
     let live_on = live() && ACTIVE.with(|a| a.get());
     for r in rows.iter_mut() {
         if live_on {
-            r.bound = r.mu * LOADS.with(|l| l.borrow().get(&r.pair).copied().unwrap_or(0.));
+            r.bound = r.mu * LOADS.with(|l| l.borrow().get(&(r.pair, r.patch)).copied().unwrap_or(0.));
         }
         if std::env::var_os("LEGOPHYS_DIAG_ROLL_BOUND").is_some() {
-            eprintln!("ROLLB {:?} bound {:.6e} imp {:.6e}", r.pair, r.bound, r.impulse.norm());
+            eprintln!("ROLLB {:?}/{} n {:.2?} bound {:.6e} imp {:.6e}", r.pair, r.patch, r.normal.as_slice(), r.bound, r.impulse.norm());
         }
         let [a, d] = r.pair;
         let n = r.normal;

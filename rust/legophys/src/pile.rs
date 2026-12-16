@@ -2099,6 +2099,7 @@ fn advance_scene(
             // dropped the rows of fast-rolling contacts (generation_sample
             // s1005: bar 30374 rolled off the table at ~230 mm/s).
             let rolling_span = np_::Span::new(np_::ROLLING);
+            crate::rolling::set_patches(slots.iter().map(|s| s.1 as u32));
             let rolling_base = if geometry.parts.is_empty() {
                 Vec::new()
             } else {
@@ -2268,6 +2269,7 @@ fn advance_scene(
         } else {
         // 0.6.5 rolling resistance: catalog piles only, one hook. Scenes
         // without catalog parts or loaded rows keep the exact prior call.
+        crate::rolling::set_patches(slots.iter().map(|s| s.1 as u32));
         let mut rolling = if geometry.parts.is_empty() {
             Vec::new()
         } else {
