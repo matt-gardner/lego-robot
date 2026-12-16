@@ -287,7 +287,33 @@ pub(crate) fn correct<D: Copy + Default>(
 /// existing speculative rule). Returns one manifold per leaf manifold in
 /// body frames (subshapes MARK), to be appended for this tick only.
 /// Off: LEGOPHYS_NO_T1_VERTICES=1.
+/// DIAG A/B: LEGOPHYS_T1V_OLD=1 runs the original (recomputing) selection.
+fn t1v_old() -> bool {
+    crate::env_flag!("LEGOPHYS_T1V_OLD")
+}
+thread_local! {
+    pub(crate) static T1V_T: std::cell::Cell<(u64, f64)> = const { std::cell::Cell::new((0, 0.)) };
+}
 pub(crate) fn speculative_vertices<D: Copy + Default>(
+    first: &dyn Shape,
+    second: &dyn Shape,
+    relative: &Isometry3<f32>,
+    band: f32,
+    manifolds: &[ContactManifold<(), D>],
+) -> Vec<ContactManifold<(), D>> {
+    let t = std::time::Instant::now();
+    let out = speculative_vertices_inner(first, second, relative, band, manifolds);
+    if crate::env_flag!("LEGOPHYS_DIAG_T1V_TIME") {
+        T1V_T.with(|c| {
+            let (n, s) = c.get();
+            let v = (n + 1, s + t.elapsed().as_secs_f64());
+            c.set(v);
+            if v.0 % 20000 == 0 { eprintln!("T1VTIME calls {} s {:.4}", v.0, v.1); }
+        });
+    }
+    out
+}
+fn speculative_vertices_inner<D: Copy + Default>(
     first: &dyn Shape,
     second: &dyn Shape,
     relative: &Isometry3<f32>,
@@ -308,16 +334,20 @@ pub(crate) fn speculative_vertices<D: Copy + Default>(
         let (Some(l1), Some(l2)) = (leaf(first, m.subshape1), leaf(second, m.subshape2)) else { continue };
         let pos12 = m.subshape_pos1.unwrap_or_default().inverse() * relative * m.subshape_pos2.unwrap_or_default();
         let pos21 = pos12.inverse();
-        let s1 = face_side(l1, l2, &pos12).filter(|_| vertices(l2).is_some()).map(|s| s.0);
-        let s2 = face_side(l2, l1, &pos21).filter(|_| vertices(l1).is_some()).map(|s| s.0);
-        let face_is_1 = match (s1, s2) {
+        // Exact reuse: the partner must be polyhedral (cheap type test, no
+        // vertex allocation) before its face_side SAT is run, and the chosen
+        // side's (gap, k, n) is kept instead of recomputing face_side.
+        let poly = |s: &dyn Shape| s.as_cuboid().is_some() || s.as_convex_polyhedron().is_some();
+        let f1 = if poly(l2) || t1v_old() { face_side(l1, l2, &pos12).filter(|_| poly(l2)) } else { None };
+        let f2 = if poly(l1) || t1v_old() { face_side(l2, l1, &pos21).filter(|_| poly(l1)) } else { None };
+        let face_is_1 = match (f1.map(|s| s.0), f2.map(|s| s.0)) {
             (Some(a), Some(b)) => a >= b,
             (Some(_), None) => true,
             (None, Some(_)) => false,
             (None, None) => continue,
         };
         let (face, other, pos) = if face_is_1 { (l1, l2, pos12) } else { (l2, l1, pos21) };
-        let Some((_, k, n)) = face_side(face, other, &pos) else { continue };
+        let Some((_, k, n)) = (if t1v_old() { face_side(face, other, &pos) } else if face_is_1 { f1 } else { f2 }) else { continue };
         let d = faces(face).unwrap()[k].1;
         // Existing rows, as points on the partner (its leaf frame).
         let existing: Vec<Point3<f32>> = m.points.iter().map(|p| if face_is_1 { p.local_p2 } else { p.local_p1 }).collect();
