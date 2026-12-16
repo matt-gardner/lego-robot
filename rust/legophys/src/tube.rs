@@ -1259,8 +1259,20 @@ fn flat_tube_end_on_box_edge_gets_line_witnesses() {
         assert!(r <= 8.05 + 1e-3 && r >= 6.9 - 1e-3, "witness off the annulus: r {r}");
         assert!((pose * k.point2 - k.point1 - *k.normal1 * k.dist).norm() < 1e-3);
     }
+}
+
+#[test]
+#[ignore = "sets LEGOPHYS_NO_RING_EDGE; races parallel tests. Run alone: --ignored --test-threads=1"]
+fn flat_tube_end_on_box_edge_off_switch() {
+    use rapier3d::parry::shape::Cuboid;
+    let tube = Tube { outer: Cylinder::new(0.6, 8.05), bore: 6.9_f32 as f64 };
+    let half = Vector3::new(31.2f32, 0.8, 4.);
+    let rot = rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::x() * (-23f32).to_radians());
+    let top = rot * Vector3::new(0., half.y, half.z);
+    let pose = Isometry3::from_parts(rapier3d::na::Translation3::new(0., -0.55 - top.y, -top.z), rot);
+    let shape = SharedShape::new(Cuboid::new(half));
     std::env::set_var("LEGOPHYS_NO_RING_EDGE", "1");
-    let off = tube_contacts(&tube, &shape, None, &[], &[], &pose, margin);
+    let off = tube_contacts(&tube, &shape, None, &[], &[], &pose, 0.02);
     std::env::remove_var("LEGOPHYS_NO_RING_EDGE");
     assert_eq!(off.len(), 1, "off-switch restores the single witness");
 }
