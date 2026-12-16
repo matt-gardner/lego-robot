@@ -211,6 +211,22 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
         else if let Some(c)=other.as_cuboid() {t.ring(pose,c.half_extents,margin)}
         else if let Some(h)=other.as_convex_polyhedron().filter(|_|!crate::env_flag!("LEGOPHYS_NO_RING_HULL")) {t.ring_hull(pose,h,margin)}
         else if let Some(c)=other.as_cylinder() {t.lines(pose,*c,margin)} else {Vec::new()};
+    if contacts.is_empty() && other_tube.is_none() && crate::face_normal::enabled() && !crate::env_flag!("LEGOPHYS_NO_TUBE_FACE") {
+        // FN1 on the tube path (s1074): a tube end near flat on a box/hull
+        // face gets its witness from tilted(), whose cap-vs-face GJK normal
+        // is degenerate near zero distance (0.5-8 deg off the face normal
+        // at +0.3 um while the rim was 17 um deep). The annulus has the
+        // outer cylinder's convex hull, so the exact face-side support of
+        // the outer cylinder is real rim material: use FN1's closed form.
+        if other.as_cuboid().is_some() || other.as_convex_polyhedron().is_some() {
+            let outer = rapier3d::parry::shape::Cylinder::new(t.outer.half_height, t.outer.radius);
+            if let Some(hit) = crate::face_normal::face_contact(other.as_ref(), &outer, &pose.inverse(), margin) {
+                let n1 = rapier3d::na::Unit::new_normalize(pose.rotation * -hit.n);
+                let n2 = rapier3d::na::Unit::new_normalize(hit.n);
+                return hit.points.iter().map(|(g, foot, q)| Contact::new(*q, *foot, n1, n2, *g)).collect();
+            }
+        }
+    }
     if contacts.is_empty() && other_tube.is_none() {
         // Never reinterpret the empty bore as the outer-cylinder material.
         if let Some(support)=other.as_support_map() {
@@ -1246,6 +1262,41 @@ fn tube_end_on_large_table_never_reports_phantom_depth() {
     }
     COLD_QUERY.with(|f| f.set(false));
     assert!(worst < 0.01, "phantom depth {worst} mm");
+}
+
+#[cfg(test)]
+#[test]
+fn tilted_tube_end_on_box_face_keeps_the_face_normal_at_every_azimuth() {
+    // s1074 (79306-f1 near flat on the table): tube rows on a box face must
+    // carry the face normal and the exact rim depth (face_normal::face_contact
+    // on the tube path); tilted()'s cap GJK normal was 0.5-8 deg off.
+    let tube = Tube { outer: Cylinder::new(0.8, 3.2), bore: 2.4 };
+    let table = SharedShape::cuboid(20., 20., 5.);
+    let table_world = Isometry3::translation(0., 0., -5.);
+    for tilt_deg in [0.3f32, 2., 10.] {
+        for deep in [0.005f32, 0.0003, -0.0003] {
+        for k in 0..36 {
+            let yaw = k as f32 * 10f32.to_radians();
+            let rot = rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::z() * yaw)
+                * rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::x() * (std::f32::consts::FRAC_PI_2 + tilt_deg.to_radians()));
+            let lowest = (0..3600).flat_map(|i| {
+                let a = i as f32 * std::f32::consts::TAU / 3600.;
+                [-0.8f32, 0.8].map(|y| (rot * Vector3::new(3.2 * a.cos(), y, 3.2 * a.sin())).z)
+            }).fold(f32::INFINITY, f32::min);
+            let tube_world = Isometry3::from_parts(rapier3d::na::Translation3::new(0.7, -1.1, -lowest - deep), rot);
+            let pose = tube_world.inv_mul(&table_world);
+            let cs = tube_contacts(&tube, &table, None, &[], &[], &pose, 0.078);
+            assert!(!cs.is_empty(), "tilt {tilt_deg} yaw {k}: no contact");
+            for c in &cs {
+                assert!((c.normal2.into_inner() - Vector3::z()).norm() < 1e-4, "tilt {tilt_deg} yaw {k}: normal2 {:?}", c.normal2);
+                let n1w = tube_world.rotation * c.normal1.into_inner();
+                assert!((n1w + Vector3::z()).norm() < 1e-4, "tilt {tilt_deg} yaw {k}: normal1 {:?}", n1w);
+            }
+            let d = cs.iter().map(|c| c.dist).fold(f32::INFINITY, f32::min);
+            assert!((-d - deep).abs() < 5e-4, "tilt {tilt_deg} yaw {k}: depth {d}");
+        }
+        }
+    }
 }
 
 #[cfg(test)]
