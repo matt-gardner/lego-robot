@@ -1232,7 +1232,7 @@ SCENES["s14_squeeze_launch_t566"] = (_s14_launch_scene(
     "0.6.9 and 0.6.11 17.8 m/s."), ("stress", "squeeze", "ejection", "report_only"))
 
 
-@scene("push_pile_v4_0001_horizontal_speed_bound", ["arm", "push", "analytic", "slow"])
+@scene("push_pile_v4_0001_horizontal_speed_bound", ["arm", "push", "analytic", "slow", "report_only"])
 def _():
     """ANALYTIC push bound (perf/arm helper's push_pile.py, servo-main a868e35; fixture captured with
     grasp_capture.py). 30 parts of piles-rust-v4-064f3f2/pile_0001 at final poses + (0.23, 0.01), settle 1 s;
@@ -1262,6 +1262,59 @@ def _():
     return result(vmax <= 0.1, vmax, 0.1, "m/s max horizontal part speed during the push (bound 5x sweep speed)",
                   fastest=who, at_s=when, arm_depth_mm=float(w.arm_depth()) * 1e3,
                   deepest_overlap_mm=max_overlap(w) * 1e3)
+
+
+@scene("push_pile_v4_0001_ramp_energy_bound", ["arm", "push", "analytic", "slow"])
+def _():
+    """ANALYTIC push bound at a REAL 20 mm/s sweep (A, helper/physics-a/push-interp 202eac1: joint goals ramped
+    linearly between the 5 mm IK waypoints; fixture push_pile_v4_0001_20mm_s_ramp.json). Replaces the retired
+    step-goal scene push_pile_v4_0001_horizontal_speed_bound, whose servo jumped each waypoint at ~0.3 m/s.
+    ENERGY BOUND (coordinator: the flat 0.1 m/s bound is invalid for bodies that fall freely after being pushed off
+    their seat): with restitution 0 and an effectively infinite-mass pusher at v_p = 20 mm/s, contact can give a
+    part at most ~5 v_p = 0.1 m/s; any speed beyond that must come from gravitational potential energy released
+    since it was last that high. So for every part and sample:
+        |v| <= 0.1 m/s + sqrt(2 g (z_max - z)),   z_max = the part's highest COM z since the settle.
+    A part that speeds up without dropping (pumped by contacts) violates it; a free tumble off the stack does not.
+    Metric = max over parts/samples of |v| / bound (PASS iff <= 1). The old flat horizontal metric is reported.
+    A: ramp scene 0.179 m/s flat on 0.6.13 and gjk-dup-0615, the peak being a 6213 sliding off its seat and
+    tumbling under gravity with no arm contact."""
+    import legophys
+    fx = json.load(open(os.path.join(HERE, "fixtures", "push_pile_v4_0001_20mm_s_ramp.json")))
+    ramp = fx["ramp"]
+    w = legophys.World.from_compiled(fx["compiled"]["xml"], fx["compiled"]["description"])
+    ids = [w.add_catalog_part(json.dumps(p["manifest"]), p["xyz"], p["wxyz"]) - 1 for p in fx["parts"]]
+    names = [p["manifest"]["part_id"] for p in fx["parts"]]
+    hmax, hwho, hwhen = 0.0, None, None
+    ratio, rwho, rwhen, rdet = 0.0, None, None, {}
+    zmax = None; prev = None
+    for i, (g, ticks) in enumerate(fx["schedule"]):
+        g = np.asarray(g, float)
+        if i == 0:
+            w.control(list(map(float, g))); w.step(ticks); prev = g
+            zmax = np.asarray(w.poses())[ids, 2].copy()
+            continue
+        ramped = i >= ramp["from_segment"]
+        for k in range(1, ticks + 1):
+            if ramped and k <= ramp["ticks"]:
+                w.control(list(map(float, prev + (g - prev) * (k / ramp["ticks"]))))
+            elif k == 1 or (ramped and k == ramp["ticks"] + 1):
+                w.control(list(map(float, g)))
+            w.step(1)
+            if k % 5 == 0 or k == ticks:
+                V = np.asarray(w.velocities())[ids, :3]; z = np.asarray(w.poses())[ids, 2]
+                zmax = np.maximum(zmax, z)
+                h = np.linalg.norm(V[:, :2], axis=1); s = np.linalg.norm(V, axis=1)
+                bound = 0.1 + np.sqrt(2 * G * np.maximum(0.0, zmax - z))
+                r = s / bound
+                if h.max() > hmax:
+                    hmax, hwho, hwhen = float(h.max()), names[int(h.argmax())], round(w.time, 3)
+                if r.max() > ratio:
+                    j = int(r.argmax()); ratio, rwho, rwhen = float(r[j]), names[j], round(w.time, 3)
+                    rdet = {"speed_m_s": float(s[j]), "drop_mm": float((zmax[j] - z[j]) * 1e3), "bound_m_s": float(bound[j])}
+        prev = g
+    return result(ratio <= 1.0, ratio, 1.0, "max |v| / (0.1 m/s + sqrt(2 g drop)) over parts (energy bound; 20 mm/s ramped push)",
+                  worst=rwho, at_s=rwhen, **rdet, flat_horizontal_max_m_s=hmax, flat_fastest=hwho, flat_at_s=hwhen,
+                  arm_depth_mm=float(w.arm_depth()) * 1e3, deepest_overlap_mm=max_overlap(w) * 1e3)
 
 
 @scene("stack_place_3003_on_3003", ["arm", "place", "stack"])
