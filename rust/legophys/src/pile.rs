@@ -1917,7 +1917,10 @@ fn advance_scene(
                 let _ = witness;
                 // D1: deep interlock -> one pair-level translation along the
                 // compound pair's minimum exit direction (see depen.rs).
-                if a > 0 && crate::depen::enabled() {
+                // Body 0 joins only through static catalog parts (an
+                // interlock with a fused static environment); the plain
+                // table / box path is unchanged.
+                if (a > 0 || geometry.static_parts.is_some()) && crate::depen::enabled() {
                     let deep: Vec<(V, f64)> = contacts[pair_first..]
                         .iter()
                         .zip(&gaps[pair_first..])
