@@ -2187,6 +2187,34 @@ SCENES["b740_s758_u151_annular_dropout"] = (_v26_pile_scene(
     "second; Rapier Coulomb 0.16 mm (limit -> 0.32). contact_scan: load-bearing u151:annular_tube <-> 3009p01:cylinder "
     "drops out on 68/500 ticks (and vs 3067ap02); no-projection diag only partly fixes it (0.18 mm). -> A."),
     ("solver", "rapier", "creep", "tube", "slow"))
+def _nudge_ensemble(state, body, lim, n=20, scale=4e-8):
+    """Generic nudge ensemble (s614 form): body (1-based) x += k*scale, k=0..n-1; whole pile cold; mover motion in
+    the 2nd second per run. Pass iff median <= lim AND at most 50% of runs exceed lim."""
+    st = load_state(os.path.join(HERE, "states", state))
+    vals = []
+    for k in range(n):
+        sc = Scene()
+        for i, b in enumerate(st["bodies"]):
+            p = list(b["pose_xyz_wxyz"])
+            if i == body - 1:
+                p[0] += k * scale
+            sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
+        w = sc.build()
+        if not hasattr(w, "set_velocities"):
+            return {"passed": False, "skipped": True, "metric": float("nan"), "limit": lim, "unit": "SKIP",
+                    "details": {"note": "needs World.set_velocities"}}
+        w.set_velocities([b["vel"] for b in st["bodies"]])
+        X = []
+        for _k in range(40):
+            w.step(25)
+            X.append(np.asarray(w.poses())[body - 1, :3])
+        X = np.array(X)
+        vals.append(float(np.linalg.norm(X[20:] - X[19], axis=1).max() * 1e3))
+    med = float(np.median(vals)); over = sum(v > lim for v in vals)
+    return result(med <= lim and over <= n // 2, med, lim, f"mm median mover motion over {n} nudges (and <= 50% over limit)",
+                  over_limit=over, n=n, values=vals)
+
+
 def _s614_ensemble():
     """ENSEMBLE GATE (coordinator decision). check80 4b480c1 seed 614 end state: 6565 (body 26) nudged by
     x += k * 0.04 um, k = 0..19; whole pile cold, 6565 motion in the 2nd second per run. Fails if the median exceeds
@@ -2220,6 +2248,18 @@ def _s614_ensemble():
 
 
 SCENES["c80b4_s614_6565_creep"] = (_s614_ensemble, ("solver", "rapier", "creep", "ensemble", "slow", "release"))
+
+
+def _s758_ensemble():
+    """ENSEMBLE GATE (coordinator; B: the single run passes on 0.6.11 only at LEGOPHYS_SUBSTEP_SWEEPS 128 - 120,
+    127, 129, 136 give 3.4-5.4 mm). Production batch_740 seed 758 end state, u151 (body 31) nudged x += k*0.04 um,
+    k=0..19; whole pile cold, u151 motion in the 2nd second. Limit = 2 x the hi-res Rapier-Coulomb ensemble median
+    (tube case; fixtures in sweeps/s758_rapier_hires.txt); fails if median > limit or > 50% of runs over it."""
+    return _nudge_ensemble("b740_end_seed_00758.json", 31, S758_LIMIT)
+
+
+S758_LIMIT = 0.32   # provisional = 2 x single-run Rapier-Coulomb 0.16; replaced by 2 x hi-res ensemble median
+SCENES["b740_s758_u151_annular_dropout"] = (_s758_ensemble, ("solver", "rapier", "creep", "tube", "ensemble", "slow", "release"))
 SCENES["c80b4_s614_6565_creep_single"] = (_v26_pile_scene(
     "c80b4_end_seed_00614.json", 26, "6565", 0.1,
     "check80 4b480c1 seed 614 end state, SOLVER. Whole pile cold: 4b480c1 moves 6565 5.14 mm in the 2nd second; "
