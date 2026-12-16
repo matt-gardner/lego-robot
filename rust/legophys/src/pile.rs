@@ -1488,6 +1488,7 @@ fn squeeze_free_warm_start(rows: &mut [Contact], prev: &[V], a: &Body, b: &Body,
         return false;
     }
     let mut common = with.min(against);
+    let mut minnormed = false;
     // Compiled default since 0.6.15; off-switch LEGOPHYS_NO_SQUEEZE_MINNORM.
     if !crate::env_flag!("LEGOPHYS_NO_SQUEEZE_MINNORM") {
         // Trigger: only a pair with a last load > 100x the lighter body's static
@@ -1504,7 +1505,14 @@ fn squeeze_free_warm_start(rows: &mut [Contact], prev: &[V], a: &Body, b: &Body,
         let excessive = crate::env_flag!("LEGOPHYS_SQUEEZE_MINNORM_ALWAYS")
             || (light > 0. && (0..rows.len()).any(|i| load_of(i) > 100. * weight_per_kg / light));
         if excessive && squeeze_minnorm(rows) {
-            return true;
+            // The min-norm sees only the rows' warm impulses (speculative rows
+            // are 0), so the opposing side carried by speculative rows (s65
+            // cavity guard, pair_prev loads) is still bounded below.
+            // LEGOPHYS_SQUEEZE_MINNORM_EARLY_RETURN restores the skip.
+            if crate::env_flag!("LEGOPHYS_SQUEEZE_MINNORM_EARLY_RETURN") {
+                return true;
+            }
+            minnormed = true;
         }
     }
     // Keep a bounded squeeze: a press fit (stud between tube walls) holds by
@@ -1516,7 +1524,7 @@ fn squeeze_free_warm_start(rows: &mut [Contact], prev: &[V], a: &Body, b: &Body,
         common -= (100. * weight_per_kg / light).min(common);
     }
     if common <= 0. {
-        return false;
+        return minnormed;
     }
     let (keep_with, keep_against) = ((with - common) / with, (against - common) / against);
     for c in rows.iter_mut() {
