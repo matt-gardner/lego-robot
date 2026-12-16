@@ -250,6 +250,10 @@ impl FactorOld {
     }
 }
 
+thread_local! {
+    static KKT: std::cell::RefCell<(u64, u64)> = const { std::cell::RefCell::new((0, 0)) };
+    static EQ: std::cell::RefCell<(u64, u64, u64, f64, f64)> = const { std::cell::RefCell::new((0, 0, 0, 0., 0.)) };
+}
 fn stage2_on() -> bool {
     static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *S.get_or_init(|| std::env::var_os("LEGOPHYS_BLOCK_QP_STAGE2_OFF").is_none())
@@ -360,10 +364,12 @@ fn canonical(jrow: &DMatrix<f64>, kfull: &DMatrix<f64>, h: &DVector<f64>, lam_st
 /// O(r*m); the passive-set factor is updated incrementally (O(r^2) per
 /// add/remove instead of a fresh factorisation).
 fn nnls(e: &DMatrix<f64>, f: &DVector<f64>, cap: usize, iters: &mut usize, warm: &[usize]) -> (DVector<f64>, bool) {
+    let warm_in = warm;
     let m = e.ncols();
     let mut z = DVector::<f64>::zeros(m);
     let mut passive = vec![false; m];
     let tol = 1e-12 * e.amax().max(1e-300) * (m as f64);
+    let cn: Vec<f64> = (0..m).map(|j| e.column(j).norm().max(1e-300)).collect();
     let g = e.transpose() * f;
     let mut blocked = vec![false; m];
     let mut fac = Factor::new(e.nrows(), f);
@@ -410,20 +416,24 @@ fn nnls(e: &DMatrix<f64>, f: &DVector<f64>, cap: usize, iters: &mut usize, warm:
                 ez.axpy(-*zj, &e.column(j), 1.);
             }
         }
-        let w = e.transpose() * ez;
+        let w = e.transpose() * &ez;
+        // Scale-relative dual test: w_j = E_j'r is compared with |E_j||r|, so
+        // near-feasible problems (|r| tiny) are not declared optimal early.
+        let rn = ez.norm();
         let mut best: Option<(usize, f64)> = None;
         for j in 0..m {
-            if !passive[j] && !blocked[j] && w[j] > tol && best.is_none_or(|(_, v)| w[j] > v) {
-                best = Some((j, w[j]));
+            let tj = 1e-12 * cn[j] * rn;
+            if !passive[j] && !blocked[j] && w[j] > tj && best.is_none_or(|(_, v)| w[j] / cn[j] > v) {
+                best = Some((j, w[j] / cn[j]));
             }
         }
         let Some((j, _)) = best else { return (z, false) };
         if !fac.add(e, j) {
-            // Numerically dependent on the passive columns (accurate QR): it
-            // cannot reduce the LS residual; exclude it for this solve.
-            blocked[j] = true;
+            // Numerically dependent on the passive columns: an exact exchange
+            // is needed; redo this solve with the dense (SVD) version.
+            let _ = blocked[j];
             FALLBACKS.with(|c| c.set(c.get() + 1));
-            continue;
+            return nnls_dense(e, f, cap, iters, warm_in);
         }
         passive[j] = true;
         loop {
@@ -439,17 +449,23 @@ fn nnls(e: &DMatrix<f64>, f: &DVector<f64>, cap: usize, iters: &mut usize, warm:
                 break;
             }
             let mut alpha = f64::INFINITY;
+            let mut blk = usize::MAX;
             for (c, &i) in fac.cols.iter().enumerate() {
                 if s[c] <= 0. {
-                    alpha = alpha.min(z[i] / (z[i] - s[c]));
+                    let a = z[i] / (z[i] - s[c]);
+                    if a < alpha { alpha = a; blk = i; }
                 }
             }
             let cols = fac.cols.clone();
             for (c, &i) in cols.iter().enumerate() {
                 z[i] += alpha * (s[c] - z[i]);
             }
+            if blk != usize::MAX { z[blk] = 0.; }
+            // Remove only columns driven to (or through) zero: an absolute
+            // threshold here wrongly drops legitimately tiny multipliers
+            // (z scales with 1 - h'z, often ~1e-5).
             for &i in cols.iter().rev() {
-                if z[i] <= tol {
+                if z[i] <= 0. {
                     z[i] = 0.;
                     passive[i] = false;
                     let pos = fac.cols.iter().position(|&x| x == i).unwrap();
@@ -466,6 +482,8 @@ fn nnls_dense(e: &DMatrix<f64>, f: &DVector<f64>, cap: usize, iters: &mut usize,
     let mut z = DVector::<f64>::zeros(m);
     let mut passive = vec![false; m];
     let tol = 1e-12 * e.amax().max(1e-300) * (m as f64);
+    let _ = tol;
+    let cn: Vec<f64> = (0..m).map(|j| e.column(j).norm().max(1e-300)).collect();
     // Memory O(r*m): never form E^T E. The passive-set LS uses the Gram of
     // E_P's columns only (|P| <= r), the dual is two O(r*m) products.
     let ls = |p: &[usize]| -> Option<DVector<f64>> {
@@ -497,11 +515,12 @@ fn nnls_dense(e: &DMatrix<f64>, f: &DVector<f64>, cap: usize, iters: &mut usize,
                 ez.axpy(-*zj, &e.column(j), 1.);
             }
         }
-        let w = e.transpose() * ez;
+        let w = e.transpose() * &ez;
+        let rn = ez.norm();
         let mut best: Option<(usize, f64)> = None;
         for j in 0..m {
-            if !passive[j] && w[j] > tol && best.is_none_or(|(_, v)| w[j] > v) {
-                best = Some((j, w[j]));
+            if !passive[j] && w[j] > 1e-12 * cn[j] * rn && best.is_none_or(|(_, v)| w[j] / cn[j] > v) {
+                best = Some((j, w[j] / cn[j]));
             }
         }
         let Some((j, _)) = best else { return (z, false) };
@@ -520,14 +539,16 @@ fn nnls_dense(e: &DMatrix<f64>, f: &DVector<f64>, cap: usize, iters: &mut usize,
                 break;
             }
             let mut alpha = f64::INFINITY;
+            let mut blk = usize::MAX;
             for (c, &i) in p.iter().enumerate() {
                 if s[c] <= 0. {
-                    alpha = alpha.min(z[i] / (z[i] - s[c]));
+                    let a = z[i] / (z[i] - s[c]);
+                    if a < alpha { alpha = a; blk = i; }
                 }
             }
             for (c, &i) in p.iter().enumerate() {
                 z[i] += alpha * (s[c] - z[i]);
-                if z[i] <= tol {
+                if i == blk || z[i] <= 0. {
                     z[i] = 0.;
                     passive[i] = false;
                 }
@@ -655,6 +676,55 @@ pub(crate) fn solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], stats: 
     }
     let t_nnls = t_nnls.elapsed().as_secs_f64();
     let denom = 1. - h.dot(&z);
+    if std::env::var_os("LEGOPHYS_BLOCK_QP_EQUIV").is_some() && denom.is_finite() && denom > 1e-12 {
+        // Per-solve equivalence on identical inputs: dense vs incremental stage one, each
+        // followed by stage two; compare w* and the canonical lambda.
+        let run = |dense: bool| -> Option<(DVector<f64>, DVector<f64>)> {
+            let mut it = 0;
+            let (zz, cc) = if dense { nnls_dense(&e, &f, cap, &mut it, &warm) } else { nnls(&e, &f, cap, &mut it, &warm) };
+            {
+                let r = &f - &e * &zz;
+                let wd = e.transpose() * &r;
+                let tolk = 1e-10 * e.amax() * r.norm().max(1e-300);
+                let viol = (0..zz.len()).filter(|&j| zz[j] <= 0. && wd[j] > tolk).count();
+                let pass_opt = (0..zz.len()).filter(|&j| zz[j] > 0.).map(|j| wd[j].abs()).fold(0f64, f64::max);
+                if viol > 0 || pass_opt > tolk * 10. {
+                    KKT.with(|k| { let mut k = k.borrow_mut(); if dense { k.0 += 1 } else { k.1 += 1 } });
+                }
+            }
+            let dd = 1. - h.dot(&zz);
+            if cc || !(dd > 1e-12) { return None; }
+            let ls = &zz / dd;
+            let w = kfull * (jrow.transpose() * &ls);
+            Some((w, canonical(jrow, kfull, &h, &ls, &lam0)))
+        };
+        if let (Some((w1, l1)), Some((w2, l2))) = (run(true), run(false)) {
+            let dw = (&w1 - &w2).norm() / w1.norm().max(1e-300);
+            let dl = (&l1 - &l2).norm() / l1.norm().max(1e-300);
+            if dw > 1e-2 && std::env::var_os("LEGOPHYS_BLOCK_QP_EQUIV_V").is_some() {
+                let mut i1 = 0; let mut i2 = 0;
+                let (za, _) = nnls_dense(&e, &f, cap, &mut i1, &warm);
+                let (zb, _) = nnls(&e, &f, cap, &mut i2, &warm);
+                let (ra, rb) = (&e * &za - &f, &e * &zb - &f);
+                eprintln!("EQV n {n} dim {dim} dw {dw:.2e} res {:.9e} {:.9e} dres {:.2e} dd {:.3e} {:.3e} nnz {} {} it {i1} {i2} warm {} svmin {:.2e}",
+                    ra.norm(), rb.norm(), (&ra - &rb).norm(), -ra[dim], -rb[dim],
+                    za.iter().filter(|x| **x > 0.).count(), zb.iter().filter(|x| **x > 0.).count(), warm.len(),
+                    e.clone().svd(false, false).singular_values.min());
+            }
+            EQ.with(|s| {
+                let mut s = s.borrow_mut();
+                s.0 += 1;
+                if dw > 1e-8 { s.1 += 1 }
+                if dl > 1e-8 { s.2 += 1 }
+                s.3 = s.3.max(dw);
+                s.4 = s.4.max(dl);
+                if s.0 % 1000 == 0 {
+                    eprintln!("BLOCKQPEQUIV solves {} w_fail {} lam_fail {} max_dw {:.2e} max_dlam {:.2e} kkt_fail dense {} inc {}", s.0, s.1, s.2, s.3, s.4,
+                              KKT.with(|k| k.borrow().0), KKT.with(|k| k.borrow().1));
+                }
+            });
+        }
+    }
     let lam = &z / denom;
     let lam = if stage2_on() && denom.is_finite() && denom > 1e-12 { canonical(&jrow, kfull, &h, &lam, &lam0) } else { lam };
     let ok_denom = denom.is_finite() && denom > 1e-12;
@@ -704,6 +774,27 @@ pub(crate) fn solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], stats: 
 mod tests {
     use super::*;
     use rapier3d::na::{Matrix3, Vector3};
+    #[test]
+    fn incremental_nnls_matches_dense_warm() {
+        let mut seed = 777u64;
+        let mut rnd = || { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); ((seed >> 11) as f64 / (1u64 << 53) as f64) * 2. - 1. };
+        let mut bad = Vec::new();
+        for trial in 0..200 {
+            let (r, m) = (5 + trial % 9, 10 + 3 * (trial % 17));
+            let e = DMatrix::<f64>::from_fn(r, m, |_, _| rnd());
+            let f = DVector::<f64>::from_fn(r, |_, _| rnd());
+            let warm: Vec<usize> = (0..m).filter(|i| (i * 7 + trial) % 3 == 0).take(r).collect();
+            let (mut i1, mut i2) = (0, 0);
+            let (z1, _) = nnls(&e, &f, 10_000, &mut i1, &warm);
+            let (z2, _) = nnls_dense(&e, &f, 10_000, &mut i2, &warm);
+            let (r1, r2) = ((&e * &z1 - &f).norm(), (&e * &z2 - &f).norm());
+            // KKT: dual feasibility
+            let w = e.transpose() * (&f - &e * &z1);
+            let kkt = (0..m).all(|j| z1[j] > 0. || w[j] <= 1e-9);
+            if (r1 - r2).abs() > 1e-9 * (1. + r2) || !kkt { bad.push((trial, r1, r2, kkt)); }
+        }
+        assert!(bad.is_empty(), "{:?}", &bad[..bad.len().min(5)]);
+    }
     #[test]
     fn incremental_nnls_matches_dense() {
         let mut seed = 12345u64;
