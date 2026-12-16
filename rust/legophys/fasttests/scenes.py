@@ -2686,4 +2686,93 @@ def _apply_coulomb_limits():
         SCENES[name] = (wrapped, tags)
 
 
+# ---------------------------------------------------------------- stress-robust (adversarial)
+
+def _flat_drop(speed, seconds=0.5):
+    """1x1-footprint brick falling flat at `speed` m/s from 3 cm onto the table."""
+    sc = Scene()
+    sc.add(box("b", [0.004, 0.004, 0.0016]), [0, 0, 0.03])
+    w = sc.build()
+    w.set_velocities([[0, 0, -speed, 0, 0, 0]])
+    tr = Trace(w, int(seconds / DT), every=1)
+    rest = TABLE_Z + 0.0016
+    zend = float(tr.P[-1, 0, 2])
+    pen = float(tr.O.max()) * 1e3
+    err = abs(zend - rest) * 1e3
+    return result(err < 0.05 and pen < 1.0, err, 0.05, "mm end height error", z_end_m=zend,
+                  max_overlap_mm=pen)
+
+
+@scene("stress_table_tunnel_30ms", ["stress", "analytic"])
+def _():
+    """T1: 30 m/s (60 mm/step) flat drop must stop on the table (0.6.11 exits through it)."""
+    return _flat_drop(30.0)
+
+
+@scene("stress_table_tunnel_12ms", ["stress", "analytic"])
+def _():
+    """T1: 12 m/s, the lowest speed that tunnelled on 0.6.11 (24 mm/step > 20 mm slab)."""
+    return _flat_drop(12.0)
+
+
+def _pillars(ratio, seconds=3.0):
+    """Heavy 80x80x8 mm plate on five 4x4x3.2 mm ABS pillars; ratio = plate/pillar mass."""
+    pillar = box("p", [0.002, 0.002, 0.0016])
+    dens = ratio * (0.004 * 0.004 * 0.0032 * ABS_DENSITY_) / (0.08 * 0.08 * 0.008)
+    sc = Scene()
+    for x, y in [(-0.035, -0.035), (0.035, -0.035), (-0.035, 0.035), (0.035, 0.035), (0, 0)]:
+        sc.add(pillar, [x, y, TABLE_Z + 0.0016])
+    sc.add(box("heavy", [0.04, 0.04, 0.004], density=dens), [0, 0, TABLE_Z + 0.0072 + 1e-6])
+    return rest_check(sc, range(6), seconds=seconds)
+
+
+# list-v26 worst heavy/light pair: 648 Baseplate 16x32 (59.2 g) / 2705 pin (0.024 g) = 2492.
+for _r in (500, 1000, 2500):
+    scene(f"stress_mass_ratio_{_r}", ["stress", "report_only"])(lambda r=_r: _pillars(r))
+scene("stress_mass_ratio_5000", ["stress", "analytic"])(lambda: _pillars(5000))
+
+
+def _wall_hit(speed, edge, seconds=0.3):
+    """Brick sliding at `speed` m/s into a 5 mm static wall (World.add_static_box)."""
+    sc = Scene()
+    if edge:
+        sc.add(box("b", [0.004, 0.004, 0.0016]), [-0.05, 0, TABLE_Z + 0.004 + 1e-4], quat_axis([1, 0, 0], math.pi / 2))
+    else:
+        sc.add(box("b", [0.004, 0.004, 0.0016]), [-0.05, 0, TABLE_Z + 0.0016 + 1e-4])
+    w = sc.build()
+    if not hasattr(w, "add_static_box"):
+        return {"passed": False, "skipped": True, "metric": float("nan"), "limit": 0.0, "unit": "SKIP",
+                "details": {"reason": "no World.add_static_box in this build"}}
+    w.add_static_box([0.0, 0, TABLE_Z + 0.01], [0.0025, 0.03, 0.01], [1, 0, 0, 0], None)
+    w.set_velocities([[speed, 0, 0, 0, 0, 0]])
+    tr = Trace(w, int(seconds / DT), every=1)
+    xmax = float(tr.P[:, 0, 0].max()) * 1e3
+    # wall face at x = -2.5 mm; brick half-length 4 mm => contact centre x = -6.5 mm
+    return result(xmax < -6.0, xmax, -6.0, "mm max brick x (wall face -2.5, contact at -6.5)",
+                  max_overlap_mm=float(tr.O.max()) * 1e3)
+
+
+for _v in (5, 30):
+    scene(f"stress_static_wall_{_v}ms_flat", ["stress", "analytic", "static_box"])(lambda v=_v: _wall_hit(v, False))
+    scene(f"stress_static_wall_{_v}ms_edge", ["stress", "analytic", "static_box"])(lambda v=_v: _wall_hit(v, True))
+
+
+@scene("stress_phantom_3003_on_stud_tops", ["stress", "overlap", "catalog"])
+def _():
+    """P1: 3003 resting on the stud tops of a 3003, offset (4,2) mm (poses from a live drop, tick 6).
+    The cold overlap query (generator gate) reported 4.46 mm from a parry cylinder-cuboid phantom row;
+    the true touch is 3e-7 mm (+-1 um pose changes give 0.001 mm)."""
+    m = catalog("3003")
+    P = [[-1.8649208217811743e-14, 3.473842378412547e-14, 0.006600000381482957, 1.0, -1.8018431488573751e-12,
+          -9.820743833590924e-13, 4.091440469388038e-14],
+         [0.004000000129512661, 0.001999999154448929, 0.017800002024500567, 0.9999999999999936,
+          1.1233339195376069e-07, 1.3597380571735672e-08, 3.5140855774777075e-10]]
+    sc = Scene()
+    for p in P:
+        sc.add(m, p[:3], p[3:])
+    w = sc.build()
+    depth = max_overlap(w) * 1e3
+    return result(depth < 0.1, depth, 0.1, "mm cold overlap at rest on stud tops")
+
+
 _apply_coulomb_limits()
