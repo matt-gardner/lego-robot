@@ -330,6 +330,19 @@ pub(crate) type BlockCache = std::collections::HashMap<
     Vec<usize>,
     (rapier3d::na::DMatrix<f64>, Vec<(Vec<usize>, rapier3d::na::LU<f64, rapier3d::na::Dyn, rapier3d::na::Dyn>)>),
 >;
+/// LEGOPHYS_BLOCK_FRIC_CAP (experiment): a block normal solve may not raise
+/// the friction radius of its rows; radius = mu * min(load, pre-block load)
+/// for the rest of the solve (tests the block/Coulomb pumping hypothesis).
+/// LEGOPHYS_BLOCK_SKIP_STALE: restore the old (buggy) behaviour where a block
+/// solve does not invalidate the row-skip cache (A/B diagnosis only).
+fn block_skip_stale() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var_os("LEGOPHYS_BLOCK_SKIP_STALE").is_some())
+}
+fn block_fric_cap() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var_os("LEGOPHYS_BLOCK_FRIC_CAP").is_some())
+}
 fn block_stats() -> bool {
     static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *S.get_or_init(|| std::env::var_os("LEGOPHYS_BLOCK_STATS").is_some())
@@ -670,6 +683,7 @@ fn solve_with(
         x.inverse_mass.to_bits() == 0 && x.inverse_inertia.iter().all(|e| e.to_bits() == 0)
             && x.velocity.iter().chain(x.spin.iter()).all(|e| e.to_bits() == 0)
     }).collect();
+    let mut fcap = vec![f64::INFINITY; contacts.len()];
     for sweep in 0..limit {
         sweeps_run += 1;
         #[cfg(all(test, feature="python"))]
@@ -714,7 +728,7 @@ fn solve_with(
             let s2 = t2.dot(&slip2);
             let d2 = if inv[2] > 0. { -s2 / inv[2] } else { 0. };
             let tangent = (c.impulse - n * old) + *t1 * d1 + *t2 * d2;
-            let radius = if c.bias > 0. && !unified_row() { 0. } else { c.friction * load };
+            let radius = if c.bias > 0. && !unified_row() { 0. } else { c.friction * load.min(fcap[ci]) };
             let next = n * load
                 + if tangent.norm_squared() > radius * radius {
                     tangent.normalize() * radius
@@ -806,7 +820,25 @@ fn solve_with(
                     }
                 }
                 {
-                    block_normal_solve(b, contacts, rows, &mut bcache);
+                    if block_fric_cap() {
+                        let pre: Vec<f64> = rows.iter().map(|&i| contacts[i].normal.dot(&contacts[i].impulse)).collect();
+                        block_normal_solve(b, contacts, rows, &mut bcache);
+                        for (&i, p) in rows.iter().zip(pre) {
+                            fcap[i] = fcap[i].min(p.max(0.));
+                        }
+                    } else {
+                        block_normal_solve(b, contacts, rows, &mut bcache);
+                    }
+                    // The block changed these bodies' velocities outside the
+                    // row loop: invalidate the zero-update skip cache for them
+                    // (the per-sweep `before` snapshot is taken after this).
+                    if skip_rows && !block_skip_stale() {
+                        for &i in rows.iter() {
+                            for &body in &contacts[i].pair {
+                                version[body] = version[body].wrapping_add(1);
+                            }
+                        }
+                    }
                 }
             }
         }
