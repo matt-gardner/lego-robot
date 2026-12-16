@@ -2464,7 +2464,7 @@ fn advance_scene(
             } else {
                 Vec::new()
             };
-            let rolling_base = if geometry.parts.is_empty() {
+            let rolling_base = if geometry.parts.is_empty() || std::env::var_os("LEGOPHYS_DIAG_NO_ROLLING").is_some() {
                 Vec::new()
             } else {
                 crate::rolling::rows(&contacts, |a, b| {
@@ -2729,7 +2729,7 @@ fn advance_scene(
         } else {
         // 0.6.5 rolling resistance: catalog piles only, one hook. Scenes
         // without catalog parts or loaded rows keep the exact prior call.
-        let mut rolling = if geometry.parts.is_empty() {
+        let mut rolling = if geometry.parts.is_empty() || std::env::var_os("LEGOPHYS_DIAG_NO_ROLLING").is_some() {
             Vec::new()
         } else {
             crate::rolling::rows(&contacts, |a, b| {
