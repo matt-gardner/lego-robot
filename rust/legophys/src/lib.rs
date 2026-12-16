@@ -86,6 +86,7 @@ fn deepest_contact_with_annuli(
             &mut None,
         )
         .unwrap();
+    tube::repair_invalid(first, second, &relative.cast(), &mut manifolds);
     tube::COLD_QUERY.with(|f| f.set(true));
     tube::refine(
         first,
