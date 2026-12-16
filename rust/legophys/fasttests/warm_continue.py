@@ -21,6 +21,22 @@ with open(out, "a") as f:
         except Exception as e:
             rec["error"] = repr(e)[:200]; f.write(json.dumps(rec) + "\n"); f.flush(); continue
         rec["static_boxes"] = len(w.static_boxes()) if hasattr(w, "static_boxes") else None
+        if os.environ.get("WARM_MODE") == "cold":   # like-for-like control: cold rebuild from the snapshot's poses+vel
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            from lp_scene import Scene
+            names = [p["name"].split("#")[0] for p in w.body_mass_properties()]
+            pieces = os.path.join(os.path.dirname(d), "pieces")
+            P0, V0 = np.asarray(w.poses()), np.asarray(w.velocities())
+            sc = Scene()
+            for nm, p in zip(names, P0):
+                sc.add(json.load(open(os.path.join(pieces, nm + ".json"))), list(p[:3]), list(p[3:7]))
+            c = sc.build()
+            for sb in w.static_boxes():
+                c.add_static_box(list(sb[1]), list(sb[2]), list(sb[3]), sb[4])
+            c.set_velocities([list(v) for v in V0])
+            w = c; rec["mode"] = "cold-from-snapshot"
+        else:
+            rec["mode"] = "restore"
         P = [np.asarray(w.poses())[:, :3]]
         for _ in range(1000):
             w.step(1); P.append(np.asarray(w.poses())[:, :3])
