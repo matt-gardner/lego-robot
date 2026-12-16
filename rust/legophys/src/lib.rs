@@ -274,6 +274,7 @@ fn block_woodbury_mode() -> u8 {
     *S.get_or_init(|| match std::env::var("LEGOPHYS_BLOCK_WOODBURY").ok().as_deref() {
         Some("1") => 1,
         Some("cg") => 2,
+        Some("range") => 3,
         _ => 0,
     })
 }
@@ -395,7 +396,9 @@ fn block_woodbury(b: &mut [Body], all: &mut [Contact], rows: &[usize]) -> bool {
             if let Some(x) = a.lu().solve(&r) {
                 let (mut num, mut den) = (0f64, 0f64);
                 for (p, &i) in idx.iter().enumerate() { num += (x[p] - dl[i]).powi(2); den += x[p] * x[p]; }
-                eprintln!("BLOCKWBCHECK m {m} k {kb} rel {:.2e}", (num / den.max(1e-300)).sqrt());
+                let dlmax = idx.iter().map(|&i| dl[i].abs()).fold(0., f64::max);
+                let lmax = lam0.iter().map(|x| x.abs()).fold(0., f64::max);
+                eprintln!("BLOCKWBCHECK m {m} k {kb} rel {:.2e} dlmax {dlmax:.3e} lam0max {lmax:.3e}", (num / den.max(1e-300)).sqrt());
             }
         }
         let mut changed = false;
@@ -419,11 +422,145 @@ fn block_woodbury(b: &mut [Body], all: &mut [Contact], rows: &[usize]) -> bool {
     }
     true
 }
+/// DIAG LEGOPHYS_BLOCK_WOODBURY=range: epsilon-free minimum-norm least-squares
+/// block correction dl = W_SS^+ (-u_S) in the 6k range space of W = U K U^T:
+/// W^+ = U G^+ K^-1 G^+ U^T with G = U^T U (6k x 6k, pseudo-inverse with a
+/// relative singular-value cutoff). Plus an always-on guard: the correction is
+/// applied only if it does not increase the block's complementarity residual
+/// max_i |min(lambda_i, u_i + bias_i)|.
+fn block_range(b: &mut [Body], all: &mut [Contact], rows: &[usize]) {
+    use rapier3d::na::{DMatrix, DVector, Matrix6};
+    let n = rows.len();
+    let mut bodies: Vec<usize> = Vec::new();
+    for &i in rows {
+        for &k in &all[i].pair {
+            if b[k].inverse_mass != 0. && !bodies.contains(&k) {
+                bodies.push(k);
+            }
+        }
+    }
+    let kb = bodies.len();
+    let dim = 6 * kb;
+    let contacts: Vec<Contact> = rows.iter().map(|&i| all[i].clone()).collect();
+    let mut ucols: Vec<Vec<(usize, [f64; 6])>> = Vec::with_capacity(n);
+    for c in &contacts {
+        let mut e = Vec::new();
+        for (s, k, r) in [(-1., c.pair[0], c.arms[0]), (1., c.pair[1], c.arms[1])] {
+            if b[k].inverse_mass == 0. {
+                continue;
+            }
+            let slot = bodies.iter().position(|&x| x == k).unwrap();
+            let rn = r.cross(&c.normal);
+            e.push((slot, [s * c.normal.x, s * c.normal.y, s * c.normal.z, s * rn.x, s * rn.y, s * rn.z]));
+        }
+        ucols.push(e);
+    }
+    let kmat: Vec<Matrix6<f64>> = bodies.iter().map(|&k| {
+        let mut m6 = Matrix6::<f64>::zeros();
+        for d in 0..3 { m6[(d, d)] = b[k].inverse_mass; }
+        m6.fixed_view_mut::<3, 3>(3, 3).copy_from(&b[k].inverse_inertia);
+        m6
+    }).collect();
+    let Some(kinv): Option<Vec<Matrix6<f64>>> = kmat.iter().map(|m| m.try_inverse()).collect() else { return };
+    let rel = |b: &[Body], c: &Contact| c.normal.dot(&(b[c.pair[1]].speed(c.arms[1]) - b[c.pair[0]].speed(c.arms[0])));
+    let lam0: Vec<f64> = contacts.iter().map(|c| c.normal.dot(&c.impulse)).collect();
+    let u: Vec<f64> = contacts.iter().map(|c| rel(b, c) + c.bias).collect();
+    let mut active: Vec<bool> = (0..n).map(|i| lam0[i] > 0. || u[i] < 0.).collect();
+    let mut dl = vec![0.; n];
+    for _ in 0..8 {
+        let idx: Vec<usize> = (0..n).filter(|&i| active[i]).collect();
+        if idx.is_empty() {
+            break;
+        }
+        let mut g = DMatrix::<f64>::zeros(dim, dim);
+        let mut gv = DVector::<f64>::zeros(dim);
+        for &i in &idx {
+            for (sa, ua) in &ucols[i] {
+                for a in 0..6 {
+                    gv[6 * sa + a] += ua[a] * -u[i];
+                    for (sb, ub) in &ucols[i] {
+                        for c in 0..6 {
+                            g[(6 * sa + a, 6 * sb + c)] += ua[a] * ub[c];
+                        }
+                    }
+                }
+            }
+        }
+        let smax = g.amax().max(1e-300);
+        let Ok(gp) = g.pseudo_inverse(1e-12 * smax) else { return };
+        let a1 = &gp * &gv;
+        let mut b1 = DVector::<f64>::zeros(dim);
+        for (s, ki) in kinv.iter().enumerate() {
+            let seg = ki * a1.fixed_rows::<6>(6 * s);
+            b1.fixed_rows_mut::<6>(6 * s).copy_from(&seg);
+        }
+        let c1 = &gp * &b1;
+        dl = vec![0.; n];
+        for &i in &idx {
+            let mut v = 0.;
+            for (s, ui) in &ucols[i] {
+                for a in 0..6 {
+                    v += ui[a] * c1[6 * s + a];
+                }
+            }
+            dl[i] = v;
+        }
+        let mut changed = false;
+        for &i in &idx {
+            if lam0[i] + dl[i] < 0. {
+                active[i] = false;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    // Guard: complementarity residual before/after (u' = u + W d via body velocity change K U^T d).
+    let d: Vec<f64> = (0..n).map(|i| (lam0[i] + dl[i]).max(0.) - lam0[i]).collect();
+    let mut dv = vec![[0f64; 6]; kb];
+    for i in 0..n {
+        for (s, ui) in &ucols[i] {
+            for a in 0..6 { dv[*s][a] += ui[a] * d[i]; }
+        }
+    }
+    let dvk: Vec<[f64; 6]> = (0..kb).map(|s| {
+        let mut o = [0.; 6];
+        for p in 0..6 { for q in 0..6 { o[p] += kmat[s][(p, q)] * dv[s][q]; } }
+        o
+    }).collect();
+    let (mut before, mut after) = (0f64, 0f64);
+    for i in 0..n {
+        before = before.max(lam0[i].min(u[i]).abs());
+        let mut du = 0.;
+        for (s, ui) in &ucols[i] {
+            for a in 0..6 { du += ui[a] * dvk[*s][a]; }
+        }
+        after = after.max((lam0[i] + d[i]).min(u[i] + du).abs());
+    }
+    let accept = after.is_finite() && after <= before;
+    if block_stats() {
+        eprintln!("BLOCKRANGE n {n} k {kb} before {before:.3e} after {after:.3e} {}", if accept { "accept" } else { "skip" });
+    }
+    if !accept {
+        return;
+    }
+    for i in 0..n {
+        if d[i] != 0. {
+            let delta = contacts[i].normal * d[i];
+            all[rows[i]].apply(b, delta);
+            all[rows[i]].impulse += delta;
+        }
+    }
+}
 fn block_normal_solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], cache: &mut BlockCache) {
     use rapier3d::na::{DMatrix, DVector};
     let n = rows.len();
     if n == 0 {
         return;
+    }
+    if block_woodbury_mode() == 3 {
+        return block_range(b, all, rows);
     }
     let wb = block_woodbury_mode();
     if (wb == 1 || (wb == 2 && n > block_max())) && block_woodbury(b, all, rows) {
