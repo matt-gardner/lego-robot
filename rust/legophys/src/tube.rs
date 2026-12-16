@@ -750,6 +750,7 @@ impl Tube {
             bore: other.bore as f32,
         };
         let mut best: Option<Contact> = None;
+        let mut grid: Vec<Contact> = Vec::new();
         let mut angles = (0., 0.);
         let mut step = std::f32::consts::TAU / 12.;
         for pass in 0..9 {
@@ -769,6 +770,9 @@ impl Tube {
                     if let Some(contact) =
                         contact_support_map_support_map(pose, &first, &second, margin)
                     {
+                        if pass == 0 && contact.dist <= prediction {
+                            grid.push(contact.clone());
+                        }
                         if best.as_ref().is_none_or(|old| contact.dist < old.dist) {
                             best = Some(contact);
                             angles = (a, b);
@@ -817,7 +821,25 @@ impl Tube {
         if patch.len() > 1 {
             patch
         } else {
-            vec![contact]
+            // Disjoint touching regions of two non-parallel annuli: keeping
+            // only the deepest cap pair made the witness alternate tick to
+            // tick between two bore-rim regions ~1.5 mm apart (production
+            // batch_700 s713 3187/7452: normal flipping ~32 deg, 3187 crept
+            // 3.8 mm). Add the exact cap-pair contacts of the first search
+            // grid that touch at least 1 mm from the deepest and from each
+            // other (deepest per cluster, at most 2). Each is an exact contact
+            // of real annulus material.
+            grid.sort_by(|a, b| a.dist.total_cmp(&b.dist));
+            let mut rows = vec![contact];
+            for c in grid {
+                if rows.len() >= 3 {
+                    break;
+                }
+                if rows.iter().all(|r| (r.point1 - c.point1).norm() >= 1.0) {
+                    rows.push(c);
+                }
+            }
+            rows
         }
     }
 
