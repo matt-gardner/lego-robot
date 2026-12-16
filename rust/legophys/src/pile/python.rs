@@ -1426,7 +1426,7 @@ impl World {
                 Some(crate::impulse_ledger::Capture::begin(&self.impulse_observer,
                     self.tick, self.dt, self.bodies.len()-1, self.robot.is_some()))
             } else { None };
-            depth = depth.max(advance_scene(
+            depth = depth.max(crate::pile::advance_scene_cc1(
                 &geometry,
                 &mut self.poses,
                 &mut self.bodies,
