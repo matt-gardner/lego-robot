@@ -58,12 +58,16 @@ def one(task, out_dir):
         rec.update(hulls=len(body), natives=len(prims), shapes=len(shapes), size_mm=round(diag, 3),
                    max_dev_mm=round(dmax, 3), p95_dev_mm=round(d95, 3),
                    max_dev_rel=round(dmax/diag, 5), p95_dev_rel=round(d95/diag, 5), fidelity=f)
-        # solo settles (isolated; never written to admission dirs)
-        pe.OUT = Path(out_dir)/'check'; pe.RES = pe.OUT/f'results-{hb}-{th}'
-        pe.RES.mkdir(parents=True, exist_ok=True)
+        # solo settles run in a FRESH subprocess: check() lowers RLIMIT_AS to
+        # 1.5 GB, which a process that just ran CoACD can no longer satisfy
+        import subprocess, tempfile
         row = {'part_id': pid, 'description': desc, 'tier': 'approximate',
                'shapes': json.loads(json.dumps(shapes, default=lambda o: o.tolist() if hasattr(o, 'tolist') else float(o)))}
-        r = pe.check(row)
+        with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as tf:
+            json.dump({'row': row, 'res': str(Path(out_dir)/'check'/f'results-{hb}-{th}')}, tf)
+        p = subprocess.run([sys.executable, '-W', 'ignore', __file__, '--check', tf.name], capture_output=True, text=True, timeout=600)
+        os.unlink(tf.name)
+        r = next((json.loads(l[6:]) for l in p.stdout.splitlines() if l.startswith('CHECK ')), {'error': (p.stderr.strip().splitlines() or ['no output'])[-1]})
         rec.update(settle_eligible=r.get('eligible'), settle_stability=r.get('settle_stability'),
                    mass_honored=r.get('mass_honored'), check_error=r.get('error'), engine_native=r.get('native_sha256'))
         rec['shapes_json'] = row['shapes']
@@ -76,6 +80,13 @@ def one(task, out_dir):
     rec['seconds'] = round(time.time()-t0, 1)
     return rec
 
+
+if __name__ == '__main__' and len(sys.argv) > 1 and sys.argv[1] == '--check':
+    import pile_eligible_277 as pe
+    job = json.load(open(sys.argv[2]))
+    pe.RES = Path(job['res']); pe.OUT = pe.RES.parent; pe.RES.mkdir(parents=True, exist_ok=True)
+    print('CHECK '+json.dumps(pe.check(job['row']), default=float))
+    sys.exit(0)
 
 if __name__ == '__main__' and len(sys.argv) > 1 and sys.argv[1] == '--one':
     init()
