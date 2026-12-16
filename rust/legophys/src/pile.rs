@@ -1854,7 +1854,10 @@ fn advance_scene(
                 if pair.static_face_rows { "pile_f64_static_face_solver" } else { "pile_native_solver" },
                 "solver_final", crate::impulse_ledger::Endpoint::body(c.pair[0], Some(manifold.subshape1), shape_at(c.pair[0]).as_compound().is_some()),
                 crate::impulse_ledger::Endpoint::body(c.pair[1], Some(manifold.subshape2), shape_at(c.pair[1]).as_compound().is_some()),
-                point.coords, c.arms, c.normal, f64::from(manifold.points[pi].dist), false, c.impulse, V::zeros());
+                // Same rule as row assembly: in catalog piles a row whose
+                // witness is > 0.005 mm apart is speculative (bias gap/dt).
+                point.coords, c.arms, c.normal, f64::from(manifold.points[pi].dist),
+                speculative && manifold.points[pi].dist > 0.005, c.impulse, V::zeros());
         }
         cache.get_mut(&key).unwrap().manifolds[mi].points[pi].data = c.impulse;
     }
