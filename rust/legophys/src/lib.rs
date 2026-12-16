@@ -486,6 +486,9 @@ fn solve_with(
             let c = &contacts[best.1];
             eprintln!("WORSTKIND {} resid {:.3e} pair {:?} fixed0 {} fixed1 {}", best.2, best.0, c.pair,
                 b[c.pair[0]].inverse_mass == 0., b[c.pair[1]].inverse_mass == 0.);
+            let (b0, b1) = (&b[c.pair[0]], &b[c.pair[1]]);
+            eprintln!("WORSTBODY nb {} v0 {:.3?} w0 {:.3?} v1 {:.3?} w1 {:.3?} arm0 {:.2} arm1 {:.2} n {:.3?} bias {:.3e} imp {:.3e}",
+                b.len(), b0.velocity, b0.spin, b1.velocity, b1.spin, c.arms[0].norm(), c.arms[1].norm(), c.normal, c.bias, c.impulse.norm());
         }
         if r > 1e9 {
             for (i, (c, f)) in contacts.iter().zip(&factors).enumerate() {
