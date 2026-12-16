@@ -401,6 +401,18 @@ fn solve_with(
             break;
         }
     }
+    if std::env::var_os("LEGOPHYS_DIAG_SPEC_SLACK").is_some() {
+        // Solve-end complementarity of speculative (positive-gap) rows:
+        // lambda_n > 0 with slack n.v_rel + bias >> 0 = unconverged.
+        for (i, c) in contacts.iter().enumerate() {
+            let ln = c.normal.dot(&c.impulse);
+            if c.bias > 0. && ln > 1e-9 {
+                let v = b[c.pair[1]].speed(c.arms[1]) - b[c.pair[0]].speed(c.arms[0]);
+                let slack = c.normal.dot(&v) + c.bias;
+                eprintln!("SPECSLACK row {i} pair {:?} bias {:.4e} slack {:.4e} lambda_n {:.4e} sweeps {sweeps_run}", c.pair, c.bias, slack, ln);
+            }
+        }
+    }
     let returned_update_norm=residual.sqrt();
     narrow_profile::sweeps(sweeps_run);
     #[cfg(all(test, feature="python"))]
