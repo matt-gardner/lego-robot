@@ -1420,6 +1420,11 @@ fn proj_deep() -> f64 {
     *S.get_or_init(|| std::env::var("LEGOPHYS_PROJ_DEEP").ok().and_then(|s| s.parse().ok()).unwrap_or(0.1))
 }
 
+fn erp_band() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var_os("LEGOPHYS_ERP_BAND").is_some())
+}
+
 fn proj_table_hard() -> Option<f64> {
     static S: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
     *S.get_or_init(|| std::env::var("LEGOPHYS_PROJ_TABLE_HARD").ok().and_then(|s| s.parse().ok()))
@@ -1969,7 +1974,10 @@ fn advance_scene(
                     } else if erp {
                         // Rapier: -max(0, depth - allowed) * erp_inv_dt,
                         // capped at the max corrective velocity.
-                        ((gap + allowed).min(0.) * erp_inv_dt).max(-max_corr)
+                        // LEGOPHYS_ERP_BAND: correct only the hover band
+                        // (allowed, F4 slack]; deeper depth is the projection's.
+                        let g = if erp_band() { gap.max(-proj_slack()) } else { gap };
+                        ((g + allowed).min(0.) * erp_inv_dt).max(-max_corr)
                     } else {
                         0.
                     };
