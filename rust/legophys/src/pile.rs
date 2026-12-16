@@ -162,7 +162,16 @@ fn depth_stale(
     let Ok(Some(c)) = rapier3d::parry::query::contact(&Isometry3::identity(), l1.as_ref(), &local, l2.as_ref(), 0.) else {
         return false;
     };
-    c.dist < deep.dist - 0.005
+    let stale = c.dist < deep.dist - 0.005;
+    if stale && crate::env_flag!("LEGOPHYS_DIAG_DEPTH_STALE") {
+        use rapier3d::parry::query::{DefaultQueryDispatcher, PersistentQueryDispatcher};
+        let mut fresh: Vec<ContactManifold<(), V>> = Vec::new();
+        let _ = DefaultQueryDispatcher.contact_manifolds(&local, l1.as_ref(), l2.as_ref(), 0.02, &mut fresh, &mut None);
+        let f = fresh.iter().flat_map(|m| m.points.iter()).map(|p| p.dist).fold(f32::INFINITY, f32::min);
+        eprintln!("DSTALE sub ({},{}) cached_um {:.2} epa_um {:.2} fresh_um {:.2} kinds {:?}/{:?}", m.subshape1, m.subshape2,
+            deep.dist * 1e3, c.dist * 1e3, f * 1e3, l1.shape_type(), l2.shape_type());
+    }
+    stale
 }
 
 /// Curved convex leaves whose support point moves continuously with rotation.
