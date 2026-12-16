@@ -62,9 +62,185 @@ fn report(s: &Stats) {
     );
 }
 
+/// Incremental Cholesky/QR factor of E_P: R upper-triangular with
+/// R^T R = E_P^T E_P over the ordered passive columns `cols`.
+struct Factor {
+    r: DMatrix<f64>,
+    cols: Vec<usize>,
+}
+impl Factor {
+    fn new(cap: usize) -> Self {
+        Factor { r: DMatrix::zeros(cap, cap), cols: Vec::with_capacity(cap) }
+    }
+    fn add(&mut self, e: &DMatrix<f64>, j: usize) -> bool {
+        let p = self.cols.len();
+        if p >= self.r.nrows() {
+            return false;
+        }
+        let ej = e.column(j);
+        let mut l = vec![0.; p];
+        for k in 0..p {
+            let mut v = e.column(self.cols[k]).dot(&ej);
+            for t in 0..k {
+                v -= self.r[(t, k)] * l[t];
+            }
+            l[k] = v / self.r[(k, k)];
+        }
+        let nn = ej.norm_squared();
+        let d2 = nn - l.iter().map(|x| x * x).sum::<f64>();
+        if !(d2 > 1e-14 * nn.max(1e-300)) {
+            return false;
+        }
+        for k in 0..p {
+            self.r[(k, p)] = l[k];
+            self.r[(p, k)] = 0.;
+        }
+        self.r[(p, p)] = d2.sqrt();
+        self.cols.push(j);
+        true
+    }
+    fn remove(&mut self, pos: usize) {
+        let p = self.cols.len();
+        // Shift columns left, then restore triangularity with Givens rotations.
+        for c in pos..p - 1 {
+            for t in 0..p {
+                self.r[(t, c)] = self.r[(t, c + 1)];
+            }
+        }
+        for t in 0..p {
+            self.r[(t, p - 1)] = 0.;
+        }
+        for k in pos..p - 1 {
+            let (a, b) = (self.r[(k, k)], self.r[(k + 1, k)]);
+            let h = a.hypot(b);
+            if h == 0. {
+                continue;
+            }
+            let (c, s) = (a / h, b / h);
+            for t in k..p - 1 {
+                let (x, y) = (self.r[(k, t)], self.r[(k + 1, t)]);
+                self.r[(k, t)] = c * x + s * y;
+                self.r[(k + 1, t)] = -s * x + c * y;
+            }
+            if self.r[(k, k)] < 0. {
+                for t in k..p - 1 {
+                    self.r[(k, t)] = -self.r[(k, t)];
+                }
+            }
+        }
+        for t in 0..p {
+            self.r[(p - 1, t)] = 0.;
+        }
+        self.cols.remove(pos);
+    }
+    /// s = (E_P^T E_P)^-1 g_P with g = E^T f.
+    fn solve(&self, g: &DVector<f64>) -> Vec<f64> {
+        let p = self.cols.len();
+        let mut y = vec![0.; p];
+        for k in 0..p {
+            let mut v = g[self.cols[k]];
+            for t in 0..k {
+                v -= self.r[(t, k)] * y[t];
+            }
+            y[k] = v / self.r[(k, k)];
+        }
+        let mut s = vec![0.; p];
+        for k in (0..p).rev() {
+            let mut v = y[k];
+            for t in k + 1..p {
+                v -= self.r[(k, t)] * s[t];
+            }
+            s[k] = v / self.r[(k, k)];
+        }
+        s
+    }
+}
+
 /// Lawson-Hanson NNLS: min |E z - f|, z >= 0 (E is r x m with small r).
-/// Returns (z, hit_cap). Each inner step counts one iteration.
+/// Returns (z, hit_cap). Each inner step counts one iteration. Memory
+/// O(r*m); the passive-set factor is updated incrementally (O(r^2) per
+/// add/remove instead of a fresh factorisation).
 fn nnls(e: &DMatrix<f64>, f: &DVector<f64>, cap: usize, iters: &mut usize, warm: &[usize]) -> (DVector<f64>, bool) {
+    let m = e.ncols();
+    let mut z = DVector::<f64>::zeros(m);
+    let mut passive = vec![false; m];
+    let tol = 1e-12 * e.amax().max(1e-300) * (m as f64);
+    let g = e.transpose() * f;
+    let mut fac = Factor::new(e.nrows());
+    if !warm.is_empty() {
+        *iters += 1;
+        let mut ok = true;
+        for &i in warm {
+            if !fac.add(e, i) {
+                ok = false;
+                break;
+            }
+        }
+        let s = if ok { fac.solve(&g) } else { Vec::new() };
+        if ok && s.iter().all(|x| *x > 0.) {
+            for (c, &i) in fac.cols.iter().enumerate() {
+                z[i] = s[c];
+                passive[i] = true;
+            }
+        } else {
+            fac = Factor::new(e.nrows());
+        }
+    }
+    loop {
+        let mut ez = f.clone();
+        for (j, zj) in z.iter().enumerate() {
+            if *zj != 0. {
+                ez.axpy(-*zj, &e.column(j), 1.);
+            }
+        }
+        let w = e.transpose() * ez;
+        let mut best: Option<(usize, f64)> = None;
+        for j in 0..m {
+            if !passive[j] && w[j] > tol && best.is_none_or(|(_, v)| w[j] > v) {
+                best = Some((j, w[j]));
+            }
+        }
+        let Some((j, _)) = best else { return (z, false) };
+        if !fac.add(e, j) {
+            return (z, true);
+        }
+        passive[j] = true;
+        loop {
+            *iters += 1;
+            if *iters > cap {
+                return (z, true);
+            }
+            let s = fac.solve(&g);
+            if s.iter().all(|x| *x > 0.) {
+                for (c, &i) in fac.cols.iter().enumerate() {
+                    z[i] = s[c];
+                }
+                break;
+            }
+            let mut alpha = f64::INFINITY;
+            for (c, &i) in fac.cols.iter().enumerate() {
+                if s[c] <= 0. {
+                    alpha = alpha.min(z[i] / (z[i] - s[c]));
+                }
+            }
+            let cols = fac.cols.clone();
+            for (c, &i) in cols.iter().enumerate() {
+                z[i] += alpha * (s[c] - z[i]);
+            }
+            for &i in cols.iter().rev() {
+                if z[i] <= tol {
+                    z[i] = 0.;
+                    passive[i] = false;
+                    let pos = fac.cols.iter().position(|&x| x == i).unwrap();
+                    fac.remove(pos);
+                }
+            }
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn nnls_dense(e: &DMatrix<f64>, f: &DVector<f64>, cap: usize, iters: &mut usize, warm: &[usize]) -> (DVector<f64>, bool) {
     let m = e.ncols();
     let mut z = DVector::<f64>::zeros(m);
     let mut passive = vec![false; m];
@@ -257,6 +433,23 @@ pub(crate) fn solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], stats: 
 mod tests {
     use super::*;
     use rapier3d::na::{Matrix3, Vector3};
+    #[test]
+    fn incremental_nnls_matches_dense() {
+        let mut seed = 12345u64;
+        let mut rnd = || { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); ((seed >> 11) as f64 / (1u64 << 53) as f64) * 2. - 1. };
+        for trial in 0..50 {
+            let (r, m) = (7 + trial % 13, 20 + 7 * trial);
+            let e = DMatrix::<f64>::from_fn(r, m, |_, _| rnd());
+            let f = DVector::<f64>::from_fn(r, |_, _| rnd());
+            let (mut i1, mut i2) = (0, 0);
+            let (z1, c1) = nnls(&e, &f, 10_000, &mut i1, &[]);
+            let (z2, c2) = nnls_dense(&e, &f, 10_000, &mut i2, &[]);
+            assert!(!c1 && !c2);
+            let (r1, r2) = ((&e * &z1 - &f).norm(), (&e * &z2 - &f).norm());
+            assert!((r1 - r2).abs() <= 1e-9 * (1. + r2), "trial {trial}: {r1} vs {r2}");
+            assert!(z1.iter().all(|x| *x >= 0.));
+        }
+    }
     fn rss_bytes() -> u64 {
         let s = std::fs::read_to_string("/proc/self/statm").unwrap();
         s.split_whitespace().nth(1).unwrap().parse::<u64>().unwrap() * 4096
