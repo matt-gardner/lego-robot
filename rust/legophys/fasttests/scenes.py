@@ -1132,3 +1132,21 @@ def _wall_hit(speed, edge, seconds=0.3):
 for _v in (5, 30):
     scene(f"stress_static_wall_{_v}ms_flat", ["stress", "analytic", "static_box"])(lambda v=_v: _wall_hit(v, False))
     scene(f"stress_static_wall_{_v}ms_edge", ["stress", "analytic", "static_box"])(lambda v=_v: _wall_hit(v, True))
+
+
+@scene("stress_phantom_3003_on_stud_tops", ["stress", "overlap", "catalog"])
+def _():
+    """P1: 3003 resting on the stud tops of a 3003, offset (4,2) mm (poses from a live drop, tick 6).
+    The cold overlap query (generator gate) reported 4.46 mm from a parry cylinder-cuboid phantom row;
+    the true touch is 3e-7 mm (+-1 um pose changes give 0.001 mm)."""
+    m = catalog("3003")
+    P = [[-1.8649208217811743e-14, 3.473842378412547e-14, 0.006600000381482957, 1.0, -1.8018431488573751e-12,
+          -9.820743833590924e-13, 4.091440469388038e-14],
+         [0.004000000129512661, 0.001999999154448929, 0.017800002024500567, 0.9999999999999936,
+          1.1233339195376069e-07, 1.3597380571735672e-08, 3.5140855774777075e-10]]
+    sc = Scene()
+    for p in P:
+        sc.add(m, p[:3], p[3:])
+    w = sc.build()
+    depth = max_overlap(w) * 1e3
+    return result(depth < 0.1, depth, 0.1, "mm cold overlap at rest on stud tops")
