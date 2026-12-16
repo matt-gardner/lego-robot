@@ -265,7 +265,8 @@ fn complementarity_residual(b: &[Body], contacts: &[Contact], factors: &[(M, f64
         let vt = v - n * vn;
         let ti = c.impulse - n * ln;
         let cap = c.friction * ln.max(0.);
-        let rt = if ln <= 0. {
+        let rt = if ln <= 0. || c.bias > 0. {
+            // Speculative rows carry no friction by design (radius 0).
             0.
         } else if ti.norm() < cap * (1. - 1e-6) {
             vt.norm()
@@ -461,6 +462,45 @@ fn solve_with(
     if diag_sweeps() {
         let r = if last_resid.is_nan() { complementarity_residual(b, contacts, &factors) } else { last_resid };
         eprintln!("SOLVESWEEPS rows {} sweeps {sweeps_run} limit {limit} cap {cap} resid {r:.3e}", contacts.len());
+        if r > 1. {
+            let mut best = (0f64, 0usize, "");
+            for (i, (c, f)) in contacts.iter().zip(&factors).enumerate() {
+                let v = b[c.pair[1]].speed(c.arms[1]) - b[c.pair[0]].speed(c.arms[0]);
+                let n = c.normal;
+                let vn = n.dot(&v);
+                let ln = n.dot(&c.impulse);
+                let rn = (vn + c.bias).min(ln / f.1).abs();
+                let vt = v - n * vn;
+                let ti = c.impulse - n * ln;
+                let capf = c.friction * ln.max(0.);
+                let (rt, kind_t) = if ln <= 0. || c.bias > 0. { (0., "") } else if ti.norm() < capf * (1. - 1e-6) { (vt.norm(), "stick") } else {
+                    let d = ti / ti.norm().max(1e-300);
+                    ((vt + d * vt.norm()).norm(), "slide")
+                };
+                let spec = if c.bias > 0. { "spec" } else { "touch" };
+                let (one, kind) = if rn >= rt { (rn, "normal") } else { (rt, kind_t) };
+                if one > best.0 {
+                    best = (one, i, if spec == "spec" { match kind { "normal" => "normal-spec", "stick" => "stick-spec", _ => "slide-spec" } } else { match kind { "normal" => "normal-touch", "stick" => "stick-touch", _ => "slide-touch" } });
+                }
+            }
+            let c = &contacts[best.1];
+            eprintln!("WORSTKIND {} resid {:.3e} pair {:?} fixed0 {} fixed1 {}", best.2, best.0, c.pair,
+                b[c.pair[0]].inverse_mass == 0., b[c.pair[1]].inverse_mass == 0.);
+        }
+        if r > 1e9 {
+            for (i, (c, f)) in contacts.iter().zip(&factors).enumerate() {
+                let one = complementarity_residual(b, std::slice::from_ref(c), std::slice::from_ref(f));
+                if one > 0.5 * r {
+                    let v = b[c.pair[1]].speed(c.arms[1]) - b[c.pair[0]].speed(c.arms[0]);
+                    let vn = c.normal.dot(&v);
+                    let ln = c.normal.dot(&c.impulse);
+                    let ti = (c.impulse - c.normal * ln).norm();
+                    eprintln!("WORSTROW {i} pair {:?} bias {:.3e} vn {:.3e} ln {:.3e} |t| {:.3e} mu*ln {:.3e} vt {:.3e} resid {:.3e} invm {:.2e}/{:.2e}",
+                        c.pair, c.bias, vn, ln, ti, c.friction * ln, (v - c.normal * vn).norm(), one,
+                        b[c.pair[0]].inverse_mass, b[c.pair[1]].inverse_mass);
+                }
+            }
+        }
     }
     let returned_update_norm=residual.sqrt();
     narrow_profile::sweeps(sweeps_run);
