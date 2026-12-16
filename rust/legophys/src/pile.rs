@@ -1369,6 +1369,11 @@ mod squeeze_tests {
 /// Solver substeps for catalog piles without a robot: default 4, Rapier 0.29's
 /// default `num_solver_iterations` (substep count). LEGOPHYS_SUBSTEPS=k
 /// overrides (1 = the 0.6.8 single-step path). Read once.
+fn spec_arm_a() -> bool {
+    static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *F.get_or_init(|| std::env::var_os("LEGOPHYS_SPEC_ARM_A").is_some_and(|v| v != "0"))
+}
+
 fn table_fixed_prediction() -> bool {
     static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *F.get_or_init(|| std::env::var_os("LEGOPHYS_TABLE_FIXED_PREDICTION").is_some_and(|v| v != "0"))
@@ -1511,6 +1516,7 @@ fn advance_scene(
             let mut witness = rapier3d::na::Point3::origin();
             for (mi, m) in pair.manifolds.iter_mut().enumerate() {
                 let local = m.subshape_pos1.unwrap_or_default();
+                let local2 = m.subshape_pos2.unwrap_or_default();
                 let n =
                     (poses[a].rotation * (local.rotation * m.local_n1).cast::<f64>()).normalize();
                 if !(n.iter().all(|v| v.is_finite()) && (n.norm() - 1.).abs() < 1e-6) {
@@ -1569,7 +1575,20 @@ fn advance_scene(
                         pair: [a, b],
                         arms: [
                             point - poses[a] * geometry.center(a),
-                            point - poses[b] * geometry.center(b),
+                            // L1: a speculative row's B arm runs to B's own
+                            // witness. Using A's point put the arm `gap` away
+                            // from B's surface; at extreme speed (s14 t566 at
+                            // 1e8 m/s, gap 2.9e9 mm) the 1e9 mm arm made the
+                            // effective mass n.K.n cancel to a negative value
+                            // (m = -0.26), PGS diverged to 1e296 and the pose
+                            // went NaN ("lost brick"). Touching rows (gap <=
+                            // 5 um) are unchanged. Off: LEGOPHYS_SPEC_ARM_A=1.
+                            if ahead && !spec_arm_a() {
+                                poses[b] * (local2 * p.local_p2).cast::<f64>()
+                                    - poses[b] * geometry.center(b)
+                            } else {
+                                point - poses[b] * geometry.center(b)
+                            },
                         ],
                         normal: n,
                         friction: geometry.friction(a).max(geometry.friction(b)),
