@@ -180,11 +180,27 @@ fn solve_with(
         let k = b[a].response(r) + b[d].response(s);
         let n = c.normal;
         let kn = n.dot(&(k * n));
+        // L2: n.K.n with K = 1/m - [r]x I^-1 [r]x cancels catastrophically for
+        // huge arms (s14 t194: 1e9 mm arm, kn = -3.8 -> PGS diverged to
+        // 1e296 -> NaN "lost brick"). A non-positive or non-finite kn is
+        // impossible for a valid row; only then use the cancellation-free
+        // sum form 1/ma + 1/mb + (ra x n).Ia^-1(ra x n) + (rb x n).Ib^-1(rb x n).
+        let kn = if kn > 0. && kn.is_finite() {
+            kn
+        } else {
+            let (ca, cb) = (r.cross(&n), s.cross(&n));
+            b[a].inverse_mass + b[d].inverse_mass + ca.dot(&(b[a].inverse_inertia * ca)) + cb.dot(&(b[d].inverse_inertia * cb))
+        };
         // Exact tangent-plane effective mass (Rapier: two 1D friction rows
         // with their own effective masses, jointly clamped to the cone).
         let t1 = if n.x.abs() < 0.9 { n.cross(&V::x()) } else { n.cross(&V::y()) }.normalize();
         let t2 = n.cross(&t1);
         let (k11, k12, k22) = (t1.dot(&(k * t1)), t1.dot(&(k * t2)), t2.dot(&(k * t2)));
+        let robust = |t: V, v: f64| if v > 0. && v.is_finite() { v } else {
+            let (ca, cb) = (r.cross(&t), s.cross(&t));
+            b[a].inverse_mass + b[d].inverse_mass + ca.dot(&(b[a].inverse_inertia * ca)) + cb.dot(&(b[d].inverse_inertia * cb))
+        };
+        let (k11, k22) = (robust(t1, k11), robust(t2, k22));
         let det = k11 * k22 - k12 * k12;
         // Per-row tangent effective masses k11 = t1.K.t1, k22 = t2.K.t2.
         let inv = [k11, 0., k22];
