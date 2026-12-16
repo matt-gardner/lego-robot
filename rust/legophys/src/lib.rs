@@ -2,6 +2,7 @@
 mod annular_checks;
 pub mod arm;
 mod cold_static;
+mod spin_predict;
 pub mod collision;
 mod face_clip;
 #[cfg(test)]

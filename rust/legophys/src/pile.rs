@@ -1491,6 +1491,7 @@ fn advance_scene(
     // integration when LEGOPHYS_SUBSTEPS > 1 (catalog piles, no robot).
     let mut substep_motion: Option<(Vec<V>, Vec<UnitQuaternion<f64>>)> = None;
     let mut corrections = vec![V::zeros(); poses.len()];
+    let mut spin_witnesses: Vec<(usize, usize)> = Vec::new();
     let mut projections: Vec<(usize, usize, V, rapier3d::na::Point3<f64>)> = Vec::new();
     let shape_at = |i| geometry.shape(i);
     let transforms: Vec<_> = poses.iter().map(|p| p.cast::<f32>()).collect();
@@ -1597,6 +1598,39 @@ fn advance_scene(
                 );
             }
             drop(span);
+            // S1: spin-predicted witness for fast-rotating curved leaves
+            // (spin_predict.rs). Appended for this tick only; removed after
+            // the impulse write-back so parry's workspace never sees it.
+            if speculative && crate::spin_predict::enabled() {
+                let err = |i: usize| {
+                    if i == 0 {
+                        return 0.;
+                    }
+                    let s = shape_at(i).compute_local_bounding_sphere();
+                    let reach = f64::from(s.radius) + (s.center.cast::<f64>() - geometry.center(i)).norm();
+                    crate::spin_predict::spin_error(&bodies[i], reach, dt)
+                };
+                if err(a).max(err(b)) > 0.02 {
+                    // Only a witness the current rows do not already carry:
+                    // the predicted overlap must exceed the pair's present
+                    // depth by the 0.02 mm prediction band (a rolling body
+                    // keeps its 5 um rest overlap: no extra row).
+                    let current = pair
+                        .manifolds
+                        .iter()
+                        .flat_map(|m| m.points.iter())
+                        .map(|p| -f64::from(p.dist))
+                        .fold(0., f64::max);
+                    let next = |i: usize| crate::spin_predict::predict(&poses[i], &geometry.center(i), &bodies[i], dt);
+                    if let Some(m) = crate::spin_predict::witness(
+                        shape_at(a), shape_at(b), geometry.annuli(a), geometry.annuli(b),
+                        &poses[a], &poses[b], &next(a), &next(b), current + 0.02,
+                    ) {
+                        pair.manifolds.push(m);
+                        spin_witnesses.push((a, b));
+                    }
+                }
+            }
             let _rows_span = np_::Span::new(np_::ROWS);
             let pair_first = contacts.len();
             let mut pair_prev: Vec<V> = Vec::new();
@@ -1930,6 +1964,7 @@ fn advance_scene(
             let mut turn = vec![V::zeros(); n];
             let mut rot = vec![UnitQuaternion::identity(); n];
             let mut total = vec![V::zeros(); contacts.len()];
+            let n_orig = contacts.len();
             for c in contacts.iter_mut() {
                 c.impulse /= k as f64;
             }
@@ -1986,6 +2021,74 @@ fn advance_scene(
                         0.
                     };
                 }
+                // S1 per substep (DIAG, opt-in LEGOPHYS_SPIN_PREDICT_SUBSTEP=1:
+                // no gain on rim_corner_6141, breaks cylinder_rolls_down_10deg
+                // whose slope is a dynamic env body): spin produced by this tick's earlier
+                // substeps (an impact) turns a curved leaf through the rest
+                // of the tick; add the predicted-deepest body point as one
+                // more row (spin_predict.rs). Rows appended here carry no
+                // warm start and are not written back.
+                if s > 0 && crate::spin_predict::enabled() && std::env::var_os("LEGOPHYS_SPIN_PREDICT_SUBSTEP").is_some() {
+                    let rest = (k - s) as f64 * h;
+                    let reach = |i: usize| {
+                        let sph = geometry.shape(i).compute_local_bounding_sphere();
+                        f64::from(sph.radius) + (sph.center.cast::<f64>() - geometry.center(i)).norm()
+                    };
+                    let mut pairs: Vec<[usize; 2]> = contacts[..n_orig].iter().map(|c| c.pair).collect();
+                    pairs.sort_unstable();
+                    pairs.dedup();
+                    for [a, b] in pairs {
+                        let err = |i: usize| if i == 0 { 0. } else { crate::spin_predict::spin_error(&bodies[i], reach(i), rest) };
+                        if err(a).max(err(b)) <= 0.02 {
+                            continue;
+                        }
+                        let now = |i: usize| {
+                            if i == 0 {
+                                return poses[0];
+                            }
+                            let com = poses[i] * geometry.center(i) + disp[i];
+                            let r = rot[i] * poses[i].rotation;
+                            Isometry3::from_parts((com.coords - r * geometry.center(i).coords).into(), r)
+                        };
+                        let (pa, pb) = (now(a), now(b));
+                        let next = |i: usize, p: &Isometry3<f64>| if i == 0 { *p } else { crate::spin_predict::predict(p, &geometry.center(i), &bodies[i], rest) };
+                        let current = contacts
+                            .iter()
+                            .zip(&gaps)
+                            .filter(|(c, _)| c.pair == [a, b])
+                            .map(|(c, g0)| {
+                                let moved = (disp[b] + (rot[b] * c.arms[1] - c.arms[1])) - (disp[a] + (rot[a] * c.arms[0] - c.arms[0]));
+                                -(g0 + c.normal.dot(&moved))
+                            })
+                            .fold(0., f64::max);
+                        let Some(m) = crate::spin_predict::witness(
+                            geometry.shape(a), geometry.shape(b), geometry.annuli(a), geometry.annuli(b),
+                            &pa, &pb, &next(a, &pa), &next(b, &pb), current + 0.02,
+                        ) else {
+                            continue;
+                        };
+                        // Re-express the witness at the tick-start poses: the
+                        // substep machinery advances every row from there.
+                        let q_b = m.points[0].local_p2.cast::<f64>();
+                        let p1_a = m.points[0].local_p1.cast::<f64>();
+                        let n = poses[a].rotation * m.local_n1.cast::<f64>();
+                        let pb_start = poses[b] * q_b;
+                        let g0 = n.dot(&(pb_start - poses[a] * p1_a));
+                        let point = pb_start - n * g0;
+                        let arms = [point - poses[a] * geometry.center(a), point - poses[b] * geometry.center(b)];
+                        let moved = (disp[b] + (rot[b] * arms[1] - arms[1])) - (disp[a] + (rot[a] * arms[0] - arms[0]));
+                        let gap = g0 + n.dot(&moved);
+                        gaps.push(g0);
+                        contacts.push(Contact {
+                            pair: [a, b],
+                            arms,
+                            normal: n,
+                            friction: geometry.friction(a).max(geometry.friction(b)),
+                            impulse: V::zeros(),
+                            bias: if gap > 0.005 { gap / h } else { 0. },
+                        });
+                    }
+                }
                 let mut rolling = rolling_base.clone();
                 if rolling.is_empty() {
                     solve(bodies, &mut contacts, per, 1e-6);
@@ -2036,6 +2139,11 @@ fn advance_scene(
                 point.coords, c.arms, c.normal, f64::from(manifold.points[pi].dist), false, c.impulse, V::zeros());
         }
         cache.get_mut(&key).unwrap().manifolds[mi].points[pi].data = c.impulse;
+    }
+    for key in spin_witnesses.drain(..) {
+        if let Some(pair) = cache.get_mut(&key) {
+            pair.manifolds.pop();
+        }
     }
     #[cfg(all(test, feature="python"))]
     if let Some((r,_))=robot.as_ref(){r.passive_stage(stage::Event::DriftBegin,Some(poses),bodies,&(dt,&corrections));}
