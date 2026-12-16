@@ -1543,7 +1543,11 @@ pub(crate) fn set_block_trigger(bodies: &[Body], contacts: &[Contact], gravity: 
         let pressed: Vec<bool> = (0..n).map(|i| {
             bodies[i].inverse_mass > 0. && ext.is_some_and(|e| e.get(i).is_some_and(|&x| x > weight(i)))
         }).collect();
-        let mut ratio = pressed.clone();
+        // A pressed body is coupled to arm rows the block cannot see; it acts
+        // as a heavy neighbour but is not itself blocked (LEGOPHYS_BLOCK_PRESSED=1
+        // restores blocking it).
+        let block_pressed = std::env::var_os("LEGOPHYS_BLOCK_PRESSED").is_some();
+        let mut ratio = if block_pressed { pressed.clone() } else { vec![false; n] };
         for c in contacts.iter() {
             let [a, b] = c.pair;
             let (ia, ib) = (bodies[a].inverse_mass, bodies[b].inverse_mass);
@@ -1552,7 +1556,7 @@ pub(crate) fn set_block_trigger(bodies: &[Body], contacts: &[Contact], gravity: 
                 if ia * kfac < ib || pressed[a] { ratio[b] = true; }
             }
         }
-        (0..n).map(|i| heavy[i] && ratio[i]).collect()
+        (0..n).map(|i| heavy[i] && ratio[i] && (block_pressed || !pressed[i])).collect()
     } else {
         heavy
     };
