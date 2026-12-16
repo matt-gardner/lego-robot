@@ -241,8 +241,15 @@ impl Pair {
             } else {
                 &[]
             };
+            // T1: the static-face producer uses the same swept prediction as
+            // every other pair. A fixed 0.02 mm band emitted no speculative
+            // row for a fast body, which then skipped the table in one step
+            // (or stopped inside it and exited through the bottom face).
+            // prediction == 0.02 for every body slower than the band, so the
+            // slow path is unchanged. Off: LEGOPHYS_TABLE_FIXED_PREDICTION=1.
+            let band = if table_fixed_prediction() || prediction <= 0.02 { 0.02 } else { f64::from(prediction) };
             if let Some(rows) = crate::static_manifold::generate_cached(
-                first, second, relative, 0.02, old, prepared,
+                first, second, relative, band, old, prepared,
             ) {
                 self.manifolds = rows;
                 self.workspace = None;
@@ -421,6 +428,23 @@ mod checks {
         }
         }
         }
+    }
+
+    #[test]
+    fn t1_static_table_rows_use_swept_prediction() {
+        // A brick 7 mm above the table moving 24 mm/step must get a speculative
+        // table row (0.6.11 used a fixed 0.02 mm band and tunnelled).
+        let table = SharedShape::cuboid(100., 100., 10.);
+        let part = SharedShape::compound(vec![(Isometry3::identity(), SharedShape::cuboid(4., 4., 1.6))]);
+        let pose = Isometry3::translation(0., 0., 10. + 1.6 + 7.);
+        let mut fast = Pair::default();
+        fast.update_with(&table, &part, &pose, &pose.cast(), true, None, 24., true, true);
+        assert!(fast.static_face_rows);
+        let gaps: Vec<f32> = fast.manifolds.iter().flat_map(|m| m.points.iter().map(|p| p.dist)).collect();
+        assert!(!gaps.is_empty() && gaps.iter().all(|g| (g - 7.).abs() < 1e-4), "{gaps:?}");
+        let mut slow = Pair::default();
+        slow.update_with(&table, &part, &pose, &pose.cast(), true, None, 0.02, true, true);
+        assert!(slow.manifolds.iter().all(|m| m.points.is_empty()));
     }
 
     #[test]
@@ -1345,6 +1369,11 @@ mod squeeze_tests {
 /// Solver substeps for catalog piles without a robot: default 4, Rapier 0.29's
 /// default `num_solver_iterations` (substep count). LEGOPHYS_SUBSTEPS=k
 /// overrides (1 = the 0.6.8 single-step path). Read once.
+fn table_fixed_prediction() -> bool {
+    static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *F.get_or_init(|| std::env::var_os("LEGOPHYS_TABLE_FIXED_PREDICTION").is_some_and(|v| v != "0"))
+}
+
 fn substep_count() -> usize {
     static K: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *K.get_or_init(|| {

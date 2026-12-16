@@ -1061,3 +1061,49 @@ def _():
     ok = vmax < 0.05 and disp < 0.5
     return result(ok, vmax, 0.05, "m/s max speed", displacement_mm=disp, max_spin=tr.spin(i),
                   max_overlap_mm=float(tr.O.max() * 1e3), frozen=len(frozen))
+
+
+# ---------------------------------------------------------------- stress-robust (adversarial)
+
+def _flat_drop(speed, seconds=0.5):
+    """1x1-footprint brick falling flat at `speed` m/s from 3 cm onto the table."""
+    sc = Scene()
+    sc.add(box("b", [0.004, 0.004, 0.0016]), [0, 0, 0.03])
+    w = sc.build()
+    w.set_velocities([[0, 0, -speed, 0, 0, 0]])
+    tr = Trace(w, int(seconds / DT), every=1)
+    rest = TABLE_Z + 0.0016
+    zend = float(tr.P[-1, 0, 2])
+    pen = float(tr.O.max()) * 1e3
+    err = abs(zend - rest) * 1e3
+    return result(err < 0.05 and pen < 1.0, err, 0.05, "mm end height error", z_end_m=zend,
+                  max_overlap_mm=pen)
+
+
+@scene("stress_table_tunnel_30ms", ["stress", "analytic"])
+def _():
+    """T1: 30 m/s (60 mm/step) flat drop must stop on the table (0.6.11 exits through it)."""
+    return _flat_drop(30.0)
+
+
+@scene("stress_table_tunnel_12ms", ["stress", "analytic"])
+def _():
+    """T1: 12 m/s, the lowest speed that tunnelled on 0.6.11 (24 mm/step > 20 mm slab)."""
+    return _flat_drop(12.0)
+
+
+def _pillars(ratio, seconds=3.0):
+    """Heavy 80x80x8 mm plate on five 4x4x3.2 mm ABS pillars; ratio = plate/pillar mass."""
+    pillar = box("p", [0.002, 0.002, 0.0016])
+    dens = ratio * (0.004 * 0.004 * 0.0032 * ABS_DENSITY_) / (0.08 * 0.08 * 0.008)
+    sc = Scene()
+    for x, y in [(-0.035, -0.035), (0.035, -0.035), (-0.035, 0.035), (0.035, 0.035), (0, 0)]:
+        sc.add(pillar, [x, y, TABLE_Z + 0.0016])
+    sc.add(box("heavy", [0.04, 0.04, 0.004], density=dens), [0, 0, TABLE_Z + 0.0072 + 1e-6])
+    return rest_check(sc, range(6), seconds=seconds)
+
+
+# list-v26 worst heavy/light pair: 648 Baseplate 16x32 (59.2 g) / 2705 pin (0.024 g) = 2492.
+for _r in (500, 1000, 2500):
+    scene(f"stress_mass_ratio_{_r}", ["stress", "report_only"])(lambda r=_r: _pillars(r))
+scene("stress_mass_ratio_5000", ["stress", "analytic"])(lambda: _pillars(5000))
