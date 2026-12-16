@@ -735,6 +735,41 @@ def _():
                   arm_depth_mm=depth, target=tgt, own_criterion_passed=ok)
 
 
+@scene("lost_brick_primitive_after100_drops", ["stress", "primitive", "ejection"])
+def _():
+    """LOST BRICK (A, probe simplified-friction lostbrick.py): World.primitive_3001() with the after-100 drop events
+    (as arm_pick_primitive_after100, no arm), stepped to tick 1400. Gate: max body speed over the run <= 1 m/s and no
+    engine error. rc3b 8786d78: brick 63 launches to 32 m/s at tick 1342; fixed in rc3 89ada16."""
+    import legophys
+    root = os.path.abspath(os.path.join(HERE, "..", "..", "..", "outputs", "solid_brick_v1", "after-100"))
+    w = legophys.World.primitive_3001()
+    step, vmax, at, who, smax = 0, 0.0, 0, 0, 0.0
+    def track():
+        nonlocal vmax, at, who, smax
+        V = np.asarray(w.velocities())
+        if len(V):
+            s = np.linalg.norm(V[:, :2], axis=1)        # horizontal: free fall of the drops reaches ~1.1 m/s vertical
+            smax = max(smax, float(np.linalg.norm(V[:, :3], axis=1).max()))
+            if s.max() > vmax:
+                vmax, at, who = float(s.max()), step, int(s.argmax()) + 1
+    try:
+        for ev in json.load(open(os.path.join(root, "drops.json")))["events"]:
+            target = min(round(500 * ev["simulation_time_s"]), 1400)
+            while step < target:
+                w.step(1); step += 1; track()
+            if step >= 1400:
+                break
+            w.add_event(json.dumps(ev["placements"]))
+        while step < 1400:
+            w.step(1); step += 1; track()
+    except Exception as e:
+        return result(False, float("inf"), 1.0, "m/s max horizontal body speed to tick 1400 (and no engine error)",
+                      error=repr(e)[:200], tick=step)
+    return result(vmax <= 1.0 and smax <= 3.0, vmax, 1.0,
+                  "m/s max horizontal body speed to tick 1400 (and |v| <= 3 m/s, no engine error)",
+                  at_tick=at, body=who, max_speed_m_s=smax)
+
+
 # ---------------------------------------------------------------- arm identity
 
 ARM_FIXTURE = f"{OUT}/physics-reference-suite-v1/arm-catalog-append-001/fixture"
