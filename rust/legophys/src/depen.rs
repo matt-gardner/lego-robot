@@ -7,10 +7,9 @@
 //! down by the next. The opposing rows' targets cancel (60235p01 in 3456: rows
 //! along -z and +z, accumulated push 20 mm, achieved 0, overlap held 8 mm for
 //! 400 ticks). A pair has one rigid relative translation, so it has one
-//! separating direction: the one with the smallest exit distance of the whole
-//! compound pair, measured exactly by casting B back toward A from outside
-//! along that direction.
-use rapier3d::parry::query::{self, ShapeCastOptions};
+//! separating direction: the candidate (row normals + 26 lattice directions)
+//! with the smallest translation after which the annulus-aware cold query
+//! reports no overlap (bracketed by a box-slab bound, then bisected).
 use rapier3d::parry::shape::Shape;
 use rapier3d::na::{Isometry3, Vector3};
 
@@ -21,31 +20,24 @@ pub fn enabled() -> bool {
     *ON.get_or_init(|| std::env::var_os("LEGOPHYS_NO_DEEP_DEPEN").is_none())
 }
 
-/// Translation of B along `d` (unit, in A's frame) that leaves the pair
-/// touching, or None when it cannot be measured.
+/// Translation of B along `d` (unit, in A's frame) after which the two
+/// bounding boxes are separated by a plane normal to d: a guaranteed-clear
+/// upper bound on the exit distance (a compound-compound shape cast costs
+/// ~10 ms on a fused environment; this is O(1)).
 pub fn exit_distance(a: &dyn Shape, b: &dyn Shape, rel: &Isometry3<f32>, d: &Vector3<f32>) -> Option<f64> {
-    let ra = a.compute_local_bounding_sphere();
-    let rb = b.compute_bounding_sphere(rel);
-    let far = (ra.center.coords - rb.center.coords).norm() + ra.radius + rb.radius + 1.;
-    let start = Isometry3::from_parts((rel.translation.vector + d * far).into(), rel.rotation);
-    let hit = query::cast_shapes(
-        &Isometry3::identity(),
-        &Vector3::zeros(),
-        a,
-        &start,
-        &-d,
-        b,
-        ShapeCastOptions { max_time_of_impact: far, target_distance: 0., stop_at_penetration: true, compute_impact_geometry_on_penetration: false },
-    )
-    .ok()?;
-    match hit {
-        // Started outside, so contact comes later than 0.
-        Some(h) if h.time_of_impact > 0. => Some(f64::from(far - h.time_of_impact)),
-        Some(_) => None,
-        None => Some(0.),
-    }
+    let ba = a.compute_local_aabb();
+    let bb = b.compute_aabb(rel);
+    let support = |lo: &Vector3<f32>, hi: &Vector3<f32>, d: &Vector3<f32>| -> f32 {
+        (0..3).map(|k| if d[k] >= 0. { hi[k] * d[k] } else { lo[k] * d[k] }).sum()
+    };
+    let top_a = support(&ba.mins.coords, &ba.maxs.coords, d);
+    let bottom_b = -support(&bb.mins.coords, &bb.maxs.coords, &-d);
+    let t = f64::from(top_a - bottom_b);
+    t.is_finite().then_some(t.max(0.))
 }
 
+#[allow(dead_code)]
+fn _removed() {}
 /// Smallest exit over the candidate directions (A frame): (distance, dir).
 /// `depth(t, d)` is the pair's true (annulus-aware) deepest overlap after
 /// translating B by t along d; the convex-hull cast only bounds the search,
@@ -77,26 +69,42 @@ pub fn minimum_translation(
             }
         }
     }
-    let mut best: Option<(f64, Vector3<f32>)> = None;
+    // Phase 1: per direction, coarse march (<= 5 cold probes) to bracket the
+    // first clear translation. The hull cast's exit is clear without a probe
+    // (annulus-aware overlap never exceeds the solid-hull one).
+    let mut brackets: Vec<(f64, f64, Vector3<f32>)> = Vec::new();
+    let mut best_hi = f64::INFINITY;
     for d in candidates {
         let Some(bound) = exit_distance(a, b, rel, &d) else { continue };
-        let limit = best.map_or(bound, |(bt, _)| bound.min(bt));
-        // March to the first clear translation, then bisect it.
-        let step = 0.25;
+        let limit = bound.min(best_hi);
+        let step = (limit / 5.).max(0.25);
         let mut lo = 0.;
         let mut hi = None;
         let mut t = step;
         while t < limit + step {
-            let s = t.min(bound);
-            if depth(s, &d) <= 0.005 {
-                hi = Some(s);
+            if t >= bound {
+                hi = Some(bound);
                 break;
             }
-            lo = s;
+            if depth(t, &d) <= 0.005 {
+                hi = Some(t);
+                break;
+            }
+            lo = t;
             t += step;
         }
-        let Some(mut hi) = hi else { continue };
-        for _ in 0..8 {
+        let Some(hi) = hi else { continue };
+        best_hi = best_hi.min(hi);
+        brackets.push((lo, hi, d));
+    }
+    // Phase 2: bisect only brackets that can still beat the best.
+    brackets.sort_by(|x, y| x.1.total_cmp(&y.1));
+    let mut best: Option<(f64, Vector3<f32>)> = None;
+    for (mut lo, mut hi, d) in brackets {
+        if best.is_some_and(|(bt, _)| lo >= bt) {
+            continue;
+        }
+        for _ in 0..10 {
             let mid = 0.5 * (lo + hi);
             if depth(mid, &d) <= 0.005 { hi = mid } else { lo = mid }
         }
@@ -107,16 +115,20 @@ pub fn minimum_translation(
     best
 }
 
-/// True when the pair's penetrating witness normals oppose each other and
-/// at least one is deeper than a single projection can remove.
+/// True when two penetrating witnesses of the pair oppose each other and
+/// both are deeper than a single projection can remove (0.5 mm clamp): the
+/// per-witness pushes then cancel. One deep row against shallow opposing
+/// rows (a part pressed into one wall of a slot, s14) is left per-witness:
+/// the shallow side still lets the deep side's push act.
 pub fn interlocked(rows: &[(Vector3<f64>, f64)]) -> bool {
-    rows.iter().any(|&(_, depth)| depth > 0.5)
-        && rows.iter().enumerate().any(|(i, (n, _))| rows[i + 1..].iter().any(|(m, _)| n.dot(m) < 0.))
+    let deep: Vec<_> = rows.iter().filter(|r| r.1 > 0.5).collect();
+    deep.iter().enumerate().any(|(i, (n, _))| deep[i + 1..].iter().any(|(m, _)| n.dot(m) < 0.))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rapier3d::parry::query;
     use rapier3d::parry::shape::{Compound, Cuboid, SharedShape};
 
     #[test]
@@ -144,7 +156,9 @@ mod tests {
         let at = |s: f32| Isometry3::translation(d.x * s, d.y * s, d.z * s);
         let hit = |s: f32| query::intersection_test(&Isometry3::identity(), plate.as_ref(), &at(s), bar.as_ref()).unwrap();
         assert!(hit(t as f32 - 0.01) && !hit(t as f32 + 0.01));
-        assert!(interlocked(&[(Vector3::z(), 1.6), (-Vector3::z(), 0.4)]));
+        assert!(interlocked(&[(Vector3::z(), 1.6), (-Vector3::z(), 0.9)]));
+        // A slot: one deep wall row against shallow opposing rows stays per-witness.
+        assert!(!interlocked(&[(Vector3::z(), 1.6), (-Vector3::z(), 0.4)]));
         // Press-fit squeeze: opposing but shallow rows stay per-witness.
         assert!(!interlocked(&[(Vector3::x(), 0.05), (-Vector3::x(), 0.05)]));
         assert!(!interlocked(&[(Vector3::z(), 2.), (Vector3::z(), 1.)]));

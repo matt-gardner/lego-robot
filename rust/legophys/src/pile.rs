@@ -1702,8 +1702,11 @@ fn advance_scene(
                         .map(|(c, g)| (c.normal, -g))
                         .collect();
                     if crate::depen::interlocked(&deep) {
+                        let d1_clock = Instant::now();
                         let inv = poses[a].rotation.inverse();
-                        let normals: Vec<_> = deep.iter().map(|(n, _)| (inv * n).cast::<f32>()).collect();
+                        let mut by_depth = deep.clone();
+                        by_depth.sort_by(|x, y| y.1.total_cmp(&x.1));
+                        let normals: Vec<_> = by_depth.iter().take(6).map(|(n, _)| (inv * n).cast::<f32>()).collect();
                         let rel = transforms[a].inv_mul(&transforms[b]);
                         let rel64 = poses[a].inv_mul(&poses[b]);
                         let depth = |t: f64, d: &rapier3d::na::Vector3<f32>| {
@@ -1715,7 +1718,7 @@ fn advance_scene(
                         if let Some((exit, d)) = crate::depen::minimum_translation(shape_at(a).as_ref(), shape_at(b).as_ref(), &rel, &normals, depth) {
                             let target = (exit - 0.005).clamp(0., 0.5) * 0.3;
                             if std::env::var_os("LEGOPHYS_DIAG_PROJ").is_some() {
-                                eprintln!("D1 {a}/{b} rows {} exit {exit:.3} d {:?} deep {:?} im {} {}", deep.len(), (poses[a].rotation * d.cast::<f64>()).as_slice(), deep.iter().map(|(n, g)| (format!("{:.2?}", n.as_slice()), (g * 1e3).round() / 1e3)).collect::<Vec<_>>(), bodies[a].inverse_mass, bodies[b].inverse_mass);
+                                eprintln!("D1 {a}/{b} rows {} exit {exit:.3} ms {:.2} d {:?} deep {:?} im {} {}", deep.len(), d1_clock.elapsed().as_secs_f64() * 1e3, (poses[a].rotation * d.cast::<f64>()).as_slice(), deep.iter().map(|(n, g)| (format!("{:.2?}", n.as_slice()), (g * 1e3).round() / 1e3)).collect::<Vec<_>>(), bodies[a].inverse_mass, bodies[b].inverse_mass);
                             }
                             projections.truncate(proj_first);
                             if target > 0. {
