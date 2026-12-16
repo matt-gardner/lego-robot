@@ -1444,6 +1444,42 @@ def _():
                   per_case=rows, rapier_coulomb_worst=0.12)
 
 
+def _u151_sunk(pile):
+    st = load_state(os.path.join(HERE, "states", "v12b700_end_seed_00731.json"))
+    bodies = st["bodies"] if pile else [st["bodies"][4]]
+    sc = Scene()
+    for b in bodies:
+        p = b["pose_xyz_wxyz"]
+        sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
+    w = sc.build()
+    if pile and hasattr(w, "set_velocities"):
+        w.set_velocities([b["vel"] for b in bodies])
+    i = 5 if pile else 1
+    ov = []
+    for _k in range(100):
+        w.step(1)
+        ov.append(max([-g for a, c, g in w.current_contacts() if a == 0 and c == i] + [0.0]) * 1e3)
+    return ov
+
+
+@scene("u151_sunk_in_table_solo", ["overlap", "depenetrate", "tube"])
+def _():
+    """Production batch_700 s731: thin belt u151 lying flat, sunk ~1.2 mm into the table (annular_tube vs table,
+    native-annular-finite-search), alone, cold. Gate: u151-table overlap at tick 50 <= 0.1 mm.
+    0.6.9 and 0.6.10 4b480c1: 0.37 mm at tick 50 (0.005 by tick 100, slow push-out); A ring-owns 1628ec4: 0.005."""
+    ov = _u151_sunk(False)
+    return result(ov[49] <= 0.1, ov[49], 0.1, "mm u151-table overlap at tick 50", tick1_mm=ov[0], tick100_mm=ov[-1])
+
+
+@scene("u151_sunk_in_table_pile", ["overlap", "depenetrate", "tube", "slow"])
+def _():
+    """Same s731 end state, whole pile (cold, poses + velocities): neighbours hold u151 down and it stays 1.22 mm
+    in the table on 0.6.9 and 4b480c1 for 500 ticks (the production overlap rejection). A ring-owns 1628ec4:
+    0.005 mm by tick 50. Gate: overlap at tick 100 <= 0.1 mm."""
+    ov = _u151_sunk(True)
+    return result(ov[-1] <= 0.1, ov[-1], 0.1, "mm u151-table overlap at tick 100 (whole pile)", tick50_mm=ov[49])
+
+
 @scene("s401_mid_cut_24299p01", ["solver", "extracted", "rapier", "triage"])
 def _():
     """Root-cause triage SOLVER case, minimal: v11 s401 at tick 12000 (0.6.7 snapshot, exported portable with
