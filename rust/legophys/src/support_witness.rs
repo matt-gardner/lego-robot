@@ -16,6 +16,11 @@ use rapier3d::parry::shape::{PackedFeatureId, SharedShape};
 
 const MAX_EXTRA: usize = 12;
 
+/// DIAG: 1 - cos(tilt) below which a cap counts as flat (LEGOPHYS_DIAG_RIM_FLAT, default 1e-5 ~ 0.26 deg).
+fn flat_cos() -> f32 {
+    std::env::var("LEGOPHYS_DIAG_RIM_FLAT").ok().and_then(|s| s.parse().ok()).unwrap_or(1e-5)
+}
+
 fn vertices(shape: &SharedShape) -> Vec<Point3<f32>> {
     if let Some(c) = shape.as_cuboid() {
         let h = c.half_extents;
@@ -65,6 +70,12 @@ pub(crate) fn support<D: Copy + Default>(
             // (side rows broke rolling and pile_s49/s210/s19).
             let d = dir.try_normalize(1e-6).unwrap_or_default();
             if d.y.abs() < std::f32::consts::FRAC_1_SQRT_2 {
+                return Vec::new();
+            }
+            // A cap flat on the face has no unique deepest rim point; parry's
+            // cap polygon already spans it (extra rows broke the seated
+            // pressfit pair on the 35 deg slope).
+            if 1. - d.y.abs() < flat_cos() {
                 return Vec::new();
             }
             // Support point plus the facing cap rim sampled every 15 deg: as
@@ -133,6 +144,9 @@ pub(crate) fn support<D: Copy + Default>(
         for (gap, q1, q2) in found {
             if m.points.iter().any(|p| (p.local_p1 - q1).norm_squared() < dedup) {
                 continue;
+            }
+            if cyl_pair && std::env::var_os("LEGOPHYS_DIAG_RIM_LOG").is_some() {
+                eprintln!("RIM sub ({},{}) n1 {:?} gap_um {:.2} d_ref_um {:.2} q1 {:?} existing {}", m.subshape1, m.subshape2, n1.as_slice(), gap * 1e3, d_ref * 1e3, q1.coords.as_slice(), m.points.len());
             }
             let mut c = TrackedContact::new(q1, q2, PackedFeatureId::UNKNOWN, PackedFeatureId::UNKNOWN, gap);
             c.data = D::default();
