@@ -51,6 +51,12 @@ fn face(shape: &dyn Shape, dir: &Vector3<f32>) -> Option<(Vec<Point3<f32>>, Vect
     } else {
         return None;
     }
+    if feat.num_vertices == 2 && shape.as_cylinder().is_some() {
+        // Cylinder side: parry's support segment (a true generator line of
+        // the wall). Only usable as the incident feature against a full hull
+        // face (edge-face case); its "normal" is the query direction.
+        return Some((feat.vertices[..2].to_vec(), *dir, false));
+    }
     if feat.num_vertices < 3 {
         return None;
     }
@@ -180,8 +186,29 @@ pub(crate) fn refine(
         // within the prediction distance (the touching edge) are kept.
         // LEGOPHYS_NO_EDGE_FACE_CLIP disables the edge-face case.
         let parallel = fn1.dot(&n1) >= 0.95 && fn2.dot(&-n1) >= 0.95 && fn1.dot(&-fn2) >= 0.9994;
-        let edge_ref = if parallel || std::env::var_os("LEGOPHYS_NO_EDGE_FACE_CLIP").is_some() {
-            None
+        let (seg1, seg2) = (f1.len() == 2, f2.len() == 2);
+        // A cylinder lying on its wall touches along a generator segment
+        // (s745: 30374 bar on 3865's hull face). parry clips that segment
+        // against the 4-vertex sliver and keeps one endpoint; the bar
+        // teeters end to end and sinks 1.6 mm. The segment is always the
+        // incident feature and the full hull face the reference.
+        let (parallel, edge_ref) = if seg1 && seg2 {
+            continue;
+        } else if seg2 {
+            if !(big1 && fn1.dot(&n1) >= 0.9994) || std::env::var_os("LEGOPHYS_NO_EDGE_FACE_CLIP").is_some() {
+                continue;
+            }
+            (false, Some(true))
+        } else if seg1 {
+            if !(big2 && fn2.dot(&-n1) >= 0.9994) || std::env::var_os("LEGOPHYS_NO_EDGE_FACE_CLIP").is_some() {
+                continue;
+            }
+            (false, Some(false))
+        } else {
+            (parallel, None)
+        };
+        let edge_ref = if edge_ref.is_some() || parallel || std::env::var_os("LEGOPHYS_NO_EDGE_FACE_CLIP").is_some() {
+            edge_ref
         } else if big1 && fn1.dot(&n1) >= 0.9994 {
             Some(true)
         } else if big2 && fn2.dot(&-n1) >= 0.9994 {
@@ -196,7 +223,15 @@ pub(crate) fn refine(
         // hull face in the edge-face case).
         let ref1 = edge_ref.unwrap_or(fn1.dot(&n1) >= fn2.dot(&-n1));
         let (rf, rn, inc) = if ref1 { (&f1, fn1, &f2) } else { (&f2, fn2, &f1) };
-        let clipped = clip(inc.clone(), rf, &rn);
+        let mut clipped = clip(inc.clone(), rf, &rn);
+        // A clipped 2-point (segment) polygon repeats its endpoints.
+        let mut uniq: Vec<Point3<f32>> = Vec::with_capacity(clipped.len());
+        for p in clipped.drain(..) {
+            if !uniq.iter().any(|u| (u - p).norm_squared() < 1e-8) {
+                uniq.push(p);
+            }
+        }
+        let clipped = uniq;
         // Signed distance of each incident point from the reference plane.
         let pts: Vec<(Point3<f32>, f32)> =
             clipped.into_iter().map(|p| (p, (p - rf[0]).dot(&rn))).filter(|(_, d)| *d <= prediction).collect();
@@ -321,6 +356,37 @@ mod tests {
             assert!((c.dist + 0.05).abs() < 1e-3, "depth {}", c.dist);
             let r = ((c.local_p1.x - 12.).powi(2) + (c.local_p1.y + 7.).powi(2)).sqrt();
             assert!((r - 5.33).abs() < 1e-3, "witness off the rim: r {r}");
+        }
+    }
+
+    /// s745: a 32 mm bar (cylinder r 1.6) lying on its wall 0.05 deep on a
+    /// 12-gon hull face. parry keeps one endpoint of the wall line; the full
+    /// face must support the line at both ends.
+    #[test]
+    fn many_vertex_hull_face_supports_lying_cylinder_at_both_ends() {
+        let mut pts = Vec::new();
+        for z in [-1f32, 1.] {
+            for i in 0..12 {
+                let a = i as f32 / 12. * std::f32::consts::TAU;
+                pts.push(Point3::new(30. * a.cos(), 30. * a.sin(), z));
+            }
+        }
+        let hull = SharedShape::convex_hull(&pts).unwrap();
+        let bar = SharedShape::cylinder(16., 1.6);
+        // parry cylinder axis Y; lay it along X.
+        let rot = rapier3d::na::UnitQuaternion::from_axis_angle(&Vector3::z_axis(), std::f32::consts::FRAC_PI_2);
+        let rel = Isometry3::from_parts(rapier3d::na::Translation3::new(3., 5., 1. + 1.6 - 0.05), rot);
+        let mut manifolds: Vec<ContactManifold<(), V>> = Vec::new();
+        DefaultQueryDispatcher.contact_manifolds(&rel, hull.as_ref(), bar.as_ref(), 0.02, &mut manifolds, &mut None).unwrap();
+        let before: usize = manifolds.iter().map(|m| m.points.len()).sum();
+        refine(hull.as_ref(), bar.as_ref(), &rel, 0.02, &mut manifolds, &[]);
+        let p: Vec<_> = manifolds.iter().flat_map(|m| m.points.iter()).collect();
+        assert!(p.len() >= 2, "rows {} (parry {before})", p.len());
+        let xs: Vec<f32> = p.iter().map(|c| c.local_p1.x).collect();
+        let span = xs.iter().cloned().fold(f32::MIN, f32::max) - xs.iter().cloned().fold(f32::MAX, f32::min);
+        assert!(span > 31., "support span {span} (bar is 32 long)");
+        for c in &p {
+            assert!((c.dist + 0.05).abs() < 1e-3, "depth {}", c.dist);
         }
     }
 
