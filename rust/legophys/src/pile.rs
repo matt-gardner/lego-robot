@@ -1589,7 +1589,7 @@ fn advance_scene(
         gaps = order.iter().map(|&i| gaps[i]).collect();
     }
     let mut turns = vec![V::zeros(); poses.len()];
-    if !projections.is_empty() {
+    if !projections.is_empty() && std::env::var_os("LEGOPHYS_DIAG_NO_PROJ").is_none() {
         let coms: Vec<_> = (0..poses.len()).map(|i| poses[i] * geometry.center(i)).collect();
         let rows: Vec<_> = projections
             .iter()
