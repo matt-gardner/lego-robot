@@ -15,27 +15,265 @@ pub(crate) const NOMINAL_M: f64 = 1.0e-5;
 #[derive(Clone)]
 pub(crate) struct Row {
     pair: [usize; 2],
+    /// Contact patch (leaf-pair manifold index within the body pair) in live
+    /// mode; 0 (one row per body pair, 0.6.5) otherwise.
+    patch: u32,
     normal: V,
     bound: f64,
     impulse: V,
+    /// Rolling-resistance length mu_r of the pair (live bound = mu * load).
+    mu: f64,
+}
+
+/// Live rolling bound (default): the bound tracks the pair's CURRENT normal
+/// impulse, refreshed after every solver sweep (as the Coulomb cones track
+/// lambda_n), and every contacting pair keeps its row even with zero warm
+/// load (cold/new rows: s974 u8101 had rolling resistance on 13/300 ticks).
+/// LEGOPHYS_ROLLING_LIVE_BOUND=1 opts in to the live bound; the default is
+/// the 0.6.5 warm-load bound (live regressed s203_wedge and
+/// static_catalog_part_matches_heavy_body; see rc-0614 notes).
+pub(crate) fn live() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var_os("LEGOPHYS_ROLLING_LIVE_BOUND").is_some_and(|v| v == "1"))
+}
+
+type Key = ([usize; 2], u32);
+
+thread_local! {
+    /// Per-row summed normal impulse after the latest sweep (indexed like the
+    /// rows from `rows()`), published by solve_with while ACTIVE is set.
+    static LOADV: std::cell::RefCell<Vec<f64>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Contact index -> rolling row index (u32::MAX: none), set by rows().
+    static ROW_OF: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+    static NROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Patch id per contact row, in contact order (set by the pile step).
+    static PATCHES: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// (contact, rolling row) of touching rows, built once per solve in begin().
+    static PUBLIST: std::cell::RefCell<Vec<(u32, u32)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// B's exact same-plane rule (LEGOPHYS_ROLLING_PLANE_MERGE=1): patches of
+/// one body pair share a row iff, against the group's seed (seeds in order of
+/// descending load): both touching; |n1.(p2-p1)| <= slop and |n2.(p1-p2)| <=
+/// slop; 1 - n1.n2 <= (slop/L)^2 / 2 with L = max(tangential separation,
+/// e1, e2, 1e-3). p = load-weighted centroid (geometric if unloaded) of the
+/// patch's contact points (arms from body A's centre: common origin per
+/// pair); e = max point distance from p. Returns (rows, patch row -> row).
+fn merge_planes(contacts: &[Contact], rows: &[Row], row_of: &[u32]) -> (Vec<Row>, Vec<u32>) {
+    const SLOP: f64 = 0.005;
+    let np = rows.len();
+    let mut load = vec![0f64; np];
+    let mut wsum = vec![V::zeros(); np];
+    let mut gsum = vec![V::zeros(); np];
+    let mut cnt = vec![0usize; np];
+    let mut touching = vec![true; np];
+    for (i, c) in contacts.iter().enumerate() {
+        let k = row_of[i] as usize;
+        let l = c.normal.dot(&c.impulse).max(0.);
+        load[k] += l;
+        wsum[k] += c.arms[0] * l;
+        gsum[k] += c.arms[0];
+        cnt[k] += 1;
+        if c.bias > 0. {
+            touching[k] = false;
+        }
+    }
+    let p: Vec<V> = (0..np).map(|k| if load[k] > 0. { wsum[k] / load[k] } else { gsum[k] / cnt[k].max(1) as f64 }).collect();
+    let mut ext = vec![0f64; np];
+    for (i, c) in contacts.iter().enumerate() {
+        let k = row_of[i] as usize;
+        ext[k] = ext[k].max((c.arms[0] - p[k]).norm());
+    }
+    let ok = |s: usize, k: usize| -> bool {
+        if !(touching[s] && touching[k]) {
+            return false;
+        }
+        let (n1, n2) = (rows[s].normal, rows[k].normal);
+        let dp = p[k] - p[s];
+        if n1.dot(&dp).abs() > SLOP || n2.dot(&-dp).abs() > SLOP {
+            return false;
+        }
+        let nb = (n1 + n2).normalize();
+        let d = (dp - nb * nb.dot(&dp)).norm();
+        let l = d.max(ext[s]).max(ext[k]).max(1e-3);
+        1. - n1.dot(&n2) <= 0.5 * (SLOP / l) * (SLOP / l)
+    };
+    let mut by_pair: std::collections::BTreeMap<[usize; 2], Vec<usize>> = Default::default();
+    for k in 0..np {
+        by_pair.entry(rows[k].pair).or_default().push(k);
+    }
+    let mut map = vec![u32::MAX; np];
+    let mut out: Vec<Row> = Vec::new();
+    // Deterministic: pairs in key order, patches by descending load (ties by index).
+    let mut group_of = vec![usize::MAX; np];
+    for (_, mut ks) in by_pair {
+        ks.sort_by(|&x, &y| load[y].total_cmp(&load[x]).then(x.cmp(&y)));
+        let mut seeds: Vec<usize> = Vec::new();
+        for &k in &ks {
+            if let Some(&s) = seeds.iter().find(|&&s| ok(s, k)) {
+                group_of[k] = group_of[s];
+            } else {
+                seeds.push(k);
+                group_of[k] = out.len();
+                let mut r = rows[k].clone();
+                r.bound = 0.;
+                out.push(r);
+            }
+        }
+    }
+    // Bounds summed in contact order (as the live publish does).
+    for k in 0..np {
+        map[k] = group_of[k] as u32;
+    }
+    for (i, c) in contacts.iter().enumerate() {
+        let g = map[row_of[i] as usize] as usize;
+        out[g].bound += c.normal.dot(&c.impulse).max(0.) * out[g].mu;
+    }
+    (out, map)
+}
+
+fn plane_merge() -> bool {
+    crate::env_flag!("LEGOPHYS_ROLLING_PLANE_MERGE")
+}
+fn diag_bound() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var_os("LEGOPHYS_DIAG_ROLL_BOUND").is_some())
+}
+
+/// Patch ids (manifold index within the body pair) for the step's contact
+/// rows, in contact order: rows are per contact PATCH, not per body pair (a
+/// table and a static rim wall are both body 0; a brick can sit on a stud top
+/// and touch a tube side of the same neighbour). Rows beyond the list
+/// (substep-added speculative rows) get patch u32::MAX.
+pub(crate) fn set_patches(ids: impl Iterator<Item = u32>) {
+    PATCHES.with(|p| {
+        let mut p = p.borrow_mut();
+        p.clear();
+        p.extend(ids);
+    });
+}
+
+fn patch_of(i: usize) -> u32 {
+    if !live() {
+        return 0;
+    }
+    PATCHES.with(|p| p.borrow().get(i).copied().unwrap_or(u32::MAX))
+}
+
+/// Called by solve_with after each sweep; a no-op unless a live rolling solve
+/// is running.
+pub(crate) fn publish_loads(contacts: &[Contact], _b: &[Body]) {
+    if !ACTIVE.with(|a| a.get()) {
+        return;
+    }
+    // Exact fast form: (contact, row) pairs of touching rows are fixed for the
+    // solve (bias and the row map do not change inside solve_with), so they
+    // are listed once in begin(); sums run in the same contact order.
+    LOADV.with(|l| {
+        let mut l = l.borrow_mut();
+        let n = NROWS.with(|n| n.get());
+        if l.len() != n {
+            l.clear();
+            l.resize(n, 0.);
+        } else {
+            l.iter_mut().for_each(|x| *x = 0.);
+        }
+        PUBLIST.with(|pl| {
+            for &(i, k) in pl.borrow().iter() {
+                let c = &contacts[i as usize];
+                l[k as usize] += c.normal.dot(&c.impulse).max(0.);
+            }
+        });
+    });
+}
+fn build_publist(contacts: &[Contact]) {
+    PUBLIST.with(|pl| {
+        let mut pl = pl.borrow_mut();
+        pl.clear();
+        ROW_OF.with(|ro| {
+            let ro = ro.borrow();
+            let n = NROWS.with(|n| n.get());
+            for (i, c) in contacts.iter().enumerate() {
+                // Touching rows only: a speculative row (bias = gap/h > 0) is
+                // not yet in contact and carries no rolling resistance.
+                if c.bias > 0. {
+                    continue;
+                }
+                if let Some(&k) = ro.get(i) {
+                    if (k as usize) < n {
+                        pl.push((i as u32, k));
+                    }
+                }
+            }
+        });
+    });
+}
+
+/// Bracket a solve_with call whose extra() is `sweep`: begin() publishes the
+/// warm (start-of-solve) loads for sweep 1, end() clears.
+pub(crate) fn begin(contacts: &[Contact], b: &[Body]) {
+    if live() {
+        ACTIVE.with(|a| a.set(true));
+        build_publist(contacts);
+        publish_loads(contacts, b);
+    }
+}
+pub(crate) fn end() {
+    ACTIVE.with(|a| a.set(false));
+    LOADV.with(|l| l.borrow_mut().clear());
 }
 
 /// One row per contacting pair, with mu(a, b) in scene units (mm).
 pub(crate) fn rows(contacts: &[Contact], mu: impl Fn(usize, usize) -> f64) -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
-    for c in contacts {
+    let mut index: std::collections::HashMap<Key, usize> = Default::default();
+    let mut row_of: Vec<u32> = Vec::with_capacity(contacts.len());
+    for (i, c) in contacts.iter().enumerate() {
         let load = c.normal.dot(&c.impulse).max(0.);
-        match rows.iter_mut().find(|r| r.pair == c.pair) {
-            Some(r) => r.bound += load * mu(c.pair[0], c.pair[1]),
-            None => rows.push(Row {
+        let m = mu(c.pair[0], c.pair[1]);
+        let patch = patch_of(i);
+        let k = *index.entry((c.pair, patch)).or_insert_with(|| {
+            rows.push(Row {
                 pair: c.pair,
+                patch,
                 normal: c.normal,
-                bound: load * mu(c.pair[0], c.pair[1]),
+                bound: 0.,
                 impulse: V::zeros(),
-            }),
+                mu: m,
+            });
+            rows.len() - 1
+        });
+        rows[k].bound += load * m;
+        row_of.push(k as u32);
+    }
+    if plane_merge() {
+        let (merged, map) = merge_planes(contacts, &rows, &row_of);
+        rows = merged;
+        for r in row_of.iter_mut() {
+            *r = map[*r as usize];
         }
     }
-    rows.retain(|r| r.bound > 0.);
+    let keep: Vec<bool> = if live() && std::env::var_os("LEGOPHYS_DIAG_ROLL_WARM_PAIRS").is_none() {
+        rows.iter().map(|r| r.mu > 0.).collect()
+    } else {
+        rows.iter().map(|r| r.bound > 0.).collect()
+    };
+    let mut remap = vec![u32::MAX; rows.len()];
+    let mut next = 0u32;
+    for (k, &kp) in keep.iter().enumerate() {
+        if kp {
+            remap[k] = next;
+            next += 1;
+        }
+    }
+    let mut k = 0;
+    rows.retain(|_| { let r = keep[k]; k += 1; r });
+    for r in row_of.iter_mut() {
+        *r = remap[*r as usize];
+    }
+    ROW_OF.with(|ro| *ro.borrow_mut() = row_of);
+    NROWS.with(|n| n.set(rows.len()));
     rows
 }
 
@@ -48,8 +286,29 @@ pub(crate) fn debug_rows(rows: &[Row], body: usize) {
 
 /// One projected sweep; returns the largest squared impulse update.
 pub(crate) fn sweep(rows: &mut [Row], b: &mut [Body]) -> f64 {
+    let live_on = live() && ACTIVE.with(|a| a.get());
+    if live_on {
+        // Borrow the published loads in place (no per-sweep copy).
+        LOADV.with(|l| sweep_with(rows, b, Some(&l.borrow())))
+    } else {
+        sweep_with(rows, b, None)
+    }
+}
+fn sweep_with(rows: &mut [Row], b: &mut [Body], loads: Option<&[f64]>) -> f64 {
     let mut residual = 0f64;
-    for r in rows.iter_mut() {
+    let mut active = 0u64;
+    let diag = diag_bound();
+    for (ri, r) in rows.iter_mut().enumerate() {
+        if let Some(loads) = loads {
+            r.bound = r.mu * loads.get(ri).copied().unwrap_or(0.);
+        }
+        if diag {
+            eprintln!("ROLLB {:?}/{} n {:.2?} bound {:.6e} imp {:.6e}", r.pair, r.patch, r.normal.as_slice(), r.bound, r.impulse.norm());
+        }
+        if r.bound == 0. && r.impulse == V::zeros() {
+            // Unloaded patch with no impulse: the projected update is zero.
+            continue;
+        }
         let [a, d] = r.pair;
         let n = r.normal;
         let w = b[d].spin - b[a].spin;
@@ -65,11 +324,20 @@ pub(crate) fn sweep(rows: &mut [Row], b: &mut [Body]) -> f64 {
         let trial = trial - n * n.dot(&trial);
         let next = if trial.norm() > r.bound { trial.normalize() * r.bound } else { trial };
         let delta = next - r.impulse;
-        b[d].spin += b[d].inverse_inertia * delta;
-        b[a].spin -= b[a].inverse_inertia * delta;
+        active += 1;
+        // A ±0 delta leaves every nonzero spin component unchanged (x + ±0 = x,
+        // I·(±0) = ±0): skip the apply when no component is zero (exact).
+        let nz = |s: &V| s.iter().all(|e| *e != 0.);
+        if !(delta == V::zeros() && nz(&b[d].spin)) {
+            b[d].spin += b[d].inverse_inertia * delta;
+        }
+        if !(delta == V::zeros() && nz(&b[a].spin)) {
+            b[a].spin -= b[a].inverse_inertia * delta;
+        }
         r.impulse = next;
         residual = residual.max(delta.norm_squared());
     }
+    crate::narrow_profile::roll_counts(rows.len() as u64, active);
     residual
 }
 
@@ -98,7 +366,8 @@ mod tests {
         let mut r = rows(&[contact(10.)], |_, _| 0.01);
         sweep(&mut r, &mut b);
         assert!((b[1].spin.y - 0.8).abs() < 1e-12);
-        // No load, no row.
-        assert!(rows(&[contact(0.)], |_, _| 0.01).is_empty());
+        // No load: no row with the 0.6.5 warm bound; a zero-bound row (no
+        // effect until the pair carries load) with the live bound.
+        assert_eq!(rows(&[contact(0.)], |_, _| 0.01).is_empty(), !live());
     }
 }

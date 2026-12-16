@@ -1062,6 +1062,9 @@ impl World {
         result.set_item("largest_island_rows", stats.largest_island_rows)?;
         result.set_item("row_updates", stats.row_updates)?;
         result.set_item("zero_delta_updates", stats.zero_delta_updates)?;
+        result.set_item("rows_computed", stats.rows_computed)?;
+        result.set_item("roll_rows", stats.roll_rows)?;
+        result.set_item("roll_active", stats.roll_active)?;
         result.set_item("zero_plus_hits", stats.zero_plus_hits)?;
         {
             let pr: Vec<(usize, usize, u64, u64, u64)> = crate::narrow_profile::PAIR_ROWS.with(|m| {

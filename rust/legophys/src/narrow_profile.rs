@@ -78,7 +78,23 @@ pub(crate) struct Stats {
     pub largest_island_rows: u64,
     pub row_updates: u64,
     pub zero_delta_updates: u64,
+    pub rows_computed: u64,
+    pub roll_rows: u64,
+    pub roll_active: u64,
     pub zero_plus_hits: u64,
+}
+pub(crate) fn roll_counts(rows: u64, active: u64) {
+    if enabled() {
+        STATS.with(|cell| { let mut c = cell.borrow_mut(); c.roll_rows += rows; c.roll_active += active; });
+    }
+}
+pub(crate) fn add_time(stage: usize, s: f64) {
+    if enabled() {
+        STATS.with(|cell| { let mut c = cell.borrow_mut(); c.seconds[stage] += s; c.calls[stage] += 1; });
+    }
+}
+pub(crate) fn computed_row() {
+    STATS.with(|cell| cell.borrow_mut().rows_computed += 1);
 }
 pub(crate) fn zero_plus_hit() {
     STATS.with(|cell| cell.borrow_mut().zero_plus_hits += 1);
