@@ -216,7 +216,15 @@ fn solve_with(
             let s2 = t2.dot(&slip2);
             let d2 = if inv[2] > 0. { -s2 / inv[2] } else { 0. };
             let tangent = (c.impulse - n * old) + *t1 * d1 + *t2 * d2;
-            let radius = if c.bias > 0. { 0. } else { c.friction * load };
+            // Friction is bounded by the row's own normal load for every row,
+            // speculative ones included (Rapier: the friction limit comes
+            // from the contact's normal impulse, which is zero for a
+            // speculative row until it actually stops a closing motion).
+            // 0.6.11: speculative rows previously got radius 0, so a
+            // corner-first impact (which starts speculative) took its whole
+            // first impulse frictionless on a tilted normal: 3245a corner
+            // onto a 3001 spun to 145 rad/s (drop_rebound, diag_b/energy_audit.py).
+            let radius = c.friction * load;
             let next = n * load
                 + if tangent.norm_squared() > radius * radius {
                     tangent.normalize() * radius
@@ -272,9 +280,16 @@ fn speculative_bias_only_stops_overshoot() {
         }];
         solve(&mut b, &mut c, 64, 1e-12);
         assert!((b[1].velocity.z - expected).abs() < 1e-9, "{incoming}: {}", b[1].velocity);
-        // No pull (non-negative load) and no friction before actual contact.
-        assert!(c[0].impulse.z >= 0.);
-        assert!(c[0].impulse.xy().norm() == 0.);
+        // No pull (non-negative load). Friction only with a normal load, and
+        // bounded by it (0.6.11: speculative rows carry Coulomb friction from
+        // their own load, as Rapier): none when the row stays inactive.
+        let load = c[0].impulse.z;
+        assert!(load >= 0.);
+        assert!(c[0].impulse.xy().norm() <= 0.5 * load + 1e-12, "{incoming}: {:?}", c[0].impulse);
+        if load == 0. {
+            assert!(c[0].impulse.xy().norm() == 0.);
+            assert!((b[1].velocity.x - 40.).abs() < 1e-12);
+        }
     }
 }
 
