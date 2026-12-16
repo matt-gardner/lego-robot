@@ -250,6 +250,111 @@ impl FactorOld {
     }
 }
 
+fn stage2_on() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var_os("LEGOPHYS_BLOCK_QP_STAGE2_OFF").is_none())
+}
+/// LEGOPHYS_BLOCK_QP_NNLS=dense|inc forces the stage-one NNLS variant.
+fn nnls_variant() -> u8 {
+    static S: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *S.get_or_init(|| match std::env::var("LEGOPHYS_BLOCK_QP_NNLS").ok().as_deref() {
+        Some("dense") => 1,
+        Some("inc") => 2,
+        _ => 0,
+    })
+}
+thread_local! {
+    static S2: std::cell::RefCell<(u64, u64, u64, f64, f64)> = const { std::cell::RefCell::new((0, 0, 0, 0., 0.)) };
+}
+/// Stage two (canonical multipliers): lambda = argmin |lambda - lambda_old|^2
+/// over lambda >= 0, lambda_i = 0 off the active set A of w*, with
+/// J_A^T lambda = J_A^T lambda* (same generalised impulse, hence same w*).
+/// Dual: lambda = max(0, lambda_old + G mu), G = J_A (|A| x 6k); semismooth
+/// Newton on mu (6k unknowns) with backtracking; capped, falls back to lambda*.
+fn canonical(jrow: &DMatrix<f64>, kfull: &DMatrix<f64>, h: &DVector<f64>, lam_star: &DVector<f64>, lam_old: &DVector<f64>) -> DVector<f64> {
+    let n = lam_star.len();
+    let dim = jrow.ncols();
+    let w = kfull * (jrow.transpose() * lam_star);
+    let slack = jrow * &w - h; // J w + u_free >= 0
+    let scale = slack.amax().max(h.amax()).max(1e-12);
+    let act: Vec<usize> = (0..n).filter(|&i| slack[i] <= 1e-9 * scale || lam_star[i] > 0.).collect();
+    let g = DMatrix::<f64>::from_fn(act.len(), dim, |r, c| jrow[(act[r], c)]);
+    let la = DVector::<f64>::from_fn(act.len(), |r, _| lam_star[act[r]]);
+    let l0 = DVector::<f64>::from_fn(act.len(), |r, _| lam_old[act[r]].max(0.));
+    let c = g.transpose() * &la;
+    let cn = c.norm().max(1e-300);
+    let resid = |mu: &DVector<f64>| -> (DVector<f64>, DVector<f64>) {
+        let lam = (&l0 + &g * mu).map(|x| x.max(0.));
+        let f = g.transpose() * &lam - &c;
+        (lam, f)
+    };
+    let mut mu = DVector::<f64>::zeros(dim);
+    let (mut lam, mut f) = resid(&mu);
+    let mut ok = false;
+    let mut it = 0;
+    while it < 100 {
+        it += 1;
+        if f.norm() <= 1e-8 * cn {
+            ok = true;
+            break;
+        }
+        let mut jac = DMatrix::<f64>::zeros(dim, dim);
+        for (r, x) in lam.iter().enumerate() {
+            if *x > 0. {
+                let row = g.row(r);
+                jac += row.transpose() * row;
+            }
+        }
+        let Ok(step) = jac.svd(true, true).solve(&(-&f), 1e-12) else { break };
+        let phi = |l: &DVector<f64>, m_: &DVector<f64>| 0.5 * l.norm_squared() - c.dot(m_);
+        let (p0, mut t) = (phi(&lam, &mu), 1.);
+        let slope = f.dot(&step);
+        let mut improved = false;
+        for _ in 0..40 {
+            let cand = &mu + &step * t;
+            let (l2, f2) = resid(&cand);
+            if phi(&l2, &cand) <= p0 + 1e-4 * t * slope {
+                mu = cand;
+                lam = l2;
+                f = f2;
+                improved = true;
+                break;
+            }
+            t *= 0.5;
+        }
+        if !improved {
+            break;
+        }
+    }
+    let mut out = DVector::<f64>::zeros(n);
+    let use_star = !ok || !lam.iter().all(|x| x.is_finite());
+    if use_star {
+        out.copy_from(lam_star);
+    } else {
+        for (r, &i) in act.iter().enumerate() {
+            out[i] = lam[r];
+        }
+    }
+    if crate::block_stats_pub() {
+        let wout = kfull * (jrow.transpose() * &out);
+        let cons = (&wout - &w).norm() / w.norm().max(1e-300);
+        let dold = (&out - lam_old).norm();
+        S2.with(|s| {
+            let mut s = s.borrow_mut();
+            s.0 += 1;
+            if use_star { s.1 += 1 }
+            s.2 += it as u64;
+            s.3 = s.3.max(cons);
+            s.4 += dold;
+            if s.0 % 1000 == 0 {
+                eprintln!("BLOCKQPSTAGE2 solves {} fallback {} mean_newton {:.2} max_w_consistency {:.2e} mean_dlam_old {:.3e}",
+                          s.0, s.1, s.2 as f64 / s.0 as f64, s.3, s.4 / s.0 as f64);
+            }
+        });
+    }
+    out
+}
+
 /// Lawson-Hanson NNLS: min |E z - f|, z >= 0 (E is r x m with small r).
 /// Returns (z, hit_cap). Each inner step counts one iteration. Memory
 /// O(r*m); the passive-set factor is updated incrementally (O(r^2) per
@@ -534,7 +639,11 @@ pub(crate) fn solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], stats: 
     // Small systems (k <= 8 bodies): dense SVD-backed NNLS (its min-norm warm
     // start keeps the non-unique multipliers temporally coherent); larger:
     // incremental QR (O(r^2) per update).
-    let solver = if std::env::var_os("LEGOPHYS_BLOCK_QP_DENSE").is_some() || dim <= 48 { nnls_dense } else { nnls };
+    let solver = match nnls_variant() {
+        1 => nnls_dense,
+        2 => nnls,
+        _ => if std::env::var_os("LEGOPHYS_BLOCK_QP_DENSE").is_some() || dim <= 48 { nnls_dense } else { nnls },
+    };
     let (z, capped) = solver(&e, &f, cap, &mut iters, if warm_on() { &warm } else { &[] });
     if std::env::var_os("LEGOPHYS_BLOCK_QP_CMP").is_some() {
         let mut i2 = 0;
@@ -547,6 +656,7 @@ pub(crate) fn solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], stats: 
     let t_nnls = t_nnls.elapsed().as_secs_f64();
     let denom = 1. - h.dot(&z);
     let lam = &z / denom;
+    let lam = if stage2_on() && denom.is_finite() && denom > 1e-12 { canonical(&jrow, kfull, &h, &lam, &lam0) } else { lam };
     let ok_denom = denom.is_finite() && denom > 1e-12;
     let finite = lam.iter().all(|x| x.is_finite());
     // Primal feasibility of the (possibly capped) iterate.

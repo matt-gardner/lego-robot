@@ -287,6 +287,9 @@ fn block_stats() -> bool {
     static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *S.get_or_init(|| std::env::var_os("LEGOPHYS_BLOCK_STATS").is_some())
 }
+pub(crate) fn block_stats_pub() -> bool {
+    block_stats()
+}
 fn block_normal_solve(b: &mut [Body], all: &mut [Contact], rows: &[usize], cache: &mut BlockCache) {
     use rapier3d::na::{DMatrix, DVector};
     let n = rows.len();
