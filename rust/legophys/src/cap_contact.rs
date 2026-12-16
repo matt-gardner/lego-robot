@@ -18,6 +18,10 @@ use rapier3d::parry::shape::{PackedFeatureId, SharedShape};
 /// A cap is flat on the face when 1 - |cos(tilt)| is below this (~0.26 deg).
 pub(crate) const FLAT_CAP: f32 = 1e-5;
 
+/// The pile's prediction floor for a body slower than the band (pile.rs:
+/// `prediction = max(reach, 0.02)`), in mm.
+const RESTING_BAND: f32 = 0.02;
+
 // Face enumeration / interior test: the one shared helper (face_normal.rs).
 fn faces(shape: &SharedShape) -> Option<Vec<(Vector3<f32>, f32, usize)>> {
     crate::face_normal::faces(shape.as_ref())
@@ -168,7 +172,27 @@ pub(crate) fn apply<D: Copy + Default>(
         }
         let pos12 = m.subshape_pos1.unwrap_or_default().inverse() * relative * m.subshape_pos2.unwrap_or_default();
         let hit = if c2 { cap_face(l1, l2, &pos12, band) } else { cap_face(l2, l1, &pos12.inverse(), band) };
-        let Some(hit) = hit else { continue };
+        let Some(mut hit) = hit else { continue };
+        // Per-point reach: a rim sample beyond the support is a speculative
+        // row only if ITS gap can close this step. The pair band is the
+        // whole-body sweep (40-400 um in a settling pile), which put the whole
+        // rim of a near-flat resting cap in band (24 rows; gen30 +48% row
+        // updates). Reach of a sample = its gap now minus its gap at the
+        // predicted end-of-step pose, floored at the pile's resting band.
+        // Off: LEGOPHYS_CAP_BAND_SWEEP.
+        if let Some(next_rel) = next_relative.filter(|_| std::env::var_os("LEGOPHYS_CAP_BAND_SWEEP").is_none()) {
+            let next12 = m.subshape_pos1.unwrap_or_default().inverse() * next_rel * m.subshape_pos2.unwrap_or_default();
+            let cyl_next = if c2 { next12 } else { next12.inverse() };
+            let (n, d) = (hit.n, hit.d);
+            let mut first = true;
+            hit.points.retain(|&(depth, _, q)| {
+                if std::mem::take(&mut first) {
+                    return true; // the support
+                }
+                let closing = depth - (n.dot(&(cyl_next * q).coords) - d);
+                depth <= closing.max(RESTING_BAND)
+            });
+        }
         // parry witnesses that are not on this face's interior (an edge the
         // cap also rests across, the cap's other features) are kept in
         // their own manifold with parry's closest-feature normal.
@@ -257,6 +281,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// gen30 row multiplication: a near-flat resting cap in a wide pair band
+    /// (whole-body sweep 0.3 mm) must not emit its whole rim; a rim sample is
+    /// kept only if its own gap can close this step. A cap whose predicted
+    /// pose sinks the far rim still gets it.
+    #[test]
+    fn resting_near_flat_cap_keeps_only_reachable_rim() {
+        let slab = SharedShape::cuboid(50., 5., 50.);
+        let cyl = SharedShape::cylinder(0.85, 2.4);
+        let tilt = 0.5f32.to_radians();
+        let rot = rapier3d::na::UnitQuaternion::from_axis_angle(&Vector3::x_axis(), tilt);
+        let low = 0.85 * tilt.cos() + 2.4 * tilt.sin();
+        let rel = Isometry3::from_parts(Vector3::new(0., 5. + low - 0.005, 0.).into(), rot);
+        let count = |next: Option<Isometry3<f32>>| {
+            let mut ms: Vec<ContactManifold<(), ()>> = Vec::new();
+            DefaultQueryDispatcher.contact_manifolds(&rel, &*slab, &*cyl, 0.3, &mut ms, &mut None).unwrap();
+            apply(&slab, &cyl, &rel, 0.3, &mut ms, &[], |_, _| false, next);
+            (ms.iter().map(|m| m.points.len()).sum::<usize>(), ms.iter().flat_map(|m| m.points.iter()).map(|p| p.dist).fold(f32::MIN, f32::max))
+        };
+        let (sweep, _) = count(None); // no prediction: band-only behaviour
+        let (rest, worst) = count(Some(rel));
+        assert!(sweep >= 20, "fixture: whole rim in a 0.3 mm band, got {sweep}");
+        assert!(rest < sweep && worst <= RESTING_BAND + 1e-6, "resting cap: rows only within the resting band, got {rest} rows, worst gap {worst}");
+        // Levelling toward flat this step: the far rim can close, keep it.
+        let level = Isometry3::from_parts(Vector3::new(0., 5. + 0.85 - 0.005, 0.).into(), Default::default());
+        assert!(count(Some(level)).0 > rest, "a levelling cap keeps the rim it reaches");
     }
 
     #[test]
