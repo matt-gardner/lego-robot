@@ -34,6 +34,11 @@ struct World {
     settlement: crate::settlement::Monitor,
     #[serde(skip)]
     impulse_observer: crate::impulse_ledger::Observer,
+    /// N1: set when a step panicked or left a non-finite pose/velocity.
+    /// Further steps refuse with EngineError instead of carrying NaN forward;
+    /// reset()/restore() of a good snapshot clears it. Not serialised.
+    #[serde(skip)]
+    poisoned: Option<String>,
 }
 
 impl World {
@@ -61,6 +66,7 @@ impl World {
             cache: BTreeMap::new(),
             settlement: crate::settlement::Monitor::default(),
             impulse_observer: crate::impulse_ledger::Observer::default(),
+            poisoned: None,
         }
     }
     fn body_annuli(&self, id: usize) -> &crate::collision::Annuli {
@@ -309,16 +315,32 @@ impl World {
     /// Steps `count` ticks. A panic inside the engine raises
     /// legophys.EngineError (a RuntimeError) with the tick and message.
     fn step(&mut self, count: usize) -> PyResult<f32> {
+        if let Some(why) = &self.poisoned {
+            return Err(EngineError::new_err(format!(
+                "world is poisoned ({why}); reset() or restore() a good snapshot before stepping")));
+        }
         let start = self.tick;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.step_inner(count)));
-        result.map_err(|e| {
-            let msg = e
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
-                .unwrap_or_else(|| "unknown panic".into());
-            EngineError::new_err(format!("engine panic during step({count}) from tick {start} (now tick {}): {msg}", self.tick))
-        })
+        let finite = self.poses.iter().all(|p| p.translation.vector.iter().chain(p.rotation.coords.iter()).all(|x| x.is_finite()))
+            && self.bodies.iter().all(|b| b.velocity.iter().chain(b.spin.iter()).all(|x| x.is_finite()));
+        match result {
+            Ok(depth) if finite => Ok(depth),
+            Ok(_) => {
+                let msg = format!("non-finite pose or velocity after step({count}) from tick {start} (now tick {})", self.tick);
+                self.poisoned = Some(msg.clone());
+                Err(EngineError::new_err(msg))
+            }
+            Err(e) => {
+                let msg = e
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+                    .unwrap_or_else(|| "unknown panic".into());
+                let msg = format!("engine panic during step({count}) from tick {start} (now tick {}): {msg}", self.tick);
+                self.poisoned = Some(msg.clone());
+                Err(EngineError::new_err(msg))
+            }
+        }
     }
     /// Toggle observational recording only; this does not change solver quality.
     #[pyo3(signature=(enabled=true))]
