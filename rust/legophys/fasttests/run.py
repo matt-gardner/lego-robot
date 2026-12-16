@@ -182,6 +182,24 @@ def main():
                 jobs[(label, n)] = ex.submit(run_scene, eng, n, env, a.timeout * (6 if n in LONG_SCENES else 1))
         res = {k: f.result() for k, f in jobs.items()}
 
+    # Aggregate gate (coordinator): generation_sample_v22_s1000..s1007 are chaotic single runs (SWEEP_AUDIT.md);
+    # each is report-only and the 8-seed sample gates: fail if more than 2 seeds fail.
+    gen = [n for n in names if n.startswith("generation_sample_v22_s")
+           and res[("candidate", n)].get("authority", "").startswith("report-only per seed")]
+    if gen:
+        agg = "generation_sample_v22_aggregate"
+        for label in engines:
+            per = {n: res[(label, n)] for n in gen}
+            fails = [n for n, r in per.items() if not r.get("skipped") and not r.get("error") and r.get("details", {}).get("sample_passed") is False]
+            errs_ = [n for n, r in per.items() if r.get("error")]
+            res[(label, agg)] = {"scene": agg, "authority": f"legophys-only ({len(gen)}-seed generator sample; fail if > 2 seeds fail; s1005 excluded: open-table)",
+                                 "passed": len(fails) + len(errs_) <= 2, "metric": float(len(fails) + len(errs_)), "limit": 2.0,
+                                 "unit": f"failed seeds of {len(gen)} (per-seed results are REPORT)",
+                                 "details": {"failed": fails, "errors": errs_,
+                                             "per_seed": {n: per[n].get("details", {}).get("failed") for n in gen}},
+                                 "wall_s": sum(per[n].get("wall_s", 0) for n in gen)}
+        names = names + [agg]
+
     rows = []
     for n in names:
         c = res[("candidate", n)]

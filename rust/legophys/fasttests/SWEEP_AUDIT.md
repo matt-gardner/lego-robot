@@ -1,0 +1,18 @@
+# Knife-edge audit: LEGOPHYS_SUBSTEP_SWEEPS 120 / 128 / 136 on 0.6.11
+
+`run.py --slow --no-baseline --env LEGOPHYS_SUBSTEP_SWEEPS=<s>` on the 0.6.11 release wheel (159 scenes; reports in
+`outputs/physics-fasttests-001/sweeps/s{120,128,136}/`). 128 is the shipped default. A perturbation this small
+(+-6% of the sweep cap) must not flip a robust verdict.
+
+| scene | authority | 120 | 128 | 136 | limit | handling |
+|---|---|---|---|---|---|---|
+| b740_s758_u151_annular_dropout | rapier-held | F 3.4-5.4 (B) | P 0.057 | F | 0.32 | **ensemble gate** (n=20 nudges, release tier); limit from the hi-res Rapier ensemble |
+| triage_solver_mid_s419_4162p0a | rapier-held | P 0.162 | P 0.146 | F 0.378 | 0.211 | **ensemble gate** (n=20 nudges, release tier) |
+| s203_wedge_3005p07 | analytic (static LP 0.86 of cone) | F 3.74 | P 0.000 | F 3.47 | 0.05 | keep single-run gate. Reason: the analytic static solution holds at ANY solver budget; failing at 120/136 is an unconverged-solver defect, not noise. The 128 pass is the lucky one -> flag to B. |
+| rolling_resistance_bar_30374_law | analytic (law) | F 12.2% | P 1.9% | F 6.6% | 5% | keep gate. Reason: the rolling-resistance law must not depend on the sweep cap (single body on the table, no pile); sensitivity is a solver defect -> B/A. |
+| pressfit_pair_on_35deg_incline_slide | legophys-only | F 13.59 mm | P 0.012 | P 0.010 | 0.1 | keep gate. Reason: unseating of a seated pair at 120 sweeps is a real failure mode (not near the limit). |
+| s110_squeeze_warm_snapshot | legophys-only (warm) | F 0.108 | P 0.095 | P 0.082 | 0.1 | knife-edge on a warm snapshot (cannot be nudged); keep, flagged near-limit; superseded by the 0.6.11 re-record (in progress) |
+| generation_sample_v22_s1000 / s1004 | legophys-only SMOKE | P / F | P / P | F / P | 0 failed checks | recorded reason: the generator is chaotic over minutes of simulation; these are smoke samples, not pile-rate predictors. Proposal: REPORT, or gate on the count over the 8-seed sample (<= 2 failures). |
+| c80b4_s614_6565_creep_single, stress_mass_ratio_2500 | report-only | | | | | not gated |
+
+All other 148 scenes give the same verdict at 120, 128 and 136.

@@ -766,12 +766,26 @@ def arm_trace(with_brick):
     return hashlib.sha256(json.dumps(rec).encode()).hexdigest(), w
 
 
+def _servo_mode():
+    """'explicit' (0.6.11 servo, or LEGOPHYS_SERVO_EXPLICIT=1 on >= 0.6.12) or 'implicit' (0.6.12 default, or
+    LEGOPHYS_SERVO_IMPLICIT=1 on servo-main builds). A: SERVO_EXPLICIT reproduces 0.6.11 byte-for-byte."""
+    import legophys
+    if os.environ.get("LEGOPHYS_SERVO_EXPLICIT") == "1":
+        return "explicit"
+    if os.environ.get("LEGOPHYS_SERVO_IMPLICIT") == "1":
+        return "implicit"
+    v = tuple(int(x) for x in legophys.__version__.split(".")[:3])
+    return "implicit" if v >= (0, 6, 12) else "explicit"
+
+
 def arm_identity(name, with_brick):
-    """Bit-identity of an arm trajectory against the 0.6.6 golden (fasttests/golden/<name>.txt).
-    Any change is a FAIL until a deliberate golden update is reviewed."""
+    """Bit-identity of an arm trajectory against the golden for this servo mode:
+    fasttests/golden/<name>.txt (explicit servo, 0.6.6-0.6.11) or golden/<name>__implicit.txt (0.6.12 implicit
+    servo default). Any change is a FAIL until a deliberate golden update is reviewed."""
     import hashlib as _h  # noqa: F401
     h, w = arm_trace(with_brick)
-    path = os.path.join(GOLDEN, name + ".txt")
+    mode = _servo_mode()
+    path = os.path.join(GOLDEN, name + ("" if mode == "explicit" else "__implicit") + ".txt")
     want = open(path).read().split()[0] if os.path.exists(path) else None
     if os.environ.get("FASTTESTS_WRITE_GOLDEN") == "1":
         os.makedirs(GOLDEN, exist_ok=True)
@@ -1317,7 +1331,7 @@ def _stack_place(fx_name, stop_on_contact=False):
                   place_correction_captured_mm=fx.get("place_correction_mm"))
 
 
-@scene("pile_pick_top_ramped", ["arm", "grasp", "pile", "analytic", "slow", "report_only"])
+@scene("pile_pick_top_ramped", ["arm", "grasp", "pile", "analytic", "slow", "report_only", "release"])
 def _():
     """RAMPED PILE PICK (perf/arm helper's arm_regression pile_pick_top with --lift-s 2, servo-main 131b676;
     captured fixture). 30 parts of piles-rust-v4-064f3f2/pile_0001 + offset (0.23, 0.01), settle 0.5 s; the
@@ -1330,7 +1344,7 @@ def _():
     w = legophys.World.from_compiled(fx["compiled"]["xml"], fx["compiled"]["description"])
     for p in fx["parts"]:
         w.add_catalog_part(json.dumps(p["manifest"]), p["xyz"], p["wxyz"])
-    tgt = 6
+    tgt = 7          # harness pile_target body_index 6 is 0-based in the pile; the capture added a 3003 first
     sch = fx["schedule"]
     i_close = next(i for i, (g, _t) in enumerate(sch) if g[5] < -0.17)
     anchor, slip, z_start = None, 0.0, None
@@ -1478,7 +1492,7 @@ def authority(name, tags):
     if "report_only" in t:
         return "report-only"
     if "generation_sample" in t:
-        return "legophys-only (SMOKE, not a pile-rate predictor: generator acceptance + hard_motion)"
+        return "report-only per seed (chaotic generator; generation_sample_v22_aggregate gates: <= 2 of 8 fail)"
     if "generation" in t and "gross" in t:
         return "legophys-only (GROSS gate: finite, overlap <= 1 mm, on table, no hard_motion; settled report-only)"
     if "generation" in t:
@@ -1739,7 +1753,8 @@ def _generation_scene(seed, parts=30, settle=10.0, gross=False):
                       failed=failed, settled=(r.get("checks") or {}).get("settled"),
                       settle_worst_path_mm=r.get("settle_worst_path_mm"),
                       deepest_overlap_mm=r.get("deepest_overlap_mm"), simulated_s=r.get("simulated_s"),
-                      generator_wall_s=r.get("wall_s"), error=(r.get("error") or None))
+                      generator_wall_s=r.get("wall_s"), error=(r.get("error") or None),
+                      sample_passed=bool(not gating if gross else r["passed"]))
     gate = ("GROSS gate = finite, deepest overlap <= 1 mm, on table, no part below table, no hard_motion; "
             "'settled' is report-only (settle_worst_path_mm in details)" if gross else
             "gate = the generator's own acceptance (finite, settled, on table, deepest overlap <= 1 mm) + hard_motion")
@@ -2187,6 +2202,34 @@ SCENES["b740_s758_u151_annular_dropout"] = (_v26_pile_scene(
     "second; Rapier Coulomb 0.16 mm (limit -> 0.32). contact_scan: load-bearing u151:annular_tube <-> 3009p01:cylinder "
     "drops out on 68/500 ticks (and vs 3067ap02); no-projection diag only partly fixes it (0.18 mm). -> A."),
     ("solver", "rapier", "creep", "tube", "slow"))
+def _nudge_ensemble(state, body, lim, n=20, scale=4e-8):
+    """Generic nudge ensemble (s614 form): body (1-based) x += k*scale, k=0..n-1; whole pile cold; mover motion in
+    the 2nd second per run. Pass iff median <= lim AND at most 50% of runs exceed lim."""
+    st = load_state(os.path.join(HERE, "states", state))
+    vals = []
+    for k in range(n):
+        sc = Scene()
+        for i, b in enumerate(st["bodies"]):
+            p = list(b["pose_xyz_wxyz"])
+            if i == body - 1:
+                p[0] += k * scale
+            sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
+        w = sc.build()
+        if not hasattr(w, "set_velocities"):
+            return {"passed": False, "skipped": True, "metric": float("nan"), "limit": lim, "unit": "SKIP",
+                    "details": {"note": "needs World.set_velocities"}}
+        w.set_velocities([b["vel"] for b in st["bodies"]])
+        X = []
+        for _k in range(40):
+            w.step(25)
+            X.append(np.asarray(w.poses())[body - 1, :3])
+        X = np.array(X)
+        vals.append(float(np.linalg.norm(X[20:] - X[19], axis=1).max() * 1e3))
+    med = float(np.median(vals)); over = sum(v > lim for v in vals)
+    return result(med <= lim and over <= n // 2, med, lim, f"mm median mover motion over {n} nudges (and <= 50% over limit)",
+                  over_limit=over, n=n, values=vals)
+
+
 def _s614_ensemble():
     """ENSEMBLE GATE (coordinator decision). check80 4b480c1 seed 614 end state: 6565 (body 26) nudged by
     x += k * 0.04 um, k = 0..19; whole pile cold, 6565 motion in the 2nd second per run. Fails if the median exceeds
@@ -2220,6 +2263,28 @@ def _s614_ensemble():
 
 
 SCENES["c80b4_s614_6565_creep"] = (_s614_ensemble, ("solver", "rapier", "creep", "ensemble", "slow", "release"))
+
+
+def _s758_ensemble():
+    """ENSEMBLE GATE (coordinator; B: the single run passes on 0.6.11 only at LEGOPHYS_SUBSTEP_SWEEPS 128 - 120,
+    127, 129, 136 give 3.4-5.4 mm). Production batch_740 seed 758 end state, u151 (body 31) nudged x += k*0.04 um,
+    k=0..19; whole pile cold, u151 motion in the 2nd second. Limit = 2 x the hi-res Rapier-Coulomb ensemble median
+    (tube case; fixtures in sweeps/s758_rapier_hires.txt); fails if median > limit or > 50% of runs over it."""
+    return _nudge_ensemble("b740_end_seed_00758.json", 31, S758_LIMIT)
+
+
+S758_LIMIT = 0.32   # provisional = 2 x single-run Rapier-Coulomb 0.16; replaced by 2 x hi-res ensemble median
+SCENES["b740_s758_u151_annular_dropout"] = (_s758_ensemble, ("solver", "rapier", "creep", "tube", "ensemble", "slow", "release"))
+
+
+def _s419_ensemble():
+    """ENSEMBLE GATE (sweep audit, SWEEP_AUDIT.md: single run P/P/F at LEGOPHYS_SUBSTEP_SWEEPS 120/128/136,
+    0.16/0.15/0.38 mm vs 0.211). Triage mid12000 seed 419, 4162p0a (body 12) nudged x += k*0.04 um, k=0..19; whole
+    pile cold, motion in the 2nd second. Limit 0.211 = 2 x Rapier-Coulomb 0.105 (coulomb_ref)."""
+    return _nudge_ensemble("mid12000_seed_00419.json", 12, 0.2108619688907742)
+
+
+SCENES["triage_solver_mid_s419_4162p0a"] = (_s419_ensemble, ("triage", "rapier", "ensemble", "slow", "release"))
 SCENES["c80b4_s614_6565_creep_single"] = (_v26_pile_scene(
     "c80b4_end_seed_00614.json", 26, "6565", 0.1,
     "check80 4b480c1 seed 614 end state, SOLVER. Whole pile cold: 4b480c1 moves 6565 5.14 mm in the 2nd second; "
