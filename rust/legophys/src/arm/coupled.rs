@@ -123,8 +123,13 @@ thread_local! { static REFERENCE_EXPECTED_TORQUE: std::cell::RefCell<Option<Q>> 
 
 pub(crate) const BRICK_KG: f64 = 0.00267006731413;
 fn servo_implicit() -> bool {
+    // 0.6.12: MuJoCo position-actuator semantics are the default. The old
+    // explicit servo path: LEGOPHYS_SERVO_EXPLICIT=1 (or LEGOPHYS_SERVO_IMPLICIT=0).
     static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *S.get_or_init(|| std::env::var("LEGOPHYS_SERVO_IMPLICIT").ok().as_deref() == Some("1"))
+    *S.get_or_init(|| {
+        std::env::var("LEGOPHYS_SERVO_IMPLICIT").ok().as_deref() != Some("0")
+            && std::env::var("LEGOPHYS_SERVO_EXPLICIT").ok().as_deref() != Some("1")
+    })
 }
 const HALF_PI: f64 = std::f64::consts::FRAC_PI_2;
 const GRIP_HEIGHT: f64 = 96.;
