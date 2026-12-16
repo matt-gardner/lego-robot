@@ -310,10 +310,15 @@ fn solve_with(
             let delta = next - c.impulse;
             let zero = skip_rows && delta == V::zeros() && bits_eq(&next, &c.impulse);
             let pre = if zero { Some([b[a].velocity, b[a].spin, b[d].velocity, b[d].spin]) } else { None };
-            if !fixed[a] {
+            // A ±0 update leaves every nonzero velocity/spin component unchanged
+            // (x + ±0 = x for x != 0; r x ±0 and I·(±0) are ±0), so apply() is an
+            // exact no-op on a body with no zero component: skip it.
+            let zero_delta = delta == V::zeros();
+            let nz = |x: &Body| x.velocity.iter().chain(x.spin.iter()).all(|e| *e != 0.);
+            if !fixed[a] && !(zero_delta && nz(&b[a])) {
                 b[a].apply(c.arms[0], -delta);
             }
-            if !fixed[d] {
+            if !fixed[d] && !(zero_delta && nz(&b[d])) {
                 b[d].apply(c.arms[1], delta);
             }
             c.impulse = next;
