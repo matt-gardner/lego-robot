@@ -2,7 +2,7 @@
 (cached_pile_contact_geometry) vs Rapier manifold points (oracle dump).
 usage: contacts_sbs.py SEED_TAG TARGET"""
 import sys, json, os
-FT = '/workspace/lego-physics-fasttests/rust/legophys/fasttests'
+FT = os.environ.get('FT', '/workspace/lego-physics-fasttests/rust/legophys/fasttests')
 sys.path.insert(0, FT)
 import numpy as np, subprocess
 from frozen import load_state, extract
