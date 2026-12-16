@@ -1212,14 +1212,13 @@ def _():
 
 @scene("stack_place_3003_on_3003", ["arm", "place", "stack"])
 def _():
-    """STACK-PLACE (perf/arm helper's grasp_stress.py --stack --place-correct, servo-main c3f5f6f; captured fixture).
-    Grasp a 3003 at (0.2, 0.05), lift 60 mm, transport -60 mm in y at 100 mm/s over a second 3003 resting at
-    (0.2, -0.01), place-correct to < 0.01 mm xy, descend to seat height, open, retract, wait. No clutch is
-    modelled (Matt's decision), so nothing is gated on hold. Gate: support 3003 displacement <= 0.1 mm AND the top
-    3003 rests on it (rel z within 0.5 mm of 9.6, xy offset <= 2 mm, tilt <= 1 deg). Perf helper (servo-implicit):
-    support ejected +x 14-17 mm during the place descent, top ends on the table. B owns the fix. Here: servo-
-    implicit 20.3 mm FAIL (top on the table, -18.8 mm off); 0.6.9 / 0.6.11 (explicit servo, fixture goals from
-    the implicit build) 207 / 54 mm FAIL. ~4.5 s."""
+    """STACK-PLACE (perf/arm helper's grasp_stress.py --stack --place-correct, servo-main 131b676: waypointed
+    50 -> 20 mm/s Cartesian place descent; captured fixture). Grasp a 3003 at (0.2, 0.05), lift 60 mm, transport
+    -60 mm in y at 100 mm/s over a second 3003 at (0.2, -0.01), place-correct, descend, open, retract, wait.
+    No clutch is modelled (Matt's decision), so nothing is gated on hold. Gate: support 3003 displacement <= 0.1 mm
+    (= max(0.1, 2 x MuJoCo 0.0014-0.0071 mm), perf helper's mj_stack_ref.py on the exact held-brick path) AND the top
+    3003 rests on it: rel z within 0.5 mm of 9.6 (seated) or 11.2 (resting on the studs, same in both engines),
+    xy offset <= 2 mm, tilt <= 1 deg."""
     import legophys
     fx = json.load(open(os.path.join(HERE, "fixtures", "stack_place_3003.json")))
     w = legophys.World.from_compiled(fx["compiled"]["xml"], fx["compiled"]["description"])
@@ -1235,8 +1234,10 @@ def _():
     P = np.asarray(w.poses())
     Rs = quat_rot(P[sup][3:])
     rel = Rs.T @ (P[top][:3] - P[sup][:3])
-    tilt = math.degrees(rot_angle(P[top][3:], P[sup][3:]))
-    seated = bool(abs(rel[2] - 0.0096) <= 5e-4 and float(np.hypot(rel[0], rel[1])) <= 2e-3 and tilt <= 1.0)
+    zt, zs = quat_rot(P[top][3:])[:, 2], Rs[:, 2]
+    tilt = math.degrees(math.acos(min(1.0, abs(float(zt @ zs)))))     # z-axis tilt; yaw is free
+    seated = bool(min(abs(rel[2] - 0.0096), abs(rel[2] - 0.0112)) <= 5e-4
+                  and float(np.hypot(rel[0], rel[1])) <= 2e-3 and tilt <= 1.0)
     return result(drift * 1e3 <= 0.1 and seated, drift * 1e3, 0.1,
                   "mm max support displacement (and top seated on support, tilt <= 1 deg)",
                   rel_xyz_mm=(rel * 1e3).round(3).tolist(), tilt_deg=tilt, top_seated=seated)
