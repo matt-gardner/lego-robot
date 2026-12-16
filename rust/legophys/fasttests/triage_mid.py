@@ -29,6 +29,9 @@ def run(seed_dir, tick, S=2.0):
     man = json.load(open(os.path.join(run_dir, "manifest.json")))
     names = [p["name"].split("#")[0] for p in w.body_mass_properties()]
     P, V = w.poses(), w.velocities()
+    c0 = sorted(w.current_contacts(), key=lambda t: t[2])
+    ov0 = float(max(-c0[0][2], 0.0) * 1e3) if c0 else 0.0
+    ov0_pair = [names[a - 1] if 0 < a <= len(names) else str(a) for a in c0[0][:2]] if c0 else []
     n = int(S / DT) // 25
     X = []
     t0 = time.time()
@@ -60,6 +63,11 @@ def run(seed_dir, tick, S=2.0):
         row["class"] = "SOLVER_FRICTION"
     else:
         row["class"] = "SOLVER"
+    # B (s882): a SOLVER mover in a state that already carries a > 1 mm overlap is depenetration of an earlier
+    # sink (harvest/onset problem), not creep.
+    row["overlap_t0_mm"], row["overlap_t0_pair"] = ov0, ov0_pair
+    if row["class"] == "SOLVER" and ov0 > 1.0:
+        row["class"] = "DEPENETRATION"
     return row
 
 
