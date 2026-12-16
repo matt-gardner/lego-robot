@@ -2795,4 +2795,27 @@ def _():
     return result(ok, 0.0 if ok else 1.0, 0.5, "1 = EngineError/non-finite")
 
 
+@scene("stress_deep_interlock_60235p01_3456", ["stress", "overlap", "depenetrate", "catalog"])
+def _():
+    """D1: 60235p01 spawned 7.4 mm inside 3456 (random-pair tube probe, seed 1; an invalid spawn, as a user/arm
+    /restore can make). Its convex sub-pairs give opposing deep normals (+z/-z): per-witness projections cancel,
+    overlap held 6-8 mm for 400 ticks, then the warm squeeze ratcheted to a 30 m/s launch (0.6.11 too).
+    Gate: after 0.6 s cold overlap < 0.1 mm and both bodies slower than 2 m/s for the whole run."""
+    ma = json.load(open(f"{CATALOG}/60235p01/d9550db931cf2fcd1688.json"))
+    mb = json.load(open(f"{CATALOG}/3456/6619f2bfe29523efd0ca.json"))
+    sc = Scene()
+    sc.add(ma, [0, 0, 0.03], [-0.5614261865779547, -0.26951789525298914, -0.00262094545124415, 0.7005849156202612])
+    sc.add(mb, [0.0021715326336751075, -0.001520184920431923, 0.07],
+           [-1.525819468690994, -0.7123524072148611, 1.432538269682198, 0.48678204726485924])
+    w = sc.build()
+    spin = [0, 0, 0, 0.9033482576005127, -20.112110878129506, 13.793769029219916]
+    w.set_velocities([spin, spin])
+    vmax = 0.0
+    for _t in range(300):
+        w.step(1)
+        vmax = max(vmax, float(np.linalg.norm(np.asarray(w.velocities())[:, :3], axis=1).max()))
+    depth = max_overlap(w) * 1e3
+    return result(depth < 0.1 and vmax < 2.0, depth, 0.1, "mm cold overlap after 0.6 s", vmax_ms=vmax)
+
+
 _apply_coulomb_limits()
