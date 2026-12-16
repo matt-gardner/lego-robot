@@ -58,6 +58,21 @@ pub(crate) struct Stats {
     pub islands: u64,
     pub largest_island_rows: u64,
 }
+thread_local! {
+    /// Diagnostic only: per-sweep max squared update of every solve, appended
+    /// (solve boundary = sweep index 0), and the pair of the worst row in the
+    /// final sweep of each solve.
+    pub(crate) static CURVES: RefCell<Vec<(u32, f64, [usize; 2])>> = const { RefCell::new(Vec::new()) };
+}
+pub(crate) fn curve(sweep: usize, residual: f64, worst: [usize; 2]) {
+    if enabled() {
+        CURVES.with(|c| c.borrow_mut().push((sweep as u32, residual, worst)));
+    }
+}
+#[cfg(feature = "python")]
+pub(crate) fn take_curves() -> Vec<(u32, f64, [usize; 2])> {
+    CURVES.with(|c| std::mem::take(&mut *c.borrow_mut()))
+}
 pub(crate) fn sweeps(n: usize) {
     if enabled() {
         STATS.with(|cell| cell.borrow_mut().sweeps += n as u64);
