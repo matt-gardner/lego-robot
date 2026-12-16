@@ -21,9 +21,9 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-# Default baseline: legophys 0.6.11 release (main 6509a42, tag legophys-v0.6.11).
-DEFAULT_BASELINE = ("/mnt/dockyard/lego-robot-data/outputs/legophys-0.6.11-release/wheels/"
-                    "legophys-0.6.11-cp312-cp312-manylinux_2_35_aarch64.whl")
+# Default baseline: legophys 0.6.12 release (main 733d3b3, tag legophys-v0.6.12; implicit servo default).
+DEFAULT_BASELINE = ("/mnt/dockyard/lego-robot-data/outputs/legophys-0.6.12-release/wheels/"
+                    "legophys-0.6.12-cp312-cp312-manylinux_2_35_aarch64.whl")
 CACHE = os.path.expanduser(os.environ.get("FASTTESTS_CACHE", "~/.cache/ft"))
 DEPS = ["numpy>=1.26", "scipy>=1.11"]
 
@@ -134,7 +134,7 @@ def fmt(r):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--wheel", required=True)
-    ap.add_argument("--baseline", help="baseline wheel (default: the 0.6.11 release wheel)")
+    ap.add_argument("--baseline", help="baseline wheel (default: the 0.6.12 release wheel)")
     ap.add_argument("--no-baseline", action="store_true", help="run the candidate only")
     ap.add_argument("--env", action="append", help="K=V for the candidate (e.g. LEGOPHYS_SOLVER=soft)")
     ap.add_argument("--baseline-env", action="append")
