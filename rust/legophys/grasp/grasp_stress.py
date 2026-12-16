@@ -120,6 +120,7 @@ def run(a):
         return rep
     times, link4, body, depth, phase = [], [], [], [], []
     trace = []
+    place_goal_xy = []
     rep["jaw_trace"] = trace
     ledger = bool(int(__import__("os").environ.get("GRASP_LEDGER", "0")))
     if ledger:
@@ -136,6 +137,9 @@ def run(a):
             depth.append(float(w.arm_depth()))
             if sample:
                 times.append(w.time); link4.append(w.arm_poses()[4]); body.append(w.poses()[target]); phase.append(name)
+                if name == "place" and place_goal_xy:
+                    exc = float(np.linalg.norm(np.asarray(w.poses()[target][:2]) - place_goal_xy[0]) * 1e3)
+                    rep["place_max_lateral_excursion_mm"] = max(rep.get("place_max_lateral_excursion_mm", 0.), exc)
                 if name == "lift" and len(trace) < 600:
                     led = w.impulse_ledger(target + 1) if ledger else None
                     corr = {}
@@ -206,8 +210,17 @@ def run(a):
             err_xy = np.asarray(w.poses()[target][:2]) - np.asarray(w.poses()[support][:2])
             dst = dst - np.r_[err_xy, 0.]
             rep["place_correction_mm"] = (err_xy * 1e3).tolist()
-        down, *_ = robot.ik(w, "grasp", (dst - [0, 0, a.lift_dz - place_dz]).tolist(), heading, seed=list(seed_t))
-        go(np.r_[down[:5], a.close], 1.5, "place")
+        place_pos = dst - [0, 0, a.lift_dz - place_dz]
+        place_goal_xy.append(np.asarray(w.poses()[target][:2]) + (place_pos[:2] - (np.asarray(robot.site_pose(w, "grasp", w.joints())[:2]))))
+        # Cartesian descent: IK every 2 mm, 50 mm/s, then the last 10 mm at 20 mm/s (>= 0.5 s).
+        seed_p, total = np.r_[seed_t[:5], a.close], float(dst[2] - place_pos[2])
+        zs = list(np.arange(dst[2] - .002, place_pos[2], -.002)) + [place_pos[2]]
+        for zc in zs:
+            q, ep, er, ok = robot.ik(w, "grasp", [float(place_pos[0]), float(place_pos[1]), float(zc)], heading, seed=list(seed_p))
+            seed_p = np.r_[q[:5], a.close]
+            go(seed_p, .002 / (0.02 if zc - place_pos[2] < .010 else 0.05), "place")
+        go(seed_p, 0.5, "place")
+        down = seed_p
         go(np.r_[down[:5], opened], 1.0, "release")
         up, *_ = robot.ik(w, "grasp", dst.tolist(), heading, seed=list(np.r_[down[:5], opened]))
         go(np.r_[up[:5], opened], 1.0, "retract")
