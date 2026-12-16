@@ -1457,6 +1457,30 @@ def _():
     return result(worst <= lim, worst, lim, "mm worst body displacement in the 2nd second", body=who, **det)
 
 
+@scene("stress_s1264_wedge_blowup_snapshot", ["pile", "explosion", "invariant", "stress"])
+def _():
+    """PRODUCTION BLOW-UP (v13 seed 1264 on 0.6.12: 29/148 bodies end below z = -1 m, min -2663 m). Replay of the
+    spawn plan on 0.6.12, saved at tick 6980 (stress-robust s1264save.py). Onset tick 6996/6997: 3003px0 (body 69)
+    wedged in 48288p03 (body 29) with opposing rows (normals (0.14,-0.98,-0.1) / (0.6,0.8,0) / (-0.75,0.61,0.27)
+    on leaf 8); the pair's normal impulse escalates x2 per tick (0.28 -> 18 N s over 7 ticks) at only 0.05-0.35 mm
+    depth, body 69 spins to 1700 rad/s and launches 3001p05 at 22.7 m/s. 0.6.12 max speed 22.7 m/s; rc2 9.18;
+    rc-0613 (FN2 or T1v, each alone) 0.865 = the speed carried in from the snapshot. Gate: max body speed over
+    120 ticks <= 2 m/s and no body below the table."""
+    import legophys
+    p = "/mnt/dockyard/lego-robot-data/outputs/physics-stress-robust/s1264/tick6980_v612.snapshot"
+    data = open(p, "rb").read()
+    try:
+        w = legophys.World.restore(data)
+    except TypeError:
+        w = legophys.World.restore(p)
+    mx = 0.0
+    for _k in range(120):
+        w.step(1)
+        mx = max(mx, float(np.linalg.norm(np.asarray(w.velocities())[:, :3], axis=1).max()))
+    zmin = float(np.asarray(w.poses())[:, 2].min())
+    return result(mx <= 2.0 and zmin > -0.01, mx, 2.0, "m/s max body speed (and none below the table)", min_z_m=zmin)
+
+
 @scene("pile_pick_top_ramped", ["arm", "grasp", "pile", "analytic", "slow", "report_only", "release"])
 def _():
     """RAMPED PILE PICK (perf/arm helper's arm_regression pile_pick_top with --lift-s 2, servo-main 131b676;
