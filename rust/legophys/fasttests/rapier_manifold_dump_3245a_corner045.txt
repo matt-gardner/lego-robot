@@ -1,0 +1,388 @@
+RAPIER first touching ticks (other=0 is 3001):
+ tick  149 pt0/5 dist -2.6672 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741825)/PackedFeatureId(3221225486)  n [-0.408, -0.707, -0.577]  p [2.848, 3.04, 7.206] mm  imp 0.00e+00
+ tick  149 pt1/5 dist -0.7076 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741827)/PackedFeatureId(3221225486)  n [-0.408, -0.707, -0.577]  p [1.972, 6.31, 6.964] mm  imp 9.00e-04
+ tick  149 pt2/5 dist +1.2519 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741829)/PackedFeatureId(3221225486)  n [-0.408, -0.707, -0.577]  p [5.251, 7.184, 6.909] mm  imp 0.00e+00
+ tick  149 pt3/5 dist -0.7076 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741831)/PackedFeatureId(3221225486)  n [-0.408, -0.707, -0.577]  p [6.127, 3.914, 7.151] mm  imp 0.00e+00
+ tick  149 pt4/5 dist -2.6672 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(0)/PackedFeatureId(0)  n [-0.408, -0.707, -0.577]  p [2.848, 3.04, 7.206] mm  imp 0.00e+00
+ tick  149 pt0/4 dist +5.1556 mm  3245a leaf 0 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483884)  n [-0.0, 0.632, 0.775]  p [-11.319, 7.398, 5.241] mm  imp 0.00e+00
+ tick  149 pt1/4 dist +4.1437 mm  3245a leaf 0 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483884)  n [-0.0, 0.632, 0.775]  p [-11.872, 8.994, 5.123] mm  imp 0.00e+00
+ tick  149 pt2/4 dist -1.9997 mm  3245a leaf 0 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483848)  n [-0.0, 0.632, 0.775]  p [4.358, 7.388, 5.287] mm  imp 3.00e-04
+ tick  149 pt3/4 dist -3.0117 mm  3245a leaf 0 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483848)  n [-0.0, 0.632, 0.775]  p [3.805, 8.984, 5.169] mm  imp 0.00e+00
+ tick  149 pt0/5 dist +4.3292 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(3221225487)/PackedFeatureId(1073741824)  n [-0.0, 0.632, 0.775]  p [8.941, -4.432, 7.77] mm  imp 0.00e+00
+ tick  149 pt1/5 dist +5.6471 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483872)  n [-0.0, 0.632, 0.775]  p [7.496, -5.263, 7.827] mm  imp 0.00e+00
+ tick  149 pt2/5 dist +12.0117 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483884)  n [-0.0, 0.632, 0.775]  p [-6.448, -5.254, 7.786] mm  imp 0.00e+00
+ tick  149 pt3/5 dist +2.9043 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483884)  n [-0.0, 0.632, 0.775]  p [-11.424, 9.111, 6.72] mm  imp 0.00e+00
+ tick  149 pt4/5 dist -4.2510 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483848)  n [-0.0, 0.632, 0.775]  p [4.253, 9.101, 6.766] mm  imp 1.57e-03
+ tick  149 pt0/5 dist -0.5098 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(1073741835)/PackedFeatureId(3221225483)  n [0.408, 0.707, 0.577]  p [-2.753, 7.306, 8.481] mm  imp 2.34e-03
+ tick  149 pt1/5 dist +1.4498 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(1073741837)/PackedFeatureId(3221225483)  n [0.408, 0.707, 0.577]  p [-1.877, 4.035, 8.723] mm  imp 0.00e+00
+ tick  149 pt2/5 dist +3.4094 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(1073741839)/PackedFeatureId(3221225483)  n [0.408, 0.707, 0.577]  p [-5.157, 3.161, 8.778] mm  imp 0.00e+00
+ tick  149 pt3/5 dist +1.4498 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(1073741841)/PackedFeatureId(3221225483)  n [0.408, 0.707, 0.577]  p [-6.032, 6.432, 8.536] mm  imp 0.00e+00
+ tick  149 pt4/5 dist -0.5098 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(0)/PackedFeatureId(0)  n [0.408, 0.707, 0.577]  p [-2.753, 7.306, 8.481] mm  imp 2.86e-04
+ tick  149 pt0/4 dist +0.1469 mm  3245a leaf 4 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483884)  n [-0.0, 0.632, 0.775]  p [3.574, 7.389, 5.285] mm  imp 0.00e+00
+ tick  149 pt1/4 dist -0.8650 mm  3245a leaf 4 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483884)  n [-0.0, 0.632, 0.775]  p [3.021, 8.985, 5.166] mm  imp 0.00e+00
+ tick  149 pt2/4 dist -0.5686 mm  3245a leaf 4 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483848)  n [-0.0, 0.632, 0.775]  p [5.141, 7.388, 5.29] mm  imp 4.98e-04
+ tick  149 pt3/4 dist -1.5806 mm  3245a leaf 4 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483848)  n [-0.0, 0.632, 0.775]  p [4.588, 8.984, 5.171] mm  imp 0.00e+00
+ tick  149 pt0/5 dist -1.4956 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741825)/PackedFeatureId(3221225482)  n [0.817, 0.0, -0.577]  p [6.45, 5.11, 7.064] mm  imp 0.00e+00
+ tick  149 pt1/5 dist +0.4640 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741831)/PackedFeatureId(3221225482)  n [0.817, 0.0, -0.577]  p [4.052, 7.505, 6.882] mm  imp 0.00e+00
+ tick  149 pt2/5 dist -1.2964 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(2147483650)/PackedFeatureId(2147483866)  n [0.817, 0.0, -0.577]  p [6.206, 4.867, 7.081] mm  imp 0.00e+00
+ tick  149 pt3/5 dist +1.1883 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(2147483654)/PackedFeatureId(2147483866)  n [0.817, 0.0, -0.577]  p [3.164, 6.621, 6.944] mm  imp 0.00e+00
+ tick  149 pt4/5 dist -1.4956 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(0)/PackedFeatureId(0)  n [0.817, 0.0, -0.577]  p [6.45, 5.11, 7.064] mm  imp 0.00e+00
+ tick  149 pt0/4 dist +4.3292 mm  3245a leaf 4 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(3221225487)/PackedFeatureId(1073741824)  n [-0.0, 0.632, 0.775]  p [8.943, -2.175, 7.605] mm  imp 0.00e+00
+ tick  149 pt1/4 dist +5.5217 mm  3245a leaf 4 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(3221225487)/PackedFeatureId(1073741832)  n [-0.0, 0.632, 0.775]  p [7.636, -2.927, 7.656] mm  imp 0.00e+00
+ tick  149 pt2/4 dist -2.1044 mm  3245a leaf 4 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483884)  n [-0.0, 0.632, 0.775]  p [3.469, 9.101, 6.764] mm  imp 7.33e-06
+ tick  149 pt3/4 dist -2.8199 mm  3245a leaf 4 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483848)  n [-0.0, 0.632, 0.775]  p [5.036, 9.101, 6.768] mm  imp 1.77e-05
+ tick  150 pt0/5 dist -0.0378 mm  3245a leaf 0 Cuboid  vs 3001 leaf 42 ConvexPolyhedron  fid PackedFeatureId(1073741825)/PackedFeatureId(3221225483)  n [0.445, 0.599, 0.666]  p [6.003, 4.321, 6.166] mm  imp 8.26e-04
+ tick  150 pt1/5 dist +0.1980 mm  3245a leaf 0 Cuboid  vs 3001 leaf 42 ConvexPolyhedron  fid PackedFeatureId(1073741824)/PackedFeatureId(3221225483)  n [0.445, 0.599, 0.666]  p [5.763, 4.089, 6.192] mm  imp 0.00e+00
+ tick  150 pt2/5 dist +0.0101 mm  3245a leaf 0 Cuboid  vs 3001 leaf 42 ConvexPolyhedron  fid PackedFeatureId(2147483649)/PackedFeatureId(2147483848)  n [0.445, 0.599, 0.666]  p [6.291, 3.995, 6.203] mm  imp 3.51e-05
+ tick  150 pt3/5 dist +0.2251 mm  3245a leaf 0 Cuboid  vs 3001 leaf 42 ConvexPolyhedron  fid PackedFeatureId(2147483652)/PackedFeatureId(2147483848)  n [0.445, 0.599, 0.666]  p [6.315, 3.582, 6.248] mm  imp 0.00e+00
+ tick  150 pt4/5 dist -0.0378 mm  3245a leaf 0 Cuboid  vs 3001 leaf 42 ConvexPolyhedron  fid PackedFeatureId(0)/PackedFeatureId(0)  n [0.445, 0.599, 0.666]  p [6.003, 4.321, 6.166] mm  imp 1.84e-04
+ tick  150 pt0/6 dist +0.0074 mm  3245a leaf 0 Cuboid  vs 3001 leaf 43 ConvexPolyhedron  fid PackedFeatureId(1073741825)/PackedFeatureId(3221225485)  n [-0.279, 0.407, 0.87]  p [6.266, 4.527, 6.144] mm  imp 1.76e-03
+ tick  150 pt1/6 dist +0.2557 mm  3245a leaf 0 Cuboid  vs 3001 leaf 43 ConvexPolyhedron  fid PackedFeatureId(1073741826)/PackedFeatureId(3221225485)  n [-0.279, 0.407, 0.87]  p [6.528, 3.726, 6.233] mm  imp 0.00e+00
+ tick  150 pt2/6 dist +0.4936 mm  3245a leaf 0 Cuboid  vs 3001 leaf 43 ConvexPolyhedron  fid PackedFeatureId(1073741827)/PackedFeatureId(3221225485)  n [-0.279, 0.407, 0.87]  p [6.726, 3.88, 6.216] mm  imp 0.00e+00
+ tick  150 pt3/6 dist -0.1847 mm  3245a leaf 0 Cuboid  vs 3001 leaf 43 ConvexPolyhedron  fid PackedFeatureId(2147483648)/PackedFeatureId(2147483902)  n [-0.279, 0.407, 0.87]  p [6.107, 4.402, 6.158] mm  imp 1.14e-03
+ tick  150 pt4/6 dist +0.0186 mm  3245a leaf 0 Cuboid  vs 3001 leaf 43 ConvexPolyhedron  fid PackedFeatureId(2147483649)/PackedFeatureId(2147483902)  n [-0.279, 0.407, 0.87]  p [6.308, 3.975, 6.205] mm  imp 4.22e-04
+ tick  150 pt5/6 dist -0.1847 mm  3245a leaf 0 Cuboid  vs 3001 leaf 43 ConvexPolyhedron  fid PackedFeatureId(0)/PackedFeatureId(0)  n [-0.279, 0.407, 0.87]  p [6.107, 4.402, 6.158] mm  imp 1.39e-04
+ tick  150 pt0/5 dist -2.0683 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741825)/PackedFeatureId(3221225486)  n [-0.445, -0.599, -0.666]  p [2.626, 4.3, 7.773] mm  imp 1.07e-03
+ tick  150 pt1/5 dist -0.3700 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741827)/PackedFeatureId(3221225486)  n [-0.445, -0.599, -0.666]  p [2.32, 7.66, 7.402] mm  imp 2.63e-03
+ tick  150 pt2/5 dist +1.3283 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741829)/PackedFeatureId(3221225486)  n [-0.445, -0.599, -0.666]  p [5.701, 7.964, 7.374] mm  imp 0.00e+00
+ tick  150 pt3/5 dist -0.3700 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741831)/PackedFeatureId(3221225486)  n [-0.445, -0.599, -0.666]  p [6.006, 4.604, 7.745] mm  imp 5.84e-04
+ tick  150 pt4/5 dist -2.0683 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(0)/PackedFeatureId(0)  n [-0.445, -0.599, -0.666]  p [2.626, 4.3, 7.773] mm  imp 3.01e-04
+ tick  150 pt0/4 dist +5.6556 mm  3245a leaf 0 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483884)  n [-0.002, 0.519, 0.855]  p [-10.125, 8.527, 5.677] mm  imp 0.00e+00
+ tick  150 pt1/4 dist +4.9275 mm  3245a leaf 0 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483884)  n [-0.002, 0.519, 0.855]  p [-10.639, 10.124, 5.5] mm  imp 0.00e+00
+ tick  150 pt2/4 dist -1.9690 mm  3245a leaf 0 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483848)  n [-0.002, 0.519, 0.855]  p [4.899, 8.333, 5.723] mm  imp 1.24e-05
+ tick  150 pt3/4 dist -2.6971 mm  3245a leaf 0 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483848)  n [-0.002, 0.519, 0.855]  p [4.385, 9.93, 5.546] mm  imp 1.36e-04
+ tick  150 pt0/5 dist +1.2329 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(3221225487)/PackedFeatureId(1073741824)  n [-0.002, 0.519, 0.855]  p [8.437, -1.643, 8.437] mm  imp 0.00e+00
+ tick  150 pt1/5 dist +6.0466 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483872)  n [-0.002, 0.519, 0.855]  p [2.159, -4.181, 8.706] mm  imp 0.00e+00
+ tick  150 pt2/5 dist +10.0560 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483884)  n [-0.002, 0.519, 0.855]  p [-5.742, -4.079, 8.682] mm  imp 0.00e+00
+ tick  150 pt3/5 dist +3.5028 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483884)  n [-0.002, 0.519, 0.855]  p [-10.368, 10.296, 7.092] mm  imp 0.00e+00
+ tick  150 pt4/5 dist -4.1218 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483848)  n [-0.002, 0.519, 0.855]  p [4.656, 10.102, 7.137] mm  imp 4.13e-04
+ tick  150 pt0/5 dist -0.4900 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(1073741835)/PackedFeatureId(3221225483)  n [0.445, 0.599, 0.666]  p [-2.301, 8.242, 8.94] mm  imp 9.07e-04
+ tick  150 pt1/5 dist +1.2083 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(1073741837)/PackedFeatureId(3221225483)  n [0.445, 0.599, 0.666]  p [-1.996, 4.882, 9.311] mm  imp 0.00e+00
+ tick  150 pt2/5 dist +2.9066 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(1073741839)/PackedFeatureId(3221225483)  n [0.445, 0.599, 0.666]  p [-5.376, 4.578, 9.339] mm  imp 0.00e+00
+ tick  150 pt3/5 dist +1.2083 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(1073741841)/PackedFeatureId(3221225483)  n [0.445, 0.599, 0.666]  p [-5.682, 7.938, 8.969] mm  imp 0.00e+00
+ tick  150 pt4/5 dist -0.4900 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(0)/PackedFeatureId(0)  n [0.445, 0.599, 0.666]  p [-2.301, 8.242, 8.94] mm  imp 2.37e-04
+ tick  150 pt0/4 dist +0.2001 mm  3245a leaf 4 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483884)  n [-0.002, 0.519, 0.855]  p [4.211, 8.342, 5.721] mm  imp 0.00e+00
+ tick  150 pt1/4 dist -0.5280 mm  3245a leaf 4 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483884)  n [-0.002, 0.519, 0.855]  p [3.697, 9.939, 5.544] mm  imp 4.46e-04
+ tick  150 pt2/4 dist -0.5623 mm  3245a leaf 4 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483848)  n [-0.002, 0.519, 0.855]  p [5.714, 8.323, 5.725] mm  imp 1.92e-05
+ tick  150 pt3/4 dist -1.2905 mm  3245a leaf 4 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483848)  n [-0.002, 0.519, 0.855]  p [5.2, 9.92, 5.549] mm  imp 5.51e-05
+ tick  150 pt0/5 dist -1.0198 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741825)/PackedFeatureId(3221225482)  n [0.825, 0.016, -0.565]  p [6.559, 6.27, 7.562] mm  imp 3.71e-03
+ tick  150 pt1/5 dist +0.9604 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741831)/PackedFeatureId(3221225482)  n [0.825, 0.016, -0.565]  p [4.025, 8.514, 7.311] mm  imp 0.00e+00
+ tick  150 pt2/5 dist -0.3671 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(2147483650)/PackedFeatureId(2147483866)  n [0.825, 0.016, -0.565]  p [5.815, 5.44, 7.653] mm  imp 6.56e-04
+ tick  150 pt3/5 dist +1.6774 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(2147483654)/PackedFeatureId(2147483866)  n [0.825, 0.016, -0.565]  p [3.207, 7.601, 7.41] mm  imp 0.00e+00
+ tick  150 pt4/5 dist -1.0198 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(0)/PackedFeatureId(0)  n [0.825, 0.016, -0.565]  p [6.559, 6.27, 7.562] mm  imp 3.45e-04
+ tick  150 pt0/4 dist +1.7370 mm  3245a leaf 4 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(3221225487)/PackedFeatureId(1073741824)  n [-0.002, 0.519, 0.855]  p [8.614, 0.326, 8.22] mm  imp 0.00e+00
+ tick  150 pt1/4 dist +2.7522 mm  3245a leaf 4 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(3221225487)/PackedFeatureId(1073741832)  n [-0.002, 0.519, 0.855]  p [7.29, -0.209, 8.277] mm  imp 0.00e+00
+ tick  150 pt2/4 dist -1.9527 mm  3245a leaf 4 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483884)  n [-0.002, 0.519, 0.855]  p [3.968, 10.111, 7.135] mm  imp 2.64e-06
+ tick  150 pt3/4 dist -2.7152 mm  3245a leaf 4 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483848)  n [-0.002, 0.519, 0.855]  p [5.471, 10.092, 7.14] mm  imp 2.87e-06
+ tick  151 pt0/5 dist +0.3402 mm  3245a leaf 0 Cuboid  vs 3001 leaf 44 ConvexPolyhedron  fid PackedFeatureId(1073741826)/PackedFeatureId(3221225485)  n [-0.829, -0.004, 0.559]  p [6.799, 4.784, 6.809] mm  imp 0.00e+00
+ tick  151 pt1/5 dist +0.0016 mm  3245a leaf 0 Cuboid  vs 3001 leaf 44 ConvexPolyhedron  fid PackedFeatureId(1073741824)/PackedFeatureId(3221225485)  n [-0.829, -0.004, 0.559]  p [6.348, 5.435, 6.722] mm  imp 3.22e-04
+ tick  151 pt2/5 dist +0.4391 mm  3245a leaf 0 Cuboid  vs 3001 leaf 44 ConvexPolyhedron  fid PackedFeatureId(2147483653)/PackedFeatureId(2147483902)  n [-0.829, -0.004, 0.559]  p [6.799, 4.76, 6.633] mm  imp 0.00e+00
+ tick  151 pt3/5 dist +0.1961 mm  3245a leaf 0 Cuboid  vs 3001 leaf 44 ConvexPolyhedron  fid PackedFeatureId(2147483655)/PackedFeatureId(2147483902)  n [-0.829, -0.004, 0.559]  p [6.348, 5.389, 6.376] mm  imp 0.00e+00
+ tick  151 pt4/5 dist +0.0016 mm  3245a leaf 0 Cuboid  vs 3001 leaf 44 ConvexPolyhedron  fid PackedFeatureId(0)/PackedFeatureId(0)  n [-0.829, -0.004, 0.559]  p [6.348, 5.435, 6.722] mm  imp 8.04e-05
+ tick  151 pt0/5 dist -0.0309 mm  3245a leaf 0 Cuboid  vs 3001 leaf 42 ConvexPolyhedron  fid PackedFeatureId(1073741825)/PackedFeatureId(3221225483)  n [0.45, 0.589, 0.672]  p [6.082, 5.232, 6.749] mm  imp 9.40e-04
+ tick  151 pt1/5 dist +0.1969 mm  3245a leaf 0 Cuboid  vs 3001 leaf 42 ConvexPolyhedron  fid PackedFeatureId(1073741824)/PackedFeatureId(3221225483)  n [0.45, 0.589, 0.672]  p [5.839, 5.004, 6.779] mm  imp 0.00e+00
+ tick  151 pt2/5 dist +0.0095 mm  3245a leaf 0 Cuboid  vs 3001 leaf 42 ConvexPolyhedron  fid PackedFeatureId(2147483649)/PackedFeatureId(2147483848)  n [0.45, 0.589, 0.672]  p [6.382, 4.884, 6.795] mm  imp 3.51e-05
+ tick  151 pt3/5 dist +0.2097 mm  3245a leaf 0 Cuboid  vs 3001 leaf 42 ConvexPolyhedron  fid PackedFeatureId(2147483652)/PackedFeatureId(2147483848)  n [0.45, 0.589, 0.672]  p [6.41, 4.467, 6.851] mm  imp 0.00e+00
+ tick  151 pt4/5 dist -0.0309 mm  3245a leaf 0 Cuboid  vs 3001 leaf 42 ConvexPolyhedron  fid PackedFeatureId(0)/PackedFeatureId(0)  n [0.45, 0.589, 0.672]  p [6.082, 5.232, 6.749] mm  imp 6.44e-04
+ tick  151 pt0/4 dist -0.0431 mm  3245a leaf 0 Cuboid  vs 3001 leaf 43 ConvexPolyhedron  fid PackedFeatureId(1073741824)/PackedFeatureId(3221225483)  n [-0.255, 0.42, 0.871]  p [6.082, 5.232, 6.749] mm  imp 9.82e-04
+ tick  151 pt1/4 dist -0.1823 mm  3245a leaf 0 Cuboid  vs 3001 leaf 43 ConvexPolyhedron  fid PackedFeatureId(2147483648)/PackedFeatureId(2147483848)  n [-0.255, 0.42, 0.871]  p [6.2, 5.322, 6.737] mm  imp 2.42e-04
+ tick  151 pt2/4 dist +0.0160 mm  3245a leaf 0 Cuboid  vs 3001 leaf 43 ConvexPolyhedron  fid PackedFeatureId(2147483649)/PackedFeatureId(2147483848)  n [-0.255, 0.42, 0.871]  p [6.397, 4.867, 6.797] mm  imp 0.00e+00
+ tick  151 pt3/4 dist -0.1823 mm  3245a leaf 0 Cuboid  vs 3001 leaf 43 ConvexPolyhedron  fid PackedFeatureId(0)/PackedFeatureId(0)  n [-0.255, 0.42, 0.871]  p [6.2, 5.322, 6.737] mm  imp 5.35e-04
+ tick  151 pt0/5 dist -2.0220 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741825)/PackedFeatureId(3221225486)  n [-0.45, -0.589, -0.672]  p [2.654, 5.333, 8.345] mm  imp 2.50e-03
+ tick  151 pt1/5 dist -0.3851 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741827)/PackedFeatureId(3221225486)  n [-0.45, -0.589, -0.672]  p [2.485, 8.694, 7.899] mm  imp 2.52e-03
+ tick  151 pt2/5 dist +1.2519 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741829)/PackedFeatureId(3221225486)  n [-0.45, -0.589, -0.672]  p [5.875, 8.863, 7.881] mm  imp 0.00e+00
+ tick  151 pt3/5 dist -0.3851 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741831)/PackedFeatureId(3221225486)  n [-0.45, -0.589, -0.672]  p [6.044, 5.502, 8.327] mm  imp 1.66e-03
+ tick  151 pt4/5 dist -2.0220 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(0)/PackedFeatureId(0)  n [-0.45, -0.589, -0.672]  p [2.654, 5.333, 8.345] mm  imp 9.63e-04
+ tick  151 pt0/4 dist +5.7410 mm  3245a leaf 0 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483884)  n [0.004, 0.517, 0.856]  p [-9.952, 9.635, 6.143] mm  imp 0.00e+00
+ tick  151 pt1/4 dist +5.0687 mm  3245a leaf 0 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483884)  n [0.004, 0.517, 0.856]  p [-10.441, 11.234, 5.931] mm  imp 0.00e+00
+ tick  151 pt2/4 dist -1.8259 mm  3245a leaf 0 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483848)  n [0.004, 0.517, 0.856]  p [5.053, 9.247, 6.215] mm  imp 1.90e-04
+ tick  151 pt3/4 dist -2.4981 mm  3245a leaf 0 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483848)  n [0.004, 0.517, 0.856]  p [4.564, 10.847, 6.002] mm  imp 1.45e-04
+ tick  151 pt0/5 dist +0.9486 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(3221225487)/PackedFeatureId(1073741824)  n [0.004, 0.517, 0.856]  p [8.37, -0.603, 9.139] mm  imp 0.00e+00
+ tick  151 pt1/5 dist +5.9882 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483872)  n [0.004, 0.517, 0.856]  p [1.498, -3.144, 9.467] mm  imp 0.00e+00
+ tick  151 pt2/5 dist +9.6674 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483884)  n [0.004, 0.517, 0.856]  p [-5.798, -2.956, 9.432] mm  imp 0.00e+00
+ tick  151 pt3/5 dist +3.6168 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483884)  n [0.004, 0.517, 0.856]  p [-10.198, 11.438, 7.518] mm  imp 0.00e+00
+ tick  151 pt4/5 dist -3.9500 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483848)  n [0.004, 0.517, 0.856]  p [4.808, 11.051, 7.59] mm  imp 1.59e-04
+ tick  151 pt0/5 dist -0.4687 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(1073741835)/PackedFeatureId(3221225483)  n [0.45, 0.589, 0.672]  p [-2.125, 9.279, 9.429] mm  imp 8.37e-04
+ tick  151 pt1/5 dist +1.1683 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(1073741837)/PackedFeatureId(3221225483)  n [0.45, 0.589, 0.672]  p [-1.955, 5.919, 9.875] mm  imp 0.00e+00
+ tick  151 pt2/5 dist +2.8052 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(1073741839)/PackedFeatureId(3221225483)  n [0.45, 0.589, 0.672]  p [-5.345, 5.75, 9.893] mm  imp 0.00e+00
+ tick  151 pt3/5 dist +1.1683 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(1073741841)/PackedFeatureId(3221225483)  n [0.45, 0.589, 0.672]  p [-5.515, 9.11, 9.447] mm  imp 0.00e+00
+ tick  151 pt4/5 dist -0.4687 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(0)/PackedFeatureId(0)  n [0.45, 0.589, 0.672]  p [-2.125, 9.279, 9.429] mm  imp 3.13e-04
+ tick  151 pt0/4 dist +0.3406 mm  3245a leaf 4 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483884)  n [0.004, 0.517, 0.856]  p [4.358, 9.265, 6.212] mm  imp 0.00e+00
+ tick  151 pt1/4 dist -0.3317 mm  3245a leaf 4 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483884)  n [0.004, 0.517, 0.856]  p [3.869, 10.865, 5.999] mm  imp 3.76e-04
+ tick  151 pt2/4 dist -0.4161 mm  3245a leaf 4 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483848)  n [0.004, 0.517, 0.856]  p [5.859, 9.227, 6.219] mm  imp 3.19e-04
+ tick  151 pt3/4 dist -1.0884 mm  3245a leaf 4 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483848)  n [0.004, 0.517, 0.856]  p [5.37, 10.826, 6.006] mm  imp 9.87e-05
+ tick  151 pt0/5 dist -1.0594 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741825)/PackedFeatureId(3221225482)  n [0.829, 0.004, -0.559]  p [6.659, 7.254, 8.095] mm  imp 4.03e-03
+ tick  151 pt1/5 dist +0.9349 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741831)/PackedFeatureId(3221225482)  n [0.829, 0.004, -0.559]  p [4.108, 9.472, 7.798] mm  imp 0.00e+00
+ tick  151 pt2/5 dist -0.3788 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(2147483650)/PackedFeatureId(2147483866)  n [0.829, 0.004, -0.559]  p [5.895, 6.39, 8.209] mm  imp 2.22e-03
+ tick  151 pt3/5 dist +1.5851 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(2147483654)/PackedFeatureId(2147483866)  n [0.829, 0.004, -0.559]  p [3.378, 8.647, 7.906] mm  imp 0.00e+00
+ tick  151 pt4/5 dist -1.0594 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(0)/PackedFeatureId(0)  n [0.829, 0.004, -0.559]  p [6.659, 7.254, 8.095] mm  imp 1.15e-03
+ tick  151 pt0/4 dist +1.5422 mm  3245a leaf 4 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(3221225487)/PackedFeatureId(1073741824)  n [0.004, 0.517, 0.856]  p [8.582, 1.318, 8.885] mm  imp 0.00e+00
+ tick  151 pt1/4 dist +2.5231 mm  3245a leaf 4 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(3221225487)/PackedFeatureId(1073741832)  n [0.004, 0.517, 0.856]  p [7.245, 0.823, 8.949] mm  imp 0.00e+00
+ tick  151 pt2/4 dist -1.7836 mm  3245a leaf 4 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483884)  n [0.004, 0.517, 0.856]  p [4.113, 11.068, 7.586] mm  imp 1.71e-04
+ tick  151 pt3/4 dist -2.5403 mm  3245a leaf 4 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483848)  n [0.004, 0.517, 0.856]  p [5.613, 11.03, 7.593] mm  imp 5.35e-05
+ tick  152 pt0/5 dist +0.3290 mm  3245a leaf 0 Cuboid  vs 3001 leaf 44 ConvexPolyhedron  fid PackedFeatureId(1073741826)/PackedFeatureId(3221225485)  n [-0.831, 0.016, 0.556]  p [6.87, 5.683, 7.361] mm  imp 0.00e+00
+ tick  152 pt1/5 dist -0.0079 mm  3245a leaf 0 Cuboid  vs 3001 leaf 44 ConvexPolyhedron  fid PackedFeatureId(1073741824)/PackedFeatureId(3221225485)  n [-0.831, 0.016, 0.556]  p [6.427, 6.337, 7.259] mm  imp 5.32e-04
+ tick  152 pt2/5 dist +0.4271 mm  3245a leaf 0 Cuboid  vs 3001 leaf 44 ConvexPolyhedron  fid PackedFeatureId(2147483653)/PackedFeatureId(2147483902)  n [-0.831, 0.016, 0.556]  p [6.87, 5.656, 7.186] mm  imp 0.00e+00
+ tick  152 pt3/5 dist +0.1838 mm  3245a leaf 0 Cuboid  vs 3001 leaf 44 ConvexPolyhedron  fid PackedFeatureId(2147483655)/PackedFeatureId(2147483902)  n [-0.831, 0.016, 0.556]  p [6.427, 6.284, 6.917] mm  imp 0.00e+00
+ tick  152 pt4/5 dist -0.0079 mm  3245a leaf 0 Cuboid  vs 3001 leaf 44 ConvexPolyhedron  fid PackedFeatureId(0)/PackedFeatureId(0)  n [-0.831, 0.016, 0.556]  p [6.427, 6.337, 7.259] mm  imp 2.32e-04
+ tick  152 pt0/5 dist -0.0304 mm  3245a leaf 0 Cuboid  vs 3001 leaf 42 ConvexPolyhedron  fid PackedFeatureId(1073741825)/PackedFeatureId(3221225483)  n [0.457, 0.598, 0.659]  p [6.164, 6.146, 7.279] mm  imp 5.65e-04
+ tick  152 pt1/5 dist +0.1962 mm  3245a leaf 0 Cuboid  vs 3001 leaf 42 ConvexPolyhedron  fid PackedFeatureId(1073741824)/PackedFeatureId(3221225483)  n [0.457, 0.598, 0.659]  p [5.919, 5.921, 7.313] mm  imp 0.00e+00
+ tick  152 pt2/5 dist +0.0093 mm  3245a leaf 0 Cuboid  vs 3001 leaf 42 ConvexPolyhedron  fid PackedFeatureId(2147483649)/PackedFeatureId(2147483848)  n [0.457, 0.598, 0.659]  p [6.461, 5.795, 7.333] mm  imp 3.51e-05
+ tick  152 pt3/5 dist +0.2080 mm  3245a leaf 0 Cuboid  vs 3001 leaf 42 ConvexPolyhedron  fid PackedFeatureId(2147483652)/PackedFeatureId(2147483848)  n [0.457, 0.598, 0.659]  p [6.483, 5.379, 7.397] mm  imp 0.00e+00
+ tick  152 pt4/5 dist -0.0304 mm  3245a leaf 0 Cuboid  vs 3001 leaf 42 ConvexPolyhedron  fid PackedFeatureId(0)/PackedFeatureId(0)  n [0.457, 0.598, 0.659]  p [6.164, 6.146, 7.279] mm  imp 6.63e-04
+ tick  152 pt0/4 dist -0.0500 mm  3245a leaf 0 Cuboid  vs 3001 leaf 43 ConvexPolyhedron  fid PackedFeatureId(1073741824)/PackedFeatureId(3221225483)  n [-0.251, 0.442, 0.861]  p [6.163, 6.15, 7.285] mm  imp 7.74e-04
+ tick  152 pt1/4 dist -0.1885 mm  3245a leaf 0 Cuboid  vs 3001 leaf 43 ConvexPolyhedron  fid PackedFeatureId(2147483648)/PackedFeatureId(2147483848)  n [-0.251, 0.442, 0.861]  p [6.283, 6.238, 7.271] mm  imp 5.15e-04
+ tick  152 pt2/4 dist +0.0079 mm  3245a leaf 0 Cuboid  vs 3001 leaf 43 ConvexPolyhedron  fid PackedFeatureId(2147483649)/PackedFeatureId(2147483848)  n [-0.251, 0.442, 0.861]  p [6.473, 5.782, 7.342] mm  imp 0.00e+00
+ tick  152 pt3/4 dist -0.1885 mm  3245a leaf 0 Cuboid  vs 3001 leaf 43 ConvexPolyhedron  fid PackedFeatureId(0)/PackedFeatureId(0)  n [-0.251, 0.442, 0.861]  p [6.283, 6.238, 7.271] mm  imp 4.91e-04
+ tick  152 pt0/5 dist -2.0111 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741825)/PackedFeatureId(3221225486)  n [-0.457, -0.598, -0.659]  p [2.735, 6.314, 8.876] mm  imp 1.67e-03
+ tick  152 pt1/5 dist -0.3858 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741827)/PackedFeatureId(3221225486)  n [-0.457, -0.598, -0.659]  p [2.603, 9.666, 8.361] mm  imp 2.46e-03
+ tick  152 pt2/5 dist +1.2451 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741829)/PackedFeatureId(3221225486)  n [-0.457, -0.598, -0.659]  p [5.995, 9.796, 8.342] mm  imp 0.00e+00
+ tick  152 pt3/5 dist -0.3802 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741831)/PackedFeatureId(3221225486)  n [-0.457, -0.598, -0.659]  p [6.126, 6.444, 8.857] mm  imp 1.61e-03
+ tick  152 pt4/5 dist -2.0111 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(0)/PackedFeatureId(0)  n [-0.457, -0.598, -0.659]  p [2.735, 6.314, 8.876] mm  imp 1.55e-03
+ tick  152 pt0/4 dist +5.7267 mm  3245a leaf 0 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483884)  n [0.01, 0.536, 0.844]  p [-9.826, 10.709, 6.575] mm  imp 0.00e+00
+ tick  152 pt1/4 dist +5.0609 mm  3245a leaf 0 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483884)  n [0.01, 0.536, 0.844]  p [-10.294, 12.309, 6.327] mm  imp 0.00e+00
+ tick  152 pt2/4 dist -1.8136 mm  3245a leaf 0 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483848)  n [0.01, 0.536, 0.844]  p [5.188, 10.164, 6.661] mm  imp 2.06e-04
+ tick  152 pt3/4 dist -2.4793 mm  3245a leaf 0 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483848)  n [0.01, 0.536, 0.844]  p [4.72, 11.765, 6.413] mm  imp 8.61e-05
+ tick  152 pt0/5 dist +0.9168 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(3221225487)/PackedFeatureId(1073741824)  n [0.01, 0.536, 0.844]  p [8.375, 0.338, 9.802] mm  imp 0.00e+00
+ tick  152 pt1/5 dist +5.9316 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483872)  n [0.01, 0.536, 0.844]  p [1.463, -2.124, 10.183] mm  imp 0.00e+00
+ tick  152 pt2/5 dist +9.5978 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483884)  n [0.01, 0.536, 0.844]  p [-5.837, -1.859, 10.141] mm  imp 0.00e+00
+ tick  152 pt3/5 dist +3.6060 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483884)  n [0.01, 0.536, 0.844]  p [-10.05, 12.544, 7.91] mm  imp 0.00e+00
+ tick  152 pt4/5 dist -3.9342 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483848)  n [0.01, 0.536, 0.844]  p [4.964, 12.0, 7.996] mm  imp 1.50e-04
+ tick  152 pt0/5 dist -0.4794 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(1073741835)/PackedFeatureId(3221225483)  n [0.457, 0.598, 0.659]  p [-1.997, 10.34, 9.87] mm  imp 6.44e-04
+ tick  152 pt1/5 dist +1.1459 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(1073741837)/PackedFeatureId(3221225483)  n [0.457, 0.598, 0.659]  p [-1.866, 6.988, 10.385] mm  imp 0.00e+00
+ tick  152 pt2/5 dist +2.7768 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(1073741839)/PackedFeatureId(3221225483)  n [0.457, 0.598, 0.659]  p [-5.257, 6.858, 10.404] mm  imp 0.00e+00
+ tick  152 pt3/5 dist +1.1515 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(1073741841)/PackedFeatureId(3221225483)  n [0.457, 0.598, 0.659]  p [-5.389, 10.21, 9.889] mm  imp 0.00e+00
+ tick  152 pt4/5 dist -0.4794 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(0)/PackedFeatureId(0)  n [0.457, 0.598, 0.659]  p [-1.997, 10.34, 9.87] mm  imp 5.09e-04
+ tick  152 pt0/4 dist +0.3516 mm  3245a leaf 4 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483884)  n [0.01, 0.536, 0.844]  p [4.489, 10.182, 6.662] mm  imp 0.00e+00
+ tick  152 pt1/4 dist -0.3141 mm  3245a leaf 4 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483884)  n [0.01, 0.536, 0.844]  p [4.021, 11.782, 6.414] mm  imp 1.79e-04
+ tick  152 pt2/4 dist -0.4024 mm  3245a leaf 4 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483848)  n [0.01, 0.536, 0.844]  p [5.99, 10.128, 6.67] mm  imp 3.47e-04
+ tick  152 pt3/4 dist -1.0681 mm  3245a leaf 4 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483848)  n [0.01, 0.536, 0.844]  p [5.522, 11.728, 6.423] mm  imp 1.31e-04
+ tick  152 pt0/5 dist -1.0583 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741825)/PackedFeatureId(3221225482)  n [0.83, -0.019, -0.558]  p [6.759, 8.179, 8.594] mm  imp 2.64e-03
+ tick  152 pt1/5 dist +0.9314 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741831)/PackedFeatureId(3221225482)  n [0.83, -0.019, -0.558]  p [4.241, 10.428, 8.251] mm  imp 0.00e+00
+ tick  152 pt2/5 dist -0.3741 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(2147483650)/PackedFeatureId(2147483866)  n [0.83, -0.019, -0.558]  p [5.982, 7.329, 8.722] mm  imp 2.63e-03
+ tick  152 pt3/5 dist +1.5850 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(2147483654)/PackedFeatureId(2147483866)  n [0.83, -0.019, -0.558]  p [3.499, 9.617, 8.373] mm  imp 0.00e+00
+ tick  152 pt4/5 dist -1.0583 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(0)/PackedFeatureId(0)  n [0.83, -0.019, -0.558]  p [6.759, 8.179, 8.594] mm  imp 1.82e-03
+ tick  152 pt0/4 dist +1.5198 mm  3245a leaf 4 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(3221225487)/PackedFeatureId(1073741824)  n [0.01, 0.536, 0.844]  p [8.609, 2.244, 9.511] mm  imp 0.00e+00
+ tick  152 pt1/4 dist +2.4959 mm  3245a leaf 4 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(3221225487)/PackedFeatureId(1073741832)  n [0.01, 0.536, 0.844]  p [7.264, 1.765, 9.585] mm  imp 0.00e+00
+ tick  152 pt2/4 dist -1.7690 mm  3245a leaf 4 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483884)  n [0.01, 0.536, 0.844]  p [4.265, 12.017, 7.997] mm  imp 1.90e-04
+ tick  152 pt3/4 dist -2.5231 mm  3245a leaf 4 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483848)  n [0.01, 0.536, 0.844]  p [5.766, 11.963, 8.006] mm  imp 1.09e-04
+ tick  153 pt0/5 dist -0.0321 mm  3245a leaf 0 Cuboid  vs 3001 leaf 42 ConvexPolyhedron  fid PackedFeatureId(1073741825)/PackedFeatureId(3221225483)  n [0.463, 0.606, 0.647]  p [6.236, 7.065, 7.777] mm  imp 5.83e-05
+ tick  153 pt1/5 dist +0.1940 mm  3245a leaf 0 Cuboid  vs 3001 leaf 42 ConvexPolyhedron  fid PackedFeatureId(1073741824)/PackedFeatureId(3221225483)  n [0.463, 0.606, 0.647]  p [5.988, 6.844, 7.817] mm  imp 0.00e+00
+ tick  153 pt2/5 dist +0.0058 mm  3245a leaf 0 Cuboid  vs 3001 leaf 42 ConvexPolyhedron  fid PackedFeatureId(2147483649)/PackedFeatureId(2147483848)  n [0.463, 0.606, 0.647]  p [6.528, 6.712, 7.839] mm  imp 1.81e-06
+ tick  153 pt3/5 dist +0.2030 mm  3245a leaf 0 Cuboid  vs 3001 leaf 42 ConvexPolyhedron  fid PackedFeatureId(2147483652)/PackedFeatureId(2147483848)  n [0.463, 0.606, 0.647]  p [6.546, 6.298, 7.912] mm  imp 0.00e+00
+ tick  153 pt4/5 dist -0.0321 mm  3245a leaf 0 Cuboid  vs 3001 leaf 42 ConvexPolyhedron  fid PackedFeatureId(0)/PackedFeatureId(0)  n [0.463, 0.606, 0.647]  p [6.236, 7.065, 7.777] mm  imp 2.44e-04
+ tick  153 pt0/4 dist -0.0441 mm  3245a leaf 0 Cuboid  vs 3001 leaf 43 ConvexPolyhedron  fid PackedFeatureId(1073741824)/PackedFeatureId(3221225483)  n [-0.246, 0.464, 0.851]  p [6.236, 7.065, 7.777] mm  imp 1.71e-03
+ tick  153 pt1/4 dist -0.1825 mm  3245a leaf 0 Cuboid  vs 3001 leaf 43 ConvexPolyhedron  fid PackedFeatureId(2147483648)/PackedFeatureId(2147483848)  n [-0.246, 0.464, 0.851]  p [6.356, 7.152, 7.762] mm  imp 8.20e-04
+ tick  153 pt2/4 dist +0.0124 mm  3245a leaf 0 Cuboid  vs 3001 leaf 43 ConvexPolyhedron  fid PackedFeatureId(2147483649)/PackedFeatureId(2147483848)  n [-0.246, 0.464, 0.851]  p [6.54, 6.695, 7.842] mm  imp 0.00e+00
+ tick  153 pt3/4 dist -0.1825 mm  3245a leaf 0 Cuboid  vs 3001 leaf 43 ConvexPolyhedron  fid PackedFeatureId(0)/PackedFeatureId(0)  n [-0.246, 0.464, 0.851]  p [6.356, 7.152, 7.762] mm  imp 5.76e-04
+ tick  153 pt0/5 dist -2.0109 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741825)/PackedFeatureId(3221225486)  n [-0.463, -0.606, -0.647]  p [2.811, 7.302, 9.374] mm  imp 9.31e-04
+ tick  153 pt1/5 dist -0.3986 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741827)/PackedFeatureId(3221225486)  n [-0.463, -0.606, -0.647]  p [2.719, 10.644, 8.786] mm  imp 2.56e-03
+ tick  153 pt2/5 dist +1.2364 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741829)/PackedFeatureId(3221225486)  n [-0.463, -0.606, -0.647]  p [6.112, 10.734, 8.765] mm  imp 0.00e+00
+ tick  153 pt3/5 dist -0.3760 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741831)/PackedFeatureId(3221225486)  n [-0.463, -0.606, -0.647]  p [6.204, 7.392, 9.353] mm  imp 1.24e-03
+ tick  153 pt4/5 dist -2.0109 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(0)/PackedFeatureId(0)  n [-0.463, -0.606, -0.647]  p [2.811, 7.302, 9.374] mm  imp 1.70e-03
+ tick  153 pt0/4 dist +5.7652 mm  3245a leaf 0 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483884)  n [0.015, 0.554, 0.833]  p [-9.682, 11.799, 6.962] mm  imp 0.00e+00
+ tick  153 pt1/4 dist +5.1056 mm  3245a leaf 0 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483884)  n [0.015, 0.554, 0.833]  p [-10.129, 13.4, 6.678] mm  imp 0.00e+00
+ tick  153 pt2/4 dist -1.7950 mm  3245a leaf 0 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483848)  n [0.015, 0.554, 0.833]  p [5.314, 11.079, 7.067] mm  imp 3.59e-04
+ tick  153 pt3/4 dist -2.4547 mm  3245a leaf 0 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483848)  n [0.015, 0.554, 0.833]  p [4.868, 12.68, 6.783] mm  imp 2.07e-05
+ tick  153 pt0/5 dist +0.8939 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(3221225487)/PackedFeatureId(1073741824)  n [0.015, 0.554, 0.833]  p [8.364, 1.282, 10.426] mm  imp 0.00e+00
+ tick  153 pt1/5 dist +5.9084 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483872)  n [0.015, 0.554, 0.833]  p [1.424, -1.091, 10.857] mm  imp 0.00e+00
+ tick  153 pt2/5 dist +9.5844 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483884)  n [0.015, 0.554, 0.833]  p [-5.868, -0.741, 10.806] mm  imp 0.00e+00
+ tick  153 pt3/5 dist +3.6479 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483884)  n [0.015, 0.554, 0.833]  p [-9.884, 13.666, 8.256] mm  imp 0.00e+00
+ tick  153 pt4/5 dist -3.9124 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483848)  n [0.015, 0.554, 0.833]  p [5.113, 12.946, 8.361] mm  imp 2.87e-04
+ tick  153 pt0/5 dist -0.4616 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(1073741835)/PackedFeatureId(3221225483)  n [0.463, 0.606, 0.647]  p [-1.876, 11.41, 10.274] mm  imp 6.61e-04
+ tick  153 pt1/5 dist +1.1507 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(1073741837)/PackedFeatureId(3221225483)  n [0.463, 0.606, 0.647]  p [-1.784, 8.068, 10.862] mm  imp 0.00e+00
+ tick  153 pt2/5 dist +2.7856 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(1073741839)/PackedFeatureId(3221225483)  n [0.463, 0.606, 0.647]  p [-5.177, 7.979, 10.883] mm  imp 0.00e+00
+ tick  153 pt3/5 dist +1.1733 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(1073741841)/PackedFeatureId(3221225483)  n [0.463, 0.606, 0.647]  p [-5.269, 11.32, 10.295] mm  imp 0.00e+00
+ tick  153 pt4/5 dist -0.4616 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(0)/PackedFeatureId(0)  n [0.463, 0.606, 0.647]  p [-1.876, 11.41, 10.274] mm  imp 5.86e-04
+ tick  153 pt0/4 dist +0.3710 mm  3245a leaf 4 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483884)  n [0.015, 0.554, 0.833]  p [4.618, 11.1, 7.071] mm  imp 0.00e+00
+ tick  153 pt1/4 dist -0.2886 mm  3245a leaf 4 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483884)  n [0.015, 0.554, 0.833]  p [4.171, 12.7, 6.788] mm  imp 6.10e-05
+ tick  153 pt2/4 dist -0.3850 mm  3245a leaf 4 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483848)  n [0.015, 0.554, 0.833]  p [6.117, 11.028, 7.082] mm  imp 2.89e-04
+ tick  153 pt3/4 dist -1.0446 mm  3245a leaf 4 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483848)  n [0.015, 0.554, 0.833]  p [5.671, 12.628, 6.798] mm  imp 3.75e-05
+ tick  153 pt0/5 dist -1.0688 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741825)/PackedFeatureId(3221225482)  n [0.83, -0.042, -0.556]  p [6.867, 9.111, 9.049] mm  imp 9.68e-04
+ tick  153 pt1/5 dist +0.9202 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741831)/PackedFeatureId(3221225482)  n [0.83, -0.042, -0.556]  p [4.382, 11.39, 8.664] mm  imp 0.00e+00
+ tick  153 pt2/5 dist -0.3845 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(2147483650)/PackedFeatureId(2147483866)  n [0.83, -0.042, -0.556]  p [6.079, 8.274, 9.192] mm  imp 1.95e-03
+ tick  153 pt3/5 dist +1.5739 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(2147483654)/PackedFeatureId(2147483866)  n [0.83, -0.042, -0.556]  p [3.628, 10.591, 8.801] mm  imp 0.00e+00
+ tick  153 pt4/5 dist -1.0688 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(0)/PackedFeatureId(0)  n [0.83, -0.042, -0.556]  p [6.867, 9.111, 9.049] mm  imp 2.15e-03
+ tick  153 pt0/4 dist +1.5032 mm  3245a leaf 4 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(3221225487)/PackedFeatureId(1073741824)  n [0.015, 0.554, 0.833]  p [8.626, 3.174, 10.096] mm  imp 0.00e+00
+ tick  153 pt1/4 dist +2.4792 mm  3245a leaf 4 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(3221225487)/PackedFeatureId(1073741832)  n [0.015, 0.554, 0.833]  p [7.275, 2.712, 10.18] mm  imp 0.00e+00
+ tick  153 pt2/4 dist -1.7464 mm  3245a leaf 4 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483884)  n [0.015, 0.554, 0.833]  p [4.416, 12.966, 8.366] mm  imp 1.03e-04
+ tick  153 pt3/4 dist -2.5024 mm  3245a leaf 4 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483848)  n [0.015, 0.554, 0.833]  p [5.916, 12.894, 8.376] mm  imp 1.41e-04
+ tick  154 pt0/5 dist -0.0552 mm  3245a leaf 0 Cuboid  vs 3001 leaf 42 ConvexPolyhedron  fid PackedFeatureId(1073741825)/PackedFeatureId(3221225483)  n [0.472, 0.602, 0.644]  p [6.317, 7.962, 8.252] mm  imp 2.60e-05
+ tick  154 pt1/5 dist +0.1699 mm  3245a leaf 0 Cuboid  vs 3001 leaf 42 ConvexPolyhedron  fid PackedFeatureId(1073741824)/PackedFeatureId(3221225483)  n [0.472, 0.602, 0.644]  p [6.066, 7.744, 8.296] mm  imp 0.00e+00
+ tick  154 pt2/5 dist -0.0259 mm  3245a leaf 0 Cuboid  vs 3001 leaf 42 ConvexPolyhedron  fid PackedFeatureId(2147483649)/PackedFeatureId(2147483848)  n [0.472, 0.602, 0.644]  p [6.557, 7.664, 8.311] mm  imp 9.34e-06
+ tick  154 pt3/5 dist +0.1737 mm  3245a leaf 0 Cuboid  vs 3001 leaf 42 ConvexPolyhedron  fid PackedFeatureId(2147483652)/PackedFeatureId(2147483848)  n [0.472, 0.602, 0.644]  p [6.57, 7.24, 8.395] mm  imp 0.00e+00
+ tick  154 pt4/5 dist -0.0552 mm  3245a leaf 0 Cuboid  vs 3001 leaf 42 ConvexPolyhedron  fid PackedFeatureId(0)/PackedFeatureId(0)  n [0.472, 0.602, 0.644]  p [6.317, 7.962, 8.252] mm  imp 2.27e-07
+ tick  154 pt0/4 dist -0.0349 mm  3245a leaf 0 Cuboid  vs 3001 leaf 43 ConvexPolyhedron  fid PackedFeatureId(1073741824)/PackedFeatureId(3221225483)  n [-0.241, 0.485, 0.841]  p [6.274, 7.953, 8.245] mm  imp 1.90e-03
+ tick  154 pt1/4 dist -0.1732 mm  3245a leaf 0 Cuboid  vs 3001 leaf 43 ConvexPolyhedron  fid PackedFeatureId(2147483648)/PackedFeatureId(2147483848)  n [-0.241, 0.485, 0.841]  p [6.396, 8.038, 8.228] mm  imp 1.33e-03
+ tick  154 pt2/4 dist +0.0205 mm  3245a leaf 0 Cuboid  vs 3001 leaf 43 ConvexPolyhedron  fid PackedFeatureId(2147483649)/PackedFeatureId(2147483848)  n [-0.241, 0.485, 0.841]  p [6.571, 7.579, 8.318] mm  imp 0.00e+00
+ tick  154 pt3/4 dist -0.1732 mm  3245a leaf 0 Cuboid  vs 3001 leaf 43 ConvexPolyhedron  fid PackedFeatureId(0)/PackedFeatureId(0)  n [-0.241, 0.485, 0.841]  p [6.396, 8.038, 8.228] mm  imp 8.46e-04
+ tick  154 pt0/5 dist -1.9898 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741825)/PackedFeatureId(3221225486)  n [-0.47, -0.614, -0.634]  p [2.86, 8.288, 9.851] mm  imp 3.25e-04
+ tick  154 pt1/5 dist -0.3997 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741827)/PackedFeatureId(3221225486)  n [-0.47, -0.614, -0.634]  p [2.818, 11.615, 9.186] mm  imp 2.09e-03
+ tick  154 pt2/5 dist +1.2418 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741829)/PackedFeatureId(3221225486)  n [-0.47, -0.614, -0.634]  p [6.212, 11.655, 9.175] mm  imp 0.00e+00
+ tick  154 pt3/5 dist -0.3483 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741831)/PackedFeatureId(3221225486)  n [-0.47, -0.614, -0.634]  p [6.254, 8.328, 9.841] mm  imp 1.08e-03
+ tick  154 pt4/5 dist -1.9898 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(0)/PackedFeatureId(0)  n [-0.47, -0.614, -0.634]  p [2.86, 8.288, 9.851] mm  imp 1.66e-03
+ tick  154 pt0/4 dist +5.8021 mm  3245a leaf 0 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483884)  n [0.022, 0.571, 0.821]  p [-9.546, 12.929, 7.273] mm  imp 0.00e+00
+ tick  154 pt1/4 dist +5.1498 mm  3245a leaf 0 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483884)  n [0.022, 0.571, 0.821]  p [-9.963, 14.53, 6.953] mm  imp 0.00e+00
+ tick  154 pt2/4 dist -1.7799 mm  3245a leaf 0 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483848)  n [0.022, 0.571, 0.821]  p [5.425, 11.974, 7.452] mm  imp 3.39e-04
+ tick  154 pt3/4 dist -2.4323 mm  3245a leaf 0 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483848)  n [0.022, 0.571, 0.821]  p [5.009, 13.575, 7.132] mm  imp 1.03e-04
+ tick  154 pt0/5 dist +0.8599 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(3221225487)/PackedFeatureId(1073741824)  n [0.022, 0.571, 0.821]  p [8.284, 2.2, 11.038] mm  imp 0.00e+00
+ tick  154 pt1/5 dist +5.8732 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483872)  n [0.022, 0.571, 0.821]  p [1.305, -0.054, 11.494] mm  imp 0.00e+00
+ tick  154 pt2/5 dist +9.5597 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483884)  n [0.022, 0.571, 0.821]  p [-5.974, 0.41, 11.407] mm  imp 0.00e+00
+ tick  154 pt3/5 dist +3.6886 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483884)  n [0.022, 0.571, 0.821]  p [-9.721, 14.826, 8.526] mm  imp 0.00e+00
+ tick  154 pt4/5 dist -3.8934 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483848)  n [0.022, 0.571, 0.821]  p [5.251, 13.871, 8.705] mm  imp 9.73e-05
+ tick  154 pt0/5 dist -0.4524 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(1073741835)/PackedFeatureId(3221225483)  n [0.47, 0.614, 0.634]  p [-1.773, 12.491, 10.632] mm  imp 5.66e-04
+ tick  154 pt1/5 dist +1.1376 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(1073741837)/PackedFeatureId(3221225483)  n [0.47, 0.614, 0.634]  p [-1.731, 9.164, 11.298] mm  imp 0.00e+00
+ tick  154 pt2/5 dist +2.7791 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(1073741839)/PackedFeatureId(3221225483)  n [0.47, 0.614, 0.634]  p [-5.125, 9.124, 11.309] mm  imp 0.00e+00
+ tick  154 pt3/5 dist +1.1890 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(1073741841)/PackedFeatureId(3221225483)  n [0.47, 0.614, 0.634]  p [-5.166, 12.451, 10.643] mm  imp 0.00e+00
+ tick  154 pt4/5 dist -0.4524 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(0)/PackedFeatureId(0)  n [0.47, 0.614, 0.634]  p [-1.773, 12.491, 10.632] mm  imp 6.21e-04
+ tick  154 pt0/4 dist +0.3871 mm  3245a leaf 4 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483884)  n [0.022, 0.571, 0.821]  p [4.732, 11.998, 7.458] mm  imp 0.00e+00
+ tick  154 pt1/4 dist -0.2653 mm  3245a leaf 4 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483884)  n [0.022, 0.571, 0.821]  p [4.316, 13.6, 7.138] mm  imp 1.65e-04
+ tick  154 pt2/4 dist -0.3711 mm  3245a leaf 4 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483848)  n [0.022, 0.571, 0.821]  p [6.229, 11.903, 7.476] mm  imp 2.14e-04
+ tick  154 pt3/4 dist -1.0235 mm  3245a leaf 4 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483848)  n [0.022, 0.571, 0.821]  p [5.813, 13.505, 7.156] mm  imp 4.48e-05
+ tick  154 pt0/5 dist -1.1033 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741825)/PackedFeatureId(3221225482)  n [0.83, -0.063, -0.554]  p [6.964, 10.013, 9.47] mm  imp 1.19e-05
+ tick  154 pt1/5 dist +0.8966 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741831)/PackedFeatureId(3221225482)  n [0.83, -0.063, -0.554]  p [4.516, 12.326, 9.047] mm  imp 0.00e+00
+ tick  154 pt2/5 dist -0.4208 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(2147483650)/PackedFeatureId(2147483866)  n [0.83, -0.063, -0.554]  p [6.161, 9.192, 9.624] mm  imp 2.78e-04
+ tick  154 pt3/5 dist +1.5486 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(2147483654)/PackedFeatureId(2147483866)  n [0.83, -0.063, -0.554]  p [3.749, 11.541, 9.194] mm  imp 0.00e+00
+ tick  154 pt4/5 dist -1.1033 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(0)/PackedFeatureId(0)  n [0.83, -0.063, -0.554]  p [6.964, 10.013, 9.47] mm  imp 1.59e-03
+ tick  154 pt0/4 dist +1.4768 mm  3245a leaf 4 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(3221225487)/PackedFeatureId(1073741824)  n [0.022, 0.571, 0.821]  p [8.583, 4.073, 10.673] mm  imp 0.00e+00
+ tick  154 pt1/4 dist +2.4525 mm  3245a leaf 4 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(3221225487)/PackedFeatureId(1073741832)  n [0.022, 0.571, 0.821]  p [7.224, 3.635, 10.762] mm  imp 0.00e+00
+ tick  154 pt2/4 dist -1.7264 mm  3245a leaf 4 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483884)  n [0.022, 0.571, 0.821]  p [4.558, 13.896, 8.711] mm  imp 1.10e-04
+ tick  154 pt3/4 dist -2.4846 mm  3245a leaf 4 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483848)  n [0.022, 0.571, 0.821]  p [6.055, 13.8, 8.729] mm  imp 1.20e-04
+ tick  155 pt0/5 dist -0.0605 mm  3245a leaf 0 Cuboid  vs 3001 leaf 42 ConvexPolyhedron  fid PackedFeatureId(1073741825)/PackedFeatureId(3221225483)  n [0.478, 0.61, 0.632]  p [6.379, 8.866, 8.692] mm  imp 1.62e-04
+ tick  155 pt1/5 dist +0.1637 mm  3245a leaf 0 Cuboid  vs 3001 leaf 42 ConvexPolyhedron  fid PackedFeatureId(1073741824)/PackedFeatureId(3221225483)  n [0.478, 0.61, 0.632]  p [6.125, 8.654, 8.739] mm  imp 0.00e+00
+ tick  155 pt2/5 dist -0.0329 mm  3245a leaf 0 Cuboid  vs 3001 leaf 42 ConvexPolyhedron  fid PackedFeatureId(2147483649)/PackedFeatureId(2147483848)  n [0.478, 0.61, 0.632]  p [6.615, 8.567, 8.758] mm  imp 3.65e-05
+ tick  155 pt3/5 dist +0.1646 mm  3245a leaf 0 Cuboid  vs 3001 leaf 42 ConvexPolyhedron  fid PackedFeatureId(2147483652)/PackedFeatureId(2147483848)  n [0.478, 0.61, 0.632]  p [6.622, 8.144, 8.852] mm  imp 0.00e+00
+ tick  155 pt4/5 dist -0.0605 mm  3245a leaf 0 Cuboid  vs 3001 leaf 42 ConvexPolyhedron  fid PackedFeatureId(0)/PackedFeatureId(0)  n [0.478, 0.61, 0.632]  p [6.379, 8.866, 8.692] mm  imp 6.37e-06
+ tick  155 pt0/4 dist -0.0297 mm  3245a leaf 0 Cuboid  vs 3001 leaf 43 ConvexPolyhedron  fid PackedFeatureId(1073741824)/PackedFeatureId(3221225483)  n [-0.236, 0.506, 0.83]  p [6.335, 8.853, 8.677] mm  imp 9.93e-04
+ tick  155 pt1/4 dist -0.1677 mm  3245a leaf 0 Cuboid  vs 3001 leaf 43 ConvexPolyhedron  fid PackedFeatureId(2147483648)/PackedFeatureId(2147483848)  n [-0.236, 0.506, 0.83]  p [6.459, 8.935, 8.659] mm  imp 1.32e-03
+ tick  155 pt2/4 dist +0.0249 mm  3245a leaf 0 Cuboid  vs 3001 leaf 43 ConvexPolyhedron  fid PackedFeatureId(2147483649)/PackedFeatureId(2147483848)  n [-0.236, 0.506, 0.83]  p [6.625, 8.475, 8.759] mm  imp 0.00e+00
+ tick  155 pt3/4 dist -0.1677 mm  3245a leaf 0 Cuboid  vs 3001 leaf 43 ConvexPolyhedron  fid PackedFeatureId(0)/PackedFeatureId(0)  n [-0.236, 0.506, 0.83]  p [6.459, 8.935, 8.659] mm  imp 1.09e-03
+ tick  155 pt0/5 dist -1.9835 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741825)/PackedFeatureId(3221225486)  n [-0.479, -0.606, -0.635]  p [2.929, 9.31, 10.233] mm  imp 4.98e-04
+ tick  155 pt1/5 dist -0.3749 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741827)/PackedFeatureId(3221225486)  n [-0.479, -0.606, -0.635]  p [3.0, 12.623, 9.501] mm  imp 1.58e-03
+ tick  155 pt2/5 dist +1.2337 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741829)/PackedFeatureId(3221225486)  n [-0.479, -0.606, -0.635]  p [6.394, 12.552, 9.507] mm  imp 0.00e+00
+ tick  155 pt3/5 dist -0.3749 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741831)/PackedFeatureId(3221225486)  n [-0.479, -0.606, -0.635]  p [6.323, 9.238, 10.239] mm  imp 9.34e-04
+ tick  155 pt4/5 dist -1.9835 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(0)/PackedFeatureId(0)  n [-0.479, -0.606, -0.635]  p [2.929, 9.31, 10.233] mm  imp 1.51e-03
+ tick  155 pt0/5 dist -0.0299 mm  3245a leaf 0 Cuboid  vs 3001 leaf 190 Cylinder  fid PackedFeatureId(1073741835)/PackedFeatureId(3221225483)  n [0.479, 0.606, 0.635]  p [5.798, 5.108, 12.791] mm  imp 2.38e-04
+ tick  155 pt1/5 dist +1.5787 mm  3245a leaf 0 Cuboid  vs 3001 leaf 190 Cylinder  fid PackedFeatureId(1073741841)/PackedFeatureId(3221225483)  n [0.479, 0.606, 0.635]  p [2.405, 5.179, 12.786] mm  imp 0.00e+00
+ tick  155 pt2/5 dist +0.7854 mm  3245a leaf 0 Cuboid  vs 3001 leaf 190 Cylinder  fid PackedFeatureId(2147483660)/PackedFeatureId(2147483872)  n [0.479, 0.606, 0.635]  p [5.762, 3.428, 13.163] mm  imp 0.00e+00
+ tick  155 pt3/5 dist +2.9116 mm  3245a leaf 0 Cuboid  vs 3001 leaf 190 Cylinder  fid PackedFeatureId(2147483664)/PackedFeatureId(2147483872)  n [0.479, 0.606, 0.635]  p [2.346, 2.433, 13.392] mm  imp 0.00e+00
+ tick  155 pt4/5 dist -0.0299 mm  3245a leaf 0 Cuboid  vs 3001 leaf 190 Cylinder  fid PackedFeatureId(0)/PackedFeatureId(0)  n [0.479, 0.606, 0.635]  p [5.798, 5.108, 12.791] mm  imp 5.28e-05
+ tick  155 pt0/4 dist +5.8246 mm  3245a leaf 0 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483884)  n [0.027, 0.574, 0.818]  p [-9.34, 13.972, 7.601] mm  imp 0.00e+00
+ tick  155 pt1/4 dist +5.1785 mm  3245a leaf 0 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483884)  n [0.027, 0.574, 0.818]  p [-9.731, 15.568, 7.25] mm  imp 0.00e+00
+ tick  155 pt2/4 dist -1.7628 mm  3245a leaf 0 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483848)  n [0.027, 0.574, 0.818]  p [5.543, 12.87, 7.8] mm  imp 3.10e-04
+ tick  155 pt3/4 dist -2.4090 mm  3245a leaf 0 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483848)  n [0.027, 0.574, 0.818]  p [5.152, 14.466, 7.449] mm  imp 1.13e-04
+ tick  155 pt0/5 dist +0.8495 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(3221225487)/PackedFeatureId(1073741824)  n [0.027, 0.574, 0.818]  p [8.239, 3.133, 11.582] mm  imp 0.00e+00
+ tick  155 pt1/5 dist +5.9811 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483872)  n [0.027, 0.574, 0.818]  p [0.98, 1.02, 12.07] mm  imp 0.00e+00
+ tick  155 pt2/5 dist +9.5304 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483884)  n [0.027, 0.574, 0.818]  p [-5.982, 1.535, 11.977] mm  imp 0.00e+00
+ tick  155 pt3/5 dist +3.7148 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483884)  n [0.027, 0.574, 0.818]  p [-9.5, 15.896, 8.815] mm  imp 0.00e+00
+ tick  155 pt4/5 dist -3.8727 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483848)  n [0.027, 0.574, 0.818]  p [5.382, 14.794, 9.014] mm  imp 1.53e-04
+ tick  155 pt0/5 dist -0.4404 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(1073741835)/PackedFeatureId(3221225483)  n [0.479, 0.606, 0.635]  p [-1.579, 13.488, 10.962] mm  imp 5.85e-04
+ tick  155 pt1/5 dist +1.1682 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(1073741837)/PackedFeatureId(3221225483)  n [0.479, 0.606, 0.635]  p [-1.65, 10.174, 11.695] mm  imp 0.00e+00
+ tick  155 pt2/5 dist +2.7768 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(1073741839)/PackedFeatureId(3221225483)  n [0.479, 0.606, 0.635]  p [-5.043, 10.246, 11.689] mm  imp 0.00e+00
+ tick  155 pt3/5 dist +1.1682 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(1073741841)/PackedFeatureId(3221225483)  n [0.479, 0.606, 0.635]  p [-4.972, 13.559, 10.957] mm  imp 0.00e+00
+ tick  155 pt4/5 dist -0.4404 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(0)/PackedFeatureId(0)  n [0.479, 0.606, 0.635]  p [-1.579, 13.488, 10.962] mm  imp 6.13e-04
+ tick  155 pt0/4 dist +0.4046 mm  3245a leaf 4 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483884)  n [0.027, 0.574, 0.818]  p [4.856, 12.921, 7.791] mm  imp 0.00e+00
+ tick  155 pt1/4 dist -0.2416 mm  3245a leaf 4 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483884)  n [0.027, 0.574, 0.818]  p [4.465, 14.517, 7.44] mm  imp 4.21e-05
+ tick  155 pt2/4 dist -0.3541 mm  3245a leaf 4 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483848)  n [0.027, 0.574, 0.818]  p [6.345, 12.811, 7.811] mm  imp 2.20e-04
+ tick  155 pt3/4 dist -1.0003 mm  3245a leaf 4 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483848)  n [0.027, 0.574, 0.818]  p [5.954, 14.406, 7.46] mm  imp 5.63e-05
+ tick  155 pt0/5 dist -1.1170 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741825)/PackedFeatureId(3221225482)  n [0.83, -0.085, -0.552]  p [7.063, 10.924, 9.866] mm  imp 1.51e-04
+ tick  155 pt1/5 dist +0.8891 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741831)/PackedFeatureId(3221225482)  n [0.83, -0.085, -0.552]  p [4.652, 13.267, 9.399] mm  imp 0.00e+00
+ tick  155 pt2/5 dist -0.4348 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(2147483650)/PackedFeatureId(2147483866)  n [0.83, -0.085, -0.552]  p [6.247, 10.118, 10.031] mm  imp 2.13e-05
+ tick  155 pt3/5 dist +1.5407 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(2147483654)/PackedFeatureId(2147483866)  n [0.83, -0.085, -0.552]  p [3.873, 12.497, 9.557] mm  imp 0.00e+00
+ tick  155 pt4/5 dist -1.1170 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(0)/PackedFeatureId(0)  n [0.83, -0.085, -0.552]  p [7.063, 10.924, 9.866] mm  imp 9.02e-04
+ tick  155 pt0/4 dist +1.4808 mm  3245a leaf 4 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(3221225487)/PackedFeatureId(1073741824)  n [0.027, 0.574, 0.818]  p [8.571, 4.993, 11.17] mm  imp 0.00e+00
+ tick  155 pt1/4 dist +2.4450 mm  3245a leaf 4 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(3221225487)/PackedFeatureId(1073741832)  n [0.027, 0.574, 0.818]  p [7.207, 4.596, 11.262] mm  imp 0.00e+00
+ tick  155 pt2/4 dist -1.7053 mm  3245a leaf 4 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483884)  n [0.027, 0.574, 0.818]  p [4.696, 14.845, 9.005] mm  imp 1.89e-04
+ tick  155 pt3/4 dist -2.4640 mm  3245a leaf 4 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483848)  n [0.027, 0.574, 0.818]  p [6.184, 14.735, 9.025] mm  imp 1.39e-04
+ tick  156 pt0/5 dist -0.0519 mm  3245a leaf 0 Cuboid  vs 3001 leaf 42 ConvexPolyhedron  fid PackedFeatureId(1073741825)/PackedFeatureId(3221225483)  n [0.485, 0.617, 0.619]  p [6.447, 9.771, 9.09] mm  imp 4.18e-04
+ tick  156 pt1/5 dist +0.1718 mm  3245a leaf 0 Cuboid  vs 3001 leaf 42 ConvexPolyhedron  fid PackedFeatureId(1073741824)/PackedFeatureId(3221225483)  n [0.485, 0.617, 0.619]  p [6.19, 9.562, 9.142] mm  imp 0.00e+00
+ tick  156 pt2/5 dist -0.0249 mm  3245a leaf 0 Cuboid  vs 3001 leaf 42 ConvexPolyhedron  fid PackedFeatureId(2147483649)/PackedFeatureId(2147483848)  n [0.485, 0.617, 0.619]  p [6.679, 9.47, 9.163] mm  imp 1.55e-04
+ tick  156 pt3/5 dist +0.1717 mm  3245a leaf 0 Cuboid  vs 3001 leaf 42 ConvexPolyhedron  fid PackedFeatureId(2147483652)/PackedFeatureId(2147483848)  n [0.485, 0.617, 0.619]  p [6.68, 9.049, 9.266] mm  imp 0.00e+00
+ tick  156 pt4/5 dist -0.0519 mm  3245a leaf 0 Cuboid  vs 3001 leaf 42 ConvexPolyhedron  fid PackedFeatureId(0)/PackedFeatureId(0)  n [0.485, 0.617, 0.619]  p [6.447, 9.771, 9.09] mm  imp 7.20e-05
+ tick  156 pt0/4 dist -0.0208 mm  3245a leaf 0 Cuboid  vs 3001 leaf 43 ConvexPolyhedron  fid PackedFeatureId(1073741824)/PackedFeatureId(3221225483)  n [-0.231, 0.526, 0.819]  p [6.409, 9.758, 9.074] mm  imp 5.83e-04
+ tick  156 pt1/4 dist -0.1586 mm  3245a leaf 0 Cuboid  vs 3001 leaf 43 ConvexPolyhedron  fid PackedFeatureId(2147483648)/PackedFeatureId(2147483848)  n [-0.231, 0.526, 0.819]  p [6.534, 9.838, 9.055] mm  imp 1.11e-03
+ tick  156 pt2/4 dist +0.0333 mm  3245a leaf 0 Cuboid  vs 3001 leaf 43 ConvexPolyhedron  fid PackedFeatureId(2147483649)/PackedFeatureId(2147483848)  n [-0.231, 0.526, 0.819]  p [6.693, 9.378, 9.165] mm  imp 0.00e+00
+ tick  156 pt3/4 dist -0.1586 mm  3245a leaf 0 Cuboid  vs 3001 leaf 43 ConvexPolyhedron  fid PackedFeatureId(0)/PackedFeatureId(0)  n [-0.231, 0.526, 0.819]  p [6.534, 9.838, 9.055] mm  imp 1.14e-03
+ tick  156 pt0/5 dist -1.9893 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741825)/PackedFeatureId(3221225486)  n [-0.486, -0.613, -0.623]  p [3.0, 10.288, 10.618] mm  imp 9.76e-04
+ tick  156 pt1/5 dist -0.3874 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741827)/PackedFeatureId(3221225486)  n [-0.486, -0.613, -0.623]  p [3.114, 13.584, 9.817] mm  imp 1.30e-03
+ tick  156 pt2/5 dist +1.2206 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741829)/PackedFeatureId(3221225486)  n [-0.486, -0.613, -0.623]  p [6.506, 13.469, 9.831] mm  imp 0.00e+00
+ tick  156 pt3/5 dist -0.3814 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741831)/PackedFeatureId(3221225486)  n [-0.486, -0.613, -0.623]  p [6.392, 10.173, 10.632] mm  imp 9.22e-04
+ tick  156 pt4/5 dist -1.9893 mm  3245a leaf 0 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(0)/PackedFeatureId(0)  n [-0.486, -0.613, -0.623]  p [3.0, 10.288, 10.618] mm  imp 1.38e-03
+ tick  156 pt0/5 dist -0.0348 mm  3245a leaf 0 Cuboid  vs 3001 leaf 190 Cylinder  fid PackedFeatureId(1073741835)/PackedFeatureId(3221225483)  n [0.486, 0.613, 0.623]  p [5.811, 6.107, 13.267] mm  imp 4.30e-04
+ tick  156 pt1/5 dist +1.5732 mm  3245a leaf 0 Cuboid  vs 3001 leaf 190 Cylinder  fid PackedFeatureId(1073741841)/PackedFeatureId(3221225483)  n [0.486, 0.613, 0.623]  p [2.418, 6.221, 13.253] mm  imp 0.00e+00
+ tick  156 pt2/5 dist +0.7772 mm  3245a leaf 0 Cuboid  vs 3001 leaf 190 Cylinder  fid PackedFeatureId(2147483660)/PackedFeatureId(2147483872)  n [0.486, 0.613, 0.623]  p [5.752, 4.436, 13.673] mm  imp 0.00e+00
+ tick  156 pt3/5 dist +2.9006 mm  3245a leaf 0 Cuboid  vs 3001 leaf 190 Cylinder  fid PackedFeatureId(2147483664)/PackedFeatureId(2147483872)  n [0.486, 0.613, 0.623]  p [2.323, 3.49, 13.917] mm  imp 0.00e+00
+ tick  156 pt4/5 dist -0.0348 mm  3245a leaf 0 Cuboid  vs 3001 leaf 190 Cylinder  fid PackedFeatureId(0)/PackedFeatureId(0)  n [0.486, 0.613, 0.623]  p [5.811, 6.107, 13.267] mm  imp 1.96e-04
+ tick  156 pt0/4 dist +5.8358 mm  3245a leaf 0 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483884)  n [0.033, 0.591, 0.806]  p [-9.198, 15.055, 7.859] mm  imp 0.00e+00
+ tick  156 pt1/4 dist +5.1923 mm  3245a leaf 0 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483884)  n [0.033, 0.591, 0.806]  p [-9.566, 16.648, 7.474] mm  imp 0.00e+00
+ tick  156 pt2/4 dist -1.7466 mm  3245a leaf 0 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483848)  n [0.033, 0.591, 0.806]  p [5.671, 13.766, 8.112] mm  imp 2.87e-04
+ tick  156 pt3/4 dist -2.3901 mm  3245a leaf 0 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483848)  n [0.033, 0.591, 0.806]  p [5.303, 15.359, 7.726] mm  imp 1.56e-04
+ tick  156 pt0/5 dist +0.8476 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(3221225487)/PackedFeatureId(1073741824)  n [0.033, 0.591, 0.806]  p [8.225, 4.074, 12.101] mm  imp 0.00e+00
+ tick  156 pt1/5 dist +5.9720 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483872)  n [0.033, 0.591, 0.806]  p [0.935, 2.064, 12.619] mm  imp 0.00e+00
+ tick  156 pt2/5 dist +9.5189 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483884)  n [0.033, 0.591, 0.806]  p [-6.021, 2.667, 12.501] mm  imp 0.00e+00
+ tick  156 pt3/5 dist +3.7274 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483884)  n [0.033, 0.591, 0.806]  p [-9.335, 17.006, 9.033] mm  imp 0.00e+00
+ tick  156 pt4/5 dist -3.8550 mm  3245a leaf 0 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483848)  n [0.033, 0.591, 0.806]  p [5.534, 15.717, 9.285] mm  imp 1.95e-04
+ tick  156 pt0/5 dist -0.4301 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(1073741835)/PackedFeatureId(3221225483)  n [0.486, 0.613, 0.623]  p [-1.456, 14.54, 11.247] mm  imp 6.39e-04
+ tick  156 pt1/5 dist +1.1718 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(1073741837)/PackedFeatureId(3221225483)  n [0.486, 0.613, 0.623]  p [-1.571, 11.244, 12.049] mm  imp 0.00e+00
+ tick  156 pt2/5 dist +2.7798 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(1073741839)/PackedFeatureId(3221225483)  n [0.486, 0.613, 0.623]  p [-4.963, 11.358, 12.035] mm  imp 0.00e+00
+ tick  156 pt3/5 dist +1.1779 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(1073741841)/PackedFeatureId(3221225483)  n [0.486, 0.613, 0.623]  p [-4.848, 14.654, 11.233] mm  imp 0.00e+00
+ tick  156 pt4/5 dist -0.4301 mm  3245a leaf 0 Cuboid  vs 3001 leaf 187 Cylinder  fid PackedFeatureId(0)/PackedFeatureId(0)  n [0.486, 0.613, 0.623]  p [-1.456, 14.54, 11.247] mm  imp 6.33e-04
+ tick  156 pt0/4 dist +0.4206 mm  3245a leaf 4 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483884)  n [0.033, 0.591, 0.806]  p [4.984, 13.823, 8.102] mm  imp 0.00e+00
+ tick  156 pt1/4 dist -0.2229 mm  3245a leaf 4 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483884)  n [0.033, 0.591, 0.806]  p [4.616, 15.416, 7.717] mm  imp 1.52e-04
+ tick  156 pt2/4 dist -0.3376 mm  3245a leaf 4 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483899)/PackedFeatureId(2147483848)  n [0.033, 0.591, 0.806]  p [6.471, 13.694, 8.127] mm  imp 1.70e-04
+ tick  156 pt3/4 dist -0.9811 mm  3245a leaf 4 Cuboid  vs 3001 leaf 3 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483848)  n [0.033, 0.591, 0.806]  p [6.103, 15.287, 7.742] mm  imp 8.28e-05
+ tick  156 pt0/5 dist -1.1229 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741825)/PackedFeatureId(3221225482)  n [0.829, -0.107, -0.549]  p [7.163, 11.845, 10.228] mm  imp 3.44e-04
+ tick  156 pt1/5 dist +0.8844 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(1073741831)/PackedFeatureId(3221225482)  n [0.829, -0.107, -0.549]  p [4.786, 14.212, 9.713] mm  imp 0.00e+00
+ tick  156 pt2/5 dist -0.4402 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(2147483650)/PackedFeatureId(2147483866)  n [0.829, -0.107, -0.549]  p [6.336, 11.053, 10.408] mm  imp 1.02e-04
+ tick  156 pt3/5 dist +1.5366 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(2147483654)/PackedFeatureId(2147483866)  n [0.829, -0.107, -0.549]  p [3.996, 13.456, 9.884] mm  imp 0.00e+00
+ tick  156 pt4/5 dist -1.1229 mm  3245a leaf 4 Cuboid  vs 3001 leaf 186 Cylinder  fid PackedFeatureId(0)/PackedFeatureId(0)  n [0.829, -0.107, -0.549]  p [7.163, 11.845, 10.228] mm  imp 5.40e-04
+ tick  156 pt0/4 dist +1.4824 mm  3245a leaf 4 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(3221225487)/PackedFeatureId(1073741824)  n [0.033, 0.591, 0.806]  p [8.582, 5.918, 11.654] mm  imp 0.00e+00
+ tick  156 pt1/4 dist +2.4453 mm  3245a leaf 4 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(3221225487)/PackedFeatureId(1073741832)  n [0.033, 0.591, 0.806]  p [7.212, 5.541, 11.751] mm  imp 0.00e+00
+ tick  156 pt2/4 dist -1.6878 mm  3245a leaf 4 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483884)  n [0.033, 0.591, 0.806]  p [4.847, 15.774, 9.275] mm  imp 2.19e-04
+ tick  156 pt3/4 dist -2.4460 mm  3245a leaf 4 Cuboid  vs 3001 leaf 2 Cuboid  fid PackedFeatureId(2147483881)/PackedFeatureId(2147483848)  n [0.033, 0.591, 0.806]  p [6.334, 15.645, 9.301] mm  imp 1.43e-04
+LEGOPHYS rows (pair with 3001):
+ tick  148 sub [9, 0] gap -0.0092 mm eligible True  n1 [-0.062, 0.594, 0.802]  imp [-0.00030579, 0.00033932, 0.00185137]
+ tick  148 sub [9, 0] gap -0.0145 mm eligible True  n1 [-0.062, 0.594, 0.802]  imp [-5.785e-05, 6.421e-05, 0.00035036]
+ tick  150 sub [9, 0] gap -0.4771 mm eligible True  n1 [0.061, 0.392, 0.918]  imp [2.03e-06, -1.01e-06, 1.714e-05]
+ tick  150 sub [9, 0] gap -0.4771 mm eligible True  n1 [0.061, 0.392, 0.918]  imp [3.13e-06, -1.56e-06, 2.643e-05]
+ tick  150 sub [10, 0] gap +0.0108 mm eligible False  n1 [0.061, 0.392, 0.918]  imp [0.0, 0.0, 0.0]
+ tick  150 sub [10, 0] gap +0.0108 mm eligible False  n1 [0.061, 0.392, 0.918]  imp [0.00011349, 0.00072896, 0.00170901]
+ tick  151 sub [8, 0] gap +0.1048 mm eligible False  n1 [-0.997, -0.055, 0.057]  imp [0.0, 0.0, 0.0]
+ tick  151 sub [8, 0] gap +0.1048 mm eligible False  n1 [-0.997, -0.055, 0.057]  imp [0.0, 0.0, 0.0]
+ tick  151 sub [8, 0] gap +0.1553 mm eligible False  n1 [-0.997, -0.055, 0.057]  imp [0.0, 0.0, 0.0]
+ tick  151 sub [8, 0] gap +0.1553 mm eligible False  n1 [-0.997, -0.055, 0.057]  imp [0.0, 0.0, 0.0]
+ tick  151 sub [8, 0] gap +0.1010 mm eligible False  n1 [-0.997, -0.055, 0.057]  imp [0.0, 0.0, 0.0]
+ tick  151 sub [9, 0] gap -0.7099 mm eligible True  n1 [0.045, 0.194, 0.98]  imp [0.0, 0.0, 0.0]
+ tick  151 sub [9, 0] gap -0.2330 mm eligible True  n1 [0.045, 0.194, 0.98]  imp [0.0, 0.0, 0.0]
+ tick  151 sub [9, 0] gap -0.2330 mm eligible True  n1 [0.045, 0.194, 0.98]  imp [6.693e-05, -7.746e-05, 0.00031393]
+ tick  151 sub [9, 0] gap -0.7099 mm eligible True  n1 [0.045, 0.194, 0.98]  imp [0.0, 0.0, 0.0]
+ tick  151 sub [10, 0] gap -0.3508 mm eligible True  n1 [0.045, 0.194, 0.98]  imp [6.18e-06, -7.91e-06, 3.139e-05]
+ tick  151 sub [10, 0] gap +0.1261 mm eligible False  n1 [0.045, 0.194, 0.98]  imp [0.0, 0.0, 0.0]
+ tick  151 sub [10, 0] gap +0.1261 mm eligible False  n1 [0.045, 0.194, 0.98]  imp [4.99e-06, 2.091e-05, 0.00010404]
+ tick  151 sub [10, 0] gap -0.3508 mm eligible True  n1 [0.045, 0.194, 0.98]  imp [2.574e-05, -3.292e-05, 0.00013074]
+ tick  152 sub [9, 0] gap -0.3484 mm eligible True  n1 [0.011, 0.098, 0.995]  imp [0.0, 0.0, 0.0]
+ tick  152 sub [9, 0] gap -0.1125 mm eligible True  n1 [0.011, 0.098, 0.995]  imp [0.0, 0.0, 0.0]
+ tick  152 sub [9, 0] gap -0.1543 mm eligible True  n1 [0.011, 0.098, 0.995]  imp [0.0, 0.0, 0.0]
+ tick  152 sub [9, 0] gap +0.0138 mm eligible False  n1 [0.011, 0.098, 0.995]  imp [2.74e-06, -4.05e-06, 1.217e-05]
+ tick  152 sub [9, 0] gap -0.3484 mm eligible True  n1 [0.011, 0.098, 0.995]  imp [0.0, 0.0, 0.0]
+ tick  152 sub [10, 0] gap -0.2613 mm eligible True  n1 [0.011, 0.098, 0.995]  imp [0.0, 0.0, 0.0]
+ tick  152 sub [10, 0] gap -0.0253 mm eligible True  n1 [0.011, 0.098, 0.995]  imp [5.38e-06, -8.48e-06, 2.511e-05]
+ tick  152 sub [10, 0] gap -0.0253 mm eligible True  n1 [0.011, 0.098, 0.995]  imp [1.764e-05, -2.963e-05, 8.656e-05]
+ tick  152 sub [10, 0] gap -0.2613 mm eligible True  n1 [0.011, 0.098, 0.995]  imp [0.0, 0.0, 0.0]
+ tick  153 sub [9, 0] gap -0.0871 mm eligible True  n1 [-0.002, 0.037, 0.999]  imp [0.0, 0.0, 0.0]
+ tick  153 sub [9, 0] gap -0.0524 mm eligible True  n1 [-0.002, 0.037, 0.999]  imp [0.0, 0.0, 0.0]
+ tick  153 sub [9, 0] gap -0.0155 mm eligible True  n1 [-0.002, 0.037, 0.999]  imp [0.0, 0.0, 0.0]
+ tick  153 sub [9, 0] gap -0.0871 mm eligible True  n1 [-0.002, 0.037, 0.999]  imp [0.0, 0.0, 0.0]
+ tick  153 sub [10, 0] gap -0.0995 mm eligible True  n1 [-0.002, 0.037, 0.999]  imp [0.0, 0.0, 0.0]
+ tick  153 sub [10, 0] gap -0.0108 mm eligible True  n1 [-0.002, 0.037, 0.999]  imp [0.0, 0.0, 0.0]
+ tick  153 sub [10, 0] gap -0.0108 mm eligible True  n1 [-0.002, 0.037, 0.999]  imp [1.066e-05, -2.101e-05, 5.162e-05]
+ tick  153 sub [10, 0] gap +0.0537 mm eligible False  n1 [-0.002, 0.037, 0.999]  imp [0.0, 0.0, 0.0]
+ tick  153 sub [10, 0] gap +0.0662 mm eligible False  n1 [-0.002, 0.037, 0.999]  imp [4.26e-06, -7.64e-06, 2.344e-05]
+ tick  153 sub [10, 0] gap -0.0995 mm eligible True  n1 [-0.002, 0.037, 0.999]  imp [0.0, 0.0, 0.0]
+ tick  154 sub [10, 0] gap +0.0080 mm eligible False  n1 [-0.006, -0.003, 1.0]  imp [0.0, 0.0, 0.0]
+ tick  154 sub [10, 0] gap +0.0124 mm eligible False  n1 [-0.006, -0.003, 1.0]  imp [0.0, 0.0, 0.0]
+ tick  154 sub [10, 0] gap -0.0227 mm eligible True  n1 [-0.006, -0.003, 1.0]  imp [2.35e-06, -4.88e-06, 1.087e-05]
+ tick  154 sub [10, 0] gap +0.0083 mm eligible False  n1 [-0.006, -0.003, 1.0]  imp [0.0, 0.0, 0.0]
+ tick  154 sub [10, 0] gap -0.0228 mm eligible True  n1 [-0.006, -0.003, 1.0]  imp [1.99e-06, -4.13e-06, 9.19e-06]
+3001 leaf kinds: ['box', 'box', 'box', 'box', 'box', 'annular_tube', 'annular_tube', 'annular_tube', 'cylinder', 'cylinder', 'cylinder', 'cylinder'] ... 16
+3245a leaf kinds: ['box', 'box', 'box', 'box', 'box', 'cylinder', 'cylinder', 'cylinder']

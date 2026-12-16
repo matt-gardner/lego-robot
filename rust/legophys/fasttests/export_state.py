@@ -8,6 +8,7 @@ import json
 import sys
 
 import legophys
+from frozen import state_static_boxes
 
 snap, pile_dir, expect, out = sys.argv[1:5]
 target = int(sys.argv[5]) if len(sys.argv) > 5 else None
@@ -23,5 +24,6 @@ for i, (pose, vel, pr) in enumerate(zip(w.poses(), w.velocities(), props)):
     bodies.append({"id": i + 1, "name": name, "manifest_path": parts[name]["manifest"],
                    "manifest_sha256": parts[name]["sha256"], "pose_xyz_wxyz": list(pose), "vel": list(vel)})
 json.dump({"schema": "fasttests-pile-state-v1", "source_snapshot": snap, "native_sha256": native,
-           "tick": w.tick, "pile_dir": pile_dir, "target": target, "bodies": bodies}, open(out, "w"), indent=1)
+           "tick": w.tick, "pile_dir": pile_dir, "target": target, "bodies": bodies,
+           "static_boxes": state_static_boxes(w)}, open(out, "w"), indent=1)
 print("wrote", out, len(bodies), "bodies tick", w.tick)

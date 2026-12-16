@@ -4,16 +4,16 @@ use super::*;
 
 // Equal and opposite impulses along the line joining two witnesses
 // exert zero wrench on the brick. Only the arm contributes compliance.
-fn squeeze(rows:&mut[Row],dq:&mut Q)->f64{
+fn squeeze(rows:&mut[Row],dq:&mut Q,legacy:bool)->f64{
     let mut residual = 0f64;
     for j in 1..rows.len() {
         let (before, after) = rows.split_at_mut(j);
         let b = &mut after[0];
-        if b.slot.0 != 5 || b.slot.1 == 0 || b.approach_speed != 0. {
+        if b.slot.0 != 5 || b.slot.1 == 0 || !touching(b, legacy) {
             continue;
         }
         for a in before {
-            if a.slot.0 != 4 || a.slot.1 != b.slot.1 || a.approach_speed != 0. {
+            if a.slot.0 != 4 || a.slot.1 != b.slot.1 || !touching(a, legacy) {
                 continue;
             }
             let Some(axis) = (b.arm - a.arm).try_normalize(1e-9) else {
@@ -49,6 +49,10 @@ fn squeeze(rows:&mut[Row],dq:&mut Q)->f64{
 }
 
 pub(super) fn sweep(rows:&mut[Row],dq:&mut Q,bodies:&mut[Body],paired:bool,legacy:bool)->f64{
+    fn exact_tangent() -> bool {
+        static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *S.get_or_init(|| std::env::var("LEGOPHYS_ARM_EXACT_TANGENT").ok().as_deref() == Some("1"))
+    }
     let mut residual = 0f64;
     // A speculative row has no admissible tangent, so the existing
     // zero-brick-wrench squeeze direction is unavailable. Solve its two
@@ -61,26 +65,48 @@ pub(super) fn sweep(rows:&mut[Row],dq:&mut Q,bodies:&mut[Body],paired:bool,legac
         if b.slot.0 != 5 || b.slot.1 == 0 { continue; }
         for a in before {
             if a.slot.0 != 4 || a.slot.1 != b.slot.1
-                || (a.approach_speed == 0. && b.approach_speed == 0.) {
+                || (touching(a, legacy) && touching(b, legacy)) {
                 continue;
             }
             residual = residual.max(normal_block::pair(a,b,&mut bodies[b.slot.1],dq));
         }
     }
     if paired {
-        residual = squeeze(rows,dq);
+        residual = squeeze(rows,dq,legacy);
     }
+    let unified = !legacy && !arm_speculative_cliff();
     for r in rows.iter_mut() {
+        let unified = unified && !(unified_part() & 16 != 0 && r.slot.1 == 0);
         let b = &mut bodies[r.slot.1];
         let v = b.speed(r.arm) - r.jac * *dq;
         let n = r.normal;
         let kn = n.dot(&(r.k * n));
         let old = r.impulse.dot(&n);
         let load = (old - (v.dot(&n) + r.approach_speed) / kn).max(0.);
-        let trial = r.impulse - (v + r.k * n * (load - old)) / (r.k.trace() - kn);
+        let trial = if exact_tangent() {
+            // EXPERIMENT LEGOPHYS_ARM_EXACT_TANGENT=1: exact 2x2 tangent-plane
+            // effective mass (as the pile solver since 0.6.x) instead of the
+            // isotropic 1/(tr K - kn) step, which under-corrects anisotropic
+            // coupled-arm K so sticking rows keep slipping.
+            let slip = v + r.k * n * (load - old);
+            let t1 = if n.x.abs() < 0.9 { n.cross(&V::x()) } else { n.cross(&V::y()) }.normalize();
+            let t2 = n.cross(&t1);
+            let (k11, k12, k22) = (t1.dot(&(r.k * t1)), t1.dot(&(r.k * t2)), t2.dot(&(r.k * t2)));
+            let det = k11 * k22 - k12 * k12;
+            let (s1, s2) = (t1.dot(&slip), t2.dot(&slip));
+            if det > 0. {
+                let d1 = -(k22 * s1 - k12 * s2) / det;
+                let d2 = -(k11 * s2 - k12 * s1) / det;
+                r.impulse + n * (load - old) + t1 * d1 + t2 * d2
+            } else {
+                r.impulse - (v + r.k * n * (load - old)) / (r.k.trace() - kn)
+            }
+        } else {
+            r.impulse - (v + r.k * n * (load - old)) / (r.k.trace() - kn)
+        };
         let tangent = trial - n * n.dot(&trial);
         let next = n * load
-            + if r.approach_speed > 0. {
+            + if r.approach_speed > 0. && (!unified || (unified_part() & 2 != 0 && r.gap > 0.005)) {
                 V::zeros()
             } else {
                 tangent.cap_magnitude(load)
@@ -90,7 +116,7 @@ pub(super) fn sweep(rows:&mut[Row],dq:&mut Q,bodies:&mut[Body],paired:bool,legac
         *dq -= r.response.transpose() * delta;
         r.impulse = next;
         residual = residual.max(delta.norm_squared());
-        if !legacy && r.approach_speed == 0. && r.slot.0 >= 4 && r.slot.1 != 0 {
+        if !legacy && ((unified && !(unified_part() & 4 != 0 && r.gap > 0.005)) || r.approach_speed == 0.) && r.slot.0 >= 4 && r.slot.1 != 0 {
             // MJCF condim=6: torsion and rolling radii in millimetres.
             let response = b.inverse_inertia + r.angular * r.spin_response.transpose();
             let spin = b.spin - r.angular * *dq;

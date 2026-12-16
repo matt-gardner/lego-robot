@@ -33,8 +33,19 @@ pub(crate) struct Geometry<'a> {
     center: rapier3d::na::Point3<f64>,
     inertia: M,
     parts: &'a [Part],
+    /// Friction of static boxes appended to the table compound (leaf k+1).
+    static_friction: &'a [f64],
 }
 impl Geometry<'_> {
+    /// Pair friction for a manifold on body `a` (leaf `sub_a`) and `b`.
+    fn pair_friction(&self, a: usize, sub_a: u32, b: usize) -> f64 {
+        let fa = if a == 0 && sub_a >= 1 && (sub_a as usize) <= self.static_friction.len() {
+            self.static_friction[sub_a as usize - 1]
+        } else {
+            self.friction(a)
+        };
+        fa.max(self.friction(b))
+    }
     pub fn shape(&self, i: usize) -> &SharedShape {
         if i == 0 {
             self.table
@@ -241,8 +252,15 @@ impl Pair {
             } else {
                 &[]
             };
+            // T1: the static-face producer uses the same swept prediction as
+            // every other pair. A fixed 0.02 mm band emitted no speculative
+            // row for a fast body, which then skipped the table in one step
+            // (or stopped inside it and exited through the bottom face).
+            // prediction == 0.02 for every body slower than the band, so the
+            // slow path is unchanged. Off: LEGOPHYS_TABLE_FIXED_PREDICTION=1.
+            let band = if table_fixed_prediction() || prediction <= 0.02 { 0.02 } else { f64::from(prediction) };
             if let Some(rows) = crate::static_manifold::generate_cached(
-                first, second, relative, 0.02, old, prepared,
+                first, second, relative, band, old, prepared,
             ) {
                 self.manifolds = rows;
                 self.workspace = None;
@@ -285,7 +303,7 @@ impl Pair {
             }
         }
         let _parry = crate::narrow_profile::Span::new(5);
-        let face_clip = catalog && std::env::var_os("LEGOPHYS_DIAG_NO_FACE_CLIP").is_none();
+        let face_clip = catalog && !crate::env_flag!("LEGOPHYS_DIAG_NO_FACE_CLIP");
         let old = if face_clip { self.manifolds.clone() } else { Vec::new() };
         // parry's EPA can panic (empty face heap) on a degenerate simplex,
         // e.g. exact touching seeded from a cached normal. Retry once cold
@@ -421,6 +439,23 @@ mod checks {
         }
         }
         }
+    }
+
+    #[test]
+    fn t1_static_table_rows_use_swept_prediction() {
+        // A brick 7 mm above the table moving 24 mm/step must get a speculative
+        // table row (0.6.11 used a fixed 0.02 mm band and tunnelled).
+        let table = SharedShape::cuboid(100., 100., 10.);
+        let part = SharedShape::compound(vec![(Isometry3::identity(), SharedShape::cuboid(4., 4., 1.6))]);
+        let pose = Isometry3::translation(0., 0., 10. + 1.6 + 7.);
+        let mut fast = Pair::default();
+        fast.update_with(&table, &part, &pose, &pose.cast(), true, None, 24., true, true);
+        assert!(fast.static_face_rows);
+        let gaps: Vec<f32> = fast.manifolds.iter().flat_map(|m| m.points.iter().map(|p| p.dist)).collect();
+        assert!(!gaps.is_empty() && gaps.iter().all(|g| (g - 7.).abs() < 1e-4), "{gaps:?}");
+        let mut slow = Pair::default();
+        slow.update_with(&table, &part, &pose, &pose.cast(), true, None, 0.02, true, true);
+        assert!(slow.manifolds.iter().all(|m| m.points.is_empty()));
     }
 
     #[test]
@@ -592,6 +627,7 @@ mod checks {
                     center: mass.local_com.cast(),
                     inertia,
                     parts: &parts,
+                    static_friction: &[],
                 };
                 advance_scene(
                     &geometry,
@@ -614,6 +650,65 @@ mod checks {
         let released = trial(40f64.to_radians(), true);
         println!("typed static face stuck/slide/release {stuck}/{sliding}/{released} mm");
         assert!(stuck.abs() < 0.01 && sliding > 10. && released > 10.);
+    }
+
+    /// World.add_static_box: a static wall is a further leaf of the table
+    /// (body 0) compound. A box pushed against it by a 60 deg gravity tilt
+    /// (tan 60 > mu = 1: it slides without the wall) must rest against the
+    /// wall: no creep, no sinking into it.
+    #[test]
+    fn box_rests_against_static_wall() {
+        let table_pose = Isometry3::translation(0., 0., -10.);
+        let wall_world = Isometry3::translation(8. + 2. + 0.001, 0., 10.);
+        let table = SharedShape::compound(vec![
+            (Isometry3::identity(), SharedShape::cuboid(1000., 1000., 10.)),
+            (table_pose.inv_mul(&wall_world).cast(), SharedShape::cuboid(2., 20., 10.)),
+        ]);
+        let shape = SharedShape::cuboid(8., 8., 5.);
+        let mass = shape.mass_properties(1.);
+        let inertia = (mass.reconstruct_inverse_inertia_matrix() * mass.mass()).cast::<f64>();
+        let parts = vec![Part {
+            shape: shape.clone(),
+            annuli: crate::collision::Annuli::new(),
+            center: mass.local_com.cast(),
+            inverse_inertia: inertia,
+            friction: 1.,
+            rolling_resistance: 0.,
+            narrow_geometry: Default::default(),
+        }];
+        let run = |with_wall: bool| {
+            let tbl = if with_wall { table.clone() } else { SharedShape::cuboid(1000., 1000., 10.) };
+            let mut poses = vec![table_pose, Isometry3::translation(0., 0., 5.)];
+            let mut bodies: Vec<_> = [0., 1.]
+                .map(|inverse_mass| Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass, inverse_inertia: M::zeros() })
+                .into();
+            let mut cache = BTreeMap::new();
+            let tilt = 60f64.to_radians();
+            let gravity = 9810. * V::new(tilt.sin(), 0., -tilt.cos());
+            let mut x = vec![];
+            for _ in 0..1500 {
+                let geometry = Geometry {
+                    table: &tbl,
+                    shape: &shape,
+                    annuli: &crate::collision::SOLID,
+                    center: mass.local_com.cast(),
+                    inertia,
+                    parts: &parts,
+                    static_friction: &[1.],
+                };
+                advance_scene(&geometry, &mut poses, &mut bodies, &mut cache, 0.002, gravity, None);
+                x.push(poses[1].translation.x);
+            }
+            x
+        };
+        let free = run(false);
+        assert!(free[1499] > 100., "without the wall it slides: {}", free[1499]);
+        let x = run(true);
+        let creep = (x[1499] - x[499]).abs();
+        println!("box against static wall: x {:.5} mm, creep 1-3 s {:.2e} mm", x[1499], creep);
+        // Wall face at x = 8.001; the box (half 8) starts 1 um from it at x = 0.
+        assert!(x[1499] < 0.001 + 0.006 && x[1499] > -0.05, "x {}", x[1499]);
+        assert!(creep < 1e-3, "creep {creep}");
     }
 
     /// 0.6.5 rolling resistance (ROLLING_RESISTANCE_PLAN.md, T1/T2).
@@ -639,7 +734,7 @@ mod checks {
         let mut cache = BTreeMap::new();
         let gravity = 9810. * V::new(angle.sin(), 0., -angle.cos());
         for _ in 0..steps {
-            let geometry = Geometry { table: &table, shape: &shape, annuli: &annuli, center: mass.local_com.cast(), inertia, parts: &parts };
+            let geometry = Geometry { table: &table, shape: &shape, annuli: &annuli, center: mass.local_com.cast(), inertia, parts: &parts, static_friction: &[] };
             advance_scene(&geometry, &mut poses, &mut bodies, &mut cache, 0.002, gravity, None);
         }
         (poses[1].translation.x, bodies[1].velocity.norm(), bodies[1].spin.norm())
@@ -1190,6 +1285,7 @@ fn advance(
             center,
             inertia,
             parts: &[],
+            static_friction: &[],
         },
         poses,
         bodies,
@@ -1229,7 +1325,7 @@ fn squeeze_free_warm_start(rows: &mut [Contact], prev: &[V], a: &Body, b: &Body,
     else {
         return false;
     };
-    if std::env::var_os("LEGOPHYS_DIAG_SQUEEZE").is_some() {
+    if crate::env_flag!("LEGOPHYS_DIAG_SQUEEZE") {
         // Diagnostic only: >100x the lighter body's static weight per step.
         let light = a.inverse_mass.max(b.inverse_mass);
         if light > 0. {
@@ -1345,6 +1441,18 @@ mod squeeze_tests {
 /// Solver substeps for catalog piles without a robot: default 4, Rapier 0.29's
 /// default `num_solver_iterations` (substep count). LEGOPHYS_SUBSTEPS=k
 /// overrides (1 = the 0.6.8 single-step path). Read once.
+fn spec_arm_a() -> bool {
+    static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    // L1 is opt-in (LEGOPHYS_SPEC_ARM_B=1): B's own witness changed seated
+    // stud/tube slides and a wedge (B's gates); L2 (robust kn) fixes t194.
+    *F.get_or_init(|| std::env::var_os("LEGOPHYS_SPEC_ARM_B").is_none_or(|v| v == "0"))
+}
+
+fn table_fixed_prediction() -> bool {
+    static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *F.get_or_init(|| std::env::var_os("LEGOPHYS_TABLE_FIXED_PREDICTION").is_some_and(|v| v != "0"))
+}
+
 fn substep_count() -> usize {
     static K: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *K.get_or_init(|| {
@@ -1494,6 +1602,9 @@ fn advance_scene(
     robot: Option<(&mut arm::coupled::Robot, f64)>,
 ) -> f32 {
     let mut robot = robot;
+    use crate::narrow_profile as np_;
+    let _step_span = np_::Span::new(np_::STEP_TOTAL);
+    let bounds_span = np_::Span::new(np_::BOUNDS);
     crate::impulse_ledger::gravity(bodies, gravity, dt);
     let timing = Instant::now();
     let mut times = [0.; 7];
@@ -1537,6 +1648,8 @@ fn advance_scene(
         .collect();
     cache.retain(|&(a, b), _| bounds[a].intersects(&bounds[b]));
     times[0] = timing.elapsed().as_secs_f64();
+    drop(bounds_span);
+    let mut candidate_pairs = 0usize;
     for b in 1..poses.len() {
         bodies[b].velocity += gravity * dt;
         let rot = poses[b].rotation.to_rotation_matrix();
@@ -1546,6 +1659,8 @@ fn advance_scene(
                 continue;
             }
             let pair_clock = Instant::now();
+            candidate_pairs += 1;
+            let span = np_::Span::new(np_::UPDATE_WITH);
             let pair = cache.entry((a, b)).or_default();
             let reach = sweep[a] + sweep[b];
             let prediction = if reach > 0.02 { reach } else { 0.02 };
@@ -1560,6 +1675,8 @@ fn advance_scene(
                 speculative,
                 speculative,
             );
+            drop(span);
+            let span = np_::Span::new(np_::REFRESH_DEEP);
             if !pair.static_face_rows
                 && (robot.as_ref().is_some_and(|(r, _)| !r.legacy)
                     || tube::invalid_axis(
@@ -1576,7 +1693,15 @@ fn advance_scene(
                     &mut pair.manifolds,
                     &mut pair.workspace,
                 );
+                tube::repair_invalid(
+                    shape_at(a),
+                    shape_at(b),
+                    &transforms[a].inv_mul(&transforms[b]),
+                    &mut pair.manifolds,
+                );
             }
+            drop(span);
+            let span = np_::Span::new(np_::TUBE_REFINE);
             tube::refine(
                 shape_at(a),
                 shape_at(b),
@@ -1586,6 +1711,8 @@ fn advance_scene(
                 prediction,
                 &mut pair.manifolds,
             );
+            drop(span);
+            let span = np_::Span::new(np_::SUPPORT);
             if speculative {
                 crate::support_witness::support(
                     shape_at(a),
@@ -1595,6 +1722,8 @@ fn advance_scene(
                     &mut pair.manifolds,
                 );
             }
+            drop(span);
+            let _rows_span = np_::Span::new(np_::ROWS);
             let pair_first = contacts.len();
             let mut pair_prev: Vec<V> = Vec::new();
             let mut deepest = 0.;
@@ -1602,6 +1731,7 @@ fn advance_scene(
             let mut witness = rapier3d::na::Point3::origin();
             for (mi, m) in pair.manifolds.iter_mut().enumerate() {
                 let local = m.subshape_pos1.unwrap_or_default();
+                let local2 = m.subshape_pos2.unwrap_or_default();
                 let n =
                     (poses[a].rotation * (local.rotation * m.local_n1).cast::<f64>()).normalize();
                 if !(n.iter().all(|v| v.is_finite()) && (n.norm() - 1.).abs() < 1e-6) {
@@ -1660,10 +1790,23 @@ fn advance_scene(
                         pair: [a, b],
                         arms: [
                             point - poses[a] * geometry.center(a),
-                            point - poses[b] * geometry.center(b),
+                            // L1: a speculative row's B arm runs to B's own
+                            // witness. Using A's point put the arm `gap` away
+                            // from B's surface; at extreme speed (s14 t566 at
+                            // 1e8 m/s, gap 2.9e9 mm) the 1e9 mm arm made the
+                            // effective mass n.K.n cancel to a negative value
+                            // (m = -0.26), PGS diverged to 1e296 and the pose
+                            // went NaN ("lost brick"). Touching rows (gap <=
+                            // 5 um) are unchanged. Off: LEGOPHYS_SPEC_ARM_A=1.
+                            if ahead && !spec_arm_a() {
+                                poses[b] * (local2 * p.local_p2).cast::<f64>()
+                                    - poses[b] * geometry.center(b)
+                            } else {
+                                point - poses[b] * geometry.center(b)
+                            },
                         ],
                         normal: n,
-                        friction: geometry.friction(a).max(geometry.friction(b)),
+                        friction: geometry.pair_friction(a, m.subshape1, b),
                         impulse: p.data,
                         bias: if ahead { f64::from(p.dist) / dt } else { 0. },
                     });
@@ -1701,6 +1844,7 @@ fn advance_scene(
     // weight downward to the support. Catalog scenes only; rows themselves,
     // budgets and tolerances are unchanged.
     if speculative && contacts.len() > 1 {
+        let _sort_span = np_::Span::new(np_::ROW_SORT);
         let mut order: Vec<usize> = (0..contacts.len()).collect();
         let key = |c: &Contact| {
             let p = poses[c.pair[0]] * geometry.center(c.pair[0]) + c.arms[0];
@@ -1744,6 +1888,8 @@ fn advance_scene(
         projections.clear();
     }
     let mut turns = vec![V::zeros(); poses.len()];
+    np_::counts(contacts.len(), candidate_pairs);
+    let projection_span = np_::Span::new(np_::PROJECTION);
     if !projections.is_empty() {
         let coms: Vec<_> = (0..poses.len()).map(|i| poses[i] * geometry.center(i)).collect();
         let rows: Vec<_> = projections
@@ -1783,10 +1929,13 @@ fn advance_scene(
             }
         }
     }
+    drop(projection_span);
     if let Some((r, t)) = robot.as_mut() {
         times[0] = timing.elapsed().as_secs_f64() - times[1];
         let stage = Instant::now();
+        let prep_span = np_::Span::new(np_::ARM_PREPARE);
         r.prepare(*t, dt, poses, bodies, geometry);
+        drop(prep_span);
         #[cfg(all(test, feature = "python"))]
         r.reliability_dump("prepared",bodies,contacts.len(),None);
         if let Some(step) = AUDIT.with(|a| a.get()) {
@@ -1802,6 +1951,7 @@ fn advance_scene(
             .any(|c| touched[c.pair[0]] || touched[c.pair[1]]);
         #[cfg(all(test, feature="python"))]
         r.passive_stage(stage::Event::GlobalBegin,Some(poses),bodies,&(coupled,legacy,stage::ContactView(&contacts)));
+        let global_span = np_::Span::new(np_::ARM_GLOBAL);
         if coupled || legacy {
             solve_with(
                 bodies,
@@ -1821,8 +1971,10 @@ fn advance_scene(
             solve(bodies, &mut contacts, 24, 1e-6);
             solve_with(bodies, &mut [], 24, 1e-6, false, |b| r.sweep(b));
         }
+        drop(global_span);
         #[cfg(all(test, feature="python"))]
         r.passive_stage(stage::Event::GlobalEnd,Some(poses),bodies,&stage::ContactView(&contacts));
+        let _local_span = np_::Span::new(np_::ARM_LOCAL);
         if !legacy && !r.contacts.is_empty() {
             // Include the entire dynamic load path, never connecting islands
             // through the static tabletop.
@@ -1851,7 +2003,7 @@ fn advance_scene(
             {
                 2048
             } else {
-                256
+                std::env::var("LEGOPHYS_DIAG_ARM_LOCAL_SWEEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(256)
             };
             #[cfg(all(test, feature = "python"))]
             r.reliability_dump("pre_local",bodies,local.len(),None);
@@ -1883,6 +2035,8 @@ fn advance_scene(
             }
         }
         times[3] = stage.elapsed().as_secs_f64();
+        drop(_local_span);
+        let _int_span = np_::Span::new(np_::ARM_INTEGRATE);
         let stage = Instant::now();
         #[cfg(all(test, feature="python"))]
         r.passive_stage(stage::Event::ArmBegin,Some(poses),bodies,&(dt,&corrections,!legacy));
@@ -1890,6 +2044,7 @@ fn advance_scene(
         #[cfg(all(test, feature="python"))]
         r.passive_stage(stage::Event::ArmEnd,Some(poses),bodies,&(dt,&corrections,!legacy));
         times[4] = stage.elapsed().as_secs_f64();
+        drop(_int_span);
     } else {
         if let Some(step) = AUDIT.with(|a| a.get()) {
             for (&(a, b), pair) in cache.iter() {
@@ -1945,6 +2100,7 @@ fn advance_scene(
             // every substep. Rebuilding per substep from substep warm loads
             // dropped the rows of fast-rolling contacts (generation_sample
             // s1005: bar 30374 rolled off the table at ~230 mm/s).
+            let rolling_span = np_::Span::new(np_::ROLLING);
             let base_friction: Vec<f64> = contacts.iter().map(|c| c.friction).collect();
             let mut tb = vec![V::zeros(); contacts.len()];
             // LEGOPHYS_CFM_SQUEEZE: squeeze sets = touching rows (gap <= 5 um)
@@ -1976,6 +2132,28 @@ fn advance_scene(
                     geometry.rolling_resistance(a).max(geometry.rolling_resistance(b))
                 })
             };
+            drop(rolling_span);
+            let _solve_span = np_::Span::new(np_::SOLVE);
+            if np_::enabled() {
+                let mut parent: Vec<usize> = (0..n).collect();
+                fn find(p: &mut [usize], mut x: usize) -> usize {
+                    while p[x] != x { p[x] = p[p[x]]; x = p[x]; }
+                    x
+                }
+                for c in contacts.iter() {
+                    let [a, b] = c.pair;
+                    if a != 0 {
+                        let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
+                        parent[ra] = rb;
+                    }
+                }
+                let mut rows = vec![0usize; n];
+                for c in contacts.iter() {
+                    let r = find(&mut parent, c.pair[1]);
+                    rows[r] += 1;
+                }
+                np_::islands(rows.iter().filter(|&&r| r > 0).count(), rows.iter().copied().max().unwrap_or(0));
+            }
             for s in 0..k {
                 if s > 0 {
                     for b in 1..n {
@@ -2125,6 +2303,7 @@ fn advance_scene(
         }
         }
     }
+    let _writeback_span = np_::Span::new(np_::WRITEBACK);
     for (c, (key, mi, pi)) in contacts.iter().zip(slots) {
         if crate::impulse_ledger::active() {
             let pair = &cache[&key];

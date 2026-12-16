@@ -1,0 +1,25 @@
+batch pile-check80-4b480c1-v26
+80 attempts {('PASS',): 64, ('settled',): 14, ('settled', 'no_part_below_table', 'on_table_region'): 1, ('settled', 'deepest_overlap_le_1mm'): 1}
+== mid
+{'SOLVER': 4, 'SETTLED': 10, 'PHYSICAL': 5, 'SOLVER_FRICTION': 1}
+  seed_00613 17 79306-f1 PHYSICAL L 209086.583 R 209085.357 RC 209085.357
+  seed_00606 46 3068bpz2 SOLVER L 3.514 R 0.108 RC 0.11
+  seed_00614 103 3024p03 SOLVER L 3.014 R 1.224 RC 1.348
+  seed_00672 89 3037ps2 PHYSICAL L 1.613 R 0.847 RC 0.677
+  seed_00618 16 2422 SOLVER L 1.611 R 0.012 RC 0.009
+  seed_00607 71 3067ap10 PHYSICAL L 0.165 R 0.945 RC 1.197
+  seed_00638 1 3010pzr SOLVER L 0.14 R 0.08 RC 0.004
+  seed_00637 34 u9386 SOLVER_FRICTION L 0.13 R 0.056 RC 0.106
+  seed_00608 39 73825 PHYSICAL L 0.109 R 0.37 RC 0.191
+  seed_00675 14 86996 PHYSICAL L 0.101 R 0.103 RC 0.146
+== end
+{'PHYSICAL': 4, 'SOLVER_FRICTION': 1, 'SETTLED': 9, 'SOLVER': 2}
+  seed_00613 17 79306-f1 PHYSICAL L 264022.574 R 264021.347 RC 264021.347
+  seed_00614 26 6565 SOLVER L 5.08 R 0.552 RC 0.598
+  seed_00618 16 2422 SOLVER L 1.484 R 0.005 RC 0.106
+  seed_00608 39 73825 PHYSICAL L 0.266 R 0.811 RC 0.48
+  seed_00672 109 812 PHYSICAL L 0.251 R 1.055 RC 1.069
+  seed_00637 24 3298p11 SOLVER_FRICTION L 0.168 R 0.052 RC 0.209
+  seed_00675 14 86996 PHYSICAL L 0.113 R 0.109 RC 0.181
+== phantom
+{"pile": "/mnt/dockyard/lego-robot-data/outputs/pile-check80-4b480c1-v26/seed_00637/failed_attempt_s637_0001", "recorded_mm": 1.580775260925293, "at_snapshot": ["3497#29", "u9386#34", 1.581, "native-annular-finite-search"], "ticks_gt_1mm": 200, "of": 200, "pair_depth_min_max": [1.576, 1.64], "max_body_move_mm": 0.05075489068383232, "worst_in_window": ["3497#29", "u9386#34", 1.64, "native-annular-finite-search"]}

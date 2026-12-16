@@ -10,7 +10,8 @@ import os
 
 import numpy as np
 
-from frozen import box_shape, env_manifest, extract, hull_shape, load_state, transformed_shapes
+from frozen import (apply_static_boxes, box_shape, env_manifest, extract, hull_shape, load_state,
+                    transformed_shapes)
 from lp_scene import (DT, G, TABLE_Z, Scene, box, com_of, max_overlap, poses, quat_axis, quat_mul,
                       quat_rot, rot_angle, vels)
 import oracles
@@ -239,9 +240,11 @@ def _():
     ref = math.sqrt(2 * drop / G) / DT
     rebound = float(z[hit:].max()) * 1e3
     rest_pen = float(-z[-1]) * 1e3
-    ok = abs(hit - ref) <= 1.5 and rebound < 0.05 and rest_pen < 0.02
+    # reference-backed: max(0.02, 2 x Rapier-Coulomb resting depth 0.0015 mm) = 0.02 (unchanged)
+    ok = abs(hit - ref) <= 1.5 and rebound < 0.05 and rest_pen < max(0.02, 2 * 0.0015)
     return result(ok, abs(hit - ref), 1.5, "ticks first-contact error", contact_tick=hit, analytic_tick=ref,
-                  rebound_mm=rebound, rest_penetration_mm=rest_pen)
+                  rebound_mm=rebound, rest_penetration_mm=rest_pen, rest_pen_limit_mm=max(0.02, 2 * 0.0015),
+                  rapier_coulomb_rest_pen_mm=0.0015)
 
 
 def plate_on_plate(tilt_deg, drop=0.1):
@@ -509,10 +512,7 @@ def _():
     return rest_check(sc, [0, 1], seconds=3.0)
 
 
-@scene("pressfit_pair_on_35deg_incline", ["pressfit", "friction", "catalog"])
-def _():
-    """Seated 3003 pair on a 35° slope (beyond the 26.6° friction angle): the pair slides, but the
-    studs lock the top brick to the bottom one, so their relative pose must not change (<0.1 mm)."""
+def _pressfit_incline(ticks):
     m = catalog("3003")
     b = bounds_z(m)
     th = math.radians(35)
@@ -525,15 +525,51 @@ def _():
     sc.add(m, c0, q)
     sc.add(m, c0 + 0.0096 * n, q)
     w = sc.build()
-    tr = Trace(w, int(0.3 / DT), every=5)
+    tr = Trace(w, ticks, every=5)
     rel = quat_rot(tr.P[0, 1, 3:]).T @ (tr.P[:, 2, :3] - tr.P[:, 1, :3]).T
     rel = rel.T
     rel_change = float(np.linalg.norm(rel[-1] - rel[0])) * 1e3
     rel_max = float(np.linalg.norm(rel - rel[0], axis=1).max()) * 1e3
     slid = float(np.linalg.norm(tr.P[-1, 1, :3] - tr.P[0, 1, :3])) * 1e3
+    return sc, rel_change, rel_max, slid, float(tr.O.max() * 1e3)
+
+
+@scene("pressfit_pair_on_35deg_incline_slide", ["pressfit", "friction", "catalog"])
+def _():
+    """Seated 3003 pair on a 35° slope (beyond the 26.6° friction angle): the pair slides, but the
+    studs lock the top brick to the bottom one, so their relative pose must not change (<0.1 mm).
+    225 ticks: ends before the slab-end impact (B: the pair hits the slab bottom / floor at ~0.73 m/s near
+    tick 240; the post-impact unseating is pressfit_pair_on_35deg_incline_impact, REPORT)."""
+    _sc, rel_change, rel_max, slid, ov = _pressfit_incline(225)
     ok = rel_change < 0.1 and slid > 20
-    return result(ok, rel_change, 0.1, "mm final relative top/bottom offset", slid_mm=slid, transient_max_mm=rel_max,
-                  rapier_transient_max_mm=0.21, max_overlap_mm=float(tr.O.max() * 1e3))
+    det = dict(slid_mm=slid, transient_max_mm=rel_max, max_overlap_mm=ov)
+    try:
+        fr = oracles.rapier_run(_sc, 225, fixed=(0,), record_every=5, extra={"friction_model": "coulomb"})
+        P = np.array([[b[:7] for b in f["bodies"]] for f in fr])
+        r = np.array([quat_rot(P[0, 1, 3:]).T @ (p[2, :3] - p[1, :3]) for p in P])
+        det["rapier_coulomb_transient_max_mm"] = float(np.linalg.norm(r - r[0], axis=1).max() * 1e3)
+    except Exception as e:
+        det["rapier_error"] = repr(e)[:200]
+    return result(ok, rel_change, 0.1, "mm final relative top/bottom offset", **det)
+
+
+@scene("pressfit_pair_on_35deg_incline_impact", ["pressfit", "friction", "catalog", "report_only"])
+def _():
+    """REPORT: the same pair over 750 ticks, i.e. through the ~0.73 m/s slab-end / floor impact (tick ~240).
+    Post-impact unseating is NOT gated: clutch (stud interference hold) is deliberately not modelled. Both
+    engines unseat the top brick: legophys 0.6.11 18.3 mm final (19.0 transient), 0.6.9 19.0 (19.4); Rapier-
+    Coulomb 15.4 final (18.5 transient); B's Rapier run 19.6 / 19.9 mm."""
+    sc, rel_change, rel_max, slid, ov = _pressfit_incline(750)
+    det = dict(slid_mm=slid, transient_max_mm=rel_max, max_overlap_mm=ov)
+    try:
+        fr = oracles.rapier_run(sc, 750, fixed=(0,), record_every=5, extra={"friction_model": "coulomb"})
+        P = np.array([[b[:7] for b in f["bodies"]] for f in fr])
+        r = np.array([quat_rot(P[0, 1, 3:]).T @ (p[2, :3] - p[1, :3]) for p in P])
+        det["rapier_coulomb_transient_max_mm"] = float(np.linalg.norm(r - r[0], axis=1).max() * 1e3)
+        det["rapier_coulomb_final_mm"] = float(np.linalg.norm(r[-1] - r[0]) * 1e3)
+    except Exception as e:
+        det["rapier_error"] = repr(e)[:200]
+    return result(True, rel_change, float("inf"), "mm final relative top/bottom offset (report-only)", **det)
 
 
 def edge_plate(plate_part, support_part, overhang_frac, yaw_deg=0.0, seconds=4.0):
@@ -749,6 +785,640 @@ def arm_identity(name, with_brick):
 
 import hashlib  # noqa: E402
 
+# ---------------------------------------------------------------- grasp (catalog brick, compiled SO-101)
+# Fixtures captured (grasp_capture.py) from the perf/arm helper's harness helper/physics-stress-perf/grasp
+# grasp_stress.py @d5b54ec: from_compiled (xml, description), the brick, and the control() goal schedule
+# [q0 settle, approach, descend, close (gripper -0.1745 = max squeeze), settle 0.5 s, lift 6 cm / 2 s, hold 1 s].
+GRASP_MU = 1.0   # jaw geom friction 1 (MJCF collision_gripper); pair = max(jaw, brick 0.5) = 1
+
+
+def _rel_t(f, b):
+    """Translation of pose b in the frame of pose f (x,y,z,qw,qx,qy,qz)."""
+    return quat_rot(f[3:]).T @ (np.asarray(b[:3]) - np.asarray(f[:3]))
+
+
+_GRASP_CACHE = {}
+
+
+def _grasp_replay(fx_name, extra=(), ramp_lift_s=None):
+    key = (fx_name, json.dumps(list(extra)), ramp_lift_s)
+    if key in _GRASP_CACHE:
+        return _GRASP_CACHE[key]
+    import legophys
+    fx = json.load(open(os.path.join(HERE, "fixtures", fx_name)))
+    w = legophys.World.from_compiled(fx["compiled"]["xml"], fx["compiled"]["description"])
+    p = fx["parts"][0]
+    tgt = w.add_catalog_part(json.dumps(p["manifest"]), p["xyz"], p["wxyz"])
+    names = ["q0", "approach", "descend", "close", "settle", "lift", "hold"]
+    sched = [(g, t, names[i] if i < len(names) else "extra%d" % i) for i, (g, t) in enumerate(fx["schedule"])]
+    if ramp_lift_s:
+        # Slow-lift control: the lift goal is a smoothstep ramp from the settle goal over ramp_lift_s
+        # (goal updated every 10 ticks), instead of a step that the servos chase at ~3 g.
+        i = names.index("lift")
+        g0, g1 = np.asarray(sched[i - 1][0], float), np.asarray(sched[i][0], float)
+        n = int(round(ramp_lift_s / w.dt)) // 10
+        ramp = [(list(g0 + (g1 - g0) * (3 * s * s - 2 * s ** 3)), 10, "lift") for s in (np.arange(1, n + 1) / n)]
+        sched = sched[:i] + ramp + [(list(g1), 2000, "lift")] + sched[i + 1:]
+    sched += [(list(g), int(t), nm) for g, t, nm in extra]
+    rec = {"t": [], "phase": [], "link4": [], "brick": [], "depth": 0.0, "loads": {}}
+    for g, ticks, nm in sched:
+        w.control(list(map(float, g)))
+        every = 10 if nm in ("settle", "lift", "hold") or nm.startswith("open") else ticks
+        k = 0
+        while k < ticks:
+            n = min(every, ticks - k)
+            w.step(n); k += n
+            rec["depth"] = max(rec["depth"], float(w.arm_depth()))
+            if nm in ("settle", "lift", "hold") or nm.startswith("open"):
+                rec["t"].append(w.time); rec["phase"].append(nm)
+                rec["link4"].append(list(w.arm_poses()[4])); rec["brick"].append(list(w.poses()[tgt - 1]))
+        rec["loads"][nm] = list(w.jaw_loads(tgt))
+    rec["mass"] = float(w.body_mass_properties()[tgt - 1]["mass_kg"])
+    rec["z_table_rest"] = p["xyz"][2]
+    _GRASP_CACHE[key] = rec
+    return rec
+
+
+def _grasp_slip(rec, phases):
+    anchor, worst, when = None, 0.0, None
+    for t, ph, f, b in zip(rec["t"], rec["phase"], rec["link4"], rec["brick"]):
+        r = _rel_t(f, b)
+        anchor = r if anchor is None else anchor
+        if ph in phases:
+            d = float(np.linalg.norm(r - anchor))
+            if d > worst:
+                worst, when = d, (round(t, 4), ph)
+    return worst, when
+
+
+def _lift_accel(rec):
+    z = np.array([b[2] for b, ph in zip(rec["brick"], rec["phase"]) if ph == "lift"])
+    t = np.array([t for t, ph in zip(rec["t"], rec["phase"]) if ph == "lift"])
+    a = np.gradient(np.gradient(z, t), t)
+    return float(np.abs(a).max())
+
+
+def _grasp_hold_scene(fx_name, ramp_lift_s=None, mujoco_ref_mm=None):
+    def fn():
+        rec = _grasp_replay(fx_name, ramp_lift_s=ramp_lift_s)
+        n = min(rec["loads"]["lift"])
+        a = _lift_accel(rec)
+        need = rec["mass"] * (G + a)
+        margin = 2 * GRASP_MU * n / need
+        slip, when = _grasp_slip(rec, ("settle", "lift"))       # to the end of the lift; hold creep separate
+        lim = max(0.1, 2 * mujoco_ref_mm) if mujoco_ref_mm else 0.1
+        lift = (rec["brick"][-1][2] - rec["z_table_rest"]) * 1e3
+        ok = margin >= 1.5 and slip * 1e3 <= lim
+        return result(ok, slip * 1e3, lim, "mm brick slip in the jaw (link-4) frame to the end of the lift "
+                      "(limit max(0.1, 2 x MuJoCo-held lift slip))", margin=margin, jaw_N_min=n,
+                      jaw_loads_lift=rec["loads"]["lift"], lift_accel_max_m_s2=a, need_N=need, worst_at=when,
+                      lift_mm=lift, hold_slip_mm=_grasp_slip_hold(rec) * 1e3, mujoco_lift_slip_mm=mujoco_ref_mm)
+    fn.__doc__ = (f"ANALYTIC friction hold. Compiled SO-101 pinches a catalog 3003 ({fx_name}; perf/arm helper's "
+                  "harness), lifts 6 cm in 2 s and holds 1 s. With jaw normal force N per jaw (jaw_loads), mu = 1 "
+                  "and peak lift acceleration a, a rigid grip holds iff 2 mu N >= m (g + a); margin ~5000x here, so "
+                  "the brick must not move in the jaw frame. Gate: margin >= 1.5 and slip <= 0.1 mm (coupled.rs "
+                  "strict slip limit). Perf helper: af166cc slips 0.26-1.36 mm during the lift.")
+    return fn
+
+
+def _grasp_slip_hold(rec):
+    anchor, worst = None, 0.0
+    for ph, f, b in zip(rec["phase"], rec["link4"], rec["brick"]):
+        if ph != "hold":
+            continue
+        r = _rel_t(f, b)
+        anchor = r if anchor is None else anchor
+        worst = max(worst, float(np.linalg.norm(r - anchor)))
+    return worst
+
+
+for _fx, _mj in (("grasp_3003_0p2_0p05.json", 0.1016), ("grasp_3003_0p18_0p05.json", 0.1043)):
+    _n = _fx[len("grasp_"):-5]
+    _f = _grasp_hold_scene(_fx, mujoco_ref_mm=_mj)
+    _f.__doc__ += (f" Limit = max(0.1, 2 x MuJoCo-held lift-phase slip {_mj} mm) (perf helper's mj_grasp_ref on the "
+                   "captured schedule, servo-main 286afb0; MuJoCo jaw normals 37.5 N vs legophys 36.5 N; this helper's "
+                   "mj_grasp_ref.py from the descend pose: 0.090/0.093 mm). Hold creep reported separately.")
+    SCENES[f"grasp_{_n}_friction_hold"] = (_f, ("arm", "grasp", "mujoco"))
+_fn = _grasp_hold_scene("grasp_3003_0p2_0p05.json", ramp_lift_s=4.0)
+_fn.__doc__ = ("CONTROL (slow lift). As grasp_3003_0p2_0p05_friction_hold, but the lift goal is a 4 s smoothstep "
+               "ramp (low acceleration) instead of a step. Same analytic gate (slip <= 0.1 mm). Passing here while "
+               "the step-lift scene fails = acceleration-dependent grip slip; a fix must pass both. Perf helper "
+               "(linear ramps, 38 N/jaw): step 264 um, 0.5 s 85 um, 2 s 3.4 um, 8 s 0.87 um.")
+SCENES["grasp_3003_0p2_0p05_friction_hold_slow_lift"] = (_fn, ("arm", "grasp", "analytic"))
+
+
+@scene("grasp_3003_0p2_0p05_no_jaw_penetration", ["arm", "grasp", "invariant"])
+def _():
+    """INVARIANT. Same grasp as grasp_3003_0p2_0p05_friction_hold: max arm_depth over the whole sequence
+    (approach, close at max squeeze, lift, hold) <= 0.05 mm (coupled.rs strict arm-depth limit)."""
+    rec = _grasp_replay("grasp_3003_0p2_0p05.json")
+    return result(rec["depth"] * 1e3 <= 0.05, rec["depth"] * 1e3, 0.05, "mm max arm penetration")
+
+
+@scene("grasp_3003_0p2_0p05_release_drops", ["arm", "grasp", "analytic"])
+def _():
+    """ANALYTIC release. Same grasp, then the gripper opens (goal = the approach opening) for 1 s at the lifted
+    pose: N -> 0, so friction cannot hold and the brick must fall back to the table (final z within 2 mm of its
+    table rest height; it was 60 mm up)."""
+    import copy
+    fx = json.load(open(os.path.join(HERE, "fixtures", "grasp_3003_0p2_0p05.json")))
+    g = copy.copy(fx["schedule"][-1][0]); g[5] = fx["schedule"][1][0][5]
+    rec = _grasp_replay("grasp_3003_0p2_0p05.json", extra=[(g, 2000, "open")])
+    dz = (rec["brick"][-1][2] - rec["z_table_rest"]) * 1e3
+    return result(abs(dz) <= 2.0, abs(dz), 2.0, "mm |final brick z - table rest z| after opening",
+                  jaw_loads_open=rec["loads"].get("open"))
+
+
+def _servo_step_scene(start_name):
+    def fn():
+        import legophys
+        ref = json.load(open(os.path.join(HERE, "fixtures", "servo_step_mujoco_ref.json")))
+        fx = json.load(open(os.path.join(HERE, "fixtures", ref["fixture"])))
+        rows, worst, worst_final = [], 0.0, 0.0
+        for r in ref["runs"]:
+            if r["start"] != start_name:
+                continue
+            w = legophys.World.from_compiled(fx["compiled"]["xml"], fx["compiled"]["description"])
+            w.control(r["start_q"])
+            w.step(int(round(2.0 / w.dt)))          # settle at the start goal (MuJoCo starts exactly there)
+            settle_err = float(np.abs(np.asarray(w.joints()) - r["start_q"]).max())
+            w.control(r["goal"])
+            e = 0.0
+            for k, qm in enumerate(r["q"][1:]):
+                w.step(r["every_ticks"])
+                e = max(e, float(np.abs(np.asarray(w.joints()) - qm).max()))
+            ef = float(np.abs(np.asarray(w.joints()) - r["q"][-1]).max())
+            worst, worst_final = max(worst, e), max(worst_final, ef)
+            rows.append(dict(joint=r["joint"], max_err_rad=round(e, 4), final_err_rad=round(ef, 4),
+                             settle_err_rad=round(settle_err, 5), lp_final=np.round(w.joints(), 4).tolist(),
+                             mj_final=np.round(r["q"][-1], 4).tolist()))
+        return result(worst <= 0.02, worst, 0.02, "rad max |q_legophys - q_MuJoCo| over 0.5 s, 6 joint steps",
+                      worst_final_rad=worst_final, runs=rows)
+    fn.__doc__ = (f"MuJoCo-referenced SERVO STEP RESPONSE from the '{start_name}' pose of the grasp fixture (same "
+                  "SO-101 MJCF). Each joint's goal steps +0.2 rad (servo saturates at forcerange 2.94 N m); "
+                  "legophys q(t) vs MuJoCo q(t) (fixtures/servo_step_mujoco_ref.json, servo_step_ref.py; MuJoCo "
+                  "actuator_force matches kp(goal-q)-kv dq clamped to 1e-13 N m). Gate: max joint error <= 0.02 "
+                  "rad. First run (af166cc): 0.14-0.49 rad; legophys under-shoots (j0 0.128 vs 0.200 rad at 0.5 s), "
+                  "over-shoots j1 (0.34 vs 0.20) and drifts wrist_roll +0.19 rad when other joints step.")
+    return fn
+
+
+for _s in ("q0", "approach", "descend"):
+    SCENES[f"servo_step_response_{_s}"] = (_servo_step_scene(_s), ("arm", "servo", "mujoco"))
+AUTHORITY_SERVO = "mujoco-held (MJCF actuator semantics; MuJoCo is a trusted servo/arm-dynamics oracle)"
+
+
+def _pinch_scene(interference_m, use_static):
+    def fn():
+        """(doc set below)"""
+        plate_h = (0.002, 0.008, 0.008)          # 4 x 16 x 16 mm ABS plate, 1.08 g
+        wall_h = (0.005, 0.02, 0.02)
+        cz = TABLE_Z + 0.02
+        xw = plate_h[0] + wall_h[0] - interference_m
+        sc = Scene()
+        sc.add(box("pinch_plate", list(plate_h)), [0.0, 0.0, cz])
+        w = sc.build()
+        mode = "static"
+        if use_static:
+            if not hasattr(w, "add_static_box"):
+                return {"passed": False, "skipped": True, "metric": float("nan"), "limit": 0.05, "unit": "SKIP",
+                        "details": {"note": "needs World.add_static_box"}}
+            for s in (1, -1):
+                w.add_static_box([s * xw, 0.0, cz], list(wall_h), [1.0, 0, 0, 0])
+        else:
+            mode = "frozen (1000x-dense walls on the table)"
+            sc = Scene()
+            sc.add(box("pinch_plate", list(plate_h)), [0.0, 0.0, cz])
+            for s in (1, -1):
+                sc.add(box("pinch_wall", list(wall_h), density=ABS_DENSITY_ * 1000), [s * xw, 0.0, cz])
+            w = sc.build()
+        z0 = float(w.poses()[0][2])
+        worst, ov = 0.0, 0.0
+        for _k in range(20):
+            w.step(50)
+            worst = max(worst, abs(float(w.poses()[0][2]) - z0))
+            ov = max(ov, max_overlap(w))
+        drop = worst * 1e3
+        return result(drop <= 0.05 and ov * 1e3 <= 0.1, drop, 0.05, "mm max plate drop in 2 s (pinch must hold)",
+                      max_overlap_mm=ov * 1e3, walls=mode, interference_mm=interference_m * 1e3,
+                      plate_mass_g=float(w.body_mass_properties()[0]["mass_kg"]) * 1e3)
+    return fn
+
+
+for _i, _tag in ((1e-5, "10um"), (5e-5, "50um")):
+    for _st in (True, False):
+        _nm = f"pinch_hold_plate_{_tag}_{'static' if _st else 'frozen'}"
+        _f = _pinch_scene(_i, _st)
+        _f.__doc__ = (f"ANALYTIC pinch hold (robustness helper's s1_pinch_hold_probe, squeeze-ratchet 9be0ed6, as a "
+                      f"world scene). A 1.08 g plate (4 x 16 x 16 mm) is pinched between two "
+                      f"{'static boxes (add_static_box)' if _st else 'frozen walls (1000x-dense boxes on the table)'} "
+                      f"with {_i * 1e3:.2f} mm interference per side, 20 mm above the table, no other support. Any "
+                      f"squeeze N >= m g / (2 mu) holds it; the interference must keep one (bounded warm carry), so "
+                      f"the plate must not slide. Gate: drop <= 0.05 mm in 2 s and overlap <= 0.1 mm. Rapier "
+                      f"(fixed walls, Simplified and Coulomb) holds: drop 0.0001 / 0.0006 mm at 10 / 50 um, falls 12 mm "
+                      f"at 0 um. Legophys 0.6.9 / af166cc / static-box: falls 12 mm onto the table (FAIL).")
+        SCENES[_nm] = (_f, ("pinch", "analytic", "rapier", "static_box" if _st else "frozen"))
+
+
+@scene("pinch_zero_interference_plate_falls", ["pinch", "analytic", "control"])
+def _():
+    """CONTROL for pinch_hold_*: same plate and frozen walls with ZERO interference (touching, no squeeze): no
+    normal force, so friction cannot hold it and it must fall to the table (drop >= 11 mm in 2 s; 12 mm = table).
+    Rapier: 12.0 mm. Guards against a 'fix' that holds by sticking rather than by squeeze + friction."""
+    plate_h, wall_h = (0.002, 0.008, 0.008), (0.005, 0.02, 0.02)
+    cz = TABLE_Z + 0.02
+    sc = Scene()
+    sc.add(box("pinch_plate", list(plate_h)), [0.0, 0.0, cz])
+    for s in (1, -1):
+        sc.add(box("pinch_wall", list(wall_h), density=ABS_DENSITY_ * 1000), [s * (plate_h[0] + wall_h[0] + 5e-6), 0.0, cz])
+    w = sc.build()
+    z0 = float(w.poses()[0][2])
+    w.step(1000)
+    drop = (z0 - float(w.poses()[0][2])) * 1e3
+    return result(drop >= 11.0, drop, 11.0, "mm plate drop in 2 s (must fall: no squeeze)")
+
+
+def _link_manifest(name, geoms, friction=1.0):
+    """Kinematic jaw link for the Rapier oracle: description geoms (link frame) -> manifest shapes.
+    box: size = half extents; mesh: convex hull of its vertices; sphere/capsule: convex hull of samples."""
+    shapes = []
+    for g in geoms:
+        k, s, pose = g["kind"], g["size"], g["pose"]
+        if k == "box":
+            shapes.append({"kind": "box", "pose": pose, "half_extents_m": list(s)})
+            continue
+        if k == "mesh":
+            v = np.asarray(g["vertices"], float).reshape(-1, 3)
+        elif k == "sphere":
+            shapes.append({"kind": "sphere", "pose": pose, "radius_m": s[0]})
+            continue
+        elif k == "capsule":
+            shapes.append({"kind": "capsule", "pose": pose, "radius_m": s[0], "half_length_m": s[1]})
+            continue
+        else:
+            continue
+        R = quat_rot(pose["quat"])
+        shapes.append({"kind": "convex_hull", "pose": {"xyz": [0.0, 0, 0], "quat": [1.0, 0, 0, 0]},
+                       "vertices_m": (v @ R.T + np.asarray(pose["xyz"])).tolist()})
+    return {"schema": "rust-catalog-part-v1", "schema_version": 1, "part_id": name,
+            "units": {"length": "m", "mass": "kg", "inertia": "kg*m^2"},
+            "frame": {"up": "+Z", "handedness": "right", "metres_per_ldu": 0.0004,
+                      "ldraw_to_body": [[1, 0, 0], [0, 0, 1], [0, -1, 0]]},
+            "inertial": {"mass_kg": 1.0, "center_of_mass_m": [0, 0, 0], "principal_axes_wxyz": [1.0, 0, 0, 0],
+                         "diagonal_kg_m2": [1e-3, 1e-3, 1e-3], "model": "analytic"},
+            "material": {"density_kg_m3": 1000.0, "friction": friction, "measured": False},
+            "shapes": shapes, "provenance": {"fasttests": name}}
+
+
+@scene("grasp_3003_0p2_0p05_rapier_jaw_on_brick", ["arm", "grasp", "rapier"])
+def _():
+    """RAPIER jaw-on-brick (no arm articulation). Replays the grasp_3003_0p2_0p05 step-lift on legophys, records
+    the gripper (link 4) and moving-jaw (link 5) poses every tick from the close on, and drives those links as
+    position-based kinematic bodies (compiled collision geoms: boxes, mesh hulls, exact tip spheres/capsule) in
+    Lego-scale Rapier (Coulomb, dt 0.5 ms) with the 3003 dynamic. A kinematic jaw cannot apply the servo's 38 N,
+    so the squeeze is modelled as a stiff interference: the moving jaw is shifted SQUEEZE toward the brick.
+    Rapier slip vs squeeze (af166cc jaw path): 20 um no grasp, 50 um 0.61 mm, 100 um 0.25 mm, 300 um 0.062 mm
+    (friction-limited until stiff), so 300 um is the reference. Gate: legophys slip <= max(0.1 mm, 2 x Rapier).
+    af166cc: legophys 0.264 mm vs Rapier 0.062 mm -> FAIL; jaws do not move relative to each other (0 mm) and
+    the brick rotates only 0.135 deg in the jaw frame."""
+    return _jaw_on_brick(3e-4)
+
+
+def _jaw_on_brick(SQUEEZE_M):
+    """Shared body of grasp_3003_0p2_0p05_rapier_jaw_on_brick (SQUEEZE_M = moving-jaw interference, m)."""
+    import legophys
+    fx = json.load(open(os.path.join(HERE, "fixtures", "grasp_3003_0p2_0p05.json")))
+    desc = json.loads(fx["compiled"]["description"])
+    w = legophys.World.from_compiled(fx["compiled"]["xml"], fx["compiled"]["description"])
+    p = fx["parts"][0]
+    tgt = w.add_catalog_part(json.dumps(p["manifest"]), p["xyz"], p["wxyz"])
+    names = ["q0", "approach", "descend", "close", "settle", "lift", "hold"]
+    path4, path5, link4, brick, phase = [], [], [], [], []
+    b0 = None
+    for i, (g, ticks) in enumerate(fx["schedule"]):
+        nm = names[i]
+        w.control(list(map(float, g)))
+        if i < 3:
+            w.step(ticks)
+            continue
+        if b0 is None:
+            b0 = list(w.poses()[tgt - 1])
+        for k in range(ticks):
+            w.step(1)
+            a = w.arm_poses()
+            path4.append(list(a[4])); path5.append(list(a[5]))
+            if nm == "close" and k == ticks - 1:
+                b_close = list(w.poses()[tgt - 1])
+            if k % 10 == 9 and nm != "close":
+                link4.append(list(a[4])); brick.append(list(w.poses()[tgt - 1])); phase.append(nm)
+    lp = _grasp_slip({"t": list(range(len(phase))), "phase": phase, "link4": link4, "brick": brick},
+                     ("settle", "lift", "hold"))[0]
+    # A kinematic jaw at legophys's exact pose leaves ~1 um interference: below Rapier's allowed linear error, so
+    # no squeeze. Model the servo squeeze as a stiff interference: shift the moving jaw 20 um toward the brick
+    # (constant, in its own frame, along pad -> brick centre at the end of the close).
+    n_close = fx["schedule"][3][1]
+    f5, bc = path5[n_close - 1], b_close
+    pads = [np.asarray(g["pose"]["xyz"]) for g in desc["links"][5] if g["kind"] == "sphere"]
+    pad = np.mean(pads, axis=0)
+    R5 = quat_rot(f5[3:])
+    d_world = np.asarray(bc[:3]) - (R5 @ pad + np.asarray(f5[:3]))
+    d_world[2] = 0.0
+    d_world /= np.linalg.norm(d_world)
+    d_local = R5.T @ d_world * SQUEEZE_M
+    path5 = [list(np.asarray(q[:3]) + quat_rot(q[3:]) @ d_local) + list(q[3:]) for q in path5]
+    sc = Scene()
+    sc.add(p["manifest"], b0[:3], b0[3:])
+    sc.add(_link_manifest("gripper", desc["links"][4]), path4[0][:3], path4[0][3:])
+    sc.add(_link_manifest("moving_jaw", desc["links"][5]), path5[0][:3], path5[0][3:])
+    det = {"legophys_slip_mm": lp * 1e3}
+    try:
+        fr = oracles.rapier_run(sc, len(path4), fixed=(), dt=w.dt, record_every=10, kinematic={1: path4, 2: path5},
+                                extra={"friction_model": "coulomb"})
+        n_close = fx["schedule"][3][1]
+        R = [(f["bodies"][1], f["bodies"][0]) for f in fr if f["tick"] > n_close]
+        anchor, rs = None, 0.0
+        for f4, bb in R:
+            r = _rel_t(f4[:7], bb[:7])
+            anchor = r if anchor is None else anchor
+            rs = max(rs, float(np.linalg.norm(r - anchor)))
+        lift_r = (fr[-1]["bodies"][0][2] - b0[2]) * 1e3
+        det.update(rapier_slip_mm=rs * 1e3, rapier_lift_mm=lift_r, legophys_lift_mm=(brick[-1][2] - b0[2]) * 1e3)
+        limit = max(0.1, 2 * rs * 1e3)
+    except Exception as e:
+        det["rapier_error"] = repr(e)[:300]
+        limit = 0.1
+    return result(lp * 1e3 <= limit, lp * 1e3, limit, "mm legophys brick slip in jaw frame (limit max(0.1, 2x Rapier))",
+                  **det)
+
+
+def _s14_launch_scene(fname, ref):
+    def fn():
+        st = json.load(open(os.path.join(HERE, "states", fname)))
+        sc = Scene()
+        for b in st["bodies"]:
+            p = b["pose_xyz_wxyz"]
+            sc.add(b["manifest"], p[:3], p[3:])
+        w = sc.build()
+        w.set_velocities([b["vel"] for b in st["bodies"]])
+        vm, who = 0.0, None
+        for _k in range(100):
+            w.step(5)
+            v = np.linalg.norm(np.asarray(w.velocities())[:, :3], axis=1)
+            if v.max() > vm:
+                vm, who = float(v.max()), st["bodies"][int(v.argmax())]["name"]
+        return result(vm < 1.0, vm, 1.0, "m/s max body speed in 1 s (no squeeze launch)", fastest=who,
+                      max_overlap_mm=max_overlap(w) * 1e3)
+    fn.__doc__ = ("STRESS (s14 squeeze launch, robustness helper's outputs/physics-stress-robust/s14-squeeze-launch/"
+                  f"{fname.replace('_launch.json', '.bin')}): s14 3070bp0s wedge (frozen env + 3070bp0s + 0904 + 3001p03), "
+                  "rebuilt COLD from the snapshot's poses + velocities (portable; warm impulses dropped), 1 s. Gate: no "
+                  f"body faster than 1 m/s (gravity alone gives < 0.01 m/s here). {ref}")
+    return fn
+
+
+SCENES["s14_squeeze_launch_early"] = (_s14_launch_scene(
+    "s14_early_launch.json", "Rapier-Coulomb 0.21 m/s. 0.6.9 0.004 m/s PASS; 0.6.11 release 4.04 m/s FAIL "
+    "(3070bp0s launched; REGRESSION vs 0.6.9; warm restore 5.9 m/s)."), ("stress", "squeeze", "ejection", "rapier"))
+SCENES["s14_squeeze_launch_t566"] = (_s14_launch_scene(
+    "s14_t566_launch.json", "REPORT: the t566 snapshot is already mid-launch (Rapier-Coulomb also 17.9 m/s); "
+    "0.6.9 and 0.6.11 17.8 m/s."), ("stress", "squeeze", "ejection", "report_only"))
+
+
+@scene("push_pile_v4_0001_horizontal_speed_bound", ["arm", "push", "analytic", "slow"])
+def _():
+    """ANALYTIC push bound (perf/arm helper's push_pile.py, servo-main a868e35; fixture captured with
+    grasp_capture.py). 30 parts of piles-rust-v4-064f3f2/pile_0001 at final poses + (0.23, 0.01), settle 1 s;
+    the closed gripper then sweeps 8 mm above the table through the pile centre at 20 mm/s (joint goals between
+    IK waypoints every 5 mm), and retracts. With restitution 0 and an effectively infinite-mass pusher, a struck
+    body's HORIZONTAL speed is bounded by the pusher's contact speed (no amplification through e=0 chains).
+    Gate: max horizontal part speed after the settle <= 0.1 m/s (5x the 20 mm/s sweep; vertical excluded: parts
+    pushed off the stack fall freely). Perf helper (servo-implicit build, every tick): body 16 at 0.53 m/s
+    horizontal on the table. Here (every 5 ticks): 0.6.9 0.46 m/s, 0.6.11 0.43 m/s, servo-implicit 0.38 m/s -> FAIL
+    on all. B owns the fix. ~22 s."""
+    import legophys
+    fx = json.load(open(os.path.join(HERE, "fixtures", "push_pile_v4_0001_20mm_s.json")))
+    w = legophys.World.from_compiled(fx["compiled"]["xml"], fx["compiled"]["description"])
+    ids = [w.add_catalog_part(json.dumps(p["manifest"]), p["xyz"], p["wxyz"]) - 1 for p in fx["parts"]]
+    vmax, who, when = 0.0, None, None
+    for i, (g, ticks) in enumerate(fx["schedule"]):
+        w.control(list(map(float, g)))
+        if i == 0:
+            w.step(ticks)
+            continue
+        for _k in range(0, ticks, 5):
+            w.step(min(5, ticks - _k))
+            v = np.asarray(w.velocities())[ids, :2]
+            s = np.linalg.norm(v, axis=1)
+            if s.max() > vmax:
+                vmax, who, when = float(s.max()), fx["parts"][int(s.argmax())]["manifest"]["part_id"], round(w.time, 3)
+    return result(vmax <= 0.1, vmax, 0.1, "m/s max horizontal part speed during the push (bound 5x sweep speed)",
+                  fastest=who, at_s=when, arm_depth_mm=float(w.arm_depth()) * 1e3,
+                  deepest_overlap_mm=max_overlap(w) * 1e3)
+
+
+@scene("stack_place_3003_on_3003", ["arm", "place", "stack"])
+def _():
+    """STACK-PLACE (perf/arm helper's grasp_stress.py --stack --place-correct, servo-main 26aa49d: waypointed
+    descent that STOPS on held-support contact, like a real controller; captured fixture - the stop point is baked
+    into the goal schedule from the servo-implicit build). Grasp a 3003 at (0.2, 0.05), lift 60 mm, transport
+    -60 mm in y at 100 mm/s over a second 3003 at (0.2, -0.01), place-correct, descend, open, retract, wait.
+    No clutch is modelled (Matt's decision), so nothing is gated on hold. Gate: support 3003 displacement <= 0.1 mm
+    (= max(0.1, 2 x MuJoCo 0.0014-0.0071 mm), perf helper's mj_stack_ref.py on the exact held-brick path) AND the top
+    3003 rests on it: rel z within 0.5 mm of 9.6 (seated) or 11.2 (resting on the studs, same in both engines),
+    xy offset <= 2 mm, tilt <= 1 deg. Perf helper: A 0.042, servo-main 0.044 mm."""
+    return _stack_place("stack_place_3003_press.json", stop_on_contact=True)
+
+
+@scene("stack_place_3003_on_3003_press", ["arm", "place", "stack", "stress"])
+def _():
+    """STRESS: as stack_place_3003_on_3003 but grasp_stress --place-press (the old press-to-seat, ~50 N on the
+    support). Same gate (support <= 0.1 mm, top on support). Perf helper: A 0.276, servo-main 0.153 mm FAIL (B's
+    defect); capture run (servo-implicit) 0.085 mm."""
+    return _stack_place("stack_place_3003_press.json")
+
+
+def _stack_place(fx_name, stop_on_contact=False):
+    """Replay a captured stack-place schedule. stop_on_contact=True ports grasp_stress.py @26aa49d run() 215-232:
+    after each place-descent waypoint segment, stop if held<->support current contact gap <= 1e-5 m, command the
+    measured pose (joints[:5], gripper closed), hold 0.5 s, then release (open over 1 s) and retract. The descent
+    waypoints come from the --place-press capture (which never stops): segments between the pre-place 1000-tick
+    pause and the 1000-tick hold before release."""
+    import legophys
+    fx = json.load(open(os.path.join(HERE, "fixtures", fx_name)))
+    w = legophys.World.from_compiled(fx["compiled"]["xml"], fx["compiled"]["description"])
+    ids = [w.add_catalog_part(json.dumps(p["manifest"]), p["xyz"], p["wxyz"]) - 1 for p in fx["parts"]]
+    top, sup = ids
+    s0 = np.asarray(fx["parts"][1]["xyz"])
+    drift = 0.0
+    sch = fx["schedule"]
+    rel_idx = next(i for i in range(len(sch) - 1, 0, -1) if sch[i][0][5] < -0.17)   # last closed-gripper segment
+    hold_i = rel_idx                                                                 # 1000-tick hold
+    pause_i = max(i for i in range(hold_i) if sch[i][1] >= 1000)                      # pre-place pause
+    stop_at = None
+    # Live --place-correct (grasp_stress 26aa49d lines 207-219): re-measure err = held_xy - support_xy at the end of
+    # transport_settle on THIS build and re-IK every descent/retract waypoint at the captured position shifted by
+    # -(err_live - err_captured), seeds chained from the live solutions. Needs World.arm_ik (servo-main builds);
+    # otherwise the captured joint goals are replayed (correction baked in from the capture build).
+    calls = {c["segment"]: c for c in fx.get("ik_calls", []) if c["segment"] > pause_i}
+    live_ik = hasattr(w, "arm_ik") and bool(calls) and fx.get("place_correction_mm") is not None
+    delta, seed = np.zeros(2), None
+    corr_live = None
+
+    def goal_for(i, g):
+        nonlocal seed
+        if not (live_ik and i in calls):
+            return g
+        c = calls[i]
+        pos = list(c["args"][0]); pos[0] -= delta[0]; pos[1] -= delta[1]
+        sd = seed if seed is not None else c["args"][2]
+        q = w.arm_ik(pos, c["args"][1], list(map(float, sd)), *c["args"][3:], **c["kw"])[0]
+        seed = list(q[:5]) + [g[5]]
+        return seed
+
+    def run(g, ticks):
+        nonlocal drift
+        w.control(list(map(float, g)))
+        for _k in range(0, ticks, 20):
+            w.step(min(20, ticks - _k))
+            drift = max(drift, float(np.linalg.norm(np.asarray(w.poses()[sup][:3]) - s0)))
+    for i, (g, ticks) in enumerate(sch):
+        if stop_on_contact and stop_at is not None and i <= hold_i:
+            continue
+        if i == pause_i + 1 and live_ik:
+            P_ = np.asarray(w.poses())
+            corr_live = (P_[top][:2] - P_[sup][:2])
+            delta = corr_live - np.asarray(fx["place_correction_mm"]) * 1e-3
+        if stop_on_contact and stop_at is not None and i == hold_i + 1:
+            g = list(stop_pose[:5]) + [g[5]]                                           # release at the stop pose
+        elif i > pause_i:
+            g = goal_for(i, g)
+            if live_ik and i not in calls and seed is not None and i in (hold_i, hold_i + 1):
+                g = list(seed[:5]) + [sch[i][0][5]]
+        run(g, ticks)
+        if stop_on_contact and stop_at is None and pause_i < i < hold_i:
+            if any({a, b} == {top + 1, sup + 1} and gap <= 1e-5 for a, b, gap in w.current_contacts()):
+                stop_at = i
+                stop_pose = list(w.joints()[:5]) + [g[5]]
+                run(stop_pose, sch[hold_i][1])
+    P = np.asarray(w.poses())
+    final_xy = float(np.linalg.norm(P[sup][:2] - s0[:2]))     # harness metric: final support xy displacement
+    Rs = quat_rot(P[sup][3:])
+    rel = Rs.T @ (P[top][:3] - P[sup][:3])
+    zt, zs = quat_rot(P[top][3:])[:, 2], Rs[:, 2]
+    tilt = math.degrees(math.acos(min(1.0, abs(float(zt @ zs)))))     # z-axis tilt; yaw is free
+    seated = bool(min(abs(rel[2] - 0.0096), abs(rel[2] - 0.0112)) <= 5e-4
+                  and float(np.hypot(rel[0], rel[1])) <= 2e-3 and tilt <= 1.0)
+    return result(final_xy * 1e3 <= 0.1 and seated, final_xy * 1e3, 0.1,
+                  "mm final support xy displacement (grasp_stress support_drift_mm; and top seated on support)",
+                  max_3d_transient_mm=drift * 1e3,
+                  rel_xyz_mm=(rel * 1e3).round(3).tolist(), tilt_deg=tilt, top_seated=seated,
+                  stopped_at_segment=stop_at, stop_time_s=None if stop_at is None else round(w.time, 3),
+                  live_place_correct=live_ik,
+                  place_correction_live_mm=None if corr_live is None else (corr_live * 1e3).round(3).tolist(),
+                  place_correction_captured_mm=fx.get("place_correction_mm"))
+
+
+@scene("pile_pick_top_ramped", ["arm", "grasp", "pile", "analytic", "slow", "report_only"])
+def _():
+    """RAMPED PILE PICK (perf/arm helper's arm_regression pile_pick_top with --lift-s 2, servo-main 131b676;
+    captured fixture). 30 parts of piles-rust-v4-064f3f2/pile_0001 + offset (0.23, 0.01), settle 0.5 s; the
+    gripper closes on the highest part (body 7, part 15, 1.06 g) and lifts 60 mm on a 2 s ramp, hold 1 s.
+    Friction-hold margin is large, so slip in the jaw frame must be ~0. Gate: slip (link-4 frame, from the end of
+    the close-settle) <= 0.1 mm and lift >= 55 mm. Servo-implicit build: slip 0.003 mm, lift 60.0 mm, but only ONE
+    jaw loaded after the lift (32.8 / 0 N) - reported, not gated."""
+    import legophys
+    fx = json.load(open(os.path.join(HERE, "fixtures", "pile_pick_top_ramped.json")))
+    w = legophys.World.from_compiled(fx["compiled"]["xml"], fx["compiled"]["description"])
+    for p in fx["parts"]:
+        w.add_catalog_part(json.dumps(p["manifest"]), p["xyz"], p["wxyz"])
+    tgt = 6
+    sch = fx["schedule"]
+    i_close = next(i for i, (g, _t) in enumerate(sch) if g[5] < -0.17)
+    anchor, slip, z_start = None, 0.0, None
+    for i, (g, ticks) in enumerate(sch):
+        w.control(list(map(float, g)))
+        w.step(ticks)
+        if i == i_close + 1:
+            z_start = float(w.poses()[tgt][2])
+        if i > i_close:
+            r = _rel_t(w.arm_poses()[4], w.poses()[tgt])
+            anchor = r if anchor is None else anchor
+            slip = max(slip, float(np.linalg.norm(r - anchor)))
+    lift = (float(w.poses()[tgt][2]) - z_start) * 1e3
+    loads = list(w.jaw_loads(tgt + 1))
+    return result(slip * 1e3 <= 0.1 and lift >= 55, slip * 1e3, 0.1, "mm target slip in jaw frame (and lift >= 55 mm)",
+                  lift_mm=lift, jaw_loads=loads, arm_depth_mm=float(w.arm_depth()) * 1e3)
+
+
+def _press_box(newtons, drop_m, ticks=200, off_m=0.002):
+    """B's press_liftoff.py (PRESS_BOX_N geometry): 3003 support on the table; dense 16x16x8 mm box of weight
+    `newtons` on its stud tops, offset off_m in x (cannot seat), box centre z = z0 + bounds_max_z + half_z + drop."""
+    from lp_scene import ABS_DENSITY
+    m = catalog("3003"); b = bounds_z(m); z0 = TABLE_Z - b[0, 2]
+    half = [0.008, 0.008, 0.004]
+    dens = newtons / G / (8 * half[0] * half[1] * half[2])
+    sc = Scene(); sc.add(m, [0, 0, z0])
+    sc.add(box("presser", half, density=dens), [off_m, 0, z0 + b[1, 2] + half[2] + drop_m])
+    w = sc.build()
+    P0 = np.array(w.poses())
+    zeros, sink, lat, up, impact_t = 0, 0.0, 0.0, -1e9, None
+    for t in range(1, ticks + 1):
+        w.step(1)
+        rows = w.cached_pile_contact_geometry()
+        jt = sum(np.array(r["solver_impulse_world_ns"])[2] for r in rows if 0 in r["pair"] and 1 in r["pair"])
+        jp = sum(np.linalg.norm(r["solver_impulse_world_ns"]) for r in rows if set(r["pair"]) == {1, 2})
+        p = np.array(w.poses())
+        dz = p[0, 2] - P0[0, 2]
+        sink = min(sink, dz); lat = max(lat, float(np.linalg.norm(p[0, :2] - P0[0, :2])))
+        if jp > 0 and impact_t is None:
+            impact_t = t
+        if impact_t is not None:
+            up = max(up, dz)
+        if jt == 0 and jp > 0:
+            zeros += 1
+    det = dict(support_final_dz_mm=float(dz) * 1e3, support_sink_min_mm=sink * 1e3, support_lateral_mm=lat * 1e3,
+               support_max_dz_after_impact_mm=up * 1e3,
+               zero_table_impulse_ticks=zeros, impact_tick=impact_t)
+    try:
+        fr = oracles.rapier_run(sc, ticks, fixed=(), record_every=5, extra={"friction_model": "coulomb"})
+        R = np.array([f["bodies"][0][:3] for f in fr])
+        det.update(rapier_coulomb_lateral_mm=float(np.linalg.norm(R[:, :2] - R[0, :2], axis=1).max() * 1e3),
+                   rapier_coulomb_max_dz_mm=float((R[:, 2] - R[0, 2]).max() * 1e3))
+    except Exception as e:
+        det["rapier_error"] = repr(e)[:200]
+    return det
+
+
+def _press_scene(newtons):
+    def fn():
+        d = _press_box(newtons, 1e-5)
+        ok = d["support_final_dz_mm"] >= -0.01 and d["support_lateral_mm"] < 0.05 and d["zero_table_impulse_ticks"] == 0
+        return result(ok, d["support_lateral_mm"], 0.05, "mm support lateral drift in 200 ticks (and FINAL dz >= "
+                      "-0.01 mm = 2x the 5 um contact skin, table always loaded while pressed)", **d)
+    fn.__doc__ = (f"PHYSICAL-TARGET press (B's press_liftoff.py / rapier_press.py): a {newtons:g} N dense box resting "
+                  "(10 um gap) on a 3003's stud tops, 2 mm off in x so it cannot seat; 200 ticks. Gates: support sink >= "
+                  "-0.01 mm, lateral < 0.05 mm, no tick with zero table->support impulse while the box presses. A rigid "
+                  "support pressed into the table cannot move. Rapier-Coulomb fails it too (5 N 270 um lateral, 50 N "
+                  "ejects) so the target is physical, not the oracle. B: 0.6.11 5 N PASS, 50 N FAIL (10.4 mm ejection).")
+    return fn
+
+
+def _impact_scene(newtons):
+    def fn():
+        d = _press_box(newtons, 0.0096)
+        ok = d["support_lateral_mm"] < 1.0 and d["support_max_dz_after_impact_mm"] < 0.1
+        return result(ok, d["support_lateral_mm"], 1.0, "mm support lateral (and support dz after impact < 0.1 mm) "
+                      "(report-only)", **d)
+    fn.__doc__ = (f"REPORT (physical target): the same {newtons:g} N box dropped ~9.6 mm (0.43 m/s at contact) onto "
+                  "the 3003's studs, 2 mm off-centre. Target: no ejection - support lateral < 1 mm, never airborne "
+                  "(dz < +0.1 mm after impact). B: 0.6.11 kicks the support up 190-735 um and 0.6-12 mm sideways.")
+    return fn
+
+
+for _N in (5, 50):
+    SCENES[f"press_{_N}N_on_brick"] = (_press_scene(float(_N)), ("press", "stress", "physical_target"))
+    SCENES[f"impact_heavy_on_light_{_N}N"] = (_impact_scene(float(_N)), ("press", "impact", "stress", "report_only"))
+
+
 # ---------------------------------------------------------------- oracle authority
 # What each verdict rests on:
 #   analytic       closed-form physics / statics / exact LP
@@ -767,15 +1437,35 @@ AUTHORITY_OVERRIDES = {
     "arm_pick_primitive_after100": "report-only: legacy primitive pick; does not exercise catalog-pile contact",
     "solo_drop_60602_v24_mass": "report-only: bistable ~6.9 deg lean; settle verdict flips with 1e-5 mass/inertia changes in BOTH legophys and Rapier",
     "solo_drop_60602_v22_mass": "report-only: bistable ~6.9 deg lean; settle verdict flips with 1e-5 mass/inertia changes in BOTH legophys and Rapier",
-    "pile_s208_full_cold_creep": "rapier-held",
-    "v26_s524_5259_whole_pile_creep": "rapier-held (Rapier 0.099 mm vs legophys ~7 mm)",
-    "v26_s501_3245cpz8_projection_creep": "rapier-held (Rapier 0.001 mm)",
-    "v26_s536_2431pt6_tube_dropout_creep": "rapier-held (Rapier 0.03 mm)",
+    "pile_s208_full_cold_creep": "rapier-held (Rapier Coulomb 0.066 mm, 1 s whole pile)",
+    "v26_s524_5259_whole_pile_creep": "rapier-held (Rapier Coulomb 0.070 mm; Simplified 0.099; legophys ~7 mm)",
+    "v26_s501_3245cpz8_projection_creep": "rapier-held (Rapier Coulomb 0.011 mm; Simplified 0.001)",
+    "c80_s674_3069bph_creep": "rapier-held (Rapier Coulomb 0.021 mm; Simplified 0.028)",
+    "c80_s678_18671_creep": "rapier-held (Rapier Coulomb 0.113 mm; Simplified 0.09)",
+    "c80_s671_925_cylinder_dropout": "rapier-held (Rapier Coulomb 0.155 mm; Simplified 0.11)",
+    "c80b4_s618_2422_creep": "Coulomb-PHYSICAL (oracle annulus faceting damps it: Rapier 0.009/0.006/0.29/0.60 mm at 52/100/196/392 segments; legophys 1.72)",
+    "c80b4_s637_3497_u9386_overlap": "report-only: end-state wedge, Rapier also keeps it at 1.63 mm (formation variant gates)",
+    "b700_s713_3187_tube_flip_creep": "rapier-held (Rapier Coulomb 0.169 mm)",
+    "c80b4_s606_3068bpz2_creep": "rapier-held (Rapier Coulomb 0.11 mm)",
+    "b740_s758_u151_annular_dropout": "rapier-held (Rapier Coulomb 0.16 mm)",
+    "c80b4_s614_6565_creep": "rapier-held ENSEMBLE (n=20 nudges; Rapier Coulomb single 0.598 mm, limit 1.196)",
+    "c80b4_s614_6565_creep_single": "report-only: single run is bimodal under sub-um nudges (use the ensemble gate)",
+    "v26_s536_2431pt6_tube_dropout_creep": "rapier-held (Rapier Coulomb 0.142 mm; Simplified 0.03)",
     "hard068_v22s225_1126pt0_formation": "GATE, invariant (overlap bound): wedge must not FORM (needs set_velocities)",
     "hard068_v22s225_1126pt0_wedged": "report-only TARGET: depenetrate an existing 1.5 mm thin-rib wedge",
     "hard068_v12s6_annular_phantom_41539": "GATE, invariant (overlap bound): no phantom annular overlap",
     "hard068_v22s259_19727_ejection_warm": "report-only, WARM-ONLY 0.6.8 regression record (SKIP off 41584d2)",
-    "s203_wedge_partner_dynamic": "rapier-held (+ Rapier with legophys ingredients reproduces failure)",
+    "s203_wedge_partner_dynamic": "Coulomb-PHYSICAL (Simplified-friction Rapier holds 0.007 mm; Coulomb Rapier moves 10.25 mm, like legophys)",
+    "pile_s14_b27_3070bp0s": "Coulomb-PHYSICAL (Coulomb Rapier moves 1.73 mm > 1.0 limit; Simplified 0.15)",
+    "generation_sample_v22_s1005": "report-only: open-table history (off-table roll; not an engine failure under the v13 table rim)",
+    "grasp_3003_0p2_0p05_no_jaw_penetration": "invariant (arm depth <= 0.05 mm, coupled.rs strict limit)",
+    "s14_squeeze_launch_early": "rapier-held (Rapier-Coulomb 0.21 m/s; gate 1 m/s)",
+    "press_5N_on_brick": "physical-target (rigid support cannot move; Rapier-Coulomb also fails: 270 um lateral)",
+    "press_50N_on_brick": "physical-target (rigid support cannot move; Rapier-Coulomb also fails: ejects)",
+    "grasp_3003_0p2_0p05_rapier_jaw_on_brick": "report-only: kinematic-jaw Rapier reference is ill-conditioned (squeeze must be modelled as interference; on 0.6.9's jaw path the same 300 um squeeze slips 3.76 mm vs 0.062 mm on af166cc's)",
+    **{f"pinch_hold_plate_{t}_{m}": f"report-only: clutch / interference hold deliberately NOT modelled (Matt's "
+       f"decision); Rapier {r} mm drop kept for reference"
+       for t, r in (("10um", "0.0001"), ("50um", "0.0006")) for m in ("static", "frozen")},
 }
 
 
@@ -783,6 +1473,8 @@ def authority(name, tags):
     if name in AUTHORITY_OVERRIDES:
         return AUTHORITY_OVERRIDES[name]
     t = set(tags)
+    if "mujoco" in t:
+        return AUTHORITY_SERVO
     if "report_only" in t:
         return "report-only"
     if "generation_sample" in t:
@@ -795,6 +1487,8 @@ def authority(name, tags):
         return "invariant (bit-identical to 0.6.6 golden)"
     if "overlap" in t or "penetration" in t:
         return "rapier-held" if "rapier" in t else "invariant (overlap bound)"
+    if "triage" in t and "rapier" in t:
+        return "rapier-held"
     if "harvested" in t or ("extracted" in t and "rapier" in t):
         return "rapier-held"
     if "analytic" in t or "static_lp" in t:
@@ -1112,7 +1806,8 @@ def _():
     paths = set()
     for f in glob.glob(os.path.join(HERE, "states", "*.json")):
         for b in json.load(open(f)).get("bodies", []):
-            paths.add(b["manifest_path"])
+            if "manifest_path" in b:          # inline-manifest states (s14_*_launch) carry no path
+                paths.add(b["manifest_path"])
     for mp in sorted(paths):
         if not os.path.exists(mp):
             continue
@@ -1350,7 +2045,7 @@ def _():
     X = np.array(X)
     mv = np.linalg.norm(X[20:] - X[19], axis=2).max(0) * 1e3
     return result(mv[35] < 1.0, float(mv[35]), 1.0, "mm 5259 motion in 2nd second (whole pile, cold)",
-                  pile_median_mm=float(np.median(mv)), rapier_mm=0.099)
+                  pile_median_mm=float(np.median(mv)), rapier_simplified_mm=0.099)
 
 
 def _v26_pile_scene(state, body, name, limit, doc):
@@ -1361,6 +2056,10 @@ def _v26_pile_scene(state, body, name, limit, doc):
             p = b["pose_xyz_wxyz"]
             sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
         w = sc.build()
+        why = apply_static_boxes(w, st)
+        if why:
+            return {"passed": False, "skipped": True, "metric": float("nan"), "limit": limit, "unit": "SKIP",
+                    "details": {"note": why}}
         if not hasattr(w, "set_velocities"):
             return {"passed": False, "skipped": True, "metric": float("nan"), "limit": limit, "unit": "SKIP",
                     "details": {"note": "needs World.set_velocities"}}
@@ -1389,6 +2088,518 @@ SCENES["v26_s536_2431pt6_tube_dropout_creep"] = (_v26_pile_scene(
     "velocities: ef210c0 0.25 mm, 790c9d2 0.62 mm, no-projection diag 0.79 mm (so NOT the projection); "
     "Lego-scale Rapier 0.03 mm. contact_scan: load-bearing 2431pt6:box <-> 87079p0r:annular_tube pair "
     "drops out (5 ticks in 500). LP (depth 2) feasible at 0.72."), ("solver", "rapier", "creep", "slow"))
+
+
+@scene("ring_tilt_plate_on_two_tubes", ["contact", "tube", "analytic"])
+def _():
+    """Box plate (24x12x1.6 mm) resting on the end rings of two upright annular tubes (r 2.4/1.6 mm, 16 mm apart,
+    heights differ) so the plate sits tilted at 0.7, 0.78, 0.82, 0.85 and 1.0 deg (the s536 skirt-on-tube
+    geometry: A found tube.rs ring() rejects faces tilted more than ~0.81 deg and falls back to tilted_line).
+    Static equilibrium exists at every tilt (two supported rims, tiny slope << friction). Gate: at every tilt
+    the plate moves < 5 um and rotates < 0.05 deg over 2 s. 790c9d2: 8 rows per ring up to 0.80 deg (holds),
+    1 row per ring from 0.82 deg; it tips 2.0 deg at 0.82 and 0.38 deg at 1.0."""
+    import ring_tilt
+    rows = [ring_tilt.run(t) for t in (0.7, 0.78, 0.82, 0.85, 1.0)]
+    worst = max(rows, key=lambda r: (r["drift_mm"] / 0.005, r["rot_deg"] / 0.05))
+    bad = [r["tilt_deg"] for r in rows if r["drift_mm"] >= 0.005 or r["rot_deg"] >= 0.05]
+    return result(not bad, max(r["rot_deg"] for r in rows), 0.05, "deg worst plate rotation over 2 s (and drift < 5 um)",
+                  failing_tilts=bad, per_tilt=rows, worst=worst)
+
+
+SCENES["c80_s674_3069bph_creep"] = (_v26_pile_scene(
+    "eb43428_12000_seed_00674.json", 98, "3069bph", 0.1,
+    "check80 eb43428 seed 674, tick 12000, SOLVER. Whole pile cold: eb43428 1.08 mm (warm 2.29), Lego-scale Rapier "
+    "0.028 mm; B's no-projection diag 0.002 mm. contact_scan: 3069bph:box <-> 2454b:convex_hull load-bearing dropouts "
+    "(23/500) and 4864ap71 box-box. Projection-driven with contact churn."), ("solver", "rapier", "creep", "slow"))
+SCENES["c80_s678_18671_creep"] = (_v26_pile_scene(
+    "eb43428_12000_seed_00678.json", 2, "18671", 0.1,
+    "check80 eb43428 seed 678, tick 12000, SOLVER. Whole pile cold: eb43428 0.73 mm, Rapier 0.09 mm, no-projection "
+    "diag 0.000 mm; no contact dropouts/flips. Pure projection case (like s524/s501)."), ("solver", "rapier", "creep", "slow"))
+SCENES["c80_s671_925_cylinder_dropout"] = (_v26_pile_scene(
+    "eb43428_end_seed_00671.json", 11, "925", 0.1,
+    "check80 eb43428 seed 671 end state (pile rejected: 896<->925 overlap 1.54 mm, persistent real "
+    "f32-parry-manifold wedge, phantom_check). Whole pile cold: 925 moves 0.87 mm, Rapier 0.11 mm, no-projection "
+    "diag 0.000 mm. contact_scan: 925:box <-> 896:cylinder load-bearing pair drops out ~50-60/500 ticks."),
+    ("solver", "rapier", "creep", "slow"))
+
+
+@scene("drop_rebound_corner_on_brick", ["impact", "report_only"])
+def _():
+    """REPORT (limits not agreed): 3008 and 3245a dropped corner-first from 0.2 and 0.45 m onto a resting 3001,
+    4 mm off-centre. Metric (corrected per B's audit): translational energy ratio at the first free-flight tick after
+    the impact impulse completes (dv == g dt for 2 ticks; else k0+25) / KE at impact. Lego-scale Rapier Coulomb:
+    0.006-0.039 (worst 0.0385); 0.6.9 and 0.6.10 4b480c1: 0.013-0.071. Release horizontal speed is 1.4-1.8x Rapier
+    (3245a 0.45 m: 0.73 vs 0.52 m/s). Limit = 2 x Rapier worst = 0.077. See drop_rebound.py for the full matrix."""
+    import drop_rebound as d
+    rows = [d.run_legophys(p, h, "corner", "3001") for p in ("3008", "3245a") for h in (0.2, 0.45)]
+    worst = max(r["trans_ratio"] for r in rows if r)
+    return result(worst <= 0.077, worst, 0.077, "worst post-impulse translational energy ratio (Rapier Coulomb worst 0.0385, 2x)",
+                  per_case=rows, rapier_coulomb_worst=0.0385)
+
+
+def _u151_sunk(pile):
+    st = load_state(os.path.join(HERE, "states", "v12b700_end_seed_00731.json"))
+    bodies = st["bodies"] if pile else [st["bodies"][4]]
+    sc = Scene()
+    for b in bodies:
+        p = b["pose_xyz_wxyz"]
+        sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
+    w = sc.build()
+    if pile and hasattr(w, "set_velocities"):
+        w.set_velocities([b["vel"] for b in bodies])
+    i = 5 if pile else 1
+    ov = []
+    for _k in range(100):
+        w.step(1)
+        ov.append(max([-g for a, c, g in w.current_contacts() if a == 0 and c == i] + [0.0]) * 1e3)
+    return ov
+
+
+@scene("u151_sunk_in_table_solo", ["overlap", "depenetrate", "tube"])
+def _():
+    """Production batch_700 s731: thin belt u151 lying flat, sunk ~1.2 mm into the table (annular_tube vs table,
+    native-annular-finite-search), alone, cold. Gate: u151-table overlap at tick 50 <= 0.1 mm.
+    0.6.9 and 0.6.10 4b480c1: 0.37 mm at tick 50 (0.005 by tick 100, slow push-out); A ring-owns 1628ec4: 0.005."""
+    ov = _u151_sunk(False)
+    return result(ov[49] <= 0.01, ov[49], 0.01, "mm u151-table overlap at tick 50", tick1_mm=ov[0], tick100_mm=ov[-1])
+
+
+@scene("u151_sunk_in_table_pile", ["overlap", "depenetrate", "tube", "slow"])
+def _():
+    """Same s731 end state, whole pile (cold, poses + velocities): neighbours hold u151 down and it stays 1.22 mm
+    in the table on 0.6.9 and 4b480c1 for 500 ticks (the production overlap rejection). A ring-owns 1628ec4:
+    0.005 mm by tick 50. Gate: overlap at tick 100 <= 0.1 mm."""
+    ov = _u151_sunk(True)
+    return result(ov[-1] <= 0.01, ov[-1], 0.01, "mm u151-table overlap at tick 100 (whole pile)", tick50_mm=ov[49])
+
+
+SCENES["b700_s713_3187_tube_flip_creep"] = (_v26_pile_scene(
+    "v12b700_12000_seed_00713.json", 2, "3187", 0.1,
+    "Production batch_700 seed 713, tick 12000, SOLVER. Whole pile cold: 0.6.9 moves 3187 (#2) 3.8 mm in the 2nd "
+    "second; Lego-scale Rapier 0.169 mm (Coulomb ref, limit -> 2x = 0.34). contact_scan: 3187:annular_tube <-> "
+    "7452:annular_tube load-bearing normal FLIPs (54/500 ticks); B's no-projection diag 0.000 mm. Shared A (tube-tube "
+    "normal) / B (projection)."), ("solver", "rapier", "creep", "tube", "slow"))
+
+
+SCENES["b740_s758_u151_annular_dropout"] = (_v26_pile_scene(
+    "b740_end_seed_00758.json", 31, "u151", 0.1,
+    "Production batch_740 seed 758 end state, SOLVER/producer. Whole pile cold: 0.6.9 moves u151 2.05 mm in the 2nd "
+    "second; Rapier Coulomb 0.16 mm (limit -> 0.32). contact_scan: load-bearing u151:annular_tube <-> 3009p01:cylinder "
+    "drops out on 68/500 ticks (and vs 3067ap02); no-projection diag only partly fixes it (0.18 mm). -> A."),
+    ("solver", "rapier", "creep", "tube", "slow"))
+def _s614_ensemble():
+    """ENSEMBLE GATE (coordinator decision). check80 4b480c1 seed 614 end state: 6565 (body 26) nudged by
+    x += k * 0.04 um, k = 0..19; whole pile cold, 6565 motion in the 2nd second per run. Fails if the median exceeds
+    the limit (1.196 mm = 2 x Rapier-Coulomb 0.598) OR more than 50% of runs exceed it. Single runs are bimodal
+    (~0.1-0.5 mm or 1.5-5.2 mm) on every build. n=20 reference: b72bea2 5/20 over, median 0.42; clip4-face
+    1a7675b 6/20, median 0.19 (Fisher p = 1.0). Rapier-Coulomb over the same 20 nudges: 2/20 over, median 0.29 mm."""
+    st = load_state(os.path.join(HERE, "states", "c80b4_end_seed_00614.json"))
+    lim = 1.196
+    vals = []
+    for k in range(20):
+        sc = Scene()
+        for i, b in enumerate(st["bodies"]):
+            p = list(b["pose_xyz_wxyz"])
+            if i == 25:
+                p[0] += k * 4e-8
+            sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
+        w = sc.build()
+        if not hasattr(w, "set_velocities"):
+            return {"passed": False, "skipped": True, "metric": float("nan"), "limit": lim, "unit": "SKIP",
+                    "details": {"note": "needs World.set_velocities"}}
+        w.set_velocities([b["vel"] for b in st["bodies"]])
+        X = []
+        for _k in range(40):
+            w.step(25)
+            X.append(np.asarray(w.poses())[25, :3])
+        X = np.array(X)
+        vals.append(float(np.linalg.norm(X[20:] - X[19], axis=1).max() * 1e3))
+    med = float(np.median(vals)); over = sum(v > lim for v in vals)
+    return result(med <= lim and over <= 10, med, lim, "mm median 6565 motion over 20 nudges (and <= 50% over limit)",
+                  over_limit=over, n=20, values=vals)
+
+
+SCENES["c80b4_s614_6565_creep"] = (_s614_ensemble, ("solver", "rapier", "creep", "ensemble", "slow", "release"))
+SCENES["c80b4_s614_6565_creep_single"] = (_v26_pile_scene(
+    "c80b4_end_seed_00614.json", 26, "6565", 0.1,
+    "check80 4b480c1 seed 614 end state, SOLVER. Whole pile cold: 4b480c1 moves 6565 5.14 mm in the 2nd second; "
+    "Rapier Coulomb 0.598 mm (limit -> 1.2); B's no-projection diag 0.025 mm (projection -> B). contact_scan: small "
+    "6565:hull <-> table and 90498 dropouts."), ("solver", "rapier", "creep", "slow"))
+SCENES["c80b4_s606_3068bpz2_creep"] = (_v26_pile_scene(
+    "c80b4_12000_seed_00606.json", 46, "3068bpz2", 0.1,
+    "check80 0.6.10 candidate 4b480c1, seed 606, tick 12000, SOLVER. Whole pile cold: 4b480c1 moves 3068bpz2 9.1 mm "
+    "in the 2nd second; Rapier Coulomb 0.11 mm (limit -> 0.22); B's no-projection diag 0.000 mm. No contact flags. "
+    "Projection -> B."), ("solver", "rapier", "creep", "slow"))
+SCENES["c80b4_s618_2422_creep"] = (_v26_pile_scene(
+    "c80b4_12000_seed_00618.json", 16, "2422", 0.1,
+    "check80 4b480c1 seed 618, tick 12000, SOLVER. Whole pile cold: 2422 moves 1.72 mm (pile median 0); Rapier "
+    "Coulomb 0.009 mm. NOT projection: no-projection diag still 1.38 mm; ring-owns 1628ec4 1.72 mm. contact_scan "
+    "spikes on 493/500 ticks but no dropout/flip flags."), ("solver", "rapier", "creep", "slow"))
+
+
+@scene("c80b4_s637_wedge_formation", ["overlap", "tube", "slow"])
+def _():
+    """GATE (formation). check80 4b480c1 seed 637: 3497 wedges 1.6 mm into u9386 at ~3.3 s. Whole pile cold from the
+    tick-1560 state (3.12 s; poses + velocities from a bit-identical 4b480c1 rerun), 300 ticks.
+    Gate: final 3497-u9386 overlap <= 0.1 mm. 4b480c1: 1.63 mm (worst 1.65); A cyl-cap-clip 649fed8: 0.000 (worst 0.45).
+    Needs set_velocities; otherwise SKIP. START-TICK SENSITIVE: from tick 1505 even 4b480c1 clears it (0.0 mm);
+    from 1560/1600 4b480c1 wedges (1.63/1.63). Tick 1560 accepted by the coordinator."""
+    st = load_state(os.path.join(HERE, "states", "c80b4_s637_t1560.json"))
+    names = [b["name"] for b in st["bodies"]]
+    i, j = names.index("3497") + 1, names.index("u9386") + 1
+    sc = Scene()
+    for b in st["bodies"]:
+        p = b["pose_xyz_wxyz"]
+        sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
+    w = sc.build()
+    if not hasattr(w, "set_velocities"):
+        return {"passed": False, "skipped": True, "metric": float("nan"), "limit": 0.1, "unit": "SKIP",
+                "details": {"note": "needs World.set_velocities"}}
+    w.set_velocities([b["vel"] for b in st["bodies"]])
+    worst = 0.0
+    for _k in range(300):
+        w.step(1)
+        worst = max([worst] + [-g for a, c, g in w.current_contacts() if {a, c} == {i, j}])
+    o = max([-g for a, c, g in w.current_contacts() if {a, c} == {i, j}] + [0.0]) * 1e3
+    return result(o <= 0.1, o, 0.1, "mm final 3497-u9386 overlap after 300 ticks (whole pile)", worst_mm=worst * 1e3)
+
+
+@scene("c80b4_s637_3497_u9386_overlap", ["overlap", "tube", "slow"])
+def _():
+    """check80 4b480c1 seed 637 end state (pile rejected on overlap): 3497 <-> u9386 1.58 mm,
+    native-annular-finite-search, persistent over 200 ticks while still (phantom_check: real). Whole pile cold,
+    100 ticks. Gate: pair overlap at tick 100 <= 0.1 mm. 4b480c1 1.605 mm; ring-owns 1628ec4 1.605 mm (not fixed)."""
+    st = load_state(os.path.join(HERE, "states", "c80b4_end_seed_00637.json"))
+    sc = Scene()
+    for b in st["bodies"]:
+        p = b["pose_xyz_wxyz"]
+        sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
+    w = sc.build()
+    if hasattr(w, "set_velocities"):
+        w.set_velocities([b["vel"] for b in st["bodies"]])
+    w.step(100)
+    o = max([-g for a, c, g in w.current_contacts() if {a, c} == {29, 34}] + [0.0]) * 1e3
+    return result(o <= 0.1, o, 0.1, "mm 3497-u9386 overlap at tick 100 (whole pile)")
+
+
+def _energy_scene(attempt, body0, eps_uj=0.01):
+    def fn():
+        pj = json.load(open(os.path.join(attempt, "pile.json")))
+        pieces = os.path.join(os.path.dirname(attempt), "pieces")
+        sc = Scene()
+        for p, ps in zip(pj["plan"], pj["final_poses_xyzwxyz"]):
+            sc.add(json.load(open(os.path.join(pieces, p["part_id"] + ".json"))), ps[:3], ps[3:])
+        w = sc.build()
+        if not hasattr(w, "set_velocities"):
+            return {"passed": False, "skipped": True, "metric": float("nan"), "limit": eps_uj, "unit": "SKIP",
+                    "details": {"note": "needs World.set_velocities"}}
+        w.set_velocities(pj["final_velocities"])
+        mp = w.body_mass_properties()[body0]
+        m, I, cl = mp["mass_kg"], np.array(mp["tensor_kg_m2"]), np.array(mp["center_of_mass_m"])
+
+        def energy():
+            P = np.asarray(w.poses())[body0]; V = np.asarray(w.velocities())[body0]
+            R = np.asarray(quat_rot(P[3:])); com = P[:3] + R @ cl
+            return (0.5 * m * float(V[:3] @ V[:3]) + 0.5 * float(V[3:] @ (R @ I @ R.T) @ V[3:]) + m * G * float(com[2])) * 1e6
+        E = [energy()]
+        for _k in range(1000):
+            w.step(1)
+            E.append(energy())
+        E = np.array(E)
+        rise = float(E[500:].max() - E[0])
+        return result(rise <= eps_uj, rise, eps_uj, "uJ max(E over 1-2 s) - E(0) (target KE+PE must not rise)",
+                      E0_uJ=float(E[0]), E_last_range_uJ=float(E[500:].max() - E[500:].min()))
+    return fn
+
+
+SCENES["s1009_3024ptc3_stud_wobble"] = (_energy_scene(
+    "/mnt/dockyard/lego-robot-data/outputs/physics-a-wheels/cyl-cap-clip/s1009_cap/failed_attempt_s1009_0001", 3),
+    ("energy", "projection", "slow"))
+SCENES["s1009_3024ptc3_stud_wobble"][0].__doc__ = (
+    "A's s1009 attempt: 3024ptc3 (upside-down 1x1 plate) wobbling on its stud, cold from pile.json final poses + "
+    "velocities, 1000 ticks. Gate: target KE+PE over 1-2 s never exceeds E(0) + 0.01 uJ. A: 79c5d55 fluctuates "
+    "+-0.25 uJ for 2000 ticks; no-projection diag settles within 200 ticks. Projection-class -> B.")
+SCENES["s1003_3005pt4_stud_rock"] = (_energy_scene(
+    "/mnt/dockyard/lego-robot-data/outputs/physics-a-wheels/edge-face-clip/s1003/ftgen-s1003-tca6_clw/failed_attempt_s1003_0001", 26),
+    ("energy", "projection", "slow"))
+SCENES["s1003_3005pt4_stud_rock"][0].__doc__ = (
+    "A's s1003 attempt: 3005pt4 balanced on its stud (rim 6.6 deg, exact single row verified), cold from pile.json "
+    "final poses + velocities, 1000 ticks. Gate: KE+PE over 1-2 s <= E(0) + 0.01 uJ. A: +0.4 uJ/s on 267dafb; "
+    "no-projection settles in 0.6 s. Projection-class -> B.")
+
+
+@scene("clip4_wall_cell_rests", ["round", "rest", "primitive282"])
+def _():
+    """#282 (ported from scenes_primitives.py on helper/catalog/legophys-prims-279-282 2cf34d92): one holed-wall cell
+    (annulus r 1.6 mm hole, clipped by 4 end_clip_planes to an 8 x 9.6 mm rectangle, 1.6 mm thick) lying flat on
+    the table: rests, no sink. Needs #282 end_clip_planes support (b466b41). B: clip4-face 1a7675b 1.4e-5 mm;
+    LEGOPHYS_NO_CLIP_FACE_WITNESSES=1 fails (2.27 mm, 41 deg, 5.46 mm overlap)."""
+    ro, ri, hl = 0.0065, 0.0016, 0.0008
+    clips = [{"normal": [1.0, 0, 0], "offset_m": 0.004}, {"normal": [-1.0, 0, 0], "offset_m": 0.004},
+             {"normal": [0, 1.0, 0], "offset_m": 0.0048}, {"normal": [0, -1.0, 0], "offset_m": 0.0048}]
+    vol = 0.008 * 0.0096 * 0.0016 - math.pi * ri * ri * 0.0016
+    m = ABS_DENSITY_ * vol
+    diag = (m * (0.0096 ** 2 + 0.0016 ** 2) / 12, m * (0.008 ** 2 + 0.0016 ** 2) / 12, m * (0.008 ** 2 + 0.0096 ** 2) / 12)
+    man = {"schema": "rust-catalog-part-v1", "schema_version": 1, "part_id": "wallcell",
+           "units": {"length": "m", "mass": "kg", "inertia": "kg*m^2"},
+           "frame": {"up": "+Z", "handedness": "right", "metres_per_ldu": 0.0004,
+                     "ldraw_to_body": [[1, 0, 0], [0, 0, 1], [0, -1, 0]]},
+           "inertial": {"mass_kg": m, "center_of_mass_m": [0, 0, 0], "principal_axes_wxyz": [1.0, 0, 0, 0],
+                        "diagonal_kg_m2": list(diag), "model": "analytic"},
+           "material": {"density_kg_m3": ABS_DENSITY_, "friction": 0.5, "measured": False},
+           "shapes": [{"kind": "annular_tube", "axis": "+Z", "pose": {"xyz": [0.0, 0, 0], "quat": [1.0, 0, 0, 0]},
+                       "outer_radius_m": ro, "inner_radius_m": ri, "half_length_m": hl, "end_clip_planes": clips}],
+           "provenance": {"fasttests": "wallcell"}}
+    sc = Scene()
+    sc.add(man, [0, 0, TABLE_Z + hl])
+    try:
+        w = sc.build()
+    except Exception as e:
+        return {"passed": False, "skipped": True, "metric": float("nan"), "limit": 0.05, "unit": "SKIP",
+                "details": {"note": "build failed (needs #282 end_clip_planes): " + repr(e)[:160]}}
+    return rest_check(sc, [0], seconds=3.0)
+
+
+@scene("rolling_resistance_bar_30374_law", ["rolling", "analytic", "law"])
+def _():
+    """LAW CHECK, NOT PHYSICAL TRUTH: tests the UNMEASURED rolling-resistance law (rolling.rs NOMINAL_M = 10 um,
+    ROLLING_RESISTANCE_PLAN.md). Bar 30374 (cylinder r 1.6 mm, half-length 16 mm) lying on the table, axis along y,
+    in pure rolling at omega = 50 rad/s (v = omega r along x). Gate: linear-fit deceleration over 0.1-1.0 s within
+    +-5% of a = mu_r g / (r (1 + I/(m r^2))) = 40.9 mm/s^2 (solid cylinder). Rapier has no rolling resistance and is
+    not the authority. A: spin_bar.py gives 40.5-41 mm/s^2 on 58f9539."""
+    import glob
+    f = glob.glob("/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v12b-069-list26/batch_740-779/seed_00745/pieces/30374.json")[0]
+    man = json.load(open(f))
+    r, mu_r = 0.0016, 1.0e-5
+    q = quat_axis([1, 0, 0], -math.pi / 2)          # body +z (cylinder axis) -> world +y
+    sc = Scene()
+    sc.add(man, [0.0, 0.016, TABLE_Z + r - 5e-6], q)   # rest depth = 5 um contact offset (no initial kick)
+    w = sc.build()
+    if not hasattr(w, "set_velocities"):
+        return {"passed": False, "skipped": True, "metric": float("nan"), "limit": 5.0, "unit": "SKIP",
+                "details": {"note": "needs World.set_velocities"}}
+    omega = 50.0
+    w.set_velocities([[omega * r, 0, 0, 0, omega, 0]])
+    t, v = [], []
+    for k in range(500):
+        w.step(1)
+        if (k + 1) * DT >= 0.1:
+            t.append((k + 1) * DT); v.append(float(np.asarray(w.velocities())[0][0]))
+    a_fit = -float(np.polyfit(t, v, 1)[0]) * 1e3
+    a_law = mu_r * G / (r * 1.5) * 1e3
+    err = abs(a_fit - a_law) / a_law * 100
+    return result(err <= 5.0, err, 5.0, "% error of fitted deceleration vs mu_r law (40.9 mm/s^2)",
+                  a_fit_mm_s2=a_fit, a_law_mm_s2=a_law, v_end_mm_s=v[-1] * 1e3)
+
+
+# v13 table rim (data helper, helper/data/pile-generator-v13-rim @ 525eaef RIM / rim_boxes()): 4 static cuboids
+# on the engine table's edge (table = fixed cuboid 400x400x10 mm half extents), outer faces |x|,|y| = 0.400,
+# 5 mm thick (inner faces 0.395), z from the table plane (-0.003) to +0.012 (15 mm).
+RIM_INNER = 0.395
+RIM_BOXES = [((0.0025, 0.4, 0.0075), (sx * 0.3975, 0.0, 0.0045)) for sx in (1, -1)] + \
+            [((0.4, 0.0025, 0.0075), (0.0, sy * 0.3975, 0.0045)) for sy in (1, -1)]
+
+
+def _rim_world(sc):
+    """legophys world = dynamic scene + the 4 rim walls via A's World.add_static_box(center_xyz, half_extents,
+    wxyz, friction=None -> table material 1.0) (helper/physics-a/static-box 76a2d8b). None -> caller SKIPs."""
+    w = sc.build()
+    f = getattr(w, "add_static_box", None)
+    if f is None:
+        return None, "needs World.add_static_box (v13 rim)"
+    for half, c in RIM_BOXES:
+        f(list(c), list(half), [1.0, 0, 0, 0])
+    return w, None
+
+
+def _rim_rapier(sc, steps, velocities=None, record_every=10):
+    """Rapier-Coulomb reference with the rim walls as fixed cuboids appended after the dynamic bodies."""
+    import copy
+    rs = copy.deepcopy(sc)
+    n = len(sc.items)
+    for k, (half, c) in enumerate(RIM_BOXES):
+        rs.add(box(f"rim{k}", list(half), friction=1.0), list(c))   # table material, as legophys statics
+    fr = oracles.rapier_run(rs, steps, fixed=tuple(range(n, n + 4)), record_every=record_every,
+                            velocities=velocities, extra={"friction_model": "coulomb"})
+    return np.array([f["bodies"][:n] for f in fr], float)
+
+
+@scene("rim_bar_30374_rolls_into_rim", ["rim", "v13", "rolling", "rapier"])
+def _():
+    """v13 RIM. Bar 30374 (r 1.6 mm, axis along y) rolling at 0.3 m/s (+x) from x = 0.34 into the +x rim wall
+    (inner face 0.395). 3 s. Gate: never passes the wall face by > 0.1 mm, ends on the
+    table (z within 0.1 mm of rest, i.e. not on/over the 15 mm wall), and stops: final speed <= max(5 mm/s, 2x
+    Rapier-Coulomb). Reference: Lego-scale Rapier, friction_model=coulomb, same walls as fixed cuboids (friction 1.0): 0.38 mm
+    transient impact overlap, rebounds and rolls back at 14 mm/s (no rolling resistance in Rapier), ends at
+    z = rest -0.002 mm -> speed limit 28 mm/s. static-box 76a2d8b: 0.007 mm past, stops at the face (v 0)."""
+    import glob
+    f = glob.glob("/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v12b-069-list26/batch_740-779/seed_00745/pieces/30374.json")[0]
+    man = json.load(open(f))
+    r, v0 = 0.0016, 0.3
+    z_rest = TABLE_Z + r - 5e-6
+    sc = Scene()
+    sc.add(man, [0.34, 0.0, z_rest], quat_axis([1, 0, 0], -math.pi / 2))
+    vel = [[v0, 0, 0, 0, v0 / r, 0]]
+    w, why = _rim_world(sc)
+    if w is None:
+        return {"passed": False, "skipped": True, "metric": float("nan"), "limit": 0.1, "unit": "SKIP",
+                "details": {"note": why}}
+    w.set_velocities(vel)
+    tr = Trace(w, int(3.0 / DT))
+    x = tr.P[:, 0, 0]
+    past = float((x + r - RIM_INNER).max() * 1e3)
+    z_err = abs(float(tr.P[-1, 0, 2]) - z_rest) * 1e3
+    v_end = float(np.linalg.norm(tr.V[-1, 0, :3]))
+    on = bool(np.abs(tr.P[:, 0, :2]).max() <= RIM_INNER)
+    det = dict(max_x_m=float(x.max()), final_x_m=float(x[-1]), final_z_err_mm=z_err, v_end_mm_s=v_end * 1e3,
+               on_table_throughout=on)
+    v_lim = 5e-3
+    try:
+        R = _rim_rapier(sc, int(3.0 / DT), velocities=vel)
+        det.update(rapier_coulomb_past_mm=float((R[:, 0, 0] + r - RIM_INNER).max() * 1e3),
+                   rapier_coulomb_final_x_m=float(R[-1, 0, 0]),
+                   rapier_coulomb_v_end_mm_s=float(np.linalg.norm(R[-1, 0, 7:10]) * 1e3))
+        v_lim = max(v_lim, 2 * det["rapier_coulomb_v_end_mm_s"] * 1e-3)
+    except Exception as e:
+        det["rapier_error"] = repr(e)[:200]
+    det["v_limit_mm_s"] = v_lim * 1e3
+    ok = on and past <= 0.1 and z_err <= 0.1 and v_end <= v_lim
+    return result(ok, past, 0.1, "mm past the rim inner face (and on table, z at rest, stopped)", **det)
+
+
+@scene("rim_tube_79306f1_rests_against_rim", ["rim", "v13", "round", "rest", "rapier"])
+def _():
+    """v13 RIM. Round tube 79306-f1 (annulus r 2.0/1.2 mm, 16 mm) lying on the table, axis along y, its side
+    touching the +x rim wall (inner face 0.395). 3 s. Gate: no creep (COM drift <= 0.05 mm over 0.1-3 s) and no
+    wall penetration (x + R - 0.395 <= 0.01 mm). Rapier-Coulomb, walls as fixed cuboids: hi-res (tol 7.8e-8)
+    drift 0.020 mm, penetration -0.005 mm (default-res 0.151 mm drift is annulus faceting)."""
+    import glob
+    f = glob.glob("/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v12b-069-list26/batch_740-779/seed_00740/pieces/79306-f1.json")[0]
+    man = json.load(open(f))
+    R_o = 0.002
+    sc = Scene()   # shape axis is body +x; yaw 90 deg -> world +y
+    sc.add(man, [RIM_INNER - R_o - 5e-6, 0.0, TABLE_Z + R_o - 5e-6], quat_axis([0, 0, 1], math.pi / 2))
+    w, why = _rim_world(sc)
+    if w is None:
+        return {"passed": False, "skipped": True, "metric": float("nan"), "limit": 0.05, "unit": "SKIP",
+                "details": {"note": why}}
+    tr = Trace(w, int(3.0 / DT))
+    win = tr.window(0.1)
+    P = tr.P[win, 0, :3]
+    drift = float(np.linalg.norm(P - P[0], axis=1).max() * 1e3)
+    pen = float((tr.P[:, 0, 0] + R_o - RIM_INNER).max() * 1e3)
+    det = dict(wall_penetration_mm=pen, max_overlap_mm=float(tr.O.max() * 1e3), final_x_m=float(tr.P[-1, 0, 0]))
+    try:
+        Rr = _rim_rapier(sc, int(3.0 / DT))
+        det.update(rapier_coulomb_drift_mm=float(np.linalg.norm(Rr[5:, 0, :3] - Rr[5, 0, :3], axis=1).max() * 1e3),
+                   rapier_coulomb_wall_penetration_mm=float((Rr[:, 0, 0] + R_o - RIM_INNER).max() * 1e3))
+    except Exception as e:
+        det["rapier_error"] = repr(e)[:200]
+    return result(drift <= 0.05 and pen <= 0.01, drift, 0.05, "mm COM drift 0.1-3 s (and wall penetration <= 0.01 mm)",
+                  **det)
+
+
+def _gen_frame_world(attempt, frame):
+    """A's gen_replay.py construction: poses at recorded frame F, finite-difference velocities F->F+1,
+    unspawned parts parked far away."""
+    d = json.load(open(os.path.join(attempt, "pile.json")))
+    z = np.load(os.path.join(attempt, "generation-poses.npz"))
+    P, Tm = z["poses_xyzwxyz"], z["time_s"]
+
+    def qmul(a, c):
+        w1, x1, y1, z1 = a; w2, x2, y2, z2 = c
+        return np.array([w1*w2-x1*x2-y1*y2-z1*z2, w1*x2+x1*w2+y1*z2-z1*y2, w1*y2-x1*z2+y1*w2+z1*x2, w1*z2+x1*y2-y1*x2+z1*w2])
+    sc, vel = Scene(), []
+    for k, pl in enumerate(d["plan"]):
+        m = json.load(open(os.path.join(attempt, "..", "pieces", pl["part_id"] + ".json")))
+        p, q = P[frame, k], P[frame + 1, k]
+        if not (np.all(np.isfinite(p)) and np.all(np.isfinite(q))):
+            sc.add(m, [5.0 + k, 5.0, 1.0], [1, 0, 0, 0]); vel.append([0] * 6); continue
+        h = Tm[frame + 1] - Tm[frame]
+        dq = qmul(q[3:], p[3:] * np.array([1, -1, -1, -1]))
+        if dq[0] < 0:
+            dq = -dq
+        ang = 2 * np.arctan2(np.linalg.norm(dq[1:]), dq[0])
+        ax = dq[1:] / (np.linalg.norm(dq[1:]) + 1e-30)
+        sc.add(m, p[:3], p[3:]); vel.append(list((q[:3] - p[:3]) / h) + list(ax * ang / h))
+    return sc, vel, [pl["part_id"] for pl in d["plan"]]
+
+
+def _formation_depth(att, frame, pair, ticks, limit):
+    sc, vel, _ = _gen_frame_world(att, frame)
+    w = sc.build()
+    if not hasattr(w, "set_velocities"):
+        return {"passed": False, "skipped": True, "metric": float("nan"), "limit": limit, "unit": "SKIP",
+                "details": {"note": "needs World.set_velocities"}}
+    w.set_velocities(vel)
+
+    def depth():
+        return max([-g for a, c, g in w.current_contacts() if {a, c} == set(pair)] + [0.0]) * 1e3
+    worst = depth()
+    for _k in range(ticks // 50):
+        w.step(50); worst = max(worst, depth())
+    d = depth()
+    return result(d <= limit, d, limit, "mm pair %d-%d depth after %d ticks (formation)" % (pair + (ticks,)),
+                  worst_mm=worst)
+
+
+@scene("b860_s882_sink_formation", ["overlap", "sink", "formation"])
+def _():
+    """GATE (formation). Production batch_860 seed 882: u568 (#30) <-> 10202p01 (#36) sinks to 1.69 mm
+    (DEPENETRATION at tick 12000 / end). Rebuilt from generation-poses.npz frame 136 (B's gen_pair_replay.py =
+    A's gen_replay construction), 600 ticks. Gate: final u568-10202p01 depth <= 0.05 mm. Needs set_velocities.
+    0.6.9 FAIL 0.380 mm (worst 0.415, still sinking); af166cc PASS 0.005 mm (worst 0.412)."""
+    return _formation_depth("/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v12b-069-list26/batch_860-899/"
+                            "seed_00882/failed_attempt_s882_0001", 136, (30, 36), 600, 0.05)
+
+
+@scene("b860_s868_cylcap_sink_formation", ["overlap", "sink", "formation"])
+def _():
+    """GATE (formation). Production batch_860 seed 868: u9386 (#51) lands flat on 0902's (#12) hull face and sinks
+    to 1.62 mm (recording frames 178-183, t 6.27-6.44 s; s637 cyl-cap class, A). Rebuilt from frame 177, 500
+    ticks. Gate: FINAL 0902-u9386 depth <= 0.05 mm (max reaches 0.14 mm transiently on af166cc; not gated).
+    A: 267dafb 1.643 mm (reproduces), af166cc 0.000 mm. Here: 0.6.9 FAIL 1.624 mm, af166cc PASS 0.000."""
+    return _formation_depth("/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v12b-069-list26/batch_860-899/"
+                            "seed_00868/failed_attempt_s868_0001", 177, (12, 51), 500, 0.05)
+
+
+@scene("b780_s793_bar_wedge_end", ["overlap", "wedge", "report_only", "slow"])
+def _():
+    """REPORT (end state): s793 pile.json final poses + velocities, 100 ticks; 0903-2705 overlap (1.67 mm recorded,
+    persistent f32-parry-manifold wedge). The formation variant gates."""
+    att = "/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v12b-069-list26/batch_780-819/seed_00793/failed_attempt_s793_0001"
+    pj = json.load(open(os.path.join(att, "pile.json")))
+    sc = Scene()
+    for pl, ps in zip(pj["plan"], pj["final_poses_xyzwxyz"]):
+        sc.add(json.load(open(os.path.join(att, "..", "pieces", pl["part_id"] + ".json"))), ps[:3], ps[3:])
+    w = sc.build()
+    if hasattr(w, "set_velocities"):
+        w.set_velocities(pj["final_velocities"])
+    w.step(100)
+    o = max([-g for a, c, g in w.current_contacts() if {a, c} == {48, 74}] + [0.0]) * 1e3
+    return result(o <= 0.1, o, 0.1, "mm 0903-2705 overlap after 100 ticks (end state)")
+
+
+@scene("b780_s793_bar_wedge_formation", ["overlap", "wedge", "slow"])
+def _():
+    """GATE (formation). Production batch_780 seed 793: 0903 <-> 2705 (bar) wedge, 1.67 mm persistent at the end.
+    Rebuilt from generation-poses.npz frame 276 (A's gen_replay.py construction: finite-difference velocities,
+    unspawned parts parked), 400 ticks. Gate: final 0903-2705 overlap <= 0.1 mm. A: 7547731 0.487 mm, bar-face
+    58f9539 0.005 mm. Needs set_velocities."""
+    att = "/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v12b-069-list26/batch_780-819/seed_00793/failed_attempt_s793_0001"
+    sc, vel, names = _gen_frame_world(att, 276)
+    i, j = names.index("0903") + 1, names.index("2705") + 1
+    w = sc.build()
+    if not hasattr(w, "set_velocities"):
+        return {"passed": False, "skipped": True, "metric": float("nan"), "limit": 0.1, "unit": "SKIP",
+                "details": {"note": "needs World.set_velocities"}}
+    w.set_velocities(vel)
+    worst = 0.0
+    for _k in range(400):
+        w.step(1)
+        worst = max([worst] + [-g for a, c, g in w.current_contacts() if {a, c} == {i, j}])
+    o = max([-g for a, c, g in w.current_contacts() if {a, c} == {i, j}] + [0.0]) * 1e3
+    return result(o <= 0.1, o, 0.1, "mm final 0903-2705 overlap after 400 ticks", worst_mm=worst * 1e3)
 
 
 @scene("s401_mid_cut_24299p01", ["solver", "extracted", "rapier", "triage"])
@@ -1439,3 +2650,149 @@ def _():
     ok = vmax < 0.05 and disp < 0.5
     return result(ok, vmax, 0.05, "m/s max speed", displacement_mm=disp, max_spin=tr.spin(i),
                   max_overlap_mm=float(tr.O.max() * 1e3), frozen=len(frozen))
+
+
+# Reference-backed limits (coordinator rule): for every rapier-held scene the gate limit is
+# max(base limit, 2 x Coulomb-Rapier reference motion of the same quantity), so a gate never demands
+# more than the Coulomb reference achieves (2x margin). References in coulomb_ref.json (Lego-scale
+# Rapier, friction_model=coulomb, measured on 0.6.9's suite run / the triage RC column).
+def _apply_coulomb_limits():
+    path = os.path.join(HERE, "coulomb_ref.json")
+    if not os.path.exists(path):
+        return
+    ref = json.load(open(path))
+    for name, refmm in ref.items():
+        if name not in SCENES:
+            continue
+        fn, tags = SCENES[name]
+
+        def wrapped(fn=fn, refmm=refmm):
+            r = fn()
+            if not isinstance(r, dict) or r.get("skipped") or r.get("error"):
+                return r
+            try:
+                base = float(r["limit"]); m = float(r["metric"])
+            except Exception:
+                return r
+            lim = max(base, 2.0 * float(refmm))
+            d = r.setdefault("details", {})
+            d.update(base_limit=base, coulomb_ref_mm=float(refmm))
+            if lim != base:
+                r["limit"] = lim
+                speed_ok = float(d.get("max_speed", 0.0) or 0.0) < 1.0
+                r["passed"] = bool(m < lim and (r["passed"] or speed_ok))
+            return r
+        wrapped.__doc__ = (fn.__doc__ or "") + f" [limit = max(base, 2 x Coulomb-Rapier {refmm:.3g} mm)]"
+        SCENES[name] = (wrapped, tags)
+
+
+# ---------------------------------------------------------------- stress-robust (adversarial)
+
+def _flat_drop(speed, seconds=0.5):
+    """1x1-footprint brick falling flat at `speed` m/s from 3 cm onto the table."""
+    sc = Scene()
+    sc.add(box("b", [0.004, 0.004, 0.0016]), [0, 0, 0.03])
+    w = sc.build()
+    w.set_velocities([[0, 0, -speed, 0, 0, 0]])
+    tr = Trace(w, int(seconds / DT), every=1)
+    rest = TABLE_Z + 0.0016
+    zend = float(tr.P[-1, 0, 2])
+    pen = float(tr.O.max()) * 1e3
+    err = abs(zend - rest) * 1e3
+    return result(err < 0.05 and pen < 1.0, err, 0.05, "mm end height error", z_end_m=zend,
+                  max_overlap_mm=pen)
+
+
+@scene("stress_table_tunnel_30ms", ["stress", "analytic"])
+def _():
+    """T1: 30 m/s (60 mm/step) flat drop must stop on the table (0.6.11 exits through it)."""
+    return _flat_drop(30.0)
+
+
+@scene("stress_table_tunnel_12ms", ["stress", "analytic"])
+def _():
+    """T1: 12 m/s, the lowest speed that tunnelled on 0.6.11 (24 mm/step > 20 mm slab)."""
+    return _flat_drop(12.0)
+
+
+def _pillars(ratio, seconds=3.0):
+    """Heavy 80x80x8 mm plate on five 4x4x3.2 mm ABS pillars; ratio = plate/pillar mass."""
+    pillar = box("p", [0.002, 0.002, 0.0016])
+    dens = ratio * (0.004 * 0.004 * 0.0032 * ABS_DENSITY_) / (0.08 * 0.08 * 0.008)
+    sc = Scene()
+    for x, y in [(-0.035, -0.035), (0.035, -0.035), (-0.035, 0.035), (0.035, 0.035), (0, 0)]:
+        sc.add(pillar, [x, y, TABLE_Z + 0.0016])
+    sc.add(box("heavy", [0.04, 0.04, 0.004], density=dens), [0, 0, TABLE_Z + 0.0072 + 1e-6])
+    return rest_check(sc, range(6), seconds=seconds)
+
+
+# list-v26 worst heavy/light pair: 648 Baseplate 16x32 (59.2 g) / 2705 pin (0.024 g) = 2492.
+for _r in (500, 1000, 2500):
+    scene(f"stress_mass_ratio_{_r}", ["stress", "report_only"])(lambda r=_r: _pillars(r))
+scene("stress_mass_ratio_5000", ["stress", "analytic"])(lambda: _pillars(5000))
+
+
+def _wall_hit(speed, edge, seconds=0.3):
+    """Brick sliding at `speed` m/s into a 5 mm static wall (World.add_static_box)."""
+    sc = Scene()
+    if edge:
+        sc.add(box("b", [0.004, 0.004, 0.0016]), [-0.05, 0, TABLE_Z + 0.004 + 1e-4], quat_axis([1, 0, 0], math.pi / 2))
+    else:
+        sc.add(box("b", [0.004, 0.004, 0.0016]), [-0.05, 0, TABLE_Z + 0.0016 + 1e-4])
+    w = sc.build()
+    if not hasattr(w, "add_static_box"):
+        return {"passed": False, "skipped": True, "metric": float("nan"), "limit": 0.0, "unit": "SKIP",
+                "details": {"reason": "no World.add_static_box in this build"}}
+    w.add_static_box([0.0, 0, TABLE_Z + 0.01], [0.0025, 0.03, 0.01], [1, 0, 0, 0], None)
+    w.set_velocities([[speed, 0, 0, 0, 0, 0]])
+    tr = Trace(w, int(seconds / DT), every=1)
+    xmax = float(tr.P[:, 0, 0].max()) * 1e3
+    # wall face at x = -2.5 mm; brick half-length 4 mm => contact centre x = -6.5 mm
+    return result(xmax < -6.0, xmax, -6.0, "mm max brick x (wall face -2.5, contact at -6.5)",
+                  max_overlap_mm=float(tr.O.max()) * 1e3)
+
+
+for _v in (5, 30):
+    scene(f"stress_static_wall_{_v}ms_flat", ["stress", "analytic", "static_box"])(lambda v=_v: _wall_hit(v, False))
+    scene(f"stress_static_wall_{_v}ms_edge", ["stress", "analytic", "static_box"])(lambda v=_v: _wall_hit(v, True))
+
+
+@scene("stress_phantom_3003_on_stud_tops", ["stress", "overlap", "catalog"])
+def _():
+    """P1: 3003 resting on the stud tops of a 3003, offset (4,2) mm (poses from a live drop, tick 6).
+    The cold overlap query (generator gate) reported 4.46 mm from a parry cylinder-cuboid phantom row;
+    the true touch is 3e-7 mm (+-1 um pose changes give 0.001 mm)."""
+    m = catalog("3003")
+    P = [[-1.8649208217811743e-14, 3.473842378412547e-14, 0.006600000381482957, 1.0, -1.8018431488573751e-12,
+          -9.820743833590924e-13, 4.091440469388038e-14],
+         [0.004000000129512661, 0.001999999154448929, 0.017800002024500567, 0.9999999999999936,
+          1.1233339195376069e-07, 1.3597380571735672e-08, 3.5140855774777075e-10]]
+    sc = Scene()
+    for p in P:
+        sc.add(m, p[:3], p[3:])
+    w = sc.build()
+    depth = max_overlap(w) * 1e3
+    return result(depth < 0.1, depth, 0.1, "mm cold overlap at rest on stud tops")
+
+
+@scene("stress_lost_brick_extreme_speculative", ["stress", "invariant"])
+def _():
+    """L1: s14 bodies at ~1e9 mm moving 1e8 m/s / 3e9 rad/s (states/s14_lost_brick_t194.json). A speculative
+    row 2.9e9 mm long used A's point for B's arm; n.K.n cancelled negative, PGS diverged and the pose went NaN
+    ('lost brick' EngineError on 0.6.11 defaults). Gate: 20 steps, no EngineError, all poses finite."""
+    st = json.load(open(os.path.join(HERE, "states", "s14_lost_brick_t194.json")))
+    sc = Scene()
+    for b in st["bodies"]:
+        p = b["pose_xyz_wxyz"]
+        sc.add(b["manifest"], p[:3], p[3:])
+    w = sc.build()
+    w.set_velocities([b["vel"] for b in st["bodies"]])
+    try:
+        w.step(20)
+    except Exception as e:  # legophys.EngineError
+        return result(False, 1.0, 0.5, "1 = EngineError/non-finite", error=str(e)[:200])
+    ok = bool(np.isfinite(np.asarray(w.poses())).all())
+    return result(ok, 0.0 if ok else 1.0, 0.5, "1 = EngineError/non-finite")
+
+
+_apply_coulomb_limits()

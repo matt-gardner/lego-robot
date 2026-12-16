@@ -10,6 +10,7 @@ use roxmltree::Node;
 type Pose = Isometry3<f64>;
 pub(crate) mod coupled;
 pub(crate) mod dynamics;
+pub(crate) mod kinematics;
 pub mod revolute;
 pub(super) mod dry_friction;
 use dynamics::Link;
@@ -37,6 +38,10 @@ pub struct Arm {
     pads: [(Pose, SharedShape); 2],
     kp: f64,
     kv: f64,
+    /// Passive joint damping (Nm s/rad), already included in `kv` (legacy
+    /// clamped explicit PD). Used separately only by LEGOPHYS_SERVO_IMPLICIT.
+    /// (Adds a field: snapshots of arm worlds from older builds no longer restore.)
+    damping: f64,
     torque: f64,
     armature: f64,
     frictionloss: f64,
@@ -85,10 +90,14 @@ impl Arm {
             }),
             kp: values::<1>(motor, "kp")[0],
             kv: values::<1>(motor, "kv")[0] + values::<1>(joint, "damping")[0],
+            damping: values::<1>(joint, "damping")[0],
             torque: values::<2>(motor, "forcerange")[1],
             armature: values::<1>(joint, "armature")[0],
             frictionloss,
         }
+    }
+    pub fn limits(&self) -> [[f64; 2]; 6] {
+        self.limits
     }
     pub fn frames(&self, q: [f64; 6]) -> [Pose; 6] {
         let mut p = Pose::identity();

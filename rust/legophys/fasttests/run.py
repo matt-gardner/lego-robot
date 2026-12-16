@@ -21,6 +21,9 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+# Default baseline: legophys 0.6.11 release (main 6509a42, tag legophys-v0.6.11).
+DEFAULT_BASELINE = ("/mnt/dockyard/lego-robot-data/outputs/legophys-0.6.11-release/wheels/"
+                    "legophys-0.6.11-cp312-cp312-manylinux_2_35_aarch64.whl")
 CACHE = os.path.expanduser(os.environ.get("FASTTESTS_CACHE", "~/.cache/ft"))
 DEPS = ["numpy>=1.26", "scipy>=1.11"]
 
@@ -68,6 +71,9 @@ def scene_names():
     return None
 
 
+LONG_SCENES = {"c80b4_s614_6565_creep"}  # ensemble gates: 6x the per-scene timeout
+
+
 def run_scene(eng, name, extra_env, timeout):
     env = dict(os.environ, FASTTESTS_EXPECT_NATIVE=eng["native_sha256"], PYTHONDONTWRITEBYTECODE="1", **extra_env)
     t0 = time.time()
@@ -87,9 +93,14 @@ def parse_env(items):
     return dict(i.split("=", 1) for i in items or [])
 
 
+def nongating(r):
+    a = (r or {}).get("authority", "")
+    return a.startswith("report-only") or a.startswith("Coulomb-PHYSICAL")
+
+
 def severity(r):
-    """0 for PASS/SKIP; log10(1 + metric/limit) for a FAIL (1 for 'must exceed' scenes); 10 for ERROR."""
-    if r is None or r.get("skipped") or r.get("passed"):
+    """0 for PASS/SKIP/REPORT; log10(1 + metric/limit) for a FAIL (1 for 'must exceed' scenes); 10 for ERROR."""
+    if r is None or r.get("skipped") or r.get("passed") or (nongating(r) and not r.get("error")):
         return 0.0
     if r.get("error"):
         return 10.0
@@ -109,6 +120,8 @@ def status(r):
         return "SKIP"
     if r.get("error"):
         return "ERROR"
+    if nongating(r):
+        return "REPORT"
     return "PASS" if r["passed"] else "FAIL"
 
 
@@ -121,11 +134,14 @@ def fmt(r):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--wheel", required=True)
-    ap.add_argument("--baseline")
+    ap.add_argument("--baseline", help="baseline wheel (default: the 0.6.11 release wheel)")
+    ap.add_argument("--no-baseline", action="store_true", help="run the candidate only")
     ap.add_argument("--env", action="append", help="K=V for the candidate (e.g. LEGOPHYS_SOLVER=soft)")
     ap.add_argument("--baseline-env", action="append")
     ap.add_argument("-j", type=int, default=8)
     ap.add_argument("--slow", action="store_true", help="also run 'slow' whole-pile scenes (~50 s each)")
+    ap.add_argument("--release", action="store_true",
+                    help="release-candidate tier: --slow plus 'release' scenes (n=20 ensembles); run only on release candidates")
     ap.add_argument("--oracle-cross", action="store_true",
                     help="run the Rapier oracle at the documented-usage cross-check config (lu 0.016, 300 Hz)")
     ap.add_argument("--only")
@@ -140,11 +156,14 @@ def main():
         os.environ["FASTTESTS_ORACLE_EXTRA"] = json.dumps({"length_unit": 0.016, "contact_hz": 300.0})
     ensure_oracle()
     engines = {"candidate": (venv_for(a.wheel), parse_env(a.env))}
+    if a.baseline is None and not a.no_baseline and os.path.exists(DEFAULT_BASELINE):
+        a.baseline = DEFAULT_BASELINE
     if a.baseline:
         engines["baseline"] = (venv_for(a.baseline), parse_env(a.baseline_env))
     names = json.loads(subprocess.run([engines["candidate"][0]["python"], "-c",
                                        "import scenes,json;print(json.dumps([n for n,(f,t) in scenes.SCENES.items() "
-                                       "if %r or 'slow' not in t]))" % bool(a.slow)],
+                                       "if (%r or 'slow' not in t) and (%r or 'release' not in t)]))"
+                                       % (bool(a.slow or a.release), bool(a.release))],
                                       cwd=HERE, capture_output=True, text=True, check=True).stdout)
     if a.only:
         keys = a.only.split(",")
@@ -160,7 +179,7 @@ def main():
     with cf.ThreadPoolExecutor(a.j) as ex:
         for label, (eng, env) in engines.items():
             for n in names:
-                jobs[(label, n)] = ex.submit(run_scene, eng, n, env, a.timeout)
+                jobs[(label, n)] = ex.submit(run_scene, eng, n, env, a.timeout * (6 if n in LONG_SCENES else 1))
         res = {k: f.result() for k, f in jobs.items()}
 
     rows = []
@@ -170,7 +189,7 @@ def main():
         change = ""
         if b is not None:
             sc, sb = status(c), status(b)
-            change = "" if (sc == sb or "SKIP" in (sc, sb)) else ("FIXED" if sc == "PASS" else ("REGRESSED" if sb == "PASS" else f"{sb}->{sc}"))
+            change = "" if (sc == sb or "SKIP" in (sc, sb) or "REPORT" in (sc, sb)) else ("FIXED" if sc == "PASS" else ("REGRESSED" if sb == "PASS" else f"{sb}->{sc}"))
         rows.append((n, c.get("authority", "?").split(" ")[0], status(c), fmt(c), c.get("limit", ""), c.get("unit", ""),
                      status(b), fmt(b), change, c.get("wall_s", 0)))
     lines = []
@@ -180,11 +199,11 @@ def main():
     for n, auth, sc, mc, lim, unit, sb, mb, ch, wall in rows:
         lines.append(f"{n:34s} {auth:14s} {sc:6s} {mc:>10s} {str(lim):>8s} {sb:6s} {mb:>10s} {ch:10s} {wall:5.1f}  {unit}")
     npass = sum(r[2] == "PASS" for r in rows)
-    nskip = sum(r[2] == "SKIP" for r in rows)
-    summary = f"candidate {npass}/{len(rows) - nskip} pass" + (f" ({nskip} SKIPPED, not physics results)" if nskip else "")
+    nskip = sum(r[2] in ("SKIP", "REPORT") for r in rows)
+    summary = f"candidate {npass}/{len(rows) - nskip} pass" + (f" ({nskip} SKIPPED/REPORT-only, not gating)" if nskip else "")
     summary += f" [severity {sum(severity(res[('candidate', n)]) for n in names):.1f}]"
     if a.baseline:
-        summary += f"; baseline {sum(r[6] == 'PASS' for r in rows)}/{len(rows)}"
+        summary += f"; baseline {sum(r[6] == 'PASS' for r in rows)}/{sum(r[6] not in ('SKIP', 'REPORT') for r in rows)}"
         summary += f" [severity {sum(severity(res.get(('baseline', n))) for n in names):.1f}]"
         summary += f"; regressed {sum(r[8] == 'REGRESSED' for r in rows)}, fixed {sum(r[8] == 'FIXED' for r in rows)}"
     summary += f"; wall {time.time() - t_start:.0f}s"

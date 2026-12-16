@@ -88,6 +88,38 @@ def load_state(path):
     return d
 
 
+def state_static_boxes(w):
+    """Portable record of a world's static boxes (A's static-box API, 2c0c7d4): [] on builds without it."""
+    f = getattr(w, "static_boxes", None)
+    if f is None:
+        return []
+    return [{"id": int(i), "center_m": list(map(float, c)), "half_m": list(map(float, h)),
+             "wxyz": list(map(float, q)), "friction": float(fr)} for i, c, h, q, fr in f()]
+
+
+def apply_static_boxes(w, state):
+    """Replay a state's static boxes into a freshly built world. Returns None if fine, else a SKIP reason
+    (state has statics but this build lacks add_static_box)."""
+    sb = state.get("static_boxes") or []
+    if not sb:
+        return None
+    if not hasattr(w, "add_static_box"):
+        return "state has %d static boxes; build lacks World.add_static_box" % len(sb)
+    for b in sb:
+        w.add_static_box(b["center_m"], b["half_m"], b["wxyz"], b["friction"])
+    return None
+
+
+def add_static_boxes_to_oracle_scene(sc, state):
+    """Append a state's static boxes to an lp_scene.Scene as box items for the Rapier oracle; returns their
+    indices (pass them in rapier_run(fixed=...))."""
+    from lp_scene import box
+    idx = []
+    for k, b in enumerate(state.get("static_boxes") or []):
+        idx.append(sc.add(box(f"static{k}", b["half_m"], friction=b["friction"]), b["center_m"], b["wxyz"]))
+    return tuple(idx)
+
+
 def body_radius(man):
     """Bounding-sphere radius of a manifest about the body origin."""
     r = 0.0

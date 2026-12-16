@@ -69,13 +69,23 @@ fn main() {
     );
     let mut handles = vec![];
     let mut spawns: Vec<usize> = vec![];
+    let mut kins: Vec<Option<Vec<Isometry<Real>>>> = vec![];
     let mut clipped = 0usize;
     for b in s["bodies"].as_array().unwrap() {
         let m = &b["manifest"];
         let fixed = b["fixed"].as_bool().unwrap_or(false);
+        // Optional kinematic path: one [x,y,z,qw,qx,qy,qz] target pose per tick (pose after tick k = path[k-1],
+        // clamped to the last entry). Used for jaw-on-brick scenes without the arm articulation.
+        let kin: Option<Vec<Isometry<Real>>> = b["kinematic_path"].as_array().map(|a| a.iter().map(|p| {
+            Isometry::from_parts(Translation::new(p[0].as_f64().unwrap(), p[1].as_f64().unwrap(), p[2].as_f64().unwrap()),
+                                 quat(&Value::Array(p.as_array().unwrap()[3..7].to_vec())))
+        }).collect());
+        let fixed = fixed && kin.is_none();
         let inertial = &m["inertial"];
         let pose = Isometry::from_parts(Translation::from(v3(&b["xyz"])), quat(&b["wxyz"]));
-        let builder = if fixed { RigidBodyBuilder::fixed() } else { RigidBodyBuilder::dynamic() };
+        let builder = if fixed { RigidBodyBuilder::fixed() }
+            else if kin.is_some() { RigidBodyBuilder::kinematic_position_based() }
+            else { RigidBodyBuilder::dynamic() };
         let spawn_tick = b["spawn_tick"].as_u64().unwrap_or(0) as usize;
         let mut builder = builder.position(pose).can_sleep(false).enabled(spawn_tick == 0);
         if !b["linvel"].is_null() {
@@ -84,7 +94,7 @@ fn main() {
         if !b["angvel"].is_null() {
             builder = builder.angvel(v3(&b["angvel"]));
         }
-        if !fixed {
+        if !fixed && kin.is_none() {
             builder = builder.additional_mass_properties(MassProperties::with_principal_inertia_frame(
                 Point::from(v3(&inertial["center_of_mass_m"])),
                 inertial["mass_kg"].as_f64().unwrap(),
@@ -102,6 +112,9 @@ fn main() {
                     let e = v3(&sh["half_extents_m"]);
                     ColliderBuilder::cuboid(e.x, e.y, e.z)
                 }
+                "sphere" => ColliderBuilder::ball(sh["radius_m"].as_f64().unwrap()),
+                // capsule: axis local z (MJCF convention), radius_m + half_length_m
+                "capsule" => ColliderBuilder::capsule_z(sh["half_length_m"].as_f64().unwrap(), sh["radius_m"].as_f64().unwrap()),
                 "trimesh" => {
                     let pts: Vec<Point<Real>> = sh["vertices_m"].as_array().unwrap().iter().map(|p| Point::from(v3(p))).collect();
                     let idx: Vec<[u32; 3]> = sh["indices"].as_array().unwrap().iter()
@@ -141,6 +154,7 @@ fn main() {
         }
         handles.push(h);
         spawns.push(spawn_tick);
+        kins.push(kin);
     }
     let gravity = Vector::new(0.0, 0.0, -9.81);
     let mut pipeline = PhysicsPipeline::new();
@@ -173,6 +187,13 @@ fn main() {
                 bodies[handles[i]].set_enabled(true);
             }
         }
+        for (i, kp) in kins.iter().enumerate() {
+            if let Some(path) = kp {
+                if !path.is_empty() {
+                    bodies[handles[i]].set_next_kinematic_position(path[(k - 1).min(path.len() - 1)]);
+                }
+            }
+        }
         pipeline.step(&gravity, &params, &mut islands, &mut broad, &mut narrow, &mut bodies, &mut colliders,
                       &mut ij, &mut mj, &mut ccd, &(), &());
         if k % every == 0 || k == steps {
@@ -184,11 +205,20 @@ fn main() {
             if k <= s["dump_ticks"].as_u64().unwrap_or(10) as usize {
                 let h = handles[bi as usize];
                 let mut rows = vec![];
+                let leaf_of = |c: ColliderHandle| -> (i64, i64, String) {
+                    let co = &colliders[c];
+                    let b = co.parent();
+                    let bi_ = b.map(|p| handles.iter().position(|x| *x == p).map(|i| i as i64).unwrap_or(-1)).unwrap_or(-2);
+                    let li = b.map(|p| bodies[p].colliders().iter().position(|x| *x == c).map(|i| i as i64).unwrap_or(-1)).unwrap_or(-1);
+                    (bi_, li, format!("{:?}", co.shape().shape_type()))
+                };
                 for &ch in bodies[h].colliders() {
                     for pair in narrow.contact_pairs_with(ch) {
                         let other = if pair.collider1 == ch { pair.collider2 } else { pair.collider1 };
                         let ob = colliders[other].parent().map(|p| handles.iter().position(|x| *x == p).map(|i| i as i64).unwrap_or(-1)).unwrap_or(-2);
                         let flip = pair.collider1 != ch;
+                        let (_, l1, s1) = leaf_of(pair.collider1);
+                        let (_, l2, s2) = leaf_of(pair.collider2);
                         for m in &pair.manifolds {
                             let n = m.data.normal;
                             let ns = m.data.solver_contacts.len();
@@ -197,6 +227,8 @@ fn main() {
                                 let w = pos1 * p.local_p1;
                                 rows.push(serde_json::json!({"other": ob, "flip": flip, "normal": [n.x, n.y, n.z], "point": [w.x, w.y, w.z],
                                     "dist": p.dist, "i": pi, "n_solver": ns, "n_points": m.points.len(),
+                                    "leaf1": l1, "shape1": s1, "leaf2": l2, "shape2": s2,
+                                    "fid1": format!("{:?}", p.fid1), "fid2": format!("{:?}", p.fid2),
                                     "impulse": p.data.impulse, "tangent_impulse": [p.data.tangent_impulse.x, p.data.tangent_impulse.y]}));
                             }
                         }

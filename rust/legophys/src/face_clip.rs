@@ -195,19 +195,19 @@ pub(crate) fn refine(
         let (parallel, edge_ref) = if seg1 && seg2 {
             continue;
         } else if seg2 {
-            if !(big1 && fn1.dot(&n1) >= 0.9994) || std::env::var_os("LEGOPHYS_NO_EDGE_FACE_CLIP").is_some() {
+            if !(big1 && fn1.dot(&n1) >= 0.9994) || crate::env_flag!("LEGOPHYS_NO_EDGE_FACE_CLIP") {
                 continue;
             }
             (false, Some(true))
         } else if seg1 {
-            if !(big2 && fn2.dot(&-n1) >= 0.9994) || std::env::var_os("LEGOPHYS_NO_EDGE_FACE_CLIP").is_some() {
+            if !(big2 && fn2.dot(&-n1) >= 0.9994) || crate::env_flag!("LEGOPHYS_NO_EDGE_FACE_CLIP") {
                 continue;
             }
             (false, Some(false))
         } else {
             (parallel, None)
         };
-        let edge_ref = if edge_ref.is_some() || parallel || std::env::var_os("LEGOPHYS_NO_EDGE_FACE_CLIP").is_some() {
+        let edge_ref = if edge_ref.is_some() || parallel || crate::env_flag!("LEGOPHYS_NO_EDGE_FACE_CLIP") {
             edge_ref
         } else if big1 && fn1.dot(&n1) >= 0.9994 {
             Some(true)
@@ -271,7 +271,7 @@ pub(crate) fn refine(
             });
         }
         let n = if ref1 { rn } else { -rn };
-        if std::env::var_os("LEGOPHYS_DIAG_FACE_CLIP_LOG").is_some() {
+        if crate::env_flag!("LEGOPHYS_DIAG_FACE_CLIP_LOG") {
             eprintln!(
                 "FACE_CLIP sub ({}, {}) ref1 {} parry {} pts min dist {:.4} -> {} pts min dist {:.4}; n1 {:?} -> {:?}",
                 m.subshape1, m.subshape2, ref1, m.points.len(),

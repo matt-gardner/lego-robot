@@ -18,6 +18,24 @@ pub mod tube;
 use rapier3d::na::{Matrix3, Vector3};
 type V = Vector3<f64>;
 type M = Matrix3<f64>;
+
+/// Diagnostic env switches read once per process (hot-path `env::var_os`
+/// takes the environment lock on every call). Same semantics for switches
+/// set before the process starts, which is how every caller uses them.
+macro_rules! env_flag {
+    ($name:literal) => {{
+        // Unit tests toggle some switches at runtime (face_clip, tube): read live there.
+        #[cfg(test)]
+        let v = std::env::var_os($name).is_some();
+        #[cfg(not(test))]
+        let v = {
+            static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            *S.get_or_init(|| std::env::var_os($name).is_some())
+        };
+        v
+    }};
+}
+pub(crate) use env_flag;
 #[cfg(all(test, feature="python"))]
 use crate::pile::python::target52::stage_accounting as stage;
 
@@ -86,6 +104,7 @@ fn deepest_contact_with_annuli(
             &mut None,
         )
         .unwrap();
+    tube::repair_invalid(first, second, &relative.cast(), &mut manifolds);
     tube::COLD_QUERY.with(|f| f.set(true));
     tube::refine(
         first,
@@ -515,6 +534,15 @@ pub(crate) fn pgs_inner() -> usize {
     *S.get_or_init(|| std::env::var("LEGOPHYS_PGS_INNER").ok().and_then(|s| s.parse().ok()).filter(|&m: &usize| m >= 1).unwrap_or(1))
 }
 
+fn bits_eq(x: &V, y: &V) -> bool {
+    x.x.to_bits() == y.x.to_bits() && x.y.to_bits() == y.y.to_bits() && x.z.to_bits() == y.z.to_bits()
+}
+thread_local! {
+    /// LEGOPHYS_NO_ROW_SKIP=1 restores the full sweep (A/B identity checks).
+    static SKIP_DISABLED: std::cell::Cell<bool> =
+        std::cell::Cell::new(std::env::var("LEGOPHYS_NO_ROW_SKIP").is_ok_and(|v| v == "1"));
+}
+
 fn solve_with(
     b: &mut [Body],
     contacts: &mut [Contact],
@@ -532,83 +560,95 @@ fn solve_with(
         let k = b[a].response(r) + b[d].response(s);
         let n = c.normal;
         let kn = n.dot(&(k * n));
+        // L2: n.K.n with K = 1/m - [r]x I^-1 [r]x cancels catastrophically for
+        // huge arms (s14 t194: 1e9 mm arm, kn = -3.8 -> PGS diverged to
+        // 1e296 -> NaN "lost brick"). A non-positive or non-finite kn is
+        // impossible for a valid row; only then use the cancellation-free
+        // sum form 1/ma + 1/mb + (ra x n).Ia^-1(ra x n) + (rb x n).Ib^-1(rb x n).
+        let kn = if kn > 0. && kn.is_finite() {
+            kn
+        } else {
+            let (ca, cb) = (r.cross(&n), s.cross(&n));
+            b[a].inverse_mass + b[d].inverse_mass + ca.dot(&(b[a].inverse_inertia * ca)) + cb.dot(&(b[d].inverse_inertia * cb))
+        };
         // Exact tangent-plane effective mass (Rapier: two 1D friction rows
         // with their own effective masses, jointly clamped to the cone).
         let t1 = if n.x.abs() < 0.9 { n.cross(&V::x()) } else { n.cross(&V::y()) }.normalize();
         let t2 = n.cross(&t1);
         let (k11, k12, k22) = (t1.dot(&(k * t1)), t1.dot(&(k * t2)), t2.dot(&(k * t2)));
+        let robust = |t: V, v: f64| if v > 0. && v.is_finite() { v } else {
+            let (ca, cb) = (r.cross(&t), s.cross(&t));
+            b[a].inverse_mass + b[d].inverse_mass + ca.dot(&(b[a].inverse_inertia * ca)) + cb.dot(&(b[d].inverse_inertia * cb))
+        };
+        let (k11, k22) = (robust(t1, k11), robust(t2, k22));
         let det = k11 * k22 - k12 * k12;
         // Per-row tangent effective masses k11 = t1.K.t1, k22 = t2.K.t2.
         let inv = [k11, 0., k22];
         let _ = (k12, det);
-        factors.push((k, 1. / kn, (t1, t2, inv)));
+        factors.push((k, 1. / kn, (t1, t2, inv), k * n));
         if warm_start {
             c.apply(b, c.impulse);
         }
     }
     let mut residual = f64::INFINITY;
-    let (sor, sym) = pgs_variant();
-    let cfm = pgs_cfm();
     let count = contacts.len();
-    let inner = pgs_inner();
-    // DIAG LEGOPHYS_PGS_INNER=m: each outer sweep visits every pair block
-    // (consecutive rows of one body pair) m times in a row; outer sweeps are
-    // ceil(limit / m), so the row-update budget is unchanged.
-    let schedule: Vec<usize> = if inner > 1 {
-        let mut s = Vec::with_capacity(count * inner);
-        let mut i = 0;
-        while i < count {
-            let mut j = i + 1;
-            while j < count && contacts[j].pair == contacts[i].pair {
-                j += 1;
-            }
-            for _ in 0..inner {
-                s.extend(i..j);
-            }
-            i = j;
-        }
-        s
-    } else {
-        (0..count).collect()
-    };
-    let outer = if inner > 1 { limit.div_ceil(inner) } else { limit };
-    let tbias: Vec<V> = TBIAS.with(|t| std::mem::take(&mut *t.borrow_mut()));
-    let tbias = if tbias.len() == count { tbias } else { Vec::new() };
-    let cfm_rows: Vec<bool> = CFM_ROWS.with(|t| std::mem::take(&mut *t.borrow_mut()));
+    let outer = limit;
     let block_rows: Vec<bool> = BLOCK_ROWS.with(|t| std::mem::take(&mut *t.borrow_mut()));
     let block_rows = if block_rows.len() == count { block_rows } else { Vec::new() };
     let heavy_bodies: Vec<bool> = BLOCK_HEAVY.with(|t| std::mem::take(&mut *t.borrow_mut()));
-    let cfm_rows = if cfm_rows.len() == count { cfm_rows } else { Vec::new() };
-    // Squeeze-only CFM: with LEGOPHYS_CFM_SQUEEZE but no flagged rows, no CFM.
-    let cfm = if squeeze_cfm() && !cfm_rows.iter().any(|&f| f) { 1. } else { cfm };
     let mut bcache = BlockCache::new();
-    for sweep in 0..outer {
+    let mut sweeps_run = 0usize;
+    let prof = narrow_profile::enabled();
+    let mut worst = (-1f64, [0usize, 0usize]);
+    // Exact skip of no-op rows: a row whose last update was exactly zero and
+    // whose two bodies are bitwise unchanged since then would compute the
+    // same zero update again (the row update is a pure function of its two
+    // bodies' velocity/spin and its own impulse), so it is skipped.
+    let skip_rows = !SKIP_DISABLED.with(|d| d.get());
+    let mut version = vec![0u32; if skip_rows { b.len() } else { 0 }];
+    let mut seen: Vec<(bool, u32, u32)> = vec![(false, 0, 0); if skip_rows { contacts.len() } else { 0 }];
+    let mut before: Vec<(V, V)> = Vec::new();
+    // A body with zero inverse mass/inertia and +0 velocity/spin is an exact
+    // fixed point of apply(): +0 + (x * 0) = +0 for every finite x (including
+    // -0 products), so its apply is skipped.
+    let fixed: Vec<bool> = b.iter().map(|x| {
+        x.inverse_mass.to_bits() == 0 && x.inverse_inertia.iter().all(|e| e.to_bits() == 0)
+            && x.velocity.iter().chain(x.spin.iter()).all(|e| e.to_bits() == 0)
+    }).collect();
+    for sweep in 0..limit {
+        sweeps_run += 1;
         #[cfg(all(test, feature="python"))]
         stage::record(stage::Event::SweepBegin,||());
+        if skip_rows {
+            before.clear();
+            before.extend(b.iter().map(|x| (x.velocity, x.spin)));
+        }
         residual = extra(b);
-        let total = schedule.len();
-        for idx in 0..total {
-            // DIAG LEGOPHYS_PGS_SYM: alternate forward/backward sweeps
-            // (symmetric Gauss-Seidel). Default: forward only.
-            let i = if sym && sweep % 2 == 1 { schedule[total - 1 - idx] } else { schedule[idx] };
-            let c = &mut contacts[i];
-            let (k, m, t) = &factors[i];
+        if skip_rows {
+            for (i, (x, (v0, s0))) in b.iter().zip(&before).enumerate() {
+                if !bits_eq(&x.velocity, v0) || !bits_eq(&x.spin, s0) {
+                    version[i] = version[i].wrapping_add(1);
+                }
+            }
+        }
+        for (ci, (c, (k, m, t, kn_vec))) in contacts.iter_mut().zip(&factors).enumerate() {
             let [a, d] = c.pair;
+            if skip_rows {
+                let (z, va, vd) = seen[ci];
+                if z && version[a] == va && version[d] == vd {
+                    if prof {
+                        narrow_profile::zero_delta(true);
+                    }
+                    continue;
+                }
+            }
             let [r, s] = c.arms;
             let n = c.normal;
             let v = b[d].speed(s) - b[a].speed(r);
             let old = n.dot(&c.impulse);
-            let raw = old - (n.dot(&v) + c.bias) * m;
-            // DIAG LEGOPHYS_PGS_SOR=w: over-relaxed normal update (w = 1 is
-            // plain PGS, bit-identical).
-            let load = if sor == 1. { raw.max(0.) } else { (old + sor * (raw - old)).max(0.) };
-            // DIAG LEGOPHYS_CFM=f: Rapier soft-contact regularisation of the
-            // normal row, new = f * (old - m dvel) (f = 1 / (1 + cfm_coeff)).
-            let load = if cfm < 1. && (cfm_rows.is_empty() || cfm_rows[i]) { (cfm * raw).max(0.) } else { load };
-            let slip = v + k * n * (load - old);
-            // Rapier tangent rhs: target tangential velocity cancels the
-            // witness points' tangential drift this step.
-            let slip = if tbias.is_empty() { slip } else { slip + tbias[i] };
+            let load = (old - (n.dot(&v) + c.bias) * m).max(0.);
+            // (k * n) is constant per row: precomputed, bit-identical to k * n * x.
+            let slip = v + kn_vec * (load - old);
             let (t1, t2, inv) = t;
             // Rapier-style: two 1D tangent rows solved sequentially with their
             // own effective masses (velocity refreshed between them), then the
@@ -627,9 +667,44 @@ fn solve_with(
                     tangent
                 };
             let delta = next - c.impulse;
-            c.apply(b, delta);
+            let zero = skip_rows && delta == V::zeros() && bits_eq(&next, &c.impulse);
+            let pre = if zero { Some([b[a].velocity, b[a].spin, b[d].velocity, b[d].spin]) } else { None };
+            // A ±0 update leaves every nonzero velocity/spin component unchanged
+            // (x + ±0 = x for x != 0; r x ±0 and I·(±0) are ±0), so apply() is an
+            // exact no-op on a body with no zero component: skip it.
+            let zero_delta = delta == V::zeros();
+            let nz = |x: &Body| x.velocity.iter().chain(x.spin.iter()).all(|e| *e != 0.);
+            if !fixed[a] && !(zero_delta && nz(&b[a])) {
+                b[a].apply(c.arms[0], -delta);
+            }
+            if !fixed[d] && !(zero_delta && nz(&b[d])) {
+                b[d].apply(c.arms[1], delta);
+            }
             c.impulse = next;
             residual = residual.max(delta.norm_squared());
+            if skip_rows {
+                // A zero update can still flip a signed zero (-0 + 0 = +0): count
+                // any bit change as a body change so skipping stays bit-exact.
+                let changed_a = pre.map_or(true, |p| !bits_eq(&p[0], &b[a].velocity) || !bits_eq(&p[1], &b[a].spin));
+                let changed_d = pre.map_or(true, |p| !bits_eq(&p[2], &b[d].velocity) || !bits_eq(&p[3], &b[d].spin));
+                if changed_a {
+                    version[a] = version[a].wrapping_add(1);
+                }
+                if changed_d {
+                    version[d] = version[d].wrapping_add(1);
+                }
+                seen[ci] = (zero && !changed_a && !changed_d, version[a], version[d]);
+            }
+            if prof && delta.norm_squared() > worst.0 {
+                worst = (delta.norm_squared(), c.pair);
+            }
+            if prof {
+                narrow_profile::zero_delta(delta == V::zeros());
+            }
+        }
+        if prof {
+            narrow_profile::curve(sweeps_run - 1, residual, worst.1);
+            worst = (-1., [0, 0]);
         }
         #[cfg(all(test, feature="python"))]
         stage::record(stage::Event::SweepEnd{max_update_squared:residual},||());
@@ -670,6 +745,7 @@ fn solve_with(
         }
     }
     let returned_update_norm=residual.sqrt();
+    narrow_profile::sweeps(sweeps_run);
     #[cfg(all(test, feature="python"))]
     stage::record(stage::Event::SolveEnd{returned_update_norm},||(&*b,stage::ContactView(contacts)));
     returned_update_norm

@@ -17,7 +17,7 @@ import os
 
 import numpy as np
 
-TOL = 5e-6
+TOL = float(os.environ.get("FASTTESTS_GEOM_TOL", "5e-6"))  # /4 -> ~2x segments, /16 -> ~4x
 
 
 def _quat_rot(q):
@@ -71,7 +71,7 @@ def convert(shapes):
     for s in shapes:
         k = s["kind"]
         clips = s.get("end_clip_planes") or []
-        if k in ("box", "convex_hull") or (k == "cylinder" and not clips):
+        if k in ("box", "convex_hull", "sphere", "capsule") or (k == "cylinder" and not clips):
             out.append(s)
             continue
         R = _quat_rot(s["pose"]["quat"])

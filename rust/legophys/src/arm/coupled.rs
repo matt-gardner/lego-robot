@@ -122,6 +122,32 @@ pub(crate) struct Robot {
 thread_local! { static REFERENCE_EXPECTED_TORQUE: std::cell::RefCell<Option<Q>> = const { std::cell::RefCell::new(None) }; }
 
 pub(crate) const BRICK_KG: f64 = 0.00267006731413;
+fn servo_implicit() -> bool {
+    // 0.6.12: MuJoCo position-actuator semantics are the default. The old
+    // explicit servo path: LEGOPHYS_SERVO_EXPLICIT=1 (or LEGOPHYS_SERVO_IMPLICIT=0).
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| {
+        std::env::var("LEGOPHYS_SERVO_IMPLICIT").ok().as_deref() != Some("0")
+            && std::env::var("LEGOPHYS_SERVO_EXPLICIT").ok().as_deref() != Some("1")
+    })
+}
+/// Off-switch for the unified arm band law: restores the 5 um speculative cut.
+pub(crate) fn unified_part() -> u32 {
+    // DIAG LEGOPHYS_DIAG_UNIFIED_PART bitmask (restore one old ingredient each):
+    // 1 zero warm on rows > 5 um, 2 no friction > 5 um, 4 no torsion > 5 um,
+    // 8 zero approach for 0 < gap <= 5 um.
+    static S: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_DIAG_UNIFIED_PART").ok().and_then(|s| s.parse().ok()).unwrap_or(0))
+}
+pub(crate) fn arm_speculative_cliff() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_ARM_SPECULATIVE_CLIFF").ok().as_deref() == Some("1"))
+}
+/// Row is in contact for the solver's pairing heuristics (squeeze, normal block):
+/// unified law -> within the 5 um band by gap; old law -> zero approach speed.
+fn touching(r: &Row, legacy: bool) -> bool {
+    if legacy || arm_speculative_cliff() { r.approach_speed == 0. } else { r.gap <= 0.005 }
+}
 const HALF_PI: f64 = std::f64::consts::FRAC_PI_2;
 const GRIP_HEIGHT: f64 = 96.;
 #[cfg(all(test, feature="python"))]
@@ -244,10 +270,17 @@ impl Robot {
         robot
     }
     pub fn frames(&self) -> [Pose; 6] {
-        self.model.frames(self.q.into()).map(|mut p| {
+        self.frames_at(self.q.into())
+    }
+    /// Link frames (mm) at an arbitrary joint vector; pure, no state change.
+    pub fn frames_at(&self, q: [f64; 6]) -> [Pose; 6] {
+        self.model.frames(q).map(|mut p| {
             p.translation.vector += self.base;
             p
         })
+    }
+    pub fn limits(&self) -> [[f64; 2]; 6] {
+        self.model.limits()
     }
     #[cfg(feature = "python")]
     pub fn settlement_radii(&self) -> [f64; 6] {
@@ -671,9 +704,18 @@ impl Robot {
                 goal[5] = 0.09 - 0.094 * smooth((t - 1.25) / 0.55);
             }
         }
+        let dyn_span = crate::narrow_profile::Span::new(crate::narrow_profile::ARM_PREP_DYNAMICS);
         let mut frames = self.model.frames(self.q.into());
-        let (mass, bias) = self.model.dynamics(&frames, self.dq);
-        let inv = mass.try_inverse().unwrap();
+        let frames_mass = self.model.dynamics(&frames, self.dq);
+        let (mut mass, bias) = frames_mass;
+        let implicit = servo_implicit();
+        // LEGOPHYS_SERVO_IMPLICIT=1 (experiment, changes arm numerics): MuJoCo
+        // position-actuator semantics. The forcerange clamp applies to the
+        // actuator force kp*e - kv_act*dq only; passive joint damping is NOT
+        // clamped; damping (always) and kv_act (while unsaturated) are
+        // integrated implicitly (implicitfast): M' = M + dt*diag(D_eff).
+        let kv_act = if implicit { self.model.kv - self.model.damping } else { self.model.kv };
+        let mut saturated = [false; 6];
         let motor = Q::from_fn(|i, _| {
             let [lo, hi] = self.model.limits[i];
             let control = (goal[i]
@@ -683,9 +725,21 @@ impl Robot {
                     bias[i] / self.model.kp
                 })
             .clamp(lo, hi);
-            (self.model.kp * (control - self.q[i]) - self.model.kv * self.dq[i])
-                .clamp(-self.model.torque, self.model.torque)
+            let raw = self.model.kp * (control - self.q[i]) - kv_act * self.dq[i];
+            let clamped = raw.clamp(-self.model.torque, self.model.torque);
+            saturated[i] = clamped != raw;
+            if implicit {
+                clamped - self.model.damping * self.dq[i]
+            } else {
+                clamped
+            }
         });
+        if implicit {
+            for i in 0..6 {
+                mass[(i, i)] += dt * (self.model.damping + if saturated[i] { 0. } else { kv_act });
+            }
+        }
+        let inv = mass.try_inverse().unwrap();
         #[cfg(test)]
         REFERENCE_EXPECTED_TORQUE.with(|slot| { if let Some(expected)=slot.borrow_mut().take() {
             assert!(self.external.is_some(), "reference requires external mode: no bias feedforward");
@@ -702,13 +756,16 @@ impl Robot {
         self.passive_stage(stage::Event::BeforeActuation,Some(poses),bodies,&(t,dt,&goal,&mass,&bias,&motor));
         // Joint dry friction is passive, outside motor saturation. This stage
         // is qualified only without simultaneous contact/limit constraints.
+        let kick_span = crate::narrow_profile::Span::new(crate::narrow_profile::ARM_PREP_KICK);
         super::dry_friction::kick(&mut self.dq, inv, motor, bias, dt, [self.model.frictionloss;6])
             .expect("invalid coupled joint dry-friction step");
+        drop(kick_span);
         #[cfg(all(test, feature="python"))]
         self.passive_stage(stage::Event::AfterActuation,Some(poses),bodies,&(t,dt,&goal,&mass,&bias,&motor));
         for f in &mut frames {
             f.translation.vector += self.base;
         }
+        drop(dyn_span);
         let relative = frames[4].inv_mul(&poses[self.target]);
         if self.external.is_none() && t >= 1.9 {
             let held = self.hold.get_or_insert(relative);
@@ -719,6 +776,7 @@ impl Robot {
         self.contacts.clear();
         self.rows.clear();
         let margin = if self.legacy { 0.01 } else { 0.6 };
+        let bounds_span = crate::narrow_profile::Span::new(crate::narrow_profile::ARM_PREP_BOUNDS);
         let bounds: Vec<_> = poses
             .iter()
             .enumerate()
@@ -731,6 +789,7 @@ impl Robot {
             .collect();
         self.cache
             .retain(|&(i, b), _| links[i].intersects(&bounds[b]));
+        drop(bounds_span);
         for (i, f) in frames.iter().enumerate() {
             for (b, p) in poses.iter().enumerate() {
                 if !links[i].intersects(&bounds[b]) {
@@ -739,6 +798,7 @@ impl Robot {
                 let pair = self.cache.entry((i, b)).or_default();
                 pair.start = f.inv_mul(p);
                 pair.gap = f64::from(margin);
+                let manifold_span = crate::narrow_profile::Span::new(crate::narrow_profile::ARM_PREP_MANIFOLDS);
                 DefaultQueryDispatcher
                     .contact_manifolds(
                         &f.inv_mul(p).cast(),
@@ -757,6 +817,7 @@ impl Robot {
                         &mut pair.manifolds,
                         &mut pair.workspace,
                     );
+                    crate::tube::repair_invalid(&self.shapes[i], geometry.shape(b), &pair.start.cast(), &mut pair.manifolds);
                 }
                 crate::tube::refine(
                     &self.shapes[i],
@@ -767,8 +828,21 @@ impl Robot {
                     margin,
                     &mut pair.manifolds,
                 );
+                drop(manifold_span);
                 for (mi, m) in pair.manifolds.iter_mut().enumerate() {
                     let local = m.subshape_pos1.unwrap_or_default();
+                    if i >= 4 && crate::env_flag!("LEGOPHYS_DIAG_ARM_MANIFOLD_LOG") && !m.points.is_empty() {
+                        let kind = |s: &dyn rapier3d::parry::shape::Shape, k: u32| {
+                            let l = s.as_compound().map(|c| c.shapes()[k as usize].1.as_ref()).unwrap_or(s);
+                            format!("{:?}", l.shape_type())
+                        };
+                        eprintln!(
+                            "ARM_MANIFOLD t {:.4} link {} sub {} {} vs body {} sub {} {} n1 {:?} pts {:?}",
+                            t, i, m.subshape1, kind(self.shapes[i].as_ref(), m.subshape1), b, m.subshape2,
+                            kind(geometry.shape(b).as_ref(), m.subshape2), m.local_n1.as_slice(),
+                            m.points.iter().map(|p| (p.dist, p.local_p1.coords.as_slice().to_vec())).collect::<Vec<_>>()
+                        );
+                    }
                     // A degenerate (zero) manifold normal from GJK at exact
                     // touching must never become a NaN row; drop it cold.
                     let Some(normal) =
@@ -782,7 +856,15 @@ impl Robot {
                     for (pi, pt) in m.points.iter_mut().enumerate() {
                         pair.gap = pair.gap.min(f64::from(pt.dist));
                         let speculative = pt.dist > 0.005;
-                        if speculative {
+                        // 0.6.12 unified band law (LEGOPHYS_ARM_SPECULATIVE_CLIFF=1 restores
+                        // the old cut): every row within the prediction obeys the same law,
+                        // a positive gap may close (approach = gap/dt) but never pull, the
+                        // friction/torsion caps are the row's own load, and warm impulses are
+                        // kept. The old 5 um cut zeroed warm impulse + friction of a LOADED
+                        // jaw row whose frozen gap crept past 5 um (3001 step lift at 2.2 N:
+                        // both jaw loads 2.2 N -> 0.008 N in one tick, brick dropped).
+                        let unified = !self.legacy && !arm_speculative_cliff() && !(unified_part() & 16 != 0 && b == 0);
+                        if speculative && !unified {
                             #[cfg(test)]
                             let retained = if normal_block::project_warm_enabled() {
                                 normal_block::projected_warm(normal,pt.data)
@@ -793,8 +875,11 @@ impl Robot {
                             if self.legacy {
                                 continue;
                             }
-                        } else {
+                        } else if !speculative {
                             self.contacts.push((i, b, pt.dist as f64));
+                        }
+                        if speculative && unified && unified_part() & 1 != 0 {
+                            pt.data = V::zeros();
                         }
                         if -f64::from(pt.dist) > self.depth {
                             self.depth = -f64::from(pt.dist);
@@ -804,7 +889,9 @@ impl Robot {
                         let arm = point - p * geometry.center(b);
                         let (linear, angular) = jacobians(&frames, i, point.coords * 0.001);
                         let jac = linear * 1000.;
-                        let approach_speed = if speculative {
+                        let approach_speed = if unified && !(unified_part() & 8 != 0 && !speculative) {
+                            f64::from(pt.dist).max(0.) / dt
+                        } else if speculative {
                             f64::from(pt.dist) / dt
                         } else {
                             0.
@@ -813,6 +900,8 @@ impl Robot {
                             && normal.dot(&(jac * self.dq - bodies[b].speed(arm))) + 5.
                                 < approach_speed
                         {
+                            // Separating faster than the gap can close: no row this tick.
+                            pt.data = V::zeros();
                             continue;
                         }
                         let response = jac * inv * (BRICK_KG * 1e-6);
@@ -965,6 +1054,7 @@ impl Robot {
     pub fn sweep(&mut self, bodies: &mut [Body]) -> f64 {
         #[cfg(all(test, feature="python"))]
         self.passive_stage(stage::Event::ArmSweepBegin,None,bodies,&());
+        let _s = crate::narrow_profile::Span::new(crate::narrow_profile::ARM_SWEEP);
         let residual=row_sweep::sweep(&mut self.rows,&mut self.dq,bodies,self.paired,self.legacy);
         #[cfg(all(test, feature="python"))]
         self.passive_stage(stage::Event::ArmSweepEnd{max_update_squared:residual},None,bodies,&());

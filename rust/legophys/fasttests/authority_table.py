@@ -7,6 +7,19 @@ import scenes
 RULES = """
 ## Gate rules (coordinator decisions)
 
+### Reference-backed limits (Coulomb oracle)
+The oracle's default is Rapier's Simplified friction model, a per-axis box clamp that allows up to sqrt(2)·mu·lambda
+on diagonals. That is looser than Coulomb, and legophys is Coulomb. So every rapier-held scene is also checked against
+Lego-scale Rapier with `friction_model=coulomb` (`coulomb_ref.json`). Two rules follow:
+- **Coulomb-PHYSICAL:** Coulomb Rapier also moves the part past the limit. The scene is labelled Coulomb-PHYSICAL, shows
+  status REPORT, and is not gating. Cases so far: `s203_wedge_partner_dynamic` (Coulomb 10.25 mm) and `pile_s14_b27_3070bp0s` (1.73 mm).
+- **Limit:** limit = max(base limit, 2 × Coulomb-Rapier motion of the same quantity). A gate never demands more than the
+  reference achieves, with a 2× margin. The applied limit, `base_limit` and `coulomb_ref_mm` appear in each result's details.
+
+Flips under this rule on 0.6.9: `v26_s536_2431pt6_tube_dropout_creep` FAIL → PASS (0.20 < 0.284) and
+`triage_physical_s400_3008p0c` FAIL → PASS (0.368 < 6.39). Still failing with a wider limit: `c80_s678` (0.73 vs 0.226),
+`c80_s671` (0.87 vs 0.31) and `triage_solver_mid_s419` (0.41 vs 0.21).
+
 ### generation_v22_s3/s4/s6_30parts: GROSS gate, settled is report-only
 These three seeds were selected to catch GROSS formulation failures: rapier mode cd400bf produced 1–2.7 mm
 overlaps on them. The gate is: finite, deepest overlap <= 1 mm, on the table region, no part below the table, and
