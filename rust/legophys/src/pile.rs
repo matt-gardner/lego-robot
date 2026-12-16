@@ -1673,6 +1673,25 @@ fn advance_scene(
                     if a == db || b == db { eprintln!("RIMPAIR ({a},{b})"); }
                 }
                 let (na, nb) = (geometry.annuli(a), geometry.annuli(b));
+                let annular = |s1: u32, s2: u32| na.get(&s1).is_some() || nb.get(&s2).is_some()
+                    || !na.end_clips(s1).is_empty() || !nb.end_clips(s2).is_empty();
+                // The table's static-face producer keeps its manifolds;
+                // analytic caps are for native pairs.
+                let caps_analytic = !pair.static_face_rows;
+                if caps_analytic {
+                    let next = |i: usize| if i == 0 { poses[i] } else { crate::spin_predict::predict(&poses[i], &geometry.center(i), &bodies[i], dt) };
+                    let next_rel = next(a).inv_mul(&next(b)).cast::<f32>();
+                    crate::cap_contact::apply(
+                        shape_at(a),
+                        shape_at(b),
+                        &transforms[a].inv_mul(&transforms[b]),
+                        prediction,
+                        &mut pair.manifolds,
+                        &rim_prev,
+                        annular,
+                        Some(next_rel),
+                    );
+                }
                 crate::support_witness::support_filtered(
                     shape_at(a),
                     shape_at(b),
@@ -1680,8 +1699,8 @@ fn advance_scene(
                     prediction,
                     &mut pair.manifolds,
                     &rim_prev,
-                    |s1, s2| na.get(&s1).is_some() || nb.get(&s2).is_some()
-                        || !na.end_clips(s1).is_empty() || !nb.end_clips(s2).is_empty(),
+                    annular,
+                    caps_analytic,
                 );
             }
             drop(span);
