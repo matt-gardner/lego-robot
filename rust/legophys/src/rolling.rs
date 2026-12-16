@@ -68,7 +68,7 @@ fn patch_of(i: usize) -> u32 {
 
 /// Called by solve_with after each sweep; a no-op unless a live rolling solve
 /// is running.
-pub(crate) fn publish_loads(contacts: &[Contact], b: &[Body]) {
+pub(crate) fn publish_loads(contacts: &[Contact], _b: &[Body]) {
     if !ACTIVE.with(|a| a.get()) {
         return;
     }
@@ -82,27 +82,7 @@ pub(crate) fn publish_loads(contacts: &[Contact], b: &[Body]) {
                 continue;
             }
             let ln = c.normal.dot(&c.impulse).max(0.);
-            // Rolling resistance models a ROLLING (non-slipping) contact: a
-            // pair any of whose loaded rows slides (tangential relative
-            // velocity at the witness, kinematic test) gets none, Coulomb
-            // friction alone (a spinning bar slipping against a wall).
-            let [p, q] = c.pair;
-            let rel = b[q].speed(c.arms[1]) - b[p].speed(c.arms[0]);
-            let vt = (rel - c.normal * c.normal.dot(&rel)).norm();
-            let scale = (b[q].spin - b[p].spin).norm() * c.arms[1].norm().max(c.arms[0].norm())
-                + (b[q].velocity - b[p].velocity).norm();
-            let slipping = ln > 0. && vt > 1e-2 * scale + 1e-6;
-            let e = l.entry((c.pair, patch_of(i))).or_insert(0.);
-            if slipping || *e < 0. {
-                *e = -1.;
-            } else {
-                *e += ln;
-            }
-        }
-        for v in l.values_mut() {
-            if *v < 0. {
-                *v = 0.;
-            }
+            *l.entry((c.pair, patch_of(i))).or_insert(0.) += ln;
         }
     });
 }
