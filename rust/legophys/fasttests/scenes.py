@@ -766,8 +766,8 @@ def _rel_t(f, b):
 _GRASP_CACHE = {}
 
 
-def _grasp_replay(fx_name, extra=()):
-    key = (fx_name, json.dumps(list(extra)))
+def _grasp_replay(fx_name, extra=(), ramp_lift_s=None):
+    key = (fx_name, json.dumps(list(extra)), ramp_lift_s)
     if key in _GRASP_CACHE:
         return _GRASP_CACHE[key]
     import legophys
@@ -777,6 +777,14 @@ def _grasp_replay(fx_name, extra=()):
     tgt = w.add_catalog_part(json.dumps(p["manifest"]), p["xyz"], p["wxyz"])
     names = ["q0", "approach", "descend", "close", "settle", "lift", "hold"]
     sched = [(g, t, names[i] if i < len(names) else "extra%d" % i) for i, (g, t) in enumerate(fx["schedule"])]
+    if ramp_lift_s:
+        # Slow-lift control: the lift goal is a smoothstep ramp from the settle goal over ramp_lift_s
+        # (goal updated every 10 ticks), instead of a step that the servos chase at ~3 g.
+        i = names.index("lift")
+        g0, g1 = np.asarray(sched[i - 1][0], float), np.asarray(sched[i][0], float)
+        n = int(round(ramp_lift_s / w.dt)) // 10
+        ramp = [(list(g0 + (g1 - g0) * (3 * s * s - 2 * s ** 3)), 10, "lift") for s in (np.arange(1, n + 1) / n)]
+        sched = sched[:i] + ramp + [(list(g1), 2000, "lift")] + sched[i + 1:]
     sched += [(list(g), int(t), nm) for g, t, nm in extra]
     rec = {"t": [], "phase": [], "link4": [], "brick": [], "depth": 0.0, "loads": {}}
     for g, ticks, nm in sched:
@@ -816,9 +824,9 @@ def _lift_accel(rec):
     return float(np.abs(a).max())
 
 
-def _grasp_hold_scene(fx_name):
+def _grasp_hold_scene(fx_name, ramp_lift_s=None):
     def fn():
-        rec = _grasp_replay(fx_name)
+        rec = _grasp_replay(fx_name, ramp_lift_s=ramp_lift_s)
         n = min(rec["loads"]["lift"])
         a = _lift_accel(rec)
         need = rec["mass"] * (G + a)
@@ -852,6 +860,12 @@ def _grasp_slip_hold(rec):
 for _fx in ("grasp_3003_0p2_0p05.json", "grasp_3003_0p18_0p05.json"):
     _n = _fx[len("grasp_"):-5]
     SCENES[f"grasp_{_n}_friction_hold"] = (_grasp_hold_scene(_fx), ("arm", "grasp", "analytic", "slow"))
+_fn = _grasp_hold_scene("grasp_3003_0p2_0p05.json", ramp_lift_s=4.0)
+_fn.__doc__ = ("CONTROL (slow lift). As grasp_3003_0p2_0p05_friction_hold, but the lift goal is a 4 s smoothstep "
+               "ramp (low acceleration) instead of a step. Same analytic gate (slip <= 0.1 mm). Passing here while "
+               "the step-lift scene fails = acceleration-dependent grip slip; a fix must pass both. Perf helper "
+               "(linear ramps, 38 N/jaw): step 264 um, 0.5 s 85 um, 2 s 3.4 um, 8 s 0.87 um.")
+SCENES["grasp_3003_0p2_0p05_friction_hold_slow_lift"] = (_fn, ("arm", "grasp", "analytic", "slow"))
 
 
 @scene("grasp_3003_0p2_0p05_no_jaw_penetration", ["arm", "grasp", "invariant", "slow"])
