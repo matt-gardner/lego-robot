@@ -1699,6 +1699,39 @@ fn advance_scene(
                     }
                 }
             }
+            // Curved-support row (s974): a touching annular-tube contact on a
+            // rotating body gets the deepest point at S1's rotation-predicted
+            // pose as one bias-0 row (spin_predict::curved_support), unless
+            // S1 already added its witness or an existing row is within
+            // 10 um of it (merge_coincident's coincidence distance).
+            if speculative && crate::spin_predict::curved_enabled() && !spin_witnesses.last().is_some_and(|&k| k == (a, b)) {
+                let (na, nb) = (geometry.annuli(a), geometry.annuli(b));
+                let curved = |s1: u32, s2: u32| na.get(&s1).is_some() || nb.get(&s2).is_some();
+                let touching = pair.manifolds.iter().any(|m| curved(m.subshape1, m.subshape2) && m.points.iter().any(|p| p.dist <= 0.005));
+                let w_rel = bodies[b].spin - if a == 0 { V::zeros() } else { bodies[a].spin };
+                if touching && w_rel.norm() > 0. {
+                    if crate::env_flag_usize("LEGOPHYS_DIAG_ROLL_BODY").is_some_and(|d| d == a || d == b) {
+                        eprintln!("CURVEDTRY ({a},{b})");
+                    }
+                    let next = |i: usize| crate::spin_predict::predict(&poses[i], &geometry.center(i), &bodies[i], dt);
+                    if let Some(m) = crate::spin_predict::curved_support(
+                        shape_at(a), shape_at(b), na, nb, &poses[a], &poses[b], &next(a), &next(b), f64::from(prediction),
+                    ) {
+                        let q = poses[a] * m.points[0].local_p1.cast::<f64>();
+                        let dup = pair.manifolds.iter().any(|e| e.points.iter().any(|p| {
+                            let pw = poses[a] * (e.subshape_pos1.unwrap_or_default() * p.local_p1).cast::<f64>();
+                            (pw - q).norm() < 0.01
+                        }));
+                        if !dup {
+                            if crate::env_flag_usize("LEGOPHYS_DIAG_ROLL_BODY").is_some_and(|d| d == a || d == b) {
+                                eprintln!("CURVED ({a},{b}) gap_um {:.3}", m.points[0].dist * 1e3);
+                            }
+                            pair.manifolds.push(m);
+                            spin_witnesses.push((a, b));
+                        }
+                    }
+                }
+            }
             let _rows_span = np_::Span::new(np_::ROWS);
             let pair_first = contacts.len();
             let proj_first = projections.len();

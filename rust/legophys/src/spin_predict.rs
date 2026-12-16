@@ -26,6 +26,45 @@ pub fn enabled() -> bool {
     *ON.get_or_init(|| std::env::var_os("LEGOPHYS_NO_SPIN_PREDICT").is_none())
 }
 
+/// Curved-support row (A, s974): off with LEGOPHYS_NO_CURVED_SUPPORT=1
+/// (independent of S1's LEGOPHYS_NO_SPIN_PREDICT).
+pub fn curved_enabled() -> bool {
+    use std::sync::OnceLock;
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LEGOPHYS_NO_CURVED_SUPPORT").is_none())
+}
+
+/// Curved-support row for a slowly rotating body on a curved (annular tube)
+/// contact: the support point migrates along the curved surface, and the
+/// current body-fixed rows cannot stop the new support sinking by the
+/// second-order curvature term each step (s974: u8101 rocking on two tube
+/// sides, ~0.1 um per tick lifted back by F4 = sustained rocking). The
+/// deepest point at the rotation-predicted pose (S1's predict(), exact
+/// annulus-aware query) becomes one bias-0 row at its current gap. Unlike
+/// witness() there is no fast-rotation gate and no depth margin: this row is
+/// coverage, not a correction, and is dropped when it duplicates an
+/// existing row (the caller dedups) or lies beyond the prediction band.
+#[allow(clippy::too_many_arguments)]
+pub fn curved_support(
+    first: &SharedShape,
+    second: &SharedShape,
+    annuli_a: &crate::collision::Annuli,
+    annuli_b: &crate::collision::Annuli,
+    pose_a: &Isometry3<f64>,
+    pose_b: &Isometry3<f64>,
+    next_a: &Isometry3<f64>,
+    next_b: &Isometry3<f64>,
+    band: f64,
+) -> Option<ContactManifold<(), V>> {
+    let rel = next_a.inv_mul(next_b);
+    let (depth, n_local, p1_local) = crate::deepest_contact_with_annuli(first, second, annuli_a, annuli_b, &rel)?;
+    if !depth.is_finite() || depth < -band {
+        return None;
+    }
+    let m = row_from_deepest(depth, &n_local, &p1_local, pose_a, pose_b, next_a, next_b)?;
+    (f64::from(m.points[0].dist) <= band).then_some(m)
+}
+
 /// Sub-shape id marking an S1 witness manifold (reported as unresolved).
 pub const MARK: u32 = u32::MAX;
 
@@ -78,6 +117,23 @@ pub fn witness(
     if !(depth > min_depth && depth.is_finite()) {
         return None;
     }
+    row_from_deepest(depth, &n_local, &p1_local, pose_a, pose_b, next_a, next_b)
+}
+
+/// Shared predicted-support helper (S1 and the curved-support row): the
+/// deepest contact `(depth, n_local, p1_local)` found at the predicted pose
+/// (A frame) becomes a witness manifold holding B's deepest body point with
+/// its CURRENT gap along the predicted normal.
+pub fn row_from_deepest(
+    depth: f64,
+    n_local: &rapier3d::na::Vector3<f64>,
+    p1_local: &Point3<f64>,
+    pose_a: &Isometry3<f64>,
+    pose_b: &Isometry3<f64>,
+    next_a: &Isometry3<f64>,
+    next_b: &Isometry3<f64>,
+) -> Option<ContactManifold<(), V>> {
+    let (n_local, p1_local) = (*n_local, *p1_local);
     // B's deepest point at the predicted pose, as a B body point.
     let p2_next = next_a * (p1_local - n_local * depth);
     let q_b = next_b.inverse_transform_point(&p2_next);
@@ -108,6 +164,32 @@ pub fn witness(
 mod tests {
     use super::*;
     use rapier3d::na::Vector3;
+
+    /// The shared helper reproduces witness() exactly on the S1 unit case.
+    #[test]
+    fn s1_row_from_deepest_reproduces_witness() {
+        let wall = SharedShape::cuboid(5., 50., 50.);
+        let disc = SharedShape::cylinder(0.6, 4.);
+        let none = crate::collision::Annuli::new();
+        let pose_a = Isometry3::translation(0., 0., 0.);
+        let pose_b = Isometry3::from_parts(
+            Vector3::new(5.9, 0., 0.).into(),
+            UnitQuaternion::from_scaled_axis(Vector3::z() * std::f64::consts::FRAC_PI_2),
+        );
+        let body = Body { velocity: V::zeros(), spin: V::new(0., 0., 260.), inverse_mass: 1., inverse_inertia: super::super::M::identity() };
+        let next_b = predict(&pose_b, &Point3::origin(), &body, 0.002);
+        let w = witness(&wall, &disc, &none, &none, &pose_a, &pose_b, &pose_a, &next_b, 0.02).unwrap();
+        let (d, n, p1) = crate::deepest_contact_with_annuli(&wall, &disc, &none, &none, &pose_a.inv_mul(&next_b)).unwrap();
+        let h = row_from_deepest(d, &n, &p1, &pose_a, &pose_b, &pose_a, &next_b).unwrap();
+        assert_eq!(w.local_n1, h.local_n1);
+        assert_eq!(w.local_n2, h.local_n2);
+        assert_eq!(w.points[0].local_p1, h.points[0].local_p1);
+        assert_eq!(w.points[0].local_p2, h.points[0].local_p2);
+        assert_eq!(w.points[0].dist, h.points[0].dist);
+        // curved_support (no gate, no margin) returns the same row here.
+        let c = curved_support(&wall, &disc, &none, &none, &pose_a, &pose_b, &pose_a, &next_b, 10.).unwrap();
+        assert_eq!(c.points[0].local_p2, h.points[0].local_p2);
+    }
 
     /// A disc (cylinder r 4, half-height 0.6) tumbling at 260 rad/s next to a
     /// wall: every current witness is clear but its rim reaches 1+ mm into
