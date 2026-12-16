@@ -1602,6 +1602,15 @@ fn advance_scene(
                     if a == db || b == db { eprintln!("RIMPAIR ({a},{b})"); }
                 }
                 let (na, nb) = (geometry.annuli(a), geometry.annuli(b));
+                let annular = |s1: u32, s2: u32| na.get(&s1).is_some() || nb.get(&s2).is_some()
+                    || !na.end_clips(s1).is_empty() || !nb.end_clips(s2).is_empty();
+                crate::support_witness::cap_face_normal(
+                    shape_at(a),
+                    shape_at(b),
+                    &transforms[a].inv_mul(&transforms[b]),
+                    &mut pair.manifolds,
+                    annular,
+                );
                 crate::support_witness::support_filtered(
                     shape_at(a),
                     shape_at(b),
@@ -1609,8 +1618,7 @@ fn advance_scene(
                     prediction,
                     &mut pair.manifolds,
                     &rim_prev,
-                    |s1, s2| na.get(&s1).is_some() || nb.get(&s2).is_some()
-                        || !na.end_clips(s1).is_empty() || !nb.end_clips(s2).is_empty(),
+                    annular,
                 );
             }
             drop(span);
