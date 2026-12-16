@@ -49,6 +49,11 @@ pub(crate) fn publish_loads(contacts: &[Contact]) {
         let mut l = l.borrow_mut();
         l.clear();
         for c in contacts {
+            // Touching rows only: a speculative row (bias = gap/h > 0) is not
+            // yet in contact and carries no rolling resistance.
+            if c.bias > 0. {
+                continue;
+            }
             *l.entry(c.pair).or_insert(0.) += c.normal.dot(&c.impulse).max(0.);
         }
     });
