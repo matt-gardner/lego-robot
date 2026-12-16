@@ -33,8 +33,35 @@ pub(crate) struct Geometry<'a> {
     center: rapier3d::na::Point3<f64>,
     inertia: M,
     parts: &'a [Part],
-    /// Friction of static boxes appended to the table compound (leaf k+1).
+    /// Friction of static leaves appended to the table compound (leaf k+1).
     static_friction: &'a [f64],
+    /// Per-leaf collision semantics of the table compound (static catalog
+    /// parts' annular tubes / end clips). SOLID without static parts.
+    table_annuli: &'a crate::collision::Annuli,
+    /// Static catalog parts in the table compound (None without them).
+    static_parts: Option<&'a StaticLeaves>,
+}
+
+/// The table compound's static catalog part leaves follow its plain-table +
+/// static-box prefix. A pair whose body cannot reach a part leaf this step
+/// collides with the prefix (the same shape and leaf ids as without parts,
+/// so the static-face producer and its warm rows are unchanged); a pair
+/// that can reach one collides with the whole compound through the general
+/// producer (curved/hull/annular leaves are not static-face eligible).
+pub(crate) struct StaticLeaves {
+    pub(crate) prefix: SharedShape,
+    /// World AABBs of the part leaves.
+    pub(crate) bounds: Vec<rapier3d::parry::bounding_volume::Aabb>,
+}
+impl Geometry<'_> {
+    /// Body-0 shape for the pair (0, b) given b's (loosened) world bounds.
+    fn table_for(&self, b_bounds: &rapier3d::parry::bounding_volume::Aabb) -> &SharedShape {
+        use rapier3d::parry::bounding_volume::BoundingVolume;
+        match self.static_parts {
+            Some(s) if !s.bounds.iter().any(|l| l.intersects(b_bounds)) => &s.prefix,
+            _ => self.table,
+        }
+    }
 }
 impl Geometry<'_> {
     /// Pair friction for a manifold on body `a` (leaf `sub_a`) and `b`.
@@ -64,7 +91,7 @@ impl Geometry<'_> {
     }
     pub fn annuli(&self, i: usize) -> &crate::collision::Annuli {
         if i == 0 {
-            &crate::collision::SOLID
+            self.table_annuli
         } else if self.parts.is_empty() {
             self.annuli
         } else {
@@ -628,6 +655,8 @@ mod checks {
                     inertia,
                     parts: &parts,
                     static_friction: &[],
+                    table_annuli: &crate::collision::SOLID,
+                    static_parts: None,
                 };
                 advance_scene(
                     &geometry,
@@ -695,6 +724,8 @@ mod checks {
                     inertia,
                     parts: &parts,
                     static_friction: &[1.],
+                    table_annuli: &crate::collision::SOLID,
+                    static_parts: None,
                 };
                 advance_scene(&geometry, &mut poses, &mut bodies, &mut cache, 0.002, gravity, None);
                 x.push(poses[1].translation.x);
@@ -734,7 +765,7 @@ mod checks {
         let mut cache = BTreeMap::new();
         let gravity = 9810. * V::new(angle.sin(), 0., -angle.cos());
         for _ in 0..steps {
-            let geometry = Geometry { table: &table, shape: &shape, annuli: &annuli, center: mass.local_com.cast(), inertia, parts: &parts, static_friction: &[] };
+            let geometry = Geometry { table: &table, shape: &shape, annuli: &annuli, center: mass.local_com.cast(), inertia, parts: &parts, static_friction: &[], table_annuli: &crate::collision::SOLID, static_parts: None };
             advance_scene(&geometry, &mut poses, &mut bodies, &mut cache, 0.002, gravity, None);
         }
         (poses[1].translation.x, bodies[1].velocity.norm(), bodies[1].spin.norm())
@@ -1286,6 +1317,8 @@ fn advance(
             inertia,
             parts: &[],
             static_friction: &[],
+            table_annuli: &crate::collision::SOLID,
+            static_parts: None,
         },
         poses,
         bodies,
@@ -1491,7 +1524,7 @@ fn advance_scene(
     // integration when LEGOPHYS_SUBSTEPS > 1 (catalog piles, no robot).
     let mut substep_motion: Option<(Vec<V>, Vec<UnitQuaternion<f64>>)> = None;
     let mut corrections = vec![V::zeros(); poses.len()];
-    let mut projections: Vec<(usize, usize, V, rapier3d::na::Point3<f64>)> = Vec::new();
+    let mut projections: Vec<(usize, usize, V, rapier3d::na::Point3<f64>, bool)> = Vec::new();
     let shape_at = |i| geometry.shape(i);
     let transforms: Vec<_> = poses.iter().map(|p| p.cast::<f32>()).collect();
     // F2: worst-case surface travel this step (mm), including this step's
@@ -1533,9 +1566,22 @@ fn advance_scene(
                 continue;
             }
             let pair_clock = Instant::now();
+            // Static catalog parts: body 0 is the plain table + box prefix
+            // unless b can reach a part leaf (StaticLeaves).
+            let shape_at = |i: usize| if i == 0 { geometry.table_for(&bounds[b]) } else { geometry.shape(i) };
             candidate_pairs += 1;
             let span = np_::Span::new(np_::UPDATE_WITH);
             let pair = cache.entry((a, b)).or_default();
+            if a == 0 && geometry.static_parts.is_some() {
+                // Rows from the whole compound cannot be reinterpreted by the
+                // prefix (leaf ids past it do not exist there).
+                let leaves = shape_at(0).as_compound().map_or(1, |c| c.shapes().len());
+                if pair.manifolds.iter().any(|m| m.subshape1 as usize >= leaves) {
+                    pair.manifolds.clear();
+                    pair.workspace = None;
+                    pair.static_face_rows = false;
+                }
+            }
             let reach = sweep[a] + sweep[b];
             let prediction = if reach > 0.02 { reach } else { 0.02 };
             pair.update_with(
@@ -1599,6 +1645,7 @@ fn advance_scene(
             drop(span);
             let _rows_span = np_::Span::new(np_::ROWS);
             let pair_first = contacts.len();
+            let proj_first = projections.len();
             let mut pair_prev: Vec<V> = Vec::new();
             let mut deepest = 0.;
             let mut push = V::zeros();
@@ -1658,7 +1705,7 @@ fn advance_scene(
                         // F4: one projection row per penetrating witness, same
                         // beta/slop/clamp, so face contacts project as a
                         // translation and only genuine tilts rotate.
-                        projections.push((a, b, n * ((-p.dist as f64 - 0.005).clamp(0., 0.5) * 0.3), point));
+                        projections.push((a, b, n * ((-p.dist as f64 - 0.005).clamp(0., 0.5) * 0.3), point, false));
                     }
                     contacts.push(Contact {
                         pair: [a, b],
@@ -1691,6 +1738,44 @@ fn advance_scene(
             if speculative {
                 // F4: rows were recorded per witness above.
                 let _ = witness;
+                // D1: deep interlock -> one pair-level translation along the
+                // compound pair's minimum exit direction (see depen.rs).
+                // Body 0 joins only through static catalog parts (an
+                // interlock with a fused static environment); the plain
+                // table / box path is unchanged.
+                if (a > 0 || geometry.static_parts.is_some()) && crate::depen::enabled() {
+                    let deep: Vec<(V, f64)> = contacts[pair_first..]
+                        .iter()
+                        .zip(&gaps[pair_first..])
+                        .filter(|(_, g)| **g < -0.005)
+                        .map(|(c, g)| (c.normal, -g))
+                        .collect();
+                    if crate::depen::interlocked(&deep) {
+                        let d1_clock = Instant::now();
+                        let inv = poses[a].rotation.inverse();
+                        let mut by_depth = deep.clone();
+                        by_depth.sort_by(|x, y| y.1.total_cmp(&x.1));
+                        let normals: Vec<_> = by_depth.iter().take(6).map(|(n, _)| (inv * n).cast::<f32>()).collect();
+                        let rel = transforms[a].inv_mul(&transforms[b]);
+                        let rel64 = poses[a].inv_mul(&poses[b]);
+                        let depth = |t: f64, d: &rapier3d::na::Vector3<f32>| {
+                            let mut moved = rel64;
+                            moved.translation.vector += d.cast::<f64>() * t;
+                            deepest_contact_with_annuli(shape_at(a), shape_at(b), geometry.annuli(a), geometry.annuli(b), &moved)
+                                .map_or(0., |(o, _, _)| o)
+                        };
+                        if let Some((exit, d)) = crate::depen::minimum_translation(shape_at(a).as_ref(), shape_at(b).as_ref(), &rel, &normals, depth) {
+                            let target = (exit - 0.005).clamp(0., 0.5) * 0.3;
+                            if std::env::var_os("LEGOPHYS_DIAG_PROJ").is_some() {
+                                eprintln!("D1 {a}/{b} rows {} exit {exit:.3} ms {:.2} d {:?} deep {:?} im {} {}", deep.len(), d1_clock.elapsed().as_secs_f64() * 1e3, (poses[a].rotation * d.cast::<f64>()).as_slice(), deep.iter().map(|(n, g)| (format!("{:.2?}", n.as_slice()), (g * 1e3).round() / 1e3)).collect::<Vec<_>>(), bodies[a].inverse_mass, bodies[b].inverse_mass);
+                            }
+                            projections.truncate(proj_first);
+                            if target > 0. {
+                                projections.push((a, b, (poses[a].rotation * d.cast::<f64>()) * target, witness, true));
+                            }
+                        }
+                    }
+                }
                 squeeze_free_warm_start(&mut contacts[pair_first..], &pair_prev, &bodies[a], &bodies[b], gravity.norm() * dt, (a, b));
             } else {
                 let shift = push / (bodies[b].inverse_mass + bodies[a].inverse_mass);
@@ -1739,10 +1824,10 @@ fn advance_scene(
         let coms: Vec<_> = (0..poses.len()).map(|i| poses[i] * geometry.center(i)).collect();
         let rows: Vec<_> = projections
             .iter()
-            .map(|&(a, b, push, point)| {
+            .map(|&(a, b, push, point, translate)| {
                 let target = push.norm();
                 let n = push / target;
-                let (ra, rb) = (point - coms[a], point - coms[b]);
+                let (ra, rb) = if translate { (V::zeros(), V::zeros()) } else { (point - coms[a], point - coms[b]) };
                 let (ka, kb) = (ra.cross(&n), rb.cross(&n));
                 let (ia, ib) = (bodies[a].inverse_inertia * ka, bodies[b].inverse_inertia * kb);
                 let w = bodies[a].inverse_mass + bodies[b].inverse_mass + ka.dot(&ia) + kb.dot(&ib);
@@ -1771,6 +1856,15 @@ fn advance_scene(
             }
             if change < 1e-7 {
                 break;
+            }
+        }
+        if std::env::var_os("LEGOPHYS_DIAG_PROJ").is_some() {
+            for (k, &(a, b, n, target, ra, rb, _, _, w)) in rows.iter().enumerate() {
+                let moved = (corrections[b] + turns[b].cross(&rb)) - (corrections[a] + turns[a].cross(&ra));
+                eprintln!("PROJ {a}/{b} n {:.3?} target {target:.4} applied {:.4} achieved {:.4} w {w:.3e}", n.as_slice(), applied[k], n.dot(&moved));
+            }
+            for i in 1..poses.len() {
+                eprintln!("PROJC {i} corr {:.4?} turn {:.4?}", corrections[i].as_slice(), turns[i].as_slice());
             }
         }
     }
