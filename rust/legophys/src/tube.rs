@@ -681,12 +681,31 @@ impl Tube {
         let owns = |q: &Point3<f32>, gap: f32| {
             gap >= 0. || (0..3).filter(|&j| j != i).all(|j| -gap <= half[j] - q[j].abs())
         };
+        // Thin box passed through by the end (r4/1976: 0.2 mm half thickness, samples up to 0.45 mm
+        // past its near face are dropped by the s54 slab bound, ring 0.293 vs exact 0.452): the box sits
+        // inside the wall there and its true exit along this normal is the pair's exact annulus exit,
+        // used when it is no dearer than any box side axis. Computed only when the slab bound drops an
+        // in-face penetrating sample. Off: LEGOPHYS_RING_NO_SLAB_EXIT.
+        let face_exit_cell = std::cell::OnceCell::new();
+        let face_exit = || *face_exit_cell.get_or_init(|| {
+            if crate::env_flag!("LEGOPHYS_RING_NO_SLAB_EXIT") { return None; }
+            let nf = pose.rotation * axis;
+            let ef = self.annulus_exit(pose, half, nf)?;
+            (0..3).filter(|&j| j != i).all(|j| {
+                let mut e = Vector3::zeros(); e[j] = 1.;
+                let s = pose.rotation * e;
+                [s, -s].iter().all(|&d| self.annulus_exit(pose, half, d).is_none_or(|es| ef <= es))
+            }).then_some(ef)
+        });
+        let face_cheapest = || face_exit().is_some();
         let mut pts: Vec<(f32, Point3<f32>, Point3<f32>)> = Vec::new();
         for p in cand {
             let mut q = pose.inverse_transform_point(&p);
             let gap = -axis.dot(&q.coords) - half[i];
             let in_slab = gap >= -2. * half[i] || crate::env_flag!("LEGOPHYS_RING_NO_SLAB_BOUND");
             let owned = in_slab && (centre_beyond || owns(&q, gap));
+            let inside_face = (0..3).filter(|&j| j != i).all(|j| q[j].abs() <= half[j] + 1e-5);
+            if !in_slab && inside_face && gap < 0. { face_cheapest(); }
             q[i] = -axis[i] * half[i];
             if owned && gap <= margin && (0..3).all(|j| q[j].abs() <= half[j] + 1e-5) {
                 pts.push((gap, p, q));
@@ -694,6 +713,11 @@ impl Tube {
         }
         if pts.is_empty() { return Vec::new(); }
         pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // The face exit, when it is the pair's cheapest (computed only if SAT rejected a point),
+        // is the exact depth along this normal; samples past a thin slab cannot express it.
+        if let Some(ef) = face_exit_cell.get().copied().flatten() {
+            if ef > -pts[0].0 { pts[0].0 = -ef; }
+        }
         let mut keep = vec![0usize];
         while keep.len() < 4 {
             let best = (0..pts.len()).filter(|k| !keep.contains(k)).map(|k| {
@@ -1719,13 +1743,9 @@ fn depth_fuzz_records_are_oracle_exact() {
         Rec { name: "r3/687", tube: [0.8, 3.2, 2.4], half: [0.6, 6.4, 0.8], t: [0.515224, -1.323739, 0.080949], rv: [-1.593600, 0.017909, 0.069245], lb: 0.3547, ring: true },
         Rec { name: "r4/3327", tube: [0.8, 3.2, 2.4], half: [15.0, 0.6, 0.8], t: [0.212610, 1.082638, -1.067503], rv: [-1.553061, -0.019495, -0.067092], lb: 0.5578, ring: true },
         Rec { name: "r5/578", tube: [0.6, 8.05, 6.9], half: [7.2, 3.2, 0.8], t: [7.979537, -1.156865, 1.881440], rv: [1.544009, -0.070579, 0.049895], lb: 0.3382, ring: true },
+        // Thin box passed through by the end; needs the slab-exit (LEGOPHYS_RING_NO_SLAB_EXIT: 0.293).
+        Rec { name: "r4/1976", tube: [0.8, 3.2, 2.4], half: [0.6, 7.0, 0.2], t: [-0.437575, 0.633229, -0.275930], rv: [-1.598874, 0.070271, 0.067405], lb: 0.3953, ring: true },
     ];
-    // r4/1976 at its record pose (box half 0.6 x 7.0 x 0.2): ring 0.293 vs brute 0.452 / oracle lb 0.395. The
-    // deepest end points are rejected by the point-wise SAT ownership rule (their shallowest box exit is the
-    // 0.2 mm face). Open; see depth_fuzz_r4_1976_ownership (ignored). It passes at the fzcw P1 pose.
-    let recs: Vec<Rec> = if std::env::var_os("FUZZ_TEST_1976").is_some() {
-        vec![Rec { name: "r4/1976", tube: [0.8, 3.2, 2.4], half: [0.6, 7.0, 0.2], t: [-0.437575, 0.633229, -0.275930], rv: [-1.598874, 0.070271, 0.067405], lb: 0.3953, ring: true }]
-    } else { recs.into_iter().collect() };
     for r in &recs {
         let tube = Tube { outer: Cylinder::new(r.tube[0], r.tube[1]), bore: r.tube[2] as f64 };
         let half = Vector3::new(r.half[0], r.half[1], r.half[2]);
@@ -1763,13 +1783,6 @@ fn depth_fuzz_records_are_oracle_exact() {
             assert!(tube.box_meets_annulus(&at(depth - 2e-2), half), "{}: separated before {depth}", r.name);
         }
     }
-}
-
-#[test]
-#[ignore = "open: r4/1976 ownership-rule under-report at the record pose (0.293 vs 0.452)"]
-fn depth_fuzz_r4_1976_ownership() {
-    std::env::set_var("FUZZ_TEST_1976", "1");
-    depth_fuzz_records_are_oracle_exact();
 }
 
 #[test]
