@@ -62,6 +62,8 @@ fn in_face(shape: &SharedShape, k: usize, q: &Point3<f32>) -> bool {
 
 pub(crate) struct CapHit {
     pub n: Vector3<f32>,
+    pub d: f32,
+    pub k: usize,
     pub points: Vec<(f32, Point3<f32>, Point3<f32>)>, // (depth, on face, on cylinder [cylinder frame])
 }
 
@@ -135,7 +137,7 @@ pub(crate) fn cap_face(face: &SharedShape, cyl: &SharedShape, cyl_pose: &Isometr
         }
         pts.push((depth, foot, cyl_pose.inverse_transform_point(&p)));
     }
-    Some(CapHit { n, points: pts })
+    Some(CapHit { n, d, k, points: pts })
 }
 
 /// (ii') Predicted-support witness (extends S1's end-of-step rotation
@@ -181,7 +183,7 @@ pub(crate) fn apply<D: Copy + Default>(
     second: &SharedShape,
     relative: &Isometry3<f32>,
     band: f32,
-    manifolds: &mut [ContactManifold<(), D>],
+    manifolds: &mut Vec<ContactManifold<(), D>>,
     prev: &[(u32, u32, Point3<f32>, D)],
     annular: impl Fn(u32, u32) -> bool,
     next_relative: Option<Isometry3<f32>>,
@@ -189,6 +191,7 @@ pub(crate) fn apply<D: Copy + Default>(
     if std::env::var_os("LEGOPHYS_CAP_CONTACT_OFF").is_some() {
         return;
     }
+    let mut extra = Vec::new();
     for m in manifolds.iter_mut() {
         let Some(l1) = crate::collision::leaf(first, m.subshape1) else { continue };
         let Some(l2) = crate::collision::leaf(second, m.subshape2) else { continue };
@@ -199,6 +202,20 @@ pub(crate) fn apply<D: Copy + Default>(
         let pos12 = m.subshape_pos1.unwrap_or_default().inverse() * relative * m.subshape_pos2.unwrap_or_default();
         let hit = if c2 { cap_face(l1, l2, &pos12, band) } else { cap_face(l2, l1, &pos12.inverse(), band) };
         let Some(hit) = hit else { continue };
+        // parry witnesses that are not on this face's interior (an edge the
+        // cap also rests across, the cap's other features) are kept in
+        // their own manifold with parry's closest-feature normal.
+        if std::env::var_os("LEGOPHYS_DIAG_CAP_REPLACE_ALL").is_none() {
+            let mut keep = m.clone();
+            let partner = if c2 { l1 } else { l2 };
+            keep.points.retain(|p| {
+                let on_face = if c2 { p.local_p1 } else { p.local_p2 };
+                !((hit.n.dot(&on_face.coords) - hit.d).abs() < 1e-3 && in_face(partner, hit.k, &on_face))
+            });
+            if !keep.points.is_empty() {
+                extra.push(keep);
+            }
+        }
         let mut pts = Vec::new();
         for (depth, foot, on_cyl) in hit.points {
             let (p1, p2) = if c2 { (foot, on_cyl) } else { (on_cyl, foot) };
@@ -231,6 +248,7 @@ pub(crate) fn apply<D: Copy + Default>(
         }
         m.points = pts;
     }
+    manifolds.extend(extra);
 }
 
 #[cfg(test)]
