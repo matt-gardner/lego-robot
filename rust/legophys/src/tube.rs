@@ -488,7 +488,13 @@ impl Tube {
                 );
                 let mut q = pose.inverse_transform_point(&p);
                 let gap = -axis.dot(&q.coords) - half[i];
-                let owned = centre_beyond || owns(&q, gap);
+                // A penetrating sample must lie inside the box: beyond the far
+                // face (gap < -2 half[i]) the end has passed a thin slab and is
+                // outside it (s54: a 1.2 mm plate alongside a 700b tube wall
+                // gave -1.63 mm rows; true depth <= 0.06 mm). Off:
+                // LEGOPHYS_RING_NO_SLAB_BOUND.
+                let in_slab = gap >= -2. * half[i] || crate::env_flag!("LEGOPHYS_RING_NO_SLAB_BOUND");
+                let owned = in_slab && (centre_beyond || owns(&q, gap));
                 q[i] = -axis[i] * half[i];
                 if owned && gap <= margin && (0..3).all(|j| q[j].abs() <= half[j] + 1e-6) {
                     points.push(Contact::new(
@@ -549,7 +555,10 @@ impl Tube {
                 let q = pose.inverse_transform_point(&p);
                 let gap = nf.dot(&(q - v0));
                 let foot = q - nf * gap;
-                if gap <= margin && (hull.project_local_point(&foot, false).point - foot).norm() < 1e-4 {
+                // A penetrating sample must be inside the hull (not past its
+                // far side); see ring(). Off: LEGOPHYS_RING_NO_SLAB_BOUND.
+                let inside = gap >= 0. || crate::env_flag!("LEGOPHYS_RING_NO_SLAB_BOUND") || hull.contains_local_point(&q);
+                if inside && gap <= margin && (hull.project_local_point(&foot, false).point - foot).norm() < 1e-4 {
                     points.push(Contact::new(p, foot, n1, rapier3d::na::Unit::new_unchecked(nf), gap));
                     break;
                 }
@@ -1181,6 +1190,27 @@ fn tilted_bore_and_outer_contacts() {
         let outer = tube.tilted(&pose, shape, 0.).unwrap();
         assert!(outer.normal1.x > 0.9 && outer.dist < -0.05, "{outer:?}");
     }
+}
+
+#[test]
+fn ring_ignores_samples_past_a_thin_slab() {
+    // s54 (pile_s54_b18_63864px1): a 63864px1 plate leaf (half 11.6 x 0.6 x
+    // 0.2 mm, its 0.6 mm axis along the 700b tube axis) lies alongside the
+    // tube's outer wall. The tube end (y = 4) is beyond the plate's far face
+    // (y = 2.97 + 0.6): no end contact. The true overlap is the wall graze
+    // (~0.03 mm), not the -1.63 mm end-ring row ring() used to emit.
+    let tube = Tube { outer: Cylinder::new(4., 3.2), bore: 2.4_f32 as f64 };
+    let half = Vector3::new(11.6, 0.6, 0.2);
+    let pose = Isometry3::translation(8.26, 2.97, -3.37);
+    let ring = tube.ring(&pose, half, 0.02);
+    assert!(ring.iter().all(|c| c.dist >= -2. * half.y), "past-slab end rows: {:?}", ring.iter().map(|c| c.dist).collect::<Vec<_>>());
+    assert!(ring.is_empty(), "no end contact: {:?}", ring.iter().map(|c| c.dist).collect::<Vec<_>>());
+    let all = tube_contacts(&tube, &SharedShape::cuboid(half.x, half.y, half.z), None, &[], &[], &pose, 0.02);
+    let deepest = all.iter().map(|c| c.dist).fold(f32::INFINITY, f32::min);
+    assert!(deepest > -0.1, "wall graze depth {deepest}");
+    // An end genuinely inside a slab still gets its ring.
+    let inside = Isometry3::translation(0., 4.5, 0.);
+    assert!(!tube.ring(&inside, Vector3::new(6., 0.6, 6.), 0.02).is_empty());
 }
 
 #[test]
