@@ -12,6 +12,18 @@ mkdir -p $OUT
 cd $HERE
 # 1. generator failures: cold rebuild of the end state + Rapier
 $PY rejudge.py export $B $TAG $OUT > $OUT/export.log 2>&1
+# 1b. engine blow-ups (coordinator: s1264): any exported state with a body below z = -1 m is counted ENGINE (BLOWUP)
+# without a cold rebuild / Rapier run (they can take hours); moved to states_blowup/, listed in blowups.json.
+$PY - "$OUT" <<'EOF'
+import json, os, sys, glob, shutil
+OUT = sys.argv[1]; os.makedirs(os.path.join(OUT, "states_blowup"), exist_ok=True); rows = []
+for f in sorted(glob.glob(os.path.join(OUT, "states", "*.json"))):
+    zs = [b["pose_xyz_wxyz"][2] for b in json.load(open(f))["bodies"]]
+    if min(zs) < -1.0:
+        rows.append({"state": os.path.basename(f), "bodies_below_-1m": sum(z < -1.0 for z in zs), "min_z_m": min(zs)})
+        shutil.move(f, os.path.join(OUT, "states_blowup", os.path.basename(f)))
+json.dump(rows, open(os.path.join(OUT, "blowups.json"), "w"), indent=1)
+EOF
 $PY rejudge.py eval $OUT $TAG > $OUT/eval.log 2>&1
 $PY rejudge.py oracle $OUT > $OUT/oracle.log 2>&1
 $PY rejudge.py report $OUT > $OUT/report.txt 2>&1
@@ -87,13 +99,16 @@ hl = json.load(open(os.path.join(OUT, "headline.json"))) if os.path.exists(os.pa
 gen = next(iter(hl.values()), {"ENGINE": 0, "PHYSICAL": 0, "WARM_ONLY": 0, "NO_REF": 0, "PASS": 0})
 gates = json.load(open(os.path.join(OUT, "gate_rejects.json")))
 gc = collections.Counter(r["label"].split(" ")[0] for r in gates)
-eng = gen["ENGINE"] + gc["ENGINE"]; phy = gen["PHYSICAL"] + gc["PHYSICAL"]; warm = gen["WARM_ONLY"] + gen.get("PASS", 0) + gc["WARM_ONLY"]
+bl = json.load(open(os.path.join(OUT, "blowups.json"))) if os.path.exists(os.path.join(OUT, "blowups.json")) else []
+eng = gen["ENGINE"] + gc["ENGINE"] + len(bl); phy = gen["PHYSICAL"] + gc["PHYSICAL"]; warm = gen["WARM_ONLY"] + gen.get("PASS", 0) + gc["WARM_ONLY"]
 rejected = n - acc
 print(f"batch {B}: {n} attempts, {acc} accepted (final 4-gate list), {rejected} rejected "
-      f"({len(glob.glob(os.path.join(OUT, 'states', '*.json')))} generator failures, {len(gates)} gate rejects)")
+      f"({len(glob.glob(os.path.join(OUT, 'states', '*.json'))) + len(bl)} generator failures, {len(gates)} gate rejects)")
 print(f"HEADLINE  ENGINE {eng}/{n} ({100 * eng / max(1, n):.1f}%)   PHYSICAL {phy}   WARM-ONLY/chaos {warm}   "
       f"pending {gc['PENDING']}   error {gc['ERROR']}")
-print("generator failures:", gen)
+print("generator failures:", gen, "+ ENGINE(BLOWUP)", len(bl))
+for r in bl:
+    print(" blowup ENGINE", r)
 for r in gates:
     print(" gate", r.get("gate"), r.get("pile"), r.get("label"), {k: r[k] for k in ("part", "legophys_peak_hspeed", "rapier_coulomb_peak_hspeed", "warm_worst", "warm_max_net_mm", "rapier_net_on_warm_worst_mm", "cold_max_net_mm", "rapier_net_on_cold_worst_mm") if k in r})
 EOF
