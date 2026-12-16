@@ -72,7 +72,7 @@ def scene_names():
     return None
 
 
-LONG_SCENES = {"c80b4_s614_6565_creep", "b740_s758_u151_annular_dropout", "triage_solver_mid_s419_4162p0a",
+LONG_SCENES = {"v26_s536_2431pt6_tube_dropout_ensemble", "c80b4_s614_6565_creep", "b740_s758_u151_annular_dropout", "triage_solver_mid_s419_4162p0a",
                "s14_squeeze_launch_early"}  # n=20 ensemble gates: 6x the per-scene timeout
 
 

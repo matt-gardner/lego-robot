@@ -1502,6 +1502,7 @@ AUTHORITY_OVERRIDES = {
     "c80b4_s614_6565_creep": "rapier-held ENSEMBLE (n=20 nudges; Rapier Coulomb single 0.598 mm, limit 1.196)",
     "c80b4_s614_6565_creep_single": "report-only: single run is bimodal under sub-um nudges (use the ensemble gate)",
     "v26_s536_2431pt6_tube_dropout_creep": "rapier-held (Rapier Coulomb 0.142 mm; Simplified 0.03)",
+    "v26_s536_2431pt6_tube_dropout_ensemble": "rapier-held (Rapier Coulomb 0.142 mm; Simplified 0.03; n=20 nudge ensemble)",
     "hard068_v22s225_1126pt0_formation": "GATE, invariant (overlap bound): wedge must not FORM (needs set_velocities)",
     "hard068_v22s225_1126pt0_wedged": "report-only TARGET: depenetrate an existing 1.5 mm thin-rib wedge",
     "hard068_v12s6_annular_phantom_41539": "GATE, invariant (overlap bound): no phantom annular overlap",
@@ -2142,6 +2143,15 @@ SCENES["v26_s536_2431pt6_tube_dropout_creep"] = (_v26_pile_scene(
     "drops out (5 ticks in 500). LP (depth 2) feasible at 0.72."), ("solver", "rapier", "creep", "slow"))
 
 
+def _s536_ensemble():
+    """Release-tier n=20 nudge ensemble of v26_s536_2431pt6_tube_dropout_creep (same state/body/limit; single run is
+    knife-edge per A's sw7: 0.317 vs limit 0.1). Requested by A for cyl-rim candidates."""
+    return _nudge_ensemble("ef210c0_12000_seed_00536.json", 73, 0.1)
+
+
+SCENES["v26_s536_2431pt6_tube_dropout_ensemble"] = (_s536_ensemble, ("solver", "rapier", "ensemble", "slow", "release"))
+
+
 @scene("ring_tilt_plate_on_two_tubes", ["contact", "tube", "analytic"])
 def _():
     """Box plate (24x12x1.6 mm) resting on the end rings of two upright annular tubes (r 2.4/1.6 mm, 16 mm apart,
@@ -2252,6 +2262,10 @@ def _nudge_ensemble(state, body, lim, n=20, scale=4e-8):
                 p[0] += k * scale
             sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
         w = sc.build()
+        why = apply_static_boxes(w, st)
+        if why:
+            return {"passed": False, "skipped": True, "metric": float("nan"), "limit": lim, "unit": "SKIP",
+                    "details": {"note": why}}
         if not hasattr(w, "set_velocities"):
             return {"passed": False, "skipped": True, "metric": float("nan"), "limit": lim, "unit": "SKIP",
                     "details": {"note": "needs World.set_velocities"}}
