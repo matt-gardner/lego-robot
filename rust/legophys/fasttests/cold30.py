@@ -66,19 +66,22 @@ def run_rapier(out):
     pgs = int(os.environ.get("COLD30_PGS", "0"))          # impacts helper: pgs_iterations >= 32 holds resting piles
     skip = float(os.environ.get("COLD30_SKIP_S", "0"))    # judge after the opening transient (~1 s)
     ale = float(os.environ.get("COLD30_ALE", "0"))         # allowed_linear_error (0.01 = 10 um with pgs32 for rest states)
+    si = int(os.environ.get("COLD30_SI", "0"))            # solver_iterations (pgs64/si16 for dense clusters)
     extra = {"friction_model": "coulomb"}
+    if si:
+        extra["solver_iterations"] = si
     if pgs:
         extra["pgs_iterations"] = pgs
     if ale:
         extra["allowed_linear_error"] = ale
-    with open(os.path.join(out, f"cold30_rapier{'_pgs%d' % pgs if pgs else ''}{'_ale%g' % ale if ale else ''}.jsonl"), "a") as f:
+    with open(os.path.join(out, f"cold30_rapier{'_pgs%d' % pgs if pgs else ''}{'_ale%g' % ale if ale else ''}{'_si%d' % si if si else ''}.jsonl"), "a") as f:
         for s in sorted(glob.glob(os.path.join(out, "states", "*.json"))):
             st = json.load(open(s)); sc = load_scene(st); statics = add_static_boxes_to_oracle_scene(sc, st); nb = len(st["bodies"])
             try:
                 fr = oracles.rapier_run(sc, int(SECONDS / DT), fixed=statics, record_every=EVERY,
                                         velocities=[[0.0] * 6] * nb, extra=extra)
                 P = np.array([[b[:7] for b in x["bodies"][:nb]] for x in fr])
-                r = metrics(P, EVERY * DT); r.update(state=os.path.basename(s), engine="rapier-coulomb", pgs_iterations=pgs or None, allowed_linear_error=ale or None,
+                r = metrics(P, EVERY * DT); r.update(state=os.path.basename(s), engine="rapier-coulomb", pgs_iterations=pgs or None, allowed_linear_error=ale or None, solver_iterations=si or None,
                                                      geom_tol=os.environ.get("FASTTESTS_GEOM_TOL", "5e-6"))
                 if skip:
                     r["after_skip"] = metrics(P, EVERY * DT, skip); r["skip_s"] = skip
