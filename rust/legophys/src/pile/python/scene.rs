@@ -193,8 +193,14 @@ pub(super) fn load(xml: &str, description: &str) -> PyResult<World> {
         #[derive(Deserialize)]
         struct Over { drop: Vec<usize>, hulls: Vec<Vec<[f32; 3]>> }
         let text = std::fs::read_to_string(&path).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let over: std::collections::BTreeMap<usize, Over> =
+        let raw: std::collections::BTreeMap<String, serde_json::Value> =
             serde_json::from_str(&text).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        // Keys starting with '_' are documentation (e.g. "_justification").
+        let mut over = std::collections::BTreeMap::<usize, Over>::new();
+        for (k, v) in raw.into_iter().filter(|(k, _)| !k.starts_with('_')) {
+            let link: usize = k.parse().map_err(|_| PyValueError::new_err("jaw hulls: bad link key"))?;
+            over.insert(link, serde_json::from_value(v).map_err(|e| PyValueError::new_err(e.to_string()))?);
+        }
         for (link, o) in over {
             let geoms = dlinks.get_mut(link).ok_or_else(|| PyValueError::new_err("jaw hulls: bad link"))?;
             if o.hulls.len() < o.drop.len() {

@@ -47,4 +47,12 @@ for link, (stl, pos, quat, crop, face) in JAWS.items():
 json.dump(out, open(sys.argv[1], "w"))
 # legophys override (LEGOPHYS_JAW_HULLS): per link, MJCF collision leaves replaced by these hulls (link frame, m).
 DROP = {4: [3, 4, 5, 6, 7, 8, 9, 10, 11], 5: [0, 1, 3, 4, 5, 6, 7]}
-json.dump({str(k): {"drop": DROP[k], "hulls": out[k]["hulls"]} for k in out}, open(sys.argv[1].replace(".json", ".override.json"), "w"))
+J = {"_justification": (
+    "SO-101 jaw collision = CoACD (threshold 0.05, preprocess off) of the watertight visual meshes "
+    "wrist_roll_follower_so101_v1.stl (link 4, crop z<-37 mm) and moving_jaw_so101_v1.stl (link 5, crop y<-27 mm) in "
+    "the MJCF link frames, replacing the MJCF's proud tip spheres/capsule/stepped boxes (0.5-1.9 mm proud of the real "
+    "faces) and coarse part meshes (coordinator decision). Fidelity (jaw_fid.py): tip gripping faces <= 0.002 mm; "
+    "gripping-side max 1.43 / 0.65 mm only in recessed pockets >= 4 mm behind the tip plane (< 3% / 1% of that area "
+    "> 0.1 mm), unreachable by a gripped part.")}
+J.update({str(k): {"drop": DROP[k], "hulls": out[k]["hulls"]} for k in out})
+json.dump(J, open(sys.argv[1].replace(".json", ".override.json"), "w"))
