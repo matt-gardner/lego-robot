@@ -256,7 +256,15 @@ pub(crate) fn nncg_momentum(
     for ci in 0..impulses.len() {
         let r = impulses[ci] - lam0[ci];
         if beta > 0. && p[ci] != V::zeros() {
-            let q = project(ci, impulses[ci] + p[ci] * beta);
+            let raw = impulses[ci] + p[ci] * beta;
+            let q = project(ci, raw);
+            if clamp_restart() && q != raw {
+                // Row-level restart: the momentum step would leave this row's admissible set (an active unilateral or
+                // friction bound), so it is not applied and the row's direction restarts from its plain PGS step.
+                p[ci] = r;
+                lam0[ci] = impulses[ci];
+                continue;
+            }
             let d = q - impulses[ci];
             if d != V::zeros() {
                 apply(ci, d);
@@ -283,6 +291,15 @@ fn conv_mode() -> Conv {
         Some(s) if s.starts_with("sor:") => Conv::Sor(s[4..].parse().expect("LEGOPHYS_CONV=sor:<omega>")),
         _ => Conv::Pgs,
     })
+}
+/// NNCG safeguard (study): restart a row whose momentum step its projection clips (LEGOPHYS_CONV_NNCG_CLAMP_RESTART=1).
+fn clamp_restart() -> bool {
+    crate::env_flag!("LEGOPHYS_CONV_NNCG_CLAMP_RESTART")
+}
+/// NNCG safeguard: number of final momentum-free PGS sweeps before the cap (default 1).
+fn nncg_tail() -> usize {
+    static S: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_CONV_NNCG_TAIL").ok().and_then(|s| s.parse().ok()).unwrap_or(1))
 }
 /// DIAG: multiply every solve's sweep cap (convergence curves past the production cap).
 fn conv_capx() -> usize {
@@ -504,8 +521,10 @@ fn solve_with(
                 }
             }
         }
-        if nncg {
-            // NNCG momentum (Silcowski): shared core, see nncg_momentum.
+        if nncg && residual > tolerance * tolerance && sweeps_run + nncg_tail() < limit {
+            // NNCG momentum (Silcowski): shared core, see nncg_momentum. Safeguard: a solve always ends on plain PGS
+            // sweeps (no momentum once converged or in the last LEGOPHYS_CONV_NNCG_TAIL sweeps before the cap), so a
+            // momentum push past a unilateral/speculative row is corrected before the result is used.
             let mut imp: Vec<V> = contacts.iter().map(|c| c.impulse).collect();
             {
                 let rows: &[Contact] = contacts;
