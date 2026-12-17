@@ -95,6 +95,9 @@ pub(crate) struct External {
     pub goal: Q,
     pub allowed: BTreeSet<(usize, usize, u32, u32)>,
     pub self_contacts: Vec<(usize, usize, f64)>,
+    /// Servo firmware internal target (rate-limited toward `goal`); None until the first tick.
+    #[cfg_attr(feature = "python", serde(default))]
+    pub smooth_goal: Option<Q>,
 }
 
 #[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
@@ -594,6 +597,7 @@ impl Robot {
                 goal: q,
                 allowed,
                 self_contacts: vec![],
+                smooth_goal: None,
             }),
             cache: BTreeMap::new(),
             rows: vec![],
@@ -705,8 +709,19 @@ impl Robot {
         };
         let height = 65. * (1. - smooth(t / 1.2) + smooth((t - 1.9) / 1.4));
         let mut goal = self.q;
-        if let Some(driver) = &self.external {
+        if let Some(driver) = &mut self.external {
             goal = driver.goal;
+            // STS3215 firmware: its P loop tracks an internal target that moves toward the commanded goal at most
+            // max_velocity (BAM feetech/actuator.py q_target_smooth; fitted 4.92 rad/s at 12 V). Seeded at q.
+            let vmax = self.model.servo_max_target_velocity;
+            if vmax > 0. && !crate::env_flag!("LEGOPHYS_NO_SERVO_SLEW") {
+                let mut s = driver.smooth_goal.unwrap_or(self.q);
+                for i in 0..6 {
+                    s[i] += (goal[i] - s[i]).clamp(-vmax * dt, vmax * dt);
+                }
+                driver.smooth_goal = Some(s);
+                goal = s;
+            }
         } else {
             // Runtime goal: on no solution keep the previous goal (the
             // selected target was checked reachable at both end heights).
@@ -748,7 +763,12 @@ impl Robot {
                     bias[i] / self.model.kp
                 })
             .clamp(lo, hi);
-            let raw = self.model.kp * (control - self.q[i]) - kv_act * self.dq[i];
+            // Firmware dead zone: no position torque while |error| <= deadband (Cornier: ~1.5 ticks = 2.3 mrad).
+            let mut err = control - self.q[i];
+            if err.abs() <= self.model.servo_deadband && !crate::env_flag!("LEGOPHYS_NO_SERVO_DEADBAND") {
+                err = 0.;
+            }
+            let raw = self.model.kp * err - kv_act * self.dq[i];
             let clamped = raw.clamp(-self.model.torque, self.model.torque);
             saturated[i] = clamped != raw;
             if implicit {

@@ -55,11 +55,53 @@ fn arm_world_stack_holds_at_2ms_with_the_arm_parked() {
     }
     let goal = w.joints().unwrap();
     w.control(goal).unwrap();
+    w.step(500).unwrap();                                 // the measured servo sags under gravity: settle first
+    let goal = w.joints().unwrap();                       // "not disturbed" = stays at its settled pose
     let p0: Vec<_> = w.poses.iter().map(|p| p.translation.vector).collect();
     w.step(1500).unwrap();                                // 3 s
     let worst = w.poses.iter().zip(&p0).skip(1).map(|(p, q)| (p.translation.vector - q).norm()).fold(0., f64::max);
     assert!(worst < 0.1, "stack moved {worst} mm in 3 s at 2 ms");
     assert!(w.joints().unwrap().iter().zip(goal).all(|(a, b)| (a - b).abs() < 0.01), "arm drifted");
+}
+
+#[test]
+fn servo_firmware_target_rate_limit_and_dead_zone() {
+    // Measured STS3215 servo (robot/apply_servo_params.py, fixtures re-baked): the firmware's P loop tracks an
+    // internal target that moves toward the commanded goal at <= 4.92 rad/s (BAM q_target_smooth), and gives no
+    // position torque inside its 2.3 mrad dead zone (Cornier). Before: the goal acted instantly, no dead zone.
+    let (mut w, _) = arm_world();
+    let q0 = w.joints().unwrap();
+    w.control(q0).unwrap();
+    w.step(200).unwrap();
+    let dt = w.dt;
+    let base = w.robot.as_ref().unwrap().external.as_ref().unwrap().smooth_goal.expect("internal target");
+    let mut goal = q0;
+    goal[0] += 1.0;
+    w.control(goal).unwrap();
+    w.step(50).unwrap();
+    let s = w.robot.as_ref().unwrap().external.as_ref().unwrap().smooth_goal.unwrap();
+    let moved = s[0] - base[0];
+    assert!((moved - 4.92 * dt * 50.).abs() < 1e-9, "internal target moved {moved} rad in {} s", dt * 50.);
+    // Dead zone on the gripper (motor torque of joint 5 is exported in driver.balance[2]): an error inside 2.3 mrad
+    // gives only the damping term, just outside gives kp * error.
+    let mut w = arm_world().0;
+    let q = w.joints().unwrap();
+    w.control(q).unwrap();
+    w.step(500).unwrap();
+    let motor = |w: &mut World, off: f64| {
+        let mut g = w.joints().unwrap();
+        g[5] += off;
+        let s = w.robot.as_mut().unwrap().external.as_mut().unwrap();
+        s.smooth_goal = Some(g.into());            // target already there: isolate the dead zone from the slew
+        w.control(g).unwrap();
+        w.step(1).unwrap();
+        let b = w.robot.as_ref().unwrap().external.as_ref().unwrap().balance;
+        (b[2], b[1])
+    };
+    let (inside, dq_in) = motor(&mut w, 0.0020);
+    assert!((inside + 1.66 * dq_in).abs() < 1e-9, "inside the dead zone: motor {inside} vs -kv dq {}", -1.66 * dq_in);
+    let (outside, dq_out) = motor(&mut w, 0.0040);
+    assert!(outside > 16. * 0.0040 * 0.8 - 1.66 * dq_out.abs(), "outside the dead zone: motor {outside}");
 }
 
 #[test]
@@ -71,6 +113,8 @@ fn arm_world_cc1_redo_keeps_the_arm_state_consistent() {
     w.add_catalog_part(&brick, [0.22, 0.12, 0.00661], [1., 0., 0., 0.]).unwrap();
     let goal = w.joints().unwrap();
     w.control(goal).unwrap();
+    w.step(500).unwrap();                                 // the measured servo sags under gravity: settle first
+    let goal = w.joints().unwrap();
     let n = w.bodies.len();
     w.bodies[n - 1].velocity = V::new(0., 3000., 0.);     // 3 m/s straight at the other brick
     w.step(600).unwrap();
