@@ -920,7 +920,20 @@ impl World {
                         } else {
                             match crate::cold_static::depth(leaf, shape(b), &leaf_rel) {
                                 Ok(d) => d,
-                                Err(()) => deepest_contact_with_annuli(leaf, shape(b), &crate::collision::SOLID, self.body_annuli(b), &leaf_rel).map(|h| h.0),
+                                Err(()) => {
+                                    // Exact SAT on the polyhedral leaves; parry (with tube
+                                    // refinement) only for the round leaves it cannot do
+                                    // (s1715 r3: parry's hull-vs-box manifold reported a
+                                    // 3.35 mm phantom for a wall hull resting on the table).
+                                    match crate::cold_static::depth_partial(leaf, shape(b), &leaf_rel) {
+                                        Ok((poly, round)) if !crate::env_on("LEGOPHYS_NO_COLD_PARTIAL") => {
+                                            let round_depth = crate::deepest_contacts_per_leaf(leaf, shape(b), &crate::collision::SOLID, self.body_annuli(b), &leaf_rel)
+                                                .into_iter().filter(|c| round.contains(&c.1)).map(|c| c.2).fold(None, |m: Option<f64>, d| Some(m.map_or(d, |x| x.max(d))));
+                                            match (poly, round_depth) { (Some(a), Some(r)) => Some(a.max(r)), (a, r) => a.or(r) }
+                                        }
+                                        _ => deepest_contact_with_annuli(leaf, shape(b), &crate::collision::SOLID, self.body_annuli(b), &leaf_rel).map(|h| h.0),
+                                    }
+                                }
                             }
                         };
                         if let Some(d) = d {
