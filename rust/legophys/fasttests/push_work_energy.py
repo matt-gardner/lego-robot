@@ -6,8 +6,10 @@
 Windows: pass 1 replays the whole push sampling every 5 ticks and picks the K ticks of highest part KE (distinct
 parts) plus the system-KE peak; pass 2 replays again with the impulse ledger on in [peak - LEAD, peak + TAIL].
 Work per row uses energy_balance.py's exact form W = J . v_avg + M_COM . w_avg (velocities() = COM + world spin).
-  (3) projection: W_proj = (PE1-PE0) + W_gravity per part (position correction moving a body against gravity);
-      positive W_proj on a part with no moving partner (arm, or a body faster than MOVING_V) in the window fails.
+  (3) projection: W_proj = m g * sum(ledger pose_corrections COM z translation) per part (rotation corrections are
+      about the COM: no PE). PE closure (PE1-PE0) - m g v_pos_z dt - W_proj is reported (symplectic Euler: dz = v_pos dt,
+      v_pos = v+ - sum J_velocity_repair / m, matching A's energy_balance.py).
+      Positive W_proj on a part with no moving partner (arm, or a body faster than MOVING_V) in the window fails.
 tol = n_terms * eps_f64 * sum|terms| per check (floating-point summation bound of the terms; derived, not tuned)."""
 import json, os
 import numpy as np
@@ -104,12 +106,13 @@ def gate(fixture_path):
             dE = sum((a[0] + a[1]) - (b[0] + b[1]) for a, b in zip(e1, e0))
             W_arm, W_st, res = 0.0, np.zeros(nP), np.zeros(nP)
             st_n, st_abs, pj, pj_abs, mov = np.zeros(nP), np.zeros(nP), np.zeros(nP), np.zeros(nP), np.zeros(nP, bool)
+            pe_cl = np.zeros(nP)
             sys_n, sys_abs = 0.0, 0.0
             dt = w.dt
             Vnow = np.asarray(w.velocities())
             for k, b in enumerate(ids):
                 va = (e0[k][3] + e1[k][3]) / 2; oa = (e0[k][4] + e1[k][4]) / 2
-                W_rows = 0.0
+                W_rows = 0.0; J_rep = np.zeros(3)
                 for r in w.impulse_ledger(b)["last_native_interval"].get("pairs", []):
                     on_b = r["b"]["body_id"] == b
                     other = r["a"] if on_b else r["b"]
@@ -117,6 +120,8 @@ def gate(fixture_path):
                     J = sgn * np.asarray(r["impulse_on_b_world_ns"], float)
                     M = np.asarray(r["moment_on_b_about_reference_world_nms"] if on_b else r["moment_on_a_about_reference_world_nms"], float)
                     Wr = float(J @ va + M @ oa); W_rows += Wr
+                    if r.get("phase") == "velocity_repair":    # post-integration: not in the position update (A)
+                        J_rep += J
                     # dot-product round-off scale: sum_j |J_j v_j| + |M_j w_j| (standard fl(x.y) bound), not |Wr|
                     Wa = float(np.abs(J) @ np.abs(va) + np.abs(M) @ np.abs(oa))
                     kind = other.get("kind")
@@ -131,15 +136,21 @@ def gate(fixture_path):
                 # ledger closure residual of this part this tick: dKE - sum(row work) - gravity work
                 Wg = -st["M"][k] * G * va[2] * dt
                 res[k] = (e1[k][0] - e0[k][0]) - W_rows - Wg
-                # projection (position-correction) energy: PE change not explained by gravity work along v_avg
-                pj[k] = (e1[k][1] - e0[k][1]) + Wg
-                pj_abs[k] = abs(e1[k][1]) + abs(e0[k][1]) + abs(Wg)
+                # projection energy: m g * (COM z translation of this tick's ledger pose_corrections). Rotation
+                # corrections are about the COM and do not change PE. The integrator is symplectic Euler
+                # (dz = v+ dt), so the PE side books gravity as m g v+_z dt; the KE side keeps v_avg (impulse work).
+                pcs = w.impulse_ledger(b)["last_native_interval"].get("pose_corrections", [])
+                pj[k] = st["M"][k] * G * sum(float(pc["com_translation_world_m"][2]) for pc in pcs)
+                pe_res = (e1[k][1] - e0[k][1]) - st["M"][k] * G * (e1[k][3][2] - J_rep[2] / st["M"][k]) * dt - pj[k]
+                pe_cl[k] = abs(pe_res)
+                pj_abs[k] = st["M"][k] * G * sum(abs(float(pc["com_translation_world_m"][2])) for pc in pcs)
                 sys_n += 4; sys_abs += abs(e1[k][0]) + abs(e0[k][0]) + abs(e1[k][1]) + abs(e0[k][1])
             for s in live:
                 a = acc[s]
                 a["dE"] += dE; a["W_arm"] += W_arm; a["W_static"] += W_st; a["res"] += res
                 a["st_n"] += st_n; a["st_abs"] += st_abs; a["sys_n"] += sys_n; a["sys_abs"] += sys_abs
                 a["W_proj"] += pj; a["pj_n"] += 3; a["pj_abs"] += pj_abs; a["moving_partner"] |= mov
+                a["pe_closure_max"] = max(a.get("pe_closure_max", 0.0), float(pe_cl.max()))
         if tick >= T_end:
             return "stop"
     _replay(fx, p2)
@@ -156,6 +167,7 @@ def gate(fixture_path):
         rows.append({"window_ticks": list(s), "dE_uJ": u(a["dE"]), "W_arm_uJ": u(a["W_arm"]),
                      "system_excess_uJ": u(excess), "system_tol_uJ": u(tol_sys),
                      "system_W_proj_uJ": u(a["W_proj"].sum()),
+                     "pe_closure_max_per_tick_uJ": u(a.get("pe_closure_max", 0.0)),
                      "max_static_part": names[j], "static_work_uJ": u(a["W_static"][j]), "static_tol_uJ": u(tol_st[j]),
                      "static_part_closure_residual_uJ": u(abs(a["res"][j])),
                      "all_static_over_tol": [(names[k], u(a["W_static"][k]), u(tol_st[k]), u(a["W_proj"][k]))
