@@ -3530,7 +3530,7 @@ def _():
     return _flat_drop(12.0)
 
 
-def _pillars(ratio, seconds=3.0):
+def _pillars(ratio, seconds=3.0, settle=0.1):
     """Heavy 80x80x8 mm plate on five 4x4x3.2 mm ABS pillars; ratio = plate/pillar mass."""
     pillar = box("p", [0.002, 0.002, 0.0016])
     dens = ratio * (0.004 * 0.004 * 0.0032 * ABS_DENSITY_) / (0.08 * 0.08 * 0.008)
@@ -3538,13 +3538,26 @@ def _pillars(ratio, seconds=3.0):
     for x, y in [(-0.035, -0.035), (0.035, -0.035), (-0.035, 0.035), (0.035, 0.035), (0, 0)]:
         sc.add(pillar, [x, y, TABLE_Z + 0.0016])
     sc.add(box("heavy", [0.04, 0.04, 0.004], density=dens), [0, 0, TABLE_Z + 0.0072 + 1e-6])
-    return rest_check(sc, range(6), seconds=seconds)
+    return rest_check(sc, range(6), seconds=seconds, settle=settle)
 
 
 # list-v26 worst heavy/light pair: 648 Baseplate 16x32 (59.2 g) / 2705 pin (0.024 g) = 2492.
 for _r in (500, 1000, 2500):
     scene(f"stress_mass_ratio_{_r}", ["stress", "report_only"])(lambda r=_r: _pillars(r))
-scene("stress_mass_ratio_5000", ["stress", "analytic"])(lambda: _pillars(5000))
+
+
+@scene("stress_mass_ratio_5000", ["stress", "analytic"])
+def _():
+    """5000:1 (2x the catalog worst case). The load-on transient pushes the pillars ~20 um into the table and
+    tilts them ~0.07 deg in the first 0.1 s; PGS recovers them to slop depth by ~0.5 s (0.6.18: 0.04 deg residual,
+    the same as 2500). Coordinator: gate the end state (drift/tilt measured after a 0.5 s settle); the transient
+    peak (from t = 0) is logged, report-only."""
+    r = _pillars(5000, settle=0.5)
+    pk = _pillars(5000, seconds=0.5, settle=0.0)
+    r.setdefault("details", {}).update(transient_tilt_deg=pk["details"]["tilt_deg"],
+                                       transient_max_overlap_mm=pk["details"]["max_overlap_mm"],
+                                       transient_drift_mm=pk["metric"])
+    return r
 
 
 def _wall_hit(speed, edge, seconds=0.3):
