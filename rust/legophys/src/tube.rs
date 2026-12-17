@@ -374,7 +374,14 @@ pub(crate) fn refine_warm(
     use rapier3d::parry::{query::TrackedContact, shape::PackedFeatureId};
     let mut extra = Vec::new();
     for m in manifolds.iter_mut() {
-        if m.points.is_empty() {
+        // Tube leaves are refined even when parry's solid-leaf manifold came
+        // back empty: parry's solid cylinder query can drop a slot for one
+        // tick while the annular rim still touches (s974 u8101 ticks 505/607:
+        // rim at -0.32 um vanished, body dropped 5 um, projection re-lifted
+        // it; pile-defects-b/projqp/s974_mani615.txt). Zero cost where the
+        // slot is never empty (gen30/rest88 bit-identical).
+        // Off: LEGOPHYS_NO_TUBE_REFINE_EMPTY (any value, see env_flag!).
+        if m.points.is_empty() && crate::env_flag!("LEGOPHYS_NO_TUBE_REFINE_EMPTY") {
             continue;
         }
         let a = tube(first, first_annuli, m.subshape1);
