@@ -2596,6 +2596,9 @@ fn advance_scene(
                     for p in projections.iter() {
                         let depth = p.2.norm() / 0.3 + 0.005;
                         if depth > s {
+                            if !l.contains(&(p.0, p.1)) && !deep_now.contains(&(p.0, p.1)) && std::env::var_os("LEGOPHYS_DIAG_SAFETY").is_some() {
+                                eprintln!("SAFETYLATCH pair ({}, {}) depth_um {:.1}", p.0, p.1, depth * 1e3);
+                            }
                             deep_now.insert((p.0, p.1));
                         }
                     }
