@@ -198,6 +198,55 @@ fn tube(shape: &SharedShape, annuli: &crate::collision::Annuli, index: u32) -> O
 }
 
 thread_local! { static PRODUCER: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") }; }
+
+type D3 = Vector3<f64>;
+
+/// Candidate set containing every real root of a polynomial (coefficients
+/// low → high): roots are separated by the roots of p', so bisect every sign
+/// change between consecutive critical points within the Cauchy bound; the
+/// critical points themselves are included too (they carry any even-
+/// multiplicity root). Callers evaluate candidates, so extras are harmless.
+fn poly_roots(c: &[f64]) -> Vec<f64> {
+    let mut c = c.to_vec();
+    while c.len() > 1 && c.last().unwrap().abs() <= 1e-300 { c.pop(); }
+    let n = c.len() - 1;
+    if n == 0 { return Vec::new(); }
+    if n == 1 { return vec![-c[0] / c[1]]; }
+    let lead = c[n];
+    let bound = 1. + c[..n].iter().map(|x| (x / lead).abs()).fold(0., f64::max);
+    let d: Vec<f64> = (1..=n).map(|k| c[k] * k as f64).collect();
+    let mut pts = vec![-bound];
+    let mut crit: Vec<f64> = poly_roots(&d).into_iter().filter(|x| x.abs() < bound).collect();
+    crit.sort_by(f64::total_cmp);
+    pts.extend(crit.iter().copied());
+    pts.push(bound);
+    let ev = |x: f64| c.iter().rev().fold(0., |acc, k| acc * x + k);
+    let mut out = crit;
+    for w in pts.windows(2) {
+        let (mut lo, mut hi) = (w[0], w[1]);
+        let (flo, fhi) = (ev(lo), ev(hi));
+        if flo == 0. { out.push(lo); continue; }
+        if flo.signum() == fhi.signum() { continue; }
+        for _ in 0..200 {
+            let mid = 0.5 * (lo + hi);
+            if mid == lo || mid == hi { break; }
+            if ev(mid).signum() == flo.signum() { lo = mid } else { hi = mid }
+        }
+        out.push(0.5 * (lo + hi));
+    }
+    out
+}
+
+/// All θ in (-π, π] with k0 + k1 cosθ + k2 sinθ + k3 cos2θ + k4 sin2θ = 0: with
+/// t = tan(θ/2) this is a quartic times (1+t²)²; θ = π is checked directly.
+fn trig2_roots(k: &[f64; 5]) -> Vec<f64> {
+    let [k0, k1, k2, k3, k4] = *k;
+    // (1+t²)² f: cos = (1-t²)/(1+t²), sin = 2t/(1+t²), cos2 = ((1-t²)² - 4t²)/(1+t²)², sin2 = 4t(1-t²)/(1+t²)².
+    let c = [k0 + k1 + k3, 2. * k2 + 4. * k4, 2. * k0 - 6. * k3, 2. * k2 - 4. * k4, k0 - k1 + k3];
+    let mut out: Vec<f64> = poly_roots(&c).into_iter().map(|t| 2. * t.atan()).collect();
+    out.push(std::f64::consts::PI);
+    out
+}
 thread_local! { pub(crate) static TILTED_CALLS: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) }; }
 // `tilted` runs the global branch-and-bound only for a cylinder partner (a stud
 // entering the bore, where narrow wall basins hide between coarse caps);
@@ -1010,41 +1059,80 @@ impl Tube {
     /// of the deepest exit min(r - bore, ro - r, h - |y|) among them.
     /// Off: LEGOPHYS_TILTED_NO_STUD_SEED.
     pub fn stud_seeds(&self, pose: &Isometry3<f32>, cyl: &Cylinder) -> Vec<f32> {
-        let (ht, bore, ro) = (self.outer.half_height, self.bore as f32, self.outer.radius);
-        let (h, r) = (cyl.half_height, cyl.radius);
-        let u = pose.rotation * Vector3::y();
+        let (ht, bore, ro) = (self.outer.half_height as f64, self.bore, self.outer.radius as f64);
+        let (h, r) = (cyl.half_height as f64, cyl.radius as f64);
+        let u = (pose.rotation * Vector3::y()).cast::<f64>();
         // Exact precheck: every stud point is c + t u + r w (|t| <= h, |w| = 1),
         // so its distance from the tube axis is at most |c_xz| + h |u_xz| + r.
         // Below the bore nothing can be seeded (all candidates are skipped).
-        let c = pose.translation.vector;
+        let c = pose.translation.vector.cast::<f64>();
         if c.x.hypot(c.z) + h * u.x.hypot(u.z) + r < bore { return Vec::new(); }
-        let mut best_r = (f32::MIN, 0f32);
-        let mut best_e = (0f32, None::<f32>);
-        let mut consider = |p: Point3<f32>| {
-            if p.y.abs() > ht { return; }
-            let rr = p.x.hypot(p.z);
-            if rr < bore { return; }
-            let az = p.z.atan2(p.x);
-            if rr > best_r.0 { best_r = (rr, az); }
-            let e = (rr - bore).min(ro - rr).min(ht - p.y.abs());
-            if e > best_e.0 { best_e = (e, Some(az)); }
-        };
-        let n = 720;
-        for i in 0..n {
-            let th = i as f32 * std::f32::consts::TAU / n as f32;
-            let w = Vector3::new(r * th.cos(), 0., r * th.sin());
-            for s in [-1f32, 1.] { consider(pose * Point3::new(w.x, s * h, w.z)); }
-            if u.y.abs() > 0. {
-                let base = pose * Point3::new(w.x, 0., w.z);
-                for y in [-ht, ht] {
-                    let t = (y - base.y) / u.y;
-                    if t.abs() <= h { consider(base + u * t); }
-                }
+        let ex = (pose.rotation * Vector3::x()).cast::<f64>() * r;
+        let ez = (pose.rotation * Vector3::z()).cast::<f64>() * r;
+        // Each candidate curve is p(θ) = p0 + a cosθ + b sinθ on a θ-range where
+        // `valid` holds: the two rims (p0 = c ± h u), and the cuts of the
+        // lateral surface by the slab planes y = ±ht (t(θ) = (Y - base_y)/u_y,
+        // which keeps p linear in cosθ, sinθ). On such a curve ρ², y and the
+        // exit depth's pieces are trig polynomials of degree <= 2, so every
+        // maximum of ρ and of e = min(ρ - bore, ro - ρ, ht - |y|) lies at a
+        // root of a degree-2 trig equation (critical points, crossings between
+        // pieces, validity endpoints), solved exactly as a quartic in tan(θ/2).
+        let mut curves: Vec<(D3, D3, D3, Option<f64>)> = Vec::new(); // p0, a, b, cut-plane Y
+        for s in [-1f64, 1.] { curves.push((c + u * (s * h), ex, ez, None)); }
+        if u.y != 0. {
+            for y in [-ht, ht] {
+                let k = |v: D3| v - u * (v.y / u.y);
+                curves.push((c + u * ((y - c.y) / u.y), k(ex), k(ez), Some(y)));
+            }
+        }
+        let mut best_r = (f64::MIN, 0f64);
+        let mut best_e = (0f64, None::<f64>);
+        for (p0, a, b, cut) in curves {
+            let p = |th: f64| p0 + a * th.cos() + b * th.sin();
+            let valid = |th: f64| {
+                let q = p(th);
+                let t_ok = match cut { None => true, Some(_) => { let t = (q - c).dot(&u); t.abs() <= h * (1. + 1e-12) } };
+                t_ok && q.y.abs() <= ht * (1. + 1e-12)
+            };
+            // Trig forms [k0, cos, sin, cos2, sin2].
+            let lin = |k0: f64, kc: f64, ks: f64| [k0, kc, ks, 0., 0.];
+            let rho2 = {
+                let (aa, bb, ab) = (a.x * a.x + a.z * a.z, b.x * b.x + b.z * b.z, a.x * b.x + a.z * b.z);
+                let (pa, pb, pp) = (p0.x * a.x + p0.z * a.z, p0.x * b.x + p0.z * b.z, p0.x * p0.x + p0.z * p0.z);
+                [pp + 0.5 * (aa + bb), 2. * pa, 2. * pb, 0.5 * (aa - bb), ab]
+            };
+            let y = lin(p0.y, a.y, b.y);
+            let sq = |f: [f64; 5]| [f[0] * f[0] + 0.5 * (f[1] * f[1] + f[2] * f[2]), 2. * f[0] * f[1], 2. * f[0] * f[2],
+                                     0.5 * (f[1] * f[1] - f[2] * f[2]), f[1] * f[2]]; // square of a degree-1 form
+            let sub = |f: [f64; 5], g: [f64; 5]| [f[0] - g[0], f[1] - g[1], f[2] - g[2], f[3] - g[3], f[4] - g[4]];
+            let deriv = |f: [f64; 5]| [0., f[2], -f[1], 2. * f[4], -2. * f[3]];
+            let mut eqs: Vec<[f64; 5]> = vec![deriv(rho2), deriv(y), sub(y, lin(ht, 0., 0.)), sub(y, lin(-ht, 0., 0.)),
+                sub(rho2, lin(((bore + ro) * 0.5).powi(2), 0., 0.))];
+            for sgn in [-1f64, 1.] {
+                // ρ = bore + ht - sgn·y and ρ = ro - ht + sgn·y (where sgn·y = |y|).
+                eqs.push(sub(rho2, sq(lin(bore + ht - sgn * p0.y, -sgn * a.y, -sgn * b.y))));
+                eqs.push(sub(rho2, sq(lin(ro - ht + sgn * p0.y, sgn * a.y, sgn * b.y))));
+            }
+            if cut.is_some() {
+                let tl = lin((p0 - c).dot(&u), a.dot(&u), b.dot(&u));
+                eqs.push(sub(tl, lin(h, 0., 0.))); eqs.push(sub(tl, lin(-h, 0., 0.)));
+            }
+            let mut ths: Vec<f64> = Vec::new();
+            for e in &eqs { ths.extend(trig2_roots(e)); }
+            for th in ths {
+                if !valid(th) { continue; }
+                let q = p(th);
+                let rr = q.x.hypot(q.z);
+                if rr < bore { continue; }
+                let az = q.z.atan2(q.x);
+                if rr > best_r.0 { best_r = (rr, az); }
+                let e = (rr - bore).min(ro - rr).min(ht - q.y.abs());
+                if e > best_e.0 { best_e = (e, Some(az)); }
             }
         }
         let mut out = Vec::new();
-        if best_r.0 > bore { out.push(best_r.1); }
-        if let Some(a) = best_e.1 { if (a - best_r.1).abs() > 0. { out.push(a); } }
+        if best_r.0 > bore { out.push(best_r.1 as f32); }
+        if let Some(a) = best_e.1 { if (a - best_r.1).abs() > 0. { out.push(a as f32); } }
         out
     }
 
@@ -2219,6 +2307,49 @@ fn tilted_vs_bnb_box_survey() {
         if e > worst { worst = e; eprintln!("k {k} box {} oracle {} multi {} pose {:?}", k % 3, o.dist, md, pose); }
     }
     eprintln!("{n} touching poses, {bad} under-report > 0.1 um, worst {worst}");
+}
+
+#[test]
+fn stud_seeds_match_dense_brute_force() {
+    // The closed-form seeds must find the radial maximum over the stud rims
+    // and slab-plane cuts that a dense 200k-sample scan finds.
+    let tube = Tube { outer: Cylinder::new(0.8, 3.2), bore: 2.4 };
+    let stud = Cylinder::new(0.8, 2.4);
+    let mut seed = 4242u64;
+    let mut rnd = || { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); ((seed >> 33) as f64) / (1u64 << 31) as f64 };
+    let mut checked = 0;
+    for _ in 0..400 {
+        let tilt = (2. + 40. * rnd()) as f32;
+        let az = (std::f64::consts::TAU * rnd()) as f32;
+        let rot = rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::new(az.cos(), 0., az.sin()) * tilt.to_radians());
+        let off = Vector3::new(0.3 * (rnd() as f32 - 0.5), 0., 0.3 * (rnd() as f32 - 0.5));
+        let c = Vector3::new(0., (0.8 - (-0.3 + 0.6 * rnd())) as f32, 0.) + off + rot * Vector3::new(0., 0.8, 0.);
+        let pose = Isometry3::from_parts(rapier3d::na::Translation3::from(c), rot);
+        let seeds = tube.stud_seeds(&pose, &stud);
+        // brute force
+        let (ht, bore) = (0.8f64, 2.4f64);
+        let u = (rot * Vector3::y()).cast::<f64>();
+        let mut best = (f64::MIN, 0f64);
+        let n = 200_000;
+        for i in 0..n {
+            let th = i as f64 * std::f64::consts::TAU / n as f64;
+            let w = (rot * Vector3::new(2.4 * th.cos() as f32, 0., 2.4 * th.sin() as f32)).cast::<f64>();
+            let mut cands = vec![];
+            for s in [-1f64, 1.] { cands.push(c.cast::<f64>() + u * (s * 0.8) + w); }
+            if u.y != 0. { for y in [-ht, ht] { let base = c.cast::<f64>() + w; let t = (y - base.y) / u.y; if t.abs() <= 0.8 { cands.push(base + u * t); } } }
+            for q in cands {
+                if q.y.abs() > ht { continue; }
+                let rr = q.x.hypot(q.z);
+                if rr >= bore && rr > best.0 { best = (rr, q.z.atan2(q.x)); }
+            }
+        }
+        if best.0 <= bore { continue; }
+        checked += 1;
+        assert!(!seeds.is_empty(), "brute finds rho {} > bore but no seed", best.0);
+        let d = ((seeds[0] as f64 - best.1).rem_euclid(std::f64::consts::TAU)).min((best.1 - seeds[0] as f64).rem_euclid(std::f64::consts::TAU));
+        assert!(d < 2e-3, "seed az {} vs brute {} (rho {})", seeds[0], best.1, best.0);
+    }
+    assert!(checked > 50, "{checked}");
 }
 
 #[test]
