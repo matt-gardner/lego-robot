@@ -104,6 +104,13 @@ struct World {
     /// reset()/restore() of a good snapshot clears it. Not serialised.
     #[serde(skip)]
     poisoned: Option<String>,
+    /// LEGOPHYS_INITIAL_REPAIR: the one-time initial-state repair has run for this world (fresh or restored; not
+    /// serialised, so a restored world is repaired once before its first step).
+    #[serde(skip)]
+    initial_repaired: bool,
+    /// Pairs the initial repair depenetrated: (a, b, depth mm before), for World.initial_repairs().
+    #[serde(skip)]
+    initial_repairs: Vec<(usize, usize, f64)>,
 }
 
 impl World {
@@ -291,6 +298,8 @@ impl World {
             static_leaves: None,
             impulse_observer: crate::impulse_ledger::Observer::default(),
             poisoned: None,
+            initial_repaired: false,
+            initial_repairs: Vec::new(),
         }
     }
     fn body_annuli(&self, id: usize) -> &crate::collision::Annuli {
@@ -616,6 +625,11 @@ impl World {
         }
         Ok(())
     }
+    /// Pairs depenetrated by the one-time initial-state repair (LEGOPHYS_INITIAL_REPAIR, set by
+    /// LEGOPHYS_PROFILE=exact): list of (body_a, body_b, depth_m before). Empty if nothing needed repair or it is off.
+    fn initial_repairs(&self) -> Vec<(usize, usize, f64)> {
+        self.initial_repairs.iter().map(|&(a, b, d)| (a, b, d * 1e-3)).collect()
+    }
     /// Steps `count` ticks. A panic inside the engine raises
     /// legophys.EngineError (a RuntimeError) with the tick and message.
     fn step(&mut self, count: usize) -> PyResult<f32> {
@@ -793,6 +807,15 @@ impl World {
     fn arm_limits(&self) -> Option<[[f64; 2]; 6]> {
         self.robot.as_ref().map(|r| r.limits())
     }
+    /// Joint torques (N m) the servos must supply to hold pose `q` at rest (the arm model's gravity torque) and the
+    /// servo position gain kp (N m/rad). Controller feedforward ("aim high"): q_cmd = q* + G(q*)/kp. Pure.
+    fn arm_gravity_torque(&self, q: [f64; 6]) -> PyResult<([f64; 6], f64)> {
+        let robot = self.robot.as_ref().ok_or_else(|| PyValueError::new_err("no arm"))?;
+        if !q.iter().all(|x| x.is_finite()) {
+            return Err(PyValueError::new_err("invalid joint vector"));
+        }
+        Ok((robot.gravity_torque(q), robot.servo_kp()))
+    }
     /// Seconds per native tick, not the trainer action interval.
     #[getter]
     fn dt(&self) -> f64 {
@@ -920,7 +943,20 @@ impl World {
                         } else {
                             match crate::cold_static::depth(leaf, shape(b), &leaf_rel) {
                                 Ok(d) => d,
-                                Err(()) => deepest_contact_with_annuli(leaf, shape(b), &crate::collision::SOLID, self.body_annuli(b), &leaf_rel).map(|h| h.0),
+                                Err(()) => {
+                                    // Exact SAT on the polyhedral leaves; parry (with tube
+                                    // refinement) only for the round leaves it cannot do
+                                    // (s1715 r3: parry's hull-vs-box manifold reported a
+                                    // 3.35 mm phantom for a wall hull resting on the table).
+                                    match crate::cold_static::depth_partial(leaf, shape(b), &leaf_rel) {
+                                        Ok((poly, round)) if !crate::env_on("LEGOPHYS_NO_COLD_PARTIAL") => {
+                                            let round_depth = crate::deepest_contacts_per_leaf(leaf, shape(b), &crate::collision::SOLID, self.body_annuli(b), &leaf_rel)
+                                                .into_iter().filter(|c| round.contains(&c.1)).map(|c| c.2).fold(None, |m: Option<f64>, d| Some(m.map_or(d, |x| x.max(d))));
+                                            match (poly, round_depth) { (Some(a), Some(r)) => Some(a.max(r)), (a, r) => a.or(r) }
+                                        }
+                                        _ => deepest_contact_with_annuli(leaf, shape(b), &crate::collision::SOLID, self.body_annuli(b), &leaf_rel).map(|h| h.0),
+                                    }
+                                }
                             }
                         };
                         if let Some(d) = d {
@@ -962,6 +998,11 @@ impl World {
         self.robot
             .as_ref()
             .map_or_else(Vec::new, |r| r.current_self_contacts())
+    }
+    /// perf (coordinator, generation): while `on`, the stick/exact path (STICK_FIRST, STICK_EXACT and so
+    /// COLLAPSE/SKIP) and DIAG_NO_PROJ are ignored and the stock solver runs. PROCESS-WIDE, not per world.
+    fn set_stock_override(&self, on: bool) {
+        crate::set_stock_override(on);
     }
     /// Enable a rolling cumulative sampled-motion budget; never changes dynamics.
     #[pyo3(signature=(window_s, max_motion_m=0.0001))]
@@ -1439,12 +1480,24 @@ impl World {
             crate::collision::validate(&part.shape, &part.annuli).map_err(PyValueError::new_err)?;
         }
         world.restart_settlement("restore");
+        // Coordinator: restore = continuation. A restored mid-run exact-path state can legitimately carry pairs
+        // deeper than the skin (up to the 150 um latch), so the initial-state repair never runs on restore unless
+        // a tool opts in explicitly (LEGOPHYS_INITIAL_REPAIR_ON_RESTORE=1).
+        world.initial_repaired = !crate::env_on("LEGOPHYS_INITIAL_REPAIR_ON_RESTORE");
         Ok(world)
     }
 }
 
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    // Named config preset (LEGOPHYS_PROFILE) is applied before any engine flag is read; the
+    // effective config is printed once per process and exposed as legophys._native.CONFIG.
+    let config = crate::apply_profile().map_err(pyo3::exceptions::PyValueError::new_err)?;
+    // Stock processes stay silent (production stderr unchanged); any profile or stick flag prints.
+    if !config.ends_with("(stock)") {
+        eprintln!("{config}");
+    }
+    module.add("CONFIG", config)?;
     module.add("EngineError", module.py().get_type::<EngineError>())?;
     // Single version source: Cargo.toml (pyproject's version is dynamic).
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;
@@ -1483,6 +1536,13 @@ impl World {
             static_parts: self.static_leaves.as_ref(),
         };
         let mut depth = 0f32;
+        if !self.initial_repaired && crate::pile::initial_repair_on() && !self.parts.is_empty() {
+            self.initial_repaired = true;
+            self.initial_repairs = crate::pile::repair_initial_overlaps(&geometry, &mut self.poses, &mut self.bodies, &mut self.cache, self.dt, 20);
+            for (a, b, d) in &self.initial_repairs {
+                eprintln!("INITIAL_REPAIR tick {} pair ({a}, {b}) depth_um {:.1}", self.tick, d * 1e3);
+            }
+        }
         for _ in 0..count {
             let capture = if self.impulse_observer.enabled {
                 self.impulse_observer.last = None;

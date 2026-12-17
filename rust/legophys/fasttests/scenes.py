@@ -820,7 +820,11 @@ def arm_identity(name, with_brick):
     import hashlib as _h  # noqa: F401
     h, w = arm_trace(with_brick)
     mode = _servo_mode()
-    path = os.path.join(GOLDEN, name + ("" if mode == "explicit" else "__implicit") + ".txt")
+    # Coordinator: LEGOPHYS_PROFILE=exact has its own golden (the stick/exact path legitimately changes non-arm
+    # islands); the stock golden is unchanged. Selected from the engine's resolved config, not the environment.
+    import legophys as _lp
+    exact = "profile=exact" in getattr(_lp, "CONFIG", "")
+    path = os.path.join(GOLDEN, name + ("" if mode == "explicit" else "__implicit") + ("__exact" if exact else "") + ".txt")
     want = open(path).read().split()[0] if os.path.exists(path) else None
     if os.environ.get("FASTTESTS_WRITE_GOLDEN") == "1":
         os.makedirs(GOLDEN, exist_ok=True)
@@ -919,7 +923,8 @@ def _grasp_hold_scene(fx_name, ramp_lift_s=None, mujoco_ref_mm=None):
         lift = (rec["brick"][-1][2] - rec["z_table_rest"]) * 1e3
         ok = margin >= 1.5 and slip * 1e3 <= lim
         return result(ok, slip * 1e3, lim, "mm brick slip in the jaw (link-4) frame to the end of the lift "
-                      "(limit max(0.1, 2 x MuJoCo-held lift slip))", margin=margin, jaw_N_min=n,
+                      + ("(limit max(0.1, 2 x MuJoCo-held lift slip))" if mujoco_ref_mm else "(analytic friction-cone limit 0.1 mm)"),
+                      margin=margin, jaw_N_min=n, cone_ok=bool(margin >= 1.5),
                       jaw_loads_lift=rec["loads"]["lift"], lift_accel_max_m_s2=a, need_N=need, worst_at=when,
                       lift_mm=lift, hold_slip_mm=_grasp_slip_hold(rec) * 1e3, mujoco_lift_slip_mm=mujoco_ref_mm)
     fn.__doc__ = (f"ANALYTIC friction hold. Compiled SO-101 pinches a catalog 3003 ({fx_name}; perf/arm helper's "
@@ -941,13 +946,22 @@ def _grasp_slip_hold(rec):
     return worst
 
 
-for _fx, _mj in (("grasp_3003_0p2_0p05.json", 0.1016), ("grasp_3003_0p18_0p05.json", 0.1043)):
+for _fx in ("grasp_3003_0p2_0p05.json", "grasp_3003_0p18_0p05.json"):
     _n = _fx[len("grasp_"):-5]
-    _f = _grasp_hold_scene(_fx, mujoco_ref_mm=_mj)
-    _f.__doc__ += (f" Limit = max(0.1, 2 x MuJoCo-held lift-phase slip {_mj} mm) (perf helper's mj_grasp_ref on the "
-                   "captured schedule, servo-main 286afb0; MuJoCo jaw normals 37.5 N vs legophys 36.5 N; this helper's "
-                   "mj_grasp_ref.py from the descend pose: 0.090/0.093 mm). Hold creep reported separately.")
-    SCENES[f"grasp_{_n}_friction_hold"] = (_f, ("arm", "grasp", "mujoco"))
+    _f = _grasp_hold_scene(_fx)
+    _f.__doc__ += (
+        " Limit = 0.1 mm, the ANALYTIC friction-cone bound (coordinator, jaw-land): two opposing jaw faces with "
+        "normal loads N1, N2 and friction mu hold the brick without sliding iff the required tangential force "
+        "m (g + a) <= mu (N1 + N2) (the inertial moment of a centred 1.4 g brick is negligible); inside the cone a "
+        "rigid Coulomb grip slides by exactly 0, so the gate allows only the 0.1 mm strict slip floor and gates the "
+        "cone condition itself (margin >= 1.5, reported with jaw loads, lift acceleration and required force). "
+        "The former limit max(0.1, 2 x MuJoCo lift slip 0.1016 / 0.1043 mm) came from MuJoCo with the MJCF jaw "
+        "primitives; with the real jaw hulls (robot file default) MuJoCo is not a usable reference: "
+        "mj_grasp_hull_ref.py (hulls as convex mesh geoms, multiccd on, same contact parameters) holds the brick "
+        "1.12 mm inside the jaws and lets it creep ~2.6 mm/s along the jaw face even in the static hold at ~400x "
+        "cone margin (3.90 mm lift / 6.11 mm hold slip): soft-constraint compliance, not Coulomb physics, and "
+        "tuning solref/solimp to hide it would be a tuned reference. Hold creep reported separately.")
+    SCENES[f"grasp_{_n}_friction_hold"] = (_f, ("arm", "grasp", "analytic"))
 _fn = _grasp_hold_scene("grasp_3003_0p2_0p05.json", ramp_lift_s=4.0)
 _fn.__doc__ = ("CONTROL (slow lift). As grasp_3003_0p2_0p05_friction_hold, but the lift goal is a 4 s smoothstep "
                "ramp (low acceleration) instead of a step. Same analytic gate (slip <= 0.1 mm). Passing here while "
@@ -982,7 +996,13 @@ def _servo_step_scene(start_name):
     def fn():
         import legophys
         ref = json.load(open(os.path.join(HERE, "fixtures", "servo_step_mujoco_ref.json")))
-        fx = json.load(open(os.path.join(HERE, "fixtures", ref["fixture"])))
+        # Pinned to the MJCF-jaw compile (coordinator): the MuJoCo reference was computed with the MJCF's jaw
+        # primitives, and in the descend run the jaws meet the table, so legophys must collide with the SAME jaw
+        # geometry for q(t) to be comparable. This scene tests servo dynamics, not jaw contact; the default robot
+        # file's real jaw hulls (jaw_hulls_so101.json) are exercised by the grasp/stack/pick scenes.
+        # grasp_3003_0p2_0p05_mjcf_jaws.json = the grasp fixture as captured before the hull landing.
+        fx = json.load(open(os.path.join(HERE, "fixtures", "grasp_3003_0p2_0p05_mjcf_jaws.json")))
+        assert ref["fixture"] == "grasp_3003_0p2_0p05_mjcf_jaws.json", ref["fixture"]
         rows, worst, worst_final = [], 0.0, 0.0
         for r in ref["runs"]:
             if r["start"] != start_name:
@@ -1001,14 +1021,22 @@ def _servo_step_scene(start_name):
             rows.append(dict(joint=r["joint"], max_err_rad=round(e, 4), final_err_rad=round(ef, 4),
                              settle_err_rad=round(settle_err, 5), lp_final=np.round(w.joints(), 4).tolist(),
                              mj_final=np.round(r["q"][-1], 4).tolist()))
-        return result(worst <= 0.02, worst, 0.02, "rad max |q_legophys - q_MuJoCo| over 0.5 s, 6 joint steps",
-                      worst_final_rad=worst_final, runs=rows)
+        # Static-friction band (coordinator): a P-servo with dry friction f stops anywhere with |goal - q| <= f/kp
+        # (the dead zone, 2.3 mrad, lies inside it), and legophys and MuJoCo resolve dry friction differently, so at
+        # rest two correct solvers may differ by up to 2 f/kp (18.6 mrad for the measured STS3215). Gate the final
+        # (rest) error against that; the transient max is reported.
+        sv = ref.get("servo") or {}
+        band = sv["frictionloss"] / sv["kp"] if sv.get("kp") else 0.0
+        limit = 2 * band if band > 0 else 0.02
+        return result(worst_final <= limit, worst_final, limit,
+                      "rad final |q_legophys - q_MuJoCo| after 0.5 s, 6 joint steps (gate 2 x frictionloss/kp)",
+                      worst_transient_rad=worst, friction_band_rad=band, runs=rows)
     fn.__doc__ = (f"MuJoCo-referenced SERVO STEP RESPONSE from the '{start_name}' pose of the grasp fixture (same "
-                  "SO-101 MJCF). Each joint's goal steps +0.2 rad (servo saturates at forcerange 2.94 N m); "
-                  "legophys q(t) vs MuJoCo q(t) (fixtures/servo_step_mujoco_ref.json, servo_step_ref.py; MuJoCo "
-                  "actuator_force matches kp(goal-q)-kv dq clamped to 1e-13 N m). Gate: max joint error <= 0.02 "
-                  "rad. First run (af166cc): 0.14-0.49 rad; legophys under-shoots (j0 0.128 vs 0.200 rad at 0.5 s), "
-                  "over-shoots j1 (0.34 vs 0.20) and drifts wrist_roll +0.19 rad when other joints step.")
+                  "SO-101 MJCF, measured STS3215 servo). Each joint's goal steps +0.2 rad after a 2 s settle; "
+                  "legophys q(t) vs MuJoCo q(t) (fixtures/servo_step_mujoco_ref.json, servo_step_ref.py: MuJoCo's "
+                  "position actuator with the firmware slew + dead zone fed through ctrl). Gate: final error <= "
+                  "2 x frictionloss/kp (each solver rests anywhere inside its +-f/kp static-friction band). History: "
+                  "first run (af166cc) 0.14-0.49 rad with the Menagerie servo (kp 998).")
     return fn
 
 
@@ -1168,6 +1196,11 @@ def _jaw_on_brick(SQUEEZE_M):
     n_close = fx["schedule"][3][1]
     f5, bc = path5[n_close - 1], b_close
     pads = [np.asarray(g["pose"]["xyz"]) for g in desc["links"][5] if g["kind"] == "sphere"]
+    if not pads:
+        # Real jaw hulls (robot/apply_jaw_hulls.py; no MJCF tip spheres): the moving jaw's collision is the CoACD
+        # decomposition of its cropped TIP region (jaw_hulls_so101.json), so the centroid of those hull vertices is
+        # the gripping tip. Only the squeeze DIRECTION (pad -> brick centre, horizontal) is taken from it.
+        pads = [np.mean(np.asarray(g["vertices"], float), axis=0) for g in desc["links"][5] if g["kind"] == "mesh" and g.get("vertices")]
     pad = np.mean(pads, axis=0)
     R5 = quat_rot(f5[3:])
     d_world = np.asarray(bc[:3]) - (R5 @ pad + np.asarray(f5[:3]))
@@ -1356,22 +1389,31 @@ def _():
     No clutch is modelled (Matt's decision), so nothing is gated on hold. Gate: support 3003 displacement <= 0.1 mm
     (= max(0.1, 2 x MuJoCo 0.0014-0.0071 mm), perf helper's mj_stack_ref.py on the exact held-brick path) AND the top
     3003 rests on it: rel z within 0.5 mm of 9.6 (seated) or 11.2 (resting on the studs, same in both engines),
-    xy offset <= 2 mm, tilt <= 1 deg. Perf helper: A 0.042, servo-main 0.044 mm.
+    xy offset <= 0.3 mm (stud lead-in), tilt <= 1 deg. Perf helper: A 0.042, servo-main 0.044 mm.
     STOP DETECTOR (arm-pile-unify, coordinator-approved): "contact" = a held<->support solver row with gap <= 10 um
     (w.contacts()), not an overlapping pair (current_contacts()). Both mean the same physical event - the first
     load-bearing touch of the held brick on the support studs. The old robot path resolved that touch by letting
     the bodies interpenetrate ~3 um, so overlap appeared at the touch. The production pile path (now used for arm
     worlds) carries the same load at a non-negative gap inside its 5 um contact band (the held 3003 sits ~2 um above
     the studs), so an overlap never appears and the scene silently ran the press path. Measured: the old build stops at
-    segment 58 with current_contacts(); the unified build stops at the same segment 58 with contacts()."""
-    return _stack_place("stack_place_3003_press.json", stop_on_contact=True)
+    segment 58 with current_contacts(); the unified build stops at the same segment 58 with contacts().
+    MEASURED SERVO (STS3215 kp 16, fillet-servo): the placement is now strategy (a) release-then-settle, captured
+    with grasp_stress --gravity-ff --descent-correct --place-release on the stud-role (fillet) manifests: closed-loop
+    descent to <= 0.15 mm, open 2.5 mm above the seat, settle. The release precedes any contact, so the stop port is
+    off. Gate: support <= 0.1 mm AND the top rests aligned on the support (see _stack_place)."""
+    return _stack_place("stack_place_3003_release.json")
 
 
-@scene("stack_place_3003_on_3003_press", ["arm", "place", "stack", "stress"])
+@scene("stack_place_3003_on_3003_press", ["arm", "place", "stack", "stress", "report_only"])
 def _():
-    """STRESS: as stack_place_3003_on_3003 but grasp_stress --place-press (the old press-to-seat, ~50 N on the
-    support). Same gate (support <= 0.1 mm, top on support). Perf helper: A 0.276, servo-main 0.153 mm FAIL (B's
-    defect); capture run (servo-implicit) 0.085 mm."""
+    """STRESS, REPORT-ONLY (coordinator): pressing is not part of sorting, and a compliant measured-servo arm under axial
+    load legitimately shoves the held brick sideways (~0.9 mm along the arm's compliance axis), so this does not gate.
+    Placement for scripted data is release-then-settle (stack_place_3003_on_3003). Can a GRIPPED press seat? Strategy
+    (b): grasp_stress --gravity-ff --descent-correct --press-force 10
+    --press-time-s 3 (stud-role manifests): z-integral press, 0.1 mm per 20 ms, until the held brick pushes the
+    support down with 10 N (normal impulses from the impulse ledger / dt), limit 3 s. 10 N is ~400x a free 3003's
+    weight (0.023 N) and above the servo-limited press of a real SO-101 at the wrist. Same gate as stack_place.
+    History: Menagerie servo (kp 998) ~50 N press: A 0.276, servo-main 0.153 mm FAIL; capture 0.085 mm."""
     return _stack_place("stack_place_3003_press.json")
 
 
@@ -1430,6 +1472,13 @@ def _stack_place(fx_name, stop_on_contact=False, stud_tag=False):
     # otherwise the captured joint goals are replayed (correction baked in from the capture build).
     calls = {c["segment"]: c for c in fx.get("ik_calls", []) if c["segment"] > pause_i}
     live_ik = hasattr(w, "arm_ik") and bool(calls) and fx.get("place_correction_mm") is not None
+    # Captured with --descent-correct: the corrections are closed-loop in the capture itself (re-measured during the
+    # descent); re-shifting the recorded waypoints by a transport-settle delta double-corrects and diverged the replay
+    # (support push 0.40 capture vs 0.86 replay). Replay the captured goals as-is.
+    if "--descent-correct" in (fx.get("source") or {}).get("args", []):
+        live_ik = False
+    # Captured with --gravity-ff: the schedule's goals are q* + G(q*)/kp, so re-IK'd goals get the same law.
+    gravity_ff = "--gravity-ff" in (fx.get("source") or {}).get("args", [])
     delta, seed = np.zeros(2), None
     corr_live = None
 
@@ -1442,6 +1491,9 @@ def _stack_place(fx_name, stop_on_contact=False, stud_tag=False):
         sd = seed if seed is not None else c["args"][2]
         q = w.arm_ik(pos, c["args"][1], list(map(float, sd)), *c["args"][3:], **c["kw"])[0]
         seed = list(q[:5]) + [g[5]]
+        if gravity_ff:
+            G, kp = w.arm_gravity_torque(list(map(float, seed)))
+            return [seed[j] + G[j] / kp for j in range(5)] + [g[5]]
         return seed
 
     def run(g, ticks):
@@ -1479,8 +1531,16 @@ def _stack_place(fx_name, stop_on_contact=False, stud_tag=False):
     rel = Rs.T @ (P[top][:3] - P[sup][:3])
     zt, zs = quat_rot(P[top][3:])[:, 2], Rs[:, 2]
     tilt = math.degrees(math.acos(min(1.0, abs(float(zt @ zs)))))     # z-axis tilt; yaw is free
-    seated = bool(min(abs(rel[2] - 0.0096), abs(rel[2] - 0.0112)) <= 5e-4
-                  and float(np.hypot(rel[0], rel[1])) <= 2e-3 and tilt <= 1.0)
+    # Rests ON the support (coordinator, final): aligned over the studs (xy <= 0.3 mm, the stud lead-in; tilt <= 1 deg)
+    # and either engaged (rel z 9.6) or on the stud tops (11.2), +-0.5 mm. Why both heights: a real 3003's tubes are
+    # nominally tangent to / interfering with the 4 surrounding studs (OD 6.51 vs 2 x (5.657 - 2.4) = 6.514 mm) and
+    # real bricks seat through ABS elastic deformation (clutch), which is deliberately not modelled. In a rigid model
+    # seating needs near-perfect alignment and zero tilt, which a measured servo + gripper does not deliver (release
+    # 0.77 deg, 10 N press 3.4 deg), so resting aligned on the stud tops is the rigid-model equivalent of a placement.
+    # (An interim "engaged only" ruling was reversed for this reason.)
+    rz = float(rel[2])
+    xy = float(np.hypot(rel[0], rel[1]))
+    seated = bool(min(abs(rz - 0.0096), abs(rz - 0.0112)) <= 5e-4 and xy <= 3e-4 and tilt <= 1.0)
     return result(final_xy * 1e3 <= 0.1 and seated, final_xy * 1e3, 0.1,
                   "mm final support xy displacement (grasp_stress support_drift_mm; and top seated on support)",
                   max_3d_transient_mm=drift * 1e3,
@@ -1701,7 +1761,7 @@ def _():
     w = legophys.World.from_compiled(fx["compiled"]["xml"], fx["compiled"]["description"])
     for p in fx["parts"]:
         w.add_catalog_part(json.dumps(p["manifest"]), p["xyz"], p["wxyz"])
-    tgt = 7          # harness pile_target body_index 6 is 0-based in the pile; the capture added a 3003 first
+    tgt = fx.get("target", 7)   # captures before grasp_capture's per-world reset carried a phantom 3003 first
     sch = fx["schedule"]
     i_close = next(i for i, (g, _t) in enumerate(sch) if g[5] < -0.17)
     anchor, slip, z_start = None, 0.0, None
@@ -1716,8 +1776,25 @@ def _():
             slip = max(slip, float(np.linalg.norm(r - anchor)))
     lift = (float(w.poses()[tgt][2]) - z_start) * 1e3
     loads = list(w.jaw_loads(tgt + 1))
-    return result(slip * 1e3 <= 0.1 and lift >= 55, slip * 1e3, 0.1, "mm target slip in jaw frame (and lift >= 55 mm)",
-                  lift_mm=lift, jaw_loads=loads, arm_depth_mm=float(w.arm_depth()) * 1e3)
+    # Physical lift gate (coordinator): the held part's lowest point clears the highest other part whose xy
+    # footprint overlaps it by >= 10 mm (world AABBs from collision bounds + pose). A fixed 55 mm lift was arbitrary,
+    # and the measured servo's static-friction band legitimately takes ~1 mm off any commanded lift.
+    P = np.asarray(w.poses())
+    props = w.body_mass_properties()
+
+    def aabb(i):
+        lo, hi = (np.asarray(v) for v in props[i]["collision_bounds_m"])
+        c = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
+        c = c @ quat_rot(P[i][3:]).T + P[i][:3]
+        return c.min(0), c.max(0)
+    tlo, thi = aabb(tgt)
+    below = [aabb(i)[1][2] for i in range(len(P)) if i != tgt
+             and np.all(aabb(i)[0][:2] <= thi[:2]) and np.all(aabb(i)[1][:2] >= tlo[:2])]
+    surface = max(below) if below else TABLE_Z
+    clearance = (float(tlo[2]) - float(surface)) * 1e3
+    return result(slip * 1e3 <= 0.1 and clearance >= 10.0, slip * 1e3, 0.1,
+                  "mm target slip in jaw frame (and held part's bottom >= 10 mm above the pile surface under it)",
+                  lift_mm=lift, clearance_mm=clearance, jaw_loads=loads, arm_depth_mm=float(w.arm_depth()) * 1e3)
 
 
 def _press_box(newtons, drop_m, ticks=200, off_m=0.002):
@@ -1922,6 +1999,46 @@ def authority(name, tags):
     if "rapier" in t:
         return "analytic + rapier"
     return "legophys-only (rest criterion)"
+
+
+@scene("restore_continuation_identity", ["identity", "restore", "invariant"])
+def _():
+    """RESTORE = CONTINUATION (coordinator, exact release): build the repro-005 t1002+3008d0l pair from poses (it
+    starts ~137 um interpenetrated, so under LEGOPHYS_PROFILE=exact the one-time initial-state repair fires on the
+    fresh world), step 120 ticks, save, step 200 more (run A); restore the snapshot in a new World and step the same
+    200 (run B). Gate: poses and velocities bit-identical, under whatever profile the engine runs (the initial
+    repair must never run on restore)."""
+    import legophys
+    from pathlib import Path
+    rep = json.loads(Path("/mnt/dockyard/lego-robot-data/outputs/pile-f4-static-repro-005/repro.json").read_text())
+    case = rep["cases"][0]
+    bodies = sorted(case["bodies"], key=lambda b_: b_["order"])
+    texts = [Path(b_["manifest"]).read_text() for b_ in bodies]
+    w = legophys.World.from_catalog_part(texts[0], xyz=bodies[0]["xyz"], wxyz=bodies[0]["wxyz"])
+    w.add_catalog_part(texts[1], bodies[1]["xyz"], bodies[1]["wxyz"])
+    w.step(120)
+    snap = bytes(w.save())
+    w.step(200)
+    a = (np.asarray(w.poses()).tobytes(), np.asarray(w.velocities()).tobytes())
+    w2 = legophys.World.restore(snap)
+    w2.step(200)
+    b = (np.asarray(w2.poses()).tobytes(), np.asarray(w2.velocities()).tobytes())
+    repairs = [list(map(float, r)) for r in w.initial_repairs()] if hasattr(w, "initial_repairs") else None
+    # Case 2 (sensitive): s1747 warm production snapshot; mid-run its exact-path state carries a 38799 row at
+    # ~-7.4 um (deeper than the 5 um skin), so a repair on restore would move it and break identity.
+    S = "/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v13-0616-list26/batch_1710-1749/seed_01747/tick12000.snapshot"
+    w3 = legophys.World.restore(open(S, "rb").read())
+    w3.step(50)
+    snap3 = bytes(w3.save())
+    w3.step(100)
+    a3 = (np.asarray(w3.poses()).tobytes(), np.asarray(w3.velocities()).tobytes())
+    w4 = legophys.World.restore(snap3)
+    w4.step(100)
+    b3 = (np.asarray(w4.poses()).tobytes(), np.asarray(w4.velocities()).tobytes())
+    same = a == b and a3 == b3
+    return result(same, 0.0 if same else 1.0, 0.5, "0 = restored run bit-identical to the uninterrupted run",
+                  config=getattr(legophys, "CONFIG", ""), initial_repairs_fresh=repairs, repro_case_same=a == b, s1747_case_same=a3 == b3,
+                  restored_repairs=(list(w2.initial_repairs()) if hasattr(w2, "initial_repairs") else None))
 
 
 @scene("arm_robot_only_identity", ["arm", "identity"])
@@ -3859,6 +3976,22 @@ def _():
     by_id = sorted((v, k) for k, v in ids.items())
     mans = [json.load(open(f"{D}/pieces/{plan[k]['part_id']}.json")) for _v, k in by_id]
     return _wproj_gate(w, mans, 2.0)
+
+
+def _pick_regression(case, arm_dt):
+    def fn():
+        import pick_regression
+        return pick_regression.run(case, arm_dt)
+    fn.__doc__ = (f"PICK-PLACE REGRESSION {case} at arm dt {arm_dt * 1e3:g} ms (pick_regression.py): recorded q* replay "
+                  "on the fixed sparse pile; gates system_excess <= +1 uJ over transport, COM climb in jaw <= 0.5 mm, "
+                  "jaw rotation <= 5 deg, placed. s63 under the legacy 0.5 mm arm rolling + 5 mm arm torsion: +421.7 uJ, "
+                  "14.4 mm climb, 180 deg flip (FAIL).")
+    return fn
+
+
+for _c in ("s63", "s62"):
+    for _dt, _tag in ((0.002, "2ms"), (0.0005, "0p5ms")):
+        SCENES[f"pick_place_{_c}_jaw_energy_{_tag}"] = (_pick_regression(_c, _dt), ("arm", "grasp", "pile", "energy", "slow"))
 
 
 _apply_coulomb_limits()

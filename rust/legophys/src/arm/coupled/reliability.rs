@@ -30,7 +30,7 @@ fn load_numeric(robot: &mut Robot, packet: &serde_json::Value) -> Vec<Body> {
             jac:Jacobian::from_column_slice(&decoded(&r["jac"])),response:Jacobian::from_column_slice(&decoded(&r["response"])),
             angular:Jacobian::from_column_slice(&decoded(&r["angular"])),spin_response:Jacobian::from_column_slice(&decoded(&r["spin_response"])),
             k:M::from_column_slice(&decoded(&r["k"])),impulse:V::from_column_slice(&decoded(&r["impulse"])),
-            torque:V::from_column_slice(&decoded(&r["torque"])) }
+            torque:V::from_column_slice(&decoded(&r["torque"])), mu:1. }
     }).collect();
     let bodies:Vec<_>=packet["bodies"].as_array().unwrap().iter().map(|b|Body {
         velocity:V::from_column_slice(&decoded(&b["velocity"])),spin:V::from_column_slice(&decoded(&b["spin"])),
@@ -57,7 +57,7 @@ pub(super) fn replay_root(robot: &mut Robot, packet: &serde_json::Value, witness
         let axial=r.normal.dot(&torque);
         let rolling=(torque-r.normal*axial).norm();
         max_cone_excess=max_cone_excess.max(-load).max(tangent-load)
-            .max(rolling-0.5*load).max(axial.abs()-5.*load);
+            .max(rolling-row_sweep::roll_mm()*load).max(axial.abs()-5.*load);
         assert!(max_cone_excess<=64.*f64::EPSILON*(1.+impulse.norm()+torque.norm()));
         let body=&mut bodies[r.slot.1];
         let dp=impulse-r.impulse;let dt=torque-r.torque;

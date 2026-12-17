@@ -56,7 +56,11 @@ class Proxy:
 class W:
     @staticmethod
     def from_compiled(xml, desc):
+        # A new world starts a new fixture: grasp_stress --pile builds a spawn world (one 3003) and then a fresh pile
+        # world; recording across both put a phantom 3003 at the grasp site into the replay (pile_pick fixtures).
         cap["compiled"] = {"xml": xml, "description": desc}
+        cap["parts"], cap["schedule"] = [], []
+        cap.pop("ik_calls", None); cap.pop("pre_ticks", None)
         return Proxy(Real.from_compiled(xml, desc))
 
     def __getattr__(self, k):
@@ -77,5 +81,17 @@ try:
 finally:
     pass
 cap["source"] = {"harness": os.environ.get("CAPTURE_SCRIPT", "grasp_stress.py"), "args": args}
+if "--out" in args:
+    try:
+        rep = json.load(open(args[args.index("--out") + 1]))
+        if rep.get("pile_target"):
+            cap["target"] = int(rep["pile_target"]["body_index"])      # 0-based body index in the replay world
+        if rep.get("place_correction_mm") is not None:
+            for k in ("place_correction_mm", "place_correction_pose_mm", "place_correction_yaw_deg"):
+                if k in rep:
+                    cap[k] = rep[k]
+        cap["source"]["capture_result"] = {k: rep[k] for k in ("stack", "lift_m", "grade", "status") if k in rep}
+    except (OSError, ValueError):
+        pass
 json.dump(cap, open(out, "w"))
 print("captured", len(cap["schedule"]), "segments", sum(t for _, t in cap["schedule"]), "ticks", len(cap["parts"]), "parts")

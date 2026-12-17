@@ -1,0 +1,6 @@
+mnt 679 picked True abort False placed False err 209.2 tilt 82 slip 24.09 nb>1 99 nbmax 76.0 touched [64] lift 28.7
+mnt 3001 picked False abort True placed False err 90.0 tilt 0 slip 47.47 nb>1 0 nbmax 0.0 touched [] lift 0.0
+mnt 2445 picked False abort True placed False err 78.4 tilt 35 slip 32.64 nb>1 0 nbmax 0.0 touched [] lift 0.0
+mnt 6213p05 picked True abort False placed True err 0.8 tilt 0 slip 2.54 nb>1 0 nbmax 0.0 touched [] lift 47.7
+mnt 2833 picked True abort False placed True err 5.5 tilt 0 slip 0.29 nb>1 0 nbmax 0.9 touched [] lift 50.2
+TOTAL {'reach': 93, 'flat': 869, 'covered': 1081, 'width': 41, 'jaw_band': 98, 'ik': 2, 'swept': 0, 'graspable': 5, 'parts': 2189}

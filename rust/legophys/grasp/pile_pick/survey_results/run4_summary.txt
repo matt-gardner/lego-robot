@@ -1,0 +1,20 @@
+seed_01460 graspable 0/129 reach=4 flat=49 covered=72 width=2 jaw_band=2 ik=0 swept=0 | no_target
+seed_01311 graspable 0/150 reach=12 flat=54 covered=79 width=1 jaw_band=2 ik=2 swept=0 | no_target
+seed_01327 graspable 0/104 reach=1 flat=44 covered=50 width=1 jaw_band=8 ik=0 swept=0 | no_target
+seed_01342 graspable 0/96 reach=3 flat=38 covered=48 width=1 jaw_band=6 ik=0 swept=0 | no_target
+mnt graspable 1/110 reach=4 flat=54 covered=46 width=1 jaw_band=4 ik=0 swept=0 | 679 picked=True placed=False err=116.0 slip=11.78 nb>1=90 nbmax=32.7 touched=[90] pk=522@[14.368, 'retract']
+mnt graspable 1/148 reach=15 flat=55 covered=70 width=0 jaw_band=7 ik=0 swept=0 | 3001 picked=True placed=True err=0.3 slip=0.01 nb>1=0 nbmax=0.0 touched=[] pk=1@[0.034, 'settle']
+mnt graspable 1/131 reach=2 flat=54 covered=68 width=2 jaw_band=4 ik=0 swept=0 | 2445 picked=False placed=False err=78.4 slip=29.97 nb>1=0 nbmax=0.0 touched=[] pk=1@[0.034, 'settle']
+mnt graspable 1/111 reach=16 flat=36 covered=50 width=4 jaw_band=3 ik=0 swept=1 | 3070bptz picked=False placed=False err=130.3 slip=31.86 nb>1=72 nbmax=40.7 touched=[8] pk=316@[4.434, 'descend']
+seed_01508 graspable 0/91 reach=1 flat=35 covered=49 width=2 jaw_band=4 ik=0 swept=0 | no_target
+seed_01525 graspable 0/72 reach=6 flat=30 covered=34 width=2 jaw_band=0 ik=0 swept=0 | no_target
+seed_01542 graspable 0/65 reach=0 flat=25 covered=35 width=1 jaw_band=4 ik=0 swept=0 | no_target
+seed_01556 graspable 0/125 reach=4 flat=45 covered=67 width=1 jaw_band=8 ik=0 swept=0 | no_target
+seed_01571 graspable 0/102 reach=1 flat=34 covered=61 width=4 jaw_band=2 ik=0 swept=0 | no_target
+mnt graspable 1/146 reach=5 flat=64 covered=65 width=4 jaw_band=7 ik=0 swept=0 | 2833 picked=True placed=True err=0.3 slip=0.01 nb>1=0 nbmax=0.2 touched=[] pk=6@[5.234, 'close']
+seed_01398 graspable 0/83 reach=1 flat=39 covered=37 width=3 jaw_band=3 ik=0 swept=0 | no_target
+seed_01413 graspable 0/90 reach=1 flat=35 covered=44 width=2 jaw_band=8 ik=0 swept=0 | no_target
+seed_01429 graspable 0/119 reach=4 flat=48 covered=58 width=2 jaw_band=7 ik=0 swept=0 | no_target
+seed_01443 graspable 0/103 reach=3 flat=46 covered=47 width=3 jaw_band=4 ik=0 swept=0 | no_target
+mnt graspable 2/129 reach=9 flat=53 covered=56 width=2 jaw_band=7 ik=0 swept=0 | 92950 picked=False placed=False err=120.6 slip=37.48 nb>1=0 nbmax=0.0 touched=[] pk=1@[0.034, 'settle']
+TOTAL {'reach': 92, 'flat': 838, 'covered': 1036, 'width': 38, 'jaw_band': 90, 'ik': 2, 'swept': 1, 'graspable': 7, 'parts': 2104}
