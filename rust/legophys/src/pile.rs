@@ -932,6 +932,50 @@ mod checks {
     }
 
     #[test]
+    fn impulse_ledger_integration_steps_close_the_com_displacement() {
+        // With substeps (catalog piles, no robot) the COM moves by the sum of the
+        // substep velocities * h, not v_after * dt: the ledger's integration step plus
+        // its pose corrections must reproduce the COM displacement exactly.
+        let (r, h) = (7.6f32, 16.4f32);
+        let shape = SharedShape::compound(vec![(Isometry3::identity(), SharedShape::cylinder(h, r))]);
+        let annuli = crate::collision::Annuli::new();
+        let table = SharedShape::cuboid(2000., 2000., 10.);
+        let mass = shape.mass_properties(1.);
+        let inertia = (mass.reconstruct_inverse_inertia_matrix() * mass.mass()).cast::<f64>();
+        let parts = vec![Part { shape: shape.clone(), annuli: annuli.clone(), center: mass.local_com.cast(),
+            inverse_inertia: inertia, friction: 1., rolling_resistance: 0.01, narrow_geometry: Default::default() }];
+        // Dropped from 1 mm so the tick contains the landing impulse.
+        let mut poses = vec![Isometry3::translation(0., 0., -10.), Isometry3::translation(0., 0., r as f64 + 0.05)];
+        let mut bodies: Vec<_> = [0., 1.]
+            .map(|inverse_mass| Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass, inverse_inertia: M::zeros() })
+            .into();
+        bodies[1].velocity = V::new(30., 0., -100.);
+        let mut cache = BTreeMap::new();
+        let gravity = V::new(0., 0., -9810.);
+        let geometry = Geometry { table: &table, shape: &shape, annuli: &annuli, center: mass.local_com.cast(), inertia,
+            parts: &parts, static_friction: &[], table_annuli: &crate::collision::SOLID, static_parts: None };
+        let mut observer = crate::impulse_ledger::Observer::default();
+        observer.configure(true);
+        let mut max_vafter_error: f64 = 0.;
+        let mut substepped = false;
+        for tick in 0..40u64 {
+            let c0 = poses[1] * geometry.center(1);
+            let capture = crate::impulse_ledger::Capture::begin(&observer, tick, 0.002, 1, false);
+            advance_scene(&geometry, &mut poses, &mut bodies, &mut cache, 0.002, gravity, None);
+            let ledger = capture.finish();
+            let c1 = poses[1] * geometry.center(1);
+            let step = ledger.integration_steps.iter().find(|s| s.body_id == 1).expect("integration step recorded");
+            substepped |= step.substeps > 1;
+            let corr: V = ledger.pose_corrections.iter().filter(|p| p.endpoint.body_id == Some(1))
+                .map(|p| V::from(p.com_translation_world_m) * 1000.).fold(V::zeros(), |a, b| a + b);
+            let recorded = V::from(step.com_displacement_world_m) * 1000. + corr;
+            assert!((recorded - (c1 - c0)).norm() < 1e-9, "tick {tick}: recorded {recorded:?} vs moved {:?}", c1 - c0);
+            max_vafter_error = max_vafter_error.max(((c1 - c0) - corr - bodies[1].velocity * 0.002).norm());
+        }
+        println!("substepped {substepped}; max |COM step - corrections - v_after dt| = {max_vafter_error:.3e} mm");
+    }
+
+    #[test]
     fn rolling_resistance_stops_rolling_but_not_slopes() {
         let (r, h, mu) = (7.6, 16.4, 0.01);
         let cylinder = || SharedShape::compound(vec![(Isometry3::identity(), SharedShape::cylinder(h, r))]);
@@ -2847,6 +2891,9 @@ fn advance_scene(
             Some((disp, rot)) => (disp[i], rot[i]),
             None => (bodies[i].velocity * dt, UnitQuaternion::from_scaled_axis(bodies[i].spin * dt)),
         };
+        if crate::impulse_ledger::active() {
+            crate::impulse_ledger::integration(i, if substep_motion.is_some() { substep_count() } else { 1 }, step, spin.scaled_axis());
+        }
         let com = poses[i] * center + step + corrections[i];
         poses[i].rotation = spin * poses[i].rotation;
         if turns[i] != V::zeros() {
