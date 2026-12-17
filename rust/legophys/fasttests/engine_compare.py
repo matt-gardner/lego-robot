@@ -10,17 +10,21 @@ import legophys, oracles
 from lp_scene import Scene
 from frozen import apply_static_boxes, add_static_boxes_to_oracle_scene
 st = json.load(open(sys.argv[1])); I = int(sys.argv[2]); T = int(sys.argv[3]); E = int(sys.argv[4]) if len(sys.argv) > 4 else 10
-def scene():
+NO_ROLL = os.environ.get("NO_ROLL") == "1"
+def scene(lp=False):
     sc = Scene()
     for b in st["bodies"]:
-        p = b["pose_xyz_wxyz"]; sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
+        p = b["pose_xyz_wxyz"]; man = json.load(open(b["manifest_path"]))
+        if lp and NO_ROLL:
+            man["material"]["rolling_resistance_m"] = 0.0     # legophys rolling law off (Rapier has none)
+        sc.add(man, p[:3], p[3:])
     return sc
 def R(q):
     a, x, y, z = q
     return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - a * z), 2 * (x * z + a * y)],
                      [2 * (x * y + a * z), 1 - 2 * (x * x + z * z), 2 * (y * z - a * x)],
                      [2 * (x * z - a * y), 2 * (y * z + a * x), 1 - 2 * (x * x + y * y)]])
-w = scene().build(); why = apply_static_boxes(w, st); assert not why, why
+w = scene(lp=True).build(); why = apply_static_boxes(w, st); assert not why, why
 w.set_velocities([b["vel"] for b in st["bodies"]])
 mp = w.body_mass_properties()[I]; m = mp["mass_kg"]; Ib = np.asarray(mp["tensor_kg_m2"], float); c_local = np.asarray(mp["center_of_mass_m"], float)
 print(f"body {I+1} {mp['name']} m {m*1e3:.3f} g; initial v {np.round(np.asarray(st['bodies'][I]['vel'][:3])*1e3, 3).tolist()} mm/s "
