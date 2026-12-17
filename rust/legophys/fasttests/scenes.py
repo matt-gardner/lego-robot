@@ -3667,31 +3667,54 @@ def _():
 # accumulated per 0.5 s window. A resting pile must not be lifted by projection: every body's net W_proj per
 # window must stay within floating-point noise. KNOWN-OPEN (report_only) until B's split-impulse F4 lands:
 # rc-0615 projects persistent press-fit / skin overlap every tick (s1161 stud press fit, s1334 rocking, s1433 lift).
-WPROJ_LIMIT_J = 1e-12   # 1 pJ per body per 0.5 s (fp noise for mm-scale parts: m g dz with dz ~1e-12 m is ~1e-14 J)
+ENERGY_GAIN_LIMIT_J = 1e-9   # 1 nJ pile-total per 0.5 s (fp/integration noise; s1161 projection pumps ~50 nJ)
 
 
-def _wproj_gate(w, masses, seconds, window=0.5):
+def _quat_mat(q):
+    a, b_, c, d = q
+    return np.array([[1-2*(c*c+d*d), 2*(b_*c-d*a), 2*(b_*d+c*a)], [2*(b_*c+d*a), 1-2*(b_*b_+d*d), 2*(c*d-b_*a)],
+                     [2*(b_*d-c*a), 2*(c*d+b_*a), 1-2*(b_*b_+c*c)]])
+
+
+def _pile_energy(w, mans):
+    """Total mechanical energy (J) of all pile bodies: translational + rotational KE + m g z_com."""
+    P, V = np.asarray(w.poses(), float), np.asarray(w.velocities(), float)
+    e = 0.0
+    for i, m in enumerate(mans):
+        inr = m["inertial"]; R = _quat_mat(P[i, 3:]); Rp = R @ _quat_mat(inr["principal_axes_wxyz"])
+        Iw = Rp @ np.diag(inr["diagonal_kg_m2"]) @ Rp.T
+        zc = (R @ np.asarray(inr["center_of_mass_m"]) + P[i, :3])[2]
+        e += 0.5 * inr["mass_kg"] * V[i, :3] @ V[i, :3] + 0.5 * V[i, 3:] @ Iw @ V[i, 3:] + inr["mass_kg"] * G * zc
+    return e
+
+
+def _wproj_gate(w, mans, seconds, window=0.5):
+    """Coordinator criterion (replaces W_proj <= fp, which a correct overlap removal cannot meet): with no external
+    work, the pile's total mechanical energy must not increase over any 0.5 s window beyond fp noise. Per-body
+    F4 projection work W_proj (sum m g dz of the ledger's pose_corrections) is recorded as attribution."""
+    masses = [m["inertial"]["mass_kg"] for m in mans]
     w.configure_impulse_ledger(True)
     nwin = max(1, round(seconds / window)); per = round(window / w.dt)
-    worst = (0.0, None, None); total = {}
+    worst = (-np.inf, None); total = {}; gains = []
     for k in range(nwin):
-        acc = {}
+        e0 = _pile_energy(w, mans)
         for _ in range(per):
             w.clear_impulse_ledger(); w.step(1)
             for pc in w.impulse_ledger(None)["last_native_interval"]["pose_corrections"]:
                 b = pc["endpoint"].get("body_id")
                 if b is None or b < 1 or b > len(masses):
                     continue
-                acc[b] = acc.get(b, 0.0) + masses[b - 1] * G * float(pc["com_translation_world_m"][2])
-        for b, wj in acc.items():
-            total[b] = total.get(b, 0.0) + wj
-            if wj > worst[0]:
-                worst = (wj, b, k)
+                total[b] = total.get(b, 0.0) + masses[b - 1] * G * float(pc["com_translation_world_m"][2])
+        gain = _pile_energy(w, mans) - e0
+        gains.append(gain)
+        if gain > worst[0]:
+            worst = (gain, k)
     w.configure_impulse_ledger(False)
     top = sorted(total.items(), key=lambda kv: -kv[1])[:3]
-    return result(worst[0] <= WPROJ_LIMIT_J, worst[0], WPROJ_LIMIT_J, "J max per-body projection work per 0.5 s",
-                  worst_body_engine_id=worst[1], worst_window=worst[2],
-                  top_total_J=[[int(b), float(v)] for b, v in top], seconds=seconds)
+    return result(worst[0] <= ENERGY_GAIN_LIMIT_J, worst[0], ENERGY_GAIN_LIMIT_J,
+                  "J max pile mechanical-energy gain per 0.5 s window", worst_window=worst[1],
+                  window_gains_J=[float(g) for g in gains], wproj_top_total_J=[[int(b), float(v)] for b, v in top],
+                  seconds=seconds)
 
 
 def _pile_json_world(att, warm=True):
@@ -3707,7 +3730,7 @@ def _pile_json_world(att, warm=True):
         w.add_static_box([float(v) for v in c_], [float(v) for v in h_], [1., 0., 0., 0.])
     if warm and "final_velocities" in pj:
         w.set_velocities([list(v) for v in pj["final_velocities"]])
-    return w, [m["inertial"]["mass_kg"] for m in mans]
+    return w, mans
 
 
 @scene("wproj_rest88", ["projection", "energy", "pile", "slow", "report_only"])
@@ -3720,7 +3743,7 @@ def _():
         p = b["pose_xyz_wxyz"]; m = json.load(open(b["manifest_path"])); mans.append(m)
         sc.add(m, p[:3], p[3:])
     w = sc.build(); w.step(50)
-    return _wproj_gate(w, [m["inertial"]["mass_kg"] for m in mans], 2.0)
+    return _wproj_gate(w, mans, 2.0)
 
 
 @scene("wproj_s1161_pressfit_creep", ["projection", "energy", "pile", "slow", "report_only"])
@@ -3728,9 +3751,18 @@ def _():
     """KNOWN-OPEN standing gate: s1161 (v13 batch_1150-1189 seed 1161 attempt 1) cold rebuild from pile.json final
     poses/velocities. rc-0615: the persistent -57 um stud press fit 68297 leaf 57 / 26603p04 tube leaf 9 is projected
     every tick and ratchets the cluster (static under LEGOPHYS_DIAG_NO_PROJ). 2 s from t = 2 s."""
-    w, masses = _pile_json_world(f"{_V13}/batch_1150-1189/seed_01161/failed_attempt_s1161_0001")
+    w, mans = _pile_json_world(f"{_V13}/batch_1150-1189/seed_01161/failed_attempt_s1161_0001")
     w.step(1000)
-    return _wproj_gate(w, masses, 2.0)
+    return _wproj_gate(w, mans, 2.0)
+
+
+@scene("wproj_s1334_rocking", ["projection", "energy", "pile", "slow", "report_only"])
+def _():
+    """KNOWN-OPEN standing gate: s1334 (v13-0613 batch_1310-1349 seed 1334 attempt 1) cold from final poses with ZERO
+    velocities (B's ZERO_VEL); body 31 (engine 32) rocks on projection (B: W_proj ~ +205 nJ / s). 2 s from tick 0."""
+    w, mans = _pile_json_world("/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v13-0613-list26/"
+                               "batch_1310-1349/seed_01334/failed_attempt_s1334_0001", warm=False)
+    return _wproj_gate(w, mans, 2.0)
 
 
 _apply_coulomb_limits()
