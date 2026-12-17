@@ -18,7 +18,8 @@ acc = WorkEnergy(w)
 on = [p in phases for p in ph]
 last = max(i for i, x in enumerate(on) if x)
 for i, q in enumerate(cmd[: last + 1]):
-    w.control(list(map(float, q)))
+    import pile_pick as _pp
+    _pp.control(w, q)   # same gravity feed-forward as pp_record's SmoothServo (cmd_log stores q*)
     if on[i]:
         acc.pre(w); w.step(1); acc.post(w)
     else:

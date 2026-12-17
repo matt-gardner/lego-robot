@@ -99,10 +99,10 @@ def main(out):
                 continue
             jn = float(np.linalg.norm(pp["normal_impulse_on_b_world_ns"])) / dt_
             z = float(pp["application_point_world_m"][2])
-            d = per.setdefault(int(arm_ep.get("link_id") or -1), [0.0, []]); d[0] += jn; d[1].append(z)
+            d = per.setdefault(int(arm_ep.get("link_id") or -1), [0.0, [], 0]); d[0] += jn; d[1].append(z); d[2] += int(jn > 1e-3)
         P_ = w.poses()[TARGET]; R_ = quat_rot(P_[3:]); pts = locs[TARGET] @ R_.T + np.asarray(P_[:3])
         jaw_log.append(dict(t=w.time, phase=state["phase"], grip=float(w.joints()[5]),
-                            links={k: (v[0], min(v[1]), max(v[1])) for k, v in per.items()},
+                            links={k: (v[0], min(v[1]), max(v[1]), v[2]) for k, v in per.items()},
                             zlo=float(pts[:, 2].min()), zhi=float(pts[:, 2].max()), zc=float(P_[2])))
 
     def sample():
@@ -111,7 +111,7 @@ def main(out):
         depth_max[0] = max(depth_max[0], float(w.arm_depth()))
         for c in w.current_arm_contacts():
             state.setdefault("acc", set()).add((int(c[0]), int(c[1])))
-        if DIAG_JAW and state["phase"] in ("close", "lift"):
+        if DIAG_JAW and state["phase"] in ("close", "lift", "transport", "place"):
             jaw_probe()
         qtime[0] += time.perf_counter() - _t
         if w.time >= state["next"] - 1e-9:
@@ -237,6 +237,8 @@ def main(out):
     else:
         _place(w, robot, servo, state, rep, locs, lift, heading, opened, q0, sec, ik)
     state["phase"] = "rest"
+    if os.environ.get("SAVE_AT_REST"):
+        open(os.environ["SAVE_AT_REST"], "wb").write(bytes(w.save()))
     servo.hold(sec(1.0))
     Rb = quat_rot(w.poses()[TARGET][3:])
     Pf = np.asarray(w.poses())
@@ -251,6 +253,21 @@ def main(out):
                final_body_z_tilt_deg=math.degrees(math.acos(min(1., abs(zax[2])))),
                final_speed_m_s=float(np.linalg.norm(w.velocities()[TARGET][:3])))
     rep["placed"] = bool(rep["final_xy_error_mm"] <= 10 and abs(rep["final_z_above_rest_mm"]) <= 1.0 and rep["final_tilt_deg"] <= 5)
+    if DIAG_JAW:
+        tr = {}
+        for phn in ("lift", "transport", "place"):
+            es = [e for e in jaw_log if e["phase"] == phn]
+            if not es:
+                continue
+            f4 = np.array([e["links"].get(4, (0, 0, 0, 0))[0] for e in es]); f5 = np.array([e["links"].get(5, (0, 0, 0, 0))[0] for e in es])
+            n4 = np.array([e["links"].get(4, (0, 0, 0, 0))[3] for e in es]); n5 = np.array([e["links"].get(5, (0, 0, 0, 0))[3] for e in es])
+            both = (f4 > 1e-3) & (f5 > 1e-3)
+            tr[phn] = dict(ticks=len(es), both_frac=round(float(both.mean()), 3),
+                           f4_N_min_med=(round(float(f4.min()), 3), round(float(np.median(f4)), 3)),
+                           f5_N_min_med=(round(float(f5.min()), 3), round(float(np.median(f5)), 3)),
+                           rows4_min_med=(int(n4.min()), float(np.median(n4))), rows5_min_med=(int(n5.min()), float(np.median(n5))),
+                           first_loss_t=next((e["t"] for e, b in zip(es, both) if not b), None))
+        rep["jaw_transport"] = tr
     # disturbance of every other part vs the settled pre-pick pose
     B = np.stack(rec["bodies"])
     mask = np.arange(n) != TARGET
