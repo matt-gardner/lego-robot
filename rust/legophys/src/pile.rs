@@ -285,9 +285,10 @@ fn f1_stale(
 /// the manifold carries the same witness twice, a rank-deficient row pair.
 /// Remove the UNKNOWN-feature point when a feature point has bit-identical
 /// local points on both bodies (exact duplicate only; no distance threshold).
-/// The duplicate's warm impulse is added to the kept witness and the deeper
-/// of the two (marginally different) gaps is kept, so the pair's load and
-/// depth are unchanged; only the rank-deficient second row goes.
+/// The kept witness takes the larger of the two warm impulses (never the sum:
+/// the twin is a copy of the same row and summing compounds it per substep,
+/// see merge_coincident / s1716) and the deeper of the two (marginally
+/// different) gaps; only the rank-deficient second row goes.
 pub(crate) fn drop_gjk_duplicates(manifolds: &mut [rapier3d::parry::query::ContactManifold<(), V>]) {
     use rapier3d::parry::shape::PackedFeatureId;
     for m in manifolds.iter_mut() {
@@ -301,7 +302,14 @@ pub(crate) fn drop_gjk_duplicates(manifolds: &mut [rapier3d::parry::query::Conta
             if let Some(j) = twin {
                 let q = m.points.remove(k);
                 let j = if j > k { j - 1 } else { j };
-                m.points[j].data += q.data;
+                // Same rule as merge_coincident (s1716): the twin is a copy of
+                // the same row, so keep the larger warm impulse, never the sum
+                // (LEGOPHYS_MERGE_SUM_WARM=1 restores the sum).
+                if crate::env_flag!("LEGOPHYS_MERGE_SUM_WARM") {
+                    m.points[j].data += q.data;
+                } else if q.data.norm() > m.points[j].data.norm() {
+                    m.points[j].data = q.data;
+                }
                 m.points[j].dist = m.points[j].dist.min(q.dist);
             } else {
                 k += 1;
@@ -557,7 +565,7 @@ mod checks {
         let pts = &ms[0].points;
         assert_eq!(pts.len(), 4, "exactly the GJK copy is removed");
         assert!(pts.iter().all(|p| p.fid1 != PackedFeatureId::UNKNOWN), "only feature witnesses remain");
-        assert!((pts.iter().map(|p| p.data.z).sum::<f64>() - 3.5).abs() < 1e-12, "warm load conserved");
+        assert!((pts.iter().map(|p| p.data.z).sum::<f64>() - 2.5).abs() < 1e-12, "larger warm load kept, not summed");
         let kept = pts.iter().find(|p| p.local_p1 == Point3::new(-3.7428546, 3.3331518, 37.99939)).unwrap();
         assert!((kept.dist - -2.0863028e-4).abs() < 1e-12, "deeper gap kept");
         // a lone UNKNOWN point (no feature twin) is kept
@@ -860,6 +868,23 @@ mod checks {
             warm = pts[0].data;
         }
         assert_eq!(warm, start, "warm impulse compounded: {warm:?}");
+        // drop_gjk_duplicates: a feature witness plus its bit-identical
+        // UNKNOWN GJK twin, both inheriting the kept row's impulse each substep.
+        use rapier3d::parry::query::ContactManifold;
+        let mut warm = start;
+        for _substep in 0..20 {
+            let mut m = ContactManifold::<(), V>::with_data(0, 0, ());
+            for f in [PackedFeatureId(2147484575), PackedFeatureId::UNKNOWN] {
+                let mut t = TrackedContact::new(rapier3d::na::Point3::new(1., 2., 3.), rapier3d::na::Point3::new(0., 0., 0.), f, f, -0.007);
+                t.data = warm;
+                m.points.push(t);
+            }
+            let mut ms = vec![m];
+            drop_gjk_duplicates(&mut ms);
+            assert_eq!(ms[0].points.len(), 1);
+            warm = ms[0].points[0].data;
+        }
+        assert_eq!(warm, start, "gjk twin warm impulse compounded: {warm:?}");
     }
 
     #[test]
