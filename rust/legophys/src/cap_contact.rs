@@ -180,12 +180,19 @@ fn flat_cap_patch<D: Copy + Default>(
         let disc = bb * bb - 4. * aa * cc;
         if aa > 0. && disc >= 0. { vec![(-bb - disc.sqrt()) / (2. * aa), (-bb + disc.sqrt()) / (2. * aa)] } else { Vec::new() }
     };
-    let points = (0..64)
+    // Exact boundary candidates (face-wise depth extremes on the rim circle;
+    // arc ends come from `crossings`). Off (64 rim samples): LEGOPHYS_FLAT_CAP_SAMPLED.
+    let pose_pc = if c2 { pos12.inverse() } else { *pos12 };
+    let points = if crate::env_flag!("LEGOPHYS_FLAT_CAP_SAMPLED") {
+        (0..64)
         .map(|k| {
             let th = k as f64 * std::f64::consts::TAU / 64.;
             crate::flat_patch::D::new(r * th.cos(), s * h, r * th.sin())
         })
-        .collect();
+        .collect()
+    } else {
+        crate::flat_patch::circle_points(crate::flat_patch::D::new(0., s * h, 0.), crate::flat_patch::D::new(0., s, 0.), r, other.as_ref(), &pose_pc)
+    };
     let region = crate::flat_patch::Region { f: crate::flat_patch::D::new(0., s, 0.), off: h, points, inside: &inside, crossings: &crossings };
     // pose: partner frame -> cylinder frame
     let pose = if c2 { pos12.inverse() } else { *pos12 };

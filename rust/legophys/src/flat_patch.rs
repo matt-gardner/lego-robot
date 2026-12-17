@@ -91,6 +91,26 @@ pub(crate) fn box_face_points(half: Vector3<f32>, axis: usize, s: f64) -> Vec<D>
 }
 
 /// (gap, point on the region, point on the polytope), frame 1; at most 4, deepest first.
+/// Exact boundary candidates of a circle (centre `c0`, radius `rho`) lying in
+/// the region plane (normal `f`, frame 1) against a polytope (`pose`: frame 2
+/// -> frame 1). Over the part of the circle under one polytope face the entry
+/// depth along f is linear in the point, so its extremes on the circle are at
+/// c0 ± rho·ĝ (ĝ = that face normal projected into the plane) or at arc ends
+/// where the polytope's edges cross the circle (found by `crossings`). These
+/// replace sampled boundary points: no maximum can hide between samples.
+pub(crate) fn circle_points(c0: D, f: D, rho: f64, other: &dyn Shape, pose: &Isometry3<f32>) -> Vec<D> {
+    let Some(faces) = crate::face_normal::faces(other) else { return Vec::new() };
+    let mut out = Vec::new();
+    for (nn, _, _) in &faces {
+        let n1 = (pose.rotation * nn).cast::<f64>();
+        let g = n1 - f * f.dot(&n1);
+        let gn = g.norm();
+        if gn <= 1e-12 { continue; }
+        for s in [-1., 1.] { out.push(c0 + g * (s * rho / gn)); }
+    }
+    out
+}
+
 pub(crate) fn patch(r: &Region, other: &dyn Shape, pose: &Isometry3<f32>, prediction: f32) -> Option<Vec<(f64, D, D)>> {
     let (pv, pe) = polytope(other)?;
     let pfaces = crate::face_normal::faces(other)?;
