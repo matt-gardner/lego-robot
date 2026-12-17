@@ -17,7 +17,7 @@ for rel in piles[a:b]:
     import importlib, pile_pick, pick_plan, spread_push
     importlib.reload(pile_pick); importlib.reload(pick_plan); importlib.reload(spread_push)
     w, robot, pj, texts, rim = pile_pick.build()
-    w.control(list(w.joints())); w.step(round(0.5 / w.dt))
+    pile_pick.control(w, w.joints()); w.step(round(0.5 / w.dt))
     doc = json.loads(pile_pick.ROBOT.read_text())
     lim = np.asarray(w.arm_limits()); op = lim[5, 0] + OPEN_FRAC * (lim[5, 1] - lim[5, 0])
 

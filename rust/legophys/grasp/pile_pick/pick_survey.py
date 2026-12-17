@@ -8,7 +8,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-ROOT = "/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v13-0613-list26/"
+ROOT = os.environ.get("PILE_ROOT", "/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v13-0613-list26/").rstrip("/") + "/"
 ARM_DT = os.environ.get("ARM_DT", "0.002")
 OPEN_FRAC = os.environ.get("OPEN_FRAC", "0.3")
 
@@ -19,7 +19,7 @@ def select(pile):
     importlib.reload(pile_pick)
     from pile_pick import build, shape_points, world_points, exposure, quat_rot
     w, robot, pj, texts, rim = build()
-    w.control(list(w.joints())); w.step(round(0.5 / w.dt))
+    pile_pick.control(w, w.joints()); w.step(round(0.5 / w.dt))
     P = np.asarray(w.poses())
     import pick_plan, pile_pick as _pp
     doc = json.loads(_pp.ROBOT.read_text())

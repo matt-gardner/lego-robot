@@ -11,7 +11,7 @@ for rel in [l.strip() for l in open(sys.argv[1]) if l.strip()]:
     import importlib, pile_pick, pick_plan
     importlib.reload(pile_pick); importlib.reload(pick_plan)
     w, robot, pj, texts, rim = pile_pick.build()
-    w.control(list(w.joints())); w.step(round(0.5 / w.dt))
+    pile_pick.control(w, w.joints()); w.step(round(0.5 / w.dt))
     P = np.asarray(w.poses()); lim = np.asarray(w.arm_limits()); op = lim[5, 0] + OPEN_FRAC * (lim[5, 1] - lim[5, 0])
     doc = json.loads(pile_pick.ROBOT.read_text())
     cv, nv = pick_plan.plan_targets(w, robot, doc, P, texts, pj["plan"], op, max_n=999)

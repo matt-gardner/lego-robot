@@ -9,7 +9,21 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import legophys
 from pile_pick import build, quat_rot, shape_points, world_points, exposure, TABLE_Z
-from smooth_servo import SmoothServo, jerk_stats
+import pile_pick as _pp
+from smooth_servo import SmoothServo as _SmoothServo
+
+
+class SmoothServo(_SmoothServo):
+    """A's SmoothServo with gravity feed-forward on the commanded goal (pile_pick.ff; cmd_log keeps q*)."""
+    def _tick(self):
+        self.w.control(_pp.ff(self.w, self.cmd))
+        self.w.step(1)
+        self.cmd_log.append(self.cmd.copy())
+        if self.on_tick:
+            self.on_tick()
+
+
+from smooth_servo import jerk_stats
 
 TARGET = int(os.environ["TARGET"])
 GOAL_XY = np.array([float(v) for v in os.environ["GOAL"].split(",")])

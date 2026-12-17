@@ -17,6 +17,23 @@ PILE = Path(os.environ.get("PILE", "/mnt/dockyard/lego-robot-data/lego-canonical
                                   "batch_1430-1469/seed_01434/pile_0001"))
 OFFSET = np.array([float(os.environ.get("OFFX", 0.22)), float(os.environ.get("OFFY", 0.0)), 0.0])
 TABLE_Z = -0.003
+# Gravity feed-forward for the measured-servo robot (A, jaw-land @2102a9b: kp 16, arm sags ~36 mrad):
+# command q* + G(q*)/kp on the five arm joints (World.arm_gravity_torque), gripper as is. On by default when the
+# wheel has the API; GRAVITY_FF=0 disables. With the old kp 998 file the correction is ~0.6 mrad.
+GRAVITY_FF = os.environ.get("GRAVITY_FF", "1") != "0"
+
+
+def ff(w, q):
+    g = np.asarray(list(q), float)
+    if GRAVITY_FF and hasattr(w, "arm_gravity_torque"):
+        G, kp = w.arm_gravity_torque([float(x) for x in g])
+        g[:5] += np.asarray(G[:5]) / kp
+    return [float(x) for x in g]
+
+
+def control(w, q):
+    """w.control with gravity feed-forward (see ff)."""
+    w.control(ff(w, q))
 
 
 def quat_rot(q):

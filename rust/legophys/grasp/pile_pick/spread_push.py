@@ -9,6 +9,7 @@ push(w, robot, robot_doc, texts, k) -> report dict (status, contacts, max part s
 """
 import math
 import numpy as np
+import pile_pick
 from pile_pick import shape_points, world_points, TABLE_Z
 import pick_plan
 
@@ -89,7 +90,7 @@ def push(w, robot, robot_doc, texts, k, on_tick=None):
         nonlocal vmax
         for i in range(1, ticks + 1):
             s = i / ticks; s = s * s * s * (10 - 15 * s + 6 * s * s)           # minimum jerk
-            w.control(list(map(float, q_from + (q_to - q_from) * s)))
+            pile_pick.control(w, q_from + (q_to - q_from) * s)
             if on_tick: on_tick(w, True)
             w.step(1)
             if on_tick: on_tick(w, False)
