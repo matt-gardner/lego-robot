@@ -9,7 +9,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 ROOT = os.environ.get("PILE_ROOT", "/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v13-0613-list26/").rstrip("/") + "/"
-ARM_DT = os.environ.get("ARM_DT", "0.002")
+ARM_DT = os.environ.get("ARM_DT", "0.0005")   # coordinator: 0.5 ms until physics-a fixes the coupled arm-part step (s63: +1300 uJ at 2 ms)
 OPEN_FRAC = os.environ.get("OPEN_FRAC", "0.3")
 
 
