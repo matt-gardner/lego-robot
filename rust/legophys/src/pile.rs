@@ -564,6 +564,50 @@ impl Pair {
             // hull-face leaf manifolds from the full face (face_clip.rs).
             crate::face_clip::refine(first.as_ref(), second.as_ref(), legacy_relative, prediction, &mut self.manifolds, &old);
         }
+        if catalog && !crate::env_flag!("LEGOPHYS_NO_CURVED_DEPTH") {
+            curved_depth_guard(first, second, legacy_relative, &mut self.manifolds);
+        }
+    }
+}
+
+/// s1647 (u8201 stud vs 3008 wall): parry regenerated a cylinder-box manifold
+/// whose normal turned 17.7 degrees and whose deepest witness was +6.6 um,
+/// while the exact convex contact at the same poses is 2.4 um deep (dense CAD
+/// sampling agrees): the pair carried no row for two ticks and the brick
+/// slipped 0.5 mm. depth_stale skips curved leaves (F1's business), and a
+/// forced regeneration reproduces the same miss. For a curved leaf pair whose
+/// deepest witness is shallower than the exact GJK/EPA contact by more than
+/// the 5 um contact slop, replace the manifold's normal and witnesses with the
+/// exact contact (one row; warm start of the deepest old witness kept).
+/// Off: LEGOPHYS_NO_CURVED_DEPTH=1.
+fn curved_depth_guard(first: &SharedShape, second: &SharedShape, relative: &Isometry3<f32>, manifolds: &mut [ContactManifold<(), V>]) {
+    for m in manifolds.iter_mut() {
+        let (Some(l1), Some(l2)) = (crate::collision::leaf(first, m.subshape1), crate::collision::leaf(second, m.subshape2)) else { continue };
+        if !(rolls(l1) || rolls(l2)) {
+            continue;
+        }
+        let deep = m.points.iter().map(|p| p.dist).fold(f32::INFINITY, f32::min);
+        let local = m.subshape_pos1.unwrap_or_default().inverse() * relative * m.subshape_pos2.unwrap_or_default();
+        let Ok(Some(c)) = rapier3d::parry::query::contact(&Isometry3::identity(), l1.as_ref(), &local, l2.as_ref(), 0.005) else { continue };
+        if !(c.dist < deep - 0.005) {
+            continue;
+        }
+        if crate::env_flag!("LEGOPHYS_DIAG_CURVED_DEPTH") {
+            eprintln!("CDEPTH sub ({},{}) manifold_um {:.2} exact_um {:.2} pts {}", m.subshape1, m.subshape2, deep * 1e3, c.dist * 1e3, m.points.len());
+        }
+        let warm = m.points.iter().min_by(|a, b| a.dist.total_cmp(&b.dist)).map(|p| p.data).unwrap_or_default();
+        let mut p = rapier3d::parry::query::TrackedContact::new(
+            c.point1,
+            local.inverse() * c.point2,
+            rapier3d::parry::shape::PackedFeatureId::UNKNOWN,
+            rapier3d::parry::shape::PackedFeatureId::UNKNOWN,
+            c.dist,
+        );
+        p.data = warm;
+        m.local_n1 = *c.normal1;
+        m.local_n2 = local.rotation.inverse() * *c.normal2;
+        m.points.clear();
+        m.points.push(p);
     }
 }
 #[cfg(all(feature = "python", not(test)))]
