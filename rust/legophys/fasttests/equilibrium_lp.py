@@ -4,11 +4,11 @@ first cold tick (eligible rows only, deduplicated by witness).
 usage: equilibrium_lp.py STATE.json BODY[,BODY...] [MU_SCALE=1]
 Prints feasible/infeasible and, if infeasible, the minimum mu multiplier
 that makes it feasible (bisection)."""
-import json, os, sys
+import json, sys
 import numpy as np
 from scipy.optimize import linprog
 from scipy.spatial.transform import Rotation as R
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))
 from lp_scene import Scene
 from frozen import apply_static_boxes
 
@@ -19,17 +19,19 @@ for b in st["bodies"]:
     p = b["pose_xyz_wxyz"]; sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
 w = sc.build(); apply_static_boxes(w, st)
 P0 = np.asarray(w.poses()).copy()
-NT = int(os.environ.get("LP_TICKS", "1"))   # coordinator rule: union of rows over the first N cold ticks
+import os
 rows = []
-for _t in range(NT):
+for _ in range(int(os.environ.get("TICKS", "1"))):
     w.step(1)
     rows += [r for r in w.cached_pile_contact_geometry() if r["solver_eligible"] and (r["pair"][0] in free or r["pair"][1] in free)]
 man = [json.load(open(st["bodies"][i - 1]["manifest_path"])) for i in free]
 
 
 def T(i):
-    if i == 0:
-        return np.eye(3), np.zeros(3)
+    if i == 0 or i >= 1_000_000:
+        # Table body frame: centre (0, 0, -13 mm) (python.rs TABLE_CENTER_MM);
+        # static boxes are table leaves in the same frame.
+        return np.eye(3), np.array([0., 0., -0.013])
     q = P0[i - 1, 3:]
     return R.from_quat([q[1], q[2], q[3], q[0]]).as_matrix(), P0[i - 1, :3]
 
@@ -66,10 +68,9 @@ for i, m in zip(free, man):
 def feasible(s):
     cols = []
     for a, b, p, n, _ in contacts:
-        # pair friction = max(part, other): table (0) and static boxes (rim, >= 1e6) are 1.0, parts 0.5
-        mu_pair = 1.0 if (a == 0 or b == 0 or a >= 1000000 or b >= 1000000) else mu
+        mu_ab = float(os.environ.get("MU_STATIC", "1.0")) if (a == 0 or a >= 1_000_000 or b >= 1_000_000) else mu
         for d in basis(n):
-            f = n + s * mu_pair * np.cos(np.pi / K) * d  # inscribed pyramid generator
+            f = n + s * mu_ab * np.cos(np.pi / K) * d  # inscribed pyramid generator
             col = np.zeros(6 * len(free))
             for j, i in enumerate(free):
                 sign = 1 if i == b else (-1 if i == a else 0)
