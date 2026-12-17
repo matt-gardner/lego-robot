@@ -55,14 +55,15 @@ closed = w.arm_limits()[5][0]
 seed = np.r_[q0[:5], closed]
 
 def ik_line(a, b, seed):
-    out = []
+    out, xs = [], []
     m = max(1, int(np.linalg.norm(b - a) / 0.005))
     for k in range(m + 1):
-        q, ep, er, ok = robot.ik(w, "grasp", (a + (b - a) * k / m).tolist(), radial + math.pi / 2, seed=list(seed))
-        seed = np.r_[q[:5], closed]; out.append(seed.copy())
-    return out
-descend = ik_line(hover, start, seed)
-path = ik_line(start, end, descend[-1])
+        x = a + (b - a) * k / m
+        q, ep, er, ok = robot.ik(w, "grasp", x.tolist(), radial + math.pi / 2, seed=list(seed))
+        seed = np.r_[q[:5], closed]; out.append(seed.copy()); xs.append(x)
+    return out, xs
+descend, xd = ik_line(hover, start, seed)
+path, xp = ik_line(start, end, descend[-1])
 res["sweep_geometry"] = dict(centre=c.tolist(), half_m=half, start=start.tolist(), end=end.tolist(), hover=hover.tolist())
 servo = SmoothServo(w, q0=list(map(float, q0)))
 vmax = [0.0]
@@ -76,7 +77,8 @@ servo.on_tick = _pre("approach_max_speed")
 servo.move(descend[0], int(round(1.5 / dt)))       # approach to the hover point (not timed)
 seg_ticks = int(round(0.005 / 0.02 / dt))
 servo.on_tick = _pre("descend_max_speed")
-servo.path(descend[1:], seg_ticks * (len(descend) - 1))   # vertical descent at 20 mm/s (not timed)
+SPEED, ACCEL = 0.020, 0.1                          # m/s, m/s^2 at the grasp point (SmoothServo limits: cruise + ramps)
+servo.path(descend[1:], max_speed=SPEED, max_accel=ACCEL, points=xd)   # vertical descent (not timed)
 n_pre = len(servo.cmd_log)
 res["pre_sweep"] = pre
 print("pre", json.dumps(pre), flush=True)
@@ -102,6 +104,12 @@ def watch():
     if ratio[jr] > ebound[0]:
         ebound[:] = [float(ratio[jr]), jr, round(float(w.time), 4), float(ke[jr] * 1e6), float((zmax[jr] - zc[jr]) * 1e3), float(V[jr])]
     spd_trace.append((round(float(w.time), 4), v, j, float(ratio[jr]), jr))
+    if EWIN and EWIN[0] - dt <= w.time <= EWIN[1]:
+        if ewe[0] is None:
+            from work_energy_window import WorkEnergy
+            ewe[0] = WorkEnergy(w); ewe[0].pre(w)
+        else:
+            ewe[0].post(w)
     if PROBE and PROBE[1] - dt <= w.time <= PROBE[2]:
         pb = PROBE[0]
         if not probe_on[0]:
@@ -124,6 +132,8 @@ def watch():
                                        for k2, a in sorted(agg.items(), key=lambda kv: -np.linalg.norm(kv[1]["J"]))[:8]},
                           "pose_corrections": led.get("pose_corrections", []), "missing": led.get("missing_producers", [])})
 PROBE = [int(x) if i == 0 else float(x) for i, x in enumerate(os.environ["PROBE"].split(","))] if os.environ.get("PROBE") else None
+EWIN = [float(x) for x in os.environ["ENERGY"].split(",")] if os.environ.get("ENERGY") else None
+ewe = [None]
 probe_on = [False]; probe_log = []
 vwho = [None, None]; spd_trace = []; ebound = [0.0, None, None, None, None, None]
 _mp = w.body_mass_properties()
@@ -133,11 +143,13 @@ assert len(MS) == n, (len(MS), n)
 _P = np.asarray(w.poses())
 zmax = np.array([_P[i, 2] + (np.asarray(quat_rot(_P[i, 3:7])) @ CL[i])[2] for i in range(n)])
 servo.on_tick = watch
-# Constant 20 mm/s: truncate the path to what fits in sweep_s (never compress it - SmoothServo.path spreads the
-# whole chain over the tick count, so a shorter budget would sweep faster).
-nseg = max(1, min(len(path) - 1, int(round(sweep_s * 0.02 / 0.005))))
+# 20 mm/s cruise with min-jerk ramps (SmoothServo max_speed/max_accel along the Cartesian waypoints); the path is
+# truncated to what fits in sweep_s.
+nseg = max(1, min(len(path) - 1, int(round(sweep_s * SPEED / 0.005))))
 res["sweep_geometry"]["swept_m"] = nseg * 0.005
-servo.path(path[1:nseg + 1], seg_ticks * nseg)
+res["sweep_geometry"]["max_speed_mps"] = SPEED; res["sweep_geometry"]["max_accel_mps2"] = ACCEL
+servo.path(path[1:nseg + 1], max_speed=SPEED, max_accel=ACCEL, points=xp[:nseg + 1])
+res["sweep_geometry"]["profile"] = servo.last_profile
 ticks = len(servo.cmd_log) - n_pre
 ts = time.perf_counter() - t0; cs = time.process_time() - c0
 res["sweep"] = dict(ticks=ticks, sim_s=ticks * dt, wall_s=ts, cpu_s=cs, cpu_ms_per_tick=cs / ticks * 1e3, cpu_rtf=ticks * dt / cs, ms_per_tick=ts / ticks * 1e3,
@@ -150,6 +162,13 @@ res["sweep"] = dict(ticks=ticks, sim_s=ticks * dt, wall_s=ts, cpu_s=cs, cpu_ms_p
 res["sweep_speed_trace"] = spd_trace
 if PROBE:
     res["probe"] = {"body": PROBE[0], "window": PROBE[1:], "log": probe_log}
+if ewe[0] is not None:
+    res["work_energy"] = ewe[0].report()
+    res["work_energy"]["window"] = EWIN
+    res["work_energy_per_tick"] = ewe[0].per_tick
+    res["work_energy_parts_of_interest"] = {str(b): {"static_uJ": float(ewe[0].W_static[b] * 1e6), "W_proj_uJ": float(ewe[0].W_proj[b] * 1e6),
+                                                     "closure_max_uJ": float(ewe[0].res_max[b] * 1e6)} for b in (29, 40, 51, 77, 109) if b < len(ewe[0].M)}
+    print("work_energy", json.dumps(res["work_energy"]), flush=True)
 names = getattr(w, "body_names", None)
 try:
     res["body_names"] = list(w.body_names()) if callable(names) else None

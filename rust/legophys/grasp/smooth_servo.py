@@ -8,6 +8,8 @@ Holds keep the command constant. Engine dynamics are untouched: this only shapes
   servo = SmoothServo(w, on_tick=callback)        # command starts at the world's current joint goal / joints
   servo.move(goal, ticks)                         # one quintic phase to a goal
   servo.path([q1, q2, ...], ticks, stop=fn)       # one quintic phase through waypoints; stop(w) ends it early
+  servo.path(qs, max_speed=v, max_accel=a, points=xs)  # honours the limits (cruise + min-jerk ramps); with points
+                                                  # (tool positions incl. the start) the limits are Cartesian
   servo.stop_to(goal, ticks)                      # quintic from the current command pos/vel/acc to rest at goal
                                                   # (use after a stop() interrupt: no velocity discontinuity)
   servo.hold(ticks)
@@ -64,24 +66,56 @@ class SmoothServo:
             self._tick()
         self.cmd = p1.copy()
 
-    def path(self, waypoints, ticks, stop=None):
-        """Quintic phase through waypoints over `ticks`. Returns the tick index where stop() fired, else None."""
+    def path(self, waypoints, ticks=None, stop=None, *, max_speed=None, max_accel=None, points=None):
+        """Phase through waypoints. Returns the tick index where stop() fired, else None.
+
+        ticks only (legacy): one quintic over exactly `ticks` (the whole chain is spread over the budget, so the
+        commanded speed is whatever L / T gives: peak 1.875 L / T).
+        max_speed [and max_accel]: the duration is derived from the limits instead, and they are honoured. The
+        profile cruises at max_speed with minimum-jerk velocity ramps (v = max_speed * s(t / Ta), peak acceleration
+        1.875 max_speed / Ta); a path too short to reach cruise is one time-scaled quintic with peak speed
+        1.875 L / T <= max_speed and peak acceleration (10 / sqrt 3) L / T^2 <= max_accel. Speeds are along the
+        path in joint units (rad/s), or along `points` (one tool position per waypoint, e.g. the Cartesian targets
+        the waypoints were solved for; m/s) - the joints are splined against that arc length so the commanded tool
+        speed between waypoints follows the profile to the waypoint spacing's accuracy; `points` has
+        len(waypoints) + 1 entries, the first being the current command's tool position. `ticks`, if also given, is
+        a minimum duration (the limits always hold). self.last_profile records the plan."""
         P = np.vstack([self.cmd] + [np.asarray(q, float) for q in waypoints])
-        keep = [0] + [i for i in range(1, len(P)) if np.linalg.norm(P[i] - P[i - 1]) > 0]
+        X = None
+        if points is not None:
+            X = np.asarray(points, float)
+            if len(X) != len(P):
+                raise ValueError("points must give the tool position of the current command and of every waypoint "
+                                 "(len(waypoints) + 1)")
+        keep = [0] + [i for i in range(1, len(P)) if (np.linalg.norm(X[i] - X[i - 1]) > 0 if X is not None
+                                                       else np.linalg.norm(P[i] - P[i - 1]) > 0)]
         P = P[keep]
-        seg = np.linalg.norm(np.diff(P, axis=0), axis=1)
+        if X is not None:
+            X = X[keep]
+        metric = X if X is not None else P
+        seg = np.linalg.norm(np.diff(metric, axis=0), axis=1)
         L = float(seg.sum())
         cum = np.r_[0.0, np.cumsum(seg)]
-        # C2 path through the waypoints (natural cubic spline in chord length), so a waypoint chain has no corners;
+        # C2 path through the waypoints (natural cubic spline in arc length), so a waypoint chain has no corners;
         # two points: the straight segment.
         spline = None
         if len(P) > 2:
             from scipy.interpolate import CubicSpline
             spline = CubicSpline(cum, P, bc_type="natural")
-        ticks = int(ticks)
+        dt = self.w.dt
+        if max_speed is None:
+            if max_accel is not None:
+                raise ValueError("max_accel needs max_speed")
+            if ticks is None:
+                raise ValueError("give ticks or max_speed")
+            ticks = int(ticks)
+            law = lambda k: min_jerk(k / ticks) * L
+            self.last_profile = {"kind": "quintic_budget", "L": L, "ticks": ticks}
+        else:
+            law, ticks, self.last_profile = _limited_law(L, float(max_speed), max_accel, dt, ticks)
         for k in range(1, ticks + 1):
             if L > 0:
-                d = min_jerk(k / ticks) * L
+                d = law(k)
                 if spline is not None:
                     self.cmd = spline(d)
                 else:
@@ -92,6 +126,46 @@ class SmoothServo:
         if L > 0:
             self.cmd = P[-1].copy()
         return None
+
+
+QUINTIC_PEAK_V = 1.875                 # max of d/du (10u^3 - 15u^4 + 6u^5)
+QUINTIC_PEAK_A = 10.0 / np.sqrt(3.0)   # max of |d2/du2 (10u^3 - 15u^4 + 6u^5)|
+
+
+def _ramp_pos(u):
+    """Integral of min_jerk over [0, u] (u in [0, 1]): distance covered by v = s(u) during a unit ramp."""
+    u = min(max(u, 0.0), 1.0)
+    return u ** 4 * (2.5 - 3.0 * u + u * u)
+
+
+def _limited_law(L, vmax, amax, dt, min_ticks=None):
+    """Distance-vs-tick law honouring a peak speed vmax and (optional) peak acceleration amax over a path of length L.
+    Returns (law(k) -> distance at tick k, ticks, plan dict). Ticks are rounded UP, so limits hold after rounding."""
+    import math
+    if vmax <= 0 or (amax is not None and amax <= 0):
+        raise ValueError("limits must be positive")
+    Ta = 0.0 if amax is None else QUINTIC_PEAK_V * vmax / amax     # min-jerk velocity ramp 0 -> vmax
+    if amax is not None and L > vmax * Ta:                         # ramps (vmax Ta / 2 each) + cruise
+        T = 2 * Ta + (L - vmax * Ta) / vmax
+        n = max(int(math.ceil(T / dt - 1e-9)), int(min_ticks or 0), 1)
+        s = (n * dt) / T                                           # stretch to whole ticks: slower, never faster
+        Tr, Tc, v = Ta * s, (T - 2 * Ta) * s, vmax / s
+
+        def law(k):
+            t = k * dt
+            if t <= Tr:
+                return v * Tr * _ramp_pos(t / Tr)
+            if t <= Tr + Tc:
+                return v * Tr / 2 + v * (t - Tr)
+            return min(L, L - v * Tr * _ramp_pos((n * dt - t) / Tr))
+        return law, n, {"kind": "cruise", "L": L, "ticks": n, "v_cruise": v, "ramp_s": Tr, "cruise_s": Tc}
+    T = QUINTIC_PEAK_V * L / vmax
+    if amax is not None:
+        T = max(T, math.sqrt(QUINTIC_PEAK_A * L / amax))
+    n = max(int(math.ceil(T / dt - 1e-9)), int(min_ticks or 0), 1)
+    return (lambda k: min_jerk(k / n) * L), n, {"kind": "quintic", "L": L, "ticks": n,
+                                               "v_peak": QUINTIC_PEAK_V * L / (n * dt),
+                                               "a_peak": QUINTIC_PEAK_A * L / (n * dt) ** 2}
 
 
 def phases(schedule, eps=1e-9):
