@@ -1285,7 +1285,31 @@ def _():
     return _stack_place("stack_place_3003_press.json")
 
 
-def _stack_place(fx_name, stop_on_contact=False):
+@scene("stack_place_3003_on_3003_studtag", ["arm", "place", "stack", "stud_fillet"])
+def _():
+    """TWIN of stack_place_3003_on_3003 with both 3003s' stud cylinders tagged "role": "stud" (converter
+    catalog-stud-role / manifests-studrole-r1 semantics): exercises the rounded stud top (LDraw stud-logo4, 0.16 mm).
+    Same gate. Untagged builds/engines ignore nothing: an engine without role support rejects the field (FAIL, not
+    skip), so run on stud-fillet builds only."""
+    return _stack_place("stack_place_3003_press.json", stop_on_contact=True, stud_tag=True)
+
+
+@scene("stack_place_3003_on_3003_press_studtag", ["arm", "place", "stack", "stress", "stud_fillet"])
+def _():
+    """TWIN of stack_place_3003_on_3003_press with stud-tagged manifests (see stack_place_3003_on_3003_studtag)."""
+    return _stack_place("stack_place_3003_press.json", stud_tag=True)
+
+
+def _stud_tagged(manifest):
+    """Copy of a catalog manifest with its stud cylinders tagged (3003: every cylinder is a p/stud.dat stud)."""
+    m = json.loads(json.dumps(manifest))
+    for s in m["shapes"]:
+        if s["kind"] == "cylinder":
+            s["role"] = "stud"; s["primitive"] = "source/ldraw/p/stud.dat"
+    return m
+
+
+def _stack_place(fx_name, stop_on_contact=False, stud_tag=False):
     """Replay a captured stack-place schedule. stop_on_contact=True ports grasp_stress.py @26aa49d run() 215-232:
     after each place-descent waypoint segment, stop if held<->support current contact gap <= 1e-5 m, command the
     measured pose (joints[:5], gripper closed), hold 0.5 s, then release (open over 1 s) and retract. The descent
@@ -1294,7 +1318,7 @@ def _stack_place(fx_name, stop_on_contact=False):
     import legophys
     fx = json.load(open(os.path.join(HERE, "fixtures", fx_name)))
     w = legophys.World.from_compiled(fx["compiled"]["xml"], fx["compiled"]["description"])
-    ids = [w.add_catalog_part(json.dumps(p["manifest"]), p["xyz"], p["wxyz"]) - 1 for p in fx["parts"]]
+    ids = [w.add_catalog_part(json.dumps(_stud_tagged(p["manifest"]) if stud_tag else p["manifest"]), p["xyz"], p["wxyz"]) - 1 for p in fx["parts"]]
     top, sup = ids
     s0 = np.asarray(fx["parts"][1]["xyz"])
     drift = 0.0
