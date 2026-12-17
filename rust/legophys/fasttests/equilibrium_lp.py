@@ -34,6 +34,26 @@ for k in range(int(os.environ.get("TICKS", "1"))):
     motion = max(motion, mv); used += 1
     rows += [r for r in w.cached_pile_contact_geometry() if r["solver_eligible"] and (r["pair"][0] in free or r["pair"][1] in free)]
 print("row ticks used", used, "max free-body motion um %.3f" % (motion * 1e6))
+# Row-completeness probe (coordinator): LP_PROBE_UM=d rebuilds the world with every free body displaced by d along
+# each of -z, +-x, +-y (one direction per rebuild), takes one step, and adds any eligible rows of the free bodies
+# whose PAIR is not already represented. Contacts within the d skin that the tick-1 query missed thus enter the LP.
+_probe = float(os.environ.get("LP_PROBE_UM", "0")) * 1e-6
+if _probe > 0:
+    have = {tuple(sorted(r["pair"])) for r in rows}
+    added = {}
+    for dvec in ([0, 0, -1], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0]):
+        scp = Scene()
+        for j, b in enumerate(st["bodies"]):
+            p = list(b["pose_xyz_wxyz"])
+            if (j + 1) in free:
+                p = [p[0] + _probe * dvec[0], p[1] + _probe * dvec[1], p[2] + _probe * dvec[2]] + p[3:]
+            scp.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
+        wp = scp.build(); apply_static_boxes(wp, st); wp.step(1)
+        for r in wp.cached_pile_contact_geometry():
+            pr = tuple(sorted(r["pair"]))
+            if r["solver_eligible"] and (pr[0] in free or pr[1] in free) and pr not in have:
+                rows.append(r); added[pr] = added.get(pr, 0) + 1
+    print("probe um %.1f added pairs %s" % (_probe * 1e6, sorted(added.items())))
 man = [json.load(open(st["bodies"][i - 1]["manifest_path"])) for i in free]
 
 
