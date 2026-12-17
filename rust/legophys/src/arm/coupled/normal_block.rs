@@ -92,6 +92,28 @@ fn cross(a: &Row, b: &Row, body: &Body) -> f64 {
     a.normal.dot(&(linear + spin.cross(&a.arm) + a.jac*arm_response))
 }
 
+/// Two-row (jaw 4 / jaw 5 on one body) momentum-conserving stabilization:
+/// the exact 2x2 Signorini block on the closing speeds with the full arm+body
+/// response including the cross term, so a squeezed light body is not shuttled
+/// between the jaws by scalar row-by-row corrections. Rows' impulses are not
+/// changed (this is a velocity projection, not a solver iterate).
+pub(super) fn stabilize_pair(a: &Row, b: &Row, body: &mut Body, dq: &mut Q) -> Option<[f64; 2]> {
+    let k = [[a.normal.dot(&(a.k*a.normal)), cross(a,b,body)],
+             [cross(b,a,body), b.normal.dot(&(b.k*b.normal))]];
+    let rhs = [a.normal.dot(&(body.speed(a.arm)-a.jac * *dq))+a.approach_speed,
+               b.normal.dot(&(body.speed(b.arm)-b.jac * *dq))+b.approach_speed];
+    if rhs[0] >= 0. && rhs[1] >= 0. {
+        return None;
+    }
+    let next = lcp(k, rhs)?;
+    for (row, load) in [(a,next[0]),(b,next[1])] {
+        let impulse = row.normal*load;
+        body.apply(row.arm, impulse);
+        *dq -= row.response.transpose()*impulse;
+    }
+    Some(next)
+}
+
 pub(super) fn pair(a: &mut Row, b: &mut Row, body: &mut Body, dq: &mut Q) -> f64 {
     #[cfg(test)]
     TEST_COUNTS.with(|v| { let mut n=v.get(); n[0]+=1; v.set(n); });
@@ -121,6 +143,31 @@ pub(super) fn pair(a: &mut Row, b: &mut Row, body: &mut Body, dq: &mut Q) -> f64
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stabilization_pair_is_exact_block_and_conserves_momentum() {
+        let mut body = Body { velocity:V::new(0.3,-0.2,0.1),spin:V::new(-0.2,0.1,0.3),
+                              inverse_mass:50.,inverse_inertia:M::identity()*0.2 };
+        let mut ja = Jacobian::zeros();
+        let mut jb = Jacobian::zeros();
+        ja[(0,0)]=0.1; ja[(1,1)]=0.2;
+        jb[(0,5)]=-0.1; jb[(2,3)]=0.15;
+        let a = row(V::x(),V::new(-2.,0.1,0.),ja,&body,0.,4);
+        let b = row(-V::x(),V::new(2.,0.,0.1),jb,&body,0.,5);
+        let mut dq = Q::new(9.,0.1,-3.,0.2,0.,40.);
+        let (v0,w0,dq0) = (body.velocity,body.spin,dq);
+        let l = stabilize_pair(&a,&b,&mut body,&mut dq).unwrap();
+        let (ia,ib) = (a.normal*l[0],b.normal*l[1]);
+        assert!((body.velocity-(v0+(ia+ib)*body.inverse_mass)).norm() < 1e-12);
+        assert!((body.spin-(w0+body.inverse_inertia*(a.arm.cross(&ia)+b.arm.cross(&ib)))).norm() < 1e-12);
+        assert!((dq-(dq0-a.response.transpose()*ia-b.response.transpose()*ib)).norm() < 1e-12);
+        for (r,load) in [(&a,l[0]),(&b,l[1])] {
+            let slack = r.normal.dot(&(body.speed(r.arm)-r.jac*dq))+r.approach_speed;
+            assert!(load >= 0. && slack >= -1e-10 && (load*slack).abs() < 1e-9);
+        }
+        // Already separating: nothing applied.
+        assert!(stabilize_pair(&a,&b,&mut body,&mut dq).is_none_or(|l| l[0].abs()+l[1].abs() < 1e-9));
+    }
 
     #[test]
     fn coupled_stabilization_removes_closing_and_conserves_momentum() {
