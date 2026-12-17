@@ -21,6 +21,24 @@ w = sc.build(); apply_static_boxes(w, st)
 P0 = np.asarray(w.poses()).copy()
 import os
 _rt = int(os.environ.get("LP_ROW_TICK", "0"))   # coordinator: settled-state rows after the initial drop (e.g. 4)
+_still = float(os.environ.get("LP_ROW_STILL_UM", "0")) * 1e-6   # rows at the latest tick with free bodies within d of start
+if _still > 0:
+    _free0 = [int(x) for x in sys.argv[2].split(",")]
+    Pst = np.asarray(w.poses()).copy(); last = 0
+    snap = None
+    for k in range(1, 2001):
+        w.step(1)
+        Pk = np.asarray(w.poses())
+        if max(float(np.linalg.norm(Pk[i - 1, :3] - Pst[i - 1, :3])) for i in _free0) >= _still:
+            break
+        last = k
+    print("still-window last tick", last)
+    # rebuild and step to `last` so rows/poses are those of that tick
+    sc2 = Scene()
+    for b in st["bodies"]:
+        p = b["pose_xyz_wxyz"]; sc2.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
+    w = sc2.build(); apply_static_boxes(w, st)
+    _rt = max(last, 1)
 if _rt > 1:
     w.step(_rt - 1); P0 = np.asarray(w.poses()).copy()
 rows = []
