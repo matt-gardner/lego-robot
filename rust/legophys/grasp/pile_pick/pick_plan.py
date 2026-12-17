@@ -23,6 +23,9 @@ import numpy as np
 from pile_pick import shape_points, world_points, exposure, quat_rot
 
 MAX_GRASP_WIDTH = 0.018
+# The jaws cannot close below ~2.2 mm (jaw_geom table: gap 2.2 mm at the CLOSE limit q = -0.17); classB s46 planned a
+# 1.72 mm-wide grasp across a 60601 panel. 3 mm leaves a squeeze margin.
+MIN_GRASP_WIDTH = float(os.environ.get("MIN_GRASP_WIDTH_MM", "3")) * 1e-3
 JAW_BAND = 0.012
 JAW_HALF_WIDTH = 0.012
 JAW_DEPTH = 0.012
@@ -240,7 +243,7 @@ def plan_targets(w, robot, robot_doc, P, texts, plan, opened, max_n=6, n_path=16
         for k, h in enumerate(headings(P[i], me)):
             gx = np.array([math.cos(h), math.sin(h)]); gy = np.array([-gx[1], gx[0]])
             half = float(np.abs((me[:, :2] - c[:2]) @ gx).max())
-            if 2 * half > MAX_GRASP_WIDTH:
+            if 2 * half > MAX_GRASP_WIDTH or 2 * half < MIN_GRASP_WIDTH:
                 continue
             stage = max(stage, "jaw_band", key=RULES.index)
             ro = hi_o[:, :2] - c[:2]; a, b = ro @ gx, ro @ gy

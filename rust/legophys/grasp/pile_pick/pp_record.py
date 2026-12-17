@@ -32,14 +32,29 @@ FPS = 30
 DIAG_JAW = os.environ.get("DIAG_JAW") == "1"
 
 
+def _arc(a, b, s):
+    """Transport waypoint: interpolate in base polar coordinates (radius, azimuth) + z, so the path from a pile part to
+    a goal on the other side of the base stays inside the arm's reach annulus (a straight xy line can pass within the
+    minimum reach of the base: classB s46 failed IK at transport step 21/63)."""
+    ra, rb = float(np.hypot(*a[:2])), float(np.hypot(*b[:2]))
+    pa, pb = math.atan2(a[1], a[0]), math.atan2(b[1], b[0])
+    d = (pb - pa + math.pi) % (2 * math.pi) - math.pi
+    r, p = ra + (rb - ra) * s, pa + d * s
+    return np.array([r * math.cos(p), r * math.sin(p), a[2] + (b[2] - a[2]) * s])
+
+
+def _arc_len(a, b):
+    return sum(float(np.linalg.norm(_arc(a, b, (j + 1) / 32) - _arc(a, b, j / 32))) for j in range(32))
+
+
 def place_path(ik, site0, off, goal_xy, z_place, heading, seed):
     """Joint path for transport (site0 -> goal+off at site0 height, 5 mm steps) and place descent (to z_place, 2 mm
     steps). Returns (transport qs, descent qs, failures); a failure is recorded, never skipped silently."""
     dst = np.r_[np.asarray(goal_xy) + off, site0[2]]
-    k = max(1, int(np.linalg.norm(dst[:2] - site0[:2]) / 0.005))
+    k = max(1, int(_arc_len(site0, dst) / 0.005))
     qt, qd, fails = [], [], []
     for i in range(1, k + 1):
-        pos = site0 + (dst - site0) * i / k
+        pos = _arc(site0, dst, i / k)
         q, ep = ik(pos, heading, seed)
         if q is None:
             fails.append(dict(phase="transport", step=i, of=k, pos_mm=np.round(pos * 1e3, 2).tolist(), err_mm=round(float(np.linalg.norm(ep)) * 1e3, 3)))
@@ -88,11 +103,11 @@ def _place(w, robot, servo, state, rep, locs, lift, heading, opened, q0, sec, ik
     reachable_goal(ik, site, off, TABLE_Z - 0.0005 - bottom_rel, heading, np.r_[lift, CLOSE], np.asarray(w.poses()),
                    _TEXTS, rep, "place_reach_held")
     dst = np.r_[GOAL_XY + off, site[2]]
-    k = max(1, int(np.linalg.norm(dst[:2] - site[:2]) / 0.005))
+    k = max(1, int(_arc_len(site, dst) / 0.005))
     qs, seed = [], np.r_[lift, CLOSE]
     ikf = rep.setdefault("ik_failures", [])
     for i in range(1, k + 1):
-        q, ep = ik(site + (dst - site) * i / k, heading, seed)
+        q, ep = ik(_arc(site, dst, i / k), heading, seed)
         if q is None:
             ikf.append(dict(phase="transport", step=i, of=k, err_mm=round(float(np.linalg.norm(ep)) * 1e3, 3)))
             break
