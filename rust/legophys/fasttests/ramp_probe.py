@@ -8,6 +8,11 @@ import legophys
 STRIDE = int(sys.argv[1]) if len(sys.argv) > 1 else 5
 fx = json.load(open(os.path.join("fixtures", "push_pile_v4_0001_20mm_s_ramp.json")))
 ramp = fx["ramp"]
+if os.environ.get("JITTER"):
+    # basin test: every part start position += N(0, 1 um), fixed seed
+    _rng = np.random.default_rng(int(os.environ["JITTER"]))
+    for _p in fx["parts"]:
+        _p["xyz"] = (np.asarray(_p["xyz"], float) + _rng.normal(0, 1e-6, 3)).tolist()
 w = legophys.World.from_compiled(fx["compiled"]["xml"], fx["compiled"]["description"])
 ids = [w.add_catalog_part(json.dumps(p["manifest"]), p["xyz"], p["wxyz"]) - 1 for p in fx["parts"]]
 def quat_rot(q, v):
