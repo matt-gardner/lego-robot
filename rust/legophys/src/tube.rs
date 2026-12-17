@@ -380,7 +380,7 @@ pub(crate) fn refine_warm(
         // rim at -0.32 um vanished, body dropped 5 um, projection re-lifted
         // it; pile-defects-b/projqp/s974_mani615.txt). Zero cost where the
         // slot is never empty (gen30/rest88 bit-identical).
-        // Off: LEGOPHYS_NO_TUBE_REFINE_EMPTY (any value, see env_flag!).
+        // Off: LEGOPHYS_NO_TUBE_REFINE_EMPTY (0/false/off/no = not set, see env_on).
         if m.points.is_empty() && crate::env_flag!("LEGOPHYS_NO_TUBE_REFINE_EMPTY") {
             continue;
         }

@@ -39,9 +39,7 @@ pub fn curved_spec_enabled() -> bool {
     use std::sync::OnceLock;
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        !std::env::var_os("LEGOPHYS_NO_CURVED_SPEC").is_some_and(|s| {
-            !matches!(s.to_string_lossy().trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no")
-        })
+        !crate::env_on("LEGOPHYS_NO_CURVED_SPEC")
     })
 }
 
