@@ -138,6 +138,14 @@ pub(crate) fn coupled_stabilization() -> bool {
     static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *S.get_or_init(|| !crate::env_flag!("LEGOPHYS_NO_ARM_COUPLED_STABILIZATION"))
 }
+/// Post-integration geometric repair against a dynamic body splits the
+/// position and velocity correction over arm and body (the existing coupled
+/// pass law) from the first pass. Off: LEGOPHYS_NO_ARM_COUPLED_GEOMETRIC=1
+/// restores arm-only passes 0-3.
+pub(crate) fn coupled_geometric() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| !crate::env_flag!("LEGOPHYS_NO_ARM_COUPLED_GEOMETRIC"))
+}
 /// Off-switch for the unified arm band law: restores the 5 um speculative cut.
 pub(crate) fn unified_part() -> u32 {
     // DIAG LEGOPHYS_DIAG_UNIFIED_PART bitmask (restore one old ingredient each):
@@ -1163,7 +1171,10 @@ impl Robot {
             }
             // If an arm-only projection cannot clear a wedged part, distribute
             // the correction over both sides and revisit its support contacts.
-            let coupled = pass >= 4 && b != 0;
+            // Momentum-conserving (coupled_geometric, default): always split
+            // over both sides for a dynamic body; the arm-only first passes are
+            // the old law (LEGOPHYS_NO_ARM_COUPLED_GEOMETRIC=1).
+            let coupled = (pass >= 4 || coupled_geometric()) && b != 0;
             let body_response = normal.dot(&(bodies[b].response(arm) * normal));
             let arm_response = scale * BRICK_KG * 1e-6;
             let fraction = if coupled {
