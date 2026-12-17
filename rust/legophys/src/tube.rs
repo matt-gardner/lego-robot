@@ -199,6 +199,10 @@ fn tube(shape: &SharedShape, annuli: &crate::collision::Annuli, index: u32) -> O
 
 thread_local! { static PRODUCER: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") }; }
 thread_local! { pub(crate) static TILTED_CALLS: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) }; }
+// `tilted` runs the global branch-and-bound only for a cylinder partner (a stud
+// entering the bore, where narrow wall basins hide between coarse caps);
+// direct callers (tests) get it by default.
+thread_local! { pub(crate) static BNB_PARTNER: std::cell::Cell<bool> = const { std::cell::Cell::new(true) }; }
 fn set_prod(s: &'static str) { PRODUCER.with(|p| p.set(s)); }
 
 fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[crate::collision::ClipPlane],
@@ -279,7 +283,9 @@ fn tilted_block(t:&Tube,other:&SharedShape,pose:&Isometry3<f32>,margin:f32)->Vec
     {
         {
             let support=other.as_support_map().unwrap();
+            BNB_PARTNER.with(|b| b.set(other.as_cylinder().is_some()));
             contacts.extend(t.tilted_line(pose,support,margin));
+            BNB_PARTNER.with(|b| b.set(true));
             if contacts.len()==1 && contacts[0].normal1.y.abs()>0.5 && contacts[0].normal1.y.abs()<0.999
                 // Shallow contacts only: extra end witnesses on a deep
                 // interpenetration (crossed_walls_s10: 12.5 mm crossing) add
@@ -983,7 +989,8 @@ impl Tube {
             cap.axis = Vector3::new(a.cos(), 0., a.sin());
             contact_support_map_support_map(pose, &*cap, other, prediction + bore * (1. - (step * 0.5).cos()))
         };
-        if !crate::env_flag!("LEGOPHYS_TILTED_NO_BNB") && !crate::env_flag!("LEGOPHYS_TILTED_SINGLE_START") {
+        if !crate::env_flag!("LEGOPHYS_TILTED_NO_BNB") && !crate::env_flag!("LEGOPHYS_TILTED_SINGLE_START")
+            && BNB_PARTNER.with(|b| b.get()) {
             return self.tilted_bnb(pose, other, prediction);
         }
         let samples: Vec<Option<Contact>> = (0..12).map(|i| at(&mut cap, i as f32 * coarse, coarse)).collect();
