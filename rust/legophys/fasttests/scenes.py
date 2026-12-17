@@ -3768,4 +3768,11 @@ def _():
     return _wproj_gate(w, mans, 2.0)
 
 
+@scene("s1860_3005pwc_knife_edge_wobble", ["settle", "warm_start", "restore", "slow"])
+def _():
+    """s1860 3005pwc knife-edge lossless wobble (warm-start spring); see s1860_regression.py for gates/fixture."""
+    import s1860_regression
+    return s1860_regression.run()
+
+
 _apply_coulomb_limits()
