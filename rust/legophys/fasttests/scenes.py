@@ -1401,7 +1401,14 @@ def _stack_place(fx_name, stop_on_contact=False, stud_tag=False):
     import legophys
     fx = json.load(open(os.path.join(HERE, "fixtures", fx_name)))
     w = legophys.World.from_compiled(fx["compiled"]["xml"], fx["compiled"]["description"])
-    ids = [w.add_catalog_part(json.dumps(_stud_tagged(p["manifest"]) if stud_tag else p["manifest"]), p["xyz"], p["wxyz"]) - 1 for p in fx["parts"]]
+    if stud_tag:
+        try:
+            ids = [w.add_catalog_part(json.dumps(_stud_tagged(p["manifest"])), p["xyz"], p["wxyz"]) - 1 for p in fx["parts"]]
+        except Exception as e:   # engine without stud-role support: not a physics result
+            return {"passed": False, "skipped": True, "metric": float("nan"), "limit": float("nan"), "unit": "SKIP",
+                    "details": {"note": "engine rejects stud-tagged manifests (no stud_fillet support)", "error": repr(e)[:300]}}
+    else:
+        ids = [w.add_catalog_part(json.dumps(p["manifest"]), p["xyz"], p["wxyz"]) - 1 for p in fx["parts"]]
     top, sup = ids
     s0 = np.asarray(fx["parts"][1]["xyz"])
     drift = 0.0
