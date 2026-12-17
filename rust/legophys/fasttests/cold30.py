@@ -165,6 +165,10 @@ def run_prod(pile_dir, tag, out_jsonl, seeds):
             r = metrics(np.array(P), EVERY * dt)
             Pa = np.array(P); netb = np.linalg.norm(Pa[-1, :, :3] - Pa[0, :, :3], axis=1) * 1e3
             r["movers"] = [int(i) + 1 for i in np.argsort(-netb) if netb[i] > 0.1][:12]   # 1-based ids, net > 0.1 mm
+            q0 = Pa[0, :, 3:7] / np.linalg.norm(Pa[0, :, 3:7], axis=1, keepdims=True)
+            q1 = Pa[-1, :, 3:7] / np.linalg.norm(Pa[-1, :, 3:7], axis=1, keepdims=True)
+            rotb = 2 * np.arccos(np.clip(np.abs((q0 * q1).sum(1)), 0, 1))
+            r["rot_movers"] = [int(i) + 1 for i in np.argsort(-rotb) if rotb[i] > 0.05][:12]   # net rotation > 0.05 rad
             focus = os.environ.get("COLD30_PART")
             if focus:
                 idx = [i for i, n in enumerate(names) if n == focus]

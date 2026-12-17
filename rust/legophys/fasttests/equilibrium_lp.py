@@ -21,9 +21,19 @@ w = sc.build(); apply_static_boxes(w, st)
 P0 = np.asarray(w.poses()).copy()
 import os
 rows = []
-for _ in range(int(os.environ.get("TICKS", "1"))):
+# Row union only over ticks where every free body moved < LP_MOTION_UM (default 1 um) from P0 (coordinator rule:
+# a union across a moving body mixes rows from different poses). Tick 1 rows are always used.
+lim = float(os.environ.get("LP_MOTION_UM", "1.0")) * 1e-6
+used, motion = 0, 0.0
+for k in range(int(os.environ.get("TICKS", "1"))):
     w.step(1)
+    Pk = np.asarray(w.poses())
+    mv = max(float(np.linalg.norm(Pk[i - 1, :3] - P0[i - 1, :3])) for i in free)
+    if k > 0 and mv >= lim:
+        break
+    motion = max(motion, mv); used += 1
     rows += [r for r in w.cached_pile_contact_geometry() if r["solver_eligible"] and (r["pair"][0] in free or r["pair"][1] in free)]
+print("row ticks used", used, "max free-body motion um %.3f" % (motion * 1e6))
 man = [json.load(open(st["bodies"][i - 1]["manifest_path"])) for i in free]
 
 
