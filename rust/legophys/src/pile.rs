@@ -139,6 +139,11 @@ struct Pair {
     workspace: Option<ContactManifoldsWorkspace>,
     /// Whether cached witnesses came from the explicit static-face producer.
     static_face_rows: bool,
+    /// Last tick's anchored curved-support rows (subshape1, subshape2,
+    /// body-1 witness, solved impulse): their warm start (spin_predict::
+    /// curved_anchor_enabled).
+    #[cfg_attr(feature = "python", serde(default))]
+    curved_warm: Vec<(u32, u32, rapier3d::na::Point3<f32>, V)>,
 }
 /// A cached manifold whose deepest witness is shallower than the exact
 /// convex depth of its leaf pair by more than the 5 um contact slop: parry's coherence reuse missed a deeper
@@ -1783,6 +1788,7 @@ fn advance_scene(
     let mut substep_motion: Option<(Vec<V>, Vec<UnitQuaternion<f64>>)> = None;
     let mut corrections = vec![V::zeros(); poses.len()];
     let mut spin_witnesses: Vec<(usize, usize)> = Vec::new();
+    let mut curved_next: std::collections::HashMap<(usize, usize), Vec<(u32, u32, rapier3d::na::Point3<f32>, V)>> = std::collections::HashMap::new();
     let mut d1_pairs: Vec<(usize, usize)> = Vec::new();
     let mut projections: Vec<(usize, usize, V, rapier3d::na::Point3<f64>, bool)> = Vec::new();
     let shape_at = |i| geometry.shape(i);
@@ -2021,9 +2027,28 @@ fn advance_scene(
                         eprintln!("CURVEDTRY ({a},{b})");
                     }
                     let next = |i: usize| crate::spin_predict::predict(&poses[i], &geometry.center(i), &bodies[i], dt);
-                    if let Some(m) = crate::spin_predict::curved_support(
-                        shape_at(a), shape_at(b), na, nb, &poses[a], &poses[b], &next(a), &next(b), f64::from(prediction),
-                    ) {
+                    let rows = if crate::spin_predict::curved_anchor_enabled() {
+                        let leaves: Vec<(u32, u32)> = pair.manifolds.iter()
+                            .filter(|m| curved(m.subshape1, m.subshape2) && m.points.iter().any(|p| p.dist <= 0.005))
+                            .map(|m| (m.subshape1, m.subshape2)).collect();
+                        let mut rows = crate::spin_predict::curved_support_leaves(
+                            shape_at(a), shape_at(b), na, nb, &poses[a], &poses[b], &next(a), &next(b), f64::from(prediction), &leaves,
+                        );
+                        // Warm start from last tick's row on the same leaves
+                        // within 0.1 mm (refine_warm's distance for id-less rows).
+                        for m in rows.iter_mut() {
+                            let p = m.points[0].local_p1;
+                            if let Some(w) = pair.curved_warm.iter().find(|w| w.0 == m.subshape1 && w.1 == m.subshape2 && (w.2 - p).norm() < 0.1) {
+                                m.points[0].data = w.3;
+                            }
+                        }
+                        rows
+                    } else {
+                        crate::spin_predict::curved_support(
+                            shape_at(a), shape_at(b), na, nb, &poses[a], &poses[b], &next(a), &next(b), f64::from(prediction),
+                        ).into_iter().collect()
+                    };
+                    for m in rows {
                         let q = poses[a] * m.points[0].local_p1.cast::<f64>();
                         let dup = pair.manifolds.iter().any(|e| e.points.iter().any(|p| {
                             let pw = poses[a] * (e.subshape_pos1.unwrap_or_default() * p.local_p1).cast::<f64>();
@@ -2707,8 +2732,17 @@ fn advance_scene(
     }
     for key in spin_witnesses.drain(..) {
         if let Some(pair) = cache.get_mut(&key) {
-            pair.manifolds.pop();
+            if let Some(m) = pair.manifolds.pop() {
+                if m.points.len() == 1 && m.points[0].fid1 == rapier3d::parry::shape::PackedFeatureId::vertex(crate::spin_predict::CURVED_FID) {
+                    curved_next.entry(key).or_default().push((m.subshape1, m.subshape2, m.points[0].local_p1, m.points[0].data));
+                }
+            }
         }
+    }
+    // Anchored curved rows: next tick's warm starts (pairs without one this
+    // tick forget theirs).
+    for (key, pair) in cache.iter_mut() {
+        pair.curved_warm = curved_next.remove(key).unwrap_or_default();
     }
     #[cfg(all(test, feature="python"))]
     if let Some((r,_))=robot.as_ref(){r.passive_stage(stage::Event::DriftBegin,Some(poses),bodies,&(dt,&corrections));}
