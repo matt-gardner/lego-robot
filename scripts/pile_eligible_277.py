@@ -33,7 +33,7 @@ def manifest(row, inert):
         # Catalog semantics for the engine's rounded stud top (LDraw stud-logo4):
         # only an unscaled, unmerged p/stud.dat cylinder (local +Z = stud tip).
         if src.get('_stud'):
-            s['role'] = 'stud'; s['primitive'] = 'source/ldraw/p/stud.dat'
+            s['role'] = 'stud'; s['primitive'] = 'source/ldraw/p/' + src['source_primitive']
     return {'schema': 'rust-catalog-part-v1', 'schema_version': 1, 'part_id': row['part_id'],
             'units': {'length': 'm', 'mass': 'kg', 'inertia': 'kg*m^2'},
             'frame': {'up': '+Z', 'handedness': 'right', 'metres_per_ldu': .0004, 'ldraw_to_body': FRAME},

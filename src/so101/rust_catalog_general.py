@@ -539,7 +539,9 @@ def _native(name, M, t):
     half = 2*h/LDU
     if inner:
         return {'kind': 'annular_tube', 'axis': '+Z', 'pose': pose, 'outer_radius_m': outer*rx/LDU,
-                'inner_radius_m': inner*rx/LDU, 'half_length_m': half, 'end_clip_planes': [], 'source_primitive': name}
+                'inner_radius_m': inner*rx/LDU, 'half_length_m': half, 'end_clip_planes': [], 'source_primitive': name,
+                # unscaled hollow top stud (stud2/stud2a): +Z end is the stud tip
+                '_stud': bool(name in ('stud2.dat', 'stud2a.dat') and abs(rx-1) < 1e-9 and abs(h-1) < 1e-9)}
     return {'kind': 'cylinder', 'pose': pose, 'radius_m': outer*rx/LDU, 'half_length_m': half, 'source_primitive': name,
             # unscaled p/stud.dat: its local +Z end is the stud tip (axis = primitive -y)
             '_stud': bool(name == 'stud.dat' and abs(rx-1) < 1e-9 and abs(h-1) < 1e-9)}

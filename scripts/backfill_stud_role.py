@@ -31,8 +31,11 @@ def canon(m):
 
 
 def same(s, p):
-    return (s["kind"] == "cylinder" and p["kind"] == "cylinder"
-            and abs(s["radius_m"] - p["radius_m"]) < 1e-12 and abs(s["half_length_m"] - p["half_length_m"]) < 1e-12
+    if s["kind"] != p["kind"]:
+        return False
+    dims = ("radius_m", "half_length_m") if s["kind"] == "cylinder" else \
+        ("outer_radius_m", "inner_radius_m", "half_length_m") if s["kind"] == "annular_tube" else None
+    return (dims is not None and all(abs(s[k] - p[k]) < 1e-12 for k in dims)
             and np.allclose(s["pose"]["xyz"], p["pose"]["xyz"], atol=1e-12, rtol=0)
             and np.allclose(s["pose"]["quat"], p["pose"]["quat"], atol=1e-12, rtol=0))
 
@@ -53,8 +56,9 @@ for f in sorted(src.glob("*.json")):
     studs = [p for p in prims if p.get("_stud")]
     tagged = 0
     for s in m["shapes"]:
-        if any(same(s, p) for p in studs):
-            s["role"] = "stud"; s["primitive"] = "source/ldraw/p/stud.dat"; tagged += 1
+        hit = next((p for p in studs if same(s, p)), None)
+        if hit is not None:
+            s["role"] = "stud"; s["primitive"] = "source/ldraw/p/" + hit["source_primitive"]; tagged += 1
     stripped = json.loads(json.dumps(m))
     for s in stripped["shapes"]:
         s.pop("role", None); s.pop("primitive", None)
