@@ -1,0 +1,97 @@
+"""Static-equilibrium feasibility (Coulomb, 16-facet inscribed pyramid) for a
+set of free bodies, all other bodies fixed, using the solver's rows at the
+first cold tick (eligible rows only, deduplicated by witness).
+usage: equilibrium_lp.py STATE.json BODY[,BODY...] [MU_SCALE=1]
+Prints feasible/infeasible and, if infeasible, the minimum mu multiplier
+that makes it feasible (bisection)."""
+import json, sys
+import numpy as np
+from scipy.optimize import linprog
+from scipy.spatial.transform import Rotation as R
+sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))
+from lp_scene import Scene
+from frozen import apply_static_boxes
+
+st = json.load(open(sys.argv[1]))
+free = [int(x) for x in sys.argv[2].split(",")]
+sc = Scene()
+for b in st["bodies"]:
+    p = b["pose_xyz_wxyz"]; sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
+w = sc.build(); apply_static_boxes(w, st)
+P0 = np.asarray(w.poses()).copy()
+import os
+rows = []
+for _ in range(int(os.environ.get("TICKS", "1"))):
+    w.step(1)
+    rows += [r for r in w.cached_pile_contact_geometry() if r["solver_eligible"] and (r["pair"][0] in free or r["pair"][1] in free)]
+man = [json.load(open(st["bodies"][i - 1]["manifest_path"])) for i in free]
+
+
+def T(i):
+    if i == 0 or i >= 1_000_000:
+        # Table body frame: centre (0, 0, -13 mm) (python.rs TABLE_CENTER_MM);
+        # static boxes are table leaves in the same frame.
+        return np.eye(3), np.array([0., 0., -0.013])
+    q = P0[i - 1, 3:]
+    return R.from_quat([q[1], q[2], q[3], q[0]]).as_matrix(), P0[i - 1, :3]
+
+
+mu = 0.5
+contacts = []  # (a, b, point world, normal world on b pushing from a to b... use n acting on b)
+seen = set()
+for r in rows:
+    a, b = r["pair"]
+    Ra, ta = T(a)
+    p = Ra @ np.array(r["point_body1_m"]) + ta
+    n1 = Ra @ np.array(r["normal_body1"])  # outward of body a: force on b is +n1
+    key = (a, b, tuple(np.round(p * 1e5)))
+    if key in seen:
+        continue
+    seen.add(key)
+    contacts.append((a, b, p, n1 / np.linalg.norm(n1), r["signed_gap_m"]))
+print("rows", len(contacts), "gaps um", sorted(round(c[4] * 1e6, 1) for c in contacts))
+K = 16
+
+
+def basis(n):
+    t1 = np.cross(n, [1, 0, 0]) if abs(n[0]) < 0.9 else np.cross(n, [0, 1, 0])
+    t1 /= np.linalg.norm(t1); t2 = np.cross(n, t1)
+    return [np.cos(2 * np.pi * k / K) * t1 + np.sin(2 * np.pi * k / K) * t2 for k in range(K)]
+
+
+com = {}
+for i, m in zip(free, man):
+    Ri, ti = T(i)
+    com[i] = (Ri @ np.array(m["inertial"]["center_of_mass_m"]) + ti, m["inertial"]["mass_kg"])
+
+
+def feasible(s):
+    cols = []
+    for a, b, p, n, _ in contacts:
+        mu_ab = float(os.environ.get("MU_STATIC", "1.0")) if (a == 0 or a >= 1_000_000 or b >= 1_000_000) else mu
+        for d in basis(n):
+            f = n + s * mu_ab * np.cos(np.pi / K) * d  # inscribed pyramid generator
+            col = np.zeros(6 * len(free))
+            for j, i in enumerate(free):
+                sign = 1 if i == b else (-1 if i == a else 0)
+                if sign:
+                    col[6 * j:6 * j + 3] += sign * f
+                    col[6 * j + 3:6 * j + 6] += sign * np.cross(p - com[i][0], f)
+            cols.append(col)
+    A = np.array(cols).T
+    rhs = np.concatenate([np.r_[0, 0, 9.81 * com[i][1], 0, 0, 0] for i in free])
+    res = linprog(np.zeros(A.shape[1]), A_eq=A, b_eq=rhs, bounds=(0, None), method="highs")
+    return res.status == 0
+
+
+ok = feasible(1.0)
+print("free", free, "static equilibrium feasible at mu=0.5:", ok)
+if not ok:
+    lo, hi = 1.0, 20.0
+    if not feasible(hi):
+        print("infeasible even at mu x20 (no normal support can balance gravity: missing support)")
+    else:
+        for _ in range(30):
+            m = (lo + hi) / 2
+            lo, hi = (lo, m) if feasible(m) else (m, hi)
+        print("minimum mu for equilibrium: %.3f" % (mu * hi))
