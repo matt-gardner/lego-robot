@@ -175,6 +175,25 @@ fn deepest_contact_with_annuli(
     second_annuli: &collision::Annuli,
     relative: &rapier3d::na::Isometry3<f64>,
 ) -> Option<(f64, V, rapier3d::na::Point3<f64>)> {
+    deepest_contacts_per_leaf(first, second, first_annuli, second_annuli, relative)
+        .into_iter()
+        .fold(None, |best: Option<(u32, u32, f64, V, rapier3d::na::Point3<f64>)>, c| match best {
+            Some(b) if b.2 >= c.2 => Some(b),
+            _ => Some(c),
+        })
+        .map(|(_, _, d, n, p)| (d, n, p))
+}
+
+/// Deepest point of each leaf pair (subshape1, subshape2, depth > 0, normal,
+/// point in body-1 frame) after the same parry + tube refinement as
+/// `deepest_contact_with_annuli` (which is the max over this list).
+pub(crate) fn deepest_contacts_per_leaf(
+    first: &rapier3d::parry::shape::SharedShape,
+    second: &rapier3d::parry::shape::SharedShape,
+    first_annuli: &collision::Annuli,
+    second_annuli: &collision::Annuli,
+    relative: &rapier3d::na::Isometry3<f64>,
+) -> Vec<(u32, u32, f64, V, rapier3d::na::Point3<f64>)> {
     use rapier3d::parry::query::{
         ContactManifold, DefaultQueryDispatcher, PersistentQueryDispatcher,
     };
@@ -201,22 +220,26 @@ fn deepest_contact_with_annuli(
         &mut manifolds,
     );
     tube::COLD_QUERY.with(|f| f.set(false));
-    let mut result = None;
-    let mut deepest = 0.;
+    let mut out = Vec::new();
     for m in manifolds {
         let local = m.subshape_pos1.unwrap_or_default();
+        let mut deepest = 0.;
+        let mut result = None;
         for point in m.points {
             if point.dist < deepest {
                 deepest = point.dist;
                 result = Some((
+                    m.subshape1,
+                    m.subshape2,
                     -f64::from(deepest),
                     (local.rotation * m.local_n1).cast::<f64>().normalize(),
                     (local * point.local_p1).cast::<f64>(),
                 ));
             }
         }
+        out.extend(result);
     }
-    result
+    out
 }
 
 #[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
