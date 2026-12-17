@@ -600,14 +600,30 @@ fn stick_first(
                 ds_stats.1 += converged as usize;
                 ds_stats.2 = ds_stats.2.max(it);
                 if converged {
-                    ds_ok[r] = true;
+                    // Coulomb solutions need not be unique (the stack press found a 80 mm/s
+                    // sliding branch of the support). Select by maximal dissipation: accept the
+                    // de Saxce solution only if the island KE is not above PGS's.
+                    let ke = |v: V, w: V, i: usize| {
+                        let inertia: M = b[i].inverse_inertia.try_inverse().unwrap_or(M::zeros());
+                        0.5 * v.norm_squared() / b[i].inverse_mass + 0.5 * w.dot(&(inertia * w))
+                    };
+                    let (mut k_ds, mut k_pgs) = (0., 0.);
+                    for &i in &island {
+                        k_ds += ke(b[i].velocity, b[i].spin, i);
+                        k_pgs += ke(saved_b[i].0, saved_b[i].1, i);
+                    }
+                    if k_ds <= k_pgs * (1. + 1e-9) + 1e-300 || std::env::var_os("LEGOPHYS_STICK_DS_NOKE").is_some() {
+                        ds_ok[r] = true;
+                    } else if ds_trace {
+                        eprintln!("DSKE reject island {} KE ds {:.4e} > pgs {:.4e}", island.len(), k_ds, k_pgs);
+                    }
                 }
             }
         }
         let (mut bad2, h2, w2) = check(b, contacts);
         // de Saxce-converged islands: Coulomb check that also admits exact sliding rows
         // (|v_n| <= TOL, |lam_t| = mu lam_n, lam_t opposite to v_t).
-        if ds_ok.iter().any(|x| *x) {
+        if ds_ok.iter().any(|x| *x) && std::env::var_os("LEGOPHYS_STICK_DS_STICKONLY").is_none() {
             let lmax = contacts.iter().zip(&rows).map(|(c, (bs, _))| bs[0].dot(&c.impulse)).fold(0f64, f64::max);
             for r in 0..nb {
                 if ds_ok[r] {
@@ -641,6 +657,8 @@ fn stick_first(
                 };
                 if penetrates || bad_row {
                     bad2[root[owner]] = true;
+                } else if ds_trace && loaded && vt.norm() > TOL && c.bias <= 0. {
+                    eprintln!("DSSLIDE pair {:?} vt {:.3e} ln {:.3e} vn {:.2e}", c.pair, vt.norm(), ln, v.x);
                 }
             }
         }
