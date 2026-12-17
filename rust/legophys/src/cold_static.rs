@@ -365,6 +365,39 @@ pub(crate) fn depth(
     Ok(deepest)
 }
 
+/// As `depth`, but leaf by leaf: polyhedral leaves of `second` get the exact
+/// f64 SAT depth; the indices of its unsupported (round) leaves are returned
+/// for the caller's own query. Err if `first` (static) is unsupported.
+pub(crate) fn depth_partial(
+    first: &SharedShape,
+    second: &SharedShape,
+    relative: &Isometry3<f64>,
+) -> Result<(Option<f64>, Vec<u32>), ()> {
+    let mut static_parts = Vec::new();
+    leaves(first, &Isometry3::identity(), true, &mut static_parts)?;
+    let children: Vec<(Isometry3<f64>, SharedShape)> = match second.as_compound() {
+        Some(c) => c.shapes().iter().map(|(p, s)| (relative * p.cast::<f64>(), s.clone())).collect(),
+        None => vec![(*relative, second.clone())],
+    };
+    let mut deepest: Option<f64> = None;
+    let mut unsupported = Vec::new();
+    for (k, (pose, child)) in children.iter().enumerate() {
+        let mut dynamic = Vec::new();
+        if leaves(child, pose, false, &mut dynamic).is_err() {
+            unsupported.push(k as u32);
+            continue;
+        }
+        for a in &static_parts {
+            for b in &dynamic {
+                if let Some(d) = pair_depth(a, b) {
+                    deepest = Some(deepest.map_or(d, |old| old.max(d)));
+                }
+            }
+        }
+    }
+    Ok((deepest, unsupported))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -493,6 +526,23 @@ mod tests {
             assert!(amax > bmin && bmax > amin);
         }
         assert_eq!(pair_depth(&a[0], &b[0]), None); // Requires an edge-cross-edge axis.
+    }
+
+    #[test]
+    fn partial_depth_is_exact_on_polyhedral_leaves_and_defers_round_ones() {
+        // Table top at z = 0; a compound of a box resting 0.1 mm deep and a
+        // cylinder: the box gets the exact SAT depth, the cylinder is deferred.
+        let table = SharedShape::compound(vec![(Isometry3::translation(0., 0., -10.), SharedShape::cuboid(400., 400., 10.))]);
+        let body = SharedShape::compound(vec![
+            (Isometry3::identity(), SharedShape::cuboid(4., 4., 1.)),
+            (Isometry3::translation(0., 0., 5.), SharedShape::cylinder(1., 2.)),
+        ]);
+        let (d, round) = depth_partial(&table, &body, &Isometry3::translation(0., 0., 0.9)).unwrap();
+        assert!((d.unwrap() - 0.1).abs() < 1e-5, "{d:?}");
+        assert_eq!(round, vec![1]);
+        let (d, _) = depth_partial(&table, &body, &Isometry3::translation(0., 0., 1.)).unwrap();
+        assert_eq!(d, None);
+        assert!(depth(&table, &body, &Isometry3::identity()).is_err());
     }
 
     #[test]
