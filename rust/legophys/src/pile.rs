@@ -320,7 +320,12 @@ pub(crate) fn merge_coincident(points: &mut Vec<rapier3d::parry::query::TrackedC
             let (pk, pj) = (&points[k], &points[j]);
             if (pj.local_p1 - pk.local_p1).norm_squared() < 1e-4 && (pj.local_p2 - pk.local_p2).norm_squared() < 1e-4 {
                 let q = points.swap_remove(j);
-                let data = points[k].data + q.data;
+                // DIAG (s1716): LEGOPHYS_DIAG_MERGE_MAX keeps the larger warm load instead of the sum.
+                let data = if crate::env_flag!("LEGOPHYS_DIAG_MERGE_MAX") {
+                    if q.data.norm() > points[k].data.norm() { q.data } else { points[k].data }
+                } else {
+                    points[k].data + q.data
+                };
                 if q.dist < points[k].dist {
                     points[k] = q;
                 }
@@ -2448,7 +2453,25 @@ fn advance_scene(
                 // tick and the tile ratcheted). Merge witnesses closer than
                 // 10 um on both bodies, keeping the deeper one and summing
                 // the warm start.
+                // DIAG (s1716): LEGOPHYS_DIAG_COLD_BODY=<engine id> zeroes the warm start of
+                // every pair touching that body; LEGOPHYS_DIAG_MERGE_BODY logs merges there.
+                let diag_cold = crate::env_flag_usize("LEGOPHYS_DIAG_COLD_BODY").is_some_and(|d| a == d || b == d);
+                if diag_cold {
+                    for p in m.points.iter_mut() {
+                        p.data = V::zeros();
+                    }
+                }
+                let diag_merge = crate::env_flag_usize("LEGOPHYS_DIAG_MERGE_BODY").is_some_and(|d| a == d || b == d);
+                let (n_before, sum_before) = (m.points.len(), m.points.iter().map(|p| p.data.norm()).sum::<f64>());
+                let max_before = m.points.iter().map(|p| p.data.norm()).fold(0., f64::max);
                 merge_coincident(&mut m.points);
+                if diag_merge && m.points.len() != n_before {
+                    eprintln!(
+                        "MERGE pair ({a},{b}) m{mi} pts {n_before}->{} sum|warm| {sum_before:.3e} max_before {max_before:.3e} max_after {:.3e}",
+                        m.points.len(),
+                        m.points.iter().map(|p| p.data.norm()).fold(0., f64::max)
+                    );
+                }
                 for (pi, p) in m.points.iter_mut().enumerate() {
                     let ahead = p.dist > 0.005;
                     if let Some(db) = crate::env_flag_usize("LEGOPHYS_DIAG_PRED_BODY") {
