@@ -133,6 +133,9 @@ def box(part_id, half, **kw):
     return manifest(part_id, [("box", [0, 0, 0], half)], **kw)
 
 
+_PARK_TEXT = None   # set below (needs manifest())
+
+
 def com_of(man):
     return np.asarray(man["inertial"]["center_of_mass_m"]) if isinstance(man, dict) else \
         np.asarray(json.loads(man)["inertial"]["center_of_mass_m"])
@@ -166,11 +169,33 @@ class Scene:
 
     def build(self):
         import legophys
-        (m0, x0, q0), rest = self.items[0], self.items[1:]
+        _se = os.environ.get("FASTTESTS_STATIC_ENV", "")
+        if _se not in ("", "0", "1"):
+            raise RuntimeError(f"FASTTESTS_STATIC_ENV={_se!r}: use 1 (static env) or 0/unset (dynamic env)")
+        static_env = _se == "1"
+        items = list(self.items)
+        statics = []
+        if static_env:
+            # Truly static frozen env (World.add_static_catalog_part, robustness helper 9332da9): the env slot keeps
+            # its body index (so every scene's body ids stay valid) but holds a parked 1 mm cube resting on the
+            # table corner; the env compound itself becomes a static part.
+            for i, (m, x, q) in enumerate(items):
+                if '"part_id": "fasttests_frozen_env"' in m or '"part_id":"fasttests_frozen_env"' in m:
+                    statics.append((m, x, q))
+                    items[i] = (_PARK_TEXT, [0.38, 0.38, -0.003 + 0.0005], [1.0, 0, 0, 0])
+        (m0, x0, q0), rest = items[0], items[1:]
         w = legophys.World.from_catalog_part(m0, xyz=x0, wxyz=q0)
         for m, x, q in rest:
             w.add_catalog_part(m, x, q)
+        if statics:
+            if not hasattr(w, "add_static_catalog_part"):
+                raise RuntimeError("FASTTESTS_STATIC_ENV=1 needs World.add_static_catalog_part")
+            for m, x, q in statics:
+                w.add_static_catalog_part(m, x, q)
         return w
+
+
+_PARK_TEXT = json.dumps(box("fasttests_parked_env_slot", [0.0005, 0.0005, 0.0005]))
 
 
 def poses(w):
