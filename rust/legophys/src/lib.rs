@@ -473,6 +473,11 @@ fn stick_first(
     let with_extra = std::env::var_os("LEGOPHYS_STICK_NO_EXTRA").is_none() && !exclude.iter().any(|x| *x);
     const TOL: f64 = 1e-4;
     let diag = std::env::var_os("LEGOPHYS_DIAG_STICK_FIRST").is_some();
+    // perf stage profile (LEGOPHYS_STICK_STAGE=1): one STICKSTAGE line per call.
+    // stg = [ccp_s, exact_first_s, desaxce_s, n_exact_first, n_desaxce_solves, n_starts_iterated, n_bad_islands, n_islands]
+    let stage_on = std::env::var_os("LEGOPHYS_STICK_STAGE").is_some();
+    let stage_t0 = std::time::Instant::now();
+    let mut stg = [0f64; 8];
     let nb = b.len();
     let saved_b: Vec<(V, V)> = b.iter().map(|x| (x.velocity, x.spin)).collect();
     let saved_c: Vec<V> = contacts.iter().map(|c| c.impulse).collect();
@@ -686,6 +691,7 @@ fn stick_first(
             break;
         }
     }
+    stg[0] = stage_t0.elapsed().as_secs_f64();
     let (bad, has_row, worst_slip) = check(b, contacts);
     // Skipped (previously certified) islands always take the exact path; excluded islands never.
     let bad: Vec<bool> = bad.iter().enumerate().map(|(r, x)| *x || skip_island.get(r).copied().unwrap_or(false) || excluded_root[r]).collect();
@@ -739,6 +745,8 @@ fn stick_first(
             exact_n.0 += 1;
             exact_n.1 += st.ok as usize;
             exact_n.2 += st.seconds;
+            stg[1] += st.seconds;
+            stg[3] += 1.;
             exact_n.3 = exact_n.3.max(st.iterations);
             // de Saxce fixed point (LEGOPHYS_STICK_DESAXCE=N): offset each row's normal
             // velocity by mu*|v_t| of the previous iterate; the fixed point is an exact
@@ -813,11 +821,16 @@ fn stick_first(
                     let mut off = init;
                     // stick start: converged if the CCP state already has no slip and offsets are zero
                     let mut converged = start == 'a' && off.iter().all(|x| *x <= DS_TOL);
+                    if !converged {
+                        stg[5] += 1.;
+                    }
                     let mut it = 0;
                     while !converged && it < desaxce {
                         it += 1;
                         let st2 = crate::stick_exact::solve_island(b, contacts, &island, &irows, &off);
                         exact_n.2 += st2.seconds;
+                        stg[2] += st2.seconds;
+                        stg[4] += 1.;
                         if !st2.ok {
                             break;
                         }
@@ -968,6 +981,11 @@ fn stick_first(
     }
     if collapse_on() {
         STICK_REJECTED.with(|r| *r.borrow_mut() = (0..nb).map(|i| !fixed[i] && bad[root[i]]).collect());
+    }
+    if stage_on {
+        eprintln!("STICKSTAGE total_ms {:.3} ccp_ms {:.3} exact_ms {:.3} ds_ms {:.3} n_exact {} n_ds {} n_starts {} islands {} accepted {} rejected {} rows {}",
+            stage_t0.elapsed().as_secs_f64() * 1e3, stg[0] * 1e3, stg[1] * 1e3, stg[2] * 1e3, stg[3], stg[4], stg[5],
+            accepted + rejected, accepted, rejected, contacts.len());
     }
     let keep_pgs = std::env::var_os("LEGOPHYS_STICK_KEEP_PGS_IMPULSE").is_some();
     for (ci, c) in contacts.iter_mut().enumerate() {
