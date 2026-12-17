@@ -212,8 +212,21 @@ def run(a):
         place_dz = -lo[2] + a.place_extra_mm * 1e-3 if a.stack else 0.
         if support is not None and a.place_correct:
             err_xy = np.asarray(w.poses()[target][:2]) - np.asarray(w.poses()[support][:2])
+            rep["place_correction_mm"] = (err_xy * 1e3).tolist()   # origin error (what fixture replays re-measure)
+            if a.place_correct_pose:
+                # Full held pose (coordinator): the part seats by its BOTTOM (tube/wall frame), so align the
+                # bottom-centre of the held part - origin + R_held (0, 0, lo_z), which moves with the tilt in the
+                # grip - over the support's top-centre, and turn the wrist heading by the held-vs-support yaw.
+                tp, sp = np.asarray(w.poses()[target]), np.asarray(w.poses()[support])
+                bottom = tp[:3] + np.asarray(grasp_slip._rotate(grasp_slip._qnorm(tuple(tp[3:])), (0., 0., float(lo[2]))))
+                err_xy = bottom[:2] - sp[:2]
+                def yaw(q):
+                    x = grasp_slip._rotate(grasp_slip._qnorm(tuple(q)), (1., 0., 0.)); return math.atan2(x[1], x[0])
+                dyaw = (yaw(tp[3:]) - yaw(sp[3:]) + math.pi / 4) % (math.pi / 2) - math.pi / 4   # 2x2: 90 deg symmetric
+                heading = heading - dyaw
+                rep["place_correction_yaw_deg"] = math.degrees(dyaw)
+                rep["place_correction_pose_mm"] = (err_xy * 1e3).tolist()
             dst = dst - np.r_[err_xy, 0.]
-            rep["place_correction_mm"] = (err_xy * 1e3).tolist()
         place_pos = dst - [0, 0, a.lift_dz - place_dz]
         place_goal_xy.append(np.asarray(w.poses()[target][:2]) + (place_pos[:2] - (np.asarray(robot.site_pose(w, "grasp", w.joints())[:2]))))
         # Cartesian descent: IK every 2 mm, 50 mm/s, then the last 10 mm at 20 mm/s (>= 0.5 s).
@@ -304,6 +317,7 @@ if __name__ == "__main__":
     ap.add_argument("--place-press", action="store_true", help="stress: keep commanding seat depth after held-support contact (~50 N servo press)")
     ap.add_argument("--stack", action="store_true", help="place onto a second identical part at the transport destination")
     ap.add_argument("--place-correct", action="store_true", help="shift the place goal by the measured brick-vs-support xy error")
+    ap.add_argument("--place-correct-pose", action="store_true", help="with --place-correct: use the held part's full pose (bottom-centre incl. tilt in grip, and yaw)")
     ap.add_argument("--place-extra-mm", type=float, default=0.)
     ap.add_argument("--transport-mm", type=float, default=0.)
     ap.add_argument("--transport-speed-mm-s", type=float, default=300.)
