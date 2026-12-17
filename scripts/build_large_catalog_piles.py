@@ -60,6 +60,7 @@ USE_RIM = False
 RIM_IDS = []
 ANNULUS = None  # optional (cx, cy, rmin, rmax, box_half): spawn part CENTRES in this annulus (pile frame), clipped to
 #                 |x|,|y| <= box_half; None keeps the established uniform square (byte-identical rng stream)
+FOOTPRINT_MARGIN = .002  # sparse-reach only: spawn footprint must clear the rim inner faces by this much
 
 
 def sample_xy(rng, region):
@@ -252,6 +253,14 @@ def build_pile(rng, parts, count, batch, settle_s, region):
             for _try in range(40):  # prefer the lowest free spot; avoid same-batch parts and tall stacks
                 xy = sample_xy(rng, region) - center
                 lo_t, hi_t = ext_lo + xy + center, ext_hi + xy + center
+                if ANNULUS is not None:
+                    # sparse-reach: the rotated footprint must clear the rim inner faces by 2 mm, plus, for parts whose
+                    # largest dimension exceeds the rim height, that excess (a tall part toppling outward can
+                    # otherwise pivot over the 15 mm rim; seen on 421 and 7567).
+                    span = float((pts.max(0) - pts.min(0)).max())
+                    margin = FOOTPRINT_MARGIN + max(0., span - RIM["height_above_table_m"])
+                    if max(np.abs(lo_t).max(), np.abs(hi_t).max()) > region_limit_m() - margin:
+                        continue
                 clash = any(np.all(np.minimum(hi_t, bh[:2]) > np.maximum(lo_t, bl[:2])) for bl, bh in batch_boxes)
                 if clash:
                     continue
