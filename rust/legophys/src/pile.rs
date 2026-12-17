@@ -2025,7 +2025,7 @@ fn advance_scene(
                 let solid = crate::spin_predict::curved_solid_enabled();
                 let (sa, sb) = (shape_at(a), shape_at(b));
                 let cyl = |s: &SharedShape, i: u32| solid && crate::collision::leaf(s, i).is_some_and(|l| l.as_cylinder().is_some());
-                let curved = |s1: u32, s2: u32| na.get(&s1).is_some() || nb.get(&s2).is_some() || cyl(&sa, s1) || cyl(&sb, s2);
+                let curved = |s1: u32, s2: u32| na.get(&s1).is_some() || nb.get(&s2).is_some() || (cyl(&sa, s1) && cyl(&sb, s2));
                 let touching = pair.manifolds.iter().any(|m| curved(m.subshape1, m.subshape2) && m.points.iter().any(|p| p.dist <= 0.005));
                 let w_rel = bodies[b].spin - if a == 0 { V::zeros() } else { bodies[a].spin };
                 if touching && w_rel.norm() > 0. {
