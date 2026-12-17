@@ -100,7 +100,7 @@ def gate(fixture_path):
             return
         if ph == "pre":
             if live:
-                w.configure_impulse_ledger(True)
+                w.configure_impulse_ledger(True, substeps=True)   # exact per-row work needs substep-resolved rows
                 cur["e0"] = energies(w, ids)
             return
         if live and "e0" in cur:

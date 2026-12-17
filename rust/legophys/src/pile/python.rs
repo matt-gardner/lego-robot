@@ -646,10 +646,12 @@ impl World {
             }
         }
     }
-    /// Toggle observational recording only; this does not change solver quality.
-    #[pyo3(signature=(enabled=true))]
-    fn configure_impulse_ledger(&mut self, enabled: bool) {
-        self.impulse_observer.configure(enabled);
+    /// Toggle observational recording only; this does not change solver quality. `substeps=True` also
+    /// records substep-resolved detail (row `substep` tags, one row per substep, `body_velocities`) for exact
+    /// per-row work; default off keeps the per-tick aggregate (tick-total rows, the pre-substep field set).
+    #[pyo3(signature=(enabled=true, substeps=false))]
+    fn configure_impulse_ledger(&mut self, enabled: bool, substeps: bool) {
+        self.impulse_observer.configure_substeps(enabled, substeps);
     }
     fn clear_impulse_ledger(&mut self) {
         self.impulse_observer.invalidate();
@@ -662,6 +664,20 @@ impl World {
         }
         let mut last = serde_json::to_value(&self.impulse_observer.last)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let detail = self.impulse_observer.last.as_ref().is_some_and(|l| l.substep_detail);
+        if let (false, Some(object)) = (detail, last.as_object_mut()) {
+            // Per-tick aggregate export: exactly the pre-substep-resolution field set.
+            object.remove("substeps");
+            object.remove("body_velocities");
+            if object.get("discarded_attempts").and_then(|v| v.as_u64()) == Some(0) {
+                object.remove("discarded_attempts");
+            }
+            if let Some(rows) = object.get_mut("pairs").and_then(|v| v.as_array_mut()) {
+                for row in rows.iter_mut() {
+                    if let Some(r) = row.as_object_mut() { r.remove("substep"); }
+                }
+            }
+        }
         if let (Some(id), Some(object)) = (body_id, last.as_object_mut()) {
             if let Some(rows) = object.get_mut("pairs").and_then(|v| v.as_array_mut()) {
                 rows.retain(|row| row["a"]["body_id"].as_u64() == Some(id as u64)
