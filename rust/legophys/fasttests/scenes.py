@@ -1465,6 +1465,11 @@ def _stack_place(fx_name, stop_on_contact=False, stud_tag=False):
     # otherwise the captured joint goals are replayed (correction baked in from the capture build).
     calls = {c["segment"]: c for c in fx.get("ik_calls", []) if c["segment"] > pause_i}
     live_ik = hasattr(w, "arm_ik") and bool(calls) and fx.get("place_correction_mm") is not None
+    # Captured with --descent-correct: the corrections are closed-loop in the capture itself (re-measured during the
+    # descent); re-shifting the recorded waypoints by a transport-settle delta double-corrects and diverged the replay
+    # (support push 0.40 capture vs 0.86 replay). Replay the captured goals as-is.
+    if "--descent-correct" in (fx.get("source") or {}).get("args", []):
+        live_ik = False
     # Captured with --gravity-ff: the schedule's goals are q* + G(q*)/kp, so re-IK'd goals get the same law.
     gravity_ff = "--gravity-ff" in (fx.get("source") or {}).get("args", [])
     delta, seed = np.zeros(2), None

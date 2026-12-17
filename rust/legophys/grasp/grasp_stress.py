@@ -267,9 +267,23 @@ def run(a):
                 checks.pop(0)
                 for it in range(8):
                     go(seed_p, 0.2, "place")
+                    # Correct only while clear of the studs: the friction band can leave the held brick ~1 mm below
+                    # the commanded checkpoint, i.e. resting on the stud tops, and a lateral re-command then drags the
+                    # support through brick-on-stud friction (0.4 mm push, stack_push_probe.py segs 75-77). Raise
+                    # the command (integral) until the measured clearance above the stud tops is >= 0.5 mm.
+                    for _ in range(10):
+                        tp, sp = np.asarray(w.poses()[target]), np.asarray(w.poses()[support])
+                        clear = float(tp[2] - sp[2]) - (-float(lo[2]) + 0.0016)
+                        if clear >= 5e-4:
+                            break
+                        zc = float(zc) + 5e-4
+                        q, ep, er, ok = robot.ik(w, "grasp", [float(place_pos[0]), float(place_pos[1]), zc], heading,
+                                                 seed=list(seed_p))
+                        seed_p = np.r_[q[:5], a.close]
+                        go(seed_p, 0.2, "place")
                     e = held_err()
                     rep["descent_correct"].append({"z_above_seat_mm": float((zc - place_pos[2]) * 1e3), "iter": it,
-                                                   "err_mm": (e * 1e3).tolist()})
+                                                   "clear_mm": clear * 1e3, "err_mm": (e * 1e3).tolist()})
                     if float(np.linalg.norm(e)) <= 1.5e-4:
                         break
                     place_pos = place_pos - np.r_[e, 0.]
