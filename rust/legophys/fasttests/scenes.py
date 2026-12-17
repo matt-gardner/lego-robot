@@ -3852,4 +3852,20 @@ def _():
     return _wproj_gate(w, mans, 2.0)
 
 
+def _pick_regression(case, arm_dt):
+    def fn():
+        import pick_regression
+        return pick_regression.run(case, arm_dt)
+    fn.__doc__ = (f"PICK-PLACE REGRESSION {case} at arm dt {arm_dt * 1e3:g} ms (pick_regression.py): recorded q* replay "
+                  "on the fixed sparse pile; gates system_excess <= +1 uJ over transport, COM climb in jaw <= 0.5 mm, "
+                  "jaw rotation <= 5 deg, placed. s63 under the legacy 0.5 mm arm rolling + 5 mm arm torsion: +421.7 uJ, "
+                  "14.4 mm climb, 180 deg flip (FAIL).")
+    return fn
+
+
+for _c in ("s63", "s62"):
+    for _dt, _tag in ((0.002, "2ms"), (0.0005, "0p5ms")):
+        SCENES[f"pick_place_{_c}_jaw_energy_{_tag}"] = (_pick_regression(_c, _dt), ("arm", "grasp", "pile", "energy", "slow"))
+
+
 _apply_coulomb_limits()

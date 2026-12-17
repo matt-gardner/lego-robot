@@ -1,0 +1,35 @@
+{
+ "ticks": 650,
+ "dE_uJ": -1969.7759061707357,
+ "W_arm_uJ": 10460.526450779207,
+ "system_excess_uJ": -12430.302356949942,
+ "system_tol_uJ": 0.007229588346046645,
+ "system_ok": true,
+ "decomposition_uJ": {
+  "W_arm": 10460.526450779207,
+  "W_static": -10357.59143138521,
+  "W_part_part_net": -10464.114881261869,
+  "W_proj": 3.766960577200702,
+  "E_integrator": 8387.636995119936,
+  "W_gravity": 10361.258366383567
+ },
+ "part_part_ok": true,
+ "worst_static_part": 8,
+ "worst_static_work_uJ": 0.0,
+ "worst_static_tol_uJ": 0.0,
+ "static_ok": true,
+ "static_over_tol": [],
+ "W_proj_total_uJ": 3.766960577200702,
+ "W_proj_max_part": 36,
+ "W_proj_max_uJ": 2.686058533609653,
+ "closure_residual_max_uJ": 0.09042051751715577,
+ "closure_residual_part": 124,
+ "rows_tagged": 9178696,
+ "rows_untagged": 0,
+ "phases": [
+  "close"
+ ],
+ "replay_end_t": 5.8,
+ "replay_vs_record_max_dev_mm": 0.0,
+ "nearest_record_t": 5.8
+}
