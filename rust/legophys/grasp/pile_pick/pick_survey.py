@@ -21,12 +21,16 @@ def select(pile):
     w, robot, pj, texts, rim = build()
     w.control(list(w.joints())); w.step(round(0.5 / w.dt))
     P = np.asarray(w.poses())
-    import pick_plan
+    import pick_plan, pile_pick as _pp
+    doc = json.loads(_pp.ROBOT.read_text())
+    lim = np.asarray(w.arm_limits()); opened = lim[5, 0] + float(OPEN_FRAC) * (lim[5, 1] - lim[5, 0])
+    cands, counts = pick_plan.plan_targets(w, robot, doc, P, texts, pj["plan"], opened)
+    select.counts = counts
     out = []
-    for c in pick_plan.choose_targets(P, texts, pj["plan"]):
+    for c in cands:
         g, clr = pick_plan.choose_goal(P, texts, c["xy"])
         if g is not None:
-            out.append(dict(c, n_cands=None, goal=g, goal_clear_mm=clr, ext_mm=[c["width_mm"]]))
+            out.append(dict(c, goal=g, goal_clear_mm=clr))
     return out
 
 
@@ -92,6 +96,7 @@ def main():
                 res.update(analyse(str(npz)))
             break
         res["wall_s"] = time.time() - t0
+        res["rule_counts"] = getattr(select, "counts", None)
         with open(out / "survey.jsonl", "a") as f:
             f.write(json.dumps(res) + "\n")
         print(seed, json.dumps({k: res.get(k) for k in ("status", "picked", "placed", "slip_mm", "final_xy_error_mm")}), flush=True)
