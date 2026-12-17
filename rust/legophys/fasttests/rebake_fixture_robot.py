@@ -13,16 +13,26 @@ import hashlib, json, re, sys
 from pathlib import Path
 
 ACT_ONLY = "--actuator-only" in sys.argv
-argv = [a for a in sys.argv[1:] if a != "--actuator-only"]
+MU_ONLY = "--gripper-friction-only" in sys.argv
+argv = [a for a in sys.argv[1:] if a not in ("--actuator-only", "--gripper-friction-only")]
 fx_path, old_path, new_path = map(Path, argv[:3])
 out = Path(argv[3]) if len(argv) > 3 else fx_path
 fx = json.loads(fx_path.read_text())
 old, new = json.loads(old_path.read_text()), json.loads(new_path.read_text())
 c = fx["compiled"]
 do, dn = old["description"], new["description"]
-if not ACT_ONLY:
+if not (ACT_ONLY or MU_ONLY):
     assert c["description"] == json.dumps(old["description"], allow_nan=False), "fixture was not captured from OLD_ROBOT"
-if ACT_ONLY:
+if MU_ONLY:
+    # --gripper-friction-only (robot/apply_gripper_friction.py): mjcf_source may differ ONLY in the first `friction`
+    # value of the collision_gripper / collision_gripper_mesh default classes. Same commands, different jaw mu.
+    strip = lambda x: re.sub(r'(<default class="collision_gripper(?:_mesh)?">\s*<geom[^>]*?friction=")[^ "]*', r'\1MU', x)
+    assert c["xml"] == old["mjcf_source"], "fixture xml is not OLD_ROBOT's"
+    assert strip(old["mjcf_source"]) == strip(new["mjcf_source"]), "mjcf_source differs outside the gripper friction"
+    assert do == dn, "description differs: not a friction-only change"
+    c["xml"] = new["mjcf_source"]
+    reason = "gripper friction: " + json.dumps(new.get("provenance", {}).get("gripper_friction", {}).get("mu"))
+elif ACT_ONLY:
     # --actuator-only (robot/apply_servo_params.py): mjcf_source may differ ONLY in the sts3215 default class and the
     # <custom> servo numerics. Only the fixture's xml is replaced (its description, whatever robot file it came from,
     # is kept). The fixture's commands (IK goals, schedule) are replayed as-is on the new servo: re-baking = "same

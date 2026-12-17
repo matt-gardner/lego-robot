@@ -31,6 +31,7 @@ for k in range(N):
     vals.append(float(m)); seats.append(seated); passes.append(passed)
     rel = det.get("rel_xyz_mm"); tilt = det.get("tilt_deg")
     print(k, round(float(m), 4), f"seated={seated} passed={passed} rel_z_mm={rel[2] if rel else None} "
+          f"rel_xy_mm={None if not rel else round(float(np.hypot(rel[0], rel[1])), 3)} "
           f"tilt_deg={tilt if tilt is None else round(float(tilt), 3)} wall_s={wall:.1f}", flush=True)
 v = np.asarray(vals)
 n_seat = sum(1 for s in seats if s); n_pass = sum(1 for p in passes if p)
