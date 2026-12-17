@@ -106,6 +106,13 @@ enum Shape {
         half_length_m: f64,
         #[serde(default)]
         end_clip_planes: Vec<EndClipPlane>,
+        /// Catalog semantics: "stud" for hollow top studs (LDraw p/stud2.dat).
+        #[serde(default)]
+        role: Option<String>,
+        /// Source primitive of a role-tagged shape (provenance only).
+        #[serde(default)]
+        #[allow(dead_code)]
+        primitive: Option<String>,
     },
     #[serde(rename = "convex_hull")]
     ConvexHull {
@@ -289,6 +296,8 @@ pub(super) fn parse(text: &str) -> Result<Loaded, String> {
                 inner_radius_m,
                 half_length_m,
                 end_clip_planes,
+                role,
+                ..
             } => {
                 if end_clip_planes.len()>4 {
                     return Err("annular_tube supports at most four end_clip_planes".into());
@@ -310,6 +319,18 @@ pub(super) fn parse(text: &str) -> Result<Loaded, String> {
                 crate::tube::clipped::well_formed(shape.as_cylinder().unwrap(),inner,&local_clips)?;
                 annuli.insert(children.len() as u32,inner);
                 if !local_clips.is_empty() {annuli.set_end_clips(children.len() as u32,local_clips);}
+                match role.as_deref() {
+                    None => {}
+                    // Hollow stud (p/stud2.dat): LDraw stud2-logo4.dat rounds
+                    // only the OUTER top edge (same t01o0714 x 5.6 torus).
+                    Some("stud") => {
+                        if STUD_TOP_FILLET_MM >= (outer - inner).min(2. * dimension(half_length_m)?) {
+                            return Err("role stud: annular wall thinner than the stud top fillet".into());
+                        }
+                        annuli.set_stud_fillet(children.len() as u32, STUD_TOP_FILLET_MM);
+                    }
+                    Some(r) => return Err(format!("unknown annular_tube role {r:?}")),
+                }
                 (pose,shape)
             }
             Shape::ConvexHull { pose, vertices_m } => {
