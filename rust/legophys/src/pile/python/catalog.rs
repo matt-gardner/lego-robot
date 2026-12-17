@@ -89,6 +89,13 @@ enum Shape {
         half_length_m: f64,
         #[serde(default)]
         end_clip_planes: Vec<EndClipPlane>,
+        /// Catalog semantics: "stud" for shapes built from LDraw p/stud.dat.
+        #[serde(default)]
+        role: Option<String>,
+        /// Source primitive of a role-tagged shape (provenance only).
+        #[serde(default)]
+        #[allow(dead_code)]
+        primitive: Option<String>,
     },
     #[serde(rename = "annular_tube")]
     AnnularTube {
@@ -126,6 +133,12 @@ fn millimetres(value: f64) -> Result<f32, String> {
     }
     Ok(result)
 }
+/// Top-edge rounding of a catalog stud, mm. Source: LDraw official
+/// p/stud-logo4.dat ("Stud with LEGO Logo - 3D with Rounded Top"): a 6 LDU
+/// cylinder to 3.4 LDU, then torus t01o0714 scaled 5.6 LDU (tube radius
+/// 6 - 5.6 = 0.4 LDU) to the 5.6 LDU top disc; 0.4 LDU x 0.4 mm/LDU = 0.16 mm.
+pub(crate) const STUD_TOP_FILLET_MM: f32 = 0.16;
+
 fn dimension(value: f64) -> Result<f32, String> {
     let result = millimetres(value)?;
     if result <= 0. {
@@ -247,6 +260,8 @@ pub(super) fn parse(text: &str) -> Result<Loaded, String> {
                 radius_m,
                 half_length_m,
                 end_clip_planes,
+                role,
+                ..
             } => {
                 // Manifest cylinders are Z-axial; Parry cylinders are Y-axial.
                 let pose = pose.iso()? * Isometry3::rotation(V::x() * std::f64::consts::FRAC_PI_2);
@@ -255,6 +270,16 @@ pub(super) fn parse(text: &str) -> Result<Loaded, String> {
                 let shape=SharedShape::cylinder(dimension(half_length_m)?,dimension(radius_m)?);
                 crate::tube::clipped::well_formed(shape.as_cylinder().unwrap(),0.,&clips)?;
                 if !clips.is_empty() {annuli.set_end_clips(children.len() as u32,clips);}
+                match role.as_deref() {
+                    None => {}
+                    Some("stud") => {
+                        if STUD_TOP_FILLET_MM >= dimension(radius_m)?.min(2. * dimension(half_length_m)?) {
+                            return Err("role stud: cylinder smaller than the stud top fillet".into());
+                        }
+                        annuli.set_stud_fillet(children.len() as u32, STUD_TOP_FILLET_MM);
+                    }
+                    Some(r) => return Err(format!("unknown cylinder role {r:?}")),
+                }
                 (pose,shape)
             }
             Shape::AnnularTube {

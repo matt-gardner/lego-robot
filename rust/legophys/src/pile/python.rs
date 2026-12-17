@@ -108,9 +108,9 @@ impl World {
     /// Framed snapshot (see save()).
     fn snapshot_bytes(&self) -> PyResult<Vec<u8>> {
         let data = bincode::serialize(self).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        // Format 8: Pair gained `curved_warm` (curved anchor). Formats 6/7
-        // (without it) are read only (see restore()).
-        let mut framed = b"LEGOPHYS\x00\x08".to_vec();
+        // Format 9: Annuli gained `stud_fillets`; format 8: Pair gained
+        // `curved_warm`. Older formats are read only (see restore()).
+        let mut framed = vec![b'L', b'E', b'G', b'O', b'P', b'H', b'Y', b'S', 0, super::legacy_snapshot::CURRENT];
         framed.extend(data);
         if !self.statics.is_empty() {
             framed.extend_from_slice(STATICS_TRAILER);
@@ -1355,21 +1355,20 @@ impl World {
         // a format-6 world with an arm is rejected (never silently defaulted).
         // Format 8: Pair gained `curved_warm`; formats 6/7 lack it and restore
         // with it empty (a cold start of the curved-anchor warm rows only).
-        let (data, legacy, pre8) = if let Some(d) = data.strip_prefix(b"LEGOPHYS\x00\x08") {
-            (d, false, false)
+        // Format 9: Annuli gained `stud_fillets` (restored empty from <= 8).
+        let (data, legacy, version) = if let Some(d) = data.strip_prefix(b"LEGOPHYS\x00\x09") {
+            (d, false, 9)
+        } else if let Some(d) = data.strip_prefix(b"LEGOPHYS\x00\x08") {
+            (d, false, 8)
         } else if let Some(d) = data.strip_prefix(b"LEGOPHYS\x00\x07") {
-            (d, false, true)
+            (d, false, 7)
         } else if let Some(d) = data.strip_prefix(b"LEGOPHYS\x00\x06") {
-            (d, true, true)
+            (d, true, 7)
         } else {
             return Err(PyValueError::new_err("unsupported snapshot format (requires legophys 0.6 same exact native build)"));
         };
         let mut cursor = std::io::Cursor::new(data);
-        let parsed: Result<Self, _> = if pre8 {
-            super::legacy_snapshot::with(|| bincode::deserialize_from(&mut cursor))
-        } else {
-            bincode::deserialize_from(&mut cursor)
-        };
+        let parsed: Result<Self, _> = super::legacy_snapshot::with_version(version, || bincode::deserialize_from(&mut cursor));
         if legacy && !parsed.as_ref().is_ok_and(|w| w.robot.is_none()) {
             return Err(PyValueError::new_err(
                 "snapshot format 6 with an arm is not restorable on format 7 (0.6.12 arm servo damping layout); rebuild the arm world from its robot file",

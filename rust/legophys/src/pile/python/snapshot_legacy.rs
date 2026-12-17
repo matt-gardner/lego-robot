@@ -23,7 +23,7 @@ fn format6_snapshot_restores_with_empty_curved_warm_and_steps() {
     // Statics ride in trailers after the body; append them as format 6 did.
     let mut snap = legacy_bytes(&world, 6);
     let full = world.snapshot_bytes().unwrap();
-    assert_eq!(&full[..10], b"LEGOPHYS\x00\x08");
+    assert_eq!(&full[..10], b"LEGOPHYS\x00\x09");
     let trailer_at = full.windows(STATIC_PARTS_TRAILER.len()).position(|w| w == STATIC_PARTS_TRAILER).unwrap();
     snap.extend_from_slice(&full[trailer_at..]);
     let mut restored = World::restore(&snap).unwrap();
@@ -50,4 +50,24 @@ fn format7_arm_free_snapshot_restores() {
     snap.extend_from_slice(&full[trailer_at..]);
     let mut restored = World::restore(&snap).unwrap();
     restored.step(10).unwrap();
+}
+
+#[test]
+fn format8_snapshot_restores_without_stud_fillets_and_format9_round_trips_them() {
+    let mut world = settled_pair();
+    let full = world.snapshot_bytes().unwrap();
+    let trailer_at = full.windows(STATIC_PARTS_TRAILER.len()).position(|w| w == STATIC_PARTS_TRAILER).unwrap();
+    let mut snap = b"LEGOPHYS\x00\x08".to_vec();
+    snap.extend(super::super::legacy_snapshot::with_version(8, || bincode::serialize(&world).unwrap()));
+    snap.extend_from_slice(&full[trailer_at..]);
+    let mut restored = World::restore(&snap).unwrap();
+    restored.step(10).unwrap();
+    // Format 9 carries a tagged stud's fillet through save/restore.
+    let mut v: serde_json::Value = serde_json::from_str(&super::static_parts::fixture()).unwrap();
+    v["shapes"][1]["role"] = serde_json::json!("stud");
+    let tagged = World::from_catalog_part(&v.to_string(), Some([0., 0., 0.012]), Some([1., 0., 0., 0.])).unwrap();
+    assert_eq!(tagged.parts[0].annuli.stud_fillets().get(&1).copied(), Some(super::catalog::STUD_TOP_FILLET_MM));
+    let back = World::restore(&tagged.snapshot_bytes().unwrap()).unwrap();
+    assert_eq!(back.parts[0].annuli.stud_fillets(), tagged.parts[0].annuli.stud_fillets());
+    world.step(1).unwrap();
 }
