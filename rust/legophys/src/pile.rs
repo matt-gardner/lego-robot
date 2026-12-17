@@ -342,12 +342,24 @@ pub(crate) fn merge_coincident(points: &mut Vec<rapier3d::parry::query::TrackedC
             let (pk, pj) = (&points[k], &points[j]);
             if (pj.local_p1 - pk.local_p1).norm_squared() < 1e-4 && (pj.local_p2 - pk.local_p2).norm_squared() < 1e-4 {
                 let q = points.swap_remove(j);
-                // Exact copies of one previous row (s1716) keep one copy; distinct
-                // rows that became coincident (a rolling line contact) keep the
-                // sum, their combined load (cylinder_rolls_down_10deg).
+                // Provenance (s1716): parry hands a previous row's warm impulse
+                // to the new witnesses with the same feature pair, so two
+                // witnesses with the same KNOWN (fid1, fid2) both inherited from
+                // one previous row: keep it once (the larger, if one witness
+                // got none). Without known feature ids, exact value copies are
+                // treated as one row. Anything else is distinct rows that became
+                // coincident (a rolling line contact): keep the sum, their
+                // combined load (cylinder_rolls_down_10deg).
+                use rapier3d::parry::shape::PackedFeatureId as Fid;
                 let (a_, b_) = (points[k].data, q.data);
+                let known = points[k].fid1 != Fid::UNKNOWN && points[k].fid2 != Fid::UNKNOWN;
+                let same_row = points[k].fid1 == q.fid1 && points[k].fid2 == q.fid2;
                 let copies = (a_ - b_).norm() <= 1e-6 * a_.norm().max(b_.norm());
-                let data = if sum || !copies { a_ + b_ } else { a_ };
+                let one_row = if known { same_row } else { copies };
+                if crate::env_flag!("LEGOPHYS_DIAG_MERGE_FIDS") && a_.norm() + b_.norm() > 0. {
+                    eprintln!("MERGEFID known {known} same_row {same_row} copies {copies} |a| {:.3e} |b| {:.3e}", a_.norm(), b_.norm());
+                }
+                let data = if sum || !one_row { a_ + b_ } else if b_.norm() > a_.norm() { b_ } else { a_ };
                 if q.dist < points[k].dist {
                     points[k] = q;
                 }
@@ -882,6 +894,60 @@ mod checks {
             warm = ms[0].points[0].data;
         }
         assert_eq!(warm, start, "gjk twin warm impulse compounded: {warm:?}");
+    }
+
+    #[test]
+    fn merge_provenance_symmetric_distinct_rows_sum_same_feature_rows_dedupe() {
+        use rapier3d::parry::{query::TrackedContact, shape::PackedFeatureId};
+        let mk = |x: f32, f1: u32, f2: u32, load: V| {
+            let mut c = TrackedContact::new(rapier3d::na::Point3::new(x, 0., 0.), rapier3d::na::Point3::new(x, 0., 0.),
+                PackedFeatureId(f1), PackedFeatureId(f2), -0.005);
+            c.data = load;
+            c
+        };
+        let load = V::new(0., 0., 7.25);
+        // Symmetric line contact: two DISTINCT rows (different feature pairs)
+        // with identical loads become coincident -> their sum is the load.
+        let mut pts = vec![mk(0., 11, 21, load), mk(0.002, 12, 22, load)];
+        merge_coincident(&mut pts);
+        assert_eq!(pts.len(), 1);
+        assert_eq!(pts[0].data, load * 2., "equal-but-distinct rows must be summed");
+        // Same known feature pair = both inherited from one previous row ->
+        // kept once, compounding never starts (20 substeps).
+        let mut warm = load;
+        for _ in 0..20 {
+            let mut pts = vec![mk(0., 11, 21, warm), mk(0.002, 11, 21, warm)];
+            merge_coincident(&mut pts);
+            warm = pts[0].data;
+        }
+        assert_eq!(warm, load, "same-row copies compounded: {warm:?}");
+        // Same row where one witness inherited nothing: the inherited load.
+        let mut pts = vec![mk(0., 11, 21, V::zeros()), mk(0.002, 11, 21, load)];
+        merge_coincident(&mut pts);
+        assert_eq!(pts[0].data, load);
+    }
+
+    #[test]
+    fn unknown_feature_copies_within_one_f32_ulp_still_dedupe() {
+        // B review: a copy that went through an f32 round-trip must still count
+        // as a copy under the 1e-6 relative value rule (no feature provenance).
+        use rapier3d::parry::{query::TrackedContact, shape::PackedFeatureId};
+        let a = V::new(0.3170001, -0.9123457, 0.1042);
+        let b = a.map(|x| f64::from(f32::from_bits((x as f32).to_bits() + 1)));
+        assert!(a != b);
+        let mut warm = a;
+        for _ in 0..20 {
+            let mk = |x: f32, d: V| {
+                let mut c = TrackedContact::new(rapier3d::na::Point3::new(x, 0., 0.), rapier3d::na::Point3::new(x, 0., 0.),
+                    PackedFeatureId::UNKNOWN, PackedFeatureId::UNKNOWN, -0.005);
+                c.data = d;
+                c
+            };
+            let mut pts = vec![mk(0., warm), mk(0.002, warm + (b - a))];
+            merge_coincident(&mut pts);
+            warm = pts[0].data;
+        }
+        assert!(warm.norm() < a.norm() * 1.001, "ulp-different copies compounded: {warm:?}");
     }
 
     #[test]
