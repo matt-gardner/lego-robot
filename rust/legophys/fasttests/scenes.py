@@ -1168,6 +1168,11 @@ def _jaw_on_brick(SQUEEZE_M):
     n_close = fx["schedule"][3][1]
     f5, bc = path5[n_close - 1], b_close
     pads = [np.asarray(g["pose"]["xyz"]) for g in desc["links"][5] if g["kind"] == "sphere"]
+    if not pads:
+        # Real jaw hulls (robot/apply_jaw_hulls.py; no MJCF tip spheres): the moving jaw's collision is the CoACD
+        # decomposition of its cropped TIP region (jaw_hulls_so101.json), so the centroid of those hull vertices is
+        # the gripping tip. Only the squeeze DIRECTION (pad -> brick centre, horizontal) is taken from it.
+        pads = [np.mean(np.asarray(g["vertices"], float), axis=0) for g in desc["links"][5] if g["kind"] == "mesh" and g.get("vertices")]
     pad = np.mean(pads, axis=0)
     R5 = quat_rot(f5[3:])
     d_world = np.asarray(bc[:3]) - (R5 @ pad + np.asarray(f5[:3]))

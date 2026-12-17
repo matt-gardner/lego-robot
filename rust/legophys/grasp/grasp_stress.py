@@ -213,7 +213,7 @@ def run(a):
         if support is not None and a.place_correct:
             err_xy = np.asarray(w.poses()[target][:2]) - np.asarray(w.poses()[support][:2])
             rep["place_correction_mm"] = (err_xy * 1e3).tolist()   # origin error (what fixture replays re-measure)
-            if a.place_correct_pose:
+            if getattr(a, "place_correct_pose", not getattr(a, "place_correct_origin", False)):
                 # Full held pose (coordinator): the part seats by its BOTTOM (tube/wall frame), so align the
                 # bottom-centre of the held part - origin + R_held (0, 0, lo_z), which moves with the tilt in the
                 # grip - over the support's top-centre, and turn the wrist heading by the held-vs-support yaw.
@@ -317,7 +317,8 @@ if __name__ == "__main__":
     ap.add_argument("--place-press", action="store_true", help="stress: keep commanding seat depth after held-support contact (~50 N servo press)")
     ap.add_argument("--stack", action="store_true", help="place onto a second identical part at the transport destination")
     ap.add_argument("--place-correct", action="store_true", help="shift the place goal by the measured brick-vs-support xy error")
-    ap.add_argument("--place-correct-pose", action="store_true", help="with --place-correct: use the held part's full pose (bottom-centre incl. tilt in grip, and yaw)")
+    ap.add_argument("--place-correct-pose", action="store_true", help="(default with --place-correct; kept for old command lines)")
+    ap.add_argument("--place-correct-origin", action="store_true", help="legacy: correct by the held part's ORIGIN xy only (ignores its tilt and yaw in the grip)")
     ap.add_argument("--place-extra-mm", type=float, default=0.)
     ap.add_argument("--transport-mm", type=float, default=0.)
     ap.add_argument("--transport-speed-mm-s", type=float, default=300.)
@@ -328,6 +329,9 @@ if __name__ == "__main__":
     ap.add_argument("--xy", type=float, nargs=2, default=[.2, .05])
     ap.add_argument("--out")
     a = ap.parse_args()
+    # Full-pose place correction is the default (coordinator): the held part seats by its bottom, which moves with
+    # its tilt and yaw in the grip; --place-correct-origin restores the origin-only correction.
+    a.place_correct_pose = not a.place_correct_origin
     t0 = time.time()
     r = run(a)
     r["wall_s"] = time.time() - t0
