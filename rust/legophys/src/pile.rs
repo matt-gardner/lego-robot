@@ -2096,7 +2096,7 @@ fn advance_scene(
     let mut spin_witnesses: Vec<(usize, usize)> = Vec::new();
     let mut curved_next: std::collections::HashMap<(usize, usize), Vec<(u32, u32, rapier3d::na::Point3<f32>, V)>> = std::collections::HashMap::new();
     let mut d1_pairs: Vec<(usize, usize)> = Vec::new();
-    let mut projections: Vec<(usize, usize, V, rapier3d::na::Point3<f64>, bool)> = Vec::new();
+    let mut projections: Vec<(usize, usize, V, rapier3d::na::Point3<f64>, bool, f64)> = Vec::new();
     let shape_at = |i| geometry.shape(i);
     let transforms: Vec<_> = poses.iter().map(|p| p.cast::<f32>()).collect();
     // F2: worst-case surface travel this step (mm), including this step's
@@ -2455,7 +2455,7 @@ fn advance_scene(
                         // F4: one projection row per penetrating witness, same
                         // beta/slop/clamp, so face contacts project as a
                         // translation and only genuine tilts rotate.
-                        projections.push((a, b, n * ((-p.dist as f64 - 0.005).clamp(0., 0.5) * 0.3), point, false));
+                        projections.push((a, b, n * ((-p.dist as f64 - 0.005).clamp(0., 0.5) * 0.3), point, false, f64::from(geometry.pair_friction(a, m.subshape1, b))));
                     }
                     contacts.push(Contact {
                         pair: [a, b],
@@ -2550,7 +2550,7 @@ fn advance_scene(
                             }
                             projections.truncate(proj_first);
                             if target > 0. {
-                                projections.push((a, b, (poses[a].rotation * d.cast::<f64>()) * target, witness, true));
+                                projections.push((a, b, (poses[a].rotation * d.cast::<f64>()) * target, witness, true, 0.));
                             }
                         }
                     }
@@ -2605,19 +2605,51 @@ fn advance_scene(
     }
     if !projections.is_empty() {
         let coms: Vec<_> = (0..poses.len()).map(|i| poses[i] * geometry.center(i)).collect();
+        let row_of = |a: usize, b: usize, n: V, target: f64, ra: V, rb: V| {
+            let (ka, kb) = (ra.cross(&n), rb.cross(&n));
+            let (ia, ib) = (bodies[a].inverse_inertia * ka, bodies[b].inverse_inertia * kb);
+            let w = bodies[a].inverse_mass + bodies[b].inverse_mass + ka.dot(&ia) + kb.dot(&ib);
+            (a, b, n, target, ra, rb, ia, ib, w)
+        };
+        let mus: Vec<f64> = projections.iter().map(|p| p.5).collect();
         let rows: Vec<_> = projections
             .iter()
-            .map(|&(a, b, push, point, translate)| {
+            .map(|&(a, b, push, point, translate, _)| {
                 let target = push.norm();
                 let n = push / target;
+                let translate = translate || std::env::var_os("LEGOPHYS_DIAG_PROJ_TRANSLATE").is_some();
                 let (ra, rb) = if translate { (V::zeros(), V::zeros()) } else { (point - coms[a], point - coms[b]) };
-                let (ka, kb) = (ra.cross(&n), rb.cross(&n));
-                let (ia, ib) = (bodies[a].inverse_inertia * ka, bodies[b].inverse_inertia * kb);
-                let w = bodies[a].inverse_mass + bodies[b].inverse_mass + ka.dot(&ia) + kb.dot(&ib);
-                (a, b, n, target, ra, rb, ia, ib, w)
+                row_of(a, b, n, target, ra, rb)
             })
             .collect();
         let mut applied = vec![0f64; rows.len()];
+        // P1 (projection ratchet, s1239/s1433): F4 used to move bodies along
+        // n only, with no tangential constraint, so a re-lifted overlap on a
+        // tilted normal walked the pair down-slope. Each touching row now
+        // carries two Coulomb tangent rows (|t| <= mu * normal, accumulated
+        // in impulse units) that pin the witness tangentially during the
+        // position solve, matching what the velocity solve's friction does.
+        // Off: LEGOPHYS_NO_PROJ_FRICTION=1.
+        let proj_friction = std::env::var_os("LEGOPHYS_NO_PROJ_FRICTION").is_none();
+        let tangents: Vec<_> = rows
+            .iter()
+            .zip(mus.iter())
+            .map(|(&(a, b, n, _, ra, rb, _, _, _), &mu)| {
+                let mu = if proj_friction { mu } else { 0. };
+                let t1 = if n.x.abs() < 0.6 { V::x() } else { V::y() };
+                let t1 = (t1 - n * n.dot(&t1)).normalize();
+                let t2 = n.cross(&t1);
+                let row = |t: V| {
+                    let (ka, kb) = (ra.cross(&t), rb.cross(&t));
+                    let (ia, ib) = (bodies[a].inverse_inertia * ka, bodies[b].inverse_inertia * kb);
+                    let w = bodies[a].inverse_mass + bodies[b].inverse_mass + ka.dot(&ia) + kb.dot(&ib);
+                    (t, ia, ib, w)
+                };
+                (mu, [row(t1), row(t2)])
+            })
+            .collect();
+        let mut tangential = vec![[0f64; 2]; rows.len()];
+        let mut normal_l = vec![0f64; rows.len()];
         for _ in 0..64 {
             let mut change = 0f64;
             for (k, &(a, b, n, target, ra, rb, ia, ib, w)) in rows.iter().enumerate() {
@@ -2626,16 +2658,39 @@ fn advance_scene(
                 }
                 let moved = (corrections[b] + turns[b].cross(&rb)) - (corrections[a] + turns[a].cross(&ra));
                 let delta = (target - n.dot(&moved)).max(-applied[k]);
-                if delta == 0. {
+                if delta != 0. {
+                    let l = delta / w;
+                    applied[k] += delta;
+                    normal_l[k] += l;
+                    corrections[b] += n * (l * bodies[b].inverse_mass);
+                    corrections[a] -= n * (l * bodies[a].inverse_mass);
+                    turns[b] += ib * l;
+                    turns[a] -= ia * l;
+                    change = change.max(delta.abs());
+                }
+                let (mu, ref trows) = tangents[k];
+                if mu <= 0. {
                     continue;
                 }
-                let l = delta / w;
-                applied[k] += delta;
-                corrections[b] += n * (l * bodies[b].inverse_mass);
-                corrections[a] -= n * (l * bodies[a].inverse_mass);
-                turns[b] += ib * l;
-                turns[a] -= ia * l;
-                change = change.max(delta.abs());
+                let limit = mu * normal_l[k].max(0.);
+                for (j, &(t, tia, tib, tw)) in trows.iter().enumerate() {
+                    if tw <= 0. {
+                        continue;
+                    }
+                    let moved = (corrections[b] + turns[b].cross(&rb)) - (corrections[a] + turns[a].cross(&ra));
+                    let old = tangential[k][j];
+                    let new = (old - t.dot(&moved) / tw).clamp(-limit, limit);
+                    let l = new - old;
+                    if l == 0. {
+                        continue;
+                    }
+                    tangential[k][j] = new;
+                    corrections[b] += t * (l * bodies[b].inverse_mass);
+                    corrections[a] -= t * (l * bodies[a].inverse_mass);
+                    turns[b] += tib * l;
+                    turns[a] -= tia * l;
+                    change = change.max((l * tw).abs());
+                }
             }
             if change < 1e-7 {
                 break;
