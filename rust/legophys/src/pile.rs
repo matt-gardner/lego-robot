@@ -2137,6 +2137,7 @@ pub(crate) fn advance_scene_cc1(
     let c0 = (!crate::env_flag!("LEGOPHYS_CC1_KEEP_WARM")).then(|| cache.clone());
     let b0: Vec<(V, V)> = bodies.iter().map(|b| (b.velocity, b.spin)).collect();
     let band = |i: usize, v: &V, w: &V| ((v.norm() + w.norm() * body_reach(geometry, &p0[i], i)) * dt) as f32;
+    let ledger_mark = crate::impulse_ledger::mark();
     let depth = advance_scene(geometry, poses, bodies, cache, dt, gravity, robot.as_mut().map(|(r, t)| (&mut **r, *t)));
     // The bands the first pass's rows were actually built with.
     let mut pre: Vec<f32> = CC1_USED.with(|u| std::mem::take(&mut *u.borrow_mut()));
@@ -2189,6 +2190,8 @@ pub(crate) fn advance_scene_cc1(
     if let (Some((r, _)), Some(r0)) = (robot.as_mut(), r0) {
         **r = r0;
     }
+    // The first attempt is discarded: its ledger records describe impulses that never acted.
+    crate::impulse_ledger::rewind(&ledger_mark);
     CC1_HINT.with(|h| *h.borrow_mut() = Some(hint));
     let d2 = advance_scene(geometry, poses, bodies, cache, dt, gravity, robot.as_mut().map(|(r, t)| (&mut **r, *t)));
     CC1_HINT.with(|h| *h.borrow_mut() = None);

@@ -178,6 +178,8 @@ pub(crate) struct Ledger {
     /// Substeps of the pile solve this tick (1 = unsubstepped).
     pub substeps: usize,
     pub body_velocities: Vec<BodyVelocity>,
+    /// Solve attempts discarded this tick (CC1 redo); their records were rewound, only the kept attempt is here.
+    pub discarded_attempts: usize,
     pub joint_changes: Vec<JointChange>,
     pub actuation: Vec<Actuation>,
     pub arm_rows_registered: usize,
@@ -234,7 +236,7 @@ impl Capture {
             unresolved_subshape_endpoints: 0, dropped_records: 0, record_capacity: MAX_RECORDS,
             missing_producers: if arm { vec!["full_arm_generalized_stabilization_impulses_not_derived_from_recorded_dq", "static_reaction_of_unpaired_arm_stabilization_not_inferred", "arm_bias_gravity_coriolis_decomposition_not_exported"] } else { vec![] },
             pairs: Vec::new(), pose_corrections: Vec::new(), gravity: Vec::new(), integration_steps: Vec::new(),
-            substeps: 1, body_velocities: Vec::new(),
+            substeps: 1, body_velocities: Vec::new(), discarded_attempts: 0,
             joint_changes: Vec::new(), actuation: Vec::new(), arm_rows_registered: 0,
             arm_rows_final_recorded: 0, arm_metadata_misses: 0, arm_final_pass_observed: false,
             arm_templates: Vec::new(), current_substep: None, pass_base: (0, 0),
@@ -285,6 +287,42 @@ pub(crate) fn gravity(bodies: &[crate::Body], acceleration_mm_s2: V, dt: f64) {
                         impulse_world_ns: (acceleration_mm_s2*(dt*REFERENCE_KG*0.001/body.inverse_mass)).into() });
                 }
             }
+        }
+    });
+}
+
+/// Record counts at a point of the tick, for rewinding a discarded solve attempt (CC1 redo).
+#[derive(Clone, Debug)]
+pub(crate) struct Mark {
+    lens: [usize; 7],
+    counters: (usize, usize, usize, usize, bool, usize, usize, Option<usize>, (usize, usize)),
+}
+
+/// Mark the current ledger state (None when no capture is active).
+pub(crate) fn mark() -> Option<Mark> {
+    CURRENT.with(|slot| slot.borrow().as_ref().map(|l| Mark {
+        lens: [l.pairs.len(), l.pose_corrections.len(), l.gravity.len(), l.integration_steps.len(),
+               l.body_velocities.len(), l.joint_changes.len(), l.actuation.len()],
+        counters: (l.arm_rows_registered, l.arm_rows_final_recorded, l.arm_metadata_misses, l.unresolved_subshape_endpoints,
+                   l.arm_final_pass_observed, l.missing_producers.len(), l.substeps, l.current_substep, l.pass_base),
+    }))
+}
+
+/// Discard everything recorded since `mark`: the attempt it covered was thrown away (its poses, velocities, warm
+/// starts and arm state restored), so its rows never acted. Counts the discarded attempt in `discarded_attempts`.
+pub(crate) fn rewind(mark: &Option<Mark>) {
+    let Some(m) = mark else { return };
+    CURRENT.with(|slot| {
+        if let Some(l) = slot.borrow_mut().as_mut() {
+            l.pairs.truncate(m.lens[0]); l.pose_corrections.truncate(m.lens[1]); l.gravity.truncate(m.lens[2]);
+            l.integration_steps.truncate(m.lens[3]); l.body_velocities.truncate(m.lens[4]);
+            l.joint_changes.truncate(m.lens[5]); l.actuation.truncate(m.lens[6]);
+            let c = &m.counters;
+            l.arm_rows_registered = c.0; l.arm_rows_final_recorded = c.1; l.arm_metadata_misses = c.2;
+            l.unresolved_subshape_endpoints = c.3; l.arm_final_pass_observed = c.4; l.missing_producers.truncate(c.5);
+            l.substeps = c.6; l.current_substep = c.7; l.pass_base = c.8;
+            l.arm_templates.clear();
+            l.discarded_attempts += 1;
         }
     });
 }
