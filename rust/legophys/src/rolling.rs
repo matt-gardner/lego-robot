@@ -364,7 +364,7 @@ mod tests {
         ]
     }
     fn contact(load: f64) -> Contact {
-        Contact { pair: [0, 1], arms: [V::zeros(); 2], normal: V::z(), friction: 0.5, impulse: V::z() * load, bias: 0. }
+        Contact { pair: [0, 1], arms: [V::zeros(); 2], normal: V::z(), friction: 0.5, impulse: V::z() * load, bias: 0., warm: None }
     }
     #[test]
     fn rolling_row_stops_within_bound_decelerates_beyond_and_ignores_normal_spin() {
