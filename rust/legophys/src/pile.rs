@@ -1771,6 +1771,114 @@ pub(crate) fn cc1_missed_bodies(
         .collect()
 }
 
+fn proj_qp() -> bool {
+    static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *F.get_or_init(|| std::env::var_os("LEGOPHYS_PROJ_QP").is_some_and(|v| v != "0"))
+}
+
+type ProjRow = (usize, usize, V, f64, V, V, V, V, f64);
+
+/// Exact position projection (LEGOPHYS_PROJ_QP): min 1/2 |dx|_M^2 s.t. each row
+/// n.dx_rel >= target, solved in the dual (lambda >= 0, W lambda >= t,
+/// complementary) by a Lawson-Hanson primal active set instead of 64
+/// unconverged Gauss-Seidel passes. Falls back (returns false) when too large.
+fn proj_qp_solve(rows: &[ProjRow], bodies: &[Body], corrections: &mut [V], turns: &mut [V], applied: &mut [f64]) -> bool {
+    use rapier3d::na::{DMatrix, DVector};
+    let live: Vec<usize> = (0..rows.len()).filter(|&k| rows[k].8 > 0.).collect();
+    let n = live.len();
+    if n == 0 || n > 400 {
+        return false;
+    }
+    // Jacobian entries per row: (body, sign, n, k = r x n).
+    let jac = |k: usize| {
+        let (a, b, nn, _, ra, rb, ..) = rows[k];
+        [(a, -1f64, nn, ra.cross(&nn)), (b, 1f64, nn, rb.cross(&nn))]
+    };
+    let mut w = DMatrix::<f64>::zeros(n, n);
+    let mut t = DVector::<f64>::zeros(n);
+    for (i, &ki) in live.iter().enumerate() {
+        let (a, b, nn, target, ra, rb, ..) = rows[ki];
+        let moved = (corrections[b] + turns[b].cross(&rb)) - (corrections[a] + turns[a].cross(&ra));
+        t[i] = target - nn.dot(&moved);
+        for (j, &kj) in live.iter().enumerate().skip(i) {
+            let mut s = 0.;
+            for &(ci, si, ni, kki) in &jac(ki) {
+                for &(cj, sj, nj, kkj) in &jac(kj) {
+                    if ci == cj {
+                        let bd = &bodies[ci];
+                        s += si * sj * (bd.inverse_mass * ni.dot(&nj) + kki.dot(&(bd.inverse_inertia * kkj)));
+                    }
+                }
+            }
+            w[(i, j)] = s;
+            w[(j, i)] = s;
+        }
+    }
+    let scale = (0..n).map(|i| w[(i, i)]).fold(0f64, f64::max).max(1e-30);
+    let reg = 1e-10 * scale;
+    let tol = 1e-9 * t.amax().max(1e-6);
+    let mut lam = DVector::<f64>::zeros(n);
+    let mut free = vec![false; n];
+    let solve_free = |free: &[bool]| -> Option<DVector<f64>> {
+        let idx: Vec<usize> = (0..n).filter(|&i| free[i]).collect();
+        let m = idx.len();
+        let mut a = DMatrix::<f64>::zeros(m, m);
+        let mut r = DVector::<f64>::zeros(m);
+        for (p, &i) in idx.iter().enumerate() {
+            r[p] = t[i];
+            for (q, &j) in idx.iter().enumerate() {
+                a[(p, q)] = w[(i, j)];
+            }
+            a[(p, p)] += reg;
+        }
+        let x = a.cholesky()?.solve(&r);
+        let mut z = DVector::<f64>::zeros(n);
+        for (p, &i) in idx.iter().enumerate() {
+            z[i] = x[p];
+        }
+        Some(z)
+    };
+    for _outer in 0..4 * n + 10 {
+        let g = &t - &w * &lam;
+        let Some(j) = (0..n).filter(|&i| !free[i] && g[i] > tol).max_by(|&x, &y| g[x].total_cmp(&g[y])) else { break };
+        free[j] = true;
+        for _inner in 0..n + 1 {
+            let Some(z) = solve_free(&free) else { return false };
+            let bad: Vec<usize> = (0..n).filter(|&i| free[i] && z[i] <= 0.).collect();
+            if bad.is_empty() {
+                lam = z;
+                break;
+            }
+            let alpha = bad.iter().map(|&i| lam[i] / (lam[i] - z[i])).fold(1f64, f64::min).max(0.);
+            lam += (z - &lam) * alpha;
+            for i in 0..n {
+                if free[i] && lam[i] <= 1e-15 * scale.recip() {
+                    free[i] = false;
+                    lam[i] = 0.;
+                }
+            }
+        }
+    }
+    if std::env::var_os("LEGOPHYS_DIAG_PROJ_QP").is_some() {
+        let g = &t - &w * &lam;
+        let viol = g.iter().cloned().fold(0f64, f64::max);
+        eprintln!("PROJQP rows {n} active {} max_viol {viol:.3e}", free.iter().filter(|&&f| f).count());
+    }
+    for (i, &k) in live.iter().enumerate() {
+        let l = lam[i];
+        if l == 0. {
+            continue;
+        }
+        let (a, b, nn, _, _, _, ia, ib, wk) = rows[k];
+        corrections[b] += nn * (l * bodies[b].inverse_mass);
+        corrections[a] -= nn * (l * bodies[a].inverse_mass);
+        turns[b] += ib * l;
+        turns[a] -= ia * l;
+        applied[k] += l * wk;
+    }
+    true
+}
+
 fn cc1_known_pairs() -> bool {
     static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *F.get_or_init(|| std::env::var_os("LEGOPHYS_CC1_KNOWN_PAIRS").is_some_and(|v| v != "0"))
@@ -2397,7 +2505,8 @@ fn advance_scene(
             })
             .collect();
         let mut applied = vec![0f64; rows.len()];
-        for _ in 0..64 {
+        let qp_done = proj_qp() && proj_qp_solve(&rows, bodies, &mut corrections, &mut turns, &mut applied);
+        for _ in 0..if qp_done { 0 } else { 64 } {
             let mut change = 0f64;
             for (k, &(a, b, n, target, ra, rb, ia, ib, w)) in rows.iter().enumerate() {
                 if w <= 0. {
