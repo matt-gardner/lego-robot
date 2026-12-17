@@ -22,7 +22,8 @@ for t in range(0, T, speed):
     dr = ImageDraw.Draw(im)
     dr.rectangle([0, 0, W, 34], fill=(0, 0, 0))
     sp = f"  ({speed}x)" if speed > 1 else ""
-    dr.text((6, 4), f"{meta['version']}   t = {times[t]:6.3f} s{sp}   stack_place_3003_on_3003", fill=(255, 255, 255))
+    mode = "   smooth (min-jerk) arm goals" if meta.get("mode") == "smooth" else ""
+    dr.text((6, 4), f"{meta['version']}   t = {times[t]:6.3f} s{sp}   stack_place_3003_on_3003{mode}", fill=(255, 255, 255))
     dr.text((6, 19), "magenta = target brick    green = target location", fill=(255, 120, 255))
     dr.text((W - 220, 19), f"end: {outcome}", fill=(120, 255, 120) if res["top_seated"] else (255, 120, 120))
     frames.append(im.quantize(colors=256, method=Image.Quantize.MEDIANCUT))

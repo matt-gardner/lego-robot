@@ -14,6 +14,10 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 FX = os.path.join(HERE, "fixtures", "stack_place_3003_press.json")
 SEAT_Z = 0.0096
+STOP_BLEND = 40   # ticks (20 ms at 0.5 ms): quintic Hermite from the descent command (pos/vel/acc) to the measured
+                  # pose on contact; short so the carried-over approach velocity overshoots by < ~1e-3 rad
+sys.path.insert(0, os.path.join(HERE, "..", "grasp"))
+from smooth_servo import SmoothServo, phases, jerk_stats
 GOAL_Z = 0.0112   # drawn target: the 3003 resting on the support's studs (no press; the scene's accepted rest pose)
 
 
@@ -24,8 +28,9 @@ def quat_rot(q):
                      [2 * (x * z - w_ * y), 2 * (y * z + w_ * x), 1 - 2 * (x * x + y * y)]])
 
 
-def record(out):
-    """scenes._stack_place(stop_on_contact=True), verbatim control logic; run() steps one tick at a time to sample."""
+def record(out, smooth=False):
+    """scenes._stack_place(stop_on_contact=True) control logic; run() steps one tick at a time to sample.
+    smooth=True plays the same logic through grasp/smooth_servo.py (min-jerk phases, no goal steps)."""
     import legophys
     fx = json.load(open(FX))
     w = legophys.World.from_compiled(fx["compiled"]["xml"], fx["compiled"]["description"])
@@ -62,35 +67,80 @@ def record(out):
         seed = list(q[:5]) + [g[5]]
         return seed
 
-    def run(g, ticks):
+    cmd_log, joint_log = [], []
+    cur_cmd = [np.asarray(sch[0][0], float)]
+
+    def after_tick(k=None, ticks=None):
         nonlocal drift
+        cmd_log.append(cur_cmd[0].copy()); joint_log.append(np.asarray(w.joints(), float))
+        if w.time >= next_t[0] - 1e-9:
+            sample(); next_t[0] += 1 / 30
+        if len(cmd_log) % 20 == 0:
+            drift = max(drift, float(np.linalg.norm(np.asarray(w.poses()[sup][:3]) - s0)))
+
+    def run(g, ticks):
+        cur_cmd[0] = np.asarray(g, float)
         w.control(list(map(float, g)))
         for _k in range(ticks):
             w.step(1)
-            if w.time >= next_t[0] - 1e-9:
-                sample(); next_t[0] += 1 / 30
-            if (_k + 1) % 20 == 0 or _k + 1 == ticks:
-                drift = max(drift, float(np.linalg.norm(np.asarray(w.poses()[sup][:3]) - s0)))
+            after_tick()
+
+    def touching(_w=None):
+        return any({a, b} == {top + 1, sup + 1} and gap <= 1e-5 for a, b, gap in w.current_contacts())
     stop_pose = None
-    for i, (g, ticks) in enumerate(sch):
-        if stop_at is not None and i <= hold_i:
-            continue
-        if i == pause_i + 1 and live_ik:
-            P_ = np.asarray(w.poses())
-            corr_live = (P_[top][:2] - P_[sup][:2])
-            delta = corr_live - np.asarray(fx["place_correction_mm"]) * 1e-3
-        if stop_at is not None and i == hold_i + 1:
-            g = list(stop_pose[:5]) + [g[5]]
-        elif i > pause_i:
-            g = goal_for(i, g)
-            if live_ik and i not in calls and seed is not None and i in (hold_i, hold_i + 1):
-                g = list(seed[:5]) + [sch[i][0][5]]
-        run(g, ticks)
-        if stop_at is None and pause_i < i < hold_i:
-            if any({a, b} == {top + 1, sup + 1} and gap <= 1e-5 for a, b, gap in w.current_contacts()):
-                stop_at = i
-                stop_pose = list(w.joints()[:5]) + [g[5]]
-                run(stop_pose, sch[hold_i][1])
+    if not smooth:
+        for i, (g, ticks) in enumerate(sch):
+            if stop_at is not None and i <= hold_i:
+                continue
+            if i == pause_i + 1 and live_ik:
+                P_ = np.asarray(w.poses())
+                corr_live = (P_[top][:2] - P_[sup][:2])
+                delta = corr_live - np.asarray(fx["place_correction_mm"]) * 1e-3
+            if stop_at is not None and i == hold_i + 1:
+                g = list(stop_pose[:5]) + [g[5]]
+            elif i > pause_i:
+                g = goal_for(i, g)
+                if live_ik and i not in calls and seed is not None and i in (hold_i, hold_i + 1):
+                    g = list(seed[:5]) + [sch[i][0][5]]
+            run(g, ticks)
+            if stop_at is None and pause_i < i < hold_i:
+                if touching():
+                    stop_at = i
+                    stop_pose = list(w.joints()[:5]) + [g[5]]
+                    run(stop_pose, sch[hold_i][1])
+    else:
+        # Same control semantics, every goal change is a min-jerk phase (grasp/smooth_servo.py). Waypoint chains with a
+        # continuing direction are one phase; contact is checked every tick during the place descent; on contact the
+        # command blends (quintic, STOP_BLEND ticks) to the measured pose instead of stepping to it.
+        servo = SmoothServo(w, q0=sch[0][0])
+        servo.on_tick = lambda: (cur_cmd.__setitem__(0, servo.cmd), after_tick())
+        for ph in phases(sch):
+            seg = ph[-1] if ph[0] in ("start", "hold") else ph[3]
+            if stop_at is not None and seg[-1] <= hold_i:
+                continue
+            if seg[0] == pause_i + 1 and live_ik:
+                P_ = np.asarray(w.poses())
+                corr_live = (P_[top][:2] - P_[sup][:2])
+                delta = corr_live - np.asarray(fx["place_correction_mm"]) * 1e-3
+            if ph[0] == "start":
+                servo.hold(ph[2]); continue
+            if ph[0] == "hold":
+                servo.hold(ph[1]); continue
+            goals = []
+            for i in seg:
+                g = sch[i][0]
+                if stop_at is not None and i == hold_i + 1:
+                    g = list(stop_pose[:5]) + [g[5]]
+                elif i > pause_i:
+                    g = goal_for(i, g)
+                goals.append(g)
+            descent = pause_i < seg[0] < hold_i
+            k = servo.path(goals, ph[2], stop=touching if (descent and stop_at is None) else None)
+            if k is not None:
+                stop_at = seg[0]
+                stop_pose = list(w.joints()[:5]) + [goals[-1][5]]
+                servo.stop_to(stop_pose, STOP_BLEND)
+                servo.hold(sch[hold_i][1] - STOP_BLEND)
     P = np.asarray(w.poses())
     final_xy = float(np.linalg.norm(P[sup][:2] - s0[:2]))
     Rs = quat_rot(P[sup][3:])
@@ -101,6 +151,17 @@ def record(out):
     res = dict(passed=bool(final_xy * 1e3 <= 0.1 and seated), support_final_xy_mm=final_xy * 1e3, support_max_3d_transient_mm=drift * 1e3,
                rel_xyz_mm=(rel * 1e3).round(3).tolist(), tilt_deg=tilt, top_seated=seated, stopped_at_segment=stop_at,
                live_place_correct=live_ik, max_lift_mm=lifted * 1e3, sim_s=w.time)
+    C, Q = np.stack(cmd_log), np.stack(joint_log)
+    jc, tc = jerk_stats(C, w.dt, 1)
+    jq1, tq1 = jerk_stats(Q, w.dt, 1)
+    jq10, tq10 = jerk_stats(Q, w.dt, 10)
+    jq60, tq60 = jerk_stats(Q, w.dt, 60)
+    res.update(mode="smooth" if smooth else "captured",
+               max_goal_step_rad=float(np.abs(np.diff(C, axis=0)).max()),
+               peak_cmd_jerk_rad_s3=[float(x) for x in jc], peak_cmd_jerk_tick=tc,
+               peak_joint_jerk_rad_s3_dt=[float(x) for x in jq1], peak_joint_jerk_tick_dt=tq1,
+               peak_joint_jerk_rad_s3_5ms=[float(x) for x in jq10], peak_joint_jerk_tick_5ms=tq10,
+               peak_joint_jerk_rad_s3_30ms=[float(x) for x in jq60], peak_joint_jerk_tick_30ms=tq60)
     import hashlib
     nat = hashlib.sha256(open(legophys._native.__file__, "rb").read()).hexdigest()[:8]
     ver = getattr(legophys, "__version__", "?")
@@ -108,7 +169,8 @@ def record(out):
     goal = np.r_[P_init[sup][:3] + quat_rot(P_init[sup][3:]) @ np.array([0, 0, SEAT_Z]), P_init[sup][3:]]
     np.savez(out, t=np.array(rec["t"]), q=np.stack(rec["q"]), links=np.stack(rec["links"]), bodies=np.stack(rec["bodies"]),
              manifests=json.dumps([p["manifest"] for p in fx["parts"]]), top=top, sup=sup, goal=goal,
-             result=json.dumps(res), version=f"legophys {ver} (native {nat})")
+             result=json.dumps(res), version=f"legophys {ver} (native {nat})", mode=res["mode"],
+             cmd=C.astype(np.float32), joints=Q.astype(np.float32))
     print("version", ver, "native", nat, "frames", len(rec["t"]), json.dumps(res))
 
 
@@ -198,13 +260,13 @@ def render(npz, raw, size):
         fh.write(r.render().tobytes())
     fh.close()
     json.dump(dict(W=W, H=H, T=len(d["t"]), times_s=d["t"].tolist(), version=str(d["version"]), result=json.loads(str(d["result"])),
-                   max_link_mismatch_mm=worst_link * 1e3), open(os.path.join(raw, "meta.json"), "w"))
+                   mode=str(d["mode"]) if "mode" in d.files else "captured", max_link_mismatch_mm=worst_link * 1e3), open(os.path.join(raw, "meta.json"), "w"))
     print("rendered", len(d["t"]), "frames", W, "x", H, "max |MuJoCo-kinematics link - engine arm_poses link| mm", round(worst_link * 1e3, 4))
 
 
 if __name__ == "__main__":
     if sys.argv[1] == "record":
-        record(sys.argv[2])
+        record(sys.argv[2], smooth="--smooth" in sys.argv)
     else:
         size = sys.argv[sys.argv.index("--size") + 1] if "--size" in sys.argv else "640x480"
         render(sys.argv[2], sys.argv[3], size)

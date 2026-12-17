@@ -8,6 +8,8 @@ Holds keep the command constant. Engine dynamics are untouched: this only shapes
   servo = SmoothServo(w, on_tick=callback)        # command starts at the world's current joint goal / joints
   servo.move(goal, ticks)                         # one quintic phase to a goal
   servo.path([q1, q2, ...], ticks, stop=fn)       # one quintic phase through waypoints; stop(w) ends it early
+  servo.stop_to(goal, ticks)                      # quintic from the current command pos/vel/acc to rest at goal
+                                                  # (use after a stop() interrupt: no velocity discontinuity)
   servo.hold(ticks)
   play_schedule(w, schedule)                      # any captured (goal, ticks) schedule, same total timing:
                                                   # consecutive moving segments with an unchanged gripper value merge
@@ -44,21 +46,46 @@ class SmoothServo:
     def move(self, goal, ticks, stop=None):
         return self.path([goal], ticks, stop)
 
+    def stop_to(self, goal, ticks):
+        """Quintic from the CURRENT commanded position, velocity and acceleration (finite differences of the last
+        three commands) to `goal` with zero velocity and acceleration: ends an interrupted phase (e.g. stop on
+        contact) without a velocity or acceleration discontinuity in the command."""
+        dt = self.w.dt
+        T = int(ticks) * dt
+        p0 = self.cmd.copy(); p1 = np.asarray(goal, float)
+        L = self.cmd_log
+        v0 = (L[-1] - L[-2]) / dt if len(L) >= 2 else np.zeros_like(p0)
+        a0 = (L[-1] - 2 * L[-2] + L[-3]) / dt ** 2 if len(L) >= 3 else np.zeros_like(p0)
+        d, V, A = p1 - p0, v0 * T, a0 * T * T
+        c = [p0, V, A / 2, 10 * d - 6 * V - 1.5 * A, -15 * d + 8 * V + 1.5 * A, 6 * d - 3 * V - 0.5 * A]
+        for k in range(1, int(ticks) + 1):
+            u = k / ticks
+            self.cmd = c[0] + u * (c[1] + u * (c[2] + u * (c[3] + u * (c[4] + u * c[5]))))
+            self._tick()
+        self.cmd = p1.copy()
+
     def path(self, waypoints, ticks, stop=None):
         """Quintic phase through waypoints over `ticks`. Returns the tick index where stop() fired, else None."""
         P = np.vstack([self.cmd] + [np.asarray(q, float) for q in waypoints])
+        keep = [0] + [i for i in range(1, len(P)) if np.linalg.norm(P[i] - P[i - 1]) > 0]
+        P = P[keep]
         seg = np.linalg.norm(np.diff(P, axis=0), axis=1)
         L = float(seg.sum())
         cum = np.r_[0.0, np.cumsum(seg)]
+        # C2 path through the waypoints (natural cubic spline in chord length), so a waypoint chain has no corners;
+        # two points: the straight segment.
+        spline = None
+        if len(P) > 2:
+            from scipy.interpolate import CubicSpline
+            spline = CubicSpline(cum, P, bc_type="natural")
         ticks = int(ticks)
         for k in range(1, ticks + 1):
             if L > 0:
                 d = min_jerk(k / ticks) * L
-                j = int(min(np.searchsorted(cum, d, side="right") - 1, len(seg) - 1))
-                while j < len(seg) - 1 and seg[j] == 0:
-                    j += 1
-                u = (d - cum[j]) / seg[j] if seg[j] > 0 else 1.0
-                self.cmd = P[j] + (P[j + 1] - P[j]) * min(max(u, 0.0), 1.0)
+                if spline is not None:
+                    self.cmd = spline(d)
+                else:
+                    self.cmd = P[0] + (P[1] - P[0]) * (d / L)
             self._tick()
             if stop is not None and stop(self.w):
                 return k
@@ -79,7 +106,8 @@ def phases(schedule, eps=1e-9):
         elif float(np.abs(g - prev).max()) <= eps:
             out.append(("hold", int(n), [i]))
         elif out[-1][0] == "path" and abs(g[-1] - prev[-1]) <= eps and abs(out[-1][1][0][-1] - g[-1]) <= eps \
-                and _cos(prev - (out[-1][1][-2] if len(out[-1][1]) > 1 else out[-1][4]), g - prev) > COS_MERGE:
+                and _cos(prev - (out[-1][1][-2] if len(out[-1][1]) > 1 else out[-1][4]), g - prev) > COS_MERGE \
+                and _speed_ratio(out[-1], prev, g, int(n)) <= SPEED_MERGE:
             last = out[-1]                            # waypoint chain continuing in the same direction: one phase
             out[-1] = ("path", last[1] + [g], last[2] + int(n), last[3] + [i], last[4])
         else:
@@ -89,6 +117,15 @@ def phases(schedule, eps=1e-9):
 
 
 COS_MERGE = 0.9     # merge consecutive moving segments only if the joint-space direction turns by < ~26 deg
+SPEED_MERGE = 1.5   # ... and the captured segment speed (|dq| / ticks) changes by less than this factor: a slower
+                    # chain (e.g. a fine final descent) is its own phase, so it is entered and left at rest
+
+
+def _speed_ratio(last, prev, g, n):
+    goals, start = last[1], last[4]
+    a = np.linalg.norm(goals[0] - start) / max(1, last[2] // len(goals))      # first segment speed of the phase
+    b = np.linalg.norm(g - prev) / max(1, n)
+    return max(a, b) / max(min(a, b), 1e-15)
 
 
 def _cos(a, b):
