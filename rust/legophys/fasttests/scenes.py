@@ -1385,22 +1385,28 @@ def _():
     No clutch is modelled (Matt's decision), so nothing is gated on hold. Gate: support 3003 displacement <= 0.1 mm
     (= max(0.1, 2 x MuJoCo 0.0014-0.0071 mm), perf helper's mj_stack_ref.py on the exact held-brick path) AND the top
     3003 rests on it: rel z within 0.5 mm of 9.6 (seated) or 11.2 (resting on the studs, same in both engines),
-    xy offset <= 2 mm, tilt <= 1 deg. Perf helper: A 0.042, servo-main 0.044 mm.
+    xy offset <= 0.3 mm (stud lead-in), tilt <= 1 deg. Perf helper: A 0.042, servo-main 0.044 mm.
     STOP DETECTOR (arm-pile-unify, coordinator-approved): "contact" = a held<->support solver row with gap <= 10 um
     (w.contacts()), not an overlapping pair (current_contacts()). Both mean the same physical event - the first
     load-bearing touch of the held brick on the support studs. The old robot path resolved that touch by letting
     the bodies interpenetrate ~3 um, so overlap appeared at the touch. The production pile path (now used for arm
     worlds) carries the same load at a non-negative gap inside its 5 um contact band (the held 3003 sits ~2 um above
     the studs), so an overlap never appears and the scene silently ran the press path. Measured: the old build stops at
-    segment 58 with current_contacts(); the unified build stops at the same segment 58 with contacts()."""
-    return _stack_place("stack_place_3003_press.json", stop_on_contact=True)
+    segment 58 with current_contacts(); the unified build stops at the same segment 58 with contacts().
+    MEASURED SERVO (STS3215 kp 16, fillet-servo): the placement is now strategy (a) release-then-settle, captured
+    with grasp_stress --gravity-ff --descent-correct --place-release on the stud-role (fillet) manifests: closed-loop
+    descent to <= 0.15 mm, open 2.5 mm above the seat, settle. The release precedes any contact, so the stop port is
+    off. Gate: support <= 0.1 mm AND the top rests aligned on the support (see _stack_place)."""
+    return _stack_place("stack_place_3003_release.json")
 
 
 @scene("stack_place_3003_on_3003_press", ["arm", "place", "stack", "stress"])
 def _():
-    """STRESS: as stack_place_3003_on_3003 but grasp_stress --place-press (the old press-to-seat, ~50 N on the
-    support). Same gate (support <= 0.1 mm, top on support). Perf helper: A 0.276, servo-main 0.153 mm FAIL (B's
-    defect); capture run (servo-implicit) 0.085 mm."""
+    """STRESS: can a GRIPPED press seat? Strategy (b): grasp_stress --gravity-ff --descent-correct --press-force 10
+    --press-time-s 3 (stud-role manifests): z-integral press, 0.1 mm per 20 ms, until the held brick pushes the
+    support down with 10 N (normal impulses from the impulse ledger / dt), limit 3 s. 10 N is ~400x a free 3003's
+    weight (0.023 N) and above the servo-limited press of a real SO-101 at the wrist. Same gate as stack_place.
+    History: Menagerie servo (kp 998) ~50 N press: A 0.276, servo-main 0.153 mm FAIL; capture 0.085 mm."""
     return _stack_place("stack_place_3003_press.json")
 
 
@@ -1513,11 +1519,16 @@ def _stack_place(fx_name, stop_on_contact=False, stud_tag=False):
     rel = Rs.T @ (P[top][:3] - P[sup][:3])
     zt, zs = quat_rot(P[top][3:])[:, 2], Rs[:, 2]
     tilt = math.degrees(math.acos(min(1.0, abs(float(zt @ zs)))))     # z-axis tilt; yaw is free
-    # Engaged only (coordinator): rel z 9.6 +- 0.5 mm. The former alternative 11.2 mm (= 9.6 + 1.6, the top resting on
-    # the stud tops) was accepted while clutch was unmodelled; A2 showed a free brick self-centres and engages without
-    # clutch, so 11.2 after a placement means a misaligned placement, not a seat.
-    seated = bool(abs(rel[2] - 0.0096) <= 5e-4
-                  and float(np.hypot(rel[0], rel[1])) <= 2e-3 and tilt <= 1.0)
+    # Rests ON the support (coordinator, final): aligned over the studs (xy <= 0.3 mm, the stud lead-in; tilt <= 1 deg)
+    # and either engaged (rel z 9.6) or on the stud tops (11.2), +-0.5 mm. Why both heights: a real 3003's tubes are
+    # nominally tangent to / interfering with the 4 surrounding studs (OD 6.51 vs 2 x (5.657 - 2.4) = 6.514 mm) and
+    # real bricks seat through ABS elastic deformation (clutch), which is deliberately not modelled. In a rigid model
+    # seating needs near-perfect alignment and zero tilt, which a measured servo + gripper does not deliver (release
+    # 0.77 deg, 10 N press 3.4 deg), so resting aligned on the stud tops is the rigid-model equivalent of a placement.
+    # (An interim "engaged only" ruling was reversed for this reason.)
+    rz = float(rel[2])
+    xy = float(np.hypot(rel[0], rel[1]))
+    seated = bool(min(abs(rz - 0.0096), abs(rz - 0.0112)) <= 5e-4 and xy <= 3e-4 and tilt <= 1.0)
     return result(final_xy * 1e3 <= 0.1 and seated, final_xy * 1e3, 0.1,
                   "mm final support xy displacement (grasp_stress support_drift_mm; and top seated on support)",
                   max_3d_transient_mm=drift * 1e3,
