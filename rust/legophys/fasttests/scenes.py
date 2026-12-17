@@ -1427,7 +1427,11 @@ def _stack_place(fx_name, stop_on_contact=False):
                 g = list(seed[:5]) + [sch[i][0][5]]
         run(g, ticks)
         if stop_on_contact and stop_at is None and pause_i < i < hold_i:
-            if any({a, b} == {top + 1, sup + 1} and gap <= 1e-5 for a, b, gap in w.current_contacts()):
+            # Contact = a held<->support SOLVER row within 10 um (w.contacts(): the cached rows, positive gaps in the
+            # 5 um contact band included). current_contacts() lists overlapping pairs only; with arm worlds on the
+            # production pile path (arm-pile-unify) the held 3003 rests on the studs ~2 um ABOVE contact instead of
+            # 3 um inside, so the overlap-only query never saw the touch and the scene silently ran the press path.
+            if any({a, b} == {top + 1, sup + 1} and gap <= 1e-5 for a, b, gap in w.contacts()):
                 stop_at = i
                 stop_pose = list(w.joints()[:5]) + [g[5]]
                 run(stop_pose, sch[hold_i][1])
