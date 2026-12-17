@@ -224,6 +224,31 @@ impl Contact {
     }
 }
 
+/// DIAG LEGOPHYS_DIAG_ROW_WORK_BODY=<id>: exact work of every row update on a
+/// pair containing <id>, W = dJ.(v_rel_before + v_rel_after)/2 (one impulse
+/// along one row is exact), split normal/tangent, warm start vs sweep,
+/// speculative (bias > 0) vs touching. Printed to stderr as "ROWWORK".
+fn row_work_body() -> Option<usize> {
+    thread_local!(static B: Option<usize> = std::env::var("LEGOPHYS_DIAG_ROW_WORK_BODY").ok().and_then(|s| s.parse().ok()));
+    B.with(|b| *b)
+}
+fn row_work_add(c: &Contact, delta: V, v0: V, v1: V, warm: bool) {
+    let n = c.normal;
+    let vm = (v0 + v1) * 0.5;
+    let dn = n * n.dot(&delta);
+    let wn = dn.dot(&vm);
+    let wt = (delta - dn).dot(&vm);
+    eprintln!("ROWWORK {} {} {} {} {} {:.6e} {:.6e} {:.6e}", c.pair[0], c.pair[1], u8::from(warm), u8::from(c.bias > 0.), u8::from(c.bias < 0.), wn, wt, n.dot(&v0));
+}
+fn row_work_ke(b: &[Body], tag: &str) {
+    if let Some(i) = row_work_body().filter(|&i| i < b.len()) {
+        let x = &b[i];
+        let lin = if x.inverse_mass > 0. { 0.5 * x.velocity.norm_squared() / x.inverse_mass } else { 0. };
+        let rot = x.inverse_inertia.try_inverse().map_or(0., |ii| 0.5 * x.spin.dot(&(ii * x.spin)));
+        eprintln!("ROWKE {tag} {:.6e}", lin + rot);
+    }
+}
+
 /// World-space impulses persist between calls. Normals point from A to B.
 /// Returns the last maximum impulse update so callers can detect nonconvergence.
 pub fn solve(b: &mut [Body], contacts: &mut [Contact], limit: usize, tolerance: f64) -> f64 {
@@ -254,6 +279,7 @@ fn solve_with(
     #[cfg(all(test, feature="python"))]
     stage::record(stage::Event::SolveBegin{limit,tolerance,warm_start,contacts:contacts.len()},||(&*b,stage::ContactView(contacts)));
     let mut factors = Vec::with_capacity(contacts.len());
+    row_work_ke(b, "begin");
     let ke_body = crate::env_flag_usize("LEGOPHYS_DIAG_KE_BODY").filter(|&db| db < b.len() && contacts.iter().any(|c| c.pair.contains(&db)));
     let ke_entry = ke_body.map(|db| (db, b[db].velocity, b[db].spin, contacts.iter().map(|c| c.impulse).collect::<Vec<V>>()));
     for c in contacts.iter() {
@@ -289,7 +315,14 @@ fn solve_with(
         let _ = (k12, det);
         factors.push((k, 1. / kn, (t1, t2, inv), k * n));
         if warm_start {
+            let wb = row_work_body().filter(|&x| c.pair.contains(&x));
+            let own = |b: &[Body], x: usize| if x == d { b[d].speed(s) } else { -b[a].speed(r) };
+            let v0 = wb.map(|x| own(b, x));
             c.apply(b, c.impulse);
+            if let (Some(x), Some(v0)) = (wb, v0) {
+                let v1 = own(b, x);
+                row_work_add(c, c.impulse, v0, v1, true);
+            }
         }
     }
     let mut ke_diag = ke_entry.map(|(db, v0, w0, warm)| (db, v0, w0, b[db].velocity, b[db].spin, warm));
@@ -394,11 +427,17 @@ fn solve_with(
             // exact no-op on a body with no zero component: skip it.
             let zero_delta = delta == V::zeros();
             let nz = |x: &Body| x.velocity.iter().chain(x.spin.iter()).all(|e| *e != 0.);
+            let watch = row_work_body().filter(|x| !zero_delta && c.pair.contains(x));
+            let own = |b: &[Body], x: usize| if x == d { b[d].speed(s) } else { -b[a].speed(r) };
+            let own0 = watch.map(|x| own(b, x));
             if !fixed[a] && !(zero_delta && nz(&b[a])) {
                 b[a].apply(c.arms[0], -delta);
             }
             if !fixed[d] && !(zero_delta && nz(&b[d])) {
                 b[d].apply(c.arms[1], delta);
+            }
+            if let (Some(x), Some(o0)) = (watch, own0) {
+                row_work_add(c, delta, o0, own(b, x), false);
             }
             c.impulse = next;
             residual = residual.max(delta.norm_squared());
@@ -458,6 +497,7 @@ fn solve_with(
         }
     }
     narrow_profile::sweeps(sweeps_run);
+    row_work_ke(b, "end");
     #[cfg(all(test, feature="python"))]
     stage::record(stage::Event::SolveEnd{returned_update_norm},||(&*b,stage::ContactView(contacts)));
     returned_update_norm
