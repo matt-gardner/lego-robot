@@ -112,9 +112,6 @@ fn main() {
                     let e = v3(&sh["half_extents_m"]);
                     ColliderBuilder::cuboid(e.x, e.y, e.z)
                 }
-                "sphere" => ColliderBuilder::ball(sh["radius_m"].as_f64().unwrap()),
-                // capsule: axis local z (MJCF convention), radius_m + half_length_m
-                "capsule" => ColliderBuilder::capsule_z(sh["half_length_m"].as_f64().unwrap(), sh["radius_m"].as_f64().unwrap()),
                 "trimesh" => {
                     let pts: Vec<Point<Real>> = sh["vertices_m"].as_array().unwrap().iter().map(|p| Point::from(v3(p))).collect();
                     let idx: Vec<[u32; 3]> = sh["indices"].as_array().unwrap().iter()
@@ -194,7 +191,12 @@ fn main() {
                 }
             }
         }
-        pipeline.step(&gravity, &params, &mut islands, &mut broad, &mut narrow, &mut bodies, &mut colliders,
+        // Optional gravity ramp (resting-pile oracle start): g scales linearly 0 -> 1 over
+        // `gravity_ramp_ticks`, so a pile handed over at rest builds its contact load path
+        // (warm starts) instead of collapsing from a zero-impulse start.
+        let ramp = s["gravity_ramp_ticks"].as_u64().unwrap_or(0) as f64;
+        let g = if ramp > 0.0 { gravity * ((k as f64) / ramp).min(1.0) } else { gravity };
+        pipeline.step(&g, &params, &mut islands, &mut broad, &mut narrow, &mut bodies, &mut colliders,
                       &mut ij, &mut mj, &mut ccd, &(), &());
         if k % every == 0 || k == steps {
             record(&bodies, &mut frames, k);
