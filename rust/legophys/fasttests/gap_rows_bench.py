@@ -80,6 +80,47 @@ def trace(w, P0, V0):
             continue
         print(f"    {a}-{b} sub {r['a'].get('subshape_id')}/{r['b'].get('subshape_id')} {r['producer']} spec {r['speculative']} "
               f"gap_um {r['signed_gap_m']*1e6:.2f} Jn {jn:.3e} n {np.round(n, 3).tolist()} pt_mm {np.round(np.asarray(r['application_point_world_m'])*1e3, 2).tolist()}")
+EB = tuple(int(x) for x in os.environ["EB"].split(",")) if os.environ.get("EB") else None   # EB="T0,T1,BODY"
+EB_TOT = {}
+def eb(w, P0, V0):
+    """Per-tick energy balance of one body (energy_balance.py conventions: v_avg work, integration_steps PE side)."""
+    T, B = stats["ticks"], EB[2]
+    mp = next(r for r in w.body_mass_properties() if r["id"] == B)
+    m = float(mp["mass_kg"]); cl = np.asarray(mp["center_of_mass_m"], float); I = np.asarray(mp["tensor_kg_m2"], float).reshape(3, 3)
+    P1, V1 = np.asarray(w.poses()), np.asarray(w.velocities())
+    def st(P, V):
+        Rm = R(P[B - 1][3:7]); c = P[B - 1][:3] + Rm @ cl; v, om = V[B - 1][:3], V[B - 1][3:]
+        return Rm, c, v, om, 0.5 * m * v @ v + 0.5 * om @ (Rm @ I @ Rm.T) @ om, m * 9.81 * c[2]
+    R0, c0, v0, o0, K0, U0 = st(P0, V0); R1, c1, v1, o1, K1, U1 = st(P1, V1)
+    va, oa = (v0 + v1) / 2, (o0 + o1) / 2
+    L = w.impulse_ledger()["last_native_interval"]
+    groups = {}
+    for r in L.get("pairs", []):
+        a, b = r["a"].get("body_id") or 0, r["b"].get("body_id") or 0
+        if B not in (a, b) or r["a"].get("kind") == "arm":
+            continue
+        sg = 1.0 if b == B else -1.0
+        J = sg * np.asarray(r["impulse_on_b_world_ns"], float)
+        M = np.asarray(r["moment_on_b_about_reference_world_nms" if b == B else "moment_on_a_about_reference_world_nms"], float)
+        Wt = J @ va + M @ oa
+        o = a if b == B else b
+        part = "table" if o == 0 else f"b{o}"
+        cls = "spec" if r.get("speculative") else ("pen" if r["signed_gap_m"] < 0 else "touch")
+        k = f"{part}|{r['phase']}/{cls}" if r["producer"] != "pile_rolling_resistance" else f"{part}|rolling"
+        groups[k] = groups.get(k, 0.0) + Wt
+    pc = sum(m * 9.81 * float(x["com_translation_world_m"][2]) for x in L.get("pose_corrections", []) if x["endpoint"].get("body_id") == B)
+    stp = [s for s in L.get("integration_steps", []) if s["body_id"] == B]
+    dz = float(stp[0]["com_displacement_world_m"][2]) if stp else v1[2] * w.dt
+    Wg = -m * 9.81 * va[2] * w.dt
+    Wrows = sum(groups.values())
+    resKE = (K1 - K0) - Wrows - Wg; resPE = (U1 - U0) - m * 9.81 * dz - pc
+    for k, v in groups.items():
+        EB_TOT[k] = EB_TOT.get(k, 0.0) + v
+    EB_TOT["_proj"] = EB_TOT.get("_proj", 0.0) + pc
+    top = sorted(groups.items(), key=lambda kv: -abs(kv[1]))[:5]
+    print(f"EB tick {T} |v| {np.linalg.norm(v1)*1e3:7.1f} mm/s |w| {np.linalg.norm(o1):6.1f} KE {K1*1e6:8.3f} uJ PE {U1*1e6:8.3f} uJ "
+          f"dE {(K1+U1-K0-U0)*1e6:+8.3f} Wrows {Wrows*1e6:+8.3f} Wg {Wg*1e6:+7.3f} Wproj {pc*1e6:+7.3f} resKE {resKE*1e6:+.1e} resPE {resPE*1e6:+.1e} | "
+          + "  ".join(f"{k} {v*1e6:+.3f}" for k, v in top), flush=True)
 class Proxy:
     def __init__(self, w):
         self._w = w; w.configure_impulse_ledger(True)
@@ -89,6 +130,9 @@ class Proxy:
             self._w.step(1); account(self._w, P0, V0)
             if TRACE and stats["ticks"] in TRACE[0]:
                 trace(self._w, P0, V0)
+            if EB and EB[0] <= stats["ticks"] <= EB[1]:
+                print(f"EBWORLD {id(self._w)} bodies {len(P0)}", flush=True) if stats["ticks"] == EB[0] else None
+                eb(self._w, P0, V0)
     def __getattr__(self, k):
         return getattr(self._w, k)
 if SC == "rest88":
@@ -117,3 +161,5 @@ print(SC, json.dumps({k: (float(v) if isinstance(v, float) else int(v)) for k, v
 print(f"{SC} gap_end_um of loaded gap>5um rows: median {np.median(ge):.3f} p99 {np.percentile(ge, 99):.3f} max {ge.max():.3f}")
 for x in sorted(worst, reverse=True)[:12]:
     print(f"{SC} UNEXPLAINED {x[0]:.2f} um: tick {x[1]} pair {x[2]}-{x[3]} gap_um {x[4]:.2f} Jn {x[5]:.3e} vn_before_mm/s {x[6]:.3f}")
+if EB:
+    print("EB cumulative work (uJ):", "  ".join(f"{k} {v*1e6:+.3f}" for k, v in sorted(EB_TOT.items(), key=lambda kv: -abs(kv[1]))))
