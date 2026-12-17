@@ -204,3 +204,69 @@ fn ledger_keeps_only_the_kept_attempt_of_a_cc1_redo() {
     assert!(redos > 0, "the throw must trigger a CC1 redo");
     assert!(loaded > 0);
 }
+
+#[test]
+fn held_brick_velocity_stabilization_is_in_the_ledger() {
+    // A 3003 held in the jaws (stack_place fixture: approach, close, settle, lift). The arm's momentum-conserving
+    // velocity stabilization (integrate, after each substep's solve) applies an equal and opposite impulse to the held
+    // body. It was ledgered only on the joint side, so with substep detail every substep's solve window closed exactly
+    // but the held body's velocity then changed with no row (s63: m dv ~0.39 uN s per substep along the transport,
+    // W_arm off by -11.6 mJ over the transport). Now: one "stabilization" pair row per stabilizing jaw row, bracketed by
+    // pre_stabilize/post_stabilize velocities, and per substep both windows close exactly for the held body:
+    //   m (v_post_solve - v_pre_solve) = solver rows,   m (v_post_stabilize - v_pre_stabilize) = stabilization rows.
+    pyo3::prepare_freethreaded_python();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fasttests/fixtures/stack_place_3003_press.json");
+    let fx: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let mut w = scene::load(fx["compiled"]["xml"].as_str().unwrap(), fx["compiled"]["description"].as_str().unwrap()).unwrap();
+    for p in fx["parts"].as_array().unwrap() {
+        let xyz: Vec<f64> = serde_json::from_value(p["xyz"].clone()).unwrap();
+        let q: Vec<f64> = serde_json::from_value(p["wxyz"].clone()).unwrap();
+        w.add_catalog_part(&p["manifest"].to_string(), [xyz[0], xyz[1], xyz[2]], [q[0], q[1], q[2], q[3]]).unwrap();
+    }
+    let held = w.bodies.len() - 2;                       // first fixture part (the one picked)
+    let schedule = fx["schedule"].as_array().unwrap();
+    for seg in &schedule[..5] {                          // approach .. close .. settle
+        let goal: Vec<f64> = serde_json::from_value(seg[0].clone()).unwrap();
+        w.control([goal[0], goal[1], goal[2], goal[3], goal[4], goal[5]]).unwrap();
+        w.step(seg[1].as_u64().unwrap() as usize).unwrap();
+    }
+    let lift: Vec<f64> = serde_json::from_value(schedule[5][0].clone()).unwrap();
+    w.control([lift[0], lift[1], lift[2], lift[3], lift[4], lift[5]]).unwrap();
+    w.step(1000).unwrap();
+    assert!(w.poses[held].translation.z > 6.61 + 5., "fixture brick must be lifted in the jaws");
+    w.impulse_observer.configure_substeps(true, true);
+    let scale = crate::arm::coupled::BRICK_KG * 1e-3;    // ledger N s per reference-mass mm/s
+    let m = 1. / w.bodies[held].inverse_mass;
+    let (mut stab_rows, mut windows) = (0usize, 0usize);
+    for tick in 0..200 {
+        let v0 = w.bodies[held].velocity;
+        w.step(1).unwrap();
+        let led = w.impulse_observer.last.clone().expect("ledger recorded");
+        let vel = |s: usize, stage: &str| led.body_velocities.iter()
+            .find(|b| b.body_id == held && b.substep == Some(s) && b.stage == stage)
+            .map(|b| V::from(b.velocity_world_mps) * 1000.);
+        let on_held = |p: &crate::impulse_ledger::PairImpulse| -> V {
+            let j = V::from(p.impulse_on_b_world_ns) / scale;
+            if p.b.body_id == Some(held) && p.b.kind == "pile" { j } else if p.a.body_id == Some(held) && p.a.kind == "pile" { -j } else { V::zeros() }
+        };
+        for s in 0..led.substeps {
+            for (lo, hi, stab) in [("pre_solve", "post_solve", false), ("pre_stabilize", "post_stabilize", true)] {
+                let (Some(a), Some(b)) = (vel(s, lo), vel(s, hi)) else { panic!("tick {tick} s{s}: missing {lo}/{hi}") };
+                let rows: V = led.pairs.iter().filter(|p| p.substep == Some(s) && (p.phase == "stabilization") == stab)
+                    .map(|p| on_held(p)).sum();
+                if stab { stab_rows += led.pairs.iter().filter(|p| p.substep == Some(s) && p.phase == "stabilization" && on_held(p).norm() > 0.).count(); }
+                let resid = (b - a) * m - rows;
+                let bound = 1e-9 * ((b - a).norm() * m + rows.norm() + 1.);
+                assert!(resid.norm() <= bound, "tick {tick} s{s} {lo}->{hi}: m dv - sum J = {resid:?}");
+                windows += 1;
+            }
+        }
+        // whole tick: every velocity change of the held body is a ledger row or gravity
+        let all: V = led.pairs.iter().map(|p| on_held(p)).sum();
+        let dv = w.bodies[held].velocity - v0 - V::new(0., 0., -9810.) * w.dt;
+        let resid = dv * m - all;
+        assert!(resid.norm() <= 1e-9 * (dv.norm() * m + all.norm() + 1.), "tick {tick}: m dv - sum J = {resid:?}");
+    }
+    assert!(windows > 0);
+    assert!(stab_rows > 0, "the held brick must exercise the velocity stabilization");
+}

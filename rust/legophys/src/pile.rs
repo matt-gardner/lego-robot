@@ -3386,7 +3386,13 @@ fn advance_scene(
             }
             // Arm integration for this substep: the pile's pre-integration corrections land with the last substep.
             let int_span = np_::Span::new(np_::ARM_INTEGRATE);
+            if led {
+                crate::impulse_ledger::velocities("pre_stabilize", bodies, V::zeros());
+            }
             r.integrate(h, bodies, if s + 1 == k { &corrections } else { &no_correction }, true);
+            if led {
+                crate::impulse_ledger::velocities("post_stabilize", bodies, V::zeros());
+            }
             drop(int_span);
             for b in 1..n {
                 disp[b] += bodies[b].velocity * h;

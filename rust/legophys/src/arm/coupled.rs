@@ -1310,13 +1310,16 @@ impl Robot {
                         let (before, after) = self.rows.split_at(j);
                         let rb = &after[0];
                         if rb.slot.0 != 5 || rb.slot.1 == 0 { continue; }
-                        for ra in before {
+                        for (ia, ra) in before.iter().enumerate() {
                             if ra.slot.0 != 4 || ra.slot.1 != rb.slot.1 { continue; }
                             let before_dq = self.dq;
-                            if normal_block::stabilize_pair(ra, rb, &mut bodies[rb.slot.1], &mut self.dq).is_some() {
+                            if let Some(loads) = normal_block::stabilize_pair(ra, rb, &mut bodies[rb.slot.1], &mut self.dq) {
                                 if crate::impulse_ledger::active() {
                                     crate::impulse_ledger::joint_from_row(j, "arm_coupled_velocity_stabilization_pair",
                                         [0.;6], (self.dq-before_dq).into());
+                                    // The held body's side: one pair row per jaw row (row impulse convention).
+                                    crate::impulse_ledger::arm_extra(ia, "arm_coupled_velocity_stabilization_pair", ra.normal * loads[0]);
+                                    crate::impulse_ledger::arm_extra(j, "arm_coupled_velocity_stabilization_pair", rb.normal * loads[1]);
                                 }
                             }
                         }
@@ -1340,10 +1343,11 @@ impl Robot {
                             // held body, sized by the row's full arm+body response k
                             // (the sweep's own normal law), instead of moving the arm
                             // alone as if the body were immovable.
-                            if normal_block::stabilize(row, &mut bodies[b], &mut self.dq, closing).is_some() {
+                            if let Some(load) = normal_block::stabilize(row, &mut bodies[b], &mut self.dq, closing) {
                                 if crate::impulse_ledger::active() {
                                     crate::impulse_ledger::joint_from_row(row_index, "arm_coupled_velocity_stabilization",
                                         [0.;6], (self.dq-before_dq).into());
+                                    crate::impulse_ledger::arm_extra(row_index, "arm_coupled_velocity_stabilization", row.normal * load);
                                 }
                                 violation = violation.max(closing * dt);
                             }

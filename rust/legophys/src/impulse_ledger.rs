@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 mod arm;
 #[cfg(test)]
 mod tests;
-pub(crate) use arm::{actuation, arm_final, arm_finish_pass, arm_template, joint_change, joint_from_row};
+pub(crate) use arm::{actuation, arm_extra, arm_final, arm_finish_pass, arm_template, joint_change, joint_from_row};
 
 const REFERENCE_KG: f64 = crate::arm::coupled::BRICK_KG;
 const MAX_RECORDS: usize = 100_000;
