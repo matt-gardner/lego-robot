@@ -56,6 +56,10 @@ pub struct Arm {
     /// name="legophys_servo_max_target_velocity_rad_s">; off-switch LEGOPHYS_NO_SERVO_SLEW.
     #[cfg_attr(feature = "python", serde(default))]
     servo_max_target_velocity: f64,
+    /// Per-joint torque limit (N m) where an actuator overrides the class forcerange (LeRobot SO-101 follower writes
+    /// the gripper's Max_Torque_Limit = 500 (50%) / Protection_Current 250: gripper 1.47 N m). None = class value.
+    #[cfg_attr(feature = "python", serde(default))]
+    joint_torque: Option<[f64; 6]>,
 }
 impl Arm {
     pub fn load(xml: &str) -> Self {
@@ -113,7 +117,24 @@ impl Arm {
             frictionloss,
             servo_deadband: custom("legophys_servo_deadband_rad"),
             servo_max_target_velocity: custom("legophys_servo_max_target_velocity_rad_s"),
+            joint_torque: {
+                let class = values::<2>(motor, "forcerange")[1];
+                let per: [f64; 6] = std::array::from_fn(|i| {
+                    let name = joints[i].attribute("name").unwrap_or("");
+                    doc.descendants()
+                        .find(|n| n.has_tag_name("position") && n.attribute("joint") == Some(name))
+                        .and_then(|n| n.attribute("forcerange"))
+                        .map(|v| { let r: Vec<f64> = v.split_whitespace().map(|x| x.parse().unwrap()).collect(); r[1] })
+                        .unwrap_or(class)
+                });
+                assert!(per.iter().all(|t| t.is_finite() && *t > 0.), "invalid actuator forcerange");
+                if per.iter().all(|t| *t == class) { None } else { Some(per) }
+            },
         }
+    }
+    /// Torque limit of joint `i` (N m): the actuator's own forcerange, else the sts3215 class value.
+    pub(crate) fn torque_limit(&self, i: usize) -> f64 {
+        self.joint_torque.map_or(self.torque, |t| t[i])
     }
     pub fn limits(&self) -> [[f64; 2]; 6] {
         self.limits
@@ -175,7 +196,7 @@ fn grasp(arm: &Arm, shape: &SharedShape, friction: f64) {
         let mut next = q;
         for i in 0..6 {
             let torque =
-                (arm.kp * (target[i] - q[i]) - arm.kv * dq[i]).clamp(-arm.torque, arm.torque);
+                (arm.kp * (target[i] - q[i]) - arm.kv * dq[i]).clamp(-arm.torque_limit(i), arm.torque_limit(i));
             dq[i] += dt * torque / arm.armature;
             next[i] += dt * dq[i];
         }

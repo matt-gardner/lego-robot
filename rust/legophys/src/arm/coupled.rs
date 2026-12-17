@@ -319,6 +319,10 @@ impl Robot {
     pub fn servo_kp(&self) -> f64 {
         self.model.kp
     }
+    /// Static-friction band of the servo model: frictionloss / kp (rad).
+    pub fn servo_friction_band(&self) -> f64 {
+        self.model.frictionloss / self.model.kp
+    }
     #[cfg(feature = "python")]
     pub fn settlement_radii(&self) -> [f64; 6] {
         std::array::from_fn(|i| crate::settlement::collision_radius(&self.shapes[i]))
@@ -780,7 +784,7 @@ impl Robot {
                 err = 0.;
             }
             let raw = self.model.kp * err - kv_act * self.dq[i];
-            let clamped = raw.clamp(-self.model.torque, self.model.torque);
+            let clamped = raw.clamp(-self.model.torque_limit(i), self.model.torque_limit(i));
             saturated[i] = clamped != raw;
             if implicit {
                 clamped - self.model.damping * self.dq[i]
