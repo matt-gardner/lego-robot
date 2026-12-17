@@ -42,6 +42,72 @@ pub(crate) fn env_on(name: &str) -> bool {
     flag_value_on(std::env::var_os(name).as_deref())
 }
 
+/// The agreed exact configuration (coordinator): one named preset so harnesses and gates
+/// cannot silently drop a flag (e.g. PROJ_SAFETY_UM, whose absence disables projection
+/// entirely under NO_PROJ). Individual variables already set in the environment override it.
+pub const PROFILE_EXACT: &[(&str, &str)] = &[
+    ("LEGOPHYS_DIAG_NO_PROJ", "1"),
+    ("LEGOPHYS_PROJ_SAFETY_UM", "150"),
+    ("LEGOPHYS_STICK_FIRST", "1"),
+    ("LEGOPHYS_STICK_NNCG", "1"),
+    ("LEGOPHYS_STICK_EXACT", "1"),
+    ("LEGOPHYS_STICK_DESAXCE", "30"),
+    ("LEGOPHYS_STICK_DS_STARTS", "abc"),
+    ("LEGOPHYS_STICK_NOREFINE", "1"),
+];
+
+/// Every variable that shapes the stick/exact path, reported in the effective-config line.
+const CONFIG_KEYS: &[&str] = &[
+    "LEGOPHYS_DIAG_NO_PROJ", "LEGOPHYS_PROJ_SAFETY_UM", "LEGOPHYS_PROJ_SAFETY_NOLATCH", "LEGOPHYS_STICK_FIRST",
+    "LEGOPHYS_STICK_NNCG", "LEGOPHYS_STICK_EXACT", "LEGOPHYS_STICK_DESAXCE", "LEGOPHYS_STICK_DS_STARTS",
+    "LEGOPHYS_STICK_NOREFINE", "LEGOPHYS_STICK_COLLAPSE", "LEGOPHYS_STICK_SKIP_CERTIFIED", "LEGOPHYS_STICK_DS_THETA",
+    "LEGOPHYS_STICK_SWEEPS", "LEGOPHYS_STICK_R1", "LEGOPHYS_STICK_R2", "LEGOPHYS_STICK_DYN_FRAC", "LEGOPHYS_MERGE_SUM_WARM",
+    "LEGOPHYS_GEN_SETTLE_SWITCH",
+];
+
+static EFFECTIVE_CONFIG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Apply LEGOPHYS_PROFILE (currently only `exact`; `default`/unset = no preset) once, before any
+/// flag is read, and return the effective-config line. Unknown profile names are an error so a
+/// typo cannot silently run the default engine.
+pub fn apply_profile() -> Result<&'static str, String> {
+    if let Some(s) = EFFECTIVE_CONFIG.get() {
+        return Ok(s);
+    }
+    let profile = std::env::var("LEGOPHYS_PROFILE").unwrap_or_default();
+    let preset: &[(&str, &str)] = match profile.as_str() {
+        "" | "default" => &[],
+        "exact" => PROFILE_EXACT,
+        other => return Err(format!("unknown LEGOPHYS_PROFILE={other:?} (known: default, exact)")),
+    };
+    let mut overridden = vec![];
+    for (k, v) in preset {
+        match std::env::var(k) {
+            Ok(cur) if cur != *v => overridden.push(format!("{k}={cur}")),
+            Ok(_) => {}
+            // Module init runs before any engine thread exists, so set_var is race-free here.
+            Err(_) => std::env::set_var(k, v),
+        }
+    }
+    let set: Vec<String> = CONFIG_KEYS.iter().filter_map(|k| std::env::var(k).ok().map(|v| format!("{}={v}", k.trim_start_matches("LEGOPHYS_")))).collect();
+    let line = format!(
+        "LEGOPHYS_CONFIG version={} profile={} {}{}",
+        env!("CARGO_PKG_VERSION"),
+        if profile.is_empty() { "default" } else { &profile },
+        if set.is_empty() { "(stock)".to_string() } else { set.join(" ") },
+        if overridden.is_empty() { String::new() } else { format!(" overrides=[{}]", overridden.join(",")) }
+    );
+    Ok(EFFECTIVE_CONFIG.get_or_init(|| line))
+}
+
+#[cfg(test)]
+#[test]
+fn profile_exact_lists_the_agreed_config() {
+    let keys: Vec<&str> = PROFILE_EXACT.iter().map(|x| x.0).collect();
+    assert!(keys.contains(&"LEGOPHYS_PROJ_SAFETY_UM"), "the exact profile must carry the safety threshold");
+    assert!(PROFILE_EXACT.iter().all(|(k, _)| CONFIG_KEYS.contains(k)), "every preset key is reported");
+}
+
 #[cfg(test)]
 #[test]
 fn env_flag_off_spellings_mean_off() {
