@@ -140,6 +140,22 @@ struct Pair {
     /// Whether cached witnesses came from the explicit static-face producer.
     static_face_rows: bool,
 }
+/// Speculative bias of a contact row at signed gap `gap` (mm) for substep `h`.
+/// Default (0.6.13 step): rows within the 5 um skin hold at their separation
+/// (bias 0); rows beyond it may close the WHOLE gap in one substep.
+/// EXPERIMENT arms (s1161 / s1444 skin step):
+///   LEGOPHYS_SKIN_CONT=1  continuous at the skin: beyond 5 um close only the excess (gap-0.005)/h.
+///   LEGOPHYS_SKIN_ZERO=1  no skin: every positive gap is speculative (gap/h); only touching rows hold.
+fn skin_bias(gap: f64, h: f64) -> f64 {
+    if crate::env_flag!("LEGOPHYS_SKIN_ZERO") {
+        return if gap > 0. { gap / h } else { 0. };
+    }
+    if gap > 0.005 {
+        if crate::env_flag!("LEGOPHYS_SKIN_CONT") { (gap - 0.005) / h } else { gap / h }
+    } else {
+        0.
+    }
+}
 /// A cached manifold whose deepest witness is shallower than the exact
 /// convex depth of its leaf pair by more than the 5 um contact slop: parry's coherence reuse missed a deeper
 /// feature (s1133 baseplate corner, 1.64 mm).
@@ -2846,11 +2862,7 @@ fn advance_scene(
                     // bodies (dist = info.dist + (p1 - p2).n at current poses).
                     let moved = (disp[b] + (rot[b] * c.arms[1] - c.arms[1])) - (disp[a] + (rot[a] * c.arms[0] - c.arms[0]));
                     let gap = g0 + c.normal.dot(&moved);
-                    c.bias = if gap > 0.005 {
-                        if crate::env_flag!("LEGOPHYS_SKIN_CONT") { (gap - 0.005) / h } else { gap / h }
-                    } else {
-                        0.
-                    };
+                    c.bias = skin_bias(gap, h);
                 }
                 // S1 per substep (DIAG, opt-in LEGOPHYS_SPIN_PREDICT_SUBSTEP=1:
                 // no gain on rim_corner_6141, breaks cylinder_rolls_down_10deg
@@ -2916,7 +2928,7 @@ fn advance_scene(
                             normal: n,
                             friction: geometry.friction(a).max(geometry.friction(b)),
                             impulse: V::zeros(),
-                            bias: if gap > 0.005 { if crate::env_flag!("LEGOPHYS_SKIN_CONT") { (gap - 0.005) / h } else { gap / h } } else { 0. },
+                            bias: skin_bias(gap, h),
                         });
                     }
                 }
