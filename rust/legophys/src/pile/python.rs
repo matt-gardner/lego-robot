@@ -15,6 +15,8 @@ mod static_parts;
 #[cfg(test)]
 mod arm_pile_unify;
 #[cfg(test)]
+mod attach_arm;
+#[cfg(test)]
 pub(crate) mod target52;
 
 /// First reported id of a static box (ids are STATIC_ID_BASE + k, never body ids).
@@ -685,6 +687,13 @@ impl World {
     #[staticmethod]
     fn from_compiled(xml: &str, description: &str) -> PyResult<Self> {
         scene::load(xml, description)
+    }
+    /// Attach the SO-101 of a compiled (xml, description) to this arm-free world (e.g. World.restore of a pile
+    /// snapshot saved by this same native), keeping its bodies, warm contact cache, table, statics and dt. The
+    /// description must be arm-only (no objects); its `fixed` geometry and dt are ignored; position the arm with
+    /// description["base"]. See pile/python/scene.rs attach.
+    fn attach_arm(&mut self, xml: &str, description: &str) -> PyResult<()> {
+        scene::attach(self, xml, description)
     }
     fn control(&mut self, goal: [f64; 6]) -> PyResult<()> {
         let driver = self
