@@ -9,6 +9,7 @@ import legophys
 T0, T1, B = map(int, sys.argv[1:4])
 STRIDE = int(sys.argv[4]) if len(sys.argv) > 4 else 5
 LT = int(sys.argv[5]) if len(sys.argv) > 5 else None
+PROJ_TICKS = {int(x) for x in os.environ.get("PROJ_DIAG_TICKS", "").split(",") if x}
 fx = json.load(open(os.path.join("fixtures", "push_pile_v4_0001_20mm_s_ramp.json")))
 ramp = fx["ramp"]
 w = legophys.World.from_compiled(fx["compiled"]["xml"], fx["compiled"]["description"])
@@ -45,7 +46,14 @@ for i, (g, ticks) in enumerate(fx["schedule"]):
             w.control(list(map(float, g)))
         if LT is not None and tick + 1 == LT:
             w.configure_impulse_ledger(True)
+        if PROJ_TICKS:
+            if tick + 1 in PROJ_TICKS:
+                os.environ["LEGOPHYS_DIAG_PROJ_BODY"] = str(B); print(f"--- PROJ diag step {tick + 1}", flush=True)
+            else:
+                os.environ.pop("LEGOPHYS_DIAG_PROJ_BODY", None)
         w.step(1); tick += 1
+        if PROJ_TICKS and tick in PROJ_TICKS:
+            sys.stdout.flush(); sys.stderr.flush()
         if LT is not None and tick == LT:
             v = np.asarray(w.velocities())[B - 1]
             print(f"LEDGER step {tick}: v {np.round(v, 4).tolist()}")

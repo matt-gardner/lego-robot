@@ -67,7 +67,7 @@ for i, (g, ticks) in enumerate(fx["schedule"]):
                 Wr = float(J @ ((vpt(s0, B, p) + vpt(s1, B, p)) / 2))
                 name = ("table" if other["kind"] == "static" else f"b{oid}") if other["kind"] != "arm" else f"arm{other['link_id']}"
                 print(f"{name:>12} {str(mine['subshape_id']):>5} {r['producer'] + '/' + r['phase']:<42} {Jn:>10.3e} {Jt:>10.3e} "
-                      f"{float(vb @ n)*1e3:>8.2f} {float(va @ n)*1e3:>8.2f} {r['signed_gap_m']*1e6:>7.2f} {Wr*1e9:>9.1f}")
-            print("(vn in mm/s, relative to partner material, positive = separating from partner)")
+                      f"{float(vb @ n)*1e6:>8.4f} {float(va @ n)*1e6:>8.4f} {r['signed_gap_m']*1e6:>7.2f} {Wr*1e12:>9.3f}")
+            print("(vn in um/s, relative to partner material, positive = separating from partner; W in pJ)")
             sys.exit(0)
     prev = g
