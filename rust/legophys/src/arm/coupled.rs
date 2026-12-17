@@ -141,6 +141,11 @@ pub(crate) fn coupled_stabilization() -> bool {
     static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *S.get_or_init(|| !crate::env_flag!("LEGOPHYS_NO_ARM_COUPLED_STABILIZATION"))
 }
+/// Off: LEGOPHYS_NO_ARM_STABILIZATION_PAIR=1 (scalar rows only).
+pub(crate) fn coupled_pair() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| !crate::env_flag!("LEGOPHYS_NO_ARM_STABILIZATION_PAIR"))
+}
 /// Post-integration geometric repair against a dynamic body splits the
 /// position and velocity correction over arm and body (the existing coupled
 /// pass law) from the first pass. Off: LEGOPHYS_NO_ARM_COUPLED_GEOMETRIC=1
@@ -1243,6 +1248,25 @@ impl Robot {
         if project {
             for _ in 0..24 {
                 let mut violation = 0f64;
+                if coupled_stabilization() && coupled_pair() {
+                    // Opposing jaw rows on one dynamic body: exact 2x2 block first
+                    // (as the sweep's normal_block). Off: LEGOPHYS_NO_ARM_STABILIZATION_PAIR.
+                    for j in 1..self.rows.len() {
+                        let (before, after) = self.rows.split_at(j);
+                        let rb = &after[0];
+                        if rb.slot.0 != 5 || rb.slot.1 == 0 { continue; }
+                        for ra in before {
+                            if ra.slot.0 != 4 || ra.slot.1 != rb.slot.1 { continue; }
+                            let before_dq = self.dq;
+                            if normal_block::stabilize_pair(ra, rb, &mut bodies[rb.slot.1], &mut self.dq).is_some() {
+                                if crate::impulse_ledger::active() {
+                                    crate::impulse_ledger::joint_from_row(j, "arm_coupled_velocity_stabilization_pair",
+                                        [0.;6], (self.dq-before_dq).into());
+                                }
+                            }
+                        }
+                    }
+                }
                 for (row_index, row) in self.rows.iter().enumerate() {
                     let b = row.slot.1;
                     let direction = row.response.transpose() * row.normal;
