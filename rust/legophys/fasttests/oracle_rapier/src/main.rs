@@ -112,6 +112,9 @@ fn main() {
                     let e = v3(&sh["half_extents_m"]);
                     ColliderBuilder::cuboid(e.x, e.y, e.z)
                 }
+                "sphere" => ColliderBuilder::ball(sh["radius_m"].as_f64().unwrap()),
+                // capsule: axis local z (MJCF convention), radius_m + half_length_m
+                "capsule" => ColliderBuilder::capsule_z(sh["half_length_m"].as_f64().unwrap(), sh["radius_m"].as_f64().unwrap()),
                 "trimesh" => {
                     let pts: Vec<Point<Real>> = sh["vertices_m"].as_array().unwrap().iter().map(|p| Point::from(v3(p))).collect();
                     let idx: Vec<[u32; 3]> = sh["indices"].as_array().unwrap().iter()
