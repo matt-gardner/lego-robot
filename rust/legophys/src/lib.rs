@@ -707,6 +707,8 @@ fn stick_first(
     const DS_TOL: f64 = 0.5 * TOL;
     let mut ds_stats = (0usize, 0usize, 0usize);
     let mut ds_ok = vec![false; nb];
+    let mut frac_log: Vec<(usize, f64, usize)> = Vec::new();
+    let mut dyn_skipped = 0usize;
     // LEGOPHYS_STICK_DS_THETA: damped fixed-point update off += theta*(new - off) (default 1)
     let ds_theta: f64 = std::env::var("LEGOPHYS_STICK_DS_THETA").ok().and_then(|s| s.parse().ok()).unwrap_or(1.);
     let ds_trace = std::env::var_os("LEGOPHYS_DIAG_DSITER").is_some();
@@ -726,6 +728,42 @@ fn stick_first(
                 })
                 .map(|(ci, _)| (ci, rows[ci].0))
                 .collect();
+            // perf R1 frozen rows, computed from the PGS state before any exact solve (see the de Saxce block).
+            let r1 = std::env::var_os("LEGOPHYS_STICK_R1").is_some();
+            let vth: f64 = std::env::var("LEGOPHYS_STICK_R1_VTH").ok().and_then(|s| s.parse().ok()).unwrap_or(9810. * 0.0005);
+            let (frozen_early, n_loaded): (Vec<bool>, usize) = if r1 {
+                let lmax_pgs = irows.iter().map(|&(ci, bs)| bs[0].dot(&saved_c[ci])).fold(0f64, f64::max);
+                let mut nl = 0;
+                let f = irows.iter().map(|&(ci, bs)| {
+                    let c = &contacts[ci];
+                    let loaded = bs[0].dot(&saved_c[ci]) > 1e-9 * lmax_pgs;
+                    if !loaded {
+                        return false;
+                    }
+                    nl += 1;
+                    if c.bias > 0. {
+                        return true;
+                    }
+                    let sp = |i: usize, r: V| saved_b[i].0 + saved_b[i].1.cross(&r);
+                    let va = if fixed[c.pair[0]] { b[c.pair[0]].speed(c.arms[0]) } else { sp(c.pair[0], c.arms[0]) };
+                    let vd = if fixed[c.pair[1]] { b[c.pair[1]].speed(c.arms[1]) } else { sp(c.pair[1], c.arms[1]) };
+                    (vd - va).norm() > vth
+                }).collect();
+                (f, nl)
+            } else {
+                (vec![false; irows.len()], 0)
+            };
+            let frozen_frac = frozen_early.iter().filter(|x| **x).count() as f64 / n_loaded.max(1) as f64;
+            frac_log.push((r, frozen_frac, island.len()));
+            // perf dynamic-island rule (LEGOPHYS_STICK_DYN_FRAC=x): frozen fraction of loaded rows above x -> no exact
+            // solve and no de Saxce; the island keeps the iterative/PGS result this substep.
+            if let Some(x) = std::env::var("LEGOPHYS_STICK_DYN_FRAC").ok().and_then(|s| s.parse::<f64>().ok()) {
+                if frozen_frac > x {
+                    stg[7] += 0.;
+                    dyn_skipped += 1;
+                    continue;
+                }
+            }
             let st = {
                 // perf fast path (LEGOPHYS_STICK_ACTIVE=1): active-set equality solve, interior point on failure.
                 let fast = if std::env::var_os("LEGOPHYS_STICK_ACTIVE").is_some() {
@@ -817,27 +855,7 @@ fn stick_first(
                 // impact/sliding regime), or a loaded speculative row, keeps its de Saxce offset frozen at the
                 // CCP-slip start value; only the resting rows iterate and set convergence; one start ('a').
                 // Frozen rows still face the sliding-admitting acceptance check below.
-                let r1 = std::env::var_os("LEGOPHYS_STICK_R1").is_some();
-                let vth: f64 = std::env::var("LEGOPHYS_STICK_R1_VTH").ok().and_then(|s| s.parse().ok()).unwrap_or(9810. * 0.0005);
-                let frozen: Vec<bool> = if r1 {
-                    let lmax_pgs = irows.iter().map(|&(ci, bs)| bs[0].dot(&saved_c[ci])).fold(0f64, f64::max);
-                    irows.iter().map(|&(ci, bs)| {
-                        let c = &contacts[ci];
-                        let loaded = bs[0].dot(&saved_c[ci]) > 1e-9 * lmax_pgs;
-                        if !loaded {
-                            return false;
-                        }
-                        if c.bias > 0. {
-                            return true;
-                        }
-                        let sp = |i: usize, r: V| saved_b[i].0 + saved_b[i].1.cross(&r);
-                        let va = if fixed[c.pair[0]] { b[c.pair[0]].speed(c.arms[0]) } else { sp(c.pair[0], c.arms[0]) };
-                        let vd = if fixed[c.pair[1]] { b[c.pair[1]].speed(c.arms[1]) } else { sp(c.pair[1], c.arms[1]) };
-                        (vd - va).norm() > vth
-                    }).collect()
-                } else {
-                    vec![false; irows.len()]
-                };
+                let frozen: Vec<bool> = frozen_early.clone();
                 let any_frozen = frozen.iter().any(|x| *x);
                 if any_frozen {
                     stg[6] += 1.;
@@ -1027,9 +1045,12 @@ fn stick_first(
         STICK_REJECTED.with(|r| *r.borrow_mut() = (0..nb).map(|i| !fixed[i] && bad[root[i]]).collect());
     }
     if stage_on {
-        eprintln!("STICKSTAGE total_ms {:.3} ccp_ms {:.3} exact_ms {:.3} ds_ms {:.3} n_exact {} n_ds {} n_starts {} islands {} accepted {} rejected {} rows {} frozen_islands {} r2_aborts {}",
+        for (r, f, n) in &frac_log {
+            eprintln!("ISLFROZEN frac {:.4} n {} accepted {}", f, n, !bad[*r]);
+        }
+        eprintln!("STICKSTAGE total_ms {:.3} ccp_ms {:.3} exact_ms {:.3} ds_ms {:.3} n_exact {} n_ds {} n_starts {} islands {} accepted {} rejected {} rows {} frozen_islands {} r2_aborts {} dyn_skipped {}",
             stage_t0.elapsed().as_secs_f64() * 1e3, stg[0] * 1e3, stg[1] * 1e3, stg[2] * 1e3, stg[3], stg[4], stg[5],
-            accepted + rejected, accepted, rejected, contacts.len(), stg[6], stg[7]);
+            accepted + rejected, accepted, rejected, contacts.len(), stg[6], stg[7], dyn_skipped);
     }
     let keep_pgs = std::env::var_os("LEGOPHYS_STICK_KEEP_PGS_IMPULSE").is_some();
     for (ci, c) in contacts.iter_mut().enumerate() {

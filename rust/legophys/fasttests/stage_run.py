@@ -31,7 +31,15 @@ else:
                 raise Stop()
     legophys.World.step = step
     try:
-        g.build_pile(np.random.default_rng(11), parts, 30, 6, 2.0, 0.04)
+        r = g.build_pile(np.random.default_rng(11), parts, 30, 6, 2.0, 0.04)
+        # final-pile creep: restore the final snapshot, 500 ticks, max body displacement (mm)
+        if len(sys.argv) > 4 and sys.argv[4] == "creep":
+            w = legophys.World.restore(r["snapshot"])
+            p0 = np.asarray(w.poses())[:, :3]
+            legophys.World.step = orig
+            w.step(500)
+            d = np.linalg.norm(np.asarray(w.poses())[:, :3] - p0, axis=1) * 1e3
+            print("CREEP500 max_mm %.5f p90_mm %.5f worst_body %d passed %s" % (d.max(), np.percentile(d, 90), int(d.argmax()), r.get("passed")), file=sys.stderr, flush=True)
     except Stop:
         pass
 w_ = np.asarray(walls)
