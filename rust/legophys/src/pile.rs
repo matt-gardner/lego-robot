@@ -241,9 +241,40 @@ fn f1_stale(
     }
 }
 
+/// parry 0.17's polyhedral manifold (pfm_pfm, 3D) appends GJK's closest point
+/// with UNKNOWN feature ids after the clipped feature contacts and never checks
+/// it against them; when that point IS a clipped vertex (vertex-face contact)
+/// the manifold carries the same witness twice, a rank-deficient row pair.
+/// Remove the UNKNOWN-feature point when a feature point has bit-identical
+/// local points on both bodies (exact duplicate only; no distance threshold).
+/// The duplicate's warm impulse is added to the kept witness and the deeper
+/// of the two (marginally different) gaps is kept, so the pair's load and
+/// depth are unchanged; only the rank-deficient second row goes.
+pub(crate) fn drop_gjk_duplicates(manifolds: &mut [rapier3d::parry::query::ContactManifold<(), V>]) {
+    use rapier3d::parry::shape::PackedFeatureId;
+    for m in manifolds.iter_mut() {
+        let mut k = 0;
+        while k < m.points.len() {
+            let p = &m.points[k];
+            let twin = (p.fid1 == PackedFeatureId::UNKNOWN && p.fid2 == PackedFeatureId::UNKNOWN)
+                .then(|| m.points.iter().position(|q| q.fid1 != PackedFeatureId::UNKNOWN
+                    && q.local_p1 == p.local_p1 && q.local_p2 == p.local_p2))
+                .flatten();
+            if let Some(j) = twin {
+                let q = m.points.remove(k);
+                let j = if j > k { j - 1 } else { j };
+                m.points[j].data += q.data;
+                m.points[j].dist = m.points[j].dist.min(q.dist);
+            } else {
+                k += 1;
+            }
+        }
+    }
+}
+
 /// Merge witnesses closer than 10 um on both bodies (keep the deeper, sum
 /// the warm start); see the s419 note at the call site.
-fn merge_coincident(points: &mut Vec<rapier3d::parry::query::TrackedContact<V>>) {
+pub(crate) fn merge_coincident(points: &mut Vec<rapier3d::parry::query::TrackedContact<V>>) {
     let mut k = 0;
     while k < points.len() {
         let mut j = k + 1;
@@ -434,6 +465,75 @@ mod reference_dry_friction;
 #[cfg(test)]
 mod checks {
     use super::*;
+    #[test]
+    fn drop_gjk_duplicates_removes_parrys_repeated_vertex_witness() {
+        // push_pile_v4_0001 jaw (link 4 ConvexPolyhedron leaf 6) vs 3010
+        // Cuboid leaf 2 at t 11.2640, exactly as parry 0.17 pfm_pfm returned
+        // it (LEGOPHYS_DIAG_ARM_STAGE, before any legophys stage): four
+        // clipped feature witnesses plus GJK's closest point appended with
+        // UNKNOWN features, bit-identical to the first. (A cold re-query of
+        // the captured leaf pose does not reproduce the bit-exact repeat,
+        // which needs parry's warm GJK seed and the full-precision pose, so
+        // the manifold itself is the fixture.)
+        use rapier3d::na::Point3;
+        use rapier3d::parry::query::{ContactManifold, TrackedContact};
+        use rapier3d::parry::shape::PackedFeatureId;
+        let fid = |v: u32| PackedFeatureId(v);
+        let mut m = ContactManifold::<(), V>::with_data(6, 2, ());
+        let q2 = Point3::new(0.5f32, -0.8, 1.6);
+        for (d, p, f1, f2, w) in [
+            (-2.0851898e-4f32, [-3.7428546f32, 3.3331518, 37.99939], fid(2147484575), fid(2147483890), 1.0),
+            (1.6291544e-3, [-3.7268014, 3.3994567, 38.002167], fid(2147484955), fid(2147483890), 0.5),
+            (0.6092394, [-3.613675, 2.8552303, 39.443085], fid(2147484575), fid(2147483899), 0.0),
+            (0.6175335, [-3.541206, 3.1545515, 39.455612], fid(2147484955), fid(2147483899), 0.0),
+            (-2.0863028e-4, [-3.7428546, 3.3331518, 37.99939], PackedFeatureId::UNKNOWN, PackedFeatureId::UNKNOWN, 2.0),
+        ] {
+            let mut t = TrackedContact::new(Point3::from(p), if f1 == PackedFeatureId::UNKNOWN || p[2] < 38.0 { q2 } else { Point3::new(p[0], p[1], 0.) }, f1, f2, d);
+            t.data = V::new(0., 0., w);
+            m.points.push(t);
+        }
+        let mut ms = vec![m];
+        drop_gjk_duplicates(&mut ms);
+        let pts = &ms[0].points;
+        assert_eq!(pts.len(), 4, "exactly the GJK copy is removed");
+        assert!(pts.iter().all(|p| p.fid1 != PackedFeatureId::UNKNOWN), "only feature witnesses remain");
+        assert!((pts.iter().map(|p| p.data.z).sum::<f64>() - 3.5).abs() < 1e-12, "warm load conserved");
+        let kept = pts.iter().find(|p| p.local_p1 == Point3::new(-3.7428546, 3.3331518, 37.99939)).unwrap();
+        assert!((kept.dist - -2.0863028e-4).abs() < 1e-12, "deeper gap kept");
+        // a lone UNKNOWN point (no feature twin) is kept
+        let mut lone = ContactManifold::<(), V>::with_data(0, 0, ());
+        lone.points.push(TrackedContact::new(Point3::origin(), Point3::origin(), PackedFeatureId::UNKNOWN, PackedFeatureId::UNKNOWN, -1e-3));
+        let mut ls = vec![lone];
+        drop_gjk_duplicates(&mut ls);
+        assert_eq!(ls[0].points.len(), 1);
+    }
+    #[test]
+    fn merge_coincident_collapses_bit_identical_arm_witnesses() {
+        // push_pile_v4_0001: the jaw (link 4) vs 3010 manifold carried two
+        // bit-identical witnesses at -0.2085 um; the arm path now merges
+        // them (arm/coupled.rs) as the pile path does. Keep the deeper one,
+        // sum the warm start, leave distinct witnesses alone.
+        use rapier3d::na::Point3;
+        use rapier3d::parry::{query::TrackedContact, shape::PackedFeatureId};
+        let mk = |p: [f32; 3], q: [f32; 3], d: f32, w: f64| {
+            let mut t = TrackedContact::new(Point3::from(p), Point3::from(q), PackedFeatureId::UNKNOWN, PackedFeatureId::UNKNOWN, d);
+            t.data = V::new(0., 0., w);
+            t
+        };
+        let a = [-3.7428546f32, 3.3331518, 37.99939];
+        let b = [-0.8, 0.8, 1.2f32];
+        let mut pts = vec![
+            mk(a, b, -2.0851898e-4, 1.0),
+            mk([-3.7268014, 3.3994567, 38.002167], [-0.7, 0.9, 1.2], 1.6291544e-3, 0.5),
+            mk([-3.613675, 2.8552303, 39.443085], [0.6, 0.1, 1.2], 0.6092394, 0.0),
+            mk(a, b, -2.0863028e-4, 2.0),
+        ];
+        merge_coincident(&mut pts);
+        assert_eq!(pts.len(), 3, "bit-identical pair must merge, distinct witnesses stay");
+        let m = pts.iter().find(|p| (p.local_p1 - Point3::from(a)).norm() < 1e-6).unwrap();
+        assert!((m.dist - -2.0863028e-4).abs() < 1e-12, "keeps the deeper witness");
+        assert!((m.data.z - 3.0).abs() < 1e-12, "sums the warm start");
+    }
     #[test]
     fn cc1_missed_only_when_post_band_reaches_a_new_neighbour() {
         use rapier3d::parry::bounding_volume::Aabb;
@@ -869,6 +969,105 @@ mod checks {
             advance_scene(&geometry, &mut poses, &mut bodies, &mut cache, 0.002, gravity, None);
         }
         (poses[1].translation.x, bodies[1].velocity.norm(), bodies[1].spin.norm())
+    }
+
+    #[test]
+    fn impulse_ledger_records_rolling_resistance_couples() {
+        // s1334: rolling resistance changes spin inside the solve (rolling.rs
+        // sweep_with) but had no ledger row, so a ledger that reported itself
+        // complete missed -143 nJ of KE on a rocking 3024ptc1. With the
+        // pile_rolling_resistance rows the recorded moments about the COM
+        // reproduce the body's angular-impulse change exactly.
+        let (r, h, mu) = (7.6f32, 16.4f32, 0.01);
+        let shape = SharedShape::compound(vec![(Isometry3::identity(), SharedShape::cylinder(h, r))]);
+        let annuli = crate::collision::Annuli::new();
+        let table = SharedShape::cuboid(2000., 2000., 10.);
+        let mass = shape.mass_properties(1.);
+        let inertia = (mass.reconstruct_inverse_inertia_matrix() * mass.mass()).cast::<f64>();
+        let parts = vec![Part { shape: shape.clone(), annuli: annuli.clone(), center: mass.local_com.cast(),
+            inverse_inertia: inertia, friction: 1., rolling_resistance: mu, narrow_geometry: Default::default() }];
+        let mut poses = vec![Isometry3::translation(0., 0., -10.), Isometry3::translation(0., 0., r as f64 - 0.001)];
+        let mut bodies: Vec<_> = [0., 1.]
+            .map(|inverse_mass| Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass, inverse_inertia: M::zeros() })
+            .into();
+        bodies[1].velocity = V::x() * 66.5;
+        bodies[1].spin = V::y() * (66.5 / r as f64);
+        let mut cache = BTreeMap::new();
+        let gravity = V::new(0., 0., -9810.);
+        let geometry = Geometry { table: &table, shape: &shape, annuli: &annuli, center: mass.local_com.cast(), inertia,
+            parts: &parts, static_friction: &[], table_annuli: &crate::collision::SOLID, static_parts: None };
+        for _ in 0..50 {
+            advance_scene(&geometry, &mut poses, &mut bodies, &mut cache, 0.002, gravity, None);
+        }
+        let mut observer = crate::impulse_ledger::Observer::default();
+        observer.configure(true);
+        let spin0 = bodies[1].spin;
+        let capture = crate::impulse_ledger::Capture::begin(&observer, 50, 0.002, 1, false);
+        advance_scene(&geometry, &mut poses, &mut bodies, &mut cache, 0.002, gravity, None);
+        let ledger = capture.finish();
+        let rolling: Vec<_> = ledger.pairs.iter().filter(|p| p.producer == "pile_rolling_resistance").collect();
+        assert!(!rolling.is_empty(), "rolling resistance must be recorded");
+        assert!(rolling.iter().all(|p| p.impulse_on_b_world_ns == [0.; 3]), "a pure couple carries no linear impulse");
+        // Angular closure about the COM: dL = sum of recorded moments on body 1.
+        let unit = crate::arm::coupled::BRICK_KG * 1e-6;
+        let moments = |filter: &dyn Fn(&&crate::impulse_ledger::PairImpulse) -> bool| -> V {
+            ledger.pairs.iter().filter(filter).map(|p| {
+                if p.b.body_id == Some(1) { V::from(p.moment_on_b_about_reference_world_nms) }
+                else { V::from(p.moment_on_a_about_reference_world_nms) }
+            }).fold(V::zeros(), |a, m| a + m)
+        };
+        let all = moments(&|p| p.a.body_id == Some(1) || p.b.body_id == Some(1));
+        let no_roll = moments(&|p| (p.a.body_id == Some(1) || p.b.body_id == Some(1)) && p.producer != "pile_rolling_resistance");
+        let d_spin = bodies[1].spin - spin0;
+        let predicted = bodies[1].inverse_inertia * (all / unit);
+        let without = bodies[1].inverse_inertia * (no_roll / unit);
+        println!("dspin {d_spin:?} recorded {predicted:?} without rolling rows {without:?}");
+        assert!((predicted - d_spin).norm() <= 1e-9 * d_spin.norm().max(1e-12) + 1e-12, "recorded moments close dspin");
+        assert!((without - d_spin).norm() > 1e3 * (predicted - d_spin).norm(), "the rolling rows are what closes it");
+    }
+
+    #[test]
+    fn impulse_ledger_integration_steps_close_the_com_displacement() {
+        // With substeps (catalog piles, no robot) the COM moves by the sum of the
+        // substep velocities * h, not v_after * dt: the ledger's integration step plus
+        // its pose corrections must reproduce the COM displacement exactly.
+        let (r, h) = (7.6f32, 16.4f32);
+        let shape = SharedShape::compound(vec![(Isometry3::identity(), SharedShape::cylinder(h, r))]);
+        let annuli = crate::collision::Annuli::new();
+        let table = SharedShape::cuboid(2000., 2000., 10.);
+        let mass = shape.mass_properties(1.);
+        let inertia = (mass.reconstruct_inverse_inertia_matrix() * mass.mass()).cast::<f64>();
+        let parts = vec![Part { shape: shape.clone(), annuli: annuli.clone(), center: mass.local_com.cast(),
+            inverse_inertia: inertia, friction: 1., rolling_resistance: 0.01, narrow_geometry: Default::default() }];
+        // Dropped from 1 mm so the tick contains the landing impulse.
+        let mut poses = vec![Isometry3::translation(0., 0., -10.), Isometry3::translation(0., 0., r as f64 + 0.05)];
+        let mut bodies: Vec<_> = [0., 1.]
+            .map(|inverse_mass| Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass, inverse_inertia: M::zeros() })
+            .into();
+        bodies[1].velocity = V::new(30., 0., -100.);
+        let mut cache = BTreeMap::new();
+        let gravity = V::new(0., 0., -9810.);
+        let geometry = Geometry { table: &table, shape: &shape, annuli: &annuli, center: mass.local_com.cast(), inertia,
+            parts: &parts, static_friction: &[], table_annuli: &crate::collision::SOLID, static_parts: None };
+        let mut observer = crate::impulse_ledger::Observer::default();
+        observer.configure(true);
+        let mut max_vafter_error: f64 = 0.;
+        let mut substepped = false;
+        for tick in 0..40u64 {
+            let c0 = poses[1] * geometry.center(1);
+            let capture = crate::impulse_ledger::Capture::begin(&observer, tick, 0.002, 1, false);
+            advance_scene(&geometry, &mut poses, &mut bodies, &mut cache, 0.002, gravity, None);
+            let ledger = capture.finish();
+            let c1 = poses[1] * geometry.center(1);
+            let step = ledger.integration_steps.iter().find(|s| s.body_id == 1).expect("integration step recorded");
+            substepped |= step.substeps > 1;
+            let corr: V = ledger.pose_corrections.iter().filter(|p| p.endpoint.body_id == Some(1))
+                .map(|p| V::from(p.com_translation_world_m) * 1000.).fold(V::zeros(), |a, b| a + b);
+            let recorded = V::from(step.com_displacement_world_m) * 1000. + corr;
+            assert!((recorded - (c1 - c0)).norm() < 1e-9, "tick {tick}: recorded {recorded:?} vs moved {:?}", c1 - c0);
+            max_vafter_error = max_vafter_error.max(((c1 - c0) - corr - bodies[1].velocity * 0.002).norm());
+        }
+        println!("substepped {substepped}; max |COM step - corrections - v_after dt| = {max_vafter_error:.3e} mm");
     }
 
     #[test]
@@ -1488,6 +1687,33 @@ fn squeeze_free_warm_start(rows: &mut [Contact], prev: &[V], a: &Body, b: &Body,
         return false;
     }
     let mut common = with.min(against);
+    let mut minnormed = false;
+    // Compiled default since 0.6.15; off-switch LEGOPHYS_NO_SQUEEZE_MINNORM.
+    if !crate::env_flag!("LEGOPHYS_NO_SQUEEZE_MINNORM") {
+        // Trigger: only a pair with a last load > 100x the lighter body's static
+        // weight per step is min-normed. This threshold separates a pathological
+        // (self-cancelling, compounding) squeeze from ordinary statically
+        // indeterminate support, whose normal-load split is not unique and is
+        // carried by the warm start together with the friction it supports.
+        // Evidence: applying min-norm to every warm start
+        // (LEGOPHYS_SQUEEZE_MINNORM_ALWAYS=1) regressed 9 --slow scenes on the
+        // 0.6.15 base (press_5N 0.004->0.103, s203_wedge 1e-10->4.16, s14_b20,
+        // s430, s426, s401 kick ensemble, c80_s678, clip4_wall_cell, arm
+        // identity): resting stacks creep when their support is redistributed.
+        let light = a.inverse_mass.max(b.inverse_mass);
+        let excessive = crate::env_flag!("LEGOPHYS_SQUEEZE_MINNORM_ALWAYS")
+            || (light > 0. && (0..rows.len()).any(|i| load_of(i) > 100. * weight_per_kg / light));
+        if excessive && squeeze_minnorm(rows) {
+            // The min-norm sees only the rows' warm impulses (speculative rows
+            // are 0), so the opposing side carried by speculative rows (s65
+            // cavity guard, pair_prev loads) is still bounded below.
+            // LEGOPHYS_SQUEEZE_MINNORM_EARLY_RETURN restores the skip.
+            if crate::env_flag!("LEGOPHYS_SQUEEZE_MINNORM_EARLY_RETURN") {
+                return true;
+            }
+            minnormed = true;
+        }
+    }
     // Keep a bounded squeeze: a press fit (stud between tube walls) holds by
     // friction from exactly this common mode, so only the excess over 100x
     // the lighter body's static weight per step is removed (the s110 squeeze
@@ -1497,7 +1723,7 @@ fn squeeze_free_warm_start(rows: &mut [Contact], prev: &[V], a: &Body, b: &Body,
         common -= (100. * weight_per_kg / light).min(common);
     }
     if common <= 0. {
-        return false;
+        return minnormed;
     }
     let (keep_with, keep_against) = ((with - common) / with, (against - common) / against);
     for c in rows.iter_mut() {
@@ -1511,6 +1737,62 @@ fn squeeze_free_warm_start(rows: &mut [Contact], prev: &[V], a: &Body, b: &Body,
     true
 }
 
+/// LEGOPHYS_SQUEEZE_MINNORM: replace the pair's warm normal loads lambda by the
+/// minimum-norm non-negative loads lambda' with the same net wrench on body B
+/// (G lambda' = G lambda, G columns = [n_i; r_i x n_i]): the self-cancelling
+/// (internal) part is removed along every axis, the true support kept. Solved
+/// in the 6-D dual: lambda' = max(0, G^T y), Newton on G max(0, G^T y) = w.
+/// Each row's warm impulse (normal + tangential) is scaled by lambda'_i/lambda_i.
+fn squeeze_minnorm(rows: &mut [Contact]) -> bool {
+    use rapier3d::na::{DMatrix, DVector};
+    let m = rows.len();
+    // Wrench columns: force n, torque on B (r_b x n) and torque on A (r_a x n;
+    // constant-zero rows are harmless for a static A).
+    let dimw = 9;
+    let col = |c: &Contact| {
+        let (tb, ta) = (c.arms[1].cross(&c.normal), c.arms[0].cross(&c.normal));
+        DVector::from_vec(vec![c.normal.x, c.normal.y, c.normal.z, tb.x, tb.y, tb.z, ta.x, ta.y, ta.z])
+    };
+    let lam: Vec<f64> = rows.iter().map(|c| c.normal.dot(&c.impulse).max(0.)).collect();
+    let g: Vec<DVector<f64>> = rows.iter().map(col).collect();
+    let mut w = DVector::zeros(dimw);
+    for i in 0..m {
+        w += &g[i] * lam[i];
+    }
+    if w.norm() == 0. {
+        return false;
+    }
+    let scale = g.iter().map(|x| x.norm()).fold(0f64, f64::max).max(1e-300);
+    let mut y = DVector::zeros(dimw);
+    let mut ok = false;
+    for _ in 0..60 {
+        let mut f = -&w;
+        let mut h = DMatrix::zeros(dimw, dimw);
+        for i in 0..m {
+            let s = g[i].dot(&y);
+            if s > 0. {
+                f += &g[i] * s;
+                h += &g[i] * g[i].transpose();
+            }
+        }
+        if f.norm() <= 1e-9 * w.norm() {
+            ok = true;
+            break;
+        }
+        let reg = 1e-12 * scale * scale + if h.norm() == 0. { 1. } else { 0. };
+        let Some(dy) = (h + DMatrix::identity(dimw, dimw) * reg).lu().solve(&(-f)) else { break };
+        y += dy;
+    }
+    if !ok || !y.iter().all(|x| x.is_finite()) {
+        return false;
+    }
+    for i in 0..m {
+        let new = g[i].dot(&y).max(0.);
+        rows[i].impulse = if lam[i] > 0. { rows[i].impulse * (new / lam[i]).min(1.) } else { rows[i].impulse };
+    }
+    true
+}
+
 #[cfg(test)]
 mod squeeze_tests {
     use super::*;
@@ -1519,6 +1801,25 @@ mod squeeze_tests {
     }
     fn body(inverse_mass: f64) -> Body {
         Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass, inverse_inertia: M::zeros() }
+    }
+    #[test]
+    fn squeeze_minnorm_removes_multiaxial_common_mode_keeps_net_wrench() {
+        // s14_b27-style: a body squeezed along z (huge, balanced) and along x
+        // (smaller, balanced) with a small net upward support. The single-axis
+        // common-mode removal only treats the max-load axis; min-norm must
+        // remove the balanced part on BOTH axes and keep the net force.
+        let mut rows = vec![
+            row(V::z(), 1e6 + 10.),
+            row(-V::z(), 1e6),
+            row(V::x(), 3e5),
+            row(-V::x(), 3e5),
+        ];
+        let net0: V = rows.iter().map(|c| c.impulse).sum();
+        assert!(squeeze_minnorm(&mut rows));
+        let net1: V = rows.iter().map(|c| c.impulse).sum();
+        let total: f64 = rows.iter().map(|c| c.normal.dot(&c.impulse)).sum();
+        assert!((net1 - net0).norm() < 1e-6 * 1e6, "net changed {net0:?} -> {net1:?}");
+        assert!(total < 20., "balanced loads not removed: total {total}");
     }
     #[test]
     fn rigid_warm_squeeze_releases_without_ejection_and_stays_bounded() {
@@ -1781,6 +2082,9 @@ fn advance_scene(
     // Substep motion (displacement, rotation) replacing the final explicit
     // integration when LEGOPHYS_SUBSTEPS > 1 (catalog piles, no robot).
     let mut substep_motion: Option<(Vec<V>, Vec<UnitQuaternion<f64>>)> = None;
+    // Impulse ledger: rolling-resistance angular impulses of this tick (summed
+    // over substeps), recorded as pure couples at writeback.
+    let mut rolling_ledger: Vec<([usize; 2], V, V)> = Vec::new();
     let mut corrections = vec![V::zeros(); poses.len()];
     let mut spin_witnesses: Vec<(usize, usize)> = Vec::new();
     let mut d1_pairs: Vec<(usize, usize)> = Vec::new();
@@ -2626,6 +2930,17 @@ fn advance_scene(
                         crate::rolling::debug_rows(&rolling, db);
                     }
                     crate::rolling::end();
+                    if crate::impulse_ledger::active() {
+                        // Every substep solves a clone of rolling_base: same rows, same order.
+                        let couples = crate::rolling::ledger_couples(&rolling);
+                        if rolling_ledger.is_empty() {
+                            rolling_ledger = couples;
+                        } else {
+                            for (acc, c) in rolling_ledger.iter_mut().zip(couples) {
+                                acc.2 += c.2;
+                            }
+                        }
+                    }
                 }
                 for (t, c) in total.iter_mut().zip(&contacts) {
                     *t += c.impulse;
@@ -2687,10 +3002,26 @@ fn advance_scene(
             crate::rolling::begin(&contacts, bodies);
             solve_with(bodies, &mut contacts, limit, 1e-6, true, |b, c| crate::rolling::sweep(&mut rolling, b, c));
             crate::rolling::end();
+            if crate::impulse_ledger::active() {
+                rolling_ledger = crate::rolling::ledger_couples(&rolling);
+            }
         }
         }
     }
     let _writeback_span = np_::Span::new(np_::WRITEBACK);
+    if crate::impulse_ledger::active() {
+        // Rolling resistance acts on spin only (rolling.rs sweep_with): a pure couple,
+        // +impulse on pair[1], -impulse on pair[0]. Without these rows the ledger
+        // missed a dissipative angular impulse (s1334 3024ptc1: -143 nJ of KE).
+        for &([a, b], normal, couple) in rolling_ledger.iter().filter(|r| r.2 != V::zeros()) {
+            let point = poses[b] * geometry.center(b);
+            let arms = [point - poses[a] * geometry.center(a), V::zeros()];
+            crate::impulse_ledger::pair("pile_rolling_resistance", "solver_final",
+                crate::impulse_ledger::Endpoint::body(a, None, shape_at(a).as_compound().is_some()),
+                crate::impulse_ledger::Endpoint::body(b, None, shape_at(b).as_compound().is_some()),
+                point.coords, arms, normal, 0., false, V::zeros(), couple);
+        }
+    }
     for (c, (key, mi, pi)) in contacts.iter().zip(slots) {
         if crate::impulse_ledger::active() {
             let pair = &cache[&key];
@@ -2722,6 +3053,9 @@ fn advance_scene(
             Some((disp, rot)) => (disp[i], rot[i]),
             None => (bodies[i].velocity * dt, UnitQuaternion::from_scaled_axis(bodies[i].spin * dt)),
         };
+        if crate::impulse_ledger::active() {
+            crate::impulse_ledger::integration(i, if substep_motion.is_some() { substep_count() } else { 1 }, step, spin.scaled_axis());
+        }
         let com = poses[i] * center + step + corrections[i];
         poses[i].rotation = spin * poses[i].rotation;
         if turns[i] != V::zeros() {

@@ -155,7 +155,60 @@ pub(crate) fn solid_contact(first:&SharedShape,first_clips:&[ClipPlane],second:&
     let b=if second_clips.is_empty(){None}else{second.as_cylinder().and_then(|c|SolidClip::new(c,second_clips))};
     let asupport=a.as_ref().map(|s|s as &dyn SupportMap).or_else(||if first_clips.is_empty(){first.as_support_map()}else{None});
     let bsupport=b.as_ref().map(|s|s as &dyn SupportMap).or_else(||if second_clips.is_empty(){second.as_support_map()}else{None});
-    match (asupport,bsupport) {(Some(a),Some(b))=>contact_support_map_support_map(pose,a,b,prediction).into_iter().collect(),_=>Vec::new()}
+    let single:Vec<Contact>=match (asupport,bsupport) {(Some(a),Some(b))=>contact_support_map_support_map(pose,a,b,prediction).into_iter().collect(),_=>Vec::new()};
+    // Flat face of a clipped cylinder on a polygonal face (s1092: 24246p09's half-height
+    // cylinder cap 0.24 mm deep in a 3069bpx0 box): the support of a flat face is a tie,
+    // so the single GJK witness jumped between opposite rim corners (8 mm) every tick and
+    // pumped energy. Replace it with the exact face patch. Off: LEGOPHYS_CLIPPED_NO_FACE_PATCH.
+    if single.len()==1 && !crate::env_flag!("LEGOPHYS_CLIPPED_NO_FACE_PATCH") {
+        if let (Some(s),None)=(a.as_ref(),b.as_ref()) {
+            if let Some(p)=face_patch(&s.0,second,pose,&single[0],prediction) {return p;}
+        } else if let (None,Some(s))=(a.as_ref(),b.as_ref()) {
+            let inv=pose.inverse();
+            let flipped=Contact::new(single[0].point2,single[0].point1,single[0].normal2,single[0].normal1,single[0].dist);
+            if let Some(p)=face_patch(&s.0,first,&inv,&flipped,prediction) {
+                return p.into_iter().map(|c|Contact::new(c.point2,c.point1,c.normal2,c.normal1,c.dist)).collect();
+            }
+        }
+    }
+    single
+}
+
+/// Exact contact patch of a flat face of the clipped cylinder `s` (frame 1) against a cuboid or
+/// convex hull `other` (frame 2; `pose` maps 2 -> 1), used when the GJK normal is face-on to that
+/// flat face (within END_ON, the ring alignment). The depth along the face normal is linear on
+/// every partner edge, so the patch's extremes are: partner vertices whose projection lies on the
+/// face region, partner edge points where the projection crosses the region boundary (rim,
+/// clip lines) or the prediction band, and the face's own vertices/rim points with the partner
+/// surface along the normal. Output: the deepest point plus up to 3 spread points (as `ring`).
+/// s1092: 3069bpx0's box EDGE lies across the cap; GJK alternated between the two rim ends.
+fn face_patch(s:&ConvexCylinder,other:&SharedShape,pose:&Isometry3<f32>,c:&Contact,prediction:f32)->Option<Vec<Contact>> {
+    let n1=c.normal1.cast::<f64>();
+    let face=s.planes.iter().filter(|p|n(p).dot(&n1)>=END_ON as f64).max_by(|a,b|n(a).dot(&n1).total_cmp(&n(b).dot(&n1)))?.clone();
+    let f=n(&face);
+    let tol=1e-7*(1.+s.r);
+    let inside_cap=|p:&D|p.x*p.x+p.z*p.z<=(s.r+tol)*(s.r+tol) && s.planes.iter().all(|pl|n(pl).dot(p)<=pl.offset_mm+tol);
+    let crossings=|p0:&D,dp:&D|{
+        let mut ts=Vec::new();
+        let (aa,bb,cc)=(dp.x*dp.x+dp.z*dp.z,2.*(p0.x*dp.x+p0.z*dp.z),p0.x*p0.x+p0.z*p0.z-s.r*s.r);
+        let disc=bb*bb-4.*aa*cc;
+        if aa>0. && disc>=0. {ts.push((-bb-disc.sqrt())/(2.*aa));ts.push((-bb+disc.sqrt())/(2.*aa));}
+        for pl in &s.planes {let den=n(pl).dot(dp);if den.abs()>1e-12 {ts.push((pl.offset_mm-n(pl).dot(p0))/den);}}
+        ts
+    };
+    // The solid's vertices on this face and rim points.
+    let on_face=|p:&D|(f.dot(p)-face.offset_mm).abs()<=1e-9*(1.+face.offset_mm.abs()+p.norm());
+    let mut caps:Vec<D>=s.points.iter().copied().filter(|p|on_face(p)).collect();
+    if f.y.abs()>1e-12 {
+        for k in 0..64 {let th=k as f64*std::f64::consts::TAU/64.;let (x,z)=(s.r*th.cos(),s.r*th.sin());caps.push(D::new(x,(face.offset_mm-f.x*x-f.z*z)/f.y,z));}
+    }
+    let region=crate::flat_patch::Region{f,off:face.offset_mm,points:caps,inside:&inside_cap,crossings:&crossings};
+    let pts=crate::flat_patch::patch(&region,other.as_ref(),pose,prediction)?;
+    let inv=pose.inverse();
+    let n2=inv.rotation*(-f).cast::<f32>();
+    Some(pts.into_iter().map(|(gap,p,x)|{
+        Contact::new(Point3::from(p.cast::<f32>()),inv*Point3::from(x.cast::<f32>()),rapier3d::na::Unit::new_normalize(f.cast::<f32>()),rapier3d::na::Unit::new_normalize(n2),gap as f32)
+    }).collect())
 }
 
 fn angles(t:&Tube,clips:&[ClipPlane],center:Vector3<f32>)->Vec<f32> {
@@ -235,6 +288,35 @@ pub(crate) fn contact(t:&Tube,clips:&[ClipPlane],pose:&Isometry3<f32>,other:&dyn
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn clipped_solid_cap_under_a_box_edge_gets_a_stable_line_patch() {
+        // s1092: 24246p09's half-disc cylinder (r 4, half length 0.8, clipped z >= 0) with a
+        // 3069bpx0 box edge lying across its cap 0.2 mm deep. One GJK witness jumped between
+        // the two rim ends (8 mm) every tick; the patch must hold both ends at the true depth
+        // and not change under a tiny rotation.
+        let cyl=SharedShape::cylinder(0.8,4.);
+        let clips=[plane(-D::z(),0.)];
+        let bx=SharedShape::cuboid(10.,1.,1.);
+        let at=|tilt:f32|{
+            // box rotated 45 deg about x so an edge (along x) points down onto the cap y=0.8
+            let r=rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::x()*(std::f32::consts::FRAC_PI_4+tilt));
+            let edge=1.0f32*std::f32::consts::SQRT_2;
+            Isometry3::from_parts(rapier3d::na::Translation3::new(0.,0.8+edge-0.2,1.5),r)
+        };
+        for tilt in [0f32,1e-4,-1e-4] {
+            let rows=solid_contact(&cyl,&clips,&bx,&[],&at(tilt),0.02);
+            assert!(rows.len()>=2,"tilt {tilt}: {} rows",rows.len());
+            let xs:Vec<f32>=rows.iter().map(|c|c.point1.x).collect();
+            let span=xs.iter().cloned().fold(f32::MIN,f32::max)-xs.iter().cloned().fold(f32::MAX,f32::min);
+            // chord of the half disc at z = 1.5: 2 sqrt(16 - 2.25)
+            assert!((span-2.*(16f32-2.25).sqrt()).abs()<1e-3,"tilt {tilt}: span {span}");
+            // the two chord ends are at the full depth; any interior strip row is no deeper
+            let lo=rows.iter().min_by(|a,b|a.point1.x.total_cmp(&b.point1.x)).unwrap();
+            let hi=rows.iter().max_by(|a,b|a.point1.x.total_cmp(&b.point1.x)).unwrap();
+            for c in [lo,hi] {assert!((c.dist+0.2).abs()<2e-3,"tilt {tilt}: end depth {}",c.dist);}
+            for c in &rows {assert!(c.dist>=-0.2-2e-3,"tilt {tilt}: depth {}",c.dist);}
+        }
+    }
     #[test]
     fn pure_clipped_flat_end_face_gets_a_face_manifold() {
         // #282 clip4 wall cell (annulus r 6.5 / bore 1.6, half length 0.8,

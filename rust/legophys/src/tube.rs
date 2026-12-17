@@ -197,9 +197,13 @@ fn tube(shape: &SharedShape, annuli: &crate::collision::Annuli, index: u32) -> O
     })
 }
 
+thread_local! { static PRODUCER: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") }; }
+fn set_prod(s: &'static str) { PRODUCER.with(|p| p.set(s)); }
+
 fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[crate::collision::ClipPlane],
     other_clips:&[crate::collision::ClipPlane],pose:&Isometry3<f32>,margin:f32)->Vec<Contact> {
     if !clips.is_empty() || !other_clips.is_empty() {
+        set_prod("clipped");
         if other_tube.is_none() && !other_clips.is_empty() {
             let Some(solid)=other.as_cylinder().and_then(|c|clipped::SolidClip::new(c,other_clips)) else {return Vec::new();};
             return clipped::contact(t,clips,pose,&solid,None,margin);
@@ -207,13 +211,73 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
         return other.as_support_map().map_or_else(Vec::new,|support|
             clipped::contact(t,clips,pose,support,other_tube.map(|b|(b,other_clips)),margin));
     }
+    set_prod(if other_tube.is_some() {"annular"} else if other.as_cuboid().is_some() {"ring"}
+        else if other.as_convex_polyhedron().is_some() {"ring_hull"} else if other.as_cylinder().is_some() {"lines"} else {"none"});
     let mut contacts=if let Some(b)=other_tube {t.annular(pose,b,margin)}
         else if let Some(c)=other.as_cuboid() {t.ring(pose,c.half_extents,margin)}
         else if let Some(h)=other.as_convex_polyhedron().filter(|_|!crate::env_flag!("LEGOPHYS_NO_RING_HULL")) {t.ring_hull(pose,h,margin)}
         else if let Some(c)=other.as_cylinder() {t.lines(pose,*c,margin)} else {Vec::new()};
     if contacts.is_empty() && other_tube.is_none() {
+        set_prod(if other.as_convex_polyhedron().is_some() {"tilted_line/hull"} else if other.as_cuboid().is_some() {"tilted_line/box"} else {"tilted_line/other"});
         // Never reinterpret the empty bore as the outer-cylinder material.
-        if let Some(support)=other.as_support_map() {
+        if other.as_support_map().is_some() {
+            contacts.extend(tilted_memo(t,other,pose,margin));
+        }
+    }
+    contacts
+}
+
+/// Exact memo of `tilted_block`: a pure function of the tube, the other
+/// shape (held alive by the entry, so its address cannot be reused), the
+/// pose, the margin and the cold-query flag. Every switch the block or its
+/// callees read (e.g. LEGOPHYS_TUBE_TILTED_EARLY_STOP, NO_RING_EDGE,
+/// NO_ANNULUS_EXIT, NO_ANNULUS_EXIT_HULL) is an
+/// env_flag! fixed per process outside unit tests, so it cannot change
+/// between a store and a hit. The only side effects are the write-only
+/// EPA_PANICS/EPA_INCONSISTENT counters and the PRODUCER diagnostic label;
+/// the label is stored with the entry and restored on a hit. Resting bodies
+/// repeat bitwise-identical queries every tick (rest88: 43% of tilted
+/// calls). The cache policy only decides when to recompute, never what is
+/// returned. LEGOPHYS_NO_TILTED_MEMO=1 disables it. Off in unit tests
+/// (switches are read live there) unless a test forces it via MEMO_FORCE.
+fn tilted_memo(t:&Tube,other:&SharedShape,pose:&Isometry3<f32>,margin:f32)->Vec<Contact> {
+    if (cfg!(test) && !MEMO_FORCE.with(|f|f.get())) || crate::env_flag!("LEGOPHYS_NO_TILTED_MEMO") {
+        return tilted_block(t,other,pose,margin);
+    }
+    type Key=([u32;10],u64,usize,bool);
+    type Entry=(SharedShape,Vec<Contact>,&'static str);
+    thread_local! {
+        static MEMO: std::cell::RefCell<std::collections::HashMap<Key,Entry>> = Default::default();
+    }
+    let v=pose.translation.vector;let q=pose.rotation.coords;
+    let bits=[v.x,v.y,v.z,q.x,q.y,q.z,q.w,margin,t.outer.radius,t.outer.half_height].map(f32::to_bits);
+    let key:Key=(bits,t.bore.to_bits(),std::sync::Arc::as_ptr(&other.0) as *const u8 as usize,COLD_QUERY.with(|f|f.get()));
+    if let Some((hit,prod))=MEMO.with(|m|m.borrow().get(&key).map(|(_,c,p)|(c.clone(),*p))) {
+        set_prod(prod);
+        MEMO_HITS.with(|h|h.set(h.get()+1));
+        return hit;
+    }
+    let out=tilted_block(t,other,pose,margin);
+    let prod=PRODUCER.with(|p|p.get());
+    MEMO.with(|m|{
+        let mut m=m.borrow_mut();
+        // Bounded: a full table is dropped (moving piles rarely repeat).
+        if m.len()>=8192 { m.clear(); }
+        m.insert(key,(other.clone(),out.clone(),prod));
+    });
+    out
+}
+thread_local! {
+    /// Unit tests only: run tilted_memo's cache under cfg(test).
+    static MEMO_FORCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static MEMO_HITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn tilted_block(t:&Tube,other:&SharedShape,pose:&Isometry3<f32>,margin:f32)->Vec<Contact> {
+    let mut contacts=Vec::new();
+    {
+        {
+            let support=other.as_support_map().unwrap();
             contacts.extend(t.tilted_line(pose,support,margin));
             if contacts.len()==1 && contacts[0].normal1.y.abs()>0.5 && contacts[0].normal1.y.abs()<0.999
                 // Shallow contacts only: extra end witnesses on a deep
@@ -232,6 +296,42 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
                 if let Some(c)=other.as_cuboid() {
                     let extra=t.ring_edge(pose,c.half_extents,margin,&contacts[0]);
                     contacts.extend(extra);
+                }
+            }
+            // (a) Side line against a box that cuts INTO the annulus wall: the
+            // probe-slice witnesses measure the slice's own escape, and the side
+            // whose face the slice reaches first need not be the side of least
+            // material (depth-fuzz r3/1353, r4/1652: rows 0.04-0.46 mm pushing
+            // the box 5.7-6.1 mm the long way; cheapest exit 2.36 / 1.97 mm).
+            // Re-derive normal and depth from the exact annulus exit distance over
+            // the candidate directions +-side, +-axis. Off: LEGOPHYS_NO_ANNULUS_EXIT.
+            if let Some(c)=other.as_cuboid().filter(|_|!crate::env_flag!("LEGOPHYS_NO_ANNULUS_EXIT")) {
+                if !contacts.is_empty() && contacts.iter().all(|c|c.normal1.y.abs()<0.1) && contacts.iter().any(|c|c.dist<0.) {
+                    let n=*contacts[0].normal1;
+                    if let Some((d,e))=t.annulus_exit_min(pose,c.half_extents,&[n,-n,Vector3::y(),-Vector3::y()]) {
+                        let nd=rapier3d::na::Unit::new_normalize(d);
+                        for k in contacts.iter_mut() {
+                            let p1=k.point1;
+                            let p2=pose.inverse_transform_point(&(p1 - *nd*e));
+                            *k=Contact::new(p1,p2,nd,rapier3d::na::Unit::new_normalize(pose.rotation.inverse()* -*nd),-e);
+                        }
+                    }
+                }
+            }
+            // Hull partners (s14_b27: 3068bpx6 short tube vs 0904 hull) take the same
+            // exact exit via hull ∩ end-slab vertices. Off: LEGOPHYS_NO_ANNULUS_EXIT_HULL.
+            if let Some(h)=other.as_convex_polyhedron().filter(|_|!crate::env_flag!("LEGOPHYS_NO_ANNULUS_EXIT_HULL")) {
+                if !contacts.is_empty() && contacts.iter().all(|c|c.normal1.y.abs()<0.1) && contacts.iter().any(|c|c.dist<0.) {
+                    let n=*contacts[0].normal1;
+                    if let Some((d,e))=t.annulus_exit_min_hull(pose,h,&[n,-n,Vector3::y(),-Vector3::y()]) {
+                        set_prod("tilted_line/hull+EXIT");
+                        let nd=rapier3d::na::Unit::new_normalize(d);
+                        for k in contacts.iter_mut() {
+                            let p1=k.point1;
+                            let p2=pose.inverse_transform_point(&(p1 - *nd*e));
+                            *k=Contact::new(p1,p2,nd,rapier3d::na::Unit::new_normalize(pose.rotation.inverse()* -*nd),-e);
+                        }
+                    }
                 }
             }
         }
@@ -291,6 +391,10 @@ pub(crate) fn refine_warm(
                 (clipped::solid_contact(leaf(first,m.subshape1),first_clips,leaf(second,m.subshape2),second_clips,&local,margin),false),
             _=>continue,
         };
+        if crate::env_flag!("LEGOPHYS_DIAG_TUBE_PRODUCER") {
+            eprintln!("TUBEPROD sub ({},{}) swap {} via {} n {} ny {:.3} min_dist {:.4}", m.subshape1, m.subshape2, swap,
+                PRODUCER.with(|p| p.get()), contacts.len(), contacts.first().map_or(9., |c| c.normal1.y), contacts.iter().map(|c| c.dist).fold(f32::MAX, f32::min));
+        }
         let mut old = std::mem::take(&mut m.points);
         for mut c in contacts {
             if swap {
@@ -451,6 +555,240 @@ pub struct Tube {
 const END_ON: f32 = 0.999;
 
 impl Tube {
+    /// Exact non-convex overlap test of a box (half extents `half`, pose `box_pose`
+    /// in the tube frame, axis y) with the annulus solid: the box meets the finite
+    /// outer cylinder AND its part inside the end slab is not wholly inside the bore.
+    fn box_meets_annulus(&self, box_pose: &Isometry3<f32>, half: Vector3<f32>) -> bool {
+        let corners: Vec<Point3<f32>> = (0..8).map(|k| Point3::new(
+            if k & 1 == 0 { -half.x } else { half.x }, if k & 2 == 0 { -half.y } else { half.y }, if k & 4 == 0 { -half.z } else { half.z })).collect();
+        let mut edges = Vec::new();
+        for a in 0..8u32 { for bit in [1u32, 2, 4] { if a & bit == 0 { edges.push((a, a | bit)); } } }
+        self.poly_meets_annulus(box_pose, &rapier3d::parry::shape::Cuboid::new(half), &corners, &edges)
+    }
+
+    /// The same exact test for any convex polytope given by local vertices and edges
+    /// (box, convex hull): its intersection with the end slab is the convex polytope
+    /// whose vertices are the in-slab vertices plus edge ∩ end-plane crossings, and it
+    /// lies inside the (convex) bore iff all those vertices do.
+    fn poly_meets_annulus(&self, pose: &Isometry3<f32>, shape: &dyn rapier3d::parry::shape::Shape,
+                          local: &[Point3<f32>], edges: &[(u32, u32)]) -> bool {
+        let cyl = self.outer;
+        if !rapier3d::parry::query::intersection_test(&Isometry3::identity(), &cyl, pose, shape).unwrap_or(true) {
+            return false;
+        }
+        let h = cyl.half_height;
+        let corners: Vec<Point3<f32>> = local.iter().map(|p| pose * p).collect();
+        let mut verts: Vec<Point3<f32>> = corners.iter().copied().filter(|p| p.y.abs() <= h).collect();
+        for &(a, b) in edges {
+            let (p, q) = (corners[a as usize], corners[b as usize]);
+            for y in [-h, h] {
+                if (p.y - y) * (q.y - y) < 0. {
+                    verts.push(p + (q - p) * ((y - p.y) / (q.y - p.y)));
+                }
+            }
+        }
+        if verts.is_empty() {
+            return false;
+        }
+        let bore = self.bore as f32;
+        !verts.iter().all(|p| p.x.hypot(p.z) < bore)
+    }
+
+    /// Hull analogue of `annulus_exit_min` (exact hull ∩ slab vertices).
+    pub(crate) fn annulus_exit_min_hull(&self, pose: &Isometry3<f32>, hull: &rapier3d::parry::shape::ConvexPolyhedron,
+                                        dirs: &[Vector3<f32>]) -> Option<(Vector3<f32>, f32)> {
+        let local = hull.points();
+        let edges: Vec<(u32, u32)> = hull.edges().iter().map(|e| (e.vertices[0], e.vertices[1])).collect();
+        let reach = local.iter().map(|p| p.coords.norm()).fold(0f32, f32::max);
+        let meets = |p: &Isometry3<f32>| self.poly_meets_annulus(p, hull, local, &edges);
+        self.exit_min_by(pose, reach, &meets, dirs)
+    }
+
+    fn exit_min_by(&self, pose: &Isometry3<f32>, reach: f32, meets: &dyn Fn(&Isometry3<f32>) -> bool,
+                   dirs: &[Vector3<f32>]) -> Option<(Vector3<f32>, f32)> {
+        let mut best: Option<(Vector3<f32>, f32)> = None;
+        for &d in dirs {
+            let d = d.normalize();
+            if let Some(e) = self.exit_by(pose, reach, meets, d) {
+                if best.is_none_or(|b| e < b.1) { best = Some((d, e)); }
+            }
+        }
+        best
+    }
+
+    fn exit_by(&self, pose: &Isometry3<f32>, reach: f32, meets: &dyn Fn(&Isometry3<f32>) -> bool, d: Vector3<f32>) -> Option<f32> {
+        let at = |t: f32| Isometry3::from_parts((pose.translation.vector + d * t).into(), pose.rotation);
+        if !meets(pose) {
+            return None;
+        }
+        let l = pose.translation.vector.norm() + reach + self.outer.radius + self.outer.half_height + 1.;
+        let n = 512;
+        let mut lo = 0.;
+        for k in 1..=n {
+            let t = l * k as f32 / n as f32;
+            if !meets(&at(t)) {
+                let mut hi = t;
+                for _ in 0..40 {
+                    let m = 0.5 * (lo + hi);
+                    if meets(&at(m)) { lo = m } else { hi = m }
+                    if hi - lo < 1e-6 { break; }
+                }
+                return Some(hi);
+            }
+            lo = t;
+        }
+        None
+    }
+
+    /// Smallest translation along unit `d` (tube frame) that separates the box from
+    /// the annulus, or None if they do not overlap now. Scan then bisect (to 1e-6 mm).
+    pub(crate) fn annulus_exit(&self, pose: &Isometry3<f32>, half: Vector3<f32>, d: Vector3<f32>) -> Option<f32> {
+        let at = |t: f32| Isometry3::from_parts((pose.translation.vector + d * t).into(), pose.rotation);
+        if !self.box_meets_annulus(pose, half) {
+            return None;
+        }
+        let l = pose.translation.vector.norm() + half.norm() + self.outer.radius + self.outer.half_height + 1.;
+        let n = 512;
+        let mut lo = 0.;
+        for k in 1..=n {
+            let t = l * k as f32 / n as f32;
+            if !self.box_meets_annulus(&at(t), half) {
+                let mut hi = t;
+                for _ in 0..40 {
+                    let m = 0.5 * (lo + hi);
+                    if self.box_meets_annulus(&at(m), half) { lo = m } else { hi = m }
+                    if hi - lo < 1e-6 { break; }
+                }
+                return Some(hi);
+            }
+            lo = t;
+        }
+        None
+    }
+
+    /// Cheapest exit over candidate directions (first minimum in the given order).
+    pub(crate) fn annulus_exit_min(&self, pose: &Isometry3<f32>, half: Vector3<f32>, dirs: &[Vector3<f32>]) -> Option<(Vector3<f32>, f32)> {
+        let mut best: Option<(Vector3<f32>, f32)> = None;
+        for &d in dirs {
+            let d = d.normalize();
+            if let Some(e) = self.annulus_exit(pose, half, d) {
+                if best.is_none_or(|b| e < b.1) { best = Some((d, e)); }
+            }
+        }
+        best
+    }
+    /// (b) Exact end-ring witnesses against box face `i`. The gap is linear over the
+    /// end annulus, so its extremes over the region (annulus ∩ face rectangle) lie at
+    /// region vertices: rectangle corners inside the annulus, rectangle edges ∩ the two
+    /// circles, and the outer-circle point deepest along the face normal. The 8 fixed
+    /// azimuths are kept as candidates. Each candidate passes the same slab/ownership
+    /// filters as the sampled ring. Output: the deepest point plus up to 3 spread
+    /// points (greedy max-min distance), so a seated ring keeps planar support.
+    /// Depth-fuzz r3/687, r4/1976, r4/3327, r5/578: the sampled azimuths missed the
+    /// strip-edge corner (rows 0.04-0.30 mm vs true >= 0.20-0.46). Off: LEGOPHYS_RING_SAMPLED.
+    #[allow(clippy::too_many_arguments)]
+    fn ring_exact(&self, pose: &Isometry3<f32>, half: Vector3<f32>, margin: f32, i: usize,
+                  axis: Vector3<f32>, sign: f32, centre_beyond: bool) -> Vec<Contact> {
+        let y0 = sign * self.outer.half_height;
+        let (ro, ri) = (self.outer.radius, self.bore as f32);
+        let n = pose.rotation * axis;
+        let mut cand: Vec<Point3<f32>> = Vec::new();
+        for k in 0..8 {
+            let a = k as f32 * std::f32::consts::FRAC_PI_4;
+            for r in [ro, ri] { cand.push(Point3::new(r * a.cos(), y0, r * a.sin())); }
+        }
+        // Deepest outer-circle point: gap = -n.p + c, so maximise n.p.
+        let g = Vector3::new(n.x, 0., n.z);
+        if g.norm() > 1e-6 {
+            let g = g.normalize() * ro;
+            cand.push(Point3::new(g.x, y0, g.z));
+        }
+        let m = pose.rotation.inverse().to_rotation_matrix().into_inner();
+        let base = pose.inverse_transform_point(&Point3::new(0., y0, 0.));
+        let others: Vec<usize> = (0..3).filter(|&j| j != i).collect();
+        for &j in &others {
+            for r in [ro, ri] {
+                let (a, b, c) = (r * m[(j, 0)], r * m[(j, 2)], base[j]);
+                let rr = a.hypot(b);
+                if rr < 1e-9 { continue; }
+                let phi = b.atan2(a);
+                for v in [-half[j], half[j]] {
+                    let x = (v - c) / rr;
+                    if x.abs() > 1. { continue; }
+                    let d = x.acos();
+                    for th in [phi + d, phi - d] { cand.push(Point3::new(r * th.cos(), y0, r * th.sin())); }
+                }
+            }
+        }
+        let rot = pose.rotation.to_rotation_matrix().into_inner();
+        if rot[(1, i)].abs() > 1e-6 {
+            for sj in [-1f32, 1.] {
+                for sk in [-1f32, 1.] {
+                    let mut q = Point3::origin();
+                    q[others[0]] = sj * half[others[0]];
+                    q[others[1]] = sk * half[others[1]];
+                    let p0 = pose * q;
+                    let s = (y0 - p0.y) / rot[(1, i)];
+                    let p = Point3::new(p0.x + rot[(0, i)] * s, y0, p0.z + rot[(2, i)] * s);
+                    let rad = p.x.hypot(p.z);
+                    if rad <= ro + 1e-6 && rad >= ri - 1e-6 { cand.push(p); }
+                }
+            }
+        }
+        let owns = |q: &Point3<f32>, gap: f32| {
+            gap >= 0. || (0..3).filter(|&j| j != i).all(|j| -gap <= half[j] - q[j].abs())
+        };
+        // Thin box passed through by the end (r4/1976: 0.2 mm half thickness, samples up to 0.45 mm
+        // past its near face are dropped by the s54 slab bound, ring 0.293 vs exact 0.452): the box sits
+        // inside the wall there and its true exit along this normal is the pair's exact annulus exit,
+        // used when it is no dearer than any box side axis. Computed only when the slab bound drops an
+        // in-face penetrating sample. Off: LEGOPHYS_RING_NO_SLAB_EXIT.
+        let face_exit_cell = std::cell::OnceCell::new();
+        let face_exit = || *face_exit_cell.get_or_init(|| {
+            if crate::env_flag!("LEGOPHYS_RING_NO_SLAB_EXIT") { return None; }
+            let nf = pose.rotation * axis;
+            let ef = self.annulus_exit(pose, half, nf)?;
+            (0..3).filter(|&j| j != i).all(|j| {
+                let mut e = Vector3::zeros(); e[j] = 1.;
+                let s = pose.rotation * e;
+                [s, -s].iter().all(|&d| self.annulus_exit(pose, half, d).is_none_or(|es| ef <= es))
+            }).then_some(ef)
+        });
+        let face_cheapest = || face_exit().is_some();
+        let mut pts: Vec<(f32, Point3<f32>, Point3<f32>)> = Vec::new();
+        for p in cand {
+            let mut q = pose.inverse_transform_point(&p);
+            let gap = -axis.dot(&q.coords) - half[i];
+            let in_slab = gap >= -2. * half[i] || crate::env_flag!("LEGOPHYS_RING_NO_SLAB_BOUND");
+            let owned = in_slab && (centre_beyond || owns(&q, gap));
+            let inside_face = (0..3).filter(|&j| j != i).all(|j| q[j].abs() <= half[j] + 1e-5);
+            if !in_slab && inside_face && gap < 0. { face_cheapest(); }
+            q[i] = -axis[i] * half[i];
+            if owned && gap <= margin && (0..3).all(|j| q[j].abs() <= half[j] + 1e-5) {
+                pts.push((gap, p, q));
+            }
+        }
+        if pts.is_empty() { return Vec::new(); }
+        pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // The face exit, when it is the pair's cheapest (computed only if SAT rejected a point),
+        // is the exact depth along this normal; samples past a thin slab cannot express it.
+        if let Some(ef) = face_exit_cell.get().copied().flatten() {
+            if ef > -pts[0].0 { pts[0].0 = -ef; }
+        }
+        let mut keep = vec![0usize];
+        while keep.len() < 4 {
+            let best = (0..pts.len()).filter(|k| !keep.contains(k)).map(|k| {
+                let d = keep.iter().map(|&s| (pts[s].1 - pts[k].1).norm()).fold(f32::MAX, f32::min);
+                (k, d)
+            }).max_by(|a, b| a.1.total_cmp(&b.1));
+            match best { Some((k, d)) if d > 0.1 => keep.push(k), _ => break }
+        }
+        keep.into_iter().map(|k| {
+            let (gap, p, q) = pts[k];
+            Contact::new(p, q, rapier3d::na::Unit::new_normalize(n), rapier3d::na::Unit::new_unchecked(-axis), gap)
+        }).collect()
+    }
+
     /// Local ring witnesses and outward normals against a finite box face.
     pub fn ring(&self, pose: &Isometry3<f32>, half: Vector3<f32>, margin: f32) -> Vec<Contact> {
         let up = pose.rotation.inverse() * Vector3::y();
@@ -507,6 +845,12 @@ impl Tube {
                     break;
                 }
             }
+        }
+        // (b) A fully seated ring (all 8 azimuths owned) keeps its 8 sampled rows
+        // exactly (rest behaviour, arm_with_catalog_brick_identity golden). A partial
+        // ring uses the exact region vertices. Off: LEGOPHYS_RING_SAMPLED.
+        if points.len() < 8 && !crate::env_flag!("LEGOPHYS_RING_SAMPLED") {
+            return self.ring_exact(pose, half, margin, i, axis, sign, centre_beyond);
         }
         points
     }
@@ -624,43 +968,88 @@ impl Tube {
             axis: Vector3::x(),
             bore,
         };
+        let coarse = std::f32::consts::TAU / 12.;
+        let at = |cap: &mut Cap, a: f32, step: f32| {
+            cap.axis = Vector3::new(a.cos(), 0., a.sin());
+            contact_support_map_support_map(pose, &*cap, other, prediction + bore * (1. - (step * 0.5).cos()))
+        };
+        let samples: Vec<Option<Contact>> = (0..12).map(|i| at(&mut cap, i as f32 * coarse, coarse)).collect();
+        // Refine from every coarse local minimum, not only the global one: the
+        // deepest basin can lie between samples while another region's sample
+        // is shallower-looking but closer to a tangent cap (s1161 generation
+        // tick 4058: stud wall depth 4.6 um at az -11 deg, the single start
+        // refined the az 79 deg rim to a +13.8 um gap and the stud entered the
+        // bore tilted). Off: LEGOPHYS_TILTED_SINGLE_START.
+        let d = |i: usize| samples[i % 12].as_ref().map_or(f32::INFINITY, |c| c.dist);
+        let single = crate::env_flag!("LEGOPHYS_TILTED_SINGLE_START");
+        let gbest = (0..12).filter(|&i| samples[i].is_some()).min_by(|&a, &b| d(a).total_cmp(&d(b)));
+        let starts: Vec<usize> = if single { gbest.into_iter().collect() } else {
+            (0..12).filter(|&i| samples[i].is_some() && d(i) <= d(i + 11) && d(i) <= d(i + 1)).collect()
+        };
         let mut best: Option<Contact> = None;
-        let mut angle = 0.;
-        let mut step = std::f32::consts::TAU / 12.;
-        for pass in 0..9 {
-            let base = angle;
-            let range = if pass == 0 { 0..12 } else { -1..2 };
-            for i in range {
-                if pass != 0 && i == 0 {
-                    continue;
+        if std::env::var_os("LEGOPHYS_DIAG_TILTED_STATS").is_some() {
+            Self::tilted_stats(pose, other, prediction, self);
+        }
+        for s in starts {
+            let mut local = samples[s].clone();
+            let mut angle = s as f32 * coarse;
+            let mut step = coarse;
+            for _pass in 1..9 {
+                let witness = local.as_ref().unwrap();
+                // Refine to the last pass unless the witness is exact (a flat
+                // end). Stopping at the first in-band witness made the depth
+                // depend on the prediction band (s988: +2 um at the solver's
+                // band vs -9 um cold; tilted_tube_rim_depth_does_not_depend...).
+                if witness.normal1.y.abs() > 0.99999
+                    || crate::env_flag!("LEGOPHYS_TUBE_TILTED_EARLY_STOP")
+                        && witness.point1.coords.dot(&*witness.normal1) > 0. && witness.dist <= prediction
+                {
+                    break;
                 }
-                let a = base + i as f32 * step;
-                cap.axis = Vector3::new(a.cos(), 0., a.sin());
-                let margin = prediction + bore * (1. - (step * 0.5).cos());
-                if let Some(c) = contact_support_map_support_map(pose, &cap, other, margin) {
-                    if best.as_ref().is_none_or(|old| c.dist < old.dist) {
-                        best = Some(c);
-                        angle = a;
+                step *= 0.5;
+                let base = angle;
+                for i in [-1f32, 1.] {
+                    let a = base + i * step;
+                    if let Some(c) = at(&mut cap, a, step) {
+                        if c.dist < local.as_ref().unwrap().dist {
+                            local = Some(c);
+                            angle = a;
+                        }
                     }
                 }
             }
-            let witness = best.as_ref()?;
-            // Refine to the last pass unless the witness is exact (a flat
-            // end). Stopping at the first in-band witness made the depth
-            // depend on the prediction band (s988: +2 um at the solver's
-            // band vs -9 um cold; tilted_tube_rim_depth_does_not_depend...).
-            if witness.normal1.y.abs() > 0.99999
-                || crate::env_flag!("LEGOPHYS_TUBE_TILTED_EARLY_STOP")
-                    && witness.point1.coords.dot(&*witness.normal1) > 0. && witness.dist <= prediction
-            {
-                break;
+            if best.as_ref().is_none_or(|b| local.as_ref().unwrap().dist < b.dist) {
+                best = local;
             }
-            step *= 0.5;
         }
         best.filter(|c| c.dist <= prediction)
     }
 
-    /// A flat tube end (normal along the axis) resting on a box EDGE that lies
+    fn tilted_stats(pose: &Isometry3<f32>, other: &dyn SupportMap, prediction: f32, t: &Tube) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    static SAME: AtomicU64 = AtomicU64::new(0);
+    thread_local! {
+        static SEEN: std::cell::RefCell<std::collections::HashSet<Vec<u32>>> = Default::default();
+    }
+    let mut k: Vec<u32> = pose.translation.vector.iter().chain(pose.rotation.coords.iter()).map(|x| x.to_bits()).collect();
+    k.push(prediction.to_bits());
+    k.push(t.outer.radius.to_bits());
+    k.push(t.outer.half_height.to_bits());
+    let p = other as *const dyn SupportMap as *const u8 as usize as u64;
+    k.push(p as u32);
+    k.push((p >> 32) as u32);
+    let hit = SEEN.with(|s| !s.borrow_mut().insert(k));
+    let n = CALLS.fetch_add(1, Relaxed) + 1;
+    if hit {
+        SAME.fetch_add(1, Relaxed);
+    }
+    if n % 500 == 0 {
+        eprintln!("TILTED calls {} repeat {}", n, SAME.load(Relaxed));
+    }
+}
+
+/// A flat tube end (normal along the axis) resting on a box EDGE that lies
     /// in the end plane: a line contact across the annulus. `tilted_line`
     /// returns one deepest witness there and `ring` does not apply (the axis
     /// is not along a box face normal), so the pair pivots about one point
@@ -1193,6 +1582,73 @@ fn tilted_bore_and_outer_contacts() {
 }
 
 #[test]
+fn annulus_exit_hull_matches_box() {
+    // A convex hull of a box's corners must give the box's exact exit, and a
+    // non-box hull (wedge) must give an exit at which it no longer meets the annulus.
+    let tube = Tube { outer: Cylinder::new(0.8, 2.4), bore: 1.6 };
+    let half = Vector3::new(1.0f32, 2.0, 3.0);
+    let mut v = Vec::new();
+    for x in [-1f32, 1.] { for y in [-1f32, 1.] { for z in [-1f32, 1.] { v.push(Point3::new(x * half.x, y * half.y, z * half.z)); } } }
+    let hull = SharedShape::convex_hull(&v).unwrap();
+    let hull = hull.as_convex_polyhedron().unwrap();
+    let dirs = [Vector3::x(), -Vector3::x(), Vector3::y(), -Vector3::y()];
+    for (x, rot) in [(2.8f32, 0f32), (1.9, 0.1), (3.2, -0.3), (2.2, 0.7)] {
+        let pose = Isometry3::new(Vector3::new(x, 0.3, 0.2), Vector3::new(0.05, rot, 0.02));
+        let b = tube.annulus_exit_min(&pose, half, &dirs);
+        let h = tube.annulus_exit_min_hull(&pose, hull, &dirs);
+        match (b, h) {
+            (Some((db, eb)), Some((dh, eh))) => {
+                assert!((eb - eh).abs() < 1e-4, "x {x}: box {eb} hull {eh}");
+                assert!((db - dh).norm() < 1e-6);
+            }
+            (None, None) => {}
+            o => panic!("x {x}: {o:?}"),
+        }
+    }
+}
+
+#[test]
+fn annulus_exit_is_exact_and_picks_cheapest_side() {
+    let tube = Tube { outer: Cylinder::new(0.8, 3.2), bore: 2.4_f32 as f64 };
+    let half = Vector3::new(0.2, 0.3, 0.2);
+    let dirs = [Vector3::x(), -Vector3::x(), Vector3::y(), -Vector3::y()];
+    let at = |x: f32| Isometry3::translation(x, 0., 0.);
+    // Out of the outer wall along +x: the face nearest the axis (x - 0.2) must clear 3.2.
+    let out_x = 3.2f32 + 0.2;
+    // Wholly into the bore along -x: x + 0.2 < sqrt(2.4^2 - 0.2^2).
+    let in_x = (2.4f32 * 2.4 - 0.04).sqrt() - 0.2;
+    // Inside the wall material: cheapest is out through the outer wall.
+    let (d, e) = tube.annulus_exit_min(&at(2.8), half, &dirs).unwrap();
+    assert!((d - Vector3::x()).norm() < 1e-6 && (e - (out_x - 2.8)).abs() < 1e-4, "{d:?} {e}");
+    // Across the inner wall: cheapest is into the bore.
+    let (d, e) = tube.annulus_exit_min(&at(2.4), half, &dirs).unwrap();
+    assert!((d + Vector3::x()).norm() < 1e-6 && (e - (2.4 - in_x)).abs() < 1e-4, "{d:?} {e}");
+    // Wholly inside the bore: no contact.
+    assert!(tube.annulus_exit_min(&at(1.5), half, &dirs).is_none());
+    // Axial exit when cheaper (box straddling the end plane).
+    let (d, e) = tube.annulus_exit_min(&Isometry3::translation(2.8, 1.0, 0.), half, &dirs).unwrap();
+    assert!((d - Vector3::y()).norm() < 1e-6 && (e - 0.1).abs() < 1e-4, "{d:?} {e}");
+    // Sweep across the wall: depth is continuous (min of the two exits); the
+    // normal switches once, at the tie x* = (out_x + in_x) / 2, and nowhere else.
+    let tie = 0.5 * (out_x + in_x);
+    let mut prev: Option<(Vector3<f32>, f32)> = None;
+    let mut switches = 0;
+    for k in 0..=200 {
+        let x = 2.3 + k as f32 * 0.005;
+        let (d, e) = tube.annulus_exit_min(&at(x), half, &dirs).unwrap();
+        let want = (out_x - x).min(x - in_x);
+        // GJK's intersection tolerance is ~1e-4 mm at this scale.
+        assert!((e - want).abs() < 3e-4, "x {x}: {e} vs {want}");
+        if let Some((pd, pe)) = prev {
+            assert!((e - pe).abs() < 0.0056, "depth jump at {x}");
+            if (d - pd).norm() > 1e-3 { switches += 1; assert!((x - tie).abs() < 0.006, "switch at {x}, tie {tie}"); }
+        }
+        prev = Some((d, e));
+    }
+    assert_eq!(switches, 1);
+}
+
+#[test]
 fn ring_ignores_samples_past_a_thin_slab() {
     // s54 (pile_s54_b18_63864px1): a 63864px1 plate leaf (half 11.6 x 0.6 x
     // 0.2 mm, its 0.6 mm axis along the 700b tube axis) lies alongside the
@@ -1375,6 +1831,183 @@ fn f3_tube_lying_on_table_wall() {
 }
 
 #[test]
+fn depth_fuzz_records_are_oracle_exact() {
+    // Exact leaf geometries of the depth-fuzz under-reports (robustness helper depth-fuzz r3-r6; extracted by
+    // fzgeom.py: box pose in the tube frame, mm). Before a57ff8e/7950b43 the producers reported 0.04-0.45 mm.
+    // Side-line records: the reported depth must reach the oracle point-depth lower bound, and the box moved by
+    // that depth along the row normal must just clear the annulus. Ring records: the deepest row must equal a
+    // dense brute force over end annulus ∩ face rectangle.
+    struct Rec { name: &'static str, tube: [f32; 3], half: [f32; 3], t: [f32; 3], rv: [f32; 3], lb: f32, ring: bool }
+    let recs = [
+        Rec { name: "r6/29", tube: [0.8, 3.2, 2.4], half: [0.8, 6.4, 4.0], t: [1.212827, -0.275624, 1.525239], rv: [1.281476, -1.145879, 1.140504], lb: 0.7995, ring: false },
+        Rec { name: "r3/1353/0", tube: [0.8, 3.2, 2.4], half: [8.0, 0.8, 4.8], t: [1.708256, 2.339816, 5.490315], rv: [1.112203, -1.207364, 1.206320], lb: 0.7995, ring: false },
+        Rec { name: "r3/1353/1", tube: [0.8, 3.2, 2.4], half: [0.8, 3.2, 4.8], t: [-2.157576, 2.147118, -1.780051], rv: [1.112203, -1.207364, 1.206320], lb: 0.7995, ring: false },
+        Rec { name: "r3/687", tube: [0.8, 3.2, 2.4], half: [0.6, 6.4, 0.8], t: [0.515224, -1.323739, 0.080949], rv: [-1.593600, 0.017909, 0.069245], lb: 0.3547, ring: true },
+        Rec { name: "r4/3327", tube: [0.8, 3.2, 2.4], half: [15.0, 0.6, 0.8], t: [0.212610, 1.082638, -1.067503], rv: [-1.553061, -0.019495, -0.067092], lb: 0.5578, ring: true },
+        Rec { name: "r5/578", tube: [0.6, 8.05, 6.9], half: [7.2, 3.2, 0.8], t: [7.979537, -1.156865, 1.881440], rv: [1.544009, -0.070579, 0.049895], lb: 0.3382, ring: true },
+        // Thin box passed through by the end; needs the slab-exit (LEGOPHYS_RING_NO_SLAB_EXIT: 0.293).
+        Rec { name: "r4/1976", tube: [0.8, 3.2, 2.4], half: [0.6, 7.0, 0.2], t: [-0.437575, 0.633229, -0.275930], rv: [-1.598874, 0.070271, 0.067405], lb: 0.3953, ring: true },
+    ];
+    for r in &recs {
+        let tube = Tube { outer: Cylinder::new(r.tube[0], r.tube[1]), bore: r.tube[2] as f64 };
+        let half = Vector3::new(r.half[0], r.half[1], r.half[2]);
+        let pose = Isometry3::new(Vector3::new(r.t[0], r.t[1], r.t[2]), Vector3::new(r.rv[0], r.rv[1], r.rv[2]));
+        let rows = tube_contacts(&tube, &SharedShape::cuboid(half.x, half.y, half.z), None, &[], &[], &pose, 0.01);
+        assert!(!rows.is_empty(), "{}: no rows", r.name);
+        let deep = rows.iter().min_by(|a, b| a.dist.total_cmp(&b.dist)).unwrap();
+        let depth = -deep.dist;
+        if std::env::var_os("FUZZ_TEST_DEBUG").is_some() { eprintln!("{}: depth {depth} n1 {:?} rows {}", r.name, deep.normal1.into_inner(), rows.len()); }
+        assert!(std::env::var_os("FUZZ_TEST_DEBUG").is_some() || depth >= r.lb - 0.02, "{}: depth {depth} below oracle lower bound {}", r.name, r.lb);
+        if r.ring {
+            // Brute force: the box face the ring presses is the one whose normal is most anti-parallel to the axis.
+            let up = pose.rotation.inverse() * Vector3::y();
+            let i = up.iamax();
+            let sign = pose.translation.y.signum();
+            let axis_i = up[i].signum() * sign;
+            let (h, ro, ri) = (r.tube[0], r.tube[1], r.tube[2]);
+            let mut brute = f32::MAX;
+            for a in 0..7200 {
+                let th = a as f32 * std::f32::consts::TAU / 7200.;
+                for k in 0..=100 {
+                    let rad = ri + (ro - ri) * k as f32 / 100.;
+                    let q = pose.inverse_transform_point(&Point3::new(rad * th.cos(), sign * h, rad * th.sin()));
+                    if (0..3).filter(|&j| j != i).all(|j| q[j].abs() <= half[j]) {
+                        brute = brute.min(-axis_i * q[i] - half[i]);
+                    }
+                }
+            }
+            if std::env::var_os("FUZZ_TEST_DEBUG").is_some() { eprintln!("   brute {brute}"); continue; }
+            assert!((deep.dist - brute).abs() < 3e-3, "{}: ring {} vs brute {brute}", r.name, deep.dist);
+        } else {
+            let n = *deep.normal1;
+            let at = |s: f32| Isometry3::from_parts((pose.translation.vector + n * s).into(), pose.rotation);
+            assert!(!tube.box_meets_annulus(&at(depth + 2e-3), half), "{}: still overlapping after {depth}", r.name);
+            assert!(tube.box_meets_annulus(&at(depth - 2e-2), half), "{}: separated before {depth}", r.name);
+        }
+    }
+}
+
+#[test]
+fn tilted_memo_returns_bitwise_fresh_output() {
+    fn bits(c: &[Contact]) -> Vec<u32> {
+        c.iter().flat_map(|c| {
+            c.point1.coords.iter().chain(c.point2.coords.iter()).chain(c.normal1.iter()).chain(c.normal2.iter())
+                .copied().chain([c.dist]).map(f32::to_bits).collect::<Vec<_>>()
+        }).collect()
+    }
+    let run = |t: &Tube, s: &SharedShape, p: &Isometry3<f32>, forced: bool| {
+        MEMO_FORCE.with(|f| f.set(forced));
+        let r = tube_contacts(t, s, None, &[], &[], p, 0.078);
+        MEMO_FORCE.with(|f| f.set(false));
+        (r, PRODUCER.with(|x| x.get()))
+    };
+    let mut cases: Vec<(Tube, SharedShape, Isometry3<f32>)> = Vec::new();
+    // Tilted rim on a box (tilted_line/box), several yaws.
+    let tube = Tube { outer: Cylinder::new(0.8, 3.2), bore: 2.4 };
+    let table = SharedShape::cuboid(400., 400., 10.);
+    for k in 0..6 {
+        let yaw = k as f32 * 0.0131;
+        let rot = rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::y() * (0.37 + yaw))
+            * rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::x() * (std::f32::consts::FRAC_PI_2 + 15f32.to_radians()));
+        let tube_world = Isometry3::from_parts(rapier3d::na::Translation3::new(1.3, -2.1, 3.0), rot);
+        let table_world = Isometry3::translation(0., 0., -10.);
+        cases.push((Tube { outer: tube.outer, bore: tube.bore }, table.clone(), tube_world.inv_mul(&table_world)));
+    }
+    // Hull partner through the exact annulus exit (depth-fuzz r155).
+    let v = vec![
+        Point3::new(1.997906, -20.622428, 8.606839), Point3::new(2.104121, -20.444152, -7.391815),
+        Point3::new(0.570985, 8.313338, -7.081544), Point3::new(0.517878, 8.224200, 0.917783),
+        Point3::new(1.912731, -19.024789, 8.624076), Point3::new(3.595602, -20.537375, 8.618394),
+        Point3::new(3.701817, -20.359099, -7.380260), Point3::new(2.168681, 8.398391, -7.069989),
+        Point3::new(2.115574, 8.309253, 0.929338), Point3::new(3.510427, -18.939737, 8.635631),
+    ];
+    cases.push((Tube { outer: Cylinder::new(4.0, 3.2), bore: 2.4 }, SharedShape::convex_hull(&v).unwrap(), Isometry3::identity()));
+    let mut tilted_seen = 0;
+    for (t, s, p) in &cases {
+        let (fresh, fp) = run(t, s, p, false);
+        if fp.starts_with("tilted_line") {
+            tilted_seen += 1;
+        }
+        let h0 = MEMO_HITS.with(|h| h.get());
+        let (miss, mp) = run(t, s, p, true);
+        let (hit, hp) = run(t, s, p, true);
+        assert_eq!(MEMO_HITS.with(|h| h.get()), h0 + u64::from(fp.starts_with("tilted_line")), "repeat must hit");
+        assert_eq!(bits(&miss), bits(&fresh));
+        assert_eq!(bits(&hit), bits(&fresh));
+        assert_eq!((mp, hp), (fp, fp), "producer label restored on a hit");
+        // One-ulp pose perturbation: a different key, fresh output.
+        let mut q = *p;
+        q.translation.vector.x = f32::from_bits(q.translation.vector.x.to_bits() + 1);
+        let (pf, _) = run(t, s, &q, false);
+        let h1 = MEMO_HITS.with(|h| h.get());
+        let (pm, _) = run(t, s, &q, true);
+        assert_eq!(MEMO_HITS.with(|h| h.get()), h1, "perturbed pose must miss");
+        assert_eq!(bits(&pm), bits(&pf));
+    }
+    assert!(tilted_seen >= 2, "cases must reach the memoised tilted block ({tilted_seen})");
+}
+
+#[test]
+fn depth_fuzz_hull_record_r155_is_oracle_exact() {
+    // Depth-fuzz r155 (3003 tube vs 3684a slope hull, record pose; hull vertices in the tube frame, mm). Before
+    // the hull annulus exit the side-line row reported 0.377 mm (oracle point-depth lower bound 0.795) and
+    // jumped to ~2.4 mm under tiny pose changes.
+    let tube = Tube { outer: Cylinder::new(4.0, 3.2), bore: 2.4 };
+    let v = vec![
+        Point3::new(1.997906, -20.622428, 8.606839), Point3::new(2.104121, -20.444152, -7.391815),
+        Point3::new(0.570985, 8.313338, -7.081544), Point3::new(0.517878, 8.224200, 0.917783),
+        Point3::new(1.912731, -19.024789, 8.624076), Point3::new(3.595602, -20.537375, 8.618394),
+        Point3::new(3.701817, -20.359099, -7.380260), Point3::new(2.168681, 8.398391, -7.069989),
+        Point3::new(2.115574, 8.309253, 0.929338), Point3::new(3.510427, -18.939737, 8.635631),
+    ];
+    let shape = SharedShape::convex_hull(&v).unwrap();
+    let hull = shape.as_convex_polyhedron().unwrap();
+    let edges: Vec<(u32, u32)> = hull.edges().iter().map(|e| (e.vertices[0], e.vertices[1])).collect();
+    let meets = |p: &Isometry3<f32>| tube.poly_meets_annulus(p, hull, hull.points(), &edges);
+    let pose = Isometry3::identity();
+    let rows = tube_contacts(&tube, &shape, None, &[], &[], &pose, 0.01);
+    let deep = rows.iter().min_by(|a, b| a.dist.total_cmp(&b.dist)).expect("rows");
+    let depth = -deep.dist;
+    assert!(depth >= 0.795 - 0.02, "depth {depth} below oracle lower bound 0.795");
+    let n = *deep.normal1;
+    let at = |s: f32| Isometry3::from_parts((n * s).into(), pose.rotation);
+    assert!(!meets(&at(depth + 2e-3)), "still overlapping after {depth}");
+    assert!(meets(&at(depth - 2e-2)), "separated before {depth}");
+}
+
+#[test]
+fn exact_ring_finds_the_deepest_point_of_a_narrow_strip() {
+    // Depth-fuzz r3/687 geometry class: a narrow box face (strip) crossing the
+    // annulus wall, slightly tilted. The fixed 8 azimuths miss the deepest region
+    // vertex (strip edge ∩ outer circle); the exact ring must match a dense brute
+    // force over annulus ∩ face rectangle.
+    let tube = Tube { outer: Cylinder::new(0.8, 2.4), bore: 1.6 };
+    let half = Vector3::new(0.3, 1., 6.);
+    for (x, yaw) in [(1.9f32, 0.3f32), (2.2, -0.7), (1.5, 1.1)] {
+        let pose = Isometry3::from_parts(
+            rapier3d::na::Translation3::new(x * yaw.cos(), 0.8 + 1. - 0.05, x * yaw.sin()),
+            rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::new(0.02, -yaw, 0.03)),
+        );
+        let mut brute = f32::MAX;
+        for a in 0..3600 {
+            let t = a as f32 * std::f32::consts::TAU / 3600.;
+            for k in 0..=80 {
+                let r = 1.6 + 0.8 * k as f32 / 80.;
+                let q = pose.inverse_transform_point(&Point3::new(r * t.cos(), 0.8, r * t.sin()));
+                if q.x.abs() <= half.x && q.z.abs() <= half.z { brute = brute.min(-q.y - half.y); }
+            }
+        }
+        let exact = tube.ring(&pose, half, 0.01);
+        let deepest = exact.iter().map(|c| c.dist).fold(f32::MAX, f32::min);
+        assert!(exact.len() <= 4 && !exact.is_empty());
+        assert!((deepest - brute).abs() < 2e-4, "x {x}: exact {deepest} brute {brute}");
+        for c in &exact {
+            assert!((pose * c.point2 - c.point1 - *c.normal1 * c.dist).norm() < 1e-5);
+        }
+    }
+}
+
+#[test]
 fn tube_end_on_hull_face_gets_ring_from_the_facing_face() {
     // s1018: 35480's tube ends pressed against 819's hull BOTTOM face (the
     // plate lies on top). A box-shaped hull, tube end-on to the -Z face from
@@ -1515,4 +2148,51 @@ fn ridge_across_tube_end_touches_annulus_on_both_sides() {
     let c = tube_contacts(&tube, &ridge, None, &[], &[], &tilted, margin);
     assert!(c.len() <= 2 && !(c.iter().any(|k| k.point1.x > 2.3) && c.iter().any(|k| k.point1.x < -2.3)),
         "tilted tube must not get a far-side witness: {:?}", c.iter().map(|k| (k.point1.x, k.dist)).collect::<Vec<_>>());
+}
+
+/// Deepest exact penetration of a cylinder (surface + end discs sampled) into
+/// annulus material: per point, the minimum exit distance through the bore,
+/// outer wall or an end. Any separating motion must move that point at least
+/// this far, so a contact gap above `-depth` under-reports.
+#[cfg(test)]
+fn sampled_annulus_depth(tube: &Tube, stud: &Cylinder, pose: &Isometry3<f32>) -> f32 {
+    let (h, r) = (stud.half_height, stud.radius);
+    let (ht, ri, ro) = (tube.outer.half_height, tube.bore as f32, tube.outer.radius);
+    let mut deep = 0f32;
+    let mut probe = |p: Point3<f32>| {
+        let q = pose * p;
+        let rr = q.x.hypot(q.z);
+        if q.y.abs() <= ht && rr >= ri && rr <= ro {
+            let d = (rr - ri).min(ro - rr).min(ht - q.y.abs());
+            deep = deep.max(d);
+        }
+    };
+    for i in 0..720 {
+        let a = i as f32 * std::f32::consts::TAU / 720.;
+        for j in 0..=160 { probe(Point3::new(r * a.cos(), -h + 2. * h * j as f32 / 160., r * a.sin())); }
+        for j in 0..=24 { for s in [-1f32, 1.] { let rr = r * j as f32 / 24.; probe(Point3::new(rr * a.cos(), s * h, rr * a.sin())); } }
+    }
+    deep
+}
+
+#[test]
+fn tilted_stud_entering_bore_reports_its_wall_depth() {
+    // s1161 generation tick 4058 (0.6.13-replayed): a 68297 stud (r 2.4) tilted
+    // 22.2 deg entering a 26603p04 tube bore (r 2.4, zero clearance). The exact
+    // wall depth is ~4.6 um; tilted_line reported a +15.5 um gap, so the stud
+    // was let into the bore tilted and jammed there (s1161 settle creep).
+    let tube = Tube { outer: Cylinder::new(0.8, 3.2), bore: 2.4 };
+    let stud = Cylinder::new(0.8, 2.4);
+    let m = rapier3d::na::Matrix3::new(
+        -0.947225417, -0.061860715, 0.314542942,
+        -0.06328008, -0.92581488, -0.372642508,
+        0.314260468, -0.372880758, 0.873040835);
+    let rot = rapier3d::na::UnitQuaternion::from_matrix(&m);
+    let pose = Isometry3::from_parts(rapier3d::na::Translation3::new(0.024116821, 1.57740309, 0.107566133), rot);
+    let exact = sampled_annulus_depth(&tube, &stud, &pose);
+    let c = tube_contacts(&tube, &SharedShape::new(stud), None, &[], &[], &pose, 0.02);
+    let min = c.iter().map(|k| k.dist).fold(f32::MAX, f32::min);
+    eprintln!("exact depth {exact} contacts {:?}", c.iter().map(|k| (k.dist, k.normal1, k.point1)).collect::<Vec<_>>());
+    assert!(exact > 0.003, "geometry must interfere: {exact}");
+    assert!(min <= -exact + 1e-4, "under-report: min gap {min} vs exact depth {exact}");
 }
