@@ -2058,6 +2058,75 @@ pub(crate) fn advance_scene_cc1(
     d2
 }
 
+fn rest_skip_diag() -> bool {
+    crate::env_flag!("LEGOPHYS_DIAG_REST_SKIP")
+}
+fn manifold_fp(ms: &[ContactManifold<(), V>], h: &mut impl std::hash::Hasher) {
+    use std::hash::Hash;
+    for m in ms {
+        (m.subshape1, m.subshape2).hash(h);
+        for v in m.local_n1.iter().chain(m.local_n2.iter()) { v.to_bits().hash(h); }
+        for p in [m.subshape_pos1, m.subshape_pos2].iter().flatten() {
+            for v in p.translation.vector.iter().chain(p.rotation.coords.iter()) { v.to_bits().hash(h); }
+        }
+        for p in &m.points {
+            for v in p.local_p1.iter().chain(p.local_p2.iter()) { v.to_bits().hash(h); }
+            p.dist.to_bits().hash(h);
+            (p.fid1.0, p.fid2.0).hash(h);
+            for v in p.data.iter() { v.to_bits().hash(h); }
+        }
+        m.points.len().hash(h);
+    }
+    ms.len().hash(h);
+}
+/// DIAG LEGOPHYS_DIAG_REST_SKIP: how often a pair's complete narrowphase input (poses, velocities/spins, prediction,
+/// pre-update manifold state incl. warm impulses) repeats bitwise from the previous tick.
+#[allow(clippy::too_many_arguments)]
+fn rest_skip_diag_record(a: usize, b: usize, pa: &Isometry3<f64>, pb: &Isometry3<f64>, ba: &Body, bb: &Body, pred: f32,
+                         ms: &[ContactManifold<(), V>], _pre: bool) {
+    use std::hash::{Hash, Hasher};
+    thread_local! {
+        static LAST: std::cell::RefCell<std::collections::HashMap<(usize, usize), (u64, u64, u64)>> = Default::default();
+        static CNT: std::cell::Cell<[u64; 6]> = const { std::cell::Cell::new([0; 6]) };
+    }
+    let mut hp = std::collections::hash_map::DefaultHasher::new();
+    for p in [pa, pb] {
+        for v in p.translation.vector.iter().chain(p.rotation.coords.iter()) { v.to_bits().hash(&mut hp); }
+    }
+    let poses = hp.finish();
+    let rel = pa.cast::<f32>().inv_mul(&pb.cast::<f32>());
+    let mut hr = std::collections::hash_map::DefaultHasher::new();
+    for v in rel.translation.vector.iter().chain(rel.rotation.coords.iter()) { v.to_bits().hash(&mut hr); }
+    let rel32 = hr.finish();
+    thread_local! { static LREL: std::cell::RefCell<std::collections::HashMap<(usize, usize), u64>> = Default::default(); }
+    let rel_same = LREL.with(|l| l.borrow_mut().insert((a, b), rel32)) == Some(rel32);
+    CNT.with(|c| { let mut k = c.get(); if rel_same { k[5] += 1; } c.set(k); });
+    let mut hv = std::collections::hash_map::DefaultHasher::new();
+    for x in [ba, bb] {
+        for v in x.velocity.iter().chain(x.spin.iter()) { v.to_bits().hash(&mut hv); }
+    }
+    pred.to_bits().hash(&mut hv);
+    let vel = hv.finish();
+    let mut hm = std::collections::hash_map::DefaultHasher::new();
+    manifold_fp(ms, &mut hm);
+    let man = hm.finish();
+    let prev = LAST.with(|l| l.borrow_mut().insert((a, b), (poses, vel, man)));
+    CNT.with(|c| {
+        let mut k = c.get();
+        k[0] += 1;
+        if let Some((p0, v0, m0)) = prev {
+            if p0 == poses { k[1] += 1; }
+            if p0 == poses && v0 == vel { k[2] += 1; }
+            if p0 == poses && v0 == vel && m0 == man { k[3] += 1; }
+            if p0 == poses && m0 == man { k[4] += 1; }
+        }
+        c.set(k);
+        if k[0] % 20000 == 0 {
+            eprintln!("RESTSKIP pairs {} poses_same {} +vel_same {} +manifold_same(full) {} poses+manifold {} f32rel_same {}", k[0], k[1], k[2], k[3], k[4], k[5]);
+        }
+    });
+}
+
 fn advance_scene(
     geometry: &Geometry,
     poses: &mut [Isometry3<f64>],
@@ -2152,6 +2221,9 @@ fn advance_scene(
             }
             let reach = sweep[a] + sweep[b];
             let prediction = if reach > 0.02 { reach } else { 0.02 };
+            if rest_skip_diag() {
+                rest_skip_diag_record(a, b, &poses[a], &poses[b], &bodies[a], &bodies[b], prediction, &pair.manifolds, true);
+            }
             let rim_prev = if speculative { crate::support_witness::snapshot(&pair.manifolds) } else { Vec::new() };
             let fn_old = if speculative && crate::face_normal::enabled() { pair.manifolds.clone() } else { Vec::new() };
             pair.update_with(
