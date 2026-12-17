@@ -138,7 +138,7 @@ fn plane_merge() -> bool {
 }
 fn diag_bound() -> bool {
     static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *S.get_or_init(|| std::env::var_os("LEGOPHYS_DIAG_ROLL_BOUND").is_some())
+    *S.get_or_init(|| crate::env_on("LEGOPHYS_DIAG_ROLL_BOUND"))
 }
 
 /// Patch ids (manifold index within the body pair) for the step's contact
@@ -254,7 +254,7 @@ pub(crate) fn rows(contacts: &[Contact], mu: impl Fn(usize, usize) -> f64) -> Ve
             *r = map[*r as usize];
         }
     }
-    let keep: Vec<bool> = if live() && std::env::var_os("LEGOPHYS_DIAG_ROLL_WARM_PAIRS").is_none() {
+    let keep: Vec<bool> = if live() && !crate::env_on("LEGOPHYS_DIAG_ROLL_WARM_PAIRS") {
         rows.iter().map(|r| r.mu > 0.).collect()
     } else {
         rows.iter().map(|r| r.bound > 0.).collect()

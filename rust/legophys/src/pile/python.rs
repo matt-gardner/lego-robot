@@ -15,6 +15,8 @@ mod static_parts;
 #[cfg(test)]
 mod arm_pile_unify;
 #[cfg(test)]
+mod snapshot_legacy;
+#[cfg(test)]
 pub(crate) mod target52;
 
 /// First reported id of a static box (ids are STATIC_ID_BASE + k, never body ids).
@@ -108,9 +110,9 @@ impl World {
     /// Framed snapshot (see save()).
     fn snapshot_bytes(&self) -> PyResult<Vec<u8>> {
         let data = bincode::serialize(self).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        // Format 6 is kept byte-identical for arm-free worlds; worlds with an
-        // arm use format 7 (0.6.12: Arm gained `damping`).
-        let mut framed = if self.robot.is_some() { b"LEGOPHYS\x00\x07".to_vec() } else { b"LEGOPHYS\x00\x06".to_vec() };
+        // Format 9: Annuli gained `stud_fillets`; format 8: Pair gained
+        // `curved_warm`. Older formats are read only (see restore()).
+        let mut framed = vec![b'L', b'E', b'G', b'O', b'P', b'H', b'Y', b'S', 0, super::legacy_snapshot::CURRENT];
         framed.extend(data);
         if !self.statics.is_empty() {
             framed.extend_from_slice(STATICS_TRAILER);
@@ -643,6 +645,20 @@ impl World {
                 Err(EngineError::new_err(msg))
             }
         }
+    }
+    /// Process-wide counters of panics caught inside the engine (and their
+    /// exact fallbacks), for tests that require them to be 0 per scene:
+    /// epa_panics (tube/annular support-map EPA), epa_fallbacks (answered by
+    /// the exact support-function MTD instead of dropped), epa_inconsistent
+    /// (cold-query EPA rows rejected), manifold_warm_retries (pile pair
+    /// manifold recomputed cold after a caught panic). reset=True zeroes them.
+    #[staticmethod]
+    #[pyo3(signature=(reset=false))]
+    fn caught_panic_counters(reset: bool) -> std::collections::BTreeMap<&'static str, u64> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let c = [("epa_panics", &crate::tube::EPA_PANICS), ("epa_fallbacks", &crate::tube::EPA_FALLBACKS),
+                 ("epa_inconsistent", &crate::tube::EPA_INCONSISTENT), ("epa_inconsistent_solver", &crate::tube::EPA_INCONSISTENT_SOLVER), ("manifold_warm_retries", &crate::pile::WARM_RETRIES)];
+        c.iter().map(|(k, v)| (*k, if reset { v.swap(0, Relaxed) } else { v.load(Relaxed) })).collect()
     }
     /// Toggle observational recording only; this does not change solver quality. `substeps=True` also
     /// records substep-resolved detail (row `substep` tags, one row per substep, `body_velocities`) for exact
@@ -1381,15 +1397,22 @@ impl World {
         // Format 7 (0.6.12): Arm gained `damping`. Format 6 has the identical
         // layout for arm-free worlds (robot = None), so those still restore;
         // a format-6 world with an arm is rejected (never silently defaulted).
-        let (data, legacy) = if let Some(d) = data.strip_prefix(b"LEGOPHYS\x00\x07") {
-            (d, false)
+        // Format 8: Pair gained `curved_warm`; formats 6/7 lack it and restore
+        // with it empty (a cold start of the curved-anchor warm rows only).
+        // Format 9: Annuli gained `stud_fillets` (restored empty from <= 8).
+        let (data, legacy, version) = if let Some(d) = data.strip_prefix(b"LEGOPHYS\x00\x09") {
+            (d, false, 9)
+        } else if let Some(d) = data.strip_prefix(b"LEGOPHYS\x00\x08") {
+            (d, false, 8)
+        } else if let Some(d) = data.strip_prefix(b"LEGOPHYS\x00\x07") {
+            (d, false, 7)
         } else if let Some(d) = data.strip_prefix(b"LEGOPHYS\x00\x06") {
-            (d, true)
+            (d, true, 7)
         } else {
             return Err(PyValueError::new_err("unsupported snapshot format (requires legophys 0.6 same exact native build)"));
         };
         let mut cursor = std::io::Cursor::new(data);
-        let parsed: Result<Self, _> = bincode::deserialize_from(&mut cursor);
+        let parsed: Result<Self, _> = super::legacy_snapshot::with_version(version, || bincode::deserialize_from(&mut cursor));
         if legacy && !parsed.as_ref().is_ok_and(|w| w.robot.is_none()) {
             return Err(PyValueError::new_err(
                 "snapshot format 6 with an arm is not restorable on format 7 (0.6.12 arm servo damping layout); rebuild the arm world from its robot file",

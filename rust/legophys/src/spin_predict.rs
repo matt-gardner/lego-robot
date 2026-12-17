@@ -23,15 +23,30 @@ use rapier3d::parry::shape::{PackedFeatureId, SharedShape};
 pub fn enabled() -> bool {
     use std::sync::OnceLock;
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LEGOPHYS_NO_SPIN_PREDICT").is_none())
+    *ON.get_or_init(|| !crate::env_on("LEGOPHYS_NO_SPIN_PREDICT"))
 }
 
 /// Curved-support row (A, s974): off with LEGOPHYS_NO_CURVED_SUPPORT=1
 /// (independent of S1's LEGOPHYS_NO_SPIN_PREDICT).
+/// curved_support rows are speculative and kept out of F4 projection
+/// (default ON, 0.6.16). The row sits at the point the body rolls ONTO; as a
+/// bias-0 touching row and an F4 projection row it held legitimate rolling
+/// (stud roll-off +12% -> +27% lag vs exact; F4 alone caused it). Speculative
+/// bias (gap + 5 um)/h lets it close to the rest depth. Gates: physics-pile-
+/// defects-b gate-curved-spec-{slow,release}. Off: LEGOPHYS_NO_CURVED_SPEC
+/// (A2's rule: unset or 0/false/off/no = keep default).
+pub fn curved_spec_enabled() -> bool {
+    use std::sync::OnceLock;
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !crate::env_on("LEGOPHYS_NO_CURVED_SPEC")
+    })
+}
+
 pub fn curved_enabled() -> bool {
     use std::sync::OnceLock;
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LEGOPHYS_NO_CURVED_SUPPORT").is_none())
+    *ON.get_or_init(|| !crate::env_on("LEGOPHYS_NO_CURVED_SUPPORT"))
 }
 
 /// Curved-support row for a slowly rotating body on a curved (annular tube)
@@ -67,6 +82,55 @@ pub fn curved_support(
 
 /// Sub-shape id marking an S1 witness manifold (reported as unresolved).
 pub const MARK: u32 = u32::MAX;
+
+/// Curved-support anchoring (A2, s974): one row per touching curved LEAF
+/// pair (its own deepest point at the predicted pose, carrying the leaf ids)
+/// instead of one row at the whole pair's deepest point, which alternated
+/// between u8101's two rims tick to tick, and a warm start carried from last
+/// tick's row on the same leaves. Off (one unresolved, cold row per pair):
+/// LEGOPHYS_NO_CURVED_ANCHOR=1.
+pub fn curved_anchor_enabled() -> bool {
+    use std::sync::OnceLock;
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LEGOPHYS_NO_CURVED_ANCHOR").is_none())
+}
+
+/// Feature id marking an anchored curved-support row (pile.rs stores its
+/// impulse for the next tick before dropping it).
+pub const CURVED_FID: u32 = (1 << 30) - 2;
+
+/// `curved_support` per leaf pair in `leaves` (subshape ids of the pair's
+/// touching curved manifolds): rows carry the leaf ids and CURVED_FID.
+#[allow(clippy::too_many_arguments)]
+pub fn curved_support_leaves(
+    first: &SharedShape,
+    second: &SharedShape,
+    annuli_a: &crate::collision::Annuli,
+    annuli_b: &crate::collision::Annuli,
+    pose_a: &Isometry3<f64>,
+    pose_b: &Isometry3<f64>,
+    next_a: &Isometry3<f64>,
+    next_b: &Isometry3<f64>,
+    band: f64,
+    leaves: &[(u32, u32)],
+) -> Vec<ContactManifold<(), V>> {
+    let rel = next_a.inv_mul(next_b);
+    let mut out = Vec::new();
+    for (s1, s2, depth, n_local, p1_local) in crate::deepest_contacts_per_leaf(first, second, annuli_a, annuli_b, &rel) {
+        if !leaves.contains(&(s1, s2)) || !depth.is_finite() || depth < -band {
+            continue;
+        }
+        let Some(mut m) = row_from_deepest(depth, &n_local, &p1_local, pose_a, pose_b, next_a, next_b) else { continue };
+        if f64::from(m.points[0].dist) > band {
+            continue;
+        }
+        m.subshape1 = s1;
+        m.subshape2 = s2;
+        m.points[0].fid1 = PackedFeatureId::vertex(CURVED_FID);
+        out.push(m);
+    }
+    out
+}
 
 /// Upper bound on how far the deepest point of body `b` can move off its
 /// current body-fixed witnesses this step (mm): reach * |w| dt. Witness sets
@@ -111,7 +175,7 @@ pub fn witness(
     // counts (row depths and this query differ on clipped/annular leaves).
     let now = crate::deepest_contact_with_annuli(first, second, annuli_a, annuli_b, &pose_a.inv_mul(pose_b)).map_or(0., |c| c.0);
     let min_depth = min_depth.max(now + 0.02);
-    if std::env::var_os("LEGOPHYS_DIAG_SPIN").is_some() {
+    if crate::env_on("LEGOPHYS_DIAG_SPIN") {
         eprintln!("S1 depth {depth:.4} min {min_depth:.4} n {:?}", n_local.as_slice());
     }
     if !(depth > min_depth && depth.is_finite()) {

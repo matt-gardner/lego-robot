@@ -112,7 +112,7 @@ thread_local! {
 }
 pub(crate) fn pair_rows_on() -> bool {
     static S: OnceLock<bool> = OnceLock::new();
-    *S.get_or_init(|| std::env::var_os("LEGOPHYS_DIAG_PAIR_ROWS").is_some())
+    *S.get_or_init(|| crate::env_on("LEGOPHYS_DIAG_PAIR_ROWS"))
 }
 pub(crate) fn pair_row(pair: [usize; 2], slot: usize) {
     PAIR_ROWS.with(|m| m.borrow_mut().entry(pair).or_default()[slot] += 1);

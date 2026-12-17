@@ -68,7 +68,7 @@ fn target52_cold_initial_qualification() {
     let start_z = w.poses()[51][2];
     let mut first_failed = None;
     for step in 0..5000 {
-        let audit = std::env::var_os("LEGOPHYS_TARGET52_AUDIT").is_some()
+        let audit = crate::env_on("LEGOPHYS_TARGET52_AUDIT")
             && (1279..=1281).contains(&step);
         AUDIT.with(|a| a.set(audit.then_some(step)));
         w.step_inner(1);

@@ -1,7 +1,7 @@
 //! PURE: World.add_static_catalog_part (fixture manifest, no Python).
 use super::*;
 
-fn fixture() -> String {
+pub(super) fn fixture() -> String {
     serde_json::json!({"schema":"rust-catalog-part-v1","schema_version":1,"part_id":"static_annular_pure",
         "units":{"length":"m","mass":"kg","inertia":"kg*m^2"},
         "frame":{"up":"+Z","handedness":"right","metres_per_ldu":0.0004,

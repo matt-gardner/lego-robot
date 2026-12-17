@@ -139,6 +139,61 @@ struct Pair {
     workspace: Option<ContactManifoldsWorkspace>,
     /// Whether cached witnesses came from the explicit static-face producer.
     static_face_rows: bool,
+    /// Last tick's anchored curved-support rows (subshape1, subshape2,
+    /// body-1 witness, solved impulse): their warm start (spin_predict::
+    /// curved_anchor_enabled).
+    /// Snapshot formats 6/7 predate this field (bincode is positional, so
+    /// serde(default) cannot apply): under `legacy_snapshot::active()` it is
+    /// neither read nor written and restores empty.
+    #[cfg_attr(feature = "python", serde(serialize_with = "legacy_snapshot::ser_curved_warm", deserialize_with = "legacy_snapshot::de_curved_warm"))]
+    curved_warm: Vec<(u32, u32, rapier3d::na::Point3<f32>, V)>,
+}
+
+/// Snapshot layout switch for older formats (thread-local, scoped).
+/// Format 8 added `Pair::curved_warm`; format 9 `Annuli::stud_fillets`.
+#[cfg(feature = "python")]
+pub(crate) mod legacy_snapshot {
+    use super::V;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::cell::Cell;
+    use std::collections::BTreeMap;
+    type Warm = Vec<(u32, u32, rapier3d::na::Point3<f32>, V)>;
+    pub(crate) const CURRENT: u8 = 9;
+    thread_local!(static VERSION: Cell<u8> = const { Cell::new(CURRENT) });
+    fn version() -> u8 {
+        VERSION.with(|l| l.get())
+    }
+    /// Pre-format-8 layout active (no `Pair::curved_warm`).
+    pub(crate) fn active() -> bool {
+        version() < 8
+    }
+    /// Run `f` with the layout of snapshot format `v`.
+    pub(crate) fn with_version<R>(v: u8, f: impl FnOnce() -> R) -> R {
+        struct Reset(u8);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                VERSION.with(|l| l.set(self.0));
+            }
+        }
+        let _reset = Reset(VERSION.with(|l| l.replace(v)));
+        f()
+    }
+    /// Run `f` with the format-6/7 layout (no `Pair::curved_warm`).
+    pub(crate) fn with<R>(f: impl FnOnce() -> R) -> R {
+        with_version(7, f)
+    }
+    pub(crate) fn ser_curved_warm<S: Serializer>(w: &Warm, s: S) -> Result<S::Ok, S::Error> {
+        if active() { s.serialize_unit() } else { w.serialize(s) }
+    }
+    pub(crate) fn de_curved_warm<'de, D: Deserializer<'de>>(d: D) -> Result<Warm, D::Error> {
+        if active() { Ok(Warm::new()) } else { Warm::deserialize(d) }
+    }
+    pub(crate) fn ser_fillets<S: Serializer>(w: &BTreeMap<u32, f32>, s: S) -> Result<S::Ok, S::Error> {
+        if version() < 9 { s.serialize_unit() } else { w.serialize(s) }
+    }
+    pub(crate) fn de_fillets<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<u32, f32>, D::Error> {
+        if version() < 9 { Ok(BTreeMap::new()) } else { BTreeMap::deserialize(d) }
+    }
 }
 /// A cached manifold whose deepest witness is shallower than the exact
 /// convex depth of its leaf pair by more than the 5 um contact slop: parry's coherence reuse missed a deeper
@@ -250,6 +305,8 @@ fn f1_stale(
 /// The duplicate's warm impulse is added to the kept witness and the deeper
 /// of the two (marginally different) gaps is kept, so the pair's load and
 /// depth are unchanged; only the rank-deficient second row goes.
+/// Pair manifolds recomputed cold after a caught parry panic (warm retry).
+pub static WARM_RETRIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub(crate) fn drop_gjk_duplicates(manifolds: &mut [rapier3d::parry::query::ContactManifold<(), V>]) {
     use rapier3d::parry::shape::PackedFeatureId;
     for m in manifolds.iter_mut() {
@@ -427,6 +484,7 @@ impl Pair {
             )
         }));
         if !matches!(warm, Ok(Ok(()))) {
+            WARM_RETRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.manifolds.clear();
             self.workspace = None;
             DefaultQueryDispatcher
@@ -449,6 +507,12 @@ impl Pair {
             // 0.6.10: parry truncates hull support faces to 4 vertices; rebuild
             // hull-face leaf manifolds from the full face (face_clip.rs).
             crate::face_clip::refine(first.as_ref(), second.as_ref(), legacy_relative, prediction, &mut self.manifolds, &old);
+        }
+        if catalog && !crate::env_flag!("LEGOPHYS_NO_PILE_SEAM_NORMAL") {
+            // Single-point rows on an internal flush seam of a compound part take
+            // the union's face normal (seam.rs). Off: LEGOPHYS_NO_PILE_SEAM_NORMAL=1.
+            let n = crate::seam::fix(first.as_ref(), second.as_ref(), legacy_relative, &mut self.manifolds);
+            if n > 0 && crate::env_flag!("LEGOPHYS_DIAG_SEAM") { eprintln!("SEAM fixed {n}"); }
         }
     }
 }
@@ -2285,6 +2349,8 @@ fn advance_scene(
     let mut slots = Vec::new();
     // Signed gap of each solver row at step start (substeps only).
     let mut gaps: Vec<f64> = Vec::new();
+    // curved_support rows (CURVED_FID marker), aligned with `gaps`.
+    let mut curved_rows: Vec<bool> = Vec::new();
     // Substep motion (displacement, rotation) replacing the final explicit
     // integration when LEGOPHYS_SUBSTEPS > 1 (catalog piles, no robot).
     let mut substep_motion: Option<(Vec<V>, Vec<UnitQuaternion<f64>>)> = None;
@@ -2297,6 +2363,7 @@ fn advance_scene(
     let mut sub_rolling: Vec<Vec<([usize; 2], V, V)>> = Vec::new();
     let mut corrections = vec![V::zeros(); poses.len()];
     let mut spin_witnesses: Vec<(usize, usize)> = Vec::new();
+    let mut curved_next: std::collections::HashMap<(usize, usize), Vec<(u32, u32, rapier3d::na::Point3<f32>, V)>> = std::collections::HashMap::new();
     let mut d1_pairs: Vec<(usize, usize)> = Vec::new();
     let mut projections: Vec<(usize, usize, V, rapier3d::na::Point3<f64>, bool)> = Vec::new();
     let shape_at = |i| geometry.shape(i);
@@ -2539,9 +2606,28 @@ fn advance_scene(
                         eprintln!("CURVEDTRY ({a},{b})");
                     }
                     let next = |i: usize| crate::spin_predict::predict(&poses[i], &geometry.center(i), &bodies[i], dt);
-                    if let Some(m) = crate::spin_predict::curved_support(
-                        shape_at(a), shape_at(b), na, nb, &poses[a], &poses[b], &next(a), &next(b), f64::from(prediction),
-                    ) {
+                    let rows = if crate::spin_predict::curved_anchor_enabled() {
+                        let leaves: Vec<(u32, u32)> = pair.manifolds.iter()
+                            .filter(|m| curved(m.subshape1, m.subshape2) && m.points.iter().any(|p| p.dist <= 0.005))
+                            .map(|m| (m.subshape1, m.subshape2)).collect();
+                        let mut rows = crate::spin_predict::curved_support_leaves(
+                            shape_at(a), shape_at(b), na, nb, &poses[a], &poses[b], &next(a), &next(b), f64::from(prediction), &leaves,
+                        );
+                        // Warm start from last tick's row on the same leaves
+                        // within 0.1 mm (refine_warm's distance for id-less rows).
+                        for m in rows.iter_mut() {
+                            let p = m.points[0].local_p1;
+                            if let Some(w) = pair.curved_warm.iter().find(|w| w.0 == m.subshape1 && w.1 == m.subshape2 && (w.2 - p).norm() < 0.1) {
+                                m.points[0].data = w.3;
+                            }
+                        }
+                        rows
+                    } else {
+                        crate::spin_predict::curved_support(
+                            shape_at(a), shape_at(b), na, nb, &poses[a], &poses[b], &next(a), &next(b), f64::from(prediction),
+                        ).into_iter().collect()
+                    };
+                    for m in rows {
                         let q = poses[a] * m.points[0].local_p1.cast::<f64>();
                         let dup = pair.manifolds.iter().any(|e| e.points.iter().any(|p| {
                             let pw = poses[a] * (e.subshape_pos1.unwrap_or_default() * p.local_p1).cast::<f64>();
@@ -2603,8 +2689,45 @@ fn advance_scene(
                 // 10 um on both bodies, keeping the deeper one and summing
                 // the warm start.
                 merge_coincident(&mut m.points);
+                // Rounded stud tops (role "stud"): per-witness normal, gap and
+                // cylinder-side witness from stud_fillet::round.
+                let fillet = {
+                    let la = crate::collision::leaf(shape_at(a), m.subshape1);
+                    let lb = crate::collision::leaf(shape_at(b), m.subshape2);
+                    let rel = local.inverse() * transforms[a].inv_mul(&transforms[b]) * local2;
+                    match (geometry.annuli(a).stud_fillet(m.subshape1), geometry.annuli(b).stud_fillet(m.subshape2), la, lb) {
+                        (Some(rf), _, Some(c), Some(o)) if c.as_cylinder().is_some() => Some((true, rf, c.clone(), o.clone(), rel)),
+                        (_, Some(rf), Some(o), Some(c)) if c.as_cylinder().is_some() => Some((false, rf, c.clone(), o.clone(), rel.inverse())),
+                        _ => None,
+                    }
+                };
+                let n_manifold = n;
                 for (pi, p) in m.points.iter_mut().enumerate() {
-                    let ahead = p.dist > 0.005;
+                    let (n, pdist, plocal1) = match &fillet {
+                        Some((cyl_first, rf, c, o, to_cyl)) => {
+                            let cyl = c.as_cylinder().unwrap();
+                            // Cylinder-frame witnesses and outward cylinder normal.
+                            let (pc, q, nc) = if *cyl_first {
+                                (p.local_p1, to_cyl * p.local_p2, m.local_n1)
+                            } else {
+                                (p.local_p2, to_cyl * p.local_p1, m.local_n2)
+                            };
+                            match crate::stud_fillet::round(cyl, *rf, pc, q, nc, p.dist, o.as_ref(), to_cyl) {
+                                Some(r) => {
+                                    let (lc, cyl_body) = if *cyl_first { (local, a) } else { (local2, b) };
+                                    let n_world = (poses[cyl_body].rotation * (lc.rotation * r.normal).cast::<f64>()).normalize();
+                                    let n_a = if *cyl_first { n_world } else { -n_world };
+                                    // Body-a witness: the cylinder point (a = cylinder) or
+                                    // the other leaf's point (unchanged) otherwise.
+                                    let w1 = if *cyl_first { r.witness } else { p.local_p1 };
+                                    (n_a, r.gap, w1)
+                                }
+                                None => (n_manifold, p.dist, p.local_p1),
+                            }
+                        }
+                        None => (n_manifold, p.dist, p.local_p1),
+                    };
+                    let ahead = pdist > 0.005;
                     if let Some(db) = crate::env_flag_usize("LEGOPHYS_DIAG_PRED_BODY") {
                         if a == db || b == db {
                             eprintln!("PRED pair ({a},{b}) sub ({},{}) pt {pi} dist_um {:.2} prediction_um {:.2} sweep_um ({:.2},{:.2}) eligible {}",
@@ -2616,7 +2739,7 @@ fn advance_scene(
                     // band (static face rows included) is a speculative row, so
                     // a corner the solver would otherwise ignore for one step
                     // cannot free-fall through the surface and be pushed out.
-                    if ahead && (!speculative || p.dist > prediction) {
+                    if ahead && (!speculative || pdist > prediction) {
                         p.data = V::zeros();
                         continue;
                     }
@@ -2630,18 +2753,19 @@ fn advance_scene(
                     } else {
                         pair_prev.push(p.data);
                     }
-                    depth = depth.max(-p.dist);
-                    if -p.dist > deepest {
-                        deepest = -p.dist;
+                    depth = depth.max(-pdist);
+                    if -pdist > deepest {
+                        deepest = -pdist;
                         push = n * ((deepest as f64 - 0.005).clamp(0., 0.5) * 0.3);
-                        witness = poses[a] * (local * p.local_p1).cast::<f64>();
+                        witness = poses[a] * (local * plocal1).cast::<f64>();
                     }
-                    let point = poses[a] * (local * p.local_p1).cast::<f64>();
-                    if speculative && -p.dist > 0.005 {
+                    let point = poses[a] * (local * plocal1).cast::<f64>();
+                    let curved_row = p.fid1 == rapier3d::parry::shape::PackedFeatureId::vertex(crate::spin_predict::CURVED_FID);
+                    if speculative && -pdist > 0.005 && !(curved_row && crate::spin_predict::curved_spec_enabled()) {
                         // F4: one projection row per penetrating witness, same
                         // beta/slop/clamp, so face contacts project as a
                         // translation and only genuine tilts rotate.
-                        projections.push((a, b, n * ((-p.dist as f64 - 0.005).clamp(0., 0.5) * 0.3), point, false));
+                        projections.push((a, b, n * ((-pdist as f64 - 0.005).clamp(0., 0.5) * 0.3), point, false));
                     }
                     contacts.push(Contact {
                         pair: [a, b],
@@ -2665,10 +2789,11 @@ fn advance_scene(
                         normal: n,
                         friction: geometry.pair_friction(a, m.subshape1, b),
                         impulse: p.data,
-                        bias: if ahead { f64::from(p.dist) / dt } else { 0. },
+                        bias: if ahead { f64::from(pdist) / dt } else { 0. },
                     });
                     slots.push(((a, b), mi, pi));
-                    gaps.push(f64::from(p.dist));
+                    gaps.push(f64::from(pdist));
+                    curved_rows.push(p.fid1 == rapier3d::parry::shape::PackedFeatureId::vertex(crate::spin_predict::CURVED_FID));
                 }
             }
             if speculative {
@@ -2730,7 +2855,7 @@ fn advance_scene(
                         };
                         if let Some((exit, d)) = crate::depen::minimum_translation(shape_at(a).as_ref(), shape_at(b).as_ref(), &rel, &normals, depth) {
                             let target = (exit - 0.005).clamp(0., 0.5) * 0.3;
-                            if std::env::var_os("LEGOPHYS_DIAG_PROJ").is_some() {
+                            if crate::env_on("LEGOPHYS_DIAG_PROJ") {
                                 eprintln!("D1 {a}/{b} rows {} probes {} exit {exit:.3} ms {:.2} d {:?} deep {:?} im {} {}", deep.len(), probes.get(), d1_clock.elapsed().as_secs_f64() * 1e3, (poses[a].rotation * d.cast::<f64>()).as_slice(), deep.iter().map(|(n, g)| (format!("{:.2?}", n.as_slice()), (g * 1e3).round() / 1e3)).collect::<Vec<_>>(), bodies[a].inverse_mass, bodies[b].inverse_mass);
                             }
                             projections.truncate(proj_first);
@@ -2780,11 +2905,12 @@ fn advance_scene(
         contacts = order.iter().map(|&i| contacts[i].clone()).collect();
         slots = order.iter().map(|&i| slots[i]).collect();
         gaps = order.iter().map(|&i| gaps[i]).collect();
+        curved_rows = order.iter().map(|&i| curved_rows[i]).collect();
     }
     let mut turns = vec![V::zeros(); poses.len()];
     np_::counts(contacts.len(), candidate_pairs);
     let projection_span = np_::Span::new(np_::PROJECTION);
-    if std::env::var_os("LEGOPHYS_DIAG_NO_PROJ").is_some() {
+    if crate::env_on("LEGOPHYS_DIAG_NO_PROJ") {
         projections.clear();
     }
     if !projections.is_empty() {
@@ -2825,7 +2951,7 @@ fn advance_scene(
                 break;
             }
         }
-        if std::env::var_os("LEGOPHYS_DIAG_PROJ").is_some() {
+        if crate::env_on("LEGOPHYS_DIAG_PROJ") {
             for (k, &(a, b, n, target, ra, rb, _, _, w)) in rows.iter().enumerate() {
                 let moved = (corrections[b] + turns[b].cross(&rb)) - (corrections[a] + turns[a].cross(&ra));
                 eprintln!("PROJ {a}/{b} n {:.3?} target {target:.4} applied {:.4} achieved {:.4} w {w:.3e}", n.as_slice(), applied[k], n.dot(&moved));
@@ -3170,13 +3296,19 @@ fn advance_scene(
                 if led {
                     crate::impulse_ledger::velocities("pre_solve", bodies, V::zeros());
                 }
-                for (c, g0) in contacts.iter_mut().zip(&gaps) {
+                let curved_spec = crate::spin_predict::curved_spec_enabled();
+                assert_eq!(curved_rows.len(), gaps.len(), "curved_rows out of sync with gaps");
+                for ((c, g0), &cv) in contacts.iter_mut().zip(&gaps).zip(&curved_rows) {
                     let [a, b] = c.pair;
                     // Rapier update(): contact points move rigidly with their
                     // bodies (dist = info.dist + (p1 - p2).n at current poses).
                     let moved = (disp[b] + (rot[b] * c.arms[1] - c.arms[1])) - (disp[a] + (rot[a] * c.arms[0] - c.arms[0]));
                     let gap = g0 + c.normal.dot(&moved);
-                    c.bias = if gap > 0.005 {
+                    c.bias = if curved_spec && cv {
+                        // curved_support row at the rolled-onto point: may
+                        // close to the 5 um rest depth (speculative).
+                        ((gap + 0.005) / h).max(0.)
+                    } else if gap > 0.005 {
                         gap / h
                     } else {
                         0.
@@ -3189,7 +3321,7 @@ fn advance_scene(
                 // of the tick; add the predicted-deepest body point as one
                 // more row (spin_predict.rs). Rows appended here carry no
                 // warm start and are not written back.
-                if s > 0 && crate::spin_predict::enabled() && std::env::var_os("LEGOPHYS_SPIN_PREDICT_SUBSTEP").is_some() {
+                if s > 0 && crate::spin_predict::enabled() && crate::env_on("LEGOPHYS_SPIN_PREDICT_SUBSTEP") {
                     let rest = (k - s) as f64 * h;
                     let reach = |i: usize| {
                         let sph = geometry.shape(i).compute_local_bounding_sphere();
@@ -3240,6 +3372,7 @@ fn advance_scene(
                         let moved = (disp[b] + (rot[b] * arms[1] - arms[1])) - (disp[a] + (rot[a] * arms[0] - arms[0]));
                         let gap = g0 + n.dot(&moved);
                         gaps.push(g0);
+                        curved_rows.push(false);
                         contacts.push(Contact {
                             pair: [a, b],
                             arms,
@@ -3400,8 +3533,17 @@ fn advance_scene(
     }
     for key in spin_witnesses.drain(..) {
         if let Some(pair) = cache.get_mut(&key) {
-            pair.manifolds.pop();
+            if let Some(m) = pair.manifolds.pop() {
+                if m.points.len() == 1 && m.points[0].fid1 == rapier3d::parry::shape::PackedFeatureId::vertex(crate::spin_predict::CURVED_FID) {
+                    curved_next.entry(key).or_default().push((m.subshape1, m.subshape2, m.points[0].local_p1, m.points[0].data));
+                }
+            }
         }
+    }
+    // Anchored curved rows: next tick's warm starts (pairs without one this
+    // tick forget theirs).
+    for (key, pair) in cache.iter_mut() {
+        pair.curved_warm = curved_next.remove(key).unwrap_or_default();
     }
     #[cfg(all(test, feature="python"))]
     if let Some((r,_))=robot.as_ref(){r.passive_stage(stage::Event::DriftBegin,Some(poses),bodies,&(dt,&corrections));}
@@ -3506,7 +3648,7 @@ fn advance_scene(
                         // a different face normal every pass, so the
                         // overlap never fell below 1.4 mm and every tick
                         // ran all 48 passes. Off: LEGOPHYS_D1_REPAIR_SHARED=1.
-                        if crate::depen::repair_defers(&d1_pairs, a, b, std::env::var_os("LEGOPHYS_D1_REPAIR_SHARED").is_some()) {
+                        if crate::depen::repair_defers(&d1_pairs, a, b, crate::env_on("LEGOPHYS_D1_REPAIR_SHARED")) {
                             continue;
                         }
                         if pass == 47 {
