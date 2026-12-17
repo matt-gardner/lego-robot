@@ -3293,6 +3293,7 @@ fn advance_scene(
         let mut disp = vec![V::zeros(); n];
         let mut rot = vec![UnitQuaternion::identity(); n];
         let mut total = vec![V::zeros(); contacts.len()];
+        let mut arm_warm_total = vec![V::zeros(); contacts.len()];
         for c in contacts.iter_mut() {
             c.impulse /= k as f64;
         }
@@ -3379,6 +3380,10 @@ fn advance_scene(
             for (tt, c) in total.iter_mut().zip(&contacts) {
                 *tt += c.impulse;
             }
+            for (wt, c) in arm_warm_total.iter_mut().zip(&contacts) {
+                // PGS's own warm start (stick-accepted rows keep it in c.warm; see the pile path's warm_total)
+                *wt += c.warm.unwrap_or(c.impulse);
+            }
             // Arm integration for this substep: the pile's pre-integration corrections land with the last substep.
             let int_span = np_::Span::new(np_::ARM_INTEGRATE);
             r.integrate(h, bodies, if s + 1 == k { &corrections } else { &no_correction }, true);
@@ -3391,8 +3396,9 @@ fn advance_scene(
         if led {
             crate::impulse_ledger::substep_begin(None, k);
         }
-        for (c, tt) in contacts.iter_mut().zip(total) {
+        for ((c, tt), wt) in contacts.iter_mut().zip(total).zip(arm_warm_total) {
             c.impulse = tt;
+            c.warm = if wt != tt { Some(wt) } else { None };
         }
         substep_motion = Some((disp, rot));
     } else if let Some((r, t)) = robot.as_mut() {
