@@ -2410,6 +2410,11 @@ fn arm_pile_legacy() -> bool {
     *F.get_or_init(|| std::env::var_os("LEGOPHYS_ARM_PILE_LEGACY").is_some_and(|v| v != "0"))
 }
 
+thread_local! {
+    /// B: bounded-safety F4 latch (pairs currently being depenetrated); see LEGOPHYS_PROJ_SAFETY_UM.
+    static SAFETY_LATCH: std::cell::RefCell<std::collections::HashSet<(usize, usize)>> = std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
 /// Sweep cap per substep (LEGOPHYS_SUBSTEP_SWEEPS); None = ceil(limit / k).
 fn substep_sweeps() -> Option<usize> {
     static S: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
@@ -3173,15 +3178,41 @@ fn advance_scene(
         // no resting/recurring overlap below s is ever projected.
         let safety = std::env::var("LEGOPHYS_PROJ_SAFETY_UM").ok().and_then(|x| x.parse::<f64>().ok()).map(|um| um * 1e-3);
         match safety {
-            Some(s) => projections.retain_mut(|p| {
-                let target = p.2.norm();
-                let depth = target / 0.3 + 0.005;
-                if depth <= s || target == 0. {
-                    return false;
-                }
-                p.2 *= ((depth - s) * 0.3).min(target) / target;
-                true
-            }),
+            Some(s) => {
+                // Latch: a pair whose overlap exceeded s is a defect and is depenetrated fully
+                // (normal F4 target, down to the skin) until it is back within the skin; pairs
+                // that never exceed s are never projected.
+                let full = std::env::var_os("LEGOPHYS_PROJ_SAFETY_NOLATCH").is_none();
+                SAFETY_LATCH.with(|l| {
+                    let mut l = l.borrow_mut();
+                    let mut deep_now = std::collections::HashSet::new();
+                    for p in projections.iter() {
+                        let depth = p.2.norm() / 0.3 + 0.005;
+                        if depth > s {
+                            deep_now.insert((p.0, p.1));
+                        }
+                    }
+                    l.extend(deep_now);
+                    let active: std::collections::HashSet<(usize, usize)> = projections.iter().map(|p| (p.0, p.1)).collect();
+                    // a latched pair with no penetrating witness beyond the skin is released
+                    l.retain(|k| active.contains(k));
+                    projections.retain_mut(|p| {
+                        let target = p.2.norm();
+                        let depth = target / 0.3 + 0.005;
+                        if target == 0. {
+                            return false;
+                        }
+                        if full && l.contains(&(p.0, p.1)) {
+                            return true;
+                        }
+                        if depth <= s {
+                            return false;
+                        }
+                        p.2 *= ((depth - s) * 0.3).min(target) / target;
+                        true
+                    });
+                });
+            }
             None => projections.clear(),
         }
     }

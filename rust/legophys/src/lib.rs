@@ -308,6 +308,13 @@ thread_local! {
         std::cell::Cell::new(std::env::var("LEGOPHYS_NO_ROW_SKIP").is_ok_and(|v| v == "1"));
 }
 
+thread_local! {
+    /// B: bodies the stick/exact path must not touch (e.g. bodies with arm/jaw rows in `extra`,
+    /// whose joint dynamics the CCP cannot see). Set by the caller for the next solve_with;
+    /// a non-empty mask also stops stick_first from running `extra` inside its CCP sweeps.
+    pub(crate) static STICK_EXCLUDE: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// DIAG (B, stick-first): LEGOPHYS_STICK_FIRST=1.
 fn stick_first_on() -> bool {
     static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -345,7 +352,8 @@ fn stick_first(
     extra: &mut impl FnMut(&mut [Body], &[Contact]) -> f64,
 ) {
     // LEGOPHYS_STICK_NO_EXTRA: CCP sweeps skip the extra rows (rolling), as in the first prototype.
-    let with_extra = std::env::var_os("LEGOPHYS_STICK_NO_EXTRA").is_none();
+    let exclude: Vec<bool> = STICK_EXCLUDE.with(|e| std::mem::take(&mut *e.borrow_mut()));
+    let with_extra = std::env::var_os("LEGOPHYS_STICK_NO_EXTRA").is_none() && !exclude.iter().any(|x| *x);
     const TOL: f64 = 1e-4;
     let diag = std::env::var_os("LEGOPHYS_DIAG_STICK_FIRST").is_some();
     let nb = b.len();
@@ -410,6 +418,12 @@ fn stick_first(
         }
     }
     let root: Vec<usize> = (0..nb).map(|i| find(&mut parent, i)).collect();
+    let mut excluded_root = vec![false; nb];
+    for (i, &x) in exclude.iter().enumerate().take(nb) {
+        if x && !fixed[i] {
+            excluded_root[root[i]] = true;
+        }
+    }
     // Per island: is the current CCP iterate also a Coulomb solution?
     let check = |b: &[Body], contacts: &[Contact]| -> (Vec<bool>, Vec<bool>, f64) {
         // "Loaded" = normal impulse above 1e-9 of the largest in this solve: interior-point duals
@@ -535,7 +549,12 @@ fn stick_first(
             break;
         }
     }
-    let (bad, has_row, worst_slip) = check(b, contacts);
+    let (mut bad, has_row, worst_slip) = check(b, contacts);
+    for r in 0..nb {
+        if excluded_root[r] {
+            bad[r] = true;
+        }
+    }
     // Exact path: islands the iterative CCP could not certify get the interior-point CCP.
     let mut exact_n = (0usize, 0usize, 0f64, 0u32);
     let desaxce: usize = std::env::var("LEGOPHYS_STICK_DESAXCE").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
@@ -548,7 +567,7 @@ fn stick_first(
     let ds_trace = std::env::var_os("LEGOPHYS_DIAG_DSITER").is_some();
     let (bad, has_row, worst_slip) = if exact_on() && bad.iter().any(|x| *x) {
         for r in 0..nb {
-            if fixed[r] || root[r] != r || !bad[r] || !has_row[r] {
+            if fixed[r] || root[r] != r || !bad[r] || !has_row[r] || excluded_root[r] {
                 continue;
             }
             let island: Vec<usize> = (0..nb).filter(|&i| !fixed[i] && root[i] == r).collect();
@@ -730,6 +749,11 @@ fn stick_first(
         }
         if diag && ds_stats.0 > 0 {
             eprintln!("STICKDESAXCE islands {} converged {} max_it {}", ds_stats.0, ds_stats.1, ds_stats.2);
+        }
+        for r in 0..nb {
+            if excluded_root[r] {
+                bad2[r] = true;
+            }
         }
         (bad2, h2, w2)
     } else {
