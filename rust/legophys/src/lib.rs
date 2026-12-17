@@ -810,6 +810,40 @@ fn stick_first(
                 // from below; if it is itself slip-free it IS the maximally dissipative Coulomb
                 // solution and no other start can beat it.
                 let starts_env = if ccp_slip.iter().all(|x| *x <= DS_TOL) { "a".to_string() } else { starts_env };
+                // perf R1 (LEGOPHYS_STICK_R1=1, B's per-row form): a loaded row whose PGS relative velocity exceeds
+                // g*h (a resting contact cannot build more than one substep of gravity; above it the row is in an
+                // impact/sliding regime), or a loaded speculative row, keeps its de Saxce offset frozen at the
+                // CCP-slip start value; only the resting rows iterate and set convergence; one start ('a').
+                // Frozen rows still face the sliding-admitting acceptance check below.
+                let r1 = std::env::var_os("LEGOPHYS_STICK_R1").is_some();
+                let vth: f64 = std::env::var("LEGOPHYS_STICK_R1_VTH").ok().and_then(|s| s.parse().ok()).unwrap_or(9810. * 0.0005);
+                let frozen: Vec<bool> = if r1 {
+                    let lmax_pgs = irows.iter().map(|&(ci, bs)| bs[0].dot(&saved_c[ci])).fold(0f64, f64::max);
+                    irows.iter().map(|&(ci, bs)| {
+                        let c = &contacts[ci];
+                        let loaded = bs[0].dot(&saved_c[ci]) > 1e-9 * lmax_pgs;
+                        if !loaded {
+                            return false;
+                        }
+                        if c.bias > 0. {
+                            return true;
+                        }
+                        let sp = |i: usize, r: V| saved_b[i].0 + saved_b[i].1.cross(&r);
+                        let va = if fixed[c.pair[0]] { b[c.pair[0]].speed(c.arms[0]) } else { sp(c.pair[0], c.arms[0]) };
+                        let vd = if fixed[c.pair[1]] { b[c.pair[1]].speed(c.arms[1]) } else { sp(c.pair[1], c.arms[1]) };
+                        (vd - va).norm() > vth
+                    }).collect()
+                } else {
+                    vec![false; irows.len()]
+                };
+                let any_frozen = frozen.iter().any(|x| *x);
+                if any_frozen {
+                    stg[6] += 1.;
+                }
+                let starts_env = if any_frozen { "a".to_string() } else { starts_env };
+                // perf R2 (LEGOPHYS_STICK_R2=1): abort a start once the projected iterations to DS_TOL at the observed
+                // contraction exceed the remaining budget (or it stops contracting); abort = not converged.
+                let r2 = std::env::var_os("LEGOPHYS_STICK_R2").is_some();
                 let mut best: Option<(f64, (Vec<(V, V)>, Vec<V>), char)> = None;
                 let mut conv_kes: Vec<(char, f64)> = vec![];
                 let mut it_max = 0;
@@ -823,6 +857,7 @@ fn stick_first(
                         stg[5] += 1.;
                     }
                     let mut it = 0;
+                    let mut res_prev = f64::INFINITY;
                     while !converged && it < desaxce {
                         it += 1;
                         let st2 = crate::stick_exact::solve_island(b, contacts, &island, &irows, &off);
@@ -833,13 +868,22 @@ fn stick_first(
                             break;
                         }
                         let next = slip_of(b, contacts);
-                        let res = next.iter().zip(&off).map(|(x, y)| (x - y).abs()).fold(0f64, f64::max);
+                        let res = next.iter().zip(&off).zip(&frozen).filter(|(_, f)| !**f).map(|((x, y), _)| (x - y).abs()).fold(0f64, f64::max);
                         if ds_trace {
                             let worst = next.iter().zip(&off).enumerate().max_by(|x, y| (x.1 .0 - x.1 .1).abs().total_cmp(&(y.1 .0 - y.1 .1).abs())).map(|(k, (x, y))| (contacts[irows[k].0].pair, *x, *y));
                             eprintln!("DSITER start {start} it {it} res {res:.3e} worst {:?}", worst);
                         }
-                        off = off.iter().zip(&next).map(|(o, n)| o + ds_theta * (n - o)).collect();
+                        off = off.iter().zip(&next).zip(&frozen).map(|((o, n), f)| if *f { *o } else { o + ds_theta * (n - o) }).collect();
                         converged = res <= DS_TOL;
+                        if r2 && !converged && it >= 2 {
+                            let rate = res / res_prev;
+                            let needed = if rate < 1. && rate > 0. { (DS_TOL / res).ln() / rate.ln() } else { f64::INFINITY };
+                            if it as f64 + needed > desaxce as f64 {
+                                stg[7] += 1.;
+                                break;
+                            }
+                        }
+                        res_prev = res;
                     }
                     it_max = it_max.max(it);
                     if converged {
@@ -981,9 +1025,9 @@ fn stick_first(
         STICK_REJECTED.with(|r| *r.borrow_mut() = (0..nb).map(|i| !fixed[i] && bad[root[i]]).collect());
     }
     if stage_on {
-        eprintln!("STICKSTAGE total_ms {:.3} ccp_ms {:.3} exact_ms {:.3} ds_ms {:.3} n_exact {} n_ds {} n_starts {} islands {} accepted {} rejected {} rows {}",
+        eprintln!("STICKSTAGE total_ms {:.3} ccp_ms {:.3} exact_ms {:.3} ds_ms {:.3} n_exact {} n_ds {} n_starts {} islands {} accepted {} rejected {} rows {} frozen_islands {} r2_aborts {}",
             stage_t0.elapsed().as_secs_f64() * 1e3, stg[0] * 1e3, stg[1] * 1e3, stg[2] * 1e3, stg[3], stg[4], stg[5],
-            accepted + rejected, accepted, rejected, contacts.len());
+            accepted + rejected, accepted, rejected, contacts.len(), stg[6], stg[7]);
     }
     let keep_pgs = std::env::var_os("LEGOPHYS_STICK_KEEP_PGS_IMPULSE").is_some();
     for (ci, c) in contacts.iter_mut().enumerate() {
