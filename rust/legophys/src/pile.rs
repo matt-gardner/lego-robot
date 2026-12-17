@@ -3745,7 +3745,7 @@ fn advance_scene(
                                     // speculative allowance: per-substep gap/h by default (B: an island must not
                                     // approach faster than the substepped path allows); LEGOPHYS_STICK_COLLAPSE_SPEC_DT=1
                                     // uses the full-tick gap/dt.
-                                    if std::env::var_os("LEGOPHYS_STICK_COLLAPSE_SPEC_DT").is_some() {
+                                    if crate::env_on("LEGOPHYS_STICK_COLLAPSE_SPEC_DT") {
                                         c.bias *= h / dt;
                                     }
                                 }

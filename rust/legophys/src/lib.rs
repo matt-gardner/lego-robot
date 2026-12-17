@@ -459,14 +459,14 @@ pub(crate) fn island_keys(b: &[Body], contacts: &[Contact]) -> (Vec<usize>, Vec<
     (root, keys)
 }
 fn certify_on() -> bool {
-    std::env::var_os("LEGOPHYS_STICK_SKIP_CERTIFIED").is_some() || collapse_on()
+    crate::env_on("LEGOPHYS_STICK_SKIP_CERTIFIED") || collapse_on()
 }
 /// Collapsed islands with speculative rows use the full-tick allowance gap/dt (default on; LEGOPHYS_STICK_COLLAPSE_NOSPEC=1 excludes them).
 fn collapse_spec_ok() -> bool {
     std::env::var_os("LEGOPHYS_STICK_COLLAPSE_NOSPEC").is_none()
 }
 pub(crate) fn collapse_on() -> bool {
-    std::env::var_os("LEGOPHYS_STICK_COLLAPSE").is_some() && exact_on()
+    crate::env_on("LEGOPHYS_STICK_COLLAPSE") && exact_on()
 }
 /// perf LEGOPHYS_STICK_COLLAPSE: dynamic bodies of islands the exact path certified on its last run with an
 /// unchanged key and no speculative row; these advance once per tick (pile.rs substep loop).
@@ -477,7 +477,7 @@ pub(crate) fn collapse_bodies(b: &[Body], contacts: &[Contact], k: usize) -> Vec
     // LEGOPHYS_STICK_COLLAPSE_SPEC_LIMIT=1 (B option 2): an island with a speculative row that would close its gap
     // within the tick at the current approach speed (-v_n dt > gap, i.e. -v_n k > bias with bias = gap/h) is not
     // collapsed; other speculative islands may collapse.
-    let limit = std::env::var_os("LEGOPHYS_STICK_COLLAPSE_SPEC_LIMIT").is_some();
+    let limit = crate::env_on("LEGOPHYS_STICK_COLLAPSE_SPEC_LIMIT");
     for c in contacts {
         if c.bias > 0. {
             let closing = if limit {
@@ -575,7 +575,7 @@ fn stick_first(
         .collect();
     let local = |c: &Contact, bs: &[V; 3], x: V| V::new(bs[0].dot(&x), bs[1].dot(&x), bs[2].dot(&x));
     let limit = std::env::var("LEGOPHYS_STICK_SWEEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(limit);
-    let nncg = std::env::var_os("LEGOPHYS_STICK_NNCG").is_some();
+    let nncg = crate::env_on("LEGOPHYS_STICK_NNCG");
     let mut lam0: Vec<V> = contacts.iter().map(|c| c.impulse).collect();
     let mut p = vec![V::zeros(); contacts.len()];
     let mut rprev = 0f64;
@@ -623,7 +623,7 @@ fn stick_first(
     }
     // perf (LEGOPHYS_STICK_SKIP_CERTIFIED=1): an island the exact path certified on the previous solve, with the
     // same body set and row signature, skips the iterative CCP sweeps and goes straight to the exact path.
-    let skip_on = exact_on() && exact_this_substep() && std::env::var_os("LEGOPHYS_STICK_SKIP_CERTIFIED").is_some();
+    let skip_on = exact_on() && exact_this_substep() && crate::env_on("LEGOPHYS_STICK_SKIP_CERTIFIED");
     let keys: Vec<Option<(Vec<usize>, u64)>> = if certify_on() { island_keys(b, contacts).1 } else { Vec::new() };
     let island_key = |r: usize| -> (Vec<usize>, u64) { keys[r].clone().unwrap_or_default() };
     let skip_island: Vec<bool> = if skip_on {
@@ -804,7 +804,7 @@ fn stick_first(
                 .map(|(ci, _)| (ci, rows[ci].0))
                 .collect();
             // perf R1 frozen rows, computed from the PGS state before any exact solve (see the de Saxce block).
-            let r1 = std::env::var_os("LEGOPHYS_STICK_R1").is_some();
+            let r1 = crate::env_on("LEGOPHYS_STICK_R1");
             let vth: f64 = std::env::var("LEGOPHYS_STICK_R1_VTH").ok().and_then(|s| s.parse().ok()).unwrap_or(9810. * 0.0005);
             let (frozen_early, n_loaded): (Vec<bool>, usize) = if r1 {
                 let lmax_pgs = irows.iter().map(|&(ci, bs)| bs[0].dot(&saved_c[ci])).fold(0f64, f64::max);
@@ -841,7 +841,7 @@ fn stick_first(
             }
             let st = {
                 // perf fast path (LEGOPHYS_STICK_ACTIVE=1): active-set equality solve, interior point on failure.
-                let fast = if std::env::var_os("LEGOPHYS_STICK_ACTIVE").is_some() {
+                let fast = if crate::env_on("LEGOPHYS_STICK_ACTIVE") {
                     let s = crate::stick_exact::solve_island_active(b, contacts, &island, &irows, TOL);
                     if diag {
                         eprintln!("STICKACTIVE ok {} rounds {} ms {:.3}", s.ok, s.iterations, s.seconds * 1e3);
@@ -938,7 +938,7 @@ fn stick_first(
                 let starts_env = if any_frozen { "a".to_string() } else { starts_env };
                 // perf R2 (LEGOPHYS_STICK_R2=1): abort a start once the projected iterations to DS_TOL at the observed
                 // contraction exceed the remaining budget (or it stops contracting); abort = not converged.
-                let r2 = std::env::var_os("LEGOPHYS_STICK_R2").is_some();
+                let r2 = crate::env_on("LEGOPHYS_STICK_R2");
                 let mut best: Option<(f64, (Vec<(V, V)>, Vec<V>), char)> = None;
                 let mut conv_kes: Vec<(char, f64)> = vec![];
                 let mut it_max = 0;
@@ -1015,13 +1015,13 @@ fn stick_first(
                                     }
                                 }
                             }
-                            if n_bad > 0 && std::env::var_os("LEGOPHYS_STICK_FROZEN_REJECT").is_some() {
+                            if n_bad > 0 && crate::env_on("LEGOPHYS_STICK_FROZEN_REJECT") {
                                 restore(b, contacts, &s0);
                                 continue;
                             }
                         }
                         // maximal dissipation also against PGS's own (approximate) solution
-                        if k_ds <= k_pgs * (1. + 1e-9) + 1e-300 || std::env::var_os("LEGOPHYS_STICK_DS_NOKE").is_some() {
+                        if k_ds <= k_pgs * (1. + 1e-9) + 1e-300 || crate::env_on("LEGOPHYS_STICK_DS_NOKE") {
                             ds_ok[r] = true;
                         } else if ds_trace {
                             eprintln!("DSKE reject island {} KE ds {:.4e} > pgs {:.4e}", island.len(), k_ds, k_pgs);
@@ -1149,7 +1149,7 @@ fn stick_first(
             stage_t0.elapsed().as_secs_f64() * 1e3, stg[0] * 1e3, stg[1] * 1e3, stg[2] * 1e3, stg[3], stg[4], stg[5],
             accepted + rejected, accepted, rejected, contacts.len(), stg[6], stg[7], dyn_skipped);
     }
-    let keep_pgs = std::env::var_os("LEGOPHYS_STICK_KEEP_PGS_IMPULSE").is_some();
+    let keep_pgs = crate::env_on("LEGOPHYS_STICK_KEEP_PGS_IMPULSE");
     for (ci, c) in contacts.iter_mut().enumerate() {
         let [a, d] = c.pair;
         let owner = if !fixed[a] { a } else { d };

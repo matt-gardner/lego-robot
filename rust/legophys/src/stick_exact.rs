@@ -122,8 +122,8 @@ pub(crate) fn solve_island(
     if let Some(x) = envf("LEGOPHYS_STICK_GAPREL") { settings.tol_gap_rel = x; }
     if let Some(x) = envf("LEGOPHYS_STICK_FEAS") { settings.tol_feas = x; }
     if let Ok(s) = std::env::var("LEGOPHYS_STICK_SOLVER") { settings.direct_solve_method = s; }
-    if std::env::var_os("LEGOPHYS_STICK_NOEQ").is_some() { settings.equilibrate_enable = false; }
-    if std::env::var_os("LEGOPHYS_STICK_NOREFINE").is_some() { settings.iterative_refinement_enable = false; }
+    if crate::env_on("LEGOPHYS_STICK_NOEQ") { settings.equilibrate_enable = false; }
+    if crate::env_on("LEGOPHYS_STICK_NOREFINE") { settings.iterative_refinement_enable = false; }
     let t_build = t0.elapsed().as_secs_f64();
     let mut solver = DefaultSolver::new(&p, &q, &a, &bvec, &cones, settings);
     let t_setup = t0.elapsed().as_secs_f64();
