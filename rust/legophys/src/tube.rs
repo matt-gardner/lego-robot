@@ -373,8 +373,10 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
         // up to the band less than `exact` (patch_axes).
         let deepest = contacts.iter().map(|c| c.dist).fold(f32::INFINITY, f32::min) as f64;
         let ulp = 8. * f32::EPSILON as f64 * (1. + pose.translation.vector.norm() as f64 + t.outer.radius as f64 + t.outer.half_height as f64);
-        let ok = exact.is_some_and(|(g, q)| g <= deepest + ulp
-            && (g >= 0. || other.contains_point(pose, &Point3::from(q.cast::<f32>()))));
+        let ok = exact.is_some_and(|(g, through)| g <= deepest + ulp && !through);
+        if crate::env_flag!("LEGOPHYS_DIAG_TUBE_PRODUCER") && !ok && !p.is_empty() {
+            eprintln!("PATCHREJECT {name} exact {:?} existing {deepest} ulp {ulp} rows {}", exact.map(|e| e.0), p.len());
+        }
         if !p.is_empty() && ok {
             set_prod(name);
             contacts = p;
@@ -392,7 +394,7 @@ impl Tube {
     /// and the crossings of the tube circles with the projected cap rim
     /// (trig2_roots in the rim angle). Candidates: the canonical diagonals
     /// (as annulus_patch), the depth-gradient extremes, and the crossings.
-    pub fn annulus_cap_patch(&self, pose: &Isometry3<f32>, stud: &Cylinder, s: f32, margin: f32) -> (Vec<Contact>, Option<(f64, crate::flat_patch::D)>) {
+    pub fn annulus_cap_patch(&self, pose: &Isometry3<f32>, stud: &Cylinder, s: f32, margin: f32) -> (Vec<Contact>, Option<(f64, bool)>) {
         use crate::flat_patch::D;
         let none = (Vec::new(), None);
         let (ro, ri, h, s) = (self.outer.radius as f64, self.bore, self.outer.half_height as f64, s as f64);
@@ -438,7 +440,8 @@ impl Tube {
         let pts: Vec<(f64, D, D)> = cand.into_iter().filter(|p| in_annulus(p) && on_cap(p))
             .map(|p| { let t = gap(&p); (t, p, p + f * t) }).filter(|x| x.0 <= margin as f64).collect();
         let Some((pts, exact)) = crate::flat_patch::reduce_axes(pts, margin, [u, v]) else { return none };
-        let exact = Some((exact.0, exact.1));
+        // Passed through: the line along f leaves the stud (far cap) before the end plane.
+        let exact = Some((exact.0, exact.0 + 2. * hh / -mf < 0.));
         let n1 = rapier3d::na::Unit::new_unchecked(Vector3::new(0., s as f32, 0.));
         let n2 = rapier3d::na::Unit::new_normalize(pose.rotation.inverse() * -*n1);
         (pts.into_iter().map(|(gap, p, x)| {
@@ -451,7 +454,7 @@ impl Tube {
     /// (`pose`: polytope frame -> tube frame): region = bore <= r <= ro on the
     /// end plane, boundary candidates exact (`flat_patch::circle_points` on both
     /// circles, arc ends from circle crossings of the polytope's edges).
-    pub fn annulus_patch(&self, pose: &Isometry3<f32>, other: &dyn rapier3d::parry::shape::Shape, s: f32, margin: f32) -> (Vec<Contact>, Option<(f64, crate::flat_patch::D)>) {
+    pub fn annulus_patch(&self, pose: &Isometry3<f32>, other: &dyn rapier3d::parry::shape::Shape, s: f32, margin: f32) -> (Vec<Contact>, Option<(f64, bool)>) {
         use crate::flat_patch::D;
         let (ro, ri, h, s) = (self.outer.radius as f64, self.bore, self.outer.half_height as f64, s as f64);
         let tol = 1e-7 * (1. + ro);
@@ -478,7 +481,18 @@ impl Tube {
         }
         let region = crate::flat_patch::Region { f, off: h, points, inside: &inside, crossings: &crossings };
         let Some((pts, exact)) = crate::flat_patch::patch_axes(&region, other, pose, margin, [u, v]) else { return (Vec::new(), None) };
-        let exact = Some((exact.0, exact.1));
+        // Passed through: p (on the end plane) lies beyond the partner's far
+        // face, the face most aligned with f (r4/1976's thin box). Side faces
+        // nearly parallel to f are not exits: at a boundary point their
+        // rounding would flag a resting contact.
+        let through = {
+            let inv = pose.inverse();
+            let o = inv * Point3::from(exact.1.cast::<f32>());
+            let d = inv.rotation * f.cast::<f32>();
+            crate::face_normal::faces(other).and_then(|fs| fs.iter().max_by(|a, b| a.0.dot(&d).total_cmp(&b.0.dot(&d)))
+                .map(|(nn, dd, _)| *dd - nn.dot(&o.coords) < 0.)).unwrap_or(false)
+        };
+        let exact = Some((exact.0, through));
         let n1 = rapier3d::na::Unit::new_unchecked(Vector3::new(0., s as f32, 0.));
         let n2 = rapier3d::na::Unit::new_normalize(pose.rotation.inverse() * -*n1);
         (pts.into_iter().map(|(gap, p, x)| {
