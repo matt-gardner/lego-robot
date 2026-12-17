@@ -276,43 +276,44 @@ def main(out):
             if contact is None:
                 continue
             rep["grasp_rule"] = dict(getattr(pick_plan.grasp_contact, "last", {}))
-        at, e2 = ik(contact, heading, q0)
-        if at is None and not TILT and os.environ.get("GRASP_Z_FALLBACK", "1") == "1":
-            # s55 fallback (tall parts): other grasp heights inside the full-width side band, highest first, keeping
-            # the grip centre >= TOP_MARGIN below the band top and the pad >= PAD_TABLE_CLEAR above the table.
-            gr = rep.get("grasp_rule") or {}
-            if gr.get("band_mm"):
-                b_lo, b_hi = gr["band_mm"][0] * 1e-3, gr["band_mm"][1] * 1e-3
-                lift_pad = (pick_plan.PAD_BELOW_SITE - pick_plan.PAD_ABOVE_SITE) / 2
-                z_min = max(b_lo + lift_pad, TABLE_Z + pick_plan.PAD_TABLE_CLEAR + pick_plan.PAD_BELOW_SITE)
-                z_max = b_hi - pick_plan.TOP_MARGIN + lift_pad
-                tried = []
-                for zs in np.arange(z_max, z_min - 1e-9, -0.003):
-                    if abs(zs - contact[2]) < 1e-4:
-                        continue
-                    c2 = np.r_[contact[:2], zs]
-                    at, e2 = ik(c2, heading, q0); tried.append(round(float(zs) * 1e3, 1))
-                    if at is not None:
-                        rep.setdefault("grasp_z_fallback", []).append(dict(heading_deg=round(math.degrees(heading), 1),
-                                                                          from_site_mm=round(float(contact[2]) * 1e3, 1), to_site_mm=round(float(zs) * 1e3, 1)))
-                        contact = c2
-                        break
-                if at is None:
-                    rep.setdefault("grasp_z_fallback_failed", []).append(dict(heading_deg=round(math.degrees(heading), 1), tried_site_mm=tried))
-        print("heading", round(math.degrees(heading), 1), "contact", np.round(contact, 4), "at", at is not None, round(e2, 5), flush=True)
-        if at is None:
-            continue
-
-        def highest(seed_q, cap=0.05):
+        def highest(c_, seed_q, cap=0.05):
             for dz in np.arange(cap, 0.009, -0.0025):
-                q_, _ = ik(contact + appr * dz, heading, seed_q)
+                q_, _ = ik(c_ + appr * dz, heading, seed_q)
                 if q_ is not None:
                     return q_, float(dz)
             return None, 0.0
-        above, dz_above = highest(np.r_[at, q0[5]])
+        # Candidate grasp heights: the rule's height first; then (s55 fallback, tall parts) other heights inside the
+        # full-width side band, LOWEST first (a lower grasp also lowers the approach pose, which is what runs out of
+        # reach on a 61 mm part), keeping the grip centre >= TOP_MARGIN below the band top and the pad >=
+        # PAD_TABLE_CLEAR above the table. A candidate needs both the grasp IK and an approach >= 15 mm.
+        cands = [contact]
+        gr = rep.get("grasp_rule") or {}
+        if not TILT and os.environ.get("GRASP_Z_FALLBACK", "1") == "1" and gr.get("band_mm"):
+            b_lo, b_hi = gr["band_mm"][0] * 1e-3, gr["band_mm"][1] * 1e-3
+            lift_pad = (pick_plan.PAD_BELOW_SITE - pick_plan.PAD_ABOVE_SITE) / 2
+            z_min = max(b_lo + lift_pad, TABLE_Z + pick_plan.PAD_TABLE_CLEAR + pick_plan.PAD_BELOW_SITE)
+            z_max = b_hi - pick_plan.TOP_MARGIN + lift_pad
+            cands += [np.r_[contact[:2], zs] for zs in np.arange(z_min, z_max + 1e-9, 0.003) if abs(zs - contact[2]) > 1e-4]
+        found = None; tried = []
+        for ci, c_ in enumerate(cands):
+            at, e2 = ik(c_, heading, q0)
+            above, dz_above = highest(c_, np.r_[at, q0[5]]) if at is not None else (None, 0.0)
+            tried.append(dict(site_mm=round(float(c_[2]) * 1e3, 1), at=at is not None, approach_dz_mm=round(dz_above * 1e3, 1)))
+            if above is not None and dz_above >= 0.015:
+                found = (c_, at, above, dz_above, ci); break
+        print("heading", round(math.degrees(heading), 1), "contact", np.round(contact, 4), "tried", tried[:3], "found", found is not None, flush=True)
+        if found is None:
+            if len(cands) > 1:
+                rep.setdefault("grasp_z_fallback_failed", []).append(dict(heading_deg=round(math.degrees(heading), 1), tried=tried))
+            continue
+        c_, at, above, dz_above, ci = found
+        if ci > 0:
+            rep.setdefault("grasp_z_fallback", []).append(dict(heading_deg=round(math.degrees(heading), 1),
+                                                              from_site_mm=round(float(contact[2]) * 1e3, 1), to_site_mm=round(float(c_[2]) * 1e3, 1)))
+        contact = c_
         high, lift = above, above
         print("  approach/lift dz", dz_above, flush=True)
-        if above is not None and dz_above >= 0.015:
+        if True:
             chosen = (heading, contact, at, above, high, lift)
             break
     if chosen is None:
