@@ -3339,6 +3339,14 @@ fn advance_scene(
             let prep_span = np_::Span::new(np_::ARM_PREPARE);
             r.prepare(t0 + s as f64 * h, h, &sub_poses, bodies, geometry);
             drop(prep_span);
+            // B (exact release): islands coupled to arm/jaw rows never take the stick/exact path (the arm's
+            // rows are solved inside PGS's `extra` sweep, which the stick CCP cannot see); stick_first takes
+            // the mask on its next call.
+            if crate::stick_first_on() {
+                let mut touched = vec![false; bodies.len()];
+                r.mark_dynamic_contacts(&mut touched);
+                crate::STICK_EXCLUDE.with(|e| *e.borrow_mut() = touched);
+            }
             let global_span = np_::Span::new(np_::ARM_GLOBAL);
             let mut rolling = rolling_base.clone();
             if !rolling.is_empty() {
