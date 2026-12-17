@@ -178,6 +178,34 @@ pub(crate) mod legacy_snapshot {
         if active() { Ok(Warm::new()) } else { Warm::deserialize(d) }
     }
 }
+/// A cached manifold whose normal disagrees with the exact leaf-pair normal at
+/// the current poses by more than parry's own 1 degree coherence angle (s1641:
+/// a tile that slid flat onto a stud cap kept the 6.3 degree rim normal it was
+/// created with; F1 judges witnesses against that same normal, so it never
+/// noticed, and the tilted rows held the tile on a slope past its friction
+/// angle). Only touching manifolds (deepest witness within the 5 um slop).
+fn normal_stale(
+    first: &SharedShape,
+    second: &SharedShape,
+    relative: &Isometry3<f32>,
+    m: &ContactManifold<(), V>,
+) -> bool {
+    let Some(deep) = m.points.iter().map(|p| p.dist).min_by(f32::total_cmp) else { return false };
+    if deep > 0.005 {
+        return false;
+    }
+    let (Some(l1), Some(l2)) = (crate::collision::leaf(first, m.subshape1), crate::collision::leaf(second, m.subshape2)) else {
+        return false;
+    };
+    let local = m.subshape_pos1.unwrap_or_default().inverse() * relative * m.subshape_pos2.unwrap_or_default();
+    let Ok(Some(c)) = rapier3d::parry::query::contact(&Isometry3::identity(), l1.as_ref(), &local, l2.as_ref(), 0.005) else {
+        return false;
+    };
+    let Some(cached) = m.local_n1.try_normalize(1e-6) else { return false };
+    // local_n1 and c.normal1 are both in the subshape-1 frame.
+    cached.dot(&c.normal1) < 1f32.to_radians().cos()
+}
+
 /// A cached manifold whose deepest witness is shallower than the exact
 /// convex depth of its leaf pair by more than the 5 um contact slop: parry's coherence reuse missed a deeper
 /// feature (s1133 baseplate corner, 1.64 mm).
@@ -430,6 +458,18 @@ impl Pair {
                 // A zero normal fails the coherence dot test for every
                 // relative rotation (copying n1 does not when R*n1 = -n1).
                 m.local_n2 = rapier3d::na::Vector3::zeros();
+            }
+        }
+        if catalog && !crate::env_flag!("LEGOPHYS_NO_NORMAL_STALE") {
+            // Normal-stale manifolds (s1641): see normal_stale. Regenerate
+            // exactly as F1 / depth-stale do.
+            for m in &mut self.manifolds {
+                if normal_stale(first, second, legacy_relative, m) {
+                    if crate::env_flag!("LEGOPHYS_DIAG_NORMAL_STALE") {
+                        eprintln!("NSTALE sub ({},{})", m.subshape1, m.subshape2);
+                    }
+                    m.local_n2 = rapier3d::na::Vector3::zeros();
+                }
             }
         }
         if catalog && !crate::env_flag!("LEGOPHYS_NO_DEPTH_STALE") {
