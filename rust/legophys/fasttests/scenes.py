@@ -3981,4 +3981,12 @@ for _c in ("s63", "s62"):
         SCENES[f"pick_place_{_c}_jaw_energy_{_tag}"] = (_pick_regression(_c, _dt), ("arm", "grasp", "pile", "energy", "slow"))
 
 
+@scene("s1860_3005pwc_knife_edge_wobble", ["settle", "warm_start", "restore", "slow"])
+def _():
+    """s1860 3005pwc knife-edge lossless wobble (warm-start spring); see s1860_regression.py for gates/fixture.
+    (impacts helper/impacts/s1860-regression b3c9239; scene + fixture only, its diag switches not taken)"""
+    import s1860_regression
+    return s1860_regression.run()
+
+
 _apply_coulomb_limits()
