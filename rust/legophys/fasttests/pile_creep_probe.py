@@ -50,8 +50,50 @@ def energy(s, i):
     Iw = Rm @ np.asarray(mp[i]["tensor_kg_m2"], float) @ Rm.T
     return 0.5 * mp[i]["mass_kg"] * v @ v, 0.5 * o @ Iw @ o, mp[i]["mass_kg"] * 9.81 * c[2]
 n = int(round(S / dt)); X = []
+ENERGY = os.environ.get("ENERGY") == "1"
+EW = {}; Eseries = []; Wproj_sum = 0.0; Wint_sum = 0.0; resPE_sum = 0.0; resKE_sum = 0.0
+if ENERGY:
+    w.configure_impulse_ledger(True)
 PROJ_TICKS = {int(x) for x in os.environ.get("PROJ_DIAG_TICKS", "").split(",") if x}
 for k in range(1, n + 1):
+    if ENERGY:
+        e0 = snap()
+        w.step(1)
+        e1 = snap(); last = w.impulse_ledger(B)["last_native_interval"]
+        c0_, v0_, o0_, _ = e0[B]; c1_, v1_, o1_, _ = e1[B]
+        va_, oa_ = (v0_ + v1_) / 2, (o0_ + o1_) / 2
+        mB = mp[B]["mass_kg"]; Jrep = np.zeros(3); Wrows = 0.0
+        for r in last.get("pairs", []):
+            mine = r["b"] if r["b"]["body_id"] == B else r["a"]; other = r["a"] if mine is r["b"] else r["b"]
+            sg = 1.0 if mine is r["b"] else -1.0
+            J = sg * np.asarray(r["impulse_on_b_world_ns"], float)
+            M = np.asarray(r["moment_on_b_about_reference_world_nms"] if mine is r["b"] else r["moment_on_a_about_reference_world_nms"], float)
+            if r.get("phase") == "velocity_repair":
+                Jrep += J
+            if not np.any(J) and not np.any(M):
+                continue
+            Jn = sg * np.asarray(r["normal_impulse_on_b_world_ns"], float); Jt = sg * np.asarray(r["tangent_impulse_on_b_world_ns"], float)
+            lever = np.asarray(r["application_point_world_m"], float) - c1_
+            Wn = Jn @ va_ + np.cross(lever, Jn) @ oa_; Wt = Jt @ va_ + np.cross(lever, Jt) @ oa_
+            Wtot = J @ va_ + M @ oa_; Wrows += Wtot
+            oid = other.get("body_id")
+            pn = "table" if other["kind"] == "static" and oid == 0 else (f"static{oid}" if other["kind"] == "static" else (f"arm{other['link_id']}" if other["kind"] == "arm" else f"b{oid}:{mp[oid]['name'].split('#')[0]}"))
+            key = (pn, f"{mine['subshape_id']}/{other.get('subshape_id')}", r["producer"], r["phase"])
+            a = EW.setdefault(key, [0.0, 0.0, 0.0, 0.0, 0.0, 0])   # normal, friction, couple(rest), total, positive-total, rows
+            a[0] += Wn; a[1] += Wt; a[2] += Wtot - Wn - Wt; a[3] += Wtot; a[4] += max(Wtot, 0.0); a[5] += 1
+        KT0, KR0, PE0 = energy(e0, B); KT1, KR1, PE1 = energy(e1, B)
+        Wg = -mB * 9.81 * va_[2] * dt
+        vpos = v1_ - Jrep / mB
+        pcs = [pc for pc in last.get("pose_corrections", []) if pc["endpoint"].get("body_id") == B]
+        Wp = sum(mB * 9.81 * float(pc["com_translation_world_m"][2]) for pc in pcs)
+        Wproj_sum += Wp; Wint_sum += mB * 9.81 * vpos[2] * dt + Wg
+        resPE_sum += (PE1 - PE0) - mB * 9.81 * vpos[2] * dt - Wp
+        resKE_sum += (KT1 + KR1 - KT0 - KR0) - Wrows - Wg
+        Eseries.append((k, KT1, KR1, PE1))
+        P = np.asarray(w.poses())[I]; V = np.asarray(w.velocities())[I]; X.append(P[:3].copy())
+        if k % int(round(0.25 / dt)) == 0:
+            print(f"t {k*dt:6.2f} KE {(KT1+KR1)*1e9:8.4f} nJ (rot {KR1*1e9:.4f}) PE-PE0 {(PE1-Eseries[0][3])*1e9:+9.4f} nJ |v| {np.linalg.norm(V[:3])*1e3:.3f} mm/s w {np.round(V[3:], 3).tolist()}")
+        continue
     if PROJ_TICKS:
         if k in PROJ_TICKS:
             os.environ["LEGOPHYS_DIAG_PROJ_BODY"] = str(B); print(f"--- PROJ diag tick {k}", flush=True)
@@ -106,6 +148,11 @@ for k in range(1, n + 1):
         print()
         w.configure_impulse_ledger(False)
 X = np.array(X)
+if ENERGY:
+    print(f"\nKE closure residual sum {resKE_sum*1e9:+.3e} nJ; PE: W_proj {Wproj_sum*1e9:+.4f} nJ, W_integrator {Wint_sum*1e9:+.4f} nJ, residual {resPE_sum*1e9:+.3e} nJ")
+    print("cumulative work on body by (partner, my/their leaf, producer, phase), nJ: normal friction couple total | positive-only, rows")
+    for key, a in sorted(EW.items(), key=lambda kv: -kv[1][4])[:24]:
+        print(f"  {key[0]:>16} {key[1]:>7} {key[2] + '/' + key[3]:<50} {a[0]*1e9:+9.4f} {a[1]*1e9:+9.4f} {a[2]*1e9:+9.4f} {a[3]*1e9:+9.4f} | +{a[4]*1e9:8.4f} {a[5]:6d}")
 for a, b in [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (S - 1, S)]:
     i0, i1 = int(a / dt), min(int(b / dt), len(X)) - 1
     if i1 > i0:
