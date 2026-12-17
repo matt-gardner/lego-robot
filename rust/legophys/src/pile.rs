@@ -1771,6 +1771,13 @@ pub(crate) fn cc1_missed_bodies(
         .collect()
 }
 
+/// DIAG ONLY (LEGOPHYS_PROJ_SLOP_UM): projection slop for F4 witness rows, mm.
+/// Default 5 um. Not a fix; mechanism probe for the s1334 landing-edge pump.
+fn proj_slop() -> f64 {
+    static S: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_PROJ_SLOP_UM").ok().and_then(|s| s.parse::<f64>().ok()).map_or(0.005, |u| u * 1e-3))
+}
+
 fn proj_qp() -> bool {
     static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *F.get_or_init(|| std::env::var_os("LEGOPHYS_PROJ_QP").is_some_and(|v| v != "0"))
@@ -2336,15 +2343,15 @@ fn advance_scene(
                     depth = depth.max(-p.dist);
                     if -p.dist > deepest {
                         deepest = -p.dist;
-                        push = n * ((deepest as f64 - 0.005).clamp(0., 0.5) * 0.3);
+                        push = n * ((deepest as f64 - proj_slop()).clamp(0., 0.5) * 0.3);
                         witness = poses[a] * (local * p.local_p1).cast::<f64>();
                     }
                     let point = poses[a] * (local * p.local_p1).cast::<f64>();
-                    if speculative && -p.dist > 0.005 {
+                    if speculative && -p.dist as f64 > proj_slop() {
                         // F4: one projection row per penetrating witness, same
                         // beta/slop/clamp, so face contacts project as a
                         // translation and only genuine tilts rotate.
-                        projections.push((a, b, n * ((-p.dist as f64 - 0.005).clamp(0., 0.5) * 0.3), point, false));
+                        projections.push((a, b, n * ((-p.dist as f64 - proj_slop()).clamp(0., 0.5) * 0.3), point, false));
                     }
                     contacts.push(Contact {
                         pair: [a, b],
