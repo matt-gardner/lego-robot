@@ -63,7 +63,7 @@ const CONFIG_KEYS: &[&str] = &[
     "LEGOPHYS_STICK_NNCG", "LEGOPHYS_STICK_EXACT", "LEGOPHYS_STICK_DESAXCE", "LEGOPHYS_STICK_DS_STARTS",
     "LEGOPHYS_STICK_NOREFINE", "LEGOPHYS_STICK_COLLAPSE", "LEGOPHYS_STICK_SKIP_CERTIFIED", "LEGOPHYS_STICK_DS_THETA",
     "LEGOPHYS_STICK_SWEEPS", "LEGOPHYS_STICK_R1", "LEGOPHYS_STICK_R2", "LEGOPHYS_STICK_DYN_FRAC", "LEGOPHYS_MERGE_SUM_WARM",
-    "LEGOPHYS_GEN_SETTLE_SWITCH", "LEGOPHYS_INITIAL_REPAIR",
+    "LEGOPHYS_GEN_SETTLE_SWITCH", "LEGOPHYS_STICK_SKIP_FAILED", "LEGOPHYS_INITIAL_REPAIR",
 ];
 
 static EFFECTIVE_CONFIG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -411,6 +411,16 @@ thread_local! {
     pub(crate) static STICK_REJECTED: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
     /// perf LEGOPHYS_STICK_COLLAPSE: bodies advanced once per tick in the solve in progress (set by pile.rs at s = 0).
     pub(crate) static COLLAPSED_NOW: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// perf LEGOPHYS_STICK_SKIP_FAILED=N: islands whose exact path ended rejected (PGS fallback), keyed by dynamic
+    /// body set -> (row signature, substeps of skip left).
+    static FAILED: std::cell::RefCell<std::collections::HashMap<Vec<usize>, (u64, usize)>> = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+/// perf (coordinator): LEGOPHYS_STICK_SKIP_FAILED=N (substeps, 0/unset = off). An island whose exact path ended
+/// rejected (it fell back to the PGS result) goes straight to that PGS result for the next N substeps while its
+/// key (dynamic body set + row signature) is unchanged, then retries the exact path. Skips are logged
+/// (STICKSTAGE skipped_failed; LEGOPHYS_DIAG_STICK_FIRST prints SKIPFAILED per island).
+fn skip_failed_n() -> usize {
+    std::env::var("LEGOPHYS_STICK_SKIP_FAILED").ok().and_then(|s| s.parse().ok()).unwrap_or(0)
 }
 /// perf study LEGOPHYS_STICK_EXACT_PER_TICK=last|first: run the exact (interior-point) path on one substep per
 /// tick only; on the other substeps the island keeps the iterative/PGS result exactly as a rejected island does.
@@ -625,7 +635,7 @@ fn stick_first(
     // perf (LEGOPHYS_STICK_SKIP_CERTIFIED=1): an island the exact path certified on the previous solve, with the
     // same body set and row signature, skips the iterative CCP sweeps and goes straight to the exact path.
     let skip_on = exact_on() && exact_this_substep() && crate::env_on("LEGOPHYS_STICK_SKIP_CERTIFIED");
-    let keys: Vec<Option<(Vec<usize>, u64)>> = if certify_on() { island_keys(b, contacts).1 } else { Vec::new() };
+    let keys: Vec<Option<(Vec<usize>, u64)>> = if certify_on() || skip_failed_n() > 0 { island_keys(b, contacts).1 } else { Vec::new() };
     let island_key = |r: usize| -> (Vec<usize>, u64) { keys[r].clone().unwrap_or_default() };
     let skip_island: Vec<bool> = if skip_on {
         CERTIFIED.with(|m| {
@@ -785,6 +795,8 @@ fn stick_first(
     let mut ds_ok = vec![false; nb];
     let mut frac_log: Vec<(usize, f64, usize)> = Vec::new();
     let mut dyn_skipped = 0usize;
+    let skip_failed = skip_failed_n();
+    let mut skipped_failed = vec![false; nb];
     // LEGOPHYS_STICK_DS_THETA: damped fixed-point update off += theta*(new - off) (default 1)
     let ds_theta: f64 = std::env::var("LEGOPHYS_STICK_DS_THETA").ok().and_then(|s| s.parse().ok()).unwrap_or(1.);
     let ds_trace = std::env::var_os("LEGOPHYS_DIAG_DSITER").is_some();
@@ -792,6 +804,23 @@ fn stick_first(
         for r in 0..nb {
             if fixed[r] || root[r] != r || !bad[r] || !has_row[r] || excluded_root[r] {
                 continue;
+            }
+            if skip_failed > 0 {
+                let (k, s) = island_key(r);
+                let hit = FAILED.with(|m| match m.borrow_mut().get_mut(&k) {
+                    Some((sig, left)) if *sig == s && *left > 0 => {
+                        *left -= 1;
+                        true
+                    }
+                    _ => false,
+                });
+                if hit {
+                    skipped_failed[r] = true;
+                    if diag {
+                        eprintln!("SKIPFAILED island {} rows {}", k.len(), contacts.len());
+                    }
+                    continue;
+                }
             }
             let island: Vec<usize> = (0..nb).filter(|&i| !fixed[i] && root[i] == r).collect();
             let irows: Vec<(usize, [V; 3])> = contacts
@@ -1117,6 +1146,17 @@ fn stick_first(
         eprintln!("STICKEXACT islands {} solved {} total_ms {:.2} max_iter {}", exact_n.0, exact_n.1, exact_n.2 * 1e3, exact_n.3);
     }
     let (mut accepted, mut rejected) = (0usize, 0usize);
+    if skip_failed > 0 && exact_ran.iter().any(|x| *x) {
+        FAILED.with(|m| {
+            let mut m = m.borrow_mut();
+            for r in 0..nb {
+                if exact_ran[r] && !skipped_failed[r] {
+                    let (k, s) = island_key(r);
+                    if bad[r] { m.insert(k, (s, skip_failed)); } else { m.remove(&k); }
+                }
+            }
+        });
+    }
     if certify_on() && exact_ran.iter().any(|x| *x) {
         CERTIFIED.with(|m| {
             let mut m = m.borrow_mut();
@@ -1146,9 +1186,9 @@ fn stick_first(
         for (r, f, n) in &frac_log {
             eprintln!("ISLFROZEN frac {:.4} n {} accepted {}", f, n, !bad[*r]);
         }
-        eprintln!("STICKSTAGE total_ms {:.3} ccp_ms {:.3} exact_ms {:.3} ds_ms {:.3} n_exact {} n_ds {} n_starts {} islands {} accepted {} rejected {} rows {} frozen_islands {} r2_aborts {} dyn_skipped {}",
+        eprintln!("STICKSTAGE total_ms {:.3} ccp_ms {:.3} exact_ms {:.3} ds_ms {:.3} n_exact {} n_ds {} n_starts {} islands {} accepted {} rejected {} rows {} frozen_islands {} r2_aborts {} dyn_skipped {} skipped_failed {}",
             stage_t0.elapsed().as_secs_f64() * 1e3, stg[0] * 1e3, stg[1] * 1e3, stg[2] * 1e3, stg[3], stg[4], stg[5],
-            accepted + rejected, accepted, rejected, contacts.len(), stg[6], stg[7], dyn_skipped);
+            accepted + rejected, accepted, rejected, contacts.len(), stg[6], stg[7], dyn_skipped, skipped_failed.iter().filter(|x| **x).count());
     }
     let keep_pgs = crate::env_on("LEGOPHYS_STICK_KEEP_PGS_IMPULSE");
     for (ci, c) in contacts.iter_mut().enumerate() {
