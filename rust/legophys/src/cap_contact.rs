@@ -147,6 +147,75 @@ pub(crate) fn predicted_support(
     Some((gap, p - n * gap, q))
 }
 
+/// Flat cap on a cuboid / hull (s1280: 3009pt5 stud cap flat on a hull face). `cap_face`
+/// leaves a flat cap (1 - cos < FLAT_CAP) to parry, whose cylinder-vs-polytope manifold is
+/// ONE witness that jumped across the rim each tick. When the manifold normal is that flat
+/// (the same FLAT_CAP), rebuild it from the exact flat patch (flat_patch.rs) of the cap disc
+/// if that gives more support. Off: LEGOPHYS_NO_FLAT_CAP_PATCH.
+fn flat_cap_patch<D: Copy + Default>(
+    l1: &SharedShape,
+    l2: &SharedShape,
+    c2: bool,
+    pos12: &Isometry3<f32>,
+    band: f32,
+    m: &mut ContactManifold<(), D>,
+    prev: &[(u32, u32, Point3<f32>, D)],
+) -> bool {
+    let (cyl, other) = if c2 { (l2, l1) } else { (l1, l2) };
+    let Some(c) = cyl.as_cylinder() else { return false };
+    if other.as_cuboid().is_none() && other.as_convex_polyhedron().is_none() {
+        return false;
+    }
+    // Outward normal of the cylinder toward the partner, cylinder frame.
+    let nc = if c2 { m.local_n2 } else { m.local_n1 };
+    if !(nc.iter().all(|x| x.is_finite()) && 1. - nc.y.abs() < FLAT_CAP) {
+        return false;
+    }
+    let s = nc.y.signum() as f64;
+    let (r, h) = (c.radius as f64, c.half_height as f64);
+    let tol = 1e-7 * (1. + r);
+    let inside = |p: &crate::flat_patch::D| p.x * p.x + p.z * p.z <= (r + tol) * (r + tol);
+    let crossings = |p0: &crate::flat_patch::D, dp: &crate::flat_patch::D| {
+        let (aa, bb, cc) = (dp.x * dp.x + dp.z * dp.z, 2. * (p0.x * dp.x + p0.z * dp.z), p0.x * p0.x + p0.z * p0.z - r * r);
+        let disc = bb * bb - 4. * aa * cc;
+        if aa > 0. && disc >= 0. { vec![(-bb - disc.sqrt()) / (2. * aa), (-bb + disc.sqrt()) / (2. * aa)] } else { Vec::new() }
+    };
+    let points = (0..64)
+        .map(|k| {
+            let th = k as f64 * std::f64::consts::TAU / 64.;
+            crate::flat_patch::D::new(r * th.cos(), s * h, r * th.sin())
+        })
+        .collect();
+    let region = crate::flat_patch::Region { f: crate::flat_patch::D::new(0., s, 0.), off: h, points, inside: &inside, crossings: &crossings };
+    // pose: partner frame -> cylinder frame
+    let pose = if c2 { pos12.inverse() } else { *pos12 };
+    let Some(pts) = crate::flat_patch::patch(&region, other.as_ref(), &pose, band) else { return false };
+    if pts.len() <= m.points.len() {
+        return false;
+    }
+    let f = Vector3::new(0., s as f32, 0.);
+    let mut out = Vec::with_capacity(pts.len());
+    for (gap, p, x) in pts {
+        let (pc, xc) = (Point3::from(p.cast::<f32>()), Point3::from(x.cast::<f32>()));
+        // leaf frames: cylinder points as is; partner points back to the partner frame
+        let (p1, p2) = if c2 { (pos12 * xc, pc) } else { (pc, pos12.inverse_transform_point(&xc)) };
+        let mut t = TrackedContact::new(p1, p2, PackedFeatureId::UNKNOWN, PackedFeatureId::UNKNOWN, gap as f32);
+        t.data = prev.iter().filter(|q| q.0 == m.subshape1 && q.1 == m.subshape2)
+            .map(|q| ((q.2 - p1).norm_squared(), q.3)).filter(|q| q.0 < 0.09)
+            .min_by(|a, b| a.0.total_cmp(&b.0)).map(|q| q.1).unwrap_or_default();
+        out.push(t);
+    }
+    if c2 {
+        m.local_n2 = f;
+        m.local_n1 = pos12 * -f;
+    } else {
+        m.local_n1 = f;
+        m.local_n2 = pos12.inverse_transform_vector(&-f);
+    }
+    m.points = out;
+    true
+}
+
 /// Replace cap-on-face manifolds by the analytic contact. Returns true when
 /// any manifold was replaced.
 pub(crate) fn apply<D: Copy + Default>(
@@ -172,7 +241,12 @@ pub(crate) fn apply<D: Copy + Default>(
         }
         let pos12 = m.subshape_pos1.unwrap_or_default().inverse() * relative * m.subshape_pos2.unwrap_or_default();
         let hit = if c2 { cap_face(l1, l2, &pos12, band) } else { cap_face(l2, l1, &pos12.inverse(), band) };
-        let Some(mut hit) = hit else { continue };
+        let Some(mut hit) = hit else {
+            if std::env::var_os("LEGOPHYS_NO_FLAT_CAP_PATCH").is_none() {
+                flat_cap_patch(l1, l2, c2, &pos12, band, m, prev);
+            }
+            continue;
+        };
         // Per-point reach: a rim sample beyond the support is a speculative
         // row only if ITS gap can close this step. The pair band is the
         // whole-body sweep (40-400 um in a settling pile), which put the whole
@@ -253,6 +327,25 @@ mod tests {
         DefaultQueryDispatcher.contact_manifolds(rel, &**slab, &*cyl, 0.05, &mut ms, &mut None).unwrap();
         apply(slab, &cyl, rel, 0.05, &mut ms, &[], |_, _| false, None);
         ms
+    }
+
+    #[test]
+    fn flat_cap_on_a_hull_face_gets_a_patch() {
+        // s1280: a stud cap flat on a hull face; parry gives one rim witness that jumps each tick.
+        let mut v = Vec::new();
+        for y in [-5f32, 5.] { for i in 0..12 { let a = i as f32 / 12. * std::f32::consts::TAU; v.push(Point3::new(30. * a.cos(), y, 30. * a.sin())); } }
+        let slab = SharedShape::convex_hull(&v).unwrap();
+        for tilt in [0f32, 1e-4, -1e-4] {
+            let rot = rapier3d::na::UnitQuaternion::from_axis_angle(&Vector3::x_axis(), tilt);
+            let rel = Isometry3::from_parts(Vector3::new(1.3, 5. + 0.85 - 0.01, -2.).into(), rot);
+            let ms = run(&slab, &rel);
+            let p: Vec<_> = ms.iter().flat_map(|m| m.points.iter()).filter(|p| p.dist < 0.).collect();
+            assert!(p.len() >= 3, "tilt {tilt}: rows {}", p.len());
+            for c in &p { assert!((c.dist + 0.01).abs() < 1e-3, "tilt {tilt}: depth {}", c.dist); }
+            let xs: Vec<f32> = p.iter().map(|c| c.local_p2.x).collect();
+            let span = xs.iter().cloned().fold(f32::MIN, f32::max) - xs.iter().cloned().fold(f32::MAX, f32::min);
+            assert!(span > 4.0, "tilt {tilt}: span {span} (cap diameter 4.8)");
+        }
     }
 
     #[test]
