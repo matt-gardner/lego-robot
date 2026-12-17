@@ -28,7 +28,12 @@ def manifest(row, inert):
     diag, axes = np.linalg.eigh(T)
     if np.linalg.det(axes) < 0:
         axes[:, 0] *= -1
-    shapes = [{k: v for k, v in s.items() if k not in ('source_primitive', '_eq')} for s in row['shapes']]
+    shapes = [{k: v for k, v in s.items() if k not in ('source_primitive', '_eq', '_stud')} for s in row['shapes']]
+    for s, src in zip(shapes, row['shapes']):
+        # Catalog semantics for the engine's rounded stud top (LDraw stud-logo4):
+        # only an unscaled, unmerged p/stud.dat cylinder (local +Z = stud tip).
+        if src.get('_stud'):
+            s['role'] = 'stud'; s['primitive'] = 'source/ldraw/p/stud.dat'
     return {'schema': 'rust-catalog-part-v1', 'schema_version': 1, 'part_id': row['part_id'],
             'units': {'length': 'm', 'mass': 'kg', 'inertia': 'kg*m^2'},
             'frame': {'up': '+Z', 'handedness': 'right', 'metres_per_ldu': .0004, 'ldraw_to_body': FRAME},
@@ -57,7 +62,7 @@ def _has_clips(row):
 
 
 def _shapes_sha(row):
-    return hashlib.sha256(json.dumps([{k: v for k, v in s.items() if k not in ('_eq',)} for s in row.get('shapes', [])],
+    return hashlib.sha256(json.dumps([{k: v for k, v in s.items() if k not in ('_eq', '_stud')} for s in row.get('shapes', [])],
                                      sort_keys=True).encode()).hexdigest()
 
 

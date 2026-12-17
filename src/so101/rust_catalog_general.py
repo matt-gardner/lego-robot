@@ -73,6 +73,7 @@ def _merge_coaxial(shapes):
                                 keep.append(cl)
                     m['end_clip_planes'] = keep
                 m['source_primitive'] = f"{a.get('source_primitive')}+{b.get('source_primitive')}"
+                m['_stud'] = False   # a merged column's +Z end is not necessarily a stud tip
                 shapes = [s for k, s in enumerate(shapes) if k not in (i, j)]+[m]
                 changed = True
                 break
@@ -539,7 +540,9 @@ def _native(name, M, t):
     if inner:
         return {'kind': 'annular_tube', 'axis': '+Z', 'pose': pose, 'outer_radius_m': outer*rx/LDU,
                 'inner_radius_m': inner*rx/LDU, 'half_length_m': half, 'end_clip_planes': [], 'source_primitive': name}
-    return {'kind': 'cylinder', 'pose': pose, 'radius_m': outer*rx/LDU, 'half_length_m': half, 'source_primitive': name}
+    return {'kind': 'cylinder', 'pose': pose, 'radius_m': outer*rx/LDU, 'half_length_m': half, 'source_primitive': name,
+            # unscaled p/stud.dat: its local +Z end is the stud tip (axis = primitive -y)
+            '_stud': bool(name == 'stud.dat' and abs(rx-1) < 1e-9 and abs(h-1) < 1e-9)}
 
 
 # ------------------------------------------------------------- prism bodies
