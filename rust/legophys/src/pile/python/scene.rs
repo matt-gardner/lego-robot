@@ -182,8 +182,33 @@ pub(super) fn load(xml: &str, description: &str) -> PyResult<World> {
             narrow_geometry: Default::default(),
         });
     }
-    let links = d
-        .links
+    let mut dlinks = d.links;
+    // PROTOTYPE (coordinator): LEGOPHYS_JAW_HULLS=<json> replaces listed arm
+    // collision leaves (the MJCF's proud jaw spheres/capsule/boxes and coarse
+    // part meshes) with a convex decomposition of the real jaw meshes, in
+    // the link frame (m): {"<link>": {"drop": [leaf...], "hulls": [[[x,y,z]..]..]}}.
+    // Dropped leaves are replaced in place (leaf indices, and so `allowed`,
+    // are kept for the first len(drop) hulls); further hulls are appended.
+    if let Some(path) = std::env::var_os("LEGOPHYS_JAW_HULLS") {
+        #[derive(Deserialize)]
+        struct Over { drop: Vec<usize>, hulls: Vec<Vec<[f32; 3]>> }
+        let text = std::fs::read_to_string(&path).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let over: std::collections::BTreeMap<usize, Over> =
+            serde_json::from_str(&text).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        for (link, o) in over {
+            let geoms = dlinks.get_mut(link).ok_or_else(|| PyValueError::new_err("jaw hulls: bad link"))?;
+            if o.hulls.len() < o.drop.len() {
+                return Err(PyValueError::new_err("jaw hulls: fewer hulls than dropped leaves"));
+            }
+            let mk = |v: Vec<[f32; 3]>| Geom { pose: Pose { xyz: [0.; 3], quat: [1., 0., 0., 0.] }, kind: "mesh".into(), size: [0.; 3], vertices: v };
+            let mut hulls = o.hulls.into_iter();
+            for &k in &o.drop {
+                *geoms.get_mut(k).ok_or_else(|| PyValueError::new_err("jaw hulls: bad leaf"))? = mk(hulls.next().unwrap());
+            }
+            geoms.extend(hulls.map(mk));
+        }
+    }
+    let links = dlinks
         .into_iter()
         .map(compound)
         .collect::<PyResult<Vec<_>>>()?
