@@ -58,6 +58,21 @@ MOVING_SPEED = .05  # m/s: faster earlier parts are treated as in flight, not as
 MAX_WAITS = 20  # consecutive empty batches before moving parts are treated as surface (recorded)
 USE_RIM = False
 RIM_IDS = []
+ANNULUS = None  # optional (cx, cy, rmin, rmax, box_half): spawn part CENTRES in this annulus (pile frame), clipped to
+#                 |x|,|y| <= box_half; None keeps the established uniform square (byte-identical rng stream)
+
+
+def sample_xy(rng, region):
+    """Spawn-centre sample: uniform square (default) or uniform-area annulus (rejection; same rng object)."""
+    if ANNULUS is None:
+        return rng.uniform(-region, region, 2)
+    cx, cy, r0, r1, bh = ANNULUS
+    for _ in range(1000):
+        r = math.sqrt(rng.uniform(r0 * r0, r1 * r1)); a = rng.uniform(-math.pi, math.pi)
+        p = np.array([cx + r * math.cos(a), cy + r * math.sin(a)])
+        if np.all(np.abs(p) <= bh):
+            return p
+    raise RuntimeError("annulus/box intersection is empty")
 FPS = 30
 
 
@@ -235,7 +250,7 @@ def build_pile(rng, parts, count, batch, settle_s, region):
                 return top
             best = None
             for _try in range(40):  # prefer the lowest free spot; avoid same-batch parts and tall stacks
-                xy = rng.uniform(-region, region, 2) - center
+                xy = sample_xy(rng, region) - center
                 lo_t, hi_t = ext_lo + xy + center, ext_hi + xy + center
                 clash = any(np.all(np.minimum(hi_t, bh[:2]) > np.maximum(lo_t, bl[:2])) for bl, bh in batch_boxes)
                 if clash:
@@ -303,7 +318,7 @@ def build_pile(rng, parts, count, batch, settle_s, region):
             "dt_s": world.dt, "settlement": settlement, "deepest_overlap_mm": deepest_mm,
             "max_spawn_overlap_mm": max(spawn_overlaps), "spawn_deferrals": deferrals,
             "scene": {"rim": dict(RIM, boxes=rim_boxes(), static_ids=list(RIM_IDS)) if USE_RIM else None},
-            "on_table_region_limit_m": region_limit_m(),
+            "on_table_region_limit_m": region_limit_m(), **({"spawn_annulus": list(ANNULUS)} if ANNULUS else {}),
             "static_geometry": [{"name": n, "type": "box", "pos": c, "half_size": h, "quat": [1., 0., 0., 0.]}
                                 for n, (c, h) in zip(["rim_px", "rim_nx", "rim_py", "rim_ny"], rim_boxes())] if USE_RIM else [],
             "rim_contact_parts": [{"internal_id": i, "part_id": plan[i - 1]["part_id"]} for i in rim_touch
@@ -335,9 +350,13 @@ def main():
     ap.add_argument("--pieces-dir", default=None)
     ap.add_argument("--scene-rule", choices=["none", "v13-rim"], default="none",
                     help="v13-rim adds the static tray rim (RIM constant); needs World.add_static_box")
+    ap.add_argument("--spawn-annulus", type=float, nargs=5, default=None, metavar=("CX", "CY", "RMIN", "RMAX", "BOX_HALF"),
+                    help="spawn part centres uniformly in this annulus (pile frame, m), clipped to |x|,|y|<=BOX_HALF; "
+                         "replaces the --region-m square (sparse reach-matched prototype)")
     a = ap.parse_args()
-    global USE_RIM
+    global USE_RIM, ANNULUS
     USE_RIM = a.scene_rule == "v13-rim"
+    ANNULUS = tuple(a.spawn_annulus) if a.spawn_annulus else None
     gen = generator_provenance()
     if _os.environ.get("PILE_REQUIRE_CLEAN") == "1" and (gen["dirty"] or not gen["commit"]):
         raise SystemExit(f"refusing to generate: generator tree dirty or uncommitted ({gen})")

@@ -16,6 +16,14 @@ $PY -c "import legophys._native as n,hashlib,sys; h=hashlib.sha256(open(n.__file
 VER=$($PY -c "import legophys;print(legophys.__version__)")
 START=${START:-1}; BATCHES=${BATCHES:-1}
 MIN_PARTS=${MIN_PARTS:-15}; MAX_PARTS=${MAX_PARTS:-40}; REGION_M=${REGION_M:-0.30}
+# Optional reach-matched spawn (v13s-reach): ANNULUS="CX CY RMIN RMAX BOX_HALF" in the pile frame.
+# Derived from impacts' census (pick-survey @8c5a532), the source of truth:
+#   pick_plan.REACH = (0.14, 0.29) m about the arm base, and pile_pick.OFFSET = (+0.22, 0, 0) shifts the pile into the
+#   arm frame, so in PILE coordinates the reach annulus is centred at (-0.22, 0) with r in [0.14, 0.29].
+#   Margin 15 mm inside each bound: r in [0.155, 0.275]; part centres also clipped to |x|,|y| <= 0.38
+#   (rim inner face 0.395 minus 15 mm).
+ANNULUS=${ANNULUS:-}
+EXTRA=""; test -n "$ANNULUS" && EXTRA="--spawn-annulus $ANNULUS"
 RUN=${RUN:-/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v13s-0616-sparse}
 for ((b=0; b<BATCHES; b++)); do
   test -z "$(git status --porcelain)" || { echo "worktree dirty before batch $b; stopping"; git status --porcelain; exit 1; }
@@ -30,11 +38,11 @@ for ((b=0; b<BATCHES; b++)); do
     PILE_SNAPSHOT_TICKS=12000 PILE_SNAPSHOT_DIR=$D nice -n 10 $PY scripts/build_large_catalog_piles.py \
       --seed $s --output $D --piles 1 --max-attempts 1 --scene-rule v13-rim \
       --eligible /mnt/dockyard/lego-robot-data/outputs/rust-catalog-v2/pile-eligible-277/list-v26.json \
-      --engine-override --settle-s 20 --min-parts $MIN_PARTS --max-parts $MAX_PARTS --region-m $REGION_M \
-      --status "PROTOTYPE v13s-sparse legophys $VER (native ${NATIVE:0:12}); list-v26; generator $GEN; parts $MIN_PARTS-$MAX_PARTS region ${REGION_M} m; scene v13-rim" > $D.log 2>&1
+      --engine-override --settle-s 20 --min-parts $MIN_PARTS --max-parts $MAX_PARTS --region-m $REGION_M $EXTRA \
+      --status "PROTOTYPE v13s-sparse legophys $VER (native ${NATIVE:0:12}); list-v26; generator $GEN; parts $MIN_PARTS-$MAX_PARTS region ${REGION_M} m annulus [${ANNULUS}]; scene v13-rim" > $D.log 2>&1
     echo "done $s rc=$?"
   }
-  export -f one; export PY OUT GEN VER NATIVE MIN_PARTS MAX_PARTS REGION_M
+  export -f one; export PY OUT GEN VER NATIVE MIN_PARTS MAX_PARTS REGION_M ANNULUS EXTRA
   seq $LO $HI | xargs -P ${WORKERS:-6} -I{} bash -c 'one {}'
   $PY scripts/apply_hard_motion_gate.py $OUT
   $PY scripts/ejection_gate.py $OUT
