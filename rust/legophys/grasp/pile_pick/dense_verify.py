@@ -10,18 +10,21 @@ from pathlib import Path
 import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE)); sys.path.insert(0, str(HERE.parents[1] / "fasttests"))
-import legophys
-import pile_pick as _pp
-from work_energy_window import WorkEnergy
-
 d = np.load(sys.argv[1], allow_pickle=True)
 res = json.loads(str(d["result"]))
 env = res.get("env") or {}
 os.environ["PILE"] = res["pile"]
 os.environ["TARGET"] = str(int(d["target"]))
-for k, v in env.items():
-    if v is not None and k not in os.environ:
+for k, v in env.items():                 # the recording's env wins (LEGOPHYS_* is read at legophys import)
+    if v is None:
+        os.environ.pop(k, None)
+    else:
         os.environ[k] = v
+import legophys
+if getattr(legophys, "CONFIG", None) != res.get("legophys_config"):
+    sys.exit(f"CONFIG mismatch: replay {getattr(legophys, 'CONFIG', None)!r} vs recorded {res.get('legophys_config')!r}")
+import pile_pick as _pp
+from work_energy_window import WorkEnergy
 _pp.PILE = Path(res["pile"])            # pile_pick read PILE at import
 _pp.OFFSET[:] = [float(os.environ.get("OFFX", 0.22)), float(os.environ.get("OFFY", 0)), 0.0]
 _pp.YAW[0] = float(np.radians(float(os.environ.get("PILE_YAW_DEG", "0"))))
@@ -60,6 +63,7 @@ out = dict(run=sys.argv[1], legophys_config=getattr(legophys, "CONFIG", None), e
            ejection_flag=vmax[0] > 0.3, replay_max_dev_mm=dev, replay_frames_compared=len(frame_dev))
 for k in ("energy_transport_place", "energy_whole"):
     out[k]["excess_le_1uJ"] = out[k]["system_excess_uJ"] <= 1.0
-json.dump(out, open(sys.argv[2], "w"), indent=1)
+_dflt = lambda o: o.item() if hasattr(o, "item") else str(o)
+json.dump(out, open(sys.argv[2], "w"), indent=1, default=_dflt)
 print(json.dumps({k: (v if not isinstance(v, dict) else {kk: v[kk] for kk in ("dE_uJ", "W_arm_uJ", "system_excess_uJ", "excess_le_1uJ") if kk in v})
-                  for k, v in out.items()}, indent=1))
+                  for k, v in out.items()}, indent=1, default=_dflt))
