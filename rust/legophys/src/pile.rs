@@ -458,6 +458,12 @@ impl Pair {
             // hull-face leaf manifolds from the full face (face_clip.rs).
             crate::face_clip::refine(first.as_ref(), second.as_ref(), legacy_relative, prediction, &mut self.manifolds, &old);
         }
+        if catalog && !crate::env_flag!("LEGOPHYS_NO_PILE_SEAM_NORMAL") {
+            // Single-point rows on an internal flush seam of a compound part take
+            // the union's face normal (seam.rs). Off: LEGOPHYS_NO_PILE_SEAM_NORMAL=1.
+            let n = crate::seam::fix(first.as_ref(), second.as_ref(), legacy_relative, &mut self.manifolds);
+            if n > 0 && crate::env_flag!("LEGOPHYS_DIAG_SEAM") { eprintln!("SEAM fixed {n}"); }
+        }
     }
 }
 #[cfg(all(feature = "python", not(test)))]
