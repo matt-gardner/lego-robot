@@ -226,5 +226,6 @@ pub(super) fn load(xml: &str, description: &str) -> PyResult<World> {
         static_leaves: None,
         impulse_observer: crate::impulse_ledger::Observer::default(),
         poisoned: None,
+        base_table: None,
     })
 }

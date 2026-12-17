@@ -13,6 +13,8 @@ mod arm_catalog_append;
 #[cfg(test)]
 mod static_parts;
 #[cfg(test)]
+mod static_compiled;
+#[cfg(test)]
 pub(crate) mod target52;
 
 /// First reported id of a static box (ids are STATIC_ID_BASE + k, never body ids).
@@ -100,6 +102,13 @@ struct World {
     /// reset()/restore() of a good snapshot clears it. Not serialised.
     #[serde(skip)]
     poisoned: Option<String>,
+    /// The world's own fixed shape before any static box/part was added: the benchmark cuboid for catalog worlds,
+    /// the compiled `fixed` compound for from_compiled worlds. Its leaves stay leaves 0..base_count() of the table
+    /// compound when statics are appended (rebuild_table used to replace it with the benchmark cuboid, silently
+    /// discarding a compiled arm world's plane and parking box). None: the current table IS the base (no statics
+    /// yet); captured on the first static add and re-derived on restore, so snapshots are unchanged.
+    #[serde(skip)]
+    base_table: Option<SharedShape>,
 }
 
 impl World {
@@ -120,14 +129,19 @@ impl World {
         }
         Ok(framed)
     }
-    /// Table shape: the plain cuboid when there are no statics (unchanged
-    /// default path), else a compound of the table cuboid (leaf 0) and the
-    /// static boxes (leaves 1..), in the table body frame.
+    /// Table shape: the base shape when there are no statics (unchanged
+    /// default path), else a compound of the base leaves (leaves
+    /// 0..base_count()) and the static boxes and part leaves after them, in
+    /// the table body frame.
     fn rebuild_table(&mut self) {
         if self.statics.is_empty() && self.static_parts.is_empty() {
-            self.table = SharedShape::cuboid(TABLE_HALF_MM[0], TABLE_HALF_MM[1], TABLE_HALF_MM[2]);
+            if let Some(base) = self.base_table.take() {
+                self.table = base;
+            }
             self.table_leaves.clear();
             self.table_annuli = crate::collision::Annuli::new();
+            self.static_leaves = None;
+            self.cache.retain(|&(a, _), _| a != 0);
             return;
         }
         let mut leaves = self.box_leaves();
@@ -139,10 +153,27 @@ impl World {
         // Table pairs hold manifolds/workspaces for the old shape.
         self.cache.retain(|&(a, _), _| a != 0);
     }
-    /// Plain table (leaf 0) + static boxes (leaves 1..), table body frame.
+    /// Remember the base shape before the first static is added (the table is the base until then).
+    fn capture_base(&mut self) {
+        if self.base_table.is_none() && !self.has_statics() {
+            self.base_table = Some(self.table.clone());
+        }
+    }
+    /// The base shape as table-frame leaves (a compound's leaves, else the shape itself at identity).
+    fn base_leaves(&self) -> Vec<(Isometry3<f32>, SharedShape)> {
+        let base = self.base_table.as_ref().unwrap_or(&self.table);
+        match base.as_compound() {
+            Some(c) => c.shapes().iter().map(|(p, s)| (*p, s.clone())).collect(),
+            None => vec![(Isometry3::identity(), base.clone())],
+        }
+    }
+    fn base_count(&self) -> usize {
+        self.base_leaves().len()
+    }
+    /// Base leaves (0..base_count()) + static boxes (after them), table body frame.
     fn box_leaves(&self) -> Vec<(Isometry3<f32>, SharedShape)> {
         let table_pose = self.poses[0];
-        let mut leaves = vec![(Isometry3::identity(), SharedShape::cuboid(TABLE_HALF_MM[0], TABLE_HALF_MM[1], TABLE_HALF_MM[2]))];
+        let mut leaves = self.base_leaves();
         for s in &self.statics {
             let world = Isometry3::from_parts(
                 rapier3d::na::Translation3::new(s.center[0], s.center[1], s.center[2]),
@@ -186,7 +217,7 @@ impl World {
             None
         } else {
             let boxes = self.box_leaves();
-            let prefix = if boxes.len() == 1 { boxes[0].1.clone() } else { SharedShape::compound(boxes) };
+            let prefix = if boxes.len() == 1 && boxes[0].0 == Isometry3::identity() { boxes[0].1.clone() } else { SharedShape::compound(boxes) };
             let table_pose: Isometry3<f32> = self.poses[0].cast();
             let bounds = self.static_part_leaves().iter().map(|(local, leaf)| leaf.compute_aabb(&(table_pose * local))).collect();
             Some(crate::pile::StaticLeaves { prefix, bounds })
@@ -197,7 +228,7 @@ impl World {
         for (j, p) in self.static_parts.iter().enumerate() {
             let loaded = catalog::parse(&p.manifest).expect("static part manifest validated at add");
             let count = loaded.part.shape.as_compound().map_or(1, |c| c.shapes().len()) as u32;
-            let first = self.table_leaves.len() as u32 + 1;
+            let first = (self.base_count() + self.table_leaves.len()) as u32;
             for leaf in 0..count {
                 if let Some(&inner) = loaded.part.annuli.get(&leaf) {
                     self.table_annuli.insert(first + leaf, inner);
@@ -225,9 +256,10 @@ impl World {
     fn has_statics(&self) -> bool {
         !self.statics.is_empty() || !self.static_parts.is_empty()
     }
-    /// Reported id of body-0 leaf `sub` (0 = table, else its static's id).
+    /// Reported id of body-0 leaf `sub` (a base leaf = table 0, else its static's id).
     fn table_leaf_id(&self, sub: u32) -> usize {
-        if sub == 0 { 0 } else { self.table_leaves.get(sub as usize - 1).map_or(0, |l| l.0) }
+        let base = self.base_count();
+        if (sub as usize) < base { 0 } else { self.table_leaves.get(sub as usize - base).map_or(0, |l| l.0) }
     }
     /// Cached pairs with body-0 manifolds split by reported id (table / each
     /// static box). Without statics this is exactly the cache, in order.
@@ -251,8 +283,15 @@ impl World {
         }
         out
     }
+    /// Friction of table leaves 1.. (pile.rs pair_friction indexes leaf sub_a - 1): base leaves after the first keep
+    /// the table friction, then the statics.
     fn static_frictions(&self) -> Vec<f64> {
-        self.table_leaves.iter().map(|l| l.1).collect()
+        if self.table_leaves.is_empty() {
+            return vec![];
+        }
+        let mut out = vec![TABLE_FRICTION; self.base_count() - 1];
+        out.extend(self.table_leaves.iter().map(|l| l.1));
+        out
     }
 }
 
@@ -287,6 +326,7 @@ impl World {
             static_leaves: None,
             impulse_observer: crate::impulse_ledger::Observer::default(),
             poisoned: None,
+            base_table: None,
         }
     }
     fn body_annuli(&self, id: usize) -> &crate::collision::Annuli {
@@ -490,8 +530,8 @@ impl World {
     /// no restitution parameter: the engine's contacts are inelastic.
     #[pyo3(signature = (center_xyz, half_extents, wxyz, friction=None))]
     fn add_static_box(&mut self, center_xyz: [f64; 3], half_extents: [f64; 3], wxyz: [f64; 4], friction: Option<f64>) -> PyResult<usize> {
-        if self.parts.is_empty() {
-            return Err(PyValueError::new_err("add_static_box requires a catalog world (from_catalog_part)"));
+        if self.parts.is_empty() && self.robot.is_none() {
+            return Err(PyValueError::new_err("add_static_box requires a catalog world (from_catalog_part) or a compiled arm world (from_compiled)"));
         }
         let finite = center_xyz.iter().chain(&half_extents).chain(&wxyz).all(|v| v.is_finite());
         let n = wxyz.iter().map(|v| v * v).sum::<f64>().sqrt();
@@ -502,6 +542,7 @@ impl World {
         if !friction.is_finite() || friction < 0. {
             return Err(PyValueError::new_err("friction must be finite and >= 0"));
         }
+        self.capture_base();
         self.statics.push(StaticBox {
             center: center_xyz.map(|v| v * 1000.),
             half: half_extents.map(|v| v * 1000.),
@@ -522,8 +563,8 @@ impl World {
     /// data is ignored (the part never moves).
     #[pyo3(signature = (manifest, xyz, wxyz, friction=None))]
     fn add_static_catalog_part(&mut self, manifest: &str, xyz: [f64; 3], wxyz: [f64; 4], friction: Option<f64>) -> PyResult<usize> {
-        if self.parts.is_empty() {
-            return Err(PyValueError::new_err("add_static_catalog_part requires a catalog world (from_catalog_part)"));
+        if self.parts.is_empty() && self.robot.is_none() {
+            return Err(PyValueError::new_err("add_static_catalog_part requires a catalog world (from_catalog_part) or a compiled arm world (from_compiled)"));
         }
         let n = wxyz.iter().map(|v| v * v).sum::<f64>().sqrt();
         if !xyz.iter().chain(&wxyz).all(|v| v.is_finite()) || (n - 1.).abs() > 1e-6 {
@@ -537,6 +578,7 @@ impl World {
         if loaded.part.shape.as_compound().is_some_and(|c| c.shapes().iter().any(|(_, s)| s.as_compound().is_some())) {
             return Err(PyValueError::new_err("static part leaves must be flat (no nested compounds)"));
         }
+        self.capture_base();
         self.static_parts.push(StaticPart { manifest: manifest.to_owned(), xyz_mm: xyz.map(|v| v * 1000.), wxyz, friction });
         self.rebuild_table();
         Ok(STATIC_PART_ID_BASE + self.static_parts.len() - 1)
@@ -1381,6 +1423,21 @@ impl World {
         }
         if !rest.is_empty() {
             return Err(PyValueError::new_err("trailing bytes after snapshot"));
+        }
+        // The base shape: the saved table compound minus its trailing static leaves (one per box, then each
+        // static part's leaves), so a later add keeps a compiled world's own fixed leaves.
+        if world.has_statics() {
+            let n_static = world.statics.len() + world.static_part_leaves().len();
+            let leaves = world.table.as_compound().map(|c| c.shapes().to_vec()).unwrap_or_default();
+            if leaves.len() <= n_static {
+                return Err(PyValueError::new_err("snapshot table compound has fewer leaves than its statics"));
+            }
+            let base: Vec<_> = leaves[..leaves.len() - n_static].to_vec();
+            world.base_table = Some(if base.len() == 1 && base[0].0 == Isometry3::identity() {
+                base[0].1.clone()
+            } else {
+                SharedShape::compound(base)
+            });
         }
         // Derived leaf ids/frictions/annuli; the table shape itself was saved.
         world.rebuild_table_metadata();
