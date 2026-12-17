@@ -872,6 +872,61 @@ mod checks {
     }
 
     #[test]
+    fn impulse_ledger_records_rolling_resistance_couples() {
+        // s1334: rolling resistance changes spin inside the solve (rolling.rs
+        // sweep_with) but had no ledger row, so a ledger that reported itself
+        // complete missed -143 nJ of KE on a rocking 3024ptc1. With the
+        // pile_rolling_resistance rows the recorded moments about the COM
+        // reproduce the body's angular-impulse change exactly.
+        let (r, h, mu) = (7.6f32, 16.4f32, 0.01);
+        let shape = SharedShape::compound(vec![(Isometry3::identity(), SharedShape::cylinder(h, r))]);
+        let annuli = crate::collision::Annuli::new();
+        let table = SharedShape::cuboid(2000., 2000., 10.);
+        let mass = shape.mass_properties(1.);
+        let inertia = (mass.reconstruct_inverse_inertia_matrix() * mass.mass()).cast::<f64>();
+        let parts = vec![Part { shape: shape.clone(), annuli: annuli.clone(), center: mass.local_com.cast(),
+            inverse_inertia: inertia, friction: 1., rolling_resistance: mu, narrow_geometry: Default::default() }];
+        let mut poses = vec![Isometry3::translation(0., 0., -10.), Isometry3::translation(0., 0., r as f64 - 0.001)];
+        let mut bodies: Vec<_> = [0., 1.]
+            .map(|inverse_mass| Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass, inverse_inertia: M::zeros() })
+            .into();
+        bodies[1].velocity = V::x() * 66.5;
+        bodies[1].spin = V::y() * (66.5 / r as f64);
+        let mut cache = BTreeMap::new();
+        let gravity = V::new(0., 0., -9810.);
+        let geometry = Geometry { table: &table, shape: &shape, annuli: &annuli, center: mass.local_com.cast(), inertia,
+            parts: &parts, static_friction: &[], table_annuli: &crate::collision::SOLID, static_parts: None };
+        for _ in 0..50 {
+            advance_scene(&geometry, &mut poses, &mut bodies, &mut cache, 0.002, gravity, None);
+        }
+        let mut observer = crate::impulse_ledger::Observer::default();
+        observer.configure(true);
+        let spin0 = bodies[1].spin;
+        let capture = crate::impulse_ledger::Capture::begin(&observer, 50, 0.002, 1, false);
+        advance_scene(&geometry, &mut poses, &mut bodies, &mut cache, 0.002, gravity, None);
+        let ledger = capture.finish();
+        let rolling: Vec<_> = ledger.pairs.iter().filter(|p| p.producer == "pile_rolling_resistance").collect();
+        assert!(!rolling.is_empty(), "rolling resistance must be recorded");
+        assert!(rolling.iter().all(|p| p.impulse_on_b_world_ns == [0.; 3]), "a pure couple carries no linear impulse");
+        // Angular closure about the COM: dL = sum of recorded moments on body 1.
+        let unit = crate::arm::coupled::BRICK_KG * 1e-6;
+        let moments = |filter: &dyn Fn(&&crate::impulse_ledger::PairImpulse) -> bool| -> V {
+            ledger.pairs.iter().filter(filter).map(|p| {
+                if p.b.body_id == Some(1) { V::from(p.moment_on_b_about_reference_world_nms) }
+                else { V::from(p.moment_on_a_about_reference_world_nms) }
+            }).fold(V::zeros(), |a, m| a + m)
+        };
+        let all = moments(&|p| p.a.body_id == Some(1) || p.b.body_id == Some(1));
+        let no_roll = moments(&|p| (p.a.body_id == Some(1) || p.b.body_id == Some(1)) && p.producer != "pile_rolling_resistance");
+        let d_spin = bodies[1].spin - spin0;
+        let predicted = bodies[1].inverse_inertia * (all / unit);
+        let without = bodies[1].inverse_inertia * (no_roll / unit);
+        println!("dspin {d_spin:?} recorded {predicted:?} without rolling rows {without:?}");
+        assert!((predicted - d_spin).norm() <= 1e-9 * d_spin.norm().max(1e-12) + 1e-12, "recorded moments close dspin");
+        assert!((without - d_spin).norm() > 1e3 * (predicted - d_spin).norm(), "the rolling rows are what closes it");
+    }
+
+    #[test]
     fn rolling_resistance_stops_rolling_but_not_slopes() {
         let (r, h, mu) = (7.6, 16.4, 0.01);
         let cylinder = || SharedShape::compound(vec![(Isometry3::identity(), SharedShape::cylinder(h, r))]);
@@ -1883,6 +1938,9 @@ fn advance_scene(
     // Substep motion (displacement, rotation) replacing the final explicit
     // integration when LEGOPHYS_SUBSTEPS > 1 (catalog piles, no robot).
     let mut substep_motion: Option<(Vec<V>, Vec<UnitQuaternion<f64>>)> = None;
+    // Impulse ledger: rolling-resistance angular impulses of this tick (summed
+    // over substeps), recorded as pure couples at writeback.
+    let mut rolling_ledger: Vec<([usize; 2], V, V)> = Vec::new();
     let mut corrections = vec![V::zeros(); poses.len()];
     let mut spin_witnesses: Vec<(usize, usize)> = Vec::new();
     let mut d1_pairs: Vec<(usize, usize)> = Vec::new();
@@ -2728,6 +2786,17 @@ fn advance_scene(
                         crate::rolling::debug_rows(&rolling, db);
                     }
                     crate::rolling::end();
+                    if crate::impulse_ledger::active() {
+                        // Every substep solves a clone of rolling_base: same rows, same order.
+                        let couples = crate::rolling::ledger_couples(&rolling);
+                        if rolling_ledger.is_empty() {
+                            rolling_ledger = couples;
+                        } else {
+                            for (acc, c) in rolling_ledger.iter_mut().zip(couples) {
+                                acc.2 += c.2;
+                            }
+                        }
+                    }
                 }
                 for (t, c) in total.iter_mut().zip(&contacts) {
                     *t += c.impulse;
@@ -2789,10 +2858,26 @@ fn advance_scene(
             crate::rolling::begin(&contacts, bodies);
             solve_with(bodies, &mut contacts, limit, 1e-6, true, |b, c| crate::rolling::sweep(&mut rolling, b, c));
             crate::rolling::end();
+            if crate::impulse_ledger::active() {
+                rolling_ledger = crate::rolling::ledger_couples(&rolling);
+            }
         }
         }
     }
     let _writeback_span = np_::Span::new(np_::WRITEBACK);
+    if crate::impulse_ledger::active() {
+        // Rolling resistance acts on spin only (rolling.rs sweep_with): a pure couple,
+        // +impulse on pair[1], -impulse on pair[0]. Without these rows the ledger
+        // missed a dissipative angular impulse (s1334 3024ptc1: -143 nJ of KE).
+        for &([a, b], normal, couple) in rolling_ledger.iter().filter(|r| r.2 != V::zeros()) {
+            let point = poses[b] * geometry.center(b);
+            let arms = [point - poses[a] * geometry.center(a), V::zeros()];
+            crate::impulse_ledger::pair("pile_rolling_resistance", "solver_final",
+                crate::impulse_ledger::Endpoint::body(a, None, shape_at(a).as_compound().is_some()),
+                crate::impulse_ledger::Endpoint::body(b, None, shape_at(b).as_compound().is_some()),
+                point.coords, arms, normal, 0., false, V::zeros(), couple);
+        }
+    }
     for (c, (key, mi, pi)) in contacts.iter().zip(slots) {
         if crate::impulse_ledger::active() {
             let pair = &cache[&key];

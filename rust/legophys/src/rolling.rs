@@ -284,6 +284,13 @@ pub(crate) fn debug_rows(rows: &[Row], body: usize) {
     }
 }
 
+/// Impulse ledger: each row's applied angular impulse for one solve (rows are
+/// built cold, so the final impulse is the applied total): +impulse on pair[1],
+/// -impulse on pair[0], exactly as sweep_with applies it. (pair, normal, impulse).
+pub(crate) fn ledger_couples(rows: &[Row]) -> Vec<([usize; 2], V, V)> {
+    rows.iter().map(|r| (r.pair, r.normal, r.impulse)).collect()
+}
+
 /// One projected sweep; returns the largest squared impulse update.
 pub(crate) fn sweep(rows: &mut [Row], b: &mut [Body], contacts: &[Contact]) -> f64 {
     let live_on = live() && ACTIVE.with(|a| a.get());
