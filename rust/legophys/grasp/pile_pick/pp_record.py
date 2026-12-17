@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import legophys
-from pile_pick import build, quat_rot, shape_points, world_points, exposure, TABLE_Z
+from pile_pick import build, quat_rot, shape_points, world_points, exposure, TABLE_Z, ROBOT
 import pile_pick as _pp
 from smooth_servo import SmoothServo as _SmoothServo
 
@@ -222,6 +222,19 @@ def main(out):
         hs = [hs[int(os.environ["HEADING_IDX"])]]
     if TILT:
         hs = [TILT["heading"]]
+    if os.environ.get("JAW_PARALLEL") == "1":
+        import pick_plan, jaw_geom
+        if pick_plan.JAW_TABLE is None:
+            pick_plan.JAW_TABLE = jaw_geom.jaw_table(json.loads(ROBOT.read_text()), w, robot, q0)
+        if not TILT and not os.environ.get("HEADING_IDX"):
+            Dw = pick_plan.dense_points(texts[TARGET]) @ quat_rot(P_set[TARGET][3:]).T + P_set[TARGET][:3]
+            def _tilt(h):
+                c_, _ = pick_plan.grasp_contact(Dw, h)
+                jp = (getattr(pick_plan.grasp_contact, "last", {}) or {}).get("jaw_parallel") if c_ is not None else None
+                return abs(jp["face_tilt_deg"]) if jp else 99.0
+            tl = {h: _tilt(h) for h in hs}
+            hs = sorted(hs, key=lambda h: (tl[h] > pick_plan.JAW_PARALLEL_DEG, hs.index(h)))
+            rep["jaw_parallel_heading_tilts_deg"] = [round(tl[h], 2) for h in hs]
     appr = np.asarray(TILT["n"], float) if TILT else np.array([0., 0., 1.])
     for heading in hs:
         gx = np.array([math.cos(heading), math.sin(heading)])

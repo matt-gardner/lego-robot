@@ -46,6 +46,8 @@ TOP_MARGIN = 0.003        # grip centre >= 3 mm below the full-width band's top 
 # Fixed-jaw pad inner face clearance outside the part along the closing axis at the descent end. 1 mm (old) is below
 # the measured-servo arm's +-2 mm static-friction xy error: the pad landed on the part's top edge (sparse survey).
 JAW_CLEAR = float(os.environ.get("JAW_CLEAR_MM", "3.5")) * 1e-3
+JAW_TABLE = None   # jaw_geom.jaw_table rows; set by the caller when JAW_PARALLEL=1 (grasp_contact then uses it)
+JAW_PARALLEL_DEG = float(os.environ.get("JAW_PARALLEL_DEG", "4"))
 
 
 def grasp_contact(me, heading, table_z=-0.003):
@@ -81,11 +83,19 @@ def grasp_contact(me, heading, table_z=-0.003):
     zc = min((b_hi + b_lo) / 2, float(me[:, 2].mean()), b_hi - TOP_MARGIN)
     zc = max(zc, b_lo)
     site = zc + (PAD_BELOW_SITE - PAD_ABOVE_SITE) / 2
+    pred = None
+    if JAW_TABLE is not None:   # jaw-parallel rule: put the hinged moving jaw's predicted FIRST contact at the grip centre
+        import jaw_geom
+        r = jaw_geom.close_on(JAW_TABLE, full)
+        if r is not None:
+            site = zc - r[1]
+            pred = dict(q_close=round(r[0], 4), moving_contact_site_z_mm=round(r[1] * 1e3, 2), face_tilt_deg=round(r[2], 2))
     site = max(site, table_z + PAD_TABLE_CLEAR + PAD_BELOW_SITE)
     if os.environ.get("GRASP_RULE") == "top":   # pre-fix rule: 2.4 mm above the highest full-width level
         site = b_hi + 0.0024
     site += float(os.environ.get("GRASP_DZ_MM", "0")) * 1e-3
-    grasp_contact.last = dict(band_mm=(round(b_lo * 1e3, 2), round(b_hi * 1e3, 2)), grip_centre_mm=round(zc * 1e3, 2),
+    grasp_contact.last = dict(band_mm=(round(b_lo * 1e3, 2), round(b_hi * 1e3, 2)), grip_centre_mm=round(zc * 1e3, 2), width_mm=round(full * 1e3, 2),
+                              jaw_parallel=pred,
                               site_mm=round(site * 1e3, 2), pad_mm=(round((site - PAD_BELOW_SITE) * 1e3, 2), round((site + PAD_ABOVE_SITE) * 1e3, 2)))
     return np.r_[p[:2] - gx * (half + JAW_CLEAR - 0.00735), site], half
 
