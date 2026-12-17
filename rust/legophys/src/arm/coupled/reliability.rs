@@ -57,7 +57,7 @@ pub(super) fn replay_root(robot: &mut Robot, packet: &serde_json::Value, witness
         let axial=r.normal.dot(&torque);
         let rolling=(torque-r.normal*axial).norm();
         max_cone_excess=max_cone_excess.max(-load).max(tangent-load)
-            .max(rolling-0.5*load).max(axial.abs()-5.*load);
+            .max(rolling-row_sweep::roll_mm()*load).max(axial.abs()-5.*load);
         assert!(max_cone_excess<=64.*f64::EPSILON*(1.+impulse.norm()+torque.norm()));
         let body=&mut bodies[r.slot.1];
         let dp=impulse-r.impulse;let dt=torque-r.torque;

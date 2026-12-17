@@ -2,6 +2,16 @@
 //! Both Robot::sweep and the numeric-only reproduction call this SAME core.
 use super::*;
 
+/// Arm-row rolling-resistance length in scene mm: the part model's
+/// rolling::NOMINAL_M (10 um), one shared constant. The former 0.5 mm had no
+/// documented source (MJCF's default rolling length is 0.1 mm) and, being
+/// larger than a part's COM offset from a finger edge (s73: 0.23-0.35 mm),
+/// held parts on knife edges. LEGOPHYS_ARM_ROLL_LEGACY=1 restores 0.5 mm.
+pub(super) fn roll_mm() -> f64 {
+    static S: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *S.get_or_init(|| if crate::env_on("LEGOPHYS_ARM_ROLL_LEGACY") { 0.5 } else { crate::rolling::NOMINAL_M * 1000. })
+}
+
 // Equal and opposite impulses along the line joining two witnesses
 // exert zero wrench on the brick. Only the arm contributes compliance.
 fn squeeze(rows:&mut[Row],dq:&mut Q,legacy:bool)->f64{
@@ -123,7 +133,7 @@ pub(super) fn sweep(rows:&mut[Row],dq:&mut Q,bodies:&mut[Body],paired:bool,legac
             let trial = r.torque - spin / response.trace();
             let axial = trial.dot(&n);
             let next = n * axial.clamp(-5. * load, 5. * load)
-                + (trial - n * axial).cap_magnitude(0.5 * load);
+                + (trial - n * axial).cap_magnitude(roll_mm() * load);
             #[cfg(test)]
             let next = if normal_block::enabled() && angular_block::enabled() {
                 angular_block::update(r,b,*dq,load).unwrap_or(next)

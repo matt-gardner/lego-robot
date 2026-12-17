@@ -36,7 +36,7 @@ fn cone_rows(r:&Robot)->bool{
         let bound=64.*f64::EPSILON*(1.+r.impulse.norm()+r.torque.norm());
         let common=load>=-bound&&(r.impulse-r.normal*load).norm()<=load+bound;
         common&&if r.approach_speed>0.{(r.impulse-r.normal*load).norm()<=bound&&r.torque.norm()<=bound}
-            else{axial.abs()<=5.*load+bound&&(r.torque-r.normal*axial).norm()<=0.5*load+bound}
+            else{axial.abs()<=5.*load+bound&&(r.torque-r.normal*axial).norm()<=row_sweep::roll_mm()*load+bound}
     })
 }
 fn record(event:Value){EVENTS.with(|v|v.borrow_mut().push(event));}

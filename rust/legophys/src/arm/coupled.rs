@@ -1151,7 +1151,7 @@ impl Robot {
                 tangent(row.impulse) / load,
                 tangent(relative),
                 relative.dot(&n),
-                tangent(row.torque) / (0.5 * load),
+                tangent(row.torque) / (row_sweep::roll_mm() * load),
                 row.torque.dot(&n).abs() / (5. * load),
                 spin.norm()
             );
