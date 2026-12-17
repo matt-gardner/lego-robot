@@ -26,6 +26,9 @@ from collections import defaultdict
 from pathlib import Path
 
 MIN_CATEGORY = 5
+# Coordinator: flag factors outside [0.67, 1.5] (metal inserts, model/real shape mismatch) for review or
+# exclusion from pile eligibility: provenance.mass_calibration.nonuniform_mass_suspect / receipt.
+SUSPECT_HI, SUSPECT_LO = 1.5, 0.67
 
 
 def category(desc):
@@ -64,6 +67,9 @@ def main():
         else:
             factor, how, src = 1 / gmed, "global_median", {"median": gmed}
         counts[how] += 1
+        suspect = factor > SUSPECT_HI or factor < SUSPECT_LO
+        if suspect:
+            counts["nonuniform_mass_suspect"] += 1
         inert = m["inertial"]
         inert["mass_kg"] *= factor
         inert["diagonal_kg_m2"] = [x * factor for x in inert["diagonal_kg_m2"]]
@@ -71,10 +77,12 @@ def main():
         m["material"]["density_kg_m3"] *= factor
         m["material"]["mass_source"] = how
         m.setdefault("provenance", {})["mass_calibration"] = dict(src, factor=factor, method=how,
+            nonuniform_mass_suspect=suspect,
             limitation="uniform density scaling keeps COM; real excess is geometric (top/underside), true COM slightly lower")
         text = json.dumps(m).encode(); h = hashlib.sha256(text).hexdigest()
         p = outd / pid / f"{h[:20]}.json"; p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(text)
-        receipt["parts"][pid] = {"method": how, "factor": factor, "model_g": mass_g, "calibrated_g": mass_g * factor,
+        receipt["parts"][pid] = {"method": how, "factor": factor, "nonuniform_mass_suspect": suspect,
+                                 "model_g": mass_g, "calibrated_g": mass_g * factor,
                                  "in_sha256": it["manifest_sha256"], "out_sha256": h, **src}
         it["manifest"], it["manifest_sha256"] = str(p), h
     d["note"] = (d.get("note") or "") + f" | r3c mass calibration to BrickLink weights: {dict(counts)}"
