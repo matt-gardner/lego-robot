@@ -2084,6 +2084,8 @@ fn advance_scene(
     let mut slots = Vec::new();
     // Signed gap of each solver row at step start (substeps only).
     let mut gaps: Vec<f64> = Vec::new();
+    // curved_support rows (CURVED_FID marker), aligned with `gaps`.
+    let mut curved_rows: Vec<bool> = Vec::new();
     // Substep motion (displacement, rotation) replacing the final explicit
     // integration when LEGOPHYS_SUBSTEPS > 1 (catalog piles, no robot).
     let mut substep_motion: Option<(Vec<V>, Vec<UnitQuaternion<f64>>)> = None;
@@ -2448,7 +2450,8 @@ fn advance_scene(
                         witness = poses[a] * (local * p.local_p1).cast::<f64>();
                     }
                     let point = poses[a] * (local * p.local_p1).cast::<f64>();
-                    if speculative && -p.dist > 0.005 {
+                    let curved_row = p.fid1 == rapier3d::parry::shape::PackedFeatureId::vertex(crate::spin_predict::CURVED_FID);
+                    if speculative && -p.dist > 0.005 && !(curved_row && crate::spin_predict::curved_spec_enabled()) {
                         // F4: one projection row per penetrating witness, same
                         // beta/slop/clamp, so face contacts project as a
                         // translation and only genuine tilts rotate.
@@ -2480,6 +2483,7 @@ fn advance_scene(
                     });
                     slots.push(((a, b), mi, pi));
                     gaps.push(f64::from(p.dist));
+                    curved_rows.push(p.fid1 == rapier3d::parry::shape::PackedFeatureId::vertex(crate::spin_predict::CURVED_FID));
                 }
             }
             if speculative {
@@ -2591,6 +2595,7 @@ fn advance_scene(
         contacts = order.iter().map(|&i| contacts[i].clone()).collect();
         slots = order.iter().map(|&i| slots[i]).collect();
         gaps = order.iter().map(|&i| gaps[i]).collect();
+        curved_rows = order.iter().map(|&i| curved_rows[i]).collect();
     }
     let mut turns = vec![V::zeros(); poses.len()];
     np_::counts(contacts.len(), candidate_pairs);
@@ -2865,13 +2870,19 @@ fn advance_scene(
                         bodies[b].velocity += gravity * h;
                     }
                 }
-                for (c, g0) in contacts.iter_mut().zip(&gaps) {
+                let curved_spec = crate::spin_predict::curved_spec_enabled();
+                assert_eq!(curved_rows.len(), gaps.len(), "curved_rows out of sync with gaps");
+                for ((c, g0), &cv) in contacts.iter_mut().zip(&gaps).zip(&curved_rows) {
                     let [a, b] = c.pair;
                     // Rapier update(): contact points move rigidly with their
                     // bodies (dist = info.dist + (p1 - p2).n at current poses).
                     let moved = (disp[b] + (rot[b] * c.arms[1] - c.arms[1])) - (disp[a] + (rot[a] * c.arms[0] - c.arms[0]));
                     let gap = g0 + c.normal.dot(&moved);
-                    c.bias = if gap > 0.005 {
+                    c.bias = if curved_spec && cv {
+                        // curved_support row at the rolled-onto point: may
+                        // close to the 5 um rest depth (speculative).
+                        ((gap + 0.005) / h).max(0.)
+                    } else if gap > 0.005 {
                         gap / h
                     } else {
                         0.
@@ -2935,6 +2946,7 @@ fn advance_scene(
                         let moved = (disp[b] + (rot[b] * arms[1] - arms[1])) - (disp[a] + (rot[a] * arms[0] - arms[0]));
                         let gap = g0 + n.dot(&moved);
                         gaps.push(g0);
+                        curved_rows.push(false);
                         contacts.push(Contact {
                             pair: [a, b],
                             arms,

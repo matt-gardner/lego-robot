@@ -28,6 +28,23 @@ pub fn enabled() -> bool {
 
 /// Curved-support row (A, s974): off with LEGOPHYS_NO_CURVED_SUPPORT=1
 /// (independent of S1's LEGOPHYS_NO_SPIN_PREDICT).
+/// curved_support rows are speculative and kept out of F4 projection
+/// (default ON, 0.6.16). The row sits at the point the body rolls ONTO; as a
+/// bias-0 touching row and an F4 projection row it held legitimate rolling
+/// (stud roll-off +12% -> +27% lag vs exact; F4 alone caused it). Speculative
+/// bias (gap + 5 um)/h lets it close to the rest depth. Gates: physics-pile-
+/// defects-b gate-curved-spec-{slow,release}. Off: LEGOPHYS_NO_CURVED_SPEC
+/// (A2's rule: unset or 0/false/off/no = keep default).
+pub fn curved_spec_enabled() -> bool {
+    use std::sync::OnceLock;
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !std::env::var_os("LEGOPHYS_NO_CURVED_SPEC").is_some_and(|s| {
+            !matches!(s.to_string_lossy().trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no")
+        })
+    })
+}
+
 pub fn curved_enabled() -> bool {
     use std::sync::OnceLock;
     static ON: OnceLock<bool> = OnceLock::new();
