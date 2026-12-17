@@ -11,6 +11,10 @@ from lp_scene import Scene
 from frozen import apply_static_boxes, add_static_boxes_to_oracle_scene
 st = json.load(open(sys.argv[1])); I = int(sys.argv[2]); T = int(sys.argv[3]); E = int(sys.argv[4]) if len(sys.argv) > 4 else 10
 NO_ROLL = os.environ.get("NO_ROLL") == "1"
+ZERO_VEL = os.environ.get("ZERO_VEL") == "1"     # start both engines with every body at rest (same poses)
+if ZERO_VEL:
+    for b in st["bodies"]:
+        b["vel"] = [0.0] * 6
 def scene(lp=False):
     sc = Scene()
     for b in st["bodies"]:
