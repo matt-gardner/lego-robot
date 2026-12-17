@@ -1,0 +1,127 @@
+//! Arm worlds (from_compiled) simulate catalog parts with the production pile physics (pile.rs `unified`): substeps,
+//! residual-stopped sweep budget, rolling-resistance rows, CC1, no robot-only pile repair. LEGOPHYS_ARM_PILE_LEGACY=1
+//! restores the old robot pile path (A/B only; not exercised here because the switch is process-wide).
+use super::*;
+
+fn arm_world() -> (World, String) {
+    pyo3::prepare_freethreaded_python();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fasttests/fixtures/stack_place_3003_press.json");
+    let fx: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let w = scene::load(fx["compiled"]["xml"].as_str().unwrap(), fx["compiled"]["description"].as_str().unwrap()).unwrap();
+    (w, fx["parts"][0]["manifest"].to_string())
+}
+
+fn bar() -> String {
+    serde_json::json!({"schema":"rust-catalog-part-v1","schema_version":1,"part_id":"unify_bar",
+        "units":{"length":"m","mass":"kg","inertia":"kg*m^2"},
+        "frame":{"up":"+Z","handedness":"right","metres_per_ldu":0.0004,"ldraw_to_body":[[1.,0.,0.],[0.,0.,1.],[0.,-1.,0.]]},
+        "inertial":{"mass_kg":0.0002,"center_of_mass_m":[0.,0.,0.],"principal_axes_wxyz":[1.,0.,0.,0.],
+            "diagonal_kg_m2":[1e-8,1e-8,2.6e-10],"model":"test_explicit_not_geometry_derived"},
+        "material":{"density_kg_m3":1050.,"friction":0.5,"measured":false},
+        "shapes":[{"kind":"cylinder","pose":{"xyz":[0.,0.,0.],"quat":[1.,0.,0.,0.]},"radius_m":0.0016,"half_length_m":0.012}],
+        "provenance":{"test":"arm pile unify"}}).to_string()
+}
+
+#[test]
+fn arm_world_bar_stops_rolling_like_a_catalog_world() {
+    // A bar lying on the table (axis along x) given 20 rad/s of roll: catalog piles stop it with rolling-resistance
+    // rows. The old robot pile path built none, so the bar kept rolling (perf: 2705 rod creep in arm worlds).
+    let (mut w, _) = arm_world();
+    let q = [std::f64::consts::FRAC_1_SQRT_2, 0., std::f64::consts::FRAC_1_SQRT_2, 0.];  // cylinder +z -> +x
+    w.add_catalog_part(&bar(), [0.25, 0.15, -0.003 + 0.0016], q).unwrap();
+    let goal = w.joints().unwrap();
+    w.control(goal).unwrap();
+    w.step(200).unwrap();
+    let b = w.bodies.len() - 1;
+    w.bodies[b].spin = V::new(20., 0., 0.);
+    w.bodies[b].velocity = V::new(0., -20. * 1.6, 0.);   // rolling without slip (mm/s)
+    let y0 = w.poses[b].translation.y;
+    w.step(4000).unwrap();                                // 2 s at 0.5 ms
+    let y1 = w.poses[b].translation.y;
+    let spin = w.bodies[b].spin.norm();
+    assert!(spin < 0.05, "bar still rolling at {spin} rad/s after 2 s");
+    assert!((y1 - y0).abs() < 20., "bar rolled {} mm", (y1 - y0).abs());
+}
+
+#[test]
+fn arm_world_stack_holds_at_2ms_with_the_arm_parked() {
+    // Three 3003s stacked beside the parked arm at dt = 2 ms (the catalog production step). The old robot pile path
+    // (one 24-sweep solve per tick, no substeps) could not hold a 97-part pile at 2 ms (perf: collapse, 43 mm).
+    let (mut w, brick) = arm_world();
+    w.dt = 0.002;
+    let z0 = 0.00661;
+    for k in 0..3 {
+        w.add_catalog_part(&brick, [0.25, -0.15, z0 + 0.0096 * k as f64], [1., 0., 0., 0.]).unwrap();
+    }
+    let goal = w.joints().unwrap();
+    w.control(goal).unwrap();
+    let p0: Vec<_> = w.poses.iter().map(|p| p.translation.vector).collect();
+    w.step(1500).unwrap();                                // 3 s
+    let worst = w.poses.iter().zip(&p0).skip(1).map(|(p, q)| (p.translation.vector - q).norm()).fold(0., f64::max);
+    assert!(worst < 0.1, "stack moved {worst} mm in 3 s at 2 ms");
+    assert!(w.joints().unwrap().iter().zip(goal).all(|(a, b)| (a - b).abs() < 0.01), "arm drifted");
+}
+
+#[test]
+fn arm_world_cc1_redo_keeps_the_arm_state_consistent() {
+    // A brick thrown fast across the table near the parked arm triggers CC1 redos; the arm must come out of every
+    // redo exactly as from a single pass (its pre-step state is restored), so it stays at its goal.
+    let (mut w, brick) = arm_world();
+    w.add_catalog_part(&brick, [0.22, 0.2, 0.00661], [1., 0., 0., 0.]).unwrap();
+    w.add_catalog_part(&brick, [0.22, 0.12, 0.00661], [1., 0., 0., 0.]).unwrap();
+    let goal = w.joints().unwrap();
+    w.control(goal).unwrap();
+    let n = w.bodies.len();
+    w.bodies[n - 1].velocity = V::new(0., 3000., 0.);     // 3 m/s straight at the other brick
+    w.step(600).unwrap();
+    assert!(w.poses.iter().all(|p| p.translation.vector.iter().all(|x| x.is_finite())));
+    assert!(w.poses[n - 1].translation.z > -5., "brick fell through the table");
+    assert!(w.joints().unwrap().iter().zip(goal).all(|(a, b)| (a - b).abs() < 0.01), "arm disturbed by a redo");
+}
+
+#[test]
+fn ledger_keeps_only_the_kept_attempt_of_a_cc1_redo() {
+    // Same throw as above with the impulse ledger on. A CC1 redo restores poses, velocities, warm starts and the
+    // arm, and must also rewind the ledger: every tick's records must explain the body's velocity change exactly
+    //   m (v_end - v_start) = sum of its row impulses + m g dt,
+    // with one body_velocities record per (body, substep, stage). Before the rewind, a redo tick carried both
+    // attempts' rows (double impulses, duplicate substep records).
+    let (mut w, brick) = arm_world();
+    // struck brick at y 0.2 with a third brick 0.4 mm behind it: the struck brick's post-impact band reaches a
+    // neighbour its pre-impact band did not, which is what CC1 redoes.
+    w.add_catalog_part(&brick, [0.22, 0.2, 0.00661], [1., 0., 0., 0.]).unwrap();
+    w.add_catalog_part(&brick, [0.22, 0.2162, 0.00661], [1., 0., 0., 0.]).unwrap();
+    w.add_catalog_part(&brick, [0.22, 0.12, 0.00661], [1., 0., 0., 0.]).unwrap();
+    let goal = w.joints().unwrap();
+    w.control(goal).unwrap();
+    let n = w.bodies.len();
+    w.bodies[n - 1].velocity = V::new(0., 3000., 0.);
+    w.impulse_observer.configure(true);
+    let (mut redos, mut loaded) = (0usize, 0usize);
+    let scale = crate::arm::coupled::BRICK_KG * 1e-3;   // ledger N s per reference-mass mm/s
+    for tick in 0..300 {
+        let v0: Vec<V> = w.bodies.iter().map(|b| b.velocity).collect();
+        w.step(1).unwrap();
+        let led = w.impulse_observer.last.clone().expect("ledger recorded");
+        redos += led.discarded_attempts;
+        let mut seen = std::collections::HashSet::new();
+        for b in &led.body_velocities {
+            assert!(seen.insert((b.body_id, b.substep, b.stage)), "tick {tick}: duplicate velocity record {:?}", (b.body_id, b.substep, b.stage));
+        }
+        for i in [n - 3, n - 2, n - 1] {
+            let mut j = V::zeros();
+            for p in &led.pairs {
+                if p.b.body_id == Some(i) && p.b.kind == "pile" { j += V::from(p.impulse_on_b_world_ns); }
+                if p.a.body_id == Some(i) && p.a.kind == "pile" { j -= V::from(p.impulse_on_b_world_ns); }
+            }
+            if j.norm() > 0. { loaded += 1; }
+            let m = 1. / w.bodies[i].inverse_mass;
+            let dv = w.bodies[i].velocity - v0[i] - V::new(0., 0., -9810.) * w.dt;
+            let resid = dv * m - j / scale;
+            let bound = 1e-9 * (dv.norm() * m + j.norm() / scale + 1.);
+            assert!(resid.norm() <= bound, "tick {tick} body {i}: m dv - sum J = {resid:?} (redo={})", led.discarded_attempts);
+        }
+    }
+    assert!(redos > 0, "the throw must trigger a CC1 redo");
+    assert!(loaded > 0);
+}

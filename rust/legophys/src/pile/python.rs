@@ -13,6 +13,8 @@ mod arm_catalog_append;
 #[cfg(test)]
 mod static_parts;
 #[cfg(test)]
+mod arm_pile_unify;
+#[cfg(test)]
 pub(crate) mod target52;
 
 /// First reported id of a static box (ids are STATIC_ID_BASE + k, never body ids).
@@ -684,6 +686,9 @@ impl World {
                 rows.retain(|row| row["body_id"].as_u64() == Some(id as u64));
             }
             if let Some(rows) = object.get_mut("integration_steps").and_then(|v| v.as_array_mut()) {
+                rows.retain(|row| row["body_id"].as_u64() == Some(id as u64));
+            }
+            if let Some(rows) = object.get_mut("body_velocities").and_then(|v| v.as_array_mut()) {
                 rows.retain(|row| row["body_id"].as_u64() == Some(id as u64));
             }
         }

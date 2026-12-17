@@ -115,17 +115,29 @@ def gate(fixture_path):
             for k, b in enumerate(ids):
                 va = (e0[k][3] + e1[k][3]) / 2; oa = (e0[k][4] + e1[k][4]) / 2
                 W_rows = 0.0; J_rep = np.zeros(3)
-                for r in w.impulse_ledger(b)["last_native_interval"].get("pairs", []):
+                led_b = w.impulse_ledger(b)["last_native_interval"]
+                # Substep-resolved ledgers: a row applied in substep s works against that substep's solve
+                # velocities (exact: m dv = sum J within one simultaneous solve); untagged rows use the tick average.
+                sv = {}
+                for x in led_b.get("body_velocities", []):
+                    sv[(x["substep"], x["stage"])] = (np.asarray(x["velocity_world_mps"], float), np.asarray(x["spin_world_rad_s"], float))
+                for r in led_b.get("pairs", []):
                     on_b = r["b"]["body_id"] == b
                     other = r["a"] if on_b else r["b"]
                     sgn = 1.0 if on_b else -1.0
                     J = sgn * np.asarray(r["impulse_on_b_world_ns"], float)
                     M = np.asarray(r["moment_on_b_about_reference_world_nms"] if on_b else r["moment_on_a_about_reference_world_nms"], float)
-                    Wr = float(J @ va + M @ oa); W_rows += Wr
+                    s = r.get("substep")
+                    if s is not None and (s, "pre_solve") in sv:
+                        (v0s, w0s), (v1s, w1s) = sv[(s, "pre_solve")], sv[(s, "post_solve")]
+                        vr, orr = (v0s + v1s) / 2, (w0s + w1s) / 2
+                    else:
+                        vr, orr = va, oa
+                    Wr = float(J @ vr + M @ orr); W_rows += Wr
                     if r.get("phase") == "velocity_repair":    # post-integration: not in the position update (A)
                         J_rep += J
                     # dot-product round-off scale: sum_j |J_j v_j| + |M_j w_j| (standard fl(x.y) bound), not |Wr|
-                    Wa = float(np.abs(J) @ np.abs(va) + np.abs(M) @ np.abs(oa))
+                    Wa = float(np.abs(J) @ np.abs(vr) + np.abs(M) @ np.abs(orr))
                     kind = other.get("kind")
                     if kind == "arm":
                         W_arm += Wr; sys_n += 7; sys_abs += Wa; mov[k] = True
@@ -136,12 +148,17 @@ def gate(fixture_path):
                         if ob is not None and 1 <= ob <= len(Vnow) and np.linalg.norm(Vnow[ob - 1, :3]) > MOVING_V:
                             mov[k] = True
                 # ledger closure residual of this part this tick: dKE - sum(row work) - gravity work
-                Wg = -st["M"][k] * G * va[2] * dt
+                nsub = int(led_b.get("substeps", 1) or 1)
+                if nsub > 1 and (0, "pre_gravity") in sv:
+                    hs = dt / nsub
+                    Wg = -st["M"][k] * G * hs * sum((sv[(s_, "pre_gravity")][0][2] + sv[(s_, "pre_solve")][0][2]) / 2 for s_ in range(nsub))
+                else:
+                    Wg = -st["M"][k] * G * va[2] * dt
                 res[k] = (e1[k][0] - e0[k][0]) - W_rows - Wg
                 # projection energy: m g * (COM z translation of this tick's ledger pose_corrections). Rotation
                 # corrections are about the COM and do not change PE. The integrator is symplectic Euler
                 # (dz = v+ dt), so the PE side books gravity as m g v+_z dt; the KE side keeps v_avg (impulse work).
-                led = w.impulse_ledger(b)["last_native_interval"]
+                led = led_b
                 pcs = led.get("pose_corrections", [])
                 pj[k] = st["M"][k] * G * sum(float(pc["com_translation_world_m"][2]) for pc in pcs)
                 ist = led.get("integration_steps")

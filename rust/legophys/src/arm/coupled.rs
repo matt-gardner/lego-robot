@@ -62,7 +62,7 @@ fn geometry(n: Node, assets: &Path) -> (Isometry3<f32>, SharedShape) {
     (pose.cast(), shape)
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 #[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
 struct Cache {
     start: Pose,
@@ -72,6 +72,7 @@ struct Cache {
 }
 
 #[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone)]
 struct Row {
     approach_speed: f64,
     angular: Jacobian,
@@ -87,6 +88,7 @@ struct Row {
     impulse: V,
 }
 #[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone)]
 pub(crate) struct External {
     pub profile: [f64; 7],
     pub balance: [f64; 9],
@@ -96,6 +98,7 @@ pub(crate) struct External {
 }
 
 #[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone)]
 pub(crate) struct Robot {
     pub external: Option<External>,
     model: Arm,

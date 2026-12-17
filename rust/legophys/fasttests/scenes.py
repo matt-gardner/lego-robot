@@ -1356,7 +1356,14 @@ def _():
     No clutch is modelled (Matt's decision), so nothing is gated on hold. Gate: support 3003 displacement <= 0.1 mm
     (= max(0.1, 2 x MuJoCo 0.0014-0.0071 mm), perf helper's mj_stack_ref.py on the exact held-brick path) AND the top
     3003 rests on it: rel z within 0.5 mm of 9.6 (seated) or 11.2 (resting on the studs, same in both engines),
-    xy offset <= 2 mm, tilt <= 1 deg. Perf helper: A 0.042, servo-main 0.044 mm."""
+    xy offset <= 2 mm, tilt <= 1 deg. Perf helper: A 0.042, servo-main 0.044 mm.
+    STOP DETECTOR (arm-pile-unify, coordinator-approved): "contact" = a held<->support solver row with gap <= 10 um
+    (w.contacts()), not an overlapping pair (current_contacts()). Both mean the same physical event - the first
+    load-bearing touch of the held brick on the support studs. The old robot path resolved that touch by letting
+    the bodies interpenetrate ~3 um, so overlap appeared at the touch. The production pile path (now used for arm
+    worlds) carries the same load at a non-negative gap inside its 5 um contact band (the held 3003 sits ~2 um above
+    the studs), so an overlap never appears and the scene silently ran the press path. Measured: the old build stops at
+    segment 58 with current_contacts(); the unified build stops at the same segment 58 with contacts()."""
     return _stack_place("stack_place_3003_press.json", stop_on_contact=True)
 
 
@@ -1427,7 +1434,11 @@ def _stack_place(fx_name, stop_on_contact=False):
                 g = list(seed[:5]) + [sch[i][0][5]]
         run(g, ticks)
         if stop_on_contact and stop_at is None and pause_i < i < hold_i:
-            if any({a, b} == {top + 1, sup + 1} and gap <= 1e-5 for a, b, gap in w.current_contacts()):
+            # Contact = a held<->support SOLVER row within 10 um (w.contacts(): the cached rows, positive gaps in the
+            # 5 um contact band included). current_contacts() lists overlapping pairs only; with arm worlds on the
+            # production pile path (arm-pile-unify) the held 3003 rests on the studs ~2 um ABOVE contact instead of
+            # 3 um inside, so the overlap-only query never saw the touch and the scene silently ran the press path.
+            if any({a, b} == {top + 1, sup + 1} and gap <= 1e-5 for a, b, gap in w.contacts()):
                 stop_at = i
                 stop_pose = list(w.joints()[:5]) + [g[5]]
                 run(stop_pose, sch[hold_i][1])
@@ -1890,6 +1901,8 @@ def _():
 
 @scene("arm_with_catalog_brick_identity", ["arm", "identity"])
 def _():
+    """Golden history in golden/ARM_CATALOG_GOLDEN_*.md. Latest: ARM_CATALOG_GOLDEN_UNIFY.md (the catalog brick now
+    runs the production pile path in arm worlds)."""
     return arm_identity("arm_with_catalog_brick_identity", True)
 
 
