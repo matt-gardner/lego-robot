@@ -1,0 +1,197 @@
+"""Record an SO-101 pick-and-place from an accepted v13-rim pile on the installed legophys (native dynamics only).
+Arm motion: A's SmoothServo (helper/physics-a/push-interp @8753afc grasp/smooth_servo.py): every phase is a minimum-jerk
+(quintic) joint-space move with zero velocity/acceleration at its ends. Grasp geometry follows grasp/grasp_stress.py
+(jaw heading perpendicular to the brick yaw, grasp site 2.4 mm above the brick top, 1 mm jaw clearance).
+usage: PILE=<pile dir> TARGET=<body index> GOAL=x,y python pp_record.py OUT.npz"""
+import json, math, os, sys, time
+from pathlib import Path
+import numpy as np
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import legophys
+from pile_pick import build, quat_rot, shape_points, world_points, exposure, TABLE_Z
+from smooth_servo import SmoothServo, jerk_stats
+
+TARGET = int(os.environ["TARGET"])
+GOAL_XY = np.array([float(v) for v in os.environ["GOAL"].split(",")])
+CLOSE = -0.17453
+FPS = 30
+
+
+def main(out):
+    t_wall = time.time()
+    w, robot, pile, texts, rim = build()
+    n = len(texts)
+    lim = np.asarray(w.arm_limits())
+    opened = lim[5, 0] + float(os.environ.get("OPEN_FRAC", .55)) * (lim[5, 1] - lim[5, 0])
+    rec = dict(t=[], q=[], links=[], bodies=[], phase=[])
+    state = {"phase": "settle", "next": 0.0}
+    depth_max = [0.0]
+
+    def sample():
+        rec.setdefault("tick_phase", []).append(state["phase"])
+        depth_max[0] = max(depth_max[0], float(w.arm_depth()))
+        for c in w.current_arm_contacts():
+            state.setdefault("acc", set()).add((int(c[0]), int(c[1])))
+        if w.time >= state["next"] - 1e-9:
+            rec["t"].append(w.time); rec["q"].append(np.asarray(w.joints(), float))
+            rec["links"].append(np.asarray(w.arm_poses(), float)); rec["bodies"].append(np.asarray(w.poses(), float))
+            rec["phase"].append(state["phase"]); state["next"] += 1 / FPS
+            rec.setdefault("touch", []).append(sorted(state.pop("acc", set())))
+    q0 = np.asarray(w.joints(), float)
+    servo = SmoothServo(w, q0=np.r_[q0[:5], opened], on_tick=sample)
+    sec = lambda s: int(round(s / w.dt))
+    sample()
+    servo.hold(sec(0.5))                                      # pile re-seats in this world (compiled table)
+    P_set = np.asarray(w.poses())
+    locs = [shape_points(t) for t in texts]
+    wp = world_points(P_set, locs)
+    ncov, cov = exposure(TARGET, wp)
+    me = wp[TARGET]
+    top = float(me[:, 2].max())
+    p = (me.min(0) + me.max(0)) / 2
+    R = quat_rot(P_set[TARGET][3:])
+    yaw = math.atan2(R[1, 0], R[0, 0])
+    lo_l, hi_l = locs[TARGET].min(0), locs[TARGET].max(0)
+    rep = {"target": TARGET, "part": pile["plan"][TARGET]["part_id"], "exposed_overlaps": ncov, "target_top_mm": top * 1e3,
+           "target_xy_m": p[:2].tolist(), "goal_xy_m": GOAL_XY.tolist(),
+           "settle_max_disp_mm": float(np.linalg.norm(P_set[:, :3] - np.asarray(rec["bodies"][0])[:, :3], axis=1).max() * 1e3)}
+    # goal clearance: nearest other-part sample point to the goal footprint
+    others = np.vstack([wp[j] for j in range(n) if j != TARGET])
+    rep["goal_clearance_mm"] = float((np.linalg.norm(others[:, :2] - GOAL_XY, axis=1).min() - np.abs(hi_l[:2]).max()) * 1e3)
+
+    def ik(pos, heading, seed):
+        q, ep, er, ok = robot.ik(w, "grasp", list(map(float, pos)), heading, seed=list(map(float, seed)))
+        return (np.asarray(q[:5]) if ok else None), ep
+    chosen = None
+    hs = [yaw + math.pi / 2, yaw - math.pi / 2, yaw, yaw + math.pi]
+    if os.environ.get("HEADING_IDX"):
+        hs = [hs[int(os.environ["HEADING_IDX"])]]
+    for heading in hs:
+        gx = np.array([math.cos(heading), math.sin(heading)])
+        rel = me[:, :2] - p[:2]
+        half = float(np.abs(rel @ gx).max())
+        contact = np.r_[p[:2] - gx * (half + 0.001 - 0.00735), top + .0024]
+        at, e2 = ik(contact, heading, q0)
+        print("heading", round(math.degrees(heading), 1), "contact", np.round(contact, 4), "at", at is not None, round(e2, 5), flush=True)
+        if at is None:
+            continue
+
+        def highest(seed_q, cap=0.05):
+            for dz in np.arange(cap, 0.009, -0.0025):
+                q_, _ = ik(contact + [0, 0, dz], heading, seed_q)
+                if q_ is not None:
+                    return q_, float(dz)
+            return None, 0.0
+        above, dz_above = highest(np.r_[at, q0[5]])
+        high, lift = above, above
+        print("  approach/lift dz", dz_above, flush=True)
+        if above is not None and dz_above >= 0.015:
+            chosen = (heading, contact, at, above, high, lift)
+            break
+    if chosen is None:
+        rep["status"] = "ik_unreachable"
+        print(json.dumps(rep)); return
+    heading, contact, at, above, high, lift = chosen
+    rep["heading_deg"] = math.degrees(heading)
+    rep["approach_lift_dz_mm"] = dz_above * 1e3
+    z_lift = float(P_set[TARGET][2])
+    # transport corridor clearance: highest other-part point within 25 mm of the straight xy path target -> goal
+    a_, b_ = p[:2], GOAL_XY
+    d_ = b_ - a_
+    u_ = np.clip(((others[:, :2] - a_) @ d_) / (d_ @ d_), 0, 1)
+    near = np.linalg.norm(others[:, :2] - (a_ + u_[:, None] * d_), axis=1) < 0.025
+    rep["corridor_max_part_z_mm"] = float(others[near, 2].max() * 1e3) if near.any() else None
+    rep["held_brick_bottom_z_mm_at_lift"] = float((me[:, 2].min() + dz_above) * 1e3)
+
+    state["phase"] = "approach"
+    servo.move(np.r_[above, opened], sec(2.5))
+    state["phase"] = "descend"
+    servo.move(np.r_[at, opened], sec(1.5))
+    state["phase"] = "close"
+    if os.environ.get("SAVE_AT_CLOSE"):
+        open(os.environ["SAVE_AT_CLOSE"], "wb").write(bytes(w.save()))
+        np.save(os.environ["SAVE_AT_CLOSE"] + ".cmd.npy", servo.cmd)
+    servo.move(np.r_[at, CLOSE], sec(1.0))
+    servo.hold(sec(0.3))
+    state["phase"] = "lift"
+    servo.move(np.r_[lift, CLOSE], sec(1.5))
+    servo.hold(sec(0.3))
+    rep["lift_mm"] = float((w.poses()[TARGET][2] - z_lift) * 1e3)
+    rep["picked"] = bool(rep["lift_mm"] >= 0.6 * dz_above * 1e3)
+    # transport at lift height to above the goal (IK every 5 mm, one quintic phase through the waypoints)
+    site = np.asarray(robot.site_pose(w, "grasp", w.joints())[:3])
+    brick = np.asarray(w.poses()[TARGET][:3])
+    off = site[:2] - brick[:2]                                  # site-to-brick offset as actually held
+    dst = np.r_[GOAL_XY + off, site[2]]
+    k = max(1, int(np.linalg.norm(dst[:2] - site[:2]) / 0.005))
+    qs, seed = [], np.r_[lift, CLOSE]
+    for i in range(1, k + 1):
+        q, ep = ik(site + (dst - site) * i / k, heading, seed)
+        if q is None:
+            break
+        seed = np.r_[q, CLOSE]; qs.append(seed.copy())
+    state["phase"] = "transport"
+    servo.path(qs, sec(3.0))
+    servo.hold(sec(0.3))
+    # place: descend until the brick bottom is 0.5 mm below its table rest height, stop on table contact
+    zb = float(w.poses()[TARGET][2]); Rb = quat_rot(w.poses()[TARGET][3:])
+    bottom = float((locs[TARGET] @ Rb.T)[:, 2].min()) + zb
+    drop = bottom - TABLE_Z + 0.0005
+    site = np.asarray(robot.site_pose(w, "grasp", w.joints())[:3])
+    qs, seed = [], np.r_[qs[-1][:5] if qs else lift, CLOSE]
+    m = max(1, int(drop / 0.002))
+    for i in range(1, m + 1):
+        q, ep = ik(site - [0, 0, drop * i / m], heading, seed)
+        if q is None:
+            break
+        seed = np.r_[q, CLOSE]; qs.append(seed.copy())
+    touched = lambda w_: any(0 in (a, b) and (TARGET + 1) in (a, b) and g <= 1e-5 for a, b, g in w_.current_contacts())
+    state["phase"] = "place"
+    stop = servo.path(qs, sec(2.0), stop=touched)
+    rep["place_contact_stop"] = stop is not None
+    servo.cmd = np.r_[np.asarray(w.joints())[:5], CLOSE] if stop is not None else servo.cmd
+    servo.hold(sec(0.3))
+    state["phase"] = "release"
+    servo.move(np.r_[servo.cmd[:5], opened], sec(0.8))
+    up, _ = ik(site, heading, servo.cmd)
+    state["phase"] = "retract"
+    servo.move(np.r_[up, opened] if up is not None else servo.cmd, sec(1.2))
+    servo.move(np.r_[q0[:5], opened], sec(2.0))
+    state["phase"] = "rest"
+    servo.hold(sec(1.0))
+    Pf = np.asarray(w.poses())
+    fp = Pf[TARGET]
+    zax = quat_rot(fp[3:])[:, 2]
+    rest_z = TABLE_Z - float((locs[TARGET] @ quat_rot(fp[3:]).T)[:, 2].min())
+    rep.update(final_xy_error_mm=float(np.linalg.norm(fp[:2] - GOAL_XY) * 1e3), final_z_above_rest_mm=float((fp[2] - rest_z) * 1e3),
+               final_tilt_deg=math.degrees(math.acos(min(1., abs(zax[2])))),
+               final_speed_m_s=float(np.linalg.norm(w.velocities()[TARGET][:3])))
+    rep["placed"] = bool(rep["final_xy_error_mm"] <= 10 and abs(rep["final_z_above_rest_mm"]) <= 1.0 and rep["final_tilt_deg"] <= 5)
+    # disturbance of every other part vs the settled pre-pick pose
+    B = np.stack(rec["bodies"])
+    mask = np.arange(n) != TARGET
+    s0 = np.searchsorted(rec["t"], 0.5 - 1e-9)
+    maxd = np.linalg.norm(B[s0:, :, :3] - P_set[None, :, :3], axis=2).max(0)[mask] * 1e3
+    fin = np.linalg.norm(Pf[:, :3] - P_set[:, :3], axis=1)[mask] * 1e3
+    ids = np.arange(n)[mask]
+    rep["neighbours"] = {"final_disp_mm_max": float(fin.max()), "final_disp_mm_p90": float(np.percentile(fin, 90)),
+                         "n_final_gt_1mm": int((fin > 1).sum()), "n_final_gt_5mm": int((fin > 5).sum()),
+                         "n_transient_gt_1mm": int((maxd > 1).sum()), "transient_max_mm": float(maxd.max()),
+                         "worst": [[int(ids[i]), pile["plan"][ids[i]]["part_id"], round(float(fin[i]), 2), round(float(maxd[i]), 2)]
+                                   for i in np.argsort(-maxd)[:6]]}
+    jm, jt = jerk_stats(np.stack(servo.cmd_log), w.dt, 20)
+    rep.update(arm_depth_max_mm=depth_max[0] * 1e3, cmd_peak_jerk_rad_s3=jm.tolist(), sim_s=w.time, wall_s=time.time() - t_wall,
+               engine=f"legophys {legophys.__version__}", pile=str(os.environ.get("PILE")), offset_m=[0.22, 0.0])
+    import hashlib
+    nat = hashlib.sha256(open(legophys._native.__file__, "rb").read()).hexdigest()[:12]
+    rep["native"] = nat
+    goal = np.r_[GOAL_XY, rest_z, fp[3:]] if rep["placed"] else np.r_[GOAL_XY, TABLE_Z - float((locs[TARGET] @ Rb.T)[:, 2].min()), w.poses()[TARGET][3:]]
+    np.savez(out, t=np.array(rec["t"]), q=np.stack(rec["q"]), links=np.stack(rec["links"]), bodies=B,
+             phase=np.array(rec["phase"]), touch=json.dumps(rec["touch"]), texts=json.dumps(texts),
+             cmd=np.stack(servo.cmd_log), tick_phase=np.array(rec["tick_phase"][1:]), target=TARGET, goal=goal, rim=json.dumps(rim),
+             result=json.dumps(rep), version=f"legophys {legophys.__version__} (native {nat})")
+    print(json.dumps(rep, indent=1))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])
