@@ -17,7 +17,7 @@ use rapier3d::na::{Isometry3, Vector3};
 pub fn enabled() -> bool {
     use std::sync::OnceLock;
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LEGOPHYS_NO_DEEP_DEPEN").is_none())
+    *ON.get_or_init(|| !crate::env_on("LEGOPHYS_NO_DEEP_DEPEN"))
 }
 
 /// Translation of B along `d` (unit, in A's frame) after which the two

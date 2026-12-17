@@ -24,18 +24,54 @@ use rapier3d::na::{Matrix3, Vector3};
 type V = Vector3<f64>;
 type M = Matrix3<f64>;
 
+/// Whether a boolean switch value means ON: set and not one of the explicit
+/// "off" spellings (0, false, off, no; case-insensitive, surrounding
+/// whitespace ignored). Previously any value, including "0", meant ON.
+pub(crate) fn flag_value_on(v: Option<&std::ffi::OsStr>) -> bool {
+    v.is_some_and(|s| {
+        let s = s.to_string_lossy();
+        !matches!(s.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no")
+    })
+}
+
+/// `flag_value_on` for an environment variable, read live.
+pub(crate) fn env_on(name: &str) -> bool {
+    flag_value_on(std::env::var_os(name).as_deref())
+}
+
+#[cfg(test)]
+#[test]
+fn env_flag_off_spellings_mean_off() {
+    use std::ffi::OsStr;
+    for off in ["0", "false", "FALSE", "off", "Off", "no", " 0 "] {
+        assert!(!flag_value_on(Some(OsStr::new(off))), "{off:?} must be OFF");
+    }
+    for on in ["1", "true", "yes", "on", "", "2"] {
+        assert!(flag_value_on(Some(OsStr::new(on))), "{on:?} must be ON");
+    }
+    assert!(!flag_value_on(None));
+    // The macro path (live read under cfg(test)).
+    std::env::set_var("LEGOPHYS_TEST_ENV_FLAG_FOOTGUN", "0");
+    assert!(!env_flag!("LEGOPHYS_TEST_ENV_FLAG_FOOTGUN"));
+    std::env::set_var("LEGOPHYS_TEST_ENV_FLAG_FOOTGUN", "1");
+    assert!(env_flag!("LEGOPHYS_TEST_ENV_FLAG_FOOTGUN"));
+    std::env::remove_var("LEGOPHYS_TEST_ENV_FLAG_FOOTGUN");
+    assert!(!env_flag!("LEGOPHYS_TEST_ENV_FLAG_FOOTGUN"));
+}
+
 /// Diagnostic env switches read once per process (hot-path `env::var_os`
 /// takes the environment lock on every call). Same semantics for switches
 /// set before the process starts, which is how every caller uses them.
+/// ON = set to anything but 0/false/off/no (`flag_value_on`).
 macro_rules! env_flag {
     ($name:literal) => {{
         // Unit tests toggle some switches at runtime (face_clip, tube): read live there.
         #[cfg(test)]
-        let v = std::env::var_os($name).is_some();
+        let v = crate::env_on($name);
         #[cfg(not(test))]
         let v = {
             static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-            *S.get_or_init(|| std::env::var_os($name).is_some())
+            *S.get_or_init(|| crate::env_on($name))
         };
         v
     }};
@@ -139,6 +175,25 @@ fn deepest_contact_with_annuli(
     second_annuli: &collision::Annuli,
     relative: &rapier3d::na::Isometry3<f64>,
 ) -> Option<(f64, V, rapier3d::na::Point3<f64>)> {
+    deepest_contacts_per_leaf(first, second, first_annuli, second_annuli, relative)
+        .into_iter()
+        .fold(None, |best: Option<(u32, u32, f64, V, rapier3d::na::Point3<f64>)>, c| match best {
+            Some(b) if b.2 >= c.2 => Some(b),
+            _ => Some(c),
+        })
+        .map(|(_, _, d, n, p)| (d, n, p))
+}
+
+/// Deepest point of each leaf pair (subshape1, subshape2, depth > 0, normal,
+/// point in body-1 frame) after the same parry + tube refinement as
+/// `deepest_contact_with_annuli` (which is the max over this list).
+pub(crate) fn deepest_contacts_per_leaf(
+    first: &rapier3d::parry::shape::SharedShape,
+    second: &rapier3d::parry::shape::SharedShape,
+    first_annuli: &collision::Annuli,
+    second_annuli: &collision::Annuli,
+    relative: &rapier3d::na::Isometry3<f64>,
+) -> Vec<(u32, u32, f64, V, rapier3d::na::Point3<f64>)> {
     use rapier3d::parry::query::{
         ContactManifold, DefaultQueryDispatcher, PersistentQueryDispatcher,
     };
@@ -165,22 +220,26 @@ fn deepest_contact_with_annuli(
         &mut manifolds,
     );
     tube::COLD_QUERY.with(|f| f.set(false));
-    let mut result = None;
-    let mut deepest = 0.;
+    let mut out = Vec::new();
     for m in manifolds {
         let local = m.subshape_pos1.unwrap_or_default();
+        let mut deepest = 0.;
+        let mut result = None;
         for point in m.points {
             if point.dist < deepest {
                 deepest = point.dist;
                 result = Some((
+                    m.subshape1,
+                    m.subshape2,
                     -f64::from(deepest),
                     (local.rotation * m.local_n1).cast::<f64>().normalize(),
                     (local * point.local_p1).cast::<f64>(),
                 ));
             }
         }
+        out.extend(result);
     }
-    result
+    out
 }
 
 #[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]

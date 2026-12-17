@@ -40,7 +40,7 @@ const MERGE: f32 = 0.01;
 pub(crate) fn enabled() -> bool {
     use std::sync::OnceLock;
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LEGOPHYS_NO_FACE_NORMAL").is_none())
+    *ON.get_or_init(|| !crate::env_on("LEGOPHYS_NO_FACE_NORMAL"))
 }
 
 /// Face planes (outward unit normal, offset d, index) of a planar-faced leaf.
@@ -161,7 +161,7 @@ pub(crate) fn face_contact(face: &dyn Shape, other: &dyn Shape, pos: &Isometry3<
 fn survey() -> bool {
     use std::sync::OnceLock;
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LEGOPHYS_DIAG_FN_SURVEY").is_some())
+    *ON.get_or_init(|| crate::env_on("LEGOPHYS_DIAG_FN_SURVEY"))
 }
 
 /// DIAG survey (LEGOPHYS_DIAG_FN_SURVEY): for every manifold whose deepest
@@ -216,7 +216,7 @@ pub(crate) fn correct<D: Copy + Default>(
         // Scope: a solid cylinder's SIDE on a planar face (the measured
         // parry defect). Caps are cap_contact's; polyhedral pairs keep
         // parry + face_clip.
-        let poly = std::env::var_os("LEGOPHYS_FACE_NORMAL_POLY").is_some();
+        let poly = crate::env_on("LEGOPHYS_FACE_NORMAL_POLY");
         let face_is_1 = match (l1.as_cylinder().is_some(), l2.as_cylinder().is_some()) {
             (false, true) => true,
             (true, false) => false,
@@ -236,7 +236,7 @@ pub(crate) fn correct<D: Copy + Default>(
             continue;
         }
         let hit = face_contact(face, cyl, pos, band);
-        if std::env::var_os("LEGOPHYS_DIAG_FACE_NORMAL").is_some() {
+        if crate::env_on("LEGOPHYS_DIAG_FACE_NORMAL") {
             eprintln!(
                 "FN ({},{}) face_is_1 {face_is_1} band {band:.4} parry_pts {} -> {:?}",
                 m.subshape1, m.subshape2, m.points.len(),
@@ -294,7 +294,7 @@ pub(crate) fn correct_poly<D>(
 ) {
     use std::sync::OnceLock;
     static ON: OnceLock<bool> = OnceLock::new();
-    if !enabled() || !*ON.get_or_init(|| std::env::var_os("LEGOPHYS_NO_FACE_NORMAL_POLY").is_none()) {
+    if !enabled() || !*ON.get_or_init(|| !crate::env_on("LEGOPHYS_NO_FACE_NORMAL_POLY")) {
         return;
     }
     for m in manifolds.iter_mut() {
@@ -399,7 +399,7 @@ fn speculative_vertices_inner<D: Copy + Default>(
 ) -> Vec<ContactManifold<(), D>> {
     use std::sync::OnceLock;
     static ON: OnceLock<bool> = OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("LEGOPHYS_NO_T1_VERTICES").is_none()) {
+    if !*ON.get_or_init(|| !crate::env_on("LEGOPHYS_NO_T1_VERTICES")) {
         return Vec::new();
     }
     const MERGE_V: f32 = 0.5;
