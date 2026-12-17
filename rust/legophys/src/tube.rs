@@ -304,6 +304,7 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
                 && !crate::env_flag!("LEGOPHYS_NO_RING_EDGE") {
                 if let Some(c)=other.as_cuboid() {
                     let extra=t.ring_edge(pose,c.half_extents,margin,&contacts[0]);
+                    if !extra.is_empty() { set_prod("ring_edge"); }
                     contacts.extend(extra);
                 }
             }
@@ -345,7 +346,75 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
             }
         }
     }
+    // Flat tube end on a polytope face: the exact annulus ∩ face patch (deepest
+    // point plus spread, flat_patch) instead of ring_hull's 8 azimuth samples or
+    // tilted_line's single witness (completeness survey seed 1433: 87079p0o end
+    // on a 3245cp02 hull, ring_hull 0 / 1 rows for a multi-lobe contact).
+    // Off: LEGOPHYS_NO_ANNULUS_PATCH.
+    // Shallow contacts only (the same -0.5 mm as the tilted/ring_edge extras: a
+    // deep crossing is a resolve, not a resting face).
+    if other_tube.is_none() && !contacts.is_empty() && contacts[0].normal1.y.abs() >= END_ON && contacts[0].dist > -0.5
+        && (other.as_cuboid().is_some() || other.as_convex_polyhedron().is_some())
+        && PRODUCER.with(|p| p.get()) != "ring_edge"
+        && !crate::env_flag!("LEGOPHYS_NO_ANNULUS_PATCH") {
+        let (p, exact) = t.annulus_patch(pose, other.as_ref(), contacts[0].normal1.y.signum(), margin);
+        // Never replace a deeper row (thin box passed through by the end: the
+        // ring's slab exit is the true depth, depth fuzz r4/1976). `exact` is
+        // the patch's exact deepest candidate (>= any sample's depth, so a
+        // sampled producer can only be deeper by f32 rounding of its pose:
+        // allow a few ulps of the largest coordinate involved).
+        let deepest = contacts.iter().map(|c| c.dist).fold(f32::INFINITY, f32::min) as f64;
+        let ulp = 8. * f32::EPSILON as f64 * (1. + pose.translation.vector.norm() as f64 + t.outer.radius as f64 + t.outer.half_height as f64);
+        let reported = p.iter().map(|c| c.dist).fold(f32::INFINITY, f32::min) as f64;
+        let _ = exact;
+        if !p.is_empty() && reported <= deepest + ulp {
+            set_prod("annulus_patch");
+            contacts = p;
+        }
+    }
     contacts
+}
+
+impl Tube {
+    /// Exact patch of the flat end annulus (side `s`) against a polytope
+    /// (`pose`: polytope frame -> tube frame): region = bore <= r <= ro on the
+    /// end plane, boundary candidates exact (`flat_patch::circle_points` on both
+    /// circles, arc ends from circle crossings of the polytope's edges).
+    pub fn annulus_patch(&self, pose: &Isometry3<f32>, other: &dyn rapier3d::parry::shape::Shape, s: f32, margin: f32) -> (Vec<Contact>, f64) {
+        use crate::flat_patch::D;
+        let (ro, ri, h, s) = (self.outer.radius as f64, self.bore, self.outer.half_height as f64, s as f64);
+        let tol = 1e-7 * (1. + ro);
+        let inside = |p: &D| { let r2 = p.x * p.x + p.z * p.z; r2 <= (ro + tol) * (ro + tol) && r2 >= (ri - tol) * (ri - tol) };
+        let crossings = |p0: &D, dp: &D| {
+            let mut ts = Vec::new();
+            for r in [ro, ri] {
+                let (aa, bb, cc) = (dp.x * dp.x + dp.z * dp.z, 2. * (p0.x * dp.x + p0.z * dp.z), p0.x * p0.x + p0.z * p0.z - r * r);
+                let disc = bb * bb - 4. * aa * cc;
+                if aa > 0. && disc >= 0. { ts.push((-bb - disc.sqrt()) / (2. * aa)); ts.push((-bb + disc.sqrt()) / (2. * aa)); }
+            }
+            ts
+        };
+        let (c0, f) = (D::new(0., s * h, 0.), D::new(0., s, 0.));
+        let mut points = crate::flat_patch::circle_points(c0, f, ro, other, pose);
+        points.extend(crate::flat_patch::circle_points(c0, f, ri, other, pose));
+        // Tube-frame diagonal extremes of both circles (canonical, pose-continuous
+        // picks). Diagonal so that a partner edge parallel to the tube's x or z
+        // axis (grid-aligned bricks) is not a tie of the extreme along an axis.
+        let q = std::f64::consts::FRAC_1_SQRT_2;
+        let (u, v) = (D::new(q, 0., q), D::new(q, 0., -q));
+        for rho in [ro, ri] {
+            for a in [u, -u, v, -v] { points.push(c0 + a * rho); }
+        }
+        let region = crate::flat_patch::Region { f, off: h, points, inside: &inside, crossings: &crossings };
+        let Some((pts, exact)) = crate::flat_patch::patch_axes(&region, other, pose, margin, [u, v]) else { return (Vec::new(), f64::INFINITY) };
+        let n1 = rapier3d::na::Unit::new_unchecked(Vector3::new(0., s as f32, 0.));
+        let n2 = rapier3d::na::Unit::new_normalize(pose.rotation.inverse() * -*n1);
+        (pts.into_iter().map(|(gap, p, x)| {
+            let p1 = Point3::from(p.cast::<f32>());
+            let p2 = pose.inverse_transform_point(&Point3::from(x.cast::<f32>()));
+            Contact::new(p1, p2, n1, n2, gap as f32)
+        }).collect(), exact)
+    }
 }
 
 pub(crate) fn refine(
@@ -2313,14 +2382,14 @@ fn ridge_across_tube_end_touches_annulus_on_both_sides() {
     // ridge 5 um into the end face (tube frame: end at +0.8)
     let pose = Isometry3::translation(0., 0.8 - 0.005, 0.);
     let c = tube_contacts(&tube, &ridge, None, &[], &[], &pose, margin);
-    // Flat-parallel end: tube_contacts deliberately keeps ONE witness (extra
-    // flat-end witnesses destabilised pile_s14_b20 under PGS).
-    assert_eq!(c.len(), 1, "flat end keeps a single witness");
-    // tilted_extra itself finds the disjoint region across the bore.
-    let mut c2 = c.clone();
-    let support = ridge.as_support_map().unwrap();
-    c2.extend(tube.tilted_extra(&pose, support, margin, &c[0]));
-    let c = c2;
+    // Flat-parallel end: the exact annulus patch covers both lobes
+    // (LEGOPHYS_NO_ANNULUS_PATCH restores the single witness + tilted_extra probe).
+    let c = if c.len() == 1 {
+        let mut c2 = c.clone();
+        let support = ridge.as_support_map().unwrap();
+        c2.extend(tube.tilted_extra(&pose, support, margin, &c[0]));
+        c2
+    } else { c };
     let xs: Vec<f32> = c.iter().map(|k| k.point1.x).collect();
     assert!(xs.iter().any(|&x| x > 2.3) && xs.iter().any(|&x| x < -2.3), "need both sides of the bore: {xs:?}");
     for k in &c {
@@ -2334,6 +2403,111 @@ fn ridge_across_tube_end_touches_annulus_on_both_sides() {
     let c = tube_contacts(&tube, &ridge, None, &[], &[], &tilted, margin);
     assert!(c.len() <= 2 && !(c.iter().any(|k| k.point1.x > 2.3) && c.iter().any(|k| k.point1.x < -2.3)),
         "tilted tube must not get a far-side witness: {:?}", c.iter().map(|k| (k.point1.x, k.dist)).collect::<Vec<_>>());
+}
+
+#[test]
+fn annulus_patch_is_continuous_in_pose() {
+    // A deterministic exact patch must not jump between tied points when the
+    // pose moves a little (the sampled flat-end extras flickered: s14_b20).
+    use rapier3d::parry::shape::Cuboid;
+    let tube = Tube { outer: Cylinder::new(0.8, 3.2), bore: 2.4 };
+    let box_ = SharedShape::new(Cuboid::new(Vector3::new(20., 1., 20.)));
+    let hull = SharedShape::convex_hull(&[(-20f32, -1f32, -20f32), (20., -1., -20.), (-20., 1., -20.), (20., 1., -20.), (-20., -1., 20.), (20., -1., 20.), (-20., 1., 20.), (20., 1., 20.)]
+        .map(|(x, y, z)| Point3::new(x, y, z))).unwrap();
+    let (mut jumps, mut n, mut worst) = (0, 0, 0f32);
+    for table in [&box_, &hull] {
+    for k in 0..400 {
+        let th = 0.0005 * k as f32; // 0 .. 11.5 deg, crosses |n.y| = END_ON at 2.56 deg
+        let yaw = 0.3 + 0.01 * k as f32;
+        let pose_of = |th: f32| {
+            let rot = rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::new(yaw.cos(), 0., yaw.sin()) * th);
+            // tube (world) with its -y end's lowest rim 5 um into the box top face y = 1
+            let ty = 1. + 0.8 * th.cos() + 3.2 * th.sin() - 0.005;
+            Isometry3::from_parts(rapier3d::na::Translation3::new(0., ty, 0.), rot).inverse()
+        };
+        let a = tube_contacts(&tube, table, None, &[], &[], &pose_of(th), 0.02);
+        let b = tube_contacts(&tube, table, None, &[], &[], &pose_of(th + 1e-5), 0.02);
+        n += 1;
+        let same = hausdorff(&a, &b) < 0.01 || {
+            // Fast but continuous motion (the band-crossing point moves ~ 1/tilt):
+            // each half of the nudge must move it about half as far; a jump
+            // lies inside one half and keeps its full size there.
+            let c = tube_contacts(&tube, table, None, &[], &[], &pose_of(th + 5e-6), 0.02);
+            let j = hausdorff(&a, &b);
+            hausdorff(&a, &c) < 0.6 * j && hausdorff(&c, &b) < 0.6 * j
+        };
+        if th < (0.999f32).acos() - 2e-5 { worst = worst.max(hausdorff(&a, &b)); }
+        if !same && th < (0.999f32).acos() - 2e-5 { jumps += 1; eprintln!("jump th {th} hull {} a {:?} b {:?}", std::ptr::eq(table, &hull), a.iter().map(|c| (c.point1, c.dist)).collect::<Vec<_>>(), b.iter().map(|c| (c.point1, c.dist)).collect::<Vec<_>>()); }
+    }
+    }
+    eprintln!("ANNULUS_SWEEP tilt: {n} poses, max support-point jump per 1e-5 rad nudge {worst:.2e} mm");
+    assert!(jumps == 0, "{jumps} of {n} tilts changed the row set under a 1e-5 rad nudge");
+}
+
+#[cfg(test)]
+fn hausdorff(a: &[Contact], b: &[Contact]) -> f32 {
+    let d = |x: &[Contact], y: &[Contact]| x.iter().map(|p| y.iter().map(|q| (p.point1 - q.point1).norm()).fold(f32::INFINITY, f32::min)).fold(0f32, f32::max);
+    if a.is_empty() != b.is_empty() { return f32::INFINITY; }
+    d(a, b).max(d(b, a))
+}
+
+#[test]
+fn annulus_patch_ring_switch_sweep() {
+    // depth fuzz r4/1976's thin box: move the tube along its axis from a
+    // resting end-face contact into pass-through, where the patch hands over
+    // to the ring's deeper slab exit. Report the jump per 1e-5 mm nudge.
+    let tube = Tube { outer: Cylinder::new(0.8, 3.2), bore: 2.4 };
+    let bx = SharedShape::cuboid(0.6, 7.0, 0.2);
+    let base = Isometry3::new(Vector3::new(-0.437575, 0.633229, -0.275930), Vector3::new(-1.598874, 0.070271, 0.067405));
+    let (mut worst, mut at, mut big, mut switches) = (0f32, 0f32, 0, 0);
+    let mut last = "";
+    for k in 0..1200 {
+        let s = -0.5 + 0.001 * k as f32;
+        // pose maps box -> tube frame: move the tube s along its own axis.
+        let pose_of = |s: f32| Isometry3::translation(0., -s, 0.) * base;
+        let a = tube_contacts(&tube, &bx, None, &[], &[], &pose_of(s), 0.01);
+        let pa = PRODUCER.with(|p| p.get());
+        let b = tube_contacts(&tube, &bx, None, &[], &[], &pose_of(s + 1e-5), 0.01);
+        if pa != last && !last.is_empty() {
+            // Bisect the producer change and measure the rows across it.
+            let (mut lo, mut hi) = (s - 0.001, s);
+            for _ in 0..40 {
+                let mid = 0.5 * (lo + hi);
+                tube_contacts(&tube, &bx, None, &[], &[], &pose_of(mid), 0.01);
+                if PRODUCER.with(|p| p.get()) == last { lo = mid } else { hi = mid }
+            }
+            let x = tube_contacts(&tube, &bx, None, &[], &[], &pose_of(lo), 0.01);
+            let y = tube_contacts(&tube, &bx, None, &[], &[], &pose_of(hi), 0.01);
+            eprintln!("boundary {last} -> {pa} at s {lo}..{hi}: jump {:.4} mm, depth {:.5} -> {:.5}", hausdorff(&x, &y),
+                x.iter().map(|c| c.dist).fold(f32::INFINITY, f32::min), y.iter().map(|c| c.dist).fold(f32::INFINITY, f32::min));
+        }
+        if pa != last { switches += 1; eprintln!("producer {last} -> {pa} at s {s} depth {:?}", a.iter().map(|c| c.dist).fold(f32::INFINITY, f32::min)); last = pa; }
+        let j = hausdorff(&a, &b);
+        if j > 0.01 { big += 1; eprintln!("switch jump s {s} {j:.3} {pa} -> {}", PRODUCER.with(|p| p.get())); }
+        if j.is_finite() && j > worst { worst = j; at = s; }
+    }
+    eprintln!("ANNULUS_SWEEP switch: 1200 offsets, max finite jump {worst:.3} mm at s {at}, {big} nudges > 0.01 mm, {switches} producer changes");
+}
+
+#[test]
+fn annulus_patch_lobe_split_sweep() {
+    // A 2 mm bar's edges sweep across the bore of a flat tube end: the
+    // annulus ∩ bar region goes one lobe -> two lobes (bar over the bore) ->
+    // one lobe. Report the support-point jump per 1e-5 mm nudge.
+    use rapier3d::parry::shape::Cuboid;
+    let tube = Tube { outer: Cylinder::new(0.8, 3.2), bore: 2.4 };
+    let bar = SharedShape::new(Cuboid::new(Vector3::new(1., 1., 20.)));
+    let (mut worst, mut at, mut big) = (0f32, 0f32, 0);
+    for k in 0..900 {
+        let c = -4.5 + 0.01 * k as f32;
+        let pose_of = |c: f32| Isometry3::translation(-c, 1. + 0.8 - 0.005, 0.).inverse();
+        let a = tube_contacts(&tube, &bar, None, &[], &[], &pose_of(c), 0.02);
+        let b = tube_contacts(&tube, &bar, None, &[], &[], &pose_of(c + 1e-5), 0.02);
+        let j = hausdorff(&a, &b);
+        if j > 0.01 { big += 1; eprintln!("lobe jump c {c} {j:.3} prod {} a {:?} b {:?}", PRODUCER.with(|p| p.get()), a.iter().map(|q| q.point1).collect::<Vec<_>>(), b.iter().map(|q| q.point1).collect::<Vec<_>>()); }
+        if j > worst { worst = j; at = c; }
+    }
+    eprintln!("ANNULUS_SWEEP lobe: 900 offsets, max jump {worst:.3} mm at bar centre {at}, {big} offsets > 0.01 mm");
 }
 
 /// Deepest exact penetration of a cylinder (surface + end discs sampled) into

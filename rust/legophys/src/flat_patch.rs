@@ -111,7 +111,42 @@ pub(crate) fn circle_points(c0: D, f: D, rho: f64, other: &dyn Shape, pose: &Iso
     out
 }
 
+/// Patch with a pose-continuous reduction: for each of the region-frame
+/// directions ±axes[0], ±axes[1] the candidate extreme along it (exact
+/// boundary points; ties broken by depth), plus the deepest candidate when it
+/// is deeper than every axis pick by more than `prediction`. Unlike `patch`
+/// (deepest / farthest / max area), the choice does not depend on depth ties,
+/// so a near-parallel face (every rim point tied to nm) keeps the same points
+/// under a tiny pose change. The region's `points` must include its own axis
+/// extremes (e.g. c0 ± rho·axis on circles).
+pub(crate) fn patch_axes(r: &Region, other: &dyn Shape, pose: &Isometry3<f32>, prediction: f32, axes: [D; 2]) -> Option<(Vec<(f64, D, D)>, f64)> {
+    let pts = candidates(r, other, pose, prediction)?;
+    let mut keep: Vec<usize> = Vec::new();
+    for a in axes {
+        for s in [1., -1.] {
+            let i = (0..pts.len()).max_by(|&i, &j| (s * a.dot(&pts[i].1)).total_cmp(&(s * a.dot(&pts[j].1))).then(pts[j].0.total_cmp(&pts[i].0)))?;
+            if !keep.iter().any(|&k| (pts[k].1 - pts[i].1).norm() <= 1e-9) {
+                keep.push(i);
+            }
+        }
+    }
+    let shallow = keep.iter().map(|&k| pts[k].0).fold(f64::INFINITY, f64::min);
+    let deep = (0..pts.len()).min_by(|&i, &j| pts[i].0.total_cmp(&pts[j].0))?;
+    let deepest = pts[deep].0;
+    if deepest < shallow - prediction as f64 {
+        keep.push(deep);
+    }
+    Some((keep.into_iter().map(|i| pts[i]).collect(), deepest))
+}
+
 pub(crate) fn patch(r: &Region, other: &dyn Shape, pose: &Isometry3<f32>, prediction: f32) -> Option<Vec<(f64, D, D)>> {
+    let mut pts = candidates(r, other, pose, prediction)?;
+    let f = r.f;
+    pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    reduce(pts, f)
+}
+
+fn candidates(r: &Region, other: &dyn Shape, pose: &Isometry3<f32>, prediction: f32) -> Option<Vec<(f64, D, D)>> {
     let (pv, pe) = polytope(other)?;
     let pfaces = crate::face_normal::faces(other)?;
     let f = r.f;
@@ -176,7 +211,10 @@ pub(crate) fn patch(r: &Region, other: &dyn Shape, pose: &Isometry3<f32>, predic
     if pts.is_empty() {
         return None;
     }
-    pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Some(pts)
+}
+
+fn reduce(pts: Vec<(f64, D, D)>, f: D) -> Option<Vec<(f64, D, D)>> {
     // Deepest, farthest from it, then the points maximising the triangle and the quad area
     // (face_clip's reduction): a supported face keeps its corners.
     let area = |a: &D, b: &D, c: &D| (b - a).cross(&(c - a)).dot(&f);
