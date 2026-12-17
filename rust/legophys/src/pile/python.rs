@@ -15,6 +15,8 @@ mod static_parts;
 #[cfg(test)]
 mod arm_pile_unify;
 #[cfg(test)]
+mod snapshot_legacy;
+#[cfg(test)]
 pub(crate) mod target52;
 
 /// First reported id of a static box (ids are STATIC_ID_BASE + k, never body ids).
@@ -108,9 +110,9 @@ impl World {
     /// Framed snapshot (see save()).
     fn snapshot_bytes(&self) -> PyResult<Vec<u8>> {
         let data = bincode::serialize(self).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        // Format 6 is kept byte-identical for arm-free worlds; worlds with an
-        // arm use format 7 (0.6.12: Arm gained `damping`).
-        let mut framed = if self.robot.is_some() { b"LEGOPHYS\x00\x07".to_vec() } else { b"LEGOPHYS\x00\x06".to_vec() };
+        // Format 8: Pair gained `curved_warm` (curved anchor). Formats 6/7
+        // (without it) are read only (see restore()).
+        let mut framed = b"LEGOPHYS\x00\x08".to_vec();
         framed.extend(data);
         if !self.statics.is_empty() {
             framed.extend_from_slice(STATICS_TRAILER);
@@ -1370,15 +1372,23 @@ impl World {
         // Format 7 (0.6.12): Arm gained `damping`. Format 6 has the identical
         // layout for arm-free worlds (robot = None), so those still restore;
         // a format-6 world with an arm is rejected (never silently defaulted).
-        let (data, legacy) = if let Some(d) = data.strip_prefix(b"LEGOPHYS\x00\x07") {
-            (d, false)
+        // Format 8: Pair gained `curved_warm`; formats 6/7 lack it and restore
+        // with it empty (a cold start of the curved-anchor warm rows only).
+        let (data, legacy, pre8) = if let Some(d) = data.strip_prefix(b"LEGOPHYS\x00\x08") {
+            (d, false, false)
+        } else if let Some(d) = data.strip_prefix(b"LEGOPHYS\x00\x07") {
+            (d, false, true)
         } else if let Some(d) = data.strip_prefix(b"LEGOPHYS\x00\x06") {
-            (d, true)
+            (d, true, true)
         } else {
             return Err(PyValueError::new_err("unsupported snapshot format (requires legophys 0.6 same exact native build)"));
         };
         let mut cursor = std::io::Cursor::new(data);
-        let parsed: Result<Self, _> = bincode::deserialize_from(&mut cursor);
+        let parsed: Result<Self, _> = if pre8 {
+            super::legacy_snapshot::with(|| bincode::deserialize_from(&mut cursor))
+        } else {
+            bincode::deserialize_from(&mut cursor)
+        };
         if legacy && !parsed.as_ref().is_ok_and(|w| w.robot.is_none()) {
             return Err(PyValueError::new_err(
                 "snapshot format 6 with an arm is not restorable on format 7 (0.6.12 arm servo damping layout); rebuild the arm world from its robot file",

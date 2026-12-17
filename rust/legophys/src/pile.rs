@@ -142,8 +142,41 @@ struct Pair {
     /// Last tick's anchored curved-support rows (subshape1, subshape2,
     /// body-1 witness, solved impulse): their warm start (spin_predict::
     /// curved_anchor_enabled).
-    #[cfg_attr(feature = "python", serde(default))]
+    /// Snapshot formats 6/7 predate this field (bincode is positional, so
+    /// serde(default) cannot apply): under `legacy_snapshot::active()` it is
+    /// neither read nor written and restores empty.
+    #[cfg_attr(feature = "python", serde(serialize_with = "legacy_snapshot::ser_curved_warm", deserialize_with = "legacy_snapshot::de_curved_warm"))]
     curved_warm: Vec<(u32, u32, rapier3d::na::Point3<f32>, V)>,
+}
+
+/// Pre-format-8 snapshot layout switch (thread-local, scoped by `with`).
+#[cfg(feature = "python")]
+pub(crate) mod legacy_snapshot {
+    use super::V;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::cell::Cell;
+    type Warm = Vec<(u32, u32, rapier3d::na::Point3<f32>, V)>;
+    thread_local!(static LEGACY: Cell<bool> = const { Cell::new(false) });
+    pub(crate) fn active() -> bool {
+        LEGACY.with(|l| l.get())
+    }
+    /// Run `f` with the format-6/7 layout (no `Pair::curved_warm`).
+    pub(crate) fn with<R>(f: impl FnOnce() -> R) -> R {
+        struct Reset(bool);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                LEGACY.with(|l| l.set(self.0));
+            }
+        }
+        let _reset = Reset(LEGACY.with(|l| l.replace(true)));
+        f()
+    }
+    pub(crate) fn ser_curved_warm<S: Serializer>(w: &Warm, s: S) -> Result<S::Ok, S::Error> {
+        if active() { s.serialize_unit() } else { w.serialize(s) }
+    }
+    pub(crate) fn de_curved_warm<'de, D: Deserializer<'de>>(d: D) -> Result<Warm, D::Error> {
+        if active() { Ok(Warm::new()) } else { Warm::deserialize(d) }
+    }
 }
 /// A cached manifold whose deepest witness is shallower than the exact
 /// convex depth of its leaf pair by more than the 5 um contact slop: parry's coherence reuse missed a deeper
