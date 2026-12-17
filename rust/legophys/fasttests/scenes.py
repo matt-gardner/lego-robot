@@ -1400,9 +1400,12 @@ def _():
     return _stack_place("stack_place_3003_release.json")
 
 
-@scene("stack_place_3003_on_3003_press", ["arm", "place", "stack", "stress"])
+@scene("stack_place_3003_on_3003_press", ["arm", "place", "stack", "stress", "report_only"])
 def _():
-    """STRESS: can a GRIPPED press seat? Strategy (b): grasp_stress --gravity-ff --descent-correct --press-force 10
+    """STRESS, REPORT-ONLY (coordinator): pressing is not part of sorting, and a compliant measured-servo arm under axial
+    load legitimately shoves the held brick sideways (~0.9 mm along the arm's compliance axis), so this does not gate.
+    Placement for scripted data is release-then-settle (stack_place_3003_on_3003). Can a GRIPPED press seat? Strategy
+    (b): grasp_stress --gravity-ff --descent-correct --press-force 10
     --press-time-s 3 (stud-role manifests): z-integral press, 0.1 mm per 20 ms, until the held brick pushes the
     support down with 10 N (normal impulses from the impulse ledger / dt), limit 3 s. 10 N is ~400x a free 3003's
     weight (0.023 N) and above the servo-limited press of a real SO-101 at the wrist. Same gate as stack_place.
