@@ -3172,7 +3172,7 @@ fn advance_scene(
     let mut turns = vec![V::zeros(); poses.len()];
     np_::counts(contacts.len(), candidate_pairs);
     let projection_span = np_::Span::new(np_::PROJECTION);
-    if crate::env_on("LEGOPHYS_DIAG_NO_PROJ") {
+    if !crate::stock_override() && crate::env_on("LEGOPHYS_DIAG_NO_PROJ") {
         // Bounded safety (B, LEGOPHYS_PROJ_SAFETY_UM=s): keep only rows whose overlap is
         // deeper than s and correct just the excess beyond s (target 0.3*(depth - s)), so
         // no resting/recurring overlap below s is ever projected.

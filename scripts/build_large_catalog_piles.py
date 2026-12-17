@@ -21,6 +21,9 @@ TABLE_Z = -.003
 import os as _os
 SNAP_TICKS = sorted(int(t) for t in _os.environ.get("PILE_SNAPSHOT_TICKS", "").split(",") if t)
 HIRATE_FROM = int(_os.environ.get("PILE_HIRATE_FROM_TICK", "0") or 0)  # per-tick poses after this tick
+# perf/coordinator: stock solver while spawns land, env (exact) solver from settle on; needs set_stock_override
+SETTLE_SWITCH = _os.environ.get("LEGOPHYS_GEN_SETTLE_SWITCH", "") not in ("", "0")
+import sys
 SNAP_DIR = Path(_os.environ.get("PILE_SNAPSHOT_DIR", "."))
 LAST = {}
 DROP_GAP = .005  # spawn 5 mm above the local surface under each part's footprint
@@ -155,7 +158,7 @@ class Recorder:
         self.frames.append(p)
         self.times.append(self.w.time)
 
-    def run(self, ticks, settle_check=False):
+    def run(self, ticks, settle_check=False, min_time=1.5):
         done = 0
         while done < ticks:
             n = min(self.every, ticks - done)
@@ -177,7 +180,7 @@ class Recorder:
             done += n
             if n == self.every:
                 self.snap()
-            if settle_check and self.w.time > 1.5 and self.w.settlement(criterion="path")["settled"]:
+            if settle_check and self.w.time > min_time and self.w.settlement(criterion="path")["settled"]:
                 return True
         return False
 
@@ -255,6 +258,8 @@ def build_pile(rng, parts, count, batch, settle_s, region):
             xyz = [float(xy[0]), float(xy[1]), float(z)]
             if world is None:
                 world = legophys.World.from_catalog_part(parts[pid]["text"], xyz=xyz, wxyz=q.tolist())
+                if SETTLE_SWITCH:
+                    world.set_stock_override(True)
                 if USE_RIM:
                     RIM_IDS[:] = add_rim(world)
                 rec = Recorder(world, count)
@@ -276,8 +281,20 @@ def build_pile(rng, parts, count, batch, settle_s, region):
         spawn_overlap_mm = max([-g for a_, b_, g in world.current_contacts() if max(a_, b_) >= first_new], default=0.) * 1e3
         spawn_overlaps.append(spawn_overlap_mm)
         rec.run(round(BATCH_SETTLE_S / world.dt))
+    switch = None
+    if SETTLE_SWITCH:  # perf/coordinator: stock while landing; exact path once the pile is quiet (B: no body > g*h for 50 ticks)
+        quiet, t0 = 0, world.tick
+        while quiet < 50 and (world.tick - t0) * world.dt < settle_s:
+            world.step(1)
+            quiet = quiet + 1 if max(v for v, _ in world.speeds()) <= 9.81 * world.dt else 0
+            if (world.tick - t0) % rec.every == 0:
+                rec.snap()
+        switch = {"tick": world.tick, "time_s": world.time, "quiet_ticks": quiet,
+                  "deepest_overlap_mm": max([-g for _, _, g in world.current_contacts()], default=0.) * 1e3}
+        world.set_stock_override(False)
+        print("SETTLE_SWITCH", json.dumps(switch), file=sys.stderr, flush=True)
     world.configure_settlement(1., max_motion_m=1e-4)
-    rec.run(round(settle_s / world.dt), settle_check=True)
+    rec.run(round(settle_s / world.dt), settle_check=True, min_time=(switch["time_s"] + 1. if switch else 1.5))
     if not rec.times or rec.times[-1] != world.time:
         rec.snap()  # final frame exactly at the end state, so the recording matches final poses
     poses = np.asarray(world.poses())
@@ -308,7 +325,7 @@ def build_pile(rng, parts, count, batch, settle_s, region):
                                 for n, (c, h) in zip(["rim_px", "rim_nx", "rim_py", "rim_ny"], rim_boxes())] if USE_RIM else [],
             "rim_contact_parts": [{"internal_id": i, "part_id": plan[i - 1]["part_id"]} for i in rim_touch
                                   if 1 <= i <= len(plan)] if USE_RIM else None,
-            "spawn_waits": total_waits, "spawn_waits_exhausted": waits_exhausted,
+            "spawn_waits": total_waits, "spawn_waits_exhausted": waits_exhausted, "settle_switch": switch,
             "max_spawn_height_above_table_m": max(p["spawn_xyz_m"][2] for p in plan) - TABLE_Z,
             "clean_overlap_le_0p1mm": bool(deepest_mm <= .1), "overlap_count": len(contacts),
             "checks": checks, "passed": all(checks.values()),
