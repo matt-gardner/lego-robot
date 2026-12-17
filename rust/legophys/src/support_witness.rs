@@ -134,7 +134,7 @@ pub(crate) fn support_filtered<D: Copy + Default>(
             // MAX_EXTRA (deepest first) select the ones that matter.
             let y = c.half_height.copysign(d.y);
             let s = c.local_support_point(&dir);
-            if std::env::var_os("LEGOPHYS_DIAG_RIM_RING").is_none() {
+            if !crate::env_on("LEGOPHYS_DIAG_RIM_RING") {
                 // Minimal coverage: the deepest rim point and its two 15 deg
                 // neighbours (a full ring on a squeezed cap is a set of
                 // near-parallel redundant rows: pile_s49 exploded).
@@ -146,7 +146,7 @@ pub(crate) fn support_filtered<D: Copy + Default>(
                 }
                 return v;
             }
-            let mut v = if std::env::var_os("LEGOPHYS_DIAG_RIM_NO_SUPPORT").is_some() { Vec::new() } else { vec![s] };
+            let mut v = if crate::env_on("LEGOPHYS_DIAG_RIM_NO_SUPPORT") { Vec::new() } else { vec![s] };
             for k in 0..24 {
                 let a = k as f32 * std::f32::consts::PI / 12.;
                 v.push(Point3::new(c.radius * a.cos(), y, c.radius * a.sin()));
@@ -165,7 +165,7 @@ pub(crate) fn support_filtered<D: Copy + Default>(
         // Cap-on-face contacts are produced analytically (cap_contact);
         // the sampled rim path remains for the table's static-face pairs
         // and behind the LEGOPHYS_CAP_CONTACT_OFF off-switch.
-        if cyl_any && caps_analytic && std::env::var_os("LEGOPHYS_CAP_CONTACT_OFF").is_none() {
+        if cyl_any && caps_analytic && !crate::env_on("LEGOPHYS_CAP_CONTACT_OFF") {
             continue;
         }
         let mut found: Vec<(f32, Point3<f32>, Point3<f32>)> = Vec::new();
@@ -194,22 +194,22 @@ pub(crate) fn support_filtered<D: Copy + Default>(
             found.push((gap, u1, q2));
         }
         found.sort_by(|a, b| a.0.total_cmp(&b.0));
-        if std::env::var_os("LEGOPHYS_DIAG_RIM_TOUCH").is_some() {
+        if crate::env_on("LEGOPHYS_DIAG_RIM_TOUCH") {
             found.retain(|f| f.0 <= 0.005);
         }
         found.truncate(MAX_EXTRA);
         let cyl_pair = l1.as_cylinder().is_some() || l2.as_cylinder().is_some();
-        let dedup = if cyl_pair && std::env::var_os("LEGOPHYS_DIAG_RIM_RING").is_none() { 0.25 } else { 1e-6 };
+        let dedup = if cyl_pair && !crate::env_on("LEGOPHYS_DIAG_RIM_RING") { 0.25 } else { 1e-6 };
         for (gap, q1, q2) in found {
             if m.points.iter().any(|p| (p.local_p1 - q1).norm_squared() < dedup) {
                 continue;
             }
-            if cyl_pair && std::env::var_os("LEGOPHYS_DIAG_RIM_LOG").is_some() {
+            if cyl_pair && crate::env_on("LEGOPHYS_DIAG_RIM_LOG") {
                 eprintln!("RIM sub ({},{}) n1 {:?} gap_um {:.2} d_ref_um {:.2} q1 {:?} existing {}", m.subshape1, m.subshape2, n1.as_slice(), gap * 1e3, d_ref * 1e3, q1.coords.as_slice(), m.points.len());
             }
             let mut c = TrackedContact::new(q1, q2, PackedFeatureId::UNKNOWN, PackedFeatureId::UNKNOWN, gap);
             c.data = D::default();
-            if cyl_pair && std::env::var_os("LEGOPHYS_DIAG_RIM_COLD").is_none() {
+            if cyl_pair && !crate::env_on("LEGOPHYS_DIAG_RIM_COLD") {
                 if let Some(p) = prev.iter().filter(|p| p.0 == m.subshape1 && p.1 == m.subshape2)
                     .map(|p| ((p.2 - q1).norm_squared(), p.3)).filter(|p| p.0 < 0.09)
                     .min_by(|a, b| a.0.total_cmp(&b.0)) {

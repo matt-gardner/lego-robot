@@ -23,7 +23,7 @@ use rapier3d::parry::shape::{PackedFeatureId, SharedShape};
 pub fn enabled() -> bool {
     use std::sync::OnceLock;
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LEGOPHYS_NO_SPIN_PREDICT").is_none())
+    *ON.get_or_init(|| !crate::env_on("LEGOPHYS_NO_SPIN_PREDICT"))
 }
 
 /// Curved-support row (A, s974): off with LEGOPHYS_NO_CURVED_SUPPORT=1
@@ -31,7 +31,7 @@ pub fn enabled() -> bool {
 pub fn curved_enabled() -> bool {
     use std::sync::OnceLock;
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LEGOPHYS_NO_CURVED_SUPPORT").is_none())
+    *ON.get_or_init(|| !crate::env_on("LEGOPHYS_NO_CURVED_SUPPORT"))
 }
 
 /// Curved-support row for a slowly rotating body on a curved (annular tube)
@@ -111,7 +111,7 @@ pub fn witness(
     // counts (row depths and this query differ on clipped/annular leaves).
     let now = crate::deepest_contact_with_annuli(first, second, annuli_a, annuli_b, &pose_a.inv_mul(pose_b)).map_or(0., |c| c.0);
     let min_depth = min_depth.max(now + 0.02);
-    if std::env::var_os("LEGOPHYS_DIAG_SPIN").is_some() {
+    if crate::env_on("LEGOPHYS_DIAG_SPIN") {
         eprintln!("S1 depth {depth:.4} min {min_depth:.4} n {:?}", n_local.as_slice());
     }
     if !(depth > min_depth && depth.is_finite()) {

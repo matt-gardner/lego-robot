@@ -43,7 +43,7 @@ fn reference_suite_pure_schema() {
     let valid=json!({"schema":"legophys-external-reference-v1","dt_s":0.002,
         "cases":(1..=6).map(|id|json!({"id":id,"steps":20})).collect::<Vec<_>>()});
     validate(&valid);
-    if std::env::var_os("LEGOPHYS_REFERENCE_SPEC").is_some() {
+    if crate::env_on("LEGOPHYS_REFERENCE_SPEC") {
         let frozen=load();validate(&frozen);
         let xml=std::fs::read_to_string(std::env::var("LEGOPHYS_REFERENCE_ROBOT_XML").unwrap()).unwrap();
         let model=crate::arm::Arm::load(&xml).reference_with_friction(0.);

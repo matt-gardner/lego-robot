@@ -2516,7 +2516,7 @@ fn advance_scene(
                         };
                         if let Some((exit, d)) = crate::depen::minimum_translation(shape_at(a).as_ref(), shape_at(b).as_ref(), &rel, &normals, depth) {
                             let target = (exit - 0.005).clamp(0., 0.5) * 0.3;
-                            if std::env::var_os("LEGOPHYS_DIAG_PROJ").is_some() {
+                            if crate::env_on("LEGOPHYS_DIAG_PROJ") {
                                 eprintln!("D1 {a}/{b} rows {} probes {} exit {exit:.3} ms {:.2} d {:?} deep {:?} im {} {}", deep.len(), probes.get(), d1_clock.elapsed().as_secs_f64() * 1e3, (poses[a].rotation * d.cast::<f64>()).as_slice(), deep.iter().map(|(n, g)| (format!("{:.2?}", n.as_slice()), (g * 1e3).round() / 1e3)).collect::<Vec<_>>(), bodies[a].inverse_mass, bodies[b].inverse_mass);
                             }
                             projections.truncate(proj_first);
@@ -2570,7 +2570,7 @@ fn advance_scene(
     let mut turns = vec![V::zeros(); poses.len()];
     np_::counts(contacts.len(), candidate_pairs);
     let projection_span = np_::Span::new(np_::PROJECTION);
-    if std::env::var_os("LEGOPHYS_DIAG_NO_PROJ").is_some() {
+    if crate::env_on("LEGOPHYS_DIAG_NO_PROJ") {
         projections.clear();
     }
     if !projections.is_empty() {
@@ -2611,7 +2611,7 @@ fn advance_scene(
                 break;
             }
         }
-        if std::env::var_os("LEGOPHYS_DIAG_PROJ").is_some() {
+        if crate::env_on("LEGOPHYS_DIAG_PROJ") {
             for (k, &(a, b, n, target, ra, rb, _, _, w)) in rows.iter().enumerate() {
                 let moved = (corrections[b] + turns[b].cross(&rb)) - (corrections[a] + turns[a].cross(&ra));
                 eprintln!("PROJ {a}/{b} n {:.3?} target {target:.4} applied {:.4} achieved {:.4} w {w:.3e}", n.as_slice(), applied[k], n.dot(&moved));
@@ -2859,7 +2859,7 @@ fn advance_scene(
                 // of the tick; add the predicted-deepest body point as one
                 // more row (spin_predict.rs). Rows appended here carry no
                 // warm start and are not written back.
-                if s > 0 && crate::spin_predict::enabled() && std::env::var_os("LEGOPHYS_SPIN_PREDICT_SUBSTEP").is_some() {
+                if s > 0 && crate::spin_predict::enabled() && crate::env_on("LEGOPHYS_SPIN_PREDICT_SUBSTEP") {
                     let rest = (k - s) as f64 * h;
                     let reach = |i: usize| {
                         let sph = geometry.shape(i).compute_local_bounding_sphere();
@@ -3137,7 +3137,7 @@ fn advance_scene(
                         // a different face normal every pass, so the
                         // overlap never fell below 1.4 mm and every tick
                         // ran all 48 passes. Off: LEGOPHYS_D1_REPAIR_SHARED=1.
-                        if crate::depen::repair_defers(&d1_pairs, a, b, std::env::var_os("LEGOPHYS_D1_REPAIR_SHARED").is_some()) {
+                        if crate::depen::repair_defers(&d1_pairs, a, b, crate::env_on("LEGOPHYS_D1_REPAIR_SHARED")) {
                             continue;
                         }
                         if pass == 47 {
