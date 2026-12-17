@@ -323,6 +323,106 @@ fn exact_on() -> bool {
     std::env::var("LEGOPHYS_STICK_EXACT").is_ok_and(|v| !matches!(v.as_str(), "" | "0" | "false" | "off" | "no"))
 }
 
+thread_local! {
+    /// (substep index, substep count) of the pile solve in progress; (0, 1) outside substepping.
+    pub(crate) static SUBSTEP: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 1)) };
+    /// perf LEGOPHYS_STICK_SKIP_CERTIFIED: islands (sorted dynamic body set) the exact path certified on its last
+    /// run, with their row signature (hash of sorted (pair, speculative)).
+    static CERTIFIED: std::cell::RefCell<std::collections::HashMap<Vec<usize>, u64>> = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+/// perf study LEGOPHYS_STICK_EXACT_PER_TICK=last|first: run the exact (interior-point) path on one substep per
+/// tick only; on the other substeps the island keeps the iterative/PGS result exactly as a rejected island does.
+/// Island keys exactly as stick_first computes them: union-find over rows between non-fixed bodies (fixed =
+/// zero inverse mass and inertia); key = (sorted dynamic bodies, hash of sorted (pair, speculative)). Returns
+/// (root per body, key per root or None).
+pub(crate) fn island_keys(b: &[Body], contacts: &[Contact]) -> (Vec<usize>, Vec<Option<(Vec<usize>, u64)>>) {
+    use std::hash::{Hash, Hasher};
+    let nb = b.len();
+    let fixed: Vec<bool> = b.iter().map(|x| x.inverse_mass == 0. && x.inverse_inertia.iter().all(|e| *e == 0.)).collect();
+    let mut parent: Vec<usize> = (0..nb).collect();
+    fn find(p: &mut [usize], mut x: usize) -> usize {
+        while p[x] != x {
+            p[x] = p[p[x]];
+            x = p[x];
+        }
+        x
+    }
+    for c in contacts {
+        let [a, d] = c.pair;
+        if !fixed[a] && !fixed[d] {
+            let (ra, rd) = (find(&mut parent, a), find(&mut parent, d));
+            parent[ra] = rd;
+        }
+    }
+    let root: Vec<usize> = (0..nb).map(|i| find(&mut parent, i)).collect();
+    let mut sig: Vec<Vec<(usize, usize, bool)>> = vec![Vec::new(); nb];
+    for c in contacts {
+        let owner = if !fixed[c.pair[0]] { c.pair[0] } else { c.pair[1] };
+        if !fixed[owner] {
+            sig[root[owner]].push((c.pair[0], c.pair[1], c.bias > 0.));
+        }
+    }
+    let keys = (0..nb)
+        .map(|r| {
+            if fixed[r] || root[r] != r {
+                return None;
+            }
+            let bodies: Vec<usize> = (0..nb).filter(|&i| !fixed[i] && root[i] == r).collect();
+            let mut s = std::mem::take(&mut sig[r]);
+            s.sort_unstable();
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            s.hash(&mut h);
+            Some((bodies, h.finish()))
+        })
+        .collect();
+    (root, keys)
+}
+fn certify_on() -> bool {
+    std::env::var_os("LEGOPHYS_STICK_SKIP_CERTIFIED").is_some() || collapse_on()
+}
+/// Collapsed islands with speculative rows use the full-tick allowance gap/dt (default on; LEGOPHYS_STICK_COLLAPSE_NOSPEC=1 excludes them).
+fn collapse_spec_ok() -> bool {
+    std::env::var_os("LEGOPHYS_STICK_COLLAPSE_NOSPEC").is_none()
+}
+pub(crate) fn collapse_on() -> bool {
+    std::env::var_os("LEGOPHYS_STICK_COLLAPSE").is_some() && exact_on()
+}
+/// perf LEGOPHYS_STICK_COLLAPSE: dynamic bodies of islands the exact path certified on its last run with an
+/// unchanged key and no speculative row; these advance once per tick (pile.rs substep loop).
+pub(crate) fn collapse_bodies(b: &[Body], contacts: &[Contact]) -> Vec<bool> {
+    let (root, keys) = island_keys(b, contacts);
+    let nb = b.len();
+    let mut spec = vec![false; nb];
+    for c in contacts {
+        if c.bias > 0. {
+            spec[root[c.pair[0]]] = true;
+            spec[root[c.pair[1]]] = true;
+        }
+    }
+    CERTIFIED.with(|m| {
+        let m = m.borrow();
+        if std::env::var_os("LEGOPHYS_DIAG_STICK_FIRST").is_some() {
+            let present = keys.iter().filter(|k| k.is_some()).count();
+            let in_map = keys.iter().filter(|k| k.as_ref().is_some_and(|(b, _)| m.contains_key(b))).count();
+            let matched = keys.iter().filter(|k| k.as_ref().is_some_and(|(b, s)| m.get(b) == Some(s))).count();
+            let nspec = (0..nb).filter(|&r| keys[r].is_some() && spec[r]).count();
+            eprintln!("COLLAPSEKEYS islands {present} bodyset_known {in_map} matched {matched} spec_islands {nspec} map {}", m.len());
+        }
+        let ok: Vec<bool> = (0..nb)
+            .map(|r| keys[r].as_ref().is_some_and(|(k, s)| (!spec[r] || collapse_spec_ok()) && m.get(k) == Some(s)))
+            .collect();
+        (0..nb).map(|i| keys[root[i]].is_some() && ok[root[i]] && keys[root[i]].as_ref().unwrap().0.contains(&i)).collect()
+    })
+}
+fn exact_this_substep() -> bool {
+    let (s, k) = SUBSTEP.with(|x| x.get());
+    match std::env::var("LEGOPHYS_STICK_EXACT_PER_TICK").as_deref() {
+        Ok("last") => s + 1 == k,
+        Ok("first") => s == 0,
+        _ => true,
+    }
+}
+
 /// Stick-first (maximal dissipation when a static solution exists).
 ///
 /// Coulomb PGS can converge to a valid *sliding* fixed point although a
@@ -422,6 +522,26 @@ fn stick_first(
             excluded_root[root[i]] = true;
         }
     }
+    // perf (LEGOPHYS_STICK_SKIP_CERTIFIED=1): an island the exact path certified on the previous solve, with the
+    // same body set and row signature, skips the iterative CCP sweeps and goes straight to the exact path.
+    let skip_on = exact_on() && exact_this_substep() && std::env::var_os("LEGOPHYS_STICK_SKIP_CERTIFIED").is_some();
+    let keys: Vec<Option<(Vec<usize>, u64)>> = if certify_on() { island_keys(b, contacts).1 } else { Vec::new() };
+    let island_key = |r: usize| -> (Vec<usize>, u64) { keys[r].clone().unwrap_or_default() };
+    let skip_island: Vec<bool> = if skip_on {
+        CERTIFIED.with(|m| {
+            let m = m.borrow();
+            (0..nb).map(|r| !fixed[r] && root[r] == r && !excluded_root[r] && m.get(&island_key(r).0).is_some_and(|s| *s == island_key(r).1)).collect()
+        })
+    } else {
+        Vec::new()
+    };
+    let skip_row = |c: &Contact| -> bool {
+        if skip_island.is_empty() {
+            return false;
+        }
+        let owner = if !fixed[c.pair[0]] { c.pair[0] } else { c.pair[1] };
+        !fixed[owner] && skip_island[root[owner]]
+    };
     // Per island: is the current CCP iterate also a Coulomb solution?
     let check = |b: &[Body], contacts: &[Contact]| -> (Vec<bool>, Vec<bool>, f64) {
         // "Loaded" = normal impulse above 1e-9 of the largest in this solve: interior-point duals
@@ -466,7 +586,7 @@ fn stick_first(
         }
         let mut worst = 0f64;
         for (c, (bs, step)) in contacts.iter_mut().zip(&rows) {
-            if *step == 0. {
+            if *step == 0. || skip_row(c) {
                 continue;
             }
             let [a, d] = c.pair;
@@ -512,7 +632,7 @@ fn stick_first(
                     p.iter_mut().for_each(|x| *x = V::zeros());
                 } else {
                     for (ci, c) in contacts.iter_mut().enumerate() {
-                        if rows[ci].1 == 0. {
+                        if rows[ci].1 == 0. || skip_row(c) {
                             continue;
                         }
                         let r = c.impulse - lam0[ci];
@@ -543,16 +663,18 @@ fn stick_first(
             break;
         }
         // Early exit: every island already satisfies the Coulomb-stick check.
-        if sweeps % 8 == 0 && !check(b, contacts).0.iter().any(|x| *x) {
+        if sweeps % 8 == 0 && !check(b, contacts).0.iter().enumerate().any(|(r, x)| *x && !skip_island.get(r).copied().unwrap_or(false)) {
             break;
         }
     }
-    let (mut bad, has_row, worst_slip) = check(b, contacts);
-    for r in 0..nb {
-        if excluded_root[r] {
-            bad[r] = true;
-        }
-    }
+    let (bad, has_row, worst_slip) = check(b, contacts);
+    // Skipped (previously certified) islands always take the exact path; excluded islands never.
+    let bad: Vec<bool> = bad.iter().enumerate().map(|(r, x)| *x || skip_island.get(r).copied().unwrap_or(false) || excluded_root[r]).collect();
+    let exact_ran: Vec<bool> = if exact_on() && exact_this_substep() {
+        (0..nb).map(|r| bad[r] && has_row[r] && !fixed[r] && root[r] == r && !excluded_root[r]).collect()
+    } else {
+        vec![false; nb]
+    };
     // Exact path: islands the iterative CCP could not certify get the interior-point CCP.
     let mut exact_n = (0usize, 0usize, 0f64, 0u32);
     let desaxce: usize = std::env::var("LEGOPHYS_STICK_DESAXCE").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
@@ -563,7 +685,7 @@ fn stick_first(
     // LEGOPHYS_STICK_DS_THETA: damped fixed-point update off += theta*(new - off) (default 1)
     let ds_theta: f64 = std::env::var("LEGOPHYS_STICK_DS_THETA").ok().and_then(|s| s.parse().ok()).unwrap_or(1.);
     let ds_trace = std::env::var_os("LEGOPHYS_DIAG_DSITER").is_some();
-    let (bad, has_row, worst_slip) = if exact_on() && bad.iter().any(|x| *x) {
+    let (bad, has_row, worst_slip) = if exact_on() && exact_this_substep() && bad.iter().any(|x| *x) {
         for r in 0..nb {
             if fixed[r] || root[r] != r || !bad[r] || !has_row[r] || excluded_root[r] {
                 continue;
@@ -790,6 +912,17 @@ fn stick_first(
         eprintln!("STICKEXACT islands {} solved {} total_ms {:.2} max_iter {}", exact_n.0, exact_n.1, exact_n.2 * 1e3, exact_n.3);
     }
     let (mut accepted, mut rejected) = (0usize, 0usize);
+    if certify_on() && exact_ran.iter().any(|x| *x) {
+        CERTIFIED.with(|m| {
+            let mut m = m.borrow_mut();
+            for r in 0..nb {
+                if exact_ran[r] {
+                    let (k, s) = island_key(r);
+                    if bad[r] { m.remove(&k); } else { m.insert(k, s); }
+                }
+            }
+        });
+    }
     for i in 0..nb {
         if !fixed[i] && root[i] == i && has_row[i] {
             if bad[i] { rejected += 1 } else { accepted += 1 }
