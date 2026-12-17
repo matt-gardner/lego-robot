@@ -2847,7 +2847,7 @@ fn advance_scene(
                     let moved = (disp[b] + (rot[b] * c.arms[1] - c.arms[1])) - (disp[a] + (rot[a] * c.arms[0] - c.arms[0]));
                     let gap = g0 + c.normal.dot(&moved);
                     c.bias = if gap > 0.005 {
-                        gap / h
+                        if crate::env_flag!("LEGOPHYS_SKIN_CONT") { (gap - 0.005) / h } else { gap / h }
                     } else {
                         0.
                     };
@@ -2916,7 +2916,7 @@ fn advance_scene(
                             normal: n,
                             friction: geometry.friction(a).max(geometry.friction(b)),
                             impulse: V::zeros(),
-                            bias: if gap > 0.005 { gap / h } else { 0. },
+                            bias: if gap > 0.005 { if crate::env_flag!("LEGOPHYS_SKIN_CONT") { (gap - 0.005) / h } else { gap / h } } else { 0. },
                         });
                     }
                 }
