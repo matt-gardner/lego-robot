@@ -1894,6 +1894,13 @@ fn substep_count() -> usize {
     })
 }
 
+/// LEGOPHYS_ARM_PILE_LEGACY=1: arm worlds keep the pre-unification robot pile path (one 24-sweep coupled solve +
+/// 256-sweep local solve per tick, no substeps, no rolling rows, no CC1, robot-only pile-pile repair). A/B only.
+fn arm_pile_legacy() -> bool {
+    static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *F.get_or_init(|| std::env::var_os("LEGOPHYS_ARM_PILE_LEGACY").is_some_and(|v| v != "0"))
+}
+
 /// Sweep cap per substep (LEGOPHYS_SUBSTEP_SWEEPS); None = ceil(limit / k).
 fn substep_sweeps() -> Option<usize> {
     static S: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
@@ -1990,10 +1997,14 @@ pub(crate) fn advance_scene_cc1(
     gravity: V,
     robot: Option<(&mut arm::coupled::Robot, f64)>,
 ) -> f32 {
-    let on = robot.is_none() && !geometry.parts.is_empty() && !crate::env_flag!("LEGOPHYS_NO_CC1");
+    let unified_arm = robot.as_ref().is_some_and(|(r, _)| !r.legacy) && !arm_pile_legacy();
+    let on = (robot.is_none() || unified_arm) && !geometry.parts.is_empty() && !crate::env_flag!("LEGOPHYS_NO_CC1");
     if !on {
         return advance_scene(geometry, poses, bodies, cache, dt, gravity, robot);
     }
+    // Arm worlds: the redo must also start from the arm's pre-step state (prepare/integrate mutate it).
+    let mut robot = robot;
+    let r0 = robot.as_ref().map(|(r, _)| (**r).clone());
     let p0 = poses.to_vec();
     // The redo must start from the same warm start: the first pass writes its
     // impulses back into the pair cache, and warm-starting the redo with them
@@ -2003,7 +2014,7 @@ pub(crate) fn advance_scene_cc1(
     let c0 = (!crate::env_flag!("LEGOPHYS_CC1_KEEP_WARM")).then(|| cache.clone());
     let b0: Vec<(V, V)> = bodies.iter().map(|b| (b.velocity, b.spin)).collect();
     let band = |i: usize, v: &V, w: &V| ((v.norm() + w.norm() * body_reach(geometry, &p0[i], i)) * dt) as f32;
-    let depth = advance_scene(geometry, poses, bodies, cache, dt, gravity, None);
+    let depth = advance_scene(geometry, poses, bodies, cache, dt, gravity, robot.as_mut().map(|(r, t)| (&mut **r, *t)));
     // The bands the first pass's rows were actually built with.
     let mut pre: Vec<f32> = CC1_USED.with(|u| std::mem::take(&mut *u.borrow_mut()));
     pre[0] = 0.;
@@ -2052,8 +2063,11 @@ pub(crate) fn advance_scene_cc1(
     if let Some(c0) = c0 {
         *cache = c0;
     }
+    if let (Some((r, _)), Some(r0)) = (robot.as_mut(), r0) {
+        **r = r0;
+    }
     CC1_HINT.with(|h| *h.borrow_mut() = Some(hint));
-    let d2 = advance_scene(geometry, poses, bodies, cache, dt, gravity, None);
+    let d2 = advance_scene(geometry, poses, bodies, cache, dt, gravity, robot.as_mut().map(|(r, t)| (&mut **r, *t)));
     CC1_HINT.with(|h| *h.borrow_mut() = None);
     d2
 }
@@ -2095,6 +2109,10 @@ fn advance_scene(
     // gravity. Bodies slower than the fixed 0.02 mm prediction keep the
     // exact pre-F2 path, as do legacy (non-catalog) scenes.
     let speculative = !geometry.parts.is_empty();
+    // Arm worlds with catalog parts simulate the pile with the production pile physics (substeps, residual-stopped
+    // 512-sweep budget, rolling-resistance rows, CC1, no robot-only pile repair), with the arm's prepare / sweep /
+    // integrate run inside every substep at h = dt/k. Off: LEGOPHYS_ARM_PILE_LEGACY=1 (the pre-0.6.15 robot path).
+    let unified = speculative && robot.as_ref().is_some_and(|(r, _)| !r.legacy) && !arm_pile_legacy();
     let sweep: Vec<f32> = transforms
         .iter()
         .enumerate()
@@ -2185,7 +2203,7 @@ fn advance_scene(
             drop(span);
             let span = np_::Span::new(np_::REFRESH_DEEP);
             if !pair.static_face_rows
-                && (robot.as_ref().is_some_and(|(r, _)| !r.legacy)
+                && ((!unified && robot.as_ref().is_some_and(|(r, _)| !r.legacy))
                     || tube::invalid_axis(
                         shape_at(a),
                         shape_at(b),
@@ -2633,7 +2651,87 @@ fn advance_scene(
         }
     }
     drop(projection_span);
-    if let Some((r, t)) = robot.as_mut() {
+    if unified {
+        let (r, t) = robot.as_mut().expect("unified implies a robot");
+        let t0 = *t;
+        let k = substep_count();
+        let h = dt / k as f64;
+        let limit = 512usize;
+        let per = substep_sweeps().unwrap_or(limit.div_ceil(k));
+        let n = poses.len();
+        for b in 1..n {
+            bodies[b].velocity -= gravity * (dt - h);
+        }
+        let mut disp = vec![V::zeros(); n];
+        let mut rot = vec![UnitQuaternion::identity(); n];
+        let mut total = vec![V::zeros(); contacts.len()];
+        for c in contacts.iter_mut() {
+            c.impulse /= k as f64;
+        }
+        let rolling_span = np_::Span::new(np_::ROLLING);
+        crate::rolling::set_patches(slots.iter().map(|s| s.1 as u32));
+        let rolling_base = crate::rolling::rows(&contacts, |a, b| {
+            geometry.rolling_resistance(a).max(geometry.rolling_resistance(b))
+        });
+        drop(rolling_span);
+        let no_correction = vec![V::zeros(); n];
+        for s in 0..k {
+            if s > 0 {
+                for b in 1..n {
+                    bodies[b].velocity += gravity * h;
+                }
+            }
+            for (c, g0) in contacts.iter_mut().zip(&gaps) {
+                let [a, b] = c.pair;
+                let moved = (disp[b] + (rot[b] * c.arms[1] - c.arms[1])) - (disp[a] + (rot[a] * c.arms[0] - c.arms[0]));
+                let gap = g0 + c.normal.dot(&moved);
+                c.bias = if gap > 0.005 { gap / h } else { 0. };
+            }
+            // The arm's dynamics, actuation and contact rows at this substep's pile poses.
+            let sub_poses: Vec<Isometry3<f64>> = (0..n)
+                .map(|i| {
+                    if i == 0 {
+                        return poses[0];
+                    }
+                    let center = geometry.center(i);
+                    let com = poses[i] * center + disp[i];
+                    let rr = rot[i] * poses[i].rotation;
+                    Isometry3::from_parts((com.coords - rr * center.coords).into(), rr)
+                })
+                .collect();
+            let prep_span = np_::Span::new(np_::ARM_PREPARE);
+            r.prepare(t0 + s as f64 * h, h, &sub_poses, bodies, geometry);
+            drop(prep_span);
+            let global_span = np_::Span::new(np_::ARM_GLOBAL);
+            let mut rolling = rolling_base.clone();
+            if !rolling.is_empty() {
+                crate::rolling::begin(&contacts, bodies);
+            }
+            solve_with(bodies, &mut contacts, per, 1e-6, true, |b, c| {
+                let roll = if rolling.is_empty() { 0. } else { crate::rolling::sweep(&mut rolling, b, c) };
+                roll.max(r.sweep(b))
+            });
+            if !rolling.is_empty() {
+                crate::rolling::end();
+            }
+            drop(global_span);
+            for (tt, c) in total.iter_mut().zip(&contacts) {
+                *tt += c.impulse;
+            }
+            // Arm integration for this substep: the pile's pre-integration corrections land with the last substep.
+            let int_span = np_::Span::new(np_::ARM_INTEGRATE);
+            r.integrate(h, bodies, if s + 1 == k { &corrections } else { &no_correction }, true);
+            drop(int_span);
+            for b in 1..n {
+                disp[b] += bodies[b].velocity * h;
+                rot[b] = UnitQuaternion::from_scaled_axis(bodies[b].spin * h) * rot[b];
+            }
+        }
+        for (c, tt) in contacts.iter_mut().zip(total) {
+            c.impulse = tt;
+        }
+        substep_motion = Some((disp, rot));
+    } else if let Some((r, t)) = robot.as_mut() {
         times[0] = timing.elapsed().as_secs_f64() - times[1];
         let stage = Instant::now();
         let prep_span = np_::Span::new(np_::ARM_PREPARE);
@@ -3072,7 +3170,14 @@ fn advance_scene(
     if let Some((r, _)) = robot {
         #[cfg(all(test, feature="python"))]
         r.passive_stage(stage::Event::RepairBegin,Some(poses),bodies,&());
-        if !r.legacy {
+        if unified {
+            // Pile-pile overlap is the pile pipeline's job (pre-integration projections, D1, CC1) exactly as in catalog
+            // worlds; only the arm's own geometric stabilisation against the new pile poses remains.
+            let stage = Instant::now();
+            let mut changed = vec![false; poses.len()];
+            r.project_updated_geometry(poses, bodies, &mut changed, geometry);
+            times[5] += stage.elapsed().as_secs_f64();
+        } else if !r.legacy {
             // Refresh constraints after integration. Each correction can
             // close a different gap, including gaps to bricks not previously
             // in the loaded island. Iterate until the contact graph settles.

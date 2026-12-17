@@ -13,6 +13,8 @@ mod arm_catalog_append;
 #[cfg(test)]
 mod static_parts;
 #[cfg(test)]
+mod arm_pile_unify;
+#[cfg(test)]
 pub(crate) mod target52;
 
 /// First reported id of a static box (ids are STATIC_ID_BASE + k, never body ids).

@@ -8,6 +8,7 @@ pub type Jacobian = SMatrix<f64, 3, 6>;
 mod reference_hinge_n6;
 
 #[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone)]
 pub(super) struct Link {
     mass: f64,
     center: V,
