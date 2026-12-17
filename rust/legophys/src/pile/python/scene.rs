@@ -228,3 +228,51 @@ pub(super) fn load(xml: &str, description: &str) -> PyResult<World> {
         poisoned: None,
     })
 }
+
+/// World.attach_arm: give an existing arm-free world (typically World.restore of a pile snapshot from the SAME
+/// native) the SO-101 of a compiled (xml, description). The world keeps everything it has: bodies, poses,
+/// velocities, warm contact cache, table, static boxes/parts, settlement, tick and dt (the arm is integrated inside
+/// the pile's substeps, so the pile keeps its own step). From the description only the arm is taken: base pose,
+/// initial joints, link collision groups, link inertials, allowed self/arm pairs. Rejected: worlds that already have
+/// an arm, poisoned worlds, descriptions with objects (bodies come from the world) or mapping fields. The compiled
+/// `fixed` geometry and dt are ignored. Place the arm relative to the pile through description["base"].
+pub(super) fn attach(world: &mut World, xml: &str, description: &str) -> PyResult<()> {
+    if world.robot.is_some() {
+        return Err(PyValueError::new_err("attach_arm: the world already has an arm"));
+    }
+    if let Some(why) = &world.poisoned {
+        return Err(PyValueError::new_err(format!("attach_arm: world is poisoned ({why})")));
+    }
+    let d: Description =
+        serde_json::from_str(description).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    if !d.base.valid() || d.q.iter().any(|x| !x.is_finite()) {
+        return Err(PyValueError::new_err("invalid base pose or joint state"));
+    }
+    if !d.objects.is_empty() || !d.body_names.is_empty() || !d.qpos_offsets.is_empty() {
+        return Err(PyValueError::new_err(
+            "attach_arm takes an arm-only description (no objects / body_names / qpos_offsets): the bodies come from the world"));
+    }
+    if (!d.joint_names.is_empty() && d.joint_names.len() != 6) || (!d.link_names.is_empty() && d.link_names.len() != 6) {
+        return Err(PyValueError::new_err("invalid mapping dimensions"));
+    }
+    let links = d
+        .links
+        .into_iter()
+        .map(compound)
+        .collect::<PyResult<Vec<_>>>()?
+        .try_into()
+        .map_err(|_| PyValueError::new_err("expected six arm links"))?;
+    let model = std::panic::catch_unwind(|| arm::Arm::load(xml))
+        .map_err(|_| PyValueError::new_err("unsupported SO-101 arm schema"))?;
+    let inertials = d
+        .link_inertials
+        .map(|p| (p.mass, V::from(p.center), M::from_fn(|r, c| p.tensor[r][c])));
+    model
+        .validate_compiled_inertials(&inertials)
+        .map_err(PyValueError::new_err)?;
+    world.robot = Some(arm::coupled::Robot::driven(model, d.base.iso(), links, d.q, d.allowed));
+    world.robot_step = 0;
+    world.joint_names = d.joint_names;
+    world.link_names = d.link_names;
+    Ok(())
+}
