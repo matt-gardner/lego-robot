@@ -13,6 +13,8 @@ mod arm_catalog_append;
 #[cfg(test)]
 mod static_parts;
 #[cfg(test)]
+mod arm_pile_unify;
+#[cfg(test)]
 mod snapshot_legacy;
 #[cfg(test)]
 pub(crate) mod target52;
@@ -108,9 +110,9 @@ impl World {
     /// Framed snapshot (see save()).
     fn snapshot_bytes(&self) -> PyResult<Vec<u8>> {
         let data = bincode::serialize(self).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        // Format 8: Pair gained `curved_warm` (curved anchor). Formats 6/7
-        // (without it) are read only (see restore()).
-        let mut framed = b"LEGOPHYS\x00\x08".to_vec();
+        // Format 10: Pair gained `nstale_last` / `nstale_degenerate`; format 9: Annuli gained `stud_fillets`; format 8: Pair gained
+        // `curved_warm`. Older formats are read only (see restore()).
+        let mut framed = vec![b'L', b'E', b'G', b'O', b'P', b'H', b'Y', b'S', 0, super::legacy_snapshot::CURRENT];
         framed.extend(data);
         if !self.statics.is_empty() {
             framed.extend_from_slice(STATICS_TRAILER);
@@ -644,10 +646,26 @@ impl World {
             }
         }
     }
-    /// Toggle observational recording only; this does not change solver quality.
-    #[pyo3(signature=(enabled=true))]
-    fn configure_impulse_ledger(&mut self, enabled: bool) {
-        self.impulse_observer.configure(enabled);
+    /// Process-wide counters of panics caught inside the engine (and their
+    /// exact fallbacks), for tests that require them to be 0 per scene:
+    /// epa_panics (tube/annular support-map EPA), epa_fallbacks (answered by
+    /// the exact support-function MTD instead of dropped), epa_inconsistent
+    /// (cold-query EPA rows rejected), manifold_warm_retries (pile pair
+    /// manifold recomputed cold after a caught panic). reset=True zeroes them.
+    #[staticmethod]
+    #[pyo3(signature=(reset=false))]
+    fn caught_panic_counters(reset: bool) -> std::collections::BTreeMap<&'static str, u64> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let c = [("epa_panics", &crate::tube::EPA_PANICS), ("epa_fallbacks", &crate::tube::EPA_FALLBACKS),
+                 ("epa_inconsistent", &crate::tube::EPA_INCONSISTENT), ("epa_inconsistent_solver", &crate::tube::EPA_INCONSISTENT_SOLVER), ("manifold_warm_retries", &crate::pile::WARM_RETRIES)];
+        c.iter().map(|(k, v)| (*k, if reset { v.swap(0, Relaxed) } else { v.load(Relaxed) })).collect()
+    }
+    /// Toggle observational recording only; this does not change solver quality. `substeps=True` also
+    /// records substep-resolved detail (row `substep` tags, one row per substep, `body_velocities`) for exact
+    /// per-row work; default off keeps the per-tick aggregate (tick-total rows, the pre-substep field set).
+    #[pyo3(signature=(enabled=true, substeps=false))]
+    fn configure_impulse_ledger(&mut self, enabled: bool, substeps: bool) {
+        self.impulse_observer.configure_substeps(enabled, substeps);
     }
     fn clear_impulse_ledger(&mut self) {
         self.impulse_observer.invalidate();
@@ -660,6 +678,20 @@ impl World {
         }
         let mut last = serde_json::to_value(&self.impulse_observer.last)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let detail = self.impulse_observer.last.as_ref().is_some_and(|l| l.substep_detail);
+        if let (false, Some(object)) = (detail, last.as_object_mut()) {
+            // Per-tick aggregate export: exactly the pre-substep-resolution field set.
+            object.remove("substeps");
+            object.remove("body_velocities");
+            if object.get("discarded_attempts").and_then(|v| v.as_u64()) == Some(0) {
+                object.remove("discarded_attempts");
+            }
+            if let Some(rows) = object.get_mut("pairs").and_then(|v| v.as_array_mut()) {
+                for row in rows.iter_mut() {
+                    if let Some(r) = row.as_object_mut() { r.remove("substep"); }
+                }
+            }
+        }
         if let (Some(id), Some(object)) = (body_id, last.as_object_mut()) {
             if let Some(rows) = object.get_mut("pairs").and_then(|v| v.as_array_mut()) {
                 rows.retain(|row| row["a"]["body_id"].as_u64() == Some(id as u64)
@@ -672,6 +704,9 @@ impl World {
                 rows.retain(|row| row["body_id"].as_u64() == Some(id as u64));
             }
             if let Some(rows) = object.get_mut("integration_steps").and_then(|v| v.as_array_mut()) {
+                rows.retain(|row| row["body_id"].as_u64() == Some(id as u64));
+            }
+            if let Some(rows) = object.get_mut("body_velocities").and_then(|v| v.as_array_mut()) {
                 rows.retain(|row| row["body_id"].as_u64() == Some(id as u64));
             }
         }
@@ -1355,21 +1390,23 @@ impl World {
         // a format-6 world with an arm is rejected (never silently defaulted).
         // Format 8: Pair gained `curved_warm`; formats 6/7 lack it and restore
         // with it empty (a cold start of the curved-anchor warm rows only).
-        let (data, legacy, pre8) = if let Some(d) = data.strip_prefix(b"LEGOPHYS\x00\x08") {
-            (d, false, false)
+        // Format 9: Annuli gained `stud_fillets` (restored empty from <= 8).
+        // Format 10: Pair gained `nstale_last` / `nstale_degenerate` (restored empty from <= 9).
+        let (data, legacy, version) = if let Some(d) = data.strip_prefix(b"LEGOPHYS\x00\x0a") {
+            (d, false, 10)
+        } else if let Some(d) = data.strip_prefix(b"LEGOPHYS\x00\x09") {
+            (d, false, 9)
+        } else if let Some(d) = data.strip_prefix(b"LEGOPHYS\x00\x08") {
+            (d, false, 8)
         } else if let Some(d) = data.strip_prefix(b"LEGOPHYS\x00\x07") {
-            (d, false, true)
+            (d, false, 7)
         } else if let Some(d) = data.strip_prefix(b"LEGOPHYS\x00\x06") {
-            (d, true, true)
+            (d, true, 7)
         } else {
             return Err(PyValueError::new_err("unsupported snapshot format (requires legophys 0.6 same exact native build)"));
         };
         let mut cursor = std::io::Cursor::new(data);
-        let parsed: Result<Self, _> = if pre8 {
-            super::legacy_snapshot::with(|| bincode::deserialize_from(&mut cursor))
-        } else {
-            bincode::deserialize_from(&mut cursor)
-        };
+        let parsed: Result<Self, _> = super::legacy_snapshot::with_version(version, || bincode::deserialize_from(&mut cursor));
         if legacy && !parsed.as_ref().is_ok_and(|w| w.robot.is_none()) {
             return Err(PyValueError::new_err(
                 "snapshot format 6 with an arm is not restorable on format 7 (0.6.12 arm servo damping layout); rebuild the arm world from its robot file",

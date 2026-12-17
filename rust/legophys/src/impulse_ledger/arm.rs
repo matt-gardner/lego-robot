@@ -47,7 +47,8 @@ pub(crate) fn arm_finish_pass(expected: usize) {
     CURRENT.with(|slot| {
         if let Some(ledger) = slot.borrow_mut().as_mut() {
             ledger.arm_final_pass_observed = true;
-            if ledger.arm_rows_registered != expected || ledger.arm_rows_final_recorded != expected {
+            let (registered, recorded) = (ledger.arm_rows_registered - ledger.pass_base.0, ledger.arm_rows_final_recorded - ledger.pass_base.1);
+            if registered != expected || recorded != expected {
                 ledger.body_velocity_impulses_complete = false;
                 ledger.missing_producers.push("arm_final_expected_row_count_mismatch");
             }

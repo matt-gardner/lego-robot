@@ -8,6 +8,7 @@ pub mod collision;
 mod face_clip;
 mod flat_patch;
 mod face_normal;
+pub(crate) mod seam;
 #[cfg(test)]
 mod contact_checks;
 mod narrow_profile;
@@ -19,6 +20,7 @@ pub mod settlement;
 mod static_manifold;
 mod support_witness;
 mod cap_contact;
+mod stud_fillet;
 pub mod tube;
 use rapier3d::na::{Matrix3, Vector3};
 type V = Vector3<f64>;
