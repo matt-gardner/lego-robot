@@ -126,7 +126,7 @@ def grasp_pose(w, robot, me, heading, q0):
     for dz in np.arange(0.05, 0.009, -0.0025):
         above = ik(contact + [0, 0, dz], np.r_[at, q0[5]])
         if above is not None:
-            return (at, above, float(dz)) if dz >= 0.015 else None
+            return (at, above, float(dz)) if dz >= 0.015 - 1e-9 else None
     return None
 
 
@@ -364,7 +364,17 @@ def plan_tilted(w, robot, robot_doc, P, texts, plan, opened, max_tilt_deg=75.0, 
                     return np.asarray(q[:5]) if ok else None
                 # Pad-stop search: pad depth below the top face (6 mm = old rule, down to PATCH_MIN: fingertips stop
                 # above lower parts) x fixed-jaw clearance; the exact swept test of the posed arm geometry decides.
-                depths = [d_ for d_ in TILT_DEPTHS if d_ <= thick - PAD_STOP_GAP + 1e-9] or [thick - PAD_STOP_GAP]
+                # Pad depth search: start with the pad centred on the part's mid-height along u (centroid of the
+                # dense samples; a high grip lets the hinged moving jaw tip the part over its top edge, s1726), capped
+                # at thick - PAD_STOP_GAP; then shallower in 1.5 mm steps down to PATCH_MIN (fingertips stop above
+                # lower parts). TILT_DEPTHS_MM overrides with an explicit list.
+                pad_len = PAD_BELOW_SITE + PAD_ABOVE_SITE
+                mid = float(t_top - (D @ u).mean())
+                ideal = min(thick - PAD_STOP_GAP, mid + pad_len / 2)   # depth = pad bottom below the top face
+                if os.environ.get("TILT_DEPTHS_MM"):
+                    depths = [d_ for d_ in TILT_DEPTHS if d_ <= thick - PAD_STOP_GAP + 1e-9] or [thick - PAD_STOP_GAP]
+                else:
+                    depths = [x for x in np.arange(ideal, PATCH_MIN - 1e-9, -0.0015)] or [ideal]
                 for depth, clr in [(d_, c_) for d_ in depths for c_ in TILT_CLEARS]:
                     contact = ctr - gx * (half + clr - 0.00735) + u * (PAD_BELOW_SITE - depth)
                     at = ik(contact, np.r_[qv[:5], opened])

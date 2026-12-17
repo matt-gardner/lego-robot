@@ -17,6 +17,8 @@ from work_energy_window import WorkEnergy
 d = np.load(sys.argv[1], allow_pickle=True)
 res = json.loads(str(d["result"]))
 env = res.get("env") or {}
+os.environ["PILE"] = res["pile"]
+os.environ["TARGET"] = str(int(d["target"]))
 for k, v in env.items():
     if v is not None and k not in os.environ:
         os.environ[k] = v

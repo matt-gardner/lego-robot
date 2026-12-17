@@ -260,7 +260,7 @@ def main(out):
         above, dz_above = highest(np.r_[at, q0[5]])
         high, lift = above, above
         print("  approach/lift dz", dz_above, flush=True)
-        if above is not None and dz_above >= 0.015:
+        if above is not None and dz_above >= 0.015 - 1e-9:
             chosen = (heading, contact, at, above, high, lift)
             break
     if chosen is None:
@@ -280,13 +280,27 @@ def main(out):
         TILT["rot_pick"] = TILT["rot"]
         rot_v = (_pk._rot_between(np.asarray(TILT["n"], float), np.array([0., 0., 1.])) @ np.asarray(TILT["rot"], float)).tolist()
         TILT["rot"] = rot_v
-        reo_site = site_lift + [0, 0, float(os.environ.get("REORIENT_RAISE_MM", "15")) * 1e-3]
-        reo, _e = ik(reo_site, heading, np.r_[lift, CLOSE])
+        reo = None
+        # The vertical pose is only reachable fairly low (wrist-flex limit), so the reorientation is combined with the
+        # transport: the target pose is the vertical grasp above the GOAL (planned held offset), at the highest
+        # reachable height <= the lift height.
+        g_site = np.r_[GOAL_XY + (contact[:2] - p[:2]), 0.0]
+        for z_ in np.arange(site_lift[2], 0.025, -0.005):
+            reo_site = g_site + [0, 0, z_]
+            qvs, _, _, okv = robot.ik(w, "grasp", list(map(float, reo_site)), heading, seed=list(map(float, np.r_[lift, CLOSE])))
+            for seed in (np.r_[np.asarray(qvs)[:5], CLOSE] if okv else None, np.r_[lift, CLOSE]):
+                if seed is None:
+                    continue
+                reo, _e = ik(reo_site, heading, seed)
+                if reo is not None:
+                    break
+            if reo is not None:
+                break
         if reo is None:
             rep["status"] = "reorient_unreachable"; rep["reorient_err_mm"] = float(np.linalg.norm(_e)) * 1e3
             print(json.dumps(rep)); return
         site_lift = reo_site
-        rep["reorient"] = dict(raise_mm=float(os.environ.get("REORIENT_RAISE_MM", "15")))
+        rep["reorient"] = dict(site_mm=np.round(reo_site * 1e3, 1).tolist())
     if reachable_goal(ik, site_lift, contact[:2] - p[:2], float(contact[2]), heading, np.r_[lift if reo is None else reo, CLOSE], P_set, texts, rep,
                       "place_reach_planned") is None:
         rep["status"] = "place_unreachable"

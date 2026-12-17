@@ -10,7 +10,7 @@ W, H, T, times, phases, res = meta["W"], meta["H"], meta["T"], meta["times_s"], 
 n = W * H * 3
 fh = open(os.path.join(src, "frames.rgb"), "rb")
 pick = f"picked (lift {res['lift_mm']:.0f} mm)" if res["picked"] else "pick FAILED"
-place = f"placed: {res['final_xy_error_mm']:.1f} mm from goal, tilt {res['final_tilt_deg']:.2f} deg" if res["placed"] else "place FAILED"
+place = (f"placed: {res['final_xy_error_mm']:.1f} mm from goal, " + (f"on its up face (tilt {res['final_up_face_tilt_deg']:.2f} deg)" if res.get('reorient') else f"tilt {res['final_tilt_deg']:.2f} deg")) if res["placed"] else "place FAILED"
 nb = res["neighbours"]
 frames = []
 for t in range(0, T, speed):
@@ -25,7 +25,7 @@ for t in range(0, T, speed):
     dr.rectangle([0, H_ - 50, W_, H_], fill=(0, 0, 0))
     sp = f"  (15 fps, real time)" if speed == 2 else (f"  ({speed}x)" if speed > 1 else "")
     dr.text((6, 4), f"{meta['version']}  t = {times[t]:6.3f} s{sp}   phase: {phases[t]}", fill=(255, 255, 255))
-    dr.text((6, 19), f"SO-101 sparse pile {res['pile'].split('/')[-2]}   target {res['part']}   {os.environ.get('LABEL', '')}",
+    dr.text((6, 19), f"SO-101 {os.environ.get('PILE_KIND', 'dense')} pile {res['pile'].split('/')[-2]}   target {res['part']}   {os.environ.get('LABEL', '')}",
             fill=(220, 220, 220))
     dr.text((6, 34), "red/magenta = target brick    green = goal", fill=(255, 120, 255))
     dr.text((6, H_ - 46), pick, fill=(120, 255, 120) if res["picked"] else (255, 120, 120))
@@ -33,6 +33,14 @@ for t in range(0, T, speed):
     dr.text((6, H_ - 16), f"neighbours moved >1 mm at end: {nb['n_final_gt_1mm']} (max {nb['final_disp_mm_max']:.1f} mm)", fill=(220, 220, 120))
     frames.append(im.quantize(colors=256, method=Image.Quantize.MEDIANCUT))
 ms = int(round(1000 * speed / 30))
+if "--mp4" in a:
+    import imageio.v2 as iio, numpy as np
+    wr = iio.get_writer(a[a.index("--mp4") + 1], fps=30 // speed, codec="libx264", quality=8, macro_block_size=16)
+    for fr in frames:
+        im = fr.convert("RGB"); w_, h_ = im.size
+        im = im.resize((w_ // 16 * 16, h_ // 16 * 16))
+        wr.append_data(np.asarray(im))
+    wr.close()
 frames[0].save(out, save_all=True, append_images=frames[1:], duration=ms, loop=0, format="PNG", optimize=False)
 os.chmod(out, 0o644)
 frames[len(frames) // 2].convert("RGB").save(out[:-4] + "_mid.png")
