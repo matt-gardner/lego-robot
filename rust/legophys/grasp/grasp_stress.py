@@ -276,6 +276,12 @@ def run(a):
                     q, ep, er, ok = robot.ik(w, "grasp", [float(place_pos[0]), float(place_pos[1]), float(zc)], heading,
                                              seed=list(seed_p))
                     seed_p = np.r_[q[:5], a.close]
+                if a.place_release and not checks:
+                    # (a) release-then-settle (coordinator): open over the studs once the last checkpoint is inside the
+                    # lead-in; the free brick self-centres and seats (A2). Judged after the settle below.
+                    rep["place_release"] = {"z_above_seat_mm": float((zc - place_pos[2]) * 1e3),
+                                            "err_mm": (held_err() * 1e3).tolist()}
+                    break
             touch = support is not None and any({x, y} == {target + 1, support + 1} and g <= 1e-5 for x, y, g in w.current_contacts())
             if touch and not a.place_press:
                 # Contact-stop (a real controller): hold the measured arm pose instead of pressing to seat depth.
@@ -283,6 +289,32 @@ def run(a):
                 rep["place_stop"] = {"t": w.time, "commanded_z_m": float(zc), "remaining_mm": float((zc - place_pos[2]) * 1e3)}
                 break
         go(seed_p, 0.5, "place")
+        if a.press_force > 0 and support is not None and not a.place_release:
+            # (b) z-integral press (coordinator): lower the commanded seat height 0.1 mm per 20 ms until the vertical
+            # force the held brick exerts on the support (impulse ledger: summed normal impulses held<->support over
+            # one tick / dt) reaches --press-force, or --press-time-s runs out. Force trace recorded.
+            w.configure_impulse_ledger(True)
+            zc, t_end, trace_f, reached = float(place_pos[2]), w.time + a.press_time_s, [], None
+            while w.time < t_end:
+                go(seed_p, 0.02, "place")
+                led = (w.impulse_ledger(support + 1) or {}).get("last_native_interval") or {}
+                fz = 0.0
+                for r in led.get("pairs", []):
+                    ids = {r["a"].get("body_id"), r["b"].get("body_id")}
+                    if ids == {target + 1, support + 1}:
+                        s = 1. if r["b"].get("body_id") == support + 1 else -1.
+                        fz += -s * r["impulse_on_b_world_ns"][2] / led["dt_s"]     # downward push on the support
+                trace_f.append([round(w.time, 3), round(float(zc - place_pos[2]) * 1e3, 2), round(fz, 3)])
+                if fz >= a.press_force:
+                    reached = w.time
+                    break
+                zc -= 1e-4
+                q, ep, er, ok = robot.ik(w, "grasp", [float(place_pos[0]), float(place_pos[1]), zc], heading, seed=list(seed_p))
+                seed_p = np.r_[q[:5], a.close]
+            w.configure_impulse_ledger(False)
+            rep["press"] = {"target_N": a.press_force, "time_limit_s": a.press_time_s, "reached_at_s": reached,
+                            "final_command_below_seat_mm": float((place_pos[2] - zc) * 1e3), "trace_t_dz_mm_F_N": trace_f[::5]}
+            go(seed_p, 0.3, "place")
         down = seed_p
         go(np.r_[down[:5], opened], 1.0, "release")
         up, *_ = robot.ik(w, "grasp", dst.tolist(), heading, seed=list(np.r_[down[:5], opened]))
@@ -361,6 +393,11 @@ if __name__ == "__main__":
     ap.add_argument("--descent-correct", action="store_true",
                     help="closed-loop place descent: re-measure held-vs-support at 6/4/2.5 mm above the seat and "
                          "re-command (integral) until inside the 0.15 mm stud lead-in")
+    ap.add_argument("--place-release", action="store_true",
+                    help="with --descent-correct: open the jaws over the studs after the last checkpoint (release-then-settle)")
+    ap.add_argument("--press-force", type=float, default=0.,
+                    help="z-integral press to this vertical held->support force (N, from contact impulses); 0 = off")
+    ap.add_argument("--press-time-s", type=float, default=3.0)
     ap.add_argument("--transport-mm", type=float, default=0.)
     ap.add_argument("--transport-speed-mm-s", type=float, default=300.)
     ap.add_argument("--lift-s", type=float, default=0.)
