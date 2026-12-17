@@ -1356,7 +1356,14 @@ def _():
     No clutch is modelled (Matt's decision), so nothing is gated on hold. Gate: support 3003 displacement <= 0.1 mm
     (= max(0.1, 2 x MuJoCo 0.0014-0.0071 mm), perf helper's mj_stack_ref.py on the exact held-brick path) AND the top
     3003 rests on it: rel z within 0.5 mm of 9.6 (seated) or 11.2 (resting on the studs, same in both engines),
-    xy offset <= 2 mm, tilt <= 1 deg. Perf helper: A 0.042, servo-main 0.044 mm."""
+    xy offset <= 2 mm, tilt <= 1 deg. Perf helper: A 0.042, servo-main 0.044 mm.
+    STOP DETECTOR (arm-pile-unify, coordinator-approved): "contact" = a held<->support solver row with gap <= 10 um
+    (w.contacts()), not an overlapping pair (current_contacts()). Both mean the same physical event - the first
+    load-bearing touch of the held brick on the support studs. The old robot path resolved that touch by letting
+    the bodies interpenetrate ~3 um, so overlap appeared at the touch. The production pile path (now used for arm
+    worlds) carries the same load at a non-negative gap inside its 5 um contact band (the held 3003 sits ~2 um above
+    the studs), so an overlap never appears and the scene silently ran the press path. Measured: the old build stops at
+    segment 58 with current_contacts(); the unified build stops at the same segment 58 with contacts()."""
     return _stack_place("stack_place_3003_press.json", stop_on_contact=True)
 
 
@@ -1894,6 +1901,8 @@ def _():
 
 @scene("arm_with_catalog_brick_identity", ["arm", "identity"])
 def _():
+    """Golden history in golden/ARM_CATALOG_GOLDEN_*.md. Latest: ARM_CATALOG_GOLDEN_UNIFY.md (the catalog brick now
+    runs the production pile path in arm worlds)."""
     return arm_identity("arm_with_catalog_brick_identity", True)
 
 
