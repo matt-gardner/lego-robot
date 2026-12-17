@@ -1111,6 +1111,89 @@ mod checks {
     }
 
     #[test]
+    fn impulse_ledger_resolves_substeps_exactly() {
+        // A cylinder lying on its side, thrown sideways with spin onto the table (lands, slides, rolls).
+        // With k substeps every pile row must be tagged with the substep whose solve applied it, and the
+        // ledger's per-substep body velocities must bracket exactly those rows:
+        //   m (v_post_solve - v_pre_solve) = sum of the substep's row impulses   (fp summation bound),
+        //   v_pre_solve - v_pre_gravity = g h.
+        // Exact per-row work then follows, and the table (static) never does positive work in a substep
+        // (restitution 0). Per-tick attribution J_tick . v_avg_tick is not exact under substeps.
+        let (r, h) = (7.6f32, 16.4f32);
+        let shape = SharedShape::compound(vec![(Isometry3::identity(), SharedShape::cylinder(h, r))]);
+        let annuli = crate::collision::Annuli::new();
+        let table = SharedShape::cuboid(2000., 2000., 10.);
+        let mass = shape.mass_properties(1.);
+        let inertia = (mass.reconstruct_inverse_inertia_matrix() * mass.mass()).cast::<f64>();
+        let parts = vec![Part { shape: shape.clone(), annuli: annuli.clone(), center: mass.local_com.cast(),
+            inverse_inertia: inertia, friction: 1., rolling_resistance: 0.01, narrow_geometry: Default::default() }];
+        let mut poses = vec![Isometry3::translation(0., 0., -10.), Isometry3::translation(0., 0., r as f64 + 0.15)];
+        let mut bodies: Vec<_> = [0., 1.]
+            .map(|inverse_mass| Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass, inverse_inertia: M::zeros() })
+            .into();
+        bodies[1].velocity = V::new(80., 0., -100.);
+        bodies[1].spin = V::new(0., 3., 0.);
+        let mut cache = BTreeMap::new();
+        let gravity = V::new(0., 0., -9810.);
+        let geometry = Geometry { table: &table, shape: &shape, annuli: &annuli, center: mass.local_com.cast(), inertia,
+            parts: &parts, static_friction: &[], table_annuli: &crate::collision::SOLID, static_parts: None };
+        let mut observer = crate::impulse_ledger::Observer::default();
+        observer.configure(true);
+        let k = substep_count();
+        assert!(k > 1, "test needs a substepped solve");
+        let m_kg = crate::arm::coupled::BRICK_KG; // inverse_mass 1 = one reference mass (ledger impulse = j_ref * BRICK_KG * 1e-3)
+        let eps = f64::EPSILON;
+        let (mut loaded, mut static_rows) = (0usize, 0usize);
+        for tick in 0..60u64 {
+            let capture = crate::impulse_ledger::Capture::begin(&observer, tick, 0.002, 1, false);
+            advance_scene(&geometry, &mut poses, &mut bodies, &mut cache, 0.002, gravity, None);
+            let ledger = capture.finish();
+            assert_eq!(ledger.substeps, k);
+            let rows: Vec<_> = ledger.pairs.iter()
+                .filter(|p| p.producer == "pile_native_solver" || p.producer == "pile_rolling_resistance").collect();
+            for p in &rows {
+                assert!(p.substep.is_some_and(|s| s < k), "tick {tick}: pile row without a substep tag: {:?}", p.substep);
+            }
+            let vel = |s: usize, stage: &str| ledger.body_velocities.iter()
+                .find(|b| b.body_id == 1 && b.substep == Some(s) && b.stage == stage)
+                .map(|b| (V::from(b.velocity_world_mps), V::from(b.spin_world_rad_s)))
+                .unwrap_or_else(|| panic!("tick {tick}: no {stage} velocity for substep {s}"));
+            let hh = 0.002 / k as f64;
+            for s in 0..k {
+                let (vg, _) = vel(s, "pre_gravity");
+                let (v0, w0) = vel(s, "pre_solve");
+                let (v1, w1) = vel(s, "post_solve");
+                let dg = v0 - vg - gravity * 1e-3 * hh;
+                assert!(dg.norm() <= 8. * eps * (v0.norm() + vg.norm() + 10.), "tick {tick} s {s}: gravity step {dg:?}");
+                let mine: Vec<_> = rows.iter().filter(|p| p.substep == Some(s)).collect();
+                let (mut j, mut scale) = (V::zeros(), 0f64);
+                let (mut w_static, mut w_abs) = (0f64, 0f64);
+                for p in &mine {
+                    let on_b = p.b.body_id == Some(1);
+                    let sign = if on_b { 1. } else { -1. };
+                    let ji = V::from(p.impulse_on_b_world_ns) * sign;
+                    let mi = V::from(if on_b { p.moment_on_b_about_reference_world_nms } else { p.moment_on_a_about_reference_world_nms });
+                    j += ji;
+                    scale += ji.norm();
+                    let (va, wa) = ((v0 + v1) * 0.5, (w0 + w1) * 0.5);
+                    if p.a.kind == "static" || p.b.kind == "static" {
+                        w_static += ji.dot(&va) + mi.dot(&wa);
+                        w_abs += ji.abs().dot(&va.abs()) + mi.abs().dot(&wa.abs());
+                        static_rows += 1;
+                        if V::from(p.normal_impulse_on_b_world_ns).norm() > 0. { loaded += 1; }
+                    }
+                }
+                let resid = (v1 - v0) * m_kg - j;
+                let bound = 4. * (mine.len() as f64 + 2.) * eps * (scale + m_kg * (v0.norm() + v1.norm()));
+                assert!(resid.norm() <= bound, "tick {tick} s {s}: m dv - sum J = {resid:?} (bound {bound:.3e})");
+                let tol = 7. * mine.len() as f64 * eps * w_abs;
+                assert!(w_static <= tol, "tick {tick} s {s}: the table did positive work {w_static:.3e} J (tol {tol:.3e})");
+            }
+        }
+        assert!(loaded > 0 && static_rows > 0, "the cylinder must load the table");
+    }
+
+    #[test]
     fn rolling_resistance_stops_rolling_but_not_slopes() {
         let (r, h, mu) = (7.6, 16.4, 0.01);
         let cylinder = || SharedShape::compound(vec![(Isometry3::identity(), SharedShape::cylinder(h, r))]);
@@ -2139,6 +2222,10 @@ fn advance_scene(
     // Impulse ledger: rolling-resistance angular impulses of this tick (summed
     // over substeps), recorded as pure couples at writeback.
     let mut rolling_ledger: Vec<([usize; 2], V, V)> = Vec::new();
+    // Ledger only (empty unless a capture is active and the solve substeps): per-substep contact
+    // impulses (index = contact row) and rolling couples, written back as substep-tagged rows.
+    let mut sub_impulses: Vec<Vec<V>> = Vec::new();
+    let mut sub_rolling: Vec<Vec<([usize; 2], V, V)>> = Vec::new();
     let mut corrections = vec![V::zeros(); poses.len()];
     let mut spin_witnesses: Vec<(usize, usize)> = Vec::new();
     let mut d1_pairs: Vec<(usize, usize)> = Vec::new();
@@ -2715,11 +2802,20 @@ fn advance_scene(
         });
         drop(rolling_span);
         let no_correction = vec![V::zeros(); n];
+        let led = crate::impulse_ledger::active();
         for s in 0..k {
+            if led {
+                crate::impulse_ledger::substep_begin(Some(s), k);
+                // s = 0: this substep's gravity h was already applied (the tick-start g dt minus g (dt-h)).
+                crate::impulse_ledger::velocities("pre_gravity", bodies, if s == 0 { -gravity * h } else { V::zeros() });
+            }
             if s > 0 {
                 for b in 1..n {
                     bodies[b].velocity += gravity * h;
                 }
+            }
+            if led {
+                crate::impulse_ledger::velocities("pre_solve", bodies, V::zeros());
             }
             for (c, g0) in contacts.iter_mut().zip(&gaps) {
                 let [a, b] = c.pair;
@@ -2756,6 +2852,7 @@ fn advance_scene(
                 if crate::impulse_ledger::active() {
                     // Every substep solves a clone of rolling_base: same rows, same order.
                     let couples = crate::rolling::ledger_couples(&rolling);
+                    sub_rolling.push(couples.clone());
                     if rolling_ledger.is_empty() {
                         rolling_ledger = couples;
                     } else {
@@ -2766,6 +2863,10 @@ fn advance_scene(
                 }
             }
             drop(global_span);
+            if led {
+                crate::impulse_ledger::velocities("post_solve", bodies, V::zeros());
+                sub_impulses.push(contacts.iter().map(|c| c.impulse).collect());
+            }
             for (tt, c) in total.iter_mut().zip(&contacts) {
                 *tt += c.impulse;
             }
@@ -2777,6 +2878,9 @@ fn advance_scene(
                 disp[b] += bodies[b].velocity * h;
                 rot[b] = UnitQuaternion::from_scaled_axis(bodies[b].spin * h) * rot[b];
             }
+        }
+        if led {
+            crate::impulse_ledger::substep_begin(None, k);
         }
         for (c, tt) in contacts.iter_mut().zip(total) {
             c.impulse = tt;
@@ -2940,6 +3044,7 @@ fn advance_scene(
             let n_orig = contacts.len();
             let gap_body = crate::env_flag_usize("LEGOPHYS_DIAG_GAP_BODY");
             let mut lin_gap = vec![0f64; contacts.len()];
+            let led = crate::impulse_ledger::active();
             for c in contacts.iter_mut() {
                 c.impulse /= k as f64;
             }
@@ -2984,10 +3089,17 @@ fn advance_scene(
                 np_::islands(rows.iter().filter(|&&r| r > 0).count(), rows.iter().copied().max().unwrap_or(0));
             }
             for s in 0..k {
+                if led {
+                    crate::impulse_ledger::substep_begin(Some(s), k);
+                    crate::impulse_ledger::velocities("pre_gravity", bodies, if s == 0 { -gravity * h } else { V::zeros() });
+                }
                 if s > 0 {
                     for b in 1..n {
                         bodies[b].velocity += gravity * h;
                     }
+                }
+                if led {
+                    crate::impulse_ledger::velocities("pre_solve", bodies, V::zeros());
                 }
                 for (c, g0) in contacts.iter_mut().zip(&gaps) {
                     let [a, b] = c.pair;
@@ -3082,6 +3194,7 @@ fn advance_scene(
                     if crate::impulse_ledger::active() {
                         // Every substep solves a clone of rolling_base: same rows, same order.
                         let couples = crate::rolling::ledger_couples(&rolling);
+                        sub_rolling.push(couples.clone());
                         if rolling_ledger.is_empty() {
                             rolling_ledger = couples;
                         } else {
@@ -3090,6 +3203,10 @@ fn advance_scene(
                             }
                         }
                     }
+                }
+                if led {
+                    crate::impulse_ledger::velocities("post_solve", bodies, V::zeros());
+                    sub_impulses.push(contacts.iter().map(|c| c.impulse).collect());
                 }
                 for (t, c) in total.iter_mut().zip(&contacts) {
                     *t += c.impulse;
@@ -3111,6 +3228,9 @@ fn advance_scene(
                     turn[b] += bodies[b].spin * h;
                     rot[b] = UnitQuaternion::from_scaled_axis(bodies[b].spin * h) * rot[b];
                 }
+            }
+            if led {
+                crate::impulse_ledger::substep_begin(None, k);
             }
             if let Some(db) = gap_body {
                 for (ci, (c, g0)) in contacts.iter().zip(&gaps).enumerate() {
@@ -3162,16 +3282,26 @@ fn advance_scene(
         // Rolling resistance acts on spin only (rolling.rs sweep_with): a pure couple,
         // +impulse on pair[1], -impulse on pair[0]. Without these rows the ledger
         // missed a dissipative angular impulse (s1334 3024ptc1: -143 nJ of KE).
-        for &([a, b], normal, couple) in rolling_ledger.iter().filter(|r| r.2 != V::zeros()) {
-            let point = poses[b] * geometry.center(b);
-            let arms = [point - poses[a] * geometry.center(a), V::zeros()];
-            crate::impulse_ledger::pair("pile_rolling_resistance", "solver_final",
-                crate::impulse_ledger::Endpoint::body(a, None, shape_at(a).as_compound().is_some()),
-                crate::impulse_ledger::Endpoint::body(b, None, shape_at(b).as_compound().is_some()),
-                point.coords, arms, normal, 0., false, V::zeros(), couple);
+        // Substepped solves write one row per substep (tagged), else the tick total.
+        let per: Vec<(Option<usize>, &[([usize; 2], V, V)])> = if sub_rolling.is_empty() {
+            vec![(None, &rolling_ledger[..])]
+        } else {
+            sub_rolling.iter().enumerate().map(|(s, r)| (Some(s), &r[..])).collect()
+        };
+        for (s, couples) in per {
+            crate::impulse_ledger::row_substep(s);
+            for &([a, b], normal, couple) in couples.iter().filter(|r| r.2 != V::zeros()) {
+                let point = poses[b] * geometry.center(b);
+                let arms = [point - poses[a] * geometry.center(a), V::zeros()];
+                crate::impulse_ledger::pair("pile_rolling_resistance", "solver_final",
+                    crate::impulse_ledger::Endpoint::body(a, None, shape_at(a).as_compound().is_some()),
+                    crate::impulse_ledger::Endpoint::body(b, None, shape_at(b).as_compound().is_some()),
+                    point.coords, arms, normal, 0., false, V::zeros(), couple);
+            }
         }
+        crate::impulse_ledger::row_substep(None);
     }
-    for (c, (key, mi, pi)) in contacts.iter().zip(slots) {
+    for (ci, (c, (key, mi, pi))) in contacts.iter().zip(slots).enumerate() {
         if crate::impulse_ledger::active() {
             let pair = &cache[&key];
             let manifold = &pair.manifolds[mi];
@@ -3181,11 +3311,21 @@ fn advance_scene(
             // contact slop -> bias gap/h, no warm start). Hard-coded false made every loaded speculative
             // row read as a touching row carrying load at a 45-207 um gap (push_pile ramp t23099-23136).
             let dist = f64::from(manifold.points[pi].dist);
-            crate::impulse_ledger::pair(
-                if pair.static_face_rows { "pile_f64_static_face_solver" } else { "pile_native_solver" },
-                "solver_final", crate::impulse_ledger::Endpoint::body(c.pair[0], Some(manifold.subshape1), shape_at(c.pair[0]).as_compound().is_some()),
-                crate::impulse_ledger::Endpoint::body(c.pair[1], Some(manifold.subshape2), shape_at(c.pair[1]).as_compound().is_some()),
-                point.coords, c.arms, c.normal, dist, dist > 0.005, c.impulse, V::zeros());
+            // Substepped: one row per substep with that substep's impulse (sums to c.impulse).
+            let parts: Vec<(Option<usize>, V)> = if sub_impulses.is_empty() {
+                vec![(None, c.impulse)]
+            } else {
+                sub_impulses.iter().enumerate().filter_map(|(s, imp)| imp.get(ci).map(|j| (Some(s), *j))).collect()
+            };
+            for (s, j) in parts {
+                crate::impulse_ledger::row_substep(s);
+                crate::impulse_ledger::pair(
+                    if pair.static_face_rows { "pile_f64_static_face_solver" } else { "pile_native_solver" },
+                    "solver_final", crate::impulse_ledger::Endpoint::body(c.pair[0], Some(manifold.subshape1), shape_at(c.pair[0]).as_compound().is_some()),
+                    crate::impulse_ledger::Endpoint::body(c.pair[1], Some(manifold.subshape2), shape_at(c.pair[1]).as_compound().is_some()),
+                    point.coords, c.arms, c.normal, dist, dist > 0.005, j, V::zeros());
+            }
+            crate::impulse_ledger::row_substep(None);
         }
         cache.get_mut(&key).unwrap().manifolds[mi].points[pi].data = c.impulse;
     }

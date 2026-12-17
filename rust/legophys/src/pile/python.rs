@@ -674,6 +674,9 @@ impl World {
             if let Some(rows) = object.get_mut("integration_steps").and_then(|v| v.as_array_mut()) {
                 rows.retain(|row| row["body_id"].as_u64() == Some(id as u64));
             }
+            if let Some(rows) = object.get_mut("body_velocities").and_then(|v| v.as_array_mut()) {
+                rows.retain(|row| row["body_id"].as_u64() == Some(id as u64));
+            }
         }
         let value = serde_json::json!({"enabled": self.impulse_observer.enabled,
             "instance_id": self.impulse_observer.instance_id, "epoch": self.impulse_observer.epoch,
