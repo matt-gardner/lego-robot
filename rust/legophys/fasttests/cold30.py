@@ -12,6 +12,16 @@ SECONDS, EVERY = 30.0, 15
 NET, PATH, ROT = 1.0, 0.5, 0.05
 
 
+def lp_config():
+    """legophys.CONFIG (B's profile preset, stick616e+) for the result record; None on older wheels."""
+    import legophys
+    c = getattr(legophys, "CONFIG", None)
+    try:
+        return json.loads(json.dumps(c, default=str))
+    except Exception:
+        return repr(c)
+
+
 def metrics(P, dt_s, skip_s=0.0):
     """P: [frames, bodies, 7] xyz+wxyz. skip_s: judge only after this time (oracle opening transient)."""
     P = P[int(round(skip_s / dt_s)):]
@@ -57,7 +67,7 @@ def run_legophys(out, tag):
                 P = [np.asarray(w.poses())[:, :7]]
                 for _ in range(int(SECONDS / DT) // EVERY):
                     w.step(EVERY); P.append(np.asarray(w.poses())[:, :7])
-                r = metrics(np.array(P), EVERY * DT); r.update(state=os.path.basename(s), engine=tag, native=nat)
+                r = metrics(np.array(P), EVERY * DT); r.update(state=os.path.basename(s), engine=tag, native=nat, config=lp_config())
                 r["net_name"] = st["bodies"][r["net_body"] - 1]["name"]; r["path_name"] = st["bodies"][r["path_body"] - 1]["name"]
                 r["rot_name"] = st["bodies"][r["rot_body"] - 1]["name"]
             f.write(json.dumps(r) + "\n"); f.flush(); print(json.dumps(r), flush=True)
@@ -109,7 +119,7 @@ def run_restore(out, tag):
             P = [np.asarray(w.poses())[:nb, :7]]
             for _ in range(int(SECONDS / DT) // EVERY):
                 w.step(EVERY); P.append(np.asarray(w.poses())[:nb, :7])
-            r = metrics(np.array(P), EVERY * DT); r.update(state=os.path.basename(s), engine=tag, native=nat, arm="warm_restore",
+            r = metrics(np.array(P), EVERY * DT); r.update(state=os.path.basename(s), engine=tag, native=nat, config=lp_config(), arm="warm_restore",
                                                          native_match=st["native_sha256"][:8] == nat)
             for k in ("net", "path", "rot"):
                 r[f"{k}_name"] = st["bodies"][r[f"{k}_body"] - 1]["name"]
@@ -177,7 +187,7 @@ def run_prod(pile_dir, tag, out_jsonl, seeds):
                     m = metrics(sub, EVERY * dt)
                     r["focus"] = {"part": focus, "n": len(idx), "net_mm": m["max_net_mm"],
                                   "window_path_mm": m["max_window_path_mm"], "window_rot_rad": m["max_window_rot_rad"]}
-            r.update(pile=pile_dir, engine=tag, native=nat, builder="prod_post_accept_e86b845", jitter_seed=sd, sigma_m=1e-6 if sd else 0)
+            r.update(pile=pile_dir, engine=tag, native=nat, config=lp_config(), builder="prod_post_accept_e86b845", jitter_seed=sd, sigma_m=1e-6 if sd else 0)
             for k in ("net", "path", "rot"):
                 r[f"{k}_name"] = names[r[f"{k}_body"] - 1]
             f.write(json.dumps(r) + "\n"); f.flush(); print(json.dumps(r), flush=True)
