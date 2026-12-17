@@ -3662,4 +3662,75 @@ def _():
     return result(ok, deep, lim, "mm peak rim overlap (and on table, at rest)", **det)
 
 
+# ---- Standing projection-work gate (coordinator: no positive F4 projection work at rest) ----------------------
+# Per-body W_proj = sum over the ledger's pose_corrections of m g dz (the PE the position projection injects),
+# accumulated per 0.5 s window. A resting pile must not be lifted by projection: every body's net W_proj per
+# window must stay within floating-point noise. KNOWN-OPEN (report_only) until B's split-impulse F4 lands:
+# rc-0615 projects persistent press-fit / skin overlap every tick (s1161 stud press fit, s1334 rocking, s1433 lift).
+WPROJ_LIMIT_J = 1e-12   # 1 pJ per body per 0.5 s (fp noise for mm-scale parts: m g dz with dz ~1e-12 m is ~1e-14 J)
+
+
+def _wproj_gate(w, masses, seconds, window=0.5):
+    w.configure_impulse_ledger(True)
+    nwin = max(1, round(seconds / window)); per = round(window / w.dt)
+    worst = (0.0, None, None); total = {}
+    for k in range(nwin):
+        acc = {}
+        for _ in range(per):
+            w.clear_impulse_ledger(); w.step(1)
+            for pc in w.impulse_ledger(None)["last_native_interval"]["pose_corrections"]:
+                b = pc["endpoint"].get("body_id")
+                if b is None or b < 1 or b > len(masses):
+                    continue
+                acc[b] = acc.get(b, 0.0) + masses[b - 1] * G * float(pc["com_translation_world_m"][2])
+        for b, wj in acc.items():
+            total[b] = total.get(b, 0.0) + wj
+            if wj > worst[0]:
+                worst = (wj, b, k)
+    w.configure_impulse_ledger(False)
+    top = sorted(total.items(), key=lambda kv: -kv[1])[:3]
+    return result(worst[0] <= WPROJ_LIMIT_J, worst[0], WPROJ_LIMIT_J, "J max per-body projection work per 0.5 s",
+                  worst_body_engine_id=worst[1], worst_window=worst[2],
+                  top_total_J=[[int(b), float(v)] for b, v in top], seconds=seconds)
+
+
+def _pile_json_world(att, warm=True):
+    pj = json.load(open(f"{att}/pile.json")); pieces = os.path.join(os.path.dirname(att), "pieces")
+    mans = [json.load(open(f"{pieces}/{p['part_id']}.json")) for p in pj["plan"]]
+    sc = Scene()
+    for m, ps in zip(mans, pj["final_poses_xyzwxyz"]):
+        sc.add(m, ps[:3], ps[3:])
+    w = sc.build()
+    for g in pj.get("static_geometry", []):
+        w.add_static_box(g["pos"], g["half_size"], g["quat"], None)
+    for c_, h_ in ((pj.get("scene") or {}).get("rim") or {}).get("boxes", []):
+        w.add_static_box([float(v) for v in c_], [float(v) for v in h_], [1., 0., 0., 0.])
+    if warm and "final_velocities" in pj:
+        w.set_velocities([list(v) for v in pj["final_velocities"]])
+    return w, [m["inertial"]["mass_kg"] for m in mans]
+
+
+@scene("wproj_rest88", ["projection", "energy", "pile", "slow", "report_only"])
+def _():
+    """KNOWN-OPEN standing gate: per-body F4 projection work W_proj <= 1 pJ per 0.5 s on the s203 tick-14000
+    pile (88 bodies, rest88) rebuilt cold, 2 s after 50 warm-up ticks."""
+    st = load_state(f"{HERE}/states/s203_tick14000.json")
+    sc = Scene(); mans = []
+    for b in st["bodies"]:
+        p = b["pose_xyz_wxyz"]; m = json.load(open(b["manifest_path"])); mans.append(m)
+        sc.add(m, p[:3], p[3:])
+    w = sc.build(); w.step(50)
+    return _wproj_gate(w, [m["inertial"]["mass_kg"] for m in mans], 2.0)
+
+
+@scene("wproj_s1161_pressfit_creep", ["projection", "energy", "pile", "slow", "report_only"])
+def _():
+    """KNOWN-OPEN standing gate: s1161 (v13 batch_1150-1189 seed 1161 attempt 1) cold rebuild from pile.json final
+    poses/velocities. rc-0615: the persistent -57 um stud press fit 68297 leaf 57 / 26603p04 tube leaf 9 is projected
+    every tick and ratchets the cluster (static under LEGOPHYS_DIAG_NO_PROJ). 2 s from t = 2 s."""
+    w, masses = _pile_json_world(f"{_V13}/batch_1150-1189/seed_01161/failed_attempt_s1161_0001")
+    w.step(1000)
+    return _wproj_gate(w, masses, 2.0)
+
+
 _apply_coulomb_limits()
