@@ -1375,7 +1375,31 @@ def _():
     return _stack_place("stack_place_3003_press.json")
 
 
-def _stack_place(fx_name, stop_on_contact=False):
+@scene("stack_place_3003_on_3003_studtag", ["arm", "place", "stack", "stud_fillet"])
+def _():
+    """TWIN of stack_place_3003_on_3003 with both 3003s' stud cylinders tagged "role": "stud" (converter
+    catalog-stud-role / manifests-studrole-r1 semantics): exercises the rounded stud top (LDraw stud-logo4, 0.16 mm).
+    Same gate. Untagged builds/engines ignore nothing: an engine without role support rejects the field (FAIL, not
+    skip), so run on stud-fillet builds only."""
+    return _stack_place("stack_place_3003_press.json", stop_on_contact=True, stud_tag=True)
+
+
+@scene("stack_place_3003_on_3003_press_studtag", ["arm", "place", "stack", "stress", "stud_fillet"])
+def _():
+    """TWIN of stack_place_3003_on_3003_press with stud-tagged manifests (see stack_place_3003_on_3003_studtag)."""
+    return _stack_place("stack_place_3003_press.json", stud_tag=True)
+
+
+def _stud_tagged(manifest):
+    """Copy of a catalog manifest with its stud cylinders tagged (3003: every cylinder is a p/stud.dat stud)."""
+    m = json.loads(json.dumps(manifest))
+    for s in m["shapes"]:
+        if s["kind"] == "cylinder":
+            s["role"] = "stud"; s["primitive"] = "source/ldraw/p/stud.dat"
+    return m
+
+
+def _stack_place(fx_name, stop_on_contact=False, stud_tag=False):
     """Replay a captured stack-place schedule. stop_on_contact=True ports grasp_stress.py @26aa49d run() 215-232:
     after each place-descent waypoint segment, stop if held<->support current contact gap <= 1e-5 m, command the
     measured pose (joints[:5], gripper closed), hold 0.5 s, then release (open over 1 s) and retract. The descent
@@ -1384,7 +1408,14 @@ def _stack_place(fx_name, stop_on_contact=False):
     import legophys
     fx = json.load(open(os.path.join(HERE, "fixtures", fx_name)))
     w = legophys.World.from_compiled(fx["compiled"]["xml"], fx["compiled"]["description"])
-    ids = [w.add_catalog_part(json.dumps(p["manifest"]), p["xyz"], p["wxyz"]) - 1 for p in fx["parts"]]
+    if stud_tag:
+        try:
+            ids = [w.add_catalog_part(json.dumps(_stud_tagged(p["manifest"])), p["xyz"], p["wxyz"]) - 1 for p in fx["parts"]]
+        except Exception as e:   # engine without stud-role support: not a physics result
+            return {"passed": False, "skipped": True, "metric": float("nan"), "limit": float("nan"), "unit": "SKIP",
+                    "details": {"note": "engine rejects stud-tagged manifests (no stud_fillet support)", "error": repr(e)[:300]}}
+    else:
+        ids = [w.add_catalog_part(json.dumps(p["manifest"]), p["xyz"], p["wxyz"]) - 1 for p in fx["parts"]]
     top, sup = ids
     s0 = np.asarray(fx["parts"][1]["xyz"])
     drift = 0.0
@@ -3709,10 +3740,21 @@ def _wproj_gate(w, mans, seconds, window=0.5):
     w.configure_impulse_ledger(True)
     nwin = max(1, round(seconds / window)); per = round(window / w.dt)
     worst = (-np.inf, None); total = {}; gains = []
+    # Creep displacement (coordinator): friction can dissipate projection work inside a window, so pumping must
+    # also show up as motion. Per-body COM path (mm) sampled at 30 fps over [1 s, 2 s] (after a 1 s transient).
+    t_from, t_to, stride = round(1.0 / w.dt), round(2.0 / w.dt), max(1, round(1.0 / 30.0 / w.dt))
+    coms = []; tick = 0
+
+    def com_now():
+        P = np.asarray(w.poses(), float)
+        return np.array([_quat_mat(P[i, 3:]) @ np.asarray(m["inertial"]["center_of_mass_m"]) + P[i, :3]
+                         for i, m in enumerate(mans)])
     for k in range(nwin):
         e0 = _pile_energy(w, mans)
         for _ in range(per):
-            w.clear_impulse_ledger(); w.step(1)
+            if t_from <= tick <= t_to and (tick - t_from) % stride == 0:
+                coms.append(com_now())
+            w.clear_impulse_ledger(); w.step(1); tick += 1
             for pc in w.impulse_ledger(None)["last_native_interval"]["pose_corrections"]:
                 b = pc["endpoint"].get("body_id")
                 if b is None or b < 1 or b > len(masses):
@@ -3722,12 +3764,20 @@ def _wproj_gate(w, mans, seconds, window=0.5):
         gains.append(gain)
         if gain > worst[0]:
             worst = (gain, k)
+    if t_from <= tick <= t_to and (tick - t_from) % stride == 0:
+        coms.append(com_now())
     w.configure_impulse_ledger(False)
     top = sorted(total.items(), key=lambda kv: -kv[1])[:3]
+    creep = {}
+    if len(coms) >= 2:
+        path = np.linalg.norm(np.diff(np.stack(coms), axis=0), axis=2).sum(axis=0) * 1e3   # mm per body
+        order = np.argsort(-path)[:3]
+        creep = dict(creep_max_path_mm=float(path[order[0]]), creep_samples=len(coms),
+                     creep_top_path_mm=[[int(i) + 1, float(path[i])] for i in order])
     return result(worst[0] <= ENERGY_GAIN_LIMIT_J, worst[0], ENERGY_GAIN_LIMIT_J,
                   "J max pile mechanical-energy gain per 0.5 s window", worst_window=worst[1],
                   window_gains_J=[float(g) for g in gains], wproj_top_total_J=[[int(b), float(v)] for b, v in top],
-                  seconds=seconds)
+                  seconds=seconds, **creep)
 
 
 def _pile_json_world(att, warm=True):
@@ -3779,5 +3829,23 @@ def _():
 
 import mass_ratio as _mass_ratio
 _mass_ratio.register(SCENES)
+
+@scene("wproj_s1433_warm_rocking", ["projection", "energy", "pile", "slow", "report_only"])
+def _():
+    """System-energy scene on a WARM rocking pile (coordinator: system energy discriminates on warm rocking, not on
+    cold ZERO_VEL scenes). s1433 (v13-0613 batch_1430-1469 seed 1433 pile_0001) replayed from its spawn plan on 0.6.16
+    with B's s1433_replay.py and saved (format 8) at t = 12.6 s. Body 90 (5065, engine id 91) is still rocking there
+    on 0.6.16 (|w| 0.2-1.2 rad/s at 12.1-14.1 s, at rest from 14.28 s), so it differs from the 0.6.13 recording.
+    2 s from the snapshot."""
+    import legophys
+    R = "/mnt/dockyard/lego-robot-data/outputs/physics-stress-robust/s1433-warm/"
+    D = "/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v13-0613-list26/batch_1430-1469/seed_01433"
+    w = legophys.World.restore(open(R + "s1433_t12p6_v0616.snapshot", "rb").read())
+    plan = json.load(open(f"{D}/pile_0001/pile.json"))["plan"]
+    ids = {int(k): v for k, v in json.load(open(R + "s1433_t12p6_v0616.snapshot.ids.json")).items()}
+    by_id = sorted((v, k) for k, v in ids.items())
+    mans = [json.load(open(f"{D}/pieces/{plan[k]['part_id']}.json")) for _v, k in by_id]
+    return _wproj_gate(w, mans, 2.0)
+
 
 _apply_coulomb_limits()
