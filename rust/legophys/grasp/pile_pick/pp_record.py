@@ -405,7 +405,7 @@ def main(out):
     rep["query_wall_s"] = qtime[0]
     rep["legophys_config"] = getattr(legophys, "CONFIG", None)
     rep["env"] = {k: os.environ.get(k) for k in ("LEGOPHYS_PROFILE", "LEGOPHYS_NO_ARM_COUPLED_STABILIZATION", "JAW_BAND_RULE", "ARM_DT",
-                                                 "OPEN_FRAC", "JAW_PARALLEL", "REORIENT", "OFFX", "OFFY")}
+                                                 "OPEN_FRAC", "JAW_PARALLEL", "REORIENT", "OFFX", "OFFY", "PILE_YAW_DEG")}
     _rf = os.environ.get("ROBOT_FILE", "")
     rep["robot_file"] = _rf
     rep["robot_sha256"] = __import__("hashlib").sha256(open(_rf, "rb").read()).hexdigest() if _rf else None

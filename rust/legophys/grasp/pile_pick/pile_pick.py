@@ -16,6 +16,27 @@ ROBOT = Path(os.environ["ROBOT_FILE"]) if os.environ.get("ROBOT_FILE") else HERE
 PILE = Path(os.environ.get("PILE", "/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v13-0613-list26/"
                                   "batch_1430-1469/seed_01434/pile_0001"))
 OFFSET = np.array([float(os.environ.get("OFFX", 0.22)), float(os.environ.get("OFFY", 0.0)), 0.0])
+# Rigid pile placement: rotate the whole pile + rim about the vertical axis through the pile-frame origin by YAW[0]
+# (rad; env PILE_YAW_DEG), then translate by OFFSET. Gravity is vertical, so this is the same physical scene.
+YAW = [math.radians(float(os.environ.get("PILE_YAW_DEG", "0")))]
+
+
+def place(xyz, wxyz=None):
+    """Pile-frame pose -> world pose under the rigid placement (YAW, OFFSET)."""
+    c, s_ = math.cos(YAW[0]), math.sin(YAW[0])
+    x = np.asarray(xyz, float)
+    xw = np.array([c * x[0] - s_ * x[1], s_ * x[0] + c * x[1], x[2]]) + OFFSET
+    if wxyz is None:
+        return xw
+    qz = np.array([math.cos(YAW[0] / 2), 0.0, 0.0, math.sin(YAW[0] / 2)])
+    w1, x1, y1, z1 = qz; w2, x2, y2, z2 = wxyz
+    q = np.array([w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2, w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
+                  w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2, w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2])
+    return xw, q / np.linalg.norm(q)
+
+
+def yaw_quat():
+    return [math.cos(YAW[0] / 2), 0.0, 0.0, math.sin(YAW[0] / 2)]
 TABLE_Z = -0.003
 # Gravity feed-forward for the measured-servo robot (A, jaw-land @2102a9b: kp 16, arm sags ~36 mrad):
 # command q* + G(q*)/kp on the five arm joints (World.arm_gravity_torque), gripper as is. On by default when the
@@ -52,7 +73,7 @@ def build():
     if os.environ.get("ARM_DT"):
         desc["dt"] = float(os.environ["ARM_DT"])
     for c, h in rim:
-        desc["fixed"].append({"kind": "box", "pose": {"quat": [1.0, 0.0, 0.0, 0.0], "xyz": (np.asarray(c) + OFFSET).tolist()},
+        desc["fixed"].append({"kind": "box", "pose": {"quat": yaw_quat(), "xyz": place(c).tolist()},
                               "size": list(map(float, h)), "vertices": []})
     w = legophys.World.from_compiled(doc["mjcf_source"], json.dumps(desc, allow_nan=False))
     robot = robot_file.Robot(doc, hashlib.sha256(blob).hexdigest())
@@ -63,10 +84,11 @@ def build():
         if hashlib.sha256(b).hexdigest() != row["manifest_sha256"]:
             raise RuntimeError(f"manifest sha mismatch {row['part_id']}")
         t = b.decode()
-        ids.append(w.add_catalog_part(t, (np.asarray(pose[:3]) + OFFSET).tolist(), list(map(float, pose[3:]))) - 1)
+        xw, qw = place(pose[:3], pose[3:])
+        ids.append(w.add_catalog_part(t, xw.tolist(), list(map(float, qw))) - 1)
         texts.append(t)
     assert ids == list(range(len(ids))), ids[:5]
-    return w, robot, pile, texts, [[(np.asarray(c) + OFFSET).tolist(), h] for c, h in rim]
+    return w, robot, pile, texts, [[place(c).tolist(), h, yaw_quat()] for c, h in rim]
 
 
 def local_bounds(texts):

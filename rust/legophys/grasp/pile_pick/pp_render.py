@@ -43,8 +43,9 @@ def main(npz, raw, size, cam_cfg):
                 pts += [pos + Rk @ v for v in V]
         pts = np.asarray(pts); lo[i], hi[i] = pts.min(0), pts.max(0)
         bodies.append(f'<body name="brick{i}" mocap="true">{"".join(geoms)}</body>')
-    for k, (c, h) in enumerate(rim):
-        bodies.append(f'<geom name="rim{k}" type="box" size="{q(h)}" pos="{q(c)}" rgba="0.55 0.5 0.45 1" contype="0" conaffinity="0"/>')
+    for k, rb in enumerate(rim):
+        c, h = rb[0], rb[1]; rq = rb[2] if len(rb) > 2 else [1, 0, 0, 0]
+        bodies.append(f'<geom name="rim{k}" type="box" size="{q(h)}" pos="{q(c)}" quat="{q(rq)}" rgba="0.55 0.5 0.45 1" contype="0" conaffinity="0"/>')
     fx = json.load(open(FX))
     xml = fx["compiled"]["xml"]
     k = xml.rfind("</worldbody>")

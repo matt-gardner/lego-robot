@@ -35,6 +35,11 @@ SWEPT_MARGIN = 0.001
 # decides whether the fingers fit. JAW_BAND_RULE=swept drops the proxy (dense piles: neighbours sit within 12 mm of
 # nearly every top part's sides, so the proxy rejected grasps the real fingers clear).
 JAW_BAND_ON = os.environ.get("JAW_BAND_RULE", "proxy") != "swept"
+PAD_STOP_GAP = float(os.environ.get("PAD_STOP_GAP_MM", "1.5")) * 1e-3   # tilted grasps: pad bottom stays this far above the part's bottom
+PATCH_MIN = float(os.environ.get("PATCH_MIN_MM", "2.0")) * 1e-3
+TILT_DEPTHS = [float(x) * 1e-3 for x in os.environ.get("TILT_DEPTHS_MM", "6,5,4,3,2.5").split(",")]
+TILT_CLEARS = [float(x) * 1e-3 for x in os.environ.get("TILT_CLEARS_MM", "3.5,2.5").split(",")]
+PLANE_TOL_DEG = float(os.environ.get("PLANE_TOL_DEG", "8"))   # max angle between the part's up axis and the reachable approach
 CLOSE = -0.17453
 RULES = ("reach", "flat", "covered", "width", "jaw_band", "ik", "swept")
 
@@ -51,6 +56,7 @@ TOP_MARGIN = 0.003        # grip centre >= 3 mm below the full-width band's top 
 # Fixed-jaw pad inner face clearance outside the part along the closing axis at the descent end. 1 mm (old) is below
 # the measured-servo arm's +-2 mm static-friction xy error: the pad landed on the part's top edge (sparse survey).
 JAW_CLEAR = float(os.environ.get("JAW_CLEAR_MM", "3.5")) * 1e-3
+WHY = []   # plan_tilted per-candidate rejection reasons (debug)
 JAW_TABLE = None   # jaw_geom.jaw_table rows; set by the caller when JAW_PARALLEL=1 (grasp_contact then uses it)
 JAW_PARALLEL_DEG = float(os.environ.get("JAW_PARALLEL_DEG", "4"))
 
@@ -142,15 +148,24 @@ class ArmVolumes:
                     data = (float(g["size"][0]), float(g["size"][1]) if k == "capsule" else 0.0)
                 else:
                     continue
-                self.geoms.append((li, k, pos, R, data))
+                if k == "box":
+                    rad = float(np.linalg.norm(data))
+                elif k == "mesh":
+                    rad = float(np.linalg.norm(np.asarray(g["vertices"], float).reshape(-1, 3), axis=1).max())
+                else:
+                    rad = data[0] + data[1]
+                self.geoms.append((li, k, pos, R, data, rad + SWEPT_MARGIN + 1e-4))
 
     def hits(self, links, pts):
         """links: 6 link frames (x,y,z,w,x,y,z) from arm_fk; pts (N,3) world -> boolean mask of contained points."""
         hit = np.zeros(len(pts), bool); who = np.full(len(pts), -1)
-        for li, k, pos, R, data in self.geoms:
+        for li, k, pos, R, data, rad in self.geoms:
             Lp, LR = np.asarray(links[li][:3]), quat_rot(np.asarray(links[li][3:]))
             c, Rw = Lp + LR @ pos, LR @ R
-            loc = (pts - c) @ Rw
+            sel = np.nonzero(np.abs(pts - c).max(1) <= rad)[0]   # bounding-sphere prefilter (exact test below)
+            if not len(sel):
+                continue
+            loc = (pts[sel] - c) @ Rw
             if k == "box":
                 m = (np.abs(loc) <= data + SWEPT_MARGIN).all(1)
             elif k == "mesh":
@@ -159,15 +174,17 @@ class ArmVolumes:
                 r, hl = data
                 z = np.clip(loc[:, 2], -hl, hl)
                 m = np.linalg.norm(loc - np.c_[np.zeros(len(loc)), np.zeros(len(loc)), z], axis=1) <= r + SWEPT_MARGIN
-            who[m & ~hit] = li; hit |= m
+            mm = np.zeros(len(pts), bool); mm[sel] = m
+            who[mm & ~hit] = li; hit |= mm
         return hit, who
 
 
 def swept_clear(w, vols, q_path, pts):
-    for q in q_path:
+    for swept_clear.k, q in enumerate(q_path):
         links = w.arm_fk(list(map(float, q)))
         hit, who = vols.hits(links, pts)
         if hit.any():
+            swept_clear.hit_idx = np.nonzero(hit)[0]
             return False, int(np.bincount(who[hit]).argmax())
     return True, None
 
@@ -301,7 +318,9 @@ def plan_tilted(w, robot, robot_doc, P, texts, plan, opened, max_tilt_deg=75.0, 
         D = wd[i]; s = D @ u; t_top = float(s.max())
         face = D[s >= t_top - 0.001]; ctr = face.mean(0)
         others = np.vstack([wd[j] for j in range(len(P)) if j != i])
-        near = others[np.linalg.norm(others[:, :2] - c0[:2], axis=1) < 0.15]
+        owner = np.concatenate([np.full(len(wd[j]), j) for j in range(len(P)) if j != i])
+        _nm = np.linalg.norm(others[:, :2] - c0[:2], axis=1) < 0.15
+        near = others[_nm]; near_owner = owner[_nm]
         hi_o = near[(near - ctr) @ u > -JAW_DEPTH]
         stage = "width"; found = None
         for k_ax in [a for a in range(3) if a != k_up]:
@@ -316,35 +335,64 @@ def plan_tilted(w, robot, robot_doc, P, texts, plan, opened, max_tilt_deg=75.0, 
                     continue
                 stage = max(stage, "ik", key=list(counts).index)
                 h = math.atan2(gx[1], gx[0])
-                contact = ctr - gx * (half + 0.001 - 0.00735) + u * 0.0024
-                qv, ep, er, ok = robot.ik(w, "grasp", list(map(float, contact + [0, 0, 0.05])), h, seed=list(map(float, np.r_[q0[:5], opened])))
+                # Pad depth along -u from the top face: 6 mm (pads span top-6 .. top+4.5 mm, the old rule), but never more
+                # than the part's own thickness along u minus PAD_STOP_GAP, so on thin parts the fingertips stop above the
+                # part below instead of sweeping into it (real grippers pinch the upper portion). Patch >= PATCH_MIN.
+                thick = float(s.max() - s.min())
+                if min(0.006, thick - PAD_STOP_GAP) < PATCH_MIN:
+                    WHY.append((i, k_ax, sgn, "patch", round(thick * 1e3, 2))); continue
+                c_ref = ctr - gx * (half + JAW_CLEAR - 0.00735)
+                for dz_v in (0.05, 0.03, 0.08, 0.015, 0.0):   # vertical reference pose only fixes Rv(heading); any reachable height
+                    qv, ep, er, ok = robot.ik(w, "grasp", list(map(float, c_ref + [0, 0, dz_v])), h, seed=list(map(float, np.r_[q0[:5], opened])))
+                    if ok:
+                        break
                 if not ok:
-                    continue
+                    WHY.append((i, k_ax, sgn, "ik_vertical_ref")); continue
                 Rv = quat_rot(np.asarray(robot.site_pose(w, "grasp", qv)[3:]))
-                rot = (_rot_between(np.array([0., 0., 1.]), u) @ Rv).tolist()
+                # 5-DOF: the approach can only tilt in the arm plane at this position. Use the projection of u onto
+                # that plane (deviation recorded, <= PLANE_TOL_DEG); exact alignment is not needed physically.
+                qd = list(map(float, qv)); qd[3] += 1e-3
+                tz = quat_rot(np.asarray(robot.site_pose(w, "grasp", qd)[3:]))[:, 2] - Rv[:, 2]
+                tz = np.r_[tz[:2], 0.0]; tz /= np.linalg.norm(tz); nperp = np.cross([0., 0., 1.], tz)
+                a_app = u - (u @ nperp) * nperp; a_app /= np.linalg.norm(a_app)
+                dev = math.degrees(math.acos(min(1.0, float(a_app @ u))))
+                if dev > PLANE_TOL_DEG:
+                    WHY.append((i, k_ax, sgn, "arm_plane", round(dev, 1))); continue
+                rot = (_rot_between(np.array([0., 0., 1.]), a_app) @ Rv).tolist()
                 def ik(pos, seed):
                     q, ep, er, ok = robot.ik(w, "grasp", list(map(float, pos)), h, seed=list(map(float, seed)), desired_rot=rot)
                     return np.asarray(q[:5]) if ok else None
-                at = ik(contact, np.r_[qv[:5], opened])
-                if at is None:
-                    continue
-                above, dz = None, 0.0
-                for dz_ in np.arange(0.05, 0.0149, -0.0025):
-                    above = ik(contact + u * dz_, np.r_[at, opened])
-                    if above is not None:
-                        dz = float(dz_); break
-                if above is None:
-                    continue
-                stage = max(stage, "swept", key=list(counts).index)
-                path = (_segment(np.r_[q0[:5], opened], np.r_[above, opened], n_path) + _segment(np.r_[above, opened], np.r_[at, opened], n_path)
-                        + _segment(np.r_[at, opened], np.r_[at, CLOSE], n_path // 2))
-                okp, _ = swept_clear(w, vols, path, near)
-                if not okp:
-                    continue
-                found = dict(target=i, part=plan[i]["part_id"], tilt_deg=math.degrees(math.acos(min(1.0, u[2]))), width_mm=2 * half * 1e3,
-                             top_mm=float(hi[2]) * 1e3, xy=c0[:2].tolist(), heading_idx=0, approach_dz_mm=dz * 1e3,
-                             tilt_json=json.dumps({"contact": contact.tolist(), "n": u.tolist(), "rot": rot, "heading": h}))
-                break
+                # Pad-stop search: pad depth below the top face (6 mm = old rule, down to PATCH_MIN: fingertips stop
+                # above lower parts) x fixed-jaw clearance; the exact swept test of the posed arm geometry decides.
+                depths = [d_ for d_ in TILT_DEPTHS if d_ <= thick - PAD_STOP_GAP + 1e-9] or [thick - PAD_STOP_GAP]
+                for depth, clr in [(d_, c_) for d_ in depths for c_ in TILT_CLEARS]:
+                    contact = ctr - gx * (half + clr - 0.00735) + u * (PAD_BELOW_SITE - depth)
+                    at = ik(contact, np.r_[qv[:5], opened])
+                    if at is None:
+                        WHY.append((i, k_ax, sgn, "ik_at", depth * 1e3, clr * 1e3)); continue
+                    above, dz = None, 0.0
+                    for dz_ in np.arange(0.05, 0.0149, -0.0025):
+                        above = ik(contact + a_app * dz_, np.r_[at, opened])
+                        if above is not None:
+                            dz = float(dz_); break
+                    if above is None:
+                        WHY.append((i, k_ax, sgn, "ik_above", depth * 1e3, clr * 1e3)); continue
+                    stage = max(stage, "swept", key=list(counts).index)
+                    path = (_segment(np.r_[q0[:5], opened], np.r_[above, opened], n_path) + _segment(np.r_[above, opened], np.r_[at, opened], n_path)
+                            + _segment(np.r_[at, opened], np.r_[at, CLOSE], n_path // 2))
+                    okp, _lk = swept_clear(w, vols, path, near)
+                    if not okp:
+                        _hp = near[swept_clear.hit_idx]
+                        WHY.append((i, k_ax, sgn, "swept", depth * 1e3, clr * 1e3, _lk, swept_clear.k, sorted(set(near_owner[swept_clear.hit_idx].tolist())),
+                                    round(float(((_hp - ctr) @ a_app).max()) * 1e3, 1))); continue
+                    found = dict(target=i, part=plan[i]["part_id"], tilt_deg=math.degrees(math.acos(min(1.0, u[2]))), width_mm=2 * half * 1e3,
+                                 top_mm=float(hi[2]) * 1e3, xy=c0[:2].tolist(), heading_idx=0, approach_dz_mm=dz * 1e3,
+                                 pad_depth_mm=depth * 1e3, jaw_clear_mm=clr * 1e3, plane_dev_deg=dev,
+                                 tilt_json=json.dumps({"contact": contact.tolist(), "n": a_app.tolist(), "u": u.tolist(), "plane_dev_deg": dev,
+                                                       "pad_depth_mm": depth * 1e3, "jaw_clear_mm": clr * 1e3, "rot": rot, "heading": h}))
+                    break
+                if found:
+                    break
             if found:
                 break
         if found:
