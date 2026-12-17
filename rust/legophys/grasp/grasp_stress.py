@@ -23,7 +23,8 @@ from legophys import robot_file  # noqa: E402
 from so101 import grasp_slip  # noqa: E402
 
 ROBOT = REPO / "rust/legophys/robot/so101.legophys-robot.json"
-MANIFESTS = Path("/mnt/dockyard/lego-robot-data/outputs/rust-catalog-v2/pile-eligible-277/manifests")
+MANIFESTS = Path(__import__("os").environ.get(
+    "GRASP_MANIFESTS", "/mnt/dockyard/lego-robot-data/outputs/rust-catalog-v2/pile-eligible-277/manifests"))
 TABLE_Z = -0.003
 
 
