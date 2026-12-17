@@ -354,6 +354,28 @@ fn stick_first(b: &mut [Body], contacts: &mut [Contact], factors: &[(M, f64, (V,
         .collect();
     let local = |c: &Contact, bs: &[V; 3], x: V| V::new(bs[0].dot(&x), bs[1].dot(&x), bs[2].dot(&x));
     let limit = std::env::var("LEGOPHYS_STICK_SWEEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(limit);
+    let nncg = std::env::var_os("LEGOPHYS_STICK_NNCG").is_some();
+    let mut lam0: Vec<V> = contacts.iter().map(|c| c.impulse).collect();
+    let mut p = vec![V::zeros(); contacts.len()];
+    let mut rprev = 0f64;
+    let cone = |c: &Contact, bs: &[V; 3], w: V| -> V {
+        let x = V::new(bs[0].dot(&w), bs[1].dot(&w), bs[2].dot(&w));
+        let l = if c.bias > 0. {
+            V::new(x.x.max(0.), 0., 0.)
+        } else {
+            let mu = c.friction;
+            let tn = (x.y * x.y + x.z * x.z).sqrt();
+            if tn <= mu * x.x {
+                x
+            } else if mu * tn <= -x.x {
+                V::zeros()
+            } else {
+                let s = (x.x + mu * tn) / (1. + mu * mu);
+                V::new(s, mu * s * x.y / tn, mu * s * x.z / tn)
+            }
+        };
+        bs[0] * l.x + bs[1] * l.y + bs[2] * l.z
+    };
     let mut sweeps = 0;
     for _ in 0..limit {
         sweeps += 1;
@@ -396,6 +418,42 @@ fn stick_first(b: &mut [Body], contacts: &mut [Contact], factors: &[(M, f64, (V,
             c.impulse += delta;
             worst = worst.max(delta.norm_squared());
         }
+        if nncg {
+            // NNCG momentum (Silcowitz); same shape as perf's nncg_momentum.
+            let rn: f64 = contacts.iter().zip(&lam0).map(|(c, l)| (c.impulse - l).norm_squared()).sum();
+            if sweeps > 1 && rprev > 0. {
+                let beta = rn / rprev;
+                if beta > 1. {
+                    p.iter_mut().for_each(|x| *x = V::zeros());
+                } else {
+                    for (ci, c) in contacts.iter_mut().enumerate() {
+                        if rows[ci].1 == 0. {
+                            continue;
+                        }
+                        let r = c.impulse - lam0[ci];
+                        let next = cone(c, &rows[ci].0, c.impulse + p[ci] * beta);
+                        let delta = next - c.impulse;
+                        let [a, d] = c.pair;
+                        if !fixed[a] {
+                            b[a].apply(c.arms[0], -delta);
+                        }
+                        if !fixed[d] {
+                            b[d].apply(c.arms[1], delta);
+                        }
+                        c.impulse = next;
+                        p[ci] = p[ci] * beta + r;
+                    }
+                }
+            } else {
+                for (ci, c) in contacts.iter().enumerate() {
+                    p[ci] = c.impulse - lam0[ci];
+                }
+            }
+            rprev = rn;
+            for (l, c) in lam0.iter_mut().zip(contacts.iter()) {
+                *l = c.impulse;
+            }
+        }
         if worst <= 1e-18 {
             break;
         }
@@ -430,7 +488,9 @@ fn stick_first(b: &mut [Body], contacts: &mut [Contact], factors: &[(M, f64, (V,
         let v = local(c, bs, b[d].speed(c.arms[1]) - b[a].speed(c.arms[0]));
         let ln = bs[0].dot(&c.impulse);
         let penetrates = v.x + c.bias.max(0.) < -TOL;
-        let slides = ln > 0. && c.bias <= 0. && (v.y * v.y + v.z * v.z).sqrt() > TOL;
+        let slides = ln > 0. && c.bias <= 0. && ((v.y * v.y + v.z * v.z).sqrt() > TOL || v.x > TOL);
+        // complementarity: a loaded speculative row must close exactly to its allowance
+        let slides = slides || (ln > 0. && c.bias > 0. && (v.x + c.bias).abs() > TOL);
         if ln > 0. && c.bias <= 0. {
             worst_slip = worst_slip.max((v.y * v.y + v.z * v.z).sqrt()).max(-v.x);
         }
