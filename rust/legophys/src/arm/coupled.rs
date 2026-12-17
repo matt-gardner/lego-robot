@@ -134,6 +134,13 @@ fn servo_implicit() -> bool {
             && std::env::var("LEGOPHYS_SERVO_EXPLICIT").ok().as_deref() != Some("1")
     })
 }
+/// Arm velocity stabilization against a dynamic body applies the equal and
+/// opposite impulse to that body (momentum-conserving). Off:
+/// LEGOPHYS_NO_ARM_COUPLED_STABILIZATION=1 restores the arm-only projection.
+pub(crate) fn coupled_stabilization() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| !crate::env_flag!("LEGOPHYS_NO_ARM_COUPLED_STABILIZATION"))
+}
 /// Off-switch for the unified arm band law: restores the 5 um speculative cut.
 pub(crate) fn unified_part() -> u32 {
     // DIAG LEGOPHYS_DIAG_UNIFIED_PART bitmask (restore one old ingredient each):
@@ -1218,7 +1225,7 @@ impl Robot {
             self.passive_stage(stage::Event::ArmRepairEnd,Some(poses),bodies,&(pass,b,&before_q,&before_dq));
         }
     }
-    pub fn integrate(&mut self, dt: f64, bodies: &[Body], corrections: &[V], project: bool) {
+    pub fn integrate(&mut self, dt: f64, bodies: &mut [Body], corrections: &[V], project: bool) {
         // Solve the linearized end-of-step nonpenetration inequalities
         // against the pile's predicted positions, in the arm inertia metric.
         let mut shift = Q::zeros();
@@ -1238,6 +1245,19 @@ impl Robot {
                         - row.approach_speed;
                     if closing > 0. {
                         let before_dq = self.dq;
+                        if coupled_stabilization() && b != 0 {
+                            // Momentum-conserving: an equal and opposite impulse on the
+                            // held body, sized by the row's full arm+body response k
+                            // (the sweep's own normal law), instead of moving the arm
+                            // alone as if the body were immovable.
+                            if normal_block::stabilize(row, &mut bodies[b], &mut self.dq, closing).is_some() {
+                                if crate::impulse_ledger::active() {
+                                    crate::impulse_ledger::joint_from_row(row_index, "arm_coupled_velocity_stabilization",
+                                        [0.;6], (self.dq-before_dq).into());
+                                }
+                                violation = violation.max(closing * dt);
+                            }
+                        } else {
                         self.dq -= direction * (closing / effective);
                         #[cfg(all(test, feature="python"))]
                         stage::record(stage::Event::LinearVelocity,||(&before_dq,&self.dq,&self.q,row_index,closing,effective,dt));
@@ -1246,6 +1266,7 @@ impl Robot {
                                 [0.;6], (self.dq-before_dq).into());
                         }
                         violation = violation.max(closing * dt);
+                        }
                     }
                     let predicted = (bodies[b].speed(row.arm) - row.jac * self.dq) * dt
                         + if b == 0 { V::zeros() } else { corrections[b] };
