@@ -19,8 +19,11 @@ for b in st["bodies"]:
     p = b["pose_xyz_wxyz"]; sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
 w = sc.build(); apply_static_boxes(w, st)
 P0 = np.asarray(w.poses()).copy()
-w.step(1)
-rows = [r for r in w.cached_pile_contact_geometry() if r["solver_eligible"] and (r["pair"][0] in free or r["pair"][1] in free)]
+NT = int(os.environ.get("LP_TICKS", "1"))   # coordinator rule: union of rows over the first N cold ticks
+rows = []
+for _t in range(NT):
+    w.step(1)
+    rows += [r for r in w.cached_pile_contact_geometry() if r["solver_eligible"] and (r["pair"][0] in free or r["pair"][1] in free)]
 man = [json.load(open(st["bodies"][i - 1]["manifest_path"])) for i in free]
 
 

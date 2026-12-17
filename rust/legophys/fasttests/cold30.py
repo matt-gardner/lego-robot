@@ -163,6 +163,8 @@ def run_prod(pile_dir, tag, out_jsonl, seeds):
                     w.step(EVERY)
                 P.append(np.asarray(w.poses())[:n, :7])
             r = metrics(np.array(P), EVERY * dt)
+            Pa = np.array(P); netb = np.linalg.norm(Pa[-1, :, :3] - Pa[0, :, :3], axis=1) * 1e3
+            r["movers"] = [int(i) + 1 for i in np.argsort(-netb) if netb[i] > 0.1][:12]   # 1-based ids, net > 0.1 mm
             focus = os.environ.get("COLD30_PART")
             if focus:
                 idx = [i for i, n in enumerate(names) if n == focus]
