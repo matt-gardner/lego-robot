@@ -286,12 +286,13 @@ pub(crate) fn correct<D: Copy + Default>(
 /// reference face then follows the corrected normal.
 /// Off: LEGOPHYS_NO_FACE_NORMAL_POLY=1 (and LEGOPHYS_NO_FACE_NORMAL).
 pub(crate) fn correct_poly<D>(
-    first: &dyn Shape,
-    second: &dyn Shape,
+    first_shared: &rapier3d::parry::shape::SharedShape,
+    second_shared: &rapier3d::parry::shape::SharedShape,
     relative: &Isometry3<f32>,
     band: f32,
     manifolds: &mut [ContactManifold<(), D>],
 ) {
+    let (first, second): (&dyn Shape, &dyn Shape) = (first_shared.as_ref(), second_shared.as_ref());
     use std::sync::OnceLock;
     static ON: OnceLock<bool> = OnceLock::new();
     if !enabled() || !*ON.get_or_init(|| std::env::var_os("LEGOPHYS_NO_FACE_NORMAL_POLY").is_none()) {
@@ -312,7 +313,12 @@ pub(crate) fn correct_poly<D>(
         }
         let pos12 = m.subshape_pos1.unwrap_or_default().inverse() * relative * m.subshape_pos2.unwrap_or_default();
         let pos21 = pos12.inverse();
-        let (Some(s1), Some(s2)) = (face_side(l1, l2, &pos12), face_side(l2, l1, &pos21)) else { continue };
+        // Pure in (leaf1, leaf2, pos12): exact memo (geom_memo.rs).
+        let sides = match (crate::collision::leaf(first_shared, m.subshape1), crate::collision::leaf(second_shared, m.subshape2)) {
+            (Some(a), Some(b)) => crate::geom_memo::face_sides(a, b, &pos12, || (face_side(l1, l2, &pos12), face_side(l2, l1, &pos21))),
+            _ => (face_side(l1, l2, &pos12), face_side(l2, l1, &pos21)),
+        };
+        let (Some(s1), Some(s2)) = sides else { continue };
         let face_is_1 = s1.0 >= s2.0;
         let (face, other, pos, (gap, k, n)) = if face_is_1 { (l1, l2, pos12, s1) } else { (l2, l1, pos21, s2) };
         if !(gap >= -SHALLOW && gap <= band) {
@@ -587,6 +593,7 @@ mod tests {
         }
         let bad = UnitQuaternion::from_axis_angle(&Vector3::x_axis(), 9f32.to_radians()) * Vector3::z();
         m.local_n1 = bad;
+        let (table, b) = (rapier3d::parry::shape::SharedShape::new(table), rapier3d::parry::shape::SharedShape::new(b));
         correct_poly(&table, &b, &pos, 0.02, std::slice::from_mut(&mut m));
         assert!((m.local_n1 - Vector3::z()).norm() < 1e-6);
         assert!((m.local_n2 + Vector3::z()).norm() < 1e-6);

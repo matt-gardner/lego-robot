@@ -159,7 +159,7 @@ fn depth_stale(
     let Some(l1) = crate::collision::leaf(first, m.subshape1) else { return false };
     // Exact convex depth of this leaf pair (GJK/EPA) vs the cached deepest
     // witness.
-    let Ok(Some(c)) = rapier3d::parry::query::contact(&Isometry3::identity(), l1.as_ref(), &local, l2.as_ref(), 0.) else {
+    let Some(c) = crate::geom_memo::contact0(l1, l2, &local) else {
         return false;
     };
     let stale = c.dist < 0. && c.dist < deep.dist - 0.005;
@@ -385,6 +385,7 @@ impl Pair {
             // GJK direction), giving one-tick load dropouts: s416 mid-settle
             // 90498pt0/6180p03 load 97 -> 14 at ticks 141/171, s401_mid_cut
             // free-fall ratchet 3.36 mm (Rapier 3.5e-11; scoped 4.8e-10).
+            let _t = crate::narrow_profile::Span::new(crate::narrow_profile::UW_F1);
             for m in &mut self.manifolds {
                 if scoped_f1 && !f1_stale(first, second, legacy_relative, m) {
                     continue;
@@ -404,6 +405,7 @@ impl Pair {
             // exact support along the manifold normal lies deeper than the
             // manifold's deepest witness by more than the 5 um contact slop,
             // the cached manifold is stale: force regeneration exactly as F1.
+            let _t = crate::narrow_profile::Span::new(crate::narrow_profile::UW_DEPTH);
             for m in &mut self.manifolds {
                 if depth_stale(first, second, legacy_relative, m) {
                     m.local_n2 = rapier3d::na::Vector3::zeros();
@@ -440,12 +442,15 @@ impl Pair {
                 )
                 .unwrap();
         }
+        drop(_parry);
         if catalog {
+            let _t = crate::narrow_profile::Span::new(crate::narrow_profile::UW_POLY);
             // FN2: exact SAT face normal for shallow polyhedral face contacts
             // (parry's near-zero GJK normal is up to 9 deg off); points kept.
-            crate::face_normal::correct_poly(first.as_ref(), second.as_ref(), legacy_relative, prediction, &mut self.manifolds);
+            crate::face_normal::correct_poly(first, second, legacy_relative, prediction, &mut self.manifolds);
         }
         if face_clip {
+            let _t = crate::narrow_profile::Span::new(crate::narrow_profile::UW_CLIP);
             // 0.6.10: parry truncates hull support faces to 4 vertices; rebuild
             // hull-face leaf manifolds from the full face (face_clip.rs).
             crate::face_clip::refine(first.as_ref(), second.as_ref(), legacy_relative, prediction, &mut self.manifolds, &old);
@@ -2319,6 +2324,7 @@ fn advance_scene(
                 if caps_analytic {
                     let next = |i: usize| if i == 0 { poses[i] } else { crate::spin_predict::predict(&poses[i], &geometry.center(i), &bodies[i], dt) };
                     let next_rel = next(a).inv_mul(&next(b)).cast::<f32>();
+                    let _t = np_::Span::new(np_::SUP_CAP);
                     crate::cap_contact::apply(
                         shape_at(a),
                         shape_at(b),

@@ -37,8 +37,17 @@ pub(crate) const NAMES: [&str; STAGES] = [
     // publish per sweep: per-SWEEP timers, not row builds.
     "rolling_sweep",
     "rolling_publish",
+    // update_with sub-stages (perf attribution).
+    "uw_stale_checks",
+    "uw_poly_clip",
+    "sup_cap_contact",
 ];
-pub(crate) const STAGES: usize = 29;
+pub(crate) const STAGES: usize = 32;
+pub(crate) const UW_F1: usize = 29;
+pub(crate) const UW_DEPTH: usize = 29;
+pub(crate) const UW_POLY: usize = 30;
+pub(crate) const UW_CLIP: usize = 30;
+pub(crate) const SUP_CAP: usize = 31;
 pub(crate) const ROLLING_SWEEP: usize = 27;
 pub(crate) const ROLLING_PUBLISH: usize = 28;
 pub(crate) const ARM_PREP_KICK: usize = 26;

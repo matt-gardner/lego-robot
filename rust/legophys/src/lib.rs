@@ -8,6 +8,7 @@ pub mod collision;
 mod face_clip;
 mod flat_patch;
 mod face_normal;
+mod geom_memo;
 #[cfg(test)]
 mod contact_checks;
 mod narrow_profile;
