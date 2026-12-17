@@ -8,6 +8,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 d = np.load(sys.argv[1], allow_pickle=True); res = json.loads(str(d["result"]))
 os.environ["PILE"] = res["pile"]
+if res.get("robot_file"):
+    os.environ["ROBOT_FILE"] = res["robot_file"]
 for k, v in (res.get("env") or {}).items():
     if v is None:
         os.environ.pop(k, None)

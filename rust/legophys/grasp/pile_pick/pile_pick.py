@@ -79,12 +79,16 @@ def build():
     robot = robot_file.Robot(doc, hashlib.sha256(blob).hexdigest())
     pieces = PILE.parent / "pieces"
     texts, ids = [], []
-    for row, pose in zip(pile["plan"], pile["final_poses_xyzwxyz"]):
+    start = np.load(os.environ["START_POSES"]) if os.environ.get("START_POSES") else None   # world poses (sequential clearing)
+    for k, (row, pose) in enumerate(zip(pile["plan"], pile["final_poses_xyzwxyz"])):
         b = (pieces / f"{row['part_id']}.json").read_bytes()
         if hashlib.sha256(b).hexdigest() != row["manifest_sha256"]:
             raise RuntimeError(f"manifest sha mismatch {row['part_id']}")
         t = b.decode()
-        xw, qw = place(pose[:3], pose[3:])
+        if start is not None:
+            xw, qw = np.asarray(start[k][:3], float), np.asarray(start[k][3:], float)
+        else:
+            xw, qw = place(pose[:3], pose[3:])
         ids.append(w.add_catalog_part(t, xw.tolist(), list(map(float, qw))) - 1)
         texts.append(t)
     assert ids == list(range(len(ids))), ids[:5]

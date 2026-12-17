@@ -24,7 +24,20 @@ texts = [(pile.parent / "pieces" / f"{r['part_id']}.json").read_text() for r in 
 doc = json.loads(pile_pick.ROBOT.read_text())
 lim = np.asarray(w.arm_limits()); op = lim[5, 0] + 0.3 * (lim[5, 1] - lim[5, 0])
 P = dense_tilt._place_P(np.asarray(pj["final_poses_xyzwxyz"], float), yaw, off)
-cands = [r["i"] for r in rows if r["grippable"]]
+if os.environ.get("START_POSES"):
+    P = np.load(os.environ["START_POSES"])
+EXCLUDE = set(int(x) for x in os.environ.get("EXCLUDE", "").split(",") if x)   # parts already picked and placed
+if os.environ.get("START_POSES"):          # re-audit the current state (uncovered parts change as the pile is cleared)
+    from pile_pick import exposure, quat_rot
+    wp_ = world_points(P, [shape_points(t) for t in texts])
+    rows = []
+    for i in range(len(P)):
+        if i in EXCLUDE or exposure(i, wp_, margin=0.003, depth=0.0)[0]:
+            continue
+        R_ = quat_rot(P[i][3:]); k_ = int(np.argmax(np.abs(R_[2, :])))
+        ext = np.ptp(np.asarray(shape_points(texts[i])), axis=0)
+        rows.append(dict(i=i, grippable=any(ext[a] <= pick_plan.MAX_GRASP_WIDTH for a in range(3) if a != k_)))
+cands = [r["i"] for r in rows if r["grippable"] and r["i"] not in EXCLUDE]
 flat = [i for i in cands if float(np.abs(pile_pick.quat_rot(P[i][3:])[2, :]).max()) >= pick_plan.FLAT_VERTICAL]
 tilt = [i for i in cands if i not in flat]
 pick_plan.WHY.clear()
