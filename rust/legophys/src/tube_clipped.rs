@@ -238,7 +238,7 @@ pub(crate) fn contact(t:&Tube,clips:&[ClipPlane],pose:&Isometry3<f32>,other:&dyn
     // #282 (B): clipped tubes keep the seed contacts too, so a flat clipped
     // end face resting on a surface gets a face manifold (clip4 wall cell on
     // the table had ONE witness at a clip corner and pivoted/sank 3.5 mm).
-    let mut seeds:Vec<Contact>=Vec::new();
+    let mut seeds:Vec<(Contact,(f32,f32))>=Vec::new();
     let mut consider=|a:f32,b:f32,margin:f32| {
         let Some(first)=CapShape::new(t,clips,Vector3::new(a.cos(),0.,a.sin())) else {return;};
         let found=if let Some((tube,planes))=other_tube {
@@ -246,28 +246,35 @@ pub(crate) fn contact(t:&Tube,clips:&[ClipPlane],pose:&Isometry3<f32>,other:&dyn
             contact_support_map_support_map(pose,&first,&second,margin)
         }else{contact_support_map_support_map(pose,&first,other,margin)};
         if let Some(c)=found {
-            if !clips.is_empty() {seeds.push(c);}
+            seeds.push((c,(a,b)));
             if best.as_ref().is_none_or(|old|c.dist<old.dist) {best=Some(c);selected=(a,b);}
         }
     };
     let initial_margin=prediction+(t.bore as f32+other_tube.map_or(0.,|(t,_)|t.bore as f32))*(1.-(std::f32::consts::TAU/24.).cos());
     for &a in &first_angles {for &b in &second_angles {consider(a,b,initial_margin);}}
     drop(consider);
-    let mut step=std::f32::consts::TAU/12.;
-    for _ in 0..8 {
-        let origin=selected;step*=0.5;
-        for i in -1..=1 {for j in if other_tube.is_some(){-1..=1}else{0..=0} {
-            if i==0 && j==0 {continue;}
-            let a=origin.0+i as f32*step;let b=origin.1+j as f32*step;
-            let Some(first)=CapShape::new(t,clips,Vector3::new(a.cos(),0.,a.sin())) else {continue;};
-            let margin=prediction+(t.bore as f32+other_tube.map_or(0.,|(t,_)|t.bore as f32))*(1.-(step*0.5).cos());
-            let found=if let Some((tube,planes))=other_tube {
-                let Some(second)=CapShape::new(tube,planes,Vector3::new(b.cos(),0.,b.sin())) else {continue;};
-                contact_support_map_support_map(pose,&first,&second,margin)
-            }else{contact_support_map_support_map(pose,&first,other,margin)};
-            if let Some(c)=found {if best.as_ref().is_none_or(|old|c.dist<old.dist) {best=Some(c);selected=(a,b);}}
-        }}
-    }
+    // Local refinement of a seed (the deepest, and under ANNULAR_REGIONS each
+    // separate seed region).
+    let refine=|start:Contact,origin:(f32,f32)|->Contact {
+        let (mut best,mut selected)=(start,origin);
+        let mut step=std::f32::consts::TAU/12.;
+        for _ in 0..8 {
+            let origin=selected;step*=0.5;
+            for i in -1..=1 {for j in if other_tube.is_some(){-1..=1}else{0..=0} {
+                if i==0 && j==0 {continue;}
+                let a=origin.0+i as f32*step;let b=origin.1+j as f32*step;
+                let Some(first)=CapShape::new(t,clips,Vector3::new(a.cos(),0.,a.sin())) else {continue;};
+                let margin=prediction+(t.bore as f32+other_tube.map_or(0.,|(t,_)|t.bore as f32))*(1.-(step*0.5).cos());
+                let found=if let Some((tube,planes))=other_tube {
+                    let Some(second)=CapShape::new(tube,planes,Vector3::new(b.cos(),0.,b.sin())) else {continue;};
+                    contact_support_map_support_map(pose,&first,&second,margin)
+                }else{contact_support_map_support_map(pose,&first,other,margin)};
+                if let Some(c)=found {if c.dist<best.dist {best=c;selected=(a,b);}}
+            }}
+        }
+        best
+    };
+    let best=best.map(|b|refine(b,selected));
     let best=best.filter(|c|c.dist<=prediction);
     let Some(best)=best else {return Vec::new();};
     let mut out=vec![best];
@@ -275,11 +282,29 @@ pub(crate) fn contact(t:&Tube,clips:&[ClipPlane],pose:&Isometry3<f32>,other:&dyn
         // End-face contacts only (normal along the tube axis, local y): same
         // normal family, within the prediction band, at least 1 mm from every
         // kept point; deepest first, at most 8.
+        let mut seeds:Vec<Contact>=seeds.into_iter().map(|s|s.0).collect();
         seeds.retain(|c|c.dist<=prediction && c.normal1.dot(&best.normal1)>0.999);
         seeds.sort_by(|x,y|x.dist.total_cmp(&y.dist));
         for c in seeds {
             if out.len()>=8 {break;}
             if out.iter().all(|k|(k.point1-c.point1).norm()>=1.) {out.push(c);}
+        }
+    } else if !crate::env_on("LEGOPHYS_NO_CLIP_REGIONS") {
+        // Disjoint touching regions of a clipped annulus (s1747 3298p20 tube
+        // under 38799's tube: two rim regions 1.9 mm apart, both penetrating
+        // ~5 um; only the deepest was kept, so the witness alternated between
+        // them every few ticks and the brick rocked). As the unclipped
+        // annular producer (s713): every seed within its grid bound that is
+        // not already covered is refined exactly as the deepest; keep each
+        // that touches, at least 1 mm from the kept points, at most 3.
+        seeds.sort_by(|x,y|x.0.dist.total_cmp(&y.0.dist));
+        let mut seen:Vec<Point3<f32>>=vec![best.point1];
+        for (c,at) in seeds {
+            if out.len()>=3 {break;}
+            if seen.iter().any(|p|(p-c.point1).norm()<1.) {continue;}
+            let r=refine(c,at);
+            seen.push(c.point1);seen.push(r.point1);
+            if r.dist<=prediction && out.iter().all(|k|(k.point1-r.point1).norm()>=1.) {out.push(r);}
         }
     }
     out
