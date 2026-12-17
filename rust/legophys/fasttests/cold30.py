@@ -150,9 +150,23 @@ def run_prod(pile_dir, tag, out_jsonl, seeds):
             w, names = prod_cold_world(pile_dir, sd or None)
             n = len(names); dt = w.dt
             P = [np.asarray(w.poses())[:n, :7]]
-            for _ in range(int(round(SECONDS / dt)) // EVERY):
-                w.step(EVERY); P.append(np.asarray(w.poses())[:n, :7])
+            mark = os.environ.get("COLD30_TICKMARK") == "1"
+            for j in range(int(round(SECONDS / dt)) // EVERY):
+                if mark:
+                    for t in range(EVERY):
+                        sys.stderr.write(f"TICK {j * EVERY + t + 1}\n"); sys.stderr.flush(); w.step(1)
+                else:
+                    w.step(EVERY)
+                P.append(np.asarray(w.poses())[:n, :7])
             r = metrics(np.array(P), EVERY * dt)
+            focus = os.environ.get("COLD30_PART")
+            if focus:
+                idx = [i for i, n in enumerate(names) if n == focus]
+                if idx:
+                    sub = np.array(P)[:, idx, :]
+                    m = metrics(sub, EVERY * dt)
+                    r["focus"] = {"part": focus, "n": len(idx), "net_mm": m["max_net_mm"],
+                                  "window_path_mm": m["max_window_path_mm"], "window_rot_rad": m["max_window_rot_rad"]}
             r.update(pile=pile_dir, engine=tag, native=nat, builder="prod_post_accept_e86b845", jitter_seed=sd, sigma_m=1e-6 if sd else 0)
             for k in ("net", "path", "rot"):
                 r[f"{k}_name"] = names[r[f"{k}_body"] - 1]
