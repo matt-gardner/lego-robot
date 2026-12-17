@@ -807,6 +807,15 @@ impl World {
     fn arm_limits(&self) -> Option<[[f64; 2]; 6]> {
         self.robot.as_ref().map(|r| r.limits())
     }
+    /// Joint torques (N m) the servos must supply to hold pose `q` at rest (the arm model's gravity torque) and the
+    /// servo position gain kp (N m/rad). Controller feedforward ("aim high"): q_cmd = q* + G(q*)/kp. Pure.
+    fn arm_gravity_torque(&self, q: [f64; 6]) -> PyResult<([f64; 6], f64)> {
+        let robot = self.robot.as_ref().ok_or_else(|| PyValueError::new_err("no arm"))?;
+        if !q.iter().all(|x| x.is_finite()) {
+            return Err(PyValueError::new_err("invalid joint vector"));
+        }
+        Ok((robot.gravity_torque(q), robot.servo_kp()))
+    }
     /// Seconds per native tick, not the trainer action interval.
     #[getter]
     fn dt(&self) -> f64 {

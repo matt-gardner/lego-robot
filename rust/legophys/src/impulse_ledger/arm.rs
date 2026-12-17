@@ -69,12 +69,6 @@ pub(crate) fn joint_change(producer: &'static str, a: Option<Endpoint>, b: Optio
     });
 }
 
-pub(crate) fn joint_from_row(index: usize, producer: &'static str, delta_q: [f64; 6], delta_dq: [f64; 6]) {
-    if let Some(t) = template(index) {
-        joint_change(producer, Some(t.a), Some(t.b), None, delta_q, delta_dq, false);
-    }
-}
-
 pub(crate) fn actuation(controller_time: f64, dt: f64, q: [f64; 6], dq: [f64; 6],
     motor: [f64; 6], bias: [f64; 6], mass: [[f64; 6]; 6]) {
     CURRENT.with(|slot| {

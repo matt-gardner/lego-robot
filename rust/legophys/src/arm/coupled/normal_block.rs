@@ -108,6 +108,39 @@ pub(super) fn pair(a: &mut Row, b: &mut Row, body: &mut Body, dq: &mut Q) -> f64
 mod tests {
     use super::*;
 
+    #[test]
+    #[ignore = "follow-up: touching-pair block removes the m13 close jitter but dropped the brick on release-ensemble member 1; not enabled"]
+    fn sweep_solves_a_touching_opposing_jaw_pair_exactly() {
+        // A light body squeezed between touching jaw rows (link 4 / link 5, both gap 0) with the gripper closing.
+        // The sweep solves them as the exact 2x2 Signorini block (full arm+body response incl. the cross term
+        // through the body), so ONE sweep leaves both rows complementary. Before (coordinator, s63/m13), touching
+        // pairs were skipped by the block and left to scalar Gauss-Seidel (arm worlds run paired = false), which
+        // shuttles a light body between the jaws and needed ~2000 sweeps to converge; the residual closing speed
+        // was then removed by a post-solve velocity stabilization outside the solve (since deleted).
+        // 1-D: Jacobians and levers along the normal, so friction/torsion/rolling stay zero.
+        let body = Body { velocity:V::zeros(),spin:V::zeros(),inverse_mass:50.,inverse_inertia:M::identity()*0.2 };
+        let mut ja = Jacobian::zeros();
+        let mut jb = Jacobian::zeros();
+        ja[(0,4)]=0.1;                 // fixed jaw: carried by wrist_roll here, any joint works
+        jb[(0,5)]=-0.1;                // moving jaw (gripper joint)
+        let a = row(V::x(),V::new(-2.,0.,0.),ja,&body,0.,4);
+        let b = row(-V::x(),V::new(2.,0.,0.),jb,&body,0.,5);
+        assert!(a.gap <= 0.005 && b.gap <= 0.005, "both rows touching");
+        let mut rows = vec![a, b];
+        let mut bodies = vec![Body { velocity:V::zeros(),spin:V::zeros(),inverse_mass:0.,inverse_inertia:M::zeros() }, body];
+        let mut dq = Q::new(0.,0.,0.,0.,-30.,40.);   // jaws closing on the body from both sides
+        let before = test_config(true);
+        super::super::row_sweep::sweep(&mut rows,&mut dq,&mut bodies,false,false);
+        let after = test_config(true);
+        assert!(after[1] > before[1], "the touching pair must take the exact block");
+        for r in &rows {
+            let load = r.normal.dot(&r.impulse);
+            let slack = r.normal.dot(&(bodies[1].speed(r.arm)-r.jac*dq))+r.approach_speed;
+            assert!(load > 0., "squeezed row carries load");
+            assert!(slack >= -1e-9 && (load*slack).abs() < 1e-9, "one sweep: complementary (load {load}, slack {slack})");
+        }
+    }
+
     fn check(k: [[f64;2];2], b: [f64;2], expected: [f64;2]) {
         let x = lcp(k,b).unwrap();
         for i in 0..2 {
@@ -151,7 +184,7 @@ mod tests {
         let k = M::identity()*body.inverse_mass-cross*body.inverse_inertia*cross
             +jac*response.transpose();
         Row { approach_speed:approach, angular:Jacobian::zeros(), spin_response:Jacobian::zeros(),
-              torque:V::zeros(),gap:0.,slot:(link,1,0,0),arm,normal,jac,response,k,impulse:V::zeros() }
+              torque:V::zeros(),gap:0.,slot:(link,1,0,0),arm,normal,jac,response,k,impulse:V::zeros(),mu:1. }
     }
 
     #[test]

@@ -182,8 +182,9 @@ pub(super) fn load(xml: &str, description: &str) -> PyResult<World> {
             narrow_geometry: Default::default(),
         });
     }
-    let links = d
-        .links
+    // SO-101 jaw collision = the real jaw meshes' convex decomposition, baked into the robot file
+    // (robot/apply_jaw_hulls.py, jaw_hulls_so101.json); the env-only LEGOPHYS_JAW_HULLS prototype is retired.
+    let links = d.links
         .into_iter()
         .map(compound)
         .collect::<PyResult<Vec<_>>>()?

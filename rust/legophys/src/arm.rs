@@ -9,6 +9,7 @@ use rapier3d::{
 use roxmltree::Node;
 type Pose = Isometry3<f64>;
 pub(crate) mod coupled;
+pub(crate) mod seam;
 pub(crate) mod dynamics;
 pub(crate) mod kinematics;
 pub mod revolute;
@@ -46,8 +47,32 @@ pub struct Arm {
     torque: f64,
     armature: f64,
     frictionloss: f64,
+    /// Servo firmware dead zone (rad): |goal - q| at or below it gives no position torque. 0 = off (old files).
+    /// MJCF <custom><numeric name="legophys_servo_deadband_rad">; off-switch LEGOPHYS_NO_SERVO_DEADBAND.
+    #[cfg_attr(feature = "python", serde(default))]
+    servo_deadband: f64,
+    /// Servo firmware target rate limit (rad/s): the internal target moves toward the commanded goal at most this
+    /// fast (BAM STS3215 q_target_smooth). 0 = off. MJCF <custom><numeric
+    /// name="legophys_servo_max_target_velocity_rad_s">; off-switch LEGOPHYS_NO_SERVO_SLEW.
+    #[cfg_attr(feature = "python", serde(default))]
+    servo_max_target_velocity: f64,
+    /// Per-joint torque limit (N m) where an actuator overrides the class forcerange (LeRobot SO-101 follower writes
+    /// the gripper's Max_Torque_Limit = 500 (50%) / Protection_Current 250: gripper 1.47 N m). None = class value.
+    #[cfg_attr(feature = "python", serde(default))]
+    joint_torque: Option<[f64; 6]>,
+    /// Sliding friction coefficient of the gripper links' (fixed jaw = link 4, moving jaw = link 5) contacts with
+    /// parts: the first value of the MJCF `collision_gripper` default class `friction` (Menagerie "1 5e-3 5e-4").
+    /// Absent = 1.0 (the value previously hard-coded in the arm row caps). Other links keep 1.0.
+    #[cfg_attr(feature = "python", serde(default = "unit_friction"))]
+    gripper_friction: f64,
 }
+#[cfg(feature = "python")]
+fn unit_friction() -> f64 { 1. }
 impl Arm {
+    /// Sliding friction coefficient of link `link`'s contact rows (see `gripper_friction`).
+    pub fn contact_friction(&self, link: usize) -> f64 {
+        if link >= 4 { self.gripper_friction } else { 1. }
+    }
     pub fn load(xml: &str) -> Self {
         let doc = roxmltree::Document::parse(xml).unwrap();
         let named = |name: &str| {
@@ -73,6 +98,12 @@ impl Arm {
             .find(|n| n.has_tag_name("joint"))
             .unwrap();
         let frictionloss:f64=joint.attribute("frictionloss").map(|v|v.parse().unwrap()).unwrap_or(0.);
+        let custom = |name: &str| -> f64 {
+            let v = doc.descendants().find(|n| n.has_tag_name("numeric") && n.attribute("name") == Some(name))
+                .and_then(|n| n.attribute("data")).map(|d| d.trim().parse::<f64>().unwrap()).unwrap_or(0.);
+            assert!(v.is_finite() && v >= 0., "invalid {name}");
+            v
+        };
         assert!(frictionloss.is_finite() && frictionloss>=0.,"invalid joint dry-friction bound");
         assert!(joints.iter().all(|j|j.attribute("frictionloss").is_none_or(|v|v.parse::<f64>().unwrap()==frictionloss)),
             "per-joint dry-friction override unsupported by canonical six-hinge loader");
@@ -95,7 +126,36 @@ impl Arm {
             torque: values::<2>(motor, "forcerange")[1],
             armature: values::<1>(joint, "armature")[0],
             frictionloss,
+            servo_deadband: custom("legophys_servo_deadband_rad"),
+            servo_max_target_velocity: custom("legophys_servo_max_target_velocity_rad_s"),
+            joint_torque: {
+                let class = values::<2>(motor, "forcerange")[1];
+                let per: [f64; 6] = std::array::from_fn(|i| {
+                    let name = joints[i].attribute("name").unwrap_or("");
+                    doc.descendants()
+                        .find(|n| n.has_tag_name("position") && n.attribute("joint") == Some(name))
+                        .and_then(|n| n.attribute("forcerange"))
+                        .map(|v| { let r: Vec<f64> = v.split_whitespace().map(|x| x.parse().unwrap()).collect(); r[1] })
+                        .unwrap_or(class)
+                });
+                assert!(per.iter().all(|t| t.is_finite() && *t > 0.), "invalid actuator forcerange");
+                if per.iter().all(|t| *t == class) { None } else { Some(per) }
+            },
+            gripper_friction: {
+                let mu = doc.descendants()
+                    .find(|n| n.has_tag_name("default") && n.attribute("class") == Some("collision_gripper"))
+                    .and_then(|d| d.children().find(|n| n.has_tag_name("geom")))
+                    .and_then(|g| g.attribute("friction"))
+                    .map(|v| v.split_whitespace().next().unwrap().parse::<f64>().unwrap())
+                    .unwrap_or(1.);
+                assert!(mu.is_finite() && mu >= 0., "invalid collision_gripper friction");
+                mu
+            },
         }
+    }
+    /// Torque limit of joint `i` (N m): the actuator's own forcerange, else the sts3215 class value.
+    pub(crate) fn torque_limit(&self, i: usize) -> f64 {
+        self.joint_torque.map_or(self.torque, |t| t[i])
     }
     pub fn limits(&self) -> [[f64; 2]; 6] {
         self.limits
@@ -157,7 +217,7 @@ fn grasp(arm: &Arm, shape: &SharedShape, friction: f64) {
         let mut next = q;
         for i in 0..6 {
             let torque =
-                (arm.kp * (target[i] - q[i]) - arm.kv * dq[i]).clamp(-arm.torque, arm.torque);
+                (arm.kp * (target[i] - q[i]) - arm.kv * dq[i]).clamp(-arm.torque_limit(i), arm.torque_limit(i));
             dq[i] += dt * torque / arm.armature;
             next[i] += dt * dq[i];
         }
@@ -245,5 +305,25 @@ fn grasp(arm: &Arm, shape: &SharedShape, friction: f64) {
         assert!(brick.translation.z - z0 < 1.);
     } else {
         assert!(brick.translation.z - z0 > 30. && slip < 0.1);
+    }
+}
+
+#[cfg(test)]
+mod gripper_friction_tests {
+    use super::Arm;
+    const SO101: &str = "/mnt/dockyard/lego-robot-data/lego-canonical/piles/assets/robot-model/so101.xml";
+
+    /// Jaw sliding friction comes from the MJCF collision_gripper class (Menagerie "1 5e-3 5e-4" -> 1, the value the
+    /// arm row caps previously hard-coded); an edited class value applies to the gripper links (4, 5) only, and a
+    /// missing attribute keeps 1.
+    #[test]
+    fn gripper_friction_is_read_from_the_collision_gripper_class() {
+        let xml = std::fs::read_to_string(SO101).unwrap();
+        let stock = Arm::load(&xml);
+        assert!((0..6).all(|l| stock.contact_friction(l) == 1.));
+        let half = Arm::load(&xml.replace("friction=\"1 5e-3 5e-4\"", "friction=\"0.5 5e-3 5e-4\""));
+        assert_eq!([0, 1, 2, 3, 4, 5].map(|l| half.contact_friction(l)), [1., 1., 1., 1., 0.5, 0.5]);
+        let absent = Arm::load(&xml.replace("friction=\"1 5e-3 5e-4\"", ""));
+        assert!((0..6).all(|l| absent.contact_friction(l) == 1.));
     }
 }

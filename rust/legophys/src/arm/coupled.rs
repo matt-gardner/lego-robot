@@ -86,6 +86,8 @@ struct Row {
     response: Jacobian,
     k: M,
     impulse: V,
+    /// Sliding friction coefficient of this row (tangent impulse cap = mu * normal load). Arm::contact_friction.
+    mu: f64,
 }
 #[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone)]
@@ -95,6 +97,9 @@ pub(crate) struct External {
     pub goal: Q,
     pub allowed: BTreeSet<(usize, usize, u32, u32)>,
     pub self_contacts: Vec<(usize, usize, f64)>,
+    /// Servo firmware internal target (rate-limited toward `goal`); None until the first tick.
+    #[cfg_attr(feature = "python", serde(default))]
+    pub smooth_goal: Option<Q>,
 }
 
 #[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
@@ -133,6 +138,14 @@ fn servo_implicit() -> bool {
         std::env::var("LEGOPHYS_SERVO_IMPLICIT").ok().as_deref() != Some("0")
             && std::env::var("LEGOPHYS_SERVO_EXPLICIT").ok().as_deref() != Some("1")
     })
+}
+/// Post-integration geometric repair against a dynamic body splits the
+/// position and velocity correction over arm and body (the existing coupled
+/// pass law) from the first pass. Off: LEGOPHYS_NO_ARM_COUPLED_GEOMETRIC=1
+/// restores arm-only passes 0-3.
+pub(crate) fn coupled_geometric() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| !crate::env_flag!("LEGOPHYS_NO_ARM_COUPLED_GEOMETRIC"))
 }
 /// Off-switch for the unified arm band law: restores the 5 um speculative cut.
 pub(crate) fn unified_part() -> u32 {
@@ -284,6 +297,21 @@ impl Robot {
     }
     pub fn limits(&self) -> [[f64; 2]; 6] {
         self.model.limits()
+    }
+    /// Joint torques (N m) the servos must supply to hold pose `q` at rest: the arm model's dynamics bias at dq = 0
+    /// (gravity; the same term non-external mode feeds forward as bias/kp). Pure.
+    pub fn gravity_torque(&self, q: [f64; 6]) -> [f64; 6] {
+        let frames = self.model.frames(q);
+        let (_, bias) = self.model.dynamics(&frames, Q::zeros());
+        std::array::from_fn(|i| bias[i])
+    }
+    /// Position gain of the servo model (N m/rad).
+    pub fn servo_kp(&self) -> f64 {
+        self.model.kp
+    }
+    /// Static-friction band of the servo model: frictionloss / kp (rad).
+    pub fn servo_friction_band(&self) -> f64 {
+        self.model.frictionloss / self.model.kp
     }
     #[cfg(feature = "python")]
     pub fn settlement_radii(&self) -> [f64; 6] {
@@ -574,6 +602,7 @@ impl Robot {
                 goal: q,
                 allowed,
                 self_contacts: vec![],
+                smooth_goal: None,
             }),
             cache: BTreeMap::new(),
             rows: vec![],
@@ -685,8 +714,19 @@ impl Robot {
         };
         let height = 65. * (1. - smooth(t / 1.2) + smooth((t - 1.9) / 1.4));
         let mut goal = self.q;
-        if let Some(driver) = &self.external {
+        if let Some(driver) = &mut self.external {
             goal = driver.goal;
+            // STS3215 firmware: its P loop tracks an internal target that moves toward the commanded goal at most
+            // max_velocity (BAM feetech/actuator.py q_target_smooth; fitted 4.92 rad/s at 12 V). Seeded at q.
+            let vmax = self.model.servo_max_target_velocity;
+            if vmax > 0. && !crate::env_flag!("LEGOPHYS_NO_SERVO_SLEW") {
+                let mut s = driver.smooth_goal.unwrap_or(self.q);
+                for i in 0..6 {
+                    s[i] += (goal[i] - s[i]).clamp(-vmax * dt, vmax * dt);
+                }
+                driver.smooth_goal = Some(s);
+                goal = s;
+            }
         } else {
             // Runtime goal: on no solution keep the previous goal (the
             // selected target was checked reachable at both end heights).
@@ -728,8 +768,13 @@ impl Robot {
                     bias[i] / self.model.kp
                 })
             .clamp(lo, hi);
-            let raw = self.model.kp * (control - self.q[i]) - kv_act * self.dq[i];
-            let clamped = raw.clamp(-self.model.torque, self.model.torque);
+            // Firmware dead zone: no position torque while |error| <= deadband (Cornier: ~1.5 ticks = 2.3 mrad).
+            let mut err = control - self.q[i];
+            if err.abs() <= self.model.servo_deadband && !crate::env_flag!("LEGOPHYS_NO_SERVO_DEADBAND") {
+                err = 0.;
+            }
+            let raw = self.model.kp * err - kv_act * self.dq[i];
+            let clamped = raw.clamp(-self.model.torque_limit(i), self.model.torque_limit(i));
             saturated[i] = clamped != raw;
             if implicit {
                 clamped - self.model.damping * self.dq[i]
@@ -802,6 +847,8 @@ impl Robot {
                 pair.start = f.inv_mul(p);
                 pair.gap = f64::from(margin);
                 let manifold_span = crate::narrow_profile::Span::new(crate::narrow_profile::ARM_PREP_MANIFOLDS);
+                let arm_face_clip = !self.legacy && !crate::env_flag!("LEGOPHYS_NO_ARM_FACE_CLIP");
+                let old_manifolds = if arm_face_clip { pair.manifolds.clone() } else { Vec::new() };
                 DefaultQueryDispatcher
                     .contact_manifolds(
                         &f.inv_mul(p).cast(),
@@ -859,6 +906,20 @@ impl Robot {
                     margin,
                     &mut pair.manifolds,
                 );
+                if arm_face_clip {
+                    // Real jaw hulls touch parts face-on-face. parry keeps a 4-vertex sliver of a hull face (or
+                    // one EPA witness when the faces interpenetrate), so the jaw manifold alternated between a
+                    // 4-point patch at +1..5 um and ONE row held at the 5 um slop; each switch moved the load and
+                    // the gripped part crept 2.7 mm in 3.5 s (pile_pick_top_ramped, 1419 switches; MJCF ball pads:
+                    // 0). Same producer pass as catalog pile pairs (pile.rs): exact SAT face normal (FN2), then the
+                    // full-face clipped patch with warm starts carried by position. Off: LEGOPHYS_NO_ARM_FACE_CLIP.
+                    let rel: Isometry3<f32> = pair.start.cast();
+                    crate::face_normal::correct_poly(self.shapes[i].as_ref(), geometry.shape(b).as_ref(), &rel, margin, &mut pair.manifolds);
+                    crate::face_clip::refine(self.shapes[i].as_ref(), geometry.shape(b).as_ref(), &rel, margin, &mut pair.manifolds, &old_manifolds);
+                }
+                if crate::arm::seam::enabled() {
+                    crate::arm::seam::fix(self.shapes[i].as_ref(), geometry.shape(b).as_ref(), &pair.start.cast(), &mut pair.manifolds);
+                }
                 drop(manifold_span);
                 for (mi, m) in pair.manifolds.iter_mut().enumerate() {
                     let local = m.subshape_pos1.unwrap_or_default();
@@ -950,6 +1011,7 @@ impl Robot {
                             response,
                             k,
                             impulse: pt.data,
+                            mu: self.model.contact_friction(i),
                         });
                         if crate::impulse_ledger::active() {
                             crate::impulse_ledger::arm_template(self.rows.len()-1, crate::impulse_ledger::ArmTemplate {
@@ -1024,6 +1086,7 @@ impl Robot {
                                 approach_speed: 0.,
                                 gap: f64::from(p.dist),
                                 impulse: V::zeros(),
+                                mu: 1.,
                             });
                             if crate::impulse_ledger::active() {
                                 let point_mm = (frames[i]*(local*p.local_p1).cast::<f64>()).coords;
@@ -1159,7 +1222,10 @@ impl Robot {
             }
             // If an arm-only projection cannot clear a wedged part, distribute
             // the correction over both sides and revisit its support contacts.
-            let coupled = pass >= 4 && b != 0;
+            // Momentum-conserving (coupled_geometric, default): always split
+            // over both sides for a dynamic body; the arm-only first passes are
+            // the old law (LEGOPHYS_NO_ARM_COUPLED_GEOMETRIC=1).
+            let coupled = (pass >= 4 || coupled_geometric()) && b != 0;
             let body_response = normal.dot(&(bodies[b].response(arm) * normal));
             let arm_response = scale * BRICK_KG * 1e-6;
             let fraction = if coupled {
@@ -1218,34 +1284,23 @@ impl Robot {
             self.passive_stage(stage::Event::ArmRepairEnd,Some(poses),bodies,&(pass,b,&before_q,&before_dq));
         }
     }
-    pub fn integrate(&mut self, dt: f64, bodies: &[Body], corrections: &[V], project: bool) {
+    pub fn integrate(&mut self, dt: f64, bodies: &mut [Body], corrections: &[V], project: bool) {
         // Solve the linearized end-of-step nonpenetration inequalities
         // against the pile's predicted positions, in the arm inertia metric.
         let mut shift = Q::zeros();
         if project {
             for _ in 0..24 {
                 let mut violation = 0f64;
+                // No post-solve velocity stage (coordinator, s63): the former arm-only projection and its
+                // momentum-conserving replacement (488e89b) corrected velocities outside the contact solve
+                // (F4 class) and pumped the saturated jaw squeeze. Touching opposing jaw rows are solved
+                // exactly in the sweep instead (row_sweep: 2x2 normal block). Only the position projection remains.
                 for (row_index, row) in self.rows.iter().enumerate() {
                     let b = row.slot.1;
                     let direction = row.response.transpose() * row.normal;
                     let effective = row.normal.dot(&(row.jac * direction));
                     if effective <= 1e-14 {
                         continue;
-                    }
-                    let closing = row
-                        .normal
-                        .dot(&(row.jac * self.dq - bodies[b].speed(row.arm)))
-                        - row.approach_speed;
-                    if closing > 0. {
-                        let before_dq = self.dq;
-                        self.dq -= direction * (closing / effective);
-                        #[cfg(all(test, feature="python"))]
-                        stage::record(stage::Event::LinearVelocity,||(&before_dq,&self.dq,&self.q,row_index,closing,effective,dt));
-                        if crate::impulse_ledger::active() {
-                            crate::impulse_ledger::joint_from_row(row_index, "arm_linearized_velocity_stabilization",
-                                [0.;6], (self.dq-before_dq).into());
-                        }
-                        violation = violation.max(closing * dt);
                     }
                     let predicted = (bodies[b].speed(row.arm) - row.jac * self.dq) * dt
                         + if b == 0 { V::zeros() } else { corrections[b] };
@@ -1256,6 +1311,11 @@ impl Robot {
                     #[cfg(all(test, feature="python"))]
                     let passive_before_shift=stage::capture(||shift);
                     shift -= direction * (excess / effective);
+                    if crate::env_flag!("LEGOPHYS_DIAG_ARM_SHIFT") && (direction * (excess / effective)).amax() > 0.05 {
+                        eprintln!("ARM_SHIFT row {row_index} slot {:?} gap {:.4} excess {:.4} effective {:.3e} normal {:?} \
+                                   |dir| {:.3e} step {:?}", row.slot, row.gap, excess, effective, row.normal.as_slice(),
+                                  direction.norm(), (direction * (excess / effective)).as_slice());
+                    }
                     #[cfg(all(test, feature="python"))]
                     stage::record(stage::Event::LinearPosition,||(&passive_before_shift,&shift,row_index,excess,effective,&direction));
                     violation = violation.max(excess);

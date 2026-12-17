@@ -76,7 +76,7 @@ impl Problem{
                 spin_response:super::Jacobian::from_column_slice(&r.spin_response.map(Bits::val)),torque:V::from_column_slice(&r.torque.map(Bits::val)),
                 gap:r.gap.val(),slot:(r.slot[0],r.slot[1],r.slot[2],r.slot[3]),arm:V::from_column_slice(&r.arm.map(Bits::val)),normal:V::from_column_slice(&r.normal.map(Bits::val)),
                 jac:super::Jacobian::from_column_slice(&r.jac.map(Bits::val)),response:super::Jacobian::from_column_slice(&r.response.map(Bits::val)),
-                k:M::from_column_slice(&r.k.map(Bits::val)),impulse:V::from_column_slice(&r.impulse.map(Bits::val))}).collect(),
+                k:M::from_column_slice(&r.k.map(Bits::val)),impulse:V::from_column_slice(&r.impulse.map(Bits::val)),mu:1.}).collect(),
             bodies:s.bodies.iter().map(|b|Body{velocity:V::from_column_slice(&b.velocity.map(Bits::val)),spin:V::from_column_slice(&b.spin.map(Bits::val)),
                 inverse_mass:b.inverse_mass.val(),inverse_inertia:M::from_column_slice(&b.inverse_inertia.map(Bits::val))}).collect()}
     }
