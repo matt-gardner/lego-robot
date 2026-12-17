@@ -103,7 +103,8 @@ def main(npz, raw, size, cam_cfg):
         fh.write(rnd.render().tobytes())
     fh.close()
     res = json.loads(str(d["result"]))
-    json.dump(dict(W=W, H=H, T=len(d["t"]), times_s=d["t"].tolist(), phases=[str(x) for x in d["phase"]], version=str(d["version"]),
+    json.dump(dict(W=W, H=H, T=len(frames), times_s=d["t"][list(frames)].tolist(), phases=[str(d["phase"][f]) for f in frames],
+                   version=str(d["version"]),
                    result=res, max_link_mismatch_mm=worst_link * 1e3), open(os.path.join(raw, "meta.json"), "w"))
     print("rendered", len(d["t"]), "frames", W, "x", H, "max |MuJoCo-kinematics link - engine arm_poses link| mm", round(worst_link * 1e3, 4))
 

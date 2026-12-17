@@ -30,6 +30,7 @@ GOAL_XY = np.array([float(v) for v in os.environ["GOAL"].split(",")])
 CLOSE = -0.17453
 FPS = 30
 DIAG_JAW = os.environ.get("DIAG_JAW") == "1"
+DIAG_RELEASE = os.environ.get("DIAG_RELEASE") == "1"
 
 
 def _place(w, robot, servo, state, rep, locs, lift, heading, opened, q0, sec, ik):
@@ -70,6 +71,7 @@ def _place(w, robot, servo, state, rep, locs, lift, heading, opened, q0, sec, ik
     servo.move(np.r_[servo.cmd[:5], opened], sec(0.8))
     # Post-release check (coordinator; s73: a released part stayed wedged on the fixed finger and rode home).
     import release_check
+    state["phase"] = "release_check"
 
     def _mv(q6, s):
         servo.move(np.asarray(q6, float), sec(s))
@@ -97,9 +99,45 @@ def main(out):
     rec = dict(t=[], q=[], links=[], bodies=[], phase=[])
     state = {"phase": "settle", "next": 0.0}
     depth_max = [0.0]; qtime = [0.0]
-    if DIAG_JAW:
+    if DIAG_JAW or DIAG_RELEASE:
         w.configure_impulse_ledger()
     jaw_log = []
+    rel_log = []
+
+    def release_probe(tag=None):
+        """DIAG_RELEASE=1: arm<->target ledger rows (point, normal on target, |Jn|/dt, gap) and the target pose,
+        all expressed in the frame of arm link 4 (fixed jaw) as well as world."""
+        led = w.impulse_ledger(body_id=TARGET + 1)
+        L = led["last_native_interval"] or {}
+        F = np.asarray(w.arm_poses()[4], float); RF = quat_rot(F[3:]); pF = F[:3]
+        P_ = np.asarray(w.poses()[TARGET], float); RT = quat_rot(P_[3:])
+        rows = []
+        for pp in L.get("pairs", []):
+            ea, eb = pp["a"], pp["b"]
+            arm_ep = ea if ea.get("kind") == "arm" else (eb if eb.get("kind") == "arm" else None)
+            if arm_ep is None:
+                continue
+            x = np.asarray(pp["application_point_world_m"], float)
+            nrm = np.asarray(pp["normal_world"], float)
+            if eb is arm_ep:                       # orient the normal as "on the target" (pointing into it)
+                nrm = -nrm
+            jn = float(np.linalg.norm(pp["normal_impulse_on_b_world_ns"])) / w.dt
+            jt = float(np.linalg.norm(pp["tangent_impulse_on_b_world_ns"])) / w.dt
+            rows.append(dict(link=int(arm_ep.get("link_id") if arm_ep.get("link_id") is not None else -1),
+                             p_world=x.tolist(), n_world=nrm.tolist(), force_n=jn, tangent_n=jt,
+                             producer=pp.get("producer"), speculative=bool(pp.get("speculative")),
+                             couple_nm=pp.get("pure_couple_on_b_world_nms"), impulse_ns=pp.get("impulse_on_b_world_ns"),
+                             ref_b=pp.get("moment_reference_b_world_m"), mom_b=pp.get("moment_on_b_about_reference_world_nms"),
+                             gap_mm=float(pp.get("signed_gap_m", 0.0)) * 1e3,
+                             p_finger_mm=((x - pF) @ RF * 1e3).tolist(), n_finger=(nrm @ RF).tolist(),
+                             p_part_mm=((x - P_[:3]) @ RT * 1e3).tolist(), n_part=(nrm @ RT).tolist()))
+        rel_log.append(dict(t=w.time, phase=tag or state["phase"], grip=float(w.joints()[5]),
+                            arm_contacts=[[int(a), int(b), float(d)] for a, b, d in w.current_arm_contacts()
+                                          if int(b) == TARGET + 1],
+                            part_in_finger_pos_mm=((P_[:3] - pF) @ RF * 1e3).tolist(),
+                            part_in_finger_R=(RF.T @ RT).tolist(), part_world=P_.tolist(), finger_world=F.tolist(),
+                            part_up_tilt_deg=float(np.degrees(np.arccos(np.clip(RT[2, 2], -1, 1)))),
+                            rows=rows, link_names=led.get("link_names")))
 
     def jaw_probe():
         """DIAG_JAW=1: per tick of close/lift, ledger normal force of each arm link on the target, contact heights
@@ -127,6 +165,9 @@ def main(out):
             state.setdefault("acc", set()).add((int(c[0]), int(c[1])))
         if DIAG_JAW and state["phase"] in ("close", "lift"):
             jaw_probe()
+        if DIAG_RELEASE and (state["phase"] in ("release", "release_check")
+                             or (state["phase"] in ("retract", "rest") and w.time >= state["next"] - 1e-9)):
+            release_probe()
         qtime[0] += time.perf_counter() - _t
         if w.time >= state["next"] - 1e-9:
             rec["t"].append(w.time); rec["q"].append(np.asarray(w.joints(), float))
@@ -290,6 +331,9 @@ def main(out):
     rep["robot_file"] = _rf
     rep["robot_sha256"] = __import__("hashlib").sha256(open(_rf, "rb").read()).hexdigest() if _rf else None
     goal = np.r_[GOAL_XY, rest_z, fp[3:]] if rep["placed"] else np.r_[GOAL_XY, TABLE_Z - float((locs[TARGET] @ Rb.T)[:, 2].min()), w.poses()[TARGET][3:]]
+    if DIAG_RELEASE:
+        release_probe("final")
+        json.dump(rel_log, open(str(out) + ".release.json", "w"))
     np.savez(out, t=np.array(rec["t"]), q=np.stack(rec["q"]), links=np.stack(rec["links"]), bodies=B,
              phase=np.array(rec["phase"]), touch=json.dumps(rec["touch"]), texts=json.dumps(texts),
              cmd=np.stack(servo.cmd_log), tick_phase=np.array(rec["tick_phase"][1:]), target=TARGET, goal=goal, rim=json.dumps(rim),
