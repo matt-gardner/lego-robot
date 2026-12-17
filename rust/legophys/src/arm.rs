@@ -47,6 +47,15 @@ pub struct Arm {
     torque: f64,
     armature: f64,
     frictionloss: f64,
+    /// Servo firmware dead zone (rad): |goal - q| at or below it gives no position torque. 0 = off (old files).
+    /// MJCF <custom><numeric name="legophys_servo_deadband_rad">; off-switch LEGOPHYS_NO_SERVO_DEADBAND.
+    #[cfg_attr(feature = "python", serde(default))]
+    servo_deadband: f64,
+    /// Servo firmware target rate limit (rad/s): the internal target moves toward the commanded goal at most this
+    /// fast (BAM STS3215 q_target_smooth). 0 = off. MJCF <custom><numeric
+    /// name="legophys_servo_max_target_velocity_rad_s">; off-switch LEGOPHYS_NO_SERVO_SLEW.
+    #[cfg_attr(feature = "python", serde(default))]
+    servo_max_target_velocity: f64,
 }
 impl Arm {
     pub fn load(xml: &str) -> Self {
@@ -74,6 +83,12 @@ impl Arm {
             .find(|n| n.has_tag_name("joint"))
             .unwrap();
         let frictionloss:f64=joint.attribute("frictionloss").map(|v|v.parse().unwrap()).unwrap_or(0.);
+        let custom = |name: &str| -> f64 {
+            let v = doc.descendants().find(|n| n.has_tag_name("numeric") && n.attribute("name") == Some(name))
+                .and_then(|n| n.attribute("data")).map(|d| d.trim().parse::<f64>().unwrap()).unwrap_or(0.);
+            assert!(v.is_finite() && v >= 0., "invalid {name}");
+            v
+        };
         assert!(frictionloss.is_finite() && frictionloss>=0.,"invalid joint dry-friction bound");
         assert!(joints.iter().all(|j|j.attribute("frictionloss").is_none_or(|v|v.parse::<f64>().unwrap()==frictionloss)),
             "per-joint dry-friction override unsupported by canonical six-hinge loader");
@@ -96,6 +111,8 @@ impl Arm {
             torque: values::<2>(motor, "forcerange")[1],
             armature: values::<1>(joint, "armature")[0],
             frictionloss,
+            servo_deadband: custom("legophys_servo_deadband_rad"),
+            servo_max_target_velocity: custom("legophys_servo_max_target_velocity_rad_s"),
         }
     }
     pub fn limits(&self) -> [[f64; 2]; 6] {

@@ -998,7 +998,7 @@ def _servo_step_scene(start_name):
         # file's real jaw hulls (jaw_hulls_so101.json) are exercised by the grasp/stack/pick scenes.
         # grasp_3003_0p2_0p05_mjcf_jaws.json = the grasp fixture as captured before the hull landing.
         fx = json.load(open(os.path.join(HERE, "fixtures", "grasp_3003_0p2_0p05_mjcf_jaws.json")))
-        assert ref["fixture"] == "grasp_3003_0p2_0p05.json", ref["fixture"]
+        assert ref["fixture"] == "grasp_3003_0p2_0p05_mjcf_jaws.json", ref["fixture"]
         rows, worst, worst_final = [], 0.0, 0.0
         for r in ref["runs"]:
             if r["start"] != start_name:

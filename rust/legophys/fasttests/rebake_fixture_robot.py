@@ -9,22 +9,38 @@ schedule of the capture are unchanged, so replacing the embedded description is 
 the new file. Used for captures whose harness no longer emits the same schedule format (push_pile.py now ramps the
 goal per tick; the ramp fixture is derived from the step-goal capture).
 """
-import hashlib, json, sys
+import hashlib, json, re, sys
 from pathlib import Path
 
-fx_path, old_path, new_path = map(Path, sys.argv[1:4])
-out = Path(sys.argv[4]) if len(sys.argv) > 4 else fx_path
+ACT_ONLY = "--actuator-only" in sys.argv
+argv = [a for a in sys.argv[1:] if a != "--actuator-only"]
+fx_path, old_path, new_path = map(Path, argv[:3])
+out = Path(argv[3]) if len(argv) > 3 else fx_path
 fx = json.loads(fx_path.read_text())
 old, new = json.loads(old_path.read_text()), json.loads(new_path.read_text())
 c = fx["compiled"]
-assert c["xml"] == old["mjcf_source"] == new["mjcf_source"], "mjcf_source differs: not a collision-only change"
-assert c["description"] == json.dumps(old["description"], allow_nan=False), "fixture was not captured from OLD_ROBOT"
 do, dn = old["description"], new["description"]
-assert {k: v for k, v in do.items() if k != "links"} == {k: v for k, v in dn.items() if k != "links"}, "non-collision change"
-c["description"] = json.dumps(dn, allow_nan=False)
+if not ACT_ONLY:
+    assert c["description"] == json.dumps(old["description"], allow_nan=False), "fixture was not captured from OLD_ROBOT"
+if ACT_ONLY:
+    # --actuator-only (robot/apply_servo_params.py): mjcf_source may differ ONLY in the sts3215 default class and the
+    # <custom> servo numerics. Only the fixture's xml is replaced (its description, whatever robot file it came from,
+    # is kept). The fixture's commands (IK goals, schedule) are replayed as-is on the new servo: re-baking = "same
+    # commands, corrected actuator", not a recapture.
+    strip = lambda x: re.sub(r'\s*<custom>.*?</custom>', '', re.sub(r'<default class="sts3215">.*?</default>', 'STS', x, flags=re.S), flags=re.S).split()
+    assert c["xml"] == old["mjcf_source"], "fixture xml is not OLD_ROBOT's"
+    assert strip(old["mjcf_source"]) == strip(new["mjcf_source"]), "mjcf_source differs outside the servo class/custom"
+    assert do == dn, "description differs: not an actuator-only change"
+    c["xml"] = new["mjcf_source"]
+    reason = "servo parameters: " + json.dumps(new.get("provenance", {}).get("servo_params", {}).get("params", {}))
+else:
+    assert c["xml"] == old["mjcf_source"] == new["mjcf_source"], "mjcf_source differs: not a collision-only change"
+    assert {k: v for k, v in do.items() if k != "links"} == {k: v for k, v in dn.items() if k != "links"}, "non-collision change"
+    reason = new.get("provenance", {}).get("jaw_hulls", {}).get("justification", "")[:300]
+    c["description"] = json.dumps(dn, allow_nan=False)
 fx["source"] = dict(fx.get("source") or {}, rebaked_robot={
     "tool": "rebake_fixture_robot.py", "old_robot_sha256": hashlib.sha256(old_path.read_bytes()).hexdigest(),
     "new_robot_sha256": hashlib.sha256(new_path.read_bytes()).hexdigest(),
-    "reason": new.get("provenance", {}).get("jaw_hulls", {}).get("justification", "")[:300]})
+    "reason": reason})
 out.write_text(json.dumps(fx))
 print("rebaked", out)
