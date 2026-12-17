@@ -446,6 +446,16 @@ fn solve_with(
         let (sw, sf) = contacts.iter().enumerate().filter(|(_, c)| c.pair.contains(&db))
             .fold((0f64, 0f64), |(x, y), (i, c)| (x + c.normal.dot(&warm[i]).max(0.), y + c.normal.dot(&c.impulse).max(0.)));
         eprintln!("KESUM body {db} warm_sum {sw:.4e} end_sum {sf:.4e} growth {:.4}", sf / sw.max(1e-300));
+        let mut cls = [(0f64, 0f64, 0usize); 4];
+        for (i, c) in contacts.iter().enumerate().filter(|(_, c)| c.pair.contains(&db)) {
+            let up = (if c.pair[1] == db { 1. } else { -1. }) * c.normal.z > 0.;
+            let k = (c.bias > 0.) as usize * 2 + up as usize;
+            cls[k].0 += c.normal.dot(&warm[i]).max(0.);
+            cls[k].1 += c.normal.dot(&c.impulse).max(0.);
+            cls[k].2 += 1;
+        }
+        eprintln!("KECLASS touch_down {:.3e}->{:.3e} n{} touch_up {:.3e}->{:.3e} n{} spec_down {:.3e}->{:.3e} n{} spec_up {:.3e}->{:.3e} n{}",
+            cls[0].0, cls[0].1, cls[0].2, cls[1].0, cls[1].1, cls[1].2, cls[2].0, cls[2].1, cls[2].2, cls[3].0, cls[3].1, cls[3].2);
         let mut rows: Vec<(usize, f64)> = contacts.iter().enumerate().filter(|(_, c)| c.pair.contains(&db)).map(|(i, c)| (i, c.impulse.norm().max(warm[i].norm()))).collect();
         rows.sort_by(|x, y| y.1.total_cmp(&x.1));
         for &(i, _) in rows.iter().take(12) {

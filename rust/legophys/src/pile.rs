@@ -1674,6 +1674,15 @@ fn spec_arm_a() -> bool {
     *F.get_or_init(|| std::env::var_os("LEGOPHYS_SPEC_ARM_B").is_none_or(|v| v == "0"))
 }
 
+/// LEGOPHYS_SPEC_BIAS_ALL_GAPS=1 (touching-band experiment, s1334/2362a/b27):
+/// a row with 0 < gap <= 5 um keeps its touching CLASSIFICATION (warm start
+/// persistence, eligibility) but gets the speculative bias gap/h, so a
+/// separated point may close its gap but never carries load while apart.
+fn spec_bias_all_gaps() -> bool {
+    static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *F.get_or_init(|| std::env::var_os("LEGOPHYS_SPEC_BIAS_ALL_GAPS").is_some_and(|v| v != "0"))
+}
+
 fn table_fixed_prediction() -> bool {
     static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *F.get_or_init(|| std::env::var_os("LEGOPHYS_TABLE_FIXED_PREDICTION").is_some_and(|v| v != "0"))
@@ -2240,7 +2249,7 @@ fn advance_scene(
                         normal: n,
                         friction: geometry.pair_friction(a, m.subshape1, b),
                         impulse: p.data,
-                        bias: if ahead { f64::from(p.dist) / dt } else { 0. },
+                        bias: if ahead { f64::from(p.dist) / dt } else if spec_bias_all_gaps() && p.dist > 0. { f64::from(p.dist) / dt } else { 0. },
                     });
                     slots.push(((a, b), mi, pi));
                     gaps.push(f64::from(p.dist));
@@ -2635,7 +2644,7 @@ fn advance_scene(
                     // bodies (dist = info.dist + (p1 - p2).n at current poses).
                     let moved = (disp[b] + (rot[b] * c.arms[1] - c.arms[1])) - (disp[a] + (rot[a] * c.arms[0] - c.arms[0]));
                     let gap = g0 + c.normal.dot(&moved);
-                    c.bias = if gap > 0.005 {
+                    c.bias = if gap > 0.005 || (spec_bias_all_gaps() && gap > 0.) {
                         gap / h
                     } else {
                         0.
@@ -2705,7 +2714,7 @@ fn advance_scene(
                             normal: n,
                             friction: geometry.friction(a).max(geometry.friction(b)),
                             impulse: V::zeros(),
-                            bias: if gap > 0.005 { gap / h } else { 0. },
+                            bias: if gap > 0.005 || (spec_bias_all_gaps() && gap > 0.) { gap / h } else { 0. },
                         });
                     }
                 }
