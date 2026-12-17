@@ -331,6 +331,17 @@ def run(a):
             go(seed_p, 0.3, "place")
         down = seed_p
         go(np.r_[down[:5], opened], 1.0, "release")
+        # Post-release check (coordinator / impacts s73): the part must have left the arm before the retract.
+        import release_check
+
+        def _ik_site(pos, seed6):
+            q_, ep_, er_, ok_ = robot.ik(w, "grasp", [float(x) for x in pos], heading, seed=list(map(float, seed6)))
+            return np.asarray(q_[:5]) if ok_ else None
+        rc, after = release_check.release_clear(
+            w, target, lambda q6, s: go(q6, s, "release"), _ik_site,
+            lambda: robot.site_pose(w, "grasp", w.joints())[:3], np.r_[down[:5], opened], float(lim[5, 1]))
+        rep["release_check"] = rc
+        down = np.r_[after[:5], down[5]] if rc["outcome"] != "clear" else down
         up, *_ = robot.ik(w, "grasp", dst.tolist(), heading, seed=list(np.r_[down[:5], opened]))
         go(np.r_[up[:5], opened], 1.0, "retract")
         w.step(round(1. / w.dt))
