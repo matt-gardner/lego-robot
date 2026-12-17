@@ -1928,6 +1928,46 @@ def authority(name, tags):
     return "legophys-only (rest criterion)"
 
 
+@scene("restore_continuation_identity", ["identity", "restore", "invariant"])
+def _():
+    """RESTORE = CONTINUATION (coordinator, exact release): build the repro-005 t1002+3008d0l pair from poses (it
+    starts ~137 um interpenetrated, so under LEGOPHYS_PROFILE=exact the one-time initial-state repair fires on the
+    fresh world), step 120 ticks, save, step 200 more (run A); restore the snapshot in a new World and step the same
+    200 (run B). Gate: poses and velocities bit-identical, under whatever profile the engine runs (the initial
+    repair must never run on restore)."""
+    import legophys
+    from pathlib import Path
+    rep = json.loads(Path("/mnt/dockyard/lego-robot-data/outputs/pile-f4-static-repro-005/repro.json").read_text())
+    case = rep["cases"][0]
+    bodies = sorted(case["bodies"], key=lambda b_: b_["order"])
+    texts = [Path(b_["manifest"]).read_text() for b_ in bodies]
+    w = legophys.World.from_catalog_part(texts[0], xyz=bodies[0]["xyz"], wxyz=bodies[0]["wxyz"])
+    w.add_catalog_part(texts[1], bodies[1]["xyz"], bodies[1]["wxyz"])
+    w.step(120)
+    snap = bytes(w.save())
+    w.step(200)
+    a = (np.asarray(w.poses()).tobytes(), np.asarray(w.velocities()).tobytes())
+    w2 = legophys.World.restore(snap)
+    w2.step(200)
+    b = (np.asarray(w2.poses()).tobytes(), np.asarray(w2.velocities()).tobytes())
+    repairs = [list(map(float, r)) for r in w.initial_repairs()] if hasattr(w, "initial_repairs") else None
+    # Case 2 (sensitive): s1747 warm production snapshot; mid-run its exact-path state carries a 38799 row at
+    # ~-7.4 um (deeper than the 5 um skin), so a repair on restore would move it and break identity.
+    S = "/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v13-0616-list26/batch_1710-1749/seed_01747/tick12000.snapshot"
+    w3 = legophys.World.restore(open(S, "rb").read())
+    w3.step(50)
+    snap3 = bytes(w3.save())
+    w3.step(100)
+    a3 = (np.asarray(w3.poses()).tobytes(), np.asarray(w3.velocities()).tobytes())
+    w4 = legophys.World.restore(snap3)
+    w4.step(100)
+    b3 = (np.asarray(w4.poses()).tobytes(), np.asarray(w4.velocities()).tobytes())
+    same = a == b and a3 == b3
+    return result(same, 0.0 if same else 1.0, 0.5, "0 = restored run bit-identical to the uninterrupted run",
+                  config=getattr(legophys, "CONFIG", ""), initial_repairs_fresh=repairs, repro_case_same=a == b, s1747_case_same=a3 == b3,
+                  restored_repairs=(list(w2.initial_repairs()) if hasattr(w2, "initial_repairs") else None))
+
+
 @scene("arm_robot_only_identity", ["arm", "identity"])
 def _():
     """Robot-only compiled arm (arm-catalog-append fixture): 8-tick hold then an 800-tick driven move."""

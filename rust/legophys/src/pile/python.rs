@@ -1468,6 +1468,10 @@ impl World {
             crate::collision::validate(&part.shape, &part.annuli).map_err(PyValueError::new_err)?;
         }
         world.restart_settlement("restore");
+        // Coordinator: restore = continuation. A restored mid-run exact-path state can legitimately carry pairs
+        // deeper than the skin (up to the 150 um latch), so the initial-state repair never runs on restore unless
+        // a tool opts in explicitly (LEGOPHYS_INITIAL_REPAIR_ON_RESTORE=1).
+        world.initial_repaired = !crate::env_on("LEGOPHYS_INITIAL_REPAIR_ON_RESTORE");
         Ok(world)
     }
 }
