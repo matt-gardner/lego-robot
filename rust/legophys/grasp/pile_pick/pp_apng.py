@@ -25,13 +25,12 @@ for t in range(0, T, speed):
     dr.rectangle([0, H_ - 50, W_, H_], fill=(0, 0, 0))
     sp = f"  (15 fps, real time)" if speed == 2 else (f"  ({speed}x)" if speed > 1 else "")
     dr.text((6, 4), f"{meta['version']}  t = {times[t]:6.3f} s{sp}   phase: {phases[t]}", fill=(255, 255, 255))
-    dr.text((6, 19), f"SO-101 + accepted v13-rim production pile {res['pile'].split('/')[-2]} (97 parts)   target {res['part']}",
+    dr.text((6, 19), f"SO-101 sparse pile {res['pile'].split('/')[-2]}   target {res['part']}   {os.environ.get('LABEL', '')}",
             fill=(220, 220, 220))
-    dr.text((6, 34), "magenta = target brick    green = goal", fill=(255, 120, 255))
+    dr.text((6, 34), "red/magenta = target brick    green = goal", fill=(255, 120, 255))
     dr.text((6, H_ - 46), pick, fill=(120, 255, 120) if res["picked"] else (255, 120, 120))
     dr.text((6, H_ - 31), place, fill=(120, 255, 120) if res["placed"] else (255, 120, 120))
-    dr.text((6, H_ - 16), f"neighbours moved >1 mm at end: {nb['n_final_gt_1mm']} (max {nb['final_disp_mm_max']:.1f} mm: "
-            f"2705 rod creep, arm-world pile path, see report)", fill=(220, 220, 120))
+    dr.text((6, H_ - 16), f"neighbours moved >1 mm at end: {nb['n_final_gt_1mm']} (max {nb['final_disp_mm_max']:.1f} mm)", fill=(220, 220, 120))
     frames.append(im.quantize(colors=256, method=Image.Quantize.MEDIANCUT))
 ms = int(round(1000 * speed / 30))
 frames[0].save(out, save_all=True, append_images=frames[1:], duration=ms, loop=0, format="PNG", optimize=False)

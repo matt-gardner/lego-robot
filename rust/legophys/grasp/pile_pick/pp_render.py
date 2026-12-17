@@ -89,7 +89,12 @@ def main(npz, raw, size, cam_cfg):
     frames = range(len(d["t"]))
     if os.environ.get("FRAMES"):
         a_, b_ = map(int, os.environ["FRAMES"].split(":")); frames = range(a_, b_)
+    follow = os.environ.get("FOLLOW") == "1"; look = None
     for f in frames:
+        if follow:   # camera tracks the target part (EMA) so the part in the jaws stays in view
+            p = np.asarray(d["bodies"][f][T][:3], float)
+            look = p if look is None else 0.85 * look + 0.15 * p
+            cam.lookat[:] = look
         data.qpos[jid] = d["q"][f]
         B = d["bodies"][f]
         for i, mi in enumerate(mocap):
