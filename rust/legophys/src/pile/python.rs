@@ -928,6 +928,11 @@ impl World {
             .as_ref()
             .map_or_else(Vec::new, |r| r.current_self_contacts())
     }
+    /// perf (coordinator, generation): while `on`, the stick/exact path (STICK_FIRST, STICK_EXACT and so
+    /// COLLAPSE/SKIP) and DIAG_NO_PROJ are ignored and the stock solver runs. PROCESS-WIDE, not per world.
+    fn set_stock_override(&self, on: bool) {
+        crate::set_stock_override(on);
+    }
     /// Enable a rolling cumulative sampled-motion budget; never changes dynamics.
     #[pyo3(signature=(window_s, max_motion_m=0.0001))]
     fn configure_settlement(&mut self, window_s: f64, max_motion_m: f64) -> PyResult<()> {

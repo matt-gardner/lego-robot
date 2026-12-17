@@ -313,14 +313,23 @@ thread_local! {
     pub(crate) static STICK_EXCLUDE: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// perf: process-wide runtime switch to the stock solver (World.set_stock_override).
+static STOCK_OVERRIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(crate) fn set_stock_override(on: bool) {
+    STOCK_OVERRIDE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+pub(crate) fn stock_override() -> bool {
+    STOCK_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// DIAG (B, stick-first): LEGOPHYS_STICK_FIRST=1.
 fn stick_first_on() -> bool {
     static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *S.get_or_init(|| std::env::var("LEGOPHYS_STICK_FIRST").is_ok_and(|v| !matches!(v.as_str(), "" | "0" | "false" | "off" | "no")))
+    !stock_override() && *S.get_or_init(|| std::env::var("LEGOPHYS_STICK_FIRST").is_ok_and(|v| !matches!(v.as_str(), "" | "0" | "false" | "off" | "no")))
 }
 
 fn exact_on() -> bool {
-    std::env::var("LEGOPHYS_STICK_EXACT").is_ok_and(|v| !matches!(v.as_str(), "" | "0" | "false" | "off" | "no"))
+    !stock_override() && std::env::var("LEGOPHYS_STICK_EXACT").is_ok_and(|v| !matches!(v.as_str(), "" | "0" | "false" | "off" | "no"))
 }
 
 thread_local! {
@@ -865,6 +874,7 @@ fn stick_first(
                 let mut best: Option<(f64, (Vec<(V, V)>, Vec<V>), char)> = None;
                 let mut conv_kes: Vec<(char, f64)> = vec![];
                 let mut it_max = 0;
+                let mut last_off: Vec<f64> = vec![];
                 for start in starts_env.chars() {
                     let init = match start { 'b' => pgs_slip.clone(), 'c' => only_moving.clone(), _ => ccp_slip.clone() };
                     restore(b, contacts, &s0);
@@ -904,6 +914,7 @@ fn stick_first(
                         res_prev = res;
                     }
                     it_max = it_max.max(it);
+                    last_off = off.clone();
                     if converged {
                         let k = ke(b);
                         conv_kes.push((start, k));
@@ -921,6 +932,26 @@ fn stick_first(
                 match best {
                     Some((k_ds, s, _)) => {
                         restore(b, contacts, &s);
+                        // perf/B: frozen-row consistency (LEGOPHYS_STICK_FROZEN_LOG=1): a frozen row whose final slip
+                        // (the offset it would iterate to) differs from its frozen offset by > DS_TOL is not at a
+                        // Coulomb fixed point. LEGOPHYS_STICK_FROZEN_REJECT=1 rejects such islands.
+                        if any_frozen {
+                            let fin = slip_of(b, contacts);
+                            let mut n_bad = 0;
+                            for k in 0..frozen.len() {
+                                let d = (fin[k] - last_off[k]).abs();
+                                if frozen[k] && d > DS_TOL {
+                                    n_bad += 1;
+                                    if std::env::var_os("LEGOPHYS_STICK_FROZEN_LOG").is_some() {
+                                        eprintln!("FROZENBAD pair {:?} off {:.3e} final {:.3e} d {:.3e}", contacts[irows[k].0].pair, last_off[k], fin[k], d);
+                                    }
+                                }
+                            }
+                            if n_bad > 0 && std::env::var_os("LEGOPHYS_STICK_FROZEN_REJECT").is_some() {
+                                restore(b, contacts, &s0);
+                                continue;
+                            }
+                        }
                         // maximal dissipation also against PGS's own (approximate) solution
                         if k_ds <= k_pgs * (1. + 1e-9) + 1e-300 || std::env::var_os("LEGOPHYS_STICK_DS_NOKE").is_some() {
                             ds_ok[r] = true;
