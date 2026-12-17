@@ -1348,6 +1348,11 @@ impl Robot {
                     #[cfg(all(test, feature="python"))]
                     let passive_before_shift=stage::capture(||shift);
                     shift -= direction * (excess / effective);
+                    if crate::env_flag!("LEGOPHYS_DIAG_ARM_SHIFT") && (direction * (excess / effective)).amax() > 0.05 {
+                        eprintln!("ARM_SHIFT row {row_index} slot {:?} gap {:.4} excess {:.4} effective {:.3e} normal {:?} \
+                                   |dir| {:.3e} step {:?}", row.slot, row.gap, excess, effective, row.normal.as_slice(),
+                                  direction.norm(), (direction * (excess / effective)).as_slice());
+                    }
                     #[cfg(all(test, feature="python"))]
                     stage::record(stage::Event::LinearPosition,||(&passive_before_shift,&shift,row_index,excess,effective,&direction));
                     violation = violation.max(excess);

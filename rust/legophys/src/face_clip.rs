@@ -312,6 +312,11 @@ pub(crate) fn refine(
     old: &[ContactManifold<(), V>],
 ) {
     for m in manifolds.iter_mut() {
+        // No points = no contact within the prediction distance: parry leaves local_n1 stale, so it is not a contact
+        // normal and must not choose faces (it chose the 4 m table's SIDE face: a -1081.8 mm row, arm teleport).
+        if m.points.is_empty() {
+            continue;
+        }
         let (s1, s2) = (leaf(first, m.subshape1), leaf(second, m.subshape2));
         if !(hull_leaf(s1) || hull_leaf(s2)) {
             continue;
@@ -579,6 +584,39 @@ mod tests {
         for c in &p {
             assert!(c.local_p1.y.abs() - 0.8 < 1e-4 && c.dist < 0.02, "row {:?} {}", c.local_p1, c.dist);
         }
+    }
+
+    /// A manifold parry returns with NO points (leaves beyond the prediction distance) carries no contact normal:
+    /// its local_n1 is stale. refine used it anyway: SO-101 jaw hull above the 4 m table cuboid, stale n1 = the pad's
+    /// +x face normal -> reference = pad, incident = the table's -x SIDE face 2 m away -> one row at -1081.8 mm, the
+    /// arm projection teleported the joints (push_pile_v4_0001 ramp, t 2.776). Here: a 12-gon plate 0.5 mm above a
+    /// 4 m slab (beyond the 0.02 prediction), stale n1 = the plate's big +z face: refine must add nothing.
+    #[test]
+    fn refine_ignores_an_empty_manifold_with_a_stale_normal() {
+        let mut pts = Vec::new();
+        for z in [-1f32, 1.] {
+            for i in 0..12 {
+                let a = i as f32 / 12. * std::f32::consts::TAU;
+                pts.push(Point3::new(30. * a.cos(), 30. * a.sin(), z));
+            }
+        }
+        let hull = SharedShape::convex_hull(&pts).unwrap();
+        let table = SharedShape::cuboid(2000., 2000., 10.);
+        let rel = Isometry3::translation(0., 0., -1. - 0.5 - 10.);          // slab top 0.5 mm below the plate
+        let mut manifolds: Vec<ContactManifold<(), V>> = Vec::new();
+        let mut ws = None;
+        DefaultQueryDispatcher.contact_manifolds(&rel, hull.as_ref(), table.as_ref(), 0.02, &mut manifolds, &mut ws).unwrap();
+        if manifolds.is_empty() {
+            manifolds.push(ContactManifold::with_data(0, 0, ()));
+        }
+        for m in manifolds.iter_mut() {
+            m.points.clear();                                                // as parry returned it at t 2.776
+            m.local_n1 = Vector3::z();                                       // stale: away from the slab
+            m.local_n2 = -Vector3::z();
+        }
+        refine(hull.as_ref(), table.as_ref(), &rel, 0.02, &mut manifolds, &[]);
+        let p: Vec<f32> = manifolds.iter().flat_map(|m| m.points.iter().map(|c| c.dist)).collect();
+        assert!(p.is_empty(), "refine invented rows from a stale normal: dists {p:?}");
     }
 
     #[test]
