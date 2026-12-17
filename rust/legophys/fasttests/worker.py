@@ -31,6 +31,17 @@ def main():
         info.update(r)
     except Exception:
         info.update(passed=False, error=traceback.format_exc()[-1500:])
+    # Suite-wide invariant (coordinator, 0.6.17): every caught parry EPA panic must be answered by the exact
+    # support-function fallback (A2 epa-fallback), never silently dropped. Skipped when the fallback is switched off.
+    counters = getattr(legophys.World, "caught_panic_counters", None)
+    if counters is not None:
+        c = {k: int(v) for k, v in counters(False).items()}
+        info["caught_panic_counters"] = c
+        fallback_off = os.environ.get("LEGOPHYS_NO_EPA_FALLBACK", "").strip().lower() not in ("", "0", "false", "off", "no")
+        if not fallback_off and c.get("epa_panics", 0) != c.get("epa_fallbacks", 0):
+            info["passed"] = False
+            info["error"] = (info.get("error") or "") + (
+                f"\ninvariant epa_panics == epa_fallbacks violated: {c.get('epa_panics')} != {c.get('epa_fallbacks')}")
     info["wall_s"] = time.time() - t0
 
     def clean(o):
