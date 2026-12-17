@@ -1185,7 +1185,7 @@ mod checks {
         let geometry = Geometry { table: &table, shape: &shape, annuli: &annuli, center: mass.local_com.cast(), inertia,
             parts: &parts, static_friction: &[], table_annuli: &crate::collision::SOLID, static_parts: None };
         let mut observer = crate::impulse_ledger::Observer::default();
-        observer.configure(true);
+        observer.configure_substeps(true, true);
         let k = substep_count();
         assert!(k > 1, "test needs a substepped solve");
         let m_kg = crate::arm::coupled::BRICK_KG; // inverse_mass 1 = one reference mass (ledger impulse = j_ref * BRICK_KG * 1e-3)
@@ -1238,6 +1238,72 @@ mod checks {
             }
         }
         assert!(loaded > 0 && static_rows > 0, "the cylinder must load the table");
+    }
+
+    #[test]
+    fn impulse_ledger_substep_detail_is_opt_in() {
+        // Default recording (accept_068 F1 trace size): substepped solves write ONE tick-total row per contact /
+        // rolling couple, untagged, and no body_velocities, exactly the pre-substep-resolution aggregate. Opt-in
+        // detail (configure_substeps(.., true)) writes the per-substep rows, which sum to the same totals. Physics
+        // is identical either way (observational only).
+        let (r, h) = (7.6f32, 16.4f32);
+        let shape = SharedShape::compound(vec![(Isometry3::identity(), SharedShape::cylinder(h, r))]);
+        let annuli = crate::collision::Annuli::new();
+        let table = SharedShape::cuboid(2000., 2000., 10.);
+        let mass = shape.mass_properties(1.);
+        let inertia = (mass.reconstruct_inverse_inertia_matrix() * mass.mass()).cast::<f64>();
+        let parts = vec![Part { shape: shape.clone(), annuli: annuli.clone(), center: mass.local_com.cast(),
+            inverse_inertia: inertia, friction: 1., rolling_resistance: 0.01, narrow_geometry: Default::default() }];
+        let geometry = Geometry { table: &table, shape: &shape, annuli: &annuli, center: mass.local_com.cast(), inertia,
+            parts: &parts, static_friction: &[], table_annuli: &crate::collision::SOLID, static_parts: None };
+        let gravity = V::new(0., 0., -9810.);
+        let init = || {
+            let poses = vec![Isometry3::translation(0., 0., -10.), Isometry3::translation(0., 0., r as f64 + 0.15)];
+            let mut bodies: Vec<_> = [0., 1.]
+                .map(|inverse_mass| Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass, inverse_inertia: M::zeros() })
+                .into();
+            bodies[1].velocity = V::new(80., 0., -100.);
+            bodies[1].spin = V::new(0., 3., 0.);
+            (poses, bodies, BTreeMap::new())
+        };
+        let (mut pa, mut ba, mut ca) = init();
+        let (mut pb, mut bb, mut cb) = init();
+        let (mut detail, mut plain) = (crate::impulse_ledger::Observer::default(), crate::impulse_ledger::Observer::default());
+        detail.configure_substeps(true, true);
+        plain.configure(true);
+        let k = substep_count();
+        assert!(k > 1, "test needs a substepped solve");
+        let key = |p: &crate::impulse_ledger::PairImpulse| format!("{} {:?} {:?} {:?}", p.producer, p.a, p.b, p.application_point_world_m);
+        let mut compared = 0usize;
+        for tick in 0..60u64 {
+            let cap = crate::impulse_ledger::Capture::begin(&detail, tick, 0.002, 1, false);
+            advance_scene(&geometry, &mut pa, &mut ba, &mut ca, 0.002, gravity, None);
+            let la = cap.finish();
+            let cap = crate::impulse_ledger::Capture::begin(&plain, tick, 0.002, 1, false);
+            advance_scene(&geometry, &mut pb, &mut bb, &mut cb, 0.002, gravity, None);
+            let lb = cap.finish();
+            assert_eq!(format!("{:?}{:?}{:?}", pa[1], ba[1].velocity, ba[1].spin), format!("{:?}{:?}{:?}", pb[1], bb[1].velocity, bb[1].spin), "tick {tick}: physics diverged");
+            assert!(lb.body_velocities.is_empty() && lb.pairs.iter().all(|p| p.substep.is_none()), "tick {tick}: default carries substep detail");
+            assert!(!la.body_velocities.is_empty(), "tick {tick}: detail missing body velocities");
+            let mut sum: BTreeMap<String, (V, f64, usize)> = BTreeMap::new();
+            for p in &la.pairs {
+                let e = sum.entry(key(p)).or_insert((V::zeros(), 0., 0));
+                let j = V::from(p.impulse_on_b_world_ns) + V::from(p.pure_couple_on_b_world_nms);
+                e.0 += j; e.1 += j.norm(); e.2 += 1;
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            for p in &lb.pairs {
+                let kk = key(p);
+                assert!(seen.insert(kk.clone()), "tick {tick}: default has two rows for one contact: {kk}");
+                let (s, scale, n) = sum.get(&kk).unwrap_or_else(|| panic!("tick {tick}: no detailed rows for {kk}"));
+                assert!(*n == 1 || *n == k, "tick {tick}: {n} detailed rows for {kk}");
+                let tot = V::from(p.impulse_on_b_world_ns) + V::from(p.pure_couple_on_b_world_nms);
+                assert!((tot - s).norm() <= 4. * (k as f64) * f64::EPSILON * (scale + tot.norm()), "tick {tick}: {kk}: {tot:?} vs {s:?}");
+                compared += (*n == k) as usize;
+            }
+            assert_eq!(seen.len(), sum.len(), "tick {tick}: row sets differ");
+        }
+        assert!(compared > 0, "test must compare substep-split rows");
     }
 
     #[test]
@@ -2927,7 +2993,7 @@ fn advance_scene(
                 if crate::impulse_ledger::active() {
                     // Every substep solves a clone of rolling_base: same rows, same order.
                     let couples = crate::rolling::ledger_couples(&rolling);
-                    sub_rolling.push(couples.clone());
+                    if crate::impulse_ledger::substep_detail() { sub_rolling.push(couples.clone()); }
                     if rolling_ledger.is_empty() {
                         rolling_ledger = couples;
                     } else {
@@ -2940,7 +3006,7 @@ fn advance_scene(
             drop(global_span);
             if led {
                 crate::impulse_ledger::velocities("post_solve", bodies, V::zeros());
-                sub_impulses.push(contacts.iter().map(|c| c.impulse).collect());
+                if crate::impulse_ledger::substep_detail() { sub_impulses.push(contacts.iter().map(|c| c.impulse).collect()); }
             }
             for (tt, c) in total.iter_mut().zip(&contacts) {
                 *tt += c.impulse;
@@ -3276,7 +3342,7 @@ fn advance_scene(
                     if crate::impulse_ledger::active() {
                         // Every substep solves a clone of rolling_base: same rows, same order.
                         let couples = crate::rolling::ledger_couples(&rolling);
-                        sub_rolling.push(couples.clone());
+                        if crate::impulse_ledger::substep_detail() { sub_rolling.push(couples.clone()); }
                         if rolling_ledger.is_empty() {
                             rolling_ledger = couples;
                         } else {
@@ -3288,7 +3354,7 @@ fn advance_scene(
                 }
                 if led {
                     crate::impulse_ledger::velocities("post_solve", bodies, V::zeros());
-                    sub_impulses.push(contacts.iter().map(|c| c.impulse).collect());
+                    if crate::impulse_ledger::substep_detail() { sub_impulses.push(contacts.iter().map(|c| c.impulse).collect()); }
                 }
                 for (t, c) in total.iter_mut().zip(&contacts) {
                     *t += c.impulse;

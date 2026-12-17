@@ -96,7 +96,7 @@ fn ledger_keeps_only_the_kept_attempt_of_a_cc1_redo() {
     w.control(goal).unwrap();
     let n = w.bodies.len();
     w.bodies[n - 1].velocity = V::new(0., 3000., 0.);
-    w.impulse_observer.configure(true);
+    w.impulse_observer.configure_substeps(true, true);
     let (mut redos, mut loaded) = (0usize, 0usize);
     let scale = crate::arm::coupled::BRICK_KG * 1e-3;   // ledger N s per reference-mass mm/s
     for tick in 0..300 {
