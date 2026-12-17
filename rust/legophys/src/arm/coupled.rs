@@ -876,6 +876,9 @@ impl Robot {
                     margin,
                     &mut pair.manifolds,
                 );
+                if crate::arm::seam::enabled() {
+                    crate::arm::seam::fix(self.shapes[i].as_ref(), geometry.shape(b).as_ref(), &pair.start.cast(), &mut pair.manifolds);
+                }
                 drop(manifold_span);
                 for (mi, m) in pair.manifolds.iter_mut().enumerate() {
                     let local = m.subshape_pos1.unwrap_or_default();

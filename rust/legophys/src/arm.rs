@@ -9,6 +9,7 @@ use rapier3d::{
 use roxmltree::Node;
 type Pose = Isometry3<f64>;
 pub(crate) mod coupled;
+pub(crate) mod seam;
 pub(crate) mod dynamics;
 pub(crate) mod kinematics;
 pub mod revolute;
