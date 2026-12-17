@@ -10,6 +10,30 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 SECONDS, EVERY = 30.0, 15
 NET, PATH, ROT = 1.0, 0.5, 0.05
+OMEGA_THR = 0.05   # rad/s (coordinator: rotational rocking, e.g. s1860 9.6 Hz, ~0.01 mm displacement)
+
+
+def step_sampled(w, n_ticks, nb, W):
+    """Step n_ticks one at a time, appending every tick's |omega| (rad/s, [nb]) to W. Displacement metrics miss
+    rotational rocking; peak |omega| and time above OMEGA_THR are reported alongside them."""
+    for _ in range(n_ticks):
+        w.step(1)
+        W.append(np.linalg.norm(np.asarray(w.velocities())[:nb, 3:6], axis=1))
+
+
+def omega_stats(W, dt_tick, names, focus_idx=None):
+    W = np.asarray(W)
+    if W.size == 0:
+        return {}
+    peak = W.max(0); above = (W > OMEGA_THR).sum(0) * dt_tick
+    i = int(peak.argmax())
+    r = {"omega_peak_rad_s": float(peak[i]), "omega_peak_body": i + 1, "omega_peak_name": names[i],
+         "omega_above_s": float(above[i]), "omega_thr_rad_s": OMEGA_THR,
+         "omega_movers": [[int(j) + 1, names[j], round(float(peak[j]), 4), round(float(above[j]), 3)]
+                          for j in np.argsort(-above) if above[j] >= 0.5][:12]}   # bodies > thr for >= 0.5 s
+    if focus_idx:
+        r["focus_omega"] = {"peak_rad_s": float(peak[focus_idx].max()), "above_s": float(above[focus_idx].max())}
+    return r
 
 
 def lp_config():
@@ -116,11 +140,13 @@ def run_restore(out, tag):
             st = json.load(open(s))
             w = legophys.World.restore(open(os.path.join(st["source"], "world.snapshot"), "rb").read())
             nb = len(st["bodies"])
-            P = [np.asarray(w.poses())[:nb, :7]]
+            P = [np.asarray(w.poses())[:nb, :7]]; Wm = []
             for _ in range(int(SECONDS / DT) // EVERY):
-                w.step(EVERY); P.append(np.asarray(w.poses())[:nb, :7])
+                step_sampled(w, EVERY, nb, Wm); P.append(np.asarray(w.poses())[:nb, :7])
             r = metrics(np.array(P), EVERY * DT); r.update(state=os.path.basename(s), engine=tag, native=nat, config=lp_config(), arm="warm_restore",
                                                          native_match=st["native_sha256"][:8] == nat)
+            bn = [b["name"] for b in st["bodies"]]; focus = os.environ.get("COLD30_PART")
+            r.update(omega_stats(Wm, DT, bn, [i for i, nm in enumerate(bn) if nm == focus] if focus else None))
             for k in ("net", "path", "rot"):
                 r[f"{k}_name"] = st["bodies"][r[f"{k}_body"] - 1]["name"]
             f.write(json.dumps(r) + "\n"); f.flush(); print(json.dumps(r), flush=True)
@@ -163,14 +189,14 @@ def run_prod(pile_dir, tag, out_jsonl, seeds):
         for sd in seeds:
             w, names = prod_cold_world(pile_dir, sd or None)
             n = len(names); dt = w.dt
-            P = [np.asarray(w.poses())[:n, :7]]
+            P = [np.asarray(w.poses())[:n, :7]]; Wm = []
             mark = os.environ.get("COLD30_TICKMARK") == "1"
             for j in range(int(round(SECONDS / dt)) // EVERY):
                 if mark:
                     for t in range(EVERY):
-                        sys.stderr.write(f"TICK {j * EVERY + t + 1}\n"); sys.stderr.flush(); w.step(1)
+                        sys.stderr.write(f"TICK {j * EVERY + t + 1}\n"); sys.stderr.flush(); step_sampled(w, 1, n, Wm)
                 else:
-                    w.step(EVERY)
+                    step_sampled(w, EVERY, n, Wm)
                 P.append(np.asarray(w.poses())[:n, :7])
             r = metrics(np.array(P), EVERY * dt)
             Pa = np.array(P); netb = np.linalg.norm(Pa[-1, :, :3] - Pa[0, :, :3], axis=1) * 1e3
@@ -180,6 +206,8 @@ def run_prod(pile_dir, tag, out_jsonl, seeds):
             rotb = 2 * np.arccos(np.clip(np.abs((q0 * q1).sum(1)), 0, 1))
             r["rot_movers"] = [int(i) + 1 for i in np.argsort(-rotb) if rotb[i] > 0.05][:12]   # net rotation > 0.05 rad
             focus = os.environ.get("COLD30_PART")
+            fidx = [i for i, nm in enumerate(names) if nm == focus] if focus else None
+            r.update(omega_stats(Wm, dt, names, fidx))
             if focus:
                 idx = [i for i, n in enumerate(names) if n == focus]
                 if idx:
