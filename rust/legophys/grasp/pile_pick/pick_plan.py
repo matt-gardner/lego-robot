@@ -29,7 +29,7 @@ JAW_DEPTH = 0.012
 WRIST_CLEAR = 0.055
 REACH = (0.14, 0.29)
 FLAT_VERTICAL = math.cos(math.radians(10))
-SWEPT_MARGIN = 0.001
+SWEPT_MARGIN = float(os.environ.get("SWEPT_MARGIN_MM", "1")) * 1e-3
 # jaw_band is a box proxy (12 mm deep x 12 mm out x +-12 mm) for the space the jaws need. The 'swept' rule tests the
 # exact posed collision geometry of every arm link (jaw hulls included) along approach/descend/close, so it already
 # decides whether the fingers fit. JAW_BAND_RULE=swept drops the proxy (dense piles: neighbours sit within 12 mm of
@@ -143,7 +143,11 @@ class ArmVolumes:
                 if k == "box":
                     data = np.asarray(g["size"], float)
                 elif k == "mesh":
-                    data = Delaunay(np.asarray(g["vertices"], float).reshape(-1, 3))
+                    # inflate the hull by SWEPT_MARGIN (vertices pushed out from the centroid) so jaw/gripper meshes get
+                    # the same clearance margin as boxes/capsules (before: exact hull, 0 margin -> approach clips, s01712)
+                    V = np.asarray(g["vertices"], float).reshape(-1, 3); cV = V.mean(0); dV = V - cV
+                    nV = np.linalg.norm(dV, axis=1, keepdims=True)
+                    data = Delaunay(cV + dV * (1 + SWEPT_MARGIN / np.maximum(nV, 1e-6)))
                 elif k in ("sphere", "capsule"):
                     data = (float(g["size"][0]), float(g["size"][1]) if k == "capsule" else 0.0)
                 else:
@@ -151,7 +155,7 @@ class ArmVolumes:
                 if k == "box":
                     rad = float(np.linalg.norm(data))
                 elif k == "mesh":
-                    rad = float(np.linalg.norm(np.asarray(g["vertices"], float).reshape(-1, 3), axis=1).max())
+                    rad = float(np.linalg.norm(np.asarray(g["vertices"], float).reshape(-1, 3), axis=1).max()) + SWEPT_MARGIN
                 else:
                     rad = data[0] + data[1]
                 self.geoms.append((li, k, pos, R, data, rad + SWEPT_MARGIN + 1e-4))
