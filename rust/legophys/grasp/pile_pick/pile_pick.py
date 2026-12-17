@@ -12,7 +12,7 @@ import legophys
 from legophys import robot_file
 
 HERE = Path(__file__).resolve().parent
-ROBOT = HERE.parents[1] / "robot" / "so101.legophys-robot.json"
+ROBOT = Path(os.environ["ROBOT_FILE"]) if os.environ.get("ROBOT_FILE") else HERE.parents[1] / "robot" / "so101.legophys-robot.json"
 PILE = Path(os.environ.get("PILE", "/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v13-0613-list26/"
                                   "batch_1430-1469/seed_01434/pile_0001"))
 OFFSET = np.array([float(os.environ.get("OFFX", 0.22)), float(os.environ.get("OFFY", 0.0)), 0.0])

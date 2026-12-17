@@ -101,18 +101,26 @@ def main(out):
     others = np.vstack([wp[j] for j in range(n) if j != TARGET])
     rep["goal_clearance_mm"] = float((np.linalg.norm(others[:, :2] - GOAL_XY, axis=1).min() - np.abs(hi_l[:2]).max()) * 1e3)
 
+    TILT = json.loads(os.environ["TILT_JSON"]) if os.environ.get("TILT_JSON") else None
+
     def ik(pos, heading, seed):
-        q, ep, er, ok = robot.ik(w, "grasp", list(map(float, pos)), heading, seed=list(map(float, seed)))
+        kw = {"desired_rot": [list(map(float, r)) for r in TILT["rot"]]} if TILT else {}
+        q, ep, er, ok = robot.ik(w, "grasp", list(map(float, pos)), heading, seed=list(map(float, seed)), **kw)
         return (np.asarray(q[:5]) if ok else None), ep
     chosen = None
     hs = [yaw + math.pi / 2, yaw - math.pi / 2, yaw, yaw + math.pi]
     if os.environ.get("HEADING_IDX"):
         hs = [hs[int(os.environ["HEADING_IDX"])]]
+    if TILT:
+        hs = [TILT["heading"]]
+    appr = np.asarray(TILT["n"], float) if TILT else np.array([0., 0., 1.])
     for heading in hs:
         gx = np.array([math.cos(heading), math.sin(heading)])
-        rel = me[:, :2] - p[:2]
-        half = float(np.abs(rel @ gx).max())
-        contact = np.r_[p[:2] - gx * (half + 0.001 - 0.00735), top + .0024]
+        import pick_plan
+        if TILT:
+            contact = np.asarray(TILT["contact"], float)
+        else:
+            contact, half = pick_plan.grasp_contact(pick_plan.dense_points(texts[TARGET]) @ quat_rot(P_set[TARGET][3:]).T + P_set[TARGET][:3], heading)
         at, e2 = ik(contact, heading, q0)
         print("heading", round(math.degrees(heading), 1), "contact", np.round(contact, 4), "at", at is not None, round(e2, 5), flush=True)
         if at is None:
@@ -120,7 +128,7 @@ def main(out):
 
         def highest(seed_q, cap=0.05):
             for dz in np.arange(cap, 0.009, -0.0025):
-                q_, _ = ik(contact + [0, 0, dz], heading, seed_q)
+                q_, _ = ik(contact + appr * dz, heading, seed_q)
                 if q_ is not None:
                     return q_, float(dz)
             return None, 0.0
