@@ -119,8 +119,14 @@ pub(crate) fn circle_points(c0: D, f: D, rho: f64, other: &dyn Shape, pose: &Iso
 /// so a near-parallel face (every rim point tied to nm) keeps the same points
 /// under a tiny pose change. The region's `points` must include its own axis
 /// extremes (e.g. c0 ± rho·axis on circles).
-pub(crate) fn patch_axes(r: &Region, other: &dyn Shape, pose: &Isometry3<f32>, prediction: f32, axes: [D; 2]) -> Option<(Vec<(f64, D, D)>, f64)> {
-    let pts = candidates(r, other, pose, prediction)?;
+pub(crate) fn patch_axes(r: &Region, other: &dyn Shape, pose: &Isometry3<f32>, prediction: f32, axes: [D; 2]) -> Option<(Vec<(f64, D, D)>, (f64, D, D))> {
+    reduce_axes(candidates(r, other, pose, prediction)?, prediction, axes)
+}
+
+/// `patch_axes`'s reduction over given candidates (gap, point, partner point),
+/// all already within the prediction band. Also returns the deepest candidate.
+pub(crate) fn reduce_axes(pts: Vec<(f64, D, D)>, prediction: f32, axes: [D; 2]) -> Option<(Vec<(f64, D, D)>, (f64, D, D))> {
+    if pts.is_empty() { return None; }
     let mut keep: Vec<usize> = Vec::new();
     for a in axes {
         for s in [1., -1.] {
@@ -132,8 +138,8 @@ pub(crate) fn patch_axes(r: &Region, other: &dyn Shape, pose: &Isometry3<f32>, p
     }
     let shallow = keep.iter().map(|&k| pts[k].0).fold(f64::INFINITY, f64::min);
     let deep = (0..pts.len()).min_by(|&i, &j| pts[i].0.total_cmp(&pts[j].0))?;
-    let deepest = pts[deep].0;
-    if deepest < shallow - prediction as f64 {
+    let deepest = pts[deep];
+    if deepest.0 < shallow - prediction as f64 {
         keep.push(deep);
     }
     Some((keep.into_iter().map(|i| pts[i]).collect(), deepest))

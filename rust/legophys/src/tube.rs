@@ -357,18 +357,20 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
         && (other.as_cuboid().is_some() || other.as_convex_polyhedron().is_some())
         && PRODUCER.with(|p| p.get()) != "ring_edge"
         && !crate::env_flag!("LEGOPHYS_NO_ANNULUS_PATCH") {
-        let (p, exact) = t.annulus_patch(pose, other.as_ref(), contacts[0].normal1.y.signum(), margin);
-        // Never replace a deeper row (thin box passed through by the end: the
-        // ring's slab exit is the true depth, depth fuzz r4/1976). `exact` is
-        // the patch's exact deepest candidate (>= any sample's depth, so a
-        // sampled producer can only be deeper by f32 rounding of its pose:
-        // allow a few ulps of the largest coordinate involved).
+        let s = contacts[0].normal1.y.signum();
+        let (p, exact, name) = { let (p, e) = t.annulus_patch(pose, other.as_ref(), s, margin); (p, e, "annulus_patch") };
+        // Keep the existing rows when they are deeper than the exact region's
+        // deepest point (up to f32 rounding of their pose: a few ulps of the
+        // largest coordinate involved), or when that point lies beyond the
+        // partner (the end passed through a thin box: the ring's slab exit is
+        // the true depth, depth fuzz r4/1976). The patch's own rows may report
+        // up to the band less than `exact` (patch_axes).
         let deepest = contacts.iter().map(|c| c.dist).fold(f32::INFINITY, f32::min) as f64;
         let ulp = 8. * f32::EPSILON as f64 * (1. + pose.translation.vector.norm() as f64 + t.outer.radius as f64 + t.outer.half_height as f64);
-        let reported = p.iter().map(|c| c.dist).fold(f32::INFINITY, f32::min) as f64;
-        let _ = exact;
-        if !p.is_empty() && reported <= deepest + ulp {
-            set_prod("annulus_patch");
+        let ok = exact.is_some_and(|(g, q)| g <= deepest + ulp
+            && (g >= 0. || other.contains_point(pose, &Point3::from(q.cast::<f32>()))));
+        if !p.is_empty() && ok {
+            set_prod(name);
             contacts = p;
         }
     }
@@ -380,7 +382,7 @@ impl Tube {
     /// (`pose`: polytope frame -> tube frame): region = bore <= r <= ro on the
     /// end plane, boundary candidates exact (`flat_patch::circle_points` on both
     /// circles, arc ends from circle crossings of the polytope's edges).
-    pub fn annulus_patch(&self, pose: &Isometry3<f32>, other: &dyn rapier3d::parry::shape::Shape, s: f32, margin: f32) -> (Vec<Contact>, f64) {
+    pub fn annulus_patch(&self, pose: &Isometry3<f32>, other: &dyn rapier3d::parry::shape::Shape, s: f32, margin: f32) -> (Vec<Contact>, Option<(f64, crate::flat_patch::D)>) {
         use crate::flat_patch::D;
         let (ro, ri, h, s) = (self.outer.radius as f64, self.bore, self.outer.half_height as f64, s as f64);
         let tol = 1e-7 * (1. + ro);
@@ -406,7 +408,8 @@ impl Tube {
             for a in [u, -u, v, -v] { points.push(c0 + a * rho); }
         }
         let region = crate::flat_patch::Region { f, off: h, points, inside: &inside, crossings: &crossings };
-        let Some((pts, exact)) = crate::flat_patch::patch_axes(&region, other, pose, margin, [u, v]) else { return (Vec::new(), f64::INFINITY) };
+        let Some((pts, exact)) = crate::flat_patch::patch_axes(&region, other, pose, margin, [u, v]) else { return (Vec::new(), None) };
+        let exact = Some((exact.0, exact.1));
         let n1 = rapier3d::na::Unit::new_unchecked(Vector3::new(0., s as f32, 0.));
         let n2 = rapier3d::na::Unit::new_normalize(pose.rotation.inverse() * -*n1);
         (pts.into_iter().map(|(gap, p, x)| {
@@ -2426,6 +2429,7 @@ fn annulus_patch_is_continuous_in_pose() {
             Isometry3::from_parts(rapier3d::na::Translation3::new(0., ty, 0.), rot).inverse()
         };
         let a = tube_contacts(&tube, table, None, &[], &[], &pose_of(th), 0.02);
+        if th < (0.999f32).acos() - 2e-5 { assert_eq!(PRODUCER.with(|p| p.get()), "annulus_patch", "th {th}: the patch must not lose to a sampled producer"); }
         let b = tube_contacts(&tube, table, None, &[], &[], &pose_of(th + 1e-5), 0.02);
         n += 1;
         let same = hausdorff(&a, &b) < 0.01 || {
@@ -2488,7 +2492,6 @@ fn annulus_patch_ring_switch_sweep() {
     }
     eprintln!("ANNULUS_SWEEP switch: 1200 offsets, max finite jump {worst:.3} mm at s {at}, {big} nudges > 0.01 mm, {switches} producer changes");
 }
-
 #[test]
 fn annulus_patch_lobe_split_sweep() {
     // A 2 mm bar's edges sweep across the bore of a flat tube end: the
