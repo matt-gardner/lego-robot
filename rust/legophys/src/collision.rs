@@ -9,11 +9,23 @@ use std::{collections::BTreeMap, ops::{Deref,DerefMut}};
 pub struct ClipPlane {pub normal:[f64;3],pub offset_mm:f64}
 
 /// Explicit inner radii plus optional native end clipping; layout implies neither.
+/// `stud_fillets`: leaf -> top-edge (+Y cap) fillet radius in mm, only for
+/// catalog leaves tagged role "stud" (LDraw stud-logo4.dat rounded top).
 #[derive(Clone,Default)]
 #[cfg_attr(feature="python",derive(serde::Serialize,serde::Deserialize))]
-pub struct Annuli {radii:BTreeMap<u32,f32>,end_clips:BTreeMap<u32,Vec<ClipPlane>>}
+pub struct Annuli {radii:BTreeMap<u32,f32>,end_clips:BTreeMap<u32,Vec<ClipPlane>>,
+    #[cfg_attr(feature="python",serde(serialize_with="crate::pile::legacy_snapshot::ser_fillets",deserialize_with="crate::pile::legacy_snapshot::de_fillets"))]
+    stud_fillets:BTreeMap<u32,f32>}
 impl Annuli {
-    pub const fn new()->Self {Self{radii:BTreeMap::new(),end_clips:BTreeMap::new()}}
+    pub const fn new()->Self {Self{radii:BTreeMap::new(),end_clips:BTreeMap::new(),stud_fillets:BTreeMap::new()}}
+    pub(crate) fn set_stud_fillet(&mut self,leaf:u32,radius_mm:f32) {self.stud_fillets.insert(leaf,radius_mm);}
+    /// Top-edge fillet radius (mm) of a role-"stud" cylinder leaf; None when
+    /// untagged or with LEGOPHYS_NO_STUD_FILLET=1.
+    pub(crate) fn stud_fillet(&self,leaf:u32)->Option<f32> {
+        if self.stud_fillets.is_empty() || crate::env_flag!("LEGOPHYS_NO_STUD_FILLET") {return None;}
+        self.stud_fillets.get(&leaf).copied()
+    }
+    pub(crate) fn stud_fillets(&self)->&BTreeMap<u32,f32> {&self.stud_fillets}
     pub(crate) fn set_end_clips(&mut self,leaf:u32,planes:Vec<ClipPlane>) {self.end_clips.insert(leaf,planes);}
     pub(crate) fn end_clips(&self,leaf:u32)->&[ClipPlane] {self.end_clips.get(&leaf).map_or(&[],Vec::as_slice)}
     pub(crate) fn has_end_clips(&self)->bool {self.end_clips.values().any(|v|!v.is_empty())}
@@ -21,7 +33,7 @@ impl Annuli {
 }
 impl Deref for Annuli {type Target=BTreeMap<u32,f32>;fn deref(&self)->&Self::Target {&self.radii}}
 impl DerefMut for Annuli {fn deref_mut(&mut self)->&mut Self::Target {&mut self.radii}}
-impl<const N:usize> From<[(u32,f32);N]> for Annuli {fn from(v:[(u32,f32);N])->Self {Self{radii:BTreeMap::from(v),end_clips:BTreeMap::new()}}}
+impl<const N:usize> From<[(u32,f32);N]> for Annuli {fn from(v:[(u32,f32);N])->Self {Self{radii:BTreeMap::from(v),end_clips:BTreeMap::new(),stud_fillets:BTreeMap::new()}}}
 impl<'a> IntoIterator for &'a Annuli {type Item=(&'a u32,&'a f32);type IntoIter=std::collections::btree_map::Iter<'a,u32,f32>;fn into_iter(self)->Self::IntoIter {self.radii.iter()}}
 pub(crate) static SOLID: Annuli = Annuli::new();
 
