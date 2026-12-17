@@ -23,7 +23,7 @@ fn format6_snapshot_restores_with_empty_curved_warm_and_steps() {
     // Statics ride in trailers after the body; append them as format 6 did.
     let mut snap = legacy_bytes(&world, 6);
     let full = world.snapshot_bytes().unwrap();
-    assert_eq!(&full[..10], b"LEGOPHYS\x00\x09");
+    assert_eq!(&full[..10], b"LEGOPHYS\x00\x0a");
     let trailer_at = full.windows(STATIC_PARTS_TRAILER.len()).position(|w| w == STATIC_PARTS_TRAILER).unwrap();
     snap.extend_from_slice(&full[trailer_at..]);
     let mut restored = World::restore(&snap).unwrap();
@@ -70,4 +70,40 @@ fn format8_snapshot_restores_without_stud_fillets_and_format9_round_trips_them()
     let back = World::restore(&tagged.snapshot_bytes().unwrap()).unwrap();
     assert_eq!(back.parts[0].annuli.stud_fillets(), tagged.parts[0].annuli.stud_fillets());
     world.step(1).unwrap();
+}
+
+#[test]
+fn format10_round_trips_normal_stale_state_and_format9_restores_it_empty() {
+    // normal_stale's per-pair memory (regenerated last tick / degenerate) steers the next tick, so a
+    // save -> restore must carry it or the restored world is not a continuation (s1747, B's
+    // restore_continuation_identity: divergence at the first step).
+    let mut world = settled_pair();
+    assert!(!world.cache.is_empty());
+    for p in world.cache.values_mut() {
+        p.nstale_last = vec![(1, 2), (3, 4)];
+        p.nstale_degenerate = vec![(5, 6)];
+    }
+    let full = world.snapshot_bytes().unwrap();
+    assert_eq!(&full[..10], b"LEGOPHYS\x00\x0a");
+    let back = World::restore(&full).unwrap();
+    assert!(back.cache.values().all(|p| p.nstale_last == vec![(1, 2), (3, 4)] && p.nstale_degenerate == vec![(5, 6)]));
+    // A format-9 file (no nstale fields) restores them empty and steps.
+    let trailer_at = full.windows(STATIC_PARTS_TRAILER.len()).position(|w| w == STATIC_PARTS_TRAILER).unwrap();
+    let mut snap = b"LEGOPHYS\x00\x09".to_vec();
+    snap.extend(super::super::legacy_snapshot::with_version(9, || bincode::serialize(&world).unwrap()));
+    snap.extend_from_slice(&full[trailer_at..]);
+    let mut old = World::restore(&snap).unwrap();
+    assert!(old.cache.values().all(|p| p.nstale_last.is_empty() && p.nstale_degenerate.is_empty()));
+    old.step(10).unwrap();
+}
+
+#[test]
+fn save_restore_is_a_bit_identical_continuation() {
+    let mut world = settled_pair();
+    let mut back = World::restore(&world.snapshot_bytes().unwrap()).unwrap();
+    for _ in 0..50 {
+        world.step(1).unwrap();
+        back.step(1).unwrap();
+    }
+    assert!(world.poses.iter().zip(back.poses.iter()).all(|(a, b)| a == b), "restored world diverged");
 }

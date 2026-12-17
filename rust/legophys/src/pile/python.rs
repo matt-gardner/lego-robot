@@ -117,7 +117,7 @@ impl World {
     /// Framed snapshot (see save()).
     fn snapshot_bytes(&self) -> PyResult<Vec<u8>> {
         let data = bincode::serialize(self).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        // Format 9: Annuli gained `stud_fillets`; format 8: Pair gained
+        // Format 10: Pair gained `nstale_last` / `nstale_degenerate`; format 9: Annuli gained `stud_fillets`; format 8: Pair gained
         // `curved_warm`. Older formats are read only (see restore()).
         let mut framed = vec![b'L', b'E', b'G', b'O', b'P', b'H', b'Y', b'S', 0, super::legacy_snapshot::CURRENT];
         framed.extend(data);
@@ -1423,7 +1423,10 @@ impl World {
         // Format 8: Pair gained `curved_warm`; formats 6/7 lack it and restore
         // with it empty (a cold start of the curved-anchor warm rows only).
         // Format 9: Annuli gained `stud_fillets` (restored empty from <= 8).
-        let (data, legacy, version) = if let Some(d) = data.strip_prefix(b"LEGOPHYS\x00\x09") {
+        // Format 10: Pair gained `nstale_last` / `nstale_degenerate` (restored empty from <= 9).
+        let (data, legacy, version) = if let Some(d) = data.strip_prefix(b"LEGOPHYS\x00\x0a") {
+            (d, false, 10)
+        } else if let Some(d) = data.strip_prefix(b"LEGOPHYS\x00\x09") {
             (d, false, 9)
         } else if let Some(d) = data.strip_prefix(b"LEGOPHYS\x00\x08") {
             (d, false, 8)
