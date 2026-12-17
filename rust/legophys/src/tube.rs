@@ -1030,6 +1030,11 @@ impl Tube {
         let (ht, bore, ro) = (self.outer.half_height, self.bore as f32, self.outer.radius);
         let (h, r) = (cyl.half_height, cyl.radius);
         let u = pose.rotation * Vector3::y();
+        // Exact precheck: every stud point is c + t u + r w (|t| <= h, |w| = 1),
+        // so its distance from the tube axis is at most |c_xz| + h |u_xz| + r.
+        // Below the bore nothing can be seeded (all candidates are skipped).
+        let c = pose.translation.vector;
+        if c.x.hypot(c.z) + h * u.x.hypot(u.z) + r < bore { return Vec::new(); }
         let mut best_r = (f32::MIN, 0f32);
         let mut best_e = (0f32, None::<f32>);
         let mut consider = |p: Point3<f32>| {
