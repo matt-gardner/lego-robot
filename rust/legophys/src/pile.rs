@@ -2635,7 +2635,22 @@ fn advance_scene(
     np_::counts(contacts.len(), candidate_pairs);
     let projection_span = np_::Span::new(np_::PROJECTION);
     if crate::env_on("LEGOPHYS_DIAG_NO_PROJ") {
-        projections.clear();
+        // Bounded safety (B, LEGOPHYS_PROJ_SAFETY_UM=s): keep only rows whose overlap is
+        // deeper than s and correct just the excess beyond s (target 0.3*(depth - s)), so
+        // no resting/recurring overlap below s is ever projected.
+        let safety = std::env::var("LEGOPHYS_PROJ_SAFETY_UM").ok().and_then(|x| x.parse::<f64>().ok()).map(|um| um * 1e-3);
+        match safety {
+            Some(s) => projections.retain_mut(|p| {
+                let target = p.2.norm();
+                let depth = target / 0.3 + 0.005;
+                if depth <= s || target == 0. {
+                    return false;
+                }
+                p.2 *= ((depth - s) * 0.3).min(target) / target;
+                true
+            }),
+            None => projections.clear(),
+        }
     }
     if !projections.is_empty() {
         let coms: Vec<_> = (0..poses.len()).map(|i| poses[i] * geometry.center(i)).collect();
