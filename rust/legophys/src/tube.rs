@@ -2191,6 +2191,32 @@ fn tilted_stud_entering_bore_reports_its_wall_depth() {
 }
 
 #[test]
+#[ignore = "survey: tilted (multi-start) vs B&B oracle against a box; run with --ignored --nocapture"]
+fn tilted_vs_bnb_box_survey() {
+    use rapier3d::parry::shape::Cuboid;
+    let tube = Tube { outer: Cylinder::new(0.8, 3.2), bore: 2.4 };
+    let boxes = [Cuboid::new(Vector3::new(4., 1.6, 4.)), Cuboid::new(Vector3::new(0.8, 4., 0.8)), Cuboid::new(Vector3::new(1.2, 1.2, 1.2))];
+    let mut seed = 777u64;
+    let mut rnd = || { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); ((seed >> 33) as f32) / (1u64 << 31) as f32 };
+    let (mut worst, mut n, mut bad) = (0f32, 0, 0);
+    for k in 0..3000 {
+        let b = &boxes[k % 3];
+        let axis = Vector3::new(rnd() - 0.5, rnd() - 0.5, rnd() - 0.5).normalize();
+        let rot = rapier3d::na::UnitQuaternion::from_scaled_axis(axis * std::f32::consts::PI * rnd());
+        let t = Vector3::new(6. * (rnd() - 0.5), 6. * (rnd() - 0.5), 6. * (rnd() - 0.5));
+        let pose = Isometry3::from_parts(rapier3d::na::Translation3::from(t), rot);
+        let (Some(o), m) = (tube.tilted_bnb(&pose, b, 0.02), tube.tilted(&pose, b, 0.02)) else { continue };
+        if o.dist < -0.3 { continue; } // deep crossings are not this survey
+        n += 1;
+        let md = m.map_or(0.02, |c| c.dist);
+        let e = md - o.dist;
+        if e > 1e-4 { bad += 1; }
+        if e > worst { worst = e; eprintln!("k {k} box {} oracle {} multi {} pose {:?}", k % 3, o.dist, md, pose); }
+    }
+    eprintln!("{n} touching poses, {bad} under-report > 0.1 um, worst {worst}");
+}
+
+#[test]
 fn tilted_studs_at_bore_mouth_never_under_report() {
     // Sweep of tilted zero-clearance studs entering a bore (s1161/s1280
     // class): the reported gap must not exceed minus the sampled point depth
