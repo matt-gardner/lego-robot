@@ -66,8 +66,10 @@ for i, m in zip(free, man):
 def feasible(s):
     cols = []
     for a, b, p, n, _ in contacts:
+        # pair friction = max(part, other): table (0) and static boxes (rim, >= 1e6) are 1.0, parts 0.5
+        mu_pair = 1.0 if (a == 0 or b == 0 or a >= 1000000 or b >= 1000000) else mu
         for d in basis(n):
-            f = n + s * mu * np.cos(np.pi / K) * d  # inscribed pyramid generator
+            f = n + s * mu_pair * np.cos(np.pi / K) * d  # inscribed pyramid generator
             col = np.zeros(6 * len(free))
             for j, i in enumerate(free):
                 sign = 1 if i == b else (-1 if i == a else 0)
