@@ -105,6 +105,41 @@ fn servo_firmware_target_rate_limit_and_dead_zone() {
 }
 
 #[test]
+fn gravity_feedforward_rests_inside_the_friction_band() {
+    // Controller gravity feedforward (World.arm_gravity_torque): commanding q* + G(q*)/kp must leave every joint at
+    // rest inside the servo's static-friction band around q*: |q - q*| <= (f + |G(q) - G(q*)|)/kp (the stuck
+    // condition |kp (q_cmd - q) - G(q)| <= f, evaluated with G at the actual rest pose). Free poses (no contact).
+    // Control: without FF the loaded shoulder rests outside the band (so the test sees a missing or wrong FF).
+    let poses: [[f64; 6]; 3] = [[-0.293, -0.212, 0.361, 1.422, 1.327, 0.881], [-0.293, -0.082, 0.609, 1.044, 1.327, 0.881],
+                                [0.3, -0.5, 0.6, 0.9, 0.0, 0.2]];
+    for qs in poses {
+        for ff in [true, false] {
+            let (mut w, _) = arm_world();
+            let robot = w.robot.as_ref().unwrap();
+            let (g0, kp, band) = (robot.gravity_torque(qs), robot.servo_kp(), robot.servo_friction_band());
+            let f = band * kp;
+            let mut cmd = qs;
+            if ff {
+                for j in 0..5 { cmd[j] += g0[j] / kp; }
+            }
+            w.control(cmd).unwrap();
+            w.step((3.0 / w.dt).round() as usize).unwrap();
+            let q = w.joints().unwrap();
+            let g1 = w.robot.as_ref().unwrap().gravity_torque(q);
+            for j in 0..5 {
+                let bound = (f + (g1[j] - g0[j]).abs()) / kp + 1e-6;
+                if ff {
+                    assert!((q[j] - qs[j]).abs() <= bound, "FF pose {qs:?} joint {j}: |q - q*| {:.4} > {:.4} rad", (q[j] - qs[j]).abs(), bound);
+                }
+            }
+            if !ff {
+                assert!((q[1] - qs[1]).abs() > band, "no-FF control: the shoulder should sag outside the band at {qs:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn arm_world_cc1_redo_keeps_the_arm_state_consistent() {
     // A brick thrown fast across the table near the parked arm triggers CC1 redos; the arm must come out of every
     // redo exactly as from a single pass (its pre-step state is restored), so it stays at its goal.

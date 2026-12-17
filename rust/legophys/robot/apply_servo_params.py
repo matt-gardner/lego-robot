@@ -13,7 +13,8 @@ not per-joint fits). MuJoCo reads the class directly; legophys additionally read
                         so the stall cap bounds the whole motor torque and no-load speed stays at the target slew).
   armature 0.0234       BAM 12 V M6 [B2].
   frictionloss 0.149    BAM 12 V M6 friction_base (load-dependent/Stribeck terms not modelled) [B2].
-  forcerange 2.94 N m   Feetech STS3215 12 V stall torque 30 kg cm (unchanged).
+  forcerange 2.94 N m   Feetech STS3215 12 V stall torque 30 kg cm (unchanged); GRIPPER 1.47 N m: LeRobot so_follower.py
+                        configure() writes Max_Torque_Limit 500 (50%) / Protection_Current 250 to the gripper only.
   deadband 0.0023 rad   firmware dead zone ~1.5 ticks [C2]. NOT Cornier's 8-21 mrad apparent band: that scales as 1/P
                         (static friction against the P term), which emerges here from frictionloss vs kp.
   max target velocity   4.92 rad/s: firmware rate limit of its internal target (BAM M6 max_velocity, q_target_smooth) [B1,B2].
@@ -27,7 +28,7 @@ import hashlib, json, re, sys
 from pathlib import Path
 
 PARAMS = {"kp": 16.0, "kv": 1.66, "damping": 0.038, "armature": 0.0234, "frictionloss": 0.149, "forcerange": 2.94,
-          "deadband_rad": 0.0023, "max_target_velocity_rad_s": 4.92}
+          "gripper_forcerange": 1.47, "deadband_rad": 0.0023, "max_target_velocity_rad_s": 4.92}
 SOURCES = ["Rhoban BAM a3d02da bam/feetech/actuator.py + bam/params/feetech_sts3215_12V/m6.json",
            "Cornier, Target and goal: what to send an SO-101 servo (stiffness 15.6-16.5, damping 1.66-1.77)",
            "Cornier, Where the last millimeter goes (firmware dead zone 2.3 mrad, in-loop backlash <= 1 mrad)",
@@ -56,9 +57,16 @@ def apply(base: Path, out: Path):
               f'  </custom>\n')
     i = x.index("<actuator>")
     x = x[:i] + custom + "\n  " + x[i:]
+    # Gripper: LeRobot SO-101 follower writes Max_Torque_Limit 500 (50%) / Protection_Current 250 / Overload_Torque 25
+    # to the gripper servo only (so_follower.py configure()), so its torque limit is half the class value.
+    g = re.search(r'<position class="sts3215" name="gripper"[^>]*?/>', x)
+    assert g, "no gripper actuator"
+    gl = re.sub(r'\s*forcerange="[^"]*"', '', g.group(0)).replace("/>", f'forcerange="-{p["gripper_forcerange"]} {p["gripper_forcerange"]}" />')
+    x = x[:g.start()] + gl + x[g.end():]
     doc["mjcf_source"] = x
     for a in doc["actuators"]:
-        a.update(kp=p["kp"], kv=p["kv"], forcerange=[-p["forcerange"], p["forcerange"]])
+        f = p["gripper_forcerange"] if a["name"] == "gripper" else p["forcerange"]
+        a.update(kp=p["kp"], kv=p["kv"], forcerange=[-f, f])
     doc["provenance"]["servo_params"] = {"base_robot_file_sha256": sha(raw), "params": p, "sources": SOURCES,
                                          "tool": "robot/apply_servo_params.py",
                                          "replaced": "Menagerie sts3215 kp 998.22 kv 2.731 damping 0.60 frictionloss 0.052 armature 0.028"}

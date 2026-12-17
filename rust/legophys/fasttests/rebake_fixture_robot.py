@@ -27,7 +27,7 @@ if ACT_ONLY:
     # <custom> servo numerics. Only the fixture's xml is replaced (its description, whatever robot file it came from,
     # is kept). The fixture's commands (IK goals, schedule) are replayed as-is on the new servo: re-baking = "same
     # commands, corrected actuator", not a recapture.
-    strip = lambda x: re.sub(r'\s*<custom>.*?</custom>', '', re.sub(r'<default class="sts3215">.*?</default>', 'STS', x, flags=re.S), flags=re.S).split()
+    strip = lambda x: re.sub(r'\s*forcerange="[^"]*"', '', re.sub(r'\s*<custom>.*?</custom>', '', re.sub(r'<default class="sts3215">.*?</default>', 'STS', x, flags=re.S), flags=re.S)).split()
     assert c["xml"] == old["mjcf_source"], "fixture xml is not OLD_ROBOT's"
     assert strip(old["mjcf_source"]) == strip(new["mjcf_source"]), "mjcf_source differs outside the servo class/custom"
     assert do == dn, "description differs: not an actuator-only change"
