@@ -336,6 +336,20 @@ def plan_tilted(w, robot, robot_doc, P, texts, plan, opened, max_tilt_deg=75.0, 
     return out, dict(counts, graspable=len(out))
 
 
+def goal_candidates(P, texts, ref_xy, clear=None):
+    """All grid goals (choose_goal's grid) with >= WRIST_CLEAR (or `clear`) free of parts, nearest to ref_xy first."""
+    wp = np.vstack(world_points(P, [shape_points(t) for t in texts]))
+    out = []
+    for rr in np.arange(0.15, 0.27, 0.01):
+        for a in np.radians(np.arange(-75, 76, 5)):
+            g = np.array([rr * math.cos(a), rr * math.sin(a)])
+            clr = float(np.linalg.norm(wp[:, :2] - g, axis=1).min())
+            if clr >= (WRIST_CLEAR if clear is None else clear):
+                out.append((float(np.linalg.norm(g - np.asarray(ref_xy))), g, clr))
+    out.sort(key=lambda x: x[0])
+    return [(g, c) for _, g, c in out]
+
+
 def choose_goal(P, texts, target_xy):
     wp = np.vstack(world_points(P, [shape_points(t) for t in texts]))
     best = None

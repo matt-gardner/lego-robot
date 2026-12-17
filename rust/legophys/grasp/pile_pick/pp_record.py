@@ -32,18 +32,69 @@ FPS = 30
 DIAG_JAW = os.environ.get("DIAG_JAW") == "1"
 
 
+def place_path(ik, site0, off, goal_xy, z_place, heading, seed):
+    """Joint path for transport (site0 -> goal+off at site0 height, 5 mm steps) and place descent (to z_place, 2 mm
+    steps). Returns (transport qs, descent qs, failures); a failure is recorded, never skipped silently."""
+    dst = np.r_[np.asarray(goal_xy) + off, site0[2]]
+    k = max(1, int(np.linalg.norm(dst[:2] - site0[:2]) / 0.005))
+    qt, qd, fails = [], [], []
+    for i in range(1, k + 1):
+        pos = site0 + (dst - site0) * i / k
+        q, ep = ik(pos, heading, seed)
+        if q is None:
+            fails.append(dict(phase="transport", step=i, of=k, pos_mm=np.round(pos * 1e3, 2).tolist(), err_mm=round(float(np.linalg.norm(ep)) * 1e3, 3)))
+            return qt, qd, fails
+        seed = np.r_[q, CLOSE]; qt.append(seed.copy())
+    drop = max(0.0, float(dst[2] - z_place)); m = max(1, int(drop / 0.002))
+    for i in range(1, m + 1):
+        pos = dst - [0, 0, drop * i / m]
+        q, ep = ik(pos, heading, seed)
+        if q is None:
+            fails.append(dict(phase="place", step=i, of=m, pos_mm=np.round(pos * 1e3, 2).tolist(), err_mm=round(float(np.linalg.norm(ep)) * 1e3, 3)))
+            return qt, qd, fails
+        seed = np.r_[q, CLOSE]; qd.append(seed.copy())
+    return qt, qd, fails
+
+
+def reachable_goal(ik, site0, off, z_place, heading, seed, P, texts, rep, key):
+    """Keep GOAL_XY if the whole transport+place path is reachable, else move it to the nearest reachable clear grid
+    goal (pick_plan.goal_candidates). Records rep[key] = {fails, adjusted_from/to}. Returns the reachable goal or None."""
+    global GOAL_XY
+    import pick_plan
+    qt, qd, fails = place_path(ik, site0, off, GOAL_XY, z_place, heading, seed)
+    rec = dict(goal_mm=np.round(GOAL_XY * 1e3, 1).tolist(), fails=fails)
+    if fails:
+        for g, clr in pick_plan.goal_candidates(P, texts, GOAL_XY):
+            if not place_path(ik, site0, off, g, z_place, heading, seed)[2]:
+                rec.update(adjusted_to_mm=np.round(g * 1e3, 1).tolist(), adjusted_clear_mm=round(clr * 1e3, 1),
+                           adjusted_shift_mm=round(float(np.linalg.norm(g - GOAL_XY)) * 1e3, 1))
+                GOAL_XY = np.asarray(g, float)
+                break
+        else:
+            rec["unreachable"] = True
+    rep[key] = rec
+    return None if rec.get("unreachable") else GOAL_XY
+
+
 def _place(w, robot, servo, state, rep, locs, lift, heading, opened, q0, sec, ik):
     """Transport at lift height to above the goal (IK every 5 mm, one quintic phase), then place (descend until the
-    brick bottom is 0.5 mm below its table rest height, stop on table contact), release, retract, go home."""
+    brick bottom is 0.5 mm below its table rest height, stop on table contact), release, retract, go home.
+    The goal+held-offset path is re-verified with the ACTUAL held offset; IK failures are recorded in rep."""
     site = np.asarray(robot.site_pose(w, "grasp", w.joints())[:3])
     brick = np.asarray(w.poses()[TARGET][:3])
     off = site[:2] - brick[:2]                                  # site-to-brick offset as actually held
+    zb = float(brick[2]); Rb = quat_rot(w.poses()[TARGET][3:])
+    bottom_rel = float((locs[TARGET] @ Rb.T)[:, 2].min()) + zb - site[2]
+    reachable_goal(ik, site, off, TABLE_Z - 0.0005 - bottom_rel, heading, np.r_[lift, CLOSE], np.asarray(w.poses()),
+                   _TEXTS, rep, "place_reach_held")
     dst = np.r_[GOAL_XY + off, site[2]]
     k = max(1, int(np.linalg.norm(dst[:2] - site[:2]) / 0.005))
     qs, seed = [], np.r_[lift, CLOSE]
+    ikf = rep.setdefault("ik_failures", [])
     for i in range(1, k + 1):
         q, ep = ik(site + (dst - site) * i / k, heading, seed)
         if q is None:
+            ikf.append(dict(phase="transport", step=i, of=k, err_mm=round(float(np.linalg.norm(ep)) * 1e3, 3)))
             break
         seed = np.r_[q, CLOSE]; qs.append(seed.copy())
     state["phase"] = "transport"
@@ -58,6 +109,7 @@ def _place(w, robot, servo, state, rep, locs, lift, heading, opened, q0, sec, ik
     for i in range(1, m + 1):
         q, ep = ik(site - [0, 0, drop * i / m], heading, seed)
         if q is None:
+            ikf.append(dict(phase="place", step=i, of=m, err_mm=round(float(np.linalg.norm(ep)) * 1e3, 3)))
             break
         seed = np.r_[q, CLOSE]; qs.append(seed.copy())
     touched = lambda w_: any(0 in (a, b) and (TARGET + 1) in (a, b) and g <= 1e-5 for a, b, g in w_.current_contacts())
@@ -82,6 +134,8 @@ def _place(w, robot, servo, state, rep, locs, lift, heading, opened, q0, sec, ik
         float(np.asarray(w.arm_limits())[5, 1]))
     rep["release_check"] = rc
     up, _ = ik(site, heading, servo.cmd)
+    if up is None:
+        rep.setdefault("ik_failures", []).append(dict(phase="retract", err_mm=round(float(np.linalg.norm(_)) * 1e3, 3)))
     state["phase"] = "retract"
     g_open = float(servo.cmd[5])                  # keep the post-release-check opening (do not re-close onto the part)
     servo.move(np.r_[up, g_open] if up is not None else servo.cmd, sec(1.2))
@@ -91,6 +145,7 @@ def _place(w, robot, servo, state, rep, locs, lift, heading, opened, q0, sec, ik
 def main(out):
     t_wall = time.time()
     w, robot, pile, texts, rim = build()
+    globals()["_TEXTS"] = texts
     n = len(texts)
     lim = np.asarray(w.arm_limits())
     opened = lim[5, 0] + float(os.environ.get("OPEN_FRAC", .55)) * (lim[5, 1] - lim[5, 0])
@@ -201,6 +256,13 @@ def main(out):
     heading, contact, at, above, high, lift = chosen
     rep["heading_deg"] = math.degrees(heading)
     rep["approach_lift_dz_mm"] = dz_above * 1e3
+    # Pre-pick reachability of goal + planned held offset along the whole transport/place path (s65: the place target
+    # at radius 274 mm was unreachable and the transport path silently stopped 21.6 mm short).
+    site_lift = np.asarray(robot.site_pose(w, "grasp", np.r_[lift, CLOSE])[:3])
+    if reachable_goal(ik, site_lift, contact[:2] - p[:2], float(contact[2]), heading, np.r_[lift, CLOSE], P_set, texts, rep,
+                      "place_reach_planned") is None:
+        rep["status"] = "place_unreachable"
+        print(json.dumps(rep)); return
     z_lift = float(P_set[TARGET][2])
     # transport corridor clearance: highest other-part point within 25 mm of the straight xy path target -> goal
     a_, b_ = p[:2], GOAL_XY
