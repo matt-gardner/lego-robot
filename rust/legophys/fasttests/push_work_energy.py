@@ -79,7 +79,7 @@ def gate(fixture_path):
     spans = [(max(1, t - LEAD), t + TAIL) for t in wins]
     T_end = max(b for _, b in spans)
     # pass 2: ledger in the windows
-    acc = {s: {"dE": 0.0, "W_arm": 0.0, "W_static": np.zeros(len(names)), "W_pc": 0.0} for s in spans}
+    acc = {s: {"dE": 0.0, "W_arm": 0.0, "W_static": np.zeros(len(names)), "res": np.zeros(len(names))} for s in spans}
     cur = {}
 
     def p2(w, ids, tick, ph):
@@ -94,36 +94,46 @@ def gate(fixture_path):
         if live and "e0" in cur:
             e1 = energies(w, ids); e0 = cur.pop("e0")
             dE = sum((a[0] + a[1]) - (b[0] + b[1]) for a, b in zip(e1, e0))
-            W_arm, W_st = 0.0, np.zeros(len(names))
+            W_arm, W_st, res = 0.0, np.zeros(len(names)), np.zeros(len(names))
+            dt = w.dt
             for k, b in enumerate(ids):
                 va = (e0[k][3] + e1[k][3]) / 2; oa = (e0[k][4] + e1[k][4]) / 2
+                W_rows = 0.0
                 for r in w.impulse_ledger(b)["last_native_interval"].get("pairs", []):
                     on_b = r["b"]["body_id"] == b
                     other = r["a"] if on_b else r["b"]
                     sgn = 1.0 if on_b else -1.0
                     J = sgn * np.asarray(r["impulse_on_b_world_ns"], float)
                     M = np.asarray(r["moment_on_b_about_reference_world_nms"] if on_b else r["moment_on_a_about_reference_world_nms"], float)
-                    Wr = float(J @ va + M @ oa)
+                    Wr = float(J @ va + M @ oa); W_rows += Wr
                     if other.get("kind") == "arm":
                         W_arm += Wr
                     elif other.get("kind") == "static":
                         W_st[k] += Wr
+                # ledger closure residual of this part this tick: dKE - sum(row work) - gravity work
+                Wg = -st["M"][k] * G * va[2] * dt
+                res[k] = (e1[k][0] - e0[k][0]) - W_rows - Wg
             for s in live:
-                acc[s]["dE"] += dE; acc[s]["W_arm"] += W_arm; acc[s]["W_static"] += W_st
+                acc[s]["dE"] += dE; acc[s]["W_arm"] += W_arm; acc[s]["W_static"] += W_st; acc[s]["res"] += res
         if tick >= T_end:
             return "stop"
     _replay(fx, p2)
-    rows, worst_sys, worst_st = [], -np.inf, (-np.inf, None, None)
+    rows, worst_sys, worst_st = [], -np.inf, (-np.inf, None, None, None)
     for s in spans:
-        a = acc[s]; excess = a["dE"] - a["W_arm"]
-        j = int(a["W_static"].argmax())
+        a = acc[s]; excess = a["dE"] - a["W_arm"]; tol_sys = abs(float(a["res"].sum()))
+        margin = a["W_static"] - np.abs(a["res"])          # > 0 = static work above the part's own closure residual
+        j = int(margin.argmax())
         rows.append({"window_ticks": list(s), "dE_uJ": a["dE"] * 1e6, "W_arm_uJ": a["W_arm"] * 1e6,
-                     "system_excess_uJ": excess * 1e6, "max_static_work_uJ": float(a["W_static"][j]) * 1e6,
-                     "max_static_part": names[j]})
-        worst_sys = max(worst_sys, excess)
-        if a["W_static"][j] > worst_st[0]:
-            worst_st = (float(a["W_static"][j]), names[j], list(s))
-    ok = worst_sys <= TOL and worst_st[0] <= TOL
-    return ok, float(max(worst_sys, worst_st[0])), {"windows": rows, "worst_system_excess_uJ": worst_sys * 1e6,
-                                                     "worst_static_work_uJ": worst_st[0] * 1e6, "worst_static_part": worst_st[1],
-                                                     "worst_static_window": worst_st[2]}
+                     "system_excess_uJ": excess * 1e6, "system_residual_uJ": tol_sys * 1e6,
+                     "max_static_part": names[j], "static_work_uJ": float(a["W_static"][j]) * 1e6,
+                     "static_part_residual_uJ": float(abs(a["res"][j])) * 1e6,
+                     "all_static_over_residual": [(names[k], round(float(a["W_static"][k]) * 1e6, 6), round(float(abs(a["res"][k])) * 1e6, 6))
+                                                  for k in np.nonzero(margin > 0)[0]]})
+        worst_sys = max(worst_sys, excess - tol_sys)
+        if margin[j] > worst_st[0]:
+            worst_st = (float(margin[j]), names[j], list(s), (float(a["W_static"][j]), float(abs(a["res"][j]))))
+    ok = worst_sys <= 0 and worst_st[0] <= 0
+    return ok, float(max(worst_sys, worst_st[0])), {"windows": rows, "worst_system_excess_minus_residual_uJ": worst_sys * 1e6,
+                                                     "worst_static_margin_uJ": worst_st[0] * 1e6, "worst_static_part": worst_st[1],
+                                                     "worst_static_window": worst_st[2],
+                                                     "worst_static_work_and_residual_uJ": [x * 1e6 for x in worst_st[3]]}
