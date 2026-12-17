@@ -919,7 +919,8 @@ def _grasp_hold_scene(fx_name, ramp_lift_s=None, mujoco_ref_mm=None):
         lift = (rec["brick"][-1][2] - rec["z_table_rest"]) * 1e3
         ok = margin >= 1.5 and slip * 1e3 <= lim
         return result(ok, slip * 1e3, lim, "mm brick slip in the jaw (link-4) frame to the end of the lift "
-                      "(limit max(0.1, 2 x MuJoCo-held lift slip))", margin=margin, jaw_N_min=n,
+                      + ("(limit max(0.1, 2 x MuJoCo-held lift slip))" if mujoco_ref_mm else "(analytic friction-cone limit 0.1 mm)"),
+                      margin=margin, jaw_N_min=n, cone_ok=bool(margin >= 1.5),
                       jaw_loads_lift=rec["loads"]["lift"], lift_accel_max_m_s2=a, need_N=need, worst_at=when,
                       lift_mm=lift, hold_slip_mm=_grasp_slip_hold(rec) * 1e3, mujoco_lift_slip_mm=mujoco_ref_mm)
     fn.__doc__ = (f"ANALYTIC friction hold. Compiled SO-101 pinches a catalog 3003 ({fx_name}; perf/arm helper's "
@@ -941,13 +942,22 @@ def _grasp_slip_hold(rec):
     return worst
 
 
-for _fx, _mj in (("grasp_3003_0p2_0p05.json", 0.1016), ("grasp_3003_0p18_0p05.json", 0.1043)):
+for _fx in ("grasp_3003_0p2_0p05.json", "grasp_3003_0p18_0p05.json"):
     _n = _fx[len("grasp_"):-5]
-    _f = _grasp_hold_scene(_fx, mujoco_ref_mm=_mj)
-    _f.__doc__ += (f" Limit = max(0.1, 2 x MuJoCo-held lift-phase slip {_mj} mm) (perf helper's mj_grasp_ref on the "
-                   "captured schedule, servo-main 286afb0; MuJoCo jaw normals 37.5 N vs legophys 36.5 N; this helper's "
-                   "mj_grasp_ref.py from the descend pose: 0.090/0.093 mm). Hold creep reported separately.")
-    SCENES[f"grasp_{_n}_friction_hold"] = (_f, ("arm", "grasp", "mujoco"))
+    _f = _grasp_hold_scene(_fx)
+    _f.__doc__ += (
+        " Limit = 0.1 mm, the ANALYTIC friction-cone bound (coordinator, jaw-land): two opposing jaw faces with "
+        "normal loads N1, N2 and friction mu hold the brick without sliding iff the required tangential force "
+        "m (g + a) <= mu (N1 + N2) (the inertial moment of a centred 1.4 g brick is negligible); inside the cone a "
+        "rigid Coulomb grip slides by exactly 0, so the gate allows only the 0.1 mm strict slip floor and gates the "
+        "cone condition itself (margin >= 1.5, reported with jaw loads, lift acceleration and required force). "
+        "The former limit max(0.1, 2 x MuJoCo lift slip 0.1016 / 0.1043 mm) came from MuJoCo with the MJCF jaw "
+        "primitives; with the real jaw hulls (robot file default) MuJoCo is not a usable reference: "
+        "mj_grasp_hull_ref.py (hulls as convex mesh geoms, multiccd on, same contact parameters) holds the brick "
+        "1.12 mm inside the jaws and lets it creep ~2.6 mm/s along the jaw face even in the static hold at ~400x "
+        "cone margin (3.90 mm lift / 6.11 mm hold slip): soft-constraint compliance, not Coulomb physics, and "
+        "tuning solref/solimp to hide it would be a tuned reference. Hold creep reported separately.")
+    SCENES[f"grasp_{_n}_friction_hold"] = (_f, ("arm", "grasp", "analytic"))
 _fn = _grasp_hold_scene("grasp_3003_0p2_0p05.json", ramp_lift_s=4.0)
 _fn.__doc__ = ("CONTROL (slow lift). As grasp_3003_0p2_0p05_friction_hold, but the lift goal is a 4 s smoothstep "
                "ramp (low acceleration) instead of a step. Same analytic gate (slip <= 0.1 mm). Passing here while "
@@ -982,7 +992,13 @@ def _servo_step_scene(start_name):
     def fn():
         import legophys
         ref = json.load(open(os.path.join(HERE, "fixtures", "servo_step_mujoco_ref.json")))
-        fx = json.load(open(os.path.join(HERE, "fixtures", ref["fixture"])))
+        # Pinned to the MJCF-jaw compile (coordinator): the MuJoCo reference was computed with the MJCF's jaw
+        # primitives, and in the descend run the jaws meet the table, so legophys must collide with the SAME jaw
+        # geometry for q(t) to be comparable. This scene tests servo dynamics, not jaw contact; the default robot
+        # file's real jaw hulls (jaw_hulls_so101.json) are exercised by the grasp/stack/pick scenes.
+        # grasp_3003_0p2_0p05_mjcf_jaws.json = the grasp fixture as captured before the hull landing.
+        fx = json.load(open(os.path.join(HERE, "fixtures", "grasp_3003_0p2_0p05_mjcf_jaws.json")))
+        assert ref["fixture"] == "grasp_3003_0p2_0p05.json", ref["fixture"]
         rows, worst, worst_final = [], 0.0, 0.0
         for r in ref["runs"]:
             if r["start"] != start_name:
