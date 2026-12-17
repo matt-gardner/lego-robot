@@ -27,3 +27,10 @@ on 0.6.12 and integ-0613-sw8 (20/20). The hi-res arm runs one ~3 GB process at a
 so it was stopped after 3 runs. Decision: keep the 1000-tick ensemble gate (`c80b4_s614_6565_creep`) and report
 the 2000-tick legophys-only no-collapse count as REPORT (`c80b4_s614_6565_long_window`): 0.6.12 20/20 collapse,
 rc-d1-curved / rc0613-cap (0.6.13) 0/20.
+
+## Known-open: push_pile_v4_0001_ramp_work_energy (coordinator; B's normal-row convergence item)
+Strict gate: tol = n*eps*sum|J_j v_j| (fp summation bound only); no tolerance absorbs these. Expected to pass after B's fix.
+- 0.6.13: 3005d0d (body 27) +5.86 uJ static (table) work, ticks 11235-11455.
+- gjk-dup-0615: 2362a (body 4) +1.43e-3 uJ static work, ticks 18725-18945. A: touching-band table rows (0 < gap <= 5 um,
+  pile.rs ~2545) end the solve with v_n+ ~ +1 um/s under load -> ~6 pW positive work (energy_b4_gjk.json).
+- W_proj (projection PE on a part with no moving partner) is checked too; gjk-dup-0615 27205 +3.9e-3 uJ (11895-12115) open.
