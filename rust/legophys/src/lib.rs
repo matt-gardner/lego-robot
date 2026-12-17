@@ -479,6 +479,7 @@ fn solve_with(
     };
     let mut frozen = vec![false; n_islands];
     let mut island_res = vec![0f64; n_islands];
+    let base_limit = limit;
     let limit = if island_tol.is_some() { limit / conv_capx() * island_hardcap() } else { limit };
     let track = skip_rows || island_tol.is_some();
     for _ in 0..limit {
@@ -668,9 +669,10 @@ fn solve_with(
                 active += !*f as usize;
                 *r = 0.;
             }
-            // extra() (arm joints, rolling bound) keeps its own residual stop: an empty or fully frozen row set must
-            // not end the solve while extra() is still moving (arm-only solve_with(&mut []) would get one sweep).
-            if active == 0 && extra_res <= tolerance * tolerance {
+            // extra() (arm joints, rolling bound) keeps its own residual stop within the ORIGINAL sweep limit: frozen
+            // islands must not end the solve while extra() is still moving, and extra() must not drive the solve to
+            // the island hard cap (the hard cap is for contact islands only).
+            if active == 0 && (extra_res <= tolerance * tolerance || sweeps_run >= base_limit) {
                 break;
             }
             continue;
@@ -679,8 +681,8 @@ fn solve_with(
             break;
         }
     }
-    if island_tol.is_some() {
-        let hit = frozen.iter().filter(|f| !**f).count();
+    {
+        let hit = if island_tol.is_some() { frozen.iter().filter(|f| !**f).count() } else { 0 };
         ISLAND_STATS.with(|s| {
             let mut s = s.borrow_mut();
             s[0] += 1;
