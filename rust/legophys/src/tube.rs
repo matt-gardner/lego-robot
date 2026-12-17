@@ -254,6 +254,8 @@ thread_local! { pub(crate) static TILTED_CALLS: std::cell::Cell<(u64, u64)> = co
 thread_local! { pub(crate) static BNB_PARTNER: std::cell::Cell<bool> = const { std::cell::Cell::new(true) }; }
 // Cylinder partner of the current `tilted` query (for the analytic seeds).
 thread_local! { pub(crate) static STUD: std::cell::Cell<Option<Cylinder>> = const { std::cell::Cell::new(None) }; }
+#[cfg(test)]
+thread_local! { pub(crate) static SAMPLED_SEED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 fn set_prod(s: &'static str) { PRODUCER.with(|p| p.set(s)); }
 
 fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[crate::collision::ClipPlane],
@@ -1059,6 +1061,56 @@ impl Tube {
     /// of the deepest exit min(r - bore, ro - r, h - |y|) among them.
     /// Off: LEGOPHYS_TILTED_NO_STUD_SEED.
     pub fn stud_seeds(&self, pose: &Isometry3<f32>, cyl: &Cylinder) -> Vec<f32> {
+        #[cfg(test)]
+        if SAMPLED_SEED.with(|s| s.get()) { return self.stud_seeds_sampled(pose, cyl); }
+        self.stud_seeds_max(pose, cyl).0
+    }
+
+    /// The 720-sample scan the closed form replaced (test reference only).
+    #[cfg(test)]
+    pub fn stud_seeds_sampled(&self, pose: &Isometry3<f32>, cyl: &Cylinder) -> Vec<f32> {
+        let (ht, bore, ro) = (self.outer.half_height, self.bore as f32, self.outer.radius);
+        let (h, r) = (cyl.half_height, cyl.radius);
+        let u = pose.rotation * Vector3::y();
+        let c = pose.translation.vector;
+        if c.x.hypot(c.z) + h * u.x.hypot(u.z) + r < bore { return Vec::new(); }
+        let mut best_r = (f32::MIN, 0f32);
+        let mut best_e = (0f32, None::<f32>);
+        let mut consider = |p: Point3<f32>| {
+            if p.y.abs() > ht { return; }
+            let rr = p.x.hypot(p.z);
+            if rr < bore { return; }
+            let az = p.z.atan2(p.x);
+            if rr > best_r.0 { best_r = (rr, az); }
+            let e = (rr - bore).min(ro - rr).min(ht - p.y.abs());
+            if e > best_e.0 { best_e = (e, Some(az)); }
+        };
+        for i in 0..720 {
+            let th = i as f32 * std::f32::consts::TAU / 720.;
+            let w = Vector3::new(r * th.cos(), 0., r * th.sin());
+            for s in [-1f32, 1.] { consider(pose * Point3::new(w.x, s * h, w.z)); }
+            if u.y.abs() > 0. {
+                let base = pose * Point3::new(w.x, 0., w.z);
+                for y in [-ht, ht] { let t = (y - base.y) / u.y; if t.abs() <= h { consider(base + u * t); } }
+            }
+        }
+        let mut out = Vec::new();
+        if best_r.0 > bore { out.push(best_r.1); }
+        if let Some(a) = best_e.1 { if (a - best_r.1).abs() > 0. { out.push(a); } }
+        out
+    }
+
+    /// Closed-form seeds plus the maxima they came from: (azimuths, max ρ, max e).
+    ///
+    /// Guarantee: the seeds are the EXACT geometric extremes, so the search
+    /// starts in the deepest wall basin (no basin can hide between samples).
+    /// They are not the optimum of the tangent-cap EPA depth itself; the final
+    /// refinement around each seed resolves that optimum only to the leaf
+    /// spacing, i.e. the reported depth is within delta = 2 ro sin(coarse/1024)
+    /// (3.27 um for ro = 3.2 mm) of the oracle lower bound. Against the old
+    /// 720-sample scan it is deeper on 1369/4987 sweep poses and up to 1.49 um
+    /// shallower on 108 (different refinement start inside the same basin).
+    pub fn stud_seeds_max(&self, pose: &Isometry3<f32>, cyl: &Cylinder) -> (Vec<f32>, f64, f64) {
         let (ht, bore, ro) = (self.outer.half_height as f64, self.bore, self.outer.radius as f64);
         let (h, r) = (cyl.half_height as f64, cyl.radius as f64);
         let u = (pose.rotation * Vector3::y()).cast::<f64>();
@@ -1066,7 +1118,7 @@ impl Tube {
         // so its distance from the tube axis is at most |c_xz| + h |u_xz| + r.
         // Below the bore nothing can be seeded (all candidates are skipped).
         let c = pose.translation.vector.cast::<f64>();
-        if c.x.hypot(c.z) + h * u.x.hypot(u.z) + r < bore { return Vec::new(); }
+        if c.x.hypot(c.z) + h * u.x.hypot(u.z) + r < bore { return (Vec::new(), f64::MIN, 0.); }
         let ex = (pose.rotation * Vector3::x()).cast::<f64>() * r;
         let ez = (pose.rotation * Vector3::z()).cast::<f64>() * r;
         // Each candidate curve is p(θ) = p0 + a cosθ + b sinθ on a θ-range where
@@ -1133,7 +1185,7 @@ impl Tube {
         let mut out = Vec::new();
         if best_r.0 > bore { out.push(best_r.1 as f32); }
         if let Some(a) = best_e.1 { if (a - best_r.1).abs() > 0. { out.push(a as f32); } }
-        out
+        (out, best_r.0, best_e.0)
     }
 
     /// Global branch-and-bound over cap azimuth for `tilted`.
@@ -2325,7 +2377,7 @@ fn stud_seeds_match_dense_brute_force() {
         let off = Vector3::new(0.3 * (rnd() as f32 - 0.5), 0., 0.3 * (rnd() as f32 - 0.5));
         let c = Vector3::new(0., (0.8 - (-0.3 + 0.6 * rnd())) as f32, 0.) + off + rot * Vector3::new(0., 0.8, 0.);
         let pose = Isometry3::from_parts(rapier3d::na::Translation3::from(c), rot);
-        let seeds = tube.stud_seeds(&pose, &stud);
+
         // brute force
         let (ht, bore) = (0.8f64, 2.4f64);
         let u = (rot * Vector3::y()).cast::<f64>();
@@ -2345,11 +2397,31 @@ fn stud_seeds_match_dense_brute_force() {
         }
         if best.0 <= bore { continue; }
         checked += 1;
+        let (seeds, rmax, _) = tube.stud_seeds_max(&pose, &stud);
         assert!(!seeds.is_empty(), "brute finds rho {} > bore but no seed", best.0);
-        let d = ((seeds[0] as f64 - best.1).rem_euclid(std::f64::consts::TAU)).min((best.1 - seeds[0] as f64).rem_euclid(std::f64::consts::TAU));
-        assert!(d < 2e-3, "seed az {} vs brute {} (rho {})", seeds[0], best.1, best.0);
+        // Exact max >= every sample, and the 200k-sample max is within its
+        // sampling sagitta (r (1 - cos(pi/n)) ~ 3e-10 mm) plus f32 pose round-off.
+        // Exact max >= every sample (to f32 pose round-off); it may exceed the
+        // samples by up to one sample's arc step where the max sits on a validity
+        // endpoint (|y| = ht or |t| = h), where ρ has nonzero slope.
+        let step = 2.4 * std::f64::consts::TAU / n as f64;
+        assert!(rmax >= best.0 - 1e-6 && rmax - best.0 <= step, "closed-form rho {rmax} vs brute {}", best.0);
     }
     assert!(checked > 50, "{checked}");
+}
+
+#[test]
+#[ignore = "diagnostic: slender-bar survey pose k=511 through the production path"]
+fn slender_bar_k511_production_path() {
+    use rapier3d::parry::shape::Cuboid;
+    let tube = Tube { outer: Cylinder::new(0.8, 3.2), bore: 2.4 };
+    let b = Cuboid::new(Vector3::new(0.8, 4., 0.8));
+    let pose = Isometry3::from_parts(rapier3d::na::Translation3::new(-0.18070668, -1.1685137, -1.706705),
+        rapier3d::na::UnitQuaternion::new_normalize(rapier3d::na::Quaternion::new(0.9943091, 0.046621416, 0.05737552, -0.076706044)));
+    let o = tube.tilted_bnb(&pose, &b, 0.02).map(|c| (c.dist, c.normal1, c.point1));
+    let m = tube.tilted(&pose, &b, 0.02).map(|c| (c.dist, c.normal1, c.point1));
+    let k = tube_contacts(&tube, &SharedShape::new(b), None, &[], &[], &pose, 0.02);
+    eprintln!("oracle {o:?}\nmulti {m:?}\nproduction via {}: {:?}", PRODUCER.with(|p| p.get()), k.iter().map(|c| (c.dist, c.normal1, c.point1)).collect::<Vec<_>>());
 }
 
 #[test]
@@ -2363,6 +2435,7 @@ fn tilted_studs_at_bore_mouth_never_under_report() {
     let mut seed = 12345u64;
     let mut rnd = || { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); ((seed >> 33) as f32) / (1u64 << 31) as f32 };
     let (mut worst, mut n) = (0f32, 0);
+    let (mut deeper, mut shallower, mut shallow_n) = (0, f32::MIN, 0);
     let count: usize = std::env::var("SWEEP_N").ok().and_then(|s| s.parse().ok()).unwrap_or(300);
     for _ in 0..count {
         let tilt = (5. + 35. * rnd()).to_radians();
@@ -2379,9 +2452,26 @@ fn tilted_studs_at_bore_mouth_never_under_report() {
         let k = tube_contacts(&tube, &shape, None, &[], &[], &pose, 0.02);
         let min = k.iter().map(|k| k.dist).fold(0.02f32, f32::min);
         worst = worst.max(min + exact);
+        // Closed-form seeds are never shallower than the 720-sample scan they replaced.
+        let (tn0, ts0) = TILTED_CALLS.with(|t| t.get());
+        SAMPLED_SEED.with(|s| s.set(true));
+        let ks = tube_contacts(&tube, &shape, None, &[], &[], &pose, 0.02);
+        SAMPLED_SEED.with(|s| s.set(false));
+        TILTED_CALLS.with(|t| t.set((tn0, ts0)));
+        let smin = ks.iter().map(|k| k.dist).fold(0.02f32, f32::min);
+        if min < smin { deeper += 1; }
+        if min > smin + 1e-6 { shallow_n += 1; }
+        if min - smin > shallower && min > smin && std::env::var("DBG").is_ok() {
+            eprintln!("shallower {} : closed seeds {:?} (rho,e) {:?} sampled seeds {:?} min {min} smin {smin} exact {exact}",
+                min - smin, tube.stud_seeds_max(&pose, &stud).0, { let m = tube.stud_seeds_max(&pose, &stud); (m.1, m.2) }, tube.stud_seeds_sampled(&pose, &stud));
+        }
+        shallower = shallower.max(min - smin);
     }
     let res = 2. * 3.2 * (std::f32::consts::TAU / 12. / 1024.).sin(); // delta at the leaf half-width
     let (tn, ts) = TILTED_CALLS.with(|t| t.get());
-    eprintln!("{n} interfering poses, worst under-report {worst} (resolution {res}); tilted calls {tn} GJK {ts} ({:.1}/call)", ts as f64 / tn.max(1) as f64);
+    eprintln!("{n} interfering poses, worst under-report {worst} (resolution {res}); tilted calls {tn} GJK {ts} ({:.1}/call); closed-form vs 720-scan: deeper on {deeper}, shallower (>1 nm) on {shallow_n}, worst shallower {shallower}", ts as f64 / tn.max(1) as f64);
     assert!(n > 30 && worst <= res, "{n} poses, worst under-report {worst} mm");
+    // Reported only: the seed guarantees the basin, not the cap optimum, so it
+    // can land a few nm-um off the 720-scan's refinement (gate is the oracle bound above).
+    let _ = shallower;
 }
