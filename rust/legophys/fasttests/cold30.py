@@ -32,8 +32,12 @@ def metrics(P, dt_s, skip_s=0.0):
 def load_scene(st):
     from lp_scene import Scene
     sc = Scene()
+    mu = os.environ.get("COLD30_MU")          # oracle diagnostic: override every part's material friction
     for b in st["bodies"]:
-        p = b["pose_xyz_wxyz"]; sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
+        p = b["pose_xyz_wxyz"]; m = json.load(open(b["manifest_path"]))
+        if mu:
+            m.setdefault("material", {})["friction"] = float(mu)
+        sc.add(m, p[:3], p[3:])
     return sc
 
 
@@ -74,7 +78,7 @@ def run_rapier(out):
         extra["pgs_iterations"] = pgs
     if ale:
         extra["allowed_linear_error"] = ale
-    with open(os.path.join(out, f"cold30_rapier{'_pgs%d' % pgs if pgs else ''}{'_ale%g' % ale if ale else ''}{'_si%d' % si if si else ''}.jsonl"), "a") as f:
+    with open(os.path.join(out, f"cold30_rapier{'_pgs%d' % pgs if pgs else ''}{'_ale%g' % ale if ale else ''}{'_si%d' % si if si else ''}{'_mu' + os.environ['COLD30_MU'] if os.environ.get('COLD30_MU') else ''}.jsonl"), "a") as f:
         for s in sorted(glob.glob(os.path.join(out, "states", "*.json"))):
             st = json.load(open(s)); sc = load_scene(st); statics = add_static_boxes_to_oracle_scene(sc, st); nb = len(st["bodies"])
             try:
