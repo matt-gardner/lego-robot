@@ -26,6 +26,38 @@ LAST = {}
 DROP_GAP = .005  # spawn 5 mm above the local surface under each part's footprint
 BATCH_SETTLE_S = .6
 HEAP_MAX = .05  # prefer drop spots whose local surface is <= 5 cm above the table
+# v13-rim tray rim (Matt, via coordinator). Engine table = fixed cuboid half extents 400x400x10 mm with its
+# top at the table surface (legophys src/pile/python.rs:53, per Physics B). Rim outer faces sit on the table
+# edge; walls are inside the footprint. Single source of truth: change sizes here only.
+RIM = {"rule": "v13-rim", "table_half_extent_m": 0.400, "thickness_m": 0.005, "height_above_table_m": 0.015,
+       "friction": "table material (engine default)"}
+
+
+def rim_boxes(rim=RIM, table_z=None):
+    """Four static walls: (centre_xyz_m, half_extents_m). Corners overlap (static geometry)."""
+    tz = TABLE_Z if table_z is None else table_z
+    e, t, h = rim["table_half_extent_m"], rim["thickness_m"], rim["height_above_table_m"]
+    c, zc = e - t / 2, tz + h / 2
+    return [([+c, 0., zc], [t / 2, e, h / 2]), ([-c, 0., zc], [t / 2, e, h / 2]),
+            ([0., +c, zc], [e, t / 2, h / 2]), ([0., -c, zc], [e, t / 2, h / 2])]
+
+
+def region_limit_m():
+    """on_table_region bound: rim inner face for v13-rim, else the legacy 0.3 m."""
+    return RIM["table_half_extent_m"] - RIM["thickness_m"] if USE_RIM else 0.3
+
+
+def add_rim(world, rim=RIM):
+    """Add the rim via the engine's static-box API; refuse (never fake with dynamic bodies) if absent."""
+    if not hasattr(world, "add_static_box"):
+        raise SystemExit("v13-rim requires World.add_static_box (not in this legophys build)")
+    return [world.add_static_box(list(map(float, c)), list(map(float, h)), [1., 0., 0., 0.]) for c, h in rim_boxes(rim)]
+SPAWN_RULE = ("v12b-defer: local surface from settled (speed <= 0.05 m/s) parts only; this batch's spawns and "
+              "still-moving parts are obstacles; parts with no obstacle-free spot are deferred to the next batch")
+MOVING_SPEED = .05  # m/s: faster earlier parts are treated as in flight, not as surface
+MAX_WAITS = 20  # consecutive empty batches before moving parts are treated as surface (recorded)
+USE_RIM = False
+RIM_IDS = []
 FPS = 30
 
 
@@ -150,14 +182,27 @@ class Recorder:
         return False
 
 
+def generator_provenance():
+    import subprocess
+    here = Path(__file__).resolve()
+    def git(*args):
+        return subprocess.run(["git", "-C", str(here.parent), *args], capture_output=True, text=True).stdout.strip()
+    return {"commit": git("rev-parse", "HEAD") or None, "dirty": bool(git("status", "--porcelain")),
+            "script_sha256": sha(here.read_bytes()), "spawn_rule": SPAWN_RULE}
+
+
 def build_pile(rng, parts, count, batch, settle_s, region):
     ids = [str(x) for x in rng.choice(sorted(parts), size=count, replace=True)]
     plan, world, rec = [], None, None
     LAST["plan"] = plan  # exposed so an engine exception can still dump the exact spawn plan
     spawn_overlaps = []
     top = TABLE_Z
-    for start in range(0, count, batch):
-        chunk = ids[start:start+batch]
+    pending = list(ids)  # SPAWN_RULE "defer": parts with no clash-free spot wait for the next batch
+    deferrals = 0
+    waits = total_waits = 0
+    waits_exhausted = False
+    while pending:
+        chunk, pending = pending[:batch], pending[batch:]
         side = math.ceil(math.sqrt(len(chunk)))
         qs = [random_q(rng) for _ in chunk]
         pts_all = [parts[pid]["points"] @ rot(q).T for pid, q in zip(chunk, qs)]
@@ -165,11 +210,16 @@ def build_pile(rng, parts, count, batch, settle_s, region):
         pitch = max(2 * region / side, max(float((p.max(0) - p.min(0))[:2].max()) for p in pts_all) + .004)
         half = pitch * side / 2
         poses_now = np.asarray(world.poses()) if world is not None else np.zeros((0, 7))
+        vel_now = np.asarray(world.velocities()) if world is not None else np.zeros((0, 6))
         boxes = []
-        for p, ps in zip(plan, poses_now):
+        batch_boxes = []  # in-flight obstacles: this batch's spawns plus still-moving earlier parts
+        for p, ps, v in zip(plan, poses_now, vel_now):
             c = parts[p["part_id"]]["points"] @ rot(ps[3:]).T + ps[:3]
-            boxes.append((c.min(0), c.max(0)))
-        batch_boxes = []
+            if np.linalg.norm(v[:3]) > MOVING_SPEED and waits < MAX_WAITS:
+                batch_boxes.append((c.min(0), c.max(0)))
+            else:
+                boxes.append((c.min(0), c.max(0)))
+        deferred = []
         cells = rng.permutation(side * side)[:len(chunk)]
         for pid, q, pts, cell in zip(chunk, qs, pts_all, cells):
             # Compact layout: random xy inside the pile region; vertical clearance comes from
@@ -179,7 +229,7 @@ def build_pile(rng, parts, count, batch, settle_s, region):
             def local_top(xy):
                 lo_xy, hi_xy = pts.min(0)[:2] + xy, pts.max(0)[:2] + xy
                 top = TABLE_Z
-                for blo, bhi in boxes + batch_boxes:
+                for blo, bhi in boxes:  # settled parts only; in-flight same-batch parts never form a "surface"
                     if np.all(np.minimum(hi_xy, bhi[:2]) > np.maximum(lo_xy, blo[:2])):
                         top = max(top, float(bhi[2]))
                 return top
@@ -188,25 +238,41 @@ def build_pile(rng, parts, count, batch, settle_s, region):
                 xy = rng.uniform(-region, region, 2) - center
                 lo_t, hi_t = ext_lo + xy + center, ext_hi + xy + center
                 clash = any(np.all(np.minimum(hi_t, bh[:2]) > np.maximum(lo_t, bl[:2])) for bl, bh in batch_boxes)
+                if clash:
+                    continue
                 top = local_top(xy)
-                score = top + (1. if clash else 0.)
-                if best is None or score < best[0]:
-                    best = (score, xy, top)
-                if not clash and top <= TABLE_Z + HEAP_MAX:
+                if best is None or top < best[0]:
+                    best = (top, xy, top)
+                if top <= TABLE_Z + HEAP_MAX:
                     break
+            if best is None:  # every try overlaps an in-flight part of this batch: defer to the next batch
+                deferred.append(pid)
+                deferrals += 1
+                continue
             _, xy, local = best
             z = local + DROP_GAP - pts[:, 2].min()
             batch_boxes.append((pts.min(0) + [xy[0], xy[1], z], pts.max(0) + [xy[0], xy[1], z]))
             xyz = [float(xy[0]), float(xy[1]), float(z)]
             if world is None:
                 world = legophys.World.from_catalog_part(parts[pid]["text"], xyz=xyz, wxyz=q.tolist())
+                if USE_RIM:
+                    RIM_IDS[:] = add_rim(world)
                 rec = Recorder(world, count)
                 rec.snap()
             else:
                 world.add_catalog_part(parts[pid]["text"], xyz, q.tolist())
             plan.append({"part_id": pid, "spawn_xyz_m": xyz, "spawn_wxyz": q.tolist(),
                          "spawn_time_s": world.time, "manifest_sha256": parts[pid]["sha256"]})
-        first_new = len(plan) - len(chunk) + 1  # internal ids of this batch start here
+        pending = deferred + pending
+        n_new = len(chunk) - len(deferred)
+        if n_new == 0:  # everything blocked by moving parts: let the pile settle a bit, then retry
+            waits += 1
+            total_waits += 1
+            waits_exhausted = waits_exhausted or waits >= MAX_WAITS
+            rec.run(round(BATCH_SETTLE_S / world.dt))
+            continue
+        waits = 0
+        first_new = len(plan) - n_new + 1  # internal ids of this batch start here
         spawn_overlap_mm = max([-g for a_, b_, g in world.current_contacts() if max(a_, b_) >= first_new], default=0.) * 1e3
         spawn_overlaps.append(spawn_overlap_mm)
         rec.run(round(BATCH_SETTLE_S / world.dt))
@@ -217,6 +283,8 @@ def build_pile(rng, parts, count, batch, settle_s, region):
     poses = np.asarray(world.poses())
     settlement = world.settlement(criterion="path")
     contacts = world.current_contacts()
+    rim_ids = set(RIM_IDS)
+    rim_touch = sorted({(b if a in rim_ids else a) for a, b, g in contacts if (a in rim_ids) != (b in rim_ids)})
     deepest_mm = max([-g for _, _, g in contacts], default=0.) * 1e3
     checks = {"finite": bool(np.isfinite(poses).all() and settlement["finite"]),
               "settled": bool(settlement["settled"]),
@@ -224,13 +292,24 @@ def build_pile(rng, parts, count, batch, settle_s, region):
               # a fallen-through part has its whole rotated collision AABB below the table.
               "no_part_below_table": bool(min(float((corners(parts[p["part_id"]]["bounds_m"]) @ rot(ps[3:]).T + ps[:3])[:, 2].max())
                                               for p, ps in zip(plan, poses)) > TABLE_Z),
-              "on_table_region": bool(np.abs(poses[:, :2]).max() <= .3),
+              # v13-rim: the region is the rim interior (inner faces, from RIM). The legacy 0.3 m bound was an
+              # ad-hoc "still on the table" sanity check with no reach/camera basis; with a rim, the rim defines
+              # the table. Non-rim runs (v12b, frozen b99bc78) keep 0.3 m for comparability.
+              "on_table_region": bool(np.abs(poses[:, :2]).max() <= region_limit_m()),
               "deepest_overlap_le_1mm": bool(deepest_mm <= 1.)}
     return {"plan": plan, "final_poses_xyzwxyz": poses.tolist(), "simulated_s": world.time, "ticks": world.tick,
             "final_velocities": [list(v) for v in world.velocities()],
             "final_overlaps_internal_ids": [list(c) for c in contacts],
             "dt_s": world.dt, "settlement": settlement, "deepest_overlap_mm": deepest_mm,
-            "max_spawn_overlap_mm": max(spawn_overlaps),
+            "max_spawn_overlap_mm": max(spawn_overlaps), "spawn_deferrals": deferrals,
+            "scene": {"rim": dict(RIM, boxes=rim_boxes(), static_ids=list(RIM_IDS)) if USE_RIM else None},
+            "on_table_region_limit_m": region_limit_m(),
+            "static_geometry": [{"name": n, "type": "box", "pos": c, "half_size": h, "quat": [1., 0., 0., 0.]}
+                                for n, (c, h) in zip(["rim_px", "rim_nx", "rim_py", "rim_ny"], rim_boxes())] if USE_RIM else [],
+            "rim_contact_parts": [{"internal_id": i, "part_id": plan[i - 1]["part_id"]} for i in rim_touch
+                                  if 1 <= i <= len(plan)] if USE_RIM else None,
+            "spawn_waits": total_waits, "spawn_waits_exhausted": waits_exhausted,
+            "max_spawn_height_above_table_m": max(p["spawn_xyz_m"][2] for p in plan) - TABLE_Z,
             "clean_overlap_le_0p1mm": bool(deepest_mm <= .1), "overlap_count": len(contacts),
             "checks": checks, "passed": all(checks.values()),
             "snapshot": bytes(world.save()), "frames": np.stack(rec.frames), "frame_times": np.asarray(rec.times),
@@ -254,14 +333,21 @@ def main():
     ap.add_argument("--engine-override", action="store_true",
                     help="run on a different engine than the list's admission engine (recorded in every output)")
     ap.add_argument("--pieces-dir", default=None)
+    ap.add_argument("--scene-rule", choices=["none", "v13-rim"], default="none",
+                    help="v13-rim adds the static tray rim (RIM constant); needs World.add_static_box")
     a = ap.parse_args()
+    global USE_RIM
+    USE_RIM = a.scene_rule == "v13-rim"
+    gen = generator_provenance()
+    if _os.environ.get("PILE_REQUIRE_CLEAN") == "1" and (gen["dirty"] or not gen["commit"]):
+        raise SystemExit(f"refusing to generate: generator tree dirty or uncommitted ({gen})")
     raw, listing, parts, native, excluded = load_list(a.eligible, a.exclude_shape_kind, a.pieces_dir, a.engine_override)
     a.output.mkdir(parents=True, exist_ok=True)
     engine = {"engine": "legophys", "version": legophys.__version__, "native_sha256": native,
               "note": "development engine, not the collector's pinned engine"}
     source = {"path": str(a.eligible), "sha256": sha(raw), "excluded_shape_kinds": a.exclude_shape_kind,
               "list_admission_engine": listing.get("engine"), "engine_override": a.engine_override,
-              "excluded_parts": excluded, "status": a.status or None}
+              "excluded_parts": excluded, "status": a.status or None, "generator": gen}
     (a.output / "pieces").mkdir(exist_ok=True)
     for pid, v in parts.items():
         (a.output / "pieces" / f"{pid}.json").write_text(v["text"])
