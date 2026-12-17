@@ -68,6 +68,8 @@ pub(super) fn sweep(rows:&mut[Row],dq:&mut Q,bodies:&mut[Body],paired:bool,legac
     // zero-brick-wrench squeeze direction is unavailable. Solve its two
     // normal laws together instead of leaving their soft squeeze mode to
     // scalar Gauss-Seidel. Same rows/laws/tolerance/outer sweep budgets.
+    // (Touching pairs: extending the block to them removed the m13 close jitter but dropped the brick in transport
+    // on release-ensemble member 1, so they stay on scalar GS until that is understood.)
     for j in 1..rows.len() {
         if !normal_block::enabled() { break; }
         let (before, after) = rows.split_at_mut(j);

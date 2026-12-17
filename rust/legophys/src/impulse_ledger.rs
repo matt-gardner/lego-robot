@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 mod arm;
 #[cfg(test)]
 mod tests;
-pub(crate) use arm::{actuation, arm_extra, arm_final, arm_finish_pass, arm_template, joint_change, joint_from_row};
+pub(crate) use arm::{actuation, arm_final, arm_finish_pass, arm_template, joint_change};
 
 const REFERENCE_KG: f64 = crate::arm::coupled::BRICK_KG;
 const MAX_RECORDS: usize = 100_000;
@@ -248,7 +248,7 @@ impl Capture {
             body_velocity_impulses_complete: true, full_arm_momentum_complete: false,
             static_reaction_impulses_complete: !arm, physical_angular_conservation_validated: false,
             unresolved_subshape_endpoints: 0, dropped_records: 0, record_capacity: MAX_RECORDS,
-            missing_producers: if arm { vec!["full_arm_generalized_stabilization_impulses_not_derived_from_recorded_dq", "static_reaction_of_unpaired_arm_stabilization_not_inferred", "arm_bias_gravity_coriolis_decomposition_not_exported"] } else { vec![] },
+            missing_producers: if arm { vec!["arm_bias_gravity_coriolis_decomposition_not_exported"] } else { vec![] },
             pairs: Vec::new(), pose_corrections: Vec::new(), gravity: Vec::new(), integration_steps: Vec::new(),
             substeps: 1, body_velocities: Vec::new(), discarded_attempts: 0,
             joint_changes: Vec::new(), actuation: Vec::new(), arm_rows_registered: 0,

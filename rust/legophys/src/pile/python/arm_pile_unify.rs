@@ -206,14 +206,14 @@ fn ledger_keeps_only_the_kept_attempt_of_a_cc1_redo() {
 }
 
 #[test]
-fn held_brick_velocity_stabilization_is_in_the_ledger() {
-    // A 3003 held in the jaws (stack_place fixture: approach, close, settle, lift). The arm's momentum-conserving
-    // velocity stabilization (integrate, after each substep's solve) applies an equal and opposite impulse to the held
-    // body. It was ledgered only on the joint side, so with substep detail every substep's solve window closed exactly
-    // but the held body's velocity then changed with no row (s63: m dv ~0.39 uN s per substep along the transport,
-    // W_arm off by -11.6 mJ over the transport). Now: one "stabilization" pair row per stabilizing jaw row, bracketed by
-    // pre_stabilize/post_stabilize velocities, and per substep both windows close exactly for the held body:
-    //   m (v_post_solve - v_pre_solve) = solver rows,   m (v_post_stabilize - v_pre_stabilize) = stabilization rows.
+fn held_brick_velocity_changes_only_in_the_solve() {
+    // A 3003 held in the jaws (stack_place fixture: approach, close, settle, lift). The arm used to run a post-solve
+    // velocity stabilization (integrate, after each substep's solve) that put an equal and opposite impulse on the held
+    // body, outside the contact solve: it was ledgered only as a joint change, so the held body's velocity changed
+    // between windows with no row (s63: ~0.39 uN s per substep; W_arm off by mJ), and it pumped the saturated jaw
+    // squeeze (s63 energy injection). It is removed: per substep the held body's velocity changes only inside the solve
+    // window, m (v_post_solve - v_pre_solve) = solver rows, and not at all across integrate
+    // (pre_stabilize -> post_stabilize), with no "stabilization" rows; the whole tick closes on rows + gravity.
     pyo3::prepare_freethreaded_python();
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fasttests/fixtures/stack_place_3003_press.json");
     let fx: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
@@ -237,7 +237,7 @@ fn held_brick_velocity_stabilization_is_in_the_ledger() {
     w.impulse_observer.configure_substeps(true, true);
     let scale = crate::arm::coupled::BRICK_KG * 1e-3;    // ledger N s per reference-mass mm/s
     let m = 1. / w.bodies[held].inverse_mass;
-    let (mut stab_rows, mut windows) = (0usize, 0usize);
+    let mut loaded = 0usize;
     for tick in 0..200 {
         let v0 = w.bodies[held].velocity;
         w.step(1).unwrap();
@@ -249,24 +249,20 @@ fn held_brick_velocity_stabilization_is_in_the_ledger() {
             let j = V::from(p.impulse_on_b_world_ns) / scale;
             if p.b.body_id == Some(held) && p.b.kind == "pile" { j } else if p.a.body_id == Some(held) && p.a.kind == "pile" { -j } else { V::zeros() }
         };
+        assert!(led.pairs.iter().all(|p| p.phase != "stabilization"), "tick {tick}: no post-solve stabilization rows");
         for s in 0..led.substeps {
-            for (lo, hi, stab) in [("pre_solve", "post_solve", false), ("pre_stabilize", "post_stabilize", true)] {
-                let (Some(a), Some(b)) = (vel(s, lo), vel(s, hi)) else { panic!("tick {tick} s{s}: missing {lo}/{hi}") };
-                let rows: V = led.pairs.iter().filter(|p| p.substep == Some(s) && (p.phase == "stabilization") == stab)
-                    .map(|p| on_held(p)).sum();
-                if stab { stab_rows += led.pairs.iter().filter(|p| p.substep == Some(s) && p.phase == "stabilization" && on_held(p).norm() > 0.).count(); }
-                let resid = (b - a) * m - rows;
-                let bound = 1e-9 * ((b - a).norm() * m + rows.norm() + 1.);
-                assert!(resid.norm() <= bound, "tick {tick} s{s} {lo}->{hi}: m dv - sum J = {resid:?}");
-                windows += 1;
-            }
+            let (Some(a), Some(b)) = (vel(s, "pre_solve"), vel(s, "post_solve")) else { panic!("tick {tick} s{s}: missing solve window") };
+            let rows: V = led.pairs.iter().filter(|p| p.substep == Some(s)).map(|p| on_held(p)).sum();
+            if rows.norm() > 0. { loaded += 1; }
+            let resid = (b - a) * m - rows;
+            assert!(resid.norm() <= 1e-9 * ((b - a).norm() * m + rows.norm() + 1.), "tick {tick} s{s}: m dv - sum J = {resid:?}");
+            let (Some(c), Some(d)) = (vel(s, "pre_stabilize"), vel(s, "post_stabilize")) else { panic!("tick {tick} s{s}: missing integrate window") };
+            assert!(c == b && d == c, "tick {tick} s{s}: held body velocity changed outside the solve ({:?} -> {:?})", b, d);
         }
-        // whole tick: every velocity change of the held body is a ledger row or gravity
         let all: V = led.pairs.iter().map(|p| on_held(p)).sum();
         let dv = w.bodies[held].velocity - v0 - V::new(0., 0., -9810.) * w.dt;
         let resid = dv * m - all;
         assert!(resid.norm() <= 1e-9 * (dv.norm() * m + all.norm() + 1.), "tick {tick}: m dv - sum J = {resid:?}");
     }
-    assert!(windows > 0);
-    assert!(stab_rows > 0, "the held brick must exercise the velocity stabilization");
+    assert!(loaded > 0, "the held brick must be loaded by the jaws");
 }

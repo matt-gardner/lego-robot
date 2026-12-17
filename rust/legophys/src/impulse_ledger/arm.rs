@@ -43,17 +43,6 @@ pub(crate) fn arm_final(index: usize, impulse_ref: V, couple_ref: V) {
     }
 }
 
-/// An arm-row impulse applied to the dynamic body OUTSIDE the solve (velocity stabilization in
-/// `integrate`), recorded as its own pair row with the substep's template geometry. Phase
-/// "stabilization": its work brackets are the "pre_stabilize"/"post_stabilize" body velocities of the
-/// same substep (not the solve's pre_solve/post_solve). Not counted as a final solver row.
-pub(crate) fn arm_extra(index: usize, producer: &'static str, impulse_ref: V) {
-    if let Some(t) = template(index) {
-        pair(producer, "stabilization", t.a, t.b, t.point_mm, t.arms_mm, t.normal, t.gap_mm, t.speculative,
-            impulse_ref, V::zeros());
-    }
-}
-
 pub(crate) fn arm_finish_pass(expected: usize) {
     CURRENT.with(|slot| {
         if let Some(ledger) = slot.borrow_mut().as_mut() {
@@ -78,12 +67,6 @@ pub(crate) fn joint_change(producer: &'static str, a: Option<Endpoint>, b: Optio
             }
         }
     });
-}
-
-pub(crate) fn joint_from_row(index: usize, producer: &'static str, delta_q: [f64; 6], delta_dq: [f64; 6]) {
-    if let Some(t) = template(index) {
-        joint_change(producer, Some(t.a), Some(t.b), None, delta_q, delta_dq, false);
-    }
 }
 
 pub(crate) fn actuation(controller_time: f64, dt: f64, q: [f64; 6], dq: [f64; 6],

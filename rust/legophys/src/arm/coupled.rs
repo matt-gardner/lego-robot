@@ -139,24 +139,6 @@ fn servo_implicit() -> bool {
             && std::env::var("LEGOPHYS_SERVO_EXPLICIT").ok().as_deref() != Some("1")
     })
 }
-/// Arm velocity stabilization against a dynamic body applies the equal and
-/// opposite impulse to that body (momentum-conserving). Off:
-/// LEGOPHYS_NO_ARM_COUPLED_STABILIZATION=1 restores the arm-only projection.
-pub(crate) fn coupled_stabilization() -> bool {
-    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *S.get_or_init(|| !crate::env_flag!("LEGOPHYS_NO_ARM_COUPLED_STABILIZATION"))
-}
-/// Off: LEGOPHYS_NO_ARM_STABILIZATION_PAIR=1 (scalar rows only).
-pub(crate) fn coupled_pair() -> bool {
-    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *S.get_or_init(|| !crate::env_flag!("LEGOPHYS_NO_ARM_STABILIZATION_PAIR"))
-}
-/// A/B (coordinator: is the post-solve velocity stabilization needed at all?): LEGOPHYS_NO_ARM_VELOCITY_STABILIZATION=1
-/// skips the whole velocity stage of `integrate` (coupled, pair and arm-only forms); the position projection is kept.
-pub(crate) fn velocity_stabilization() -> bool {
-    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *S.get_or_init(|| !crate::env_flag!("LEGOPHYS_NO_ARM_VELOCITY_STABILIZATION"))
-}
 /// Post-integration geometric repair against a dynamic body splits the
 /// position and velocity correction over arm and body (the existing coupled
 /// pass law) from the first pass. Off: LEGOPHYS_NO_ARM_COUPLED_GEOMETRIC=1
@@ -1309,64 +1291,16 @@ impl Robot {
         if project {
             for _ in 0..24 {
                 let mut violation = 0f64;
-                if coupled_stabilization() && coupled_pair() && velocity_stabilization() {
-                    // Opposing jaw rows on one dynamic body: exact 2x2 block first
-                    // (as the sweep's normal_block). Off: LEGOPHYS_NO_ARM_STABILIZATION_PAIR.
-                    for j in 1..self.rows.len() {
-                        let (before, after) = self.rows.split_at(j);
-                        let rb = &after[0];
-                        if rb.slot.0 != 5 || rb.slot.1 == 0 { continue; }
-                        for (ia, ra) in before.iter().enumerate() {
-                            if ra.slot.0 != 4 || ra.slot.1 != rb.slot.1 { continue; }
-                            let before_dq = self.dq;
-                            if let Some(loads) = normal_block::stabilize_pair(ra, rb, &mut bodies[rb.slot.1], &mut self.dq) {
-                                if crate::impulse_ledger::active() {
-                                    crate::impulse_ledger::joint_from_row(j, "arm_coupled_velocity_stabilization_pair",
-                                        [0.;6], (self.dq-before_dq).into());
-                                    // The held body's side: one pair row per jaw row (row impulse convention).
-                                    crate::impulse_ledger::arm_extra(ia, "arm_coupled_velocity_stabilization_pair", ra.normal * loads[0]);
-                                    crate::impulse_ledger::arm_extra(j, "arm_coupled_velocity_stabilization_pair", rb.normal * loads[1]);
-                                }
-                            }
-                        }
-                    }
-                }
+                // No post-solve velocity stage (coordinator, s63): the former arm-only projection and its
+                // momentum-conserving replacement (488e89b) corrected velocities outside the contact solve
+                // (F4 class) and pumped the saturated jaw squeeze. Touching opposing jaw rows are solved
+                // exactly in the sweep instead (row_sweep: 2x2 normal block). Only the position projection remains.
                 for (row_index, row) in self.rows.iter().enumerate() {
                     let b = row.slot.1;
                     let direction = row.response.transpose() * row.normal;
                     let effective = row.normal.dot(&(row.jac * direction));
                     if effective <= 1e-14 {
                         continue;
-                    }
-                    let closing = row
-                        .normal
-                        .dot(&(row.jac * self.dq - bodies[b].speed(row.arm)))
-                        - row.approach_speed;
-                    if closing > 0. && velocity_stabilization() {
-                        let before_dq = self.dq;
-                        if coupled_stabilization() && b != 0 {
-                            // Momentum-conserving: an equal and opposite impulse on the
-                            // held body, sized by the row's full arm+body response k
-                            // (the sweep's own normal law), instead of moving the arm
-                            // alone as if the body were immovable.
-                            if let Some(load) = normal_block::stabilize(row, &mut bodies[b], &mut self.dq, closing) {
-                                if crate::impulse_ledger::active() {
-                                    crate::impulse_ledger::joint_from_row(row_index, "arm_coupled_velocity_stabilization",
-                                        [0.;6], (self.dq-before_dq).into());
-                                    crate::impulse_ledger::arm_extra(row_index, "arm_coupled_velocity_stabilization", row.normal * load);
-                                }
-                                violation = violation.max(closing * dt);
-                            }
-                        } else {
-                        self.dq -= direction * (closing / effective);
-                        #[cfg(all(test, feature="python"))]
-                        stage::record(stage::Event::LinearVelocity,||(&before_dq,&self.dq,&self.q,row_index,closing,effective,dt));
-                        if crate::impulse_ledger::active() {
-                            crate::impulse_ledger::joint_from_row(row_index, "arm_linearized_velocity_stabilization",
-                                [0.;6], (self.dq-before_dq).into());
-                        }
-                        violation = violation.max(closing * dt);
-                        }
                     }
                     let predicted = (bodies[b].speed(row.arm) - row.jac * self.dq) * dt
                         + if b == 0 { V::zeros() } else { corrections[b] };

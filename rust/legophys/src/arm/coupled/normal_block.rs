@@ -25,20 +25,6 @@ pub(super) fn enabled() -> bool {
     { true }
 }
 
-/// Remove one row's excess closing speed with an equal and opposite normal
-/// impulse on the arm and the body (the row's full response k), so the
-/// correction is momentum-conserving and only dissipates. Returns the load.
-pub(super) fn stabilize(row: &Row, body: &mut Body, dq: &mut Q, closing: f64) -> Option<f64> {
-    let kn = row.normal.dot(&(row.k * row.normal));
-    if !(kn > 1e-14) || !(closing > 0.) {
-        return None;
-    }
-    let load = closing / kn;
-    *dq -= row.response.transpose() * (row.normal * load);
-    body.apply(row.arm, row.normal * load);
-    Some(load)
-}
-
 #[cfg(test)]
 pub(super) fn test_config(enabled: bool) -> [usize;2] {
     TEST_ENABLED.with(|v| v.set(enabled));
@@ -92,28 +78,6 @@ fn cross(a: &Row, b: &Row, body: &Body) -> f64 {
     a.normal.dot(&(linear + spin.cross(&a.arm) + a.jac*arm_response))
 }
 
-/// Two-row (jaw 4 / jaw 5 on one body) momentum-conserving stabilization:
-/// the exact 2x2 Signorini block on the closing speeds with the full arm+body
-/// response including the cross term, so a squeezed light body is not shuttled
-/// between the jaws by scalar row-by-row corrections. Rows' impulses are not
-/// changed (this is a velocity projection, not a solver iterate).
-pub(super) fn stabilize_pair(a: &Row, b: &Row, body: &mut Body, dq: &mut Q) -> Option<[f64; 2]> {
-    let k = [[a.normal.dot(&(a.k*a.normal)), cross(a,b,body)],
-             [cross(b,a,body), b.normal.dot(&(b.k*b.normal))]];
-    let rhs = [a.normal.dot(&(body.speed(a.arm)-a.jac * *dq))+a.approach_speed,
-               b.normal.dot(&(body.speed(b.arm)-b.jac * *dq))+b.approach_speed];
-    if rhs[0] >= 0. && rhs[1] >= 0. {
-        return None;
-    }
-    let next = lcp(k, rhs)?;
-    for (row, load) in [(a,next[0]),(b,next[1])] {
-        let impulse = row.normal*load;
-        body.apply(row.arm, impulse);
-        *dq -= row.response.transpose()*impulse;
-    }
-    Some(next)
-}
-
 pub(super) fn pair(a: &mut Row, b: &mut Row, body: &mut Body, dq: &mut Q) -> f64 {
     #[cfg(test)]
     TEST_COUNTS.with(|v| { let mut n=v.get(); n[0]+=1; v.set(n); });
@@ -145,56 +109,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stabilization_pair_is_exact_block_and_conserves_momentum() {
-        let mut body = Body { velocity:V::new(0.3,-0.2,0.1),spin:V::new(-0.2,0.1,0.3),
-                              inverse_mass:50.,inverse_inertia:M::identity()*0.2 };
+    #[ignore = "follow-up: touching-pair block removes the m13 close jitter but dropped the brick on release-ensemble member 1; not enabled"]
+    fn sweep_solves_a_touching_opposing_jaw_pair_exactly() {
+        // A light body squeezed between touching jaw rows (link 4 / link 5, both gap 0) with the gripper closing.
+        // The sweep solves them as the exact 2x2 Signorini block (full arm+body response incl. the cross term
+        // through the body), so ONE sweep leaves both rows complementary. Before (coordinator, s63/m13), touching
+        // pairs were skipped by the block and left to scalar Gauss-Seidel (arm worlds run paired = false), which
+        // shuttles a light body between the jaws and needed ~2000 sweeps to converge; the residual closing speed
+        // was then removed by a post-solve velocity stabilization outside the solve (since deleted).
+        // 1-D: Jacobians and levers along the normal, so friction/torsion/rolling stay zero.
+        let body = Body { velocity:V::zeros(),spin:V::zeros(),inverse_mass:50.,inverse_inertia:M::identity()*0.2 };
         let mut ja = Jacobian::zeros();
         let mut jb = Jacobian::zeros();
-        ja[(0,0)]=0.1; ja[(1,1)]=0.2;
-        jb[(0,5)]=-0.1; jb[(2,3)]=0.15;
-        let a = row(V::x(),V::new(-2.,0.1,0.),ja,&body,0.,4);
-        let b = row(-V::x(),V::new(2.,0.,0.1),jb,&body,0.,5);
-        let mut dq = Q::new(9.,0.1,-3.,0.2,0.,40.);
-        let (v0,w0,dq0) = (body.velocity,body.spin,dq);
-        let l = stabilize_pair(&a,&b,&mut body,&mut dq).unwrap();
-        let (ia,ib) = (a.normal*l[0],b.normal*l[1]);
-        assert!((body.velocity-(v0+(ia+ib)*body.inverse_mass)).norm() < 1e-12);
-        assert!((body.spin-(w0+body.inverse_inertia*(a.arm.cross(&ia)+b.arm.cross(&ib)))).norm() < 1e-12);
-        assert!((dq-(dq0-a.response.transpose()*ia-b.response.transpose()*ib)).norm() < 1e-12);
-        for (r,load) in [(&a,l[0]),(&b,l[1])] {
-            let slack = r.normal.dot(&(body.speed(r.arm)-r.jac*dq))+r.approach_speed;
-            assert!(load >= 0. && slack >= -1e-10 && (load*slack).abs() < 1e-9);
+        ja[(0,4)]=0.1;                 // fixed jaw: carried by wrist_roll here, any joint works
+        jb[(0,5)]=-0.1;                // moving jaw (gripper joint)
+        let a = row(V::x(),V::new(-2.,0.,0.),ja,&body,0.,4);
+        let b = row(-V::x(),V::new(2.,0.,0.),jb,&body,0.,5);
+        assert!(a.gap <= 0.005 && b.gap <= 0.005, "both rows touching");
+        let mut rows = vec![a, b];
+        let mut bodies = vec![Body { velocity:V::zeros(),spin:V::zeros(),inverse_mass:0.,inverse_inertia:M::zeros() }, body];
+        let mut dq = Q::new(0.,0.,0.,0.,-30.,40.);   // jaws closing on the body from both sides
+        let before = test_config(true);
+        super::super::row_sweep::sweep(&mut rows,&mut dq,&mut bodies,false,false);
+        let after = test_config(true);
+        assert!(after[1] > before[1], "the touching pair must take the exact block");
+        for r in &rows {
+            let load = r.normal.dot(&r.impulse);
+            let slack = r.normal.dot(&(bodies[1].speed(r.arm)-r.jac*dq))+r.approach_speed;
+            assert!(load > 0., "squeezed row carries load");
+            assert!(slack >= -1e-9 && (load*slack).abs() < 1e-9, "one sweep: complementary (load {load}, slack {slack})");
         }
-        // Already separating: nothing applied.
-        assert!(stabilize_pair(&a,&b,&mut body,&mut dq).is_none_or(|l| l[0].abs()+l[1].abs() < 1e-9));
-    }
-
-    #[test]
-    fn coupled_stabilization_removes_closing_and_conserves_momentum() {
-        let mut body = Body { velocity:V::new(0.3,-0.2,0.7),spin:V::new(-0.2,0.1,0.3),
-                              inverse_mass:1.,inverse_inertia:M::identity()*0.2 };
-        let mut ja = Jacobian::zeros();
-        ja[(0,0)]=0.1; ja[(1,1)]=0.2; ja[(0,5)]=0.3;
-        let r = row(V::x(),V::new(-2.,0.1,0.),ja,&body,0.,4);
-        let mut dq = Q::new(9.,0.1,-3.,0.2,0.,1.);
-        let closing = r.normal.dot(&(r.jac*dq-body.speed(r.arm)))-r.approach_speed;
-        assert!(closing > 0.);
-        let (v0,w0,dq0) = (body.velocity,body.spin,dq);
-        let load = stabilize(&r,&mut body,&mut dq,closing).unwrap();
-        assert!(load > 0.);
-        // The SAME impulse on both sides (no arm-only correction).
-        let j = r.normal*load;
-        assert!((body.velocity-(v0+j*body.inverse_mass)).norm() < 1e-14);
-        assert!((body.spin-(w0+body.inverse_inertia*r.arm.cross(&j))).norm() < 1e-14);
-        assert!((dq-(dq0-r.response.transpose()*j)).norm() < 1e-14);
-        // Closing speed removed exactly; an immovable-body projection would leave the body unchanged.
-        let after = r.normal.dot(&(r.jac*dq-body.speed(r.arm)))-r.approach_speed;
-        assert!(after.abs() < 1e-12);
-        // Degenerate response: no invented impulse.
-        let z = row(V::x(),V::zeros(),Jacobian::zeros(),&Body{velocity:V::zeros(),spin:V::zeros(),inverse_mass:0.,inverse_inertia:M::zeros()},0.,4);
-        let mut b2 = Body { velocity:V::zeros(),spin:V::zeros(),inverse_mass:0.,inverse_inertia:M::zeros() };
-        let mut d2 = dq;
-        assert!(stabilize(&z,&mut b2,&mut d2,1.).is_none());
     }
 
     fn check(k: [[f64;2];2], b: [f64;2], expected: [f64;2]) {
