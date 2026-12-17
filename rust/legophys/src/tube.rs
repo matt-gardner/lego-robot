@@ -369,7 +369,7 @@ pub(crate) fn refine_warm(
     manifolds: &mut Vec<rapier3d::parry::query::ContactManifold<(), super::V>>,
     prev: &[(u32, u32, rapier3d::na::Point3<f32>, super::V)],
 ) {
-    let prev: &[_] = if std::env::var_os("LEGOPHYS_NO_TUBE_WARM").is_some() { &[] } else { prev };
+    let prev: &[_] = if crate::env_on("LEGOPHYS_NO_TUBE_WARM") { &[] } else { prev };
     let mut used = vec![false; prev.len()];
     use rapier3d::parry::{query::TrackedContact, shape::PackedFeatureId};
     let mut extra = Vec::new();
@@ -987,7 +987,7 @@ impl Tube {
             (0..12).filter(|&i| samples[i].is_some() && d(i) <= d(i + 11) && d(i) <= d(i + 1)).collect()
         };
         let mut best: Option<Contact> = None;
-        if std::env::var_os("LEGOPHYS_DIAG_TILTED_STATS").is_some() {
+        if crate::env_on("LEGOPHYS_DIAG_TILTED_STATS") {
             Self::tilted_stats(pose, other, prediction, self);
         }
         for s in starts {
