@@ -3699,10 +3699,21 @@ def _wproj_gate(w, mans, seconds, window=0.5):
     w.configure_impulse_ledger(True)
     nwin = max(1, round(seconds / window)); per = round(window / w.dt)
     worst = (-np.inf, None); total = {}; gains = []
+    # Creep displacement (coordinator): friction can dissipate projection work inside a window, so pumping must
+    # also show up as motion. Per-body COM path (mm) sampled at 30 fps over [1 s, 2 s] (after a 1 s transient).
+    t_from, t_to, stride = round(1.0 / w.dt), round(2.0 / w.dt), max(1, round(1.0 / 30.0 / w.dt))
+    coms = []; tick = 0
+
+    def com_now():
+        P = np.asarray(w.poses(), float)
+        return np.array([_quat_mat(P[i, 3:]) @ np.asarray(m["inertial"]["center_of_mass_m"]) + P[i, :3]
+                         for i, m in enumerate(mans)])
     for k in range(nwin):
         e0 = _pile_energy(w, mans)
         for _ in range(per):
-            w.clear_impulse_ledger(); w.step(1)
+            if t_from <= tick <= t_to and (tick - t_from) % stride == 0:
+                coms.append(com_now())
+            w.clear_impulse_ledger(); w.step(1); tick += 1
             for pc in w.impulse_ledger(None)["last_native_interval"]["pose_corrections"]:
                 b = pc["endpoint"].get("body_id")
                 if b is None or b < 1 or b > len(masses):
@@ -3712,12 +3723,20 @@ def _wproj_gate(w, mans, seconds, window=0.5):
         gains.append(gain)
         if gain > worst[0]:
             worst = (gain, k)
+    if t_from <= tick <= t_to and (tick - t_from) % stride == 0:
+        coms.append(com_now())
     w.configure_impulse_ledger(False)
     top = sorted(total.items(), key=lambda kv: -kv[1])[:3]
+    creep = {}
+    if len(coms) >= 2:
+        path = np.linalg.norm(np.diff(np.stack(coms), axis=0), axis=2).sum(axis=0) * 1e3   # mm per body
+        order = np.argsort(-path)[:3]
+        creep = dict(creep_max_path_mm=float(path[order[0]]), creep_samples=len(coms),
+                     creep_top_path_mm=[[int(i) + 1, float(path[i])] for i in order])
     return result(worst[0] <= ENERGY_GAIN_LIMIT_J, worst[0], ENERGY_GAIN_LIMIT_J,
                   "J max pile mechanical-energy gain per 0.5 s window", worst_window=worst[1],
                   window_gains_J=[float(g) for g in gains], wproj_top_total_J=[[int(b), float(v)] for b, v in top],
-                  seconds=seconds)
+                  seconds=seconds, **creep)
 
 
 def _pile_json_world(att, warm=True):
