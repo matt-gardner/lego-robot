@@ -1264,7 +1264,7 @@ def _():
                   deepest_overlap_mm=max_overlap(w) * 1e3)
 
 
-@scene("push_pile_v4_0001_ramp_energy_bound", ["arm", "push", "analytic", "slow"])
+@scene("push_pile_v4_0001_ramp_energy_bound", ["arm", "push", "analytic", "slow", "report_only"])
 def _():
     """ANALYTIC push bound at a REAL 20 mm/s sweep (A, helper/physics-a/push-interp 202eac1: joint goals ramped
     linearly between the 5 mm IK waypoints; fixture push_pile_v4_0001_20mm_s_ramp.json). Replaces the retired
@@ -1332,6 +1332,17 @@ def _():
     return result(ratio <= 1.0, ratio, 1.0, "max KE_total / (1/2 m 0.1^2 + m g COM-drop) over parts (energy bound; 20 mm/s ramped push)",
                   worst=rwho, at_s=rwhen, **rdet, flat_horizontal_max_m_s=hmax, flat_fastest=hwho, flat_at_s=hwhen,
                   arm_depth_mm=float(w.arm_depth()) * 1e3, deepest_overlap_mm=max_overlap(w) * 1e3)
+
+
+@scene("push_pile_v4_0001_ramp_work_energy", ["arm", "push", "analytic", "slow"])
+def _():
+    """WORK-ENERGY push gate (coordinator; push_work_energy.py): on the ramped 20 mm/s push, in windows around the
+    KE peaks, (1) Delta(KE + PE) of the whole pile <= arm work on the pile, and (2) static bodies (table / rim / fixed
+    env) do net work <= 0 (tol 1 nJ) on every part. Exact impulse-ledger checks, no tuned speed constants.
+    Supersedes push_pile_v4_0001_ramp_energy_bound (now REPORT). ~2 min (two replays)."""
+    import push_work_energy as pwe
+    ok, metric, det = pwe.gate(os.path.join(HERE, "fixtures", "push_pile_v4_0001_20mm_s_ramp.json"))
+    return result(ok, metric * 1e6, pwe.TOL * 1e6, "uJ max(system excess over arm work, net static work on a part) per window", **det)
 
 
 @scene("stack_place_3003_on_3003", ["arm", "place", "stack"])
