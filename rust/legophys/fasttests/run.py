@@ -21,9 +21,10 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-# Default baseline: legophys 0.6.12 release (main 733d3b3, tag legophys-v0.6.12; implicit servo default).
-DEFAULT_BASELINE = ("/mnt/dockyard/lego-robot-data/outputs/legophys-0.6.12-release/wheels/"
-                    "legophys-0.6.12-cp312-cp312-manylinux_2_35_aarch64.whl")
+# Default baseline: legophys 0.6.14 release (main a5401f5, tag legophys-v0.6.14; wheel sha256 ea655580, native 57a2e4c1).
+DEFAULT_BASELINE = os.environ.get("FASTTESTS_BASELINE") or (
+    "/mnt/dockyard/lego-robot-data/outputs/legophys-0.6.14-release/wheels/"
+    "legophys-0.6.14-cp312-cp312-manylinux_2_35_aarch64.whl")
 CACHE = os.path.expanduser(os.environ.get("FASTTESTS_CACHE", "~/.cache/ft"))
 DEPS = ["numpy>=1.26", "scipy>=1.11"]
 
@@ -71,7 +72,8 @@ def scene_names():
     return None
 
 
-LONG_SCENES = {"c80b4_s614_6565_creep"}  # ensemble gates: 6x the per-scene timeout
+LONG_SCENES = {"push_pile_v4_0001_ramp_work_energy", "c80b4_s614_6565_long_window", "pile_s7_b71_3001p03_jitter_ensemble", "v13_s1074_warmonly_kick_ensemble", "v13_s988_warmonly_kick_ensemble", "triage_solver_s401_3846_kick_ensemble", "s110_squeeze_warm_snapshot_kick_ensemble", "v13_s1112_3068bp0h_settle_ensemble", "tile_s1003_sw8_4162p0a_ensemble", "creep_v12b_s745_2445_ensemble", "creep_v12h_s1238_u8040_ensemble", "v13_s1047_3001p05_settle_ensemble", "v13_s974_u8101_settle_ensemble", "v26_s536_2431pt6_tube_dropout_ensemble", "c80b4_s614_6565_creep", "b740_s758_u151_annular_dropout", "triage_solver_mid_s419_4162p0a",
+               "s14_squeeze_launch_early"}  # n=20 ensemble gates: 6x the per-scene timeout
 
 
 def run_scene(eng, name, extra_env, timeout):
@@ -149,6 +151,9 @@ def main():
     ap.add_argument("--quick-max", type=int, default=24)
     ap.add_argument("--timeout", type=float, default=240)
     ap.add_argument("--out")
+    ap.add_argument("--static-env", choices=("0", "1"), default=os.environ.get("FASTTESTS_STATIC_ENV", "0"),
+                    help="run-level env mode for ALL engines: 1 = truly static env (needs World.add_static_catalog_part "
+                         "in every wheel; errors otherwise). Default 0 until a release ships the API.")
     a = ap.parse_args()
 
     t_start = time.time()
@@ -156,10 +161,27 @@ def main():
         os.environ["FASTTESTS_ORACLE_EXTRA"] = json.dumps({"length_unit": 0.016, "contact_hz": 300.0})
     ensure_oracle()
     engines = {"candidate": (venv_for(a.wheel), parse_env(a.env))}
+    if a.baseline is None and not a.no_baseline and not os.path.exists(DEFAULT_BASELINE):
+        print(f"WARNING: default baseline {DEFAULT_BASELINE} not found; running candidate only "
+              "(set --baseline or FASTTESTS_BASELINE)", file=sys.stderr)
     if a.baseline is None and not a.no_baseline and os.path.exists(DEFAULT_BASELINE):
         a.baseline = DEFAULT_BASELINE
     if a.baseline:
         engines["baseline"] = (venv_for(a.baseline), parse_env(a.baseline_env))
+    # Env mode is ONE run-level setting applied to every engine (coordinator): never compare static vs dynamic.
+    for label, (eng, env) in engines.items():
+        if "FASTTESTS_STATIC_ENV" in env:
+            sys.exit(f"ERROR: FASTTESTS_STATIC_ENV is run-level; use --static-env {{0,1}}, not --env/--baseline-env ({label})")
+        env["FASTTESTS_STATIC_ENV"] = a.static_env
+    os.environ.pop("FASTTESTS_STATIC_ENV", None)
+    if a.static_env == "1":
+        for label, (eng, env) in engines.items():
+            ok = subprocess.run([eng["python"], "-c", "import legophys,sys;sys.exit(0 if hasattr(legophys.World,'add_static_catalog_part') else 1)"],
+                                cwd=HERE, capture_output=True).returncode == 0
+            if not ok:
+                sys.exit(f"ERROR: --static-env 1 but {label} wheel lacks World.add_static_catalog_part; "
+                         "both engines must support it (use --static-env 0 or a static-capable baseline)")
+    print(f"env mode: {'STATIC' if a.static_env == '1' else 'DYNAMIC'} (all engines)", file=sys.stderr)
     names = json.loads(subprocess.run([engines["candidate"][0]["python"], "-c",
                                        "import scenes,json;print(json.dumps([n for n,(f,t) in scenes.SCENES.items() "
                                        "if (%r or 'slow' not in t) and (%r or 'release' not in t)]))"

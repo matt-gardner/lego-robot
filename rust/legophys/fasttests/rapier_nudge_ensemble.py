@@ -11,9 +11,11 @@ from lp_scene import Scene, DT
 state, body = sys.argv[1], int(sys.argv[2])
 n = int(sys.argv[3]) if len(sys.argv) > 3 else 20
 scale = float(sys.argv[4]) if len(sys.argv) > 4 else 4e-8
+# optional 5th arg "a:b" runs only k in [a, b) (parallel shards; merge the 'k' lines)
+ks = range(*map(int, sys.argv[5].split(":"))) if len(sys.argv) > 5 else range(n)
 st = json.load(open(os.path.join(HERE, "states", state)))
 out = []
-for k in range(n):
+for k in ks:
     sc = Scene()
     for i, b in enumerate(st["bodies"]):
         p = list(b["pose_xyz_wxyz"])

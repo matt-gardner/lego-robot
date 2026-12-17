@@ -735,6 +735,41 @@ def _():
                   arm_depth_mm=depth, target=tgt, own_criterion_passed=ok)
 
 
+@scene("lost_brick_primitive_after100_drops", ["stress", "primitive", "ejection"])
+def _():
+    """LOST BRICK (A, probe simplified-friction lostbrick.py): World.primitive_3001() with the after-100 drop events
+    (as arm_pick_primitive_after100, no arm), stepped to tick 1400. Gate: max body speed over the run <= 1 m/s and no
+    engine error. rc3b 8786d78: brick 63 launches to 32 m/s at tick 1342; fixed in rc3 89ada16."""
+    import legophys
+    root = os.path.abspath(os.path.join(HERE, "..", "..", "..", "outputs", "solid_brick_v1", "after-100"))
+    w = legophys.World.primitive_3001()
+    step, vmax, at, who, smax = 0, 0.0, 0, 0, 0.0
+    def track():
+        nonlocal vmax, at, who, smax
+        V = np.asarray(w.velocities())
+        if len(V):
+            s = np.linalg.norm(V[:, :2], axis=1)        # horizontal: free fall of the drops reaches ~1.1 m/s vertical
+            smax = max(smax, float(np.linalg.norm(V[:, :3], axis=1).max()))
+            if s.max() > vmax:
+                vmax, at, who = float(s.max()), step, int(s.argmax()) + 1
+    try:
+        for ev in json.load(open(os.path.join(root, "drops.json")))["events"]:
+            target = min(round(500 * ev["simulation_time_s"]), 1400)
+            while step < target:
+                w.step(1); step += 1; track()
+            if step >= 1400:
+                break
+            w.add_event(json.dumps(ev["placements"]))
+        while step < 1400:
+            w.step(1); step += 1; track()
+    except Exception as e:
+        return result(False, float("inf"), 1.0, "m/s max horizontal body speed to tick 1400 (and no engine error)",
+                      error=repr(e)[:200], tick=step)
+    return result(vmax <= 1.0 and smax <= 3.0, vmax, 1.0,
+                  "m/s max horizontal body speed to tick 1400 (and |v| <= 3 m/s, no engine error)",
+                  at_tick=at, body=who, max_speed_m_s=smax)
+
+
 # ---------------------------------------------------------------- arm identity
 
 ARM_FIXTURE = f"{OUT}/physics-reference-suite-v1/arm-catalog-append-001/fixture"
@@ -1197,7 +1232,7 @@ SCENES["s14_squeeze_launch_t566"] = (_s14_launch_scene(
     "0.6.9 and 0.6.11 17.8 m/s."), ("stress", "squeeze", "ejection", "report_only"))
 
 
-@scene("push_pile_v4_0001_horizontal_speed_bound", ["arm", "push", "analytic", "slow"])
+@scene("push_pile_v4_0001_horizontal_speed_bound", ["arm", "push", "analytic", "slow", "report_only"])
 def _():
     """ANALYTIC push bound (perf/arm helper's push_pile.py, servo-main a868e35; fixture captured with
     grasp_capture.py). 30 parts of piles-rust-v4-064f3f2/pile_0001 at final poses + (0.23, 0.01), settle 1 s;
@@ -1227,6 +1262,87 @@ def _():
     return result(vmax <= 0.1, vmax, 0.1, "m/s max horizontal part speed during the push (bound 5x sweep speed)",
                   fastest=who, at_s=when, arm_depth_mm=float(w.arm_depth()) * 1e3,
                   deepest_overlap_mm=max_overlap(w) * 1e3)
+
+
+@scene("push_pile_v4_0001_ramp_energy_bound", ["arm", "push", "analytic", "slow", "report_only"])
+def _():
+    """ANALYTIC push bound at a REAL 20 mm/s sweep (A, helper/physics-a/push-interp 202eac1: joint goals ramped
+    linearly between the 5 mm IK waypoints; fixture push_pile_v4_0001_20mm_s_ramp.json). Replaces the retired
+    step-goal scene push_pile_v4_0001_horizontal_speed_bound, whose servo jumped each waypoint at ~0.3 m/s.
+    ENERGY BOUND (coordinator: the flat 0.1 m/s bound is invalid for bodies that fall freely after being pushed off
+    their seat): with restitution 0 and an effectively infinite-mass pusher at v_p = 20 mm/s, contact can give a
+    part at most ~5 v_p = 0.1 m/s; any speed beyond that must come from gravitational potential energy released
+    since it was last that high. So for every part and sample (true COM, velocities() = COM velocity + world spin):
+        KE_trans + KE_rot <= 1/2 m (0.1 m/s)^2 + m g (z_COM,max - z_COM),   z_COM,max = highest COM z since the settle.
+    (Coordinator fix after A's energy balance energy-b26.md: the first version used the body ORIGIN z and |v|.)
+    A part that speeds up without dropping (pumped by contacts) violates it; a free tumble off the stack does not.
+    Metric = max over parts/samples of |v| / bound (PASS iff <= 1). The old flat horizontal metric is reported.
+    A: ramp scene 0.179 m/s flat on 0.6.13 and gjk-dup-0615, the peak being a 6213 sliding off its seat and
+    tumbling under gravity with no arm contact."""
+    import legophys
+    fx = json.load(open(os.path.join(HERE, "fixtures", "push_pile_v4_0001_20mm_s_ramp.json")))
+    ramp = fx["ramp"]
+    w = legophys.World.from_compiled(fx["compiled"]["xml"], fx["compiled"]["description"])
+    ids = [w.add_catalog_part(json.dumps(p["manifest"]), p["xyz"], p["wxyz"]) - 1 for p in fx["parts"]]
+    names = [p["manifest"]["part_id"] for p in fx["parts"]]
+    hmax, hwho, hwhen = 0.0, None, None
+    ratio, rwho, rwhen, rdet = 0.0, None, None, {}
+    zmax = None; prev = None
+    from lp_scene import quat_rot
+    mps = w.body_mass_properties()
+    M = np.array([mps[j]["mass_kg"] for j in ids]); CL = np.array([mps[j]["center_of_mass_m"] for j in ids])
+    IB = [np.array(mps[j]["tensor_kg_m2"]) for j in ids]
+
+    def com_z(P):
+        return np.array([P[n, 2] + (np.asarray(quat_rot(P[n, 3:7])) @ CL[k])[2] for k, n in enumerate(ids)])
+
+    def ke(P, V):   # velocities() = COM velocity + world-frame spin (A's energy-b26 finite-difference check)
+        out = np.empty(len(ids))
+        for k, n in enumerate(ids):
+            R = np.asarray(quat_rot(P[n, 3:7])); v = V[n, :3]; om = V[n, 3:]
+            out[k] = 0.5 * M[k] * v @ v + 0.5 * om @ (R @ IB[k] @ R.T) @ om
+        return out
+    for i, (g, ticks) in enumerate(fx["schedule"]):
+        g = np.asarray(g, float)
+        if i == 0:
+            w.control(list(map(float, g))); w.step(ticks); prev = g
+            zmax = com_z(np.asarray(w.poses()))
+            continue
+        ramped = i >= ramp["from_segment"]
+        for k in range(1, ticks + 1):
+            if ramped and k <= ramp["ticks"]:
+                w.control(list(map(float, prev + (g - prev) * (k / ramp["ticks"]))))
+            elif k == 1 or (ramped and k == ramp["ticks"] + 1):
+                w.control(list(map(float, g)))
+            w.step(1)
+            if k % 5 == 0 or k == ticks:
+                P = np.asarray(w.poses()); Va = np.asarray(w.velocities())
+                z = com_z(P); zmax = np.maximum(zmax, z)
+                h = np.linalg.norm(Va[ids, :2], axis=1)
+                E = ke(P, Va)
+                budget = 0.5 * M * 0.1 ** 2 + M * G * np.maximum(0.0, zmax - z)
+                r = E / budget
+                if h.max() > hmax:
+                    hmax, hwho, hwhen = float(h.max()), names[int(h.argmax())], round(w.time, 3)
+                if r.max() > ratio:
+                    j = int(r.argmax()); ratio, rwho, rwhen = float(r[j]), names[j], round(w.time, 3)
+                    rdet = {"KE_uJ": float(E[j] * 1e6), "budget_uJ": float(budget[j] * 1e6),
+                            "com_drop_mm": float((zmax[j] - z[j]) * 1e3)}
+        prev = g
+    return result(ratio <= 1.0, ratio, 1.0, "max KE_total / (1/2 m 0.1^2 + m g COM-drop) over parts (energy bound; 20 mm/s ramped push)",
+                  worst=rwho, at_s=rwhen, **rdet, flat_horizontal_max_m_s=hmax, flat_fastest=hwho, flat_at_s=hwhen,
+                  arm_depth_mm=float(w.arm_depth()) * 1e3, deepest_overlap_mm=max_overlap(w) * 1e3)
+
+
+@scene("push_pile_v4_0001_ramp_work_energy", ["arm", "push", "analytic", "slow"])
+def _():
+    """WORK-ENERGY push gate (coordinator; push_work_energy.py): on the ramped 20 mm/s push, in windows around the
+    KE peaks, (1) Delta(KE + PE) of the whole pile <= arm work on the pile, and (2) static bodies (table / rim / fixed
+    env) do net work <= 0 (tol 1 nJ) on every part. Exact impulse-ledger checks, no tuned speed constants.
+    Supersedes push_pile_v4_0001_ramp_energy_bound (now REPORT). ~2 min (two replays)."""
+    import push_work_energy as pwe
+    ok, metric, det = pwe.gate(os.path.join(HERE, "fixtures", "push_pile_v4_0001_20mm_s_ramp.json"))
+    return result(ok, metric * 1e6, pwe.TOL * 1e6, "uJ max(system excess over arm work, net static work on a part) per window", **det)
 
 
 @scene("stack_place_3003_on_3003", ["arm", "place", "stack"])
@@ -1677,11 +1793,15 @@ SCENES["s14_squeeze_launch_early"] = (_s14_ensemble, ("stress", "squeeze", "ejec
 AUTHORITY_OVERRIDES = {
     "s123_edge_plate_1126pt0": "legophys-only (Rapier also jitters: NOT reference-confirmed)",
     "s110_squeeze_warm_snapshot": "legophys-only (cross-build snapshot; SKIP if unrestorable)",
+    "s110_squeeze_warm_snapshot_kick_ensemble": "legophys-only (cross-build snapshot, n=20 1e-5 m/s kicks; SKIP if unrestorable)",
+    "triage_solver_s401_3846_kick_ensemble": "rapier-held (Lego-scale Rapier 0.064 mm; n=20 1e-5 m/s kick ensemble)",
+    "triage_solver_s401_3846": "report-only: bistable basin (single run is basin luck; gate is triage_solver_s401_3846_kick_ensemble)",
     "s110_squeeze_3070bph1": "invariant (no ejection: speed bound)",
     "phantom_65559_on_table": "invariant (overlap <= 0.1 mm)",
     "oracle_geometry_fidelity": "invariant (oracle geometry check)",
     "s203_wedge_3005p07": "analytic (A's 3D static LP: 0.86 of cone)",
-    "pile_s7_b71_3001p03": "rapier-held (CONFIG-SENSITIVE: lu 0.016/300 Hz cross-check moves it 1.38 mm)",
+    "pile_s7_b71_3001p03": "report-only: bimodal basin (B: ~0.2 vs ~1.4 mm under 1e-6 jitter; gate is pile_s7_b71_3001p03_jitter_ensemble)",
+    "pile_s7_b71_3001p03_jitter_ensemble": "rapier-held (CONFIG-SENSITIVE: lu 0.016/300 Hz cross-check moves it 1.38 mm; n=20 1e-6 m pose-jitter ensemble)",
     "arm_pick_primitive_after100": "report-only: legacy primitive pick; does not exercise catalog-pile contact",
     "solo_drop_60602_v24_mass": "report-only: bistable ~6.9 deg lean; settle verdict flips with 1e-5 mass/inertia changes in BOTH legophys and Rapier",
     "solo_drop_60602_v22_mass": "report-only: bistable ~6.9 deg lean; settle verdict flips with 1e-5 mass/inertia changes in BOTH legophys and Rapier",
@@ -1698,7 +1818,21 @@ AUTHORITY_OVERRIDES = {
     "b740_s758_u151_annular_dropout": "rapier-held (Rapier Coulomb 0.16 mm)",
     "c80b4_s614_6565_creep": "rapier-held ENSEMBLE (n=20 nudges; Rapier Coulomb single 0.598 mm, limit 1.196)",
     "c80b4_s614_6565_creep_single": "report-only: single run is bimodal under sub-um nudges (use the ensemble gate)",
+    "rolling_resistance_bar_30374_law_single": "report-only: single run at the default sweep cap is sweep luck (use the sweep-ensemble gate)",
     "v26_s536_2431pt6_tube_dropout_creep": "rapier-held (Rapier Coulomb 0.142 mm; Simplified 0.03)",
+    "v26_s536_2431pt6_tube_dropout_ensemble": "rapier-held (Rapier Coulomb 0.142 mm; Simplified 0.03; n=20 nudge ensemble)",
+    "v13_s974_u8101_settle_creep": "rapier-held (Rapier 0.055 mm)",
+    "v13_s974_u8101_settle_ensemble": "rapier-held (Rapier 0.055 mm; n=20 nudge ensemble)",
+    "v13_s1047_3001p05_settle_creep": "rapier-held (Rapier 0.062 mm)",
+    "v13_s1112_3068bp0h_settle_creep": "rapier-held (Rapier 0.038 mm)",
+    "v13_s1112_3068bp0h_settle_ensemble": "rapier-held (Rapier 0.038 mm; n=20 nudge ensemble)",
+    "v13_s1047_3001p05_settle_ensemble": "rapier-held (Rapier 0.062 mm; n=20 nudge ensemble)",
+    "creep_v12b_s745_2445": "report-only: PHYSICAL (impacts helper: whole-pile Rapier-Coulomb moves 2445 0.26-0.30 mm, same as legophys; earlier 0.05 m subset lacked support 3865)",
+    "tile_s1003_sw8_4162p0a_rest": "legophys-only (energy/spin at rest; A's body_rise gate)",
+    "tile_s1003_sw8_4162p0a_ensemble": "legophys-only (energy/spin at rest; n=20 nudge ensemble)",
+    "creep_v12h_s1238_u8040": "rapier-held (whole-pile Rapier-Coulomb 0.018-0.051 mm, re-verified)",
+    "creep_v12b_s745_2445_ensemble": "report-only: PHYSICAL (see creep_v12b_s745_2445)",
+    "creep_v12h_s1238_u8040_ensemble": "rapier-held (whole-pile Rapier-Coulomb 0.018-0.051 mm, re-verified; n=20 nudge ensemble)",
     "hard068_v22s225_1126pt0_formation": "GATE, invariant (overlap bound): wedge must not FORM (needs set_velocities)",
     "hard068_v22s225_1126pt0_wedged": "report-only TARGET: depenetrate an existing 1.5 mm thin-rib wedge",
     "hard068_v12s6_annular_phantom_41539": "GATE, invariant (overlap bound): no phantom annular overlap",
@@ -1796,6 +1930,37 @@ def _harvested():
 
 
 _harvested()
+
+
+def _harvested_jitter_ensemble(scene_name, n=20, sigma=1e-6):
+    """n=20 POSE-JITTER ensemble of a harvested scene (B: pile_s7_b71_3001p03 is bimodal, ~0.2 vs ~1.4 mm, so the
+    single run is basin luck). Run k: the target + dynamic partners' positions += N(0, sigma) per axis (rng seed k;
+    run 0 exact), same extraction / frozen ring / 2 s cold run / metric as the single scene. PASS iff median < limit
+    and <= 50% of runs over."""
+    spec = next(s for s in json.load(open(os.path.join(HERE, "harvested.json")))
+                if scene_name.endswith(f"_b{s['target']}_{s['name']}") and
+                (s["state"].split("failed_attempt_")[1].split("_")[0] if "failed_attempt_" in s["state"]
+                 else s["state"].split("_")[1]) == scene_name.split("_")[1])
+    lim = spec.get("limit_mm", 1.0)
+    st = load_state(os.path.join(HERE, "states", spec["state"]))
+    vals = []
+    for k in range(n):
+        sc, ids, _ = extract(st, [spec["target"]], frozen=spec["frozen"], dynamic=spec["dynamic"])
+        if k:
+            rng = np.random.default_rng(k)
+            for b in [spec["target"]] + spec["dynamic"]:
+                j = ids[b]; m_, x_, q_ = sc.items[j]
+                sc.items[j] = (m_, list(np.asarray(x_, float) + rng.normal(0, sigma, 3)), q_)
+        w = sc.build()
+        tr = Trace(w, int(2.0 / DT), every=10)
+        vals.append(float(tr.drift(ids[spec["target"]], 0.0) * 1e3))
+    med = float(np.median(vals)); over = sum(v >= lim for v in vals)
+    return result(med < lim and over <= n // 2, med, lim, f"mm median target displacement over {n} jitters (sigma {sigma:g} m)",
+                  over_limit=over, n=n, values=vals)
+
+
+SCENES["pile_s7_b71_3001p03_jitter_ensemble"] = (lambda: _harvested_jitter_ensemble("pile_s7_b71_3001p03"),
+                                                 ("harvested", "extracted", "rapier", "ensemble", "slow"))
 
 
 # ---------------------------------------------------------------- extracted pile states
@@ -2173,6 +2338,110 @@ def _triage_scenes():
 _triage_scenes()
 
 
+def _kick_world_s401(k):
+    st = load_state(os.path.join(HERE, "states", "triage_seed_00401__failed_attempt_s401_0001.json"))
+    sc = Scene()
+    for b in st["bodies"]:
+        p = b["pose_xyz_wxyz"]; sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
+    w = sc.build()
+    V = np.array([b.get("vel", [0] * 6) for b in st["bodies"]], float)
+    V[:, :3] += np.random.default_rng(k).normal(0, 1e-5, (len(V), 3))
+    w.set_velocities(V.tolist())
+    return w
+
+
+def _kick_ensemble_s401():
+    """n=20 KICK ensemble of triage_solver_s401_3846 (A2: bistable on rc3; a 1e-5 m/s random kick makes even the
+    early-stop build creep on some seeds). Run k: every body's linear velocity += N(0, 1e-5 m/s) (rng seed k), whole
+    pile cold, 3846 (body 1) motion in the 2nd second; worst mover per run reported. PASS iff median <= 0.1 and
+    <= 50% of runs creep."""
+    vals, worst = [], []
+    for k in range(20):
+        w = _kick_world_s401(k)
+        P = []
+        for _ in range(40):
+            w.step(25); P.append(np.asarray(w.poses())[:, :3])
+        P = np.array(P); mv = np.linalg.norm(P[20:] - P[19], axis=2).max(0) * 1e3
+        vals.append(float(mv[0])); worst.append((int(mv.argmax()) + 1, float(mv.max())))
+    med = float(np.median(vals)); over = sum(v > 0.1 for v in vals)
+    return result(med <= 0.1 and over <= 10, med, 0.1, "mm median 3846 motion over 20 kicks (and <= 50% creep)",
+                  over_limit=over, creep_fraction=over / 20, n=20, values=vals, worst_mover_per_run=worst)
+
+
+def _kick_ensemble_s110():
+    """n=20 KICK ensemble of s110_squeeze_warm_snapshot: restore the tick-15000 warm snapshot, add N(0, 1e-5 m/s) to
+    every body's linear velocity (rng seed k), 200 ticks, max speed of 3070bph1 (#93). PASS iff median < 0.1 m/s and
+    <= 50% of runs over. Cross-build restore: a restore failure is SKIP, never a pass."""
+    import legophys
+    snap = open(f"{OUT}/pile-ejection-f4e-001/pre-onset-tick15000.snapshot", "rb").read()
+    vals = []
+    for k in range(20):
+        try:
+            w = legophys.World.restore(snap)
+        except Exception as e:
+            return {"passed": False, "skipped": True, "metric": float("nan"), "limit": 0.1, "unit": "SKIP",
+                    "details": {"note": "SNAPSHOT RESTORE FAILED: NOT a physics result", "error": repr(e)[:300]}}
+        V = np.asarray(w.velocities(), float).copy()
+        V[:, :3] += np.random.default_rng(k).normal(0, 1e-5, (len(V), 3))
+        w.set_velocities(V.tolist())
+        worst = 0.0
+        for _ in range(200):
+            w.step(1); worst = max(worst, float(np.linalg.norm(np.asarray(w.velocities())[92][:3])))
+        vals.append(worst)
+    med = float(np.median(vals)); over = sum(v >= 0.1 for v in vals)
+    return result(med < 0.1 and over <= 10, med, 0.1, "m/s median max speed of 3070bph1 over 20 kicks",
+                  over_limit=over, eject_fraction=over / 20, n=20, values=vals)
+
+
+SCENES["triage_solver_s401_3846_kick_ensemble"] = (_kick_ensemble_s401, ("triage", "rapier", "ensemble", "slow"))
+SCENES["s110_squeeze_warm_snapshot_kick_ensemble"] = (_kick_ensemble_s110, ("squeeze", "snapshot_warm", "ensemble", "slow", "release"))
+
+
+def _gen_end_kick_ensemble(attempt, n=20):
+    """v13 warm-only settle failures as a portable n=20 KICK ensemble (coordinator: s1074/s988 release question).
+    Rebuild cold from pile.json final poses + velocities + the v13 rim static boxes (no snapshot restore, so it is
+    like-for-like on every build), linear velocities += N(0, 1e-5 m/s) for runs k > 0 (run 0 exact), 2 s; metric =
+    worst per-body path length in the 2nd second (the generator's 'path' settle rule, limit 0.1 mm).
+    PASS iff median <= 0.1 and <= 50% of runs over."""
+    pj = json.load(open(os.path.join(attempt, "pile.json")))
+    pieces = os.path.join(os.path.dirname(attempt), "pieces")
+    mans = [json.load(open(os.path.join(pieces, p["part_id"] + ".json"))) for p in pj["plan"]]
+    boxes = [(g["pos"], g["half_size"], g.get("quat", [1.0, 0, 0, 0])) for g in pj.get("static_geometry", [])
+             if g.get("type") == "box"]
+    vals = []
+    for k in range(n):
+        sc = Scene()
+        for m, ps in zip(mans, pj["final_poses_xyzwxyz"]):
+            sc.add(m, ps[:3], ps[3:])
+        w = sc.build()
+        if boxes and not hasattr(w, "add_static_box"):
+            return {"passed": False, "skipped": True, "metric": float("nan"), "limit": 0.1, "unit": "SKIP",
+                    "details": {"note": "needs World.add_static_box (v13 rim)"}}
+        for c, h, q in boxes:
+            w.add_static_box(list(c), list(h), list(q))
+        V = np.asarray(pj["final_velocities"], float).copy()
+        if k:
+            V[:, :3] += np.random.default_rng(k).normal(0, 1e-5, (len(V), 3))
+        w.set_velocities(V.tolist())
+        P = [np.asarray(w.poses())[:, :3]]
+        for _ in range(1000):
+            w.step(1); P.append(np.asarray(w.poses())[:, :3])
+        st = np.linalg.norm(np.diff(np.array(P), axis=0), axis=2)
+        vals.append(float(st[500:].sum(0).max() * 1e3))
+    med = float(np.median(vals)); over = sum(v > 0.1 for v in vals)
+    return result(med <= 0.1 and over <= n // 2, med, 0.1, "mm median worst 2nd-second path over 20 kicks (cold)",
+                  over_limit=over, n=n, values=vals)
+
+
+_V13 = "/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v13-0612-list26"
+SCENES["v13_s1074_warmonly_kick_ensemble"] = (
+    lambda: _gen_end_kick_ensemble(f"{_V13}/batch_1070-1109/seed_01074/failed_attempt_s1074_0001"),
+    ("settle", "warm_only", "ensemble", "slow", "release"))
+SCENES["v13_s988_warmonly_kick_ensemble"] = (
+    lambda: _gen_end_kick_ensemble(f"{_V13}/batch_950-989/seed_00988/failed_attempt_s988_0001"),
+    ("settle", "warm_only", "ensemble", "slow", "release"))
+
+
 def _hard068_world(state):
     st = load_state(os.path.join(HERE, "states", state))
     sc = Scene()
@@ -2339,6 +2608,144 @@ SCENES["v26_s536_2431pt6_tube_dropout_creep"] = (_v26_pile_scene(
     "drops out (5 ticks in 500). LP (depth 2) feasible at 0.72."), ("solver", "rapier", "creep", "slow"))
 
 
+def _s536_ensemble():
+    """Release-tier n=20 nudge ensemble of v26_s536_2431pt6_tube_dropout_creep (same state/body/limit; single run is
+    knife-edge per A's sw7: 0.317 vs limit 0.1). Requested by A for cyl-rim candidates."""
+    return _nudge_ensemble("ef210c0_12000_seed_00536.json", 73, 0.1)
+
+
+SCENES["v26_s536_2431pt6_tube_dropout_ensemble"] = (_s536_ensemble, ("solver", "rapier", "ensemble", "slow", "release"))
+
+SCENES["v13_s974_u8101_settle_creep"] = (_v26_pile_scene(
+    "v13_seed_00974.json", 69, "u8101", 0.1,
+    "v13 production batch_950-989 seed 974, generator 'settled' failure (triage ENGINE). Whole pile (116 bodies + 4 "
+    "static rim boxes) cold from poses + velocities: 0.6.12 moves u8101 (#69) 0.235 mm in the 2nd second, A's sw8 "
+    "0.238 mm, every other body < 0.003 mm; Rapier 0.055 mm, overlap 0.006 mm. Limit 0.1 mm (v26 creep rule)."),
+    ("contact", "rapier", "creep", "slow"))
+
+
+def _s974_ensemble():
+    """Release-tier n=20 nudge ensemble of v13_s974_u8101_settle_creep (body 69, limit 0.1). Requested by A."""
+    return _nudge_ensemble("v13_seed_00974.json", 69, 0.1)
+
+
+SCENES["v13_s974_u8101_settle_ensemble"] = (_s974_ensemble, ("contact", "rapier", "ensemble", "slow", "release"))
+
+SCENES["v13_s1047_3001p05_settle_creep"] = (_v26_pile_scene(
+    "v13_seed_01047.json", 60, "3001p05", 0.1,
+    "v13 production batch_1030-1069 seed 1047, generator 'settled' failure (triage ENGINE). Whole pile (72 bodies + 4 "
+    "static rim boxes) cold from poses + velocities: 0.6.12 moves 3001p05 (#60) 0.37 mm in the 2nd second "
+    "(integ-0613-sw8 0.370); Rapier 0.062 mm, overlap 0.01 mm. Limit 0.1 mm (v26 creep rule)."),
+    ("contact", "rapier", "creep", "slow"))
+
+
+def _s1047_ensemble():
+    """Release-tier n=20 nudge ensemble of v13_s1047_3001p05_settle_creep (body 60, limit 0.1). Requested by A."""
+    return _nudge_ensemble("v13_seed_01047.json", 60, 0.1)
+
+
+SCENES["v13_s1047_3001p05_settle_ensemble"] = (_s1047_ensemble, ("contact", "rapier", "ensemble", "slow", "release"))
+
+SCENES["v13_s1112_3068bp0h_settle_creep"] = (_v26_pile_scene(
+    "v13_seed_01112.json", 6, "3068bp0h", 0.1,
+    "v13 production batch_1110-1149 seed 1112, generator 'settled' failure (triage ENGINE). Whole pile (78 bodies + 4 "
+    "rim boxes) cold: 0.6.12 moves 3068bp0h (#6) 0.208 mm in the 2nd second; Rapier 0.038 mm, overlap 0.005 mm. "
+    "rc-d1-curved and ds3: 0.0."), ("contact", "rapier", "creep", "slow"))
+
+
+def _s1112_ensemble():
+    """Release-tier n=20 nudge ensemble of v13_s1112_3068bp0h_settle_creep (body 6, limit 0.1)."""
+    return _nudge_ensemble("v13_seed_01112.json", 6, 0.1)
+
+
+SCENES["v13_s1112_3068bp0h_settle_ensemble"] = (_s1112_ensemble, ("contact", "rapier", "ensemble", "slow", "release"))
+
+# Impacts helper's not-settled creep targets (helper/physics-stress-impact/tools d9575b0; outputs/physics-stress-impact/
+# creep/check.jsonl). Gate body is 1-based here (their index is 0-based).
+_CREEP745 = "creep_piles-rust-v12b-069-list26__batch_740-779__seed_00745__failed_attempt_s745_0001.json"
+_CREEP1238 = "creep_piles-rust-v12h-list26-069__batch_1200-1239__seed_001238__failed_attempt_s1238_0001.json"
+SCENES["creep_v12b_s745_2445"] = (_v26_pile_scene(
+    _CREEP745, 103, "2445", 0.1,
+    "v12b seed 745 not-settled attempt (impacts helper). Whole pile (127 bodies) cold: 2445 (#103) moves 0.28-0.54 mm "
+    "in the 2nd second on 0.6.12 and 0.22-0.51 on rc-d1-curved (5/5 +-1 um perturbations); Rapier-Coulomb hi-res "
+    "< 2e-6 mm (5/5)."), ("creep", "rapier", "slow", "release"))
+SCENES["creep_v12h_s1238_u8040"] = (_v26_pile_scene(
+    _CREEP1238, 67, "u8040", 0.1,
+    "v12h seed 1238 not-settled attempt (impacts helper). Whole pile (114 bodies) cold: u8040 (#67) 0.31-0.33 mm on "
+    "0.6.12 (5/5); rc-d1-curved exact 0.23, perturbed <= 4e-6; Rapier <= 0.03 mm. Body #61 3068bpa1 (5.2 mm on rc-d1 "
+    "exact) is partly physical in Rapier (0.06/0.39) and is not gated."), ("creep", "rapier", "slow", "release"))
+
+
+def _creep745_ensemble():
+    """Release-tier n=20 nudge ensemble of creep_v12b_s745_2445 (body 103, limit 0.1)."""
+    return _nudge_ensemble(_CREEP745, 103, 0.1)
+
+
+def _creep1238_ensemble():
+    """Release-tier n=20 nudge ensemble of creep_v12h_s1238_u8040 (body 67, limit 0.1)."""
+    return _nudge_ensemble(_CREEP1238, 67, 0.1)
+
+
+SCENES["creep_v12b_s745_2445_ensemble"] = (_creep745_ensemble, ("creep", "rapier", "ensemble", "slow", "release"))
+SCENES["creep_v12h_s1238_u8040_ensemble"] = (_creep1238_ensemble, ("creep", "rapier", "ensemble", "slow", "release"))
+
+# A's s1003-sw8 tile (body_rise.py, helper/physics-a/simplified-friction): 4162p0a = plan index 11 (0-based) of
+# cyl-rim/gen-s1003-sw8/failed_attempt_s1003_0001, rebuilt from pile.json final poses; 'warm' = final velocities
+# applied, 'cold' = zero velocities; 1000 ticks. Gate (A): KE over the 2nd half <= 0.01 uJ AND |w_end| <= 0.1 rad/s,
+# both modes. rc-d1-fn1-cap 0/0; ds3 KE 0.33 uJ, w_end 5.8 (warm) / 2.3 (cold).
+TILE1003 = "/mnt/dockyard/lego-robot-data/outputs/physics-a-wheels/cyl-rim/gen-s1003-sw8/failed_attempt_s1003_0001"
+
+
+def _tile_run(b=11, dx=0.0, ticks=1000):
+    from lp_scene import quat_rot
+    pj = json.load(open(os.path.join(TILE1003, "pile.json")))
+    pieces = os.path.join(os.path.dirname(TILE1003), "pieces")
+    out = {}
+    for mode in ("warm", "cold"):
+        sc = Scene()
+        for i, (p, ps) in enumerate(zip(pj["plan"], pj["final_poses_xyzwxyz"])):
+            xyz = list(ps[:3])
+            if i == b:
+                xyz[0] += dx
+            sc.add(json.load(open(os.path.join(pieces, p["part_id"] + ".json"))), xyz, ps[3:])
+        w = sc.build()
+        if mode == "warm":
+            w.set_velocities(pj["final_velocities"])
+        mp = w.body_mass_properties()[b]
+        m, I = mp["mass_kg"], np.array(mp["tensor_kg_m2"])
+        ke = []
+        for k in range(ticks):
+            w.step(1)
+            if k >= ticks // 2:
+                P = np.asarray(w.poses())[b]; V = np.asarray(w.velocities())[b]
+                R = np.asarray(quat_rot(P[3:]))
+                ke.append((0.5 * m * float(V[:3] @ V[:3]) + 0.5 * float(V[3:] @ (R @ I @ R.T) @ V[3:])) * 1e6)
+        out[mode] = {"ke2_max_uJ": float(max(ke)), "w_end": float(np.linalg.norm(np.asarray(w.velocities())[b][3:]))}
+    score = max(max(v["ke2_max_uJ"] / 0.01, v["w_end"] / 0.1) for v in out.values())
+    return score, out
+
+
+@scene("tile_s1003_sw8_4162p0a_rest", ["energy", "contact", "slow"])
+def _tile_single():
+    """A's s1003-sw8 tile at rest: score = max over warm/cold of KE_2nd_half_max/0.01 uJ and w_end/0.1 rad/s;
+    PASS iff score <= 1."""
+    s, out = _tile_run()
+    return result(s <= 1.0, s, 1.0, "x limit (max of KE2/0.01 uJ, w_end/0.1 rad/s; warm and cold)", **out)
+
+
+@scene("tile_s1003_sw8_4162p0a_ensemble", ["energy", "contact", "ensemble", "slow", "release"])
+def _tile_ensemble():
+    """n=20 nudge ensemble of tile_s1003_sw8_4162p0a_rest (body 11 x += k*4e-8). PASS iff median score <= 1 and
+    <= 50% of runs over."""
+    vals, det = [], []
+    for k in range(20):
+        s, out = _tile_run(dx=k * 4e-8)
+        vals.append(s); det.append(out)
+    med = float(np.median(vals)); over = sum(v > 1 for v in vals)
+    return result(med <= 1 and over <= 10, med, 1.0, "median x limit over 20 nudges (and <= 50% over)",
+                  over_limit=over, n=20, values=vals, runs=det)
+
+
 @scene("ring_tilt_plate_on_two_tubes", ["contact", "tube", "analytic"])
 def _():
     """Box plate (24x12x1.6 mm) resting on the end rings of two upright annular tubes (r 2.4/1.6 mm, 16 mm apart,
@@ -2449,6 +2856,10 @@ def _nudge_ensemble(state, body, lim, n=20, scale=4e-8):
                 p[0] += k * scale
             sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
         w = sc.build()
+        why = apply_static_boxes(w, st)
+        if why:
+            return {"passed": False, "skipped": True, "metric": float("nan"), "limit": lim, "unit": "SKIP",
+                    "details": {"note": why}}
         if not hasattr(w, "set_velocities"):
             return {"passed": False, "skipped": True, "metric": float("nan"), "limit": lim, "unit": "SKIP",
                     "details": {"note": "needs World.set_velocities"}}
@@ -2497,6 +2908,35 @@ def _s614_ensemble():
 
 
 SCENES["c80b4_s614_6565_creep"] = (_s614_ensemble, ("solver", "rapier", "creep", "ensemble", "slow", "release"))
+
+
+def _s614_long_window():
+    """REPORT (coordinator): s614 2000-tick no-collapse check, legophys only (no Rapier authority: the hi-res
+    Rapier-Coulomb reference itself sinks 3-5 mm by tick 150-200 from this start state, see SWEEP_AUDIT.md).
+    Same 20 nudges as the ensemble gate; dz(6565) vs t0 over 2000 ticks; collapse = first dz < -1 mm.
+    0.6.12 / integ-0613-sw8: 20/20 collapse (ticks 925-1725, dz@2000 ~ -2.77 mm); rc-d1-curved / 0.6.13: 0/20."""
+    st = load_state(os.path.join(HERE, "states", "c80b4_end_seed_00614.json"))
+    vel = [b["vel"] for b in st["bodies"]]; coll, dz2000 = [], []
+    for k in range(20):
+        sc = Scene()
+        for i, b in enumerate(st["bodies"]):
+            p = list(b["pose_xyz_wxyz"])
+            if i == 25:
+                p[0] += k * 4e-8
+            sc.add(json.load(open(b["manifest_path"])), p[:3], p[3:])
+        w = sc.build(); w.set_velocities(vel)
+        z0 = float(np.asarray(w.poses())[25, 2]); ct = None
+        for t in range(0, 2000, 25):
+            w.step(25); dz = (float(np.asarray(w.poses())[25, 2]) - z0) * 1e3
+            if ct is None and dz < -1.0:
+                ct = t + 25
+        coll.append(ct); dz2000.append(dz)
+    n = sum(c is not None for c in coll)
+    return result(True, float(n), float("inf"), "runs (of 20) where 6565 collapses (dz < -1 mm) within 2000 ticks; REPORT",
+                  collapse_ticks=coll, dz2000_mm=dz2000, dz2000_median_mm=float(np.median(dz2000)))
+
+
+SCENES["c80b4_s614_6565_long_window"] = (_s614_long_window, ("solver", "creep", "ensemble", "slow", "release", "report_only"))
 
 
 def _s758_ensemble():
@@ -2659,8 +3099,8 @@ def _():
     return rest_check(sc, [0], seconds=3.0)
 
 
-@scene("rolling_resistance_bar_30374_law", ["rolling", "analytic", "law"])
-def _():
+@scene("rolling_resistance_bar_30374_law_single", ["rolling", "analytic", "law"])
+def _rolling_single():
     """LAW CHECK, NOT PHYSICAL TRUTH: tests the UNMEASURED rolling-resistance law (rolling.rs NOMINAL_M = 10 um,
     ROLLING_RESISTANCE_PLAN.md). Bar 30374 (cylinder r 1.6 mm, half-length 16 mm) lying on the table, axis along y,
     in pure rolling at omega = 50 rad/s (v = omega r along x). Gate: linear-fit deceleration over 0.1-1.0 s within
@@ -2689,6 +3129,36 @@ def _():
     err = abs(a_fit - a_law) / a_law * 100
     return result(err <= 5.0, err, 5.0, "% error of fitted deceleration vs mu_r law (40.9 mm/s^2)",
                   a_fit_mm_s2=a_fit, a_law_mm_s2=a_law, v_end_mm_s=v[-1] * 1e3)
+
+
+ROLLING_SWEEPS = (112, 120, 128, 136, 144, 256)
+
+
+@scene("rolling_resistance_bar_30374_law", ["rolling", "analytic", "law", "ensemble"])
+def _rolling_sweep_ensemble():
+    """SWEEP ENSEMBLE GATE (coordinator, replaces the single run, which passed at 128 sweeps by luck: 1.9%).
+    Runs rolling_resistance_bar_30374_law_single in a fresh process at LEGOPHYS_SUBSTEP_SWEEPS = 112/120/128/136/
+    144/256 (the engine reads the env once per process). Gate: |median a_fit - 40.87| / 40.87 <= 5% (the law's own
+    tolerance, from the analytic target only). Spread (max - min) is REPORT. Recorded at commit: 0.6.12 median 43.75
+    (+7.0%, spread 13.5), integ-0613-rc 45.94 (+12.4%), B rolling-live bc4ebd0c 44.86 (+9.8%, spread 6.7): all FAIL
+    = known real high bias, assigned to B."""
+    import subprocess, statistics, sys as _sys
+    vals = {}
+    for s in ROLLING_SWEEPS:
+        env = dict(os.environ, LEGOPHYS_SUBSTEP_SWEEPS=str(s))
+        p = subprocess.run([_sys.executable, os.path.join(HERE, "worker.py"), "rolling_resistance_bar_30374_law_single"],
+                           capture_output=True, text=True, env=env, cwd=HERE, timeout=240)
+        line = [l for l in p.stdout.splitlines() if l.startswith("FASTTESTS_RESULT ")]
+        r = json.loads(line[-1][len("FASTTESTS_RESULT "):]) if line else {}
+        if r.get("skipped"):
+            return r
+        vals[s] = r.get("details", {}).get("a_fit_mm_s2", float("nan"))
+    a_law = 1.0e-5 * G / (0.0016 * 1.5) * 1e3
+    med = statistics.median(vals.values())
+    err = abs(med - a_law) / a_law * 100
+    return result(err <= 5.0, err, 5.0, "% error of sweep-median a_fit vs mu_r law (40.9 mm/s^2)",
+                  a_fit_by_sweeps=vals, median_mm_s2=med, spread_mm_s2=max(vals.values()) - min(vals.values()),
+                  a_law_mm_s2=a_law)
 
 
 # v13 table rim (data helper, helper/data/pile-generator-v13-rim @ 525eaef RIM / rim_boxes()): 4 static cuboids
