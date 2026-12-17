@@ -19,6 +19,12 @@ GEN_CFG=$(LEGOPHYS_GEN_SETTLE_SWITCH=1 $PY -c "import legophys._native" 2>&1 | g
 GATE_CFG=$(LEGOPHYS_PROFILE=exact $PY -c "import legophys._native" 2>&1 | grep LEGOPHYS_CONFIG)
 echo "$GEN_CFG" | grep -q 'GEN_SETTLE_SWITCH=1' || { echo "generation config lacks GEN_SETTLE_SWITCH=1: $GEN_CFG"; exit 1; }
 echo "$GATE_CFG" | grep -q 'profile=exact' || { echo "gate config lacks profile=exact: $GATE_CFG"; exit 1; }
+# Production post-accept rule (unchanged; same values as cold_resettle_probe.py / cross_engine_cold.py and the 0618
+# batches' gate-post-accept-30s-path30fps[-cold].json sidecars). Exported so the gate cannot silently fall back to
+# its 5 s warm-only defaults.
+export POST_ACCEPT_SECONDS=30 POST_ACCEPT_PATH_MM=0.5 POST_ACCEPT_ROT_RAD=0.05 POST_ACCEPT_REJECT_MM=1.0 \
+  POST_ACCEPT_FLAG_MM=0.1 POST_ACCEPT_COLD=1 POST_ACCEPT_WORKERS=${POST_ACCEPT_WORKERS:-4}
+GATE_RULE="POST_ACCEPT_SECONDS=30 PATH_MM=0.5 ROT_RAD=0.05 REJECT_MM=1.0 FLAG_MM=0.1 COLD=1"
 START=${START:?set START}; BATCHES=${BATCHES:-1}; NSEEDS=${NSEEDS:-40}
 RUN=${RUN:?set RUN}
 ELIGIBLE=${ELIGIBLE:-/mnt/dockyard/lego-robot-data/outputs/rust-catalog-v2/pile-eligible-277/list-v26-studrole-r2.json}
@@ -33,7 +39,7 @@ for ((b=0; b<BATCHES; b++)); do
   mkdir -p $OUT
   GEN=$(git rev-parse --short HEAD)
   { echo "legophys $VER native $NATIVE"; echo "wheel $WHEEL"; echo "list $LIST sha256 $(sha256sum $ELIGIBLE | cut -c1-64)"
-    echo "generator $GEN"; echo "generation: $GEN_CFG"; echo "post_accept_gate: $GATE_CFG"; } > $OUT/NATIVE.txt
+    echo "generator $GEN"; echo "generation: $GEN_CFG"; echo "post_accept_gate: $GATE_CFG"; echo "post_accept_rule: $GATE_RULE"; } > $OUT/NATIVE.txt
   one() {
     s=$1; D=$OUT/$(printf 'seed_%05d' $s); mkdir -p $D
     t0=$(date +%s.%N)
@@ -49,7 +55,9 @@ for ((b=0; b<BATCHES; b++)); do
   seq $LO $HI | xargs -P ${WORKERS:-10} -I{} bash -c 'one {}' | tee $OUT/wall.txt
   $PY scripts/apply_hard_motion_gate.py $OUT
   $PY scripts/ejection_gate.py $OUT
+  g0=$(date +%s)
   LEGOPHYS_PROFILE=exact $PY scripts/post_accept_gate.py $OUT
+  echo "post_accept_gate wall_s=$(( $(date +%s) - g0 ))" | tee -a $OUT/wall.txt
   $PY scripts/spawn_heights.py $OUT | tee $OUT/spawn-heights.json
   echo "BATCH $LO-$HI complete"
 done
