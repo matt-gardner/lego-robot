@@ -283,8 +283,8 @@ def main(out):
                     return q_, float(dz)
             return None, 0.0
         # Candidate grasp heights: the rule's height first; then (s55 fallback, tall parts) other heights inside the
-        # full-width side band, LOWEST first (a lower grasp also lowers the approach pose, which is what runs out of
-        # reach on a 61 mm part), keeping the grip centre >= TOP_MARGIN below the band top and the pad >=
+        # full-width side band, NEAREST the rule height first (s55: a 6 mm grasp on a 61 mm part toppled it at place),
+        # keeping the grip centre >= TOP_MARGIN below the band top and the pad >=
         # PAD_TABLE_CLEAR above the table. A candidate needs both the grasp IK and an approach >= 15 mm.
         cands = [contact]
         gr = rep.get("grasp_rule") or {}
@@ -293,13 +293,14 @@ def main(out):
             lift_pad = (pick_plan.PAD_BELOW_SITE - pick_plan.PAD_ABOVE_SITE) / 2
             z_min = max(b_lo + lift_pad, TABLE_Z + pick_plan.PAD_TABLE_CLEAR + pick_plan.PAD_BELOW_SITE)
             z_max = b_hi - pick_plan.TOP_MARGIN + lift_pad
-            cands += [np.r_[contact[:2], zs] for zs in np.arange(z_min, z_max + 1e-9, 0.003) if abs(zs - contact[2]) > 1e-4]
+            cands += sorted((np.r_[contact[:2], zs] for zs in np.arange(z_min, z_max + 1e-9, 0.003) if abs(zs - contact[2]) > 1e-4),
+                            key=lambda c: abs(c[2] - contact[2]))
         found = None; tried = []
         for ci, c_ in enumerate(cands):
             at, e2 = ik(c_, heading, q0)
             above, dz_above = highest(c_, np.r_[at, q0[5]]) if at is not None else (None, 0.0)
             tried.append(dict(site_mm=round(float(c_[2]) * 1e3, 1), at=at is not None, approach_dz_mm=round(dz_above * 1e3, 1)))
-            if above is not None and dz_above >= 0.015:
+            if above is not None and dz_above >= 0.015 - 1e-9:
                 found = (c_, at, above, dz_above, ci); break
         print("heading", round(math.degrees(heading), 1), "contact", np.round(contact, 4), "tried", tried[:3], "found", found is not None, flush=True)
         if found is None:

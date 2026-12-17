@@ -125,11 +125,12 @@ def grasp_pose(w, robot, me, heading, q0):
     cands = [contact]
     g = getattr(grasp_contact, "last", {}) or {}
     if os.environ.get("GRASP_Z_FALLBACK", "1") == "1" and g.get("band_mm"):
-        # pp_record's s55 fallback: other heights in the full-width side band, lowest first (lower approach pose)
+        # pp_record's s55 fallback: other heights in the full-width side band, nearest the rule height first
         lift_pad = (PAD_BELOW_SITE - PAD_ABOVE_SITE) / 2
         z_min = max(g["band_mm"][0] * 1e-3 + lift_pad, -0.003 + PAD_TABLE_CLEAR + PAD_BELOW_SITE)
         z_max = g["band_mm"][1] * 1e-3 - TOP_MARGIN + lift_pad
-        cands += [np.r_[contact[:2], zs] for zs in np.arange(z_min, z_max + 1e-9, 0.003) if abs(zs - contact[2]) > 1e-4]
+        cands += sorted((np.r_[contact[:2], zs] for zs in np.arange(z_min, z_max + 1e-9, 0.003) if abs(zs - contact[2]) > 1e-4),
+                        key=lambda c: abs(c[2] - contact[2]))
     for c_ in cands:
         at = ik(c_, q0)
         if at is None:
@@ -137,7 +138,7 @@ def grasp_pose(w, robot, me, heading, q0):
         for dz in np.arange(0.05, 0.009, -0.0025):
             above = ik(c_ + [0, 0, dz], np.r_[at, q0[5]])
             if above is not None:
-                if dz >= 0.015:
+                if dz >= 0.015 - 1e-9:
                     return (at, above, float(dz))
                 break
     return None
