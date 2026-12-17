@@ -77,12 +77,12 @@ fn face(shape: &dyn Shape, dir: &Vector3<f32>) -> Option<(Vec<Point3<f32>>, Vect
         let n = f.num_vertices_or_edges as usize;
         let pts: Vec<Point3<f32>> = hull.vertices_adj_to_face()[i1..i1 + n].iter().map(|&v| hull.points()[v as usize]).collect();
         if !crate::env_flag!("LEGOPHYS_NO_COPLANAR_FACE_MERGE") {
-            // A real flat face triangulated into near-coplanar facets (CoACD/STL hulls: SO-101 jaw tip face = 36
-            // triangles within 20 um) is ONE face at contact resolution, but parry merges only exactly coplanar
-            // triangles, so this module saw <= 4-vertex slivers and never clipped the face; the held corner then
-            // flipped with the sign of a 0.05 deg tilt (pile_pick: 2.7 mm creep). Merge every face whose vertices
-            // all lie within the contact slop of this face's support plane (same facing) into one polygon on that
-            // plane. Off: LEGOPHYS_NO_COPLANAR_FACE_MERGE.
+            // A real flat face can be stored by parry as several separate coplanar faces: from_convex_mesh merges
+            // only ADJACENT triangles within ~1.5 deg, so a pad split by tilted micro-facets stays in pieces
+            // (pre-planarize CoACD SO-101 jaw pad: 40 + 36 vertex halves at the same x). This module then saw only
+            // one half and the other half of the pad had no support (pile_pick: 2.7 mm creep). Merge every face
+            // whose vertices all lie within the contact slop of this face's support plane (same facing) into one
+            // polygon on that plane. Off: LEGOPHYS_NO_COPLANAR_FACE_MERGE.
             let nf = *f.normal;
             let d = hull.points().iter().map(|p| p.coords.dot(&nf)).fold(f32::MIN, f32::max);
             let mut merged: Vec<Point3<f32>> = Vec::new();
@@ -453,6 +453,58 @@ mod tests {
 
     /// Serialises tests that read or set the LEGOPHYS_NO_EDGE_FACE_CLIP
     /// process environment (cargo runs tests in parallel threads).
+    /// SCAN (ignored): CATALOG_SCAN=<dir> walks catalog part JSONs (dedup by part_id) and lists every convex_hull
+    /// leaf whose support faces parry stores as >1 coplanar (within COPLANAR_SLOP_MM) same-facing piece.
+    #[test]
+    #[ignore]
+    fn scan_catalog_coplanar_split_faces() {
+        fn walk(p: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            if p.is_dir() {
+                for e in std::fs::read_dir(p).unwrap() { walk(&e.unwrap().path(), out); }
+            } else if p.extension().is_some_and(|e| e == "json") { out.push(p.to_path_buf()); }
+        }
+        let mut files = Vec::new();
+        walk(std::path::Path::new(&std::env::var("CATALOG_SCAN").unwrap()), &mut files);
+        let mut seen = std::collections::HashSet::new();
+        let (mut parts, mut leaves, mut split) = (0, 0, 0);
+        for f in files {
+            let Ok(doc) = serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&f).unwrap()) else { continue };
+            let Some(id) = doc["part_id"].as_str() else { continue };
+            let Some(shapes) = doc["shapes"].as_array() else { continue };
+            if !seen.insert(id.to_string()) { continue; }
+            parts += 1;
+            for (li, s) in shapes.iter().enumerate() {
+                if s["kind"] != "convex_hull" { continue; }
+                leaves += 1;
+                let pts: Vec<Point3<f32>> = s["vertices_m"].as_array().unwrap().iter()
+                    .map(|v| Point3::new(v[0].as_f64().unwrap() as f32 * 1e3, v[1].as_f64().unwrap() as f32 * 1e3,
+                                         v[2].as_f64().unwrap() as f32 * 1e3)).collect();
+                let Some(hull) = SharedShape::convex_hull(&pts) else { continue };
+                let ch = hull.as_convex_polyhedron().unwrap();
+                let faces = ch.faces();
+                let mut done = vec![false; faces.len()];
+                for (i, f) in faces.iter().enumerate() {
+                    if done[i] { continue; }
+                    let nf = *f.normal;
+                    let d = ch.points().iter().map(|p| p.coords.dot(&nf)).fold(f32::MIN, f32::max);
+                    let members: Vec<usize> = faces.iter().enumerate().filter(|(_, g)| {
+                        let j1 = g.first_vertex_or_edge as usize;
+                        g.normal.dot(&nf) > 0. && ch.vertices_adj_to_face()[j1..j1 + g.num_vertices_or_edges as usize]
+                            .iter().all(|&v| d - ch.points()[v as usize].coords.dot(&nf) <= COPLANAR_SLOP_MM)
+                    }).map(|(j, _)| j).collect();
+                    if members.len() > 1 {
+                        for &j in &members { done[j] = true; }
+                        let nv: Vec<u32> = members.iter().map(|&j| faces[j].num_vertices_or_edges).collect();
+                        let tilt = members.iter().map(|&j| faces[j].normal.dot(&nf).min(1.).acos().to_degrees()).fold(0f32, f32::max);
+                        split += 1;
+                        println!("SPLIT {id} leaf {li} n {:.3?} pieces {nv:?} max_tilt_deg {tilt:.3}", nf.as_slice());
+                    }
+                }
+            }
+        }
+        println!("SUMMARY parts {parts} hull_leaves {leaves} split_faces {split}");
+    }
+
     static EDGE_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// The pre-planarize CoACD SO-101 jaw leaf (fixture, link 4 leaf 8) whose +x pad face parry stores as TWO
