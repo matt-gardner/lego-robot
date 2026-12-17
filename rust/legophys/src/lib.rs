@@ -316,6 +316,53 @@ fn stick_first(b: &mut [Body], contacts: &mut [Contact], factors: &[(M, f64, (V,
         bs[0] * l.x + bs[1] * l.y + bs[2] * l.z
     };
     let mut sweeps = 0;
+    // Islands of non-fixed bodies (fixed for the whole call).
+    let mut parent: Vec<usize> = (0..nb).collect();
+    fn find(p: &mut [usize], mut x: usize) -> usize {
+        while p[x] != x {
+            p[x] = p[p[x]];
+            x = p[x];
+        }
+        x
+    }
+    for c in contacts.iter() {
+        let [a, d] = c.pair;
+        if !fixed[a] && !fixed[d] {
+            let (ra, rd) = (find(&mut parent, a), find(&mut parent, d));
+            parent[ra] = rd;
+        }
+    }
+    let root: Vec<usize> = (0..nb).map(|i| find(&mut parent, i)).collect();
+    // Per island: is the current CCP iterate also a Coulomb solution?
+    let check = |b: &[Body], contacts: &[Contact]| -> (Vec<bool>, Vec<bool>, f64) {
+        let mut bad = vec![false; nb];
+        let mut has_row = vec![false; nb];
+        let mut worst_slip = 0f64;
+        for (c, (bs, _)) in contacts.iter().zip(&rows) {
+            let [a, d] = c.pair;
+            let owner = if !fixed[a] { a } else { d };
+            if fixed[owner] {
+                continue;
+            }
+            let r = root[owner];
+            has_row[r] = true;
+            let x = b[d].speed(c.arms[1]) - b[a].speed(c.arms[0]);
+            let v = V::new(bs[0].dot(&x), bs[1].dot(&x), bs[2].dot(&x));
+            let ln = bs[0].dot(&c.impulse);
+            let penetrates = v.x + c.bias.max(0.) < -TOL;
+            // loaded touching row: stick (tangent) and complementarity (normal)
+            let slides = ln > 0. && c.bias <= 0. && ((v.y * v.y + v.z * v.z).sqrt() > TOL || v.x > TOL);
+            // a loaded speculative row must close exactly to its allowance
+            let slides = slides || (ln > 0. && c.bias > 0. && (v.x + c.bias).abs() > TOL);
+            if ln > 0. && c.bias <= 0. {
+                worst_slip = worst_slip.max((v.y * v.y + v.z * v.z).sqrt()).max(v.x.abs());
+            }
+            if penetrates || slides {
+                bad[r] = true;
+            }
+        }
+        (bad, has_row, worst_slip)
+    };
     for _ in 0..limit {
         sweeps += 1;
         let mut worst = 0f64;
@@ -396,55 +443,20 @@ fn stick_first(b: &mut [Body], contacts: &mut [Contact], factors: &[(M, f64, (V,
         if worst <= 1e-18 {
             break;
         }
-    }
-    // Islands of non-fixed bodies.
-    let mut parent: Vec<usize> = (0..nb).collect();
-    fn find(p: &mut [usize], mut x: usize) -> usize {
-        while p[x] != x {
-            p[x] = p[p[x]];
-            x = p[x];
-        }
-        x
-    }
-    for c in contacts.iter() {
-        let [a, d] = c.pair;
-        if !fixed[a] && !fixed[d] {
-            let (ra, rd) = (find(&mut parent, a), find(&mut parent, d));
-            parent[ra] = rd;
+        // Early exit: every island already satisfies the Coulomb-stick check.
+        if sweeps % 8 == 0 && !check(b, contacts).0.iter().any(|x| *x) {
+            break;
         }
     }
-    let mut bad = vec![false; nb];
-    let mut has_row = vec![false; nb];
-    let mut worst_slip = 0f64;
-    for (c, (bs, _)) in contacts.iter().zip(&rows) {
-        let [a, d] = c.pair;
-        let owner = if !fixed[a] { a } else { d };
-        if fixed[owner] {
-            continue;
-        }
-        let root = find(&mut parent, owner);
-        has_row[root] = true;
-        let v = local(c, bs, b[d].speed(c.arms[1]) - b[a].speed(c.arms[0]));
-        let ln = bs[0].dot(&c.impulse);
-        let penetrates = v.x + c.bias.max(0.) < -TOL;
-        let slides = ln > 0. && c.bias <= 0. && ((v.y * v.y + v.z * v.z).sqrt() > TOL || v.x > TOL);
-        // complementarity: a loaded speculative row must close exactly to its allowance
-        let slides = slides || (ln > 0. && c.bias > 0. && (v.x + c.bias).abs() > TOL);
-        if ln > 0. && c.bias <= 0. {
-            worst_slip = worst_slip.max((v.y * v.y + v.z * v.z).sqrt()).max(-v.x);
-        }
-        if penetrates || slides {
-            bad[root] = true;
-        }
-    }
+    let (bad, has_row, worst_slip) = check(b, contacts);
     let (mut accepted, mut rejected) = (0usize, 0usize);
     for i in 0..nb {
-        if !fixed[i] && find(&mut parent, i) == i && has_row[i] {
+        if !fixed[i] && root[i] == i && has_row[i] {
             if bad[i] { rejected += 1 } else { accepted += 1 }
         }
     }
     for i in 0..nb {
-        if !fixed[i] && bad[find(&mut parent, i)] {
+        if !fixed[i] && bad[root[i]] {
             b[i].velocity = saved_b[i].0;
             b[i].spin = saved_b[i].1;
         }
@@ -452,7 +464,7 @@ fn stick_first(b: &mut [Body], contacts: &mut [Contact], factors: &[(M, f64, (V,
     for (ci, c) in contacts.iter_mut().enumerate() {
         let [a, d] = c.pair;
         let owner = if !fixed[a] { a } else { d };
-        if fixed[owner] || bad[find(&mut parent, owner)] {
+        if fixed[owner] || bad[root[owner]] {
             c.impulse = saved_c[ci];
         }
     }
@@ -656,7 +668,9 @@ fn solve_with(
             break;
         }
     }
-    if stick_first_on() && !contacts.is_empty() {
+    // Pile solves only (warm-started); the arm-local solve couples joint rows
+    // through `extra`, which the CCP pass does not see.
+    if stick_first_on() && warm_start && !contacts.is_empty() {
         stick_first(b, contacts, &factors, limit);
     }
     let returned_update_norm=residual.sqrt();
