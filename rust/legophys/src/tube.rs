@@ -2052,3 +2052,35 @@ fn tilted_stud_entering_bore_reports_its_wall_depth() {
     assert!(exact > 0.003, "geometry must interfere: {exact}");
     assert!(min <= -exact + 1e-4, "under-report: min gap {min} vs exact depth {exact}");
 }
+
+#[test]
+#[ignore = "open: narrow bore-wall basins between the 12 coarse caps still under-report up to 7 um (11 um single-start); see A2 report"]
+fn tilted_studs_at_bore_mouth_never_under_report() {
+    // Sweep of tilted zero-clearance studs entering a bore (s1161/s1280
+    // class): the reported gap must not exceed minus the sampled point depth
+    // (a lower bound on the true penetration).
+    let tube = Tube { outer: Cylinder::new(0.8, 3.2), bore: 2.4 };
+    let stud = Cylinder::new(0.8, 2.4);
+    let shape = SharedShape::new(stud);
+    let mut seed = 12345u64;
+    let mut rnd = || { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); ((seed >> 33) as f32) / (1u64 << 31) as f32 };
+    let (mut worst, mut n) = (0f32, 0);
+    for _ in 0..300 {
+        let tilt = (5. + 35. * rnd()).to_radians();
+        let az = std::f32::consts::TAU * rnd();
+        let rot = rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::new(az.cos(), 0., az.sin()) * tilt);
+        // stud bottom near the tube top, offset radially a little
+        let depth_in = -0.05 + 0.1 * rnd();
+        let off = Vector3::new(0.2 * (rnd() - 0.5), 0., 0.2 * (rnd() - 0.5));
+        let c = Vector3::new(0., 0.8 - depth_in, 0.) + off + rot * Vector3::new(0., 0.8, 0.);
+        let pose = Isometry3::from_parts(rapier3d::na::Translation3::from(c), rot);
+        let exact = sampled_annulus_depth(&tube, &stud, &pose);
+        if exact < 1e-3 { continue; }
+        n += 1;
+        let k = tube_contacts(&tube, &shape, None, &[], &[], &pose, 0.02);
+        let min = k.iter().map(|k| k.dist).fold(0.02f32, f32::min);
+        worst = worst.max(min + exact);
+    }
+    eprintln!("{n} interfering poses, worst under-report {worst}");
+    assert!(n > 30 && worst <= 1e-4, "{n} poses, worst under-report {worst} mm");
+}
