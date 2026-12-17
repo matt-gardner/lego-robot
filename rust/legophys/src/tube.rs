@@ -1015,33 +1015,17 @@ impl Tube {
             Self::tilted_stats(pose, other, prediction, self);
         }
         let mut seeds: Vec<(f32, Option<Contact>, u32)> = starts.iter().map(|&s| (s as f32 * coarse, samples[s].clone(), 0)).collect();
-        let mut stud_az: Vec<f32> = Vec::new();
         if !single && !crate::env_flag!("LEGOPHYS_TILTED_NO_STUD_SEED") {
             if let Some(cyl) = STUD.with(|s| s.get()) {
-                stud_az = self.stud_seeds(pose, &cyl);
-            }
-        }
-        let fine = coarse / 16.;
-        let mut finals: Vec<f32> = Vec::new();
-        let mut k = 0;
-        while k < seeds.len() || (k == seeds.len() && !stud_az.is_empty()) {
-            if k == seeds.len() {
-                // Analytic seeds sit at the deepest material azimuth and refine
-                // only the last 4 halvings (same final spacing). Skip a seed
-                // whose window already holds a refined start's final azimuth:
-                // that start searched the same neighbourhood to full depth.
-                for a in std::mem::take(&mut stud_az) {
-                    let near = finals.iter().any(|&f| {
-                        let d = (a - f).rem_euclid(std::f32::consts::TAU);
-                        d.min(std::f32::consts::TAU - d) <= fine
-                    });
-                    if near { continue; }
+                for a in self.stud_seeds(pose, &cyl) {
+                    // Analytic seeds sit at the deepest material azimuth:
+                    // refine only the last 4 halvings (same final spacing).
+                    let fine = coarse / 16.;
                     if let Some(c) = at(&mut cap, a, fine) { seeds.push((a, Some(c), 4)); }
                 }
-                if k == seeds.len() { break; }
             }
-            let (a0, c0, skip) = seeds[k].clone();
-            k += 1;
+        }
+        for (a0, c0, skip) in seeds {
             let mut local = c0;
             let mut angle = a0;
             let mut step = coarse / (1u32 << skip) as f32;
@@ -1069,7 +1053,6 @@ impl Tube {
                     }
                 }
             }
-            finals.push(angle);
             if best.as_ref().is_none_or(|b| local.as_ref().unwrap().dist < b.dist) {
                 best = local;
             }
