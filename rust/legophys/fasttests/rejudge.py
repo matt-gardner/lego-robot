@@ -14,7 +14,10 @@ MOVE, OVL = 0.1, 1.0
 # substep cannot carry load through a deep resting pile from a cold start; pgs_iterations 32 holds them. Judged on the
 # 2nd second (after the ~1 s opening transient). FASTTESTS_ORACLE_PGS=0 restores the legacy oracle (oracle.jsonl).
 ORACLE_PGS = int(os.environ.get("FASTTESTS_ORACLE_PGS", "32"))
-ORACLE_FILE = os.environ.get("FASTTESTS_ORACLE_FILE") or (f"oracle_pgs{ORACLE_PGS}.jsonl" if ORACLE_PGS else "oracle.jsonl")
+# allowed_linear_error 0.01 (10 um >= legophys 5 um rest slop): at 1 um every legophys rest contact starts as a penetration.
+ORACLE_ALE = float(os.environ.get("FASTTESTS_ORACLE_ALE", "0.01"))
+ORACLE_FILE = os.environ.get("FASTTESTS_ORACLE_FILE") or (
+    f"oracle_pgs{ORACLE_PGS}" + (f"_ale{ORACLE_ALE:g}" if ORACLE_ALE else "") + ".jsonl" if ORACLE_PGS else "oracle.jsonl")
 
 
 def export(run, tag, out, piles=None):
@@ -110,13 +113,16 @@ def oracle(out):
                 extra = {"friction_model": "coulomb"}
                 if ORACLE_PGS:
                     extra["pgs_iterations"] = ORACLE_PGS
+                if ORACLE_PGS and ORACLE_ALE:
+                    extra["allowed_linear_error"] = ORACLE_ALE
                 fr = oracles.rapier_run(sc, int(2.0 / DT), fixed=statics, record_every=5, velocities=[b["vel"] for b in st["bodies"]],
                                         extra=extra)
                 X = np.array([[b[:3] for b in fr_["bodies"][:nb]] for fr_ in fr]); h = len(X) // 2
                 mv = np.linalg.norm(X[h:] - X[h], axis=2).max(0) * 1e3
                 pth = np.linalg.norm(np.diff(X[h:], axis=0), axis=2).sum(0) * 1e3
                 r = {"state": k, "rapier_mv": mv.tolist(), "rapier_path": pth.tolist(),
-                     "geom_tol": os.environ.get("FASTTESTS_GEOM_TOL", "5e-6"), "pgs_iterations": ORACLE_PGS or None}
+                     "geom_tol": os.environ.get("FASTTESTS_GEOM_TOL", "5e-6"), "pgs_iterations": ORACLE_PGS or None,
+                     "allowed_linear_error": extra.get("allowed_linear_error")}
             except Exception as e:
                 r = {"state": k, "error": repr(e)[:200]}
             f.write(json.dumps(r) + "\n"); f.flush(); print(k, "oracle done", flush=True)

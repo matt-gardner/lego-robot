@@ -20,7 +20,7 @@ cls = collections.defaultdict(list); per_batch = collections.defaultdict(collect
 for D in sorted(glob.glob(f"{T}/headline-piles-rust-v13-0612-list26-batch_*")):
     batch = D.split("-")[-1] if False else D.rsplit("batch_", 1)[1]
     ev = {json.loads(l)["state"]: json.loads(l) for l in open(f"{D}/eval_v13.jsonl")}
-    OF = f"{D}/oracle_pgs32.jsonl" if os.path.exists(f"{D}/oracle_pgs32.jsonl") else f"{D}/oracle.jsonl"   # pgs32 oracle preferred
+    OF = next((f"{D}/{n}" for n in ("oracle_pgs32_ale0.01.jsonl", "oracle_pgs32.jsonl") if os.path.exists(f"{D}/{n}")), f"{D}/oracle.jsonl")
     orc = {json.loads(l)["state"]: json.loads(l) for l in open(OF)} if os.path.exists(OF) else {}
     for s, e in ev.items():
         seed = int(s.split("seed_")[1].split(".")[0]); att = f"failed_attempt_s{seed}_0001"

@@ -65,17 +65,20 @@ def run_rapier(out):
     from frozen import add_static_boxes_to_oracle_scene
     pgs = int(os.environ.get("COLD30_PGS", "0"))          # impacts helper: pgs_iterations >= 32 holds resting piles
     skip = float(os.environ.get("COLD30_SKIP_S", "0"))    # judge after the opening transient (~1 s)
+    ale = float(os.environ.get("COLD30_ALE", "0"))         # allowed_linear_error (0.01 = 10 um with pgs32 for rest states)
     extra = {"friction_model": "coulomb"}
     if pgs:
         extra["pgs_iterations"] = pgs
-    with open(os.path.join(out, f"cold30_rapier{'_pgs%d' % pgs if pgs else ''}.jsonl"), "a") as f:
+    if ale:
+        extra["allowed_linear_error"] = ale
+    with open(os.path.join(out, f"cold30_rapier{'_pgs%d' % pgs if pgs else ''}{'_ale%g' % ale if ale else ''}.jsonl"), "a") as f:
         for s in sorted(glob.glob(os.path.join(out, "states", "*.json"))):
             st = json.load(open(s)); sc = load_scene(st); statics = add_static_boxes_to_oracle_scene(sc, st); nb = len(st["bodies"])
             try:
                 fr = oracles.rapier_run(sc, int(SECONDS / DT), fixed=statics, record_every=EVERY,
                                         velocities=[[0.0] * 6] * nb, extra=extra)
                 P = np.array([[b[:7] for b in x["bodies"][:nb]] for x in fr])
-                r = metrics(P, EVERY * DT); r.update(state=os.path.basename(s), engine="rapier-coulomb", pgs_iterations=pgs or None,
+                r = metrics(P, EVERY * DT); r.update(state=os.path.basename(s), engine="rapier-coulomb", pgs_iterations=pgs or None, allowed_linear_error=ale or None,
                                                      geom_tol=os.environ.get("FASTTESTS_GEOM_TOL", "5e-6"))
                 if skip:
                     r["after_skip"] = metrics(P, EVERY * DT, skip); r["skip_s"] = skip
@@ -86,9 +89,31 @@ def run_rapier(out):
             f.write(json.dumps(r) + "\n"); f.flush(); print(json.dumps(r), flush=True)
 
 
+def run_restore(out, tag):
+    """Warm arm: World.restore(world.snapshot) on this build (native-build continuation if the build matches), 30 s."""
+    import hashlib, legophys
+    from lp_scene import DT
+    nat = hashlib.sha256(open(legophys._native.__file__, "rb").read()).hexdigest()[:8]
+    with open(os.path.join(out, f"restore30_{tag}.jsonl"), "a") as f:
+        for s in sorted(glob.glob(os.path.join(out, "states", "*.json"))):
+            st = json.load(open(s))
+            w = legophys.World.restore(open(os.path.join(st["source"], "world.snapshot"), "rb").read())
+            nb = len(st["bodies"])
+            P = [np.asarray(w.poses())[:nb, :7]]
+            for _ in range(int(SECONDS / DT) // EVERY):
+                w.step(EVERY); P.append(np.asarray(w.poses())[:nb, :7])
+            r = metrics(np.array(P), EVERY * DT); r.update(state=os.path.basename(s), engine=tag, native=nat, arm="warm_restore",
+                                                         native_match=st["native_sha256"][:8] == nat)
+            for k in ("net", "path", "rot"):
+                r[f"{k}_name"] = st["bodies"][r[f"{k}_body"] - 1]["name"]
+            f.write(json.dumps(r) + "\n"); f.flush(); print(json.dumps(r), flush=True)
+
+
 if __name__ == "__main__":
     cmd = sys.argv[1]
-    if cmd == "export":
+    if cmd == "restore":
+        run_restore(sys.argv[2], sys.argv[3])
+    elif cmd == "export":
         import rejudge
         rejudge.export(sys.argv[2], "acc", sys.argv[3], piles=sys.argv[4:])
     elif cmd == "legophys":
