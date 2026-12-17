@@ -3064,7 +3064,7 @@ fn advance_scene(
                 loop {
                     attempts += 1;
                     if collapse_now {
-                        coll = crate::collapse_bodies(bodies, &contacts);
+                        coll = crate::collapse_bodies(bodies, &contacts, k);
                         for b in 0..n {
                             if dropped[b] {
                                 coll[b] = false;
@@ -3079,8 +3079,12 @@ fn advance_scene(
                             for c in contacts.iter_mut() {
                                 if coll[c.pair[0]] || coll[c.pair[1]] {
                                     c.impulse *= k as f64;
-                                    // speculative allowance over the whole tick: gap / dt instead of gap / h
-                                    c.bias *= h / dt;
+                                    // speculative allowance: per-substep gap/h by default (B: an island must not
+                                    // approach faster than the substepped path allows); LEGOPHYS_STICK_COLLAPSE_SPEC_DT=1
+                                    // uses the full-tick gap/dt.
+                                    if std::env::var_os("LEGOPHYS_STICK_COLLAPSE_SPEC_DT").is_some() {
+                                        c.bias *= h / dt;
+                                    }
                                 }
                             }
                             if std::env::var_os("LEGOPHYS_DIAG_STICK_FIRST").is_some() {

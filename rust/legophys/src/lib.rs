@@ -393,16 +393,29 @@ pub(crate) fn collapse_on() -> bool {
 }
 /// perf LEGOPHYS_STICK_COLLAPSE: dynamic bodies of islands the exact path certified on its last run with an
 /// unchanged key and no speculative row; these advance once per tick (pile.rs substep loop).
-pub(crate) fn collapse_bodies(b: &[Body], contacts: &[Contact]) -> Vec<bool> {
+pub(crate) fn collapse_bodies(b: &[Body], contacts: &[Contact], k: usize) -> Vec<bool> {
     let (root, keys) = island_keys(b, contacts);
     let nb = b.len();
     let mut spec = vec![false; nb];
+    // LEGOPHYS_STICK_COLLAPSE_SPEC_LIMIT=1 (B option 2): an island with a speculative row that would close its gap
+    // within the tick at the current approach speed (-v_n dt > gap, i.e. -v_n k > bias with bias = gap/h) is not
+    // collapsed; other speculative islands may collapse.
+    let limit = std::env::var_os("LEGOPHYS_STICK_COLLAPSE_SPEC_LIMIT").is_some();
     for c in contacts {
         if c.bias > 0. {
-            spec[root[c.pair[0]]] = true;
-            spec[root[c.pair[1]]] = true;
+            let closing = if limit {
+                let x = b[c.pair[1]].speed(c.arms[1]) - b[c.pair[0]].speed(c.arms[0]);
+                -c.normal.dot(&x) * k as f64 > c.bias
+            } else {
+                true
+            };
+            if closing {
+                spec[root[c.pair[0]]] = true;
+                spec[root[c.pair[1]]] = true;
+            }
         }
     }
+    let spec_ok = collapse_spec_ok() && !limit;
     CERTIFIED.with(|m| {
         let m = m.borrow();
         if std::env::var_os("LEGOPHYS_DIAG_STICK_FIRST").is_some() {
@@ -413,7 +426,7 @@ pub(crate) fn collapse_bodies(b: &[Body], contacts: &[Contact]) -> Vec<bool> {
             eprintln!("COLLAPSEKEYS islands {present} bodyset_known {in_map} matched {matched} spec_islands {nspec} map {}", m.len());
         }
         let ok: Vec<bool> = (0..nb)
-            .map(|r| keys[r].as_ref().is_some_and(|(k, s)| (!spec[r] || collapse_spec_ok()) && m.get(k) == Some(s)))
+            .map(|r| keys[r].as_ref().is_some_and(|(k, s)| (!spec[r] || spec_ok) && m.get(k) == Some(s)))
             .collect();
         (0..nb).map(|i| keys[root[i]].is_some() && ok[root[i]] && keys[root[i]].as_ref().unwrap().0.contains(&i)).collect()
     })
