@@ -149,33 +149,50 @@ struct Pair {
     curved_warm: Vec<(u32, u32, rapier3d::na::Point3<f32>, V)>,
 }
 
-/// Pre-format-8 snapshot layout switch (thread-local, scoped by `with`).
+/// Snapshot layout switch for older formats (thread-local, scoped).
+/// Format 8 added `Pair::curved_warm`; format 9 `Annuli::stud_fillets`.
 #[cfg(feature = "python")]
 pub(crate) mod legacy_snapshot {
     use super::V;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
     use std::cell::Cell;
+    use std::collections::BTreeMap;
     type Warm = Vec<(u32, u32, rapier3d::na::Point3<f32>, V)>;
-    thread_local!(static LEGACY: Cell<bool> = const { Cell::new(false) });
+    pub(crate) const CURRENT: u8 = 9;
+    thread_local!(static VERSION: Cell<u8> = const { Cell::new(CURRENT) });
+    fn version() -> u8 {
+        VERSION.with(|l| l.get())
+    }
+    /// Pre-format-8 layout active (no `Pair::curved_warm`).
     pub(crate) fn active() -> bool {
-        LEGACY.with(|l| l.get())
+        version() < 8
+    }
+    /// Run `f` with the layout of snapshot format `v`.
+    pub(crate) fn with_version<R>(v: u8, f: impl FnOnce() -> R) -> R {
+        struct Reset(u8);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                VERSION.with(|l| l.set(self.0));
+            }
+        }
+        let _reset = Reset(VERSION.with(|l| l.replace(v)));
+        f()
     }
     /// Run `f` with the format-6/7 layout (no `Pair::curved_warm`).
     pub(crate) fn with<R>(f: impl FnOnce() -> R) -> R {
-        struct Reset(bool);
-        impl Drop for Reset {
-            fn drop(&mut self) {
-                LEGACY.with(|l| l.set(self.0));
-            }
-        }
-        let _reset = Reset(LEGACY.with(|l| l.replace(true)));
-        f()
+        with_version(7, f)
     }
     pub(crate) fn ser_curved_warm<S: Serializer>(w: &Warm, s: S) -> Result<S::Ok, S::Error> {
         if active() { s.serialize_unit() } else { w.serialize(s) }
     }
     pub(crate) fn de_curved_warm<'de, D: Deserializer<'de>>(d: D) -> Result<Warm, D::Error> {
         if active() { Ok(Warm::new()) } else { Warm::deserialize(d) }
+    }
+    pub(crate) fn ser_fillets<S: Serializer>(w: &BTreeMap<u32, f32>, s: S) -> Result<S::Ok, S::Error> {
+        if version() < 9 { s.serialize_unit() } else { w.serialize(s) }
+    }
+    pub(crate) fn de_fillets<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<u32, f32>, D::Error> {
+        if version() < 9 { Ok(BTreeMap::new()) } else { BTreeMap::deserialize(d) }
     }
 }
 /// A cached manifold whose deepest witness is shallower than the exact
