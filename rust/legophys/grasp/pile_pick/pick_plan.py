@@ -1,0 +1,374 @@
+"""Reusable pick planning for SO-101 pile picks (data collection + surveys).
+
+plan_targets(w, robot, P, texts, plan) -> (ranked candidates, rule_counts)
+  Rules, applied in order (rule_counts records the first rule that removes each part):
+    reach    : target centre radius in REACH (arm base frame = world origin)
+    flat     : some body axis within 10 deg of vertical (FLAT_VERTICAL = cos 10 deg); tilted parts go to plan_tilted
+               (a vertical grasp on a tilted plate closes above its upper edge: s1370 2445 at 35 deg)
+    covered  : another part's sample point above the target's top within its footprint + 3 mm
+    width    : no heading with width across the jaws <= MAX_GRASP_WIDTH
+    jaw_band : no heading whose two jaw-side bands are clear (other parts above top - JAW_DEPTH within
+               [half, half + JAW_BAND] along the closing axis, |lateral| <= JAW_HALF_WIDTH)
+    ik       : grasp pose or approach pose (>= 15 mm above) not reachable
+    swept    : the full arm collision geometry (every link's boxes/meshes/spheres/capsules from the robot file,
+               posed by native arm_fk) contains another part's collision sample point somewhere along
+               approach (home -> above), descend (above -> grasp) or close (jaw open -> closed), sampled in joint
+               space (the servo is minimum-jerk in joint space, so the path is the joint-linear segment)
+  Headings match pp_record.py: [yaw+90, yaw-90, yaw, yaw+180]; the grasp geometry (contact point, approach height)
+  is computed exactly as pp_record.py does (grasp_pose()).
+choose_goal(P, texts, target_xy) -> (goal_xy, clearance_mm) with WRIST_CLEAR around the goal free of parts.
+"""
+import json, math, os
+import numpy as np
+from pile_pick import shape_points, world_points, exposure, quat_rot
+
+MAX_GRASP_WIDTH = 0.018
+JAW_BAND = 0.012
+JAW_HALF_WIDTH = 0.012
+JAW_DEPTH = 0.012
+WRIST_CLEAR = 0.055
+REACH = (0.14, 0.29)
+FLAT_VERTICAL = math.cos(math.radians(10))
+SWEPT_MARGIN = 0.001
+CLOSE = -0.17453
+RULES = ("reach", "flat", "covered", "width", "jaw_band", "ik", "swept")
+
+
+def headings(P_i):
+    R = quat_rot(P_i[3:]); yaw = math.atan2(R[1, 0], R[0, 0])
+    return [yaw + math.pi / 2, yaw - math.pi / 2, yaw, yaw + math.pi]
+
+
+PAD_BELOW_SITE = 0.0084   # fixed-jaw pad (link 4 mesh, robot 2102a9b): z from site-8.4 mm to site+2.1 mm (gripper down)
+PAD_ABOVE_SITE = 0.0021
+PAD_TABLE_CLEAR = 0.0010  # pad bottom stays >= 1 mm above the table
+TOP_MARGIN = 0.003        # grip centre >= 3 mm below the full-width band's top edge when the part is tall enough
+# Fixed-jaw pad inner face clearance outside the part along the closing axis at the descent end. 1 mm (old) is below
+# the measured-servo arm's +-2 mm static-friction xy error: the pad landed on the part's top edge (sparse survey).
+JAW_CLEAR = float(os.environ.get("JAW_CLEAR_MM", "3.5")) * 1e-3
+JAW_TABLE = None   # jaw_geom.jaw_table rows; set by the caller when JAW_PARALLEL=1 (grasp_contact then uses it)
+JAW_PARALLEL_DEG = float(os.environ.get("JAW_PARALLEL_DEG", "4"))
+
+
+def grasp_contact(me, heading, table_z=-0.003):
+    """Grasp-site position for a target with world sample points `me` (dense) and jaw heading; jaws close along gx.
+
+    Rule (coordinator, after the sparse survey's top-edge escapes): find the FULL-WIDTH SIDE BAND = horizontal slabs
+    where the target's true cross-section along gx is >= 80% of its full width (non-box parts: studs, arches and
+    slopes are narrower at the top). Aim the pad's grip centre at min(middle of that band, centroid height of `me`),
+    capped >= TOP_MARGIN below the band's top edge, then place the site so the pad (PAD_BELOW/ABOVE_SITE about the
+    site) is centred there, but never lower than PAD_TABLE_CLEAR above the table. The old rule (site 2.4 mm above
+    the HIGHEST full-width level) put the pads ~2.4 mm higher, at the top edge after a few mm of arm error.
+    Tilted parts that never reach 80% use the widest slab if it is >= 50% of the full width, else (None, half)."""
+    p = (me.min(0) + me.max(0)) / 2
+    gx = np.array([math.cos(heading), math.sin(heading)])
+    a = (me[:, :2] - p[:2]) @ gx
+    half = float(np.abs(a).max()); full = float(a.max() - a.min())
+    top = float(me[:, 2].max()); bot = float(me[:, 2].min())
+    band = []; best = (0.0, top)
+    for z in np.arange(top, bot - 1e-9, -0.0005):
+        sl = np.abs(me[:, 2] - z) <= 0.0005
+        if sl.sum() < 2:
+            continue
+        wz = float(a[sl].max() - a[sl].min())
+        if wz > best[0]:
+            best = (wz, float(z))
+        if wz >= 0.8 * full:
+            band.append(float(z))
+    if not band:
+        if best[0] < 0.5 * full:
+            return None, half
+        band = [best[1]]
+    b_hi, b_lo = max(band), min(band)
+    zc = min((b_hi + b_lo) / 2, float(me[:, 2].mean()), b_hi - TOP_MARGIN)
+    zc = max(zc, b_lo)
+    site = zc + (PAD_BELOW_SITE - PAD_ABOVE_SITE) / 2
+    pred = None
+    if JAW_TABLE is not None:   # jaw-parallel rule: put the hinged moving jaw's predicted FIRST contact at the grip centre
+        import jaw_geom
+        r = jaw_geom.close_on(JAW_TABLE, full)
+        if r is not None:
+            site = zc - r[1]
+            pred = dict(q_close=round(r[0], 4), moving_contact_site_z_mm=round(r[1] * 1e3, 2), face_tilt_deg=round(r[2], 2))
+    site = max(site, table_z + PAD_TABLE_CLEAR + PAD_BELOW_SITE)
+    if os.environ.get("GRASP_RULE") == "top":   # pre-fix rule: 2.4 mm above the highest full-width level
+        site = b_hi + 0.0024
+    site += float(os.environ.get("GRASP_DZ_MM", "0")) * 1e-3
+    grasp_contact.last = dict(band_mm=(round(b_lo * 1e3, 2), round(b_hi * 1e3, 2)), grip_centre_mm=round(zc * 1e3, 2), width_mm=round(full * 1e3, 2),
+                              jaw_parallel=pred,
+                              site_mm=round(site * 1e3, 2), pad_mm=(round((site - PAD_BELOW_SITE) * 1e3, 2), round((site + PAD_ABOVE_SITE) * 1e3, 2)))
+    return np.r_[p[:2] - gx * (half + JAW_CLEAR - 0.00735), site], half
+
+
+def grasp_pose(w, robot, me, heading, q0):
+    """pp_record.py's grasp geometry: returns (at, above, dz_above) joint vectors (5 joints) or None."""
+    contact, half = grasp_contact(me, heading)
+    if contact is None:
+        return None
+
+    def ik(pos, seed):
+        q, ep, er, ok = robot.ik(w, "grasp", list(map(float, pos)), heading, seed=list(map(float, seed)))
+        return np.asarray(q[:5]) if ok else None
+    at = ik(contact, q0)
+    if at is None:
+        return None
+    for dz in np.arange(0.05, 0.009, -0.0025):
+        above = ik(contact + [0, 0, dz], np.r_[at, q0[5]])
+        if above is not None:
+            return (at, above, float(dz)) if dz >= 0.015 else None
+    return None
+
+
+class ArmVolumes:
+    """Robot-file collision geometry per link, for point-containment tests in each geom's frame."""
+
+    def __init__(self, robot_doc):
+        from scipy.spatial import Delaunay
+        self.geoms = []
+        for li, link in enumerate(robot_doc["description"]["links"]):
+            for g in link:
+                pos = np.asarray(g["pose"]["xyz"], float); R = quat_rot(np.asarray(g["pose"]["quat"], float))
+                k = g["kind"]
+                if k == "box":
+                    data = np.asarray(g["size"], float)
+                elif k == "mesh":
+                    data = Delaunay(np.asarray(g["vertices"], float).reshape(-1, 3))
+                elif k in ("sphere", "capsule"):
+                    data = (float(g["size"][0]), float(g["size"][1]) if k == "capsule" else 0.0)
+                else:
+                    continue
+                self.geoms.append((li, k, pos, R, data))
+
+    def hits(self, links, pts):
+        """links: 6 link frames (x,y,z,w,x,y,z) from arm_fk; pts (N,3) world -> boolean mask of contained points."""
+        hit = np.zeros(len(pts), bool); who = np.full(len(pts), -1)
+        for li, k, pos, R, data in self.geoms:
+            Lp, LR = np.asarray(links[li][:3]), quat_rot(np.asarray(links[li][3:]))
+            c, Rw = Lp + LR @ pos, LR @ R
+            loc = (pts - c) @ Rw
+            if k == "box":
+                m = (np.abs(loc) <= data + SWEPT_MARGIN).all(1)
+            elif k == "mesh":
+                m = data.find_simplex(loc) >= 0
+            else:
+                r, hl = data
+                z = np.clip(loc[:, 2], -hl, hl)
+                m = np.linalg.norm(loc - np.c_[np.zeros(len(loc)), np.zeros(len(loc)), z], axis=1) <= r + SWEPT_MARGIN
+            who[m & ~hit] = li; hit |= m
+        return hit, who
+
+
+def swept_clear(w, vols, q_path, pts):
+    for q in q_path:
+        links = w.arm_fk(list(map(float, q)))
+        hit, who = vols.hits(links, pts)
+        if hit.any():
+            return False, int(np.bincount(who[hit]).argmax())
+    return True, None
+
+
+def _segment(a, b, n):
+    return [a + (b - a) * s for s in np.linspace(0, 1, n)]
+
+
+def dense_points(text, spacing=0.002):
+    """shape_points plus face samples: box faces on a grid, hull triangle centroids/edge midpoints, cylinder caps."""
+    from scipy.spatial import ConvexHull
+    man = json.loads(text); pts = [shape_points(text)]
+    for s in man["shapes"]:
+        pos, R = np.asarray(s["pose"]["xyz"], float), quat_rot(np.asarray(s["pose"]["quat"], float))
+        if s["kind"] == "box":
+            h = np.asarray(s["half_extents_m"], float)
+            for ax in range(3):
+                u, v = [a for a in range(3) if a != ax]
+                gu = np.linspace(-h[u], h[u], max(2, int(2 * h[u] / spacing) + 1))
+                gv = np.linspace(-h[v], h[v], max(2, int(2 * h[v] / spacing) + 1))
+                U, Vv = np.meshgrid(gu, gv)
+                for sgn in (-1, 1):
+                    q = np.zeros((U.size, 3)); q[:, u] = U.ravel(); q[:, v] = Vv.ravel(); q[:, ax] = sgn * h[ax]
+                    pts.append(pos + q @ R.T)
+        elif s["kind"] == "convex_hull":
+            v = np.asarray(s["vertices_m"], float).reshape(-1, 3)
+            try:
+                hl = ConvexHull(v)
+            except Exception:
+                continue
+            tri = v[hl.simplices]
+            pts.append(pos + tri.mean(1) @ R.T)
+            for a, b in ((0, 1), (1, 2), (0, 2)):
+                pts.append(pos + ((tri[:, a] + tri[:, b]) / 2) @ R.T)
+        elif s["kind"] in ("cylinder", "annular_tube"):
+            r = s["radius_m"] if s["kind"] == "cylinder" else s["outer_radius_m"]; hlen = s["half_length_m"]
+            for rr in np.linspace(0, r, 3):
+                for a in np.linspace(0, 2 * math.pi, 12, endpoint=False):
+                    for z in (-hlen, hlen):
+                        pts.append((pos + R @ np.array([rr * math.cos(a), rr * math.sin(a), z]))[None])
+    return np.vstack(pts)
+
+
+def plan_targets(w, robot, robot_doc, P, texts, plan, opened, max_n=6, n_path=16):
+    locs = [shape_points(t) for t in texts]
+    wp = world_points(P, locs)
+    wd = world_points(P, [dense_points(t) for t in texts])
+    vols = ArmVolumes(robot_doc)
+    q0 = np.asarray(w.joints(), float)
+    counts = {r: 0 for r in RULES}
+    out = []
+    for i in range(len(P)):
+        me = wp[i]; lo, hi = me.min(0), me.max(0); c = (lo + hi) / 2
+        if not (REACH[0] <= float(np.hypot(c[0], c[1])) <= REACH[1]):
+            counts["reach"] += 1; continue
+        if float(np.abs(quat_rot(P[i][3:])[2, :]).max()) < FLAT_VERTICAL:
+            counts["flat"] += 1; continue
+        if exposure(i, wp, margin=0.003, depth=0.0)[0]:
+            counts["covered"] += 1; continue
+        top = float(hi[2])
+        others = np.vstack([wd[j] for j in range(len(P)) if j != i])
+        near = others[np.linalg.norm(others[:, :2] - c[:2], axis=1) < 0.15]
+        hi_o = near[near[:, 2] > top - JAW_DEPTH]
+        stage = "width"; found = None
+        for k, h in enumerate(headings(P[i])):
+            gx = np.array([math.cos(h), math.sin(h)]); gy = np.array([-gx[1], gx[0]])
+            half = float(np.abs((me[:, :2] - c[:2]) @ gx).max())
+            if 2 * half > MAX_GRASP_WIDTH:
+                continue
+            stage = max(stage, "jaw_band", key=RULES.index)
+            ro = hi_o[:, :2] - c[:2]; a, b = ro @ gx, ro @ gy
+            if ((np.abs(a) >= half - 1e-4) & (np.abs(a) <= half + JAW_BAND) & (np.abs(b) <= JAW_HALF_WIDTH)).any():
+                continue
+            stage = max(stage, "ik", key=RULES.index)
+            g = grasp_pose(w, robot, wd[i], h, np.r_[q0[:5], opened])
+            if g is None:
+                continue
+            at, above, dz = g
+            stage = max(stage, "swept", key=RULES.index)
+            path = (_segment(np.r_[q0[:5], opened], np.r_[above, opened], n_path) + _segment(np.r_[above, opened], np.r_[at, opened], n_path)
+                    + _segment(np.r_[at, opened], np.r_[at, CLOSE], n_path // 2))
+            ok, link = swept_clear(w, vols, path, near)
+            if not ok:
+                continue
+            found = dict(target=i, part=plan[i]["part_id"], heading_idx=k, heading_deg=math.degrees(h), width_mm=2 * half * 1e3,
+                         top_mm=top * 1e3, xy=c[:2].tolist(), approach_dz_mm=dz * 1e3)
+            break
+        if found:
+            out.append(found)
+        else:
+            counts[stage] += 1
+    out.sort(key=lambda d: -d["top_mm"])
+    return out[:max_n], dict(counts, graspable=len(out), parts=len(P))
+
+
+def _rot_between(a, b):
+    """Minimal rotation taking unit a to unit b."""
+    v = np.cross(a, b); c = float(a @ b)
+    if np.linalg.norm(v) < 1e-12:
+        return np.eye(3) if c > 0 else -np.eye(3)
+    K = np.array([[0, -v[2], v[1]], [v[2], 0, -v[0]], [-v[1], v[0], 0]])
+    return np.eye(3) + K + K @ K * (1 / (1 + c))
+
+
+def plan_tilted(w, robot, robot_doc, P, texts, plan, opened, max_tilt_deg=75.0, n_path=16):
+    """Tilted-approach extension for parts the vertical planner rejects as 'flat' only: approach along the part's
+    top-face normal u (the body axis closest to world up), jaws closing along one of the other two body axes,
+    grasp-site rotation = (minimal rotation z -> u) x (vertical grasp rotation at that heading), IK with that
+    desired rotation (5-DOF arm: unreachable tilts fail IK), same covered / width / jaw-band (in the plane normal
+    to u) / swept checks. Returns (candidates with a TILT_JSON payload, rule counts over the 'flat' parts)."""
+    locs = [shape_points(t) for t in texts]; wp = world_points(P, locs)
+    wd = world_points(P, [dense_points(t) for t in texts])
+    vols = ArmVolumes(robot_doc); q0 = np.asarray(w.joints(), float)
+    counts = {r: 0 for r in ("tilt", "covered", "width", "jaw_band", "ik", "swept")}; out = []
+    for i in range(len(P)):
+        me = wp[i]; lo, hi = me.min(0), me.max(0); c0 = (lo + hi) / 2
+        if not (REACH[0] <= float(np.hypot(c0[0], c0[1])) <= REACH[1]):
+            continue
+        R = quat_rot(P[i][3:])
+        if float(np.abs(R[2, :]).max()) >= FLAT_VERTICAL:
+            continue                                   # vertical planner's domain
+        k_up = int(np.argmax(np.abs(R[2, :]))); u = R[:, k_up] * np.sign(R[2, k_up])
+        if math.degrees(math.acos(min(1.0, u[2]))) > max_tilt_deg:
+            counts["tilt"] += 1; continue
+        if exposure(i, wp, margin=0.003, depth=0.0)[0]:
+            counts["covered"] += 1; continue
+        D = wd[i]; s = D @ u; t_top = float(s.max())
+        face = D[s >= t_top - 0.001]; ctr = face.mean(0)
+        others = np.vstack([wd[j] for j in range(len(P)) if j != i])
+        near = others[np.linalg.norm(others[:, :2] - c0[:2], axis=1) < 0.15]
+        hi_o = near[(near - ctr) @ u > -JAW_DEPTH]
+        stage = "width"; found = None
+        for k_ax in [a for a in range(3) if a != k_up]:
+            for sgn in (1, -1):
+                gx = sgn * R[:, k_ax]; gy = np.cross(u, gx)
+                a = (D - ctr) @ gx; half = float(np.abs(a).max())
+                if 2 * half > MAX_GRASP_WIDTH:
+                    continue
+                stage = max(stage, "jaw_band", key=list(counts).index)
+                ro = hi_o - ctr; aa, bb = ro @ gx, ro @ gy
+                if ((np.abs(aa) >= half - 1e-4) & (np.abs(aa) <= half + JAW_BAND) & (np.abs(bb) <= JAW_HALF_WIDTH)).any():
+                    continue
+                stage = max(stage, "ik", key=list(counts).index)
+                h = math.atan2(gx[1], gx[0])
+                contact = ctr - gx * (half + 0.001 - 0.00735) + u * 0.0024
+                qv, ep, er, ok = robot.ik(w, "grasp", list(map(float, contact + [0, 0, 0.05])), h, seed=list(map(float, np.r_[q0[:5], opened])))
+                if not ok:
+                    continue
+                Rv = quat_rot(np.asarray(robot.site_pose(w, "grasp", qv)[3:]))
+                rot = (_rot_between(np.array([0., 0., 1.]), u) @ Rv).tolist()
+                def ik(pos, seed):
+                    q, ep, er, ok = robot.ik(w, "grasp", list(map(float, pos)), h, seed=list(map(float, seed)), desired_rot=rot)
+                    return np.asarray(q[:5]) if ok else None
+                at = ik(contact, np.r_[qv[:5], opened])
+                if at is None:
+                    continue
+                above, dz = None, 0.0
+                for dz_ in np.arange(0.05, 0.0149, -0.0025):
+                    above = ik(contact + u * dz_, np.r_[at, opened])
+                    if above is not None:
+                        dz = float(dz_); break
+                if above is None:
+                    continue
+                stage = max(stage, "swept", key=list(counts).index)
+                path = (_segment(np.r_[q0[:5], opened], np.r_[above, opened], n_path) + _segment(np.r_[above, opened], np.r_[at, opened], n_path)
+                        + _segment(np.r_[at, opened], np.r_[at, CLOSE], n_path // 2))
+                okp, _ = swept_clear(w, vols, path, near)
+                if not okp:
+                    continue
+                found = dict(target=i, part=plan[i]["part_id"], tilt_deg=math.degrees(math.acos(min(1.0, u[2]))), width_mm=2 * half * 1e3,
+                             top_mm=float(hi[2]) * 1e3, xy=c0[:2].tolist(), heading_idx=0, approach_dz_mm=dz * 1e3,
+                             tilt_json=json.dumps({"contact": contact.tolist(), "n": u.tolist(), "rot": rot, "heading": h}))
+                break
+            if found:
+                break
+        if found:
+            out.append(found)
+        else:
+            counts[stage] += 1
+    out.sort(key=lambda d: -d["top_mm"])
+    return out, dict(counts, graspable=len(out))
+
+
+def goal_candidates(P, texts, ref_xy, clear=None):
+    """All grid goals (choose_goal's grid) with >= WRIST_CLEAR (or `clear`) free of parts, nearest to ref_xy first."""
+    wp = np.vstack(world_points(P, [shape_points(t) for t in texts]))
+    out = []
+    for rr in np.arange(0.15, 0.27, 0.01):
+        for a in np.radians(np.arange(-75, 76, 5)):
+            g = np.array([rr * math.cos(a), rr * math.sin(a)])
+            clr = float(np.linalg.norm(wp[:, :2] - g, axis=1).min())
+            if clr >= (WRIST_CLEAR if clear is None else clear):
+                out.append((float(np.linalg.norm(g - np.asarray(ref_xy))), g, clr))
+    out.sort(key=lambda x: x[0])
+    return [(g, c) for _, g, c in out]
+
+
+def choose_goal(P, texts, target_xy):
+    wp = np.vstack(world_points(P, [shape_points(t) for t in texts]))
+    best = None
+    for rr in np.arange(0.15, 0.27, 0.01):
+        for a in np.radians(np.arange(-75, 76, 5)):
+            g = np.array([rr * math.cos(a), rr * math.sin(a)])
+            clr = float(np.linalg.norm(wp[:, :2] - g, axis=1).min())
+            if clr >= WRIST_CLEAR:
+                d = float(np.linalg.norm(g - np.asarray(target_xy)))
+                if best is None or d < best[2]:
+                    best = (g, clr, d)
+    return (best[0].tolist(), best[1] * 1e3) if best else (None, None)

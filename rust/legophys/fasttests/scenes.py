@@ -820,7 +820,11 @@ def arm_identity(name, with_brick):
     import hashlib as _h  # noqa: F401
     h, w = arm_trace(with_brick)
     mode = _servo_mode()
-    path = os.path.join(GOLDEN, name + ("" if mode == "explicit" else "__implicit") + ".txt")
+    # Coordinator: LEGOPHYS_PROFILE=exact has its own golden (the stick/exact path legitimately changes non-arm
+    # islands); the stock golden is unchanged. Selected from the engine's resolved config, not the environment.
+    import legophys as _lp
+    exact = "profile=exact" in getattr(_lp, "CONFIG", "")
+    path = os.path.join(GOLDEN, name + ("" if mode == "explicit" else "__implicit") + ("__exact" if exact else "") + ".txt")
     want = open(path).read().split()[0] if os.path.exists(path) else None
     if os.environ.get("FASTTESTS_WRITE_GOLDEN") == "1":
         os.makedirs(GOLDEN, exist_ok=True)
@@ -1922,6 +1926,46 @@ def authority(name, tags):
     if "rapier" in t:
         return "analytic + rapier"
     return "legophys-only (rest criterion)"
+
+
+@scene("restore_continuation_identity", ["identity", "restore", "invariant"])
+def _():
+    """RESTORE = CONTINUATION (coordinator, exact release): build the repro-005 t1002+3008d0l pair from poses (it
+    starts ~137 um interpenetrated, so under LEGOPHYS_PROFILE=exact the one-time initial-state repair fires on the
+    fresh world), step 120 ticks, save, step 200 more (run A); restore the snapshot in a new World and step the same
+    200 (run B). Gate: poses and velocities bit-identical, under whatever profile the engine runs (the initial
+    repair must never run on restore)."""
+    import legophys
+    from pathlib import Path
+    rep = json.loads(Path("/mnt/dockyard/lego-robot-data/outputs/pile-f4-static-repro-005/repro.json").read_text())
+    case = rep["cases"][0]
+    bodies = sorted(case["bodies"], key=lambda b_: b_["order"])
+    texts = [Path(b_["manifest"]).read_text() for b_ in bodies]
+    w = legophys.World.from_catalog_part(texts[0], xyz=bodies[0]["xyz"], wxyz=bodies[0]["wxyz"])
+    w.add_catalog_part(texts[1], bodies[1]["xyz"], bodies[1]["wxyz"])
+    w.step(120)
+    snap = bytes(w.save())
+    w.step(200)
+    a = (np.asarray(w.poses()).tobytes(), np.asarray(w.velocities()).tobytes())
+    w2 = legophys.World.restore(snap)
+    w2.step(200)
+    b = (np.asarray(w2.poses()).tobytes(), np.asarray(w2.velocities()).tobytes())
+    repairs = [list(map(float, r)) for r in w.initial_repairs()] if hasattr(w, "initial_repairs") else None
+    # Case 2 (sensitive): s1747 warm production snapshot; mid-run its exact-path state carries a 38799 row at
+    # ~-7.4 um (deeper than the 5 um skin), so a repair on restore would move it and break identity.
+    S = "/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v13-0616-list26/batch_1710-1749/seed_01747/tick12000.snapshot"
+    w3 = legophys.World.restore(open(S, "rb").read())
+    w3.step(50)
+    snap3 = bytes(w3.save())
+    w3.step(100)
+    a3 = (np.asarray(w3.poses()).tobytes(), np.asarray(w3.velocities()).tobytes())
+    w4 = legophys.World.restore(snap3)
+    w4.step(100)
+    b3 = (np.asarray(w4.poses()).tobytes(), np.asarray(w4.velocities()).tobytes())
+    same = a == b and a3 == b3
+    return result(same, 0.0 if same else 1.0, 0.5, "0 = restored run bit-identical to the uninterrupted run",
+                  config=getattr(legophys, "CONFIG", ""), initial_repairs_fresh=repairs, repro_case_same=a == b, s1747_case_same=a3 == b3,
+                  restored_repairs=(list(w2.initial_repairs()) if hasattr(w2, "initial_repairs") else None))
 
 
 @scene("arm_robot_only_identity", ["arm", "identity"])
@@ -3846,6 +3890,22 @@ def _():
     by_id = sorted((v, k) for k, v in ids.items())
     mans = [json.load(open(f"{D}/pieces/{plan[k]['part_id']}.json")) for _v, k in by_id]
     return _wproj_gate(w, mans, 2.0)
+
+
+def _pick_regression(case, arm_dt):
+    def fn():
+        import pick_regression
+        return pick_regression.run(case, arm_dt)
+    fn.__doc__ = (f"PICK-PLACE REGRESSION {case} at arm dt {arm_dt * 1e3:g} ms (pick_regression.py): recorded q* replay "
+                  "on the fixed sparse pile; gates system_excess <= +1 uJ over transport, COM climb in jaw <= 0.5 mm, "
+                  "jaw rotation <= 5 deg, placed. s63 under the legacy 0.5 mm arm rolling + 5 mm arm torsion: +421.7 uJ, "
+                  "14.4 mm climb, 180 deg flip (FAIL).")
+    return fn
+
+
+for _c in ("s63", "s62"):
+    for _dt, _tag in ((0.002, "2ms"), (0.0005, "0p5ms")):
+        SCENES[f"pick_place_{_c}_jaw_energy_{_tag}"] = (_pick_regression(_c, _dt), ("arm", "grasp", "pile", "energy", "slow"))
 
 
 _apply_coulomb_limits()

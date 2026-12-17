@@ -210,6 +210,7 @@ fn grasp(arm: &Arm, shape: &SharedShape, friction: f64) {
                         friction: if i == 2 { 1. } else { friction },
                         impulse: p.data,
                         bias: 0.,
+                        warm: None,
                     });
                     slots.push((i, j, k));
                 }
