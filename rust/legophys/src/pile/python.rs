@@ -1408,6 +1408,14 @@ impl World {
 
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    // Named config preset (LEGOPHYS_PROFILE) is applied before any engine flag is read; the
+    // effective config is printed once per process and exposed as legophys._native.CONFIG.
+    let config = crate::apply_profile().map_err(pyo3::exceptions::PyValueError::new_err)?;
+    // Stock processes stay silent (production stderr unchanged); any profile or stick flag prints.
+    if !config.ends_with("(stock)") {
+        eprintln!("{config}");
+    }
+    module.add("CONFIG", config)?;
     module.add("EngineError", module.py().get_type::<EngineError>())?;
     // Single version source: Cargo.toml (pyproject's version is dynamic).
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;

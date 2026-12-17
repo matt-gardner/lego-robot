@@ -40,6 +40,71 @@ pub(crate) fn env_on(name: &str) -> bool {
     flag_value_on(std::env::var_os(name).as_deref())
 }
 
+/// The agreed exact configuration (coordinator): one named preset so harnesses and gates
+/// cannot silently drop a flag (e.g. PROJ_SAFETY_UM, whose absence disables projection
+/// entirely under NO_PROJ). Individual variables already set in the environment override it.
+pub const PROFILE_EXACT: &[(&str, &str)] = &[
+    ("LEGOPHYS_DIAG_NO_PROJ", "1"),
+    ("LEGOPHYS_PROJ_SAFETY_UM", "150"),
+    ("LEGOPHYS_STICK_FIRST", "1"),
+    ("LEGOPHYS_STICK_NNCG", "1"),
+    ("LEGOPHYS_STICK_EXACT", "1"),
+    ("LEGOPHYS_STICK_DESAXCE", "30"),
+    ("LEGOPHYS_STICK_DS_STARTS", "abc"),
+    ("LEGOPHYS_STICK_NOREFINE", "1"),
+];
+
+/// Every variable that shapes the stick/exact path, reported in the effective-config line.
+const CONFIG_KEYS: &[&str] = &[
+    "LEGOPHYS_DIAG_NO_PROJ", "LEGOPHYS_PROJ_SAFETY_UM", "LEGOPHYS_PROJ_SAFETY_NOLATCH", "LEGOPHYS_STICK_FIRST",
+    "LEGOPHYS_STICK_NNCG", "LEGOPHYS_STICK_EXACT", "LEGOPHYS_STICK_DESAXCE", "LEGOPHYS_STICK_DS_STARTS",
+    "LEGOPHYS_STICK_NOREFINE", "LEGOPHYS_STICK_COLLAPSE", "LEGOPHYS_STICK_SKIP_CERTIFIED", "LEGOPHYS_STICK_DS_THETA",
+    "LEGOPHYS_STICK_SWEEPS", "LEGOPHYS_STICK_R1", "LEGOPHYS_STICK_R2", "LEGOPHYS_STICK_DYN_FRAC", "LEGOPHYS_MERGE_SUM_WARM",
+];
+
+static EFFECTIVE_CONFIG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Apply LEGOPHYS_PROFILE (currently only `exact`; `default`/unset = no preset) once, before any
+/// flag is read, and return the effective-config line. Unknown profile names are an error so a
+/// typo cannot silently run the default engine.
+pub fn apply_profile() -> Result<&'static str, String> {
+    if let Some(s) = EFFECTIVE_CONFIG.get() {
+        return Ok(s);
+    }
+    let profile = std::env::var("LEGOPHYS_PROFILE").unwrap_or_default();
+    let preset: &[(&str, &str)] = match profile.as_str() {
+        "" | "default" => &[],
+        "exact" => PROFILE_EXACT,
+        other => return Err(format!("unknown LEGOPHYS_PROFILE={other:?} (known: default, exact)")),
+    };
+    let mut overridden = vec![];
+    for (k, v) in preset {
+        match std::env::var(k) {
+            Ok(cur) if cur != *v => overridden.push(format!("{k}={cur}")),
+            Ok(_) => {}
+            // Module init runs before any engine thread exists, so set_var is race-free here.
+            Err(_) => std::env::set_var(k, v),
+        }
+    }
+    let set: Vec<String> = CONFIG_KEYS.iter().filter_map(|k| std::env::var(k).ok().map(|v| format!("{}={v}", k.trim_start_matches("LEGOPHYS_")))).collect();
+    let line = format!(
+        "LEGOPHYS_CONFIG version={} profile={} {}{}",
+        env!("CARGO_PKG_VERSION"),
+        if profile.is_empty() { "default" } else { &profile },
+        if set.is_empty() { "(stock)".to_string() } else { set.join(" ") },
+        if overridden.is_empty() { String::new() } else { format!(" overrides=[{}]", overridden.join(",")) }
+    );
+    Ok(EFFECTIVE_CONFIG.get_or_init(|| line))
+}
+
+#[cfg(test)]
+#[test]
+fn profile_exact_lists_the_agreed_config() {
+    let keys: Vec<&str> = PROFILE_EXACT.iter().map(|x| x.0).collect();
+    assert!(keys.contains(&"LEGOPHYS_PROJ_SAFETY_UM"), "the exact profile must carry the safety threshold");
+    assert!(PROFILE_EXACT.iter().all(|(k, _)| CONFIG_KEYS.contains(k)), "every preset key is reported");
+}
+
 #[cfg(test)]
 #[test]
 fn env_flag_off_spellings_mean_off() {
@@ -471,6 +536,11 @@ fn stick_first(
     let with_extra = std::env::var_os("LEGOPHYS_STICK_NO_EXTRA").is_none() && !exclude.iter().any(|x| *x);
     const TOL: f64 = 1e-4;
     let diag = std::env::var_os("LEGOPHYS_DIAG_STICK_FIRST").is_some();
+    // LEGOPHYS_STICK_STAGEPROF: per-call stage timing (iterative CCP, exact first solve, de Saxce) and per-island features.
+    let prof = std::env::var_os("LEGOPHYS_STICK_STAGEPROF").is_some();
+    let t_call = std::time::Instant::now();
+    // (island root, bodies, rows, speculative rows, max body speed mm/s, first solve s, ds starts, ds solves, ds s)
+    let mut prof_isl: Vec<(usize, usize, usize, usize, f64, f64, usize, usize, f64)> = Vec::new();
     let nb = b.len();
     let saved_b: Vec<(V, V)> = b.iter().map(|x| (x.velocity, x.spin)).collect();
     let saved_c: Vec<V> = contacts.iter().map(|c| c.impulse).collect();
@@ -684,6 +754,7 @@ fn stick_first(
             break;
         }
     }
+    let ccp_secs = t_call.elapsed().as_secs_f64();
     let (bad, has_row, worst_slip) = check(b, contacts);
     // Skipped (previously certified) islands always take the exact path; excluded islands never.
     let bad: Vec<bool> = bad.iter().enumerate().map(|(r, x)| *x || skip_island.get(r).copied().unwrap_or(false) || excluded_root[r]).collect();
@@ -738,6 +809,11 @@ fn stick_first(
             exact_n.1 += st.ok as usize;
             exact_n.2 += st.seconds;
             exact_n.3 = exact_n.3.max(st.iterations);
+            if prof {
+                let nspec = irows.iter().filter(|(ci, _)| contacts[*ci].bias > 0.).count();
+                let vmax = island.iter().map(|&i| saved_b[i].0.norm()).fold(0f64, f64::max) * 1e3;
+                prof_isl.push((r, island.len(), irows.len(), nspec, vmax, st.seconds, 0, 0, 0.));
+            }
             // de Saxce fixed point (LEGOPHYS_STICK_DESAXCE=N): offset each row's normal
             // velocity by mu*|v_t| of the previous iterate; the fixed point is an exact
             // Coulomb solution including sliding (no Anitescu normal lift).
@@ -805,6 +881,9 @@ fn stick_first(
                 let mut best: Option<(f64, (Vec<(V, V)>, Vec<V>), char)> = None;
                 let mut conv_kes: Vec<(char, f64)> = vec![];
                 let mut it_max = 0;
+                if let Some(p) = prof_isl.last_mut() {
+                    p.6 = starts_env.len();
+                }
                 for start in starts_env.chars() {
                     let init = match start { 'b' => pgs_slip.clone(), 'c' => only_moving.clone(), _ => ccp_slip.clone() };
                     restore(b, contacts, &s0);
@@ -816,6 +895,10 @@ fn stick_first(
                         it += 1;
                         let st2 = crate::stick_exact::solve_island(b, contacts, &island, &irows, &off);
                         exact_n.2 += st2.seconds;
+                        if let Some(p) = prof_isl.last_mut() {
+                            p.7 += 1;
+                            p.8 += st2.seconds;
+                        }
                         if !st2.ok {
                             break;
                         }
@@ -941,6 +1024,36 @@ fn stick_first(
         eprintln!("STICKREJ slipping_loaded {} top {:?}", nslip, slips.iter().take(4).map(|s| (s.1, format!("{:.2e}", s.0), format!("{:.1e}", s.2), format!("{:.2}", s.3))).collect::<Vec<_>>());
         eprintln!("STICKEXACT islands {} solved {} total_ms {:.2} max_iter {}", exact_n.0, exact_n.1, exact_n.2 * 1e3, exact_n.3);
     }
+    if let Some(tb) = std::env::var("LEGOPHYS_DIAG_STICK_BODY").ok().and_then(|s| s.parse::<usize>().ok()) {
+        // Island of body tb (0-based): membership, certify outcome, and every row with its velocity/load state
+        // in the solution being judged (before rejected islands are restored to PGS).
+        if tb < nb && !fixed[tb] {
+            let r = root[tb];
+            let members: Vec<usize> = (0..nb).filter(|&i| !fixed[i] && root[i] == r).collect();
+            let lmax = contacts.iter().zip(&rows).map(|(c, (bs, _))| bs[0].dot(&c.impulse)).fold(0f64, f64::max);
+            let mut out = vec![];
+            let mut sig = 0u64;
+            for (ci, (c, (bs, _))) in contacts.iter().zip(&rows).enumerate() {
+                let [a, d] = c.pair;
+                let owner = if !fixed[a] { a } else { d };
+                if fixed[owner] || root[owner] != r {
+                    continue;
+                }
+                sig = sig.wrapping_mul(1000003).wrapping_add((a * 7919 + d) as u64);
+                let x = b[d].speed(c.arms[1]) - b[a].speed(c.arms[0]);
+                let v = V::new(bs[0].dot(&x), bs[1].dot(&x), bs[2].dot(&x));
+                let ln = bs[0].dot(&c.impulse);
+                let lt = (c.impulse - bs[0] * ln).norm();
+                if a == tb || d == tb || (ln > 1e-9 * lmax && ((v.y * v.y + v.z * v.z).sqrt() > TOL || v.x.abs() > TOL)) {
+                    out.push(format!("[{ci} {a}-{d} bias {:.2e} vn {:.2e} vt {:.2e} ln {:.2e} lt/mu_ln {:.3}]", c.bias, v.x, (v.y * v.y + v.z * v.z).sqrt(), ln, if ln > 0. { lt / (c.friction * ln) } else { 0. }));
+                }
+            }
+            eprintln!(
+                "STICKBODY {tb} island {} members {:?} rows_sig {:x} accepted {} exact_ran {} ds_ok {} worst_slip {:.2e} rows {}",
+                members.len(), &members[..members.len().min(12)], sig, !bad[r] as u8, exact_ran[r] as u8, ds_ok[r] as u8, worst_slip, out.join(" ")
+            );
+        }
+    }
     let (mut accepted, mut rejected) = (0usize, 0usize);
     if certify_on() && exact_ran.iter().any(|x| *x) {
         CERTIFIED.with(|m| {
@@ -977,6 +1090,22 @@ fn stick_first(
         }
         if fixed[owner] || bad[root[owner]] || keep_pgs {
             c.impulse = saved_c[ci];
+        }
+    }
+    if prof {
+        let collapsed = COLLAPSED_NOW.with(|cn| cn.borrow().iter().any(|x| *x));
+        let first: f64 = prof_isl.iter().map(|p| p.5).sum();
+        let ds: f64 = prof_isl.iter().map(|p| p.8).sum();
+        eprintln!(
+            "STAGE total_ms {:.3} ccp_ms {:.3} sweeps {} isl_acc {} isl_rej {} exact_isl {} first_ms {:.3} ds_isl {} ds_solves {} ds_ms {:.3} collapsed {}",
+            t_call.elapsed().as_secs_f64() * 1e3, ccp_secs * 1e3, sweeps, accepted, rejected, prof_isl.len(), first * 1e3,
+            prof_isl.iter().filter(|p| p.6 > 0).count(), prof_isl.iter().map(|p| p.7).sum::<usize>(), ds * 1e3, collapsed as u8
+        );
+        for p in &prof_isl {
+            eprintln!(
+                "STAGEISL bodies {} rows {} spec {} vmax_mms {:.3} first_ms {:.3} starts {} ds_solves {} ds_ms {:.3} acc {}",
+                p.1, p.2, p.3, p.4, p.5 * 1e3, p.6, p.7, p.8 * 1e3, !bad[p.0] as u8
+            );
         }
     }
     if diag {
