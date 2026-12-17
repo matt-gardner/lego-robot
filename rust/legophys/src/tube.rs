@@ -2384,6 +2384,38 @@ fn tilted_stud_entering_bore_reports_its_wall_depth() {
 }
 
 #[test]
+fn tilted_vs_bnb_hull_survey() {
+    use rapier3d::parry::shape::ConvexPolyhedron;
+    let tube = Tube { outer: Cylinder::new(0.8, 3.2), bore: 2.4 };
+    let mut seed = 99u64;
+    let mut rnd = || { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); ((seed >> 33) as f32) / (1u64 << 31) as f32 };
+    let hulls: Vec<ConvexPolyhedron> = (0..6).map(|k| {
+        let sc = [Vector3::new(4., 1.6, 4.), Vector3::new(0.8, 4., 0.8), Vector3::new(1.5, 1.5, 1.5)][k % 3];
+        let pts: Vec<Point3<f32>> = (0..14).map(|_| Point3::new(sc.x * (2. * rnd() - 1.), sc.y * (2. * rnd() - 1.), sc.z * (2. * rnd() - 1.))).collect();
+        ConvexPolyhedron::from_convex_hull(&pts).unwrap()
+    }).collect();
+    let (mut worst, mut n) = (0f32, 0);
+    for k in 0..3000 {
+        let h = &hulls[k % hulls.len()];
+        let axis = Vector3::new(rnd() - 0.5, rnd() - 0.5, rnd() - 0.5).normalize();
+        let rot = rapier3d::na::UnitQuaternion::from_scaled_axis(axis * std::f32::consts::PI * rnd());
+        let t = Vector3::new(6. * (rnd() - 0.5), 6. * (rnd() - 0.5), 6. * (rnd() - 0.5));
+        let pose = Isometry3::from_parts(rapier3d::na::Translation3::from(t), rot);
+        POLY.with(|p| *p.borrow_mut() = crate::flat_patch::polytope(h));
+        let (o, m) = (tube.tilted_bnb(&pose, h, 0.02), tube.tilted(&pose, h, 0.02));
+        POLY.with(|p| *p.borrow_mut() = None);
+        let Some(o) = o else { continue };
+        if o.dist < -0.3 { continue; }
+        n += 1;
+        let e = m.map_or(0.02, |c| c.dist) - o.dist;
+        if e > worst { worst = e; }
+    }
+    let res = 2. * 3.2 * (std::f32::consts::TAU / 12. / 1024.).sin();
+    eprintln!("hull survey: {n} touching poses, worst under-report {worst}");
+    assert!(n > 100 && worst <= res, "{n} poses: worst under-report {worst} mm (resolution {res})");
+}
+
+#[test]
 fn tilted_vs_bnb_box_survey() {
     use rapier3d::parry::shape::Cuboid;
     let tube = Tube { outer: Cylinder::new(0.8, 3.2), bore: 2.4 };
