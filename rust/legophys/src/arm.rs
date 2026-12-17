@@ -31,6 +31,7 @@ fn frame(n: Node) -> Pose {
     )
 }
 #[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone)]
 pub struct Arm {
     inertials: [Link; 6],
     links: [Pose; 6],
