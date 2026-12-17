@@ -28,6 +28,14 @@ pub fn enabled() -> bool {
 
 /// Curved-support row (A, s974): off with LEGOPHYS_NO_CURVED_SUPPORT=1
 /// (independent of S1's LEGOPHYS_NO_SPIN_PREDICT).
+/// (A) curved_support also for solid cylinder leaves (studs). Opt-in:
+/// LEGOPHYS_CURVED_SOLID=1 (any other value, including unset, is off).
+pub fn curved_solid_enabled() -> bool {
+    use std::sync::OnceLock;
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LEGOPHYS_CURVED_SOLID").is_some_and(|v| v == "1"))
+}
+
 pub fn curved_enabled() -> bool {
     use std::sync::OnceLock;
     static ON: OnceLock<bool> = OnceLock::new();

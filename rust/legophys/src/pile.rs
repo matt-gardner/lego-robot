@@ -2019,7 +2019,13 @@ fn advance_scene(
             // 10 um of it (merge_coincident's coincidence distance).
             if speculative && crate::spin_predict::curved_enabled() && !spin_witnesses.last().is_some_and(|&k| k == (a, b)) {
                 let (na, nb) = (geometry.annuli(a), geometry.annuli(b));
-                let curved = |s1: u32, s2: u32| na.get(&s1).is_some() || nb.get(&s2).is_some();
+                // (A, LEGOPHYS_CURVED_SOLID=1): solid cylinder leaves (studs)
+                // roll on curved edges too (s1334: stud-on-stud rocking misses
+                // the migrating deepest point by 1.6 um per tick).
+                let solid = crate::spin_predict::curved_solid_enabled();
+                let (sa, sb) = (shape_at(a), shape_at(b));
+                let cyl = |s: &SharedShape, i: u32| solid && crate::collision::leaf(s, i).is_some_and(|l| l.as_cylinder().is_some());
+                let curved = |s1: u32, s2: u32| na.get(&s1).is_some() || nb.get(&s2).is_some() || cyl(&sa, s1) || cyl(&sb, s2);
                 let touching = pair.manifolds.iter().any(|m| curved(m.subshape1, m.subshape2) && m.points.iter().any(|p| p.dist <= 0.005));
                 let w_rel = bodies[b].spin - if a == 0 { V::zeros() } else { bodies[a].spin };
                 if touching && w_rel.norm() > 0. {
