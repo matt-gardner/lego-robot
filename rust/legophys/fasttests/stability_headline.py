@@ -34,7 +34,13 @@ wc.step(n)
 cold = np.linalg.norm(np.asarray(wc.poses())[:, :3] - P0[:, :3], axis=1) * 1e3
 from frozen import add_static_boxes_to_oracle_scene
 fixed = add_static_boxes_to_oracle_scene(sc, stb)
-fr = oracles.rapier_run(sc, n, fixed=fixed, record_every=n, velocities=V0.tolist(), extra={"friction_model": "coulomb"})
+_PGS = int(os.environ.get("FASTTESTS_ORACLE_PGS", "32")); _ALE = float(os.environ.get("FASTTESTS_ORACLE_ALE", "0.01"))
+_extra = {"friction_model": "coulomb"}
+if _PGS:
+    _extra["pgs_iterations"] = _PGS
+    if _ALE:
+        _extra["allowed_linear_error"] = _ALE
+fr = oracles.rapier_run(sc, n, fixed=fixed, record_every=n, velocities=V0.tolist(), extra=_extra)
 R = np.array([b[:3] for b in fr[-1]["bodies"][:len(names)]])
 rap = np.linalg.norm(R - P0[:, :3], axis=1) * 1e3
 i = int(np.argmax(cold))
@@ -50,4 +56,5 @@ if label == "WARM_ONLY" and rap[iw] > 1.0:
 print(json.dumps({"pile": pile, "seconds": S, "warm_max_net_mm": float(warm[iw]), "warm_worst": names[iw],
                   "rapier_net_on_warm_worst_mm": float(rap[iw]), "cold_net_on_warm_worst_mm": float(cold[iw]),
                   "cold_max_net_mm": float(cold[i]), "cold_worst": names[i], "rapier_net_on_cold_worst_mm": float(rap[i]),
-                  "rapier_max_net_mm": float(rap.max()), "label": label}))
+                  "rapier_max_net_mm": float(rap.max()), "label": label,
+                  "oracle_pgs_iterations": _extra.get("pgs_iterations"), "oracle_allowed_linear_error": _extra.get("allowed_linear_error")}))

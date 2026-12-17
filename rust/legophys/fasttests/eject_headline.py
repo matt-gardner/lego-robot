@@ -25,7 +25,13 @@ lp = 0.0
 for _ in range(n):
     w.step(1)
     lp = max(lp, float(np.linalg.norm(np.asarray(w.velocities())[k, :2])))
-fr = oracles.rapier_run(sc, n, fixed=(), record_every=1, velocities=vel, extra={"friction_model": "coulomb"})
+PGS = int(os.environ.get("FASTTESTS_ORACLE_PGS", "32")); ALE = float(os.environ.get("FASTTESTS_ORACLE_ALE", "0.01"))
+extra = {"friction_model": "coulomb"}
+if PGS:
+    extra["pgs_iterations"] = PGS
+    if ALE:
+        extra["allowed_linear_error"] = ALE
+fr = oracles.rapier_run(sc, n, fixed=(), record_every=1, velocities=vel, extra=extra)
 X = np.array([fr_["bodies"][k][:3] for fr_ in fr], float)
 ok = np.all(np.isfinite(X), axis=1)
 X = X[ok]
@@ -33,4 +39,5 @@ rp = float((np.linalg.norm(np.diff(X[:, :2], axis=0), axis=1) / DT).max()) if le
 label = ("WARM_ONLY" if lp <= 1.0 else ("ENGINE" if lp > 2 * rp else "PHYSICAL"))
 print(json.dumps({"pile": pile, "part": g["part_hspeed"], "gate_hspeed": g["hspeed"], "t_onset": g["t_hspeed"],
                   "frame": f, "frame_t": float(T[f]), "legophys_peak_hspeed": lp, "rapier_coulomb_peak_hspeed": rp,
+                  "oracle_pgs_iterations": extra.get("pgs_iterations"), "oracle_allowed_linear_error": extra.get("allowed_linear_error"),
                   "label": label}))

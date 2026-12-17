@@ -169,7 +169,10 @@ class Scene:
 
     def build(self):
         import legophys
-        static_env = os.environ.get("FASTTESTS_STATIC_ENV") == "1"
+        _se = os.environ.get("FASTTESTS_STATIC_ENV")
+        if _se not in (None, "", "0", "1"):
+            raise RuntimeError(f"FASTTESTS_STATIC_ENV must be 0, 1 or unset (got {_se!r})")
+        static_env = _se == "1"
         items = list(self.items)
         statics = []
         if static_env:
