@@ -116,8 +116,23 @@ pub(crate) fn solve_island(
     settings.tol_gap_abs = 1e-14;
     settings.tol_gap_rel = 1e-10;
     settings.tol_feas = 1e-10;
+    // Speed study knobs (perf): defaults reproduce B's settings exactly.
+    let envf = |k: &str| std::env::var(k).ok().and_then(|s| s.parse::<f64>().ok());
+    if let Some(x) = envf("LEGOPHYS_STICK_GAPABS") { settings.tol_gap_abs = x; }
+    if let Some(x) = envf("LEGOPHYS_STICK_GAPREL") { settings.tol_gap_rel = x; }
+    if let Some(x) = envf("LEGOPHYS_STICK_FEAS") { settings.tol_feas = x; }
+    if let Ok(s) = std::env::var("LEGOPHYS_STICK_SOLVER") { settings.direct_solve_method = s; }
+    if std::env::var_os("LEGOPHYS_STICK_NOEQ").is_some() { settings.equilibrate_enable = false; }
+    if std::env::var_os("LEGOPHYS_STICK_NOREFINE").is_some() { settings.iterative_refinement_enable = false; }
+    let t_build = t0.elapsed().as_secs_f64();
     let mut solver = DefaultSolver::new(&p, &q, &a, &bvec, &cones, settings);
+    let t_setup = t0.elapsed().as_secs_f64();
     solver.solve();
+    if std::env::var_os("LEGOPHYS_STICK_PROF").is_some() {
+        eprintln!("STICKPROF n {} m {} nnzA {} build_ms {:.3} setup_ms {:.3} solve_ms {:.3} it {} status {:?}",
+            n, r0, a.nnz(), t_build * 1e3, (t_setup - t_build) * 1e3, (t0.elapsed().as_secs_f64() - t_setup) * 1e3,
+            solver.solution.iterations, solver.solution.status);
+    }
     let sol = &solver.solution;
     let ok = matches!(sol.status, SolverStatus::Solved | SolverStatus::AlmostSolved);
     if ok {
@@ -148,4 +163,207 @@ pub(crate) fn solve_island(
         }
     }
     ExactStats { ok, iterations: sol.iterations, seconds: t0.elapsed().as_secs_f64() }
+}
+
+/// Fast path (perf, opt-in LEGOPHYS_STICK_ACTIVE=1): active-set equality solve of the same CCP.
+///
+/// If every loaded row sticks, the CCP optimum satisfies J_S v + h_S = 0 on the loaded (active) set S, all
+/// three components for touching rows and the normal for speculative rows, and v is the M-projection of v0
+/// onto that affine set: unique, the same v the interior point returns. The impulses solve M (v - v0) = J_S' lam;
+/// with redundant rows they are not unique, and the eps-regularised quasi-definite KKT
+///   [M  J_S'; J_S  -eps I] [v; -lam] = [M v0; -h_S]
+/// picks the minimum-norm split. Active set: rows whose current (iterative CCP) normal impulse is loaded; rows
+/// with lam_n < 0 are dropped and rows not in S that would penetrate are added (<= 6 rounds). Returns false
+/// (nothing written) unless every active touching row is inside its friction cone and every active row has
+/// lam_n >= 0; the caller then runs the interior point. B's acceptance check runs unchanged afterwards.
+pub(crate) fn solve_island_active(
+    b: &mut [Body],
+    contacts: &mut [Contact],
+    island: &[usize],
+    rows: &[(usize, [V; 3])],
+    tol: f64,
+) -> ExactStats {
+    use clarabel::qdldl::{QDLDLFactorisation, QDLDLSettingsBuilder};
+    let t0 = std::time::Instant::now();
+    let fail = |t0: std::time::Instant| ExactStats { ok: false, iterations: 0, seconds: t0.elapsed().as_secs_f64() };
+    let mut col = vec![usize::MAX; b.len()];
+    for (k, &i) in island.iter().enumerate() {
+        col[i] = k;
+    }
+    let n = 6 * island.len();
+    let eps = std::env::var("LEGOPHYS_STICK_ACTIVE_EPS").ok().and_then(|s| s.parse().ok()).unwrap_or(1e-9f64);
+    // v0 as in solve_island
+    let mut v0: Vec<(V, V)> = island.iter().map(|&i| (b[i].velocity, b[i].spin)).collect();
+    for &(ci, _) in rows {
+        let c = &contacts[ci];
+        for (body, arm, imp) in [(c.pair[0], c.arms[0], c.impulse), (c.pair[1], c.arms[1], -c.impulse)] {
+            if col[body] != usize::MAX {
+                let k = col[body];
+                v0[k].0 += imp * b[body].inverse_mass;
+                v0[k].1 += b[body].inverse_inertia * arm.cross(&imp);
+            }
+        }
+    }
+    let inertia: Vec<M> = island.iter().map(|&i| b[i].inverse_inertia.try_inverse().unwrap_or(M::zeros())).collect();
+    let mass: Vec<f64> = island.iter().map(|&i| 1. / b[i].inverse_mass).collect();
+    // Row data: for each row and direction, the (column, value) entries of J and the constant h.
+    let row_dirs = |ci: usize, bs: &[V; 3]| -> (Vec<(Vec<(usize, f64)>, f64)>, bool) {
+        let c = &contacts[ci];
+        let spec = c.bias > 0.;
+        let dirs: &[V] = if spec { &bs[..1] } else { &bs[..] };
+        let mut out = Vec::with_capacity(dirs.len());
+        for (j, dir) in dirs.iter().enumerate() {
+            let mut known = 0.;
+            let mut ent = Vec::with_capacity(12);
+            for (body, arm, sgn) in [(c.pair[0], c.arms[0], -1.), (c.pair[1], c.arms[1], 1.)] {
+                if col[body] == usize::MAX {
+                    known += sgn * dir.dot(&b[body].speed(arm));
+                } else {
+                    let k = col[body];
+                    let ang = arm.cross(dir);
+                    for e in 0..3 {
+                        ent.push((6 * k + e, sgn * dir[e]));
+                        ent.push((6 * k + 3 + e, sgn * ang[e]));
+                    }
+                }
+            }
+            out.push((ent, known + if j == 0 { c.bias.max(0.) } else { 0. }));
+        }
+        (out, spec)
+    };
+    let data: Vec<(Vec<(Vec<(usize, f64)>, f64)>, bool)> = rows.iter().map(|&(ci, bs)| row_dirs(ci, &bs)).collect();
+    let lmax = rows.iter().map(|&(ci, bs)| bs[0].dot(&contacts[ci].impulse)).fold(0f64, f64::max);
+    let mut active: Vec<bool> = rows.iter().map(|&(ci, bs)| bs[0].dot(&contacts[ci].impulse) > 1e-9 * lmax).collect();
+    let mut rounds = 0u32;
+    loop {
+        rounds += 1;
+        // Assemble the upper triangle of K = [M J'; J -eps I] (columns: v block, then active row directions).
+        let mut start = vec![usize::MAX; rows.len()];
+        let mut m = 0usize;
+        for (ri, (dirs, _)) in data.iter().enumerate() {
+            if active[ri] {
+                start[ri] = n + m;
+                m += dirs.len();
+            }
+        }
+        let dim = n + m;
+        let (mut ti, mut tj, mut tv) = (Vec::new(), Vec::new(), Vec::new());
+        for k in 0..island.len() {
+            for r in 0..3 {
+                ti.push(6 * k + r);
+                tj.push(6 * k + r);
+                tv.push(mass[k]);
+                for s in r..3 {
+                    ti.push(6 * k + 3 + r);
+                    tj.push(6 * k + 3 + s);
+                    tv.push(inertia[k][(r, s)]);
+                }
+            }
+        }
+        let mut rhs = vec![0f64; dim];
+        for k in 0..island.len() {
+            for r in 0..3 {
+                rhs[6 * k + r] = mass[k] * v0[k].0[r];
+            }
+            let w = inertia[k] * v0[k].1;
+            for r in 0..3 {
+                rhs[6 * k + 3 + r] = w[r];
+            }
+        }
+        for (ri, (dirs, _)) in data.iter().enumerate() {
+            if !active[ri] {
+                continue;
+            }
+            for (j, (ent, h)) in dirs.iter().enumerate() {
+                let rr = start[ri] + j;
+                for &(cidx, val) in ent {
+                    ti.push(cidx);
+                    tj.push(rr);
+                    tv.push(val);
+                }
+                ti.push(rr);
+                tj.push(rr);
+                tv.push(-eps);
+                rhs[rr] = -h;
+            }
+        }
+        let kkt = CscMatrix::new_from_triplets(dim, dim, ti, tj, tv);
+        let mut signs = vec![1i8; dim];
+        for s in signs.iter_mut().skip(n) {
+            *s = -1;
+        }
+        let opts = QDLDLSettingsBuilder::default().Dsigns(signs).build().unwrap();
+        let mut f = match QDLDLFactorisation::new(&kkt, Some(opts)) {
+            Ok(f) => f,
+            Err(_) => return fail(t0),
+        };
+        f.solve(&mut rhs);
+        if rhs.iter().any(|x| !x.is_finite()) {
+            return fail(t0);
+        }
+        // lam = -(multiplier part); velocities = v part.
+        let vel = |k: usize| (V::new(rhs[6 * k], rhs[6 * k + 1], rhs[6 * k + 2]), V::new(rhs[6 * k + 3], rhs[6 * k + 4], rhs[6 * k + 5]));
+        let speed_at = |body: usize, arm: V| -> V {
+            if col[body] == usize::MAX { b[body].speed(arm) } else { let (v, w) = vel(col[body]); v + w.cross(&arm) }
+        };
+        let mut changed = false;
+        let mut cone_bad = false;
+        let (mut n_neg, mut n_pen, mut n_cone) = (0usize, 0usize, 0usize);
+        for (ri, &(ci, bs)) in rows.iter().enumerate() {
+            let c = &contacts[ci];
+            if active[ri] {
+                let ln = -rhs[start[ri]];
+                if ln < 0. {
+                    active[ri] = false;
+                    changed = true;
+                    n_neg += 1;
+                    continue;
+                }
+                if !data[ri].1 {
+                    let lt = (rhs[start[ri] + 1].powi(2) + rhs[start[ri] + 2].powi(2)).sqrt();
+                    if lt > c.friction * ln {
+                        cone_bad = true;
+                        n_cone += 1;
+                    }
+                }
+            } else {
+                let x = speed_at(c.pair[1], c.arms[1]) - speed_at(c.pair[0], c.arms[0]);
+                if bs[0].dot(&x) + c.bias.max(0.) < -tol {
+                    active[ri] = true;
+                    changed = true;
+                    n_pen += 1;
+                }
+            }
+        }
+        if std::env::var_os("LEGOPHYS_STICK_ACTIVE_DIAG").is_some() {
+            eprintln!("ACTIVECOUNTS {rounds} neg {n_neg} pen {n_pen} cone {n_cone}");
+        }
+        if std::env::var_os("LEGOPHYS_STICK_ACTIVE_DIAG").is_some() {
+            let na = active.iter().filter(|x| **x).count();
+            eprintln!("ACTIVEROUND {rounds} rows {} active_after {na} changed {changed} cone_bad {cone_bad} reg {}", rows.len(), f.regularize_count());
+        }
+        if changed && rounds < 6 {
+            continue;
+        }
+        if changed || cone_bad {
+            return ExactStats { ok: false, iterations: rounds, seconds: t0.elapsed().as_secs_f64() };
+        }
+        // Accept: write velocities and impulses (inactive rows carry none).
+        for (k, &i) in island.iter().enumerate() {
+            let (v, w) = vel(k);
+            b[i].velocity = v;
+            b[i].spin = w;
+        }
+        for (ri, &(ci, bs)) in rows.iter().enumerate() {
+            let c = &mut contacts[ci];
+            c.impulse = if !active[ri] {
+                V::zeros()
+            } else if data[ri].1 {
+                bs[0] * -rhs[start[ri]]
+            } else {
+                bs[0] * -rhs[start[ri]] + bs[1] * -rhs[start[ri] + 1] + bs[2] * -rhs[start[ri] + 2]
+            };
+        }
+        return ExactStats { ok: true, iterations: rounds, seconds: t0.elapsed().as_secs_f64() };
+    }
 }

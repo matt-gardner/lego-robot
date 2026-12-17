@@ -579,7 +579,22 @@ fn stick_first(
                 })
                 .map(|(ci, _)| (ci, rows[ci].0))
                 .collect();
-            let st = crate::stick_exact::solve_island(b, contacts, &island, &irows, &[]);
+            let st = {
+                // perf fast path (LEGOPHYS_STICK_ACTIVE=1): active-set equality solve, interior point on failure.
+                let fast = if std::env::var_os("LEGOPHYS_STICK_ACTIVE").is_some() {
+                    let s = crate::stick_exact::solve_island_active(b, contacts, &island, &irows, TOL);
+                    if diag {
+                        eprintln!("STICKACTIVE ok {} rounds {} ms {:.3}", s.ok, s.iterations, s.seconds * 1e3);
+                    }
+                    s.ok.then_some(s)
+                } else {
+                    None
+                };
+                match fast {
+                    Some(s) => s,
+                    None => crate::stick_exact::solve_island(b, contacts, &island, &irows, &[]),
+                }
+            };
             exact_n.0 += 1;
             exact_n.1 += st.ok as usize;
             exact_n.2 += st.seconds;
