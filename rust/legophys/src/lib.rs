@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod annular_checks;
+mod stick_exact;
 pub mod arm;
 mod cold_static;
 mod depen;
@@ -249,6 +250,10 @@ fn stick_first_on() -> bool {
     *S.get_or_init(|| std::env::var("LEGOPHYS_STICK_FIRST").is_ok_and(|v| !matches!(v.as_str(), "" | "0" | "false" | "off" | "no")))
 }
 
+fn exact_on() -> bool {
+    std::env::var("LEGOPHYS_STICK_EXACT").is_ok_and(|v| !matches!(v.as_str(), "" | "0" | "false" | "off" | "no"))
+}
+
 /// Stick-first (maximal dissipation when a static solution exists).
 ///
 /// Coulomb PGS can converge to a valid *sliding* fixed point although a
@@ -268,7 +273,15 @@ fn stick_first_on() -> bool {
 /// tol = 1e-4 mm/s (0.1 um/s): a 5 s hold accrues <= 0.5 um, 100x below the
 /// 50 um creep limits and 50x below the 5 um skin, and 5e4x below the
 /// per-substep gravity increment (9810 mm/s^2 * 0.5 ms = 4.9 mm/s).
-fn stick_first(b: &mut [Body], contacts: &mut [Contact], factors: &[(M, f64, (V, V, [f64; 3]), V)], limit: usize) {
+fn stick_first(
+    b: &mut [Body],
+    contacts: &mut [Contact],
+    factors: &[(M, f64, (V, V, [f64; 3]), V)],
+    limit: usize,
+    extra: &mut impl FnMut(&mut [Body], &[Contact]) -> f64,
+) {
+    // LEGOPHYS_STICK_NO_EXTRA: CCP sweeps skip the extra rows (rolling), as in the first prototype.
+    let with_extra = std::env::var_os("LEGOPHYS_STICK_NO_EXTRA").is_none();
     const TOL: f64 = 1e-4;
     let diag = std::env::var_os("LEGOPHYS_DIAG_STICK_FIRST").is_some();
     let nb = b.len();
@@ -335,6 +348,11 @@ fn stick_first(b: &mut [Body], contacts: &mut [Contact], factors: &[(M, f64, (V,
     let root: Vec<usize> = (0..nb).map(|i| find(&mut parent, i)).collect();
     // Per island: is the current CCP iterate also a Coulomb solution?
     let check = |b: &[Body], contacts: &[Contact]| -> (Vec<bool>, Vec<bool>, f64) {
+        // "Loaded" = normal impulse above 1e-9 of the largest in this solve: interior-point duals
+        // are strictly positive on separating rows, and a 1e-9 relative impulse carries
+        // negligible power (it cannot hold or move anything at the 1e-4 mm/s tolerance).
+        let lmax = contacts.iter().zip(&rows).map(|(c, (bs, _))| bs[0].dot(&c.impulse)).fold(0f64, f64::max);
+        let lmin = 1e-9 * lmax;
         let mut bad = vec![false; nb];
         let mut has_row = vec![false; nb];
         let mut worst_slip = 0f64;
@@ -349,6 +367,7 @@ fn stick_first(b: &mut [Body], contacts: &mut [Contact], factors: &[(M, f64, (V,
             let x = b[d].speed(c.arms[1]) - b[a].speed(c.arms[0]);
             let v = V::new(bs[0].dot(&x), bs[1].dot(&x), bs[2].dot(&x));
             let ln = bs[0].dot(&c.impulse);
+            let ln = if ln > lmin { ln } else { 0. };
             let penetrates = v.x + c.bias.max(0.) < -TOL;
             // loaded touching row: stick (tangent) and complementarity (normal)
             let slides = ln > 0. && c.bias <= 0. && ((v.y * v.y + v.z * v.z).sqrt() > TOL || v.x > TOL);
@@ -365,6 +384,10 @@ fn stick_first(b: &mut [Body], contacts: &mut [Contact], factors: &[(M, f64, (V,
     };
     for _ in 0..limit {
         sweeps += 1;
+        if with_extra {
+            // rolling rows re-read the CCP loads, as in a PGS sweep
+            extra(b, contacts);
+        }
         let mut worst = 0f64;
         for (c, (bs, step)) in contacts.iter_mut().zip(&rows) {
             if *step == 0. {
@@ -449,6 +472,37 @@ fn stick_first(b: &mut [Body], contacts: &mut [Contact], factors: &[(M, f64, (V,
         }
     }
     let (bad, has_row, worst_slip) = check(b, contacts);
+    // Exact path: islands the iterative CCP could not certify get the interior-point CCP.
+    let mut exact_n = (0usize, 0usize, 0f64, 0u32);
+    let (bad, has_row, worst_slip) = if exact_on() && bad.iter().any(|x| *x) {
+        for r in 0..nb {
+            if fixed[r] || root[r] != r || !bad[r] || !has_row[r] {
+                continue;
+            }
+            let island: Vec<usize> = (0..nb).filter(|&i| !fixed[i] && root[i] == r).collect();
+            let irows: Vec<(usize, [V; 3])> = contacts
+                .iter()
+                .enumerate()
+                .filter(|(ci, c)| {
+                    let [a, d] = c.pair;
+                    let owner = if !fixed[a] { a } else { d };
+                    !fixed[owner] && root[owner] == r && rows[*ci].1 != 0.
+                })
+                .map(|(ci, _)| (ci, rows[ci].0))
+                .collect();
+            let st = crate::stick_exact::solve_island(b, contacts, &island, &irows);
+            exact_n.0 += 1;
+            exact_n.1 += st.ok as usize;
+            exact_n.2 += st.seconds;
+            exact_n.3 = exact_n.3.max(st.iterations);
+        }
+        check(b, contacts)
+    } else {
+        (bad, has_row, worst_slip)
+    };
+    if diag && exact_n.0 > 0 {
+        eprintln!("STICKEXACT islands {} solved {} total_ms {:.2} max_iter {}", exact_n.0, exact_n.1, exact_n.2 * 1e3, exact_n.3);
+    }
     let (mut accepted, mut rejected) = (0usize, 0usize);
     for i in 0..nb {
         if !fixed[i] && root[i] == i && has_row[i] {
@@ -469,6 +523,15 @@ fn stick_first(b: &mut [Body], contacts: &mut [Contact], factors: &[(M, f64, (V,
         }
     }
     if diag {
+        let mut size = vec![0usize; nb];
+        for i in 0..nb {
+            if !fixed[i] {
+                size[root[i]] += 1;
+            }
+        }
+        let mut sizes: Vec<(usize, bool)> = (0..nb).filter(|&i| !fixed[i] && root[i] == i && has_row[i]).map(|i| (size[i], bad[i])).collect();
+        sizes.sort();
+        eprintln!("STICKISL {:?}", sizes.iter().map(|(s, b)| if *b { -(*s as i64) } else { *s as i64 }).collect::<Vec<_>>());
         eprintln!("STICKFIRST rows {} sweeps {} islands accepted {} rejected {} worst_slip {:.3e}", contacts.len(), sweeps, accepted, rejected, worst_slip);
     }
 }
@@ -671,7 +734,7 @@ fn solve_with(
     // Pile solves only (warm-started); the arm-local solve couples joint rows
     // through `extra`, which the CCP pass does not see.
     if stick_first_on() && warm_start && !contacts.is_empty() {
-        stick_first(b, contacts, &factors, limit);
+        stick_first(b, contacts, &factors, limit, &mut extra);
     }
     let returned_update_norm=residual.sqrt();
     if let Some((db, v0, w0, v1, w1, warm)) = ke_diag.take() {
