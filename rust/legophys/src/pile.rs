@@ -1887,6 +1887,31 @@ fn table_fixed_prediction() -> bool {
     *F.get_or_init(|| std::env::var_os("LEGOPHYS_TABLE_FIXED_PREDICTION").is_some_and(|v| v != "0"))
 }
 
+/// Split impulse step 1 (B, diag): touching rows enter the F4 position solve
+/// as resist-only rows. LEGOPHYS_SPLIT_TOUCH=1.
+fn split_touch() -> bool {
+    static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *F.get_or_init(|| std::env::var_os("LEGOPHYS_SPLIT_TOUCH").is_some_and(|v| v == "1"))
+}
+
+/// DIAG: velocity-level Baumgarte factor for rows deeper than the slop
+/// (LEGOPHYS_VEL_BAUMGARTE=beta, e.g. 0.2).
+fn vel_baumgarte() -> Option<f64> {
+    static F: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+    *F.get_or_init(|| std::env::var("LEGOPHYS_VEL_BAUMGARTE").ok().and_then(|s| s.parse().ok()).filter(|b: &f64| *b > 0.))
+}
+
+/// DIAG: delta-depth mode for VEL_BAUMGARTE; value = per-tick decay of the
+/// allowed rest depth (LEGOPHYS_VEL_DELTA=0.02).
+fn vel_delta() -> Option<f64> {
+    static F: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+    *F.get_or_init(|| std::env::var("LEGOPHYS_VEL_DELTA").ok().and_then(|s| s.parse().ok()).filter(|b: &f64| *b >= 0.))
+}
+
+thread_local! {
+    static REST_DEPTH: std::cell::RefCell<std::collections::HashMap<[usize; 2], f64>> = Default::default();
+}
+
 fn substep_count() -> usize {
     static K: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *K.get_or_init(|| {
@@ -2428,6 +2453,14 @@ fn advance_scene(
                         // beta/slop/clamp, so face contacts project as a
                         // translation and only genuine tilts rotate.
                         projections.push((a, b, n * ((-p.dist as f64 - 0.005).clamp(0., 0.5) * 0.3), point, false, f64::from(geometry.pair_friction(a, m.subshape1, b))));
+                    } else if speculative && split_touch() && p.dist <= 0.005 {
+                        // Split impulse (B): touching witnesses join the
+                        // position solve as resist-only target-0 rows, so
+                        // lifting one contact cannot drive the body into its
+                        // other touching contacts (s1433: F4 pushed body 91's
+                        // own touching rows 1.08 mm deeper in total vs 0.58
+                        // mm lifted -> recurring deep rows, energy pump).
+                        projections.push((a, b, n * 1e-12, point, false, f64::from(geometry.pair_friction(a, m.subshape1, b))));
                     }
                     contacts.push(Contact {
                         pair: [a, b],
@@ -2822,6 +2855,24 @@ fn advance_scene(
             24
         };
         let substeps = if speculative { substep_count() } else { 1 };
+        // Split-impulse prototype (B): per pair, the depth allowed without a
+        // push = max(slop, last tick's deepest build depth * (1 - decay)).
+        // Only depth NEW since last tick is pushed out at velocity level, so a
+        // resting overlap gets no energy each tick; genuine overlap relaxes
+        // slowly via the decay. Keyed by body pair; not snapshot-persisted.
+        let delta_allow: Option<std::collections::HashMap<[usize; 2], f64>> = vel_delta().map(|decay| {
+            let mut cur: std::collections::HashMap<[usize; 2], f64> = Default::default();
+            for (c, g0) in contacts.iter().zip(&gaps) {
+                let e = cur.entry(c.pair).or_insert(0.);
+                *e = e.max(-g0);
+            }
+            REST_DEPTH.with(|r| {
+                let mut r = r.borrow_mut();
+                let allow = cur.keys().map(|k| (*k, r.get(k).map_or(0.005, |&d: &f64| (d * (1. - decay)).max(0.005)))).collect();
+                *r = cur;
+                allow
+            })
+        });
         if substeps > 1 {
             // Rapier-style substepping (num_solver_iterations = k): the
             // manifolds of this step are reused, each row's gap is advanced
@@ -2903,6 +2954,11 @@ fn advance_scene(
                     let gap = g0 + c.normal.dot(&moved);
                     c.bias = if gap > 0.005 {
                         gap / h
+                    } else if let Some(beta) = vel_baumgarte().filter(|_| gap < -0.005) {
+                        // Split-impulse prototype: velocity-level push-out of
+                        // overlap beyond the slop (F4 off via DIAG_NO_PROJ).
+                        let allow = delta_allow.as_ref().and_then(|m| m.get(&c.pair)).copied().unwrap_or(0.005);
+                        (beta * (gap + allow) / h).min(0.)
                     } else {
                         0.
                     };
