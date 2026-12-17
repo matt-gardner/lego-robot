@@ -331,6 +331,8 @@ thread_local! {
     /// perf LEGOPHYS_STICK_SKIP_CERTIFIED: islands (sorted dynamic body set) the exact path certified on its last
     /// run, with their row signature (hash of sorted (pair, speculative)).
     static CERTIFIED: std::cell::RefCell<std::collections::HashMap<Vec<usize>, u64>> = std::cell::RefCell::new(std::collections::HashMap::new());
+    /// perf LEGOPHYS_STICK_COLLAPSE: bodies whose island stick_first rejected (reverted) in its last call.
+    pub(crate) static STICK_REJECTED: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 /// perf study LEGOPHYS_STICK_EXACT_PER_TICK=last|first: run the exact (interior-point) path on one substep per
 /// tick only; on the other substeps the island keeps the iterative/PGS result exactly as a rejected island does.
@@ -935,6 +937,9 @@ fn stick_first(
             b[i].velocity = saved_b[i].0;
             b[i].spin = saved_b[i].1;
         }
+    }
+    if collapse_on() {
+        STICK_REJECTED.with(|r| *r.borrow_mut() = (0..nb).map(|i| !fixed[i] && bad[root[i]]).collect());
     }
     let keep_pgs = std::env::var_os("LEGOPHYS_STICK_KEEP_PGS_IMPULSE").is_some();
     for (ci, c) in contacts.iter_mut().enumerate() {

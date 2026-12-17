@@ -3701,38 +3701,88 @@ fn advance_scene(
                 // perf LEGOPHYS_STICK_COLLAPSE: islands certified stick by the exact path on the previous tick with an
                 // unchanged row set advance once per tick: full-tick gravity and full-tick warm impulse now, one solve
                 // at s = 0, integrated over dt, then frozen (fixed, zero velocity) for s > 0 and restored after.
-                if s == 0 && crate::collapse_on() {
-                    coll = crate::collapse_bodies(bodies, &contacts);
-                    if coll.iter().any(|x| *x) {
-                        for b in 1..n {
-                            if coll[b] {
-                                bodies[b].velocity += gravity * (dt - h);
+                // Undo-and-resubstep (default; LEGOPHYS_STICK_COLLAPSE_KEEP_REJECTED=1 keeps the full-tick PGS result):
+                // if stick_first rejects a collapsed island at s = 0, the whole s = 0 solve is restored from a snapshot
+                // and redone with that island back on substeps (rare; costs one extra s = 0 solve).
+                let collapse_now = s == 0 && crate::collapse_on();
+                let snap: Option<(Vec<(V, V)>, Vec<(V, f64, Option<V>)>)> = collapse_now.then(|| {
+                    (bodies.iter().map(|x| (x.velocity, x.spin)).collect(), contacts.iter().map(|c| (c.impulse, c.bias, c.warm)).collect())
+                });
+                let mut dropped = vec![false; n];
+                let mut attempts = 0;
+                loop {
+                    attempts += 1;
+                    if collapse_now {
+                        coll = crate::collapse_bodies(bodies, &contacts);
+                        for b in 0..n {
+                            if dropped[b] {
+                                coll[b] = false;
                             }
                         }
-                        for c in contacts.iter_mut() {
-                            if coll[c.pair[0]] || coll[c.pair[1]] {
-                                c.impulse *= k as f64;
-                                // speculative allowance over the whole tick: gap / dt instead of gap / h
-                                c.bias *= h / dt;
+                        if coll.iter().any(|x| *x) {
+                            for b in 1..n {
+                                if coll[b] {
+                                    bodies[b].velocity += gravity * (dt - h);
+                                }
                             }
+                            for c in contacts.iter_mut() {
+                                if coll[c.pair[0]] || coll[c.pair[1]] {
+                                    c.impulse *= k as f64;
+                                    // speculative allowance over the whole tick: gap / dt instead of gap / h
+                                    c.bias *= h / dt;
+                                }
+                            }
+                            if std::env::var_os("LEGOPHYS_DIAG_STICK_FIRST").is_some() {
+                                eprintln!("STICKCOLLAPSE bodies {} attempt {attempts}", coll.iter().filter(|x| **x).count());
+                            }
+                        } else {
+                            coll.clear();
                         }
-                        if std::env::var_os("LEGOPHYS_DIAG_STICK_FIRST").is_some() {
-                            eprintln!("STICKCOLLAPSE bodies {}", coll.iter().filter(|x| **x).count());
-                        }
-                    } else {
-                        coll.clear();
                     }
+                    crate::STICK_REJECTED.with(|r| r.borrow_mut().clear());
+                    rolling = rolling_base.clone();
+                    if rolling.is_empty() {
+                        solve(bodies, &mut contacts, per, 1e-6);
+                    } else {
+                        crate::rolling::begin(&contacts, bodies);
+                        solve_with(bodies, &mut contacts, per, 1e-6, true, |b, c| crate::rolling::sweep(&mut rolling, b, c));
+                        crate::rolling::end();
+                    }
+                    if collapse_now && !coll.is_empty() && std::env::var_os("LEGOPHYS_STICK_COLLAPSE_KEEP_REJECTED").is_none() && attempts < 4 {
+                        let rej = crate::STICK_REJECTED.with(|r| r.borrow().clone());
+                        let hit: Vec<usize> = (1..n).filter(|&b| coll[b] && rej.get(b).copied().unwrap_or(false)).collect();
+                        if !hit.is_empty() {
+                            // drop every collapsed body of the rejected islands (an island = connected collapsed bodies)
+                            let (root, _) = crate::island_keys(bodies, &contacts);
+                            let roots: Vec<usize> = hit.iter().map(|&b| root[b]).collect();
+                            for b in 1..n {
+                                if coll[b] && roots.contains(&root[b]) {
+                                    dropped[b] = true;
+                                }
+                            }
+                            let (bv, cs) = snap.as_ref().unwrap();
+                            for (x, (v, w)) in bodies.iter_mut().zip(bv) {
+                                x.velocity = *v;
+                                x.spin = *w;
+                            }
+                            for (c, (i, bias, warm)) in contacts.iter_mut().zip(cs) {
+                                c.impulse = *i;
+                                c.bias = *bias;
+                                c.warm = *warm;
+                            }
+                            if std::env::var_os("LEGOPHYS_DIAG_STICK_FIRST").is_some() {
+                                eprintln!("STICKCOLLAPSE_UNDO bodies {}", dropped.iter().filter(|x| **x).count());
+                            }
+                            continue;
+                        }
+                    }
+                    break;
                 }
                 let coll_row = |c: &Contact| -> bool { !coll.is_empty() && (coll[c.pair[0]] || coll[c.pair[1]]) };
-                if rolling.is_empty() {
-                    solve(bodies, &mut contacts, per, 1e-6);
-                } else {
-                    crate::rolling::begin(&contacts, bodies);
-                    solve_with(bodies, &mut contacts, per, 1e-6, true, |b, c| crate::rolling::sweep(&mut rolling, b, c));
+                if !rolling.is_empty() {
                     if let Some(db) = crate::env_flag_usize("LEGOPHYS_DIAG_ROLL_BODY") {
                         crate::rolling::debug_rows(&rolling, db);
                     }
-                    crate::rolling::end();
                     if crate::impulse_ledger::active() {
                         // Every substep solves a clone of rolling_base: same rows, same order.
                         let couples = crate::rolling::ledger_couples(&rolling);
