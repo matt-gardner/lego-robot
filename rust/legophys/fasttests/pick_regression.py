@@ -53,7 +53,7 @@ def run(case, arm_dt):
     man = json.loads(texts[T]); cb = np.asarray(man["inertial"]["center_of_mass_m"])
     locs = pile_pick.shape_points(texts[T])
     R_pre = pile_pick.quat_rot(np.asarray(w.poses()[T][3:]))
-    acc = WorkEnergy(w)
+    acc = WorkEnergy(w, substeps=False)   # untagged consumer, pinned: see physics-a note in WorkEnergy.__init__
     rel0 = Rrel0 = None; climb = 0.0; rot = 0.0
     for i, q in enumerate(cmd):
         pile_pick.control(w, q)
@@ -83,8 +83,10 @@ def run(case, arm_dt):
     return dict(passed=bool(ok), metric=ex, limit=1.0, unit="uJ system excess over transport (+ climb/rotation/placed gates)",
                 details=dict(case=case, arm_dt=w.dt, com_climb_mm=climb * 1e3, jaw_rotation_deg=rot, placed=bool(placed),
                              final_xy_mm=xy, final_bottom_above_table_mm=bottom, final_tilt_deg=tilt,
-                             PE_integrator_uJ=rep["decomposition_uJ"]["PE_integrator"], W_arm_uJ=rep["W_arm_uJ"], dE_uJ=rep["dE_uJ"],
-                             W_proj_uJ=rep["W_proj_total_uJ"], config=getattr(legophys, "CONFIG", None),
+                             E_integrator_uJ=rep["decomposition_uJ"].get("E_integrator", rep["decomposition_uJ"].get("E_rest_gravity_kick")), PE_integrator_uJ=rep["decomposition_uJ"].get("PE_integrator"), W_arm_uJ=rep["W_arm_uJ"], dE_uJ=rep["dE_uJ"],
+                             W_proj_uJ=rep["W_proj_total_uJ"], decomposition_uJ=rep["decomposition_uJ"],
+                             report={k: v for k, v in rep.items() if k != "decomposition_uJ"},
+                             config=getattr(legophys, "CONFIG", None),
                              env={k: v for k, v in os.environ.items() if k.startswith("LEGOPHYS_")}))
 
 

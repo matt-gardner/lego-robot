@@ -19,7 +19,10 @@ EPS = float(np.finfo(np.float64).eps)
 
 
 class WorkEnergy:
-    def __init__(self, w):
+    def __init__(self, w, substeps=True):
+        # substeps=False: untagged rows at tick-average velocities (pick_regression's gate consumer; physics-a: the
+        # substep-tagged arm-row work does not yet close in energy - a consumer/ledger defect under investigation).
+        self.substeps = substeps
         mp = w.body_mass_properties()
         self.M = np.array([m["mass_kg"] for m in mp]); self.C = np.array([m["center_of_mass_m"] for m in mp])
         self.I = [np.asarray(m["tensor_kg_m2"]).reshape(3, 3) for m in mp]
@@ -44,7 +47,14 @@ class WorkEnergy:
 
     def pre(self, w):
         if not self.on:
-            w.configure_impulse_ledger(True, substeps=True); self.on = True
+            try:
+                if self.substeps:
+                    w.configure_impulse_ledger(True, substeps=True)
+                else:
+                    w.configure_impulse_ledger(True)
+            except TypeError:   # wheels before substep ledger detail (e.g. fillet-servo b14e784)
+                w.configure_impulse_ledger(True)
+            self.on = True
         self.e0 = self._energies(w)
 
     def post(self, w):

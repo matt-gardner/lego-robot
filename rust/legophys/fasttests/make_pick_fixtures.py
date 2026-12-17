@@ -9,8 +9,10 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 P = "/mnt/dockyard/lego-robot-data/outputs/physics-stress-impact/pick-survey"
 S = f"{P}/sparse-reach2"
-SRC = {("s63", "2ms"): (f"{S}/slipab/seed_00063_f147.npz", 0.002), ("s62", "2ms"): (f"{S}/slipab/seed_00062_f147.npz", 0.002),
-       ("s63", "0p5ms"): (f"{P}/regression/rec05/s63.npz", 0.0005), ("s62", "0p5ms"): (f"{P}/regression/rec05/s62.npz", 0.0005)}
+SRC = {(c, t): (f"{P}/regression/rec5ac/{c}_{t}.npz", 0.002 if t == "2ms" else 0.0005) for c in ("s63", "s62") for t in ("2ms", "0p5ms")}
+# rec5ac (coordinator: open-loop commands must match the servo model they replay on): all 4 re-recorded LIVE with this
+# branch's pp_record on B's exact-release 5ac03122 wheel (PROFILE=exact, JAW_PARALLEL=1, same pile/target/goal; headings
+# 1.1 / -17.9 as before). Earlier sources: 2 ms slipab f147 (fillet-servo b14e784), 0.5 ms rec05 (xr2).
 for (case, tag), (f, cdt) in SRC.items():
     if not os.path.exists(f):
         print("missing", f); continue
