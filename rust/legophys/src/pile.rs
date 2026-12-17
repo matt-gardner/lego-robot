@@ -250,6 +250,8 @@ fn f1_stale(
 /// The duplicate's warm impulse is added to the kept witness and the deeper
 /// of the two (marginally different) gaps is kept, so the pair's load and
 /// depth are unchanged; only the rank-deficient second row goes.
+/// Pair manifolds recomputed cold after a caught parry panic (warm retry).
+pub static WARM_RETRIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub(crate) fn drop_gjk_duplicates(manifolds: &mut [rapier3d::parry::query::ContactManifold<(), V>]) {
     use rapier3d::parry::shape::PackedFeatureId;
     for m in manifolds.iter_mut() {
@@ -427,6 +429,7 @@ impl Pair {
             )
         }));
         if !matches!(warm, Ok(Ok(()))) {
+            WARM_RETRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.manifolds.clear();
             self.workspace = None;
             DefaultQueryDispatcher
