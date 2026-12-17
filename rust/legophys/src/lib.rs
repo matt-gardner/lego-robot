@@ -234,6 +234,41 @@ pub fn solve(b: &mut [Body], contacts: &mut [Contact], limit: usize, tolerance: 
 fn zero_plus() -> bool {
     !crate::env_flag!("LEGOPHYS_NO_ZERO_PLUS")
 }
+/// Shared NNCG momentum core (Silcowski 2012), called once after each full projected sweep.
+/// `impulses`: current per-row impulses (after the sweep); `lam0`: impulses before the sweep (updated here);
+/// `p`: search direction; `rprev`: previous |r|^2; `iter`: momentum calls so far (0 = first).
+/// r = impulses - lam0; beta = |r|^2 / rprev, restart (beta = 0) when beta > 1 or non-finite or iter == 0.
+/// For each row with beta > 0 and p != 0: q = project(row, impulses + beta p); if q differs, apply(row, q - impulse)
+/// (the caller applies the impulse change to its bodies) and impulses[row] = q. Then p = beta p + r, lam0 = impulses.
+/// Guarantees hold for convex QPs (CCP); on the Coulomb disc problem it is a heuristic.
+pub(crate) fn nncg_momentum(
+    impulses: &mut [V],
+    lam0: &mut [V],
+    p: &mut [V],
+    rprev: &mut f64,
+    iter: usize,
+    project: impl Fn(usize, V) -> V,
+    mut apply: impl FnMut(usize, V),
+) {
+    let rsq: f64 = impulses.iter().zip(lam0.iter()).map(|(x, l)| (x - l).norm_squared()).sum();
+    let beta = if iter == 0 || *rprev <= 0. { 0. } else { rsq / *rprev };
+    let beta = if beta > 1. || !beta.is_finite() { 0. } else { beta };
+    for ci in 0..impulses.len() {
+        let r = impulses[ci] - lam0[ci];
+        if beta > 0. && p[ci] != V::zeros() {
+            let q = project(ci, impulses[ci] + p[ci] * beta);
+            let d = q - impulses[ci];
+            if d != V::zeros() {
+                apply(ci, d);
+                impulses[ci] = q;
+            }
+        }
+        p[ci] = p[ci] * beta + r;
+        lam0[ci] = impulses[ci];
+    }
+    *rprev = rsq;
+}
+
 #[derive(Clone, Copy)]
 enum Conv {
     Pgs,
@@ -470,36 +505,30 @@ fn solve_with(
             }
         }
         if nncg {
-            // NNCG momentum: r = PGS step of this sweep; beta = |r|^2/|r_prev|^2 (restart when > 1);
-            // lambda += beta p (projected onto each row's cone, applied to the bodies); p = beta p + r.
-            let rsq: f64 = contacts.iter().zip(&nn_lam0).map(|(c, l)| (c.impulse - l).norm_squared()).sum();
-            let beta = if nn_iter == 0 || nn_rprev <= 0. { 0. } else { rsq / nn_rprev };
-            let beta = if beta > 1. || !beta.is_finite() { 0. } else { beta };
-            for (ci, c) in contacts.iter_mut().enumerate() {
-                let r = c.impulse - nn_lam0[ci];
-                if beta > 0. && nn_p[ci] != V::zeros() {
-                    let q = cone_project(c.impulse + nn_p[ci] * beta, c.normal, c.friction, c.bias);
-                    let d = q - c.impulse;
-                    if d != V::zeros() {
-                        let [a, e] = c.pair;
+            // NNCG momentum (Silcowski): shared core, see nncg_momentum.
+            let mut imp: Vec<V> = contacts.iter().map(|c| c.impulse).collect();
+            {
+                let rows: &[Contact] = contacts;
+                nncg_momentum(&mut imp, &mut nn_lam0, &mut nn_p, &mut nn_rprev, nn_iter,
+                    |ci, x| cone_project(x, rows[ci].normal, rows[ci].friction, rows[ci].bias),
+                    |ci, d| {
+                        let [a, e] = rows[ci].pair;
                         if !fixed[a] {
-                            b[a].apply(c.arms[0], -d);
+                            b[a].apply(rows[ci].arms[0], -d);
                         }
                         if !fixed[e] {
-                            b[e].apply(c.arms[1], d);
+                            b[e].apply(rows[ci].arms[1], d);
                         }
-                        c.impulse = q;
                         if skip_rows {
                             version[a] = version[a].wrapping_add(1);
                             version[e] = version[e].wrapping_add(1);
                             seen[ci].0 = false;
                         }
-                    }
-                }
-                nn_p[ci] = nn_p[ci] * beta + r;
-                nn_lam0[ci] = c.impulse;
+                    });
             }
-            nn_rprev = rsq;
+            for (c, x) in contacts.iter_mut().zip(&imp) {
+                c.impulse = *x;
+            }
             nn_iter += 1;
         }
         if prof {
