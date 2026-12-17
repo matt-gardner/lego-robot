@@ -68,10 +68,24 @@ def _place(w, robot, servo, state, rep, locs, lift, heading, opened, q0, sec, ik
     servo.hold(sec(0.3))
     state["phase"] = "release"
     servo.move(np.r_[servo.cmd[:5], opened], sec(0.8))
+    # Post-release check (coordinator; s73: a released part stayed wedged on the fixed finger and rode home).
+    import release_check
+
+    def _mv(q6, s):
+        servo.move(np.asarray(q6, float), sec(s))
+
+    def _ik6(pos, seed6):
+        q_, _ = ik(np.asarray(pos, float), heading, np.asarray(seed6, float))
+        return q_
+    rc, after = release_check.release_clear(
+        w, TARGET, _mv, _ik6, lambda: np.asarray(robot.site_pose(w, "grasp", w.joints())[:3]), servo.cmd.copy(),
+        float(np.asarray(w.arm_limits())[5, 1]))
+    rep["release_check"] = rc
     up, _ = ik(site, heading, servo.cmd)
     state["phase"] = "retract"
-    servo.move(np.r_[up, opened] if up is not None else servo.cmd, sec(1.2))
-    servo.move(np.r_[q0[:5], opened], sec(2.0))
+    g_open = float(servo.cmd[5])                  # keep the post-release-check opening (do not re-close onto the part)
+    servo.move(np.r_[up, g_open] if up is not None else servo.cmd, sec(1.2))
+    servo.move(np.r_[q0[:5], g_open], sec(2.0))
 
 
 def main(out):
