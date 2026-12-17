@@ -30,7 +30,7 @@ fn load_numeric(robot: &mut Robot, packet: &serde_json::Value) -> Vec<Body> {
             jac:Jacobian::from_column_slice(&decoded(&r["jac"])),response:Jacobian::from_column_slice(&decoded(&r["response"])),
             angular:Jacobian::from_column_slice(&decoded(&r["angular"])),spin_response:Jacobian::from_column_slice(&decoded(&r["spin_response"])),
             k:M::from_column_slice(&decoded(&r["k"])),impulse:V::from_column_slice(&decoded(&r["impulse"])),
-            torque:V::from_column_slice(&decoded(&r["torque"])) }
+            torque:V::from_column_slice(&decoded(&r["torque"])), mu:1. }
     }).collect();
     let bodies:Vec<_>=packet["bodies"].as_array().unwrap().iter().map(|b|Body {
         velocity:V::from_column_slice(&decoded(&b["velocity"])),spin:V::from_column_slice(&decoded(&b["spin"])),

@@ -60,8 +60,19 @@ pub struct Arm {
     /// the gripper's Max_Torque_Limit = 500 (50%) / Protection_Current 250: gripper 1.47 N m). None = class value.
     #[cfg_attr(feature = "python", serde(default))]
     joint_torque: Option<[f64; 6]>,
+    /// Sliding friction coefficient of the gripper links' (fixed jaw = link 4, moving jaw = link 5) contacts with
+    /// parts: the first value of the MJCF `collision_gripper` default class `friction` (Menagerie "1 5e-3 5e-4").
+    /// Absent = 1.0 (the value previously hard-coded in the arm row caps). Other links keep 1.0.
+    #[cfg_attr(feature = "python", serde(default = "unit_friction"))]
+    gripper_friction: f64,
 }
+#[cfg(feature = "python")]
+fn unit_friction() -> f64 { 1. }
 impl Arm {
+    /// Sliding friction coefficient of link `link`'s contact rows (see `gripper_friction`).
+    pub fn contact_friction(&self, link: usize) -> f64 {
+        if link >= 4 { self.gripper_friction } else { 1. }
+    }
     pub fn load(xml: &str) -> Self {
         let doc = roxmltree::Document::parse(xml).unwrap();
         let named = |name: &str| {
@@ -129,6 +140,16 @@ impl Arm {
                 });
                 assert!(per.iter().all(|t| t.is_finite() && *t > 0.), "invalid actuator forcerange");
                 if per.iter().all(|t| *t == class) { None } else { Some(per) }
+            },
+            gripper_friction: {
+                let mu = doc.descendants()
+                    .find(|n| n.has_tag_name("default") && n.attribute("class") == Some("collision_gripper"))
+                    .and_then(|d| d.children().find(|n| n.has_tag_name("geom")))
+                    .and_then(|g| g.attribute("friction"))
+                    .map(|v| v.split_whitespace().next().unwrap().parse::<f64>().unwrap())
+                    .unwrap_or(1.);
+                assert!(mu.is_finite() && mu >= 0., "invalid collision_gripper friction");
+                mu
             },
         }
     }
@@ -283,5 +304,25 @@ fn grasp(arm: &Arm, shape: &SharedShape, friction: f64) {
         assert!(brick.translation.z - z0 < 1.);
     } else {
         assert!(brick.translation.z - z0 > 30. && slip < 0.1);
+    }
+}
+
+#[cfg(test)]
+mod gripper_friction_tests {
+    use super::Arm;
+    const SO101: &str = "/mnt/dockyard/lego-robot-data/lego-canonical/piles/assets/robot-model/so101.xml";
+
+    /// Jaw sliding friction comes from the MJCF collision_gripper class (Menagerie "1 5e-3 5e-4" -> 1, the value the
+    /// arm row caps previously hard-coded); an edited class value applies to the gripper links (4, 5) only, and a
+    /// missing attribute keeps 1.
+    #[test]
+    fn gripper_friction_is_read_from_the_collision_gripper_class() {
+        let xml = std::fs::read_to_string(SO101).unwrap();
+        let stock = Arm::load(&xml);
+        assert!((0..6).all(|l| stock.contact_friction(l) == 1.));
+        let half = Arm::load(&xml.replace("friction=\"1 5e-3 5e-4\"", "friction=\"0.5 5e-3 5e-4\""));
+        assert_eq!([0, 1, 2, 3, 4, 5].map(|l| half.contact_friction(l)), [1., 1., 1., 1., 0.5, 0.5]);
+        let absent = Arm::load(&xml.replace("friction=\"1 5e-3 5e-4\"", ""));
+        assert!((0..6).all(|l| absent.contact_friction(l) == 1.));
     }
 }
