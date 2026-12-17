@@ -36,6 +36,14 @@ pub fn curved_solid_enabled() -> bool {
     *ON.get_or_init(|| std::env::var_os("LEGOPHYS_CURVED_SOLID").is_some_and(|v| v == "1"))
 }
 
+/// curved_support rows speculative (bias (gap + 5 um)/h) instead of a bias-0
+/// hold. Opt-in: LEGOPHYS_CURVED_SPEC=1.
+pub fn curved_spec_enabled() -> bool {
+    use std::sync::OnceLock;
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LEGOPHYS_CURVED_SPEC").is_some_and(|v| v == "1"))
+}
+
 pub fn curved_enabled() -> bool {
     use std::sync::OnceLock;
     static ON: OnceLock<bool> = OnceLock::new();
