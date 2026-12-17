@@ -8,8 +8,18 @@
 //! The nominal mu_r is UNMEASURED (see NOMINAL_M).
 use super::{Body, Contact, V};
 
-/// Nominal rolling-resistance length, in metres: 10 um. UNMEASURED.
-/// c_rr ~0.001-0.003 for hard polymer on a hard surface, times a 4-8 mm radius.
+/// Nominal rolling-resistance length, in metres: 10 um.
+///
+/// This is a NUMERICAL DAMPING LENGTH, not a measured material property
+/// (coordinator decision, delegated by Matt). Physical hysteresis rolling
+/// resistance for ABS on ABS at Lego loads is ~0.03-0.3 um, i.e. ~0.1 um:
+/// mu_r = (3/16) alpha a for a point contact (Johnson, Contact Mechanics
+/// ch. 9; Greenwood/Tabor), with alpha ~ pi tan(delta), tan(delta) ~0.01-0.05
+/// (glassy thermoplastic, no published ABS 25 C value found), and Hertz
+/// half-width a ~6-11 um (N ~5 mN, rim radius 0.1-0.5 mm, E* ~1.3 GPa).
+/// Derivation: physics-pile-defects-b (B), s974 rolling item. Do not tune it
+/// to pin rocking bodies (s974 would need >= 0.4 mm); real stopping channels
+/// (turnover/impact loss, rim micro-slip) are a separate, later item.
 pub(crate) const NOMINAL_M: f64 = 1.0e-5;
 
 #[derive(Clone)]
