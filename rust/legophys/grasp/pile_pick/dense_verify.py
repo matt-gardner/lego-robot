@@ -22,6 +22,7 @@ os.environ["TARGET"] = str(int(d["target"]))
 for k, v in env.items():
     if v is not None and k not in os.environ:
         os.environ[k] = v
+_pp.PILE = Path(res["pile"])            # pile_pick read PILE at import
 _pp.OFFSET[:] = [float(os.environ.get("OFFX", 0.22)), float(os.environ.get("OFFY", 0)), 0.0]
 _pp.YAW[0] = float(np.radians(float(os.environ.get("PILE_YAW_DEG", "0"))))
 T = int(d["target"])
