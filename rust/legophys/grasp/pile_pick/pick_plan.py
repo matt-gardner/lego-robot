@@ -42,7 +42,7 @@ def headings(P_i, me=None):
     HEADINGS=faces (class-B: standing tiles/panels, where the body yaw does not give the side faces): from the part's
     actual horizontal cross-section `me` (world sample points) - the direction of MINIMUM horizontal width first
     (closing across the two largest vertical faces), then its reverse, then the perpendicular pair."""
-    if os.environ.get("HEADINGS", "faces") == "faces" and me is not None:
+    if os.environ.get("HEADINGS", "yaw") == "faces" and me is not None:
         xy = me[:, :2] - me[:, :2].mean(0)
         th = np.radians(np.arange(0, 180, 1.0))
         wid = [float(np.ptp(xy @ np.array([math.cos(t), math.sin(t)]))) for t in th]
