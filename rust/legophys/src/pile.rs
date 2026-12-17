@@ -2360,6 +2360,13 @@ fn advance_scene(
                 }
             }
             let pair_first = contacts.len();
+            if crate::env_flag_usize("LEGOPHYS_DIAG_MANI_BODY").is_some_and(|d| d == a || d == b) {
+                for (mi, m) in pair.manifolds.iter().enumerate() {
+                    let d: Vec<String> = m.points.iter().map(|p| format!("{:.2}", p.dist * 1e3)).collect();
+                    eprintln!("MANI ({a},{b}) m{mi} sub {}/{} npts {} dist_um [{}]", m.subshape1, m.subshape2, m.points.len(), d.join(","));
+                }
+                eprintln!("MANIEND ({a},{b}) n {} prediction_um {:.2}", pair.manifolds.len(), prediction * 1e3);
+            }
             let proj_first = projections.len();
             let mut pair_prev: Vec<V> = Vec::new();
             let mut deepest = 0.;

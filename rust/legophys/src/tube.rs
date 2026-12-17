@@ -224,6 +224,12 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
             contacts.extend(tilted_memo(t,other,pose,margin));
         }
     }
+    if crate::env_flag!("LEGOPHYS_DIAG_TUBEC") {
+        let tv=pose.translation.vector; let q=pose.rotation.coords;
+        eprintln!("TUBEC prod {} n {} r {} hh {} bore {} margin {:e} t [{:e},{:e},{:e}] q [{:e},{:e},{:e},{:e}] d {:?}",
+            PRODUCER.with(|p|p.get()), contacts.len(), t.outer.radius, t.outer.half_height, t.bore, margin, tv.x,tv.y,tv.z,q.x,q.y,q.z,q.w,
+            contacts.iter().map(|c|c.dist).collect::<Vec<_>>());
+    }
     contacts
 }
 
@@ -374,7 +380,7 @@ pub(crate) fn refine_warm(
     use rapier3d::parry::{query::TrackedContact, shape::PackedFeatureId};
     let mut extra = Vec::new();
     for m in manifolds.iter_mut() {
-        if m.points.is_empty() {
+        if m.points.is_empty() && !crate::env_flag!("LEGOPHYS_TUBE_REFINE_EMPTY") {
             continue;
         }
         let a = tube(first, first_annuli, m.subshape1);
