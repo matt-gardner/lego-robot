@@ -822,6 +822,8 @@ impl Robot {
                 pair.start = f.inv_mul(p);
                 pair.gap = f64::from(margin);
                 let manifold_span = crate::narrow_profile::Span::new(crate::narrow_profile::ARM_PREP_MANIFOLDS);
+                let arm_face_clip = !self.legacy && !crate::env_flag!("LEGOPHYS_NO_ARM_FACE_CLIP");
+                let old_manifolds = if arm_face_clip { pair.manifolds.clone() } else { Vec::new() };
                 DefaultQueryDispatcher
                     .contact_manifolds(
                         &f.inv_mul(p).cast(),
@@ -879,6 +881,17 @@ impl Robot {
                     margin,
                     &mut pair.manifolds,
                 );
+                if arm_face_clip {
+                    // Real jaw hulls touch parts face-on-face. parry keeps a 4-vertex sliver of a hull face (or
+                    // one EPA witness when the faces interpenetrate), so the jaw manifold alternated between a
+                    // 4-point patch at +1..5 um and ONE row held at the 5 um slop; each switch moved the load and
+                    // the gripped part crept 2.7 mm in 3.5 s (pile_pick_top_ramped, 1419 switches; MJCF ball pads:
+                    // 0). Same producer pass as catalog pile pairs (pile.rs): exact SAT face normal (FN2), then the
+                    // full-face clipped patch with warm starts carried by position. Off: LEGOPHYS_NO_ARM_FACE_CLIP.
+                    let rel: Isometry3<f32> = pair.start.cast();
+                    crate::face_normal::correct_poly(self.shapes[i].as_ref(), geometry.shape(b).as_ref(), &rel, margin, &mut pair.manifolds);
+                    crate::face_clip::refine(self.shapes[i].as_ref(), geometry.shape(b).as_ref(), &rel, margin, &mut pair.manifolds, &old_manifolds);
+                }
                 if crate::arm::seam::enabled() {
                     crate::arm::seam::fix(self.shapes[i].as_ref(), geometry.shape(b).as_ref(), &pair.start.cast(), &mut pair.manifolds);
                 }
