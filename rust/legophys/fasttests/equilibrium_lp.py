@@ -20,6 +20,9 @@ for b in st["bodies"]:
 w = sc.build(); apply_static_boxes(w, st)
 P0 = np.asarray(w.poses()).copy()
 import os
+_rt = int(os.environ.get("LP_ROW_TICK", "0"))   # coordinator: settled-state rows after the initial drop (e.g. 4)
+if _rt > 1:
+    w.step(_rt - 1); P0 = np.asarray(w.poses()).copy()
 rows = []
 # Row union only over ticks where every free body moved < LP_MOTION_UM (default 1 um) from P0 (coordinator rule:
 # a union across a moving body mixes rows from different poses). Tick 1 rows are always used.
