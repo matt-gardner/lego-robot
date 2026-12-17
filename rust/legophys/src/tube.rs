@@ -968,41 +968,59 @@ impl Tube {
             axis: Vector3::x(),
             bore,
         };
+        let coarse = std::f32::consts::TAU / 12.;
+        let at = |cap: &mut Cap, a: f32, step: f32| {
+            cap.axis = Vector3::new(a.cos(), 0., a.sin());
+            contact_support_map_support_map(pose, &*cap, other, prediction + bore * (1. - (step * 0.5).cos()))
+        };
+        let samples: Vec<Option<Contact>> = (0..12).map(|i| at(&mut cap, i as f32 * coarse, coarse)).collect();
+        // Refine from every coarse local minimum, not only the global one: the
+        // deepest basin can lie between samples while another region's sample
+        // is shallower-looking but closer to a tangent cap (s1161 generation
+        // tick 4058: stud wall depth 4.6 um at az -11 deg, the single start
+        // refined the az 79 deg rim to a +13.8 um gap and the stud entered the
+        // bore tilted). Off: LEGOPHYS_TILTED_SINGLE_START.
+        let d = |i: usize| samples[i % 12].as_ref().map_or(f32::INFINITY, |c| c.dist);
+        let single = crate::env_flag!("LEGOPHYS_TILTED_SINGLE_START");
+        let gbest = (0..12).filter(|&i| samples[i].is_some()).min_by(|&a, &b| d(a).total_cmp(&d(b)));
+        let starts: Vec<usize> = if single { gbest.into_iter().collect() } else {
+            (0..12).filter(|&i| samples[i].is_some() && d(i) <= d(i + 11) && d(i) <= d(i + 1)).collect()
+        };
         let mut best: Option<Contact> = None;
-        let mut angle = 0.;
-        let mut step = std::f32::consts::TAU / 12.;
         if std::env::var_os("LEGOPHYS_DIAG_TILTED_STATS").is_some() {
             Self::tilted_stats(pose, other, prediction, self);
         }
-        for pass in 0..9 {
-            let base = angle;
-            let range = if pass == 0 { 0..12 } else { -1..2 };
-            for i in range {
-                if pass != 0 && i == 0 {
-                    continue;
+        for s in starts {
+            let mut local = samples[s].clone();
+            let mut angle = s as f32 * coarse;
+            let mut step = coarse;
+            for _pass in 1..9 {
+                let witness = local.as_ref().unwrap();
+                // Refine to the last pass unless the witness is exact (a flat
+                // end). Stopping at the first in-band witness made the depth
+                // depend on the prediction band (s988: +2 um at the solver's
+                // band vs -9 um cold; tilted_tube_rim_depth_does_not_depend...).
+                if witness.normal1.y.abs() > 0.99999
+                    || crate::env_flag!("LEGOPHYS_TUBE_TILTED_EARLY_STOP")
+                        && witness.point1.coords.dot(&*witness.normal1) > 0. && witness.dist <= prediction
+                {
+                    break;
                 }
-                let a = base + i as f32 * step;
-                cap.axis = Vector3::new(a.cos(), 0., a.sin());
-                let margin = prediction + bore * (1. - (step * 0.5).cos());
-                if let Some(c) = contact_support_map_support_map(pose, &cap, other, margin) {
-                    if best.as_ref().is_none_or(|old| c.dist < old.dist) {
-                        best = Some(c);
-                        angle = a;
+                step *= 0.5;
+                let base = angle;
+                for i in [-1f32, 1.] {
+                    let a = base + i * step;
+                    if let Some(c) = at(&mut cap, a, step) {
+                        if c.dist < local.as_ref().unwrap().dist {
+                            local = Some(c);
+                            angle = a;
+                        }
                     }
                 }
             }
-            let witness = best.as_ref()?;
-            // Refine to the last pass unless the witness is exact (a flat
-            // end). Stopping at the first in-band witness made the depth
-            // depend on the prediction band (s988: +2 um at the solver's
-            // band vs -9 um cold; tilted_tube_rim_depth_does_not_depend...).
-            if witness.normal1.y.abs() > 0.99999
-                || crate::env_flag!("LEGOPHYS_TUBE_TILTED_EARLY_STOP")
-                    && witness.point1.coords.dot(&*witness.normal1) > 0. && witness.dist <= prediction
-            {
-                break;
+            if best.as_ref().is_none_or(|b| local.as_ref().unwrap().dist < b.dist) {
+                best = local;
             }
-            step *= 0.5;
         }
         best.filter(|c| c.dist <= prediction)
     }
@@ -2130,4 +2148,51 @@ fn ridge_across_tube_end_touches_annulus_on_both_sides() {
     let c = tube_contacts(&tube, &ridge, None, &[], &[], &tilted, margin);
     assert!(c.len() <= 2 && !(c.iter().any(|k| k.point1.x > 2.3) && c.iter().any(|k| k.point1.x < -2.3)),
         "tilted tube must not get a far-side witness: {:?}", c.iter().map(|k| (k.point1.x, k.dist)).collect::<Vec<_>>());
+}
+
+/// Deepest exact penetration of a cylinder (surface + end discs sampled) into
+/// annulus material: per point, the minimum exit distance through the bore,
+/// outer wall or an end. Any separating motion must move that point at least
+/// this far, so a contact gap above `-depth` under-reports.
+#[cfg(test)]
+fn sampled_annulus_depth(tube: &Tube, stud: &Cylinder, pose: &Isometry3<f32>) -> f32 {
+    let (h, r) = (stud.half_height, stud.radius);
+    let (ht, ri, ro) = (tube.outer.half_height, tube.bore as f32, tube.outer.radius);
+    let mut deep = 0f32;
+    let mut probe = |p: Point3<f32>| {
+        let q = pose * p;
+        let rr = q.x.hypot(q.z);
+        if q.y.abs() <= ht && rr >= ri && rr <= ro {
+            let d = (rr - ri).min(ro - rr).min(ht - q.y.abs());
+            deep = deep.max(d);
+        }
+    };
+    for i in 0..720 {
+        let a = i as f32 * std::f32::consts::TAU / 720.;
+        for j in 0..=160 { probe(Point3::new(r * a.cos(), -h + 2. * h * j as f32 / 160., r * a.sin())); }
+        for j in 0..=24 { for s in [-1f32, 1.] { let rr = r * j as f32 / 24.; probe(Point3::new(rr * a.cos(), s * h, rr * a.sin())); } }
+    }
+    deep
+}
+
+#[test]
+fn tilted_stud_entering_bore_reports_its_wall_depth() {
+    // s1161 generation tick 4058 (0.6.13-replayed): a 68297 stud (r 2.4) tilted
+    // 22.2 deg entering a 26603p04 tube bore (r 2.4, zero clearance). The exact
+    // wall depth is ~4.6 um; tilted_line reported a +15.5 um gap, so the stud
+    // was let into the bore tilted and jammed there (s1161 settle creep).
+    let tube = Tube { outer: Cylinder::new(0.8, 3.2), bore: 2.4 };
+    let stud = Cylinder::new(0.8, 2.4);
+    let m = rapier3d::na::Matrix3::new(
+        -0.947225417, -0.061860715, 0.314542942,
+        -0.06328008, -0.92581488, -0.372642508,
+        0.314260468, -0.372880758, 0.873040835);
+    let rot = rapier3d::na::UnitQuaternion::from_matrix(&m);
+    let pose = Isometry3::from_parts(rapier3d::na::Translation3::new(0.024116821, 1.57740309, 0.107566133), rot);
+    let exact = sampled_annulus_depth(&tube, &stud, &pose);
+    let c = tube_contacts(&tube, &SharedShape::new(stud), None, &[], &[], &pose, 0.02);
+    let min = c.iter().map(|k| k.dist).fold(f32::MAX, f32::min);
+    eprintln!("exact depth {exact} contacts {:?}", c.iter().map(|k| (k.dist, k.normal1, k.point1)).collect::<Vec<_>>());
+    assert!(exact > 0.003, "geometry must interfere: {exact}");
+    assert!(min <= -exact + 1e-4, "under-report: min gap {min} vs exact depth {exact}");
 }
