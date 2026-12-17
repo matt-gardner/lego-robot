@@ -2797,6 +2797,13 @@ fn advance_scene(
             if !rolling.is_empty() {
                 crate::rolling::begin(&contacts, bodies);
             }
+            // B's STICK_EXCLUDE: islands holding an arm-coupled (jaw/contacted) body skip stick/exact (arm rows live in
+            // `extra`, outside the stick/exact model); consumed by the next stick_first.
+            {
+                let mut touched = vec![false; bodies.len()];
+                r.mark_dynamic_contacts(&mut touched);
+                crate::STICK_EXCLUDE.with(|e| *e.borrow_mut() = touched);
+            }
             solve_with(bodies, &mut contacts, per, 1e-6, true, |b, c| {
                 let roll = if rolling.is_empty() { 0. } else { crate::rolling::sweep(&mut rolling, b, c) };
                 roll.max(r.sweep(b))
