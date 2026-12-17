@@ -67,13 +67,15 @@ def main(out):
     opened = lim[5, 0] + float(os.environ.get("OPEN_FRAC", .55)) * (lim[5, 1] - lim[5, 0])
     rec = dict(t=[], q=[], links=[], bodies=[], phase=[])
     state = {"phase": "settle", "next": 0.0}
-    depth_max = [0.0]
+    depth_max = [0.0]; qtime = [0.0]
 
     def sample():
+        _t = time.perf_counter()
         rec.setdefault("tick_phase", []).append(state["phase"])
         depth_max[0] = max(depth_max[0], float(w.arm_depth()))
         for c in w.current_arm_contacts():
             state.setdefault("acc", set()).add((int(c[0]), int(c[1])))
+        qtime[0] += time.perf_counter() - _t
         if w.time >= state["next"] - 1e-9:
             rec["t"].append(w.time); rec["q"].append(np.asarray(w.joints(), float))
             rec["links"].append(np.asarray(w.arm_poses(), float)); rec["bodies"].append(np.asarray(w.poses(), float))
@@ -121,6 +123,8 @@ def main(out):
             contact = np.asarray(TILT["contact"], float)
         else:
             contact, half = pick_plan.grasp_contact(pick_plan.dense_points(texts[TARGET]) @ quat_rot(P_set[TARGET][3:]).T + P_set[TARGET][:3], heading)
+            if contact is None:
+                continue
         at, e2 = ik(contact, heading, q0)
         print("heading", round(math.degrees(heading), 1), "contact", np.round(contact, 4), "at", at is not None, round(e2, 5), flush=True)
         if at is None:
@@ -207,6 +211,11 @@ def main(out):
     import hashlib
     nat = hashlib.sha256(open(legophys._native.__file__, "rb").read()).hexdigest()[:12]
     rep["native"] = nat
+    rep["dt"] = w.dt
+    rep["query_wall_s"] = qtime[0]
+    _rf = os.environ.get("ROBOT_FILE", "")
+    rep["robot_file"] = _rf
+    rep["robot_sha256"] = __import__("hashlib").sha256(open(_rf, "rb").read()).hexdigest() if _rf else None
     goal = np.r_[GOAL_XY, rest_z, fp[3:]] if rep["placed"] else np.r_[GOAL_XY, TABLE_Z - float((locs[TARGET] @ Rb.T)[:, 2].min()), w.poses()[TARGET][3:]]
     np.savez(out, t=np.array(rec["t"]), q=np.stack(rec["q"]), links=np.stack(rec["links"]), bodies=B,
              phase=np.array(rec["phase"]), touch=json.dumps(rec["touch"]), texts=json.dumps(texts),

@@ -3,7 +3,8 @@
 plan_targets(w, robot, P, texts, plan) -> (ranked candidates, rule_counts)
   Rules, applied in order (rule_counts records the first rule that removes each part):
     reach    : target centre radius in REACH (arm base frame = world origin)
-    flat     : |z.z| >= 0.7
+    flat     : some body axis within 10 deg of vertical (FLAT_VERTICAL = cos 10 deg); tilted parts go to plan_tilted
+               (a vertical grasp on a tilted plate closes above its upper edge: s1370 2445 at 35 deg)
     covered  : another part's sample point above the target's top within its footprint + 3 mm
     width    : no heading with width across the jaws <= MAX_GRASP_WIDTH
     jaw_band : no heading whose two jaw-side bands are clear (other parts above top - JAW_DEPTH within
@@ -27,6 +28,7 @@ JAW_HALF_WIDTH = 0.012
 JAW_DEPTH = 0.012
 WRIST_CLEAR = 0.055
 REACH = (0.14, 0.29)
+FLAT_VERTICAL = math.cos(math.radians(10))
 SWEPT_MARGIN = 0.001
 CLOSE = -0.17453
 RULES = ("reach", "flat", "covered", "width", "jaw_band", "ik", "swept")
@@ -46,17 +48,30 @@ def grasp_contact(me, heading):
     gx = np.array([math.cos(heading), math.sin(heading)])
     a = (me[:, :2] - p[:2]) @ gx
     half = float(np.abs(a).max()); full = float(a.max() - a.min())
-    top = float(me[:, 2].max()); zsel = top
+    top = float(me[:, 2].max()); zsel = None; best = (0.0, top)
     for z in np.arange(top, top - 0.010, -0.0005):
         sl = np.abs(me[:, 2] - z) <= 0.0005
-        if sl.sum() >= 2 and float(a[sl].max() - a[sl].min()) >= 0.8 * full:
+        if sl.sum() < 2:
+            continue
+        wz = float(a[sl].max() - a[sl].min())
+        if wz > best[0]:
+            best = (wz, float(z))
+        if wz >= 0.8 * full:
             zsel = float(z); break
+    if zsel is None:
+        # tilted parts (e.g. a plate at 35 deg) never reach 80% of their full width in any horizontal slab: grasp at
+        # the widest slab if it is at least half the full width, else the jaws would close on nothing.
+        if best[0] < 0.5 * full:
+            return None, half
+        zsel = best[1]
     return np.r_[p[:2] - gx * (half + 0.001 - 0.00735), zsel + .0024], half
 
 
 def grasp_pose(w, robot, me, heading, q0):
     """pp_record.py's grasp geometry: returns (at, above, dz_above) joint vectors (5 joints) or None."""
     contact, half = grasp_contact(me, heading)
+    if contact is None:
+        return None
 
     def ik(pos, seed):
         q, ep, er, ok = robot.ik(w, "grasp", list(map(float, pos)), heading, seed=list(map(float, seed)))
@@ -170,7 +185,7 @@ def plan_targets(w, robot, robot_doc, P, texts, plan, opened, max_n=6, n_path=16
         me = wp[i]; lo, hi = me.min(0), me.max(0); c = (lo + hi) / 2
         if not (REACH[0] <= float(np.hypot(c[0], c[1])) <= REACH[1]):
             counts["reach"] += 1; continue
-        if abs(quat_rot(P[i][3:])[2, 2]) < 0.7:
+        if float(np.abs(quat_rot(P[i][3:])[2, :]).max()) < FLAT_VERTICAL:
             counts["flat"] += 1; continue
         if exposure(i, wp, margin=0.003, depth=0.0)[0]:
             counts["covered"] += 1; continue
@@ -234,7 +249,7 @@ def plan_tilted(w, robot, robot_doc, P, texts, plan, opened, max_tilt_deg=75.0, 
         if not (REACH[0] <= float(np.hypot(c0[0], c0[1])) <= REACH[1]):
             continue
         R = quat_rot(P[i][3:])
-        if abs(R[2, 2]) >= 0.7:
+        if float(np.abs(R[2, :]).max()) >= FLAT_VERTICAL:
             continue                                   # vertical planner's domain
         k_up = int(np.argmax(np.abs(R[2, :]))); u = R[:, k_up] * np.sign(R[2, k_up])
         if math.degrees(math.acos(min(1.0, u[2]))) > max_tilt_deg:
