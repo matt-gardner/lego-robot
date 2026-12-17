@@ -26,11 +26,22 @@ def main():
     info["tags"] = list(tags)
     info["authority"] = scenes.authority(name, tags)
     t0 = time.time()
+    cpc = getattr(legophys.World, "caught_panic_counters", None)   # A2 260224d+: caught parry/manifold panics
+    if cpc:
+        cpc(reset=True)
     try:
         r = fn()
         info.update(r)
     except Exception:
         info.update(passed=False, error=traceback.format_exc()[-1500:])
+    if cpc:
+        # in-process only (scenes that spawn worker subprocesses are not covered). A caught EPA panic must be
+        # answered by an exact fallback row; panics without a fallback = silently dropped contact rows -> FAIL.
+        c = dict(cpc())
+        info["caught_panics"] = c
+        dropped = int(c.get("epa_panics", 0)) - int(c.get("epa_fallbacks", 0))
+        if dropped > 0:
+            info.update(passed=False, error=f"{dropped} contact row(s) dropped after caught EPA panics: {c}")
     info["wall_s"] = time.time() - t0
 
     def clean(o):
