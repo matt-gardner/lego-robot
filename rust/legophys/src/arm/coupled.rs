@@ -151,6 +151,12 @@ pub(crate) fn coupled_pair() -> bool {
     static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *S.get_or_init(|| !crate::env_flag!("LEGOPHYS_NO_ARM_STABILIZATION_PAIR"))
 }
+/// A/B (coordinator: is the post-solve velocity stabilization needed at all?): LEGOPHYS_NO_ARM_VELOCITY_STABILIZATION=1
+/// skips the whole velocity stage of `integrate` (coupled, pair and arm-only forms); the position projection is kept.
+pub(crate) fn velocity_stabilization() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| !crate::env_flag!("LEGOPHYS_NO_ARM_VELOCITY_STABILIZATION"))
+}
 /// Post-integration geometric repair against a dynamic body splits the
 /// position and velocity correction over arm and body (the existing coupled
 /// pass law) from the first pass. Off: LEGOPHYS_NO_ARM_COUPLED_GEOMETRIC=1
@@ -1303,7 +1309,7 @@ impl Robot {
         if project {
             for _ in 0..24 {
                 let mut violation = 0f64;
-                if coupled_stabilization() && coupled_pair() {
+                if coupled_stabilization() && coupled_pair() && velocity_stabilization() {
                     // Opposing jaw rows on one dynamic body: exact 2x2 block first
                     // (as the sweep's normal_block). Off: LEGOPHYS_NO_ARM_STABILIZATION_PAIR.
                     for j in 1..self.rows.len() {
@@ -1336,7 +1342,7 @@ impl Robot {
                         .normal
                         .dot(&(row.jac * self.dq - bodies[b].speed(row.arm)))
                         - row.approach_speed;
-                    if closing > 0. {
+                    if closing > 0. && velocity_stabilization() {
                         let before_dq = self.dq;
                         if coupled_stabilization() && b != 0 {
                             // Momentum-conserving: an equal and opposite impulse on the
