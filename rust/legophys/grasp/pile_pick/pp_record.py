@@ -272,7 +272,22 @@ def main(out):
     # Pre-pick reachability of goal + planned held offset along the whole transport/place path (s65: the place target
     # at radius 274 mm was unreachable and the transport path silently stopped 21.6 mm short).
     site_lift = np.asarray(robot.site_pose(w, "grasp", np.r_[lift, CLOSE])[:3])
-    if reachable_goal(ik, site_lift, contact[:2] - p[:2], float(contact[2]), heading, np.r_[lift, CLOSE], P_set, texts, rep,
+    reo = None
+    if TILT and os.environ.get("REORIENT", "1") == "1":
+        # Place upright on the part's own up face: after the lift, rotate the gripper about the grasp site so the
+        # approach axis n (the part's up axis at pick) becomes vertical; transport/place then use that rotation.
+        import pick_plan as _pk
+        TILT["rot_pick"] = TILT["rot"]
+        rot_v = (_pk._rot_between(np.asarray(TILT["n"], float), np.array([0., 0., 1.])) @ np.asarray(TILT["rot"], float)).tolist()
+        TILT["rot"] = rot_v
+        reo_site = site_lift + [0, 0, float(os.environ.get("REORIENT_RAISE_MM", "15")) * 1e-3]
+        reo, _e = ik(reo_site, heading, np.r_[lift, CLOSE])
+        if reo is None:
+            rep["status"] = "reorient_unreachable"; rep["reorient_err_mm"] = float(np.linalg.norm(_e)) * 1e3
+            print(json.dumps(rep)); return
+        site_lift = reo_site
+        rep["reorient"] = dict(raise_mm=float(os.environ.get("REORIENT_RAISE_MM", "15")))
+    if reachable_goal(ik, site_lift, contact[:2] - p[:2], float(contact[2]), heading, np.r_[lift if reo is None else reo, CLOSE], P_set, texts, rep,
                       "place_reach_planned") is None:
         rep["status"] = "place_unreachable"
         print(json.dumps(rep)); return
@@ -324,6 +339,11 @@ def main(out):
         servo.move(np.r_[above, opened], sec(1.2))
         servo.move(np.r_[q0[:5], opened], sec(2.0))
     else:
+        if reo is not None:
+            state["phase"] = "reorient"
+            servo.move(np.r_[reo, CLOSE], sec(2.0))
+            servo.hold(sec(0.3))
+            lift = reo
         _place(w, robot, servo, state, rep, locs, lift, heading, opened, q0, sec, ik)
     state["phase"] = "rest"
     if os.environ.get("SAVE_AT_REST"):
@@ -341,7 +361,13 @@ def main(out):
                final_tilt_deg=math.degrees(math.acos(float(np.clip(up0 @ up1, -1., 1.)))),
                final_body_z_tilt_deg=math.degrees(math.acos(min(1., abs(zax[2])))),
                final_speed_m_s=float(np.linalg.norm(w.velocities()[TARGET][:3])))
-    rep["placed"] = bool(rep["final_xy_error_mm"] <= 10 and abs(rep["final_z_above_rest_mm"]) <= 1.0 and rep["final_tilt_deg"] <= 5)
+    # resting face: the part's body axis that was nearest world-up before the pick (its "up face"); with REORIENT the
+    # part is placed on that face, so its tilt vs world-up is the upright measure
+    _R0 = quat_rot(P_set[TARGET][3:]); _k = int(np.argmax(np.abs(_R0[2, :]))); _s = float(np.sign(_R0[2, _k]))
+    rep["final_up_face_tilt_deg"] = math.degrees(math.acos(float(np.clip(_s * quat_rot(fp[3:])[2, _k], -1., 1.))))
+    rep["pre_pick_up_face_tilt_deg"] = math.degrees(math.acos(float(np.clip(abs(_R0[2, _k]), -1., 1.))))
+    _tilt_ok = rep["final_tilt_deg"] <= 5 or (rep.get("reorient") is not None and rep["final_up_face_tilt_deg"] <= 5)
+    rep["placed"] = bool(rep["final_xy_error_mm"] <= 10 and abs(rep["final_z_above_rest_mm"]) <= 1.0 and _tilt_ok)
     if DIAG_JAW:
         tr = {}
         for phn in ("lift", "transport", "place"):
@@ -371,13 +397,15 @@ def main(out):
                                    for i in np.argsort(-maxd)[:6]]}
     jm, jt = jerk_stats(np.stack(servo.cmd_log), w.dt, 20)
     rep.update(arm_depth_max_mm=depth_max[0] * 1e3, cmd_peak_jerk_rad_s3=jm.tolist(), sim_s=w.time, wall_s=time.time() - t_wall,
-               engine=f"legophys {legophys.__version__}", pile=str(os.environ.get("PILE")), offset_m=[0.22, 0.0])
+               engine=f"legophys {legophys.__version__}", pile=str(os.environ.get("PILE")), offset_m=_pp.OFFSET[:2].tolist())
     import hashlib
     nat = hashlib.sha256(open(legophys._native.__file__, "rb").read()).hexdigest()[:12]
     rep["native"] = nat
     rep["dt"] = w.dt
     rep["query_wall_s"] = qtime[0]
     rep["legophys_config"] = getattr(legophys, "CONFIG", None)
+    rep["env"] = {k: os.environ.get(k) for k in ("LEGOPHYS_PROFILE", "LEGOPHYS_NO_ARM_COUPLED_STABILIZATION", "JAW_BAND_RULE", "ARM_DT",
+                                                 "OPEN_FRAC", "JAW_PARALLEL", "REORIENT", "OFFX", "OFFY")}
     _rf = os.environ.get("ROBOT_FILE", "")
     rep["robot_file"] = _rf
     rep["robot_sha256"] = __import__("hashlib").sha256(open(_rf, "rb").read()).hexdigest() if _rf else None

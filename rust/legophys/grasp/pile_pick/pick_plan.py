@@ -30,6 +30,11 @@ WRIST_CLEAR = 0.055
 REACH = (0.14, 0.29)
 FLAT_VERTICAL = math.cos(math.radians(10))
 SWEPT_MARGIN = 0.001
+# jaw_band is a box proxy (12 mm deep x 12 mm out x +-12 mm) for the space the jaws need. The 'swept' rule tests the
+# exact posed collision geometry of every arm link (jaw hulls included) along approach/descend/close, so it already
+# decides whether the fingers fit. JAW_BAND_RULE=swept drops the proxy (dense piles: neighbours sit within 12 mm of
+# nearly every top part's sides, so the proxy rejected grasps the real fingers clear).
+JAW_BAND_ON = os.environ.get("JAW_BAND_RULE", "proxy") != "swept"
 CLOSE = -0.17453
 RULES = ("reach", "flat", "covered", "width", "jaw_band", "ik", "swept")
 
@@ -206,7 +211,7 @@ def dense_points(text, spacing=0.002):
     return np.vstack(pts)
 
 
-def plan_targets(w, robot, robot_doc, P, texts, plan, opened, max_n=6, n_path=16):
+def plan_targets(w, robot, robot_doc, P, texts, plan, opened, max_n=6, n_path=16, only=None):
     locs = [shape_points(t) for t in texts]
     wp = world_points(P, locs)
     wd = world_points(P, [dense_points(t) for t in texts])
@@ -215,6 +220,8 @@ def plan_targets(w, robot, robot_doc, P, texts, plan, opened, max_n=6, n_path=16
     counts = {r: 0 for r in RULES}
     out = []
     for i in range(len(P)):
+        if only is not None and i not in only:
+            continue
         me = wp[i]; lo, hi = me.min(0), me.max(0); c = (lo + hi) / 2
         if not (REACH[0] <= float(np.hypot(c[0], c[1])) <= REACH[1]):
             counts["reach"] += 1; continue
@@ -234,7 +241,7 @@ def plan_targets(w, robot, robot_doc, P, texts, plan, opened, max_n=6, n_path=16
                 continue
             stage = max(stage, "jaw_band", key=RULES.index)
             ro = hi_o[:, :2] - c[:2]; a, b = ro @ gx, ro @ gy
-            if ((np.abs(a) >= half - 1e-4) & (np.abs(a) <= half + JAW_BAND) & (np.abs(b) <= JAW_HALF_WIDTH)).any():
+            if JAW_BAND_ON and ((np.abs(a) >= half - 1e-4) & (np.abs(a) <= half + JAW_BAND) & (np.abs(b) <= JAW_HALF_WIDTH)).any():
                 continue
             stage = max(stage, "ik", key=RULES.index)
             g = grasp_pose(w, robot, wd[i], h, np.r_[q0[:5], opened])
@@ -267,7 +274,7 @@ def _rot_between(a, b):
     return np.eye(3) + K + K @ K * (1 / (1 + c))
 
 
-def plan_tilted(w, robot, robot_doc, P, texts, plan, opened, max_tilt_deg=75.0, n_path=16):
+def plan_tilted(w, robot, robot_doc, P, texts, plan, opened, max_tilt_deg=75.0, n_path=16, only=None):
     """Tilted-approach extension for parts the vertical planner rejects as 'flat' only: approach along the part's
     top-face normal u (the body axis closest to world up), jaws closing along one of the other two body axes,
     grasp-site rotation = (minimal rotation z -> u) x (vertical grasp rotation at that heading), IK with that
@@ -278,6 +285,8 @@ def plan_tilted(w, robot, robot_doc, P, texts, plan, opened, max_tilt_deg=75.0, 
     vols = ArmVolumes(robot_doc); q0 = np.asarray(w.joints(), float)
     counts = {r: 0 for r in ("tilt", "covered", "width", "jaw_band", "ik", "swept")}; out = []
     for i in range(len(P)):
+        if only is not None and i not in only:
+            continue
         me = wp[i]; lo, hi = me.min(0), me.max(0); c0 = (lo + hi) / 2
         if not (REACH[0] <= float(np.hypot(c0[0], c0[1])) <= REACH[1]):
             continue
@@ -303,7 +312,7 @@ def plan_tilted(w, robot, robot_doc, P, texts, plan, opened, max_tilt_deg=75.0, 
                     continue
                 stage = max(stage, "jaw_band", key=list(counts).index)
                 ro = hi_o - ctr; aa, bb = ro @ gx, ro @ gy
-                if ((np.abs(aa) >= half - 1e-4) & (np.abs(aa) <= half + JAW_BAND) & (np.abs(bb) <= JAW_HALF_WIDTH)).any():
+                if JAW_BAND_ON and ((np.abs(aa) >= half - 1e-4) & (np.abs(aa) <= half + JAW_BAND) & (np.abs(bb) <= JAW_HALF_WIDTH)).any():
                     continue
                 stage = max(stage, "ik", key=list(counts).index)
                 h = math.atan2(gx[1], gx[0])
