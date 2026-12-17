@@ -25,6 +25,20 @@ pub(super) fn enabled() -> bool {
     { true }
 }
 
+/// Remove one row's excess closing speed with an equal and opposite normal
+/// impulse on the arm and the body (the row's full response k), so the
+/// correction is momentum-conserving and only dissipates. Returns the load.
+pub(super) fn stabilize(row: &Row, body: &mut Body, dq: &mut Q, closing: f64) -> Option<f64> {
+    let kn = row.normal.dot(&(row.k * row.normal));
+    if !(kn > 1e-14) || !(closing > 0.) {
+        return None;
+    }
+    let load = closing / kn;
+    *dq -= row.response.transpose() * (row.normal * load);
+    body.apply(row.arm, row.normal * load);
+    Some(load)
+}
+
 #[cfg(test)]
 pub(super) fn test_config(enabled: bool) -> [usize;2] {
     TEST_ENABLED.with(|v| v.set(enabled));
@@ -107,6 +121,34 @@ pub(super) fn pair(a: &mut Row, b: &mut Row, body: &mut Body, dq: &mut Q) -> f64
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coupled_stabilization_removes_closing_and_conserves_momentum() {
+        let mut body = Body { velocity:V::new(0.3,-0.2,0.7),spin:V::new(-0.2,0.1,0.3),
+                              inverse_mass:1.,inverse_inertia:M::identity()*0.2 };
+        let mut ja = Jacobian::zeros();
+        ja[(0,0)]=0.1; ja[(1,1)]=0.2; ja[(0,5)]=0.3;
+        let r = row(V::x(),V::new(-2.,0.1,0.),ja,&body,0.,4);
+        let mut dq = Q::new(9.,0.1,-3.,0.2,0.,1.);
+        let closing = r.normal.dot(&(r.jac*dq-body.speed(r.arm)))-r.approach_speed;
+        assert!(closing > 0.);
+        let (v0,w0,dq0) = (body.velocity,body.spin,dq);
+        let load = stabilize(&r,&mut body,&mut dq,closing).unwrap();
+        assert!(load > 0.);
+        // The SAME impulse on both sides (no arm-only correction).
+        let j = r.normal*load;
+        assert!((body.velocity-(v0+j*body.inverse_mass)).norm() < 1e-14);
+        assert!((body.spin-(w0+body.inverse_inertia*r.arm.cross(&j))).norm() < 1e-14);
+        assert!((dq-(dq0-r.response.transpose()*j)).norm() < 1e-14);
+        // Closing speed removed exactly; an immovable-body projection would leave the body unchanged.
+        let after = r.normal.dot(&(r.jac*dq-body.speed(r.arm)))-r.approach_speed;
+        assert!(after.abs() < 1e-12);
+        // Degenerate response: no invented impulse.
+        let z = row(V::x(),V::zeros(),Jacobian::zeros(),&Body{velocity:V::zeros(),spin:V::zeros(),inverse_mass:0.,inverse_inertia:M::zeros()},0.,4);
+        let mut b2 = Body { velocity:V::zeros(),spin:V::zeros(),inverse_mass:0.,inverse_inertia:M::zeros() };
+        let mut d2 = dq;
+        assert!(stabilize(&z,&mut b2,&mut d2,1.).is_none());
+    }
 
     fn check(k: [[f64;2];2], b: [f64;2], expected: [f64;2]) {
         let x = lcp(k,b).unwrap();
