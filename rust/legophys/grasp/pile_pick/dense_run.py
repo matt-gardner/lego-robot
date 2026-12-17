@@ -24,7 +24,8 @@ if "OFFX" not in os.environ:
     os.environ["OFFX"], os.environ["OFFY"] = f"{off[0]:.5f}", f"{off[1]:.5f}"
 off = np.array([float(os.environ["OFFX"]), float(os.environ.get("OFFY", 0))])
 P2 = dense_tilt._place_P(P, yaw, off)           # also sets pile_pick.YAW / OFFSET for the build in pp_record
-os.environ["PILE_YAW_DEG"] = f"{math.degrees(yaw):.6f}"
+os.environ["PILE_YAW_DEG"] = repr(math.degrees(yaw))   # full precision: the recorded env must rebuild the same world bit-for-bit
+_pp.YAW[0] = math.radians(float(os.environ["PILE_YAW_DEG"]))   # and the world uses exactly what is recorded
 if "GOAL" not in os.environ:
     import pick_plan
     wpT = shape_points(texts[T]) @ _pp.quat_rot(P2[T][3:]).T + P2[T][:3]

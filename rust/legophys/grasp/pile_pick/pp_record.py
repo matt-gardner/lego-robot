@@ -136,6 +136,13 @@ def _place(w, robot, servo, state, rep, locs, lift, heading, opened, q0, sec, ik
     up, _ = ik(site, heading, servo.cmd)
     if up is None:
         rep.setdefault("ik_failures", []).append(dict(phase="retract", err_mm=round(float(np.linalg.norm(_)) * 1e3, 3)))
+        # the part is released: orientation no longer matters, so retract straight up with any reachable orientation
+        # (s01713 0.5 ms: a 0.21 mm IK miss left the arm low and the home move swept the jaw through the placed part)
+        for dz_r in (0.0, 0.02, 0.04):
+            q_, _, _, ok_ = robot.ik(w, "grasp", list(map(float, site + [0, 0, dz_r])), heading, seed=list(map(float, servo.cmd)))
+            if ok_:
+                up = np.asarray(q_[:5]); rep["retract_fallback_dz_mm"] = dz_r * 1e3
+                break
     state["phase"] = "retract"
     g_open = float(servo.cmd[5])                  # keep the post-release-check opening (do not re-close onto the part)
     servo.move(np.r_[up, g_open] if up is not None else servo.cmd, sec(1.2))

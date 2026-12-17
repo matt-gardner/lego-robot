@@ -20,6 +20,8 @@ for k, v in env.items():                 # the recording's env wins (LEGOPHYS_* 
         os.environ.pop(k, None)
     else:
         os.environ[k] = v
+if os.environ.get("DV_PILE_YAW_DEG"):        # runs recorded before 2c: env held a 6-decimal yaw; pass the exact one
+    os.environ["PILE_YAW_DEG"] = os.environ["DV_PILE_YAW_DEG"]
 import legophys
 if getattr(legophys, "CONFIG", None) != res.get("legophys_config"):
     sys.exit(f"CONFIG mismatch: replay {getattr(legophys, 'CONFIG', None)!r} vs recorded {res.get('legophys_config')!r}")
