@@ -954,19 +954,22 @@ impl Tube {
             (0..12).filter(|&i| samples[i].is_some() && d(i) <= d(i + 11) && d(i) <= d(i + 1)).collect()
         };
         let mut best: Option<Contact> = None;
-        let mut seeds: Vec<(f32, Option<Contact>)> = starts.iter().map(|&s| (s as f32 * coarse, samples[s].clone())).collect();
+        let mut seeds: Vec<(f32, Option<Contact>, u32)> = starts.iter().map(|&s| (s as f32 * coarse, samples[s].clone(), 0)).collect();
         if !single && !crate::env_flag!("LEGOPHYS_TILTED_NO_STUD_SEED") {
             if let Some(cyl) = STUD.with(|s| s.get()) {
                 for a in self.stud_seeds(pose, &cyl) {
-                    if let Some(c) = at(&mut cap, a, coarse) { seeds.push((a, Some(c))); }
+                    // Analytic seeds sit at the deepest material azimuth:
+                    // refine only the last 4 halvings (same final spacing).
+                    let fine = coarse / 16.;
+                    if let Some(c) = at(&mut cap, a, fine) { seeds.push((a, Some(c), 4)); }
                 }
             }
         }
-        for (a0, c0) in seeds {
+        for (a0, c0, skip) in seeds {
             let mut local = c0;
             let mut angle = a0;
-            let mut step = coarse;
-            for _pass in 1..9 {
+            let mut step = coarse / (1u32 << skip) as f32;
+            for _pass in (1 + skip)..9 {
                 let witness = local.as_ref().unwrap();
                 // Refine to the last pass unless the witness is exact (a flat
                 // end). Stopping at the first in-band witness made the depth
