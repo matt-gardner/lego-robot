@@ -820,7 +820,11 @@ def arm_identity(name, with_brick):
     import hashlib as _h  # noqa: F401
     h, w = arm_trace(with_brick)
     mode = _servo_mode()
-    path = os.path.join(GOLDEN, name + ("" if mode == "explicit" else "__implicit") + ".txt")
+    # Coordinator: LEGOPHYS_PROFILE=exact has its own golden (the stick/exact path legitimately changes non-arm
+    # islands); the stock golden is unchanged. Selected from the engine's resolved config, not the environment.
+    import legophys as _lp
+    exact = "profile=exact" in getattr(_lp, "CONFIG", "")
+    path = os.path.join(GOLDEN, name + ("" if mode == "explicit" else "__implicit") + ("__exact" if exact else "") + ".txt")
     want = open(path).read().split()[0] if os.path.exists(path) else None
     if os.environ.get("FASTTESTS_WRITE_GOLDEN") == "1":
         os.makedirs(GOLDEN, exist_ok=True)
