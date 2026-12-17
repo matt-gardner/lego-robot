@@ -542,7 +542,7 @@ where
     }))
     .unwrap_or_else(|_| {
         EPA_PANICS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        None
+        if crate::env_flag!("LEGOPHYS_NO_EPA_FALLBACK") { None } else { support_mtd(pos12, g1, g2, prediction) }
     })
     .filter(|c| c.dist >= 0. || !COLD_QUERY.with(|f| f.get()) || epa_consistent(pos12, g1, g2, c))
 }
@@ -587,6 +587,87 @@ where
 
 /// Count of EPA results rejected by the directional-overlap consistency check.
 pub static EPA_INCONSISTENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Non-panicking replacement for a panicked parry EPA (the row was dropped).
+/// For convex g1, g2 the signed distance is -min over unit d of the
+/// directional overlap h1(d) + h2(-d) (support-function duality: max
+/// separation over axes = distance when apart; min overlap = penetration
+/// depth when overlapping). Minimised from the 26 cube directions of both
+/// frames, then refined on the sphere by halving tangent steps to f32
+/// resolution. Witnesses are the supports along +-d. Off (drop as before):
+/// LEGOPHYS_NO_EPA_FALLBACK=1. Counted in EPA_FALLBACKS.
+pub(crate) fn support_mtd<G1, G2>(
+    pos12: &rapier3d::parry::math::Isometry<rapier3d::parry::math::Real>,
+    g1: &G1,
+    g2: &G2,
+    prediction: f32,
+) -> Option<Contact>
+where
+    G1: ?Sized + SupportMap,
+    G2: ?Sized + SupportMap,
+{
+    EPA_FALLBACKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let overlap = |d: &Vector3<f32>| {
+        let h1 = g1.local_support_point(d).coords.dot(d);
+        let d2 = pos12.inverse_transform_vector(&-d);
+        h1 + (pos12 * g2.local_support_point(&d2)).coords.dot(&-d)
+    };
+    let mut starts: Vec<(f32, Vector3<f32>)> = Vec::new();
+    // Dense start set (only runs after an EPA panic): 2000 Fibonacci-sphere
+    // directions in frame 1 plus the 26 cube directions of both frames;
+    // the overlap is not convex on the sphere, so the best 8 are refined
+    // and the least kept (a single local descent reported a 120 um local
+    // minimum where the global one was a 17 um gap, s1351 tick 1925).
+    let n = 2000;
+    for i in 0..n {
+        let z = 1. - (2 * i + 1) as f32 / n as f32;
+        let r = (1. - z * z).max(0.).sqrt();
+        let a = i as f32 * 2.399_963_2;
+        let d = Vector3::new(r * a.cos(), r * a.sin(), z);
+        starts.push((overlap(&d), d));
+    }
+    for x in -1i32..=1 {
+        for y in -1i32..=1 {
+            for z in -1i32..=1 {
+                if x == 0 && y == 0 && z == 0 { continue; }
+                let e = Vector3::new(x as f32, y as f32, z as f32).normalize();
+                for d in [e, pos12.transform_vector(&e)] {
+                    starts.push((overlap(&d), d));
+                }
+            }
+        }
+    }
+    starts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut best: Option<(f32, Vector3<f32>)> = None;
+    for &(o0, d0) in starts.iter().take(8) {
+        let (mut o, mut d) = (o0, d0);
+        let mut step = 0.05f32;
+        while step > 1e-7 {
+            let t1 = if d.x.abs() < 0.9 { d.cross(&Vector3::x()) } else { d.cross(&Vector3::y()) }.normalize();
+            let t2 = d.cross(&t1);
+            let mut moved = false;
+            for t in [t1, -t1, t2, -t2] {
+                let c = (d + t * step).normalize();
+                let oc = overlap(&c);
+                if oc < o { o = oc; d = c; moved = true; }
+            }
+            if !moved { step *= 0.5; }
+        }
+        if best.is_none_or(|b| o < b.0) { best = Some((o, d)); }
+    }
+    let (o, d) = best?;
+    let dist = -o;
+    if crate::env_flag!("LEGOPHYS_DIAG_EPA_FALLBACK") {
+        eprintln!("EPA_FALLBACK dist {dist} n1 {:?} prediction {prediction}", d.as_slice());
+    }
+    if dist > prediction || !dist.is_finite() { return None; }
+    let p1 = g1.local_support_point(&d);
+    let n2 = pos12.inverse_transform_vector(&-d);
+    let p2 = g2.local_support_point(&n2);
+    Some(Contact::new(p1, p2, rapier3d::na::Unit::new_normalize(d), rapier3d::na::Unit::new_normalize(n2), dist))
+}
+/// Count of EPA panics answered by `support_mtd`.
+pub static EPA_FALLBACKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 thread_local! {
     /// Set while the cold (reporting/acceptance) depth query runs. The
@@ -2708,4 +2789,23 @@ fn tilted_studs_at_bore_mouth_never_under_report() {
     // Reported only: the seed guarantees the basin, not the cap optimum, so it
     // can land a few nm-um off the 720-scan's refinement (gate is the oracle bound above).
     let _ = shallower;
+}
+
+#[test]
+fn support_mtd_matches_exact_box_depth_and_distance() {
+    use rapier3d::na::{Translation3, UnitQuaternion};
+    use rapier3d::parry::shape::{Ball, Cuboid};
+    let a = Cuboid::new(Vector3::new(2.0, 1.0, 0.5));
+    let b = Cuboid::new(Vector3::new(1.0, 1.0, 1.0));
+    // Overlap 0.3 along z (the least overlap axis).
+    let pos = Isometry3::from_parts(Translation3::new(0.4, 0.2, 1.2), UnitQuaternion::identity());
+    let c = support_mtd(&pos, &a, &b, 0.).unwrap();
+    assert!((c.dist + 0.3).abs() < 1e-5, "{}", c.dist);
+    assert!((c.normal1.into_inner() - Vector3::z()).norm() < 1e-3);
+    // Separated sphere: exact distance 0.25 along x.
+    let s = Ball::new(0.5);
+    let pos = Isometry3::from_parts(Translation3::new(2.75, 0., 0.), UnitQuaternion::identity());
+    let c = support_mtd(&pos, &a, &s, 1.).unwrap();
+    assert!((c.dist - 0.25).abs() < 1e-4, "{}", c.dist);
+    assert!(support_mtd(&pos, &a, &s, 0.1).is_none());
 }

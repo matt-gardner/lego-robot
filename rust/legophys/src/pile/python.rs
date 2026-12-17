@@ -642,6 +642,20 @@ impl World {
             }
         }
     }
+    /// Process-wide counters of panics caught inside the engine (and their
+    /// exact fallbacks), for tests that require them to be 0 per scene:
+    /// epa_panics (tube/annular support-map EPA), epa_fallbacks (answered by
+    /// the exact support-function MTD instead of dropped), epa_inconsistent
+    /// (cold-query EPA rows rejected), manifold_warm_retries (pile pair
+    /// manifold recomputed cold after a caught panic). reset=True zeroes them.
+    #[staticmethod]
+    #[pyo3(signature=(reset=false))]
+    fn caught_panic_counters(reset: bool) -> std::collections::BTreeMap<&'static str, u64> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let c = [("epa_panics", &crate::tube::EPA_PANICS), ("epa_fallbacks", &crate::tube::EPA_FALLBACKS),
+                 ("epa_inconsistent", &crate::tube::EPA_INCONSISTENT), ("manifold_warm_retries", &crate::pile::WARM_RETRIES)];
+        c.iter().map(|(k, v)| (*k, if reset { v.swap(0, Relaxed) } else { v.load(Relaxed) })).collect()
+    }
     /// Toggle observational recording only; this does not change solver quality.
     #[pyo3(signature=(enabled=true))]
     fn configure_impulse_ledger(&mut self, enabled: bool) {
