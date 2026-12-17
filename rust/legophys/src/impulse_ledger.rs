@@ -118,6 +118,21 @@ pub(crate) struct GravityImpulse {
     pub impulse_world_ns: [f64; 3],
 }
 
+/// What the integrator applied to a body's pose this tick, excluding the
+/// pose_corrections: the COM displacement (the sum over substeps of v_s * h when
+/// the pile solve substeps, else v * dt) and the rotation vector. Exact PE
+/// bookkeeping uses dz = com_displacement.z + sum(pose_corrections.z); with
+/// substeps this differs from v_after * dt.
+#[derive(Clone, Debug)]
+#[cfg_attr(feature = "python", derive(serde::Serialize))]
+pub(crate) struct IntegrationStep {
+    pub body_id: usize,
+    pub substeps: usize,
+    pub com_displacement_world_m: [f64; 3],
+    pub rotation_vector_world_rad: [f64; 3],
+    pub not_a_force: bool,
+}
+
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "python", derive(serde::Serialize))]
 pub(crate) struct Ledger {
@@ -142,6 +157,7 @@ pub(crate) struct Ledger {
     pub pairs: Vec<PairImpulse>,
     pub pose_corrections: Vec<PoseCorrection>,
     pub gravity: Vec<GravityImpulse>,
+    pub integration_steps: Vec<IntegrationStep>,
     pub joint_changes: Vec<JointChange>,
     pub actuation: Vec<Actuation>,
     pub arm_rows_registered: usize,
@@ -193,7 +209,7 @@ impl Capture {
             static_reaction_impulses_complete: !arm, physical_angular_conservation_validated: false,
             unresolved_subshape_endpoints: 0, dropped_records: 0, record_capacity: MAX_RECORDS,
             missing_producers: if arm { vec!["full_arm_generalized_stabilization_impulses_not_derived_from_recorded_dq", "static_reaction_of_unpaired_arm_stabilization_not_inferred", "arm_bias_gravity_coriolis_decomposition_not_exported"] } else { vec![] },
-            pairs: Vec::new(), pose_corrections: Vec::new(), gravity: Vec::new(),
+            pairs: Vec::new(), pose_corrections: Vec::new(), gravity: Vec::new(), integration_steps: Vec::new(),
             joint_changes: Vec::new(), actuation: Vec::new(), arm_rows_registered: 0,
             arm_rows_final_recorded: 0, arm_metadata_misses: 0, arm_final_pass_observed: false,
             arm_templates: Vec::new(),
@@ -226,7 +242,7 @@ impl Drop for Capture {
 }
 
 fn room(ledger: &mut Ledger) -> bool {
-    if ledger.pairs.len()+ledger.pose_corrections.len()+ledger.gravity.len()+ledger.joint_changes.len()+ledger.actuation.len() < MAX_RECORDS { true }
+    if ledger.pairs.len()+ledger.pose_corrections.len()+ledger.gravity.len()+ledger.integration_steps.len()+ledger.joint_changes.len()+ledger.actuation.len() < MAX_RECORDS { true }
     else {
         ledger.dropped_records += 1;
         ledger.body_velocity_impulses_complete = false;
@@ -279,6 +295,18 @@ pub(crate) fn pose(producer: &'static str, endpoint: Endpoint, translation_mm: V
             if room(ledger) {
                 ledger.pose_corrections.push(PoseCorrection { producer, endpoint,
                     com_translation_world_m: (translation_mm*0.001).into(),
+                    rotation_vector_world_rad: rotation_rad.into(), not_a_force: true });
+            }
+        }
+    });
+}
+
+pub(crate) fn integration(body_id: usize, substeps: usize, displacement_mm: V, rotation_rad: V) {
+    CURRENT.with(|slot| {
+        if let Some(ledger) = slot.borrow_mut().as_mut() {
+            if room(ledger) {
+                ledger.integration_steps.push(IntegrationStep { body_id, substeps,
+                    com_displacement_world_m: (displacement_mm*0.001).into(),
                     rotation_vector_world_rad: rotation_rad.into(), not_a_force: true });
             }
         }
