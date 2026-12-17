@@ -160,12 +160,24 @@ fn normal_stale(
         return false;
     };
     let local = m.subshape_pos1.unwrap_or_default().inverse() * relative * m.subshape_pos2.unwrap_or_default();
-    let Ok(Some(c)) = rapier3d::parry::query::contact(&Isometry3::identity(), l1.as_ref(), &local, l2.as_ref(), 0.005) else {
+    // Compare with what a cold regeneration of this leaf pair would produce
+    // (not the GJK/EPA normal: parry's manifold normal for curved leaves
+    // legitimately differs from it, and regenerating toward it every tick
+    // flickers). Stale = the cold manifold's normal disagrees.
+    use rapier3d::parry::query::{DefaultQueryDispatcher, PersistentQueryDispatcher};
+    let mut fresh: Vec<ContactManifold<(), V>> = Vec::new();
+    let _ = DefaultQueryDispatcher.contact_manifolds(&local, l1.as_ref(), l2.as_ref(), 0.005, &mut fresh, &mut None);
+    let Some(f) = fresh.iter().filter(|f| !f.points.is_empty()).min_by(|a, b| {
+        let da = a.points.iter().map(|p| p.dist).fold(f32::INFINITY, f32::min);
+        let db = b.points.iter().map(|p| p.dist).fold(f32::INFINITY, f32::min);
+        da.total_cmp(&db)
+    }) else {
         return false;
     };
     let Some(cached) = m.local_n1.try_normalize(1e-6) else { return false };
-    // local_n1 and c.normal1 are both in the subshape-1 frame.
-    cached.dot(&c.normal1) < 1f32.to_radians().cos()
+    let Some(cold) = f.local_n1.try_normalize(1e-6) else { return false };
+    // Both in the subshape-1 frame (leaf-pair query in that frame).
+    cached.dot(&cold) < 1f32.to_radians().cos()
 }
 
 /// A cached manifold whose deepest witness is shallower than the exact
