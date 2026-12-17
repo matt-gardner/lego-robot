@@ -86,8 +86,10 @@ for k in range(1, n + 1):
         vpos = v1_ - Jrep / mB
         pcs = [pc for pc in last.get("pose_corrections", []) if pc["endpoint"].get("body_id") == B]
         Wp = sum(mB * 9.81 * float(pc["com_translation_world_m"][2]) for pc in pcs)
-        Wproj_sum += Wp; Wint_sum += mB * 9.81 * vpos[2] * dt + Wg
-        resPE_sum += (PE1 - PE0) - mB * 9.81 * vpos[2] * dt - Wp
+        steps = [s for s in last.get("integration_steps", []) if s["body_id"] == B]
+        dz_int = float(steps[0]["com_displacement_world_m"][2]) if steps else vpos[2] * dt   # exact with substeps when recorded
+        Wproj_sum += Wp; Wint_sum += mB * 9.81 * dz_int + Wg
+        resPE_sum += (PE1 - PE0) - mB * 9.81 * dz_int - Wp
         resKE_sum += (KT1 + KR1 - KT0 - KR0) - Wrows - Wg
         Eseries.append((k, KT1, KR1, PE1))
         P = np.asarray(w.poses())[I]; V = np.asarray(w.velocities())[I]; X.append(P[:3].copy())
