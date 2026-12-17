@@ -226,6 +226,14 @@ impl Contact {
 
 /// World-space impulses persist between calls. Normals point from A to B.
 /// Returns the last maximum impulse update so callers can detect nonconvergence.
+/// LEGOPHYS_SPEC_FRICTION=1 (experiment): speculative rows (bias > 0) get the
+/// Coulomb radius mu * load like touching rows; a row that stays apart has
+/// load 0 and therefore no friction (Rapier treatment).
+fn spec_friction() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var_os("LEGOPHYS_SPEC_FRICTION").is_some_and(|v| v != "0"))
+}
+
 pub fn solve(b: &mut [Body], contacts: &mut [Contact], limit: usize, tolerance: f64) -> f64 {
     solve_with(b, contacts, limit, tolerance, true, |_, _| 0.)
 }
@@ -379,7 +387,7 @@ fn solve_with(
             let s2 = t2.dot(&slip2);
             let d2 = if inv[2] > 0. { -s2 / inv[2] } else { 0. };
             let tangent = (c.impulse - n * old) + *t1 * d1 + *t2 * d2;
-            let radius = if c.bias > 0. { 0. } else { c.friction * load };
+            let radius = if c.bias > 0. && !spec_friction() { 0. } else { c.friction * load };
             let next = n * load
                 + if tangent.norm_squared() > radius * radius {
                     tangent.normalize() * radius
