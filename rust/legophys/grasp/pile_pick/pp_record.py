@@ -29,6 +29,7 @@ TARGET = int(os.environ["TARGET"])
 GOAL_XY = np.array([float(v) for v in os.environ["GOAL"].split(",")])
 CLOSE = -0.17453
 FPS = 30
+DIAG_JAW = os.environ.get("DIAG_JAW") == "1"
 
 
 def _place(w, robot, servo, state, rep, locs, lift, heading, opened, q0, sec, ik):
@@ -82,6 +83,27 @@ def main(out):
     rec = dict(t=[], q=[], links=[], bodies=[], phase=[])
     state = {"phase": "settle", "next": 0.0}
     depth_max = [0.0]; qtime = [0.0]
+    if DIAG_JAW:
+        w.configure_impulse_ledger()
+    jaw_log = []
+
+    def jaw_probe():
+        """DIAG_JAW=1: per tick of close/lift, ledger normal force of each arm link on the target, contact heights
+        relative to the target's z extent and centre of mass, gripper joint angle."""
+        led = w.impulse_ledger(body_id=TARGET + 1)["last_native_interval"]
+        dt_ = w.dt; per = {}
+        for pp in led.get("pairs", []):
+            ea, eb = pp["a"], pp["b"]
+            arm_ep = ea if ea.get("kind") == "arm" else (eb if eb.get("kind") == "arm" else None)
+            if arm_ep is None:
+                continue
+            jn = float(np.linalg.norm(pp["normal_impulse_on_b_world_ns"])) / dt_
+            z = float(pp["application_point_world_m"][2])
+            d = per.setdefault(int(arm_ep.get("link_id") or -1), [0.0, []]); d[0] += jn; d[1].append(z)
+        P_ = w.poses()[TARGET]; R_ = quat_rot(P_[3:]); pts = locs[TARGET] @ R_.T + np.asarray(P_[:3])
+        jaw_log.append(dict(t=w.time, phase=state["phase"], grip=float(w.joints()[5]),
+                            links={k: (v[0], min(v[1]), max(v[1])) for k, v in per.items()},
+                            zlo=float(pts[:, 2].min()), zhi=float(pts[:, 2].max()), zc=float(P_[2])))
 
     def sample():
         _t = time.perf_counter()
@@ -89,6 +111,8 @@ def main(out):
         depth_max[0] = max(depth_max[0], float(w.arm_depth()))
         for c in w.current_arm_contacts():
             state.setdefault("acc", set()).add((int(c[0]), int(c[1])))
+        if DIAG_JAW and state["phase"] in ("close", "lift"):
+            jaw_probe()
         qtime[0] += time.perf_counter() - _t
         if w.time >= state["next"] - 1e-9:
             rec["t"].append(w.time); rec["q"].append(np.asarray(w.joints(), float))
@@ -139,6 +163,7 @@ def main(out):
             contact, half = pick_plan.grasp_contact(pick_plan.dense_points(texts[TARGET]) @ quat_rot(P_set[TARGET][3:]).T + P_set[TARGET][:3], heading)
             if contact is None:
                 continue
+            rep["grasp_rule"] = dict(getattr(pick_plan.grasp_contact, "last", {}))
         at, e2 = ik(contact, heading, q0)
         print("heading", round(math.degrees(heading), 1), "contact", np.round(contact, 4), "at", at is not None, round(e2, 5), flush=True)
         if at is None:
@@ -186,6 +211,21 @@ def main(out):
     servo.hold(sec(0.3))
     rep["lift_mm"] = float((w.poses()[TARGET][2] - z_lift) * 1e3)
     rep["picked"] = bool(rep["lift_mm"] >= 0.6 * dz_above * 1e3)
+    if DIAG_JAW:
+        both = [e for e in jaw_log if sum(1 for k, v in e["links"].items() if v[0] > 1e-3) >= 2]
+        first = both[0] if both else None
+        rep["jaw_diag"] = dict(
+            links_seen=sorted({k for e in jaw_log for k in e["links"]}),
+            both_jaws_loaded_ticks=len(both), ticks=len(jaw_log),
+            first_two_jaw=None if first is None else dict(t=first["t"], phase=first["phase"], grip=first["grip"],
+                force_N={k: round(v[0], 3) for k, v in first["links"].items()},
+                contact_z_mm={k: (round(v[1] * 1e3, 2), round(v[2] * 1e3, 2)) for k, v in first["links"].items()},
+                part_z_mm=(round(first["zlo"] * 1e3, 2), round(first["zc"] * 1e3, 2), round(first["zhi"] * 1e3, 2))),
+            max_force_N={str(k): round(max((e["links"].get(k, (0,))[0] for e in jaw_log), default=0), 3)
+                         for k in sorted({k for e in jaw_log for k in e["links"]})},
+            last_both_t=None if not both else both[-1]["t"],
+            grip_end=jaw_log[-1]["grip"] if jaw_log else None)
+        np.save(str(out) + ".jaw.npy", np.array(jaw_log, dtype=object), allow_pickle=True)
     if not rep["picked"] and os.environ.get("ABORT_ON_FAILED_PICK", "1") == "1":
         # abort: open the jaws in place, back out vertically, go home (no transport/place with an empty or bad hold)
         rep["aborted"] = True
@@ -202,9 +242,13 @@ def main(out):
     Pf = np.asarray(w.poses())
     fp = Pf[TARGET]
     zax = quat_rot(fp[3:])[:, 2]
+    # Tilt = change of the part's world-up direction vs its settled pre-pick pose (catalog body +Z is often
+    # horizontal, so the absolute body-Z tilt mislabels upright placements as 90 deg). Absolute kept for reference.
+    up0 = quat_rot(P_set[TARGET][3:]).T @ np.array([0., 0., 1.]); up1 = quat_rot(fp[3:]).T @ np.array([0., 0., 1.])
     rest_z = TABLE_Z - float((locs[TARGET] @ quat_rot(fp[3:]).T)[:, 2].min())
     rep.update(final_xy_error_mm=float(np.linalg.norm(fp[:2] - GOAL_XY) * 1e3), final_z_above_rest_mm=float((fp[2] - rest_z) * 1e3),
-               final_tilt_deg=math.degrees(math.acos(min(1., abs(zax[2])))),
+               final_tilt_deg=math.degrees(math.acos(float(np.clip(up0 @ up1, -1., 1.)))),
+               final_body_z_tilt_deg=math.degrees(math.acos(min(1., abs(zax[2])))),
                final_speed_m_s=float(np.linalg.norm(w.velocities()[TARGET][:3])))
     rep["placed"] = bool(rep["final_xy_error_mm"] <= 10 and abs(rep["final_z_above_rest_mm"]) <= 1.0 and rep["final_tilt_deg"] <= 5)
     # disturbance of every other part vs the settled pre-pick pose

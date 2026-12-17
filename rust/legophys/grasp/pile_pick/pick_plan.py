@@ -18,7 +18,7 @@ plan_targets(w, robot, P, texts, plan) -> (ranked candidates, rule_counts)
   is computed exactly as pp_record.py does (grasp_pose()).
 choose_goal(P, texts, target_xy) -> (goal_xy, clearance_mm) with WRIST_CLEAR around the goal free of parts.
 """
-import json, math
+import json, math, os
 import numpy as np
 from pile_pick import shape_points, world_points, exposure, quat_rot
 
@@ -39,17 +39,32 @@ def headings(P_i):
     return [yaw + math.pi / 2, yaw - math.pi / 2, yaw, yaw + math.pi]
 
 
-def grasp_contact(me, heading):
-    """Grasp-site position for a target with world sample points `me` (dense) and jaw heading: the jaws close along
-    gx at the highest level where the target's true cross-section is >= 80% of its full width along gx (non-box
-    parts: studs, arches and slopes put a narrow feature at the very top). Site sits 2.4 mm above that level, as
-    pp_record.py does for a box top."""
+PAD_BELOW_SITE = 0.0084   # fixed-jaw pad (link 4 mesh, robot 2102a9b): z from site-8.4 mm to site+2.1 mm (gripper down)
+PAD_ABOVE_SITE = 0.0021
+PAD_TABLE_CLEAR = 0.0010  # pad bottom stays >= 1 mm above the table
+TOP_MARGIN = 0.003        # grip centre >= 3 mm below the full-width band's top edge when the part is tall enough
+# Fixed-jaw pad inner face clearance outside the part along the closing axis at the descent end. 1 mm (old) is below
+# the measured-servo arm's +-2 mm static-friction xy error: the pad landed on the part's top edge (sparse survey).
+JAW_CLEAR = float(os.environ.get("JAW_CLEAR_MM", "3.5")) * 1e-3
+
+
+def grasp_contact(me, heading, table_z=-0.003):
+    """Grasp-site position for a target with world sample points `me` (dense) and jaw heading; jaws close along gx.
+
+    Rule (coordinator, after the sparse survey's top-edge escapes): find the FULL-WIDTH SIDE BAND = horizontal slabs
+    where the target's true cross-section along gx is >= 80% of its full width (non-box parts: studs, arches and
+    slopes are narrower at the top). Aim the pad's grip centre at min(middle of that band, centroid height of `me`),
+    capped >= TOP_MARGIN below the band's top edge, then place the site so the pad (PAD_BELOW/ABOVE_SITE about the
+    site) is centred there, but never lower than PAD_TABLE_CLEAR above the table. The old rule (site 2.4 mm above
+    the HIGHEST full-width level) put the pads ~2.4 mm higher, at the top edge after a few mm of arm error.
+    Tilted parts that never reach 80% use the widest slab if it is >= 50% of the full width, else (None, half)."""
     p = (me.min(0) + me.max(0)) / 2
     gx = np.array([math.cos(heading), math.sin(heading)])
     a = (me[:, :2] - p[:2]) @ gx
     half = float(np.abs(a).max()); full = float(a.max() - a.min())
-    top = float(me[:, 2].max()); zsel = None; best = (0.0, top)
-    for z in np.arange(top, top - 0.010, -0.0005):
+    top = float(me[:, 2].max()); bot = float(me[:, 2].min())
+    band = []; best = (0.0, top)
+    for z in np.arange(top, bot - 1e-9, -0.0005):
         sl = np.abs(me[:, 2] - z) <= 0.0005
         if sl.sum() < 2:
             continue
@@ -57,14 +72,22 @@ def grasp_contact(me, heading):
         if wz > best[0]:
             best = (wz, float(z))
         if wz >= 0.8 * full:
-            zsel = float(z); break
-    if zsel is None:
-        # tilted parts (e.g. a plate at 35 deg) never reach 80% of their full width in any horizontal slab: grasp at
-        # the widest slab if it is at least half the full width, else the jaws would close on nothing.
+            band.append(float(z))
+    if not band:
         if best[0] < 0.5 * full:
             return None, half
-        zsel = best[1]
-    return np.r_[p[:2] - gx * (half + 0.001 - 0.00735), zsel + .0024], half
+        band = [best[1]]
+    b_hi, b_lo = max(band), min(band)
+    zc = min((b_hi + b_lo) / 2, float(me[:, 2].mean()), b_hi - TOP_MARGIN)
+    zc = max(zc, b_lo)
+    site = zc + (PAD_BELOW_SITE - PAD_ABOVE_SITE) / 2
+    site = max(site, table_z + PAD_TABLE_CLEAR + PAD_BELOW_SITE)
+    if os.environ.get("GRASP_RULE") == "top":   # pre-fix rule: 2.4 mm above the highest full-width level
+        site = b_hi + 0.0024
+    site += float(os.environ.get("GRASP_DZ_MM", "0")) * 1e-3
+    grasp_contact.last = dict(band_mm=(round(b_lo * 1e3, 2), round(b_hi * 1e3, 2)), grip_centre_mm=round(zc * 1e3, 2),
+                              site_mm=round(site * 1e3, 2), pad_mm=(round((site - PAD_BELOW_SITE) * 1e3, 2), round((site + PAD_ABOVE_SITE) * 1e3, 2)))
+    return np.r_[p[:2] - gx * (half + JAW_CLEAR - 0.00735), site], half
 
 
 def grasp_pose(w, robot, me, heading, q0):
