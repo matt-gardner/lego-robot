@@ -331,6 +331,8 @@ thread_local! {
     static CERTIFIED: std::cell::RefCell<std::collections::HashMap<Vec<usize>, u64>> = std::cell::RefCell::new(std::collections::HashMap::new());
     /// perf LEGOPHYS_STICK_COLLAPSE: bodies whose island stick_first rejected (reverted) in its last call.
     pub(crate) static STICK_REJECTED: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// perf LEGOPHYS_STICK_COLLAPSE: bodies advanced once per tick in the solve in progress (set by pile.rs at s = 0).
+    pub(crate) static COLLAPSED_NOW: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 /// perf study LEGOPHYS_STICK_EXACT_PER_TICK=last|first: run the exact (interior-point) path on one substep per
 /// tick only; on the other substeps the island keeps the iterative/PGS result exactly as a rejected island does.
@@ -842,6 +844,19 @@ fn stick_first(
                 }
             }
         }
+        // perf collapse: a collapsed island (certified stick last tick, advanced once per tick) is accepted only if it
+        // still sticks; no de Saxce sliding acceptance at s = 0 (B: the full-tick PGS KE is a looser reference).
+        // Any slide -> rejected -> pile.rs undoes and re-substeps it.
+        COLLAPSED_NOW.with(|cn| {
+            let cn = cn.borrow();
+            if !cn.is_empty() {
+                for i in 0..nb.min(cn.len()) {
+                    if cn[i] && !fixed[i] {
+                        ds_ok[root[i]] = false;
+                    }
+                }
+            }
+        });
         let (mut bad2, h2, w2) = check(b, contacts);
         // de Saxce-converged islands: Coulomb check that also admits exact sliding rows
         // (|v_n| <= TOL, |lam_t| = mu lam_n, lam_t opposite to v_t).
