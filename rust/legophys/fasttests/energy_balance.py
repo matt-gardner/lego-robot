@@ -17,6 +17,16 @@ fx = json.load(open(os.path.join("fixtures", "push_pile_v4_0001_20mm_s_ramp.json
 ramp = fx["ramp"]
 w = legophys.World.from_compiled(fx["compiled"]["xml"], fx["compiled"]["description"])
 ids = [w.add_catalog_part(json.dumps(p["manifest"]), p["xyz"], p["wxyz"]) - 1 for p in fx["parts"]]
+SNAP = os.environ.get("SNAP")   # path of a squeeze_replay export from THIS wheel (native checked); starts at its tick
+SNAP_T = 0
+if SNAP:
+    import hashlib
+    meta = json.load(open(SNAP + ".json"))
+    nat = hashlib.sha256(open(legophys._native.__file__, "rb").read()).hexdigest()[:8]
+    assert meta["native"] == nat, f"snapshot from native {meta['native']}, this wheel is {nat}: no cross-load"
+    w = legophys.World.restore(open(SNAP, "rb").read())
+    SNAP_T = int(meta["tick"])
+    assert SNAP_T <= T0, "SNAP tick must be <= T0"
 mp = next(r for r in w.body_mass_properties() if r["id"] == B)
 m = float(mp["mass_kg"]); c_local = np.asarray(mp["center_of_mass_m"], float)
 I_key = "tensor_kg_m2"
@@ -44,9 +54,20 @@ checked = False
 for i, (g, ticks) in enumerate(fx["schedule"]):
     g = np.asarray(g, float)
     if i == 0:
+        if SNAP_T >= ticks:
+            tick += ticks; prev = g; dt = w.dt; last_goal = g; continue
+        assert not SNAP, "SNAP inside the settle segment is not supported"
         w.control(list(map(float, g))); w.step(ticks); tick += ticks; prev = g; dt = w.dt; continue
     ramped = i >= ramp["from_segment"]
     for k in range(1, ticks + 1):
+        if ramped and k <= ramp["ticks"]:
+            last_goal = prev + (g - prev) * (k / ramp["ticks"])
+        elif k == 1 or (ramped and k == ramp["ticks"] + 1):
+            last_goal = g
+        if tick + 1 <= SNAP_T:
+            tick += 1; continue
+        if SNAP and tick == SNAP_T:
+            w.control(list(map(float, last_goal)))      # restored world: re-command the current goal
         if ramped and k <= ramp["ticks"]:
             w.control(list(map(float, prev + (g - prev) * (k / ramp["ticks"]))))
         elif k == 1 or (ramped and k == ramp["ticks"] + 1):
@@ -90,8 +111,12 @@ for i, (g, ticks) in enumerate(fx["schedule"]):
                 Wt = Jt @ va + np.cross(lever, Jt) @ oa
                 Wc = C @ oa
                 Wtot = J @ va + M @ oa
-                gk = (partner(r), r["phase"])
-                a = groups.setdefault(gk, {"normal": 0.0, "friction": 0.0, "couple": 0.0, "total": 0.0, "rows": 0})
+                gap = float(r.get("signed_gap_m") or 0.0)
+                cls = "spec" if r.get("speculative") else ("band+" if gap > 0 else ("pen" if gap < 0 else "gap0"))
+                gk = (partner(r), r["phase"] + "/" + cls)
+                a = groups.setdefault(gk, {"normal": 0.0, "friction": 0.0, "couple": 0.0, "total": 0.0, "rows": 0,
+                                           "max_gap_um": -1e9, "min_gap_um": 1e9})
+                a["max_gap_um"] = max(a["max_gap_um"], gap * 1e6); a["min_gap_um"] = min(a["min_gap_um"], gap * 1e6)
                 a["normal"] += Wn; a["friction"] += Wt; a["couple"] += Wc; a["total"] += Wtot; a["rows"] += 1
             pc = [x for x in last.get("pose_corrections", []) if x["endpoint"].get("body_id") == B]
             # Post-integration velocity repairs change v after positions were integrated: the position update used
@@ -102,7 +127,10 @@ for i, (g, ticks) in enumerate(fx["schedule"]):
                     J_rep += (1.0 if r["b"]["body_id"] == B else -1.0) * np.asarray(r["impulse_on_b_world_ns"], float)
             v_pos = v1 - J_rep / m
             Wg = -m * G * va[2] * dt                       # gravity work on KE (impulse-exact, v_avg)
-            dPE_int = m * G * v_pos[2] * dt                # PE change of the symplectic-Euler position update (dz = v+ dt)
+            steps = [s for s in last.get("integration_steps", []) if s["body_id"] == B]
+            # PE change of the position update: the recorded integration step when the ledger has it (exact with
+            # substeps), else the symplectic-Euler estimate dz = v_pos dt
+            dPE_int = m * G * (float(steps[0]["com_displacement_world_m"][2]) if steps else v_pos[2] * dt)
             W_proj = sum(m * G * float(x["com_translation_world_m"][2]) for x in pc)   # PE change by pose corrections only
             Wsum = sum(a["total"] for a in groups.values())
             dE = (KT1 + KR1 + PE1) - (KT0 + KR0 + PE0)
@@ -114,7 +142,9 @@ for i, (g, ticks) in enumerate(fx["schedule"]):
                    "residual_KE": dKE - Wsum - Wg, "speed": float(np.linalg.norm(v1)),
                    "com_z_mm": c1[2] * 1e3,
                    "groups": {f"{p}|{ph}": a for (p, ph), a in groups.items()},
-                   "pose_corrections": pc}
+                   "pose_corrections": pc,
+                   "partner_speed": {f"b{j}": float(np.linalg.norm(np.asarray(w.velocities())[j - 1][:3]))
+                                     for j in {int(k[0][1:]) for k in groups if k[0].startswith("b")}}}
             rows_out.append(row)
             prev_state = s1
         if tick >= T1:
@@ -129,7 +159,8 @@ print(f"{'tick':>6} {'t':>7} {'|v|':>7} {'comz_mm':>8} {'KEt_uJ':>8} {'KEr_uJ':>
       f"{'Wrows_nJ':>9} {'Wg_nJ':>8} {'resKE_nJ':>9} {'Wproj_nJ':>9} {'Wint_nJ':>8} {'resPE_nJ':>9}  largest group works (nJ)")
 for r in rows_out:
     gs = sorted(r["groups"].items(), key=lambda kv: -abs(kv[1]["total"]))[:4]
-    gtxt = "  ".join(f"{k}: n{v['normal']*1e9:+.1f} f{v['friction']*1e9:+.1f} c{v['couple']*1e9:+.1f}" for k, v in gs)
+    gtxt = "  ".join(f"{k}: n{v['normal']*1e9:+.1f} f{v['friction']*1e9:+.1f} c{v['couple']*1e9:+.1f}"
+                     + (f" [v{r['partner_speed'].get(k.split('|')[0], 0)*1e3:.0f}mm/s]" if k.startswith("b") else "") for k, v in gs)
     print(f"{r['tick']:>6} {r['t']:>7.4f} {r['speed']:>7.4f} {r['com_z_mm']:>8.3f} {r['KE_trans']*1e6:>8.3f} {r['KE_rot']*1e6:>8.3f} "
           f"{r['PE']*1e6:>9.3f} {r['E']*1e6:>9.3f} {r['dE']*1e9:>8.2f} {r['W_rows']*1e9:>9.2f} {r['W_gravity']*1e9:>8.2f} "
           f"{r['residual_KE']*1e9:>9.2f} {r['W_proj']*1e9:>9.3f} {r['W_integrator']*1e9:>8.3f} {r['residual_PE']*1e9:>9.2e}  {gtxt}")
