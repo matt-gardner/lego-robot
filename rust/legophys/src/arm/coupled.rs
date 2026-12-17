@@ -308,6 +308,17 @@ impl Robot {
     pub fn limits(&self) -> [[f64; 2]; 6] {
         self.model.limits()
     }
+    /// Joint torques (N m) the servos must supply to hold pose `q` at rest: the arm model's dynamics bias at dq = 0
+    /// (gravity; the same term non-external mode feeds forward as bias/kp). Pure.
+    pub fn gravity_torque(&self, q: [f64; 6]) -> [f64; 6] {
+        let frames = self.model.frames(q);
+        let (_, bias) = self.model.dynamics(&frames, Q::zeros());
+        std::array::from_fn(|i| bias[i])
+    }
+    /// Position gain of the servo model (N m/rad).
+    pub fn servo_kp(&self) -> f64 {
+        self.model.kp
+    }
     #[cfg(feature = "python")]
     pub fn settlement_radii(&self) -> [f64; 6] {
         std::array::from_fn(|i| crate::settlement::collision_radius(&self.shapes[i]))
