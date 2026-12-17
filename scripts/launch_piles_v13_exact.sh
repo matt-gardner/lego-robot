@@ -43,7 +43,7 @@ for ((b=0; b<BATCHES; b++)); do
       --engine-override --settle-s 20 \
       --status "PRODUCTION legophys $VER exact-release (native ${NATIVE:0:12}); $LIST; generator $GEN spawn rule v12b-defer; scene v13-rim; gen settle-switch" > $D.log 2>&1
     rc=$?
-    echo "done $s rc=$rc wall_s=$(echo "$(date +%s.%N) - $t0" | bc)"
+    echo "done $s rc=$rc wall_s=$(awk -v a=$t0 -v b=$(date +%s.%N) 'BEGIN{printf "%.1f", b-a}')"
   }
   export -f one; export PY OUT GEN VER NATIVE ELIGIBLE LIST
   seq $LO $HI | xargs -P ${WORKERS:-10} -I{} bash -c 'one {}' | tee $OUT/wall.txt
