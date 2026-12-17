@@ -42,7 +42,7 @@ def headings(P_i, me=None):
     HEADINGS=faces (class-B: standing tiles/panels, where the body yaw does not give the side faces): from the part's
     actual horizontal cross-section `me` (world sample points) - the direction of MINIMUM horizontal width first
     (closing across the two largest vertical faces), then its reverse, then the perpendicular pair."""
-    if os.environ.get("HEADINGS") == "faces" and me is not None:
+    if os.environ.get("HEADINGS", "faces") == "faces" and me is not None:
         xy = me[:, :2] - me[:, :2].mean(0)
         th = np.radians(np.arange(0, 180, 1.0))
         wid = [float(np.ptp(xy @ np.array([math.cos(t), math.sin(t)]))) for t in th]
@@ -123,6 +123,17 @@ def grasp_pose(w, robot, me, heading, q0):
         q, ep, er, ok = robot.ik(w, "grasp", list(map(float, pos)), heading, seed=list(map(float, seed)))
         return np.asarray(q[:5]) if ok else None
     at = ik(contact, q0)
+    if at is None and os.environ.get("GRASP_Z_FALLBACK", "1") == "1":
+        g = getattr(grasp_contact, "last", {}) or {}
+        if g.get("band_mm"):
+            lift_pad = (PAD_BELOW_SITE - PAD_ABOVE_SITE) / 2
+            z_min = max(g["band_mm"][0] * 1e-3 + lift_pad, -0.003 + PAD_TABLE_CLEAR + PAD_BELOW_SITE)
+            for zs in np.arange(g["band_mm"][1] * 1e-3 - TOP_MARGIN + lift_pad, z_min - 1e-9, -0.003):
+                c2 = np.r_[contact[:2], zs]
+                at = ik(c2, q0)
+                if at is not None:
+                    contact = c2
+                    break
     if at is None:
         return None
     for dz in np.arange(0.05, 0.009, -0.0025):

@@ -51,7 +51,7 @@ def _corot(site0, off, goal_xy):
     """TRANSPORT_COROTATE=1: the gripper yaw turns with the base azimuth during transport (a 5-DOF arm holding a
     fixed world yaw across a large azimuth change runs out of wrist roll: classB s53/s71 failed IK at mid-transport
     with zero position error). Returns (dst site, yaw change d); the held offset is rotated by d."""
-    if os.environ.get("TRANSPORT_COROTATE") != "1":
+    if os.environ.get("TRANSPORT_COROTATE", "1") != "1":
         return np.r_[np.asarray(goal_xy) + off, site0[2]], 0.0
     b0 = site0[:2] - off
     d = (math.atan2(goal_xy[1], goal_xy[0]) - math.atan2(b0[1], b0[0]) + math.pi) % (2 * math.pi) - math.pi
@@ -277,6 +277,28 @@ def main(out):
                 continue
             rep["grasp_rule"] = dict(getattr(pick_plan.grasp_contact, "last", {}))
         at, e2 = ik(contact, heading, q0)
+        if at is None and not TILT and os.environ.get("GRASP_Z_FALLBACK", "1") == "1":
+            # s55 fallback (tall parts): other grasp heights inside the full-width side band, highest first, keeping
+            # the grip centre >= TOP_MARGIN below the band top and the pad >= PAD_TABLE_CLEAR above the table.
+            gr = rep.get("grasp_rule") or {}
+            if gr.get("band_mm"):
+                b_lo, b_hi = gr["band_mm"][0] * 1e-3, gr["band_mm"][1] * 1e-3
+                lift_pad = (pick_plan.PAD_BELOW_SITE - pick_plan.PAD_ABOVE_SITE) / 2
+                z_min = max(b_lo + lift_pad, TABLE_Z + pick_plan.PAD_TABLE_CLEAR + pick_plan.PAD_BELOW_SITE)
+                z_max = b_hi - pick_plan.TOP_MARGIN + lift_pad
+                tried = []
+                for zs in np.arange(z_max, z_min - 1e-9, -0.003):
+                    if abs(zs - contact[2]) < 1e-4:
+                        continue
+                    c2 = np.r_[contact[:2], zs]
+                    at, e2 = ik(c2, heading, q0); tried.append(round(float(zs) * 1e3, 1))
+                    if at is not None:
+                        rep.setdefault("grasp_z_fallback", []).append(dict(heading_deg=round(math.degrees(heading), 1),
+                                                                          from_site_mm=round(float(contact[2]) * 1e3, 1), to_site_mm=round(float(zs) * 1e3, 1)))
+                        contact = c2
+                        break
+                if at is None:
+                    rep.setdefault("grasp_z_fallback_failed", []).append(dict(heading_deg=round(math.degrees(heading), 1), tried_site_mm=tried))
         print("heading", round(math.degrees(heading), 1), "contact", np.round(contact, 4), "at", at is not None, round(e2, 5), flush=True)
         if at is None:
             continue
