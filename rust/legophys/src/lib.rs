@@ -627,6 +627,10 @@ fn stick_first(
                     if both_moving { ccp_slip[k] } else { 0. }
                 }).collect();
                 let starts_env = std::env::var("LEGOPHYS_STICK_DS_STARTS").unwrap_or_else(|_| "a".into());
+                // The CCP minimises KE over the whole cone, so it bounds every Coulomb solution
+                // from below; if it is itself slip-free it IS the maximally dissipative Coulomb
+                // solution and no other start can beat it.
+                let starts_env = if ccp_slip.iter().all(|x| *x <= DS_TOL) { "a".to_string() } else { starts_env };
                 let mut best: Option<(f64, (Vec<(V, V)>, Vec<V>), char)> = None;
                 let mut conv_kes: Vec<(char, f64)> = vec![];
                 let mut it_max = 0;
