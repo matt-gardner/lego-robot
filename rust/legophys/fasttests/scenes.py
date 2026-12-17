@@ -3777,5 +3777,7 @@ def _():
                                "batch_1310-1349/seed_01334/failed_attempt_s1334_0001", warm=False)
     return _wproj_gate(w, mans, 2.0)
 
+import mass_ratio as _mass_ratio
+_mass_ratio.register(SCENES)
 
 _apply_coulomb_limits()

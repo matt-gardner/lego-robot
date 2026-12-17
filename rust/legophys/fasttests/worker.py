@@ -39,9 +39,12 @@ def main():
         # answered by an exact fallback row; panics without a fallback = silently dropped contact rows -> FAIL.
         c = dict(cpc())
         info["caught_panics"] = c
-        dropped = int(c.get("epa_panics", 0)) - int(c.get("epa_fallbacks", 0))
-        if dropped > 0:
-            info.update(passed=False, error=f"{dropped} contact row(s) dropped after caught EPA panics: {c}")
+        dropped = (int(c.get("epa_panics", 0)) + int(c.get("epa_inconsistent", 0)) + int(c.get("epa_inconsistent_solver", 0))
+                   - int(c.get("epa_fallbacks", 0)))
+        if "epa_inconsistent_solver" not in c:      # pre-80d2769 wheels: inconsistent rows were report-only drops
+            dropped = int(c.get("epa_panics", 0)) - int(c.get("epa_fallbacks", 0))
+        if dropped != 0:
+            info.update(passed=False, error=f"caught EPA panics/inconsistent rows != exact fallbacks (diff {dropped}): {c}")
     info["wall_s"] = time.time() - t0
 
     def clean(o):
