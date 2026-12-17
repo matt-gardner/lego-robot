@@ -71,7 +71,7 @@ fn validation(rows:&[Row],body:&Body,u:U,p:&[(V,V)])->(f64,f64) {
             excess=excess.max((*impulse-n*load).norm()).max(torque.norm());
         } else {
             let axial=n.dot(torque);
-            excess=excess.max(axial.abs()-5.*load).max((*torque-n*axial).norm()-0.5*load);
+            excess=excess.max(axial.abs()-5.*load).max((*torque-n*axial).norm()-super::row_sweep::roll_mm()*load);
         }
         let relative=v+w.cross(&row.arm)-row.jac*dq;
         let kn=n.dot(&(row.k*n));
@@ -117,9 +117,9 @@ pub(super) fn law_observation(rows:&[Row],body:&Body,dq:Q)->serde_json::Value{
         let alignment=|force:V,speed:V|{let scale=force.norm()*speed.norm();if scale>0.{Some(-force.dot(&speed)/scale)}else{None}};
         serde_json::json!({"index":index,"slot":r.slot,"speculative":r.approach_speed>0.,
             "normal_load":load,"normal_slack_mm_s":slack,"normal_update_defect":(next-load).abs(),
-            "coulomb_margin":load-tangent.norm(),"rolling_margin":0.5*load-rolling.norm(),
+            "coulomb_margin":load-tangent.norm(),"rolling_margin":super::row_sweep::roll_mm()*load-rolling.norm(),
             "twisting_margin":5.*load-axial.abs(),
-            "coulomb_utilization":ratio(tangent.norm(),load),"rolling_utilization":ratio(rolling.norm(),0.5*load),
+            "coulomb_utilization":ratio(tangent.norm(),load),"rolling_utilization":ratio(rolling.norm(),super::row_sweep::roll_mm()*load),
             "twisting_utilization":ratio(axial.abs(),5.*load),
             "tangential_velocity_mm_s":[vt.x,vt.y,vt.z],"tangential_speed_mm_s":vt.norm(),
             "rolling_velocity_rad_s":[wt.x,wt.y,wt.z],"rolling_speed_rad_s":wt.norm(),"torsion_velocity_rad_s":wn,
