@@ -26,7 +26,11 @@ def numeric(name):
 DB, VMAX = numeric("legophys_servo_deadband_rad"), numeric("legophys_servo_max_target_velocity_rad_s")
 h = model.opt.timestep
 STEP, T, SETTLE = 0.2, 0.5, 2.0
-starts = {"q0": fx["schedule"][0][0], "approach": fx["schedule"][1][0], "descend": fx["schedule"][2][0]}
+# 'descend' = the fixture's descend goal with shoulder_lift -0.2 rad: at the goal itself the jaws rest on the table
+# and every step run was a contact case (servo_descend_clear.py: 93 contact ticks; -0.2 rad: 0), which is not what
+# a servo-dynamics oracle should compare (coordinator, measured-servo review).
+_desc = list(fx["schedule"][2][0]); _desc[1] -= 0.2
+starts = {"q0": fx["schedule"][0][0], "approach": fx["schedule"][1][0], "descend": _desc}
 
 
 def advance(data, goal, s, n, every=None, rec=None):

@@ -1513,7 +1513,10 @@ def _stack_place(fx_name, stop_on_contact=False, stud_tag=False):
     rel = Rs.T @ (P[top][:3] - P[sup][:3])
     zt, zs = quat_rot(P[top][3:])[:, 2], Rs[:, 2]
     tilt = math.degrees(math.acos(min(1.0, abs(float(zt @ zs)))))     # z-axis tilt; yaw is free
-    seated = bool(min(abs(rel[2] - 0.0096), abs(rel[2] - 0.0112)) <= 5e-4
+    # Engaged only (coordinator): rel z 9.6 +- 0.5 mm. The former alternative 11.2 mm (= 9.6 + 1.6, the top resting on
+    # the stud tops) was accepted while clutch was unmodelled; A2 showed a free brick self-centres and engages without
+    # clutch, so 11.2 after a placement means a misaligned placement, not a seat.
+    seated = bool(abs(rel[2] - 0.0096) <= 5e-4
                   and float(np.hypot(rel[0], rel[1])) <= 2e-3 and tilt <= 1.0)
     return result(final_xy * 1e3 <= 0.1 and seated, final_xy * 1e3, 0.1,
                   "mm final support xy displacement (grasp_stress support_drift_mm; and top seated on support)",
@@ -1750,8 +1753,25 @@ def _():
             slip = max(slip, float(np.linalg.norm(r - anchor)))
     lift = (float(w.poses()[tgt][2]) - z_start) * 1e3
     loads = list(w.jaw_loads(tgt + 1))
-    return result(slip * 1e3 <= 0.1 and lift >= 55, slip * 1e3, 0.1, "mm target slip in jaw frame (and lift >= 55 mm)",
-                  lift_mm=lift, jaw_loads=loads, arm_depth_mm=float(w.arm_depth()) * 1e3)
+    # Physical lift gate (coordinator): the held part's lowest point clears the highest other part whose xy
+    # footprint overlaps it by >= 10 mm (world AABBs from collision bounds + pose). A fixed 55 mm lift was arbitrary,
+    # and the measured servo's static-friction band legitimately takes ~1 mm off any commanded lift.
+    P = np.asarray(w.poses())
+    props = w.body_mass_properties()
+
+    def aabb(i):
+        lo, hi = (np.asarray(v) for v in props[i]["collision_bounds_m"])
+        c = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
+        c = c @ quat_rot(P[i][3:]).T + P[i][:3]
+        return c.min(0), c.max(0)
+    tlo, thi = aabb(tgt)
+    below = [aabb(i)[1][2] for i in range(len(P)) if i != tgt
+             and np.all(aabb(i)[0][:2] <= thi[:2]) and np.all(aabb(i)[1][:2] >= tlo[:2])]
+    surface = max(below) if below else TABLE_Z
+    clearance = (float(tlo[2]) - float(surface)) * 1e3
+    return result(slip * 1e3 <= 0.1 and clearance >= 10.0, slip * 1e3, 0.1,
+                  "mm target slip in jaw frame (and held part's bottom >= 10 mm above the pile surface under it)",
+                  lift_mm=lift, clearance_mm=clearance, jaw_loads=loads, arm_depth_mm=float(w.arm_depth()) * 1e3)
 
 
 def _press_box(newtons, drop_m, ticks=200, off_m=0.002):
