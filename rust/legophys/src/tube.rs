@@ -203,6 +203,8 @@ thread_local! { pub(crate) static TILTED_CALLS: std::cell::Cell<(u64, u64)> = co
 // entering the bore, where narrow wall basins hide between coarse caps);
 // direct callers (tests) get it by default.
 thread_local! { pub(crate) static BNB_PARTNER: std::cell::Cell<bool> = const { std::cell::Cell::new(true) }; }
+// Cylinder partner of the current `tilted` query (for the analytic seeds).
+thread_local! { pub(crate) static STUD: std::cell::Cell<Option<Cylinder>> = const { std::cell::Cell::new(None) }; }
 fn set_prod(s: &'static str) { PRODUCER.with(|p| p.set(s)); }
 
 fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[crate::collision::ClipPlane],
@@ -284,7 +286,9 @@ fn tilted_block(t:&Tube,other:&SharedShape,pose:&Isometry3<f32>,margin:f32)->Vec
         {
             let support=other.as_support_map().unwrap();
             BNB_PARTNER.with(|b| b.set(other.as_cylinder().is_some()));
+            STUD.with(|s| s.set(other.as_cylinder().copied()));
             contacts.extend(t.tilted_line(pose,support,margin));
+            STUD.with(|s| s.set(None));
             BNB_PARTNER.with(|b| b.set(true));
             if contacts.len()==1 && contacts[0].normal1.y.abs()>0.5 && contacts[0].normal1.y.abs()<0.999
                 // Shallow contacts only: extra end witnesses on a deep
@@ -989,7 +993,7 @@ impl Tube {
             cap.axis = Vector3::new(a.cos(), 0., a.sin());
             contact_support_map_support_map(pose, &*cap, other, prediction + bore * (1. - (step * 0.5).cos()))
         };
-        if !crate::env_flag!("LEGOPHYS_TILTED_NO_BNB") && !crate::env_flag!("LEGOPHYS_TILTED_SINGLE_START")
+        if crate::env_flag!("LEGOPHYS_TILTED_BNB") && !crate::env_flag!("LEGOPHYS_TILTED_SINGLE_START")
             && BNB_PARTNER.with(|b| b.get()) {
             return self.tilted_bnb(pose, other, prediction);
         }
@@ -1010,9 +1014,17 @@ impl Tube {
         if std::env::var_os("LEGOPHYS_DIAG_TILTED_STATS").is_some() {
             Self::tilted_stats(pose, other, prediction, self);
         }
-        for s in starts {
-            let mut local = samples[s].clone();
-            let mut angle = s as f32 * coarse;
+        let mut seeds: Vec<(f32, Option<Contact>)> = starts.iter().map(|&s| (s as f32 * coarse, samples[s].clone())).collect();
+        if !single && !crate::env_flag!("LEGOPHYS_TILTED_NO_STUD_SEED") {
+            if let Some(cyl) = STUD.with(|s| s.get()) {
+                for a in self.stud_seeds(pose, &cyl) {
+                    if let Some(c) = at(&mut cap, a, coarse) { seeds.push((a, Some(c))); }
+                }
+            }
+        }
+        for (a0, c0) in seeds {
+            let mut local = c0;
+            let mut angle = a0;
             let mut step = coarse;
             for _pass in 1..9 {
                 let witness = local.as_ref().unwrap();
@@ -1044,6 +1056,48 @@ impl Tube {
         }
         TILTED_CALLS.with(|t| { let (n, s) = t.get(); t.set((n + 1, s)); });
         best.filter(|c| c.dist <= prediction)
+    }
+
+    /// Analytic seed azimuths for a cylinder partner (a stud at the bore). The
+    /// stud's farthest-from-axis material inside the tube slab is an extreme
+    /// point of the convex set stud ∩ slab, so it lies on a stud rim circle
+    /// (within the slab) or on the curve where a slab plane y = ±h cuts the
+    /// stud's lateral surface. Evaluate both curves densely (plain
+    /// arithmetic, no GJK) and return the azimuths of the radial maximum and
+    /// of the deepest exit min(r - bore, ro - r, h - |y|) among them.
+    /// Off: LEGOPHYS_TILTED_NO_STUD_SEED.
+    pub fn stud_seeds(&self, pose: &Isometry3<f32>, cyl: &Cylinder) -> Vec<f32> {
+        let (ht, bore, ro) = (self.outer.half_height, self.bore as f32, self.outer.radius);
+        let (h, r) = (cyl.half_height, cyl.radius);
+        let u = pose.rotation * Vector3::y();
+        let mut best_r = (f32::MIN, 0f32);
+        let mut best_e = (0f32, None::<f32>);
+        let mut consider = |p: Point3<f32>| {
+            if p.y.abs() > ht { return; }
+            let rr = p.x.hypot(p.z);
+            if rr < bore { return; }
+            let az = p.z.atan2(p.x);
+            if rr > best_r.0 { best_r = (rr, az); }
+            let e = (rr - bore).min(ro - rr).min(ht - p.y.abs());
+            if e > best_e.0 { best_e = (e, Some(az)); }
+        };
+        let n = 720;
+        for i in 0..n {
+            let th = i as f32 * std::f32::consts::TAU / n as f32;
+            let w = Vector3::new(r * th.cos(), 0., r * th.sin());
+            for s in [-1f32, 1.] { consider(pose * Point3::new(w.x, s * h, w.z)); }
+            if u.y.abs() > 0. {
+                let base = pose * Point3::new(w.x, 0., w.z);
+                for y in [-ht, ht] {
+                    let t = (y - base.y) / u.y;
+                    if t.abs() <= h { consider(base + u * t); }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        if best_r.0 > bore { out.push(best_r.1); }
+        if let Some(a) = best_e.1 { if (a - best_r.1).abs() > 0. { out.push(a); } }
+        out
     }
 
     /// Global branch-and-bound over cap azimuth for `tilted`.
@@ -2288,7 +2342,8 @@ fn tilted_studs_at_bore_mouth_never_under_report() {
     let mut seed = 12345u64;
     let mut rnd = || { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); ((seed >> 33) as f32) / (1u64 << 31) as f32 };
     let (mut worst, mut n) = (0f32, 0);
-    for _ in 0..300 {
+    let count: usize = std::env::var("SWEEP_N").ok().and_then(|s| s.parse().ok()).unwrap_or(300);
+    for _ in 0..count {
         let tilt = (5. + 35. * rnd()).to_radians();
         let az = std::f32::consts::TAU * rnd();
         let rot = rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::new(az.cos(), 0., az.sin()) * tilt);
