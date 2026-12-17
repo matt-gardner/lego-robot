@@ -1835,7 +1835,7 @@ fn squeeze_minnorm(rows: &mut [Contact]) -> bool {
 mod squeeze_tests {
     use super::*;
     fn row(normal: V, load: f64) -> Contact {
-        Contact { pair: [0, 1], arms: [V::zeros(); 2], normal, friction: 0.5, impulse: normal * load, bias: 0. }
+        Contact { pair: [0, 1], arms: [V::zeros(); 2], normal, friction: 0.5, impulse: normal * load, bias: 0., warm: None }
     }
     fn body(inverse_mass: f64) -> Body {
         Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass, inverse_inertia: M::zeros() }
@@ -1870,7 +1870,7 @@ mod squeeze_tests {
         let fixed = || Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass: 0., inverse_inertia: M::zeros() };
         let light = Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass: 1e4, inverse_inertia: M::identity() * 1e4 };
         let mut b = [fixed(), fixed(), light];
-        let wall = |pair: [usize; 2], normal: V, arm: V| Contact { pair, arms: [V::zeros(), arm], normal, friction: 0.5, impulse: normal * 1e3, bias: 0. };
+        let wall = |pair: [usize; 2], normal: V, arm: V| Contact { pair, arms: [V::zeros(), arm], normal, friction: 0.5, impulse: normal * 1e3, bias: 0., warm: None };
         let mut c = vec![wall([0, 2], V::x(), V::new(-4., 1., 0.)), wall([1, 2], -V::x(), V::new(4., -3., 0.))];
         let bound = 100. * weight_per_kg / 1e4;
         let mut peaks = Vec::new();
@@ -2513,6 +2513,7 @@ fn advance_scene(
                         friction: geometry.pair_friction(a, m.subshape1, b),
                         impulse: p.data,
                         bias: if ahead { f64::from(p.dist) / dt } else { 0. },
+                        warm: None,
                     });
                     slots.push(((a, b), mi, pi));
                     gaps.push(f64::from(p.dist));
@@ -2851,6 +2852,7 @@ fn advance_scene(
             let mut turn = vec![V::zeros(); n];
             let mut rot = vec![UnitQuaternion::identity(); n];
             let mut total = vec![V::zeros(); contacts.len()];
+            let mut warm_total = vec![V::zeros(); contacts.len()];
             let n_orig = contacts.len();
             let gap_body = crate::env_flag_usize("LEGOPHYS_DIAG_GAP_BODY");
             let mut lin_gap = vec![0f64; contacts.len()];
@@ -2987,6 +2989,7 @@ fn advance_scene(
                             friction: geometry.friction(a).max(geometry.friction(b)),
                             impulse: V::zeros(),
                             bias: if gap > 0.005 { gap / h } else { 0. },
+                            warm: None,
                         });
                     }
                 }
@@ -3012,8 +3015,9 @@ fn advance_scene(
                         }
                     }
                 }
-                for (t, c) in total.iter_mut().zip(&contacts) {
+                for ((t, wt), c) in total.iter_mut().zip(warm_total.iter_mut()).zip(&contacts) {
                     *t += c.impulse;
+                    *wt += c.warm.unwrap_or(c.impulse);
                 }
                 if let Some(db) = gap_body {
                     // First-order (Jacobian) gap change this substep at the
@@ -3051,8 +3055,9 @@ fn advance_scene(
                         disp[db].z * 1e3, corrections[db].z * 1e3, m * gravity.norm() * disp[db].z, m * gravity.norm() * corrections[db].z);
                 }
             }
-            for (c, t) in contacts.iter_mut().zip(total) {
+            for ((c, t), wt) in contacts.iter_mut().zip(total).zip(warm_total) {
                 c.impulse = t;
+                c.warm = if wt != t { Some(wt) } else { None };
             }
             substep_motion = Some((disp, rot));
         } else {
@@ -3104,7 +3109,7 @@ fn advance_scene(
                 crate::impulse_ledger::Endpoint::body(c.pair[1], Some(manifold.subshape2), shape_at(c.pair[1]).as_compound().is_some()),
                 point.coords, c.arms, c.normal, f64::from(manifold.points[pi].dist), false, c.impulse, V::zeros());
         }
-        cache.get_mut(&key).unwrap().manifolds[mi].points[pi].data = c.impulse;
+        cache.get_mut(&key).unwrap().manifolds[mi].points[pi].data = c.warm.unwrap_or(c.impulse);
     }
     for key in spin_witnesses.drain(..) {
         if let Some(pair) = cache.get_mut(&key) {

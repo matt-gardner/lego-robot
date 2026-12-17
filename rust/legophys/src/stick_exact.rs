@@ -23,6 +23,7 @@ pub(crate) fn solve_island(
     contacts: &mut [Contact],
     island: &[usize],
     rows: &[(usize, [V; 3])],
+    extra_bias: &[f64],
 ) -> ExactStats {
     let t0 = std::time::Instant::now();
     let mut col = vec![usize::MAX; b.len()];
@@ -73,7 +74,7 @@ pub(crate) fn solve_island(
     let mut cones = vec![];
     let mut layout = vec![]; // (contact, start, speculative)
     let mut r0 = 0usize;
-    for &(ci, bs) in rows {
+    for (ri, &(ci, bs)) in rows.iter().enumerate() {
         let c = &contacts[ci];
         let [a, d] = c.pair;
         let spec = c.bias > 0.;
@@ -97,7 +98,7 @@ pub(crate) fn solve_island(
                     }
                 }
             }
-            bvec.push(scale * (known + if j == 0 { c.bias.max(0.) } else { 0. }));
+            bvec.push(scale * (known + if j == 0 { c.bias.max(0.) + extra_bias.get(ri).copied().unwrap_or(0.) } else { 0. }));
         }
         layout.push((ci, r0, spec));
         if spec {
@@ -120,6 +121,18 @@ pub(crate) fn solve_island(
     let sol = &solver.solution;
     let ok = matches!(sol.status, SolverStatus::Solved | SolverStatus::AlmostSolved);
     if ok {
+        let ke = |v: &[(V, V)]| -> f64 {
+            island.iter().enumerate().map(|(k, &i)| {
+                let inertia: M = b[i].inverse_inertia.try_inverse().unwrap_or(M::zeros());
+                0.5 * v[k].0.norm_squared() / b[i].inverse_mass + 0.5 * v[k].1.dot(&(inertia * v[k].1))
+            }).sum()
+        };
+        let v1: Vec<(V, V)> = (0..island.len()).map(|k| (V::new(sol.x[6 * k], sol.x[6 * k + 1], sol.x[6 * k + 2]),
+            V::new(sol.x[6 * k + 3], sol.x[6 * k + 4], sol.x[6 * k + 5]))).collect();
+        let vpgs: Vec<(V, V)> = island.iter().map(|&i| (b[i].velocity, b[i].spin)).collect();
+        if std::env::var_os("LEGOPHYS_DIAG_STICK_FIRST").is_some() {
+            eprintln!("STICKEXACT_KE n {} status {:?} it {} KE v0 {:.4e} pgs {:.4e} exact {:.4e}", island.len(), sol.status, sol.iterations, ke(&v0), ke(&vpgs), ke(&v1));
+        }
         for (k, &i) in island.iter().enumerate() {
             b[i].velocity = V::new(sol.x[6 * k], sol.x[6 * k + 1], sol.x[6 * k + 2]);
             b[i].spin = V::new(sol.x[6 * k + 3], sol.x[6 * k + 4], sol.x[6 * k + 5]);

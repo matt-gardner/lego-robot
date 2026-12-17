@@ -275,6 +275,9 @@ pub struct Contact {
     /// Speculative closing allowance (gap / dt) for a not-yet-touching
     /// witness; 0 for every touching contact, leaving its equation unchanged.
     pub bias: f64,
+    /// Stick paths (lib.rs stick_first) own velocities and record the impulses that produced
+    /// them in `impulse` (ledger); the PGS warm start for the next solve is kept here.
+    pub warm: Option<V>,
 }
 
 impl Contact {
@@ -533,6 +536,11 @@ fn stick_first(
     let (bad, has_row, worst_slip) = check(b, contacts);
     // Exact path: islands the iterative CCP could not certify get the interior-point CCP.
     let mut exact_n = (0usize, 0usize, 0f64, 0u32);
+    let desaxce: usize = std::env::var("LEGOPHYS_STICK_DESAXCE").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+    // fixed-point residual on mu*|v_t| (mm/s): the stick tolerance scaled by mu
+    const DS_TOL: f64 = 0.5 * TOL;
+    let mut ds_stats = (0usize, 0usize, 0usize);
+    let mut ds_ok = vec![false; nb];
     let (bad, has_row, worst_slip) = if exact_on() && bad.iter().any(|x| *x) {
         for r in 0..nb {
             if fixed[r] || root[r] != r || !bad[r] || !has_row[r] {
@@ -549,17 +557,108 @@ fn stick_first(
                 })
                 .map(|(ci, _)| (ci, rows[ci].0))
                 .collect();
-            let st = crate::stick_exact::solve_island(b, contacts, &island, &irows);
+            let st = crate::stick_exact::solve_island(b, contacts, &island, &irows, &[]);
             exact_n.0 += 1;
             exact_n.1 += st.ok as usize;
             exact_n.2 += st.seconds;
             exact_n.3 = exact_n.3.max(st.iterations);
+            // de Saxce fixed point (LEGOPHYS_STICK_DESAXCE=N): offset each row's normal
+            // velocity by mu*|v_t| of the previous iterate; the fixed point is an exact
+            // Coulomb solution including sliding (no Anitescu normal lift).
+            if desaxce > 0 && st.ok {
+                let slip_of = |b: &[Body], contacts: &[Contact]| -> Vec<f64> {
+                    irows.iter().map(|&(ci, bs)| {
+                        let c = &contacts[ci];
+                        if c.bias > 0. { return 0.; }
+                        let x = b[c.pair[1]].speed(c.arms[1]) - b[c.pair[0]].speed(c.arms[0]);
+                        c.friction * (bs[1].dot(&x).powi(2) + bs[2].dot(&x).powi(2)).sqrt()
+                    }).collect()
+                };
+                let mut off = slip_of(b, contacts);
+                let mut converged = off.iter().all(|x| *x <= DS_TOL);
+                let mut it = 0;
+                while !converged && it < desaxce {
+                    it += 1;
+                    let st2 = crate::stick_exact::solve_island(b, contacts, &island, &irows, &off);
+                    exact_n.2 += st2.seconds;
+                    if !st2.ok {
+                        break;
+                    }
+                    let next = slip_of(b, contacts);
+                    let res = next.iter().zip(&off).map(|(x, y)| (x - y).abs()).fold(0f64, f64::max);
+                    off = next;
+                    converged = res <= DS_TOL;
+                }
+                ds_stats.0 += 1;
+                ds_stats.1 += converged as usize;
+                ds_stats.2 = ds_stats.2.max(it);
+                if converged {
+                    ds_ok[r] = true;
+                }
+            }
         }
-        check(b, contacts)
+        let (mut bad2, h2, w2) = check(b, contacts);
+        // de Saxce-converged islands: Coulomb check that also admits exact sliding rows
+        // (|v_n| <= TOL, |lam_t| = mu lam_n, lam_t opposite to v_t).
+        if ds_ok.iter().any(|x| *x) {
+            let lmax = contacts.iter().zip(&rows).map(|(c, (bs, _))| bs[0].dot(&c.impulse)).fold(0f64, f64::max);
+            for r in 0..nb {
+                if ds_ok[r] {
+                    bad2[r] = false;
+                }
+            }
+            for (c, (bs, _)) in contacts.iter().zip(&rows) {
+                let [a, d] = c.pair;
+                let owner = if !fixed[a] { a } else { d };
+                if fixed[owner] || !ds_ok[root[owner]] {
+                    continue;
+                }
+                let x = b[d].speed(c.arms[1]) - b[a].speed(c.arms[0]);
+                let v = V::new(bs[0].dot(&x), bs[1].dot(&x), bs[2].dot(&x));
+                let ln = bs[0].dot(&c.impulse);
+                let lt = c.impulse - bs[0] * ln;
+                let vt = x - bs[0] * v.x;
+                let penetrates = v.x + c.bias.max(0.) < -TOL;
+                let loaded = ln > 1e-9 * lmax;
+                let bad_row = if !loaded {
+                    false
+                } else if c.bias > 0. {
+                    (v.x + c.bias).abs() > TOL
+                } else if v.x.abs() > TOL {
+                    true
+                } else if vt.norm() <= TOL {
+                    false
+                } else {
+                    // sliding: on the cone boundary and opposing the slip
+                    lt.norm() < c.friction * ln * (1. - 1e-6) || lt.dot(&vt) > -0.999 * lt.norm() * vt.norm()
+                };
+                if penetrates || bad_row {
+                    bad2[root[owner]] = true;
+                }
+            }
+        }
+        if diag && ds_stats.0 > 0 {
+            eprintln!("STICKDESAXCE islands {} converged {} max_it {}", ds_stats.0, ds_stats.1, ds_stats.2);
+        }
+        (bad2, h2, w2)
     } else {
         (bad, has_row, worst_slip)
     };
     if diag && exact_n.0 > 0 {
+        let lmax = contacts.iter().zip(&rows).map(|(c, (bs, _))| bs[0].dot(&c.impulse)).fold(0f64, f64::max);
+        let mut slips: Vec<(f64, [usize; 2], f64, f64)> = contacts.iter().zip(&rows).filter_map(|(c, (bs, _))| {
+            let [a, d] = c.pair;
+            let owner = if !fixed[a] { a } else { d };
+            if fixed[owner] || !bad[root[owner]] { return None; }
+            let x = b[d].speed(c.arms[1]) - b[a].speed(c.arms[0]);
+            let ln = bs[0].dot(&c.impulse);
+            if ln <= 1e-9 * lmax { return None; }
+            let lt = (c.impulse - bs[0] * ln).norm();
+            Some(((bs[1].dot(&x).powi(2) + bs[2].dot(&x).powi(2)).sqrt().max(bs[0].dot(&x).abs()), c.pair, ln / lmax, lt / (c.friction * ln)))
+        }).collect();
+        slips.sort_by(|x, y| y.0.total_cmp(&x.0));
+        let nslip = slips.iter().filter(|s| s.0 > 1e-4).count();
+        eprintln!("STICKREJ slipping_loaded {} top {:?}", nslip, slips.iter().take(4).map(|s| (s.1, format!("{:.2e}", s.0), format!("{:.1e}", s.2), format!("{:.2}", s.3))).collect::<Vec<_>>());
         eprintln!("STICKEXACT islands {} solved {} total_ms {:.2} max_iter {}", exact_n.0, exact_n.1, exact_n.2 * 1e3, exact_n.3);
     }
     let (mut accepted, mut rejected) = (0usize, 0usize);
@@ -574,10 +673,15 @@ fn stick_first(
             b[i].spin = saved_b[i].1;
         }
     }
+    let keep_pgs = std::env::var_os("LEGOPHYS_STICK_KEEP_PGS_IMPULSE").is_some();
     for (ci, c) in contacts.iter_mut().enumerate() {
         let [a, d] = c.pair;
         let owner = if !fixed[a] { a } else { d };
-        if fixed[owner] || bad[root[owner]] {
+        if !fixed[owner] && !bad[root[owner]] && c.impulse != saved_c[ci] {
+            // accepted stick island: ledger sees the stick impulses, PGS keeps its warm start
+            c.warm = Some(saved_c[ci]);
+        }
+        if fixed[owner] || bad[root[owner]] || keep_pgs {
             c.impulse = saved_c[ci];
         }
     }
@@ -606,6 +710,12 @@ fn solve_with(
     #[cfg(all(test, feature="python"))]
     stage::record(stage::Event::SolveBegin{limit,tolerance,warm_start,contacts:contacts.len()},||(&*b,stage::ContactView(contacts)));
     let mut factors = Vec::with_capacity(contacts.len());
+    for c in contacts.iter_mut() {
+        // PGS warm-starts from its own last impulses, not from a stick split.
+        if let Some(w) = c.warm.take() {
+            c.impulse = w;
+        }
+    }
     let ke_body = crate::env_flag_usize("LEGOPHYS_DIAG_KE_BODY").filter(|&db| db < b.len() && contacts.iter().any(|c| c.pair.contains(&db)));
     let ke_entry = ke_body.map(|db| (db, b[db].velocity, b[db].spin, contacts.iter().map(|c| c.impulse).collect::<Vec<V>>()));
     for c in contacts.iter() {
@@ -829,7 +939,7 @@ fn exact_tangent_step_stops_sticking_slip_in_one_sweep() {
         Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass: 0., inverse_inertia: M::zeros() },
         Body { velocity: V::new(0.3, -0.2, -1.), spin: V::zeros(), inverse_mass: 1., inverse_inertia: M::zeros() },
     ];
-    let mut c = [Contact { pair: [0, 1], arms: [V::zeros(); 2], normal: V::z(), friction: 0.5, impulse: V::zeros(), bias: 0. }];
+    let mut c = [Contact { pair: [0, 1], arms: [V::zeros(); 2], normal: V::z(), friction: 0.5, impulse: V::zeros(), bias: 0., warm: None }];
     solve(&mut b, &mut c, 1, 0.);
     assert!(b[1].velocity.xy().norm() < 1e-12, "{:?}", b[1].velocity);
 }
@@ -849,6 +959,7 @@ fn speculative_bias_only_stops_overshoot() {
             friction: 0.5,
             impulse: V::zeros(),
             bias: 1. / 0.002,
+            warm: None,
         }];
         solve(&mut b, &mut c, 64, 1e-12);
         assert!((b[1].velocity.z - expected).abs() < 1e-9, "{incoming}: {}", b[1].velocity);
@@ -881,6 +992,7 @@ fn stick_slide_release() {
         friction: 0.5,
         impulse: V::zeros(),
         bias: 0.,
+        warm: None,
     }];
     for (incoming, expected) in [
         (V::new(0.2, 0., -1.), V::zeros()),
