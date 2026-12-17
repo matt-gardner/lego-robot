@@ -302,6 +302,164 @@ thread_local! {
         std::cell::Cell::new(std::env::var("LEGOPHYS_NO_ROW_SKIP").is_ok_and(|v| v == "1"));
 }
 
+/// DIAG (B, stick-first): LEGOPHYS_STICK_FIRST=1.
+fn stick_first_on() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_STICK_FIRST").is_ok_and(|v| !matches!(v.as_str(), "" | "0" | "false" | "off" | "no")))
+}
+
+/// Stick-first (maximal dissipation when a static solution exists).
+///
+/// Coulomb PGS can converge to a valid *sliding* fixed point although a
+/// sticking solution also exists (s203 wedge: LP over the engine's own rows
+/// holds at 0.86 of the cone, PGS slides at t/n = mu for any sweep count).
+/// After PGS, this runs the convex cone-complementarity problem
+/// (Anitescu/Tasora: min 1/2 l'Al + b'l, l in the Coulomb cone, i.e.
+/// minimum kinetic energy = maximal dissipation) on the same rows with exact
+/// joint cone projection, starting from the PGS impulses. Its minimiser is
+/// unique in velocity. Per island (dynamic bodies joined by rows) the CCP
+/// result is accepted only if it is ALSO a Coulomb solution: every loaded
+/// row sticks (|v_rel| <= tol) and no row penetrates. There the two models
+/// coincide exactly, so nothing about sliding friction changes; otherwise
+/// the island keeps the PGS result. Speculative rows (bias > 0) stay
+/// frictionless, as in PGS.
+///
+/// tol = 1e-4 mm/s (0.1 um/s): a 5 s hold accrues <= 0.5 um, 100x below the
+/// 50 um creep limits and 50x below the 5 um skin, and 5e4x below the
+/// per-substep gravity increment (9810 mm/s^2 * 0.5 ms = 4.9 mm/s).
+fn stick_first(b: &mut [Body], contacts: &mut [Contact], factors: &[(M, f64, (V, V, [f64; 3]), V)], limit: usize) {
+    const TOL: f64 = 1e-4;
+    let diag = std::env::var_os("LEGOPHYS_DIAG_STICK_FIRST").is_some();
+    let nb = b.len();
+    let saved_b: Vec<(V, V)> = b.iter().map(|x| (x.velocity, x.spin)).collect();
+    let saved_c: Vec<V> = contacts.iter().map(|c| c.impulse).collect();
+    let fixed: Vec<bool> = b.iter().map(|x| x.inverse_mass == 0. && x.inverse_inertia.iter().all(|e| *e == 0.)).collect();
+    // Per-row local basis and safe block step 1/lambda_max(B'KB).
+    let rows: Vec<([V; 3], f64)> = contacts
+        .iter()
+        .zip(factors)
+        .map(|(c, (k, _, (t1, t2, _), _))| {
+            let basis = [c.normal, *t1, *t2];
+            let mut a = M::zeros();
+            for i in 0..3 {
+                for j in 0..3 {
+                    a[(i, j)] = basis[i].dot(&(k * basis[j]));
+                }
+            }
+            let lmax = a.symmetric_eigenvalues().max();
+            (basis, if lmax > 0. && lmax.is_finite() { 1. / lmax } else { 0. })
+        })
+        .collect();
+    let local = |c: &Contact, bs: &[V; 3], x: V| V::new(bs[0].dot(&x), bs[1].dot(&x), bs[2].dot(&x));
+    let limit = std::env::var("LEGOPHYS_STICK_SWEEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(limit);
+    let mut sweeps = 0;
+    for _ in 0..limit {
+        sweeps += 1;
+        let mut worst = 0f64;
+        for (c, (bs, step)) in contacts.iter_mut().zip(&rows) {
+            if *step == 0. {
+                continue;
+            }
+            let [a, d] = c.pair;
+            let v = b[d].speed(c.arms[1]) - b[a].speed(c.arms[0]);
+            let mut g = local(c, bs, v);
+            g.x += c.bias;
+            let l0 = local(c, bs, c.impulse);
+            let x = l0 - g * *step;
+            let l1 = if c.bias > 0. {
+                V::new(x.x.max(0.), 0., 0.)
+            } else {
+                let mu = c.friction;
+                let tn = (x.y * x.y + x.z * x.z).sqrt();
+                if tn <= mu * x.x {
+                    x
+                } else if mu * tn <= -x.x {
+                    V::zeros()
+                } else {
+                    let s = (x.x + mu * tn) / (1. + mu * mu);
+                    V::new(s, mu * s * x.y / tn, mu * s * x.z / tn)
+                }
+            };
+            let dl = l1 - l0;
+            if dl == V::zeros() {
+                continue;
+            }
+            let delta = bs[0] * dl.x + bs[1] * dl.y + bs[2] * dl.z;
+            if !fixed[a] {
+                b[a].apply(c.arms[0], -delta);
+            }
+            if !fixed[d] {
+                b[d].apply(c.arms[1], delta);
+            }
+            c.impulse += delta;
+            worst = worst.max(delta.norm_squared());
+        }
+        if worst <= 1e-18 {
+            break;
+        }
+    }
+    // Islands of non-fixed bodies.
+    let mut parent: Vec<usize> = (0..nb).collect();
+    fn find(p: &mut [usize], mut x: usize) -> usize {
+        while p[x] != x {
+            p[x] = p[p[x]];
+            x = p[x];
+        }
+        x
+    }
+    for c in contacts.iter() {
+        let [a, d] = c.pair;
+        if !fixed[a] && !fixed[d] {
+            let (ra, rd) = (find(&mut parent, a), find(&mut parent, d));
+            parent[ra] = rd;
+        }
+    }
+    let mut bad = vec![false; nb];
+    let mut has_row = vec![false; nb];
+    let mut worst_slip = 0f64;
+    for (c, (bs, _)) in contacts.iter().zip(&rows) {
+        let [a, d] = c.pair;
+        let owner = if !fixed[a] { a } else { d };
+        if fixed[owner] {
+            continue;
+        }
+        let root = find(&mut parent, owner);
+        has_row[root] = true;
+        let v = local(c, bs, b[d].speed(c.arms[1]) - b[a].speed(c.arms[0]));
+        let ln = bs[0].dot(&c.impulse);
+        let penetrates = v.x + c.bias.max(0.) < -TOL;
+        let slides = ln > 0. && c.bias <= 0. && (v.y * v.y + v.z * v.z).sqrt() > TOL;
+        if ln > 0. && c.bias <= 0. {
+            worst_slip = worst_slip.max((v.y * v.y + v.z * v.z).sqrt()).max(-v.x);
+        }
+        if penetrates || slides {
+            bad[root] = true;
+        }
+    }
+    let (mut accepted, mut rejected) = (0usize, 0usize);
+    for i in 0..nb {
+        if !fixed[i] && find(&mut parent, i) == i && has_row[i] {
+            if bad[i] { rejected += 1 } else { accepted += 1 }
+        }
+    }
+    for i in 0..nb {
+        if !fixed[i] && bad[find(&mut parent, i)] {
+            b[i].velocity = saved_b[i].0;
+            b[i].spin = saved_b[i].1;
+        }
+    }
+    for (ci, c) in contacts.iter_mut().enumerate() {
+        let [a, d] = c.pair;
+        let owner = if !fixed[a] { a } else { d };
+        if fixed[owner] || bad[find(&mut parent, owner)] {
+            c.impulse = saved_c[ci];
+        }
+    }
+    if diag {
+        eprintln!("STICKFIRST rows {} sweeps {} islands accepted {} rejected {} worst_slip {:.3e}", contacts.len(), sweeps, accepted, rejected, worst_slip);
+    }
+}
+
 fn solve_with(
     b: &mut [Body],
     contacts: &mut [Contact],
@@ -496,6 +654,9 @@ fn solve_with(
         if residual <= tolerance * tolerance {
             break;
         }
+    }
+    if stick_first_on() && !contacts.is_empty() {
+        stick_first(b, contacts, &factors, limit);
     }
     let returned_update_norm=residual.sqrt();
     if let Some((db, v0, w0, v1, w1, warm)) = ke_diag.take() {
