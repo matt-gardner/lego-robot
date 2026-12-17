@@ -353,12 +353,18 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
     // Off: LEGOPHYS_NO_ANNULUS_PATCH.
     // Shallow contacts only (the same -0.5 mm as the tilted/ring_edge extras: a
     // deep crossing is a resolve, not a resting face).
+    let cyl = other.as_cylinder().filter(|_| !crate::env_flag!("LEGOPHYS_NO_ANNULUS_CAP_PATCH"));
     if other_tube.is_none() && !contacts.is_empty() && contacts[0].normal1.y.abs() >= END_ON && contacts[0].dist > -0.5
-        && (other.as_cuboid().is_some() || other.as_convex_polyhedron().is_some())
+        && (cyl.is_some() || other.as_cuboid().is_some() || other.as_convex_polyhedron().is_some())
         && PRODUCER.with(|p| p.get()) != "ring_edge"
         && !crate::env_flag!("LEGOPHYS_NO_ANNULUS_PATCH") {
         let s = contacts[0].normal1.y.signum();
-        let (p, exact, name) = { let (p, e) = t.annulus_patch(pose, other.as_ref(), s, margin); (p, e, "annulus_patch") };
+        let (p, exact, name) = match cyl {
+            // (b) stud cap on the end. Off: LEGOPHYS_NO_ANNULUS_CAP_PATCH.
+            Some(c) => { let (p, e) = t.annulus_cap_patch(pose, c, s, margin); (p, e, "annulus_cap_patch") }
+            None if other.as_cylinder().is_some() => (Vec::new(), None, ""),
+            None => { let (p, e) = t.annulus_patch(pose, other.as_ref(), s, margin); (p, e, "annulus_patch") }
+        };
         // Keep the existing rows when they are deeper than the exact region's
         // deepest point (up to f32 rounding of their pose: a few ulps of the
         // largest coordinate involved), or when that point lies beyond the
@@ -378,6 +384,69 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
 }
 
 impl Tube {
+    /// Exact patch of the flat end annulus (side `s`) against a cylinder's
+    /// (stud's) facing cap disc (`pose`: cylinder frame -> tube frame). The
+    /// region on the end plane is annulus ∩ (cap disc projected along the
+    /// tube axis); the gap to the cap plane is linear on it, so the extremes
+    /// along any direction are at: each circle's extreme in that direction,
+    /// and the crossings of the tube circles with the projected cap rim
+    /// (trig2_roots in the rim angle). Candidates: the canonical diagonals
+    /// (as annulus_patch), the depth-gradient extremes, and the crossings.
+    pub fn annulus_cap_patch(&self, pose: &Isometry3<f32>, stud: &Cylinder, s: f32, margin: f32) -> (Vec<Contact>, Option<(f64, crate::flat_patch::D)>) {
+        use crate::flat_patch::D;
+        let none = (Vec::new(), None);
+        let (ro, ri, h, s) = (self.outer.radius as f64, self.bore, self.outer.half_height as f64, s as f64);
+        let (rr, hh) = (stud.radius as f64, stud.half_height as f64);
+        let f = D::new(0., s, 0.);
+        let rot = pose.rotation.cast::<f64>();
+        let ay = rot * D::y();
+        // Facing cap: outward normal m against f.
+        let cs = if ay.dot(&f) < 0. { 1. } else { -1. };
+        let m = ay * cs;
+        let mf = m.dot(&f);
+        if mf > -(END_ON as f64) { return none; }
+        let c = pose.translation.vector.cast::<f64>() + m * hh;
+        let (e1, e2) = (rot * D::x(), rot * D::z());
+        let c0 = D::new(0., s * h, 0.);
+        let tol = 1e-7 * (1. + ro + rr);
+        let gap = |p: &D| m.dot(&(c - p)) / mf;
+        let in_annulus = |p: &D| { let r2 = p.x * p.x + p.z * p.z; r2 <= (ro + tol).powi(2) && r2 >= (ri - tol).powi(2) };
+        let on_cap = |p: &D| { let q = p + f * gap(p); (q - c).norm() <= rr + tol };
+        let plane = |q: &D| q - f * (f.dot(q) - h);
+        let q = std::f64::consts::FRAC_1_SQRT_2;
+        let (u, v) = (D::new(q, 0., q), D::new(q, 0., -q));
+        let g = m - f * mf; // gap gradient direction (in-plane) up to sign
+        let mut dirs = vec![u, -u, v, -v];
+        if g.norm() > 1e-12 { dirs.push(g.normalize()); dirs.push(-g.normalize()); }
+        let mut cand: Vec<D> = Vec::new();
+        for d in &dirs {
+            for rho in [ro, ri] { cand.push(c0 + d * rho); }
+            // extreme of the projected cap rim along d: rim point along d's part in the cap plane
+            let dc = d - m * m.dot(d);
+            if dc.norm() > 1e-12 { cand.push(plane(&(c + dc.normalize() * rr))); }
+        }
+        let (a, b1, b2) = (D::new(c.x, 0., c.z), D::new(e1.x, 0., e1.z), D::new(e2.x, 0., e2.z));
+        for rho in [ro, ri] {
+            let k = [a.dot(&a) + rr * rr * (b1.dot(&b1) + b2.dot(&b2)) / 2. - rho * rho, 2. * rr * a.dot(&b1), 2. * rr * a.dot(&b2),
+                rr * rr * (b1.dot(&b1) - b2.dot(&b2)) / 2., rr * rr * b1.dot(&b2)];
+            for phi in trig2_roots(&k) {
+                let p = plane(&(c + (e1 * phi.cos() + e2 * phi.sin()) * rr));
+                let rp = (p.x * p.x + p.z * p.z).sqrt();
+                if (rp - rho).abs() <= 1e-6 * (1. + rho) { cand.push(p); }
+            }
+        }
+        let pts: Vec<(f64, D, D)> = cand.into_iter().filter(|p| in_annulus(p) && on_cap(p))
+            .map(|p| { let t = gap(&p); (t, p, p + f * t) }).filter(|x| x.0 <= margin as f64).collect();
+        let Some((pts, exact)) = crate::flat_patch::reduce_axes(pts, margin, [u, v]) else { return none };
+        let exact = Some((exact.0, exact.1));
+        let n1 = rapier3d::na::Unit::new_unchecked(Vector3::new(0., s as f32, 0.));
+        let n2 = rapier3d::na::Unit::new_normalize(pose.rotation.inverse() * -*n1);
+        (pts.into_iter().map(|(gap, p, x)| {
+            let p2 = pose.inverse_transform_point(&Point3::from(x.cast::<f32>()));
+            Contact::new(Point3::from(p.cast::<f32>()), p2, n1, n2, gap as f32)
+        }).collect(), exact)
+    }
+
     /// Exact patch of the flat end annulus (side `s`) against a polytope
     /// (`pose`: polytope frame -> tube frame): region = bore <= r <= ro on the
     /// end plane, boundary candidates exact (`flat_patch::circle_points` on both
@@ -2492,6 +2561,56 @@ fn annulus_patch_ring_switch_sweep() {
     }
     eprintln!("ANNULUS_SWEEP switch: 1200 offsets, max finite jump {worst:.3} mm at s {at}, {big} nudges > 0.01 mm, {switches} producer changes");
 }
+
+#[test]
+fn annulus_cap_patch_is_exact_and_continuous() {
+    // A flat tube end (ro 3.2, bore 2.4) on a stud cap (r 2.4) offset across
+    // the annulus, tilted up to 2.5 deg. Rows must reach the brute-force
+    // deepest point of annulus ∩ cap and not jump under a small nudge.
+    let tube = Tube { outer: Cylinder::new(0.8, 3.2), bore: 2.4 };
+    let stud = SharedShape::new(Cylinder::new(0.85, 2.4));
+    let (mut worst, mut jumps, mut n, mut used, mut dmax) = (0f32, 0, 0, 0, 0f64);
+    for k in 0..300 {
+        let off = 0.5 + 0.02 * k as f32; // stud axis 0.5 .. 6.5 mm from the tube axis
+        let th = 0.00015 * (k % 29) as f32;
+        let yaw = 0.7 + 0.05 * k as f32;
+        // tube frame -> stud: stud below the -y end, cap 5 um into it.
+        let pose_of = |off: f32, th: f32| {
+            let rot = rapier3d::na::UnitQuaternion::from_scaled_axis(Vector3::new(yaw.cos(), 0., yaw.sin()) * th);
+            let tilt_drop = 2.4 * th.sin();
+            Isometry3::from_parts(rapier3d::na::Translation3::new(off, -0.8 - 0.85 + 0.005 - tilt_drop, 0.3), rot)
+        };
+        let pose = pose_of(off, th);
+        let a = tube_contacts(&tube, &stud, None, &[], &[], &pose, 0.02);
+        let prod = PRODUCER.with(|p| p.get());
+        let b = tube_contacts(&tube, &stud, None, &[], &[], &pose_of(off + 1e-5, th + 1e-5), 0.02);
+        if PRODUCER.with(|p| p.get()) != prod { eprintln!("PRODSWITCH off {off} th {th} {prod} -> {} jump {}", PRODUCER.with(|p| p.get()), hausdorff(&a, &b)); }
+        n += 1;
+        if prod == "annulus_cap_patch" { used += 1; }
+        if a.is_empty() { continue; }
+        // brute: gap from the end plane to the cap plane over annulus ∩ cap
+        let inv = pose.inverse();
+        let mut brute = f64::INFINITY;
+        for i in 0..720 { for j in 0..=40 {
+            let r = 2.4 + 0.8 * j as f32 / 40.; let ph = i as f32 * std::f32::consts::TAU / 720.;
+            let p = Point3::new(r * ph.cos(), -0.8, r * ph.sin());
+            // line p - t y into the stud cap plane y = 0.85 (stud frame)
+            let (o, d) = (inv * p, inv.rotation * -Vector3::y());
+            let t = (0.85 - o.y) / d.y; let q = o + d * t;
+            if q.x * q.x + q.z * q.z <= 2.4 * 2.4 { brute = brute.min(t as f64); }
+        }}
+        let deep = a.iter().map(|c| c.dist).fold(f32::INFINITY, f32::min) as f64;
+        if prod == "annulus_cap_patch" && brute.is_finite() { dmax = dmax.max(deep - brute); }
+        let j = hausdorff(&a, &b);
+        if j > 0.01 && prod == "annulus_cap_patch" { jumps += 1; eprintln!("cap jump off {off} th {th} {j} a {:?} b {:?}", a.iter().map(|c| (c.point1, c.dist)).collect::<Vec<_>>(), b.iter().map(|c| (c.point1, c.dist)).collect::<Vec<_>>()); }
+        if j.is_finite() && prod == "annulus_cap_patch" { worst = worst.max(j); }
+    }
+    eprintln!("ANNULUS_CAP: {used} of {n} poses via the cap patch, depth under-report vs brute <= {dmax:.2e} mm, max jump {worst:.2e} mm, {jumps} > 0.01");
+    assert!(used > 100, "cap patch used on {used} poses only");
+    assert!(dmax < 0.0201, "deepest under-reported by {dmax}");
+    assert_eq!(jumps, 0);
+}
+
 #[test]
 fn annulus_patch_lobe_split_sweep() {
     // A 2 mm bar's edges sweep across the bore of a flat tube end: the
