@@ -7,7 +7,8 @@ part's nominal footprint boundary move: an axis-aligned (x or y, body frame, +Z 
 face of a box or a planar hull face whose plane coordinate is the part's extreme in that
 direction AND is on the 4 mm half-pitch grid. Studs, tubes, cylinders, inner faces and all
 vertical (z) dimensions are untouched; manifests with no moved face are copied byte-identical.
-Mass properties are left as r2 (0.1 mm inset changes mass by < 2 %; recorded in the receipt).
+Mass properties are recomputed on the r3 geometry with the converter's own function (r2 has no
+measured mass; its model is the nominal uniform-ABS analytic union); mass ratio per part in the receipt.
 
 usage: python scripts/inset_footprint.py LIST_R2.json OUT_DIR OUT_LIST.json
 """
@@ -85,6 +86,20 @@ def inset_part(m):
     return moved, [(int(a), int(sg), float(e)) for a, sg, e in bounds]
 
 
+def r3_inertial(shapes, model):
+    """Same computation as scripts/pile_eligible_277.py (rust_catalog_general.inertial)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+    import so101.rust_catalog_general as G
+    from scipy.spatial.transform import Rotation
+    inert = G.inertial([{k: v for k, v in s.items() if k not in ("role", "primitive")} for s in shapes])
+    T = np.asarray(inert["tensor_kg_m2"]); diag, axes = np.linalg.eigh(T)
+    if np.linalg.det(axes) < 0:
+        axes[:, 0] *= -1
+    return {"mass_kg": inert["mass_kg"], "center_of_mass_m": inert["center_of_mass_m"],
+            "principal_axes_wxyz": Rotation.from_matrix(axes).as_quat(scalar_first=True).tolist(),
+            "diagonal_kg_m2": diag.tolist(), "model": model}
+
+
 def main():
     lst, outd, outl = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
     if outl.exists():
@@ -105,6 +120,12 @@ def main():
         if not moved:
             continue
         m.setdefault("provenance", {})["r3_footprint_inset"] = {"inset_m": INSET, "faces": len(moved)}
+        # Mass properties: r2 has no measured data (model nominal_uniform_ABS_analytic_union);
+        # recompute with the same converter function on the r3 geometry (reproduces r2 exactly
+        # on r2 geometry).
+        old_mass = m["inertial"]["mass_kg"]
+        m["inertial"] = r3_inertial(m["shapes"], m["inertial"]["model"])
+        receipt["parts"][it["part_id"]]["mass_ratio"] = m["inertial"]["mass_kg"] / old_mass
         text = json.dumps(m).encode(); h = hashlib.sha256(text).hexdigest()
         p = outd / it["part_id"] / f"{h[:20]}.json"; p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(text)
         it["manifest"], it["manifest_sha256"] = str(p), h
