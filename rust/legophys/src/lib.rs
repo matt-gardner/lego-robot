@@ -234,6 +234,33 @@ pub fn solve(b: &mut [Body], contacts: &mut [Contact], limit: usize, tolerance: 
 fn zero_plus() -> bool {
     !crate::env_flag!("LEGOPHYS_NO_ZERO_PLUS")
 }
+#[derive(Clone, Copy)]
+enum Conv {
+    Pgs,
+    Sor(f64),
+    Nncg,
+}
+/// Convergence study (default PGS, bitwise unchanged): LEGOPHYS_CONV=sor:<omega> | nncg.
+fn conv_mode() -> Conv {
+    static S: std::sync::OnceLock<Conv> = std::sync::OnceLock::new();
+    *S.get_or_init(|| match std::env::var("LEGOPHYS_CONV").ok().as_deref() {
+        Some("nncg") => Conv::Nncg,
+        Some(s) if s.starts_with("sor:") => Conv::Sor(s[4..].parse().expect("LEGOPHYS_CONV=sor:<omega>")),
+        _ => Conv::Pgs,
+    })
+}
+/// DIAG: multiply every solve's sweep cap (convergence curves past the production cap).
+fn conv_capx() -> usize {
+    static S: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_CONV_CAPX").ok().and_then(|s| s.parse().ok()).unwrap_or(1))
+}
+/// Project an impulse onto the row's admissible set: normal >= 0, tangent within mu * normal (0 when speculative).
+fn cone_project(x: V, n: V, friction: f64, bias: f64) -> V {
+    let load = n.dot(&x).max(0.);
+    let tangent = x - n * n.dot(&x);
+    let radius = if bias > 0. { 0. } else { friction * load };
+    n * load + if tangent.norm_squared() > radius * radius { tangent.normalize() * radius } else { tangent }
+}
 fn bits_eq(x: &V, y: &V) -> bool {
     x.x.to_bits() == y.x.to_bits() && x.y.to_bits() == y.y.to_bits() && x.z.to_bits() == y.z.to_bits()
 }
@@ -295,6 +322,14 @@ fn solve_with(
     let mut ke_diag = ke_entry.map(|(db, v0, w0, warm)| (db, v0, w0, b[db].velocity, b[db].spin, warm));
     let mut residual = f64::INFINITY;
     let mut sweeps_run = 0usize;
+    let conv = conv_mode();
+    let limit = limit * conv_capx();
+    let nncg = matches!(conv, Conv::Nncg);
+    // NNCG state (Silcowski 2012): previous sweep's impulses, search direction, last squared PGS step.
+    let mut nn_lam0: Vec<V> = if nncg { contacts.iter().map(|c| c.impulse).collect() } else { Vec::new() };
+    let mut nn_p: Vec<V> = if nncg { vec![V::zeros(); contacts.len()] } else { Vec::new() };
+    let mut nn_rprev = 0f64;
+    let mut nn_iter = 0usize;
     let prof = narrow_profile::enabled();
     let mut worst = (-1f64, [0usize, 0usize]);
     // Exact skip of no-op rows: a row whose last update was exactly zero and
@@ -386,6 +421,12 @@ fn solve_with(
                 } else {
                     tangent
                 };
+            // Convergence-study modes (LEGOPHYS_CONV): the residual is always the plain projected-GS step.
+            let gs_sq = (next - c.impulse).norm_squared();
+            let next = match conv {
+                Conv::Sor(w) => cone_project(c.impulse + (next - c.impulse) * w, n, c.friction, c.bias),
+                _ => next,
+            };
             let delta = next - c.impulse;
             let zero = skip_rows && delta == V::zeros() && bits_eq(&next, &c.impulse);
             let pre = if zero { Some([b[a].velocity, b[a].spin, b[d].velocity, b[d].spin]) } else { None };
@@ -401,7 +442,7 @@ fn solve_with(
                 b[d].apply(c.arms[1], delta);
             }
             c.impulse = next;
-            residual = residual.max(delta.norm_squared());
+            residual = residual.max(gs_sq);
             if skip_rows {
                 // A zero update can still flip a signed zero (-0 + 0 = +0): count
                 // any bit change as a body change so skipping stays bit-exact.
@@ -427,6 +468,39 @@ fn solve_with(
                     narrow_profile::pair_row(c.pair, 2);
                 }
             }
+        }
+        if nncg {
+            // NNCG momentum: r = PGS step of this sweep; beta = |r|^2/|r_prev|^2 (restart when > 1);
+            // lambda += beta p (projected onto each row's cone, applied to the bodies); p = beta p + r.
+            let rsq: f64 = contacts.iter().zip(&nn_lam0).map(|(c, l)| (c.impulse - l).norm_squared()).sum();
+            let beta = if nn_iter == 0 || nn_rprev <= 0. { 0. } else { rsq / nn_rprev };
+            let beta = if beta > 1. || !beta.is_finite() { 0. } else { beta };
+            for (ci, c) in contacts.iter_mut().enumerate() {
+                let r = c.impulse - nn_lam0[ci];
+                if beta > 0. && nn_p[ci] != V::zeros() {
+                    let q = cone_project(c.impulse + nn_p[ci] * beta, c.normal, c.friction, c.bias);
+                    let d = q - c.impulse;
+                    if d != V::zeros() {
+                        let [a, e] = c.pair;
+                        if !fixed[a] {
+                            b[a].apply(c.arms[0], -d);
+                        }
+                        if !fixed[e] {
+                            b[e].apply(c.arms[1], d);
+                        }
+                        c.impulse = q;
+                        if skip_rows {
+                            version[a] = version[a].wrapping_add(1);
+                            version[e] = version[e].wrapping_add(1);
+                            seen[ci].0 = false;
+                        }
+                    }
+                }
+                nn_p[ci] = nn_p[ci] * beta + r;
+                nn_lam0[ci] = c.impulse;
+            }
+            nn_rprev = rsq;
+            nn_iter += 1;
         }
         if prof {
             narrow_profile::curve(sweeps_run - 1, residual, worst.1);
