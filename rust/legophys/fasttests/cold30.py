@@ -12,8 +12,9 @@ SECONDS, EVERY = 30.0, 15
 NET, PATH, ROT = 1.0, 0.5, 0.05
 
 
-def metrics(P, dt_s):
-    """P: [frames, bodies, 7] xyz+wxyz."""
+def metrics(P, dt_s, skip_s=0.0):
+    """P: [frames, bodies, 7] xyz+wxyz. skip_s: judge only after this time (oracle opening transient)."""
+    P = P[int(round(skip_s / dt_s)):]
     X = P[:, :, :3]; Q = P[:, :, 3:7] / np.linalg.norm(P[:, :, 3:7], axis=2, keepdims=True)
     net = np.linalg.norm(X - X[0], axis=2).max(0) * 1e3
     step = np.linalg.norm(np.diff(X, axis=0), axis=2) * 1e3
@@ -62,15 +63,22 @@ def run_rapier(out):
     import oracles
     from lp_scene import DT
     from frozen import add_static_boxes_to_oracle_scene
-    with open(os.path.join(out, "cold30_rapier.jsonl"), "a") as f:
+    pgs = int(os.environ.get("COLD30_PGS", "0"))          # impacts helper: pgs_iterations >= 32 holds resting piles
+    skip = float(os.environ.get("COLD30_SKIP_S", "0"))    # judge after the opening transient (~1 s)
+    extra = {"friction_model": "coulomb"}
+    if pgs:
+        extra["pgs_iterations"] = pgs
+    with open(os.path.join(out, f"cold30_rapier{'_pgs%d' % pgs if pgs else ''}.jsonl"), "a") as f:
         for s in sorted(glob.glob(os.path.join(out, "states", "*.json"))):
             st = json.load(open(s)); sc = load_scene(st); statics = add_static_boxes_to_oracle_scene(sc, st); nb = len(st["bodies"])
             try:
                 fr = oracles.rapier_run(sc, int(SECONDS / DT), fixed=statics, record_every=EVERY,
-                                        velocities=[[0.0] * 6] * nb, extra={"friction_model": "coulomb"})
+                                        velocities=[[0.0] * 6] * nb, extra=extra)
                 P = np.array([[b[:7] for b in x["bodies"][:nb]] for x in fr])
-                r = metrics(P, EVERY * DT); r.update(state=os.path.basename(s), engine="rapier-coulomb",
+                r = metrics(P, EVERY * DT); r.update(state=os.path.basename(s), engine="rapier-coulomb", pgs_iterations=pgs or None,
                                                      geom_tol=os.environ.get("FASTTESTS_GEOM_TOL", "5e-6"))
+                if skip:
+                    r["after_skip"] = metrics(P, EVERY * DT, skip); r["skip_s"] = skip
                 r["net_name"] = st["bodies"][r["net_body"] - 1]["name"]; r["path_name"] = st["bodies"][r["path_body"] - 1]["name"]
                 r["rot_name"] = st["bodies"][r["rot_body"] - 1]["name"]
             except Exception as e:

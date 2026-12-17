@@ -72,7 +72,7 @@ if pend:
     rejudge.evaluate(G, "gate")
     rejudge.oracle(G)
     ev = {json.loads(l)["state"]: json.loads(l) for l in open(os.path.join(G, "eval_gate.jsonl"))}
-    orc = {json.loads(l)["state"]: json.loads(l) for l in open(os.path.join(G, "oracle.jsonl"))}
+    orc = {json.loads(l)["state"]: json.loads(l) for l in open(os.path.join(G, rejudge.ORACLE_FILE))}
     for r in pend:
         s = "gate__" + r["pile"].split("/")[0] + ".json"
         e, o = ev.get(s), orc.get(s, {})

@@ -10,6 +10,11 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 MOVE, OVL = 0.1, 1.0
+# Oracle for resting-pile / settle judgements (coordinator, impacts helper probe): Rapier with 1 PGS iteration per
+# substep cannot carry load through a deep resting pile from a cold start; pgs_iterations 32 holds them. Judged on the
+# 2nd second (after the ~1 s opening transient). FASTTESTS_ORACLE_PGS=0 restores the legacy oracle (oracle.jsonl).
+ORACLE_PGS = int(os.environ.get("FASTTESTS_ORACLE_PGS", "32"))
+ORACLE_FILE = os.environ.get("FASTTESTS_ORACLE_FILE") or (f"oracle_pgs{ORACLE_PGS}.jsonl" if ORACLE_PGS else "oracle.jsonl")
 
 
 def export(run, tag, out, piles=None):
@@ -87,12 +92,13 @@ def evaluate(out, btag):
 def oracle(out):
     import oracles
     from lp_scene import Scene, DT
-    path = os.path.join(out, "oracle.jsonl")
+    path = os.path.join(out, ORACLE_FILE)
     done = {json.loads(l)["state"] for l in open(path)} if os.path.exists(path) else set()
+    only = set(os.environ["FASTTESTS_ORACLE_ONLY"].split(",")) if os.environ.get("FASTTESTS_ORACLE_ONLY") else None
     with open(path, "a") as f:
         for s in sorted(glob.glob(os.path.join(out, "states", "*.json"))):
             k = os.path.basename(s)
-            if k in done:
+            if k in done or (only is not None and k not in only):
                 continue
             st = json.load(open(s)); sc = Scene()
             for b in st["bodies"]:
@@ -101,13 +107,16 @@ def oracle(out):
             statics = add_static_boxes_to_oracle_scene(sc, st)
             nb = len(st["bodies"])
             try:
+                extra = {"friction_model": "coulomb"}
+                if ORACLE_PGS:
+                    extra["pgs_iterations"] = ORACLE_PGS
                 fr = oracles.rapier_run(sc, int(2.0 / DT), fixed=statics, record_every=5, velocities=[b["vel"] for b in st["bodies"]],
-                                        extra={"friction_model": "coulomb"})
+                                        extra=extra)
                 X = np.array([[b[:3] for b in fr_["bodies"][:nb]] for fr_ in fr]); h = len(X) // 2
                 mv = np.linalg.norm(X[h:] - X[h], axis=2).max(0) * 1e3
                 pth = np.linalg.norm(np.diff(X[h:], axis=0), axis=2).sum(0) * 1e3
                 r = {"state": k, "rapier_mv": mv.tolist(), "rapier_path": pth.tolist(),
-                     "geom_tol": os.environ.get("FASTTESTS_GEOM_TOL", "5e-6")}
+                     "geom_tol": os.environ.get("FASTTESTS_GEOM_TOL", "5e-6"), "pgs_iterations": ORACLE_PGS or None}
             except Exception as e:
                 r = {"state": k, "error": repr(e)[:200]}
             f.write(json.dumps(r) + "\n"); f.flush(); print(k, "oracle done", flush=True)
@@ -118,7 +127,7 @@ def report(out):
     for p in glob.glob(os.path.join(out, "eval_*.jsonl")):
         for l in open(p):
             r = json.loads(l); ev.setdefault(r["state"], {})[r["build"]] = r
-    orc = {json.loads(l)["state"]: json.loads(l) for l in open(os.path.join(out, "oracle.jsonl"))} if os.path.exists(os.path.join(out, "oracle.jsonl")) else {}
+    orc = {json.loads(l)["state"]: json.loads(l) for l in open(os.path.join(out, ORACLE_FILE))} if os.path.exists(os.path.join(out, ORACLE_FILE)) else {}
     builds = sorted({b for v in ev.values() for b in v})
     rows = []
     for s, v in sorted(ev.items()):
