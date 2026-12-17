@@ -2839,15 +2839,19 @@ fn advance_scene(
                     }
                 }
                 let mut rolling = rolling_base.clone();
-                if rolling.is_empty() {
-                    solve(bodies, &mut contacts, per, 1e-6);
+                let resid = if rolling.is_empty() {
+                    solve(bodies, &mut contacts, per, 1e-6)
                 } else {
                     crate::rolling::begin(&contacts, bodies);
-                    solve_with(bodies, &mut contacts, per, 1e-6, true, |b, c| crate::rolling::sweep(&mut rolling, b, c));
+                    let r = solve_with(bodies, &mut contacts, per, 1e-6, true, |b, c| crate::rolling::sweep(&mut rolling, b, c));
                     if let Some(db) = crate::env_flag_usize("LEGOPHYS_DIAG_ROLL_BODY") {
                         crate::rolling::debug_rows(&rolling, db);
                     }
                     crate::rolling::end();
+                    r
+                };
+                if gap_body.is_some() {
+                    eprintln!("GAPSUB {s} resid {resid:.3e} per {per}");
                 }
                 for (t, c) in total.iter_mut().zip(&contacts) {
                     *t += c.impulse;
@@ -2862,6 +2866,9 @@ fn advance_scene(
                         let va = if a == 0 { V::zeros() } else { bodies[a].velocity + bodies[a].spin.cross(&ra) };
                         let vb = bodies[b].velocity + bodies[b].spin.cross(&rb);
                         if let Some(l) = lin_gap.get_mut(ci) { *l += c.normal.dot(&(vb - va)) * h; }
+                        if s + 1 == k {
+                            eprintln!("GAPVN ({a},{b}) g0_um {:.3} bias {:.3e} vn_mm_s {:.4} jn {:.4e}", gaps[ci] * 1e3, c.bias, c.normal.dot(&(vb - va)), c.normal.dot(&c.impulse));
+                        }
                     }
                 }
                 for b in 1..n {
