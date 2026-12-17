@@ -3662,4 +3662,7 @@ def _():
     return result(ok, deep, lim, "mm peak rim overlap (and on table, at rest)", **det)
 
 
+import mass_ratio as _mass_ratio
+_mass_ratio.register(SCENES)
+
 _apply_coulomb_limits()
