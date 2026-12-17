@@ -192,6 +192,11 @@ pub(crate) struct Ledger {
     current_substep: Option<usize>,
     #[cfg_attr(feature = "python", serde(skip_serializing))]
     pass_base: (usize, usize),
+    /// Substep-resolved detail requested (Observer.substeps): substep row tags, per-substep rows and
+    /// body_velocities. Off (default): substepped solves write one tick-total row per contact, as before
+    /// substep resolution (the per-tick export is ~4x smaller: accept_068 F1 trace cap).
+    #[cfg_attr(feature = "python", serde(skip_serializing))]
+    pub substep_detail: bool,
 }
 
 #[derive(Debug)]
@@ -200,10 +205,12 @@ pub(crate) struct Observer {
     pub instance_id: u64,
     pub epoch: u64,
     pub last: Option<Ledger>,
+    /// Record substep-resolved detail (opt-in; see Ledger.substep_detail).
+    pub substeps: bool,
 }
 impl Default for Observer {
     fn default() -> Self {
-        Self { enabled: false, instance_id: NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed), epoch: 0, last: None }
+        Self { enabled: false, instance_id: NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed), epoch: 0, last: None, substeps: false }
     }
 }
 impl Observer {
@@ -215,11 +222,18 @@ impl Observer {
         self.enabled = enabled;
         self.invalidate();
     }
+    pub fn configure_substeps(&mut self, enabled: bool, substeps: bool) {
+        self.substeps = substeps;
+        self.configure(enabled);
+    }
 }
 
 thread_local! { static CURRENT: RefCell<Option<Ledger>> = const { RefCell::new(None) }; }
 
 pub(crate) fn active() -> bool { CURRENT.with(|s| s.borrow().is_some()) }
+
+/// A capture is active AND it requested substep-resolved detail.
+pub(crate) fn substep_detail() -> bool { CURRENT.with(|s| s.borrow().as_ref().is_some_and(|l| l.substep_detail)) }
 
 pub(crate) struct Capture {
     previous: Option<Ledger>,
@@ -239,7 +253,7 @@ impl Capture {
             substeps: 1, body_velocities: Vec::new(), discarded_attempts: 0,
             joint_changes: Vec::new(), actuation: Vec::new(), arm_rows_registered: 0,
             arm_rows_final_recorded: 0, arm_metadata_misses: 0, arm_final_pass_observed: false,
-            arm_templates: Vec::new(), current_substep: None, pass_base: (0, 0),
+            arm_templates: Vec::new(), current_substep: None, pass_base: (0, 0), substep_detail: observer.substeps,
         };
         let previous = CURRENT.with(|s| s.borrow_mut().take());
         if previous.is_some() {
@@ -346,7 +360,7 @@ pub(crate) fn pair(producer: &'static str, phase: &'static str, a: Endpoint, b: 
                 moment_on_a_about_reference_world_nms: (-arms_mm[0].cross(&impulse_ref)*(REFERENCE_KG*1e-6)-couple).into(),
                 moment_on_b_about_reference_world_nms: (arms_mm[1].cross(&impulse_ref)*(REFERENCE_KG*1e-6)+couple).into(),
                 normal_world: normal.into(), signed_gap_m: gap_mm*0.001, speculative,
-                substep: ledger.current_substep,
+                substep: if ledger.substep_detail { ledger.current_substep } else { None },
             });
             true
         } else { false }
@@ -381,7 +395,7 @@ pub(crate) fn row_substep(s: Option<usize>) {
 /// spin at a stage boundary of the current substep.
 pub(crate) fn velocities(stage: &'static str, bodies: &[crate::Body], offset_mm_s: V) {
     CURRENT.with(|slot| {
-        if let Some(ledger) = slot.borrow_mut().as_mut() {
+        if let Some(ledger) = slot.borrow_mut().as_mut().filter(|l| l.substep_detail) {
             for (id, body) in bodies.iter().enumerate().skip(1) {
                 if room(ledger) {
                     ledger.body_velocities.push(BodyVelocity { body_id: id, substep: ledger.current_substep, stage,
