@@ -217,7 +217,8 @@ def main(out):
         q, ep, er, ok = robot.ik(w, "grasp", list(map(float, pos)), heading, seed=list(map(float, seed)), **kw)
         return (np.asarray(q[:5]) if ok else None), ep
     chosen = None
-    hs = [yaw + math.pi / 2, yaw - math.pi / 2, yaw, yaw + math.pi]
+    import pick_plan as _pp_h
+    hs = _pp_h.headings(P_set[TARGET], wp[TARGET])   # default = [yaw+90, yaw-90, yaw, yaw+180]; HEADINGS=faces: side faces
     if os.environ.get("HEADING_IDX"):
         hs = [hs[int(os.environ["HEADING_IDX"])]]
     if TILT:

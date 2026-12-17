@@ -34,7 +34,17 @@ CLOSE = -0.17453
 RULES = ("reach", "flat", "covered", "width", "jaw_band", "ik", "swept")
 
 
-def headings(P_i):
+def headings(P_i, me=None):
+    """Jaw headings (closing axis gx). Default: from the body yaw [yaw+90, yaw-90, yaw, yaw+180].
+    HEADINGS=faces (class-B: standing tiles/panels, where the body yaw does not give the side faces): from the part's
+    actual horizontal cross-section `me` (world sample points) - the direction of MINIMUM horizontal width first
+    (closing across the two largest vertical faces), then its reverse, then the perpendicular pair."""
+    if os.environ.get("HEADINGS") == "faces" and me is not None:
+        xy = me[:, :2] - me[:, :2].mean(0)
+        th = np.radians(np.arange(0, 180, 1.0))
+        wid = [float(np.ptp(xy @ np.array([math.cos(t), math.sin(t)]))) for t in th]
+        t0 = float(th[int(np.argmin(wid))])
+        return [t0, t0 + math.pi, t0 + math.pi / 2, t0 - math.pi / 2]
     R = quat_rot(P_i[3:]); yaw = math.atan2(R[1, 0], R[0, 0])
     return [yaw + math.pi / 2, yaw - math.pi / 2, yaw, yaw + math.pi]
 
@@ -227,7 +237,7 @@ def plan_targets(w, robot, robot_doc, P, texts, plan, opened, max_n=6, n_path=16
         near = others[np.linalg.norm(others[:, :2] - c[:2], axis=1) < 0.15]
         hi_o = near[near[:, 2] > top - JAW_DEPTH]
         stage = "width"; found = None
-        for k, h in enumerate(headings(P[i])):
+        for k, h in enumerate(headings(P[i], me)):
             gx = np.array([math.cos(h), math.sin(h)]); gy = np.array([-gx[1], gx[0]])
             half = float(np.abs((me[:, :2] - c[:2]) @ gx).max())
             if 2 * half > MAX_GRASP_WIDTH:
