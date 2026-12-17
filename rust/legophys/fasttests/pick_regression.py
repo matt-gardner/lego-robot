@@ -83,7 +83,7 @@ def run(case, arm_dt):
     return dict(passed=bool(ok), metric=ex, limit=1.0, unit="uJ system excess over transport (+ climb/rotation/placed gates)",
                 details=dict(case=case, arm_dt=w.dt, com_climb_mm=climb * 1e3, jaw_rotation_deg=rot, placed=bool(placed),
                              final_xy_mm=xy, final_bottom_above_table_mm=bottom, final_tilt_deg=tilt,
-                             E_integrator_uJ=rep["decomposition_uJ"].get("E_integrator", rep["decomposition_uJ"].get("PE_integrator")), W_arm_uJ=rep["W_arm_uJ"], dE_uJ=rep["dE_uJ"],
+                             PE_integrator_uJ=rep["decomposition_uJ"]["PE_integrator"], W_arm_uJ=rep["W_arm_uJ"], dE_uJ=rep["dE_uJ"],
                              W_proj_uJ=rep["W_proj_total_uJ"], config=getattr(legophys, "CONFIG", None),
                              env={k: v for k, v in os.environ.items() if k.startswith("LEGOPHYS_")}))
 
