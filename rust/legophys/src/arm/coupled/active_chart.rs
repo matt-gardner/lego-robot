@@ -66,7 +66,7 @@ fn validation(rows:&[Row],body:&Body,u:U,p:&[(V,V)])->(f64,f64) {
     let mut residual=0f64;let mut excess=0f64;
     for (row,(impulse,torque)) in rows.iter().zip(p) {
         let n=row.normal;let load=n.dot(impulse);
-        excess=excess.max(-load).max((*impulse-n*load).norm()-load);
+        excess=excess.max(-load).max((*impulse-n*load).norm()-row.mu*load);
         if row.approach_speed>0. {
             excess=excess.max((*impulse-n*load).norm()).max(torque.norm());
         } else {
@@ -78,7 +78,7 @@ fn validation(rows:&[Row],body:&Body,u:U,p:&[(V,V)])->(f64,f64) {
         let next_load=(load-(n.dot(&relative)+row.approach_speed)/kn).max(0.);
         let trial=*impulse-(relative+row.k*n*(next_load-load))/(row.k.trace()-kn);
         let tangent=trial-n*n.dot(&trial);
-        let next=n*next_load+if row.approach_speed>0. {V::zeros()} else {tangent.cap_magnitude(next_load)};
+        let next=n*next_load+if row.approach_speed>0. {V::zeros()} else {tangent.cap_magnitude(row.mu*next_load)};
         let dp=next-*impulse;residual=residual.max(dp.norm());
         if row.approach_speed==0. {
             let angular=body.inverse_inertia+row.angular*row.spin_response.transpose();

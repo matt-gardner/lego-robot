@@ -86,6 +86,8 @@ struct Row {
     response: Jacobian,
     k: M,
     impulse: V,
+    /// Sliding friction coefficient of this row (tangent impulse cap = mu * normal load). Arm::contact_friction.
+    mu: f64,
 }
 #[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone)]
@@ -1021,6 +1023,7 @@ impl Robot {
                             response,
                             k,
                             impulse: pt.data,
+                            mu: self.model.contact_friction(i),
                         });
                         if crate::impulse_ledger::active() {
                             crate::impulse_ledger::arm_template(self.rows.len()-1, crate::impulse_ledger::ArmTemplate {
@@ -1095,6 +1098,7 @@ impl Robot {
                                 approach_speed: 0.,
                                 gap: f64::from(p.dist),
                                 impulse: V::zeros(),
+                                mu: 1.,
                             });
                             if crate::impulse_ledger::active() {
                                 let point_mm = (frames[i]*(local*p.local_p1).cast::<f64>()).coords;

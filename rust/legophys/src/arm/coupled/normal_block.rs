@@ -240,7 +240,7 @@ mod tests {
         let k = M::identity()*body.inverse_mass-cross*body.inverse_inertia*cross
             +jac*response.transpose();
         Row { approach_speed:approach, angular:Jacobian::zeros(), spin_response:Jacobian::zeros(),
-              torque:V::zeros(),gap:0.,slot:(link,1,0,0),arm,normal,jac,response,k,impulse:V::zeros() }
+              torque:V::zeros(),gap:0.,slot:(link,1,0,0),arm,normal,jac,response,k,impulse:V::zeros(),mu:1. }
     }
 
     #[test]

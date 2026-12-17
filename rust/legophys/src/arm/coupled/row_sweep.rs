@@ -119,7 +119,7 @@ pub(super) fn sweep(rows:&mut[Row],dq:&mut Q,bodies:&mut[Body],paired:bool,legac
             + if r.approach_speed > 0. && (!unified || (unified_part() & 2 != 0 && r.gap > 0.005)) {
                 V::zeros()
             } else {
-                tangent.cap_magnitude(load)
+                tangent.cap_magnitude(r.mu * load)
             };
         let delta = next - r.impulse;
         b.apply(r.arm, delta);
