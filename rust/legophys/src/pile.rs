@@ -2413,6 +2413,54 @@ fn arm_pile_legacy() -> bool {
 thread_local! {
     /// B: bounded-safety F4 latch (pairs currently being depenetrated); see LEGOPHYS_PROJ_SAFETY_UM.
     static SAFETY_LATCH: std::cell::RefCell<std::collections::HashSet<(usize, usize)>> = std::cell::RefCell::new(std::collections::HashSet::new());
+    /// Initial-state repair pass in progress (see `repair_initial_overlaps`).
+    static INITIAL_REPAIR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Pairs repaired by the current pass: (a, b, depth mm before).
+    static REPAIRED: std::cell::RefCell<Vec<(usize, usize, f64)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// LEGOPHYS_INITIAL_REPAIR (set by LEGOPHYS_PROFILE=exact): before the first dynamics step of a world (fresh or
+/// restored), every pair deeper than the 5 um contact skin is depenetrated to the skin by position-only projection
+/// (no velocity change, no time advance, ledgered as setup). Coordinator: an interpenetrating initial state is invalid;
+/// repairing it is state setup, not dynamics. Every repaired pair is reported (INITIAL_REPAIR lines), since a production
+/// snapshot that needs repair is itself a generation defect.
+pub(crate) fn initial_repair_on() -> bool {
+    !crate::stock_override() && crate::env_on("LEGOPHYS_INITIAL_REPAIR")
+}
+
+/// Run up to `passes` position-only projection passes (full target, no velocity write-back, no time advance) until no
+/// pair is deeper than the skin. Returns every (a, b, deepest mm) repaired, over all passes.
+pub(crate) fn repair_initial_overlaps(
+    geometry: &Geometry,
+    poses: &mut [Isometry3<f64>],
+    bodies: &mut [Body],
+    cache: &mut BTreeMap<(usize, usize), Pair>,
+    dt: f64,
+    passes: usize,
+) -> Vec<(usize, usize, f64)> {
+    let saved: Vec<(V, V)> = bodies.iter().map(|b| (b.velocity, b.spin)).collect();
+    let mut all: Vec<(usize, usize, f64)> = Vec::new();
+    for _ in 0..passes {
+        INITIAL_REPAIR.with(|r| r.set(true));
+        REPAIRED.with(|r| r.borrow_mut().clear());
+        advance_scene(geometry, poses, bodies, cache, dt, V::zeros(), None);
+        INITIAL_REPAIR.with(|r| r.set(false));
+        for (b, (v, w)) in bodies.iter_mut().zip(&saved) {
+            b.velocity = *v;
+            b.spin = *w;
+        }
+        let pass: Vec<(usize, usize, f64)> = REPAIRED.with(|r| std::mem::take(&mut *r.borrow_mut()));
+        if pass.is_empty() {
+            break;
+        }
+        for p in pass {
+            match all.iter_mut().find(|x| x.0 == p.0 && x.1 == p.1) {
+                Some(x) => x.2 = x.2.max(p.2),
+                None => all.push(p),
+            }
+        }
+    }
+    all
 }
 
 /// Sweep cap per substep (LEGOPHYS_SUBSTEP_SWEEPS); None = ceil(limit / k).
@@ -3172,7 +3220,27 @@ fn advance_scene(
     let mut turns = vec![V::zeros(); poses.len()];
     np_::counts(contacts.len(), candidate_pairs);
     let projection_span = np_::Span::new(np_::PROJECTION);
-    if !crate::stock_override() && crate::env_on("LEGOPHYS_DIAG_NO_PROJ") {
+    let repairing = INITIAL_REPAIR.with(|r| r.get());
+    if repairing {
+        // Initial-state repair: every penetrating witness beyond the skin gets its full target (depth - skin; the
+        // F4 rows carry 0.3 x that), the deepest per pair is recorded, and no other rule applies.
+        projections.retain_mut(|p| {
+            let target = p.2.norm();
+            if target == 0. {
+                return false;
+            }
+            let depth = target / 0.3 + 0.005;
+            REPAIRED.with(|r| {
+                let mut r = r.borrow_mut();
+                match r.iter_mut().find(|x| x.0 == p.0 && x.1 == p.1) {
+                    Some(x) => x.2 = x.2.max(depth),
+                    None => r.push((p.0, p.1, depth)),
+                }
+            });
+            p.2 /= 0.3;
+            true
+        });
+    } else if !crate::stock_override() && crate::env_on("LEGOPHYS_DIAG_NO_PROJ") {
         // Bounded safety (B, LEGOPHYS_PROJ_SAFETY_UM=s): keep only rows whose overlap is
         // deeper than s and correct just the excess beyond s (target 0.3*(depth - s)), so
         // no resting/recurring overlap below s is ever projected.
@@ -3279,6 +3347,22 @@ fn advance_scene(
         }
     }
     drop(projection_span);
+    if repairing {
+        // Position-only: apply the projection, no solve, no integration, no velocity change (caller restores).
+        for i in 1..poses.len() {
+            if corrections[i] == V::zeros() && turns[i] == V::zeros() {
+                continue;
+            }
+            if crate::impulse_ledger::active() {
+                crate::impulse_ledger::pose("initial_state_repair", crate::impulse_ledger::Endpoint::body(i, None, false), corrections[i], V::zeros());
+            }
+            let center = geometry.center(i);
+            let com = poses[i] * center + corrections[i];
+            poses[i].rotation = UnitQuaternion::from_scaled_axis(turns[i]) * poses[i].rotation;
+            poses[i].translation.vector = com.coords - poses[i].rotation * center.coords;
+        }
+        return depth;
+    }
     if unified {
         let (r, t) = robot.as_mut().expect("unified implies a robot");
         let t0 = *t;

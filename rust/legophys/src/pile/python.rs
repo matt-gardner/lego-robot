@@ -104,6 +104,13 @@ struct World {
     /// reset()/restore() of a good snapshot clears it. Not serialised.
     #[serde(skip)]
     poisoned: Option<String>,
+    /// LEGOPHYS_INITIAL_REPAIR: the one-time initial-state repair has run for this world (fresh or restored; not
+    /// serialised, so a restored world is repaired once before its first step).
+    #[serde(skip)]
+    initial_repaired: bool,
+    /// Pairs the initial repair depenetrated: (a, b, depth mm before), for World.initial_repairs().
+    #[serde(skip)]
+    initial_repairs: Vec<(usize, usize, f64)>,
 }
 
 impl World {
@@ -291,6 +298,8 @@ impl World {
             static_leaves: None,
             impulse_observer: crate::impulse_ledger::Observer::default(),
             poisoned: None,
+            initial_repaired: false,
+            initial_repairs: Vec::new(),
         }
     }
     fn body_annuli(&self, id: usize) -> &crate::collision::Annuli {
@@ -615,6 +624,11 @@ impl World {
             self.add(p.position_m, p.quaternion)?;
         }
         Ok(())
+    }
+    /// Pairs depenetrated by the one-time initial-state repair (LEGOPHYS_INITIAL_REPAIR, set by
+    /// LEGOPHYS_PROFILE=exact): list of (body_a, body_b, depth_m before). Empty if nothing needed repair or it is off.
+    fn initial_repairs(&self) -> Vec<(usize, usize, f64)> {
+        self.initial_repairs.iter().map(|&(a, b, d)| (a, b, d * 1e-3)).collect()
     }
     /// Steps `count` ticks. A panic inside the engine raises
     /// legophys.EngineError (a RuntimeError) with the tick and message.
@@ -1506,6 +1520,13 @@ impl World {
             static_parts: self.static_leaves.as_ref(),
         };
         let mut depth = 0f32;
+        if !self.initial_repaired && crate::pile::initial_repair_on() && !self.parts.is_empty() {
+            self.initial_repaired = true;
+            self.initial_repairs = crate::pile::repair_initial_overlaps(&geometry, &mut self.poses, &mut self.bodies, &mut self.cache, self.dt, 20);
+            for (a, b, d) in &self.initial_repairs {
+                eprintln!("INITIAL_REPAIR tick {} pair ({a}, {b}) depth_um {:.1}", self.tick, d * 1e3);
+            }
+        }
         for _ in 0..count {
             let capture = if self.impulse_observer.enabled {
                 self.impulse_observer.last = None;
