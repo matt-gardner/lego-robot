@@ -488,7 +488,7 @@ impl Pair {
         }
         let _parry = crate::narrow_profile::Span::new(5);
         let face_clip = catalog && !crate::env_flag!("LEGOPHYS_DIAG_NO_FACE_CLIP");
-        let old = if face_clip { self.manifolds.clone() } else { Vec::new() };
+        let old = if face_clip || (catalog && !crate::env_flag!("LEGOPHYS_NO_KEEP_LOADED_WITNESS")) { self.manifolds.clone() } else { Vec::new() };
         // parry's EPA can panic (empty face heap) on a degenerate simplex,
         // e.g. exact touching seeded from a cached normal. Retry once cold
         // (no cached normals, points or workspace) instead of aborting.
@@ -526,6 +526,51 @@ impl Pair {
             // hull-face leaf manifolds from the full face (face_clip.rs).
             crate::face_clip::refine(first.as_ref(), second.as_ref(), legacy_relative, prediction, &mut self.manifolds, &old);
         }
+        if catalog && !crate::env_flag!("LEGOPHYS_NO_KEEP_LOADED_WITNESS") {
+            keep_loaded_witnesses(legacy_relative, &mut self.manifolds, &old);
+        }
+    }
+}
+
+/// s1647 (39-71, a wide clipped patch): a regenerated manifold may come back
+/// with a different witness set whose deepest point lies outside the 5 um
+/// slop although the previous load-bearing witnesses are still touching at
+/// the current poses; the pair then carries no row for ticks and the body
+/// slips. Re-attach each previous witness that carried warm load, is still
+/// within the slop at the current poses (gap measured along the manifold
+/// normal), has no new witness within the 10 um coincidence distance on
+/// both bodies, and whose manifold normal is unchanged (parry's 1 degree
+/// coherence angle). Off: LEGOPHYS_NO_KEEP_LOADED_WITNESS=1.
+fn keep_loaded_witnesses(relative: &Isometry3<f32>, manifolds: &mut [ContactManifold<(), V>], old: &[ContactManifold<(), V>]) {
+    for m in manifolds.iter_mut() {
+        let Some(o) = old.iter().find(|o| o.subshape1 == m.subshape1 && o.subshape2 == m.subshape2) else { continue };
+        let (Some(n), Some(no)) = (m.local_n1.try_normalize(1e-6), o.local_n1.try_normalize(1e-6)) else { continue };
+        if n.dot(&no) < 1f32.to_radians().cos() {
+            continue;
+        }
+        let local = m.subshape_pos1.unwrap_or_default().inverse() * relative * m.subshape_pos2.unwrap_or_default();
+        let mut add = Vec::new();
+        for p in &o.points {
+            if p.data == V::zeros() {
+                continue;
+            }
+            let gap = n.dot(&(local * p.local_p2 - p.local_p1));
+            if gap > 0.005 {
+                continue;
+            }
+            let near = m.points.iter().any(|q| (q.local_p1 - p.local_p1).norm() < 0.01 && (q.local_p2 - p.local_p2).norm() < 0.01);
+            if near {
+                continue;
+            }
+            let mut q = p.clone();
+            q.dist = gap;
+            add.push(q);
+        }
+        if crate::env_flag!("LEGOPHYS_DIAG_KEEP_WITNESS") && !add.is_empty() {
+            eprintln!("KEEPW sub ({},{}) kept {} of {} old; new pts {} min new gap um {:.2}", m.subshape1, m.subshape2, add.len(), o.points.len(), m.points.len(),
+                m.points.iter().map(|q| q.dist).fold(f32::INFINITY, f32::min) * 1e3);
+        }
+        m.points.extend(add);
     }
 }
 #[cfg(all(feature = "python", not(test)))]
