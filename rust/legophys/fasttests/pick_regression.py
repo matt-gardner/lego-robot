@@ -5,7 +5,8 @@ Fixture: the recorded commanded joint vectors q* per 2 ms tick (pp_record cmd_lo
 fillet-servo b14e784 run) replayed open loop through pile_pick.control (gravity feed-forward), on the fixed sparse
 production pile seed_00063 / seed_00062 (piles-rust-v13s-0616-sparse-reach, pile.json final poses, sha-checked
 manifests) with robot file 6d84c235 (fixtures/robot-b14e784-6d84c235.json). Replaying the cmd log reproduces the
-recorded run with 0.0 mm deviation on the recording wheel. At arm dt 0.5 ms each 2 ms command is held for 4 ticks.
+recorded run with 0.0 mm deviation on the recording wheel. Each arm dt has its own NATIVE recording (2 ms: the original
+fillet-servo failure run; 0.5 ms: live-harness recording on B's exact-release xr2 wheel), see make_pick_fixtures.py.
 
 Gates (coordinator):
   system_excess over transport (WorkEnergy: sum dE - sum W_arm)   <= +1 uJ
@@ -20,9 +21,13 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 PP = os.path.join(HERE, "..", "grasp", "pile_pick")
 ROOT = "/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v13s-0616-sparse-reach/batch_41-80"
-CASES = {"s63": dict(pile=f"{ROOT}/seed_00063/pile_0001", fx="pick_s63_cmd.npz"),
-         "s62": dict(pile=f"{ROOT}/seed_00062/pile_0001", fx="pick_s62_cmd.npz")}
+CASES = {"s63": dict(pile=f"{ROOT}/seed_00063/pile_0001"), "s62": dict(pile=f"{ROOT}/seed_00062/pile_0001")}
 ROBOT = os.path.join(HERE, "fixtures", "robot-b14e784-6d84c235.json")
+
+
+def _fixture(case, arm_dt):
+    """Native fixture for the arm dt: 2 ms -> pick_<case>_cmd.npz, 0.5 ms -> pick_<case>_cmd_0p5ms.npz."""
+    return f"pick_{case}_cmd.npz" if abs(arm_dt - 0.002) < 1e-9 else f"pick_{case}_cmd_0p5ms.npz"
 
 
 def _rot_deg(A, B):
@@ -38,11 +43,13 @@ def run(case, arm_dt):
     import pile_pick
     importlib.reload(pile_pick)
     from work_energy_window import WorkEnergy
-    fx = np.load(os.path.join(HERE, "fixtures", c["fx"]), allow_pickle=True)
+    fx = np.load(os.path.join(HERE, "fixtures", _fixture(case, arm_dt)), allow_pickle=True)
     cmd, ph = fx["cmd"], [str(x) for x in fx["tick_phase"]]
     T, goal = int(fx["target"]), np.asarray(fx["goal_xy"], float)
     w, robot, pile, texts, rim = pile_pick.build()
-    sub = max(1, round(0.002 / w.dt))
+    cmd_dt = float(fx["cmd_dt"]) if "cmd_dt" in fx.files else 0.002
+    sub = max(1, round(cmd_dt / w.dt))
+    assert abs(sub * w.dt - cmd_dt) < 1e-12, (cmd_dt, w.dt)
     man = json.loads(texts[T]); cb = np.asarray(man["inertial"]["center_of_mass_m"])
     locs = pile_pick.shape_points(texts[T])
     R_pre = pile_pick.quat_rot(np.asarray(w.poses()[T][3:]))
