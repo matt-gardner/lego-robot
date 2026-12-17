@@ -8,7 +8,14 @@ print(f"body {d['body']} mass {d['mass_kg']*1e3:.3f} g, ticks {rows[0]['tick']}.
 print(f"E: start {E[0]*1e6:.3f} uJ  end {E[-1]*1e6:.3f}  max {E.max()*1e6:.3f} @ {rows[int(E.argmax())]['tick']}  min {E.min()*1e6:.3f}")
 print(f"COM z: start {z[0]:.3f} mm, max {z.max():.3f} @ {rows[int(z.argmax())]['tick']} (t {rows[int(z.argmax())]['t']}), end {z[-1]:.3f}")
 print(f"|v_com|: max {sp.max():.4f} @ {rows[int(sp.argmax())]['tick']} (t {rows[int(sp.argmax())]['t']})")
-print(f"sum residual_KE {sum(r['residual_KE'] for r in rows)*1e6:.3e} uJ;  sum (dPE+Wg) = PE change not from gravity {sum(r['dPE_minus_gravity'] for r in rows)*1e6:+.4f} uJ")
+def g(r, k):
+    return r.get(k, 0.0)
+if "W_proj" in rows[0]:
+    print(f"sum residual_KE {sum(r['residual_KE'] for r in rows)*1e6:.3e} uJ;  sum W_proj (pose corrections) {sum(g(r, 'W_proj') for r in rows)*1e6:+.4f} uJ;"
+          f"  sum W_integrator {sum(g(r, 'W_integrator') for r in rows)*1e6:+.4f} uJ;  sum residual_PE {sum(g(r, 'residual_PE') for r in rows)*1e6:+.3e} uJ")
+else:
+    print(f"(old json, v_avg PE convention) sum residual_KE {sum(r['residual_KE'] for r in rows)*1e6:.3e} uJ;  "
+          f"sum dPE+Wg {sum(r['dPE_minus_gravity'] for r in rows)*1e6:+.4f} uJ (projection + integrator term mixed)")
 print(f"{'tick':>6} {'t':>7} {'|v|':>7} {'comz':>7} {'KEt':>7} {'KEr':>7} {'E-E0':>8} {'dE_nJ':>8} {'Wrows':>8}  top groups n/f/c nJ")
 for k, r in enumerate(rows):
     if k % every and r["dE"] <= 2e-9:

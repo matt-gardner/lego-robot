@@ -2,10 +2,10 @@
 usage: energy_balance.py T0 T1 BODY [OUT.json]
 Per tick: KE_trans, KE_rot, PE (COM height), and per-row work from the impulse ledger:
   W_row = J_on_B . v_com_avg + M_on_B(about COM) . w_avg,   v_avg = (v_before + v_after)/2
-which sums exactly to dKE for simultaneous impulses at constant inertia. Gravity work m g . v_avg dt.
-Rows are grouped by partner and split into normal / tangent (friction) / pure couple (rolling/torsion) parts.
-The residual dE - sum(W) - W_gravity flags energy no recorded row accounts for (incl. position corrections,
-which move the COM - and so PE - without velocity work)."""
+which sums exactly to dKE for simultaneous impulses at constant inertia. Gravity work on KE: -m g v_avg.z dt.
+PE side matches the symplectic-Euler update (dz = v_pos dt, v_pos = v_after minus post-integration velocity_repair impulses / m):
+W_proj = m g * (pose-correction COM translation).z from the ledger only; W_integrator = m g (v_pos - v_avg).z dt is the
+integration term (not a projection); residual_PE = dPE - m g v_pos.z dt - W_proj should be ~0."""
 import json, os, sys
 sys.path.insert(0, ".")
 import numpy as np
@@ -94,12 +94,23 @@ for i, (g, ticks) in enumerate(fx["schedule"]):
                 a = groups.setdefault(gk, {"normal": 0.0, "friction": 0.0, "couple": 0.0, "total": 0.0, "rows": 0})
                 a["normal"] += Wn; a["friction"] += Wt; a["couple"] += Wc; a["total"] += Wtot; a["rows"] += 1
             pc = [x for x in last.get("pose_corrections", []) if x["endpoint"].get("body_id") == B]
-            Wg = -m * G * va[2] * dt
+            # Post-integration velocity repairs change v after positions were integrated: the position update used
+            # v_after - J_repair / m.
+            J_rep = np.zeros(3)
+            for r in last.get("pairs", []):
+                if r.get("phase") == "velocity_repair" and B in (r["a"].get("body_id"), r["b"].get("body_id")):
+                    J_rep += (1.0 if r["b"]["body_id"] == B else -1.0) * np.asarray(r["impulse_on_b_world_ns"], float)
+            v_pos = v1 - J_rep / m
+            Wg = -m * G * va[2] * dt                       # gravity work on KE (impulse-exact, v_avg)
+            dPE_int = m * G * v_pos[2] * dt                # PE change of the symplectic-Euler position update (dz = v+ dt)
+            W_proj = sum(m * G * float(x["com_translation_world_m"][2]) for x in pc)   # PE change by pose corrections only
             Wsum = sum(a["total"] for a in groups.values())
             dE = (KT1 + KR1 + PE1) - (KT0 + KR0 + PE0)
             dKE = (KT1 + KR1) - (KT0 + KR0)
             row = {"tick": tick, "t": round(w.time, 4), "KE_trans": KT1, "KE_rot": KR1, "PE": PE1, "E": KT1 + KR1 + PE1,
-                   "dE": dE, "dKE": dKE, "W_rows": Wsum, "W_gravity": Wg, "dPE_minus_gravity": (PE1 - PE0) + Wg,
+                   "dE": dE, "dKE": dKE, "W_rows": Wsum, "W_gravity": Wg,
+                   "W_proj": W_proj, "W_integrator": dPE_int + Wg,          # m g (v+ - v_avg).z dt: integration term, not a projection
+                   "residual_PE": (PE1 - PE0) - dPE_int - W_proj,
                    "residual_KE": dKE - Wsum - Wg, "speed": float(np.linalg.norm(v1)),
                    "com_z_mm": c1[2] * 1e3,
                    "groups": {f"{p}|{ph}": a for (p, ph), a in groups.items()},
@@ -115,13 +126,13 @@ E = np.array([r["E"] for r in rows_out])
 print(f"\nticks {rows_out[0]['tick']}..{rows_out[-1]['tick']}: E start {E[0]*1e6:.3f} uJ, end {E[-1]*1e6:.3f} uJ, "
       f"max {E.max()*1e6:.3f} at tick {rows_out[int(E.argmax())]['tick']}")
 print(f"{'tick':>6} {'t':>7} {'|v|':>7} {'comz_mm':>8} {'KEt_uJ':>8} {'KEr_uJ':>8} {'PE_uJ':>9} {'E_uJ':>9} {'dE_nJ':>8} "
-      f"{'Wrows_nJ':>9} {'Wg_nJ':>8} {'resKE_nJ':>9} {'PEres_nJ':>9}  largest group works (nJ)")
+      f"{'Wrows_nJ':>9} {'Wg_nJ':>8} {'resKE_nJ':>9} {'Wproj_nJ':>9} {'Wint_nJ':>8} {'resPE_nJ':>9}  largest group works (nJ)")
 for r in rows_out:
     gs = sorted(r["groups"].items(), key=lambda kv: -abs(kv[1]["total"]))[:4]
     gtxt = "  ".join(f"{k}: n{v['normal']*1e9:+.1f} f{v['friction']*1e9:+.1f} c{v['couple']*1e9:+.1f}" for k, v in gs)
     print(f"{r['tick']:>6} {r['t']:>7.4f} {r['speed']:>7.4f} {r['com_z_mm']:>8.3f} {r['KE_trans']*1e6:>8.3f} {r['KE_rot']*1e6:>8.3f} "
           f"{r['PE']*1e6:>9.3f} {r['E']*1e6:>9.3f} {r['dE']*1e9:>8.2f} {r['W_rows']*1e9:>9.2f} {r['W_gravity']*1e9:>8.2f} "
-          f"{r['residual_KE']*1e9:>9.2f} {r['dPE_minus_gravity']*1e9:>9.2f}  {gtxt}")
+          f"{r['residual_KE']*1e9:>9.2f} {r['W_proj']*1e9:>9.3f} {r['W_integrator']*1e9:>8.3f} {r['residual_PE']*1e9:>9.2e}  {gtxt}")
 tot = {}
 for r in rows_out:
     for k, v in r["groups"].items():
@@ -132,7 +143,9 @@ print("\ncumulative work by partner|phase (uJ):")
 for k, v in sorted(tot.items(), key=lambda kv: -abs(kv[1]["total"])):
     print(f"  {k:<40} total {v['total']*1e6:+.4f}  normal {v['normal']*1e6:+.4f}  friction {v['friction']*1e6:+.4f}  couple {v['couple']*1e6:+.4f}")
 print("sum residual_KE (uJ)", sum(r["residual_KE"] for r in rows_out) * 1e6,
-      " sum PE-not-from-gravity (uJ)", sum(r["dPE_minus_gravity"] for r in rows_out) * 1e6)
+      " sum W_proj (pose corrections, uJ)", sum(r["W_proj"] for r in rows_out) * 1e6,
+      " sum W_integrator (uJ)", sum(r["W_integrator"] for r in rows_out) * 1e6,
+      " sum residual_PE (uJ)", sum(r["residual_PE"] for r in rows_out) * 1e6)
 if OUT:
     json.dump({"body": B, "mass_kg": m, "rows": rows_out, "cumulative": tot}, open(OUT, "w"))
     print("wrote", OUT)
