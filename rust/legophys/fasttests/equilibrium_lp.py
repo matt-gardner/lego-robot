@@ -1,4 +1,4 @@
-"""Static-equilibrium feasibility (Coulomb, 16-facet inscribed pyramid) for a
+"""Static-equilibrium feasibility (Coulomb, 16-facet pyramids; default bracket: inscribed for FEASIBLE, circumscribed for INFEASIBLE, else MARGINAL) for a
 set of free bodies, all other bodies fixed, using the solver's rows at the
 first cold tick (eligible rows only, deduplicated by witness).
 usage: equilibrium_lp.py STATE.json BODY[,BODY...] [MU_SCALE=1]
@@ -102,6 +102,12 @@ for r in rows:
     contacts.append((a, b, p, n1 / np.linalg.norm(n1), r["signed_gap_m"]))
 print("rows", len(contacts), "gaps um", sorted(round(c[4] * 1e6, 1) for c in contacts))
 K = 16
+# LP_PYRAMID (coordinator bracket rule): default "bracket" = inscribed (vertices on the Coulomb circle) for FEASIBLE,
+#   circumscribed (1/cos(pi/K)) for INFEASIBLE, else MARGINAL. "inner" (cos(pi/K), old default) is retired/diagnostic.
+_PYR = os.environ.get("LP_PYRAMID", "bracket")
+_GF_IN, _GF_CIRC = 1.0, 1.0 / np.cos(np.pi / K)
+_GF = {"bracket": _GF_IN, "inner": np.cos(np.pi / K), "inscribed": _GF_IN, "circ": _GF_CIRC}[_PYR]
+print("pyramid", _PYR, "K", K, "generator factor %.5f" % _GF)
 
 
 def basis(n):
@@ -116,12 +122,13 @@ for i, m in zip(free, man):
     com[i] = (Ri @ np.array(m["inertial"]["center_of_mass_m"]) + ti, m["inertial"]["mass_kg"])
 
 
-def feasible(s):
+def feasible(s, gf=None):
+    gf = _GF if gf is None else gf
     cols = []
     for a, b, p, n, _ in contacts:
         mu_ab = float(os.environ.get("MU_STATIC", "1.0")) if (a == 0 or a >= 1_000_000 or b >= 1_000_000) else mu
         for d in basis(n):
-            f = n + s * mu_ab * np.cos(np.pi / K) * d  # inscribed pyramid generator
+            f = n + s * mu_ab * gf * d  # pyramid generator
             col = np.zeros(6 * len(free))
             for j, i in enumerate(free):
                 sign = 1 if i == b else (-1 if i == a else 0)
@@ -135,14 +142,33 @@ def feasible(s):
     return res.status == 0
 
 
-ok = feasible(1.0)
-print("free", free, "static equilibrium feasible at mu=0.5:", ok)
-if not ok:
+def report(gf, tag):
+    ok = feasible(1.0, gf)
+    print(tag + "free", free, "static equilibrium feasible at mu=0.5:", ok)
+    if ok:
+        return True, mu
     lo, hi = 1.0, 20.0
-    if not feasible(hi):
-        print("infeasible even at mu x20 (no normal support can balance gravity: missing support)")
+    if not feasible(hi, gf):
+        print(tag + "infeasible even at mu x20 (no normal support can balance gravity: missing support)")
+        return False, None
+    for _ in range(30):
+        m = (lo + hi) / 2
+        lo, hi = (lo, m) if feasible(m, gf) else (m, hi)
+    print(tag + "minimum mu for equilibrium: %.3f" % (mu * hi))
+    return False, mu * hi
+
+
+if _PYR != "bracket":
+    report(_GF, "")
+else:
+    # Canonical (coordinator): FEASIBLE needs the inscribed pyramid (inside the cone); INFEASIBLE needs the
+    # circumscribed pyramid (contains the cone); otherwise MARGINAL. Unprefixed lines = inscribed (back-compatible).
+    ok_in, mu_in = report(_GF_IN, "")
+    if ok_in:
+        print("VERDICT FEASIBLE (inscribed pyramid feasible)")
     else:
-        for _ in range(30):
-            m = (lo + hi) / 2
-            lo, hi = (lo, m) if feasible(m) else (m, hi)
-        print("minimum mu for equilibrium: %.3f" % (mu * hi))
+        ok_c, mu_c = report(_GF_CIRC, "circumscribed: ")
+        if ok_c:
+            print("VERDICT MARGINAL (inscribed min mu %s, circumscribed feasible)" % ("%.3f" % mu_in if mu_in else "none"))
+        else:
+            print("VERDICT INFEASIBLE (circumscribed min mu %s)" % ("%.3f" % mu_c if mu_c else "missing support"))
