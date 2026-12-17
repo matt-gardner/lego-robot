@@ -7,8 +7,9 @@ Windows: pass 1 replays the whole push sampling every 5 ticks and picks the K ti
 parts) plus the system-KE peak; pass 2 replays again with the impulse ledger on in [peak - LEAD, peak + TAIL].
 Work per row uses energy_balance.py's exact form W = J . v_avg + M_COM . w_avg (velocities() = COM + world spin).
   (3) projection: W_proj = m g * sum(ledger pose_corrections COM z translation) per part (rotation corrections are
-      about the COM: no PE). PE closure (PE1-PE0) - m g v_pos_z dt - W_proj is reported (symplectic Euler: dz = v_pos dt,
-      v_pos = v+ - sum J_velocity_repair / m, matching A's energy_balance.py).
+      about the COM: no PE). PE closure (PE1-PE0) - m g dz_int - W_proj is reported; dz_int = ledger integration_steps COM z
+      displacement where the wheel records it, else symplectic Euler v_pos dt (v_pos = v+ - sum J_velocity_repair / m,
+      matching A's energy_balance.py).
       Positive W_proj on a part with no moving partner (arm, or a body faster than MOVING_V) in the window fails.
 tol = n_terms * eps_f64 * sum|terms| per check (floating-point summation bound of the terms; derived, not tuned)."""
 import json, os
@@ -91,6 +92,7 @@ def gate(fixture_path):
                "W_proj": np.zeros(nP), "pj_n": np.zeros(nP), "pj_abs": np.zeros(nP),
                "moving_partner": np.zeros(nP, bool)} for s in spans}
     cur = {}
+    pe_src = {"ledger": 0, "v_pos": 0}
 
     def p2(w, ids, tick, ph):
         live = [s for s in spans if s[0] < tick <= s[1]]
@@ -139,9 +141,17 @@ def gate(fixture_path):
                 # projection energy: m g * (COM z translation of this tick's ledger pose_corrections). Rotation
                 # corrections are about the COM and do not change PE. The integrator is symplectic Euler
                 # (dz = v+ dt), so the PE side books gravity as m g v+_z dt; the KE side keeps v_avg (impulse work).
-                pcs = w.impulse_ledger(b)["last_native_interval"].get("pose_corrections", [])
+                led = w.impulse_ledger(b)["last_native_interval"]
+                pcs = led.get("pose_corrections", [])
                 pj[k] = st["M"][k] * G * sum(float(pc["com_translation_world_m"][2]) for pc in pcs)
-                pe_res = (e1[k][1] - e0[k][1]) - st["M"][k] * G * (e1[k][3][2] - J_rep[2] / st["M"][k]) * dt - pj[k]
+                ist = led.get("integration_steps")
+                if ist is not None:     # ledger-rolling wheels: integration step recorded directly (all substeps)
+                    dz_int = sum(float(x["com_displacement_world_m"][2]) for x in ist if x.get("body_id") == b)
+                    pe_src["ledger"] += 1
+                else:                   # older wheels: symplectic Euler, dz = v_pos dt
+                    dz_int = (e1[k][3][2] - J_rep[2] / st["M"][k]) * dt
+                    pe_src["v_pos"] += 1
+                pe_res = (e1[k][1] - e0[k][1]) - st["M"][k] * G * dz_int - pj[k]
                 pe_cl[k] = abs(pe_res)
                 pj_abs[k] = st["M"][k] * G * sum(abs(float(pc["com_translation_world_m"][2])) for pc in pcs)
                 sys_n += 4; sys_abs += abs(e1[k][0]) + abs(e0[k][0]) + abs(e1[k][1]) + abs(e0[k][1])
@@ -188,4 +198,5 @@ def gate(fixture_path):
         "worst_static_work_and_tol_uJ": [u(x) for x in worst_st[3]] if worst_st[3] else None,
         "worst_proj_margin_uJ": u(worst_pj[0]) if np.isfinite(worst_pj[0]) else None, "worst_proj_part": worst_pj[1],
         "worst_proj_window": worst_pj[2],
-        "worst_proj_and_tol_uJ": [u(x) for x in worst_pj[3]] if worst_pj[3] else None}
+        "worst_proj_and_tol_uJ": [u(x) for x in worst_pj[3]] if worst_pj[3] else None,
+        "pe_side_source_counts": pe_src}
