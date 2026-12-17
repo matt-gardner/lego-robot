@@ -6,13 +6,17 @@
 Windows: pass 1 replays the whole push sampling every 5 ticks and picks the K ticks of highest part KE (distinct
 parts) plus the system-KE peak; pass 2 replays again with the impulse ledger on in [peak - LEAD, peak + TAIL].
 Work per row uses energy_balance.py's exact form W = J . v_avg + M_COM . w_avg (velocities() = COM + world spin).
-tol = 1 nJ per window (ledger closure is ~1e-11 J per 200 ticks; position corrections are reported separately)."""
+  (3) projection: W_proj = (PE1-PE0) + W_gravity per part (position correction moving a body against gravity);
+      positive W_proj on a part with no moving partner (arm, or a body faster than MOVING_V) in the window fails.
+tol = n_terms * eps_f64 * sum|terms| per check (floating-point summation bound of the terms; derived, not tuned)."""
 import json, os
 import numpy as np
 from lp_scene import quat_rot
 
 G = 9.81
-LEAD, TAIL, K, TOL = 200, 20, 4, 1e-9
+LEAD, TAIL, K = 200, 20, 4
+EPS = float(np.finfo(np.float64).eps)
+MOVING_V = 1e-4   # m/s: a body partner faster than this counts as a moving partner for the W_proj check
 
 
 def _replay(fx, on_tick):
@@ -79,7 +83,11 @@ def gate(fixture_path):
     spans = [(max(1, t - LEAD), t + TAIL) for t in wins]
     T_end = max(b for _, b in spans)
     # pass 2: ledger in the windows
-    acc = {s: {"dE": 0.0, "W_arm": 0.0, "W_static": np.zeros(len(names)), "res": np.zeros(len(names))} for s in spans}
+    nP = len(names)
+    acc = {s: {"dE": 0.0, "W_arm": 0.0, "W_static": np.zeros(nP), "res": np.zeros(nP),
+               "st_n": np.zeros(nP), "st_abs": np.zeros(nP), "sys_n": 0.0, "sys_abs": 0.0,
+               "W_proj": np.zeros(nP), "pj_n": np.zeros(nP), "pj_abs": np.zeros(nP),
+               "moving_partner": np.zeros(nP, bool)} for s in spans}
     cur = {}
 
     def p2(w, ids, tick, ph):
@@ -94,8 +102,11 @@ def gate(fixture_path):
         if live and "e0" in cur:
             e1 = energies(w, ids); e0 = cur.pop("e0")
             dE = sum((a[0] + a[1]) - (b[0] + b[1]) for a, b in zip(e1, e0))
-            W_arm, W_st, res = 0.0, np.zeros(len(names)), np.zeros(len(names))
+            W_arm, W_st, res = 0.0, np.zeros(nP), np.zeros(nP)
+            st_n, st_abs, pj, pj_abs, mov = np.zeros(nP), np.zeros(nP), np.zeros(nP), np.zeros(nP), np.zeros(nP, bool)
+            sys_n, sys_abs = 0.0, 0.0
             dt = w.dt
+            Vnow = np.asarray(w.velocities())
             for k, b in enumerate(ids):
                 va = (e0[k][3] + e1[k][3]) / 2; oa = (e0[k][4] + e1[k][4]) / 2
                 W_rows = 0.0
@@ -106,34 +117,63 @@ def gate(fixture_path):
                     J = sgn * np.asarray(r["impulse_on_b_world_ns"], float)
                     M = np.asarray(r["moment_on_b_about_reference_world_nms"] if on_b else r["moment_on_a_about_reference_world_nms"], float)
                     Wr = float(J @ va + M @ oa); W_rows += Wr
-                    if other.get("kind") == "arm":
-                        W_arm += Wr
-                    elif other.get("kind") == "static":
-                        W_st[k] += Wr
+                    # dot-product round-off scale: sum_j |J_j v_j| + |M_j w_j| (standard fl(x.y) bound), not |Wr|
+                    Wa = float(np.abs(J) @ np.abs(va) + np.abs(M) @ np.abs(oa))
+                    kind = other.get("kind")
+                    if kind == "arm":
+                        W_arm += Wr; sys_n += 7; sys_abs += Wa; mov[k] = True
+                    elif kind == "static":
+                        W_st[k] += Wr; st_n[k] += 7; st_abs[k] += Wa   # 6-term dot + accumulation per row
+                    else:
+                        ob = other.get("body_id")
+                        if ob is not None and 1 <= ob <= len(Vnow) and np.linalg.norm(Vnow[ob - 1, :3]) > MOVING_V:
+                            mov[k] = True
                 # ledger closure residual of this part this tick: dKE - sum(row work) - gravity work
                 Wg = -st["M"][k] * G * va[2] * dt
                 res[k] = (e1[k][0] - e0[k][0]) - W_rows - Wg
+                # projection (position-correction) energy: PE change not explained by gravity work along v_avg
+                pj[k] = (e1[k][1] - e0[k][1]) + Wg
+                pj_abs[k] = abs(e1[k][1]) + abs(e0[k][1]) + abs(Wg)
+                sys_n += 4; sys_abs += abs(e1[k][0]) + abs(e0[k][0]) + abs(e1[k][1]) + abs(e0[k][1])
             for s in live:
-                acc[s]["dE"] += dE; acc[s]["W_arm"] += W_arm; acc[s]["W_static"] += W_st; acc[s]["res"] += res
+                a = acc[s]
+                a["dE"] += dE; a["W_arm"] += W_arm; a["W_static"] += W_st; a["res"] += res
+                a["st_n"] += st_n; a["st_abs"] += st_abs; a["sys_n"] += sys_n; a["sys_abs"] += sys_abs
+                a["W_proj"] += pj; a["pj_n"] += 3; a["pj_abs"] += pj_abs; a["moving_partner"] |= mov
         if tick >= T_end:
             return "stop"
     _replay(fx, p2)
-    rows, worst_sys, worst_st = [], -np.inf, (-np.inf, None, None, None)
+    # tolerances are floating-point summation bounds, not tuned: tol = n_terms * eps_f64 * sum|terms|
+    rows, worst_sys, worst_st, worst_pj = [], -np.inf, (-np.inf, None, None, None), (-np.inf, None, None, None)
+    u = lambda x: float(x) * 1e6
     for s in spans:
-        a = acc[s]; excess = a["dE"] - a["W_arm"]; tol_sys = abs(float(a["res"].sum()))
-        margin = a["W_static"] - np.abs(a["res"])          # > 0 = static work above the part's own closure residual
-        j = int(margin.argmax())
-        rows.append({"window_ticks": list(s), "dE_uJ": a["dE"] * 1e6, "W_arm_uJ": a["W_arm"] * 1e6,
-                     "system_excess_uJ": excess * 1e6, "system_residual_uJ": tol_sys * 1e6,
-                     "max_static_part": names[j], "static_work_uJ": float(a["W_static"][j]) * 1e6,
-                     "static_part_residual_uJ": float(abs(a["res"][j])) * 1e6,
-                     "all_static_over_residual": [(names[k], round(float(a["W_static"][k]) * 1e6, 6), round(float(abs(a["res"][k])) * 1e6, 6))
-                                                  for k in np.nonzero(margin > 0)[0]]})
+        a = acc[s]; excess = a["dE"] - a["W_arm"]; tol_sys = a["sys_n"] * EPS * a["sys_abs"]
+        tol_st = a["st_n"] * EPS * a["st_abs"]; tol_pj = a["pj_n"] * EPS * a["pj_abs"]
+        margin = a["W_static"] - tol_st                    # > 0 = static work above its own round-off bound
+        # projection injection on a part with no moving partner (arm or moving body) in the window = finding
+        pj_margin = np.where(a["moving_partner"], -np.inf, a["W_proj"] - tol_pj)
+        j = int(margin.argmax()); jp = int(pj_margin.argmax())
+        rows.append({"window_ticks": list(s), "dE_uJ": u(a["dE"]), "W_arm_uJ": u(a["W_arm"]),
+                     "system_excess_uJ": u(excess), "system_tol_uJ": u(tol_sys),
+                     "system_W_proj_uJ": u(a["W_proj"].sum()),
+                     "max_static_part": names[j], "static_work_uJ": u(a["W_static"][j]), "static_tol_uJ": u(tol_st[j]),
+                     "static_part_closure_residual_uJ": u(abs(a["res"][j])),
+                     "all_static_over_tol": [(names[k], u(a["W_static"][k]), u(tol_st[k]), u(a["W_proj"][k]))
+                                             for k in np.nonzero(margin > 0)[0]],
+                     "W_proj_positive_no_moving_partner": [(names[k], u(a["W_proj"][k]), u(tol_pj[k]))
+                                                           for k in np.nonzero(pj_margin > 0)[0]],
+                     "W_proj_top": [(names[k], u(a["W_proj"][k]), bool(a["moving_partner"][k]))
+                                    for k in np.argsort(-a["W_proj"])[:5]]})
         worst_sys = max(worst_sys, excess - tol_sys)
         if margin[j] > worst_st[0]:
-            worst_st = (float(margin[j]), names[j], list(s), (float(a["W_static"][j]), float(abs(a["res"][j]))))
-    ok = worst_sys <= 0 and worst_st[0] <= 0
-    return ok, float(max(worst_sys, worst_st[0])), {"windows": rows, "worst_system_excess_minus_residual_uJ": worst_sys * 1e6,
-                                                     "worst_static_margin_uJ": worst_st[0] * 1e6, "worst_static_part": worst_st[1],
-                                                     "worst_static_window": worst_st[2],
-                                                     "worst_static_work_and_residual_uJ": [x * 1e6 for x in worst_st[3]]}
+            worst_st = (float(margin[j]), names[j], list(s), (float(a["W_static"][j]), float(tol_st[j])))
+        if pj_margin[jp] > worst_pj[0]:
+            worst_pj = (float(pj_margin[jp]), names[jp], list(s), (float(a["W_proj"][jp]), float(tol_pj[jp])))
+    ok = worst_sys <= 0 and worst_st[0] <= 0 and worst_pj[0] <= 0
+    return ok, float(max(worst_sys, worst_st[0], worst_pj[0])), {
+        "windows": rows, "worst_system_excess_minus_tol_uJ": u(worst_sys),
+        "worst_static_margin_uJ": u(worst_st[0]), "worst_static_part": worst_st[1], "worst_static_window": worst_st[2],
+        "worst_static_work_and_tol_uJ": [u(x) for x in worst_st[3]] if worst_st[3] else None,
+        "worst_proj_margin_uJ": u(worst_pj[0]) if np.isfinite(worst_pj[0]) else None, "worst_proj_part": worst_pj[1],
+        "worst_proj_window": worst_pj[2],
+        "worst_proj_and_tol_uJ": [u(x) for x in worst_pj[3]] if worst_pj[3] else None}
