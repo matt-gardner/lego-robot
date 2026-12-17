@@ -2609,11 +2609,13 @@ fn advance_scene(
                 let t1 = if n.x.abs() < 0.6 { V::x() } else { V::y() };
                 let t1 = (t1 - n * n.dot(&t1)).normalize();
                 let t2 = n.cross(&t1);
+                let fric_translate = std::env::var_os("LEGOPHYS_DIAG_PROJ_FRIC_TRANSLATE").is_some();
                 let row = |t: V| {
+                    let (ra, rb) = if fric_translate { (V::zeros(), V::zeros()) } else { (ra, rb) };
                     let (ka, kb) = (ra.cross(&t), rb.cross(&t));
                     let (ia, ib) = (bodies[a].inverse_inertia * ka, bodies[b].inverse_inertia * kb);
                     let w = bodies[a].inverse_mass + bodies[b].inverse_mass + ka.dot(&ia) + kb.dot(&ib);
-                    (t, ia, ib, w)
+                    (t, ia, ib, w, ra, rb)
                 };
                 (mu, [row(t1), row(t2)])
             })
@@ -2643,11 +2645,11 @@ fn advance_scene(
                     continue;
                 }
                 let limit = mu * normal_l[k].max(0.);
-                for (j, &(t, tia, tib, tw)) in trows.iter().enumerate() {
+                for (j, &(t, tia, tib, tw, tra, trb)) in trows.iter().enumerate() {
                     if tw <= 0. {
                         continue;
                     }
-                    let moved = (corrections[b] + turns[b].cross(&rb)) - (corrections[a] + turns[a].cross(&ra));
+                    let moved = (corrections[b] + turns[b].cross(&trb)) - (corrections[a] + turns[a].cross(&tra));
                     let old = tangential[k][j];
                     let new = (old - t.dot(&moved) / tw).clamp(-limit, limit);
                     let l = new - old;
