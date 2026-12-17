@@ -2427,10 +2427,19 @@ thread_local! {
     static INITIAL_REPAIR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Pairs repaired by the current pass: (a, b, depth mm before).
     static REPAIRED: std::cell::RefCell<Vec<(usize, usize, f64)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Pairs selected for initial repair (deeper than the repair threshold at some pass); cleared per repair call.
+    static REPAIR_LATCH: std::cell::RefCell<std::collections::HashSet<(usize, usize)>> = std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+/// Initial-repair selection threshold in mm (LEGOPHYS_INITIAL_REPAIR_MIN_UM, default 100 um = CLEAN_OVERLAP gate).
+fn initial_repair_min_mm() -> f64 {
+    static S: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_INITIAL_REPAIR_MIN_UM").ok().and_then(|s| s.parse::<f64>().ok()).unwrap_or(100.) * 1e-3)
 }
 
 /// LEGOPHYS_INITIAL_REPAIR (set by LEGOPHYS_PROFILE=exact): before the first dynamics step of a world (fresh or
-/// restored), every pair deeper than the 5 um contact skin is depenetrated to the skin by position-only projection
+/// restored), every pair deeper than LEGOPHYS_INITIAL_REPAIR_MIN_UM (default 100 um, the CLEAN_OVERLAP gate) is
+/// depenetrated to the 5 um contact skin by position-only projection
 /// (no velocity change, no time advance, ledgered as setup). Coordinator: an interpenetrating initial state is invalid;
 /// repairing it is state setup, not dynamics. Every repaired pair is reported (INITIAL_REPAIR lines), since a production
 /// snapshot that needs repair is itself a generation defect.
@@ -2450,6 +2459,7 @@ pub(crate) fn repair_initial_overlaps(
 ) -> Vec<(usize, usize, f64)> {
     let saved: Vec<(V, V)> = bodies.iter().map(|b| (b.velocity, b.spin)).collect();
     let mut all: Vec<(usize, usize, f64)> = Vec::new();
+    REPAIR_LATCH.with(|l| l.borrow_mut().clear());
     for _ in 0..passes {
         INITIAL_REPAIR.with(|r| r.set(true));
         REPAIRED.with(|r| r.borrow_mut().clear());
@@ -3234,9 +3244,21 @@ fn advance_scene(
     if repairing {
         // Initial-state repair: every penetrating witness beyond the skin gets its full target (depth - skin; the
         // F4 rows carry 0.3 x that), the deepest per pair is recorded, and no other rule applies.
+        // Coordinator: only states the engine can never produce are repaired. A pair is selected once any witness is
+        // deeper than LEGOPHYS_INITIAL_REPAIR_MIN_UM (default 100 = the CLEAN_OVERLAP gate) and then latched (taken
+        // to the skin over the remaining passes); shallower resting overlaps are left untouched.
+        let min_depth = initial_repair_min_mm();
+        REPAIR_LATCH.with(|l| {
+            let mut l = l.borrow_mut();
+            for p in projections.iter() {
+                if p.2.norm() / 0.3 + 0.005 >= min_depth {
+                    l.insert((p.0, p.1));
+                }
+            }
+        });
         projections.retain_mut(|p| {
             let target = p.2.norm();
-            if target == 0. {
+            if target == 0. || !REPAIR_LATCH.with(|l| l.borrow().contains(&(p.0, p.1))) {
                 return false;
             }
             let depth = target / 0.3 + 0.005;
