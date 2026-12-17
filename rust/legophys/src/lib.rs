@@ -569,54 +569,114 @@ fn stick_first(
             // velocity by mu*|v_t| of the previous iterate; the fixed point is an exact
             // Coulomb solution including sliding (no Anitescu normal lift).
             if desaxce > 0 && st.ok {
+                let slip_vel = |x: V, bs: &[V; 3], c: &Contact| -> f64 {
+                    if c.bias > 0. { 0. } else { c.friction * (bs[1].dot(&x).powi(2) + bs[2].dot(&x).powi(2)).sqrt() }
+                };
                 let slip_of = |b: &[Body], contacts: &[Contact]| -> Vec<f64> {
                     irows.iter().map(|&(ci, bs)| {
                         let c = &contacts[ci];
-                        if c.bias > 0. { return 0.; }
-                        let x = b[c.pair[1]].speed(c.arms[1]) - b[c.pair[0]].speed(c.arms[0]);
-                        c.friction * (bs[1].dot(&x).powi(2) + bs[2].dot(&x).powi(2)).sqrt()
+                        slip_vel(b[c.pair[1]].speed(c.arms[1]) - b[c.pair[0]].speed(c.arms[0]), &bs, c)
                     }).collect()
                 };
-                let mut off = slip_of(b, contacts);
-                let mut converged = off.iter().all(|x| *x <= DS_TOL);
-                let mut it = 0;
-                while !converged && it < desaxce {
-                    it += 1;
-                    let st2 = crate::stick_exact::solve_island(b, contacts, &island, &irows, &off);
-                    exact_n.2 += st2.seconds;
-                    if !st2.ok {
-                        break;
+                let ke = |b: &[Body]| -> f64 {
+                    island.iter().map(|&i| {
+                        let inertia: M = b[i].inverse_inertia.try_inverse().unwrap_or(M::zeros());
+                        0.5 * b[i].velocity.norm_squared() / b[i].inverse_mass + 0.5 * b[i].spin.dot(&(inertia * b[i].spin))
+                    }).sum()
+                };
+                let k_pgs: f64 = island.iter().map(|&i| {
+                    let inertia: M = b[i].inverse_inertia.try_inverse().unwrap_or(M::zeros());
+                    0.5 * saved_b[i].0.norm_squared() / b[i].inverse_mass + 0.5 * saved_b[i].1.dot(&(inertia * saved_b[i].1))
+                }).sum();
+                // CCP state S0 (each start re-solves from the same v0; only offsets differ)
+                let snap = |b: &[Body], contacts: &[Contact]| -> (Vec<(V, V)>, Vec<V>) {
+                    (island.iter().map(|&i| (b[i].velocity, b[i].spin)).collect(), irows.iter().map(|&(ci, _)| contacts[ci].impulse).collect())
+                };
+                let restore = |b: &mut [Body], contacts: &mut [Contact], s: &(Vec<(V, V)>, Vec<V>)| {
+                    for (k, &i) in island.iter().enumerate() {
+                        b[i].velocity = s.0[k].0;
+                        b[i].spin = s.0[k].1;
                     }
-                    let next = slip_of(b, contacts);
-                    let res = next.iter().zip(&off).map(|(x, y)| (x - y).abs()).fold(0f64, f64::max);
-                    if ds_trace {
-                        let worst = next.iter().zip(&off).enumerate().max_by(|x, y| (x.1 .0 - x.1 .1).abs().total_cmp(&(y.1 .0 - y.1 .1).abs())).map(|(k, (x, y))| (contacts[irows[k].0].pair, *x, *y));
-                        eprintln!("DSITER it {it} res {res:.3e} worst {:?}", worst);
+                    for (k, &(ci, _)) in irows.iter().enumerate() {
+                        contacts[ci].impulse = s.1[k];
                     }
-                    off = off.iter().zip(&next).map(|(o, n)| o + ds_theta * (n - o)).collect();
-                    converged = res <= DS_TOL;
+                };
+                let s0 = snap(b, contacts);
+                let ccp_slip = slip_of(b, contacts);
+                // starts: a = CCP slip; b = PGS slip; c = CCP slip only on rows of bodies with a slipping loaded row
+                let pgs_slip: Vec<f64> = irows.iter().map(|&(ci, bs)| {
+                    let c = &contacts[ci];
+                    let sp = |i: usize, r: V| saved_b[i].0 + saved_b[i].1.cross(&r);
+                    let va = if fixed[c.pair[0]] { b[c.pair[0]].speed(c.arms[0]) } else { sp(c.pair[0], c.arms[0]) };
+                    let vd = if fixed[c.pair[1]] { b[c.pair[1]].speed(c.arms[1]) } else { sp(c.pair[1], c.arms[1]) };
+                    slip_vel(vd - va, &bs, c)
+                }).collect();
+                let mut moving = vec![false; nb];
+                for (k, &(ci, _)) in irows.iter().enumerate() {
+                    if ccp_slip[k] > DS_TOL {
+                        let c = &contacts[ci];
+                        moving[c.pair[0]] = true;
+                        moving[c.pair[1]] = true;
+                    }
+                }
+                let only_moving: Vec<f64> = irows.iter().enumerate().map(|(k, &(ci, _))| {
+                    let c = &contacts[ci];
+                    let both_moving = (fixed[c.pair[0]] || moving[c.pair[0]]) && (fixed[c.pair[1]] || moving[c.pair[1]]);
+                    if both_moving { ccp_slip[k] } else { 0. }
+                }).collect();
+                let starts_env = std::env::var("LEGOPHYS_STICK_DS_STARTS").unwrap_or_else(|_| "a".into());
+                let mut best: Option<(f64, (Vec<(V, V)>, Vec<V>), char)> = None;
+                let mut conv_kes: Vec<(char, f64)> = vec![];
+                let mut it_max = 0;
+                for start in starts_env.chars() {
+                    let init = match start { 'b' => pgs_slip.clone(), 'c' => only_moving.clone(), _ => ccp_slip.clone() };
+                    restore(b, contacts, &s0);
+                    let mut off = init;
+                    // stick start: converged if the CCP state already has no slip and offsets are zero
+                    let mut converged = start == 'a' && off.iter().all(|x| *x <= DS_TOL);
+                    let mut it = 0;
+                    while !converged && it < desaxce {
+                        it += 1;
+                        let st2 = crate::stick_exact::solve_island(b, contacts, &island, &irows, &off);
+                        exact_n.2 += st2.seconds;
+                        if !st2.ok {
+                            break;
+                        }
+                        let next = slip_of(b, contacts);
+                        let res = next.iter().zip(&off).map(|(x, y)| (x - y).abs()).fold(0f64, f64::max);
+                        if ds_trace {
+                            let worst = next.iter().zip(&off).enumerate().max_by(|x, y| (x.1 .0 - x.1 .1).abs().total_cmp(&(y.1 .0 - y.1 .1).abs())).map(|(k, (x, y))| (contacts[irows[k].0].pair, *x, *y));
+                            eprintln!("DSITER start {start} it {it} res {res:.3e} worst {:?}", worst);
+                        }
+                        off = off.iter().zip(&next).map(|(o, n)| o + ds_theta * (n - o)).collect();
+                        converged = res <= DS_TOL;
+                    }
+                    it_max = it_max.max(it);
+                    if converged {
+                        let k = ke(b);
+                        conv_kes.push((start, k));
+                        if best.as_ref().map_or(true, |x| k < x.0) {
+                            best = Some((k, snap(b, contacts), start));
+                        }
+                    }
                 }
                 ds_stats.0 += 1;
-                ds_stats.1 += converged as usize;
-                ds_stats.2 = ds_stats.2.max(it);
-                if converged {
-                    // Coulomb solutions need not be unique (the stack press found a 80 mm/s
-                    // sliding branch of the support). Select by maximal dissipation: accept the
-                    // de Saxce solution only if the island KE is not above PGS's.
-                    let ke = |v: V, w: V, i: usize| {
-                        let inertia: M = b[i].inverse_inertia.try_inverse().unwrap_or(M::zeros());
-                        0.5 * v.norm_squared() / b[i].inverse_mass + 0.5 * w.dot(&(inertia * w))
-                    };
-                    let (mut k_ds, mut k_pgs) = (0., 0.);
-                    for &i in &island {
-                        k_ds += ke(b[i].velocity, b[i].spin, i);
-                        k_pgs += ke(saved_b[i].0, saved_b[i].1, i);
+                ds_stats.1 += best.is_some() as usize;
+                ds_stats.2 = ds_stats.2.max(it_max);
+                if starts_env.len() > 1 && ds_trace {
+                    eprintln!("DSSTARTS {:?} best {:?}", conv_kes, best.as_ref().map(|x| x.2));
+                }
+                match best {
+                    Some((k_ds, s, _)) => {
+                        restore(b, contacts, &s);
+                        // maximal dissipation also against PGS's own (approximate) solution
+                        if k_ds <= k_pgs * (1. + 1e-9) + 1e-300 || std::env::var_os("LEGOPHYS_STICK_DS_NOKE").is_some() {
+                            ds_ok[r] = true;
+                        } else if ds_trace {
+                            eprintln!("DSKE reject island {} KE ds {:.4e} > pgs {:.4e}", island.len(), k_ds, k_pgs);
+                        }
                     }
-                    if k_ds <= k_pgs * (1. + 1e-9) + 1e-300 || std::env::var_os("LEGOPHYS_STICK_DS_NOKE").is_some() {
-                        ds_ok[r] = true;
-                    } else if ds_trace {
-                        eprintln!("DSKE reject island {} KE ds {:.4e} > pgs {:.4e}", island.len(), k_ds, k_pgs);
-                    }
+                    None => restore(b, contacts, &s0),
                 }
             }
         }
