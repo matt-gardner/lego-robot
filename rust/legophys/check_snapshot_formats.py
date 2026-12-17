@@ -29,7 +29,7 @@ w, robot = robot_file.load(ROBOT)
 if part:
     w.add_catalog_part(part, [0.2, 0.05, 0.02], [1, 0, 0, 0])
 w.add_static_box([0.25, 0.0, 0.0075], [0.0025, 0.05, 0.0075], [1, 0, 0, 0])
-s7 = roundtrip(w, "arm+statics", b"LEGOPHYS\x00\x09")
+s7 = roundtrip(w, "arm+statics", b"LEGOPHYS\x00\x0a")
 try:
     type(w).restore(b"LEGOPHYS\x00\x06" + s7[10:])
     raise SystemExit("FAIL format-6 arm snapshot was accepted")
@@ -39,9 +39,9 @@ except ValueError as e:
 src = part or json.dumps(json.load(open(os.path.join(HERE, "fasttests", "parts", os.listdir(os.path.join(HERE, "fasttests", "parts"))[0]))))
 c = legophys.World.from_catalog_part(src, xyz=[0, 0, 0.02], wxyz=[1, 0, 0, 0])
 c.add_static_box([0.05, 0.0, 0.0075], [0.0025, 0.05, 0.0075], [1, 0, 0, 0])
-roundtrip(c, "arm-free+statics", b"LEGOPHYS\x00\x09")
+roundtrip(c, "arm-free+statics", b"LEGOPHYS\x00\x0a")
 # arm-free without statics: no trailer
 c2 = legophys.World.from_catalog_part(src, xyz=[0, 0, 0.02], wxyz=[1, 0, 0, 0])
-s6 = roundtrip(c2, "arm-free plain", b"LEGOPHYS\x00\x09")
+s6 = roundtrip(c2, "arm-free plain", b"LEGOPHYS\x00\x0a")
 assert b"LPSTATICS" not in s6
 print("ALL PASS")
