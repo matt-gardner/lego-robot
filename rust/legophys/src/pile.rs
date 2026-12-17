@@ -971,6 +971,46 @@ mod checks {
     }
 
     #[test]
+    fn impulse_ledger_marks_speculative_pile_rows() {
+        // A cylinder 0.15 mm above the table falling at 100 mm/s (0.2 mm per 2 ms tick) is stopped by
+        // speculative rows (gap > 5 um slop) that carry load: the ledger must label them speculative,
+        // and rows within the slop must stay non-speculative.
+        let (r, h) = (7.6f32, 16.4f32);
+        let shape = SharedShape::compound(vec![(Isometry3::identity(), SharedShape::cylinder(h, r))]);
+        let annuli = crate::collision::Annuli::new();
+        let table = SharedShape::cuboid(2000., 2000., 10.);
+        let mass = shape.mass_properties(1.);
+        let inertia = (mass.reconstruct_inverse_inertia_matrix() * mass.mass()).cast::<f64>();
+        let parts = vec![Part { shape: shape.clone(), annuli: annuli.clone(), center: mass.local_com.cast(),
+            inverse_inertia: inertia, friction: 1., rolling_resistance: 0.01, narrow_geometry: Default::default() }];
+        let mut poses = vec![Isometry3::translation(0., 0., -10.), Isometry3::translation(0., 0., r as f64 + 0.15)];
+        let mut bodies: Vec<_> = [0., 1.]
+            .map(|inverse_mass| Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass, inverse_inertia: M::zeros() })
+            .into();
+        bodies[1].velocity = V::new(0., 0., -100.);
+        let mut cache = BTreeMap::new();
+        let gravity = V::new(0., 0., -9810.);
+        let geometry = Geometry { table: &table, shape: &shape, annuli: &annuli, center: mass.local_com.cast(), inertia,
+            parts: &parts, static_friction: &[], table_annuli: &crate::collision::SOLID, static_parts: None };
+        let mut observer = crate::impulse_ledger::Observer::default();
+        observer.configure(true);
+        let (mut loaded_speculative, mut touching) = (0, 0);
+        for tick in 0..20u64 {
+            let capture = crate::impulse_ledger::Capture::begin(&observer, tick, 0.002, 1, false);
+            advance_scene(&geometry, &mut poses, &mut bodies, &mut cache, 0.002, gravity, None);
+            let ledger = capture.finish();
+            for p in ledger.pairs.iter().filter(|p| p.producer == "pile_native_solver") {
+                let jn = V::from(p.normal_impulse_on_b_world_ns).norm();
+                assert_eq!(p.speculative, p.signed_gap_m > 5e-6, "tick {tick}: gap {} m labelled speculative={}", p.signed_gap_m, p.speculative);
+                if p.speculative && jn > 0. { loaded_speculative += 1; }
+                if !p.speculative { touching += 1; }
+            }
+        }
+        assert!(loaded_speculative > 0, "the landing tick must load a speculative row");
+        assert!(touching > 0, "the resting cylinder must have touching rows");
+    }
+
+    #[test]
     fn rolling_resistance_stops_rolling_but_not_slopes() {
         let (r, h, mu) = (7.6, 16.4, 0.01);
         let cylinder = || SharedShape::compound(vec![(Isometry3::identity(), SharedShape::cylinder(h, r))]);
@@ -2928,11 +2968,15 @@ fn advance_scene(
             let manifold = &pair.manifolds[mi];
             let local = manifold.subshape_pos1.unwrap_or_default();
             let point = poses[c.pair[0]] * (local*manifold.points[pi].local_p1).cast::<f64>();
+            // Speculative exactly as the solver classified the row (`ahead`: step-start gap > the 5 um
+            // contact slop -> bias gap/h, no warm start). Hard-coded false made every loaded speculative
+            // row read as a touching row carrying load at a 45-207 um gap (push_pile ramp t23099-23136).
+            let dist = f64::from(manifold.points[pi].dist);
             crate::impulse_ledger::pair(
                 if pair.static_face_rows { "pile_f64_static_face_solver" } else { "pile_native_solver" },
                 "solver_final", crate::impulse_ledger::Endpoint::body(c.pair[0], Some(manifold.subshape1), shape_at(c.pair[0]).as_compound().is_some()),
                 crate::impulse_ledger::Endpoint::body(c.pair[1], Some(manifold.subshape2), shape_at(c.pair[1]).as_compound().is_some()),
-                point.coords, c.arms, c.normal, f64::from(manifold.points[pi].dist), false, c.impulse, V::zeros());
+                point.coords, c.arms, c.normal, dist, dist > 0.005, c.impulse, V::zeros());
         }
         cache.get_mut(&key).unwrap().manifolds[mi].points[pi].data = c.impulse;
     }
