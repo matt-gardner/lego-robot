@@ -245,11 +245,36 @@ def run(a):
              list(np.arange(min(dst[2] - .002, place_pos[2] + .010), place_pos[2], -.0005)) + [place_pos[2]]
         zprev = float(dst[2])
         rep["place_stop"] = None
+        checks = sorted((place_pos[2] + h for h in (0.006, 0.004, 0.0025)), reverse=True) if a.descent_correct else []
+        rep["descent_correct"] = []
+
+        def held_err():
+            # Held part's bottom-centre vs the support's top-centre (as --place-correct-pose measures it).
+            tp, sp = np.asarray(w.poses()[target]), np.asarray(w.poses()[support])
+            bottom = tp[:3] + np.asarray(grasp_slip._rotate(grasp_slip._qnorm(tuple(tp[3:])), (0., 0., float(lo[2]))))
+            return bottom[:2] - sp[:2]
         for zc in zs:
             q, ep, er, ok = robot.ik(w, "grasp", [float(place_pos[0]), float(place_pos[1]), float(zc)], heading, seed=list(seed_p))
             seed_p = np.r_[q[:5], a.close]
             go(seed_p, max(zprev - float(zc), 1e-4) / (0.02 if zc - place_pos[2] < .010 else 0.05), "place")
             zprev = float(zc)
+            if checks and support is not None and zc <= checks[0]:
+                # Closed-loop descent (coordinator, measured servo): the joints rest anywhere in their +-f/kp
+                # static-friction band (~2 mm at the wrist), so re-measure at 6/4/2.5 mm above the seat and re-command
+                # until the held part is inside the stud lead-in (0.15 mm). Corrections accumulate (integral action:
+                # a stuck joint moves once kp x the accumulated command offset exceeds its dry friction).
+                checks.pop(0)
+                for it in range(8):
+                    go(seed_p, 0.2, "place")
+                    e = held_err()
+                    rep["descent_correct"].append({"z_above_seat_mm": float((zc - place_pos[2]) * 1e3), "iter": it,
+                                                   "err_mm": (e * 1e3).tolist()})
+                    if float(np.linalg.norm(e)) <= 1.5e-4:
+                        break
+                    place_pos = place_pos - np.r_[e, 0.]
+                    q, ep, er, ok = robot.ik(w, "grasp", [float(place_pos[0]), float(place_pos[1]), float(zc)], heading,
+                                             seed=list(seed_p))
+                    seed_p = np.r_[q[:5], a.close]
             touch = support is not None and any({x, y} == {target + 1, support + 1} and g <= 1e-5 for x, y, g in w.current_contacts())
             if touch and not a.place_press:
                 # Contact-stop (a real controller): hold the measured arm pose instead of pressing to seat depth.
@@ -332,6 +357,9 @@ if __name__ == "__main__":
     ap.add_argument("--place-extra-mm", type=float, default=0.)
     ap.add_argument("--gravity-ff", action="store_true",
                     help="controller gravity feedforward: command q* + G(q*)/kp (measured P-servo sags G/kp otherwise)")
+    ap.add_argument("--descent-correct", action="store_true",
+                    help="closed-loop place descent: re-measure held-vs-support at 6/4/2.5 mm above the seat and "
+                         "re-command (integral) until inside the 0.15 mm stud lead-in")
     ap.add_argument("--transport-mm", type=float, default=0.)
     ap.add_argument("--transport-speed-mm-s", type=float, default=300.)
     ap.add_argument("--lift-s", type=float, default=0.)
