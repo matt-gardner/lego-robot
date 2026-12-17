@@ -4,7 +4,7 @@ import json, os, sys
 from pathlib import Path
 import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-ROOT = "/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v13-0613-list26/"
+ROOT = os.environ.get("PILE_ROOT", "/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v13-0613-list26/").rstrip("/") + "/"
 OPEN_FRAC = float(os.environ.get("OPEN_FRAC", "0.3"))
 for rel in [l.strip() for l in open(sys.argv[1]) if l.strip()]:
     os.environ["PILE"] = ROOT + rel; os.environ.setdefault("ARM_DT", "0.002")

@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE)); sys.path.insert(0, str(HERE.parents[1] / "fasttests"))
-ROOT = "/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v13-0613-list26/"
+ROOT = os.environ.get("PILE_ROOT", "/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v13-0613-list26/").rstrip("/") + "/"
 OPEN_FRAC = float(os.environ.get("OPEN_FRAC", "0.3"))
 piles = [l.strip() for l in open(sys.argv[1]) if l.strip()]
 a, b = (int(sys.argv[3]), int(sys.argv[4])) if len(sys.argv) > 4 else (0, len(piles))
