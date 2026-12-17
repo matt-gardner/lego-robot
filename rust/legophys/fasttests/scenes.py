@@ -3787,4 +3787,22 @@ def _():
     return _wproj_gate(w, mans, 2.0)
 
 
+@scene("wproj_s1433_warm_rocking", ["projection", "energy", "pile", "slow", "report_only"])
+def _():
+    """System-energy scene on a WARM rocking pile (coordinator: system energy discriminates on warm rocking, not on
+    cold ZERO_VEL scenes). s1433 (v13-0613 batch_1430-1469 seed 1433 pile_0001) replayed from its spawn plan on 0.6.16
+    with B's s1433_replay.py and saved (format 8) at t = 12.6 s. Body 90 (5065, engine id 91) is still rocking there
+    on 0.6.16 (|w| 0.2-1.2 rad/s at 12.1-14.1 s, at rest from 14.28 s), so it differs from the 0.6.13 recording.
+    2 s from the snapshot."""
+    import legophys
+    R = "/mnt/dockyard/lego-robot-data/outputs/physics-stress-robust/s1433-warm/"
+    D = "/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v13-0613-list26/batch_1430-1469/seed_01433"
+    w = legophys.World.restore(open(R + "s1433_t12p6_v0616.snapshot", "rb").read())
+    plan = json.load(open(f"{D}/pile_0001/pile.json"))["plan"]
+    ids = {int(k): v for k, v in json.load(open(R + "s1433_t12p6_v0616.snapshot.ids.json")).items()}
+    by_id = sorted((v, k) for k, v in ids.items())
+    mans = [json.load(open(f"{D}/pieces/{plan[k]['part_id']}.json")) for _v, k in by_id]
+    return _wproj_gate(w, mans, 2.0)
+
+
 _apply_coulomb_limits()
