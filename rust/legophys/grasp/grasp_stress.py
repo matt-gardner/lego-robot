@@ -40,6 +40,16 @@ def run(a):
     w, robot = robot_file.load(a.robot)
     rep = {"record_kind": "ENGINE_PROBE_NOT_DEMONSTRATION", "engine": legophys.__version__,
            "robot_file_sha256": robot.sha256, "args": {k: str(v) if isinstance(v, Path) else v for k, v in vars(a).items()}}
+
+    def ff(goal):
+        """Command for a desired joint vector. --gravity-ff ("aim high", what a real P-servo teacher/policy does):
+        q_cmd = q* + G(q*)/kp on the five arm joints, with G the arm model's own gravity torque at q* and kp the
+        servo gain (World.arm_gravity_torque). The gripper (grip force) is commanded as is."""
+        g = np.asarray(list(goal), float)
+        if a.gravity_ff:
+            G, kp = w.arm_gravity_torque([float(x) for x in g])
+            g[:5] += np.asarray(G[:5]) / kp
+        return [float(x) for x in g]
     lim = np.asarray(w.arm_limits())
     text = (MANIFESTS / f"{a.part}.json").read_text()
     props = legophys.World.from_catalog_part(text, xyz=[0, 0, 1], wxyz=[1, 0, 0, 0]).body_mass_properties()[0]
@@ -74,7 +84,7 @@ def run(a):
         for row, pose in list(zip(pile["plan"], pile["final_poses_xyzwxyz"]))[:a.pile_parts]:
             t_ = (pieces / f"{row['part_id']}.json").read_text()
             pids.append((w.add_catalog_part(t_, (np.asarray(pose[:3]) + [a.xy[0], a.xy[1], 0.]).tolist(), pose[3:]) - 1, t_))
-        w.control(list(w.joints()))
+        w.control(ff(w.joints()))
         w.step(round(a.pile_settle_s / w.dt))
         P = np.asarray(w.poses())
         target, text = max(pids, key=lambda it: P[it[0]][2])
@@ -87,7 +97,7 @@ def run(a):
         sx, sy = a.xy[0], a.xy[1] + a.transport_mm * 1e-3
         support = w.add_catalog_part(text, [sx, sy, TABLE_Z - lo[2] + 1e-5], yaw_q(a.yaw_deg)) - 1
     q0 = np.asarray(w.joints())
-    w.control(q0.tolist())
+    w.control(ff(q0))
     w.step(round(a.settle_s / w.dt))
     pose_t = np.asarray(w.poses()[target])
     wc = corners @ rotm(pose_t[3:]).T + pose_t[:3]
@@ -127,7 +137,7 @@ def run(a):
         w.configure_impulse_ledger(True)
 
     def go(goal, seconds, name, sample=True):
-        w.control(list(map(float, goal)))
+        w.control(ff(goal))
         if support is not None and name in ("transport_settle", "place", "release", "retract"):
             rep.setdefault("support_track", []).append(
                 {"phase_start": name, "t": w.time, "support_xyz_mm": [x * 1e3 for x in w.poses()[support][:3]],
@@ -320,6 +330,8 @@ if __name__ == "__main__":
     ap.add_argument("--place-correct-pose", action="store_true", help="(default with --place-correct; kept for old command lines)")
     ap.add_argument("--place-correct-origin", action="store_true", help="legacy: correct by the held part's ORIGIN xy only (ignores its tilt and yaw in the grip)")
     ap.add_argument("--place-extra-mm", type=float, default=0.)
+    ap.add_argument("--gravity-ff", action="store_true",
+                    help="controller gravity feedforward: command q* + G(q*)/kp (measured P-servo sags G/kp otherwise)")
     ap.add_argument("--transport-mm", type=float, default=0.)
     ap.add_argument("--transport-speed-mm-s", type=float, default=300.)
     ap.add_argument("--lift-s", type=float, default=0.)

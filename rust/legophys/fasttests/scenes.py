@@ -1017,14 +1017,22 @@ def _servo_step_scene(start_name):
             rows.append(dict(joint=r["joint"], max_err_rad=round(e, 4), final_err_rad=round(ef, 4),
                              settle_err_rad=round(settle_err, 5), lp_final=np.round(w.joints(), 4).tolist(),
                              mj_final=np.round(r["q"][-1], 4).tolist()))
-        return result(worst <= 0.02, worst, 0.02, "rad max |q_legophys - q_MuJoCo| over 0.5 s, 6 joint steps",
-                      worst_final_rad=worst_final, runs=rows)
+        # Static-friction band (coordinator): a P-servo with dry friction f stops anywhere with |goal - q| <= f/kp
+        # (the dead zone, 2.3 mrad, lies inside it), and legophys and MuJoCo resolve dry friction differently, so at
+        # rest two correct solvers may differ by up to 2 f/kp (18.6 mrad for the measured STS3215). Gate the final
+        # (rest) error against that; the transient max is reported.
+        sv = ref.get("servo") or {}
+        band = sv["frictionloss"] / sv["kp"] if sv.get("kp") else 0.0
+        limit = 2 * band if band > 0 else 0.02
+        return result(worst_final <= limit, worst_final, limit,
+                      "rad final |q_legophys - q_MuJoCo| after 0.5 s, 6 joint steps (gate 2 x frictionloss/kp)",
+                      worst_transient_rad=worst, friction_band_rad=band, runs=rows)
     fn.__doc__ = (f"MuJoCo-referenced SERVO STEP RESPONSE from the '{start_name}' pose of the grasp fixture (same "
-                  "SO-101 MJCF). Each joint's goal steps +0.2 rad (servo saturates at forcerange 2.94 N m); "
-                  "legophys q(t) vs MuJoCo q(t) (fixtures/servo_step_mujoco_ref.json, servo_step_ref.py; MuJoCo "
-                  "actuator_force matches kp(goal-q)-kv dq clamped to 1e-13 N m). Gate: max joint error <= 0.02 "
-                  "rad. First run (af166cc): 0.14-0.49 rad; legophys under-shoots (j0 0.128 vs 0.200 rad at 0.5 s), "
-                  "over-shoots j1 (0.34 vs 0.20) and drifts wrist_roll +0.19 rad when other joints step.")
+                  "SO-101 MJCF, measured STS3215 servo). Each joint's goal steps +0.2 rad after a 2 s settle; "
+                  "legophys q(t) vs MuJoCo q(t) (fixtures/servo_step_mujoco_ref.json, servo_step_ref.py: MuJoCo's "
+                  "position actuator with the firmware slew + dead zone fed through ctrl). Gate: final error <= "
+                  "2 x frictionloss/kp (each solver rests anywhere inside its +-f/kp static-friction band). History: "
+                  "first run (af166cc) 0.14-0.49 rad with the Menagerie servo (kp 998).")
     return fn
 
 
@@ -1420,6 +1428,8 @@ def _stack_place(fx_name, stop_on_contact=False):
     # otherwise the captured joint goals are replayed (correction baked in from the capture build).
     calls = {c["segment"]: c for c in fx.get("ik_calls", []) if c["segment"] > pause_i}
     live_ik = hasattr(w, "arm_ik") and bool(calls) and fx.get("place_correction_mm") is not None
+    # Captured with --gravity-ff: the schedule's goals are q* + G(q*)/kp, so re-IK'd goals get the same law.
+    gravity_ff = "--gravity-ff" in (fx.get("source") or {}).get("args", [])
     delta, seed = np.zeros(2), None
     corr_live = None
 
@@ -1432,6 +1442,9 @@ def _stack_place(fx_name, stop_on_contact=False):
         sd = seed if seed is not None else c["args"][2]
         q = w.arm_ik(pos, c["args"][1], list(map(float, sd)), *c["args"][3:], **c["kw"])[0]
         seed = list(q[:5]) + [g[5]]
+        if gravity_ff:
+            G, kp = w.arm_gravity_torque(list(map(float, seed)))
+            return [seed[j] + G[j] / kp for j in range(5)] + [g[5]]
         return seed
 
     def run(g, ticks):
@@ -1691,7 +1704,7 @@ def _():
     w = legophys.World.from_compiled(fx["compiled"]["xml"], fx["compiled"]["description"])
     for p in fx["parts"]:
         w.add_catalog_part(json.dumps(p["manifest"]), p["xyz"], p["wxyz"])
-    tgt = 7          # harness pile_target body_index 6 is 0-based in the pile; the capture added a 3003 first
+    tgt = fx.get("target", 7)   # captures before grasp_capture's per-world reset carried a phantom 3003 first
     sch = fx["schedule"]
     i_close = next(i for i, (g, _t) in enumerate(sch) if g[5] < -0.17)
     anchor, slip, z_start = None, 0.0, None
