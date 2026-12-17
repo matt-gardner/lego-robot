@@ -541,6 +541,9 @@ fn stick_first(
     const DS_TOL: f64 = 0.5 * TOL;
     let mut ds_stats = (0usize, 0usize, 0usize);
     let mut ds_ok = vec![false; nb];
+    // LEGOPHYS_STICK_DS_THETA: damped fixed-point update off += theta*(new - off) (default 1)
+    let ds_theta: f64 = std::env::var("LEGOPHYS_STICK_DS_THETA").ok().and_then(|s| s.parse().ok()).unwrap_or(1.);
+    let ds_trace = std::env::var_os("LEGOPHYS_DIAG_DSITER").is_some();
     let (bad, has_row, worst_slip) = if exact_on() && bad.iter().any(|x| *x) {
         for r in 0..nb {
             if fixed[r] || root[r] != r || !bad[r] || !has_row[r] {
@@ -586,7 +589,11 @@ fn stick_first(
                     }
                     let next = slip_of(b, contacts);
                     let res = next.iter().zip(&off).map(|(x, y)| (x - y).abs()).fold(0f64, f64::max);
-                    off = next;
+                    if ds_trace {
+                        let worst = next.iter().zip(&off).enumerate().max_by(|x, y| (x.1 .0 - x.1 .1).abs().total_cmp(&(y.1 .0 - y.1 .1).abs())).map(|(k, (x, y))| (contacts[irows[k].0].pair, *x, *y));
+                        eprintln!("DSITER it {it} res {res:.3e} worst {:?}", worst);
+                    }
+                    off = off.iter().zip(&next).map(|(o, n)| o + ds_theta * (n - o)).collect();
                     converged = res <= DS_TOL;
                 }
                 ds_stats.0 += 1;
