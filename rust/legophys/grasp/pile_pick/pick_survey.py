@@ -20,34 +20,13 @@ def select(pile):
     from pile_pick import build, shape_points, world_points, exposure, quat_rot
     w, robot, pj, texts, rim = build()
     w.control(list(w.joints())); w.step(round(0.5 / w.dt))
-    P = np.asarray(w.poses()); locs = [shape_points(t) for t in texts]; wp = world_points(P, locs)
-    cands = []
-    for i in range(len(P)):
-        lo, hi = wp[i].min(0), wp[i].max(0); r = float(np.hypot(*((lo[:2] + hi[:2]) / 2)))
-        if not (0.14 <= r <= 0.29):
-            continue
-        ext = (hi - lo) * 1e3
-        zz = abs(quat_rot(P[i][3:])[2, 2])
-        if min(ext[0], ext[1]) > 24 or zz < 0.7 or min(ext[:2]) < 3:
-            continue
-        n, _ = exposure(i, wp, margin=0.003, depth=0.0)
-        if n == 0:
-            cands.append((hi[2], i, r, ext.round(1).tolist()))
-    cands.sort(reverse=True)
-    others = np.vstack(wp)
+    P = np.asarray(w.poses())
+    import pick_plan
     out = []
-    for tgt in cands[:5]:
-        best = None
-        txy = (wp[tgt[1]].min(0)[:2] + wp[tgt[1]].max(0)[:2]) / 2
-        for rr in np.arange(0.15, 0.26, 0.01):
-            for a in np.radians(np.arange(-70, 71, 5)):
-                g = np.array([rr * math.cos(a), rr * math.sin(a)])
-                clr = float(np.linalg.norm(others[:, :2] - g, axis=1).min())
-                if clr >= 0.03 and (best is None or np.linalg.norm(g - txy) < best[1]):
-                    best = (g, float(np.linalg.norm(g - txy)), clr)
-        if best:
-            out.append(dict(n_cands=len(cands), target=tgt[1], part=pj["plan"][tgt[1]]["part_id"], top_mm=tgt[0] * 1e3,
-                            ext_mm=tgt[3], goal=best[0].tolist(), goal_clear_mm=best[2] * 1e3, transport_mm=best[1] * 1e3))
+    for c in pick_plan.choose_targets(P, texts, pj["plan"]):
+        g, clr = pick_plan.choose_goal(P, texts, c["xy"])
+        if g is not None:
+            out.append(dict(c, n_cands=None, goal=g, goal_clear_mm=clr, ext_mm=[c["width_mm"]]))
     return out
 
 
@@ -98,7 +77,7 @@ def main():
         for sel in sels:
             res = dict(pile=rel, select=sel, n_tried=res.get("n_tried", 0) + 1)
             env = dict(os.environ, PILE=pile, TARGET=str(sel["target"]), GOAL=",".join(map(str, sel["goal"])),
-                       ARM_DT=ARM_DT, OPEN_FRAC=OPEN_FRAC)
+                       ARM_DT=ARM_DT, OPEN_FRAC=OPEN_FRAC, HEADING_IDX=str(sel["heading_idx"]))
             npz = out / f"{seed}.npz"
             r = subprocess.run([sys.executable, str(HERE / "pp_record.py"), str(npz)], env=env, capture_output=True, text=True)
             (out / f"{seed}.log").write_text(r.stdout[-20000:] + "\n" + r.stderr[-20000:])

@@ -17,6 +17,48 @@ CLOSE = -0.17453
 FPS = 30
 
 
+def _place(w, robot, servo, state, rep, locs, lift, heading, opened, q0, sec, ik):
+    """Transport at lift height to above the goal (IK every 5 mm, one quintic phase), then place (descend until the
+    brick bottom is 0.5 mm below its table rest height, stop on table contact), release, retract, go home."""
+    site = np.asarray(robot.site_pose(w, "grasp", w.joints())[:3])
+    brick = np.asarray(w.poses()[TARGET][:3])
+    off = site[:2] - brick[:2]                                  # site-to-brick offset as actually held
+    dst = np.r_[GOAL_XY + off, site[2]]
+    k = max(1, int(np.linalg.norm(dst[:2] - site[:2]) / 0.005))
+    qs, seed = [], np.r_[lift, CLOSE]
+    for i in range(1, k + 1):
+        q, ep = ik(site + (dst - site) * i / k, heading, seed)
+        if q is None:
+            break
+        seed = np.r_[q, CLOSE]; qs.append(seed.copy())
+    state["phase"] = "transport"
+    servo.path(qs, sec(3.0))
+    servo.hold(sec(0.3))
+    zb = float(w.poses()[TARGET][2]); Rb = quat_rot(w.poses()[TARGET][3:])
+    bottom = float((locs[TARGET] @ Rb.T)[:, 2].min()) + zb
+    drop = bottom - TABLE_Z + 0.0005
+    site = np.asarray(robot.site_pose(w, "grasp", w.joints())[:3])
+    qs, seed = [], np.r_[qs[-1][:5] if qs else lift, CLOSE]
+    m = max(1, int(drop / 0.002))
+    for i in range(1, m + 1):
+        q, ep = ik(site - [0, 0, drop * i / m], heading, seed)
+        if q is None:
+            break
+        seed = np.r_[q, CLOSE]; qs.append(seed.copy())
+    touched = lambda w_: any(0 in (a, b) and (TARGET + 1) in (a, b) and g <= 1e-5 for a, b, g in w_.current_contacts())
+    state["phase"] = "place"
+    stop = servo.path(qs, sec(2.0), stop=touched)
+    rep["place_contact_stop"] = stop is not None
+    servo.cmd = np.r_[np.asarray(w.joints())[:5], CLOSE] if stop is not None else servo.cmd
+    servo.hold(sec(0.3))
+    state["phase"] = "release"
+    servo.move(np.r_[servo.cmd[:5], opened], sec(0.8))
+    up, _ = ik(site, heading, servo.cmd)
+    state["phase"] = "retract"
+    servo.move(np.r_[up, opened] if up is not None else servo.cmd, sec(1.2))
+    servo.move(np.r_[q0[:5], opened], sec(2.0))
+
+
 def main(out):
     t_wall = time.time()
     w, robot, pile, texts, rim = build()
@@ -118,47 +160,19 @@ def main(out):
     servo.hold(sec(0.3))
     rep["lift_mm"] = float((w.poses()[TARGET][2] - z_lift) * 1e3)
     rep["picked"] = bool(rep["lift_mm"] >= 0.6 * dz_above * 1e3)
-    # transport at lift height to above the goal (IK every 5 mm, one quintic phase through the waypoints)
-    site = np.asarray(robot.site_pose(w, "grasp", w.joints())[:3])
-    brick = np.asarray(w.poses()[TARGET][:3])
-    off = site[:2] - brick[:2]                                  # site-to-brick offset as actually held
-    dst = np.r_[GOAL_XY + off, site[2]]
-    k = max(1, int(np.linalg.norm(dst[:2] - site[:2]) / 0.005))
-    qs, seed = [], np.r_[lift, CLOSE]
-    for i in range(1, k + 1):
-        q, ep = ik(site + (dst - site) * i / k, heading, seed)
-        if q is None:
-            break
-        seed = np.r_[q, CLOSE]; qs.append(seed.copy())
-    state["phase"] = "transport"
-    servo.path(qs, sec(3.0))
-    servo.hold(sec(0.3))
-    # place: descend until the brick bottom is 0.5 mm below its table rest height, stop on table contact
-    zb = float(w.poses()[TARGET][2]); Rb = quat_rot(w.poses()[TARGET][3:])
-    bottom = float((locs[TARGET] @ Rb.T)[:, 2].min()) + zb
-    drop = bottom - TABLE_Z + 0.0005
-    site = np.asarray(robot.site_pose(w, "grasp", w.joints())[:3])
-    qs, seed = [], np.r_[qs[-1][:5] if qs else lift, CLOSE]
-    m = max(1, int(drop / 0.002))
-    for i in range(1, m + 1):
-        q, ep = ik(site - [0, 0, drop * i / m], heading, seed)
-        if q is None:
-            break
-        seed = np.r_[q, CLOSE]; qs.append(seed.copy())
-    touched = lambda w_: any(0 in (a, b) and (TARGET + 1) in (a, b) and g <= 1e-5 for a, b, g in w_.current_contacts())
-    state["phase"] = "place"
-    stop = servo.path(qs, sec(2.0), stop=touched)
-    rep["place_contact_stop"] = stop is not None
-    servo.cmd = np.r_[np.asarray(w.joints())[:5], CLOSE] if stop is not None else servo.cmd
-    servo.hold(sec(0.3))
-    state["phase"] = "release"
-    servo.move(np.r_[servo.cmd[:5], opened], sec(0.8))
-    up, _ = ik(site, heading, servo.cmd)
-    state["phase"] = "retract"
-    servo.move(np.r_[up, opened] if up is not None else servo.cmd, sec(1.2))
-    servo.move(np.r_[q0[:5], opened], sec(2.0))
+    if not rep["picked"] and os.environ.get("ABORT_ON_FAILED_PICK", "1") == "1":
+        # abort: open the jaws in place, back out vertically, go home (no transport/place with an empty or bad hold)
+        rep["aborted"] = True
+        state["phase"] = "release"
+        servo.move(np.r_[servo.cmd[:5], opened], sec(0.8))
+        state["phase"] = "retract"
+        servo.move(np.r_[above, opened], sec(1.2))
+        servo.move(np.r_[q0[:5], opened], sec(2.0))
+    else:
+        _place(w, robot, servo, state, rep, locs, lift, heading, opened, q0, sec, ik)
     state["phase"] = "rest"
     servo.hold(sec(1.0))
+    Rb = quat_rot(w.poses()[TARGET][3:])
     Pf = np.asarray(w.poses())
     fp = Pf[TARGET]
     zax = quat_rot(fp[3:])[:, 2]
