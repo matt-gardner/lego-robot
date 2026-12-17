@@ -3590,13 +3590,19 @@ fn advance_scene(
                 }
                 np_::islands(rows.iter().filter(|&&r| r > 0).count(), rows.iter().copied().max().unwrap_or(0));
             }
+            let mut coll: Vec<bool> = Vec::new();
+            let mut coll_saved: Vec<(usize, V, V, f64, M)> = Vec::new();
             for s in 0..k {
                 if led {
                     crate::impulse_ledger::substep_begin(Some(s), k);
                     crate::impulse_ledger::velocities("pre_gravity", bodies, if s == 0 { -gravity * h } else { V::zeros() });
                 }
+                crate::SUBSTEP.with(|x| x.set((s, k)));
                 if s > 0 {
                     for b in 1..n {
+                        if coll.get(b).copied().unwrap_or(false) {
+                            continue;
+                        }
                         bodies[b].velocity += gravity * h;
                     }
                 }
@@ -3692,6 +3698,32 @@ fn advance_scene(
                     }
                 }
                 let mut rolling = rolling_base.clone();
+                // perf LEGOPHYS_STICK_COLLAPSE: islands certified stick by the exact path on the previous tick with an
+                // unchanged row set advance once per tick: full-tick gravity and full-tick warm impulse now, one solve
+                // at s = 0, integrated over dt, then frozen (fixed, zero velocity) for s > 0 and restored after.
+                if s == 0 && crate::collapse_on() {
+                    coll = crate::collapse_bodies(bodies, &contacts);
+                    if coll.iter().any(|x| *x) {
+                        for b in 1..n {
+                            if coll[b] {
+                                bodies[b].velocity += gravity * (dt - h);
+                            }
+                        }
+                        for c in contacts.iter_mut() {
+                            if coll[c.pair[0]] || coll[c.pair[1]] {
+                                c.impulse *= k as f64;
+                                // speculative allowance over the whole tick: gap / dt instead of gap / h
+                                c.bias *= h / dt;
+                            }
+                        }
+                        if std::env::var_os("LEGOPHYS_DIAG_STICK_FIRST").is_some() {
+                            eprintln!("STICKCOLLAPSE bodies {}", coll.iter().filter(|x| **x).count());
+                        }
+                    } else {
+                        coll.clear();
+                    }
+                }
+                let coll_row = |c: &Contact| -> bool { !coll.is_empty() && (coll[c.pair[0]] || coll[c.pair[1]]) };
                 if rolling.is_empty() {
                     solve(bodies, &mut contacts, per, 1e-6);
                 } else {
@@ -3719,6 +3751,9 @@ fn advance_scene(
                     if crate::impulse_ledger::substep_detail() { sub_impulses.push(contacts.iter().map(|c| c.impulse).collect()); }
                 }
                 for ((t, wt), c) in total.iter_mut().zip(warm_total.iter_mut()).zip(&contacts) {
+                    if s > 0 && coll_row(c) {
+                        continue;
+                    }
                     *t += c.impulse;
                     *wt += c.warm.unwrap_or(c.impulse);
                 }
@@ -3735,10 +3770,30 @@ fn advance_scene(
                     }
                 }
                 for b in 1..n {
-                    disp[b] += bodies[b].velocity * h;
-                    turn[b] += bodies[b].spin * h;
-                    rot[b] = UnitQuaternion::from_scaled_axis(bodies[b].spin * h) * rot[b];
+                    let hb = if s == 0 && coll.get(b).copied().unwrap_or(false) { dt } else { h };
+                    disp[b] += bodies[b].velocity * hb;
+                    turn[b] += bodies[b].spin * hb;
+                    rot[b] = UnitQuaternion::from_scaled_axis(bodies[b].spin * hb) * rot[b];
                 }
+                if s == 0 && !coll.is_empty() {
+                    for b in 1..n {
+                        if coll[b] {
+                            let x = &mut bodies[b];
+                            coll_saved.push((b, x.velocity, x.spin, x.inverse_mass, x.inverse_inertia));
+                            x.velocity = V::zeros();
+                            x.spin = V::zeros();
+                            x.inverse_mass = 0.;
+                            x.inverse_inertia = M::zeros();
+                        }
+                    }
+                }
+            }
+            for (b, v, w, im, ii) in coll_saved.drain(..) {
+                let x = &mut bodies[b];
+                x.velocity = v;
+                x.spin = w;
+                x.inverse_mass = im;
+                x.inverse_inertia = ii;
             }
             if led {
                 crate::impulse_ledger::substep_begin(None, k);
@@ -3766,6 +3821,7 @@ fn advance_scene(
                 c.warm = if wt != t { Some(wt) } else { None };
             }
             substep_motion = Some((disp, rot));
+            crate::SUBSTEP.with(|x| x.set((0, 1)));
         } else {
         // 0.6.5 rolling resistance: catalog piles only, one hook. Scenes
         // without catalog parts or loaded rows keep the exact prior call.
@@ -3781,6 +3837,7 @@ fn advance_scene(
             solve(bodies, &mut contacts, limit, 1e-6);
         } else {
             crate::rolling::begin(&contacts, bodies);
+            crate::SUBSTEP.with(|x| x.set((0, 1)));
             solve_with(bodies, &mut contacts, limit, 1e-6, true, |b, c| crate::rolling::sweep(&mut rolling, b, c));
             crate::rolling::end();
             if crate::impulse_ledger::active() {
