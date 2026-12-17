@@ -2803,6 +2803,17 @@ fn advance_scene(
             });
             if !rolling.is_empty() {
                 crate::rolling::end();
+                if crate::impulse_ledger::active() {
+                    // Every substep solves a clone of rolling_base: same rows, same order.
+                    let couples = crate::rolling::ledger_couples(&rolling);
+                    if rolling_ledger.is_empty() {
+                        rolling_ledger = couples;
+                    } else {
+                        for (acc, c) in rolling_ledger.iter_mut().zip(couples) {
+                            acc.2 += c.2;
+                        }
+                    }
+                }
             }
             drop(global_span);
             for (tt, c) in total.iter_mut().zip(&contacts) {
