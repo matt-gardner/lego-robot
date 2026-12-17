@@ -471,13 +471,23 @@ where
         EPA_PANICS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if crate::env_flag!("LEGOPHYS_NO_EPA_FALLBACK") { None } else { support_mtd(pos12, g1, g2, prediction) }
     })
-    .filter(|c| {
+    .and_then(|c| {
         // EPA consistency: a penetration along n cannot exceed the shapes'
         // directional overlap h1(n) + h2(-n). Near exact touching against a
         // much larger convex (the 400 mm table) EPA returned 15-77 mm depths
         // for a 1.6 mm tube end (s1005 88646p05 phantom, cold query).
-        if c.dist >= 0. || !COLD_QUERY.with(|f| f.get()) {
-            return true;
+        // An inconsistent result is replaced by the exact support_mtd, in
+        // the cold query AND the solver (was: dropped in the cold query,
+        // used unchecked in the solver). Off (old behaviour):
+        // LEGOPHYS_NO_EPA_CONSISTENT_MTD=1. Counters: EPA_INCONSISTENT
+        // (cold), EPA_INCONSISTENT_SOLVER (solver).
+        if c.dist >= 0. {
+            return Some(c);
+        }
+        let cold = COLD_QUERY.with(|f| f.get());
+        let fix = !crate::env_flag!("LEGOPHYS_NO_EPA_CONSISTENT_MTD");
+        if !cold && !fix {
+            return Some(c);
         }
         let n = *c.normal1;
         // Penetration depth = min over directions d of h1(d) + h2(-d); any d
@@ -496,13 +506,16 @@ where
                 overlap = overlap.min(overlap_along(d));
             }
         }
-        let ok = -c.dist <= overlap + 1e-3;
-        if !ok {
-            EPA_INCONSISTENT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if -c.dist <= overlap + 1e-3 {
+            return Some(c);
         }
-        ok
+        if cold { &EPA_INCONSISTENT } else { &EPA_INCONSISTENT_SOLVER }.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if fix { support_mtd(pos12, g1, g2, prediction) } else { None }
     })
 }
+
+/// Count of solver-path EPA results failing the directional-overlap bound.
+pub static EPA_INCONSISTENT_SOLVER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Count of EPA results rejected by the directional-overlap consistency check.
 pub static EPA_INCONSISTENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

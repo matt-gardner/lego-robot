@@ -653,7 +653,7 @@ impl World {
     fn caught_panic_counters(reset: bool) -> std::collections::BTreeMap<&'static str, u64> {
         use std::sync::atomic::Ordering::Relaxed;
         let c = [("epa_panics", &crate::tube::EPA_PANICS), ("epa_fallbacks", &crate::tube::EPA_FALLBACKS),
-                 ("epa_inconsistent", &crate::tube::EPA_INCONSISTENT), ("manifold_warm_retries", &crate::pile::WARM_RETRIES)];
+                 ("epa_inconsistent", &crate::tube::EPA_INCONSISTENT), ("epa_inconsistent_solver", &crate::tube::EPA_INCONSISTENT_SOLVER), ("manifold_warm_retries", &crate::pile::WARM_RETRIES)];
         c.iter().map(|(k, v)| (*k, if reset { v.swap(0, Relaxed) } else { v.load(Relaxed) })).collect()
     }
     /// Toggle observational recording only; this does not change solver quality.
