@@ -47,15 +47,27 @@ def _arc_len(a, b):
     return sum(float(np.linalg.norm(_arc(a, b, (j + 1) / 32) - _arc(a, b, j / 32))) for j in range(32))
 
 
+def _corot(site0, off, goal_xy):
+    """TRANSPORT_COROTATE=1: the gripper yaw turns with the base azimuth during transport (a 5-DOF arm holding a
+    fixed world yaw across a large azimuth change runs out of wrist roll: classB s53/s71 failed IK at mid-transport
+    with zero position error). Returns (dst site, yaw change d); the held offset is rotated by d."""
+    if os.environ.get("TRANSPORT_COROTATE") != "1":
+        return np.r_[np.asarray(goal_xy) + off, site0[2]], 0.0
+    b0 = site0[:2] - off
+    d = (math.atan2(goal_xy[1], goal_xy[0]) - math.atan2(b0[1], b0[0]) + math.pi) % (2 * math.pi) - math.pi
+    c, s = math.cos(d), math.sin(d)
+    return np.r_[np.asarray(goal_xy) + np.array([c * off[0] - s * off[1], s * off[0] + c * off[1]]), site0[2]], d
+
+
 def place_path(ik, site0, off, goal_xy, z_place, heading, seed):
     """Joint path for transport (site0 -> goal+off at site0 height, 5 mm steps) and place descent (to z_place, 2 mm
     steps). Returns (transport qs, descent qs, failures); a failure is recorded, never skipped silently."""
-    dst = np.r_[np.asarray(goal_xy) + off, site0[2]]
+    dst, dyaw = _corot(site0, off, goal_xy)
     k = max(1, int(_arc_len(site0, dst) / 0.005))
     qt, qd, fails = [], [], []
     for i in range(1, k + 1):
         pos = _arc(site0, dst, i / k)
-        q, ep = ik(pos, heading, seed)
+        q, ep = ik(pos, heading + dyaw * i / k, seed)
         if q is None:
             fails.append(dict(phase="transport", step=i, of=k, pos_mm=np.round(pos * 1e3, 2).tolist(), err_mm=round(float(np.linalg.norm(ep)) * 1e3, 3)))
             return qt, qd, fails
@@ -63,7 +75,7 @@ def place_path(ik, site0, off, goal_xy, z_place, heading, seed):
     drop = max(0.0, float(dst[2] - z_place)); m = max(1, int(drop / 0.002))
     for i in range(1, m + 1):
         pos = dst - [0, 0, drop * i / m]
-        q, ep = ik(pos, heading, seed)
+        q, ep = ik(pos, heading + dyaw, seed)
         if q is None:
             fails.append(dict(phase="place", step=i, of=m, pos_mm=np.round(pos * 1e3, 2).tolist(), err_mm=round(float(np.linalg.norm(ep)) * 1e3, 3)))
             return qt, qd, fails
@@ -102,18 +114,20 @@ def _place(w, robot, servo, state, rep, locs, lift, heading, opened, q0, sec, ik
     bottom_rel = float((locs[TARGET] @ Rb.T)[:, 2].min()) + zb - site[2]
     reachable_goal(ik, site, off, TABLE_Z - 0.0005 - bottom_rel, heading, np.r_[lift, CLOSE], np.asarray(w.poses()),
                    _TEXTS, rep, "place_reach_held")
-    dst = np.r_[GOAL_XY + off, site[2]]
+    dst, dyaw = _corot(site, off, GOAL_XY)
     k = max(1, int(_arc_len(site, dst) / 0.005))
     qs, seed = [], np.r_[lift, CLOSE]
     ikf = rep.setdefault("ik_failures", [])
+    rep["transport_yaw_change_deg"] = math.degrees(dyaw)
     for i in range(1, k + 1):
-        q, ep = ik(_arc(site, dst, i / k), heading, seed)
+        q, ep = ik(_arc(site, dst, i / k), heading + dyaw * i / k, seed)
         if q is None:
             ikf.append(dict(phase="transport", step=i, of=k, err_mm=round(float(np.linalg.norm(ep)) * 1e3, 3)))
             break
         seed = np.r_[q, CLOSE]; qs.append(seed.copy())
     state["phase"] = "transport"
     servo.path(qs, sec(3.0))
+    heading = heading + dyaw                    # TRANSPORT_COROTATE: descent/release/retract at the turned yaw
     servo.hold(sec(0.3))
     zb = float(w.poses()[TARGET][2]); Rb = quat_rot(w.poses()[TARGET][3:])
     bottom = float((locs[TARGET] @ Rb.T)[:, 2].min()) + zb
