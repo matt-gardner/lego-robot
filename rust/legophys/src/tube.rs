@@ -254,6 +254,8 @@ thread_local! { pub(crate) static TILTED_CALLS: std::cell::Cell<(u64, u64)> = co
 thread_local! { pub(crate) static BNB_PARTNER: std::cell::Cell<bool> = const { std::cell::Cell::new(true) }; }
 // Cylinder partner of the current `tilted` query (for the analytic seeds).
 thread_local! { pub(crate) static STUD: std::cell::Cell<Option<Cylinder>> = const { std::cell::Cell::new(None) }; }
+// Polytope partner (cuboid / hull vertices + edges, own frame) of the current `tilted` query.
+thread_local! { pub(crate) static POLY: std::cell::RefCell<Option<(Vec<Point3<f32>>, Vec<(usize, usize)>)>> = const { std::cell::RefCell::new(None) }; }
 #[cfg(test)]
 thread_local! { pub(crate) static SAMPLED_SEED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 fn set_prod(s: &'static str) { PRODUCER.with(|p| p.set(s)); }
@@ -281,7 +283,9 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
         if let Some(support)=other.as_support_map() {
             BNB_PARTNER.with(|b| b.set(other.as_cylinder().is_some()));
             STUD.with(|s| s.set(other.as_cylinder().copied()));
+            POLY.with(|p| *p.borrow_mut() = crate::flat_patch::polytope(other.as_ref()));
             contacts.extend(t.tilted_line(pose,support,margin));
+            POLY.with(|p| *p.borrow_mut() = None);
             STUD.with(|s| s.set(None));
             BNB_PARTNER.with(|b| b.set(true));
             if contacts.len()==1 && contacts[0].normal1.y.abs()>0.5 && contacts[0].normal1.y.abs()<0.999
@@ -1016,6 +1020,15 @@ impl Tube {
                 }
             }
         }
+        // Polytope partner (slender-bar survey: 30.8 um under-report at 226 um,
+        // deepest basin between coarse caps). Off: LEGOPHYS_TILTED_NO_POLY_SEED.
+        if !single && !crate::env_flag!("LEGOPHYS_TILTED_NO_POLY_SEED") {
+            let az = POLY.with(|p| p.borrow().as_ref().map(|(v, e)| self.poly_seeds(pose, v, e)));
+            for a in az.unwrap_or_default() {
+                let fine = coarse / 16.;
+                if let Some(c) = at(&mut cap, a, fine) { seeds.push((a, Some(c), 4)); }
+            }
+        }
         for (a0, c0, skip) in seeds {
             let mut local = c0;
             let mut angle = a0;
@@ -1186,6 +1199,41 @@ impl Tube {
         if best_r.0 > bore { out.push(best_r.1 as f32); }
         if let Some(a) = best_e.1 { if (a - best_r.1).abs() > 0. { out.push(a as f32); } }
         (out, best_r.0, best_e.0)
+    }
+
+    /// Seeds for a polytope partner (cuboid / hull; `v`, `e` in its own frame,
+    /// `pose` maps it into the tube frame). The partner ∩ tube slab is convex
+    /// and its extreme points are the partner vertices inside the slab plus the
+    /// edge crossings of the slab planes; ρ (convex) is maximal at one of them.
+    /// The exit depth e = min(ρ - bore, ro - ρ, ht - |y|) is evaluated at the
+    /// same points. Returns the azimuths of max ρ (if beyond the bore) and of
+    /// max e. Same basin-only guarantee as `stud_seeds_max`.
+    pub fn poly_seeds(&self, pose: &Isometry3<f32>, v: &[Point3<f32>], e: &[(usize, usize)]) -> Vec<f32> {
+        let (ht, bore, ro) = (self.outer.half_height as f64, self.bore, self.outer.radius as f64);
+        let w: Vec<D3> = v.iter().map(|p| (pose * p).coords.cast::<f64>()).collect();
+        let mut pts: Vec<D3> = w.iter().copied().filter(|q| q.y.abs() <= ht).collect();
+        for &(i, j) in e {
+            let (a, b) = (w[i], w[j]);
+            for y in [-ht, ht] {
+                if (a.y - y) * (b.y - y) < 0. {
+                    let t = (y - a.y) / (b.y - a.y);
+                    pts.push(a + (b - a) * t);
+                }
+            }
+        }
+        let mut best_r = (bore, None::<f64>);
+        let mut best_e = (0f64, None::<f64>);
+        for q in pts {
+            let rr = q.x.hypot(q.z);
+            if rr <= bore { continue; }
+            let az = q.z.atan2(q.x);
+            if rr > best_r.0 { best_r = (rr, Some(az)); }
+            let ee = (rr - bore).min(ro - rr).min(ht - q.y.abs());
+            if ee > best_e.0 { best_e = (ee, Some(az)); }
+        }
+        let mut out: Vec<f32> = best_r.1.into_iter().map(|a| a as f32).collect();
+        if let Some(a) = best_e.1 { if best_r.1 != Some(a) { out.push(a as f32); } }
+        out
     }
 
     /// Global branch-and-bound over cap azimuth for `tilted`.
@@ -2336,7 +2384,6 @@ fn tilted_stud_entering_bore_reports_its_wall_depth() {
 }
 
 #[test]
-#[ignore = "survey: tilted (multi-start) vs B&B oracle against a box; run with --ignored --nocapture"]
 fn tilted_vs_bnb_box_survey() {
     use rapier3d::parry::shape::Cuboid;
     let tube = Tube { outer: Cylinder::new(0.8, 3.2), bore: 2.4 };
@@ -2350,7 +2397,9 @@ fn tilted_vs_bnb_box_survey() {
         let rot = rapier3d::na::UnitQuaternion::from_scaled_axis(axis * std::f32::consts::PI * rnd());
         let t = Vector3::new(6. * (rnd() - 0.5), 6. * (rnd() - 0.5), 6. * (rnd() - 0.5));
         let pose = Isometry3::from_parts(rapier3d::na::Translation3::from(t), rot);
-        let (Some(o), m) = (tube.tilted_bnb(&pose, b, 0.02), tube.tilted(&pose, b, 0.02)) else { continue };
+        POLY.with(|p| *p.borrow_mut() = crate::flat_patch::polytope(b));
+        let (Some(o), m) = (tube.tilted_bnb(&pose, b, 0.02), tube.tilted(&pose, b, 0.02)) else { POLY.with(|p| *p.borrow_mut() = None); continue };
+        POLY.with(|p| *p.borrow_mut() = None);
         if o.dist < -0.3 { continue; } // deep crossings are not this survey
         n += 1;
         let md = m.map_or(0.02, |c| c.dist);
@@ -2359,6 +2408,8 @@ fn tilted_vs_bnb_box_survey() {
         if e > worst { worst = e; eprintln!("k {k} box {} oracle {} multi {} pose {:?}", k % 3, o.dist, md, pose); }
     }
     eprintln!("{n} touching poses, {bad} under-report > 0.1 um, worst {worst}");
+    let res = 2. * 3.2 * (std::f32::consts::TAU / 12. / 1024.).sin();
+    assert!(n > 100 && worst <= res, "{n} poses: worst under-report {worst} mm vs B&B oracle (resolution {res})");
 }
 
 #[test]
