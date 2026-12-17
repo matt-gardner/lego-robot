@@ -1338,11 +1338,13 @@ def _():
 def _():
     """WORK-ENERGY push gate (coordinator; push_work_energy.py): on the ramped 20 mm/s push, in windows around the
     KE peaks, (1) Delta(KE + PE) of the whole pile <= arm work on the pile, and (2) static bodies (table / rim / fixed
-    env) do net work <= 0 (tol 1 nJ) on every part. Exact impulse-ledger checks, no tuned speed constants.
+    env) do net work <= 0 on every part, (3) no positive W_proj on a part with no moving partner; tolerances are fp
+    summation bounds inside push_work_energy.py (metric = worst excess over its bound, limit 0). Exact impulse-ledger checks, no tuned speed constants.
     Supersedes push_pile_v4_0001_ramp_energy_bound (now REPORT). ~2 min (two replays)."""
     import push_work_energy as pwe
     ok, metric, det = pwe.gate(os.path.join(HERE, "fixtures", "push_pile_v4_0001_20mm_s_ramp.json"))
-    return result(ok, metric * 1e6, pwe.TOL * 1e6, "uJ max(system excess over arm work, net static work on a part) per window", **det)
+    return result(ok, metric * 1e6, getattr(pwe, "TOL", 0.0) * 1e6,
+                  "uJ worst excess over fp bound (system vs arm work, static work, W_proj; limit 0) per window", **det)
 
 
 @scene("stack_place_3003_on_3003", ["arm", "place", "stack"])
