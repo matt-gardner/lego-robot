@@ -2990,6 +2990,7 @@ fn advance_scene(
                         }
                     }
                     crate::STICK_REJECTED.with(|r| r.borrow_mut().clear());
+                    crate::COLLAPSED_NOW.with(|r| *r.borrow_mut() = if collapse_now { coll.clone() } else { Vec::new() });
                     rolling = rolling_base.clone();
                     if rolling.is_empty() {
                         solve(bodies, &mut contacts, per, 1e-6);
@@ -2998,6 +2999,7 @@ fn advance_scene(
                         solve_with(bodies, &mut contacts, per, 1e-6, true, |b, c| crate::rolling::sweep(&mut rolling, b, c));
                         crate::rolling::end();
                     }
+                    crate::COLLAPSED_NOW.with(|r| r.borrow_mut().clear());
                     if collapse_now && !coll.is_empty() && std::env::var_os("LEGOPHYS_STICK_COLLAPSE_KEEP_REJECTED").is_none() && attempts < 4 {
                         let rej = crate::STICK_REJECTED.with(|r| r.borrow().clone());
                         let hit: Vec<usize> = (1..n).filter(|&b| coll[b] && rej.get(b).copied().unwrap_or(false)).collect();
