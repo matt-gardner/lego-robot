@@ -1,0 +1,281 @@
+{
+ "n_piles_complete": 50,
+ "combos": {
+  "10a9917f-cold": {
+   "net>0.1mm@1s": 0.2,
+   "net>0.1mm@5s": 0.3,
+   "net>0.1mm@30s": 0.5,
+   "net>1mm@1s": 0.0,
+   "net>1mm@5s": 0.02,
+   "net>1mm@30s": 0.1,
+   "lost_or_out": 0.0,
+   "CHATTER_30fps_last5s(>1mm/s or >0.1rad/s)": 0.0,
+   "chatter_trans_only": 0.0,
+   "chatter_rot_only": 0.0,
+   "diag_solver_speed>1mm/s_last5s": 0.26,
+   "diag_solver_spin>0.1rad/s_last5s": 0.3,
+   "median_max_net_30s_mm": 0.10249766027992901,
+   "worst5_net30": [
+    [
+     18.659,
+     "seed_01211",
+     "4162p18"
+    ],
+    [
+     7.287,
+     "seed_01096",
+     "3068bpfz"
+    ],
+    [
+     6.285,
+     "seed_01054",
+     "4864ap11"
+    ],
+    [
+     1.924,
+     "seed_01043",
+     "3001p01"
+    ],
+    [
+     1.705,
+     "seed_01182",
+     "3846p4r"
+    ]
+   ],
+   "worst5_fps30_path": [
+    [
+     0.073,
+     0.031,
+     "seed_01070"
+    ],
+    [
+     0.038,
+     0.0067,
+     "seed_00956"
+    ],
+    [
+     0.036,
+     0.0032,
+     "seed_00952"
+    ],
+    [
+     0.03,
+     0.005,
+     "seed_00995"
+    ],
+    [
+     0.025,
+     0.0015,
+     "seed_01015"
+    ]
+   ]
+  },
+  "10a9917f-warm": {
+   "net>0.1mm@1s": 0.0,
+   "net>0.1mm@5s": 0.06,
+   "net>0.1mm@30s": 0.32,
+   "net>1mm@1s": 0.0,
+   "net>1mm@5s": 0.0,
+   "net>1mm@30s": 0.08,
+   "lost_or_out": 0.0,
+   "CHATTER_30fps_last5s(>1mm/s or >0.1rad/s)": 0.0,
+   "chatter_trans_only": 0.0,
+   "chatter_rot_only": 0.0,
+   "diag_solver_speed>1mm/s_last5s": 0.2,
+   "diag_solver_spin>0.1rad/s_last5s": 0.26,
+   "median_max_net_30s_mm": 0.026646358496933413,
+   "worst5_net30": [
+    [
+     7.383,
+     "seed_01096",
+     "3068bpfz"
+    ],
+    [
+     5.862,
+     "seed_01054",
+     "4864ap11"
+    ],
+    [
+     3.441,
+     "seed_00946",
+     "3068bpg3"
+    ],
+    [
+     1.96,
+     "seed_01043",
+     "3001p01"
+    ],
+    [
+     0.954,
+     "seed_00995",
+     "u8025c01"
+    ]
+   ],
+   "worst5_fps30_path": [
+    [
+     0.068,
+     0.0257,
+     "seed_01070"
+    ],
+    [
+     0.062,
+     0.0109,
+     "seed_00956"
+    ],
+    [
+     0.041,
+     0.0032,
+     "seed_00995"
+    ],
+    [
+     0.034,
+     0.0029,
+     "seed_01096"
+    ],
+    [
+     0.027,
+     0.0019,
+     "seed_00946"
+    ]
+   ]
+  },
+  "34a1071d-cold": {
+   "net>0.1mm@1s": 0.18,
+   "net>0.1mm@5s": 0.2,
+   "net>0.1mm@30s": 0.22,
+   "net>1mm@1s": 0.02,
+   "net>1mm@5s": 0.06,
+   "net>1mm@30s": 0.06,
+   "lost_or_out": 0.0,
+   "CHATTER_30fps_last5s(>1mm/s or >0.1rad/s)": 0.0,
+   "chatter_trans_only": 0.0,
+   "chatter_rot_only": 0.0,
+   "diag_solver_speed>1mm/s_last5s": 0.0,
+   "diag_solver_spin>0.1rad/s_last5s": 0.0,
+   "median_max_net_30s_mm": 0.02102404924658589,
+   "worst5_net30": [
+    [
+     4.881,
+     "seed_01239",
+     "87079p04"
+    ],
+    [
+     4.109,
+     "seed_01182",
+     "3846p4r"
+    ],
+    [
+     4.006,
+     "seed_00946",
+     "3068bpg3"
+    ],
+    [
+     0.576,
+     "seed_01016",
+     "3005pz1"
+    ],
+    [
+     0.395,
+     "seed_01058",
+     "2341pz1"
+    ]
+   ],
+   "worst5_fps30_path": [
+    [
+     0.003,
+     0.0003,
+     "seed_01055"
+    ],
+    [
+     0.001,
+     0.0002,
+     "seed_01096"
+    ],
+    [
+     0.0,
+     0.0001,
+     "seed_01224"
+    ],
+    [
+     0.0,
+     0.0001,
+     "seed_01203"
+    ],
+    [
+     0.0,
+     0.0001,
+     "seed_01201"
+    ]
+   ]
+  },
+  "34a1071d-warm": {
+   "net>0.1mm@1s": 0.04,
+   "net>0.1mm@5s": 0.04,
+   "net>0.1mm@30s": 0.08,
+   "net>1mm@1s": 0.02,
+   "net>1mm@5s": 0.02,
+   "net>1mm@30s": 0.02,
+   "lost_or_out": 0.0,
+   "CHATTER_30fps_last5s(>1mm/s or >0.1rad/s)": 0.0,
+   "chatter_trans_only": 0.0,
+   "chatter_rot_only": 0.0,
+   "diag_solver_speed>1mm/s_last5s": 0.0,
+   "diag_solver_spin>0.1rad/s_last5s": 0.0,
+   "median_max_net_30s_mm": 0.0020333377296565254,
+   "worst5_net30": [
+    [
+     3.803,
+     "seed_00946",
+     "3068bpg3"
+    ],
+    [
+     0.575,
+     "seed_01016",
+     "3005pz1"
+    ],
+    [
+     0.146,
+     "seed_01139",
+     "3068bpfg"
+    ],
+    [
+     0.104,
+     "seed_01055",
+     "24246p0d"
+    ],
+    [
+     0.088,
+     "seed_01239",
+     "87079p04"
+    ]
+   ],
+   "worst5_fps30_path": [
+    [
+     0.004,
+     0.0005,
+     "seed_01055"
+    ],
+    [
+     0.001,
+     0.0001,
+     "seed_01084"
+    ],
+    [
+     0.0,
+     0.0001,
+     "seed_01255"
+    ],
+    [
+     0.0,
+     0.0001,
+     "seed_01171"
+    ],
+    [
+     0.0,
+     0.0001,
+     "seed_01016"
+    ]
+   ]
+  }
+ }
+}
