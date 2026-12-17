@@ -310,9 +310,25 @@ pub(crate) fn drop_gjk_duplicates(manifolds: &mut [rapier3d::parry::query::Conta
     }
 }
 
-/// Merge witnesses closer than 10 um on both bodies (keep the deeper, sum
-/// the warm start); see the s419 note at the call site.
+/// Merge witnesses closer than 10 um on both bodies (keep the deeper); see the
+/// s419 note at the call site.
+///
+/// Warm start of the merged row: the larger of the merged witnesses' warm
+/// impulses, never their sum. The witnesses of a coincident group are, from
+/// the second tick on, copies of ONE previous solved row: parry's manifold
+/// update hands the surviving merged row's impulse to every regenerated
+/// witness of that group, so each copy already carries the full previous
+/// load and summing them doubled the row's warm start every substep (s1716 on
+/// 0.6.16: 92593 squeezed in 87079p01, a self-cancelling side load grown
+/// x2 per substep / ~x1.7 per tick to 2.1 Ns, released as 16 mJ, 51739 at
+/// 3.2 m/s). The max is that previous row's impulse when the copies are
+/// duplicates; when the group does not continue a single previous row (no
+/// unique match) the max is the bounded fallback: it is only PGS's starting
+/// iterate, so under-warming costs iterations, while over-warming injects a
+/// load the solve cannot remove from the null space.
+/// LEGOPHYS_MERGE_SUM_WARM=1 restores the 0.6.16 sum.
 pub(crate) fn merge_coincident(points: &mut Vec<rapier3d::parry::query::TrackedContact<V>>) {
+    let sum = crate::env_flag!("LEGOPHYS_MERGE_SUM_WARM");
     let mut k = 0;
     while k < points.len() {
         let mut j = k + 1;
@@ -320,7 +336,13 @@ pub(crate) fn merge_coincident(points: &mut Vec<rapier3d::parry::query::TrackedC
             let (pk, pj) = (&points[k], &points[j]);
             if (pj.local_p1 - pk.local_p1).norm_squared() < 1e-4 && (pj.local_p2 - pk.local_p2).norm_squared() < 1e-4 {
                 let q = points.swap_remove(j);
-                let data = points[k].data + q.data;
+                let data = if sum {
+                    points[k].data + q.data
+                } else if q.data.norm() > points[k].data.norm() {
+                    q.data
+                } else {
+                    points[k].data
+                };
                 if q.dist < points[k].dist {
                     points[k] = q;
                 }
@@ -550,7 +572,8 @@ mod checks {
         // push_pile_v4_0001: the jaw (link 4) vs 3010 manifold carried two
         // bit-identical witnesses at -0.2085 um; the arm path now merges
         // them (arm/coupled.rs) as the pile path does. Keep the deeper one,
-        // sum the warm start, leave distinct witnesses alone.
+        // keep the larger warm start (s1716: never the sum), leave distinct
+        // witnesses alone.
         use rapier3d::na::Point3;
         use rapier3d::parry::{query::TrackedContact, shape::PackedFeatureId};
         let mk = |p: [f32; 3], q: [f32; 3], d: f32, w: f64| {
@@ -570,7 +593,7 @@ mod checks {
         assert_eq!(pts.len(), 3, "bit-identical pair must merge, distinct witnesses stay");
         let m = pts.iter().find(|p| (p.local_p1 - Point3::from(a)).norm() < 1e-6).unwrap();
         assert!((m.dist - -2.0863028e-4).abs() < 1e-12, "keeps the deeper witness");
-        assert!((m.data.z - 3.0).abs() < 1e-12, "sums the warm start");
+        assert!((m.data.z - 2.0).abs() < 1e-12, "keeps the larger warm start");
     }
     #[test]
     fn cc1_missed_only_when_post_band_reaches_a_new_neighbour() {
@@ -797,7 +820,7 @@ mod checks {
     }
 
     #[test]
-    fn coincident_witnesses_merge_keeping_the_deeper_and_the_total_warm_start() {
+    fn coincident_witnesses_merge_keeping_the_deeper_and_the_largest_warm_start() {
         use rapier3d::parry::{query::TrackedContact, shape::PackedFeatureId};
         let p = |x: f32, dist: f32, load: f64| {
             let mut c = TrackedContact::new(
@@ -812,7 +835,31 @@ mod checks {
         assert_eq!(pts.len(), 2);
         let merged = pts.iter().find(|c| c.local_p1.x < 0.05).unwrap();
         assert_eq!(merged.dist, -0.006);
-        assert_eq!(merged.data.z, 321.);
+        assert_eq!(merged.data.z, 300.);
+    }
+
+    #[test]
+    fn duplicated_warm_copies_do_not_compound_across_substeps() {
+        // s1716: each substep the coincident group is regenerated as two
+        // witnesses that both inherit the merged row's warm impulse. The
+        // merged warm start must stay that one row's impulse, not double.
+        use rapier3d::parry::{query::TrackedContact, shape::PackedFeatureId};
+        let copy = |x: f32, load: V| {
+            let mut c = TrackedContact::new(
+                rapier3d::na::Point3::new(x, 0., 0.), rapier3d::na::Point3::new(x, 0., 0.),
+                PackedFeatureId::UNKNOWN, PackedFeatureId::UNKNOWN, -0.007);
+            c.data = load;
+            c
+        };
+        let start = V::new(0.3, -0.9, 0.1);
+        let mut warm = start;
+        for _substep in 0..20 {
+            let mut pts = vec![copy(0., warm), copy(0.003, warm)];
+            merge_coincident(&mut pts);
+            assert_eq!(pts.len(), 1);
+            warm = pts[0].data;
+        }
+        assert_eq!(warm, start, "warm impulse compounded: {warm:?}");
     }
 
     #[test]
