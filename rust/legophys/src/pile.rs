@@ -2466,8 +2466,45 @@ fn advance_scene(
                 // 10 um on both bodies, keeping the deeper one and summing
                 // the warm start.
                 merge_coincident(&mut m.points);
+                // Rounded stud tops (role "stud"): per-witness normal, gap and
+                // cylinder-side witness from stud_fillet::round.
+                let fillet = {
+                    let la = crate::collision::leaf(shape_at(a), m.subshape1);
+                    let lb = crate::collision::leaf(shape_at(b), m.subshape2);
+                    let rel = local.inverse() * transforms[a].inv_mul(&transforms[b]) * local2;
+                    match (geometry.annuli(a).stud_fillet(m.subshape1), geometry.annuli(b).stud_fillet(m.subshape2), la, lb) {
+                        (Some(rf), _, Some(c), Some(o)) if c.as_cylinder().is_some() => Some((true, rf, c.clone(), o.clone(), rel)),
+                        (_, Some(rf), Some(o), Some(c)) if c.as_cylinder().is_some() => Some((false, rf, c.clone(), o.clone(), rel.inverse())),
+                        _ => None,
+                    }
+                };
+                let n_manifold = n;
                 for (pi, p) in m.points.iter_mut().enumerate() {
-                    let ahead = p.dist > 0.005;
+                    let (n, pdist, plocal1) = match &fillet {
+                        Some((cyl_first, rf, c, o, to_cyl)) => {
+                            let cyl = c.as_cylinder().unwrap();
+                            // Cylinder-frame witnesses and outward cylinder normal.
+                            let (pc, q, nc) = if *cyl_first {
+                                (p.local_p1, to_cyl * p.local_p2, m.local_n1)
+                            } else {
+                                (p.local_p2, to_cyl * p.local_p1, m.local_n2)
+                            };
+                            match crate::stud_fillet::round(cyl, *rf, pc, q, nc, p.dist, o.as_ref(), to_cyl) {
+                                Some(r) => {
+                                    let (lc, cyl_body) = if *cyl_first { (local, a) } else { (local2, b) };
+                                    let n_world = (poses[cyl_body].rotation * (lc.rotation * r.normal).cast::<f64>()).normalize();
+                                    let n_a = if *cyl_first { n_world } else { -n_world };
+                                    // Body-a witness: the cylinder point (a = cylinder) or
+                                    // the other leaf's point (unchanged) otherwise.
+                                    let w1 = if *cyl_first { r.witness } else { p.local_p1 };
+                                    (n_a, r.gap, w1)
+                                }
+                                None => (n_manifold, p.dist, p.local_p1),
+                            }
+                        }
+                        None => (n_manifold, p.dist, p.local_p1),
+                    };
+                    let ahead = pdist > 0.005;
                     if let Some(db) = crate::env_flag_usize("LEGOPHYS_DIAG_PRED_BODY") {
                         if a == db || b == db {
                             eprintln!("PRED pair ({a},{b}) sub ({},{}) pt {pi} dist_um {:.2} prediction_um {:.2} sweep_um ({:.2},{:.2}) eligible {}",
@@ -2479,7 +2516,7 @@ fn advance_scene(
                     // band (static face rows included) is a speculative row, so
                     // a corner the solver would otherwise ignore for one step
                     // cannot free-fall through the surface and be pushed out.
-                    if ahead && (!speculative || p.dist > prediction) {
+                    if ahead && (!speculative || pdist > prediction) {
                         p.data = V::zeros();
                         continue;
                     }
@@ -2493,19 +2530,19 @@ fn advance_scene(
                     } else {
                         pair_prev.push(p.data);
                     }
-                    depth = depth.max(-p.dist);
-                    if -p.dist > deepest {
-                        deepest = -p.dist;
+                    depth = depth.max(-pdist);
+                    if -pdist > deepest {
+                        deepest = -pdist;
                         push = n * ((deepest as f64 - 0.005).clamp(0., 0.5) * 0.3);
-                        witness = poses[a] * (local * p.local_p1).cast::<f64>();
+                        witness = poses[a] * (local * plocal1).cast::<f64>();
                     }
-                    let point = poses[a] * (local * p.local_p1).cast::<f64>();
+                    let point = poses[a] * (local * plocal1).cast::<f64>();
                     let curved_row = p.fid1 == rapier3d::parry::shape::PackedFeatureId::vertex(crate::spin_predict::CURVED_FID);
-                    if speculative && -p.dist > 0.005 && !(curved_row && crate::spin_predict::curved_spec_enabled()) {
+                    if speculative && -pdist > 0.005 && !(curved_row && crate::spin_predict::curved_spec_enabled()) {
                         // F4: one projection row per penetrating witness, same
                         // beta/slop/clamp, so face contacts project as a
                         // translation and only genuine tilts rotate.
-                        projections.push((a, b, n * ((-p.dist as f64 - 0.005).clamp(0., 0.5) * 0.3), point, false));
+                        projections.push((a, b, n * ((-pdist as f64 - 0.005).clamp(0., 0.5) * 0.3), point, false));
                     }
                     contacts.push(Contact {
                         pair: [a, b],
@@ -2529,10 +2566,10 @@ fn advance_scene(
                         normal: n,
                         friction: geometry.pair_friction(a, m.subshape1, b),
                         impulse: p.data,
-                        bias: if ahead { f64::from(p.dist) / dt } else { 0. },
+                        bias: if ahead { f64::from(pdist) / dt } else { 0. },
                     });
                     slots.push(((a, b), mi, pi));
-                    gaps.push(f64::from(p.dist));
+                    gaps.push(f64::from(pdist));
                     curved_rows.push(p.fid1 == rapier3d::parry::shape::PackedFeatureId::vertex(crate::spin_predict::CURVED_FID));
                 }
             }
