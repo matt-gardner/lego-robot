@@ -1,0 +1,55 @@
+#!/bin/bash
+# v13-rim production on the legophys EXACT release (coordinator GO required). Same protocol as launch_piles_v13_0618.sh
+# (settle 20 s, 1 attempt/seed, tick12000 + end snapshots, all 4 gates unchanged, nice 10, --scene-rule v13-rim,
+# seed_%05d dirs, clean tree per batch, refuses existing batch dirs, r2 list), differing ONLY in engine config:
+#   generation runs with LEGOPHYS_GEN_SETTLE_SWITCH=1 (default profile);
+#   post_accept_gate runs with LEGOPHYS_PROFILE=exact;
+#   both LEGOPHYS_CONFIG lines + wheel/native sha are written to $OUT/NATIVE.txt.
+# NSEEDS (default 40) exists only for smoke tests; production uses the default.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+test "${RELEASE_GO:-}" = 1 || { echo "not released: set RELEASE_GO=1 only after the coordinator's go"; exit 1; }
+: "${NATIVE:?set NATIVE to the full sha256 of the release _native}"
+test ${#NATIVE} = 64 || { echo "NATIVE must be a full sha256"; exit 1; }
+PY=${PY:-/workspace/vexact/bin/python}
+WHEEL=${WHEEL:-unset}
+$PY -c "import legophys._native as n,hashlib,sys; h=hashlib.sha256(open(n.__file__,'rb').read()).hexdigest(); sys.exit(0 if h=='$NATIVE' else 'wrong native '+h)" 2>/dev/null
+VER=$($PY -c "import legophys;print(legophys.__version__)" 2>/dev/null)
+GEN_CFG=$(LEGOPHYS_GEN_SETTLE_SWITCH=1 $PY -c "import legophys._native" 2>&1 | grep LEGOPHYS_CONFIG)
+GATE_CFG=$(LEGOPHYS_PROFILE=exact $PY -c "import legophys._native" 2>&1 | grep LEGOPHYS_CONFIG)
+echo "$GEN_CFG" | grep -q 'GEN_SETTLE_SWITCH=1' || { echo "generation config lacks GEN_SETTLE_SWITCH=1: $GEN_CFG"; exit 1; }
+echo "$GATE_CFG" | grep -q 'profile=exact' || { echo "gate config lacks profile=exact: $GATE_CFG"; exit 1; }
+START=${START:?set START}; BATCHES=${BATCHES:-1}; NSEEDS=${NSEEDS:-40}
+RUN=${RUN:?set RUN}
+ELIGIBLE=${ELIGIBLE:-/mnt/dockyard/lego-robot-data/outputs/rust-catalog-v2/pile-eligible-277/list-v26-studrole-r2.json}
+test -f "$ELIGIBLE" || { echo "ELIGIBLE list missing: $ELIGIBLE"; exit 1; }
+LIST=$(basename "$ELIGIBLE" .json)
+for ((b=0; b<BATCHES; b++)); do
+  test -z "$(git status --porcelain)" || { echo "worktree dirty before batch $b; stopping"; git status --porcelain; exit 1; }
+  export PILE_REQUIRE_CLEAN=1
+  LO=$((START + NSEEDS*b)); HI=$((LO + NSEEDS - 1))
+  OUT=$RUN/batch_${LO}-${HI}
+  test ! -e $OUT || { echo "$OUT exists; refusing to overwrite"; exit 1; }
+  mkdir -p $OUT
+  GEN=$(git rev-parse --short HEAD)
+  { echo "legophys $VER native $NATIVE"; echo "wheel $WHEEL"; echo "list $LIST sha256 $(sha256sum $ELIGIBLE | cut -c1-64)"
+    echo "generator $GEN"; echo "generation: $GEN_CFG"; echo "post_accept_gate: $GATE_CFG"; } > $OUT/NATIVE.txt
+  one() {
+    s=$1; D=$OUT/$(printf 'seed_%05d' $s); mkdir -p $D
+    t0=$(date +%s.%N)
+    LEGOPHYS_GEN_SETTLE_SWITCH=1 PILE_SNAPSHOT_TICKS=12000 PILE_SNAPSHOT_DIR=$D nice -n 10 $PY scripts/build_large_catalog_piles.py \
+      --seed $s --output $D --piles 1 --max-attempts 1 --scene-rule v13-rim \
+      --eligible $ELIGIBLE \
+      --engine-override --settle-s 20 \
+      --status "PRODUCTION legophys $VER exact-release (native ${NATIVE:0:12}); $LIST; generator $GEN spawn rule v12b-defer; scene v13-rim; gen settle-switch" > $D.log 2>&1
+    rc=$?
+    echo "done $s rc=$rc wall_s=$(echo "$(date +%s.%N) - $t0" | bc)"
+  }
+  export -f one; export PY OUT GEN VER NATIVE ELIGIBLE LIST
+  seq $LO $HI | xargs -P ${WORKERS:-10} -I{} bash -c 'one {}' | tee $OUT/wall.txt
+  $PY scripts/apply_hard_motion_gate.py $OUT
+  $PY scripts/ejection_gate.py $OUT
+  LEGOPHYS_PROFILE=exact $PY scripts/post_accept_gate.py $OUT
+  $PY scripts/spawn_heights.py $OUT | tee $OUT/spawn-heights.json
+  echo "BATCH $LO-$HI complete"
+done
