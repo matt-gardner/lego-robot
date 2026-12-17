@@ -112,9 +112,58 @@ def run_restore(out, tag):
             f.write(json.dumps(r) + "\n"); f.flush(); print(json.dumps(r), flush=True)
 
 
+def prod_cold_world(pile_dir, jitter_seed=None, sigma=1e-6):
+    """Production post_accept_gate.py COLD builder (helper/data/pile-generator-v13-rim e86b845): pile.json plan manifests
+    (sha-checked), final_poses_xyzwxyz, zero velocity, scene.rim boxes via add_static_box. Optional xyz jitter."""
+    import hashlib, legophys
+    from pathlib import Path
+    p = json.load(open(os.path.join(pile_dir, "pile.json")))
+    lst = json.loads(Path(p["pile_eligible_list"]["path"]).read_text())
+    manifest = {i["part_id"]: i["manifest"] for i in lst["parts"]}
+    rng = np.random.default_rng(jitter_seed) if jitter_seed else None
+    texts, w = {}, None
+    for pl, ps in zip(p["plan"], p["final_poses_xyzwxyz"]):
+        pid = pl["part_id"]
+        if pid not in texts:
+            b = Path(manifest[pid]).read_bytes()
+            if hashlib.sha256(b).hexdigest() != pl["manifest_sha256"]:
+                raise RuntimeError(f"manifest hash mismatch for {pid}")
+            texts[pid] = b.decode()
+        xyz, q = [float(v) for v in ps[:3]], [float(v) for v in ps[3:]]
+        if rng is not None:
+            xyz = list(np.asarray(xyz) + rng.normal(0, sigma, 3))
+        if w is None:
+            w = legophys.World.from_catalog_part(texts[pid], xyz=xyz, wxyz=q)
+            for c, h in ((p.get("scene") or {}).get("rim") or {}).get("boxes", []):
+                w.add_static_box([float(v) for v in c], [float(v) for v in h], [1., 0., 0., 0.])
+        else:
+            w.add_catalog_part(texts[pid], xyz, q)
+    return w, [pl["part_id"] for pl in p["plan"]]
+
+
+def run_prod(pile_dir, tag, out_jsonl, seeds):
+    """Cold 30 s on production's builder; seeds: 0 = no jitter, k>0 = 1e-6 m xyz jitter seed k."""
+    import hashlib, legophys
+    nat = hashlib.sha256(open(legophys._native.__file__, "rb").read()).hexdigest()[:8]
+    with open(out_jsonl, "a") as f:
+        for sd in seeds:
+            w, names = prod_cold_world(pile_dir, sd or None)
+            n = len(names); dt = w.dt
+            P = [np.asarray(w.poses())[:n, :7]]
+            for _ in range(int(round(SECONDS / dt)) // EVERY):
+                w.step(EVERY); P.append(np.asarray(w.poses())[:n, :7])
+            r = metrics(np.array(P), EVERY * dt)
+            r.update(pile=pile_dir, engine=tag, native=nat, builder="prod_post_accept_e86b845", jitter_seed=sd, sigma_m=1e-6 if sd else 0)
+            for k in ("net", "path", "rot"):
+                r[f"{k}_name"] = names[r[f"{k}_body"] - 1]
+            f.write(json.dumps(r) + "\n"); f.flush(); print(json.dumps(r), flush=True)
+
+
 if __name__ == "__main__":
     cmd = sys.argv[1]
-    if cmd == "restore":
+    if cmd == "prod":                 # cold30.py prod PILE_DIR TAG OUT_JSONL seed,seed,...
+        run_prod(sys.argv[2], sys.argv[3], sys.argv[4], [int(x) for x in sys.argv[5].split(",")])
+    elif cmd == "restore":
         run_restore(sys.argv[2], sys.argv[3])
     elif cmd == "export":
         import rejudge
