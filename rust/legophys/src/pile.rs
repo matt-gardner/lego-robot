@@ -1778,6 +1778,11 @@ fn proj_slop() -> f64 {
     *S.get_or_init(|| std::env::var("LEGOPHYS_PROJ_SLOP_UM").ok().and_then(|s| s.parse::<f64>().ok()).map_or(0.005, |u| u * 1e-3))
 }
 
+fn proj_touch() -> bool {
+    static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *F.get_or_init(|| std::env::var_os("LEGOPHYS_PROJ_TOUCH").is_some_and(|v| v != "0"))
+}
+
 fn proj_qp() -> bool {
     static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *F.get_or_init(|| std::env::var_os("LEGOPHYS_PROJ_QP").is_some_and(|v| v != "0"))
@@ -2352,6 +2357,10 @@ fn advance_scene(
                         // beta/slop/clamp, so face contacts project as a
                         // translation and only genuine tilts rotate.
                         projections.push((a, b, n * ((-p.dist as f64 - proj_slop()).clamp(0., 0.5) * 0.3), point, false));
+                    } else if speculative && proj_touch() && p.dist <= 0.005 {
+                        // DIAG (LEGOPHYS_PROJ_TOUCH): touching rows join the
+                        // projection as resist-only target-0 inequalities.
+                        projections.push((a, b, n * 1e-12, point, false));
                     }
                     contacts.push(Contact {
                         pair: [a, b],
