@@ -1034,6 +1034,10 @@ impl World {
     fn solver_curves(&self) -> Vec<(u32, f64, [usize; 2])> {
         crate::narrow_profile::take_curves()
     }
+    /// Study (LEGOPHYS_ISLAND_STOP): drain this thread's [solves, sweeps, islands, islands at hard cap, solves with a cap hit].
+    fn island_stats(&self) -> [u64; 5] {
+        crate::island_stats_take()
+    }
     /// Opt-in current-thread inner narrowphase counters; not snapshot/physical state.
     #[pyo3(signature=(reset=false))]
     fn narrow_profile<'py>(&self, py: Python<'py>, reset: bool) -> PyResult<Bound<'py, PyDict>> {

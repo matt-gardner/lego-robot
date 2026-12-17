@@ -293,6 +293,60 @@ fn conv_mode() -> Conv {
         _ => Conv::Pgs,
     })
 }
+fn island_stop() -> Option<f64> {
+    static S: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_ISLAND_STOP").ok().and_then(|s| s.parse().ok()).filter(|&v: &f64| v > 0.))
+}
+fn island_hardcap() -> usize {
+    static S: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_ISLAND_HARDCAP").ok().and_then(|s| s.parse().ok()).filter(|&v| v >= 1).unwrap_or(16))
+}
+thread_local! {
+    /// [solves, sweeps, islands, islands at hard cap, solves with a cap hit] (LEGOPHYS_ISLAND_STOP study).
+    pub(crate) static ISLAND_STATS: std::cell::RefCell<[u64; 5]> = const { std::cell::RefCell::new([0; 5]) };
+}
+/// Read and reset the per-island stopping counters of this thread.
+pub fn island_stats_take() -> [u64; 5] {
+    ISLAND_STATS.with(|s| std::mem::take(&mut *s.borrow_mut()))
+}
+/// Islands of a row set: union-find over non-fixed bodies. Returns (row -> island or MAX for rows between two
+/// fixed bodies, body -> island or MAX, island count).
+fn islands(n: usize, contacts: &[Contact], fixed: &[bool]) -> (Vec<usize>, Vec<usize>, usize) {
+    let mut p: Vec<usize> = (0..n).collect();
+    fn find(p: &mut [usize], mut x: usize) -> usize {
+        while p[x] != x {
+            p[x] = p[p[x]];
+            x = p[x];
+        }
+        x
+    }
+    for c in contacts {
+        let [a, d] = c.pair;
+        if !fixed[a] && !fixed[d] {
+            let (ra, rd) = (find(&mut p, a), find(&mut p, d));
+            if ra != rd {
+                p[ra] = rd;
+            }
+        }
+    }
+    let mut id = vec![usize::MAX; n];
+    let mut body = vec![usize::MAX; n];
+    let mut count = 0;
+    let mut row = Vec::with_capacity(contacts.len());
+    for c in contacts {
+        let [a, d] = c.pair;
+        let x = if !fixed[a] { a } else if !fixed[d] { d } else { row.push(usize::MAX); continue };
+        let r = find(&mut p, x);
+        if id[r] == usize::MAX {
+            id[r] = count;
+            count += 1;
+        }
+        row.push(id[r]);
+        body[a] = if fixed[a] { body[a] } else { id[r] };
+        body[d] = if fixed[d] { body[d] } else { id[r] };
+    }
+    (row, body, count)
+}
 fn sepcap() -> bool {
     crate::env_flag!("LEGOPHYS_CONV_NNCG_SEPCAP")
 }
@@ -408,26 +462,54 @@ fn solve_with(
             narrow_profile::pair_row(c.pair, 0);
         }
     }
+    // Per-island residual stopping (LEGOPHYS_ISLAND_STOP=<v_tol m/s>, study; off = default PGS bitwise unchanged).
+    // Islands = connected components of rows over non-fixed bodies (fixed bodies do not link), so a sweep over one
+    // island's rows never reads or writes another island's bodies: stopping an island early is exactly "that island's
+    // solve converged". A row's velocity residual is |dlambda| * kn (the relative normal-direction speed change its
+    // GS update makes, m/s). Tolerance derivation: an uncorrected relative velocity error dv held for 1 s moves a part
+    // dv * 1 s, so dv < 1e-6 m/s keeps it under 1 um/s (LEGOPHYS_ISLAND_STOP=1e-6). An island freezes once every one
+    // of its rows is below v_tol in one sweep; it unfreezes if extra() (rolling bound) changes any of its bodies. The
+    // sweep cap becomes a safety bound limit * LEGOPHYS_ISLAND_HARDCAP (default 16); islands still active at the cap
+    // are counted (island_stats) and, with LEGOPHYS_ISLAND_LOG=1, logged. Hook for a direct small-island solve: an
+    // island can be marked frozen before the loop once solved by other means.
+    let island_tol = if nncg || contacts.is_empty() { None } else { island_stop() };
+    let (row_island, body_island, n_islands) = match island_tol {
+        Some(_) => islands(b.len(), contacts, &fixed),
+        None => (Vec::new(), Vec::new(), 0),
+    };
+    let mut frozen = vec![false; n_islands];
+    let mut island_res = vec![0f64; n_islands];
+    let limit = if island_tol.is_some() { limit / conv_capx() * island_hardcap() } else { limit };
+    let track = skip_rows || island_tol.is_some();
     for _ in 0..limit {
         sweeps_run += 1;
         #[cfg(all(test, feature="python"))]
         stage::record(stage::Event::SweepBegin,||());
-        if skip_rows {
+        if track {
             before.clear();
             before.extend(b.iter().map(|x| (x.velocity, x.spin)));
         }
         // extra() sees the contacts as they stand at the start of the sweep
         // (the live rolling bound reads its loads here).
         residual = extra(b, contacts);
-        if skip_rows {
+        let extra_res = residual;
+        if track {
             for (i, (x, (v0, s0))) in b.iter().zip(&before).enumerate() {
                 if !bits_eq(&x.velocity, v0) || !bits_eq(&x.spin, s0) {
-                    version[i] = version[i].wrapping_add(1);
+                    if skip_rows {
+                        version[i] = version[i].wrapping_add(1);
+                    }
+                    if island_tol.is_some() && body_island[i] != usize::MAX {
+                        frozen[body_island[i]] = false;
+                    }
                 }
             }
         }
         for (ci, (c, (k, m, t, kn_vec))) in contacts.iter_mut().zip(&factors).enumerate() {
             let [a, d] = c.pair;
+            if island_tol.is_some() && row_island[ci] != usize::MAX && frozen[row_island[ci]] {
+                continue;
+            }
             if skip_rows {
                 let (z, va, vd) = seen[ci];
                 if z && version[a] == va && version[d] == vd {
@@ -499,6 +581,10 @@ fn solve_with(
             }
             c.impulse = next;
             residual = residual.max(gs_sq);
+            if island_tol.is_some() && row_island[ci] != usize::MAX {
+                let r = &mut island_res[row_island[ci]];
+                *r = r.max(gs_sq.sqrt() / m);
+            }
             if skip_rows {
                 // A zero update can still flip a signed zero (-0 + 0 = +0): count
                 // any bit change as a body change so skipping stays bit-exact.
@@ -573,8 +659,38 @@ fn solve_with(
         }
         #[cfg(all(test, feature="python"))]
         stage::record(stage::Event::SweepEnd{max_update_squared:residual},||());
+        if let Some(vt) = island_tol {
+            let mut active = 0usize;
+            for (f, r) in frozen.iter_mut().zip(island_res.iter_mut()) {
+                if !*f && *r < vt {
+                    *f = true;
+                }
+                active += !*f as usize;
+                *r = 0.;
+            }
+            // extra() (arm joints, rolling bound) keeps its own residual stop: an empty or fully frozen row set must
+            // not end the solve while extra() is still moving (arm-only solve_with(&mut []) would get one sweep).
+            if active == 0 && extra_res <= tolerance * tolerance {
+                break;
+            }
+            continue;
+        }
         if residual <= tolerance * tolerance {
             break;
+        }
+    }
+    if island_tol.is_some() {
+        let hit = frozen.iter().filter(|f| !**f).count();
+        ISLAND_STATS.with(|s| {
+            let mut s = s.borrow_mut();
+            s[0] += 1;
+            s[1] += sweeps_run as u64;
+            s[2] += n_islands as u64;
+            s[3] += hit as u64;
+            s[4] += (hit > 0) as u64;
+        });
+        if hit > 0 && crate::env_flag!("LEGOPHYS_ISLAND_LOG") {
+            eprintln!("ISLAND_CAP hit: {hit}/{n_islands} islands active after {sweeps_run} sweeps ({} rows)", contacts.len());
         }
     }
     let returned_update_norm=residual.sqrt();
