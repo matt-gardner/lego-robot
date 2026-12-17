@@ -1756,13 +1756,24 @@ pub(crate) fn cc1_missed_bodies(
                 (0..aabbs.len()).any(|j| {
                     j != i && {
                         let (p, q) = if j == 0 { (0., 0.) } else { (pre[j], pre[j].max(post[j])) };
-                        a1.intersects(&loose(j, q)) && !a0.intersects(&loose(j, p))
-                            && exact(i, j, pre[i].max(0.02) + p.max(0.02), post[i] + q)
+                        // LEGOPHYS_CC1_KNOWN_PAIRS: an existing neighbour is
+                        // also a miss when the body's post-solve band exceeds
+                        // the band its rows were built with by more than the
+                        // slop (in-tick rotation drives another part of a
+                        // known pair deep: thin_plate_drop_corner t92).
+                        (cc1_known_pairs() && post[i] > pre[i].max(0.) + 0.005 && a1.intersects(&loose(j, q)))
+                            || (a1.intersects(&loose(j, q)) && !a0.intersects(&loose(j, p))
+                                && exact(i, j, pre[i].max(0.02) + p.max(0.02), post[i] + q))
                     }
                 })
             }
         })
         .collect()
+}
+
+fn cc1_known_pairs() -> bool {
+    static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *F.get_or_init(|| std::env::var_os("LEGOPHYS_CC1_KNOWN_PAIRS").is_some_and(|v| v != "0"))
 }
 
 fn body_reach(geometry: &Geometry, pose: &Isometry3<f64>, i: usize) -> f64 {
