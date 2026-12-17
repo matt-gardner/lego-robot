@@ -259,6 +259,11 @@ thread_local! { pub(crate) static POLY: std::cell::RefCell<Option<(Vec<Point3<f3
 #[cfg(test)]
 thread_local! { pub(crate) static SAMPLED_SEED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 fn set_prod(s: &'static str) { PRODUCER.with(|p| p.set(s)); }
+// Tests force the parked annulus patches on per thread (env vars are process-wide).
+thread_local! { static FORCE_ANNULUS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+fn annulus_on(var: &str) -> bool {
+    FORCE_ANNULUS.with(|f| f.get()) || std::env::var_os(var).is_some_and(|v| v != "0")
+}
 
 fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[crate::collision::ClipPlane],
     other_clips:&[crate::collision::ClipPlane],pose:&Isometry3<f32>,margin:f32)->Vec<Contact> {
@@ -350,14 +355,15 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
     // point plus spread, flat_patch) instead of ring_hull's 8 azimuth samples or
     // tilted_line's single witness (completeness survey seed 1433: 87079p0o end
     // on a 3245cp02 hull, ring_hull 0 / 1 rows for a multi-lobe contact).
-    // Off: LEGOPHYS_NO_ANNULUS_PATCH.
+    // PARKED, default OFF (opt in: LEGOPHYS_ANNULUS_PATCH for box/hull,
+    // LEGOPHYS_ANNULUS_CAP_PATCH for stud caps): --slow regressions, see
+    // outputs/physics-a-wheels/annulus-cb7020e/README.md.
     // Shallow contacts only (the same -0.5 mm as the tilted/ring_edge extras: a
     // deep crossing is a resolve, not a resting face).
-    let cyl = other.as_cylinder().filter(|_| !crate::env_flag!("LEGOPHYS_NO_ANNULUS_CAP_PATCH"));
+    let cyl = other.as_cylinder().filter(|_| annulus_on("LEGOPHYS_ANNULUS_CAP_PATCH"));
     if other_tube.is_none() && !contacts.is_empty() && contacts[0].normal1.y.abs() >= END_ON && contacts[0].dist > -0.5
-        && (cyl.is_some() || other.as_cuboid().is_some() || other.as_convex_polyhedron().is_some())
-        && PRODUCER.with(|p| p.get()) != "ring_edge"
-        && !crate::env_flag!("LEGOPHYS_NO_ANNULUS_PATCH") {
+        && (cyl.is_some() || ((other.as_cuboid().is_some() || other.as_convex_polyhedron().is_some()) && annulus_on("LEGOPHYS_ANNULUS_PATCH")))
+        && PRODUCER.with(|p| p.get()) != "ring_edge" {
         let s = contacts[0].normal1.y.signum();
         let (p, exact, name) = match cyl {
             // (b) stud cap on the end. Off: LEGOPHYS_NO_ANNULUS_CAP_PATCH.
@@ -2493,6 +2499,7 @@ fn ridge_across_tube_end_touches_annulus_on_both_sides() {
 
 #[test]
 fn annulus_patch_is_continuous_in_pose() {
+    FORCE_ANNULUS.with(|f| f.set(true));
     // A deterministic exact patch must not jump between tied points when the
     // pose moves a little (the sampled flat-end extras flickered: s14_b20).
     use rapier3d::parry::shape::Cuboid;
@@ -2540,6 +2547,7 @@ fn hausdorff(a: &[Contact], b: &[Contact]) -> f32 {
 
 #[test]
 fn annulus_patch_ring_switch_sweep() {
+    FORCE_ANNULUS.with(|f| f.set(true));
     // depth fuzz r4/1976's thin box: move the tube along its axis from a
     // resting end-face contact into pass-through, where the patch hands over
     // to the ring's deeper slab exit. Report the jump per 1e-5 mm nudge.
@@ -2578,6 +2586,7 @@ fn annulus_patch_ring_switch_sweep() {
 
 #[test]
 fn annulus_cap_patch_is_exact_and_continuous() {
+    FORCE_ANNULUS.with(|f| f.set(true));
     // A flat tube end (ro 3.2, bore 2.4) on a stud cap (r 2.4) offset across
     // the annulus, tilted up to 2.5 deg. Rows must reach the brute-force
     // deepest point of annulus ∩ cap and not jump under a small nudge.
@@ -2627,6 +2636,7 @@ fn annulus_cap_patch_is_exact_and_continuous() {
 
 #[test]
 fn annulus_patch_lobe_split_sweep() {
+    FORCE_ANNULUS.with(|f| f.set(true));
     // A 2 mm bar's edges sweep across the bore of a flat tube end: the
     // annulus ∩ bar region goes one lobe -> two lobes (bar over the bore) ->
     // one lobe. Report the support-point jump per 1e-5 mm nudge.
