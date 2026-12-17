@@ -231,7 +231,7 @@ pub(crate) fn rows(contacts: &[Contact], mu: impl Fn(usize, usize) -> f64) -> Ve
     let mut row_of: Vec<u32> = Vec::with_capacity(contacts.len());
     for (i, c) in contacts.iter().enumerate() {
         let load = c.normal.dot(&c.impulse).max(0.);
-        let m = mu(c.pair[0], c.pair[1]);
+        let m = if crate::env_flag!("LEGOPHYS_DIAG_NO_ROLLING") { 0. } else { mu(c.pair[0], c.pair[1]) };
         let patch = patch_of(i);
         let k = *index.entry((c.pair, patch)).or_insert_with(|| {
             rows.push(Row {

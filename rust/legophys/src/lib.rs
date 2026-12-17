@@ -315,7 +315,7 @@ fn solve_with(
     let mut factors = Vec::with_capacity(contacts.len());
     let ke_body = crate::env_flag_usize("LEGOPHYS_DIAG_KE_BODY").filter(|&db| db < b.len() && contacts.iter().any(|c| c.pair.contains(&db)));
     let ke_entry = ke_body.map(|db| (db, b[db].velocity, b[db].spin, contacts.iter().map(|c| c.impulse).collect::<Vec<V>>()));
-    for c in contacts.iter() {
+    for c in contacts.iter_mut() {
         let [a, d] = c.pair;
         let [r, s] = c.arms;
         let k = b[a].response(r) + b[d].response(s);
@@ -347,7 +347,9 @@ fn solve_with(
         let inv = [k11, 0., k22];
         let _ = (k12, det);
         factors.push((k, 1. / kn, (t1, t2, inv), k * n));
-        if warm_start {
+        if warm_start && crate::env_flag!("LEGOPHYS_DIAG_NO_WARM") {
+            c.impulse = V::zeros();
+        } else if warm_start {
             c.apply(b, c.impulse);
         }
     }
