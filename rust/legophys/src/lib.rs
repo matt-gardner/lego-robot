@@ -295,6 +295,10 @@ fn solve_with(
     let mut ke_diag = ke_entry.map(|(db, v0, w0, warm)| (db, v0, w0, b[db].velocity, b[db].spin, warm));
     let mut residual = f64::INFINITY;
     let mut sweeps_run = 0usize;
+    // DIAG LEGOPHYS_DIAG_ROW_TAIL: per-row impulse updates of the last 4 sweeps
+    // (ring); printed for capped solves. Read-only, no effect on the solve.
+    let row_tail = env_flag!("LEGOPHYS_DIAG_ROW_TAIL");
+    let mut tail: Vec<[V; 4]> = if row_tail { vec![[V::zeros(); 4]; contacts.len()] } else { Vec::new() };
     let prof = narrow_profile::enabled();
     let mut worst = (-1f64, [0usize, 0usize]);
     // Exact skip of no-op rows: a row whose last update was exactly zero and
@@ -340,6 +344,9 @@ fn solve_with(
             if skip_rows {
                 let (z, va, vd) = seen[ci];
                 if z && version[a] == va && version[d] == vd {
+                    if row_tail {
+                        tail[ci][(sweeps_run - 1) % 4] = V::zeros();
+                    }
                     if prof {
                         narrow_profile::zero_delta(true);
                     }
@@ -387,6 +394,9 @@ fn solve_with(
                     tangent
                 };
             let delta = next - c.impulse;
+            if row_tail {
+                tail[ci][(sweeps_run - 1) % 4] = delta;
+            }
             let zero = skip_rows && delta == V::zeros() && bits_eq(&next, &c.impulse);
             let pre = if zero { Some([b[a].velocity, b[a].spin, b[d].velocity, b[d].spin]) } else { None };
             // A ±0 update leaves every nonzero velocity/spin component unchanged
@@ -439,6 +449,24 @@ fn solve_with(
         }
     }
     let returned_update_norm=residual.sqrt();
+    if row_tail && residual > tolerance * tolerance && sweeps_run >= 4 {
+        // Last sweep slot = (sweeps_run-1)%4; order oldest..newest.
+        let order: Vec<usize> = (0..4).map(|j| (sweeps_run + j) % 4).collect();
+        let mut idx: Vec<usize> = (0..contacts.len()).collect();
+        let last = order[3];
+        idx.sort_by(|&x, &y| tail[y][last].norm().total_cmp(&tail[x][last].norm()));
+        eprintln!("ROWTAIL solve sweeps {} residual {:.3e} rows {}", sweeps_run, returned_update_norm, contacts.len());
+        for &i in idx.iter().take(20) {
+            let c = &contacts[i];
+            let d: Vec<V> = order.iter().map(|&k| tail[i][k]).collect();
+            let nrm: Vec<f64> = d.iter().map(|x| x.norm()).collect();
+            let cos: Vec<f64> = (1..4).map(|k| d[k].dot(&d[k - 1]) / (nrm[k] * nrm[k - 1]).max(1e-300)).collect();
+            let dn: Vec<f64> = d.iter().map(|x| x.dot(&c.normal)).collect();
+            eprintln!("ROWTAIL row {i} pair {:?} n {:.3?} bias {:.3e} jn {:.4e} jt {:.4e} mu {:.2} |d| {:.3e} {:.3e} {:.3e} {:.3e} dn {:.2e} {:.2e} {:.2e} {:.2e} cos {:.3} {:.3} {:.3}",
+                c.pair, c.normal.as_slice(), c.bias, c.normal.dot(&c.impulse), (c.impulse - c.normal * c.normal.dot(&c.impulse)).norm(), c.friction,
+                nrm[0], nrm[1], nrm[2], nrm[3], dn[0], dn[1], dn[2], dn[3], cos[0], cos[1], cos[2]);
+        }
+    }
     if let Some((db, v0, w0, v1, w1, warm)) = ke_diag.take() {
         let ke = |v: V, w: V| 0.5 * v.norm_squared() / b[db].inverse_mass.max(1e-300) + 0.5 * w.norm_squared() * 0.; // linear KE only
         eprintln!("KEDIAG body {db} entry v {:.4?} |v| {:.4} w {:.3} | after_warm v {:.4?} |v| {:.4} w {:.3} | end v {:.4?} |v| {:.4} w {:.3} | KE entry {:.4e} warm {:.4e} end {:.4e}",
