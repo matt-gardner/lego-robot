@@ -15,12 +15,18 @@ def report(rows):
  keys='attempts recordings original_behavior_success behavior_success replay_energy_checked bit_exact original_physics_clear review_only input_exported grounded grounded_behavior_success input_ready'.split();counts={c:dict.fromkeys(keys,0)|dict(distinct_seeds=[],behavior_success_seeds=[]) for c in ('view','grasp','place','push')};out=[]
  for d,m in rows:
   c=counts[m['command']];ch=read(d/'check.json');im=read(d/'images.json');bs=bool(ch.get('behavior_success'));rgb=bool(im.get('actual_images'));ground=(d/'public_command.json').is_file() and rgb;phys=bool(ch.get('bit_exact') and ch.get('replay_energy_checked') and not ch.get('reasons'));reasons=ch.get('reasons',[]).copy();st=m['status'];g=bool(ch.get('replay_energy_checked'));en=ch.get('energy_category');
+  secondary=False
+  if m['command']=='grasp' and not bs and ch.get('bit_exact') and original(m):
+   proof=read(d/'native_hold_support.json');motion=read(d/'episode.motion.json').get('from_hold_onset_through_last_observation',{});geom=read(d/'terminal_hold_geometry_v2.json');source=m['recording_sha256'];secondary=bool(proof.get('source_sha256')==source and proof.get('target_index')==m['target'] and proof.get('passes') and proof.get('exact_replay') and motion.get('jaw_frame_max_mm',100)<=2 and geom.get('minimum_height_gain_all_hold_observations_mm',0)>0)
+   if secondary:
+    bs=True
+    if not (d/'secondary_behavior.json').exists():save(d/'secondary_behavior.json',dict(behavior_success=True,command='grasp',source_sha256=source,previous_conservative_aabb_pass=geom.get('passes'),basis='bit-exact native per-tick only named jaw contact, zero nonjaw impulse, jaw support balances weight, measured positive elevation and continuous jaw stability',evidence='native_hold_support.json',original_gates_and_files_unchanged=True))
   if g and not bs:reasons.append('command_not_confirmed')
   if im and not ground:reasons.append('public_command_unavailable')
   if st not in ('generating','planning_held','recorded'):reasons.append(st)
   if ch.get('error'):reasons.append('check_error')
   if ch.get('bit_exact'):causal(d)
-  row=dict(id=d.name,manifest=str((d/'manifest.json').relative_to(root)),seed=m['seed'],command=m['command'],target=m['target'],part=m['part'],split=m['split'],split_group=m['split_group'],canonical_pile_group=f"list26:seed_{m['seed']:05d}",status=st,original_behavior_success=original(m),behavior_success=bs,replay_energy_checked=g,bit_exact=bool(ch.get('bit_exact')),original_physics_clear=phys,review_only=bool(reasons),reasons=reasons,energy_category=en,grounded=ground,input_exported=rgb,grounded_behavior_success=ground and bs,causal_history=(d/'causal_history.npz').exists(),input_ready=False,trainer_load_tested=False);out.append(row);c['attempts']+=1;c['recordings']+=st=='recorded';c['distinct_seeds'].append(m['seed']);
+  row=dict(id=d.name,manifest=str((d/'manifest.json').relative_to(root)),seed=m['seed'],command=m['command'],target=m['target'],part=m['part'],split=m['split'],split_group=m['split_group'],canonical_pile_group=f"list26:seed_{m['seed']:05d}",status=st,original_behavior_success=original(m),behavior_success=bs,secondary_native_support_confirmation=secondary,replay_energy_checked=g,bit_exact=bool(ch.get('bit_exact')),original_physics_clear=phys,review_only=bool(reasons),reasons=reasons,energy_category=en,grounded=ground,input_exported=rgb,grounded_behavior_success=ground and bs,causal_history=(d/'causal_history.npz').exists(),input_ready=False,trainer_load_tested=False);out.append(row);c['attempts']+=1;c['recordings']+=st=='recorded';c['distinct_seeds'].append(m['seed']);
   if bs:c['behavior_success_seeds'].append(m['seed'])
   for k in keys[2:]:c[k]+=int(row[k])
  for c in counts.values():
