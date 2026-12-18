@@ -8,6 +8,11 @@ from push_try import load
 
 from pathlib import Path
 _od=Path(sys.argv[1]).parent
+if _od.parent.name=='F':
+    import datetime,time
+    _deadline=datetime.datetime(2026,12,18,15,tzinfo=datetime.timezone.utc).timestamp()
+    if time.time()>=_deadline:
+        print(json.dumps(dict(status='deadline_before_world_construction',physics_ticks=0)),flush=True);sys.exit(0)
 if _od.parent.name=='F' and (_od.parent/'rotation.request').exists():
     # Explicit safe scheduling boundary. The prior row has returned and been committed by the owner.
     # Do NOT start a planner or apply controls. The coordinator can now stop just this bounded lane.
@@ -81,4 +86,6 @@ if env['CMD']=='push':
 elif env['CMD']=='view':
     env['GOAL'] = '0,0'
 # For a grasp or place dense_run declares a clear reachable goal before executing.
+if _od.parent.name=='F' and time.time()>=_deadline:
+    print(json.dumps(dict(status='deadline_after_planning_before_dynamics',physics_ticks=0)),flush=True);sys.exit(0)
 os.execve(sys.executable, [sys.executable,'-u',str(p.HERE/'dense_run.py'),sys.argv[1]],env)

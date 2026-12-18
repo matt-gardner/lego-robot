@@ -31,6 +31,8 @@ save(row/'held_landing_plan.json',dict(secure_grasp=row0.name,secure_before_suff
 if selected is None:m.update(status='generation_failed',plan_rc=0,failure_reason='held_grasp_no_clear_reachable_landing');save(row/'manifest.json',m);sys.exit(0)
 qpan,path,goal,info=selected;goalstr=','.join(repr(float(x)) for x in goal);env['GOAL']=goalstr;os.environ['GOAL']=goalstr;m.update(goal_xy=goalstr,env=env,rigid_transform=m0['rigid_transform']);save(row/'manifest.json',m);save(row/'frozen_command_source.json',dict(command='place',target_index=T,target_part=m0['target_part'],goal_xy=goalstr,source_tick=0,chosen_from_prior_successful_grasp=row0.name,bound_before_original_reset_actions=True,requested_resting_face='same face up as immediately before the grasp',pre_pick_signed_body_up_axis=(lambda a:(int(np.argmax(abs(a)))+1)*int(np.sign(a[np.argmax(abs(a))])))(p.quat_rot(P[int(np.searchsorted(times,.5-1e-8)),T,3:])[2]),rigid_transform=m0['rigid_transform']));print('FROZEN',m['id'],info,flush=True)
 # Independent cold-start playback: prove original prefix and actual held transform before issuing any new suffix control.
+if time.time()>=cutoff:
+ m.update(status='generation_failed',physics_ticks=0,preflight_refusal='deadline_after_planning_before_dynamics',plan_rc=0);save(row/'manifest.json',m);sys.exit(0)
 j=0
 for k in range(n+1):
  if j<len(tk) and tk[j]==k:
