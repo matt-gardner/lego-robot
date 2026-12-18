@@ -49,11 +49,24 @@ ap.add_argument("--energy-blocks", default="energy_transport_place",
 ap.add_argument("--replay-eps", type=float, default=0.0)
 ap.add_argument("--allow-ejection", action="store_true", help="do NOT reject ejection_flag (default: reject)")
 ap.add_argument("--env", action="append", default=[], help="extra harness env K=V (recorded)")
+ap.add_argument("--commands", default="place",
+                help="comma list of place,grasp,push,view. place = sequential clearing (dense_seq); grasp/push/view are "
+                     "single-command trajectories from the pile's initial state (grasp: GRASP_ONLY=1 on the first plan-feasible "
+                     "target; view: CMD=view on the first plan-feasible target; push: push_try.py scan -> run, up to --push-tries)")
+ap.add_argument("--push-tries", type=int, default=3)
+ap.add_argument("--view-tries", type=int, default=2)
+ap.add_argument("--grasp-tries", type=int, default=2)
+ap.add_argument("--cmd-timeout-s", type=float, default=3600)
 a = ap.parse_args()
+CMDS = [c for c in a.commands.split(",") if c]
+for c in CMDS:
+    if c not in ("place", "grasp", "push", "view"):
+        sys.exit(f"unknown command {c}")
 
 SI, SN = (int(x) for x in a.shard.split("/"))
 HP = a.harness / "rust/legophys/grasp/pile_pick"
-for f in ("dense_seq.py", "dense_verify.py", "dense_fixed.py", "dense_run.py", "pp_record.py"):
+for f in ("dense_seq.py", "dense_verify.py", "dense_fixed.py", "dense_run.py", "pp_record.py") + \
+        (("cmd_record.py",) if {"push", "view"} & set(CMDS) else ()) + (("push_try.py",) if "push" in CMDS else ()):
     if not (HP / f).exists():
         sys.exit(f"harness file missing: {HP / f}")
 if str(a.out.resolve()).startswith(str(a.pool.resolve()) + "/"):
@@ -75,6 +88,13 @@ if a.placement == "sparse":
 RELEASE_OK = {"clear", "cleared_after_away"}
 for kv in a.env:
     k, v = kv.split("=", 1); ENV[k] = v
+# push: placement chosen by push_try (pile yawed so the target faces the robot); the draft cmd_record push stops a
+# full standoff short, PUSH_OVER_MM=16 validated on ec70a6fd (impacts helper, push-cmd bc1e420)
+PUSH_ENV = dict(PUSH_OVER_MM="16")
+# per-command energy gate blocks (coordinator): place = transport/place window (--energy-blocks); grasp/view = whole run;
+# push = push window (energy_transport_place includes the push phase) AND whole run. Each block: system_excess <= +1 uJ.
+ENERGY_BLOCKS = dict(place=a.energy_blocks.split(","), grasp=["energy_whole"], view=["energy_whole"],
+                     push=["energy_transport_place", "energy_whole"])
 probe = subprocess.run([a.python, "-c", "import legophys,legophys._native as n,hashlib,json;"
                         "print(json.dumps([legophys.__version__,getattr(legophys,'CONFIG',None),"
                         "hashlib.sha256(open(n.__file__,'rb').read()).hexdigest()]))"],
@@ -88,6 +108,9 @@ run = dict(pool=str(a.pool.resolve()), harness=str(a.harness.resolve()), harness
            robot_file=a.robot, robot_sha256=robot_sha, env=ENV, max_picks=a.max_picks, max_fails=a.max_fails,
            verify=dict(energy_blocks=a.energy_blocks.split(","), excess_max_uJ=1.0, replay_eps_mm=a.replay_eps,
                        reject_ejection=not a.allow_ejection, release_ok=sorted(RELEASE_OK)), placement=a.placement)
+if CMDS != ["place"]:   # older RUN.json files (place only) stay resume-compatible
+    run.update(commands=CMDS, push_env=PUSH_ENV, push_tries=a.push_tries, view_tries=a.view_tries, grasp_tries=a.grasp_tries,
+               energy_gate_blocks={c: ENERGY_BLOCKS[c] for c in CMDS})
 a.out.mkdir(parents=True, exist_ok=True)
 rf = a.out / "RUN.json"
 if rf.exists():
@@ -116,7 +139,7 @@ def log(*x):
     print(s, flush=True); LOG.write(s + "\n"); LOG.flush()
 
 
-def verify(npz: Path, vout: Path):
+def verify(npz: Path, vout: Path, blocks=None):
     """Run dense_verify in a fresh process (it sets its env from the recording, LEGOPHYS_* before import)."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("LEGOPHYS_")}
     try:
@@ -130,7 +153,7 @@ def verify(npz: Path, vout: Path):
     if p.returncode != 0 or not vout.exists():
         return None, "verify_crash", (p.stderr or p.stdout)[-300:]
     v = json.loads(vout.read_text())
-    for blk in a.energy_blocks.split(","):
+    for blk in (blocks or ENERGY_BLOCKS["place"]):
         if not v[blk]["excess_le_1uJ"]:
             return v, "verify_energy", f"{blk} excess {v[blk]['system_excess_uJ']:.3f} uJ"
     if v["replay_max_dev_mm"] > a.replay_eps or v["replay_frames_compared"] == 0:
@@ -138,6 +161,158 @@ def verify(npz: Path, vout: Path):
     if not a.allow_ejection and v["ejection_flag"]:
         return v, "verify_ejection", f"{v['max_speed_part']} {v['max_other_part_speed_m_s']:.3f} m/s"
     return v, None, None
+
+
+class _SkipPlace(Exception):
+    pass
+
+
+def _mode_check(cmd, r):
+    """Per-command success criterion (replaces placed/release for the single-command modes): (ok, failure, detail, outcome)."""
+    if cmd == "grasp":
+        g = r.get("grasp_hold") or {}
+        out = dict(picked=r.get("picked"), lift_mm=r.get("lift_mm"), grasp_pass=r.get("grasp_pass"), **g)
+        if r.get("grasp_pass"):
+            return True, None, None, out
+        if not r.get("picked"):
+            return False, "mode_fail_grasp_not_lifted", f"lift {r.get('lift_mm')}", out
+        if g.get("drift_mm") is not None and g["drift_mm"] > 2:
+            return False, "mode_fail_grasp_dropped", f"in-jaw drift {g['drift_mm']:.2f} mm", out
+        return False, "mode_fail_grasp_clearance", f"clear {g.get('clear_above_pile_mm')} mm", out
+    if cmd == "view":
+        v = r.get("view") or {}
+        out = dict(max_center_offset_frac=v.get("max_center_offset_frac"), hold_ticks=v.get("hold_ticks"),
+                   dist_mm_min_max=v.get("dist_mm_min_max"), arm_part_contact_ticks=r.get("arm_part_contact_ticks"))
+        if r.get("pass"):
+            return True, None, None, out
+        if v.get("max_center_offset_frac") is None or v["max_center_offset_frac"] > 0.15:
+            return False, "mode_fail_view_out_of_frame", f"offset {v.get('max_center_offset_frac')}", out
+        return False, "mode_fail_view_contact", f"{r.get('arm_part_contact_ticks')} contact ticks", out
+    out = dict(final_xy_error_mm=r.get("final_xy_error_mm"), up_face_change_deg=r.get("up_face_change_deg"),
+               target_disp_mm=r.get("target_disp_mm"), push_len_mm=r.get("push_len_mm"), push_plan=r.get("push_plan"),
+               neighbours_max_mm=(r.get("neighbours") or {}).get("final_disp_mm_max"))
+    if r.get("pass"):
+        return True, None, None, out
+    if (r.get("final_xy_error_mm") or 1e9) > 8:
+        return False, "mode_fail_push_xy", f"xy {r.get('final_xy_error_mm')}", out
+    if (r.get("up_face_change_deg") or 0) > 5:
+        return False, "mode_fail_push_tilt", f"face change {r.get('up_face_change_deg')}", out
+    return False, "mode_fail_push_grasp", "jaws not closed at end", out
+
+
+def _targets(cmd, pile, cd, env):
+    """Candidate (target, part, env-overrides) list for one command on the pile's INITIAL state (fresh world)."""
+    if cmd in ("push", "view"):
+        n = a.push_tries if cmd == "push" else a.view_tries
+        p = subprocess.run([a.python, str(HP / "push_try.py"), "scan", str(pile), str(max(n, 3))], env=env,
+                           capture_output=True, text=True, timeout=600)
+        (cd / "scan.log").write_text(p.stdout + p.stderr)
+        rows = [json.loads(l) for l in p.stdout.splitlines() if l.startswith("{")]
+        if cmd == "push":
+            return [(r["target"], r["part"], {}) for r in rows[:n]]
+        # view: top parts from the same scan; placement = push_try's (pile yawed so the target is on the near edge
+        # facing the robot, at R_TARGET 0.20 m), computed with the harness's own placement code
+        out = []
+        for r in rows[:n]:
+            code = ("import sys,json,math,numpy as np;sys.path.insert(0,%r);import push_try as P,dense_tilt;"
+                    "pj,PP,tx=P.load(%r);sh=[P.shape_points(t) for t in tx];wp=P.world_points(PP,sh);T=%d;"
+                    "cen=np.vstack(wp)[:,:2].mean(0);p=wp[T][:,:2].mean(0);dv=p-cen;yaw=math.pi-math.atan2(dv[1],dv[0]);"
+                    "Pr=dense_tilt._place_P(PP,yaw,np.zeros(2));wr=P.world_points(Pr,sh);cen=np.vstack(wr)[:,:2].mean(0);"
+                    "p=wr[T][:,:2].mean(0);u=(p-cen)/max(np.linalg.norm(p-cen),1e-9);off=-0.20*u-p;"
+                    "print(json.dumps([repr(math.degrees(yaw)),'%%.5f'%%off[0],'%%.5f'%%off[1]]))") % (str(HP), str(pile), r["target"])
+            q = subprocess.run([a.python, "-c", code], env=env, capture_output=True, text=True, timeout=600)
+            try:
+                y, ox, oy = json.loads(q.stdout.strip().splitlines()[-1])
+            except Exception:
+                continue
+            out.append((r["target"], r["part"], dict(PILE_YAW_DEG=y, OFFX=ox, OFFY=oy)))
+        return out
+    plan_f = cd / "plan.jsonl"
+    p = subprocess.run([a.python, str(HP / "dense_fixed.py"), str(plan_f)], env=env, capture_output=True, text=True, timeout=1800)
+    (cd / "plan.log").write_text(p.stdout + p.stderr)
+    if not plan_f.exists():
+        return []
+    plan = json.loads(plan_f.read_text().splitlines()[-1])
+    out = []
+    for c in plan["ok"][: a.grasp_tries if cmd == "grasp" else a.view_tries]:
+        o = dict(OFFX=repr(plan["OFFX"]), OFFY=repr(plan["OFFY"]), PILE_YAW_DEG=repr(plan["PILE_YAW_DEG"]))
+        if cmd == "grasp":
+            o.update(TILT_JSON=c["tilt_json"]) if c.get("tilt_json") else o.update(HEADING_IDX=str(c["heading_idx"]))
+        out.append((c["target"], c["part"], o))
+    return out
+
+
+def run_single(cmd, pile, pd, batch, seed):
+    """grasp / push / view on the pile's initial state: try candidates in order until one passes mode + verify gate.
+    Every attempt gets a manifest line (command=cmd); failures are categorised (no_target, no_npz, mode_fail_*,
+    verify_*). Recordings: pd/<cmd>/<cmd><k>_t<T>.npz (+ .log), verify_<k>_t<T>.json."""
+    import numpy as np
+    cd = pd / cmd; cd.mkdir(exist_ok=True)
+    env = {k: v for k, v in os.environ.items()}
+    env.update(ENV, PILE=str(pile))
+    for k in ("START_POSES", "TARGET", "GOAL", "TILT_JSON", "HEADING_IDX", "CMD", "GRASP_ONLY", "EXCLUDE"):
+        env.pop(k, None)
+    if cmd in ("push", "view"):   # push_try / the view candidates choose the placement (target facing the robot)
+        for k in ("PILE_YAW_DEG", "OFFX", "OFFY", "FIXED_OFFX", "FIXED_OFFY"):
+            env.pop(k, None)
+    if cmd == "push":
+        env.update(PUSH_ENV)
+    t0 = time.time()
+    try:
+        cands = _targets(cmd, pile, cd, env)
+    except subprocess.TimeoutExpired:
+        cands = []
+    base = dict(command=cmd, pool=run["pool"], batch=batch, seed=seed, pile=str(pile), harness_commit=harness_commit,
+                wheel=a.wheel, native_sha256=native, robot_sha256=robot_sha)
+    if not cands:
+        log(cmd, batch, seed, "no target")
+        return [dict(base, step=0, target=None, part=None, npz=None, verified=False, failure="no_target",
+                     detail=f"{cmd}: no candidate", outcome={}, wall_s=round(time.time() - t0, 1))]
+    res = []
+    for k, (T, part, over) in enumerate(cands):
+        npz = cd / f"{cmd}{k}_t{T}.npz"; e = dict(env, TARGET=str(T), **over)
+        if cmd == "grasp":
+            e["GRASP_ONLY"] = "1"; argv = [str(HP / "dense_run.py"), str(npz)]
+        elif cmd == "view":
+            e["CMD"] = "view"; argv = [str(HP / "dense_run.py"), str(npz)]
+        else:
+            argv = [str(HP / "push_try.py"), "run", str(pile), str(T), str(npz)]
+        ta = time.time()
+        try:
+            with open(cd / f"{cmd}{k}_t{T}.log", "w") as fh:
+                subprocess.run([a.python, "-u"] + argv, env=e, stdout=fh, stderr=subprocess.STDOUT, timeout=a.cmd_timeout_s)
+        except subprocess.TimeoutExpired:
+            pass
+        m = dict(base, step=k, target=T, part=part, npz=str(npz) if npz.exists() else None, record_wall_s=round(time.time() - ta, 1))
+        if not npz.exists():
+            tail = (cd / f"{cmd}{k}_t{T}.log").read_text()[-400:]
+            m.update(verified=False, failure="no_npz", detail=tail, outcome={}); res.append(m); continue
+        r = json.loads(str(np.load(npz, allow_pickle=True)["result"]))
+        re_ = r.get("env") or {}
+        m.update(legophys_config=r.get("legophys_config"), env=re_, robot_sha256_recorded=r.get("robot_sha256"), sim_s=r.get("sim_s"),
+                 placement=dict(OFFX=re_.get("OFFX"), OFFY=re_.get("OFFY"), PILE_YAW_DEG=re_.get("PILE_YAW_DEG"), GOAL=re_.get("GOAL"),
+                                TILT_JSON=re_.get("TILT_JSON"), HEADING_IDX=re_.get("HEADING_IDX"), START_POSES=None,
+                                goal_pose=np.asarray(np.load(npz, allow_pickle=True)["goal"]).tolist()))
+        ok, fail, detail, outc = _mode_check(cmd, r)
+        m["outcome"] = outc
+        if r.get("legophys_config") != config:
+            m.update(verified=False, failure="verify_config_mismatch", detail="recording CONFIG != RUN CONFIG"); res.append(m); continue
+        if not ok:
+            m.update(verified=False, failure=fail, detail=detail); res.append(m); continue
+        tv = time.time()
+        v, fail, detail = verify(npz, cd / f"verify_{k}_t{T}.json", ENERGY_BLOCKS[cmd])
+        m["energy_gate_blocks"] = ENERGY_BLOCKS[cmd]
+        m.update(verify_wall_s=round(time.time() - tv, 1), verified=fail is None, failure=fail, detail=detail)
+        if v:
+            m["verify"] = {blk: {kk: v[blk].get(kk) for kk in ("dE_uJ", "W_arm_uJ", "system_excess_uJ", "excess_le_1uJ")}
+                           for blk in ("energy_whole", "energy_transport_place")}
+            m["verify"].update(replay_max_dev_mm=v["replay_max_dev_mm"], replay_frames=v["replay_frames_compared"],
+                               ejection_flag=v["ejection_flag"], max_other_part_speed_m_s=v["max_other_part_speed_m_s"])
+        res.append(m)
+        log(cmd, batch, seed, "t", T, part, "verified" if m["verified"] else m["failure"])
+        if m["verified"]:
+            break
+    return res
 
 
 done_n = 0
@@ -158,11 +333,15 @@ for pile in piles:
     t0 = time.time(); stop = None
     log("pile", batch, seed, "parts", n_parts)
     try:
+        if "place" not in CMDS:
+            raise _SkipPlace
         with open(pd / "seq.log", "w") as fh:
             p = subprocess.run([a.python, "-u", str(HP / "dense_seq.py"), str(pd)], env=env, stdout=fh,
                                stderr=subprocess.STDOUT, timeout=a.pile_timeout_s)
         if p.returncode != 0:
             stop = "seq_crash"
+    except _SkipPlace:
+        stop = "place_not_requested"
     except subprocess.TimeoutExpired:
         stop = "seq_timeout"
     seq_wall = time.time() - t0
@@ -198,7 +377,8 @@ for pile in piles:
         if s.get("release") not in RELEASE_OK:
             m.update(verified=False, failure="release_not_clear", detail=s.get("release")); trajs.append(m); continue
         tv = time.time()
-        v, fail, detail = verify(npz, pd / f"verify_{k}_t{T}.json")
+        v, fail, detail = verify(npz, pd / f"verify_{k}_t{T}.json", ENERGY_BLOCKS["place"])
+        m["energy_gate_blocks"] = ENERGY_BLOCKS["place"]
         m.update(verify_wall_s=round(time.time() - tv, 1), verified=fail is None, failure=fail, detail=detail)
         if v:
             m["verify"] = {blk: {kk: v[blk].get(kk) for kk in ("dE_uJ", "W_arm_uJ", "system_excess_uJ", "excess_le_1uJ")}
@@ -206,13 +386,17 @@ for pile in piles:
             m["verify"].update(replay_max_dev_mm=v["replay_max_dev_mm"], replay_frames=v["replay_frames_compared"],
                                ejection_flag=v["ejection_flag"], max_other_part_speed_m_s=v["max_other_part_speed_m_s"])
         trajs.append(m)
+    for cmd in [c for c in CMDS if c != "place"]:
+        trajs += run_single(cmd, pile, pd, batch, seed)
     with open(pd / "traj.jsonl", "w") as f:
         for m in trajs:
             f.write(json.dumps(m) + "\n")
     cnt = {}
     for m in trajs:
-        cnt[m["failure"] or "verified"] = cnt.get(m["failure"] or "verified", 0) + 1
-    summ = dict(batch=batch, seed=seed, parts=n_parts, attempts=len(trajs), verified=cnt.get("verified", 0),
+        key = (m["command"] + ":" if m.get("command") != "place" else "") + (m["failure"] or "verified")
+        cnt[key] = cnt.get(key, 0) + 1
+    summ = dict(batch=batch, seed=seed, parts=n_parts, attempts=len(trajs), verified=sum(1 for m in trajs if m.get("verified")),
+                verified_by_command={c: sum(1 for m in trajs if m.get("verified") and m.get("command") == c) for c in CMDS},
                 outcomes=cnt, stop=stop, seq_wall_s=round(seq_wall, 1), wall_s=round(time.time() - t0, 1))
     (pd / "DONE.json").write_text(json.dumps(summ, indent=1))
     with open(SUM, "a") as f:
