@@ -136,51 +136,81 @@ def main(out):
         servo.move(np.r_[q0[:5], CLOSE], sec(2.0))
     elif CMD == "push":
         goal = np.asarray(R.GOAL_XY, float)
-        d = goal - ctr[:2]; L = float(np.linalg.norm(d)); d = d / L
-        rep["push_len_mm"] = L * 1e3
-        # part half-extent along d (world points) and fingertip depth below the grasp site (pad bottom)
-        ext = float(((me[:, :2] - ctr[:2]) @ (-d)).max())
-        bottom = float(me[:, 2].min()); hgt = float(me[:, 2].max() - bottom)
         tip_below = float(os.environ.get("TIP_BELOW_MM", "10")) * 1e-3
-        z_site = bottom + max(0.0015, 0.35 * hgt) + tip_below - 0.0         # fingertips at ~35% of part height
-        z_site = max(z_site, TABLE_Z + tip_below + 0.0015)
         gap = float(os.environ.get("PUSH_STANDOFF_MM", "14")) * 1e-3          # site-to-part-face at start (jaw half-thickness + margin)
-        start = np.r_[ctr[:2] - d * (ext + gap), z_site]
-        end = np.r_[goal - d * (ext + gap - float(os.environ.get("PUSH_OVER_MM", "0")) * 1e-3), z_site]
-        hd0 = math.atan2(d[1], d[0])
-        cand = []
-        for hd in (hd0 + math.pi / 2, hd0, hd0 - math.pi / 2, hd0 + math.pi):
-            qs, seed, ok = [], np.r_[q0[:5], CLOSE], True
-            qa, _ = ik(start + [0, 0, 0.05], hd, seed)
-            if qa is None:
-                continue
-            seed = np.r_[qa, CLOSE]
-            qd, _ = ik(start, hd, seed)
-            if qd is None:
-                continue
-            seed = np.r_[qd, CLOSE]
-            k = max(1, int(np.linalg.norm(end - start) / 0.001))
-            for i in range(1, k + 1):
-                q, _ = ik(start + (end - start) * i / k, hd, seed)
-                if q is None:
-                    ok = False; break
-                seed = np.r_[q, CLOSE]; qs.append(seed.copy())
-            if ok:
-                qe, _ = ik(end + [0, 0, 0.05], hd, seed)
-                if qe is not None:
-                    cand.append((hd, qa, qd, qs, qe)); break
-        if not cand:
+        over = float(os.environ.get("PUSH_OVER_MM", "0")) * 1e-3
+        _R0p = quat_rot(P_set[TARGET][3:]); _rel0 = _R0p.T @ (ctr - P_set[TARGET][:3])
+
+        def _now():
+            """Current target points and tracked centre (the same part-frame point the pass metric uses)."""
+            Pn = np.asarray(w.poses())[TARGET]
+            return locs[TARGET] @ quat_rot(Pn[3:]).T + Pn[:3], Pn[:3] + quat_rot(Pn[3:]) @ _rel0
+
+        def _plan(pts, c, seed0):
+            d = goal - c[:2]; L = float(np.linalg.norm(d)); d = d / L
+            ext = float(((pts[:, :2] - c[:2]) @ (-d)).max())
+            bottom = float(pts[:, 2].min()); hgt = float(pts[:, 2].max() - bottom)
+            z_site = bottom + max(0.0015, 0.35 * hgt) + tip_below                    # fingertips at ~35% of part height
+            z_site = max(z_site, TABLE_Z + tip_below + 0.0015)
+            start = np.r_[c[:2] - d * (ext + gap), z_site]
+            end = np.r_[goal - d * (ext + gap - over), z_site]
+            hd0 = math.atan2(d[1], d[0])
+            for hd in (hd0 + math.pi / 2, hd0, hd0 - math.pi / 2, hd0 + math.pi):
+                qs, seed, ok = [], np.r_[seed0, CLOSE], True
+                qa, _ = ik(start + [0, 0, 0.05], hd, seed)
+                if qa is None:
+                    continue
+                seed = np.r_[qa, CLOSE]
+                qd, _ = ik(start, hd, seed)
+                if qd is None:
+                    continue
+                seed = np.r_[qd, CLOSE]
+                k = max(1, int(np.linalg.norm(end - start) / 0.001))
+                for i in range(1, k + 1):
+                    q, _ = ik(start + (end - start) * i / k, hd, seed)
+                    if q is None:
+                        ok = False; break
+                    seed = np.r_[q, CLOSE]; qs.append(seed.copy())
+                if ok:
+                    qe, _ = ik(end + [0, 0, 0.05], hd, seed)
+                    if qe is not None:
+                        return dict(hd=hd, qa=qa, qd=qd, qs=qs, qe=qe, start=start, end=end, d=d, L=L)
+            return None
+
+        st = _plan(me, ctr, q0[:5])
+        if st is None:
             rep["status"] = "push_unreachable"; print(json.dumps(rep)); return
-        hd, qa, qd, qs, qe = cand[0]
-        rep["push_plan"] = dict(heading_deg=math.degrees(hd), start_mm=np.round(start * 1e3, 1).tolist(), end_mm=np.round(end * 1e3, 1).tolist())
-        state["phase"] = "approach"
-        servo.move(np.r_[qa, CLOSE], sec(2.5))
-        state["phase"] = "descend"
-        servo.move(np.r_[qd, CLOSE], sec(1.5))
-        servo.hold(sec(0.2))
-        state["phase"] = "push"
-        servo.path(qs, sec(max(1.5, np.linalg.norm(end - start) / 0.010)))   # ~10 mm/s
-        servo.hold(sec(0.3))
+        rep["push_len_mm"] = st["L"] * 1e3
+        d0 = st["d"]
+        rep["push_plan"] = dict(heading_deg=math.degrees(st["hd"]), start_mm=np.round(st["start"] * 1e3, 1).tolist(), end_mm=np.round(st["end"] * 1e3, 1).tolist())
+        rep["push_strokes"] = []
+        n_corr = int(os.environ.get("PUSH_CORRECT", "2")); tol = float(os.environ.get("PUSH_CORRECT_TOL_MM", "3")) * 1e-3
+        for stroke in range(1 + n_corr):
+            state["phase"] = "approach"
+            servo.move(np.r_[st["qa"], CLOSE], sec(2.5 if stroke == 0 else 1.5))
+            state["phase"] = "descend"
+            servo.move(np.r_[st["qd"], CLOSE], sec(1.5))
+            servo.hold(sec(0.2))
+            state["phase"] = "push"
+            servo.path(st["qs"], sec(max(1.5, np.linalg.norm(st["end"] - st["start"]) / 0.010)))   # ~10 mm/s
+            servo.hold(sec(0.3))
+            pts, c = _now(); err = float(np.linalg.norm(goal - c[:2]))
+            rep["push_strokes"].append(dict(heading_deg=math.degrees(st["hd"]), start_mm=np.round(st["start"] * 1e3, 1).tolist(),
+                                            end_mm=np.round(st["end"] * 1e3, 1).tolist(), err_after_mm=err * 1e3))
+            if stroke == n_corr or err <= tol:
+                break
+            # closed loop: another straight stroke from behind the part's CURRENT position toward the goal, only if the
+            # remaining error still points forward (never push back toward the start)
+            if float((goal - c[:2]) @ d0) <= 0:
+                break
+            state["phase"] = "retract"
+            servo.move(np.r_[st["qe"], CLOSE], sec(1.0))
+            nxt = _plan(pts, c, np.asarray(w.joints(), float)[:5])
+            if nxt is None:
+                rep["push_strokes"][-1]["next_unreachable"] = True
+                st = dict(st); break
+            st = nxt
+        qe = st["qe"]
         state["phase"] = "retract"
         servo.move(np.r_[qe, CLOSE], sec(1.2))
         servo.move(np.r_[q0[:5], CLOSE], sec(2.0))
