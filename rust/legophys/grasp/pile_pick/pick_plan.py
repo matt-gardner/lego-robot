@@ -39,7 +39,8 @@ PAD_STOP_GAP = float(os.environ.get("PAD_STOP_GAP_MM", "1.5")) * 1e-3   # tilted
 # Minimum pad depth below the top face for tilted grasps. Was 2.0 mm (the assignment's suggestion); measured on exact
 # 2 ms dense picks: depth 2.0 mm -> 0/4 picked (3010pt1 x2, 3010p924, 4755), 3.7 mm -> 0/1, >= 4.8 mm -> 6/7 picked;
 # a shallow pinch lets the hinged moving jaw tip the part over its top edge. Default 4.5 mm.
-PATCH_MIN = float(os.environ.get("PATCH_MIN_MM", "4.5")) * 1e-3
+PATCH_MIN = float(os.environ.get("PATCH_MIN_MM", "4.5")) * 1e-3     # preferred minimum pad patch (ranking only)
+PATCH_FLOOR = float(os.environ.get("PATCH_FLOOR_MM", "1.0")) * 1e-3  # shallowest pad patch tried (physics decides if it holds)
 TILT_DEPTHS = [float(x) * 1e-3 for x in os.environ.get("TILT_DEPTHS_MM", "6,5,4,3,2.5").split(",")]
 TILT_CLEARS = [float(x) * 1e-3 for x in os.environ.get("TILT_CLEARS_MM", "3.5,2.5").split(",")]
 PLANE_TOL_DEG = float(os.environ.get("PLANE_TOL_DEG", "90"))  # Matt 2026-12-18: no orientation restriction (any approach vertical..horizontal); IK/swept/width/patch are the gates. Max angle between the part's up axis and the reachable approach
@@ -305,7 +306,7 @@ def _rot_between(a, b):
     return np.eye(3) + K + K @ K * (1 / (1 + c))
 
 
-def plan_tilted(w, robot, robot_doc, P, texts, plan, opened, max_tilt_deg=75.0, n_path=16, only=None):
+def plan_tilted(w, robot, robot_doc, P, texts, plan, opened, max_tilt_deg=float(os.environ.get("MAX_TILT_DEG", "90")), n_path=16, only=None):
     """Tilted-approach extension for parts the vertical planner rejects as 'flat' only: approach along the part's
     top-face normal u (the body axis closest to world up), jaws closing along one of the other two body axes,
     grasp-site rotation = (minimal rotation z -> u) x (vertical grasp rotation at that heading), IK with that
@@ -408,7 +409,10 @@ def plan_tilted(w, robot, robot_doc, P, texts, plan, opened, max_tilt_deg=75.0, 
                 # than the part's own thickness along u minus PAD_STOP_GAP, so on thin parts the fingertips stop above the
                 # part below instead of sweeping into it (real grippers pinch the upper portion). Patch >= PATCH_MIN.
                 thick = float(s.max() - s.min())
-                if min(0.006, thick - PAD_STOP_GAP) < PATCH_MIN:
+                if thick - PAD_STOP_GAP < PATCH_FLOOR:
+                    # no patch at all above the pad-stop gap: shallow pinch of what there is (physics decides)
+                    pass
+                if thick < 0.0008:
                     WHY.append((i, k_ax, sgn, "patch", round(thick * 1e3, 2))); continue
                 c_ref = ctr - gx * (half + JAW_CLEAR - 0.00735)
                 for dz_v in (0.05, 0.03, 0.08, 0.015, 0.0):   # vertical reference pose only fixes Rv(heading); any reachable height
@@ -449,11 +453,14 @@ def plan_tilted(w, robot, robot_doc, P, texts, plan, opened, max_tilt_deg=75.0, 
                 # lower parts). TILT_DEPTHS_MM overrides with an explicit list.
                 pad_len = PAD_BELOW_SITE + PAD_ABOVE_SITE
                 mid = float(t_top - (D @ u).mean())
-                ideal = min(thick - PAD_STOP_GAP, mid + pad_len / 2)   # depth = pad bottom below the top face
+                cap = thick - PAD_STOP_GAP if thick - PAD_STOP_GAP >= PATCH_FLOOR else 0.6 * thick
+                ideal = min(cap, mid + pad_len / 2)   # depth = pad bottom below the top face
                 if os.environ.get("TILT_DEPTHS_MM"):
-                    depths = [d_ for d_ in TILT_DEPTHS if d_ <= thick - PAD_STOP_GAP + 1e-9] or [thick - PAD_STOP_GAP]
+                    depths = [d_ for d_ in TILT_DEPTHS if d_ <= cap + 1e-9] or [cap]
                 else:
-                    depths = [x for x in np.arange(ideal, PATCH_MIN - 1e-9, -0.0015)] or [ideal]
+                    # deepest first (ranking preference, PATCH_MIN no longer a gate: coordinator/Matt), down to PATCH_FLOOR
+                    depths = [x for x in np.arange(ideal, min(PATCH_MIN, ideal) - 1e-9, -0.0015)] or [ideal]
+                    depths += [x for x in np.arange(min(PATCH_MIN, ideal) - 0.0015, PATCH_FLOOR - 1e-9, -0.0015) if x < depths[-1] - 1e-9]
                 for depth, clr in [(d_, c_) for d_ in depths for c_ in TILT_CLEARS]:
                     contact = ctr - gx * (half + clr - 0.00735) + u * (PAD_BELOW_SITE - depth)
                     at = ik(contact, np.r_[qv[:5], opened])
