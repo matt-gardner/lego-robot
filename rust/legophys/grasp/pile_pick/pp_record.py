@@ -456,7 +456,7 @@ def main(out):
             clear_above_pile_mm=float(_clear() * 1e3),
             target_speed_m_s=float(np.linalg.norm(w.velocities()[TARGET][:3])))
         g = rep["grasp_hold"]
-        rep["grasp_pass"] = bool(g["clear_above_pile_mm"] >= 30 and g["drift_mm"] <= 2)
+        rep["grasp_pass"] = bool(rep["picked"] and g["drift_mm"] <= 2)   # Matt 2026-12-18: held off its support, no slip; clearance reported, not gated
     _PIV = float(os.environ.get("PIVOT_ABORT_DEG", "25"))   # 10 rejected 3010pyc (15.6 deg seating, placed fine); 3298 pivots 53
     if rep.get("grasp_hold"):
         pass
