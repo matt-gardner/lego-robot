@@ -97,7 +97,11 @@ why = {};rank_edge=Path(sys.argv[1]).parent.name.startswith('C-edge-') or os.env
 if rank_edge:
     import jaw_geom,pile_pick
     doc=json.loads(pile_pick.ROBOT.read_text());arm_vol=pick_plan.ArmVolumes(doc);jaw_vertices=[jaw_geom._verts(doc,k) for k in (4,5)];lim=w.arm_limits()[5];op=float(lim[0]+float(os.environ.get('OPEN_FRAC','.3'))*(lim[1]-lim[0]));other=np.vstack([pts for i,pts in enumerate(wp0) if i!=T]);
-for k, (yd, r) in enumerate(itertools.product(range(0, 360, 15), tuple(np.round(np.arange(0.30, 0.47, 0.02), 2)))):
+# Compare genuinely different approaches when a feasible start would plow through neighbors.
+ys=list(range(0,360,15));rs=list(np.round(np.arange(.30,.47,.02),2));grid=list(itertools.product(ys,rs))
+if os.environ.get('F_RANK_EDGE')=='1':
+    ordered=sorted(ys,key=lambda d:((d%90)//15,d//90));grid=[(y,r) for r in (.36,.38,.34,.40,.32,.42,.30,.44,.46) for y in ordered]
+for k,(yd,r) in enumerate(grid):
     yaw = math.radians(yd); c, s_ = math.cos(yaw), math.sin(yaw)
     off = np.array([r, 0.0]) - np.array([c * p[0] - s_ * p[1], s_ * p[0] + c * p[1]])
     P = dense_tilt._place_P(P0, yaw, off)
