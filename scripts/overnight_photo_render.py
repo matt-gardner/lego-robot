@@ -125,6 +125,23 @@ def main():
     setup={'recording_sha256':rec_hash,'ldraw_dependencies':lib.hashes,'fixture_sha256':sha(FIXTURE),'profile_sha256':sha(PROFILE),'mitsuba':mi.__version__,'spp':prof['samples'],'wrist_size':[320,240],'source_size':[400,300],'material_note':'LDraw print colors; inherited body colors use original deterministic scene palette','renderer':'path tracing, no physics steps'}
     if any(out.glob('wrist_*.png')) and not all((out/f).is_file() for f in ('setup.json','source.png','grounding.json','command.json')):raise ValueError('incomplete checkpoint metadata')
     record('setup.json',setup)
+    if cmd['phrase'].lower() == 'view':
+        if dest is not None or len(cmd['entities']) != 1:raise ValueError('VIEW must be unary')
+        end=int(indices[-1]); assert end == len(q)-1 and str(a['phase'][end]).lower()=='view'
+        frame(end)
+        ys,xs=np.mgrid[:240,:320]; uv_end=mi.Point2f((xs.ravel()+.5)/320,(ys.ravel()+.5)/240)
+        end_rays,_=sc.sensors()[0].sample_ray(0,.5,uv_end,mi.Point2f(.5)); end_hits=sc.ray_intersect(end_rays)
+        my,mx=np.where(np.asarray(end_hits.instance==byname[f'b{ti}']).reshape(240,320))
+        assert len(mx), 'final wrist target is not visible on actual CAD'
+        box=np.array([mx.min(),my.min(),mx.max()+1,my.max()+1],float)
+        original= json.loads((row/'episode.wrist_region.json').read_text())[-1]
+        sz=cv2.imread(str(row/'episode.final_wrist.png')).shape; sx,sy=320/sz[1],240/sz[0]
+        rb=(np.array(original['bbox_xyxy'])+[0,0,1,1])*[sx,sy,sx,sy]
+        overlap=float(np.prod(np.maximum(0,np.minimum(box[2:],rb[2:])-np.maximum(box[:2],rb[:2])))); iou=overlap/(np.prod(box[2:]-box[:2])+np.prod(rb[2:]-rb[:2])-overlap)
+        ratio=len(mx)/(sx*sy*original['pixels']); assert iou>.65 and .5<ratio<2 and abs(original['t']-a['t'][end])<1e-8, 'final wrist camera/visibility mismatch'
+        record('final_wrist_visibility.json',{'target_index':ti,'part_id':texts[ti]['part_id'],'index':end,'time_s':float(a['t'][end]),'visible_pixels':len(mx),'bbox_xyxy_exclusive':box.astype(int).tolist(),'resolution_wh':[320,240],'reference_bbox_iou':float(iou),'reference_area_ratio':ratio,'source_target_pixels':int(len(xv))})
+        frame(0)
+    record('source_evidence.json',{p.name:sha(p) for p in (row/'manifest.json',row/'episode.verify.json',row/'reference_receipt.json',row/'public/source_binding.json',row/'public/public_command.json')})
     if not (out/'source.png').exists():
         if args.audit_only:raise ValueError('missing frozen source')
         image(sensor,'source',prof['seed'])
