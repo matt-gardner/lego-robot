@@ -214,6 +214,7 @@ function saveSelection() {
 }
 
 function savePreferences() {
+  if (state.kind === "live") return; // Live charts have no legacy tab or run-picker preferences.
   tabViews[state.kind] = {focus: state.focus, zoom: state.zoom};
   try {
     localStorage.setItem("so101-dashboard-preferences", JSON.stringify({
@@ -742,6 +743,27 @@ async function switchTab(kind) {
   await loadDetails();
   render();
 }
+if (document.documentElement.dataset.liveCharts === 'true') {
+  state.kind = 'live';
+  state.zoom = null;
+  state.smoothing = 0;
+  const section = $('live-chart-section');
+  for (const [key, title, unit] of [['loss', 'Training loss', ''], ['gradient_l2_preclip', 'Pre-clip gradient norm', ''], ['wall_s', 'Training step time', 's'], ['wrist_s', 'Wrist render time', 's']]) {
+    state.charts.push(new Chart({key, title, unit, logLog:key === 'loss', phase:'train', task:'all'}, $('live-plots'), section));
+  }
+  $('live-smoothing').addEventListener('input', event => {
+    state.smoothing = Number(event.target.value) / 100;
+    $('live-smooth-value').textContent = state.smoothing ? `${event.target.value}%` : 'Off';
+    for (const chart of state.charts) chart.update();
+  });
+  $('live-reset').addEventListener('click', () => { state.zoom = null; drawCharts(); });
+  section.addEventListener('toggle', () => { for (const chart of state.charts) chart.update(); });
+  window.updateLiveTrainingCharts = (id, steps) => {
+    const run = {id, name:'Current lineage', kind:'live', config:{}, axis:'Optimizer step', series:[{phase:'train',task:'all',points:steps}]};
+    state.catalog = [run]; state.selected = new Set([id]); state.runs = new Map([[id,run]]);
+    for (const chart of state.charts) chart.update();
+  };
+} else {
 for (const kind of runKinds) {
   $(`tab-${kind}`).addEventListener("click", () => switchTab(kind));
   $(`tab-${kind}`).addEventListener("keydown", event => {
@@ -812,3 +834,4 @@ for (const definition of [
 refresh();
 setInterval(refresh, 3000);
 setInterval(updateStepCounters, 1000);
+}

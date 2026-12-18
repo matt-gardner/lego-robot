@@ -84,6 +84,12 @@ async function dashboard(catalog, saved = {}, options = {}) {
       };
     },
   });
+  if (options.live) {
+    context.window = context;
+    context.document.documentElement.dataset.liveCharts = 'true';
+    const section = context.document.getElementById('live-chart-section');
+    section.open = true; section.append(new Element('h2'));
+  }
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/so101/dashboard/dashboard.js"), "utf8"), context);
   await new Promise(resolve => setImmediate(resolve));
   return {
@@ -91,6 +97,21 @@ async function dashboard(catalog, saved = {}, options = {}) {
     reload: () => dashboard(catalog, Object.fromEntries(storage), options),
   };
 }
+
+test('live training uses a single interactive loss chart across refreshes and no legacy catalog', async () => {
+  const page = await dashboard([], {}, {live:true});
+  const publish = `window.updateLiveTrainingCharts('run', [{step:1,loss:2},{step:2,loss:4}])`;
+  page.eval(publish); page.eval(publish);
+  assert.equal(page.eval("state.charts.filter(c => c.metric.key === 'loss').length"),1);
+  assert.equal(page.eval('state.charts.length'),4);
+  assert.equal(page.eval('state.charts[0].series[0].values[1].x'),2);
+  page.elements.get('live-smoothing').events.input({target:{value:'50'}});
+  assert.equal(page.eval('state.charts[0].series[0].values[1].value'),3);
+  assert.ok(page.eval("typeof state.charts[0].canvas.events.pointermove === 'function'"));
+  assert.deepEqual(page.requests,[]);
+  const html = fs.readFileSync(path.join(__dirname,'../src/so101/dashboard/index.html'),'utf8');
+  assert.doesNotMatch(html,/<svg|id="trend"|id="tab-rl"/);
+});
 
 test("prefixed dashboard fetches catalog and run details without touching root API", async () => {
   const page = await dashboard([run("11111111", "rl")], {}, {basePath: "/lego-robot"});
