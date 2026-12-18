@@ -46,6 +46,8 @@ if "GOAL" not in os.environ:
     os.environ["GOAL"] = f"{g[0]:.4f},{g[1]:.4f}"
     _out=Path(sys.argv[1]).parent
     if os.environ.get('CMD')=='place' and _out.parent.name=='C' and _out.parent.parent.name=='overnight-20261218':
+        if os.environ.get('ALLOW_OLD_PREGRASP_PLACE')!='1':
+            print(json.dumps({'status':'deferred_to_grasp_first_lane','physics_ticks':0}),flush=True);sys.exit(0)
         from shard_c_preplace import screen
         os.environ['TRANSPORT_COROTATE']='0'
         _good=screen(_out,[np.round(gc[0],4) for gc in cands[:10]])
