@@ -26,6 +26,8 @@ off = np.array([float(os.environ["OFFX"]), float(os.environ.get("OFFY", 0))])
 P2 = dense_tilt._place_P(P, yaw, off)           # also sets pile_pick.YAW / OFFSET for the build in pp_record
 if os.environ.get("START_POSES"):                # sequential clearing: the world starts from a previous run's end state
     P2 = np.load(os.environ["START_POSES"])
+elif os.environ.get("START_POSES_PILE"):         # previous end state in the pile frame, re-placed at this run's base pose
+    P2 = dense_tilt._place_P(np.load(os.environ["START_POSES_PILE"]), yaw, off)
 os.environ["PILE_YAW_DEG"] = repr(math.degrees(yaw))   # full precision: the recorded env must rebuild the same world bit-for-bit
 _pp.YAW[0] = math.radians(float(os.environ["PILE_YAW_DEG"]))   # and the world uses exactly what is recorded
 if "GOAL" not in os.environ:

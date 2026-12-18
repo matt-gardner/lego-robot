@@ -21,6 +21,17 @@ OFFSET = np.array([float(os.environ.get("OFFX", 0.22)), float(os.environ.get("OF
 YAW = [math.radians(float(os.environ.get("PILE_YAW_DEG", "0")))]
 
 
+def unplace(xyz, wxyz):
+    """World pose -> pile-frame pose (inverse of place under the current YAW/OFFSET)."""
+    c, s_ = math.cos(-YAW[0]), math.sin(-YAW[0])
+    x = np.asarray(xyz, float) - OFFSET
+    xp = np.array([c * x[0] - s_ * x[1], s_ * x[0] + c * x[1], x[2]])
+    w1, x1, y1, z1 = math.cos(-YAW[0] / 2), 0.0, 0.0, math.sin(-YAW[0] / 2); w2, x2, y2, z2 = wxyz
+    q = np.array([w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2, w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
+                  w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2, w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2])
+    return xp, q / np.linalg.norm(q)
+
+
 def place(xyz, wxyz=None):
     """Pile-frame pose -> world pose under the rigid placement (YAW, OFFSET)."""
     c, s_ = math.cos(YAW[0]), math.sin(YAW[0])
@@ -80,6 +91,8 @@ def build():
     pieces = PILE.parent / "pieces"
     texts, ids = [], []
     start = np.load(os.environ["START_POSES"]) if os.environ.get("START_POSES") else None   # world poses (sequential clearing)
+    # START_POSES_PILE: previous end state in the PILE frame (per-target base pose: re-placed rigidly by YAW/OFFSET)
+    start_pile = np.load(os.environ["START_POSES_PILE"]) if os.environ.get("START_POSES_PILE") else None
     for k, (row, pose) in enumerate(zip(pile["plan"], pile["final_poses_xyzwxyz"])):
         b = (pieces / f"{row['part_id']}.json").read_bytes()
         if hashlib.sha256(b).hexdigest() != row["manifest_sha256"]:
@@ -87,6 +100,8 @@ def build():
         t = b.decode()
         if start is not None:
             xw, qw = np.asarray(start[k][:3], float), np.asarray(start[k][3:], float)
+        elif start_pile is not None:
+            xw, qw = place(start_pile[k][:3], start_pile[k][3:])
         else:
             xw, qw = place(pose[:3], pose[3:])
         ids.append(w.add_catalog_part(t, xw.tolist(), list(map(float, qw))) - 1)

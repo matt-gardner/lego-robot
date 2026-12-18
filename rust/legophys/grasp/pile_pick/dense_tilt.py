@@ -100,12 +100,20 @@ def plan_one(T, yaw, off, opened_frac=0.3):
     texts = [(d.parent / "pieces" / f"{r['part_id']}.json").read_text() for r in pj["plan"]]
     doc = json.loads(pile_pick.ROBOT.read_text())
     lim = np.asarray(w.arm_limits()); op = lim[5, 0] + opened_frac * (lim[5, 1] - lim[5, 0])
-    P = _place_P(np.asarray(pj["final_poses_xyzwxyz"], float), yaw, off)
+    P0 = np.load(os.environ["START_POSES_PILE"]) if os.environ.get("START_POSES_PILE") else np.asarray(pj["final_poses_xyzwxyz"], float)
+    P = _place_P(P0, yaw, off)
     pick_plan.WHY.clear()
     R = pile_pick.quat_rot(P[T][3:])
     flat = float(np.abs(R[2, :]).max()) >= pick_plan.FLAT_VERTICAL
     if flat:
         out, cnt = pick_plan.plan_targets(w, robot, doc, P, texts, pj["plan"], op, max_n=999, only=[T])
+        if not [o for o in out if o["target"] == T]:
+            pick_plan.ALLOW_FLAT[0] = True          # wide flat parts: tilted planner with the local-section width rule
+            try:
+                out, cnt2 = pick_plan.plan_tilted(w, robot, doc, P, texts, pj["plan"], op, only=[T])
+            finally:
+                pick_plan.ALLOW_FLAT[0] = False
+            cnt = dict(cnt, **{"tilted_" + k: v for k, v in cnt2.items()})
     else:
         out, cnt = pick_plan.plan_tilted(w, robot, doc, P, texts, pj["plan"], op, only=[T])
     return [o for o in out if o["target"] == T], dict(cnt, why=list(pick_plan.WHY))

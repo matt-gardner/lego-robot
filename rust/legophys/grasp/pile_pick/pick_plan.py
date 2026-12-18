@@ -42,7 +42,10 @@ PAD_STOP_GAP = float(os.environ.get("PAD_STOP_GAP_MM", "1.5")) * 1e-3   # tilted
 PATCH_MIN = float(os.environ.get("PATCH_MIN_MM", "4.5")) * 1e-3
 TILT_DEPTHS = [float(x) * 1e-3 for x in os.environ.get("TILT_DEPTHS_MM", "6,5,4,3,2.5").split(",")]
 TILT_CLEARS = [float(x) * 1e-3 for x in os.environ.get("TILT_CLEARS_MM", "3.5,2.5").split(",")]
-PLANE_TOL_DEG = float(os.environ.get("PLANE_TOL_DEG", "30"))  # coordinator 2026-12-18: 8 was far too strict; swept/patch are the safety. Max angle between the part's up axis and the reachable approach
+PLANE_TOL_DEG = float(os.environ.get("PLANE_TOL_DEG", "90"))  # Matt 2026-12-18: no orientation restriction (any approach vertical..horizontal); IK/swept/width/patch are the gates. Max angle between the part's up axis and the reachable approach
+LOCAL_WIDTH = os.environ.get("LOCAL_WIDTH", "1") == "1"      # jaw opening = local section between the pads, not whole-part extent
+COVERED_GATE = os.environ.get("COVERED_GATE", "0") == "1"    # blanket 'covered' rejection off: swept/patch decide (Matt)
+ALLOW_FLAT = [False]   # plan_tilted also on flat parts (local-section width; used when the vertical planner rejects them)
 CLOSE = -0.17453
 RULES = ("reach", "flat", "covered", "width", "jaw_band", "ik", "swept")
 
@@ -251,7 +254,7 @@ def plan_targets(w, robot, robot_doc, P, texts, plan, opened, max_n=6, n_path=16
             counts["reach"] += 1; WHY.append((i, -1, 0, "flat_reach")); continue
         if float(np.abs(quat_rot(P[i][3:])[2, :]).max()) < FLAT_VERTICAL:
             counts["flat"] += 1; continue
-        if exposure(i, wp, margin=0.003, depth=0.0)[0]:
+        if COVERED_GATE and exposure(i, wp, margin=0.003, depth=0.0)[0]:
             counts["covered"] += 1; continue
         top = float(hi[2])
         others = np.vstack([wd[j] for j in range(len(P)) if j != i])
@@ -262,7 +265,7 @@ def plan_targets(w, robot, robot_doc, P, texts, plan, opened, max_n=6, n_path=16
             gx = np.array([math.cos(h), math.sin(h)]); gy = np.array([-gx[1], gx[0]])
             half = float(np.abs((me[:, :2] - c[:2]) @ gx).max())
             if 2 * half > MAX_GRASP_WIDTH:
-                continue
+                continue        # (local-section widths for wide flat parts: plan_tilted with ALLOW_FLAT, see dense_tilt.plan_one)
             stage = max(stage, "jaw_band", key=RULES.index)
             ro = hi_o[:, :2] - c[:2]; a, b = ro @ gx, ro @ gy
             if JAW_BAND_ON and ((np.abs(a) >= half - 1e-4) & (np.abs(a) <= half + JAW_BAND) & (np.abs(b) <= JAW_HALF_WIDTH)).any():
@@ -316,25 +319,44 @@ def plan_tilted(w, robot, robot_doc, P, texts, plan, opened, max_tilt_deg=75.0, 
         if not (REACH[0] <= float(np.hypot(c0[0], c0[1])) <= REACH[1]):
             continue
         R = quat_rot(P[i][3:])
-        if float(np.abs(R[2, :]).max()) >= FLAT_VERTICAL:
+        if float(np.abs(R[2, :]).max()) >= FLAT_VERTICAL and not ALLOW_FLAT[0]:
             continue                                   # vertical planner's domain
         k_up = int(np.argmax(np.abs(R[2, :]))); u = R[:, k_up] * np.sign(R[2, k_up])
         if math.degrees(math.acos(min(1.0, u[2]))) > max_tilt_deg:
             counts["tilt"] += 1; continue
-        if exposure(i, wp, margin=0.003, depth=0.0)[0]:
+        if COVERED_GATE and exposure(i, wp, margin=0.003, depth=0.0)[0]:
             counts["covered"] += 1; continue
         D = wd[i]; s = D @ u; t_top = float(s.max())
-        face = D[s >= t_top - 0.001]; ctr = face.mean(0)
+        face = D[s >= t_top - 0.001]; ctr0 = face.mean(0)
         others = np.vstack([wd[j] for j in range(len(P)) if j != i])
         owner = np.concatenate([np.full(len(wd[j]), j) for j in range(len(P)) if j != i])
         _nm = np.linalg.norm(others[:, :2] - c0[:2], axis=1) < 0.15
         near = others[_nm]; near_owner = owner[_nm]
-        hi_o = near[(near - ctr) @ u > -JAW_DEPTH]
+        hi_o = near[(near - ctr0) @ u > -JAW_DEPTH]
         stage = "width"; found = None
         for k_ax in [a for a in range(3) if a != k_up]:
             for sgn in (1, -1):
+                ctr = ctr0.copy()
                 gx = sgn * R[:, k_ax]; gy = np.cross(u, gx)
                 a = (D - ctr) @ gx; half = float(np.abs(a).max())
+                if 2 * half > MAX_GRASP_WIDTH and LOCAL_WIDTH:
+                    # local-thickness rule (coordinator/Matt): the jaw opening is the part's section between the pads
+                    # (|b - b0| <= JAW_HALF_WIDTH across the jaw, pad depth 6 mm below the top face), not the
+                    # whole-part extent; slide the section along gy from the face centre outward and re-centre on it
+                    b = (D - ctr) @ gy; sd = t_top - s
+                    sec = None
+                    for b0 in sorted(np.arange(b.min() + JAW_HALF_WIDTH, b.max() - JAW_HALF_WIDTH + 1e-9, 0.002), key=abs) or [0.0]:
+                        m = (np.abs(b - b0) <= JAW_HALF_WIDTH) & (sd <= 0.006)
+                        if m.sum() < 4:
+                            continue
+                        if float(np.ptp(a[m])) <= MAX_GRASP_WIDTH:
+                            sec = (b0, float(a[m].min()), float(a[m].max())); break
+                    if sec is not None:
+                        b0, amin, amax = sec
+                        ctr = ctr + gy * b0 + gx * (amin + amax) / 2
+                        a = (D - ctr) @ gx
+                        m = (np.abs((D - ctr) @ gy) <= JAW_HALF_WIDTH) & (sd <= 0.006)
+                        half = float(np.abs(a[m]).max())
                 if 2 * half > MAX_GRASP_WIDTH:
                     continue
                 stage = max(stage, "jaw_band", key=list(counts).index)

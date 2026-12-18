@@ -280,7 +280,7 @@ def main(out):
     rep.update(arm_depth_max_mm=depth_max[0] * 1e3, cmd_peak_jerk_rad_s3=jm.tolist(), sim_s=w.time, wall_s=time.time() - t_wall,
                engine=f"legophys {legophys.__version__}", pile=str(os.environ.get("PILE")), offset_m=_pp.OFFSET[:2].tolist(),
                native=nat, dt=w.dt, legophys_config=getattr(legophys, "CONFIG", None))
-    rep["env"] = {k: os.environ.get(k) for k in ("LEGOPHYS_PROFILE", "ARM_DT", "CMD", "OFFX", "OFFY", "PILE_YAW_DEG", "START_POSES",
+    rep["env"] = {k: os.environ.get(k) for k in ("LEGOPHYS_PROFILE", "ARM_DT", "CMD", "OFFX", "OFFY", "PILE_YAW_DEG", "START_POSES", "START_POSES_PILE",
                                                  "ROBOT_FILE", "GOAL", "TIP_BELOW_MM", "PUSH_STANDOFF_MM", "PUSH_OVER_MM")}
     rep["env"].update({k: v for k, v in os.environ.items() if k.startswith("LEGOPHYS_")})
     rep["robot_file"] = os.environ.get("ROBOT_FILE", "")

@@ -576,7 +576,7 @@ def main(out):
     rep["query_wall_s"] = qtime[0]
     rep["legophys_config"] = getattr(legophys, "CONFIG", None)
     rep["env"] = {k: os.environ.get(k) for k in ("LEGOPHYS_PROFILE", "LEGOPHYS_NO_ARM_COUPLED_STABILIZATION", "JAW_BAND_RULE", "ARM_DT",
-                                                 "OPEN_FRAC", "JAW_PARALLEL", "REORIENT", "REORIENT_S", "TRANSPORT_COROTATE", "GOAL_ANG_MAX", "RELEASE_JAW", "GRASP_ONLY", "PIVOT_ABORT_DEG", "OFFX", "OFFY", "PILE_YAW_DEG", "START_POSES",
+                                                 "OPEN_FRAC", "JAW_PARALLEL", "REORIENT", "REORIENT_S", "TRANSPORT_COROTATE", "GOAL_ANG_MAX", "RELEASE_JAW", "GRASP_ONLY", "PIVOT_ABORT_DEG", "OFFX", "OFFY", "PILE_YAW_DEG", "START_POSES", "START_POSES_PILE",
                                                  "LEGOPHYS_STICK_R1", "ROBOT_FILE", "TILT_JSON", "HEADING_IDX", "GOAL")}
     rep["env"].update({k: v for k, v in os.environ.items() if k.startswith("LEGOPHYS_")})
     _rf = os.environ.get("ROBOT_FILE", "")
