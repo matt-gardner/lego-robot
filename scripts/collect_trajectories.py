@@ -35,8 +35,11 @@ ap.add_argument("--wheel", required=True, help="wheel name:sha256 (provenance)")
 ap.add_argument("--python", default=sys.executable, help="python of the release venv (runs the harness)")
 ap.add_argument("--robot", default="/mnt/dockyard/lego-robot-data/outputs/dense-pick/scan/robot-6d84c235.json",
                 help="dense-pick's robot (sha 6d84c235); the census robot b0212e82 differs")
-ap.add_argument("--placement", default="sparse", choices=["sparse", "dense"],
-                help="sparse: FIXED_OFFX=0.22 FIXED_OFFY=0 PILE_YAW_DEG=0 (the pool's spawn frame); dense: dense_fixed PILE_CX centring")
+ap.add_argument("--placement", default="search", choices=["search", "sparse", "dense"],
+                help="search (default; Matt's ruling: base pose chosen per target, never reject for reach/orientation): "
+                     "place = dense_seq_bs.py, grasp/view = base_search.py per target, push = push_try's own pose; "
+                     "sparse: FIXED_OFFX=0.22 FIXED_OFFY=0 PILE_YAW_DEG=0 (legacy); dense: dense_fixed PILE_CX centring (legacy)")
+ap.add_argument("--search-cap", type=int, default=12, help="max base_search calls per command per pile (grasp/view)")
 ap.add_argument("--shard", default="0/1")
 ap.add_argument("--max-piles", type=int, default=0, help="stop after K piles in this shard (smoke tests)")
 ap.add_argument("--piles", default="", help="comma list of seed dir names to restrict to (smoke tests)")
@@ -66,6 +69,7 @@ for c in CMDS:
 SI, SN = (int(x) for x in a.shard.split("/"))
 HP = a.harness / "rust/legophys/grasp/pile_pick"
 for f in ("dense_seq.py", "dense_verify.py", "dense_fixed.py", "dense_run.py", "pp_record.py") + \
+        (("base_search.py", "dense_seq_bs.py") if a.placement == "search" else ()) + \
         (("cmd_record.py",) if {"push", "view"} & set(CMDS) else ()) + (("push_try.py",) if "push" in CMDS else ()):
     if not (HP / f).exists():
         sys.exit(f"harness file missing: {HP / f}")
@@ -223,8 +227,42 @@ def _mode_check(cmd, r):
     return False, "mode_fail_push_grasp", "jaws not closed at end", out
 
 
+def _bs_order(pile, env):
+    """Grasp/view candidate order in search mode: exactly dense_seq_bs's step-0 rule (uncovered parts with a grippable
+    width, highest first) on the pile's initial state."""
+    code = ("import sys,json,numpy as np;sys.path.insert(0,%r);import pile_pick,pick_plan;"
+            "from pile_pick import shape_points,world_points,exposure,quat_rot;from pathlib import Path;"
+            "pile=Path(%r);pj=json.loads((pile/'pile.json').read_text());"
+            "tx=[(pile.parent/'pieces'/f\"{r['part_id']}.json\").read_text() for r in pj['plan']];"
+            "locs=[shape_points(t) for t in tx];S=np.asarray(pj['final_poses_xyzwxyz'],float);wp=world_points(S,locs);c=[]\n"
+            "for i in range(len(S)):\n"
+            "  if exposure(i,wp,margin=0.003,depth=0.0)[0]: continue\n"
+            "  R=quat_rot(S[i][3:]);k=int(np.argmax(np.abs(R[2,:])));e=np.ptp(locs[i],axis=0)\n"
+            "  if any(e[x]<=pick_plan.MAX_GRASP_WIDTH for x in range(3) if x!=k): c.append((float(wp[i][:,2].max()),i,pj['plan'][i]['part_id']))\n"
+            "print(json.dumps([[i,p] for _,i,p in sorted(c,reverse=True)]))") % (str(HP), str(pile))
+    q = subprocess.run([a.python, "-c", code], env=env, capture_output=True, text=True, timeout=600)
+    try:
+        return [tuple(x) for x in json.loads(q.stdout.strip().splitlines()[-1])]
+    except Exception:
+        return []
+
+
+def _base_search(cd, k, T, env):
+    """Run the harness's per-target base-pose search; returns its JSON record (status ok / no_feasible_pose / error)."""
+    f = cd / f"base{k}_t{T}.json"
+    try:
+        subprocess.run([a.python, str(HP / "base_search.py"), str(f)], env=dict(env, TARGET=str(T)),
+                       capture_output=True, text=True, timeout=1800)
+    except subprocess.TimeoutExpired:
+        return dict(status="base_search_timeout")
+    return json.loads(f.read_text().strip().splitlines()[-1]) if f.exists() else dict(status="base_search_error")
+
+
 def _targets(cmd, pile, cd, env):
-    """Candidate (target, part, env-overrides) list for one command on the pile's INITIAL state (fresh world)."""
+    """Candidate (target, part, env-overrides) list for one command on the pile's INITIAL state (fresh world).
+    In search mode, grasp/view overrides are the marker {"__search__": True}: run_single calls base_search per target."""
+    if a.placement == "search" and cmd in ("grasp", "view"):
+        return [(T, part, {"__search__": True}) for T, part in _bs_order(pile, env)]
     if cmd in ("push", "view"):
         n = a.push_tries if cmd == "push" else a.view_tries
         p = subprocess.run([a.python, str(HP / "push_try.py"), "scan", str(pile), str(max(n, 3))], env=env,
@@ -292,7 +330,24 @@ def run_single(cmd, pile, pd, batch, seed):
         return [dict(base, step=0, target=None, part=None, npz=None, verified=False, failure="no_target",
                      detail=f"{cmd}: no candidate", outcome={}, wall_s=round(time.time() - t0, 1))]
     res = []
+    n_try = {"grasp": a.grasp_tries, "view": a.view_tries, "push": a.push_tries}[cmd]; tries = searches = 0
     for k, (T, part, over) in enumerate(cands):
+        if tries >= n_try:
+            break
+        if over.get("__search__"):
+            if searches >= a.search_cap:
+                break
+            searches += 1
+            bs = _base_search(cd, k, T, env)
+            if bs.get("status") != "ok":   # no base pose makes this target feasible: recorded, not counted as a try
+                res.append(dict(base, step=k, target=T, part=part, npz=None, verified=False,
+                                failure="no_feasible_pose" if bs.get("status") == "no_feasible_pose" else bs.get("status"),
+                                detail=json.dumps(bs.get("why_counts") or bs)[:300], outcome={}))
+                continue
+            keys = ("PILE_YAW_DEG", "OFFX", "OFFY") + (("TILT_JSON", "HEADING_IDX") if cmd == "grasp" else ())
+            over = {kk: (bs[kk] if isinstance(bs[kk], str) else json.dumps(bs[kk]) if isinstance(bs[kk], (dict, list)) else repr(bs[kk]))
+                    for kk in keys if bs.get(kk) is not None}   # exactly as dense_seq_bs passes them (strings verbatim)
+        tries += 1
         npz = cd / f"{cmd}{k}_t{T}.npz"; e = dict(env, TARGET=str(T), **over)
         if cmd == "grasp":
             e["GRASP_ONLY"] = "1"; argv = [str(HP / "dense_run.py"), str(npz)]
@@ -360,7 +415,7 @@ for pile in piles:
         if "place" not in CMDS:
             raise _SkipPlace
         with open(pd / "seq.log", "w") as fh:
-            p = subprocess.run([a.python, "-u", str(HP / "dense_seq.py"), str(pd)], env=env, stdout=fh,
+            p = subprocess.run([a.python, "-u", str(HP / ("dense_seq_bs.py" if a.placement == "search" else "dense_seq.py")), str(pd)], env=env, stdout=fh,
                                stderr=subprocess.STDOUT, timeout=a.pile_timeout_s)
         if p.returncode != 0:
             stop = "seq_crash"
@@ -372,7 +427,7 @@ for pile in piles:
     steps = [json.loads(l) for l in open(pd / "seq.jsonl")] if (pd / "seq.jsonl").exists() else []
     if stop is None:
         last = steps[-1] if steps else {}
-        stop = ("no_feasible_target" if last.get("stop") == "no_feasible_target" else
+        stop = (last["stop"] if last.get("stop") in ("no_feasible_target", "no_feasible_pose") else
                 "max_picks" if len([s for s in steps if "target" in s]) >= int(env["MAX_PICKS"]) else "max_fails")
     trajs = []
     for s in steps:
