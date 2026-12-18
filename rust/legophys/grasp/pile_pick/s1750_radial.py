@@ -6,6 +6,9 @@ import numpy as np
 import pile_pick as p
 from push_try import load
 
+from pathlib import Path
+from shard_e_generation_guard import acquire
+_e_lease=acquire(Path(sys.argv[1]).parent)
 pj, poses, texts = load(os.environ['PILE'])
 wp = p.world_points(poses, [p.shape_points(t) for t in texts])
 t = int(os.environ['TARGET'])
