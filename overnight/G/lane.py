@@ -14,14 +14,14 @@ def report(rows):
    support=audit(d,m)
    if not support['passes']:success=False;reasons+=['terminal_grasp_support_or_named_jaw_not_proven']
   if b and not success:reasons+=['behavior_not_confirmed']
-  if im and not ground:reasons+=['no_grounded_public_command']
+  if im.get('actual_images') and not ground:reasons+=['no_grounded_public_command']
   for key,val in [('images',im),('check',ch)]:
    if 'error' in val:reasons.append(key+'_error')
   if done(m) and m['status']!='recorded':reasons.append(m['status'])
   if ch.get('bit_exact') and d.joinpath('pre_action_joints.npz').exists() and d.joinpath('terminal_measured_state.npz').exists() and not d.joinpath('causal_history.npz').exists():
    with np.load(d/'pre_action_joints.npz') as z,np.load(d/'terminal_measured_state.npz') as f:
     ticks=z['obs_completed_ticks'];q=np.r_[z['q_rad'],f['q_rad'][None]];v=np.r_[z['qdot_rad_s'],f['qdot_rad_s'][None]];applied=z['servo_setpoint_after_ff_rad'];prior=np.zeros((len(ticks),applied.shape[1]));ok=ticks>0;prior[ok]=applied[ticks[ok]-1];dst=d/'causal_history.tmp.npz';np.savez_compressed(dst,completed_ticks=ticks,measured_q_rad=q[ticks],measured_qdot_rad_s=v[ticks],prior_applied_mask=ok,prior_applied_servo_rad=prior,prior_applied_tick=ticks-1);dst.replace(d/'causal_history.npz')
-  row=dict(id=d.name,manifest=str((d/'manifest.json').relative_to(root)),seed=m['seed'],command=m['command'],target=m['target'],part=m['part'],split_group=m['split_group'],status=m['status'],original_behavior_success=orig(m),behavior_success=success,replay_energy_checked=ch.get('replay_energy_checked',False),bit_exact=ch.get('bit_exact',False),input_exported=im.get('actual_images',False),grounded=ground,causal_history=(d/'causal_history.npz').exists(),review_only=bool(reasons),reasons=reasons,input_ready=False,trainer_load_tested=False);allrows.append(row);c['attempts']+=1;c['recordings']+=m['status']=='recorded';c['distinct_seeds'].append(m['seed']);
+  row=dict(id=d.name,manifest=str((d/'manifest.json').relative_to(root)),seed=m['seed'],command=m['command'],target=m['target'],part=m['part'],split_group=m['split_group'],status=m['status'],original_behavior_success=orig(m),behavior_success=success,replay_energy_checked=ch.get('replay_energy_checked',False),bit_exact=ch.get('bit_exact',False),input_exported=im.get('actual_images',False),grounded=ground,causal_history=(d/'causal_history.npz').exists(),review_only=bool(reasons),reasons=reasons,input_ready=False,trainer_load_tested=False,check_stage=ch.get('stage_status') or ('completed' if ch.get('finished') else 'running_or_waiting'),images_stage=im.get('stage_status') or ('completed' if im.get('finished') else 'running_or_waiting'),check_finished=ch.get('finished'),images_finished=im.get('finished'));allrows.append(row);c['attempts']+=1;c['recordings']+=m['status']=='recorded';c['distinct_seeds'].append(m['seed']);
   if success:c['behavior_success_seeds'].append(m['seed'])
   for k in ('original_behavior_success','behavior_success','replay_energy_checked','bit_exact','review_only','input_exported','grounded'):c[k]+=int(row[k])
  for c in counts.values():
