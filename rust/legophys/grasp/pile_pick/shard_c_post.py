@@ -30,7 +30,7 @@ def status():
       try:detail=json.loads(ln).get('status')
       except ValueError:pass
       break
-   reason=(str(detail) if detail else why);reasons+=[reason]
+   reason=m.get('preflight_refusal') or (str(detail) if detail else why);reasons+=[reason]
    if m.get('failure_reason')!=reason:m['failure_reason']=reason;save(f,m)
   elif m['status']=='generating':reasons+=['in_flight']
   else:

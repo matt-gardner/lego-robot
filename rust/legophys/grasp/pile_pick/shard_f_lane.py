@@ -7,7 +7,7 @@ for f in (OUT.parent/'C').glob('*/manifest.json'):
  m=json.loads(f.read_text()); n=m.get('coverage',{}).get('pile_count');
  if n:counts[m['seed']]=n
 seeds.sort(key=lambda x:(counts.get(x[2],200),x[2])); n=len(seeds)
-start_sequence=int(os.environ.get('F_SEQUENCE_START','0'));selected=json.loads((OUT/'fresh_basic_candidates.json').read_text()) if (OUT/'fresh_basic_candidates.json').exists() else []
+start_sequence=int(os.environ.get('F_SEQUENCE_START','0'));catalog={'basic':'fresh_basic_candidates.json','edge':'fresh_raised_edges.json'}[os.environ.get('F_QUEUE','basic')];selected=json.loads((OUT/catalog).read_text()) if (OUT/catalog).exists() else []
 for i in range(start_sequence,1000):
  if time.time()>=cutoff or shutil.disk_usage(OUT).free<10*2**30:break
  cmd=('grasp','view','grasp','push','grasp','push')[i%6];epoch=i//n;_,j,seed,pile,entry,h,_,_=seeds[(i*5+epoch)%n];name=f'F-{i:03d}-{seed}-{cmd}';row=OUT/name
