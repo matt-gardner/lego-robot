@@ -3,9 +3,13 @@ from datetime import datetime,timezone
 import json,sys,time
 from shard_c_collect import OUT,sha,save,cutoff
 BOUNDARY=datetime.fromisoformat('2026-12-18T20:53:23.780759+00:00')
+# Numeric original pile families already in training, per coordinator. Retain all
+# new recordings from these families as ordinary collection, never holdout candidates.
+TRAINING_SEEDS=frozenset({1713,1730,1733,1736,1739})
+TRAINING_FAMILIES={f'list26:seed_{s:05d}' for s in TRAINING_SEEDS}
 def stamp(sec):return datetime.fromtimestamp(sec,timezone.utc).isoformat(timespec='microseconds')
 def scan():
- p=OUT/'validation_forward_ledger.json';old=json.loads(p.read_text()) if p.is_file() else {};known={x['id']:x for x in old.get('packets',[])};rows=[];before=[];inflight=[];families=set();read=lambda f:json.loads(f.read_text())
+ p=OUT/'validation_forward_ledger.json';old=json.loads(p.read_text()) if p.is_file() else {};known={x['id']:x for x in old.get('packets',[])+old.get('ordinary_postboundary_training_family_packets',[])};rows=[];before=[];inflight=[];families=set();read=lambda f:json.loads(f.read_text())
  for f in OUT.glob('H-*/manifest.json'):
   m=read(f);d=f.parent;src=d/'episode.npz';started=m.get('started_utc');status=m['status'];seed=int(m['seed']);family=f'list26:seed_{seed:05d}'
   if status=='generating' or (started and datetime.fromisoformat(started)>=BOUNDARY):families.add(family)
@@ -20,7 +24,12 @@ def scan():
   for key,filename in [('physical_replay','episode.verify.json'),('native_support_energy','native_diagnostics.json'),('grounding_refs','render_refs.json'),('causal_history','native_causal.npz'),('view_endpoint','held_view_geometry_id.json')]:packet[key]=str(d/filename) if (d/filename).is_file() else None
   rows.append(packet)
  # Preserve all previously seen held-out families, even after an unrecorded attempt concludes.
- families.update(old.get('withhold_entire_families',[]));out=dict(schema='prospective-H-family-quarantine-v1',local_observed_boundary_utc=BOUNDARY.isoformat(),updated_utc=datetime.now(timezone.utc).isoformat(),scope='All new completed H packets, original positives and negatives. The central coordinator owns the authoritative boundary and selection of five per command across H+I; no local admission. Withhold listed numeric seed families including source grasps, siblings and retries, not only listed packet hashes.',completed_preboundary_not_candidates=sorted(before),withhold_entire_families=sorted(families),in_flight=inflight,packets=sorted(rows,key=lambda x:(x['completion_utc'],x['id'])));save(p,out);return out
+ families.update(old.get('withhold_entire_families',[]));families-=TRAINING_FAMILIES
+ for x in rows+inflight:
+  x['validation_disposition']='ordinary_collection_training_family' if x['family'] in TRAINING_FAMILIES else 'pending_central_selection'
+  if x['family'] in TRAINING_FAMILIES:x['select_for_validation']=False
+ ordinary=[x for x in rows if x['family'] in TRAINING_FAMILIES];rows=[x for x in rows if x['family'] not in TRAINING_FAMILIES]
+ out=dict(excluded_training_seeds=sorted(TRAINING_SEEDS),ordinary_postboundary_training_family_packets=ordinary,schema='prospective-H-family-quarantine-v1',local_observed_boundary_utc=BOUNDARY.isoformat(),updated_utc=datetime.now(timezone.utc).isoformat(),scope='All new completed H packets, original positives and negatives. The central coordinator owns the authoritative boundary and selection of five per command across H+I; no local admission. Withhold listed numeric seed families including source grasps, siblings and retries, not only listed packet hashes.',completed_preboundary_not_candidates=sorted(before),withhold_entire_families=sorted(families),in_flight=inflight,packets=sorted(rows,key=lambda x:(x['completion_utc'],x['id'])));save(p,out);return out
 if __name__=='__main__':
  if len(sys.argv)>1 and sys.argv[1]=='watch':
   while time.time()<cutoff:scan();time.sleep(20)
