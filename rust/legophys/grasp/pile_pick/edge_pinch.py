@@ -112,5 +112,6 @@ else:
     rec = dict(status="no_feasible_pose", target=T, why_counts=why)
 if best is not None:
     score,rec=best;rec['feasible_scored']=feasible;rec['sampled_score']=list(score)
+    if score[0]>0:rec['status']='sampled_jaw_below_table';rec['note']='geometry planning miss, not a physical negative; no projected action executed'
 open(sys.argv[1], "w").write(json.dumps(rec) + "\n")
 print(json.dumps(dict(rec, TILT_JSON="...") if "TILT_JSON" in rec else rec))
