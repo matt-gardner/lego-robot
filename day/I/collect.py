@@ -37,11 +37,12 @@ def run():
    if cmd=='push':score=-abs(long-.020)*120-abs(h-.011)*180-abs(lo[2]+.003)*250-min(clutter,5)*.24+r*5
    choices.append((score,k))
   if not choices:continue
-  T=max(choices)[1];part=pj['plan'][T]['part_id'];aid=f'I{i:05d}-s{seed}-b{T}-{cmd}';dest=root/aid;ee=dict(env,PILE=str(pile),TARGET=str(T),CMD=cmd,R_TARGET={'grasp':'.225','view':'.215','push':'.20'}[cmd],GOAL_DIST='.09')
-  if cmd=='push':ee.update(DIR_DEG=str((90,-90,105,-75)[i%4]),DIST_MM='27',TIP_BELOW_MM='7')
+  from fresh_plan import choose
+  T,angle,hint=choose(wp,choices,cmd);part=pj['plan'][T]['part_id'];aid=f'I{i:05d}-s{seed}-b{T}-{cmd}';dest=root/aid;ee=dict(env,PILE=str(pile),TARGET=str(T),CMD=cmd,R_TARGET={'grasp':'.225','view':'.215','push':'.20'}[cmd],GOAL_DIST='.09')
+  if cmd=='push':ee.update(DIR_DEG=str(angle),DIST_MM='27',TIP_BELOW_MM='7')
   if cmd=='grasp':ee['GRASP_ONLY']='1'
   if time.time()>=cut:return
-  dest.mkdir();n+=1;m=dict(attempt_id=aid,command=cmd,seed=seed,split=pj.get('split'),split_group=f'list26:seed_{seed}',part=part,target=T,pile=str(pile),source_base='5f7148e',collector_commit=subprocess.check_output(['git','-C',str(repo),'rev-parse','HEAD'],text=True).strip(),accepted_list=str(a),accepted_sha256=sha(a),accepted_record=rec,pile_sha256=sha(pile/'pile.json'),snapshot_sha256=sha(pile/'world.snapshot'),wheel_sha256=sha(wheel),native_sha256=sha(legophys._native.__file__),robot_sha256=sha(robot),env=ee,source_camera_policy=source,started=now(),status='generating',actual_images=False,trainer_load_test=False,input_ready=False);save(dest/'manifest.json',m);print(now(),aid,'started',flush=True)
+  dest.mkdir();n+=1;m=dict(attempt_id=aid,command=cmd,seed=seed,split=pj.get('split'),split_group=f'list26:seed_{seed}',part=part,target=T,pile=str(pile),source_base='5f7148e',collector_commit=subprocess.check_output(['git','-C',str(repo),'rev-parse','HEAD'],text=True).strip(),initial_geometry_hint=hint,accepted_list=str(a),accepted_sha256=sha(a),accepted_record=rec,pile_sha256=sha(pile/'pile.json'),snapshot_sha256=sha(pile/'world.snapshot'),wheel_sha256=sha(wheel),native_sha256=sha(legophys._native.__file__),robot_sha256=sha(robot),env=ee,source_camera_policy=source,started=now(),status='generating',actual_images=False,trainer_load_test=False,input_ready=False);save(dest/'manifest.json',m);print(now(),aid,'started',flush=True)
   with (dest/'generation.log').open('x') as log:
    try:rc=subprocess.run([sys.executable,'-u',str(tools/'s1750_radial.py'),str(dest/'episode.npz')],cwd=tools,env=os.environ|ee,stdout=log,stderr=subprocess.STDOUT,timeout=1400).returncode;m.update(returncode=rc,status='recorded' if (dest/'episode.npz').exists() and rc==0 else 'no_recording')
    except subprocess.TimeoutExpired:m.update(status='probe_timeout')
