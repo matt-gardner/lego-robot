@@ -14,9 +14,9 @@ def main():
  trials=[];chosen=None
  # Search near-first strictly before executing even the original grasp prefix. Conservative radius bounds around part origin.
  rad=float(np.linalg.norm(foot,axis=1).max());base=math.atan2(body[1],body[0]);
- for length in (.030,.045,.060,.075,.09,.11):
+ for length in (.012,.020,.030,.0375,.045,.0525,.060,.0675,.075,.0825,.09,.10,.11):
   candidates=[]
-  for ad in range(0,360,15):
+  for ad in range(0,360,5):
    th=base+math.radians(ad);g=body[:2]+length*np.array([math.cos(th),math.sin(th)]);clear=float(tree.query(g)[0])-rad;rec=dict(shift_m=length,dir_deg=ad,xy_m=g.tolist(),radial_footprint_clearance_m=clear);trials.append(rec)
    if clear<.008:continue
    rr=np.linalg.norm(g); 
