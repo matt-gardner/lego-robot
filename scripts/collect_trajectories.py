@@ -193,8 +193,9 @@ def _mode_check(cmd, r):
                neighbours_max_mm=(r.get("neighbours") or {}).get("final_disp_mm_max"))
     if r.get("pass"):
         return True, None, None, out
-    if (r.get("final_xy_error_mm") or 1e9) > 8:
-        return False, "mode_fail_push_xy", f"xy {r.get('final_xy_error_mm')}", out
+    xy = r.get("final_xy_error_mm")
+    if xy is None or xy > 8:
+        return False, "mode_fail_push_xy", f"xy {xy}", out
     if (r.get("up_face_change_deg") or 0) > 5:
         return False, "mode_fail_push_tilt", f"face change {r.get('up_face_change_deg')}", out
     return False, "mode_fail_push_grasp", "jaws not closed at end", out
