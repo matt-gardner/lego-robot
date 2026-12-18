@@ -157,9 +157,56 @@ pub(crate) fn patch(r: &Region, other: &dyn Shape, pose: &Isometry3<f32>, predic
         return None;
     }
     pts.sort_by(|a, b| a.0.total_cmp(&b.0));
-    // Deepest, farthest from it, then the points maximising the triangle and the quad area
-    // (face_clip's reduction): a supported face keeps its corners.
-    let area = |a: &D, b: &D, c: &D| (b - a).cross(&(c - a)).dot(&f);
+    // Touching tier (s1536): a tilted region crossed by a polytope edge touches along a SEGMENT whose gap
+    // grows along it, while the band also admits region boundary points tens of um away. The spread-only
+    // reduction kept the deepest point plus 3 far in-band rim points (17-71 um, speculative) and dropped the
+    // touching segment's far end: one load-bearing row, no lever arm. Points within the contact slop of the
+    // deepest (the solver's 5 um: rows inside it are "touching" at contact resolution; face_clip's
+    // COPLANAR_SLOP_MM) are reduced first, including the exact points where polytope edges leave that slop
+    // band (the touching segment's ends); remaining slots are filled from the rest as before.
+    // Off: LEGOPHYS_FLAT_PATCH_SPREAD_ONLY=1.
+    let tiered = !crate::env_on("LEGOPHYS_FLAT_PATCH_SPREAD_ONLY");
+    if tiered {
+        let touch = pts[0].0 + SLOP_MM;
+        for &(a, b) in &pe {
+            let (x0, x1) = (xs[a], xs[b]);
+            let dx = x1 - x0;
+            let gd = f.dot(&dx);
+            if gd.abs() > 1e-12 {
+                let t = (touch - gap_of(&x0)) / gd;
+                if (0.0..=1.0).contains(&t) {
+                    push(x0 + dx * t, &mut pts);
+                }
+            }
+        }
+        pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
+    let n_touch = if tiered { pts.iter().take_while(|p| p.0 <= pts[0].0 + SLOP_MM * (1. + 1e-9)).count() } else { pts.len() };
+    let mut keep = reduce4(&pts[..n_touch], &f);
+    if keep.len() < 4 && n_touch < pts.len() {
+        // fill from the rest: the point farthest from the kept set, repeatedly
+        while keep.len() < 4 {
+            let far = (n_touch..pts.len()).filter(|i| !keep.contains(i)).max_by(|&a, &b| {
+                let da = keep.iter().map(|&k| (pts[a].1 - pts[k].1).norm()).fold(f64::INFINITY, f64::min);
+                let db = keep.iter().map(|&k| (pts[b].1 - pts[k].1).norm()).fold(f64::INFINITY, f64::min);
+                da.total_cmp(&db)
+            });
+            match far {
+                Some(i) if keep.iter().all(|&k| (pts[i].1 - pts[k].1).norm() > 0.1) => keep.push(i),
+                _ => break,
+            }
+        }
+    }
+    Some(keep.into_iter().map(|i| pts[i]).collect())
+}
+
+/// Contact slop (mm): the solver's touching resolution (rows within 5 um are "touching").
+const SLOP_MM: f64 = 0.005;
+
+/// Deepest (index 0, pts sorted by gap), farthest from it, then the points maximising the triangle and the
+/// quad area (face_clip's reduction): a supported face keeps its corners. Indices into `pts`.
+fn reduce4(pts: &[(f64, D, D)], f: &D) -> Vec<usize> {
+    let area = |a: &D, b: &D, c: &D| (b - a).cross(&(c - a)).dot(f);
     let mut keep = vec![0usize];
     let p0 = pts[0].1;
     if let Some(i1) = (1..pts.len()).max_by(|&a, &b| (pts[a].1 - p0).norm().total_cmp(&(pts[b].1 - p0).norm())) {
@@ -179,5 +226,5 @@ pub(crate) fn patch(r: &Region, other: &dyn Shape, pose: &Isometry3<f32>, predic
             }
         }
     }
-    Some(keep.into_iter().map(|i| pts[i]).collect())
+    keep
 }
