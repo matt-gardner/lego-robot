@@ -22,6 +22,23 @@ import os as _os
 SNAP_TICKS = sorted(int(t) for t in _os.environ.get("PILE_SNAPSHOT_TICKS", "").split(",") if t)
 HIRATE_FROM = int(_os.environ.get("PILE_HIRATE_FROM_TICK", "0") or 0)  # per-tick poses after this tick
 SNAP_DIR = Path(_os.environ.get("PILE_SNAPSHOT_DIR", "."))
+# Compute budget (exact launchers, opt-in via PILE_BUDGET_SNAPSHOT=1): on SIGTERM from the launcher's wall-time cap,
+# save the current world (snapshot + poses) for convergence work and exit 75. Off by default: no handler installed,
+# so default runs are unchanged.
+_BUDGET_W = [None]
+
+
+def _budget_term(signum, frame):
+    w = _BUDGET_W[0]
+    if w is not None:
+        (SNAP_DIR / f"budget_tick{w.tick}.snapshot").write_bytes(bytes(w.save()))
+        np.save(SNAP_DIR / f"budget_tick{w.tick}_poses.npy", np.asarray(w.poses(), np.float64))
+    _os._exit(75)
+
+
+if _os.environ.get("PILE_BUDGET_SNAPSHOT") == "1":
+    import signal as _signal
+    _signal.signal(_signal.SIGTERM, _budget_term)
 LAST = {}
 DROP_GAP = .005  # spawn 5 mm above the local surface under each part's footprint
 BATCH_SETTLE_S = .6
@@ -161,6 +178,7 @@ def load_list(path, exclude_kinds=(), pieces_dir=None, engine_override=False):
 class Recorder:
     def __init__(self, world, total):
         self.w, self.total, self.frames, self.times = world, total, [], []
+        _BUDGET_W[0] = world
         self.every = max(1, round(1 / FPS / world.dt))
         self.hi, self.hi_t = [], []
 
