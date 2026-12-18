@@ -89,7 +89,7 @@ def _try(rot, contact, e, u):
 
 wp0 = world_points(P0, [shape_points(t) for t in texts])
 p = wp0[T][:, :2].mean(0)
-why = {};rank_edge=Path(sys.argv[1]).parent.name.startswith('C-edge-');best=None;feasible=0
+why = {};rank_edge=Path(sys.argv[1]).parent.name.startswith('C-edge-') or os.environ.get('F_RANK_EDGE')=='1';best=None;feasible=0
 if rank_edge:
     import jaw_geom,pile_pick
     doc=json.loads(pile_pick.ROBOT.read_text());arm_vol=pick_plan.ArmVolumes(doc);jaw_vertices=[jaw_geom._verts(doc,k) for k in (4,5)];lim=w.arm_limits()[5];op=float(lim[0]+float(os.environ.get('OPEN_FRAC','.3'))*(lim[1]-lim[0]));other=np.vstack([pts for i,pts in enumerate(wp0) if i!=T]);

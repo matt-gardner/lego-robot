@@ -29,6 +29,16 @@ if env['CMD']=='grasp':
     # Planner-only: choose swept bands using the actual jaw table and jaw-parallel heading ranks.
     # Keep the named target and input pile unchanged; original physical criteria and native dynamics are unchanged.
     env.update(JAW_PARALLEL='1',KEEP_FIRST_LIFT='1')
+    # Use a raised edge for thin slanted parts rather than closing vertically on empty space.
+    loc=p.shape_points(texts[t]);dims=np.ptp(loc,axis=0);thin=int(np.argmin(dims));up=abs(float(p.quat_rot(poses[t,3:])[2,thin]));edge_ok=dims[thin]<=.012 and dims.max()>=.028 and .55<up<.9999 and wp[t][:,2].max()-p.TABLE_Z>.015
+    if edge_ok and _od.parent.name=='F':
+        import subprocess
+        planfile=_od/'edge_plan.json'
+        with (_od/'edge_preflight.log').open('x') as out:
+            try:ret=subprocess.run([sys.executable,'-u',str(p.HERE/'edge_pinch.py'),str(planfile)],env=dict(env,F_RANK_EDGE='1'),stdout=out,stderr=subprocess.STDOUT,timeout=100).returncode
+            except subprocess.TimeoutExpired:ret=124
+        ep=json.loads(planfile.read_text()) if ret==0 and planfile.exists() else {}
+        if ep.get('status')=='ok':env.update({k:ep[k] for k in ('PILE_YAW_DEG','OFFX','OFFY','TILT_JSON')})
 if env['CMD']=='push':
     g = wp[t][:,:2] @ np.array([[c,s],[-s,c]]) + o
     th = math.radians(float(env['DIR_DEG']))
