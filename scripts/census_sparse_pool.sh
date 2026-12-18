@@ -13,7 +13,7 @@ set -euo pipefail
 RUN=${1:?RUN_DIR}; OUT=${2:?OUT_DIR}
 PY=${PY:?set PY to a census python that loads r2 catalogs}; NLISTS=${NLISTS:-2}; pids=()
 CENSUS=/workspace/lp-pick2/rust/legophys/grasp/pile_pick/supply_census.py
-export ROBOT_FILE=${ROBOT_FILE:-/mnt/dockyard/lego-robot-data/outputs/pick-census-env/so101.legophys-robot.json}
+export ROBOT_FILE=${ROBOT_FILE:-/mnt/dockyard/lego-robot-data/outputs/dense-pick/scan/robot-6d84c235.json}   # coordinator: training robot 6d84c235 (was b0212e82)
 test -f "$CENSUS" && test -f "$ROBOT_FILE"
 test ! -e "$OUT" || { echo "$OUT exists; refusing to overwrite"; exit 1; }
 mkdir -p "$OUT"
