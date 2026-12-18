@@ -151,7 +151,7 @@ def main(out):
         z_site = max(z_site, TABLE_Z + tip_below + 0.0015)
         gap = float(os.environ.get("PUSH_STANDOFF_MM", "14")) * 1e-3          # site-to-part-face at start (jaw half-thickness + margin)
         start = np.r_[ctr[:2] - d * (ext + gap), z_site]
-        end = np.r_[goal - d * (ext + gap - float(os.environ.get("PUSH_OVER_MM", "0")) * 1e-3), z_site]
+        end = np.r_[goal - d * (ext + gap - float(os.environ.get("PUSH_OVER_MM", "16")) * 1e-3), z_site]
         hd0 = math.atan2(d[1], d[0])
         cand = []
         for hd in (hd0 + math.pi / 2, hd0, hd0 - math.pi / 2, hd0 + math.pi):
