@@ -102,13 +102,46 @@ def main():
         pix=mi.render(sc,sensor=s,spp=prof['samples'],seed=seed); arr=np.asarray(mi.Bitmap(pix*prof['exposure_gain']).convert(mi.Bitmap.PixelFormat.RGB,mi.Struct.Type.UInt8,srgb_gamma=True)); assert np.ptp(arr)>20; tmp=out/(name+'.tmp.png'); assert cv2.imwrite(str(tmp),cv2.cvtColor(arr,cv2.COLOR_RGB2BGR));tmp.replace(out/(name+'.png'))
     frame(0); ref=json.loads((row/'reference_receipt.json').read_text()); x,y,z,d,az,el=map(float,ref['source_camera_parameters'].split(',')); az,el=np.deg2rad([az,el]);forward=np.array([np.cos(az)*np.cos(el),np.sin(az)*np.cos(el),np.sin(el)]); target=np.array([x,y,z]);org=target-d*forward; sensor=mi.load_dict({'type':'perspective','fov_axis':'y','fov':float(model.vis.global_.fovy),'to_world':T.look_at(origin=org,target=target,up=[0,0,1]),'near_clip':.001,'far_clip':4,'film':{'type':'hdrfilm','width':400,'height':300,'rfilter':{'type':'tent'}}});
     yy,xx=np.mgrid[:300,:400]; uv=mi.Point2f((xx.ravel()+.5)/400,(yy.ravel()+.5)/300); rays,_=sensor.sample_ray(0,.5,uv,mi.Point2f(.5)); si=sc.ray_intersect(rays); byname={s.id():s for s in sc.shapes()}; ti=int(a['target']); mask=np.asarray(si.instance==byname[f'b{ti}']).reshape(300,400); table=np.asarray(si.instance==byname[f'r{model.geom("table").id}']).reshape(300,400); yv,xv=np.where(mask); assert len(xv)>0, 'target invisible in photoreal source'; orig=json.loads((row/'public/source_binding.json').read_text()); cmd=json.loads((row/'public/public_command.json').read_text()); dest=orig.get('destination_click_xy'); di=None if dest is None else np.rint(dest).astype(int); assert di is None or (0<=di[0]<400 and 0<=di[1]<300 and table[di[1],di[0]]), 'goal occluded in photoreal source'; click0=orig['target_click_xy']; dist=(xv-click0[0])**2+(yv-click0[1])**2; ix=int(np.argmin(dist)); assert dist[ix]<=16,'target camera mismatch'; cmd['entities'][0]['box_cxcywhr']=[float((xv.max()+xv.min()+1)/800),float((yv.max()+yv.min()+1)/600),float((xv.max()-xv.min()+1)/400),float((yv.max()-yv.min()+1)/300),0.];
-    if not args.audit_only:image(sensor,'source',prof['seed'])
-    (out/'command.json').write_text(json.dumps(cmd)); (out/'grounding.json').write_text(json.dumps({'visible_target_pixels':int(len(xv)),'click_xy':[int(xv[ix]),int(yv[ix])],'goal_xy':dest,'goal_center_visible':di is not None,'source_sha256':sha(out/'source.png'),'same_source_camera':ref['source_camera_parameters']}));
+    def record(name, value, immutable=True):
+        path = out / name
+        if immutable and path.exists():
+            if json.loads(path.read_text()) != value:
+                raise ValueError(f'checkpoint mismatch: {path}')
+            return
+        tmp = out / (name + '.tmp'); tmp.write_text(json.dumps(value)); tmp.replace(path)
+
+    def check_png(path, height, width):
+        arr = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+        if arr is None or arr.shape != (height,width,3) or arr.dtype != np.uint8 or np.ptp(arr) <= 20:
+            raise ValueError(f'bad image: {path}')
+        return sha(path)
+
+    assert indices.dtype.kind in 'iu' and indices.ndim == 1 and len(indices) and np.all(np.diff(indices.astype(np.int64)) > 0) and indices[0]>=0 and indices[-1]<len(q)
+    rec_hash=sha(row/'episode.npz'); timing=args.indices.with_name('timing.json')
+    if timing.exists():
+        plan=json.loads(timing.read_text()); assert plan['source_sha256']==rec_hash and plan['source_frames']==len(q)
+        assert np.array_equal(indices,np.concatenate([np.arange(lo,hi+1) for lo,hi in plan['segments']]))
+    assert sha(row/'public_source.png')==ref['source_rgb_sha256']==orig['rgb_sha256']
+    setup={'recording_sha256':rec_hash,'ldraw_dependencies':lib.hashes,'fixture_sha256':sha(FIXTURE),'profile_sha256':sha(PROFILE),'mitsuba':mi.__version__,'spp':prof['samples'],'wrist_size':[320,240],'source_size':[400,300],'material_note':'LDraw print colors; inherited body colors use original deterministic scene palette','renderer':'path tracing, no physics steps'}
+    if any(out.glob('wrist_*.png')) and not all((out/f).is_file() for f in ('setup.json','source.png','grounding.json','command.json')):raise ValueError('incomplete checkpoint metadata')
+    record('setup.json',setup)
+    if not (out/'source.png').exists():
+        if args.audit_only:raise ValueError('missing frozen source')
+        image(sensor,'source',prof['seed'])
+    record('command.json',cmd); record('grounding.json',{'visible_target_pixels':int(len(xv)),'click_xy':[int(xv[ix]),int(yv[ix])],'goal_xy':dest,'goal_center_visible':di is not None,'source_sha256':check_png(out/'source.png',300,400),'same_source_camera':ref['source_camera_parameters']})
+    record('inputs.json',{'indices_sha256':sha(args.indices),'timing_sha256':sha(timing) if timing.exists() else None,'original_source_sha256':orig['rgb_sha256'],'ldconfig_sha256':sha(LDRAW/'ldraw/LDConfig.ldr'),'recording_sha256':rec_hash,'setup_sha256':sha(out/'setup.json'),'drjit':dr.__version__,'mujoco':mj.__version__})
+    cached={p.name:check_png(p,240,320) for p in out.glob('wrist_*.png') if not p.name.endswith('.tmp.png')}
+    expected={f'wrist_{i:04d}.png' for i in indices}; assert cached.keys()<=expected
+    ledger=out/'wrist_sha256.json'
+    if ledger.exists():
+        assert json.loads(ledger.read_text()).items()<=cached.items(), 'wrist checkpoint mismatch'
+    record(ledger.name,cached,False)
     if args.audit_only:return
-    (out/'setup.json').write_text(json.dumps({'recording_sha256':sha(row/'episode.npz'),'ldraw_dependencies':lib.hashes,'fixture_sha256':sha(FIXTURE),'profile_sha256':sha(PROFILE),'mitsuba':mi.__version__,'spp':prof['samples'],'wrist_size':[320,240],'source_size':[400,300],'material_note':'LDraw print colors; inherited body colors use original deterministic scene palette','renderer':'path tracing, no physics steps'}));
     for n,i in enumerate(indices):
-        name=f'wrist_{i:04d}';
-        if not (out/(name+'.png')).exists():frame(int(i));image(0,name,prof['seed']+int(i))
-        if n%25==0:print('saved',n+1,'of',len(indices),'observation',i,flush=True)
-    (out/'complete.json').write_text(json.dumps({'frames':len(indices),'max_link_position_error_m':max_fk})); print('complete',flush=True)
+        name=f'wrist_{i:04d}'; frame(int(i))
+        if name+'.png' not in cached:
+            image(0,name,prof['seed']+int(i)); cached[name+'.png']=check_png(out/(name+'.png'),240,320); record(ledger.name,cached,False)
+            print('saved',n+1,'of',len(indices),'observation',i,flush=True)
+    assert cached.keys()==expected
+    record('complete.json',{'frames':len(indices),'max_link_position_error_m':max_fk,'wrist_hashes_sha256':sha(ledger)}); print('complete',flush=True)
 if __name__=='__main__':main()
