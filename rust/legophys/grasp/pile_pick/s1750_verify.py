@@ -28,11 +28,20 @@ def compare(k):
 
 # Sensor readbacks only (no finite differences). State at index i is BEFORE cmd[i].
 q_tick=np.empty((len(cmds)+1,6)); dq_tick=np.empty_like(q_tick)
-q_tick[0]=w.joints(); dq_tick[0]=w.joint_velocities()
+q_tick[0]=w.joints(); dq_tick[0]=w.joint_velocities(); support_N={}
+# Signed vertical impulse on neighbor from the named target during the final 100 ms of settle.
+# Direct-pair bookkeeping, no geometry-based load claims; reference method A/f99190f.
 assert tick[0]==0; compare(0); j+=1
 for i,(c,k_) in enumerate(zip(cmds,ph),1):
     k=str(k_); p.control(w,c); acc.pre(w); w.step(1); acc.post(w)
     q_tick[i]=w.joints(); dq_tick[i]=w.joint_velocities()
+    if 200<i<=250:
+        for contact in w.impulse_ledger()['last_native_interval']['pairs']:
+            a,z=contact['a'],contact['b'];
+            if a['kind']!='pile' or z['kind']!='pile':continue
+            ai,zi=a['body_id']-1,z['body_id']-1;imp=contact['impulse_on_b_world_ns'][2]/.1
+            if ai==target:support_N[zi]=support_N.get(zi,0.)+imp
+            if zi==target:support_N[ai]=support_N.get(ai,0.)-imp
     t,de,work,_,_=acc.per_tick[-1]; phases.setdefault(k,[]).append((de,work));
     if (i-1)%50==0: windows.append(dict(t_start_s=(i-1)*w.dt,t_end_s=t,excess_uJ=0.,phases=[]))
     win=windows[-1]; win['t_end_s']=t; win['excess_uJ']+=(de-work)*1e6
@@ -48,5 +57,6 @@ if np.all(errors==0):
     if not dst.exists(): np.savez_compressed(dst,joint_q_rad=q_tick,joint_qdot_rad_s=dq_tick,obs_to_tick=tick,previous_control_index=np.arange(len(cmds)+1,dtype=np.int64)-1,dt_s=w.dt)
 summary=acc.report(); phase_excess={k:float(np.diff(np.sum(v,axis=0)[::-1])[0]*1e6) for k,v in phases.items()}
 out=dict(run=src.name,sha256=sha(src),native_sha256=native_sha,robot_sha256=robot_sha,pile_sha256=sha(p.PILE/'pile.json'),config=legophys.CONFIG,dt=w.dt,env=r['env'],command_outcome=r,frames=j,pose_xyz_max_mm=errors[0],quat_max_abs=errors[1],joints_max_abs=errors[2],links_max_abs=errors[3],bit_exact_all=bool(np.all(errors==0)),max_neighbor_speed_m_s=vmax,energy_whole=summary,phase_excess_uJ=phase_excess,command_window_excess_uJ=sum(v for k,v in phase_excess.items() if k in ('view','hold','reorient','transport','place','push')),window_width_s=.1,flagged_100ms_gt_1uJ=[x for x in windows if x['excess_uJ']>1],max_window=max(windows,key=lambda x:x['excess_uJ']))
+out['initial_direct_signed_vertical_load_N']={str(key):value for key,value in support_N.items()};out['load_measurement']='0.4<t<=0.5 s; positive = target exerted upward average force on named neighbor, negative = neighbor supported target. Private diagnostic.'
 src.with_suffix('.verify.json').write_text(json.dumps(out,indent=2,default=lambda x:x.item())+'\n')
 print(out['bit_exact_all'], summary['system_excess_uJ'],out['command_window_excess_uJ'],out['max_window'],flush=True)
