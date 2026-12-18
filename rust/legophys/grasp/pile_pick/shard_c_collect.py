@@ -26,7 +26,7 @@ def jobs():
   for j,(seed,pile,entry,h) in enumerate(seeds):
    cmd=['view','push','place','grasp','push','place'][(j+epoch)%6]; name=f'C-{epoch:03d}-{seed}-{cmd}'; yield epoch,j,seed,pile,entry,h,cmd,name
 
-def one(epoch,j,seed,pile,entry,h,cmd,name):
+def one(epoch,j,seed,pile,entry,h,cmd,name,compact=False):
  row=OUT/name
  if row.exists():return
  pj,P,texts=load(pile); wp=p.world_points(P,[p.shape_points(x) for x in texts]); lo=np.array([v.min(0) for v in wp]); hi=np.array([v.max(0) for v in wp]); ctr=(lo+hi)/2; radius=np.linalg.norm(ctr[:,:2]-ctr[:,:2].mean(0),axis=1); radial=radius.argsort().argsort()/(len(P)-1)
@@ -38,12 +38,21 @@ def one(epoch,j,seed,pile,entry,h,cmd,name):
   if cmd in ('place','grasp'):score+=max(0,(max(ext[:2])-.035)*85)+max(0,(.009-ext[2])*720)
   if cmd=='push': score+=5*max(0,lo[i,2]-.005)+max(0,(.008-ext[2])*300)
   if cmd=='view':score-=min(.04,max(ext[:2]))*20
+  if compact:
+   # Tightest observed hull-aligned rectangle; axis-aligned footprint can make a narrow rotated brick look square.
+   from scipy.spatial import ConvexHull
+   pts=wp[i][:,:2];hull=pts[ConvexHull(pts).vertices];edges=np.diff(np.r_[hull,hull[:1]],axis=0);angles=np.arctan2(edges[:,1],edges[:,0]);cs,sn=np.cos(angles),np.sin(angles);span=np.ptp(pts@np.vstack([cs,sn]),axis=0);cross=np.ptp(pts@np.vstack([-sn,cs]),axis=0);ii=np.argmin(span*cross);short,long=sorted([span[ii]*1000,cross[ii]*1000]);hmm=ext[2]*1000
+   score=abs(short-8.5)*.8+abs(long-24)*.16+abs(hmm-12)*.55+over*10+abs(near-2)*.7+max(0.,lo[i,2]-.01)*450+12*(1-z)+max(.4-radial[i],0.)*4
+   if cmd=='push': score=abs(hmm-9)*.3+max(0.,lo[i,2]-.002)*900+over*7+abs(short-14)*.24+abs(long-29)*.14+abs(near-2)*.6
   rows.append((score,i,over,near))
  rows.sort(); k=min(epoch//2%4,len(rows)-1); _,i,over,near=rows[k]; row.mkdir(); target=pj['plan'][i]['part_id']; envbase=dict(OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='1',LP_NUM_THREADS='1',MUJOCO_GL='egl',PYOPENGL_PLATFORM='egl',EGL_PLATFORM='surfaceless',LEGOPHYS_PROFILE='exact',LEGOPHYS_STICK_R1='1',ARM_DT='0.002',JAW_BAND_RULE='swept',OPEN_FRAC='0.3',ROBOT_FILE=str(ROB),PILE=str(pile),TARGET=str(i),CMD=cmd,R_TARGET=str((.215,.235,.205)[(j+epoch)%3] if cmd!='view' else (.215,.20,.235)[epoch%3]),GOAL_DIST=str((.075,.09,.11)[(j+epoch)%3]))
  if cmd=='push':envbase.update(DIST_MM=str((22,27,32)[(j+epoch)%3]),DIR_DEG=str((90,135,-90,-135)[(j+epoch)%4]),TIP_BELOW_MM='7')
+ if compact:
+  envbase.update(R_TARGET='.235' if cmd!='push' else '.200',GOAL_DIST='.11');
+  if cmd=='push':envbase.update(DIST_MM='25',DIR_DEG='90',PUSH_CORRECT='0')
  if cmd=='grasp':envbase['GRASP_ONLY']='1'
  m=dict(id=name,split=None,split_group=f'list26:seed_{seed:05d}',seed=seed,command=cmd,target_index=i,target_part=target,coverage=dict(overlaps_above_aabb=over,neighbors_35mm=near,radial_percentile=float(radial[i]),extents_mm=((hi[i]-lo[i])*1000).tolist(),pile_count=len(P)),pile=str(pile),accepted_record=entry,accepted_list_sha256=h,pile_sha256=sha(pile/'pile.json'),snapshot_sha256=sha(pile/'world.snapshot'),robot_sha256=ID['robot_sha256'],wheel_sha256=ID['wheel_sha256'],native_sha256=ID['native_sha256'],source_commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=HERE,text=True).strip(),env=envbase,driver='s1750_radial.py',status='generating',actual_images=False,trainer_load_tested=False,started_utc=datetime.datetime.now(datetime.timezone.utc).isoformat())
- save(row/'manifest.json',m); print(name,target,i,flush=True); rc=calls(['s1750_radial.py',row/'episode.npz'],dict(os.environ,**envbase),row/'generation.log',1100); m['generation_rc']=rc; m['status']='generation_failed';
+ save(row/'manifest.json',m); print(name,target,i,flush=True); rc=calls(['s1750_radial.py',row/'episode.npz'],dict(os.environ,**envbase),row/'generation.log',1850 if compact else 1100); m['generation_rc']=rc; m['status']='generation_failed';
  if rc==0 and (row/'episode.npz').exists():
   with np.load(row/'episode.npz') as d:r=json.loads(str(d['result'])); m.update(recording='episode.npz',recording_sha256=sha(row/'episode.npz'),original_behavior_pass=bool(r.get('pass') if cmd in ('push','view') else r.get('grasp_pass') if cmd=='grasp' else r.get('picked') and r.get('placed') and not r.get('aborted')),frames=len(d['t']),controls=len(d['cmd']),goal_xy=r['env']['GOAL'],rigid_transform={k:r['env'][k] for k in ('OFFX','OFFY','PILE_YAW_DEG')},status='recorded')
  save(row/'manifest.json',m)
