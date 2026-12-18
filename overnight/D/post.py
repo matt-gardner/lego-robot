@@ -74,6 +74,15 @@ def progress():
    for name in ('images','behavior','check'):
     p=d/(name+'.json')
     if p.exists():e.update(json.loads(p.read_text()))
+   if m['status']=='recorded' and m['command']=='place':
+    fp=d/'frozen_goal_check.json'
+    if not fp.exists():
+     with np.load(d/'episode.npz') as z:
+      declared=np.fromstring(m['result']['env']['GOAL'],sep=',');executed=z['goal'][:2];final=z['bodies'][-1,m['target'],:2];err=float(np.linalg.norm(final-declared)*1000);shift=float(np.linalg.norm(executed-declared)*1000)
+     save(fp,dict(declared_xy_m=declared.tolist(),executed_xy_m=executed.tolist(),last_observed_xy_m=final.tolist(),last_observed_frozen_goal_error_mm=err,declared_goal_shift_mm=shift,original_placed=m['result'].get('placed',False),unchanged_goal=shift<=1e-8,goal_achievement_within_original_10mm=err<=10))
+    gc=json.loads(fp.read_text());e['frozen_goal_check']='frozen_goal_check.json'
+    if not gc['unchanged_goal'] or not gc['goal_achievement_within_original_10mm']:
+     e['behavior_success']=False;e.setdefault('reasons',[]).append('planner retargeted' if not gc['unchanged_goal'] else 'missed original declared goal')
    keys=('seed','attempt_id','part','target','command','status');row={k:m[k] for k in keys};row.update(e);row.update(input_ready=False,trainer_load_test=False,manifest=str(f.relative_to(root)));rows.append(row);c=by.setdefault(m['command'],dict(attempts=0,seeds=set(),recorded=0,behavior_success=0,replay_energy_checked=0,review_only=0,actual_images=0,input_ready=0));c['attempts']+=1;c['seeds'].add(m['seed']);c['recorded']+=m['status']=='recorded'
    for k in ('behavior_success','replay_energy_checked','review_only','actual_images'):c[k]+=bool(e.get(k))
    details=dict(**row,files=sorted(p.name for p in d.iterdir() if p.is_file() and not p.name.endswith('.tmp') and p.name!='evidence.json'),exact_pre_action_q_qdot=(d/'pre_action_joints.npz').exists(),public_command=(d/'public_command.json').exists(),generation_manifest='manifest.json',diagnostic_outcomes='episode.verify.json / episode.motion.json',command_and_control='public_command.json / aligned_controls.npz / pre_action_joints.npz',actual_rgb='external.png.zip / wrist.png.zip' if e.get('actual_images') else None)
