@@ -39,8 +39,8 @@ def index():
    elif cmd=='view':
     g=d/'held_view_geometry_id.json'
     if g.exists():
-     check=read(g);assert check['recording_sha256']==m['recording_sha256'];good=bool(check['passed'])
-     if not good:reasons.append('held_wrist_target_pixel_gate_failed')
+     check=read(g);assert check['recording_sha256']==m['recording_sha256'];good=bool(check['passed'] and v.exists())
+     if not check['passed']:reasons.append('held_wrist_target_pixel_gate_failed')
     else:reasons.append('awaiting_named_target_wrist_image_validation')
    elif cmd=='grasp' and (d/'secure_hold_check.json').exists():good=qualified(d)['physical_hold_check_pass']
    elif cmd=='place' and (d/'frozen_goal_check.json').exists():
@@ -85,6 +85,9 @@ if __name__=='__main__':
    for f in c.OUT.glob('H-*/manifest.json'):
     m=read(f);d=f.parent
     if m.get('recording') and not (d/'render_refs.json').exists():prepare(d,m)
+    if m.get('recording') and m['command']=='view' and m.get('original_behavior_pass') and not (d/'held_view_geometry_id.json').exists() and not (d/'held_view_audit.log').exists():
+     # Bounded ID-only CPU endpoint audit independent of replay or energy. A failed subprocess leaves a log; never silently rerun it.
+     env=dict(os.environ,OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='1',LP_NUM_THREADS='1',NO_BOX='1',LIBGL_ALWAYS_SOFTWARE='1',GALLIUM_DRIVER='llvmpipe',MUJOCO_GL='egl',PYOPENGL_PLATFORM='egl',EGL_PLATFORM='surfaceless');rc=c.calls(['day_h_view_mask.py',d.name],env,d/'held_view_audit.log',150);c.save(d/'held_view_audit_exit.json',dict(returncode=rc))
    index();time.sleep(30)
   sys.exit()
  limit=int(sys.argv[1]);done=0
