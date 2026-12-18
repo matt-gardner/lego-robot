@@ -5,7 +5,7 @@ import numpy as np
 import legophys
 import pile_pick as p
 from push_try import load
-D=Path('/mnt/dockyard/lego-robot-data'); OUT=D/'outputs/overnight-20261218/C'; ROOT=D/'lego-canonical/piles-rust-v13-0616-list26'; HERE=Path(__file__).resolve().parent
+D=Path('/mnt/dockyard/lego-robot-data'); OUT=D/'outputs/overnight-20261218/E'; ROOT=D/'lego-canonical/piles-rust-v13-0616-list26'; HERE=Path(__file__).resolve().parent
 ID=json.loads((D/'outputs/dense-four-s1750/identity.json').read_text()); ROB=Path(ID['robot']); cutoff=datetime.datetime(2026,12,18,15,tzinfo=datetime.timezone.utc).timestamp()
 def sha(f): return hashlib.file_digest(open(f,'rb'),'sha256').hexdigest()
 def save(f,v):
