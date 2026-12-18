@@ -1,0 +1,3510 @@
+{
+  "observed": "2026-12-18T15:00:00.058871+00:00",
+  "cutoff": "2026-12-18T15:00:00Z",
+  "meaning": "Exact cutoff evidence by receipt/file mtime and finished timestamps. One-second safety margin closes enrollment for unstarted stage work. Pending means not performed; in-progress may finish after cutoff. Final as-of snapshot and rehash separate.",
+  "all_started_by_cutoff": true,
+  "attempt_starts": [
+    {
+      "id": "G00000-s1949-grasp",
+      "seed": 1949,
+      "command": "grasp",
+      "start": "2026-12-18T11:28:31.965389+00:00",
+      "generation_status_at_cutoff": "recorded",
+      "manifest": "G00000-s1949-grasp/manifest.json",
+      "at_or_before_cutoff": true,
+      "recordings": 1,
+      "behavior_success": true,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "input_exported": true,
+      "grounded": true,
+      "input_ready": false,
+      "check_state": "finished",
+      "images_state": "finished",
+      "files": {
+        "pre_action_joints.npz": {
+          "bytes_at_snapshot": 442216,
+          "mtime": 1797594732.0853515,
+          "present_by_cutoff": true
+        },
+        "verify.log": {
+          "bytes_at_snapshot": 419,
+          "mtime": 1797594732.0584657,
+          "present_by_cutoff": true
+        },
+        "camera.json": {
+          "bytes_at_snapshot": 3426,
+          "mtime": 1797593894.5899117,
+          "present_by_cutoff": true
+        },
+        "behavior.json": {
+          "bytes_at_snapshot": 88,
+          "mtime": 1797593893.8350766,
+          "present_by_cutoff": true
+        },
+        "images.log": {
+          "bytes_at_snapshot": 584,
+          "mtime": 1797594543.0100787,
+          "present_by_cutoff": true
+        },
+        "external.png.zip": {
+          "bytes_at_snapshot": 9387763,
+          "mtime": 1797594259.0032792,
+          "present_by_cutoff": true
+        },
+        "episode.verify.json": {
+          "bytes_at_snapshot": 8277,
+          "mtime": 1797594732.058339,
+          "present_by_cutoff": true
+        },
+        "episode.mp4": {
+          "bytes_at_snapshot": 217946,
+          "mtime": 1797594543.8552673,
+          "present_by_cutoff": true
+        },
+        "wrist.png.zip": {
+          "bytes_at_snapshot": 8788764,
+          "mtime": 1797594543.4586377,
+          "present_by_cutoff": true
+        },
+        "grasp_prefix_check.log": {
+          "bytes_at_snapshot": 0,
+          "mtime": 1797593886.973269,
+          "present_by_cutoff": true
+        },
+        "terminal_hold_geometry_v2.json": {
+          "bytes_at_snapshot": 913,
+          "mtime": 1797595759.274836,
+          "present_by_cutoff": true
+        },
+        "motion.log": {
+          "bytes_at_snapshot": 0,
+          "mtime": 1797593893.6689694,
+          "present_by_cutoff": true
+        },
+        "images.json": {
+          "bytes_at_snapshot": 720,
+          "mtime": 1797594546.1074421,
+          "present_by_cutoff": true
+        },
+        "public_command.json": {
+          "bytes_at_snapshot": 416,
+          "mtime": 1797594546.0760038,
+          "present_by_cutoff": true
+        },
+        "label_receipt.json": {
+          "bytes_at_snapshot": 1013,
+          "mtime": 1797594546.0784078,
+          "present_by_cutoff": true
+        },
+        "causal_history.npz": {
+          "bytes_at_snapshot": 30352,
+          "mtime": 1797594739.992244,
+          "present_by_cutoff": true
+        },
+        "episode.motion.json": {
+          "bytes_at_snapshot": 2896,
+          "mtime": 1797593893.801043,
+          "present_by_cutoff": true
+        },
+        "terminal_measured_state.npz": {
+          "bytes_at_snapshot": 888,
+          "mtime": 1797594732.0680575,
+          "present_by_cutoff": true
+        },
+        "check.json": {
+          "bytes_at_snapshot": 200,
+          "mtime": 1797594732.1401327,
+          "present_by_cutoff": true
+        },
+        "label.log": {
+          "bytes_at_snapshot": 494,
+          "mtime": 1797594546.0218909,
+          "present_by_cutoff": true
+        },
+        "terminal_hold_geometry.json": {
+          "bytes_at_snapshot": 687,
+          "mtime": 1797595722.8157375,
+          "present_by_cutoff": true
+        },
+        "episode.npz": {
+          "bytes_at_snapshot": 6023280,
+          "mtime": 1797593886.6459367,
+          "present_by_cutoff": true
+        },
+        "generation.log": {
+          "bytes_at_snapshot": 4378,
+          "mtime": 1797593886.6509926,
+          "present_by_cutoff": true
+        },
+        "component_windows.json": {
+          "bytes_at_snapshot": 130418,
+          "mtime": 1797594732.061015,
+          "present_by_cutoff": true
+        },
+        "manifest.json": {
+          "bytes_at_snapshot": 7962,
+          "mtime": 1797593886.9343414,
+          "present_by_cutoff": true
+        },
+        "aligned_controls.npz": {
+          "bytes_at_snapshot": 137651,
+          "mtime": 1797593893.7900956,
+          "present_by_cutoff": true
+        }
+      }
+    },
+    {
+      "id": "G00000-s1949-held-place",
+      "seed": 1949,
+      "command": "place",
+      "start": "2026-12-18T11:38:07.372389+00:00",
+      "generation_status_at_cutoff": "held_no_landing",
+      "manifest": "G00000-s1949-held-place/manifest.json",
+      "at_or_before_cutoff": true,
+      "recordings": 0,
+      "behavior_success": false,
+      "replay_energy_checked": false,
+      "bit_exact": false,
+      "input_exported": false,
+      "grounded": false,
+      "input_ready": false,
+      "check_state": "not_applicable",
+      "images_state": "not_applicable",
+      "files": {
+        "landing_plan.json": {
+          "bytes_at_snapshot": 29947,
+          "mtime": 1797593887.5677693,
+          "present_by_cutoff": true
+        },
+        "manifest.json": {
+          "bytes_at_snapshot": 3763,
+          "mtime": 1797593887.5690265,
+          "present_by_cutoff": true
+        }
+      }
+    },
+    {
+      "id": "G00001-s1948-view",
+      "seed": 1948,
+      "command": "view",
+      "start": "2026-12-18T11:38:07.869689+00:00",
+      "generation_status_at_cutoff": "recorded",
+      "manifest": "G00001-s1948-view/manifest.json",
+      "at_or_before_cutoff": true,
+      "recordings": 1,
+      "behavior_success": true,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "input_exported": true,
+      "grounded": true,
+      "input_ready": false,
+      "check_state": "finished",
+      "images_state": "finished",
+      "files": {
+        "pre_action_joints.npz": {
+          "bytes_at_snapshot": 200569,
+          "mtime": 1797595669.263643,
+          "present_by_cutoff": true
+        },
+        "verify.log": {
+          "bytes_at_snapshot": 392,
+          "mtime": 1797595669.2412374,
+          "present_by_cutoff": true
+        },
+        "camera.json": {
+          "bytes_at_snapshot": 3388,
+          "mtime": 1797594674.1994627,
+          "present_by_cutoff": true
+        },
+        "behavior.json": {
+          "bytes_at_snapshot": 87,
+          "mtime": 1797594752.6988816,
+          "present_by_cutoff": true
+        },
+        "images.log": {
+          "bytes_at_snapshot": 584,
+          "mtime": 1797594926.5146973,
+          "present_by_cutoff": true
+        },
+        "external.png.zip": {
+          "bytes_at_snapshot": 4987956,
+          "mtime": 1797594817.757913,
+          "present_by_cutoff": true
+        },
+        "episode.verify.json": {
+          "bytes_at_snapshot": 8019,
+          "mtime": 1797595669.2409976,
+          "present_by_cutoff": true
+        },
+        "episode.mp4": {
+          "bytes_at_snapshot": 134695,
+          "mtime": 1797594926.8949122,
+          "present_by_cutoff": true
+        },
+        "wrist.png.zip": {
+          "bytes_at_snapshot": 4217176,
+          "mtime": 1797594926.7510498,
+          "present_by_cutoff": true
+        },
+        "motion.log": {
+          "bytes_at_snapshot": 0,
+          "mtime": 1797594732.1538217,
+          "present_by_cutoff": true
+        },
+        "images.json": {
+          "bytes_at_snapshot": 720,
+          "mtime": 1797594928.8124013,
+          "present_by_cutoff": true
+        },
+        "public_command.json": {
+          "bytes_at_snapshot": 397,
+          "mtime": 1797594928.790515,
+          "present_by_cutoff": true
+        },
+        "label_receipt.json": {
+          "bytes_at_snapshot": 1014,
+          "mtime": 1797594928.791537,
+          "present_by_cutoff": true
+        },
+        "causal_history.npz": {
+          "bytes_at_snapshot": 14437,
+          "mtime": 1797595669.5018952,
+          "present_by_cutoff": true
+        },
+        "episode.motion.json": {
+          "bytes_at_snapshot": 1363,
+          "mtime": 1797594732.3498037,
+          "present_by_cutoff": true
+        },
+        "terminal_measured_state.npz": {
+          "bytes_at_snapshot": 875,
+          "mtime": 1797595669.2527318,
+          "present_by_cutoff": true
+        },
+        "check.json": {
+          "bytes_at_snapshot": 200,
+          "mtime": 1797595669.3535638,
+          "present_by_cutoff": true
+        },
+        "terminal.log": {
+          "bytes_at_snapshot": 442,
+          "mtime": 1797594752.6881847,
+          "present_by_cutoff": true
+        },
+        "label.log": {
+          "bytes_at_snapshot": 494,
+          "mtime": 1797594928.7428467,
+          "present_by_cutoff": true
+        },
+        "episode.npz": {
+          "bytes_at_snapshot": 4438792,
+          "mtime": 1797594666.9749818,
+          "present_by_cutoff": true
+        },
+        "generation.log": {
+          "bytes_at_snapshot": 3119,
+          "mtime": 1797594666.975251,
+          "present_by_cutoff": true
+        },
+        "component_windows.json": {
+          "bytes_at_snapshot": 87611,
+          "mtime": 1797595669.244996,
+          "present_by_cutoff": true
+        },
+        "manifest.json": {
+          "bytes_at_snapshot": 6631,
+          "mtime": 1797594667.0788121,
+          "present_by_cutoff": true
+        },
+        "episode.final_wrist.png": {
+          "bytes_at_snapshot": 132313,
+          "mtime": 1797594752.6879697,
+          "present_by_cutoff": true
+        },
+        "episode.wrist_region.json": {
+          "bytes_at_snapshot": 1997,
+          "mtime": 1797594752.6139693,
+          "present_by_cutoff": true
+        },
+        "aligned_controls.npz": {
+          "bytes_at_snapshot": 76011,
+          "mtime": 1797594674.1797388,
+          "present_by_cutoff": true
+        }
+      }
+    },
+    {
+      "id": "G00002-s1947-push",
+      "seed": 1947,
+      "command": "push",
+      "start": "2026-12-18T11:51:07.232134+00:00",
+      "generation_status_at_cutoff": "recorded",
+      "manifest": "G00002-s1947-push/manifest.json",
+      "at_or_before_cutoff": true,
+      "recordings": 1,
+      "behavior_success": true,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "input_exported": true,
+      "grounded": true,
+      "input_ready": false,
+      "check_state": "finished",
+      "images_state": "finished",
+      "files": {
+        "pre_action_joints.npz": {
+          "bytes_at_snapshot": 670070,
+          "mtime": 1797596027.9870515,
+          "present_by_cutoff": true
+        },
+        "verify.log": {
+          "bytes_at_snapshot": 456,
+          "mtime": 1797596027.9385974,
+          "present_by_cutoff": true
+        },
+        "camera.json": {
+          "bytes_at_snapshot": 3426,
+          "mtime": 1797594928.8423798,
+          "present_by_cutoff": true
+        },
+        "behavior.json": {
+          "bytes_at_snapshot": 88,
+          "mtime": 1797595669.62389,
+          "present_by_cutoff": true
+        },
+        "images.log": {
+          "bytes_at_snapshot": 584,
+          "mtime": 1797595339.8414645,
+          "present_by_cutoff": true
+        },
+        "external.png.zip": {
+          "bytes_at_snapshot": 10475318,
+          "mtime": 1797595170.6992075,
+          "present_by_cutoff": true
+        },
+        "episode.verify.json": {
+          "bytes_at_snapshot": 7230,
+          "mtime": 1797596027.9382367,
+          "present_by_cutoff": true
+        },
+        "episode.mp4": {
+          "bytes_at_snapshot": 289291,
+          "mtime": 1797595340.6039233,
+          "present_by_cutoff": true
+        },
+        "wrist.png.zip": {
+          "bytes_at_snapshot": 7878266,
+          "mtime": 1797595340.2887964,
+          "present_by_cutoff": true
+        },
+        "motion.log": {
+          "bytes_at_snapshot": 0,
+          "mtime": 1797595669.3582542,
+          "present_by_cutoff": true
+        },
+        "images.json": {
+          "bytes_at_snapshot": 720,
+          "mtime": 1797595341.9469435,
+          "present_by_cutoff": true
+        },
+        "public_command.json": {
+          "bytes_at_snapshot": 664,
+          "mtime": 1797595341.9212396,
+          "present_by_cutoff": true
+        },
+        "label_receipt.json": {
+          "bytes_at_snapshot": 1636,
+          "mtime": 1797595341.9225893,
+          "present_by_cutoff": true
+        },
+        "causal_history.npz": {
+          "bytes_at_snapshot": 44132,
+          "mtime": 1797596030.0049877,
+          "present_by_cutoff": true
+        },
+        "episode.motion.json": {
+          "bytes_at_snapshot": 2291,
+          "mtime": 1797595669.5806937,
+          "present_by_cutoff": true
+        },
+        "terminal_measured_state.npz": {
+          "bytes_at_snapshot": 879,
+          "mtime": 1797596027.955372,
+          "present_by_cutoff": true
+        },
+        "check.json": {
+          "bytes_at_snapshot": 232,
+          "mtime": 1797596028.0621922,
+          "present_by_cutoff": true
+        },
+        "label.log": {
+          "bytes_at_snapshot": 494,
+          "mtime": 1797595341.87525,
+          "present_by_cutoff": true
+        },
+        "episode.npz": {
+          "bytes_at_snapshot": 4417848,
+          "mtime": 1797594792.2485917,
+          "present_by_cutoff": true
+        },
+        "generation.log": {
+          "bytes_at_snapshot": 3529,
+          "mtime": 1797594792.2491758,
+          "present_by_cutoff": true
+        },
+        "component_windows.json": {
+          "bytes_at_snapshot": 181662,
+          "mtime": 1797596027.9425325,
+          "present_by_cutoff": true
+        },
+        "manifest.json": {
+          "bytes_at_snapshot": 7265,
+          "mtime": 1797594792.3027372,
+          "present_by_cutoff": true
+        },
+        "aligned_controls.npz": {
+          "bytes_at_snapshot": 259230,
+          "mtime": 1797594928.8254955,
+          "present_by_cutoff": true
+        }
+      }
+    },
+    {
+      "id": "G00003-s1945-grasp",
+      "seed": 1945,
+      "command": "grasp",
+      "start": "2026-12-18T11:53:12.546097+00:00",
+      "generation_status_at_cutoff": "recorded",
+      "manifest": "G00003-s1945-grasp/manifest.json",
+      "at_or_before_cutoff": true,
+      "recordings": 1,
+      "behavior_success": false,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "input_exported": true,
+      "grounded": true,
+      "input_ready": false,
+      "check_state": "finished",
+      "images_state": "finished",
+      "files": {
+        "pre_action_joints.npz": {
+          "bytes_at_snapshot": 558891,
+          "mtime": 1797597380.6218295,
+          "present_by_cutoff": true
+        },
+        "verify.log": {
+          "bytes_at_snapshot": 448,
+          "mtime": 1797597380.5744767,
+          "present_by_cutoff": true
+        },
+        "camera.json": {
+          "bytes_at_snapshot": 3429,
+          "mtime": 1797595766.1460814,
+          "present_by_cutoff": true
+        },
+        "behavior.json": {
+          "bytes_at_snapshot": 89,
+          "mtime": 1797596028.3058321,
+          "present_by_cutoff": true
+        },
+        "images.log": {
+          "bytes_at_snapshot": 584,
+          "mtime": 1797596610.1053588,
+          "present_by_cutoff": true
+        },
+        "external.png.zip": {
+          "bytes_at_snapshot": 10280754,
+          "mtime": 1797596260.7652538,
+          "present_by_cutoff": true
+        },
+        "episode.verify.json": {
+          "bytes_at_snapshot": 8622,
+          "mtime": 1797597380.574033,
+          "present_by_cutoff": true
+        },
+        "episode.mp4": {
+          "bytes_at_snapshot": 263399,
+          "mtime": 1797596611.0072286,
+          "present_by_cutoff": true
+        },
+        "wrist.png.zip": {
+          "bytes_at_snapshot": 8575911,
+          "mtime": 1797596610.6814027,
+          "present_by_cutoff": true
+        },
+        "motion.log": {
+          "bytes_at_snapshot": 0,
+          "mtime": 1797596028.0664067,
+          "present_by_cutoff": true
+        },
+        "images.json": {
+          "bytes_at_snapshot": 720,
+          "mtime": 1797596613.4390104,
+          "present_by_cutoff": true
+        },
+        "public_command.json": {
+          "bytes_at_snapshot": 415,
+          "mtime": 1797596613.397493,
+          "present_by_cutoff": true
+        },
+        "label_receipt.json": {
+          "bytes_at_snapshot": 1012,
+          "mtime": 1797596613.3991985,
+          "present_by_cutoff": true
+        },
+        "causal_history.npz": {
+          "bytes_at_snapshot": 37435,
+          "mtime": 1797597382.3872576,
+          "present_by_cutoff": true
+        },
+        "episode.motion.json": {
+          "bytes_at_snapshot": 2750,
+          "mtime": 1797596028.2599528,
+          "present_by_cutoff": true
+        },
+        "terminal_measured_state.npz": {
+          "bytes_at_snapshot": 868,
+          "mtime": 1797597380.593671,
+          "present_by_cutoff": true
+        },
+        "check.json": {
+          "bytes_at_snapshot": 233,
+          "mtime": 1797597380.7201424,
+          "present_by_cutoff": true
+        },
+        "label.log": {
+          "bytes_at_snapshot": 494,
+          "mtime": 1797596613.3231168,
+          "present_by_cutoff": true
+        },
+        "episode.npz": {
+          "bytes_at_snapshot": 6958296,
+          "mtime": 1797595765.9630642,
+          "present_by_cutoff": true
+        },
+        "generation.log": {
+          "bytes_at_snapshot": 4137,
+          "mtime": 1797595765.9648848,
+          "present_by_cutoff": true
+        },
+        "component_windows.json": {
+          "bytes_at_snapshot": 212362,
+          "mtime": 1797597380.5794117,
+          "present_by_cutoff": true
+        },
+        "manifest.json": {
+          "bytes_at_snapshot": 7694,
+          "mtime": 1797595766.0249753,
+          "present_by_cutoff": true
+        },
+        "aligned_controls.npz": {
+          "bytes_at_snapshot": 192038,
+          "mtime": 1797595766.114228,
+          "present_by_cutoff": true
+        }
+      }
+    },
+    {
+      "id": "G00004-s1944-push",
+      "seed": 1944,
+      "command": "push",
+      "start": "2026-12-18T12:09:26.293028+00:00",
+      "generation_status_at_cutoff": "probe_timeout",
+      "manifest": "G00004-s1944-push/manifest.json",
+      "at_or_before_cutoff": true,
+      "recordings": 0,
+      "behavior_success": false,
+      "replay_energy_checked": false,
+      "bit_exact": false,
+      "input_exported": false,
+      "grounded": false,
+      "input_ready": false,
+      "check_state": "not_applicable",
+      "images_state": "not_applicable",
+      "files": {
+        "generation.log": {
+          "bytes_at_snapshot": 515,
+          "mtime": 1797595766.4703653,
+          "present_by_cutoff": true
+        },
+        "manifest.json": {
+          "bytes_at_snapshot": 3436,
+          "mtime": 1797596866.3087263,
+          "present_by_cutoff": true
+        }
+      }
+    },
+    {
+      "id": "G00005-s1942-view",
+      "seed": 1942,
+      "command": "view",
+      "start": "2026-12-18T12:34:29.257121+00:00",
+      "generation_status_at_cutoff": "recorded",
+      "manifest": "G00005-s1942-view/manifest.json",
+      "at_or_before_cutoff": true,
+      "recordings": 1,
+      "behavior_success": true,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "input_exported": true,
+      "grounded": true,
+      "input_ready": false,
+      "check_state": "finished",
+      "images_state": "finished",
+      "files": {
+        "pre_action_joints.npz": {
+          "bytes_at_snapshot": 207581,
+          "mtime": 1797598180.2820513,
+          "present_by_cutoff": true
+        },
+        "verify.log": {
+          "bytes_at_snapshot": 406,
+          "mtime": 1797598180.2669485,
+          "present_by_cutoff": true
+        },
+        "camera.json": {
+          "bytes_at_snapshot": 3388,
+          "mtime": 1797597883.5164206,
+          "present_by_cutoff": true
+        },
+        "behavior.json": {
+          "bytes_at_snapshot": 87,
+          "mtime": 1797597956.8057477,
+          "present_by_cutoff": true
+        },
+        "images.log": {
+          "bytes_at_snapshot": 584,
+          "mtime": 1797598131.8156066,
+          "present_by_cutoff": true
+        },
+        "external.png.zip": {
+          "bytes_at_snapshot": 4703162,
+          "mtime": 1797598026.9094331,
+          "present_by_cutoff": true
+        },
+        "episode.verify.json": {
+          "bytes_at_snapshot": 7694,
+          "mtime": 1797598180.2668424,
+          "present_by_cutoff": true
+        },
+        "episode.mp4": {
+          "bytes_at_snapshot": 114779,
+          "mtime": 1797598132.258899,
+          "present_by_cutoff": true
+        },
+        "wrist.png.zip": {
+          "bytes_at_snapshot": 3265359,
+          "mtime": 1797598132.0876935,
+          "present_by_cutoff": true
+        },
+        "motion.log": {
+          "bytes_at_snapshot": 0,
+          "mtime": 1797597938.939892,
+          "present_by_cutoff": true
+        },
+        "images.json": {
+          "bytes_at_snapshot": 720,
+          "mtime": 1797598134.3632708,
+          "present_by_cutoff": true
+        },
+        "public_command.json": {
+          "bytes_at_snapshot": 398,
+          "mtime": 1797598134.3335497,
+          "present_by_cutoff": true
+        },
+        "label_receipt.json": {
+          "bytes_at_snapshot": 1016,
+          "mtime": 1797598134.3354788,
+          "present_by_cutoff": true
+        },
+        "causal_history.npz": {
+          "bytes_at_snapshot": 14846,
+          "mtime": 1797598183.9377987,
+          "present_by_cutoff": true
+        },
+        "episode.motion.json": {
+          "bytes_at_snapshot": 1363,
+          "mtime": 1797597939.0930824,
+          "present_by_cutoff": true
+        },
+        "terminal_measured_state.npz": {
+          "bytes_at_snapshot": 873,
+          "mtime": 1797598180.2742074,
+          "present_by_cutoff": true
+        },
+        "check.json": {
+          "bytes_at_snapshot": 226,
+          "mtime": 1797598180.3190796,
+          "present_by_cutoff": true
+        },
+        "terminal.log": {
+          "bytes_at_snapshot": 444,
+          "mtime": 1797597956.789671,
+          "present_by_cutoff": true
+        },
+        "label.log": {
+          "bytes_at_snapshot": 494,
+          "mtime": 1797598134.2546241,
+          "present_by_cutoff": true
+        },
+        "episode.npz": {
+          "bytes_at_snapshot": 3405804,
+          "mtime": 1797597391.292113,
+          "present_by_cutoff": true
+        },
+        "generation.log": {
+          "bytes_at_snapshot": 3136,
+          "mtime": 1797597391.2924833,
+          "present_by_cutoff": true
+        },
+        "component_windows.json": {
+          "bytes_at_snapshot": 70528,
+          "mtime": 1797598180.2696557,
+          "present_by_cutoff": true
+        },
+        "manifest.json": {
+          "bytes_at_snapshot": 6646,
+          "mtime": 1797597391.413508,
+          "present_by_cutoff": true
+        },
+        "episode.final_wrist.png": {
+          "bytes_at_snapshot": 69368,
+          "mtime": 1797597956.789459,
+          "present_by_cutoff": true
+        },
+        "episode.wrist_region.json": {
+          "bytes_at_snapshot": 2027,
+          "mtime": 1797597956.6956322,
+          "present_by_cutoff": true
+        },
+        "aligned_controls.npz": {
+          "bytes_at_snapshot": 76150,
+          "mtime": 1797597883.5005324,
+          "present_by_cutoff": true
+        }
+      }
+    },
+    {
+      "id": "G00006-s1941-grasp",
+      "seed": 1941,
+      "command": "grasp",
+      "start": "2026-12-18T12:36:31.618789+00:00",
+      "generation_status_at_cutoff": "recorded",
+      "manifest": "G00006-s1941-grasp/manifest.json",
+      "at_or_before_cutoff": true,
+      "recordings": 1,
+      "behavior_success": false,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "input_exported": true,
+      "grounded": true,
+      "input_ready": false,
+      "check_state": "finished",
+      "images_state": "finished",
+      "files": {
+        "pre_action_joints.npz": {
+          "bytes_at_snapshot": 525958,
+          "mtime": 1797598895.2076128,
+          "present_by_cutoff": true
+        },
+        "verify.log": {
+          "bytes_at_snapshot": 437,
+          "mtime": 1797598895.1675034,
+          "present_by_cutoff": true
+        },
+        "camera.json": {
+          "bytes_at_snapshot": 3426,
+          "mtime": 1797598134.4009917,
+          "present_by_cutoff": true
+        },
+        "behavior.json": {
+          "bytes_at_snapshot": 89,
+          "mtime": 1797598180.7936776,
+          "present_by_cutoff": true
+        },
+        "images.log": {
+          "bytes_at_snapshot": 584,
+          "mtime": 1797598725.2581873,
+          "present_by_cutoff": true
+        },
+        "external.png.zip": {
+          "bytes_at_snapshot": 13034885,
+          "mtime": 1797598478.9691172,
+          "present_by_cutoff": true
+        },
+        "episode.verify.json": {
+          "bytes_at_snapshot": 8015,
+          "mtime": 1797598895.1671135,
+          "present_by_cutoff": true
+        },
+        "episode.mp4": {
+          "bytes_at_snapshot": 287738,
+          "mtime": 1797598726.2435439,
+          "present_by_cutoff": true
+        },
+        "wrist.png.zip": {
+          "bytes_at_snapshot": 8000280,
+          "mtime": 1797598725.865552,
+          "present_by_cutoff": true
+        },
+        "motion.log": {
+          "bytes_at_snapshot": 0,
+          "mtime": 1797598180.326271,
+          "present_by_cutoff": true
+        },
+        "images.json": {
+          "bytes_at_snapshot": 720,
+          "mtime": 1797598728.500957,
+          "present_by_cutoff": true
+        },
+        "public_command.json": {
+          "bytes_at_snapshot": 410,
+          "mtime": 1797598728.4650123,
+          "present_by_cutoff": true
+        },
+        "label_receipt.json": {
+          "bytes_at_snapshot": 1016,
+          "mtime": 1797598728.4661222,
+          "present_by_cutoff": true
+        },
+        "causal_history.npz": {
+          "bytes_at_snapshot": 35336,
+          "mtime": 1797598895.5811574,
+          "present_by_cutoff": true
+        },
+        "episode.motion.json": {
+          "bytes_at_snapshot": 2628,
+          "mtime": 1797598180.4745903,
+          "present_by_cutoff": true
+        },
+        "terminal_measured_state.npz": {
+          "bytes_at_snapshot": 866,
+          "mtime": 1797598895.1837926,
+          "present_by_cutoff": true
+        },
+        "check.json": {
+          "bytes_at_snapshot": 233,
+          "mtime": 1797598895.3017833,
+          "present_by_cutoff": true
+        },
+        "label.log": {
+          "bytes_at_snapshot": 494,
+          "mtime": 1797598728.4126668,
+          "present_by_cutoff": true
+        },
+        "episode.npz": {
+          "bytes_at_snapshot": 6232896,
+          "mtime": 1797597795.1202388,
+          "present_by_cutoff": true
+        },
+        "generation.log": {
+          "bytes_at_snapshot": 4155,
+          "mtime": 1797597795.1209078,
+          "present_by_cutoff": true
+        },
+        "component_windows.json": {
+          "bytes_at_snapshot": 244722,
+          "mtime": 1797598895.1727715,
+          "present_by_cutoff": true
+        },
+        "manifest.json": {
+          "bytes_at_snapshot": 7735,
+          "mtime": 1797597795.1963005,
+          "present_by_cutoff": true
+        },
+        "aligned_controls.npz": {
+          "bytes_at_snapshot": 189758,
+          "mtime": 1797598134.379112,
+          "present_by_cutoff": true
+        }
+      }
+    },
+    {
+      "id": "G00007-s1939-view",
+      "seed": 1939,
+      "command": "view",
+      "start": "2026-12-18T12:43:15.810965+00:00",
+      "generation_status_at_cutoff": "no_recording",
+      "manifest": "G00007-s1939-view/manifest.json",
+      "at_or_before_cutoff": true,
+      "recordings": 0,
+      "behavior_success": false,
+      "replay_energy_checked": false,
+      "bit_exact": false,
+      "input_exported": false,
+      "grounded": false,
+      "input_ready": false,
+      "check_state": "not_applicable",
+      "images_state": "not_applicable",
+      "files": {
+        "generation.log": {
+          "bytes_at_snapshot": 759,
+          "mtime": 1797598592.4638216,
+          "present_by_cutoff": true
+        },
+        "manifest.json": {
+          "bytes_at_snapshot": 3396,
+          "mtime": 1797598592.4870534,
+          "present_by_cutoff": true
+        }
+      }
+    },
+    {
+      "id": "G00008-s1938-push",
+      "seed": 1938,
+      "command": "push",
+      "start": "2026-12-18T12:56:32.736034+00:00",
+      "generation_status_at_cutoff": "recorded",
+      "manifest": "G00008-s1938-push/manifest.json",
+      "at_or_before_cutoff": true,
+      "recordings": 1,
+      "behavior_success": true,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "input_exported": true,
+      "grounded": true,
+      "input_ready": false,
+      "check_state": "finished",
+      "images_state": "finished",
+      "files": {
+        "pre_action_joints.npz": {
+          "bytes_at_snapshot": 677961,
+          "mtime": 1797599972.6080651,
+          "present_by_cutoff": true
+        },
+        "verify.log": {
+          "bytes_at_snapshot": 464,
+          "mtime": 1797599972.558339,
+          "present_by_cutoff": true
+        },
+        "camera.json": {
+          "bytes_at_snapshot": 3413,
+          "mtime": 1797598968.8857758,
+          "present_by_cutoff": true
+        },
+        "behavior.json": {
+          "bytes_at_snapshot": 88,
+          "mtime": 1797599186.6033144,
+          "present_by_cutoff": true
+        },
+        "images.log": {
+          "bytes_at_snapshot": 584,
+          "mtime": 1797599860.226542,
+          "present_by_cutoff": true
+        },
+        "external.png.zip": {
+          "bytes_at_snapshot": 13133543,
+          "mtime": 1797599498.872274,
+          "present_by_cutoff": true
+        },
+        "episode.verify.json": {
+          "bytes_at_snapshot": 8404,
+          "mtime": 1797599972.558071,
+          "present_by_cutoff": true
+        },
+        "episode.mp4": {
+          "bytes_at_snapshot": 272888,
+          "mtime": 1797599885.534456,
+          "present_by_cutoff": true
+        },
+        "wrist.png.zip": {
+          "bytes_at_snapshot": 6758298,
+          "mtime": 1797599861.414247,
+          "present_by_cutoff": true
+        },
+        "motion.log": {
+          "bytes_at_snapshot": 0,
+          "mtime": 1797599186.4072561,
+          "present_by_cutoff": true
+        },
+        "images.json": {
+          "bytes_at_snapshot": 720,
+          "mtime": 1797599888.877364,
+          "present_by_cutoff": true
+        },
+        "public_command.json": {
+          "bytes_at_snapshot": 678,
+          "mtime": 1797599888.8041735,
+          "present_by_cutoff": true
+        },
+        "label_receipt.json": {
+          "bytes_at_snapshot": 1640,
+          "mtime": 1797599888.8059924,
+          "present_by_cutoff": true
+        },
+        "causal_history.npz": {
+          "bytes_at_snapshot": 44793,
+          "mtime": 1797599973.382685,
+          "present_by_cutoff": true
+        },
+        "episode.motion.json": {
+          "bytes_at_snapshot": 2324,
+          "mtime": 1797599186.5666895,
+          "present_by_cutoff": true
+        },
+        "terminal_measured_state.npz": {
+          "bytes_at_snapshot": 882,
+          "mtime": 1797599972.5793386,
+          "present_by_cutoff": true
+        },
+        "check.json": {
+          "bytes_at_snapshot": 200,
+          "mtime": 1797599972.7022743,
+          "present_by_cutoff": true
+        },
+        "label.log": {
+          "bytes_at_snapshot": 494,
+          "mtime": 1797599888.7111042,
+          "present_by_cutoff": true
+        },
+        "episode.npz": {
+          "bytes_at_snapshot": 7356096,
+          "mtime": 1797598963.699939,
+          "present_by_cutoff": true
+        },
+        "generation.log": {
+          "bytes_at_snapshot": 3467,
+          "mtime": 1797598963.7007394,
+          "present_by_cutoff": true
+        },
+        "component_windows.json": {
+          "bytes_at_snapshot": 255757,
+          "mtime": 1797599972.5630262,
+          "present_by_cutoff": true
+        },
+        "manifest.json": {
+          "bytes_at_snapshot": 7220,
+          "mtime": 1797598963.7717743,
+          "present_by_cutoff": true
+        },
+        "aligned_controls.npz": {
+          "bytes_at_snapshot": 257149,
+          "mtime": 1797598968.8527308,
+          "present_by_cutoff": true
+        }
+      }
+    },
+    {
+      "id": "G00009-s1936-grasp",
+      "seed": 1936,
+      "command": "grasp",
+      "start": "2026-12-18T13:02:43.933123+00:00",
+      "generation_status_at_cutoff": "recorded",
+      "manifest": "G00009-s1936-grasp/manifest.json",
+      "at_or_before_cutoff": true,
+      "recordings": 1,
+      "behavior_success": true,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "input_exported": true,
+      "grounded": true,
+      "input_ready": false,
+      "check_state": "finished",
+      "images_state": "finished",
+      "files": {
+        "pre_action_joints.npz": {
+          "bytes_at_snapshot": 482505,
+          "mtime": 1797600236.1406624,
+          "present_by_cutoff": true
+        },
+        "verify.log": {
+          "bytes_at_snapshot": 421,
+          "mtime": 1797600236.1142495,
+          "present_by_cutoff": true
+        },
+        "camera.json": {
+          "bytes_at_snapshot": 3425,
+          "mtime": 1797599888.9830897,
+          "present_by_cutoff": true
+        },
+        "behavior.json": {
+          "bytes_at_snapshot": 88,
+          "mtime": 1797599972.9410439,
+          "present_by_cutoff": true
+        },
+        "images.log": {
+          "bytes_at_snapshot": 584,
+          "mtime": 1797600426.161176,
+          "present_by_cutoff": true
+        },
+        "external.png.zip": {
+          "bytes_at_snapshot": 8856025,
+          "mtime": 1797600209.0479546,
+          "present_by_cutoff": true
+        },
+        "episode.verify.json": {
+          "bytes_at_snapshot": 8056,
+          "mtime": 1797600236.1140387,
+          "present_by_cutoff": true
+        },
+        "episode.mp4": {
+          "bytes_at_snapshot": 227232,
+          "mtime": 1797600427.2518287,
+          "present_by_cutoff": true
+        },
+        "wrist.png.zip": {
+          "bytes_at_snapshot": 7341158,
+          "mtime": 1797600426.9141657,
+          "present_by_cutoff": true
+        },
+        "grasp_prefix_check.log": {
+          "bytes_at_snapshot": 0,
+          "mtime": 1797599096.1744583,
+          "present_by_cutoff": true
+        },
+        "terminal_hold_geometry_v2.json": {
+          "bytes_at_snapshot": 912,
+          "mtime": 1797599096.6287866,
+          "present_by_cutoff": true
+        },
+        "motion.log": {
+          "bytes_at_snapshot": 0,
+          "mtime": 1797599972.7116895,
+          "present_by_cutoff": true
+        },
+        "images.json": {
+          "bytes_at_snapshot": 720,
+          "mtime": 1797600430.1413732,
+          "present_by_cutoff": true
+        },
+        "public_command.json": {
+          "bytes_at_snapshot": 407,
+          "mtime": 1797600430.108669,
+          "present_by_cutoff": true
+        },
+        "label_receipt.json": {
+          "bytes_at_snapshot": 1013,
+          "mtime": 1797600430.1097445,
+          "present_by_cutoff": true
+        },
+        "causal_history.npz": {
+          "bytes_at_snapshot": 32454,
+          "mtime": 1797600238.109868,
+          "present_by_cutoff": true
+        },
+        "episode.motion.json": {
+          "bytes_at_snapshot": 2886,
+          "mtime": 1797599972.9136653,
+          "present_by_cutoff": true
+        },
+        "terminal_measured_state.npz": {
+          "bytes_at_snapshot": 889,
+          "mtime": 1797600236.1239412,
+          "present_by_cutoff": true
+        },
+        "check.json": {
+          "bytes_at_snapshot": 200,
+          "mtime": 1797600236.1871707,
+          "present_by_cutoff": true
+        },
+        "label.log": {
+          "bytes_at_snapshot": 494,
+          "mtime": 1797600430.0588558,
+          "present_by_cutoff": true
+        },
+        "episode.npz": {
+          "bytes_at_snapshot": 3768852,
+          "mtime": 1797599096.1272647,
+          "present_by_cutoff": true
+        },
+        "generation.log": {
+          "bytes_at_snapshot": 4323,
+          "mtime": 1797599096.1277268,
+          "present_by_cutoff": true
+        },
+        "component_windows.json": {
+          "bytes_at_snapshot": 111716,
+          "mtime": 1797600236.1179185,
+          "present_by_cutoff": true
+        },
+        "manifest.json": {
+          "bytes_at_snapshot": 7907,
+          "mtime": 1797599096.1738262,
+          "present_by_cutoff": true
+        },
+        "aligned_controls.npz": {
+          "bytes_at_snapshot": 141302,
+          "mtime": 1797599888.9627645,
+          "present_by_cutoff": true
+        }
+      }
+    },
+    {
+      "id": "G00009-s1936-held-place",
+      "seed": 1936,
+      "command": "place",
+      "start": "2026-12-18T13:04:56.504995+00:00",
+      "generation_status_at_cutoff": "recorded",
+      "manifest": "G00009-s1936-held-place/manifest.json",
+      "at_or_before_cutoff": true,
+      "recordings": 1,
+      "behavior_success": false,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "input_exported": true,
+      "grounded": true,
+      "input_ready": false,
+      "check_state": "finished",
+      "images_state": "finished",
+      "files": {
+        "pre_action_joints.npz": {
+          "bytes_at_snapshot": 1039060,
+          "mtime": 1797600819.6052096,
+          "present_by_cutoff": true
+        },
+        "target_release_support_ledger.json": {
+          "bytes_at_snapshot": 1520063,
+          "mtime": 1797600819.5576186,
+          "present_by_cutoff": true
+        },
+        "verify.log": {
+          "bytes_at_snapshot": 531,
+          "mtime": 1797600819.529891,
+          "present_by_cutoff": true
+        },
+        "camera.json": {
+          "bytes_at_snapshot": 3483,
+          "mtime": 1797600430.1828911,
+          "present_by_cutoff": true
+        },
+        "behavior.json": {
+          "bytes_at_snapshot": 89,
+          "mtime": 1797600236.3882248,
+          "present_by_cutoff": true
+        },
+        "images.log": {
+          "bytes_at_snapshot": 584,
+          "mtime": 1797601540.6149726,
+          "present_by_cutoff": true
+        },
+        "external.png.zip": {
+          "bytes_at_snapshot": 18588548,
+          "mtime": 1797601099.092902,
+          "present_by_cutoff": true
+        },
+        "episode.verify.json": {
+          "bytes_at_snapshot": 6777,
+          "mtime": 1797600819.5295467,
+          "present_by_cutoff": true
+        },
+        "episode.mp4": {
+          "bytes_at_snapshot": 385311,
+          "mtime": 1797601543.7880816,
+          "present_by_cutoff": true
+        },
+        "wrist.png.zip": {
+          "bytes_at_snapshot": 11823935,
+          "mtime": 1797601543.2875798,
+          "present_by_cutoff": true
+        },
+        "terminal_rest_support.json": {
+          "bytes_at_snapshot": 1018,
+          "mtime": 1797600965.7417114,
+          "present_by_cutoff": true
+        },
+        "motion.log": {
+          "bytes_at_snapshot": 0,
+          "mtime": 1797600236.1942344,
+          "present_by_cutoff": true
+        },
+        "images.json": {
+          "bytes_at_snapshot": 720,
+          "mtime": 1797601545.9401355,
+          "present_by_cutoff": true
+        },
+        "public_command.json": {
+          "bytes_at_snapshot": 683,
+          "mtime": 1797601545.8914418,
+          "present_by_cutoff": true
+        },
+        "label_receipt.json": {
+          "bytes_at_snapshot": 1638,
+          "mtime": 1797601545.892776,
+          "present_by_cutoff": true
+        },
+        "causal_history.npz": {
+          "bytes_at_snapshot": 67858,
+          "mtime": 1797600821.9298098,
+          "present_by_cutoff": true
+        },
+        "episode.motion.json": {
+          "bytes_at_snapshot": 3768,
+          "mtime": 1797600236.347622,
+          "present_by_cutoff": true
+        },
+        "terminal_measured_state.npz": {
+          "bytes_at_snapshot": 880,
+          "mtime": 1797600819.5601554,
+          "present_by_cutoff": true
+        },
+        "check.json": {
+          "bytes_at_snapshot": 201,
+          "mtime": 1797600819.724395,
+          "present_by_cutoff": true
+        },
+        "landing_plan.json": {
+          "bytes_at_snapshot": 116871,
+          "mtime": 1797599096.7514892,
+          "present_by_cutoff": true
+        },
+        "label.log": {
+          "bytes_at_snapshot": 494,
+          "mtime": 1797601545.830408,
+          "present_by_cutoff": true
+        },
+        "terminal_rest_interval.json": {
+          "bytes_at_snapshot": 309,
+          "mtime": 1797600436.4303,
+          "present_by_cutoff": true
+        },
+        "episode.npz": {
+          "bytes_at_snapshot": 5735924,
+          "mtime": 1797599319.959741,
+          "present_by_cutoff": true
+        },
+        "component_windows.json": {
+          "bytes_at_snapshot": 232524,
+          "mtime": 1797600819.5345604,
+          "present_by_cutoff": true
+        },
+        "manifest.json": {
+          "bytes_at_snapshot": 8193,
+          "mtime": 1797599319.9654803,
+          "present_by_cutoff": true
+        },
+        "release_withdraw_rest.json": {
+          "bytes_at_snapshot": 225,
+          "mtime": 1797600236.3867345,
+          "present_by_cutoff": true
+        },
+        "supplemental_behavior.json": {
+          "bytes_at_snapshot": 1478,
+          "mtime": 1797601010.642245,
+          "present_by_cutoff": true
+        },
+        "prefix_replay.json": {
+          "bytes_at_snapshot": 190,
+          "mtime": 1797599225.5053563,
+          "present_by_cutoff": true
+        },
+        "aligned_controls.npz": {
+          "bytes_at_snapshot": 325025,
+          "mtime": 1797600430.1653793,
+          "present_by_cutoff": true
+        },
+        "landing_boundaries.json": {
+          "bytes_at_snapshot": 2700,
+          "mtime": 1797599319.9251857,
+          "present_by_cutoff": true
+        }
+      }
+    },
+    {
+      "id": "G00010-s1933-push",
+      "seed": 1933,
+      "command": "push",
+      "start": "2026-12-18T13:08:40.262754+00:00",
+      "generation_status_at_cutoff": "recorded",
+      "manifest": "G00010-s1933-push/manifest.json",
+      "at_or_before_cutoff": true,
+      "recordings": 1,
+      "behavior_success": true,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "input_exported": true,
+      "grounded": true,
+      "input_ready": false,
+      "check_state": "finished",
+      "images_state": "finished",
+      "files": {
+        "pre_action_joints.npz": {
+          "bytes_at_snapshot": 678800,
+          "mtime": 1797601550.28038,
+          "present_by_cutoff": true
+        },
+        "verify.log": {
+          "bytes_at_snapshot": 451,
+          "mtime": 1797601550.244136,
+          "present_by_cutoff": true
+        },
+        "camera.json": {
+          "bytes_at_snapshot": 3426,
+          "mtime": 1797601545.992736,
+          "present_by_cutoff": true
+        },
+        "behavior.json": {
+          "bytes_at_snapshot": 88,
+          "mtime": 1797600819.9608285,
+          "present_by_cutoff": true
+        },
+        "images.log": {
+          "bytes_at_snapshot": 584,
+          "mtime": 1797602350.1124241,
+          "present_by_cutoff": true
+        },
+        "external.png.zip": {
+          "bytes_at_snapshot": 14077398,
+          "mtime": 1797602020.032163,
+          "present_by_cutoff": true
+        },
+        "episode.verify.json": {
+          "bytes_at_snapshot": 8837,
+          "mtime": 1797601550.243525,
+          "present_by_cutoff": true
+        },
+        "episode.mp4": {
+          "bytes_at_snapshot": 327426,
+          "mtime": 1797602350.9572394,
+          "present_by_cutoff": true
+        },
+        "wrist.png.zip": {
+          "bytes_at_snapshot": 8151805,
+          "mtime": 1797602350.5995097,
+          "present_by_cutoff": true
+        },
+        "motion.log": {
+          "bytes_at_snapshot": 0,
+          "mtime": 1797600819.735706,
+          "present_by_cutoff": true
+        },
+        "images.json": {
+          "bytes_at_snapshot": 720,
+          "mtime": 1797602353.2221165,
+          "present_by_cutoff": true
+        },
+        "public_command.json": {
+          "bytes_at_snapshot": 673,
+          "mtime": 1797602353.1791878,
+          "present_by_cutoff": true
+        },
+        "label_receipt.json": {
+          "bytes_at_snapshot": 1637,
+          "mtime": 1797602353.1807888,
+          "present_by_cutoff": true
+        },
+        "causal_history.npz": {
+          "bytes_at_snapshot": 44596,
+          "mtime": 1797601552.97779,
+          "present_by_cutoff": true
+        },
+        "episode.motion.json": {
+          "bytes_at_snapshot": 2204,
+          "mtime": 1797600819.923967,
+          "present_by_cutoff": true
+        },
+        "terminal_measured_state.npz": {
+          "bytes_at_snapshot": 878,
+          "mtime": 1797601550.258742,
+          "present_by_cutoff": true
+        },
+        "check.json": {
+          "bytes_at_snapshot": 232,
+          "mtime": 1797601550.3471422,
+          "present_by_cutoff": true
+        },
+        "label.log": {
+          "bytes_at_snapshot": 494,
+          "mtime": 1797602353.1078699,
+          "present_by_cutoff": true
+        },
+        "episode.npz": {
+          "bytes_at_snapshot": 7070644,
+          "mtime": 1797599644.046584,
+          "present_by_cutoff": true
+        },
+        "generation.log": {
+          "bytes_at_snapshot": 3517,
+          "mtime": 1797599644.0470057,
+          "present_by_cutoff": true
+        },
+        "component_windows.json": {
+          "bytes_at_snapshot": 236831,
+          "mtime": 1797601550.2490003,
+          "present_by_cutoff": true
+        },
+        "manifest.json": {
+          "bytes_at_snapshot": 7250,
+          "mtime": 1797599644.0905755,
+          "present_by_cutoff": true
+        },
+        "aligned_controls.npz": {
+          "bytes_at_snapshot": 259034,
+          "mtime": 1797601545.9677777,
+          "present_by_cutoff": true
+        }
+      }
+    },
+    {
+      "id": "G00011-s1931-view",
+      "seed": 1931,
+      "command": "view",
+      "start": "2026-12-18T13:14:04.335064+00:00",
+      "generation_status_at_cutoff": "no_recording",
+      "manifest": "G00011-s1931-view/manifest.json",
+      "at_or_before_cutoff": true,
+      "recordings": 0,
+      "behavior_success": false,
+      "replay_energy_checked": false,
+      "bit_exact": false,
+      "input_exported": false,
+      "grounded": false,
+      "input_ready": false,
+      "check_state": "not_applicable",
+      "images_state": "not_applicable",
+      "files": {
+        "generation.log": {
+          "bytes_at_snapshot": 753,
+          "mtime": 1797599663.439201,
+          "present_by_cutoff": true
+        },
+        "manifest.json": {
+          "bytes_at_snapshot": 3378,
+          "mtime": 1797599663.490853,
+          "present_by_cutoff": true
+        }
+      }
+    },
+    {
+      "id": "G00012-s1937-grasp",
+      "seed": 1937,
+      "command": "grasp",
+      "start": "2026-12-18T13:14:23.623816+00:00",
+      "generation_status_at_cutoff": "recorded",
+      "manifest": "G00012-s1937-grasp/manifest.json",
+      "at_or_before_cutoff": true,
+      "recordings": 1,
+      "behavior_success": false,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "input_exported": true,
+      "grounded": true,
+      "input_ready": false,
+      "check_state": "finished",
+      "images_state": "finished",
+      "files": {
+        "pre_action_joints.npz": {
+          "bytes_at_snapshot": 583005,
+          "mtime": 1797603678.3532844,
+          "present_by_cutoff": true
+        },
+        "verify.log": {
+          "bytes_at_snapshot": 445,
+          "mtime": 1797603678.3185916,
+          "present_by_cutoff": true
+        },
+        "camera.json": {
+          "bytes_at_snapshot": 3427,
+          "mtime": 1797604831.6641896,
+          "present_by_cutoff": true
+        },
+        "behavior.json": {
+          "bytes_at_snapshot": 89,
+          "mtime": 1797603336.5655663,
+          "present_by_cutoff": true
+        },
+        "images.log": {
+          "bytes_at_snapshot": 584,
+          "mtime": 1797605368.7805307,
+          "present_by_cutoff": true
+        },
+        "external.png.zip": {
+          "bytes_at_snapshot": 11880686,
+          "mtime": 1797605138.5321434,
+          "present_by_cutoff": true
+        },
+        "episode.verify.json": {
+          "bytes_at_snapshot": 8967,
+          "mtime": 1797603678.3184712,
+          "present_by_cutoff": true
+        },
+        "episode.mp4": {
+          "bytes_at_snapshot": 295788,
+          "mtime": 1797605372.1553836,
+          "present_by_cutoff": true
+        },
+        "wrist.png.zip": {
+          "bytes_at_snapshot": 8661095,
+          "mtime": 1797605371.208223,
+          "present_by_cutoff": true
+        },
+        "motion.log": {
+          "bytes_at_snapshot": 0,
+          "mtime": 1797603336.3459184,
+          "present_by_cutoff": true
+        },
+        "images.json": {
+          "bytes_at_snapshot": 720,
+          "mtime": 1797605375.3709154,
+          "present_by_cutoff": true
+        },
+        "public_command.json": {
+          "bytes_at_snapshot": 417,
+          "mtime": 1797605375.3340662,
+          "present_by_cutoff": true
+        },
+        "label_receipt.json": {
+          "bytes_at_snapshot": 1013,
+          "mtime": 1797605375.335411,
+          "present_by_cutoff": true
+        },
+        "causal_history.npz": {
+          "bytes_at_snapshot": 38609,
+          "mtime": 1797603682.3602831,
+          "present_by_cutoff": true
+        },
+        "episode.motion.json": {
+          "bytes_at_snapshot": 3152,
+          "mtime": 1797603336.5182185,
+          "present_by_cutoff": true
+        },
+        "terminal_measured_state.npz": {
+          "bytes_at_snapshot": 871,
+          "mtime": 1797603678.3322928,
+          "present_by_cutoff": true
+        },
+        "check.json": {
+          "bytes_at_snapshot": 226,
+          "mtime": 1797603678.405118,
+          "present_by_cutoff": true
+        },
+        "label.log": {
+          "bytes_at_snapshot": 494,
+          "mtime": 1797605375.2853444,
+          "present_by_cutoff": true
+        },
+        "episode.npz": {
+          "bytes_at_snapshot": 4381964,
+          "mtime": 1797599771.8886232,
+          "present_by_cutoff": true
+        },
+        "generation.log": {
+          "bytes_at_snapshot": 4134,
+          "mtime": 1797599771.8891869,
+          "present_by_cutoff": true
+        },
+        "component_windows.json": {
+          "bytes_at_snapshot": 142044,
+          "mtime": 1797603678.3227038,
+          "present_by_cutoff": true
+        },
+        "manifest.json": {
+          "bytes_at_snapshot": 7696,
+          "mtime": 1797599771.938778,
+          "present_by_cutoff": true
+        },
+        "aligned_controls.npz": {
+          "bytes_at_snapshot": 191713,
+          "mtime": 1797604831.625631,
+          "present_by_cutoff": true
+        }
+      }
+    },
+    {
+      "id": "G00013-s1935-view",
+      "seed": 1935,
+      "command": "view",
+      "start": "2026-12-18T13:16:12.132881+00:00",
+      "generation_status_at_cutoff": "recorded",
+      "manifest": "G00013-s1935-view/manifest.json",
+      "at_or_before_cutoff": true,
+      "recordings": 1,
+      "behavior_success": true,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "input_exported": true,
+      "grounded": true,
+      "input_ready": false,
+      "check_state": "finished",
+      "images_state": "finished",
+      "files": {
+        "pre_action_joints.npz": {
+          "bytes_at_snapshot": 180707,
+          "mtime": 1797601743.0625095,
+          "present_by_cutoff": true
+        },
+        "verify.log": {
+          "bytes_at_snapshot": 396,
+          "mtime": 1797601743.0447948,
+          "present_by_cutoff": true
+        },
+        "camera.json": {
+          "bytes_at_snapshot": 3392,
+          "mtime": 1797602353.252895,
+          "present_by_cutoff": true
+        },
+        "behavior.json": {
+          "bytes_at_snapshot": 87,
+          "mtime": 1797601566.8616588,
+          "present_by_cutoff": true
+        },
+        "images.log": {
+          "bytes_at_snapshot": 584,
+          "mtime": 1797602573.5835392,
+          "present_by_cutoff": true
+        },
+        "external.png.zip": {
+          "bytes_at_snapshot": 4470789,
+          "mtime": 1797602480.8291018,
+          "present_by_cutoff": true
+        },
+        "episode.verify.json": {
+          "bytes_at_snapshot": 7682,
+          "mtime": 1797601743.043997,
+          "present_by_cutoff": true
+        },
+        "episode.mp4": {
+          "bytes_at_snapshot": 116739,
+          "mtime": 1797602574.045963,
+          "present_by_cutoff": true
+        },
+        "wrist.png.zip": {
+          "bytes_at_snapshot": 3686586,
+          "mtime": 1797602573.8635306,
+          "present_by_cutoff": true
+        },
+        "motion.log": {
+          "bytes_at_snapshot": 0,
+          "mtime": 1797601550.3590276,
+          "present_by_cutoff": true
+        },
+        "images.json": {
+          "bytes_at_snapshot": 720,
+          "mtime": 1797602576.7561383,
+          "present_by_cutoff": true
+        },
+        "public_command.json": {
+          "bytes_at_snapshot": 383,
+          "mtime": 1797602576.6104162,
+          "present_by_cutoff": true
+        },
+        "label_receipt.json": {
+          "bytes_at_snapshot": 1014,
+          "mtime": 1797602576.6113005,
+          "present_by_cutoff": true
+        },
+        "causal_history.npz": {
+          "bytes_at_snapshot": 13551,
+          "mtime": 1797601745.4189227,
+          "present_by_cutoff": true
+        },
+        "episode.motion.json": {
+          "bytes_at_snapshot": 1371,
+          "mtime": 1797601550.5319934,
+          "present_by_cutoff": true
+        },
+        "terminal_measured_state.npz": {
+          "bytes_at_snapshot": 865,
+          "mtime": 1797601743.0539737,
+          "present_by_cutoff": true
+        },
+        "check.json": {
+          "bytes_at_snapshot": 200,
+          "mtime": 1797601743.125361,
+          "present_by_cutoff": true
+        },
+        "terminal.log": {
+          "bytes_at_snapshot": 443,
+          "mtime": 1797601566.8412848,
+          "present_by_cutoff": true
+        },
+        "label.log": {
+          "bytes_at_snapshot": 494,
+          "mtime": 1797602576.5646436,
+          "present_by_cutoff": true
+        },
+        "episode.npz": {
+          "bytes_at_snapshot": 3698948,
+          "mtime": 1797599842.3985958,
+          "present_by_cutoff": true
+        },
+        "generation.log": {
+          "bytes_at_snapshot": 3123,
+          "mtime": 1797599842.3988557,
+          "present_by_cutoff": true
+        },
+        "component_windows.json": {
+          "bytes_at_snapshot": 81862,
+          "mtime": 1797601743.0480316,
+          "present_by_cutoff": true
+        },
+        "manifest.json": {
+          "bytes_at_snapshot": 6637,
+          "mtime": 1797599842.4908364,
+          "present_by_cutoff": true
+        },
+        "episode.final_wrist.png": {
+          "bytes_at_snapshot": 100632,
+          "mtime": 1797601566.840922,
+          "present_by_cutoff": true
+        },
+        "episode.wrist_region.json": {
+          "bytes_at_snapshot": 1997,
+          "mtime": 1797601566.7478971,
+          "present_by_cutoff": true
+        },
+        "aligned_controls.npz": {
+          "bytes_at_snapshot": 75712,
+          "mtime": 1797602353.2365005,
+          "present_by_cutoff": true
+        }
+      }
+    },
+    {
+      "id": "G00014-s1934-push",
+      "seed": 1934,
+      "command": "push",
+      "start": "2026-12-18T13:17:22.608833+00:00",
+      "generation_status_at_cutoff": "recorded",
+      "manifest": "G00014-s1934-push/manifest.json",
+      "at_or_before_cutoff": true,
+      "recordings": 1,
+      "behavior_success": true,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "input_exported": true,
+      "grounded": false,
+      "input_ready": false,
+      "check_state": "finished",
+      "images_state": "finished",
+      "files": {
+        "pre_action_joints.npz": {
+          "bytes_at_snapshot": 1102520,
+          "mtime": 1797602630.5647418,
+          "present_by_cutoff": true
+        },
+        "verify.log": {
+          "bytes_at_snapshot": 535,
+          "mtime": 1797602630.5090904,
+          "present_by_cutoff": true
+        },
+        "camera.json": {
+          "bytes_at_snapshot": 3426,
+          "mtime": 1797602576.8261173,
+          "present_by_cutoff": true
+        },
+        "behavior.json": {
+          "bytes_at_snapshot": 88,
+          "mtime": 1797601743.364002,
+          "present_by_cutoff": true
+        },
+        "images.log": {
+          "bytes_at_snapshot": 584,
+          "mtime": 1797603387.7833588,
+          "present_by_cutoff": true
+        },
+        "external.png.zip": {
+          "bytes_at_snapshot": 16247083,
+          "mtime": 1797603031.4046576,
+          "present_by_cutoff": true
+        },
+        "episode.verify.json": {
+          "bytes_at_snapshot": 7326,
+          "mtime": 1797602630.5089655,
+          "present_by_cutoff": true
+        },
+        "episode.mp4": {
+          "bytes_at_snapshot": 587194,
+          "mtime": 1797603389.4941547,
+          "present_by_cutoff": true
+        },
+        "wrist.png.zip": {
+          "bytes_at_snapshot": 19488207,
+          "mtime": 1797603388.819665,
+          "present_by_cutoff": true
+        },
+        "motion.log": {
+          "bytes_at_snapshot": 0,
+          "mtime": 1797601743.1327744,
+          "present_by_cutoff": true
+        },
+        "images.json": {
+          "bytes_at_snapshot": 721,
+          "mtime": 1797603391.2790358,
+          "present_by_cutoff": true
+        },
+        "label_receipt.json": {
+          "bytes_at_snapshot": 1387,
+          "mtime": 1797603391.206366,
+          "present_by_cutoff": true
+        },
+        "causal_history.npz": {
+          "bytes_at_snapshot": 71415,
+          "mtime": 1797602631.52044,
+          "present_by_cutoff": true
+        },
+        "episode.motion.json": {
+          "bytes_at_snapshot": 2341,
+          "mtime": 1797601743.3226395,
+          "present_by_cutoff": true
+        },
+        "terminal_measured_state.npz": {
+          "bytes_at_snapshot": 882,
+          "mtime": 1797602630.5289989,
+          "present_by_cutoff": true
+        },
+        "check.json": {
+          "bytes_at_snapshot": 232,
+          "mtime": 1797602630.6251545,
+          "present_by_cutoff": true
+        },
+        "label.log": {
+          "bytes_at_snapshot": 1439,
+          "mtime": 1797603391.2084672,
+          "present_by_cutoff": true
+        },
+        "episode.npz": {
+          "bytes_at_snapshot": 5141340,
+          "mtime": 1797600395.4268785,
+          "present_by_cutoff": true
+        },
+        "generation.log": {
+          "bytes_at_snapshot": 3744,
+          "mtime": 1797600395.429847,
+          "present_by_cutoff": true
+        },
+        "component_windows.json": {
+          "bytes_at_snapshot": 281138,
+          "mtime": 1797602630.5163584,
+          "present_by_cutoff": true
+        },
+        "manifest.json": {
+          "bytes_at_snapshot": 7538,
+          "mtime": 1797600395.5863245,
+          "present_by_cutoff": true
+        },
+        "aligned_controls.npz": {
+          "bytes_at_snapshot": 402075,
+          "mtime": 1797602576.7937596,
+          "present_by_cutoff": true
+        }
+      }
+    },
+    {
+      "id": "G00015-s1930-grasp",
+      "seed": 1930,
+      "command": "grasp",
+      "start": "2026-12-18T13:26:35.865687+00:00",
+      "generation_status_at_cutoff": "recorded",
+      "manifest": "G00015-s1930-grasp/manifest.json",
+      "at_or_before_cutoff": true,
+      "recordings": 1,
+      "behavior_success": false,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "input_exported": false,
+      "grounded": false,
+      "input_ready": false,
+      "check_state": "finished",
+      "images_state": "pending_not_started",
+      "files": {
+        "pre_action_joints.npz": {
+          "bytes_at_snapshot": 554884,
+          "mtime": 1797605832.266284,
+          "present_by_cutoff": true
+        },
+        "verify.log": {
+          "bytes_at_snapshot": 431,
+          "mtime": 1797605832.2313817,
+          "present_by_cutoff": true
+        },
+        "behavior.json": {
+          "bytes_at_snapshot": 89,
+          "mtime": 1797605180.8801308,
+          "present_by_cutoff": true
+        },
+        "episode.verify.json": {
+          "bytes_at_snapshot": 8276,
+          "mtime": 1797605832.230189,
+          "present_by_cutoff": true
+        },
+        "motion.log": {
+          "bytes_at_snapshot": 0,
+          "mtime": 1797605180.5480733,
+          "present_by_cutoff": true
+        },
+        "images.json": {
+          "bytes_at_snapshot": 194,
+          "mtime": 1797605999.0742397,
+          "present_by_cutoff": true
+        },
+        "causal_history.npz": {
+          "bytes_at_snapshot": 37120,
+          "mtime": 1797605838.0048409,
+          "present_by_cutoff": true
+        },
+        "episode.motion.json": {
+          "bytes_at_snapshot": 3111,
+          "mtime": 1797605180.845459,
+          "present_by_cutoff": true
+        },
+        "terminal_measured_state.npz": {
+          "bytes_at_snapshot": 873,
+          "mtime": 1797605832.244945,
+          "present_by_cutoff": true
+        },
+        "check.json": {
+          "bytes_at_snapshot": 258,
+          "mtime": 1797605832.3752363,
+          "present_by_cutoff": true
+        },
+        "episode.npz": {
+          "bytes_at_snapshot": 4224532,
+          "mtime": 1797600844.2592301,
+          "present_by_cutoff": true
+        },
+        "generation.log": {
+          "bytes_at_snapshot": 4147,
+          "mtime": 1797600844.2598217,
+          "present_by_cutoff": true
+        },
+        "component_windows.json": {
+          "bytes_at_snapshot": 170689,
+          "mtime": 1797605832.235144,
+          "present_by_cutoff": true
+        },
+        "manifest.json": {
+          "bytes_at_snapshot": 7707,
+          "mtime": 1797600844.3597813,
+          "present_by_cutoff": true
+        }
+      }
+    },
+    {
+      "id": "G00016-s1929-push",
+      "seed": 1929,
+      "command": "push",
+      "start": "2026-12-18T13:34:04.498691+00:00",
+      "generation_status_at_cutoff": "recorded",
+      "manifest": "G00016-s1929-push/manifest.json",
+      "at_or_before_cutoff": true,
+      "recordings": 1,
+      "behavior_success": true,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "input_exported": true,
+      "grounded": true,
+      "input_ready": false,
+      "check_state": "finished",
+      "images_state": "finished",
+      "files": {
+        "pre_action_joints.npz": {
+          "bytes_at_snapshot": 665231,
+          "mtime": 1797602885.8507707,
+          "present_by_cutoff": true
+        },
+        "verify.log": {
+          "bytes_at_snapshot": 456,
+          "mtime": 1797602885.807215,
+          "present_by_cutoff": true
+        },
+        "camera.json": {
+          "bytes_at_snapshot": 3412,
+          "mtime": 1797603391.3305554,
+          "present_by_cutoff": true
+        },
+        "behavior.json": {
+          "bytes_at_snapshot": 88,
+          "mtime": 1797602630.8617942,
+          "present_by_cutoff": true
+        },
+        "images.log": {
+          "bytes_at_snapshot": 584,
+          "mtime": 1797603742.7012517,
+          "present_by_cutoff": true
+        },
+        "external.png.zip": {
+          "bytes_at_snapshot": 10738687,
+          "mtime": 1797603598.8611372,
+          "present_by_cutoff": true
+        },
+        "episode.verify.json": {
+          "bytes_at_snapshot": 7480,
+          "mtime": 1797602885.8066869,
+          "present_by_cutoff": true
+        },
+        "episode.mp4": {
+          "bytes_at_snapshot": 251015,
+          "mtime": 1797603743.4241977,
+          "present_by_cutoff": true
+        },
+        "wrist.png.zip": {
+          "bytes_at_snapshot": 6456450,
+          "mtime": 1797603743.1344304,
+          "present_by_cutoff": true
+        },
+        "motion.log": {
+          "bytes_at_snapshot": 0,
+          "mtime": 1797602630.63584,
+          "present_by_cutoff": true
+        },
+        "images.json": {
+          "bytes_at_snapshot": 720,
+          "mtime": 1797603744.8262722,
+          "present_by_cutoff": true
+        },
+        "public_command.json": {
+          "bytes_at_snapshot": 665,
+          "mtime": 1797603744.7805026,
+          "present_by_cutoff": true
+        },
+        "label_receipt.json": {
+          "bytes_at_snapshot": 1637,
+          "mtime": 1797603744.7827969,
+          "present_by_cutoff": true
+        },
+        "causal_history.npz": {
+          "bytes_at_snapshot": 43951,
+          "mtime": 1797602888.21954,
+          "present_by_cutoff": true
+        },
+        "episode.motion.json": {
+          "bytes_at_snapshot": 2338,
+          "mtime": 1797602630.8351862,
+          "present_by_cutoff": true
+        },
+        "terminal_measured_state.npz": {
+          "bytes_at_snapshot": 878,
+          "mtime": 1797602885.8246465,
+          "present_by_cutoff": true
+        },
+        "check.json": {
+          "bytes_at_snapshot": 226,
+          "mtime": 1797602885.924033,
+          "present_by_cutoff": true
+        },
+        "label.log": {
+          "bytes_at_snapshot": 494,
+          "mtime": 1797603744.7115786,
+          "present_by_cutoff": true
+        },
+        "episode.npz": {
+          "bytes_at_snapshot": 3541620,
+          "mtime": 1797600921.4386542,
+          "present_by_cutoff": true
+        },
+        "generation.log": {
+          "bytes_at_snapshot": 3442,
+          "mtime": 1797600921.4395173,
+          "present_by_cutoff": true
+        },
+        "component_windows.json": {
+          "bytes_at_snapshot": 178652,
+          "mtime": 1797602885.8118699,
+          "present_by_cutoff": true
+        },
+        "manifest.json": {
+          "bytes_at_snapshot": 7184,
+          "mtime": 1797600921.4652412,
+          "present_by_cutoff": true
+        },
+        "aligned_controls.npz": {
+          "bytes_at_snapshot": 256868,
+          "mtime": 1797603391.3099587,
+          "present_by_cutoff": true
+        }
+      }
+    },
+    {
+      "id": "G00017-s1928-view",
+      "seed": 1928,
+      "command": "view",
+      "start": "2026-12-18T13:35:21.674117+00:00",
+      "generation_status_at_cutoff": "recorded",
+      "manifest": "G00017-s1928-view/manifest.json",
+      "at_or_before_cutoff": true,
+      "recordings": 1,
+      "behavior_success": true,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "input_exported": true,
+      "grounded": true,
+      "input_ready": false,
+      "check_state": "finished",
+      "images_state": "finished",
+      "files": {
+        "pre_action_joints.npz": {
+          "bytes_at_snapshot": 180904,
+          "mtime": 1797603336.240096,
+          "present_by_cutoff": true
+        },
+        "verify.log": {
+          "bytes_at_snapshot": 390,
+          "mtime": 1797603336.2233336,
+          "present_by_cutoff": true
+        },
+        "camera.json": {
+          "bytes_at_snapshot": 3388,
+          "mtime": 1797603744.861519,
+          "present_by_cutoff": true
+        },
+        "behavior.json": {
+          "bytes_at_snapshot": 87,
+          "mtime": 1797602906.285897,
+          "present_by_cutoff": true
+        },
+        "images.log": {
+          "bytes_at_snapshot": 584,
+          "mtime": 1797603972.1917179,
+          "present_by_cutoff": true
+        },
+        "external.png.zip": {
+          "bytes_at_snapshot": 4265739,
+          "mtime": 1797603875.378727,
+          "present_by_cutoff": true
+        },
+        "episode.verify.json": {
+          "bytes_at_snapshot": 8565,
+          "mtime": 1797603336.2228777,
+          "present_by_cutoff": true
+        },
+        "episode.mp4": {
+          "bytes_at_snapshot": 114400,
+          "mtime": 1797603972.6233296,
+          "present_by_cutoff": true
+        },
+        "wrist.png.zip": {
+          "bytes_at_snapshot": 3941552,
+          "mtime": 1797603972.4661157,
+          "present_by_cutoff": true
+        },
+        "motion.log": {
+          "bytes_at_snapshot": 0,
+          "mtime": 1797602885.9313228,
+          "present_by_cutoff": true
+        },
+        "images.json": {
+          "bytes_at_snapshot": 720,
+          "mtime": 1797603974.5527742,
+          "present_by_cutoff": true
+        },
+        "public_command.json": {
+          "bytes_at_snapshot": 397,
+          "mtime": 1797603974.531029,
+          "present_by_cutoff": true
+        },
+        "label_receipt.json": {
+          "bytes_at_snapshot": 1017,
+          "mtime": 1797603974.5323472,
+          "present_by_cutoff": true
+        },
+        "causal_history.npz": {
+          "bytes_at_snapshot": 13477,
+          "mtime": 1797603337.467236,
+          "present_by_cutoff": true
+        },
+        "episode.motion.json": {
+          "bytes_at_snapshot": 1232,
+          "mtime": 1797602886.1213589,
+          "present_by_cutoff": true
+        },
+        "terminal_measured_state.npz": {
+          "bytes_at_snapshot": 868,
+          "mtime": 1797603336.2313097,
+          "present_by_cutoff": true
+        },
+        "check.json": {
+          "bytes_at_snapshot": 226,
+          "mtime": 1797603336.300946,
+          "present_by_cutoff": true
+        },
+        "terminal.log": {
+          "bytes_at_snapshot": 443,
+          "mtime": 1797602906.2639956,
+          "present_by_cutoff": true
+        },
+        "label.log": {
+          "bytes_at_snapshot": 494,
+          "mtime": 1797603974.4656978,
+          "present_by_cutoff": true
+        },
+        "episode.npz": {
+          "bytes_at_snapshot": 3539820,
+          "mtime": 1797601234.4222674,
+          "present_by_cutoff": true
+        },
+        "generation.log": {
+          "bytes_at_snapshot": 3123,
+          "mtime": 1797601234.4230132,
+          "present_by_cutoff": true
+        },
+        "component_windows.json": {
+          "bytes_at_snapshot": 64352,
+          "mtime": 1797603336.2259393,
+          "present_by_cutoff": true
+        },
+        "manifest.json": {
+          "bytes_at_snapshot": 6637,
+          "mtime": 1797601234.591701,
+          "present_by_cutoff": true
+        },
+        "episode.final_wrist.png": {
+          "bytes_at_snapshot": 123645,
+          "mtime": 1797602906.263738,
+          "present_by_cutoff": true
+        },
+        "episode.wrist_region.json": {
+          "bytes_at_snapshot": 1997,
+          "mtime": 1797602906.1434467,
+          "present_by_cutoff": true
+        },
+        "aligned_controls.npz": {
+          "bytes_at_snapshot": 75617,
+          "mtime": 1797603744.844245,
+          "present_by_cutoff": true
+        }
+      }
+    },
+    {
+      "id": "G00018-s1927-grasp",
+      "seed": 1927,
+      "command": "grasp",
+      "start": "2026-12-18T13:40:34.757303+00:00",
+      "generation_status_at_cutoff": "recorded",
+      "manifest": "G00018-s1927-grasp/manifest.json",
+      "at_or_before_cutoff": true,
+      "recordings": 1,
+      "behavior_success": false,
+      "replay_energy_checked": false,
+      "bit_exact": false,
+      "input_exported": false,
+      "grounded": false,
+      "input_ready": false,
+      "check_state": "pending_not_started",
+      "images_state": "pending_not_started",
+      "files": {
+        "images.json": {
+          "bytes_at_snapshot": 194,
+          "mtime": 1797605999.0800626,
+          "present_by_cutoff": true
+        },
+        "check.json": {
+          "bytes_at_snapshot": 193,
+          "mtime": 1797605999.0769298,
+          "present_by_cutoff": true
+        },
+        "episode.npz": {
+          "bytes_at_snapshot": 4228080,
+          "mtime": 1797601868.3184774,
+          "present_by_cutoff": true
+        },
+        "generation.log": {
+          "bytes_at_snapshot": 4158,
+          "mtime": 1797601868.3189507,
+          "present_by_cutoff": true
+        },
+        "manifest.json": {
+          "bytes_at_snapshot": 7730,
+          "mtime": 1797601868.425381,
+          "present_by_cutoff": true
+        }
+      }
+    },
+    {
+      "id": "G00019-s1926-view",
+      "seed": 1926,
+      "command": "view",
+      "start": "2026-12-18T13:51:08.635805+00:00",
+      "generation_status_at_cutoff": "no_recording",
+      "manifest": "G00019-s1926-view/manifest.json",
+      "at_or_before_cutoff": true,
+      "recordings": 0,
+      "behavior_success": false,
+      "replay_energy_checked": false,
+      "bit_exact": false,
+      "input_exported": false,
+      "grounded": false,
+      "input_ready": false,
+      "check_state": "not_applicable",
+      "images_state": "not_applicable",
+      "files": {
+        "generation.log": {
+          "bytes_at_snapshot": 756,
+          "mtime": 1797601884.7393172,
+          "present_by_cutoff": true
+        },
+        "manifest.json": {
+          "bytes_at_snapshot": 3391,
+          "mtime": 1797601884.786434,
+          "present_by_cutoff": true
+        }
+      }
+    },
+    {
+      "id": "G00020-s1925-push",
+      "seed": 1925,
+      "command": "push",
+      "start": "2026-12-18T13:51:24.941421+00:00",
+      "generation_status_at_cutoff": "no_recording",
+      "manifest": "G00020-s1925-push/manifest.json",
+      "at_or_before_cutoff": true,
+      "recordings": 0,
+      "behavior_success": false,
+      "replay_energy_checked": false,
+      "bit_exact": false,
+      "input_exported": false,
+      "grounded": false,
+      "input_ready": false,
+      "check_state": "not_applicable",
+      "images_state": "not_applicable",
+      "files": {
+        "generation.log": {
+          "bytes_at_snapshot": 793,
+          "mtime": 1797601896.2030063,
+          "present_by_cutoff": true
+        },
+        "manifest.json": {
+          "bytes_at_snapshot": 3457,
+          "mtime": 1797601896.2301185,
+          "present_by_cutoff": true
+        }
+      }
+    },
+    {
+      "id": "G00021-s1924-grasp",
+      "seed": 1924,
+      "command": "grasp",
+      "start": "2026-12-18T13:51:36.446682+00:00",
+      "generation_status_at_cutoff": "recorded",
+      "manifest": "G00021-s1924-grasp/manifest.json",
+      "at_or_before_cutoff": true,
+      "recordings": 1,
+      "behavior_success": false,
+      "replay_energy_checked": false,
+      "bit_exact": false,
+      "input_exported": false,
+      "grounded": false,
+      "input_ready": false,
+      "check_state": "pending_not_started",
+      "images_state": "pending_not_started",
+      "files": {
+        "images.json": {
+          "bytes_at_snapshot": 194,
+          "mtime": 1797605999.0851016,
+          "present_by_cutoff": true
+        },
+        "check.json": {
+          "bytes_at_snapshot": 193,
+          "mtime": 1797605999.0824118,
+          "present_by_cutoff": true
+        },
+        "episode.npz": {
+          "bytes_at_snapshot": 6853328,
+          "mtime": 1797602573.9918823,
+          "present_by_cutoff": true
+        },
+        "generation.log": {
+          "bytes_at_snapshot": 4161,
+          "mtime": 1797602573.9951267,
+          "present_by_cutoff": true
+        },
+        "manifest.json": {
+          "bytes_at_snapshot": 7728,
+          "mtime": 1797602574.6079738,
+          "present_by_cutoff": true
+        }
+      }
+    },
+    {
+      "id": "G00022-s1923-push",
+      "seed": 1923,
+      "command": "push",
+      "start": "2026-12-18T14:02:54.829294+00:00",
+      "generation_status_at_cutoff": "recorded",
+      "manifest": "G00022-s1923-push/manifest.json",
+      "at_or_before_cutoff": true,
+      "recordings": 1,
+      "behavior_success": true,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "input_exported": true,
+      "grounded": true,
+      "input_ready": false,
+      "check_state": "finished",
+      "images_state": "finished",
+      "files": {
+        "pre_action_joints.npz": {
+          "bytes_at_snapshot": 680895,
+          "mtime": 1797604815.6536443,
+          "present_by_cutoff": true
+        },
+        "verify.log": {
+          "bytes_at_snapshot": 453,
+          "mtime": 1797604815.5990283,
+          "present_by_cutoff": true
+        },
+        "camera.json": {
+          "bytes_at_snapshot": 3421,
+          "mtime": 1797603974.5880058,
+          "present_by_cutoff": true
+        },
+        "behavior.json": {
+          "bytes_at_snapshot": 88,
+          "mtime": 1797603678.5928628,
+          "present_by_cutoff": true
+        },
+        "images.log": {
+          "bytes_at_snapshot": 584,
+          "mtime": 1797604635.0468457,
+          "present_by_cutoff": true
+        },
+        "external.png.zip": {
+          "bytes_at_snapshot": 13779405,
+          "mtime": 1797604370.743061,
+          "present_by_cutoff": true
+        },
+        "episode.verify.json": {
+          "bytes_at_snapshot": 6865,
+          "mtime": 1797604815.5988512,
+          "present_by_cutoff": true
+        },
+        "episode.mp4": {
+          "bytes_at_snapshot": 303076,
+          "mtime": 1797604635.9287288,
+          "present_by_cutoff": true
+        },
+        "wrist.png.zip": {
+          "bytes_at_snapshot": 7362743,
+          "mtime": 1797604635.5737534,
+          "present_by_cutoff": true
+        },
+        "motion.log": {
+          "bytes_at_snapshot": 0,
+          "mtime": 1797603678.4137497,
+          "present_by_cutoff": true
+        },
+        "images.json": {
+          "bytes_at_snapshot": 720,
+          "mtime": 1797604637.876374,
+          "present_by_cutoff": true
+        },
+        "public_command.json": {
+          "bytes_at_snapshot": 662,
+          "mtime": 1797604637.831396,
+          "present_by_cutoff": true
+        },
+        "label_receipt.json": {
+          "bytes_at_snapshot": 1632,
+          "mtime": 1797604637.833159,
+          "present_by_cutoff": true
+        },
+        "causal_history.npz": {
+          "bytes_at_snapshot": 44680,
+          "mtime": 1797604818.4278789,
+          "present_by_cutoff": true
+        },
+        "episode.motion.json": {
+          "bytes_at_snapshot": 2201,
+          "mtime": 1797603678.567364,
+          "present_by_cutoff": true
+        },
+        "terminal_measured_state.npz": {
+          "bytes_at_snapshot": 877,
+          "mtime": 1797604815.6233795,
+          "present_by_cutoff": true
+        },
+        "check.json": {
+          "bytes_at_snapshot": 200,
+          "mtime": 1797604815.7293594,
+          "present_by_cutoff": true
+        },
+        "label.log": {
+          "bytes_at_snapshot": 494,
+          "mtime": 1797604637.7583923,
+          "present_by_cutoff": true
+        },
+        "episode.npz": {
+          "bytes_at_snapshot": 4974840,
+          "mtime": 1797603410.0057302,
+          "present_by_cutoff": true
+        },
+        "generation.log": {
+          "bytes_at_snapshot": 3487,
+          "mtime": 1797603410.0063195,
+          "present_by_cutoff": true
+        },
+        "component_windows.json": {
+          "bytes_at_snapshot": 144947,
+          "mtime": 1797604815.602838,
+          "present_by_cutoff": true
+        },
+        "manifest.json": {
+          "bytes_at_snapshot": 7211,
+          "mtime": 1797603410.0694604,
+          "present_by_cutoff": true
+        },
+        "aligned_controls.npz": {
+          "bytes_at_snapshot": 259790,
+          "mtime": 1797603974.5725515,
+          "present_by_cutoff": true
+        }
+      }
+    },
+    {
+      "id": "G00023-s1922-view",
+      "seed": 1922,
+      "command": "view",
+      "start": "2026-12-18T14:16:50.267397+00:00",
+      "generation_status_at_cutoff": "recorded",
+      "manifest": "G00023-s1922-view/manifest.json",
+      "at_or_before_cutoff": true,
+      "recordings": 1,
+      "behavior_success": true,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "input_exported": true,
+      "grounded": true,
+      "input_ready": false,
+      "check_state": "finished",
+      "images_state": "finished",
+      "files": {
+        "pre_action_joints.npz": {
+          "bytes_at_snapshot": 180742,
+          "mtime": 1797605180.4199257,
+          "present_by_cutoff": true
+        },
+        "verify.log": {
+          "bytes_at_snapshot": 392,
+          "mtime": 1797605180.4024498,
+          "present_by_cutoff": true
+        },
+        "camera.json": {
+          "bytes_at_snapshot": 3388,
+          "mtime": 1797604637.9102724,
+          "present_by_cutoff": true
+        },
+        "behavior.json": {
+          "bytes_at_snapshot": 87,
+          "mtime": 1797604834.7368758,
+          "present_by_cutoff": true
+        },
+        "images.log": {
+          "bytes_at_snapshot": 584,
+          "mtime": 1797604829.6069317,
+          "present_by_cutoff": true
+        },
+        "external.png.zip": {
+          "bytes_at_snapshot": 4165311,
+          "mtime": 1797604747.3586059,
+          "present_by_cutoff": true
+        },
+        "episode.verify.json": {
+          "bytes_at_snapshot": 7738,
+          "mtime": 1797605180.4008298,
+          "present_by_cutoff": true
+        },
+        "episode.mp4": {
+          "bytes_at_snapshot": 110188,
+          "mtime": 1797604829.9950402,
+          "present_by_cutoff": true
+        },
+        "wrist.png.zip": {
+          "bytes_at_snapshot": 3457447,
+          "mtime": 1797604829.8368948,
+          "present_by_cutoff": true
+        },
+        "motion.log": {
+          "bytes_at_snapshot": 0,
+          "mtime": 1797604815.743113,
+          "present_by_cutoff": true
+        },
+        "images.json": {
+          "bytes_at_snapshot": 720,
+          "mtime": 1797604831.6087453,
+          "present_by_cutoff": true
+        },
+        "public_command.json": {
+          "bytes_at_snapshot": 389,
+          "mtime": 1797604831.5810819,
+          "present_by_cutoff": true
+        },
+        "label_receipt.json": {
+          "bytes_at_snapshot": 1011,
+          "mtime": 1797604831.5839562,
+          "present_by_cutoff": true
+        },
+        "causal_history.npz": {
+          "bytes_at_snapshot": 13440,
+          "mtime": 1797605185.7541018,
+          "present_by_cutoff": true
+        },
+        "episode.motion.json": {
+          "bytes_at_snapshot": 1270,
+          "mtime": 1797604815.9168422,
+          "present_by_cutoff": true
+        },
+        "terminal_measured_state.npz": {
+          "bytes_at_snapshot": 870,
+          "mtime": 1797605180.4107037,
+          "present_by_cutoff": true
+        },
+        "check.json": {
+          "bytes_at_snapshot": 200,
+          "mtime": 1797605180.5056472,
+          "present_by_cutoff": true
+        },
+        "terminal.log": {
+          "bytes_at_snapshot": 443,
+          "mtime": 1797604834.7198648,
+          "present_by_cutoff": true
+        },
+        "label.log": {
+          "bytes_at_snapshot": 494,
+          "mtime": 1797604831.5193148,
+          "present_by_cutoff": true
+        },
+        "episode.npz": {
+          "bytes_at_snapshot": 3385432,
+          "mtime": 1797603665.856527,
+          "present_by_cutoff": true
+        },
+        "generation.log": {
+          "bytes_at_snapshot": 3120,
+          "mtime": 1797603665.8572645,
+          "present_by_cutoff": true
+        },
+        "component_windows.json": {
+          "bytes_at_snapshot": 79631,
+          "mtime": 1797605180.4059398,
+          "present_by_cutoff": true
+        },
+        "manifest.json": {
+          "bytes_at_snapshot": 6632,
+          "mtime": 1797603665.9552917,
+          "present_by_cutoff": true
+        },
+        "episode.final_wrist.png": {
+          "bytes_at_snapshot": 99023,
+          "mtime": 1797604834.7196286,
+          "present_by_cutoff": true
+        },
+        "episode.wrist_region.json": {
+          "bytes_at_snapshot": 1997,
+          "mtime": 1797604834.6305013,
+          "present_by_cutoff": true
+        },
+        "aligned_controls.npz": {
+          "bytes_at_snapshot": 75606,
+          "mtime": 1797604637.8952498,
+          "present_by_cutoff": true
+        }
+      }
+    },
+    {
+      "id": "G00024-s1921-grasp",
+      "seed": 1921,
+      "command": "grasp",
+      "start": "2026-12-18T14:21:06.123461+00:00",
+      "generation_status_at_cutoff": "recorded",
+      "manifest": "G00024-s1921-grasp/manifest.json",
+      "at_or_before_cutoff": true,
+      "recordings": 1,
+      "behavior_success": false,
+      "replay_energy_checked": false,
+      "bit_exact": false,
+      "input_exported": false,
+      "grounded": false,
+      "input_ready": false,
+      "check_state": "pending_not_started",
+      "images_state": "pending_not_started",
+      "files": {
+        "images.json": {
+          "bytes_at_snapshot": 194,
+          "mtime": 1797605999.0916936,
+          "present_by_cutoff": true
+        },
+        "check.json": {
+          "bytes_at_snapshot": 193,
+          "mtime": 1797605999.0881448,
+          "present_by_cutoff": true
+        },
+        "episode.npz": {
+          "bytes_at_snapshot": 4865608,
+          "mtime": 1797604472.706677,
+          "present_by_cutoff": true
+        },
+        "generation.log": {
+          "bytes_at_snapshot": 4158,
+          "mtime": 1797604472.7076266,
+          "present_by_cutoff": true
+        },
+        "manifest.json": {
+          "bytes_at_snapshot": 7736,
+          "mtime": 1797604472.8190227,
+          "present_by_cutoff": true
+        }
+      }
+    },
+    {
+      "id": "G00025-s1920-view",
+      "seed": 1920,
+      "command": "view",
+      "start": "2026-12-18T14:34:33.061310+00:00",
+      "generation_status_at_cutoff": "no_recording",
+      "manifest": "G00025-s1920-view/manifest.json",
+      "at_or_before_cutoff": true,
+      "recordings": 0,
+      "behavior_success": false,
+      "replay_energy_checked": false,
+      "bit_exact": false,
+      "input_exported": false,
+      "grounded": false,
+      "input_ready": false,
+      "check_state": "not_applicable",
+      "images_state": "not_applicable",
+      "files": {
+        "generation.log": {
+          "bytes_at_snapshot": 754,
+          "mtime": 1797604504.8487775,
+          "present_by_cutoff": true
+        },
+        "manifest.json": {
+          "bytes_at_snapshot": 3393,
+          "mtime": 1797604504.9127023,
+          "present_by_cutoff": true
+        }
+      }
+    },
+    {
+      "id": "G00026-s1919-push",
+      "seed": 1919,
+      "command": "push",
+      "start": "2026-12-18T14:35:05.132750+00:00",
+      "generation_status_at_cutoff": "recorded",
+      "manifest": "G00026-s1919-push/manifest.json",
+      "at_or_before_cutoff": true,
+      "recordings": 1,
+      "behavior_success": true,
+      "replay_energy_checked": false,
+      "bit_exact": false,
+      "input_exported": false,
+      "grounded": false,
+      "input_ready": false,
+      "check_state": "in_progress",
+      "images_state": "in_progress",
+      "files": {
+        "verify.log": {
+          "bytes_at_snapshot": 202,
+          "mtime": 1797605832.8382964,
+          "present_by_cutoff": true
+        },
+        "camera.json": {
+          "bytes_at_snapshot": 3429,
+          "mtime": 1797605375.4224505,
+          "present_by_cutoff": true
+        },
+        "behavior.json": {
+          "bytes_at_snapshot": 88,
+          "mtime": 1797605832.7967157,
+          "present_by_cutoff": true
+        },
+        "images.log": {
+          "bytes_at_snapshot": 494,
+          "mtime": 1797605937.1693995,
+          "present_by_cutoff": true
+        },
+        "external.png.zip": {
+          "bytes_at_snapshot": 11062730,
+          "mtime": 1797605937.0762095,
+          "present_by_cutoff": true
+        },
+        "motion.log": {
+          "bytes_at_snapshot": 0,
+          "mtime": 1797605832.3943202,
+          "present_by_cutoff": true
+        },
+        "episode.motion.json": {
+          "bytes_at_snapshot": 2208,
+          "mtime": 1797605832.769785,
+          "present_by_cutoff": true
+        },
+        "episode.npz": {
+          "bytes_at_snapshot": 5571504,
+          "mtime": 1797605370.7131245,
+          "present_by_cutoff": true
+        },
+        "generation.log": {
+          "bytes_at_snapshot": 3550,
+          "mtime": 1797605370.724147,
+          "present_by_cutoff": true
+        },
+        "manifest.json": {
+          "bytes_at_snapshot": 7285,
+          "mtime": 1797605370.91914,
+          "present_by_cutoff": true
+        },
+        "aligned_controls.npz": {
+          "bytes_at_snapshot": 260243,
+          "mtime": 1797605375.398393,
+          "present_by_cutoff": true
+        }
+      }
+    },
+    {
+      "id": "G00027-s1918-grasp",
+      "seed": 1918,
+      "command": "grasp",
+      "start": "2026-12-18T14:49:31.188985+00:00",
+      "generation_status_at_cutoff": "recorded",
+      "manifest": "G00027-s1918-grasp/manifest.json",
+      "at_or_before_cutoff": true,
+      "recordings": 1,
+      "behavior_success": false,
+      "replay_energy_checked": false,
+      "bit_exact": false,
+      "input_exported": false,
+      "grounded": false,
+      "input_ready": false,
+      "check_state": "pending_not_started",
+      "images_state": "pending_not_started",
+      "files": {
+        "images.json": {
+          "bytes_at_snapshot": 194,
+          "mtime": 1797605999.097791,
+          "present_by_cutoff": true
+        },
+        "check.json": {
+          "bytes_at_snapshot": 193,
+          "mtime": 1797605999.0944774,
+          "present_by_cutoff": true
+        },
+        "episode.npz": {
+          "bytes_at_snapshot": 4349812,
+          "mtime": 1797605590.435128,
+          "present_by_cutoff": true
+        },
+        "generation.log": {
+          "bytes_at_snapshot": 4146,
+          "mtime": 1797605590.4381068,
+          "present_by_cutoff": true
+        },
+        "manifest.json": {
+          "bytes_at_snapshot": 7721,
+          "mtime": 1797605590.6113627,
+          "present_by_cutoff": true
+        }
+      }
+    },
+    {
+      "id": "G00028-s1917-push",
+      "seed": 1917,
+      "command": "push",
+      "start": "2026-12-18T14:53:10.859006+00:00",
+      "generation_status_at_cutoff": "recorded",
+      "manifest": "G00028-s1917-push/manifest.json",
+      "at_or_before_cutoff": true,
+      "recordings": 1,
+      "behavior_success": false,
+      "replay_energy_checked": false,
+      "bit_exact": false,
+      "input_exported": false,
+      "grounded": false,
+      "input_ready": false,
+      "check_state": "pending_not_started",
+      "images_state": "pending_not_started",
+      "files": {
+        "images.json": {
+          "bytes_at_snapshot": 194,
+          "mtime": 1797605999.1045535,
+          "present_by_cutoff": true
+        },
+        "check.json": {
+          "bytes_at_snapshot": 193,
+          "mtime": 1797605999.1019585,
+          "present_by_cutoff": true
+        },
+        "episode.npz": {
+          "bytes_at_snapshot": 6110864,
+          "mtime": 1797605865.5038552,
+          "present_by_cutoff": true
+        },
+        "generation.log": {
+          "bytes_at_snapshot": 3507,
+          "mtime": 1797605865.5047789,
+          "present_by_cutoff": true
+        },
+        "manifest.json": {
+          "bytes_at_snapshot": 7232,
+          "mtime": 1797605865.6204176,
+          "present_by_cutoff": true
+        }
+      }
+    },
+    {
+      "id": "G00029-s1915-view",
+      "seed": 1915,
+      "command": "view",
+      "start": "2026-12-18T14:57:45.956868+00:00",
+      "generation_status_at_cutoff": "no_recording",
+      "manifest": "G00029-s1915-view/manifest.json",
+      "at_or_before_cutoff": true,
+      "recordings": 0,
+      "behavior_success": false,
+      "replay_energy_checked": false,
+      "bit_exact": false,
+      "input_exported": false,
+      "grounded": false,
+      "input_ready": false,
+      "check_state": "not_applicable",
+      "images_state": "not_applicable",
+      "files": {
+        "generation.log": {
+          "bytes_at_snapshot": 759,
+          "mtime": 1797605926.1070774,
+          "present_by_cutoff": true
+        },
+        "manifest.json": {
+          "bytes_at_snapshot": 3401,
+          "mtime": 1797605926.1411083,
+          "present_by_cutoff": true
+        }
+      }
+    },
+    {
+      "id": "G00030-s1914-grasp",
+      "seed": 1914,
+      "command": "grasp",
+      "start": "2026-12-18T14:58:46.419253+00:00",
+      "generation_status_at_cutoff": "generating",
+      "manifest": "G00030-s1914-grasp/manifest.json",
+      "at_or_before_cutoff": true,
+      "recordings": 0,
+      "behavior_success": false,
+      "replay_energy_checked": false,
+      "bit_exact": false,
+      "input_exported": false,
+      "grounded": false,
+      "input_ready": false,
+      "check_state": "pending_not_started",
+      "images_state": "pending_not_started",
+      "files": {
+        "images.json": {
+          "bytes_at_snapshot": 194,
+          "mtime": 1797605999.111059,
+          "present_by_cutoff": true
+        },
+        "check.json": {
+          "bytes_at_snapshot": 193,
+          "mtime": 1797605999.1082177,
+          "present_by_cutoff": true
+        },
+        "generation.log": {
+          "bytes_at_snapshot": 517,
+          "mtime": 1797605926.9650166,
+          "present_by_cutoff": true
+        },
+        "manifest.json": {
+          "bytes_at_snapshot": 3335,
+          "mtime": 1797605926.4207573,
+          "present_by_cutoff": true
+        }
+      }
+    },
+    {
+      "id": "Gcompact-s1896-b111-grasp",
+      "seed": 1896,
+      "command": "grasp",
+      "start": "2026-12-18T12:29:55.895011+00:00",
+      "generation_status_at_cutoff": "recorded",
+      "manifest": "Gcompact-s1896-b111-grasp/manifest.json",
+      "at_or_before_cutoff": true,
+      "recordings": 1,
+      "behavior_success": false,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "input_exported": true,
+      "grounded": true,
+      "input_ready": false,
+      "check_state": "finished",
+      "images_state": "finished",
+      "files": {
+        "pre_action_joints.npz": {
+          "bytes_at_snapshot": 590711,
+          "mtime": 1797597938.854866,
+          "present_by_cutoff": true
+        },
+        "verify.log": {
+          "bytes_at_snapshot": 432,
+          "mtime": 1797597938.8133583,
+          "present_by_cutoff": true
+        },
+        "camera.json": {
+          "bytes_at_snapshot": 3426,
+          "mtime": 1797597352.2057073,
+          "present_by_cutoff": true
+        },
+        "behavior.json": {
+          "bytes_at_snapshot": 89,
+          "mtime": 1797597380.955609,
+          "present_by_cutoff": true
+        },
+        "images.log": {
+          "bytes_at_snapshot": 584,
+          "mtime": 1797597880.7356634,
+          "present_by_cutoff": true
+        },
+        "external.png.zip": {
+          "bytes_at_snapshot": 12062222,
+          "mtime": 1797597652.4701457,
+          "present_by_cutoff": true
+        },
+        "episode.verify.json": {
+          "bytes_at_snapshot": 8597,
+          "mtime": 1797597938.8130662,
+          "present_by_cutoff": true
+        },
+        "episode.mp4": {
+          "bytes_at_snapshot": 372779,
+          "mtime": 1797597881.705095,
+          "present_by_cutoff": true
+        },
+        "wrist.png.zip": {
+          "bytes_at_snapshot": 11332758,
+          "mtime": 1797597881.2935255,
+          "present_by_cutoff": true
+        },
+        "motion.log": {
+          "bytes_at_snapshot": 0,
+          "mtime": 1797597380.7261102,
+          "present_by_cutoff": true
+        },
+        "images.json": {
+          "bytes_at_snapshot": 720,
+          "mtime": 1797597883.4877443,
+          "present_by_cutoff": true
+        },
+        "public_command.json": {
+          "bytes_at_snapshot": 420,
+          "mtime": 1797597883.443712,
+          "present_by_cutoff": true
+        },
+        "label_receipt.json": {
+          "bytes_at_snapshot": 1012,
+          "mtime": 1797597883.4456983,
+          "present_by_cutoff": true
+        },
+        "causal_history.npz": {
+          "bytes_at_snapshot": 39312,
+          "mtime": 1797597943.4367034,
+          "present_by_cutoff": true
+        },
+        "episode.motion.json": {
+          "bytes_at_snapshot": 2715,
+          "mtime": 1797597380.920456,
+          "present_by_cutoff": true
+        },
+        "terminal_measured_state.npz": {
+          "bytes_at_snapshot": 864,
+          "mtime": 1797597938.8325977,
+          "present_by_cutoff": true
+        },
+        "check.json": {
+          "bytes_at_snapshot": 258,
+          "mtime": 1797597938.9340365,
+          "present_by_cutoff": true
+        },
+        "label.log": {
+          "bytes_at_snapshot": 494,
+          "mtime": 1797597883.388183,
+          "present_by_cutoff": true
+        },
+        "episode.npz": {
+          "bytes_at_snapshot": 5384584,
+          "mtime": 1797597268.9656854,
+          "present_by_cutoff": true
+        },
+        "generation.log": {
+          "bytes_at_snapshot": 4189,
+          "mtime": 1797597268.9660857,
+          "present_by_cutoff": true
+        },
+        "component_windows.json": {
+          "bytes_at_snapshot": 221363,
+          "mtime": 1797597938.8188272,
+          "present_by_cutoff": true
+        },
+        "manifest.json": {
+          "bytes_at_snapshot": 9531,
+          "mtime": 1797597269.0693095,
+          "present_by_cutoff": true
+        },
+        "aligned_controls.npz": {
+          "bytes_at_snapshot": 192754,
+          "mtime": 1797597352.1865034,
+          "present_by_cutoff": true
+        }
+      }
+    },
+    {
+      "id": "Gcompact-s1929-b64-grasp",
+      "seed": 1929,
+      "command": "grasp",
+      "start": "2026-12-18T12:27:46.355715+00:00",
+      "generation_status_at_cutoff": "recorded",
+      "manifest": "Gcompact-s1929-b64-grasp/manifest.json",
+      "at_or_before_cutoff": true,
+      "recordings": 1,
+      "behavior_success": false,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "input_exported": true,
+      "grounded": true,
+      "input_ready": false,
+      "check_state": "finished",
+      "images_state": "finished",
+      "files": {
+        "pre_action_joints.npz": {
+          "bytes_at_snapshot": 569453,
+          "mtime": 1797599186.341964,
+          "present_by_cutoff": true
+        },
+        "verify.log": {
+          "bytes_at_snapshot": 432,
+          "mtime": 1797599186.3012133,
+          "present_by_cutoff": true
+        },
+        "camera.json": {
+          "bytes_at_snapshot": 3427,
+          "mtime": 1797596997.9166338,
+          "present_by_cutoff": true
+        },
+        "behavior.json": {
+          "bytes_at_snapshot": 89,
+          "mtime": 1797598895.5162363,
+          "present_by_cutoff": true
+        },
+        "images.log": {
+          "bytes_at_snapshot": 584,
+          "mtime": 1797597349.7944083,
+          "present_by_cutoff": true
+        },
+        "external.png.zip": {
+          "bytes_at_snapshot": 10356414,
+          "mtime": 1797597198.261427,
+          "present_by_cutoff": true
+        },
+        "episode.verify.json": {
+          "bytes_at_snapshot": 7892,
+          "mtime": 1797599186.3010757,
+          "present_by_cutoff": true
+        },
+        "episode.mp4": {
+          "bytes_at_snapshot": 269513,
+          "mtime": 1797597350.6457865,
+          "present_by_cutoff": true
+        },
+        "wrist.png.zip": {
+          "bytes_at_snapshot": 8536499,
+          "mtime": 1797597350.3064718,
+          "present_by_cutoff": true
+        },
+        "motion.log": {
+          "bytes_at_snapshot": 0,
+          "mtime": 1797598895.3083212,
+          "present_by_cutoff": true
+        },
+        "images.json": {
+          "bytes_at_snapshot": 720,
+          "mtime": 1797597352.1713998,
+          "present_by_cutoff": true
+        },
+        "public_command.json": {
+          "bytes_at_snapshot": 420,
+          "mtime": 1797597352.1233108,
+          "present_by_cutoff": true
+        },
+        "label_receipt.json": {
+          "bytes_at_snapshot": 1014,
+          "mtime": 1797597352.1249726,
+          "present_by_cutoff": true
+        },
+        "causal_history.npz": {
+          "bytes_at_snapshot": 37914,
+          "mtime": 1797599192.326727,
+          "present_by_cutoff": true
+        },
+        "episode.motion.json": {
+          "bytes_at_snapshot": 2571,
+          "mtime": 1797598895.4820755,
+          "present_by_cutoff": true
+        },
+        "terminal_measured_state.npz": {
+          "bytes_at_snapshot": 868,
+          "mtime": 1797599186.3205152,
+          "present_by_cutoff": true
+        },
+        "check.json": {
+          "bytes_at_snapshot": 233,
+          "mtime": 1797599186.402181,
+          "present_by_cutoff": true
+        },
+        "label.log": {
+          "bytes_at_snapshot": 494,
+          "mtime": 1797597352.07054,
+          "present_by_cutoff": true
+        },
+        "episode.npz": {
+          "bytes_at_snapshot": 3394128,
+          "mtime": 1797596995.764913,
+          "present_by_cutoff": true
+        },
+        "generation.log": {
+          "bytes_at_snapshot": 4134,
+          "mtime": 1797596995.7653112,
+          "present_by_cutoff": true
+        },
+        "component_windows.json": {
+          "bytes_at_snapshot": 163564,
+          "mtime": 1797599186.3055408,
+          "present_by_cutoff": true
+        },
+        "manifest.json": {
+          "bytes_at_snapshot": 9464,
+          "mtime": 1797596995.867534,
+          "present_by_cutoff": true
+        },
+        "aligned_controls.npz": {
+          "bytes_at_snapshot": 193629,
+          "mtime": 1797596997.8810143,
+          "present_by_cutoff": true
+        }
+      }
+    }
+  ],
+  "counts": {
+    "view": {
+      "attempts": 10,
+      "recordings": 5,
+      "behavior_success": 5,
+      "replay_energy_checked": 5,
+      "bit_exact": 5,
+      "input_exported": 5,
+      "grounded": 5,
+      "input_ready": 0,
+      "pending_check": 0,
+      "pending_images": 0,
+      "active_check": 0,
+      "active_images": 0,
+      "distinct_seeds": [
+        1915,
+        1920,
+        1922,
+        1926,
+        1928,
+        1931,
+        1935,
+        1939,
+        1942,
+        1948
+      ],
+      "behavior_success_seeds": [
+        1922,
+        1928,
+        1935,
+        1942,
+        1948
+      ]
+    },
+    "grasp": {
+      "attempts": 13,
+      "recordings": 12,
+      "behavior_success": 2,
+      "replay_energy_checked": 8,
+      "bit_exact": 8,
+      "input_exported": 7,
+      "grounded": 7,
+      "input_ready": 0,
+      "pending_check": 5,
+      "pending_images": 6,
+      "active_check": 0,
+      "active_images": 0,
+      "distinct_seeds": [
+        1896,
+        1914,
+        1918,
+        1921,
+        1924,
+        1927,
+        1929,
+        1930,
+        1936,
+        1937,
+        1941,
+        1945,
+        1949
+      ],
+      "behavior_success_seeds": [
+        1936,
+        1949
+      ]
+    },
+    "place": {
+      "attempts": 2,
+      "recordings": 1,
+      "behavior_success": 0,
+      "replay_energy_checked": 1,
+      "bit_exact": 1,
+      "input_exported": 1,
+      "grounded": 1,
+      "input_ready": 0,
+      "pending_check": 0,
+      "pending_images": 0,
+      "active_check": 0,
+      "active_images": 0,
+      "distinct_seeds": [
+        1936,
+        1949
+      ],
+      "behavior_success_seeds": []
+    },
+    "push": {
+      "attempts": 10,
+      "recordings": 8,
+      "behavior_success": 7,
+      "replay_energy_checked": 6,
+      "bit_exact": 6,
+      "input_exported": 6,
+      "grounded": 5,
+      "input_ready": 0,
+      "pending_check": 1,
+      "pending_images": 1,
+      "active_check": 1,
+      "active_images": 1,
+      "distinct_seeds": [
+        1917,
+        1919,
+        1923,
+        1925,
+        1929,
+        1933,
+        1934,
+        1938,
+        1944,
+        1947
+      ],
+      "behavior_success_seeds": [
+        1919,
+        1923,
+        1929,
+        1933,
+        1934,
+        1938,
+        1947
+      ]
+    }
+  },
+  "supplemental_behavior": {
+    "verified_behavior_count": 1,
+    "counts_by_command": {
+      "place": 1
+    },
+    "ids": [
+      "G00009-s1936-held-place"
+    ],
+    "receipts": [
+      "G00009-s1936-held-place/supplemental_behavior.json"
+    ],
+    "strict_headline_increment": 0,
+    "additional_episodes": 0,
+    "additional_independent_seeds": 0
+  }
+}
