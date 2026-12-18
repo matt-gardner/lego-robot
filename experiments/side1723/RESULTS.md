@@ -48,6 +48,10 @@ Triage `s1725/loads.json` found 0.00365 N upward on body 78/11211; this small lo
 
 `s1725t77/slope77_easy.mp4`: +43.925 mm initial lift with both jaw links loaded throughout the 900 lift ticks. Fresh post-lift position exactly matched the measured reference; XY [228.823420,152.316899] mm and same upper face were frozen before transport. Opposed jaw force first disappeared at 9.604 s in the 40° pan; the slope fell during transport. Neither pad was loaded during the lowering phase. Final XY [247.563905,86.196896] mm, 68.7245 mm error and 135.001° up-face tilt; no retarget. This was a transport failure, not a missing grip or unreachable landing. `slope77_easy.goal_audit.json` and the prior `place.npz` miss remain separate. No support-on-other-parts claim for this slope.
 
+## Seed 1729: upright Octan 1×4 brick 3010p75 (body 69)
+
+`s1729/octan69_grasp.mp4`: +44.92 mm first lift, then 32.29 mm clearance at the terminal hold. Both named jaw links contact the target at 7.6, 9.1 and 11.1 s. Link-4-relative movement over 9.1–11.1 s: max 0.00000533 mm, endpoint 0.00000434 mm and max/endpoint rotation 0.0000161°. The original screening probe did not identify this brick as load-bearing. Exact replay and energy pending. A separate intact-pile PLACE uses a 16° pan to [211.639563,46.811650] mm frozen from the measured in-jaw pose. No place verdict yet.
+
 ## Other examined cases
 
 Handle plate 2540, seed 1728 body 55: empty lift, −0.353 mm. Hollow panel 2362b, seed 1727 body 104: empty lift, +0.0004 mm. Slope 3037p10, seed 1725 body 77: lifted 43.9 mm but did not reach destination (110.4 mm miss). Plans and original recordings and phase measurements for these attempts are in the identically named case directories under the artifact root. Seed 1723 bracket 30250p01, body 98, directly supported 117/912; default local-section planner returned no feasible pose after 105 placements (not a proof of physical impossibility).
