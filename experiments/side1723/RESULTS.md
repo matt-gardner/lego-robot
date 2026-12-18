@@ -36,6 +36,10 @@ Triage `s1726/loads.json` measured upward support from 54 onto 61/1 (0.01300 N),
 
 Triage `s1725/loads.json` found 0.00365 N upward on body 78/11211; this small load is not independently replay-confirmed at the grasp transform. `s1725/slope70_place.mp4` is a failed pick, not a placed example. Both jaws contacted body 70 at the end of closing, but the slope did not follow the jaws during lift (+0.100 mm); transport was aborted. Body 78 finished 3.08 mm from its start. The original, unchanged goal was [170,−160] mm; final error 165.88 mm. Video, probe, NPZ and audit preserved separately from the prior body-77 slope attempt.
 
+## Seed 1725: distinct Batman 1×4 brick 3010pzb (body 55)
+
+`s1725/bat55_place.mp4`: precontact triage measured 0.01332 N upward on 71 and 0.01282 N on 68. Both jaw links contacted the named target at the end of closing and after lift at 7.6 s (+44.211 mm). It lost contact with both jaws during transport by 8.8 s; the controller completed its motion without the brick. Final rest XY [221.269709,−21.177932] mm vs frozen [170,−160] mm, 147.987 mm error, final face tilt 90.807°. No retarget and no successful placement. Supporting forces are triage measurements, not independently replay-confirmed at this transform.
+
 ## Reader-validated 1727 baseplate packet
 
 `s1727/base82_export_v1/EXPORT_RECEIPT.json` records a successful load with `s1750_public_reader.CausalPublicExample` and a typed `BaseCommand`. All 334 observed frames matched native replay; the packet includes 5,551 measured 6-joint q/qdot states and 5,550 applied controls, shifted back one tick for actor history (no previous control at reset, terminal action interval empty). Public observations include 334 unannotated 256×192 wrist RGB frames plus the bound tick-0 source image, with 8,470 visible target pixels. Actions and masks are separated in `supervision/`. Split group `list26:seed_01727`, split unset, `review_only=true`, `static_ok=false`; no production trainer load, training or admission. Source trajectory SHA256 `266553b69b4799c8a738c741d000afd076830ac32fee142c396ec2b8bd7490d0`.
