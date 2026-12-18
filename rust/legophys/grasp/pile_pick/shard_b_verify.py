@@ -6,8 +6,8 @@ from pathlib import Path
 import numpy as np
 
 src=Path(sys.argv[1])
-assert src.parent.parent.name=='E'
-if src.parent.parent.name=='E' and src.parent.parent.parent.name=='overnight-20261218':
+assert src.parent.parent.name=='H' and src.parent.parent.parent.name=='day-20261218'
+if src.parent.parent.name=='H' and src.parent.parent.parent.name=='day-20261218':
     # Cooperating positive-priority and ordinary replay lanes must never replay or overwrite the same immutable recording twice.
     import fcntl
     _lock=src.with_suffix('.verify.lock').open('a');fcntl.flock(_lock,fcntl.LOCK_EX)

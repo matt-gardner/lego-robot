@@ -5,8 +5,8 @@ import numpy as np
 import legophys
 import pile_pick as p
 from push_try import load
-D=Path('/mnt/dockyard/lego-robot-data'); OUT=D/'outputs/overnight-20261218/E'; ROOT=D/'lego-canonical/piles-rust-v13-0616-list26'; HERE=Path(__file__).resolve().parent
-ID=json.loads((D/'outputs/dense-four-s1750/identity.json').read_text()); ROB=Path(ID['robot']); cutoff=datetime.datetime(2026,12,18,15,tzinfo=datetime.timezone.utc).timestamp()
+D=Path('/mnt/dockyard/lego-robot-data'); OUT=D/'outputs/day-20261218/H'; ROOT=D/'lego-canonical/piles-rust-v13-0616-list26'; HERE=Path(__file__).resolve().parent
+ID=json.loads((D/'outputs/dense-four-s1750/identity.json').read_text()); ROB=Path(ID['robot']); cutoff=float(os.environ.get('H_BATCH_DEADLINE','0'))
 def sha(f): return hashlib.file_digest(open(f,'rb'),'sha256').hexdigest()
 def save(f,v):
  tmp=f.with_suffix(f'.{os.getpid()}.tmp'); tmp.write_text(json.dumps(v,indent=2,allow_nan=False)+'\n'); tmp.replace(f)
@@ -26,6 +26,7 @@ def jobs():
   for j,(seed,pile,entry,h) in enumerate(seeds):
    cmd=['view','push','place','grasp','push','place'][(j+epoch)%6]; name=f'C-{epoch:03d}-{seed}-{cmd}'; yield epoch,j,seed,pile,entry,h,cmd,name
 
+EXCLUDED=set()
 def one(epoch,j,seed,pile,entry,h,cmd,name,compact=False):
  row=OUT/name
  if row.exists():return
@@ -49,6 +50,7 @@ def one(epoch,j,seed,pile,entry,h,cmd,name,compact=False):
     pid=pj['plan'][i]['part_id'];desc=json.loads(texts[i]).get('provenance',{}).get('description','');basic=bool(re.match(r'^(300[1-9]|3010|3622|3065)(?:\D|$)',pid));score+=60*(not basic)+max(0.,1-z)*1300+abs(hmm-11.2)*.9+over*20
     if not basic or z<.99:continue # no timeout-heavy fallback to plates, panels, brackets
 
+  if (seed,i,cmd) in EXCLUDED:continue
   rows.append((score,i,over,near))
  if not rows:
   row.mkdir();save(row/'manifest.json',dict(id=name,seed=seed,command=cmd,split=None,split_group=f'list26:seed_{seed:05d}',target_part=None,target_index=None,pile=str(pile),accepted_record=entry,accepted_list_sha256=h,status='generation_failed',plan_rc=0,preflight_refusal='no_upright_parallel_sided_brick',physics_ticks=0));return
