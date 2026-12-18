@@ -1,0 +1,309 @@
+{
+  "created": "2026-12-18T15:16:37.369269+00:00",
+  "source_progress_time": "2026-12-18T15:16:33.717951+00:00",
+  "cutoff_receipt_sha256": "2734e39f57d98d1855affcf93695c7448bb3afd244a57042c2e2bb222661f961",
+  "cutoff_counts": {
+    "view": {
+      "attempts": 10,
+      "recordings": 5,
+      "behavior_success": 5,
+      "replay_energy_checked": 5,
+      "bit_exact": 5,
+      "input_exported": 5,
+      "grounded": 5,
+      "input_ready": 0,
+      "pending_check": 0,
+      "pending_images": 0,
+      "active_check": 0,
+      "active_images": 0,
+      "distinct_seeds": [
+        1915,
+        1920,
+        1922,
+        1926,
+        1928,
+        1931,
+        1935,
+        1939,
+        1942,
+        1948
+      ],
+      "behavior_success_seeds": [
+        1922,
+        1928,
+        1935,
+        1942,
+        1948
+      ]
+    },
+    "grasp": {
+      "attempts": 13,
+      "recordings": 12,
+      "behavior_success": 2,
+      "replay_energy_checked": 8,
+      "bit_exact": 8,
+      "input_exported": 7,
+      "grounded": 7,
+      "input_ready": 0,
+      "pending_check": 5,
+      "pending_images": 6,
+      "active_check": 0,
+      "active_images": 0,
+      "distinct_seeds": [
+        1896,
+        1914,
+        1918,
+        1921,
+        1924,
+        1927,
+        1929,
+        1930,
+        1936,
+        1937,
+        1941,
+        1945,
+        1949
+      ],
+      "behavior_success_seeds": [
+        1936,
+        1949
+      ]
+    },
+    "place": {
+      "attempts": 2,
+      "recordings": 1,
+      "behavior_success": 0,
+      "replay_energy_checked": 1,
+      "bit_exact": 1,
+      "input_exported": 1,
+      "grounded": 1,
+      "input_ready": 0,
+      "pending_check": 0,
+      "pending_images": 0,
+      "active_check": 0,
+      "active_images": 0,
+      "distinct_seeds": [
+        1936,
+        1949
+      ],
+      "behavior_success_seeds": []
+    },
+    "push": {
+      "attempts": 10,
+      "recordings": 8,
+      "behavior_success": 7,
+      "replay_energy_checked": 6,
+      "bit_exact": 6,
+      "input_exported": 6,
+      "grounded": 5,
+      "input_ready": 0,
+      "pending_check": 1,
+      "pending_images": 1,
+      "active_check": 1,
+      "active_images": 1,
+      "distinct_seeds": [
+        1917,
+        1919,
+        1923,
+        1925,
+        1929,
+        1933,
+        1934,
+        1938,
+        1944,
+        1947
+      ],
+      "behavior_success_seeds": [
+        1919,
+        1923,
+        1929,
+        1933,
+        1934,
+        1938,
+        1947
+      ]
+    }
+  },
+  "completed_after_cutoff": {
+    "check": [
+      "G00026-s1919-push"
+    ],
+    "images": [
+      "G00026-s1919-push"
+    ],
+    "generation": [
+      "G00030-s1914-grasp"
+    ]
+  },
+  "explicit_pending": {
+    "check": [
+      "G00018-s1927-grasp",
+      "G00021-s1924-grasp",
+      "G00024-s1921-grasp",
+      "G00027-s1918-grasp",
+      "G00028-s1917-push",
+      "G00030-s1914-grasp"
+    ],
+    "images": [
+      "G00015-s1930-grasp",
+      "G00018-s1927-grasp",
+      "G00021-s1924-grasp",
+      "G00024-s1921-grasp",
+      "G00027-s1918-grasp",
+      "G00028-s1917-push",
+      "G00030-s1914-grasp"
+    ]
+  },
+  "counts": {
+    "view": {
+      "attempts": 10,
+      "recordings": 5,
+      "original_behavior_success": 5,
+      "behavior_success": 5,
+      "replay_energy_checked": 5,
+      "bit_exact": 5,
+      "review_only": 10,
+      "input_exported": 5,
+      "grounded": 5,
+      "input_ready": 0,
+      "trainer_load_tested": 0,
+      "distinct_seeds": [
+        1915,
+        1920,
+        1922,
+        1926,
+        1928,
+        1931,
+        1935,
+        1939,
+        1942,
+        1948
+      ],
+      "behavior_success_seeds": [
+        1922,
+        1928,
+        1935,
+        1942,
+        1948
+      ]
+    },
+    "grasp": {
+      "attempts": 13,
+      "recordings": 13,
+      "original_behavior_success": 3,
+      "behavior_success": 2,
+      "replay_energy_checked": 8,
+      "bit_exact": 8,
+      "review_only": 8,
+      "input_exported": 7,
+      "grounded": 7,
+      "input_ready": 0,
+      "trainer_load_tested": 0,
+      "distinct_seeds": [
+        1896,
+        1914,
+        1918,
+        1921,
+        1924,
+        1927,
+        1929,
+        1930,
+        1936,
+        1937,
+        1941,
+        1945,
+        1949
+      ],
+      "behavior_success_seeds": [
+        1936,
+        1949
+      ]
+    },
+    "place": {
+      "attempts": 2,
+      "recordings": 1,
+      "original_behavior_success": 1,
+      "behavior_success": 0,
+      "replay_energy_checked": 1,
+      "bit_exact": 1,
+      "review_only": 2,
+      "input_exported": 1,
+      "grounded": 1,
+      "input_ready": 0,
+      "trainer_load_tested": 0,
+      "distinct_seeds": [
+        1936,
+        1949
+      ],
+      "behavior_success_seeds": []
+    },
+    "push": {
+      "attempts": 10,
+      "recordings": 8,
+      "original_behavior_success": 8,
+      "behavior_success": 7,
+      "replay_energy_checked": 7,
+      "bit_exact": 7,
+      "review_only": 9,
+      "input_exported": 7,
+      "grounded": 5,
+      "input_ready": 0,
+      "trainer_load_tested": 0,
+      "distinct_seeds": [
+        1917,
+        1919,
+        1923,
+        1925,
+        1929,
+        1933,
+        1934,
+        1938,
+        1944,
+        1947
+      ],
+      "behavior_success_seeds": [
+        1919,
+        1923,
+        1929,
+        1933,
+        1934,
+        1938,
+        1947
+      ]
+    }
+  },
+  "supplemental_behavior": {
+    "verified_behavior_count": 1,
+    "counts_by_command": {
+      "place": 1
+    },
+    "ids": [
+      "G00009-s1936-held-place"
+    ],
+    "receipts": [
+      "G00009-s1936-held-place/supplemental_behavior.json"
+    ],
+    "strict_headline_increment": 0,
+    "additional_episodes": 0,
+    "additional_independent_seeds": 0
+  },
+  "place_pilot": {
+    "distinct_fresh_grasp_targets": 2,
+    "secure_grasps": 0,
+    "place_attempts": 0,
+    "landings_found": 0,
+    "lost_during_carry": 0,
+    "release_or_rest_miss": 0,
+    "original_placed": 0,
+    "confirmed_placed": 0,
+    "ids": [
+      "Gcompact-s1896-b111-grasp",
+      "Gcompact-s1929-b64-grasp"
+    ]
+  },
+  "source_commit": "eac197dec018cb06eafe30d3f21002d065c728cc",
+  "index_sha256": "442910da54f5a2e7083e3c559e473677b3e8713fd11f2652aff1c623765e03f9",
+  "verified_artifacts": true,
+  "scope": "G inventory, no admission or training",
+  "rows": 35
+}
