@@ -59,7 +59,7 @@ def one(epoch,j,seed,pile,entry,h,cmd,name,compact=False):
  if compact:
   envbase.update(R_TARGET='.235' if cmd!='push' else '.200',GOAL_DIST='.11');
   if cmd=='push':envbase.update(DIST_MM='25',DIR_DEG='90',PUSH_CORRECT='0')
- if cmd=='grasp':envbase['GRASP_ONLY']='1'
+ if cmd=='grasp':envbase.update(GRASP_ONLY='1',H_SHORT_HELD_REST='1')
  m=dict(id=name,split=None,split_group=f'list26:seed_{seed:05d}',seed=seed,command=cmd,target_index=i,target_part=target,coverage=dict(overlaps_above_aabb=over,neighbors_35mm=near,radial_percentile=float(radial[i]),extents_mm=((hi[i]-lo[i])*1000).tolist(),pile_count=len(P)),pile=str(pile),accepted_record=entry,accepted_list_sha256=h,pile_sha256=sha(pile/'pile.json'),snapshot_sha256=sha(pile/'world.snapshot'),robot_sha256=ID['robot_sha256'],wheel_sha256=ID['wheel_sha256'],native_sha256=ID['native_sha256'],source_commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=HERE,text=True).strip(),env=envbase,driver='s1750_radial.py',status='generating',actual_images=False,trainer_load_tested=False,started_utc=datetime.datetime.now(datetime.timezone.utc).isoformat())
  save(row/'manifest.json',m); print(name,target,i,flush=True); rc=calls(['s1750_radial.py',row/'episode.npz'],dict(os.environ,**envbase),row/'generation.log',1850 if compact else 1100); m['generation_rc']=rc; m['status']='generation_failed';
  if rc==0 and (row/'episode.npz').exists():

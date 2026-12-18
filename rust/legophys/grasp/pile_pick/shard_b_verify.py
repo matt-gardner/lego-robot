@@ -42,8 +42,10 @@ q_tick[0]=w.joints(); dq_tick[0]=w.joint_velocities(); support_N={}; phase_touch
 # Signed vertical impulse on neighbor from the named target during the final 100 ms of settle.
 # Direct-pair bookkeeping, no geometry-based load claims; reference method A/f99190f.
 assert tick[0]==0; compare(0); j+=1
+from day_h_native import Native
+native=Native(ph,target)
 for i,(c,k_) in enumerate(zip(cmds,ph),1):
-    k=str(k_); p.control(w,c); acc.pre(w); w.step(1); acc.post(w)
+    k=str(k_); p.control(w,c); acc.pre(w); w.step(1); acc.post(w);native.observe(w,acc)
     q_tick[i]=w.joints(); dq_tick[i]=w.joint_velocities()
     jaw_min=min(jaw_min,float(q_tick[i,5]));jaw_max=max(jaw_max,float(q_tick[i,5]));seen={int(link) for link,body,*_ in w.current_arm_contacts() if body==target+1};opp={4,5}<=seen;opposed+=int(opp); phdiag=phase_touch.setdefault(k,dict(ticks=0,any_named_ticks=0,jaw_named_ticks=0,opposed_ticks=0));phdiag.update(ticks=phdiag['ticks']+1,any_named_ticks=phdiag['any_named_ticks']+int(bool(seen)),jaw_named_ticks=phdiag['jaw_named_ticks']+int(bool(seen & {4,5})),opposed_ticks=phdiag['opposed_ticks']+int(opp),last_named_links=sorted(seen));
     if 200<i<=250:
@@ -74,5 +76,6 @@ out['initial_direct_signed_vertical_load_N']={str(key):value for key,value in su
 out['all_100ms_windows']=windows
 out['static_work_by_part_uJ']=(acc.W_static*1e6).tolist();out['projection_work_by_part_uJ']=(acc.W_proj*1e6).tolist();out['closure_residual_max_by_part_uJ']=(acc.res_max*1e6).tolist()
 from shard_c_collect import save
+save(src.with_name('native_diagnostics.json'),dict(recording_sha256=out['sha256'],bit_exact=out['bit_exact_all'],**native.report(w,acc)))
 save(src.with_suffix('.verify.json'),json.loads(json.dumps(out,default=lambda x:x.item())))
 print(out['bit_exact_all'], summary['system_excess_uJ'],out['command_window_excess_uJ'],out['max_window'],flush=True)

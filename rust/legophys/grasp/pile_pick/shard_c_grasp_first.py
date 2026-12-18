@@ -13,7 +13,8 @@ from shard_e_secure import qualified as secure_audit
 secure=secure_audit(row0);m['terminal_secure_source_pass']=secure['physical_hold_check_pass'];save(row/'manifest.json',m)
 if not secure['physical_hold_check_pass']:
  m.update(status='generation_failed',failure_reason='terminal_named_contact_or_nonrobot_support_clearance_unproven',physics_ticks=0);save(row/'manifest.json',m);sys.exit(0)
-for pan in (18,-18,28,-28,38,-38,50,-50,65,-65,80,-80):
+# Prefer a nearby, clear, reachable patch; never change the goal after reset starts.
+for pan in (10,-10,14,-14,18,-18,28,-28,38,-38,50,-50,65,-65,80,-80):
  qpan=held.copy();qpan[0]+=np.deg2rad(pan);qpan[5]=rr.CLOSE
  if not limits[0,0]<qpan[0]<limits[0,1]:continue
  sp=np.array(robot.site_pose(w,'grasp',qpan.tolist()));rot=p.quat_rot(sp[3:]);foot=rel@rot.T+sp[:3];pred=bodyrel@rot.T+sp[:3];clear=float(tree.query(foot[:,:2])[0].min());off=foot[:,2].min()-p.TABLE_Z+.0005;zgoal=sp[2]-off;info=dict(pan_deg=pan,clearance_mm=clear*1000,goal_xy_m=pred[:2].tolist(),release_site_xyz=[*sp[:2],zgoal]);cand.append(info)

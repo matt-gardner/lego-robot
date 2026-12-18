@@ -527,7 +527,11 @@ def main(out):
     state["phase"] = "rest"
     if os.environ.get("SAVE_AT_REST"):
         open(os.environ["SAVE_AT_REST"], "wb").write(bytes(w.save()))
-    servo.hold(sec(1.0))
+    # For new H GRASPs only, the full one-second measured hold already ran.
+    # Keep an additional 0.4 seconds of endpoint proof without a second duplicate second.
+    tail_s = 0.4 if os.environ.get('H_SHORT_HELD_REST') == '1' and rep.get('grasp_pass') else 1.0
+    rep['endpoint_rest_duration_s'] = tail_s
+    servo.hold(sec(tail_s))
     Rb = quat_rot(w.poses()[TARGET][3:])
     Pf = np.asarray(w.poses())
     fp = Pf[TARGET]

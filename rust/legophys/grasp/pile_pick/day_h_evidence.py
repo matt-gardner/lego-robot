@@ -10,6 +10,13 @@ from shard_c_jaw_audit import audit as jaw_audit
 read=lambda f:json.loads(f.read_text())
 
 def prepare(d,m):
+ import fcntl
+ with (d/'.prepare.lock').open('a') as lock:
+  fcntl.flock(lock,fcntl.LOCK_EX)
+  if (d/'prepared.json').exists():return
+  _prepare(d,m);c.save(d/'prepared.json',dict(recording_sha256=m['recording_sha256']))
+
+def _prepare(d,m):
  src=d/'episode.npz';assert c.sha(src)==m['recording_sha256'];cad=c.D/'lego-canonical/pieces/source/ldraw/parts'
  with np.load(src) as z:
   tick=np.rint(z['t']/.002).astype(int);ph=z['tick_phase'];bounds=np.r_[0,np.flatnonzero(ph[:-1]!=ph[1:])+1,len(ph)];T=m['target_index'];p=Path(m['pile']);pj=read(p/'pile.json');pieces={}
@@ -40,6 +47,13 @@ def index():
     if not rr['bit_exact_all']:reasons.append('replay_mismatch');good=False
     if not all(e[k] for k in ('system_ok','static_ok','part_part_ok')) or energy['positive_windows']:reasons.append('review_energy_separately')
    else:reasons.append('awaiting_exact_replay_energy')
+   if good and cmd in ('grasp','place'):
+    srcrow=d if cmd=='grasp' else c.OUT/m['secure_grasp_prefix'];nd=srcrow/'native_diagnostics.json'
+    held=read(nd) if nd.exists() else {};ep=held.get('terminal',{});held_ok=held.get('bit_exact') and ep.get('jaw_links') and not ep['other_part_or_static_contacts']
+    if not held_ok:good=False;reasons.append('pending_or_failed_exact_terminal_held_contact')
+    if cmd=='place':
+     diag=d/'native_diagnostics.json';support=read(diag) if diag.exists() else {};ok=support.get('bit_exact') and not support['terminal']['jaw_links'] and (support.get('mean_upward_static_weight_fraction') or 0)>0
+     if not ok:good=False;reasons.append('pending_or_failed_post_withdrawal_support')
    if good:x['behavior_success']+=1;x['behavior_success_seeds'].append(m['seed'])
    x['review_only']+=int(bool(reasons))
   for r in reasons:x['reasons'][r]=x['reasons'].get(r,0)+1
@@ -61,6 +75,13 @@ def process(d,m):
 
 if __name__=='__main__':
  if sys.argv[1]=='index':index();sys.exit()
+ if sys.argv[1]=='watch':
+  while time.time()<c.cutoff:
+   for f in c.OUT.glob('H-*/manifest.json'):
+    m=read(f);d=f.parent
+    if m.get('recording') and not (d/'render_refs.json').exists():prepare(d,m)
+   index();time.sleep(30)
+  sys.exit()
  limit=int(sys.argv[1]);done=0
  while time.time()<c.cutoff and done<limit:
   index();todo=[]
