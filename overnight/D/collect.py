@@ -22,9 +22,9 @@ def generate():
   a,rec=rows[i%len(rows)];pile=a.parent/rec['pile'];seed=int(pile.parent.name.split('_')[1]);round_=i//len(rows);cmd=sequence[(i+round_*3)%len(sequence)];idx=i;i+=1
   aid=f'D{idx:05d}-s{seed}-{cmd}';dest=root/aid
   if dest.exists():continue
-  pilot=os.environ.get('D_NARROW_PILOT')=='1'
-  if pilot and (round_ or seed>1925):return
-  if pilot and seed not in (1911,1918,1925):continue
+  mode=os.environ.get('D_NARROW_PILOT','');pilot=mode in ('1','upright');pilot_seeds=(1934,1935,1937) if mode=='upright' else (1911,1918,1925)
+  if pilot and (round_ or seed>max(pilot_seeds)):return
+  if pilot and seed not in pilot_seeds:continue
   pj,P,txt=load(pile);wp=world_points(P,[shape_points(t) for t in txt]);choices=[];used={}
   for f in root.glob('D*/manifest.json'):
    m=json.loads(f.read_text());used[m['part']]=used.get(m['part'],0)+1
@@ -37,6 +37,10 @@ def generate():
    if pilot:
     # True planar footprint width/length from local geometry projected onto its horizontal principal axes.
     _,axes=np.linalg.eigh(np.cov(w[:,:2].T));short,long=np.sort(np.ptp(w[:,:2]@axes,axis=0));score=4*part.startswith(('3004','3010','3622','3005'))-abs(short-.008)*420-abs(long-.024)*95-abs(h-.012)*220-min(abs(lo[2]+.003),.04)*60-abs(clutter-2)*.4+r*3
+    if mode=='upright':
+     # Prefer a real exposed vertical sidewall of a named brick (not a shallow slope).
+     from pile_pick import quat_rot
+     face_up=np.max(np.abs(quat_rot(P[k,3:])[2,:]));brick=part.startswith(('3005','3004','3010','3622'));score=14*brick+4*face_up-abs(h-.0118)*360-min(abs(lo[2]+.003),.04)*72-abs(clutter-3)*.33-abs(short-.010)*75
    choices.append((score-used.get(part,0)*2.,k))
   T=sorted(choices,reverse=True)[min(round_%4,len(choices)-1)][1];part=pj['plan'][T]['part_id'];ee=dict(env,PILE=str(pile),TARGET=str(T),CMD=cmd,R_TARGET=str((.20,.215,.235,.225)[('push','view','place','grasp').index(cmd)]),GOAL_DIST=str((.075,.09,.11)[idx%3]));
   if cmd=='push':ee.update(DIR_DEG=str((90,-90,105,-75,80,-105)[(idx//3)%6]),DIST_MM=str((25,27,30,32)[idx%4]),TIP_BELOW_MM='7')
