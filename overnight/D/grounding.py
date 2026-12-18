@@ -16,7 +16,7 @@ def original(d,m,allow_render):
  assert sha(png)==ss;cal=readj(d/'camera.json');w,h=cal['width'],cal['height'];msg=(d/'label.log').read_text() if (d/'label.log').exists() else '';count=lab.get('visible_pixels');
  if count is not None:assert ss==lab['source_png_sha256']
  elif 'target not visible in initial external command image' in msg:count=0
- pkt=(d/'public_command.json');info=dict(source_camera='external',source_time_s=0.0,source_completed_ticks=0,frame_index=0,source='original_command_source.png',archive_member='external.png.zip:000000.png',source_png_sha256=ss,visible_target_pixels=count,target_grounded=None if count is None else bool(count),target_extent_note='nonzero means visible surface; 1–4 pixel examples are separately counted, not claimed recognizable',needs_destination=needed,public_packet=pkt.name if pkt.exists() else None,public_packet_sha256=sha(pkt) if pkt.exists() else None,original=True,retrospective=False,trainer_load_test=False,destination_visibility=out.get('destination_visibility'))
+ pkt=(d/'public_command.json');info=dict(source_camera='external',source_time_s=0.0,source_completed_ticks=0,frame_index=0,source='original_command_source.png',archive_member='external.png.zip:000000.png',source_png_sha256=ss,visible_target_pixels=count,target_grounded=None if count is None else bool(count),target_extent_note='nonzero means visible surface; 1–4 pixel examples are separately counted, not claimed recognizable',needs_destination=needed,public_packet=pkt.name if pkt.exists() else None,public_packet_sha256=sha(pkt) if pkt.exists() else None,original=True,retrospective=False,trainer_load_test=False,destination_visibility=out.get('destination_visibility') or lab.get('destination_visibility'))
  if not info['destination_visibility'] and (needed or count is None) and allow_render:
   cc=cal['external'];cfg=[*cc['lookat'],cc['distance'],cc['azimuth'],cc['elevation']];assert sha(render)==render_sha
   with tempfile.TemporaryDirectory() as td0:
@@ -38,6 +38,8 @@ def report():
  save(root/'source_grounding.json',dict(updated=now(),counts=dict(counts),recordings=len(rows),original_1_to_4_target_pixels=sum(0<(r['original'] or {}).get('visible_target_pixels',0)<=4 for r in rows if (r['original'] or {}).get('visible_target_pixels') is not None),definition='Original means the untinted external initial observation in the actual per-trajectory export; public box reconstructed only from separately rendered visible pixels. Original and retrospective counts never combine. Destination requires at least one visible pixel and center pixel on actual table. Null = not tested, not a negative.',rows=rows))
 if __name__=='__main__':
  os.nice(15);oneshot='--metadata-only' in sys.argv
+ if '--original-case' in sys.argv:
+  d=Path(sys.argv[sys.argv.index('--original-case')+1]);assert d.parent==root;original(d,readj(d/'manifest.json'),True);report();sys.exit()
  while time.time()<cut:
   allm=[(p.parent,readj(p)) for p in sorted(root.glob('D*/manifest.json'))];todo=[]
   for d,m in allm:
