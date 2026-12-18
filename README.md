@@ -2260,3 +2260,17 @@ imitation result (not policy hold success) are in
 Actual combined Rust/renderer/policy/optimizer bottleneck measurements, the
 same-action sampler optimization and pending native-cache remeasurement are in
 [`docs/rust-combined-performance.md`](docs/rust-combined-performance.md).
+
+### Bounded native recorded-pose dense-photo pilot
+
+From the isolated checkout containing the corrected oriented-label consumer, with an exclusive idle native GPU, prepare once and launch only via the local monitor. Do **not** substitute a bare trainer, cloud, CPU, stored images, or fewer samples per pixel.
+
+```bash
+PY=/Users/matt/lego-robot/.venv/bin/python
+DATA=/Library/MgardnerWeb/private/data/lego-robot-data
+RUN=native-dense-photo-pilot-$(date +%Y%m%d-%H%M%S)
+"$PY" scripts/prepare_native_dense_photo.py "$DATA" "$RUN"
+"$PY" scripts/sync_gpu_dashboard.py --local --output "$DATA/outputs/$RUN" --job-id "$RUN" --launch-command "$DATA/outputs/$RUN/prepared.json"
+```
+
+Run the final command as a persistent Dockyard-owned background job. Check `sync_status.json` first and again after 20 seconds; do not relaunch to reattach. `evidence/` contains the exact train/validation family, causal sample indices and phases, train-only normalization, cold setup and synchronized per-step stage times, and first/final trainable-state checkpoints relative to the named frozen base. These are supervised diagnostics, not learned rollouts or generalization claims.
