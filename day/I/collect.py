@@ -1,0 +1,58 @@
+"""Day I: bounded append-only batches, independent of all overnight schedules."""
+from pathlib import Path
+import sys, os, time, subprocess, datetime, json, hashlib, shutil, traceback, fcntl
+repo=Path(__file__).resolve().parents[2];tools=repo/'rust/legophys/grasp/pile_pick';sys.path.insert(0,str(tools));base=Path('/mnt/dockyard/lego-robot-data');root=base/'outputs/day-20261218/I';piles=base/'lego-canonical/piles-rust-v13-0616-list26';wheel=next(Path('/mnt/dockyard/lego-robot/outputs/exact-release-ec70a6fd/wheels').glob('*.whl'));robot=base/'outputs/dense-pick/scan/robot-6d84c235.json'
+env=dict(OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='1',MKL_NUM_THREADS='1',RAYON_NUM_THREADS='1',LP_NUM_THREADS='1',MUJOCO_GL='egl',PYOPENGL_PLATFORM='egl',EGL_PLATFORM='surfaceless',LEGOPHYS_PROFILE='exact',LEGOPHYS_STICK_R1='1',ARM_DT='0.002',JAW_BAND_RULE='swept',OPEN_FRAC='0.3',ROBOT_FILE=str(robot));os.environ.update(env);os.environ.setdefault('SHARD_C_RENDER','/tmp/shard-i-render/rust/legophys/grasp/pile_pick/pp_render.py')
+import numpy as np, legophys
+from push_try import load,is_top
+from pile_pick import world_points,shape_points,quat_rot
+sha=lambda p: hashlib.file_digest(open(p,'rb'),'sha256').hexdigest()
+def save(p,o):
+ tmp=p.with_name(p.name+f'.{os.getpid()}.tmp');tmp.write_text(json.dumps(o,indent=2,allow_nan=False)+'\n');tmp.replace(p)
+def now():return datetime.datetime.now(datetime.timezone.utc).isoformat()
+cut=datetime.datetime(2026,12,19,0,tzinfo=datetime.timezone.utc).timestamp()
+cam=dict(lookat=[.205,0,.01],distance=.40,azimuth=145,elevation=-72);source=dict(camera=cam,width=256,height=192,source_frame=0,source_camera='external',source_time_s=0,policy='fixed before actions; require measured visible object and visible destination center on table')
+def run():
+ assert sha(wheel)=='284581ad2ada2ae0dd1a5f3cc214784ffa54827513f9a55622160073c0b92644' and sha(legophys._native.__file__)=='ca0b69a5dedae1eed54a321e10eb8c156321d976acf3bacc461544941538e042' and sha(robot)=='6d84c23507dfb4d2a61217d4f78f64821a04b528e817d146f95735064da59176' and 'profile=exact' in legophys.CONFIG
+ lock=(root/'generation.lock').open('a');fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+ old=base/'outputs/overnight-20261218';used={};rows={};done=set()
+ for f in [*old.glob('*/*/manifest.json'),*root.glob('I*/manifest.json')]:
+  m=json.loads(f.read_text());t=m.get('target',m.get('target_index'));s=m.get('seed')
+  if isinstance(t,int):used.setdefault(s,set()).add(t)
+  if f.parent.parent==root:done.add(s)
+ for start in (1830,1870,1910):
+  a=piles/f'batch_{start}-{start+39}'/'accepted.json';acc=json.loads(a.read_text());assert len(acc['gates'])==4 and 'post_accept' in acc['gates'][3]
+  for rec in acc['accepted']:
+   seed=int(Path(rec['pile']).parent.name.split('_')[1]);assert start<=seed<start+40;rows[seed]=a,rec
+ first=len(done); n=0
+ for i,seed in enumerate(sorted(rows)):
+  if seed in done:continue
+  if time.time()>=cut or n>=12:return
+  if shutil.disk_usage(root).free<40e9:raise RuntimeError('disk guard')
+  cmd=('grasp','view','push','grasp','view','push')[i%6];a,rec=rows[seed];pile=a.parent/rec['pile'];pj,P,txt=load(pile);wp=world_points(P,[shape_points(t) for t in txt]);choices=[]
+  for k,w in enumerate(wp):
+   if k in used.get(seed,set()) or not is_top(wp,k):continue
+   lo,hi=w.min(0),w.max(0);span=hi-lo;h=span[2];part=pj['plan'][k]['part_id'];clutter=int((np.linalg.norm(P[:,:2]-P[k,:2],axis=1)<.035).sum());r=np.linalg.norm(P[k,:2]-P[:,:2].mean(0));_,axes=np.linalg.eigh(np.cov(w[:,:2].T));short,long=np.sort(np.ptp(w[:,:2]@axes,axis=0));upright=quat_rot(P[k,3:])[2,2];brick=part.startswith(('3004','3010','3622','3005'));score=14*brick+2*abs(upright)-abs(h-.0118)*360-min(abs(lo[2]+.003),.04)*72-abs(clutter-3)*.33-abs(short-.010)*75
+   if cmd=='view':score=min(long,.050)*100+h*30+min(clutter,4)*.3
+   if cmd=='push':score=-abs(long-.020)*120-abs(h-.011)*180-abs(lo[2]+.003)*250-min(clutter,5)*.24+r*5
+   choices.append((score,k))
+  if not choices:continue
+  T=max(choices)[1];part=pj['plan'][T]['part_id'];aid=f'I{i:05d}-s{seed}-b{T}-{cmd}';dest=root/aid;ee=dict(env,PILE=str(pile),TARGET=str(T),CMD=cmd,R_TARGET={'grasp':'.225','view':'.215','push':'.20'}[cmd],GOAL_DIST='.09')
+  if cmd=='push':ee.update(DIR_DEG=str((90,-90,105,-75)[i%4]),DIST_MM='27',TIP_BELOW_MM='7')
+  if cmd=='grasp':ee['GRASP_ONLY']='1'
+  if time.time()>=cut:return
+  dest.mkdir();n+=1;m=dict(attempt_id=aid,command=cmd,seed=seed,split=pj.get('split'),split_group=f'list26:seed_{seed}',part=part,target=T,pile=str(pile),source_base='5f7148e',collector_commit=subprocess.check_output(['git','-C',str(repo),'rev-parse','HEAD'],text=True).strip(),accepted_list=str(a),accepted_sha256=sha(a),accepted_record=rec,pile_sha256=sha(pile/'pile.json'),snapshot_sha256=sha(pile/'world.snapshot'),wheel_sha256=sha(wheel),native_sha256=sha(legophys._native.__file__),robot_sha256=sha(robot),env=ee,source_camera_policy=source,started=now(),status='generating',actual_images=False,trainer_load_test=False,input_ready=False);save(dest/'manifest.json',m);print(now(),aid,'started',flush=True)
+  with (dest/'generation.log').open('x') as log:
+   try:rc=subprocess.run([sys.executable,'-u',str(tools/'s1750_radial.py'),str(dest/'episode.npz')],cwd=tools,env=os.environ|ee,stdout=log,stderr=subprocess.STDOUT,timeout=1400).returncode;m.update(returncode=rc,status='recorded' if (dest/'episode.npz').exists() and rc==0 else 'no_recording')
+   except subprocess.TimeoutExpired:m.update(status='probe_timeout')
+  if m['status']=='recorded':
+   with np.load(dest/'episode.npz') as z:m['result']=json.loads(str(z['result']));m['recording_sha256']=sha(dest/'episode.npz')
+  m['generation_ended']=now();save(dest/'manifest.json',m);print(now(),aid,m['status'],flush=True)
+  if cmd=='grasp' and m.get('result',{}).get('grasp_pass') and time.time()<cut:
+   from post import run as analysis
+   from hold_support import audit
+   motion=analysis('s1750_motion.py',[dest/'episode.npz'],dest,'grasp_prefix_check.log');j=json.loads((dest/'episode.motion.json').read_text()) if motion==0 else {}
+   if j.get('from_hold_onset_through_last_observation',{}).get('jaw_frame_max_mm',100)<=2 and audit(dest,m)['passes'] and time.time()<cut:
+    row=root/aid.replace('grasp','held-place')
+    with (root/(row.name+'.log')).open('x') as log:subprocess.run([sys.executable,'-u',str(Path(__file__).with_name('held_place.py')),str(dest/'episode.npz'),str(row)],cwd=tools,stdout=log,stderr=subprocess.STDOUT,timeout=1800)
+if __name__=='__main__':run()
