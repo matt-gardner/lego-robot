@@ -119,10 +119,21 @@ def _place(w, robot, servo, state, rep, locs, lift, heading, opened, q0, sec, ik
     servo.cmd = np.r_[np.asarray(w.joints())[:5], CLOSE] if stop is not None else servo.cmd
     servo.hold(sec(0.3))
     state["phase"] = "release"
+    _links_closed = np.asarray(w.arm_poses(), float)
+    _site_closed = np.asarray(robot.site_pose(w, "grasp", w.joints())[:3])
     servo.move(np.r_[servo.cmd[:5], opened], sec(0.8))
+    _links_open = np.asarray(w.arm_poses(), float)
     # Post-release check (coordinator; s73: a released part stayed wedged on the fixed finger and rode home).
     import release_check
-
+    _jaw = os.environ.get("RELEASE_JAW", "0") == "1"
+    _rk = {}
+    if _jaw:
+        # generic release (coordinator): open fully, back the fixed finger off along the jaw axis with a small slow
+        # wiggle, and if still touching leave on a slow away+up diagonal before the vertical retract
+        import jaw_dir
+        _ad = jaw_dir.fixed_finger_away(_links_closed, _links_open, _site_closed)
+        _rk = dict(away_dir=(lambda: _ad), seg_s=0.5, lift_mm=8.0)
+        rep["release_jaw_dir_xy"] = None if _ad is None else np.round(_ad[:2], 4).tolist()
     def _mv(q6, s):
         servo.move(np.asarray(q6, float), sec(s))
 
@@ -131,8 +142,12 @@ def _place(w, robot, servo, state, rep, locs, lift, heading, opened, q0, sec, ik
         return q_
     rc, after = release_check.release_clear(
         w, TARGET, _mv, _ik6, lambda: np.asarray(robot.site_pose(w, "grasp", w.joints())[:3]), servo.cmd.copy(),
-        float(np.asarray(w.arm_limits())[5, 1]))
+        float(np.asarray(w.arm_limits())[5, 1]), **_rk)
     rep["release_check"] = rc
+    if _jaw and rc.get("outcome") in ("cleared_after_away", "cleared_after_diagonal", "stuck_on_finger"):
+        # retract straight up from where the release sequence left the fingers (not back over the part)
+        _cur = np.asarray(robot.site_pose(w, "grasp", w.joints())[:3])
+        site = np.r_[_cur[:2], max(float(site[2]), float(_cur[2]))]
     up, _ = ik(site, heading, servo.cmd)
     if up is None:
         rep.setdefault("ik_failures", []).append(dict(phase="retract", err_mm=round(float(np.linalg.norm(_)) * 1e3, 3)))
@@ -435,7 +450,7 @@ def main(out):
     rep["query_wall_s"] = qtime[0]
     rep["legophys_config"] = getattr(legophys, "CONFIG", None)
     rep["env"] = {k: os.environ.get(k) for k in ("LEGOPHYS_PROFILE", "LEGOPHYS_NO_ARM_COUPLED_STABILIZATION", "JAW_BAND_RULE", "ARM_DT",
-                                                 "OPEN_FRAC", "JAW_PARALLEL", "REORIENT", "OFFX", "OFFY", "PILE_YAW_DEG", "START_POSES",
+                                                 "OPEN_FRAC", "JAW_PARALLEL", "REORIENT", "RELEASE_JAW", "OFFX", "OFFY", "PILE_YAW_DEG", "START_POSES",
                                                  "LEGOPHYS_STICK_R1", "ROBOT_FILE", "TILT_JSON", "HEADING_IDX", "GOAL")}
     rep["env"].update({k: v for k, v in os.environ.items() if k.startswith("LEGOPHYS_")})
     _rf = os.environ.get("ROBOT_FILE", "")
