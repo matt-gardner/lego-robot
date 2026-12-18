@@ -12,4 +12,7 @@ close=np.where(phase=='close')[0][-1];
 for ph in ('lift','hold','transport','place'):
  ii=np.flatnonzero(phase==ph)
  if len(ii):result['transient_jaw_motion_vs_close_end'][ph]={'max_mm':float(np.linalg.norm(pos[ii]-pos[close],axis=-1).max()*1000),'max_deg':float(np.rad2deg((rot[close].inv()*rot[ii]).magnitude().max()))}
+if np.any(phase=='hold'):
+ i=int(np.flatnonzero(phase=='hold')[0])-1  # last lift frame is the hold boundary, before the first sampled hold tick
+ dist=np.linalg.norm(pos[i:]-pos[i],axis=1)*1000;ang=np.rad2deg((rot[i].inv()*rot[i:]).magnitude());result['hold_onset_through_final']=dict(start_s=t[i],end_s=t[-1],samples=len(dist),max_mm=dist.max(),end_mm=dist[-1],max_deg=ang.max(),end_deg=ang[-1])
 p.with_suffix('.outcome.json').write_text(json.dumps(result,indent=1)+'\n')
