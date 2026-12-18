@@ -129,7 +129,11 @@ def main(out):
                         if not (0.100 <= dist <= 0.150):
                             continue
                         err = max(abs(u - 0.5), abs(v - 0.5))
-                        key = (err, abs(dist - 0.125))
+                        # F planner ranks achievable, safely centered views by projected target size, not zero-offset alone.
+                        # Still evaluated on the *measured* held wrist observations, at the original 100-150mm and pixel gates.
+                        rays=(me-cp[0])@cp[1]; front=-rays[:,2];uvp=rays[:,:2]/np.maximum(front[:,None],1e-6)
+                        projected_box=float(np.prod(np.ptp(uvp,axis=0))) if np.all(front>0) else 0.
+                        key = (max(0.,err-.08),-projected_box,err)
                         if best is None or key < best[0]:
                             best = (key, q, site, hd, dist, u, v)
         if best is None:
