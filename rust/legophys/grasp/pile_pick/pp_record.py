@@ -95,7 +95,9 @@ def reachable_goal(ik, site0, off, z_place, heading, seed, P, texts, rep, key):
     import pick_plan
     qt, qd, fails = place_path(ik, site0, off, GOAL_XY, z_place, heading, seed)
     rec = dict(goal_mm=np.round(GOAL_XY * 1e3, 1).tolist(), fails=fails)
-    if fails:
+    if fails and os.environ.get('FIXED_PLACE_GOAL')=='1':
+        rec.update(unreachable=True,frozen_destination=True)
+    elif fails:
         for g, clr in pick_plan.goal_candidates(P, texts, GOAL_XY):
             if not place_path(ik, site0, off, g, z_place, heading, seed)[2]:
                 rec.update(adjusted_to_mm=np.round(g * 1e3, 1).tolist(), adjusted_clear_mm=round(clr * 1e3, 1),
@@ -362,6 +364,7 @@ def main(out):
         # reachable height <= the lift height.
         import pick_plan as _pk2
         _goals = [np.asarray(GOAL_XY, float)] + [np.asarray(g_, float) for g_, _c in _pk2.goal_candidates(P_set, texts, GOAL_XY)[:40]]
+        if os.environ.get('FIXED_PLACE_GOAL')=='1':_goals=_goals[:1]
         for _g in _goals:
             g_site = np.r_[_g + _co_off(_g, contact[:2] - p[:2]), 0.0]
             for z_ in np.arange(site_lift[2], 0.025, -0.005):
