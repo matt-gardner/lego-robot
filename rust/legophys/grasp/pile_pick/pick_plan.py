@@ -334,10 +334,34 @@ def plan_tilted(w, robot, robot_doc, P, texts, plan, opened, max_tilt_deg=75.0, 
         near = others[_nm]; near_owner = owner[_nm]
         hi_o = near[(near - ctr0) @ u > -JAW_DEPTH]
         stage = "width"; found = None
-        for k_ax in [a for a in range(3) if a != k_up]:
-            for sgn in (1, -1):
+        _axes = [(k_ax, sgn, sgn * R[:, k_ax]) for k_ax in [a for a in range(3) if a != k_up] for sgn in (1, -1)]
+        if LOCAL_WIDTH:
+            # thin-section grasps (walls/panels): also jaw axes along sampled directions in the plane normal to u, the
+            # locally thinnest first, so the pads land on the two opposite faces of the section (face normal)
+            e1 = R[:, [a for a in range(3) if a != k_up][0]]; e2 = np.cross(u, e1)
+            sd_ = t_top - s; top_ = sd_ <= 0.006
+            extra = []
+            for ang in np.radians(np.arange(0, 180, 10)):
+                g_ = math.cos(ang) * e1 + math.sin(ang) * e2
+                if min(abs(float(g_ @ R[:, kk])) for kk in range(3) if kk != k_up) > 0.999:
+                    continue
+                aa_ = (D - ctr0) @ g_; bb_ = (D - ctr0) @ np.cross(u, g_)
+                best_ = None
+                for b0 in np.arange(bb_[top_].min(), bb_[top_].max() + 1e-9, 0.002):
+                    m_ = top_ & (np.abs(bb_ - b0) <= JAW_HALF_WIDTH)
+                    if m_.sum() >= 4:
+                        wv = float(np.ptp(aa_[m_]))
+                        best_ = wv if best_ is None else min(best_, wv)
+                if best_ is not None and best_ <= MAX_GRASP_WIDTH:
+                    extra.append((best_, g_))
+            extra.sort(key=lambda t: t[0])
+            _ex = [(-1, sg, sg * g_) for _, g_ in extra[:4] for sg in (1, -1)]
+            _whole_ok = any(2 * float(np.abs((D - ctr0) @ g3).max()) <= MAX_GRASP_WIDTH for _, _, g3 in _axes)
+            _axes = (_axes + _ex) if _whole_ok else (_ex + _axes)
+        for k_ax, sgn, gx_ax in _axes:
+            if True:
                 ctr = ctr0.copy()
-                gx = sgn * R[:, k_ax]; gy = np.cross(u, gx)
+                gx = gx_ax; gy = np.cross(u, gx)
                 a = (D - ctr) @ gx; half = float(np.abs(a).max())
                 if 2 * half > MAX_GRASP_WIDTH and LOCAL_WIDTH:
                     # local-thickness rule (coordinator/Matt): the jaw opening is the part's section between the pads
@@ -357,6 +381,9 @@ def plan_tilted(w, robot, robot_doc, P, texts, plan, opened, max_tilt_deg=75.0, 
                         a = (D - ctr) @ gx
                         m = (np.abs((D - ctr) @ gy) <= JAW_HALF_WIDTH) & (sd <= 0.006)
                         half = float(np.abs(a[m]).max())
+                        # both pads must land on the target: section points near each pad plane
+                        if (a[m] <= -half + 0.0015).sum() < 3 or (a[m] >= half - 0.0015).sum() < 3:
+                            WHY.append((i, k_ax, sgn, "pad_contact")); continue
                 if 2 * half > MAX_GRASP_WIDTH:
                     continue
                 stage = max(stage, "jaw_band", key=list(counts).index)
