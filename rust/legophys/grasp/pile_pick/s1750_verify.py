@@ -5,7 +5,8 @@ import hashlib,json,os,sys
 from pathlib import Path
 import numpy as np
 
-src=Path(sys.argv[1])
+src=Path(sys.argv[1]);from shard_f_stage_entry import enter
+enter(src.parent,'verify')
 if src.parent.parent.name=='F' and (src.parent.parent/'review_rotation.request').exists():
     import time
     with (src.parent/'verify_not_started_for_rotation.json').open('x') as pause:json.dump(dict(physics_ticks=0,reason='drain old post scheduler before replay starts'),pause)

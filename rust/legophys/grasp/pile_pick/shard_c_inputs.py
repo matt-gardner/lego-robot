@@ -6,7 +6,8 @@ import imageio_ffmpeg
 from shard_c_collect import HERE,sha,save
 import time
 export_clock=time.monotonic()
-row=Path(sys.argv[1]); m=json.loads((row/'manifest.json').read_text()); f=row/'episode.npz'; w,h=256,192
+row=Path(sys.argv[1]);from shard_f_stage_entry import enter
+enter(row,'inputs');m=json.loads((row/'manifest.json').read_text()); f=row/'episode.npz'; w,h=256,192
 with np.load(f,allow_pickle=False) as d:
  t=d['t']; q=d['q']; ctrl=d['cmd']; ticks=np.rint(t/.002).astype(np.int64); assert ticks[0]==0 and ticks[-1]<=len(ctrl) and np.all(np.diff(ticks)>0); assert np.isfinite(ctrl).all() and np.isfinite(q).all()
  with tempfile.TemporaryDirectory() as tmp:

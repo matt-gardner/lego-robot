@@ -5,7 +5,8 @@ import numpy as np
 from PIL import Image
 from shard_c_collect import save,sha,HERE
 from pile_pick import TABLE_Z
-row=Path(sys.argv[1]);m=json.loads((row/'manifest.json').read_text());W,H=400,300
+row=Path(sys.argv[1]);from shard_f_stage_entry import enter
+enter(row,'reference');m=json.loads((row/'manifest.json').read_text());W,H=400,300
 if not (row/'episode.applied.npz').exists():subprocess.run([sys.executable,str(HERE/'shard_c_applied.py'),str(row)],check=True)
 # Prospective camera policy fixed before generation for F-003 onward. Never switch camera after judging one frame.
 seq=int(row.name.split('-')[2 if row.name.startswith('F-held-') else 1]);camera='.205,0,.01,.40,145,-72' if seq>=3 else '0.245,0,0.015,0.49,240,-53'

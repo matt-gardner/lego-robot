@@ -1,7 +1,7 @@
 """One read-only exact replay at a time to drain acquisition backlog. No rendering, no admission, no physical generation."""
 import os,time,json,shutil
 from shard_c_collect import OUT,HERE,calls,save,cutoff
-while True:
+while time.time()<cutoff:
  if shutil.disk_usage(OUT).free<15*2**30 or os.getloadavg()[0]>18:time.sleep(30);continue
  pending=[];active=False
  for f in OUT.glob('F-*/manifest.json'):
@@ -13,6 +13,8 @@ while True:
  if not pending:
   if time.time()>cutoff and not active:break
   time.sleep(20);continue
- _,_,row,m=min(pending);print('preverify',row.name,flush=True)
+ _,_,row,m=min(pending)
+ if time.time()>=cutoff:break
+ print('preverify',row.name,flush=True)
  # The canonical verifier holds a row-specific exclusive lock and reuses matching immutable receipts.
  rc=calls(['s1750_verify.py',row/'episode.npz'],dict(os.environ,**m['env']),row/'preverify.log',2700);save(row/'preverify.done.json',dict(rc=rc));
