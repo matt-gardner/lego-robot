@@ -35,6 +35,7 @@ w,*_=p.build(); assert w.dt==0.002
 q=d['q']; b=d['bodies']; links=d['links']; tick=np.rint(d['t']/w.dt).astype(int); ph=d['tick_phase']; cmds=d['cmd']; assert len(ph)==len(cmds)
 target=int(d['target']); mask=np.arange(b.shape[1])!=target
 errors=np.zeros(4); vmax=(0.,None,None,None); acc=WorkEnergy(w); phases={}; windows=[]; j=0
+prev_static=np.zeros_like(acc.W_static);prev_proj=np.zeros_like(acc.W_proj);prev_pair=0.;last_rest=[]
 
 def compare(k):
     db=np.abs(np.array(w.poses())-b[k]); errors[:]=np.maximum(errors,[np.linalg.norm(db[:,:3],axis=1).max()*1000,db[:,3:].max(),np.abs(np.array(w.joints())-q[k]).max(),np.abs(np.array(w.arm_poses())-links[k]).max()])
@@ -59,6 +60,15 @@ for i,(c,k_) in enumerate(zip(cmds,ph),1):
     if (i-1)%50==0: windows.append(dict(t_start_s=(i-1)*w.dt,t_end_s=t,excess_uJ=0.,phases=[]))
     win=windows[-1]; win['t_end_s']=t; win['excess_uJ']+=(de-work)*1e6
     if k not in win['phases']: win['phases'].append(k)
+    if i%50==0 or i==len(cmds):
+        ds=(acc.W_static-prev_static)*1e6;dp=(acc.W_proj-prev_proj)*1e6;win.update(static_by_part_uJ=ds.tolist(),projection_by_part_uJ=dp.tolist(),part_pair_uJ=float((acc.W_pairs-prev_pair)*1e6));prev_static=acc.W_static.copy();prev_proj=acc.W_proj.copy();prev_pair=acc.W_pairs
+    if r.get('command')=='place' and k=='rest' and i>len(cmds)-round(1./w.dt):
+        iz={}
+        for cr in (w.impulse_ledger()['last_native_interval'] or {}).get('pairs',[]):
+            for own,other,sg in [('a','b',-1),('b','a',1)]:
+                if cr[own].get('kind')=='pile' and cr[own].get('body_id')==target+1:
+                    partner=cr[other]['kind'];iz[partner]=iz.get(partner,0.)+sg*float(cr['impulse_on_b_world_ns'][2])
+        last_rest.append(dict(tick=i,vertical_impulses_Ns=iz))
     speed=np.linalg.norm(np.asarray(w.velocities())[mask,:3],axis=1); si=int(speed.argmax())
     if speed[si]>vmax[0]: vmax=(float(speed[si]),int(np.flatnonzero(mask)[si]),k,t)
     if j<len(tick) and tick[j]==i: compare(j); j+=1
@@ -70,6 +80,11 @@ if np.all(errors==0):
     if not dst.exists(): np.savez_compressed(dst,joint_q_rad=q_tick,joint_qdot_rad_s=dq_tick,obs_to_tick=tick,previous_control_index=np.arange(len(cmds)+1,dtype=np.int64)-1,dt_s=w.dt)
 summary=acc.report(); phase_excess={k:float(np.diff(np.sum(v,axis=0)[::-1])[0]*1e6) for k,v in phases.items()}
 out=dict(run=src.name,sha256=sha(src),native_sha256=native_sha,robot_sha256=robot_sha,pile_sha256=sha(p.PILE/'pile.json'),config=legophys.CONFIG,dt=w.dt,env=r['env'],command_outcome=r,frames=j,pose_xyz_max_mm=errors[0],quat_max_abs=errors[1],joints_max_abs=errors[2],links_max_abs=errors[3],bit_exact_all=bool(np.all(errors==0)),max_neighbor_speed_m_s=vmax,energy_whole=summary,phase_excess_uJ=phase_excess,command_window_excess_uJ=sum(v for k,v in phase_excess.items() if k in ('view','hold','reorient','transport','place','push')),window_width_s=.1,flagged_100ms_gt_1uJ=[x for x in windows if x['excess_uJ']>1],max_window=max(windows,key=lambda x:x['excess_uJ']))
+if out['bit_exact_all']:
+    src.with_name('component_windows.json').write_text(json.dumps(dict(width_ticks=50,duration_s=.1,diagnostic_only=True,windows=windows),separators=(',',':'))+'\n')
+    if last_rest:
+        force=sum(x['vertical_impulses_Ns'].get('static',0.) for x in last_rest)/(len(last_rest)*w.dt);weight=float(acc.M[target])*9.81
+        src.with_name('postwithdrawal_support_ledger.json').write_text(json.dumps(dict(target_index=target,exact_recording_sha256=out['sha256'],target_weight_N=weight,average_static_upward_force_N=force,static_fraction_of_weight=force/weight,rows=last_rest,semantics='Signed measured impulse on named target, final post-withdrawal rest only. Static includes table/rim. Geometric cold-overlap query is not a force sensor.',diagnostic_only=True),separators=(',',':'))+'\n')
 out['exact_replay_energy_wall_s']=time.monotonic()-verify_clock
 out['initial_direct_signed_vertical_load_N']={str(key):value for key,value in support_N.items()};out['load_measurement']='0.4<t<=0.5 s; positive = target exerted upward average force on named neighbor, negative = neighbor supported target. Private diagnostic.'
 src.with_suffix('.verify.json').write_text(json.dumps(out,indent=2,default=lambda x:x.item())+'\n')
