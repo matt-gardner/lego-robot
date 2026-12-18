@@ -45,6 +45,12 @@ def one(epoch,j,seed,pile,entry,h,cmd,name,compact=False,rank_only=False):
    pts=wp[i][:,:2];hull=pts[ConvexHull(pts).vertices];edges=np.diff(np.r_[hull,hull[:1]],axis=0);angles=np.arctan2(edges[:,1],edges[:,0]);cs,sn=np.cos(angles),np.sin(angles);span=np.ptp(pts@np.vstack([cs,sn]),axis=0);cross=np.ptp(pts@np.vstack([-sn,cs]),axis=0);ii=np.argmin(span*cross);short,long=sorted([span[ii]*1000,cross[ii]*1000]);hmm=ext[2]*1000
    score=abs(short-8.5)*.8+abs(long-24)*.16+abs(hmm-12)*.55+over*10+abs(near-2)*.7+max(0.,lo[i,2]-.01)*450+12*(1-z)+max(.4-radial[i],0.)*4
    if cmd=='push': score=abs(hmm-9)*.3+max(0.,lo[i,2]-.002)*900+over*7+abs(short-14)*.24+abs(long-29)*.14+abs(near-2)*.6
+   if cmd=='view':
+    # Previous compact GRASP-derived chooser favored targets too small for the unchanged wrist gate.
+    # Prefer broad exposed pre-action silhouettes on real CAD. Rank only; no pixel qualification here.
+    projected_hull_area_mm2=ConvexHull(pts).volume*1e6
+    score=abs(min(900,projected_hull_area_mm2)-750)*.008+max(0.,18-short)*.5+max(0.,long-55)*.12+over*5+near*.16
+    if not (D/'lego-canonical/pieces/source/ldraw/parts'/(pj['plan'][i]['part_id']+'.dat')).is_file():continue
    if compact=='upright':
     import re
     pid=pj['plan'][i]['part_id'];desc=json.loads(texts[i]).get('provenance',{}).get('description','');basic=bool(re.match(r'^(300[1-9]|3010|3622|3065)(?:\D|$)',pid));score+=60*(not basic)+max(0.,1-z)*1300+abs(hmm-11.2)*.9+over*20
