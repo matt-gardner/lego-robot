@@ -1,0 +1,15 @@
+"""Summarize the four independently checked original-pile commands and hash the review material."""
+import hashlib,json,sys
+from pathlib import Path
+
+root=Path(sys.argv[1]); identity=json.loads((root/'identity.json').read_text()); rec={}; files={}; selected={'view':('view39hold','view39hold.mp4'),'grasp':('grasp87','grasp87.mp4'),'push':('push50','push50-dual.mp4'),'place':('place84vertical','place84-dual.mp4')}
+for command,(stem,clip) in selected.items():
+    v=json.loads((root/f'{stem}.verify.json').read_text()); m=json.loads((root/f'{stem}.motion.json').read_text()); e=v['energy_whole']; r=v['command_outcome'];phase=v['phase_excess_uJ']; assert v['bit_exact_all'] and v['sha256']==hashlib.sha256((root/f'{stem}.npz').read_bytes()).hexdigest()
+    entry={'clip':clip,'recording':stem+'.npz','verification':stem+'.verify.json','target':r['target'],'part':r['part'],'sim_s':r['sim_s'],'replay_frames':v['frames'],'bit_exact_all':v['bit_exact_all'],'whole_excess_uJ':e['system_excess_uJ'],'command_window_excess_uJ':v['command_window_excess_uJ'],'positive_phases_over_1uJ':{k:x for k,x in phase.items() if x>1},'flagged_100ms_gt_1uJ':v['flagged_100ms_gt_1uJ'],'largest_100ms':v['max_window'],'energy_untagged_static_row_ok':e['static_ok'],'worst_positive_static_work_uJ':e['worst_static_work_uJ'],'worst_static_part':e['worst_static_part'],'part_pair_work_ok':e['part_part_ok'],'net_pair_work_uJ':e['decomposition_uJ']['W_part_part_net'],'projection_uJ':e['W_proj_total_uJ'],'other_gt1mm':m['other_parts_gt1mm'],'other_largest_mm':m['other_max_mm'],'peak_other_speed_m_s_part_phase_s':v['max_neighbor_speed_m_s']}
+    if command=='view':entry.update(final_wrist=stem+'.final_wrist.png',max_uv_center_offset=r['view']['max_center_offset_frac'],min_actual_wrist_pixels=min(x['pixels'] for x in json.loads((root/f'{stem}.wrist_region.json').read_text())),hold_ticks=r['view']['hold_ticks'],arm_part_contacts=r['arm_part_contact_ticks'])
+    if command=='grasp':entry.update(lift_mm=r['lift_mm'],hold_drift_mm=r['grasp_hold']['drift_mm'],end_hold_max_drift_mm=m['from_hold_onset_through_last_observation']['jaw_frame_max_mm'])
+    if command=='push':entry.update(target_disp_mm=r['target_disp_mm'],declared_goal_m=r['env']['GOAL'],error_mm=r['final_xy_error_mm'],gripper_commands=m['unique_gripper_commands_rad'])
+    if command=='place':entry.update(target_disp_mm=m['target_world_net_mm'],declared_goal_m=r['goal_xy_m'],error_mm=r['final_xy_error_mm'],release=r['release_check']['outcome'],lift_mm=r['lift_mm'],transport_mm=m['phase']['transport']['world_net_mm'],transport_grip_drift_mm=m['phase']['transport']['jaw_frame_max_mm'],rest_motion_mm=m['phase']['rest']['world_path_mm'])
+    rec[command]=entry
+    for n in [clip,stem+'.npz',stem+'.verify.json',stem+'.motion.json',stem+'.strip.jpg']+([stem+'.final_wrist.png',stem+'.wrist_region.json'] if command=='view' else []):files[n]=hashlib.sha256((root/n).read_bytes()).hexdigest()
+(root/'SUMMARY.json').write_text(json.dumps({'seed':1750,'identity':'identity.json','commands':rec,'sha256':files},indent=2)+'\n')
