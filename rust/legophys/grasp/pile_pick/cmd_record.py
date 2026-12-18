@@ -262,7 +262,8 @@ def main(out):
         rep["pass"] = bool(rep["view"]["max_center_offset_frac"] <= 0.15 and not any_part_contact)
     else:
         rep["final_xy_error_mm"] = float(np.linalg.norm(fctr[:2] - np.asarray(R.GOAL_XY)) * 1e3)
-        rep["pass"] = bool(rep["final_xy_error_mm"] <= 8 and rep["up_face_change_deg"] <= 5 and w.joints()[5] < CLOSE + 0.1)
+        rep["jaws_closed_end"] = bool(w.joints()[5] < CLOSE + 0.1)
+        rep["pass"] = bool(rep["final_xy_error_mm"] <= 8 and rep["jaws_closed_end"])   # Matt: moved to the goal without grasping; tilt reported
         rep["arm_target_contact_ticks"] = len(arm_target_contacts)
     B = np.stack(rec["bodies"])
     mask = np.arange(n) != TARGET
