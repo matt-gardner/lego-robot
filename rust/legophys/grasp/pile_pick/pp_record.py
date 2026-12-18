@@ -387,7 +387,8 @@ def main(out):
     _R0 = quat_rot(P_set[TARGET][3:]); _k = int(np.argmax(np.abs(_R0[2, :]))); _s = float(np.sign(_R0[2, _k]))
     rep["final_up_face_tilt_deg"] = math.degrees(math.acos(float(np.clip(_s * quat_rot(fp[3:])[2, _k], -1., 1.))))
     rep["pre_pick_up_face_tilt_deg"] = math.degrees(math.acos(float(np.clip(abs(_R0[2, _k]), -1., 1.))))
-    _tilt_ok = rep["final_tilt_deg"] <= 5 or (rep.get("reorient") is not None and rep["final_up_face_tilt_deg"] <= 5)
+    _tilt_ok = rep["final_tilt_deg"] <= 5 or ((rep.get("reorient") is not None or rep["pre_pick_up_face_tilt_deg"] < 10)
+                                               and rep["final_up_face_tilt_deg"] <= 5)   # resting on its up face
     rep["placed"] = bool(rep["final_xy_error_mm"] <= 10 and abs(rep["final_z_above_rest_mm"]) <= 1.0 and _tilt_ok)
     if DIAG_JAW:
         tr = {}
