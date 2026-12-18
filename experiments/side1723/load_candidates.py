@@ -18,4 +18,5 @@ for (i,j),f in loads.items():
  if f<.0005:continue
  mi,mj=json.loads(texts[i]),json.loads(texts[j]);name=mi['provenance']['description'];
  if i==23 or j==23 or any(s in name.lower().split(' with ')[0] for s in ('arch','bracket','panel','door','slope','handle','hinge','technic','windscreen','wing','tail','clip')):out.append(dict(index=i,part=mi['part_id'],name=name,on_index=j,on_part=mj['part_id'],upward_N=f,zmax_mm=wp[i][:,2].max()*1e3))
-print(json.dumps(sorted(out,key=lambda a:-a['zmax_mm']),indent=1));
+result=sorted(out,key=lambda a:-a['zmax_mm']); print(json.dumps(result,indent=1))
+if len(sys.argv)>1: Path(sys.argv[1]).write_text(json.dumps(result,indent=1)+'\n')
