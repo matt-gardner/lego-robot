@@ -51,7 +51,7 @@ def _corot(site0, off, goal_xy):
     """TRANSPORT_COROTATE=1: the gripper yaw turns with the base azimuth during transport (a 5-DOF arm holding a
     fixed world yaw across a large azimuth change runs out of wrist roll: classB s53/s71 failed IK at mid-transport
     with zero position error). Returns (dst site, yaw change d); the held offset is rotated by d."""
-    if os.environ.get("TRANSPORT_COROTATE", "0") != "1":
+    if os.environ.get("TRANSPORT_COROTATE", "1") != "1":
         return np.r_[np.asarray(goal_xy) + off, site0[2]], 0.0
     b0 = site0[:2] - off
     d = (math.atan2(goal_xy[1], goal_xy[0]) - math.atan2(b0[1], b0[0]) + math.pi) % (2 * math.pi) - math.pi
