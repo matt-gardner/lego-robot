@@ -85,6 +85,7 @@ def main():
     cohort={}; sets=[]; picks=[]; cold={}; args.out.mkdir(exist_ok=True,parents=True)
     for split,row,m in zip(('train','val'),rows,meta,strict=True):
         exclusive(); t=clock(); _,plan=make_index(row/'episode.npz'); receipt=json.loads((row/'sample_reader.receipt.json').read_text()); assert receipt['source_sha256']==plan['source_sha256']
+        check=json.loads((row/'episode.verify.json').read_text()); assert m['original_behavior_pass'] and check['bit_exact_all'] and check['command_outcome']['placed'] and check['sha256']==m['recording_sha256']==plan['source_sha256']; save(args.out/(split+'_physics.json'),{k:check[k] for k in ('sha256','bit_exact_all','command_outcome','physical_contact_check','flagged_100ms_gt_1uJ','command_window_excess_uJ','max_neighbor_speed_m_s')})
         plan_path=args.out/(split+'_timing.json'); save(plan_path,plan)
         t1=clock(); renderer=TimedRenderer.open(row,variant='metal_ad_rgb'); dr.sync_thread(); t2=clock(); ds=DenseLiveTrainingDataset(row,plan_path,renderer)
         # Require the coordinator's explicit corrected canonical encoding, never the old raw five-coordinate concatenation.
