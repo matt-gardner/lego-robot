@@ -6,6 +6,7 @@ from PIL import Image
 from shard_c_collect import save,sha,HERE
 from pile_pick import TABLE_Z
 row=Path(sys.argv[1]);m=json.loads((row/'manifest.json').read_text());W,H=400,300
+if not (row/'episode.applied.npz').exists():subprocess.run([sys.executable,str(HERE/'shard_c_applied.py'),str(row)],check=True)
 with tempfile.TemporaryDirectory() as td:
  p=Path(td);env=dict(os.environ,FRAMES='0:1',WRIST='0',NO_BOX='1',FOLLOW='0',PUBLIC_CAMERA_JSON=str(p/'cam.json'),TARGET_MASK_RAW=str(p/'mask'),LP_NUM_THREADS='1');env.pop('TINT',None)
  subprocess.run([sys.executable,str(HERE/'pp_render.py'),str(row/'episode.npz'),str(p),'--size',f'{W}x{H}','--cam','0.245,0,0.015,0.49,240,-53'],env=env,check=True)
