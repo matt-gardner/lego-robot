@@ -22,6 +22,23 @@ if env['CMD']=='push':
     th = math.radians(float(env['DIR_DEG']))
     xy = (g.max(0)+g.min(0))/2 + float(env['DIST_MM'])*.001*np.array([math.cos(th),math.sin(th)])
     env['GOAL'] = ','.join(map(lambda x:repr(float(x)), xy))
+    # Shard C: preflight a local patch/single closed-jaw stroke. No physical commands
+    # have occurred yet. Keep the requested displacement; freeze the final exact goal downstream.
+    from pathlib import Path
+    import subprocess
+    od=Path(sys.argv[1]).parent
+    if od.parent.name=='C' and od.parent.parent.name=='overnight-20261218':
+        pa=th-yaw; side=np.array([-math.sin(pa),math.cos(pa)]); width=np.ptp((wp[t][:,:2]-a)@side)
+        pe=dict(os.environ,PILE_DIR_DEG=repr(math.degrees(pa)),LOCAL_OFF_MM=repr(float(min(.32*width,.018)*1000)),RAD_M=repr(r),GOAL_SHIFT_MM=env['DIST_MM'],STROKE_MM=repr(float(env['DIST_MM'])+7))
+        with (od/'local_push_preflight.log').open('x') as outp:
+            # Keep target, desired pile direction and displacement fixed; vary only arm base radius.
+            for rad in dict.fromkeys((r,.255,.28,.19)):
+                pe['RAD_M']=repr(float(rad)); print('candidate base radius',rad,file=outp,flush=True)
+                try:ret=subprocess.run([sys.executable,'-u',str(p.HERE/'s1750_clean_push.py'),str(od)],env=pe,stdout=outp,stderr=subprocess.STDOUT,timeout=18).returncode
+                except subprocess.TimeoutExpired:ret=124
+                if ret==0:break
+        if ret==0:
+            lp=json.loads((od/'plan.json').read_text());env.update(lp['placement']);env.update(GOAL=','.join(repr(float(x)) for x in lp['goal_xy_m']),PUSH_CORRECT='0',PUSH_LOCAL_PLAN=str(od/'plan.json'))
 elif env['CMD']=='view':
     env['GOAL'] = '0,0'
 # For a grasp or place dense_run declares a clear reachable goal before executing.
