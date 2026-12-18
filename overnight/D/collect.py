@@ -22,6 +22,9 @@ def generate():
   a,rec=rows[i%len(rows)];pile=a.parent/rec['pile'];seed=int(pile.parent.name.split('_')[1]);round_=i//len(rows);cmd=sequence[(i+round_*3)%len(sequence)];idx=i;i+=1
   aid=f'D{idx:05d}-s{seed}-{cmd}';dest=root/aid
   if dest.exists():continue
+  pilot=os.environ.get('D_NARROW_PILOT')=='1'
+  if pilot and (round_ or seed>1925):return
+  if pilot and seed not in (1911,1918,1925):continue
   pj,P,txt=load(pile);wp=world_points(P,[shape_points(t) for t in txt]);choices=[];used={}
   for f in root.glob('D*/manifest.json'):
    m=json.loads(f.read_text());used[m['part']]=used.get(m['part'],0)+1
@@ -31,6 +34,9 @@ def generate():
    if cmd=='view':score=min(sz,.06)*75+h*18+clutter*.2
    elif cmd=='push':score=-abs(sz-.022)*180-abs(h-.012)*220-abs(lo[2]-.001)*110+min(clutter,3)*.10
    else:score=(part.startswith(('3004','3005','3003','3010','3622')))*2-abs(h-.012)*100-abs(sz-.025)*45+upright*1.6+min(clutter,4)*.12+r*5
+   if pilot:
+    # True planar footprint width/length from local geometry projected onto its horizontal principal axes.
+    _,axes=np.linalg.eigh(np.cov(w[:,:2].T));short,long=np.sort(np.ptp(w[:,:2]@axes,axis=0));score=4*part.startswith(('3004','3010','3622','3005'))-abs(short-.008)*420-abs(long-.024)*95-abs(h-.012)*220-min(abs(lo[2]+.003),.04)*60-abs(clutter-2)*.4+r*3
    choices.append((score-used.get(part,0)*2.,k))
   T=sorted(choices,reverse=True)[min(round_%4,len(choices)-1)][1];part=pj['plan'][T]['part_id'];ee=dict(env,PILE=str(pile),TARGET=str(T),CMD=cmd,R_TARGET=str((.20,.215,.235,.225)[('push','view','place','grasp').index(cmd)]),GOAL_DIST=str((.075,.09,.11)[idx%3]));
   if cmd=='push':ee.update(DIR_DEG=str((90,-90,105,-75,80,-105)[(idx//3)%6]),DIST_MM=str((25,27,30,32)[idx%4]),TIP_BELOW_MM='7')
