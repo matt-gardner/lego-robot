@@ -10,7 +10,12 @@ assert sha(src)==parent['recording_sha256'] and sha(p.ROBOT)==parent['robot_sha2
 def main():
  from hold_support import audit
  support=audit(src.parent,parent);m['source_hold_support']=support
- if not support['passes']:m.update(status='held_no_landing',held_outcome='unproven_named_off_support_grasp',generation_ended=now());save(row/'manifest.json',m);return
+ if not support['passes']:
+  # A nonpositive vertical AABB lower bound is inconclusive, not proof of contact.
+  # Require independent full native exact evidence rather than relaxing that geometric check.
+  proof_path=src.parent/'native_hold_support.json';proof=json.loads(proof_path.read_text()) if proof_path.is_file() else {};ok=proof.get('passes') and proof.get('source_sha256')==sha(src) and proof.get('target_index')==T and proof.get('exact_replay') and support['minimum_height_gain_all_hold_observations_mm']>0
+  if not ok:m.update(status='held_no_landing',held_outcome='unproven_named_off_support_grasp',generation_ended=now());save(row/'manifest.json',m);return
+  m['secondary_native_proof']={'path':str(proof_path),'sha256':sha(proof_path),'terminal_jaw_links':proof['terminal_jaw_links'],'jaw_vertical_weight_fraction':proof['jaw_vertical_support_fraction_of_weight'],'first_tick':proof['first_tick'],'last_tick':proof['last_tick']};save(row/'manifest.json',m)
  w,robot,pile,texts,rim=p.build();assert w.dt==.002;loc=[p.shape_points(tx) for tx in texts];qheld=orig_q[-1];ph=orig_B[-1];body=ph[T];site=np.array(robot.site_pose(w,'grasp',qheld.tolist())[:3]);offset=site[:2]-body[:2];heading=math.radians(r['heading_deg']);pp._CO_REF=math.atan2(site[1],site[0]);pp._TEXTS=texts;pts=p.world_points(ph,loc);foot=pts[T][:,:2]-body[:2];zsite=p.TABLE_Z-.0005-(pts[T][:,2].min()-site[2]);others=np.vstack([g for i,g in enumerate(pts) if i!=T]);others=others[others[:,2]>p.TABLE_Z+.001];tree=cKDTree(others[:,:2]);qseed=np.r_[qheld[:5],pp.CLOSE];lim=np.asarray(w.arm_limits());opened=lim[5,0]+.3*(lim[5,1]-lim[5,0]);
  def ik(pos,h,seed):
   a=math.atan2(pos[1],pos[0])-pp._CO_REF;qq,err,_,ok=robot.ik(w,'grasp',list(map(float,pos)),h+a,seed=list(map(float,seed)));return (np.asarray(qq[:5]) if ok else None),err

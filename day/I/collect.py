@@ -34,6 +34,9 @@ def run():
   i=order[seed]
   if seed in done:continue
   if time.time()>=cut or n>=12:return
+  from native_carry import next_carry
+  next_carry()  # under the same exclusive generation lock; no overlap or repeated source
+  if time.time()>=cut:return
   if shutil.disk_usage(root).free<40e9:raise RuntimeError('disk guard')
   cmd=('grasp','view','push','grasp','view','push')[i%6];a,rec=rows[seed];pile=a.parent/rec['pile'];pj,P,txt=load(pile);wp=world_points(P,[shape_points(t) for t in txt]);choices=[]
   for k,w in enumerate(wp):
