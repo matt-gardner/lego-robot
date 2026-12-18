@@ -36,7 +36,10 @@ SWEPT_MARGIN = float(os.environ.get("SWEPT_MARGIN_MM", "1")) * 1e-3
 # nearly every top part's sides, so the proxy rejected grasps the real fingers clear).
 JAW_BAND_ON = os.environ.get("JAW_BAND_RULE", "proxy") != "swept"
 PAD_STOP_GAP = float(os.environ.get("PAD_STOP_GAP_MM", "1.5")) * 1e-3   # tilted grasps: pad bottom stays this far above the part's bottom
-PATCH_MIN = float(os.environ.get("PATCH_MIN_MM", "2.0")) * 1e-3
+# Minimum pad depth below the top face for tilted grasps. Was 2.0 mm (the assignment's suggestion); measured on exact
+# 2 ms dense picks: depth 2.0 mm -> 0/4 picked (3010pt1 x2, 3010p924, 4755), 3.7 mm -> 0/1, >= 4.8 mm -> 6/7 picked;
+# a shallow pinch lets the hinged moving jaw tip the part over its top edge. Default 4.5 mm.
+PATCH_MIN = float(os.environ.get("PATCH_MIN_MM", "4.5")) * 1e-3
 TILT_DEPTHS = [float(x) * 1e-3 for x in os.environ.get("TILT_DEPTHS_MM", "6,5,4,3,2.5").split(",")]
 TILT_CLEARS = [float(x) * 1e-3 for x in os.environ.get("TILT_CLEARS_MM", "3.5,2.5").split(",")]
 PLANE_TOL_DEG = float(os.environ.get("PLANE_TOL_DEG", "8"))   # max angle between the part's up axis and the reachable approach
