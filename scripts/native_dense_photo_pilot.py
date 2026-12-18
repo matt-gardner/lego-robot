@@ -130,7 +130,8 @@ def main():
     checkpoint('final_update',args.steps)
     for i,item in enumerate(valid_picks): step('validation_after',item,1000+i)
     ck=args.out/'final_update.pt'; digest=hashlib.file_digest(ck.open('rb'),'sha256').hexdigest(); chk=torch.load(ck,map_location='cpu',weights_only=True); torch.testing.assert_close(chk['trainable']['model.action_out_proj.weight'],anchor.detach().cpu(),rtol=0,atol=0)
-    save(args.out/'summary.json',{'updates':args.steps,'batch_size':1,'trainable_parameters':sum(p.numel() for p in pars),'checkpoint':str(ck),'checkpoint_sha256':digest,'frozen_base':str(weights),'heldout_paired_losses':[[steps[i]['loss'],steps[-len(valid_picks)+i]['loss']] for i in range(len(valid_picks))],'rollout_behavior_measured':False,'cold':cold,'steps':steps}); print('Completed supervised-only pilot, no rollout evaluation',flush=True)
+    warm=[s for s in steps if s['mode']=='train'][1:]; warm_report={'n':len(warm),'throughput_samples_per_s':len(warm)/sum(s['wall_s'] for s in warm),'median_wall_s':float(np.median([s['wall_s'] for s in warm])),'median_stage_s':{k:float(np.median([s['stages'].get(k,0) for s in warm])) for k in sorted(set().union(*(s['stages'] for s in warm)))},'peak_mps_driver_bytes':max(s['mps_driver_bytes'] for s in steps),'peak_rss_bytes':max(s['rss_peak_bytes'] for s in steps)}
+    save(args.out/'summary.json',{'warm_train_excluding_first':warm_report,'updates':args.steps,'batch_size':1,'trainable_parameters':sum(p.numel() for p in pars),'checkpoint':str(ck),'checkpoint_sha256':digest,'frozen_base':str(weights),'heldout_paired_losses':[[steps[i]['loss'],steps[-len(valid_picks)+i]['loss']] for i in range(len(valid_picks))],'rollout_behavior_measured':False,'cold':cold,'steps':steps}); print('Completed supervised-only pilot, no rollout evaluation',flush=True)
 
 
 if __name__=='__main__': main()
