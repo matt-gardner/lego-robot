@@ -112,7 +112,7 @@ SUM = a.out / f"shard_{SI}of{SN}.jsonl"
 
 
 def log(*x):
-    s = f"{datetime.datetime.utcnow().isoformat(timespec='seconds')}Z " + " ".join(map(str, x))
+    s = f"{datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S')}Z " + " ".join(map(str, x))
     print(s, flush=True); LOG.write(s + "\n"); LOG.flush()
 
 
@@ -149,7 +149,7 @@ for pile in piles:
     if (pd / "DONE.json").exists():
         continue
     if pd.exists():
-        aside = pd.with_name(f"{seed}.partial-{datetime.datetime.utcnow().strftime('%Y%m%dT%H%M%S')}")
+        aside = pd.with_name(f"{seed}.partial-{datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S')}")
         pd.rename(aside); log("resume: kept interrupted", aside)
     pd.mkdir(parents=True)
     pj = json.loads((pile / "pile.json").read_text())
