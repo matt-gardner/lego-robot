@@ -5,10 +5,10 @@ import numpy as np
 import imageio.v2 as iio
 from PIL import Image,ImageDraw
 P=Path(__file__).resolve().parents[2]/'rust/legophys/grasp/pile_pick'; path=Path(sys.argv[1]); base=path.with_suffix(''); d=np.load(path); target=int(d['target']); r=json.loads(str(d['result'])); ticks=d['t']; sel=np.arange(0,len(ticks),3); sel=np.unique(np.r_[sel,len(ticks)-1]);
-yellow=(target==23 and r['part']=='803'); az=235+float(r['env']['PILE_YAW_DEG'])-158.02130077675983 if yellow else 235; cam=f'0.24,0,0.04,{0.285 if yellow else 0.22},{az},-32'; color='yellow' if yellow else 'red'
+tan=(target==59 and r['part']=='925p0h'); yellow=(target==23 and r['part']=='803'); az=235+float(r['env']['PILE_YAW_DEG'])-158.02130077675983 if yellow else 235; az=float(os.environ.get('MOVIE_AZ',az)); cam=f'0.24,0,0.04,{0.285 if yellow else 0.22},{az},-32'; base=base.with_name(base.name+os.environ.get('MOVIE_SUFFIX','')); color='tan 1x8' if tan else ('yellow' if yellow else 'red')
 with tempfile.TemporaryDirectory() as tmp:
  tmp=Path(tmp); fields=('t','q','phase','bodies','links'); np.savez(tmp/'sample.npz',**{k:d[k][sel] for k in fields},**{k:d[k] for k in ('texts','target','goal','rim','result','version')});
- subprocess.run([sys.executable,str(P/'pp_render.py'),str(tmp/'sample.npz'),str(tmp),'--size','512x384','--cam',cam],env={**os.environ,**({'NO_BOX':'1'} if yellow else {}),'MUJOCO_GL':'egl','PYOPENGL_PLATFORM':'egl','EGL_PLATFORM':'surfaceless','FOLLOW':'1','LP_NUM_THREADS':'3'},check=True)
+ subprocess.run([sys.executable,str(P/'pp_render.py'),str(tmp/'sample.npz'),str(tmp),'--size','512x384','--cam',cam],env={**os.environ,**({'NO_BOX':'1'} if yellow or tan else {}),'MUJOCO_GL':'egl','PYOPENGL_PLATFORM':'egl','EGL_PLATFORM':'surfaceless','FOLLOW':'1','LP_NUM_THREADS':'3'},check=True)
  meta=json.loads((tmp/'meta.json').read_text()); raw=np.memmap(tmp/'frames.rgb',dtype=np.uint8,mode='r',shape=(len(sel),384,512,3)); phases=d['phase'][sel]; strip=[]; picked=set(); tmpmp4=base.with_suffix('.partial.mp4');
  with iio.get_writer(str(tmpmp4),fps=10,codec='libx264',quality=8) as wr:
   for i,s in enumerate(sel):
