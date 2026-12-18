@@ -35,7 +35,9 @@ def generate():
   T=sorted(choices,reverse=True)[min(round_%4,len(choices)-1)][1];part=pj['plan'][T]['part_id'];ee=dict(env,PILE=str(pile),TARGET=str(T),CMD=cmd,R_TARGET=str((.20,.215,.235,.225)[('push','view','place','grasp').index(cmd)]),GOAL_DIST=str((.075,.09,.11)[idx%3]));
   if cmd=='push':ee.update(DIR_DEG=str((90,-90,105,-75,80,-105)[(idx//3)%6]),DIST_MM=str((25,27,30,32)[idx%4]),TIP_BELOW_MM='7')
   if cmd=='grasp':ee['GRASP_ONLY']='1'
-  dest.mkdir();m=dict(attempt_id=aid,command=cmd,seed=seed,split=pj.get('split'),split_group=f'list26:seed_{seed}',part=part,target=T,pile=str(pile),source_base='09f66db',accepted_list=str(a),accepted_sha256=sha(a),accepted_record=rec,pile_sha256=sha(pile/'pile.json'),snapshot_sha256=sha(pile/'world.snapshot'),wheel_sha256=sha(wheel),native_sha256=sha(legophys._native.__file__),robot_sha256=sha(robot),env=ee,started=now(),status='generating',actual_images=False,trainer_load_test=False,input_ready=False);save(dest/'manifest.json',m)
+  try:dest.mkdir()
+  except FileExistsError:continue
+  m=dict(attempt_id=aid,command=cmd,seed=seed,split=pj.get('split'),split_group=f'list26:seed_{seed}',part=part,target=T,pile=str(pile),source_base='09f66db',accepted_list=str(a),accepted_sha256=sha(a),accepted_record=rec,pile_sha256=sha(pile/'pile.json'),snapshot_sha256=sha(pile/'world.snapshot'),wheel_sha256=sha(wheel),native_sha256=sha(legophys._native.__file__),robot_sha256=sha(robot),env=ee,started=now(),status='generating',actual_images=False,trainer_load_test=False,input_ready=False);save(dest/'manifest.json',m)
   try:
    with (dest/'generation.log').open('x') as log:
     proc=subprocess.run([sys.executable,'-u',str(tools/'s1750_radial.py'),str(dest/'episode.npz')],cwd=tools,env=os.environ|ee,stdout=log,stderr=subprocess.STDOUT,timeout=420)

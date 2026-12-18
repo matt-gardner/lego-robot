@@ -31,14 +31,14 @@ def export(m,d):
     for i,f in enumerate(fs):f.seek(int(k)*sz);img.paste(Image.frombytes('RGB',(W,H),f.read(sz)),(i*W,24))
     ImageDraw.Draw(img).text((4,4),f's{m["seed"]} {m["command"]} {m["part"]} [{m["target"]}]   {str(p[k])}   {t[k]:.2f}s   external | wrist',fill='white');enc.send(img.tobytes())
    enc.close();[f.close() for f in fs];assert (d/'episode.mp4').stat().st_size>1000
-  return dict(actual_images=True,source_inputs=True,load_test='NPZ aligned and both lossless PNG archives decode/CRC validated; trainer not exercised',frames=len(t),assets={p.name:sha(p) for p in [d/'camera.json',d/'aligned_controls.npz',d/'external.png.zip',d/'wrist.png.zip',d/'episode.mp4']})
+  label_rc=run(str(Path(__file__).with_name('label.py').resolve()),[d],d,'label.log');return dict(actual_images=True,source_inputs=True,visual_command=not label_rc,load_test='NPZ aligned and both lossless PNG archives decode/CRC validated; trainer not exercised',frames=len(t),assets={p.name:sha(p) for p in [d/'camera.json',d/'aligned_controls.npz',d/'external.png.zip',d/'wrist.png.zip',d/'episode.mp4']})
 def verify(m,d):
  src=d/'episode.npz';motion=run('s1750_motion.py',[src],d,'motion.log');cmd=m['command'];r=m['result'];behavior=bool(r.get('pass') if cmd in ('view','push') else (r.get('grasp_pass') if cmd=='grasp' else r.get('picked') and r.get('placed') and r.get('release_check',{}).get('outcome')!='stuck_on_finger'))
  if cmd=='view' and behavior:behavior=not run('s1750_test_view_end.py',[src],d,'terminal.log')
  if cmd=='push' and behavior:behavior=not motion and len(json.loads((d/'episode.motion.json').read_text())['unique_gripper_commands_rad'])==1
  if cmd=='grasp' and behavior:behavior=not motion and json.loads((d/'episode.motion.json').read_text())['from_hold_onset_through_last_observation']['jaw_frame_max_mm']<=2
  save(d/'behavior.json',dict(behavior_success=behavior,motion_checked=not motion,view_terminal_test=(d/'terminal.log').exists()))
- rc=run('s1750_verify.py',[src],d,'verify.log');assert rc==0,rc
+ rc=run(str(Path(__file__).with_name('replay.py').resolve()),[src],d,'verify.log');assert rc==0,rc
  j=json.loads((d/'episode.verify.json').read_text());e=j['energy_whole'];reasons=[]
  for k in ('static_ok','part_part_ok','system_ok'):
   if not e[k]:reasons.append(k+'=false')
@@ -73,6 +73,9 @@ def progress():
     if p.exists():e.update(json.loads(p.read_text()))
    keys=('seed','attempt_id','part','target','command','status');row={k:m[k] for k in keys};row.update(e);row.update(input_ready=False,trainer_load_test=False,manifest=str(f.relative_to(root)));rows.append(row);c=by.setdefault(m['command'],dict(attempts=0,seeds=set(),recorded=0,behavior_success=0,replay_energy_checked=0,review_only=0,actual_images=0,input_ready=0));c['attempts']+=1;c['seeds'].add(m['seed']);c['recorded']+=m['status']=='recorded'
    for k in ('behavior_success','replay_energy_checked','review_only','actual_images'):c[k]+=bool(e.get(k))
+   details=dict(**row,files=sorted(p.name for p in d.iterdir() if p.is_file() and not p.name.endswith('.tmp') and p.name!='evidence.json'),exact_pre_action_q_qdot=(d/'pre_action_joints.npz').exists(),public_command=(d/'public_command.json').exists(),generation_manifest='manifest.json',diagnostic_outcomes='episode.verify.json / episode.motion.json',command_and_control='public_command.json / aligned_controls.npz / pre_action_joints.npz',actual_rgb='external.png.zip / wrist.png.zip' if e.get('actual_images') else None)
+   dst=d/'evidence.json'
+   if not dst.exists() or json.loads(dst.read_text())!=details:save(dst,details)
   for c in by.values():c['seeds']=sorted(c['seeds']);c['distinct_seeds']=len(c['seeds'])
   save(root/'progress.json',dict(updated=now(),by_command=by,attempts=rows,input_ready_definition='actual trainer loader + valid behavior + exact replay + no unexplained energy flags; parent owns consumer proof',free_disk_gb=round(shutil.disk_usage(root).free/1e9,1)))
   if time.time()>cut and all(x['status']!='generating' and (x['status']!='recorded' or ((root/x['attempt_id']/'images.json').exists() and (root/x['attempt_id']/'check.json').exists())) for x in rows):break
