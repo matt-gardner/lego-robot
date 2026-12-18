@@ -66,7 +66,9 @@ def _try(rot, contact, e, u):
         if os.environ.get("EP_DEBUG"):
             print("ik_at", np.round(contact, 3), round(float(np.hypot(*contact[:2])), 3), np.round(e, 2), np.round(u, 2), file=sys.stderr)
         return None, "ik_at"
-    for dz in (0.03, 0.04, 0.02):
+    # F ranks the ACTUAL high pregrasp used by pp_record.highest(), not a shorter surrogate.
+    candidates=np.arange(.05,.0149,-.0025) if os.environ.get('F_RANK_EDGE')=='1' else (.03,.04,.02)
+    for dz in candidates:
         ab = ik(contact + e * dz, np.r_[at, q0[5]])
         if ab is not None:
             break
@@ -79,11 +81,13 @@ def _try(rot, contact, e, u):
                 plane_dev_deg=0.0, pad_depth_mm=INSET * 1e3, jaw_clear_mm=3.5, mode="edge_pinch")
     if rank_edge:
         qi=np.r_[at,op]; qa=np.r_[ab,op]; jaw_h=1.;hits=0
-        for qx in [*np.linspace(np.r_[q0[:5],op],qa,7),*np.linspace(qa,qi,8),*np.linspace(qi,np.r_[at,lim[0]],4)]:
+        target_hits=0;pre=np.linspace(np.r_[q0[:5],op],qa,19);path=[*pre,*np.linspace(qa,qi,10),*np.linspace(qi,np.r_[at,lim[0]],4)]
+        for ix,qx in enumerate(path):
             links=w.arm_fk(qx.tolist());focus=np.asarray(links[4][:3]);neighbors=other_w[np.linalg.norm(other_w-focus,axis=1)<.14]
             if len(neighbors):hits+=int(arm_vol.hits(links,neighbors)[0].sum())
+            if os.environ.get('F_RANK_EDGE')=='1' and ix<len(pre):target_hits+=int(arm_vol.hits(links,target_w)[0].sum())
             for k,verts in zip((4,5),jaw_vertices):jaw_h=min(jaw_h,float((verts@quat_rot(np.asarray(links[k][3:])).T+links[k][:3])[:,2].min()))
-        tilt['sampled_approach_score']=[round(max(0.,-.003-jaw_h)*1000,3),hits];tilt['sampled_min_jaw_world_z_m']=jaw_h
+        tilt['named_target_hits_before_pregrasp']=target_hits;tilt['actual_pregrasp_distance_mm']=dz*1000;tilt['sampled_approach_score']=[round(max(0.,-.003-jaw_h)*1000,3),target_hits,hits];tilt['sampled_min_jaw_world_z_m']=jaw_h
     return tilt, "ok"
 
 
@@ -98,7 +102,7 @@ for k, (yd, r) in enumerate(itertools.product(range(0, 360, 15), tuple(np.round(
     off = np.array([r, 0.0]) - np.array([c * p[0] - s_ * p[1], s_ * p[0] + c * p[1]])
     P = dense_tilt._place_P(P0, yaw, off)
     if rank_edge:
-        other_w=other@np.array([[c,-s_,0],[s_,c,0],[0,0,1.]]).T+np.r_[off,0.]
+        rot_w=np.array([[c,-s_,0],[s_,c,0],[0,0,1.]]);other_w=other@rot_w.T+np.r_[off,0.];target_w=wp0[T]@rot_w.T+np.r_[off,0.]
     tilt, st = plan(P)
     why[st] = why.get(st, 0) + 1
     if tilt:
@@ -107,7 +111,7 @@ for k, (yd, r) in enumerate(itertools.product(range(0, 360, 15), tuple(np.round(
         if not rank_edge:break
         feasible+=1; score=tuple(tilt['sampled_approach_score'])
         if best is None or score<best[0]:best=(score,rec)
-        if score==(0.,0) or feasible>=5:break
+        if not any(score) or feasible>=8:break
 else:
     rec = dict(status="no_feasible_pose", target=T, why_counts=why)
 if best is not None:
