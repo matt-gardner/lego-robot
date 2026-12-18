@@ -19,6 +19,9 @@ r = float(os.environ.get('R_TARGET', 0.20))
 from pathlib import Path
 if os.environ['CMD']=='grasp' and Path(sys.argv[1]).parent.parent.name=='E':
     r=.215;os.environ['R_TARGET']=repr(r)
+    # Seven original grip misses had zero/one named finger during closure. Use existing
+    # pinned moving-finger mesh contact-height/heading planner on fresh starts only.
+    os.environ['JAW_PARALLEL']='1'
 c,s = math.cos(yaw),math.sin(yaw)
 o = np.array([r,0]) - np.array([[c,-s],[s,c]])@a
 env = dict(os.environ, PILE_YAW_DEG=repr(yd),OFFX=repr(float(o[0])),OFFY=repr(float(o[1])))
