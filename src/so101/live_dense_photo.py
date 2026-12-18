@@ -97,6 +97,9 @@ class RecordedPhotoRenderer:
             self._bodies=a['bodies']; self._links=a['links']; texts=list(map(json.loads,json.loads(a['texts'].item()))); rim=json.loads(a['rim'].item()); target=int(a['target'])
         self.num_observations=len(self._links)
         scene={'type':'scene','integrator':{'type':'path','max_depth':p['max_depth'],'rr_depth':5},'env':{'type':'constant','radiance':p['environment_radiance']},'key':{'type':'rectangle','to_world':T.look_at(origin=p['key_origin'],target=[.22,0,-.003],up=[0,1,0])@T.scale([p['key_half_size']]*2+[1]),'emitter':{'type':'area','radiance':p['key_radiance']}}}
+        # The source film at 1024 spp needs 122,880,000 paths. Bound transient
+        # wavefront storage on unified memory; keep all 1024 samples in one film.
+        if variant == 'metal_ad_rgb': scene['integrator']['samples_per_pass'] = 16
         root=Path(os.environ.get('SO101_LDRAW_SOURCE',DEFAULT_LDRAW)); groups={}
         with zipfile.ZipFile(root/'complete.zip') as archive:
             lib=_Library(archive,root)
