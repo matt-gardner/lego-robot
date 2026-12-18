@@ -70,9 +70,11 @@ if __name__=='__main__':
   try:
    if kind=='status':status();time.sleep(20)
    else:
+    if time.time()>=cutoff:break # after cutoff only allow already-issued checks to finish
     jobs=[]
     for f in sorted(OUT.glob('C-*/manifest.json')):
      m=json.loads(f.read_text());d=f.parent
+     if kind=='verify' and (d/'priority-verify.log').exists() and not (d/'priority-verify.done.json').exists():continue
      if m.get('recording') and not (d/f'{kind}.done.json').exists():jobs.append((d,m))
     # Favor first coverage across commands, then successes, FIFO; retain all negatives.
     done=collections.Counter(json.loads((x.parent/'manifest.json').read_text())['command'] for x in OUT.glob(f'C-*/{kind}.done.json'));jobs.sort(key=lambda j:(min(done[j[1]['command']],2),not j[1]['original_behavior_pass'],j[0].name));
