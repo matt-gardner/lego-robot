@@ -103,7 +103,7 @@ def main(npz, raw, size, cam_cfg):
         mujoco.mj_kinematics(m, data)
         for li, ln in enumerate(link_names):
             worst_link = max(worst_link, float(np.linalg.norm(data.xpos[m.body(ln).id] - d["links"][f][li][:3])))
-        rnd.update_scene(data, cam, opt)
+        rnd.update_scene(data, "wrist_cam" if os.environ.get("WRIST") == "1" else cam, opt)
         box(rnd.scene, B[T][:3], quat_rot(B[T][3:]), lo[T] - 6e-4, hi[T] + 6e-4, [1, 0, 1, 1], 3)
         box(rnd.scene, goal[:3], Rg, lo[T], hi[T], [0, 0.9, 0, 1], 3)
         fh.write(rnd.render().tobytes())
