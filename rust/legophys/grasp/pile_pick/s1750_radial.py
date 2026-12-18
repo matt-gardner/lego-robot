@@ -32,6 +32,21 @@ if env['CMD']=='grasp':
 if env['CMD']=='push':
     g = wp[t][:,:2] @ np.array([[c,s],[-s,c]]) + o
     th = math.radians(float(env['DIR_DEG']))
+    if _od.parent.name=='F' and int(_od.name.split('-')[1])>=107:
+        # Freeze the intended shift from original geometry before motion. Route the pusher through the clearest of 16 approach corridors.
+        from scipy.spatial import cKDTree
+        other=np.vstack([g for i,g in enumerate(wp) if i!=t]);me=wp[t];bottom=me[:,2].min();other=other[other[:,2]>bottom+.0015];L=float(env['DIST_MM'])*.001;tree=cKDTree(other[:,:2]) if len(other) else None
+        best=None
+        for pa0 in np.linspace(0,2*np.pi,16,endpoint=False):
+            u=np.array([np.cos(pa0),np.sin(pa0)]);side=np.array([-u[1],u[0]]);rel=me[:,:2]-a; back_extent=float(np.max(-rel@u));back=a-u*(back_extent+.014);delta=other[:,:2]-back
+            rear=(np.abs(delta@side)<.012)&(delta@u>-.012)&(delta@u<.006+back_extent)&(other[:,2]>bottom+.006)
+            ap_h=float(other[rear,2].max()-bottom) if rear.any() else 0.;sweep=np.vstack([me[:,:2]+u*L*s for s in np.linspace(0,1,7)]);clear=float(tree.query(sweep)[0].min()) if tree is not None else 1.
+            key=(not rear.any(),clear,-ap_h);best=max(best,(key,float(pa0),clear,ap_h)) if best else (key,float(pa0),clear,ap_h)
+        key,pa,clearance,approach_height=best;fallback=not bool(key[0]);
+        if not fallback:th=float(pa)+yaw
+        declaration=dict(target=t,requested_shift_mm=float(env['DIST_MM']),world_angle_deg=math.degrees(th),fixed_before_motion=True,geometry_fallback=fallback,swept_clearance_mm=1000*clearance,approach_height_mm=1000*approach_height)
+        with (_od/'push_direction_declaration.json').open('x') as out:json.dump(declaration,out,indent=2)
+        env['DIR_DEG']=repr(math.degrees(th))
     xy = (g.max(0)+g.min(0))/2 + float(env['DIST_MM'])*.001*np.array([math.cos(th),math.sin(th)])
     env['GOAL'] = ','.join(map(lambda x:repr(float(x)), xy))
     # Shard C: preflight a local patch/single closed-jaw stroke. No physical commands
