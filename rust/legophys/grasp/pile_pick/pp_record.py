@@ -406,7 +406,7 @@ def main(out):
             target_speed_m_s=float(np.linalg.norm(w.velocities()[TARGET][:3])))
         g = rep["grasp_hold"]
         rep["grasp_pass"] = bool(g["clear_above_pile_mm"] >= 30 and g["drift_mm"] <= 2)
-    _PIV = float(os.environ.get("PIVOT_ABORT_DEG", "10"))
+    _PIV = float(os.environ.get("PIVOT_ABORT_DEG", "25"))   # 10 rejected 3010pyc (15.6 deg seating, placed fine); 3298 pivots 53
     if rep.get("grasp_hold"):
         pass
     elif rep["picked"] and reo is not None and _PIV > 0:
@@ -437,6 +437,12 @@ def main(out):
     elif not rep["picked"] and os.environ.get("ABORT_ON_FAILED_PICK", "1") == "1":
         # abort: open the jaws in place, back out vertically, go home (no transport/place with an empty or bad hold)
         rep["aborted"] = True
+        if rep.get("pivot_abort"):
+            # set the part back down where it was grasped (lower slowly to the grasp pose) before opening
+            state["phase"] = "place"
+            servo.move(np.r_[above, CLOSE], sec(1.2))
+            servo.move(np.r_[at, CLOSE], sec(1.2))
+            servo.hold(sec(0.2))
         state["phase"] = "release"
         servo.move(np.r_[servo.cmd[:5], opened], sec(0.8))
         state["phase"] = "retract"
