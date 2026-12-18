@@ -9,6 +9,10 @@ def report(rows):
  allrows=[];counts={c:dict(attempts=0,recordings=0,original_behavior_success=0,behavior_success=0,replay_energy_checked=0,bit_exact=0,review_only=0,input_exported=0,grounded=0,input_ready=0,trainer_load_tested=0,distinct_seeds=[],behavior_success_seeds=[]) for c in ('view','grasp','place','push')}
  for d,m in rows:
   im=read(d/'images.json');ch=read(d/'check.json');b=read(d/'behavior.json');ground=(d/'public_command.json').is_file();reasons=[];c=counts[m['command']];success=b.get('behavior_success',False);reasons+=ch.get('reasons',[])
+  if m['command']=='grasp' and success:
+   from hold_support import audit
+   support=audit(d,m)
+   if not support['passes']:success=False;reasons+=['terminal_grasp_support_or_named_jaw_not_proven']
   if b and not success:reasons+=['behavior_not_confirmed']
   if im and not ground:reasons+=['no_grounded_public_command']
   for key,val in [('images',im),('check',ch)]:
