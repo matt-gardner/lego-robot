@@ -9,6 +9,7 @@ for rel in p['attempt_manifests']:
  if 'replay_and_energy' in paths:
   vr=json.loads((OUT/paths['replay_and_energy']).read_text());w=vr['energy_whole']; e=dict(bit_exact=vr['bit_exact_all'],system_ok=w['system_ok'],static_ok=w['static_ok'],part_part_ok=w['part_part_ok'],flagged_bins_gt1uJ=len(vr['flagged_100ms_gt_1uJ']),max_bin_uJ=vr['max_window']['excess_uJ']); counts['checked']+=1
  if m['status']=='generating':cls='generation_pending'
+ elif m.get('failure_reason')=='deferred_to_grasp_first_lane':cls='administrative_deferral_no_actions'
  elif not m.get('recording'):cls='no_trajectory'
  elif not m.get('original_behavior_pass'):cls='original_negative'
  elif post.get('input_ready'):cls='fully_checked_pending_production_trainer'
