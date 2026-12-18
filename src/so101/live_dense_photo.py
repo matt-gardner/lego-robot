@@ -99,26 +99,46 @@ class RecordedPhotoRenderer:
         scene={'type':'scene','integrator':{'type':'path','max_depth':p['max_depth'],'rr_depth':5},'env':{'type':'constant','radiance':p['environment_radiance']},'key':{'type':'rectangle','to_world':T.look_at(origin=p['key_origin'],target=[.22,0,-.003],up=[0,1,0])@T.scale([p['key_half_size']]*2+[1]),'emitter':{'type':'area','radiance':p['key_radiance']}}}
         # The source film at 1024 spp needs 122,880,000 paths. Bound transient
         # wavefront storage on unified memory; keep all 1024 samples in one film.
-        if variant == 'metal_ad_rgb': scene['integrator']['samples_per_pass'] = 16
+        pass_spp = int(os.environ.get('SO101_PASS_SPP', 16 if variant=='metal_ad_rgb' else 0))
+        if pass_spp and (pass_spp < 1 or 1024 % pass_spp): raise ValueError('pass size must divide 1024')
+        if pass_spp: scene['integrator']['samples_per_pass'] = pass_spp
+        self._packed = os.environ.get('SO101_PACK_GEOMETRY','0') == '1'
+        self._buffers = {}; self._target_meshes = []; self._pieces = []
+        def append_mesh(v, color, kind, i, is_target=False):
+            # Keep each constant roughplastic BSDF exact. Separate target bins for binding.
+            k = tuple(map(float,color)), is_target
+            buf = self._buffers.setdefault(k, {'buf':[], 'name':f'packed_{len(self._buffers)}','length':0})
+            v = np.asarray(v,np.float32).reshape(-1,3); start = buf['length'];buf['length'] += len(v)
+            buf['buf'].append(v); self._pieces.append((kind,i,buf,slice(start,buf['length']),v))
         root=Path(os.environ.get('SO101_LDRAW_SOURCE',DEFAULT_LDRAW)); groups={}
         with zipfile.ZipFile(root/'complete.zip') as archive:
             lib=_Library(archive,root)
             for i,x in enumerate(texts):
                 nm=x['part_id']; key='cad_group_'+nm
                 if nm not in groups:
-                    v,c=lib.part(nm,x['frame']); palette,which=np.unique(c,axis=0,return_inverse=True); groups[nm]={'type':'shapegroup',**{f'cad{k}':_mesh(f'cad{k}',v[which==k],rgb0,p) for k,rgb0 in enumerate(palette)}}
-                scene[key]=groups[nm];scene[f'b{i}']={'type':'instance','group':{'type':'ref','id':key}}
+                    v,c=lib.part(nm,x['frame']); palette,which=np.unique(c,axis=0,return_inverse=True)
+                    groups[nm] = [(v[which==k],rgb0) for k,rgb0 in enumerate(palette)] if self._packed else {'type':'shapegroup',**{f'cad{k}':_mesh(f'cad{k}',v[which==k],rgb0,p) for k,rgb0 in enumerate(palette)}}
+                if self._packed:
+                    for v,rgb0 in groups[nm]:append_mesh(v,rgb0,'cad',i,i==target)
+                else:
+                    scene[key]=groups[nm];scene[f'b{i}']={'type':'instance','group':{'type':'ref','id':key}}
         with np.load(PROFILES/'dense_arm_visual_v1.npz',allow_pickle=False) as rig:
             meta=self._rig=json.loads(rig['meta'].item())
             for g in meta['geoms']:
                 i=g['id']; kind=g['kind']; rgb=_linear(np.array(g['color'],np.float32));bs={'type':'roughplastic','alpha':p['plastic_roughness'],'diffuse_reflectance':{'type':'rgb','value':rgb.tolist()}}
-                if kind=='mesh':obj=_mesh('robot',rig[f'v{i}'][rig[f'f{i}']],rgb,p)
+                if kind=='mesh':
+                    v=rig[f'v{i}'][rig[f'f{i}']]
+                    if self._packed:append_mesh(v,rgb,'robot',i);continue
+                    obj=_mesh('robot',v,rgb,p)
                 elif kind=='plane':obj=mi.load_dict({'type':'rectangle','to_world':T.scale([2,2,1]),'bsdf':{**bs,'alpha':p['table_roughness'],'diffuse_reflectance':{'type':'rgb','value':p['table_linear_rgb']}}})
                 elif kind=='box':obj=mi.load_dict({'type':'cube','to_world':T.scale(g['size']),'bsdf':bs})
                 elif kind=='cylinder':
                     rad,hl=g['size'][:2];obj=mi.load_dict({'type':'cylinder','p0':[0,0,-hl],'p1':[0,0,hl],'radius':rad,'bsdf':bs})
                 else:raise ValueError(kind)
                 key=f'robot_group_{i}';scene[key]={'type':'shapegroup','object':obj};scene[f'r{i}']={'type':'instance','group':{'type':'ref','id':key}}
+        for (color,is_target),buf in self._buffers.items():
+            v=buf['buf']=np.concatenate(buf['buf']); name=buf['name']; scene[name]=_mesh(name,v,np.asarray(color),p)
+            if is_target:self._target_meshes.append(name)
         for i,rb in enumerate(rim):
             rot=Rotation.from_quat(np.roll(rb[2] if len(rb)>2 else [1,0,0,0],-1)).as_matrix();scene[f'rim{i}']={'type':'cube','to_world':_transform(rot,rb[0])@T.scale(rb[1]),'bsdf':{'type':'roughplastic','alpha':.16,'diffuse_reflectance':{'type':'rgb','value':[.25,.23,.2]}}}
         scene['sensor']=_sensor(meta['wrist_fovy'],320,240); self._sc=mi.load_dict(scene,optimize=False); self._pars=mi.traverse(self._sc);self._index=None;self._source=None
@@ -126,7 +146,12 @@ class RecordedPhotoRenderer:
         ref=json.loads((row/'reference_receipt.json').read_text()); x,y,z,d,az,el=map(float,ref['source_camera_parameters'].split(','));az,el=np.deg2rad([az,el]); forward=np.array([np.cos(az)*np.cos(el),np.sin(az)*np.cos(el),np.sin(el)]);center=np.array([x,y,z]); self._sensor=mi.load_dict({**_sensor(meta['source_fovy'],400,300),'to_world':T.look_at(origin=center-d*forward,target=center,up=[0,0,1])})
         orig=json.loads((row/'public/source_binding.json').read_text());cmd=json.loads((row/'public/public_command.json').read_text())
         if orig['source_tick']!=0 or orig['rgb_sha256']!=ref['source_rgb_sha256'] or orig['dimensions_wh']!=[400,300]:raise ValueError('unmatched source camera receipt')
-        yy,xx=np.mgrid[:300,:400];rays,_=self._sensor.sample_ray(0,.5,mi.Point2f((xx.ravel()+.5)/400,(yy.ravel()+.5)/300),mi.Point2f(.5)); si=self._sc.ray_intersect(rays); byname={s.id():s for s in self._sc.shapes()};yv,xv=np.where(np.asarray(si.instance==byname[f'b{target}']).reshape(300,400));dest=orig.get('destination_click_xy')
+        yy,xx=np.mgrid[:300,:400];rays,_=self._sensor.sample_ray(0,.5,mi.Point2f((xx.ravel()+.5)/400,(yy.ravel()+.5)/300),mi.Point2f(.5)); si=self._sc.ray_intersect(rays); byname={s.id():s for s in self._sc.shapes()};
+        if self._packed:
+            hit=mi.Bool(False)
+            for name in self._target_meshes:hit |= si.shape==byname[name]
+        else:hit=si.instance==byname[f'b{target}']
+        yv,xv=np.where(np.asarray(hit).reshape(300,400));dest=orig.get('destination_click_xy')
         if not len(xv):raise ValueError('named target invisible in source')
         if dest is not None:
             dx,dy=np.rint(dest).astype(int); table=np.asarray(si.instance==byname[f'r{meta["table"]}']).reshape(300,400)
@@ -154,8 +179,16 @@ class RecordedPhotoRenderer:
         def attached(g):
             j=g['link']; pos=np.asarray(g['pos']); rot=np.asarray(g['rot'])
             return (pos,rot) if j<0 else (poses[j,:3]+rots[j]@pos,rots[j]@rot)
-        for j,body in enumerate(self._bodies[i]):self._pars[f'b{j}.to_world']=_transform(Rotation.from_quat(np.roll(body[3:],-1)).as_matrix(),body[:3])
+        if self._packed:
+            bodies=self._bodies[i];br=Rotation.from_quat(np.roll(bodies[:,3:],-1,axis=-1)).as_matrix();rig_frames={g['id']:attached(g) for g in self._rig['geoms']}
+            for k,j,buf,sl,v in self._pieces:
+                pos,rot=(bodies[j,:3],br[j]) if k=='cad' else rig_frames[j]
+                buf['buf'][sl] = v @ np.asarray(rot,np.float32).T + np.asarray(pos,np.float32)
+            for buf in self._buffers.values():self._pars[buf['name']+'.vertex_positions']=buf['buf'].ravel()
+        else:
+            for j,body in enumerate(self._bodies[i]):self._pars[f'b{j}.to_world']=_transform(Rotation.from_quat(np.roll(body[3:],-1)).as_matrix(),body[:3])
         for g in self._rig['geoms']:
+            if self._packed and g['kind']=='mesh':continue
             pos,rot=attached(g);self._pars[f'r{g["id"]}.to_world']=_transform(rot,pos)
         org,rot=attached(self._rig['camera']);self._pars['sensor.to_world']=mi.ScalarTransform4f.look_at(origin=org,target=org-rot[:,2],up=rot[:,1]);self._pars.update(); self._index=i
 
