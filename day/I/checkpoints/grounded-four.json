@@ -1,0 +1,267 @@
+{
+  "created": "2026-12-18T20:23:45.213084+00:00",
+  "source_status": "2026-12-18T20:23:38.852689+00:00",
+  "purpose": "Private identity index for photo prep only; actual command labels are separate and do not include simulator state. No training qualification claim.",
+  "rows": [
+    {
+      "id": "I00004-s1835-b75-view",
+      "command": "view",
+      "part": "u8024",
+      "seed": 1835,
+      "target": 75,
+      "source": "/mnt/dockyard/lego-robot-data/outputs/day-20261218/I/I00004-s1835-b75-view",
+      "split": null,
+      "canonical_pile_group": "list26:seed_01835",
+      "duration_s": 4.5,
+      "phase_control_ranges": [
+        {
+          "phase": "settle",
+          "start_tick": 0,
+          "stop_tick_exclusive": 250
+        },
+        {
+          "phase": "approach",
+          "start_tick": 250,
+          "stop_tick_exclusive": 1750
+        },
+        {
+          "phase": "view",
+          "start_tick": 1750,
+          "stop_tick_exclusive": 2250
+        }
+      ],
+      "original_command_timing_retained": true,
+      "frames_per_camera": 136,
+      "ticks": 2250,
+      "source_object_pixels": 302,
+      "visible_destination_table": null,
+      "sha256": {
+        "episode.npz": "c3c132143411ef22fec415c5cf57f548e76c6017ab3dd849851dfcfbe405d53e",
+        "camera.json": "5e4c64a642b27a6e0fcf86d3a4ed295642bf0bc8eba1306d114ee40ace0dc26f",
+        "public_command.json": "ec2828d261d57e9d26be57a07d484dd51b72b4cf3f3ff0f0347c1d0102d21a48",
+        "external.png.zip": "917eb60837428d3bc4e03a85adf41ea4feb539e1722fb387cffeaa2ad1ee1b27",
+        "wrist.png.zip": "38cd4a5c2d5a2391b0e02545609093ceec1372a16c361102e99323b8c2ec3da7",
+        "causal_history.npz": "6faa626703d2ffde39878e8d9b878297c441b2cfb638b246a7e5b21d52778eeb",
+        "aligned_controls.npz": "f9066d1b9052eea4eca02ad091d98f09019664e4f84d5050f7167812c1321d66",
+        "label_receipt.json": "ea87f326d2ee9e509996916c30eb109b165ad06d70a3ad09308f1cc1fe428a54",
+        "check.json": "2e868ee04888c8037c4c5553a0f1a5a0f6d709d5bf7adbec9abb00aa6c88d776"
+      },
+      "behavior_success": true,
+      "grounded": true,
+      "bit_exact": true,
+      "energy_category": "sub_microjoule_static_only_system_nonpositive",
+      "energy_flags": [
+        "static_ok=false"
+      ],
+      "original_physics_clear": false,
+      "trainer_load_tested": false
+    },
+    {
+      "id": "I00006-s1837-b127-grasp",
+      "command": "grasp",
+      "part": "679",
+      "seed": 1837,
+      "target": 127,
+      "source": "/mnt/dockyard/lego-robot-data/outputs/day-20261218/I/I00006-s1837-b127-grasp",
+      "split": null,
+      "canonical_pile_group": "list26:seed_01837",
+      "duration_s": 9.6,
+      "phase_control_ranges": [
+        {
+          "phase": "settle",
+          "start_tick": 0,
+          "stop_tick_exclusive": 250
+        },
+        {
+          "phase": "approach",
+          "start_tick": 250,
+          "stop_tick_exclusive": 1500
+        },
+        {
+          "phase": "descend",
+          "start_tick": 1500,
+          "stop_tick_exclusive": 2250
+        },
+        {
+          "phase": "close",
+          "start_tick": 2250,
+          "stop_tick_exclusive": 2900
+        },
+        {
+          "phase": "lift",
+          "start_tick": 2900,
+          "stop_tick_exclusive": 3800
+        },
+        {
+          "phase": "hold",
+          "start_tick": 3800,
+          "stop_tick_exclusive": 4300
+        },
+        {
+          "phase": "rest",
+          "start_tick": 4300,
+          "stop_tick_exclusive": 4800
+        }
+      ],
+      "original_command_timing_retained": true,
+      "frames_per_camera": 289,
+      "ticks": 4800,
+      "source_object_pixels": 392,
+      "visible_destination_table": null,
+      "sha256": {
+        "episode.npz": "875c8b0f03cb568bbf4f968fddb4417533bf2690c6f8d88d980dba3f2486ff2e",
+        "camera.json": "790f87c016e58bae7690150c0a9463c54d25bc2d013719d1ca4ff26e55582510",
+        "public_command.json": "7caf9b2b008ac2cca7b1d81d4f40eec32198073903381fe8acb9191372e94d57",
+        "external.png.zip": "e5019bcc70981b0606fcebfeff86aacf081a5ac8a2e1514b250c55d82a431df1",
+        "wrist.png.zip": "47e46f2ab4ae95130d0906b7e003cef327ac47d40f0fae803516c07c3bb0f120",
+        "causal_history.npz": "ff6928eed87e9ef4af622a0d034a892daaa8c396b599763692f56c059140e2b1",
+        "aligned_controls.npz": "c34bb3d7fcdbcdd9079de320f31f302572eeafef910a4797171165bdf7e1ca61",
+        "label_receipt.json": "b772f1aebd1cc131206b5f30c9c95473fb8086dd2852b46631186996f5855e07",
+        "check.json": "f84674d91ea66a6dcb5bf2430227ac4e9f8d8ae75689af3dc54c675f95505baf"
+      },
+      "behavior_success": true,
+      "grounded": true,
+      "bit_exact": true,
+      "energy_category": "original_flags_present",
+      "energy_flags": [
+        "static_ok=false",
+        "positive projection work"
+      ],
+      "original_physics_clear": false,
+      "trainer_load_tested": false
+    },
+    {
+      "id": "I00010-s1841-b101-view",
+      "command": "view",
+      "part": "3033",
+      "seed": 1841,
+      "target": 101,
+      "source": "/mnt/dockyard/lego-robot-data/outputs/day-20261218/I/I00010-s1841-b101-view",
+      "split": null,
+      "canonical_pile_group": "list26:seed_01841",
+      "duration_s": 4.5,
+      "phase_control_ranges": [
+        {
+          "phase": "settle",
+          "start_tick": 0,
+          "stop_tick_exclusive": 250
+        },
+        {
+          "phase": "approach",
+          "start_tick": 250,
+          "stop_tick_exclusive": 1750
+        },
+        {
+          "phase": "view",
+          "start_tick": 1750,
+          "stop_tick_exclusive": 2250
+        }
+      ],
+      "original_command_timing_retained": true,
+      "frames_per_camera": 136,
+      "ticks": 2250,
+      "source_object_pixels": 1036,
+      "visible_destination_table": null,
+      "sha256": {
+        "episode.npz": "6793326155d6e953aa3b7df7ff30869d9b4512d4738a373b339b738ec401a3ad",
+        "camera.json": "dc3d74cc6652732b75bdbddfc9681022f267dc6e313fcd8c76c734de7a584eb3",
+        "public_command.json": "17645dd36c3619cb6eabb401f71c974492368c15152f83627c07f561f35a9e5b",
+        "external.png.zip": "eaa96ee9777cd479dc445f8e1477db0ab2a12dcc8516113d5bb2a87b02fa959f",
+        "wrist.png.zip": "f89091600c0b4429c343211f39969304d1c94ab98931e0d903b10f9402600c84",
+        "causal_history.npz": "f8e2acc8f78dd6746ec4db7df7a649c657d62bec38c92c01e172989a3b166853",
+        "aligned_controls.npz": "3ddbfff09aa282aed37bdff3a34d31abc7610f2afddc8daaccb1718903763856",
+        "label_receipt.json": "2e0bb8871e89ec5aac35659f87173b5c7ba84c95862711ffc7718999f566d9da",
+        "check.json": "9718bcff194dc99b36974d53042ae7599b2d9e362abc2960a1d478123ce7d446"
+      },
+      "behavior_success": true,
+      "grounded": true,
+      "bit_exact": true,
+      "energy_category": "sub_microjoule_static_only_system_nonpositive",
+      "energy_flags": [
+        "static_ok=false"
+      ],
+      "original_physics_clear": false,
+      "trainer_load_tested": false
+    },
+    {
+      "id": "I00032-s1870-b103-push",
+      "command": "push",
+      "part": "3069bpm0",
+      "seed": 1870,
+      "target": 103,
+      "source": "/mnt/dockyard/lego-robot-data/outputs/day-20261218/I/I00032-s1870-b103-push",
+      "split": null,
+      "canonical_pile_group": "list26:seed_01870",
+      "duration_s": 13.5,
+      "phase_control_ranges": [
+        {
+          "phase": "settle",
+          "start_tick": 0,
+          "stop_tick_exclusive": 250
+        },
+        {
+          "phase": "approach",
+          "start_tick": 250,
+          "stop_tick_exclusive": 1500
+        },
+        {
+          "phase": "descend",
+          "start_tick": 1500,
+          "stop_tick_exclusive": 2350
+        },
+        {
+          "phase": "push",
+          "start_tick": 2350,
+          "stop_tick_exclusive": 4650
+        },
+        {
+          "phase": "retract",
+          "start_tick": 4650,
+          "stop_tick_exclusive": 6250
+        },
+        {
+          "phase": "rest",
+          "start_tick": 6250,
+          "stop_tick_exclusive": 6750
+        }
+      ],
+      "original_command_timing_retained": true,
+      "frames_per_camera": 406,
+      "ticks": 6750,
+      "source_object_pixels": 44,
+      "visible_destination_table": {
+        "projection_center_xy_px": [
+          135.994025990847,
+          85.21301451693066
+        ],
+        "center_inside_image": true,
+        "center_hits_visible_table": true,
+        "projected_pixels_in_frame": 74,
+        "visible_destination_table_pixels": 71,
+        "region_partially_visible": true,
+        "grounded": true,
+        "criterion": "center pixel must be measured table geom; also report visible pixels in clipped goal disk. In-frame projection alone is not visibility."
+      },
+      "sha256": {
+        "episode.npz": "6c75e19457cdc518a8854d94e2323059699168f9a6325f97beab70ffe1db0c21",
+        "camera.json": "7992c9e0cbf2bef9e6c5c9b897b74062fb0d0e1bc65bb684a4d3b31dc6fcd2f0",
+        "public_command.json": "81f67ba2fbae6b400161f5be679e869e94cccefdebf1580992c126740238dc40",
+        "external.png.zip": "a26243410ff0447a8e38bbab7c03af228f5fec12b169d55de1260d64bc08c606",
+        "wrist.png.zip": "4164341e4ce036b4b0fc7358965d364262424ceaf31e57226d6a988824a53421",
+        "causal_history.npz": "7888048e9ae55cb15583f04ca0791e00de3c69678ba2855794f1c377a8aa68c5",
+        "aligned_controls.npz": "d768bb1256ede2bf30387dcf6799507718ee2b55d98b7ebae2fe68f8a89fb378",
+        "label_receipt.json": "7cefd0d88a19f8cf5c331b165a7018579f6d34c82df3278d41440dbad1bb2f08",
+        "check.json": "d55ab5ce67a45a77849419242d05cef1cb47029c73f1cd156808c601253edb09"
+      },
+      "behavior_success": true,
+      "grounded": true,
+      "bit_exact": true,
+      "energy_category": "sub_microjoule_static_only_system_nonpositive",
+      "energy_flags": [
+        "static_ok=false"
+      ],
+      "original_physics_clear": false,
+      "trainer_load_tested": false
+    }
+  ]
+}
