@@ -5,6 +5,7 @@ import json
 import numpy as np
 import torch
 from torch.utils.data import Dataset
+from so101.dense_oriented_command import command_context
 
 
 class DenseLiveTrainingDataset(Dataset):
@@ -19,7 +20,7 @@ class DenseLiveTrainingDataset(Dataset):
         self.horizon=horizon; self.source_ticks=[];self.ends=[];last=-1
         for l,h in plan['segments']:
             assert 0<=l<h<len(self.idx) and l>last; last=h; lo,hi=int(self.idx[l]),int(self.idx[h]);self.source_ticks.extend(range(lo,hi));self.ends.extend([hi]*(hi-lo))
-        self.renderer=renderer; cmd=renderer.command; ground=renderer.grounding; self.phrase=cmd['phrase']; e={x['role']:x['box_cxcywhr'] for x in cmd['entities']}; binary=self.phrase in ('place','push'); assert ground['visible_target_pixels']>0 and ground['source_tick']==0 and (not binary or ground['goal_center_visible']);self.context=np.r_[e['object'],e.get('destination',[0]*5),1.,float(binary)].astype(np.float32); self.audit=[]
+        self.renderer=renderer; cmd=renderer.command; ground=renderer.grounding; self.phrase=cmd['phrase']; e={x['role']:x['box_cxcywhr'] for x in cmd['entities']}; binary=self.phrase in ('place','push'); assert ground['visible_target_pixels']>0 and ground['source_tick']==0 and (not binary or ground['goal_center_visible']);self.context=command_context(cmd); self.audit=[]
 
     def __len__(self):return len(self.source_ticks)
 
