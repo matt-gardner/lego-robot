@@ -7,6 +7,7 @@ def stage(row,m,kind):
  src=row/'episode.npz'; env=dict(os.environ,**m['env']); marker=row/f'{kind}.done.json'
  if marker.exists():return False
  cmds=([('verify','s1750_verify.py',src),('motion','s1750_motion.py',src)] if kind=='verify' else [('inputs','shard_c_inputs.py',row)]+([('viewtest','s1750_test_view_end.py',src)] if m['command']=='view' and m['original_behavior_pass'] else [])); ret={}
+ if kind=='reference':cmds=[('reference','shard_c_reference.py',row)]
  for key,script,arg in cmds:
   # Interrupted workers leave logs, never replace an old outcome.
   log=row/f'{key}.log'; i=0
@@ -34,9 +35,13 @@ def status():
      if not checked[k]:reasons.append(k+'_failed');review=True
     if checked['positive_windows']:reasons+=['flagged_100ms'];review=True
    if not export:reasons+=['awaiting_visual_or_export_error']
-   assert not (behavior and not orig); c['behavior_success']+=int(behavior); c['input_exported']+=int(export);c['review_only']+=int(review);c['input_ready']+=int(export and behavior and verified and not review)
+   pp=(row/'episode.proprio.npz').exists(); pf=row/'public_command.json'; public=pf.exists() and json.loads(pf.read_text()).get('public_reference_available',False)
+   if not pp:reasons+=['awaiting_exact_tick_qdot']
+   if not public:reasons+=['public_source_reference_missing_or_occluded']
+   ready=export and pp and public and behavior and verified and not review
+   assert not (behavior and not orig); c['behavior_success']+=int(behavior); c['input_exported']+=int(export);c['review_only']+=int(review);c['input_ready']+=int(ready)
    if behavior:c['behavior_success_seeds'].append(m['seed'])
-   more=dict(actual_images=export,trainer_load_tested=False,behavior_success=behavior,review_only=review,reasons=reasons,artifact_paths=[x.name for x in sorted(row.iterdir()) if x.is_file() and not x.name.endswith('.tmp')],input_ready=export and behavior and verified and not review)
+   more=dict(actual_images=export,trainer_load_tested=False,behavior_success=behavior,review_only=review,reasons=reasons,artifact_paths=[x.name for x in sorted(row.iterdir()) if x.is_file() and not x.name.endswith('.tmp')],measured_tick_proprio=pp,public_reference_available=public,input_ready=ready)
    if verified:more['checks']=checked
    if m.get('post')!=more:m['post']=more;m['actual_images']=export;save(f,m)
   for r in reasons:c['reasons'][r]=c['reasons'].get(r,0)+1

@@ -134,9 +134,15 @@ def main(npz, raw, size, cam_cfg):
                 mujoco.mjv_connector(g_, mujoco.mjtGeom.mjGEOM_LINE, 4, np.array([rr_ * math.cos(a0), rr_ * math.sin(a0), 0.0005]),
                                      np.array([rr_ * math.cos(a1), rr_ * math.sin(a1), 0.0005]))
                 rnd.scene.ngeom += 1
+        if os.environ.get('PUBLIC_CAMERA_JSON'):
+            assert f == 0 and not follow
+            cams = rnd.scene.camera
+            def mean_cam(key): return ((np.asarray(getattr(cams[0],key))+np.asarray(getattr(cams[1],key)))/2).tolist()
+            with open(os.environ['PUBLIC_CAMERA_JSON'],'x') as outcam:
+                json.dump({key:mean_cam(key) for key in ('pos','forward','up','frustum_near','frustum_top','frustum_bottom')},outcam)
         fh.write(rnd.render().tobytes())
         if seg_rnd is not None:
-            seg_rnd.update_scene(data, 'wrist_cam', opt)
+            seg_rnd.update_scene(data, 'wrist_cam' if os.environ.get('WRIST') == '1' else cam, opt)
             ids = seg_rnd.render()
             mask = (ids[...,1] == int(mujoco.mjtObj.mjOBJ_GEOM)) & np.isin(ids[...,0], target_geoms_mask)
             seg_fh.write(np.packbits(mask.ravel()).tobytes())

@@ -26,9 +26,13 @@ errors=np.zeros(4); vmax=(0.,None,None,None); acc=WorkEnergy(w); phases={}; wind
 def compare(k):
     db=np.abs(np.array(w.poses())-b[k]); errors[:]=np.maximum(errors,[np.linalg.norm(db[:,:3],axis=1).max()*1000,db[:,3:].max(),np.abs(np.array(w.joints())-q[k]).max(),np.abs(np.array(w.arm_poses())-links[k]).max()])
 
+# Sensor readbacks only (no finite differences). State at index i is BEFORE cmd[i].
+q_tick=np.empty((len(cmds)+1,6)); dq_tick=np.empty_like(q_tick)
+q_tick[0]=w.joints(); dq_tick[0]=w.joint_velocities()
 assert tick[0]==0; compare(0); j+=1
 for i,(c,k_) in enumerate(zip(cmds,ph),1):
     k=str(k_); p.control(w,c); acc.pre(w); w.step(1); acc.post(w)
+    q_tick[i]=w.joints(); dq_tick[i]=w.joint_velocities()
     t,de,work,_,_=acc.per_tick[-1]; phases.setdefault(k,[]).append((de,work));
     if (i-1)%50==0: windows.append(dict(t_start_s=(i-1)*w.dt,t_end_s=t,excess_uJ=0.,phases=[]))
     win=windows[-1]; win['t_end_s']=t; win['excess_uJ']+=(de-work)*1e6
@@ -38,6 +42,10 @@ for i,(c,k_) in enumerate(zip(cmds,ph),1):
     if j<len(tick) and tick[j]==i: compare(j); j+=1
     if i%1000==0: print('tick',i,'/',len(ph),flush=True)
 assert j==len(tick)
+if np.all(errors==0):
+    assert np.array_equal(q_tick[tick],q) and np.isfinite(dq_tick).all()
+    dst=src.with_suffix('.proprio.npz')
+    if not dst.exists(): np.savez_compressed(dst,joint_q_rad=q_tick,joint_qdot_rad_s=dq_tick,obs_to_tick=tick,previous_control_index=np.arange(len(cmds)+1,dtype=np.int64)-1,dt_s=w.dt)
 summary=acc.report(); phase_excess={k:float(np.diff(np.sum(v,axis=0)[::-1])[0]*1e6) for k,v in phases.items()}
 out=dict(run=src.name,sha256=sha(src),native_sha256=native_sha,robot_sha256=robot_sha,pile_sha256=sha(p.PILE/'pile.json'),config=legophys.CONFIG,dt=w.dt,env=r['env'],command_outcome=r,frames=j,pose_xyz_max_mm=errors[0],quat_max_abs=errors[1],joints_max_abs=errors[2],links_max_abs=errors[3],bit_exact_all=bool(np.all(errors==0)),max_neighbor_speed_m_s=vmax,energy_whole=summary,phase_excess_uJ=phase_excess,command_window_excess_uJ=sum(v for k,v in phase_excess.items() if k in ('view','hold','reorient','transport','place','push')),window_width_s=.1,flagged_100ms_gt_1uJ=[x for x in windows if x['excess_uJ']>1],max_window=max(windows,key=lambda x:x['excess_uJ']))
 src.with_suffix('.verify.json').write_text(json.dumps(out,indent=2,default=lambda x:x.item())+'\n')
