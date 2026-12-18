@@ -22,8 +22,12 @@ CAM_FOVY = 61.0   # wrist_cam fovy in the compiled SO-101 MJCF
 
 
 def project(cam_pose, pt):
-    """MuJoCo camera convention: looks along local -z, image up = local +y. Returns (u, v) in [0,1], depth (m)."""
-    p, Rc = np.asarray(cam_pose[:3]), quat_rot(np.asarray(cam_pose[3:]))
+    """cam_pose = (pos, R) from mj_cam_pose, or legacy xyz+wxyz. MuJoCo camera: looks along local -z, image up = +y.
+    Returns (u, v) in [0,1], depth (m)."""
+    if isinstance(cam_pose, tuple):
+        p, Rc = cam_pose
+    else:
+        p, Rc = np.asarray(cam_pose[:3]), quat_rot(np.asarray(cam_pose[3:]))
     c = Rc.T @ (np.asarray(pt) - p)
     if c[2] >= -1e-6:
         return None, None, float(-c[2])
@@ -31,6 +35,28 @@ def project(cam_pose, pt):
     u = 0.5 + fy * (c[0] / -c[2]) / W_IMG
     v = 0.5 - fy * (c[1] / -c[2]) / H_IMG
     return float(u), float(v), float(-c[2])
+
+
+_MJ = {}
+
+
+def mj_cam_pose(q6):
+    """wrist_cam world pose from MuJoCo kinematics on the same compiled SO-101 model pp_render uses (the robot-file
+    wrist_cam site does not match the MJCF camera: 2026-12-18 wrist renders showed the target off-image)."""
+    import mujoco
+    if not _MJ:
+        import pp_render
+        xml = json.load(open(pp_render.FX))["compiled"]["xml"]
+        m = mujoco.MjModel.from_xml_string(xml)
+        _MJ.update(m=m, d=mujoco.MjData(m), cid=m.camera("wrist_cam").id,
+                   jid=[m.joint(n).qposadr[0] for n in ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]])
+        global CAM_FOVY
+        CAM_FOVY = float(m.cam_fovy[_MJ["cid"]])
+    m, d = _MJ["m"], _MJ["d"]
+    d.qpos[_MJ["jid"]] = np.asarray(q6, float)
+    mujoco.mj_kinematics(m, d)
+    mujoco.mj_camlight(m, d)
+    return np.array(d.cam_xpos[_MJ["cid"]]), np.array(d.cam_xmat[_MJ["cid"]]).reshape(3, 3)
 
 
 def main(out):
@@ -94,11 +120,11 @@ def main(out):
                         if q is None:
                             continue
                         qq = list(map(float, np.r_[q, CLOSE]))
-                        cp = robot.site_pose(w, "wrist_cam", qq)
+                        cp = mj_cam_pose(qq)
                         u, v, dep = project(cp, ctr)
                         if u is None:
                             continue
-                        dist = float(np.linalg.norm(np.asarray(cp[:3]) - ctr))
+                        dist = float(np.linalg.norm(cp[0] - ctr))
                         # lowest arm point must clear the pile: grasp site (jaw tips ~10 mm below) above pile top + 25 mm
                         if not (0.100 <= dist <= 0.150):
                             continue
@@ -123,11 +149,11 @@ def main(out):
         state["phase"] = "view"
 
         def vf():
-            cp = robot.site_pose(w, "wrist_cam", list(map(float, w.joints())))
+            cp = mj_cam_pose(list(map(float, w.joints())))
             c = np.asarray(w.poses()[TARGET][:3])     # body origin; centre offset is fixed in body frame
             cw = c + quat_rot(np.asarray(w.poses()[TARGET][3:])) @ (quat_rot(P_set[TARGET][3:]).T @ (ctr - P_set[TARGET][:3]))
             u_, v_, d_ = project(cp, cw)
-            return (u_, v_, float(np.linalg.norm(np.asarray(cp[:3]) - cw)))
+            return (u_, v_, float(np.linalg.norm(cp[0] - cw)))
         state["view_fn"] = vf; state["view_track"] = []
         servo.hold(sec(1.0))
         tr = state.pop("view_track"); state["view_track"] = None

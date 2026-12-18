@@ -101,6 +101,7 @@ def main(npz, raw, size, cam_cfg):
         for i, mi in enumerate(mocap):
             data.mocap_pos[mi] = B[i][:3]; data.mocap_quat[mi] = B[i][3:]
         mujoco.mj_kinematics(m, data)
+        mujoco.mj_camlight(m, data)       # fixed cameras (wrist_cam) follow the arm only after camlight
         for li, ln in enumerate(link_names):
             worst_link = max(worst_link, float(np.linalg.norm(data.xpos[m.body(ln).id] - d["links"][f][li][:3])))
         rnd.update_scene(data, "wrist_cam" if os.environ.get("WRIST") == "1" else cam, opt)
