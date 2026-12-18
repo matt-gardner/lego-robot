@@ -21,18 +21,26 @@ names = [b["name"] for b in st["bodies"]]
 X0 = np.asarray(w.poses())[:, :3].copy()
 n = int(secs / DT)
 onset = np.full(len(X0), -1)
-contacts = {0: w.current_contacts()}
+def rows(w):
+    """Solver-eligible rows (incl. speculative positive-gap rows inside the skin), as (a, b, gap_m). current_contacts()
+    lists only active contacts and is empty before the first step, so it under-reports support."""
+    return [(r["pair"][0], r["pair"][1], r["signed_gap_m"]) for r in w.cached_pile_contact_geometry() if r["solver_eligible"]]
+
+
+contacts = {}
 hist = {}
 for t in range(1, n + 1):
     w.step(1)
+    if t == 1:
+        contacts[0] = rows(w)   # "t0" = rows of the first tick (none exist before a step)
     d = np.linalg.norm(np.asarray(w.poses())[:, :3] - X0, axis=1) * 1e3
     new = np.where((onset < 0) & (d > thr))[0]
     if len(new):
         onset[new] = t
-        contacts[t] = w.current_contacts()
+        contacts[t] = rows(w)
         hist[t] = d.copy()
     if t % 5 == 0 or t < 50:
-        contacts[t] = contacts.get(t) or w.current_contacts()
+        contacts[t] = contacts.get(t) or rows(w)
 moved = [(int(onset[i]), i + 1, names[i]) for i in range(len(X0)) if onset[i] >= 0]
 moved.sort()
 print("final disp mm max %.3f body %d" % (d.max(), d.argmax() + 1), names[d.argmax()])
