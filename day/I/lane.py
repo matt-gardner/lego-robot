@@ -21,6 +21,11 @@ def report(rows):
    if secondary:
     bs=True
     if not (d/'secondary_behavior.json').exists():save(d/'secondary_behavior.json',dict(behavior_success=True,command='grasp',source_sha256=source,previous_conservative_aabb_pass=geom.get('passes'),basis='bit-exact native per-tick only named jaw contact, zero nonjaw impulse, jaw support balances weight, measured positive elevation and continuous jaw stability',evidence='native_hold_support.json',original_gates_and_files_unchanged=True))
+  if m['command']=='place' and ch.get('bit_exact') and (d/'target_release_support_ledger.json').is_file():
+   from support_suffix import measure
+   suffix=measure(d);tests=read(d/'release_withdraw_rest.json');keys_required=('prefix_exact','frozen_goal','face_declared','held_through_carry','at_release','cleared','rest_without_arm','rest_settled');signed=bool(suffix['source_sha256']==m['recording_sha256'] and suffix['duration_s']>=.5 and suffix['ticks_with_upward_static_impulse']==suffix['post_withdrawal_rest_ticks'] and .98<=suffix['mean_static_fraction_of_weight']<=1.02 and suffix['max_abs_nonstatic_force_N']<=.001 and abs(m['result']['final_z_above_rest_mm'])<=1)
+   resolved=bool(original(m) and all(tests.get(k) for k in keys_required) and signed);secondary=resolved and not bs;bs=resolved
+   if not (d/'signed_rest_behavior.json').exists():save(d/'signed_rest_behavior.json',dict(behavior_success=resolved,signed_static_support=signed,source_sha256=m['recording_sha256'],static_fraction_of_weight=suffix['mean_static_fraction_of_weight'],maximum_nonstatic_vertical_force_N=suffix['max_abs_nonstatic_force_N'],terminal_ticks=[suffix['first_completed_tick'],suffix['last_completed_tick']],original_generator_pass=original(m),original_endpoint_overlap=tests.get('table_support'),required_non_support_conditions={k:tests.get(k) for k in keys_required},support_evidence='terminal_rest_support.json',original_receipts_unchanged=True,grounding_and_energy_separate=True))
   if g and not bs:reasons.append('command_not_confirmed')
   if im and not ground:reasons.append('public_command_unavailable')
   if st not in ('generating','planning_held','recorded'):reasons.append(st)
