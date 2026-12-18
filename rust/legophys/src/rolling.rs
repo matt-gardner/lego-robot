@@ -155,10 +155,19 @@ pub(crate) fn set_patches(ids: impl Iterator<Item = u32>) {
 }
 
 fn patch_of(i: usize) -> u32 {
-    if !live() {
+    if !live() && !per_patch() {
         return 0;
     }
     PATCHES.with(|p| p.borrow().get(i).copied().unwrap_or(u32::MAX))
+}
+
+/// One rolling row per contact patch (manifold) with that patch's normal, also under the static bound (B, s1860;
+/// default on, LEGOPHYS_ROLLING_PER_PATCH=0 restores the pre-fix keying). The old keying (per body pair, first
+/// row's normal) gave a second patch with a different normal (side + floor support) its resistance about the wrong
+/// axes: none about a rocking axis nearly parallel to the first patch's normal.
+fn per_patch() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| !matches!(std::env::var("LEGOPHYS_ROLLING_PER_PATCH").as_deref(), Ok("0") | Ok("off")))
 }
 
 /// Called by rolling::sweep at the start of each live-bound sweep; a no-op
