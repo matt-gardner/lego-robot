@@ -8,5 +8,5 @@ PY=${PY:-/tmp/sideenv/bin/python}; cd "$P"
 "$PY" -c 'import legophys,hashlib;assert "profile=exact" in legophys.CONFIG and "STICK_R1=1" in legophys.CONFIG and hashlib.file_digest(open(legophys._native.__file__,"rb"),"sha256").hexdigest()=="ca0b69a5dedae1eed54a321e10eb8c156321d976acf3bacc461544941538e042"'
 case $3 in
 plan) "$PY" base_search.py "$O/plan.json";;
-grasp|place) ONLY=0; if [[ $3 == grasp ]]; then ONLY=1; fi; "$PY" -u bs_run.py "$O/plan.json" "$O/$3.npz" GRASP_ONLY=$ONLY;;
+grasp|place) ONLY=0; if [[ $3 == grasp ]]; then ONLY=1; fi; "$PY" -u bs_run.py "$O/plan.json" "$O/${4:-$3}.npz" GRASP_ONLY=$ONLY;;
 esac
