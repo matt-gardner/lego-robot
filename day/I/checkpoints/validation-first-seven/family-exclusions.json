@@ -1,0 +1,18 @@
+{
+  "updated": "2026-12-18T22:08:35.576522+00:00",
+  "families": [
+    "list26:seed_01875",
+    "list26:seed_01876",
+    "list26:seed_01878",
+    "list26:seed_01879",
+    "list26:seed_01880",
+    "list26:seed_01881",
+    "list26:seed_01914",
+    "list26:seed_01915",
+    "list26:seed_01917",
+    "list26:seed_01918",
+    "list26:seed_01919"
+  ],
+  "exclude_from_training": "entire original accepted pile and all earlier/later prefixes/retries/commands regardless of recording grade",
+  "scope": "I local reservation only; coordinator enforces combined H+I exclusion centrally"
+}
