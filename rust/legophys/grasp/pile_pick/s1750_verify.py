@@ -5,7 +5,14 @@ import hashlib,json,os,sys
 from pathlib import Path
 import numpy as np
 
-src=Path(sys.argv[1]); d=np.load(src,allow_pickle=False); r=json.loads(str(d['result']))
+src=Path(sys.argv[1])
+if src.parent.parent.name=='C' and src.parent.parent.parent.name=='overnight-20261218':
+    # Cooperating positive-priority and ordinary replay lanes must never replay or overwrite the same immutable recording twice.
+    import fcntl
+    _lock=src.with_suffix('.verify.lock').open('a');fcntl.flock(_lock,fcntl.LOCK_EX)
+    if src.with_suffix('.verify.json').exists():
+        prev=json.loads(src.with_suffix('.verify.json').read_text());assert prev['sha256']==hashlib.sha256(src.read_bytes()).hexdigest();print('Reusing completed immutable exact replay receipt:',src);sys.exit(0)
+d=np.load(src,allow_pickle=False); r=json.loads(str(d['result']))
 for k,v in r['env'].items():
     if v is None: os.environ.pop(k,None)
     else: os.environ[k]=v
