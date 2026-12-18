@@ -6,7 +6,11 @@ from pathlib import Path
 import numpy as np
 
 src=Path(sys.argv[1])
-if src.parent.parent.name=='C' and src.parent.parent.parent.name=='overnight-20261218':
+if src.parent.parent.name=='F' and (src.parent.parent/'review_rotation.request').exists():
+    import time
+    with (src.parent/'verify_not_started_for_rotation.json').open('x') as pause:json.dump(dict(physics_ticks=0,reason='drain old post scheduler before replay starts'),pause)
+    while True:time.sleep(10)
+if src.parent.parent.name in ('C','F') and src.parent.parent.parent.name=='overnight-20261218':
     # Cooperating positive-priority and ordinary replay lanes must never replay or overwrite the same immutable recording twice.
     import fcntl
     _lock=src.with_suffix('.verify.lock').open('a');fcntl.flock(_lock,fcntl.LOCK_EX)
