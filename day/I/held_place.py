@@ -19,6 +19,9 @@ def main():
  w,robot,pile,texts,rim=p.build();assert w.dt==.002;loc=[p.shape_points(tx) for tx in texts];qheld=orig_q[-1];ph=orig_B[-1];body=ph[T];site=np.array(robot.site_pose(w,'grasp',qheld.tolist())[:3]);offset=site[:2]-body[:2];heading=math.radians(r['heading_deg']);pp._CO_REF=math.atan2(site[1],site[0]);pp._TEXTS=texts;pts=p.world_points(ph,loc);foot=pts[T][:,:2]-body[:2];zsite=p.TABLE_Z-.0005-(pts[T][:,2].min()-site[2]);others=np.vstack([g for i,g in enumerate(pts) if i!=T]);others=others[others[:,2]>p.TABLE_Z+.001];tree=cKDTree(others[:,:2]);qseed=np.r_[qheld[:5],pp.CLOSE];lim=np.asarray(w.arm_limits());opened=lim[5,0]+.3*(lim[5,1]-lim[5,0]);
  def ik(pos,h,seed):
   a=math.atan2(pos[1],pos[0])-pp._CO_REF;qq,err,_,ok=robot.ik(w,'grasp',list(map(float,pos)),h+a,seed=list(map(float,seed)));return (np.asarray(qq[:5]) if ok else None),err
+ from source_table import measure as source_measure
+ source_receipt,source_visible=source_measure(src,parent['source_camera_policy']);save(row/'source_visibility_preplan.json',source_receipt)
+ if not source_receipt['object_visible_pixels']:m.update(status='held_no_landing',held_outcome='no_visible_source_object',generation_ended=now());save(row/'manifest.json',m);return
  trials=[];chosen=None
  # Search near-first strictly before executing even the original grasp prefix. Conservative radius bounds around part origin.
  rad=float(np.linalg.norm(foot,axis=1).max());base=math.atan2(body[1],body[0]);
@@ -32,6 +35,8 @@ def main():
    # Candidate must be on the measured table, not beyond an original transformed rim wall.
    raw,_=p.unplace(np.r_[g,p.TABLE_Z],[1,0,0,0]);boxes=pile['scene']['rim']['boxes'];xs=[cc[0] for cc,hh in boxes];ys=[cc[1] for cc,hh in boxes];
    if not (min(xs)+rad+.006<raw[0]<max(xs)-rad-.006 and min(ys)+rad+.006<raw[1]<max(ys)-rad-.006):continue
+   vis=source_visible(g);rec['t0_destination_visibility']=vis
+   if not vis['grounded']:continue
    candidates.append((-clear,g,rec))
   for _,g,rec in sorted(candidates,key=lambda x:x[0]):
    tp,dp,ff=pp.place_path(ik,site,offset,g,zsite,heading,qseed);rec['ik_feasible']=not bool(ff);rec['ik_failures']=ff
