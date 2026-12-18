@@ -740,7 +740,7 @@ def test_feedback_sign_in_stays_at_origin_root_on_both_browser_pages(tmp_path, b
             with urlopen(f"http://127.0.0.1:{server.server_port}{base_path}/{page}") as response:
                 body = response.read().decode()
             assert 'href="/family"' in body
-            assert f'href="{base_path}/lego"' in body
+            assert f'href="{base_path}/review"' in body
             assert f'src="{base_path}/lego.js"' in body
             if base_path:
                 assert f'href="{base_path}/family"' not in body
@@ -760,7 +760,7 @@ def test_component_design_documents_are_linked_and_served(tmp_path, base_path):
         with urlopen(f"{base}/design") as response:
             page = response.read().decode()
             assert response.headers["Content-Type"] == "text/html; charset=utf-8"
-        assert f'href="{base_path}/design" aria-current="page"' in page
+        assert f'href="{base_path}/design" aria-current="page"' not in page
         assert f'href="{base_path}/design.css"' in page
         assert '<!-- dashboard-header -->' not in page
         sections = ("system", "planner", "arm-model", "training", "data", "status", "decisions",
@@ -773,7 +773,7 @@ def test_component_design_documents_are_linked_and_served(tmp_path, base_path):
             assert response.headers["Content-Type"] == "text/css; charset=utf-8"
             assert b"@media print" in response.read()
         with urlopen(base) as response:
-            assert f'href="{base_path}/design">Design</a>' in response.read().decode()
+            assert f'href="{base_path}/design">Design</a>' not in response.read().decode()
     finally:
         server.shutdown()
         server.server_close()
@@ -790,7 +790,7 @@ def test_http_serves_assets_and_observes_new_runs_without_restart(tmp_path, base
         with urlopen(f"{base}/api/runs") as response:
             assert json.load(response)["runs"] == []
         with urlopen(base) as response:
-            assert b"RL Observatory" in response.read()
+            assert b"Live training" in response.read()
             assert response.headers["Cache-Control"] == "no-store"
         directory = tmp_path / "live"
         directory.mkdir()
@@ -820,7 +820,7 @@ def test_prefixed_pages_assets_data_boundaries_and_migration_notice(tmp_path):
     worker.start()
     origin = f"http://127.0.0.1:{server.server_port}"
     try:
-        for route in ("/so101/", "/so101/data", "/so101/lego", "/so101/examples"):
+        for route in ("/so101/", "/so101/status", "/so101/review"):
             with urlopen(origin + route) as response:
                 body = response.read().decode()
                 assert 'data-base-path="/so101"' in body
@@ -833,10 +833,10 @@ def test_prefixed_pages_assets_data_boundaries_and_migration_notice(tmp_path):
                 assert "<!-- dashboard-header -->" not in body
                 assert body.count('aria-current="page"') == 1
                 assert f'href="{route}" aria-current="page"' in body
-                for target in ("/", "/data", "/lego", "/examples"):
+                for target in ("/", "/status", "/review"):
                     assert f'href="/so101{target}"' in body
                 if route == "/so101/":
-                    assert 'id="observatory-title"' in body and 'id="connection"' in body
+                    assert 'id="validation"' in body and 'id="run-state"' in body
         with urlopen(origin + "/so101") as response:
             assert response.url == origin + "/so101/"
         for asset in ("dashboard.js", "dashboard.css", "data.js", "data.css"):

@@ -27,6 +27,7 @@ from urllib.parse import urlsplit, parse_qs
 from so101.training_data_browser import TrainingDataBrowser
 from so101.lego_data_browser import LegoDataBrowser
 from so101.bucket_dashboard import BucketDashboard
+from so101.live_training_dashboard import live_training
 
 
 ASSETS = Path(__file__).with_name("dashboard")
@@ -527,7 +528,7 @@ class RunStore:
 
 def dashboard_header(path: str) -> str:
     pages = {
-        "/": ("TRAINING", '<span id="observatory-title">RL Observatory</span>'),
+        "/": ("TRAINING", "Live training"),
         "/data": ("DATA", "Data browser"),
         "/lego": ("PARTS", "LEGO parts"),
         "/examples": ("RECORDINGS", "Recorded examples"),
@@ -539,12 +540,9 @@ def dashboard_header(path: str) -> str:
     section, title = pages[path]
     links = "".join(
         f'<a href="{route}"' + (' aria-current="page"' if route == path else "") + f'>{label}</a>'
-        for route, label in (("/status", "Status"), ("/lego", "Parts"), ("/data", "Data"), ("/buckets", "Data buckets"),
-                             ("/examples", "Recorded examples"), ("/", "Training"), ("/design", "Design"),
-                             ("/review", "Review"))
+        for route, label in (("/status", "Status"), ("/review", "Review"), ("/", "Training"))
     )
-    status = ('<div class="connection"><span id="connection">Connecting</span>'
-              '<span id="updated"></span></div>') if path == "/" else ""
+    status = ""
     return (
         f'<header class="dashboard-header"><div><span class="eyebrow">SO-101 / {section}</span>'
         f'<h1>{title}<span class="accent">.</span></h1></div>'
@@ -580,6 +578,8 @@ def make_server(root: Path, host: str, port: int, base_path: str = "",
     status_path = status_file or root.resolve().parent / "status" / "status.json"
     assets = {
         "/": ("index.html", "text/html; charset=utf-8"),
+        "/live.js": ("live.js", "text/javascript; charset=utf-8"),
+        "/live.css": ("live.css", "text/css; charset=utf-8"),
         "/dashboard.js": ("dashboard.js", "text/javascript; charset=utf-8"),
         "/dashboard.css": ("dashboard.css", "text/css; charset=utf-8"),
         "/data": ("data.html", "text/html; charset=utf-8"),
@@ -700,6 +700,8 @@ def make_server(root: Path, host: str, port: int, base_path: str = "",
                 except OSError as error:
                     LOGGER.exception("Cannot read training data")
                     self.respond(500, {"error": f"Cannot read training data: {error}"})
+            elif path == "/api/live-training":
+                self.respond(200, live_training(root))
             elif path == "/api/status":
                 if status_path.is_file():
                     try:
