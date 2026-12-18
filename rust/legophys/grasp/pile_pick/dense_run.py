@@ -44,6 +44,14 @@ if "GOAL" not in os.environ:
     cands.sort(key=lambda gc: abs(np.linalg.norm(gc[0] - tgt) - float(os.environ.get("GOAL_DIST", "0.09"))))
     g = cands[0][0]
     os.environ["GOAL"] = f"{g[0]:.4f},{g[1]:.4f}"
+    _out=Path(sys.argv[1]).parent
+    if os.environ.get('CMD')=='place' and _out.parent.name=='C' and _out.parent.parent.name=='overnight-20261218':
+        from shard_c_preplace import screen
+        os.environ['TRANSPORT_COROTATE']='0'
+        _good=screen(_out,[np.round(gc[0],4) for gc in cands[:10]])
+        if not _good:
+            print(json.dumps({'status':'preflight_grasp_landing_refused','physics_ticks':0}),flush=True);sys.exit(0)
+        os.environ['HEADING_IDX']=str(_good['heading_idx']);os.environ['GOAL']=','.join(repr(float(x)) for x in _good['goal'])
 print("dense_run: PILE_YAW_DEG", os.environ["PILE_YAW_DEG"], "OFFX", os.environ["OFFX"], "OFFY", os.environ.get("OFFY"), "GOAL", os.environ["GOAL"], flush=True)
 # Shard C freezes the caller's task before the first controlled physics tick.
 if Path(sys.argv[1]).parent.parent.name == 'C' and Path(sys.argv[1]).parent.parent.parent.name == 'overnight-20261218':

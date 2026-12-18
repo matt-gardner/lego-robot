@@ -12,6 +12,8 @@ if src.parent.parent.name=='C' and src.parent.parent.parent.name=='overnight-202
     _lock=src.with_suffix('.verify.lock').open('a');fcntl.flock(_lock,fcntl.LOCK_EX)
     if src.with_suffix('.verify.json').exists():
         prev=json.loads(src.with_suffix('.verify.json').read_text());assert prev['sha256']==hashlib.sha256(src.read_bytes()).hexdigest();print('Reusing completed immutable exact replay receipt:',src);sys.exit(0)
+import time
+verify_clock=time.monotonic()
 d=np.load(src,allow_pickle=False); r=json.loads(str(d['result']))
 for k,v in r['env'].items():
     if v is None: os.environ.pop(k,None)
@@ -64,6 +66,7 @@ if np.all(errors==0):
     if not dst.exists(): np.savez_compressed(dst,joint_q_rad=q_tick,joint_qdot_rad_s=dq_tick,obs_to_tick=tick,previous_control_index=np.arange(len(cmds)+1,dtype=np.int64)-1,dt_s=w.dt)
 summary=acc.report(); phase_excess={k:float(np.diff(np.sum(v,axis=0)[::-1])[0]*1e6) for k,v in phases.items()}
 out=dict(run=src.name,sha256=sha(src),native_sha256=native_sha,robot_sha256=robot_sha,pile_sha256=sha(p.PILE/'pile.json'),config=legophys.CONFIG,dt=w.dt,env=r['env'],command_outcome=r,frames=j,pose_xyz_max_mm=errors[0],quat_max_abs=errors[1],joints_max_abs=errors[2],links_max_abs=errors[3],bit_exact_all=bool(np.all(errors==0)),max_neighbor_speed_m_s=vmax,energy_whole=summary,phase_excess_uJ=phase_excess,command_window_excess_uJ=sum(v for k,v in phase_excess.items() if k in ('view','hold','reorient','transport','place','push')),window_width_s=.1,flagged_100ms_gt_1uJ=[x for x in windows if x['excess_uJ']>1],max_window=max(windows,key=lambda x:x['excess_uJ']))
+out['exact_replay_energy_wall_s']=time.monotonic()-verify_clock
 out['initial_direct_signed_vertical_load_N']={str(key):value for key,value in support_N.items()};out['load_measurement']='0.4<t<=0.5 s; positive = target exerted upward average force on named neighbor, negative = neighbor supported target. Private diagnostic.'
 src.with_suffix('.verify.json').write_text(json.dumps(out,indent=2,default=lambda x:x.item())+'\n')
 print(out['bit_exact_all'], summary['system_excess_uJ'],out['command_window_excess_uJ'],out['max_window'],flush=True)

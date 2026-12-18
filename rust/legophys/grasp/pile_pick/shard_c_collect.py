@@ -44,7 +44,14 @@ def one(epoch,j,seed,pile,entry,h,cmd,name,compact=False):
    pts=wp[i][:,:2];hull=pts[ConvexHull(pts).vertices];edges=np.diff(np.r_[hull,hull[:1]],axis=0);angles=np.arctan2(edges[:,1],edges[:,0]);cs,sn=np.cos(angles),np.sin(angles);span=np.ptp(pts@np.vstack([cs,sn]),axis=0);cross=np.ptp(pts@np.vstack([-sn,cs]),axis=0);ii=np.argmin(span*cross);short,long=sorted([span[ii]*1000,cross[ii]*1000]);hmm=ext[2]*1000
    score=abs(short-8.5)*.8+abs(long-24)*.16+abs(hmm-12)*.55+over*10+abs(near-2)*.7+max(0.,lo[i,2]-.01)*450+12*(1-z)+max(.4-radial[i],0.)*4
    if cmd=='push': score=abs(hmm-9)*.3+max(0.,lo[i,2]-.002)*900+over*7+abs(short-14)*.24+abs(long-29)*.14+abs(near-2)*.6
+   if compact=='upright':
+    import re
+    pid=pj['plan'][i]['part_id'];desc=json.loads(texts[i]).get('provenance',{}).get('description','');basic=bool(re.match(r'^(300[1-9]|3010|3622|3065)(?:\D|$)',pid));score+=60*(not basic)+max(0.,1-z)*1300+abs(hmm-11.2)*.9+over*20
+    if not basic or z<.99:continue # no timeout-heavy fallback to plates, panels, brackets
+
   rows.append((score,i,over,near))
+ if not rows:
+  row.mkdir();save(row/'manifest.json',dict(id=name,seed=seed,command=cmd,split=None,split_group=f'list26:seed_{seed:05d}',target_part=None,target_index=None,pile=str(pile),accepted_record=entry,accepted_list_sha256=h,status='generation_failed',plan_rc=0,preflight_refusal='no_upright_parallel_sided_brick',physics_ticks=0));return
  rows.sort(); k=min(epoch//2%4,len(rows)-1); _,i,over,near=rows[k]; row.mkdir(); target=pj['plan'][i]['part_id']; envbase=dict(OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='1',LP_NUM_THREADS='1',MUJOCO_GL='egl',PYOPENGL_PLATFORM='egl',EGL_PLATFORM='surfaceless',LEGOPHYS_PROFILE='exact',LEGOPHYS_STICK_R1='1',ARM_DT='0.002',JAW_BAND_RULE='swept',OPEN_FRAC='0.3',ROBOT_FILE=str(ROB),PILE=str(pile),TARGET=str(i),CMD=cmd,R_TARGET=str((.215,.235,.205)[(j+epoch)%3] if cmd!='view' else (.215,.20,.235)[epoch%3]),GOAL_DIST=str((.075,.09,.11)[(j+epoch)%3]))
  if cmd=='push':envbase.update(DIST_MM=str((22,27,32)[(j+epoch)%3]),DIR_DEG=str((90,135,-90,-135)[(j+epoch)%4]),TIP_BELOW_MM='7')
  if compact:
