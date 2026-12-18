@@ -42,7 +42,7 @@ PAD_STOP_GAP = float(os.environ.get("PAD_STOP_GAP_MM", "1.5")) * 1e-3   # tilted
 PATCH_MIN = float(os.environ.get("PATCH_MIN_MM", "4.5")) * 1e-3
 TILT_DEPTHS = [float(x) * 1e-3 for x in os.environ.get("TILT_DEPTHS_MM", "6,5,4,3,2.5").split(",")]
 TILT_CLEARS = [float(x) * 1e-3 for x in os.environ.get("TILT_CLEARS_MM", "3.5,2.5").split(",")]
-PLANE_TOL_DEG = float(os.environ.get("PLANE_TOL_DEG", "8"))   # max angle between the part's up axis and the reachable approach
+PLANE_TOL_DEG = float(os.environ.get("PLANE_TOL_DEG", "30"))  # coordinator 2026-12-18: 8 was far too strict; swept/patch are the safety. Max angle between the part's up axis and the reachable approach
 CLOSE = -0.17453
 RULES = ("reach", "flat", "covered", "width", "jaw_band", "ik", "swept")
 
@@ -248,7 +248,7 @@ def plan_targets(w, robot, robot_doc, P, texts, plan, opened, max_n=6, n_path=16
             continue
         me = wp[i]; lo, hi = me.min(0), me.max(0); c = (lo + hi) / 2
         if not (REACH[0] <= float(np.hypot(c[0], c[1])) <= REACH[1]):
-            counts["reach"] += 1; continue
+            counts["reach"] += 1; WHY.append((i, -1, 0, "flat_reach")); continue
         if float(np.abs(quat_rot(P[i][3:])[2, :]).max()) < FLAT_VERTICAL:
             counts["flat"] += 1; continue
         if exposure(i, wp, margin=0.003, depth=0.0)[0]:
@@ -285,6 +285,7 @@ def plan_targets(w, robot, robot_doc, P, texts, plan, opened, max_n=6, n_path=16
             out.append(found)
         else:
             counts[stage] += 1
+            WHY.append((i, -1, 0, "flat_" + stage))
     out.sort(key=lambda d: -d["top_mm"])
     return out[:max_n], dict(counts, graspable=len(out), parts=len(P))
 
@@ -353,6 +354,16 @@ def plan_tilted(w, robot, robot_doc, P, texts, plan, opened, max_tilt_deg=75.0, 
                     qv, ep, er, ok = robot.ik(w, "grasp", list(map(float, c_ref + [0, 0, dz_v])), h, seed=list(map(float, np.r_[q0[:5], opened])))
                     if ok:
                         break
+                if not ok:
+                    # the vertical pose only defines Rv(heading) (position-independent: world-fixed heading, approach
+                    # down) and the arm plane (radial through the base). Take Rv from a vertical IK at a comfortable
+                    # point on the same azimuth instead of rejecting (coordinator: ik_vertical_ref is a planner artefact).
+                    az_ = math.atan2(c_ref[1], c_ref[0])
+                    for rr_ in (0.20, 0.17, 0.23):
+                        qv, ep, er, ok = robot.ik(w, "grasp", [rr_ * math.cos(az_), rr_ * math.sin(az_), 0.06], h,
+                                                  seed=list(map(float, np.r_[q0[:5], opened])))
+                        if ok:
+                            break
                 if not ok:
                     WHY.append((i, k_ax, sgn, "ik_vertical_ref")); continue
                 Rv = quat_rot(np.asarray(robot.site_pose(w, "grasp", qv)[3:]))

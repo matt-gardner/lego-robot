@@ -2,7 +2,7 @@
 meshes from A's stack_place fixture MJCF posed with the engine's joint angles; every pile part as a mocap body built
 from its manifest collision shapes; the rim as static boxes. Magenta box = target brick (tracked), green box = goal.
 usage: MUJOCO_GL=egl pp_render.py RUN.npz RAW_DIR [--size 960x720] [--frames a:b]"""
-import colorsys, hashlib, json, os, sys
+import colorsys, hashlib, json, math, os, sys
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pile_pick import quat_rot
@@ -22,7 +22,8 @@ def main(npz, raw, size, cam_cfg):
         man = json.loads(t)
         hsh = int(hashlib.md5(man.get("part_id", str(i)).encode()).hexdigest()[:6], 16)
         r, g, b = colorsys.hsv_to_rgb((hsh % 360) / 360, 0.45, 0.85)
-        rgba = "0.9 0.1 0.1 1" if i == T else f"{r:.3f} {g:.3f} {b:.3f} 1"
+        _tint = {int(x) for x in os.environ.get("TINT", "").split(",") if x}
+        rgba = "0.9 0.1 0.1 1" if (i == T and not os.environ.get("NO_BOX")) else ("1.0 0.55 0.0 1" if i in _tint else f"{r:.3f} {g:.3f} {b:.3f} 1")
         geoms, pts = [], []
         for k, s in enumerate(man["shapes"]):
             pos, quat = np.asarray(s["pose"]["xyz"], float), np.asarray(s["pose"]["quat"], float)
@@ -105,8 +106,19 @@ def main(npz, raw, size, cam_cfg):
         for li, ln in enumerate(link_names):
             worst_link = max(worst_link, float(np.linalg.norm(data.xpos[m.body(ln).id] - d["links"][f][li][:3])))
         rnd.update_scene(data, "wrist_cam" if os.environ.get("WRIST") == "1" else cam, opt)
-        box(rnd.scene, B[T][:3], quat_rot(B[T][3:]), lo[T] - 6e-4, hi[T] + 6e-4, [1, 0, 1, 1], 3)
-        box(rnd.scene, goal[:3], Rg, lo[T], hi[T], [0, 0.9, 0, 1], 3)
+        if not os.environ.get("NO_BOX"):
+            box(rnd.scene, B[T][:3], quat_rot(B[T][3:]), lo[T] - 6e-4, hi[T] + 6e-4, [1, 0, 1, 1], 3)
+            box(rnd.scene, goal[:3], Rg, lo[T], hi[T], [0, 0.9, 0, 1], 3)
+        for rr_ in [float(x) for x in os.environ.get("ARCS", "").split(",") if x]:   # reach arcs on the table
+            angs = np.linspace(-math.pi * 0.75, math.pi * 0.75, 120)
+            for a0, a1 in zip(angs[:-1], angs[1:]):
+                if rnd.scene.ngeom >= rnd.scene.maxgeom:
+                    break
+                g_ = rnd.scene.geoms[rnd.scene.ngeom]
+                mujoco.mjv_initGeom(g_, mujoco.mjtGeom.mjGEOM_LINE, np.zeros(3), np.zeros(3), np.zeros(9), np.array([0.9, 0.1, 0.1, 1], np.float32))
+                mujoco.mjv_connector(g_, mujoco.mjtGeom.mjGEOM_LINE, 4, np.array([rr_ * math.cos(a0), rr_ * math.sin(a0), 0.0005]),
+                                     np.array([rr_ * math.cos(a1), rr_ * math.sin(a1), 0.0005]))
+                rnd.scene.ngeom += 1
         fh.write(rnd.render().tobytes())
     fh.close()
     res = json.loads(str(d["result"]))
