@@ -36,6 +36,9 @@ q=d['q']; b=d['bodies']; links=d['links']; tick=np.rint(d['t']/w.dt).astype(int)
 target=int(d['target']); mask=np.arange(b.shape[1])!=target
 errors=np.zeros(4); vmax=(0.,None,None,None); acc=WorkEnergy(w); phases={}; windows=[]; j=0
 prev_static=np.zeros_like(acc.W_static);prev_proj=np.zeros_like(acc.W_proj);prev_pair=0.;last_rest=[]
+terminal_grip=('grasp_hold' in r and bool(r.get('grasp_pass')));hold_start=len(ph)
+if terminal_grip:
+    while hold_start>0 and ph[hold_start-1] in ('hold','rest'):hold_start-=1
 
 def compare(k):
     db=np.abs(np.array(w.poses())-b[k]); errors[:]=np.maximum(errors,[np.linalg.norm(db[:,:3],axis=1).max()*1000,db[:,3:].max(),np.abs(np.array(w.joints())-q[k]).max(),np.abs(np.array(w.arm_poses())-links[k]).max()])
@@ -62,7 +65,7 @@ for i,(c,k_) in enumerate(zip(cmds,ph),1):
     if k not in win['phases']: win['phases'].append(k)
     if i%50==0 or i==len(cmds):
         ds=(acc.W_static-prev_static)*1e6;dp=(acc.W_proj-prev_proj)*1e6;win.update(static_by_part_uJ=ds.tolist(),projection_by_part_uJ=dp.tolist(),part_pair_uJ=float((acc.W_pairs-prev_pair)*1e6));prev_static=acc.W_static.copy();prev_proj=acc.W_proj.copy();prev_pair=acc.W_pairs
-    if r.get('command')=='place' and k=='rest' and i>len(cmds)-round(1./w.dt):
+    if (r.get('command')=='place' and k=='rest' and i>len(cmds)-round(1./w.dt)) or (terminal_grip and i>hold_start):
         iz={}
         for cr in (w.impulse_ledger()['last_native_interval'] or {}).get('pairs',[]):
             for own,other,sg in [('a','b',-1),('b','a',1)]:
@@ -84,7 +87,8 @@ if out['bit_exact_all']:
     src.with_name('component_windows.json').write_text(json.dumps(dict(width_ticks=50,duration_s=.1,diagnostic_only=True,windows=windows),separators=(',',':'))+'\n')
     if last_rest:
         force=sum(x['vertical_impulses_Ns'].get('static',0.) for x in last_rest)/(len(last_rest)*w.dt);weight=float(acc.M[target])*9.81
-        src.with_name('postwithdrawal_support_ledger.json').write_text(json.dumps(dict(target_index=target,exact_recording_sha256=out['sha256'],target_weight_N=weight,average_static_upward_force_N=force,static_fraction_of_weight=force/weight,rows=last_rest,semantics='Signed measured impulse on named target, final post-withdrawal rest only. Static includes table/rim. Geometric cold-overlap query is not a force sensor.',diagnostic_only=True),separators=(',',':'))+'\n')
+        dst='hold_support_ledger.json' if terminal_grip else 'postwithdrawal_support_ledger.json';fractions={partner:sum(x['vertical_impulses_Ns'].get(partner,0.) for x in last_rest)/(len(last_rest)*w.dt*weight) for partner in ('static','pile','arm')}
+        src.with_name(dst).write_text(json.dumps(dict(target_index=target,exact_recording_sha256=out['sha256'],target_weight_N=weight,partner_vertical_fractions_of_weight=fractions,average_static_upward_force_N=force,static_fraction_of_weight=force/weight,rows=last_rest,semantics='Signed measured vertical impulse on named target during final hold/rest of GRASP or last second of PLACE after withdrawal. Static includes table/rim. Geometric cold-overlap query is not a force sensor.',diagnostic_only=True),separators=(',',':'))+'\n')
 out['exact_replay_energy_wall_s']=time.monotonic()-verify_clock
 out['initial_direct_signed_vertical_load_N']={str(key):value for key,value in support_N.items()};out['load_measurement']='0.4<t<=0.5 s; positive = target exerted upward average force on named neighbor, negative = neighbor supported target. Private diagnostic.'
 src.with_suffix('.verify.json').write_text(json.dumps(out,indent=2,default=lambda x:x.item())+'\n')
