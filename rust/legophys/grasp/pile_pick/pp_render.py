@@ -62,8 +62,17 @@ def main(npz, raw, size, cam_cfg):
     m.vis.global_.offwidth, m.vis.global_.offheight = max(W, 640), max(H, 480)
     m.vis.quality.offsamples = 4
     data = mujoco.MjData(m)
-    rnd = mujoco.Renderer(m, H, W)
-    rnd.scene.maxgeom = max(rnd.scene.maxgeom, 20000) if hasattr(rnd.scene, "maxgeom") else None
+    rnd = mujoco.Renderer(m, H, W, max_geom=20000)
+    # Optional supervision ONLY. Allocate segmentation without MSAA, preserve RGB.
+    seg_rnd = None
+    if os.environ.get('TARGET_MASK_RAW'):
+        m.vis.quality.offsamples = 0
+        seg_rnd = mujoco.Renderer(m, H, W, max_geom=20000)
+        m.vis.quality.offsamples = 4
+        seg_rnd.enable_segmentation_rendering()
+        seg_fh = open(os.environ['TARGET_MASK_RAW'], 'xb')
+        target_geoms_mask = np.flatnonzero(m.geom_bodyid == m.body(f'brick{T}').id)
+    b_obs, q_obs, link_obs = d['bodies'], d['q'], d['links']
     jid = [m.joint(n).qposadr[0] for n in ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]]
     link_names = ["shoulder", "upper_arm", "lower_arm", "wrist", "gripper", "moving_jaw_so101_v1"]
     mocap = [m.body(f"brick{i}").mocapid[0] for i in range(len(texts))]
@@ -103,14 +112,14 @@ def main(npz, raw, size, cam_cfg):
             p = np.asarray(d["bodies"][f][T][:3], float)
             look = p if look is None else 0.85 * look + 0.15 * p
             cam.lookat[:] = look
-        data.qpos[jid] = d["q"][f]
-        B = d["bodies"][f]
+        data.qpos[jid] = q_obs[f]
+        B = b_obs[f]
         for i, mi in enumerate(mocap):
             data.mocap_pos[mi] = B[i][:3]; data.mocap_quat[mi] = B[i][3:]
         mujoco.mj_kinematics(m, data)
         mujoco.mj_camlight(m, data)       # fixed cameras (wrist_cam) follow the arm only after camlight
         for li, ln in enumerate(link_names):
-            worst_link = max(worst_link, float(np.linalg.norm(data.xpos[m.body(ln).id] - d["links"][f][li][:3])))
+            worst_link = max(worst_link, float(np.linalg.norm(data.xpos[m.body(ln).id] - link_obs[f][li][:3])))
         rnd.update_scene(data, "wrist_cam" if os.environ.get("WRIST") == "1" else cam, opt)
         if not os.environ.get("NO_BOX"):
             box(rnd.scene, B[T][:3], quat_rot(B[T][3:]), lo[T] - 6e-4, hi[T] + 6e-4, [1, 0, 1, 1], 3)
@@ -126,6 +135,11 @@ def main(npz, raw, size, cam_cfg):
                                      np.array([rr_ * math.cos(a1), rr_ * math.sin(a1), 0.0005]))
                 rnd.scene.ngeom += 1
         fh.write(rnd.render().tobytes())
+        if seg_rnd is not None:
+            seg_rnd.update_scene(data, 'wrist_cam', opt)
+            ids = seg_rnd.render()
+            mask = (ids[...,1] == int(mujoco.mjtObj.mjOBJ_GEOM)) & np.isin(ids[...,0], target_geoms_mask)
+            seg_fh.write(np.packbits(mask.ravel()).tobytes())
         if region_file:
             rnd.enable_segmentation_rendering()
             seg = rnd.render(); rnd.disable_segmentation_rendering()

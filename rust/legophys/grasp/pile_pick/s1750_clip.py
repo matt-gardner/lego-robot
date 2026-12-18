@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for k,t in enumerate(arr['t']):
         im=Image.new('RGB',outsize,'#151515'); dr=ImageDraw.Draw(im)
         for i,fh in enumerate(files): im.paste(Image.frombytes('RGB',sz,fh.read(w*h*3)),(i*w,24))
-        dr.text((8,5),f's01750   {cmd.upper()}   {r["part"]}  [body {target}]    {ph[k]}   {t:.2f} s',fill='white')
+        dr.text((8,5),f'{Path(r["pile"]).parent.name}   {cmd.upper()}   {r["part"]}  [body {target}]    {ph[k]}   {t:.2f} s',fill='white')
         dr.text((8,h+29),('Orange: target' if cmd in ('grasp','view') else 'Red: target | Green: destination')+'    SO-101 / exact Rust dynamics',fill='white')
         if wrist: dr.text((w+8,5),'Wrist camera',fill='white')
         enc.send(im.tobytes())
