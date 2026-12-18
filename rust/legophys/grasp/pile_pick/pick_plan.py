@@ -34,7 +34,7 @@ SWEPT_MARGIN = float(os.environ.get("SWEPT_MARGIN_MM", "1")) * 1e-3
 # exact posed collision geometry of every arm link (jaw hulls included) along approach/descend/close, so it already
 # decides whether the fingers fit. JAW_BAND_RULE=swept drops the proxy (dense piles: neighbours sit within 12 mm of
 # nearly every top part's sides, so the proxy rejected grasps the real fingers clear).
-JAW_BAND_ON = os.environ.get("JAW_BAND_RULE", "proxy") != "swept"
+JAW_BAND_ON = os.environ.get("JAW_BAND_RULE", "swept") != "swept"   # default swept (coordinator 2026-12-18): finger-mesh swept check decides
 PAD_STOP_GAP = float(os.environ.get("PAD_STOP_GAP_MM", "1.5")) * 1e-3   # tilted grasps: pad bottom stays this far above the part's bottom
 # Minimum pad depth below the top face for tilted grasps. Was 2.0 mm (the assignment's suggestion); measured on exact
 # 2 ms dense picks: depth 2.0 mm -> 0/4 picked (3010pt1 x2, 3010p924, 4755), 3.7 mm -> 0/1, >= 4.8 mm -> 6/7 picked;
