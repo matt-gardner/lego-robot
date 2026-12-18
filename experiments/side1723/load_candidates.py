@@ -17,5 +17,5 @@ for (i,j),f in loads.items():
  if f<0:i,j,f=j,i,-f
  if f<.0005:continue
  mi,mj=json.loads(texts[i]),json.loads(texts[j]);name=mi['provenance']['description'];
- if any(s in name.lower().split(' with ')[0] for s in ('arch','bracket','panel','door','slope','handle','hinge','technic','windscreen','wing','tail','clip')):out.append(dict(index=i,part=mi['part_id'],name=name,on_index=j,on_part=mj['part_id'],upward_N=f,zmax_mm=wp[i][:,2].max()*1e3))
+ if i==23 or j==23 or any(s in name.lower().split(' with ')[0] for s in ('arch','bracket','panel','door','slope','handle','hinge','technic','windscreen','wing','tail','clip')):out.append(dict(index=i,part=mi['part_id'],name=name,on_index=j,on_part=mj['part_id'],upward_N=f,zmax_mm=wp[i][:,2].max()*1e3))
 print(json.dumps(sorted(out,key=lambda a:-a['zmax_mm']),indent=1));
