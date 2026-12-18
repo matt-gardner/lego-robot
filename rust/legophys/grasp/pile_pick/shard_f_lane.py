@@ -9,7 +9,7 @@ for f in (OUT.parent/'C').glob('*/manifest.json'):
 seeds.sort(key=lambda x:(counts.get(x[2],200),x[2])); n=len(seeds)
 for i in range(1000):
  if time.time()>=cutoff or shutil.disk_usage(OUT).free<10*2**30:break
- cmd=('grasp','view','grasp','push','grasp','push')[i%6];epoch=i//n;_,j,seed,pile,entry,h,_,_=seeds[(i*7+epoch)%n];name=f'F-{i:03d}-{seed}-{cmd}';row=OUT/name
+ cmd=('grasp','view','grasp','push','grasp','push')[i%6];epoch=i//n;_,j,seed,pile,entry,h,_,_=seeds[(i*5+epoch)%n];name=f'F-{i:03d}-{seed}-{cmd}';row=OUT/name
  if row.exists():continue
  one(epoch,j,seed,pile,entry,h,cmd,name,compact=cmd!='view');m=json.loads((row/'manifest.json').read_text());
  if cmd=='grasp' and m.get('original_behavior_pass') and time.time()<cutoff:
