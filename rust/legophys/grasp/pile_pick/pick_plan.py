@@ -44,6 +44,9 @@ TILT_DEPTHS = [float(x) * 1e-3 for x in os.environ.get("TILT_DEPTHS_MM", "6,5,4,
 TILT_CLEARS = [float(x) * 1e-3 for x in os.environ.get("TILT_CLEARS_MM", "3.5,2.5").split(",")]
 PLANE_TOL_DEG = float(os.environ.get("PLANE_TOL_DEG", "90"))  # Matt 2026-12-18: no orientation restriction (any approach vertical..horizontal); IK/swept/width/patch are the gates. Max angle between the part's up axis and the reachable approach
 LOCAL_WIDTH = os.environ.get("LOCAL_WIDTH", "1") == "1"      # jaw opening = local section between the pads, not whole-part extent
+# GRASP_SHIFTS_MM: extra grasp-centre offsets (mm) along the jaw faces tried by plan_tilted after the default (0) one,
+# composed with the local-section centre; first that passes swept + patch wins. Default "0" = unchanged behaviour.
+GRASP_SHIFTS = [float(x) * 1e-3 for x in os.environ.get("GRASP_SHIFTS_MM", "0").split(",")]
 COVERED_GATE = os.environ.get("COVERED_GATE", "0") == "1"    # blanket 'covered' rejection off: swept/patch decide (Matt)
 ALLOW_FLAT = [False]   # plan_tilted also on flat parts (local-section width; used when the vertical planner rejects them)
 CLOSE = -0.17453
@@ -359,7 +362,7 @@ def plan_tilted(w, robot, robot_doc, P, texts, plan, opened, max_tilt_deg=75.0, 
             _whole_ok = any(2 * float(np.abs((D - ctr0) @ g3).max()) <= MAX_GRASP_WIDTH for _, _, g3 in _axes)
             _axes = (_axes + _ex) if _whole_ok else (_ex + _axes)
         for k_ax, sgn, gx_ax in _axes:
-            if True:
+            for gshift in GRASP_SHIFTS:
                 ctr = ctr0.copy()
                 gx = gx_ax; gy = np.cross(u, gx)
                 a = (D - ctr) @ gx; half = float(np.abs(a).max())
@@ -384,6 +387,15 @@ def plan_tilted(w, robot, robot_doc, P, texts, plan, opened, max_tilt_deg=75.0, 
                         # both pads must land on the target: section points near each pad plane
                         if (a[m] <= -half + 0.0015).sum() < 3 or (a[m] >= half - 0.0015).sum() < 3:
                             WHY.append((i, k_ax, sgn, "pad_contact")); continue
+                if gshift:
+                    # GRASP_SHIFTS_MM (covered parts): move the grasp centre along gy (along the jaw faces) onto another
+                    # section, e.g. the part's end exposed outside a cover; jaw opening = that local section
+                    ctr = ctr + gy * gshift
+                    a = (D - ctr) @ gx
+                    m = (np.abs((D - ctr) @ gy) <= JAW_HALF_WIDTH) & ((t_top - s) <= 0.006)
+                    if m.sum() < 4:
+                        continue
+                    half = float(np.abs(a[m]).max()) if LOCAL_WIDTH else half
                 if 2 * half > MAX_GRASP_WIDTH:
                     continue
                 stage = max(stage, "jaw_band", key=list(counts).index)
@@ -464,7 +476,7 @@ def plan_tilted(w, robot, robot_doc, P, texts, plan, opened, max_tilt_deg=75.0, 
                                     round(float(((_hp - ctr) @ a_app).max()) * 1e3, 1))); continue
                     found = dict(target=i, part=plan[i]["part_id"], tilt_deg=math.degrees(math.acos(min(1.0, u[2]))), width_mm=2 * half * 1e3,
                                  top_mm=float(hi[2]) * 1e3, xy=c0[:2].tolist(), heading_idx=0, approach_dz_mm=dz * 1e3,
-                                 pad_depth_mm=depth * 1e3, jaw_clear_mm=clr * 1e3, plane_dev_deg=dev,
+                                 pad_depth_mm=depth * 1e3, jaw_clear_mm=clr * 1e3, plane_dev_deg=dev, grasp_shift_mm=gshift * 1e3,
                                  tilt_json=json.dumps({"contact": contact.tolist(), "n": a_app.tolist(), "u": u.tolist(), "plane_dev_deg": dev,
                                                        "pad_depth_mm": depth * 1e3, "jaw_clear_mm": clr * 1e3, "rot": rot, "heading": h}))
                     break
