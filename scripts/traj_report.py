@@ -33,7 +33,7 @@ with open(targets[0], "w") as idx:
                 ver_walls.append(m["verify_wall_s"])
             if m["verified"]:
                 parts_v[m["part"]] += 1
-                idx.write(json.dumps({k: m.get(k) for k in ("batch", "seed", "step", "target", "part", "npz", "placement",
+                idx.write(json.dumps({k: m.get(k) for k in ("command", "batch", "seed", "step", "target", "part", "npz", "placement",
                                                              "legophys_config", "native_sha256", "robot_sha256",
                                                              "harness_commit", "outcome", "verify")}) + "\n")
 med = lambda x: round(statistics.median(x), 1) if x else None

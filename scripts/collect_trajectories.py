@@ -177,7 +177,7 @@ for pile in piles:
             continue
         k, T = s["step"], s["target"]
         npz = pd / f"pick{k}_t{T}.npz"
-        m = dict(pool=run["pool"], batch=batch, seed=seed, pile=str(pile), step=k, target=T, part=s.get("part"),
+        m = dict(command="place", pool=run["pool"], batch=batch, seed=seed, pile=str(pile), step=k, target=T, part=s.get("part"),
                  npz=str(npz) if npz.exists() else None, harness_commit=harness_commit, wheel=a.wheel,
                  native_sha256=native, robot_sha256=robot_sha, outcome={kk: s.get(kk) for kk in
                  ("placed", "picked", "xy_mm", "up_face_tilt", "release", "neighbours_gt1mm", "neighbours_max_mm", "wall_s")})
