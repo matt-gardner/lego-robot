@@ -21,7 +21,17 @@ def status():
   counts[cmd]=dict(attempts=0,recordings=0,original_behavior_success=0,behavior_success=0,replay_energy_checked=0,bit_exact=0,review_only=0,input_exported=0,input_ready=0,trainer_load_tested=0,distinct_seeds=[],behavior_success_seeds=[],reasons={})
  for f in sorted(OUT.glob('C-*/manifest.json')):
   m=json.loads(f.read_text());row=f.parent;c=counts[m['command']];c['attempts']+=1;c['distinct_seeds'].append(m['seed']);orig=m.get('original_behavior_pass',False);c['original_behavior_success']+=int(orig);c['recordings']+=int(bool(m.get('recording'))); reasons=[]
-  if m['status']=='generation_failed':reasons+=['generation_or_planning_failed']
+  if m['status']=='generation_failed':
+   log=row/'generation.log';rc=m.get('generation_rc',m.get('plan_rc'));why='generation_timeout' if rc==124 else 'planner_no_recording' if rc==0 else 'generation_process_error';detail=None
+   if log.exists():
+    lines=log.read_text(errors='replace').splitlines()
+    for ln in reversed(lines):
+     if ln.startswith('{'):
+      try:detail=json.loads(ln).get('status')
+      except ValueError:pass
+      break
+   reason=(str(detail) if detail else why);reasons+=[reason]
+   if m.get('failure_reason')!=reason:m['failure_reason']=reason;save(f,m)
   elif m['status']=='generating':reasons+=['in_flight']
   else:
    v=row/'episode.verify.json'; inp=row/'inputs.receipt.json'; im=row/'inputs.done.json';vis=json.loads(im.read_text()).get('viewtest') if im.exists() else None
