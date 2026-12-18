@@ -26,7 +26,7 @@ def status():
    if cmd=='grasp':behavior=orig and bool(motion.get('from_hold_onset_through_last_observation'))
    if cmd=='place':behavior=orig and goal_audit(d,m)['check_pass']
    if cmd=='push':
-    g=(v or {}).get('physical_contact_check',{});pp=g.get('phase',{}).get('push',{});behavior=orig and bool(pp.get('jaw_named_ticks')) and len(g.get('commanded_jaw_unique_rad',[]))==1 and not g.get('opposed_named_ticks_total',0)
+    g=(v or {}).get('physical_contact_check',{});pp=g.get('phase',{}).get('push',{});behavior=orig and bool(pp.get('jaw_named_ticks')) and len(g.get('commanded_jaw_unique_rad',[]))==1 and abs(g['commanded_jaw_unique_rad'][0]+.17453)<1e-8 and g['measured_jaw_minmax_rad'][1]<-.17453+.1 and not g.get('opposed_named_ticks_total',0)
    if orig and not behavior:reasons.append('pending_or_failed_physical_check');review=bool(v and inputs)
    if v:
     e=v['energy_whole'];checked=dict(bit_exact=v['bit_exact_all'],system_ok=e['system_ok'],static_ok=e['static_ok'],part_part_ok=e['part_part_ok'],positive_windows=len(v['flagged_100ms_gt_1uJ']));x['replay_energy_checked']+=1;x['bit_exact']+=int(checked['bit_exact']);
