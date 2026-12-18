@@ -82,11 +82,16 @@ def _sensor(fov,w,h):
 
 class RecordedPhotoRenderer:
     @classmethod
-    def open(cls, episode_dir: str | Path) -> RecordedPhotoRenderer:
-        return cls(Path(episode_dir))
+    def open(cls, episode_dir: str | Path, *, variant='llvm_ad_rgb') -> RecordedPhotoRenderer:
+        return cls(Path(episode_dir), variant=variant)
 
-    def __init__(self,episode_dir):
-        row=Path(episode_dir); p=self._profile=json.loads((PROFILES/'pile_pathtrace_v1.json').read_text()); mi.set_variant('llvm_ad_rgb'); dr.set_thread_count(p['threads']); T=mi.ScalarTransform4f
+    def __init__(self,episode_dir, *, variant='llvm_ad_rgb'):
+        if variant not in ('metal_ad_rgb', 'llvm_ad_rgb'):
+            raise ValueError(f'Unsupported explicit renderer variant: {variant}')
+        row=Path(episode_dir); p=self._profile=json.loads((PROFILES/'pile_pathtrace_v1.json').read_text()); mi.set_variant(variant)
+        if mi.variant() != variant: raise RuntimeError('Renderer variant mismatch')
+        if variant == 'llvm_ad_rgb': dr.set_thread_count(p['threads'])
+        T=mi.ScalarTransform4f
         with np.load(row/'episode.npz',allow_pickle=False) as a:
             self._bodies=a['bodies']; self._links=a['links']; texts=list(map(json.loads,json.loads(a['texts'].item()))); rim=json.loads(a['rim'].item()); target=int(a['target'])
         self.num_observations=len(self._links)
