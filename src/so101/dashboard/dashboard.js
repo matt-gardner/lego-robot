@@ -446,6 +446,16 @@ function seriesFor(metric) {
       });
     }
   }
+  if (state.kind === 'live' && metric.key === 'loss') {
+    let last = null;
+    for (const p of state.validationHistory || []) {
+      if (!finite(p.mean_loss) || !finite(p.step)) continue;
+      if (!last || last.setId !== p.set_id) {
+        last = {setId:p.set_id, label:`Validation · ${p.n_trajectories} trajectories / ${p.n_poses} poses`,color:colors[1],axis:'Optimizer step',dash:[6,4],values:[]}; result.push(last);
+      }
+      last.values.push({step:p.step,x:p.step,raw:p.mean_loss,value:p.mean_loss});
+    }
+  }
   return result;
 }
 
@@ -613,6 +623,16 @@ class Chart {
       ctx.strokeStyle = "#8491a5"; ctx.setLineDash([3, 3]);
       ctx.beginPath(); ctx.moveTo(this.crosshair, top); ctx.lineTo(this.crosshair, bottom); ctx.stroke();
     }
+    if (state.kind === 'live' && this.metric.key === 'loss') {
+      let previous;
+      for (const p of state.validationHistory || []) {
+        if (previous !== undefined && p.set_id !== previous && p.step >= x0 && p.step <= x1) {
+          ctx.strokeStyle='#f3ce48'; ctx.setLineDash([3,3]); ctx.beginPath(); ctx.moveTo(x(p.step),top); ctx.lineTo(x(p.step),bottom); ctx.stroke();
+          ctx.fillStyle='#f3ce48'; ctx.textAlign='left'; ctx.fillText(`Set changed · ${p.n_trajectories} trajectories`,x(p.step)+3,top+12);
+        }
+        previous=p.set_id;
+      }
+    }
     ctx.restore();
     ctx.fillStyle = "#737e8f"; ctx.font = "10px -apple-system, sans-serif"; ctx.textAlign = "right";
     const axes = [...new Set(this.series.map(s => s.axis))];
@@ -748,7 +768,7 @@ if (document.documentElement.dataset.liveCharts === 'true') {
   state.zoom = null;
   state.smoothing = 0;
   const section = $('live-chart-section');
-  for (const [key, title, unit] of [['loss', 'Training loss', ''], ['gradient_l2_preclip', 'Pre-clip gradient norm', ''], ['wall_s', 'Training step time', 's'], ['wrist_s', 'Wrist render time', 's']]) {
+  for (const [key, title, unit] of [['loss', 'Training loss', ''], ['gradient_l2_preclip', 'Pre-clip gradient norm', ''], ['wall_s', 'Training step time', 's'], ['wrist_s', 'Wrist render time', 's'], ['epochs', 'Training epochs (window exposures)', 'epochs']]) {
     state.charts.push(new Chart({key, title, unit, logLog:key === 'loss', phase:'train', task:'all'}, $('live-plots'), section));
   }
   $('live-smoothing').addEventListener('input', event => {
@@ -758,7 +778,8 @@ if (document.documentElement.dataset.liveCharts === 'true') {
   });
   $('live-reset').addEventListener('click', () => { state.zoom = null; drawCharts(); });
   section.addEventListener('toggle', () => { for (const chart of state.charts) chart.update(); });
-  window.updateLiveTrainingCharts = (id, steps) => {
+  window.updateLiveTrainingCharts = (id, steps, history = []) => {
+    state.validationHistory = history;
     const run = {id, name:'Current lineage', kind:'live', config:{}, axis:'Optimizer step', series:[{phase:'train',task:'all',points:steps}]};
     state.catalog = [run]; state.selected = new Set([id]); state.runs = new Map([[id,run]]);
     for (const chart of state.charts) chart.update();
