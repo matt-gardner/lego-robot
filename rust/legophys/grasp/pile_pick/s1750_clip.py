@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory() as tmp:
     files=[]
     for i in range(panes):
         raw=td/f'r{i}'; v=os.environ.get('CLIP_CAM','0.22,0.0,0.04,0.29,235,-27')
-        env=dict(os.environ, FOLLOW='1', WRIST=str(i),LP_NUM_THREADS='2', MUJOCO_GL='egl',PYOPENGL_PLATFORM='egl',EGL_PLATFORM='surfaceless')
+        env=dict(os.environ, FOLLOW=os.environ.get('CLIP_FOLLOW','1'), WRIST=str(i),LP_NUM_THREADS='2', MUJOCO_GL='egl',PYOPENGL_PLATFORM='egl',EGL_PLATFORM='surfaceless')
         if cmd in ('view','grasp'): env.update(NO_BOX='1',TINT=str(target))
         subprocess.run([sys.executable,str(Path(__file__).with_name('pp_render.py')),str(td/'poses.npz'),str(raw),'--size',f'{w}x{h}','--cam',v],env=env,check=True)
         files.append(open(raw/'frames.rgb','rb'))

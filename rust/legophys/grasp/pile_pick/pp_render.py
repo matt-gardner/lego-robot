@@ -114,7 +114,19 @@ def main(npz, raw, size, cam_cfg):
         rnd.update_scene(data, "wrist_cam" if os.environ.get("WRIST") == "1" else cam, opt)
         if not os.environ.get("NO_BOX"):
             box(rnd.scene, B[T][:3], quat_rot(B[T][3:]), lo[T] - 6e-4, hi[T] + 6e-4, [1, 0, 1, 1], 3)
-            box(rnd.scene, goal[:3], Rg, lo[T], hi[T], [0, 0.9, 0, 1], 3)
+            if os.environ.get('XY_GOAL_RADIUS_MM'):
+                # Review annotation for a declared XY-only goal: the green circle encodes its
+                # XY tolerance, and does NOT borrow orientation from the final target pose.
+                rr=float(os.environ['XY_GOAL_RADIUS_MM'])*.001
+                for aa,bb in zip(np.linspace(0,2*math.pi,49)[:-1],np.linspace(0,2*math.pi,49)[1:]):
+                    if rnd.scene.ngeom>=rnd.scene.maxgeom: break
+                    line=rnd.scene.geoms[rnd.scene.ngeom]
+                    mujoco.mjv_initGeom(line,mujoco.mjtGeom.mjGEOM_LINE,np.zeros(3),np.zeros(3),np.zeros(9),np.array([0,0.9,0,1],np.float32))
+                    a=np.r_[goal[:2]+rr*np.array([math.cos(aa),math.sin(aa)]),-.0024]
+                    b=np.r_[goal[:2]+rr*np.array([math.cos(bb),math.sin(bb)]),-.0024]
+                    mujoco.mjv_connector(line,mujoco.mjtGeom.mjGEOM_LINE,3,a,b);rnd.scene.ngeom+=1
+            else:
+                box(rnd.scene, goal[:3], Rg, lo[T], hi[T], [0, 0.9, 0, 1], 3)
         for rr_ in [float(x) for x in os.environ.get("ARCS", "").split(",") if x]:   # reach arcs on the table
             angs = np.linspace(-math.pi * 0.75, math.pi * 0.75, 120)
             for a0, a1 in zip(angs[:-1], angs[1:]):
