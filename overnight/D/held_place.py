@@ -43,7 +43,14 @@ def main():
   if i==len(oc):break
   p.control(w,oc[i]);w.step(1)
  assert j==len(ticks);save(row/'prefix_replay.json',dict(bit_exact_all=True,ticks=len(oc),frames=j,prefix_sha256=m['prefix_sha256'],destination_frozen_from_reset=True));print('prefix exact',flush=True)
- frames=[];phases=[];touch=[];acc=set();state={'phase':'transport'};next_t=len(ticks)/30
+ frames=[];phases=[];touch=[];acc=set();boundaries=[]
+ def boundary(phase):
+  pp0=np.asarray(w.poses())[T];vv=loc[T]@p.quat_rot(pp0[3:]).T+pp0[:3];table_contacts=[(int(a),int(b),float(gap)) for a,b,gap in w.current_contacts() if 0 in (a,b) and T+1 in (a,b)];jaw=[(int(l),int(b)) for l,b,*_ in w.current_arm_contacts() if b==T+1];boundaries.append(dict(entering=phase,t_s=float(w.time),target_origin_m=pp0[:3].tolist(),target_lowest_geometry_above_table_mm=float((vv[:,2].min()-p.TABLE_Z)*1000),target_static_contacts=table_contacts,jaw_contacts_of_target=jaw,target_linear_speed_m_s=float(np.linalg.norm(w.velocities()[T][:3]))));save(row/'landing_boundaries.json',dict(method='native contact query immediately before each new phase; geometry points as in pp_record.planner',rows=boundaries))
+ class Recorder(dict):
+  def __setitem__(self,k,v):
+   if k=='phase':boundary(v)
+   super().__setitem__(k,v)
+ state=Recorder(phase='transport');next_t=len(ticks)/30
  def sample():
   nonlocal next_t
   phases.append(state['phase']);acc.update((int(l),int(b)) for l,b,*_ in w.current_arm_contacts())
@@ -52,7 +59,7 @@ def main():
  servo=pp.SmoothServo(w,q0=oc[-1],on_tick=sample);sec=lambda t:round(t/w.dt);rep={}
  def fixed(ikfn,site0,off,zp,h,seed,P,texts,rr,key):
   _,_,fails=pp.place_path(ikfn,site0,off,g,zp,h,seed);rr[key]=dict(goal_mm=(g*1000).tolist(),fails=fails,retarget_forbidden=True);assert not fails,('held_release_unreachable',fails);return g
- pp.reachable_goal=fixed;pp._place(w,robot,servo,state,rep,loc,qheld[:5],heading,opened,orig_q[0],sec,ik);state['phase']='rest';servo.hold(sec(1));assert frames and np.array_equal(g,pp.GOAL_XY)
+ pp.reachable_goal=fixed;pp._place(w,robot,servo,state,rep,loc,qheld[:5],heading,opened,orig_q[0],sec,ik);state['phase']='rest';servo.hold(sec(1));boundary('terminal_after_rest');assert frames and np.array_equal(g,pp.GOAL_XY)
  arrays={k:np.concatenate([z[k],np.asarray([x[i] for x in frames])]) for i,k in enumerate(('t','q','links','bodies','phase'))};arrays.update(cmd=np.r_[oc,np.asarray(servo.cmd_log)],tick_phase=np.r_[z['tick_phase'],np.array(phases)],touch=json.dumps(json.loads(str(z['touch']))+touch));P=np.asarray(w.poses());fp=P[T];Rf=p.quat_rot(fp[3:]);R0=p.quat_rot(orig_B[np.argmin(abs(orig_t-.5)),T,3:]);tilt=math.degrees(math.acos(np.clip(R0[2]@Rf[2],-1,1)));up=int(np.argmax(abs(R0[2])));up_tilt=math.degrees(math.acos(np.clip(np.sign(R0[2,up])*Rf[2,up],-1,1)));rest_z=p.TABLE_Z-float((loc[T]@Rf.T)[:,2].min());dz=float((fp[2]-rest_z)*1e3);err=float(np.linalg.norm(fp[:2]-g)*1e3);speed=float(np.linalg.norm(w.velocities()[T][:3]));touch_end=any(int(b)==T+1 for _,b,*_ in w.current_arm_contacts());s0=np.argmin(abs(orig_t-.5));B=arrays['bodies'];other=np.arange(P.shape[0])!=T;ne=np.linalg.norm(B[:,:,0:3]-B[s0,None,:,0:3],axis=2)*1000
  result=dict(command='place',target=T,part=m['part'],picked=True,placed=bool(err<=10 and abs(dz)<=1 and (tilt<=5 or (r['pre_pick_up_face_tilt_deg']<10 and up_tilt<=5)) and not touch_end and rep['release_check']['outcome']!='stuck_on_finger'),lift_mm=r['lift_mm'],goal_xy_m=g.tolist(),final_xy_error_mm=err,final_tilt_deg=tilt,pre_pick_up_face_tilt_deg=r['pre_pick_up_face_tilt_deg'],final_up_face_tilt_deg=up_tilt,final_z_above_rest_mm=dz,final_speed_m_s=speed,terminal_contact_with_target=touch_end,source_prefix_ticks=len(oc),source_prefix_sha256=m['prefix_sha256'],dt=w.dt,sim_s=w.time,robot_file=r['robot_file'],robot_sha256=m['robot_sha256'],pile=r['pile'],legophys_config=r['legophys_config'],offset_m=r['offset_m'],env=r['env']|{'CMD':'place','GRASP_ONLY':'0','GOAL':gs},neighbours=dict(n_final_gt_1mm=int(np.sum(ne[-1,other]>1)),final_disp_mm_max=float(ne[-1,other].max()),transient_max_mm=float(ne[s0:,other].max())),**rep);assert len(arrays['cmd'])==len(arrays['tick_phase']);np.savez(row/'episode.npz',**arrays,goal=np.r_[g,rest_z,fp[3:]],result=json.dumps(result),**{k:z[k] for k in ('texts','target','rim','version')});m.update(result=result,status='recorded',recording_sha256=sha(row/'episode.npz'),generation_ended=now(),held_outcome='placed' if result['placed'] else 'release_or_rest_miss');save(row/'manifest.json',m);print(m['held_outcome'],err,dz,tilt,speed,flush=True)
 if __name__=='__main__':
