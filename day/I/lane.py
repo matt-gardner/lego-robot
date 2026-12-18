@@ -43,6 +43,8 @@ def main(kind):
   rows=[(f.parent,read(f)) for f in sorted(root.glob('I*/manifest.json'))];active=any(m['status'] in ('generating','planning_held') for d,m in rows);jobs=[(d,m) for d,m in rows if m['status']=='recorded' and not (d/f'{kind}.json').exists()] if kind!='progress' else [];finish=time.time()>cut+40 and not active
   if kind=='progress':
    report(rows)
+   from validation_stream import refresh
+   refresh()
    if finish and all((d/'images.json').exists() and (d/'check.json').exists() for d,m in rows if m['status']=='recorded'):return
   elif jobs:
    d,m=min(jobs,key=lambda p:(not original(p[1]),p[0].name));print(now(),kind,d.name,flush=True)

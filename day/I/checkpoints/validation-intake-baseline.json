@@ -1,0 +1,33 @@
+{
+  "stream": "day-I",
+  "local_observed_cutover_utc": "2026-12-18T20:53:23+00:00",
+  "created_at": "2026-12-18T20:53:51.557381+00:00",
+  "before_cutover_ids": [
+    "I00000-s1830-b26-grasp",
+    "I00001-s1831-b103-view",
+    "I00002-s1832-b133-push",
+    "I00003-s1833-b48-grasp",
+    "I00004-s1835-b75-view",
+    "I00005-s1836-b102-push",
+    "I00006-s1837-b127-grasp",
+    "I00006-s1837-b127-held-place",
+    "I00007-s1838-b25-view",
+    "I00008-s1839-b96-push",
+    "I00009-s1840-b82-grasp",
+    "I00010-s1841-b101-view",
+    "I00011-s1842-b84-push",
+    "I00032-s1870-b103-push",
+    "I00033-s1871-b89-grasp",
+    "I00033-s1871-b89-held-place",
+    "I00034-s1872-b127-view",
+    "I00035-s1874-b68-push",
+    "I00069-s1910-b131-grasp",
+    "I00070-s1911-b56-view",
+    "I00071-s1912-b138-push",
+    "I00072-s1913-b106-grasp"
+  ],
+  "inflight_at_cutover": [
+    "I00036-s1875-b131-grasp"
+  ],
+  "primary_order": "native generation completion UTC; central coordinator decides inclusion and any boundary cases. Retain all original results."
+}
