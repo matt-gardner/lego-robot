@@ -31,5 +31,9 @@ def fixed_check(ik,site0,off,zplace,heading,seed,poses,texts,rep,key):
  rep[key]=dict(goal_mm=(np.array(g['goal_xy_m'])*1000).tolist(),source='mast51.pan_goal.json native FK',adjusted=False);return pr.GOAL_XY
 
 def place(w,robot,servo,state,rep,locs,lift,heading,opened,q0,sec,ik):
- up=np.asarray(g['transport_q']);low=np.asarray(g['descent_q']);up[5]=low[5]=pr.CLOSE;state['phase']='transport';servo.move(up,sec(4));servo.hold(sec(.3));state['phase']='place';servo.move(low,sec(2.5));servo.hold(sec(.25));rep['place_reach_held']=dict(goal_mm=(np.array(g['goal_xy_m'])*1000).tolist(),source='precomputed frozen pan/lower; never retarget');rep['before_release_xyz_m']=list(w.poses()[51][:3]);state['phase']='release';servo.move(np.r_[low[:5],opened],sec(1));servo.hold(sec(.4));state['phase']='retract';servo.move(np.r_[up[:5],opened],sec(1.5));servo.move(np.r_[q0[:5],opened],sec(2))
-pr.reachable_goal=fixed_check;pr._place=place;pr.main(str(D/'mast51_place.npz'))
+ up=np.asarray(g['transport_q']);low=np.asarray(g['descent_q']);up[5]=low[5]=pr.CLOSE;state['phase']='transport';servo.move(up,sec(4));servo.hold(sec(.3));state['phase']='place';servo.move(low,sec(2.5));servo.hold(sec(.25));rep['place_reach_held']=dict(goal_mm=(np.array(g['goal_xy_m'])*1000).tolist(),source='precomputed frozen pan/lower; never retarget');rep['before_release_xyz_m']=list(w.poses()[51][:3]);state['phase']='release';servo.move(np.r_[low[:5],opened],sec(1));servo.hold(sec(.4));
+ if mode=='slide':
+  import mast_withdraw
+  return mast_withdraw.run(D,w,robot,servo,state,rep,opened,q0,sec,low,up)
+ state['phase']='retract';servo.move(np.r_[up[:5],opened],sec(1.5));servo.move(np.r_[q0[:5],opened],sec(2))
+pr.reachable_goal=fixed_check;pr._place=place;output=D/('mast51_slide.npz' if mode=='slide' else 'mast51_place.npz');assert not output.exists(),output;pr.main(str(output))
