@@ -56,7 +56,7 @@ if "GOAL" not in os.environ:
         os.environ['HEADING_IDX']=str(_good['heading_idx']);os.environ['GOAL']=','.join(repr(float(x)) for x in _good['goal'])
 print("dense_run: PILE_YAW_DEG", os.environ["PILE_YAW_DEG"], "OFFX", os.environ["OFFX"], "OFFY", os.environ.get("OFFY"), "GOAL", os.environ["GOAL"], flush=True)
 # Shard C freezes the caller's task before the first controlled physics tick.
-if Path(sys.argv[1]).parent.parent.name == 'C' and Path(sys.argv[1]).parent.parent.parent.name == 'overnight-20261218':
+if Path(sys.argv[1]).parent.parent.name == 'E' and Path(sys.argv[1]).parent.parent.parent.name == 'overnight-20261218':
     frozen = dict(command=os.environ.get('CMD'),target_index=T,target_part=pj['plan'][T]['part_id'],goal_xy=os.environ['GOAL'],rigid_transform={k:os.environ[k] for k in ('OFFX','OFFY','PILE_YAW_DEG')},source_tick=0)
     with (Path(sys.argv[1]).parent/'frozen_command_source.json').open('x') as out_frozen:
         json.dump(frozen,out_frozen,indent=2)

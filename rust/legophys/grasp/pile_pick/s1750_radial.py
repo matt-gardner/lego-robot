@@ -27,7 +27,7 @@ if env['CMD']=='push':
     from pathlib import Path
     import subprocess
     od=Path(sys.argv[1]).parent
-    if od.parent.name=='C' and od.parent.parent.name=='overnight-20261218':
+    if od.parent.name=='E' and od.parent.parent.name=='overnight-20261218':
         pa=th-yaw; side=np.array([-math.sin(pa),math.cos(pa)]); width=np.ptp((wp[t][:,:2]-a)@side)
         pe=dict(os.environ,PILE_DIR_DEG=repr(math.degrees(pa)),LOCAL_OFF_MM=repr(float(min(.32*width,.018)*1000)),RAD_M=repr(r),GOAL_SHIFT_MM=env['DIST_MM'],STROKE_MM=repr(float(env['DIST_MM'])+7))
         with (od/'local_push_preflight.log').open('x') as outp:
