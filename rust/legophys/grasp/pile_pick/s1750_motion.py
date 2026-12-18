@@ -13,4 +13,7 @@ nei=np.linalg.norm(P[:,:,0:3]-P[start,None,:,0:3],axis=2)*1000
 phase={k:phase_motion(np.flatnonzero(ph==k)) for k in dict.fromkeys(ph)};cmd=result.get('command') or ('grasp' if result.get('env',{}).get('GRASP_ONLY')=='1' else 'place');rec=dict(command=cmd,part=result['part'],target=T,target_world_net_mm=float(np.linalg.norm(xy[-1]-xy[start])*1e3),phase=phase,other_parts_gt1mm=int((nei[-1,mask]>1).sum()),other_max_mm=float(nei[-1,mask].max()),other_max_transient_mm=float(nei[start:,mask].max()),target_start_xyz_m=xy[start].tolist(),target_end_xyz_m=xy[-1].tolist())
 if cmd=='grasp':rec['from_hold_onset_through_last_observation']=phase_motion(np.arange(np.flatnonzero(ph=='hold')[0],len(ph))) if np.any(ph=='hold') else None
 if cmd=='push':rec['unique_gripper_commands_rad']=np.unique(d['cmd'][:,-1]).tolist(); rec['realized_gripper_minmax_rad']=[float(d['q'][:,-1].min()),float(d['q'][:,-1].max())]
+if src.parent.parent.name=='C' and cmd in ('grasp','place'):
+    from shard_c_jaw_audit import audit
+    audit(src.parent)
 src.with_suffix('.motion.json').write_text(json.dumps(rec,indent=2)+'\n')
