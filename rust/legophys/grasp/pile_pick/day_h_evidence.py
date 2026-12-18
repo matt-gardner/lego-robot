@@ -94,8 +94,9 @@ if __name__=='__main__':
  while time.time()<c.cutoff and done<limit:
   index();todo=[]
   ledger=c.OUT/'validation_forward_ledger.json';prospective={x['id'] for x in read(ledger)['packets']} if ledger.is_file() else set()
+  central=c.OUT.parents[1]/'validation-next20-20261218/manifest.json';selected={r['recording_sha256'] for r in read(central)['entries']} if central.is_file() else set()
   for f in c.OUT.glob('H-*/manifest.json'):
    m=read(f);d=f.parent
-   if m.get('recording') and not (d/'evidence.done.json').exists():todo.append((d.name not in prospective,not m['original_behavior_pass'],m['started_utc'],d,m))
+   if m.get('recording') and not (d/'evidence.done.json').exists():todo.append((m['recording_sha256'] not in selected,d.name not in prospective,not m['original_behavior_pass'],m['started_utc'],d,m))
   if not todo:time.sleep(10);continue
-  _,_,_,d,m=min(todo);print(d.name,flush=True);process(d,m);done+=1
+  *_,d,m=min(todo);print(d.name,flush=True);process(d,m);done+=1
