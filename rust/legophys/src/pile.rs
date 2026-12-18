@@ -2483,6 +2483,18 @@ pub(crate) fn repair_initial_overlaps(
     all
 }
 
+/// DIAG LEGOPHYS_DIAG_GAP_NOWARM_UM=x: rows whose substep gap exceeds x um start that substep without warm start.
+fn diag_gap_nowarm_mm() -> Option<f64> {
+    static S: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_DIAG_GAP_NOWARM_UM").ok().and_then(|s| s.parse::<f64>().ok()).map(|u| u * 1e-3))
+}
+
+/// DIAG LEGOPHYS_DIAG_SPEC_NOWARM: rows speculative in a substep (bias > 0) start that substep without warm start.
+fn diag_spec_nowarm() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| crate::env_on("LEGOPHYS_DIAG_SPEC_NOWARM"))
+}
+
 /// Sweep cap per substep (LEGOPHYS_SUBSTEP_SWEEPS); None = ceil(limit / k).
 fn substep_sweeps() -> Option<usize> {
     static S: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
@@ -3762,6 +3774,15 @@ fn advance_scene(
                     } else {
                         0.
                     };
+                    // DIAG (B, s1860): a row that opened past the skin this substep carries no warm start.
+                    if c.bias > 0. && diag_spec_nowarm() {
+                        c.impulse = V::zeros();
+                    }
+                    if let Some(th) = diag_gap_nowarm_mm() {
+                        if gap > th {
+                            c.impulse = V::zeros();
+                        }
+                    }
                 }
                 // S1 per substep (DIAG, opt-in LEGOPHYS_SPIN_PREDICT_SUBSTEP=1:
                 // no gain on rim_corner_6141, breaks cylinder_rolls_down_10deg

@@ -38,6 +38,17 @@ pub(crate) fn flag_value_on(v: Option<&std::ffi::OsStr>) -> bool {
 }
 
 /// `flag_value_on` for an environment variable, read live.
+/// DIAG LEGOPHYS_DIAG_WARM_MODE: 0 normal warm start, 1 none, 2 normal component only, 3 tangential only.
+pub(crate) fn diag_warm_mode() -> u8 {
+    static S: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *S.get_or_init(|| match std::env::var("LEGOPHYS_DIAG_WARM_MODE").as_deref() {
+        Ok("none") => 1,
+        Ok("normal") => 2,
+        Ok("tangent") => 3,
+        _ => 0,
+    })
+}
+
 pub(crate) fn env_on(name: &str) -> bool {
     flag_value_on(std::env::var_os(name).as_deref())
 }
@@ -1191,6 +1202,16 @@ fn solve_with(
         // PGS warm-starts from its own last impulses, not from a stick split.
         if let Some(w) = c.warm.take() {
             c.impulse = w;
+        }
+        // DIAG (B, s1860): LEGOPHYS_DIAG_WARM_MODE = none | normal (drop tangential warm) | tangent (drop normal warm).
+        if warm_start {
+            let n = c.normal;
+            match diag_warm_mode() {
+                1 => c.impulse = V::zeros(),
+                2 => c.impulse = n * n.dot(&c.impulse),
+                3 => c.impulse -= n * n.dot(&c.impulse),
+                _ => {}
+            }
         }
     }
     let ke_body = crate::env_flag_usize("LEGOPHYS_DIAG_KE_BODY").filter(|&db| db < b.len() && contacts.iter().any(|c| c.pair.contains(&db)));
