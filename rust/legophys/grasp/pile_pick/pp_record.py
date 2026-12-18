@@ -451,10 +451,19 @@ def main(out):
     else:
         if reo is not None:
             state["phase"] = "reorient"
-            servo.move(np.r_[reo, CLOSE], sec(2.0))
+            _zb = float(w.poses()[TARGET][2]) - float(robot.site_pose(w, "grasp", w.joints())[2])
+            servo.move(np.r_[reo, CLOSE], sec(float(os.environ.get("REORIENT_S", "2.0"))))
             servo.hold(sec(0.3))
             lift = reo
-        _place(w, robot, servo, state, rep, locs, lift, heading, opened, q0, sec, ik)
+            _za = float(w.poses()[TARGET][2]) - float(robot.site_pose(w, "grasp", w.joints())[2])
+            rep["reorient_part_site_dz_change_mm"] = (_za - _zb) * 1e3
+            if abs(_za - _zb) > 0.015:          # part left the jaws during the reorientation (s01715 3004p51)
+                rep["dropped_during"] = "reorient"
+        if rep.get("dropped_during"):
+            state["phase"] = "retract"
+            servo.move(np.r_[q0[:5], opened], sec(2.0))
+        else:
+            _place(w, robot, servo, state, rep, locs, lift, heading, opened, q0, sec, ik)
     state["phase"] = "rest"
     if os.environ.get("SAVE_AT_REST"):
         open(os.environ["SAVE_AT_REST"], "wb").write(bytes(w.save()))
@@ -516,7 +525,7 @@ def main(out):
     rep["query_wall_s"] = qtime[0]
     rep["legophys_config"] = getattr(legophys, "CONFIG", None)
     rep["env"] = {k: os.environ.get(k) for k in ("LEGOPHYS_PROFILE", "LEGOPHYS_NO_ARM_COUPLED_STABILIZATION", "JAW_BAND_RULE", "ARM_DT",
-                                                 "OPEN_FRAC", "JAW_PARALLEL", "REORIENT", "RELEASE_JAW", "GRASP_ONLY", "PIVOT_ABORT_DEG", "OFFX", "OFFY", "PILE_YAW_DEG", "START_POSES",
+                                                 "OPEN_FRAC", "JAW_PARALLEL", "REORIENT", "REORIENT_S", "RELEASE_JAW", "GRASP_ONLY", "PIVOT_ABORT_DEG", "OFFX", "OFFY", "PILE_YAW_DEG", "START_POSES",
                                                  "LEGOPHYS_STICK_R1", "ROBOT_FILE", "TILT_JSON", "HEADING_IDX", "GOAL")}
     rep["env"].update({k: v for k, v in os.environ.items() if k.startswith("LEGOPHYS_")})
     _rf = os.environ.get("ROBOT_FILE", "")
