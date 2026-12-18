@@ -71,5 +71,8 @@ out=dict(run=src.name,sha256=sha(src),native_sha256=native_sha,robot_sha256=robo
 out['physical_contact_check']=dict(phase=phase_touch,measured_jaw_minmax_rad=[jaw_min,jaw_max],commanded_jaw_unique_rad=np.unique(cmds[:,5]).tolist(),opposed_named_ticks_total=opposed)
 out['exact_replay_energy_wall_s']=time.monotonic()-verify_clock
 out['initial_direct_signed_vertical_load_N']={str(key):value for key,value in support_N.items()};out['load_measurement']='0.4<t<=0.5 s; positive = target exerted upward average force on named neighbor, negative = neighbor supported target. Private diagnostic.'
-src.with_suffix('.verify.json').write_text(json.dumps(out,indent=2,default=lambda x:x.item())+'\n')
+out['all_100ms_windows']=windows
+out['static_work_by_part_uJ']=(acc.W_static*1e6).tolist();out['projection_work_by_part_uJ']=(acc.W_proj*1e6).tolist();out['closure_residual_max_by_part_uJ']=(acc.res_max*1e6).tolist()
+from shard_c_collect import save
+save(src.with_suffix('.verify.json'),json.loads(json.dumps(out,default=lambda x:x.item())))
 print(out['bit_exact_all'], summary['system_excess_uJ'],out['command_window_excess_uJ'],out['max_window'],flush=True)
