@@ -39,6 +39,8 @@ if env['CMD']=='grasp':
             except subprocess.TimeoutExpired:ret=124
         ep=json.loads(planfile.read_text()) if ret==0 and planfile.exists() else {}
         if ep.get('status')=='ok':env.update({k:ep[k] for k in ('PILE_YAW_DEG','OFFX','OFFY','TILT_JSON')})
+        elif os.environ.get('F_QUEUE')=='edge':
+            print(json.dumps(dict(status='edge_preflight_'+str(ep.get('status','timeout_or_process_error')),physics_ticks=0,planner_rc=ret)),flush=True);sys.exit(0)
 if env['CMD']=='push':
     g = wp[t][:,:2] @ np.array([[c,s],[-s,c]]) + o
     th = math.radians(float(env['DIR_DEG']))
