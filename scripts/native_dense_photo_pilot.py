@@ -100,10 +100,17 @@ def main():
     t=clock(); hub=args.data/'hf/hub'; weights=next((hub/'models--lerobot--smolvla_base/snapshots').glob('*/model.safetensors')).parent; vlm=next((hub/'models--HuggingFaceTB--SmolVLM2-500M-Video-Instruct/snapshots').glob('*/tokenizer.json')).parent
     cfg=SmolVLAConfig.from_pretrained(str(weights)); cfg.device='mps'; cfg.vlm_model_name=str(vlm); cfg.load_vlm_weights=False; cfg.empty_cameras=0
     cfg.input_features={'observation.state':PolicyFeature(FeatureType.STATE,(31,)),'observation.images.camera1':PolicyFeature(FeatureType.VISUAL,(3,240,320)),'observation.images.camera2':PolicyFeature(FeatureType.VISUAL,(3,300,400))}
+    cfg.save_pretrained(args.out/'policy_config'); save(args.out/'cold.json',cold)
     model=SmolVLAPolicy.from_pretrained(str(weights),config=cfg,local_files_only=True).to('mps'); tok=AutoTokenizer.from_pretrained(str(vlm),local_files_only=True)
     pars=[p for p in model.parameters() if p.requires_grad]; assert all(p.device.type=='mps' for p in model.parameters()); anchor=model.model.action_out_proj.weight; assert anchor.requires_grad
     opt=torch.optim.AdamW(pars,lr=1e-5,betas=tuple(cfg.optimizer_betas),eps=cfg.optimizer_eps,weight_decay=cfg.optimizer_weight_decay); torch.mps.synchronize(); cold['model_load_s']=clock()-t
-    save(args.out/'cold.json',cold); steps=[]; source_hash={}; values={}; valid_picks=picks[1]
+    save(args.out/'cold.json',cold); steps=[]; source_hash={}; valid_picks=picks[1]
+    image_prepare={}; prepare=model.prepare_images
+    def timed_prepare(batch):
+        torch.mps.synchronize(); t=clock(); imgs,masks=prepare(batch); torch.mps.synchronize()
+        assert len(imgs)==2 and all(im.device.type=='mps' for im in imgs)
+        image_prepare['s']=clock()-t; return imgs,masks
+    model.prepare_images=timed_prepare
     def step(mode,item,seed):
         exclusive(); train=mode=='train'; ds=sets[0 if train else 1]; model.train(train); phase,index=item; torch.manual_seed(seed); opt.zero_grad(set_to_none=True); torch.mps.synchronize(); wall=clock(); ds.renderer.stats.clear(); batch=torch.utils.data.default_collate([ds[index]]); rec=ds.audit[-1]; timing=dict(ds.renderer.stats)
         assert rec['tick']==int(ds.idx[rec['source_frame']]) and not batch['action_is_pad'].any(); np.testing.assert_array_equal(batch['action'][0].numpy(),ds.actions[rec['tick']:rec['tick']+ds.horizon]); assert source_hash.setdefault(id(ds),rec['source_sha256'])==rec['source_sha256']
@@ -117,7 +124,7 @@ def main():
         # Supply explicit flow-matching noise/time: avoid MPS's unsupported beta sampler. Draws match the configured training distributions; validation paired exactly.
         rng=np.random.default_rng(seed); noise=torch.tensor(rng.standard_normal((1,cfg.chunk_size,cfg.max_action_dim),dtype=np.float32),device='mps'); flow_t=torch.tensor([rng.beta(1.5,1.0)*.999+.001],device='mps',dtype=torch.float32)
         with torch.set_grad_enabled(train): loss,_=model(batch,noise=noise,time=flow_t)
-        torch.mps.synchronize(); timing['forward_s']=clock()-t; lossvalue=loss.item(); assert np.isfinite(lossvalue); changes={}
+        torch.mps.synchronize(); timing['mps_image_prepare_s']=image_prepare.pop('s'); timing['forward_s']=clock()-t-timing['mps_image_prepare_s']; lossvalue=loss.item(); assert np.isfinite(lossvalue); changes={}
         if train:
             t=clock(); loss.backward(); torch.mps.synchronize(); timing['backward_s']=clock()-t; t=clock(); grad=torch.nn.utils.clip_grad_norm_(pars,1.,error_if_nonfinite=True).item(); assert grad>0; opt.step(); torch.mps.synchronize(); timing['clip_optimizer_s']=clock()-t; change=(anchor.detach()-before).abs().max().item(); assert np.isfinite(change) and change>0; changes={'gradient_l2_preclip':grad,'action_head_max_delta':change}
         elapsed=clock()-wall; row=dict(mode=mode,phase=phase,loss=lossvalue,seed=seed,wall_s=elapsed,samples_per_s=1/elapsed,mps_driver_bytes=torch.mps.driver_allocated_memory(),mps_tensor_bytes=torch.mps.current_allocated_memory(),rss_peak_bytes=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,**rec,**changes,stages=timing); steps.append(row); save(args.out/'live_input_training.json',{'cold':cold,'steps':steps}); print(json.dumps(row),flush=True); return lossvalue
@@ -130,6 +137,8 @@ def main():
     checkpoint('final_update',args.steps)
     for i,item in enumerate(valid_picks): step('validation_after',item,1000+i)
     ck=args.out/'final_update.pt'; digest=hashlib.file_digest(ck.open('rb'),'sha256').hexdigest(); chk=torch.load(ck,map_location='cpu',weights_only=True); torch.testing.assert_close(chk['trainable']['model.action_out_proj.weight'],anchor.detach().cpu(),rtol=0,atol=0)
+    named={k:v for k,v in model.named_parameters() if v.requires_grad}; assert set(chk['trainable'])==set(named)
+    for key,p in named.items(): assert torch.equal(chk['trainable'][key],p.detach().cpu()), key
     warm=[s for s in steps if s['mode']=='train'][1:]; warm_report={'n':len(warm),'throughput_samples_per_s':len(warm)/sum(s['wall_s'] for s in warm),'median_wall_s':float(np.median([s['wall_s'] for s in warm])),'median_stage_s':{k:float(np.median([s['stages'].get(k,0) for s in warm])) for k in sorted(set().union(*(s['stages'] for s in warm)))},'peak_mps_driver_bytes':max(s['mps_driver_bytes'] for s in steps),'peak_rss_bytes':max(s['rss_peak_bytes'] for s in steps)}
     save(args.out/'summary.json',{'warm_train_excluding_first':warm_report,'updates':args.steps,'batch_size':1,'trainable_parameters':sum(p.numel() for p in pars),'checkpoint':str(ck),'checkpoint_sha256':digest,'frozen_base':str(weights),'heldout_paired_losses':[[steps[i]['loss'],steps[-len(valid_picks)+i]['loss']] for i in range(len(valid_picks))],'rollout_behavior_measured':False,'cold':cold,'steps':steps}); print('Completed supervised-only pilot, no rollout evaluation',flush=True)
 
