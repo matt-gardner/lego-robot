@@ -50,7 +50,8 @@ ap.add_argument("--verify-timeout-s", type=float, default=3600)
 ap.add_argument("--energy-blocks", default="energy_transport_place",
                 help="gate blocks (dense-pick: transport/place only; energy_whole is logged, not gated)")
 ap.add_argument("--replay-eps", type=float, default=0.0)
-ap.add_argument("--allow-ejection", action="store_true", help="do NOT reject ejection_flag (default: reject)")
+ap.add_argument("--reject-ejection", action="store_true",
+                help="legacy: reject ejection_flag. Default OFF (Matt's ruling: arm-caused ejection is a metric, not a gate)")
 ap.add_argument("--env", action="append", default=[], help="extra harness env K=V (recorded)")
 ap.add_argument("--commands", default="place",
                 help="comma list of place,grasp,push,view. place = sequential clearing (dense_seq); grasp/push/view are "
@@ -111,7 +112,7 @@ run = dict(pool=str(a.pool.resolve()), harness=str(a.harness.resolve()), harness
            python=a.python, legophys=version, native_sha256=native, legophys_config=config, wheel=a.wheel,
            robot_file=a.robot, robot_sha256=robot_sha, env=ENV, max_picks=a.max_picks, max_fails=a.max_fails,
            verify=dict(energy_blocks=a.energy_blocks.split(","), excess_max_uJ=1.0, replay_eps_mm=a.replay_eps,
-                       reject_ejection=not a.allow_ejection, release_ok=sorted(RELEASE_OK)), placement=a.placement)
+                       reject_ejection=a.reject_ejection, release_gate=False, success_rule="matt-2026-12-18"), placement=a.placement)
 if CMDS != ["place"]:   # older RUN.json files (place only) stay resume-compatible
     run.update(commands=CMDS, push_env=PUSH_ENV, push_tries=a.push_tries, view_tries=a.view_tries, grasp_tries=a.grasp_tries,
                energy_gate_blocks={c: ENERGY_BLOCKS[c] for c in CMDS})
@@ -164,7 +165,7 @@ def verify(npz: Path, vout: Path, blocks=None):
             return v, "verify_energy", f"{blk} excess {v[blk]['system_excess_uJ']:.3f} uJ"
     if v["replay_max_dev_mm"] > a.replay_eps or v["replay_frames_compared"] == 0:
         return v, "verify_replay", f"replay dev {v['replay_max_dev_mm']} mm over {v['replay_frames_compared']} frames"
-    if not a.allow_ejection and v["ejection_flag"]:
+    if a.reject_ejection and v["ejection_flag"]:
         return v, "verify_ejection", f"{v['max_speed_part']} {v['max_other_part_speed_m_s']:.3f} m/s"
     return v, None, None
 
@@ -193,8 +194,8 @@ def base_pose(r):
                 search=env.get("BASE_SEARCH"), source="recording")
 
 
-def _mode_check(cmd, r):
-    """Per-command success criterion (replaces placed/release for the single-command modes): (ok, failure, detail, outcome)."""
+def _mode_check_legacy(cmd, r):
+    """(superseded by _mode_check below; kept for reference) Per-command success criterion (replaces placed/release for the single-command modes): (ok, failure, detail, outcome)."""
     if cmd == "grasp":
         g = r.get("grasp_hold") or {}
         out = dict(picked=r.get("picked"), lift_mm=r.get("lift_mm"), grasp_pass=r.get("grasp_pass"), **g)
@@ -225,6 +226,40 @@ def _mode_check(cmd, r):
     if (r.get("up_face_change_deg") or 0) > 5:
         return False, "mode_fail_push_tilt", f"face change {r.get('up_face_change_deg')}", out
     return False, "mode_fail_push_grasp", "jaws not closed at end", out
+
+
+def _mode_check(cmd, r):
+    """Per-command success = command achieved (Matt, 2026-12-18): GRASP held off its support with no slip over the hold
+    (picked AND in-jaw drift <= 2 mm; clearance is a metric); VIEW centred (<= 0.15) and nothing touched; PUSH at the goal
+    (xy <= 8 mm) without grasping (jaws closed; up-face change is a metric). Neighbour disturbance, clearance and arm-caused
+    ejection are recorded, never gated. Returns (ok, failure, detail, outcome)."""
+    if cmd == "grasp":
+        g = r.get("grasp_hold") or {}
+        out = dict(picked=r.get("picked"), lift_mm=r.get("lift_mm"), grasp_pass=r.get("grasp_pass"), **g)
+        if not r.get("picked"):
+            return False, "mode_fail_grasp_not_lifted", f"lift {r.get('lift_mm')}", out
+        if g.get("drift_mm") is None or g["drift_mm"] > 2:
+            return False, "mode_fail_grasp_slip", f"in-jaw drift {g.get('drift_mm')} mm", out
+        return True, None, None, out
+    if cmd == "view":
+        v = r.get("view") or {}
+        out = dict(max_center_offset_frac=v.get("max_center_offset_frac"), hold_ticks=v.get("hold_ticks"),
+                   dist_mm_min_max=v.get("dist_mm_min_max"), arm_part_contact_ticks=r.get("arm_part_contact_ticks"))
+        if v.get("max_center_offset_frac") is None or v["max_center_offset_frac"] > 0.15:
+            return False, "mode_fail_view_out_of_frame", f"offset {v.get('max_center_offset_frac')}", out
+        if r.get("arm_part_contact_ticks"):
+            return False, "mode_fail_view_contact", f"{r.get('arm_part_contact_ticks')} contact ticks", out
+        return True, None, None, out
+    out = dict(final_xy_error_mm=r.get("final_xy_error_mm"), up_face_change_deg=r.get("up_face_change_deg"),
+               target_disp_mm=r.get("target_disp_mm"), push_len_mm=r.get("push_len_mm"), push_plan=r.get("push_plan"),
+               jaws_closed_end=r.get("jaws_closed_end"), neighbours_max_mm=(r.get("neighbours") or {}).get("final_disp_mm_max"))
+    xy = r.get("final_xy_error_mm")
+    if xy is None or xy > 8:
+        return False, "mode_fail_push_xy", f"xy {xy}", out
+    if "jaws_closed_end" in r:
+        return (True, None, None, out) if r["jaws_closed_end"] else (False, "mode_fail_push_grasp", "jaws open at end", out)
+    # harness without jaws_closed_end: its pass also requires up-face change <= 5 deg (stricter than the ruling)
+    return (True, None, None, out) if r.get("pass") else (False, "mode_fail_push_unconfirmed", "harness pass false; jaws state not recorded", out)
 
 
 def _bs_order(pile, env):
@@ -451,10 +486,9 @@ for pile in piles:
                  robot_sha256_recorded=r.get("robot_sha256"), sim_s=r.get("sim_s"))
         if r.get("legophys_config") != config:
             m.update(verified=False, failure="verify_config_mismatch", detail="recording CONFIG != RUN CONFIG"); trajs.append(m); continue
-        if not s.get("placed"):
+        if not s.get("placed"):   # PLACE = grasped, then resting at the goal on a stable face (harness "placed")
             m.update(verified=False, failure="not_placed"); trajs.append(m); continue
-        if s.get("release") not in RELEASE_OK:
-            m.update(verified=False, failure="release_not_clear", detail=s.get("release")); trajs.append(m); continue
+        m["release_check"] = s.get("release")   # metric only (Matt 2026-12-18: clearance/disturbance do not gate)
         tv = time.time()
         v, fail, detail = verify(npz, pd / f"verify_{k}_t{T}.json", ENERGY_BLOCKS["place"])
         m["energy_gate_blocks"] = ENERGY_BLOCKS["place"]
