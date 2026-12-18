@@ -26,6 +26,7 @@ export POST_ACCEPT_SECONDS=30 POST_ACCEPT_PATH_MM=0.5 POST_ACCEPT_ROT_RAD=0.05 P
   POST_ACCEPT_FLAG_MM=0.1 POST_ACCEPT_COLD=1 POST_ACCEPT_WORKERS=${POST_ACCEPT_WORKERS:-4}
 GATE_RULE="POST_ACCEPT_SECONDS=30 PATH_MM=0.5 ROT_RAD=0.05 REJECT_MM=1.0 FLAG_MM=0.1 COLD=1"
 START=${START:?set START}; BATCHES=${BATCHES:-1}; NSEEDS=${NSEEDS:-40}
+SEED_BUDGET_S=${SEED_BUDGET_S:-1200}   # generation wall-time cap per seed (coordinator: default 20 min); gate uncapped
 RUN=${RUN:?set RUN}
 ELIGIBLE=${ELIGIBLE:-/mnt/dockyard/lego-robot-data/outputs/rust-catalog-v2/pile-eligible-277/list-v26-studrole-r2.json}
 test -f "$ELIGIBLE" || { echo "ELIGIBLE list missing: $ELIGIBLE"; exit 1; }
@@ -39,19 +40,24 @@ for ((b=0; b<BATCHES; b++)); do
   mkdir -p $OUT
   GEN=$(git rev-parse --short HEAD)
   { echo "legophys $VER native $NATIVE"; echo "wheel $WHEEL"; echo "list $LIST sha256 $(sha256sum $ELIGIBLE | cut -c1-64)"
-    echo "generator $GEN"; echo "generation: $GEN_CFG"; echo "post_accept_gate: $GATE_CFG"; echo "post_accept_rule: $GATE_RULE"; } > $OUT/NATIVE.txt
+    echo "generator $GEN"; echo "generation: $GEN_CFG"; echo "post_accept_gate: $GATE_CFG"; echo "post_accept_rule: $GATE_RULE"; echo "seed_budget_s: $SEED_BUDGET_S (generation only; over budget = budget_exceeded, excluded from acceptance)"; } > $OUT/NATIVE.txt
   one() {
     s=$1; D=$OUT/$(printf 'seed_%05d' $s); mkdir -p $D
     t0=$(date +%s.%N)
-    LEGOPHYS_GEN_SETTLE_SWITCH=1 PILE_SNAPSHOT_TICKS=12000 PILE_SNAPSHOT_DIR=$D nice -n 10 $PY scripts/build_large_catalog_piles.py \
+    rc=0
+    PILE_BUDGET_SNAPSHOT=1 LEGOPHYS_GEN_SETTLE_SWITCH=1 PILE_SNAPSHOT_TICKS=12000 PILE_SNAPSHOT_DIR=$D timeout -s TERM -k 300 $SEED_BUDGET_S nice -n 10 $PY scripts/build_large_catalog_piles.py \
       --seed $s --output $D --piles 1 --max-attempts 1 --scene-rule v13-rim \
       --eligible $ELIGIBLE \
       --engine-override --settle-s 20 \
-      --status "PRODUCTION legophys $VER exact-release (native ${NATIVE:0:12}); $LIST; generator $GEN spawn rule v12b-defer; scene v13-rim; gen settle-switch" > $D.log 2>&1
-    rc=$?
-    echo "done $s rc=$rc wall_s=$(awk -v a=$t0 -v b=$(date +%s.%N) 'BEGIN{printf "%.1f", b-a}')"
+      --status "PRODUCTION legophys $VER exact-release (native ${NATIVE:0:12}); $LIST; generator $GEN spawn rule v12b-defer; scene v13-rim; gen settle-switch" > $D.log 2>&1 || rc=$?
+    w=$(awk -v a=$t0 -v b=$(date +%s.%N) 'BEGIN{printf "%.1f", b-a}')
+    if [ $rc = 124 ] || [ $rc = 137 ]; then   # wall-time cap hit: budget_exceeded (not a physics reject; state kept)
+      printf '{"seed": %d, "category": "budget_exceeded", "budget_s": %s, "wall_s": %s, "rc": %d, "state": [%s]}\n' $s $SEED_BUDGET_S $w $rc \
+        "$(ls $D/budget_tick*.snapshot 2>/dev/null | sed 's/.*/"&"/' | paste -sd,)" > $D/BUDGET_EXCEEDED.json
+    fi
+    echo "done $s rc=$rc wall_s=$w"
   }
-  export -f one; export PY OUT GEN VER NATIVE ELIGIBLE LIST
+  export -f one; export PY OUT GEN VER NATIVE ELIGIBLE LIST SEED_BUDGET_S
   seq $LO $HI | xargs -P ${WORKERS:-10} -I{} bash -c 'one {}' | tee $OUT/wall.txt
   $PY scripts/apply_hard_motion_gate.py $OUT
   $PY scripts/ejection_gate.py $OUT

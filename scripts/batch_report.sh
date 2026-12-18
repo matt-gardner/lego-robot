@@ -31,6 +31,10 @@ if pre.exists() and not acc.get("rejected_post_accept"):
     after = {x["pile"] if isinstance(x, dict) else x for x in acc["accepted"]}
     print("rejected_post_accept", sorted(p.split("/")[0] for p in before - after))
 rows = sorted((json.loads(l) for l in open(sys.argv[2])), key=lambda r: -r["solo_s"])
+be = sorted(b.glob("seed_*/BUDGET_EXCEEDED.json"))
+n_seeds = len(list(b.glob("seed_*/"))) or 1
+print(f"budget_exceeded {len(be)}/{n_seeds} ({100 * len(be) / n_seeds:.1f}%)",
+      [json.loads(f.read_text())["seed"] for f in be] if be else "")
 for r in rows[:3]:
     print("solo", r["pile"].split("/")[-2], r["solo_s"], "s", r["kind"], "bumps", r["bumps"], r["part"])
 EOF

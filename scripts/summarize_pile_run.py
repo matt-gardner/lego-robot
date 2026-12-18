@@ -61,8 +61,12 @@ for b in sorted(a.run.glob("batch_*"), key=lambda p: int(re.search(r"batch_(\d+)
     row = {"batch": b.name, "cold_pass": cold_on, "post_accept_split": split, "retro_cold_would_reject": retro, "gates": len(acc["gates"]), "seeds": sum(gen.values()), "generator_pass": gen["pass"],
            "generator_fail": gen["fail"], "generator_fail_checks": fails, **{k: v for k, v in rej.items()},
            "accepted": len(acc["accepted"]), "rim_contacts": rim, "spawn_heights": sh, "triage_labels": labels,
-           "engine_attributable_labelled": sorted(s for s, l in labels.items() if l in ENGINE_LABELS)}
+           "engine_attributable_labelled": sorted(s for s, l in labels.items() if l in ENGINE_LABELS),
+           # compute budget (exact launchers): seeds stopped at the generation wall-time cap; neither physics rejects nor
+           # part of the acceptance denominator ("seeds" counts only seeds that produced a pile.json)
+           "budget_exceeded": sorted(f.parent.name for f in b.glob("seed_*/BUDGET_EXCEEDED.json"))}
     batches.append(row)
+    tot["budget_exceeded"] += len(row["budget_exceeded"])
     for k in ("seeds", "generator_fail", "accepted"): tot[k] += row[k]
     for k in rej: tot[k] += len(rej[k])
     for k, v in split.items(): tot["post_accept_" + k] += len(v)
@@ -74,13 +78,14 @@ out = {"run": str(a.run), "totals": dict(tot), "batches": batches,
 OUT.mkdir(parents=True, exist_ok=True)
 (OUT / "SUMMARY.json").write_text(json.dumps(out, indent=1))
 md = [f"# {a.run.name}", "", f"Totals: {dict(tot)}", "",
-      "| batch | gates | cold | seeds | gen fail | hard_motion | ejection | post_accept (warm+cold / cold-only / warm-only) | retro cold | accepted | rim | engine (labelled) |",
-      "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+      "| batch | gates | cold | seeds | gen fail | hard_motion | ejection | post_accept (warm+cold / cold-only / warm-only) | retro cold | accepted | rim | engine (labelled) | budget_exceeded |",
+      "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
 for r in batches:
     s = r["post_accept_split"]
     md.append(f"| {r['batch']} | {r['gates']} | {'on' if r['cold_pass'] else 'off'} | {r['seeds']} | {r['generator_fail']} | "
               f"{len(r['rejected_hard_motion'])} | {len(r['rejected_ejection'])} | {len(r['rejected_post_accept'])} "
               f"({len(s['warm_and_cold'])}/{len(s['cold_only'])}/{len(s['warm_only'])}) | {len(r['retro_cold_would_reject'])} | "
-              f"{r['accepted']} | {len(r['rim_contacts'])} | {', '.join(r['engine_attributable_labelled']) or '-'} |")
+              f"{r['accepted']} | {len(r['rim_contacts'])} | {', '.join(r['engine_attributable_labelled']) or '-'} | "
+              f"{len(r['budget_exceeded'])}{' (' + ', '.join(r['budget_exceeded']) + ')' if r['budget_exceeded'] else ''} |")
 (OUT / "SUMMARY.md").write_text("\n".join(md) + "\n")
 print("\n".join(md))
