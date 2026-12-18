@@ -14,6 +14,11 @@ v = a - np.vstack(wp)[:,:2].mean(0)
 yaw = math.pi - math.atan2(v[1],v[0]) + math.radians(float(os.environ.get('SIDE_DEG',0)))
 yd = math.degrees(yaw); yaw = math.radians(yd)
 r = float(os.environ.get('R_TARGET', 0.20))
+# E: previous four upright attempts at 235 mm failed to hold their targets.
+# Freeze a 215 mm base radius prospectively, matching eight historical diverse successful grips.
+from pathlib import Path
+if os.environ['CMD']=='grasp' and Path(sys.argv[1]).parent.parent.name=='E':
+    r=.215;os.environ['R_TARGET']=repr(r)
 c,s = math.cos(yaw),math.sin(yaw)
 o = np.array([r,0]) - np.array([[c,-s],[s,c]])@a
 env = dict(os.environ, PILE_YAW_DEG=repr(yd),OFFX=repr(float(o[0])),OFFY=repr(float(o[1])))

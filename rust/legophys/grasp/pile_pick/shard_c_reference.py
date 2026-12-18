@@ -6,10 +6,11 @@ from PIL import Image
 from shard_c_collect import save,sha,HERE
 from pile_pick import TABLE_Z
 row=Path(sys.argv[1]);m=json.loads((row/'manifest.json').read_text());W,H=400,300
+frozen=row/'frozen_command_source.json';camarg=json.loads(frozen.read_text()).get('source_camera_parameters','0.245,0,0.015,0.49,240,-53') if frozen.exists() else '0.245,0,0.015,0.49,240,-53'
 if not (row/'episode.applied.npz').exists():subprocess.run([sys.executable,str(HERE/'shard_c_applied.py'),str(row)],check=True)
 with tempfile.TemporaryDirectory() as td:
  p=Path(td);env=dict(os.environ,FRAMES='0:1',WRIST='0',NO_BOX='1',FOLLOW='0',PUBLIC_CAMERA_JSON=str(p/'cam.json'),TARGET_MASK_RAW=str(p/'mask'),LP_NUM_THREADS='1');env.pop('TINT',None)
- env.update(SHARD_C_RENDER=str(HERE/'pp_render.py'),VISIBLE_TABLE_BITS=str(p/'table.bits'));subprocess.run([sys.executable,str(HERE.parents[3]/'overnight/D/table_render.py'),str(row/'episode.npz'),str(p),'--size',f'{W}x{H}','--cam','0.245,0,0.015,0.49,240,-53'],env=env,check=True)
+ env.update(SHARD_C_RENDER=str(HERE/'pp_render.py'),VISIBLE_TABLE_BITS=str(p/'table.bits'));subprocess.run([sys.executable,str(HERE.parents[3]/'overnight/D/table_render.py'),str(row/'episode.npz'),str(p),'--size',f'{W}x{H}','--cam',camarg],env=env,check=True)
  rgb=Image.frombytes('RGB',(W,H),(p/'frames.rgb').read_bytes());rgb.save(row/'public_source.png');mask=np.unpackbits(np.fromfile(p/'mask',dtype=np.uint8)).reshape(H,W).astype(bool);y,x=np.nonzero(mask);uv=None
  if len(x):
   # Select a visible surface pixel deep inside the segmented region, even for disjoint masks.
@@ -33,5 +34,5 @@ with tempfile.TemporaryDirectory() as td:
     z=delta+rad*np.array([np.cos(ang),np.sin(ang),0]);pts.append([.5+foc*(z@right)/(W*(z@fw)),.5-foc*(z@up)/(H*(z@fw))])
    ents.append(dict(entity_id='declared-destination-region',role='destination',box_cxcywhr=rect(dest[0]/W,dest[1]/H,*np.ptp(pts,axis=0))))
   typed=dict(command_id=row.name,scene_id=row.name+'-initial',source_camera='fixed_external',source_timestamp=0.,phrase=m['command'],entities=ents);Base.from_dict(typed);save(row/'public_base_command.json',typed)
- save(row/'reference_receipt.json',dict(visible_target_pixels=len(x),destination_visible_table_center=qualified if m['command'] in ('push','place') else None,typed_command_checked=bool(uv and qualified),source_time_s=0,source_camera_parameters='0.245,0,0.015,0.49,240,-53',source_rgb_sha256=sha(row/'public_source.png'),renderer_sha256=sha(HERE/'pp_render.py'),trainer_load_tested=False))
+ save(row/'reference_receipt.json',dict(visible_target_pixels=len(x),destination_visible_table_center=qualified if m['command'] in ('push','place') else None,typed_command_checked=bool(uv and qualified),source_time_s=0,source_camera_parameters=camarg,source_rgb_sha256=sha(row/'public_source.png'),renderer_sha256=sha(HERE/'pp_render.py'),trainer_load_tested=False))
  save(row/'public_command.json',dict(schema='frozen-public-pixel-command-v1',command=m['command'],target_description=m['target_part'],source_camera='fixed_external',source_time_s=0,source_tick=0,source_rgb='public_source.png',source_rgb_sha256=sha(row/'public_source.png'),dimensions_wh=[W,H],pixel_convention='top-left origin; integer xy denotes pixel index',target_click_xy=uv,destination_click_xy=dest,goal_reference_type='table point projected to source camera' if m['command'] in ('push','place') else None,public_reference_available=bool(uv and qualified)))

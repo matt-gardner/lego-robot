@@ -58,6 +58,7 @@ print("dense_run: PILE_YAW_DEG", os.environ["PILE_YAW_DEG"], "OFFX", os.environ[
 # Shard C freezes the caller's task before the first controlled physics tick.
 if Path(sys.argv[1]).parent.parent.name == 'E' and Path(sys.argv[1]).parent.parent.parent.name == 'overnight-20261218':
     frozen = dict(command=os.environ.get('CMD'),target_index=T,target_part=pj['plan'][T]['part_id'],goal_xy=os.environ['GOAL'],rigid_transform={k:os.environ[k] for k in ('OFFX','OFFY','PILE_YAW_DEG')},source_tick=0)
+    frozen['source_camera_parameters']='.205,0,.01,.40,145,-72'; frozen['radial_base_radius_m']=float(os.environ['R_TARGET']) if os.environ.get('R_TARGET') else None
     with (Path(sys.argv[1]).parent/'frozen_command_source.json').open('x') as out_frozen:
         json.dump(frozen,out_frozen,indent=2)
     if frozen['command']=='place':os.environ['FIXED_PLACE_GOAL']='1'
