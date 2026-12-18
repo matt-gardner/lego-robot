@@ -9,8 +9,15 @@ meta = json.load(open(os.path.join(src, "meta.json")))
 W, H, T, times, phases, res = meta["W"], meta["H"], meta["T"], meta["times_s"], meta["phases"], meta["result"]
 n = W * H * 3
 fh = open(os.path.join(src, "frames.rgb"), "rb")
-pick = f"picked (lift {res['lift_mm']:.0f} mm)" if res["picked"] else "pick FAILED"
-place = (f"placed: {res['final_xy_error_mm']:.1f} mm from goal, " + (f"on its up face (tilt {res['final_up_face_tilt_deg']:.2f} deg)" if res.get('reorient') else f"tilt {res['final_tilt_deg']:.2f} deg")) if res["placed"] else "place FAILED"
+if res.get("command") == "push":
+    ok = bool(res.get("pass"))
+    res.setdefault("picked", ok); res.setdefault("placed", ok)
+    pick = (f"PUSH (no grasp, jaws closed): moved {res.get('target_disp_mm', 0):.1f} mm, push length {res.get('push_len_mm', 0):.0f} mm, "
+            f"resting face change {res.get('up_face_change_deg', 0):.2f} deg")
+    place = f"final {res['final_xy_error_mm']:.1f} mm from destination (pass <= 8 mm): {'PASS' if ok else 'FAIL'}"
+else:
+    pick = f"picked (lift {res['lift_mm']:.0f} mm)" if res["picked"] else "pick FAILED"
+    place = (f"placed: {res['final_xy_error_mm']:.1f} mm from goal, " + (f"on its up face (tilt {res['final_up_face_tilt_deg']:.2f} deg)" if res.get('reorient') else f"tilt {res['final_tilt_deg']:.2f} deg")) if res["placed"] else "place FAILED"
 nb = res["neighbours"]
 frames = []
 for t in range(0, T, speed):
@@ -27,7 +34,7 @@ for t in range(0, T, speed):
     dr.text((6, 4), f"{meta['version']}  t = {times[t]:6.3f} s{sp}   phase: {phases[t]}", fill=(255, 255, 255))
     dr.text((6, 19), f"SO-101 {os.environ.get('PILE_KIND', 'dense')} pile {res['pile'].split('/')[-2]}   target {res['part']}   {os.environ.get('LABEL', '')}",
             fill=(220, 220, 220))
-    dr.text((6, 34), "red/magenta = target brick    green = goal", fill=(255, 120, 255))
+    dr.text((6, 34), "red/magenta = target brick    green = destination" if res.get("command") == "push" else "red/magenta = target brick    green = goal", fill=(255, 120, 255))
     dr.text((6, H_ - 46), pick, fill=(120, 255, 120) if res["picked"] else (255, 120, 120))
     dr.text((6, H_ - 31), place, fill=(120, 255, 120) if res["placed"] else (255, 120, 120))
     dr.text((6, H_ - 16), f"neighbours moved >1 mm at end: {nb['n_final_gt_1mm']} (max {nb['final_disp_mm_max']:.1f} mm)", fill=(220, 220, 120))
