@@ -77,23 +77,40 @@ def _try(rot, contact, e, u):
         return None, "ik_lift"
     tilt = dict(contact=contact.tolist(), n=e.tolist(), u=u.tolist(), rot=rot.tolist(), heading=0.0, lift_up=True,
                 plane_dev_deg=0.0, pad_depth_mm=INSET * 1e3, jaw_clear_mm=3.5, mode="edge_pinch")
+    if rank_edge:
+        qi=np.r_[at,op]; qa=np.r_[ab,op]; jaw_h=1.;hits=0
+        for qx in [*np.linspace(np.r_[q0[:5],op],qa,7),*np.linspace(qa,qi,8),*np.linspace(qi,np.r_[at,lim[0]],4)]:
+            links=w.arm_fk(qx.tolist());focus=np.asarray(links[4][:3]);neighbors=other_w[np.linalg.norm(other_w-focus,axis=1)<.14]
+            if len(neighbors):hits+=int(arm_vol.hits(links,neighbors)[0].sum())
+            for k,verts in zip((4,5),jaw_vertices):jaw_h=min(jaw_h,float((verts@quat_rot(np.asarray(links[k][3:])).T+links[k][:3])[:,2].min()))
+        tilt['sampled_approach_score']=[round(max(0.,-.003-jaw_h)*1000,3),hits];tilt['sampled_min_jaw_world_z_m']=jaw_h
     return tilt, "ok"
 
 
 wp0 = world_points(P0, [shape_points(t) for t in texts])
 p = wp0[T][:, :2].mean(0)
-why = {}
+why = {};rank_edge=Path(sys.argv[1]).parent.name.startswith('C-edge-');best=None;feasible=0
+if rank_edge:
+    import jaw_geom,pile_pick
+    doc=json.loads(pile_pick.ROBOT.read_text());arm_vol=pick_plan.ArmVolumes(doc);jaw_vertices=[jaw_geom._verts(doc,k) for k in (4,5)];lim=w.arm_limits()[5];op=float(lim[0]+float(os.environ.get('OPEN_FRAC','.3'))*(lim[1]-lim[0]));other=np.vstack([pts for i,pts in enumerate(wp0) if i!=T]);
 for k, (yd, r) in enumerate(itertools.product(range(0, 360, 15), tuple(np.round(np.arange(0.30, 0.47, 0.02), 2)))):
     yaw = math.radians(yd); c, s_ = math.cos(yaw), math.sin(yaw)
     off = np.array([r, 0.0]) - np.array([c * p[0] - s_ * p[1], s_ * p[0] + c * p[1]])
     P = dense_tilt._place_P(P0, yaw, off)
+    if rank_edge:
+        other_w=other@np.array([[c,-s_,0],[s_,c,0],[0,0,1.]]).T+np.r_[off,0.]
     tilt, st = plan(P)
     why[st] = why.get(st, 0) + 1
     if tilt:
         rec = dict(status="ok", target=T, part=pj["plan"][T]["part_id"], stage="edge_pinch", tried=k + 1,
                    PILE_YAW_DEG=repr(math.degrees(yaw)), OFFX=repr(float(off[0])), OFFY=repr(float(off[1])), TILT_JSON=json.dumps(tilt))
-        break
+        if not rank_edge:break
+        feasible+=1; score=tuple(tilt['sampled_approach_score'])
+        if best is None or score<best[0]:best=(score,rec)
+        if score==(0.,0) or feasible>=5:break
 else:
     rec = dict(status="no_feasible_pose", target=T, why_counts=why)
+if best is not None:
+    score,rec=best;rec['feasible_scored']=feasible;rec['sampled_score']=list(score)
 open(sys.argv[1], "w").write(json.dumps(rec) + "\n")
 print(json.dumps(dict(rec, TILT_JSON="...") if "TILT_JSON" in rec else rec))
