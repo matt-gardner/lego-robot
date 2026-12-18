@@ -20,6 +20,10 @@ Under `s1723t59/`, `tan` is an invalid miss: the initial rigid placement caused 
 
 Original settled-pile force probe `s1730/loads.json`: tile 12 supplies 0.103685 N upward to 1×8 brick 23; slope 6 supplies 0.466147 N upward to tile 12. Side-pinch GRASP failed: the approach moved the tile 12.47 mm and its load 10.83 mm before descent. The lift ended with the tile 2.57 mm lower in Z, not in the jaws; tile and load ultimately moved 20.61 and 15.50 mm from their settled positions. Neighbor maximum translation during approach 65.80 mm. `s1730/tile12_grasp.mp4`, original NPZ, phase strip and outcome retained. No place attempted from this missed grasp.
 
+## Seed 1726: load-bearing 1×6 brick 3067ap08 (body 54)
+
+Triage `s1726/loads.json` measured upward support from 54 onto 61/1 (0.01300 N), 86/3010py8 (0.01362 N) and 62/3068bps0 (0.00091 N). In `s1726/brick54_grasp.mp4` the approach left 54 and its loads still; on descent the blue part moved into the grip. At the end of close only link 4 contacted 54. At lift end 54 had risen just 0.456 mm (no hold) while 61 had risen 28.71 mm. During retract 61 moved with the arm and ended 215.42 mm from its start; other loads 62/86 finished displaced 4.55/2.92 mm. Wrong-object pickup, not an empty-jaw success or a placement. Kept the probe, original trajectory, render and phase strip; no place commanded.
+
 ## Other examined cases
 
 Handle plate 2540, seed 1728 body 55: empty lift, −0.353 mm. Hollow panel 2362b, seed 1727 body 104: empty lift, +0.0004 mm. Slope 3037p10, seed 1725 body 77: lifted 43.9 mm but did not reach destination (110.4 mm miss). Plans and original recordings and phase measurements for these attempts are in the identically named case directories under the artifact root. Seed 1723 bracket 30250p01, body 98, directly supported 117/912; default local-section planner returned no feasible pose after 105 placements (not a proof of physical impossibility).
