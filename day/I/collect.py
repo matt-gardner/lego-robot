@@ -24,8 +24,14 @@ def run():
   a=piles/f'batch_{start}-{start+39}'/'accepted.json';acc=json.loads(a.read_text());assert len(acc['gates'])==4 and 'post_accept' in acc['gates'][3]
   for rec in acc['accepted']:
    seed=int(Path(rec['pile']).parent.name.split('_')[1]);assert start<=seed<start+40;rows[seed]=a,rec
- first=len(done); n=0
- for i,seed in enumerate(sorted(rows)):
+ # Keep ascending accepted seeds inside each 40-seed window, but service the
+ # least-covered window first. Thus a slow dense batch can't monopolize the range.
+ order={s:i for i,s in enumerate(sorted(rows))};batches=[[s for s in sorted(rows) if lo<=s<lo+40 and s not in done] for lo in (1830,1870,1910)];seen=[sum(lo<=s<lo+40 for s in done) for lo in (1830,1870,1910)];queue=[]
+ while any(batches):
+  g=min((g for g in range(3) if batches[g]),key=lambda g:(seen[g],g));queue.append(batches[g].pop(0));seen[g]+=1
+ n=0
+ for seed in queue:
+  i=order[seed]
   if seed in done:continue
   if time.time()>=cut or n>=12:return
   if shutil.disk_usage(root).free<40e9:raise RuntimeError('disk guard')
