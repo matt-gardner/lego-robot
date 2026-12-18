@@ -5,10 +5,10 @@ from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation
 import pile_pick as pp,jaw_geom
 
-def run(D,w,robot,servo,state,rep,opened,q0,sec,low,up):
+def run(D,w,robot,servo,state,rep,opened,q0,sec,low,up,target=51,tag='mast51_slide'):
  orig=servo.on_tick;log=[];stage=['opened_before_withdraw'];doc=json.loads(pp.ROBOT.read_text());verts={k:jaw_geom._verts(doc,k) for k in (4,5)}
  def sample():
-  orig(); c={int(a) for a,b,*_ in w.current_arm_contacts() if int(b)==52}; log.append([float(w.time),stage[0],4 in c,5 in c,list(w.poses()[51][:3])])
+  orig(); c={int(a) for a,b,*_ in w.current_arm_contacts() if int(b)==target+1}; log.append([float(w.time),stage[0],4 in c,5 in c,list(w.poses()[target][:3])])
  servo.on_tick=sample; sample();qstart=np.asarray(w.joints());cmd0=servo.cmd.copy();lim=np.asarray(w.arm_limits());s=np.asarray(robot.site_pose(w,'grasp',qstart.tolist()));R=pp.quat_rot(s[3:]);e=R[:,2].copy();e[2]=0.;e/=np.linalg.norm(e[:2]);
  def hullz(q):
   links=w.arm_fk(q.tolist());return min(float((verts[k]@pp.quat_rot(links[k][3:]).T+links[k][:3])[:,2].min()) for k in verts)
@@ -25,4 +25,4 @@ def run(D,w,robot,servo,state,rep,opened,q0,sec,low,up):
  rec={}
  for st in dict.fromkeys(a[1] for a in log):
   rows=[a for a in log if a[1]==st];rec[st]=dict(ticks=len(rows),start_s=rows[0][0],end_s=rows[-1][0],fixed_contact_ticks=sum(a[2] for a in rows),moving_contact_ticks=sum(a[3] for a in rows),last_fixed_contact_s=max([a[0] for a in rows if a[2]],default=None),start_xyz_m=rows[0][4],end_xyz_m=rows[-1][4]);
- rep['withdraw_contacts']=rec;(D/'mast51_slide.withdraw.json').write_text(json.dumps(rec,indent=2)+'\n')
+ rep['withdraw_contacts']=rec;(D/(tag+'.withdraw.json')).write_text(json.dumps(rec,indent=2)+'\n')
