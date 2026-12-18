@@ -74,6 +74,10 @@ def progress():
    for name in ('images','behavior','check'):
     p=d/(name+'.json')
     if p.exists():e.update(json.loads(p.read_text()))
+   if (d/'pre_action_joints.npz').exists() and not (d/'proprio_layout.json').exists():
+    with np.load(d/'pre_action_joints.npz') as z:
+     n=len(z['q_rad']);last=int(z['obs_completed_ticks'][-1]);terminal=(d/'terminal_measured_state.npz').exists()
+     save(d/'proprio_layout.json',dict(pre_action_state_count=n,pre_action_tick_range_inclusive=[0,n-1],last_camera_completed_tick=last,terminal_post_state_measured=terminal,last_observation_qdot_available=(last<n or terminal),missing_policy='No padding or estimated velocities. Exclude history requiring missing qdot; a terminal post-state, if saved, has no next action.',nominal='episode.npz:cmd',applied_after_ff='pre_action_joints.npz:servo_setpoint_after_ff_rad'))
    if m['status']=='recorded' and m['command']=='place':
     fp=d/'frozen_goal_check.json'
     if not fp.exists():

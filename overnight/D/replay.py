@@ -13,7 +13,7 @@ original=p.control;q=[];dq=[];actual=[]
 def tap(w,c):
  q.append(w.joints());dq.append(w.joint_velocities());target=p.ff(w,c);actual.append(target);w.control(target)
 p.control=tap
-runpy.run_path(str(tools/'s1750_verify.py'),run_name='__main__');p.control=original
+verified=runpy.run_path(str(tools/'s1750_verify.py'),run_name='__main__');p.control=original
 j=json.loads(src.with_suffix('.verify.json').read_text());q=np.asarray(q);dq=np.asarray(dq);ticks=np.rint(t/r['dt']).astype(int);assert q.shape==dq.shape==cmd.shape and np.isfinite(dq).all()
 if j['bit_exact_all']:
- assert np.array_equal(q[ticks[:-1]],q_obs[:-1]);np.savez_compressed(src.parent/'pre_action_joints.npz',q_rad=q,qdot_rad_s=dq,servo_setpoint_after_ff_rad=np.array(actual),pre_time_s=np.arange(len(q))*r['dt'],obs_completed_ticks=ticks)
+ final_world=verified['w'];final_q=np.asarray(final_world.joints());final_dq=np.asarray(final_world.joint_velocities());observed=ticks<len(q);assert np.array_equal(q[ticks[observed]],q_obs[observed]);assert ticks[-1]!=len(q) or np.array_equal(final_q,q_obs[-1]);np.savez_compressed(src.parent/'terminal_measured_state.npz',q_rad=final_q,qdot_rad_s=final_dq,completed_tick=len(cmd),time_s=len(cmd)*r['dt']);np.savez_compressed(src.parent/'pre_action_joints.npz',q_rad=q,qdot_rad_s=dq,servo_setpoint_after_ff_rad=np.array(actual),pre_time_s=np.arange(len(q))*r['dt'],obs_completed_ticks=ticks)
