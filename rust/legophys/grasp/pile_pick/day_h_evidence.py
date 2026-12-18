@@ -93,8 +93,9 @@ if __name__=='__main__':
  limit=int(sys.argv[1]);done=0
  while time.time()<c.cutoff and done<limit:
   index();todo=[]
+  ledger=c.OUT/'validation_forward_ledger.json';prospective={x['id'] for x in read(ledger)['packets']} if ledger.is_file() else set()
   for f in c.OUT.glob('H-*/manifest.json'):
    m=read(f);d=f.parent
-   if m.get('recording') and not (d/'evidence.done.json').exists():todo.append((not m['original_behavior_pass'],m['started_utc'],d,m))
+   if m.get('recording') and not (d/'evidence.done.json').exists():todo.append((d.name not in prospective,not m['original_behavior_pass'],m['started_utc'],d,m))
   if not todo:time.sleep(10);continue
-  _,_,d,m=min(todo);print(d.name,flush=True);process(d,m);done+=1
+  _,_,_,d,m=min(todo);print(d.name,flush=True);process(d,m);done+=1
