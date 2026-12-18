@@ -80,11 +80,16 @@ def main(out):
     if CMD == "view":
         best = None
         base_dir = ctr[:2] / max(np.linalg.norm(ctr[:2]), 1e-9)
-        for dz in np.arange(0.09, 0.20, 0.01):
+        allpts = np.vstack([wp[j] for j in range(n) if j != TARGET])
+        for dz in np.arange(0.04, 0.105, 0.005):
             for back in np.arange(-0.06, 0.081, 0.02):
                 for side in (-0.03, 0.0, 0.03):
                     site = np.r_[ctr[:2] - base_dir * back + np.array([-base_dir[1], base_dir[0]]) * side, ctr[2] + dz]
-                    for hd in np.linspace(-math.pi, math.pi, 12, endpoint=False):
+                    nb = allpts[np.linalg.norm(allpts[:, :2] - site[:2], axis=1) < 0.035]
+                    under = float(max(nb[:, 2].max() if len(nb) else TABLE_Z, me[:, 2].max()))
+                    if site[2] < under + 0.025:
+                        continue
+                    for hd in (0.0,):
                         q, _ = ik(site, hd, q0)
                         if q is None:
                             continue
@@ -95,7 +100,7 @@ def main(out):
                             continue
                         dist = float(np.linalg.norm(np.asarray(cp[:3]) - ctr))
                         # lowest arm point must clear the pile: grasp site (jaw tips ~10 mm below) above pile top + 25 mm
-                        if site[2] < local_top + 0.035 or not (0.105 <= dist <= 0.145):
+                        if not (0.100 <= dist <= 0.150):
                             continue
                         err = max(abs(u - 0.5), abs(v - 0.5))
                         key = (err, abs(dist - 0.125))

@@ -9,8 +9,25 @@ meta = json.load(open(os.path.join(src, "meta.json")))
 W, H, T, times, phases, res = meta["W"], meta["H"], meta["T"], meta["times_s"], meta["phases"], meta["result"]
 n = W * H * 3
 fh = open(os.path.join(src, "frames.rgb"), "rb")
-pick = f"picked (lift {res['lift_mm']:.0f} mm)" if res["picked"] else "pick FAILED"
-place = (f"placed: {res['final_xy_error_mm']:.1f} mm from goal, " + (f"on its up face (tilt {res['final_up_face_tilt_deg']:.2f} deg)" if res.get('reorient') else f"tilt {res['final_tilt_deg']:.2f} deg")) if res["placed"] else "place FAILED"
+_cmd = res.get("command") or ("grasp" if res.get("grasp_hold") else "place")
+if _cmd == "grasp":
+    g = res["grasp_hold"]
+    pick = f"picked (lift {res['lift_mm']:.0f} mm)" if res["picked"] else "pick FAILED"
+    place = (f"held 1 s: in-jaw drift {g['drift_mm']:.3f} mm, {g['clear_above_pile_mm']:.1f} mm clear of the pile below - "
+             + ("GRASP PASS" if res.get("grasp_pass") else "GRASP FAIL"))
+    res["placed"] = bool(res.get("grasp_pass"))
+elif _cmd == "view":
+    v = res.get("view", {})
+    pick = f"wrist camera {v.get('dist_mm_min_max', [0])[0]:.0f} mm from target, arm-part contact ticks {res['arm_part_contact_ticks']}"
+    place = f"target centre offset {100 * v.get('max_center_offset_frac', 1):.1f}% of image (limit 15%) - " + ("VIEW PASS" if res["pass"] else "VIEW FAIL")
+    res["picked"] = res["arm_part_contact_ticks"] == 0; res["placed"] = bool(res["pass"])
+elif _cmd == "push":
+    pick = f"pushed (jaws closed), target moved {res.get('target_disp_mm', 0):.1f} mm, up-face change {res.get('up_face_change_deg', 0):.2f} deg"
+    place = f"{res.get('final_xy_error_mm', 99):.1f} mm from destination (limit 8) - " + ("PUSH PASS" if res["pass"] else "PUSH FAIL")
+    res["picked"] = True; res["placed"] = bool(res["pass"])
+else:
+    pick = f"picked (lift {res['lift_mm']:.0f} mm)" if res["picked"] else "pick FAILED"
+    place = (f"placed: {res['final_xy_error_mm']:.1f} mm from goal, " + (f"on its up face (tilt {res['final_up_face_tilt_deg']:.2f} deg)" if res.get('reorient') else f"tilt {res['final_tilt_deg']:.2f} deg")) if res["placed"] else "place FAILED"
 nb = res["neighbours"]
 frames = []
 for t in range(0, T, speed):
