@@ -91,6 +91,12 @@ def main(npz, raw, size, cam_cfg):
     frames = range(len(d["t"]))
     if os.environ.get("FRAMES"):
         a_, b_ = map(int, os.environ["FRAMES"].split(":")); frames = range(a_, b_)
+    # Optional visibility diagnostic on the actual, updated wrist camera (render-only).
+    region_file = os.environ.get('WRIST_REGION_JSON')
+    if region_file:
+        assert os.environ.get('WRIST') == '1' and os.environ.get('NO_BOX')
+        target_geoms = np.flatnonzero(m.geom_bodyid == m.body(f'brick{T}').id)
+        regions = []
     follow = os.environ.get("FOLLOW") == "1"; look = None
     for f in frames:
         if follow:   # camera tracks the target part (EMA) so the part in the jaws stays in view
@@ -120,6 +126,13 @@ def main(npz, raw, size, cam_cfg):
                                      np.array([rr_ * math.cos(a1), rr_ * math.sin(a1), 0.0005]))
                 rnd.scene.ngeom += 1
         fh.write(rnd.render().tobytes())
+        if region_file:
+            rnd.enable_segmentation_rendering()
+            seg = rnd.render(); rnd.disable_segmentation_rendering()
+            yy, xx = np.where((seg[...,1] == int(mujoco.mjtObj.mjOBJ_GEOM)) & np.isin(seg[...,0], target_geoms))
+            regions.append(dict(t=float(d['t'][f]), pixels=int(xx.size), bbox_xyxy=([int(xx.min()),int(yy.min()),int(xx.max()),int(yy.max())] if xx.size else None)))
+    if region_file:
+        with open(region_file, 'w') as fout: json.dump(regions, fout)
     fh.close()
     res = json.loads(str(d["result"]))
     json.dump(dict(W=W, H=H, T=len(d["t"]), times_s=d["t"].tolist(), phases=[str(x) for x in d["phase"]], version=str(d["version"]),

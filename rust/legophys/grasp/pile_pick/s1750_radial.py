@@ -22,6 +22,7 @@ if env['CMD']=='push':
     th = math.radians(float(env['DIR_DEG']))
     xy = (g.max(0)+g.min(0))/2 + float(env['DIST_MM'])*.001*np.array([math.cos(th),math.sin(th)])
     env['GOAL'] = ','.join(map(lambda x:repr(float(x)), xy))
-else:
+elif env['CMD']=='view':
     env['GOAL'] = '0,0'
+# For a grasp or place dense_run declares a clear reachable goal before executing.
 os.execve(sys.executable, [sys.executable,'-u',str(p.HERE/'dense_run.py'),sys.argv[1]],env)

@@ -161,10 +161,8 @@ def main(out):
         offc = max(max(abs(a - .5), abs(b - .5)) for a, b, _ in us) if len(us) == len(tr) else 1.0
         rep["view"] = dict(hold_ticks=len(tr), max_center_offset_frac=offc, dist_mm_min_max=[min(x[2] for x in tr) * 1e3, max(x[2] for x in tr) * 1e3],
                            uv_end=[tr[-1][0], tr[-1][1]])
-        state["phase"] = "retract"
-        if qu is not None:
-            servo.move(np.r_[qu, CLOSE], sec(1.2))
-        servo.move(np.r_[q0[:5], CLOSE], sec(2.0))
+        # VIEW's endpoint is the held camera pose, not a return-to-home demonstration.
+        # Do not generate any more servo commands or samples after the view hold.
     elif CMD == "push":
         goal = np.asarray(R.GOAL_XY, float)
         tip_below = float(os.environ.get("TIP_BELOW_MM", "10")) * 1e-3
@@ -245,8 +243,15 @@ def main(out):
         state["phase"] = "retract"
         servo.move(np.r_[qe, CLOSE], sec(1.2))
         servo.move(np.r_[q0[:5], CLOSE], sec(2.0))
-    state["phase"] = "rest"
-    servo.hold(sec(1.0))
+    if CMD != "view":
+        state["phase"] = "rest"
+        servo.hold(sec(1.0))
+    else:
+        nh = rep['view']['hold_ticks']
+        assert len(servo.cmd_log) and rec['tick_phase'][-nh:] == ['view'] * nh
+        assert np.all(np.asarray(servo.cmd_log[-nh:]) == servo.cmd_log[-1])
+        assert 'retract' not in rec['phase'] and rec['phase'][-1] == 'view'
+        assert abs(rec['t'][-1] - w.time) < 1e-8
     Pf = np.asarray(w.poses()); fp = Pf[TARGET]
     _R0 = quat_rot(P_set[TARGET][3:]); _k = int(np.argmax(np.abs(_R0[2, :]))); _s = float(np.sign(_R0[2, _k]))
     rep["final_up_face_tilt_deg"] = math.degrees(math.acos(float(np.clip(_s * quat_rot(fp[3:])[2, _k], -1., 1.))))
