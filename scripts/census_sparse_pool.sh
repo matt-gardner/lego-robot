@@ -22,6 +22,8 @@ python3 - "$RUN" "$OUT/all.txt" <<'EOF'
 import json, sys, pathlib
 run = pathlib.Path(sys.argv[1]); rows = []
 for b in sorted(run.glob("batch_*"), key=lambda p: int(p.name.split("_")[1].split("-")[0])):
+    if not (b / "spawn-heights.json").exists():   # batch still running or not fully gated: skip
+        print("skip incomplete", b.name); continue
     for p in json.loads((b / "accepted.json").read_text())["accepted"]:
         rows.append(f"{b.name}/{p['pile'] if isinstance(p, dict) else p}")
 pathlib.Path(sys.argv[2]).write_text("\n".join(rows) + "\n")
