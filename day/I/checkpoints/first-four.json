@@ -1,0 +1,359 @@
+{
+  "created": "2026-12-18T19:05:10.211159+00:00",
+  "progress_time": "2026-12-18T19:05:08.423025+00:00",
+  "base": "/mnt/dockyard/lego-robot-data/outputs/day-20261218/I",
+  "cutoff": "2026-12-19T00:00:00Z",
+  "counts": {
+    "view": {
+      "attempts": 2,
+      "recordings": 1,
+      "original_behavior_success": 1,
+      "behavior_success": 0,
+      "replay_energy_checked": 0,
+      "bit_exact": 0,
+      "original_physics_clear": 0,
+      "review_only": 1,
+      "input_exported": 0,
+      "grounded": 0,
+      "grounded_behavior_success": 0,
+      "input_ready": 0,
+      "distinct_seeds": [
+        1831,
+        1835
+      ],
+      "behavior_success_seeds": []
+    },
+    "grasp": {
+      "attempts": 3,
+      "recordings": 2,
+      "original_behavior_success": 0,
+      "behavior_success": 0,
+      "replay_energy_checked": 1,
+      "bit_exact": 1,
+      "original_physics_clear": 0,
+      "review_only": 1,
+      "input_exported": 1,
+      "grounded": 1,
+      "grounded_behavior_success": 0,
+      "input_ready": 0,
+      "distinct_seeds": [
+        1830,
+        1833,
+        1837
+      ],
+      "behavior_success_seeds": []
+    },
+    "place": {
+      "attempts": 0,
+      "recordings": 0,
+      "original_behavior_success": 0,
+      "behavior_success": 0,
+      "replay_energy_checked": 0,
+      "bit_exact": 0,
+      "original_physics_clear": 0,
+      "review_only": 0,
+      "input_exported": 0,
+      "grounded": 0,
+      "grounded_behavior_success": 0,
+      "input_ready": 0,
+      "distinct_seeds": [],
+      "behavior_success_seeds": []
+    },
+    "push": {
+      "attempts": 2,
+      "recordings": 1,
+      "original_behavior_success": 1,
+      "behavior_success": 0,
+      "replay_energy_checked": 0,
+      "bit_exact": 0,
+      "original_physics_clear": 0,
+      "review_only": 1,
+      "input_exported": 0,
+      "grounded": 0,
+      "grounded_behavior_success": 0,
+      "input_ready": 0,
+      "distinct_seeds": [
+        1832,
+        1836
+      ],
+      "behavior_success_seeds": []
+    }
+  },
+  "attempt_manifests": [
+    {
+      "id": "I00000-s1830-b26-grasp",
+      "manifest": "I00000-s1830-b26-grasp/manifest.json",
+      "seed": 1830,
+      "command": "grasp",
+      "target": 26,
+      "part": "3069bpsb",
+      "split": null,
+      "split_group": "list26:seed_1830",
+      "canonical_pile_group": "list26:seed_01830",
+      "status": "recorded",
+      "original_behavior_success": false,
+      "behavior_success": false,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "original_physics_clear": false,
+      "review_only": true,
+      "reasons": [
+        "static_ok=false",
+        "100ms excess >1uJ",
+        "command_not_confirmed"
+      ],
+      "energy_category": "original_flags_present",
+      "grounded": true,
+      "input_exported": true,
+      "grounded_behavior_success": false,
+      "causal_history": true,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": "f21e1ca0f51c8de9f3f73a795f5275c6115372af65704e39b66f65424804b026",
+      "accepted_sha256": "ffda252f2f966cbc76dd45d032d36ecc1a029082713c275a5c64c21767ae4cd6",
+      "assets": {
+        "episode.npz": {
+          "bytes": 3551860,
+          "sha256": "f21e1ca0f51c8de9f3f73a795f5275c6115372af65704e39b66f65424804b026"
+        },
+        "check.json": {
+          "bytes": 361,
+          "sha256": "e5a363844bdfe370e51ae61394a083900bfbd880f0771328fc593295232fee57"
+        },
+        "episode.verify.json": {
+          "bytes": 8025,
+          "sha256": "ebc479798e82ead02d082a76786559070285edc21b9f59c4b38644699a0a4cc6"
+        },
+        "native_endpoint.json": {
+          "bytes": 101,
+          "sha256": "a982f507f2c7ba6df93dd159a3ccc9e82309225ef92962a4e7f620fb48a57630"
+        },
+        "public_command.json": {
+          "bytes": 409,
+          "sha256": "d3c471784a64b2f6249977fa40a79da24ce427a55c7208dcfd7f17e1d94243e5"
+        },
+        "aligned_controls.npz": {
+          "bytes": 191626,
+          "sha256": "b6767b6755f878bac86e4454e0821e30228060ba9dc3249690ca808ce8f63c6b"
+        },
+        "causal_history.npz": {
+          "bytes": 39210,
+          "sha256": "7fc4176ac3a5fb7c76e212cd0f228eea013354e21974930015668fe58304e31b"
+        },
+        "external.png.zip": {
+          "bytes": 10270368,
+          "sha256": "f9418fd7f1948da6a4677333e7cced84068ba814f41820e214957afc9a27cf8a"
+        },
+        "wrist.png.zip": {
+          "bytes": 9151094,
+          "sha256": "f6bf979eb966efad69481c587f0f2d17985be2fe9a5dc0566997036022d6e400"
+        },
+        "episode.mp4": {
+          "bytes": 296893,
+          "sha256": "5fb222372a411d6e2ba9530f58721f145773cb9067541beb74e7fa434c1ab747"
+        }
+      }
+    },
+    {
+      "id": "I00001-s1831-b103-view",
+      "manifest": "I00001-s1831-b103-view/manifest.json",
+      "seed": 1831,
+      "command": "view",
+      "target": 103,
+      "part": "10202p05",
+      "split": null,
+      "split_group": "list26:seed_1831",
+      "canonical_pile_group": "list26:seed_01831",
+      "status": "no_recording",
+      "original_behavior_success": false,
+      "behavior_success": false,
+      "replay_energy_checked": false,
+      "bit_exact": false,
+      "original_physics_clear": false,
+      "review_only": true,
+      "reasons": [
+        "no_recording"
+      ],
+      "energy_category": null,
+      "grounded": false,
+      "input_exported": false,
+      "grounded_behavior_success": false,
+      "causal_history": false,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": null,
+      "accepted_sha256": "ffda252f2f966cbc76dd45d032d36ecc1a029082713c275a5c64c21767ae4cd6",
+      "assets": {}
+    },
+    {
+      "id": "I00002-s1832-b133-push",
+      "manifest": "I00002-s1832-b133-push/manifest.json",
+      "seed": 1832,
+      "command": "push",
+      "target": 133,
+      "part": "4345ap03",
+      "split": null,
+      "split_group": "list26:seed_1832",
+      "canonical_pile_group": "list26:seed_01832",
+      "status": "probe_timeout",
+      "original_behavior_success": false,
+      "behavior_success": false,
+      "replay_energy_checked": false,
+      "bit_exact": false,
+      "original_physics_clear": false,
+      "review_only": true,
+      "reasons": [
+        "probe_timeout"
+      ],
+      "energy_category": null,
+      "grounded": false,
+      "input_exported": false,
+      "grounded_behavior_success": false,
+      "causal_history": false,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": null,
+      "accepted_sha256": "ffda252f2f966cbc76dd45d032d36ecc1a029082713c275a5c64c21767ae4cd6",
+      "assets": {}
+    },
+    {
+      "id": "I00003-s1833-b48-grasp",
+      "manifest": "I00003-s1833-b48-grasp/manifest.json",
+      "seed": 1833,
+      "command": "grasp",
+      "target": 48,
+      "part": "3005pvu",
+      "split": null,
+      "split_group": "list26:seed_1833",
+      "canonical_pile_group": "list26:seed_01833",
+      "status": "recorded",
+      "original_behavior_success": false,
+      "behavior_success": false,
+      "replay_energy_checked": false,
+      "bit_exact": false,
+      "original_physics_clear": false,
+      "review_only": false,
+      "reasons": [],
+      "energy_category": null,
+      "grounded": false,
+      "input_exported": false,
+      "grounded_behavior_success": false,
+      "causal_history": false,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": "34aaf9011fdb72a389e6a3161f1d39b3c3fe7ca9382f6751aaa7bbafd3c2894b",
+      "accepted_sha256": "ffda252f2f966cbc76dd45d032d36ecc1a029082713c275a5c64c21767ae4cd6",
+      "assets": {
+        "episode.npz": {
+          "bytes": 5662668,
+          "sha256": "34aaf9011fdb72a389e6a3161f1d39b3c3fe7ca9382f6751aaa7bbafd3c2894b"
+        },
+        "aligned_controls.npz": {
+          "bytes": 190120,
+          "sha256": "638db578482980e139f41256991a5737f6243a0c1165640f699eea9e159e2975"
+        },
+        "external.png.zip": {
+          "bytes": 11785472,
+          "sha256": "9003293aa92827f1f873fc079c71aed6786fbe059266cddb4dc2e1c03fcdeb88"
+        }
+      }
+    },
+    {
+      "id": "I00004-s1835-b75-view",
+      "manifest": "I00004-s1835-b75-view/manifest.json",
+      "seed": 1835,
+      "command": "view",
+      "target": 75,
+      "part": "u8024",
+      "split": null,
+      "split_group": "list26:seed_1835",
+      "canonical_pile_group": "list26:seed_01835",
+      "status": "recorded",
+      "original_behavior_success": true,
+      "behavior_success": false,
+      "replay_energy_checked": false,
+      "bit_exact": false,
+      "original_physics_clear": false,
+      "review_only": false,
+      "reasons": [],
+      "energy_category": null,
+      "grounded": false,
+      "input_exported": false,
+      "grounded_behavior_success": false,
+      "causal_history": false,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": "c3c132143411ef22fec415c5cf57f548e76c6017ab3dd849851dfcfbe405d53e",
+      "accepted_sha256": "ffda252f2f966cbc76dd45d032d36ecc1a029082713c275a5c64c21767ae4cd6",
+      "assets": {
+        "episode.npz": {
+          "bytes": 2736892,
+          "sha256": "c3c132143411ef22fec415c5cf57f548e76c6017ab3dd849851dfcfbe405d53e"
+        }
+      }
+    },
+    {
+      "id": "I00005-s1836-b102-push",
+      "manifest": "I00005-s1836-b102-push/manifest.json",
+      "seed": 1836,
+      "command": "push",
+      "target": 102,
+      "part": "6565",
+      "split": null,
+      "split_group": "list26:seed_1836",
+      "canonical_pile_group": "list26:seed_01836",
+      "status": "recorded",
+      "original_behavior_success": true,
+      "behavior_success": false,
+      "replay_energy_checked": false,
+      "bit_exact": false,
+      "original_physics_clear": false,
+      "review_only": false,
+      "reasons": [],
+      "energy_category": null,
+      "grounded": false,
+      "input_exported": false,
+      "grounded_behavior_success": false,
+      "causal_history": false,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": "5221945fb52d42ba9365cc9cd7f01af5396bfa6ab1699450ce529630ed1943fe",
+      "accepted_sha256": "ffda252f2f966cbc76dd45d032d36ecc1a029082713c275a5c64c21767ae4cd6",
+      "assets": {
+        "episode.npz": {
+          "bytes": 5533620,
+          "sha256": "5221945fb52d42ba9365cc9cd7f01af5396bfa6ab1699450ce529630ed1943fe"
+        }
+      }
+    },
+    {
+      "id": "I00006-s1837-b127-grasp",
+      "manifest": "I00006-s1837-b127-grasp/manifest.json",
+      "seed": 1837,
+      "command": "grasp",
+      "target": 127,
+      "part": "679",
+      "split": null,
+      "split_group": "list26:seed_1837",
+      "canonical_pile_group": "list26:seed_01837",
+      "status": "generating",
+      "original_behavior_success": false,
+      "behavior_success": false,
+      "replay_energy_checked": false,
+      "bit_exact": false,
+      "original_physics_clear": false,
+      "review_only": false,
+      "reasons": [],
+      "energy_category": null,
+      "grounded": false,
+      "input_exported": false,
+      "grounded_behavior_success": false,
+      "causal_history": false,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": null,
+      "accepted_sha256": "ffda252f2f966cbc76dd45d032d36ecc1a029082713c275a5c64c21767ae4cd6",
+      "assets": {}
+    }
+  ]
+}
