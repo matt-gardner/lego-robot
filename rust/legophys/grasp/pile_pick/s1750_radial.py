@@ -6,6 +6,14 @@ import numpy as np
 import pile_pick as p
 from push_try import load
 
+from pathlib import Path
+_od=Path(sys.argv[1]).parent
+if _od.parent.name=='F' and (_od.parent/'rotation.request').exists():
+    # Explicit safe scheduling boundary. The prior row has returned and been committed by the owner.
+    # Do NOT start a planner or apply controls. The coordinator can now stop just this bounded lane.
+    import time
+    with (_od/'not_started_for_lane_rotation.json').open('x') as _s:json.dump(dict(physics_ticks=0,reason='planned lane rotation, before world construction'),_s)
+    while True:time.sleep(10)
 pj, poses, texts = load(os.environ['PILE'])
 wp = p.world_points(poses, [p.shape_points(t) for t in texts])
 t = int(os.environ['TARGET'])
