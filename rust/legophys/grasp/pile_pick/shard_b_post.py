@@ -25,7 +25,7 @@ def status():
    if not orig:reasons.append('original_negative');x['failures']+=1
    if cmd=='view':behavior=orig and inputs.get('viewtest')==0
    if cmd in ('grasp','place') and orig:
-    from shard_e_secure import audit as secure_check
+    from shard_e_secure import qualified as secure_check
     source=d if cmd=='grasp' else O/m['secure_grasp_prefix'];held=secure_check(source);behavior=bool(held['physical_hold_check_pass'] and (motion.get('from_hold_onset_through_last_observation') if cmd=='grasp' else goal_audit(d,m)['check_pass']));
     if not held['physical_hold_check_pass']:reasons.append('terminal_named_jaw_or_off_support_unproven')
    if cmd=='push':

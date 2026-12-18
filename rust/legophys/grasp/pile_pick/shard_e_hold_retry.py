@@ -1,0 +1,5 @@
+"""Bounded one-off PLACE after a conservative whole-part AABB refusal is resolved at convex leaf detail."""
+import os,sys,time,json
+from shard_c_collect import OUT,calls,cutoff,save,sha
+from shard_e_secure import qualified
+row=OUT/sys.argv[1];old=OUT/sys.argv[2];new=OUT/sys.argv[3];assert all(d.parent==OUT for d in (row,old,new));m=json.loads((old/'manifest.json').read_text());assert m['secure_grasp_prefix']==row.name and m['status']=='generation_failed' and not (old/'episode.npz').exists() and m['physics_ticks']==0 and not new.exists();assert time.time()<cutoff and qualified(row)['physical_hold_check_pass'];log=row/f'{new.name}.continuation.log';rc=calls(['shard_c_grasp_first.py',row,new],os.environ.copy(),log,2700);save(row/f'{new.name}.continuation_receipt.json',dict(source_grasp=row.name,original_preflight_refusal=old.name,retry_attempt=new.name,reason='same original reset; positive convex-leaf separation over all hold observations; initial attempt had no recording or suffix',leaf_receipt=sha(row/'secure_leaf_separation.json'),returncode=rc));print(new.name,rc,flush=True)
