@@ -42,7 +42,7 @@ def status():
     if not frozen['check_pass']:behavior=False;review=True;reasons+=['frozen_destination_place_failed']
     if frozen['internal_retarget']:reasons+=['internal_destination_retarget']
    if not orig:reasons+=['original_negative'];review=True
-   if m['command']=='view' and orig and not behavior:reasons+=['awaiting_or_failed_held_wrist_visibility'];review=vis not in (0,None)
+   if m['command']=='view' and orig and not behavior:reasons+=['awaiting_held_wrist_visibility' if vis is None else 'held_wrist_visibility_gate_failed'];review=vis not in (0,None)
    if not verified:reasons+=['awaiting_replay_or_replay_error']
    else:
     r=json.loads(v.read_text());e=r['energy_whole']; checked=dict(bit_exact=r['bit_exact_all'],system_ok=e['system_ok'],static_ok=e['static_ok'],part_part_ok=e['part_part_ok'],positive_windows=len(r['flagged_100ms_gt_1uJ']));c['replay_energy_checked']+=1;c['bit_exact']+=int(checked['bit_exact']);
