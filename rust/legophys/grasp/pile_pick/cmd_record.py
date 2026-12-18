@@ -206,7 +206,16 @@ def main(out):
                         return dict(hd=hd, qa=qa, qd=qd, qs=qs, qe=qe, start=start, end=end, d=d, L=L)
             return None
 
-        st = _plan(me, ctr, q0[:5])
+        local_plan = os.environ.get('PUSH_LOCAL_PLAN')
+        if local_plan:
+            # Predeclared single local-edge stroke. Joint waypoints were obtained from the real
+            # fixed/moving jaw geometry at the closed angle. No target state or endpoint is set.
+            lp = json.loads(Path(local_plan).read_text()); assert lp['target']==TARGET and os.environ.get('PUSH_CORRECT')=='0'
+            assert np.array_equal(goal,np.asarray(lp['goal_xy_m']))
+            st = {k:np.asarray(v) if k in ('qa','qd','qe','qs','start','end','d') else v for k,v in lp['stroke'].items()}
+            rep['push_local_plan'] = lp
+        else:
+            st = _plan(me, ctr, q0[:5])
         if st is None:
             rep["status"] = "push_unreachable"; print(json.dumps(rep)); return
         rep["push_len_mm"] = st["L"] * 1e3
