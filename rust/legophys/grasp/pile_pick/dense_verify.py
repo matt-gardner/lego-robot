@@ -35,7 +35,7 @@ _pp.YAW[0] = float(np.radians(float(os.environ.get("PILE_YAW_DEG", "0"))))
 T = int(d["target"])
 cmd, ph = d["cmd"], [str(x) for x in d["tick_phase"]]
 w, *_ = _pp.build()
-TP = {"reorient", "transport", "place"}
+TP = {"reorient", "transport", "place", "push", "view", "hold"}
 acc_tp, acc_all = WorkEnergy(w), WorkEnergy(w)
 rec_t = d["t"]; nxt = 0; dev = 0.0
 vmax = (0.0, None, None, None)

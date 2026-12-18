@@ -37,5 +37,6 @@ if "GOAL" not in os.environ:
     g = cands[0][0]
     os.environ["GOAL"] = f"{g[0]:.4f},{g[1]:.4f}"
 print("dense_run: PILE_YAW_DEG", os.environ["PILE_YAW_DEG"], "OFFX", os.environ["OFFX"], "OFFY", os.environ.get("OFFY"), "GOAL", os.environ["GOAL"], flush=True)
-sys.argv = ["pp_record.py", sys.argv[1]]
-runpy.run_path(str(HERE / "pp_record.py"), run_name="__main__")
+_script = "cmd_record.py" if os.environ.get("CMD") in ("view", "push") else "pp_record.py"
+sys.argv = [_script, sys.argv[1]]
+runpy.run_path(str(HERE / _script), run_name="__main__")

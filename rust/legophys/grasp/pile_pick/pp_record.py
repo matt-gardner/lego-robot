@@ -349,6 +349,8 @@ def main(out):
     state["phase"] = "descend"
     servo.move(np.r_[at, opened], sec(1.5))
     state["phase"] = "close"
+    _L4 = np.asarray(w.arm_poses()[4], float)
+    rep["_R_close"] = (quat_rot(_L4[3:]).T @ quat_rot(np.asarray(w.poses()[TARGET], float)[3:])).tolist()
     if os.environ.get("SAVE_AT_CLOSE"):
         open(os.environ["SAVE_AT_CLOSE"], "wb").write(bytes(w.save()))
         np.save(os.environ["SAVE_AT_CLOSE"] + ".cmd.npy", servo.cmd)
@@ -359,6 +361,62 @@ def main(out):
     servo.hold(sec(0.3))
     rep["lift_mm"] = float((w.poses()[TARGET][2] - z_lift) * 1e3)
     rep["picked"] = bool(rep["lift_mm"] >= 0.6 * dz_above * 1e3)
+    # in-jaw pose of the part (gripper link 4 frame) for drift / pivot-in-grip checks
+    def _in_jaw():
+        L4 = np.asarray(w.arm_poses()[4], float); R4 = quat_rot(L4[3:])
+        P = np.asarray(w.poses()[TARGET], float)
+        return R4.T @ (P[:3] - L4[:3]), R4.T @ quat_rot(P[3:])
+    _pj0, _Rj0 = _in_jaw()
+    if os.environ.get("GRASP_ONLY") == "1" and rep["picked"]:
+        # GRASP command: hold 1 s lifted, measure in-jaw drift, end holding (no place)
+        state["phase"] = "hold"
+        def _clear():
+            Pn = np.asarray(w.poses())
+            tw = locs[TARGET] @ quat_rot(Pn[TARGET][3:]).T + Pn[TARGET][:3]
+            bot_ = float(tw[:, 2].min()); lo_, hi_ = tw[:, :2].min(0) - 0.015, tw[:, :2].max(0) + 0.015
+            zt = TABLE_Z
+            for i_, P_ in enumerate(Pn):
+                if i_ == TARGET:
+                    continue
+                ow = locs[i_] @ quat_rot(P_[3:]).T + P_[:3]
+                m_ = np.all((ow[:, :2] >= lo_) & (ow[:, :2] <= hi_), axis=1)
+                if m_.any():
+                    zt = max(zt, float(ow[m_, 2].max()))
+            return bot_ - zt
+        c0 = _clear()
+        if c0 < 0.035:
+            # raise the hold until the part is >= 35 mm clear of the pile beneath it (vertical, same orientation)
+            s_ = np.asarray(robot.site_pose(w, "grasp", w.joints())[:3])
+            qh, _ = ik(s_ + [0, 0, 0.035 - c0], heading, np.r_[lift, CLOSE])
+            if qh is not None:
+                state["phase"] = "lift"
+                servo.move(np.r_[qh, CLOSE], sec(1.2))
+                servo.hold(sec(0.3))
+                state["phase"] = "hold"
+            else:
+                rep["hold_raise_ik_failed"] = True
+        _pj0, _Rj0 = _in_jaw()
+        zmax = []
+        servo.hold(sec(1.0))
+        _pj1, _Rj1 = _in_jaw()
+        rep["grasp_hold"] = dict(
+            drift_mm=float(np.linalg.norm(_pj1 - _pj0) * 1e3),
+            rot_drift_deg=float(np.degrees(np.arccos(np.clip((np.trace(_Rj0.T @ _Rj1) - 1) / 2, -1, 1)))),
+            clear_above_pile_mm=float(_clear() * 1e3),
+            target_speed_m_s=float(np.linalg.norm(w.velocities()[TARGET][:3])))
+        g = rep["grasp_hold"]
+        rep["grasp_pass"] = bool(g["clear_above_pile_mm"] >= 30 and g["drift_mm"] <= 2)
+    _PIV = float(os.environ.get("PIVOT_ABORT_DEG", "10"))
+    if rep.get("grasp_hold"):
+        pass
+    elif rep["picked"] and reo is not None and _PIV > 0:
+        # (a) pivot in grip (coordinator): compare the in-jaw orientation after lift with the one at closing
+        _Rc = rep.pop("_R_close", None)
+        if _Rc is not None:
+            piv = float(np.degrees(np.arccos(np.clip((np.trace(np.asarray(_Rc).T @ _Rj0) - 1) / 2, -1, 1))))
+            rep["pivot_in_grip_deg"] = piv
+            if piv > _PIV:
+                rep["picked"] = False; rep["pivot_abort"] = True
     if DIAG_JAW:
         both = [e for e in jaw_log if sum(1 for k, v in e["links"].items() if v[0] > 1e-3) >= 2]
         first = both[0] if both else None
@@ -374,7 +432,9 @@ def main(out):
             last_both_t=None if not both else both[-1]["t"],
             grip_end=jaw_log[-1]["grip"] if jaw_log else None)
         np.save(str(out) + ".jaw.npy", np.array(jaw_log, dtype=object), allow_pickle=True)
-    if not rep["picked"] and os.environ.get("ABORT_ON_FAILED_PICK", "1") == "1":
+    if rep.get("grasp_hold"):
+        pass                                          # GRASP command ends holding the part
+    elif not rep["picked"] and os.environ.get("ABORT_ON_FAILED_PICK", "1") == "1":
         # abort: open the jaws in place, back out vertically, go home (no transport/place with an empty or bad hold)
         rep["aborted"] = True
         state["phase"] = "release"
@@ -450,7 +510,7 @@ def main(out):
     rep["query_wall_s"] = qtime[0]
     rep["legophys_config"] = getattr(legophys, "CONFIG", None)
     rep["env"] = {k: os.environ.get(k) for k in ("LEGOPHYS_PROFILE", "LEGOPHYS_NO_ARM_COUPLED_STABILIZATION", "JAW_BAND_RULE", "ARM_DT",
-                                                 "OPEN_FRAC", "JAW_PARALLEL", "REORIENT", "RELEASE_JAW", "OFFX", "OFFY", "PILE_YAW_DEG", "START_POSES",
+                                                 "OPEN_FRAC", "JAW_PARALLEL", "REORIENT", "RELEASE_JAW", "GRASP_ONLY", "PIVOT_ABORT_DEG", "OFFX", "OFFY", "PILE_YAW_DEG", "START_POSES",
                                                  "LEGOPHYS_STICK_R1", "ROBOT_FILE", "TILT_JSON", "HEADING_IDX", "GOAL")}
     rep["env"].update({k: v for k, v in os.environ.items() if k.startswith("LEGOPHYS_")})
     _rf = os.environ.get("ROBOT_FILE", "")
