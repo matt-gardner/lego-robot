@@ -126,11 +126,13 @@ sc = Scene()
 for x in st["bodies"]:
     p = x["pose_xyz_wxyz"]; sc.add(json.load(open(x["manifest_path"])), p[:3], p[3:])
 w = sc.build(); apply_static_boxes(w, st); w.step(1)
-rows = {}
+rows = {}; rowpts = {}
 for r in w.cached_pile_contact_geometry():
     if B in r["pair"] and r["solver_eligible"]:
         o = r["pair"][0] if r["pair"][1] == B else r["pair"][1]
         rows.setdefault(o, []).append(round(r["signed_gap_m"] * 1e6, 1))
+        c2 = r["pair"][1]; Pw = np.asarray(w.poses())[c2 - 1]
+        rowpts.setdefault(o, []).append(np.asarray(quat_rot(Pw[3:7])) @ np.asarray(r["point_body2_m"]) + Pw[:3])
 print("body", B, mans[B - 1]["part_id"], "spacing_mm", SP * 1e3)
 for o, g in sorted(res.items(), key=lambda kv: kv[1]):
     if g > RAD:
@@ -141,3 +143,34 @@ for o, g in sorted(res.items(), key=lambda kv: kv[1]):
 for o in rows:
     if o not in res:
         print("pair %-7s engine rows only (not in scan radius): %s" % (o, rows[o]))
+
+# Within-pair manifold completeness (coordinator): PATCH_WITH=o [PATCH_UM=10]. True patch = surface samples of
+# either body within PATCH_UM of the other body; compare its in-plane extent (PCA) and hull area with the rows'.
+if os.environ.get("PATCH_WITH"):
+    o = int(os.environ["PATCH_WITH"]); tol = float(os.environ.get("PATCH_UM", "10")) * 1e-6
+    LO = leaves(o); allO = np.vstack([x for x in (samples(l) for l in LO) if len(x)])
+    dB = np.min(np.stack([sdf(lo, allB) for lo in LO], 1), axis=1)
+    dO = np.min(np.stack([sdf(lb, allO) for lb in LB], 1), axis=1)
+    patch = np.vstack([allB[dB <= tol], allO[dO <= tol]])
+    R_ = np.asarray(rowpts.get(o, []))
+    print("PATCH pair", B, o, "tol_um", tol * 1e6, "patch_pts", len(patch), "rows", len(R_))
+    if len(patch) >= 3:
+        c = patch.mean(0); U, S, Vt = np.linalg.svd(patch - c, full_matrices=False)
+        nrm = Vt[2]; ax = Vt[:2]
+
+        def stats(X):
+            Q = (X - c) @ ax.T
+            ext = Q.max(0) - Q.min(0)
+            try:
+                from scipy.spatial import ConvexHull
+                area = ConvexHull(Q).volume if len(Q) >= 3 and np.linalg.matrix_rank(Q - Q.mean(0)) == 2 else 0.0
+            except Exception:
+                area = float("nan")
+            return ext, area, Q
+        ep, ap, Qp = stats(patch)
+        print("  patch normal", np.round(nrm, 3), "extent_mm", np.round(ep * 1e3, 3), "hull_area_mm2", round(ap * 1e6, 4))
+        if len(R_):
+            er, ar, Qr = stats(R_)
+            print("  rows  extent_mm", np.round(er * 1e3, 3), "hull_area_mm2", round(ar * 1e6, 4),
+                  "row in-plane pts mm", np.round(Qr * 1e3, 3).tolist())
+            print("  row/patch extent ratio", np.round(er / np.maximum(ep, 1e-12), 3), "area ratio", round(ar / ap, 3) if ap else None)
