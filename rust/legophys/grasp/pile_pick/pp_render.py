@@ -146,6 +146,10 @@ def main(npz, raw, size, cam_cfg):
             ids = seg_rnd.render()
             mask = (ids[...,1] == int(mujoco.mjtObj.mjOBJ_GEOM)) & np.isin(ids[...,0], target_geoms_mask)
             seg_fh.write(np.packbits(mask.ravel()).tobytes())
+            if os.environ.get('VISIBLE_TABLE_BITS'):
+                assert f==0 and len(frames)==1
+                tbl=(ids[...,1]==int(mujoco.mjtObj.mjOBJ_GEOM)) & (ids[...,0]==m.geom('table').id)
+                with open(os.environ['VISIBLE_TABLE_BITS'],'xb') as tf:tf.write(np.packbits(tbl.ravel()).tobytes())
         if region_file:
             rnd.enable_segmentation_rendering()
             seg = rnd.render(); rnd.disable_segmentation_rendering()
