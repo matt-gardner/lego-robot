@@ -27,7 +27,7 @@ def jobs():
    cmd=['view','push','place','grasp','push','place'][(j+epoch)%6]; name=f'C-{epoch:03d}-{seed}-{cmd}'; yield epoch,j,seed,pile,entry,h,cmd,name
 
 EXCLUDED=set()
-def one(epoch,j,seed,pile,entry,h,cmd,name,compact=False):
+def one(epoch,j,seed,pile,entry,h,cmd,name,compact=False,rank_only=False):
  row=OUT/name
  if row.exists():return
  pj,P,texts=load(pile); wp=p.world_points(P,[p.shape_points(x) for x in texts]); lo=np.array([v.min(0) for v in wp]); hi=np.array([v.max(0) for v in wp]); ctr=(lo+hi)/2; radius=np.linalg.norm(ctr[:,:2]-ctr[:,:2].mean(0),axis=1); radial=radius.argsort().argsort()/(len(P)-1)
@@ -48,10 +48,18 @@ def one(epoch,j,seed,pile,entry,h,cmd,name,compact=False):
    if compact=='upright':
     import re
     pid=pj['plan'][i]['part_id'];desc=json.loads(texts[i]).get('provenance',{}).get('description','');basic=bool(re.match(r'^(300[1-9]|3010|3622|3065)(?:\D|$)',pid));score+=60*(not basic)+max(0.,1-z)*1300+abs(hmm-11.2)*.9+over*20
-    if not basic or z<.99:continue # no timeout-heavy fallback to plates, panels, brackets
+    # New rotations: admit compact parallel-sided brick variants with real CAD.
+    # The first two forced nonduplicate basics had 8/5 overhead AABB hits and 8/18
+    # neighbors; each missed. Reject crowded candidates *before* any physical tick.
+    rect=bool(re.match(r'^Brick\s+[12]\s*x\s*[1-4](?:\s|$)',desc,re.I))
+    cad=(D/'lego-canonical/pieces/source/ldraw/parts'/(pid+'.dat')).is_file()
+    if not ((basic or rect) and z>=.99 and cad and 6.5<=short<=19 and long<=36 and 7<=hmm<=14 and over<=3 and near<=9):continue
+    if rect and not basic:score-=60
+    score+=near*1.1 + max(0.,.65-radial[i])*6
 
   if (seed,i,cmd) in EXCLUDED:continue
   rows.append((score,i,over,near))
+ if rank_only:return sorted(rows)
  if not rows:
   row.mkdir();save(row/'manifest.json',dict(id=name,seed=seed,command=cmd,split=None,split_group=f'list26:seed_{seed:05d}',target_part=None,target_index=None,pile=str(pile),accepted_record=entry,accepted_list_sha256=h,status='generation_failed',plan_rc=0,preflight_refusal='no_upright_parallel_sided_brick',physics_ticks=0));return
  rows.sort(); k=min(epoch//2%4,len(rows)-1); _,i,over,near=rows[k]; row.mkdir(); target=pj['plan'][i]['part_id']; envbase=dict(OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='1',LP_NUM_THREADS='1',MUJOCO_GL='egl',PYOPENGL_PLATFORM='egl',EGL_PLATFORM='surfaceless',LEGOPHYS_PROFILE='exact',LEGOPHYS_STICK_R1='1',ARM_DT='0.002',JAW_BAND_RULE='swept',OPEN_FRAC='0.3',ROBOT_FILE=str(ROB),PILE=str(pile),TARGET=str(i),CMD=cmd,R_TARGET=str((.215,.235,.205)[(j+epoch)%3] if cmd!='view' else (.215,.20,.235)[epoch%3]),GOAL_DIST=str((.075,.09,.11)[(j+epoch)%3]))
