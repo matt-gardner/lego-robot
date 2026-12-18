@@ -1,0 +1,46 @@
+"""Check/export original trajectories without overwriting existing stage receipts. No trainer."""
+from collect import *
+from post import verify,export
+from named_motion import audit as motion_audit
+
+def read(f):return json.loads(f.read_text()) if f.is_file() else {}
+def original(m):
+ c=m['command'];r=m.get('result',{});return bool(r.get('pass') if c in ('view','push') else r.get('grasp_pass') if c=='grasp' else r.get('picked') and r.get('placed'))
+def causal(d):
+ f=d/'causal_history.npz';p=d/'pre_action_joints.npz';v=d/'terminal_measured_state.npz'
+ if f.is_file() or not (p.is_file() and v.is_file()):return
+ with np.load(p) as z,np.load(v) as last:
+  ticks=z['obs_completed_ticks'];q=np.r_[z['q_rad'],last['q_rad'][None]];vel=np.r_[z['qdot_rad_s'],last['qdot_rad_s'][None]];actual=z['servo_setpoint_after_ff_rad'];prior=np.zeros((len(ticks),actual.shape[1]));ok=ticks>0;prior[ok]=actual[ticks[ok]-1];dst=d/'causal_history.tmp.npz';np.savez_compressed(dst,completed_ticks=ticks,measured_q_rad=q[ticks],measured_qdot_rad_s=vel[ticks],prior_applied_mask=ok,prior_applied_servo_rad=prior,prior_applied_tick=ticks-1);dst.replace(f)
+def report(rows):
+ keys='attempts recordings original_behavior_success behavior_success replay_energy_checked bit_exact original_physics_clear review_only input_exported grounded grounded_behavior_success input_ready'.split();counts={c:dict.fromkeys(keys,0)|dict(distinct_seeds=[],behavior_success_seeds=[]) for c in ('view','grasp','place','push')};out=[]
+ for d,m in rows:
+  c=counts[m['command']];ch=read(d/'check.json');im=read(d/'images.json');bs=bool(ch.get('behavior_success'));rgb=bool(im.get('actual_images'));ground=(d/'public_command.json').is_file() and rgb;phys=bool(ch.get('bit_exact') and ch.get('replay_energy_checked') and not ch.get('reasons'));reasons=ch.get('reasons',[]).copy();st=m['status'];g=bool(ch.get('replay_energy_checked'));en=ch.get('energy_category');
+  if g and not bs:reasons.append('command_not_confirmed')
+  if im and not ground:reasons.append('public_command_unavailable')
+  if st not in ('generating','planning_held','recorded'):reasons.append(st)
+  if ch.get('error'):reasons.append('check_error')
+  if ch.get('bit_exact'):causal(d)
+  row=dict(id=d.name,manifest=str((d/'manifest.json').relative_to(root)),seed=m['seed'],command=m['command'],target=m['target'],part=m['part'],split=m['split'],split_group=m['split_group'],canonical_pile_group=f"list26:seed_{m['seed']:05d}",status=st,original_behavior_success=original(m),behavior_success=bs,replay_energy_checked=g,bit_exact=bool(ch.get('bit_exact')),original_physics_clear=phys,review_only=bool(reasons),reasons=reasons,energy_category=en,grounded=ground,input_exported=rgb,grounded_behavior_success=ground and bs,causal_history=(d/'causal_history.npz').exists(),input_ready=False,trainer_load_tested=False);out.append(row);c['attempts']+=1;c['recordings']+=st=='recorded';c['distinct_seeds'].append(m['seed']);
+  if bs:c['behavior_success_seeds'].append(m['seed'])
+  for k in keys[2:]:c[k]+=int(row[k])
+ for c in counts.values():
+  for k in ('distinct_seeds','behavior_success_seeds'):c[k]=sorted(set(c[k]))
+ save(root/'progress.json',dict(updated=now(),cutoff='2026-12-19T00:00:00Z',counts=counts,attempt_manifests=out,disk_free_GiB=round(shutil.disk_usage(root).free/2**30,1),trainer_admission='not tested; original_physics_clear and behavior_success are separate; no admission inferred'))
+def main(kind):
+ assert kind in ('images','check','progress');lock=(root/(kind+'.lock')).open('a');fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+ while True:
+  rows=[(f.parent,read(f)) for f in sorted(root.glob('I*/manifest.json'))];active=any(m['status'] in ('generating','planning_held') for d,m in rows);jobs=[(d,m) for d,m in rows if m['status']=='recorded' and not (d/f'{kind}.json').exists()] if kind!='progress' else [];finish=time.time()>cut+40 and not active
+  if kind=='progress':
+   report(rows)
+   if finish and all((d/'images.json').exists() and (d/'check.json').exists() for d,m in rows if m['status']=='recorded'):return
+  elif jobs:
+   d,m=min(jobs,key=lambda p:(not original(p[1]),p[0].name));print(now(),kind,d.name,flush=True)
+   try:
+    if shutil.disk_usage(root).free<20e9:raise RuntimeError('disk guard')
+    if kind=='check':motion_audit(d);ret=verify(m,d)
+    else:ret=export(m,d)
+   except Exception:ret={'error':traceback.format_exc()};print(ret,flush=True)
+   save(d/f'{kind}.json',ret|{'finished':now()});continue
+  elif finish:return
+  time.sleep(8)
+if __name__=='__main__':main(sys.argv[1])

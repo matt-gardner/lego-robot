@@ -1,0 +1,72 @@
+"""Select a clear, reachable XY from an already-recorded held configuration; freeze at reset, replay whole original GRASP prefix exactly, then carry/release/withdraw using measured SO101 controller. Same group/split as source."""
+import os,sys,json,time,math,hashlib,traceback
+from pathlib import Path
+repo=Path(__file__).resolve().parents[2];tools=repo/'rust/legophys/grasp/pile_pick';sys.path.insert(0,str(tools));src=Path(sys.argv[1]);row=Path(sys.argv[2]);parent=json.loads((src.parent/'manifest.json').read_text());r=parent['result'];assert parent['command']=='grasp' and r['grasp_pass'];row.mkdir(exist_ok=False);T=parent['target'];os.environ.update(parent['env']);orig_env={k:v for k,v in r['env'].items() if v is not None};os.environ.update(orig_env,CMD='place',GRASP_ONLY='0',TARGET=str(T));
+from collect import save,now,sha
+import numpy as np,pile_pick as p,pp_record as pp,legophys
+from scipy.spatial import cKDTree
+# collect sets shared engine defaults only; ensure exact transform was imported by pile_pick from parent env.
+assert sha(src)==parent['recording_sha256'] and sha(p.ROBOT)==parent['robot_sha256'] and sha(legophys._native.__file__)==parent['native_sha256'] and legophys.CONFIG==r['legophys_config'];z=np.load(src,allow_pickle=False);oc=z['cmd'];orig_t=z['t'];orig_B=z['bodies'];orig_q=z['q'];orig_L=z['links'];assert int(round(orig_t[-1]/.002))==len(oc);ticks=np.rint(orig_t/.002).astype(int);m={k:parent[k] for k in ('seed','split','split_group','part','target','pile','source_base','accepted_list','accepted_sha256','accepted_record','pile_sha256','snapshot_sha256','wheel_sha256','native_sha256','robot_sha256')};m.update(attempt_id=row.name,command='place',env=parent['env']|{'CMD':'place','GRASP_ONLY':'0'},started=now(),status='planning_held',driver='overnight/G/held_place.py',source_camera_policy=parent['source_camera_policy'],generation_log=row.name+'.log',prefix_source=str(src),prefix_sha256=sha(src),prefix_ticks=len(oc),prefix_from_prior_grasp=True,actual_images=False,trainer_load_test=False,input_ready=False);save(row/'manifest.json',m)
+def main():
+ from hold_support import audit
+ support=audit(src.parent,parent);m['source_hold_support']=support
+ if not support['passes']:m.update(status='held_no_landing',held_outcome='unproven_named_off_support_grasp',generation_ended=now());save(row/'manifest.json',m);return
+ w,robot,pile,texts,rim=p.build();assert w.dt==.002;loc=[p.shape_points(tx) for tx in texts];qheld=orig_q[-1];ph=orig_B[-1];body=ph[T];site=np.array(robot.site_pose(w,'grasp',qheld.tolist())[:3]);offset=site[:2]-body[:2];heading=math.radians(r['heading_deg']);pp._CO_REF=math.atan2(site[1],site[0]);pp._TEXTS=texts;pts=p.world_points(ph,loc);foot=pts[T][:,:2]-body[:2];zsite=p.TABLE_Z-.0005-(pts[T][:,2].min()-site[2]);others=np.vstack([g for i,g in enumerate(pts) if i!=T]);others=others[others[:,2]>p.TABLE_Z+.001];tree=cKDTree(others[:,:2]);qseed=np.r_[qheld[:5],pp.CLOSE];lim=np.asarray(w.arm_limits());opened=lim[5,0]+.3*(lim[5,1]-lim[5,0]);
+ def ik(pos,h,seed):
+  a=math.atan2(pos[1],pos[0])-pp._CO_REF;qq,err,_,ok=robot.ik(w,'grasp',list(map(float,pos)),h+a,seed=list(map(float,seed)));return (np.asarray(qq[:5]) if ok else None),err
+ trials=[];chosen=None
+ # Search near-first strictly before executing even the original grasp prefix. Conservative radius bounds around part origin.
+ rad=float(np.linalg.norm(foot,axis=1).max());base=math.atan2(body[1],body[0]);
+ for length in (.012,.020,.030,.0375,.045,.0525,.060,.0675,.075,.0825,.09,.10,.11):
+  candidates=[]
+  for ad in range(0,360,5):
+   th=base+math.radians(ad);g=body[:2]+length*np.array([math.cos(th),math.sin(th)]);clear=float(tree.query(g)[0])-rad;rec=dict(shift_m=length,dir_deg=ad,xy_m=g.tolist(),radial_footprint_clearance_m=clear);trials.append(rec)
+   if clear<.008:continue
+   rr=np.linalg.norm(g); 
+   if not .13<rr<.31:continue
+   # Candidate must be on the measured table, not beyond an original transformed rim wall.
+   raw,_=p.unplace(np.r_[g,p.TABLE_Z],[1,0,0,0]);boxes=pile['scene']['rim']['boxes'];xs=[cc[0] for cc,hh in boxes];ys=[cc[1] for cc,hh in boxes];
+   if not (min(xs)+rad+.006<raw[0]<max(xs)-rad-.006 and min(ys)+rad+.006<raw[1]<max(ys)-rad-.006):continue
+   candidates.append((-clear,g,rec))
+  for _,g,rec in sorted(candidates,key=lambda x:x[0]):
+   tp,dp,ff=pp.place_path(ik,site,offset,g,zsite,heading,qseed);rec['ik_feasible']=not bool(ff);rec['ik_failures']=ff
+   if ff:continue
+   # Full footprint swept at carried height from real held shape against non-target geometry.
+   v=others[others[:,2]>=pts[T][:,2].min()-.002];sweep_clear=1. if not len(v) else min(float(cKDTree(v[:,:2]).query(x)[0])-rad for x in np.linspace(body[:2],g,15));rec['sweep_clearance_conservative_m']=sweep_clear
+   if sweep_clear<-.001:continue
+   chosen=g;break
+  if chosen is not None:break
+ save(row/'landing_plan.json',dict(prefix_sha256=m['prefix_sha256'],source_held_q=qheld.tolist(),held_origin_m=body[:3].tolist(),site_m=site.tolist(),site_minus_part_xy_m=offset.tolist(),held_bottom_z_m=float(pts[T][:,2].min()),destination_xy_m=None if chosen is None else chosen.tolist(),candidates=trials,method='nearest clear on-table support with original measured held offset and 5mm Cartesian carry + 2mm release descent IK, chosen before any of the new episode actions'))
+ if chosen is None:m.update(status='held_no_landing',generation_ended=now());save(row/'manifest.json',m);return
+ Rstart=p.quat_rot(orig_B[np.argmin(abs(orig_t-.5)),T,3:]);axis=int(np.argmax(np.abs(Rstart[2])));m['declared_landing_face']={'local_up_axis':axis,'sign':int(np.sign(Rstart[2,axis])),'initial_rotation_wxyz':orig_B[np.argmin(abs(orig_t-.5)),T,3:].tolist(),'rule':'preserve pre-pick orientation within 5 deg or same original level up-face within 5 deg if initially under 10 deg'}
+ g=chosen;gs=','.join(repr(float(x)) for x in g);pp.GOAL_XY=g.copy();os.environ['GOAL']=gs;m['env'].update(orig_env,CMD='place',GRASP_ONLY='0',GOAL=gs);m.update(status='generating',declared_goal_xy_m=g.tolist());save(row/'manifest.json',m);print('frozen',g,'prefix',len(oc),flush=True)
+ j=0
+ for i in range(len(oc)+1):
+  if j<len(ticks) and i==ticks[j]:
+   assert np.array_equal(w.poses(),orig_B[j]) and np.array_equal(w.joints(),orig_q[j]) and np.array_equal(w.arm_poses(),orig_L[j]),('prefix_mismatch',i,j);j+=1
+  if i==len(oc):break
+  p.control(w,oc[i]);w.step(1)
+ assert j==len(ticks);endpoint_jaws=sorted({int(l) for l,b,*_ in w.current_arm_contacts() if int(b)==T+1 and int(l) in (4,5)});assert endpoint_jaws,'no named jaw in last native tick before carry';m['exact_prefix_endpoint_jaw_links']=endpoint_jaws;save(row/'prefix_replay.json',dict(bit_exact_all=True,ticks=len(oc),frames=j,prefix_sha256=m['prefix_sha256'],destination_frozen_from_reset=True));print('prefix exact',flush=True)
+ frames=[];phases=[];touch=[];acc=set();boundaries=[]
+ def boundary(phase):
+  pp0=np.asarray(w.poses())[T];vv=loc[T]@p.quat_rot(pp0[3:]).T+pp0[:3];table_contacts=[(int(a),int(b),float(gap)) for a,b,gap in w.current_contacts() if 0 in (a,b) and T+1 in (a,b)];jaw=[(int(l),int(b)) for l,b,*_ in w.current_arm_contacts() if b==T+1];boundaries.append(dict(entering=phase,t_s=float(w.time),target_origin_m=pp0[:3].tolist(),target_lowest_geometry_above_table_mm=float((vv[:,2].min()-p.TABLE_Z)*1000),target_static_contacts=table_contacts,jaw_contacts_of_target=jaw,target_linear_speed_m_s=float(np.linalg.norm(w.velocities()[T][:3]))));save(row/'landing_boundaries.json',dict(method='native contact query immediately before each new phase; geometry points as in pp_record.planner',rows=boundaries))
+ class Recorder(dict):
+  def __setitem__(self,k,v):
+   if k=='phase':boundary(v)
+   super().__setitem__(k,v)
+ state=Recorder(phase='transport');next_t=len(ticks)/30
+ def sample():
+  nonlocal next_t
+  phases.append(state['phase']);acc.update((int(l),int(b)) for l,b,*_ in w.current_arm_contacts())
+  if w.time>=next_t-1e-9:
+   frames.append((w.time,w.joints(),w.arm_poses(),w.poses(),state['phase']));touch.append(sorted(acc));acc.clear();next_t+=1/30
+ servo=pp.SmoothServo(w,q0=oc[-1],on_tick=sample);sec=lambda t:round(t/w.dt);rep={}
+ def fixed(ikfn,site0,off,zp,h,seed,P,texts,rr,key):
+  _,_,fails=pp.place_path(ikfn,site0,off,g,zp,h,seed);rr[key]=dict(goal_mm=(g*1000).tolist(),fails=fails,retarget_forbidden=True);assert not fails,('held_release_unreachable',fails);return g
+ pp.reachable_goal=fixed;pp._place(w,robot,servo,state,rep,loc,qheld[:5],heading,opened,orig_q[0],sec,ik);state['phase']='rest';servo.hold(sec(1));boundary('terminal_after_rest');assert frames and np.array_equal(g,pp.GOAL_XY)
+ arrays={k:np.concatenate([z[k],np.asarray([x[i] for x in frames])]) for i,k in enumerate(('t','q','links','bodies','phase'))};arrays.update(cmd=np.r_[oc,np.asarray(servo.cmd_log)],tick_phase=np.r_[z['tick_phase'],np.array(phases)],touch=json.dumps(json.loads(str(z['touch']))+touch));P=np.asarray(w.poses());fp=P[T];Rf=p.quat_rot(fp[3:]);R0=p.quat_rot(orig_B[np.argmin(abs(orig_t-.5)),T,3:]);tilt=math.degrees(math.acos(np.clip(R0[2]@Rf[2],-1,1)));up=int(np.argmax(abs(R0[2])));up_tilt=math.degrees(math.acos(np.clip(np.sign(R0[2,up])*Rf[2,up],-1,1)));rest_z=p.TABLE_Z-float((loc[T]@Rf.T)[:,2].min());dz=float((fp[2]-rest_z)*1e3);err=float(np.linalg.norm(fp[:2]-g)*1e3);speed=float(np.linalg.norm(w.velocities()[T][:3]));touch_end=any(int(b)==T+1 for _,b,*_ in w.current_arm_contacts());s0=np.argmin(abs(orig_t-.5));B=arrays['bodies'];other=np.arange(P.shape[0])!=T;ne=np.linalg.norm(B[:,:,0:3]-B[s0,None,:,0:3],axis=2)*1000
+ result=dict(command='place',target=T,part=m['part'],picked=True,placed=bool(err<=10 and abs(dz)<=1 and (tilt<=5 or (r['pre_pick_up_face_tilt_deg']<10 and up_tilt<=5)) and not touch_end and rep['release_check']['outcome']!='stuck_on_finger'),lift_mm=r['lift_mm'],goal_xy_m=g.tolist(),final_xy_error_mm=err,final_tilt_deg=tilt,pre_pick_up_face_tilt_deg=r['pre_pick_up_face_tilt_deg'],final_up_face_tilt_deg=up_tilt,final_z_above_rest_mm=dz,final_speed_m_s=speed,terminal_contact_with_target=touch_end,source_prefix_ticks=len(oc),source_prefix_sha256=m['prefix_sha256'],dt=w.dt,sim_s=w.time,robot_file=r['robot_file'],robot_sha256=m['robot_sha256'],pile=r['pile'],legophys_config=r['legophys_config'],offset_m=r['offset_m'],env=r['env']|{'CMD':'place','GRASP_ONLY':'0','GOAL':gs},neighbours=dict(n_final_gt_1mm=int(np.sum(ne[-1,other]>1)),final_disp_mm_max=float(ne[-1,other].max()),transient_max_mm=float(ne[s0:,other].max())),**rep);assert len(arrays['cmd'])==len(arrays['tick_phase']);np.savez(row/'episode.npz',**arrays,goal=np.r_[g,rest_z,fp[3:]],result=json.dumps(result),**{k:z[k] for k in ('texts','target','rim','version')});m.update(result=result,status='recorded',recording_sha256=sha(row/'episode.npz'),generation_ended=now(),held_outcome='placed' if result['placed'] else ('lost_during_transport' if any(x['entering']=='place' and x['target_static_contacts'] and not x['jaw_contacts_of_target'] for x in boundaries) else 'release_or_rest_miss'));save(row/'manifest.json',m);print(m['held_outcome'],err,dz,tilt,speed,flush=True)
+if __name__=='__main__':
+ try:main()
+ except Exception:
+  m.update(status='held_place_error',generation_ended=now(),error=traceback.format_exc());save(row/'manifest.json',m);raise
