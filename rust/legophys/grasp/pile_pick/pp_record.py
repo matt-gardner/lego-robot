@@ -291,17 +291,25 @@ def main(out):
         # The vertical pose is only reachable fairly low (wrist-flex limit), so the reorientation is combined with the
         # transport: the target pose is the vertical grasp above the GOAL (planned held offset), at the highest
         # reachable height <= the lift height.
-        g_site = np.r_[GOAL_XY + (contact[:2] - p[:2]), 0.0]
-        for z_ in np.arange(site_lift[2], 0.025, -0.005):
-            reo_site = g_site + [0, 0, z_]
-            qvs, _, _, okv = robot.ik(w, "grasp", list(map(float, reo_site)), heading, seed=list(map(float, np.r_[lift, CLOSE])))
-            for seed in (np.r_[np.asarray(qvs)[:5], CLOSE] if okv else None, np.r_[lift, CLOSE]):
-                if seed is None:
-                    continue
-                reo, _e = ik(reo_site, heading, seed)
+        import pick_plan as _pk2
+        _goals = [np.asarray(GOAL_XY, float)] + [np.asarray(g_, float) for g_, _c in _pk2.goal_candidates(P_set, texts, GOAL_XY)[:40]]
+        for _g in _goals:
+            g_site = np.r_[_g + (contact[:2] - p[:2]), 0.0]
+            for z_ in np.arange(site_lift[2], 0.025, -0.005):
+                reo_site = g_site + [0, 0, z_]
+                qvs, _, _, okv = robot.ik(w, "grasp", list(map(float, reo_site)), heading, seed=list(map(float, np.r_[lift, CLOSE])))
+                for seed in (np.r_[np.asarray(qvs)[:5], CLOSE] if okv else None, np.r_[lift, CLOSE]):
+                    if seed is None:
+                        continue
+                    reo, _e = ik(reo_site, heading, seed)
+                    if reo is not None:
+                        break
                 if reo is not None:
                     break
             if reo is not None:
+                if np.linalg.norm(_g - GOAL_XY) > 1e-9:   # reorient unreachable above the requested goal: nearest clear goal where it is
+                    rep["reorient_goal_moved_mm"] = round(float(np.linalg.norm(_g - GOAL_XY)) * 1e3, 1)
+                    globals()["GOAL_XY"] = _g
                 break
         if reo is None:
             rep["status"] = "reorient_unreachable"; rep["reorient_err_mm"] = float(np.linalg.norm(_e)) * 1e3

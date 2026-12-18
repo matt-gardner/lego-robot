@@ -18,6 +18,8 @@ rows, n, cen = dense_audit.audit(pile)
 yaw = float(np.radians(float(os.environ.get("PILE_YAW_DEG", "0"))))
 c_, s_ = np.cos(yaw), np.sin(yaw)
 off = np.array([float(os.environ.get("PILE_CX", "0.36")), 0.0]) - np.array([c_ * cen[0] - s_ * cen[1], s_ * cen[0] + c_ * cen[1]])
+if os.environ.get("FIXED_OFFX") is not None:   # explicit rigid offset (e.g. sparse piles generated for OFFX=+0.22, OFFY=0)
+    off = np.array([float(os.environ["FIXED_OFFX"]), float(os.environ.get("FIXED_OFFY", "0"))])
 w, robot = dense_tilt._robot()
 pj = json.loads((pile / "pile.json").read_text())
 texts = [(pile.parent / "pieces" / f"{r['part_id']}.json").read_text() for r in pj["plan"]]
