@@ -8,5 +8,5 @@ for x in a['accepted']:
  assert 1752<=s<=1789;jobs.append((len(json.loads((p/'pile.json').read_text())['plan']),s,p,x))
 for _,s,p,x in sorted(jobs):
  if time.time()>=c.cutoff:break
- try:c.one(0,0,s,p,x,c.sha(f),'grasp',f'B-wall-{s}-grasp',compact='stable_wall')
+ try:c.one(0,0,s,p,x,c.sha(f),'grasp',f'B-side-{s}-grasp',compact='stable_wall')
  except Exception:traceback.print_exc()

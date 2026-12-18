@@ -47,8 +47,8 @@ def one(epoch,j,seed,pile,entry,h,cmd,name,compact=False):
    if compact=='stable_wall':
     import re
     assert row.parent.name=='B' and cmd=='grasp';pid=pj['plan'][i]['part_id'];basic=bool(re.match(r'^(300[4-5]|3010|3622|3065)(?:\D|$)',pid));
-    if not basic or not 9.0<=hmm<=13.0 or not 6.5<=short<=10 or over or z<.997:continue
-    score=abs(long-23)*.12+max(.60-radial[i],0)*8+abs(hmm-11.2)*.5+abs(near-1)*.4
+    if not basic or not 7<=hmm<=15 or not 6.5<=short<=13 or z<.98:continue
+    score=over*6+max(0,lo[i,2]-.004)*75+abs(long-23)*.12+max(.60-radial[i],0)*8+abs(hmm-11.2)*.5+abs(near-1)*.4
    if compact=='upright':
     import re
     pid=pj['plan'][i]['part_id'];desc=json.loads(texts[i]).get('provenance',{}).get('description','');basic=bool(re.match(r'^(300[1-9]|3010|3622|3065)(?:\D|$)',pid));score+=60*(not basic)+max(0.,1-z)*1300+abs(hmm-11.2)*.9+over*20
