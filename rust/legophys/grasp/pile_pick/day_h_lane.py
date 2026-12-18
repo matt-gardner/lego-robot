@@ -16,7 +16,9 @@ for batch in ('batch_1710-1749','batch_1750-1789','batch_1790-1829'):
   pile=f.parent/entry['pile'];seed=int(pile.parent.name[5:]);assert 1710<=seed<=1829
   if seed<start:continue
   if n>=limit or time.time()>=c.cutoff or shutil.disk_usage(c.OUT).free<45*2**30:sys.exit(0)
-  cmd=('grasp','grasp','view','grasp','push')[(mid+offset)%5];mid+=1
+  # Central VIEW/GRASP quotas can close while distinct PLACE evidence is still needed.
+  # In this mode a new pickup is a potential prefix, never an additional PLACE.
+  cmd='grasp' if os.environ.get('H_PLACE_FIRST')=='1' else ('grasp','grasp','view','grasp','push')[(mid+offset)%5];mid+=1
   name=f'H-{offset:03}-{seed}-{cmd}';row=c.OUT/name
   if row.exists():continue
   c.one(0,mid,seed,pile,entry,c.sha(f),cmd,name,compact='upright' if cmd=='grasp' else True)
