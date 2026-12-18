@@ -1,0 +1,56 @@
+"""Bounded cold-start shard C collection. No simulation source modifications."""
+import collections,datetime,hashlib,json,math,os,sys,subprocess,time,traceback
+from pathlib import Path
+import numpy as np
+import legophys
+import pile_pick as p
+from push_try import load
+D=Path('/mnt/dockyard/lego-robot-data'); OUT=D/'outputs/overnight-20261218/C'; ROOT=D/'lego-canonical/piles-rust-v13-0616-list26'; HERE=Path(__file__).resolve().parent
+ID=json.loads((D/'outputs/dense-four-s1750/identity.json').read_text()); ROB=Path(ID['robot']); cutoff=datetime.datetime(2026,12,18,15,tzinfo=datetime.timezone.utc).timestamp()
+def sha(f): return hashlib.file_digest(open(f,'rb'),'sha256').hexdigest()
+def save(f,v):
+ tmp=f.with_suffix(f'.{os.getpid()}.tmp'); tmp.write_text(json.dumps(v,indent=2,allow_nan=False)+'\n'); tmp.replace(f)
+def calls(args,env,log,timeout):
+ with log.open('x') as out:
+  try: return subprocess.run([sys.executable,'-u',*map(str,args)],cwd=HERE,env=env,stdout=out,stderr=subprocess.STDOUT,timeout=timeout).returncode
+  except subprocess.TimeoutExpired: return 124
+def jobs():
+ seeds=[]
+ for batch in ['batch_1790-1829','batch_1830-1869']:
+  f=ROOT/batch/'accepted.json'; a=json.loads(f.read_text()); assert len(a['gates'])==4
+  for entry in a['accepted']:
+   pile=ROOT/batch/entry['pile']; seed=int(pile.parent.name.split('_')[1]); assert 1790<=seed<=1869
+   if seed==1860:continue # historical regression pile
+   seeds.append((seed,pile,entry,sha(f)))
+ for epoch in range(1000):
+  for j,(seed,pile,entry,h) in enumerate(seeds):
+   cmd=['view','push','place','grasp','push','place'][(j+epoch)%6]; name=f'C-{epoch:03d}-{seed}-{cmd}'; yield epoch,j,seed,pile,entry,h,cmd,name
+
+def one(epoch,j,seed,pile,entry,h,cmd,name):
+ row=OUT/name
+ if row.exists():return
+ pj,P,texts=load(pile); wp=p.world_points(P,[p.shape_points(x) for x in texts]); lo=np.array([v.min(0) for v in wp]); hi=np.array([v.max(0) for v in wp]); ctr=(lo+hi)/2; radius=np.linalg.norm(ctr[:,:2]-ctr[:,:2].mean(0),axis=1); radial=radius.argsort().argsort()/(len(P)-1)
+ rows=[]
+ for i in range(len(P)):
+  overlap=np.all(np.minimum(hi[:,:2],hi[i,:2]+.003)>np.maximum(lo[:,:2],lo[i,:2]-.003),axis=1); overlap[i]=False; over=int((overlap & (hi[:,2]>hi[i,2]-.002)).sum()); near=int((np.linalg.norm(ctr[:,:2]-ctr[i,:2],axis=1)<.035).sum()-1)
+  ext=hi[i]-lo[i]; z=float(np.max(abs(p.quat_rot(P[i,3:])[2,:]))); desired=[.87,.52,.73,.35][(j//3+epoch)%4]; desiredcover=int((epoch+j)%7==6)
+  score=1.6*abs(over-desiredcover)+2*abs(radial[i]-desired)+max(0,(ext[2]-.032)*100)+max(0,(.006-ext[2])*180)+(1-z)*9
+  if cmd in ('place','grasp'):score+=max(0,(max(ext[:2])-.035)*85)+max(0,(.009-ext[2])*720)
+  if cmd=='push': score+=5*max(0,lo[i,2]-.005)+max(0,(.008-ext[2])*300)
+  if cmd=='view':score-=min(.04,max(ext[:2]))*20
+  rows.append((score,i,over,near))
+ rows.sort(); k=min(epoch//2%4,len(rows)-1); _,i,over,near=rows[k]; row.mkdir(); target=pj['plan'][i]['part_id']; envbase=dict(OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='1',LP_NUM_THREADS='1',MUJOCO_GL='egl',PYOPENGL_PLATFORM='egl',EGL_PLATFORM='surfaceless',LEGOPHYS_PROFILE='exact',LEGOPHYS_STICK_R1='1',ARM_DT='0.002',JAW_BAND_RULE='swept',OPEN_FRAC='0.3',ROBOT_FILE=str(ROB),PILE=str(pile),TARGET=str(i),CMD=cmd,R_TARGET=str((.215,.235,.205)[(j+epoch)%3] if cmd!='view' else (.215,.20,.235)[epoch%3]),GOAL_DIST=str((.075,.09,.11)[(j+epoch)%3]))
+ if cmd=='push':envbase.update(DIST_MM=str((22,27,32)[(j+epoch)%3]),DIR_DEG=str((90,135,-90,-135)[(j+epoch)%4]),TIP_BELOW_MM='7')
+ if cmd=='grasp':envbase['GRASP_ONLY']='1'
+ m=dict(id=name,split=None,split_group=f'list26:seed_{seed:05d}',seed=seed,command=cmd,target_index=i,target_part=target,coverage=dict(overlaps_above_aabb=over,neighbors_35mm=near,radial_percentile=float(radial[i]),extents_mm=((hi[i]-lo[i])*1000).tolist(),pile_count=len(P)),pile=str(pile),accepted_record=entry,accepted_list_sha256=h,pile_sha256=sha(pile/'pile.json'),snapshot_sha256=sha(pile/'world.snapshot'),robot_sha256=ID['robot_sha256'],wheel_sha256=ID['wheel_sha256'],native_sha256=ID['native_sha256'],source_commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=HERE,text=True).strip(),env=envbase,driver='s1750_radial.py',status='generating',actual_images=False,trainer_load_tested=False,started_utc=datetime.datetime.now(datetime.timezone.utc).isoformat())
+ save(row/'manifest.json',m); print(name,target,i,flush=True); rc=calls(['s1750_radial.py',row/'episode.npz'],dict(os.environ,**envbase),row/'generation.log',1100); m['generation_rc']=rc; m['status']='generation_failed';
+ if rc==0 and (row/'episode.npz').exists():
+  with np.load(row/'episode.npz') as d:r=json.loads(str(d['result'])); m.update(recording='episode.npz',recording_sha256=sha(row/'episode.npz'),original_behavior_pass=bool(r.get('pass') if cmd in ('push','view') else r.get('grasp_pass') if cmd=='grasp' else r.get('picked') and r.get('placed') and not r.get('aborted')),frames=len(d['t']),controls=len(d['cmd']),goal_xy=r['env']['GOAL'],rigid_transform={k:r['env'][k] for k in ('OFFX','OFFY','PILE_YAW_DEG')},status='recorded')
+ save(row/'manifest.json',m)
+if __name__=='__main__':
+ assert sha(legophys._native.__file__)==ID['native_sha256'] and sha(ROB)==ID['robot_sha256'] and sha(ID['wheel'])==ID['wheel_sha256']; lane=int(sys.argv[1]); lanes=int(sys.argv[2]);
+ for n,job in enumerate(jobs()):
+  if time.time()>=cutoff:break
+  if n%lanes!=lane:continue
+  try:one(*job)
+  except Exception:traceback.print_exc();time.sleep(3)
