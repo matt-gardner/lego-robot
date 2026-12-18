@@ -455,6 +455,19 @@ def main(out):
                 state["phase"] = "hold"
             else:
                 rep["hold_raise_ik_failed"] = True
+        # F: a long edge-pinched part can rise at its center while its far corner remains on support.
+        # If still in real jaw contact, use bounded *vertical* measured increments before the hold.
+        # This is an action planner, not an admission criterion; terminal certification is independent.
+        if TILT and TILT.get('lift_up') and os.environ.get('KEEP_FIRST_LIFT')=='1':
+            raised=[]
+            for _i in range(5):
+                PS=np.asarray(w.poses());clouds=world_points(PS,locs);mins=np.array([v.min(0) for v in clouds]);maxs=np.array([v.max(0) for v in clouds]);floor_mm=float((mins[TARGET,2]-TABLE_Z)*1000);sep=np.linalg.norm(np.maximum(np.maximum(mins-maxs[TARGET],mins[TARGET]-maxs),0.),axis=1);sep[TARGET]=np.inf;clear_mm=float(sep.min()*1000);jaw=sorted({int(a) for a,b,*_ in w.current_arm_contacts() if b==TARGET+1 and a in (4,5)});row=dict(floor_mm=floor_mm,neighbor_bound_mm=clear_mm,jaw_links=jaw);raised.append(row)
+                if not jaw or (floor_mm>5 and clear_mm>2):break
+                sp=np.asarray(robot.site_pose(w,'grasp',w.joints())[:3]);seed=np.asarray(w.joints());qn,_=ik(sp+[0.,0.,.007],heading,seed)
+                if qn is None:row['ik_refused']=True;break
+                oldz=float(PS[TARGET,2]);state['phase']='lift';servo.move(np.r_[qn,CLOSE],sec(.55));servo.hold(sec(.2));row['actual_target_dz_mm']=float((w.poses()[TARGET][2]-oldz)*1000)
+                if row['actual_target_dz_mm']<1.:break
+            rep['edge_clearance_lift_plan']=raised;state['phase']='hold'
         _pj0, _Rj0 = _in_jaw()
         zmax = []
         servo.hold(sec(1.0))
