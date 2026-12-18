@@ -125,7 +125,7 @@ def _place(w, robot, servo, state, rep, locs, lift, heading, opened, q0, sec, ik
     _links_open = np.asarray(w.arm_poses(), float)
     # Post-release check (coordinator; s73: a released part stayed wedged on the fixed finger and rode home).
     import release_check
-    _jaw = os.environ.get("RELEASE_JAW", "0") == "1"
+    _jaw = os.environ.get("RELEASE_JAW", "1") == "1"
     _rk = {}
     if _jaw:
         # generic release (coordinator): open fully, back the fixed finger off along the jaw axis with a small slow
