@@ -50,7 +50,8 @@ def verify(m,d):
  if not j['bit_exact_all']:reasons.append('replay mismatch')
  return dict(replay_energy_checked=True,bit_exact=j['bit_exact_all'],behavior_success=behavior,review_only=bool(reasons),reasons=reasons)
 def worker(kind):
- while True:
+ # A lane already inside verify/export drains; don't pick up more backlog past cutoff.
+ while time.time()<cut:
   queue=[];active=False
   for f in sorted(root.glob('D*/manifest.json')):
    m=json.loads(f.read_text());d=f.parent;active|=m['status']=='generating'

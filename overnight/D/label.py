@@ -4,7 +4,9 @@ Uses shard C's pinned separate non-MSAA segmentation renderer; RGB is not labele
 from collect import *
 import tempfile,zipfile,io
 from PIL import Image
-sys.path.insert(0,str(repo/'src'));from so101.control_model.command import BaseCommand
+# This pure BaseCommand module has no trainer dependencies; its parent package's __init__ imports torch/cv2.
+import runpy
+BaseCommand=runpy.run_path(str(repo/'src/so101/control_model/command.py'))['BaseCommand']
 render=Path(os.environ.get('SHARD_C_RENDER','/tmp/shard-d-render/rust/legophys/grasp/pile_pick/pp_render.py'));render_sha='9916f24c7068ec55a9d7afbf117c2867da969ed78094f902e8326ceb917156b3'
 def rect(x,y,width,height):return [float(x),float(y),float(max(width,height)),float(min(width,height)),0. if width>=height else -np.pi/2]
 def label(d):
