@@ -36,7 +36,12 @@ def index():
   if not m.get('recording'):reasons.append(m.get('preflight_refusal',m.get('failure_reason',m['status'])))
   else:
    if not orig:reasons.append('original_negative')
-   elif cmd=='view':reasons.append('awaiting_named_target_wrist_image_validation')
+   elif cmd=='view':
+    g=d/'held_view_geometry_id.json'
+    if g.exists():
+     check=read(g);assert check['recording_sha256']==m['recording_sha256'];good=bool(check['passed'])
+     if not good:reasons.append('held_wrist_target_pixel_gate_failed')
+    else:reasons.append('awaiting_named_target_wrist_image_validation')
    elif cmd=='grasp' and (d/'secure_hold_check.json').exists():good=qualified(d)['physical_hold_check_pass']
    elif cmd=='place' and (d/'frozen_goal_check.json').exists():
     g=read(d/'frozen_goal_check.json');sr=read(d/'suffix_result.json');good=g['check_pass'] and sr['frozen_face_terminal_tilt_deg']<=5 and sr['release_check']['outcome']=='clear' and read(d/'prefix_exact.json')['all_pose_joint_link_comparisons_exact'] and qualified(c.OUT/m['secure_grasp_prefix'])['physical_hold_check_pass']

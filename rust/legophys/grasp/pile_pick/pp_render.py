@@ -11,10 +11,9 @@ from pile_pick import quat_rot
 FX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "fasttests", "fixtures", "stack_place_3003_press.json")
 
 
-def main(npz, raw, size, cam_cfg):
+def original_scene_model(d):
+    """Build original visualization geometry only; no GL context, simulation or rasterization."""
     import mujoco
-    d = np.load(npz, allow_pickle=True)
-    W, H = map(int, size.split("x"))
     texts = json.loads(str(d["texts"])); T = int(d["target"]); rim = json.loads(str(d["rim"]))
     q = lambda v: " ".join(f"{x:.9g}" for x in np.ravel(v))
     assets, bodies, lo, hi = [], [], {}, {}
@@ -59,6 +58,14 @@ def main(npz, raw, size, cam_cfg):
         for gi in range(m.ngeom):
             if m.geom_bodyid[gi] == bid:
                 m.geom_rgba[gi][3] = 0.0
+    return m, lo, hi, texts, T
+
+
+def main(npz, raw, size, cam_cfg):
+    import mujoco
+    d = np.load(npz, allow_pickle=True)
+    W, H = map(int, size.split("x"))
+    m, lo, hi, texts, T = original_scene_model(d)
     m.vis.global_.offwidth, m.vis.global_.offheight = max(W, 640), max(H, 480)
     m.vis.quality.offsamples = 4
     data = mujoco.MjData(m)
