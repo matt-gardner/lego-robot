@@ -8,6 +8,10 @@ from shard_c_collect import save,sha,ID,cutoff
 from scipy.spatial import cKDTree
 assert time.time()<cutoff and sha(legophys._native.__file__)==ID['native_sha256'] and sha(p.ROBOT)==ID['robot_sha256'] and sha(row0/'episode.npz')==m0['recording_sha256'];row.mkdir();start=time.time();T=m0['target_index'];P=d['bodies'];Q=d['q'];L=d['links'];times=d['t'];commands=d['cmd'];phase=d['phase'];tk=np.rint(times/.002).astype(int);n=len(commands);assert tk[-1]==n and np.all(commands[-100:]==commands[-1]);w,robot,pj,texts,rim=p.build();assert w.dt==.002;loc=[p.shape_points(x) for x in texts];me=p.world_points(P[-1],loc);held=Q[-1];site0=np.asarray(robot.site_pose(w,'grasp',held.tolist()));R0=p.quat_rot(site0[3:]);rel=(me[T]-site0[:3])@R0;bodyrel=(P[-1,T,:3]-site0[:3])@R0;other=np.vstack([g for i,g in enumerate(me) if i!=T]);tree=cKDTree(other[:,:2]);limits=np.asarray(w.arm_limits());cand=[];selected=None
 m={k:m0[k] for k in ('seed','split','split_group','target_part','target_index','pile','coverage','accepted_record','accepted_list_sha256','pile_sha256','snapshot_sha256','native_sha256','wheel_sha256','robot_sha256')};m.update(id=row.name,command='place',status='generating',actual_images=False,trainer_load_tested=False,secure_grasp_prefix=row0.name,prefix_sha256=m0['recording_sha256'],prefix_ticks=n,secure_grasps_tried=1,driver='shard_c_grasp_first.py',source_commit=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),env=env,started_utc=datetime.datetime.now(datetime.timezone.utc).isoformat());save(row/'manifest.json',m)
+from shard_e_secure import audit as secure_audit
+secure=secure_audit(row0);m['terminal_secure_source_pass']=secure['physical_hold_check_pass'];save(row/'manifest.json',m)
+if not secure['physical_hold_check_pass']:
+ m.update(status='generation_failed',failure_reason='terminal_named_contact_or_nonrobot_support_clearance_unproven',physics_ticks=0);save(row/'manifest.json',m);sys.exit(0)
 for pan in (18,-18,28,-28,38,-38,50,-50,65,-65,80,-80):
  qpan=held.copy();qpan[0]+=np.deg2rad(pan);qpan[5]=rr.CLOSE
  if not limits[0,0]<qpan[0]<limits[0,1]:continue

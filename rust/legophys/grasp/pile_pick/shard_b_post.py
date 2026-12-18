@@ -24,8 +24,10 @@ def status():
    v=read(d/'episode.verify.json');inputs=read(d/'inputs.done.json',{});ref=read(d/'public_command.json',{});rr=read(d/'inputs.receipt.json',{});motion=read(d/'episode.motion.json',{});export=bool(rr.get('aligned_load_verified'));behavior=orig;review=not orig;checked={};
    if not orig:reasons.append('original_negative');x['failures']+=1
    if cmd=='view':behavior=orig and inputs.get('viewtest')==0
-   if cmd=='grasp':behavior=orig and bool(motion.get('from_hold_onset_through_last_observation'))
-   if cmd=='place':behavior=orig and goal_audit(d,m)['check_pass']
+   if cmd in ('grasp','place') and orig:
+    from shard_e_secure import audit as secure_check
+    source=d if cmd=='grasp' else O/m['secure_grasp_prefix'];held=secure_check(source);behavior=bool(held['physical_hold_check_pass'] and (motion.get('from_hold_onset_through_last_observation') if cmd=='grasp' else goal_audit(d,m)['check_pass']));
+    if not held['physical_hold_check_pass']:reasons.append('terminal_named_jaw_or_off_support_unproven')
    if cmd=='push':
     auditfile=d/'push_rule_comparison.json';pa=read(auditfile,{});
     if motion and (d/'motion.done.json').exists() and (not pa or (v and pa.get('exact_replay_contact_summary') is None)):
