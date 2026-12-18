@@ -444,7 +444,7 @@ def main(out):
                     zt = max(zt, float(ow[m_, 2].max()))
             return bot_ - zt
         c0 = _clear()
-        if c0 < 0.035:
+        if c0 < 0.035 and os.environ.get('KEEP_FIRST_LIFT')!='1':
             # raise the hold until the part is >= 35 mm clear of the pile beneath it (vertical, same orientation)
             s_ = np.asarray(robot.site_pose(w, "grasp", w.joints())[:3])
             qh, _ = ik(s_ + [0, 0, 0.035 - c0], heading, np.r_[lift, CLOSE])
@@ -531,6 +531,10 @@ def main(out):
     Rb = quat_rot(w.poses()[TARGET][3:])
     Pf = np.asarray(w.poses())
     fp = Pf[TARGET]
+    if os.environ.get('GRASP_ONLY')=='1' and 'grasp_pass' in rep:
+        raw=rep['grasp_pass']; terminal_jaws=sorted({int(a) for a,b,*_ in w.current_arm_contacts() if b==TARGET+1 and a in (4,5)}); terminal_dz_mm=float((fp[2]-P_set[TARGET][2])*1000)
+        rep.update(raw_lift_and_drift_pass=raw,terminal_jaw_links=terminal_jaws,terminal_lift_from_settled_mm=terminal_dz_mm,keep_first_lift=os.environ.get('KEEP_FIRST_LIFT')=='1')
+        rep['grasp_pass']=bool(raw and terminal_jaws and terminal_dz_mm>0)
     zax = quat_rot(fp[3:])[:, 2]
     # Tilt = change of the part's world-up direction vs its settled pre-pick pose (catalog body +Z is often
     # horizontal, so the absolute body-Z tilt mislabels upright placements as 90 deg). Absolute kept for reference.

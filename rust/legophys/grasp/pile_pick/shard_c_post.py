@@ -36,6 +36,9 @@ def status():
   else:
    v=row/'episode.verify.json'; inp=row/'inputs.receipt.json'; im=row/'inputs.done.json';vis=json.loads(im.read_text()).get('viewtest') if im.exists() else None
    verified=v.exists();export=inp.exists();behavior=orig and (m['command']!='view' or vis==0);review=False
+   if m['command']=='grasp' and orig:
+    from shard_f_terminal import audit as terminal_audit
+    if not terminal_audit(row)['physical_terminal_hold']:behavior=False;review=True;reasons+=['target_not_held_at_terminal_observation']
    if m['command']=='place':
     from shard_c_goal import audit
     frozen=audit(row,m)

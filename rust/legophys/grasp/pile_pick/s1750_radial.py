@@ -28,7 +28,7 @@ env = dict(os.environ, PILE_YAW_DEG=repr(yd),OFFX=repr(float(o[0])),OFFY=repr(fl
 if env['CMD']=='grasp':
     # Planner-only: choose swept bands using the actual jaw table and jaw-parallel heading ranks.
     # Keep the named target and input pile unchanged; original physical criteria and native dynamics are unchanged.
-    env['JAW_PARALLEL']='1'
+    env.update(JAW_PARALLEL='1',KEEP_FIRST_LIFT='1')
 if env['CMD']=='push':
     g = wp[t][:,:2] @ np.array([[c,s],[-s,c]]) + o
     th = math.radians(float(env['DIR_DEG']))
