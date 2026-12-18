@@ -8,7 +8,7 @@ import numpy as np
 from scipy.optimize import least_squares
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation as RR
-root=Path(os.environ['O']); src=root/'grasp87.npz';out=root/'grasp-first-87-pilot';out.mkdir(exist_ok=True);d=np.load(src);r=json.loads(str(d['result']));T=int(d['target']);assert T==87 and r['grasp_pass'];os.environ.update({k:v for k,v in r['env'].items() if v is not None});os.environ.update(TARGET=str(T),GRASP_ONLY='0',GOAL='0,0');import pile_pick as p
+root=Path(os.environ['O']); src=root/'grasp87.npz';out=Path(os.environ.get('S1750_PILOT_DIR',str(root/'grasp-first-87-pilot')));out.mkdir(exist_ok=True);assert not (out/'outcome.json').exists(), 'preserve completed pilot; use a new directory';d=np.load(src);r=json.loads(str(d['result']));T=int(d['target']);assert T==87 and r['grasp_pass'];os.environ.update({k:v for k,v in r['env'].items() if v is not None});os.environ.update(TARGET=str(T),GRASP_ONLY='0',GOAL='0,0');import pile_pick as p
 from pp_record import SmoothServo,CLOSE
 w,robot,pile,texts,_=p.build(); nq=np.asarray(w.arm_limits());doc=json.loads(p.ROBOT.read_text());geo=[]
 for j,gs in enumerate(doc['description']['links']):
