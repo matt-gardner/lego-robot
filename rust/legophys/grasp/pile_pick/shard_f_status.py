@@ -7,4 +7,4 @@ while time.time()<cutoff+3600:
  for m in sorted(OUT.glob('F-*/manifest.json')):
   d=m.parent
   if not (d/'causal_readback.json').exists() and all((d/k).exists() for k in ('episode.proprio.npz','episode.applied.npz','inputs.receipt.json','public_command.json','verify.done.json')):audit(d)
- time.sleep(10)
+ time.sleep(60)
