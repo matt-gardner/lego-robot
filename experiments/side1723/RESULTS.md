@@ -12,6 +12,10 @@ Case artifacts: `/mnt/dockyard/lego-robot-data/outputs/side1723/`. Original pile
 - Identified by segmentation (`s1723t109/yellow-id.png`); tan 1×8 above = body 59. Load probe on the original intact pile: yellow pushes upward on tan 59 by 0.0168 N, and on windscreen 54 by 0.219 N; 54 supports blue plate 72 by 0.292 N. Blue is not a direct 23 contact. These are averages over 0.4–0.5 s of settled precontact native impulse ledger at triage placement; not a claim that all load comes from the blue plate.
 - `s1723t23/end_attempt.mp4`: end pinch failed; +0.607 mm at lift, 59 neighbors >1 mm final (max 23.36 mm). `wide_v1.mp4`: across 32 mm exposed section, −0.208 mm lift, 22 neighbors >1 mm final (max 34.19 mm). Both ended empty. Switched to the requested 1×8 rather than moving the chassis out by hand.
 
+## Requested tan 1×8, body 59 / 925p0h
+
+Under `s1723t59/`, `tan` is an invalid miss: the initial rigid placement caused up to 97.6 mm pre-approach neighbour displacement; the pickup consequently targeted stale coordinates. `tan_outer` starts still (largest change ~0.000003 mm through settling), but the arm collides with neighbours on approach (body 123 reaches 108.1 mm displacement). The target ended the lift 2.75 mm lower rather than held. Neither recording is a successful extraction. An independently planned end-on sidewall approach is being evaluated, with no change to the original pile.
+
 ## Other examined cases
 
 Handle plate 2540, seed 1728 body 55: empty lift, −0.353 mm. Hollow panel 2362b, seed 1727 body 104: empty lift, +0.0004 mm. Slope 3037p10, seed 1725 body 77: lifted 43.9 mm but did not reach destination (110.4 mm miss). Plans and original recordings and phase measurements for these attempts are in the identically named case directories under the artifact root. Seed 1723 bracket 30250p01, body 98, directly supported 117/912; default local-section planner returned no feasible pose after 105 placements (not a proof of physical impossibility).
