@@ -33,6 +33,12 @@ if "GOAL" not in os.environ:
     wpT = shape_points(texts[T]) @ _pp.quat_rot(P2[T][3:]).T + P2[T][:3]
     tgt = wpT[:, :2].mean(0)
     cands = pick_plan.goal_candidates(P2, texts, tgt, clear=float(os.environ.get("GOAL_CLEAR", "0.06")))
+
+    def _seg_r(g):      # closest approach of the straight target->goal transport line to the arm base axis
+        d = g - tgt; u = np.clip(-(tgt @ d) / max(d @ d, 1e-12), 0, 1)
+        return float(np.linalg.norm(tgt + u * d))
+    inside = [gc for gc in cands if _seg_r(gc[0]) >= float(os.environ.get("GOAL_MIN_PATH_R", "0.14"))]
+    cands = inside or cands
     cands.sort(key=lambda gc: abs(np.linalg.norm(gc[0] - tgt) - float(os.environ.get("GOAL_DIST", "0.09"))))
     g = cands[0][0]
     os.environ["GOAL"] = f"{g[0]:.4f},{g[1]:.4f}"

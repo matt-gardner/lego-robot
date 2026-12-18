@@ -421,11 +421,14 @@ def plan_tilted(w, robot, robot_doc, P, texts, plan, opened, max_tilt_deg=75.0, 
 
 
 def goal_candidates(P, texts, ref_xy, clear=None):
-    """All grid goals (choose_goal's grid) with >= WRIST_CLEAR (or `clear`) free of parts, nearest to ref_xy first."""
+    """All grid goals (radius 0.15-0.26 m, azimuth within +-GOAL_ANG_MAX deg, default 150; was 75, which left no
+    goal near targets beside the base on sparse piles) with >= WRIST_CLEAR (or `clear`) free of parts, nearest to
+    ref_xy first."""
     wp = np.vstack(world_points(P, [shape_points(t) for t in texts]))
     out = []
+    amax = float(os.environ.get("GOAL_ANG_MAX", "150"))
     for rr in np.arange(0.15, 0.27, 0.01):
-        for a in np.radians(np.arange(-75, 76, 5)):
+        for a in np.radians(np.arange(-amax, amax + 1, 5)):
             g = np.array([rr * math.cos(a), rr * math.sin(a)])
             clr = float(np.linalg.norm(wp[:, :2] - g, axis=1).min())
             if clr >= (WRIST_CLEAR if clear is None else clear):

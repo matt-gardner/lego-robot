@@ -10,8 +10,10 @@ HERE = Path(__file__).resolve().parent
 out = Path(sys.argv[1]); out.mkdir(parents=True, exist_ok=True)
 MAX_PICKS = int(os.environ.get("MAX_PICKS", "6")); MAX_FAILS = int(os.environ.get("MAX_FAILS", "2"))
 log = out / "seq.jsonl"
-start, exclude, fails = None, [], 0
-for k in range(MAX_PICKS):
+start, exclude, fails, pre_aborts = None, [], 0, 0
+for k in range(MAX_PICKS + int(os.environ.get("MAX_PRE_ABORTS", "8"))):
+    if k - pre_aborts >= MAX_PICKS:
+        break
     env = dict(os.environ, EXCLUDE=",".join(map(str, exclude)))
     if start:
         env["START_POSES"] = start
@@ -33,9 +35,11 @@ for k in range(MAX_PICKS):
     with open(out / f"pick{k}_t{T}.log", "w") as fh:
         subprocess.run([sys.executable, "-u", str(HERE / "dense_run.py"), str(npz)], env=env, stdout=fh, stderr=subprocess.STDOUT)
     if not npz.exists():
+        # aborted before any motion (e.g. place_unreachable, reorient_unreachable): no trajectory, nothing moved, so it
+        # is not a failed pick; exclude the target and try the next feasible one (bounded by MAX_PRE_ABORTS)
         open(log, "a").write(json.dumps(dict(step=k, target=T, part=c["part"], status="no_npz (aborted before motion)")) + "\n")
-        exclude.append(T); fails += 1
-        if fails >= MAX_FAILS:
+        exclude.append(T); pre_aborts += 1
+        if pre_aborts >= int(os.environ.get("MAX_PRE_ABORTS", "8")):
             break
         continue
     d = np.load(npz, allow_pickle=True); r = json.loads(str(d["result"]))

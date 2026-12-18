@@ -16,5 +16,7 @@ for k, v in (res.get("env") or {}).items():
         env[k] = v
 for kv in sys.argv[3:]:
     k, v = kv.split("=", 1)
+    if v == "-":                 # KEY=- removes KEY from the recorded env
+        env.pop(k, None); continue
     env[k] = v
 sys.exit(subprocess.run([sys.executable, "-u", str(HERE / "dense_run.py"), sys.argv[2]], env=env).returncode)

@@ -32,14 +32,46 @@ FPS = 30
 DIAG_JAW = os.environ.get("DIAG_JAW") == "1"
 
 
+_CO_REF = None
+
+
+def _co_off(goal_xy, off):
+    """Held site-brick offset at the goal when the gripper co-rotates with the pan (TRANSPORT_COROTATE)."""
+    if _CO_REF is None:
+        return np.asarray(off, float)
+    o = np.asarray(off, float)
+    for _ in range(3):
+        p_ = np.asarray(goal_xy) + o
+        a = math.atan2(p_[1], p_[0]) - _CO_REF
+        o = np.array([[math.cos(a), -math.sin(a)], [math.sin(a), math.cos(a)]]) @ np.asarray(off, float)
+    return o
+
+
+def _transport_pts(site0, dst):
+    """Transport waypoints every 5 mm at constant height. If the start is beyond TRANSPORT_RIN (default 0.21 m) from
+    the base axis, first pull radially in to that radius (the reachable band is narrow at the outer edge; sparse s41:
+    straight lines from r=0.24 left reach)."""
+    rin = float(os.environ.get("TRANSPORT_RIN", "0.21"))
+    pts = [np.asarray(site0, float)]
+    r0 = float(np.linalg.norm(site0[:2]))
+    if r0 > rin and np.linalg.norm(dst[:2]) < r0:
+        pts.append(np.r_[np.asarray(site0[:2]) * (rin / r0), site0[2]])
+    pts.append(np.asarray(dst, float))
+    out = []
+    for a, b in zip(pts[:-1], pts[1:]):
+        k = max(1, int(np.linalg.norm(b[:2] - a[:2]) / 0.005))
+        out += [a + (b - a) * i / k for i in range(1, k + 1)]
+    return out
+
+
 def place_path(ik, site0, off, goal_xy, z_place, heading, seed):
     """Joint path for transport (site0 -> goal+off at site0 height, 5 mm steps) and place descent (to z_place, 2 mm
     steps). Returns (transport qs, descent qs, failures); a failure is recorded, never skipped silently."""
-    dst = np.r_[np.asarray(goal_xy) + off, site0[2]]
-    k = max(1, int(np.linalg.norm(dst[:2] - site0[:2]) / 0.005))
+    dst = np.r_[np.asarray(goal_xy) + _co_off(goal_xy, off), site0[2]]
+    tp = _transport_pts(site0, dst)
+    k = len(tp)
     qt, qd, fails = [], [], []
-    for i in range(1, k + 1):
-        pos = site0 + (dst - site0) * i / k
+    for i, pos in enumerate(tp, 1):
         q, ep = ik(pos, heading, seed)
         if q is None:
             fails.append(dict(phase="transport", step=i, of=k, pos_mm=np.round(pos * 1e3, 2).tolist(), err_mm=round(float(np.linalg.norm(ep)) * 1e3, 3)))
@@ -83,16 +115,20 @@ def _place(w, robot, servo, state, rep, locs, lift, heading, opened, q0, sec, ik
     site = np.asarray(robot.site_pose(w, "grasp", w.joints())[:3])
     brick = np.asarray(w.poses()[TARGET][:3])
     off = site[:2] - brick[:2]                                  # site-to-brick offset as actually held
+    if _CO_REF is not None:                                     # express it in the lift-site (unrotated) frame
+        a0 = -(math.atan2(site[1], site[0]) - _CO_REF)
+        off = np.array([[math.cos(a0), -math.sin(a0)], [math.sin(a0), math.cos(a0)]]) @ off
     zb = float(brick[2]); Rb = quat_rot(w.poses()[TARGET][3:])
     bottom_rel = float((locs[TARGET] @ Rb.T)[:, 2].min()) + zb - site[2]
     reachable_goal(ik, site, off, TABLE_Z - 0.0005 - bottom_rel, heading, np.r_[lift, CLOSE], np.asarray(w.poses()),
                    _TEXTS, rep, "place_reach_held")
-    dst = np.r_[GOAL_XY + off, site[2]]
-    k = max(1, int(np.linalg.norm(dst[:2] - site[:2]) / 0.005))
+    dst = np.r_[GOAL_XY + _co_off(GOAL_XY, off), site[2]]
+    tp = _transport_pts(site, dst)
+    k = len(tp)
     qs, seed = [], np.r_[lift, CLOSE]
     ikf = rep.setdefault("ik_failures", [])
-    for i in range(1, k + 1):
-        q, ep = ik(site + (dst - site) * i / k, heading, seed)
+    for i, pos in enumerate(tp, 1):
+        q, ep = ik(pos, heading, seed)
         if q is None:
             ikf.append(dict(phase="transport", step=i, of=k, err_mm=round(float(np.linalg.norm(ep)) * 1e3, 3)))
             break
@@ -234,8 +270,17 @@ def main(out):
 
     TILT = json.loads(os.environ["TILT_JSON"]) if os.environ.get("TILT_JSON") else None
 
+    CO_REF = [None]       # TRANSPORT_COROTATE: azimuth of the lift site; after it is set, heading/rot co-rotate with the pan
+
     def ik(pos, heading, seed):
-        kw = {"desired_rot": [list(map(float, r)) for r in TILT["rot"]]} if TILT else {}
+        rot = np.asarray(TILT["rot"], float) if TILT else None
+        if CO_REF[0] is not None:
+            dpan = math.atan2(pos[1], pos[0]) - CO_REF[0]
+            heading = heading + dpan
+            if rot is not None:
+                c_, s_ = math.cos(dpan), math.sin(dpan)
+                rot = np.array([[c_, -s_, 0.], [s_, c_, 0.], [0., 0., 1.]]) @ rot
+        kw = {"desired_rot": [list(map(float, r)) for r in rot]} if rot is not None else {}
         q, ep, er, ok = robot.ik(w, "grasp", list(map(float, pos)), heading, seed=list(map(float, seed)), **kw)
         return (np.asarray(q[:5]) if ok else None), ep
     chosen = None
@@ -294,8 +339,11 @@ def main(out):
     # Pre-pick reachability of goal + planned held offset along the whole transport/place path (s65: the place target
     # at radius 274 mm was unreachable and the transport path silently stopped 21.6 mm short).
     site_lift = np.asarray(robot.site_pose(w, "grasp", np.r_[lift, CLOSE])[:3])
+    if os.environ.get("TRANSPORT_COROTATE", "1") == "1":
+        CO_REF[0] = math.atan2(site_lift[1], site_lift[0])
+        globals()["_CO_REF"] = CO_REF[0]
     reo = None
-    if TILT and os.environ.get("REORIENT", "1") == "1":
+    if TILT and os.environ.get("REORIENT", "1") == "1" and os.environ.get("GRASP_ONLY") != "1":
         # Place upright on the part's own up face: after the lift, rotate the gripper about the grasp site so the
         # approach axis n (the part's up axis at pick) becomes vertical; transport/place then use that rotation.
         import pick_plan as _pk
@@ -309,7 +357,7 @@ def main(out):
         import pick_plan as _pk2
         _goals = [np.asarray(GOAL_XY, float)] + [np.asarray(g_, float) for g_, _c in _pk2.goal_candidates(P_set, texts, GOAL_XY)[:40]]
         for _g in _goals:
-            g_site = np.r_[_g + (contact[:2] - p[:2]), 0.0]
+            g_site = np.r_[_g + _co_off(_g, contact[:2] - p[:2]), 0.0]
             for z_ in np.arange(site_lift[2], 0.025, -0.005):
                 reo_site = g_site + [0, 0, z_]
                 qvs, _, _, okv = robot.ik(w, "grasp", list(map(float, reo_site)), heading, seed=list(map(float, np.r_[lift, CLOSE])))
@@ -331,7 +379,10 @@ def main(out):
             print(json.dumps(rep)); return
         site_lift = reo_site
         rep["reorient"] = dict(site_mm=np.round(reo_site * 1e3, 1).tolist())
-    if reachable_goal(ik, site_lift, contact[:2] - p[:2], float(contact[2]), heading, np.r_[lift if reo is None else reo, CLOSE], P_set, texts, rep,
+    _GONLY = os.environ.get("GRASP_ONLY") == "1"
+    if _GONLY:
+        rep["place_checks_skipped"] = "GRASP_ONLY"
+    elif reachable_goal(ik, site_lift, contact[:2] - p[:2], float(contact[2]), heading, np.r_[lift if reo is None else reo, CLOSE], P_set, texts, rep,
                       "place_reach_planned") is None:
         rep["status"] = "place_unreachable"
         print(json.dumps(rep)); return
@@ -525,7 +576,7 @@ def main(out):
     rep["query_wall_s"] = qtime[0]
     rep["legophys_config"] = getattr(legophys, "CONFIG", None)
     rep["env"] = {k: os.environ.get(k) for k in ("LEGOPHYS_PROFILE", "LEGOPHYS_NO_ARM_COUPLED_STABILIZATION", "JAW_BAND_RULE", "ARM_DT",
-                                                 "OPEN_FRAC", "JAW_PARALLEL", "REORIENT", "REORIENT_S", "RELEASE_JAW", "GRASP_ONLY", "PIVOT_ABORT_DEG", "OFFX", "OFFY", "PILE_YAW_DEG", "START_POSES",
+                                                 "OPEN_FRAC", "JAW_PARALLEL", "REORIENT", "REORIENT_S", "TRANSPORT_COROTATE", "GOAL_ANG_MAX", "RELEASE_JAW", "GRASP_ONLY", "PIVOT_ABORT_DEG", "OFFX", "OFFY", "PILE_YAW_DEG", "START_POSES",
                                                  "LEGOPHYS_STICK_R1", "ROBOT_FILE", "TILT_JSON", "HEADING_IDX", "GOAL")}
     rep["env"].update({k: v for k, v in os.environ.items() if k.startswith("LEGOPHYS_")})
     _rf = os.environ.get("ROBOT_FILE", "")
