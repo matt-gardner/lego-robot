@@ -1,0 +1,44 @@
+"""Frame-exact 7D pile pose + arm replay, tick ledger energy, phase + 100 ms diagnostic windows.
+Uses the reference untagged aggregate WorkEnergy accounting (substeps=False for ec70a6fd).
+"""
+import hashlib,json,os,sys
+from pathlib import Path
+import numpy as np
+
+src=Path(sys.argv[1]); d=np.load(src,allow_pickle=False); r=json.loads(str(d['result']))
+for k,v in r['env'].items():
+    if v is None: os.environ.pop(k,None)
+    else: os.environ[k]=v
+os.environ.update(PILE=r['pile'],ROBOT_FILE=r['robot_file'])
+import legophys,pile_pick as p
+sys.path.insert(0,str(p.HERE.parents[1]/'fasttests'))
+from work_energy_window import WorkEnergy
+sha=lambda f:hashlib.sha256(Path(f).read_bytes()).hexdigest()
+robot_sha=sha(p.ROBOT); native_sha=sha(legophys._native.__file__)
+assert robot_sha=='6d84c23507dfb4d2a61217d4f78f64821a04b528e817d146f95735064da59176'
+assert native_sha=='ca0b69a5dedae1eed54a321e10eb8c156321d976acf3bacc461544941538e042'
+assert 'profile=exact' in legophys.CONFIG and 'STICK_R1=1' in legophys.CONFIG and r['legophys_config']==legophys.CONFIG
+w,*_=p.build(); assert w.dt==0.002
+q=d['q']; b=d['bodies']; links=d['links']; tick=np.rint(d['t']/w.dt).astype(int); ph=d['tick_phase']; cmds=d['cmd']; assert len(ph)==len(cmds)
+target=int(d['target']); mask=np.arange(b.shape[1])!=target
+errors=np.zeros(4); vmax=(0.,None,None,None); acc=WorkEnergy(w); phases={}; windows=[]; j=0
+
+def compare(k):
+    db=np.abs(np.array(w.poses())-b[k]); errors[:]=np.maximum(errors,[np.linalg.norm(db[:,:3],axis=1).max()*1000,db[:,3:].max(),np.abs(np.array(w.joints())-q[k]).max(),np.abs(np.array(w.arm_poses())-links[k]).max()])
+
+assert tick[0]==0; compare(0); j+=1
+for i,(c,k_) in enumerate(zip(cmds,ph),1):
+    k=str(k_); p.control(w,c); acc.pre(w); w.step(1); acc.post(w)
+    t,de,work,_,_=acc.per_tick[-1]; phases.setdefault(k,[]).append((de,work));
+    if (i-1)%50==0: windows.append(dict(t_start_s=(i-1)*w.dt,t_end_s=t,excess_uJ=0.,phases=[]))
+    win=windows[-1]; win['t_end_s']=t; win['excess_uJ']+=(de-work)*1e6
+    if k not in win['phases']: win['phases'].append(k)
+    speed=np.linalg.norm(np.asarray(w.velocities())[mask,:3],axis=1); si=int(speed.argmax())
+    if speed[si]>vmax[0]: vmax=(float(speed[si]),int(np.flatnonzero(mask)[si]),k,t)
+    if j<len(tick) and tick[j]==i: compare(j); j+=1
+    if i%1000==0: print('tick',i,'/',len(ph),flush=True)
+assert j==len(tick)
+summary=acc.report(); phase_excess={k:float(np.diff(np.sum(v,axis=0)[::-1])[0]*1e6) for k,v in phases.items()}
+out=dict(run=src.name,sha256=sha(src),native_sha256=native_sha,robot_sha256=robot_sha,pile_sha256=sha(p.PILE/'pile.json'),config=legophys.CONFIG,dt=w.dt,env=r['env'],command_outcome=r,frames=j,pose_xyz_max_mm=errors[0],quat_max_abs=errors[1],joints_max_abs=errors[2],links_max_abs=errors[3],bit_exact_all=bool(np.all(errors==0)),max_neighbor_speed_m_s=vmax,energy_whole=summary,phase_excess_uJ=phase_excess,command_window_excess_uJ=sum(v for k,v in phase_excess.items() if k in ('view','hold','reorient','transport','place','push')),window_width_s=.1,flagged_100ms_gt_1uJ=[x for x in windows if x['excess_uJ']>1],max_window=max(windows,key=lambda x:x['excess_uJ']))
+src.with_suffix('.verify.json').write_text(json.dumps(out,indent=2,default=lambda x:x.item())+'\n')
+print(out['bit_exact_all'], summary['system_excess_uJ'],out['command_window_excess_uJ'],out['max_window'],flush=True)
