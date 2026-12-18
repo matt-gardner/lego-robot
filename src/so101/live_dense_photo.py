@@ -19,6 +19,7 @@ import drjit as dr
 import mitsuba as mi
 import numpy as np
 from scipy.spatial.transform import Rotation
+from so101.dense_oriented_command import projected_disk_mask, update_photo_command
 
 PROFILES = Path(__file__).with_name('renderer_profiles')
 DEFAULT_LDRAW = '/mnt/dockyard/lego-robot-data/lego-canonical/pieces/source'
@@ -124,7 +125,12 @@ class RecordedPhotoRenderer:
             if not (0<=dx<400 and 0<=dy<300 and table[dy,dx]):raise ValueError('destination center occluded')
         click=orig['target_click_xy']; dist=(xv-click[0])**2+(yv-click[1])**2;k=int(np.argmin(dist))
         if dist[k]>16:raise ValueError('recorded source click diverges from target')
-        cmd['entities'][0]['box_cxcywhr']=[float((xv.max()+xv.min()+1)/800),float((yv.max()+yv.min()+1)/600),float((xv.max()-xv.min()+1)/400),float((yv.max()-yv.min()+1)/300),0.]
+        goal_mask=None
+        if dest is not None:
+            freeze=json.loads((row/'frozen_command_source.json').read_text()); xy=freeze['goal_xy']; xy=list(map(float,xy.split(','))) if isinstance(xy,str) else xy
+            goal_mask=projected_disk_mask(rays.o,rays.d,xy,-.003,.010 if cmd['phrase']=='place' else .008,300,400)
+            if not goal_mask[dy,dx]:raise ValueError('goal disk not aligned with frozen source')
+        mask=np.zeros((300,400),bool);mask[yv,xv]=True;update_photo_command(cmd,mask,goal_mask)
         self._command=cmd; self._grounding={'visible_target_pixels':int(len(xv)),'click_xy':[int(xv[k]),int(yv[k])],'goal_xy':dest,'goal_center_visible':dest is not None,'same_source_camera':ref['source_camera_parameters'],'target_index':target,'target_part':texts[target]['part_id'],'source_tick':0}
 
     @property
