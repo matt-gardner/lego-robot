@@ -326,6 +326,12 @@ def main(out):
             return None, 0.0
         above, dz_above = highest(np.r_[at, q0[5]])
         high, lift = above, above
+        if TILT and TILT.get("lift_up") and above is not None:
+            # edge pinch: approach horizontally along n, but LIFT straight up from the grasp pose
+            for dz_l in np.arange(0.05, 0.0149, -0.005):
+                ql, _ = ik(contact + np.array([0., 0., dz_l]), heading, np.r_[at, q0[5]])
+                if ql is not None:
+                    lift = ql; break
         print("  approach/lift dz", dz_above, flush=True)
         if above is not None and dz_above >= 0.015 - 1e-9:
             chosen = (heading, contact, at, above, high, lift)
@@ -411,7 +417,7 @@ def main(out):
     servo.move(np.r_[lift, CLOSE], sec(1.5))
     servo.hold(sec(0.3))
     rep["lift_mm"] = float((w.poses()[TARGET][2] - z_lift) * 1e3)
-    rep["picked"] = bool(rep["lift_mm"] >= 0.6 * dz_above * 1e3)
+    rep["picked"] = bool(rep["lift_mm"] >= (15.0 if (TILT and TILT.get("lift_up")) else 0.6 * dz_above * 1e3))
     # in-jaw pose of the part (gripper link 4 frame) for drift / pivot-in-grip checks
     def _in_jaw():
         L4 = np.asarray(w.arm_poses()[4], float); R4 = quat_rot(L4[3:])

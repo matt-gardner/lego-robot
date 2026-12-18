@@ -11,7 +11,7 @@ for pile in map(Path, sys.argv[1:]):
     pj = json.loads((pile / "pile.json").read_text())
     texts = [(pile.parent / "pieces" / f"{r['part_id']}.json").read_text() for r in pj["plan"]]
     P = np.asarray(pj["final_poses_xyzwxyz"], float)
-    wd = world_points(P, [pick_plan.dense_points(t) for t in texts])
+    wd = world_points(P, [np.asarray(pick_plan.dense_points(t))[::3] for t in texts])
     n = len(P); z0 = min(float(w[:, 2].min()) for w in wd)
     cols = {r["part_id"]: None for r in pj["plan"]}
     out = []
@@ -22,6 +22,8 @@ for pile in map(Path, sys.argv[1:]):
             if j == i:
                 continue
             o = wd[j]
+            if float(o[:, 2].max()) < float(me[:, 2].min()) or not (np.all(o[:, :2].min(0) <= hi) and np.all(o[:, :2].max(0) >= lo)):
+                continue
             m = np.all((o[:, :2] >= lo) & (o[:, :2] <= hi), axis=1)
             if not m.any():
                 continue

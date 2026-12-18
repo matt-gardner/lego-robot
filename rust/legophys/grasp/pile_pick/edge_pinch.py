@@ -1,0 +1,99 @@
+"""Edge pinch of a plate from the side (Matt): approach horizontally toward a raised/overhanging edge, jaw axis along
+the plate normal (one pad on top, one underneath), pinching the plate thickness; lift straight up.
+Per-target base pose: pile yaw grid x target radius; first pose whose grasp, approach line and lift are all IK-feasible.
+usage: PILE=.. TARGET=.. edge_pinch.py OUT.json   (OUT is a base_search-style record with TILT_JSON for bs_run.py)"""
+import itertools, json, math, os, sys
+from pathlib import Path
+import numpy as np
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import dense_tilt, pick_plan
+from pile_pick import shape_points, world_points, quat_rot
+
+T = int(os.environ["TARGET"])
+d0 = Path(os.environ["PILE"]); pj = json.loads((d0 / "pile.json").read_text())
+texts = [(d0.parent / "pieces" / f"{r['part_id']}.json").read_text() for r in pj["plan"]]
+P0 = np.asarray(pj["final_poses_xyzwxyz"], float)
+w, robot = dense_tilt._robot()
+q0 = np.asarray(w.joints(), float)
+INSET = float(os.environ.get("EDGE_INSET_MM", "7")) * 1e-3     # pad overlap onto the plate from the edge
+
+
+def frame(P):
+    R = quat_rot(P[T][3:]); k = int(np.argmax(np.abs(R[2, :]))); u = R[:, k] * np.sign(R[2, k])
+    D = np.asarray(pick_plan.dense_points(texts[T])) @ R.T + P[T][:3]
+    return u, D
+
+
+def plan(P):
+    u, D = frame(P)
+    mid = D.mean(0)
+    s = (D - mid) @ u                                   # thickness coordinate
+    inplane = (D - mid) - np.outer(s, u)
+    # raised edge: highest points; outward in-plane direction from the plate centre
+    top = D[:, 2] >= D[:, 2].max() - 0.003
+    e = inplane[top].mean(0); e = e / np.linalg.norm(e)
+    edge_pt = mid + inplane[top].mean(0)
+    contact = edge_pt - e * INSET + u * float(s.mean() - (s.max() + s.min()) / 2)   # mid-thickness, inset from edge
+    # 5-DOF arm: the approach must lie in the arm plane -> retreat direction = horizontal toward the base
+    eb = -np.array([contact[0], contact[1], 0.0]); eb /= np.linalg.norm(eb)
+    if float(e @ eb) < math.cos(math.radians(float(os.environ.get("EDGE_ALIGN_DEG", "50")))):
+        return None, "edge_not_facing_base"
+    e = eb
+    u = u - (u @ e) * e; u /= np.linalg.norm(u)
+    # site rotation: vertical reference at heading 0 maps world z -> retreat dir (e), jaw axis (1,0,0) -> u
+    az = math.atan2(contact[1], contact[0])
+    qv, ep, er, ok = robot.ik(w, "grasp", [0.2 * math.cos(az), 0.2 * math.sin(az), 0.06], 0.0, seed=list(map(float, q0)))
+    if not ok:
+        return None, "ik_vertical_ref"
+    Rv = quat_rot(np.asarray(robot.site_pose(w, "grasp", qv)[3:]))
+    g0 = np.array([1.0, 0, 0]); z = np.array([0, 0, 1.0])
+    F0 = np.c_[g0, np.cross(z, g0), z]
+    for sgn in (1.0, -1.0):                              # pads are symmetric: jaw axis +/- plate normal
+        uu = sgn * u
+        rot = np.c_[uu, np.cross(e, uu), e] @ F0.T @ Rv
+        try_ = _try(rot, contact, e, uu)
+        if try_[0] is not None:
+            return try_
+    return try_
+
+
+def _try(rot, contact, e, u):
+    def ik(pos, seed):
+        q, ep, er, ok = robot.ik(w, "grasp", list(map(float, pos)), 0.0, seed=list(map(float, seed)), desired_rot=[list(map(float, r)) for r in rot])
+        return np.asarray(q[:5]) if ok else None
+    at = ik(contact, q0)
+    if at is None:
+        if os.environ.get("EP_DEBUG"):
+            print("ik_at", np.round(contact, 3), round(float(np.hypot(*contact[:2])), 3), np.round(e, 2), np.round(u, 2), file=sys.stderr)
+        return None, "ik_at"
+    for dz in (0.03, 0.04, 0.02):
+        ab = ik(contact + e * dz, np.r_[at, q0[5]])
+        if ab is not None:
+            break
+    else:
+        return None, "ik_approach"
+    lift = ik(contact + np.array([0, 0, 0.03]), np.r_[at, q0[5]])
+    if lift is None:
+        return None, "ik_lift"
+    tilt = dict(contact=contact.tolist(), n=e.tolist(), u=u.tolist(), rot=rot.tolist(), heading=0.0, lift_up=True,
+                plane_dev_deg=0.0, pad_depth_mm=INSET * 1e3, jaw_clear_mm=3.5, mode="edge_pinch")
+    return tilt, "ok"
+
+
+wp0 = world_points(P0, [shape_points(t) for t in texts])
+p = wp0[T][:, :2].mean(0)
+why = {}
+for k, (yd, r) in enumerate(itertools.product(range(0, 360, 15), tuple(np.round(np.arange(0.30, 0.47, 0.02), 2)))):
+    yaw = math.radians(yd); c, s_ = math.cos(yaw), math.sin(yaw)
+    off = np.array([r, 0.0]) - np.array([c * p[0] - s_ * p[1], s_ * p[0] + c * p[1]])
+    P = dense_tilt._place_P(P0, yaw, off)
+    tilt, st = plan(P)
+    why[st] = why.get(st, 0) + 1
+    if tilt:
+        rec = dict(status="ok", target=T, part=pj["plan"][T]["part_id"], stage="edge_pinch", tried=k + 1,
+                   PILE_YAW_DEG=repr(math.degrees(yaw)), OFFX=repr(float(off[0])), OFFY=repr(float(off[1])), TILT_JSON=json.dumps(tilt))
+        break
+else:
+    rec = dict(status="no_feasible_pose", target=T, why_counts=why)
+open(sys.argv[1], "w").write(json.dumps(rec) + "\n")
+print(json.dumps(dict(rec, TILT_JSON="...") if "TILT_JSON" in rec else rec))
