@@ -5,7 +5,7 @@ import numpy as np
 import legophys
 import pile_pick as p
 from push_try import load
-D=Path('/mnt/dockyard/lego-robot-data'); OUT=D/'outputs/overnight-20261218/C'; ROOT=D/'lego-canonical/piles-rust-v13-0616-list26'; HERE=Path(__file__).resolve().parent
+D=Path('/mnt/dockyard/lego-robot-data'); OUT=D/'outputs/overnight-20261218/F'; ROOT=D/'lego-canonical/piles-rust-v13-0616-list26'; HERE=Path(__file__).resolve().parent
 ID=json.loads((D/'outputs/dense-four-s1750/identity.json').read_text()); ROB=Path(ID['robot']); cutoff=datetime.datetime(2026,12,18,15,tzinfo=datetime.timezone.utc).timestamp()
 def sha(f): return hashlib.file_digest(open(f,'rb'),'sha256').hexdigest()
 def save(f,v):
@@ -30,6 +30,10 @@ def one(epoch,j,seed,pile,entry,h,cmd,name,compact=False):
  row=OUT/name
  if row.exists():return
  pj,P,texts=load(pile); wp=p.world_points(P,[p.shape_points(x) for x in texts]); lo=np.array([v.min(0) for v in wp]); hi=np.array([v.max(0) for v in wp]); ctr=(lo+hi)/2; radius=np.linalg.norm(ctr[:,:2]-ctr[:,:2].mean(0),axis=1); radial=radius.argsort().argsort()/(len(P)-1)
+ used=set()
+ for area in (OUT.parent/'C',OUT):
+  for f in area.glob('*/manifest.json'):
+   m=json.loads(f.read_text());used.add((m['seed'],m.get('target_index')))
  rows=[]
  for i in range(len(P)):
   overlap=np.all(np.minimum(hi[:,:2],hi[i,:2]+.003)>np.maximum(lo[:,:2],lo[i,:2]-.003),axis=1); overlap[i]=False; over=int((overlap & (hi[:,2]>hi[i,2]-.002)).sum()); near=int((np.linalg.norm(ctr[:,:2]-ctr[i,:2],axis=1)<.035).sum()-1)
@@ -49,6 +53,7 @@ def one(epoch,j,seed,pile,entry,h,cmd,name,compact=False):
     pid=pj['plan'][i]['part_id'];desc=json.loads(texts[i]).get('provenance',{}).get('description','');basic=bool(re.match(r'^(300[1-9]|3010|3622|3065)(?:\D|$)',pid));score+=60*(not basic)+max(0.,1-z)*1300+abs(hmm-11.2)*.9+over*20
     if not basic or z<.99:continue # no timeout-heavy fallback to plates, panels, brackets
 
+  if (seed,i) in used:continue
   rows.append((score,i,over,near))
  if not rows:
   row.mkdir();save(row/'manifest.json',dict(id=name,seed=seed,command=cmd,split=None,split_group=f'list26:seed_{seed:05d}',target_part=None,target_index=None,pile=str(pile),accepted_record=entry,accepted_list_sha256=h,status='generation_failed',plan_rc=0,preflight_refusal='no_upright_parallel_sided_brick',physics_ticks=0));return

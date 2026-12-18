@@ -19,7 +19,7 @@ def status():
  counts={}; allrows=[]
  for cmd in ('view','grasp','place','push'):
   counts[cmd]=dict(attempts=0,recordings=0,original_behavior_success=0,behavior_success=0,replay_energy_checked=0,bit_exact=0,review_only=0,input_exported=0,input_ready=0,trainer_load_tested=0,distinct_seeds=[],behavior_success_seeds=[],reasons={})
- for f in sorted(OUT.glob('C-*/manifest.json')):
+ for f in sorted(OUT.glob('F-*/manifest.json')):
   m=json.loads(f.read_text());row=f.parent;c=counts[m['command']];c['attempts']+=1;c['distinct_seeds'].append(m['seed']);orig=m.get('original_behavior_pass',False);c['original_behavior_success']+=int(orig);c['recordings']+=int(bool(m.get('recording'))); reasons=[]
   if m['status']=='generation_failed':
    log=row/'generation.log';rc=m.get('generation_rc',m.get('plan_rc'));why='generation_timeout' if rc==124 else 'planner_no_recording' if rc==0 else 'generation_process_error';detail=None
@@ -72,12 +72,12 @@ if __name__=='__main__':
    else:
     if time.time()>=cutoff:break # after cutoff only allow already-issued checks to finish
     jobs=[]
-    for f in sorted(OUT.glob('C-*/manifest.json')):
+    for f in sorted(OUT.glob('F-*/manifest.json')):
      m=json.loads(f.read_text());d=f.parent
      if kind=='verify' and (d/'priority-verify.log').exists() and not (d/'priority-verify.done.json').exists():continue
      if m.get('recording') and not (d/f'{kind}.done.json').exists():jobs.append((d,m))
     # Favor first coverage across commands, then successes, FIFO; retain all negatives.
-    done=collections.Counter(json.loads((x.parent/'manifest.json').read_text())['command'] for x in OUT.glob(f'C-*/{kind}.done.json'));jobs.sort(key=lambda j:(min(done[j[1]['command']],2),not j[1]['original_behavior_pass'],j[0].name));
+    done=collections.Counter(json.loads((x.parent/'manifest.json').read_text())['command'] for x in OUT.glob(f'F-*/{kind}.done.json'));jobs.sort(key=lambda j:(min(done[j[1]['command']],2),not j[1]['original_behavior_pass'],j[0].name));
     if jobs:
      d,m=jobs[0];print(d.name,flush=True);stage(d,m,kind)
     else:
