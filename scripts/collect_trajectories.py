@@ -169,6 +169,26 @@ class _SkipPlace(Exception):
     pass
 
 
+def base_pose(r):
+    """Robot base pose relative to the pile for one recording (Matt: the base may be moved per target). The harness places
+    the pile rigidly about the arm (yaw about the pile-frame origin, then offset); equivalently the base sits at the
+    inverse transform in the pile frame. Values come from what the recording actually used (result env/offset_m), so
+    verify-replay and the manifest agree."""
+    import math
+    env = r.get("env") or {}
+    off = r.get("offset_m") or [env.get("OFFX"), env.get("OFFY")]
+    try:
+        yaw = float(env.get("PILE_YAW_DEG") or 0.0)
+        ox, oy = float(off[0]), float(off[1])
+    except (TypeError, ValueError):
+        return dict(pile_yaw_deg=env.get("PILE_YAW_DEG"), pile_offset_m=off, base_in_pile_frame=None, source="env")
+    c, s = math.cos(math.radians(-yaw)), math.sin(math.radians(-yaw))
+    bx, by = -ox, -oy   # base (world origin) in the pile frame: R(-yaw) @ (0 - off)
+    return dict(pile_yaw_deg=yaw, pile_offset_m=[ox, oy],
+                base_in_pile_frame=dict(x_m=c * bx - s * by, y_m=s * bx + c * by, yaw_deg=-yaw),
+                search=env.get("BASE_SEARCH"), source="recording")
+
+
 def _mode_check(cmd, r):
     """Per-command success criterion (replaces placed/release for the single-command modes): (ok, failure, detail, outcome)."""
     if cmd == "grasp":
@@ -293,6 +313,7 @@ def run_single(cmd, pile, pd, batch, seed):
         r = json.loads(str(np.load(npz, allow_pickle=True)["result"]))
         re_ = r.get("env") or {}
         m.update(legophys_config=r.get("legophys_config"), env=re_, robot_sha256_recorded=r.get("robot_sha256"), sim_s=r.get("sim_s"),
+                 base_pose=base_pose(r),
                  placement=dict(OFFX=re_.get("OFFX"), OFFY=re_.get("OFFY"), PILE_YAW_DEG=re_.get("PILE_YAW_DEG"), GOAL=re_.get("GOAL"),
                                 TILT_JSON=re_.get("TILT_JSON"), HEADING_IDX=re_.get("HEADING_IDX"), START_POSES=None,
                                 goal_pose=np.asarray(np.load(npz, allow_pickle=True)["goal"]).tolist()))
@@ -367,7 +388,7 @@ for pile in piles:
             m.update(verified=False, failure="no_npz", detail=s.get("status")); trajs.append(m); continue
         import numpy as np
         r = json.loads(str(np.load(npz, allow_pickle=True)["result"]))
-        m.update(legophys_config=r.get("legophys_config"), env=r.get("env"),
+        m.update(legophys_config=r.get("legophys_config"), env=r.get("env"), base_pose=base_pose(r),
                  placement=dict(OFFX=(r.get("env") or {}).get("OFFX"), OFFY=(r.get("env") or {}).get("OFFY"),
                                 PILE_YAW_DEG=(r.get("env") or {}).get("PILE_YAW_DEG"), GOAL=(r.get("env") or {}).get("GOAL"),
                                 TILT_JSON=(r.get("env") or {}).get("TILT_JSON"), HEADING_IDX=(r.get("env") or {}).get("HEADING_IDX"),
