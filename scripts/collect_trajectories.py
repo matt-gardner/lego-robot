@@ -123,6 +123,8 @@ else:
 
 piles = []
 for b in sorted(a.pool.glob("batch_*"), key=lambda p: int(p.name.split("_")[1].split("-")[0])):
+    if not (b / "spawn-heights.json").exists():   # batch still generating or not fully gated: never collect from it
+        continue
     for e in json.loads((b / "accepted.json").read_text())["accepted"]:
         rel = e["pile"] if isinstance(e, dict) else e
         piles.append(b / rel)
