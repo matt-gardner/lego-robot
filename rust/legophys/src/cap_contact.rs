@@ -190,7 +190,12 @@ fn flat_cap_patch<D: Copy + Default>(
     // pose: partner frame -> cylinder frame
     let pose = if c2 { pos12.inverse() } else { *pos12 };
     let Some(pts) = crate::flat_patch::patch(&region, other.as_ref(), &pose, band) else { return false };
-    if pts.len() <= m.points.len() {
+    // parry's cap feature is an inscribed SQUARE of the rim (face_clip.rs), so its clipped manifold is not the
+    // cap's contact: where a partner edge crosses the cap (s1536: 3008p06 stud cap overhanging a 3009 wall edge,
+    // tilt 0.94 deg) the square truncated the 2.63 mm edge-on-cap segment to 0.97 mm and the part had no moment
+    // arm along it (LP infeasible, 0.061 rad rotation). The exact patch replaces it whenever it exists. The old
+    // rule kept parry's manifold when it had as many points: LEGOPHYS_FLAT_CAP_PATCH_COUNT_GATE=1.
+    if crate::env_on("LEGOPHYS_FLAT_CAP_PATCH_COUNT_GATE") && pts.len() <= m.points.len() {
         return false;
     }
     let f = Vector3::new(0., s as f32, 0.);
@@ -329,6 +334,52 @@ mod tests {
         ms
     }
 
+    /// s1536: a stud cap overhanging a wall's top edge, tilted 0.94 deg so the overhang side is low (plus
+    /// 0.08 deg along the edge): the contact is the edge segment under the cap (a 2.6 mm chord, gap 0-4 um
+    /// along it). parry's inscribed-square cap truncated it to 0.97 mm (a 0-area, short lever); the touching
+    /// rows must span >= 90% of the exact touching chord.
+    #[test]
+    fn edge_under_a_tilted_cap_keeps_the_whole_touching_segment() {
+        let slab = SharedShape::cuboid(24., 0.8, 4.8);
+        let r = 2.4f32;
+        let (cx, cz) = (-17.1f32, 4.8 - 2.006);
+        // tip the +z side down (rotation about x by -0.94 deg) and the -x side down by 0.08 deg
+        let rot = rapier3d::na::UnitQuaternion::from_axis_angle(&Vector3::x_axis(), (0.94f32).to_radians())
+            * rapier3d::na::UnitQuaternion::from_axis_angle(&Vector3::z_axis(), (-0.08f32).to_radians());
+        let place = |y: f32| Isometry3::from_parts(Vector3::new(cx, y, cz).into(), rot);
+        // exact edge-under-cap geometry: points (x, 0.8, 4.8) inside the cap disc; gap along the cap normal
+        let chord = |iso: &Isometry3<f32>| -> Vec<(f32, f32)> {
+            (0..=4000).filter_map(|k| {
+                let x = cx - 3. + 6. * k as f32 / 4000.;
+                let q = iso.inverse_transform_point(&Point3::new(x, 0.8, 4.8));
+                ((q.x * q.x + q.z * q.z).sqrt() <= r).then(|| (x, -(q.y + 0.85)))
+            }).collect()
+        };
+        // lower the cap until its deepest edge point is 1.4 um above the face edge
+        let y0 = 0.8 + 0.85;
+        let probe = chord(&place(y0));
+        let lowest = probe.iter().map(|p| p.1).fold(f32::INFINITY, f32::min);
+        let rel = place(y0 - lowest + 0.0014);
+        let exact = chord(&rel);
+        let gmin = exact.iter().map(|p| p.1).fold(f32::INFINITY, f32::min);
+        let touching: Vec<f32> = exact.iter().filter(|p| p.1 <= gmin + 0.005).map(|p| p.0).collect();
+        let true_span = touching.iter().cloned().fold(f32::MIN, f32::max) - touching.iter().cloned().fold(f32::MAX, f32::min);
+        assert!(true_span > 2.0, "fixture: touching chord {true_span} mm");
+        // pair bands: a near-rest pair (0.05 mm) and a settling pile's whole-body sweep (0.3 mm), which admits
+        // the cap rim tens of um away (s1536: the spread-only reduction kept those instead of the segment end)
+        for band in [0.05f32, 0.3] {
+            let cyl = SharedShape::cylinder(0.85, 2.4);
+            let mut ms: Vec<ContactManifold<(), ()>> = Vec::new();
+            DefaultQueryDispatcher.contact_manifolds(&rel, &*slab, &*cyl, band, &mut ms, &mut None).unwrap();
+            apply(&slab, &cyl, &rel, band, &mut ms, &[], |_, _| false, None);
+            let rows: Vec<_> = ms.iter().flat_map(|m| m.points.iter()).filter(|p| p.dist <= gmin + 0.005 + 1e-4).collect();
+            let xs: Vec<f32> = rows.iter().map(|p| p.local_p1.x).collect();
+            let span = xs.iter().cloned().fold(f32::MIN, f32::max) - xs.iter().cloned().fold(f32::MAX, f32::min);
+            assert!(span >= 0.9 * true_span,
+                "band {band}: touching rows span {span} mm of the exact {true_span} mm segment ({} rows)", rows.len());
+        }
+    }
+
     #[test]
     fn flat_cap_on_a_hull_face_gets_a_patch() {
         // s1280: a stud cap flat on a hull face; parry gives one rim witness that jumps each tick.
@@ -404,7 +455,7 @@ mod tests {
     }
 
     #[test]
-    fn cap_over_box_edge_keeps_parry() {
+    fn cap_over_box_edge_keeps_parry_normal_and_exact_segment() {
         let slab = SharedShape::cuboid(2., 5., 50.);
         let tilt = 17.5f32.to_radians();
         let rot = rapier3d::na::UnitQuaternion::from_axis_angle(&Vector3::z_axis(), -tilt);
@@ -415,9 +466,21 @@ mod tests {
         let after = run(&slab, &rel);
         assert_eq!(before.len(), after.len());
         assert!(before.iter().any(|m| m.points.iter().any(|p| p.dist < 0.)), "fixture must touch");
+        // The box edge across a tilted cap: parry's (edge) normal is kept. Its points came from the cap's
+        // inscribed square, truncating the edge-under-cap chord (z +-2.014 of the exact +-2.369); the exact
+        // patch (flat_patch, along the same normal) keeps the whole chord.
+        let span = |ms: &[ContactManifold<(), ()>]| {
+            let deep = ms.iter().flat_map(|m| m.points.iter()).map(|p| p.dist).fold(f32::INFINITY, f32::min);
+            let zs: Vec<f32> = ms.iter().flat_map(|m| m.points.iter()).filter(|p| p.dist <= deep + 0.005).map(|p| p.local_p1.z).collect();
+            zs.iter().cloned().fold(f32::MIN, f32::max) - zs.iter().cloned().fold(f32::MAX, f32::min)
+        };
         for (b, a) in before.iter().zip(&after) {
-            assert_eq!(b.local_n1, a.local_n1);
-            assert_eq!(b.points.len(), a.points.len());
+            assert!((b.local_n1 - a.local_n1).norm() < 1e-6, "normal changed");
         }
+        // exact chord of the edge x = 2 under the tilted cap disc (radius 2.4)
+        let q = rel.inverse_transform_point(&Point3::new(2., 5., 0.));
+        let chord = 2. * (2.4f32 * 2.4 - q.x * q.x).sqrt();
+        assert!(span(&after) >= 0.99 * chord && span(&after) >= span(&before),
+            "edge segment {} mm vs exact chord {chord} mm (parry {})", span(&after), span(&before));
     }
 }
