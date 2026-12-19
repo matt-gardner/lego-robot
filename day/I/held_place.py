@@ -49,6 +49,8 @@ def main():
  save(row/'landing_plan.json',dict(prefix_sha256=m['prefix_sha256'],source_held_q=qheld.tolist(),held_origin_m=body[:3].tolist(),site_m=site.tolist(),site_minus_part_xy_m=offset.tolist(),held_bottom_z_m=float(pts[T][:,2].min()),destination_xy_m=None if chosen is None else chosen.tolist(),candidates=trials,method='nearest clear on-table support with original measured held offset and 5mm Cartesian carry + 2mm release descent IK, chosen before any of the new episode actions'))
  if chosen is None:m.update(status='held_no_landing',generation_ended=now());save(row/'manifest.json',m);return
  Rstart=p.quat_rot(orig_B[np.argmin(abs(orig_t-.5)),T,3:]);axis=int(np.argmax(np.abs(Rstart[2])));m['declared_landing_face']={'local_up_axis':axis,'sign':int(np.sign(Rstart[2,axis])),'initial_rotation_wxyz':orig_B[np.argmin(abs(orig_t-.5)),T,3:].tolist(),'rule':'preserve pre-pick orientation within 5 deg or same original level up-face within 5 deg if initially under 10 deg'}
+ if os.environ.get('DAY_I_PAIRED_REFERENCE'):
+  ref=Path(os.environ['DAY_I_PAIRED_REFERENCE']);prev=json.loads(ref.read_text());assert prev['prefix_sha256']==m['prefix_sha256'] and np.array_equal(prev['declared_goal_xy_m'],chosen) and prev['declared_landing_face']==m['declared_landing_face'],'paired inputs differ; do not score as same-goal comparison';m['paired_reference_manifest']=str(ref);m['paired_reference_sha256']=sha(ref)
  g=chosen;gs=','.join(repr(float(x)) for x in g);pp.GOAL_XY=g.copy();os.environ['GOAL']=gs;m['env'].update(orig_env,CMD='place',GRASP_ONLY='0',GOAL=gs);m.update(status='generating',declared_goal_xy_m=g.tolist());save(row/'manifest.json',m);print('frozen',g,'prefix',len(oc),flush=True)
  j=0
  for i in range(len(oc)+1):
