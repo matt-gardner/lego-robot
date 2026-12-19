@@ -84,10 +84,12 @@ class Owner:
         p.begin_update()
         p._prepare_labels(source, md, rows, 0, 50, op=='build', had_scene and op=='build', bind_s if op=='build' else 0.)
         p.last['sample_index'] = request['offset']
+        rgb_begin=time.monotonic()
         rgb = p(source,rows[0])
+        rgb_end=time.monotonic()
         accounting = p.finish_update(1)
         return dict(rgb=rgb, labels=rows, last=p.last, accounting=accounting,
-                    telemetry=dict(pid=os.getpid(),begin=start,end=time.monotonic(), binding=op,bind_seconds=bind_s,
+                    telemetry=dict(pid=os.getpid(),begin=start,end=time.monotonic(),rgb_begin=rgb_begin,rgb_end=rgb_end,binding=op,bind_seconds=bind_s,
                                    pile_sha256=self.static[0], static_sha256=self.static[1],scene_generation=self.generation,
                                    frozen_command_sha256=self.binding[3],target=p.scene.target_index,part=p.scene.target_part,
                                    goal=None if p.scene.goal is None else p.scene.goal.tolist()))
