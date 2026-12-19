@@ -24,20 +24,21 @@ def check_free(parent,runs):
 
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('parent',type=Path);p.add_argument('out',type=Path);p.add_argument('--evaluation-pid',required=True,type=int);a=p.parse_args();parent=a.parent;assert parent.name=='original-entity-real-signed-v3-20261219-a';root=Path(__file__).resolve().parents[1];assert Path.cwd().resolve()==root
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('parent',type=Path);p.add_argument('out',type=Path);p.add_argument('--native-result-dir',required=True,type=Path);a=p.parse_args();parent=a.parent;assert parent.name=='original-entity-real-signed-v3-20261219-a';root=Path(__file__).resolve().parents[1];assert Path.cwd().resolve()==root
     runs=[parent.parent/f'original-entity-real-four-pile-{mode}-20261219-a' for mode in ('serial','parallel')];out=a.out;out.mkdir(exist_ok=False); py=sys.executable; env={**os.environ,**read(parent/'prepared.json')['env']};evaldir=parent.parent/'entity-signed-stationary-s1875-20261219-a';deadline=time.monotonic()+3600
     def record(state,**kw):write(out/'sequence-status.json',dict(state=state,at=time.time(),**kw))
     try:
-        record('waiting_for_existing_segment_and_separate_rollout')
+        record('waiting_for_native_receipt_and_single_optimizer_boundary',native=str(a.native_result_dir))
         while True:
             if any((p/'STOP').exists() or (p/'training/STOP').exists() for p in [out,parent,*runs]):raise RuntimeError('Operator stop')
-            if not psutil.pid_exists(a.evaluation_pid):break
-            if time.monotonic()>deadline:raise TimeoutError('No rollout boundary in window')
+            status=read(parent/'sync_status.json');assert status['state'] in ('completed','running'),status
+            gate=a.native_result_dir/'result.json';passed=False
+            if gate.is_file():
+                result=read(gate);assert result['status']=='passed',result;passed=True
+            if passed and status['state']=='completed' and status['returncode']==0 and read(parent/'checkpoint_receipt.json')['step']==read(parent/'training/sft_training.json')['steps'][-1]['step']:break
+            if time.monotonic()>deadline:raise TimeoutError('No native receipt/optimizer boundary in window')
             time.sleep(10)
-        status=read(parent/'sync_status.json');result=read(evaldir/'measurement.json');rec=read(parent/'checkpoint_receipt.json');assert status['state']=='completed' and status['returncode']==0 and result['status']=='bounded_horizon_completed' and len(result['policy_intervals'])==50 and result['checkpoint_sha256']==rec['training_state_sha256'];check_free(parent,[out,*runs]);record('native_qualification')
-        with (out/'native-qualification.log').open('x') as f:subprocess.run([py,'-u','scripts/qualify_dense_render_pool.py'],env=env,stdout=f,stderr=subprocess.STDOUT,check=True,timeout=2400)
-        import json
-        passed=any(json.loads(l).get('status')=='passed' for l in (out/'native-qualification.log').read_text().splitlines() if l.startswith('{'));assert passed
+        check_free(parent,[out,*runs]);record('native_receipt_verified',receipt=str(gate))
         for run in runs:
             check_free(parent,[out,*runs]);spec=read(run/'prepared.json');assert spec['argv'][1:3]==['-m','so101.train_entity_sim'] and spec['argv'][spec['argv'].index('--steps')+1]=='10' and spec['max_seconds']==3600;assert not (run/'local_process.json').exists() and not (run/'training').exists();record('managed_training',run=run.name)
             cmd=[py,'scripts/sync_gpu_dashboard.py','--local','--output',str(run),'--job-id',run.name,'--launch-command',str(run/'prepared.json')];watch=None;first=second=None
