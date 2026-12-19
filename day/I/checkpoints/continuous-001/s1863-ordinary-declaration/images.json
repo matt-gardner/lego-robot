@@ -1,0 +1,15 @@
+{
+  "actual_images": true,
+  "source_inputs": true,
+  "visual_command": true,
+  "load_test": "NPZ aligned and both lossless PNG archives decode/CRC validated; trainer not exercised",
+  "frames": 775,
+  "assets": {
+    "camera.json": "41e1cbca41f6652c39c008579b5a9ae49dbef395c7105827bc8948c4416a06f5",
+    "aligned_controls.npz": "8a932c39aa52651f504d8762741ef923727491f11bab0f79bae4325058be19bc",
+    "external.png.zip": "ad8a73807c766de43f2676bbd2501f220880f7cbc8b7ca462ebcc8273d22e3eb",
+    "wrist.png.zip": "d524028aa1a2c23c4f51b08eda2f1695dff71878f02e337ad7c2dd053e90edc7",
+    "episode.mp4": "2da470225da19d5dd4b49acc208617037eca707413fc4e11e46926889219463e"
+  },
+  "finished": "2026-12-19T16:19:07.906722+00:00"
+}
