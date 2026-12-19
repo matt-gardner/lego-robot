@@ -74,4 +74,4 @@ class Admission:
 
 def topology(pack, resources):
     parts = [json.loads(t) for t in json.loads(pack['texts'].item())]
-    return parts, digest(([ (p['part_id'],p['frame']) for p in parts ], json.loads(pack['rim'].item()), resources))
+    return parts, digest(([ (p['part_id'],p['frame']) for p in parts ], [r[1] for r in json.loads(pack['rim'].item())], resources))

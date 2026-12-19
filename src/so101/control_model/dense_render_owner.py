@@ -13,6 +13,23 @@ from .dense_wrist_provider import DenseProvider
 from .live_amodal import LiveAmodal
 
 
+def relocate_rim(scene, rim):
+    """Stock cube bakes its transform into positions/normals at construction.
+
+    Use identical plugin-generated buffers; never retain a second scene, alter
+    materials/instances or approximate transformed flat normals ourselves.
+    """
+    from scipy.spatial.transform import Rotation
+    from so101.live_dense_photo import _transform
+    for i, rb in enumerate(rim):
+        rot = Rotation.from_quat(np.roll(rb[2] if len(rb)>2 else [1,0,0,0],-1)).as_matrix()
+        cube = mi.load_dict({'type':'cube','to_world':_transform(rot,rb[0]) @ mi.ScalarTransform4f.scale(rb[1])})
+        pars = mi.traverse(cube)
+        for field in ('vertex_positions','vertex_normals'):
+            scene._pars[f'rim{i}.{field}'] = pars[field]
+    scene._pars.update()
+
+
 class Owner:
     def __init__(self, catalog):
         if os.environ.get('PYTORCH_ENABLE_MPS_FALLBACK') != '0' or not __debug__:
@@ -21,6 +38,12 @@ class Owner:
         self.p = DenseProvider(first_hit_labels=True, graph_reuse=True, simulated_command=True, signed_geometry=True)
         self.binding = self.static = None
         self.generation = 0
+
+    def _open(self, raw):
+        scene = self.p.scene_type.open(raw, variant='metal_ad_rgb')
+        if mi.variant() != 'metal_ad_rgb' or (scene._profile['samples'],scene._profile['seed']) != (1024,1108):
+            raise RuntimeError('production renderer mismatch')
+        return scene
 
     def bind(self, md, pile):
         p = self.p
@@ -47,13 +70,12 @@ class Owner:
                 xy = np.asarray(xy.split(',') if isinstance(xy,str) else xy, dtype=float)
                 if xy.shape != (2,) or not np.isfinite(xy).all():
                     raise ValueError('invalid goal XY')
+            rim = json.loads(pack['rim'].item())
             static = (pile, signature)
             if static != self.static:
                 p.close()
-                p.scene = p.scene_type.open(raw, variant='metal_ad_rgb')
+                p.scene = self._open(raw)
                 p.scene.first_hit_labels = True
-                if mi.variant() != 'metal_ad_rgb' or (p.scene._profile['samples'],p.scene._profile['seed']) != (1024,1108):
-                    raise RuntimeError('production renderer mismatch')
                 self.generation += 1
                 operation = 'build'
             else:
@@ -63,10 +85,13 @@ class Owner:
                     raise ValueError('pose topology mismatch')
                 scene._bodies, scene._links = bodies, links
                 scene.num_observations = len(links)
+                if self.rim != rim:
+                    relocate_rim(scene, rim)
                 scene._index = None  # force every transform dirty even on same-numbered frame
                 scene.target_index, scene.target_part = target, parts[target]['part_id']
                 scene.bind_command(frozen)
                 operation = 'rebind'
+        self.rim = rim
         p.amodal = LiveAmodal(raw,p.scene)
         self.static, self.binding, p.key = static, identity, key
         return operation
@@ -81,15 +106,17 @@ class Owner:
         op = self.bind(md,request['pile_sha256'])
         bind_s = time.monotonic() - begin_bind
         p.current, p.images = source, []
+        p.scene.audit_masks = request.get('audit_masks', False)
         p.begin_update()
+        label_begin = time.monotonic()
         p._prepare_labels(source, md, rows, 0, 50, op=='build', had_scene and op=='build', bind_s if op=='build' else 0.)
         p.last['sample_index'] = request['offset']
-        rgb_begin=time.monotonic()
+        rgb_begin = time.monotonic()
         rgb = p(source,rows[0])
-        rgb_end=time.monotonic()
+        rgb_end = time.monotonic()
         accounting = p.finish_update(1)
         return dict(rgb=rgb, labels=rows, last=p.last, accounting=accounting,
-                    telemetry=dict(pid=os.getpid(),begin=start,end=time.monotonic(),rgb_begin=rgb_begin,rgb_end=rgb_end,binding=op,bind_seconds=bind_s,
+                    telemetry=dict(pid=os.getpid(),begin=start,end=time.monotonic(),label_begin=label_begin,rgb_begin=rgb_begin,rgb_end=rgb_end,binding=op,bind_seconds=bind_s,
                                    pile_sha256=self.static[0], static_sha256=self.static[1],scene_generation=self.generation,
                                    frozen_command_sha256=self.binding[3],target=p.scene.target_index,part=p.scene.target_part,
                                    goal=None if p.scene.goal is None else p.scene.goal.tolist()))
