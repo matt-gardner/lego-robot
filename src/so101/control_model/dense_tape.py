@@ -22,7 +22,7 @@ def starts(rows,history,horizon):
     # No fabricated initial history, straddled cut, terminal action or clipped next-state label.
     return [i for i in range(history-1,len(rows)-horizon) if all(r['prior_valid'] for r in rows[i-history+1:i+1])]
 
-def convert(row,raw,orig,out,group,split,limits,claim,plan):
+def convert(row,raw,orig,out,group,split,limits,claim,plan,*,target_source='supervision'):
     row=Path(row); rid=claim['id']; digest=sha(row/'episode.npz');assert digest==claim['recording_sha256']==plan['source_sha256']; cmd=claim['command']; frozen=read(row/'frozen_command_source.json');assert frozen['command']==cmd and frozen['source_tick']==0
     with np.load(row/'episode.npz',allow_pickle=False) as pack:
         actions=pack['cmd']; ts=pack['t']; qframe=pack['q'];phase=pack['tick_phase'];text=list(map(json.loads,json.loads(pack['texts'].item())));target=int(pack['target']);assert frozen['target_index']==target and text[target]['part_id']==frozen['target_part'];assert actions.shape==(len(phase),6)
@@ -31,7 +31,18 @@ def convert(row,raw,orig,out,group,split,limits,claim,plan):
     if (raw/'episode.applied.npz').exists():
         with np.load(raw/'episode.applied.npz',allow_pickle=False) as ap:np.testing.assert_array_equal(prior[1:],ap['applied_joint_setpoints_rad'])
     if split=='train':
-        with np.load(raw/'supervision.npz',allow_pickle=False) as s:np.testing.assert_array_equal(actions,s['absolute_joint_targets_rad'])
+        if target_source == 'supervision':
+            with np.load(raw/'supervision.npz',allow_pickle=False) as s:np.testing.assert_array_equal(actions,s['absolute_joint_targets_rad'])
+        elif target_source == 'aligned_controls':
+            with np.load(raw/'aligned_controls.npz',allow_pickle=False) as s:
+                np.testing.assert_array_equal(actions,s['action_target_rad'])
+                np.testing.assert_array_equal(ix,s['obs_completed_ticks'])
+                np.testing.assert_array_equal(qframe,s['obs_joint_positions_rad'])
+                np.testing.assert_allclose(s['obs_time_s'],ts,rtol=0,atol=1e-8)
+                np.testing.assert_allclose(s['action_start_s'],.002*np.arange(len(actions)),rtol=0,atol=1e-8)
+                np.testing.assert_allclose(s['action_end_s'],.002*np.arange(1,len(actions)+1),rtol=0,atol=1e-8)
+        else:
+            raise ValueError(f'unknown requested-action source {target_source!r}')
     assert np.all(actions>=limits[:,0]-1e-5) and np.all(actions<=limits[:,1]+1e-5); encoded=encode(actions,limits); states=encode(q,limits); past=encode(prior[1:],limits); srcs=[]; roles=['object','destination'] if cmd in ('place','push') else ['object']; last=-1
     for l,h in plan['segments']:
         assert last<l<h<len(ix);last=h
