@@ -87,5 +87,6 @@ def prepare(out,env,P,texts,T,yaw,off):
         receipt['cached_local_shapes']={fn.__name__:len(entries) for fn,entries in geometry_cache.items()}
     receipt.update(approach_provenance(receipt,swept,env,T),private_path_planning_wall_s=time.monotonic()-started)
     env['I_PICKUP_TICK_TIMING']='1'
+    if receipt['disposition']=='original_same_target_fallback':env['I_COMPARE_JAW_OBSTRUCTION']='1'
     receipt['applied_env']={k:env.get(k) for k in ('PILE_YAW_DEG','OFFX','OFFY','TILT_JSON','HEADING_IDX')}
     with (row/'acquisition'/'pickup_path.json').open('x') as f:json.dump(receipt,f,indent=2,allow_nan=False)

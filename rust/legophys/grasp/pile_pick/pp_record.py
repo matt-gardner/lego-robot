@@ -318,6 +318,10 @@ def main(out):
             hs = sorted(hs, key=lambda h: (tl[h] > pick_plan.JAW_PARALLEL_DEG, hs.index(h)))
             rep["jaw_parallel_heading_tilts_deg"] = [round(tl[h], 2) for h in hs]
     appr = np.asarray(TILT["n"], float) if TILT else np.array([0., 0., 1.])
+    compare_jaws=(os.environ.get('I_COMPARE_JAW_OBSTRUCTION')=='1' and os.environ.get('GRASP_ONLY')=='1' and not TILT and not os.environ.get('HEADING_IDX'))
+    if compare_jaws:
+        from pick_obstruction import nearby_cloud,finger_volumes,measure
+        cloud,owners=nearby_cloud(wp,TARGET);vols=finger_volumes(json.loads(ROBOT.read_text()));heading_options=[];rep['fallback_jaw_obstruction']=[]
     for heading in hs:
         gx = np.array([math.cos(heading), math.sin(heading)])
         import pick_plan
@@ -349,8 +353,14 @@ def main(out):
                     lift = ql; break
         print("  approach/lift dz", dz_above, flush=True)
         if above is not None and dz_above >= 0.015 - 1e-9:
-            chosen = (heading, contact, at, above, high, lift)
-            break
+            option = (heading, contact, at, above, high, lift)
+            if not compare_jaws:
+                chosen=option;break
+            evidence=measure(w,vols,cloud,owners,at,opened,CLOSE)
+            rep['fallback_jaw_obstruction'].append(dict(heading_deg=math.degrees(heading),**evidence));heading_options.append((evidence['score'],option,dz_above,rep['grasp_rule']))
+            if evidence['score']==[0,0]:break  # no better local score; never a clearance certificate
+    if compare_jaws and heading_options:
+        _,chosen,dz_above,rep['grasp_rule']=min(heading_options,key=lambda a:a[0]);rep['fallback_heading_basis']='sparse non-target jaw occupancy on settled geometry; approach clearance unknown'
     if chosen is None:
         rep["status"] = "ik_unreachable"
         print(json.dumps(rep)); return
