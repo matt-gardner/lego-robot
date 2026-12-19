@@ -332,7 +332,7 @@ class EntityTrajectoryDataset(Dataset):
         )
         current_box = np.zeros((self.max_entities, 5), dtype=np.float32)
         current_box[:entity_count] = np.asarray(
-            rows[index]["command_boxes"], dtype=np.float32
+            rows[index]['visible_mask_command_boxes' if self.dense_live else 'command_boxes'], dtype=np.float32
         )[entity_order]
         current_visibility = np.zeros(self.max_entities, dtype=np.float32)
         current_visibility[:entity_count] = np.asarray(
@@ -346,6 +346,9 @@ class EntityTrajectoryDataset(Dataset):
         current_depth_valid[:entity_count] = np.asarray(
             rows[index]["command_depth_valid"], dtype=np.float32
         )[entity_order]
+        if self.dense_live:
+            # Current optical depth is not a public measured input in these tapes. Future optical depths are labels only.
+            current_depth.fill(0); current_depth_valid.fill(0)
         current_camera_position = np.zeros(
             (self.max_entities, 3), dtype=np.float32
         )

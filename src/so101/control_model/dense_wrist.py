@@ -52,12 +52,13 @@ class DenseWristScene(RecordedPhotoRenderer):
             centers.append(self.goal); roles.append('destination')
         cam=self._rig['camera']; link=self._links[frame,cam['link']]; rot=Rotation.from_quat(np.roll(link[3:],-1)).as_matrix()
         origin=link[:3]+rot@cam['pos']; basis=rot@cam['rot']; half=np.tan(np.deg2rad(self._rig['wrist_fovy'])/2)
-        boxes=[]; visible=[]; depths=[]; known=[]
+        boxes=[]; image_boxes=[]; visible=[]; depths=[]; known=[]
         for mask, center in zip(masks,centers):
             x,y,z=basis.T@(center-origin); depth=-z
             *box, vis=oriented_box_from_mask(mask)
+            image_boxes.append(list(box))  # gold planner annotation from visible pixels only, never the projected private center
             valid=bool(vis and np.isfinite(depth) and depth>0)
             if valid:
                 box[:2]=np.clip([.5+x/(2*depth*half*320/240), .5-y/(2*depth*half)],-4,5).tolist()
             boxes.append(box); visible.append(float(vis)); depths.append(float(depth) if valid else 0.); known.append(float(valid))
-        return {'command_boxes':boxes,'command_visibility':visible,'command_depth_m':depths,'command_depth_valid':known,'command_center_valid':known,'command_roles':roles}
+        return {'visible_mask_command_boxes':image_boxes,'command_boxes':boxes,'command_visibility':visible,'command_depth_m':depths,'command_depth_valid':known,'command_center_valid':known,'command_roles':roles}

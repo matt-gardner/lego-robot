@@ -587,8 +587,8 @@ def train(
     if dense_live_qualification is not None:
         from so101.control_model.dense_validation import require_dense_qualification,DenseValidationPanel
         from so101.control_model.dense_wrist_provider import DenseProvider
-        if benchmark_only_allow_unadmitted or initialize_only or paired_batches or not supervised_validation_probe_enabled or device!='mps' or history_steps!=4 or depth_mode!='known' or validation_interval!=5 or not 1<=dense_segment_seconds<=3400:
-            raise ValueError('Dense qualification requires MPS original entity trainer, known depth, history four, unpaired + five-step supervised validation')
+        if benchmark_only_allow_unadmitted or initialize_only or paired_batches or not supervised_validation_probe_enabled or device!='mps' or history_steps!=4 or depth_mode!='blind' or validation_interval!=5 or not 1<=dense_segment_seconds<=3400:
+            raise ValueError('Dense qualification requires MPS original entity trainer, blind actor depth, history four, unpaired + five-step supervised validation')
         require_dense_qualification(collection,dense_live_qualification,split)
         require_training_admission([s for s in catalog if s not in excluded]);dense_provider=DenseProvider()
     elif catalog_report.get('kind')=='dense-wrist-entity-v1':raise ValueError('Dense data require real consumer admission receipt')
