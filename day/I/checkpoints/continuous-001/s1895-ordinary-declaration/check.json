@@ -1,0 +1,14 @@
+{
+  "replay_energy_checked": true,
+  "bit_exact": true,
+  "behavior_success": false,
+  "review_only": true,
+  "reasons": [
+    "static_ok=false",
+    "part_part_ok=false"
+  ],
+  "energy_category": "original_flags_present",
+  "worst_static_work_uJ": 0.00014832441247195787,
+  "system_excess_uJ": -609.1602201566337,
+  "finished": "2026-12-19T19:39:15.005664+00:00"
+}
