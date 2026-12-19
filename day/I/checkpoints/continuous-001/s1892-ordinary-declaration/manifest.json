@@ -1,0 +1,313 @@
+{
+  "seed": 1892,
+  "split": null,
+  "split_group": "list26:seed_1892",
+  "part": "3068bp9a",
+  "target": 105,
+  "pile": "/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v13-0616-list26/batch_1870-1909/seed_01892/pile_0001",
+  "source_base": "5f7148e",
+  "accepted_list": "/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v13-0616-list26/batch_1870-1909/accepted.json",
+  "accepted_sha256": "b6c65ed53f9fa7d36b15c0ed063cf53aa8365e730c3aebdacf34ade4937561b4",
+  "accepted_record": {
+    "pile": "seed_01892/pile_0001",
+    "hspeed": 0.3658326023167042,
+    "travel": 0.0481721802441312,
+    "part_hspeed": "19727p00",
+    "part_travel": "3068bp9a",
+    "hard_motion": false,
+    "hm_lin": 0.030305037987145518,
+    "hm_ang": 7.8545493238115,
+    "post_accept_max_net_mm": 4.457658496149128e-05,
+    "post_accept_max_path_mm": 5.146593681890025e-05,
+    "post_accept_worst_part": "3024ptc3",
+    "not_fully_at_rest": false,
+    "post_accept_max_window_path_mm": 1.0931873995607755e-05,
+    "post_accept_max_window_rot_rad": 2.444802951185102e-05,
+    "post_accept_rejected_path": false,
+    "post_accept_rejected_rot": false,
+    "post_accept_rejected_warm": false,
+    "post_accept_rejected_cold": false,
+    "post_accept_cold_max_net_mm": 0.0034894196909199533,
+    "post_accept_cold_worst_part": "3846p4k",
+    "post_accept_cold_not_fully_at_rest": false,
+    "post_accept_cold_max_window_path_mm": 0.011022250457262137,
+    "post_accept_cold_max_window_rot_rad": 0.0026385636986598167,
+    "post_accept_cold_rejected_path": false,
+    "post_accept_cold_rejected_rot": false
+  },
+  "pile_sha256": "8eb392137c6117443e3d5597adac32cb8a55d72e9bab6de270fde2e6fc06e16e",
+  "snapshot_sha256": "4d2529269dc8a200bb7ca6467aae4663c81e4d5fa77dc279ea013ca4bf0aa491",
+  "wheel_sha256": "284581ad2ada2ae0dd1a5f3cc214784ffa54827513f9a55622160073c0b92644",
+  "native_sha256": "ca0b69a5dedae1eed54a321e10eb8c156321d976acf3bacc461544941538e042",
+  "robot_sha256": "6d84c23507dfb4d2a61217d4f78f64821a04b528e817d146f95735064da59176",
+  "attempt_id": "I00052-s1892-b105-held-place",
+  "command": "place",
+  "env": {
+    "OPENBLAS_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "RAYON_NUM_THREADS": "1",
+    "LP_NUM_THREADS": "1",
+    "MUJOCO_GL": "egl",
+    "PYOPENGL_PLATFORM": "egl",
+    "EGL_PLATFORM": "surfaceless",
+    "LEGOPHYS_PROFILE": "exact",
+    "LEGOPHYS_STICK_R1": "1",
+    "ARM_DT": "0.002",
+    "JAW_BAND_RULE": "swept",
+    "OPEN_FRAC": "0.3",
+    "ROBOT_FILE": "/mnt/dockyard/lego-robot-data/outputs/dense-pick/scan/robot-6d84c235.json",
+    "PILE": "/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v13-0616-list26/batch_1870-1909/seed_01892/pile_0001",
+    "TARGET": "105",
+    "CMD": "place",
+    "R_TARGET": ".225",
+    "GOAL_DIST": ".09",
+    "GRASP_ONLY": "0",
+    "OFFX": "0.31809862345813467",
+    "OFFY": "0.00040791233669876665",
+    "PILE_YAW_DEG": "70.59251085911195",
+    "GOAL": "0.21872128674312455,-0.08788374884610044"
+  },
+  "started": "2026-12-19T17:53:33.011606+00:00",
+  "status": "recorded",
+  "driver": "day/I/held_place.py",
+  "source_camera_policy": {
+    "camera": {
+      "lookat": [
+        0.205,
+        0,
+        0.01
+      ],
+      "distance": 0.4,
+      "azimuth": 145,
+      "elevation": -72
+    },
+    "width": 256,
+    "height": 192,
+    "source_frame": 0,
+    "source_camera": "external",
+    "source_time_s": 0,
+    "policy": "fixed before actions; require measured visible object and visible destination center on table"
+  },
+  "generation_log": "I00052-s1892-b105-held-place.log",
+  "prefix_source": "/mnt/dockyard/lego-robot-data/outputs/day-20261218/I/continuous-001/I00052-s1892-b105-held-place/acquisition/episode.npz",
+  "prefix_sha256": "3ccefa8c9a75a34636e43165f04179314f961bb0cd97493102419b57bebeed85",
+  "prefix_ticks": 5550,
+  "prefix_from_prior_grasp": false,
+  "actual_images": false,
+  "trainer_load_test": false,
+  "input_ready": false,
+  "collection_intent": "place",
+  "mix_decision": {
+    "policy": "no-view-grounded-deficit-v1",
+    "grounded": {
+      "view": 24,
+      "place": 3,
+      "grasp": 10,
+      "push": 12
+    },
+    "confirmed": {
+      "view": 24,
+      "place": 3,
+      "grasp": 10,
+      "push": 15
+    },
+    "pending_reservations": {
+      "place": 0,
+      "grasp": 0,
+      "push": 0
+    },
+    "target": 24,
+    "selected": "place",
+    "view_generation": false
+  },
+  "acquisition_manifest": "acquisition/manifest.json",
+  "prefix_from_private_acquisition": true,
+  "source_hold_support": {
+    "through_last_measured_hold_from_s": 9.134,
+    "through_last_measured_hold_to_s": 11.1,
+    "minimum_clearance_all_hold_observations_mm": 18.930553064546647,
+    "minimum_height_gain_all_hold_observations_mm": 49.06827907165733,
+    "terminal_named_jaw_contact_intervals": 60,
+    "terminal_both_named_jaw_intervals": 60,
+    "intervals": 60,
+    "final_interval_named_jaw_links": [
+      4,
+      5
+    ],
+    "terminal_body_z_gain_from_settled_mm": 49.070849550587745,
+    "terminal_geometry_bottom_above_table_mm": 49.15330321583565,
+    "conservative_vertical_clearance_mm": 18.93328492848645,
+    "conclusive_off_support": true,
+    "passes": true,
+    "method": "Original 30 Hz accumulated named jaw contacts; original final transformed geometry bounding boxes over every intersecting XY AABB plus table. Positive lower bound proves separation, nonpositive is inconclusive, never acceptance. Original trajectory/results unchanged."
+  },
+  "ordinary_orientation_rule_id": "place.stable-resting-face.v1",
+  "ordinary_driver_commit": "5314d2983bffefdfe6396e8d324c09155f55d321",
+  "declared_landing_face": {
+    "local_up_axis": 0,
+    "sign": 1,
+    "desired_world_up": [
+      0,
+      0,
+      1
+    ],
+    "rule": "place.stable-resting-face.v1",
+    "face_level_tolerance_deg": 5.0,
+    "yaw": "free"
+  },
+  "ordinary_place_command_sha256": "a00cc6d03e046008b7781c439b94739bedd67ec7e67fbbd14fa62464904526f7",
+  "declared_goal_xy_m": [
+    0.21872128674312455,
+    -0.08788374884610044
+  ],
+  "exact_prefix_endpoint_jaw_links": [
+    4,
+    5
+  ],
+  "result": {
+    "command": "place",
+    "target": 105,
+    "part": "3068bp9a",
+    "picked": true,
+    "placed": false,
+    "lift_mm": 43.47064817114754,
+    "goal_xy_m": [
+      0.21872128674312455,
+      -0.08788374884610044
+    ],
+    "final_xy_error_mm": 31.264463690455795,
+    "final_tilt_deg": 82.25975791615186,
+    "pre_pick_up_face_tilt_deg": 28.12747181006037,
+    "final_up_face_tilt_deg": 20.39820037917033,
+    "final_z_above_rest_mm": 56.856552141358826,
+    "final_speed_m_s": 0.01930714994075589,
+    "terminal_contact_with_target": true,
+    "source_prefix_ticks": 5550,
+    "source_prefix_sha256": "3ccefa8c9a75a34636e43165f04179314f961bb0cd97493102419b57bebeed85",
+    "dt": 0.002,
+    "sim_s": 25.778000000000002,
+    "robot_file": "/mnt/dockyard/lego-robot-data/outputs/dense-pick/scan/robot-6d84c235.json",
+    "robot_sha256": "6d84c23507dfb4d2a61217d4f78f64821a04b528e817d146f95735064da59176",
+    "pile": "/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v13-0616-list26/batch_1870-1909/seed_01892/pile_0001",
+    "legophys_config": "LEGOPHYS_CONFIG version=0.6.18 profile=exact DIAG_NO_PROJ=1 PROJ_SAFETY_UM=150 STICK_FIRST=1 STICK_NNCG=1 STICK_EXACT=1 STICK_DESAXCE=30 STICK_DS_STARTS=abc STICK_NOREFINE=1 STICK_R1=1 INITIAL_REPAIR=1",
+    "offset_m": [
+      0.31809862345813467,
+      0.00040791233669876665
+    ],
+    "env": {
+      "LEGOPHYS_PROFILE": "exact",
+      "LEGOPHYS_NO_ARM_COUPLED_STABILIZATION": null,
+      "JAW_BAND_RULE": "swept",
+      "ARM_DT": "0.002",
+      "OPEN_FRAC": "0.3",
+      "JAW_PARALLEL": null,
+      "REORIENT": null,
+      "REORIENT_S": null,
+      "TRANSPORT_COROTATE": null,
+      "GOAL_ANG_MAX": null,
+      "RELEASE_JAW": null,
+      "GRASP_ONLY": "0",
+      "PIVOT_ABORT_DEG": null,
+      "OFFX": "0.31809862345813467",
+      "OFFY": "0.00040791233669876665",
+      "PILE_YAW_DEG": "70.59251085911195",
+      "START_POSES": null,
+      "START_POSES_PILE": null,
+      "LEGOPHYS_STICK_R1": "1",
+      "ROBOT_FILE": "/mnt/dockyard/lego-robot-data/outputs/dense-pick/scan/robot-6d84c235.json",
+      "TILT_JSON": null,
+      "HEADING_IDX": null,
+      "GOAL": "0.21872128674312455,-0.08788374884610044",
+      "CMD": "place"
+    },
+    "neighbours": {
+      "n_final_gt_1mm": 0,
+      "final_disp_mm_max": 0.19996814578716557,
+      "transient_max_mm": 0.19996814578716557
+    },
+    "place_feedback_version": "named-grip-static-seat-v3-level",
+    "place_reach_held": {
+      "goal_mm": [
+        218.72128674312455,
+        -87.88374884610043
+      ],
+      "fails": [],
+      "retarget_forbidden": true
+    },
+    "ik_failures": [],
+    "level_face": {
+      "before_deg": 62.54422623537622,
+      "activated": true,
+      "after_deg": 0.7355886618460378
+    },
+    "above_goal_feedback": [
+      {
+        "t": 21.218,
+        "xy_error_mm": 9.133058750139563,
+        "named_contact": true
+      },
+      {
+        "t": 21.398,
+        "xy_error_mm": 9.078532854241988,
+        "named_contact": true
+      },
+      {
+        "t": 21.578,
+        "xy_error_mm": 7.873179083875036,
+        "named_contact": true
+      },
+      {
+        "t": 21.758,
+        "xy_error_mm": 6.349348247610967,
+        "named_contact": true
+      },
+      {
+        "t": 21.938,
+        "xy_error_mm": 5.450612614263951,
+        "named_contact": true
+      },
+      {
+        "t": 22.118000000000002,
+        "xy_error_mm": 4.2463326745618035,
+        "named_contact": true
+      },
+      {
+        "t": 22.298000000000002,
+        "xy_error_mm": 2.5715714172605493,
+        "named_contact": true
+      }
+    ],
+    "place_contact_stop": false,
+    "seating_feedback": [
+      {
+        "t": 24.778000000000002,
+        "xy_error_mm": 25.208431109899713,
+        "bottom_gap_mm": 56.66999375296184,
+        "static_weight_fraction": 0.0,
+        "speed_m_s": 0.01662701818874214,
+        "jaws": [
+          4,
+          5
+        ]
+      }
+    ],
+    "place_guard_abort": "part_not_over_frozen_goal",
+    "release_check": {
+      "outcome": "not_opened",
+      "reason": "part_not_over_frozen_goal"
+    },
+    "orientation_rule_id": "place.stable-resting-face.v1",
+    "declared_face_error_deg": 20.39820037917033,
+    "observed_rest_endpoint": {
+      "observed_xy_error_mm": 31.14036794309095,
+      "observed_face_error_deg": 20.364477298482257,
+      "observed_time_s": 25.768
+    },
+    "terminal_rest_path_mm": 12.738082817719933,
+    "terminal_rest_rotation_deg": 3.8936159638186356
+  },
+  "recording_sha256": "26020a94af3e203c8219557870f9741d9c1fd82216c72a56ae242e48ca479443",
+  "generation_ended": "2026-12-19T18:29:51.007703+00:00",
+  "held_outcome": "release_or_rest_miss"
+}
