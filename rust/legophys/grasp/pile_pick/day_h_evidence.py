@@ -71,7 +71,15 @@ def process(d,m):
  prepare(d,m);env=dict(os.environ,**m['env']);src=d/'episode.npz';index()
  def run(script,arg,stage):
   log=d/(stage+'.log');rc=c.calls([script,arg],env,log,5400);assert rc==0,(script,rc,log)
- run('s1750_motion.py',src,'motion');c.save(d/'motion.done.json',dict(motion=0));run('shard_c_applied.py',d,'applied');run('shard_b_verify.py',src,'verify')
+ # The operator stopped the old 1962 verifier mid-pass. Resume only this pinned
+ # partial record, without rewriting finished motion/applied artifacts or its log.
+ interrupted=(d.name=='H-c001-1962-push' and m['recording_sha256']=='c023842b6816e830e40de16b8752c1e122f58b971fa3a66a7e42e4ee3fbd9e55' and (d/'verify.log').exists() and not (d/'episode.verify.json').exists())
+ if interrupted:
+  assert c.sha(src)==read(d/'prepared.json')['recording_sha256']==m['recording_sha256'] and read(d/'motion.done.json')['motion']==0 and (d/'episode.motion.json').is_file()
+  with np.load(d/'episode.applied.npz') as prev:assert prev['applied_joint_setpoints_rad'].shape==(m['controls'],6) and np.isfinite(prev['applied_joint_setpoints_rad']).all()
+  run('shard_b_verify.py',src,'verify-resume-001')
+ else:
+  run('s1750_motion.py',src,'motion');c.save(d/'motion.done.json',dict(motion=0));run('shard_c_applied.py',d,'applied');run('shard_b_verify.py',src,'verify')
  if m['command']=='push':run('shard_b_push_audit.py',d,'push_audit')
  if read(d/'episode.verify.json')['bit_exact_all']:
   with np.load(d/'episode.proprio.npz') as p,np.load(d/'episode.applied.npz') as a:
