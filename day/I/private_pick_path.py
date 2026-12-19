@@ -1,9 +1,26 @@
 """Fresh private PLACE pickup only: rescue a radial plan with no swept-clear approach.
 Same reserved body, unmodified pile in its local frame; choose the rigid base layout before tick zero.
 """
-import json,math
+import json,math,signal,time
+from contextlib import contextmanager
 from pathlib import Path
 RULE='place.private-pick-part-frame.v1'
+# Of the original 1400 s acquisition wall cap, the slowest successful private
+# pickup in the first ten needed 1241 s. Reserve that time for actual dynamics.
+SEARCH_S=140.
+LAYOUT_S=20.
+class LayoutBudget(Exception):pass
+
+@contextmanager
+def timebox(seconds):
+    previous=signal.getsignal(signal.SIGALRM)
+    if signal.getitimer(signal.ITIMER_REAL)!=(0.,0.):raise RuntimeError('unexpected preexisting alarm')
+    def expired(*_):raise LayoutBudget()
+    signal.signal(signal.SIGALRM,expired)
+    try:
+        signal.setitimer(signal.ITIMER_REAL,seconds);yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL,0);signal.signal(signal.SIGALRM,previous)
 ROOT=Path('/mnt/dockyard/lego-robot-data/outputs/day-20261218/I/continuous-001')
 
 def reservation(out,env,root=ROOT):
@@ -13,9 +30,23 @@ def reservation(out,env,root=ROOT):
     return row
 
 def search(T,placements,plan):
-    tried=[]
-    for tag,yaw,off in placements:
-        opts,counts=plan(T,yaw,off); tried.append(dict(layout=tag,counts={k:v for k,v in counts.items() if k!='why'}))
+    tried=[];deadline=time.monotonic()+SEARCH_S;it=iter(placements)
+    while True:
+        left=deadline-time.monotonic()
+        if left<=0:break
+        try:
+            with timebox(left):tag,yaw,off=next(it)
+        except StopIteration:break
+        except LayoutBudget:
+            tried.append(dict(layout=None,outcome='layout_generation_budget'));break
+        left=deadline-time.monotonic()
+        if left<=0:break
+        started=time.monotonic()
+        try:
+            with timebox(min(LAYOUT_S,left)):opts,counts=plan(T,yaw,off)
+        except LayoutBudget:
+            tried.append(dict(layout=tag,outcome='geometry_search_budget',elapsed_s=time.monotonic()-started));continue
+        tried.append(dict(layout=tag,elapsed_s=time.monotonic()-started,counts={k:v for k,v in counts.items() if k!='why'}))
         if opts:
             cand=opts[0];assert cand['target']==T
             ee=dict(PILE_YAW_DEG=repr(math.degrees(yaw)),OFFX=repr(float(off[0])),OFFY=repr(float(off[1])))
@@ -27,7 +58,7 @@ def search(T,placements,plan):
 def prepare(out,env,P,texts,T,yaw,off):
     row=reservation(out,env)
     if row is None:return
-    receipt=dict(policy=RULE,target=T,parent=row.name,original_radial_yaw_deg=math.degrees(yaw))
+    receipt=dict(policy=RULE,target=T,parent=row.name,original_radial_yaw_deg=math.degrees(yaw),geometry_wall_budget_s=SEARCH_S,per_layout_budget_s=LAYOUT_S)
     if env.get('HEADING_IDX') is not None:
         receipt.update(selected='keep_original_swept_vertical',trials=[])
     else:

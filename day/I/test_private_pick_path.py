@@ -11,6 +11,14 @@ class PrivatePickTests(unittest.TestCase):
  def test_exhaustion_and_original_plan_are_not_success(self):
   e,r=search(7,[('first',0,[0,0])],lambda *a:([],{}));self.assertEqual(e,{});self.assertIsNone(r['selected'])
   with self.assertRaises(AssertionError):search(7,[('first',0,[0,0])],lambda *a:([dict(target=8,heading_idx=2)],{}))
+ def test_slow_layout_does_not_consume_acquisition_timeout(self):
+  import signal,time
+  from unittest.mock import patch
+  def plan(t,y,o):
+   if y==0:time.sleep(.4)
+   return [dict(target=t,heading_idx=2)],{}
+  with patch('private_pick_path.LAYOUT_S',.02):e,r=search(7,[('slow',0,[0,0]),('clear',1,[0,0])],plan)
+  self.assertEqual(r['trials'][0]['outcome'],'geometry_search_budget');self.assertEqual(r['selected'],'clear');self.assertEqual(e['HEADING_IDX'],'2');self.assertEqual(signal.getitimer(signal.ITIMER_REAL),(0.,0.))
  def test_private_only(self):
   with tempfile.TemporaryDirectory() as td:
    root=Path(td);d=root/'case';(d/'acquisition').mkdir(parents=True);(d/'manifest.json').write_text(json.dumps(dict(command='place',collection_intent='place',target=7,attempt_id='case',status='generating')));env=dict(DAY_I_CONTINUOUS='1',GRASP_ONLY='1',CMD='grasp',TARGET='7');self.assertEqual(reservation(d/'acquisition/episode.npz',env,root),d);self.assertIsNone(reservation(d/'episode.npz',env,root));self.assertIsNone(reservation(d/'acquisition/episode.npz',env|dict(CMD='view'),root))
