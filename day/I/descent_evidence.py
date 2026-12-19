@@ -51,7 +51,10 @@ def inspect(row):
         fallback_invoked=result.get('hover_transition') is not None,release_check=result.get('release_check'),descent_entry=entry,first_seat=seat,
         observation_count=len(ii),reference='First recorded place observation at/after exact descent entry, not an interpolated wrist pose.',
         method='Link 4 is the recorded gripper/wrist carrier used in the original in-jaw diagnostic. Rigid prediction holds the brick-to-link transform fixed at the reference. Residual is measured brick minus rigid prediction, not a force estimate. Contact IDs are unions over observation bins, not continuous per-tick force or grip proof.',
-        first_obs=describe(0),last_obs_before_seat=describe(-1),sustained_threshold_brackets_mm=brackets,jaw_bin_counts=groups)
+        first_obs=describe(0),last_obs_before_seat=describe(-1),sustained_threshold_brackets_mm=brackets,jaw_bin_counts=groups,
+        first_above_10mm=next((describe(k) for k,v in enumerate(err) if v>10),None),
+        highest_brick_observation=describe(int(np.argmax(b[:,2]))),
+        incomplete_two_jaw_bins=[describe(k) for k in range(len(ii)) if len(describe(k)['named_jaws_seen_in_preceding_bin'])!=2])
 
 
 if __name__=='__main__':
