@@ -399,6 +399,7 @@ class EntityTrajectoryDataset(Dataset):
             ),
             "action_is_pad": torch.from_numpy(future_pad),
             "entity_box": torch.from_numpy(current_box),
+            **({'entity_box_valid':torch.from_numpy(current_box[:,2]>0)} if self.simulated_commands is not None else {}),
             "entity_visibility": torch.from_numpy(current_visibility),
             "entity_depth_m": torch.from_numpy(current_depth),
             "entity_depth_valid": torch.from_numpy(current_depth_valid),

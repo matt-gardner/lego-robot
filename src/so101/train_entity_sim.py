@@ -594,7 +594,7 @@ def train(
         from so101.control_model.dense_wrist_provider import DenseProvider
         if benchmark_only_allow_unadmitted or initialize_only or paired_batches or not supervised_validation_probe_enabled or device!='mps' or history_steps!=4 or depth_mode!='blind' or validation_interval!=5 or not 1<=dense_segment_seconds<=3400:
             raise ValueError('Dense qualification requires MPS original entity trainer, blind actor depth, history four, unpaired + five-step supervised validation')
-        simulated=catalog_report.get('phase')=='simulated-planner-command-sft-v1'
+        simulated=catalog_report.get('phase') in ('simulated-planner-command-sft-v1','simulated-signed-command-sft-v3')
         if simulated:
             if not (current_rgb_only and dense_first_hit_labels and dense_wrist_graph_reuse):raise ValueError('Simulated planner phase requires one current RGB, live labels and verified renderer')
             from so101.control_model.dense_simulated_phase import require_simulated_phase
@@ -604,7 +604,7 @@ def train(
             require_dense_qualification(collection,dense_live_qualification,split)
         from so101.control_model.dense_resume import versioned_dense_inputs
         dense_identity,staged_normalization=versioned_dense_inputs(collection,validation_split,dense_live_qualification)
-        require_training_admission([s for s in catalog if s not in excluded]);dense_provider=DenseProvider(first_hit_labels=dense_first_hit_labels,graph_reuse=dense_wrist_graph_reuse,simulated_command=simulated,partial_future_geometry=catalog_report.get('future_geometry_policy')=='mask_unrepresentable')
+        require_training_admission([s for s in catalog if s not in excluded]);dense_provider=DenseProvider(first_hit_labels=dense_first_hit_labels,graph_reuse=dense_wrist_graph_reuse,simulated_command=simulated,partial_future_geometry=catalog_report.get('future_geometry_policy')=='mask_unrepresentable',signed_geometry=catalog_report.get('phase')=='simulated-signed-command-sft-v3')
     elif catalog_report.get('kind')=='dense-wrist-entity-v1':raise ValueError('Dense data require real consumer admission receipt')
     elif not benchmark_only_allow_unadmitted:
         require_training_admission(catalog)
@@ -630,6 +630,15 @@ def train(
         base = SmolVLAPolicy.from_pretrained(pretrained)
         attach_entity_modules(base, entity_config)
         policy = base.to(device).train()
+        if resume_state is None and catalog_report.get('phase')=='simulated-signed-command-sft-v3':
+            from so101.control_model.dense_tape import sha
+            parent=catalog_report['weights_only_parent'];path=Path(parent['path']);assert sha(path)==parent['sha256'];saved=torch.load(path,map_location='cpu',weights_only=False)
+            assert saved['step']==parent['step'] and saved['log']['dataset']['normalization']==normalization and saved['log']['run_config']['pretrained']==pretrained
+            weights=saved['model'];params={k:v for k,v in policy.named_parameters() if v.requires_grad};assert params.keys()==weights.keys()
+            with torch.no_grad():
+                for name,param in params.items():
+                    assert param.shape==weights[name].shape;param.copy_(weights[name])
+            del saved,weights,params
     else:
         policy, loaded_config, normalization = load_entity_checkpoint(
             resume, device, full_state=full_state_checkpoint,

@@ -9,12 +9,13 @@ from so101.control_model.dense_wrist import DenseWristScene
 from so101.control_model.dense_tape import read,sha,write,encode
 
 class DenseProvider:
-    def __init__(self, *, first_hit_labels=False, graph_reuse=False, simulated_command=False, partial_future_geometry=False):
+    def __init__(self, *, first_hit_labels=False, graph_reuse=False, simulated_command=False, partial_future_geometry=False,signed_geometry=False):
         self.key=None;self.scene=None;self.current=None;self.images=[];self.last=None
         self.first_hit_labels = first_hit_labels
         self.graph_reuse = graph_reuse
         self.simulated_command = simulated_command
         self.partial_future_geometry = partial_future_geometry
+        self.signed_geometry = signed_geometry
         self.amodal = None
         self._update_samples = None
         self.scene_type = DenseWristScene
@@ -37,12 +38,14 @@ class DenseProvider:
         label_started=time.monotonic(); label_calls=0
         for offset,r in enumerate(rows[index:end+1]):
             if self.simulated_command:
-                boxes=self.amodal.boxes(self.scene,r['source_frame'],allow_missing=(self.partial_future_geometry and offset>0))
+                boxes=self.amodal.boxes(self.scene,r['source_frame'],allow_missing=(self.signed_geometry or self.partial_future_geometry and offset>0),signed=self.signed_geometry)
                 r['amodal_valid']=[float(b is not None) for b in boxes]
                 r['amodal_features']=[b if b is not None else (0.,)*5 for b in boxes]
             if self.simulated_command or 'command_boxes' not in r:
                 label_calls+=1;labels=self.scene.wrist_labels(r['source_frame']); assert labels['command_roles']==r['command_roles'] and np.isfinite(labels['command_boxes']).all() and np.isfinite(labels['command_depth_m']).all();r.update(labels)
         self.last={'box_source':('live_full_CAD_wrist_projection_and_separate_first_hit_visibility' if self.simulated_command else 'visible_mask_gold'),'label_seconds':time.monotonic()-label_started,'label_calls':label_calls,'cached_label_frames':int(end-index+1-label_calls),'scene_changed':scene_changed,'scene_switched':scene_switched,'scene_load_seconds':scene_seconds,'source':str(source),'row':episode['recording_id'],'recording_sha256':key,'sample_index':index,'tick':rows[index]['tick'],'first_target_frame':rows[index+1]['source_frame'],'last_target_frame':rows[end]['source_frame'],'images':self.images}
+        if self.signed_geometry:
+            self.last.update(current_geometry_known=rows[index]['amodal_valid'],current_visibility=rows[index]['command_visibility'],future_invalid_geometry=sum(v==0 for r in rows[index+1:end+1] for v in r['amodal_valid']),projection_contract='signed-wholly-front-or-behind; no direction flag; unknown role retained')
         if self._update_samples is not None:self._update_samples.append(self.last)
 
     def begin_update(self):

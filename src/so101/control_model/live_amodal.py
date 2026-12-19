@@ -12,10 +12,10 @@ class UnrepresentableProjection(ValueError):
     """Finite geometry that cannot be expressed as a full wrist-frame box."""
 
 
-def project(points,origin,basis,focal,role):
+def project(points,origin,basis,focal,role,*,signed=False):
     xyz=np.einsum('ij,jk->ik',points-origin,basis,optimize=False);depth=-xyz[:,2]
     if not np.isfinite(xyz).all():raise ValueError('Nonfinite recorded geometry')
-    if np.min(depth)<=.001:raise UnrepresentableProjection('Near plane intersects or target behind wrist camera')
+    if not (np.min(depth)>.001 or (signed and np.max(depth)<-.001)):raise UnrepresentableProjection('Singular/crossing projection or unsupported negative depth')
     uv=xyz[:,:2]/depth[:,None]*[focal,-focal]+[160.,120.];(cx,cy),(w,h),a=cv2.minAreaRect(uv.astype('float32'));theta=np.deg2rad(a)
     if w<h:w,h=h,w;theta+=np.pi/2
     if not (-4<=cx/320<=5 and -4<=cy/240<=5 and 0<h<=w<=400):raise UnrepresentableProjection('Full box outside representable command range')
@@ -32,12 +32,12 @@ class LiveAmodal:
         if scene.goal is not None:
             ang=np.arange(1024)*2*np.pi/1024;rad=.008 if scene.phrase=='push' else .010;self.disk=scene.goal+rad*np.stack([np.cos(ang),np.sin(ang),np.zeros_like(ang)],axis=1)
 
-    def boxes(self,scene,i,*,allow_missing=False):
+    def boxes(self,scene,i,*,allow_missing=False,signed=False):
         body=scene._bodies[i,scene.target_index];cam=scene._rig['camera'];link=scene._links[i,cam['link']];rot=Rotation.from_quat(np.roll(link[3:],-1)).as_matrix();origin=link[:3]+rot@cam['pos'];basis=rot@cam['rot'];focal=120/np.tan(np.deg2rad(scene._rig['wrist_fovy'])/2)
         world=self.hull@Rotation.from_quat(np.roll(body[3:],-1)).as_matrix().T+body[:3];boxes=[]
         for role,points in [('object',world),('destination',self.disk)]:
             if points is None:continue
-            try:boxes.append(project(points,origin,basis,focal,role))
+            try:boxes.append(project(points,origin,basis,focal,role,signed=signed))
             except UnrepresentableProjection:
                 if not allow_missing:raise
                 boxes.append(None)

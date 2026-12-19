@@ -210,6 +210,10 @@ class EntityVLAFlowMatching(VLAFlowMatching):
         role_embeddings = role_embeddings.reshape(batch, entities, -1).to(
             dtype=self.entity_numeric_proj[0].weight.dtype
         )
+        # Positive mean extent encodes a known 2-D box. Unknown geometry has
+        # no coordinate contribution, while its role and measured visibility remain.
+        # Padding alone removes the entire token via entity_mask below.
+        boxes=torch.where(boxes[...,2:3]>0,boxes,torch.zeros_like(boxes))
         numeric = torch.cat(
             (
                 boxes,
