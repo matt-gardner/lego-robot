@@ -604,7 +604,7 @@ def train(
             require_dense_qualification(collection,dense_live_qualification,split)
         from so101.control_model.dense_resume import versioned_dense_inputs
         dense_identity,staged_normalization=versioned_dense_inputs(collection,validation_split,dense_live_qualification)
-        require_training_admission([s for s in catalog if s not in excluded]);dense_provider=DenseProvider(first_hit_labels=dense_first_hit_labels,graph_reuse=dense_wrist_graph_reuse,simulated_command=simulated)
+        require_training_admission([s for s in catalog if s not in excluded]);dense_provider=DenseProvider(first_hit_labels=dense_first_hit_labels,graph_reuse=dense_wrist_graph_reuse,simulated_command=simulated,partial_future_geometry=catalog_report.get('future_geometry_policy')=='mask_unrepresentable')
     elif catalog_report.get('kind')=='dense-wrist-entity-v1':raise ValueError('Dense data require real consumer admission receipt')
     elif not benchmark_only_allow_unadmitted:
         require_training_admission(catalog)

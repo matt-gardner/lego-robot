@@ -349,7 +349,7 @@ class EntityTrajectoryDataset(Dataset):
         current_box = np.zeros((self.max_entities, 5), dtype=np.float32)
         if self.simulated_commands is not None:
             geometry=rows[index]['amodal_features'];visibility=rows[index]['command_visibility']
-            future_center_valid[:,:entity_count]=1.
+            future_center_valid[:,:entity_count]=np.asarray([np.asarray(rows[i]['amodal_valid'])[entity_order] for i in box_indices],dtype=np.float32)
         elif self.planner is not None:
             observed=self.planner.get(episode,rows[index])
             if observed is None:raise ValueError('No causal geometry for this decision')
