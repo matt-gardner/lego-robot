@@ -15,14 +15,14 @@ def audit(rows):
     if not rows[-1].get('complete'):
         return dict(complete=False,last_stage=rows[-1].get('stage'),last_name=rows[-1].get('name'),
                     state_probes_finished=sum(r.get('stage')=='state_probe' for r in rows),latency_verdict='not established; inspect stderr and rc')
-    names=['view_initial','view_move','view_seed','place_initial','place_objmove','place_restore','view_return','view_next']
+    names=['view_initial','view_move','view_seed','target_before','target_after','jaw_before','jaw_after','place_initial','place_objmove','place_restore','view_return','view_next']
     states={arm:[r for r in rows if r.get('arm')==arm and r.get('stage')=='state_probe'] for arm in ('B','A0','A1')}
     require(all([r['name'] for r in arm]==names for arm in states.values()),'incomplete state schedule')
     for triplet in zip(*states.values()):
         for k in ('scene','frame','seed','pose_sha','labels','mask_hashes'):
             require(triplet[0][k]==triplet[1][k]==triplet[2][k],f'probe {triplet[0]["name"]}: mismatch in {k}')
     checks=[r for r in rows if r.get('stage')=='counterfactual']
-    require({r['mode'] for r in checks}=={'pose','seed','switch','as','as_restore','switch_back'},'missing counterfactual')
+    require({r['mode'] for r in checks}=={'pose','seed','switch','target_motion','jaw_uncover','as','as_restore','switch_back'},'missing counterfactual')
     require(all(r['passed'] and r['roi_pixels']>=16 and r['stock_contrast']['max_code']>=2 and
                 r['stock_contrast']['different_channels']>=.01*3*r['roi_pixels'] and
                 r['candidate_to_stale']['mae']>=100*max(r['candidate_to_correct']['mae'],1e-6) for r in checks),'weak counterfactual')
@@ -33,7 +33,7 @@ def audit(rows):
     worst=lambda tag:max(r[tag]['max_code'] for r in quality)
     exact=lambda: all(r[k]['different_channels']==0 for k in ('candidate','stock_repeat') for r in quality)
     require(all(r['mask_labels_pose_exact'] and all(r[k]['max_code']<=1 and r[k]['different_channels']<=23 for k in ('candidate','stock_repeat')) for r in quality),'state guard failed')
-    res=dict(complete=True,state_gate=True,exact_state_probe_images=exact(),byte_exact_gate=rows[-1]['byte_exact_gate'],
+    res=dict(complete=True,state_gate=True,exact_state_probe_images=exact(),byte_exact_observed=rows[-1]['byte_exact_observed'],
              recording_counts=records,stock_repeat_max_code=worst('stock_repeat'),candidate_max_code=worst('candidate'),
              counterfactuals=[{k:r[k] for k in ('mode','roi_pixels','candidate_to_stale','candidate_to_correct')} for r in checks])
     lat={arm:[r for r in rows if r.get('stage')=='latency' and r['arm']==arm] for arm in states}
@@ -48,7 +48,7 @@ def audit(rows):
     require(len(valid)>=2 and valid[-2:]==[3,4], 'no stable warm replay')
     qc=[r for r in rows if r.get('stage')=='latency_quality']
     require(len(qc)==5 and all(r[k]['max_code']<=1 and r[k]['different_channels']<=23 for r in qc for k in ('candidate','stock_repeat')), 'timed quality invalid')
-    require(rows[-1]['byte_exact_gate']==(exact() and all(r[k]['different_channels']==0 for r in qc for k in ('candidate','stock_repeat'))),'wrong exact flag')
+    require(rows[-1]['byte_exact_observed']==(exact() and all(r[k]['different_channels']==0 for r in qc for k in ('candidate','stock_repeat'))),'wrong exact flag')
     res['timed_arms']={arm:dict(build_s=next(r['wall_s'] for r in rows if r.get('stage')=='build' and r['arm']==arm),
                                 first_s=seq[0]['wall_s'],matched_warm_s=[seq[i]['wall_s'] for i in valid],
                                 matched_warm_median_s=median(seq[i]['wall_s'] for i in valid),

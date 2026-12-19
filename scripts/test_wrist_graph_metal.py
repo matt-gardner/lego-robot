@@ -2,8 +2,8 @@
 
 Run only at an owner-coordinated idle boundary. The first experiment is the
 candidate so unsupported recording fails before any long baseline workload.
-The state gate and byte-exact gate are separate; an exact mismatch always
-prevents adoption. Optional timing is diagnostic only after the state gate.
+State discrimination and quality relative to repeated stock are mandatory;
+byte equality is diagnostic only. Optional timing follows the state gate.
 """
 import argparse
 import gc
@@ -27,14 +27,18 @@ from so101.live_dense_photo import PROFILES
 # borrowed from frame 358 only for this adversarial stale-AS test. Never a
 # training example or a performance input. All other states are unmodified.
 PROBES = [
-    ('view_initial', 'V',50,1158,False),
-    ('view_move',    'V',80,1158,False),
-    ('view_seed',    'V',80,1188,False),
+    ('view_initial', 'V',63,1171,False),
+    ('view_move',    'V',64,1171,False),  # adjacent wrist motion, unchanged seed
+    ('view_seed',    'V',64,1172,False),
+    ('target_before','P',155,1263,False),
+    ('target_after', 'P',156,1263,False),  # adjacent target motion with near-stationary wrist
+    ('jaw_before',   'P',508,1616,False),
+    ('jaw_after',    'P',509,1616,False),  # adjacent opening jaw reveals target pixels
     ('place_initial','P',490,1598,False),
     ('place_objmove','P',490,1598,True),
     ('place_restore','P',490,1598,False),
-    ('view_return',  'V',80,1188,False),
-    ('view_next',    'V',81,1189,False),
+    ('view_return',  'V',64,1172,False),
+    ('view_next',    'V',65,1173,False),
 ]
 
 
@@ -86,19 +90,27 @@ def probes(cls,paths,arm):
                 if which=='P':
                     original_pose=scenes[which]._bodies[490,scenes[which].target_index].copy()
             s=scenes[which]
-            if which=='P':
+            if which=='P' and frame==490:
                 new=s._bodies[358,s.target_index] if objmove else original_pose
                 if not np.array_equal(s._bodies[frame,s.target_index],new):
                     s._bodies[frame,s.target_index]=new
                     s._index=None  # production pose updater must apply the changed instance
+            start=time.perf_counter();cpu=time.thread_time()
             s._frame(frame);dr.sync_thread()
             count0=getattr(getattr(s,'trace_graph',None),'n_recordings',None)
             # The reference query is AFTER the RGB result, not a way to update
             # a captured acceleration owner/film before the candidate runs.
             im=s._render(0,seed);dr.sync_thread()
+            latency=dict(wall_s=time.perf_counter()-start,main_cpu_s=time.thread_time()-cpu)
             assert im.shape==(240,320,3) and im.dtype==np.uint8
             masks.clear(); labels=s.wrist_labels(frame);dr.sync_thread()
-            out[name]=dict(im=im, masks=list(masks), labels=labels, poses=[sha(s._bodies[frame]),sha(s._links[frame])])
+            jaw=None
+            if name in ('jaw_before','jaw_after'):
+                js=[g for g in s._rig['geoms'] if g['link']==5];assert len(js)==1
+                shape=next(z for z in s._sc.shapes() if z.id()==f'r{js[0]["id"]}')
+                rays,_=s._sc.sensors()[0].sample_ray(0,.5,s.pixel_centers,mi.Point2f(.5))
+                hit=s._sc.ray_intersect_preliminary(rays);jaw=np.asarray(hit.instance==shape).reshape(240,320).copy()
+            out[name]=dict(im=im, masks=list(masks), labels=labels, poses=[sha(s._bodies[frame]),sha(s._links[frame])],jaw=jaw,latency=latency,recording_before=count0,recording_after=getattr(getattr(s,'trace_graph',None),'n_recordings',None))
             emit(stage='state_probe',arm=arm,name=name,scene=which,frame=frame,seed=seed,
                  pose_sha=out[name]['poses'],rgb_sha=sha(im),labels=labels,mask_hashes=[sha(m) for m in masks],
                  target_pixels=int(masks[0].sum()),recordings_before=count0,
@@ -109,6 +121,14 @@ def probes(cls,paths,arm):
     return out
 
 
+def near_repeat(stock_repeat,candidate):
+    # The existing stock/stock native runs differed by sparse single codes.
+    # Allow sparse roundoff up to twice the previously observed four-channel
+    # envelope, or 4x this run's repeat plus four, capped at 0.01% of channels.
+    return (stock_repeat['max_code']<=1 and stock_repeat['different_channels']<=23 and
+            candidate['max_code']<=1 and candidate['different_channels']<=min(23,max(8,4*stock_repeat['different_channels']+4)))
+
+
 def compare(B,A0,A1):
     quality=True; exact=True; all_fields=True
     for name in A0:
@@ -116,19 +136,22 @@ def compare(B,A0,A1):
         d0=image_diff(a['im'],r['im']);d=image_diff(a['im'],b['im'])
         fields=(a['poses']==r['poses']==b['poses'] and a['labels']==r['labels']==b['labels'] and
                 len(a['masks'])==len(b['masks'])==len(r['masks']) and
-                all(np.array_equal(x,y) and np.array_equal(x,z) for x,y,z in zip(a['masks'],r['masks'],b['masks'])))
+                all(np.array_equal(x,y) and np.array_equal(x,z) for x,y,z in zip(a['masks'],r['masks'],b['masks'])) and
+                np.array_equal(a['jaw'],b['jaw']) and np.array_equal(a['jaw'],r['jaw']))
         # Tiny-error guard only for stale-state diagnostics, NOT image parity
         # or adoption. Reject a diffuse small bias as well as a large outlier.
-        tiny=lambda v:v['max_code']<=1 and v['different_channels']<=23  # ≤0.01% of channels
-        quality &= tiny(d) and tiny(d0); exact &= not d['different_channels'] and not d0['different_channels'];all_fields &= fields
+        quality &= near_repeat(d0,d); exact &= not d['different_channels'] and not d0['different_channels'];all_fields &= fields
         emit(stage='quality',name=name,stock_repeat=d0,candidate=d,mask_labels_pose_exact=fields)
     state=True
     for mode,old,new in [('pose','view_initial','view_move'),('seed','view_move','view_seed'),
-                        ('switch','view_seed','place_initial'),('as','place_initial','place_objmove'),
+                        ('switch','view_seed','target_before'),('target_motion','target_before','target_after'),
+                        ('jaw_uncover','jaw_before','jaw_after'),('as','place_initial','place_objmove'),
                         ('as_restore','place_objmove','place_restore'),('switch_back','place_restore','view_return')]:
         region=np.ones((240,320),dtype=bool)
-        if mode.startswith('as'):
+        if mode.startswith('as') or mode=='target_motion':
             region=np.logical_xor(A0[old]['masks'][0],A0[new]['masks'][0])
+        elif mode=='jaw_uncover':
+            region=A0[old]['jaw'] & A0[new]['masks'][0]
         if region.sum()<16:
             emit(stage='unusable_contrast',mode=mode,roi_pixels=int(region.sum()));state=False;continue
         old_ref=A0[old]['im'][region];new_ref=A0[new]['im'][region];got=B[new]['im'][region]
@@ -190,10 +213,16 @@ def main():
     for tag,cls in [('B',ReplayWristScene),('A0',wrist.DenseWristScene),('A1',wrist.DenseWristScene)]:
         emit(stage='starting_probes',arm=tag)
         result.append(probes(cls,paths,tag));release()
-    state,exact=compare(*result);del result
-    emit(stage='state_gate',state_discrimination_pass=state,byte_exact_gate=exact)
+    state,exact=compare(*result)
+    emit(stage='state_gate',state_discrimination_pass=state,byte_exact_observed=exact)
     if not state:
         raise SystemExit(3)
+    if a.timing_after_state_gate:
+        for tag,arm in zip(('B','A0','A1'),result):
+            for name in ('view_move','target_after','jaw_after','view_return','view_next'):
+                r=arm[name];emit(stage='checked_adjacent_latency',arm=tag,name=name,pose_sha=r['poses'],
+                    recordings_before=r['recording_before'],recordings_after=r['recording_after'],**r['latency'])
+    del result
     timing_ok=None
     if a.timing_after_state_gate:
         runs=[]
@@ -205,13 +234,13 @@ def main():
                 raise ValueError('timing arms selected different moving observations')
             rep=image_diff(x[1],z[1]);candidate=image_diff(x[1],y[1]);
             emit(stage='latency_quality',frame=x[0],stock_repeat=rep,candidate=candidate)
-            timing_ok &= max(rep['max_code'],candidate['max_code'])<=1 and max(rep['different_channels'],candidate['different_channels'])<=23
+            timing_ok &= near_repeat(rep,candidate)
             exact &= rep['different_channels']==0 and candidate['different_channels']==0
-        replayed=all(before==after for _,_,before,after in runs[1][-2:])
+        replayed=all(before==after and after>0 for _,_,before,after in runs[1][-2:])
         timing_ok &= replayed
         emit(stage='latency_gate',last_two_without_rerecording=replayed,timing_state_guard=bool(timing_ok))
-    emit(complete=True,state_gate=state,byte_exact_gate=bool(exact),timing_state_guard=timing_ok)
-    raise SystemExit(3 if timing_ok is False else 0 if exact else 2)
+    emit(complete=True,state_gate=state,byte_exact_observed=bool(exact),timing_state_guard=timing_ok)
+    raise SystemExit(3 if timing_ok is False else 0)
 
 
 if __name__=='__main__':

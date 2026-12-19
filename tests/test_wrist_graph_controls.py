@@ -15,9 +15,9 @@ def records():
     out={}; rng=np.random.default_rng(42)
     for key,_,_,_,_ in probe.PROBES:
         m=np.zeros((240,320),dtype=bool)
-        off=8 if key=='place_objmove' else 0
+        off=8 if key in ('place_objmove','target_after') else 0
         m[off:off+16,20:36]=True
-        out[key]=dict(im=rng.integers(0,256,(240,320,3),dtype=np.uint8),masks=[m],labels={},poses=['test',key])
+        out[key]=dict(im=rng.integers(0,256,(240,320,3),dtype=np.uint8),masks=[m],jaw=m,labels={},poses=['test',key])
     return out
 
 
