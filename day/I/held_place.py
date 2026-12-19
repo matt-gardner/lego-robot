@@ -8,6 +8,7 @@ from scipy.spatial import cKDTree
 # collect sets shared engine defaults only; ensure exact transform was imported by pile_pick from parent env.
 assert sha(src)==parent['recording_sha256'] and sha(p.ROBOT)==parent['robot_sha256'] and sha(legophys._native.__file__)==parent['native_sha256'] and legophys.CONFIG==r['legophys_config'];z=np.load(src,allow_pickle=False);oc=z['cmd'];orig_t=z['t'];orig_B=z['bodies'];orig_q=z['q'];orig_L=z['links'];assert int(round(orig_t[-1]/.002))==len(oc);ticks=np.rint(orig_t/.002).astype(int);m={k:parent[k] for k in ('seed','split','split_group','part','target','pile','source_base','accepted_list','accepted_sha256','accepted_record','pile_sha256','snapshot_sha256','wheel_sha256','native_sha256','robot_sha256')};m.update(attempt_id=row.name,command='place',env=parent['env']|{'CMD':'place','GRASP_ONLY':'0'},started=now(),status='planning_held',driver='overnight/G/held_place.py',source_camera_policy=parent['source_camera_policy'],generation_log=row.name+'.log',prefix_source=str(src),prefix_sha256=sha(src),prefix_ticks=len(oc),prefix_from_prior_grasp=True,actual_images=False,trainer_load_test=False,input_ready=False);save(row/'manifest.json',m)
 def main():
+ assert sys.argv[3:] in ([],['--preflight-only']);preview=bool(sys.argv[3:]);assert not preview or (row.parent.name=='checkpoints' and os.environ.get('DAY_I_CONTINUOUS')=='1' and not os.environ.get('DAY_I_PAIRED_REFERENCE'))
  from hold_support import audit
  support=audit(src.parent,parent);m['source_hold_support']=support
  if not support['passes']:
@@ -82,6 +83,8 @@ def main():
  if controlled:
   # This is an additional prospective task, not a reinterpretation of the paired legacy command.
   decl=declaration(m,(axis0,sg0),chosen,stable,chosen_proof);decl['declared_utc']=now();save(row/'controlled_level_command.json',decl);m['controlled_level_command_sha256']=sha(row/'controlled_level_command.json')
+ if sys.argv[3:]==['--preflight-only']:
+  assert ordinary and row.parent.name=='checkpoints' and abs(float(w.time))<1e-12;m.update(status='preflight_only',held_outcome='feasible_plan_only_no_controls_or_outcome',declared_goal_xy_m=chosen.tolist(),generation_ended=now(),no_dynamics_steps=True);save(row/'manifest.json',m);return
  g=chosen;gs=','.join(repr(float(x)) for x in g);pp.GOAL_XY=g.copy();os.environ['GOAL']=gs;m['env'].update(orig_env,CMD='place',GRASP_ONLY='0',GOAL=gs);m.update(status='generating',declared_goal_xy_m=g.tolist());save(row/'manifest.json',m);print('frozen',g,'prefix',len(oc),flush=True)
  j=0
  for i in range(len(oc)+1):
