@@ -1,0 +1,332 @@
+{
+  "policy": "place.private-pick-part-frame.v1",
+  "target": 53,
+  "parent": "I00067-s1908-b53-held-place",
+  "original_radial_yaw_deg": 226.26610604519053,
+  "geometry_wall_budget_s": 140.0,
+  "per_layout_budget_s": 20.0,
+  "selected": null,
+  "trials": [
+    {
+      "layout": "sweep-base-0",
+      "outcome": "completed_no_clear_candidate",
+      "elapsed_s": 0.48958841199055314,
+      "counts": {
+        "headings": [
+          {
+            "heading_idx": 0,
+            "clear": false,
+            "phase": "descend",
+            "sample": 10,
+            "link_indices": [
+              5
+            ],
+            "other_piece_indices": [
+              57
+            ]
+          },
+          {
+            "heading_idx": 1,
+            "clear": false,
+            "phase": "descend",
+            "sample": 9,
+            "link_indices": [
+              5
+            ],
+            "other_piece_indices": [
+              27
+            ]
+          },
+          {
+            "heading_idx": 2,
+            "clear": false,
+            "phase": "descend",
+            "sample": 11,
+            "link_indices": [
+              4,
+              5
+            ],
+            "other_piece_indices": [
+              51,
+              54
+            ]
+          },
+          {
+            "heading_idx": 3,
+            "clear": false,
+            "phase": "descend",
+            "sample": 14,
+            "link_indices": [
+              4
+            ],
+            "other_piece_indices": [
+              17
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "layout": "sweep-base-90",
+      "outcome": "completed_no_clear_candidate",
+      "elapsed_s": 0.4728462810162455,
+      "counts": {
+        "headings": [
+          {
+            "heading_idx": 0,
+            "clear": false,
+            "phase": "descend",
+            "sample": 10,
+            "link_indices": [
+              5
+            ],
+            "other_piece_indices": [
+              57
+            ]
+          },
+          {
+            "heading_idx": 1,
+            "clear": false,
+            "phase": "descend",
+            "sample": 11,
+            "link_indices": [
+              5
+            ],
+            "other_piece_indices": [
+              27
+            ]
+          },
+          {
+            "heading_idx": 2,
+            "clear": false,
+            "phase": "descend",
+            "sample": 11,
+            "link_indices": [
+              4,
+              5
+            ],
+            "other_piece_indices": [
+              51,
+              54
+            ]
+          },
+          {
+            "heading_idx": 3,
+            "clear": false,
+            "phase": "descend",
+            "sample": 15,
+            "link_indices": [
+              4
+            ],
+            "other_piece_indices": [
+              17,
+              52
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "layout": "sweep-base--90",
+      "outcome": "completed_no_clear_candidate",
+      "elapsed_s": 0.44003764796070755,
+      "counts": {
+        "headings": [
+          {
+            "heading_idx": 0,
+            "clear": false,
+            "phase": "descend",
+            "sample": 10,
+            "link_indices": [
+              5
+            ],
+            "other_piece_indices": [
+              57
+            ]
+          },
+          {
+            "heading_idx": 1,
+            "clear": false,
+            "phase": "descend",
+            "sample": 9,
+            "link_indices": [
+              5
+            ],
+            "other_piece_indices": [
+              27
+            ]
+          },
+          {
+            "heading_idx": 2,
+            "clear": false,
+            "phase": "descend",
+            "sample": 11,
+            "link_indices": [
+              4
+            ],
+            "other_piece_indices": [
+              54
+            ]
+          },
+          {
+            "heading_idx": 3,
+            "clear": false,
+            "phase": "descend",
+            "sample": 15,
+            "link_indices": [
+              4
+            ],
+            "other_piece_indices": [
+              17,
+              52
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "layout": "sweep-base-180",
+      "outcome": "completed_no_clear_candidate",
+      "elapsed_s": 0.4788060479913838,
+      "counts": {
+        "headings": [
+          {
+            "heading_idx": 0,
+            "clear": false,
+            "phase": "descend",
+            "sample": 10,
+            "link_indices": [
+              5
+            ],
+            "other_piece_indices": [
+              57
+            ]
+          },
+          {
+            "heading_idx": 1,
+            "clear": false,
+            "phase": "descend",
+            "sample": 11,
+            "link_indices": [
+              5
+            ],
+            "other_piece_indices": [
+              27
+            ]
+          },
+          {
+            "heading_idx": 2,
+            "clear": false,
+            "phase": "descend",
+            "sample": 11,
+            "link_indices": [
+              4
+            ],
+            "other_piece_indices": [
+              54
+            ]
+          },
+          {
+            "heading_idx": 3,
+            "clear": false,
+            "phase": "descend",
+            "sample": 15,
+            "link_indices": [
+              4
+            ],
+            "other_piece_indices": [
+              17,
+              52
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "layout": "original-layout-local-section",
+      "outcome": "completed_no_clear_candidate",
+      "elapsed_s": 0.6274420469999313,
+      "counts": {
+        "tilt": 0,
+        "covered": 0,
+        "width": 0,
+        "jaw_band": 0,
+        "ik": 1,
+        "swept": 0,
+        "graspable": 0
+      }
+    },
+    {
+      "layout": "part-frame-r0.2-az0.0",
+      "outcome": "geometry_search_budget",
+      "elapsed_s": 20.010295602027327
+    },
+    {
+      "layout": "part-frame-r0.2-az25.0",
+      "outcome": "geometry_search_budget",
+      "elapsed_s": 20.000048573012464
+    },
+    {
+      "layout": "part-frame-r0.2-az-25.0",
+      "outcome": "geometry_search_budget",
+      "elapsed_s": 20.00049011700321
+    },
+    {
+      "layout": "part-frame-r0.17-az0.0",
+      "outcome": "completed_no_clear_candidate",
+      "elapsed_s": 0.6303433469729498,
+      "counts": {
+        "tilt": 0,
+        "covered": 0,
+        "width": 0,
+        "jaw_band": 0,
+        "ik": 1,
+        "swept": 0,
+        "graspable": 0
+      }
+    },
+    {
+      "layout": "part-frame-r0.17-az25.0",
+      "outcome": "completed_no_clear_candidate",
+      "elapsed_s": 0.6329542729654349,
+      "counts": {
+        "tilt": 0,
+        "covered": 0,
+        "width": 0,
+        "jaw_band": 0,
+        "ik": 1,
+        "swept": 0,
+        "graspable": 0
+      }
+    },
+    {
+      "layout": "part-frame-r0.17-az-25.0",
+      "outcome": "completed_no_clear_candidate",
+      "elapsed_s": 0.6327235650387593,
+      "counts": {
+        "tilt": 0,
+        "covered": 0,
+        "width": 0,
+        "jaw_band": 0,
+        "ik": 1,
+        "swept": 0,
+        "graspable": 0
+      }
+    }
+  ],
+  "cached_local_shapes": {
+    "dense_points": 64,
+    "shape_points": 64
+  },
+  "disposition": "original_same_target_fallback",
+  "planned_approach_check": "no_matching_completed_check",
+  "clear": null,
+  "private_path_planning_wall_s": 64.53001122997375,
+  "applied_env": {
+    "PILE_YAW_DEG": "226.26610604519053",
+    "OFFX": "0.2686960656775017",
+    "OFFY": "-0.0037423011400768828",
+    "TILT_JSON": null,
+    "HEADING_IDX": null
+  }
+}
