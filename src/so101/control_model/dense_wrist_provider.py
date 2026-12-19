@@ -35,6 +35,10 @@ class DenseProvider:
                 from so101.control_model.live_amodal import LiveAmodal
                 self.amodal=LiveAmodal(raw,self.scene)
         scene_seconds=time.monotonic()-started if scene_changed else 0.
+        self._prepare_labels(source,episode,rows,index,end,scene_changed,scene_switched,scene_seconds)
+
+    def _prepare_labels(self,source,episode,rows,index,end,scene_changed,scene_switched,scene_seconds):
+        key=episode['recording_sha256']
         label_started=time.monotonic(); label_calls=0
         for offset,r in enumerate(rows[index:end+1]):
             if self.simulated_command:

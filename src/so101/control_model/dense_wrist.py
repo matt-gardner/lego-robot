@@ -17,7 +17,11 @@ class DenseWristScene(RecordedPhotoRenderer):
 
     def __init__(self, path, *, variant='llvm_ad_rgb'):
         super().__init__(path, variant=variant)
-        frozen = json.loads((Path(path)/'frozen_command_source.json').read_text())
+        self.bind_command(json.loads((Path(path)/'frozen_command_source.json').read_text()))
+        yy, xx = np.mgrid[:240, :320]
+        self.pixel_centers = mi.Point2f((xx.ravel()+.5)/320, (yy.ravel()+.5)/240)
+
+    def bind_command(self, frozen):
         if (frozen['target_index'], frozen['target_part']) != (self.target_index, self.target_part):
             raise ValueError('Frozen command target and recorded body differ')
         self.phrase = frozen['command']
@@ -30,8 +34,6 @@ class DenseWristScene(RecordedPhotoRenderer):
         elif self.phrase not in ('view','grasp'):
             raise ValueError('Unknown dense command')
         self.target_shape = next(s for s in self._sc.shapes() if s.id() == f'b{self.target_index}')
-        yy, xx = np.mgrid[:240, :320]
-        self.pixel_centers = mi.Point2f((xx.ravel()+.5)/320, (yy.ravel()+.5)/240)
 
     def render_source(self):
         raise RuntimeError('No external RGB input in the entity controller')

@@ -1,0 +1,96 @@
+"""One worker-local native scene. All pixels/labels are produced after admission."""
+import json
+import os
+import time
+from pathlib import Path
+
+import mitsuba as mi
+import numpy as np
+
+from so101.live_dense_photo import DEFAULT_LDRAW, PROFILES
+from .dense_render_request import Admission, digest, file_digest, local, stamp, topology
+from .dense_wrist_provider import DenseProvider
+from .live_amodal import LiveAmodal
+
+
+class Owner:
+    def __init__(self, catalog):
+        if os.environ.get('PYTORCH_ENABLE_MPS_FALLBACK') != '0' or not __debug__:
+            raise RuntimeError('signed-v3 requires fallback disabled and renderer assertions enabled')
+        self.admit = Admission(catalog)
+        self.p = DenseProvider(first_hit_labels=True, graph_reuse=True, simulated_command=True, signed_geometry=True)
+        self.binding = self.static = None
+        self.generation = 0
+
+    def bind(self, md, pile):
+        p = self.p
+        raw = local(md['dense_recording'])
+        frozen = json.loads((raw/'frozen_command_source.json').read_text())
+        npz = raw/'episode.npz'
+        root = Path(os.environ.get('SO101_LDRAW_SOURCE', DEFAULT_LDRAW))
+        files = [root/'complete.zip', root/'ldraw/LDConfig.ldr', PROFILES/'dense_arm_visual_v1.npz', PROFILES/'pile_pathtrace_v1.json']
+        resources = [file_digest(stamp(f)) for f in files]
+        key = md['recording_sha256']
+        if file_digest(stamp(npz)) != key:
+            raise ValueError('recording SHA mismatch')
+        identity = (pile, str(raw), key, digest(frozen), resources)
+        if identity == self.binding:
+            return 'resident'
+        with np.load(npz, allow_pickle=False) as pack:
+            parts, signature = topology(pack, resources)
+            target = int(pack['target'])
+            if not (0 <= target < len(parts) and target == frozen['target_index'] == md['target'] and
+                    parts[target]['part_id'] == frozen['target_part'] and frozen['command'] == md['task'] and frozen['source_tick'] == 0):
+                raise ValueError('frozen command and recording disagree')
+            if frozen['command'] in ('push', 'place'):
+                xy = frozen['goal_xy']
+                xy = np.asarray(xy.split(',') if isinstance(xy,str) else xy, dtype=float)
+                if xy.shape != (2,) or not np.isfinite(xy).all():
+                    raise ValueError('invalid goal XY')
+            static = (pile, signature)
+            if static != self.static:
+                p.close()
+                p.scene = p.scene_type.open(raw, variant='metal_ad_rgb')
+                p.scene.first_hit_labels = True
+                if mi.variant() != 'metal_ad_rgb' or (p.scene._profile['samples'],p.scene._profile['seed']) != (1024,1108):
+                    raise RuntimeError('production renderer mismatch')
+                self.generation += 1
+                operation = 'build'
+            else:
+                scene = p.scene
+                bodies, links = pack['bodies'], pack['links']
+                if (bodies.shape[1:] != scene._bodies.shape[1:] or links.shape[1:] != scene._links.shape[1:] or len(bodies) != len(links)):
+                    raise ValueError('pose topology mismatch')
+                scene._bodies, scene._links = bodies, links
+                scene.num_observations = len(links)
+                scene._index = None  # force every transform dirty even on same-numbered frame
+                scene.target_index, scene.target_part = target, parts[target]['part_id']
+                scene.bind_command(frozen)
+                operation = 'rebind'
+        p.amodal = LiveAmodal(raw,p.scene)
+        self.static, self.binding, p.key = static, identity, key
+        return operation
+
+    def __call__(self, request):
+        start = time.monotonic()
+        p = self.p
+        p.guard()
+        source, md, rows = self.admit.check(request)
+        begin_bind = time.monotonic()
+        had_scene = self.static is not None
+        op = self.bind(md,request['pile_sha256'])
+        bind_s = time.monotonic() - begin_bind
+        p.current, p.images = source, []
+        p.begin_update()
+        p._prepare_labels(source, md, rows, 0, 50, op=='build', had_scene and op=='build', bind_s if op=='build' else 0.)
+        p.last['sample_index'] = request['offset']
+        rgb = p(source,rows[0])
+        accounting = p.finish_update(1)
+        return dict(rgb=rgb, labels=rows, last=p.last, accounting=accounting,
+                    telemetry=dict(pid=os.getpid(),begin=start,end=time.monotonic(), binding=op,bind_seconds=bind_s,
+                                   pile_sha256=self.static[0], static_sha256=self.static[1],scene_generation=self.generation,
+                                   frozen_command_sha256=self.binding[3],target=p.scene.target_index,part=p.scene.target_part,
+                                   goal=None if p.scene.goal is None else p.scene.goal.tolist()))
+
+    def close(self):
+        self.p.close()
