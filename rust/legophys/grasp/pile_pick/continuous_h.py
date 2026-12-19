@@ -30,15 +30,15 @@ def excluded():
   used.update(read(f)['seeds']);evidence.append(str(f))
  return used,evidence
 
-def verify_pile(seed,x,native):
- p=A.parent/x['pile'];j=read(p/'pile.json');assert j['passed'] and j['engine']['native_sha256']==native;assert c.sha(p/'world.snapshot')==j['snapshot_sha256'];g=j['generation_recording'];assert c.sha(p/g['path'])==g['sha256'];cat=j['pile_eligible_list'];assert c.sha(cat['path'])==cat['sha256'];paths={}
+def verify_pile(seed,x,native,accepted_file=None,namespace='list26r2'):
+ p=(A if accepted_file is None else accepted_file).parent/x['pile'];j=read(p/'pile.json');assert j['passed'] and j['engine']['native_sha256']==native;assert c.sha(p/'world.snapshot')==j['snapshot_sha256'];g=j['generation_recording'];assert c.sha(p/g['path'])==g['sha256'];cat=j['pile_eligible_list'];assert c.sha(cat['path'])==cat['sha256'];paths={}
  for k in ('gate-ejection.json','gate-hard-motion.json','gate-post-accept-30s-path30fps.json','gate-post-accept-30s-path30fps-cold.json'):
   f=p/k;z=read(f);paths[k]=c.sha(f)
   if 'hard-motion' in k:assert z['hard'] is False and x['hard_motion'] is False
   elif 'ejection' in k:assert z['ejected'] is False
   else:assert z['native_sha256']==native and z['rejected'] is False and z['rejected_path'] is False and z['rejected_rot'] is False and z['seconds']==30 and z['path_fps']==30 and z['window_s']==1 and z['max_net_mm']<=1 and z['max_window_path_mm']<=.5 and z['max_window_rot_rad']<=.05 and ('cold' not in k or z['cold_rebuild'] is True)
  for r in j['plan']:assert c.sha(p.parent/'pieces'/(r['part_id']+'.json'))==r['manifest_sha256']
- return dict(seed=seed,family=family(seed),pile=str(p),pile_sha256=c.sha(p/'pile.json'),snapshot_sha256=j['snapshot_sha256'],generation_recording_sha256=g['sha256'],catalog_sha256=cat['sha256'],gate_receipts=paths)
+ return dict(seed=seed,family=f'{namespace}:seed_{seed:05d}',pile=str(p),pile_sha256=c.sha(p/'pile.json'),snapshot_sha256=j['snapshot_sha256'],generation_recording_sha256=g['sha256'],catalog_sha256=cat['sha256'],gate_receipts=paths)
 
 def reserve():
  a,entries=selected_entries();c.OUT.mkdir(exist_ok=True,parents=True)

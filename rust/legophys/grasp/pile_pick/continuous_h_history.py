@@ -1,5 +1,5 @@
 """Conservative audit of numeric family mentions in shared physical-use campaign evidence."""
-import collections, json, os, re, subprocess
+import collections, json, os, re, subprocess, sys
 from pathlib import Path
 import continuous_h as h
 
@@ -13,4 +13,4 @@ for cmd in [args+exclude+['--files']+[str(r) for r in roots],args+[i for g in ['
  for line in p.stdout:
   path,_,value=line.rstrip().partition(':');apply(path,value or path)
  if p.wait() not in (0,1):raise RuntimeError('inventory read error')
-covered=set(hits);left=sorted(seeds-covered);result=dict(utc=h.now(),kind='conservative_historical_reference_audit_not_a_reservation',roots=[str(r) for r in roots],scope='entire filenames; text metadata <=32 MiB; standard allocator reservations, original manifests, smoke and frozen held-out lists checked separately; no global external ownership implied',input_candidates=sorted(seeds),any_historical_reference={s:sorted(hits[s]) for s in sorted(hits)},remaining_no_known_use=left);h.c.save(h.c.OUT/'history_supply_scan.json',result);print('REFERENCED',sorted(covered),'NO KNOWN USE',left)
+covered=set(hits);left=sorted(seeds-covered);result=dict(utc=h.now(),kind='conservative_historical_reference_audit_not_a_reservation',roots=[str(r) for r in roots],scope='entire filenames; text metadata <=32 MiB; standard allocator reservations, original manifests, smoke and frozen held-out lists checked separately; no global external ownership implied',input_candidates=sorted(seeds),any_historical_reference={s:sorted(hits[s]) for s in sorted(hits)},remaining_no_known_use=left);dest=h.c.OUT/(sys.argv[1] if len(sys.argv)==2 and re.fullmatch(r'history_supply_recheck_[0-9]+\.json',sys.argv[1]) else 'history_supply_scan.json');assert not dest.exists(), 'do not overwrite historical evidence';h.c.save(dest,result);print('REFERENCED',sorted(covered),'NO KNOWN USE',left)
