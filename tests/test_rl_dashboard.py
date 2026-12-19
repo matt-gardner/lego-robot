@@ -772,8 +772,15 @@ def test_component_design_documents_are_linked_and_served(tmp_path, base_path):
         with urlopen(f"{base}/design.css") as response:
             assert response.headers["Content-Type"] == "text/css; charset=utf-8"
             assert b"@media print" in response.read()
-        with urlopen(base) as response:
-            assert f'href="{base_path}/design">Design</a>' not in response.read().decode()
+        assert f'href="{base_path}/design/training"' in page
+        for route in ("/", "/status", "/review"):
+            with urlopen(base + route) as response:
+                assert f'href="{base_path}/design">Design documents</a>' in response.read().decode()
+        with urlopen(base + "/design/training") as response:
+            article = response.read().decode()
+            assert 'How the LEGO arm learns from recorded motion' in article
+            assert article.count('src="data:image/png;base64,') == 3
+            assert f'href="{base_path}/design"' in article
     finally:
         server.shutdown()
         server.server_close()

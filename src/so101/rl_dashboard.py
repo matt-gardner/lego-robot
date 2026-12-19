@@ -533,7 +533,8 @@ def dashboard_header(path: str) -> str:
         "/lego": ("PARTS", "LEGO parts"),
         "/examples": ("RECORDINGS", "Recorded examples"),
         "/buckets": ("DATA BUCKETS", "Data buckets"),
-        "/design": ("DESIGN", "Component designs"),
+        "/design": ("DESIGN", "Design documents"),
+        "/design/training": ("DESIGN", "Arm training design"),
         "/review": ("REVIEW", "Data review"),
         "/status": ("STATUS", "Project status"),
     }
@@ -542,7 +543,7 @@ def dashboard_header(path: str) -> str:
         f'<a href="{route}"' + (' aria-current="page"' if route == path else "") + f'>{label}</a>'
         for route, label in (("/status", "Status"), ("/review", "Review"), ("/", "Training"))
     )
-    status = ""
+    status = '<a class="design-library-link" href="/design">Design documents</a>'
     return (
         f'<header class="dashboard-header"><div><span class="eyebrow">SO-101 / {section}</span>'
         f'<h1>{title}<span class="accent">.</span></h1></div>'
@@ -595,6 +596,7 @@ def make_server(root: Path, host: str, port: int, base_path: str = "",
         "/buckets.css": ("buckets.css", "text/css; charset=utf-8"),
         "/design": ("design.html", "text/html; charset=utf-8"),
         "/design.css": ("design.css", "text/css; charset=utf-8"),
+        "/design/training": ("arm-training-design.html", "text/html; charset=utf-8"),
         "/review": ("review.html", "text/html; charset=utf-8"),
         "/review.js": ("review.js", "text/javascript; charset=utf-8"),
         "/review.css": ("review.css", "text/css; charset=utf-8"),
