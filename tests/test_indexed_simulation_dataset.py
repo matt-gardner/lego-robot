@@ -70,6 +70,31 @@ def test_seeded_examples_splits_normalization_and_pairs_exact(tmp_path, held_out
     assert indexed[0]["images"].shape == (3, 3, 8, 8)
 
 
+def test_live_wrist_provider_only_replaces_pixels(tmp_path, monkeypatch):
+    make_collection(tmp_path)
+    original = EntityTrajectoryDataset(tmp_path, 4, 3)
+    np.random.seed(123)
+    expected = original[2]
+    requests = []
+
+    def wrist(source, row):
+        requests.append((source, row['image']))
+        return np.full((240, 320, 3), len(requests), np.uint8)
+
+    ds = EntityTrajectoryDataset(tmp_path, 4, 3, wrist_rgb_provider=wrist)
+    monkeypatch.setattr(cv2, 'imread', lambda *_: pytest.fail('read a stored image'))
+    np.random.seed(123)
+    actual = ds[2]
+    assert [name for _, name in requests] == ['0.jpg', '1.jpg', '2.jpg']
+    assert actual.keys() == expected.keys()
+    assert actual['images'].shape == (3, 3, 240, 320)
+    for key in actual.keys() - {'images'}:
+        if isinstance(actual[key], torch.Tensor):
+            torch.testing.assert_close(actual[key], expected[key], rtol=0, atol=0)
+        else:
+            assert actual[key] == expected[key]
+
+
 def test_catalog_mismatch_rejected(tmp_path):
     sources, destination = make_collection(tmp_path)
     (tmp_path / "collection.json").write_text(json.dumps({"successful_episodes": sources[::-1]}))

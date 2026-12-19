@@ -31,10 +31,12 @@ class EntityTrajectoryDataset(Dataset):
         phase_prompts: bool = False,
         excluded_sources: tuple[str, ...] = (),
         storage_path: Path | None = None,
+        wrist_rgb_provider=None,
     ):
         if horizon <= 0 or history_steps <= 0:
             raise ValueError("horizon and history_steps must be positive")
         report = load_catalog(collection)
+        self.wrist_rgb_provider = wrist_rgb_provider
         self.storage = EpisodeStorage(storage_path) if storage_path is not None else None
         if self.storage is not None and self.storage.catalog != report:
             self.storage.close()
@@ -229,6 +231,13 @@ class EntityTrajectoryDataset(Dataset):
         return (source / relative).read_bytes()
 
     def _image(self, source: Path, row: dict) -> torch.Tensor:
+        if self.wrist_rgb_provider is not None:
+            # This hook replaces pixel transport only. History, entities, action
+            # targets and future tracking labels still use production assembly.
+            rgb = self.wrist_rgb_provider(source, row)
+            if not isinstance(rgb, np.ndarray) or rgb.dtype != np.uint8 or rgb.shape != (240, 320, 3):
+                raise ValueError("Live wrist observation must be a single 320x240 uint8 RGB frame")
+            return torch.from_numpy(rgb.copy()).permute(2, 0, 1).float() / 255
         if self.storage is None:
             bgr = cv2.imread(str(source / row["image"]))
         else:
