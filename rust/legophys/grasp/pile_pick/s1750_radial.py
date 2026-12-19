@@ -17,6 +17,11 @@ r = float(os.environ.get('R_TARGET', 0.20))
 c,s = math.cos(yaw),math.sin(yaw)
 o = np.array([r,0]) - np.array([[c,-s],[s,c]])@a
 env = dict(os.environ, PILE_YAW_DEG=repr(yd),OFFX=repr(float(o[0])),OFFY=repr(float(o[1])))
+if env.get('DAY_I_CONTINUOUS')=='1' and env.get('GRASP_ONLY')=='1' and env['CMD']=='grasp' and '/I/continuous-001/' in sys.argv[1]:
+    from pathlib import Path
+    sys.path.insert(0,str(Path(__file__).resolve().parents[4]/'day/I'))
+    from private_pick_path import prepare
+    prepare(sys.argv[1],env,poses,texts,t,yaw,o)
 if env['CMD']=='push':
     g = wp[t][:,:2] @ np.array([[c,s],[-s,c]]) + o
     th = math.radians(float(env['DIR_DEG']))

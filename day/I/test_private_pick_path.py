@@ -1,0 +1,16 @@
+import json, tempfile, unittest
+from pathlib import Path
+from private_pick_path import reservation,search
+
+class PrivatePickTests(unittest.TestCase):
+ def test_no_retarget_and_part_frame_parameters_propagate(self):
+  seen=[];grip=json.dumps(dict(contact=[.20,0,.03],rot=[[1,0,0],[0,1,0],[0,0,1]],heading=0,n=[0,0,1]))
+  def plan(t,y,o):
+   seen.append(t);return ([] if y==0 else [dict(target=t,tilt_json=grip)],dict(why=[],swept=1))
+  e,r=search(7,[('first',0,[0,0]),('second',.5,[.1,-.2])],plan);self.assertEqual(seen,[7,7]);self.assertEqual(e['TILT_JSON'],grip);self.assertEqual(float(e['OFFY']),-.2);self.assertNotIn('HEADING_IDX',e);self.assertEqual(r['selected'],'second')
+ def test_exhaustion_and_original_plan_are_not_success(self):
+  e,r=search(7,[('first',0,[0,0])],lambda *a:([],{}));self.assertEqual(e,{});self.assertIsNone(r['selected'])
+  with self.assertRaises(AssertionError):search(7,[('first',0,[0,0])],lambda *a:([dict(target=8,heading_idx=2)],{}))
+ def test_private_only(self):
+  with tempfile.TemporaryDirectory() as td:
+   root=Path(td);d=root/'case';(d/'acquisition').mkdir(parents=True);(d/'manifest.json').write_text(json.dumps(dict(command='place',collection_intent='place',target=7,attempt_id='case',status='generating')));env=dict(DAY_I_CONTINUOUS='1',GRASP_ONLY='1',CMD='grasp',TARGET='7');self.assertEqual(reservation(d/'acquisition/episode.npz',env,root),d);self.assertIsNone(reservation(d/'episode.npz',env,root));self.assertIsNone(reservation(d/'acquisition/episode.npz',env|dict(CMD='view'),root))

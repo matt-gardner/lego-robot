@@ -1,0 +1,16 @@
+"""Read-only end-to-end funnel. All consecutive launched private-pick PLACE attempts stay in denominator."""
+import json,sys
+from pathlib import Path
+BASE_IDS=tuple((s,t) for s,t in [(1890,147),(1891,114),(1892,105),(1893,34),(1894,114),(1895,109),(1896,89),(1897,105),(1898,56),(1899,93)])
+# At registration only s1900 was underway. Do not select by receipt presence or outcome.
+CUT='2026-12-19T20:32:02+00:00'
+def report(root):
+    p=json.loads((root/'progress.json').read_text());status={r['id']:r for r in p['attempt_manifests']};rows=[]
+    for f in root.glob('I*/manifest.json'):
+        m=json.loads(f.read_text());d=f.parent
+        if m.get('collection_intent')!='place' or not (d/'acquisition').is_dir():continue
+        r=status.get(d.name,{});rows.append(dict(seed=m['seed'],target=m['target'],id=d.name,started=m['started'],status=m['status'],outcome=m.get('held_outcome'),guard=m.get('result',{}).get('place_guard_abort'),behavior=bool(r.get('behavior_success')),grounded_success=bool(r.get('grounded_behavior_success')),image_done=(d/'images.json').is_file(),check_done=(d/'check.json').is_file(),pickup_plan=(d/'acquisition/pickup_path.json').is_file()))
+    rows.sort(key=lambda r:r['started']);base=[r for r in rows if (r['seed'],r['target']) in BASE_IDS];after=[r for r in rows if r['started']>CUT][:10]
+    def cohort(a):return dict(launched=len(a),confirmed=sum(r['behavior'] for r in a),grounded=sum(r['grounded_success'] for r in a),pending=sum(r['status'] in ('generating','planning_held') or (r['status']=='recorded' and not (r['image_done'] and r['check_done'])) for r in a),attempts=a)
+    return dict(baseline=cohort(base),next_ten=cohort(after))
+if __name__=='__main__':print(json.dumps(report(Path(sys.argv[1])),indent=2))

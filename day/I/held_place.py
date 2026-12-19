@@ -29,7 +29,12 @@ def main():
  def ik(pos,h,seed):
   if face_ik is not None and face_ik.local is not None and state['phase'] in ('transport','place'):
    return face_ik.solve(np.asarray(pos),np.array([0.,0.,1.]),seed)
-  a=math.atan2(pos[1],pos[0])-pp._CO_REF;qq,err,_,ok=robot.ik(w,'grasp',list(map(float,pos)),h+a,seed=list(map(float,seed)));return (np.asarray(qq[:5]) if ok else None),err
+  a=math.atan2(pos[1],pos[0])-pp._CO_REF;kw={}
+  if prepared and orig_env.get('TILT_JSON'):
+   # Preserve the measured held orientation until leveling; do not snap a
+   # deliberately oblique pickup back to vertical on the first carry command.
+   R0=p.quat_rot(robot.site_pose(w,'grasp',qheld.tolist())[3:]);ca,sa=math.cos(a),math.sin(a);kw['desired_rot']=(np.array([[ca,-sa,0],[sa,ca,0],[0,0,1]])@R0).tolist()
+  qq,err,_,ok=robot.ik(w,'grasp',list(map(float,pos)),h+a,seed=list(map(float,seed)),**kw);return (np.asarray(qq[:5]) if ok else None),err
  from source_table import measure as source_measure
  source_receipt,source_visible=source_measure(src,parent['source_camera_policy']);save(row/'source_visibility_preplan.json',source_receipt)
  if not source_receipt['object_visible_pixels']:m.update(status='held_no_landing',held_outcome='no_visible_source_object',generation_ended=now());save(row/'manifest.json',m);return
@@ -52,7 +57,11 @@ def main():
  trials=[];chosen=None
  # Search near-first strictly before executing even the original grasp prefix. Conservative radius bounds around part origin.
  rad=float(np.linalg.norm(loc[T] if ordinary else foot,axis=1).max());base=math.atan2(body[1],body[0]);
- for length in (.012,.020,.030,.0375,.045,.0525,.060,.0675,.075,.0825,.09,.10,.11):
+ rings=(.012,.020,.030,.0375,.045,.0525,.060,.0675,.075,.0825,.09,.10,.11)
+ # If no nearby landing exists, search the rest of the reachable table before
+ # abandoning a verified hold. All original rim, visibility, IK and swept checks apply.
+ if pilot:rings+=(.12,.13,.14,.15,.16,.17,.18,.19,.20,.21,.22)
+ for length in rings:
   candidates=[]
   for ad in range(0,360,5):
    th=base+math.radians(ad);g=body[:2]+length*np.array([math.cos(th),math.sin(th)]);clear=float(tree.query(g)[0])-rad;rec=dict(shift_m=length,dir_deg=ad,xy_m=g.tolist(),radial_footprint_clearance_m=clear);trials.append(rec)
