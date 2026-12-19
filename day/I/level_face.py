@@ -20,10 +20,11 @@ class FaceIK:
    pos,n=projected(pose(q));return np.r_[(pos-site)*100,n-normal,.002*(q-q0[:5])]
   opt=least_squares(residual,np.clip(q0[:5],lo+1e-8,hi-1e-8),bounds=(lo,hi),max_nfev=55);pos,n=projected(pose(opt.x))
   err=float(np.linalg.norm(pos-site));deg=float(np.rad2deg(np.arccos(np.clip(n@normal,-1,1))));return (opt.x if err<.001 and deg<2. else None),err
- def landing_preflight(self,held_q,held_pose,points,goal,table):
+ def landing_preflight(self,held_q,held_pose,points,goal,table,full_depth=False):
   # In the original held transform, test the actual brick origin, not merely the grasp site.
   site=np.asarray(self.robot.site_pose(self.w,'grasp',held_q),float);Rs=self.rot(site[3:]);Rp=self.rot(held_pose[3:]);ax,sg=self.face;self.local=Rs.T@(sg*Rp[:,ax]);off=Rs.T@(held_pose[:3]-site[:3]);z=table-float(np.min(sg*points[:,ax]));seed=held_q;record=[]
-  for h in (.030,.015,.006,0.,-.0005):
+  height=max(.030,float(held_pose[2]-z));heights=np.linspace(height,-.0005,int(np.ceil((height+.0005)/.002))+1) if full_depth else (.030,.015,.006,0.,-.0005)
+  for h in heights:
    q,err=self.solve(np.r_[goal,z+h],np.array([0.,0.,1.]),seed,off);record.append({'height_m':h,'position_error_m':err,'pose_reachable':q is not None})
    if q is None:return False,record
    seed=np.r_[q,held_q[5]]

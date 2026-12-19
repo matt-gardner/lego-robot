@@ -27,6 +27,13 @@ def main():
  if not source_receipt['object_visible_pixels']:m.update(status='held_no_landing',held_outcome='no_visible_source_object',generation_ended=now());save(row/'manifest.json',m);return
  from level_face import FaceIK,face_angle
  Rs0=p.quat_rot(orig_B[np.argmin(abs(orig_t-.5)),T,3:]);axis0=int(np.argmax(np.abs(Rs0[2])));sg0=int(np.sign(Rs0[2,axis0]));level_planner=FaceIK(w,robot,T,(axis0,sg0),p.quat_rot) if os.environ.get('DAY_I_CONTINUOUS')=='1' and not os.environ.get('DAY_I_PAIRED_REFERENCE') and face_angle(p.quat_rot(body[3:]),axis0,sg0)>4.5 else None
+ from level_contract import RULE,footprint,declaration
+ controlled=os.environ.get('DAY_I_LEVEL_CONTRACT')==RULE;stable=None;fixed_goal=None;chosen_proof=None
+ if controlled:
+  assert os.environ.get('DAY_I_CONTINUOUS')=='1' and row.name.startswith('Icontrolled-');m['controlled_rule_id']=RULE
+  stable=footprint(loc[T],w.body_mass_properties()[T]['center_of_mass_m'],axis0,sg0);save(row/'level_face_preflight.json',stable)
+  if not stable['stable']:m.update(status='held_no_landing',held_outcome='preflight_unstable_footprint',generation_ended=now());save(row/'manifest.json',m);return
+  level_planner=FaceIK(w,robot,T,(axis0,sg0),p.quat_rot);fixed_goal=np.asarray(json.loads(Path(os.environ['DAY_I_PAIRED_REFERENCE']).read_text())['declared_goal_xy_m'])
  trials=[];chosen=None
  # Search near-first strictly before executing even the original grasp prefix. Conservative radius bounds around part origin.
  rad=float(np.linalg.norm(foot,axis=1).max());base=math.atan2(body[1],body[0]);
@@ -34,6 +41,7 @@ def main():
   candidates=[]
   for ad in range(0,360,5):
    th=base+math.radians(ad);g=body[:2]+length*np.array([math.cos(th),math.sin(th)]);clear=float(tree.query(g)[0])-rad;rec=dict(shift_m=length,dir_deg=ad,xy_m=g.tolist(),radial_footprint_clearance_m=clear);trials.append(rec)
+   if fixed_goal is not None and not np.array_equal(g,fixed_goal):continue
    if clear<.008:continue
    rr=np.linalg.norm(g); 
    if not .13<rr<.31:continue
@@ -50,7 +58,7 @@ def main():
    v=others[others[:,2]>=pts[T][:,2].min()-.002];sweep_clear=1. if not len(v) else min(float(cKDTree(v[:,:2]).query(x)[0])-rad for x in np.linspace(body[:2],g,15));rec['sweep_clearance_conservative_m']=sweep_clear
    if sweep_clear<-.001:continue
    if level_planner is not None:
-    ok,proof=level_planner.landing_preflight(qheld,body,loc[T],g,p.TABLE_Z);rec['levelled_body_descent']=proof
+    ok,proof=level_planner.landing_preflight(qheld,body,loc[T],g,p.TABLE_Z,full_depth=controlled);rec['levelled_body_descent']=proof;chosen_proof=proof
     if not ok:continue
    chosen=g;break
   if chosen is not None:break
@@ -59,6 +67,9 @@ def main():
  Rstart=p.quat_rot(orig_B[np.argmin(abs(orig_t-.5)),T,3:]);axis=int(np.argmax(np.abs(Rstart[2])));m['declared_landing_face']={'local_up_axis':axis,'sign':int(np.sign(Rstart[2,axis])),'initial_rotation_wxyz':orig_B[np.argmin(abs(orig_t-.5)),T,3:].tolist(),'rule':'preserve pre-pick orientation within 5 deg or same original level up-face within 5 deg if initially under 10 deg'}
  if os.environ.get('DAY_I_PAIRED_REFERENCE'):
   ref=Path(os.environ['DAY_I_PAIRED_REFERENCE']);prev=json.loads(ref.read_text());assert prev['prefix_sha256']==m['prefix_sha256'] and np.array_equal(prev['declared_goal_xy_m'],chosen) and prev['declared_landing_face']==m['declared_landing_face'],'paired inputs differ; do not score as same-goal comparison';m['paired_reference_manifest']=str(ref);m['paired_reference_sha256']=sha(ref)
+ if controlled:
+  # This is an additional prospective task, not a reinterpretation of the paired legacy command.
+  decl=declaration(m,(axis0,sg0),chosen,stable,chosen_proof);decl['declared_utc']=now();save(row/'controlled_level_command.json',decl);m['controlled_level_command_sha256']=sha(row/'controlled_level_command.json')
  g=chosen;gs=','.join(repr(float(x)) for x in g);pp.GOAL_XY=g.copy();os.environ['GOAL']=gs;m['env'].update(orig_env,CMD='place',GRASP_ONLY='0',GOAL=gs);m.update(status='generating',declared_goal_xy_m=g.tolist());save(row/'manifest.json',m);print('frozen',g,'prefix',len(oc),flush=True)
  j=0
  for i in range(len(oc)+1):
