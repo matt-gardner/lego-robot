@@ -1,0 +1,2048 @@
+{
+  "created": "2026-12-19T05:17:39.316820+00:00",
+  "progress_time": "2026-12-19T05:17:32.998773+00:00",
+  "base": "/mnt/dockyard/lego-robot-data/outputs/day-20261218/I/continuous-001",
+  "cutoff": null,
+  "counts": {
+    "view": {
+      "attempts": 9,
+      "recordings": 9,
+      "original_behavior_success": 9,
+      "behavior_success": 4,
+      "replay_energy_checked": 8,
+      "bit_exact": 8,
+      "original_physics_clear": 0,
+      "review_only": 8,
+      "input_exported": 8,
+      "grounded": 8,
+      "grounded_behavior_success": 4,
+      "input_ready": 0,
+      "distinct_seeds": [
+        1847,
+        1854,
+        1857,
+        1886,
+        1889,
+        1892,
+        1924,
+        1927,
+        1930
+      ],
+      "behavior_success_seeds": [
+        1854,
+        1892,
+        1924,
+        1930
+      ]
+    },
+    "grasp": {
+      "attempts": 9,
+      "recordings": 6,
+      "original_behavior_success": 3,
+      "behavior_success": 3,
+      "replay_energy_checked": 6,
+      "bit_exact": 6,
+      "original_physics_clear": 0,
+      "review_only": 8,
+      "input_exported": 6,
+      "grounded": 5,
+      "grounded_behavior_success": 3,
+      "input_ready": 0,
+      "distinct_seeds": [
+        1846,
+        1853,
+        1856,
+        1888,
+        1891,
+        1894,
+        1926,
+        1929,
+        1933
+      ],
+      "behavior_success_seeds": [
+        1846,
+        1856,
+        1929
+      ]
+    },
+    "place": {
+      "attempts": 5,
+      "recordings": 5,
+      "original_behavior_success": 1,
+      "behavior_success": 1,
+      "replay_energy_checked": 3,
+      "bit_exact": 3,
+      "original_physics_clear": 0,
+      "review_only": 3,
+      "input_exported": 3,
+      "grounded": 3,
+      "grounded_behavior_success": 1,
+      "input_ready": 0,
+      "distinct_seeds": [
+        1846,
+        1856,
+        1929
+      ],
+      "behavior_success_seeds": [
+        1846
+      ]
+    },
+    "push": {
+      "attempts": 8,
+      "recordings": 6,
+      "original_behavior_success": 5,
+      "behavior_success": 4,
+      "replay_energy_checked": 5,
+      "bit_exact": 5,
+      "original_physics_clear": 0,
+      "review_only": 7,
+      "input_exported": 5,
+      "grounded": 4,
+      "grounded_behavior_success": 4,
+      "input_ready": 0,
+      "distinct_seeds": [
+        1845,
+        1851,
+        1855,
+        1887,
+        1890,
+        1893,
+        1928,
+        1931
+      ],
+      "behavior_success_seeds": [
+        1845,
+        1890,
+        1928,
+        1931
+      ]
+    }
+  },
+  "attempt_manifests": [
+    {
+      "id": "I00014-s1845-b53-push",
+      "manifest": "I00014-s1845-b53-push/manifest.json",
+      "seed": 1845,
+      "command": "push",
+      "target": 53,
+      "part": "4461",
+      "split": null,
+      "split_group": "list26:seed_1845",
+      "canonical_pile_group": "list26:seed_01845",
+      "status": "recorded",
+      "original_behavior_success": true,
+      "behavior_success": true,
+      "secondary_native_support_confirmation": false,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "original_physics_clear": false,
+      "review_only": true,
+      "reasons": [
+        "static_ok=false",
+        "part_part_ok=false"
+      ],
+      "energy_category": "original_flags_present",
+      "grounded": true,
+      "input_exported": true,
+      "grounded_behavior_success": true,
+      "causal_history": true,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": "e3b4b48950685bbc8e44b20bfb3bb456d550a1ae32f7b730360cfa9b52d4873b",
+      "accepted_sha256": "ffda252f2f966cbc76dd45d032d36ecc1a029082713c275a5c64c21767ae4cd6",
+      "assets": {
+        "episode.npz": {
+          "bytes": 3696400,
+          "sha256": "e3b4b48950685bbc8e44b20bfb3bb456d550a1ae32f7b730360cfa9b52d4873b"
+        },
+        "check.json": {
+          "bytes": 366,
+          "sha256": "cd265ca235871b03ce4ca05e336b4f8a024de2b79ac3c14baf4059b2f11a586b"
+        },
+        "episode.verify.json": {
+          "bytes": 8215,
+          "sha256": "493078768a8839470269bd1ff779c690ae4ae40196961f22243bcf62e6d91bd5"
+        },
+        "native_endpoint.json": {
+          "bytes": 101,
+          "sha256": "ccae55046e47bc171ee3887369238892aee9863adcd777f1958b7d26330b204a"
+        },
+        "public_command.json": {
+          "bytes": 686,
+          "sha256": "13b44fe120595915175d47518329d93afd2777bf99495ca39714882e0edb8f47"
+        },
+        "aligned_controls.npz": {
+          "bytes": 256753,
+          "sha256": "2e81ce691073f8a23eddf78d5b8f0b2e73f2b48651ebf1499c238b60c2dc5ec1"
+        },
+        "causal_history.npz": {
+          "bytes": 43999,
+          "sha256": "3bf1aae0a1d02a3c854f178938891c43205fda90a93cf59a48574e9fcb96801d"
+        },
+        "external.png.zip": {
+          "bytes": 11125932,
+          "sha256": "3782fdd6c2abb7e18f393bf495bc050f4fe00837a4292c38ad7797914ed085ab"
+        },
+        "wrist.png.zip": {
+          "bytes": 7046233,
+          "sha256": "041026f10d88b04c44818cacaca566078a671dd32608475d753627d7e7276b22"
+        },
+        "episode.mp4": {
+          "bytes": 259783,
+          "sha256": "005bee29c32e454199494767e956f99fb9317758ad5bc763020bb7ff6cfb7ec9"
+        }
+      }
+    },
+    {
+      "id": "I00015-s1846-b111-grasp",
+      "manifest": "I00015-s1846-b111-grasp/manifest.json",
+      "seed": 1846,
+      "command": "grasp",
+      "target": 111,
+      "part": "3007",
+      "split": null,
+      "split_group": "list26:seed_1846",
+      "canonical_pile_group": "list26:seed_01846",
+      "status": "recorded",
+      "original_behavior_success": true,
+      "behavior_success": true,
+      "secondary_native_support_confirmation": false,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "original_physics_clear": false,
+      "review_only": true,
+      "reasons": [
+        "static_ok=false"
+      ],
+      "energy_category": "sub_microjoule_static_only_system_nonpositive",
+      "grounded": true,
+      "input_exported": true,
+      "grounded_behavior_success": true,
+      "causal_history": true,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": "d65cbd85a51f0121f0fe7ab5113522192c587f574d11b134f6e73ef83c6c6a1d",
+      "accepted_sha256": "ffda252f2f966cbc76dd45d032d36ecc1a029082713c275a5c64c21767ae4cd6",
+      "assets": {
+        "episode.npz": {
+          "bytes": 6438064,
+          "sha256": "d65cbd85a51f0121f0fe7ab5113522192c587f574d11b134f6e73ef83c6c6a1d"
+        },
+        "check.json": {
+          "bytes": 361,
+          "sha256": "9106696e30a474b7f225b75b238bd67b6494f44c8468efcb6019dc42fbb42ab6"
+        },
+        "episode.verify.json": {
+          "bytes": 9423,
+          "sha256": "859999cda5ea4233c82b4e8811c0401374d3d965e96b8fdc0c56bb64f122d24b"
+        },
+        "native_endpoint.json": {
+          "bytes": 106,
+          "sha256": "02f21a6d6c7cccd41cab5bdac157f0794463c5303b27fe417cb34d4707dbe784"
+        },
+        "public_command.json": {
+          "bytes": 410,
+          "sha256": "5324b9166051c26e96cd7a78f379401902d5517bbfe9b7c0d3125e0ab455e97e"
+        },
+        "aligned_controls.npz": {
+          "bytes": 168027,
+          "sha256": "1e1df14f683db95b2b9d3911f8853e645dc2b9563c1c70b00bb3f15f03bdbd65"
+        },
+        "causal_history.npz": {
+          "bytes": 35988,
+          "sha256": "84ae1538344c6404c287bce334bc090b3891f191d90aa34d97dc8193cd5e408e"
+        },
+        "external.png.zip": {
+          "bytes": 10662619,
+          "sha256": "2597fd969795b244025b16624f97a4253d2d6af9aff967b5c1e50762d7ddfb2f"
+        },
+        "wrist.png.zip": {
+          "bytes": 7262610,
+          "sha256": "766bf04f8dd4fd455c172e7dc162872f7ab20be061f9c956b2211df3a032057c"
+        },
+        "episode.mp4": {
+          "bytes": 217288,
+          "sha256": "76c5e9e2d9c91ec03614f7df357a1c5d0008eb50111727d10c326230b98b4161"
+        }
+      }
+    },
+    {
+      "id": "I00015-s1846-b111-held-place",
+      "manifest": "I00015-s1846-b111-held-place/manifest.json",
+      "seed": 1846,
+      "command": "place",
+      "target": 111,
+      "part": "3007",
+      "split": null,
+      "split_group": "list26:seed_1846",
+      "canonical_pile_group": "list26:seed_01846",
+      "status": "recorded",
+      "original_behavior_success": false,
+      "behavior_success": false,
+      "secondary_native_support_confirmation": false,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "original_physics_clear": false,
+      "review_only": true,
+      "reasons": [
+        "static_ok=false",
+        "command_not_confirmed"
+      ],
+      "energy_category": "sub_microjoule_static_only_system_nonpositive",
+      "grounded": true,
+      "input_exported": true,
+      "grounded_behavior_success": false,
+      "causal_history": true,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": "953c92a74ed618da8c14a516a89d36c1f4b6970da83f7bb41a979de9a130bb72",
+      "accepted_sha256": "ffda252f2f966cbc76dd45d032d36ecc1a029082713c275a5c64c21767ae4cd6",
+      "assets": {
+        "episode.npz": {
+          "bytes": 8494020,
+          "sha256": "953c92a74ed618da8c14a516a89d36c1f4b6970da83f7bb41a979de9a130bb72"
+        },
+        "check.json": {
+          "bytes": 362,
+          "sha256": "4af3a78ffbb716e307587b5db8f3092aae0d58784d6bb52dc91c3085a8f9f21a"
+        },
+        "episode.verify.json": {
+          "bytes": 10014,
+          "sha256": "967094a9bc897fe70c69dadf8440ce43dc482b32a0c0a122e0ca4384fa0016fa"
+        },
+        "native_endpoint.json": {
+          "bytes": 106,
+          "sha256": "e035e717f1741ee68e4b49c8f33b88e221c0bced34ec1964322a56cd6093f2a2"
+        },
+        "public_command.json": {
+          "bytes": 686,
+          "sha256": "1d59a6cc81cf5357bf123234bb25ed5e833e7c5b9daf0c615e6dafa77f39ce83"
+        },
+        "aligned_controls.npz": {
+          "bytes": 283385,
+          "sha256": "46834f940c5d7ef7de4737654af2d43a05d0959aa47251838d2a028cb962c5d8"
+        },
+        "causal_history.npz": {
+          "bytes": 60371,
+          "sha256": "d73b0eef4ca78ff15701f6594623ea28f4cb9e9d1da31cef647d1e9b80c48a31"
+        },
+        "external.png.zip": {
+          "bytes": 17068026,
+          "sha256": "70ec00ff721944723a900f4dd3ca1bd22d1dcae4137e1305747e156aefd1a67b"
+        },
+        "wrist.png.zip": {
+          "bytes": 11351686,
+          "sha256": "25676064e453104c936a4e393e824301b6e2efc3682b16a70f817b089f2d21ef"
+        },
+        "episode.mp4": {
+          "bytes": 304475,
+          "sha256": "c1cc565efd9036358e32a7553e93c43a281a7e361cb345270dfcbf0d844b50ed"
+        }
+      }
+    },
+    {
+      "id": "I00016-s1847-b122-view",
+      "manifest": "I00016-s1847-b122-view/manifest.json",
+      "seed": 1847,
+      "command": "view",
+      "target": 122,
+      "part": "3010p26",
+      "split": null,
+      "split_group": "list26:seed_1847",
+      "canonical_pile_group": "list26:seed_01847",
+      "status": "recorded",
+      "original_behavior_success": true,
+      "behavior_success": false,
+      "secondary_native_support_confirmation": false,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "original_physics_clear": false,
+      "review_only": true,
+      "reasons": [
+        "static_ok=false",
+        "command_not_confirmed"
+      ],
+      "energy_category": "sub_microjoule_static_only_system_nonpositive",
+      "grounded": true,
+      "input_exported": true,
+      "grounded_behavior_success": false,
+      "causal_history": true,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": "4a8a500f062b4833bede062c2b6d50be08bcbfec9722f89199863ad5db434645",
+      "accepted_sha256": "ffda252f2f966cbc76dd45d032d36ecc1a029082713c275a5c64c21767ae4cd6",
+      "assets": {
+        "episode.npz": {
+          "bytes": 4275832,
+          "sha256": "4a8a500f062b4833bede062c2b6d50be08bcbfec9722f89199863ad5db434645"
+        },
+        "check.json": {
+          "bytes": 365,
+          "sha256": "8befabdb86ad02cc44e4f447c4cf0efc6091db9d65a9457789090beaf72780d6"
+        },
+        "episode.verify.json": {
+          "bytes": 8108,
+          "sha256": "f876298db88b0cfddd72244ef42a2fe58fe6e3f823680ea7c3971570a45f1de3"
+        },
+        "native_endpoint.json": {
+          "bytes": 102,
+          "sha256": "4c46bb5f15481fecf9bc50289ce8403397d7207f3e1d2b3c12b657ef67848ae7"
+        },
+        "public_command.json": {
+          "bytes": 424,
+          "sha256": "61f241d46dbd2dd536bbaa52e51d1d0a1a8aca2d1343b4b19fd7b02fb3f588fa"
+        },
+        "aligned_controls.npz": {
+          "bytes": 75687,
+          "sha256": "c80082699922949bb4e996da9d37d6f0638afb569ec4e2a4293f2f613e95905b"
+        },
+        "causal_history.npz": {
+          "bytes": 13466,
+          "sha256": "980e3377b743b94dfb4a27227530d55da1c8a40efb61da2f3bb62d0d6c77300b"
+        },
+        "external.png.zip": {
+          "bytes": 4540679,
+          "sha256": "4d0cb92c2dd5ad295be0a225b9d7fc51224d5b9c66fedbc81aa5834f8dc3fa24"
+        },
+        "wrist.png.zip": {
+          "bytes": 4001388,
+          "sha256": "97d0965b43d67e7089c533c6818304ab14c4ae7adc4910d5a33bd4f373556e7e"
+        },
+        "episode.mp4": {
+          "bytes": 119749,
+          "sha256": "39cd682f4425982cb779b055028fdc2917edad4b0d828ed72dbab1337c38adc3"
+        }
+      }
+    },
+    {
+      "id": "I00017-s1851-b132-push",
+      "manifest": "I00017-s1851-b132-push/manifest.json",
+      "seed": 1851,
+      "command": "push",
+      "target": 132,
+      "part": "60237p01",
+      "split": null,
+      "split_group": "list26:seed_1851",
+      "canonical_pile_group": "list26:seed_01851",
+      "status": "recorded",
+      "original_behavior_success": false,
+      "behavior_success": false,
+      "secondary_native_support_confirmation": false,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "original_physics_clear": false,
+      "review_only": true,
+      "reasons": [
+        "static_ok=false",
+        "command_not_confirmed",
+        "public_command_unavailable"
+      ],
+      "energy_category": "sub_microjoule_static_only_system_nonpositive",
+      "grounded": false,
+      "input_exported": true,
+      "grounded_behavior_success": false,
+      "causal_history": true,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": "4c2d8a1ada8a1901d849b382a0f7070fd17a733a31dace82eba7fe6366cd362e",
+      "accepted_sha256": "ffda252f2f966cbc76dd45d032d36ecc1a029082713c275a5c64c21767ae4cd6",
+      "assets": {
+        "episode.npz": {
+          "bytes": 6741532,
+          "sha256": "4c2d8a1ada8a1901d849b382a0f7070fd17a733a31dace82eba7fe6366cd362e"
+        },
+        "check.json": {
+          "bytes": 361,
+          "sha256": "cf062aa5476775ea56c740f23a24335ff89333811e950d16314f4c60db9b32eb"
+        },
+        "episode.verify.json": {
+          "bytes": 7468,
+          "sha256": "f1079227f1fe3fa7048aac03974e994355cf92d71e3db987c3016d592f2abef4"
+        },
+        "native_endpoint.json": {
+          "bytes": 102,
+          "sha256": "e2032a10f36741af58620d785ce14100535510ca06737065bb17b4741a5d1488"
+        },
+        "aligned_controls.npz": {
+          "bytes": 258558,
+          "sha256": "0409a3eac71669f90d45369642df7c8deb3b9df9b9559d5eb277e72b65fdd704"
+        },
+        "causal_history.npz": {
+          "bytes": 45330,
+          "sha256": "5663408b7945511eaf0db1672cb3dd146da2abe582b638816d58209d1cb16340"
+        },
+        "external.png.zip": {
+          "bytes": 14209499,
+          "sha256": "01f62d3e462b2129f030eb5dba65a2a36daefaf78dc64e3dfac061aae3c5d013"
+        },
+        "wrist.png.zip": {
+          "bytes": 10675993,
+          "sha256": "bb6c43fe4da2897ef4de2c87af4bea87a1d2baca94bedb072eafde1b3d8a5e2f"
+        },
+        "episode.mp4": {
+          "bytes": 391166,
+          "sha256": "5f8c8eee6c7922e8c57fe667ee7c380720eaa455a819cbd2b448e2b065b08d0b"
+        }
+      }
+    },
+    {
+      "id": "I00018-s1853-b89-grasp",
+      "manifest": "I00018-s1853-b89-grasp/manifest.json",
+      "seed": 1853,
+      "command": "grasp",
+      "target": 89,
+      "part": "3622p0c",
+      "split": null,
+      "split_group": "list26:seed_1853",
+      "canonical_pile_group": "list26:seed_01853",
+      "status": "recorded",
+      "original_behavior_success": false,
+      "behavior_success": false,
+      "secondary_native_support_confirmation": false,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "original_physics_clear": false,
+      "review_only": true,
+      "reasons": [
+        "static_ok=false",
+        "positive projection work",
+        "command_not_confirmed"
+      ],
+      "energy_category": "original_flags_present",
+      "grounded": true,
+      "input_exported": true,
+      "grounded_behavior_success": false,
+      "causal_history": true,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": "01e5e98c4d02b69436eb91a6c088b48ac2945043bbaddef416106c8fadc1e01c",
+      "accepted_sha256": "ffda252f2f966cbc76dd45d032d36ecc1a029082713c275a5c64c21767ae4cd6",
+      "assets": {
+        "episode.npz": {
+          "bytes": 4871720,
+          "sha256": "01e5e98c4d02b69436eb91a6c088b48ac2945043bbaddef416106c8fadc1e01c"
+        },
+        "check.json": {
+          "bytes": 371,
+          "sha256": "9e0b49bbb88d9b445b10ede43c3d729f5a418069393dc74519d6096af7f3f8fc"
+        },
+        "episode.verify.json": {
+          "bytes": 8325,
+          "sha256": "3225d44b7cfb4181822801b57358bd8fe857ed39b3ae47e00a4c832b7b58ee64"
+        },
+        "native_endpoint.json": {
+          "bytes": 101,
+          "sha256": "52c881fe25960da77631dc906ba29dace5bd4cf76ec059350969d3ed015a1157"
+        },
+        "public_command.json": {
+          "bytes": 397,
+          "sha256": "788d9447442250023ab7b972ea34d08d6ed13f8d85cef5e508812c47d06ce3c6"
+        },
+        "aligned_controls.npz": {
+          "bytes": 192607,
+          "sha256": "bd25c0ded3975f6d0369a95f5d15a711a8498b0983f03f394a371ac6e4a61ff3"
+        },
+        "causal_history.npz": {
+          "bytes": 38925,
+          "sha256": "37cc43901f68c844a4e4f585b039ee8d8f6e52bc512f9ea2833b60f69caec6d0"
+        },
+        "external.png.zip": {
+          "bytes": 11807874,
+          "sha256": "39aa07b9a9df054d439e73d6ef92f743ab28a5990d0fcd1da585bb83b9997bab"
+        },
+        "wrist.png.zip": {
+          "bytes": 9329562,
+          "sha256": "9f5efefa125920e913916f3b26f26334c1140bd96a53a359f9a863866121e12f"
+        },
+        "episode.mp4": {
+          "bytes": 318372,
+          "sha256": "bff8de566fb4909aa163bba0bc8510781c3129c0ce1a3952fac92857606c488a"
+        }
+      }
+    },
+    {
+      "id": "I00019-s1854-b100-view",
+      "manifest": "I00019-s1854-b100-view/manifest.json",
+      "seed": 1854,
+      "command": "view",
+      "target": 100,
+      "part": "3009pt9",
+      "split": null,
+      "split_group": "list26:seed_1854",
+      "canonical_pile_group": "list26:seed_01854",
+      "status": "recorded",
+      "original_behavior_success": true,
+      "behavior_success": true,
+      "secondary_native_support_confirmation": false,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "original_physics_clear": false,
+      "review_only": true,
+      "reasons": [
+        "static_ok=false",
+        "part_part_ok=false"
+      ],
+      "energy_category": "original_flags_present",
+      "grounded": true,
+      "input_exported": true,
+      "grounded_behavior_success": true,
+      "causal_history": true,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": "896b60408a42390e4eacb0c93c6b0292ab8a2279835571336e56f43495ad96f8",
+      "accepted_sha256": "ffda252f2f966cbc76dd45d032d36ecc1a029082713c275a5c64c21767ae4cd6",
+      "assets": {
+        "episode.npz": {
+          "bytes": 3476480,
+          "sha256": "896b60408a42390e4eacb0c93c6b0292ab8a2279835571336e56f43495ad96f8"
+        },
+        "check.json": {
+          "bytes": 368,
+          "sha256": "eb0190768f12c01c039162be25840776f2d28fdec3593004878b4c53a03b5149"
+        },
+        "episode.verify.json": {
+          "bytes": 9165,
+          "sha256": "26c772ee294600feea8c7b9a0a2a23076f493095b5b77031dcf38935ffe71a6e"
+        },
+        "native_endpoint.json": {
+          "bytes": 102,
+          "sha256": "2f5e3e66b726ce95aebffa581e9bed03c00dbcf921d870a4a403f82b5bf6cf5b"
+        },
+        "public_command.json": {
+          "bytes": 404,
+          "sha256": "d22e5f0a1a2fee2dfddfe7521bdc6c98ae0e1f49eb38139a35c8bda8593fcab4"
+        },
+        "aligned_controls.npz": {
+          "bytes": 75985,
+          "sha256": "fd0c4b3ed49ae2d262c4fc7cd9dfe7f7e4e5b049b3e6a85031e4439834ba2172"
+        },
+        "causal_history.npz": {
+          "bytes": 14401,
+          "sha256": "4c5c7fd0fa7fba26f017c8a64c944ca16d95ab3cd80e2a5f2493730b405e4508"
+        },
+        "external.png.zip": {
+          "bytes": 4622581,
+          "sha256": "c166729a670f4e7c15c399aae90f8cd8420a89c3776aae832c02929f092bbaf1"
+        },
+        "wrist.png.zip": {
+          "bytes": 3302267,
+          "sha256": "757f3d60b1a3b1e2a498168ea6d1ed17497e829327b7cc27a89885f572056648"
+        },
+        "episode.mp4": {
+          "bytes": 118566,
+          "sha256": "c81d951fac9da26cd50868c52e2bcb9f3ee6306ac0fa829d9ec545079524013d"
+        }
+      }
+    },
+    {
+      "id": "I00020-s1855-b117-push",
+      "manifest": "I00020-s1855-b117-push/manifest.json",
+      "seed": 1855,
+      "command": "push",
+      "target": 117,
+      "part": "3297",
+      "split": null,
+      "split_group": "list26:seed_1855",
+      "canonical_pile_group": "list26:seed_01855",
+      "status": "probe_timeout",
+      "original_behavior_success": false,
+      "behavior_success": false,
+      "secondary_native_support_confirmation": false,
+      "replay_energy_checked": false,
+      "bit_exact": false,
+      "original_physics_clear": false,
+      "review_only": true,
+      "reasons": [
+        "probe_timeout"
+      ],
+      "energy_category": null,
+      "grounded": false,
+      "input_exported": false,
+      "grounded_behavior_success": false,
+      "causal_history": false,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": null,
+      "accepted_sha256": "ffda252f2f966cbc76dd45d032d36ecc1a029082713c275a5c64c21767ae4cd6",
+      "assets": {}
+    },
+    {
+      "id": "I00021-s1856-b112-grasp",
+      "manifest": "I00021-s1856-b112-grasp/manifest.json",
+      "seed": 1856,
+      "command": "grasp",
+      "target": 112,
+      "part": "3005ptb",
+      "split": null,
+      "split_group": "list26:seed_1856",
+      "canonical_pile_group": "list26:seed_01856",
+      "status": "recorded",
+      "original_behavior_success": true,
+      "behavior_success": true,
+      "secondary_native_support_confirmation": false,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "original_physics_clear": false,
+      "review_only": true,
+      "reasons": [
+        "static_ok=false"
+      ],
+      "energy_category": "sub_microjoule_static_only_system_nonpositive",
+      "grounded": true,
+      "input_exported": true,
+      "grounded_behavior_success": true,
+      "causal_history": true,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": "06ac4860ebcf873b9b52df22aa84348d314a39edc30d7a7d0322a709857a701c",
+      "accepted_sha256": "ffda252f2f966cbc76dd45d032d36ecc1a029082713c275a5c64c21767ae4cd6",
+      "assets": {
+        "episode.npz": {
+          "bytes": 4880192,
+          "sha256": "06ac4860ebcf873b9b52df22aa84348d314a39edc30d7a7d0322a709857a701c"
+        },
+        "check.json": {
+          "bytes": 361,
+          "sha256": "a0ea689966b85439edc1d3cb23af96f91eebdfc9e89a5409c753cbb6a6046aec"
+        },
+        "episode.verify.json": {
+          "bytes": 8482,
+          "sha256": "3167b805189b890ec1cafbe14cef42d03af0c234145e02cfae6f3667dfa6becc"
+        },
+        "native_endpoint.json": {
+          "bytes": 106,
+          "sha256": "bfba7b65f9eb2276f362edf107634863ea1d4179c4d87c3d8392c9567478790e"
+        },
+        "public_command.json": {
+          "bytes": 414,
+          "sha256": "2bd2a63eac65031a906032e5a113dcd0bf54342af31da3cce427121bd08cc5db"
+        },
+        "aligned_controls.npz": {
+          "bytes": 140892,
+          "sha256": "97e67c998dd044f3da937f52c7cea135ec5df89d5370f753711bdb77050e80cd"
+        },
+        "causal_history.npz": {
+          "bytes": 30775,
+          "sha256": "4c04499d4a94f1ae237412c1f70056b0ae4cff99449eb3cbb065e6e53bcbfbd1"
+        },
+        "external.png.zip": {
+          "bytes": 8249691,
+          "sha256": "a77342bddeb88987f505dc0b148bc61f6d65c1a36a1f064403f2bfe95f020bcb"
+        },
+        "wrist.png.zip": {
+          "bytes": 10281308,
+          "sha256": "fbacd2095795fe2de91b85fa27cc39aa70041125c7f3cf759fabb9489e57bfa0"
+        },
+        "episode.mp4": {
+          "bytes": 247143,
+          "sha256": "1ea264e5a3419a8f3d2b5fa1e4f32b90ff2e10e9c76ef4b441bcc2f6025258a6"
+        }
+      }
+    },
+    {
+      "id": "I00021-s1856-b112-held-place",
+      "manifest": "I00021-s1856-b112-held-place/manifest.json",
+      "seed": 1856,
+      "command": "place",
+      "target": 112,
+      "part": "3005ptb",
+      "split": null,
+      "split_group": "list26:seed_1856",
+      "canonical_pile_group": "list26:seed_01856",
+      "status": "recorded",
+      "original_behavior_success": false,
+      "behavior_success": false,
+      "secondary_native_support_confirmation": false,
+      "replay_energy_checked": false,
+      "bit_exact": false,
+      "original_physics_clear": false,
+      "review_only": false,
+      "reasons": [],
+      "energy_category": null,
+      "grounded": false,
+      "input_exported": false,
+      "grounded_behavior_success": false,
+      "causal_history": false,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": "a9a2b8c14fdab4ef3aa5dc308ce63995fae7893bf439a1c43b9053f9ff9b7797",
+      "accepted_sha256": "ffda252f2f966cbc76dd45d032d36ecc1a029082713c275a5c64c21767ae4cd6",
+      "assets": {
+        "episode.npz": {
+          "bytes": 8114396,
+          "sha256": "a9a2b8c14fdab4ef3aa5dc308ce63995fae7893bf439a1c43b9053f9ff9b7797"
+        }
+      }
+    },
+    {
+      "id": "I00022-s1857-b83-view",
+      "manifest": "I00022-s1857-b83-view/manifest.json",
+      "seed": 1857,
+      "command": "view",
+      "target": 83,
+      "part": "843",
+      "split": null,
+      "split_group": "list26:seed_1857",
+      "canonical_pile_group": "list26:seed_01857",
+      "status": "recorded",
+      "original_behavior_success": true,
+      "behavior_success": false,
+      "secondary_native_support_confirmation": false,
+      "replay_energy_checked": false,
+      "bit_exact": false,
+      "original_physics_clear": false,
+      "review_only": false,
+      "reasons": [],
+      "energy_category": null,
+      "grounded": false,
+      "input_exported": false,
+      "grounded_behavior_success": false,
+      "causal_history": false,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": "d914b4659db3352a73ab1ea6b8eea957e8f03e806513e23b2c1d957f5465544f",
+      "accepted_sha256": "ffda252f2f966cbc76dd45d032d36ecc1a029082713c275a5c64c21767ae4cd6",
+      "assets": {
+        "episode.npz": {
+          "bytes": 2922000,
+          "sha256": "d914b4659db3352a73ab1ea6b8eea957e8f03e806513e23b2c1d957f5465544f"
+        }
+      }
+    },
+    {
+      "id": "I00046-s1886-b90-view",
+      "manifest": "I00046-s1886-b90-view/manifest.json",
+      "seed": 1886,
+      "command": "view",
+      "target": 90,
+      "part": "3068bpfe",
+      "split": null,
+      "split_group": "list26:seed_1886",
+      "canonical_pile_group": "list26:seed_01886",
+      "status": "recorded",
+      "original_behavior_success": true,
+      "behavior_success": false,
+      "secondary_native_support_confirmation": false,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "original_physics_clear": false,
+      "review_only": true,
+      "reasons": [
+        "static_ok=false",
+        "command_not_confirmed"
+      ],
+      "energy_category": "sub_microjoule_static_only_system_nonpositive",
+      "grounded": true,
+      "input_exported": true,
+      "grounded_behavior_success": false,
+      "causal_history": true,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": "61fe34e31c58dc7bf146b38f3eb881811f1bbb8d192a718a24c2adb0c36f534c",
+      "accepted_sha256": "b6c65ed53f9fa7d36b15c0ed063cf53aa8365e730c3aebdacf34ade4937561b4",
+      "assets": {
+        "episode.npz": {
+          "bytes": 3071372,
+          "sha256": "61fe34e31c58dc7bf146b38f3eb881811f1bbb8d192a718a24c2adb0c36f534c"
+        },
+        "check.json": {
+          "bytes": 365,
+          "sha256": "689f10435cc68c5224710db6f9d66ba02001a7b9f664cf922703b836ba836dcc"
+        },
+        "episode.verify.json": {
+          "bytes": 7668,
+          "sha256": "1c35b79646efa2bde52d221ccbb47533424f1e85f1e647d25b730c75e47285fc"
+        },
+        "native_endpoint.json": {
+          "bytes": 101,
+          "sha256": "adae14d4d98c7c4e416a29d5d22064d59886b7c0ac89f58d632df9f1d5810e3b"
+        },
+        "public_command.json": {
+          "bytes": 422,
+          "sha256": "1c5489f01efd4f5271442b37c3d37b8757c55a4c18f5d52d169b648dca75e37f"
+        },
+        "aligned_controls.npz": {
+          "bytes": 76118,
+          "sha256": "f1db83d95792e30efef34b30535d3778b43292da1b04be900bc0542bbde28cfd"
+        },
+        "causal_history.npz": {
+          "bytes": 14877,
+          "sha256": "357dbf6e0700464ace4b1dc4c2755efe1b1426b133ebb0f7c71430f020e4a326"
+        },
+        "external.png.zip": {
+          "bytes": 5079393,
+          "sha256": "71270cc004ed5f5749d8f04beee3ee6ef129be92b0975c5bb86f673639dd4a44"
+        },
+        "wrist.png.zip": {
+          "bytes": 3763930,
+          "sha256": "adff2bb9d7301757dde8ef7f71c386273e3fd1be6b9bc612ae9560054d804834"
+        },
+        "episode.mp4": {
+          "bytes": 119294,
+          "sha256": "3ac0ab5714129d2a4b6a13496ce04b9e3dc6f02bae3c61ba776fdaedb26f555f"
+        }
+      }
+    },
+    {
+      "id": "I00047-s1887-b121-push",
+      "manifest": "I00047-s1887-b121-push/manifest.json",
+      "seed": 1887,
+      "command": "push",
+      "target": 121,
+      "part": "4169",
+      "split": null,
+      "split_group": "list26:seed_1887",
+      "canonical_pile_group": "list26:seed_01887",
+      "status": "probe_timeout",
+      "original_behavior_success": false,
+      "behavior_success": false,
+      "secondary_native_support_confirmation": false,
+      "replay_energy_checked": false,
+      "bit_exact": false,
+      "original_physics_clear": false,
+      "review_only": true,
+      "reasons": [
+        "probe_timeout"
+      ],
+      "energy_category": null,
+      "grounded": false,
+      "input_exported": false,
+      "grounded_behavior_success": false,
+      "causal_history": false,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": null,
+      "accepted_sha256": "b6c65ed53f9fa7d36b15c0ed063cf53aa8365e730c3aebdacf34ade4937561b4",
+      "assets": {}
+    },
+    {
+      "id": "I00048-s1888-b88-grasp",
+      "manifest": "I00048-s1888-b88-grasp/manifest.json",
+      "seed": 1888,
+      "command": "grasp",
+      "target": 88,
+      "part": "u7022",
+      "split": null,
+      "split_group": "list26:seed_1888",
+      "canonical_pile_group": "list26:seed_01888",
+      "status": "recorded",
+      "original_behavior_success": false,
+      "behavior_success": false,
+      "secondary_native_support_confirmation": false,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "original_physics_clear": false,
+      "review_only": true,
+      "reasons": [
+        "static_ok=false",
+        "positive projection work",
+        "command_not_confirmed"
+      ],
+      "energy_category": "original_flags_present",
+      "grounded": true,
+      "input_exported": true,
+      "grounded_behavior_success": false,
+      "causal_history": true,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": "25c8c695cd152025466590824ae451a3ffdb329b0daecb3973dc2869bcbb55b6",
+      "accepted_sha256": "b6c65ed53f9fa7d36b15c0ed063cf53aa8365e730c3aebdacf34ade4937561b4",
+      "assets": {
+        "episode.npz": {
+          "bytes": 4896780,
+          "sha256": "25c8c695cd152025466590824ae451a3ffdb329b0daecb3973dc2869bcbb55b6"
+        },
+        "check.json": {
+          "bytes": 368,
+          "sha256": "713c2e757d683e84ea6c3e185ecabaaa439d3c166995be11e3dce5babc2c5561"
+        },
+        "episode.verify.json": {
+          "bytes": 7830,
+          "sha256": "0239715fc2d545c7723c800a19c86918a2cb73ea0c9d4e690ad79c5d23182fc1"
+        },
+        "native_endpoint.json": {
+          "bytes": 134,
+          "sha256": "8c7d1b3e152e232251dc05222efea3f967baa8cdc9c1e690fae8a1bfb2f3a6c3"
+        },
+        "public_command.json": {
+          "bytes": 421,
+          "sha256": "a226d34589676bb3b5f6314b0f16a4ee5930fa2f63e9756565fa4e002b479fca"
+        },
+        "aligned_controls.npz": {
+          "bytes": 189465,
+          "sha256": "597f9677ac8c9fa04313ac88bbac88851d095ba05aa7f49c669b47e4047d6a98"
+        },
+        "causal_history.npz": {
+          "bytes": 36759,
+          "sha256": "81c1ccd88ad13482968e33e462883fc5ac600766dc0b1cea753286c00fe4f781"
+        },
+        "external.png.zip": {
+          "bytes": 13819219,
+          "sha256": "698c916189b8ef6b78ec049aefbcaa3fcb636ed785c6a97ce1425f07a2f3e788"
+        },
+        "wrist.png.zip": {
+          "bytes": 11831187,
+          "sha256": "249621973c8bc14a067a0cf234f6be65b4138821de7dbdfa0aefc834f3727abb"
+        },
+        "episode.mp4": {
+          "bytes": 370207,
+          "sha256": "0638ba10f873533eff94970b576ff5698a6c32546798d0adc9051b9e455a87e5"
+        }
+      }
+    },
+    {
+      "id": "I00049-s1889-b66-view",
+      "manifest": "I00049-s1889-b66-view/manifest.json",
+      "seed": 1889,
+      "command": "view",
+      "target": 66,
+      "part": "6636p05",
+      "split": null,
+      "split_group": "list26:seed_1889",
+      "canonical_pile_group": "list26:seed_01889",
+      "status": "recorded",
+      "original_behavior_success": true,
+      "behavior_success": false,
+      "secondary_native_support_confirmation": false,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "original_physics_clear": false,
+      "review_only": true,
+      "reasons": [
+        "static_ok=false",
+        "part_part_ok=false",
+        "command_not_confirmed"
+      ],
+      "energy_category": "original_flags_present",
+      "grounded": true,
+      "input_exported": true,
+      "grounded_behavior_success": false,
+      "causal_history": true,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": "eeaa62f183b11c7ed2128872db654e680a668ef0e5eaf906a011c54cc9398080",
+      "accepted_sha256": "b6c65ed53f9fa7d36b15c0ed063cf53aa8365e730c3aebdacf34ade4937561b4",
+      "assets": {
+        "episode.npz": {
+          "bytes": 2599948,
+          "sha256": "eeaa62f183b11c7ed2128872db654e680a668ef0e5eaf906a011c54cc9398080"
+        },
+        "check.json": {
+          "bytes": 370,
+          "sha256": "95504cfad95f22c44604d023702931f2d0740d8dc032ceef1f174a7b3939fd39"
+        },
+        "episode.verify.json": {
+          "bytes": 8055,
+          "sha256": "1db15671bbc5982e8615b792d46d38b108a1c6ee25e1ba3101f788542c3c3e8f"
+        },
+        "native_endpoint.json": {
+          "bytes": 133,
+          "sha256": "d3510dfe0d125b109a661b5a04a0c7ae23ceffc3a599f449303c1cd8674a7e2b"
+        },
+        "public_command.json": {
+          "bytes": 421,
+          "sha256": "20dbd0163d67b9c0b150c819e505a1f8d7044ed980e0aa1175e07649e518ce51"
+        },
+        "aligned_controls.npz": {
+          "bytes": 75936,
+          "sha256": "1c93f04215f5cb88a08cbc569b12bb768f5c8348ef8fc7c400abd7f496376fea"
+        },
+        "causal_history.npz": {
+          "bytes": 14391,
+          "sha256": "de52fb1d1b92d383e74c20035b49b3091a9605bd7d1cf24f52589199b61191ae"
+        },
+        "external.png.zip": {
+          "bytes": 4434893,
+          "sha256": "a6f3109e3b2e62b3360f6445f252320864f949d683ae1db73cdde4a871da9994"
+        },
+        "wrist.png.zip": {
+          "bytes": 3568230,
+          "sha256": "5ad44ba06dd8b1b095bc442ec808cd60aaacedf125adc560ce6286a3d2b63687"
+        },
+        "episode.mp4": {
+          "bytes": 110993,
+          "sha256": "8f3d424b047ea5940319e3d22c049e92ace11c07b12111901bd40d89a9aeaa1e"
+        }
+      }
+    },
+    {
+      "id": "I00050-s1890-b58-push",
+      "manifest": "I00050-s1890-b58-push/manifest.json",
+      "seed": 1890,
+      "command": "push",
+      "target": 58,
+      "part": "30182",
+      "split": null,
+      "split_group": "list26:seed_1890",
+      "canonical_pile_group": "list26:seed_01890",
+      "status": "recorded",
+      "original_behavior_success": true,
+      "behavior_success": true,
+      "secondary_native_support_confirmation": false,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "original_physics_clear": false,
+      "review_only": true,
+      "reasons": [
+        "static_ok=false"
+      ],
+      "energy_category": "sub_microjoule_static_only_system_nonpositive",
+      "grounded": true,
+      "input_exported": true,
+      "grounded_behavior_success": true,
+      "causal_history": true,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": "76421a5a1ebbf8bf55cb1e1276b4f843afbb313724578d0547ab54b60f6304fe",
+      "accepted_sha256": "b6c65ed53f9fa7d36b15c0ed063cf53aa8365e730c3aebdacf34ade4937561b4",
+      "assets": {
+        "episode.npz": {
+          "bytes": 7368356,
+          "sha256": "76421a5a1ebbf8bf55cb1e1276b4f843afbb313724578d0547ab54b60f6304fe"
+        },
+        "check.json": {
+          "bytes": 358,
+          "sha256": "f19d174074919ce8775c037b7395c9cabb64511cab309e49a271bebe08d6ee4f"
+        },
+        "episode.verify.json": {
+          "bytes": 9339,
+          "sha256": "a5163c189701c4ac6fb892911c63c9c7ab9f84a7292f2f7a6f5177d24ef6965f"
+        },
+        "native_endpoint.json": {
+          "bytes": 133,
+          "sha256": "0481de1d32b11746fc4c71713bd34211f18ec84e850c207e9420b660f71859ae"
+        },
+        "public_command.json": {
+          "bytes": 657,
+          "sha256": "cdffd9e0894dee611950752f39bc9a1ff4b52985718885a97591a3130fff5633"
+        },
+        "aligned_controls.npz": {
+          "bytes": 259808,
+          "sha256": "2657611fe7dd10f139abf91751a23f6bfd90a4f577d47464114ed1ab53b0caec"
+        },
+        "causal_history.npz": {
+          "bytes": 45023,
+          "sha256": "8a000af366fa912c98d411e4440e20bf0db5b0d7871c8d0f3b1c5ca4f78c2dca"
+        },
+        "external.png.zip": {
+          "bytes": 11615199,
+          "sha256": "1326023e9467d32ddeac01099c70f939f0cb65d3f4254f89ec53d892b8d9c0f0"
+        },
+        "wrist.png.zip": {
+          "bytes": 5153911,
+          "sha256": "8685cdda406b5d151fb8ed1524297f596806dca80f3a35370d906addc1372757"
+        },
+        "episode.mp4": {
+          "bytes": 216856,
+          "sha256": "1c77b20d6f22115cb1d07c8670133f95c65b0b934e35170439b459437fb734c2"
+        }
+      }
+    },
+    {
+      "id": "I00051-s1891-b109-grasp",
+      "manifest": "I00051-s1891-b109-grasp/manifest.json",
+      "seed": 1891,
+      "command": "grasp",
+      "target": 109,
+      "part": "4162p0c",
+      "split": null,
+      "split_group": "list26:seed_1891",
+      "canonical_pile_group": "list26:seed_01891",
+      "status": "probe_timeout",
+      "original_behavior_success": false,
+      "behavior_success": false,
+      "secondary_native_support_confirmation": false,
+      "replay_energy_checked": false,
+      "bit_exact": false,
+      "original_physics_clear": false,
+      "review_only": true,
+      "reasons": [
+        "probe_timeout"
+      ],
+      "energy_category": null,
+      "grounded": false,
+      "input_exported": false,
+      "grounded_behavior_success": false,
+      "causal_history": false,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": null,
+      "accepted_sha256": "b6c65ed53f9fa7d36b15c0ed063cf53aa8365e730c3aebdacf34ade4937561b4",
+      "assets": {}
+    },
+    {
+      "id": "I00052-s1892-b107-view",
+      "manifest": "I00052-s1892-b107-view/manifest.json",
+      "seed": 1892,
+      "command": "view",
+      "target": 107,
+      "part": "3067ap11",
+      "split": null,
+      "split_group": "list26:seed_1892",
+      "canonical_pile_group": "list26:seed_01892",
+      "status": "recorded",
+      "original_behavior_success": true,
+      "behavior_success": true,
+      "secondary_native_support_confirmation": false,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "original_physics_clear": false,
+      "review_only": true,
+      "reasons": [
+        "static_ok=false",
+        "part_part_ok=false"
+      ],
+      "energy_category": "original_flags_present",
+      "grounded": true,
+      "input_exported": true,
+      "grounded_behavior_success": true,
+      "causal_history": true,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": "9ab6a2a6cfa0385016fffcb7ffef6ead10cc355a3e71be9b7f617b3635ec9c88",
+      "accepted_sha256": "b6c65ed53f9fa7d36b15c0ed063cf53aa8365e730c3aebdacf34ade4937561b4",
+      "assets": {
+        "episode.npz": {
+          "bytes": 3091848,
+          "sha256": "9ab6a2a6cfa0385016fffcb7ffef6ead10cc355a3e71be9b7f617b3635ec9c88"
+        },
+        "check.json": {
+          "bytes": 369,
+          "sha256": "0e246bcaf8e6e85385c9331877535f6bd94d19d7bfe94f03e49390eac441e22b"
+        },
+        "episode.verify.json": {
+          "bytes": 10402,
+          "sha256": "fe30afad79f09c81e13005e437344a5d1399d85fdeec88432111e965eb758a62"
+        },
+        "native_endpoint.json": {
+          "bytes": 135,
+          "sha256": "1a28bc12df3fbd7280bb0cfc7a3ac913b6a32f65cf994700df6f74390585d826"
+        },
+        "public_command.json": {
+          "bytes": 421,
+          "sha256": "e06c0552ca1279deb27937a62e1ecfbc98b283ffe34fca765f50a1dfe71fb6af"
+        },
+        "aligned_controls.npz": {
+          "bytes": 75674,
+          "sha256": "76358a2d72c8262e23107ba0aad81012e191bee6a40b9648cd689518f20a99c8"
+        },
+        "causal_history.npz": {
+          "bytes": 13525,
+          "sha256": "329e1f77eb1d67e3be66ca93634ca4fe6675db7b4df5e896196950602fe02bf1"
+        },
+        "external.png.zip": {
+          "bytes": 3968448,
+          "sha256": "d5bc3d1a105362c858438885684de9e1867d2380d6dc3f03ebd4952e6e54c1ee"
+        },
+        "wrist.png.zip": {
+          "bytes": 3543748,
+          "sha256": "be50ecdbaede40cbd4b041d9f0359b4d3c3650582d3c5b1662bd613873b1ac35"
+        },
+        "episode.mp4": {
+          "bytes": 112028,
+          "sha256": "307d2f0a902a367f4924aab60f1739e9b11c9c341a8360fdbb6717a6da2ac52c"
+        }
+      }
+    },
+    {
+      "id": "I00053-s1893-b56-push",
+      "manifest": "I00053-s1893-b56-push/manifest.json",
+      "seed": 1893,
+      "command": "push",
+      "target": 56,
+      "part": "87079px9",
+      "split": null,
+      "split_group": "list26:seed_1893",
+      "canonical_pile_group": "list26:seed_01893",
+      "status": "recorded",
+      "original_behavior_success": true,
+      "behavior_success": false,
+      "secondary_native_support_confirmation": false,
+      "replay_energy_checked": false,
+      "bit_exact": false,
+      "original_physics_clear": false,
+      "review_only": false,
+      "reasons": [],
+      "energy_category": null,
+      "grounded": false,
+      "input_exported": false,
+      "grounded_behavior_success": false,
+      "causal_history": false,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": "f021246390516403b2bc072ffc043a8a99404bef6d62f42f7c724c17771e0e75",
+      "accepted_sha256": "b6c65ed53f9fa7d36b15c0ed063cf53aa8365e730c3aebdacf34ade4937561b4",
+      "assets": {
+        "episode.npz": {
+          "bytes": 4394388,
+          "sha256": "f021246390516403b2bc072ffc043a8a99404bef6d62f42f7c724c17771e0e75"
+        },
+        "aligned_controls.npz": {
+          "bytes": 383234,
+          "sha256": "5134f5b17c6f4ba6504f29b94bd1fcc5ab0bee2719e0e5c7603ace51035c764e"
+        }
+      }
+    },
+    {
+      "id": "I00054-s1894-b122-grasp",
+      "manifest": "I00054-s1894-b122-grasp/manifest.json",
+      "seed": 1894,
+      "command": "grasp",
+      "target": 122,
+      "part": "4162p06",
+      "split": null,
+      "split_group": "list26:seed_1894",
+      "canonical_pile_group": "list26:seed_01894",
+      "status": "generating",
+      "original_behavior_success": false,
+      "behavior_success": false,
+      "secondary_native_support_confirmation": false,
+      "replay_energy_checked": false,
+      "bit_exact": false,
+      "original_physics_clear": false,
+      "review_only": false,
+      "reasons": [],
+      "energy_category": null,
+      "grounded": false,
+      "input_exported": false,
+      "grounded_behavior_success": false,
+      "causal_history": false,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": null,
+      "accepted_sha256": "b6c65ed53f9fa7d36b15c0ed063cf53aa8365e730c3aebdacf34ade4937561b4",
+      "assets": {}
+    },
+    {
+      "id": "I00082-s1924-b118-view",
+      "manifest": "I00082-s1924-b118-view/manifest.json",
+      "seed": 1924,
+      "command": "view",
+      "target": 118,
+      "part": "2833",
+      "split": null,
+      "split_group": "list26:seed_1924",
+      "canonical_pile_group": "list26:seed_01924",
+      "status": "recorded",
+      "original_behavior_success": true,
+      "behavior_success": true,
+      "secondary_native_support_confirmation": false,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "original_physics_clear": false,
+      "review_only": true,
+      "reasons": [
+        "static_ok=false"
+      ],
+      "energy_category": "sub_microjoule_static_only_system_nonpositive",
+      "grounded": true,
+      "input_exported": true,
+      "grounded_behavior_success": true,
+      "causal_history": true,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": "c3d404c66f53765918c6e8ca7da9687e5435cb101ace1476f81874f875e3c351",
+      "accepted_sha256": "cc3d365b27f19d59dbbbf0e187b36ff5134541852edb1883e588f7d5247f0c68",
+      "assets": {
+        "episode.npz": {
+          "bytes": 4368036,
+          "sha256": "c3d404c66f53765918c6e8ca7da9687e5435cb101ace1476f81874f875e3c351"
+        },
+        "check.json": {
+          "bytes": 361,
+          "sha256": "b1358709e9b4f0a1a5e36084053d54643c41ce0004d2bf0c9ba372a308657001"
+        },
+        "episode.verify.json": {
+          "bytes": 6870,
+          "sha256": "da2e12d4ade4402e996e530620b6ca22544d50f037d6e1b4cf374caa67067016"
+        },
+        "native_endpoint.json": {
+          "bytes": 102,
+          "sha256": "feb0a76454fcb36652bed48611bbfc98f8ebb8f2f6d7b1d4f84054f2520c4d72"
+        },
+        "public_command.json": {
+          "bytes": 394,
+          "sha256": "ba3fb2b6045b12757fbdc6cab416be4fd06bb0ee0bffcccd913a8be12dbb8c16"
+        },
+        "aligned_controls.npz": {
+          "bytes": 75717,
+          "sha256": "4b38dd3b821740a6d6b2e21aae09abee5f9a938d6d50d13bca53e5786325cece"
+        },
+        "causal_history.npz": {
+          "bytes": 13539,
+          "sha256": "5eed2b8a747de5780ee0a3b9d7d061a716af009bd76d218ea0a65a6631499e2b"
+        },
+        "external.png.zip": {
+          "bytes": 4736403,
+          "sha256": "896c08a5190fbd57ad100190e4f09d9bcab8a468e8ac5761e5fb4f12b3a80694"
+        },
+        "wrist.png.zip": {
+          "bytes": 3933365,
+          "sha256": "4ceea9a9ccb654da480cd038270f6eb2e136a0b7e209b8d2eb66e6f81729ae28"
+        },
+        "episode.mp4": {
+          "bytes": 121761,
+          "sha256": "d48d77b1e77de939619a4b844df3186f7b303471ff84787ed0d894460c66c750"
+        }
+      }
+    },
+    {
+      "id": "I00084-s1926-b70-grasp",
+      "manifest": "I00084-s1926-b70-grasp/manifest.json",
+      "seed": 1926,
+      "command": "grasp",
+      "target": 70,
+      "part": "3069bp02",
+      "split": null,
+      "split_group": "list26:seed_1926",
+      "canonical_pile_group": "list26:seed_01926",
+      "status": "recorded",
+      "original_behavior_success": false,
+      "behavior_success": false,
+      "secondary_native_support_confirmation": false,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "original_physics_clear": false,
+      "review_only": true,
+      "reasons": [
+        "static_ok=false",
+        "positive projection work",
+        "command_not_confirmed",
+        "public_command_unavailable"
+      ],
+      "energy_category": "original_flags_present",
+      "grounded": false,
+      "input_exported": true,
+      "grounded_behavior_success": false,
+      "causal_history": true,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": "a6eaa0b3734a8ea2d6f3056ddf46bac9ac514484b2d577340b78cffe2a9ab6cd",
+      "accepted_sha256": "cc3d365b27f19d59dbbbf0e187b36ff5134541852edb1883e588f7d5247f0c68",
+      "assets": {
+        "episode.npz": {
+          "bytes": 5226620,
+          "sha256": "a6eaa0b3734a8ea2d6f3056ddf46bac9ac514484b2d577340b78cffe2a9ab6cd"
+        },
+        "check.json": {
+          "bytes": 368,
+          "sha256": "d6b6182c602b72696279358bb2322bb02433d8390752a4d31f1dda1e3f5ef11e"
+        },
+        "episode.verify.json": {
+          "bytes": 8079,
+          "sha256": "81d0a53e8baaf8da4bc01e774603e3a6836fb25772eba764d6559882de0faad0"
+        },
+        "native_endpoint.json": {
+          "bytes": 101,
+          "sha256": "faf0fb0f02a675fc7260b46ea1ac01c40a8f0138eff191f0b87cb08cadfeda3f"
+        },
+        "aligned_controls.npz": {
+          "bytes": 191249,
+          "sha256": "6522f68914057d397a7c30b13769bbc70b90b5cfa747872b3ff4039c0ddbcb5b"
+        },
+        "causal_history.npz": {
+          "bytes": 39222,
+          "sha256": "c4bc4dbb80564216b4fe9cedbc5fa3b247f051773f94e602ef3db2f2560e3b7c"
+        },
+        "external.png.zip": {
+          "bytes": 13682894,
+          "sha256": "d5541b43793664a4da7db23ccd5d545a2a6b7a078695d7f88527bcf59e6a6643"
+        },
+        "wrist.png.zip": {
+          "bytes": 12817654,
+          "sha256": "0bb1510e5a8bef5ea9bf56af7596de98d777c0ce4829fb65df3f522b378eab3a"
+        },
+        "episode.mp4": {
+          "bytes": 379085,
+          "sha256": "2de785367b38de0bc8d20aee9c098a477ff6c19aff7b17da7259335228f67c08"
+        }
+      }
+    },
+    {
+      "id": "I00085-s1927-b69-view",
+      "manifest": "I00085-s1927-b69-view/manifest.json",
+      "seed": 1927,
+      "command": "view",
+      "target": 69,
+      "part": "3010pzx",
+      "split": null,
+      "split_group": "list26:seed_1927",
+      "canonical_pile_group": "list26:seed_01927",
+      "status": "recorded",
+      "original_behavior_success": true,
+      "behavior_success": false,
+      "secondary_native_support_confirmation": false,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "original_physics_clear": false,
+      "review_only": true,
+      "reasons": [
+        "static_ok=false",
+        "part_part_ok=false",
+        "command_not_confirmed"
+      ],
+      "energy_category": "original_flags_present",
+      "grounded": true,
+      "input_exported": true,
+      "grounded_behavior_success": false,
+      "causal_history": true,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": "4a1b78170efe45e86d78e13f1893cfb9376ca0b264f18883d7cf4610dfdcfc2d",
+      "accepted_sha256": "cc3d365b27f19d59dbbbf0e187b36ff5134541852edb1883e588f7d5247f0c68",
+      "assets": {
+        "episode.npz": {
+          "bytes": 2702184,
+          "sha256": "4a1b78170efe45e86d78e13f1893cfb9376ca0b264f18883d7cf4610dfdcfc2d"
+        },
+        "check.json": {
+          "bytes": 369,
+          "sha256": "ee78088b425f5952b746bb78dfc83dbe32bea9576d44c6bd3fc77aeb51c4411f"
+        },
+        "episode.verify.json": {
+          "bytes": 7474,
+          "sha256": "c167e1f868a3b2e0fb86b0451df3cf31905152b2a810a2b27b192194b650a2f3"
+        },
+        "native_endpoint.json": {
+          "bytes": 101,
+          "sha256": "0173409ca721096a5ed151489e8913d264d21af93611d99503e1117c52b5580a"
+        },
+        "public_command.json": {
+          "bytes": 421,
+          "sha256": "e94371dd01fa49dcb36d629bbea01a8b6310625b1eddad5fe361204a19dce91f"
+        },
+        "aligned_controls.npz": {
+          "bytes": 75986,
+          "sha256": "a631547bcc259f209dddb33fcab89e8836291b68b4587b3c274493381e5feb87"
+        },
+        "causal_history.npz": {
+          "bytes": 14344,
+          "sha256": "e7249ae22c8907869a648cda43ffb1d45a6fa017e4b5dc8522feaaffd471fa2c"
+        },
+        "external.png.zip": {
+          "bytes": 3697036,
+          "sha256": "0cf6c53004c4689178fa04ac72d296bd5e76246b0ad8e1158dedfe280948c1ab"
+        },
+        "wrist.png.zip": {
+          "bytes": 3446646,
+          "sha256": "18145be987ae9bd0cdabbcea88c29df2f9fc86674cef921d74e9062c6fab8ae1"
+        },
+        "episode.mp4": {
+          "bytes": 114784,
+          "sha256": "1bf062b51465855038e5efbb4a99b4f705962fc52348cfc757684293863b77fa"
+        }
+      }
+    },
+    {
+      "id": "I00086-s1928-b107-push",
+      "manifest": "I00086-s1928-b107-push/manifest.json",
+      "seed": 1928,
+      "command": "push",
+      "target": 107,
+      "part": "20308p01",
+      "split": null,
+      "split_group": "list26:seed_1928",
+      "canonical_pile_group": "list26:seed_01928",
+      "status": "recorded",
+      "original_behavior_success": true,
+      "behavior_success": true,
+      "secondary_native_support_confirmation": false,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "original_physics_clear": false,
+      "review_only": true,
+      "reasons": [
+        "static_ok=false",
+        "part_part_ok=false",
+        "100ms excess >1uJ"
+      ],
+      "energy_category": "original_flags_present",
+      "grounded": true,
+      "input_exported": true,
+      "grounded_behavior_success": true,
+      "causal_history": true,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": "40b705398681c8c368cc30484cb253ca9af23bb7f8c228031c8a60bef39fe8bd",
+      "accepted_sha256": "cc3d365b27f19d59dbbbf0e187b36ff5134541852edb1883e588f7d5247f0c68",
+      "assets": {
+        "episode.npz": {
+          "bytes": 7707248,
+          "sha256": "40b705398681c8c368cc30484cb253ca9af23bb7f8c228031c8a60bef39fe8bd"
+        },
+        "check.json": {
+          "bytes": 390,
+          "sha256": "d2778c94e11fceb781763a34c33a5a1ab21fdc59d2e3c9674fa5ae392f94018b"
+        },
+        "episode.verify.json": {
+          "bytes": 9611,
+          "sha256": "93a7a0aa9e4246651c45165f23f9f9143b336f6ef0e0506f40f2cd7a2af90f9b"
+        },
+        "native_endpoint.json": {
+          "bytes": 103,
+          "sha256": "747805131fbf2ce6e939143b2802d10a14fecf0cbd98b797019050a2e7fe96f4"
+        },
+        "public_command.json": {
+          "bytes": 665,
+          "sha256": "8e4aa33b4aa5bff43a0d853358f32d47ebfb7e2d935123aaf3424811347f226e"
+        },
+        "aligned_controls.npz": {
+          "bytes": 396798,
+          "sha256": "7cb13a6a1613223c3aa64be2eb31566edc44a593bb9828ac4c45f0fb5ef33808"
+        },
+        "causal_history.npz": {
+          "bytes": 66489,
+          "sha256": "cb2bcfb33b59d55a6dcddd0d88433ce11b43ce44c2f905ea351edef27be7396d"
+        },
+        "external.png.zip": {
+          "bytes": 18448600,
+          "sha256": "8a207c533412c8fa04d598342f5eddfdab6e3cc40c8c8842be7cf81c4db02f51"
+        },
+        "wrist.png.zip": {
+          "bytes": 11371118,
+          "sha256": "983ee6416fcee70fe0e03a41c5be2cc73c0a45526863a07a1ec80875b057f4d1"
+        },
+        "episode.mp4": {
+          "bytes": 396703,
+          "sha256": "cc37fb5ca024b4fadb4e4e0747ab79870917de9623df0353925c9ce23d0130a6"
+        }
+      }
+    },
+    {
+      "id": "I00087-s1929-b52-grasp",
+      "manifest": "I00087-s1929-b52-grasp/manifest.json",
+      "seed": 1929,
+      "command": "grasp",
+      "target": 52,
+      "part": "3622pz0",
+      "split": null,
+      "split_group": "list26:seed_1929",
+      "canonical_pile_group": "list26:seed_01929",
+      "status": "recorded",
+      "original_behavior_success": true,
+      "behavior_success": true,
+      "secondary_native_support_confirmation": false,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "original_physics_clear": false,
+      "review_only": true,
+      "reasons": [
+        "static_ok=false"
+      ],
+      "energy_category": "sub_microjoule_static_only_system_nonpositive",
+      "grounded": true,
+      "input_exported": true,
+      "grounded_behavior_success": true,
+      "causal_history": true,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": "432cc714458eaf04e4485373176dc7e0b92bce60599252f647308f9d40099e8f",
+      "accepted_sha256": "cc3d365b27f19d59dbbbf0e187b36ff5134541852edb1883e588f7d5247f0c68",
+      "assets": {
+        "episode.npz": {
+          "bytes": 3155308,
+          "sha256": "432cc714458eaf04e4485373176dc7e0b92bce60599252f647308f9d40099e8f"
+        },
+        "check.json": {
+          "bytes": 363,
+          "sha256": "4d5c76d3ba44208521399354eaefa8c98f5c1489f2e84ecc187fa66aa459d5f8"
+        },
+        "episode.verify.json": {
+          "bytes": 8903,
+          "sha256": "0471088baa838a1406106491ddf0a81d5f236552d5fe87ab1aac4a8e1d4008cb"
+        },
+        "native_endpoint.json": {
+          "bytes": 105,
+          "sha256": "9aad47a96484a38267baff5979ea03b4b8b3886f5788ba9d6939343c6c21a51b"
+        },
+        "public_command.json": {
+          "bytes": 423,
+          "sha256": "bfdb649be4d63f4b421ab58f885b01a858a79b9e7f715da44e55e328143b0b4b"
+        },
+        "aligned_controls.npz": {
+          "bytes": 169162,
+          "sha256": "41d465d2e4818fc5b3b7a00c19462d2aadc5a03557967390cfe246977b21aee1"
+        },
+        "causal_history.npz": {
+          "bytes": 37746,
+          "sha256": "c8ad60cba01fa32462db56d45b7a6f723df15e37a5398381ffd92397e6727bce"
+        },
+        "external.png.zip": {
+          "bytes": 7850593,
+          "sha256": "ec47056d1edd717bb08f847aa48ad8959a23df687da380cdcd3a5519739f9dc6"
+        },
+        "wrist.png.zip": {
+          "bytes": 9120713,
+          "sha256": "0d5c536f33f296c8614df0676d438b49a8c4ddc6fe93c9416f8da7e1dc0924d8"
+        },
+        "episode.mp4": {
+          "bytes": 253831,
+          "sha256": "1e42b1a741bd97516ba625f9731a9f6cde91c5e71a3c5cc9d7866e62f95a8d4f"
+        }
+      }
+    },
+    {
+      "id": "I00087-s1929-b52-held-place",
+      "manifest": "I00087-s1929-b52-held-place/manifest.json",
+      "seed": 1929,
+      "command": "place",
+      "target": 52,
+      "part": "3622pz0",
+      "split": null,
+      "split_group": "list26:seed_1929",
+      "canonical_pile_group": "list26:seed_01929",
+      "status": "recorded",
+      "original_behavior_success": false,
+      "behavior_success": false,
+      "secondary_native_support_confirmation": false,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "original_physics_clear": false,
+      "review_only": true,
+      "reasons": [
+        "static_ok=false",
+        "command_not_confirmed"
+      ],
+      "energy_category": "sub_microjoule_static_only_system_nonpositive",
+      "grounded": true,
+      "input_exported": true,
+      "grounded_behavior_success": false,
+      "causal_history": true,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": "19e39a8ecae766e23589a90fe43c36cce39011771b4c831655a7b5d8b0d28bd4",
+      "accepted_sha256": "cc3d365b27f19d59dbbbf0e187b36ff5134541852edb1883e588f7d5247f0c68",
+      "assets": {
+        "episode.npz": {
+          "bytes": 5941044,
+          "sha256": "19e39a8ecae766e23589a90fe43c36cce39011771b4c831655a7b5d8b0d28bd4"
+        },
+        "check.json": {
+          "bytes": 363,
+          "sha256": "8424215d35e7f5550e6d64a363542f2a8f0c2c989ee7c4eb8c13b24ca4c77d44"
+        },
+        "episode.verify.json": {
+          "bytes": 34153,
+          "sha256": "f3772b184bbe43e6f067589d4afce8a1c50b7b564c4d7f5823772256420b91d8"
+        },
+        "native_endpoint.json": {
+          "bytes": 102,
+          "sha256": "0b27a54ec8e805e50ee0123bea1a49899e04954a0af4414ae4f61d2dd339f4ba"
+        },
+        "public_command.json": {
+          "bytes": 699,
+          "sha256": "cfeace61c409fcb0f2399f9ecc6138842ffc39fc50abf9d19d65df430c7753db"
+        },
+        "aligned_controls.npz": {
+          "bytes": 386378,
+          "sha256": "5c3d7f91d99411dc59f3babf209ba3f7b2371c62e0a9effe13780ef69ef9dc59"
+        },
+        "causal_history.npz": {
+          "bytes": 87435,
+          "sha256": "9e44ce6cd6aba1067a02a74c0ea23525b44c7057db455c9e97dd9dfc323c7671"
+        },
+        "external.png.zip": {
+          "bytes": 18536897,
+          "sha256": "c725fc5aa1e2010b1cfb3e245546e7dcaa6b07982af4e12cd73ab6ee50f0ce74"
+        },
+        "wrist.png.zip": {
+          "bytes": 19662313,
+          "sha256": "bb0fce7914550c7af7ac5c8c4a632583182fbead43e2c6757274007effc44387"
+        },
+        "episode.mp4": {
+          "bytes": 513899,
+          "sha256": "e1c08f46522d8902020382681a71795ccbc296b47efdf559817948ab4e31f4e3"
+        }
+      }
+    },
+    {
+      "id": "I00088-s1930-b74-view",
+      "manifest": "I00088-s1930-b74-view/manifest.json",
+      "seed": 1930,
+      "command": "view",
+      "target": 74,
+      "part": "30350ap01",
+      "split": null,
+      "split_group": "list26:seed_1930",
+      "canonical_pile_group": "list26:seed_01930",
+      "status": "recorded",
+      "original_behavior_success": true,
+      "behavior_success": true,
+      "secondary_native_support_confirmation": false,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "original_physics_clear": false,
+      "review_only": true,
+      "reasons": [
+        "static_ok=false",
+        "part_part_ok=false"
+      ],
+      "energy_category": "original_flags_present",
+      "grounded": true,
+      "input_exported": true,
+      "grounded_behavior_success": true,
+      "causal_history": true,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": "bc0ba4a360f29b346ae8068af0f38447a3972578a6723b3e19925e8e6b716f89",
+      "accepted_sha256": "cc3d365b27f19d59dbbbf0e187b36ff5134541852edb1883e588f7d5247f0c68",
+      "assets": {
+        "episode.npz": {
+          "bytes": 2617664,
+          "sha256": "bc0ba4a360f29b346ae8068af0f38447a3972578a6723b3e19925e8e6b716f89"
+        },
+        "check.json": {
+          "bytes": 367,
+          "sha256": "63b06a2844cb7f1dbd6bdd5fdf251e016873c5e736c368f4fdd2cec1a7bc4d0f"
+        },
+        "episode.verify.json": {
+          "bytes": 9482,
+          "sha256": "d4b298cf9223b5595183aa65a423c26c02c75ff9fc52eb8f8fcd0435be7d3a98"
+        },
+        "native_endpoint.json": {
+          "bytes": 101,
+          "sha256": "a37fee98b9936d76a82cea1d62c7e13e6d6afa77ddab05260ab12db612d5da1b"
+        },
+        "public_command.json": {
+          "bytes": 394,
+          "sha256": "cca91df0f7625a10563222c137932d651207489a3688d6d816a959e18c08a605"
+        },
+        "aligned_controls.npz": {
+          "bytes": 75746,
+          "sha256": "100261c5615dc0b7814ca131fe8ea5df122c1c911424f5eff4e857e45bdbbd47"
+        },
+        "causal_history.npz": {
+          "bytes": 13567,
+          "sha256": "f840a6b56dad932bb8b18fad7a7fc3b083c338d024232bd70ec7caa788310317"
+        },
+        "external.png.zip": {
+          "bytes": 4172583,
+          "sha256": "415e48758a17fee209fd7fe951d1145018c7d792469de80057897f8415f30dfe"
+        },
+        "wrist.png.zip": {
+          "bytes": 3519377,
+          "sha256": "15f68910b4b342bc9ebf11c737221c58d2b151f13ca9d3a8b198c40514996444"
+        },
+        "episode.mp4": {
+          "bytes": 113528,
+          "sha256": "3de36cf9167c3f45136c627859697e42dbf119a82b0a1250063c679b08e45981"
+        }
+      }
+    },
+    {
+      "id": "I00089-s1931-b109-push",
+      "manifest": "I00089-s1931-b109-push/manifest.json",
+      "seed": 1931,
+      "command": "push",
+      "target": 109,
+      "part": "u7007",
+      "split": null,
+      "split_group": "list26:seed_1931",
+      "canonical_pile_group": "list26:seed_01931",
+      "status": "recorded",
+      "original_behavior_success": true,
+      "behavior_success": true,
+      "secondary_native_support_confirmation": false,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "original_physics_clear": false,
+      "review_only": true,
+      "reasons": [
+        "static_ok=false",
+        "100ms excess >1uJ",
+        "positive projection work"
+      ],
+      "energy_category": "original_flags_present",
+      "grounded": true,
+      "input_exported": true,
+      "grounded_behavior_success": true,
+      "causal_history": true,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": "769d4d0d8552ae76ed2d2a73758071a1947e18734efab216ddeb18a5542cbf75",
+      "accepted_sha256": "cc3d365b27f19d59dbbbf0e187b36ff5134541852edb1883e588f7d5247f0c68",
+      "assets": {
+        "episode.npz": {
+          "bytes": 12511360,
+          "sha256": "769d4d0d8552ae76ed2d2a73758071a1947e18734efab216ddeb18a5542cbf75"
+        },
+        "check.json": {
+          "bytes": 392,
+          "sha256": "e9170b6e38c83e0f38212750ce596a63d8b68a07770af67a5ae32f5e1786394e"
+        },
+        "episode.verify.json": {
+          "bytes": 9603,
+          "sha256": "e6cb76c73078bee0ef780ec2f38b6ba2a94718e3abb91cc6da18d5776a5c5c9c"
+        },
+        "native_endpoint.json": {
+          "bytes": 103,
+          "sha256": "666aae6bce4c6db2543b32d59b426878ea2bd4bfe4eb3a3d6c2463be51d00070"
+        },
+        "public_command.json": {
+          "bytes": 687,
+          "sha256": "6ea3c281f7f1a3d56765eec6e3336f3e1c7233650f251e6928cb0f6ff3639eca"
+        },
+        "aligned_controls.npz": {
+          "bytes": 574544,
+          "sha256": "7c7dd88e3897c3bfdf3961526d4c14a4d467b8f4a47480c4312c51f5cd51c459"
+        },
+        "causal_history.npz": {
+          "bytes": 95342,
+          "sha256": "ee8747f77956b7582d799e5159aadea370a6f43cf5a0b1ced5daadf821892b40"
+        },
+        "external.png.zip": {
+          "bytes": 29863559,
+          "sha256": "a92804706b8cc546390130cba3b1b83e84e25788f2ed1c6527b93b55a00d53a9"
+        },
+        "wrist.png.zip": {
+          "bytes": 20952255,
+          "sha256": "1b8d7728037fbcd21941227182774f850b2720c6d55f0b14bec4fe8ad302028f"
+        },
+        "episode.mp4": {
+          "bytes": 680369,
+          "sha256": "50e229bcd4554a05dfaa22ff7b30ea436b11a792fbfffdd7f5e3394ec3c23c7f"
+        }
+      }
+    },
+    {
+      "id": "I00090-s1933-b90-grasp",
+      "manifest": "I00090-s1933-b90-grasp/manifest.json",
+      "seed": 1933,
+      "command": "grasp",
+      "target": 90,
+      "part": "3297p02",
+      "split": null,
+      "split_group": "list26:seed_1933",
+      "canonical_pile_group": "list26:seed_01933",
+      "status": "probe_timeout",
+      "original_behavior_success": false,
+      "behavior_success": false,
+      "secondary_native_support_confirmation": false,
+      "replay_energy_checked": false,
+      "bit_exact": false,
+      "original_physics_clear": false,
+      "review_only": true,
+      "reasons": [
+        "probe_timeout"
+      ],
+      "energy_category": null,
+      "grounded": false,
+      "input_exported": false,
+      "grounded_behavior_success": false,
+      "causal_history": false,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": null,
+      "accepted_sha256": "cc3d365b27f19d59dbbbf0e187b36ff5134541852edb1883e588f7d5247f0c68",
+      "assets": {}
+    },
+    {
+      "id": "Iab1846v2-s1846-b111-held-place",
+      "manifest": "Iab1846v2-s1846-b111-held-place/manifest.json",
+      "seed": 1846,
+      "command": "place",
+      "target": 111,
+      "part": "3007",
+      "split": null,
+      "split_group": "list26:seed_1846",
+      "canonical_pile_group": "list26:seed_01846",
+      "status": "recorded",
+      "original_behavior_success": true,
+      "behavior_success": true,
+      "secondary_native_support_confirmation": true,
+      "replay_energy_checked": true,
+      "bit_exact": true,
+      "original_physics_clear": false,
+      "review_only": true,
+      "reasons": [
+        "static_ok=false"
+      ],
+      "energy_category": "sub_microjoule_static_only_system_nonpositive",
+      "grounded": true,
+      "input_exported": true,
+      "grounded_behavior_success": true,
+      "causal_history": true,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": "746192fe25f3f4dbfdb8bbbc9b64e6fbfc405e2e91e729a65cca9cab25e99ad3",
+      "accepted_sha256": "ffda252f2f966cbc76dd45d032d36ecc1a029082713c275a5c64c21767ae4cd6",
+      "assets": {
+        "episode.npz": {
+          "bytes": 10661876,
+          "sha256": "746192fe25f3f4dbfdb8bbbc9b64e6fbfc405e2e91e729a65cca9cab25e99ad3"
+        },
+        "check.json": {
+          "bytes": 360,
+          "sha256": "8dfb68229783e4d065226e62674b4d5a296d791be5d5daa40e797166d68da324"
+        },
+        "episode.verify.json": {
+          "bytes": 24992,
+          "sha256": "359f702424f1ac6b949525c402ae7f7b4f44ef8fca0e7a452e81eb12edb722eb"
+        },
+        "native_endpoint.json": {
+          "bytes": 103,
+          "sha256": "daa9a2f98c32a72c0ae9a5d22d2568ce3e88128b6da9eef1a000cf57c45ea662"
+        },
+        "public_command.json": {
+          "bytes": 692,
+          "sha256": "eca767e31c8f297db9bac067ceb6f8ac160b0ecadc367b45c5dd5298ca333824"
+        },
+        "aligned_controls.npz": {
+          "bytes": 377625,
+          "sha256": "3b0110ad5d47921c9ab4b75c0b02285c92bdf2921e70e2b31ba735c6f4dc6535"
+        },
+        "causal_history.npz": {
+          "bytes": 81065,
+          "sha256": "15aeedab828381a8e4d223960e4a9b0179b60e8f5435faf87594857e8208fb31"
+        },
+        "external.png.zip": {
+          "bytes": 23858773,
+          "sha256": "c25f3ceeac4555d4d5b74277413349437709d39a6d555050493254c3bb797ace"
+        },
+        "wrist.png.zip": {
+          "bytes": 14552665,
+          "sha256": "b4e9457416858c6e0a9e34cd561ed07f213d2e536fa2065b1d84e72aeb2d3264"
+        },
+        "episode.mp4": {
+          "bytes": 427624,
+          "sha256": "558de3c8ee661226b4466eac7976248f67a7df77e7e78f05852443946ddbb011"
+        }
+      }
+    },
+    {
+      "id": "Iab1929v3-s1929-b52-held-place",
+      "manifest": "Iab1929v3-s1929-b52-held-place/manifest.json",
+      "seed": 1929,
+      "command": "place",
+      "target": 52,
+      "part": "3622pz0",
+      "split": null,
+      "split_group": "list26:seed_1929",
+      "canonical_pile_group": "list26:seed_01929",
+      "status": "recorded",
+      "original_behavior_success": false,
+      "behavior_success": false,
+      "secondary_native_support_confirmation": false,
+      "replay_energy_checked": false,
+      "bit_exact": false,
+      "original_physics_clear": false,
+      "review_only": false,
+      "reasons": [],
+      "energy_category": null,
+      "grounded": false,
+      "input_exported": false,
+      "grounded_behavior_success": false,
+      "causal_history": false,
+      "input_ready": false,
+      "trainer_load_tested": false,
+      "recording_sha256": "3dfb7a0bf4e596812e71a616a4a3f24d9a59a82a247c435f24a2c64856dc3cfa",
+      "accepted_sha256": "cc3d365b27f19d59dbbbf0e187b36ff5134541852edb1883e588f7d5247f0c68",
+      "assets": {
+        "episode.npz": {
+          "bytes": 6272284,
+          "sha256": "3dfb7a0bf4e596812e71a616a4a3f24d9a59a82a247c435f24a2c64856dc3cfa"
+        }
+      }
+    }
+  ]
+}
