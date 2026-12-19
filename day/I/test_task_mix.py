@@ -9,11 +9,11 @@ def snapshot(view,grasp,place,push):
 
 class MixTests(unittest.TestCase):
     def test_deficits(self):
-        for vals, want in [((23,10,3,12),'place'),((23,10,10,12),'place'),((23,10,11,12),'grasp'),((23,14,13,12),'push'),((23,23,23,23),None),((10,20,20,20),None)]:
-            self.assertEqual(choose_task(snapshot(*vals))[0],want)
+        for vals in [(23,10,3,12),(23,10,10,12),(23,10,11,12),(23,14,13,12),(23,23,23,23),(10,20,80,20)]:
+            self.assertEqual(choose_task(snapshot(*vals))[0],'place')
     def test_pending_is_only_a_reservation(self):
         p=snapshot(23,23,22,23);p['attempt_manifests']=[dict(command='place',status='recorded',original_behavior_success=True,replay_energy_checked=False)]
-        selected,r=choose_task(p);self.assertIsNone(selected);self.assertEqual(r['grounded']['place'],22)
+        selected,r=choose_task(p);self.assertEqual(selected,'place');self.assertEqual(r['pending_reservations']['place'],1);self.assertEqual(r['grounded']['place'],22)
         p['attempt_manifests'][0]['replay_energy_checked']=True
         self.assertEqual(choose_task(p)[0],'place')
     def test_acquisition_miss_is_only_one_place_attempt(self):

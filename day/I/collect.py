@@ -52,7 +52,7 @@ def run():
   if continuous:
    from task_mix import choose_task
    intent,mix=choose_task(json.loads((root/'progress.json').read_text()))
-   if intent is None:return 'waiting_for_balance'
+   if intent!='place':raise RuntimeError('continuous PLACE-only gate: coordinator release required')
    if intent=='place':
     from native_carry import next_carry
     if next_carry(blocked=blocked,eligible=set(rows)):
