@@ -41,6 +41,11 @@ class EntityTrajectoryDataset(Dataset):
         self.dense_live = report.get('kind') == 'dense-wrist-entity-v1'
         if self.dense_live and (wrist_rgb_provider is None or storage_path is not None):
             raise ValueError('Dense entity samples require authentic live wrist provider, no stored image path')
+        self.planner = None
+        if 'planner_annotations_sha256' in report:
+            if not self.dense_live or not current_rgb_only:raise ValueError('Planner snapshot requires one-current-image dense mode')
+            from so101.control_model.dense_planner import PlannerCommands
+            self.planner=PlannerCommands(collection/'planner-wrist.json',report['planner_annotations_sha256'])
         self.storage = EpisodeStorage(storage_path) if storage_path is not None else None
         if self.storage is not None and self.storage.catalog != report:
             self.storage.close()
@@ -112,6 +117,14 @@ class EntityTrajectoryDataset(Dataset):
                 )
             )):
                 raise ValueError(f"{source}: inconsistent command entities")
+            if self.dense_live:
+                from so101.control_model.dense_tape import starts
+                indices=starts(rows,history_steps,horizon)
+                if not indices or len(indices)!=episode['eligible_starts']:raise ValueError('Dense segment/horizon mismatch')
+                if self.planner is not None:
+                    indices=[i for i in indices if self.planner.get(episode,rows[i]) is not None]
+                    if not indices:continue
+            else: indices=range(len(rows))
             episode_index = len(self.episodes)
             self.episodes.append((source, episode, rows))
             self.task_episode_indices.setdefault(episode["task"], []).append(
@@ -120,11 +133,6 @@ class EntityTrajectoryDataset(Dataset):
             if episode.get("obstacles"):
                 self.obstacle_episode_indices.append(episode_index)
             first_sample = len(self.samples)
-            if self.dense_live:
-                from so101.control_model.dense_tape import starts
-                indices=starts(rows,history_steps,horizon)
-                if not indices or len(indices)!=episode['eligible_starts']:raise ValueError('Dense segment/horizon mismatch')
-            else: indices=range(len(rows))
             self.samples.extend((episode_index, index) for index in indices)
             self.episode_sample_indices.append(
                 list(range(first_sample, len(self.samples)))
@@ -333,13 +341,15 @@ class EntityTrajectoryDataset(Dataset):
             dtype=np.float32,
         )
         current_box = np.zeros((self.max_entities, 5), dtype=np.float32)
-        current_box[:entity_count] = np.asarray(
-            rows[index]['visible_mask_command_boxes' if self.dense_live else 'command_boxes'], dtype=np.float32
-        )[entity_order]
-        current_visibility = np.zeros(self.max_entities, dtype=np.float32)
-        current_visibility[:entity_count] = np.asarray(
-            rows[index]["command_visibility"], dtype=np.float32
-        )[entity_order]
+        if self.planner is not None:
+            observed=self.planner.get(episode,rows[index])
+            if observed is None:raise ValueError('No causal geometry for this decision')
+            geometry,visibility=observed
+        else:
+            geometry=rows[index]['visible_mask_command_boxes' if self.dense_live else 'command_boxes'];visibility=rows[index]['command_visibility']
+        current_box[:entity_count]=np.asarray(geometry,dtype=np.float32)[entity_order]
+        current_visibility=np.zeros(self.max_entities,dtype=np.float32)
+        current_visibility[:entity_count]=np.asarray(visibility,dtype=np.float32)[entity_order]
         current_depth = np.zeros(self.max_entities, dtype=np.float32)
         current_depth[:entity_count] = np.asarray(
             rows[index]["command_depth_m"], dtype=np.float32
