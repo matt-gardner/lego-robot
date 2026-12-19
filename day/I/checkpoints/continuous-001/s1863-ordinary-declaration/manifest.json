@@ -1,0 +1,601 @@
+{
+  "seed": 1863,
+  "split": null,
+  "split_group": "list26:seed_1863",
+  "part": "3010pz9",
+  "target": 103,
+  "pile": "/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v13-0616-list26/batch_1830-1869/seed_01863/pile_0001",
+  "source_base": "5f7148e",
+  "accepted_list": "/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v13-0616-list26/batch_1830-1869/accepted.json",
+  "accepted_sha256": "ffda252f2f966cbc76dd45d032d36ecc1a029082713c275a5c64c21767ae4cd6",
+  "accepted_record": {
+    "pile": "seed_01863/pile_0001",
+    "hspeed": 0.420251908186332,
+    "travel": 0.07715082519262524,
+    "part_hspeed": "263",
+    "part_travel": "2352",
+    "hard_motion": false,
+    "hm_lin": 2.7391840429867884e-08,
+    "hm_ang": 0.028722426470589146,
+    "post_accept_max_net_mm": 0.00011456823514314635,
+    "post_accept_max_path_mm": 0.0001158093953747478,
+    "post_accept_worst_part": "3070bp1i",
+    "not_fully_at_rest": false,
+    "post_accept_max_window_path_mm": 0.00011532576310259903,
+    "post_accept_max_window_rot_rad": 4.9915536014714574e-05,
+    "post_accept_rejected_path": false,
+    "post_accept_rejected_rot": false,
+    "post_accept_rejected_warm": false,
+    "post_accept_rejected_cold": false,
+    "post_accept_cold_max_net_mm": 0.00664817379278415,
+    "post_accept_cold_worst_part": "2454b",
+    "post_accept_cold_not_fully_at_rest": false,
+    "post_accept_cold_max_window_path_mm": 0.006660009920543733,
+    "post_accept_cold_max_window_rot_rad": 0.0012279045410510615,
+    "post_accept_cold_rejected_path": false,
+    "post_accept_cold_rejected_rot": false
+  },
+  "pile_sha256": "9d62b88c2f884bd4fc8664b0aab137cc70b27cc991a235f5622481e37e4eab7e",
+  "snapshot_sha256": "ce9bbd1b58f366f40760edd76b1737feab07b8c23a80053fd63a7fba51955a51",
+  "wheel_sha256": "284581ad2ada2ae0dd1a5f3cc214784ffa54827513f9a55622160073c0b92644",
+  "native_sha256": "ca0b69a5dedae1eed54a321e10eb8c156321d976acf3bacc461544941538e042",
+  "robot_sha256": "6d84c23507dfb4d2a61217d4f78f64821a04b528e817d146f95735064da59176",
+  "attempt_id": "I00026-s1863-b103-held-place",
+  "command": "place",
+  "env": {
+    "OPENBLAS_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "RAYON_NUM_THREADS": "1",
+    "LP_NUM_THREADS": "1",
+    "MUJOCO_GL": "egl",
+    "PYOPENGL_PLATFORM": "egl",
+    "EGL_PLATFORM": "surfaceless",
+    "LEGOPHYS_PROFILE": "exact",
+    "LEGOPHYS_STICK_R1": "1",
+    "ARM_DT": "0.002",
+    "JAW_BAND_RULE": "swept",
+    "OPEN_FRAC": "0.3",
+    "ROBOT_FILE": "/mnt/dockyard/lego-robot-data/outputs/dense-pick/scan/robot-6d84c235.json",
+    "PILE": "/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v13-0616-list26/batch_1830-1869/seed_01863/pile_0001",
+    "TARGET": "103",
+    "CMD": "place",
+    "R_TARGET": ".225",
+    "GOAL_DIST": ".09",
+    "GRASP_ONLY": "0",
+    "OFFX": "0.29105589779176233",
+    "OFFY": "0.011145591924048494",
+    "PILE_YAW_DEG": "224.53077594837913",
+    "GOAL": "0.19344302284033105,-0.0649294765965899",
+    "LEGOPHYS_DIAG_NO_PROJ": "1",
+    "LEGOPHYS_PROJ_SAFETY_UM": "150",
+    "LEGOPHYS_STICK_FIRST": "1",
+    "LEGOPHYS_STICK_NNCG": "1",
+    "LEGOPHYS_STICK_EXACT": "1",
+    "LEGOPHYS_STICK_DESAXCE": "30",
+    "LEGOPHYS_STICK_DS_STARTS": "abc",
+    "LEGOPHYS_STICK_NOREFINE": "1",
+    "LEGOPHYS_INITIAL_REPAIR": "1"
+  },
+  "started": "2026-12-19T15:27:22.059543+00:00",
+  "status": "recorded",
+  "driver": "day/I/held_place.py",
+  "source_camera_policy": {
+    "camera": {
+      "lookat": [
+        0.205,
+        0,
+        0.01
+      ],
+      "distance": 0.4,
+      "azimuth": 145,
+      "elevation": -72
+    },
+    "width": 256,
+    "height": 192,
+    "source_frame": 0,
+    "source_camera": "external",
+    "source_time_s": 0,
+    "policy": "fixed before actions; require measured visible object and visible destination center on table"
+  },
+  "generation_log": "I00026-s1863-b103-held-place.log",
+  "prefix_source": "/mnt/dockyard/lego-robot-data/outputs/day-20261218/I/continuous-001/I00026-s1863-b103-grasp/episode.npz",
+  "prefix_sha256": "28f61436f16a99718487bd25f848ea6155fc1e8090bd11220d6d4cf6a9d4a463",
+  "prefix_ticks": 4800,
+  "prefix_from_prior_grasp": true,
+  "actual_images": false,
+  "trainer_load_test": false,
+  "input_ready": false,
+  "source_hold_support": {
+    "through_last_measured_hold_from_s": 7.634,
+    "through_last_measured_hold_to_s": 9.6,
+    "minimum_clearance_all_hold_observations_mm": -7.973769384108695,
+    "minimum_height_gain_all_hold_observations_mm": 46.12788942298035,
+    "terminal_named_jaw_contact_intervals": 60,
+    "terminal_both_named_jaw_intervals": 60,
+    "intervals": 60,
+    "final_interval_named_jaw_links": [
+      4,
+      5
+    ],
+    "terminal_body_z_gain_from_settled_mm": 47.5294335388875,
+    "terminal_geometry_bottom_above_table_mm": 45.71543589847684,
+    "conservative_vertical_clearance_mm": -6.815218028053606,
+    "conclusive_off_support": false,
+    "passes": false,
+    "method": "Original 30 Hz accumulated named jaw contacts; original final transformed geometry bounding boxes over every intersecting XY AABB plus table. Positive lower bound proves separation, nonpositive is inconclusive, never acceptance. Original trajectory/results unchanged."
+  },
+  "secondary_native_proof": {
+    "path": "/mnt/dockyard/lego-robot-data/outputs/day-20261218/I/continuous-001/I00026-s1863-b103-grasp/native_hold_support.json",
+    "sha256": "6299ed599c42f906504182f3aa8f656480b762b579ab779c7c077938297280c5",
+    "terminal_jaw_links": [
+      5
+    ],
+    "jaw_vertical_weight_fraction": 0.999901343148357,
+    "first_tick": 3801,
+    "last_tick": 4800
+  },
+  "ordinary_orientation_rule_id": "place.stable-resting-face.v1",
+  "ordinary_driver_commit": "29275f8cd85f2e6b5ff009e02d9bed686ec572ed",
+  "declared_landing_face": {
+    "local_up_axis": 0,
+    "sign": 1,
+    "desired_world_up": [
+      0,
+      0,
+      1
+    ],
+    "rule": "place.stable-resting-face.v1",
+    "face_level_tolerance_deg": 5.0,
+    "yaw": "free"
+  },
+  "ordinary_place_command_sha256": "09c3a72bc97b99252a4aa7b9997663cb6b4379d7beb82586ae5c9c8cc64be6c7",
+  "declared_goal_xy_m": [
+    0.19344302284033105,
+    -0.0649294765965899
+  ],
+  "exact_prefix_endpoint_jaw_links": [
+    5
+  ],
+  "result": {
+    "command": "place",
+    "target": 103,
+    "part": "3010pz9",
+    "picked": true,
+    "placed": true,
+    "lift_mm": 46.10597240262987,
+    "goal_xy_m": [
+      0.19344302284033105,
+      -0.0649294765965899
+    ],
+    "final_xy_error_mm": 0.8745901651501948,
+    "final_tilt_deg": 40.01052903016152,
+    "pre_pick_up_face_tilt_deg": 40.006422719915484,
+    "final_up_face_tilt_deg": 0.004908279424013033,
+    "final_z_above_rest_mm": 0.004299725871100349,
+    "final_speed_m_s": 3.189852667884271e-22,
+    "terminal_contact_with_target": false,
+    "source_prefix_ticks": 4800,
+    "source_prefix_sha256": "28f61436f16a99718487bd25f848ea6155fc1e8090bd11220d6d4cf6a9d4a463",
+    "dt": 0.002,
+    "sim_s": 25.828,
+    "robot_file": "/mnt/dockyard/lego-robot-data/outputs/dense-pick/scan/robot-6d84c235.json",
+    "robot_sha256": "6d84c23507dfb4d2a61217d4f78f64821a04b528e817d146f95735064da59176",
+    "pile": "/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v13-0616-list26/batch_1830-1869/seed_01863/pile_0001",
+    "legophys_config": "LEGOPHYS_CONFIG version=0.6.18 profile=exact DIAG_NO_PROJ=1 PROJ_SAFETY_UM=150 STICK_FIRST=1 STICK_NNCG=1 STICK_EXACT=1 STICK_DESAXCE=30 STICK_DS_STARTS=abc STICK_NOREFINE=1 STICK_R1=1 INITIAL_REPAIR=1",
+    "offset_m": [
+      0.29105589779176233,
+      0.011145591924048494
+    ],
+    "env": {
+      "LEGOPHYS_PROFILE": "exact",
+      "LEGOPHYS_NO_ARM_COUPLED_STABILIZATION": null,
+      "JAW_BAND_RULE": "swept",
+      "ARM_DT": "0.002",
+      "OPEN_FRAC": "0.3",
+      "JAW_PARALLEL": null,
+      "REORIENT": null,
+      "REORIENT_S": null,
+      "TRANSPORT_COROTATE": null,
+      "GOAL_ANG_MAX": null,
+      "RELEASE_JAW": null,
+      "GRASP_ONLY": "0",
+      "PIVOT_ABORT_DEG": null,
+      "OFFX": "0.29105589779176233",
+      "OFFY": "0.011145591924048494",
+      "PILE_YAW_DEG": "224.53077594837913",
+      "START_POSES": null,
+      "START_POSES_PILE": null,
+      "LEGOPHYS_STICK_R1": "1",
+      "ROBOT_FILE": "/mnt/dockyard/lego-robot-data/outputs/dense-pick/scan/robot-6d84c235.json",
+      "TILT_JSON": null,
+      "HEADING_IDX": null,
+      "GOAL": "0.19344302284033105,-0.0649294765965899",
+      "LEGOPHYS_DIAG_NO_PROJ": "1",
+      "LEGOPHYS_PROJ_SAFETY_UM": "150",
+      "LEGOPHYS_STICK_FIRST": "1",
+      "LEGOPHYS_STICK_NNCG": "1",
+      "LEGOPHYS_STICK_EXACT": "1",
+      "LEGOPHYS_STICK_DESAXCE": "30",
+      "LEGOPHYS_STICK_DS_STARTS": "abc",
+      "LEGOPHYS_STICK_NOREFINE": "1",
+      "LEGOPHYS_INITIAL_REPAIR": "1",
+      "CMD": "place"
+    },
+    "neighbours": {
+      "n_final_gt_1mm": 40,
+      "final_disp_mm_max": 24.058556778350695,
+      "transient_max_mm": 24.058556784883017
+    },
+    "place_feedback_version": "named-grip-static-seat-v3-level",
+    "place_reach_held": {
+      "goal_mm": [
+        193.44302284033105,
+        -64.92947659658991
+      ],
+      "fails": [],
+      "retarget_forbidden": true
+    },
+    "ik_failures": [],
+    "level_face": {
+      "before_deg": 33.55947269751166,
+      "activated": true,
+      "after_deg": 0.8123595419813808
+    },
+    "above_goal_feedback": [
+      {
+        "t": 16.694,
+        "xy_error_mm": 2.208955883707148,
+        "named_contact": true
+      },
+      {
+        "t": 16.874,
+        "xy_error_mm": 2.1370617710266635,
+        "named_contact": true
+      },
+      {
+        "t": 17.054000000000002,
+        "xy_error_mm": 1.3278414131230374,
+        "named_contact": true
+      }
+    ],
+    "place_contact_stop": false,
+    "seating_feedback": [
+      {
+        "t": 19.354,
+        "xy_error_mm": 1.9260775064322264,
+        "bottom_gap_mm": 1.8645101621358835,
+        "static_weight_fraction": 0.0,
+        "speed_m_s": 8.255107520964051e-05,
+        "jaws": [
+          4,
+          5
+        ]
+      },
+      {
+        "t": 19.414,
+        "xy_error_mm": 1.836382173758596,
+        "bottom_gap_mm": 1.731353690927184,
+        "static_weight_fraction": 0.0,
+        "speed_m_s": 0.004603886239354711,
+        "jaws": [
+          4,
+          5
+        ]
+      },
+      {
+        "t": 19.474,
+        "xy_error_mm": 1.7067724175966341,
+        "bottom_gap_mm": 1.5068852430436601,
+        "static_weight_fraction": 0.0,
+        "speed_m_s": 0.006301232445381614,
+        "jaws": [
+          4,
+          5
+        ]
+      },
+      {
+        "t": 19.534,
+        "xy_error_mm": 1.4943781878193103,
+        "bottom_gap_mm": 1.1832493766647114,
+        "static_weight_fraction": 0.0,
+        "speed_m_s": 0.006974511796365141,
+        "jaws": [
+          4,
+          5
+        ]
+      },
+      {
+        "t": 19.594,
+        "xy_error_mm": 1.3022670743336904,
+        "bottom_gap_mm": 0.882448802425508,
+        "static_weight_fraction": 0.0,
+        "speed_m_s": 0.00604499636370435,
+        "jaws": [
+          4,
+          5
+        ]
+      },
+      {
+        "t": 19.654,
+        "xy_error_mm": 1.164308569393854,
+        "bottom_gap_mm": 0.6550849186148224,
+        "static_weight_fraction": 0.0,
+        "speed_m_s": 0.0035233410989382714,
+        "jaws": [
+          4,
+          5
+        ]
+      },
+      {
+        "t": 19.714,
+        "xy_error_mm": 1.1025860139371861,
+        "bottom_gap_mm": 0.5472735434524879,
+        "static_weight_fraction": 0.0,
+        "speed_m_s": 1.8425403864359938e-05,
+        "jaws": [
+          4,
+          5
+        ]
+      },
+      {
+        "t": 19.774,
+        "xy_error_mm": 1.0721837370680083,
+        "bottom_gap_mm": 0.4907644036058643,
+        "static_weight_fraction": 0.0,
+        "speed_m_s": 0.0021768681838958965,
+        "jaws": [
+          4,
+          5
+        ]
+      },
+      {
+        "t": 19.834,
+        "xy_error_mm": 1.0452556291202808,
+        "bottom_gap_mm": 0.43975504243405367,
+        "static_weight_fraction": 0.0,
+        "speed_m_s": 1.837570032258564e-05,
+        "jaws": [
+          4,
+          5
+        ]
+      },
+      {
+        "t": 19.894000000000002,
+        "xy_error_mm": 1.023599382880213,
+        "bottom_gap_mm": 0.39807867645809664,
+        "static_weight_fraction": 0.0,
+        "speed_m_s": 0.0010574056178641782,
+        "jaws": [
+          4,
+          5
+        ]
+      },
+      {
+        "t": 19.954,
+        "xy_error_mm": 1.0214963182984786,
+        "bottom_gap_mm": 0.39489905729237723,
+        "static_weight_fraction": 0.0,
+        "speed_m_s": 1.8454135904020998e-05,
+        "jaws": [
+          4,
+          5
+        ]
+      },
+      {
+        "t": 20.014,
+        "xy_error_mm": 0.9990456650395413,
+        "bottom_gap_mm": 0.3507056653685005,
+        "static_weight_fraction": 0.0,
+        "speed_m_s": 0.0009760139509953493,
+        "jaws": [
+          4,
+          5
+        ]
+      },
+      {
+        "t": 20.074,
+        "xy_error_mm": 0.9760404575491685,
+        "bottom_gap_mm": 0.30430058593593995,
+        "static_weight_fraction": 0.0,
+        "speed_m_s": 0.000978764888908803,
+        "jaws": [
+          4,
+          5
+        ]
+      },
+      {
+        "t": 20.134,
+        "xy_error_mm": 0.9535995937668392,
+        "bottom_gap_mm": 0.2578225475158647,
+        "static_weight_fraction": 0.0,
+        "speed_m_s": 0.0009813706892882468,
+        "jaws": [
+          4,
+          5
+        ]
+      },
+      {
+        "t": 20.194,
+        "xy_error_mm": 0.9317799014018275,
+        "bottom_gap_mm": 0.2112798097068493,
+        "static_weight_fraction": 0.0,
+        "speed_m_s": 0.0009836248110974093,
+        "jaws": [
+          4,
+          5
+        ]
+      },
+      {
+        "t": 20.254,
+        "xy_error_mm": 0.9118259301920987,
+        "bottom_gap_mm": 0.16742480264525603,
+        "static_weight_fraction": 0.0,
+        "speed_m_s": 0.0005242962488933655,
+        "jaws": [
+          4,
+          5
+        ]
+      },
+      {
+        "t": 20.314,
+        "xy_error_mm": 0.8973256109406103,
+        "bottom_gap_mm": 0.13492683753205548,
+        "static_weight_fraction": 0.0,
+        "speed_m_s": 1.842623418377294e-05,
+        "jaws": [
+          4,
+          5
+        ]
+      },
+      {
+        "t": 20.374,
+        "xy_error_mm": 0.886432145461595,
+        "bottom_gap_mm": 0.11023685212952719,
+        "static_weight_fraction": 0.0,
+        "speed_m_s": 1.8227000542144956e-05,
+        "jaws": [
+          4,
+          5
+        ]
+      },
+      {
+        "t": 20.434,
+        "xy_error_mm": 0.8774031560312125,
+        "bottom_gap_mm": 0.08957590304803625,
+        "static_weight_fraction": 0.0,
+        "speed_m_s": 1.8389419152366888e-05,
+        "jaws": [
+          4,
+          5
+        ]
+      },
+      {
+        "t": 20.494,
+        "xy_error_mm": 0.8694535015210308,
+        "bottom_gap_mm": 0.07121493060122022,
+        "static_weight_fraction": 0.0,
+        "speed_m_s": 1.8280724365048112e-05,
+        "jaws": [
+          4,
+          5
+        ]
+      },
+      {
+        "t": 20.554000000000002,
+        "xy_error_mm": 0.8625056063246127,
+        "bottom_gap_mm": 0.05506423885159959,
+        "static_weight_fraction": 0.0,
+        "speed_m_s": 1.8365890747495855e-05,
+        "jaws": [
+          4,
+          5
+        ]
+      },
+      {
+        "t": 20.614,
+        "xy_error_mm": 0.8555668653543979,
+        "bottom_gap_mm": 0.038673656834040636,
+        "static_weight_fraction": 0.0,
+        "speed_m_s": 1.828272791956011e-05,
+        "jaws": [
+          4,
+          5
+        ]
+      },
+      {
+        "t": 20.674,
+        "xy_error_mm": 0.8487595138560508,
+        "bottom_gap_mm": 0.022331267742614104,
+        "static_weight_fraction": 0.0,
+        "speed_m_s": 1.8269959180971446e-05,
+        "jaws": [
+          4,
+          5
+        ]
+      },
+      {
+        "t": 20.734,
+        "xy_error_mm": 0.8420085797897406,
+        "bottom_gap_mm": 0.0058454696945505966,
+        "static_weight_fraction": 0.0,
+        "speed_m_s": 1.826566829657579e-05,
+        "jaws": [
+          4,
+          5
+        ]
+      },
+      {
+        "t": 20.748,
+        "xy_error_mm": 0.8414064350448281,
+        "bottom_gap_mm": 0.004875625395562265,
+        "static_weight_fraction": 5.6109506517864105,
+        "speed_m_s": 7.566747547975634e-05,
+        "jaws": [
+          4,
+          5
+        ]
+      },
+      {
+        "t": 20.808,
+        "xy_error_mm": 0.841482565270807,
+        "bottom_gap_mm": 0.0048858580632251195,
+        "static_weight_fraction": 1.2909290737154306,
+        "speed_m_s": 8.34843003196958e-07,
+        "jaws": [
+          4,
+          5
+        ]
+      }
+    ],
+    "verified_load_before_open": true,
+    "pre_open_measured": {
+      "xy_error_mm": 0.8414649745675349,
+      "gap_mm": 0.004884937851467631,
+      "static_weight_fractions": [
+        1.2871875898899434,
+        1.2843819428590286,
+        1.2808024811308762,
+        1.2769729253599411,
+        1.2733001724148227,
+        1.2690403255834668,
+        1.2657769146224227,
+        1.262410435157799,
+        1.2593250230185422,
+        1.2565591571287325
+      ],
+      "target_quaternion": [
+        -0.46122864713256323,
+        0.5375455083372102,
+        0.45793176141147734,
+        0.537225709940629
+      ],
+      "named_jaws": [
+        4,
+        5
+      ],
+      "signed_face_from_vertical_deg": 0.2683956765929437
+    },
+    "release_jaw_dir_xy": [
+      -0.2625,
+      -0.9649
+    ],
+    "release_check": {
+      "links_after_release": [],
+      "tries": [],
+      "outcome": "clear"
+    },
+    "orientation_rule_id": "place.stable-resting-face.v1",
+    "declared_face_error_deg": 0.004908279424013033,
+    "observed_rest_endpoint": {
+      "observed_xy_error_mm": 0.8745901651501948,
+      "observed_face_error_deg": 0.004908205019851035,
+      "observed_time_s": 25.8
+    },
+    "terminal_rest_path_mm": 0.0,
+    "terminal_rest_rotation_deg": 0.0
+  },
+  "recording_sha256": "35e8dfc12b84f787e5ce304c9cd766d8eb570990a9aa7f1321338c12e5fed29d",
+  "generation_ended": "2026-12-19T15:47:22.854046+00:00",
+  "held_outcome": "placed"
+}

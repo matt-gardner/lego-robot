@@ -1,0 +1,7 @@
+{
+  "bit_exact_all": true,
+  "ticks": 4800,
+  "frames": 289,
+  "prefix_sha256": "28f61436f16a99718487bd25f848ea6155fc1e8090bd11220d6d4cf6a9d4a463",
+  "destination_frozen_from_reset": true
+}
