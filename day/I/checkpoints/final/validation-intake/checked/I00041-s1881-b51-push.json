@@ -1,0 +1,57 @@
+{
+  "id": "I00041-s1881-b51-push",
+  "family": "list26:seed_01881",
+  "seed": 1881,
+  "command": "push",
+  "source": "/mnt/dockyard/lego-robot-data/outputs/day-20261218/I/I00041-s1881-b51-push/episode.npz",
+  "source_sha256": "73c66e2bc926a6901f99ec097e744b74da89b0b5cd476ca057c0d2243c48c2f2",
+  "completed_utc": "2026-12-18T22:08:44.213050+00:00",
+  "original_grade": true,
+  "behavior_confirmed": true,
+  "grounded": true,
+  "started_before_cutover": false,
+  "verified_utc": "2026-12-18T22:30:18.287451+00:00",
+  "validation_only": true,
+  "local_selection": false,
+  "all_original_grades_retained": true,
+  "bit_exact": true,
+  "original_energy_flags": [
+    "static_ok=false"
+  ],
+  "energy_category": "sub_microjoule_static_only_system_nonpositive",
+  "images_finished": "2026-12-18T22:22:20.201158+00:00",
+  "check_finished": "2026-12-18T22:25:28.227354+00:00",
+  "all_original_2ms_controls": true,
+  "observations_per_camera": 406,
+  "control_ticks": 6750,
+  "source_target_visible_pixels": 279,
+  "source_destination_visibility": {
+    "projection_center_xy_px": [
+      111.61142015923883,
+      103.66316008570479
+    ],
+    "center_inside_image": true,
+    "center_hits_visible_table": true,
+    "projected_pixels_in_frame": 78,
+    "visible_destination_table_pixels": 78,
+    "region_partially_visible": false,
+    "grounded": true,
+    "criterion": "center pixel must be measured table geom; also report visible pixels in clipped goal disk. In-frame projection alone is not visibility."
+  },
+  "sha256": {
+    "episode.npz": "73c66e2bc926a6901f99ec097e744b74da89b0b5cd476ca057c0d2243c48c2f2",
+    "manifest.json": "43b02724cd84a5ef5d14abb64dd440a05f3f2ddee8420906a7d9e60f137010f7",
+    "check.json": "72820a139fbfecedc3970c9e281b8baeace5c37eb2056766ff3a0c1accb5e8ca",
+    "label_receipt.json": "2b63a86058d4a9fe43d1fc13923b0cfbd1920b0bff5dcd83beb80bbae93fd7fe",
+    "aligned_controls.npz": "35fc165b4de464cd28997025c690bfc16d060bc9f4171cfdfe10656ff93ebbf8",
+    "causal_history.npz": "07c6a6cbfdf6bfe2e6864fe81f1e8895ef0e45dd74e6c7855fb93460b37be987",
+    "pre_action_joints.npz": "739b7580259440525eb127bc19c66e3609c3ab2ea0432270434817f999e5a958",
+    "camera.json": "b3b4f244310841cedc4b26550483cbf276f20a9c9caa60b3f76af0e9899f2ba5",
+    "external.png.zip": "d5c7d543f6be5fc423598ec47966011d17ca35a09032ef10243f83f02c2987c4",
+    "wrist.png.zip": "e61d3e25142f2d6f9b46b3aff21087003d93eea6f671a5f9d613a8d8399922ce",
+    "images.json": "de6563e8b2704b6f0cab0c0069643f10abf2b4f82b8b0f1dcf09dcec6109704f",
+    "episode.verify.json": "224783151ce84c428cb149d7d97bd2f9178eb6706150500ae2c444d41b26b9e6",
+    "episode.motion.json": "76211a7a528217885b550bd7e142465d7f008ada23e6665bcde96da4f1e9d576",
+    "public_command.json": "76092fc5b4ae4c3d2b42fdf961f70ebc5ac51821ac4972357b5b897d5bc0a4c8"
+  }
+}

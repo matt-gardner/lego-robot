@@ -1,0 +1,58 @@
+{
+  "id": "I00042-s1882-b80-held-place",
+  "family": "list26:seed_01882",
+  "seed": 1882,
+  "command": "place",
+  "source": "/mnt/dockyard/lego-robot-data/outputs/day-20261218/I/I00042-s1882-b80-held-place/episode.npz",
+  "source_sha256": "e4fa6c9c2fd1bb58e4a30282bae4aeeaed14b21559e314e0d0c234dc5852a24e",
+  "completed_utc": "2026-12-18T22:54:39.378344+00:00",
+  "original_grade": false,
+  "behavior_confirmed": false,
+  "grounded": true,
+  "started_before_cutover": false,
+  "verified_utc": "2026-12-19T00:35:11.458709+00:00",
+  "validation_only": true,
+  "local_selection": false,
+  "all_original_grades_retained": true,
+  "bit_exact": true,
+  "original_energy_flags": [
+    "static_ok=false"
+  ],
+  "energy_category": "sub_microjoule_static_only_system_nonpositive",
+  "images_finished": "2026-12-18T23:19:43.410143+00:00",
+  "check_finished": "2026-12-19T00:32:37.427979+00:00",
+  "all_original_2ms_controls": true,
+  "observations_per_camera": 769,
+  "control_ticks": 12800,
+  "source_target_visible_pixels": 150,
+  "source_destination_visibility": {
+    "projection_center_xy_px": [
+      98.28234471072676,
+      96.67422675889651
+    ],
+    "center_inside_image": true,
+    "center_hits_visible_table": true,
+    "projected_pixels_in_frame": 114,
+    "visible_destination_table_pixels": 114,
+    "region_partially_visible": false,
+    "grounded": true,
+    "criterion": "center pixel must be measured table geom; also report visible pixels in clipped goal disk. In-frame projection alone is not visibility."
+  },
+  "sha256": {
+    "episode.npz": "e4fa6c9c2fd1bb58e4a30282bae4aeeaed14b21559e314e0d0c234dc5852a24e",
+    "manifest.json": "cc01a89853d46ace4d51076e41c2e9755b1f5390c6573e4ea0e13af06ebc8a11",
+    "check.json": "ee6a9ae24e39c682568e9c8e1f876fbb5e3830e031cc42232f2d03eba03246d6",
+    "label_receipt.json": "d1ba519f3a09604238dd15305aef776632c26ff32370ccda76b603ce72da553c",
+    "aligned_controls.npz": "4cc323a607a11c853afce8513e09330dc5b169846fc0538889d44e962713c578",
+    "causal_history.npz": "81b83fc0a1088fa6f5fd2d882f14b66b825c00a64421e87ae4d235783180de5e",
+    "pre_action_joints.npz": "78684e33639ef4977c1f46f2ae7d1f9c788ba17b6b66b334a8c8d8f4c176c222",
+    "camera.json": "afacc51f9916db515f46a3d85b880312f58a07babffc90640ccc6e149a575938",
+    "external.png.zip": "94e8fbc7539f267a195ce34c94c786d956e78d1a1f77cb4c99f2e74da6f65838",
+    "wrist.png.zip": "c8d1ba1154d75f31bee4c37791783d010fbc073ce8bd180903d2c93563c340ba",
+    "images.json": "e4b752f6ab7ddde6c5a59dc811e8bef8d1f12725b8a081d2cbbd8abd087b6f81",
+    "episode.verify.json": "07e17af390ba21a4deeaea99874661ea1d049a3bf8780104d0735019d090e00e",
+    "episode.motion.json": "8f8c432950f757e7b8bbd64cec84c98d429d0f592deedbf2c4fa340f97fe0fdf",
+    "public_command.json": "44ca7cd2d3f2759fe617043a5e3916c62a8e79c08a495931bb39b85d8bc3b1eb",
+    "signed_rest_behavior.json": "7708a050d9d1f9fbba2024fbd87321999a5e5e426c7c95b9adb507561fe6ce6b"
+  }
+}
