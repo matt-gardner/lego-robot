@@ -66,10 +66,20 @@ def run():
    if cmd=='view':score=min(long,.050)*100+h*30+min(clutter,4)*.3
    if cmd=='push':score=-abs(long-.020)*120-abs(h-.011)*180-abs(lo[2]+.003)*250-min(clutter,5)*.24+r*5
    choices.append((score,k))
-  if not choices:continue
-  from fresh_plan import choose
-  T,angle,hint=choose(wp,choices,cmd);pre={}
-  if cmd=='grasp':
+  pre={};selection=None
+  if continuous and intent=='place':
+   from prebind_place import RULE as selection_policy,choose as select_unbound
+   start=now();sid=f'I{i:05d}-s{seed}-selection-{time.time_ns()}';selection=root/'checkpoints'/'prebind-v1'/sid;selection.mkdir(parents=True,exist_ok=False)
+   reg=dict(selection_id=sid,selection_policy=selection_policy,started=start,seed=seed,command='place',collection_intent='place',split=pj.get('split'),split_group=f'list26:seed_{seed}',pile=str(pile),accepted_list=str(a),accepted_sha256=sha(a),accepted_record=rec,pile_sha256=sha(pile/'pile.json'),snapshot_sha256=sha(pile/'world.snapshot'),robot_sha256=sha(robot),native_sha256=sha(legophys._native.__file__),target=None,part=None,already_used_targets=sorted(used.get(seed,set())),eligible_targets=[k for _,k in choices]);save(selection/'intent.json',reg)
+   T,pre,swept=select_unbound(P,txt,wp,choices);save(selection/'routes.json',swept);hint=dict(swept=swept,selection_id=sid,selection_policy=selection_policy);angle=None
+   if T is None:
+    dest=root/(sid+'-unbound');dest.mkdir();m=reg|dict(attempt_id=dest.name,status='unbound_no_checked_route',held_outcome='prebind_no_route',generation_ended=now(),stage='finished',mix_decision=mix);save(dest/'manifest.json',m);save(selection/'binding.json',dict(attempt_id=dest.name,target=None,route_sha256=sha(selection/'routes.json')));n+=1;continue
+   assert T in reg['eligible_targets'] and T not in used.get(seed,set())
+  else:
+   if not choices:continue
+   from fresh_plan import choose
+   T,angle,hint=choose(wp,choices,cmd)
+  if cmd=='grasp' and selection is None:
    from swept_grasp import choose as choose_swept
    T,pre,swept=choose_swept(P,txt,pj,wp,choices,T);hint.update(swept=swept)
   part=pj['plan'][T]['part_id'];aid=f'I{i:05d}-s{seed}-b{T}-{cmd}';dest=root/aid;ee=dict(env,PILE=str(pile),TARGET=str(T),CMD=cmd,R_TARGET={'grasp':'.225','view':'.215','push':'.20'}[cmd],GOAL_DIST='.09')
@@ -84,6 +94,8 @@ def run():
   dest.mkdir();n+=1;m=dict(attempt_id=aid,command=cmd,seed=seed,split=pj.get('split'),split_group=f'list26:seed_{seed}',part=part,target=T,pile=str(pile),source_base='5f7148e',collector_commit=subprocess.check_output(['git','-C',str(repo),'rev-parse','HEAD'],text=True).strip(),initial_geometry_hint=hint,accepted_list=str(a),accepted_sha256=sha(a),accepted_record=rec,pile_sha256=sha(pile/'pile.json'),snapshot_sha256=sha(pile/'world.snapshot'),wheel_sha256=sha(wheel),native_sha256=sha(legophys._native.__file__),robot_sha256=sha(robot),env=ee,source_camera_policy=source,started=now(),status='generating',actual_images=False,trainer_load_test=False,input_ready=False)
   if continuous:m.update(collection_intent=intent,mix_decision=mix)
   if place_row is not None:
+   if selection is not None:
+    m.update(selection_policy=selection_policy,selection_id=sid,selection_intent=str(selection/'intent.json'),selection_routes_sha256=sha(selection/'routes.json'));save(selection/'binding.json',dict(attempt_id=place_row.name,target=T,part=part,env=pre,route_sha256=m['selection_routes_sha256'],bound_before_acquisition=True))
    m.update(private_acquisition_for=place_row.name);pm=m|dict(attempt_id=place_row.name,command='place',stage='acquiring_hold',acquisition_manifest='acquisition/manifest.json');save(place_row/'manifest.json',pm)
   save(dest/'manifest.json',m);print(now(),place_row.name if place_row else aid,'started',flush=True)
   with (dest/'generation.log').open('x') as log:
