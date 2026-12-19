@@ -1,7 +1,7 @@
 """Renderer-only IPC. Single controller, one outstanding request per spawn slot.
 
-Submit globally increasing ordinals (gaps/resumed start OK); result addresses
-one token, never the first completed worker. No trainer/model in this module.
+Submit per-slot increasing schedule ordinals (bounded lookahead may dispatch
+across slots out of order); result addresses a token, never first completed. No trainer/model in this module.
 """
 import multiprocessing as mp
 import time
@@ -42,7 +42,7 @@ class DenseRenderPool:
         ctx = mp.get_context('spawn')
         self.procs, self.pipes = [], []
         self.pending = [None]*nslots
-        self.highest = -1
+        self.highest = [-1]*nslots
         self.closed = False
         self.watch = None
         try:
@@ -71,9 +71,9 @@ class DenseRenderPool:
     def submit(self,slot,ordinal,request):
         self._check(slot)
         if self.pending[slot] is not None: raise RuntimeError('slot already has outstanding request')
-        if type(ordinal) is not int or ordinal <= self.highest: raise ValueError('expected increasing nonnegative ordinal')
+        if type(ordinal) is not int or ordinal <= self.highest[slot]: raise ValueError('expected increasing nonnegative ordinal within slot')
         self.pipes[slot].send((ordinal,request))
-        self.pending[slot], self.highest = ordinal, ordinal
+        self.pending[slot], self.highest[slot] = ordinal, ordinal
 
     def result(self,slot,ordinal,timeout=600.):
         self._check(slot)

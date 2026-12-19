@@ -526,7 +526,12 @@ def train(
     dense_wrist_graph_reuse: bool = False,
     current_rgb_only: bool = False,
     dense_segment_seconds: int = 0,
+    dense_pile_mode: str | None = None,
+    dense_pile_parent: Path | None = None,
 ) -> None:
+    if dense_pile_mode is not None and (dense_pile_mode not in ('serial','parallel') or dense_live_qualification is None or dense_pile_parent is None or batch_size!=1 or tasks or phase_prompts):
+        raise ValueError('Pile loader requires pinned signed dense phase, full train split, batch one and verified weights-only parent')
+    if dense_pile_mode is None and dense_pile_parent is not None:raise ValueError('Unexpected pile parent')
     if benchmark_only_allow_unadmitted:
         benchmark_root = Path(__file__).resolve().parents[2] / "outputs"
         destinations = [output] + ([training_state] if training_state is not None else [])
@@ -626,13 +631,22 @@ def train(
     entity_config = EntityModelConfig(history_steps=history_steps, depth_input=depth_mode != "blind", current_rgb_only=current_rgb_only)
     source_checkpoint = pretrained
     normalization = staged_normalization
+    pile_parent_receipt = None
+    if dense_pile_mode:
+        from so101.control_model.dense_tape import read,sha
+        assert catalog_report['phase']=='simulated-signed-command-sft-v3' and dense_pile_parent.name=='original-entity-real-signed-v3-20261219-a'
+        pile_parent_receipt=read(dense_pile_parent/'checkpoint_receipt.json'); ps=read(dense_pile_parent/'sync_status.json'); pl=read(dense_pile_parent/'training/sft_training.json')
+        assert ps['state']=='completed' and ps['returncode']==0 and pile_parent_receipt['step']==pl['steps'][-1]['step'] and pile_parent_receipt['dense_data_identity']==dense_identity
     if resume is None:
         base = SmolVLAPolicy.from_pretrained(pretrained)
         attach_entity_modules(base, entity_config)
         policy = base.to(device).train()
         if resume_state is None and catalog_report.get('phase')=='simulated-signed-command-sft-v3':
             from so101.control_model.dense_tape import sha
-            parent=catalog_report['weights_only_parent'];path=Path(parent['path']);assert sha(path)==parent['sha256'];saved=torch.load(path,map_location='cpu',weights_only=False)
+            parent=catalog_report['weights_only_parent']
+            if pile_parent_receipt:
+                h=pile_parent_receipt['training_state_sha256'];parent=dict(path=str(dense_pile_parent/'verified_dense_states'/(h+'.pt')),sha256=h,step=pile_parent_receipt['step'])
+            path=Path(parent['path']);assert sha(path)==parent['sha256'];saved=torch.load(path,map_location='cpu',weights_only=False)
             assert saved['step']==parent['step'] and saved['log']['dataset']['normalization']==normalization and saved['log']['run_config']['pretrained']==pretrained
             weights=saved['model'];params={k:v for k,v in policy.named_parameters() if v.requires_grad};assert params.keys()==weights.keys()
             with torch.no_grad():
@@ -711,6 +725,10 @@ def train(
             "episodes_by_command": {task: len(indices) for task, indices in dataset.task_episode_indices.items()},
         },
     }
+    pile_loader=pile_schedule=None
+    if dense_pile_mode:
+        from so101.control_model.pile_window_schedule import WindowSchedule
+        pile_schedule=WindowSchedule(dataset,catalog_report,seed);log['run_config']['pile_sampler']={**pile_schedule.identity,'mode':dense_pile_mode,'weights_only_parent_step':pile_parent_receipt['step'],'weights_only_parent_sha256':pile_parent_receipt['training_state_sha256']};log['pile_consumed_cursor']=0
     if dense_identity is not None:
         log['run_config']['dense_data_identity']=dense_identity
     if benchmark_only_allow_unadmitted:
@@ -831,11 +849,16 @@ def train(
         save_training_state(training_state, policy, optimizer, 0, rng, log)
     completed_step = start_step - 1
     segment_loop_started = time.monotonic()
+    if pile_schedule is not None:
+        import atexit
+        from so101.control_model.pile_training_loader import TrainingLoader
+        assert log['pile_consumed_cursor']==start_step-1
+        pile_loader=TrainingLoader(pile_schedule,log['pile_consumed_cursor'],dense_pile_mode=='parallel',dataset,collection);atexit.register(pile_loader.close)
     for step in range(start_step, steps + 1):
         if (output / "STOP").exists() or (dense_provider is not None and time.monotonic()-segment_start>=dense_segment_seconds):
             break
         step_start = time.monotonic()
-        if dense_provider is not None:dense_provider.begin_update()
+        if dense_provider is not None and pile_loader is None:dense_provider.begin_update()
         current_lr = scheduled_learning_rate(step, steps, learning_rate, learning_rate_schedule, warmup_fraction)
         for group in optimizer.param_groups:
             group["lr"] = current_lr
@@ -848,7 +871,10 @@ def train(
         else:
             matched_phase = 0
             matched_step = False
-        if matched_phase == 1:
+        if pile_loader is not None:
+            assert not matched_step
+            sample,pile_last,pile_accounting,pile_telemetry=pile_loader.get();batch=default_collate([sample]);del sample
+        elif matched_phase == 1:
             batch = default_collate([
                 dataset[index]
                 for index in dataset.paired_indices(
@@ -918,8 +944,10 @@ def train(
             row["mps_driver_allocated_bytes"] = torch.mps.driver_allocated_memory()
         if dense_provider is not None:
             wall=time.monotonic()-segment_loop_started; completed=step-start_step+1
-            row.update(action_head_max_delta=head_delta,last_live_sample=dense_provider.last,
-                       render_accounting=dense_provider.finish_update(batch_size),
+            if pile_loader is not None:
+                log['pile_consumed_cursor']=pile_loader.committed();row['pile_producer']=pile_telemetry
+            row.update(action_head_max_delta=head_delta,last_live_sample=pile_last if pile_loader is not None else dense_provider.last,
+                       render_accounting=pile_accounting if pile_loader is not None else dense_provider.finish_update(batch_size),
                        segment_completed_updates=completed,segment_loop_wall_seconds=wall,
                        segment_updates_per_hour=3600*completed/wall)
         log["steps"].append(row)
@@ -961,6 +989,8 @@ def train(
         if dense_panel is not None and (step % validation_interval==0 or step==steps):
             optimizer.zero_grad(set_to_none=True);log['status']='evaluating';atomic_json(output/'sft_training.json',log)
             metrics=dense_panel.evaluate(policy,entity_config,device,depth_mode,(action_coefficient,box_coefficient,offscreen_center_coefficient),step,start_step-1);log['validation'].append(metrics);log['status']='training';atomic_json(output/'sft_training.json',log)
+    if pile_loader is not None:
+        atexit.unregister(pile_loader.close);pile_loader.close()
     log["status"] = "stopped" if completed_step < steps else "completed"
     atomic_json(output / "sft_training.json", log)
     save_training_state(training_state, policy, optimizer, completed_step, rng, log)
@@ -1078,6 +1108,8 @@ def main() -> None:
     parser.add_argument('--dense-wrist-graph-reuse',action='store_true',help='Use verified per-scene Metal graph for full-quality wrist RGB; no fallback or image cache')
     parser.add_argument('--dense-first-hit-labels',action='store_true',help='Use verified nearest-hit path for dense wrist labels only; RGB renderer unchanged')
     parser.add_argument('--dense-live-qualification',type=Path,help='Verified real entity-consumer receipt for dense live wrist input')
+    parser.add_argument('--dense-pile-mode',choices=['serial','parallel'],help='Ordered four-resident-pile schedule; one or four in-flight requests')
+    parser.add_argument('--dense-pile-parent',type=Path,help='Clean verified signed-v3 A weights-only parent for fresh sampler phase')
     parser.add_argument('--dense-segment-seconds',type=int,default=0,help='Graceful wall-time bound, within managed launcher lifetime')
     args = parser.parse_args()
     train(
@@ -1121,6 +1153,7 @@ def main() -> None:
         args.micro_batch_size,
         args.full_state_checkpoint,
         args.benchmark_only_allow_unadmitted,
+        **({'dense_pile_mode':args.dense_pile_mode,'dense_pile_parent':args.dense_pile_parent} if args.dense_pile_mode or args.dense_pile_parent else {}),
         **({'dense_live_qualification':args.dense_live_qualification,'dense_segment_seconds':args.dense_segment_seconds,'dense_first_hit_labels':args.dense_first_hit_labels,'dense_wrist_graph_reuse':args.dense_wrist_graph_reuse,'current_rgb_only':args.dense_current_rgb_only} if args.dense_live_qualification is not None else {}),
     )
 
