@@ -22,11 +22,20 @@ def require_dense_qualification(collection,qual_path,split):
 
 class DenseValidationPanel:
     def __init__(self,dataset,provider,output,seed,collection):
+        import os
+        self.collection=Path(collection);self.endpoint=os.environ.get('SO101_SIGNED_PANEL_RAM_SOCKET') if getattr(provider,'signed_geometry',False) else None;self.ram_receipt=None
         self.ds=dataset;self.provider=provider;self.out=output;self.seed=seed;self.cache=[];self.pending=read(collection/'collection.json')['unavailable_validation_only']; self.history=read(output/'validation_history.json') if (output/'validation_history.json').exists() else []; self.members=[];self.set_id=None;self.begin=time.monotonic();self.previous=None
     def evaluate(self,policy,config,device,mode,coeffs,step,first_step,samples_seen=None):
         from so101.train_entity_sim import isolated_evaluation,supervised_batch_losses
         torch.mps.synchronize();start=time.monotonic();prev=step-first_step if self.previous is None else step-self.previous;train_s=start-self.begin;cold=self.set_id is None
+        attach=False
         with isolated_evaluation(policy,device),torch.no_grad():
+            if cold and self.endpoint:
+                from .panel_identity import identity
+                from .panel_ram import exchange,unpack
+                panel=read(self.out/'validation_set.json');key,_=identity(self.ds,self.collection,self.seed,mode,panel);blob,receipt=exchange(self.endpoint,key)
+                if blob is None:raise RuntimeError('Expected prepared signed RAM panel; refusing silent per-process rebuild')
+                self.cache,nbytes=unpack(blob,panel['members']);del blob;self.members=panel['members'];self.set_id=panel['id'];self.ram_receipt={**receipt,'tensor_bytes':nbytes,'consumer_pid':__import__('os').getpid()};attach=True;cold=False
             if cold:
                 by={}
                 for ix,(ei,f) in enumerate(self.ds.samples):
@@ -43,4 +52,4 @@ class DenseValidationPanel:
             for b,seed in self.cache:
                 torch.manual_seed(seed);torch.mps.manual_seed(seed);losses,_,_=supervised_batch_losses(policy,b,config,device,mode,False,1.,*coeffs,micro_batch_size=2);v={k:float(x) for k,x in losses.items()};assert all(np.isfinite(x) for x in v.values());components.append(v)
             torch.mps.synchronize()
-        elapsed=time.monotonic()-start;averages={k:float(np.mean([x[k] for x in components])) for k in components[0]};result={'step':step,'samples_seen':samples_seen,'mean_loss':averages['loss'],'components':averages,'set_id':self.set_id,'n_trajectories':len(self.members),'n_poses':len(self.cache),'validation_wall_s':elapsed,'train_wall_s':train_s,'n_train_steps':prev,'overhead_fraction':elapsed/(elapsed+train_s),'materialization_wall_s':t-start,'kind':'cold_materialization' if cold else 'warm_ram_reuse','rollout_behavior_measured':False};self.history.append(result);write(self.out/'validation_history.json',self.history);self.begin=time.monotonic();self.previous=step;return result
+        elapsed=time.monotonic()-start;averages={k:float(np.mean([x[k] for x in components])) for k in components[0]};result={'step':step,'samples_seen':samples_seen,'mean_loss':averages['loss'],'components':averages,'set_id':self.set_id,'n_trajectories':len(self.members),'n_poses':len(self.cache),'validation_wall_s':elapsed,'train_wall_s':train_s,'n_train_steps':prev,'overhead_fraction':elapsed/(elapsed+train_s),'materialization_wall_s':t-start,'kind':'warm_cross_process_attach' if attach else 'cold_materialization' if cold else 'warm_ram_reuse','job_ram':self.ram_receipt,'rollout_behavior_measured':False};self.history.append(result);write(self.out/'validation_history.json',self.history);self.begin=time.monotonic();self.previous=step;return result

@@ -7,9 +7,11 @@ from so101.control_model.dense_tape import read,write,sha
 
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('parent',type=Path);p.add_argument('run',type=Path);p.add_argument('lanes',type=int,choices=[4,8]);a=p.parse_args();parent=a.parent;run=a.run;training=(parent/'training').resolve(strict=True);marker=training/'STOP';text='Graceful ready-queue transition after current update/validation. Owned by batch-eight loader session.\n';assert marker.read_text()==text;run.mkdir(exist_ok=False);spec=read(parent/'prepared.json');args=spec['argv'];assert args[args.index('--dense-pile-mode')+1]=='parallel' and args[args.index('--batch-size')+1]=='8' and '--gradient-accumulation' not in args
+    p=argparse.ArgumentParser();p.add_argument('parent',type=Path);p.add_argument('run',type=Path);p.add_argument('lanes',type=int,choices=[4,8]);p.add_argument('--panel-owner',type=Path);a=p.parse_args();parent=a.parent;run=a.run;training=(parent/'training').resolve(strict=True);marker=training/'STOP';text='Graceful ready-queue transition after current update/validation. Owned by batch-eight loader session.\n';assert marker.read_text()==text;run.mkdir(exist_ok=False);spec=read(parent/'prepared.json');args=spec['argv'];assert args[args.index('--dense-pile-mode')+1]=='parallel' and args[args.index('--batch-size')+1]=='8' and '--gradient-accumulation' not in args
     if '--dense-ready-lanes' in args:args[args.index('--dense-ready-lanes')+1]=str(a.lanes)
     else:args.extend(['--dense-ready-lanes',str(a.lanes)])
+    if a.panel_owner:
+        owner=read(a.panel_owner/'owner.json');job=read(a.panel_owner/'job.json');assert owner['state']=='built' and owner['key']==job['key'] and Path(job['endpoint']).is_socket();spec['env']['SO101_SIGNED_PANEL_RAM_SOCKET']=job['endpoint']
     write(run/'prepared.json',spec);deadline=time.monotonic()+1800
     while True:
         status=read(parent/'sync_status.json');assert status['state'] in ('completed','running') and marker.read_text()==text
