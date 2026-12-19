@@ -134,8 +134,14 @@ def _place(w, robot, servo, state, rep, locs, lift, heading, opened, q0, sec, ik
             break
         seed = np.r_[q, CLOSE]; qs.append(seed.copy())
     state["phase"] = "transport"
-    servo.path(qs, sec(3.0))
+    feedback = getattr(servo, 'before_place_release', None)
+    if feedback is not None and (not qs or ikf):
+        servo.place_abort('incomplete_carry_ik')
+    carry_s = max(3.0, float(np.linalg.norm(dst[:2] - site[:2])) / .016) if feedback is not None else 3.0
+    servo.path(qs, sec(carry_s))
     servo.hold(sec(0.3))
+    if feedback is not None:
+        servo.before_place_descent()
     zb = float(w.poses()[TARGET][2]); Rb = quat_rot(w.poses()[TARGET][3:])
     bottom = float((locs[TARGET] @ Rb.T)[:, 2].min()) + zb
     drop = bottom - TABLE_Z + 0.0005
@@ -154,6 +160,8 @@ def _place(w, robot, servo, state, rep, locs, lift, heading, opened, q0, sec, ik
     rep["place_contact_stop"] = stop is not None
     servo.cmd = np.r_[np.asarray(w.joints())[:5], CLOSE] if stop is not None else servo.cmd
     servo.hold(sec(0.3))
+    if feedback is not None:
+        feedback()
     state["phase"] = "release"
     _links_closed = np.asarray(w.arm_poses(), float)
     _site_closed = np.asarray(robot.site_pose(w, "grasp", w.joints())[:3])

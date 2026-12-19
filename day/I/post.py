@@ -39,7 +39,9 @@ def verify(m,d):
  if cmd=='view' and behavior:behavior=not run('s1750_test_view_end.py',[src],d,'terminal.log')
  if cmd=='push' and behavior:behavior=int(r.get('arm_target_contact_ticks',0))>0 and not motion and len(json.loads((d/'episode.motion.json').read_text())['unique_gripper_commands_rad'])==1
  if cmd=='grasp' and behavior:behavior=not motion and json.loads((d/'episode.motion.json').read_text())['from_hold_onset_through_last_observation']['jaw_frame_max_mm']<=2
- if cmd=='place':
+ if cmd=='place' and r.get('place_guard_abort'):
+  behavior=False;save(d/'release_withdraw_rest.json',dict(guard_abort=r['place_guard_abort'],release_not_executed=True))
+ if cmd=='place' and not r.get('place_guard_abort'):
   b={x['entering']:x for x in json.loads((d/'landing_boundaries.json').read_text())['rows']};p=json.loads((d/'prefix_replay.json').read_text());g=np.array(m['declared_goal_xy_m']); rel=b['release'];end=b['terminal_after_rest'];pre=b['place'];held=lambda x:any(c[0] in (4,5) for c in x['jaw_contacts_of_target']);rest=json.loads((d/'episode.motion.json').read_text())['phase']['rest'];checks=dict(prefix_exact=p['bit_exact_all'],frozen_goal=np.array_equal(g,r['goal_xy_m']),face_declared='declared_landing_face' in m,held_through_carry=held(pre) and not pre['target_static_contacts'],at_release=held(rel) and np.linalg.norm(np.array(rel['target_origin_m'][:2])-g)<=.01,cleared=not b['retract']['jaw_contacts_of_target'],table_support=bool(end['target_static_contacts']),rest_without_arm=not end['jaw_contacts_of_target'],rest_settled=__import__('terminal_rest').measure(d)['terminal_path_mm']<=1. and __import__('terminal_rest').measure(d)['terminal_rotation_path_deg']<=1. and end['target_linear_speed_m_s']<=.001);checks={k:bool(v) for k,v in checks.items()};save(d/'release_withdraw_rest.json',checks);behavior=behavior and all(checks.values())
  save(d/'behavior.json',dict(behavior_success=behavior,motion_checked=not motion,view_terminal_test=(d/'terminal.log').exists()))
  rc=run(str(Path(__file__).with_name('replay.py').resolve()),[src],d,'verify.log');assert rc==0,rc
