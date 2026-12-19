@@ -1,0 +1,44 @@
+{
+  "source_png_sha256": "4a237b3b16b2bd6cc17560f7797fa3d9cd64aa810970c1952450098e1de6acdf",
+  "visible_pixels": 92,
+  "external_camera": {
+    "pos": [
+      0.30625277757644653,
+      -0.07089794427156448,
+      0.39042261242866516
+    ],
+    "forward": [
+      -0.2531318962574005,
+      0.1772448718547821,
+      -0.9510565400123596
+    ],
+    "up": [
+      -0.779059886932373,
+      0.5455036163330078,
+      0.30901700258255005
+    ],
+    "frustum_near": 0.015252879820764065,
+    "frustum_top": 0.00631794985383749,
+    "frustum_bottom": -0.00631794985383749
+  },
+  "destination_region": "projected 10 mm PLACE or 8 mm PUSH goal-radius footprint, centered on predeclared XY on support plane",
+  "destination_visibility": {
+    "projection_center_xy_px": [
+      120.32021951254833,
+      71.46575231609023
+    ],
+    "center_inside_image": true,
+    "center_hits_visible_table": true,
+    "projected_pixels_in_frame": 105,
+    "visible_destination_table_pixels": 105,
+    "region_partially_visible": false,
+    "grounded": true,
+    "criterion": "center pixel must be measured table geom; also report visible pixels in clipped goal disk. In-frame projection alone is not visibility."
+  },
+  "source": "external.png.zip:000000.png",
+  "scene_from_initial_recorded_poses": true,
+  "reconstructed_labels": true,
+  "annotation_method": "separate non-MSAA visible object segmentation bbox on original RGB camera + projected predefined goal, no private fields in public command",
+  "schema_check": "BaseCommand.from_dict only; not trainer load",
+  "renderer_sha256": "9916f24c7068ec55a9d7afbf117c2867da969ed78094f902e8326ceb917156b3"
+}

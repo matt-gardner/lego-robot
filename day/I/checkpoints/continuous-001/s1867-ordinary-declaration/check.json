@@ -1,0 +1,13 @@
+{
+  "replay_energy_checked": true,
+  "bit_exact": true,
+  "behavior_success": false,
+  "review_only": true,
+  "reasons": [
+    "static_ok=false"
+  ],
+  "energy_category": "sub_microjoule_static_only_system_nonpositive",
+  "worst_static_work_uJ": 0.014389155426649113,
+  "system_excess_uJ": -55.255510367068744,
+  "finished": "2026-12-19T11:47:28.495332+00:00"
+}
