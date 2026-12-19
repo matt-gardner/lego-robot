@@ -6,13 +6,38 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 
 import torch
-from so101.cloud_checkpoint import atomic_json
+from so101.cloud_checkpoint import atomic_json, fsync_directory, sha256
 
 
 def _signature(stat):
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
+def _pin_verified(run, path, ident, receipt, prior):
+    """The dense producer replaces, never edits, its training_state.pt inode."""
+    pins=run/'verified_dense_states';pins.mkdir(exist_ok=True)
+    n=receipt['step'];h=receipt['training_state_sha256'];current={'step':n,'sha256':h};fallback=None
+    if prior:
+        if prior.get('dense_data_identity')!=receipt['dense_data_identity'] or 'retained' not in prior:
+            raise ValueError('Cannot rotate a different or unpinned cohort in place')
+        fallback=prior['retained']['current' if prior['step']<n else 'fallback']
+    if fallback is not None:
+        fh=fallback['sha256']
+        if not re.fullmatch('[a-f0-9]{64}',fh) or not 0<fallback['step']<n or sha256(pins/(fh+'.pt'))!=fh:
+            raise ValueError('Previous verified fallback is missing or damaged')
+    blob=pins/(h+'.pt')
+    if not blob.exists():
+        os.link(path,blob)
+        if _signature(blob.stat())!=ident:
+            blob.unlink();raise RuntimeError('Producer advanced while pinning checkpoint')
+    elif _signature(blob.stat())!=ident and sha256(blob)!=h:
+        raise ValueError('Digest-named retained checkpoint does not match contents')
+    fsync_directory(pins)
+    receipt['retained']={'directory':pins.name,'current':current,'fallback':fallback}
+    return pins,{h+'.pt'}|({fallback['sha256']+'.pt'} if fallback else set())
 
 
 def publish(run):
@@ -45,11 +70,19 @@ def publish(run):
                            last_live_sample={k:sample[k] for k in ('row','recording_sha256','tick')})
         if _signature(os.fstat(f.fileno())) != ident or _signature(path.stat()) != ident:
             raise RuntimeError('Checkpoint replaced or modified during verification; no receipt published')
-        if dst.exists():
-            prior=json.loads(dst.read_text())
-            if prior['step']>n: raise RuntimeError('Refusing to rewind receipt')
-            if prior['step']==n and prior.get('training_state_sha256')==digest: return prior
+        prior=json.loads(dst.read_text()) if dst.exists() else None
+        if prior and prior['step']>n: raise RuntimeError('Refusing to rewind receipt')
+        if prior and prior.get('dense_data_identity')!=binding: raise ValueError('Checkpoint receipt cohort mismatch')
+        if binding is not None:
+            os.fsync(f.fileno())
+            pins,keep=_pin_verified(run,path,ident,receipt,prior)
         atomic_json(dst,receipt)
+        if binding is not None:
+            # Commit the new pair first. On interruption the prior pair or the
+            # new pair is recoverable; a subsequent publication prunes orphans.
+            for blob in pins.iterdir():
+                if re.fullmatch('[a-f0-9]{64}\\.pt',blob.name) and blob.name not in keep:blob.unlink()
+            fsync_directory(pins)
         print(f'verified step={n}, Adam states={len(slots)}, bytes={ident[2]}, sha256={digest}')
         return receipt
 
