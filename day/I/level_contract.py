@@ -4,6 +4,19 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial import ConvexHull,QhullError
 RULE='place.signed-axis-level.v1'
+ORDINARY_RULE='place.stable-resting-face.v1'
+
+def ordinary_grade(*,xy,face,height,speed,preopen,cleared,withdrawn,rest_path,rest_rot,abort):
+ return bool(not abort and preopen and cleared and withdrawn and xy<=10. and face<=5. and abs(height)<=1. and speed<=.001 and rest_path<=1. and rest_rot<=1.)
+
+def stable_face_options(points,com,R):
+ from level_face import face_angle
+ out=[]
+ for axis in range(3):
+  for sign in (-1,1):
+   support=footprint(points,com,axis,sign)
+   if support['stable']:out.append((face_angle(R,axis,sign),axis,sign,support))
+ return sorted(out,key=lambda item:(item[0],-item[3]['com_margin_mm']))
 
 def footprint(points,com,axis,sign):
  pts=np.asarray(points,float);z=sign*pts[:,axis];plane=z.min();ij=[i for i in range(3) if i!=axis];xy=pts[z<=plane+.00005][:,ij];margin=None

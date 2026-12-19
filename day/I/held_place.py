@@ -27,8 +27,12 @@ def main():
  if not source_receipt['object_visible_pixels']:m.update(status='held_no_landing',held_outcome='no_visible_source_object',generation_ended=now());save(row/'manifest.json',m);return
  from level_face import FaceIK,face_angle
  Rs0=p.quat_rot(orig_B[np.argmin(abs(orig_t-.5)),T,3:]);axis0=int(np.argmax(np.abs(Rs0[2])));sg0=int(np.sign(Rs0[2,axis0]));level_planner=FaceIK(w,robot,T,(axis0,sg0),p.quat_rot) if os.environ.get('DAY_I_CONTINUOUS')=='1' and not os.environ.get('DAY_I_PAIRED_REFERENCE') and face_angle(p.quat_rot(body[3:]),axis0,sg0)>4.5 else None
- from level_contract import RULE,footprint,declaration
- controlled=os.environ.get('DAY_I_LEVEL_CONTRACT')==RULE;stable=None;fixed_goal=None;chosen_proof=None
+ from level_contract import RULE,ORDINARY_RULE,footprint,declaration,stable_face_options,ordinary_grade
+ controlled=os.environ.get('DAY_I_LEVEL_CONTRACT')==RULE;ordinary=os.environ.get('DAY_I_CONTINUOUS')=='1' and not controlled and not os.environ.get('DAY_I_PAIRED_REFERENCE');stable=None;fixed_goal=None;chosen_proof=None
+ if ordinary:
+  m['ordinary_orientation_rule_id']=ORDINARY_RULE;m['driver']='day/I/held_place.py';m['ordinary_driver_commit']=__import__('subprocess').check_output(['git','-C',str(repo),'rev-parse','HEAD'],text=True).strip();save(row/'manifest.json',m)
+  faces=stable_face_options(loc[T],w.body_mass_properties()[T]['center_of_mass_m'],p.quat_rot(body[3:]));save(row/'stable_face_candidates.json',[dict(angle_from_current_up_deg=a,axis=ax,sign=sg,support=s) for a,ax,sg,s in faces])
+  if not faces:m.update(status='held_no_landing',held_outcome='preflight_no_stable_face',generation_ended=now());save(row/'manifest.json',m);return
  if controlled:
   assert os.environ.get('DAY_I_CONTINUOUS')=='1' and row.name.startswith('Icontrolled-');m['controlled_rule_id']=RULE
   stable=footprint(loc[T],w.body_mass_properties()[T]['center_of_mass_m'],axis0,sg0);save(row/'level_face_preflight.json',stable)
@@ -36,7 +40,7 @@ def main():
   level_planner=FaceIK(w,robot,T,(axis0,sg0),p.quat_rot);fixed_goal=np.asarray(json.loads(Path(os.environ['DAY_I_PAIRED_REFERENCE']).read_text())['declared_goal_xy_m'])
  trials=[];chosen=None
  # Search near-first strictly before executing even the original grasp prefix. Conservative radius bounds around part origin.
- rad=float(np.linalg.norm(foot,axis=1).max());base=math.atan2(body[1],body[0]);
+ rad=float(np.linalg.norm(loc[T] if ordinary else foot,axis=1).max());base=math.atan2(body[1],body[0]);
  for length in (.012,.020,.030,.0375,.045,.0525,.060,.0675,.075,.0825,.09,.10,.11):
   candidates=[]
   for ad in range(0,360,5):
@@ -57,7 +61,13 @@ def main():
    # Full footprint swept at carried height from real held shape against non-target geometry.
    v=others[others[:,2]>=pts[T][:,2].min()-.002];sweep_clear=1. if not len(v) else min(float(cKDTree(v[:,:2]).query(x)[0])-rad for x in np.linspace(body[:2],g,15));rec['sweep_clearance_conservative_m']=sweep_clear
    if sweep_clear<-.001:continue
-   if level_planner is not None:
+   if ordinary:
+    for angle,ax,sg,s in faces:
+     solver=FaceIK(w,robot,T,(ax,sg),p.quat_rot);ok,proof=solver.landing_preflight(qheld,body,loc[T],g,p.TABLE_Z,full_depth=True)
+     if ok:
+      axis0,sg0,stable,chosen_proof=ax,sg,s,proof;rec['levelled_body_descent']=proof;rec['chosen_signed_axis']=[ax,sg];break
+    else:continue
+   elif level_planner is not None:
     ok,proof=level_planner.landing_preflight(qheld,body,loc[T],g,p.TABLE_Z,full_depth=controlled);rec['levelled_body_descent']=proof;chosen_proof=proof
     if not ok:continue
    chosen=g;break
@@ -65,6 +75,8 @@ def main():
  save(row/'landing_plan.json',dict(prefix_sha256=m['prefix_sha256'],source_held_q=qheld.tolist(),held_origin_m=body[:3].tolist(),site_m=site.tolist(),site_minus_part_xy_m=offset.tolist(),held_bottom_z_m=float(pts[T][:,2].min()),destination_xy_m=None if chosen is None else chosen.tolist(),candidates=trials,method='nearest clear on-table support with original measured held offset and 5mm Cartesian carry + 2mm release descent IK, chosen before any of the new episode actions'))
  if chosen is None:m.update(status='held_no_landing',generation_ended=now());save(row/'manifest.json',m);return
  Rstart=p.quat_rot(orig_B[np.argmin(abs(orig_t-.5)),T,3:]);axis=int(np.argmax(np.abs(Rstart[2])));m['declared_landing_face']={'local_up_axis':axis,'sign':int(np.sign(Rstart[2,axis])),'initial_rotation_wxyz':orig_B[np.argmin(abs(orig_t-.5)),T,3:].tolist(),'rule':'preserve pre-pick orientation within 5 deg or same original level up-face within 5 deg if initially under 10 deg'}
+ if ordinary:
+  axis=axis0;decl=declaration(m,(axis0,sg0),chosen,stable,chosen_proof);decl.update(orientation_rule_id=ORDINARY_RULE,declared_utc=now(),legacy_grader_unchanged=False,applies_only_to_new_episode=True);save(row/'ordinary_place_command.json',decl);m['ordinary_place_command_sha256']=sha(row/'ordinary_place_command.json');m['declared_landing_face']=dict(local_up_axis=axis0,sign=sg0,desired_world_up=[0,0,1],rule=ORDINARY_RULE,face_level_tolerance_deg=5.,yaw='free')
  if os.environ.get('DAY_I_PAIRED_REFERENCE'):
   ref=Path(os.environ['DAY_I_PAIRED_REFERENCE']);prev=json.loads(ref.read_text());assert prev['prefix_sha256']==m['prefix_sha256'] and np.array_equal(prev['declared_goal_xy_m'],chosen) and prev['declared_landing_face']==m['declared_landing_face'],'paired inputs differ; do not score as same-goal comparison';m['paired_reference_manifest']=str(ref);m['paired_reference_sha256']=sha(ref)
  if controlled:
@@ -105,7 +117,9 @@ def main():
   from level_face import FaceIK
   face_ik=FaceIK(w,robot,T,(axis,m['declared_landing_face']['sign']),p.quat_rot)
   def above():
-   face_ik.level(servo,pp.CLOSE,rep);center_over_goal(w,robot,servo,T,heading,ik,g,pp.CLOSE,rep)
+   face_ik.level(servo,pp.CLOSE,rep)
+   if (ordinary or controlled) and face_ik.local is None:face_ik.set_from_grip()
+   center_over_goal(w,robot,servo,T,heading,ik,g,pp.CLOSE,rep)
   def before_open():
    seat(w,robot,servo,T,loc[T],heading,ik,g,p.TABLE_Z,p.quat_rot,pp.CLOSE,rep);angle=face_ik.measured();rep['pre_open_measured']['signed_face_from_vertical_deg']=angle
    if angle>5.:raise PlaceAbort('declared_face_not_level_before_open')
@@ -116,7 +130,14 @@ def main():
   rep['place_guard_abort']=str(exc);rep['release_check']={'outcome':'not_opened','reason':str(exc)};print('guarded failure:',exc,flush=True)
  state['phase']='rest';servo.hold(sec(1));boundary('terminal_after_rest');assert frames and np.array_equal(g,pp.GOAL_XY)
  arrays={k:np.concatenate([z[k],np.asarray([x[i] for x in frames])]) for i,k in enumerate(('t','q','links','bodies','phase'))};arrays.update(cmd=np.r_[oc,np.asarray(servo.cmd_log)],tick_phase=np.r_[z['tick_phase'],np.array(phases)],touch=json.dumps(json.loads(str(z['touch']))+touch));P=np.asarray(w.poses());fp=P[T];Rf=p.quat_rot(fp[3:]);R0=p.quat_rot(orig_B[np.argmin(abs(orig_t-.5)),T,3:]);tilt=math.degrees(math.acos(np.clip(R0[2]@Rf[2],-1,1)));up=int(np.argmax(abs(R0[2])));up_tilt=math.degrees(math.acos(np.clip(np.sign(R0[2,up])*Rf[2,up],-1,1)));rest_z=p.TABLE_Z-float((loc[T]@Rf.T)[:,2].min());dz=float((fp[2]-rest_z)*1e3);err=float(np.linalg.norm(fp[:2]-g)*1e3);speed=float(np.linalg.norm(w.velocities()[T][:3]));touch_end=any(int(b)==T+1 for _,b,*_ in w.current_arm_contacts());s0=np.argmin(abs(orig_t-.5));B=arrays['bodies'];other=np.arange(P.shape[0])!=T;ne=np.linalg.norm(B[:,:,0:3]-B[s0,None,:,0:3],axis=2)*1000
- result=dict(command='place',target=T,part=m['part'],picked=True,placed=bool(not rep.get('place_guard_abort') and err<=10 and abs(dz)<=1 and (tilt<=5 or (r['pre_pick_up_face_tilt_deg']<10 and up_tilt<=5)) and not touch_end and rep['release_check']['outcome']!='stuck_on_finger'),lift_mm=r['lift_mm'],goal_xy_m=g.tolist(),final_xy_error_mm=err,final_tilt_deg=tilt,pre_pick_up_face_tilt_deg=r['pre_pick_up_face_tilt_deg'],final_up_face_tilt_deg=up_tilt,final_z_above_rest_mm=dz,final_speed_m_s=speed,terminal_contact_with_target=touch_end,source_prefix_ticks=len(oc),source_prefix_sha256=m['prefix_sha256'],dt=w.dt,sim_s=w.time,robot_file=r['robot_file'],robot_sha256=m['robot_sha256'],pile=r['pile'],legophys_config=r['legophys_config'],offset_m=r['offset_m'],env=r['env']|{'CMD':'place','GRASP_ONLY':'0','GOAL':gs},neighbours=dict(n_final_gt_1mm=int(np.sum(ne[-1,other]>1)),final_disp_mm_max=float(ne[-1,other].max()),transient_max_mm=float(ne[s0:,other].max())),**rep);assert len(arrays['cmd'])==len(arrays['tick_phase']);np.savez(row/'episode.npz',**arrays,goal=np.r_[g,rest_z,fp[3:]],result=json.dumps(result),**{k:z[k] for k in ('texts','target','rim','version')});m.update(result=result,status='recorded',recording_sha256=sha(row/'episode.npz'),generation_ended=now(),held_outcome='placed' if result['placed'] else ('lost_during_transport' if any(x['entering']=='place' and x['target_static_contacts'] and not x['jaw_contacts_of_target'] for x in boundaries) else 'release_or_rest_miss'));save(row/'manifest.json',m);print(m['held_outcome'],err,dz,tilt,speed,flush=True)
+ if ordinary:
+  up_tilt=face_angle(Rf,axis0,sg0);phases_out=arrays['phase'];beg=len(phases_out)-1
+  while beg>0 and phases_out[beg-1]=='rest':beg-=1
+  endposes=arrays['bodies'][beg:,T];path_mm=float(np.linalg.norm(np.diff(endposes[:,:3],axis=0),axis=1).sum()*1000);qr=endposes[:,3:];dots=(qr[:-1]*qr[1:]).sum(axis=1)/np.linalg.norm(qr[:-1],axis=1)/np.linalg.norm(qr[1:],axis=1);path_deg=float(np.rad2deg(2*np.arccos(np.clip(abs(dots),0,1))).sum());br={x['entering']:x for x in boundaries};cleared='retract' in br and not br['retract']['jaw_contacts_of_target'] and not touch_end;withdrawn='rest' in br and not br['rest']['jaw_contacts_of_target'] and 'terminal_after_rest' in br and 'retract' in br and br['terminal_after_rest']['t_s']-br['rest']['t_s']>=.5
+  placed=ordinary_grade(xy=err,face=up_tilt,height=dz,speed=speed,preopen=rep.get('verified_load_before_open',False),cleared=cleared,withdrawn=withdrawn,rest_path=path_mm,rest_rot=path_deg,abort=rep.get('place_guard_abort'));rep.update(orientation_rule_id=ORDINARY_RULE,declared_face_error_deg=up_tilt,terminal_rest_path_mm=path_mm,terminal_rest_rotation_deg=path_deg)
+ else:
+  placed=bool(not rep.get('place_guard_abort') and err<=10 and abs(dz)<=1 and (tilt<=5 or (r['pre_pick_up_face_tilt_deg']<10 and up_tilt<=5)) and not touch_end and rep['release_check']['outcome']!='stuck_on_finger')
+ result=dict(command='place',target=T,part=m['part'],picked=True,placed=placed,lift_mm=r['lift_mm'],goal_xy_m=g.tolist(),final_xy_error_mm=err,final_tilt_deg=tilt,pre_pick_up_face_tilt_deg=r['pre_pick_up_face_tilt_deg'],final_up_face_tilt_deg=up_tilt,final_z_above_rest_mm=dz,final_speed_m_s=speed,terminal_contact_with_target=touch_end,source_prefix_ticks=len(oc),source_prefix_sha256=m['prefix_sha256'],dt=w.dt,sim_s=w.time,robot_file=r['robot_file'],robot_sha256=m['robot_sha256'],pile=r['pile'],legophys_config=r['legophys_config'],offset_m=r['offset_m'],env=r['env']|{'CMD':'place','GRASP_ONLY':'0','GOAL':gs},neighbours=dict(n_final_gt_1mm=int(np.sum(ne[-1,other]>1)),final_disp_mm_max=float(ne[-1,other].max()),transient_max_mm=float(ne[s0:,other].max())),**rep);assert len(arrays['cmd'])==len(arrays['tick_phase']);np.savez(row/'episode.npz',**arrays,goal=np.r_[g,rest_z,fp[3:]],result=json.dumps(result),**{k:z[k] for k in ('texts','target','rim','version')});m.update(result=result,status='recorded',recording_sha256=sha(row/'episode.npz'),generation_ended=now(),held_outcome='placed' if result['placed'] else ('lost_during_transport' if any(x['entering']=='place' and x['target_static_contacts'] and not x['jaw_contacts_of_target'] for x in boundaries) else 'release_or_rest_miss'));save(row/'manifest.json',m);print(m['held_outcome'],err,dz,tilt,speed,flush=True)
 if __name__=='__main__':
  try:main()
  except Exception:

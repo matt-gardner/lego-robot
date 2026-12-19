@@ -24,7 +24,14 @@ def report(rows):
   if m['command']=='place' and ch.get('bit_exact') and (d/'target_release_support_ledger.json').is_file():
    from support_suffix import measure
    suffix=measure(d);tests=read(d/'release_withdraw_rest.json');keys_required=('prefix_exact','frozen_goal','face_declared','held_through_carry','at_release','cleared','rest_without_arm','rest_settled');signed=bool(suffix['source_sha256']==m['recording_sha256'] and suffix['duration_s']>=.5 and suffix['ticks_with_upward_static_impulse']==suffix['post_withdrawal_rest_ticks'] and .98<=suffix['mean_static_fraction_of_weight']<=1.02 and suffix['max_abs_nonstatic_force_N']<=.001 and abs(m['result']['final_z_above_rest_mm'])<=1)
-   resolved=bool(original(m) and all(tests.get(k) for k in keys_required) and signed);secondary=resolved and not bs;bs=resolved
+   ordinary_extra=True
+   if m.get('ordinary_orientation_rule_id'):
+    from level_contract import ORDINARY_RULE,recorded_endpoint
+    cf=d/'ordinary_place_command.json';decl=read(cf);assert m['ordinary_orientation_rule_id']==decl['orientation_rule_id']==ORDINARY_RULE and sha(cf)==m['ordinary_place_command_sha256'] and decl['xy_goal_m']==m['declared_goal_xy_m']
+    with np.load(d/'episode.npz',allow_pickle=False) as rec:obs=recorded_endpoint(decl,rec)
+    ordinary_extra=bool(obs['observed_xy_error_mm']<=decl['xy_tolerance_mm'] and obs['observed_face_error_deg']<=decl['face_level_tolerance_deg']);rf=d/'ordinary_replay_endpoint.json'
+    if not rf.exists():save(rf,dict(rule_id=ORDINARY_RULE,command_sha256=sha(cf),recording_sha256=m['recording_sha256'],**obs,endpoint_pass=ordinary_extra))
+   resolved=bool(original(m) and all(tests.get(k) for k in keys_required) and signed and ordinary_extra);secondary=resolved and not bs;bs=resolved
    if not (d/'signed_rest_behavior.json').exists():save(d/'signed_rest_behavior.json',dict(behavior_success=resolved,signed_static_support=signed,source_sha256=m['recording_sha256'],static_fraction_of_weight=suffix['mean_static_fraction_of_weight'],maximum_nonstatic_vertical_force_N=suffix['max_abs_nonstatic_force_N'],terminal_ticks=[suffix['first_completed_tick'],suffix['last_completed_tick']],original_generator_pass=original(m),original_endpoint_overlap=tests.get('table_support'),required_non_support_conditions={k:tests.get(k) for k in keys_required},support_evidence='terminal_rest_support.json',original_receipts_unchanged=True,grounding_and_energy_separate=True))
   if g and not bs:reasons.append('command_not_confirmed')
   if im and not ground:reasons.append('public_command_unavailable')
