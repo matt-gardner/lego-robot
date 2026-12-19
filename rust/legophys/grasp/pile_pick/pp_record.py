@@ -120,7 +120,8 @@ def _place(w, robot, servo, state, rep, locs, lift, heading, opened, q0, sec, ik
         off = np.array([[math.cos(a0), -math.sin(a0)], [math.sin(a0), math.cos(a0)]]) @ off
     zb = float(brick[2]); Rb = quat_rot(w.poses()[TARGET][3:])
     bottom_rel = float((locs[TARGET] @ Rb.T)[:, 2].min()) + zb - site[2]
-    reachable_goal(ik, site, off, TABLE_Z - 0.0005 - bottom_rel, heading, np.r_[lift, CLOSE], np.asarray(w.poses()),
+    landing_offset = getattr(servo, 'landing_offset_m', -0.0005)
+    reachable_goal(ik, site, off, TABLE_Z + landing_offset - bottom_rel, heading, np.r_[lift, CLOSE], np.asarray(w.poses()),
                    _TEXTS, rep, "place_reach_held")
     dst = np.r_[GOAL_XY + _co_off(GOAL_XY, off), site[2]]
     tp = _transport_pts(site, dst)
@@ -144,7 +145,7 @@ def _place(w, robot, servo, state, rep, locs, lift, heading, opened, q0, sec, ik
         servo.before_place_descent()
     zb = float(w.poses()[TARGET][2]); Rb = quat_rot(w.poses()[TARGET][3:])
     bottom = float((locs[TARGET] @ Rb.T)[:, 2].min()) + zb
-    drop = bottom - TABLE_Z + 0.0005
+    drop = max(0., bottom - TABLE_Z - landing_offset)
     site = np.asarray(robot.site_pose(w, "grasp", w.joints())[:3])
     qs, seed = [], (servo.cmd.copy() if feedback is not None else np.r_[qs[-1][:5] if qs else lift, CLOSE])
     m = max(1, int(drop / 0.002))

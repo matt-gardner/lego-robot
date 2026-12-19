@@ -31,7 +31,15 @@ def report(rows):
     with np.load(d/'episode.npz',allow_pickle=False) as rec:obs=recorded_endpoint(decl,rec)
     ordinary_extra=bool(obs['observed_xy_error_mm']<=decl['xy_tolerance_mm'] and obs['observed_face_error_deg']<=decl['face_level_tolerance_deg']);rf=d/'ordinary_replay_endpoint.json'
     if not rf.exists():save(rf,dict(rule_id=ORDINARY_RULE,command_sha256=sha(cf),recording_sha256=m['recording_sha256'],**obs,endpoint_pass=ordinary_extra))
-   resolved=bool(original(m) and all(tests.get(k) for k in keys_required) and signed and ordinary_extra);secondary=resolved and not bs;bs=resolved
+   strict_signed=signed
+   if m.get('release_controller')=='place.near-surface-controlled-opening.v1':
+    from surface_grade import supported_at_rest
+    assert decl['release_controller']==m['release_controller'];ledger=read(d/'target_release_support_ledger.json');assert ledger['bit_exact_reference_sha256']==m['recording_sha256']
+    ev=supported_at_rest(ledger,suffix['first_completed_tick'],suffix['last_completed_tick']);executed=all(tests.get(k) for k in ('cleared','rest_without_arm','rest_settled')) and m['result'].get('release_check',{}).get('outcome') not in (None,'not_opened','stuck_on_finger')
+    signed=bool(ev['present'] and suffix['duration_s']>=decl['rest_min_s']);resolved=bool(original(m) and executed and signed and ordinary_extra)
+    if not (d/'surface_task_outcome.json').exists():save(d/'surface_task_outcome.json',dict(controller=m['release_controller'],recording_sha256=m['recording_sha256'],generator_outcome=original(m),task_outcome=resolved,executed_withdrawn_settled=bool(executed),table_support_evidence=ev,strict_signed_diagnostic=strict_signed,exact_replay=bool(ch['bit_exact']),original_energy_reasons=ch.get('reasons'),grounding_separate=True,trainer_admission=False))
+   else:resolved=bool(original(m) and all(tests.get(k) for k in keys_required) and signed and ordinary_extra)
+   secondary=resolved and not bs;bs=resolved
    if not (d/'signed_rest_behavior.json').exists():save(d/'signed_rest_behavior.json',dict(behavior_success=resolved,signed_static_support=signed,source_sha256=m['recording_sha256'],static_fraction_of_weight=suffix['mean_static_fraction_of_weight'],maximum_nonstatic_vertical_force_N=suffix['max_abs_nonstatic_force_N'],terminal_ticks=[suffix['first_completed_tick'],suffix['last_completed_tick']],original_generator_pass=original(m),original_endpoint_overlap=tests.get('table_support'),required_non_support_conditions={k:tests.get(k) for k in keys_required},support_evidence='terminal_rest_support.json',original_receipts_unchanged=True,grounding_and_energy_separate=True))
   if g and not bs:reasons.append('command_not_confirmed')
   if im and not ground:reasons.append('public_command_unavailable')
