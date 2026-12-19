@@ -46,7 +46,7 @@ def search(T,placements,plan):
             with timebox(min(LAYOUT_S,left)):opts,counts=plan(T,yaw,off)
         except LayoutBudget:
             tried.append(dict(layout=tag,outcome='geometry_search_budget',elapsed_s=time.monotonic()-started));continue
-        tried.append(dict(layout=tag,elapsed_s=time.monotonic()-started,counts={k:v for k,v in counts.items() if k!='why'}))
+        tried.append(dict(layout=tag,outcome='completed_clear_candidate' if opts else 'completed_no_clear_candidate',elapsed_s=time.monotonic()-started,counts={k:v for k,v in counts.items() if k!='why'}))
         if opts:
             cand=opts[0];assert cand['target']==T
             ee=dict(PILE_YAW_DEG=repr(math.degrees(yaw)),OFFX=repr(float(off[0])),OFFY=repr(float(off[1])))
@@ -55,9 +55,22 @@ def search(T,placements,plan):
             return ee,dict(selected=tag,candidate=cand,trials=tried)
     return {},dict(selected=None,trials=tried)
 
+def approach_provenance(detail,swept,env,T):
+    if detail['selected']=='keep_original_swept_vertical':
+        c=swept.get('chosen') or {};last=(swept.get('trials') or [{}])[-1]
+        match=(c.get('target')==T and str(c.get('heading_idx'))==env.get('HEADING_IDX') and last.get('target')==T and last.get('side_deg')==float(env.get('SIDE_DEG',0)) and last.get('radius_m')==float(env['R_TARGET']) and last.get('counts',{}).get('graspable',0)>0)
+        return dict(disposition='retained_parent_plan',planned_approach_check='completed_clear' if match else 'not_evidenced',clear=True if match else None)
+    if detail['selected'] is not None:
+        assert detail['candidate']['target']==T and detail['trials'][-1]['outcome']=='completed_clear_candidate'
+        return dict(disposition='selected_rescue_plan',planned_approach_check='completed_clear',clear=True)
+    # The fallback driver chooses its actual heading against the settled scene.
+    # A rejected layout or timed-out search is not a check of that issued path.
+    return dict(disposition='original_same_target_fallback',planned_approach_check='no_matching_completed_check',clear=None)
+
 def prepare(out,env,P,texts,T,yaw,off):
     row=reservation(out,env)
     if row is None:return
+    started=time.monotonic();swept=json.loads((row/'acquisition'/'manifest.json').read_text())['initial_geometry_hint']['swept']
     receipt=dict(policy=RULE,target=T,parent=row.name,original_radial_yaw_deg=math.degrees(yaw),geometry_wall_budget_s=SEARCH_S,per_layout_budget_s=LAYOUT_S)
     if env.get('HEADING_IDX') is not None:
         receipt.update(selected='keep_original_swept_vertical',trials=[])
@@ -68,5 +81,7 @@ def prepare(out,env,P,texts,T,yaw,off):
             _,placements=dt.offsets(P,texts,T,radii=(.20,.17),azimuths=(0.,25.,-25.))
             for r,az,y,o in placements:yield f'part-frame-r{r}-az{az}',y,o
         patch,detail=search(T,layouts(),dt.plan_one);env.update(patch);receipt.update(detail)
+    receipt.update(approach_provenance(receipt,swept,env,T),private_path_planning_wall_s=time.monotonic()-started)
+    env['I_PICKUP_TICK_TIMING']='1'
     receipt['applied_env']={k:env.get(k) for k in ('PILE_YAW_DEG','OFFX','OFFY','TILT_JSON','HEADING_IDX')}
     with (row/'acquisition'/'pickup_path.json').open('x') as f:json.dump(receipt,f,indent=2,allow_nan=False)

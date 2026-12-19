@@ -17,7 +17,10 @@ class SmoothServo(_SmoothServo):
     """A's SmoothServo with gravity feed-forward on the commanded goal (pile_pick.ff; cmd_log keeps q*)."""
     def _tick(self):
         self.w.control(_pp.ff(self.w, self.cmd))
-        self.w.step(1)
+        if hasattr(self, 'native_step_wall_s'):
+            wall0 = time.perf_counter(); self.w.step(1); self.native_step_wall_s += time.perf_counter() - wall0
+        else:
+            self.w.step(1)
         self.cmd_log.append(self.cmd.copy())
         if self.on_tick:
             self.on_tick()
@@ -259,6 +262,7 @@ def main(out):
             rec.setdefault("touch", []).append(sorted(state.pop("acc", set())))
     q0 = np.asarray(w.joints(), float)
     servo = SmoothServo(w, q0=np.r_[q0[:5], opened], on_tick=sample)
+    if os.environ.get('I_PICKUP_TICK_TIMING')=='1': servo.native_step_wall_s=0.
     sec = lambda s: int(round(s / w.dt))
     sample()
     servo.hold(sec(0.5))                                      # pile re-seats in this world (compiled table)
@@ -590,6 +594,7 @@ def main(out):
     nat = hashlib.sha256(open(legophys._native.__file__, "rb").read()).hexdigest()[:12]
     rep["native"] = nat
     rep["dt"] = w.dt
+    if hasattr(servo,'native_step_wall_s'):rep['native_step_wall_s']=servo.native_step_wall_s
     rep["query_wall_s"] = qtime[0]
     rep["legophys_config"] = getattr(legophys, "CONFIG", None)
     rep["env"] = {k: os.environ.get(k) for k in ("LEGOPHYS_PROFILE", "LEGOPHYS_NO_ARM_COUPLED_STABILIZATION", "JAW_BAND_RULE", "ARM_DT",

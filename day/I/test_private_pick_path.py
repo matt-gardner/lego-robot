@@ -19,6 +19,10 @@ class PrivatePickTests(unittest.TestCase):
    return [dict(target=t,heading_idx=2)],{}
   with patch('private_pick_path.LAYOUT_S',.02):e,r=search(7,[('slow',0,[0,0]),('clear',1,[0,0])],plan)
   self.assertEqual(r['trials'][0]['outcome'],'geometry_search_budget');self.assertEqual(r['selected'],'clear');self.assertEqual(e['HEADING_IDX'],'2');self.assertEqual(signal.getitimer(signal.ITIMER_REAL),(0.,0.))
+ def test_fallback_not_clear_and_retained_requires_matching_receipt(self):
+  from private_pick_path import approach_provenance
+  fb=approach_provenance(dict(selected=None,trials=[dict(outcome='geometry_search_budget')]),{}, {},7);self.assertIsNone(fb['clear']);self.assertEqual(fb['disposition'],'original_same_target_fallback')
+  s=dict(chosen=dict(target=7,heading_idx=0),trials=[dict(target=7,side_deg=0,radius_m=.225,counts=dict(graspable=1))]);d=dict(selected='keep_original_swept_vertical');env=dict(HEADING_IDX='0',R_TARGET='.225');self.assertTrue(approach_provenance(d,s,env,7)['clear']);self.assertIsNone(approach_provenance(d,s,env|dict(SIDE_DEG='25'),7)['clear'])
  def test_private_only(self):
   with tempfile.TemporaryDirectory() as td:
    root=Path(td);d=root/'case';(d/'acquisition').mkdir(parents=True);(d/'manifest.json').write_text(json.dumps(dict(command='place',collection_intent='place',target=7,attempt_id='case',status='generating')));env=dict(DAY_I_CONTINUOUS='1',GRASP_ONLY='1',CMD='grasp',TARGET='7');self.assertEqual(reservation(d/'acquisition/episode.npz',env,root),d);self.assertIsNone(reservation(d/'episode.npz',env,root));self.assertIsNone(reservation(d/'acquisition/episode.npz',env|dict(CMD='view'),root))
