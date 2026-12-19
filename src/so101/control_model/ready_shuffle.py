@@ -1,5 +1,6 @@
 """Fresh CPU samples only; journal IDs, not payloads. One pump exclusively owns IPC and train dataset assembly."""
-import collections,hashlib,json,random,sys,threading,time
+import collections,hashlib,json,random,sys,threading,time,subprocess
+import psutil
 from pathlib import Path
 import torch
 from torch.utils.data import default_collate
@@ -117,6 +118,7 @@ class ReadyShuffle:
             self.batch=chosen;self.cv.notify_all()
             # Keep replay barrier at current batch until committed; avoid re-producing popped keys.
             if fixed:self.expected[self.cursor]=[]
+        stats.update(available_bytes=psutil.virtual_memory().available,pressure_level=int(subprocess.check_output(['/usr/sbin/sysctl','-n','kern.memorystatus_vm_pressure_level'])),draw_things_observed=any('draw-things' in (v.info['name'] or '').lower() or 'draw things' in (v.info['name'] or '').lower() for v in psutil.process_iter(['name'])))
         samples=[r['sample'] for r in packets];batch=default_collate(samples);assert batch['images'].dtype==torch.uint8;batch['images']=batch['images'].float().div_(255);assert list(batch['images'].shape)==[8,1,3,240,320];info=[{**{k:v for k,v in r.items() if k not in ('sample','last','accounting')},**stats,'ordinal':self.cursor+i} for i,r in enumerate(packets)];last=[r['last'] for r in packets];ac=[r['accounting'] for r in packets];counts={k:sum((v[k] for v in ac),[]) if k=='recording_ids' else sum(v[k] for v in ac) for k in ac[0]};return batch,last[-1],counts,info[-1],info,last
     def committed(self,n):
         with self.cv:
