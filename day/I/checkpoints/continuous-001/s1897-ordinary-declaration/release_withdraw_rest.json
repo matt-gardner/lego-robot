@@ -1,0 +1,11 @@
+{
+  "prefix_exact": true,
+  "frozen_goal": true,
+  "face_declared": true,
+  "held_through_carry": true,
+  "at_release": true,
+  "cleared": true,
+  "table_support": false,
+  "rest_without_arm": true,
+  "rest_settled": true
+}
