@@ -22,7 +22,7 @@ def main():
     norm=read(V/'collection/normalization.json'); assert norm==saved['log']['dataset']['normalization']; torch.manual_seed(1875);torch.mps.manual_seed(1875);base=SmolVLAPolicy.from_pretrained(saved['log']['run_config']['pretrained']);config=EntityModelConfig(history_steps=4,depth_input=False,current_rgb_only=True);attach_entity_modules(base,config);params={k:v for k,v in base.named_parameters() if v.requires_grad};assert params.keys()==saved['model'].keys() and len(params)==172
     with torch.no_grad():
         for k,v in params.items():
-            value=saved['model'][k];assert v.shape==value.shape;v.copy_(value);assert torch.equal(v,value)
+            value=saved['model'][k];assert v.shape==value.shape;v.data=v.data.to(dtype=value.dtype);v.copy_(value);assert torch.equal(v.detach().cpu(),value)
     del saved,params;actor=EntityPolicy(statepath,'mps',False,loaded_policy=(base.to('mps').eval(),config,norm));assert actor.visual_steps==1 and actor.config.history_steps==4
     packet=D/'outputs/day-20261218/I'/protocol['case'];raw=D/'outputs/validation-next20-20261218/prepared'/read(packet/'manifest.json')['recording_sha256'];robot=D/'outputs/dense-pick/scan/robot-6d84c235.json';limits=np.array([j['range'] for j in read(robot)['joints']]);scene=ReplayWristScene.open(raw,variant='metal_ad_rgb');scene.first_hit_labels=True;g=LiveAmodal(raw,scene);assert scene.phrase=='grasp' and scene.target_index==131
     # Drop recorded pose arrays. All subsequent frame writes originate from the single live world.
