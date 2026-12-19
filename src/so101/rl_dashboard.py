@@ -596,7 +596,9 @@ def make_server(root: Path, host: str, port: int, base_path: str = "",
         "/buckets.css": ("buckets.css", "text/css; charset=utf-8"),
         "/design": ("design.html", "text/html; charset=utf-8"),
         "/design.css": ("design.css", "text/css; charset=utf-8"),
-        "/design/training": ("arm-training-design.html", "text/html; charset=utf-8"),
+        **{f"/design/{name}.png": (f"{name}.png", "image/png")
+           for name in ("one-decision", "window", "occlusion")},
+
         "/review": ("review.html", "text/html; charset=utf-8"),
         "/review.js": ("review.js", "text/javascript; charset=utf-8"),
         "/review.css": ("review.css", "text/css; charset=utf-8"),
@@ -616,6 +618,9 @@ def make_server(root: Path, host: str, port: int, base_path: str = "",
                     self.respond(404, {"error": "Not found"})
                     return
                 path = path[len(base_path):]
+            if path == "/design/training":
+                self.send_body(308, b"", "text/plain", {"Location": base_path + "/design#wrist-training"})
+                return
             if path == "/api/health":
                 self.respond(200, {"healthy": True})
             elif path in ("/api/buckets", "/api/buckets/image", "/api/buckets/pile",

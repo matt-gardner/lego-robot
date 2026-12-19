@@ -14,12 +14,12 @@
     <aside class="design-index" aria-label="Design documents">
       <p class="eyebrow">System design</p>
       <nav aria-label="Design document contents">
-        <a href="/design/training">Current · Illustrated arm training &amp; data loading</a>
         <a href="#overview">The goal</a>
         <a href="#system">01 · System: planner + arm model</a>
         <a href="#planner">02 · The planner</a>
         <a href="#arm-model">03 · Arm model architecture</a>
         <a href="#training">04 · Training the arm model</a>
+        <a href="#wrist-training">04a · Training from recorded motion</a>
         <a href="#data">05 · Data for the arm model</a>
         <a href="#status">06 · Where we are</a>
         <a href="#decisions">07 · Decisions &amp; next steps</a>
@@ -123,6 +123,34 @@
         <h3>How we measure it</h3>
         <p>Evaluate on frozen, held-out problems the model never trained on, without assistance: task success, how efficiently it completes the task, smoothness (jerk), and whether it acted on the wrong piece. Training loss is a diagnostic, never the result.</p>
         <footer class="design-sources">Source map: <code>train_entity_sim.py</code> · <code>train_trajectory_rl.py</code> · Training dashboard</footer>
+      </article>
+
+      <article id="wrist-training" class="design-document" aria-labelledby="wrist-training-title">
+        <header><span class="design-number">04a / Training from recorded motion</span><h2 id="wrist-training-title">How the LEGO arm learns from recorded motion</h2><p class="design-deck">Give the arm a selected brick and a command. Teach it how to move, without showing it what happens next.</p></header>
+        <h3>One decision, seen from the wrist</h3>
+        <p>At deployment the planner can see the wall and wrist cameras. Its job is to choose a piece or destination and describe it with a phrase and oriented boxes in wrist coordinates. The arm controller sees only one current wrist image, that command and its own recent motion. A box drawn in the wall view is not yet a wrist command.</p>
+        <figure><img loading="lazy" src="/design/one-decision.png" alt="Pile 1802: wall-camera selection, clean wrist view and a review overlay showing the selected brick"><figcaption>GRASP on pile 1802. Left: the wall selection at tick 0. Middle: the clean wrist image at decision tick 1834. Right: an independent review annotation on the same wrist image. Only the middle panel supplies actor pixels; the annotation is not a training label.</figcaption></figure>
+        <p>During supervised training the data loader stands in for the planner. It projects the original command’s bound brick or goal through the current wrist camera. This tests the arm given the right command; it does not test whether a planner can identify the piece.</p>
+        <h3>How one training sample is made</h3>
+        <ol class="design-steps">
+          <li><strong>Choose a decision.</strong> Sample an eligible offset from one continuous segment of a recorded Rust trajectory. Keep related piles, retries and shared pickup prefixes on the same side of the train/validation split. An offset identifies where to look; it stores no image or box coordinates.</li>
+          <li><strong>Read the recent motion.</strong> Take four observation rows ending at the decision. For each, use the measured joint state and the previous action actually applied, not the action about to be requested. Each has six channels: five joints converted from radians to degrees, and the calibrated gripper on a 0–100 scale. Normalize using training data only.</li>
+          <li><strong>Render one image.</strong> Set the recorded brick, arm and wrist-camera poses without advancing physics. Render clean 320×240 RGB at 1,024 samples per pixel using the original CAD, prints and materials. Reuse scene geometry and rendering work in memory, not a previous frame. Neither training nor validation reads archived RGB sequences.</li>
+          <li><strong>Construct the command.</strong> Project the full CAD outline or declared goal disk, fit an oriented box and separately measure first-hit visibility. The actor receives role-tagged geometry, not raw world coordinates, part identity or simulator depth.</li>
+          <li><strong>Construct the targets.</strong> Read 50 future expert setpoints starting at the decision. Compute tracking targets at the 50 observations <em>after</em> those actions. That makes 51 geometry queries, including the current observation, but only one photoreal render. Never cross a pause or join recordings to fill a window.</li>
+        </ol>
+        <figure><img loading="lazy" src="/design/window.png" alt="Timeline aligning one current wrist image, four motion observations, 50 actions and their next-observation tracking targets"><figcaption>The first tracking target is one observation after the decision. For example, a pile-1802 sample at row 146 (tick 2434) has tracking targets at rows 147–196. It is not the decision pictured above.</figcaption></figure>
+        <h3>What the controller receives and predicts</h3>
+        <p>For a batch of one, the image tensor is <code>[1,1,3,240,320]</code>. Measured states and previous applied actions are each <code>[4,6]</code> per sample. There are no earlier images or padded visual frames. The phrase and stable entity slots distinguish the object from the destination. A slot’s presence, its box validity and its visibility answer different questions.</p>
+        <p>Box centers are normalized by image width and height; extents by the image diagonal. Mean extent and doubled-angle shape features encode orientation modulo π so the same rectangle is not penalized for a change in axis convention. Current depth is unknown, with an invalid bit; a padding zero is not a measurement.</p>
+        <figure><img loading="lazy" src="/design/occlusion.png" alt="A jaw progressively hides a brick; its projected full box stays the same"><figcaption>Occlusion changes what the wrist sees, not the known brick’s dimensions. A hidden brick with a known box is different from an unrepresentable projection, and both are different from an empty slot.</figcaption></figure>
+        <h3>What an optimizer update means</h3>
+        <p>The existing <code>so101.train_entity_sim</code> trainer uses the entity-conditioned SmolVLA model. Its flow-matching loss supervises a chunk of 50 six-channel actions. Tracking heads predict the entities’ future box features, visibility and depth where valid. Future measurements supply targets only. The broad run starts from the pinned pretrained base, with batch size one, AdamW at <code>1e-5</code>, and validation and checkpointing every five updates. A forward pass is not an update; a logged step is not a saved checkpoint.</p>
+        <h3>Coverage and cost</h3>
+        <p>The initial cohort had 34 staged recordings and 6,733 candidate windows. All current roles were representable in 4,878. Requiring representable projections throughout the horizon left 4,464 starts from 18 recordings in 16 pile families: 917 GRASP, 764 PLACE and 2,783 PUSH. No VIEW window qualified; that does not mean there were no VIEW demonstrations. Preserve the frozen 20 recordings, including failures. The 15-recording evaluation panel and its 3,450 possible starts are not 3,450 scored predictions.</p>
+        <p>Four cold one-image qualification samples took 28.7–47.6 seconds each including collation and a forward pass. Scene load took 12.4–21.0 seconds; RGB took 12.3–23.0; 51 label poses took 1.34–3.17. Six advancing warm frames took 0.15–0.26 seconds each for RGB alone. The broad run’s first saved optimizer update took 47.29 seconds, including 45.78 seconds preparing the data. Use the <a href="/">Training page</a> for subsequent updates, matched validation and wall time.</p>
+        <div class="design-acceptance"><h3>What good looks like</h3><p>On a held-out Rust scene, execute a short prefix of the policy’s actions, take a fresh wrist observation, update the command and repeat. Score what happens: held visibility for VIEW, sustained jaw hold off support for GRASP, contact without grasping through the goal for PUSH, and release, withdrawal and stable supported rest at the intended goal and face for PLACE. Measure support with signed impulses, not overlap. Report controller performance with ideal boxes separately from planner-plus-controller performance with observation-derived boxes. Neither supervised loss nor scripted replay establishes learned command success.</p></div>
+        <footer class="design-sources">Source map: <a href="https://github.com/matt-gardner/lego-robot/blob/main/docs/ARM_TRAINING_DESIGN.md">Full tensor contract, figure provenance and launch evidence</a> · <code>simulation_dataset.py</code> · <code>dense_wrist.py</code> · <code>train_entity_sim.py</code>. This December 19 design supersedes the earlier visual-history proposal for the recorded-motion run.</footer>
       </article>
 
       <article id="data" class="design-document" aria-labelledby="data-title">
