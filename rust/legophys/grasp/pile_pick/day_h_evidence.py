@@ -44,7 +44,7 @@ def index():
     else:reasons.append('awaiting_named_target_wrist_image_validation')
    elif cmd=='grasp' and (d/'secure_hold_check.json').exists():good=qualified(d)['physical_hold_check_pass']
    elif cmd=='place' and (d/'frozen_goal_check.json').exists():
-    g=read(d/'frozen_goal_check.json');sr=read(d/'suffix_result.json');v3=sr.get('place_grade_rule')=='H-place-v3-postwithdrawal-stable-support';release_ok=(sr['postwithdrawal_endpoint']['passed'] if v3 else sr['release_check']['outcome']=='clear');good=g['check_pass'] and sr['frozen_face_terminal_tilt_deg']<=5 and release_ok and read(d/'prefix_exact.json')['all_pose_joint_link_comparisons_exact'] and qualified(c.OUT/m['secure_grasp_prefix'])['physical_hold_check_pass']
+    g=read(d/'frozen_goal_check.json');sr=read(d/'suffix_result.json');v3=sr.get('place_grade_rule') in ('H-place-v3-postwithdrawal-stable-support','H-place-v4-postwithdrawal-signed-support');release_ok=(sr['postwithdrawal_endpoint']['passed'] if v3 else sr['release_check']['outcome']=='clear');good=g['check_pass'] and sr['frozen_face_terminal_tilt_deg']<=5 and release_ok and read(d/'prefix_exact.json')['all_pose_joint_link_comparisons_exact'] and qualified(c.OUT/m['secure_grasp_prefix'])['physical_hold_check_pass']
    elif cmd=='push' and (d/'push_rule_comparison.json').exists():good=read(d/'push_rule_comparison.json')['common_outcome_with_confirmed_named_contact_no_grasp']
    if orig and not good and cmd!='view':reasons.append('pending_or_failed_physical_proof')
    if v.exists():
