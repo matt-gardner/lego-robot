@@ -36,15 +36,16 @@ def report(rows):
   for k in keys[2:]:c[k]+=int(row[k])
  for c in counts.values():
   for k in ('distinct_seeds','behavior_success_seeds'):c[k]=sorted(set(c[k]))
- save(root/'progress.json',dict(updated=now(),cutoff='2026-12-19T00:00:00Z',counts=counts,attempt_manifests=out,disk_free_GiB=round(shutil.disk_usage(root).free/2**30,1),trainer_admission='not tested; original_physics_clear and behavior_success are separate; no admission inferred'))
+ save(root/'progress.json',dict(updated=now(),cutoff=None if continuous else '2026-12-19T00:00:00Z',counts=counts,attempt_manifests=out,disk_free_GiB=round(shutil.disk_usage(root).free/2**30,1),trainer_admission='not tested; original_physics_clear and behavior_success are separate; no admission inferred'))
 def main(kind):
  assert kind in ('images','check','progress');lock=(root/(kind+'.lock')).open('a');fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
  while True:
   rows=[(f.parent,read(f)) for f in sorted(root.glob('I*/manifest.json'))];active=any(m['status'] in ('generating','planning_held') for d,m in rows);jobs=[(d,m) for d,m in rows if m['status']=='recorded' and not (d/f'{kind}.json').exists()] if kind!='progress' else [];finish=time.time()>cut+40 and not active
   if kind=='progress':
    report(rows)
-   from validation_stream import refresh
-   refresh()
+   if not continuous:
+    from validation_stream import refresh
+    refresh()
    if finish and all((d/'images.json').exists() and (d/'check.json').exists() for d,m in rows if m['status']=='recorded'):return
   elif jobs:
    d,m=min(jobs,key=lambda p:(not original(p[1]),p[0].name));print(now(),kind,d.name,flush=True)

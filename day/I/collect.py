@@ -10,16 +10,23 @@ sha=lambda p: hashlib.file_digest(open(p,'rb'),'sha256').hexdigest()
 def save(p,o):
  tmp=p.with_name(p.name+f'.{os.getpid()}.tmp');tmp.write_text(json.dumps(o,indent=2,allow_nan=False)+'\n');tmp.replace(p)
 def now():return datetime.datetime.now(datetime.timezone.utc).isoformat()
-cut=datetime.datetime(2026,12,19,0,tzinfo=datetime.timezone.utc).timestamp()
+continuous=os.environ.get('DAY_I_CONTINUOUS')=='1';history_root=root
+if continuous:
+ root=history_root/'continuous-001';root.mkdir(exist_ok=True)
+cut=float('inf') if continuous else datetime.datetime(2026,12,19,0,tzinfo=datetime.timezone.utc).timestamp()
 cam=dict(lookat=[.205,0,.01],distance=.40,azimuth=145,elevation=-72);source=dict(camera=cam,width=256,height=192,source_frame=0,source_camera='external',source_time_s=0,policy='fixed before actions; require measured visible object and visible destination center on table')
 def run():
  assert sha(wheel)=='284581ad2ada2ae0dd1a5f3cc214784ffa54827513f9a55622160073c0b92644' and sha(legophys._native.__file__)=='ca0b69a5dedae1eed54a321e10eb8c156321d976acf3bacc461544941538e042' and sha(robot)=='6d84c23507dfb4d2a61217d4f78f64821a04b528e817d146f95735064da59176' and 'profile=exact' in legophys.CONFIG
  lock=(root/'generation.lock').open('a');fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
  old=base/'outputs/overnight-20261218';used={};rows={};done=set()
- for f in [*old.glob('*/*/manifest.json'),*root.glob('I*/manifest.json')]:
+ if continuous:
+  # Fail closed if either the central frozen-20 manifest or local validation reservations are absent.
+  frozen=json.loads((base/'outputs/validation-next20-20261218/manifest.json').read_text());assert frozen['complete'] and len(frozen['entries'])==20
+  done.update(frozen['excluded_from_training_seeds']);done.update(int(v.split('_')[-1]) for v in json.loads((history_root/'validation-intake/family-exclusions.json').read_text())['families'])
+ for f in [*old.glob('*/*/manifest.json'),*(history_root.glob('I*/manifest.json') if continuous else []),*root.glob('I*/manifest.json')]:
   m=json.loads(f.read_text());t=m.get('target',m.get('target_index'));s=m.get('seed')
   if isinstance(t,int):used.setdefault(s,set()).add(t)
-  if f.parent.parent==root:done.add(s)
+  if f.parent.parent in (root,history_root):done.add(s)
  for start in (1830,1870,1910):
   a=piles/f'batch_{start}-{start+39}'/'accepted.json';acc=json.loads(a.read_text());assert len(acc['gates'])==4 and 'post_accept' in acc['gates'][3]
   for rec in acc['accepted']:
@@ -69,4 +76,8 @@ def run():
    if j.get('from_hold_onset_through_last_observation',{}).get('jaw_frame_max_mm',100)<=2 and audit(dest,m)['passes'] and time.time()<cut:
     row=root/aid.replace('grasp','held-place')
     with (root/(row.name+'.log')).open('x') as log:subprocess.run([sys.executable,'-u',str(Path(__file__).with_name('held_place.py')),str(dest/'episode.npz'),str(row)],cwd=tools,stdout=log,stderr=subprocess.STDOUT,timeout=1800)
-if __name__=='__main__':run()
+if __name__=='__main__':
+ while True:
+  before=sum(1 for _ in root.glob('I*/manifest.json'));run()
+  if not continuous:break
+  if sum(1 for _ in root.glob('I*/manifest.json'))==before:raise SystemExit('no fresh eligible seeds in assigned range; request next range, never reuse reserved families')
