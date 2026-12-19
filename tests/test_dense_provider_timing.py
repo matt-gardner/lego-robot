@@ -7,6 +7,7 @@ def test_warm_sample_counts_real_calls_and_skips_cached_labels(tmp_path, monkeyp
     provider = wrist.DenseProvider(first_hit_labels=True)
     monkeypatch.setattr(provider, 'guard', lambda: None)
     class Scene:
+        _profile = {'seed':1108}
         def wrist_labels(self, f):
             return dict(command_roles=['object'],command_boxes=[[0]*5], command_depth_m=[0])
         def render_wrist(self, f): return np.zeros((240,320,3), np.uint8)

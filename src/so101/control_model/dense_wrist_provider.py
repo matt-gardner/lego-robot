@@ -9,9 +9,14 @@ from so101.control_model.dense_wrist import DenseWristScene
 from so101.control_model.dense_tape import read,sha,write,encode
 
 class DenseProvider:
-    def __init__(self, *, first_hit_labels=False):
+    def __init__(self, *, first_hit_labels=False, graph_reuse=False):
         self.key=None;self.scene=None;self.current=None;self.images=[];self.last=None
         self.first_hit_labels = first_hit_labels
+        self.graph_reuse = graph_reuse
+        self.scene_type = DenseWristScene
+        if graph_reuse:
+            from so101.experimental_wrist_replay import ReplayWristScene
+            self.scene_type = ReplayWristScene
     def close(self):
         self.key=None;self.scene=None;gc.collect()
         if mi.variant() is not None:dr.sync_thread();dr.flush_malloc_cache()
@@ -19,7 +24,7 @@ class DenseProvider:
         self.images=[];self.current=source;key=episode['recording_sha256'];raw=Path(episode['dense_recording']);assert os.environ.get('PYTORCH_ENABLE_MPS_FALLBACK')=='0'; self.guard()
         scene_changed=key!=self.key; started=time.monotonic()
         if scene_changed:
-            self.close();assert sha(raw/'episode.npz')==key;self.scene=DenseWristScene.open(raw,variant='metal_ad_rgb');self.scene.first_hit_labels=self.first_hit_labels;self.key=key;assert self.scene.phrase==episode['task'] and self.scene.target_index==episode['target'] and self.scene._profile['samples']==1024 and mi.variant()=='metal_ad_rgb'
+            self.close();assert sha(raw/'episode.npz')==key;self.scene=self.scene_type.open(raw,variant='metal_ad_rgb');self.scene.first_hit_labels=self.first_hit_labels;self.key=key;assert self.scene.phrase==episode['task'] and self.scene.target_index==episode['target'] and self.scene._profile['samples']==1024 and mi.variant()=='metal_ad_rgb'
         scene_seconds=time.monotonic()-started if scene_changed else 0.
         label_started=time.monotonic(); label_calls=0
         for r in rows[index:end+1]:
@@ -29,7 +34,14 @@ class DenseProvider:
     def guard(self):
         if psutil.virtual_memory().available<12*2**30 or psutil.Process().memory_info().rss>52*2**30:raise MemoryError('dense live native memory headroom lost')
     def __call__(self,source,row):
-        assert source==self.current;self.guard(); f=row['source_frame']; started=time.monotonic(); img=self.scene.render_wrist(f);render_seconds=time.monotonic()-started;assert img.shape==(240,320,3) and img.dtype==np.uint8; self.images.append({'render_seconds':render_seconds,'source_frame':f,'tick':row['tick'],'sha256':hashlib.sha256(img.tobytes()).hexdigest()});return img
+        assert source==self.current;self.guard(); f=row['source_frame']
+        graph = self.scene.trace_graph if self.graph_reuse else None
+        before = int(graph.n_recordings) if graph is not None else None
+        started=time.monotonic(); img=self.scene.render_wrist(f);render_seconds=time.monotonic()-started
+        after = int(graph.n_recordings) if graph is not None else None
+        mode='stock' if graph is None else ('record' if after!=before else 'reuse')
+        assert img.shape==(240,320,3) and img.dtype==np.uint8
+        self.images.append({'render_seconds':render_seconds,'render_mode':mode,'recordings_before':before,'recordings_after':after,'fallback':False,'seed':int(self.scene._profile['seed'])+int(f),'source_frame':f,'tick':row['tick'],'sha256':hashlib.sha256(img.tobytes()).hexdigest()});return img
 
 def verify_sample(ds,i,provider,limits):
     import torch
