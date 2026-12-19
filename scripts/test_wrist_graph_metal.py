@@ -122,6 +122,14 @@ def probes(cls,paths,arm,completed_arms=()):
                 fields=(labels==completed_arms[0][name]['labels'] and out[name]['poses']==completed_arms[0][name]['poses'] and all(np.array_equal(x,y) for x,y in zip(masks,completed_arms[0][name]['masks'])))
                 rep=image_diff(im,completed_arms[1][name]['im']) if len(completed_arms)>1 else None
                 emit(stage='partial_quality',name=name,against=arm,candidate=c,stock_repeat=rep,fields_match=fields)
+                if arm=='A0' and (not fields or c['max_code']>1 or c['different_channels']>23):
+                    # No possible stock-repeat count can satisfy the outer
+                    # guard. Obtain a real same-state stock repeat before
+                    # rejecting, without waiting for every other probe.
+                    repeated=s._render(0,seed);dr.sync_thread()
+                    d=image_diff(im,repeated)
+                    emit(stage='early_state_rejection',name=name,candidate=c,stock_repeat=d,fields_match=fields)
+                    if not fields or not near_repeat(d,c): raise SystemExit(3)
     finally:
         wrist.oriented_box_from_mask=original_box
         scenes.clear()
