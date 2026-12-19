@@ -18,15 +18,18 @@ cam=dict(lookat=[.205,0,.01],distance=.40,azimuth=145,elevation=-72);source=dict
 def run():
  assert sha(wheel)=='284581ad2ada2ae0dd1a5f3cc214784ffa54827513f9a55622160073c0b92644' and sha(legophys._native.__file__)=='ca0b69a5dedae1eed54a321e10eb8c156321d976acf3bacc461544941538e042' and sha(robot)=='6d84c23507dfb4d2a61217d4f78f64821a04b528e817d146f95735064da59176' and 'profile=exact' in legophys.CONFIG
  lock=(root/'generation.lock').open('a');fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
- old=base/'outputs/overnight-20261218';used={};rows={};done=set()
+ old=base/'outputs/overnight-20261218';used={};rows={};done=set();visits={};blocked=set()
  if continuous:
   # Fail closed if either the central frozen-20 manifest or local validation reservations are absent.
   frozen=json.loads((base/'outputs/validation-next20-20261218/manifest.json').read_text());assert frozen['complete'] and len(frozen['entries'])==20
   done.update(frozen['excluded_from_training_seeds']);done.update(int(v.split('_')[-1]) for v in json.loads((history_root/'validation-intake/family-exclusions.json').read_text())['families'])
+ blocked=done.copy()
  for f in [*old.glob('*/*/manifest.json'),*(history_root.glob('I*/manifest.json') if continuous else []),*root.glob('I*/manifest.json')]:
   m=json.loads(f.read_text());t=m.get('target',m.get('target_index'));s=m.get('seed')
   if isinstance(t,int):used.setdefault(s,set()).add(t)
-  if f.parent.parent in (root,history_root):done.add(s)
+  if f.parent.parent in (root,history_root):
+   done.add(s)
+   if m.get('command')!='place':visits[s]=visits.get(s,0)+1
  for start in (1830,1870,1910):
   a=piles/f'batch_{start}-{start+39}'/'accepted.json';acc=json.loads(a.read_text());assert len(acc['gates'])==4 and 'post_accept' in acc['gates'][3]
   for rec in acc['accepted']:
@@ -36,16 +39,19 @@ def run():
  order={s:i for i,s in enumerate(sorted(rows))};batches=[[s for s in sorted(rows) if lo<=s<lo+40 and s not in done] for lo in (1830,1870,1910)];seen=[sum(lo<=s<lo+40 for s in done) for lo in (1830,1870,1910)];queue=[]
  while any(batches):
   g=min((g for g in range(3) if batches[g]),key=lambda g:(seen[g],g));queue.append(batches[g].pop(0));seen[g]+=1
+ if continuous:
+  # Prefer never-attempted piles. Next sweep reuses only the pile, NEVER a named body.
+  queue.extend(sorted((s for s in rows if s in done and s not in blocked),key=lambda s:(visits.get(s,0),s)))
  n=0
  for seed in queue:
   i=order[seed]
-  if seed in done:continue
+  if seed in blocked or (not continuous and seed in done):continue
   if time.time()>=cut or n>=12:return
   from native_carry import next_carry
   next_carry()  # under the same exclusive generation lock; no overlap or repeated source
   if time.time()>=cut:return
   if shutil.disk_usage(root).free<40e9:raise RuntimeError('disk guard')
-  cmd=('grasp','view','push','grasp','view','push')[i%6];a,rec=rows[seed];pile=a.parent/rec['pile'];pj,P,txt=load(pile);wp=world_points(P,[shape_points(t) for t in txt]);choices=[]
+  cmd=('grasp','view','push','grasp','view','push')[(i+(visits.get(seed,0) if continuous else 0))%6];a,rec=rows[seed];pile=a.parent/rec['pile'];pj,P,txt=load(pile);wp=world_points(P,[shape_points(t) for t in txt]);choices=[]
   for k,w in enumerate(wp):
    if k in used.get(seed,set()) or not is_top(wp,k):continue
    lo,hi=w.min(0),w.max(0);span=hi-lo;h=span[2];part=pj['plan'][k]['part_id'];clutter=int((np.linalg.norm(P[:,:2]-P[k,:2],axis=1)<.035).sum());r=np.linalg.norm(P[k,:2]-P[:,:2].mean(0));_,axes=np.linalg.eigh(np.cov(w[:,:2].T));short,long=np.sort(np.ptp(w[:,:2]@axes,axis=0));upright=quat_rot(P[k,3:])[2,2];brick=part.startswith(('3004','3010','3622','3005'));score=14*brick+2*abs(upright)-abs(h-.0118)*360-min(abs(lo[2]+.003),.04)*72-abs(clutter-3)*.33-abs(short-.010)*75
