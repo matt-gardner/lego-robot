@@ -16,4 +16,18 @@ The first adjacent motion f64 triggered a second graph recording, taking **7.427
 
 Stock repeat differences across the 5 requests were 2/5/0/3/0 of 230,400 channels; B vs stock A0 differences were 1/2/4/2/0, max one uint8 code. Matched masks, calibrated poses and scene IDs all agreed. At f64 fixed seed, stale pose differs by mean 12.015 codes vs 0.00000868 for the correct pose. At the same f64 independently changed seed, stale seed differs by mean 0.8524 vs 0.00001736 for correct seed. Both controls passed; byte identity is diagnostic, not required.
 
-Receipt: `$DATA/outputs/wrist-metal-render-benchmark/studio-pair-42ba2464-a/wrist.{jsonl,stderr,receipt.json}`, JSONL SHA-256 `f3a145635c26a247902c2fe6c25d3e9ba78a126ce6252a9339dcbe452cf62c99`. The prior full state-switch run timed out; its record counts and exact diagnostic masks do not replace numeric RGB parity on a scene return. Still required before adoption: the independent jaw/target controls, fixed-camera target change/restore and a focused scene switch-back numeric comparison. No trainer was modified, and no full one-image trainer sample timing is claimed.
+Receipt: `$DATA/outputs/wrist-metal-render-benchmark/studio-pair-42ba2464-a/wrist.{jsonl,stderr,receipt.json}`, JSONL SHA-256 `f3a145635c26a247902c2fe6c25d3e9ba78a126ce6252a9339dcbe452cf62c99`. The prior full state-switch run timed out; its record counts and exact diagnostic masks do not replace numeric RGB parity on a scene return. At the time of this wrist receipt, the independent jaw/target controls were outstanding; their completed results follow. No trainer was modified, and no full one-image trainer sample timing is claimed.
+
+## Jaw uncovering and moving target: both short native cases passed
+
+Same benchmark pin and policy as VIEW. Reported warm medians use the last **two advancing frames**, not the held-pose seed change, initial recording, or re-record. Units: seconds.
+
+| Actual motion case | Candidate scene build | First recording | Re-record on first moving state | Warm replay (two frames) | Matched stock warm medians A0 / A1 |
+|---|---:|---:|---:|---:|---:|
+| Jaw opening, PLACE f508–511 | 13.677 | 16.155 | 13.506 | **0.220** (0.218 / 0.223) | 11.757 / 11.548 |
+| Target moving with nearly stationary wrist, PLACE f155–158 | 16.144 | 17.506 | 12.615 | **0.261** (0.261 / 0.261) | 12.545 / 11.544 |
+
+* Jaw: at fixed seed f508→509, stock rays identified 21 pixels where jaw became visible target. All 63 RGB channels in that region matched correct stock exactly; the old pose would differ at 62 channels, mean absolute error 15.43 codes (max 36). Across five full images, candidate differed at 1/4/6/3/3 of 230,400 channels by at most one code, stock-repeat 2/2/5/1/3 by at most one. Seed control passed. Warm replay main CPU 0.068/0.054 s; recording count stayed 2.
+* Target: f155→156, named part moved 2.124 mm / 1.476° while calibrated camera moved only 0.0056 mm / 0.0015°. All RGB in the 803-pixel target-mask XOR matched correct stock exactly; stale pose differed at 2,388 channels, MAE 36.93 (max 115). Across five full images, candidate differed at 5/1/2/3/1 channels vs stock-repeat 4/1/2/4/3, at most one code in both. Seed control passed. Warm replay main CPU 0.049/0.055 s; recording count stayed 2.
+
+Each process exited 0; frame poses, masks and stock-repeat RGB equivalence verified by `scripts/audit_wrist_pair.py`. JSONL SHA-256 under the same `studio-pair-42ba2464-a` root: jaw `96f2554b277961a059a55e634e80a66ee9e388c4141f24e4eef6a46c42dc9dbe`; target `a0bc75aa519e2b6a367064976f4da130d5126f00628576df6ff89f25e641f1f4`. The fixed-camera displaced-target/restore and actual cross-scene RGB return remain distinct correctness checks, not satisfied merely by matching the earlier mask-only hashes. A bounded targeted harness exists at `47857e96`. The candidate remains opt-in.
