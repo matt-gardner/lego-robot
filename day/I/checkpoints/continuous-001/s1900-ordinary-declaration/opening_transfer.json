@@ -1,0 +1,6 @@
+{
+  "controller": "place.near-surface-controlled-opening.v1",
+  "command_sha256": "68ed6c4e3ee9cb789e727f5779003f20def5be2281f0ca353dd89f1f6322c660",
+  "dt_s": 0.002,
+  "rows": []
+}
