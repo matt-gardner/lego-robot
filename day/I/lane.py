@@ -12,7 +12,7 @@ def causal(d):
  with np.load(p) as z,np.load(v) as last:
   ticks=z['obs_completed_ticks'];q=np.r_[z['q_rad'],last['q_rad'][None]];vel=np.r_[z['qdot_rad_s'],last['qdot_rad_s'][None]];actual=z['servo_setpoint_after_ff_rad'];prior=np.zeros((len(ticks),actual.shape[1]));ok=ticks>0;prior[ok]=actual[ticks[ok]-1];dst=d/'causal_history.tmp.npz';np.savez_compressed(dst,completed_ticks=ticks,measured_q_rad=q[ticks],measured_qdot_rad_s=vel[ticks],prior_applied_mask=ok,prior_applied_servo_rad=prior,prior_applied_tick=ticks-1);dst.replace(f)
 def report(rows):
- keys='attempts recordings original_behavior_success behavior_success replay_energy_checked bit_exact original_physics_clear review_only input_exported grounded grounded_behavior_success input_ready'.split();counts={c:dict.fromkeys(keys,0)|dict(distinct_seeds=[],behavior_success_seeds=[]) for c in ('view','grasp','place','push')};out=[]
+ keys='attempts recordings original_behavior_success behavior_success replay_energy_checked bit_exact original_physics_clear review_only input_exported grounded grounded_behavior_success input_ready'.split();counts={c:dict.fromkeys(keys,0)|dict(distinct_seeds=[],behavior_success_seeds=[]) for c in ('view','grasp','place','push')};out=[];controlled=[]
  for d,m in rows:
   c=counts[m['command']];ch=read(d/'check.json');im=read(d/'images.json');bs=bool(ch.get('behavior_success'));rgb=bool(im.get('actual_images'));ground=(d/'public_command.json').is_file() and rgb;phys=bool(ch.get('bit_exact') and ch.get('replay_energy_checked') and not ch.get('reasons'));reasons=ch.get('reasons',[]).copy();st=m['status'];g=bool(ch.get('replay_energy_checked'));en=ch.get('energy_category');
   secondary=False
@@ -31,12 +31,16 @@ def report(rows):
   if st not in ('generating','planning_held','recorded'):reasons.append(st)
   if ch.get('error'):reasons.append('check_error')
   if ch.get('bit_exact'):causal(d)
-  row=dict(id=d.name,manifest=str((d/'manifest.json').relative_to(root)),seed=m['seed'],command=m['command'],target=m['target'],part=m['part'],split=m['split'],split_group=m['split_group'],canonical_pile_group=f"list26:seed_{m['seed']:05d}",status=st,original_behavior_success=original(m),behavior_success=bs,secondary_native_support_confirmation=secondary,replay_energy_checked=g,bit_exact=bool(ch.get('bit_exact')),original_physics_clear=phys,review_only=bool(reasons),reasons=reasons,energy_category=en,grounded=ground,input_exported=rgb,grounded_behavior_success=ground and bs,causal_history=(d/'causal_history.npz').exists(),input_ready=False,trainer_load_tested=False);out.append(row);c['attempts']+=1;c['recordings']+=st=='recorded';c['distinct_seeds'].append(m['seed']);
+  row=dict(id=d.name,manifest=str((d/'manifest.json').relative_to(root)),seed=m['seed'],command=m['command'],target=m['target'],part=m['part'],split=m['split'],split_group=m['split_group'],canonical_pile_group=f"list26:seed_{m['seed']:05d}",status=st,original_behavior_success=original(m),behavior_success=bs,secondary_native_support_confirmation=secondary,replay_energy_checked=g,bit_exact=bool(ch.get('bit_exact')),original_physics_clear=phys,review_only=bool(reasons),reasons=reasons,energy_category=en,grounded=ground,input_exported=rgb,grounded_behavior_success=ground and bs,causal_history=(d/'causal_history.npz').exists(),input_ready=False,trainer_load_tested=False)
+  if d.name.startswith('Icontrolled-'):
+   from level_contract import adjudicate
+   controlled.append(dict(id=d.name,status=st,rule_id=m.get('controlled_rule_id'),manifest=row['manifest'],legacy_original_grade=original(m) if st=='recorded' else None,separate_grade=adjudicate(d),grounded=ground,energy_reasons=ch.get('reasons')));continue
+  out.append(row);c['attempts']+=1;c['recordings']+=st=='recorded';c['distinct_seeds'].append(m['seed']);
   if bs:c['behavior_success_seeds'].append(m['seed'])
   for k in keys[2:]:c[k]+=int(row[k])
  for c in counts.values():
   for k in ('distinct_seeds','behavior_success_seeds'):c[k]=sorted(set(c[k]))
- save(root/'progress.json',dict(updated=now(),cutoff=None if continuous else '2026-12-19T00:00:00Z',counts=counts,attempt_manifests=out,disk_free_GiB=round(shutil.disk_usage(root).free/2**30,1),trainer_admission='not tested; original_physics_clear and behavior_success are separate; no admission inferred'))
+ save(root/'progress.json',dict(updated=now(),cutoff=None if continuous else '2026-12-19T00:00:00Z',counts=counts,attempt_manifests=out,controlled_experiments=controlled,disk_free_GiB=round(shutil.disk_usage(root).free/2**30,1),trainer_admission='not tested; original_physics_clear and behavior_success are separate; no admission inferred'))
 def main(kind):
  assert kind in ('images','check','progress');lock=(root/(kind+'.lock')).open('a');fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
  while True:
