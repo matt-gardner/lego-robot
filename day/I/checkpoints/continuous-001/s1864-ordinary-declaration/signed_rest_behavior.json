@@ -1,0 +1,26 @@
+{
+  "behavior_success": false,
+  "signed_static_support": false,
+  "source_sha256": "f217514440481f6cc5a8a3a7e9067307f4f8919e37ffe53466538be4a35a06fb",
+  "static_fraction_of_weight": 0.0,
+  "maximum_nonstatic_vertical_force_N": 0.00887324256317798,
+  "terminal_ticks": [
+    12248,
+    12747
+  ],
+  "original_generator_pass": false,
+  "original_endpoint_overlap": null,
+  "required_non_support_conditions": {
+    "prefix_exact": null,
+    "frozen_goal": null,
+    "face_declared": null,
+    "held_through_carry": null,
+    "at_release": null,
+    "cleared": null,
+    "rest_without_arm": null,
+    "rest_settled": null
+  },
+  "support_evidence": "terminal_rest_support.json",
+  "original_receipts_unchanged": true,
+  "grounding_and_energy_separate": true
+}

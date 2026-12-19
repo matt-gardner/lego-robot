@@ -1,0 +1,19 @@
+{
+  "diagnostic_only": true,
+  "original_gates_unchanged": true,
+  "source_sha256": "f217514440481f6cc5a8a3a7e9067307f4f8919e37ffe53466538be4a35a06fb",
+  "first_completed_tick": 12248,
+  "last_completed_tick": 12747,
+  "post_withdrawal_rest_ticks": 500,
+  "duration_s": 1.0,
+  "target_weight_N": 0.008853543992192466,
+  "ticks_with_upward_static_impulse": 0,
+  "mean_static_upward_force_N": 0.0,
+  "mean_static_fraction_of_weight": 0.0,
+  "min_static_fraction_of_weight": 0.0,
+  "max_abs_nonstatic_force_N": 0.00887324256317798,
+  "integrated_vertical_impulse_by_partner_Ns": {
+    "{\"body_id\": null, \"kind\": \"arm\", \"link_id\": 4, \"moment_reference\": \"link_frame_origin_at_constraint_evaluation\", \"subshape_id\": 8, \"subshape_resolution\": \"producer_id\"}": -3.9824419499473334,
+    "{\"body_id\": null, \"kind\": \"arm\", \"link_id\": 5, \"moment_reference\": \"link_frame_origin_at_constraint_evaluation\", \"subshape_id\": 1, \"subshape_resolution\": \"producer_id\"}": 3.9912952293083968
+  }
+}
