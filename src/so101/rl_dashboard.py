@@ -539,15 +539,15 @@ def dashboard_header(path: str) -> str:
         "/status": ("STATUS", "Project status"),
     }
     section, title = pages[path]
+    active = "/design" if path.startswith("/design/") else path
     links = "".join(
-        f'<a href="{route}"' + (' aria-current="page"' if route == path else "") + f'>{label}</a>'
-        for route, label in (("/status", "Status"), ("/review", "Review"), ("/", "Training"))
+        f'<a href="{route}"' + (' aria-current="page"' if route == active else "") + f'>{label}</a>'
+        for route, label in (("/status", "Status"), ("/review", "Review"), ("/", "Training"), ("/design", "Design docs"))
     )
-    status = '<a class="design-library-link" href="/design">Design documents</a>'
     return (
         f'<header class="dashboard-header"><div><span class="eyebrow">SO-101 / {section}</span>'
         f'<h1>{title}<span class="accent">.</span></h1></div>'
-        f'<nav class="dashboard-nav" aria-label="Dashboard navigation">{links}</nav>{status}</header>'
+        f'<nav class="dashboard-nav" aria-label="Dashboard navigation">{links}</nav></header>'
     )
 
 

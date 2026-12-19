@@ -760,7 +760,7 @@ def test_component_design_documents_are_linked_and_served(tmp_path, base_path):
         with urlopen(f"{base}/design") as response:
             page = response.read().decode()
             assert response.headers["Content-Type"] == "text/html; charset=utf-8"
-        assert f'href="{base_path}/design" aria-current="page"' not in page
+        assert f'href="{base_path}/design" aria-current="page">Design docs</a></nav>' in page
         assert f'href="{base_path}/design.css"' in page
         assert '<!-- dashboard-header -->' not in page
         sections = ("system", "planner", "arm-model", "training", "data", "status", "decisions",
@@ -775,12 +775,12 @@ def test_component_design_documents_are_linked_and_served(tmp_path, base_path):
         assert f'href="{base_path}/design/training"' in page
         for route in ("/", "/status", "/review"):
             with urlopen(base + route) as response:
-                assert f'href="{base_path}/design">Design documents</a>' in response.read().decode()
+                assert f'href="{base_path}/design">Design docs</a></nav>' in response.read().decode()
         with urlopen(base + "/design/training") as response:
             article = response.read().decode()
             assert 'How the LEGO arm learns from recorded motion' in article
             assert article.count('src="data:image/png;base64,') == 3
-            assert f'href="{base_path}/design"' in article
+            assert f'href="{base_path}/design" aria-current="page">Design docs</a></nav>' in article
     finally:
         server.shutdown()
         server.server_close()
