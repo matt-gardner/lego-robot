@@ -530,6 +530,7 @@ def train(
     dense_segment_seconds: int = 0,
     dense_pile_mode: str | None = None,
     dense_pile_parent: Path | None = None,
+    dense_ready_lanes: int = 0,
 ) -> None:
     if dense_pile_mode is not None and (dense_pile_mode not in ('serial','parallel') or dense_live_qualification is None or dense_pile_parent is None or batch_size not in (1,8) or tasks or phase_prompts):
         raise ValueError('Pile loader requires pinned signed dense phase, full train split, supported batch size and verified weights-only phase parent')
@@ -856,7 +857,14 @@ def train(
         from so101.control_model.pile_training_loader import TrainingLoader
         assert log['pile_consumed_cursor']==sum(r['batch_size'] for r in log['steps']) and len(log['steps'])==start_step-1
         segment_example_start=log['pile_consumed_cursor']
-        pile_loader=TrainingLoader(pile_schedule,log['pile_consumed_cursor'],dense_pile_mode=='parallel',dataset,collection);atexit.register(pile_loader.close)
+        if dense_ready_lanes:
+            from so101.control_model.ready_shuffle import ReadyShuffle
+            assert dense_ready_lanes in (4,8) and dense_pile_mode=='parallel' and batch_size==micro_batch_size==8 and not gradient_accumulation
+            log['ready_shuffle_contract']='ready-pile-shuffle-v1';pile_loader=ReadyShuffle(pile_schedule,segment_example_start,dataset,collection,log,output/'ready-ids',dense_ready_lanes)
+        else:
+            assert 'ready_shuffle_contract' not in log,'cannot rewind ready-plan into ordinal sampler'
+            pile_loader=TrainingLoader(pile_schedule,log['pile_consumed_cursor'],dense_pile_mode=='parallel',dataset,collection)
+        atexit.register(pile_loader.close)
     for step in range(start_step, steps + 1):
         if (output / "STOP").exists() or (dense_provider is not None and time.monotonic()-segment_start>=dense_segment_seconds):
             break
@@ -948,7 +956,8 @@ def train(
         if dense_provider is not None:
             wall=time.monotonic()-segment_loop_started; completed=step-start_step+1
             if pile_loader is not None:
-                cursor=log['pile_consumed_cursor']=pile_loader.committed(batch_size);row.update(pile_producer=pile_telemetry,pile_windows=pile_packets,batch_live_samples=pile_lasts,samples_seen=cursor,ordinal_start=cursor-batch_size,next_ordinal=cursor,image_batch_shape=list(batch['images'].shape),action_batch_shape=list(batch['actions'].shape),batch_fill_seconds=data_seconds,segment_examples_per_hour=3600*(cursor-segment_example_start)/wall)
+                cursor=log['pile_consumed_cursor']=pile_loader.committed(batch_size);row.update(pile_producer=pile_telemetry,pile_windows=pile_packets,batch_live_samples=pile_lasts,samples_seen=cursor,ordinal_start=cursor-batch_size,next_ordinal=cursor,image_batch_shape=list(batch['images'].shape),action_batch_shape=list(batch['actions'].shape),batch_fill_seconds=data_seconds,model_phase_start_monotonic=step_start+data_seconds,model_phase_end_monotonic=step_start+elapsed,segment_examples_per_hour=3600*(cursor-segment_example_start)/wall)
+                if dense_ready_lanes:log['ready_checkpoint_plan']=pile_loader.checkpoint_plan
             row.update(action_head_max_delta=head_delta,last_live_sample=pile_last if pile_loader is not None else dense_provider.last,
                        render_accounting=pile_accounting if pile_loader is not None else dense_provider.finish_update(batch_size),
                        segment_completed_updates=completed,segment_loop_wall_seconds=wall,
@@ -1111,6 +1120,7 @@ def main() -> None:
     parser.add_argument('--dense-wrist-graph-reuse',action='store_true',help='Use verified per-scene Metal graph for full-quality wrist RGB; no fallback or image cache')
     parser.add_argument('--dense-first-hit-labels',action='store_true',help='Use verified nearest-hit path for dense wrist labels only; RGB renderer unchanged')
     parser.add_argument('--dense-live-qualification',type=Path,help='Verified real entity-consumer receipt for dense live wrist input')
+    parser.add_argument('--dense-ready-lanes',type=int,choices=[4,8],help='Ready-only RAM shuffle, four active piles, one or two replicas per pile')
     parser.add_argument('--dense-pile-mode',choices=['serial','parallel'],help='Ordered four-resident-pile schedule; one or four in-flight requests')
     parser.add_argument('--dense-pile-parent',type=Path,help='Clean verified signed-v3 A weights-only parent for fresh sampler phase')
     parser.add_argument('--dense-segment-seconds',type=int,default=0,help='Graceful wall-time bound, within managed launcher lifetime')
@@ -1156,7 +1166,7 @@ def main() -> None:
         args.micro_batch_size,
         args.full_state_checkpoint,
         args.benchmark_only_allow_unadmitted,
-        **({'dense_pile_mode':args.dense_pile_mode,'dense_pile_parent':args.dense_pile_parent} if args.dense_pile_mode or args.dense_pile_parent else {}),
+        **({'dense_pile_mode':args.dense_pile_mode,'dense_pile_parent':args.dense_pile_parent,'dense_ready_lanes':args.dense_ready_lanes or 0} if args.dense_pile_mode or args.dense_pile_parent else {}),
         **({'dense_live_qualification':args.dense_live_qualification,'dense_segment_seconds':args.dense_segment_seconds,'dense_first_hit_labels':args.dense_first_hit_labels,'dense_wrist_graph_reuse':args.dense_wrist_graph_reuse,'current_rgb_only':args.dense_current_rgb_only} if args.dense_live_qualification is not None else {}),
     )
 

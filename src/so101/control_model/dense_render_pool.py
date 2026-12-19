@@ -37,8 +37,8 @@ def _worker(conn, catalog):
 
 class DenseRenderPool:
     def __init__(self,nslots=4,*,catalog=CATALOG,limit_bytes=52*2**30,reserve_bytes=12*2**30):
-        if type(nslots) is not int or not 1 <= nslots <= 4:
-            raise ValueError('1..4 slots required')
+        if type(nslots) is not int or not 1 <= nslots <= 8:
+            raise ValueError('1..8 execution lanes required')
         ctx = mp.get_context('spawn')
         self.procs, self.pipes = [], []
         self.pending = [None]*nslots
@@ -74,6 +74,10 @@ class DenseRenderPool:
         if type(ordinal) is not int or ordinal <= self.highest[slot] or ordinal in self.pending: raise ValueError('expected unique active ordinal increasing within slot')
         self.pipes[slot].send((ordinal,request))
         self.pending[slot], self.highest[slot] = ordinal, ordinal
+
+    def poll_ready(self,slot):
+        self._check(slot)
+        return self.pending[slot] is not None and self.pipes[slot].poll(0.)
 
     def result(self,slot,ordinal,timeout=600.):
         self._check(slot)

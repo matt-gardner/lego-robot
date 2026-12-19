@@ -21,14 +21,14 @@ class SamplePayload:
 class DatasetBridge:
     def __init__(self,ds,pool):self.ds,self.pool,self.jobs=ds,pool,{}
     def submit(self,slot,ordinal,index,pile_id,seed):
-        ei,f=self.ds.samples[index];src,ep,rows=self.ds.episodes[ei];w=rows[f:f+51];req=dict(source=str(src),episode={k:ep[k] for k in ('recording_id','recording_sha256','target','task','dense_recording','frames_sha256')},pile_sha256=pile_id,offset=f,frames=[r['source_frame'] for r in w],ticks=[r['tick'] for r in w],roles=w[0]['command_roles']);self.pool.submit(slot,ordinal,req);self.jobs[slot]=(ordinal,index,pile_id,seed,req)
+        ei,f=self.ds.samples[index];src,ep,rows=self.ds.episodes[ei];w=rows[f:f+51];req=dict(source=str(src),episode={k:ep[k] for k in ('recording_id','recording_sha256','target','task','dense_recording','frames_sha256')},pile_sha256=pile_id,offset=f,frames=[r['source_frame'] for r in w],ticks=[r['tick'] for r in w],roles=w[0]['command_roles']);req['reuse_label_window']=getattr(self,'queue_uint8',False);self.pool.submit(slot,ordinal,req);self.jobs[slot]=(ordinal,index,pile_id,seed,req)
     def receive(self,slot,timeout):
         ordinal,index,pile_id,seed,req=self.jobs.pop(slot);data=self.pool.result(slot,ordinal,timeout=timeout);ei,f=self.ds.samples[index];src,ep,rows=self.ds.episodes[ei];last=data['last'];assert last['recording_sha256']==ep['recording_sha256'] and last['sample_index']==f and last['tick']==rows[f]['tick'] and last['images'][0]['sha256']==hashlib.sha256(data['rgb'].tobytes()).hexdigest()
-        payload=SamplePayload(src,f,req,data);saved=self.ds.wrist_rgb_provider;npstate=np.random.get_state();self.ds.wrist_rgb_provider=payload;np.random.seed(seed)
+        payload=SamplePayload(src,f,req,data);payload.role_rng=np.random.RandomState(seed);payload.queue_uint8=getattr(self,'queue_uint8',False);saved=self.ds.wrist_rgb_provider;self.ds.wrist_rgb_provider=payload
         # Restore the original row objects after assembling the genuine sample. No geometry cache.
         original=rows[f:f+51];rows[f:f+51]=[r.copy() for r in original]
         try:sample=self.ds[index];assert payload.reads==1
-        finally:rows[f:f+51]=original;self.ds.wrist_rgb_provider=saved;np.random.set_state(npstate)
+        finally:rows[f:f+51]=original;self.ds.wrist_rgb_provider=saved
         return dict(slot=slot,ordinal=ordinal,index=index,pile_id=pile_id,sample=sample,last=last,accounting=data['accounting'],telemetry=data['telemetry'])
 
 

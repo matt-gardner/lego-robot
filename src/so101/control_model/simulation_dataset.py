@@ -265,7 +265,9 @@ class EntityTrajectoryDataset(Dataset):
             rgb = self.wrist_rgb_provider(source, row)
             if not isinstance(rgb, np.ndarray) or rgb.dtype != np.uint8 or rgb.shape != (240, 320, 3):
                 raise ValueError("Live wrist observation must be a single 320x240 uint8 RGB frame")
-            return torch.from_numpy(rgb.copy()).permute(2, 0, 1).float() / 255
+            image=torch.from_numpy(rgb.copy()).permute(2, 0, 1)
+            if getattr(self.wrist_rgb_provider,'queue_uint8',False):return image
+            return image.float() / 255
         if self.storage is None:
             bgr = cv2.imread(str(source / row["image"]))
         else:
@@ -298,7 +300,8 @@ class EntityTrajectoryDataset(Dataset):
             history_action[history_indices == 0] = episode["initial_history_action"]
         future_actions = np.asarray([rows[i]["action"] for i in future_indices], dtype=np.float32)
         entity_count = len(rows[index]["command_roles"])
-        entity_order = np.random.permutation(entity_count)
+        # A concurrent train-only producer must not reseed the process-wide validation RNG.
+        entity_order = getattr(self.wrist_rgb_provider,'role_rng',np.random).permutation(entity_count)
 
         def pad(values: np.ndarray, fill: float = 0) -> np.ndarray:
             shape = (*values.shape[:-2], self.max_entities, values.shape[-1])
