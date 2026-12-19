@@ -584,6 +584,7 @@ def train(
     catalog_report = json.loads((collection / "collection.json").read_text())
     catalog = collection_sources(collection, catalog_report)
     dense_provider = dense_panel = None
+    dense_identity = staged_normalization = None
     segment_start=time.monotonic()
     if dense_live_qualification is not None:
         from so101.control_model.dense_validation import require_dense_qualification,DenseValidationPanel
@@ -591,6 +592,8 @@ def train(
         if benchmark_only_allow_unadmitted or initialize_only or paired_batches or not supervised_validation_probe_enabled or device!='mps' or history_steps!=4 or depth_mode!='blind' or validation_interval!=5 or not 1<=dense_segment_seconds<=3400:
             raise ValueError('Dense qualification requires MPS original entity trainer, blind actor depth, history four, unpaired + five-step supervised validation')
         require_dense_qualification(collection,dense_live_qualification,split)
+        from so101.control_model.dense_resume import versioned_dense_inputs
+        dense_identity,staged_normalization=versioned_dense_inputs(collection,validation_split,dense_live_qualification)
         require_training_admission([s for s in catalog if s not in excluded]);dense_provider=DenseProvider(first_hit_labels=dense_first_hit_labels)
     elif catalog_report.get('kind')=='dense-wrist-entity-v1':raise ValueError('Dense data require real consumer admission receipt')
     elif not benchmark_only_allow_unadmitted:
@@ -601,6 +604,8 @@ def train(
                     if training_state is not None and training_state.exists() else None)
     if resume_state is not None:
         validate_state(resume_state, allow_untrained=True)
+    from so101.control_model.dense_resume import check_dense_resume
+    check_dense_resume(dense_identity,staged_normalization,resume_state,resume)
     device_rng_plan = (plan_device_rng(
         resume_state, device, allow_device_rng_migration, device_rng_seed,
     ) if resume_state is not None else None)
@@ -610,7 +615,7 @@ def train(
     rng = np.random.default_rng(seed)
     entity_config = EntityModelConfig(history_steps=history_steps, depth_input=depth_mode != "blind")
     source_checkpoint = pretrained
-    normalization = None
+    normalization = staged_normalization
     if resume is None:
         base = SmolVLAPolicy.from_pretrained(pretrained)
         attach_entity_modules(base, entity_config)
@@ -687,6 +692,8 @@ def train(
             "episodes_by_command": {task: len(indices) for task, indices in dataset.task_episode_indices.items()},
         },
     }
+    if dense_identity is not None:
+        log['run_config']['dense_data_identity']=dense_identity
     if benchmark_only_allow_unadmitted:
         log["benchmark_only"] = True
         log["run_config"]["benchmark_only_allow_unadmitted"] = True
