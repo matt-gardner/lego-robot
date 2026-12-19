@@ -25,6 +25,14 @@ class TestReceipt(unittest.TestCase):
     def test_inconclusive(self):
         self.assertIn('inconclusive',summary.summarize(fixture())['matched_rgb_contrasts'][0]['comparison'])
 
+    def test_occlusion_requires_surviving_and_blocked_pixels(self):
+        r = dict(frame=444,projected_disk=[['disk',1448]],masks=[['obj',72],['goal',1361]],blocked_disk_pixels=87,
+                 labels=dict(command_roles=['object','destination'],command_visibility=[1.,1.]))
+        self.assertEqual(summary.disk_witness(r)['visible_pixels'],1361)
+        r['blocked_disk_pixels'] = 1
+        with self.assertRaisesRegex(ValueError,'inconsistent destination occlusion counts'):
+            summary.disk_witness(r)
+
     def test_partial(self):
         with self.assertRaisesRegex(ValueError,'incomplete receipt'):
             summary.summarize(fixture()[:-1])

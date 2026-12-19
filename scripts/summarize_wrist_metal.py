@@ -15,6 +15,18 @@ def require(value, message):
         raise ValueError(message)
 
 
+def disk_witness(r):
+    roles = r['labels']['command_roles']
+    require(roles.count('destination')==1 and len(r['projected_disk'])==1,'invalid destination role/disk')
+    slot = roles.index('destination')
+    projected = r['projected_disk'][0][1]
+    visible = r['masks'][slot][1]
+    blocked = r['blocked_disk_pixels']
+    require(0<=visible<=projected and blocked==projected-visible,'inconsistent destination occlusion counts')
+    require(bool(r['labels']['command_visibility'][slot])==(visible>0),'destination visibility disagrees with mask')
+    return dict(frame=r['frame'],projected_pixels=projected,visible_pixels=visible,blocked_pixels=blocked)
+
+
 def summarize(rows):
     header, done = rows[0], rows[-1]
     require(done.get('comparison_complete') is True, 'incomplete receipt')
@@ -53,12 +65,25 @@ def summarize(rows):
                            rss_process_highwater_bytes=win['memory']['process_peak_rss_bytes'],
                            rgb_frames=[{k:r[k] for k in ('frame','frame_e2e_s','update_s','trace_film_s',
                                        'readback_conversion_remainder_s','different_channels','max_code','mae','sha')} for r in rgb])
-        changes = []
+        changes, partial = [], []
         for r in lab:
             first = baseline_labels.setdefault(r['frame'],r)
-            if not r['exact']:
+            same = (r['masks']==first['masks'] and r['labels']==first['labels'] and
+                    r.get('projected_disk')==first.get('projected_disk'))
+            require(same==r['exact'], 'per-frame label equality disagrees with raw masks/fields')
+            if not same:
                 changes.append(dict(frame=r['frame'], baseline_masks=first['masks'], compared_masks=r['masks'],
                                     differing_label_fields=[k for k in first['labels'] if first['labels'][k]!=r['labels'][k]]))
+            if r.get('projected_disk'):
+                witness = disk_witness(r)
+                if 0 < witness['blocked_pixels'] < witness['projected_pixels']:
+                    partial.append(witness)
+        witness_rows = [r for r in rr if 'partially_occluded_destination_frames' in r]
+        if witness_rows:
+            require(len(witness_rows)==1 and witness_rows[0]['partially_occluded_destination_frames']==[w['frame'] for w in partial],
+                    'partial occlusion frame list disagrees with raw projected/visible counts')
+        arm_summary['partial_occlusion_count'] = len(partial)
+        arm_summary['most_occluded_visible_destination'] = max(partial, key=lambda w:w['blocked_pixels']/w['projected_pixels'],default=None)
         arm_summary['label_differences'] = changes
         if times:
             arm_summary.update(first_rgb_s=times[0], subsequent_rgb_median_s=median(times[1:]) if len(times)>1 else None,
