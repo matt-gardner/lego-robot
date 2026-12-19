@@ -81,7 +81,7 @@ def main():
   _,_,fails=pp.place_path(ikfn,site0,off,g,zp,h,seed);rr[key]=dict(goal_mm=(g*1000).tolist(),fails=fails,retarget_forbidden=True);assert not fails,('held_release_unreachable',fails);return g
  if feedback:
   def abort(reason):raise PlaceAbort(reason)
-  servo.place_abort=abort;servo.before_place_descent=lambda:center_over_goal(w,robot,servo,T,heading,ik,g,pp.CLOSE,rep);servo.before_place_release=lambda:seat(w,robot,servo,T,loc[T],heading,ik,g,p.TABLE_Z,p.quat_rot,pp.CLOSE,rep);rep['place_feedback_version']='named-grip-static-seat-v1'
+  servo.place_abort=abort;servo.before_place_descent=lambda:center_over_goal(w,robot,servo,T,heading,ik,g,pp.CLOSE,rep);servo.before_place_release=lambda:seat(w,robot,servo,T,loc[T],heading,ik,g,p.TABLE_Z,p.quat_rot,pp.CLOSE,rep);rep['place_feedback_version']='named-grip-static-seat-v2'
  pp.reachable_goal=fixed
  try:pp._place(w,robot,servo,state,rep,loc,qheld[:5],heading,opened,orig_q[0],sec,ik)
  except PlaceAbort as exc:
