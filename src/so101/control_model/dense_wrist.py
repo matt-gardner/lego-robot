@@ -53,6 +53,7 @@ class DenseWristScene(RecordedPhotoRenderer):
             # Keep only rays unobstructed up to the declared ground-plane disk.
             with np.errstate(divide='ignore',invalid='ignore'):
                 distance = (self.goal[2]-np.asarray(rays.o.z))/np.asarray(rays.d.z)
+            mask_disk = mask
             masks.append(mask & (np.asarray(hit.t)+1e-4 >= distance).reshape(mask.shape))
             centers.append(self.goal); roles.append('destination')
         cam=self._rig['camera']; link=self._links[frame,cam['link']]; rot=Rotation.from_quat(np.roll(link[3:],-1)).as_matrix()
@@ -66,4 +67,11 @@ class DenseWristScene(RecordedPhotoRenderer):
             if valid:
                 box[:2]=np.clip([.5+x/(2*depth*half*320/240), .5-y/(2*depth*half)],-4,5).tolist()
             boxes.append(box); visible.append(float(vis)); depths.append(float(depth) if valid else 0.); known.append(float(valid))
-        return {'visible_mask_command_boxes':image_boxes,'command_boxes':boxes,'command_visibility':visible,'command_depth_m':depths,'command_depth_valid':known,'command_center_valid':known,'command_roles':roles}
+        audit = {}
+        if getattr(self, 'audit_masks', False):
+            import hashlib
+            audit = {'visible_mask_sha256': [hashlib.sha256(np.packbits(m).tobytes()).hexdigest() for m in masks],
+                     'visible_mask_pixels': [int(m.sum()) for m in masks]}
+            if self.goal is not None:
+                audit['projected_disk_pixels'] = int(mask_disk.sum())
+        return {**audit,'visible_mask_command_boxes':image_boxes,'command_boxes':boxes,'command_visibility':visible,'command_depth_m':depths,'command_depth_valid':known,'command_center_valid':known,'command_roles':roles}
