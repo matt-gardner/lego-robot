@@ -125,7 +125,7 @@ class EntityTrajectoryDataset(Dataset):
             else: indices=range(len(rows))
             self.samples.extend((episode_index, index) for index in indices)
             self.episode_sample_indices.append(
-                list(range(first_sample, first_sample + len(rows)))
+                list(range(first_sample, len(self.samples)))
             )
             focus_phases = {
                 "push": {"push_lower", "push", "push_realign"},
