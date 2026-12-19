@@ -376,13 +376,14 @@ def supervised_loss_normalizers(batch, input_entity_mask, device):
         raise ValueError("Full supervised batch has no valid entity-tracking targets")
     visible = tracking & (batch["future_visibility"].to(device) > .5)
     centers = tracking & (batch["future_center_valid"].to(device) > .5)
+    shape_known = tracking & (batch.get('future_shape_valid',batch['future_visibility']).to(device) > .5)
     weights = torch.linspace(1, 2, batch["future_box"].shape[1], device=device)
     weights = weights / weights.mean()
     return {
         "action": (valid.sum() * 6).clamp_min(1),
         "visible_center": (weights[None, :, None] * (centers & visible)).sum().clamp_min(1),
         "offscreen_center": (weights[None, :, None] * (centers & ~visible)).sum().clamp_min(1),
-        "shape": (weights[None, :, None] * visible).sum().clamp_min(1),
+        "shape": (weights[None, :, None] * shape_known).sum().clamp_min(1),
         "depth": (tracking & (batch["future_depth_valid"].to(device) > .5)).sum().clamp_min(1),
         "visibility": tracking.sum(),
     }
@@ -400,7 +401,7 @@ def supervised_loss_terms(
     action_loss = (action_losses[:, :, :6] * action_mask).sum() / action_denominator
     future_visibility = batch["future_visibility"].to(device)
     tracking_mask = valid_steps[:, :, None] & input_entity_mask[:, None, :]
-    visible_mask = tracking_mask & (future_visibility > .5)
+    shape_valid_mask = tracking_mask & (batch.get('future_shape_valid',batch['future_visibility']).to(device) > .5)
     center_valid_mask = tracking_mask & (batch["future_center_valid"].to(device) > .5)
     visible_center_mask = center_valid_mask & (future_visibility > .5)
     offscreen_center_mask = center_valid_mask & (future_visibility <= .5)
@@ -420,11 +421,11 @@ def supervised_loss_terms(
 
     visible_center_loss = weighted_center_loss(visible_center_mask, "visible_center")
     offscreen_center_loss = weighted_center_loss(offscreen_center_mask, "offscreen_center")
-    if visible_mask.any():
+    if shape_valid_mask.any():
         shape_errors = F.smooth_l1_loss(
             predicted_box[..., 2:5], future_box[..., 2:5], beta=.02, reduction="none"
         ).mean(dim=-1)
-        weights = step_weights[None, :, None] * visible_mask
+        weights = step_weights[None, :, None] * shape_valid_mask
         denominator = weights.sum().clamp_min(1) if normalizers is None else normalizers["shape"]
         shape_loss = (shape_errors * weights).sum() / denominator
     else:
@@ -593,12 +594,17 @@ def train(
         from so101.control_model.dense_wrist_provider import DenseProvider
         if benchmark_only_allow_unadmitted or initialize_only or paired_batches or not supervised_validation_probe_enabled or device!='mps' or history_steps!=4 or depth_mode!='blind' or validation_interval!=5 or not 1<=dense_segment_seconds<=3400:
             raise ValueError('Dense qualification requires MPS original entity trainer, blind actor depth, history four, unpaired + five-step supervised validation')
-        if current_rgb_only and json.loads(dense_live_qualification.read_text()).get('schema') != 'dense-causal-planner-wrist-v1':
-            raise ValueError('One-image production training requires causal planner wrist boxes; visible-gold timing evidence is not admission')
-        require_dense_qualification(collection,dense_live_qualification,split)
+        simulated=catalog_report.get('phase')=='simulated-planner-command-sft-v1'
+        if simulated:
+            if not (current_rgb_only and dense_first_hit_labels and dense_wrist_graph_reuse):raise ValueError('Simulated planner phase requires one current RGB, live labels and verified renderer')
+            from so101.control_model.dense_simulated_phase import require_simulated_phase
+            require_simulated_phase(collection,dense_live_qualification,split)
+        else:
+            if current_rgb_only:raise ValueError('Visible-gold timing evidence is not planner-command admission')
+            require_dense_qualification(collection,dense_live_qualification,split)
         from so101.control_model.dense_resume import versioned_dense_inputs
         dense_identity,staged_normalization=versioned_dense_inputs(collection,validation_split,dense_live_qualification)
-        require_training_admission([s for s in catalog if s not in excluded]);dense_provider=DenseProvider(first_hit_labels=dense_first_hit_labels,graph_reuse=dense_wrist_graph_reuse)
+        require_training_admission([s for s in catalog if s not in excluded]);dense_provider=DenseProvider(first_hit_labels=dense_first_hit_labels,graph_reuse=dense_wrist_graph_reuse,simulated_command=simulated)
     elif catalog_report.get('kind')=='dense-wrist-entity-v1':raise ValueError('Dense data require real consumer admission receipt')
     elif not benchmark_only_allow_unadmitted:
         require_training_admission(catalog)
@@ -742,7 +748,7 @@ def train(
     probe_seed = validation_seed + 100000
     if dense_provider is not None:
         held=set(excluded); probe_dataset=EntityTrajectoryDataset(collection,policy.config.chunk_size,history_steps,entity_config.max_entities,normalization=dataset.normalization(),excluded_sources=tuple(s for s in catalog if s not in held),wrist_rgb_provider=dense_provider,current_rgb_only=current_rgb_only);dense_panel=DenseValidationPanel(probe_dataset,dense_provider,output,probe_seed,collection)
-        log['dense_live']={'rgb_graph_reuse':dense_wrist_graph_reuse,'renderer_fallback_policy':'none','label_intersection':'first_hit' if dense_first_hit_labels else 'full','input':('one current native wrist RGB' if current_rgb_only else 'four native wrist observations only'),'qualified_by':str(dense_live_qualification),'train_eligible_starts':len(dataset),'validation_mode':'supervised_only_no_rollout','validation_segments':len(probe_dataset.episodes)}
+        log['dense_live']={'phase':catalog_report.get('phase','historical-dense'),'box_source':('live simulated full wrist projection; not real planner predictions' if simulated else 'visible wrist gold'),'rgb_graph_reuse':dense_wrist_graph_reuse,'renderer_fallback_policy':'none','label_intersection':'first_hit' if dense_first_hit_labels else 'full','input':('one current native wrist RGB' if current_rgb_only else 'four native wrist observations only'),'qualified_by':str(dense_live_qualification),'train_eligible_starts':len(dataset),'validation_mode':'supervised_only_no_rollout','validation_segments':len(probe_dataset.episodes)}
     elif supervised_validation_probe_enabled:
         held_out = set(excluded)
         probe_dataset = EntityTrajectoryDataset(

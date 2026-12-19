@@ -41,6 +41,8 @@ class EntityTrajectoryDataset(Dataset):
         self.dense_live = report.get('kind') == 'dense-wrist-entity-v1'
         if self.dense_live and (wrist_rgb_provider is None or storage_path is not None):
             raise ValueError('Dense entity samples require authentic live wrist provider, no stored image path')
+        self.simulated_commands = report.get('simulated_amodal_segments')
+        if self.simulated_commands is not None and (not current_rgb_only or not self.dense_live or 'planner_annotations_sha256' in report):raise ValueError('Simulated planner conditioning requires a dedicated one-image dense phase')
         self.planner = None
         if 'planner_annotations_sha256' in report:
             if not self.dense_live or not current_rgb_only:raise ValueError('Planner snapshot requires one-current-image dense mode')
@@ -121,6 +123,10 @@ class EntityTrajectoryDataset(Dataset):
                 from so101.control_model.dense_tape import starts
                 indices=starts(rows,history_steps,horizon)
                 if not indices or len(indices)!=episode['eligible_starts']:raise ValueError('Dense segment/horizon mismatch')
+                if self.simulated_commands is not None:
+                    offsets=self.simulated_commands[str(source)]['eligible_offsets'];assert offsets==sorted(set(offsets)) and set(offsets)<=set(indices)
+                    indices=offsets
+                    if not indices:continue
                 if self.planner is not None:
                     indices=[i for i in indices if self.planner.get(episode,rows[i]) is not None]
                     if not indices:continue
@@ -302,7 +308,7 @@ class EntityTrajectoryDataset(Dataset):
 
         future_boxes = pad(np.asarray([
             np.column_stack((
-                rows[i]["command_boxes"],
+                rows[i]['amodal_features' if self.simulated_commands is not None else 'command_boxes'],
                 rows[i]["command_visibility"],
             ))[entity_order]
             for i in box_indices
@@ -341,7 +347,10 @@ class EntityTrajectoryDataset(Dataset):
             dtype=np.float32,
         )
         current_box = np.zeros((self.max_entities, 5), dtype=np.float32)
-        if self.planner is not None:
+        if self.simulated_commands is not None:
+            geometry=rows[index]['amodal_features'];visibility=rows[index]['command_visibility']
+            future_center_valid[:,:entity_count]=1.
+        elif self.planner is not None:
             observed=self.planner.get(episode,rows[index])
             if observed is None:raise ValueError('No causal geometry for this decision')
             geometry,visibility=observed
@@ -402,6 +411,7 @@ class EntityTrajectoryDataset(Dataset):
             "future_depth_m": torch.from_numpy(future_depth),
             "future_depth_valid": torch.from_numpy(future_depth_valid),
             "future_center_valid": torch.from_numpy(future_center_valid),
+            **({'future_shape_valid':torch.from_numpy(future_center_valid.copy())} if self.simulated_commands is not None else {}),
             "task": (
                 task_phase_prompt(episode["task"], rows[index].get("phase", ""))
                 if self.phase_prompts

@@ -9,10 +9,12 @@ from so101.control_model.dense_wrist import DenseWristScene
 from so101.control_model.dense_tape import read,sha,write,encode
 
 class DenseProvider:
-    def __init__(self, *, first_hit_labels=False, graph_reuse=False):
+    def __init__(self, *, first_hit_labels=False, graph_reuse=False, simulated_command=False):
         self.key=None;self.scene=None;self.current=None;self.images=[];self.last=None
         self.first_hit_labels = first_hit_labels
         self.graph_reuse = graph_reuse
+        self.simulated_command = simulated_command
+        self.amodal = None
         self._update_samples = None
         self.scene_type = DenseWristScene
         if graph_reuse:
@@ -27,12 +29,16 @@ class DenseProvider:
         scene_changed=key!=self.key; started=time.monotonic()
         if scene_changed:
             self.close();assert sha(raw/'episode.npz')==key;self.scene=self.scene_type.open(raw,variant='metal_ad_rgb');self.scene.first_hit_labels=self.first_hit_labels;self.key=key;assert self.scene.phrase==episode['task'] and self.scene.target_index==episode['target'] and self.scene._profile['samples']==1024 and mi.variant()=='metal_ad_rgb'
+            if self.simulated_command:
+                from so101.control_model.live_amodal import LiveAmodal
+                self.amodal=LiveAmodal(raw,self.scene)
         scene_seconds=time.monotonic()-started if scene_changed else 0.
         label_started=time.monotonic(); label_calls=0
         for r in rows[index:end+1]:
-            if 'command_boxes' not in r:
+            if self.simulated_command:r['amodal_features']=self.amodal.boxes(self.scene,r['source_frame'])
+            if self.simulated_command or 'command_boxes' not in r:
                 label_calls+=1;labels=self.scene.wrist_labels(r['source_frame']); assert labels['command_roles']==r['command_roles'] and np.isfinite(labels['command_boxes']).all() and np.isfinite(labels['command_depth_m']).all();r.update(labels)
-        self.last={'label_seconds':time.monotonic()-label_started,'label_calls':label_calls,'cached_label_frames':int(end-index+1-label_calls),'scene_changed':scene_changed,'scene_switched':scene_switched,'scene_load_seconds':scene_seconds,'source':str(source),'row':episode['recording_id'],'recording_sha256':key,'sample_index':index,'tick':rows[index]['tick'],'first_target_frame':rows[index+1]['source_frame'],'last_target_frame':rows[end]['source_frame'],'images':self.images}
+        self.last={'box_source':('live_full_CAD_wrist_projection_and_separate_first_hit_visibility' if self.simulated_command else 'visible_mask_gold'),'label_seconds':time.monotonic()-label_started,'label_calls':label_calls,'cached_label_frames':int(end-index+1-label_calls),'scene_changed':scene_changed,'scene_switched':scene_switched,'scene_load_seconds':scene_seconds,'source':str(source),'row':episode['recording_id'],'recording_sha256':key,'sample_index':index,'tick':rows[index]['tick'],'first_target_frame':rows[index+1]['source_frame'],'last_target_frame':rows[end]['source_frame'],'images':self.images}
         if self._update_samples is not None:self._update_samples.append(self.last)
 
     def begin_update(self):

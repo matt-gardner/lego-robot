@@ -21,7 +21,7 @@ def project(points,origin,basis,focal):
 
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('collection',type=Path);p.add_argument('ldraw',type=Path);p.add_argument('out',type=Path);a=p.parse_args();a.out.mkdir(parents=True,exist_ok=False);cat=read(a.collection/'collection.json'); train=cat['train_segments'];records={};errors=[]
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('collection',type=Path);p.add_argument('ldraw',type=Path);p.add_argument('out',type=Path);p.add_argument('--held',action='store_true');a=p.parse_args();a.out.mkdir(parents=True,exist_ok=False);cat=read(a.collection/'collection.json'); train=cat['validation_segments' if a.held else 'train_segments'];records={};errors=[]
     with np.load(PROFILES/'dense_arm_visual_v1.npz',allow_pickle=False) as pack:rig=json.loads(pack['meta'].item());cam=rig['camera'];focal=120/np.tan(np.deg2rad(rig['wrist_fovy'])/2)
     with zipfile.ZipFile(a.ldraw/'complete.zip') as archive:
         lib=_Library(archive,a.ldraw)
