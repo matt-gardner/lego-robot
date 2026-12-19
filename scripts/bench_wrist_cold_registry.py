@@ -104,9 +104,14 @@ def child(pipe,root,allowed):
         if platform.system()!='Darwin' or 'metal_ad_rgb' not in mi.variants():raise RuntimeError('native Metal required')
         assert mi.__version__=='3.9.1' and dr.__version__=='1.5.0';mi.set_variant('metal_ad_rgb');mi.set_log_level(mi.LogLevel.Error)
         # Read ONLY public largest-instance-id counters; never clear or mutate a registry.
-        lib=C.CDLL(str(Path(dr.__file__).parent/'libdrjit-core.dylib'));bound=lib.jit_registry_id_bound
-        bound.argtypes=[C.c_char_p,C.c_char_p];bound.restype=C.c_uint32
-        def bounds():return {s:int(bound(b'metal_ad_rgb',s.encode())) for s in ('Shape','BSDF','Texture','Sensor')}
+        try:
+            lib=C.CDLL(str(Path(dr.__file__).parent/'libdrjit-core.dylib'));bound=lib.jit_registry_id_bound
+            bound.argtypes=[C.c_char_p,C.c_char_p];bound.restype=C.c_uint32
+        except (OSError,AttributeError):
+            bound=None  # some release wheels do not export this diagnostic API
+        def bounds():
+            if bound is None:return {'unavailable':'release wheel does not export registry bounds'}
+            return {s:int(bound(b'metal_ad_rgb',s.encode())) for s in ('Shape','BSDF','Texture','Sensor')}
         scenes={};original_target=None;paths={'V':'E-000-1733-view','P':'E-heldleaf-1736-place'}
         pipe.send(('ok',dict(pid=os.getpid(),drjit=dr.__version__,mitsuba=mi.__version__)))
         while True:
