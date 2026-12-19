@@ -30,6 +30,12 @@ def stage(r,root,limits,*,allow_short_unobserved_tail=False):
         raw_goal=np.asarray([float(x) for x in m['result']['env']['GOAL'].split(',')]);np.testing.assert_allclose(declared,raw_goal,rtol=0,atol=1e-8)
         with np.load(recording) as a: np.testing.assert_allclose(a['goal'].reshape(-1)[:2],raw_goal,rtol=0,atol=1e-7)
         goal=declared.tolist()
+    elif m['command']=='place':
+        def xy(v):return np.array(list(map(float,v.split(','))) if isinstance(v,str) else v,dtype=float).reshape(-1)[:2]
+        if m.get('env',{}).get('GOAL') is None or m.get('result',{}).get('env',{}).get('GOAL') is None:raise ValueError('missing predeclared PLACE destination or recorded result binding')
+        declared=xy(m['env']['GOAL']);assert declared.shape==(2,) and np.isfinite(declared).all();np.testing.assert_allclose(declared,xy(m['result']['env']['GOAL']),rtol=0,atol=1e-8)
+        with np.load(recording) as a:np.testing.assert_allclose(declared,xy(a['goal']),rtol=0,atol=1e-7)
+        goal=declared.tolist()
     elif m['command'] not in ('view','grasp'):raise ValueError('destination binding not implemented')
     target=int(m['env']['TARGET']);assert target==int(m['target']);part=m['part']
     row=root/'derived'/r['id'];(row/'public').mkdir(parents=True,exist_ok=False)
