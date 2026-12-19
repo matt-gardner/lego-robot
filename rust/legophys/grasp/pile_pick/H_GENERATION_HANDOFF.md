@@ -1,4 +1,8 @@
-# H daytime generation handoff — 2026-12-19 06:41 UTC
+# H daytime handoff — final evidence at 2026-12-19 10:26 UTC
+
+All **79/79 original recordings** have completed independent bit-exact replay and energy checks. Final behavior-confirmed counts: **10 VIEW, 10 GRASP, 7 PLACE, 1 PUSH (28 total)**. `confirmed_packet_audit.json` verified 152,700 native intervals in the confirmed rows, including their explicitly linked pickup prefixes. The separate idle-mask check covered all 468,500 recorded native ticks and recommended none for removal under its conservative rule. No behavior-confirmed row clears all strict energy checks; a confirmed behavior is not trainer admission. All original grades and separate energy diagnostics remain intact. The nine selected geometry packets remain staged, the central cohort remains frozen, and no H generator, replay worker or collection watch is running.
+
+## Generation-close snapshot — 2026-12-19 06:41 UTC
 
 Generation exhausted its assigned list: all 102 four-gate accepted numeric seeds in 1710–1829 have an attempted manifest, none missing and none outside the interval. No more H physics generation or prospective intake. Data: `/mnt/dockyard/lego-robot-data/outputs/day-20261218/H/`. Isolated source: `helper/day/shard-h` (last generation `a399f7a`).
 
