@@ -1,0 +1,9 @@
+{
+  "rule_id": "place.stable-resting-face.v1",
+  "command_sha256": "39f4d1880f04bfa42e2580a54fec69e91c11ffb488e5a5305c9815d8cb8d757f",
+  "recording_sha256": "f8d64c2e578977a98d02253674e976be50b7574258009fa9c479a5358a663a88",
+  "observed_xy_error_mm": 1.3400477893597145,
+  "observed_face_error_deg": 0.9626621927908053,
+  "observed_time_s": 25.234,
+  "endpoint_pass": true
+}
