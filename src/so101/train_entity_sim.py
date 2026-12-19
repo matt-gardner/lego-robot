@@ -532,7 +532,7 @@ def train(
     dense_pile_parent: Path | None = None,
     dense_ready_lanes: int = 0,
 ) -> None:
-    if dense_pile_mode is not None and (dense_pile_mode not in ('serial','parallel') or dense_live_qualification is None or dense_pile_parent is None or batch_size not in (1,8) or tasks or phase_prompts):
+    if dense_pile_mode is not None and (dense_pile_mode not in ('serial','parallel') or dense_live_qualification is None or dense_pile_parent is None or batch_size not in (1,8,32) or tasks or phase_prompts):
         raise ValueError('Pile loader requires pinned signed dense phase, full train split, supported batch size and verified weights-only phase parent')
     if dense_pile_mode is None and dense_pile_parent is not None:raise ValueError('Unexpected pile parent')
     if benchmark_only_allow_unadmitted:
@@ -857,7 +857,11 @@ def train(
         from so101.control_model.pile_training_loader import TrainingLoader
         assert log['pile_consumed_cursor']==sum(r['batch_size'] for r in log['steps']) and len(log['steps'])==start_step-1
         segment_example_start=log['pile_consumed_cursor']
-        if dense_ready_lanes:
+        if batch_size==32:
+            from so101.control_model.balanced_sparse import BalancedSparse,VERSION
+            if dense_ready_lanes!=4 or micro_batch_size!=32 or dense_pile_mode!='parallel' or gradient_accumulation:raise ValueError('Physical batch 32 requires four quota lanes and one complete balanced forward/backward')
+            log['ready_shuffle_contract']=VERSION;pile_loader=BalancedSparse(pile_schedule,segment_example_start,dataset,collection,log,output/'sparse-pass-ids')
+        elif dense_ready_lanes:
             from so101.control_model.ready_shuffle import ReadyShuffle
             assert dense_ready_lanes in (4,8) and dense_pile_mode=='parallel' and batch_size==micro_batch_size==8 and not gradient_accumulation
             log['ready_shuffle_contract']='ready-pile-shuffle-v1';pile_loader=ReadyShuffle(pile_schedule,segment_example_start,dataset,collection,log,output/'ready-ids',dense_ready_lanes)
