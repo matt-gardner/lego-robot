@@ -1,0 +1,17 @@
+{
+  "schema": "h-continuous-fallback-source-v1",
+  "status": "source_pin_only_not_a_reservation",
+  "canonical_relative_batch": "piles-rust-v13-0615-list26/batch_1670-1709",
+  "family_namespace": "list26",
+  "accepted_sha256": "c1ed4780a83cf7c63f8a5929ff894ea3df6830e4ec911b9f7a2beb7f33d85a00",
+  "source_native_identity_sha256": "1a5360bb70e595677a0b86aabdeba6b4146be041fde944003a9161d8450536de",
+  "source_native_sha256": "0c3d827fa665b51bc6f82aeeee8261a194d3c0b4e7c441395154702d73cc7932",
+  "catalog_sha256": "3b658c5cf853bdc6500e7d5f8165ddc3366c616a667dec6c9d9a6d66b28e3842",
+  "collector_native_sha256": "ca0b69a5dedae1eed54a321e10eb8c156321d976acf3bacc461544941538e042",
+  "collector_wheel_sha256": "284581ad2ada2ae0dd1a5f3cc214784ffa54827513f9a55622160073c0b92644",
+  "validation_manifest_sha256": "2cbf8112de9948b2cad03ffe76cfcbb45c2fd1d902422fcd70f445d2c2bab736",
+  "inventory_v2_sha256": "1974a7726e65ef6c1bcd633d15cff79f349d2c9e02a5d163c7e1ca517a07a5fa",
+  "history_audit_sha256": "ea415f534b7d79bf416c17037d0a65745847c844b0d959b4792a69db654f2bb4",
+  "candidate_numeric_families": [1670,1671,1680,1682,1683,1685,1686,1688,1689,1690,1691,1693,1694,1696,1697,1698,1699,1700,1701,1702,1703,1704,1705,1706,1707,1708,1709],
+  "activation": "Not before the final four families of block 002. Require live cross-lane ownership, recordings, held-outs and assignments to be reconciled, then a separate numbered immutable reservation and pre-launch disclosure. Unknown ownership excludes. Maximum 20 per block."
+}
