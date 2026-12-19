@@ -215,6 +215,7 @@ def main(out):
     if DIAG_JAW:
         w.configure_impulse_ledger()
     jaw_log = []
+    validation_contacts = {} if os.environ.get('H_ROUTE_CONTACT_READBACK') == '1' else None
 
     def jaw_probe():
         """DIAG_JAW=1: per tick of close/lift, ledger normal force of each arm link on the target, contact heights
@@ -238,8 +239,13 @@ def main(out):
         _t = time.perf_counter()
         rec.setdefault("tick_phase", []).append(state["phase"])
         depth_max[0] = max(depth_max[0], float(w.arm_depth()))
-        for c in w.current_arm_contacts():
+        contacts = w.current_arm_contacts()
+        for c in contacts:
             state.setdefault("acc", set()).add((int(c[0]), int(c[1])))
+        if validation_contacts is not None and w.time>0:
+            v=validation_contacts.setdefault(state['phase'],dict(ticks=0,other_jaw_ticks=0,both_target_ticks=0,consecutive=0,longest_consecutive=0));v['ticks']+=1
+            named={int(link) for link,body,*_ in contacts if body==TARGET+1}; both={4,5}<=named
+            v['other_jaw_ticks']+=int(any(link in (4,5) and body>0 and body!=TARGET+1 for link,body,*_ in contacts));v['both_target_ticks']+=int(both);v['consecutive']=(v['consecutive']+1 if both else 0);v['longest_consecutive']=max(v['longest_consecutive'],v['consecutive'])
         if DIAG_JAW and state["phase"] in ("close", "lift", "transport", "place"):
             jaw_probe()
         qtime[0] += time.perf_counter() - _t
@@ -597,6 +603,7 @@ def main(out):
     rep["native"] = nat
     rep["dt"] = w.dt
     rep["query_wall_s"] = qtime[0]
+    if validation_contacts is not None: rep['validation_contact_ticks']=validation_contacts
     rep["legophys_config"] = getattr(legophys, "CONFIG", None)
     rep["env"] = {k: os.environ.get(k) for k in ("LEGOPHYS_PROFILE", "LEGOPHYS_NO_ARM_COUPLED_STABILIZATION", "JAW_BAND_RULE", "ARM_DT",
                                                  "OPEN_FRAC", "JAW_PARALLEL", "REORIENT", "REORIENT_S", "TRANSPORT_COROTATE", "GOAL_ANG_MAX", "RELEASE_JAW", "GRASP_ONLY", "PIVOT_ABORT_DEG", "OFFX", "OFFY", "PILE_YAW_DEG", "START_POSES", "START_POSES_PILE",
