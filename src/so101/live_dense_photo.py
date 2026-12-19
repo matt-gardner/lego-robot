@@ -72,8 +72,24 @@ def _transform(rot,pos):
     m=np.eye(4);m[:3,:3]=rot;m[:3,3]=pos;return mi.ScalarTransform4f(m)
 
 
-def _mesh(name,v,color,p):
-    v=v.reshape(-1,3); prop=mi.Properties(); prop['bsdf']=mi.load_dict({'type':'roughplastic','alpha':p['plastic_roughness'],'int_ior':p['plastic_ior'],'diffuse_reflectance':{'type':'rgb','value':np.asarray(color).reshape(-1,3)[0].tolist()}})
+def _roughplastic(spec, pool, *, inline=False):
+    """Share immutable materials only within this scene, by the entire plugin spec.
+
+    Keep missing/explicit defaults distinct. No rounding, palette reduction,
+    material-ID reuse across scenes, or change to the triangles carrying a print.
+    """
+    if pool is None:
+        return spec if inline else mi.load_dict(spec)
+    if spec['type'] != 'roughplastic':
+        raise ValueError('unsupported shared material')
+    key = json.dumps(spec, sort_keys=True, separators=(',', ':'), allow_nan=False)
+    if key not in pool:
+        pool[key] = mi.load_dict(spec)
+    return pool[key]
+
+
+def _mesh(name,v,color,p,materials=None):
+    v=v.reshape(-1,3); prop=mi.Properties(); prop['bsdf']=_roughplastic({'type':'roughplastic','alpha':p['plastic_roughness'],'int_ior':p['plastic_ior'],'diffuse_reflectance':{'type':'rgb','value':np.asarray(color).reshape(-1,3)[0].tolist()}},materials)
     m=mi.Mesh(name,len(v),len(v)//3,prop,has_vertex_normals=False); pars=mi.traverse(m);pars['vertex_positions']=np.asarray(v,np.float32).ravel();pars['faces']=np.arange(len(v),dtype='uint32');pars.update(); m.add_attribute('vertex_color',3,np.asarray(np.broadcast_to(color,v.shape),np.float32).ravel());return m
 
 
@@ -101,29 +117,34 @@ class RecordedPhotoRenderer:
         # wavefront storage on unified memory; keep all 1024 samples in one film.
         if variant == 'metal_ad_rgb': scene['integrator']['samples_per_pass'] = 256
         root=Path(os.environ.get('SO101_LDRAW_SOURCE',DEFAULT_LDRAW)); groups={}
+        materials = {} if getattr(self, 'scene_local_materials', False) else None
         with zipfile.ZipFile(root/'complete.zip') as archive:
             lib=_Library(archive,root)
             for i,x in enumerate(texts):
                 nm=x['part_id']; key='cad_group_'+nm
                 from so101.dense_planar_print import SUPPORTED,printed_group
                 if nm not in groups and nm in SUPPORTED:
-                    groups[nm]=printed_group(lib,nm,x['frame'],p,_mesh)
+                    # Share only the solid palette materials; the textured print
+                    # remains uniquely bound to its original bitmap/UV mesh.
+                    from functools import partial
+                    solid_mesh = _mesh if materials is None else partial(_mesh,materials=materials)
+                    groups[nm]=printed_group(lib,nm,x['frame'],p,solid_mesh)
                 if nm not in groups:
-                    v,c=lib.part(nm,x['frame']); palette,which=np.unique(c,axis=0,return_inverse=True); groups[nm]={'type':'shapegroup',**{f'cad{k}':_mesh(f'cad{k}',v[which==k],rgb0,p) for k,rgb0 in enumerate(palette)}}
+                    v,c=lib.part(nm,x['frame']); palette,which=np.unique(c,axis=0,return_inverse=True); groups[nm]={'type':'shapegroup',**{f'cad{k}':_mesh(f'cad{k}',v[which==k],rgb0,p,materials) for k,rgb0 in enumerate(palette)}}
                 scene[key]=groups[nm];scene[f'b{i}']={'type':'instance','group':{'type':'ref','id':key}}
         with np.load(PROFILES/'dense_arm_visual_v1.npz',allow_pickle=False) as rig:
             meta=self._rig=json.loads(rig['meta'].item())
             for g in meta['geoms']:
                 i=g['id']; kind=g['kind']; rgb=_linear(np.array(g['color'],np.float32));bs={'type':'roughplastic','alpha':p['plastic_roughness'],'diffuse_reflectance':{'type':'rgb','value':rgb.tolist()}}
-                if kind=='mesh':obj=_mesh('robot',rig[f'v{i}'][rig[f'f{i}']],rgb,p)
-                elif kind=='plane':obj=mi.load_dict({'type':'rectangle','to_world':T.scale([2,2,1]),'bsdf':{**bs,'alpha':p['table_roughness'],'diffuse_reflectance':{'type':'rgb','value':p['table_linear_rgb']}}})
-                elif kind=='box':obj=mi.load_dict({'type':'cube','to_world':T.scale(g['size']),'bsdf':bs})
+                if kind=='mesh':obj=_mesh('robot',rig[f'v{i}'][rig[f'f{i}']],rgb,p,materials)
+                elif kind=='plane':obj=mi.load_dict({'type':'rectangle','to_world':T.scale([2,2,1]),'bsdf':_roughplastic({**bs,'alpha':p['table_roughness'],'diffuse_reflectance':{'type':'rgb','value':p['table_linear_rgb']}},materials,inline=True)})
+                elif kind=='box':obj=mi.load_dict({'type':'cube','to_world':T.scale(g['size']),'bsdf':_roughplastic(bs,materials,inline=True)})
                 elif kind=='cylinder':
-                    rad,hl=g['size'][:2];obj=mi.load_dict({'type':'cylinder','p0':[0,0,-hl],'p1':[0,0,hl],'radius':rad,'bsdf':bs})
+                    rad,hl=g['size'][:2];obj=mi.load_dict({'type':'cylinder','p0':[0,0,-hl],'p1':[0,0,hl],'radius':rad,'bsdf':_roughplastic(bs,materials,inline=True)})
                 else:raise ValueError(kind)
                 key=f'robot_group_{i}';scene[key]={'type':'shapegroup','object':obj};scene[f'r{i}']={'type':'instance','group':{'type':'ref','id':key}}
         for i,rb in enumerate(rim):
-            rot=Rotation.from_quat(np.roll(rb[2] if len(rb)>2 else [1,0,0,0],-1)).as_matrix();scene[f'rim{i}']={'type':'cube','to_world':_transform(rot,rb[0])@T.scale(rb[1]),'bsdf':{'type':'roughplastic','alpha':.16,'diffuse_reflectance':{'type':'rgb','value':[.25,.23,.2]}}}
+            rot=Rotation.from_quat(np.roll(rb[2] if len(rb)>2 else [1,0,0,0],-1)).as_matrix();scene[f'rim{i}']={'type':'cube','to_world':_transform(rot,rb[0])@T.scale(rb[1]),'bsdf':_roughplastic({'type':'roughplastic','alpha':.16,'diffuse_reflectance':{'type':'rgb','value':[.25,.23,.2]}},materials,inline=True)}
         scene['sensor']=_sensor(meta['wrist_fovy'],320,240); self._sc=mi.load_dict(scene,optimize=False); self._pars=mi.traverse(self._sc);self._index=None;self._source=None
         self._frame(0)
         if getattr(self, 'wrist_only', False):

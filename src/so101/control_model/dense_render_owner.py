@@ -37,6 +37,12 @@ class Owner:
             raise RuntimeError('signed-v3 requires fallback disabled and renderer assertions enabled')
         self.admit = Admission(catalog)
         self.p = DenseProvider(first_hit_labels=True, graph_reuse=True, simulated_command=True, signed_geometry=True)
+        setting=os.environ.get('SO101_DENSE_SCENE_LOCAL_MATERIALS','0')
+        if setting not in ('0','1'):
+            raise ValueError('SO101_DENSE_SCENE_LOCAL_MATERIALS must be 0 or 1')
+        if setting=='1':
+            from so101.experimental_wrist_replay import SharedMaterialReplayWristScene
+            self.p.scene_type=SharedMaterialReplayWristScene
         self.binding = self.static = None
         self.generation = 0
         self.label_key = None
@@ -139,6 +145,7 @@ class Owner:
             raise RuntimeError('invalid label-window accounting')
         return dict(rgb=rgb, labels=rows, last=p.last, accounting=accounting,
                     telemetry=dict(pid=os.getpid(),begin=start,end=time.monotonic(),label_begin=label_begin,rgb_begin=rgb_begin,rgb_end=rgb_end,binding=op,bind_seconds=bind_s,
+                                   scene_local_materials=bool(getattr(p.scene,'scene_local_materials',False)),
                                    pile_sha256=self.static[0], static_sha256=self.static[1],scene_generation=self.generation,
                                    frozen_command_sha256=self.binding[3],target=p.scene.target_index,part=p.scene.target_part,
                                    goal=None if p.scene.goal is None else p.scene.goal.tolist()))
