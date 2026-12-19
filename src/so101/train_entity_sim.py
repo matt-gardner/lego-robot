@@ -523,6 +523,7 @@ def train(
     dense_live_qualification: Path | None = None,
     dense_first_hit_labels: bool = False,
     dense_wrist_graph_reuse: bool = False,
+    current_rgb_only: bool = False,
     dense_segment_seconds: int = 0,
 ) -> None:
     if benchmark_only_allow_unadmitted:
@@ -592,6 +593,8 @@ def train(
         from so101.control_model.dense_wrist_provider import DenseProvider
         if benchmark_only_allow_unadmitted or initialize_only or paired_batches or not supervised_validation_probe_enabled or device!='mps' or history_steps!=4 or depth_mode!='blind' or validation_interval!=5 or not 1<=dense_segment_seconds<=3400:
             raise ValueError('Dense qualification requires MPS original entity trainer, blind actor depth, history four, unpaired + five-step supervised validation')
+        if current_rgb_only and json.loads(dense_live_qualification.read_text()).get('schema') != 'dense-causal-planner-wrist-v1':
+            raise ValueError('One-image production training requires causal planner wrist boxes; visible-gold timing evidence is not admission')
         require_dense_qualification(collection,dense_live_qualification,split)
         from so101.control_model.dense_resume import versioned_dense_inputs
         dense_identity,staged_normalization=versioned_dense_inputs(collection,validation_split,dense_live_qualification)
@@ -614,7 +617,7 @@ def train(
     np.random.seed(seed)
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
-    entity_config = EntityModelConfig(history_steps=history_steps, depth_input=depth_mode != "blind")
+    entity_config = EntityModelConfig(history_steps=history_steps, depth_input=depth_mode != "blind", current_rgb_only=current_rgb_only)
     source_checkpoint = pretrained
     normalization = staged_normalization
     if resume is None:
@@ -653,7 +656,7 @@ def train(
         phase_prompts,
         excluded,
         storage_path=episode_storage,
-        **({'wrist_rgb_provider': dense_provider} if dense_provider is not None else {}),
+        **({'wrist_rgb_provider': dense_provider, 'current_rgb_only':current_rgb_only} if dense_provider is not None else {}),
     )
     output.mkdir(parents=True, exist_ok=True)
     if training_state is None:
@@ -738,8 +741,8 @@ def train(
     probe_dataset, probe_indices = None, []
     probe_seed = validation_seed + 100000
     if dense_provider is not None:
-        held=set(excluded); probe_dataset=EntityTrajectoryDataset(collection,policy.config.chunk_size,history_steps,entity_config.max_entities,normalization=dataset.normalization(),excluded_sources=tuple(s for s in catalog if s not in held),wrist_rgb_provider=dense_provider);dense_panel=DenseValidationPanel(probe_dataset,dense_provider,output,probe_seed,collection)
-        log['dense_live']={'rgb_graph_reuse':dense_wrist_graph_reuse,'renderer_fallback_policy':'none','label_intersection':'first_hit' if dense_first_hit_labels else 'full','input':'four native wrist observations only','qualified_by':str(dense_live_qualification),'train_eligible_starts':len(dataset),'validation_mode':'supervised_only_no_rollout','validation_segments':len(probe_dataset.episodes)}
+        held=set(excluded); probe_dataset=EntityTrajectoryDataset(collection,policy.config.chunk_size,history_steps,entity_config.max_entities,normalization=dataset.normalization(),excluded_sources=tuple(s for s in catalog if s not in held),wrist_rgb_provider=dense_provider,current_rgb_only=current_rgb_only);dense_panel=DenseValidationPanel(probe_dataset,dense_provider,output,probe_seed,collection)
+        log['dense_live']={'rgb_graph_reuse':dense_wrist_graph_reuse,'renderer_fallback_policy':'none','label_intersection':'first_hit' if dense_first_hit_labels else 'full','input':('one current native wrist RGB' if current_rgb_only else 'four native wrist observations only'),'qualified_by':str(dense_live_qualification),'train_eligible_starts':len(dataset),'validation_mode':'supervised_only_no_rollout','validation_segments':len(probe_dataset.episodes)}
     elif supervised_validation_probe_enabled:
         held_out = set(excluded)
         probe_dataset = EntityTrajectoryDataset(
@@ -1056,6 +1059,7 @@ def main() -> None:
         choices=("all", "action-output"),
         default="all",
     )
+    parser.add_argument('--dense-current-rgb-only',action='store_true',help='Render and encode only the current wrist RGB; keep all four causal state/action history steps')
     parser.add_argument('--dense-wrist-graph-reuse',action='store_true',help='Use verified per-scene Metal graph for full-quality wrist RGB; no fallback or image cache')
     parser.add_argument('--dense-first-hit-labels',action='store_true',help='Use verified nearest-hit path for dense wrist labels only; RGB renderer unchanged')
     parser.add_argument('--dense-live-qualification',type=Path,help='Verified real entity-consumer receipt for dense live wrist input')
@@ -1102,7 +1106,7 @@ def main() -> None:
         args.micro_batch_size,
         args.full_state_checkpoint,
         args.benchmark_only_allow_unadmitted,
-        **({'dense_live_qualification':args.dense_live_qualification,'dense_segment_seconds':args.dense_segment_seconds,'dense_first_hit_labels':args.dense_first_hit_labels,'dense_wrist_graph_reuse':args.dense_wrist_graph_reuse} if args.dense_live_qualification is not None else {}),
+        **({'dense_live_qualification':args.dense_live_qualification,'dense_segment_seconds':args.dense_segment_seconds,'dense_first_hit_labels':args.dense_first_hit_labels,'dense_wrist_graph_reuse':args.dense_wrist_graph_reuse,'current_rgb_only':args.dense_current_rgb_only} if args.dense_live_qualification is not None else {}),
     )
 
 

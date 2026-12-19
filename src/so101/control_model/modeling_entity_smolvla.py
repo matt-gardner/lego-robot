@@ -86,6 +86,7 @@ class EntityModelConfig:
     role_token_length: int = 8
     depth_input: bool = True
     current_grasp_prediction: bool = False
+    current_rgb_only: bool = False
 
     def __post_init__(self) -> None:
         if self.max_entities <= 0 or self.history_steps <= 0 or self.role_token_length <= 0:

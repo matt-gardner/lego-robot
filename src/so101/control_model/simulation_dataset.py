@@ -32,6 +32,7 @@ class EntityTrajectoryDataset(Dataset):
         excluded_sources: tuple[str, ...] = (),
         storage_path: Path | None = None,
         wrist_rgb_provider=None,
+        current_rgb_only=False,
     ):
         if horizon <= 0 or history_steps <= 0:
             raise ValueError("horizon and history_steps must be positive")
@@ -46,6 +47,7 @@ class EntityTrajectoryDataset(Dataset):
             raise ValueError("Episode storage catalog differs from requested collection")
         self.horizon = horizon
         self.history_steps = history_steps
+        self.current_rgb_only = current_rgb_only
         self.max_entities = max_entities
         self.phase_prompts = phase_prompts
         self.episodes = []
@@ -272,7 +274,7 @@ class EntityTrajectoryDataset(Dataset):
         if self.dense_live:
             if future_pad.any() or history_indices[0]<0 or box_indices[-1] != index+self.horizon: raise ValueError('Dense window reached a discontinuity')
             self.wrist_rgb_provider.prepare(source,episode,rows,index,box_indices[-1])
-        history_images = torch.stack([self._image(source, rows[i]) for i in history_indices])
+        history_images = torch.stack([self._image(source, rows[i]) for i in ([index] if self.current_rgb_only else history_indices)])
         history_state = np.asarray([rows[i]["state"] for i in history_indices], dtype=np.float32)
         prior_indices = np.maximum(history_indices - 1, 0)
         history_action = np.asarray([rows[i]["action"] for i in prior_indices], dtype=np.float32)

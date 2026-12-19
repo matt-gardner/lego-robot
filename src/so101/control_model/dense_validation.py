@@ -38,7 +38,7 @@ class DenseValidationPanel:
                         if not str(ex).startswith('texture mapping not supported:'):raise
                         self.pending[ident]=str(ex);continue
                     self.members.append({'id':ident,'recording':e['recording_sha256'],'source_frame':rows[f]['source_frame'],'history_frames':[x['source_frame'] for x in self.provider.images],'tick':rows[f]['tick'],'seed':seed,'original_grade':e['original_grade']});self.cache.append((b,seed));print('validation_member',ident,flush=True)
-                self.provider.close();assert self.members;protocol={'version':'original-entity-wrist-four-f50-v1','members':self.members,'normalization':self.ds.normalization(),'depth_mode':mode};self.set_id=hashlib.sha256(json.dumps(protocol,sort_keys=True).encode()).hexdigest();write(self.out/'validation_set.json',{'id':self.set_id,**protocol,'unavailable':self.pending})
+                self.provider.close();assert self.members;protocol={'version':('original-entity-wrist-one-hist4-f50-v2' if self.ds.current_rgb_only else 'original-entity-wrist-four-f50-v1'),'members':self.members,'normalization':self.ds.normalization(),'depth_mode':mode};self.set_id=hashlib.sha256(json.dumps(protocol,sort_keys=True).encode()).hexdigest();write(self.out/'validation_set.json',{'id':self.set_id,**protocol,'unavailable':self.pending})
             torch.mps.synchronize();t=time.monotonic();components=[]
             for b,seed in self.cache:
                 torch.manual_seed(seed);torch.mps.manual_seed(seed);losses,_,_=supervised_batch_losses(policy,b,config,device,mode,False,1.,*coeffs,micro_batch_size=2);v={k:float(x) for k,x in losses.items()};assert all(np.isfinite(x) for x in v.values());components.append(v)

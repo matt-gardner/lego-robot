@@ -145,7 +145,8 @@ class EntityPolicy:
         self.action_mean = np.asarray(normalization["action_mean"], dtype=np.float32)
         self.action_std = np.asarray(normalization["action_std"], dtype=np.float32)
         self.tokenizer = self.policy.model.vlm_with_expert.processor.tokenizer
-        self.images: deque[np.ndarray] = deque(maxlen=self.config.history_steps)
+        self.visual_steps = 1 if self.config.current_rgb_only else self.config.history_steps
+        self.images: deque[np.ndarray] = deque(maxlen=self.visual_steps)
         self.states: deque[np.ndarray] = deque(maxlen=self.config.history_steps)
         self.actions: deque[np.ndarray] = deque(maxlen=self.config.history_steps)
         self.action_noise: torch.Tensor | None = None
@@ -161,8 +162,8 @@ class EntityPolicy:
         image = sim.image()
         state = sim.state()
         self.images = deque(
-            (image.copy() for _ in range(self.config.history_steps)),
-            maxlen=self.config.history_steps,
+            (image.copy() for _ in range(self.visual_steps)),
+            maxlen=self.visual_steps,
         )
         self.states = deque(
             (state.copy() for _ in range(self.config.history_steps)),

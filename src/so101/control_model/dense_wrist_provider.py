@@ -68,7 +68,7 @@ class DenseProvider:
 
 def verify_sample(ds,i,provider,limits):
     import torch
-    epi,offset=ds.samples[i]; source,episode,rows=ds.episodes[epi]; sample=ds[i]; raw=Path(episode['dense_recording']); prior_slice=rows[offset-3:offset+1]; target_slice=rows[offset:offset+ds.horizon]; assert len(set(sample['task'])) and tuple(sample['images'].shape)==(4,3,240,320) and not sample['action_is_pad'].any();assert [v['source_frame'] for v in provider.images]==[r['source_frame'] for r in prior_slice]
+    epi,offset=ds.samples[i]; source,episode,rows=ds.episodes[epi]; sample=ds[i]; raw=Path(episode['dense_recording']); prior_slice=rows[offset-3:offset+1]; target_slice=rows[offset:offset+ds.horizon]; assert len(set(sample['task'])) and tuple(sample['images'].shape)==(1 if ds.current_rgb_only else 4,3,240,320) and not sample['action_is_pad'].any();assert [v['source_frame'] for v in provider.images]==[r['source_frame'] for r in (prior_slice[-1:] if ds.current_rgb_only else prior_slice)]
     sha_images=[hashlib.sha256(np.rint(v.permute(1,2,0).numpy()*255).astype('uint8').tobytes()).hexdigest() for v in sample['images']]; assert sha_images==[x['sha256'] for x in provider.images]; t=[r['tick'] for r in prior_slice];ft=[r['tick'] for r in target_slice];
     with np.load(raw/'public/native_causal.npz',allow_pickle=False) as pack:
         np.testing.assert_allclose(sample['history_state'].numpy()*ds.state_std+ds.state_mean,encode(pack['joint_q_rad'][t],limits),atol=2e-5);np.testing.assert_allclose(sample['history_action'].numpy()*ds.action_std+ds.action_mean,encode(pack['previous_applied_joint_setpoints_rad'][t],limits),atol=2e-5)
