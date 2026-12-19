@@ -1,0 +1,274 @@
+{
+  "attempt_id": "I00062-s1902-b64-grasp",
+  "command": "grasp",
+  "seed": 1902,
+  "split": null,
+  "split_group": "list26:seed_1902",
+  "part": "3010pzi",
+  "target": 64,
+  "pile": "/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v13-0616-list26/batch_1870-1909/seed_01902/pile_0001",
+  "source_base": "5f7148e",
+  "collector_commit": "d9cff8ed2ee8eea4e72474b95cc547205fdea67c",
+  "initial_geometry_hint": {
+    "ranking": "initial geometry hint only; no retargeting. Actual PLACE goal requires measured secure grasp and frozen landing plan",
+    "destination_hint_clearance_mm": -6.233322856721434,
+    "initial_push_approach_gap_mm": null,
+    "initial_hint_shift_mm": 20.0,
+    "estimated_fixed_camera_goal_ray_margin_mm": null,
+    "swept": {
+      "method": "no full-arm clear vertical plan in bounded shortlist; original radial attempt retained as an explicit exploration, never geometry-qualified",
+      "trials": [
+        {
+          "target": 64,
+          "side_deg": 0,
+          "radius_m": 0.225,
+          "counts": {
+            "reach": 0,
+            "flat": 0,
+            "covered": 0,
+            "width": 0,
+            "jaw_band": 0,
+            "ik": 0,
+            "swept": 1,
+            "graspable": 0,
+            "parts": 137
+          }
+        },
+        {
+          "target": 64,
+          "side_deg": 25,
+          "radius_m": 0.205,
+          "counts": {
+            "reach": 0,
+            "flat": 0,
+            "covered": 0,
+            "width": 0,
+            "jaw_band": 0,
+            "ik": 0,
+            "swept": 1,
+            "graspable": 0,
+            "parts": 137
+          }
+        },
+        {
+          "target": 64,
+          "side_deg": -25,
+          "radius_m": 0.205,
+          "counts": {
+            "reach": 0,
+            "flat": 0,
+            "covered": 0,
+            "width": 0,
+            "jaw_band": 0,
+            "ik": 0,
+            "swept": 1,
+            "graspable": 0,
+            "parts": 137
+          }
+        },
+        {
+          "target": 131,
+          "side_deg": 0,
+          "radius_m": 0.225,
+          "counts": {
+            "reach": 0,
+            "flat": 1,
+            "covered": 0,
+            "width": 0,
+            "jaw_band": 0,
+            "ik": 0,
+            "swept": 0,
+            "graspable": 0,
+            "parts": 137
+          }
+        },
+        {
+          "target": 131,
+          "side_deg": 25,
+          "radius_m": 0.205,
+          "counts": {
+            "reach": 0,
+            "flat": 1,
+            "covered": 0,
+            "width": 0,
+            "jaw_band": 0,
+            "ik": 0,
+            "swept": 0,
+            "graspable": 0,
+            "parts": 137
+          }
+        },
+        {
+          "target": 131,
+          "side_deg": -25,
+          "radius_m": 0.205,
+          "counts": {
+            "reach": 0,
+            "flat": 1,
+            "covered": 0,
+            "width": 0,
+            "jaw_band": 0,
+            "ik": 0,
+            "swept": 0,
+            "graspable": 0,
+            "parts": 137
+          }
+        },
+        {
+          "target": 130,
+          "side_deg": 0,
+          "radius_m": 0.225,
+          "counts": {
+            "reach": 0,
+            "flat": 1,
+            "covered": 0,
+            "width": 0,
+            "jaw_band": 0,
+            "ik": 0,
+            "swept": 0,
+            "graspable": 0,
+            "parts": 137
+          }
+        },
+        {
+          "target": 130,
+          "side_deg": 25,
+          "radius_m": 0.205,
+          "counts": {
+            "reach": 0,
+            "flat": 1,
+            "covered": 0,
+            "width": 0,
+            "jaw_band": 0,
+            "ik": 0,
+            "swept": 0,
+            "graspable": 0,
+            "parts": 137
+          }
+        },
+        {
+          "target": 130,
+          "side_deg": -25,
+          "radius_m": 0.205,
+          "counts": {
+            "reach": 0,
+            "flat": 1,
+            "covered": 0,
+            "width": 0,
+            "jaw_band": 0,
+            "ik": 0,
+            "swept": 0,
+            "graspable": 0,
+            "parts": 137
+          }
+        }
+      ]
+    }
+  },
+  "accepted_list": "/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v13-0616-list26/batch_1870-1909/accepted.json",
+  "accepted_sha256": "b6c65ed53f9fa7d36b15c0ed063cf53aa8365e730c3aebdacf34ade4937561b4",
+  "accepted_record": {
+    "pile": "seed_01902/pile_0001",
+    "hspeed": 0.4272245867819263,
+    "travel": 0.07614646108127646,
+    "part_hspeed": "4187",
+    "part_travel": "3010pt6",
+    "hard_motion": false,
+    "hm_lin": 0.000926503429689255,
+    "hm_ang": 0.11842562269200674,
+    "post_accept_max_net_mm": 0.03797799442425644,
+    "post_accept_max_path_mm": 0.03999966427531852,
+    "post_accept_worst_part": "3004p12",
+    "not_fully_at_rest": false,
+    "post_accept_max_window_path_mm": 0.03733122333606189,
+    "post_accept_max_window_rot_rad": 0.0050486689045441124,
+    "post_accept_rejected_path": false,
+    "post_accept_rejected_rot": false,
+    "post_accept_rejected_warm": false,
+    "post_accept_rejected_cold": false,
+    "post_accept_cold_max_net_mm": 0.1185763733033181,
+    "post_accept_cold_worst_part": "3004p12",
+    "post_accept_cold_not_fully_at_rest": true,
+    "post_accept_cold_max_window_path_mm": 0.11911484533124435,
+    "post_accept_cold_max_window_rot_rad": 0.017501500939823927,
+    "post_accept_cold_rejected_path": false,
+    "post_accept_cold_rejected_rot": false
+  },
+  "pile_sha256": "0004181b22d04d0c47e47e61e9209f56684f3121a8d271ca63588a0fd17fbefa",
+  "snapshot_sha256": "a01a5ef77e3e34a7ddd5d20776b53319f60a781525775458ebdd180b0a04cc0c",
+  "wheel_sha256": "284581ad2ada2ae0dd1a5f3cc214784ffa54827513f9a55622160073c0b92644",
+  "native_sha256": "ca0b69a5dedae1eed54a321e10eb8c156321d976acf3bacc461544941538e042",
+  "robot_sha256": "6d84c23507dfb4d2a61217d4f78f64821a04b528e817d146f95735064da59176",
+  "env": {
+    "OPENBLAS_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "RAYON_NUM_THREADS": "1",
+    "LP_NUM_THREADS": "1",
+    "MUJOCO_GL": "egl",
+    "PYOPENGL_PLATFORM": "egl",
+    "EGL_PLATFORM": "surfaceless",
+    "LEGOPHYS_PROFILE": "exact",
+    "LEGOPHYS_STICK_R1": "1",
+    "ARM_DT": "0.002",
+    "JAW_BAND_RULE": "swept",
+    "OPEN_FRAC": "0.3",
+    "ROBOT_FILE": "/mnt/dockyard/lego-robot-data/outputs/dense-pick/scan/robot-6d84c235.json",
+    "PILE": "/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v13-0616-list26/batch_1870-1909/seed_01902/pile_0001",
+    "TARGET": "64",
+    "CMD": "grasp",
+    "R_TARGET": ".225",
+    "GOAL_DIST": ".09",
+    "GRASP_ONLY": "1"
+  },
+  "source_camera_policy": {
+    "camera": {
+      "lookat": [
+        0.205,
+        0,
+        0.01
+      ],
+      "distance": 0.4,
+      "azimuth": 145,
+      "elevation": -72
+    },
+    "width": 256,
+    "height": 192,
+    "source_frame": 0,
+    "source_camera": "external",
+    "source_time_s": 0,
+    "policy": "fixed before actions; require measured visible object and visible destination center on table"
+  },
+  "started": "2026-12-19T21:09:36.610488+00:00",
+  "status": "probe_timeout",
+  "actual_images": false,
+  "trainer_load_test": false,
+  "input_ready": false,
+  "collection_intent": "place",
+  "mix_decision": {
+    "policy": "place-only-coordinator-release-v1",
+    "grounded": {
+      "view": 24,
+      "grasp": 10,
+      "place": 4,
+      "push": 12
+    },
+    "confirmed": {
+      "view": 24,
+      "grasp": 10,
+      "place": 4,
+      "push": 15
+    },
+    "pending_reservations": {
+      "view": 0,
+      "grasp": 0,
+      "place": 0,
+      "push": 0
+    },
+    "selected": "place",
+    "view_generation": false,
+    "global_release": "coordinate before exit; compare confirmed PLACE to largest other confirmed command"
+  },
+  "private_acquisition_for": "I00062-s1902-b64-held-place",
+  "generation_ended": "2026-12-19T21:32:56.626666+00:00"
+}
