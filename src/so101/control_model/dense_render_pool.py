@@ -71,7 +71,7 @@ class DenseRenderPool:
     def submit(self,slot,ordinal,request):
         self._check(slot)
         if self.pending[slot] is not None: raise RuntimeError('slot already has outstanding request')
-        if type(ordinal) is not int or ordinal <= self.highest[slot]: raise ValueError('expected increasing nonnegative ordinal within slot')
+        if type(ordinal) is not int or ordinal <= self.highest[slot] or ordinal in self.pending: raise ValueError('expected unique active ordinal increasing within slot')
         self.pipes[slot].send((ordinal,request))
         self.pending[slot], self.highest[slot] = ordinal, ordinal
 
