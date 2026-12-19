@@ -72,8 +72,16 @@ def _transform(rot,pos):
     m=np.eye(4);m[:3,:3]=rot;m[:3,3]=pos;return mi.ScalarTransform4f(m)
 
 
-def _mesh(name,v,color,p):
-    v=v.reshape(-1,3); prop=mi.Properties(); prop['bsdf']=mi.load_dict({'type':'roughplastic','alpha':p['plastic_roughness'],'int_ior':p['plastic_ior'],'diffuse_reflectance':{'type':'rgb','value':np.asarray(color).reshape(-1,3)[0].tolist()}})
+def _mesh(name,v,color,p,materials=None):
+    v=v.reshape(-1,3); prop=mi.Properties()
+    rgb = tuple(np.asarray(color).reshape(-1,3)[0].tolist())
+    key = (p['plastic_roughness'], p['plastic_ior'], rgb)
+    bsdf = materials.get(key) if materials is not None else None
+    if bsdf is None:
+        bsdf = mi.load_dict({'type':'roughplastic','alpha':key[0],'int_ior':key[1],'diffuse_reflectance':{'type':'rgb','value':list(rgb)}})
+        if materials is not None:
+            materials[key] = bsdf
+    prop['bsdf'] = bsdf
     m=mi.Mesh(name,len(v),len(v)//3,prop,has_vertex_normals=False); pars=mi.traverse(m);pars['vertex_positions']=np.asarray(v,np.float32).ravel();pars['faces']=np.arange(len(v),dtype='uint32');pars.update(); m.add_attribute('vertex_color',3,np.asarray(np.broadcast_to(color,v.shape),np.float32).ravel());return m
 
 
@@ -101,18 +109,21 @@ class RecordedPhotoRenderer:
         # wavefront storage on unified memory; keep all 1024 samples in one film.
         if variant == 'metal_ad_rgb': scene['integrator']['samples_per_pass'] = 256
         root=Path(os.environ.get('SO101_LDRAW_SOURCE',DEFAULT_LDRAW)); groups={}
+        # Private, immutable materials within this scene only. Keep every
+        # triangle and per-print material assignment, including roughness/IOR.
+        materials = {} if getattr(self, 'share_mesh_materials', False) else None
         with zipfile.ZipFile(root/'complete.zip') as archive:
             lib=_Library(archive,root)
             for i,x in enumerate(texts):
                 nm=x['part_id']; key='cad_group_'+nm
                 if nm not in groups:
-                    v,c=lib.part(nm,x['frame']); palette,which=np.unique(c,axis=0,return_inverse=True); groups[nm]={'type':'shapegroup',**{f'cad{k}':_mesh(f'cad{k}',v[which==k],rgb0,p) for k,rgb0 in enumerate(palette)}}
+                    v,c=lib.part(nm,x['frame']); palette,which=np.unique(c,axis=0,return_inverse=True); groups[nm]={'type':'shapegroup',**{f'cad{k}':_mesh(f'cad{k}',v[which==k],rgb0,p,materials) for k,rgb0 in enumerate(palette)}}
                 scene[key]=groups[nm];scene[f'b{i}']={'type':'instance','group':{'type':'ref','id':key}}
         with np.load(PROFILES/'dense_arm_visual_v1.npz',allow_pickle=False) as rig:
             meta=self._rig=json.loads(rig['meta'].item())
             for g in meta['geoms']:
                 i=g['id']; kind=g['kind']; rgb=_linear(np.array(g['color'],np.float32));bs={'type':'roughplastic','alpha':p['plastic_roughness'],'diffuse_reflectance':{'type':'rgb','value':rgb.tolist()}}
-                if kind=='mesh':obj=_mesh('robot',rig[f'v{i}'][rig[f'f{i}']],rgb,p)
+                if kind=='mesh':obj=_mesh('robot',rig[f'v{i}'][rig[f'f{i}']],rgb,p,materials)
                 elif kind=='plane':obj=mi.load_dict({'type':'rectangle','to_world':T.scale([2,2,1]),'bsdf':{**bs,'alpha':p['table_roughness'],'diffuse_reflectance':{'type':'rgb','value':p['table_linear_rgb']}}})
                 elif kind=='box':obj=mi.load_dict({'type':'cube','to_world':T.scale(g['size']),'bsdf':bs})
                 elif kind=='cylinder':

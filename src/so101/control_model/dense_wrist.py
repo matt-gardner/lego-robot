@@ -13,6 +13,9 @@ from so101.dense_oriented_command import projected_disk_mask
 
 class DenseWristScene(RecordedPhotoRenderer):
     wrist_only = True
+    # Experimental opt-in; production geometry/material objects stay unchanged.
+    share_mesh_materials = False
+    first_hit_labels = False
 
     def __init__(self, path, *, variant='llvm_ad_rgb'):
         super().__init__(path, variant=variant)
@@ -39,7 +42,10 @@ class DenseWristScene(RecordedPhotoRenderer):
         self._frame(frame)
         sensor = self._sc.sensors()[0]
         rays, _ = sensor.sample_ray(0, .5, self.pixel_centers, mi.Point2f(.5))
-        hit = self._sc.ray_intersect(rays)
+        # Only the nearest instance ID and ray parameter are consumed. Do not
+        # construct a SurfaceInteraction (normal/UV/differentials/BSDF data).
+        hit = (self._sc.ray_intersect_preliminary(rays) if self.first_hit_labels
+               else self._sc.ray_intersect(rays))
         masks = [np.asarray(hit.instance == self.target_shape).reshape(240,320)]
         centers = [self._bodies[frame,self.target_index,:3]]
         roles = ['object']
