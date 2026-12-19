@@ -144,6 +144,8 @@ def resume_training_log(saved: dict, requested_config: dict, step: int,
         if name in requested_config:
             previous_config.setdefault(name, False)
     execution_defaults = {"gradient_accumulation": False, "micro_batch_size": 16}
+    if (requested_config.get('pile_sampler',{}).get('mode')=='parallel' and previous_config.get('batch_size')==1 and requested_config.get('batch_size')==8 and previous_config.get('pile_sampler')==requested_config['pile_sampler'] and saved.get('pile_consumed_cursor')==step):
+        execution_defaults['batch_size']=1  # recorded boundary migration, not an optimizer reset
     for name, default in execution_defaults.items():
         if name in requested_config:
             previous_config.setdefault(name, default)
@@ -529,8 +531,8 @@ def train(
     dense_pile_mode: str | None = None,
     dense_pile_parent: Path | None = None,
 ) -> None:
-    if dense_pile_mode is not None and (dense_pile_mode not in ('serial','parallel') or dense_live_qualification is None or dense_pile_parent is None or batch_size!=1 or tasks or phase_prompts):
-        raise ValueError('Pile loader requires pinned signed dense phase, full train split, batch one and verified weights-only parent')
+    if dense_pile_mode is not None and (dense_pile_mode not in ('serial','parallel') or dense_live_qualification is None or dense_pile_parent is None or batch_size not in (1,8) or tasks or phase_prompts):
+        raise ValueError('Pile loader requires pinned signed dense phase, full train split, supported batch size and verified weights-only phase parent')
     if dense_pile_mode is None and dense_pile_parent is not None:raise ValueError('Unexpected pile parent')
     if benchmark_only_allow_unadmitted:
         benchmark_root = Path(__file__).resolve().parents[2] / "outputs"
@@ -852,7 +854,8 @@ def train(
     if pile_schedule is not None:
         import atexit
         from so101.control_model.pile_training_loader import TrainingLoader
-        assert log['pile_consumed_cursor']==start_step-1
+        assert log['pile_consumed_cursor']==sum(r['batch_size'] for r in log['steps']) and len(log['steps'])==start_step-1
+        segment_example_start=log['pile_consumed_cursor']
         pile_loader=TrainingLoader(pile_schedule,log['pile_consumed_cursor'],dense_pile_mode=='parallel',dataset,collection);atexit.register(pile_loader.close)
     for step in range(start_step, steps + 1):
         if (output / "STOP").exists() or (dense_provider is not None and time.monotonic()-segment_start>=dense_segment_seconds):
@@ -873,7 +876,7 @@ def train(
             matched_step = False
         if pile_loader is not None:
             assert not matched_step
-            sample,pile_last,pile_accounting,pile_telemetry=pile_loader.get();batch=default_collate([sample]);del sample
+            batch,pile_last,pile_accounting,pile_telemetry,pile_packets,pile_lasts=pile_loader.get_batch(batch_size)
         elif matched_phase == 1:
             batch = default_collate([
                 dataset[index]
@@ -945,7 +948,7 @@ def train(
         if dense_provider is not None:
             wall=time.monotonic()-segment_loop_started; completed=step-start_step+1
             if pile_loader is not None:
-                log['pile_consumed_cursor']=pile_loader.committed();row['pile_producer']=pile_telemetry
+                cursor=log['pile_consumed_cursor']=pile_loader.committed(batch_size);row.update(pile_producer=pile_telemetry,pile_windows=pile_packets,batch_live_samples=pile_lasts,samples_seen=cursor,ordinal_start=cursor-batch_size,next_ordinal=cursor,image_batch_shape=list(batch['images'].shape),action_batch_shape=list(batch['actions'].shape),batch_fill_seconds=data_seconds,segment_examples_per_hour=3600*(cursor-segment_example_start)/wall)
             row.update(action_head_max_delta=head_delta,last_live_sample=pile_last if pile_loader is not None else dense_provider.last,
                        render_accounting=pile_accounting if pile_loader is not None else dense_provider.finish_update(batch_size),
                        segment_completed_updates=completed,segment_loop_wall_seconds=wall,
@@ -988,7 +991,7 @@ def train(
             )
         if dense_panel is not None and (step % validation_interval==0 or step==steps):
             optimizer.zero_grad(set_to_none=True);log['status']='evaluating';atomic_json(output/'sft_training.json',log)
-            metrics=dense_panel.evaluate(policy,entity_config,device,depth_mode,(action_coefficient,box_coefficient,offscreen_center_coefficient),step,start_step-1);log['validation'].append(metrics);log['status']='training';atomic_json(output/'sft_training.json',log)
+            metrics=dense_panel.evaluate(policy,entity_config,device,depth_mode,(action_coefficient,box_coefficient,offscreen_center_coefficient),step,start_step-1,row['samples_seen']);log['validation'].append(metrics);log['status']='training';atomic_json(output/'sft_training.json',log)
     if pile_loader is not None:
         atexit.unregister(pile_loader.close);pile_loader.close()
     log["status"] = "stopped" if completed_step < steps else "completed"

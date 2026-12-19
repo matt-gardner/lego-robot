@@ -37,8 +37,15 @@ class TrainingLoader:
         from .dense_render_pool import DenseRenderPool
         self.pool=DenseRenderPool(nslots=4,catalog=Path(catalog)/'collection.json');self.queue=OrderedRequests(schedule,DatasetBridge(dataset,self.pool),cursor,parallel);self.cursor=cursor;self.schedule=schedule
     def get(self):
-        d=self.schedule.draw(self.cursor);packet,wait=self.queue.next();sample=packet['sample'];last=packet['last'];assert tuple(sample['images'].shape)==(1,3,240,320) and tuple(sample['history_state'].shape)==(4,6) and tuple(sample['actions'].shape)==(50,6) and not sample['action_is_pad'].any() and not sample['entity_depth_valid'].any() and not sample['entity_camera_position'].any();assert packet['accounting']['rgb_frames']==1 and packet['accounting']['label_calls']==51 and packet['accounting']['fallback_frames']==0 and len(last['images'])==1
+        d=self.schedule.draw(self.queue.cursor);packet,wait=self.queue.next();assert packet['ordinal']==d.ordinal;sample=packet['sample'];last=packet['last'];assert tuple(sample['images'].shape)==(1,3,240,320) and tuple(sample['history_state'].shape)==(4,6) and tuple(sample['actions'].shape)==(50,6) and not sample['action_is_pad'].any() and not sample['entity_depth_valid'].any() and not sample['entity_camera_position'].any();assert packet['accounting']['rgb_frames']==1 and packet['accounting']['label_calls']==51 and packet['accounting']['fallback_frames']==0 and len(last['images'])==1
         report={k:v for k,v in packet.items() if k not in ('sample','last','accounting')};report.update(queue_wait_s=wait,ordinal=d.ordinal,worker_seed=d.seed,queue_outstanding=len(self.queue.outstanding),available_bytes=psutil.virtual_memory().available,trainer_rss_bytes=psutil.Process().memory_info().rss,draw_things_observed=any('draw things' in (p.info['name'] or '').lower() or 'draw-things' in (p.info['name'] or '').lower() for p in psutil.process_iter(['name'])),pressure_level=subprocess.check_output(['/usr/sbin/sysctl','-n','kern.memorystatus_vm_pressure_level'],text=True).strip());return sample,last,packet['accounting'],report
-    def committed(self):
-        assert self.queue.cursor==self.cursor+1;self.cursor=self.queue.cursor;return self.cursor
+    def get_batch(self,n):
+        assert n>0 and self.cursor==self.queue.cursor
+        from torch.utils.data import default_collate
+        items=[self.get() for _ in range(n)];samples,lasts,counts,info=zip(*items,strict=True)
+        assert [x['ordinal'] for x in info]==list(range(self.cursor,self.cursor+n))
+        batch=default_collate(samples);assert tuple(batch['images'].shape)==(n,1,3,240,320)
+        combined={k:sum((v[k] for v in counts),[]) if k=='recording_ids' else sum(v[k] for v in counts) for k in counts[0]};return batch,lasts[-1],combined,info[-1],list(info),list(lasts)
+    def committed(self,n=1):
+        assert self.queue.cursor==self.cursor+n;self.cursor=self.queue.cursor;return self.cursor
     def close(self):self.pool.close()

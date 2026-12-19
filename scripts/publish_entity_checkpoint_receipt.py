@@ -68,6 +68,9 @@ def publish(run):
                 raise ValueError('Missing or invalid dense sample/update evidence')
             receipt.update(dense_data_identity=binding, trainer_reported_action_head_max_delta=delta,
                            last_live_sample={k:sample[k] for k in ('row','recording_sha256','tick')})
+        if 'pile_windows' in row:
+            count=row['batch_size'];cursor=log['pile_consumed_cursor'];windows=row['pile_windows'];assert cursor==sum(r['batch_size'] for r in log['steps'])==row['samples_seen']==row['next_ordinal'];assert row['ordinal_start']==cursor-count and [w['ordinal'] for w in windows]==list(range(cursor-count,cursor));assert row['image_batch_shape']==[count,1,3,240,320] and row['render_accounting']['samples']==count and row['render_accounting']['label_calls']==51*count
+            receipt.update(committed_optimizer_step=n,committed_example_cursor=cursor,consumed_ordinals=[w['ordinal'] for w in windows],physical_batch_size=row['micro_batch_size'],effective_batch_size=count,image_batch_shape=row['image_batch_shape'])
         if _signature(os.fstat(f.fileno())) != ident or _signature(path.stat()) != ident:
             raise RuntimeError('Checkpoint replaced or modified during verification; no receipt published')
         prior=json.loads(dst.read_text()) if dst.exists() else None
