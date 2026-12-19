@@ -1,0 +1,14 @@
+# Command-time two-camera provenance — negative visibility example
+
+No positive dual-visible example identified in `review-first-47-grounded.json` (SHA `ecbe2c55cfe60bcd866f1020856ee29d7c88d1e897e4626d9a7d12f080ccede6`). Inspected only `000000.png` from the external and wrist archives of all 47 rows, using the existing external command box to identify the selected object. At command time the wrist views show jaws, rim/background; the selected brick is not identifiable. This is a visual assessment, not an instrumented count of zero pixels. External grounding and terminal VIEW success are not proof of initial wrist visibility.
+
+Representative non-held-out case: `I00100-s1945-b124-view`. Shared root `D=/mnt/dockyard/lego-robot-data/outputs/day-20261218/I/continuous-001`. Source directory `$D/I00100-s1945-b124-view`.
+
+| Observation | Path in source directory | SHA-256 |
+|---|---|---|
+| Wall (named `external` in this dataset) | `external.png.zip::000000.png` | `79c87aece5141da1bd478c2fa54bef06e0562ef70c71279562967660b8351677` |
+| Wrist | `wrist.png.zip::000000.png` | `e7ece813de8932cda60be11fd14a838d44c43b8e77bf52efeed57fc53bdb8705` |
+
+Unmodified single-frame copies only: `$D/checkpoints/observation-only-s1945-t0/{external,wrist}/000000.png`. Both images are 256×192. `aligned_controls.npz:obs_time_s[0]=0.0`, `obs_completed_ticks[0]=0`. `public_command.json` specifies `phrase=view`, `source_timestamp=0.0`, `source_camera=external` and one `selected-object` box. `label_receipt.json` records its image digest and 2,105 visible external target pixels. This is a reconstructed external visible-segmentation bounding rectangle in `box_cxcywhr` format, not a human-drawn physical orientation. No wrist-frame selection or oriented command box exists at this time. A wrist box **cannot be annotated reliably from these pixels**; mark it unavailable, not zero-sized, not a projection and not a later observation.
+
+Camera provenance only (do not use private fields from the diagnostic files as planner inputs): `camera.json` gives resolution, frame indexing, external look-at/distance/azimuth/elevation and the renderer/fixture digests. `label_receipt.json.external_camera` gives the external pose basis and frustum. The cited repository fixture `rust/legophys/fasttests/fixtures/stack_place_3003_press.json` (SHA `d23c08a35fb8ed9a67ac3bfa22458717cfb419035fe1e904c57f1f2ea20930af`) defines fixed `wrist_cam` on `camera_mount`: local position `[-0.00296,0.05436,-0.05310]` m, quaternion `[0.958280,-0.285792,-0.001556,0.004547]` (wxyz), fovy 61°. No time-indexed wrist world extrinsics or wrist box in the public command. No hidden target coordinates, later frames or inference were used for this assessment. This packet is for inspecting missing visibility, not a positive example or a training admission.
