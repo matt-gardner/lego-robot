@@ -1,0 +1,16 @@
+{
+  "protocol": "I.observation-only-decision-time.v1",
+  "declaration_commit": "3455937",
+  "attempt_id": "I00034-s1872-b136-push",
+  "manifest_sha256": "3dd128e340abaacf644f7dce42337d455e9d3ee2d9b3dd273afd7f08c9e1dc9c",
+  "generation_ended_utc": "2026-12-19T16:44:38.358814+00:00",
+  "status": "probe_timeout",
+  "reason": "No episode, alignment, original public selection or RGB archives were recorded. No decision tick can be recovered. Visibility is unknown, not zero.",
+  "rows": [
+    {"scheduled_s":1,"status":"missing","decision_row":null,"completed_ticks":null,"next_control_row":null,"observation_s":null,"frame_pair":null,"identity":"unknown","visibility":"unknown","full_wrist_box":null},
+    {"scheduled_s":2,"status":"missing","decision_row":null,"completed_ticks":null,"next_control_row":null,"observation_s":null,"frame_pair":null,"identity":"unknown","visibility":"unknown","full_wrist_box":null},
+    {"scheduled_s":3,"status":"missing","decision_row":null,"completed_ticks":null,"next_control_row":null,"observation_s":null,"frame_pair":null,"identity":"unknown","visibility":"unknown","full_wrist_box":null}
+  ],
+  "next_in_generation_order": "I00035-s1874-b108-grasp",
+  "continuation": "Use the same predeclared schedule for the next ordinary non-held-out recording. Do not select by grade or visibility. No extra collection."
+}
