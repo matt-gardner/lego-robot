@@ -1,0 +1,218 @@
+"""Correctness-first native experiment; no trainer imports, disk image cache or quality overrides.
+
+Run only at an owner-coordinated idle boundary. The first experiment is the
+candidate so unsupported recording fails before any long baseline workload.
+The state gate and byte-exact gate are separate; an exact mismatch always
+prevents adoption. Optional timing is diagnostic only after the state gate.
+"""
+import argparse
+import gc
+import hashlib
+import json
+from pathlib import Path
+import platform
+import resource
+import subprocess
+import time
+
+import drjit as dr
+import mitsuba as mi
+import numpy as np
+import psutil
+import so101.control_model.dense_wrist as wrist
+from so101.experimental_wrist_replay import ReplayWristScene
+from so101.live_dense_photo import PROFILES
+
+# Same camera/arm + same seed for target movement, recorded PLACE target pose
+# borrowed from frame 358 only for this adversarial stale-AS test. Never a
+# training example or a performance input. All other states are unmodified.
+PROBES = [
+    ('view_initial', 'V',50,1158,False),
+    ('view_move',    'V',80,1158,False),
+    ('view_seed',    'V',80,1188,False),
+    ('place_initial','P',490,1598,False),
+    ('place_objmove','P',490,1598,True),
+    ('place_restore','P',490,1598,False),
+    ('view_return',  'V',80,1188,False),
+    ('view_next',    'V',81,1189,False),
+]
+
+
+def emit(**fields):
+    print(json.dumps(fields, allow_nan=False, sort_keys=True), flush=True)
+
+
+def sha(a):
+    return hashlib.sha256(a.tobytes()).hexdigest()
+
+
+def guard():
+    if psutil.virtual_memory().available < 12*2**30 or psutil.Process().memory_info().rss > 52*2**30:
+        raise MemoryError('native headroom guard')
+
+
+def timed(fn,*a,**kw):
+    t=time.perf_counter();cpu=time.thread_time()
+    v=fn(*a,**kw);dr.sync_thread()
+    return v,dict(wall_s=time.perf_counter()-t,main_cpu_s=time.thread_time()-cpu)
+
+
+def image_diff(a,b):
+    d=abs(a.astype(np.int16)-b.astype(np.int16))
+    return dict(max_code=int(d.max()),different_channels=int(np.count_nonzero(d)),mae=float(d.mean()))
+
+
+def open_scene(cls, path):
+    guard()
+    s,t=timed(cls.open,path,variant='metal_ad_rgb')
+    assert mi.variant()=='metal_ad_rgb' and s._profile['samples']==1024 and len(s._sc.sensors())==1
+    return s,t
+
+
+def probes(cls,paths,arm):
+    scenes={}
+    out={}
+    original_box=wrist.oriented_box_from_mask
+    masks=[]
+    def capture(mask):
+        masks.append(mask.copy())
+        return original_box(mask)
+    wrist.oriented_box_from_mask=capture
+    try:
+        for name,which,frame,seed,objmove in PROBES:
+            guard()
+            if which not in scenes:
+                scenes[which],_=open_scene(cls,paths[which])
+                if which=='P':
+                    original_pose=scenes[which]._bodies[490,scenes[which].target_index].copy()
+            s=scenes[which]
+            if which=='P':
+                new=s._bodies[358,s.target_index] if objmove else original_pose
+                if not np.array_equal(s._bodies[frame,s.target_index],new):
+                    s._bodies[frame,s.target_index]=new
+                    s._index=None  # production pose updater must apply the changed instance
+            s._frame(frame);dr.sync_thread()
+            count0=getattr(getattr(s,'trace_graph',None),'n_recordings',None)
+            # The reference query is AFTER the RGB result, not a way to update
+            # a captured acceleration owner/film before the candidate runs.
+            im=s._render(0,seed);dr.sync_thread()
+            assert im.shape==(240,320,3) and im.dtype==np.uint8
+            masks.clear(); labels=s.wrist_labels(frame);dr.sync_thread()
+            out[name]=dict(im=im, masks=list(masks), labels=labels, poses=[sha(s._bodies[frame]),sha(s._links[frame])])
+            emit(stage='state_probe',arm=arm,name=name,scene=which,frame=frame,seed=seed,
+                 pose_sha=out[name]['poses'],rgb_sha=sha(im),labels=labels,mask_hashes=[sha(m) for m in masks],
+                 target_pixels=int(masks[0].sum()),recordings_before=count0,
+                 recordings_after=getattr(getattr(s,'trace_graph',None),'n_recordings',None))
+    finally:
+        wrist.oriented_box_from_mask=original_box
+        scenes.clear()
+    return out
+
+
+def compare(B,A0,A1):
+    quality=True; exact=True; all_fields=True
+    for name in A0:
+        a,r,b=A0[name],A1[name],B[name]
+        d0=image_diff(a['im'],r['im']);d=image_diff(a['im'],b['im'])
+        fields=(a['poses']==r['poses']==b['poses'] and a['labels']==r['labels']==b['labels'] and
+                len(a['masks'])==len(b['masks'])==len(r['masks']) and
+                all(np.array_equal(x,y) and np.array_equal(x,z) for x,y,z in zip(a['masks'],r['masks'],b['masks'])))
+        # Tiny-error guard only for stale-state diagnostics, NOT image parity
+        # or adoption. Reject a diffuse small bias as well as a large outlier.
+        tiny=lambda v:v['max_code']<=1 and v['different_channels']<=23  # ≤0.01% of channels
+        quality &= tiny(d) and tiny(d0); exact &= not d['different_channels'] and not d0['different_channels'];all_fields &= fields
+        emit(stage='quality',name=name,stock_repeat=d0,candidate=d,mask_labels_pose_exact=fields)
+    state=True
+    for mode,old,new in [('pose','view_initial','view_move'),('seed','view_move','view_seed'),
+                        ('switch','view_seed','place_initial'),('as','place_initial','place_objmove'),
+                        ('as_restore','place_objmove','place_restore'),('switch_back','place_restore','view_return')]:
+        region=np.ones((240,320),dtype=bool)
+        if mode.startswith('as'):
+            region=np.logical_xor(A0[old]['masks'][0],A0[new]['masks'][0])
+        if region.sum()<16:
+            emit(stage='unusable_contrast',mode=mode,roi_pixels=int(region.sum()));state=False;continue
+        old_ref=A0[old]['im'][region];new_ref=A0[new]['im'][region];got=B[new]['im'][region]
+        contrast=image_diff(old_ref,new_ref);wrong=image_diff(old_ref,got);right=image_diff(new_ref,got)
+        # This contrast must positively discriminate from the WRONG stale
+        # result. Compare on target-mask XOR specifically for stale-TLAS tests.
+        passed=(contrast['different_channels']>=.01*old_ref.size and contrast['max_code']>=2 and
+                wrong['mae']>=100*max(right['mae'],1e-6))
+        emit(stage='counterfactual',mode=mode,roi_pixels=int(region.sum()),stock_contrast=contrast,
+             candidate_to_stale=wrong,candidate_to_correct=right,passed=bool(passed))
+        state &= bool(passed)
+    return bool(state and quality and all_fields), bool(exact and all_fields)
+
+
+def stream(cls,path,tag):
+    s,build=open_scene(cls,path);emit(stage='build',arm=tag,**build)
+    # Causal selection uses only the newly returned full-quality RGB. Probe
+    # outputs and validation references never feed this stream.
+    i=50;rows=[]
+    for ordinal in range(5):
+        guard(); g=getattr(s,'trace_graph',None);before=None if g is None else g.n_recordings
+        im,t=timed(s.render_wrist,i)
+        after=None if g is None else g.n_recordings
+        advance=1+int(im[120,160,1]>=128)
+        emit(stage='latency',arm=tag,ordinal=ordinal,frame=i,seed=1108+i,advance=advance,
+             pose_sha=[sha(s._bodies[i]),sha(s._links[i])],rgb_sha=sha(im),recordings_before=before,recordings_after=after,
+             peak_rss_bytes=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,**t)
+        rows.append((i,im,before,after));i+=advance
+    return rows
+
+
+def release():
+    gc.collect();dr.sync_thread();dr.flush_malloc_cache()
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('episode_root',type=Path,help='overnight-20261218/E')
+    p.add_argument('--timing-after-state-gate',action='store_true')
+    a=p.parse_args()
+    if platform.system()!='Darwin' or 'metal_ad_rgb' not in mi.variants():
+        raise RuntimeError('requires native Darwin Metal; no fallback')
+    assert mi.__version__=='3.9.1' and dr.__version__=='1.5.0'
+    mi.set_variant('metal_ad_rgb');mi.set_log_level(mi.LogLevel.Error)
+    base_load=mi.load_dict
+    def load(spec,*args,**kw):
+        if spec.get('type')=='scene':
+            integ=spec['integrator'];assert (integ['type'],integ['max_depth'],integ['rr_depth'],integ['samples_per_pass'])==('path',12,5,256)
+        return base_load(spec,*args,**kw)
+    mi.load_dict=load
+    paths={'V':a.episode_root/'E-000-1733-view','P':a.episode_root/'E-heldleaf-1736-place'}
+    def digest(path):
+        with path.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
+    emit(source=subprocess.check_output(['git','rev-parse','HEAD'],cwd=PROFILES,text=True).strip(),
+         episodes={k:digest(v/'episode.npz') for k,v in paths.items()},rig=digest(PROFILES/'dense_arm_visual_v1.npz'),
+         profile=digest(PROFILES/'pile_pathtrace_v1.json'),spp=1024,pass_spp=256,variant=mi.variant(),
+         mitsuba=mi.__version__,drjit=dr.__version__,timing_requested=a.timing_after_state_gate)
+    result=[]
+    for tag,cls in [('B',ReplayWristScene),('A0',wrist.DenseWristScene),('A1',wrist.DenseWristScene)]:
+        emit(stage='starting_probes',arm=tag)
+        result.append(probes(cls,paths,tag));release()
+    state,exact=compare(*result);del result
+    emit(stage='state_gate',state_discrimination_pass=state,byte_exact_gate=exact)
+    if not state:
+        raise SystemExit(3)
+    timing_ok=None
+    if a.timing_after_state_gate:
+        runs=[]
+        for tag,cls in [('A0',wrist.DenseWristScene),('B',ReplayWristScene),('A1',wrist.DenseWristScene)]:
+            runs.append(stream(cls,paths['V'],tag));release()
+        timing_ok=True
+        for x,y,z in zip(*runs):
+            if not (x[0]==y[0]==z[0]):
+                raise ValueError('timing arms selected different moving observations')
+            rep=image_diff(x[1],z[1]);candidate=image_diff(x[1],y[1]);
+            emit(stage='latency_quality',frame=x[0],stock_repeat=rep,candidate=candidate)
+            timing_ok &= max(rep['max_code'],candidate['max_code'])<=1 and max(rep['different_channels'],candidate['different_channels'])<=23
+            exact &= rep['different_channels']==0 and candidate['different_channels']==0
+        replayed=all(before==after for _,_,before,after in runs[1][-2:])
+        timing_ok &= replayed
+        emit(stage='latency_gate',last_two_without_rerecording=replayed,timing_state_guard=bool(timing_ok))
+    emit(complete=True,state_gate=state,byte_exact_gate=bool(exact),timing_state_guard=timing_ok)
+    raise SystemExit(3 if timing_ok is False else 0 if exact else 2)
+
+
+if __name__=='__main__':
+    main()
