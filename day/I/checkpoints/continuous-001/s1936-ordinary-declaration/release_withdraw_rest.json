@@ -1,0 +1,4 @@
+{
+  "guard_abort": "bounded_seating_travel",
+  "release_not_executed": true
+}
