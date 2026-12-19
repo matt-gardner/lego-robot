@@ -1,0 +1,63 @@
+{
+  "method": "native contact query immediately before each new phase; geometry points as in pp_record.planner",
+  "rows": [
+    {
+      "entering": "transport",
+      "t_s": 11.1,
+      "target_origin_m": [
+        0.22347897756133764,
+        -0.010913895727844434,
+        0.06437982545495728
+      ],
+      "target_lowest_geometry_above_table_mm": 59.76052054050752,
+      "target_static_contacts": [],
+      "jaw_contacts_of_target": [
+        [
+          5,
+          38
+        ]
+      ],
+      "target_linear_speed_m_s": 0.0003335339441750393
+    },
+    {
+      "entering": "rest",
+      "t_s": 16.122,
+      "target_origin_m": [
+        0.17055422904499642,
+        0.01997093445339313,
+        0.0724807645471116
+      ],
+      "target_lowest_geometry_above_table_mm": 67.37262553412255,
+      "target_static_contacts": [],
+      "jaw_contacts_of_target": [
+        [
+          4,
+          38
+        ],
+        [
+          5,
+          38
+        ]
+      ],
+      "target_linear_speed_m_s": 1.3214045021483252e-05
+    },
+    {
+      "entering": "terminal_after_rest",
+      "t_s": 17.122,
+      "target_origin_m": [
+        0.17055431333977017,
+        0.019972529672615223,
+        0.0724811805269839
+      ],
+      "target_lowest_geometry_above_table_mm": 67.37304957392254,
+      "target_static_contacts": [],
+      "jaw_contacts_of_target": [
+        [
+          5,
+          38
+        ]
+      ],
+      "target_linear_speed_m_s": 3.206402768533424e-06
+    }
+  ]
+}
