@@ -1,0 +1,68 @@
+[
+  {
+    "angle_from_current_up_deg": 10.157547550489006,
+    "axis": 2,
+    "sign": 1,
+    "support": {
+      "bottom_band_m": 5e-05,
+      "points_in_band": 196,
+      "com_margin_mm": 15.606977861747394,
+      "stable": true
+    }
+  },
+  {
+    "angle_from_current_up_deg": 80.2121545189296,
+    "axis": 0,
+    "sign": 1,
+    "support": {
+      "bottom_band_m": 5e-05,
+      "points_in_band": 8,
+      "com_margin_mm": 0.9735571152210454,
+      "stable": true
+    }
+  },
+  {
+    "angle_from_current_up_deg": 87.3109332167029,
+    "axis": 1,
+    "sign": -1,
+    "support": {
+      "bottom_band_m": 5e-05,
+      "points_in_band": 12,
+      "com_margin_mm": 0.9735571152210454,
+      "stable": true
+    }
+  },
+  {
+    "angle_from_current_up_deg": 92.68906678329711,
+    "axis": 1,
+    "sign": 1,
+    "support": {
+      "bottom_band_m": 5e-05,
+      "points_in_band": 4,
+      "com_margin_mm": 0.9735571152210454,
+      "stable": true
+    }
+  },
+  {
+    "angle_from_current_up_deg": 99.7878454810704,
+    "axis": 0,
+    "sign": -1,
+    "support": {
+      "bottom_band_m": 5e-05,
+      "points_in_band": 16,
+      "com_margin_mm": 0.9735571152210454,
+      "stable": true
+    }
+  },
+  {
+    "angle_from_current_up_deg": 169.842452449511,
+    "axis": 2,
+    "sign": -1,
+    "support": {
+      "bottom_band_m": 5e-05,
+      "points_in_band": 144,
+      "com_margin_mm": 14.006977861747393,
+      "stable": true
+    }
+  }
+]

@@ -1,0 +1,47 @@
+{
+  "source_rgb_raw_sha256": "25e1ba3b3812e0362d874607e0fefb129b13ba947cc8b951eafe315a9544a656",
+  "table_bits_sha256": "f3b41345bc1f54c310a8f0edb878ee7d0550255b57f6ef73bbf65a05301521cb",
+  "object_visible_pixels": 518,
+  "source_image_matches_previous_export": null,
+  "width": 256,
+  "height": 192,
+  "calibration": {
+    "pos": [
+      0.30625277757644653,
+      -0.07089794427156448,
+      0.39042261242866516
+    ],
+    "forward": [
+      -0.2531318962574005,
+      0.1772448718547821,
+      -0.9510565400123596
+    ],
+    "up": [
+      -0.779059886932373,
+      0.5455036163330078,
+      0.30901700258255005
+    ],
+    "frustum_near": 0.015704460442066193,
+    "frustum_top": 0.006505000405013561,
+    "frustum_bottom": -0.006505000405013561
+  },
+  "policy": {
+    "camera": {
+      "lookat": [
+        0.205,
+        0,
+        0.01
+      ],
+      "distance": 0.4,
+      "azimuth": 145,
+      "elevation": -72
+    },
+    "width": 256,
+    "height": 192,
+    "source_frame": 0,
+    "source_camera": "external",
+    "source_time_s": 0,
+    "policy": "fixed before actions; require measured visible object and visible destination center on table"
+  },
+  "method": "Original prefix frame zero only. No recoloring; separate ID pass measures source table, not a simulator point inside an occluder. Independent export must verify final source label."
+}
