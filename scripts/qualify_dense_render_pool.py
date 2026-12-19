@@ -98,13 +98,21 @@ def stock(req):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--catalog',default=CATALOG);p.add_argument('--limit-gib',type=float,default=52);args=p.parse_args()
+    import platform,subprocess
+    from importlib.metadata import version
+    from so101.control_model.dense_render_request import CATALOG_SHA
+    emit(stage='protocol',git_sha=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
+         platform=platform.platform(),mitsuba=version('mitsuba'),drjit=version('drjit'),catalog_sha256=CATALOG_SHA,
+         resolution=[320,240],spp=1024,samples_per_pass=256,variant='metal_ad_rgb',limit_gib=args.limit_gib)
     plan=requests(args.catalog);limit=int(args.limit_gib*2**30)
     seq=arm(plan,args.catalog,False,limit);par=arm(plan,args.catalog,True,limit)
     for n,(s,r) in enumerate(zip(seq,par)):
         assert s['labels']==r['labels']
         delta=diff(s['rgb'],r['rgb']);assert delta['max_code']<=1 and delta['different_channels']<=23,delta
         emit(ordinal=n,matched_labels=51,serial_parallel_delta=delta)
-    overlap=min(t['telemetry']['end'] for t in par[8:12])-max(t['telemetry']['begin'] for t in par[8:12]);assert overlap>0,overlap
+    useful_overlap = [min(v['telemetry']['rgb_end'] for v in par[n:n+4]) -
+                      max(v['telemetry']['label_begin'] for v in par[n:n+4]) for n in (0,4,8,12)]
+    assert max(useful_overlap)>0, ('no measured four-way label/RGB overlap',useful_overlap)
     # Every switch and source return: compare with a separately opened stock scene.
     for n in range(8,16):
         req=plan[n];rows,a,b=stock(req);repeat=diff(a,b)

@@ -32,6 +32,19 @@ def test_slot_tokens_order_timeout_and_cleanup(monkeypatch):
     assert not any(psutil.pid_exists(pid) for pid in pids)
 
 
+def test_static_key_separates_cad_and_rim_size_from_rebindable_pose():
+    import json
+    import numpy as np
+    from so101.control_model.dense_render_request import topology
+    def key(parts=('a','b'),target=0,wall_x=0,wall_size=1,scale=1,assets='A'):
+        pack=dict(texts=np.asarray(json.dumps([json.dumps(dict(part_id=p,frame={'metres_per_ldu':scale})) for p in parts])),
+                  rim=np.asarray(json.dumps([[[wall_x,0,0],[wall_size,1,1],[1,0,0,0]]])),target=target)
+        return topology(pack,assets)[1]
+    assert key()==key(target=1,wall_x=43)
+    for changed in [key(parts=('b','a')),key(wall_size=2),key(scale=2),key(assets='B')]:
+        assert key()!=changed
+
+
 def test_native_worker_rejects_bad_catalog(monkeypatch):
     monkeypatch.setenv('PYTORCH_ENABLE_MPS_FALLBACK','0')
     with ipc.DenseRenderPool(1,catalog='/nonexistent/bad-catalog',reserve_bytes=0) as pool:
