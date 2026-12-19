@@ -1,0 +1,297 @@
+{
+  "policy": "place.private-pick-part-frame.v1",
+  "target": 60,
+  "parent": "I00070-s1911-b60-held-place",
+  "original_radial_yaw_deg": 318.9459607998707,
+  "geometry_wall_budget_s": 140.0,
+  "per_layout_budget_s": 20.0,
+  "selected": "original-layout-local-section",
+  "candidate": {
+    "target": 60,
+    "part": "8012",
+    "tilt_deg": 31.784779401674857,
+    "width_mm": 3.2000000000000406,
+    "top_mm": 8.476886701762142,
+    "xy": [
+      0.22508255775743802,
+      -7.680500518316563e-05
+    ],
+    "heading_idx": 0,
+    "approach_dz_mm": 50.0,
+    "pad_depth_mm": 6.500000000000021,
+    "jaw_clear_mm": 3.5,
+    "plane_dev_deg": 10.656925476109864,
+    "grasp_shift_mm": 0.0,
+    "tilt_json": "{\"contact\": [0.21767047793845526, -0.00269205811530279, 0.0074450902443760295], \"n\": [-0.5018192063702152, 0.0060693547699780465, 0.8649512396954198], \"u\": [-0.4954003636143535, -0.1789496468195393, 0.8500326485694116], \"plane_dev_deg\": 10.656925476109864, \"pad_depth_mm\": 6.500000000000021, \"jaw_clear_mm\": 3.5, \"rot\": [[0.8141534340473411, -0.2921158593266968, -0.5018192010662278], [0.3410229010119476, 0.9400353950351286, 0.0060693547058279], [0.46995485614505256, -0.176073225707304, 0.864951242773087]], \"heading\": 0.34637828538251036}"
+  },
+  "trials": [
+    {
+      "layout": "sweep-base-0",
+      "outcome": "completed_no_clear_candidate",
+      "elapsed_s": 2.1094032689579763,
+      "counts": {
+        "headings": [
+          {
+            "heading_idx": 0,
+            "clear": false,
+            "phase": "descend",
+            "sample": 13,
+            "link_indices": [
+              5
+            ],
+            "other_piece_indices": [
+              20
+            ]
+          },
+          {
+            "heading_idx": 1,
+            "clear": false,
+            "phase": "ik"
+          },
+          {
+            "heading_idx": 2,
+            "clear": false,
+            "phase": "descend",
+            "sample": 14,
+            "link_indices": [
+              4
+            ],
+            "other_piece_indices": [
+              76
+            ]
+          },
+          {
+            "heading_idx": 3,
+            "clear": false,
+            "phase": "close",
+            "sample": 4,
+            "link_indices": [
+              5
+            ],
+            "other_piece_indices": [
+              20
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "layout": "sweep-base-90",
+      "outcome": "completed_no_clear_candidate",
+      "elapsed_s": 1.42923739599064,
+      "counts": {
+        "headings": [
+          {
+            "heading_idx": 0,
+            "clear": false,
+            "phase": "descend",
+            "sample": 13,
+            "link_indices": [
+              5
+            ],
+            "other_piece_indices": [
+              20
+            ]
+          },
+          {
+            "heading_idx": 1,
+            "clear": false,
+            "phase": "descend",
+            "sample": 14,
+            "link_indices": [
+              4
+            ],
+            "other_piece_indices": [
+              20
+            ]
+          },
+          {
+            "heading_idx": 2,
+            "clear": false,
+            "phase": "descend",
+            "sample": 14,
+            "link_indices": [
+              4
+            ],
+            "other_piece_indices": [
+              76
+            ]
+          },
+          {
+            "heading_idx": 3,
+            "clear": false,
+            "phase": "ik"
+          }
+        ]
+      }
+    },
+    {
+      "layout": "sweep-base--90",
+      "outcome": "completed_no_clear_candidate",
+      "elapsed_s": 0.07618983497377485,
+      "counts": {
+        "headings": [
+          {
+            "heading_idx": 0,
+            "clear": false,
+            "phase": "approach",
+            "sample": 0,
+            "link_indices": [
+              0
+            ],
+            "other_piece_indices": [
+              56
+            ]
+          },
+          {
+            "heading_idx": 1,
+            "clear": false,
+            "phase": "approach",
+            "sample": 0,
+            "link_indices": [
+              0
+            ],
+            "other_piece_indices": [
+              56
+            ]
+          },
+          {
+            "heading_idx": 2,
+            "clear": false,
+            "phase": "ik"
+          },
+          {
+            "heading_idx": 3,
+            "clear": false,
+            "phase": "approach",
+            "sample": 0,
+            "link_indices": [
+              0
+            ],
+            "other_piece_indices": [
+              56
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "layout": "sweep-base-180",
+      "outcome": "completed_no_clear_candidate",
+      "elapsed_s": 0.1383992219925858,
+      "counts": {
+        "headings": [
+          {
+            "heading_idx": 0,
+            "clear": false,
+            "phase": "ik"
+          },
+          {
+            "heading_idx": 1,
+            "clear": false,
+            "phase": "approach",
+            "sample": 0,
+            "link_indices": [
+              0
+            ],
+            "other_piece_indices": [
+              13,
+              21,
+              24,
+              29,
+              33,
+              37,
+              39,
+              41,
+              43,
+              53,
+              54,
+              62,
+              75,
+              76
+            ]
+          },
+          {
+            "heading_idx": 2,
+            "clear": false,
+            "phase": "approach",
+            "sample": 0,
+            "link_indices": [
+              0
+            ],
+            "other_piece_indices": [
+              13,
+              21,
+              24,
+              29,
+              33,
+              37,
+              39,
+              41,
+              43,
+              53,
+              54,
+              62,
+              75,
+              76
+            ]
+          },
+          {
+            "heading_idx": 3,
+            "clear": false,
+            "phase": "approach",
+            "sample": 0,
+            "link_indices": [
+              0
+            ],
+            "other_piece_indices": [
+              13,
+              21,
+              24,
+              29,
+              33,
+              37,
+              39,
+              41,
+              43,
+              53,
+              54,
+              62,
+              75,
+              76
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "layout": "original-layout-local-section",
+      "outcome": "completed_clear_candidate",
+      "elapsed_s": 2.8154311979888007,
+      "counts": {
+        "tilt": 0,
+        "covered": 0,
+        "width": 0,
+        "jaw_band": 0,
+        "ik": 0,
+        "swept": 0,
+        "graspable": 1
+      }
+    }
+  ],
+  "cached_local_shapes": {
+    "dense_points": 78,
+    "shape_points": 78
+  },
+  "disposition": "selected_rescue_plan",
+  "planned_approach_check": "completed_clear",
+  "clear": true,
+  "private_path_planning_wall_s": 6.658096614992246,
+  "applied_env": {
+    "PILE_YAW_DEG": "318.9459607998707",
+    "OFFX": "0.3398689386271133",
+    "OFFY": "0.0036399360856501544",
+    "TILT_JSON": "{\"contact\": [0.21767047793845526, -0.00269205811530279, 0.0074450902443760295], \"n\": [-0.5018192063702152, 0.0060693547699780465, 0.8649512396954198], \"u\": [-0.4954003636143535, -0.1789496468195393, 0.8500326485694116], \"plane_dev_deg\": 10.656925476109864, \"pad_depth_mm\": 6.500000000000021, \"jaw_clear_mm\": 3.5, \"rot\": [[0.8141534340473411, -0.2921158593266968, -0.5018192010662278], [0.3410229010119476, 0.9400353950351286, 0.0060693547058279], [0.46995485614505256, -0.176073225707304, 0.864951242773087]], \"heading\": 0.34637828538251036}",
+    "HEADING_IDX": null
+  }
+}
