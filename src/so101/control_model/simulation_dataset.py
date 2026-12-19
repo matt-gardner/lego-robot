@@ -37,6 +37,9 @@ class EntityTrajectoryDataset(Dataset):
             raise ValueError("horizon and history_steps must be positive")
         report = load_catalog(collection)
         self.wrist_rgb_provider = wrist_rgb_provider
+        self.dense_live = report.get('kind') == 'dense-wrist-entity-v1'
+        if self.dense_live and (wrist_rgb_provider is None or storage_path is not None):
+            raise ValueError('Dense entity samples require authentic live wrist provider, no stored image path')
         self.storage = EpisodeStorage(storage_path) if storage_path is not None else None
         if self.storage is not None and self.storage.catalog != report:
             self.storage.close()
@@ -78,7 +81,11 @@ class EntityTrajectoryDataset(Dataset):
                 initial_action = np.asarray(episode["initial_history_action"], dtype=np.float32)
                 if initial_action.shape != (6,) or not np.isfinite(initial_action).all():
                     raise ValueError(f"{source}: invalid initial action-history state")
-            if not rows or any(
+            if self.dense_live:
+                from so101.control_model.dense_tape import sha
+                if sha(source/'frames.jsonl') != episode['frames_sha256'] or not all('source_frame' in r and 'tick' in r and 'command_roles' in r for r in rows):
+                    raise ValueError(f'{source}: invalid dense tape or provenance')
+            if not rows or (not self.dense_live and any(
                 key not in row
                 for row in rows
                 for key in (
@@ -88,10 +95,10 @@ class EntityTrajectoryDataset(Dataset):
                     "command_depth_valid",
                     "command_roles",
                 )
-            ):
+            )):
                 raise ValueError(f"{source}: missing entity trajectory labels")
             entity_count = len(rows[0]["command_roles"])
-            if not 0 < entity_count <= max_entities or any(
+            if not 0 < entity_count <= max_entities or (not self.dense_live and any(
                 len(row[key]) != entity_count
                 for row in rows
                 for key in (
@@ -101,7 +108,7 @@ class EntityTrajectoryDataset(Dataset):
                     "command_depth_valid",
                     "command_roles",
                 )
-            ):
+            )):
                 raise ValueError(f"{source}: inconsistent command entities")
             episode_index = len(self.episodes)
             self.episodes.append((source, episode, rows))
@@ -111,7 +118,12 @@ class EntityTrajectoryDataset(Dataset):
             if episode.get("obstacles"):
                 self.obstacle_episode_indices.append(episode_index)
             first_sample = len(self.samples)
-            self.samples.extend((episode_index, index) for index in range(len(rows)))
+            if self.dense_live:
+                from so101.control_model.dense_tape import starts
+                indices=starts(rows,history_steps,horizon)
+                if not indices or len(indices)!=episode['eligible_starts']:raise ValueError('Dense segment/horizon mismatch')
+            else: indices=range(len(rows))
+            self.samples.extend((episode_index, index) for index in indices)
             self.episode_sample_indices.append(
                 list(range(first_sample, first_sample + len(rows)))
             )
@@ -133,8 +145,8 @@ class EntityTrajectoryDataset(Dataset):
                 }
             self.episode_focus_sample_indices.append([
                 first_sample + index
-                for index, row in enumerate(rows)
-                if row.get("phase") in focus_phases
+                for index, frame in enumerate(indices)
+                if rows[frame].get("phase") in focus_phases
             ])
             scene_seed = episode.get(
                 "scene_seed", episode.get("initial", {}).get("seed")
@@ -180,7 +192,7 @@ class EntityTrajectoryDataset(Dataset):
             for groups in self.pair_groups_by_task.values()
             for group in groups
         ]
-        if not self.pair_groups and report.get("kind") != "grasp-window-sft-v1":
+        if not self.pair_groups and report.get("kind") != "grasp-window-sft-v1" and not self.dense_live:
             raise ValueError("Entity collection must contain paired command episodes")
         self.task_contrast_groups = [
             indices
@@ -257,11 +269,16 @@ class EntityTrajectoryDataset(Dataset):
         future_indices = np.arange(index, index + self.horizon).clip(max=len(rows) - 1)
         box_indices = np.arange(index + 1, index + self.horizon + 1).clip(max=len(rows) - 1)
         future_pad = np.arange(index, index + self.horizon) >= len(rows)
+        if self.dense_live:
+            if future_pad.any() or history_indices[0]<0 or box_indices[-1] != index+self.horizon: raise ValueError('Dense window reached a discontinuity')
+            self.wrist_rgb_provider.prepare(source,episode,rows,index,box_indices[-1])
         history_images = torch.stack([self._image(source, rows[i]) for i in history_indices])
         history_state = np.asarray([rows[i]["state"] for i in history_indices], dtype=np.float32)
         prior_indices = np.maximum(history_indices - 1, 0)
         history_action = np.asarray([rows[i]["action"] for i in prior_indices], dtype=np.float32)
-        if "initial_history_action" in episode:
+        if self.dense_live:
+            history_action=np.asarray([rows[i]['previous_applied'] for i in history_indices],dtype=np.float32)
+        elif "initial_history_action" in episode:
             history_action[history_indices == 0] = episode["initial_history_action"]
         future_actions = np.asarray([rows[i]["action"] for i in future_indices], dtype=np.float32)
         entity_count = len(rows[index]["command_roles"])

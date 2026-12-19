@@ -1,0 +1,40 @@
+"""One bounded native scene, wrist RGB freshly ray-traced on each training observation. No external image path."""
+import gc,hashlib,os
+from pathlib import Path
+import drjit as dr
+import mitsuba as mi
+import numpy as np
+import psutil
+from so101.control_model.dense_wrist import DenseWristScene
+from so101.control_model.dense_tape import read,sha,write,encode
+
+class DenseProvider:
+    def __init__(self):self.key=None;self.scene=None;self.current=None;self.images=[];self.last=None
+    def close(self):
+        self.key=None;self.scene=None;gc.collect()
+        if mi.variant() is not None:dr.sync_thread();dr.flush_malloc_cache()
+    def prepare(self,source,episode,rows,index,end):
+        self.images=[];self.current=source;key=episode['recording_sha256'];raw=Path(episode['dense_recording']);assert os.environ.get('PYTORCH_ENABLE_MPS_FALLBACK')=='0'; self.guard()
+        if key!=self.key:
+            self.close();assert sha(raw/'episode.npz')==key;self.scene=DenseWristScene.open(raw,variant='metal_ad_rgb');self.key=key;assert self.scene.phrase==episode['task'] and self.scene.target_index==episode['target'] and self.scene._profile['samples']==1024 and mi.variant()=='metal_ad_rgb'
+        for r in rows[index:end+1]:
+            if 'command_boxes' not in r:
+                labels=self.scene.wrist_labels(r['source_frame']); assert labels['command_roles']==r['command_roles'] and np.isfinite(labels['command_boxes']).all() and np.isfinite(labels['command_depth_m']).all();r.update(labels)
+        self.last={'source':str(source),'row':episode['recording_id'],'recording_sha256':key,'sample_index':index,'tick':rows[index]['tick'],'first_target_frame':rows[index+1]['source_frame'],'last_target_frame':rows[end]['source_frame'],'images':self.images}
+    def guard(self):
+        if psutil.virtual_memory().available<12*2**30 or psutil.Process().memory_info().rss>52*2**30:raise MemoryError('dense live native memory headroom lost')
+    def __call__(self,source,row):
+        assert source==self.current;self.guard(); f=row['source_frame']; img=self.scene.render_wrist(f);assert img.shape==(240,320,3) and img.dtype==np.uint8; self.images.append({'source_frame':f,'tick':row['tick'],'sha256':hashlib.sha256(img.tobytes()).hexdigest()});return img
+
+def verify_sample(ds,i,provider,limits):
+    import torch
+    epi,offset=ds.samples[i]; source,episode,rows=ds.episodes[epi]; sample=ds[i]; raw=Path(episode['dense_recording']); prior_slice=rows[offset-3:offset+1]; target_slice=rows[offset:offset+ds.horizon]; assert len(set(sample['task'])) and tuple(sample['images'].shape)==(4,3,240,320) and not sample['action_is_pad'].any();assert [v['source_frame'] for v in provider.images]==[r['source_frame'] for r in prior_slice]
+    sha_images=[hashlib.sha256(np.rint(v.permute(1,2,0).numpy()*255).astype('uint8').tobytes()).hexdigest() for v in sample['images']]; assert sha_images==[x['sha256'] for x in provider.images]; t=[r['tick'] for r in prior_slice];ft=[r['tick'] for r in target_slice];
+    with np.load(raw/'public/native_causal.npz',allow_pickle=False) as pack:
+        np.testing.assert_allclose(sample['history_state'].numpy()*ds.state_std+ds.state_mean,encode(pack['joint_q_rad'][t],limits),atol=2e-5);np.testing.assert_allclose(sample['history_action'].numpy()*ds.action_std+ds.action_mean,encode(pack['previous_applied_joint_setpoints_rad'][t],limits),atol=2e-5)
+    with np.load(raw/'episode.npz',allow_pickle=False) as pack:np.testing.assert_allclose(sample['actions'].numpy()*ds.action_std+ds.action_mean,encode(pack['cmd'][ft],limits),atol=2e-5)
+    from so101.control_model.command import ROLE_PROMPTS
+    for slot in range(int(sample['entity_mask'].sum())):
+        role=next(k for k in rows[offset]['command_roles'] if ROLE_PROMPTS[k]==sample['roles'][slot]); entity=rows[offset]['command_roles'].index(role); np.testing.assert_allclose(sample['entity_box'][slot],rows[offset]['command_boxes'][entity],atol=1e-6)
+        for field,label in [('future_box','command_boxes'),('future_visibility','command_visibility'),('future_depth_m','command_depth_m'),('future_depth_valid','command_depth_valid')]:np.testing.assert_allclose(sample[field][:,slot],np.asarray([r[label][entity] for r in rows[offset+1:offset+ds.horizon+1]]),atol=1e-6)
+    return {**provider.last,'action_units':'degrees and gripper percent','action_count':len(ft),'action_ticks':[ft[0],ft[-1]],'next_observation_labels':ds.horizon,'roles':rows[offset]['command_roles'],'visible_future_entity_slots':int(sample['future_visibility'].sum()),'four_distinct_rgb':len(set(sha_images))==4},sample
