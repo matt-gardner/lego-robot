@@ -242,10 +242,18 @@ def dense_points(text, spacing=0.002):
     return np.vstack(pts)
 
 
-def plan_targets(w, robot, robot_doc, P, texts, plan, opened, max_n=6, n_path=16, only=None):
-    locs = [shape_points(t) for t in texts]
+def _local_points(texts, fn, geometry_cache):
+    if geometry_cache is None:return [fn(t) for t in texts]
+    cache=geometry_cache.setdefault(fn,{})
+    for t in texts:
+        if t not in cache:cache[t]=fn(t)  # only cache a completed local shape, never a path verdict
+    return [cache[t] for t in texts]
+
+
+def plan_targets(w, robot, robot_doc, P, texts, plan, opened, max_n=6, n_path=16, only=None, geometry_cache=None):
+    locs = _local_points(texts,shape_points,geometry_cache)
     wp = world_points(P, locs)
-    wd = world_points(P, [dense_points(t) for t in texts])
+    wd = world_points(P, _local_points(texts,dense_points,geometry_cache))
     vols = ArmVolumes(robot_doc)
     q0 = np.asarray(w.joints(), float)
     counts = {r: 0 for r in RULES}
@@ -306,14 +314,14 @@ def _rot_between(a, b):
     return np.eye(3) + K + K @ K * (1 / (1 + c))
 
 
-def plan_tilted(w, robot, robot_doc, P, texts, plan, opened, max_tilt_deg=float(os.environ.get("MAX_TILT_DEG", "90")), n_path=16, only=None):
+def plan_tilted(w, robot, robot_doc, P, texts, plan, opened, max_tilt_deg=float(os.environ.get("MAX_TILT_DEG", "90")), n_path=16, only=None, geometry_cache=None):
     """Tilted-approach extension for parts the vertical planner rejects as 'flat' only: approach along the part's
     top-face normal u (the body axis closest to world up), jaws closing along one of the other two body axes,
     grasp-site rotation = (minimal rotation z -> u) x (vertical grasp rotation at that heading), IK with that
     desired rotation (5-DOF arm: unreachable tilts fail IK), same covered / width / jaw-band (in the plane normal
     to u) / swept checks. Returns (candidates with a TILT_JSON payload, rule counts over the 'flat' parts)."""
-    locs = [shape_points(t) for t in texts]; wp = world_points(P, locs)
-    wd = world_points(P, [dense_points(t) for t in texts])
+    locs = _local_points(texts,shape_points,geometry_cache); wp = world_points(P, locs)
+    wd = world_points(P,_local_points(texts,dense_points,geometry_cache))
     vols = ArmVolumes(robot_doc); q0 = np.asarray(w.joints(), float)
     counts = {r: 0 for r in ("tilt", "covered", "width", "jaw_band", "ik", "swept")}; out = []
     for i in range(len(P)):

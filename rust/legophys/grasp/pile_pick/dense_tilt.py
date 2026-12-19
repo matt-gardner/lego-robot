@@ -92,7 +92,7 @@ def _robot():
     return _RB
 
 
-def plan_one(T, yaw, off, opened_frac=0.3):
+def plan_one(T, yaw, off, opened_frac=0.3, geometry_cache=None):
     """Geometry-only planning: robot-only world (IK/FK) + pile.json final poses under the placement (no dynamics)."""
     import pile_pick, pick_plan
     w, robot = _robot()
@@ -106,16 +106,16 @@ def plan_one(T, yaw, off, opened_frac=0.3):
     R = pile_pick.quat_rot(P[T][3:])
     flat = float(np.abs(R[2, :]).max()) >= pick_plan.FLAT_VERTICAL
     if flat:
-        out, cnt = pick_plan.plan_targets(w, robot, doc, P, texts, pj["plan"], op, max_n=999, only=[T])
+        out, cnt = pick_plan.plan_targets(w, robot, doc, P, texts, pj["plan"], op, max_n=999, only=[T], geometry_cache=geometry_cache)
         if not [o for o in out if o["target"] == T]:
             pick_plan.ALLOW_FLAT[0] = True          # wide flat parts: tilted planner with the local-section width rule
             try:
-                out, cnt2 = pick_plan.plan_tilted(w, robot, doc, P, texts, pj["plan"], op, only=[T])
+                out, cnt2 = pick_plan.plan_tilted(w, robot, doc, P, texts, pj["plan"], op, only=[T], geometry_cache=geometry_cache)
             finally:
                 pick_plan.ALLOW_FLAT[0] = False
             cnt = dict(cnt, **{"tilted_" + k: v for k, v in cnt2.items()})
     else:
-        out, cnt = pick_plan.plan_tilted(w, robot, doc, P, texts, pj["plan"], op, only=[T])
+        out, cnt = pick_plan.plan_tilted(w, robot, doc, P, texts, pj["plan"], op, only=[T], geometry_cache=geometry_cache)
     return [o for o in out if o["target"] == T], dict(cnt, why=list(pick_plan.WHY))
 
 

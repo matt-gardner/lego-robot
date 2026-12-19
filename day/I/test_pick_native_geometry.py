@@ -10,5 +10,9 @@ class NativePlan(unittest.TestCase):
   import dense_tilt as dt,pick_plan as pp,pile_pick as p
   w,robot=dt._robot();assert robot.sha256=='6d84c23507dfb4d2a61217d4f78f64821a04b528e817d146f95735064da59176';doc=json.loads(p.ROBOT.read_text());lim=np.asarray(w.arm_limits());opened=lim[5,0]+.3*(lim[5,1]-lim[5,0]);text=json.dumps(dict(shapes=[dict(kind='box',pose=dict(xyz=[0,0,0],quat=[1,0,0,0]),half_extents_m=[.008,.004,.006])]))
   poses=np.array([[0,0,.03,1,0,0,0],[.15,.10,.01,1,0,0,0]]);parts=[{'part_id':'box'}]*2
-  def plan(t,y,o):return pp.plan_targets(w,robot,doc,dt._place_P(poses,y,o),[text,text],parts,opened,only=[t])
+  cache={}
+  def plan(t,y,o):
+   args=(w,robot,doc,dt._place_P(poses,y,o),[text,text],parts,opened)
+   cold=pp.plan_targets(*args,only=[t]);warm=pp.plan_targets(*args,only=[t],geometry_cache=cache);self.assertEqual(warm,cold);return warm
+  plan(0,.5,[.20,.02]);self.assertEqual(len(cache[pp.dense_points]),1)
   e,r=search(0,[('native',0,[.215,0])],plan);self.assertEqual(r['selected'],'native');self.assertEqual(int(e['HEADING_IDX']),r['candidate']['heading_idx']);self.assertEqual(float(w.time),0.)

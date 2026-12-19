@@ -9,7 +9,9 @@ RULE='place.private-pick-part-frame.v1'
 # pickup in the first ten needed 1241 s. Reserve that time for actual dynamics.
 SEARCH_S=140.
 LAYOUT_S=20.
-class LayoutBudget(Exception):pass
+# Geometry helpers may catch Exception for individual degenerate hulls. A wall
+# timeout must never be swallowed and mislabeled as a completed geometry check.
+class LayoutBudget(BaseException):pass
 
 @contextmanager
 def timebox(seconds):
@@ -80,7 +82,9 @@ def prepare(out,env,P,texts,T,yaw,off):
             yield 'original-layout-local-section',yaw,off
             _,placements=dt.offsets(P,texts,T,radii=(.20,.17),azimuths=(0.,25.,-25.))
             for r,az,y,o in placements:yield f'part-frame-r{r}-az{az}',y,o
-        patch,detail=search(T,layouts(),dt.plan_one);env.update(patch);receipt.update(detail)
+        geometry_cache={}
+        patch,detail=search(T,layouts(),lambda t,y,o:dt.plan_one(t,y,o,geometry_cache=geometry_cache));env.update(patch);receipt.update(detail)
+        receipt['cached_local_shapes']={fn.__name__:len(entries) for fn,entries in geometry_cache.items()}
     receipt.update(approach_provenance(receipt,swept,env,T),private_path_planning_wall_s=time.monotonic()-started)
     env['I_PICKUP_TICK_TIMING']='1'
     receipt['applied_env']={k:env.get(k) for k in ('PILE_YAW_DEG','OFFX','OFFY','TILT_JSON','HEADING_IDX')}
