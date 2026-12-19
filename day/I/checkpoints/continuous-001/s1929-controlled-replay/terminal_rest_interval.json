@@ -1,0 +1,10 @@
+{
+  "first_s": 28.0,
+  "last_s": 28.968,
+  "frames": 30,
+  "terminal_path_mm": 0.0,
+  "terminal_rotation_path_deg": 0.0,
+  "earlier_disjoint_rest_frames": 30,
+  "terminal_net_mm": 0.0,
+  "note": "Only observations after final withdrawal. Does not change original behavior, cold overlap, or energy verdict."
+}

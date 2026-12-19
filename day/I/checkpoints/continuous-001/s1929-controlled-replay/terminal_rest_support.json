@@ -1,0 +1,19 @@
+{
+  "diagnostic_only": true,
+  "original_gates_unchanged": true,
+  "source_sha256": "3dfb7a0bf4e596812e71a616a4a3f24d9a59a82a247c435f24a2c64856dc3cfa",
+  "first_completed_tick": 13995,
+  "last_completed_tick": 14494,
+  "post_withdrawal_rest_ticks": 500,
+  "duration_s": 1.0,
+  "target_weight_N": 0.012978819413602532,
+  "ticks_with_upward_static_impulse": 500,
+  "mean_static_upward_force_N": 0.012978819413602533,
+  "mean_static_fraction_of_weight": 1.0000000000000002,
+  "min_static_fraction_of_weight": 0.9999999999999999,
+  "max_abs_nonstatic_force_N": 0.0,
+  "integrated_vertical_impulse_by_partner_Ns": {
+    "{\"body_id\": 0, \"kind\": \"static\", \"link_id\": null, \"moment_reference\": \"static_pose_origin_at_application\", \"subshape_id\": null, \"subshape_resolution\": \"unresolved\"}": 0.0,
+    "{\"body_id\": 0, \"kind\": \"static\", \"link_id\": null, \"moment_reference\": \"static_pose_origin_at_application\", \"subshape_id\": 0, \"subshape_resolution\": \"producer_id\"}": 0.012978819413602533
+  }
+}

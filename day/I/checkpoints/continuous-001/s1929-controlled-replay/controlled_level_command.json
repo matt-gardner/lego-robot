@@ -1,0 +1,234 @@
+{
+  "orientation_rule_id": "place.signed-axis-level.v1",
+  "command": "place",
+  "experiment_id": "Icontrolled-s1929-b52-level-v1-held-place",
+  "source_prefix_sha256": "432cc714458eaf04e4485373176dc7e0b92bce60599252f647308f9d40099e8f",
+  "target_index": 52,
+  "target_part": "3622pz0",
+  "signed_up_axis": 0,
+  "signed_up_sign": -1,
+  "landing_plane": "table",
+  "desired_world_up": [
+    0,
+    0,
+    1
+  ],
+  "xy_goal_m": [
+    0.20223091408664232,
+    -0.02481767807561518
+  ],
+  "xy_tolerance_mm": 10.0,
+  "face_level_tolerance_deg": 5.0,
+  "table_rest_height_tolerance_mm": 1.0,
+  "yaw": "free",
+  "rest_min_s": 0.5,
+  "rest_translation_path_max_mm": 1.0,
+  "rest_rotation_path_max_deg": 1.0,
+  "rest_speed_max_m_s": 0.001,
+  "static_weight_fraction_range": [
+    0.98,
+    1.02
+  ],
+  "max_nonstatic_vertical_force_N": 0.001,
+  "level_support_polygon": {
+    "bottom_band_m": 5e-05,
+    "points_in_band": 16,
+    "com_margin_mm": 3.988550483328022,
+    "stable": true
+  },
+  "descent_ik": [
+    {
+      "height_m": 0.07240307037843388,
+      "position_error_m": 5.31053087476647e-09,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.0704327171249627,
+      "position_error_m": 9.125502072108042e-11,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.06846236387149152,
+      "position_error_m": 9.025530007554546e-11,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.06649201061802032,
+      "position_error_m": 8.946450794194376e-11,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.06452165736454914,
+      "position_error_m": 8.871580103364987e-11,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.06255130411107795,
+      "position_error_m": 8.807473788321865e-11,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.060580950857606765,
+      "position_error_m": 8.753302628988414e-11,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.058610597604135575,
+      "position_error_m": 8.705046495260116e-11,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.05664024435066439,
+      "position_error_m": 8.670861288640325e-11,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.05466989109719321,
+      "position_error_m": 8.645121428675197e-11,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.05269953784372202,
+      "position_error_m": 8.632395624279099e-11,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.05072918459025083,
+      "position_error_m": 8.633513573678027e-11,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.04875883133677965,
+      "position_error_m": 8.649367090430452e-11,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.046788478083308466,
+      "position_error_m": 8.679232774907058e-11,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.044818124829837276,
+      "position_error_m": 8.724121343574411e-11,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.04284777157636609,
+      "position_error_m": 8.78677742327962e-11,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.040877418322894904,
+      "position_error_m": 8.86608782331014e-11,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.03890706506942372,
+      "position_error_m": 8.968683230649763e-11,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.03693671181595253,
+      "position_error_m": 9.09013266210862e-11,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.03496635856248134,
+      "position_error_m": 9.2320681757535e-11,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.03299600530901016,
+      "position_error_m": 9.399002620226447e-11,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.031025652055538977,
+      "position_error_m": 9.59027047018857e-11,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.029055298802067787,
+      "position_error_m": 9.806950579993833e-11,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.027084945548596598,
+      "position_error_m": 1.0051506622555591e-10,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.025114592295125415,
+      "position_error_m": 1.0324199962220393e-10,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.023144239041654233,
+      "position_error_m": 1.0624364557753905e-10,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.021173885788183043,
+      "position_error_m": 1.0954207349460223e-10,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.019203532534711854,
+      "position_error_m": 1.1315800868189681e-10,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.01723317928124067,
+      "position_error_m": 1.1706639120655592e-10,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.015262826027769488,
+      "position_error_m": 1.2128658438178637e-10,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.013292472774298299,
+      "position_error_m": 1.2582783947145386e-10,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.01132211952082711,
+      "position_error_m": 1.306956121981598e-10,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.009351766267355927,
+      "position_error_m": 1.358600511205123e-10,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.007381413013884744,
+      "position_error_m": 1.4134702929507507e-10,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.005411059760413561,
+      "position_error_m": 1.471413449452373e-10,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.003440706506942365,
+      "position_error_m": 1.5324461437762707e-10,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.0014703532534711822,
+      "position_error_m": 1.5963504519348696e-10,
+      "pose_reachable": true
+    },
+    {
+      "height_m": -0.0005,
+      "position_error_m": 1.6630536739006031e-10,
+      "pose_reachable": true
+    }
+  ],
+  "declared_before_first_control": true,
+  "legacy_grader_unchanged": true,
+  "declared_utc": "2026-12-19T05:41:35.135647+00:00"
+}

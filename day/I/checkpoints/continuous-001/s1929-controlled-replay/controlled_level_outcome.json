@@ -1,0 +1,28 @@
+{
+  "rule_id": "place.signed-axis-level.v1",
+  "command_sha256": "b6d0536d10e3590d2851cba457b6a060c13abe95f4bf5e8ad4b07074cb5e297c",
+  "recording_sha256": "3dfb7a0bf4e596812e71a616a4a3f24d9a59a82a247c435f24a2c64856dc3cfa",
+  "separate_controlled_success": true,
+  "gates": {
+    "bit_exact": true,
+    "release": true,
+    "prefix": true,
+    "xy": true,
+    "face": true,
+    "height": true,
+    "settled": true,
+    "support": true,
+    "observed_xy": true,
+    "observed_signed_face": true
+  },
+  "observed_endpoint": {
+    "observed_xy_error_mm": 1.3935355883560563,
+    "observed_face_error_deg": 0.0005343313563703345,
+    "observed_time_s": 28.968
+  },
+  "legacy_original_grade": false,
+  "legacy_grade_unchanged": true,
+  "original_energy_reasons": [
+    "static_ok=false"
+  ]
+}
