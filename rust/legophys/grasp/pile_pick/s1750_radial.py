@@ -12,6 +12,9 @@ _row=Path(sys.argv[1]).parent
 if _row.parent.name=='H-continuous-001' and not (_row.name.startswith('Hprep-place-') and os.environ.get('CMD')=='grasp' and os.environ.get('H_PLACE_ONLY')=='1'):
     raise SystemExit('PLACE-only selector: standalone physical generation disabled')
 _e_lease=acquire(_row)
+if _row.parent.name=='H-continuous-001':
+    from h_campaign_parity import at_parity
+    if at_parity(): raise SystemExit('PLACE parity reached before private acquisition; no physics')
 pj, poses, texts = load(os.environ['PILE'])
 wp = p.world_points(poses, [p.shape_points(t) for t in texts])
 t = int(os.environ['TARGET'])

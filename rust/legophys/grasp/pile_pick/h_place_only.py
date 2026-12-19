@@ -3,15 +3,7 @@ import os,re,shutil,time
 from datetime import datetime,timezone
 import continuous_h as h
 
-K=('view','grasp','place','push'); BASE=dict(zip(K,(75,56,24,61))); H0=dict(zip(K,(0,0,0,4))); I0=dict(zip(K,(24,10,3,12)))
-
-def parity():
-    report=(h.c.D/'status/sections/30-data.md').read_text(); published={k:int(re.search(r'`'+k.upper()+r'\s*\|\s*(\d+)`',report)[1]) for k in K}
-    live=[]
-    for path,field in [(h.c.OUT,'behavior_success'),(h.DAY/'I/continuous-001','grounded_behavior_success')]:
-        x=h.read(path/'progress.json'); age=(datetime.now(timezone.utc)-datetime.fromisoformat(x['updated'])).total_seconds(); assert -60<age<7200,('stale parity input',path,age); live.append({k:x['counts'][k][field] for k in K})
-    totals={k:BASE[k]+live[0][k]-H0[k]+live[1][k]-I0[k] for k in K}; print('PLACE ONLY published/live',published,totals,flush=True)
-    return any(d['place']>=max(d[k] for k in ('view','grasp','push')) for d in (published,totals))
+from h_campaign_parity import at_parity as parity
 
 def run(block,start,limit):
     c=h.c; a,entries=h.selected_entries();desc=h.read(c.OUT/f'block-{block:03d}.json'); assert 1<=limit<=4 and c.sha(h.A)==desc['accepted_sha256'] and desc['owner']=='H-continuous';assert c.sha(c.ROB)==c.ID['robot_sha256'] and c.sha(c.ID['wheel'])==c.ID['wheel_sha256'] and c.sha(c.legophys._native.__file__)==c.ID['native_sha256'];os.environ['H_PLACE_ONLY']='1';n=0
