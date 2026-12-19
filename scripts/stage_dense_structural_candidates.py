@@ -7,7 +7,7 @@ from overnight_pause_index import make_index
 from so101.control_model.dense_tape import convert, read, sha, write
 
 
-def stage(r, root, limits):
+def stage(r, root, limits, *, allow_short_unobserved_tail=False):
     raw = Path(r['packet'])
     manifest = read(raw / 'manifest.json')
     assert r['hash_verified'] and r['recording_sha256'] == sha(raw / 'episode.npz')
@@ -38,7 +38,7 @@ def stage(r, root, limits):
         raise ValueError(f"unsupported causal source {r['causal_source']}")
     for k in ('episode.verify.json', 'behavior.json', 'supplemental_behavior.json'):
         if (raw / k).is_file(): files.append(k)
-    _, plan = make_index(row / 'episode.npz')
+    _, plan = make_index(row / 'episode.npz',allow_short_unobserved_tail=allow_short_unobserved_tail)
     # Use converter's train-target cross-check, but never publish a trainable collection.
     paths = convert(row, raw, r, root / 'candidate_tapes', r['family'], 'train', limits, r, plan)
     n = sum(read(Path(p) / 'episode.json')['eligible_starts'] for p in paths)

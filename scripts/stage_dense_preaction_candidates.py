@@ -7,7 +7,7 @@ from overnight_pause_index import make_index
 from so101.control_model.dense_tape import read,write,sha,convert
 
 
-def stage(r,root,limits):
+def stage(r,root,limits,*,allow_short_unobserved_tail=False):
     raw=Path(r['packet']);m=read(raw/'manifest.json');recording=raw/'episode.npz'
     assert r['hash_verified'] and sha(recording)==r['recording_sha256']==m['recording_sha256']
     assert not r['holdout_excluded'] and r['original_success'] is True and r['behavior_confirmed_any']
@@ -43,7 +43,7 @@ def stage(r,root,limits):
         np.testing.assert_allclose(terminal['time_s'],.002*n,rtol=0,atol=1e-8)
         prior=np.zeros_like(q);prior[1:]=ap;ix=pre['obs_completed_ticks'];prev=np.arange(n+1)-1
         np.savez_compressed(row/'public/native_causal.npz',obs_to_tick=ix,joint_q_rad=q,previous_control_index=prev,has_previous_applied=prev>=0,previous_applied_joint_setpoints_rad=prior)
-    _,plan=make_index(recording);paths=convert(row,raw,r,root/'candidate_tapes',r['family'],'train',limits,r,plan,target_source='aligned_controls')
+    _,plan=make_index(recording,allow_short_unobserved_tail=allow_short_unobserved_tail);paths=convert(row,raw,r,root/'candidate_tapes',r['family'],'train',limits,r,plan,target_source='aligned_controls')
     count=sum(read(Path(d)/'episode.json')['eligible_starts'] for d in paths);assert count==r['measured_starts']
     files=['manifest.json',receipt,'public_command.json','aligned_controls.npz','pre_action_joints.npz','terminal_measured_state.npz']
     if receipt=='label_receipt.json': files.append('images.json')
