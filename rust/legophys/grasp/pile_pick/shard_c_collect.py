@@ -76,6 +76,15 @@ def one(epoch,j,seed,pile,entry,h,cmd,name,compact=False,rank_only=False):
   # Fall back to the original fresh-pickup ranking if no new pair exists.
   rows=[r for r in rows if (seed,r[1],'place') not in EXCLUDED] or rows
  if rank_only:return sorted(rows)
+ if name.startswith('Hprep-place-') and rows:
+  from h_pick_clearance import select_base
+  tried=[];pile_centre=np.vstack(wp)[:,:2].mean(0)
+  for candidate in sorted(rows)[:3]:
+   t=candidate[1];a=(wp[t].max(0)+wp[t].min(0))[:2]/2;v=a-pile_centre
+   pre=select_base(P,texts,t,a,math.pi-math.atan2(v[1],v[0]),.215,ROB,.3);tried.append(dict(target=t,**pre))
+   if pre['found']:rows=[candidate];break
+  else:
+   row.mkdir();save(row/'pickup_path_preflight.json',dict(candidates=tried));save(row/'manifest.json',dict(id=name,seed=seed,command='grasp',requested_command='place',stage='private_acquisition',quota_credit=False,standalone=False,target_index=None,target_part=None,status='preflight_no_route',physics_ticks=0));return
  if not rows:
   row.mkdir();save(row/'manifest.json',dict(id=name,seed=seed,command=cmd,split=None,split_group=f'list26r2:seed_{seed:05d}',target_part=None,target_index=None,pile=str(pile),accepted_record=entry,accepted_list_sha256=h,status='generation_failed',plan_rc=0,preflight_refusal='no_upright_parallel_sided_brick',physics_ticks=0));return
  rows.sort(); k=min(epoch//2%4,len(rows)-1); _,i,over,near=rows[k]; row.mkdir(); target=pj['plan'][i]['part_id']; envbase=dict(OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='1',LP_NUM_THREADS='1',MUJOCO_GL='egl',PYOPENGL_PLATFORM='egl',EGL_PLATFORM='surfaceless',LEGOPHYS_PROFILE='exact',LEGOPHYS_STICK_R1='1',ARM_DT='0.002',JAW_BAND_RULE='swept',OPEN_FRAC='0.3',ROBOT_FILE=str(ROB),PILE=str(pile),TARGET=str(i),CMD=cmd,R_TARGET=str((.215,.235,.205)[(j+epoch)%3] if cmd!='view' else (.215,.20,.235)[epoch%3]),GOAL_DIST=str((.075,.09,.11)[(j+epoch)%3]))
@@ -86,7 +95,7 @@ def one(epoch,j,seed,pile,entry,h,cmd,name,compact=False,rank_only=False):
  if cmd=='grasp':envbase.update(GRASP_ONLY='1',H_SHORT_HELD_REST='1')
  m=dict(id=name,split=None,split_group=f'list26r2:seed_{seed:05d}',source_pool=ROOT.name,seed=seed,command=cmd,target_index=i,target_part=target,coverage=dict(overlaps_above_aabb=over,neighbors_35mm=near,radial_percentile=float(radial[i]),extents_mm=((hi[i]-lo[i])*1000).tolist(),pile_count=len(P)),pile=str(pile),accepted_record=entry,accepted_list_sha256=h,pile_sha256=sha(pile/'pile.json'),snapshot_sha256=sha(pile/'world.snapshot'),robot_sha256=ID['robot_sha256'],wheel_sha256=ID['wheel_sha256'],native_sha256=ID['native_sha256'],source_commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=HERE,text=True).strip(),env=envbase,driver='s1750_radial.py',status='generating',actual_images=False,trainer_load_tested=False,started_utc=datetime.datetime.now(datetime.timezone.utc).isoformat())
  if name.startswith('Hprep-place-'):
-  assert cmd=='grasp' and os.environ.get('H_PLACE_ONLY')=='1';m.update(requested_command='place',stage='private_acquisition',quota_credit=False,standalone=False,intended_place_id=name.replace('Hprep-place-','H-placeonly-'))
+  assert pre['found'] and tried[-1]['target']==i;save(row/'pickup_path_preflight.json',dict(candidates=tried));assert cmd=='grasp' and os.environ.get('H_PLACE_ONLY')=='1';m.update(requested_command='place',stage='private_acquisition',quota_credit=False,standalone=False,intended_place_id=name.replace('Hprep-place-','H-placeonly-'))
  save(row/'manifest.json',m); print(name,target,i,flush=True); rc=calls(['s1750_radial.py',row/'episode.npz'],dict(os.environ,**envbase),row/'generation.log',1850 if compact else 1100); finish_original(row,m,cmd,rc)
 
 def finish_original(row,m,cmd,rc):

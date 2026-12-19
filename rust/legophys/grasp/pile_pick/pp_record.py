@@ -305,6 +305,11 @@ def main(out):
             hs = sorted(hs, key=lambda h: (tl[h] > pick_plan.JAW_PARALLEL_DEG, hs.index(h)))
             rep["jaw_parallel_heading_tilts_deg"] = [round(tl[h], 2) for h in hs]
     appr = np.asarray(TILT["n"], float) if TILT else np.array([0., 0., 1.])
+    sweep = None
+    if os.environ.get('H_PLACE_ONLY') == '1' and Path(out).parent.name.startswith('Hprep-place-'):
+        from h_pick_clearance import Sweep
+        sweep = Sweep(json.loads(ROBOT.read_text()), P_set, texts, TARGET)
+        rep['pickup_heading_checks'] = []
     for heading in hs:
         gx = np.array([math.cos(heading), math.sin(heading)])
         import pick_plan
@@ -336,10 +341,15 @@ def main(out):
                     lift = ql; break
         print("  approach/lift dz", dz_above, flush=True)
         if above is not None and dz_above >= 0.015 - 1e-9:
+            if sweep is not None:
+                check = sweep.check(w, q0, above, at, opened, CLOSE)
+                rep['pickup_heading_checks'].append(dict(heading_deg=math.degrees(heading), **check))
+                if not check['clear']:
+                    continue
             chosen = (heading, contact, at, above, high, lift)
             break
     if chosen is None:
-        rep["status"] = "ik_unreachable"
+        rep["status"] = "pickup_path_obstructed" if rep.get('pickup_heading_checks') else "ik_unreachable"
         print(json.dumps(rep)); return
     heading, contact, at, above, high, lift = chosen
     rep["heading_deg"] = math.degrees(heading)
