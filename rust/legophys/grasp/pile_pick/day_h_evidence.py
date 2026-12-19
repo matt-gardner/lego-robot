@@ -44,7 +44,7 @@ def index():
     else:reasons.append('awaiting_named_target_wrist_image_validation')
    elif cmd=='grasp' and (d/'secure_hold_check.json').exists():good=qualified(d)['physical_hold_check_pass']
    elif cmd=='place' and (d/'frozen_goal_check.json').exists():
-    g=read(d/'frozen_goal_check.json');sr=read(d/'suffix_result.json');good=g['check_pass'] and sr['frozen_face_terminal_tilt_deg']<=5 and sr['release_check']['outcome']=='clear' and read(d/'prefix_exact.json')['all_pose_joint_link_comparisons_exact'] and qualified(c.OUT/m['secure_grasp_prefix'])['physical_hold_check_pass']
+    g=read(d/'frozen_goal_check.json');sr=read(d/'suffix_result.json');v3=sr.get('place_grade_rule')=='H-place-v3-postwithdrawal-stable-support';release_ok=(sr['postwithdrawal_endpoint']['passed'] if v3 else sr['release_check']['outcome']=='clear');good=g['check_pass'] and sr['frozen_face_terminal_tilt_deg']<=5 and release_ok and read(d/'prefix_exact.json')['all_pose_joint_link_comparisons_exact'] and qualified(c.OUT/m['secure_grasp_prefix'])['physical_hold_check_pass']
    elif cmd=='push' and (d/'push_rule_comparison.json').exists():good=read(d/'push_rule_comparison.json')['common_outcome_with_confirmed_named_contact_no_grasp']
    if orig and not good and cmd!='view':reasons.append('pending_or_failed_physical_proof')
    if v.exists():
@@ -57,7 +57,7 @@ def index():
     held=read(nd) if nd.exists() else {};ep=held.get('terminal',{});held_ok=held.get('bit_exact') and ep.get('jaw_links') and not ep['other_part_or_static_contacts']
     if not held_ok:good=False;reasons.append('pending_or_failed_exact_terminal_held_contact')
     if cmd=='place':
-     diag=d/'native_diagnostics.json';support=read(diag) if diag.exists() else {};ok=support.get('bit_exact') and not support['terminal']['jaw_links'] and (support.get('mean_upward_static_weight_fraction') or 0)>0
+     diag=d/'native_diagnostics.json';support=read(diag) if diag.exists() else {};ok=(sr['postwithdrawal_endpoint']['passed'] if v3 else support.get('bit_exact') and not support['terminal']['jaw_links'] and (support.get('mean_upward_static_weight_fraction') or 0)>0)
      if not ok:good=False;reasons.append('pending_or_failed_post_withdrawal_support')
    if good:x['behavior_success']+=1;x['behavior_success_seeds'].append(m['seed'])
    x['review_only']+=int(bool(reasons))
