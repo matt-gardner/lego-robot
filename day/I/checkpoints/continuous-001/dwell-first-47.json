@@ -1,0 +1,1114 @@
+{
+  "created": "2026-12-19T16:39:13.209580+00:00",
+  "source_index_sha256": "ecbe2c55cfe60bcd866f1020856ee29d7c88d1e897e4626d9a7d12f080ccede6",
+  "thresholds": {
+    "min_duration_s": 0.15,
+    "all_native_joint_speed_max_rad_s": 0.02,
+    "per_observation_max_body_or_link_displacement_mm": 0.05,
+    "per_observation_max_body_or_link_rotation_deg": 0.05
+  },
+  "candidate_phases": [
+    "approach",
+    "retract"
+  ],
+  "interpretation": "Consecutive camera intervals with constant nominal commands, slow measured native joints, no recorded arm contact entries and low measured motion across all bodies/links. The criterion is descriptive, not proof of no contact or no dynamics. Only approach/retract spans are flagged for inspection. No timing changed and no crop authorized.",
+  "rows": [
+    {
+      "id": "I00000-s1830-b17-view",
+      "command": "view",
+      "sha256": "f004bbf1f7372e7caf853edcf9ae0bba9e28510149f34d4f2049314cac3bfec0",
+      "seconds_by_phase": {
+        "approach": 3.0,
+        "settle": 0.5,
+        "view": 1.0
+      },
+      "quiet_seconds_by_phase": {
+        "view": 0.932
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "view",
+          "start_tick": 1784,
+          "end_tick_exclusive": 2250,
+          "seconds": 0.932,
+          "review_candidate_only": false
+        }
+      ]
+    },
+    {
+      "id": "I00003-s1833-b79-view",
+      "command": "view",
+      "sha256": "967ee88075a928ff86a5578031d8b78858da1d4b4c742cf475cccdc12df32575",
+      "seconds_by_phase": {
+        "approach": 3.0,
+        "settle": 0.5,
+        "view": 1.0
+      },
+      "quiet_seconds_by_phase": {
+        "view": 0.932
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "view",
+          "start_tick": 1784,
+          "end_tick_exclusive": 2250,
+          "seconds": 0.932,
+          "review_candidate_only": false
+        }
+      ]
+    },
+    {
+      "id": "I00004-s1835-b53-push",
+      "command": "push",
+      "sha256": "3f4ea030dc17648661b80e4e6b95c742531374f16a672527e8753e51a102ff44",
+      "seconds_by_phase": {
+        "approach": 5.5,
+        "descend": 5.1,
+        "push": 10.142,
+        "rest": 1.0,
+        "retract": 5.2,
+        "settle": 0.5
+      },
+      "quiet_seconds_by_phase": {
+        "push": 0.268,
+        "rest": 0.8
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "push",
+          "start_tick": 8050,
+          "end_tick_exclusive": 8184,
+          "seconds": 0.268,
+          "review_candidate_only": false
+        },
+        {
+          "phase": "rest",
+          "start_tick": 13317,
+          "end_tick_exclusive": 13717,
+          "seconds": 0.8,
+          "review_candidate_only": false
+        }
+      ]
+    },
+    {
+      "id": "I00010-s1841-b97-push",
+      "command": "push",
+      "sha256": "b79df5540cd4dcf31427dfb37c5f68b78fa3e783a0dc05d21fa79bab89fa304b",
+      "seconds_by_phase": {
+        "approach": 2.5,
+        "descend": 1.7,
+        "push": 4.6,
+        "rest": 1.0,
+        "retract": 3.2,
+        "settle": 0.5
+      },
+      "quiet_seconds_by_phase": {
+        "rest": 0.866
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "rest",
+          "start_tick": 6317,
+          "end_tick_exclusive": 6750,
+          "seconds": 0.866,
+          "review_candidate_only": false
+        }
+      ]
+    },
+    {
+      "id": "I00011-s1842-b110-grasp",
+      "command": "grasp",
+      "sha256": "d35b714111decc23b54d7c464f5f528b8a3750f6db6a4e54a1fdf8cd2834bb31",
+      "seconds_by_phase": {
+        "approach": 2.5,
+        "close": 1.3,
+        "descend": 1.5,
+        "hold": 1.0,
+        "lift": 3.3,
+        "rest": 1.0,
+        "settle": 0.5
+      },
+      "quiet_seconds_by_phase": {},
+      "candidate_seconds": 0,
+      "ranges": []
+    },
+    {
+      "id": "I00014-s1845-b53-push",
+      "command": "push",
+      "sha256": "e3b4b48950685bbc8e44b20bfb3bb456d550a1ae32f7b730360cfa9b52d4873b",
+      "seconds_by_phase": {
+        "approach": 2.5,
+        "descend": 1.7,
+        "push": 4.6,
+        "rest": 1.0,
+        "retract": 3.2,
+        "settle": 0.5
+      },
+      "quiet_seconds_by_phase": {
+        "rest": 0.866
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "rest",
+          "start_tick": 6317,
+          "end_tick_exclusive": 6750,
+          "seconds": 0.866,
+          "review_candidate_only": false
+        }
+      ]
+    },
+    {
+      "id": "I00015-s1846-b111-grasp",
+      "command": "grasp",
+      "sha256": "d65cbd85a51f0121f0fe7ab5113522192c587f574d11b134f6e73ef83c6c6a1d",
+      "seconds_by_phase": {
+        "approach": 2.5,
+        "close": 1.3,
+        "descend": 1.5,
+        "hold": 1.0,
+        "lift": 3.3,
+        "rest": 1.0,
+        "settle": 0.5
+      },
+      "quiet_seconds_by_phase": {},
+      "candidate_seconds": 0,
+      "ranges": []
+    },
+    {
+      "id": "I00015-s1846-b120-view",
+      "command": "view",
+      "sha256": "07adc2fb8a0a7f85b46265dbf521394dfe542d9c0cf917dbc6e8c12e64a01728",
+      "seconds_by_phase": {
+        "approach": 3.0,
+        "settle": 0.5,
+        "view": 1.0
+      },
+      "quiet_seconds_by_phase": {
+        "view": 0.932
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "view",
+          "start_tick": 1784,
+          "end_tick_exclusive": 2250,
+          "seconds": 0.932,
+          "review_candidate_only": false
+        }
+      ]
+    },
+    {
+      "id": "I00018-s1853-b96-view",
+      "command": "view",
+      "sha256": "e3480d2c1b6c0c0f86fe7483e57ed639f6d3f4c6accb724eaafdbbbe294ec803",
+      "seconds_by_phase": {
+        "approach": 3.0,
+        "settle": 0.5,
+        "view": 1.0
+      },
+      "quiet_seconds_by_phase": {
+        "view": 0.932
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "view",
+          "start_tick": 1784,
+          "end_tick_exclusive": 2250,
+          "seconds": 0.932,
+          "review_candidate_only": false
+        }
+      ]
+    },
+    {
+      "id": "I00019-s1854-b100-view",
+      "command": "view",
+      "sha256": "896b60408a42390e4eacb0c93c6b0292ab8a2279835571336e56f43495ad96f8",
+      "seconds_by_phase": {
+        "approach": 3.0,
+        "settle": 0.5,
+        "view": 1.0
+      },
+      "quiet_seconds_by_phase": {
+        "view": 0.932
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "view",
+          "start_tick": 1784,
+          "end_tick_exclusive": 2250,
+          "seconds": 0.932,
+          "review_candidate_only": false
+        }
+      ]
+    },
+    {
+      "id": "I00021-s1856-b112-grasp",
+      "command": "grasp",
+      "sha256": "06ac4860ebcf873b9b52df22aa84348d314a39edc30d7a7d0322a709857a701c",
+      "seconds_by_phase": {
+        "approach": 2.5,
+        "close": 1.3,
+        "descend": 1.5,
+        "hold": 1.0,
+        "lift": 1.8,
+        "rest": 1.0,
+        "settle": 0.5
+      },
+      "quiet_seconds_by_phase": {},
+      "candidate_seconds": 0,
+      "ranges": []
+    },
+    {
+      "id": "I00021-s1856-b64-view",
+      "command": "view",
+      "sha256": "107d4696534ba2db490905687e92ab83db49efbf81cfe7dd62c1345c4c4852c7",
+      "seconds_by_phase": {
+        "approach": 3.0,
+        "settle": 0.5,
+        "view": 1.0
+      },
+      "quiet_seconds_by_phase": {
+        "view": 0.966
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "view",
+          "start_tick": 1767,
+          "end_tick_exclusive": 2250,
+          "seconds": 0.966,
+          "review_candidate_only": false
+        }
+      ]
+    },
+    {
+      "id": "I00022-s1857-b83-view",
+      "command": "view",
+      "sha256": "d914b4659db3352a73ab1ea6b8eea957e8f03e806513e23b2c1d957f5465544f",
+      "seconds_by_phase": {
+        "approach": 3.0,
+        "settle": 0.5,
+        "view": 1.0
+      },
+      "quiet_seconds_by_phase": {
+        "view": 0.932
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "view",
+          "start_tick": 1784,
+          "end_tick_exclusive": 2250,
+          "seconds": 0.932,
+          "review_candidate_only": false
+        }
+      ]
+    },
+    {
+      "id": "I00023-s1858-b56-push",
+      "command": "push",
+      "sha256": "ba33e776c1880094cad27adaecd6c8cd202f9911ac79065463c2af950d685878",
+      "seconds_by_phase": {
+        "approach": 2.5,
+        "descend": 1.7,
+        "push": 4.6,
+        "rest": 1.0,
+        "retract": 3.2,
+        "settle": 0.5
+      },
+      "quiet_seconds_by_phase": {
+        "rest": 0.866
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "rest",
+          "start_tick": 6317,
+          "end_tick_exclusive": 6750,
+          "seconds": 0.866,
+          "review_candidate_only": false
+        }
+      ]
+    },
+    {
+      "id": "I00024-s1859-b73-view",
+      "command": "view",
+      "sha256": "d73e2ed16b8e62dfd70f452a1da2935210eb88ab617c098d1497ffd64f628223",
+      "seconds_by_phase": {
+        "approach": 3.0,
+        "settle": 0.5,
+        "view": 1.0
+      },
+      "quiet_seconds_by_phase": {
+        "view": 0.932
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "view",
+          "start_tick": 1784,
+          "end_tick_exclusive": 2250,
+          "seconds": 0.932,
+          "review_candidate_only": false
+        }
+      ]
+    },
+    {
+      "id": "I00025-s1861-b70-view",
+      "command": "view",
+      "sha256": "1cba5779795780236f177551f2033626f34b5f98755da6dd6ce6962b0d94ef49",
+      "seconds_by_phase": {
+        "approach": 3.0,
+        "settle": 0.5,
+        "view": 1.0
+      },
+      "quiet_seconds_by_phase": {
+        "view": 0.932
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "view",
+          "start_tick": 1784,
+          "end_tick_exclusive": 2250,
+          "seconds": 0.932,
+          "review_candidate_only": false
+        }
+      ]
+    },
+    {
+      "id": "I00025-s1861-b71-push",
+      "command": "push",
+      "sha256": "5a2e32ec487888dfc4f5e47a0e29a3174b2d3ac7c86b07f6db4b389a6224e4e9",
+      "seconds_by_phase": {
+        "approach": 2.5,
+        "descend": 1.7,
+        "push": 4.6,
+        "rest": 1.0,
+        "retract": 3.2,
+        "settle": 0.5
+      },
+      "quiet_seconds_by_phase": {
+        "rest": 0.866
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "rest",
+          "start_tick": 6317,
+          "end_tick_exclusive": 6750,
+          "seconds": 0.866,
+          "review_candidate_only": false
+        }
+      ]
+    },
+    {
+      "id": "I00026-s1863-b103-grasp",
+      "command": "grasp",
+      "sha256": "28f61436f16a99718487bd25f848ea6155fc1e8090bd11220d6d4cf6a9d4a463",
+      "seconds_by_phase": {
+        "approach": 2.5,
+        "close": 1.3,
+        "descend": 1.5,
+        "hold": 1.0,
+        "lift": 1.8,
+        "rest": 1.0,
+        "settle": 0.5
+      },
+      "quiet_seconds_by_phase": {},
+      "candidate_seconds": 0,
+      "ranges": []
+    },
+    {
+      "id": "I00026-s1863-b103-held-place",
+      "command": "place",
+      "sha256": "35e8dfc12b84f787e5ce304c9cd766d8eb570990a9aa7f1321338c12e5fed29d",
+      "seconds_by_phase": {
+        "approach": 2.5,
+        "close": 1.3,
+        "descend": 1.5,
+        "hold": 1.0,
+        "lift": 1.8,
+        "place": 3.774,
+        "release": 0.8,
+        "rest": 2.0,
+        "retract": 3.2,
+        "settle": 0.5,
+        "transport": 7.454
+      },
+      "quiet_seconds_by_phase": {
+        "rest": 0.8
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "rest",
+          "start_tick": 12500,
+          "end_tick_exclusive": 12900,
+          "seconds": 0.8,
+          "review_candidate_only": false
+        }
+      ]
+    },
+    {
+      "id": "I00027-s1864-b68-grasp",
+      "command": "grasp",
+      "sha256": "506b8744b6ac8f772b72765706db1e3effbddffcb8a45923c76ae700e2bacb3f",
+      "seconds_by_phase": {
+        "approach": 2.5,
+        "close": 1.3,
+        "descend": 1.5,
+        "hold": 1.0,
+        "lift": 3.3,
+        "rest": 1.0,
+        "settle": 0.5
+      },
+      "quiet_seconds_by_phase": {},
+      "candidate_seconds": 0,
+      "ranges": []
+    },
+    {
+      "id": "I00028-s1865-b72-view",
+      "command": "view",
+      "sha256": "33fc20e6957c85da5241d2f83ddb8cfcaf1a1a1fd3e32a14f319dcc7171027df",
+      "seconds_by_phase": {
+        "approach": 3.0,
+        "settle": 0.5,
+        "view": 1.0
+      },
+      "quiet_seconds_by_phase": {
+        "view": 0.932
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "view",
+          "start_tick": 1784,
+          "end_tick_exclusive": 2250,
+          "seconds": 0.932,
+          "review_candidate_only": false
+        }
+      ]
+    },
+    {
+      "id": "I00029-s1866-b114-push",
+      "command": "push",
+      "sha256": "14fb9b42682fa974e96141f61b6a2881306f1149ec69c342de7762f2751102ab",
+      "seconds_by_phase": {
+        "approach": 2.5,
+        "descend": 1.7,
+        "push": 4.6,
+        "rest": 1.0,
+        "retract": 3.2,
+        "settle": 0.5
+      },
+      "quiet_seconds_by_phase": {
+        "rest": 0.832
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "rest",
+          "start_tick": 6334,
+          "end_tick_exclusive": 6750,
+          "seconds": 0.832,
+          "review_candidate_only": false
+        }
+      ]
+    },
+    {
+      "id": "I00030-s1867-b37-grasp",
+      "command": "grasp",
+      "sha256": "d732da6b24ed99eb53b23782579ccb7adbf5247174d7684100e041ba9d70af1c",
+      "seconds_by_phase": {
+        "approach": 2.5,
+        "close": 1.3,
+        "descend": 1.5,
+        "hold": 1.0,
+        "lift": 3.3,
+        "rest": 1.0,
+        "settle": 0.5
+      },
+      "quiet_seconds_by_phase": {},
+      "candidate_seconds": 0,
+      "ranges": []
+    },
+    {
+      "id": "I00030-s1867-b42-view",
+      "command": "view",
+      "sha256": "18654675153704ea4b7660f23d0db3d16be952d5a6f85bfc6aff25c5de57902d",
+      "seconds_by_phase": {
+        "approach": 3.0,
+        "settle": 0.5,
+        "view": 1.0
+      },
+      "quiet_seconds_by_phase": {
+        "view": 0.932
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "view",
+          "start_tick": 1784,
+          "end_tick_exclusive": 2250,
+          "seconds": 0.932,
+          "review_candidate_only": false
+        }
+      ]
+    },
+    {
+      "id": "I00050-s1890-b58-push",
+      "command": "push",
+      "sha256": "76421a5a1ebbf8bf55cb1e1276b4f843afbb313724578d0547ab54b60f6304fe",
+      "seconds_by_phase": {
+        "approach": 2.5,
+        "descend": 1.7,
+        "push": 4.6,
+        "rest": 1.0,
+        "retract": 3.2,
+        "settle": 0.5
+      },
+      "quiet_seconds_by_phase": {
+        "rest": 0.866
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "rest",
+          "start_tick": 6317,
+          "end_tick_exclusive": 6750,
+          "seconds": 0.866,
+          "review_candidate_only": false
+        }
+      ]
+    },
+    {
+      "id": "I00052-s1892-b107-view",
+      "command": "view",
+      "sha256": "9ab6a2a6cfa0385016fffcb7ffef6ead10cc355a3e71be9b7f617b3635ec9c88",
+      "seconds_by_phase": {
+        "approach": 3.0,
+        "settle": 0.5,
+        "view": 1.0
+      },
+      "quiet_seconds_by_phase": {
+        "view": 0.932
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "view",
+          "start_tick": 1784,
+          "end_tick_exclusive": 2250,
+          "seconds": 0.932,
+          "review_candidate_only": false
+        }
+      ]
+    },
+    {
+      "id": "I00053-s1893-b56-push",
+      "command": "push",
+      "sha256": "f021246390516403b2bc072ffc043a8a99404bef6d62f42f7c724c17771e0e75",
+      "seconds_by_phase": {
+        "approach": 4.0,
+        "descend": 3.4,
+        "push": 6.89,
+        "rest": 1.0,
+        "retract": 4.2,
+        "settle": 0.5
+      },
+      "quiet_seconds_by_phase": {
+        "rest": 0.834
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "rest",
+          "start_tick": 9567,
+          "end_tick_exclusive": 9984,
+          "seconds": 0.834,
+          "review_candidate_only": false
+        }
+      ]
+    },
+    {
+      "id": "I00055-s1895-b85-view",
+      "command": "view",
+      "sha256": "ecf48c44a81cc93a4e694453ff39062184e8f3ce315b04b5da9f25e038333486",
+      "seconds_by_phase": {
+        "approach": 3.7,
+        "settle": 0.5,
+        "view": 1.0
+      },
+      "quiet_seconds_by_phase": {
+        "view": 0.932
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "view",
+          "start_tick": 2134,
+          "end_tick_exclusive": 2600,
+          "seconds": 0.932,
+          "review_candidate_only": false
+        }
+      ]
+    },
+    {
+      "id": "I00056-s1896-b68-push",
+      "command": "push",
+      "sha256": "dce674486b399223fd710f324d8b8042a6cbeab15fa504ca9fef51b6312989c4",
+      "seconds_by_phase": {
+        "approach": 4.0,
+        "descend": 3.4,
+        "push": 7.648,
+        "rest": 1.0,
+        "retract": 4.2,
+        "settle": 0.5
+      },
+      "quiet_seconds_by_phase": {
+        "rest": 0.834
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "rest",
+          "start_tick": 9950,
+          "end_tick_exclusive": 10367,
+          "seconds": 0.834,
+          "review_candidate_only": false
+        }
+      ]
+    },
+    {
+      "id": "I00057-s1897-b113-grasp",
+      "command": "grasp",
+      "sha256": "046751a81de41de65a5c38aac429b10d09f575df7fb685f9640d36400a79210f",
+      "seconds_by_phase": {
+        "approach": 2.5,
+        "close": 1.3,
+        "descend": 1.5,
+        "hold": 1.0,
+        "lift": 3.3,
+        "rest": 1.0,
+        "settle": 0.5
+      },
+      "quiet_seconds_by_phase": {},
+      "candidate_seconds": 0,
+      "ranges": []
+    },
+    {
+      "id": "I00057-s1897-b113-held-place",
+      "command": "place",
+      "sha256": "82a39748ef8413a87aafa78aae99a9bc9bd7da05da4c20cc10156a90f1f35eb5",
+      "seconds_by_phase": {
+        "approach": 2.5,
+        "close": 1.3,
+        "descend": 1.5,
+        "hold": 1.0,
+        "lift": 3.3,
+        "place": 5.352,
+        "release": 0.8,
+        "rest": 2.0,
+        "retract": 3.2,
+        "settle": 0.5,
+        "transport": 3.48
+      },
+      "quiet_seconds_by_phase": {
+        "rest": 0.8
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "rest",
+          "start_tick": 12050,
+          "end_tick_exclusive": 12450,
+          "seconds": 0.8,
+          "review_candidate_only": false
+        }
+      ]
+    },
+    {
+      "id": "I00058-s1898-b57-view",
+      "command": "view",
+      "sha256": "3f34b61fc1fbf2cb9e96b28fd4c3790d2d6d87937cf4f8d8964260c626f2228b",
+      "seconds_by_phase": {
+        "approach": 3.0,
+        "settle": 0.5,
+        "view": 1.0
+      },
+      "quiet_seconds_by_phase": {
+        "view": 0.932
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "view",
+          "start_tick": 1784,
+          "end_tick_exclusive": 2250,
+          "seconds": 0.932,
+          "review_candidate_only": false
+        }
+      ]
+    },
+    {
+      "id": "I00061-s1901-b60-view",
+      "command": "view",
+      "sha256": "aa941eb90bf2567879aa13c7939c9e47fb09bdc552fd7c59943be4cff25f8000",
+      "seconds_by_phase": {
+        "approach": 3.0,
+        "settle": 0.5,
+        "view": 1.0
+      },
+      "quiet_seconds_by_phase": {
+        "view": 0.932
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "view",
+          "start_tick": 1784,
+          "end_tick_exclusive": 2250,
+          "seconds": 0.932,
+          "review_candidate_only": false
+        }
+      ]
+    },
+    {
+      "id": "I00064-s1905-b83-view",
+      "command": "view",
+      "sha256": "dfc2f164f0e9e79d270688aee8a828bb2fb650c92074504fdd89139dfeb82465",
+      "seconds_by_phase": {
+        "approach": 3.0,
+        "settle": 0.5,
+        "view": 1.0
+      },
+      "quiet_seconds_by_phase": {
+        "view": 0.932
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "view",
+          "start_tick": 1784,
+          "end_tick_exclusive": 2250,
+          "seconds": 0.932,
+          "review_candidate_only": false
+        }
+      ]
+    },
+    {
+      "id": "I00067-s1908-b52-view",
+      "command": "view",
+      "sha256": "0457d7e36bcf23b7b1037f0b15547ef559fb309f2a2aed90207047b9e4324abd",
+      "seconds_by_phase": {
+        "approach": 3.0,
+        "settle": 0.5,
+        "view": 1.0
+      },
+      "quiet_seconds_by_phase": {
+        "view": 0.932
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "view",
+          "start_tick": 1784,
+          "end_tick_exclusive": 2250,
+          "seconds": 0.932,
+          "review_candidate_only": false
+        }
+      ]
+    },
+    {
+      "id": "I00082-s1924-b118-view",
+      "command": "view",
+      "sha256": "c3d404c66f53765918c6e8ca7da9687e5435cb101ace1476f81874f875e3c351",
+      "seconds_by_phase": {
+        "approach": 3.0,
+        "settle": 0.5,
+        "view": 1.0
+      },
+      "quiet_seconds_by_phase": {
+        "view": 0.932
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "view",
+          "start_tick": 1784,
+          "end_tick_exclusive": 2250,
+          "seconds": 0.932,
+          "review_candidate_only": false
+        }
+      ]
+    },
+    {
+      "id": "I00086-s1928-b107-push",
+      "command": "push",
+      "sha256": "40b705398681c8c368cc30484cb253ca9af23bb7f8c228031c8a60bef39fe8bd",
+      "seconds_by_phase": {
+        "approach": 4.0,
+        "descend": 3.4,
+        "push": 7.21,
+        "rest": 1.0,
+        "retract": 4.2,
+        "settle": 0.5
+      },
+      "quiet_seconds_by_phase": {
+        "rest": 0.866
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "rest",
+          "start_tick": 9717,
+          "end_tick_exclusive": 10150,
+          "seconds": 0.866,
+          "review_candidate_only": false
+        }
+      ]
+    },
+    {
+      "id": "I00087-s1929-b52-grasp",
+      "command": "grasp",
+      "sha256": "432cc714458eaf04e4485373176dc7e0b92bce60599252f647308f9d40099e8f",
+      "seconds_by_phase": {
+        "approach": 2.5,
+        "close": 1.3,
+        "descend": 1.5,
+        "hold": 1.0,
+        "lift": 3.3,
+        "rest": 1.0,
+        "settle": 0.5
+      },
+      "quiet_seconds_by_phase": {},
+      "candidate_seconds": 0,
+      "ranges": []
+    },
+    {
+      "id": "I00088-s1930-b74-view",
+      "command": "view",
+      "sha256": "bc0ba4a360f29b346ae8068af0f38447a3972578a6723b3e19925e8e6b716f89",
+      "seconds_by_phase": {
+        "approach": 3.0,
+        "settle": 0.5,
+        "view": 1.0
+      },
+      "quiet_seconds_by_phase": {
+        "view": 0.932
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "view",
+          "start_tick": 1784,
+          "end_tick_exclusive": 2250,
+          "seconds": 0.932,
+          "review_candidate_only": false
+        }
+      ]
+    },
+    {
+      "id": "I00089-s1931-b109-push",
+      "command": "push",
+      "sha256": "769d4d0d8552ae76ed2d2a73758071a1947e18734efab216ddeb18a5542cbf75",
+      "seconds_by_phase": {
+        "approach": 5.5,
+        "descend": 5.1,
+        "push": 11.854,
+        "rest": 1.0,
+        "retract": 5.2,
+        "settle": 0.5
+      },
+      "quiet_seconds_by_phase": {
+        "push": 0.3,
+        "rest": 0.834
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "push",
+          "start_tick": 4500,
+          "end_tick_exclusive": 4650,
+          "seconds": 0.3,
+          "review_candidate_only": false
+        },
+        {
+          "phase": "rest",
+          "start_tick": 14150,
+          "end_tick_exclusive": 14567,
+          "seconds": 0.834,
+          "review_candidate_only": false
+        }
+      ]
+    },
+    {
+      "id": "I00091-s1934-b61-view",
+      "command": "view",
+      "sha256": "6bfdba75fc05f3b7aa629b4493d8b5063318379f9fc67a118812181e744f4562",
+      "seconds_by_phase": {
+        "approach": 3.0,
+        "settle": 0.5,
+        "view": 1.0
+      },
+      "quiet_seconds_by_phase": {
+        "view": 0.932
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "view",
+          "start_tick": 1784,
+          "end_tick_exclusive": 2250,
+          "seconds": 0.932,
+          "review_candidate_only": false
+        }
+      ]
+    },
+    {
+      "id": "I00093-s1936-b72-grasp",
+      "command": "grasp",
+      "sha256": "57cad5ad7d6367732318f26ce05b1628c16997e60022c1d14e081c3dd08121c0",
+      "seconds_by_phase": {
+        "approach": 2.5,
+        "close": 1.3,
+        "descend": 1.5,
+        "hold": 1.0,
+        "lift": 3.3,
+        "rest": 1.0,
+        "settle": 0.5
+      },
+      "quiet_seconds_by_phase": {},
+      "candidate_seconds": 0,
+      "ranges": []
+    },
+    {
+      "id": "I00094-s1937-b67-view",
+      "command": "view",
+      "sha256": "0309bc3eac4463c8940e110791f39467fc802570a20066a9350e6ff194ababa4",
+      "seconds_by_phase": {
+        "approach": 3.0,
+        "settle": 0.5,
+        "view": 1.0
+      },
+      "quiet_seconds_by_phase": {
+        "view": 0.932
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "view",
+          "start_tick": 1784,
+          "end_tick_exclusive": 2250,
+          "seconds": 0.932,
+          "review_candidate_only": false
+        }
+      ]
+    },
+    {
+      "id": "I00098-s1942-b67-push",
+      "command": "push",
+      "sha256": "5f40426341c1715a1eda7e305dda0474a4e28f08958be01f774446a6b2d554e1",
+      "seconds_by_phase": {
+        "approach": 4.0,
+        "descend": 3.4,
+        "push": 6.826,
+        "rest": 1.0,
+        "retract": 4.2,
+        "settle": 0.5
+      },
+      "quiet_seconds_by_phase": {
+        "rest": 0.832
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "rest",
+          "start_tick": 9534,
+          "end_tick_exclusive": 9950,
+          "seconds": 0.832,
+          "review_candidate_only": false
+        }
+      ]
+    },
+    {
+      "id": "I00100-s1945-b124-view",
+      "command": "view",
+      "sha256": "6bc397cae84e6116610d11b104d1bbff99a59b64c4a272a650bdce08bff5bc4f",
+      "seconds_by_phase": {
+        "approach": 3.0,
+        "settle": 0.5,
+        "view": 1.0
+      },
+      "quiet_seconds_by_phase": {
+        "view": 0.932
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "view",
+          "start_tick": 1784,
+          "end_tick_exclusive": 2250,
+          "seconds": 0.932,
+          "review_candidate_only": false
+        }
+      ]
+    },
+    {
+      "id": "I00102-s1948-b144-grasp",
+      "command": "grasp",
+      "sha256": "f1eb764e1572396adcea469fc06bb3959f80cddc9ddea97d39bfc306ac8ec4c5",
+      "seconds_by_phase": {
+        "approach": 2.5,
+        "close": 1.3,
+        "descend": 1.5,
+        "hold": 1.0,
+        "lift": 1.8,
+        "rest": 1.0,
+        "settle": 0.5
+      },
+      "quiet_seconds_by_phase": {},
+      "candidate_seconds": 0,
+      "ranges": []
+    },
+    {
+      "id": "Iab1846v2-s1846-b111-held-place",
+      "command": "place",
+      "sha256": "746192fe25f3f4dbfdb8bbbc9b64e6fbfc405e2e91e729a65cca9cab25e99ad3",
+      "seconds_by_phase": {
+        "approach": 2.5,
+        "close": 1.3,
+        "descend": 1.5,
+        "hold": 1.0,
+        "lift": 3.3,
+        "place": 5.868,
+        "release": 0.8,
+        "rest": 2.0,
+        "retract": 3.2,
+        "settle": 0.5,
+        "transport": 3.3
+      },
+      "quiet_seconds_by_phase": {
+        "rest": 0.8
+      },
+      "candidate_seconds": 0,
+      "ranges": [
+        {
+          "phase": "rest",
+          "start_tick": 12234,
+          "end_tick_exclusive": 12634,
+          "seconds": 0.8,
+          "review_candidate_only": false
+        }
+      ]
+    }
+  ]
+}
