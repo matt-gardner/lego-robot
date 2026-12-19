@@ -10,10 +10,29 @@ def require(c,msg):
     if not c:raise ValueError(msg)
 
 
+def within_stock_repeat(row):
+    a,b=row['stock_repeat'],row['candidate']
+    return (0<=a['max_code']<=1 and 0<=b['max_code']<=1 and
+            0<=a['different_channels']<=23 and
+            0<=b['different_channels']<=min(23,max(8,4*a['different_channels']+4)))
+
+
+def adjacent_status(before,after):
+    if before is None or after is None or before < 0 or after < before:
+        raise ValueError('invalid recording counts')
+    if after==0:return 'no recording; replay not established'
+    if before==0:return 'first recording'
+    if before!=after:return 're-recording'
+    return 'reuse (recording count unchanged)'
+
+
 def audit(rows):
     require(rows and rows[0].get('variant')=='metal_ad_rgb' and rows[0].get('spp')==1024 and rows[0].get('pass_spp')==256,'wrong profile')
     if not rows[-1].get('complete'):
         return dict(complete=False,last_stage=rows[-1].get('stage'),last_name=rows[-1].get('name'),
+                    last_completed_probe=next((dict(arm=r['arm'],name=r['name']) for r in reversed(rows) if r.get('stage')=='state_probe'),None),
+                    unusable_or_stale_controls=[r.get('mode') for r in rows if r.get('stage')=='unusable_contrast' or r.get('stage')=='counterfactual' and not r['passed']],
+                    quality_outliers=[r['name'] for r in rows if r.get('stage')=='quality' and (not within_stock_repeat(r) or not r['mask_labels_pose_exact'])],
                     state_probes_finished=sum(r.get('stage')=='state_probe' for r in rows),latency_verdict='not established; inspect stderr and rc')
     names=['view_initial','view_move','view_seed','target_before','target_after','jaw_before','jaw_after','place_initial','place_objmove','place_restore','view_return','view_next']
     states={arm:[r for r in rows if r.get('arm')==arm and r.get('stage')=='state_probe'] for arm in ('B','A0','A1')}
@@ -32,7 +51,8 @@ def audit(rows):
     require([r['name'] for r in quality]==names,'missing quality assessment')
     worst=lambda tag:max(r[tag]['max_code'] for r in quality)
     exact=lambda: all(r[k]['different_channels']==0 for k in ('candidate','stock_repeat') for r in quality)
-    require(all(r['mask_labels_pose_exact'] and all(r[k]['max_code']<=1 and r[k]['different_channels']<=23 for k in ('candidate','stock_repeat')) for r in quality),'state guard failed')
+    require(all(r['mask_labels_pose_exact'] and within_stock_repeat(r) for r in quality),'state or stock-repeat quality guard failed')
+    require(rows[-1]['state_gate'] is True,'state gate not passed')
     res=dict(complete=True,state_gate=True,exact_state_probe_images=exact(),byte_exact_observed=rows[-1]['byte_exact_observed'],
              recording_counts=records,stock_repeat_max_code=worst('stock_repeat'),candidate_max_code=worst('candidate'),
              counterfactuals=[{k:r[k] for k in ('mode','roi_pixels','candidate_to_stale','candidate_to_correct')} for r in checks])
@@ -47,7 +67,17 @@ def audit(rows):
     valid=[i for i,r in enumerate(lat['B']) if i>0 and r['recordings_after']==r['recordings_before'] and r['recordings_after']>0]
     require(len(valid)>=2 and valid[-2:]==[3,4], 'no stable warm replay')
     qc=[r for r in rows if r.get('stage')=='latency_quality']
-    require(len(qc)==5 and all(r[k]['max_code']<=1 and r[k]['different_channels']<=23 for r in qc for k in ('candidate','stock_repeat')), 'timed quality invalid')
+    require(len(qc)==5 and all(within_stock_repeat(r) for r in qc),'timed quality outside stock-repeat envelope')
+    require(rows[-1]['timing_state_guard'] is True,'timing state guard not passed')
+    per_case={}
+    for name in ('view_move','target_after','jaw_after','view_return','view_next'):
+        data=[r for r in rows if r.get('stage')=='checked_adjacent_latency' and r['name']==name]
+        if data:
+            require(len(data)==3 and {r['arm'] for r in data}==set(states),'unmatched adjacent arms')
+            require(all(r['pose_sha']==data[0]['pose_sha'] for r in data),'different adjacent poses')
+            c=next(r for r in data if r['arm']=='B');stock=[r['wall_s'] for r in data if r['arm']!='B']
+            per_case[name]=dict(stock_range_s=[min(stock),max(stock)],candidate_s=c['wall_s'],status=adjacent_status(c['recordings_before'],c['recordings_after']))
+    res['checked_cases']=per_case
     require(rows[-1]['byte_exact_observed']==(exact() and all(r[k]['different_channels']==0 for r in qc for k in ('candidate','stock_repeat'))),'wrong exact flag')
     res['timed_arms']={arm:dict(build_s=next(r['wall_s'] for r in rows if r.get('stage')=='build' and r['arm']==arm),
                                 first_s=seq[0]['wall_s'],matched_warm_s=[seq[i]['wall_s'] for i in valid],
