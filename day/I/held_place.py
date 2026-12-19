@@ -17,7 +17,10 @@ def main():
   if not ok:m.update(status='held_no_landing',held_outcome='unproven_named_off_support_grasp',generation_ended=now());save(row/'manifest.json',m);return
   m['secondary_native_proof']={'path':str(proof_path),'sha256':sha(proof_path),'terminal_jaw_links':proof['terminal_jaw_links'],'jaw_vertical_weight_fraction':proof['jaw_vertical_support_fraction_of_weight'],'first_tick':proof['first_tick'],'last_tick':proof['last_tick']};save(row/'manifest.json',m)
  w,robot,pile,texts,rim=p.build();assert w.dt==.002;loc=[p.shape_points(tx) for tx in texts];qheld=orig_q[-1];ph=orig_B[-1];body=ph[T];site=np.array(robot.site_pose(w,'grasp',qheld.tolist())[:3]);offset=site[:2]-body[:2];heading=math.radians(r['heading_deg']);pp._CO_REF=math.atan2(site[1],site[0]);pp._TEXTS=texts;pts=p.world_points(ph,loc);foot=pts[T][:,:2]-body[:2];zsite=p.TABLE_Z-.0005-(pts[T][:,2].min()-site[2]);others=np.vstack([g for i,g in enumerate(pts) if i!=T]);others=others[others[:,2]>p.TABLE_Z+.001];tree=cKDTree(others[:,:2]);qseed=np.r_[qheld[:5],pp.CLOSE];lim=np.asarray(w.arm_limits());opened=lim[5,0]+.3*(lim[5,1]-lim[5,0]);
+ face_ik=None
  def ik(pos,h,seed):
+  if face_ik is not None and face_ik.local is not None and state['phase'] in ('transport','place'):
+   return face_ik.solve(np.asarray(pos),np.array([0.,0.,1.]),seed)
   a=math.atan2(pos[1],pos[0])-pp._CO_REF;qq,err,_,ok=robot.ik(w,'grasp',list(map(float,pos)),h+a,seed=list(map(float,seed)));return (np.asarray(qq[:5]) if ok else None),err
  from source_table import measure as source_measure
  source_receipt,source_visible=source_measure(src,parent['source_camera_policy']);save(row/'source_visibility_preplan.json',source_receipt)
@@ -83,7 +86,14 @@ def main():
   _,_,fails=pp.place_path(ikfn,site0,off,g,zp,h,seed);rr[key]=dict(goal_mm=(g*1000).tolist(),fails=fails,retarget_forbidden=True);assert not fails,('held_release_unreachable',fails);return g
  if feedback:
   def abort(reason):raise PlaceAbort(reason)
-  servo.place_abort=abort;servo.before_place_descent=lambda:center_over_goal(w,robot,servo,T,heading,ik,g,pp.CLOSE,rep);servo.before_place_release=lambda:seat(w,robot,servo,T,loc[T],heading,ik,g,p.TABLE_Z,p.quat_rot,pp.CLOSE,rep);rep['place_feedback_version']='named-grip-static-seat-v2'
+  from level_face import FaceIK
+  face_ik=FaceIK(w,robot,T,(axis,m['declared_landing_face']['sign']),p.quat_rot)
+  def above():
+   face_ik.level(servo,pp.CLOSE,rep);center_over_goal(w,robot,servo,T,heading,ik,g,pp.CLOSE,rep)
+  def before_open():
+   seat(w,robot,servo,T,loc[T],heading,ik,g,p.TABLE_Z,p.quat_rot,pp.CLOSE,rep);angle=face_ik.measured();rep['pre_open_measured']['signed_face_from_vertical_deg']=angle
+   if angle>5.:raise PlaceAbort('declared_face_not_level_before_open')
+  servo.place_abort=abort;servo.before_place_descent=above;servo.before_place_release=before_open;rep['place_feedback_version']='named-grip-static-seat-v3-level'
  pp.reachable_goal=fixed
  try:pp._place(w,robot,servo,state,rep,loc,qheld[:5],heading,opened,orig_q[0],sec,ik)
  except PlaceAbort as exc:
