@@ -23,22 +23,24 @@ class Families:
 def catalog(s):
     g={}
     for filename in ['handoff_manifest.json','progress.json','confirmed_packet_audit.json']:
-        m=opt(s/filename);vals=m.get('rows',m.get('attempts',[]));
+        m=opt(s/filename);vals=m.get('rows',m.get('attempts',m.get('attempt_manifests',[])));
         for v in vals if isinstance(vals,list) else []:
             if isinstance(v,dict):
                 k=v.get('id',v.get('attempt_id')); 
-                if k: g[k]={**g.get(k,{}),**v}
+                if k:
+                    old=g.get(k,{})
+                    g[k]={**v,**old,'catalog_rows':{**old.get('catalog_rows',{}),filename:v}}
     return g
 
 def get_bool(v):return v if isinstance(v,bool) else None
 
 def candidate(d,m,h):
-    verify=opt(d/'episode.verify.json'); beh=opt(d/'behavior.json');su=opt(d/'supplemental_behavior.json');cmd=m['command'];res=m.get('result',{}); res=res if isinstance(res,dict) else {};oc=res or verify.get('command_outcome',{}); raw=first(get_bool(m.get('original_behavior_pass')),get_bool(h.get('original_success')),get_bool(h.get('raw_behavior_pass')),get_bool(h.get('original_behavior_pass')))
+    verify=opt(d/'episode.verify.json'); beh=opt(d/'behavior.json');su=opt(d/'supplemental_behavior.json');cmd=m['command'];res=m.get('result',{}); res=res if isinstance(res,dict) else {};oc=res or verify.get('command_outcome',{}); raw=first(get_bool(m.get('original_behavior_pass')),get_bool(h.get('original_success')),get_bool(h.get('original_behavior_success')),get_bool(h.get('raw_behavior_pass')),get_bool(h.get('original_behavior_pass')))
     if raw is None:
         if cmd=='place' and isinstance(oc.get('placed'),bool) and isinstance(oc.get('picked'),bool):raw=bool(oc['placed'] and oc['picked'] and not oc.get('aborted'))
         elif cmd in ('grasp','view','push'): raw=get_bool(oc.get('grasp_pass' if cmd=='grasp' else 'pass'))
     behavior=first(get_bool(beh.get('behavior_success')),get_bool(h.get('behavior_confirmed')),get_bool(h.get('behavior_success')),get_bool(m.get('post',{}).get('behavior_success')) if isinstance(m.get('post'),dict) else None);energy=verify.get('energy_whole',{});prefix=first(m.get('prefix_sha256'),oc.get('source_prefix_sha256'),h.get('shared_prefix_sha256'),h.get('prefix_sha256'));rpath=d/'episode.npz';digest=sha(rpath); expected=first(m.get('recording_sha256'),h.get('trajectory_sha256'),h.get('source_recording_sha256'),h.get('recording_sha256'),h.get('sha256'))
-    return dict(id=d.name,shard=d.parent.name,packet=str(d),command=cmd,seed=m.get('seed'),source_group=first(m.get('split_group'),h.get('group')),source_split=first(m.get('split'),h.get('original_split'),h.get('split')),recording_sha256=digest,manifest_recording_sha256=expected,hash_verified=(expected==digest),original_success=raw,strict_behavior=behavior,supplemental=su.get('status'),behavior_receipt_present=bool(beh),review_only=h.get('review_only'),prefix_sha256=prefix,prefix_source=first(m.get('secure_grasp_prefix'),m.get('prefix_source'),oc.get('prefix_source'),h.get('shared_prefix_id'),h.get('prefix')),prefix_ticks=first(m.get('prefix_ticks'),oc.get('source_prefix_ticks')),pile_sha256=m.get('pile_sha256'),snapshot_sha256=m.get('snapshot_sha256'),verify_present=bool(verify),verify_bound=verify.get('sha256')==digest if verify else None,bit_exact=verify.get('bit_exact_all'),energy_checks={k:energy.get(k) for k in ('static_ok','system_ok','part_part_ok')},positive_bins=len(verify['flagged_100ms_gt_1uJ']) if 'flagged_100ms_gt_1uJ' in verify else None,source_reasons=first(h.get('reasons'),h.get('reason')),source_status=m.get('status'))
+    return dict(id=d.name,shard=d.parent.name,packet=str(d),command=cmd,seed=m.get('seed'),source_group=first(m.get('split_group'),h.get('group')),source_split=first(m.get('split'),h.get('original_split'),h.get('split')),recording_sha256=digest,manifest_recording_sha256=expected,hash_verified=(expected==digest),original_success=raw,strict_behavior=behavior,supplemental=su.get('status'),behavior_receipt_present=bool(beh),review_only=h.get('review_only'),source_catalog_rows=h.get('catalog_rows',{}),catalog_status=h.get('status'),prefix_sha256=prefix,prefix_source=first(m.get('secure_grasp_prefix'),m.get('prefix_source'),oc.get('prefix_source'),h.get('shared_prefix_id'),h.get('prefix')),prefix_ticks=first(m.get('prefix_ticks'),oc.get('source_prefix_ticks')),pile_sha256=m.get('pile_sha256'),snapshot_sha256=m.get('snapshot_sha256'),verify_present=bool(verify),verify_bound=verify.get('sha256')==digest if verify else None,bit_exact=verify.get('bit_exact_all'),energy_checks={k:energy.get(k) for k in ('static_ok','system_ok','part_part_ok')},positive_bins=len(verify['flagged_100ms_gt_1uJ']) if 'flagged_100ms_gt_1uJ' in verify else None,source_reasons=first(h.get('reasons'),h.get('reason')),source_status=m.get('status'))
 
 def geometry_check(d,m,r):
     raw=d/'episode.npz'; files={f:(d/f).exists() for f in ['public/native_causal.npz','native_causal.npz','frozen_command_source.json','supervision.npz','episode.proprio.npz','episode.applied.npz','pre_action_joints.npz','terminal_measured_state.npz','aligned_controls.npz','causal_history.npz','camera.json','public_command.json']};r['file_evidence']=files; _,pl=make_index(raw); valid=None; source=None
@@ -75,8 +77,8 @@ def main():
     for e in frozen['entries']:
         keys=['s:'+str(e['seed'])]+['h:'+h for h in (e['recording_sha256'],e.get('prefix_sha256'),e.get('pile_sha256')) if hkey(h)];union.group(keys);frozenkeys.update(keys)
     frozenkeys.update(['s:1720','s:1740']);rows=[];absence=[]; errs=[]
-    for shard in 'BCDEFGHI':
-        root=o/(('day' if shard in 'HI' else 'overnight')+'-20261218')/shard; cat=catalog(root)
+    for shard in [*'BCDEFGHI', 'I/continuous-001']:
+        root=o/(('day' if shard[0] in 'HI' else 'overnight')+'-20261218')/shard; cat=catalog(root)
         for path in sorted(root.glob('*/manifest.json')):
             try:
                 m=read(path);d=path.parent
@@ -106,7 +108,7 @@ def main():
         elif r.get('supervision_check','').startswith('missing'):bucket='needs_action_crosscheck'
         else:bucket='structurally_convertible_not_admitted'
         r['conversion_bucket']=bucket
-    summ={'snapshot_utc':datetime.datetime.now(datetime.timezone.utc).isoformat(),'scope':'manifest.json packets with sibling episode.npz in overnight B–G and day H/I; no GPU/physics or source mutations','packet_manifests':len(rows)+len(absence)+len(errs),'recorded_packets':len(rows),'unique_recordings':len(values),'no_recording':len(absence),'scan_errors':errs,'raw_success':len(raw),'raw_negative':sum(r['original_success'] is False for r in values),'raw_unknown':sum(r['original_success'] is None for r in values),'heldout_raw_success':len(raw)-len(non),'nonheld_raw_success':len(non),'nonheld_confirmed':sum(r['behavior_confirmed_any'] for r in non),'current_records':len(cur),'additional_raw_success':len(extra),'additional_by_command':ccount(extra,lambda r:r['command']),'additional_confirmed':sum(r['behavior_confirmed_any'] for r in extra),'additional_by_shard':ccount(extra,lambda r:r['shard']),'additional_unique_families':len({r['seed'] for r in extra}),'additional_buckets':{},'current_window_count':sum(r.get('measured_starts') or 0 for r in non if r['current']),'existing_total_window_assertion':1107,'heldout_intake_sha':sha(o/'validation-next20-20261218/manifest.json')}
+    summ={'snapshot_utc':datetime.datetime.now(datetime.timezone.utc).isoformat(),'scope':'manifest.json packets with sibling episode.npz in overnight B–G, day H/I and I/continuous-001; no GPU/physics or source mutations','packet_manifests':len(rows)+len(absence)+len(errs),'recorded_packets':len(rows),'unique_recordings':len(values),'no_recording':len(absence),'scan_errors':errs,'raw_success':len(raw),'raw_negative':sum(r['original_success'] is False for r in values),'raw_unknown':sum(r['original_success'] is None for r in values),'heldout_raw_success':len(raw)-len(non),'nonheld_raw_success':len(non),'nonheld_confirmed':sum(r['behavior_confirmed_any'] for r in non),'current_records':len(cur),'additional_raw_success':len(extra),'additional_by_command':ccount(extra,lambda r:r['command']),'additional_confirmed':sum(r['behavior_confirmed_any'] for r in extra),'additional_by_shard':ccount(extra,lambda r:r['shard']),'additional_unique_families':len({r['seed'] for r in extra}),'additional_buckets':{},'current_window_count':sum(r.get('measured_starts') or 0 for r in non if r['current']),'existing_total_window_assertion':1107,'heldout_intake_sha':sha(o/'validation-next20-20261218/manifest.json')}
     for k in sorted({r['conversion_bucket'] for r in extra}):
         rr=[r for r in extra if r['conversion_bucket']==k];summ['additional_buckets'][k]={'records':len(rr),'measured_window_rows':sum(r.get('measured_starts') is not None for r in rr),'measured_windows':sum(r.get('measured_starts') or 0 for r in rr),'confirmed_records':sum(r['behavior_confirmed_any'] for r in rr),'commands':ccount(rr,lambda r:r['command'])}
     assert summ['current_window_count']==1107 and len(cur)==5;write(a.out/'summary.json',summ);write(a.out/'records.json',values);write(a.out/'packet_aliases.json',rows);write(a.out/'no_recording.json',absence);print(json.dumps(summ,indent=2))
