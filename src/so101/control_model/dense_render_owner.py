@@ -1,4 +1,5 @@
 """One worker-local native scene. All pixels/labels are produced after admission."""
+from copy import deepcopy
 import json
 import os
 import time
@@ -38,6 +39,8 @@ class Owner:
         self.p = DenseProvider(first_hit_labels=True, graph_reuse=True, simulated_command=True, signed_geometry=True)
         self.binding = self.static = None
         self.generation = 0
+        self.label_key = None
+        self.label_window = {}
 
     def _open(self, raw):
         scene = self.p.scene_type.open(raw, variant='metal_ad_rgb')
@@ -109,12 +112,31 @@ class Owner:
         p.scene.audit_masks = request.get('audit_masks', False)
         p.begin_update()
         label_begin = time.monotonic()
-        p._prepare_labels(source, md, rows, 0, 50, op=='build', had_scene and op=='build', bind_s if op=='build' else 0.)
+        reuse = request.get('reuse_label_window', False)
+        if type(reuse) is not bool:
+            raise ValueError('reuse_label_window must be boolean')
+        # binding includes raw path, pose archive SHA, frozen command (target and goal),
+        # pile, rig/profile/LDraw digests. Never transfer rows across scene generations.
+        scope = (self.binding,self.static,self.generation,str(source),md['recording_id'],md['frames_sha256'],
+                 tuple(request['roles']),p.scene.audit_masks,p.scene.first_hit_labels,
+                 p.signed_geometry,p.partial_future_geometry,p.simulated_command)
+        if not reuse or op != 'resident' or scope != self.label_key:
+            self.label_window.clear()
+        p._prepare_labels(source, md, rows, 0, 50, op=='build', had_scene and op=='build', bind_s if op=='build' else 0.,
+                          previous_window=self.label_window if reuse else None)
+        # Replace, do not accumulate. Store only labels from this admitted request;
+        # outstanding IPC responses cannot mutate the next request's stored rows.
+        if reuse:
+            self.label_window = {(r['source_frame'],r['tick'],tuple(r['command_roles'])):deepcopy(r) for r in rows}
+        self.label_key = scope if reuse else None
         p.last['sample_index'] = request['offset']
         rgb_begin = time.monotonic()
         rgb = p(source,rows[0])
         rgb_end = time.monotonic()
         accounting = p.finish_update(1)
+        accounting.update(label_window_hits=p.last['cached_label_frames'],label_window_misses=p.last['label_calls'])
+        if accounting['label_window_hits']+accounting['label_window_misses'] != 51:
+            raise RuntimeError('invalid label-window accounting')
         return dict(rgb=rgb, labels=rows, last=p.last, accounting=accounting,
                     telemetry=dict(pid=os.getpid(),begin=start,end=time.monotonic(),label_begin=label_begin,rgb_begin=rgb_begin,rgb_end=rgb_end,binding=op,bind_seconds=bind_s,
                                    pile_sha256=self.static[0], static_sha256=self.static[1],scene_generation=self.generation,
