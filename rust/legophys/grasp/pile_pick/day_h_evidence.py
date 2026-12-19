@@ -96,7 +96,8 @@ if __name__=='__main__':
   ledger=c.OUT/'validation_forward_ledger.json';prospective={x['id'] for x in read(ledger)['packets']} if ledger.is_file() else set()
   central=c.OUT.parents[1]/'validation-next20-20261218/manifest.json';cohort=read(central) if central.is_file() else {};selected={r['recording_sha256'] for r in cohort.get('entries',[])}
   if cohort.get('complete'):prospective.clear()  # No preference for unselected packets from retired intake.
-  for f in c.OUT.glob('H-*/manifest.json'):
+  # Private PLACE acquisitions receive exact evidence but are outside the H-* quota index.
+  for f in [*c.OUT.glob('H-*/manifest.json'),*c.OUT.glob('Hprep-place-*/manifest.json')]:
    m=read(f);d=f.parent
    if m.get('recording') and not (d/'evidence.done.json').exists():todo.append((m['recording_sha256'] not in selected,d.name not in prospective,not m['original_behavior_pass'],m['started_utc'],d,m))
   if not todo:time.sleep(10);continue

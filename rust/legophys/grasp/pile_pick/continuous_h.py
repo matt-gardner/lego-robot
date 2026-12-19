@@ -46,19 +46,8 @@ def reserve():
   fcntl.flock(lock,fcntl.LOCK_EX);used,evidence=excluded();seeds=sorted(entries.keys()-used)[:20];assert seeds and min(seeds)>=1950;number=len(list(c.OUT.glob('block-*.json')))+1;dest=c.OUT/f'block-{number:03d}.json';assert not dest.exists();native=a['post_accept_native_sha256'];families=[verify_pile(s,entries[s],native) for s in seeds];rec=dict(schema='continuous-H-reservation-v1',owner='H-continuous',created_utc=now(),source_pool=c.ROOT.name,accepted_file=str(A),accepted_sha256=c.sha(A),source_native=native,source_native_identity_sha256=c.sha(A.parent/'NATIVE.txt'),collector_native=c.ID['native_sha256'],wheel_sha256=c.ID['wheel_sha256'],source_change='New list26r2 accepted pool, distinct from sealed H list26. No claims on three-gate pools.',source_gates=a['gates'],frozen_validation_sha256=c.sha(V),campaign_exclusion_inputs=len(evidence),excluded_numeric_seeds=sorted(used),seeds=seeds,numeric_range=[seeds[0],seeds[-1]],families=families);c.save(dest,rec);print(dest,seeds,flush=True)
 
 def run(block,start,limit):
- a,entries=selected_entries();desc=read(c.OUT/f'block-{block:03d}.json');assert c.sha(A)==desc['accepted_sha256'] and desc['owner']=='H-continuous' and c.sha(c.ROB)==c.ID['robot_sha256'] and c.sha(c.ID['wheel'])==c.ID['wheel_sha256'] and c.sha(c.legophys._native.__file__)==c.ID['native_sha256'];n=0
- for j,s in enumerate(desc['seeds']):
-  if s<start:continue
-  if n>=limit or time.time()>=c.cutoff or shutil.disk_usage(c.OUT).free<45*2**30:return
-  p=A.parent/entries[s]['pile'];cmd='push' if j%5==4 else 'grasp';name=f'H-c{block:03d}-{s}-{cmd}';d=c.OUT/name
-  if d.exists():continue
-  # No eligible pickup? Keep the family useful with a pre-action PUSH, never generate a VIEW.
-  if cmd=='grasp' and not c.one(0,j,s,p,entries[s],PIN,cmd,'dryrun','upright',True):cmd='push';name=f'H-c{block:03d}-{s}-{cmd}';d=c.OUT/name
-  if d.exists():continue
-  c.one(0,j,s,p,entries[s],PIN,cmd,name,compact='upright' if cmd=='grasp' else True);m=read(d/'manifest.json');n+=int('recording' in m)
-  if cmd=='grasp' and m.get('original_behavior_pass') and qualified(d)['physical_hold_check_pass'] and time.time()<c.cutoff:
-   place=c.OUT/f'H-cheld{block:03d}-{s}-place';assert not place.exists();rc=c.calls(['shard_c_grasp_first.py',d,place],os.environ.copy(),d/'place_continuation.log',2700);n+=int((place/'episode.npz').is_file());print('PLACE',place,rc,flush=True)
-  print('checkpoint',s,n,flush=True)
+ from h_place_only import run as place_only
+ return place_only(block,start,limit)
 if __name__=='__main__':
  if sys.argv[1]=='reserve':reserve()
  else:run(*map(int,sys.argv[2:5]))

@@ -85,7 +85,12 @@ def one(epoch,j,seed,pile,entry,h,cmd,name,compact=False,rank_only=False):
   if cmd=='push':envbase.update(DIST_MM='25',DIR_DEG='90',PUSH_CORRECT='0')
  if cmd=='grasp':envbase.update(GRASP_ONLY='1',H_SHORT_HELD_REST='1')
  m=dict(id=name,split=None,split_group=f'list26r2:seed_{seed:05d}',source_pool=ROOT.name,seed=seed,command=cmd,target_index=i,target_part=target,coverage=dict(overlaps_above_aabb=over,neighbors_35mm=near,radial_percentile=float(radial[i]),extents_mm=((hi[i]-lo[i])*1000).tolist(),pile_count=len(P)),pile=str(pile),accepted_record=entry,accepted_list_sha256=h,pile_sha256=sha(pile/'pile.json'),snapshot_sha256=sha(pile/'world.snapshot'),robot_sha256=ID['robot_sha256'],wheel_sha256=ID['wheel_sha256'],native_sha256=ID['native_sha256'],source_commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=HERE,text=True).strip(),env=envbase,driver='s1750_radial.py',status='generating',actual_images=False,trainer_load_tested=False,started_utc=datetime.datetime.now(datetime.timezone.utc).isoformat())
- save(row/'manifest.json',m); print(name,target,i,flush=True); rc=calls(['s1750_radial.py',row/'episode.npz'],dict(os.environ,**envbase),row/'generation.log',1850 if compact else 1100); m['generation_rc']=rc; m['status']='generation_failed';
+ if name.startswith('Hprep-place-'):
+  assert cmd=='grasp' and os.environ.get('H_PLACE_ONLY')=='1';m.update(requested_command='place',stage='private_acquisition',quota_credit=False,standalone=False,intended_place_id=name.replace('Hprep-place-','H-placeonly-'))
+ save(row/'manifest.json',m); print(name,target,i,flush=True); rc=calls(['s1750_radial.py',row/'episode.npz'],dict(os.environ,**envbase),row/'generation.log',1850 if compact else 1100); finish_original(row,m,cmd,rc)
+
+def finish_original(row,m,cmd,rc):
+ m['generation_rc']=rc; m['status']='generation_failed';
  if rc==0 and (row/'episode.npz').exists():
   with np.load(row/'episode.npz') as d:r=json.loads(str(d['result'])); m.update(recording='episode.npz',recording_sha256=sha(row/'episode.npz'),original_behavior_pass=bool(r.get('pass') if cmd in ('push','view') else r.get('grasp_pass') if cmd=='grasp' else r.get('picked') and r.get('placed') and not r.get('aborted')),frames=len(d['t']),controls=len(d['cmd']),goal_xy=r['env']['GOAL'],rigid_transform={k:r['env'][k] for k in ('OFFX','OFFY','PILE_YAW_DEG')},status='recorded')
  save(row/'manifest.json',m)
