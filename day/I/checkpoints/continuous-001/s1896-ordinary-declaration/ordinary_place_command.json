@@ -1,0 +1,187 @@
+{
+  "orientation_rule_id": "place.stable-resting-face.v1",
+  "command": "place",
+  "experiment_id": "I00056-s1896-b89-held-place",
+  "source_prefix_sha256": "8c22b5bbfec0bd951831fff93f02fc368b0f5b4ea1d692ac6c26db5848a15e14",
+  "target_index": 89,
+  "target_part": "3010pz8",
+  "signed_up_axis": 2,
+  "signed_up_sign": -1,
+  "landing_plane": "table",
+  "desired_world_up": [
+    0,
+    0,
+    1
+  ],
+  "xy_goal_m": [
+    0.1949848602955688,
+    -0.0036597477895283876
+  ],
+  "xy_tolerance_mm": 10.0,
+  "face_level_tolerance_deg": 5.0,
+  "table_rest_height_tolerance_mm": 1.0,
+  "yaw": "free",
+  "rest_min_s": 0.5,
+  "rest_translation_path_max_mm": 1.0,
+  "rest_rotation_path_max_deg": 1.0,
+  "rest_speed_max_m_s": 0.001,
+  "static_weight_fraction_range": [
+    0.98,
+    1.02
+  ],
+  "max_nonstatic_vertical_force_N": 0.001,
+  "level_support_polygon": {
+    "bottom_band_m": 5e-05,
+    "points_in_band": 48,
+    "com_margin_mm": 2.3999999999999986,
+    "stable": true
+  },
+  "descent_ik": [
+    {
+      "height_m": 0.052086738134048065,
+      "position_error_m": 8.740608365247035e-09,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.050139081166120356,
+      "position_error_m": 7.662284519988942e-11,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.04819142419819265,
+      "position_error_m": 7.445084477667626e-11,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.046243767230264944,
+      "position_error_m": 7.943159590690609e-11,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.04429611026233724,
+      "position_error_m": 7.967282427454659e-11,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.04234845329440953,
+      "position_error_m": 8.015047248445109e-11,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.04040079632648183,
+      "position_error_m": 8.092402142252651e-11,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.03845313935855412,
+      "position_error_m": 8.20671045050251e-11,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.03650548239062641,
+      "position_error_m": 8.366985716908322e-11,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.03455782542269871,
+      "position_error_m": 8.584065235653573e-11,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.03261016845477101,
+      "position_error_m": 8.870900794646252e-11,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.030662511486843298,
+      "position_error_m": 9.242693186555477e-11,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.02871485451891559,
+      "position_error_m": 9.717057158919691e-11,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.026767197550987883,
+      "position_error_m": 1.0314315642317432e-10,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.024819540583060178,
+      "position_error_m": 1.1057411675365897e-10,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.022871883615132472,
+      "position_error_m": 1.197270339181642e-10,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.020924226647204766,
+      "position_error_m": 1.308905095427047e-10,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.018976569679277057,
+      "position_error_m": 1.4442912304375822e-10,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.017028912711349355,
+      "position_error_m": 1.6070779373753193e-10,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.015081255743421645,
+      "position_error_m": 1.8019665085446884e-10,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.013133598775493943,
+      "position_error_m": 2.0338064333488877e-10,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.011185941807566234,
+      "position_error_m": 2.3098277355786343e-10,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.009238284839638532,
+      "position_error_m": 2.6362328690333175e-10,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.0072906278717108225,
+      "position_error_m": 3.021372403617526e-10,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.005342970903783113,
+      "position_error_m": 3.475700167452814e-10,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.003395313935855411,
+      "position_error_m": 4.009387420701431e-10,
+      "pose_reachable": true
+    },
+    {
+      "height_m": 0.0014476569679277018,
+      "position_error_m": 4.6400005149474506e-10,
+      "pose_reachable": true
+    },
+    {
+      "height_m": -0.0005,
+      "position_error_m": 5.389635768857723e-10,
+      "pose_reachable": true
+    }
+  ],
+  "declared_before_first_control": true,
+  "legacy_grader_unchanged": false,
+  "declared_utc": "2026-12-19T19:11:57.452931+00:00",
+  "applies_only_to_new_episode": true,
+  "actor_phrase": "place",
+  "face_selection_source": "planner-selected stable resting face; not a user request to preserve the pile lean"
+}
