@@ -146,7 +146,7 @@ def _place(w, robot, servo, state, rep, locs, lift, heading, opened, q0, sec, ik
     bottom = float((locs[TARGET] @ Rb.T)[:, 2].min()) + zb
     drop = bottom - TABLE_Z + 0.0005
     site = np.asarray(robot.site_pose(w, "grasp", w.joints())[:3])
-    qs, seed = [], np.r_[qs[-1][:5] if qs else lift, CLOSE]
+    qs, seed = [], (servo.cmd.copy() if feedback is not None else np.r_[qs[-1][:5] if qs else lift, CLOSE])
     m = max(1, int(drop / 0.002))
     for i in range(1, m + 1):
         q, ep = ik(site - [0, 0, drop * i / m], heading, seed)
@@ -154,6 +154,8 @@ def _place(w, robot, servo, state, rep, locs, lift, heading, opened, q0, sec, ik
             ikf.append(dict(phase="place", step=i, of=m, err_mm=round(float(np.linalg.norm(ep)) * 1e3, 3)))
             break
         seed = np.r_[q, CLOSE]; qs.append(seed.copy())
+    if feedback is not None and len(qs) != m:
+        servo.place_abort('incomplete_descent_ik')
     touched = lambda w_: any(0 in (a, b) and (TARGET + 1) in (a, b) and g <= 1e-5 for a, b, g in w_.current_contacts())
     state["phase"] = "place"
     stop = servo.path(qs, sec(2.0), stop=touched)

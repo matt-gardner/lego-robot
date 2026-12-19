@@ -25,6 +25,8 @@ def main():
  from source_table import measure as source_measure
  source_receipt,source_visible=source_measure(src,parent['source_camera_policy']);save(row/'source_visibility_preplan.json',source_receipt)
  if not source_receipt['object_visible_pixels']:m.update(status='held_no_landing',held_outcome='no_visible_source_object',generation_ended=now());save(row/'manifest.json',m);return
+ from level_face import FaceIK,face_angle
+ Rs0=p.quat_rot(orig_B[np.argmin(abs(orig_t-.5)),T,3:]);axis0=int(np.argmax(np.abs(Rs0[2])));sg0=int(np.sign(Rs0[2,axis0]));level_planner=FaceIK(w,robot,T,(axis0,sg0),p.quat_rot) if os.environ.get('DAY_I_CONTINUOUS')=='1' and not os.environ.get('DAY_I_PAIRED_REFERENCE') and face_angle(p.quat_rot(body[3:]),axis0,sg0)>4.5 else None
  trials=[];chosen=None
  # Search near-first strictly before executing even the original grasp prefix. Conservative radius bounds around part origin.
  rad=float(np.linalg.norm(foot,axis=1).max());base=math.atan2(body[1],body[0]);
@@ -47,6 +49,9 @@ def main():
    # Full footprint swept at carried height from real held shape against non-target geometry.
    v=others[others[:,2]>=pts[T][:,2].min()-.002];sweep_clear=1. if not len(v) else min(float(cKDTree(v[:,:2]).query(x)[0])-rad for x in np.linspace(body[:2],g,15));rec['sweep_clearance_conservative_m']=sweep_clear
    if sweep_clear<-.001:continue
+   if level_planner is not None:
+    ok,proof=level_planner.landing_preflight(qheld,body,loc[T],g,p.TABLE_Z);rec['levelled_body_descent']=proof
+    if not ok:continue
    chosen=g;break
   if chosen is not None:break
  save(row/'landing_plan.json',dict(prefix_sha256=m['prefix_sha256'],source_held_q=qheld.tolist(),held_origin_m=body[:3].tolist(),site_m=site.tolist(),site_minus_part_xy_m=offset.tolist(),held_bottom_z_m=float(pts[T][:,2].min()),destination_xy_m=None if chosen is None else chosen.tolist(),candidates=trials,method='nearest clear on-table support with original measured held offset and 5mm Cartesian carry + 2mm release descent IK, chosen before any of the new episode actions'))

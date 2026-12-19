@@ -11,13 +11,23 @@ class FaceIK:
  def measured(self):return face_angle(self.rot(self.w.poses()[self.target][3:]),*self.face)
  def set_from_grip(self):
   q=self.w.joints();Rsite=self.rot(self.robot.site_pose(self.w,'grasp',q)[3:]);Rpart=self.rot(self.w.poses()[self.target][3:]);ax,sg=self.face;self.local=Rsite.T@(sg*Rpart[:,ax])
- def solve(self,site,normal,seed):
+ def solve(self,site,normal,seed,body_offset=None):
   q0=np.asarray(seed,float);lo,hi=self.limits.T
   def pose(q):return np.asarray(self.robot.site_pose(self.w,'grasp',np.r_[q,q0[5]].tolist()),float)
+  def projected(x):
+   rot=self.rot(x[3:]);return (x[:3] if body_offset is None else x[:3]+rot@body_offset),rot@self.local
   def residual(q):
-   x=pose(q);n=self.rot(x[3:])@self.local;return np.r_[(x[:3]-site)*100,n-normal,.002*(q-q0[:5])]
-  opt=least_squares(residual,np.clip(q0[:5],lo+1e-8,hi-1e-8),bounds=(lo,hi),max_nfev=55);x=pose(opt.x);n=self.rot(x[3:])@self.local
-  err=float(np.linalg.norm(x[:3]-site));deg=float(np.rad2deg(np.arccos(np.clip(n@normal,-1,1))));return (opt.x if err<.001 and deg<2. else None),err
+   pos,n=projected(pose(q));return np.r_[(pos-site)*100,n-normal,.002*(q-q0[:5])]
+  opt=least_squares(residual,np.clip(q0[:5],lo+1e-8,hi-1e-8),bounds=(lo,hi),max_nfev=55);pos,n=projected(pose(opt.x))
+  err=float(np.linalg.norm(pos-site));deg=float(np.rad2deg(np.arccos(np.clip(n@normal,-1,1))));return (opt.x if err<.001 and deg<2. else None),err
+ def landing_preflight(self,held_q,held_pose,points,goal,table):
+  # In the original held transform, test the actual brick origin, not merely the grasp site.
+  site=np.asarray(self.robot.site_pose(self.w,'grasp',held_q),float);Rs=self.rot(site[3:]);Rp=self.rot(held_pose[3:]);ax,sg=self.face;self.local=Rs.T@(sg*Rp[:,ax]);off=Rs.T@(held_pose[:3]-site[:3]);z=table-float(np.min(sg*points[:,ax]));seed=held_q;record=[]
+  for h in (.030,.015,.006,0.,-.0005):
+   q,err=self.solve(np.r_[goal,z+h],np.array([0.,0.,1.]),seed,off);record.append({'height_m':h,'position_error_m':err,'pose_reachable':q is not None})
+   if q is None:return False,record
+   seed=np.r_[q,held_q[5]]
+  return True,record
  def level(self,servo,close,report):
   before=self.measured();report['level_face']={'before_deg':before,'activated':False};
   if before<=4.5:return
