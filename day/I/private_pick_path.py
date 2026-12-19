@@ -31,7 +31,7 @@ def reservation(out,env,root=ROOT):
     m=json.loads((row/'manifest.json').read_text()); assert m['status']=='generating' and m['command']==m['collection_intent']=='place' and m['target']==int(env['TARGET']) and m['attempt_id']==row.name
     return row
 
-def search(T,placements,plan):
+def search(T,placements,plan,radial_plan=None):
     tried=[];deadline=time.monotonic()+SEARCH_S;it=iter(placements)
     while True:
         left=deadline-time.monotonic()
@@ -45,7 +45,7 @@ def search(T,placements,plan):
         if left<=0:break
         started=time.monotonic()
         try:
-            with timebox(min(LAYOUT_S,left)):opts,counts=plan(T,yaw,off)
+            with timebox(min(LAYOUT_S,left)):opts,counts=(radial_plan if tag.startswith('sweep-base-') and radial_plan else plan)(T,yaw,off)
         except LayoutBudget:
             tried.append(dict(layout=tag,outcome='geometry_search_budget',elapsed_s=time.monotonic()-started));continue
         tried.append(dict(layout=tag,outcome='completed_clear_candidate' if opts else 'completed_no_clear_candidate',elapsed_s=time.monotonic()-started,counts={k:v for k,v in counts.items() if k!='why'}))
@@ -77,14 +77,29 @@ def prepare(out,env,P,texts,T,yaw,off):
     if env.get('HEADING_IDX') is not None:
         receipt.update(selected='keep_original_swept_vertical',trials=[])
     else:
-        import dense_tilt as dt
+        import dense_tilt as dt,pick_plan as pp,pile_pick as p,numpy as np
+        from i_route_sweep import RouteSweep
+        # First use the inexpensive settled-check geometry on rigid base layouts,
+        # before costly oblique IK. Rotate pile+rim, never a brick in the pile.
+        cache={};local=p.shape_points(texts[T])@p.quat_rot(P[T][3:]).T+P[T][:3];centre=(local.max(0)+local.min(0))[:2]/2
+        rz=lambda ang:np.array([[math.cos(ang),-math.sin(ang)],[math.sin(ang),math.cos(ang)]])
+        anchor=rz(yaw)@centre+off
+        def radial_plan(t,y,o):
+            w,robot=dt._robot();Q=dt._place_P(P,y,o);s=RouteSweep(robot.doc,Q,texts,t,cache);home=np.asarray(w.joints());lo,hi=w.arm_limits()[5];opened=lo+float(env.get('OPEN_FRAC',.3))*(hi-lo)
+            pts=pp._local_points([texts[t]],pp.dense_points,cache)[0]@p.quat_rot(Q[t][3:]).T+Q[t][:3];checks=[]
+            for k,h in enumerate(pp.headings(Q[t])):
+                g=pp.grasp_pose(w,robot,pts,h,home);check=s.check(w,home,g[1],g[0],opened,pp.CLOSE) if g else dict(clear=False,phase='ik');checks.append(dict(heading_idx=k,**check))
+                if check['clear']:return [dict(target=t,heading_idx=k,heading_deg=math.degrees(h))],dict(headings=checks)
+            return [],dict(headings=checks)
         def layouts():
+            for deg in (0,90,-90,180):
+                y=yaw+math.radians(deg);yield f'sweep-base-{deg}',y,anchor-rz(y)@centre
             yield 'original-layout-local-section',yaw,off
             _,placements=dt.offsets(P,texts,T,radii=(.20,.17),azimuths=(0.,25.,-25.))
             for r,az,y,o in placements:yield f'part-frame-r{r}-az{az}',y,o
-        geometry_cache={}
-        patch,detail=search(T,layouts(),lambda t,y,o:dt.plan_one(t,y,o,geometry_cache=geometry_cache));env.update(patch);receipt.update(detail)
-        receipt['cached_local_shapes']={fn.__name__:len(entries) for fn,entries in geometry_cache.items()}
+        patch,detail=search(T,layouts(),lambda t,y,o:dt.plan_one(t,y,o,geometry_cache=cache),radial_plan=radial_plan);env.update(patch);receipt.update(detail)
+        if str(detail['selected']).startswith('sweep-base-'):env['I_SETTLED_SWEEP_HEADING']='1'
+        receipt['cached_local_shapes']={fn.__name__:len(entries) for fn,entries in cache.items()}
     receipt.update(approach_provenance(receipt,swept,env,T),private_path_planning_wall_s=time.monotonic()-started)
     env['I_PICKUP_TICK_TIMING']='1'
     if receipt['disposition']=='original_same_target_fallback':env['I_COMPARE_JAW_OBSTRUCTION']='1'

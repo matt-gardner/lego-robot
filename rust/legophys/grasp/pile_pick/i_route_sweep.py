@@ -7,9 +7,9 @@ import pick_plan as plan
 from pile_pick import world_points
 
 class RouteSweep:
-    def __init__(self,doc,poses,texts,target):
+    def __init__(self,doc,poses,texts,target,geometry_cache=None):
         self.vol=plan.ArmVolumes(doc)
-        cloud=world_points(poses,plan._local_points(texts,plan.dense_points,{}))
+        cloud=world_points(poses,plan._local_points(texts,plan.dense_points,geometry_cache))
         self.points=np.vstack([g for i,g in enumerate(cloud) if i!=target]);self.parts=np.concatenate([np.full(len(g),i) for i,g in enumerate(cloud) if i!=target]);self.tree=cKDTree(self.points)
     def check(self,w,home,above,at,opened,closed):
         a=np.r_[home[:5],opened];b=np.r_[above[:5],opened];c=np.r_[at[:5],opened];d=np.r_[at[:5],closed]

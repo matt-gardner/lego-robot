@@ -308,7 +308,7 @@ def main(out):
     chosen = None
     hs = [yaw + math.pi / 2, yaw - math.pi / 2, yaw, yaw + math.pi]
     if os.environ.get("HEADING_IDX"):
-        hs = [hs[int(os.environ["HEADING_IDX"])]]
+        k=int(os.environ['HEADING_IDX']);hs=[hs[k]]+([v for j,v in enumerate(hs) if j!=k] if os.environ.get('I_SETTLED_SWEEP_HEADING')=='1' else [])
     if TILT:
         hs = [TILT["heading"]]
     if os.environ.get("JAW_PARALLEL") == "1":
@@ -325,7 +325,7 @@ def main(out):
             hs = sorted(hs, key=lambda h: (tl[h] > pick_plan.JAW_PARALLEL_DEG, hs.index(h)))
             rep["jaw_parallel_heading_tilts_deg"] = [round(tl[h], 2) for h in hs]
     appr = np.asarray(TILT["n"], float) if TILT else np.array([0., 0., 1.])
-    compare_jaws=(os.environ.get('I_COMPARE_JAW_OBSTRUCTION')=='1' and os.environ.get('GRASP_ONLY')=='1' and not TILT and not os.environ.get('HEADING_IDX'))
+    compare_jaws=(os.environ.get('GRASP_ONLY')=='1' and not TILT and (os.environ.get('I_SETTLED_SWEEP_HEADING')=='1' or (os.environ.get('I_COMPARE_JAW_OBSTRUCTION')=='1' and not os.environ.get('HEADING_IDX'))))
     if compare_jaws:
         from pick_obstruction import nearby_cloud,finger_volumes,measure
         from i_route_sweep import RouteSweep
