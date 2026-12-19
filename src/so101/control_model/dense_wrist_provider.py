@@ -13,6 +13,7 @@ class DenseProvider:
         self.key=None;self.scene=None;self.current=None;self.images=[];self.last=None
         self.first_hit_labels = first_hit_labels
         self.graph_reuse = graph_reuse
+        self._update_samples = None
         self.scene_type = DenseWristScene
         if graph_reuse:
             from so101.experimental_wrist_replay import ReplayWristScene
@@ -22,6 +23,7 @@ class DenseProvider:
         if mi.variant() is not None:dr.sync_thread();dr.flush_malloc_cache()
     def prepare(self,source,episode,rows,index,end):
         self.images=[];self.current=source;key=episode['recording_sha256'];raw=Path(episode['dense_recording']);assert os.environ.get('PYTORCH_ENABLE_MPS_FALLBACK')=='0'; self.guard()
+        scene_switched=self.key is not None and key!=self.key
         scene_changed=key!=self.key; started=time.monotonic()
         if scene_changed:
             self.close();assert sha(raw/'episode.npz')==key;self.scene=self.scene_type.open(raw,variant='metal_ad_rgb');self.scene.first_hit_labels=self.first_hit_labels;self.key=key;assert self.scene.phrase==episode['task'] and self.scene.target_index==episode['target'] and self.scene._profile['samples']==1024 and mi.variant()=='metal_ad_rgb'
@@ -30,7 +32,27 @@ class DenseProvider:
         for r in rows[index:end+1]:
             if 'command_boxes' not in r:
                 label_calls+=1;labels=self.scene.wrist_labels(r['source_frame']); assert labels['command_roles']==r['command_roles'] and np.isfinite(labels['command_boxes']).all() and np.isfinite(labels['command_depth_m']).all();r.update(labels)
-        self.last={'label_seconds':time.monotonic()-label_started,'label_calls':label_calls,'cached_label_frames':int(end-index+1-label_calls),'scene_changed':scene_changed,'scene_load_seconds':scene_seconds,'source':str(source),'row':episode['recording_id'],'recording_sha256':key,'sample_index':index,'tick':rows[index]['tick'],'first_target_frame':rows[index+1]['source_frame'],'last_target_frame':rows[end]['source_frame'],'images':self.images}
+        self.last={'label_seconds':time.monotonic()-label_started,'label_calls':label_calls,'cached_label_frames':int(end-index+1-label_calls),'scene_changed':scene_changed,'scene_switched':scene_switched,'scene_load_seconds':scene_seconds,'source':str(source),'row':episode['recording_id'],'recording_sha256':key,'sample_index':index,'tick':rows[index]['tick'],'first_target_frame':rows[index+1]['source_frame'],'last_target_frame':rows[end]['source_frame'],'images':self.images}
+        if self._update_samples is not None:self._update_samples.append(self.last)
+
+    def begin_update(self):
+        if self._update_samples is not None:raise RuntimeError('dense update already open')
+        self._update_samples=[]
+
+    def finish_update(self, expected_samples):
+        samples=self._update_samples; self._update_samples=None
+        if samples is None or len(samples)!=expected_samples:raise ValueError('incomplete dense update sample accounting')
+        images=[im for s in samples for im in s['images']]
+        if not images:raise ValueError('no observed RGB calls for update')
+        return dict(samples=len(samples),recording_ids=[s['row'] for s in samples],
+                    scene_loads=sum(s['scene_changed'] for s in samples),scene_switches=sum(s['scene_switched'] for s in samples),
+                    scene_load_seconds=sum(s['scene_load_seconds'] for s in samples),label_calls=sum(s['label_calls'] for s in samples),
+                    label_seconds=sum(s['label_seconds'] for s in samples),rgb_frames=len(images),
+                    graph_recordings=sum(im['recordings_after']-im['recordings_before'] for im in images if im['render_mode']=='record'),
+                    graph_rerecordings=sum(im['recordings_after']-max(1,im['recordings_before']) for im in images if im['render_mode']=='record'),
+                    warm_reuse_frames=sum(im['render_mode']=='reuse' for im in images),stock_frames=sum(im['render_mode']=='stock' for im in images),
+                    rgb_seconds=sum(im['render_seconds'] for im in images),fallback_frames=sum(im['fallback'] for im in images))
+
     def guard(self):
         if psutil.virtual_memory().available<12*2**30 or psutil.Process().memory_info().rss>52*2**30:raise MemoryError('dense live native memory headroom lost')
     def __call__(self,source,row):
@@ -39,6 +61,7 @@ class DenseProvider:
         before = int(graph.n_recordings) if graph is not None else None
         started=time.monotonic(); img=self.scene.render_wrist(f);render_seconds=time.monotonic()-started
         after = int(graph.n_recordings) if graph is not None else None
+        if graph is not None and (after<=0 or after<before):raise RuntimeError('invalid native render graph recording counter')
         mode='stock' if graph is None else ('record' if after!=before else 'reuse')
         assert img.shape==(240,320,3) and img.dtype==np.uint8
         self.images.append({'render_seconds':render_seconds,'render_mode':mode,'recordings_before':before,'recordings_after':after,'fallback':False,'seed':int(self.scene._profile['seed'])+int(f),'source_frame':f,'tick':row['tick'],'sha256':hashlib.sha256(img.tobytes()).hexdigest()});return img

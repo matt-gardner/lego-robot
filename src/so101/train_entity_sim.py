@@ -812,10 +812,12 @@ def train(
     if start_step == 1:
         save_training_state(training_state, policy, optimizer, 0, rng, log)
     completed_step = start_step - 1
+    segment_loop_started = time.monotonic()
     for step in range(start_step, steps + 1):
         if (output / "STOP").exists() or (dense_provider is not None and time.monotonic()-segment_start>=dense_segment_seconds):
             break
         step_start = time.monotonic()
+        if dense_provider is not None:dense_provider.begin_update()
         current_lr = scheduled_learning_rate(step, steps, learning_rate, learning_rate_schedule, warmup_fraction)
         for group in optimizer.param_groups:
             group["lr"] = current_lr
@@ -896,7 +898,12 @@ def train(
             row["device_peak_allocated_bytes"] = torch.cuda.max_memory_allocated()
         elif device == "mps":
             row["mps_driver_allocated_bytes"] = torch.mps.driver_allocated_memory()
-        if dense_provider is not None:row.update(action_head_max_delta=head_delta,last_live_sample=dense_provider.last)
+        if dense_provider is not None:
+            wall=time.monotonic()-segment_loop_started; completed=step-start_step+1
+            row.update(action_head_max_delta=head_delta,last_live_sample=dense_provider.last,
+                       render_accounting=dense_provider.finish_update(batch_size),
+                       segment_completed_updates=completed,segment_loop_wall_seconds=wall,
+                       segment_updates_per_hour=3600*completed/wall)
         log["steps"].append(row)
         row["eta_seconds"] = float(np.mean([item["step_seconds"] for item in log["steps"][-25:]])) * (steps - step)
         atomic_json(output / "sft_training.json", log)
