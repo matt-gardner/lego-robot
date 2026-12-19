@@ -9,14 +9,16 @@ from so101.control_model.dense_wrist import DenseWristScene
 from so101.control_model.dense_tape import read,sha,write,encode
 
 class DenseProvider:
-    def __init__(self):self.key=None;self.scene=None;self.current=None;self.images=[];self.last=None
+    def __init__(self, *, first_hit_labels=False):
+        self.key=None;self.scene=None;self.current=None;self.images=[];self.last=None
+        self.first_hit_labels = first_hit_labels
     def close(self):
         self.key=None;self.scene=None;gc.collect()
         if mi.variant() is not None:dr.sync_thread();dr.flush_malloc_cache()
     def prepare(self,source,episode,rows,index,end):
         self.images=[];self.current=source;key=episode['recording_sha256'];raw=Path(episode['dense_recording']);assert os.environ.get('PYTORCH_ENABLE_MPS_FALLBACK')=='0'; self.guard()
         if key!=self.key:
-            self.close();assert sha(raw/'episode.npz')==key;self.scene=DenseWristScene.open(raw,variant='metal_ad_rgb');self.key=key;assert self.scene.phrase==episode['task'] and self.scene.target_index==episode['target'] and self.scene._profile['samples']==1024 and mi.variant()=='metal_ad_rgb'
+            self.close();assert sha(raw/'episode.npz')==key;self.scene=DenseWristScene.open(raw,variant='metal_ad_rgb');self.scene.first_hit_labels=self.first_hit_labels;self.key=key;assert self.scene.phrase==episode['task'] and self.scene.target_index==episode['target'] and self.scene._profile['samples']==1024 and mi.variant()=='metal_ad_rgb'
         for r in rows[index:end+1]:
             if 'command_boxes' not in r:
                 labels=self.scene.wrist_labels(r['source_frame']); assert labels['command_roles']==r['command_roles'] and np.isfinite(labels['command_boxes']).all() and np.isfinite(labels['command_depth_m']).all();r.update(labels)

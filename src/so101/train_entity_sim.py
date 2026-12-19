@@ -521,6 +521,7 @@ def train(
     full_state_checkpoint: bool = False,
     benchmark_only_allow_unadmitted: bool = False,
     dense_live_qualification: Path | None = None,
+    dense_first_hit_labels: bool = False,
     dense_segment_seconds: int = 0,
 ) -> None:
     if benchmark_only_allow_unadmitted:
@@ -590,7 +591,7 @@ def train(
         if benchmark_only_allow_unadmitted or initialize_only or paired_batches or not supervised_validation_probe_enabled or device!='mps' or history_steps!=4 or depth_mode!='blind' or validation_interval!=5 or not 1<=dense_segment_seconds<=3400:
             raise ValueError('Dense qualification requires MPS original entity trainer, blind actor depth, history four, unpaired + five-step supervised validation')
         require_dense_qualification(collection,dense_live_qualification,split)
-        require_training_admission([s for s in catalog if s not in excluded]);dense_provider=DenseProvider()
+        require_training_admission([s for s in catalog if s not in excluded]);dense_provider=DenseProvider(first_hit_labels=dense_first_hit_labels)
     elif catalog_report.get('kind')=='dense-wrist-entity-v1':raise ValueError('Dense data require real consumer admission receipt')
     elif not benchmark_only_allow_unadmitted:
         require_training_admission(catalog)
@@ -730,7 +731,7 @@ def train(
     probe_seed = validation_seed + 100000
     if dense_provider is not None:
         held=set(excluded); probe_dataset=EntityTrajectoryDataset(collection,policy.config.chunk_size,history_steps,entity_config.max_entities,normalization=dataset.normalization(),excluded_sources=tuple(s for s in catalog if s not in held),wrist_rgb_provider=dense_provider);dense_panel=DenseValidationPanel(probe_dataset,dense_provider,output,probe_seed,collection)
-        log['dense_live']={'input':'four native wrist observations only','qualified_by':str(dense_live_qualification),'train_eligible_starts':len(dataset),'validation_mode':'supervised_only_no_rollout','validation_segments':len(probe_dataset.episodes)}
+        log['dense_live']={'label_intersection':'first_hit' if dense_first_hit_labels else 'full','input':'four native wrist observations only','qualified_by':str(dense_live_qualification),'train_eligible_starts':len(dataset),'validation_mode':'supervised_only_no_rollout','validation_segments':len(probe_dataset.episodes)}
     elif supervised_validation_probe_enabled:
         held_out = set(excluded)
         probe_dataset = EntityTrajectoryDataset(
@@ -1040,6 +1041,7 @@ def main() -> None:
         choices=("all", "action-output"),
         default="all",
     )
+    parser.add_argument('--dense-first-hit-labels',action='store_true',help='Use verified nearest-hit path for dense wrist labels only; RGB renderer unchanged')
     parser.add_argument('--dense-live-qualification',type=Path,help='Verified real entity-consumer receipt for dense live wrist input')
     parser.add_argument('--dense-segment-seconds',type=int,default=0,help='Graceful wall-time bound, within managed launcher lifetime')
     args = parser.parse_args()
@@ -1084,7 +1086,7 @@ def main() -> None:
         args.micro_batch_size,
         args.full_state_checkpoint,
         args.benchmark_only_allow_unadmitted,
-        **({'dense_live_qualification':args.dense_live_qualification,'dense_segment_seconds':args.dense_segment_seconds} if args.dense_live_qualification is not None else {}),
+        **({'dense_live_qualification':args.dense_live_qualification,'dense_segment_seconds':args.dense_segment_seconds,'dense_first_hit_labels':args.dense_first_hit_labels} if args.dense_live_qualification is not None else {}),
     )
 
 
