@@ -120,7 +120,14 @@ def main():
   from level_face import FaceIK
   face_ik=FaceIK(w,robot,T,(axis,m['declared_landing_face']['sign']),p.quat_rot)
   def above():
-   face_ik.level(servo,pp.CLOSE,rep)
+   try:face_ik.level(servo,pp.CLOSE,rep)
+   except PlaceAbort as exc:
+    # Only the pre-motion fixed-site IK rejection. Never retry a slip, a bad
+    # executed tilt, or a release. The goal and signed face remain immutable.
+    if not ordinary or str(exc)!='declared_face_level_ik_unreachable':raise
+    from hover_transition import recover
+    rep['fixed_site_level_rejection']=str(exc)
+    recover(face_ik,servo,pp.CLOSE,rep,g,loc,p.TABLE_Z)
    if (ordinary or controlled) and face_ik.local is None:face_ik.set_from_grip()
    center_over_goal(w,robot,servo,T,heading,ik,g,pp.CLOSE,rep)
   def before_open():
