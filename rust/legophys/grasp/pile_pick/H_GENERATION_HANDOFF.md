@@ -2,6 +2,10 @@
 
 All **79/79 original recordings** have completed independent bit-exact replay and energy checks. Final behavior-confirmed counts: **10 VIEW, 10 GRASP, 7 PLACE, 1 PUSH (28 total)**. `confirmed_packet_audit.json` verified 152,700 native intervals in the confirmed rows, including their explicitly linked pickup prefixes. The separate idle-mask check covered all 468,500 recorded native ticks and recommended none for removal under its conservative rule. No behavior-confirmed row clears all strict energy checks; a confirmed behavior is not trainer admission. All original grades and separate energy diagnostics remain intact. The nine selected geometry packets remain staged, the central cohort remains frozen, and no H generator, replay worker or collection watch is running.
 
+### Why 34 original PASS grades yielded 28 confirmed behaviors
+
+All six differences are accounted for by existing receipts, not by relabeling or by the separate energy gate. VIEWs 1712, 1717 and 1791 had minimum target counts of 1,446, 2,508 and 1,300 pixels across their 30-frame holds, below the required 3,072. PUSHes 1723, 1783 and 1824 reached the 8 mm goal tolerance (5.755, 5.033 and 6.354 mm), but exact replay found simultaneous opposed-jaw contact on 1,483, 1,163 and 250 ticks respectively, so they do not demonstrate a push without grasping. Source files: each row's `held_view_geometry_id.json` or `push_rule_comparison.json`. All 10 original-positive GRASPs and all 7 original-positive PLACEs were behavior-confirmed.
+
 ## Generation-close snapshot — 2026-12-19 06:41 UTC
 
 Generation exhausted its assigned list: all 102 four-gate accepted numeric seeds in 1710–1829 have an attempted manifest, none missing and none outside the interval. No more H physics generation or prospective intake. Data: `/mnt/dockyard/lego-robot-data/outputs/day-20261218/H/`. Isolated source: `helper/day/shard-h` (last generation `a399f7a`).
