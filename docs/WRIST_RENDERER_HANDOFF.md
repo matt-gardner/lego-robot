@@ -15,6 +15,19 @@
 
 **Training decision still needs a genuine sample receipt.** Historical batch-1/four-image updates changed recording in 18/24 successive sample transitions. Do not multiply a warm RGB median by an image count. Report one-current-image `data_seconds` only from a real appropriate batch-1 trainer source/configuration, with scene load/switch, recording count, warm reuse, fresh/cached labels and RGB times alongside it. `scripts/report_dense_sample_cost.py` at `f96b2db0` rejects four-image or batched surrogates. No combined label+graph speedup or optimizer throughput is implied here.
 
+## Real one-current-image qualification (updated)
+
+Verified `entity-current-rgb-qualification-20261219-a/qualification.json`, SHA-256 `05f57c0f7754f97db9fc5b5e29c97f590c3db7cfa13576e32abcbfd5a8d4ace2`, and source `6f6d062c41b0110c601b4a6c15eb28066c0c62d2` (`scripts/qualify_dense_current_rgb.py`). Exactly one actual wrist RGB per sample (current tick, frame-derived seed, 1024 spp, no fallback); collated shape `(1,1,3,240,320)`, motion history `(4,6)`, 50 action targets and 50 future label poses in addition to the current label. The original model ran a synchronized no-gradient forward with first-hit labels and graph reuse enabled. Every row was a new scene, computed all 51 labels and made its first graph recording (0→1).
+
+| Qualification task | Scene load (s) | Labels (s) | Current RGB (s) | Renderer stage sum (s) | Sample verification + collation + forward wall (s) |
+|---|---:|---:|---:|---:|---:|
+| VIEW | 12.37 | 2.21 | 12.33 | 26.90 | 28.90 |
+| PUSH | 21.00 | 3.17 | 23.01 | 47.18 | 47.61 |
+| GRASP | 14.94 | 2.11 | 14.33 | 31.37 | 31.66 |
+| PLACE | 14.18 | 1.34 | 13.12 | 28.64 | 28.73 |
+
+Wall starts before `verify_sample` and ends after the synchronized forward and loss extraction, not after just `ds[i]`. Model initialization is outside it. The renderer subtotal is a sum of measured stage durations, not an independent sample-only timer. The receipt contains no backward pass, optimizer update, steady-state sample, or matched stock run. It therefore supplies genuine cold combined forward costs, not isolated data preparation time, optimizer throughput, or a training speedup ratio.
+
 ## Reproduction and immutable receipts
 
 * [Stock component attribution and falsifiers](https://github.com/matt-gardner/lego-robot/blob/f57acb92/docs/STOCK_WRIST_METAL_RESULTS.md)
