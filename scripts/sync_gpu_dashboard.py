@@ -263,6 +263,12 @@ def local_watch(args):
                         path = log_root / filename
                         if path.exists():
                             value = json.loads(path.read_text())
+                            # Recovery checkpoints may precede their validation. Preserve earlier
+                            # matched measurements in the portable dashboard log, not just RAM history.
+                            if filename == 'sft_training.json' and value.get('dense_live') and (log_root/'validation_history.json').is_file():
+                                history=json.loads((log_root/'validation_history.json').read_text())
+                                if history and all('step' in x and 'set_id' in x for x in history):
+                                    value['validation']=history
                             atomic_json(args.output / filename, value)
                             logs[filename] = len(value.get("steps", [])) if isinstance(value, dict) else None
                     state = ("stopped" if interrupted else "error" if expired else
