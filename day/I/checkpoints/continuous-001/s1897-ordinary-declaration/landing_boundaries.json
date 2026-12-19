@@ -1,0 +1,110 @@
+{
+  "method": "native contact query immediately before each new phase; geometry points as in pp_record.planner",
+  "rows": [
+    {
+      "entering": "transport",
+      "t_s": 11.1,
+      "target_origin_m": [
+        0.22236748637059175,
+        -0.0028090106839771234,
+        0.0567178249057326
+      ],
+      "target_lowest_geometry_above_table_mm": 57.90936555883166,
+      "target_static_contacts": [],
+      "jaw_contacts_of_target": [
+        [
+          4,
+          114
+        ],
+        [
+          5,
+          114
+        ]
+      ],
+      "target_linear_speed_m_s": 1.0245843655005264e-05
+    },
+    {
+      "entering": "place",
+      "t_s": 14.58,
+      "target_origin_m": [
+        0.2094506636009795,
+        -0.004792757680713458,
+        0.05660704516434478
+      ],
+      "target_lowest_geometry_above_table_mm": 57.863663595191255,
+      "target_static_contacts": [],
+      "jaw_contacts_of_target": [
+        [
+          4,
+          114
+        ],
+        [
+          5,
+          114
+        ]
+      ],
+      "target_linear_speed_m_s": 0.009141475871661212
+    },
+    {
+      "entering": "release",
+      "t_s": 19.932000000000002,
+      "target_origin_m": [
+        0.21115296091625013,
+        -0.005814904875437038,
+        -0.0013880558982950525
+      ],
+      "target_lowest_geometry_above_table_mm": 0.004818024814648783,
+      "target_static_contacts": [],
+      "jaw_contacts_of_target": [
+        [
+          4,
+          114
+        ],
+        [
+          5,
+          114
+        ]
+      ],
+      "target_linear_speed_m_s": 6.4996153357559445e-06
+    },
+    {
+      "entering": "retract",
+      "t_s": 20.732,
+      "target_origin_m": [
+        0.21115671162097002,
+        -0.005817783023799053,
+        -0.0013957513715818894
+      ],
+      "target_lowest_geometry_above_table_mm": 0.0034586950980681,
+      "target_static_contacts": [],
+      "jaw_contacts_of_target": [],
+      "target_linear_speed_m_s": 2.5126923403828917e-19
+    },
+    {
+      "entering": "rest",
+      "t_s": 23.932000000000002,
+      "target_origin_m": [
+        0.21115671162097002,
+        -0.005817783023799053,
+        -0.0013957513715818894
+      ],
+      "target_lowest_geometry_above_table_mm": 0.0034586950980681,
+      "target_static_contacts": [],
+      "jaw_contacts_of_target": [],
+      "target_linear_speed_m_s": 3.1043488400922005e-20
+    },
+    {
+      "entering": "terminal_after_rest",
+      "t_s": 24.932000000000002,
+      "target_origin_m": [
+        0.21115671162097002,
+        -0.005817783023799053,
+        -0.0013957513715818894
+      ],
+      "target_lowest_geometry_above_table_mm": 0.0034586950980681,
+      "target_static_contacts": [],
+      "jaw_contacts_of_target": [],
+      "target_linear_speed_m_s": 5.2026677250208697e-20
+    }
+  ]
+}
