@@ -41,6 +41,10 @@ def convert(row,raw,orig,out,group,split,limits,claim,plan,*,target_source='supe
                 np.testing.assert_allclose(s['obs_time_s'],ts,rtol=0,atol=1e-8)
                 np.testing.assert_allclose(s['action_start_s'],.002*np.arange(len(actions)),rtol=0,atol=1e-8)
                 np.testing.assert_allclose(s['action_end_s'],.002*np.arange(1,len(actions)+1),rtol=0,atol=1e-8)
+        elif target_source=='h_place_ff_verified':
+            # This receipt was produced against the original robot/native hashes without replay.
+            audit=row/'h-requested-action-audit.jsonl';assert sha(audit)=='8f9e3eef4915116e5d499d235acbb6adf8d73f21737637564c6a0ef38d28290b'
+            proof,=[x for x in map(json.loads,audit.read_text().splitlines()) if x['id']==rid and x['sha256']==digest];assert cmd=='place' and actions.dtype==np.float64 and proof['N']==len(actions)==proof['terminal_tick_without_next_action'] and proof['cmd_bytes_sha256']==hashlib.sha256(actions.tobytes(order='C')).hexdigest() and all(proof[k] is True for k in ('all_ticks_ff_exact','all_previous_applied_exact','prefix_bitwise')) and (raw/'episode.applied.npz').is_file()
         else:
             raise ValueError(f'unknown requested-action source {target_source!r}')
     assert np.all(actions>=limits[:,0]-1e-5) and np.all(actions<=limits[:,1]+1e-5); encoded=encode(actions,limits); states=encode(q,limits); past=encode(prior[1:],limits); srcs=[]; roles=['object','destination'] if cmd in ('place','push') else ['object']; last=-1
