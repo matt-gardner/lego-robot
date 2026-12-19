@@ -20,7 +20,7 @@ r = float(os.environ.get('R_TARGET', 0.20))
 # E: previous four upright attempts at 235 mm failed to hold their targets.
 # Freeze a 215 mm base radius prospectively, matching eight historical diverse successful grips.
 from pathlib import Path
-if os.environ['CMD']=='grasp' and Path(sys.argv[1]).parent.parent.name=='H':
+if os.environ['CMD']=='grasp' and Path(sys.argv[1]).parent.parent.name=='H-continuous-001':
     r=.215;os.environ['R_TARGET']=repr(r)
     # Seven original grip misses had zero/one named finger during closure. Use existing
     # pinned moving-finger mesh contact-height/heading planner on fresh starts only.
@@ -38,7 +38,7 @@ if env['CMD']=='push':
     from pathlib import Path
     import subprocess
     od=Path(sys.argv[1]).parent
-    if od.parent.name=='H' and od.parent.parent.name=='day-20261218':
+    if od.parent.name=='H-continuous-001' and od.parent.parent.name=='day-20261218':
         pa=th-yaw; side=np.array([-math.sin(pa),math.cos(pa)]); width=np.ptp((wp[t][:,:2]-a)@side)
         pe=dict(os.environ,PILE_DIR_DEG=repr(math.degrees(pa)),LOCAL_OFF_MM=repr(float(min(.32*width,.018)*1000)),RAD_M=repr(r),GOAL_SHIFT_MM=env['DIST_MM'],STROKE_MM=repr(float(env['DIST_MM'])+7))
         with (od/'local_push_preflight.log').open('x') as outp:

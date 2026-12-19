@@ -5,7 +5,7 @@ import numpy as np
 import legophys
 import pile_pick as p
 from push_try import load
-D=Path('/mnt/dockyard/lego-robot-data'); OUT=D/'outputs/day-20261218/H'; ROOT=D/'lego-canonical/piles-rust-v13-0616-list26'; HERE=Path(__file__).resolve().parent
+D=Path('/mnt/dockyard/lego-robot-data'); OUT=D/'outputs/day-20261218/H-continuous-001'; ROOT=D/'lego-canonical/piles-rust-v13-0618-list26r2'; HERE=Path(__file__).resolve().parent
 ID=json.loads((D/'outputs/dense-four-s1750/identity.json').read_text()); ROB=Path(ID['robot']); cutoff=float(os.environ.get('H_BATCH_DEADLINE','0'))
 def sha(f): return hashlib.file_digest(open(f,'rb'),'sha256').hexdigest()
 def save(f,v):
@@ -77,14 +77,14 @@ def one(epoch,j,seed,pile,entry,h,cmd,name,compact=False,rank_only=False):
   rows=[r for r in rows if (seed,r[1],'place') not in EXCLUDED] or rows
  if rank_only:return sorted(rows)
  if not rows:
-  row.mkdir();save(row/'manifest.json',dict(id=name,seed=seed,command=cmd,split=None,split_group=f'list26:seed_{seed:05d}',target_part=None,target_index=None,pile=str(pile),accepted_record=entry,accepted_list_sha256=h,status='generation_failed',plan_rc=0,preflight_refusal='no_upright_parallel_sided_brick',physics_ticks=0));return
+  row.mkdir();save(row/'manifest.json',dict(id=name,seed=seed,command=cmd,split=None,split_group=f'list26r2:seed_{seed:05d}',target_part=None,target_index=None,pile=str(pile),accepted_record=entry,accepted_list_sha256=h,status='generation_failed',plan_rc=0,preflight_refusal='no_upright_parallel_sided_brick',physics_ticks=0));return
  rows.sort(); k=min(epoch//2%4,len(rows)-1); _,i,over,near=rows[k]; row.mkdir(); target=pj['plan'][i]['part_id']; envbase=dict(OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='1',LP_NUM_THREADS='1',MUJOCO_GL='egl',PYOPENGL_PLATFORM='egl',EGL_PLATFORM='surfaceless',LEGOPHYS_PROFILE='exact',LEGOPHYS_STICK_R1='1',ARM_DT='0.002',JAW_BAND_RULE='swept',OPEN_FRAC='0.3',ROBOT_FILE=str(ROB),PILE=str(pile),TARGET=str(i),CMD=cmd,R_TARGET=str((.215,.235,.205)[(j+epoch)%3] if cmd!='view' else (.215,.20,.235)[epoch%3]),GOAL_DIST=str((.075,.09,.11)[(j+epoch)%3]))
  if cmd=='push':envbase.update(DIST_MM=str((22,27,32)[(j+epoch)%3]),DIR_DEG=str((90,135,-90,-135)[(j+epoch)%4]),TIP_BELOW_MM='7')
  if compact:
   envbase.update(R_TARGET='.235' if cmd!='push' else '.200',GOAL_DIST='.11');
   if cmd=='push':envbase.update(DIST_MM='25',DIR_DEG='90',PUSH_CORRECT='0')
  if cmd=='grasp':envbase.update(GRASP_ONLY='1',H_SHORT_HELD_REST='1')
- m=dict(id=name,split=None,split_group=f'list26:seed_{seed:05d}',seed=seed,command=cmd,target_index=i,target_part=target,coverage=dict(overlaps_above_aabb=over,neighbors_35mm=near,radial_percentile=float(radial[i]),extents_mm=((hi[i]-lo[i])*1000).tolist(),pile_count=len(P)),pile=str(pile),accepted_record=entry,accepted_list_sha256=h,pile_sha256=sha(pile/'pile.json'),snapshot_sha256=sha(pile/'world.snapshot'),robot_sha256=ID['robot_sha256'],wheel_sha256=ID['wheel_sha256'],native_sha256=ID['native_sha256'],source_commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=HERE,text=True).strip(),env=envbase,driver='s1750_radial.py',status='generating',actual_images=False,trainer_load_tested=False,started_utc=datetime.datetime.now(datetime.timezone.utc).isoformat())
+ m=dict(id=name,split=None,split_group=f'list26r2:seed_{seed:05d}',source_pool=ROOT.name,seed=seed,command=cmd,target_index=i,target_part=target,coverage=dict(overlaps_above_aabb=over,neighbors_35mm=near,radial_percentile=float(radial[i]),extents_mm=((hi[i]-lo[i])*1000).tolist(),pile_count=len(P)),pile=str(pile),accepted_record=entry,accepted_list_sha256=h,pile_sha256=sha(pile/'pile.json'),snapshot_sha256=sha(pile/'world.snapshot'),robot_sha256=ID['robot_sha256'],wheel_sha256=ID['wheel_sha256'],native_sha256=ID['native_sha256'],source_commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=HERE,text=True).strip(),env=envbase,driver='s1750_radial.py',status='generating',actual_images=False,trainer_load_tested=False,started_utc=datetime.datetime.now(datetime.timezone.utc).isoformat())
  save(row/'manifest.json',m); print(name,target,i,flush=True); rc=calls(['s1750_radial.py',row/'episode.npz'],dict(os.environ,**envbase),row/'generation.log',1850 if compact else 1100); m['generation_rc']=rc; m['status']='generation_failed';
  if rc==0 and (row/'episode.npz').exists():
   with np.load(row/'episode.npz') as d:r=json.loads(str(d['result'])); m.update(recording='episode.npz',recording_sha256=sha(row/'episode.npz'),original_behavior_pass=bool(r.get('pass') if cmd in ('push','view') else r.get('grasp_pass') if cmd=='grasp' else r.get('picked') and r.get('placed') and not r.get('aborted')),frames=len(d['t']),controls=len(d['cmd']),goal_xy=r['env']['GOAL'],rigid_transform={k:r['env'][k] for k in ('OFFX','OFFY','PILE_YAW_DEG')},status='recorded')
