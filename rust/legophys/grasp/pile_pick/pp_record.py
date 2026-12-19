@@ -227,6 +227,8 @@ def main(out):
     if DIAG_JAW:
         w.configure_impulse_ledger()
     jaw_log = []
+    actual_contacts={}; last_contact_phase=[None]; track_private=os.environ.get('I_PICKUP_TICK_TIMING')=='1'
+    if track_private:from i_route_sweep import count_contacts
 
     def jaw_probe():
         """DIAG_JAW=1: per tick of close/lift, ledger normal force of each arm link on the target, contact heights
@@ -250,7 +252,12 @@ def main(out):
         _t = time.perf_counter()
         rec.setdefault("tick_phase", []).append(state["phase"])
         depth_max[0] = max(depth_max[0], float(w.arm_depth()))
-        for c in w.current_arm_contacts():
+        native_contacts=w.current_arm_contacts()
+        if track_private and w.time>0:
+            phase=state['phase']
+            if last_contact_phase[0]!=phase and phase in actual_contacts:actual_contacts[phase]['current_bilateral_run']=0
+            count_contacts(actual_contacts,phase,native_contacts,TARGET);last_contact_phase[0]=phase
+        for c in native_contacts:
             state.setdefault("acc", set()).add((int(c[0]), int(c[1])))
         if DIAG_JAW and state["phase"] in ("close", "lift", "transport", "place"):
             jaw_probe()
@@ -321,7 +328,9 @@ def main(out):
     compare_jaws=(os.environ.get('I_COMPARE_JAW_OBSTRUCTION')=='1' and os.environ.get('GRASP_ONLY')=='1' and not TILT and not os.environ.get('HEADING_IDX'))
     if compare_jaws:
         from pick_obstruction import nearby_cloud,finger_volumes,measure
-        cloud,owners=nearby_cloud(wp,TARGET);vols=finger_volumes(json.loads(ROBOT.read_text()));heading_options=[];rep['fallback_jaw_obstruction']=[]
+        from i_route_sweep import RouteSweep
+        doc=json.loads(ROBOT.read_text());cloud,owners=nearby_cloud(wp,TARGET);vols=finger_volumes(doc);rep['fallback_jaw_obstruction']=[]
+        sweep_start=time.perf_counter();route=RouteSweep(doc,P_set,texts,TARGET);rep['settled_route_checks']=[]
     for heading in hs:
         gx = np.array([math.cos(heading), math.sin(heading)])
         import pick_plan
@@ -357,10 +366,15 @@ def main(out):
             if not compare_jaws:
                 chosen=option;break
             evidence=measure(w,vols,cloud,owners,at,opened,CLOSE)
-            rep['fallback_jaw_obstruction'].append(dict(heading_deg=math.degrees(heading),**evidence));heading_options.append((evidence['score'],option,dz_above,rep['grasp_rule']))
-            if evidence['score']==[0,0]:break  # no better local score; never a clearance certificate
-    if compare_jaws and heading_options:
-        _,chosen,dz_above,rep['grasp_rule']=min(heading_options,key=lambda a:a[0]);rep['fallback_heading_basis']='sparse non-target jaw occupancy on settled geometry; approach clearance unknown'
+            rep['fallback_jaw_obstruction'].append(dict(heading_deg=math.degrees(heading),**evidence))
+            checked=route.check(w,servo.cmd,above,at,opened,CLOSE);rep['settled_route_checks'].append(dict(heading_deg=math.degrees(heading),**checked))
+            if checked['clear']:chosen=option;break
+    if compare_jaws:
+        rep['fallback_heading_basis']='settled-scene sampled full-arm approach/descend/close sweep, not measured clearance'
+        receipt=dict(target_index=TARGET,method='H-e0e478a settled route sweep, all non-target dense clouds, 16/16/8 joint samples',checks=rep['settled_route_checks'],selected_heading_deg=math.degrees(chosen[0]) if chosen else None,decision='completed_clear' if chosen else ('checked_routes_obstructed' if rep['settled_route_checks'] else 'no_reachable_heading'),settled_selection_wall_s=time.perf_counter()-sweep_start)
+        with Path(out).with_name('settled_pickup_route.json').open('x') as f:json.dump(receipt,f,allow_nan=False)
+        if chosen is None and rep['settled_route_checks']:
+            rep['status']='pickup_routes_obstructed';print(json.dumps(rep));return
     if chosen is None:
         rep["status"] = "ik_unreachable"
         print(json.dumps(rep)); return
@@ -604,7 +618,8 @@ def main(out):
     nat = hashlib.sha256(open(legophys._native.__file__, "rb").read()).hexdigest()[:12]
     rep["native"] = nat
     rep["dt"] = w.dt
-    if hasattr(servo,'native_step_wall_s'):rep['native_step_wall_s']=servo.native_step_wall_s
+    if hasattr(servo,'native_step_wall_s'):
+        rep['native_step_wall_s']=servo.native_step_wall_s;rep['private_contact_ticks_by_phase']=actual_contacts
     rep["query_wall_s"] = qtime[0]
     rep["legophys_config"] = getattr(legophys, "CONFIG", None)
     rep["env"] = {k: os.environ.get(k) for k in ("LEGOPHYS_PROFILE", "LEGOPHYS_NO_ARM_COUPLED_STABILIZATION", "JAW_BAND_RULE", "ARM_DT",
