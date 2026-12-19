@@ -37,10 +37,15 @@ class DenseProvider:
         scene_seconds=time.monotonic()-started if scene_changed else 0.
         self._prepare_labels(source,episode,rows,index,end,scene_changed,scene_switched,scene_seconds)
 
-    def _prepare_labels(self,source,episode,rows,index,end,scene_changed,scene_switched,scene_seconds):
+    def _prepare_labels(self,source,episode,rows,index,end,scene_changed,scene_switched,scene_seconds,*,previous_window=None):
         key=episode['recording_sha256']
         label_started=time.monotonic(); label_calls=0
         for offset,r in enumerate(rows[index:end+1]):
+            if previous_window is not None:
+                prior=previous_window.get((r['source_frame'],r['tick'],tuple(r['command_roles'])))
+                if prior is not None:
+                    r.update(prior)
+                    continue
             if self.simulated_command:
                 boxes=self.amodal.boxes(self.scene,r['source_frame'],allow_missing=(self.signed_geometry or self.partial_future_geometry and offset>0),signed=self.signed_geometry)
                 r['amodal_valid']=[float(b is not None) for b in boxes]
