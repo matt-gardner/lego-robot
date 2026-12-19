@@ -721,7 +721,7 @@ def train(
     }
     atomic_json(output / "data_split.json", {
         "training": training_sources, "validation": list(excluded),
-        **({"expert_bounds": split["expert_bounds"]} if split is not None else {}),
+        **({"expert_bounds": split["expert_bounds"]} if split is not None and dense_provider is None else {}),
     })
     log["status"] = "training"
     atomic_json(output / "sft_training.json", log)
