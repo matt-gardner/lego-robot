@@ -105,7 +105,8 @@ def main():
          platform=platform.platform(),mitsuba=version('mitsuba'),drjit=version('drjit'),catalog_sha256=CATALOG_SHA,
          resolution=[320,240],spp=1024,samples_per_pass=256,variant='metal_ad_rgb',limit_gib=args.limit_gib)
     plan=requests(args.catalog);limit=int(args.limit_gib*2**30)
-    seq=arm(plan,args.catalog,False,limit);par=arm(plan,args.catalog,True,limit)
+    # Start with the requested simultaneous producers; same fixed plan in both arms.
+    par=arm(plan,args.catalog,True,limit);seq=arm(plan,args.catalog,False,limit)
     for n,(s,r) in enumerate(zip(seq,par)):
         assert s['labels']==r['labels']
         delta=diff(s['rgb'],r['rgb']);assert delta['max_code']<=1 and delta['different_channels']<=23,delta
