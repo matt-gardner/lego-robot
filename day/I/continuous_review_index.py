@@ -13,7 +13,7 @@ def run(name):
   d=root/r['id'];m=read(d/'manifest.json');assert not r['id'].startswith('Icontrolled-') and m['recording_sha256'] not in frozen_hashes and m.get('prefix_sha256') not in frozen_hashes
   if m.get('prefix_source'):
    assert Path(m['prefix_source']).resolve().is_relative_to(root.resolve()) and sha(Path(m['prefix_source']))==m['prefix_sha256']
-  row=inspect(r);row['original_energy_gate_passed']=r['original_physics_clear'];row['training_admitted']=False;row['prefix_sha256']=m.get('prefix_sha256');rows.append(row)
+  row=inspect(r);row['recording_kind']='paired_variant' if d.name.startswith('Iab') else 'ordinary';row['original_energy_gate_passed']=r['original_physics_clear'];row['training_admitted']=False;row['prefix_sha256']=m.get('prefix_sha256');rows.append(row)
  assert len({r['sha256']['episode.npz'] for r in rows})==len(rows)
- save(loc,dict(created=now(),source_status=progress['updated'],scope='continuous-001 ordinary commands only; fully bit-exact and image-grounded; no training admission or energy waivers',central_holdout_manifest_sha256=sha(cf),local_family_exclusions_sha256=sha(lf),rows=rows));print(loc,sha(loc),len(rows),'verified rows;',sum(r['original_energy_gate_passed'] for r in rows),'original energy clear')
+ save(loc,dict(created=now(),source_status=progress['updated'],scope='continuous-001 confirmed image-grounded recordings including identified paired variants; controlled experiments excluded; no training admission or energy waivers',central_holdout_manifest_sha256=sha(cf),local_family_exclusions_sha256=sha(lf),rows=rows));print(loc,sha(loc),len(rows),'verified rows;',sum(r['original_energy_gate_passed'] for r in rows),'original energy clear')
 if __name__=='__main__':run(sys.argv[1])
