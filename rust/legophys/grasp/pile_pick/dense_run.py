@@ -30,7 +30,8 @@ elif os.environ.get("START_POSES_PILE"):         # previous end state in the pil
     P2 = dense_tilt._place_P(np.load(os.environ["START_POSES_PILE"]), yaw, off)
 os.environ["PILE_YAW_DEG"] = repr(math.degrees(yaw))   # full precision: the recorded env must rebuild the same world bit-for-bit
 _pp.YAW[0] = math.radians(float(os.environ["PILE_YAW_DEG"]))   # and the world uses exactly what is recorded
-if "GOAL" not in os.environ:
+goal_supplied = 'GOAL' in os.environ
+if not goal_supplied:
     import pick_plan
     wpT = shape_points(texts[T]) @ _pp.quat_rot(P2[T][3:]).T + P2[T][:3]
     tgt = wpT[:, :2].mean(0)
@@ -58,6 +59,11 @@ print("dense_run: PILE_YAW_DEG", os.environ["PILE_YAW_DEG"], "OFFX", os.environ[
 # Shard C freezes the caller's task before the first controlled physics tick.
 if Path(sys.argv[1]).parent.parent.name == 'H-continuous-001' and Path(sys.argv[1]).parent.parent.parent.name == 'day-20261218':
     frozen = dict(command=os.environ.get('CMD'),target_index=T,target_part=pj['plan'][T]['part_id'],goal_xy=os.environ['GOAL'],rigid_transform={k:os.environ[k] for k in ('OFFX','OFFY','PILE_YAW_DEG')},source_tick=0)
+    if Path(sys.argv[1]).parent.name.startswith('Hprep-place-'):
+        from h_place_goal import source_request
+        frozen['place_goal_origin']='explicit' if goal_supplied else 'unspecified'
+        if 'H_PLACE_SIGNED_FACE' in os.environ: frozen['signed_face']=os.environ['H_PLACE_SIGNED_FACE']
+        source_request(frozen)  # Reject a malformed explicit command before physics.
     frozen['source_camera_parameters']='.205,0,.01,.40,145,-72'; frozen['radial_base_radius_m']=float(os.environ['R_TARGET']) if os.environ.get('R_TARGET') else None
     with (Path(sys.argv[1]).parent/'frozen_command_source.json').open('x') as out_frozen:
         json.dump(frozen,out_frozen,indent=2)

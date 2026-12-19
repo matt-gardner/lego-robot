@@ -6,6 +6,12 @@ from shard_e_generation_guard import acquire
 
 from h_place_support import RULE as PLACE_GRADE_RULE, assess, target_static_vertical_ns
 
+from h_place_goal import bind_route,source_request,xy
+
+if sys.argv[1:]==['--goal-probe']:
+ from test_h_place_goal import probe_1950
+ print(json.dumps(probe_1950()));sys.exit(0)
+
 if sys.argv[1:]==['--grade-probe']:
  # The same entry point, interpreter and grade function as a real suffix. No recording or dynamics.
  rest=np.tile([0,0,0,1,0,0,0],(30,1));kw=dict(rest_static_ns=[.01]*500,expected_ticks=500);assert assess(rest,10,1,5,True,True,[],False,**kw)['passed']
@@ -25,26 +31,18 @@ from shard_e_secure import qualified as secure_audit
 secure=secure_audit(row0);m['terminal_secure_source_pass']=secure['physical_hold_check_pass'];save(row/'manifest.json',m)
 if not secure['physical_hold_check_pass']:
  m.update(status='generation_failed',failure_reason='terminal_named_contact_or_nonrobot_support_clearance_unproven',physics_ticks=0);save(row/'manifest.json',m);sys.exit(0)
-# Prefer a nearby, clear, reachable patch; never change the goal after reset starts.
-for pan in (10,-10,14,-14,18,-18,28,-28,38,-38,50,-50,65,-65,80,-80):
- qpan=held.copy();qpan[0]+=np.deg2rad(pan);qpan[5]=rr.CLOSE
- if not limits[0,0]<qpan[0]<limits[0,1]:continue
- sp=np.array(robot.site_pose(w,'grasp',qpan.tolist()));rot=p.quat_rot(sp[3:]);foot=rel@rot.T+sp[:3];pred=bodyrel@rot.T+sp[:3];clear=float(tree.query(foot[:,:2])[0].min());off=max(0.,foot[:,2].min()-p.TABLE_Z-.0005);zgoal=sp[2]-off;info=dict(pan_deg=pan,clearance_mm=clear*1000,goal_xy_m=pred[:2].tolist(),release_site_xyz=[*sp[:2],zgoal]);cand.append(info)
- if clear<.008:info['status']='occupied';continue
- # Fixed measured wrist orientation, unchanged closed gripper, descending vertically. Reachable by true native IK all the way.
- seed=qpan;path=[];head=math.radians(old['heading_deg'])+np.deg2rad(pan)
- for z in np.linspace(sp[2],zgoal,max(2,int(np.ceil(off/.002))+1))[1:]:
-  q,err,_,ok=robot.ik(w,'grasp',[*sp[:2],z],head,seed=seed.tolist(),desired_rot=rot.tolist());
-  if not ok:break
-  seed=np.r_[q[:5],rr.CLOSE];path.append(seed)
- else:
-  # The frozen target point is derived from the native FK release pose, not the landed position.
-  release_site=np.array(robot.site_pose(w,'grasp',seed.tolist()));g=(bodyrel@p.quat_rot(release_site[3:]).T+release_site[:3])[:2];info.update(status='selected',goal_xy_m=g.tolist(),descent_steps=len(path));selected=(qpan,path,g,info);break
- info['status']='descent_ik_failed'
+# An acquisition placeholder is not a supplied PLACE command. A literal frozen XY/face is authoritative.
+srcpath=row0/'frozen_command_source.json';source=json.loads(srcpath.read_text()) if srcpath.is_file() else {'goal_xy':old['env']['GOAL']};requested_xy,requested_face=source_request(source)
+if requested_xy is not None and not np.array_equal(requested_xy,xy(old['env']['GOAL'])):raise ValueError('frozen destination disagrees with prefix recording')
+held_material_R=p.quat_rot(P[-1,T,3:]);held_up=held_material_R[2];face_axis,face_sign=requested_face if requested_face is not None else (int(np.argmax(np.abs(held_up))),int(np.sign(held_up[np.argmax(np.abs(held_up))])))
+m.update(requested_xy_m=None if requested_xy is None else requested_xy.tolist(),requested_signed_face=source.get('signed_face'));save(row/'manifest.json',m)
+# Prefer the first feasible route consistent with the task; never grade against a substituted prediction.
+from h_place_landing import plan
+selected,cand=plan(w,robot,held,rel,bodyrel,tree,limits,R0,held_material_R,old['heading_deg'],rr.CLOSE,requested_xy,requested_face)
 save(row/'held_landing_plan.json',dict(secure_grasp=row0.name,secure_before_suffix=True,source_end_s=float(times[-1]),prior_attempts=cand,goal_found=bool(selected),source_sha256=m0['recording_sha256'],original_reset=True,full_prefix_retained=True));m['goals_found']=int(bool(selected))
-if selected is None:m.update(status='generation_failed',plan_rc=0,failure_reason='held_grasp_no_clear_reachable_landing');save(row/'manifest.json',m);sys.exit(0)
-qpan,path,goal,info=selected
-held_up=p.quat_rot(P[-1,T,3:])[2];face_axis=int(np.argmax(np.abs(held_up)));face_sign=int(np.sign(held_up[face_axis]));save(row/'frozen_face.json',dict(relative_frame='object_local',world_direction='up',axis_index=face_axis,axis_sign=face_sign,max_tilt_deg=5,source='measured terminal secure grasp, before carry and opening',object_quat_wxyz=P[-1,T,3:].tolist()))
+if selected is None:m.update(status='generation_failed',plan_rc=0,physics_ticks=0,failure_reason=('no_feasible_route_for_frozen_place_command' if requested_xy is not None or requested_face is not None else 'held_grasp_no_clear_reachable_landing'));save(row/'manifest.json',m);sys.exit(0)
+qpan,path,goal,info,head,rot=selected
+save(row/'frozen_face.json',dict(relative_frame='object_local',world_direction='up',axis_index=face_axis,axis_sign=face_sign,max_tilt_deg=5,source=('supplied signed face' if requested_face is not None else 'measured terminal secure grasp, before carry and opening'),object_quat_wxyz=P[-1,T,3:].tolist()))
 goalstr=','.join(repr(float(x)) for x in goal);env['GOAL']=goalstr;os.environ['GOAL']=goalstr;m.update(goal_xy=goalstr,env=env,rigid_transform=m0['rigid_transform']);save(row/'manifest.json',m);save(row/'frozen_command_source.json',dict(command='place',target_index=T,target_part=m0['target_part'],goal_xy=goalstr,source_tick=0,chosen_from_prior_successful_grasp=row0.name,source_camera_parameters=(json.loads((row0/'frozen_command_source.json').read_text()).get('source_camera_parameters','0.245,0,0.015,0.49,240,-53') if (row0/'frozen_command_source.json').exists() else '0.245,0,0.015,0.49,240,-53'),bound_before_original_reset_actions=True,rigid_transform=m0['rigid_transform']));print('FROZEN',m['id'],info,flush=True)
 # Independent cold-start playback: prove original prefix and actual held transform before issuing any new suffix control.
 j=0
