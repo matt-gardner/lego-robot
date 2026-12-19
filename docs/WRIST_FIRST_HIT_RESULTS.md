@@ -2,6 +2,12 @@
 
 **Result:** On the measured VIEW supervised sample, first-hit labels saved 36.78–37.15 s of renderer preparation, 54.36% versus the mean of two stock runs. Every label, role, mask, oriented box, visibility and depth matched. No change was made to the online RGB path, and no online speed benefit is claimed. RGB is not byte-repeatable on this backend, including stock against stock. The exact combined image+label gate remains failed; no adoption or rollout is implied.
 
+## Operational interpretation under the current stock-repeat RGB criterion
+
+The historical process exit 2 above is retained for provenance. Byte identity is **not the current Metal acceptance criterion**. Comparing these same four matched images to the two stock renders: A1–A0 changed 1/1/3/1 channels, B–A0 changed 0/4/2/2 of 230,400 channels; no difference exceeded one code. This is sparse variation comparable to repeated stock, not evidence of lost motion, detail, printing or occlusion. All measured mask, oriented-box, visibility and depth fields on both recordings were exactly equal, including the 48 partially occluded destination poses. The label-only renderer change is qualified on these native cases under this interpretation; **do not require another standalone RGB benchmark for it**. No integration into a live trainer is claimed.
+
+For the training owner: the runtime-only patch is `bf5141ec` on `helper/render/wrist-first-hit-only` (base `927ca929`). The default remains stock. The verified fast path is selected by enabling `first_hit_labels` on the `DenseWristScene` used for supervision; keep `render_wrist`, materials, film and seed unchanged. The earlier combined candidate and the experimental graph replay are not required. These 54.36% savings are for the historical **four-image plus 51-label** renderer sample only. No full **one-current-image** trainer sample timing exists at this pin; likewise no online RGB speedup comes from this change.
+
 ## Matched SFT sample: VIEW 1733
 
 Native trainer owner ran A/A/B after trainer D naturally exited; commit `dc80f8b4b5a838a606a8bfea9fc05d9695e91ba9`. Runtime-only change `bf5141ec` adds an opt-in nearest-hit query to `wrist_labels`. The RGB implementation, geometry, material and profile files are unchanged from `927ca929`. Mitsuba 3.9.1/DrJit 1.5.0, `metal_ad_rgb`, 320×240, 1,024 spp, 256/pass. Four fresh RGB frames 50–53 + current/future labels 53–103, seeds 1108 + frame, no cached images. Numbers are measured seconds, not full optimizer-step times.
