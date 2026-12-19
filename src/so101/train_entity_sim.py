@@ -520,6 +520,8 @@ def train(
     micro_batch_size: int = 16,
     full_state_checkpoint: bool = False,
     benchmark_only_allow_unadmitted: bool = False,
+    dense_live_qualification: Path | None = None,
+    dense_segment_seconds: int = 0,
 ) -> None:
     if benchmark_only_allow_unadmitted:
         benchmark_root = Path(__file__).resolve().parents[2] / "outputs"
@@ -580,7 +582,17 @@ def train(
     excluded = tuple(split["validation"]) if split is not None else ()
     catalog_report = json.loads((collection / "collection.json").read_text())
     catalog = collection_sources(collection, catalog_report)
-    if not benchmark_only_allow_unadmitted:
+    dense_provider = dense_panel = None
+    segment_start=time.monotonic()
+    if dense_live_qualification is not None:
+        from so101.control_model.dense_validation import require_dense_qualification,DenseValidationPanel
+        from so101.control_model.dense_wrist_provider import DenseProvider
+        if benchmark_only_allow_unadmitted or initialize_only or paired_batches or not supervised_validation_probe_enabled or device!='mps' or history_steps!=4 or depth_mode!='known' or validation_interval!=5 or not 1<=dense_segment_seconds<=3400:
+            raise ValueError('Dense qualification requires MPS original entity trainer, known depth, history four, unpaired + five-step supervised validation')
+        require_dense_qualification(collection,dense_live_qualification,split)
+        require_training_admission([s for s in catalog if s not in excluded]);dense_provider=DenseProvider()
+    elif catalog_report.get('kind')=='dense-wrist-entity-v1':raise ValueError('Dense data require real consumer admission receipt')
+    elif not benchmark_only_allow_unadmitted:
         require_training_admission(catalog)
     if not set(excluded).issubset(catalog):
         raise ValueError("Frozen validation sources are missing from the requested collection")
@@ -634,6 +646,7 @@ def train(
         phase_prompts,
         excluded,
         storage_path=episode_storage,
+        **({'wrist_rgb_provider': dense_provider} if dense_provider is not None else {}),
     )
     output.mkdir(parents=True, exist_ok=True)
     if training_state is None:
@@ -715,7 +728,10 @@ def train(
     controller, sim, validation = None, None, []
     probe_dataset, probe_indices = None, []
     probe_seed = validation_seed + 100000
-    if supervised_validation_probe_enabled:
+    if dense_provider is not None:
+        held=set(excluded); probe_dataset=EntityTrajectoryDataset(collection,policy.config.chunk_size,history_steps,entity_config.max_entities,normalization=dataset.normalization(),excluded_sources=tuple(s for s in catalog if s not in held),wrist_rgb_provider=dense_provider);dense_panel=DenseValidationPanel(probe_dataset,dense_provider,output,probe_seed,collection)
+        log['dense_live']={'input':'four native wrist observations only','qualified_by':str(dense_live_qualification),'train_eligible_starts':len(dataset),'validation_mode':'supervised_only_no_rollout','validation_segments':len(probe_dataset.episodes)}
+    elif supervised_validation_probe_enabled:
         held_out = set(excluded)
         probe_dataset = EntityTrajectoryDataset(
             collection, policy.config.chunk_size, history_steps,
@@ -776,7 +792,7 @@ def train(
                 policy, optimizer, step, rng, log,
             )
 
-    if split is not None:
+    if split is not None and dense_provider is None:
         controller = EntityPolicy(output, device, entity_config.depth_input, phase_prompts=phase_prompts,
                                   loaded_policy=(policy, entity_config, dataset.normalization()))
         sim = BeamSimulation(MODEL_ROOT, render=True)
@@ -788,7 +804,7 @@ def train(
         save_training_state(training_state, policy, optimizer, 0, rng, log)
     completed_step = start_step - 1
     for step in range(start_step, steps + 1):
-        if (output / "STOP").exists():
+        if (output / "STOP").exists() or (dense_provider is not None and time.monotonic()-segment_start>=dense_segment_seconds):
             break
         step_start = time.monotonic()
         current_lr = scheduled_learning_rate(step, steps, learning_rate, learning_rate_schedule, warmup_fraction)
@@ -852,7 +868,11 @@ def train(
         gradient_norm = float(torch.nn.utils.clip_grad_norm_(parameters, 10))
         if not math.isfinite(gradient_norm):
             raise FloatingPointError("Non-finite supervised gradients; previous checkpoint preserved")
+        if dense_provider is not None: anchor=policy.model.action_out_proj.weight.detach().clone()
         optimizer.step()
+        if dense_provider is not None:
+            torch.mps.synchronize(); head_delta=(policy.model.action_out_proj.weight.detach()-anchor).abs().max().item()
+            if not math.isfinite(head_delta) or head_delta<=0:raise FloatingPointError('No verified dense entity action-head update')
         completed_step = step
         elapsed = time.monotonic() - step_start
         row = {
@@ -867,6 +887,7 @@ def train(
             row["device_peak_allocated_bytes"] = torch.cuda.max_memory_allocated()
         elif device == "mps":
             row["mps_driver_allocated_bytes"] = torch.mps.driver_allocated_memory()
+        if dense_provider is not None:row.update(action_head_max_delta=head_delta,last_live_sample=dense_provider.last)
         log["steps"].append(row)
         row["eta_seconds"] = float(np.mean([item["step_seconds"] for item in log["steps"][-25:]])) * (steps - step)
         atomic_json(output / "sft_training.json", log)
@@ -903,6 +924,9 @@ def train(
                 rng,
                 log,
             )
+        if dense_panel is not None and (step % validation_interval==0 or step==steps):
+            optimizer.zero_grad(set_to_none=True);log['status']='evaluating';atomic_json(output/'sft_training.json',log)
+            metrics=dense_panel.evaluate(policy,entity_config,device,depth_mode,(action_coefficient,box_coefficient,offscreen_center_coefficient),step,start_step-1);log['validation'].append(metrics);log['status']='training';atomic_json(output/'sft_training.json',log)
     log["status"] = "stopped" if completed_step < steps else "completed"
     atomic_json(output / "sft_training.json", log)
     save_training_state(training_state, policy, optimizer, completed_step, rng, log)
@@ -1016,6 +1040,8 @@ def main() -> None:
         choices=("all", "action-output"),
         default="all",
     )
+    parser.add_argument('--dense-live-qualification',type=Path,help='Verified real entity-consumer receipt for dense live wrist input')
+    parser.add_argument('--dense-segment-seconds',type=int,default=0,help='Graceful wall-time bound, within managed launcher lifetime')
     args = parser.parse_args()
     train(
         args.collection,
@@ -1058,6 +1084,7 @@ def main() -> None:
         args.micro_batch_size,
         args.full_state_checkpoint,
         args.benchmark_only_allow_unadmitted,
+        **({'dense_live_qualification':args.dense_live_qualification,'dense_segment_seconds':args.dense_segment_seconds} if args.dense_live_qualification is not None else {}),
     )
 
 
