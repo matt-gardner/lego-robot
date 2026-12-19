@@ -44,7 +44,13 @@ def one(epoch,j,seed,pile,entry,h,cmd,name,compact=False,rank_only=False):
    from scipy.spatial import ConvexHull
    pts=wp[i][:,:2];hull=pts[ConvexHull(pts).vertices];edges=np.diff(np.r_[hull,hull[:1]],axis=0);angles=np.arctan2(edges[:,1],edges[:,0]);cs,sn=np.cos(angles),np.sin(angles);span=np.ptp(pts@np.vstack([cs,sn]),axis=0);cross=np.ptp(pts@np.vstack([-sn,cs]),axis=0);ii=np.argmin(span*cross);short,long=sorted([span[ii]*1000,cross[ii]*1000]);hmm=ext[2]*1000
    score=abs(short-8.5)*.8+abs(long-24)*.16+abs(hmm-12)*.55+over*10+abs(near-2)*.7+max(0.,lo[i,2]-.01)*450+12*(1-z)+max(.4-radial[i],0.)*4
-   if cmd=='push': score=abs(hmm-9)*.3+max(0.,lo[i,2]-.002)*900+over*7+abs(short-14)*.24+abs(long-29)*.14+abs(near-2)*.6
+   if cmd=='push':
+    score=abs(hmm-9)*.3+max(0.,lo[i,2]-.002)*900+over*7+abs(short-14)*.24+abs(long-29)*.14+abs(near-2)*.6
+    # Prefer a reachable lateral face for the unmodified closed-jaw stroke.
+    # Penalize (do not exclude) extremely low, long, or tall targets. Keep the
+    # established scan's 5 mm face / 40 mm footprint guidance prospective only.
+    score+=max(0.,6-hmm)*4+max(0.,long-40)*.7+max(0.,hmm-18)*.9
+    if not (D/'lego-canonical/pieces/source/ldraw/parts'/(pj['plan'][i]['part_id']+'.dat')).is_file():score+=10
    if cmd=='view':
     # Previous compact GRASP-derived chooser favored targets too small for the unchanged wrist gate.
     # Prefer broad exposed pre-action silhouettes on real CAD. Rank only; no pixel qualification here.
