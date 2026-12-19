@@ -1,5 +1,5 @@
 """One bounded native scene, wrist RGB freshly ray-traced on each training observation. No external image path."""
-import gc,hashlib,os
+import gc,hashlib,os,time
 from pathlib import Path
 import drjit as dr
 import mitsuba as mi
@@ -17,16 +17,19 @@ class DenseProvider:
         if mi.variant() is not None:dr.sync_thread();dr.flush_malloc_cache()
     def prepare(self,source,episode,rows,index,end):
         self.images=[];self.current=source;key=episode['recording_sha256'];raw=Path(episode['dense_recording']);assert os.environ.get('PYTORCH_ENABLE_MPS_FALLBACK')=='0'; self.guard()
-        if key!=self.key:
+        scene_changed=key!=self.key; started=time.monotonic()
+        if scene_changed:
             self.close();assert sha(raw/'episode.npz')==key;self.scene=DenseWristScene.open(raw,variant='metal_ad_rgb');self.scene.first_hit_labels=self.first_hit_labels;self.key=key;assert self.scene.phrase==episode['task'] and self.scene.target_index==episode['target'] and self.scene._profile['samples']==1024 and mi.variant()=='metal_ad_rgb'
+        scene_seconds=time.monotonic()-started if scene_changed else 0.
+        label_started=time.monotonic(); label_calls=0
         for r in rows[index:end+1]:
             if 'command_boxes' not in r:
-                labels=self.scene.wrist_labels(r['source_frame']); assert labels['command_roles']==r['command_roles'] and np.isfinite(labels['command_boxes']).all() and np.isfinite(labels['command_depth_m']).all();r.update(labels)
-        self.last={'source':str(source),'row':episode['recording_id'],'recording_sha256':key,'sample_index':index,'tick':rows[index]['tick'],'first_target_frame':rows[index+1]['source_frame'],'last_target_frame':rows[end]['source_frame'],'images':self.images}
+                label_calls+=1;labels=self.scene.wrist_labels(r['source_frame']); assert labels['command_roles']==r['command_roles'] and np.isfinite(labels['command_boxes']).all() and np.isfinite(labels['command_depth_m']).all();r.update(labels)
+        self.last={'label_seconds':time.monotonic()-label_started,'label_calls':label_calls,'cached_label_frames':end-index+1-label_calls,'scene_changed':scene_changed,'scene_load_seconds':scene_seconds,'source':str(source),'row':episode['recording_id'],'recording_sha256':key,'sample_index':index,'tick':rows[index]['tick'],'first_target_frame':rows[index+1]['source_frame'],'last_target_frame':rows[end]['source_frame'],'images':self.images}
     def guard(self):
         if psutil.virtual_memory().available<12*2**30 or psutil.Process().memory_info().rss>52*2**30:raise MemoryError('dense live native memory headroom lost')
     def __call__(self,source,row):
-        assert source==self.current;self.guard(); f=row['source_frame']; img=self.scene.render_wrist(f);assert img.shape==(240,320,3) and img.dtype==np.uint8; self.images.append({'source_frame':f,'tick':row['tick'],'sha256':hashlib.sha256(img.tobytes()).hexdigest()});return img
+        assert source==self.current;self.guard(); f=row['source_frame']; started=time.monotonic(); img=self.scene.render_wrist(f);render_seconds=time.monotonic()-started;assert img.shape==(240,320,3) and img.dtype==np.uint8; self.images.append({'render_seconds':render_seconds,'source_frame':f,'tick':row['tick'],'sha256':hashlib.sha256(img.tobytes()).hexdigest()});return img
 
 def verify_sample(ds,i,provider,limits):
     import torch
