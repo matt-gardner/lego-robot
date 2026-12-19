@@ -1,0 +1,29 @@
+{
+  "controller": "place.near-surface-controlled-opening.v1",
+  "recording_sha256": "ee2245fa84a667121bac4ef05c9389b991dee6ca76b1c3aa96373b6266728648",
+  "generator_outcome": false,
+  "task_outcome": false,
+  "executed_withdrawn_settled": true,
+  "table_support_evidence": {
+    "full": {
+      "table_Ns": 0.014990723427158145,
+      "other_upward_Ns": 0,
+      "other_upward_exceeds_table": false,
+      "table_supported": true
+    },
+    "latter_half": {
+      "table_Ns": 0.007495361713579072,
+      "other_upward_Ns": 0,
+      "other_upward_exceeds_table": false,
+      "table_supported": true
+    },
+    "present": true
+  },
+  "strict_signed_diagnostic": true,
+  "exact_replay": true,
+  "original_energy_reasons": [
+    "static_ok=false"
+  ],
+  "grounding_separate": true,
+  "trainer_admission": false
+}
