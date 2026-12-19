@@ -105,6 +105,9 @@ class RecordedPhotoRenderer:
             lib=_Library(archive,root)
             for i,x in enumerate(texts):
                 nm=x['part_id']; key='cad_group_'+nm
+                from so101.dense_planar_print import SUPPORTED,printed_group
+                if nm not in groups and nm in SUPPORTED:
+                    groups[nm]=printed_group(lib,nm,x['frame'],p,_mesh)
                 if nm not in groups:
                     v,c=lib.part(nm,x['frame']); palette,which=np.unique(c,axis=0,return_inverse=True); groups[nm]={'type':'shapegroup',**{f'cad{k}':_mesh(f'cad{k}',v[which==k],rgb0,p) for k,rgb0 in enumerate(palette)}}
                 scene[key]=groups[nm];scene[f'b{i}']={'type':'instance','group':{'type':'ref','id':key}}
