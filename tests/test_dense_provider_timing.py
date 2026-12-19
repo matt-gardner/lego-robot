@@ -17,7 +17,9 @@ def test_warm_sample_counts_real_calls_and_skips_cached_labels(tmp_path, monkeyp
     assert (provider.last['label_calls'],provider.last['cached_label_frames'])==(3,0)
     provider(tmp_path,rows[0]); assert len(provider.last['images'])==1
     assert provider.last['images'][0]['render_seconds']>=0
-    provider.prepare(tmp_path,episode,rows,0,2)
+    provider.prepare(tmp_path,episode,rows,0,np.int64(2))
+    import json
+    json.dumps(provider.last,allow_nan=False)
     assert (provider.last['label_calls'],provider.last['cached_label_frames'])==(0,3)
     assert provider.last['label_seconds']>=0 and provider.last['scene_load_seconds']==0
     assert not provider.last['images']

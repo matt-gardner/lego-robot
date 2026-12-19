@@ -25,7 +25,7 @@ class DenseProvider:
         for r in rows[index:end+1]:
             if 'command_boxes' not in r:
                 label_calls+=1;labels=self.scene.wrist_labels(r['source_frame']); assert labels['command_roles']==r['command_roles'] and np.isfinite(labels['command_boxes']).all() and np.isfinite(labels['command_depth_m']).all();r.update(labels)
-        self.last={'label_seconds':time.monotonic()-label_started,'label_calls':label_calls,'cached_label_frames':end-index+1-label_calls,'scene_changed':scene_changed,'scene_load_seconds':scene_seconds,'source':str(source),'row':episode['recording_id'],'recording_sha256':key,'sample_index':index,'tick':rows[index]['tick'],'first_target_frame':rows[index+1]['source_frame'],'last_target_frame':rows[end]['source_frame'],'images':self.images}
+        self.last={'label_seconds':time.monotonic()-label_started,'label_calls':label_calls,'cached_label_frames':int(end-index+1-label_calls),'scene_changed':scene_changed,'scene_load_seconds':scene_seconds,'source':str(source),'row':episode['recording_id'],'recording_sha256':key,'sample_index':index,'tick':rows[index]['tick'],'first_target_frame':rows[index+1]['source_frame'],'last_target_frame':rows[end]['source_frame'],'images':self.images}
     def guard(self):
         if psutil.virtual_memory().available<12*2**30 or psutil.Process().memory_info().rss>52*2**30:raise MemoryError('dense live native memory headroom lost')
     def __call__(self,source,row):
