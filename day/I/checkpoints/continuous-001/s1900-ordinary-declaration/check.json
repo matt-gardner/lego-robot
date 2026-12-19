@@ -1,0 +1,15 @@
+{
+  "replay_energy_checked": true,
+  "bit_exact": true,
+  "behavior_success": false,
+  "review_only": true,
+  "reasons": [
+    "static_ok=false",
+    "100ms excess >1uJ",
+    "positive projection work"
+  ],
+  "energy_category": "original_flags_present",
+  "worst_static_work_uJ": 0.9584771602820975,
+  "system_excess_uJ": -10825.59095246547,
+  "finished": "2026-12-19T21:18:45.646292+00:00"
+}
