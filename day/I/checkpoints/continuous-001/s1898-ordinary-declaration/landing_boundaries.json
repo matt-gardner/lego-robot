@@ -1,0 +1,93 @@
+{
+  "method": "native contact query immediately before each new phase; geometry points as in pp_record.planner",
+  "rows": [
+    {
+      "entering": "transport",
+      "t_s": 11.1,
+      "target_origin_m": [
+        0.20986471660466907,
+        0.00442599643674797,
+        0.07203107514916042
+      ],
+      "target_lowest_geometry_above_table_mm": 70.78416008081426,
+      "target_static_contacts": [],
+      "jaw_contacts_of_target": [
+        [
+          4,
+          57
+        ],
+        [
+          5,
+          57
+        ]
+      ],
+      "target_linear_speed_m_s": 6.012332566480274e-06
+    },
+    {
+      "entering": "place",
+      "t_s": 15.36,
+      "target_origin_m": [
+        0.184658218359925,
+        -0.008817687197834727,
+        0.07313868657358592
+      ],
+      "target_lowest_geometry_above_table_mm": 71.28876493251981,
+      "target_static_contacts": [],
+      "jaw_contacts_of_target": [
+        [
+          4,
+          57
+        ],
+        [
+          5,
+          57
+        ]
+      ],
+      "target_linear_speed_m_s": 0.00648421219156157
+    },
+    {
+      "entering": "rest",
+      "t_s": 24.26,
+      "target_origin_m": [
+        0.1816380252078447,
+        -0.008564812447293228,
+        0.001531311680335842
+      ],
+      "target_lowest_geometry_above_table_mm": 0.004588609028426463,
+      "target_static_contacts": [],
+      "jaw_contacts_of_target": [
+        [
+          4,
+          57
+        ],
+        [
+          5,
+          57
+        ]
+      ],
+      "target_linear_speed_m_s": 0.0001055386816658109
+    },
+    {
+      "entering": "terminal_after_rest",
+      "t_s": 25.26,
+      "target_origin_m": [
+        0.18163409135944714,
+        -0.008563869208184019,
+        0.0015166949095532039
+      ],
+      "target_lowest_geometry_above_table_mm": 0.004353309486072095,
+      "target_static_contacts": [],
+      "jaw_contacts_of_target": [
+        [
+          4,
+          57
+        ],
+        [
+          5,
+          57
+        ]
+      ],
+      "target_linear_speed_m_s": 3.5239695338530727e-06
+    }
+  ]
+}
