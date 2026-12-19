@@ -73,7 +73,7 @@ def open_scene(cls, path):
     return s,t
 
 
-def probes(cls,paths,arm):
+def probes(cls,paths,arm,completed_arms=()):
     scenes={}
     out={}
     original_box=wrist.oriented_box_from_mask
@@ -115,6 +115,13 @@ def probes(cls,paths,arm):
                  pose_sha=out[name]['poses'],rgb_sha=sha(im),labels=labels,mask_hashes=[sha(m) for m in masks],
                  target_pixels=int(masks[0].sum()),recordings_before=count0,
                  recordings_after=getattr(getattr(s,'trace_graph',None),'n_recordings',None))
+            # Preserve quantitative correctness progress before a bounded job
+            # exits; hashes alone cannot distinguish roundoff from stale RGB.
+            if completed_arms:
+                c=image_diff(im,completed_arms[0][name]['im'])
+                fields=(labels==completed_arms[0][name]['labels'] and out[name]['poses']==completed_arms[0][name]['poses'] and all(np.array_equal(x,y) for x,y in zip(masks,completed_arms[0][name]['masks'])))
+                rep=image_diff(im,completed_arms[1][name]['im']) if len(completed_arms)>1 else None
+                emit(stage='partial_quality',name=name,against=arm,candidate=c,stock_repeat=rep,fields_match=fields)
     finally:
         wrist.oriented_box_from_mask=original_box
         scenes.clear()
@@ -212,7 +219,7 @@ def main():
     result=[]
     for tag,cls in [('B',ReplayWristScene),('A0',wrist.DenseWristScene),('A1',wrist.DenseWristScene)]:
         emit(stage='starting_probes',arm=tag)
-        result.append(probes(cls,paths,tag));release()
+        result.append(probes(cls,paths,tag,result));release()
     state,exact=compare(*result)
     emit(stage='state_gate',state_discrimination_pass=state,byte_exact_observed=exact)
     if not state:
