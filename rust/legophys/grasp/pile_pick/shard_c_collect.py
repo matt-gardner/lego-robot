@@ -71,6 +71,10 @@ def one(epoch,j,seed,pile,entry,h,cmd,name,compact=False,rank_only=False):
 
   if (seed,i,cmd) in EXCLUDED:continue
   rows.append((score,i,over,near))
+ if cmd=='grasp' and os.environ.get('H_PREFER_FRESH_PAIR')=='1':
+  # Prefer targets eligible for both a new pickup and a nonduplicate continuation.
+  # Fall back to the original fresh-pickup ranking if no new pair exists.
+  rows=[r for r in rows if (seed,r[1],'place') not in EXCLUDED] or rows
  if rank_only:return sorted(rows)
  if not rows:
   row.mkdir();save(row/'manifest.json',dict(id=name,seed=seed,command=cmd,split=None,split_group=f'list26:seed_{seed:05d}',target_part=None,target_index=None,pile=str(pile),accepted_record=entry,accepted_list_sha256=h,status='generation_failed',plan_rc=0,preflight_refusal='no_upright_parallel_sided_brick',physics_ticks=0));return
