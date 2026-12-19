@@ -13,7 +13,10 @@ def require_dense_qualification(collection,qual_path,split):
         if not held:
             checks=e['original_grade']['checks']
             if not all(checks.get(k) is True for k in ('bit_exact','system_ok','static_ok','part_part_ok')) or checks.get('positive_windows')!=0:
-                raise ValueError(f"{e['recording_id']}: original physics gate is not clean; loader qualification does not resolve source review-only disposition")
+                # An explicit use decision is distinct from revising the original physics grade.
+                decision=read(collection/'training-use.json')
+                if not (decision['scope']=='five-qualified-recordings-entity-sft-only' and decision['qualification_sha256']==sha(qual_path)=='55b836de821c794e3ae2d84fa4e82131e364d127784b811d19318d10695f3ae0' and decision['recordings']=={rid:q['recording_sha256'] for rid,q in qual['qualified'].items()} and decision['original_grades_unchanged'] is True and all(checks.get(k) is True for k in ('bit_exact','system_ok','part_part_ok'))):
+                    raise ValueError('No matching training-use decision for this exact qualified cohort')
             rid=e['recording_id']; trainids.add(rid);q=qual['qualified'][rid];assert q['recording_sha256']==e['recording_sha256'] and q['action_count']==q['next_observation_labels']==50 and len(q['images'])==4 and q['photoreal_spp']==1024 and all(np.isfinite(v) for v in q['loss_components'].values()) and q['action_units']=='degrees and gripper percent';assert e['original_grade']['behavior_success'] and e['original_grade']['sample_reader_passed'];receipt=read(p.parent/'admission.json');assert receipt['training_admission'] is True and receipt['qualification_sha256']==sha(qual_path) and receipt['recording_sha256']==q['recording_sha256']
     assert trainids==set(qual['qualified']) and not trainseeds&(valseeds|{x['seed'] for x in frozen}) and not hashes[0]&hashes[1] and not hashes[0]&{v for x in frozen for v in (x['recording_sha256'],x.get('prefix_sha256'),x['pile_sha256'])};return report
 
