@@ -104,7 +104,7 @@ def make_tape(raw, m, r, work, final, outputs, published, limits):
     return dict(segments=result,grade=grade)
 
 def unconfirmed_disposition(r):
-    pending=r['original_success'] is True and r['surface_task_outcome'] is not False and any(x in ('awaiting_exact_replay_energy','pending_or_failed_physical_proof') for x in r['source_grade_reasons'])
+    pending=r['original_success'] is True and r['surface_task_outcome'] is not False and any(x in ('awaiting_exact_replay_energy','pending_or_failed_physical_proof') for x in (r['source_grade_reasons'] or ()))
     if pending:return dict(status='pending_verification',role='pending_verification',expert_target=False)
     return dict(status='negative_or_unconfirmed_not_an_expert_target',role='observed_negative' if r['surface_task_outcome'] is False or r['original_success'] is False else 'unconfirmed_recording',expert_target=False)
 
