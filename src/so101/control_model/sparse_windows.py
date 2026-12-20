@@ -9,9 +9,9 @@ from .dense_tape import read,sha,write
 
 class SparsePass:
     version='signed-ready-native-disjoint50-v1'
-    def __init__(self,schedule,ds,catalog):
+    def __init__(self,schedule,ds,catalog,*,auditfile=None,local=Path):
         self.sc=schedule; self.ds=ds;self.rows={};self.segs=defaultdict(list);self.uf={};self.alias_runs=[];by_pile=defaultdict(dict);self.meta={}
-        cat=read(Path(catalog)/'collection.json');auditfile=Path(catalog).parents[1]/'entity-broad-split-audit-20261219-a/split-audit.json';assert sha(auditfile)=='d04309717e836a38d8ef9c3fc35dc9101507dddf8f6d97d0d7b1bf5755ff4c5e'
+        cat=read(Path(catalog)/'collection.json');auditfile=auditfile or Path(catalog).parents[1]/'entity-broad-split-audit-20261219-a/split-audit.json';assert sha(auditfile)=='d04309717e836a38d8ef9c3fc35dc9101507dddf8f6d97d0d7b1bf5755ff4c5e'
         for ix,(ei,f) in enumerate(ds.samples):
             src,e,rows=ds.episodes[ei];r=e['recording_sha256'];rid=e['recording_id'];self.meta[rid]=e;assert e['split']=='train' and str(src) in cat['train_segments'];pile=cat['recordings'][rid]['pile_sha256'];w=rows[f:f+51];a=w[0]['source_frame'];assert len(w)==51 and w[-1]['source_frame']==a+50
             self.rows[ix]=(r,rid,pile,e['task'],a);self.segs[(rid,str(src))].append(ix);by_pile[pile][r]=e
@@ -22,8 +22,8 @@ class SparsePass:
             if len(entries)<2:continue
             sequences={};ticks={}
             for r,e in entries.items():
-                raw=Path(e['dense_recording']);assert sha(raw/'episode.npz')==r
-                with np.load(raw/'episode.npz') as z,np.load(raw/'public/native_causal.npz') as n:
+                raw=Path(e['dense_recording']);assert sha(local(raw/'episode.npz'))==r
+                with np.load(local(raw/'episode.npz')) as z,np.load(local(raw/'public/native_causal.npz')) as n:
                     tick=np.rint(z['t']/.002).astype(int);cmd=z['cmd'];ap=n['previous_applied_joint_setpoints_rad'];q=n['joint_q_rad'];bodies=z['bodies'];links=z['links'];assert np.array_equal(n['obs_to_tick'],tick)
                     sig=[]
                     for i,(l,h) in enumerate(zip(tick,tick[1:])):
@@ -40,7 +40,7 @@ class SparsePass:
                 if x['child'] not in self.meta or x['parent'] not in self.meta:continue
                 ce=self.meta[x['child']];cr=ce['recording_sha256'];pr=self.meta[x['parent']]['recording_sha256']
                 if cr not in entries:continue
-                assert pr in entries and sha(Path(ce['original_packet'])/'prefix_exact.json')==x['receipt_sha256'];idx={int(t):i for i,t in enumerate(ticks[pr])}
+                assert pr in entries and sha(local(Path(ce['original_packet'])/'prefix_exact.json'))==x['receipt_sha256'];idx={int(t):i for i,t in enumerate(ticks[pr])}
                 for i,(lo,hi) in enumerate(zip(ticks[cr],ticks[cr][1:])):
                     if hi<=x['prefix_end_tick'] and int(lo) in idx:
                         j=idx[int(lo)];assert ticks[pr][j+1]==hi;join((cr,i),(pr,j))

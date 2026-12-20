@@ -41,6 +41,11 @@ def convert(row,raw,orig,out,group,split,limits,claim,plan,*,target_source='supe
                 np.testing.assert_allclose(s['obs_time_s'],ts,rtol=0,atol=1e-8)
                 np.testing.assert_allclose(s['action_start_s'],.002*np.arange(len(actions)),rtol=0,atol=1e-8)
                 np.testing.assert_allclose(s['action_end_s'],.002*np.arange(1,len(actions)+1),rtol=0,atol=1e-8)
+        elif target_source == 'recorded_requested_cmd':
+            # Some original archives have only the recorder's requested-command
+            # stream. Never substitute physically applied setpoints as targets.
+            if not claim.get('hash_verified') or read(raw/'manifest.json').get('recording_sha256') != digest:
+                raise ValueError('recorded command stream not bound to original manifest')
         elif target_source=='h_place_ff_verified':
             # This receipt was produced against the original robot/native hashes without replay.
             audit=row/'h-requested-action-audit.jsonl';assert sha(audit)=='8f9e3eef4915116e5d499d235acbb6adf8d73f21737637564c6a0ef38d28290b'
