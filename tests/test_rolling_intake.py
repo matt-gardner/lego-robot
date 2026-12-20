@@ -28,3 +28,13 @@ def test_first_j_source_arrives_after_prior_publication(tmp_path):
     (d/'day-20261218/J/j-fresh/episode.npz').unlink()
     with pytest.raises(ValueError,match='supersede published'):refresh(d,dest,dest,d)
     assert read(dest/'CURRENT.json')['revision']==c.name
+
+
+def test_observation_only_does_not_invent_native_q_or_echo_nominal_controls(tmp_path):
+    d=tmp_path/'raw';dest=tmp_path/'store';dest.mkdir();setup(d);packet(d,'j-measured',32);p=d/'day-20261218/J/j-measured';(p/'native_causal.npz').unlink()
+    with np.load(p/'episode.npz') as z:ap=z['cmd']+.05
+    np.savez(p/'episode.applied.npz',applied_joint_setpoints_rad=ap,previous_applied_control_index=np.arange(len(ap)+1)-1)
+    rev=refresh(d,dest,dest,d);seg=Path(read(rev/'collection.json')['train_segments'][0]);md=read(seg/'episode.json');rows=list(map(json.loads,(seg/'frames.jsonl').read_text().splitlines()))
+    with np.load(Path(md['dense_recording'])/'public/native_causal.npz') as n:
+        assert 'joint_q_rad' not in n and n['schema'].item()=='measured-observation-joints-v1';np.testing.assert_array_equal(n['previous_applied_joint_setpoints_rad'][1:],ap)
+    assert rows[3]['action']!=rows[3]['previous_applied']

@@ -27,7 +27,12 @@ def convert(row,raw,orig,out,group,split,limits,claim,plan,*,target_source='supe
     with np.load(row/'episode.npz',allow_pickle=False) as pack:
         actions=pack['cmd']; ts=pack['t']; qframe=pack['q'];phase=pack['tick_phase'];text=list(map(json.loads,json.loads(pack['texts'].item())));target=int(pack['target']);assert frozen['target_index']==target and text[target]['part_id']==frozen['target_part'];assert actions.shape==(len(phase),6)
     with np.load(row/'public/native_causal.npz',allow_pickle=False) as pack:
-        ix=pack['obs_to_tick'];q=pack['joint_q_rad'];prior=pack['previous_applied_joint_setpoints_rad'];valid=pack['has_previous_applied'].reshape(-1);np.testing.assert_array_equal(ix,np.rint(ts/.002).astype(int));np.testing.assert_array_equal(q[ix],qframe);np.testing.assert_array_equal(pack['previous_control_index'],np.arange(len(q))-1);assert q.shape==prior.shape==(len(actions)+1,6) and ix[0]==0 and 0<=plan.get('unobserved_tail_controls',0)<17 and ix[-1]==len(actions)-plan.get('unobserved_tail_controls',0) and np.all(np.diff(ix)>0) and not valid[0] and valid[1:].all()
+        ix=pack['obs_to_tick'];prior=pack['previous_applied_joint_setpoints_rad'];valid=pack['has_previous_applied'].reshape(-1);np.testing.assert_array_equal(ix,np.rint(ts/.002).astype(int));np.testing.assert_array_equal(pack['previous_control_index'],np.arange(len(actions)+1)-1);assert prior.shape==(len(actions)+1,6) and ix[0]==0 and 0<=plan.get('unobserved_tail_controls',0)<17 and ix[-1]==len(actions)-plan.get('unobserved_tail_controls',0) and np.all(np.diff(ix)>0) and not valid[0] and valid[1:].all()
+        if 'joint_q_rad' in pack:
+            q=pack['joint_q_rad'];assert q.shape==prior.shape;np.testing.assert_array_equal(q[ix],qframe)
+        else:
+            assert pack['schema'].item()=='measured-observation-joints-v1';np.testing.assert_array_equal(pack['joint_q_observed_rad'],qframe)
+        assert qframe.shape==(len(ix),6) and len(valid)==len(actions)+1
     if (raw/'episode.applied.npz').exists():
         with np.load(raw/'episode.applied.npz',allow_pickle=False) as ap:np.testing.assert_array_equal(prior[1:],ap['applied_joint_setpoints_rad'])
     if split=='train':
@@ -52,13 +57,13 @@ def convert(row,raw,orig,out,group,split,limits,claim,plan,*,target_source='supe
             proof,=[x for x in map(json.loads,audit.read_text().splitlines()) if x['id']==rid and x['sha256']==digest];assert cmd=='place' and actions.dtype==np.float64 and proof['N']==len(actions)==proof['terminal_tick_without_next_action'] and proof['cmd_bytes_sha256']==hashlib.sha256(actions.tobytes(order='C')).hexdigest() and all(proof[k] is True for k in ('all_ticks_ff_exact','all_previous_applied_exact','prefix_bitwise')) and (raw/'episode.applied.npz').is_file()
         else:
             raise ValueError(f'unknown requested-action source {target_source!r}')
-    assert np.all(actions>=limits[:,0]-1e-5) and np.all(actions<=limits[:,1]+1e-5); encoded=encode(actions,limits); states=encode(q,limits); past=encode(prior[1:],limits); srcs=[]; roles=['object','destination'] if cmd in ('place','push') else ['object']; last=-1
+    assert np.all(actions>=limits[:,0]-1e-5) and np.all(actions<=limits[:,1]+1e-5); encoded=encode(actions,limits); states=encode(qframe,limits); past=encode(prior[1:],limits); srcs=[]; roles=['object','destination'] if cmd in ('place','push') else ['object']; last=-1
     for l,h in plan['segments']:
         assert last<l<h<len(ix);last=h
         if h-l<55:continue
         rows=[]
         for f in range(l,h):
-            t=int(ix[f]);rows.append({'source_frame':f,'tick':t,'elapsed':float(ts[f]),'phase':str(phase[t]),'command_roles':roles,'state':states[t].tolist(),'action':encoded[t].tolist(),'prior_valid':bool(valid[t]),'previous_applied':past[t-1].tolist() if t else None})
+            t=int(ix[f]);rows.append({'source_frame':f,'tick':t,'elapsed':float(ts[f]),'phase':str(phase[t]),'command_roles':roles,'state':states[f].tolist(),'action':encoded[t].tolist(),'prior_valid':bool(valid[t]),'previous_applied':past[t-1].tolist() if t else None})
         ids=starts(rows,4,50)
         if not ids:continue
         folder=out/f'{rid}--f{l}-{h}'; ep=folder/'episode';ep.mkdir(parents=True,exist_ok=False)

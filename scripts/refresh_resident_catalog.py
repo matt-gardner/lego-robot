@@ -37,15 +37,29 @@ def make_tape(raw, m, r, work, final, outputs, published, limits):
     bind=opt(raw/'frozen_command_source.json'); task=r['command'];env=m.get('env',{})
     if not bind:
         public=opt(raw/'public_command.json')
-        require(public.get('phrase')==task and public.get('source_timestamp')==0 and public.get('command_id')==r['id'], 'missing original tick-zero command/time/identity')
-        target=int(env['TARGET']);require(target==int(m['target']), 'manifest target != generation target')
-        bind=dict(command=task,target_index=target,target_part=m['part'],source_tick=0,goal_xy=env.get('GOAL',m.get('declared_goal_xy_m')))
+        target=int(env['TARGET']);part=m.get('part',m.get('target_part'));require(target==int(m.get('target',m.get('target_index'))) and bool(part) and env.get('CMD')==task,'manifest target/command != generation arguments')
+        if 'phrase' in public:
+            require(public['phrase']==task and public.get('source_timestamp')==0 and public.get('command_id')==r['id'],'public command identity/time mismatch');source='original-public-tick-zero'
+        elif public.get('schema')=='frozen-public-pixel-command-v1':
+            require(public['command']==task and public['source_tick']==0 and public['target_description']==part and sha(raw/'public_source.png')==public['source_rgb_sha256'],'frozen public image/description mismatch');source='original-frozen-public-pixel'
+        elif not public and (m.get('started') or m.get('started_utc')):
+            source='recorded-generation-arguments (simulated command; no original public box asserted)'
+        else:raise ValueError('missing original tick-zero command/time/identity')
+        bind=dict(command=task,target_index=target,target_part=part,source_tick=0,binding_evidence=source,goal_xy=env.get('GOAL',m.get('declared_goal_xy_m')))
         if task=='place' and bind['goal_xy'] is None:
             evidence=opt(raw/'frozen_goal_check.json');ground=opt(raw/'source_grounding_original.json')
             if evidence.get('unchanged_goal') is True and ground.get('source_completed_ticks')==0 and ground.get('original') is True:
                 bind['goal_xy']=evidence['declared_xy_m']
         if task=='push' and bind['goal_xy'] is None:
-            angle=np.deg2rad(float(env['DIR_DEG']));bind['goal_xy']=(np.array([float(env['R_TARGET']),0])+float(env['DIST_MM'])/1000*np.array([np.cos(angle),np.sin(angle)])).tolist()
+            angle=np.deg2rad(float(env['DIR_DEG']));delta=float(env['DIST_MM'])/1000*np.array([np.cos(angle),np.sin(angle)])
+            with np.load(raw/'episode.npz') as z:
+                nominal=np.array([float(env['R_TARGET']),0])+delta;actual=z['bodies'][0,target,:2]+delta;recorded=xy(z['goal']);bind['goal_xy']=(nominal if np.allclose(nominal,recorded,rtol=0,atol=1e-7) else actual).tolist()
+            # Some collectors use the pre-action projected target center rather
+            # than its body origin. Accept only with original driver goal and
+            # initial public destination; never derive a goal from final pose.
+            if not np.allclose(bind['goal_xy'],recorded,rtol=0,atol=1e-7) and public.get('source_timestamp')==0 and any(e.get('role')=='destination' for e in public.get('entities',[])):
+                result=m.get('result',{});start=result.get('target_xy_m');driver=result.get('env',{}).get('GOAL');
+                if start is not None and driver is not None and np.allclose(xy(start)+delta,xy(driver),rtol=0,atol=1e-7):bind['goal_xy']=xy(driver).tolist()
     require(bind['command']==task and bind['source_tick']==0,'command/time mismatch')
     if task in ('place','push'):
         require(bind.get('goal_xy') is not None, 'no predeclared destination')
@@ -61,9 +75,16 @@ def make_tape(raw, m, r, work, final, outputs, published, limits):
         elif (raw/'pre_action_joints.npz').is_file() and (raw/'terminal_measured_state.npz').is_file():
             with np.load(raw/'pre_action_joints.npz') as p,np.load(raw/'terminal_measured_state.npz') as a:
                 q=np.concatenate([p['q_rad'],a['q_rad'].reshape(1,6)]);ap=p['servo_setpoint_after_ff_rad'];ix=p['obs_completed_ticks'];require(int(a['completed_tick'])==len(ap),'terminal causal tick mismatch');np.testing.assert_allclose(p['pre_time_s'],.002*np.arange(len(ap)),atol=1e-8,rtol=0)
+        elif (raw/'episode.applied.npz').is_file():
+            # Sources with *measured* joints only at camera ticks do not have
+            # a native-rate q trajectory. Do not fill the missing rows with zeros,
+            # interpolation, targets, or a later simulation.
+            with np.load(raw/'episode.npz') as z,np.load(raw/'episode.applied.npz') as a:
+                observed=z['q'];ix=np.rint(z['t']/.002).astype(int);ap=a['applied_joint_setpoints_rad'];require(ap.shape==z['cmd'].shape,'native applied count mismatch');np.testing.assert_array_equal(a['previous_applied_control_index'],np.arange(len(ap)+1)-1);q=None
         else:raise ValueError('missing measured pre-action joints / previous physically applied controls')
-        prior=np.zeros_like(q);prior[1:]=ap;prev=np.arange(len(q))-1
-        np.savez_compressed(native,obs_to_tick=ix,joint_q_rad=q,previous_control_index=prev,has_previous_applied=prev>=0,previous_applied_joint_setpoints_rad=prior)
+        prior=np.zeros((len(ap)+1,6),dtype=ap.dtype);prior[1:]=ap;prev=np.arange(len(prior))-1
+        measured=dict(joint_q_rad=q) if q is not None else dict(schema='measured-observation-joints-v1',joint_q_observed_rad=observed)
+        np.savez_compressed(native,obs_to_tick=ix,**measured,previous_control_index=prev,has_previous_applied=prev>=0,previous_applied_joint_setpoints_rad=prior)
     _,plan=make_index(raw/'episode.npz',allow_short_unobserved_tail=True)
     if task=='place' and r.get('prefix_ticks'):
         with np.load(native) as n:cut=int(np.searchsorted(n['obs_to_tick'],int(r['prefix_ticks'])))
