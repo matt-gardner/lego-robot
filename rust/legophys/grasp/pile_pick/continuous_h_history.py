@@ -4,6 +4,9 @@ from pathlib import Path
 import continuous_h as h
 
 D=h.c.D;out=D/'outputs';inv=h.read(h.c.OUT/'future_supply_inventory_v2.json');seeds=set(inv['candidate_family_ids']);hits=collections.defaultdict(list);rx=r'(?i)(?:\bseed[_ :="-]*|"seed"\s*:\s*"?|(?<![a-z0-9])s)0*(16[3-9][0-9]|170[0-9])(?![0-9])';py=re.compile(rx); rg=rx.replace('(?<![a-z0-9])',r'\b').replace('(?![0-9])',r'\b');
+if sys.argv[1:]==['history_supply_recheck_0613.json']:
+ seeds={s for b in inv['batches'] if b['pool']=='piles-rust-v13-0613-list26' and b['same_four_gate_definitions'] for s in b['accepted_numeric_ids']}; assert len(seeds)==166
+ rx=rx.replace('16[3-9][0-9]|170[0-9]','14[3-9][0-9]|15[0-9]{2}|16[0-2][0-9]');py=re.compile(rx)
 roots=[p for p in out.iterdir() if p.is_dir() and re.search(r'day-2026|overnight|physics-|repro|traj|dense|demo|stress|survey|resettle|cross-engine|sparse|census|validation|pick|smoke|cold|pile-v13|collection-prep',p.name,re.I) and not re.search(r'entity_|-env$',p.name)]+[D/'review'/'four_cmd',D/'review'/'trajectories',D/'status'];globs=['!**/pieces/**','!**/geometry/**','!**/node_modules/**','!**/world*.json','!**/.venv/**','!**/site-packages/**','!**/.git/**','!**/target/**','!**/future_supply*','!**/history_supply*'];args=['rg','--threads','1','--no-ignore','--hidden','--color','never'];exclude=[i for g in globs for i in ('-g',g)]
 def apply(path,text):
  for s in {int(x) for x in py.findall(text)}&seeds:
