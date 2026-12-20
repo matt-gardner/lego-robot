@@ -4,10 +4,13 @@ import numpy as np
 import mitsuba as mi
 from PIL import Image
 
-SUPPORTED={'39266p01','39266p02','39266p03','3622p06','90498pt0'}
+SUPPORTED={'39266p01','39266p02','39266p03','3622p06','90498pt0','87079pxf'}
 
 
 def printed_group(lib,name,frame,profile,solid_mesh):
+    if name=='87079pxf':
+        from .dense_defender_tile import group
+        return group(lib,name,frame,profile,solid_mesh)
     root='parts/'+name+'.dat';lines=[s.split() for s in lib.z.read(lib.names[root]).decode('utf-8-sig').splitlines() if s.strip()];starts=[i for i,f in enumerate(lines) if f[:2]==['0','!TEXMAP'] and f[2:3]==['START']];assert len(starts)==1;i=starts[0];tag=lines[i];assert tag[:4]==['0','!TEXMAP','START','PLANAR'] and len(tag)==14
     refs=[f for f in lines[:i] if f[0]!='0'];assert len(refs)==1 and refs[0][:2]==['1','16'] and np.array_equal(np.array(refs[0][2:14],float),[0,0,0,1,0,0,0,1,0,0,0,1]);assert ['CW'] not in [f[-1:] for f in lines if 'BFC' in f]
     face=lines[i+1];assert face[:4]==['0','!:','4','16'] and len(face)==16 and lines[i+2]==['0','!TEXMAP','FALLBACK'] and lines[i+3]==face[2:] and lines[i+4:] in ([],[['0','!TEXMAP','END']]);sub=refs[0][14].replace('\\','/');assert sub.endswith('.dat');v,c=lib.faces(sub);keep=np.linalg.norm(np.cross(v[:,1]-v[:,0],v[:,2]-v[:,0]),axis=1)>1e-14;v=v[keep];c=c[keep];R=np.asarray(frame['ldraw_to_body']).T;scale=frame['metres_per_ldu'];v=v@R*scale
