@@ -22,3 +22,7 @@ def test_entity_telemetry_only(tmp_path):
     rolling = tmp_path/'original-entity-rolling-resident-cont180-example'; rolling.mkdir()
     (rolling/'sync_status.json').write_text(json.dumps({'state':'running','heartbeat':time.time()}))
     assert live_training(tmp_path)['run'] == rolling.name
+    successor = tmp_path/'original-entity-all-source-rolling-example'; successor.mkdir()
+    rolling.rename(tmp_path/'archived-prior')
+    (successor/'sync_status.json').write_text(json.dumps({'state':'running','heartbeat':time.time()}))
+    assert live_training(tmp_path)['run'] == successor.name
