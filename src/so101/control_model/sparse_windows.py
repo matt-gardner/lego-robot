@@ -20,15 +20,19 @@ class SparsePass:
             if a!=b:self.uf[max(a,b)]=min(a,b)
         for pile,entries in by_pile.items():
             if len(entries)<2:continue
-            sequences={};ticks={}
+            sequences={};ticks={};commonsampled=False
+            for e in entries.values():
+                with np.load(local(Path(e['dense_recording'])/'public/native_causal.npz')) as n:
+                    if 'joint_q_rad' not in n:
+                        assert n['schema'].item()=='measured-observation-joints-v1';commonsampled=True
             for r,e in entries.items():
                 raw=Path(e['dense_recording']);assert sha(local(raw/'episode.npz'))==r
                 with np.load(local(raw/'episode.npz')) as z,np.load(local(raw/'public/native_causal.npz')) as n:
-                    tick=np.rint(z['t']/.002).astype(int);cmd=z['cmd'];ap=n['previous_applied_joint_setpoints_rad'];q=n['joint_q_rad'];bodies=z['bodies'];links=z['links'];assert np.array_equal(n['obs_to_tick'],tick)
+                    tick=np.rint(z['t']/.002).astype(int);cmd=z['cmd'];ap=n['previous_applied_joint_setpoints_rad'];q=z['q'] if commonsampled else n['joint_q_rad'];bodies=z['bodies'];links=z['links'];assert np.array_equal(n['obs_to_tick'],tick)
                     sig=[]
                     for i,(l,h) in enumerate(zip(tick,tick[1:])):
                         hh=hashlib.sha256()
-                        for arr in (bodies[i:i+2],links[i:i+2],q[l:h+1],ap[l+1:h+1],cmd[l:h]):hh.update(np.ascontiguousarray(arr).tobytes())
+                        for arr in (bodies[i:i+2],links[i:i+2],q[i:i+2] if commonsampled else q[l:h+1],ap[l+1:h+1],cmd[l:h]):hh.update(np.ascontiguousarray(arr).tobytes())
                         sig.append(hh.digest())
                     sequences[r]=sig;ticks[r]=tick
             for a,b in itertools.combinations(sorted(entries),2):
