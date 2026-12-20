@@ -9,7 +9,7 @@ from push_try import load
 from pathlib import Path
 from shard_e_generation_guard import acquire
 _row=Path(sys.argv[1]).parent
-if _row.parent.name=='H-continuous-001' and not (_row.name.startswith('Hprep-place-') and os.environ.get('CMD')=='grasp' and os.environ.get('H_PLACE_ONLY')=='1'):
+if _row.parent.name=='J' and not (_row.name.startswith('Jprep-place-') and os.environ.get('CMD')=='grasp' and os.environ.get('H_PLACE_ONLY')=='1'):
     raise SystemExit('PLACE-only selector: standalone physical generation disabled')
 _e_lease=acquire(_row)
 if _row.parent.name=='H-continuous-001':
@@ -26,7 +26,7 @@ r = float(os.environ.get('R_TARGET', 0.20))
 # E: previous four upright attempts at 235 mm failed to hold their targets.
 # Freeze a 215 mm base radius prospectively, matching eight historical diverse successful grips.
 from pathlib import Path
-if os.environ['CMD']=='grasp' and Path(sys.argv[1]).parent.parent.name=='H-continuous-001':
+if os.environ['CMD']=='grasp' and Path(sys.argv[1]).parent.parent.name=='J':
     r=.215;os.environ['R_TARGET']=repr(r)
     # Seven original grip misses had zero/one named finger during closure. Use existing
     # pinned moving-finger mesh contact-height/heading planner on fresh starts only.
@@ -34,7 +34,7 @@ if os.environ['CMD']=='grasp' and Path(sys.argv[1]).parent.parent.name=='H-conti
 c,s = math.cos(yaw),math.sin(yaw)
 o = np.array([r,0]) - np.array([[c,-s],[s,c]])@a
 env = dict(os.environ, PILE_YAW_DEG=repr(yd),OFFX=repr(float(o[0])),OFFY=repr(float(o[1])))
-if _row.name.startswith('Hprep-place-') and env.get('H_PLACE_ONLY')=='1':
+if _row.name.startswith('Jprep-place-') and env.get('H_PLACE_ONLY')=='1':
     pre=json.loads((_row/'pickup_path_preflight.json').read_text())['candidates'][-1]
     assert pre['found'] and pre['target']==t
     env.update(PILE_YAW_DEG=repr(pre['yaw_deg']),OFFX=repr(pre['off'][0]),OFFY=repr(pre['off'][1]))

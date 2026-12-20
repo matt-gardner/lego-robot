@@ -312,7 +312,7 @@ def main(out):
             rep["jaw_parallel_heading_tilts_deg"] = [round(tl[h], 2) for h in hs]
     appr = np.asarray(TILT["n"], float) if TILT else np.array([0., 0., 1.])
     sweep = None
-    if os.environ.get('H_PLACE_ONLY') == '1' and Path(out).parent.name.startswith('Hprep-place-'):
+    if os.environ.get('H_PLACE_ONLY') == '1' and Path(out).parent.name.startswith('Jprep-place-'):
         from h_pick_clearance import Sweep
         sweep = Sweep(json.loads(ROBOT.read_text()), P_set, texts, TARGET)
         rep['pickup_heading_checks'] = []

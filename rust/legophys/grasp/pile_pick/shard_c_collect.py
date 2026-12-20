@@ -5,7 +5,7 @@ import numpy as np
 import legophys
 import pile_pick as p
 from push_try import load
-D=Path('/mnt/dockyard/lego-robot-data'); OUT=D/'outputs/day-20261218/H-continuous-001'; ROOT=D/'lego-canonical/piles-rust-v13-0618-list26r2'; HERE=Path(__file__).resolve().parent
+D=Path('/mnt/dockyard/lego-robot-data'); OUT=D/'outputs/day-20261218/J'; ROOT=D/'lego-canonical/piles-rust-v13-0618-list26r2'; HERE=Path(__file__).resolve().parent
 ID=json.loads((D/'outputs/dense-four-s1750/identity.json').read_text()); ROB=Path(ID['robot']); cutoff=float(os.environ.get('H_BATCH_DEADLINE','0'))
 def sha(f): return hashlib.file_digest(open(f,'rb'),'sha256').hexdigest()
 def save(f,v):
@@ -28,7 +28,7 @@ def jobs():
 
 EXCLUDED=set()
 def one(epoch,j,seed,pile,entry,h,cmd,name,compact=False,rank_only=False):
- source_pool=pile.parents[2].name; namespace='list26' if source_pool=='piles-rust-v13-0615-list26' else 'list26r2'
+ source_pool=pile.parents[2].name; assert source_pool=='piles-rust-v13-0616-list26'; namespace='list26'
  row=OUT/name
  if row.exists():return
  pj,P,texts=load(pile); wp=p.world_points(P,[p.shape_points(x) for x in texts]); lo=np.array([v.min(0) for v in wp]); hi=np.array([v.max(0) for v in wp]); ctr=(lo+hi)/2; radius=np.linalg.norm(ctr[:,:2]-ctr[:,:2].mean(0),axis=1); radial=radius.argsort().argsort()/(len(P)-1)
@@ -77,7 +77,7 @@ def one(epoch,j,seed,pile,entry,h,cmd,name,compact=False,rank_only=False):
   # Fall back to the original fresh-pickup ranking if no new pair exists.
   rows=[r for r in rows if (seed,r[1],'place') not in EXCLUDED] or rows
  if rank_only:return sorted(rows)
- if name.startswith('Hprep-place-') and rows:
+ if name.startswith('Jprep-place-') and rows:
   from h_pick_clearance import select_base
   tried=[];pile_centre=np.vstack(wp)[:,:2].mean(0)
   for candidate in sorted(rows)[:3]:
@@ -95,8 +95,8 @@ def one(epoch,j,seed,pile,entry,h,cmd,name,compact=False,rank_only=False):
   if cmd=='push':envbase.update(DIST_MM='25',DIR_DEG='90',PUSH_CORRECT='0')
  if cmd=='grasp':envbase.update(GRASP_ONLY='1',H_SHORT_HELD_REST='1')
  m=dict(id=name,split=None,split_group=f'{namespace}:seed_{seed:05d}',source_pool=source_pool,seed=seed,command=cmd,target_index=i,target_part=target,coverage=dict(overlaps_above_aabb=over,neighbors_35mm=near,radial_percentile=float(radial[i]),extents_mm=((hi[i]-lo[i])*1000).tolist(),pile_count=len(P)),pile=str(pile),accepted_record=entry,accepted_list_sha256=h,pile_sha256=sha(pile/'pile.json'),snapshot_sha256=sha(pile/'world.snapshot'),robot_sha256=ID['robot_sha256'],wheel_sha256=ID['wheel_sha256'],native_sha256=ID['native_sha256'],source_commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=HERE,text=True).strip(),env=envbase,driver='s1750_radial.py',status='generating',actual_images=False,trainer_load_tested=False,started_utc=datetime.datetime.now(datetime.timezone.utc).isoformat())
- if name.startswith('Hprep-place-'):
-  assert pre['found'] and tried[-1]['target']==i;save(row/'pickup_path_preflight.json',dict(candidates=tried));assert cmd=='grasp' and os.environ.get('H_PLACE_ONLY')=='1';m.update(requested_command='place',stage='private_acquisition',quota_credit=False,standalone=False,intended_place_id=name.replace('Hprep-place-','H-placeonly-'))
+ if name.startswith('Jprep-place-'):
+  assert pre['found'] and tried[-1]['target']==i;save(row/'pickup_path_preflight.json',dict(candidates=tried));assert cmd=='grasp' and os.environ.get('H_PLACE_ONLY')=='1';m.update(requested_command='place',stage='private_acquisition',quota_credit=False,standalone=False,intended_place_id=name.replace('Jprep-place-','J-placeonly-'))
  save(row/'manifest.json',m); print(name,target,i,flush=True); rc=calls(['s1750_radial.py',row/'episode.npz'],dict(os.environ,**envbase),row/'generation.log',1850 if compact else 1100); finish_original(row,m,cmd,rc)
 
 def finish_original(row,m,cmd,rc):

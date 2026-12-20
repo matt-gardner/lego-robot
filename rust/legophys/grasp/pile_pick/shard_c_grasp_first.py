@@ -21,7 +21,7 @@ if Path(sys.argv[2]).name.startswith('H-placeonly-'):
  from h_campaign_parity import at_parity
  if at_parity():raise SystemExit('PLACE parity reached before placement phase; no physics')
 print('PLACE GRADE RULE',PLACE_GRADE_RULE,flush=True)
-row0=Path(sys.argv[1]); row=Path(sys.argv[2]);_e_lease=acquire(row);assert row0.parent==row.parent and row.parent.name=='H-continuous-001' and not row.exists(); m0=json.loads((row0/'manifest.json').read_text()); assert m0['command']=='grasp' and m0['original_behavior_pass'];d=np.load(row0/'episode.npz');old=json.loads(str(d['result']));assert old['grasp_pass'];env=dict(m0['env'],**{k:v for k,v in old['env'].items() if v is not None});env.update(CMD='place',GRASP_ONLY='0',FIXED_PLACE_GOAL='1');os.environ.update(env)
+row0=Path(sys.argv[1]); row=Path(sys.argv[2]);_e_lease=acquire(row);assert row0.parent==row.parent and row.parent.name=='J' and not row.exists(); m0=json.loads((row0/'manifest.json').read_text()); assert m0['command']=='grasp' and m0['original_behavior_pass'];d=np.load(row0/'episode.npz');old=json.loads(str(d['result']));assert old['grasp_pass'];env=dict(m0['env'],**{k:v for k,v in old['env'].items() if v is not None});env.update(CMD='place',GRASP_ONLY='0',FIXED_PLACE_GOAL='1');os.environ.update(env)
 import pile_pick as p,pp_record as rr,legophys,release_check
 from shard_c_collect import save,sha,ID,cutoff
 from scipy.spatial import cKDTree
