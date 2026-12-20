@@ -36,7 +36,9 @@ class Admission:
     def __init__(self, catalog):
         path = local(catalog)
         if sha(path) != CATALOG_SHA:
-            raise ValueError('not the signed-v3 catalog')
+            from .rolling_native_admission import admit
+            if path.name != 'collection.json': raise ValueError('not a catalog')
+            admit(path.parent, full=False)  # receipts and frozen evaluation anchor; request pins raw SHA again
         c = json.loads(path.read_text())
         self.train = {local(s): s for s in c['train_segments']}
         self.recs = c['recordings']

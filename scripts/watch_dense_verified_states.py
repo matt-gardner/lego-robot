@@ -10,6 +10,10 @@ def main():
         status=json.loads((run/'sync_status.json').read_text());log=run/'training/sft_training.json';trained=log.exists() and bool(json.loads(log.read_text()).get('steps'))
         if checkpoint.is_file():
             st=checkpoint.stat();sig=st.st_ino,st.st_size,st.st_mtime_ns
+            parent=run/'parent-receipt.json'
+            if parent.exists() and not (run/'checkpoint_receipt.json').exists():
+                receipt=json.loads(parent.read_text());prior=run/'parent-training-state.pt'
+                if prior.is_file() and checkpoint.samefile(prior):last=sig
             if not trained:last=sig
             elif sig!=last:
                 try: receipt=publish(run)
