@@ -131,11 +131,15 @@ def refresh(d,dest,published,pubout,*,native_ordinary_only=False):
             m=read(f);p=f.parent;g=ledger.get(p.name,{});r=dict(id=p.name,path=str(p.relative_to(d)),command=m.get('command'),seed=m.get('seed'),source_manifest=sha(f));rows.append(r)
             if not (p/'episode.npz').is_file():
                 r.update(status='no_recording',reason=m.get('status'))
-                if m.get('status')=='place_acquisition_miss' and m.get('acquisition_manifest')=='acquisition/manifest.json':
+                if m.get('status') in ('place_acquisition_miss','held_no_landing') and m.get('acquisition_manifest')=='acquisition/manifest.json':
                     child=p/'acquisition';mf=child/'manifest.json';packet=child/'episode.npz'
                     if mf.is_file() and packet.is_file():
                         cm=read(mf);result=cm.get('result',{});h=sha(packet)
-                        if cm.get('private_acquisition_for')==p.name and cm.get('seed')==m['seed'] and cm.get('recording_sha256')==h and result.get('picked') is False:
+                        linked=cm.get('private_acquisition_for')==p.name and cm.get('seed')==m['seed'] and cm.get('recording_sha256')==h
+                        hold=child/'terminal_hold_geometry_v2.json'
+                        if linked and m['status']=='held_no_landing' and result.get('picked') is True and hold.is_file() and read(hold).get('passes') is True and read(hold).get('conclusive_off_support') is True:
+                            rows.append(dict(id=p.name+'/acquisition',path=str(child.relative_to(d)),parent_id=p.name,recording_kind='private_acquisition',role='measured_private_hold',status='held_no_landing_private_prefix',recording_sha256=h,source_manifest=sha(mf),parent_manifest=r['source_manifest'],hold_evidence_sha256=sha(hold),seed=m['seed'],source_split=cm.get('split'),source_split_group=cm.get('split_group'),source_admission=cm.get('training_admission'),command=None,picked=True,lift_mm=result.get('lift_mm'),expert_target=False,standalone=False))
+                        if linked and m['status']=='place_acquisition_miss' and result.get('picked') is False:
                             rows.append(dict(id=p.name+'/acquisition',path=str(child.relative_to(d)),parent_id=p.name,recording_kind='private_acquisition',role='observed_negative',status='measured_negative_private_pickup',recording_sha256=h,source_manifest=sha(mf),parent_manifest=r['source_manifest'],seed=m['seed'],source_split=cm.get('split'),source_split_group=cm.get('split_group'),family_key=f"list26:seed_{m['seed']:05d}" if str(cm.get('split_group','')).startswith('list26:seed_') else cm.get('split_group'),source_command=cm.get('command'),command=None,picked=False,lift_mm=result.get('lift_mm'),expert_target=False,standalone=False))
                 continue
             v=candidate(p,m,g);h=v['recording_sha256'];prior=old.get(h,{});signed=opt(p/'signed_rest_behavior.json');surface=opt(p/'surface_task_outcome.json');known=prior.get('behavior_confirmed_any') is True or v['strict_behavior'] is True or any(x.get('behavior_success') is True or x.get('behavior_confirmed') is True for x in g.get('catalog_rows',{}).values()) or signed.get('source_sha256')==h and signed.get('behavior_success') is True or surface.get('recording_sha256')==h and surface.get('task_outcome') is True
