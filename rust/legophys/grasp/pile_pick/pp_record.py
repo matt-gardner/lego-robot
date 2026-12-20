@@ -338,6 +338,8 @@ def main(out):
             contact = np.asarray(TILT["contact"], float)
         else:
             contact, half = pick_plan.grasp_contact(pick_plan.dense_points(texts[TARGET]) @ quat_rot(P_set[TARGET][3:]).T + P_set[TARGET][:3], heading)
+            if compare_jaws and 2*half>pick_plan.MAX_GRASP_WIDTH:
+                rep['settled_route_checks'].append(dict(heading_deg=math.degrees(heading),clear=False,phase='width',width_mm=2000*half,limit_mm=1000*pick_plan.MAX_GRASP_WIDTH));continue
             if contact is None:
                 continue
             rep["grasp_rule"] = dict(getattr(pick_plan.grasp_contact, "last", {}))
@@ -371,7 +373,7 @@ def main(out):
             if checked['clear']:chosen=option;break
     if compare_jaws:
         rep['fallback_heading_basis']='settled-scene sampled full-arm approach/descend/close sweep, not measured clearance'
-        receipt=dict(target_index=TARGET,method='H-e0e478a settled route sweep, all non-target dense clouds, 16/16/8 joint samples',checks=rep['settled_route_checks'],selected_heading_deg=math.degrees(chosen[0]) if chosen else None,decision='completed_clear' if chosen else ('checked_routes_obstructed' if rep['settled_route_checks'] else 'no_reachable_heading'),settled_selection_wall_s=time.perf_counter()-sweep_start)
+        receipt=dict(target_index=TARGET,method='H-e0e478a settled route sweep, all non-target dense clouds, 16/16/8 joint samples',checks=rep['settled_route_checks'],selected_heading_deg=math.degrees(chosen[0]) if chosen else None,decision='completed_clear' if chosen else ('no_width_feasible_checked_route' if rep['settled_route_checks'] and all(x.get('phase')=='width' for x in rep['settled_route_checks']) else 'checked_routes_obstructed' if rep['settled_route_checks'] else 'no_reachable_heading'),settled_selection_wall_s=time.perf_counter()-sweep_start)
         with Path(out).with_name('settled_pickup_route.json').open('x') as f:json.dump(receipt,f,allow_nan=False)
         if chosen is None and rep['settled_route_checks']:
             rep['status']='pickup_routes_obstructed';print(json.dumps(rep));return

@@ -17,7 +17,7 @@ def rank(wp,choices):
     return sorted(rows,key=lambda a:(a['near_count'],-a['clearance_proxy_m'],-a['prior_score'],a['target']))
 
 def choose(P,texts,wp,choices,seconds=75):
-    from i_route_sweep import RouteSweep
+    from i_route_sweep import RouteSweep,vertical_width_check
     import dense_tilt as dt,pick_plan as pp
     start=time.monotonic();pool=rank(wp,choices);trials=[];cache={};centre=np.vstack(wp)[:,:2].mean(0);w,robot=dt._robot();home=np.asarray(w.joints());lo,hi=w.arm_limits()[5];opened=lo+.3*(hi-lo)
     report=dict(policy=RULE,eligible_candidates=pool,trials=trials,selected=None,budget_s=seconds)
@@ -31,6 +31,8 @@ def choose(P,texts,wp,choices,seconds=75):
                 with timebox(remaining):
                     Q=dt._place_P(P,y,o);s=RouteSweep(robot.doc,Q,texts,t,cache);pts=pp._local_points([texts[t]],pp.dense_points,cache)[0]@pp.quat_rot(Q[t][3:]).T+Q[t][:3]
                     for k,h in enumerate(pp.headings(Q[t])):
+                        fit=vertical_width_check(pts,h)
+                        if not fit['within_width']:row['headings'].append(dict(heading_idx=k,clear=False,phase='width',**fit));continue
                         g=pp.grasp_pose(w,robot,pts,h,home);res=s.check(w,home,g[1],g[0],opened,pp.CLOSE) if g else dict(clear=False,phase='ik');row['headings'].append(dict(heading_idx=k,**res))
                         if res['clear']:
                             row['outcome']='completed_clear';row['counts']=dict(graspable=1);report.update(selected=t,chosen=dict(target=t,heading_idx=k),wall_s=time.monotonic()-start)

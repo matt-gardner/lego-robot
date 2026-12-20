@@ -6,6 +6,12 @@ from scipy.spatial import cKDTree
 import pick_plan as plan
 from pile_pick import world_points
 
+def vertical_width_check(points,heading):
+    """Same whole-body bound as plan_targets; local/tilted pinches use their own section."""
+    ctr=(points.min(0)+points.max(0))/2;axis=np.array([np.cos(heading),np.sin(heading)])
+    width=2*float(np.abs((points[:,:2]-ctr[:2])@axis).max())
+    return dict(width_mm=1000*width,limit_mm=1000*plan.MAX_GRASP_WIDTH,within_width=width<=plan.MAX_GRASP_WIDTH)
+
 class RouteSweep:
     def __init__(self,doc,poses,texts,target,geometry_cache=None):
         self.vol=plan.ArmVolumes(doc)
