@@ -6,8 +6,8 @@ from pathlib import Path
 import numpy as np
 
 src=Path(sys.argv[1])
-assert src.parent.parent.name=='H-continuous-001' and src.parent.parent.parent.name=='day-20261218'
-if src.parent.parent.name=='H-continuous-001' and src.parent.parent.parent.name=='day-20261218':
+assert src.parent.parent == Path('/mnt/dockyard/lego-robot-data/outputs/day-20261218/J')
+if src.parent.parent.name=='J':
     # Cooperating positive-priority and ordinary replay lanes must never replay or overwrite the same immutable recording twice.
     import fcntl
     _lock=src.with_suffix('.verify.lock').open('a');fcntl.flock(_lock,fcntl.LOCK_EX)

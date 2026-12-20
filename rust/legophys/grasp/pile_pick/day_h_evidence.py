@@ -31,7 +31,7 @@ def _prepare(d,m):
 
 def index():
  keys=['attempts','recordings','original_behavior_success','behavior_success','replay_energy_checked','bit_exact','review_only','input_ready','trainer_load_tested'];counts={k:dict(**dict.fromkeys(keys,0),distinct_seeds=[],behavior_success_seeds=[],reasons={}) for k in ('view','grasp','place','push')};rows=[]
- for f in sorted(c.OUT.glob('H-*/manifest.json')):
+ for f in sorted(c.OUT.glob('J-placeonly-*/manifest.json')):
   d=f.parent;m=read(f);cmd=m['command'];x=counts[cmd];x['attempts']+=1;x['distinct_seeds'].append(m['seed']);orig=bool(m.get('original_behavior_pass'));x['recordings']+=int(bool(m.get('recording')));x['original_behavior_success']+=int(orig);reasons=[];good=False;v=d/'episode.verify.json';energy=None
   if not m.get('recording'):reasons.append(m.get('preflight_refusal',m.get('failure_reason',m['status'])))
   else:
@@ -105,7 +105,7 @@ if __name__=='__main__':
   central=c.OUT.parents[1]/'validation-next20-20261218/manifest.json';cohort=read(central) if central.is_file() else {};selected={r['recording_sha256'] for r in cohort.get('entries',[])}
   if cohort.get('complete'):prospective.clear()  # No preference for unselected packets from retired intake.
   # Private PLACE acquisitions receive exact evidence but are outside the H-* quota index.
-  for f in [*c.OUT.glob('H-*/manifest.json'),*c.OUT.glob('Hprep-place-*/manifest.json')]:
+  for f in [*c.OUT.glob('J-placeonly-*/manifest.json'),*c.OUT.glob('Jprep-place-*/manifest.json')]:
    m=read(f);d=f.parent
    if m.get('recording') and not (d/'evidence.done.json').exists():todo.append((m['recording_sha256'] not in selected,d.name not in prospective,not m['original_behavior_pass'],m['started_utc'],d,m))
   if not todo:time.sleep(10);continue
