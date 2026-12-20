@@ -1,0 +1,19 @@
+{
+  "through_last_measured_hold_from_s": 9.134,
+  "through_last_measured_hold_to_s": 11.1,
+  "minimum_clearance_all_hold_observations_mm": 1.9253889412371716,
+  "minimum_height_gain_all_hold_observations_mm": 63.38885218303637,
+  "terminal_named_jaw_contact_intervals": 60,
+  "terminal_both_named_jaw_intervals": 60,
+  "intervals": 60,
+  "final_interval_named_jaw_links": [
+    4,
+    5
+  ],
+  "terminal_body_z_gain_from_settled_mm": 63.38885218303637,
+  "terminal_geometry_bottom_above_table_mm": 67.73349944932349,
+  "conservative_vertical_clearance_mm": 1.9253889412371716,
+  "conclusive_off_support": true,
+  "passes": true,
+  "method": "Original 30 Hz accumulated named jaw contacts; original final transformed geometry bounding boxes over every intersecting XY AABB plus table. Positive lower bound proves separation, nonpositive is inconclusive, never acceptance. Original trajectory/results unchanged."
+}
