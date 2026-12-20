@@ -10,10 +10,11 @@ from .balanced_sparse import VERSION as OLD, balanced
 from .dense_render_pool import DenseRenderPool
 from .pile_training_loader import DatasetBridge
 from .ready_shuffle import deep_bytes, keyed
-from .resident_quota import ResidentQuota, TASKS
+from .resident_quota import TASKS
+from .resident_any_ready import AnyReady, quotas
 from .sparse_windows import SparsePass
 
-VERSION='resident-four-sparse50-quota8-v1'
+VERSION='resident-four-sparse50-any32-v2'
 
 
 def start_point(log, sparse, cursor):
@@ -42,15 +43,17 @@ class ResidentLoader:
         self.thread=threading.Thread(target=self.pump,daemon=True); self.thread.start()
     def newpass(self,ep,start,ledger):
         grouped,rep=self.s.select(ep); self.ep=ep; self.start=start; self.den=rep['selected_starts']; windows={i:(p,self.s.rows[i][3]) for p,ii in grouped.items() for i in ii}
-        if min(Counter(t for _,t in windows.values())[t] for t in TASKS)<8:raise ValueError('no balanced update in pass')
-        self.q=ResidentQuota(windows,self.binding,ep,start,ledger)
+        if len(windows)<32:raise ValueError('fewer than 32 disjoint windows in pass')
+        self.q=AnyReady(windows,self.binding,ep,start,ledger)
     def pump(self):
         try:
             while True:
                 with self.cv:
                     if self.quit:return
                     if self.staged is not None:self.cv.wait(.1);continue
-                    if min(self.q.remaining[t] for t in TASKS)<8:self.newpass(self.ep+1,self.cursor,None)
+                    if self.q.left<32:
+                        assert not self.pending and not self.ready and not self.q.ready
+                        self.newpass(self.ep+1,self.cursor,None)
                     for slot in range(4):
                         if slot in self.pending or self.packet_bytes+(1+len(self.pending))*self.reserve>self.limit:continue
                         ticket=self.q.issue(slot)
@@ -76,7 +79,7 @@ class ResidentLoader:
             self.cv.wait_for(lambda:self.err is not None or self.q.batch() is not None)
             if self.err:raise RuntimeError('resident producer failed') from self.err
             if self.staged is not None:raise RuntimeError('uncommitted batch')
-            ids=self.staged=self.q.batch();order=ids.copy();random.Random(keyed(self.seed,VERSION,'order',self.cursor)).shuffle(order);pk=[self.ready.pop(i) for i in order];now=time.monotonic();stats=dict(request_monotonic=begin,dequeue_monotonic=now,queue_wait_s=now-begin,ready_count_before_dequeue=32,ready_bytes=self.packet_bytes,reserved_bytes=0,inflight=0,capacity_bytes=self.limit,peak_accounted_bytes=self.peak,execution_lanes=4,sparse_pass=self.ep,sparse_phase_offset=self.cursor-self.base,pass_candidate_denominator=self.den,sampler=VERSION);self.packet_bytes=0
+            ids=self.staged=self.q.batch();order=ids.copy();random.Random(keyed(self.seed,VERSION,'order',self.cursor)).shuffle(order);pk=[self.ready.pop(i) for i in order];now=time.monotonic();stats=dict(request_monotonic=begin,dequeue_monotonic=now,queue_wait_s=now-begin,ready_count_before_dequeue=len(self.q.ready),ready_bytes=self.packet_bytes,reserved_bytes=len(self.pending)*self.reserve,inflight=len(self.pending),capacity_bytes=self.limit,peak_accounted_bytes=self.peak,execution_lanes=4,sparse_pass=self.ep,sparse_phase_offset=self.cursor-self.base,pass_candidate_denominator=self.den,sampler=VERSION,**quotas(self.q.windows[i][1] for i in order));self.packet_bytes=sum(deep_bytes(p) for p in self.ready.values())
         union=set()
         for i in order:
             keys=self.s.intervals(i);assert len(keys)==50 and not keys&union;union.update(keys)

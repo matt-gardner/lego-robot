@@ -972,6 +972,8 @@ def train(
             wall=time.monotonic()-segment_loop_started; completed=step-start_step+1
             if pile_loader is not None:
                 cursor=log['pile_consumed_cursor']=pile_loader.committed(batch_size);row.update(pile_producer=pile_telemetry,pile_windows=pile_packets,batch_live_samples=pile_lasts,samples_seen=cursor,ordinal_start=cursor-batch_size,next_ordinal=cursor,image_batch_shape=list(batch['images'].shape),action_batch_shape=list(batch['actions'].shape),batch_fill_seconds=data_seconds,model_phase_start_monotonic=step_start+data_seconds,model_phase_end_monotonic=step_start+elapsed,segment_examples_per_hour=3600*(cursor-segment_example_start)/wall)
+                if dense_resident_piles:
+                    row.update({k:pile_telemetry[k] for k in ('batch_quota_misses','batch_command_counts','batch_command_targets')})
                 if dense_ready_lanes:log['ready_checkpoint_plan']=pile_loader.checkpoint_plan
             row.update(action_head_max_delta=head_delta,last_live_sample=pile_last if pile_loader is not None else dense_provider.last,
                        render_accounting=pile_accounting if pile_loader is not None else dense_provider.finish_update(batch_size),
