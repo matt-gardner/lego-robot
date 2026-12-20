@@ -128,16 +128,24 @@ def refresh(d,dest,published,pubout,*,native_ordinary_only=False):
             r.update(recording_kind=('paired_variant' if m.get('paired_reference_manifest') else 'private_prefix' if m.get('standalone') is False else 'ordinary'),paired_reference_manifest=m.get('paired_reference_manifest'),source_status=m.get('status'),source_grade_reasons=v['source_reasons'],source_behavior=v['strict_behavior'],surface_task_outcome=surface.get('task_outcome'),recording_sha256=h,hash_verified=v['hash_verified'],pile_sha256=v['pile_sha256'],snapshot_sha256=v['snapshot_sha256'],prefix_sha256=v['prefix_sha256'],prefix_ticks=v['prefix_ticks'],source_split=v['source_split'],source_admission=m.get('training_admission'),confirmed=bool(known),original_success=v['original_success'],energy_checks=v['energy_checks'],review_only=v['review_only']);keys=['s:'+str(r['seed'])]+['h:'+r[k] for k in ('recording_sha256','pile_sha256','snapshot_sha256','prefix_sha256') if hkey(r[k])];fam.group(keys)
             if v['source_split'] in ('held','validation','heldout','test') or prior.get('holdout_excluded'):deny.update(keys)
     denied={fam.root(x) for x in deny};known=dict(baseline);added={};limits=np.array([j['range'] for j in read(d/'dense-pick/scan/robot-6d84c235.json')['joints']]);obj=(dest/'objects').resolve();obj.mkdir(exist_ok=True)
+    prior_sources={}
+    if previous:
+        require(sha(pr/'sources.json')==pp['files']['sources.json'],'previous inventory changed')
+        prior_sources={v['recording_sha256']:v for v in read(pr/'sources.json') if v.get('status')=='included' and v.get('object')}
+    adapter_version=digest([sha(Path(__file__)),sha(Path(__file__).parent/'overnight_pause_index.py'),sha(Path(__file__).parents[1]/'src/so101/control_model/dense_tape.py')])
     for r in rows:
         if 'status' in r:continue
         h=r['recording_sha256'];rid=r['id'];p=d/r['path'];held_family=fam.root('h:'+h) in denied
         if h in known:
             require(not held_family,'baseline/added recording now aliases held data: '+rid);r.update(status='included' if known[h]==rid else 'alias',canonical_id=known[h]);continue
         if held_family:r.update(status='independent_evaluation_family');continue
-        if not r['confirmed']:r.update(status='negative_or_unconfirmed_not_an_expert_target');continue
+        if r['recording_kind']=='private_prefix':r.update(status='private_prefix_not_standalone');continue
+        if not r['confirmed']:
+            r.update(status='negative_or_unconfirmed_not_an_expert_target',role='observed_negative' if r['source_behavior'] is False or r['surface_task_outcome'] is False or r['original_success'] is False else 'unconfirmed_recording');continue
         if r['source_admission'] is False:r.update(status='explicit_source_withholding');continue
         try:
-            require(r['hash_verified'],'original recording digest unavailable/mismatch');require(hkey(r['pile_sha256']),'missing pile digest');require(rid not in cat['recordings'],'recording ID collision');m=read(p/'manifest.json');key=digest([SCHEMA,rid,r['path'],{n:sha(p/n) for n in FILES if (p/n).is_file()},r['prefix_ticks'],r['energy_checks'],r['original_success']]);folder=obj/key;final=published/'objects'/key
+            require(r['hash_verified'],'original recording digest unavailable/mismatch');require(hkey(r['pile_sha256']),'missing pile digest');require(rid not in cat['recordings'],'recording ID collision');m=read(p/'manifest.json');prior=prior_sources.get(h);key=prior['object'] if prior and prior['id']==rid else digest([SCHEMA,adapter_version,rid,r['path'],{n:sha(p/n) for n in FILES if (p/n).is_file()},r['prefix_ticks'],r['energy_checks'],r['original_success']]);folder=obj/key;final=published/'objects'/key
+            require(not prior or folder.is_dir(),'missing immutable prior object; restore from snapshot instead of silently re-decoding')
             if not folder.exists():
                 with tempfile.TemporaryDirectory(dir=obj) as tmp:
                     w=Path(tmp)/'new';w.mkdir();res=make_tape(p,m,r,w,final,d,pubout,limits);write(w/'receipt.json',res);w.rename(folder)

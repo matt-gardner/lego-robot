@@ -72,6 +72,14 @@ class RollingResident:
         if checkpoint:
             cp=dict(checkpoint);checksum=cp.pop('sha256');require(digest(cp)==checksum and cp['version']==1 and snapshot.pin==cp['pin'],'checkpoint/revision mismatch');self.epoch=cp['epoch'];self.last_step=cp['step'];self.expected=list(cp['expected']);self.used=list(cp['committed']);self.drains=list(cp['drains']);self.debt=list(cp.get('historical_debt',[]));self.repaid=list(cp.get('repaid',[]));self.carried=list(cp.get('carried',[]));self.previous_round=cp.get('previous_round');require(len(set(self.expected))==len(self.expected) and len(set(self.used))==len(self.used) and set(self.used)<=set(self.expected),'invalid checkpoint membership')
         self.extend(snapshot)
+        if checkpoint:self.restore_leases(checkpoint.get('active_leases',[]))
+
+    def restore_leases(self,owners):
+        """Regenerate undurable payloads, but never rotate a partially drained lane."""
+        seen=set()
+        for item in owners:
+            slot,p=item['slot'],item['pile'];require(slot in range(4) and p not in seen and self.leases[slot] is None,'conflicting recovery leases');seen.add(p)
+            if self.todo[p]:self.leases[slot]=(p,list(self.todo[p]),[])
 
     @staticmethod
     def identity(s,k):
@@ -139,12 +147,13 @@ class RollingResident:
         self.staged=None;return self.checkpoint()
 
     def checkpoint(self):
-        require(self.staged is None,'uncommitted optimizer transaction');cp=dict(version=1,pin=dict(self.snap.pin),epoch=self.epoch,step=self.last_step,expected=list(self.expected),committed=list(self.used),drains=list(self.drains),historical_debt=list(self.debt),repaid=list(self.repaid),carried=list(self.carried),previous_round=self.previous_round);return dict(**cp,sha256=digest(cp))
+        require(self.staged is None,'uncommitted optimizer transaction');cp=dict(version=1,pin=dict(self.snap.pin),epoch=self.epoch,step=self.last_step,expected=list(self.expected),committed=list(self.used),drains=list(self.drains),active_leases=[dict(slot=i,pile=v[0],expected=list(v[1]),queued=list(v[2])) for i,v in enumerate(self.leases) if v is not None],historical_debt=list(self.debt),repaid=list(self.repaid),carried=list(self.carried),previous_round=self.previous_round);return dict(**cp,sha256=digest(cp))
 
     def refresh(self,snapshot):
         require(self.staged is None,'uncommitted optimizer transaction');
+        if self.snap.pin==snapshot.pin:return
         while self.jobs:self._collect(True)
-        self.extend(snapshot)
+        active=self.checkpoint()['active_leases'];self.extend(snapshot);self.restore_leases(active)
 
     def next_pass(self):
         """Explicit optimizer boundary. Preserve tail and its canonical reservations.
