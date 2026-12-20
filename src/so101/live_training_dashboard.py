@@ -14,7 +14,7 @@ def _read(path, default):
 def live_training(root: Path):
     now = time.time()
     candidates = []
-    for path in root.glob('original-entity-real-*'):
+    for path in (*root.glob('original-entity-real-*'), *root.glob('original-entity-rolling-*')):
         if path.is_symlink() or not path.is_dir():
             continue
         status = _read(path/'sync_status.json', {})

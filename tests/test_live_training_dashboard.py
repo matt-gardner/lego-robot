@@ -19,3 +19,6 @@ def test_entity_telemetry_only(tmp_path):
     assert live_training(tmp_path)['saved_step']==5 and live_training(tmp_path)['validation_history'][0]['mean_loss']==.4
     status.write_text('{"state":"running","heartbeat":1}'); (bad/'sync_status.json').unlink()
     assert live_training(tmp_path)['state']=='heartbeat stale'
+    rolling = tmp_path/'original-entity-rolling-resident-cont180-example'; rolling.mkdir()
+    (rolling/'sync_status.json').write_text(json.dumps({'state':'running','heartbeat':time.time()}))
+    assert live_training(tmp_path)['run'] == rolling.name
