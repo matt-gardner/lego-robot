@@ -103,6 +103,12 @@ def make_tape(raw, m, r, work, final, outputs, published, limits):
             target=p.readlink();p.unlink();p.symlink_to(os.path.relpath(published/target.relative_to(outputs),final/p.parent.relative_to(work)))
     return dict(segments=result,grade=grade)
 
+def unconfirmed_disposition(r):
+    pending=r['original_success'] is True and r['surface_task_outcome'] is not False and any(x in ('awaiting_exact_replay_energy','pending_or_failed_physical_proof') for x in r['source_grade_reasons'])
+    if pending:return dict(status='pending_verification',role='pending_verification',expert_target=False)
+    return dict(status='negative_or_unconfirmed_not_an_expert_target',role='observed_negative' if r['surface_task_outcome'] is False or r['original_success'] is False else 'unconfirmed_recording',expert_target=False)
+
+
 def refresh(d,dest,published,pubout,*,native_ordinary_only=False):
     if not __debug__:raise RuntimeError('adapter validation requires assertions')
     base=d/BASE;origin=read(base/'collection/collection.json');cat=dict(origin);cat['recordings']=dict(origin['recordings']);cat['train_segments']=list(origin['train_segments']);cat['simulated_amodal_segments']=dict(origin['simulated_amodal_segments']);held=set(origin['validation_segments']);previous=None
@@ -149,7 +155,7 @@ def refresh(d,dest,published,pubout,*,native_ordinary_only=False):
         if held_family:r.update(status='independent_evaluation_family');continue
         if r['recording_kind']=='private_prefix':r.update(status='private_prefix_not_standalone');continue
         if not r['confirmed']:
-            r.update(status='negative_or_unconfirmed_not_an_expert_target',role='observed_negative' if r['source_behavior'] is False or r['surface_task_outcome'] is False or r['original_success'] is False else 'unconfirmed_recording');continue
+            r.update(unconfirmed_disposition(r));continue
         if r['source_admission'] is False:r.update(status='explicit_source_withholding');continue
         try:
             require(r['hash_verified'],'original recording digest unavailable/mismatch');require(hkey(r['pile_sha256']),'missing pile digest');require(rid not in cat['recordings'],'recording ID collision');m=read(p/'manifest.json');prior=prior_sources.get(h);key=prior['object'] if prior and prior['id']==rid else digest([SCHEMA,adapter_version,rid,r['path'],{n:sha(p/n) for n in FILES if (p/n).is_file()},r['prefix_ticks'],r['energy_checks'],r['original_success']]);folder=obj/key;final=published/'objects'/key
