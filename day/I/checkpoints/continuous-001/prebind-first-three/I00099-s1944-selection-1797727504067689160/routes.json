@@ -1,0 +1,115 @@
+{
+  "policy": "place.exposed-route-before-binding.v1",
+  "eligible_candidates": [
+    {
+      "target": 98,
+      "clearance_proxy_m": 1.0,
+      "near_count": 0,
+      "prior_score": -32.21565180386469
+    },
+    {
+      "target": 60,
+      "clearance_proxy_m": 0.0,
+      "near_count": 2,
+      "prior_score": -8.056970863569507
+    },
+    {
+      "target": 115,
+      "clearance_proxy_m": 0.0,
+      "near_count": 3,
+      "prior_score": -16.093639527552604
+    },
+    {
+      "target": 89,
+      "clearance_proxy_m": 0.001983375310154162,
+      "near_count": 4,
+      "prior_score": -15.153152125762816
+    },
+    {
+      "target": 112,
+      "clearance_proxy_m": 0.0,
+      "near_count": 5,
+      "prior_score": -16.881974877414805
+    },
+    {
+      "target": 111,
+      "clearance_proxy_m": 0.0,
+      "near_count": 7,
+      "prior_score": -12.365277421561547
+    },
+    {
+      "target": 99,
+      "clearance_proxy_m": 0.0,
+      "near_count": 17,
+      "prior_score": -9.413709459114488
+    }
+  ],
+  "trials": [
+    {
+      "target": 98,
+      "side_deg": 0,
+      "radius_m": 0.225,
+      "yaw_deg": 133.25571037405473,
+      "offset_xy_m": [
+        0.27975342180685336,
+        0.005146458877221175
+      ],
+      "headings": [
+        {
+          "heading_idx": 0,
+          "clear": false,
+          "phase": "descend",
+          "sample": 8,
+          "link_indices": [
+            5
+          ],
+          "other_piece_indices": [
+            115
+          ]
+        },
+        {
+          "heading_idx": 1,
+          "clear": false,
+          "phase": "approach",
+          "sample": 13,
+          "link_indices": [
+            5
+          ],
+          "other_piece_indices": [
+            111
+          ]
+        },
+        {
+          "heading_idx": 2,
+          "clear": false,
+          "phase": "approach",
+          "sample": 13,
+          "link_indices": [
+            4,
+            5
+          ],
+          "other_piece_indices": [
+            101,
+            115,
+            117
+          ]
+        },
+        {
+          "heading_idx": 3,
+          "clear": true
+        }
+      ],
+      "outcome": "completed_clear",
+      "counts": {
+        "graspable": 1
+      }
+    }
+  ],
+  "selected": 98,
+  "budget_s": 75,
+  "chosen": {
+    "target": 98,
+    "heading_idx": 3
+  },
+  "wall_s": 1.134718438028358
+}

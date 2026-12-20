@@ -1,0 +1,1201 @@
+{
+  "policy": "place.exposed-route-before-binding.v1",
+  "eligible_candidates": [
+    {
+      "target": 94,
+      "clearance_proxy_m": 0.0,
+      "near_count": 1,
+      "prior_score": -15.032695200420713
+    },
+    {
+      "target": 91,
+      "clearance_proxy_m": 0.0,
+      "near_count": 6,
+      "prior_score": -18.301067720717
+    },
+    {
+      "target": 98,
+      "clearance_proxy_m": 0.0,
+      "near_count": 8,
+      "prior_score": 1.6142867012870228
+    },
+    {
+      "target": 83,
+      "clearance_proxy_m": 0.0,
+      "near_count": 8,
+      "prior_score": -1.500090755252745
+    },
+    {
+      "target": 99,
+      "clearance_proxy_m": 0.0,
+      "near_count": 9,
+      "prior_score": -3.591279838547949
+    }
+  ],
+  "trials": [
+    {
+      "target": 94,
+      "side_deg": 0,
+      "radius_m": 0.225,
+      "yaw_deg": 267.37282046510074,
+      "offset_xy_m": [
+        0.2825258291073026,
+        0.0056005947840904605
+      ],
+      "headings": [
+        {
+          "heading_idx": 0,
+          "clear": false,
+          "phase": "descend",
+          "sample": 13,
+          "link_indices": [
+            4
+          ],
+          "other_piece_indices": [
+            88
+          ]
+        },
+        {
+          "heading_idx": 1,
+          "clear": false,
+          "phase": "descend",
+          "sample": 14,
+          "link_indices": [
+            5
+          ],
+          "other_piece_indices": [
+            88
+          ]
+        },
+        {
+          "heading_idx": 2,
+          "clear": false,
+          "phase": "ik"
+        },
+        {
+          "heading_idx": 3,
+          "clear": false,
+          "phase": "ik"
+        }
+      ],
+      "outcome": "completed_no_clear_candidate"
+    },
+    {
+      "target": 91,
+      "side_deg": 0,
+      "radius_m": 0.225,
+      "yaw_deg": 352.4634672006946,
+      "offset_xy_m": [
+        0.2785595018850532,
+        0.006400268291571185
+      ],
+      "headings": [
+        {
+          "heading_idx": 0,
+          "clear": false,
+          "phase": "ik"
+        },
+        {
+          "heading_idx": 1,
+          "clear": false,
+          "phase": "descend",
+          "sample": 11,
+          "link_indices": [
+            5
+          ],
+          "other_piece_indices": [
+            65
+          ]
+        },
+        {
+          "heading_idx": 2,
+          "clear": false,
+          "phase": "descend",
+          "sample": 15,
+          "link_indices": [
+            5
+          ],
+          "other_piece_indices": [
+            97
+          ]
+        },
+        {
+          "heading_idx": 3,
+          "clear": false,
+          "phase": "descend",
+          "sample": 14,
+          "link_indices": [
+            4
+          ],
+          "other_piece_indices": [
+            100
+          ]
+        }
+      ],
+      "outcome": "completed_no_clear_candidate"
+    },
+    {
+      "target": 98,
+      "side_deg": 0,
+      "radius_m": 0.225,
+      "yaw_deg": 37.08782753611976,
+      "offset_xy_m": [
+        0.27237953128541464,
+        0.0009927648664744
+      ],
+      "headings": [
+        {
+          "heading_idx": 0,
+          "clear": false,
+          "phase": "descend",
+          "sample": 11,
+          "link_indices": [
+            5
+          ],
+          "other_piece_indices": [
+            91
+          ]
+        },
+        {
+          "heading_idx": 1,
+          "clear": false,
+          "phase": "descend",
+          "sample": 9,
+          "link_indices": [
+            5
+          ],
+          "other_piece_indices": [
+            93
+          ]
+        },
+        {
+          "heading_idx": 2,
+          "clear": false,
+          "phase": "ik"
+        },
+        {
+          "heading_idx": 3,
+          "clear": false,
+          "phase": "descend",
+          "sample": 13,
+          "link_indices": [
+            5
+          ],
+          "other_piece_indices": [
+            100
+          ]
+        }
+      ],
+      "outcome": "completed_no_clear_candidate"
+    },
+    {
+      "target": 83,
+      "side_deg": 0,
+      "radius_m": 0.225,
+      "yaw_deg": 188.0885007957019,
+      "offset_xy_m": [
+        0.31841128219142895,
+        -0.004797793894059017
+      ],
+      "headings": [
+        {
+          "heading_idx": 0,
+          "clear": false,
+          "phase": "descend",
+          "sample": 15,
+          "link_indices": [
+            4
+          ],
+          "other_piece_indices": [
+            85
+          ]
+        },
+        {
+          "heading_idx": 1,
+          "clear": false,
+          "phase": "descend",
+          "sample": 13,
+          "link_indices": [
+            5
+          ],
+          "other_piece_indices": [
+            66
+          ]
+        },
+        {
+          "heading_idx": 2,
+          "clear": false,
+          "phase": "descend",
+          "sample": 13,
+          "link_indices": [
+            4
+          ],
+          "other_piece_indices": [
+            82
+          ]
+        },
+        {
+          "heading_idx": 3,
+          "clear": false,
+          "phase": "descend",
+          "sample": 12,
+          "link_indices": [
+            5
+          ],
+          "other_piece_indices": [
+            99
+          ]
+        }
+      ],
+      "outcome": "completed_no_clear_candidate"
+    },
+    {
+      "target": 99,
+      "side_deg": 0,
+      "radius_m": 0.225,
+      "yaw_deg": 159.14967316103838,
+      "offset_xy_m": [
+        0.2973359381791164,
+        -0.007396129301419519
+      ],
+      "headings": [
+        {
+          "heading_idx": 0,
+          "clear": false,
+          "phase": "close",
+          "sample": 2,
+          "link_indices": [
+            5
+          ],
+          "other_piece_indices": [
+            62
+          ]
+        },
+        {
+          "heading_idx": 1,
+          "clear": false,
+          "phase": "descend",
+          "sample": 15,
+          "link_indices": [
+            4
+          ],
+          "other_piece_indices": [
+            62
+          ]
+        },
+        {
+          "heading_idx": 2,
+          "clear": false,
+          "phase": "descend",
+          "sample": 13,
+          "link_indices": [
+            5
+          ],
+          "other_piece_indices": [
+            62
+          ]
+        },
+        {
+          "heading_idx": 3,
+          "clear": false,
+          "phase": "descend",
+          "sample": 15,
+          "link_indices": [
+            4
+          ],
+          "other_piece_indices": [
+            57,
+            62
+          ]
+        }
+      ],
+      "outcome": "completed_no_clear_candidate"
+    },
+    {
+      "target": 94,
+      "side_deg": 90,
+      "radius_m": 0.225,
+      "yaw_deg": 357.37282046510074,
+      "offset_xy_m": [
+        0.21939940521590956,
+        0.05752582910730264
+      ],
+      "headings": [
+        {
+          "heading_idx": 0,
+          "clear": false,
+          "phase": "descend",
+          "sample": 13,
+          "link_indices": [
+            4
+          ],
+          "other_piece_indices": [
+            88
+          ]
+        },
+        {
+          "heading_idx": 1,
+          "clear": false,
+          "phase": "descend",
+          "sample": 14,
+          "link_indices": [
+            5
+          ],
+          "other_piece_indices": [
+            88
+          ]
+        },
+        {
+          "heading_idx": 2,
+          "clear": false,
+          "phase": "ik"
+        },
+        {
+          "heading_idx": 3,
+          "clear": false,
+          "phase": "ik"
+        }
+      ],
+      "outcome": "completed_no_clear_candidate"
+    },
+    {
+      "target": 91,
+      "side_deg": 90,
+      "radius_m": 0.225,
+      "yaw_deg": 442.4634672006946,
+      "offset_xy_m": [
+        0.21859973170842883,
+        0.05355950188505319
+      ],
+      "headings": [
+        {
+          "heading_idx": 0,
+          "clear": false,
+          "phase": "descend",
+          "sample": 11,
+          "link_indices": [
+            4
+          ],
+          "other_piece_indices": [
+            94
+          ]
+        },
+        {
+          "heading_idx": 1,
+          "clear": false,
+          "phase": "descend",
+          "sample": 11,
+          "link_indices": [
+            5
+          ],
+          "other_piece_indices": [
+            65
+          ]
+        },
+        {
+          "heading_idx": 2,
+          "clear": false,
+          "phase": "ik"
+        },
+        {
+          "heading_idx": 3,
+          "clear": false,
+          "phase": "descend",
+          "sample": 15,
+          "link_indices": [
+            4
+          ],
+          "other_piece_indices": [
+            97,
+            100
+          ]
+        }
+      ],
+      "outcome": "completed_no_clear_candidate"
+    },
+    {
+      "target": 98,
+      "side_deg": 90,
+      "radius_m": 0.225,
+      "yaw_deg": 127.08782753611976,
+      "offset_xy_m": [
+        0.2240072351335256,
+        0.047379531285414625
+      ],
+      "headings": [
+        {
+          "heading_idx": 0,
+          "clear": false,
+          "phase": "descend",
+          "sample": 12,
+          "link_indices": [
+            5
+          ],
+          "other_piece_indices": [
+            91
+          ]
+        },
+        {
+          "heading_idx": 1,
+          "clear": false,
+          "phase": "ik"
+        },
+        {
+          "heading_idx": 2,
+          "clear": false,
+          "phase": "descend",
+          "sample": 11,
+          "link_indices": [
+            4
+          ],
+          "other_piece_indices": [
+            100
+          ]
+        },
+        {
+          "heading_idx": 3,
+          "clear": false,
+          "phase": "descend",
+          "sample": 12,
+          "link_indices": [
+            5
+          ],
+          "other_piece_indices": [
+            100
+          ]
+        }
+      ],
+      "outcome": "completed_no_clear_candidate"
+    },
+    {
+      "target": 83,
+      "side_deg": 90,
+      "radius_m": 0.225,
+      "yaw_deg": 278.08850079570186,
+      "offset_xy_m": [
+        0.22979779389405902,
+        0.09341128219142894
+      ],
+      "headings": [
+        {
+          "heading_idx": 0,
+          "clear": false,
+          "phase": "descend",
+          "sample": 15,
+          "link_indices": [
+            4
+          ],
+          "other_piece_indices": [
+            85
+          ]
+        },
+        {
+          "heading_idx": 1,
+          "clear": false,
+          "phase": "descend",
+          "sample": 13,
+          "link_indices": [
+            5
+          ],
+          "other_piece_indices": [
+            66
+          ]
+        },
+        {
+          "heading_idx": 2,
+          "clear": false,
+          "phase": "descend",
+          "sample": 13,
+          "link_indices": [
+            4
+          ],
+          "other_piece_indices": [
+            82
+          ]
+        },
+        {
+          "heading_idx": 3,
+          "clear": false,
+          "phase": "descend",
+          "sample": 12,
+          "link_indices": [
+            5
+          ],
+          "other_piece_indices": [
+            99
+          ]
+        }
+      ],
+      "outcome": "completed_no_clear_candidate"
+    },
+    {
+      "target": 99,
+      "side_deg": 90,
+      "radius_m": 0.225,
+      "yaw_deg": 249.14967316103838,
+      "offset_xy_m": [
+        0.23239612930141954,
+        0.0723359381791164
+      ],
+      "headings": [
+        {
+          "heading_idx": 0,
+          "clear": false,
+          "phase": "close",
+          "sample": 2,
+          "link_indices": [
+            5
+          ],
+          "other_piece_indices": [
+            62
+          ]
+        },
+        {
+          "heading_idx": 1,
+          "clear": false,
+          "phase": "descend",
+          "sample": 15,
+          "link_indices": [
+            4
+          ],
+          "other_piece_indices": [
+            62
+          ]
+        },
+        {
+          "heading_idx": 2,
+          "clear": false,
+          "phase": "descend",
+          "sample": 13,
+          "link_indices": [
+            5
+          ],
+          "other_piece_indices": [
+            62
+          ]
+        },
+        {
+          "heading_idx": 3,
+          "clear": false,
+          "phase": "descend",
+          "sample": 14,
+          "link_indices": [
+            4
+          ],
+          "other_piece_indices": [
+            62
+          ]
+        }
+      ],
+      "outcome": "completed_no_clear_candidate"
+    },
+    {
+      "target": 94,
+      "side_deg": -90,
+      "radius_m": 0.225,
+      "yaw_deg": 177.37282046510077,
+      "offset_xy_m": [
+        0.23060059478409048,
+        -0.05752582910730263
+      ],
+      "headings": [
+        {
+          "heading_idx": 0,
+          "clear": false,
+          "phase": "descend",
+          "sample": 13,
+          "link_indices": [
+            4
+          ],
+          "other_piece_indices": [
+            88
+          ]
+        },
+        {
+          "heading_idx": 1,
+          "clear": false,
+          "phase": "descend",
+          "sample": 13,
+          "link_indices": [
+            5
+          ],
+          "other_piece_indices": [
+            88
+          ]
+        },
+        {
+          "heading_idx": 2,
+          "clear": false,
+          "phase": "ik"
+        },
+        {
+          "heading_idx": 3,
+          "clear": false,
+          "phase": "ik"
+        }
+      ],
+      "outcome": "completed_no_clear_candidate"
+    },
+    {
+      "target": 91,
+      "side_deg": -90,
+      "radius_m": 0.225,
+      "yaw_deg": 262.4634672006946,
+      "offset_xy_m": [
+        0.2314002682915712,
+        -0.05355950188505319
+      ],
+      "headings": [
+        {
+          "heading_idx": 0,
+          "clear": false,
+          "phase": "descend",
+          "sample": 12,
+          "link_indices": [
+            4
+          ],
+          "other_piece_indices": [
+            57
+          ]
+        },
+        {
+          "heading_idx": 1,
+          "clear": false,
+          "phase": "descend",
+          "sample": 12,
+          "link_indices": [
+            5
+          ],
+          "other_piece_indices": [
+            65
+          ]
+        },
+        {
+          "heading_idx": 2,
+          "clear": false,
+          "phase": "descend",
+          "sample": 15,
+          "link_indices": [
+            5
+          ],
+          "other_piece_indices": [
+            97
+          ]
+        },
+        {
+          "heading_idx": 3,
+          "clear": false,
+          "phase": "ik"
+        }
+      ],
+      "outcome": "completed_no_clear_candidate"
+    },
+    {
+      "target": 98,
+      "side_deg": -90,
+      "radius_m": 0.225,
+      "yaw_deg": -52.91217246388024,
+      "offset_xy_m": [
+        0.2259927648664744,
+        -0.04737953128541462
+      ],
+      "headings": [
+        {
+          "heading_idx": 0,
+          "clear": false,
+          "phase": "ik"
+        },
+        {
+          "heading_idx": 1,
+          "clear": false,
+          "phase": "descend",
+          "sample": 8,
+          "link_indices": [
+            5
+          ],
+          "other_piece_indices": [
+            93
+          ]
+        },
+        {
+          "heading_idx": 2,
+          "clear": false,
+          "phase": "descend",
+          "sample": 13,
+          "link_indices": [
+            4
+          ],
+          "other_piece_indices": [
+            100
+          ]
+        },
+        {
+          "heading_idx": 3,
+          "clear": false,
+          "phase": "descend",
+          "sample": 13,
+          "link_indices": [
+            5
+          ],
+          "other_piece_indices": [
+            100
+          ]
+        }
+      ],
+      "outcome": "completed_no_clear_candidate"
+    },
+    {
+      "target": 83,
+      "side_deg": -90,
+      "radius_m": 0.225,
+      "yaw_deg": 98.08850079570189,
+      "offset_xy_m": [
+        0.220202206105941,
+        -0.09341128219142894
+      ],
+      "headings": [
+        {
+          "heading_idx": 0,
+          "clear": false,
+          "phase": "approach",
+          "sample": 0,
+          "link_indices": [
+            0
+          ],
+          "other_piece_indices": [
+            62
+          ]
+        },
+        {
+          "heading_idx": 1,
+          "clear": false,
+          "phase": "approach",
+          "sample": 0,
+          "link_indices": [
+            0
+          ],
+          "other_piece_indices": [
+            62
+          ]
+        },
+        {
+          "heading_idx": 2,
+          "clear": false,
+          "phase": "approach",
+          "sample": 0,
+          "link_indices": [
+            0
+          ],
+          "other_piece_indices": [
+            62
+          ]
+        },
+        {
+          "heading_idx": 3,
+          "clear": false,
+          "phase": "approach",
+          "sample": 0,
+          "link_indices": [
+            0
+          ],
+          "other_piece_indices": [
+            62
+          ]
+        }
+      ],
+      "outcome": "completed_no_clear_candidate"
+    },
+    {
+      "target": 99,
+      "side_deg": -90,
+      "radius_m": 0.225,
+      "yaw_deg": 69.14967316103838,
+      "offset_xy_m": [
+        0.2176038706985805,
+        -0.0723359381791164
+      ],
+      "headings": [
+        {
+          "heading_idx": 0,
+          "clear": false,
+          "phase": "close",
+          "sample": 2,
+          "link_indices": [
+            5
+          ],
+          "other_piece_indices": [
+            62
+          ]
+        },
+        {
+          "heading_idx": 1,
+          "clear": false,
+          "phase": "descend",
+          "sample": 15,
+          "link_indices": [
+            4
+          ],
+          "other_piece_indices": [
+            62
+          ]
+        },
+        {
+          "heading_idx": 2,
+          "clear": false,
+          "phase": "descend",
+          "sample": 13,
+          "link_indices": [
+            5
+          ],
+          "other_piece_indices": [
+            62
+          ]
+        },
+        {
+          "heading_idx": 3,
+          "clear": false,
+          "phase": "descend",
+          "sample": 15,
+          "link_indices": [
+            4
+          ],
+          "other_piece_indices": [
+            57,
+            62
+          ]
+        }
+      ],
+      "outcome": "completed_no_clear_candidate"
+    },
+    {
+      "target": 94,
+      "side_deg": 180,
+      "radius_m": 0.225,
+      "yaw_deg": 447.37282046510074,
+      "offset_xy_m": [
+        0.16747417089269737,
+        -0.0056005947840904536
+      ],
+      "headings": [
+        {
+          "heading_idx": 0,
+          "clear": false,
+          "phase": "approach",
+          "sample": 0,
+          "link_indices": [
+            0
+          ],
+          "other_piece_indices": [
+            93
+          ]
+        },
+        {
+          "heading_idx": 1,
+          "clear": false,
+          "phase": "approach",
+          "sample": 0,
+          "link_indices": [
+            0
+          ],
+          "other_piece_indices": [
+            93
+          ]
+        },
+        {
+          "heading_idx": 2,
+          "clear": false,
+          "phase": "ik"
+        },
+        {
+          "heading_idx": 3,
+          "clear": false,
+          "phase": "ik"
+        }
+      ],
+      "outcome": "completed_no_clear_candidate"
+    },
+    {
+      "target": 91,
+      "side_deg": 180,
+      "radius_m": 0.225,
+      "yaw_deg": 532.4634672006946,
+      "offset_xy_m": [
+        0.17144049811494683,
+        -0.0064002682915711775
+      ],
+      "headings": [
+        {
+          "heading_idx": 0,
+          "clear": false,
+          "phase": "approach",
+          "sample": 0,
+          "link_indices": [
+            0
+          ],
+          "other_piece_indices": [
+            82,
+            83,
+            92,
+            99
+          ]
+        },
+        {
+          "heading_idx": 1,
+          "clear": false,
+          "phase": "ik"
+        },
+        {
+          "heading_idx": 2,
+          "clear": false,
+          "phase": "approach",
+          "sample": 0,
+          "link_indices": [
+            0
+          ],
+          "other_piece_indices": [
+            82,
+            83,
+            92,
+            99
+          ]
+        },
+        {
+          "heading_idx": 3,
+          "clear": false,
+          "phase": "approach",
+          "sample": 0,
+          "link_indices": [
+            0
+          ],
+          "other_piece_indices": [
+            82,
+            83,
+            92,
+            99
+          ]
+        }
+      ],
+      "outcome": "completed_no_clear_candidate"
+    },
+    {
+      "target": 98,
+      "side_deg": 180,
+      "radius_m": 0.225,
+      "yaw_deg": 217.08782753611976,
+      "offset_xy_m": [
+        0.17762046871458537,
+        -0.0009927648664743935
+      ],
+      "headings": [
+        {
+          "heading_idx": 0,
+          "clear": false,
+          "phase": "descend",
+          "sample": 11,
+          "link_indices": [
+            5
+          ],
+          "other_piece_indices": [
+            91
+          ]
+        },
+        {
+          "heading_idx": 1,
+          "clear": false,
+          "phase": "descend",
+          "sample": 11,
+          "link_indices": [
+            5
+          ],
+          "other_piece_indices": [
+            93
+          ]
+        },
+        {
+          "heading_idx": 2,
+          "clear": false,
+          "phase": "descend",
+          "sample": 13,
+          "link_indices": [
+            4
+          ],
+          "other_piece_indices": [
+            100
+          ]
+        },
+        {
+          "heading_idx": 3,
+          "clear": false,
+          "phase": "ik"
+        }
+      ],
+      "outcome": "completed_no_clear_candidate"
+    },
+    {
+      "target": 83,
+      "side_deg": 180,
+      "radius_m": 0.225,
+      "yaw_deg": 368.08850079570186,
+      "offset_xy_m": [
+        0.13158871780857107,
+        0.004797793894059029
+      ],
+      "headings": [
+        {
+          "heading_idx": 0,
+          "clear": false,
+          "phase": "approach",
+          "sample": 0,
+          "link_indices": [
+            0
+          ],
+          "other_piece_indices": [
+            56,
+            86,
+            87,
+            89,
+            91,
+            96,
+            97,
+            98,
+            100,
+            101
+          ]
+        },
+        {
+          "heading_idx": 1,
+          "clear": false,
+          "phase": "approach",
+          "sample": 0,
+          "link_indices": [
+            0
+          ],
+          "other_piece_indices": [
+            56,
+            86,
+            87,
+            89,
+            91,
+            96,
+            97,
+            98,
+            100,
+            101
+          ]
+        },
+        {
+          "heading_idx": 2,
+          "clear": false,
+          "phase": "approach",
+          "sample": 0,
+          "link_indices": [
+            0
+          ],
+          "other_piece_indices": [
+            56,
+            86,
+            87,
+            89,
+            91,
+            96,
+            97,
+            98,
+            100,
+            101
+          ]
+        },
+        {
+          "heading_idx": 3,
+          "clear": false,
+          "phase": "approach",
+          "sample": 0,
+          "link_indices": [
+            0
+          ],
+          "other_piece_indices": [
+            56,
+            86,
+            87,
+            89,
+            91,
+            96,
+            97,
+            98,
+            100,
+            101
+          ]
+        }
+      ],
+      "outcome": "completed_no_clear_candidate"
+    },
+    {
+      "target": 99,
+      "side_deg": 180,
+      "radius_m": 0.225,
+      "yaw_deg": 339.1496731610384,
+      "offset_xy_m": [
+        0.1526640618208836,
+        0.007396129301419529
+      ],
+      "headings": [
+        {
+          "heading_idx": 0,
+          "clear": false,
+          "phase": "approach",
+          "sample": 0,
+          "link_indices": [
+            0
+          ],
+          "other_piece_indices": [
+            73,
+            91
+          ]
+        },
+        {
+          "heading_idx": 1,
+          "clear": false,
+          "phase": "approach",
+          "sample": 0,
+          "link_indices": [
+            0
+          ],
+          "other_piece_indices": [
+            73,
+            91
+          ]
+        },
+        {
+          "heading_idx": 2,
+          "clear": false,
+          "phase": "approach",
+          "sample": 0,
+          "link_indices": [
+            0
+          ],
+          "other_piece_indices": [
+            73,
+            91
+          ]
+        },
+        {
+          "heading_idx": 3,
+          "clear": false,
+          "phase": "approach",
+          "sample": 0,
+          "link_indices": [
+            0
+          ],
+          "other_piece_indices": [
+            73,
+            91
+          ]
+        }
+      ],
+      "outcome": "completed_no_clear_candidate"
+    }
+  ],
+  "selected": null,
+  "budget_s": 75,
+  "outcome": "unbound_no_checked_route",
+  "wall_s": 12.034851623990107
+}

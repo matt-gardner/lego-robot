@@ -1,0 +1,13 @@
+{
+  "attempt_id": "I00099-s1944-b98-held-place",
+  "target": 98,
+  "part": "31111p03",
+  "env": {
+    "HEADING_IDX": "3",
+    "SIDE_DEG": "0",
+    "R_TARGET": "0.225",
+    "I_SETTLED_SWEEP_HEADING": "1"
+  },
+  "route_sha256": "f652e744c2b48dd31c6f4b6650e072831b68bc4475cd9bafcb1e9454f369efa3",
+  "bound_before_acquisition": true
+}
