@@ -18,14 +18,18 @@ def admit(root, *, full=True):
     for src in held:
         require(old['simulated_amodal_segments'][src]==c['simulated_amodal_segments'][src],'held offsets changed')
     if full:
-        require_training_admission(train); denied={1720,1740};bad=set(); included={x['id']:x for x in sources if x['status']=='included'};seen=set()
+        require_training_admission(train); denied={1720,1740};bad=set(); included={x.get('canonical_id',x['id']):x for x in sources if x['status']=='included'};seen=set()
         for entry in c['reserved20_raw_entries']:
             denied.add(entry['seed']);bad.update(entry.get(k) for k in ('recording_sha256','prefix_sha256','pile_sha256'))
         for src in held:
             md=read(Path(src)/'episode.json');r=old['recordings'][md['recording_id']];require(r==c['recordings'][md['recording_id']] and md['split']=='held' and md['frames_sha256']==sha(Path(src)/'frames.jsonl'),'held tape changed');denied.add(md['scene_seed']);bad.update(r[k] for k in ('recording_sha256','snapshot_sha256','pile_sha256'))
         bad.discard(None)
         for src in train:
-            p=Path(src);md=read(p/'episode.json');rid=md['recording_id'];row=included[rid];r=c['recordings'][rid];raw=outputs/row['path'];pkt=Path(md['dense_recording']);m=read(raw/'manifest.json');h=row['recording_sha256']
+            p=Path(src);md=read(p/'episode.json');rid=md['recording_id'];row=included[rid];r=c['recordings'][rid];raw=outputs/row['path'];pkt=Path(md['dense_recording']);h=row['recording_sha256']
+            if rid.startswith('dense-four-s1750-'):
+                from .rolling_legacy_admission import verify
+                verify(outputs,row,md,r,denied,bad);require(sha(p/'frames.jsonl')==md['frames_sha256'],'legacy tape changed');seen.add(rid);continue
+            m=read(raw/'manifest.json')
             require(md['split']=='train' and row['confirmed'] and row['hash_verified'] and m.get('training_admission') is not False and row.get('source_admission') is not False and sha(raw/'manifest.json')==row['source_manifest'],'unverified source '+rid)
             require(sha(raw/'episode.npz')==sha(pkt/'episode.npz')==md['recording_sha256']==r['recording_sha256']==h and sha(p/'frames.jsonl')==md['frames_sha256'],'recording or tape changed: '+rid)
             require(md['scene_seed']==row['seed']==m['seed'] and md['scene_seed'] not in denied and not bad.intersection(row.get(k) for k in ('recording_sha256','snapshot_sha256','pile_sha256','prefix_sha256')),'evaluation leakage: '+rid);seen.add(rid)
