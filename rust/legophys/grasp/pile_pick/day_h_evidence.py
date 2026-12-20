@@ -51,7 +51,7 @@ def index():
     rr=read(v);e=rr['energy_whole'];energy={k:e[k] for k in ('system_ok','static_ok','part_part_ok','system_excess_uJ','worst_static_work_uJ')};energy.update(positive_windows=len(rr['flagged_100ms_gt_1uJ']),max_window=rr['max_window']);x['replay_energy_checked']+=1;x['bit_exact']+=int(rr['bit_exact_all']);
     if not rr['bit_exact_all']:reasons.append('replay_mismatch');good=False
     if not all(e[k] for k in ('system_ok','static_ok','part_part_ok')) or energy['positive_windows']:reasons.append('review_energy_separately')
-   else:reasons.append('awaiting_exact_replay_energy')
+   else:reasons.append('awaiting_exact_replay_energy');good=False
    if good and cmd in ('grasp','place'):
     srcrow=d if cmd=='grasp' else c.OUT/m['secure_grasp_prefix'];nd=srcrow/'native_diagnostics.json'
     held=read(nd) if nd.exists() else {};ep=held.get('terminal',{});held_ok=held.get('bit_exact') and ep.get('jaw_links') and not ep['other_part_or_static_contacts']

@@ -80,10 +80,16 @@ def one(epoch,j,seed,pile,entry,h,cmd,name,compact=False,rank_only=False):
  if name.startswith('Jprep-place-') and rows:
   from h_pick_clearance import select_base
   tried=[];pile_centre=np.vstack(wp)[:,:2].mean(0)
+  radius=float(os.environ['J_REFILL_RADIUS']) if name.startswith('Jprep-place-r') else .215
+  if name.startswith('Jprep-place-r'):
+   assert radius in (.205,.225); rows=[r for r in rows if r[1]==int(os.environ['J_REFILL_TARGET'])]
   for candidate in sorted(rows)[:3]:
    t=candidate[1];a=(wp[t].max(0)+wp[t].min(0))[:2]/2;v=a-pile_centre
-   pre=select_base(P,texts,t,a,math.pi-math.atan2(v[1],v[0]),.215,ROB,.3);tried.append(dict(target=t,**pre))
-   if pre['found']:rows=[candidate];break
+   pre=select_base(P,texts,t,a,math.pi-math.atan2(v[1],v[0]),radius,ROB,.3);tried.append(dict(target=t,radius_m=radius,**pre))
+   if pre['found']:
+    if name.startswith('Jprep-place-r'):
+     expected=json.loads(os.environ['J_REFILL_PREFLIGHT']);assert pre['off']==expected['off'] and pre['yaw_deg']==expected['yaw_deg']
+    rows=[candidate];break
   else:
    row.mkdir();save(row/'pickup_path_preflight.json',dict(candidates=tried));save(row/'manifest.json',dict(id=name,seed=seed,split_group=f'{namespace}:seed_{seed:05d}',source_pool=source_pool,accepted_list_sha256=h,command='grasp',requested_command='place',stage='private_acquisition',quota_credit=False,standalone=False,target_index=None,target_part=None,status='preflight_no_route',physics_ticks=0));return
  if not rows:

@@ -37,6 +37,7 @@ env = dict(os.environ, PILE_YAW_DEG=repr(yd),OFFX=repr(float(o[0])),OFFY=repr(fl
 if _row.name.startswith('Jprep-place-') and env.get('H_PLACE_ONLY')=='1':
     pre=json.loads((_row/'pickup_path_preflight.json').read_text())['candidates'][-1]
     assert pre['found'] and pre['target']==t
+    env['R_TARGET']=repr(pre.get('radius_m',.215))
     env.update(PILE_YAW_DEG=repr(pre['yaw_deg']),OFFX=repr(pre['off'][0]),OFFY=repr(pre['off'][1]))
 if env['CMD']=='push':
     g = wp[t][:,:2] @ np.array([[c,s],[-s,c]]) + o
