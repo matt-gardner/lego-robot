@@ -40,6 +40,7 @@ def live_training(root: Path):
                       'data_s':s.get('data_seconds'), 'gradient_l2_preclip':s.get('gradient_norm'),
                       'epochs':seen/denominator if seen is not None and denominator else None,
                       'ready_examples':(s.get('pile_producer') or {}).get('ready_count_on_request'),
+                      'batch_quota_misses':s.get('batch_quota_misses'),
                       'samples_seen':seen})
     history = _read(run/'training/validation_history.json', None)
     if history is None:

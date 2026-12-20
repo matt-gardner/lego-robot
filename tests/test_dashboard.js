@@ -103,7 +103,9 @@ test('live training uses a single interactive loss chart across refreshes and no
   const publish = `window.updateLiveTrainingCharts('run', [{step:1,loss:2},{step:2,loss:4}])`;
   page.eval(publish); page.eval(publish);
   assert.equal(page.eval("state.charts.filter(c => c.metric.key === 'loss').length"),1);
-  assert.equal(page.eval('state.charts.length'),6);
+  assert.equal(page.eval('state.charts.length'),7);
+  page.eval(`window.updateLiveTrainingCharts('run', [{step:1},{step:2,batch_quota_misses:0},{step:3,batch_quota_misses:3}])`);
+  assert.deepEqual(Array.from(page.eval("state.charts.find(c=>c.metric.key==='batch_quota_misses').series[0].values"), p=>p.raw ?? null),[null,0,3]);
   page.eval(`window.updateLiveTrainingCharts('run', [{step:1,loss:2},{step:2,loss:4}], [{step:1,set_id:'A',mean_loss:1,n_trajectories:2,n_poses:6},{step:2,set_id:'B',mean_loss:0.4,n_trajectories:3,n_poses:9}])`);
   assert.equal(page.eval('state.charts[0].series.length'),3);
   assert.equal(page.eval('state.charts[0].series[2].setId'),'B');

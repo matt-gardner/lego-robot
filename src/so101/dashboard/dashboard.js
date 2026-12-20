@@ -769,7 +769,7 @@ if (document.documentElement.dataset.liveCharts === 'true') {
   state.zoom = null;
   state.smoothing = 0;
   const section = $('live-chart-section');
-  for (const [key, title, unit] of [['loss', 'Training loss', ''], ['gradient_l2_preclip', 'Pre-clip gradient norm', ''], ['wall_s', 'Elapsed time: training update vs. full validation', 's'], ['ready_examples', 'Ready examples at batch request', 'examples'], ['data_s', 'Data preparation time (includes wrist rendering)', 's'], ['epochs', 'Training epochs (window exposures)', 'epochs']]) {
+  for (const [key, title, unit] of [['loss', 'Training loss', ''], ['gradient_l2_preclip', 'Pre-clip gradient norm', ''], ['wall_s', 'Elapsed time: training update vs. full validation', 's'], ['ready_examples', 'Ready examples at batch request', 'examples'], ['batch_quota_misses', 'Batch substitutions (target: 8 per command)', 'examples'], ['data_s', 'Data preparation time (includes wrist rendering)', 's'], ['epochs', 'Training epochs (window exposures)', 'epochs']]) {
     state.charts.push(new Chart({key, title, unit, logLog:key === 'loss', phase:'train', task:'all'}, $('live-plots'), section));
   }
   $('live-smoothing').addEventListener('input', event => {
