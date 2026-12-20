@@ -16,7 +16,7 @@ def export_record(outputs, published_outputs, dest, published, task, limits, dig
     bind=read(ex/'public/source_binding.json');public=read(ex/'public/public_command.json');assert bind['source_tick']==0 and public['source_timestamp']==0 and public['phrase']==task
     rid='dense-four-s1750-'+source.stem;key=digest(['s1750-export-1',rid,h,sha(ex/'EXPORT_RECEIPT.json'),sha(ex/'private/manifest.json'),sha(root/'identity.json')]);folder=dest/'objects'/key;final=published/'objects'/key;grade={'energy':receipt['all_original_flags'],'export_admitted':receipt['admitted'],'export_training':receipt['training'],'warnings':receipt['reasons']};rec=dict(group=m['split_group'],command=task,recording_sha256=h,pile_sha256=identity['pile_sha256'],snapshot_sha256=None,original_grade=grade)
     if not folder.exists():
-        with tempfile.TemporaryDirectory(dir=dest/'objects') as temp:
+        with tempfile.TemporaryDirectory(dir=(dest/'objects').resolve()) as temp:
             work=Path(temp)/'new';packet=work/'packet';(packet/'public').mkdir(parents=True);files={'episode.npz':source,'public/native_causal.npz':ex/'public/native_causal.npz'}
             for name,src in files.items():(packet/name).symlink_to(src)
             frozen=dict(command=task,source_tick=0,target_index=m['target_index'],target_part=m['target_part'],goal_xy=m.get('goal_xy'));write(packet/'frozen_command_source.json',frozen)
