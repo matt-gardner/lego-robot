@@ -26,7 +26,8 @@ def _worker(conn, catalog):
                 conn.send((ordinal, True, result))
                 del result
             except Exception:
-                conn.send((ordinal, False, traceback.format_exc()))
+                details=traceback.format_exc();print('render_worker_failure',ordinal,request.get('episode',{}).get('recording_id'),request.get('offset'),details,flush=True)
+                conn.send((ordinal, False, details))
                 break  # never reuse partially rebound state
     except (EOFError,BrokenPipeError):
         pass
@@ -64,7 +65,7 @@ class DenseRenderPool:
             raise
 
     def _check(self, slot):
-        if self.closed: raise RuntimeError('pool closed')
+        if self.closed: raise RuntimeError(getattr(self,'failure','pool closed'))
         if self.watch.error: raise RuntimeError(self.watch.error)
         if type(slot) is not int or not 0 <= slot < len(self.pipes): raise ValueError('unknown slot')
 
@@ -88,7 +89,8 @@ class DenseRenderPool:
             token, ok, value = conn.recv()
             if token != ordinal or not ok: raise RuntimeError(f'render error at {(slot, ordinal)}: {value}')
             value['telemetry'].update(slot=slot,ordinal=token,memory=self.watch.data.copy())
-        except BaseException:
+        except BaseException as err:
+            self.failure=f'render failure slot={slot} ordinal={ordinal}: {err!r}';print(self.failure,flush=True)
             self.close()
             raise
         self.pending[slot] = None

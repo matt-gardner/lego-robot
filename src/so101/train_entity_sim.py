@@ -1028,7 +1028,7 @@ def train(
             evaluate_at(step)
         if (
             training_state is not None
-            and (step == start_step or step % checkpoint_interval == 0 or step == steps)
+            and (rolling or step == start_step or step % checkpoint_interval == 0 or step == steps)
         ):
             save_training_state(
                 training_state,
