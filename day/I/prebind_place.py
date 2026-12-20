@@ -33,7 +33,7 @@ def choose(P,texts,wp,choices,seconds=75):
                     for k,h in enumerate(pp.headings(Q[t])):
                         fit=vertical_width_check(pts,h)
                         if not fit['within_width']:row['headings'].append(dict(heading_idx=k,clear=False,phase='width',**fit));continue
-                        g=pp.grasp_pose(w,robot,pts,h,home);res=s.check(w,home,g[1],g[0],opened,pp.CLOSE) if g else dict(clear=False,phase='ik');row['headings'].append(dict(heading_idx=k,**res))
+                        g=pp.grasp_pose(w,robot,pts,h,home);res=s.check(w,home,g[1],g[0],opened,pp.CLOSE) if g else dict(clear=False,phase='ik');row['headings'].append(dict(heading_idx=k,**fit,**res))
                         if res['clear']:
                             row['outcome']='completed_clear';row['counts']=dict(graspable=1);report.update(selected=t,chosen=dict(target=t,heading_idx=k),wall_s=time.monotonic()-start)
                             return t,dict(HEADING_IDX=str(k),SIDE_DEG=str(side),R_TARGET=str(r),I_SETTLED_SWEEP_HEADING='1'),report
