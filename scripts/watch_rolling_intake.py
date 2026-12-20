@@ -11,7 +11,7 @@ def poll(store,run):
     with (store/'.writer.lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX);before=read(store/'CURRENT.json');old=read(store/'revisions'/before['revision']/'collection.json')
         with tempfile.TemporaryDirectory(dir=store) as tmp:
-            stage=Path(tmp);(stage/'objects').symlink_to(store/'objects');(stage/'revisions').symlink_to(store/'revisions');write(stage/'CURRENT.json',before);refresh(store.parent,stage,store,store.parent);pin=read(stage/'CURRENT.json')
+            stage=Path(tmp);(stage/'objects').symlink_to(store/'objects');(stage/'revisions').symlink_to(store/'revisions');write(stage/'CURRENT.json',before);refresh(store.parent,stage,store,store.parent,native_ordinary_only=True);pin=read(stage/'CURRENT.json')
         root=store/'revisions'/pin['revision'];new=read(root/'collection.json');changed=old!=new
         if changed:
             admit(root);require(set(old['train_segments'])<=set(new['train_segments']) and all(new['simulated_amodal_segments'][k]==v for k,v in old['simulated_amodal_segments'].items()) and all(new['recordings'][k]==v for k,v in old['recordings'].items()),'refusing non-additive arrival revision');write(store/'CURRENT.json',pin)

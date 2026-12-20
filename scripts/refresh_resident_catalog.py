@@ -82,7 +82,7 @@ def make_tape(raw, m, r, work, final, outputs, published, limits):
             target=p.readlink();p.unlink();p.symlink_to(os.path.relpath(published/target.relative_to(outputs),final/p.parent.relative_to(work)))
     return dict(segments=result,grade=grade)
 
-def refresh(d,dest,published,pubout):
+def refresh(d,dest,published,pubout,*,native_ordinary_only=False):
     if not __debug__:raise RuntimeError('adapter validation requires assertions')
     base=d/BASE;origin=read(base/'collection/collection.json');cat=dict(origin);cat['recordings']=dict(origin['recordings']);cat['train_segments']=list(origin['train_segments']);cat['simulated_amodal_segments']=dict(origin['simulated_amodal_segments']);held=set(origin['validation_segments']);previous=None
     if (dest/'CURRENT.json').exists():
@@ -134,6 +134,8 @@ def refresh(d,dest,published,pubout):
         if rel.parts[0]!='dense-four-s1750' or task not in ('view','grasp','push','place') or h in seen:continue
         ex=d/'dense-four-s1750/input-examples-v1'/task
         if not (ex/'EXPORT_RECEIPT.json').exists():continue
+        if native_ordinary_only:
+            evidence=read(ex/'EXPORT_RECEIPT.json');entry.update(status='legacy_export_pending_native_use',reason='separate legacy replay-export contract; original use flags retained',export_admitted=evidence['admitted'],export_training=evidence['training']);continue
         try:
             require(fam.root('s:1750') not in denied,'legacy seed is held');rid,h2,key,rec,segments=export_record(d,pubout,dest,published,task,limits,digest);require(h==h2,'legacy export belongs to a different source (see original/variant inventory)');require(h not in known and rid not in cat['recordings'],'legacy identity collision');entry.update(status='included',canonical_id=rid,object=key,reason=None);cat['recordings'][rid]=rec;cat['train_segments'].extend(rec['segments']);cat['simulated_amodal_segments'].update({s['path']:dict(eligible_offsets=s['offsets']) for s in segments});known[h]=rid;added[h]=rid
         except (ValueError,TypeError,KeyError,IndexError,AssertionError,FileNotFoundError) as exc:entry.update(status='adapter_blocked',reason=type(exc).__name__+': '+str(exc)[:500])
