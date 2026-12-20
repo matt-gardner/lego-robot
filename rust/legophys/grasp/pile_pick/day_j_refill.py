@@ -7,11 +7,11 @@ from shard_e_secure import qualified
 read=lambda p: json.loads(p.read_text())
 lock=(c.OUT/'producer.lock').open('a');fcntl.flock(lock,fcntl.LOCK_EX)
 for path,key in ((c.ROB,'robot_sha256'),(c.ID['wheel'],'wheel_sha256'),(c.legophys._native.__file__,'native_sha256')):assert c.sha(path)==c.ID[key]
-for spec in read(c.OUT/'refill_candidates.json')['plans']:
+for spec in read(c.OUT/('refill_extended.json' if os.environ.get('J_REFILL_SET')=='extended' else 'refill_candidates.json'))['plans']:
  s=spec['seed'];i=spec['target'];radius=spec['radius_m'];key=f'r{round(radius*1000):03d}-{s}-{i}';name='Jprep-place-'+key;row=c.OUT/name;place=c.OUT/('J-placeonly-'+key);v=read(c.OUT.parent.parent/'validation-next20-20261218/manifest.json');held={1720,1740,*v['excluded_from_training_seeds'],*(e['seed'] for e in v['entries'])}
  if s in held or row.exists():continue
  if shutil.disk_usage(c.OUT).free<45*2**30 or time.time()>=c.cutoff:raise SystemExit('reserve/deadline')
- old=read(c.OUT.parent/'H'/spec['prior_id']/'manifest.json');p=Path(old['pile']);a=p.parents[1]/'accepted.json';d=read(a);assert len(d['gates'])==4 and old['accepted_record'] in d['accepted'] and c.sha(a)==old['accepted_list_sha256'] and c.sha(p/'world.snapshot')==spec['snapshot_sha256'] and spec['historical_min_target_reset_delta_m']>=.005
+ pid=spec['prior_id'];assert Path(pid).name==pid and pid.startswith(('H-','J-placeonly-'));old=read((c.OUT if pid.startswith('J-') else c.OUT.parent/'H')/pid/'manifest.json');p=Path(old['pile']);a=p.parents[1]/'accepted.json';d=read(a);assert len(d['gates'])==4 and old['accepted_record'] in d['accepted'] and c.sha(a)==old['accepted_list_sha256'] and c.sha(p/'world.snapshot')==spec['snapshot_sha256'] and spec['historical_min_target_reset_delta_m']>=.005
  # Fail closed if any newer source has used this target and reset transform.
  duplicate=False;planned=spec['preflight']
  for f in [*(c.OUT.parent.parent/'overnight-20261218').glob('*/*/manifest.json'),*c.OUT.parent.glob('*/*/manifest.json')]:

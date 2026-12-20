@@ -82,7 +82,7 @@ def one(epoch,j,seed,pile,entry,h,cmd,name,compact=False,rank_only=False):
   tried=[];pile_centre=np.vstack(wp)[:,:2].mean(0)
   radius=float(os.environ['J_REFILL_RADIUS']) if name.startswith('Jprep-place-r') else .215
   if name.startswith('Jprep-place-r'):
-   assert radius in (.205,.225); rows=[r for r in rows if r[1]==int(os.environ['J_REFILL_TARGET'])]
+   assert radius in (.195,.20,.205,.21,.22,.225,.23,.235,.245); rows=[r for r in rows if r[1]==int(os.environ['J_REFILL_TARGET'])]
   for candidate in sorted(rows)[:3]:
    t=candidate[1];a=(wp[t].max(0)+wp[t].min(0))[:2]/2;v=a-pile_centre
    pre=select_base(P,texts,t,a,math.pi-math.atan2(v[1],v[0]),radius,ROB,.3);tried.append(dict(target=t,radius_m=radius,**pre))
