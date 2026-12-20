@@ -54,6 +54,17 @@ def test_tail_waits_or_rolls_without_alias_overlap():
     finally:l.close()
 
 
+def test_partial_pile_keeps_its_slot_at_refresh_and_restart():
+    old=snap(530);new=snap(570,'b');l=RollingResident(old,capacity=32)
+    try:
+        l.take();cp=l.commit(1);leases={d['slot']:d['pile'] for d in cp['active_leases']};assert leases
+        l.refresh(new);assert all(l.leases[s][0]==p for s,p in leases.items());cp=l.checkpoint()
+    finally:l.close()
+    r=RollingResident(new,cp)
+    try:assert all(r.leases[s][0]==p for s,p in leases.items())
+    finally:r.close()
+
+
 def test_reject_rebound_identity_and_corrupt_checkpoint():
     l=RollingResident(snap(40));s=snap(39,'b')
     try:
