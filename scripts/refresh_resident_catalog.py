@@ -40,6 +40,10 @@ def make_tape(raw, m, r, work, final, outputs, published, limits):
         require(public.get('phrase')==task and public.get('source_timestamp')==0 and public.get('command_id')==r['id'], 'missing original tick-zero command/time/identity')
         target=int(env['TARGET']);require(target==int(m['target']), 'manifest target != generation target')
         bind=dict(command=task,target_index=target,target_part=m['part'],source_tick=0,goal_xy=env.get('GOAL',m.get('declared_goal_xy_m')))
+        if task=='place' and bind['goal_xy'] is None:
+            evidence=opt(raw/'frozen_goal_check.json');ground=opt(raw/'source_grounding_original.json')
+            if evidence.get('unchanged_goal') is True and ground.get('source_completed_ticks')==0 and ground.get('original') is True:
+                bind['goal_xy']=evidence['declared_xy_m']
         if task=='push' and bind['goal_xy'] is None:
             angle=np.deg2rad(float(env['DIR_DEG']));bind['goal_xy']=(np.array([float(env['R_TARGET']),0])+float(env['DIST_MM'])/1000*np.array([np.cos(angle),np.sin(angle)])).tolist()
     require(bind['command']==task and bind['source_tick']==0,'command/time mismatch')
@@ -85,13 +89,22 @@ def refresh(d,dest,published,pubout):
         pointer=read(dest/'CURRENT.json');pr=dest/'revisions'/pointer['revision'];require(sha(pr/'receipt.json')==pointer['receipt'],'previous receipt changed');pp=read(pr/'receipt.json');require(sha(pr/'collection.json')==pp['files']['collection.json'],'previous collection changed');previous=read(pr/'collection.json')
     baseline={v['recording_sha256']:k for k,v in cat['recordings'].items() if not set(v['segments'])<=held};old={r['recording_sha256']:r for r in read(base/'sources.json')};rows=[];fam=Families();deny={'s:1720','s:1740'};frozen=read(d/'validation-next20-20261218/manifest.json');deny.update('s:'+str(s) for s in frozen['excluded_from_training_seeds']);ledgers={}
     for e in frozen['entries']:deny.update(['s:'+str(e['seed'])]+['h:'+v for k in ('recording_sha256','pile_sha256','prefix_sha256') if hkey(v:=e.get(k))]);
-    for shard in SHARDS:
-        root=d/shard;ledger=catalog(root);ledgers[shard]=sha(root/'progress.json')
+    roots=set(SHARDS)
+    # Detect J and future lanes/continuations as soon as their first manifest
+    # or progress ledger arrives; an empty commissioned root is visible too.
+    for campaign in sorted(d.glob('day-*'))+sorted(d.glob('overnight-*')):
+        if campaign.is_dir():
+            for path in campaign.iterdir():
+                if path.is_dir() and (len(path.name)==1 and path.name.isupper() or (path/'progress.json').is_file()):
+                    roots.add(str(path.relative_to(d)))
+                    roots.update(str(x.relative_to(d)) for x in path.glob('continuous-*') if x.is_dir())
+    for shard in sorted(roots):
+        root=d/shard;ledger=catalog(root);ledgers[shard]=sha(root/'progress.json') if (root/'progress.json').is_file() else None
         for f in sorted(root.glob('*/manifest.json')):
             m=read(f);p=f.parent;g=ledger.get(p.name,{});r=dict(id=p.name,path=str(p.relative_to(d)),command=m.get('command'),seed=m.get('seed'),source_manifest=sha(f));rows.append(r)
             if not (p/'episode.npz').is_file():r.update(status='no_recording',reason=m.get('status'));continue
             v=candidate(p,m,g);h=v['recording_sha256'];prior=old.get(h,{});signed=opt(p/'signed_rest_behavior.json');surface=opt(p/'surface_task_outcome.json');known=prior.get('behavior_confirmed_any') is True or v['strict_behavior'] is True or any(x.get('behavior_success') is True or x.get('behavior_confirmed') is True for x in g.get('catalog_rows',{}).values()) or signed.get('source_sha256')==h and signed.get('behavior_success') is True or surface.get('recording_sha256')==h and surface.get('task_outcome') is True
-            r.update(recording_sha256=h,hash_verified=v['hash_verified'],pile_sha256=v['pile_sha256'],snapshot_sha256=v['snapshot_sha256'],prefix_sha256=v['prefix_sha256'],prefix_ticks=v['prefix_ticks'],source_split=v['source_split'],source_admission=m.get('training_admission'),confirmed=bool(known),original_success=v['original_success'],energy_checks=v['energy_checks'],review_only=v['review_only']);keys=['s:'+str(r['seed'])]+['h:'+r[k] for k in ('recording_sha256','pile_sha256','snapshot_sha256','prefix_sha256') if hkey(r[k])];fam.group(keys)
+            r.update(recording_kind=('paired_variant' if m.get('paired_reference_manifest') else 'private_prefix' if m.get('standalone') is False else 'ordinary'),paired_reference_manifest=m.get('paired_reference_manifest'),source_status=m.get('status'),source_grade_reasons=v['source_reasons'],source_behavior=v['strict_behavior'],surface_task_outcome=surface.get('task_outcome'),recording_sha256=h,hash_verified=v['hash_verified'],pile_sha256=v['pile_sha256'],snapshot_sha256=v['snapshot_sha256'],prefix_sha256=v['prefix_sha256'],prefix_ticks=v['prefix_ticks'],source_split=v['source_split'],source_admission=m.get('training_admission'),confirmed=bool(known),original_success=v['original_success'],energy_checks=v['energy_checks'],review_only=v['review_only']);keys=['s:'+str(r['seed'])]+['h:'+r[k] for k in ('recording_sha256','pile_sha256','snapshot_sha256','prefix_sha256') if hkey(r[k])];fam.group(keys)
             if v['source_split'] in ('held','validation','heldout','test') or prior.get('holdout_excluded'):deny.update(keys)
     denied={fam.root(x) for x in deny};known=dict(baseline);added={};limits=np.array([j['range'] for j in read(d/'dense-pick/scan/robot-6d84c235.json')['joints']]);obj=dest/'objects';obj.mkdir(exist_ok=True)
     for r in rows:
@@ -113,8 +126,21 @@ def refresh(d,dest,published,pubout):
             cat['recordings'][rid]=dict(group='seed_'+str(r['seed']),command=r['command'],segments=paths,recording_sha256=h,pile_sha256=r['pile_sha256'],snapshot_sha256=r['snapshot_sha256'],original_grade=res['grade']);cat['train_segments'].extend(paths);r.update(status='included',object=key);known[h]=rid;added[h]=rid
         except (ValueError,TypeError,KeyError,IndexError,AssertionError,FileNotFoundError) as e:r.update(status='adapter_blocked',reason=type(e).__name__+': '+str(e)[:500])
     legacy=read(d/'entity-recording-inventory-20261219-b/legacy-ledgers.json')['rows'];seen={r['recording_sha256'] for r in rows if 'recording_sha256' in r};
+    from rolling_legacy_exports import export_record
     for r in legacy:
-        h=r['recording_sha256'];path=Path(r['recording']);rel=path.relative_to(next(x for x in path.parents if x.name=='outputs'));require(sha(d/rel)==h,'legacy recording changed: '+str(rel));rows.append(dict(path=str(rel),id=str(rel.with_suffix('')),recording_sha256=h,command=r['original_evidence'].get('command'),original_evidence=r['original_evidence'],status='alias' if h in seen else 'legacy_missing_causal_packet',canonical_id=known.get(h),reason=None if h in seen else 'legacy archive has no mapped native joint/previous applied control tape'))
+        h=r['recording_sha256'];path=Path(r['recording']);rel=path.relative_to(next(x for x in path.parents if x.name=='outputs'));require(sha(d/rel)==h,'legacy recording changed: '+str(rel));e=r['original_evidence'];task=e.get('command');entry=dict(path=str(rel),id=str(rel.with_suffix('')),recording_sha256=h,command=task,original_evidence=e,status='alias' if h in seen else 'legacy_missing_causal_packet',canonical_id=known.get(h),reason=None if h in seen else 'legacy archive has no mapped measured previous applied control tape');rows.append(entry)
+        if task is None and rel==Path('dense-four-s1750/clean-push-followup/p78/push.npz'):
+            task=entry['command']='push'
+        if rel.parts[0]!='dense-four-s1750' or task not in ('view','grasp','push','place') or h in seen:continue
+        ex=d/'dense-four-s1750/input-examples-v1'/task
+        if not (ex/'EXPORT_RECEIPT.json').exists():continue
+        try:
+            require(fam.root('s:1750') not in denied,'legacy seed is held');rid,h2,key,rec,segments=export_record(d,pubout,dest,published,task,limits,digest);require(h==h2,'legacy export belongs to a different source (see original/variant inventory)');require(h not in known and rid not in cat['recordings'],'legacy identity collision');entry.update(status='included',canonical_id=rid,object=key,reason=None);cat['recordings'][rid]=rec;cat['train_segments'].extend(rec['segments']);cat['simulated_amodal_segments'].update({s['path']:dict(eligible_offsets=s['offsets']) for s in segments});known[h]=rid;added[h]=rid
+        except (ValueError,TypeError,KeyError,IndexError,AssertionError,FileNotFoundError) as exc:entry.update(status='adapter_blocked',reason=type(exc).__name__+': '+str(exc)[:500])
+    if previous:
+        for rid,rec in previous['recordings'].items():
+            require(rid in cat['recordings'] and rec==cat['recordings'][rid],'refusing to supersede published recording '+rid)
+        require(previous['validation_segments']==cat['validation_segments'] and all(cat['simulated_amodal_segments'].get(k)==v for k,v in previous['simulated_amodal_segments'].items()),'refusing to revoke committed offsets or modify independent cohort')
     cat.update(phase=SCHEMA,qualification='CPU tape inclusion; not renderer or optimizer activation',successful_episodes=cat['train_segments']+cat['validation_segments'],parent_catalog_sha256=sha(base/'collection/collection.json'));cat.pop('weights_only_parent',None);require(len(set(cat['train_segments']))==len(cat['train_segments']) and not held.intersection(cat['train_segments']),'split overlap or duplicate segment');report=dict(by_task=dict(Counter(cat['recordings'][rid]['command'] for rid in known.values())),records=len(known),new=len(added),starts=sum(len(cat['simulated_amodal_segments'][s]['eligible_offsets']) for s in cat['train_segments']),dispositions=dict(Counter(r['status'] for r in rows)),source_ledgers=ledgers,evaluation='frozen cohort excluded by family, hash and seed; not training metrics');rev=digest([cat,report,rows]);revs=dest/'revisions';revs.mkdir(exist_ok=True);target=revs/rev
     if not target.exists():
         with tempfile.TemporaryDirectory(dir=revs) as tmp:
