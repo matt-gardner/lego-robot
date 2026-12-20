@@ -533,7 +533,10 @@ def train(
     dense_pile_mode: str | None = None,
     dense_pile_parent: Path | None = None,
     dense_ready_lanes: int = 0,
+    dense_resident_piles: bool = False,
 ) -> None:
+    if dense_resident_piles and (dense_pile_mode!='parallel' or dense_ready_lanes!=4 or batch_size!=32 or micro_batch_size!=32 or benchmark_only_allow_unadmitted or initialize_only or training_state is None or not training_state.is_file()):
+        raise ValueError('Resident trial requires admitted physical-32 continuation and existing full state')
     if dense_pile_mode is not None and (dense_pile_mode not in ('serial','parallel') or dense_live_qualification is None or dense_pile_parent is None or batch_size not in (1,8,32) or tasks or phase_prompts):
         raise ValueError('Pile loader requires pinned signed dense phase, full train split, supported batch size and verified weights-only phase parent')
     if dense_pile_mode is None and dense_pile_parent is not None:raise ValueError('Unexpected pile parent')
@@ -862,7 +865,13 @@ def train(
         if batch_size==32:
             from so101.control_model.balanced_sparse import BalancedSparse,VERSION
             if dense_ready_lanes!=4 or micro_batch_size!=32 or dense_pile_mode!='parallel' or gradient_accumulation:raise ValueError('Physical batch 32 requires four quota lanes and one complete balanced forward/backward')
-            log['ready_shuffle_contract']=VERSION;pile_loader=BalancedSparse(pile_schedule,segment_example_start,dataset,collection,log,output/'sparse-pass-ids')
+            from so101.control_model.resident_loader import ResidentLoader, VERSION as RESIDENT
+            if dense_resident_piles:
+                pile_loader=ResidentLoader(pile_schedule,segment_example_start,dataset,collection,log)
+                log['ready_shuffle_contract']=RESIDENT
+            else:
+                if log.get('ready_shuffle_contract')==RESIDENT:raise ValueError('Resident checkpoint requires --dense-resident-piles')
+                log['ready_shuffle_contract']=VERSION;pile_loader=BalancedSparse(pile_schedule,segment_example_start,dataset,collection,log,output/'sparse-pass-ids')
         elif dense_ready_lanes:
             from so101.control_model.ready_shuffle import ReadyShuffle
             assert dense_ready_lanes in (4,8) and dense_pile_mode=='parallel' and batch_size==micro_batch_size==8 and not gradient_accumulation
@@ -1126,6 +1135,7 @@ def main() -> None:
     parser.add_argument('--dense-wrist-graph-reuse',action='store_true',help='Use verified per-scene Metal graph for full-quality wrist RGB; no fallback or image cache')
     parser.add_argument('--dense-first-hit-labels',action='store_true',help='Use verified nearest-hit path for dense wrist labels only; RGB renderer unchanged')
     parser.add_argument('--dense-live-qualification',type=Path,help='Verified real entity-consumer receipt for dense live wrist input')
+    parser.add_argument('--dense-resident-piles',action='store_true',help='Use four resident pile workers with bounded per-command quotas at a sparse pass boundary')
     parser.add_argument('--dense-ready-lanes',type=int,choices=[4,8],help='Ready-only RAM shuffle, four active piles, one or two replicas per pile')
     parser.add_argument('--dense-pile-mode',choices=['serial','parallel'],help='Ordered four-resident-pile schedule; one or four in-flight requests')
     parser.add_argument('--dense-pile-parent',type=Path,help='Clean verified signed-v3 A weights-only parent for fresh sampler phase')
@@ -1173,6 +1183,7 @@ def main() -> None:
         args.full_state_checkpoint,
         args.benchmark_only_allow_unadmitted,
         **({'dense_pile_mode':args.dense_pile_mode,'dense_pile_parent':args.dense_pile_parent,'dense_ready_lanes':args.dense_ready_lanes or 0} if args.dense_pile_mode or args.dense_pile_parent else {}),
+        **({'dense_resident_piles':True} if args.dense_resident_piles else {}),
         **({'dense_live_qualification':args.dense_live_qualification,'dense_segment_seconds':args.dense_segment_seconds,'dense_first_hit_labels':args.dense_first_hit_labels,'dense_wrist_graph_reuse':args.dense_wrist_graph_reuse,'current_rgb_only':args.dense_current_rgb_only} if args.dense_live_qualification is not None else {}),
     )
 
