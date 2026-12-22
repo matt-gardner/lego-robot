@@ -446,14 +446,15 @@ function seriesFor(metric) {
       });
     }
   }
-  if (state.kind === 'live' && metric.key === 'loss') {
+  if (state.kind === 'live' && ['loss', 'wall_s'].includes(metric.key)) {
     let last = null;
     for (const p of state.validationHistory || []) {
-      if (!finite(p.mean_loss) || !finite(p.step)) continue;
+      const value = metric.key === 'loss' ? p.mean_loss : p.validation_wall_s;
+      if (!finite(value) || !finite(p.step)) continue;
       if (!last || last.setId !== p.set_id) {
         last = {setId:p.set_id, label:`Validation · ${p.n_trajectories} trajectories / ${p.n_poses} poses`,color:colors[1],axis:'Optimizer step',dash:[6,4],values:[]}; result.push(last);
       }
-      last.values.push({step:p.step,x:p.step,raw:p.mean_loss,value:p.mean_loss});
+      last.values.push({step:p.step,x:p.step,raw:value,value});
     }
   }
   return result;
@@ -768,7 +769,7 @@ if (document.documentElement.dataset.liveCharts === 'true') {
   state.zoom = null;
   state.smoothing = 0;
   const section = $('live-chart-section');
-  for (const [key, title, unit] of [['loss', 'Training loss', ''], ['gradient_l2_preclip', 'Pre-clip gradient norm', ''], ['wall_s', 'Training step time', 's'], ['wrist_s', 'Wrist render time', 's'], ['epochs', 'Training epochs (window exposures)', 'epochs']]) {
+  for (const [key, title, unit] of [['loss', 'Training loss', ''], ['gradient_l2_preclip', 'Pre-clip gradient norm', ''], ['wall_s', 'Elapsed time: training update vs. full validation', 's'], ['ready_examples', 'Ready examples at batch request', 'examples'], ['batch_quota_misses', 'Batch substitutions (target: 8 per command)', 'examples'], ['data_s', 'Data preparation time (includes wrist rendering)', 's'], ['epochs', 'Training epochs (window exposures)', 'epochs']]) {
     state.charts.push(new Chart({key, title, unit, logLog:key === 'loss', phase:'train', task:'all'}, $('live-plots'), section));
   }
   $('live-smoothing').addEventListener('input', event => {

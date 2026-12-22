@@ -760,10 +760,10 @@ def test_component_design_documents_are_linked_and_served(tmp_path, base_path):
         with urlopen(f"{base}/design") as response:
             page = response.read().decode()
             assert response.headers["Content-Type"] == "text/html; charset=utf-8"
-        assert f'href="{base_path}/design" aria-current="page"' not in page
+        assert f'href="{base_path}/design" aria-current="page">Design docs</a></nav>' in page
         assert f'href="{base_path}/design.css"' in page
         assert '<!-- dashboard-header -->' not in page
-        sections = ("system", "planner", "arm-model", "training", "data", "status", "decisions",
+        sections = ("system", "planner", "arm-model", "training", "wrist-training", "data", "status", "decisions",
                     "parts", "piles", "rendering", "explorer")
         for component in sections:
             assert f'<article id="{component}"' in page
@@ -772,8 +772,21 @@ def test_component_design_documents_are_linked_and_served(tmp_path, base_path):
         with urlopen(f"{base}/design.css") as response:
             assert response.headers["Content-Type"] == "text/css; charset=utf-8"
             assert b"@media print" in response.read()
-        with urlopen(base) as response:
-            assert f'href="{base_path}/design">Design</a>' not in response.read().decode()
+        assert f'href="{base_path}/design/training"' not in page
+        for name in ('one-decision', 'window', 'occlusion'):
+            assert f'src="{base_path}/design/{name}.png"' in page
+            with urlopen(f'{base}/design/{name}.png') as image:
+                assert image.headers['Content-Type'] == 'image/png'
+                assert image.read(8) == b'\x89PNG\r\n\x1a\n'
+        for route in ("/", "/status", "/review"):
+            with urlopen(base + route) as response:
+                assert f'href="{base_path}/design">Design docs</a></nav>' in response.read().decode()
+        with urlopen(base + "/design/training") as response:
+            article = response.read().decode()
+            assert 'How the LEGO arm learns from recorded motion' in article
+            assert article == page
+            assert response.geturl().endswith('/design#wrist-training')
+            assert f'href="{base_path}/design" aria-current="page">Design docs</a></nav>' in article
     finally:
         server.shutdown()
         server.server_close()

@@ -24,6 +24,7 @@ body{line-height:1.7}
 .design-document a,.design-intro a,.design-end a{color:var(--design-accent)}
 .design-document code,.design-context code{font-size:.85em;background:#7e99ac16;padding:2px 5px;border-radius:4px;overflow-wrap:anywhere}
 .design-acceptance{background:var(--design-surface);border:1px solid var(--design-line);border-radius:10px;padding:4px 22px 6px;margin-top:26px}.design-acceptance h3{margin-top:16px}
+.design-document figure{margin:24px 0}.design-document figure img{display:block;width:100%;height:auto}.design-document figcaption{font-size:14px;color:var(--design-muted);margin-top:8px;max-width:76ch}
 .design-sources{font-size:12px;color:var(--design-muted);line-height:1.8;margin-top:24px;overflow-wrap:anywhere}
 .design-end{font-size:13px;border-top:1px solid var(--design-line);padding-top:24px;color:var(--design-muted)}
 .design-document ul,.design-document ol{max-width:76ch;margin:0 0 16px;padding-left:22px;font-size:16px}.design-document li{margin:0 0 8px}

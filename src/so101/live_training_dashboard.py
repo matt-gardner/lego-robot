@@ -1,4 +1,4 @@
-"""Read small published metrics only, never model weights or image tensors."""
+"""Read small published metrics from the original wrist-only entity trainer."""
 import json
 import time
 from pathlib import Path
@@ -12,37 +12,40 @@ def _read(path, default):
 
 
 def live_training(root: Path):
-    runs = [p for p in root.glob('native-multi-photo-*') if p.is_dir() and not p.is_symlink() and (p/'sync_status.json').is_file()]
-    if not runs:
+    now = time.time()
+    candidates = []
+    for path in root.glob('original-entity-*'):
+        if path.is_symlink() or not path.is_dir():
+            continue
+        status = _read(path/'sync_status.json', {})
+        if not status:
+            continue
+        stamp = status.get('heartbeat') or status.get('observed_at') or 0
+        active = status.get('state') == 'running' and 0 <= now-stamp <= 90
+        candidates.append((active, stamp, path, status))
+    if not candidates:
         return {'run': None}
-    run = max(runs, key=lambda p: (p/'sync_status.json').stat().st_mtime_ns)
-    status = _read(run/'sync_status.json', {})
-    log = _read(run/'live_input_training.json', {})
-    evidence = run/'evidence'
-    latest = _read(evidence/'latest.json', {})
-    resume = log.get('resume') or _read(evidence/'resume.json', {})
-    steps = [{k: s.get(k) for k in ('step', 'loss', 'phase', 'row', 'wall_s', 'gradient_l2_preclip', 'action_head_max_delta')} | {'wrist_s': s.get('stages', {}).get('wrist_trace_s')} for s in log.get('steps', [])]
-    denominator = _read(evidence/'sampler_denominator.json', {}).get('n_distinct_train_row_ticks')
-    seen = set()
-    if isinstance(denominator, int) and denominator > 0:
-        for i, (raw, step) in enumerate(zip(log.get('steps', []), steps), 1):
-            seen.add((raw.get('row'), raw.get('tick')))
-            step.update(epochs=i/denominator, unique_windows=len(seen))
-    history = _read(evidence/'validation_history.json', [])
-    if not history:
-        history = [{'step':v['step'], 'mean_loss':v['mean_current'], 'set_id':'three-recording paired protocol',
-                    'n_trajectories':len({p['row'] for p in v['pairs']}), 'n_poses':len(v['pairs'])}
-                   for v in _read(evidence/'validation_curve.json', []) if v.get('pairs') and 'mean_current' in v]
-    heartbeat = status.get('heartbeat') or status.get('observed_at')
-    state = status.get('state', 'unknown')
-    if state == 'running' and (not heartbeat or time.time()-heartbeat > 90):
-        state = 'heartbeat stale'
-    pilot = _read(root/'native-dense-photo-pilot-20261218-c/evidence/summary.json', {})
-    paired = _read(evidence/'paired_evaluation.json', None)
-    if paired is None:
-        paired = _read(run/'summary.json', {}).get('heldout_paired', [])
-    return {'run': run.name, 'state': state, 'heartbeat': heartbeat, 'steps': steps,
-            'eligible_windows': denominator, 'validation_history': history,
-            'saved_step': latest.get('step', resume.get('imported_optimizer_steps')),
-            'paired': [{k: v.get(k) for k in ('row','phase','before','after')} for v in paired],
-            'pilot': pilot.get('heldout_paired_losses', [])}
+    active, stamp, run, status = max(candidates, key=lambda x:x[:3])
+    log = _read(run/'sft_training.json', {}) or _read(run/'training/sft_training.json', {})
+    state = status.get('state','unknown')
+    if state == 'running':
+        state = log.get('status') or 'running' if active else 'heartbeat stale'
+    denominator = log.get('dense_live', {}).get('train_eligible_starts')
+    steps = []
+    for s in log.get('steps', []):
+        sample = s.get('last_live_sample', {})
+        seen = s.get('samples_seen')
+        steps.append({'step':s.get('step'), 'loss':s.get('loss'), 'row':sample.get('row'),
+                      'tick':sample.get('tick'), 'wall_s':s.get('step_seconds'),
+                      'data_s':s.get('data_seconds'), 'gradient_l2_preclip':s.get('gradient_norm'),
+                      'epochs':seen/denominator if seen is not None and denominator else None,
+                      'ready_examples':(s.get('pile_producer') or {}).get('ready_count_on_request'),
+                      'batch_quota_misses':s.get('batch_quota_misses'),
+                      'samples_seen':seen})
+    history = _read(run/'training/validation_history.json', None)
+    if history is None:
+        history = [v for v in log.get('validation', []) if 'mean_loss' in v and 'set_id' in v]
+    return {'run':run.name, 'state':state, 'heartbeat':stamp, 'steps':steps,
+            'eligible_windows':denominator, 'validation_history':history,
+            'batch_size':log.get('run_config',{}).get('batch_size'),
+            'saved_step':_read(run/'checkpoint_receipt.json',{}).get('step')}
