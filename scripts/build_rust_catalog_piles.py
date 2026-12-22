@@ -16,6 +16,8 @@ import numpy as np
 import legophys
 import legophys._native
 
+from so101.pile_catalog import publish_catalog, store_for
+
 TABLE_Z = -.003
 DT = .002
 
@@ -111,13 +113,14 @@ def build_pile(rng, parts, count, settle_s):
     return {"plan": plan, "final_poses_xyzwxyz": poses.tolist(), "simulated_s": world.time,
             "ticks": world.tick, "settlement": settlement, "deepest_overlap_mm": deepest_mm,
             "overlap_count": len(contacts), "parts_resting_above_12mm": stacked,
-            "checks": checks, "passed": all(checks.values()), "snapshot": bytes(world.save())}
+            "checks": checks, "passed": all(checks.values()), "dt_s": world.dt}
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--eligible", type=Path, required=True)
     ap.add_argument("--output", type=Path, required=True)
+    ap.add_argument("--catalog-store", type=Path, default=None)
     ap.add_argument("--piles", type=int, default=20)
     ap.add_argument("--min-parts", type=int, default=6)
     ap.add_argument("--max-parts", type=int, default=16)
@@ -130,23 +133,21 @@ def main():
               "wheel": listing["engine"].get("wheel"),
               "note": "0.6.1 is a development engine (catalog-annular-runtime-001), NOT the collector's pinned engine"}
     source = {"path": str(a.eligible), "sha256": sha(raw), "material": listing.get("material")}
-    (a.output / "pieces").mkdir()
-    for pid, v in parts.items():
-        (a.output / "pieces" / f"{pid}.json").write_text(v["text"])
+    catalog, _ = publish_catalog(store_for(a.output, a.catalog_store),
+                                 {p: v["sha256"] for p, v in parts.items()},
+                                 lambda p: parts[p]["text"].encode())
     rng = np.random.default_rng(a.seed)
     attempts, n, k = [], 0, 0
     while n < a.piles and k < a.piles * 3:
         k += 1
         r = build_pile(rng, parts, int(rng.integers(a.min_parts, a.max_parts+1)), a.settle_s)
-        snap = r.pop("snapshot")
         row = {"attempt": k, "passed": r["passed"], "checks": r["checks"], "parts": len(r["plan"])}
         if r["passed"]:
             n += 1
             d = a.output / f"pile_{n:04d}"
             d.mkdir()
-            (d / "world.snapshot").write_bytes(snap)
             (d / "pile.json").write_text(json.dumps({"schema": "rust-catalog-pile-v2", "engine": engine,
-                "pile_eligible_list": source, "attempt": k, **r, "snapshot_sha256": sha(snap)}, indent=1))
+                "catalog_id": catalog, "pile_eligible_list": source, "attempt": k, **r}, indent=1))
             row["pile"] = d.name
         attempts.append(row)
         print(json.dumps(row), flush=True)

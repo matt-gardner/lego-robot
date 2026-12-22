@@ -1,14 +1,15 @@
 """One bounded native scene, wrist RGB freshly ray-traced on each training observation. No external image path."""
 import gc,hashlib,os,time
-from pathlib import Path
 import drjit as dr
 import mitsuba as mi
 import numpy as np
 import psutil
 from so101.control_model.dense_wrist import DenseWristScene
-from so101.control_model.dense_tape import read,sha,write,encode
+from so101.control_model.live_amodal import LiveAmodal
+from so101.trajectory_data import load_trajectory
 
 class DenseProvider:
+    variant='metal_ad_rgb'
     def __init__(self, *, first_hit_labels=False, graph_reuse=False, simulated_command=False, partial_future_geometry=False,signed_geometry=False):
         self.key=None;self.scene=None;self.current=None;self.images=[];self.last=None
         self.first_hit_labels = first_hit_labels
@@ -26,14 +27,16 @@ class DenseProvider:
         self.key=None;self.scene=None;gc.collect()
         if mi.variant() is not None:dr.sync_thread();dr.flush_malloc_cache()
     def prepare(self,source,episode,rows,index,end):
-        self.images=[];self.current=source;key=episode['recording_sha256'];raw=Path(episode['dense_recording']);assert os.environ.get('PYTORCH_ENABLE_MPS_FALLBACK')=='0'; self.guard()
+        self.images=[];self.current=source;key=episode['recording_sha256'];assert os.environ.get('PYTORCH_ENABLE_MPS_FALLBACK')=='0'; self.guard()
         scene_switched=self.key is not None and key!=self.key
         scene_changed=key!=self.key; started=time.monotonic()
         if scene_changed:
-            self.close();assert sha(raw/'episode.npz')==key;self.scene=self.scene_type.open(raw,variant='metal_ad_rgb');self.scene.first_hit_labels=self.first_hit_labels;self.key=key;assert self.scene.phrase==episode['task'] and self.scene.target_index==episode['target'] and self.scene._profile['samples']==1024 and mi.variant()=='metal_ad_rgb'
+            self.close()
+            trajectory=load_trajectory(episode['dense_recording'])
+            if trajectory.doc['recording_sha256']!=key:raise ValueError('episode and trajectory differ')
+            self.scene=self.scene_type(trajectory,variant=self.variant);self.scene.first_hit_labels=self.first_hit_labels;self.key=key;assert self.scene.phrase==episode['task'] and self.scene.target_index==episode['target'] and self.scene._profile['samples']==1024 and mi.variant()==self.variant
             if self.simulated_command:
-                from so101.control_model.live_amodal import LiveAmodal
-                self.amodal=LiveAmodal(raw,self.scene)
+                self.amodal=LiveAmodal(self.scene)
         scene_seconds=time.monotonic()-started if scene_changed else 0.
         self._prepare_labels(source,episode,rows,index,end,scene_changed,scene_switched,scene_seconds)
 
@@ -87,16 +90,3 @@ class DenseProvider:
         mode='stock' if graph is None else ('record' if after!=before else 'reuse')
         assert img.shape==(240,320,3) and img.dtype==np.uint8
         self.images.append({'render_seconds':render_seconds,'render_mode':mode,'recordings_before':before,'recordings_after':after,'fallback':False,'seed':int(self.scene._profile['seed'])+int(f),'source_frame':f,'tick':row['tick'],'sha256':hashlib.sha256(img.tobytes()).hexdigest()});return img
-
-def verify_sample(ds,i,provider,limits):
-    import torch
-    epi,offset=ds.samples[i]; source,episode,rows=ds.episodes[epi]; sample=ds[i]; raw=Path(episode['dense_recording']); prior_slice=rows[offset-3:offset+1]; target_slice=rows[offset:offset+ds.horizon]; assert len(set(sample['task'])) and tuple(sample['images'].shape)==(1 if ds.current_rgb_only else 4,3,240,320) and not sample['action_is_pad'].any();assert [v['source_frame'] for v in provider.images]==[r['source_frame'] for r in (prior_slice[-1:] if ds.current_rgb_only else prior_slice)]
-    sha_images=[hashlib.sha256(np.rint(v.permute(1,2,0).numpy()*255).astype('uint8').tobytes()).hexdigest() for v in sample['images']]; assert sha_images==[x['sha256'] for x in provider.images]; t=[r['tick'] for r in prior_slice];ft=[r['tick'] for r in target_slice];
-    with np.load(raw/'public/native_causal.npz',allow_pickle=False) as pack:
-        np.testing.assert_allclose(sample['history_state'].numpy()*ds.state_std+ds.state_mean,encode(pack['joint_q_rad'][t],limits),atol=2e-5);np.testing.assert_allclose(sample['history_action'].numpy()*ds.action_std+ds.action_mean,encode(pack['previous_applied_joint_setpoints_rad'][t],limits),atol=2e-5)
-    with np.load(raw/'episode.npz',allow_pickle=False) as pack:np.testing.assert_allclose(sample['actions'].numpy()*ds.action_std+ds.action_mean,encode(pack['cmd'][ft],limits),atol=2e-5)
-    from so101.control_model.command import ROLE_PROMPTS
-    for slot in range(int(sample['entity_mask'].sum())):
-        role=next(k for k in rows[offset]['command_roles'] if ROLE_PROMPTS[k]==sample['roles'][slot]); entity=rows[offset]['command_roles'].index(role); np.testing.assert_allclose(sample['entity_box'][slot],rows[offset]['visible_mask_command_boxes'][entity],atol=1e-6); assert not sample['entity_camera_position'].any() and not sample['entity_depth_m'].any() and not sample['entity_depth_valid'].any(); assert rows[offset]['command_visibility'][entity] or not sample['entity_box'][slot].any()
-        for field,label in [('future_box','command_boxes'),('future_visibility','command_visibility'),('future_depth_m','command_depth_m'),('future_depth_valid','command_depth_valid')]:np.testing.assert_allclose(sample[field][:,slot],np.asarray([r[label][entity] for r in rows[offset+1:offset+ds.horizon+1]]),atol=1e-6)
-    return {**provider.last,'action_units':'degrees and gripper percent','action_count':len(ft),'action_ticks':[ft[0],ft[-1]],'next_observation_labels':ds.horizon,'roles':rows[offset]['command_roles'],'visible_future_entity_slots':int(sample['future_visibility'].sum()),'four_distinct_rgb':len(set(sha_images))==4},sample

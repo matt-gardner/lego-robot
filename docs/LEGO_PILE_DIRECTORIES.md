@@ -24,6 +24,19 @@ or changing permissions on active workers' original inputs. Task revisions can
 inherit a baseline with its original scene identity only when every task has an
 exact revision-specific state and all source files match the admission hashes.
 
+Rust-generated piles pin a `catalog_id`: the SHA-256 of the canonical mapping
+from part IDs to exact manifest hashes. The shared `data/catalog/rust-pile-catalogs/`
+store keeps each part payload once by hash. For isolated layouts, set
+`LEGO_PILE_CATALOG_STORE` or pass `--catalog-store` to the generator.
+The settled Rust pile layout is `data/piles/pile_NNNN/pile.json` only. New JSON
+files store `catalog_id` inline; existing hash-pinned JSON files keep their exact
+bytes and get their catalog ID from `data/.rust-pile-flat-index.json`.
+
+Read a settled pile only through `so101.pile_state.load_pile` (decoded parts, rest
+poses and walls) or `cold_world` (a native reset with zero velocity and no saved
+contact cache). Check piles with `scripts/verify_rust_catalog_piles.py`.
+Trajectories bind to a pile by hash; see `docs/LEGO_TRAJECTORIES.md`.
+
 `piles/metadata.json` retains shared measurement metadata. Primary tasks are read
 from their individual files by `so101.pile_directory`, not from a SQLite fallback.
 The reader streams its API projection without retaining the decoded task population.

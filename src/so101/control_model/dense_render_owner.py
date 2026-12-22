@@ -1,15 +1,15 @@
 """One worker-local native scene. All pixels/labels are produced after admission."""
 from copy import deepcopy
-import json
 import os
 import time
 from pathlib import Path
 
 import mitsuba as mi
 import numpy as np
+from scipy.spatial.transform import Rotation
 
-from so101.live_dense_photo import DEFAULT_LDRAW, PROFILES
-from .dense_render_request import Admission, digest, file_digest, local, stamp, topology
+from so101.live_dense_photo import DEFAULT_LDRAW, PROFILES, _transform
+from .dense_render_request import Admission, digest, file_digest, stamp, topology
 from .dense_wrist_provider import DenseProvider
 from .live_amodal import LiveAmodal
 
@@ -20,13 +20,11 @@ def relocate_rim(scene, rim):
     Use identical plugin-generated buffers; never retain a second scene, alter
     materials/instances or approximate transformed flat normals ourselves.
     """
-    from scipy.spatial.transform import Rotation
-    from so101.live_dense_photo import _transform
     for i, rb in enumerate(rim):
-        rot = Rotation.from_quat(np.roll(rb[2] if len(rb)>2 else [1,0,0,0],-1)).as_matrix()
-        cube = mi.load_dict({'type':'cube','to_world':_transform(rot,rb[0]) @ mi.ScalarTransform4f.scale(rb[1])})
+        rot = Rotation.from_quat(np.roll(rb[2] if len(rb) > 2 else [1, 0, 0, 0], -1)).as_matrix()
+        cube = mi.load_dict({'type': 'cube', 'to_world': _transform(rot, rb[0]) @ mi.ScalarTransform4f.scale(rb[1])})
         pars = mi.traverse(cube)
-        for field in ('vertex_positions','vertex_normals'):
+        for field in ('vertex_positions', 'vertex_normals'):
             scene._pars[f'rim{i}.{field}'] = pars[field]
     scene._pars.update()
 
@@ -42,71 +40,47 @@ class Owner:
         self.label_key = None
         self.label_window = {}
 
-    def _open(self, raw):
-        scene = self.p.scene_type.open(raw, variant='metal_ad_rgb')
-        if mi.variant() != 'metal_ad_rgb' or (scene._profile['samples'],scene._profile['seed']) != (1024,1108):
+    def _open(self, trajectory):
+        scene = self.p.scene_type(trajectory, variant='metal_ad_rgb')
+        if mi.variant() != 'metal_ad_rgb' or (scene._profile['samples'], scene._profile['seed']) != (1024, 1108):
             raise RuntimeError('production renderer mismatch')
         return scene
 
-    def bind(self, md, pile):
+    def bind(self, trajectory, pile):
+        """Point the resident scene at a recording; rebuild only when its static geometry differs."""
         p = self.p
-        raw = local(md['dense_recording'])
-        frozen = json.loads((raw/'frozen_command_source.json').read_text())
-        npz = raw/'episode.npz'
         root = Path(os.environ.get('SO101_LDRAW_SOURCE', DEFAULT_LDRAW))
         files = [root/'complete.zip', root/'ldraw/LDConfig.ldr', PROFILES/'dense_arm_visual_v1.npz', PROFILES/'pile_pathtrace_v1.json']
         resources = [file_digest(stamp(f)) for f in files]
-        key = md['recording_sha256']
-        if file_digest(stamp(npz)) != key:
-            raise ValueError('recording SHA mismatch')
-        identity = (pile, str(raw), key, digest(frozen), resources)
+        doc = trajectory.doc
+        identity = (pile, str(trajectory.folder), doc['motion_sha256'], digest(doc['command']), resources)
         if identity == self.binding:
             return 'resident'
-        with np.load(npz, allow_pickle=False) as pack:
-            parts, signature = topology(pack, resources)
-            target = int(pack['target'])
-            if not (0 <= target < len(parts) and target == frozen['target_index'] == md['target'] and
-                    parts[target]['part_id'] == frozen['target_part'] and frozen['command'] == md['task'] and frozen['source_tick'] == 0):
-                raise ValueError('frozen command and recording disagree')
-            if frozen['command'] in ('push', 'place'):
-                xy = frozen['goal_xy']
-                xy = np.asarray(xy.split(',') if isinstance(xy,str) else xy, dtype=float)
-                if xy.shape != (2,) or not np.isfinite(xy).all():
-                    raise ValueError('invalid goal XY')
-            rim = json.loads(pack['rim'].item())
-            static = (pile, signature)
-            if static != self.static:
-                p.close()
-                p.scene = self._open(raw)
-                p.scene.first_hit_labels = True
-                self.generation += 1
-                operation = 'build'
-            else:
-                scene = p.scene
-                bodies, links = pack['bodies'], pack['links']
-                if (bodies.shape[1:] != scene._bodies.shape[1:] or links.shape[1:] != scene._links.shape[1:] or len(bodies) != len(links)):
-                    raise ValueError('pose topology mismatch')
-                scene._bodies, scene._links = bodies, links
-                scene.num_observations = len(links)
-                if self.rim != rim:
-                    relocate_rim(scene, rim)
-                scene._index = None  # force every transform dirty even on same-numbered frame
-                scene.target_index, scene.target_part = target, parts[target]['part_id']
-                scene.bind_command(frozen)
-                operation = 'rebind'
-        self.rim = rim
-        p.amodal = LiveAmodal(raw,p.scene)
-        self.static, self.binding, p.key = static, identity, key
+        static = (pile, topology(trajectory.parts, trajectory.static_boxes, resources))
+        if static != self.static:
+            p.close()
+            p.scene = self._open(trajectory)
+            p.scene.first_hit_labels = True
+            self.generation += 1
+            operation = 'build'
+        else:
+            rim = p.scene.static_boxes
+            p.scene.bind_trajectory(trajectory)
+            if rim != trajectory.static_boxes:
+                relocate_rim(p.scene, trajectory.static_boxes)
+            operation = 'rebind'
+        p.amodal = LiveAmodal(p.scene)
+        self.static, self.binding, p.key = static, identity, doc['recording_sha256']
         return operation
 
     def __call__(self, request):
         start = time.monotonic()
         p = self.p
         p.guard()
-        source, md, rows = self.admit.check(request)
+        source, md, rows, trajectory = self.admit.check(request)
         begin_bind = time.monotonic()
         had_scene = self.static is not None
-        op = self.bind(md,request['pile_sha256'])
+        op = self.bind(trajectory, request['pile_sha256'])
         bind_s = time.monotonic() - begin_bind
         p.current, p.images = source, []
         p.scene.audit_masks = request.get('audit_masks', False)
@@ -115,7 +89,7 @@ class Owner:
         reuse = request.get('reuse_label_window', False)
         if type(reuse) is not bool:
             raise ValueError('reuse_label_window must be boolean')
-        # binding includes raw path, pose archive SHA, frozen command (target and goal),
+        # binding includes the recording, its motion SHA, the command (target and goal),
         # pile, rig/profile/LDraw digests. Never transfer rows across scene generations.
         scope = (self.binding,self.static,self.generation,str(source),md['recording_id'],md['frames_sha256'],
                  tuple(request['roles']),p.scene.audit_masks,p.scene.first_hit_labels,
@@ -140,7 +114,7 @@ class Owner:
         return dict(rgb=rgb, labels=rows, last=p.last, accounting=accounting,
                     telemetry=dict(pid=os.getpid(),begin=start,end=time.monotonic(),label_begin=label_begin,rgb_begin=rgb_begin,rgb_end=rgb_end,binding=op,bind_seconds=bind_s,
                                    pile_sha256=self.static[0], static_sha256=self.static[1],scene_generation=self.generation,
-                                   frozen_command_sha256=self.binding[3],target=p.scene.target_index,part=p.scene.target_part,
+                                   command_sha256=self.binding[3],target=p.scene.target_index,part=p.scene.target_part,
                                    goal=None if p.scene.goal is None else p.scene.goal.tolist()))
 
     def close(self):

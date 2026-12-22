@@ -16,10 +16,10 @@ def _stock_trace(scene, seed):
 
 
 class ReplayWristScene(DenseWristScene):
-    def __init__(self, path, *, variant='metal_ad_rgb'):
+    def __init__(self, trajectory, *, variant='metal_ad_rgb'):
         if variant != 'metal_ad_rgb':
             raise ValueError('Experimental graph replay is Metal-only')
-        super().__init__(path, variant=variant)
+        super().__init__(trajectory, variant=variant)
         if self._profile['samples'] != 1024:
             raise ValueError('This experiment is pinned to 1024 spp')
         self.trace_graph = dr.freeze(_stock_trace, limit=2)

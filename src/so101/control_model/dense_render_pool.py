@@ -8,7 +8,6 @@ import time
 import traceback
 
 from .dense_render_memory import MemoryWatch
-from .dense_render_request import CATALOG
 
 
 def _worker(conn, catalog):
@@ -37,7 +36,7 @@ def _worker(conn, catalog):
 
 
 class DenseRenderPool:
-    def __init__(self,nslots=4,*,catalog=CATALOG,limit_bytes=52*2**30,reserve_bytes=12*2**30):
+    def __init__(self,nslots=4,*,catalog,limit_bytes=52*2**30,reserve_bytes=12*2**30):
         if type(nslots) is not int or not 1 <= nslots <= 8:
             raise ValueError('1..8 execution lanes required')
         ctx = mp.get_context('spawn')

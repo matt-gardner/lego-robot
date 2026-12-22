@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 import gc
 import hashlib
 import json
@@ -34,6 +35,7 @@ from so101.episode_storage import require_training_admission
 from so101.evaluate_entity_sim import EntityPolicy
 from so101.robot_sim import BeamSimulation, MODEL_ROOT
 from so101.resume_rng import DeviceRNGPlan, plan_device_rng, restore_device_rng
+from so101.sft_view import SftView, is_sft_view
 from so101.train_trajectory_rl import CorpusEpisode, validation_metrics
 
 
@@ -525,21 +527,16 @@ def train(
     micro_batch_size: int = 16,
     full_state_checkpoint: bool = False,
     benchmark_only_allow_unadmitted: bool = False,
-    dense_live_qualification: Path | None = None,
-    dense_first_hit_labels: bool = False,
-    dense_wrist_graph_reuse: bool = False,
-    current_rgb_only: bool = False,
     dense_segment_seconds: int = 0,
-    dense_pile_mode: str | None = None,
-    dense_pile_parent: Path | None = None,
-    dense_ready_lanes: int = 0,
-    dense_resident_piles: bool = False,
 ) -> None:
-    if dense_resident_piles and (dense_pile_mode!='parallel' or dense_ready_lanes!=4 or batch_size!=32 or micro_batch_size!=32 or benchmark_only_allow_unadmitted or initialize_only or training_state is None or not training_state.is_file()):
-        raise ValueError('Resident trial requires admitted physical-32 continuation and existing full state')
-    if dense_pile_mode is not None and (dense_pile_mode not in ('serial','parallel') or dense_live_qualification is None or dense_pile_parent is None or batch_size not in (1,8,32) or tasks or phase_prompts):
-        raise ValueError('Pile loader requires pinned signed dense phase, full train split, supported batch size and verified weights-only phase parent')
-    if dense_pile_mode is None and dense_pile_parent is not None:raise ValueError('Unexpected pile parent')
+    view = SftView(collection) if is_sft_view(collection) else None
+    if view is not None and (benchmark_only_allow_unadmitted or initialize_only or paired_batches or tasks or phase_prompts or gradient_accumulation
+                             or resume is not None or validation_split is not None or episode_storage is not None
+                             or batch_size != 32 or micro_batch_size != 32 or device != 'mps' or history_steps != 4 or depth_mode != 'blind'
+                             or not supervised_validation_probe_enabled or validation_interval != 5 or not 1 <= dense_segment_seconds <= 3400
+                             or training_state is None or not training_state.is_file()):
+        raise ValueError('An SFT view needs MPS, physical batch 32, history four, blind actor depth, unpaired five-step supervised validation, '
+                         'a bounded segment, its own split, and an existing full training state')
     if benchmark_only_allow_unadmitted:
         benchmark_root = Path(__file__).resolve().parents[2] / "outputs"
         destinations = [output] + ([training_state] if training_state is not None else [])
@@ -590,41 +587,27 @@ def train(
         )
     if paired_batches and batch_size % 2:
         raise ValueError("Paired batches require an even batch size")
-    if supervised_validation_probe_enabled and validation_split is None:
+    if supervised_validation_probe_enabled and validation_split is None and view is None:
         raise ValueError("Supervised validation requires a frozen validation split")
     if output.exists() and not (training_state is not None and training_state.exists()):
         raise FileExistsError(f"Fresh SFT output already exists: {output}")
     split = (split_sources(collection, json.loads(validation_split.read_text()))
-             if validation_split is not None else None)
+             if validation_split is not None else view.split if view is not None else None)
     excluded = tuple(split["validation"]) if split is not None else ()
-    catalog_report = json.loads((collection / "collection.json").read_text())
+    catalog_report = view.report if view is not None else json.loads((collection / "collection.json").read_text())
     catalog = collection_sources(collection, catalog_report)
     dense_provider = dense_panel = None
     dense_identity = staged_normalization = None
     segment_start=time.monotonic()
-    rolling=catalog_report.get('phase')=='rolling-recorded-v1'
-    if rolling and (not dense_resident_piles or dense_live_qualification!=collection/'receipt.json' or validation_split!=collection/'split.json'):
-        raise ValueError('Rolling inputs require native resident mode and pinned revision receipt/split')
-    if dense_live_qualification is not None:
-        from so101.control_model.dense_validation import require_dense_qualification,DenseValidationPanel
+    if view is not None:
+        # The dense renderer is an optional Mac dependency.
+        from so101.control_model.dense_validation import DenseValidationPanel
         from so101.control_model.dense_wrist_provider import DenseProvider
-        if benchmark_only_allow_unadmitted or initialize_only or paired_batches or not supervised_validation_probe_enabled or device!='mps' or history_steps!=4 or depth_mode!='blind' or validation_interval!=5 or not 1<=dense_segment_seconds<=3400:
-            raise ValueError('Dense qualification requires MPS original entity trainer, blind actor depth, history four, unpaired + five-step supervised validation')
-        simulated=rolling or catalog_report.get('phase') in ('simulated-planner-command-sft-v1','simulated-signed-command-sft-v3')
-        if simulated:
-            if not (current_rgb_only and dense_first_hit_labels and dense_wrist_graph_reuse):raise ValueError('Simulated planner phase requires one current RGB, live labels and verified renderer')
-            from so101.control_model.dense_simulated_phase import require_simulated_phase
-            if rolling:
-                from so101.control_model.rolling_native_admission import admit
-                dense_identity=admit(collection);staged_normalization=json.loads((collection/'normalization.json').read_text())
-            else:require_simulated_phase(collection,dense_live_qualification,split)
-        else:
-            if current_rgb_only:raise ValueError('Visible-gold timing evidence is not planner-command admission')
-            require_dense_qualification(collection,dense_live_qualification,split)
-        from so101.control_model.dense_resume import versioned_dense_inputs
-        if not rolling:dense_identity,staged_normalization=versioned_dense_inputs(collection,validation_split,dense_live_qualification)
-        require_training_admission([s for s in catalog if s not in excluded]);dense_provider=DenseProvider(first_hit_labels=dense_first_hit_labels,graph_reuse=dense_wrist_graph_reuse,simulated_command=simulated,partial_future_geometry=catalog_report.get('future_geometry_policy')=='mask_unrepresentable',signed_geometry=rolling or catalog_report.get('phase')=='simulated-signed-command-sft-v3')
-    elif catalog_report.get('kind')=='dense-wrist-entity-v1':raise ValueError('Dense data require real consumer admission receipt')
+        from so101.control_model.rolling_native_admission import identity as dataset_identity, transition
+        from so101.control_model.rolling_native_loader import NativeRolling, VERSION as ROLLING
+        from so101.control_model.rolling_resident import Snapshot
+        dense_identity,staged_normalization=dataset_identity(view),view.report['normalization']
+        dense_provider=DenseProvider(first_hit_labels=True,graph_reuse=True,simulated_command=True,partial_future_geometry=True,signed_geometry=True)
     elif not benchmark_only_allow_unadmitted:
         require_training_admission(catalog)
     if not set(excluded).issubset(catalog):
@@ -633,10 +616,10 @@ def train(
                     if training_state is not None and training_state.exists() else None)
     if resume_state is not None:
         validate_state(resume_state, allow_untrained=True)
-    from so101.control_model.dense_resume import check_dense_resume
-    if rolling:
-        if resume is not None or resume_state is None or resume_state['log']['dataset']['normalization']!=staged_normalization:raise ValueError('Verified model+Adam/scaler continuation required')
-    else:check_dense_resume(dense_identity,staged_normalization,resume_state,resume)
+        if view is None and 'dense_data_identity' in resume_state.get('log',{}).get('run_config',{}):
+            raise ValueError('This checkpoint belongs to an SFT view')
+        if view is not None and resume_state['log']['dataset']['normalization']!=staged_normalization:
+            raise ValueError('Verified model+Adam/scaler continuation required')
     device_rng_plan = (plan_device_rng(
         resume_state, device, allow_device_rng_migration, device_rng_seed,
     ) if resume_state is not None else None)
@@ -644,31 +627,13 @@ def train(
     np.random.seed(seed)
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
-    entity_config = EntityModelConfig(history_steps=history_steps, depth_input=depth_mode != "blind", current_rgb_only=current_rgb_only)
+    entity_config = EntityModelConfig(history_steps=history_steps, depth_input=depth_mode != "blind", current_rgb_only=view is not None)
     source_checkpoint = pretrained
     normalization = staged_normalization
-    pile_parent_receipt = None
-    if dense_pile_mode:
-        from so101.control_model.dense_tape import read,sha
-        assert (rolling or catalog_report['phase']=='simulated-signed-command-sft-v3') and dense_pile_parent.name=='original-entity-real-signed-v3-20261219-a'
-        pile_parent_receipt=read(dense_pile_parent/'checkpoint_receipt.json'); ps=read(dense_pile_parent/'sync_status.json'); pl=read(dense_pile_parent/'training/sft_training.json')
-        assert ps['state']=='completed' and ps['returncode']==0 and pile_parent_receipt['step']==pl['steps'][-1]['step'] and (pile_parent_receipt['dense_data_identity']==dense_identity if not rolling else pile_parent_receipt['dense_data_identity']['collection_sha256']==dense_identity['signed_validation_anchor'])
     if resume is None:
         base = SmolVLAPolicy.from_pretrained(pretrained)
         attach_entity_modules(base, entity_config)
         policy = base.to(device).train()
-        if resume_state is None and catalog_report.get('phase')=='simulated-signed-command-sft-v3':
-            from so101.control_model.dense_tape import sha
-            parent=catalog_report['weights_only_parent']
-            if pile_parent_receipt:
-                h=pile_parent_receipt['training_state_sha256'];parent=dict(path=str(dense_pile_parent/'verified_dense_states'/(h+'.pt')),sha256=h,step=pile_parent_receipt['step'])
-            path=Path(parent['path']);assert sha(path)==parent['sha256'];saved=torch.load(path,map_location='cpu',weights_only=False)
-            assert saved['step']==parent['step'] and saved['log']['dataset']['normalization']==normalization and saved['log']['run_config']['pretrained']==pretrained
-            weights=saved['model'];params={k:v for k,v in policy.named_parameters() if v.requires_grad};assert params.keys()==weights.keys()
-            with torch.no_grad():
-                for name,param in params.items():
-                    assert param.shape==weights[name].shape;param.copy_(weights[name])
-            del saved,weights,params
     else:
         policy, loaded_config, normalization = load_entity_checkpoint(
             resume, device, full_state=full_state_checkpoint,
@@ -701,7 +666,7 @@ def train(
         phase_prompts,
         excluded,
         storage_path=episode_storage,
-        **({'wrist_rgb_provider': dense_provider, 'current_rgb_only':current_rgb_only} if dense_provider is not None else {}),
+        **({'wrist_rgb_provider': dense_provider, 'current_rgb_only':True} if dense_provider is not None else {}),
     )
     output.mkdir(parents=True, exist_ok=True)
     if training_state is None:
@@ -741,11 +706,9 @@ def train(
             "episodes_by_command": {task: len(indices) for task, indices in dataset.task_episode_indices.items()},
         },
     }
-    pile_loader=pile_schedule=None
-    if dense_pile_mode:
-        from so101.control_model.pile_window_schedule import WindowSchedule
-        pile_schedule=WindowSchedule(dataset,catalog_report,seed);log['run_config']['pile_sampler']={**pile_schedule.identity,'mode':dense_pile_mode,'weights_only_parent_step':pile_parent_receipt['step'],'weights_only_parent_sha256':pile_parent_receipt['training_state_sha256']};log['pile_consumed_cursor']=0
+    pile_loader=None
     if dense_identity is not None:
+        log['pile_consumed_cursor']=0
         log['run_config']['dense_data_identity']=dense_identity
     if benchmark_only_allow_unadmitted:
         log["benchmark_only"] = True
@@ -760,18 +723,10 @@ def train(
         validation_interval_changed = (
             state["log"]["run_config"]["validation_interval"] != validation_interval
         )
-        if rolling:
-            from so101.control_model.rolling_native_admission import transition
-            from so101.control_model.rolling_resident import Snapshot
-            from so101.control_model.rolling_native_loader import NativeRolling, VERSION as ROLLING
-            from so101.control_model.dense_tape import sha
-            store=collection.parents[1];pin={'revision':collection.name,'receipt':sha(collection/'receipt.json')};snap=Snapshot(store,store.parent,revision=pin)
-            if state['log']['ready_shuffle_contract']!=ROLLING:
-                from so101.control_model.rolling_migrate import migrate_any32
-                plan,migration=migrate_any32(snap,state['log'],dense_pile_parent/'collection',output.parent/'migration.json',parent_receipt=json.loads((output.parent/'parent-receipt.json').read_text()))
-            transition(state,log,training_state,output.parent/'parent-receipt.json')
-            if state['log']['ready_shuffle_contract']!=ROLLING:
-                state['log']['ready_checkpoint_plan']=plan;state['log']['rolling_legacy_debt']=migration
+        if view is not None:
+            snap=Snapshot(collection.parents[1],revision=view.revision)
+            if state['log'].get('ready_shuffle_contract')!=ROLLING:raise ValueError('Checkpoint has no resident-pile sampler state')
+            transition(state,log,view,training_state,output.parent/'parent-receipt.json')
         log = restore_training_state(
             state, policy, optimizer, rng, log["run_config"], device_rng_plan,
         )
@@ -802,8 +757,8 @@ def train(
     probe_dataset, probe_indices = None, []
     probe_seed = validation_seed + 100000
     if dense_provider is not None:
-        held=set(excluded); probe_dataset=EntityTrajectoryDataset(collection,policy.config.chunk_size,history_steps,entity_config.max_entities,normalization=dataset.normalization(),excluded_sources=tuple(s for s in catalog if s not in held),wrist_rgb_provider=dense_provider,current_rgb_only=current_rgb_only);dense_panel=DenseValidationPanel(probe_dataset,dense_provider,output,probe_seed,collection)
-        log['dense_live']={'phase':catalog_report.get('phase','historical-dense'),'box_source':('live simulated full wrist projection; not real planner predictions' if simulated else 'visible wrist gold'),'rgb_graph_reuse':dense_wrist_graph_reuse,'renderer_fallback_policy':'none','label_intersection':'first_hit' if dense_first_hit_labels else 'full','input':('one current native wrist RGB' if current_rgb_only else 'four native wrist observations only'),'qualified_by':str(dense_live_qualification),'train_eligible_starts':len(dataset),'validation_mode':'supervised_only_no_rollout','validation_segments':len(probe_dataset.episodes)}
+        held=set(excluded); probe_dataset=EntityTrajectoryDataset(collection,policy.config.chunk_size,history_steps,entity_config.max_entities,normalization=dataset.normalization(),excluded_sources=tuple(s for s in catalog if s not in held),wrist_rgb_provider=dense_provider,current_rgb_only=True);dense_panel=DenseValidationPanel(probe_dataset,dense_provider,output,probe_seed,collection)
+        log['dense_live']={'revision':view.revision,'box_source':'live simulated full wrist projection; not real planner predictions','rgb_graph_reuse':True,'renderer_fallback_policy':'none','label_intersection':'first_hit','input':'one current native wrist RGB','train_eligible_starts':len(dataset),'validation_mode':'supervised_only_no_rollout','validation_segments':len(probe_dataset.episodes)}
     elif supervised_validation_probe_enabled:
         held_out = set(excluded)
         probe_dataset = EntityTrajectoryDataset(
@@ -877,37 +832,16 @@ def train(
         save_training_state(training_state, policy, optimizer, 0, rng, log)
     completed_step = start_step - 1
     segment_loop_started = time.monotonic()
-    if pile_schedule is not None:
-        import atexit
-        from so101.control_model.pile_training_loader import TrainingLoader
+    if view is not None:
         assert log['pile_consumed_cursor']==sum(r['batch_size'] for r in log['steps']) and len(log['steps'])==start_step-1
         segment_example_start=log['pile_consumed_cursor']
-        if batch_size==32:
-            from so101.control_model.balanced_sparse import BalancedSparse,VERSION
-            if dense_ready_lanes!=4 or micro_batch_size!=32 or dense_pile_mode!='parallel' or gradient_accumulation:raise ValueError('Physical batch 32 requires four quota lanes and one complete balanced forward/backward')
-            from so101.control_model.resident_loader import ResidentLoader, VERSION as RESIDENT
-            if rolling:
-                make_ds=lambda root: EntityTrajectoryDataset(root,policy.config.chunk_size,history_steps,entity_config.max_entities,normalization=normalization,excluded_sources=excluded,wrist_rgb_provider=dense_provider,current_rgb_only=True)
-                pile_loader=NativeRolling(snap,dataset,log,make_ds);log['ready_shuffle_contract']=ROLLING
-            elif dense_resident_piles:
-                pile_loader=ResidentLoader(pile_schedule,segment_example_start,dataset,collection,log)
-                log['ready_shuffle_contract']=RESIDENT
-            else:
-                if log.get('ready_shuffle_contract')==RESIDENT:raise ValueError('Resident checkpoint requires --dense-resident-piles')
-                log['ready_shuffle_contract']=VERSION;pile_loader=BalancedSparse(pile_schedule,segment_example_start,dataset,collection,log,output/'sparse-pass-ids')
-        elif dense_ready_lanes:
-            from so101.control_model.ready_shuffle import ReadyShuffle
-            assert dense_ready_lanes in (4,8) and dense_pile_mode=='parallel' and batch_size==micro_batch_size==8 and not gradient_accumulation
-            log['ready_shuffle_contract']='ready-pile-shuffle-v1';pile_loader=ReadyShuffle(pile_schedule,segment_example_start,dataset,collection,log,output/'ready-ids',dense_ready_lanes)
-        else:
-            assert 'ready_shuffle_contract' not in log,'cannot rewind ready-plan into ordinal sampler'
-            pile_loader=TrainingLoader(pile_schedule,log['pile_consumed_cursor'],dense_pile_mode=='parallel',dataset,collection)
+        make_ds=lambda root: EntityTrajectoryDataset(root,policy.config.chunk_size,history_steps,entity_config.max_entities,normalization=normalization,excluded_sources=excluded,wrist_rgb_provider=dense_provider,current_rgb_only=True)
+        pile_loader=NativeRolling(snap,dataset,log,make_ds)
         atexit.register(pile_loader.close)
     for step in range(start_step, steps + 1):
         if (output / "STOP").exists() or (dense_provider is not None and time.monotonic()-segment_start>=dense_segment_seconds):
             break
         step_start = time.monotonic()
-        if dense_provider is not None and pile_loader is None:dense_provider.begin_update()
         current_lr = scheduled_learning_rate(step, steps, learning_rate, learning_rate_schedule, warmup_fraction)
         for group in optimizer.param_groups:
             group["lr"] = current_lr
@@ -995,11 +929,9 @@ def train(
             wall=time.monotonic()-segment_loop_started; completed=step-start_step+1
             if pile_loader is not None:
                 cursor=log['pile_consumed_cursor']=pile_loader.committed(batch_size);row.update(pile_producer=pile_telemetry,pile_windows=pile_packets,batch_live_samples=pile_lasts,samples_seen=cursor,ordinal_start=cursor-batch_size,next_ordinal=cursor,image_batch_shape=list(batch['images'].shape),action_batch_shape=list(batch['actions'].shape),batch_fill_seconds=data_seconds,model_phase_start_monotonic=step_start+data_seconds,model_phase_end_monotonic=step_start+elapsed,segment_examples_per_hour=3600*(cursor-segment_example_start)/wall)
-                if dense_resident_piles:
-                    row.update({k:pile_telemetry[k] for k in ('batch_quota_misses','batch_command_counts','batch_command_targets')})
-                if dense_ready_lanes:log['ready_checkpoint_plan']=pile_loader.checkpoint_plan
-            row.update(action_head_max_delta=head_delta,last_live_sample=pile_last if pile_loader is not None else dense_provider.last,
-                       render_accounting=pile_accounting if pile_loader is not None else dense_provider.finish_update(batch_size),
+                row.update({k:pile_telemetry[k] for k in ('batch_quota_misses','batch_command_counts','batch_command_targets')})
+                log['ready_checkpoint_plan']=pile_loader.checkpoint_plan
+            row.update(action_head_max_delta=head_delta,last_live_sample=pile_last,render_accounting=pile_accounting,
                        segment_completed_updates=completed,segment_loop_wall_seconds=wall,
                        segment_updates_per_hour=3600*completed/wall)
         log["steps"].append(row)
@@ -1028,7 +960,7 @@ def train(
             evaluate_at(step)
         if (
             training_state is not None
-            and (rolling or step == start_step or step % checkpoint_interval == 0 or step == steps)
+            and (view is not None or step == start_step or step % checkpoint_interval == 0 or step == steps)
         ):
             save_training_state(
                 training_state,
@@ -1156,15 +1088,7 @@ def main() -> None:
         choices=("all", "action-output"),
         default="all",
     )
-    parser.add_argument('--dense-current-rgb-only',action='store_true',help='Render and encode only the current wrist RGB; keep all four causal state/action history steps')
-    parser.add_argument('--dense-wrist-graph-reuse',action='store_true',help='Use verified per-scene Metal graph for full-quality wrist RGB; no fallback or image cache')
-    parser.add_argument('--dense-first-hit-labels',action='store_true',help='Use verified nearest-hit path for dense wrist labels only; RGB renderer unchanged')
-    parser.add_argument('--dense-live-qualification',type=Path,help='Verified real entity-consumer receipt for dense live wrist input')
-    parser.add_argument('--dense-resident-piles',action='store_true',help='Use four resident pile workers with bounded per-command quotas at a sparse pass boundary')
-    parser.add_argument('--dense-ready-lanes',type=int,choices=[4,8],help='Ready-only RAM shuffle, four active piles, one or two replicas per pile')
-    parser.add_argument('--dense-pile-mode',choices=['serial','parallel'],help='Ordered four-resident-pile schedule; one or four in-flight requests')
-    parser.add_argument('--dense-pile-parent',type=Path,help='Clean verified signed-v3 A weights-only parent for fresh sampler phase')
-    parser.add_argument('--dense-segment-seconds',type=int,default=0,help='Graceful wall-time bound, within managed launcher lifetime')
+    parser.add_argument('--dense-segment-seconds',type=int,default=0,help='Graceful wall-time bound for training from an SFT view')
     args = parser.parse_args()
     train(
         args.collection,
@@ -1207,9 +1131,7 @@ def main() -> None:
         args.micro_batch_size,
         args.full_state_checkpoint,
         args.benchmark_only_allow_unadmitted,
-        **({'dense_pile_mode':args.dense_pile_mode,'dense_pile_parent':args.dense_pile_parent,'dense_ready_lanes':args.dense_ready_lanes or 0} if args.dense_pile_mode or args.dense_pile_parent else {}),
-        **({'dense_resident_piles':True} if args.dense_resident_piles else {}),
-        **({'dense_live_qualification':args.dense_live_qualification,'dense_segment_seconds':args.dense_segment_seconds,'dense_first_hit_labels':args.dense_first_hit_labels,'dense_wrist_graph_reuse':args.dense_wrist_graph_reuse,'current_rgb_only':args.dense_current_rgb_only} if args.dense_live_qualification is not None else {}),
+        dense_segment_seconds=args.dense_segment_seconds,
     )
 
 

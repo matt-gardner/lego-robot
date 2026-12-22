@@ -26,8 +26,8 @@ class StubOwner(Owner):
         self.p.amodal=SimpleNamespace(boxes=lambda scene,f,**kw:[None if f%2 else (scene.stamp+.1,0.,0.,0.,0.)]);self.admit=SimpleNamespace(check=self.check)
         self.static=('pile','static');self.binding=None;self.generation=1;self.label_window={};self.label_key=None
     def check(self,q):
-        ep=dict(recording_id='id',frames_sha256='frames',recording_sha256='recording');return q.get('source','src'),ep,[dict(tick=f*17,source_frame=f,command_roles=['object']) for f in range(q['offset'],q['offset']+51)]
-    def bind(self,md,pile):
+        ep=dict(recording_id='id',frames_sha256='frames',recording_sha256='recording');return q.get('source','src'),ep,[dict(tick=f*17,source_frame=f,command_roles=['object']) for f in range(q['offset'],q['offset']+51)],None
+    def bind(self,trajectory,pile):
         identity=(pile,'raw','sha',self.p.scene.stamp);prior=self.binding;self.binding=identity
         return 'resident' if identity==prior else 'rebind'
 

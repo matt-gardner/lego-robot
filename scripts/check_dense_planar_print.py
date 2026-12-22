@@ -6,7 +6,7 @@ import mitsuba as mi
 from PIL import Image
 from so101.live_dense_photo import _Library,_mesh,PROFILES
 from so101.dense_planar_print import SUPPORTED,printed_group
-from so101.control_model.dense_tape import read,write,sha
+from so101.control_model.files import read,write,sha
 
 
 def main():

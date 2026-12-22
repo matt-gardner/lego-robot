@@ -17,7 +17,7 @@ def echo(conn,catalog):
 
 def test_slot_tokens_order_timeout_and_cleanup(monkeypatch):
     monkeypatch.setattr(ipc,'_worker',echo)
-    with ipc.DenseRenderPool(nslots=4,reserve_bytes=0) as pool:
+    with ipc.DenseRenderPool(nslots=4,catalog=None,reserve_bytes=0) as pool:
         pids=[p.pid for p in pool.procs]
         for slot,o in [(0,0),(1,4),(2,2),(3,3)]: pool.submit(slot,o,.05 if slot==0 else .001)
         with pytest.raises(RuntimeError): pool.submit(1,5,0)
@@ -33,14 +33,10 @@ def test_slot_tokens_order_timeout_and_cleanup(monkeypatch):
 
 
 def test_static_key_separates_cad_and_rim_size_from_rebindable_pose():
-    import json
-    import numpy as np
     from so101.control_model.dense_render_request import topology
-    def key(parts=('a','b'),target=0,wall_x=0,wall_size=1,scale=1,assets='A'):
-        pack=dict(texts=np.asarray(json.dumps([json.dumps(dict(part_id=p,frame={'metres_per_ldu':scale})) for p in parts])),
-                  rim=np.asarray(json.dumps([[[wall_x,0,0],[wall_size,1,1],[1,0,0,0]]])),target=target)
-        return topology(pack,assets)[1]
-    assert key()==key(target=1,wall_x=43)
+    def key(parts=('a','b'),wall_x=0,wall_size=1,scale=1,assets='A'):
+        return topology([dict(part_id=p,frame={'metres_per_ldu':scale}) for p in parts],[[[wall_x,0,0],[wall_size,1,1],[1,0,0,0]]],assets)
+    assert key()==key(wall_x=43)
     for changed in [key(parts=('b','a')),key(wall_size=2),key(scale=2),key(assets='B')]:
         assert key()!=changed
 

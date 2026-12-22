@@ -1,50 +1,198 @@
-"""Join stable, checkpointed pile leases to the real four-lane renderer and authentic entity tensors."""
+"""Join stable, checkpointed pile leases to the four-lane renderer and authentic entity tensors."""
+from collections import Counter
+import hashlib
 import itertools
+import sys
 import threading
 import time
-from pathlib import Path
-from torch.utils.data import default_collate
-from .rolling_resident import Snapshot,RollingResident,require
-from .rolling_native_admission import admit
-from .dense_render_pool import DenseRenderPool
-from .pile_training_loader import DatasetBridge
-from .resident_any_ready import quotas
-from .ready_shuffle import keyed,deep_bytes
-from .dense_tape import read
 
-VERSION='rolling-native-resident-v1'
+import numpy as np
+import torch
+from torch.utils.data import default_collate
+
+from so101.sft_view import current
+from .dense_render_pool import DenseRenderPool
+from .rolling_resident import RollingResident, Snapshot, adopt, require
+
+VERSION = 'rolling-native-resident-v1'
+TASKS = ('view', 'grasp', 'place', 'push')
+LABELS = ('amodal_valid', 'amodal_features', 'command_visibility', 'command_depth_m', 'command_depth_valid',
+          'command_boxes', 'command_center_valid', 'visible_mask_command_boxes')
+
+
+def quotas(tasks):
+    n = Counter(tasks)
+    if sum(n.values()) != 32 or set(n) - set(TASKS):
+        raise ValueError('invalid physical batch')
+    return {'batch_quota_misses': sum(max(0, 8 - n[t]) for t in TASKS),
+            'batch_command_counts': {t: n[t] for t in TASKS}, 'batch_command_targets': dict.fromkeys(TASKS, 8)}
+
+
+def keyed(seed, *items):
+    return int.from_bytes(hashlib.sha256(':'.join(map(str, (seed, *items))).encode()).digest()[:8], 'big')
+
+
+def deep_bytes(x, seen=None):
+    seen = set() if seen is None else seen
+    if id(x) in seen:
+        return 0
+    seen.add(id(x))
+    n = sys.getsizeof(x)
+    if isinstance(x, torch.Tensor):
+        return n + x.untyped_storage().nbytes()
+    if isinstance(x, dict):
+        return n + sum(deep_bytes(k, seen) + deep_bytes(v, seen) for k, v in x.items())
+    if isinstance(x, (tuple, list)):
+        return n + sum(deep_bytes(v, seen) for v in x)
+    return n
+
+
+class SamplePayload:
+    """Feed one rendered window through the dataset's own sample assembly."""
+    queue_uint8 = True
+
+    def __init__(self, src, offset, request, payload, seed):
+        self.src, self.offset, self.req, self.data = src, offset, request, payload
+        self.role_rng = np.random.RandomState(seed)
+        self.reads = 0
+
+    def prepare(self, source, ep, rows, index, end):
+        assert source == self.src and index == self.offset and end == index + 50 and len(self.data['labels']) == 51
+        for row, label in zip(rows[index:end+1], self.data['labels'], strict=True):
+            assert all(row[k] == label[k] for k in ('tick', 'source_frame', 'command_roles'))
+            row.update({k: label[k] for k in LABELS})
+
+    def __call__(self, source, row):
+        assert self.reads == 0 and source == self.src and row['tick'] == self.req['ticks'][0]
+        self.reads += 1
+        return self.data['rgb']
+
+
+class DatasetBridge:
+    def __init__(self, ds, pool):
+        self.ds, self.pool, self.jobs = ds, pool, {}
+
+    def submit(self, slot, ordinal, index, pile_id, seed):
+        ei, f = self.ds.samples[index]
+        src, ep, rows = self.ds.episodes[ei]
+        w = rows[f:f+51]
+        req = dict(source=str(src), episode={k: ep[k] for k in ('recording_id', 'recording_sha256', 'target', 'task', 'dense_recording', 'frames_sha256')},
+                   pile_sha256=pile_id, offset=f, frames=[r['source_frame'] for r in w], ticks=[r['tick'] for r in w],
+                   roles=w[0]['command_roles'], reuse_label_window=True)
+        self.pool.submit(slot, ordinal, req)
+        self.jobs[slot] = (ordinal, index, pile_id, seed, req)
+
+    def receive(self, slot, timeout):
+        ordinal, index, pile_id, seed, req = self.jobs.pop(slot)
+        data = self.pool.result(slot, ordinal, timeout=timeout)
+        ei, f = self.ds.samples[index]
+        src, ep, rows = self.ds.episodes[ei]
+        last = data['last']
+        assert (last['recording_sha256'] == ep['recording_sha256'] and last['sample_index'] == f and last['tick'] == rows[f]['tick']
+                and last['images'][0]['sha256'] == hashlib.sha256(data['rgb'].tobytes()).hexdigest())
+        payload = SamplePayload(src, f, req, data, seed)
+        saved = self.ds.wrist_rgb_provider
+        self.ds.wrist_rgb_provider = payload
+        # Restore the original row objects after assembling the genuine sample. No geometry cache.
+        original = rows[f:f+51]
+        rows[f:f+51] = [r.copy() for r in original]
+        try:
+            sample = self.ds[index]
+            assert payload.reads == 1
+        finally:
+            rows[f:f+51] = original
+            self.ds.wrist_rgb_provider = saved
+        return dict(slot=slot, ordinal=ordinal, index=index, pile_id=pile_id, sample=sample, last=last,
+                    accounting=data['accounting'], telemetry=data['telemetry'])
+
 
 class NativeRolling:
-    def __init__(self,snapshot,dataset,log,make_dataset):
-        self.store=snapshot.store;self.outputs=snapshot.outputs;self.make_dataset=make_dataset;self.cursor=log['pile_consumed_cursor'];self.tokens=itertools.count(1);self.lock=threading.Lock();self.pool=None;self.bind(snapshot,dataset)
-        plan=log['ready_checkpoint_plan'];require(plan['step']==log['steps'][-1]['step'],'cursor/optimizer step mismatch');self.q=RollingResident(snapshot,plan,capacity=32,produce=self.produce);self.checkpoint_plan=plan
-    def bind(self,s,ds):
-        if self.pool:self.pool.close()
-        self.indices={}
-        for ix,(ei,f) in enumerate(ds.samples):
-            src,e,rows=ds.episodes[ei];k=e['recording_sha256']+':'+str(rows[f]['source_frame']);p,t,seg,off,_=s.data[k];require(str(src)==seg and f==off and t==e['task'],'native dataset binding mismatch');self.indices[k]=ix
-        require(len(self.indices)==len(s.data)==len(ds.samples),'native population mismatch');self.pool=DenseRenderPool(nslots=4,catalog=s.root/'collection.json');self.bridge=DatasetBridge(ds,self.pool);self.bridge.queue_uint8=True
-    def produce(self,s,k):
+    def __init__(self, snapshot, dataset, log, make_dataset):
+        self.store = snapshot.store
+        self.make_dataset = make_dataset
+        self.cursor = log['pile_consumed_cursor']
+        self.tokens = itertools.count(1)
+        self.lock = threading.Lock()
+        self.pool = None
+        self.bind(snapshot, dataset)
+        plan = adopt(log['ready_checkpoint_plan'], snapshot)
+        require(plan['step'] == log['steps'][-1]['step'], 'cursor/optimizer step mismatch')
+        self.q = RollingResident(snapshot, plan, capacity=32, produce=self.produce)
+        self.checkpoint_plan = plan
+
+    def bind(self, s, ds):
+        if self.pool:
+            self.pool.close()
+        self.indices = {}
+        for ix, (ei, f) in enumerate(ds.samples):
+            src, e, rows = ds.episodes[ei]
+            k = e['recording_sha256'] + ':' + str(rows[f]['source_frame'])
+            _, t, seg, off, _ = s.data[k]
+            require(str(src) == seg and f == off and t == e['task'], 'native dataset binding mismatch')
+            self.indices[k] = ix
+        require(len(self.indices) == len(s.data) == len(ds.samples), 'native population mismatch')
+        self.pool = DenseRenderPool(nslots=4, catalog=s.root)
+        self.bridge = DatasetBridge(ds, self.pool)
+
+    def produce(self, s, k):
         # Single-worker executors have a stable pile-N prefix. Only tensor assembly mutates dataset rows/provider.
-        slot=int(threading.current_thread().name.split('_')[0].removeprefix('pile-'));i=self.indices[k];pile,t,src,f,_=s.data[k];seed=keyed(61000,VERSION,self.q.epoch,k)&0xffffffff;tok=next(self.tokens);st=time.monotonic();self.bridge.submit(slot,tok,i,pile,seed)
-        deadline=st+360
+        slot = int(threading.current_thread().name.split('_')[0].removeprefix('pile-'))
+        i = self.indices[k]
+        pile, t, src, f, _ = s.data[k]
+        seed = keyed(61000, VERSION, self.q.epoch, k) & 0xffffffff
+        token = next(self.tokens)
+        begin = time.monotonic()
+        self.bridge.submit(slot, token, i, pile, seed)
         while not self.pool.poll_ready(slot):
-            if time.monotonic()>deadline:raise TimeoutError((slot,k))
+            if time.monotonic() > begin + 360:
+                raise TimeoutError((slot, k))
             time.sleep(.005)
-        with self.lock:p=self.bridge.receive(slot,timeout=10)
-        require(deep_bytes(p)<=2*1024**2,'rendered packet exceeds reservation');p.update(window_id=k,recording=s.segments[src][0]['recording_id'],source_frame_start=int(k.split(':')[1]),sparse_task=t,sparse_pass=self.q.epoch,execution_lane=slot,worker_seed=seed,sampler=VERSION,revision=s.revision,producer_token=tok,enqueued_monotonic=st,ready_monotonic=time.monotonic());return p
+        with self.lock:
+            p = self.bridge.receive(slot, timeout=10)
+        require(deep_bytes(p) <= 2*1024**2, 'rendered packet exceeds reservation')
+        p.update(window_id=k, recording=s.segments[src][0]['recording_id'], source_frame_start=int(k.split(':')[1]), sparse_task=t,
+                 sparse_pass=self.q.epoch, execution_lane=slot, worker_seed=seed, sampler=VERSION, revision=s.revision,
+                 producer_token=token, enqueued_monotonic=begin, ready_monotonic=time.monotonic())
+        return p
+
     def refresh(self):
-        pin=read(self.store/'CURRENT.json');s=self.q.snap
-        if s.pin!=pin:
-            new=Snapshot(self.store,self.outputs,revision=pin);admit(new.root);self.q.refresh(new);self.bind(new,self.make_dataset(new.root))
-    def get_batch(self,n):
-        require(n==32,'physical batch 32 required');st=time.monotonic();self.refresh();pairs=self.q.take()
+        revision = current(self.store)
+        if self.q.snap.revision != revision:
+            new = Snapshot(self.store, revision=revision)
+            self.q.refresh(new)
+            self.bind(new, self.make_dataset(new.root))
+
+    def get_batch(self, n):
+        require(n == 32, 'physical batch 32 required')
+        begin = time.monotonic()
+        self.refresh()
+        pairs = self.q.take()
         while pairs is None:
-            if not self.q.next_pass():time.sleep(5);self.refresh()
-            pairs=self.q.take()
-        packets=[p for k,p in pairs];ks=[k for k,p in pairs];s=self.q.snap;require(len(set.union(*(s.intervals(k) for k in ks)))==32*50,'overlapping optimizer windows');batch=default_collate([p['sample'] for p in packets]);require(tuple(batch['images'].shape)==(32,1,3,240,320) and tuple(batch['actions'].shape)==(32,50,6) and tuple(batch['history_state'].shape)==(32,4,6),'tensor shape mismatch');batch['images']=batch['images'].float().div_(255)
-        stats=dict(queue_wait_s=time.monotonic()-st,execution_lanes=4,revision=s.revision,revision_receipt=s.pin['receipt'],intake=read(s.root/'summary.json'),coverage_obligations=len(self.q.expected),sampler=VERSION,**quotas(p['sparse_task'] for p in packets));info=[dict({k:v for k,v in p.items() if k not in ('sample','accounting','last')},**{'ordinal':self.cursor+j}) for j,p in enumerate(packets)];lasts=[p['last'] for p in packets];ac=[p['accounting'] for p in packets];combined={k:sum((v[k] for v in ac),[]) if k=='recording_ids' else sum(v[k] for v in ac) for k in ac[0]};return batch,lasts[-1],combined,{**info[-1],**stats},info,lasts
-    def committed(self,n):
-        require(n==32,'physical batch mismatch');self.checkpoint_plan=self.q.commit(self.q.last_step+1);self.cursor+=n;return self.cursor
+            if not self.q.next_pass():
+                time.sleep(5)
+                self.refresh()
+            pairs = self.q.take()
+        packets = [p for _, p in pairs]
+        s = self.q.snap
+        require(len(set.union(*(s.intervals(k) for k, _ in pairs))) == 32*50, 'overlapping optimizer windows')
+        batch = default_collate([p['sample'] for p in packets])
+        require(tuple(batch['images'].shape) == (32, 1, 3, 240, 320) and tuple(batch['actions'].shape) == (32, 50, 6)
+                and tuple(batch['history_state'].shape) == (32, 4, 6), 'tensor shape mismatch')
+        batch['images'] = batch['images'].float().div_(255)
+        stats = dict(queue_wait_s=time.monotonic()-begin, execution_lanes=4, revision=s.revision, intake=s.view.report['summary'],
+                     coverage_obligations=len(self.q.expected), sampler=VERSION, **quotas(p['sparse_task'] for p in packets))
+        info = [{**{k: v for k, v in p.items() if k not in ('sample', 'accounting', 'last')}, 'ordinal': self.cursor+j}
+                for j, p in enumerate(packets)]
+        lasts, counts = [p['last'] for p in packets], [p['accounting'] for p in packets]
+        combined = {k: sum((v[k] for v in counts), []) if k == 'recording_ids' else sum(v[k] for v in counts) for k in counts[0]}
+        return batch, lasts[-1], combined, {**info[-1], **stats}, info, lasts
+
+    def committed(self, n):
+        require(n == 32, 'physical batch mismatch')
+        self.checkpoint_plan = self.q.commit(self.q.last_step+1)
+        self.cursor += n
+        return self.cursor
+
     def close(self):
-        self.q.close();self.pool.close()
+        self.q.close()
+        self.pool.close()

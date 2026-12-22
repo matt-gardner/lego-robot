@@ -21,6 +21,7 @@ sys.path[:0] = [str(REPO / "src")]
 import legophys  # noqa: E402
 from legophys import robot_file  # noqa: E402
 from so101 import grasp_slip  # noqa: E402
+from so101.pile_state import load_pile  # noqa: E402
 
 ROBOT = REPO / "rust/legophys/robot/so101.legophys-robot.json"
 MANIFESTS = Path("/mnt/dockyard/lego-robot-data/outputs/rust-catalog-v2/pile-eligible-277/manifests")
@@ -67,13 +68,12 @@ def run(a):
         rep["lean_box"] = {"center_m": [face_x + bh[0], a.xy[1], TABLE_Z + bh[2]], "half_m": bh.tolist(),
                            "id": w.add_static_box([face_x + float(bh[0]), a.xy[1], TABLE_Z + float(bh[2])], bh.tolist(), [1., 0., 0., 0.], None)}
     if a.pile:
-        pile = json.loads((Path(a.pile) / "pile.json").read_text())
-        pieces = Path(a.pile).parent / "pieces"
+        pile = load_pile(a.pile)
         w, robot = robot_file.load(a.robot)
         pids = []
-        for row, pose in list(zip(pile["plan"], pile["final_poses_xyzwxyz"]))[:a.pile_parts]:
-            t_ = (pieces / f"{row['part_id']}.json").read_text()
-            pids.append((w.add_catalog_part(t_, (np.asarray(pose[:3]) + [a.xy[0], a.xy[1], 0.]).tolist(), pose[3:]) - 1, t_))
+        for raw, pose in list(zip(pile.part_bytes, pile.poses))[:a.pile_parts]:
+            t_ = raw.decode()
+            pids.append((w.add_catalog_part(t_, (pose[:3] + [a.xy[0], a.xy[1], 0.]).tolist(), pose[3:].tolist()) - 1, t_))
         w.control(list(w.joints()))
         w.step(round(a.pile_settle_s / w.dt))
         P = np.asarray(w.poses())
@@ -294,7 +294,7 @@ if __name__ == "__main__":
     ap.add_argument("--close", type=float, default=-0.17453)
     ap.add_argument("--grip-dz", type=float, default=0.0)
     ap.add_argument("--lift-dz", type=float, default=0.06)
-    ap.add_argument("--pile", help="pile dir (pile.json + ../pieces): grasp its highest part instead of a spawned brick")
+    ap.add_argument("--pile", help="published pile dir: grasp its highest part instead of a spawned brick")
     ap.add_argument("--pile-parts", type=int, default=30)
     ap.add_argument("--pile-settle-s", type=float, default=1.0)
     ap.add_argument("--lean-box", action="store_true", help="tilt about y and lean on a static box (needs add_static_box)")

@@ -73,12 +73,28 @@ Sources:
 
 ## Project layout
 
-The AWS checkout is `/mnt/dockyard/lego-robot`. Persistent datasets, experiment
-outputs, and Hugging Face caches live separately under
-`/mnt/dockyard/lego-robot-data/{data,outputs,hf}`. The checkout's ignored
-`data` and `outputs` symlinks preserve existing relative-path commands.
-Set `HF_HOME=/mnt/dockyard/lego-robot-data/hf` when using the migrated cache.
-Neither datasets nor model/checkpoint files belong in Git.
+The AWS checkout is `/mnt/dockyard/lego-robot`. Store project artifacts outside
+Git under `/mnt/dockyard/lego-robot-data`. The retention layout is:
+
+- `data/piles/`: all piles, including the assets needed to load them.
+- `data/catalog/`: the full LEGO catalog and its referenced assets.
+- `data/trajectories/`: one verified successful physics recording per distinct
+  command, pile, initial state, target pieces, and target bounding boxes,
+  regardless of prior training admission or use. Keep the original recorded
+  physics states and actions plus the manifest and provenance here. Prefer the
+  most complete, replayable recording when successful attempts share a key.
+- `checkpoints/`: the two newest complete, resumable checkpoints from the best
+  training run, with the files needed to reload them and the evaluation summary
+  used to select the run.
+- `outputs/`: disposable working space. Do not depend on it for the only copy
+  of a retained artifact or any file needed to load one. Before clearing a
+  legacy outputs tree, verify that its keep-set has been promoted, including
+  dependencies, and that no active job is writing there.
+
+Historical paths in this README may reflect earlier layouts. The checkout's
+ignored symlinks can preserve existing relative-path commands. Set
+`HF_HOME=/mnt/dockyard/lego-robot-data/hf` when using the separate rebuildable
+cache.
 
 The read-only dashboard is served at
 `https://server.mgardner.org/lego-robot/`, behind Cloudflare Access. Its

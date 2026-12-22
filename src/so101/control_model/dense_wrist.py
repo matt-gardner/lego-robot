@@ -1,7 +1,4 @@
 """Wrist-only RGB and pose-dependent entity supervision from recorded Rust states."""
-import json
-from pathlib import Path
-
 import mitsuba as mi
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -12,31 +9,26 @@ from so101.dense_oriented_command import projected_disk_mask
 
 
 class DenseWristScene(RecordedPhotoRenderer):
-    wrist_only = True
-    first_hit_labels = False  # Historical runs retain the full intersection.
+    first_hit_labels = False
 
-    def __init__(self, path, *, variant='llvm_ad_rgb'):
-        super().__init__(path, variant=variant)
-        self.bind_command(json.loads((Path(path)/'frozen_command_source.json').read_text()))
+    def __init__(self, trajectory, *, variant='llvm_ad_rgb'):
+        super().__init__(trajectory, variant=variant)
+        self._bind_command(trajectory.command)
         yy, xx = np.mgrid[:240, :320]
         self.pixel_centers = mi.Point2f((xx.ravel()+.5)/320, (yy.ravel()+.5)/240)
 
-    def bind_command(self, frozen):
-        if (frozen['target_index'], frozen['target_part']) != (self.target_index, self.target_part):
-            raise ValueError('Frozen command target and recorded body differ')
-        self.phrase = frozen['command']
+    def bind_trajectory(self, trajectory):
+        super().bind_trajectory(trajectory)
+        self._bind_command(trajectory.command)
+
+    def _bind_command(self, command):
+        self.phrase = command['phrase']
         self.goal = None
         if self.phrase in ('push', 'place'):
-            xy = frozen['goal_xy']
-            if isinstance(xy,str):
-                xy = xy.split(',')
-            self.goal = np.asarray([float(xy[0]), float(xy[1]), -.003])
+            self.goal = np.asarray([*command['goal_xy'], -.003])
         elif self.phrase not in ('view','grasp'):
             raise ValueError('Unknown dense command')
         self.target_shape = next(s for s in self._sc.shapes() if s.id() == f'b{self.target_index}')
-
-    def render_source(self):
-        raise RuntimeError('No external RGB input in the entity controller')
 
     def wrist_labels(self, frame):
         self._frame(frame)

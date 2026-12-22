@@ -15,6 +15,7 @@ import numpy as np
 import legophys
 import legophys._native
 from legophys import robot_file
+from so101.pile_state import load_pile
 
 ROBOT = Path(__file__).resolve().parents[1] / "rust/legophys/robot/so101.legophys-robot.json"
 # Fixed-jaw tip midpoint (fixed_jaw_sph_tip2/3) in the gripper (link 4) frame.
@@ -115,8 +116,7 @@ def grasp_probe(w, limits, ids, q0):
 def main(pile_dir, out_dir):
     pile_dir, out_dir = Path(pile_dir), Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=False)
-    pile = json.loads((pile_dir / "pile.json").read_text())
-    pieces = pile_dir.parent / "pieces"
+    pile = load_pile(pile_dir)
     report = {"schema": "rust-arm-catalog-pile-ENGINE-PROBE-v1",
               "record_kind": "ENGINE_PROBE_NOT_DEMONSTRATION",
               "warning": "Scripted engine probe. Never a demonstration, trajectory, training or collection record.",
@@ -128,11 +128,9 @@ def main(pile_dir, out_dir):
     report["robot_file_sha256"] = robot.sha256
     if True:
         n_mj = len(w.poses())
-        final = np.asarray(pile["final_poses_xyzwxyz"])
+        final = pile.poses
         ids = []
-        for row, pose in zip(pile["plan"], final):
-            text = (pieces / f"{row['part_id']}.json").read_bytes()
-            assert sha(text) == row["manifest_sha256"]
+        for text, pose in zip(pile.part_bytes, final):
             body_id = w.add_catalog_part(text.decode(), (pose[:3] + PILE_OFFSET).tolist(), pose[3:].tolist())
             ids.append(body_id - 1)  # internal body ID (table=0) -> poses() index
         if ids != list(range(n_mj, n_mj + len(final))):

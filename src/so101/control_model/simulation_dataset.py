@@ -17,6 +17,7 @@ from so101.control_model.command import (
 from so101.collection_sources import collection_sources
 from so101.simulation_corpus import load_catalog, validate_clean_expert
 from so101.episode_storage import EpisodeStorage
+from so101.sft_view import HISTORY, HORIZON, KIND, SftView, is_sft_view, starts
 
 
 class EntityTrajectoryDataset(Dataset):
@@ -36,18 +37,14 @@ class EntityTrajectoryDataset(Dataset):
     ):
         if horizon <= 0 or history_steps <= 0:
             raise ValueError("horizon and history_steps must be positive")
-        report = load_catalog(collection)
+        self.view = SftView(collection) if is_sft_view(collection) else None
+        report = self.view.report if self.view is not None else load_catalog(collection)
         self.wrist_rgb_provider = wrist_rgb_provider
-        self.dense_live = report.get('kind') == 'dense-wrist-entity-v1'
-        if self.dense_live and (wrist_rgb_provider is None or storage_path is not None):
-            raise ValueError('Dense entity samples require authentic live wrist provider, no stored image path')
-        self.simulated_commands = report.get('simulated_amodal_segments')
-        if self.simulated_commands is not None and (not current_rgb_only or not self.dense_live or 'planner_annotations_sha256' in report):raise ValueError('Simulated planner conditioning requires a dedicated one-image dense phase')
-        self.planner = None
-        if 'planner_annotations_sha256' in report:
-            if not self.dense_live or not current_rgb_only:raise ValueError('Planner snapshot requires one-current-image dense mode')
-            from so101.control_model.dense_planner import PlannerCommands
-            self.planner=PlannerCommands(collection/'planner-wrist.json',report['planner_annotations_sha256'])
+        self.dense_live = self.view is not None
+        if self.dense_live and (wrist_rgb_provider is None or storage_path is not None or not current_rgb_only):
+            raise ValueError('SFT view samples require a live wrist provider and one current image, not stored images')
+        if not self.dense_live and report.get('kind') == KIND:
+            raise ValueError('Dense recordings load only through an SFT view')
         self.storage = EpisodeStorage(storage_path) if storage_path is not None else None
         if self.storage is not None and self.storage.catalog != report:
             self.storage.close()
@@ -76,24 +73,22 @@ class EntityTrajectoryDataset(Dataset):
             self._storage_keys[source] = Path(source_key)
             if source.resolve() in excluded:
                 continue
-            episode = json.loads(self.read_bytes(source, "episode.json"))
+            if self.dense_live:
+                episode, rows = self.view.segment(source_key)
+            else:
+                episode = json.loads(self.read_bytes(source, "episode.json"))
+                rows = None
             if "scene_version" in report and episode["initial"].get("scene_version") != report["scene_version"]:
                 raise ValueError(f"{source}: mixed physics versions in entity collection")
             if tasks is not None and episode["task"] not in tasks:
                 continue
-            rows = [
-                json.loads(line)
-                for line in self.read_bytes(source, "frames.jsonl").splitlines()
-            ]
+            if rows is None:
+                rows = [json.loads(line) for line in self.read_bytes(source, "frames.jsonl").splitlines()]
             validate_clean_expert(episode, rows)
             if "initial_history_action" in episode:
                 initial_action = np.asarray(episode["initial_history_action"], dtype=np.float32)
                 if initial_action.shape != (6,) or not np.isfinite(initial_action).all():
                     raise ValueError(f"{source}: invalid initial action-history state")
-            if self.dense_live:
-                from so101.control_model.dense_tape import sha
-                if sha(source/'frames.jsonl') != episode['frames_sha256'] or not all('source_frame' in r and 'tick' in r and 'command_roles' in r for r in rows):
-                    raise ValueError(f'{source}: invalid dense tape or provenance')
             if not rows or (not self.dense_live and any(
                 key not in row
                 for row in rows
@@ -120,16 +115,9 @@ class EntityTrajectoryDataset(Dataset):
             )):
                 raise ValueError(f"{source}: inconsistent command entities")
             if self.dense_live:
-                from so101.control_model.dense_tape import starts
-                indices=starts(rows,history_steps,horizon)
-                if not indices or len(indices)!=episode['eligible_starts']:raise ValueError('Dense segment/horizon mismatch')
-                if self.simulated_commands is not None:
-                    offsets=self.simulated_commands[str(source)]['eligible_offsets'];assert offsets==sorted(set(offsets)) and set(offsets)<=set(indices)
-                    indices=offsets
-                    if not indices:continue
-                if self.planner is not None:
-                    indices=[i for i in indices if self.planner.get(episode,rows[i]) is not None]
-                    if not indices:continue
+                if (history_steps, horizon) != (HISTORY, HORIZON):raise ValueError('SFT view windows have fixed history and horizon')
+                indices=report['segments'][source_key]['offsets'];assert indices==sorted(set(indices)) and set(indices)<=set(starts(rows))
+                if not indices:continue
             else: indices=range(len(rows))
             episode_index = len(self.episodes)
             self.episodes.append((source, episode, rows))
@@ -311,7 +299,7 @@ class EntityTrajectoryDataset(Dataset):
 
         future_boxes = pad(np.asarray([
             np.column_stack((
-                rows[i]['amodal_features' if self.simulated_commands is not None else 'command_boxes'],
+                rows[i]['amodal_features' if self.dense_live else 'command_boxes'],
                 rows[i]["command_visibility"],
             ))[entity_order]
             for i in box_indices
@@ -350,15 +338,11 @@ class EntityTrajectoryDataset(Dataset):
             dtype=np.float32,
         )
         current_box = np.zeros((self.max_entities, 5), dtype=np.float32)
-        if self.simulated_commands is not None:
+        if self.dense_live:
             geometry=rows[index]['amodal_features'];visibility=rows[index]['command_visibility']
             future_center_valid[:,:entity_count]=np.asarray([np.asarray(rows[i]['amodal_valid'])[entity_order] for i in box_indices],dtype=np.float32)
-        elif self.planner is not None:
-            observed=self.planner.get(episode,rows[index])
-            if observed is None:raise ValueError('No causal geometry for this decision')
-            geometry,visibility=observed
         else:
-            geometry=rows[index]['visible_mask_command_boxes' if self.dense_live else 'command_boxes'];visibility=rows[index]['command_visibility']
+            geometry=rows[index]['command_boxes'];visibility=rows[index]['command_visibility']
         current_box[:entity_count]=np.asarray(geometry,dtype=np.float32)[entity_order]
         current_visibility=np.zeros(self.max_entities,dtype=np.float32)
         current_visibility[:entity_count]=np.asarray(visibility,dtype=np.float32)[entity_order]
@@ -402,7 +386,7 @@ class EntityTrajectoryDataset(Dataset):
             ),
             "action_is_pad": torch.from_numpy(future_pad),
             "entity_box": torch.from_numpy(current_box),
-            **({'entity_box_valid':torch.from_numpy(current_box[:,2]>0)} if self.simulated_commands is not None else {}),
+            **({'entity_box_valid':torch.from_numpy(current_box[:,2]>0)} if self.dense_live else {}),
             "entity_visibility": torch.from_numpy(current_visibility),
             "entity_depth_m": torch.from_numpy(current_depth),
             "entity_depth_valid": torch.from_numpy(current_depth_valid),
@@ -415,7 +399,7 @@ class EntityTrajectoryDataset(Dataset):
             "future_depth_m": torch.from_numpy(future_depth),
             "future_depth_valid": torch.from_numpy(future_depth_valid),
             "future_center_valid": torch.from_numpy(future_center_valid),
-            **({'future_shape_valid':torch.from_numpy(future_center_valid.copy())} if self.simulated_commands is not None else {}),
+            **({'future_shape_valid':torch.from_numpy(future_center_valid.copy())} if self.dense_live else {}),
             "task": (
                 task_phase_prompt(episode["task"], rows[index].get("phase", ""))
                 if self.phase_prompts

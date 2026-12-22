@@ -1,33 +1,36 @@
-"""Independently verify published Rust catalog piles: hashes, restore, and rest."""
-import hashlib
+"""Verify published Rust piles by cold-resetting the JSON and shared catalog."""
+import argparse
 import json
-import sys
+import math
 from pathlib import Path
 
-import numpy as np
-import legophys
-import legophys._native
+from so101.pile_state import cold_world
 
-root = Path(sys.argv[1])
-manifest = json.loads((root / "manifest.json").read_text())
-native = hashlib.sha256(Path(legophys._native.__file__).read_bytes()).hexdigest()
-assert native == manifest["engine"]["native_sha256"], "engine binary differs from builder"
-for pid, row in manifest["parts"].items():
-    assert hashlib.sha256((root / "pieces" / f"{pid}.json").read_bytes()).hexdigest() == row["sha256"]
-bad = []
-piles = sorted(root.glob("pile_*"))
-for d in piles:
-    pile = json.loads((d / "pile.json").read_text())
-    snap = (d / "world.snapshot").read_bytes()
-    ok = hashlib.sha256(snap).hexdigest() == pile["snapshot_sha256"]
-    w = legophys.World.restore(snap)
-    p0 = np.asarray(w.poses())
-    ok &= np.allclose(p0, pile["final_poses_xyzwxyz"], atol=0, rtol=0)
-    w.step(1000)  # 2 more seconds of native dynamics
-    drift = float(np.abs(np.asarray(w.poses())[:, :3] - p0[:, :3]).max())
-    ok &= drift < 1e-3
-    print(d.name, len(pile["plan"]), "parts drift_m=%.2e" % drift, "OK" if ok else "FAIL")
-    if not ok:
-        bad.append(d.name)
-print(json.dumps({"piles": len(piles), "failed": bad, "engine": legophys.__version__, "native_sha256": native}))
-sys.exit(1 if bad else 0)
+
+def verify(path):
+    world = cold_world(path)
+    initial = world.poses()
+    world.step(1000)
+    final = world.poses()
+    drift = max(abs(x - y) for a, b in zip(initial, final, strict=True)
+                for x, y in zip(a[:3], b[:3]))
+    ok = all(math.isfinite(x) for p in final for x in p) and drift < 1e-3
+    print(path.parent.name, len(initial), 'parts drift_m=%.2e' % drift, 'OK' if ok else 'FAIL', flush=True)
+    return ok
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('roots', type=Path, nargs='+', help='pile directories or a directory containing them')
+    args = parser.parse_args()
+    paths = [p for r in args.roots for p in ([r / 'pile.json'] if (r / 'pile.json').is_file()
+                                             else sorted(r.glob('pile_*/pile.json')))]
+    if not paths:
+        parser.error('no pile.json files found')
+    bad = [str(path) for path in paths if not verify(path)]
+    print(json.dumps({'piles': len(paths), 'failed': bad}))
+    return bool(bad)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

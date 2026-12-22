@@ -16,6 +16,7 @@ import numpy as np
 REPO = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(REPO / "src")]
 from legophys import robot_file  # noqa: E402
+from so101.pile_state import load_pile  # noqa: E402
 
 ROBOT = REPO / "rust/legophys/robot/so101.legophys-robot.json"
 PILE_OFFSET = np.array([.23, .01, 0.])
@@ -30,13 +31,11 @@ def main():
     ap.add_argument("--max-parts", type=int, default=40)
     ap.add_argument("--out")
     a = ap.parse_args()
-    pile = json.loads((a.pile / "pile.json").read_text())
-    pieces = a.pile.parent / "pieces"
+    pile = load_pile(a.pile)
     w, robot = robot_file.load(ROBOT)
     ids, masses = [], []
-    for row, pose in list(zip(pile["plan"], pile["final_poses_xyzwxyz"]))[:a.max_parts]:
-        text = (pieces / f"{row['part_id']}.json").read_text()
-        ids.append(w.add_catalog_part(text, (np.asarray(pose[:3]) + PILE_OFFSET).tolist(), pose[3:]) - 1)
+    for raw, pose in list(zip(pile.part_bytes, pile.poses))[:a.max_parts]:
+        ids.append(w.add_catalog_part(raw.decode(), (pose[:3] + PILE_OFFSET).tolist(), pose[3:].tolist()) - 1)
     masses = np.array([p["mass_kg"] for p in w.body_mass_properties()])[ids] if hasattr(w, "body_mass_properties") else None
     q0 = np.asarray(w.joints())
     w.control(q0.tolist())
@@ -99,9 +98,9 @@ def main():
                     PP, VV = np.asarray(w.poses()), np.asarray(w.velocities())
                     exports.append({"t": w.time, "schema": "pile-state-v1 (fasttests load_state compatible bodies)",
                                     "note": "pile-only export from push_pile (arm removed); velocities = World.velocities() rows",
-                                    "bodies": [{"id": i + 1, "name": prow["part_id"], "manifest_path": str(pieces / f"{prow['part_id']}.json"),
+                                    "bodies": [{"id": i + 1, "name": pid,
                                                 "pose_xyz_wxyz": PP[i].tolist(), "vel": VV[i].tolist()}
-                                               for i, prow in zip(ids, pile["plan"])],
+                                               for i, pid in zip(ids, pile.part_ids)],
                                     "arm_poses": w.arm_poses(), "arm_contacts": [list(c) for c in w.current_arm_contacts()]})
             if WATCH and WATCH[0] <= w.time <= WATCH[1]:
                 b = WATCH[2]

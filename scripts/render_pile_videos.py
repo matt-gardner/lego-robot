@@ -19,6 +19,7 @@ import numpy as np
 from so101 import pathtrace_recordings as production
 from so101.behavior_live_rgb import known_render_profile
 from so101.catalog_curved_cells import append_native_catalog_body
+from so101.pile_state import load_pile
 
 DATA = Path("/Library/MgardnerWeb/private/data/lego-robot-data")
 sha = lambda p: hashlib.sha256(Path(p).read_bytes()).hexdigest()
@@ -193,18 +194,8 @@ def main():
         # v8 layout: seed_<S>/pile_0001 and seed_<S>/failed_attempt_*; prefix the seed so names are unique.
         stem = (f"{pile_dir.parent.name}_{pile_dir.name}" if pile_dir.parent.name.startswith("seed_")
                 else pile_dir.name)
-        pile = json.loads((pile_dir/"pile.json").read_bytes())
-        manifests = {}
-        for step in pile["plan"]:
-            pid = step["part_id"]
-            if pid in manifests: continue
-            path = local(step["manifest"]) if step.get("manifest") else (
-                pile_dir.parent/"pieces"/f"{pid}.json" if (pile_dir.parent/"pieces"/f"{pid}.json").exists() else
-                local(pile["pile_eligible_list"]["path"]).parent/"manifests"/f"{pid}.json")
-            raw = path.read_bytes()
-            if step.get("manifest_sha256") and hashlib.sha256(raw).hexdigest() != step["manifest_sha256"]:
-                raise ValueError(f"manifest pin mismatch {pid}")
-            manifests[pid] = json.loads(raw)
+        loaded = load_pile(pile_dir)
+        pile, manifests = loaded.doc, dict(zip(loaded.part_ids, loaded.parts))
         times, poses = load_recording(pile_dir, pile)
         final = poses[-1]
         centre = np.r_[np.median(final[:, :2], 0), 0.]

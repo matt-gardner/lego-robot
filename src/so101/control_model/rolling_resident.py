@@ -7,56 +7,45 @@ enqueue, file mtime, or a separately written cursor. Pass tail waits for additio
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from pathlib import Path
-import hashlib
-import json
-import os
 import threading
-from types import SimpleNamespace
-from .dense_tape import read, sha, starts
-from .sparse_windows import SparsePass
+from so101.sft_view import SftView, canonical_digest, current
+from .sparse_windows import WindowIntervals
 
 
 def require(v, why):
     if not v:raise ValueError(why)
 
 
-def digest(x):return hashlib.sha256(json.dumps(x,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+digest = canonical_digest
 
 
 class Snapshot:
-    """Resolve published paths locally without creating symlinks in host mounts."""
-    def __init__(self,store,outputs,*,revision=None):
-        self.store=Path(store);self.outputs=Path(outputs);pin=read(self.store/'CURRENT.json') if revision is None else revision
-        self.revision=pin['revision'];require(len(self.revision)==64 and all(c in '0123456789abcdef' for c in self.revision),'invalid revision')
-        self.root=self.store/'revisions'/self.revision;r=self.root/'receipt.json';require(sha(r)==pin['receipt'],'unbound revision receipt');self.pin=dict(pin);receipt=read(r)
-        require(receipt['revision']==self.revision and set(receipt['files'])=={'collection.json','sources.json','summary.json','split.json','normalization.json'},'incomplete rolling receipt')
-        for name,value in receipt['files'].items():require(sha(self.root/name)==value,'revision file changed: '+name)
-        self.cat=read(self.root/'collection.json');self.norm=receipt['files']['normalization.json'];split=read(self.root/'split.json');c=self.cat
-        require(split['training']['all']==c['train_segments'] and split['validation']==c['validation_segments'] and not set(c['train_segments'])&set(c['validation_segments']),'split identity mismatch');self.held=digest([sorted(c['validation_segments']),c['reserved20_manifest_sha256']]);self.data={};self.segments={};samples=[];episodes=[]
-        for src in c['train_segments']:
-            p=self.local(src);md=read(p/'episode.json');rid=md['recording_id'];rec=c['recordings'][rid];h=md['recording_sha256'];require(src in rec['segments'] and rec['recording_sha256']==h and rec['command']==md['task'] and md['split']=='train','segment identity mismatch');require(sha(p/'frames.jsonl')==md['frames_sha256'],'frame digest mismatch');rows=list(map(json.loads,(p/'frames.jsonl').read_text().splitlines()));offsets=c['simulated_amodal_segments'][src]['eligible_offsets'];allowed=set(starts(rows,4,50));require(set(offsets)<=allowed and len(set(offsets))==len(offsets),'invalid eligible offsets');ei=len(episodes);episodes.append((Path(src),md,rows));self.segments[src]=(md,rows)
-            for i in offsets:
-                k=h+':'+str(rows[i]['source_frame']);require(k not in self.data,'duplicate canonical window ID');self.data[k]=(rec['pile_sha256'],md['task'],src,i,len(samples));samples.append((ei,i))
-        ds=SimpleNamespace(samples=samples,episodes=episodes);self.sparse=SparsePass(None,ds,self.root,auditfile=self.outputs/'entity-broad-split-audit-20261219-a/split-audit.json',local=self.local)
+    """Every eligible window of one SFT view, keyed by source recording and first frame."""
+    def __init__(self,store,*,revision=None):
+        self.store=Path(store);self.revision=current(self.store) if revision is None else revision
+        require(len(self.revision)==64 and all(c in '0123456789abcdef' for c in self.revision),'invalid revision')
+        self.root=self.store/'revisions'/self.revision;self.view=SftView(self.root);self.pin={'revision':self.revision}
+        report=self.view.report;self.norm=canonical_digest(report['normalization']);self.held=canonical_digest([self.view.held_digest,report['reserved_entries']]);self.data={};self.segments={};windows={};index=0
+        for key in report['train_segments']:
+            md,rows=self.segments[key]=self.view.segment(key);spec=report['segments'][key]
+            for offset in spec['offsets']:
+                k=md['recording_sha256']+':'+str(rows[offset]['source_frame']);require(k not in self.data,'duplicate canonical window ID')
+                self.data[k]=(report['recordings'][md['recording_id']]['pile_sha256'],md['task'],key,offset,index);windows[k]=(spec['trajectory'],rows[offset]['source_frame']);index+=1
+        self.windows=WindowIntervals(self.view,windows)
 
-    def local(self,value):
-        p=Path(value);mac=Path('/Library/MgardnerWeb/private/data/lego-robot-data/outputs');linux=Path('/mnt/dockyard/lego-robot-data/outputs')
-        for _ in range(10):
-            for prefix in (mac,linux):
-                if p.is_relative_to(prefix):
-                    rel=p.relative_to(prefix);p=(self.store/Path(*rel.parts[1:]) if rel.parts and rel.parts[0]=='resident-rolling-v1' else self.outputs/rel);break
-            if p.is_symlink():
-                t=p.readlink();p=Path(os.path.normpath(t if t.is_absolute() else p.parent/t));
-                # Relocated derived object links point relative to the published outputs tree.
-                if not p.exists() and p.is_relative_to(self.store.parent) and not p.is_relative_to(self.store):p=self.outputs/p.relative_to(self.store.parent)
-                continue
-            return p
-        raise ValueError('symlink cycle: '+str(value))
-
-    def intervals(self,k):return self.sparse.intervals(self.data[k][-1])
+    def intervals(self,k):return self.windows.intervals(k)
 
     def payload(self,k):
         pile,task,src,f,_=self.data[k];md,rows=self.segments[src];return dict(window_id=k,pile=pile,task=task,source=src,offset=f,recording=md['recording_id'],history=rows[f-3:f+1],trajectory=rows[f:f+51])
+
+
+def adopt(checkpoint,snapshot):
+    """Carry sampler progress from the revision a view replaced. Window IDs name source recordings, so they survive."""
+    plan=dict(checkpoint);checksum=plan.pop('sha256');require(digest(plan)==checksum,'corrupt sampler checkpoint')
+    if plan['pin']==snapshot.pin:return checkpoint
+    require(plan['pin']['revision'] in snapshot.view.report['replaces']['revisions'],'sampler checkpoint belongs to an unrelated dataset')
+    require(set(plan['expected'])|{k for _,k in plan['historical_debt']}<=snapshot.data.keys(),'view lost windows the checkpoint reserved')
+    plan['pin']=snapshot.pin;return dict(**plan,sha256=digest(plan))
 
 
 class RollingResident:

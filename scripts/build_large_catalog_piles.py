@@ -17,6 +17,8 @@ import numpy as np
 import legophys
 import legophys._native
 
+from so101.pile_catalog import publish_catalog, store_for
+
 TABLE_Z = -.003
 import os as _os
 SNAP_TICKS = sorted(int(t) for t in _os.environ.get("PILE_SNAPSHOT_TICKS", "").split(",") if t)
@@ -143,12 +145,15 @@ def load_list(path, exclude_kinds=(), pieces_dir=None, engine_override=False):
 
 
 class Recorder:
-    def __init__(self, world, total):
+    def __init__(self, world, total, enabled=True):
+        self.enabled = enabled
         self.w, self.total, self.frames, self.times = world, total, [], []
         self.every = max(1, round(1 / FPS / world.dt))
         self.hi, self.hi_t = [], []
 
     def snap(self):
+        if not self.enabled:
+            return
         p = np.full((self.total, 7), np.nan, np.float32)
         cur = np.asarray(self.w.poses(), np.float32)
         p[:len(cur)] = cur
@@ -166,7 +171,7 @@ class Recorder:
                 (SNAP_DIR / f"tick{self.w.tick}.snapshot").write_bytes(bytes(self.w.save()))
                 if n - k:
                     self.w.step(n - k)
-            elif HIRATE_FROM and self.w.tick + n > HIRATE_FROM:
+            elif self.enabled and HIRATE_FROM and self.w.tick + n > HIRATE_FROM:
                 for _ in range(n):  # per-tick recording for gate-window diagnosis (same total stepping)
                     self.w.step(1)
                     if self.w.tick > HIRATE_FROM:
@@ -191,7 +196,7 @@ def generator_provenance():
             "script_sha256": sha(here.read_bytes()), "spawn_rule": SPAWN_RULE}
 
 
-def build_pile(rng, parts, count, batch, settle_s, region):
+def build_pile(rng, parts, count, batch, settle_s, region, *, record_generation=True, save_snapshot=True):
     ids = [str(x) for x in rng.choice(sorted(parts), size=count, replace=True)]
     plan, world, rec = [], None, None
     LAST["plan"] = plan  # exposed so an engine exception can still dump the exact spawn plan
@@ -257,7 +262,7 @@ def build_pile(rng, parts, count, batch, settle_s, region):
                 world = legophys.World.from_catalog_part(parts[pid]["text"], xyz=xyz, wxyz=q.tolist())
                 if USE_RIM:
                     RIM_IDS[:] = add_rim(world)
-                rec = Recorder(world, count)
+                rec = Recorder(world, count, enabled=record_generation)
                 rec.snap()
             else:
                 world.add_catalog_part(parts[pid]["text"], xyz, q.tolist())
@@ -312,7 +317,8 @@ def build_pile(rng, parts, count, batch, settle_s, region):
             "max_spawn_height_above_table_m": max(p["spawn_xyz_m"][2] for p in plan) - TABLE_Z,
             "clean_overlap_le_0p1mm": bool(deepest_mm <= .1), "overlap_count": len(contacts),
             "checks": checks, "passed": all(checks.values()),
-            "snapshot": bytes(world.save()), "frames": np.stack(rec.frames), "frame_times": np.asarray(rec.times),
+            "snapshot": bytes(world.save()) if save_snapshot else None, "frames": np.stack(rec.frames) if rec.frames else None,
+            "frame_times": np.asarray(rec.times),
             "hirate": (np.stack(rec.hi), np.asarray(rec.hi_t)) if rec.hi else None}
 
 
@@ -328,11 +334,13 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--settle-s", type=float, default=15.)
     ap.add_argument("--max-attempts", type=int, default=0)
+    ap.add_argument("--record-generation", action="store_true", help="Save drop-animation traces and failed attempts for debugging")
     ap.add_argument("--exclude-shape-kind", action="append", default=[])
     ap.add_argument("--status", default="", help="provisional status label recorded in every pile")
     ap.add_argument("--engine-override", action="store_true",
                     help="run on a different engine than the list's admission engine (recorded in every output)")
     ap.add_argument("--pieces-dir", default=None)
+    ap.add_argument("--catalog-store", type=Path, default=None, help="Shared immutable pile catalog store")
     ap.add_argument("--scene-rule", choices=["none", "v13-rim"], default="none",
                     help="v13-rim adds the static tray rim (RIM constant); needs World.add_static_box")
     a = ap.parse_args()
@@ -348,9 +356,15 @@ def main():
     source = {"path": str(a.eligible), "sha256": sha(raw), "excluded_shape_kinds": a.exclude_shape_kind,
               "list_admission_engine": listing.get("engine"), "engine_override": a.engine_override,
               "excluded_parts": excluded, "status": a.status or None, "generator": gen}
-    (a.output / "pieces").mkdir(exist_ok=True)
-    for pid, v in parts.items():
-        (a.output / "pieces" / f"{pid}.json").write_text(v["text"])
+    store = store_for(a.output, a.catalog_store)
+    catalog, shared_pieces = publish_catalog(store, {p: v["sha256"] for p, v in parts.items()},
+                                             lambda p: parts[p]["text"].encode("utf-8"))
+    # Old consumers can still open pieces/<id>.json without a per-seed copy.
+    pieces_link = a.output / "pieces"
+    if not pieces_link.exists() and not pieces_link.is_symlink():
+        pieces_link.symlink_to(_os.path.relpath(shared_pieces, a.output), target_is_directory=True)
+    if not pieces_link.is_symlink() or pieces_link.resolve() != shared_pieces.resolve():
+        raise ValueError("output has a different or unmigrated catalog; use a fresh output")
     rng = np.random.default_rng(a.seed)
     attempts_path = a.output / "attempts.jsonl"
     n = len(list(a.output.glob("pile_*")))
@@ -361,7 +375,8 @@ def main():
         count = int(rng.integers(a.min_parts, a.max_parts + 1))
         t0 = time.time()
         try:
-            r = build_pile(rng, parts, count, a.batch, a.settle_s, a.region_m)
+            r = build_pile(rng, parts, count, a.batch, a.settle_s, a.region_m,
+                           record_generation=a.record_generation, save_snapshot=a.record_generation)
         except BaseException as e:  # engine panic etc.: record as failed attempt, never hide
             row = {"seed": a.seed, "attempt": k, "parts": count, "passed": False, "error": repr(e)[:500]}
             d = a.output / f"error_attempt_s{a.seed}_{k:04d}"
@@ -384,28 +399,30 @@ def main():
             d = a.output / f"pile_{n:04d}"
         else:
             d = a.output / f"failed_attempt_s{a.seed}_{k:04d}"
-        if True:
+        if r["passed"] or a.record_generation:
             d.mkdir()
-            (d / "world.snapshot").write_bytes(snap)
             hr = r.pop("hirate", None)
-            if hr is not None:
-                np.savez_compressed(d / "hirate-poses.npz", poses_xyzwxyz=hr[0], time_s=hr[1],
-                                    from_tick=HIRATE_FROM, note="every tick after from_tick, float64")
-            np.savez_compressed(d / "generation-poses.npz", poses_xyzwxyz=frames, time_s=ftimes,
-                                part_ids=np.asarray([p["part_id"] for p in r["plan"]]))
-            (d / "pile.json").write_text(json.dumps({"schema": "rust-catalog-pile-v3", "status": a.status or None,
-                "acceptance": "PASSED" if r["passed"] else "FAILED (not a pile; recording kept for review)", "engine": engine,
-                "pile_eligible_list": source, **r, "snapshot_sha256": sha(snap),
-                "generation_recording": {"path": "generation-poses.npz", "fps_sim_time": FPS,
-                    "frames": int(len(frames)), "sha256": sha((d / "generation-poses.npz").read_bytes()),
-                    "note": "actual generation run, every 1/30 s of sim time; NaN = not yet spawned; table z=-0.003"}},
-                indent=1))
+            doc = {"schema": "rust-catalog-pile-v3", "status": a.status or None,
+                   "acceptance": "PASSED" if r["passed"] else "FAILED (not a pile; recording kept for review)",
+                   "engine": engine, "catalog_id": catalog, "pile_eligible_list": source, **r}
+            if a.record_generation:
+                (d / "world.snapshot").write_bytes(snap)
+                doc["snapshot_sha256"] = sha(snap)
+                if hr is not None:
+                    np.savez_compressed(d / "hirate-poses.npz", poses_xyzwxyz=hr[0], time_s=hr[1],
+                                        from_tick=HIRATE_FROM, note="every tick after from_tick, float64")
+                recording = d / "generation-poses.npz"
+                np.savez_compressed(recording, poses_xyzwxyz=frames, time_s=ftimes,
+                                    part_ids=np.asarray([p["part_id"] for p in r["plan"]]))
+                doc["generation_recording"] = {"path": recording.name, "fps_sim_time": FPS,
+                                               "frames": int(len(frames)), "sha256": sha(recording.read_bytes())}
+            (d / "pile.json").write_text(json.dumps(doc, indent=1))
             row["pile"] = d.name
         with attempts_path.open("a") as f:
             f.write(json.dumps(row) + "\n")
         print(json.dumps(row), flush=True)
     (a.output / "manifest.json").write_text(json.dumps({"schema": "rust-catalog-pile-set-v3", "engine": engine,
-        "pile_eligible_list": source,
+        "catalog_id": catalog, "pile_eligible_list": source,
         "parts": {p: {k2: v[k2] for k2 in ("manifest", "sha256", "bounds_m", "mass_kg")} for p, v in parts.items()},
         "published_piles": n, "attempts_log": "attempts.jsonl", "table_z_m": TABLE_Z,
         "limitations": ["Native settled-pile checks only; not grasp/clutch/force/hardware qualification",

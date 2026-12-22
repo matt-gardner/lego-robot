@@ -10,17 +10,16 @@ from pathlib import Path
 
 import numpy as np
 
+from so101.pile_state import load_pile
+
 root = Path(sys.argv[1])
 per = int(sys.argv[2]) if len(sys.argv) > 2 else 2
 manifest = json.loads((root / "manifest.json").read_text()) if (root / "manifest.json").exists() else None
 rows = []
 for d in sorted(root.glob("pile_*")) + sorted(root.glob("failed_attempt_*")):
-    p = json.loads((d / "pile.json").read_text())
-    pieces = root / "pieces"
-    masses, extents = [], []
-    for r in p["plan"]:
-        m = json.loads((pieces / f"{r['part_id']}.json").read_text())
-        masses.append(m["inertial"]["mass_kg"])
+    pile = load_pile(d)
+    p = pile.doc
+    masses = [part["inertial"]["mass_kg"] for part in pile.parts]
     s = p["settlement"]
     rows.append({"dir": d.name, "acceptance": p.get("acceptance"), "parts": len(p["plan"]),
                  "deepest_overlap_mm": p["deepest_overlap_mm"],

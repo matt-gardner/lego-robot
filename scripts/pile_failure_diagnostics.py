@@ -26,6 +26,8 @@ from pathlib import Path
 
 import numpy as np
 
+from so101.pile_state import load_pile
+
 REST_SECONDS = 0.5
 
 
@@ -242,16 +244,8 @@ def diagnose(rpv, pile_dir: Path, out: Path, profile, top=3):
     import cv2
     import mujoco as mj
     from so101 import pathtrace_recordings as production
-    pile = json.loads((pile_dir / "pile.json").read_bytes())
-    manifests = {}
-    for step in pile["plan"]:
-        pid = step["part_id"]
-        if pid in manifests:
-            continue
-        path = rpv.local(step["manifest"]) if step.get("manifest") else (
-            pile_dir.parent / "pieces" / f"{pid}.json" if (pile_dir.parent / "pieces" / f"{pid}.json").exists() else
-            rpv.local(pile["pile_eligible_list"]["path"]).parent / "manifests" / f"{pid}.json")
-        manifests[pid] = json.loads(path.read_bytes())
+    loaded = load_pile(pile_dir)
+    pile, manifests = loaded.doc, dict(zip(loaded.part_ids, loaded.parts))
     times, poses = rpv.load_recording(pile_dir, pile)
     s = pile.get("settlement", {})
     t0, t1 = window_bounds(pile, times)

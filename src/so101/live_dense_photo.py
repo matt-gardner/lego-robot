@@ -6,7 +6,6 @@ SO101_LDRAW_SOURCE may override the directory containing complete.zip and ldraw/
 from __future__ import annotations
 
 import colorsys
-from copy import deepcopy
 import hashlib
 import json
 import operator
@@ -19,10 +18,9 @@ import drjit as dr
 import mitsuba as mi
 import numpy as np
 from scipy.spatial.transform import Rotation
-from so101.dense_oriented_command import projected_disk_mask, update_photo_command
 
 PROFILES = Path(__file__).with_name('renderer_profiles')
-DEFAULT_LDRAW = '/mnt/dockyard/lego-robot-data/lego-canonical/pieces/source'
+DEFAULT_LDRAW = '/mnt/dockyard/lego-robot-data/data/catalog/source'
 
 
 def _linear(rgb):
@@ -82,20 +80,16 @@ def _sensor(fov,w,h):
 
 
 class RecordedPhotoRenderer:
-    @classmethod
-    def open(cls, episode_dir: str | Path, *, variant='llvm_ad_rgb') -> RecordedPhotoRenderer:
-        return cls(Path(episode_dir), variant=variant)
+    """Wrist camera scene for one ``so101.trajectory_data.Trajectory``."""
 
-    def __init__(self,episode_dir, *, variant='llvm_ad_rgb'):
+    def __init__(self, trajectory, *, variant='llvm_ad_rgb'):
         if variant not in ('metal_ad_rgb', 'llvm_ad_rgb'):
             raise ValueError(f'Unsupported explicit renderer variant: {variant}')
-        row=Path(episode_dir); p=self._profile=json.loads((PROFILES/'pile_pathtrace_v1.json').read_text()); mi.set_variant(variant)
+        p=self._profile=json.loads((PROFILES/'pile_pathtrace_v1.json').read_text()); mi.set_variant(variant)
         if mi.variant() != variant: raise RuntimeError('Renderer variant mismatch')
         if variant == 'llvm_ad_rgb': dr.set_thread_count(p['threads'])
         T=mi.ScalarTransform4f
-        with np.load(row/'episode.npz',allow_pickle=False) as a:
-            self._bodies=a['bodies']; self._links=a['links']; texts=list(map(json.loads,json.loads(a['texts'].item()))); rim=json.loads(a['rim'].item()); target=int(a['target'])
-        self.num_observations=len(self._links)
+        RecordedPhotoRenderer.bind_trajectory(self, trajectory)
         scene={'type':'scene','integrator':{'type':'path','max_depth':p['max_depth'],'rr_depth':5},'env':{'type':'constant','radiance':p['environment_radiance']},'key':{'type':'rectangle','to_world':T.look_at(origin=p['key_origin'],target=[.22,0,-.003],up=[0,1,0])@T.scale([p['key_half_size']]*2+[1]),'emitter':{'type':'area','radiance':p['key_radiance']}}}
         # The source film at 1024 spp needs 122,880,000 paths. Bound transient
         # wavefront storage on unified memory; keep all 1024 samples in one film.
@@ -103,7 +97,7 @@ class RecordedPhotoRenderer:
         root=Path(os.environ.get('SO101_LDRAW_SOURCE',DEFAULT_LDRAW)); groups={}
         with zipfile.ZipFile(root/'complete.zip') as archive:
             lib=_Library(archive,root)
-            for i,x in enumerate(texts):
+            for i,x in enumerate(self.parts):
                 nm=x['part_id']; key='cad_group_'+nm
                 from so101.dense_planar_print import SUPPORTED,printed_group
                 if nm not in groups and nm in SUPPORTED:
@@ -122,53 +116,21 @@ class RecordedPhotoRenderer:
                     rad,hl=g['size'][:2];obj=mi.load_dict({'type':'cylinder','p0':[0,0,-hl],'p1':[0,0,hl],'radius':rad,'bsdf':bs})
                 else:raise ValueError(kind)
                 key=f'robot_group_{i}';scene[key]={'type':'shapegroup','object':obj};scene[f'r{i}']={'type':'instance','group':{'type':'ref','id':key}}
-        for i,rb in enumerate(rim):
+        for i,rb in enumerate(self.static_boxes):
             rot=Rotation.from_quat(np.roll(rb[2] if len(rb)>2 else [1,0,0,0],-1)).as_matrix();scene[f'rim{i}']={'type':'cube','to_world':_transform(rot,rb[0])@T.scale(rb[1]),'bsdf':{'type':'roughplastic','alpha':.16,'diffuse_reflectance':{'type':'rgb','value':[.25,.23,.2]}}}
-        scene['sensor']=_sensor(meta['wrist_fovy'],320,240); self._sc=mi.load_dict(scene,optimize=False); self._pars=mi.traverse(self._sc);self._index=None;self._source=None
+        scene['sensor']=_sensor(meta['wrist_fovy'],320,240); self._sc=mi.load_dict(scene,optimize=False); self._pars=mi.traverse(self._sc)
         self._frame(0)
-        if getattr(self, 'wrist_only', False):
-            # The entity policy has no external camera. Do not construct even a
-            # diagnostic external sensor or load external-image command bindings.
-            self.target_index = target
-            self.target_part = texts[target]['part_id']
-            return
-        geometry_only=getattr(self,'validation_geometry_only',False)
-        ref=json.loads((row/('frozen_command_source.json' if geometry_only else 'reference_receipt.json')).read_text()); x,y,z,d,az,el=map(float,ref['source_camera_parameters'].split(','));az,el=np.deg2rad([az,el]); forward=np.array([np.cos(az)*np.cos(el),np.sin(az)*np.cos(el),np.sin(el)]);center=np.array([x,y,z]); self._sensor=mi.load_dict({**_sensor(meta['source_fovy'],400,300),'to_world':T.look_at(origin=center-d*forward,target=center,up=[0,0,1])})
-        if geometry_only:
-            from so101.dense_oriented_command import command_box,command_context
-            assert ref['source_tick']==0 and target==ref['target_index'] and texts[target]['part_id']==ref['target_part']; phrase=ref['command']; yy,xx=np.mgrid[:300,:400]; rays,_=self._sensor.sample_ray(0,.5,mi.Point2f((xx.ravel()+.5)/400,(yy.ravel()+.5)/300),mi.Point2f(.5)); si=self._sc.ray_intersect(rays); byname={s.id():s for s in self._sc.shapes()}; mask=np.asarray(si.instance==byname[f'b{target}']).reshape(300,400)
-            if not mask.any():raise ValueError('named target invisible in source')
-            entities=[{'entity_id':'selected-object','role':'object','box_cxcywhr':command_box(mask)}]; dest=None
-            if phrase in ('place','push'):
-                xy=ref['goal_xy']; xy=np.asarray(list(map(float,xy.split(','))) if isinstance(xy,str) else xy); assert xy.shape==(2,) and np.isfinite(xy).all(); o=np.asarray(rays.o).reshape(3,-1).T; direction=np.asarray(rays.d).reshape(3,-1).T
-                with np.errstate(divide='ignore',invalid='ignore'):
-                    t=(-.003-o[:,2])/direction[:,2]; dist=np.square(o[:,:2]+t[:,None]*direction[:,:2]-xy).sum(axis=1); dist=np.where((t>0)&np.isfinite(dist),dist,np.inf)
-                loc=int(dist.argmin()); dy,dx=divmod(loc,400); table=np.asarray(si.instance==byname[f'r{meta["table"]}']).reshape(300,400)
-                if dist[loc]>.0015**2 or not table[dy,dx]:raise ValueError('destination center occluded')
-                goal=projected_disk_mask(rays.o,rays.d,xy,-.003,.010 if phrase=='place' else .008,300,400); assert goal[dy,dx]; dest=[dx,dy]; entities.append({'entity_id':'declared-destination-region','role':'destination','box_cxcywhr':command_box(goal)})
-            self._command={'command_id':row.name,'scene_id':row.name+'-initial','source_camera':'fixed_external','source_timestamp':0.,'phrase':phrase,'entities':entities}; command_context(self._command); self._grounding={'binding':'fresh_geometry_only_no_original_click_asserted','visible_target_pixels':int(mask.sum()),'goal_xy':dest,'goal_center_visible':dest is not None,'same_source_camera':ref['source_camera_parameters'],'target_index':target,'target_part':texts[target]['part_id'],'source_tick':0}; return
-        orig=json.loads((row/'public/source_binding.json').read_text());cmd=json.loads((row/'public/public_command.json').read_text())
-        if orig['source_tick']!=0 or orig['rgb_sha256']!=ref['source_rgb_sha256'] or orig['dimensions_wh']!=[400,300]:raise ValueError('unmatched source camera receipt')
-        yy,xx=np.mgrid[:300,:400];rays,_=self._sensor.sample_ray(0,.5,mi.Point2f((xx.ravel()+.5)/400,(yy.ravel()+.5)/300),mi.Point2f(.5)); si=self._sc.ray_intersect(rays); byname={s.id():s for s in self._sc.shapes()};yv,xv=np.where(np.asarray(si.instance==byname[f'b{target}']).reshape(300,400));dest=orig.get('destination_click_xy')
-        if not len(xv):raise ValueError('named target invisible in source')
-        if dest is not None:
-            dx,dy=np.rint(dest).astype(int); table=np.asarray(si.instance==byname[f'r{meta["table"]}']).reshape(300,400)
-            if not (0<=dx<400 and 0<=dy<300 and table[dy,dx]):raise ValueError('destination center occluded')
-        click=orig['target_click_xy']; dist=(xv-click[0])**2+(yv-click[1])**2;k=int(np.argmin(dist))
-        if dist[k]>16:raise ValueError('recorded source click diverges from target')
-        goal_mask=None
-        if dest is not None:
-            freeze=json.loads((row/'frozen_command_source.json').read_text()); xy=freeze['goal_xy']; xy=list(map(float,xy.split(','))) if isinstance(xy,str) else xy
-            goal_mask=projected_disk_mask(rays.o,rays.d,xy,-.003,.010 if cmd['phrase']=='place' else .008,300,400)
-            if not goal_mask[dy,dx]:raise ValueError('goal disk not aligned with frozen source')
-        mask=np.zeros((300,400),bool);mask[yv,xv]=True;update_photo_command(cmd,mask,goal_mask)
-        self._command=cmd; self._grounding={'visible_target_pixels':int(len(xv)),'click_xy':[int(xv[k]),int(yv[k])],'goal_xy':dest,'goal_center_visible':dest is not None,'same_source_camera':ref['source_camera_parameters'],'target_index':target,'target_part':texts[target]['part_id'],'source_tick':0}
 
-    @property
-    def command(self)->dict:return deepcopy(self._command)
-
-    @property
-    def grounding(self)->dict:return deepcopy(self._grounding)
+    def bind_trajectory(self, trajectory):
+        """Use another recording of the same parts and walls without rebuilding the scene."""
+        bodies, links = trajectory['body_poses_xyz_wxyz'], trajectory['arm_poses_xyz_wxyz']
+        if hasattr(self, '_bodies') and (bodies.shape[1:] != self._bodies.shape[1:] or links.shape[1:] != self._links.shape[1:]):
+            raise ValueError('pose topology mismatch')
+        self._bodies, self._links = bodies, links
+        self.num_observations = len(links)
+        self.parts, self.static_boxes = trajectory.parts, trajectory.static_boxes
+        self.target_index, self.target_part = trajectory.command['target_index'], trajectory.target_part
+        self._index = None  # Force every transform dirty, even for the same frame number.
 
     def _frame(self,i):
         if i==self._index:return
@@ -184,11 +146,6 @@ class RecordedPhotoRenderer:
 
     def _render(self,sensor,seed):
         p=self._profile; pix=mi.render(self._sc,sensor=sensor,spp=p['samples'],seed=seed); return np.array(mi.Bitmap(pix*p['exposure_gain']).convert(mi.Bitmap.PixelFormat.RGB,mi.Struct.Type.UInt8,srgb_gamma=True),copy=True)
-
-    def render_source(self)->np.ndarray:
-        if self._source is None:
-            self._frame(0); self._source=self._render(self._sensor,self._profile['seed']);self._source.flags.writeable=False
-        return self._source.copy()
 
     def render_wrist(self,source_observation_index:int)->np.ndarray:
         i=operator.index(source_observation_index);self._frame(i);return self._render(0,self._profile['seed']+i)

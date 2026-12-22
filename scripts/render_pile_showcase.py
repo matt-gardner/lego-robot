@@ -19,6 +19,8 @@ from pathlib import Path
 
 import numpy as np
 
+from so101.pile_state import load_pile
+
 
 def orbit_eyes(centre, eye, n):
     """n camera positions on a horizontal circle about centre's vertical axis, starting at
@@ -54,19 +56,6 @@ def _rpv():
     return mod
 
 
-def _manifests(rpv, pile_dir, pile):
-    out = {}
-    for step in pile["plan"]:
-        pid = step["part_id"]
-        if pid in out:
-            continue
-        path = rpv.local(step["manifest"]) if step.get("manifest") else (
-            pile_dir.parent / "pieces" / f"{pid}.json" if (pile_dir.parent / "pieces" / f"{pid}.json").exists() else
-            rpv.local(pile["pile_eligible_list"]["path"]).parent / "manifests" / f"{pid}.json")
-        out[pid] = json.loads(path.read_bytes())
-    return out
-
-
 class _FilmSizeMitsuba:
     """Forwards to the mitsuba module but resizes the sensor film in load_dict. Lets the showcase
     use the unchanged production FrameRenderer (whose film is fixed at the policy's 320x240) at a
@@ -90,8 +79,8 @@ def render(rpv, pile_dir: Path, out: Path, profile, label, fps, orbit_seconds):
     import mujoco as mj
     from so101 import pathtrace_recordings as production
     from so101.catalog_curved_cells import _rotation, support_vertices
-    pile = json.loads((pile_dir / "pile.json").read_bytes())
-    manifests = _manifests(rpv, pile_dir, pile)
+    loaded = load_pile(pile_dir)
+    pile, manifests = loaded.doc, dict(zip(loaded.part_ids, loaded.parts))
     times, poses = rpv.load_recording(pile_dir, pile)
     final = poses[-1]
     pts = np.concatenate([
