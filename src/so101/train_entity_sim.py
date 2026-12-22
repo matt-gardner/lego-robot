@@ -1131,7 +1131,7 @@ def main() -> None:
         args.micro_batch_size,
         args.full_state_checkpoint,
         args.benchmark_only_allow_unadmitted,
-        dense_segment_seconds=args.dense_segment_seconds,
+        **({'dense_segment_seconds': args.dense_segment_seconds} if args.dense_segment_seconds else {}),
     )
 
 
