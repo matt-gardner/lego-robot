@@ -128,6 +128,12 @@ def guarded(*job):
         return dict(pile=job[2], command=job[3], cell=job[4], seed=job[6], error=f'{type(error).__name__}: {error}', trace=traceback.format_exc()[-1500:])
 
 
+def failures(log):
+    """Failed attempts per pile and command in an attempt log."""
+    rows = map(json.loads, log.read_text().splitlines()) if log.exists() else ()
+    return Counter((row['pile'], row['command']) for row in rows if not row.get('success'))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('data', type=Path)
@@ -161,7 +167,9 @@ def main():
                 saved[command['phrase']] += 1
                 done[command['phrase'], *cell_of(placement)] += 1
     print('training windows at start', dict(windows), 'recorded on these piles', dict(saved), flush=True)
-    log = (args.log or args.out / 'attempts.jsonl').open('a')
+    log_path = args.log or args.out / 'attempts.jsonl'
+    missed = failures(log_path)  # A pile that failed waits its turn like one that succeeded, or hard piles would keep coming back.
+    log = log_path.open('a')
     pending, errors, started = {}, 0, 0
     with ProcessPoolExecutor(args.workers, mp_context=context, max_tasks_per_child=5) as pool:  # Fresh workers keep memory flat.
         while errors < 5 and (args.attempts is None or started < args.attempts) or pending:
@@ -180,7 +188,7 @@ def main():
                            key=lambda c: (done[c] + running[c] + .3 * failed[c], rng.random()))
                 busy = {name for _, name in pending.values()}
                 free = [name for name in piles if name not in busy] or piles
-                pile = min(rng.permutation(free)[:50], key=lambda name: len(used.get((name, command), ())))
+                pile = min(rng.permutation(free)[:50], key=lambda name: len(used.get((name, command), ())) + missed[name, command])
                 future = pool.submit(guarded, args.data, args.out, str(pile), command, list(cell[1:]), used.get((pile, command), set()), int(rng.integers(2 ** 31)))
                 pending[future] = cell, str(pile)
                 started += 1
@@ -195,6 +203,7 @@ def main():
                     used.setdefault((row['pile'], row['command']), set()).add(row['target'])
                 else:
                     failed[cell] += 1
+                    missed[row['pile'], row['command']] += 1
                 log.write(json.dumps(row) + '\n')
                 log.flush()
     print('training windows at end', dict(windows))
