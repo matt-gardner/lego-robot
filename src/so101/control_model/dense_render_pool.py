@@ -10,7 +10,7 @@ import traceback
 from .dense_render_memory import MemoryWatch
 
 
-def _worker(conn, catalog):
+def _worker(conn, catalog, renderer):
     owner = None
     try:
         while True:
@@ -20,7 +20,7 @@ def _worker(conn, catalog):
             try:
                 if owner is None:
                     from .dense_render_owner import Owner
-                    owner = Owner(catalog)
+                    owner = Owner(catalog, renderer)
                 result = owner(request)
                 conn.send((ordinal, True, result))
                 del result
@@ -36,7 +36,7 @@ def _worker(conn, catalog):
 
 
 class DenseRenderPool:
-    def __init__(self,nslots=4,*,catalog,limit_bytes=52*2**30,reserve_bytes=12*2**30):
+    def __init__(self,nslots=4,*,catalog,renderer=None,limit_bytes=52*2**30,reserve_bytes=12*2**30):
         if type(nslots) is not int or not 1 <= nslots <= 8:
             raise ValueError('1..8 execution lanes required')
         ctx = mp.get_context('spawn')
@@ -48,7 +48,7 @@ class DenseRenderPool:
         try:
             for i in range(nslots):
                 parent, child = ctx.Pipe()
-                proc = ctx.Process(target=_worker,args=(child,str(catalog)),name=f'dense-render-{i}',daemon=True)
+                proc = ctx.Process(target=_worker,args=(child,str(catalog),renderer),name=f'dense-render-{i}',daemon=True)
                 try:
                     proc.start()
                 except BaseException:

@@ -13,7 +13,8 @@ from .live_amodal import LiveAmodal
 
 
 class Owner:
-    def __init__(self, catalog):
+    def __init__(self, catalog, renderer=None):
+        self.renderer = renderer or {}
         if os.environ.get('PYTORCH_ENABLE_MPS_FALLBACK') != '0' or not __debug__:
             raise RuntimeError('signed-v3 requires fallback disabled and renderer assertions enabled')
         self.admit = Admission(catalog)
@@ -24,8 +25,8 @@ class Owner:
         self.label_window = {}
 
     def _open(self, trajectory):
-        scene = self.p.scene_type(trajectory)
-        if mi.variant() != 'metal_ad_rgb' or (scene._profile['samples'], scene._profile['seed']) != (1024, 1108):
+        scene = self.p.scene_type(trajectory, **self.renderer)
+        if mi.variant() != 'metal_ad_rgb' or (scene._profile['samples'], scene._profile['seed']) != (self.renderer.get('samples', 1024), 1108):
             raise RuntimeError('production renderer mismatch')
         return scene
 

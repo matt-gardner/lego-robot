@@ -43,10 +43,6 @@ def box_triangles(half):
     return ((CORNERS * 2 - 1) * half)[BOX_FACES]
 
 
-def _stock_trace(scene, seed):
-    return mi.render(scene, sensor=0, spp=1024, seed=seed)
-
-
 class Palette:
     """Exact linear colours as texels, looked up without filtering."""
     SIZE = 4096
@@ -152,13 +148,12 @@ class Cells:
 
 
 class WristRenderer:
-    def __init__(self, *, capacity=225_000, print_capacity=64):
+    def __init__(self, *, samples=PROFILE["samples"], sampler="independent", capacity=225_000, print_capacity=64):
         mi.set_variant('metal_ad_rgb')
         if mi.variant() != 'metal_ad_rgb':
             raise RuntimeError('Renderer variant mismatch')
-        self.profile = PROFILE
-        if self.profile['samples'] != 1024:
-            raise ValueError('The compiled program is pinned to 1024 samples')
+        self.profile = dict(PROFILE, samples=samples)
+        self.sampler = sampler
         self.library = PartLibrary()
         self.capacity, self.print_capacity = capacity, print_capacity
         self.pile = self.shown = None
@@ -174,10 +169,12 @@ class WristRenderer:
             return mi.load_dict({'type': 'roughplastic', 'alpha': p['plastic_roughness'], 'int_ior': p['plastic_ior'], 'diffuse_reflectance': texture})
 
         self.material = plastic({'type': 'bitmap', 'bitmap': mi.Bitmap(palette.data.copy()), 'raw': True, 'filter_type': 'nearest', 'wrap_mode': 'clamp'})
-        scene = {'type': 'scene', 'integrator': {'type': 'path', 'max_depth': p['max_depth'], 'rr_depth': 5, 'samples_per_pass': 256},
+        scene = {'type': 'scene', 'integrator': {'type': 'path', 'max_depth': p['max_depth'], 'rr_depth': 5},
                  'env': {'type': 'constant', 'radiance': p['environment_radiance']},
                  'key': {'type': 'rectangle', 'to_world': T.look_at(origin=p['key_origin'], target=[.22, 0, -.003], up=[0, 1, 0]) @ T.scale([p['key_half_size']] * 2 + [1]),
                          'emitter': {'type': 'area', 'radiance': p['key_radiance']}}}
+        if self.profile['samples'] > 512:
+            scene['integrator']['samples_per_pass'] = 256  # Bounds transient path storage.
         links, world, self.small = {}, [], []
         with np.load(PROFILES / 'dense_arm_visual_v1.npz', allow_pickle=False) as rig:
             self.rig = json.loads(rig['meta'].item())
@@ -223,12 +220,12 @@ class WristRenderer:
         scene['prints'] = _mesh('prints', self.print_capacity, plastic({'type': 'bitmap', 'bitmap': mi.Bitmap(self._atlas()), 'raw': True, 'filter_type': 'bilinear', 'wrap_mode': 'clamp'}))
         for i in range(4):
             scene[f'rim{i}'] = {'type': 'cube', 'bsdf': {'type': 'roughplastic', 'alpha': .16, 'diffuse_reflectance': {'type': 'rgb', 'value': [.25, .23, .2]}}}
-        scene['sensor'] = _sensor(self.rig['wrist_fovy'], WIDTH, HEIGHT)
+        scene['sensor'] = {**_sensor(self.rig['wrist_fovy'], WIDTH, HEIGHT), 'sampler': {'type': self.sampler, 'sample_count': self.profile['samples']}}
         self.scene = mi.load_dict(scene, optimize=False)
         self.pars = mi.traverse(self.scene)
         self.palette_key = next(k for k in self.pars.keys() if k.endswith('.diffuse_reflectance.data') and self.pars[k].shape[1] == Palette.SIZE)
         self.palette_used = -1
-        self.trace_graph = dr.freeze(_stock_trace, limit=4)
+        self.trace_graph = dr.freeze(lambda scene, seed, samples=self.profile['samples']: mi.render(scene, sensor=0, spp=samples, seed=seed), limit=4)
 
         key = scene['key']['to_world']
         corners = np.array([np.asarray(key @ mi.ScalarPoint3f(x, y, 0)).ravel() for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1))])
@@ -514,6 +511,6 @@ class WristRenderer:
 
 
 @lru_cache(maxsize=1)
-def wrist_renderer():
+def wrist_renderer(**options):
     """The renderer of this process. It holds one compiled program and is not thread-safe."""
-    return WristRenderer()
+    return WristRenderer(**options)

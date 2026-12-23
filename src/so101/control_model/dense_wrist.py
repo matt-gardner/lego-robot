@@ -79,8 +79,8 @@ class DenseWristScene(RecordedPhotoRenderer):
 class LiveWristScene:
     """One recording shown by the process-wide renderer. Creating one builds nothing that is specific to the recording."""
 
-    def __init__(self, trajectory):
-        self.renderer = wrist_renderer()
+    def __init__(self, trajectory, **options):
+        self.renderer = wrist_renderer(**options)
         self._profile, self._rig = self.renderer.profile, self.renderer.rig
         self.library = self.renderer.library
         self.audit_masks = False
