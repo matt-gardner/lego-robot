@@ -94,7 +94,7 @@ class LivePolicy:
         batch, seed = default_collate([self.sample()]), (self.seed * 1000003 + self.calls) & 0x7fffffff
         self.calls += 1
         with torch.no_grad():
-            chosen = supervised_batch_losses(self.policy, batch, self.config, self.device, 'blind', False, 1., 1., 1., .1, micro_batch_size=1,
+            chosen = supervised_batch_losses(self.policy, batch, self.config, self.device, 'blind', False, 1., 1., 1., .1, micro_batch_size=2,
                                              window_seeds=[seed], sample_actions=True).float().cpu().numpy()[0]
         last = np.asarray(self.rows[-1]['previous_applied'], np.float32)
         return decode_joints(decode_actions(chosen, last, self.normalization), self.limits)
