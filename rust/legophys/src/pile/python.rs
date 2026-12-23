@@ -111,6 +111,9 @@ struct World {
     /// Pairs the initial repair depenetrated: (a, b, depth mm before), for World.initial_repairs().
     #[serde(skip)]
     initial_repairs: Vec<(usize, usize, f64)>,
+    /// Solves remembered for groups at rest (LEGOPHYS_REST_REUSE=1, rest.rs); a restored world starts without.
+    #[serde(skip)]
+    rest: rest::Memory,
 }
 
 impl World {
@@ -300,6 +303,7 @@ impl World {
             poisoned: None,
             initial_repaired: false,
             initial_repairs: Vec::new(),
+            rest: Default::default(),
         }
     }
     fn body_annuli(&self, id: usize) -> &crate::collision::Annuli {
@@ -383,7 +387,7 @@ impl World {
             }
             parts.push((
                 Isometry3::identity(),
-                SharedShape::convex_hull(&points)
+                crate::face_normal::convex_hull(&points)
                     .ok_or_else(|| PyValueError::new_err("degenerate hull"))?,
             ));
         }
@@ -1175,14 +1179,19 @@ impl World {
     fn arm_depth(&self) -> f64 {
         self.robot.as_ref().map_or(0., |r| r.depth * 0.001)
     }
+    /// Normal force (N) of the two jaws on `body` in the last solver step, whose length is dt / substeps.
     fn jaw_loads(&self, body: usize) -> PyResult<[f64; 2]> {
         if body == 0 || body >= self.bodies.len() {
             return Err(PyValueError::new_err("unknown dynamic body"));
         }
-        Ok(self
-            .robot
-            .as_ref()
-            .map_or([0.; 2], |r| r.jaw_loads(body, self.dt)))
+        Ok(self.robot.as_ref().map_or([0.; 2], |r| {
+            r.jaw_loads(body, self.dt / arm_solver_steps(r, !self.parts.is_empty()) as f64)
+        }))
+    }
+    /// Groups of touching pieces whose last solve was reused, and groups solved, since this world was built or
+    /// restored (LEGOPHYS_REST_REUSE=1; zeros when off).
+    fn rest_counts(&self) -> (u64, u64) {
+        self.rest.counts
     }
     fn speeds(&self) -> Vec<(f64, f64)> {
         self.bodies[1..]
@@ -1448,6 +1457,7 @@ impl World {
         };
         let mut cursor = std::io::Cursor::new(data);
         let parsed: Result<Self, _> = super::legacy_snapshot::with_version(version, || bincode::deserialize_from(&mut cursor));
+        crate::face_normal::hulls_built();
         if legacy && !parsed.as_ref().is_ok_and(|w| w.robot.is_none()) {
             return Err(PyValueError::new_err(
                 "snapshot format 6 with an arm is not restorable on format 7 (0.6.12 arm servo damping layout); rebuild the arm world from its robot file",
@@ -1543,6 +1553,7 @@ impl World {
                 eprintln!("INITIAL_REPAIR tick {} pair ({a}, {b}) depth_um {:.1}", self.tick, d * 1e3);
             }
         }
+        rest::lend(&mut self.rest);
         for _ in 0..count {
             let capture = if self.impulse_observer.enabled {
                 self.impulse_observer.last = None;
@@ -1572,6 +1583,7 @@ impl World {
                 self.robot_step += 1;
             }
         }
+        self.rest = rest::reclaim();
         depth / 1000.
     }
 }

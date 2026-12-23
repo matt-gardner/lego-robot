@@ -1,0 +1,37 @@
+"""Reuse of the contact solve for pieces at rest (LEGOPHYS_REST_REUSE), and the impulse ledger beside it."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+legophys = pytest.importorskip('legophys')
+if not hasattr(legophys.World, 'rest_counts'):
+    pytest.skip('needs legophys 0.6.20 or later', allow_module_level=True)
+
+
+def engine(*arguments, reuse):
+    settings = dict(LEGOPHYS_PROFILE='exact', LEGOPHYS_STICK_R1='1', LEGOPHYS_STICK_DESAXCE='0', LEGOPHYS_REST_REUSE=str(int(reuse)))
+    result = subprocess.run([sys.executable, Path(__file__).with_name('rest_reuse_run.py'), *map(str, arguments)],
+                            env=os.environ | settings, capture_output=True, text=True)
+    assert not result.returncode, result.stderr[-2000:]
+    return json.loads(result.stdout)
+
+
+@pytest.mark.parametrize('reuse', [False, True])
+def test_the_ledger_changes_no_motion(reuse):
+    without, with_ledger = (engine('motion', ledger, reuse=reuse) for ledger in (0, 1))
+    assert with_ledger == without
+    assert (with_ledger['counts'][0] > 0) == reuse
+
+
+def test_the_ledger_accounts_for_the_whole_weight_of_reused_pieces():
+    report = engine('balance', reuse=True)
+    assert report['reused'] and not report['solved'] and report['still'] == report['pieces'], report
+    assert report['force'] < 1e-4 and report['moment'] < 1e-4 < report['largest_couple'], report  # A lost couple would show.
+
+
+def test_a_world_is_the_same_whatever_was_built_before_it():
+    assert engine('sequence', '0', reuse=True) == engine('sequence', '.01,.02,.01,0', reuse=True)
