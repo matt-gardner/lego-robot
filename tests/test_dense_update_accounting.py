@@ -13,7 +13,7 @@ def test_update_totals_span_samples_exclude_validation_and_distinguish_rebuild(m
         def render_wrist(self,f):
             self.trace_graph.n_recordings=min(2,self.trace_graph.n_recordings+1);return np.zeros((240,320,3),np.uint8)
     p.scene_type=Scene;monkeypatch.setattr('so101.control_model.dense_wrist_provider.mi.variant',lambda:'metal_ad_rgb');monkeypatch.setattr(p,'close',lambda:None)
-    rows=[dict(command_boxes=[],source_frame=i,tick=i) for i in range(3)]
+    rows=[dict(command_visibility=[],source_frame=i,tick=i) for i in range(3)]
     def sample(folder):
         raw=tmp_path/folder;md=dict(recording_id=folder,recording_sha256=str(raw),dense_recording=str(raw),task='view',target=1)
         p.prepare(raw,md,rows,0,2)

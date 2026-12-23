@@ -4,25 +4,21 @@ import drjit as dr
 import mitsuba as mi
 import numpy as np
 import psutil
-from so101.control_model.dense_wrist import DenseWristScene
+from so101.control_model.dense_wrist import LiveWristScene
 from so101.control_model.live_amodal import LiveAmodal
 from so101.trajectory_data import load_trajectory
 
 class DenseProvider:
     variant='metal_ad_rgb'
-    def __init__(self, *, first_hit_labels=False, graph_reuse=False, simulated_command=False, partial_future_geometry=False,signed_geometry=False):
+    def __init__(self, *, graph_reuse=False, simulated_command=False, partial_future_geometry=False,signed_geometry=False):
         self.key=None;self.scene=None;self.current=None;self.images=[];self.last=None
-        self.first_hit_labels = first_hit_labels
         self.graph_reuse = graph_reuse
         self.simulated_command = simulated_command
         self.partial_future_geometry = partial_future_geometry
         self.signed_geometry = signed_geometry
         self.amodal = None
         self._update_samples = None
-        self.scene_type = DenseWristScene
-        if graph_reuse:
-            from so101.experimental_wrist_replay import ReplayWristScene
-            self.scene_type = ReplayWristScene
+        self.scene_type = LiveWristScene
     def close(self):
         self.key=None;self.scene=None;gc.collect()
         if mi.variant() is not None:dr.sync_thread();dr.flush_malloc_cache()
@@ -34,7 +30,7 @@ class DenseProvider:
             self.close()
             trajectory=load_trajectory(episode['dense_recording'])
             if trajectory.doc['recording_sha256']!=key:raise ValueError('episode and trajectory differ')
-            self.scene=self.scene_type(trajectory,variant=self.variant);self.scene.first_hit_labels=self.first_hit_labels;self.key=key;assert self.scene.phrase==episode['task'] and self.scene.target_index==episode['target'] and self.scene._profile['samples']==1024 and mi.variant()==self.variant
+            self.scene=self.scene_type(trajectory);self.key=key;assert self.scene.phrase==episode['task'] and self.scene.target_index==episode['target'] and self.scene._profile['samples']==1024 and mi.variant()==self.variant
             if self.simulated_command:
                 self.amodal=LiveAmodal(self.scene)
         scene_seconds=time.monotonic()-started if scene_changed else 0.
@@ -43,6 +39,7 @@ class DenseProvider:
     def _prepare_labels(self,source,episode,rows,index,end,scene_changed,scene_switched,scene_seconds,*,previous_window=None):
         key=episode['recording_sha256']
         label_started=time.monotonic(); label_calls=0
+        wanted=[]
         for offset,r in enumerate(rows[index:end+1]):
             if previous_window is not None:
                 prior=previous_window.get((r['source_frame'],r['tick'],tuple(r['command_roles'])))
@@ -53,8 +50,13 @@ class DenseProvider:
                 boxes=self.amodal.boxes(self.scene,r['source_frame'],allow_missing=(self.signed_geometry or self.partial_future_geometry and offset>0),signed=self.signed_geometry)
                 r['amodal_valid']=[float(b is not None) for b in boxes]
                 r['amodal_features']=[b if b is not None else (0.,)*5 for b in boxes]
-            if self.simulated_command or 'command_boxes' not in r:
-                label_calls+=1;labels=self.scene.wrist_labels(r['source_frame']); assert labels['command_roles']==r['command_roles'] and np.isfinite(labels['command_boxes']).all() and np.isfinite(labels['command_depth_m']).all();r.update(labels)
+            if self.simulated_command or 'command_visibility' not in r:
+                wanted.append(r)
+        if wanted:
+            # Every state of the window goes into one batch of ray queries.
+            label_calls=len(wanted)
+            for r,labels in zip(wanted,self.scene.wrist_label_window([r['source_frame'] for r in wanted]),strict=True):
+                assert labels['command_roles']==r['command_roles'] and np.isfinite(labels['command_depth_m']).all();r.update(labels)
         self.last={'box_source':('live_full_CAD_wrist_projection_and_separate_first_hit_visibility' if self.simulated_command else 'visible_mask_gold'),'label_seconds':time.monotonic()-label_started,'label_calls':label_calls,'cached_label_frames':int(end-index+1-label_calls),'scene_changed':scene_changed,'scene_switched':scene_switched,'scene_load_seconds':scene_seconds,'source':str(source),'row':episode['recording_id'],'recording_sha256':key,'sample_index':index,'tick':rows[index]['tick'],'first_target_frame':rows[index+1]['source_frame'],'last_target_frame':rows[end]['source_frame'],'images':self.images}
         if self.signed_geometry:
             self.last.update(current_geometry_known=rows[index]['amodal_valid'],current_visibility=rows[index]['command_visibility'],future_invalid_geometry=sum(v==0 for r in rows[index+1:end+1] for v in r['amodal_valid']),projection_contract='signed-wholly-front-or-behind; no direction flag; unknown role retained')

@@ -607,7 +607,7 @@ def train(
         from so101.control_model.rolling_native_loader import NativeRolling, VERSION as ROLLING
         from so101.control_model.rolling_resident import Snapshot
         dense_identity,staged_normalization=dataset_identity(view),view.report['normalization']
-        dense_provider=DenseProvider(first_hit_labels=True,graph_reuse=True,simulated_command=True,partial_future_geometry=True,signed_geometry=True)
+        dense_provider=DenseProvider(graph_reuse=True,simulated_command=True,partial_future_geometry=True,signed_geometry=True)
     elif not benchmark_only_allow_unadmitted:
         require_training_admission(catalog)
     if not set(excluded).issubset(catalog):

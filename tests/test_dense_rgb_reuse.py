@@ -3,11 +3,11 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from so101.control_model.dense_wrist_provider import DenseProvider
-from so101.experimental_wrist_replay import ReplayWristScene
+from so101.control_model.dense_wrist import LiveWristScene
 
 
 def test_fresh_per_frame_render_and_graph_receipts(monkeypatch):
-    p=DenseProvider(graph_reuse=True,first_hit_labels=True); assert p.scene_type is ReplayWristScene
+    p=DenseProvider(graph_reuse=True); assert p.scene_type is LiveWristScene
     class Scene:
         _profile={'seed':101};trace_graph=SimpleNamespace(n_recordings=0)
         def render_wrist(self,f):

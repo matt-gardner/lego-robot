@@ -1,15 +1,9 @@
 """Simulated planner commands: project the full selected geometry at the requested recorded wrist pose. No image, pose or depth cache."""
-import os
-from pathlib import Path
-import zipfile
-
 import cv2
 import numpy as np
-from scipy.spatial import ConvexHull
 from scipy.spatial.transform import Rotation
 
 from so101.control_model.command import CommandEntity
-from so101.live_dense_photo import DEFAULT_LDRAW, _Library
 
 
 class UnrepresentableProjection(ValueError):
@@ -37,12 +31,7 @@ def project(points, origin, basis, focal, role, *, signed=False):
 
 class LiveAmodal:
     def __init__(self, scene):
-        root = Path(os.environ.get('SO101_LDRAW_SOURCE', DEFAULT_LDRAW))
-        part = scene.parts[scene.target_index]
-        with zipfile.ZipFile(root / 'complete.zip') as archive:
-            triangles, _ = _Library(archive, root).part(part['part_id'], part['frame'])
-        vertices = np.unique(triangles.reshape(-1, 3), axis=0)
-        self.hull = vertices[ConvexHull(vertices).vertices]
+        self.hull = scene.library.hull(scene.parts[scene.target_index])
         self.disk = None
         if scene.goal is not None:
             angle = np.arange(1024) * 2 * np.pi / 1024

@@ -1,4 +1,11 @@
-"""Wrist-only RGB and pose-dependent entity supervision from recorded Rust states."""
+"""Wrist-only RGB and pose-dependent entity supervision from recorded Rust states.
+
+``LiveWristScene`` is what training uses. ``DenseWristScene`` builds one stock
+scene per recording; it is slow and kept as the reference the live renderer is
+compared against.
+"""
+import hashlib
+
 import mitsuba as mi
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -6,6 +13,7 @@ from scipy.spatial.transform import Rotation
 from so101.control_model.dataset import oriented_box_from_mask
 from so101.live_dense_photo import RecordedPhotoRenderer
 from so101.dense_oriented_command import projected_disk_mask
+from so101.wrist_renderer import wrist_renderer
 
 
 class DenseWristScene(RecordedPhotoRenderer):
@@ -61,9 +69,72 @@ class DenseWristScene(RecordedPhotoRenderer):
             boxes.append(box); visible.append(float(vis)); depths.append(float(depth) if valid else 0.); known.append(float(valid))
         audit = {}
         if getattr(self, 'audit_masks', False):
-            import hashlib
             audit = {'visible_mask_sha256': [hashlib.sha256(np.packbits(m).tobytes()).hexdigest() for m in masks],
                      'visible_mask_pixels': [int(m.sum()) for m in masks]}
             if self.goal is not None:
                 audit['projected_disk_pixels'] = int(mask_disk.sum())
         return {**audit,'visible_mask_command_boxes':image_boxes,'command_boxes':boxes,'command_visibility':visible,'command_depth_m':depths,'command_depth_valid':known,'command_center_valid':known,'command_roles':roles}
+
+
+class LiveWristScene:
+    """One recording shown by the process-wide renderer. Creating one builds nothing that is specific to the recording."""
+
+    def __init__(self, trajectory):
+        self.renderer = wrist_renderer()
+        self._profile, self._rig = self.renderer.profile, self.renderer.rig
+        self.trace_graph, self.library = self.renderer.trace_graph, self.renderer.library
+        self.audit_masks = False
+        self.bind_trajectory(trajectory)
+
+    def bind_trajectory(self, trajectory):
+        command = trajectory.command
+        self.phrase = command['phrase']
+        if self.phrase not in ('view', 'grasp', 'push', 'place'):
+            raise ValueError('Unknown dense command')
+        self.goal = np.asarray([*command['goal_xy'], -.003]) if self.phrase in ('push', 'place') else None
+        self.parts, self.static_boxes = trajectory.parts, trajectory.static_boxes
+        self.target_index, self.target_part = command['target_index'], trajectory.target_part
+        self._bodies, self._links = trajectory['body_poses_xyz_wxyz'], trajectory['arm_poses_xyz_wxyz']
+        self._pile = trajectory.doc['pile_sha256']
+        self.renderer.shown = None
+        self._show()
+
+    def _show(self):
+        """Another scene in this process may have used the renderer since."""
+        if self.renderer.shown is not self:
+            self.renderer.set_pile(self._pile, self.parts, self.static_boxes)
+            self.renderer.shown = self
+
+    def render_wrist(self, frame):
+        self._show()
+        self.renderer.pose(self._bodies[frame], self._links[frame])
+        return self.renderer.rgb(self._profile['seed'] + frame)
+
+    def wrist_label_window(self, frames):
+        """Visibility and depth of the target and destination at each frame, from one batch of rays."""
+        frames = np.asarray(frames)
+        if frames.min() < 0 or frames.max() >= len(self._links):
+            raise IndexError(frames)
+        self._show()
+        bodies, links = self._bodies[frames], self._links[frames]
+        roles, centers, disk = ['object'], [bodies[:, self.target_index, :3]], None
+        if self.goal is not None:
+            roles.append('destination')
+            centers.append(np.broadcast_to(self.goal, (len(frames), 3)))
+            disk = (*self.goal, .008 if self.phrase == 'push' else .010)
+        masks, covered = self.renderer.visible(bodies, links, self.target_index, disk)
+        origin, basis = self.renderer.camera(links)
+        depth = np.stack([-((c - origin) * basis[:, :, 2]).sum(1) for c in centers], 1)
+        seen = np.stack([m.any(axis=(1, 2)) for m in masks], 1)
+        known = seen & np.isfinite(depth) & (depth > 0)
+        rows = []
+        for i in range(len(frames)):
+            row = dict(command_visibility=seen[i].astype(float).tolist(), command_depth_m=np.where(known[i], depth[i], 0.).tolist(),
+                       command_depth_valid=known[i].astype(float).tolist(), command_center_valid=known[i].astype(float).tolist(), command_roles=list(roles))
+            if self.audit_masks:
+                row.update(visible_mask_sha256=[hashlib.sha256(np.packbits(m[i]).tobytes()).hexdigest() for m in masks],
+                           visible_mask_pixels=[int(m[i].sum()) for m in masks])
+                if covered is not None:
+                    row['projected_disk_pixels'] = int(covered[i].sum())
+            rows.append(row)
+        return rows

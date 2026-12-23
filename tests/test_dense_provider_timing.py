@@ -4,12 +4,12 @@ import so101.control_model.dense_wrist_provider as wrist
 
 def test_warm_sample_counts_real_calls_and_skips_cached_labels(tmp_path, monkeypatch):
     monkeypatch.setenv('PYTORCH_ENABLE_MPS_FALLBACK','0')
-    provider = wrist.DenseProvider(first_hit_labels=True)
+    provider = wrist.DenseProvider()
     monkeypatch.setattr(provider, 'guard', lambda: None)
     class Scene:
         _profile = {'seed':1108}
-        def wrist_labels(self, f):
-            return dict(command_roles=['object'],command_boxes=[[0]*5], command_depth_m=[0])
+        def wrist_label_window(self, frames):
+            return [dict(command_roles=['object'],command_visibility=[0], command_depth_m=[0]) for _ in frames]
         def render_wrist(self, f): return np.zeros((240,320,3), np.uint8)
     provider.key='record'; provider.scene=Scene()
     episode=dict(recording_sha256='record',dense_recording=str(tmp_path),recording_id='id')

@@ -17,7 +17,7 @@ from .rolling_resident import RollingResident, Snapshot, adopt, require
 VERSION = 'rolling-native-resident-v1'
 TASKS = ('view', 'grasp', 'place', 'push')
 LABELS = ('amodal_valid', 'amodal_features', 'command_visibility', 'command_depth_m', 'command_depth_valid',
-          'command_boxes', 'command_center_valid', 'visible_mask_command_boxes')
+          'command_center_valid')
 
 
 def quotas(tasks):

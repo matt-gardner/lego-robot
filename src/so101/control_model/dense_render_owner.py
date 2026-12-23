@@ -5,28 +5,11 @@ import time
 from pathlib import Path
 
 import mitsuba as mi
-import numpy as np
-from scipy.spatial.transform import Rotation
 
-from so101.live_dense_photo import DEFAULT_LDRAW, PROFILES, _transform
+from so101.live_dense_photo import DEFAULT_LDRAW, PROFILES
 from .dense_render_request import Admission, digest, file_digest, stamp, topology
 from .dense_wrist_provider import DenseProvider
 from .live_amodal import LiveAmodal
-
-
-def relocate_rim(scene, rim):
-    """Stock cube bakes its transform into positions/normals at construction.
-
-    Use identical plugin-generated buffers; never retain a second scene, alter
-    materials/instances or approximate transformed flat normals ourselves.
-    """
-    for i, rb in enumerate(rim):
-        rot = Rotation.from_quat(np.roll(rb[2] if len(rb) > 2 else [1, 0, 0, 0], -1)).as_matrix()
-        cube = mi.load_dict({'type': 'cube', 'to_world': _transform(rot, rb[0]) @ mi.ScalarTransform4f.scale(rb[1])})
-        pars = mi.traverse(cube)
-        for field in ('vertex_positions', 'vertex_normals'):
-            scene._pars[f'rim{i}.{field}'] = pars[field]
-    scene._pars.update()
 
 
 class Owner:
@@ -34,20 +17,20 @@ class Owner:
         if os.environ.get('PYTORCH_ENABLE_MPS_FALLBACK') != '0' or not __debug__:
             raise RuntimeError('signed-v3 requires fallback disabled and renderer assertions enabled')
         self.admit = Admission(catalog)
-        self.p = DenseProvider(first_hit_labels=True, graph_reuse=True, simulated_command=True, signed_geometry=True)
+        self.p = DenseProvider(graph_reuse=True, simulated_command=True, signed_geometry=True)
         self.binding = self.static = None
         self.generation = 0
         self.label_key = None
         self.label_window = {}
 
     def _open(self, trajectory):
-        scene = self.p.scene_type(trajectory, variant='metal_ad_rgb')
+        scene = self.p.scene_type(trajectory)
         if mi.variant() != 'metal_ad_rgb' or (scene._profile['samples'], scene._profile['seed']) != (1024, 1108):
             raise RuntimeError('production renderer mismatch')
         return scene
 
     def bind(self, trajectory, pile):
-        """Point the resident scene at a recording; rebuild only when its static geometry differs."""
+        """Point the scene at a recording. ``build`` means the pile's bodies were replaced, not that anything was compiled."""
         p = self.p
         root = Path(os.environ.get('SO101_LDRAW_SOURCE', DEFAULT_LDRAW))
         files = [root/'complete.zip', root/'ldraw/LDConfig.ldr', PROFILES/'dense_arm_visual_v1.npz', PROFILES/'pile_pathtrace_v1.json']
@@ -57,18 +40,12 @@ class Owner:
         if identity == self.binding:
             return 'resident'
         static = (pile, topology(trajectory.parts, trajectory.static_boxes, resources))
-        if static != self.static:
-            p.close()
+        if p.scene is None:
             p.scene = self._open(trajectory)
-            p.scene.first_hit_labels = True
-            self.generation += 1
-            operation = 'build'
         else:
-            rim = p.scene.static_boxes
             p.scene.bind_trajectory(trajectory)
-            if rim != trajectory.static_boxes:
-                relocate_rim(p.scene, trajectory.static_boxes)
-            operation = 'rebind'
+        operation = 'rebind' if static == self.static else 'build'
+        self.generation += operation == 'build'
         p.amodal = LiveAmodal(p.scene)
         self.static, self.binding, p.key = static, identity, doc['recording_sha256']
         return operation
@@ -92,7 +69,7 @@ class Owner:
         # binding includes the recording, its motion SHA, the command (target and goal),
         # pile, rig/profile/LDraw digests. Never transfer rows across scene generations.
         scope = (self.binding,self.static,self.generation,str(source),md['recording_id'],md['frames_sha256'],
-                 tuple(request['roles']),p.scene.audit_masks,p.scene.first_hit_labels,
+                 tuple(request['roles']),p.scene.audit_masks,
                  p.signed_geometry,p.partial_future_geometry,p.simulated_command)
         if not reuse or op != 'resident' or scope != self.label_key:
             self.label_window.clear()
