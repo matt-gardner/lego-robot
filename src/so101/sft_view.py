@@ -19,7 +19,7 @@ import tempfile
 
 import numpy as np
 
-from so101.trajectory_data import iter_trajectories, load_trajectory, policy_rows
+from so101.trajectory_data import encode_joints, iter_trajectories, load_trajectory, policy_rows
 
 KIND = 'dense-wrist-entity-v1'
 SCHEMA = 'lego-sft-view-v1'
@@ -76,6 +76,50 @@ def continuous_ranges(trajectory):
         cut = int(np.searchsorted(ticks, int(prefix))) - 3
         ranges = [(max(low, cut), high) for low, high in ranges]
     return [(low, high) for low, high in ranges if high - low >= HISTORY + HORIZON + 1]
+
+
+JOINTS = ('base rotation', 'shoulder lift', 'elbow', 'wrist flex', 'wrist roll', 'gripper')
+
+
+def training_joints(report, root):
+    """``{command: {'state': [N, 6], 'action': [N, 6]}}`` in policy units, over the training segments only."""
+    ranges, rows = {}, {}
+    for key in report['train_segments']:
+        ranges.setdefault(report['segments'][key]['trajectory'], []).append(report['segments'][key]['range'])
+    for name, spans in ranges.items():
+        trajectory = load_trajectory(Path(root) / name)
+        ticks, limits = trajectory.observation_ticks, trajectory.joint_limits
+        own = rows.setdefault(trajectory.command['phrase'], {'state': [], 'action': []})
+        for low, high in spans:
+            own['state'].append(encode_joints(trajectory['joint_positions_rad'][low:high], limits))
+            own['action'].append(encode_joints(trajectory['requested_joint_targets_rad'][ticks[low:high]], limits))
+    return {command: {kind: np.concatenate(parts) for kind, parts in own.items()} for command, own in rows.items()}
+
+
+def normalization(joints):
+    """Mean and spread of state and action, with every command counting equally."""
+    result = {}
+    for kind in ('state', 'action'):
+        values = [own[kind].astype(np.float64) for own in joints.values()]
+        mean = np.mean([v.mean(0) for v in values], axis=0)
+        spread = np.sqrt(np.mean([((v - mean) ** 2).mean(0) for v in values], axis=0))
+        result |= {f'{kind}_mean': mean.tolist(), f'{kind}_std': np.maximum(spread, 1.).tolist()}
+    return result
+
+
+def normalization_warnings(used, joints, ratio=1.5, far=5., share=.01):
+    """What a run that uses the statistics ``used`` should know about the present training data."""
+    actual, warnings = normalization(joints), []
+    for kind in ('state', 'action'):
+        mean, spread = np.asarray(used[f'{kind}_mean']), np.asarray(used[f'{kind}_std'])
+        beyond = np.mean([(np.abs(own[kind] - mean) > far * spread).mean(0) for own in joints.values()], axis=0)
+        for i, joint in enumerate(JOINTS):
+            change = actual[f'{kind}_std'][i] / spread[i]
+            if not 1 / ratio <= change <= ratio:
+                warnings.append(f'{joint} {kind}: spread is {change:.1f}x the one used for training')
+            if beyond[i] > share:
+                warnings.append(f'{joint} {kind}: {100 * beyond[i]:.1f}% of values lie beyond {far:g} spreads')
+    return warnings
 
 
 def reserve_validation(report, piles):
