@@ -5,6 +5,7 @@ usage: score_actions.py DATA WEIGHTS... [--draws 1] [--output FILE]
 WEIGHTS are folders with model.pt and metadata.json, such as a run's training/best.
 Actions are sampled from the policy as it would run them and compared with the recorded
 ones: mean absolute error over the 50-step chunk. Nothing is simulated.
+Three guesses that need no policy are scored first; weights are only useful if they beat them.
 """
 import argparse
 import json
@@ -25,8 +26,9 @@ def main():
     os.environ.setdefault('PYTORCH_ENABLE_MPS_FALLBACK', '0')
     os.environ.setdefault('SO101_LDRAW_SOURCE', str((args.data / 'catalog/source').resolve()))
     import torch
+    from torch.utils.data import default_collate
 
-    from so101.control_model.dense_validation import DenseValidationPanel, action_error
+    from so101.control_model.dense_validation import DenseValidationPanel, action_error, baseline_errors
     from so101.control_model.dense_wrist_provider import DenseProvider
     from so101.control_model.modeling_entity_smolvla import load_entity_checkpoint
     from so101.control_model.simulation_dataset import EntityTrajectoryDataset
@@ -43,6 +45,10 @@ def main():
                                               wrist_rgb_provider=provider, current_rgb_only=True)
             panel = DenseValidationPanel(dataset, provider, folder / 'unused', 961000 + 100000, root)
             panel.build()
+            batch = default_collate([sample for sample, _ in panel.cache])
+            for name, errors in baseline_errors(batch, statistics).items():
+                results.append(dict(baseline=name, all=action_error(errors, panel.commands)))
+                print(json.dumps(results[-1]), flush=True)
             built = {k: np.asarray(v) for k, v in statistics.items()}
         elif any(not np.allclose(built[k], v) for k, v in statistics.items()):
             raise SystemExit(f'{folder} uses other statistics; score it in a separate call')

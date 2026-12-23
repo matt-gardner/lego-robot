@@ -64,6 +64,18 @@ def test_far_values_are_reported_when_they_are_common():
     assert normalization_warnings(used, {'view': dict(state=far, action=rows)}) == ['shoulder lift state: 2.0% of values lie beyond 5 spreads']
 
 
+def test_baselines_are_measured_in_joint_units():
+    import torch
+    from so101.control_model.dense_validation import baseline_errors
+    statistics = dict(state_mean=[1.] * 6, state_std=[2.] * 6, action_mean=[-3.] * 6, action_std=[4.] * 6)
+    state, command, actions = (np.tile(np.asarray(v, float)[None, :, None], (1, 1, 6)) for v in ([10., 11., 12., 14.], [0., 0., 0., 13.], 14. + 2 * np.arange(50)))
+    batch = dict(history_state=torch.tensor((state - 1) / 2), history_action=torch.tensor((command + 3) / 4), actions=torch.tensor((actions + 3) / 4))
+    errors = baseline_errors(batch, statistics)
+    np.testing.assert_allclose(errors['keep last velocity'], 0., atol=1e-9)
+    np.testing.assert_allclose(errors['hold still'], 49.)
+    np.testing.assert_allclose(errors['repeat last command'], 50.)
+
+
 def test_action_error_averages_commands_equally_and_leaves_out_the_gripper():
     errors = [[2.] * 5 + [90.]] * 3 + [[4.] * 5 + [90.]]
     result = action_error(errors, ['view'] * 3 + ['push'])

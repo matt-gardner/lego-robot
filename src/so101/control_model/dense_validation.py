@@ -65,6 +65,18 @@ def action_error(errors, commands):
     return {'arm_degrees': float(np.mean([row['arm_degrees'] for row in by_command.values()])), 'by_command': by_command}
 
 
+def baseline_errors(batch, statistics):
+    """[window, joint] error, as in ``sampled_errors``, of three guesses that need no policy."""
+    def units(value, kind):
+        return value.numpy() * np.asarray(statistics[f'{kind}_std']) + np.asarray(statistics[f'{kind}_mean'])
+
+    actions = units(batch['actions'][..., :6], 'action')
+    now, before = (units(batch['history_state'][:, i], 'state')[:, None] for i in (-1, -2))
+    guesses = {'hold still': now, 'repeat last command': units(batch['history_action'][:, -1], 'action')[:, None],
+               'keep last velocity': now + np.arange(actions.shape[1])[None, :, None] * (now - before)}
+    return {name: np.abs(actions - guess).mean(1) for name, guess in guesses.items()}
+
+
 class DenseValidationPanel:
     def __init__(self, dataset, provider, output, seed, collection):
         self.ds, self.provider, self.out, self.seed = dataset, provider, output, seed
