@@ -31,6 +31,8 @@ EASY_GRASP_WIDTH = 0.012  # Tried first: opened wider, the hinged jaw hangs low 
 MIN_PAD_CONTACT = 0.0035  # Least height of piece between the pads.
 FINGER_HALF_WIDTH = 0.005
 MAX_SIDE_SLOPE = math.tan(math.radians(15))  # Steeper leans squeeze a piece out of the vertical jaws.
+LOW_HEIGHT = 0.0065  # Tiles and plates lying flat, studs included.
+UNSUITED_SHARE = 0.1  # Chance of trying a low piece for a pickup, or a taller one for a push, relative to the suited kind.
 VIEW_PIXELS = 3072  # Visible target pixels required in a 640x480 wrist frame.
 
 
@@ -263,6 +265,27 @@ def place_scene(parts, poses, walls, target, azimuth, radius, turn):
     c, s, wall_turn = math.cos(turn), math.sin(turn), [math.cos(turn / 2), 0., 0., math.sin(turn / 2)]
     moved = [[[c * p[0] - s * p[1] + offset[0], s * p[0] + c * p[1] + offset[1], p[2]], list(map(float, h)), wall_turn] for p, h in walls]
     return Scene(parts, place_poses(poses, turn, offset), [[list(map(float, p)), h, q] for p, h, q in moved])
+
+
+def lies_low(cloud):
+    """Whether a piece, as it rests, is short and on the table: harder to pick up, fine to push.
+
+    Leaning on other pieces makes a tile taller than this, and lying on top of them lifts it off the table.
+    """
+    low, high = cloud[:, 2].min(), cloud[:, 2].max()
+    return bool(low < TABLE_Z + .001 and high - low < LOW_HEIGHT)
+
+
+def target_order(clouds, command, rng):
+    """All targets in random order, with the kind that suits the command mostly first.
+
+    Pickups favour pieces that stand up from the table and pushes favour low ones; the rest keep a small share.
+    """
+    weight = np.ones(len(clouds))
+    if command != 'view':
+        low = np.array([lies_low(cloud) for cloud in clouds], bool)
+        weight[low != (command == 'push')] = UNSUITED_SHARE
+    return [int(i) for i in np.argsort(rng.exponential(size=len(clouds)) / weight)]
 
 
 def covered(scene, target):

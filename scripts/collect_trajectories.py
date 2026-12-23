@@ -56,7 +56,8 @@ def attempt(data, out, pile_id, command, cell, used, seed):
     arm, pile = load_arm(str(data / 'robot' / ROBOT)), load_pile(data / 'piles' / pile_id)
     walls = [(centre, half) for centre, half, *_ in pile.static_boxes]
     refused, tried = Counter(), 0
-    targets = [int(i) for i in rng.permutation(len(pile.poses)) if int(i) not in used]
+    resting = planner.Scene(pile.part_bytes, pile.poses, []).clouds
+    targets = [i for i in planner.target_order(resting, command, rng) if i not in used]
     while targets and time.time() - started < SEARCH_SECONDS:
         target = targets[tried % len(targets)]
         tried += 1

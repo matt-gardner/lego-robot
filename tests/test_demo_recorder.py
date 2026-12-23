@@ -59,6 +59,20 @@ def test_a_leaning_piece_is_grasped_only_while_its_sides_stay_steep():
     assert all(sites(angle) for angle in (0, 4, 8, 12)) and not any(sites(angle) for angle in (20, 35, 45))
 
 
+def test_pickups_prefer_pieces_that_stand_up_and_pushes_prefer_flat_ones():
+    tile, brick, z = block('tile', .016, .008, .0032), block('brick', .016, .008, .0096), planner.TABLE_Z
+    lean = [math.cos(.3), 0., math.sin(.3), 0.]
+    poses = np.array([[0, 0, z + .0016, *FLAT], [.05, 0, z + .0048, *FLAT], [.1, 0, z + .0112, *FLAT], [.15, 0, z + .0059, *lean]])
+    clouds = planner.Scene((tile, brick, tile, tile), poses, []).clouds
+    assert [planner.lies_low(cloud) for cloud in clouds] == [True, False, False, False]
+    rng = np.random.default_rng(0)
+    first = {command: np.mean([planner.target_order(clouds, command, rng)[0] == 0 for _ in range(2000)])
+             for command in ('view', 'grasp', 'place', 'push')}
+    assert .2 < first['view'] < .3 and first['push'] > .7
+    assert all(.01 < first[command] < .06 for command in ('grasp', 'place'))  # Rare, never banned.
+    assert sorted(planner.target_order(clouds, 'grasp', rng)) == [0, 1, 2, 3]
+
+
 def test_pieces_above_are_counted_but_do_not_forbid_a_target():
     poses = np.array([[.2, 0., REST, *FLAT], [.21, 0., REST + .0096, *FLAT], [.3, 0., REST, *FLAT]])
     scene = planner.Scene((SLAB, BRICK, BRICK), poses, [])
