@@ -164,7 +164,8 @@ class PolicyTrial:
         """The verdict and, whatever it is, how far the attempt came. Lengths are in millimetres."""
         demo, recorder = self.demo, self.demo.recorder
         measured = {key: float(value) for key, value in self.report.items()}
-        progress = dict(touched_target_ticks=int(recorder.touched_target), most_lift_mm=self.most_lift * 1e3, simulated_s=len(recorder.requested) * DT, clipped_targets=self.clipped)
+        progress = dict(touched_target_ticks=int(recorder.touched_target), most_lift_mm=self.most_lift * 1e3, simulated_s=len(recorder.requested) * DT, clipped_targets=self.clipped,
+                        camera_overlap_mm=demo.camera_overlap())  # Reported, but no reason to fail.
         if self.best_off_centre is not None:
             progress['best_off_centre'] = self.best_off_centre
         if self.best_goal_error is not None:

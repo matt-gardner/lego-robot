@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 import json
 import math
+from xml.etree import ElementTree
 
 import numpy as np
 from scipy.spatial import ConvexHull, Delaunay, QhullError, cKDTree
@@ -110,6 +111,48 @@ def box_points(centre, half, quat, spacing=0.004):
     return np.asarray(centre) + np.stack(np.meshgrid(*axes, indexing='ij'), -1).reshape(-1, 3) @ rotation(quat).T
 
 
+class Camera:
+    """The wrist camera's lens and circuit board. The engine lets them pass through pieces; a real camera would not."""
+
+    PLATE_GAP = .0011  # Between the board and the solid plate behind it.
+
+    def __init__(self, mjcf):
+        parts = {geom.get('name'): {name: np.array(geom.get(name).split(), float) for name in ('pos', 'quat', 'size')}
+                 for geom in ElementTree.fromstring(mjcf).iter('geom') if geom.get('name') in ('wrist_camera_lens', 'wrist_camera_pcb')}
+        lens, board = parts['wrist_camera_lens'], parts['wrist_camera_pcb']
+        self.lens, self.board, self.turn = lens['pos'], board['pos'], rotation(board['quat'] / np.linalg.norm(board['quat']))
+        self.lens_radius, self.lens_half = lens['size']
+        self.board_half = board['size']
+        self.outward = np.sign((self.lens - self.board) @ self.turn[:, 2])  # From the board toward the lens.
+        self.reach = float(np.linalg.norm(self.board_half) + np.linalg.norm(self.lens - self.board) + self.lens_half)
+
+    def centre(self, hand):
+        return np.asarray(hand[:3]) + rotation(hand[3:]) @ self.board
+
+    def depth(self, hand, points):
+        """How far any of ``points`` lies inside the lens or past the board's outer face, in metres, with the gripper at pose ``hand``.
+
+        The board is too thin to have an inside worth measuring, so what has passed its outer face counts, up to the solid plate.
+        """
+        local = (np.asarray(points) - hand[:3]) @ rotation(hand[3:])
+        lens, board = (local - self.lens) @ self.turn, (local - self.board) @ self.turn
+        inside = np.minimum(self.lens_radius - np.hypot(lens[:, 0], lens[:, 1]), self.lens_half - np.abs(lens[:, 2]))
+        past = self.board_half[2] - self.outward * board[:, 2]
+        sideways = (self.board_half[:2] - np.abs(board[:, :2])).min(1)
+        inside = np.maximum(inside, np.where(past <= 2 * self.board_half[2] + self.PLATE_GAP, np.minimum(past, sideways), 0.))
+        return max(0., float(inside.max())) if len(inside) else 0.
+
+    def overlap(self, hands, bodies, parts):
+        """Deepest overlap with any piece over matching rows of gripper poses and body poses."""
+        clouds = [surface_points(raw) for raw in parts]
+        reach = self.reach + np.array([np.linalg.norm(cloud, axis=1).max() for cloud in clouds])
+        deepest = 0.
+        for hand, poses in zip(np.asarray(hands, float), np.asarray(bodies, float), strict=True):
+            for i in np.flatnonzero(np.linalg.norm(poses[:, :3] - self.centre(hand), axis=1) < reach):
+                deepest = max(deepest, self.depth(hand, clouds[i] @ rotation(poses[i, 3:]).T + poses[i, :3]))
+        return deepest
+
+
 class Arm:
     """Kinematics and collision volumes of the robot file; holds no pile."""
 
@@ -117,6 +160,7 @@ class Arm:
         from legophys import robot_file  # Optional native simulator dependency.
 
         self.world, self.robot = robot_file.load(path)
+        self.camera = Camera(self.robot.doc['mjcf_source'])
         self.home = np.asarray(self.world.joints(), float)
         low, high = np.asarray(self.world.arm_limits())[5]
         self.opened, self.fully_open = low + OPEN_FRACTION * (high - low), high
@@ -247,6 +291,15 @@ class Arm:
             if inside.any():
                 return True
         return False
+
+    def camera_clear(self, waypoints, tree):
+        """Whether the camera's lens and board stay out of the points in ``tree`` at each of these joint positions."""
+        for q in waypoints:
+            hand = np.asarray(self.world.arm_fk(list(map(float, q)))[4], float)
+            near = tree.query_ball_point(self.camera.centre(hand), self.camera.reach)
+            if near and self.camera.depth(hand, tree.data[near]) > 0:
+                return False
+        return True
 
     def clear(self, waypoints, tree, step=0.04, touch=False):
         """Joint-linear motion between waypoints touches nothing in ``tree``."""
@@ -419,6 +472,8 @@ def plan_grasp(arm, scene, target, rng, tries=40):
                     why = 'arm would hit the pile'
                 elif not arm.reaches([np.r_[above, opened], np.r_[at, opened]]):
                     why = 'hand would jam against the arm'
+                elif not arm.camera_clear([np.r_[q, opened] for q in (above, at, grip)], everything):
+                    why = 'camera would pass through a piece'
                 else:
                     return dict(heading=heading, pitch=pitch, above=above, at=at, grip=grip, meets=meets, lift=lift, opened=opened)
     raise NoPlan(why)
@@ -485,7 +540,8 @@ def plan_place(arm, scene, target, rng):
         raise NoPlan('no clear place on the table')
     for goal, gap in goals:
         path = carry_path(arm, lift, grasp['heading'], grasp['pitch'], lifted, cloud, goal, np.r_[grasp['lift'], CLOSED])
-        if path and arm.clear([np.r_[grasp['lift'], CLOSED], *path[0][::3], path[0][-1], path[1][-1], np.r_[path[1][-1][:5], arm.opened]], tree, touch=True):
+        if (path and arm.camera_clear([*path[0][::3], path[1][-1]], tree)
+                and arm.clear([np.r_[grasp['lift'], CLOSED], *path[0][::3], path[0][-1], path[1][-1], np.r_[path[1][-1][:5], arm.opened]], tree, touch=True)):
             return dict(grasp, goal=goal.tolist(), goal_gap=float(gap))
     raise NoPlan('no reachable place goal')
 
@@ -561,6 +617,9 @@ def plan_push(arm, scene, target, rng):
         stroke = push_stroke(arm, cloud, centre, goal, arm.home)
         if stroke is None:
             why = 'push out of reach'
+            continue
+        if not arm.camera_clear([*stroke['path'][::5], stroke['path'][-1]], own):
+            why = 'camera would pass through a piece'
             continue
         if (arm.clear([np.r_[arm.home[:5], CLOSED], stroke['above']], own)
                 and arm.clear([stroke['above'], stroke['path'][0]], own, touch=True)):

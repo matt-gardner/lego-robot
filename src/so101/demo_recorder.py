@@ -22,6 +22,7 @@ ENGINE_SETTINGS = {'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1', 'LEGOP
 SETTING_DEFAULTS = {'LEGOPHYS_STICK_DESAXCE': '30'}  # What the exact profile uses when a recording does not name the setting.
 DT, FPS = .002, 30
 HELD_SHARE = .5  # Share of the hold in which each jaw must press on the piece.
+CAMERA_OVERLAP_MM = 1  # The camera's lens and board may go this far into a piece.
 CARRIED_MM = 25  # A piece may shift this far in the hand while lifted. Good grasps shifted up to 15 mm, lost pieces 60 or more.
 SETTLE_LIMIT, ATTEMPT_LIMIT = 900., 3600.  # Physics seconds. Slow bursts usually pass, so these only stop the worst scenes.
 
@@ -244,7 +245,19 @@ class Demonstration:
     def run(self):
         self.recorder.request[5] = self.arm.opened if self.command in ('grasp', 'place') else CLOSED
         self.recorder.hold(.5)
-        return getattr(self, self.command)()
+        return self.with_camera(*getattr(self, self.command)())
+
+    def camera_overlap(self):
+        """Deepest that the camera's lens or board went into a piece so far, in millimetres, at camera frames."""
+        _, _, _, arm, bodies = zip(*self.recorder.observations)
+        return self.arm.camera.overlap([links[4] for links in arm], bodies, self.scene.parts) * 1e3
+
+    def with_camera(self, success, report):
+        """Refuse an otherwise good outcome if the camera passed through a piece: a real arm would have hit it."""
+        report = dict(report, camera_overlap_mm=self.camera_overlap())
+        if success and report['camera_overlap_mm'] > CAMERA_OVERLAP_MM:
+            return False, dict(report, failure='camera passed through a piece')
+        return success, report
 
     def phase(self, name):
         self.recorder.phase = name
@@ -439,7 +452,7 @@ def replay(arm, trajectory, policy_rate=False):
             before = phase_and_state[1]()
         recorder.phase, recorder.request = str(phase), np.asarray(request, float)
         recorder.tick()
-    success, report = demo.view_result() if command == 'view' else getattr(demo, f'{command}_result')(before)
+    success, report = demo.with_camera(*(demo.view_result() if command == 'view' else getattr(demo, f'{command}_result')(before)))
     return bool(success), report, float(np.abs(np.asarray(recorder.q) - trajectory['tick_joint_positions_rad']).max())
 
 
