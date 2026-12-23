@@ -3,7 +3,7 @@
 The outcome is measured during the recording itself. ``record`` returns the
 trajectory document and channels for ``save_trajectory``; it writes nothing.
 """
-from collections import deque
+from collections import Counter, deque
 import hashlib
 import importlib.util
 import json
@@ -29,6 +29,8 @@ ENGINES = {
 ENGINE_SHA256 = 'ca0b69a5dedae1eed54a321e10eb8c156321d976acf3bacc461544941538e042'  # The build for new recordings.
 ENGINE_SETTINGS = {'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1', 'LEGOPHYS_STICK_DESAXCE': '0'}
 DT, FPS = .002, 30
+HELD_SHARE = .5  # Share of the hold in which each jaw must press on the piece.
+CARRIED_MM = 25  # A piece may shift this far in the hand while lifted. Good grasps shifted up to 15 mm, lost pieces 60 or more.
 SETTLE_LIMIT, ATTEMPT_LIMIT = 900., 3600.  # Physics seconds. Slow bursts usually pass, so these only stop the worst scenes.
 
 
@@ -129,7 +131,8 @@ class Recorder:
         self.q, self.dq = [world.joints()], [world.joint_velocities()]
         self.observations = []
         self.touching, self.touched_piece, self.touched_target, self.pinched = set(), 0, 0, 0
-        self.supported, self.start = 0, world.poses()
+        self.start = world.poses()
+        self.new_hold()
         self.support = deque(maxlen=round(.9 / DT))
         world.configure_impulse_ledger()
         self._observe()
@@ -145,6 +148,31 @@ class Recorder:
                 if row[me]['kind'] == 'pile' and row[me].get('body_id') == self.target + 1 and row[other]['kind'] == partner:
                     yield row[other].get('link_id'), sign * np.asarray(row[name])
 
+    def new_hold(self):
+        """Forget what earlier ``hold`` ticks measured."""
+        self.gripped, self.held_ticks, self.supported, self.least_rise = Counter(), 0, 0, math.inf
+
+    def carriers(self):
+        """Arm links pressing on the target in the last tick, and the share of its weight that the pile or table carries.
+
+        Forces show this where ``current_contacts`` cannot: that lists overlapping pieces only, and a piece at rest
+        usually keeps a hair of clearance. A piece riding on the held one, or lifted along with it, is no support.
+        """
+        me, poses, links, up = self.target + 1, self.world.poses(), set(), 0.
+        last = self.world.impulse_ledger(body_id=me)['last_native_interval']
+        for row in last['pairs']:
+            for mine, other, sign in (('a', 'b', -1), ('b', 'a', 1)):
+                if row[mine]['kind'] != 'pile' or row[mine].get('body_id') != me:
+                    continue
+                kind, body = row[other]['kind'], row[other].get('body_id')
+                if kind == 'arm':
+                    if np.any(row['normal_impulse_on_b_world_ns']):
+                        links.add(row[other].get('link_id'))
+                elif kind == 'static' or poses[body - 1][2] - self.start[body - 1][2] < .01:
+                    up += sign * row['impulse_on_b_world_ns'][2]
+        weight = -sum(row['impulse_world_ns'][2] for row in last['gravity'])
+        return links, up / weight if weight else math.inf
+
     def _measure(self):
         contacts = [(int(link), int(body)) for link, body, *_ in self.world.current_arm_contacts()]
         self.touching = {link for link, body in contacts if body == self.target + 1}
@@ -159,11 +187,11 @@ class Recorder:
             a, b = (np.linalg.norm(force[link]) for link in (4, 5))
             self.pinched += min(a, b) > 1e-7 and force[4] @ force[5] < -.3 * a * b
         if self.phase == 'hold':
-            # A piece riding on the held one is fine; the table or a piece still in the pile is support.
-            touching = {int(a) + int(b) - self.target - 1 for a, b, gap, *_ in self.world.current_contacts()
-                        if self.target + 1 in (int(a), int(b)) and gap <= 1e-4}
-            poses = self.world.poses()
-            self.supported += any(not 0 < body <= len(poses) or poses[body - 1][2] - self.start[body - 1][2] < .01 for body in touching)
+            jaws, resting = self.carriers()
+            self.gripped.update(jaws)
+            self.supported += resting > .1
+            self.held_ticks += 1
+            self.least_rise = min(self.least_rise, self.world.poses()[self.target][2] - self.start[self.target][2])
         if self.command == 'place' and self.phase == 'rest':
             self.support.append(sum(v[2] for _, v in self._impulses('static', 'impulse_on_b_world_ns')))
 
@@ -313,9 +341,23 @@ class Demonstration:
         return self.grasp_result(before)
 
     def grasp_result(self, before):
-        """Whether the ``hold`` phase kept the piece in the air and still in the hand, where it was at ``before``."""
+        """Whether both jaws held this very piece in the air through the ``hold`` phase, where it was in the hand at ``before``.
+
+        A piece that fell or stayed behind lies as still as one in the hand, so stillness alone proves nothing. Where
+        a ``lift`` was recorded, the piece must also have come along with the hand since that began.
+        """
+        recorder = self.recorder
         slip = float(np.linalg.norm(self.in_hand() - before) * 1e3)
-        return not self.recorder.supported and slip <= 2, dict(slip_mm=slip, supported_ticks=int(self.recorder.supported))
+        grip = min(recorder.gripped[link] for link in planner.FINGERS) / max(1, recorder.held_ticks)
+        report = dict(slip_mm=slip, supported_ticks=int(recorder.supported), rise_mm=float(recorder.least_rise * 1e3), grip_share=float(grip))
+        carried = True
+        lift = next((row for row in recorder.observations if row[1] == 'lift'), None)
+        if lift:
+            _, _, _, arm, bodies = lift
+            hand, piece = np.asarray(arm[4], float), np.asarray(bodies[self.target], float)
+            report['drift_mm'] = float(np.linalg.norm(self.in_hand() - rotation(hand[3:]).T @ (piece[:3] - hand[:3])) * 1e3)
+            carried = report['drift_mm'] <= CARRIED_MM
+        return not recorder.supported and slip <= 2 and report['rise_mm'] >= 10 and grip >= HELD_SHARE and carried, report
 
     def place(self):
         self.pick()
@@ -390,6 +432,22 @@ class Demonstration:
         error, moved = (float(np.linalg.norm(self.centre()[:2] - p) * 1e3) for p in (goal, first[:2]))
         good = error <= 8 and moved >= 10 and not recorder.pinched
         return good, dict(goal_error_mm=error, moved_mm=moved, tilt_deg=self.tilt(), pinched_ticks=int(recorder.pinched))
+
+
+def saved_grasp_held(trajectory):
+    """``(held, report)`` for a recorded grasp from its saved poses alone, without running physics.
+
+    Contact forces are not saved, so this checks only that the piece stayed raised through the hold and came along
+    with the hand from the start of the lift. ``grasp_result`` also requires both jaws on it and nothing under it.
+    """
+    phase, target = trajectory['phase'], trajectory.command['target_index']
+    hands, pieces = trajectory['arm_poses_xyz_wxyz'][:, 4], trajectory['body_poses_xyz_wxyz'][:, target]
+    rows = np.flatnonzero(phase == 'hold')
+    if not (phase == 'lift').any() or not len(rows):
+        return False, {}
+    place = [rotation(hands[i][3:]).T @ (pieces[i][:3] - hands[i][:3]) for i in (np.flatnonzero(phase == 'lift')[0], *rows)]
+    report = dict(drift_mm=float(np.linalg.norm(np.asarray(place[1:]) - place[0], axis=1).max() * 1e3), rise_mm=float((pieces[rows, 2] - pieces[0, 2]).min() * 1e3))
+    return report['drift_mm'] <= CARRIED_MM and report['rise_mm'] >= 10, report
 
 
 def replay(arm, trajectory, policy_rate=False):

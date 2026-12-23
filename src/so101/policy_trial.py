@@ -111,9 +111,7 @@ class PolicyTrial:
 
     def _supported(self):
         """Whether the piece rests on the table or on a piece that was not lifted, as the recorder's hold check sees it."""
-        me, now = self.demo.target + 1, self.demo.world.poses()
-        others = [int(a) + int(b) - me for a, b, gap, *_ in self.demo.world.current_contacts() if me in (int(a), int(b)) and gap <= 1e-4]
-        return any(not 0 < body <= len(now) or now[body - 1][2] - self.demo.recorder.start[body - 1][2] < LIFTED for body in others)
+        return self.demo.recorder.carriers()[1] > .1
 
     def _achieved(self):
         """Whether the outcome holds right now, as far as one frame can tell."""
@@ -150,7 +148,7 @@ class PolicyTrial:
         if self.opened is None:
             self.opened = now
             recorder.phase = dict(view='view', grasp='hold').get(self.command, 'rest')
-            recorder.supported = 0
+            recorder.new_hold()
             recorder.support.clear()
             self.before = demo.in_hand() if self.command == 'grasp' else demo.pose
         elif now - self.opened >= HOLD_TICKS[self.command]:

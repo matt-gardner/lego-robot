@@ -223,12 +223,14 @@ def test_outcomes_can_be_measured_without_running_the_scripted_motion():
     from types import SimpleNamespace
     from so101 import demo_recorder
 
-    def demo(goal, position, touching=(), pinched=0, supported=0):
+    def demo(goal, position, touching=(), pinched=0, supported=0, gripped=(700, 700), rise=.09, lift=None):
         world = SimpleNamespace(poses=lambda: [[*position, *FLAT]], arm_poses=lambda: [[0., 0., 0., *FLAT]] * 6)
         made = object.__new__(demo_recorder.Demonstration)
         made.world, made.target, made.plan, made.cloud = world, 0, dict(goal=goal), planner.surface_points(SLAB)
         made.start = np.array([.2, 0., REST, *FLAT])
-        made.recorder = SimpleNamespace(touching=set(touching), support=[1.], pinched=pinched, supported=supported)
+        observations = [(0., 'lift', None, world.arm_poses(), [[*lift, *FLAT]])] if lift else []
+        made.recorder = SimpleNamespace(touching=set(touching), support=[1.], pinched=pinched, supported=supported, gripped=dict(zip((4, 5), gripped)),
+                                        held_ticks=700, least_rise=rise, observations=observations)
         return made
 
     there, rest = [.23, 0.], np.array([.23, 0., REST, *FLAT])
@@ -243,6 +245,10 @@ def test_outcomes_can_be_measured_without_running_the_scripted_motion():
     assert demo(None, [.2, 0., .1]).grasp_result(np.array([.2, 0., .1]))[0]
     assert not demo(None, [.2, 0., .1]).grasp_result(np.array([.203, 0., .1]))[0]
     assert not demo(None, [.2, 0., .1], supported=1).grasp_result(np.array([.2, 0., .1]))[0]
+    held = np.array([.2, 0., .1])
+    assert demo(None, held, lift=[.2, 0., .09]).grasp_result(held)[0]
+    for wrong in (dict(gripped=(700, 0)), dict(gripped=(0, 0)), dict(rise=.0), dict(lift=[.2, 0., .04])):  # Still, but not in the hand.
+        assert not demo(None, held, **wrong).grasp_result(held)[0]
 
 
 @pytest.mark.parametrize('settings, solver', ((None, '0'), ({'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1'}, '30')))
