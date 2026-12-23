@@ -19,7 +19,7 @@ ENGINE_SHA256 = 'ca0b69a5dedae1eed54a321e10eb8c156321d976acf3bacc461544941538e04
 ENGINE_COMMIT = 'ec70a6fd'
 ENGINE_SETTINGS = {'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1'}
 DT, FPS = .002, 30
-SETTLE_LIMIT, ATTEMPT_LIMIT = 300., 3600.  # Physics seconds. Slow bursts usually pass, so these only stop the worst scenes.
+SETTLE_LIMIT, ATTEMPT_LIMIT = 900., 3600.  # Physics seconds. Slow bursts usually pass, so these only stop the worst scenes.
 
 
 class Failed(RuntimeError):
@@ -198,8 +198,11 @@ class Demonstration:
         return self.recorder
 
     def view(self):
-        self.phase('approach').move(self.plan['path'][:-1], 2.5) if len(self.plan['path']) > 1 else None
-        self.recorder.move(self.plan['path'][-1:], 1.2 if len(self.plan['path']) > 1 else 3.)
+        path = self.plan['path']
+        self.phase('approach')
+        if len(path) > 1:
+            self.recorder.move(path[:-1], 2.5)
+        self.recorder.move(path[-1:], 1.2 if len(path) > 1 else 3.)
         self.phase('view').hold(1.)
         wrist, centred, pixels = self.plan['wrist'], [], []
         for _, phase, q, _, poses in self.recorder.observations:

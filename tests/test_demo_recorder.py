@@ -148,6 +148,30 @@ def test_push_strokes_start_at_the_piece_itself_and_stay_out_of_the_arms_fold(ar
     assert planner.push_stroke(arm, slab - [.06, 0., 0.], centre - [.06, 0., 0.], [.17, 0.], arm.home) is None
 
 
+@pytest.mark.parametrize('waypoints', (1, 2))
+def test_moving_to_a_view_is_never_labelled_as_settling(waypoints):
+    from so101 import demo_recorder
+
+    class Moves(Exception):
+        pass
+
+    class FakeRecorder:
+        phase, seen = 'settle', []
+
+        def move(self, path, seconds):
+            self.seen.append(self.phase)
+
+        def hold(self, seconds):
+            raise Moves
+
+    demo = object.__new__(demo_recorder.Demonstration)
+    demo.recorder, demo.plan = FakeRecorder(), dict(path=[np.zeros(6)] * waypoints)
+    demo.recorder.seen = []
+    with pytest.raises(Moves):
+        demo.view()
+    assert demo.recorder.seen == ['approach'] * waypoints
+
+
 def test_saved_recording_contains_everything_needed_to_reproduce_it(arm, tmp_path, monkeypatch):
     from so101 import demo_recorder
 
