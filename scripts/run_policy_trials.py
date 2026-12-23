@@ -4,7 +4,8 @@ usage: run_policy_trials.py DATA OUTPUT SERVER [SERVER ...] (--weights FOLDER | 
 
 Each SERVER is the exchange folder of one serve_policy_trials.py. One process with one model answers all of them;
 a server may appear later, and takes the next start from one queue, the longest first. Decisions are seeded by
-trial, so neither the number of servers nor the order of answers changes a result.
+trial, so neither the number of servers nor the order of answers matters. A repeated trial is still not identical:
+the renderer varies by a grey level in under 0.1% of the image, which moves targets by about 0.1 degrees on average.
 
 Without --ids it takes the same validation recordings as replay_recordings.py. Only their start is used: the
 policy sees the wrist image, its recent joint states and the box of the piece and goal, as in training, and
