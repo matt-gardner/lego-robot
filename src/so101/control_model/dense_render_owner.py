@@ -63,6 +63,7 @@ class Owner:
         p.current, p.images = source, []
         p.scene.audit_masks = request.get('audit_masks', False)
         p.begin_update()
+        p.start(rows[0])
         label_begin = time.monotonic()
         reuse = request.get('reuse_label_window', False)
         if type(reuse) is not bool:

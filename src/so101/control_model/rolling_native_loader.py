@@ -78,7 +78,7 @@ class DatasetBridge:
         w = rows[f:f+51]
         req = dict(source=str(src), episode={k: ep[k] for k in ('recording_id', 'recording_sha256', 'target', 'task', 'dense_recording', 'frames_sha256')},
                    pile_sha256=pile_id, offset=f, frames=[r['source_frame'] for r in w], ticks=[r['tick'] for r in w],
-                   roles=w[0]['command_roles'], reuse_label_window=True)
+                   roles=w[0]['command_roles'])
         self.pool.submit(slot, ordinal, req)
         self.jobs[slot] = (ordinal, index, pile_id, seed, req)
 

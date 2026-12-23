@@ -171,7 +171,8 @@ class WristRenderer:
             return mi.load_dict({'type': 'roughplastic', 'alpha': p['plastic_roughness'], 'int_ior': p['plastic_ior'], 'diffuse_reflectance': texture})
 
         self.material = plastic({'type': 'bitmap', 'bitmap': mi.Bitmap(palette.data.copy()), 'raw': True, 'filter_type': 'nearest', 'wrap_mode': 'clamp'})
-        scene = {'type': 'scene', 'integrator': {'type': 'path', 'max_depth': p['max_depth'], 'rr_depth': 5},
+        # Compaction would wait for the GPU twice on every pose.
+        scene = {'type': 'scene', 'compact_acceleration_structures': False, 'integrator': {'type': 'path', 'max_depth': p['max_depth'], 'rr_depth': 5},
                  'env': {'type': 'constant', 'radiance': p['environment_radiance']},
                  'key': {'type': 'rectangle', 'to_world': T.look_at(origin=p['key_origin'], target=[.22, 0, -.003], up=[0, 1, 0]) @ T.scale([p['key_half_size']] * 2 + [1]),
                          'emitter': {'type': 'area', 'radiance': p['key_radiance']}}}
@@ -213,11 +214,10 @@ class WristRenderer:
         for link, items in links.items():
             mesh = _filled('link', np.concatenate([v for v, _ in items]), np.concatenate([c for _, c in items]), self.material)
             if link < 0:
-                scene['base'] = mesh
                 world += [v for v, _ in items]
-            else:
-                scene[f'link_group_{link}'] = {'type': 'shapegroup', 'object': mesh}
-                scene[f'link{link}'] = {'type': 'instance', 'group': {'type': 'ref', 'id': f'link_group_{link}'}}
+            # The fixed base is an instance too: loose meshes are rebuilt together whenever the bodies move.
+            scene[f'link_group_{link}'] = {'type': 'shapegroup', 'object': mesh}
+            scene[f'link{link}'] = {'type': 'instance', 'group': {'type': 'ref', 'id': f'link_group_{link}'}}
         scene['bodies'] = _mesh('bodies', self.capacity, self.material)
         scene['prints'] = _mesh('prints', self.print_capacity, plastic({'type': 'bitmap', 'bitmap': mi.Bitmap(self._atlas()), 'raw': True, 'filter_type': 'bilinear', 'wrap_mode': 'clamp'}))
         for i in range(4):
@@ -328,7 +328,7 @@ class WristRenderer:
         if not hasattr(self, 'query'):
             material = mi.load_dict(blank)
             fixed = np.concatenate([self.static_cells.triangles, self.static_items[-1].astype(np.float32)])
-            self.query = mi.load_dict({'type': 'scene', 'pile': _filled('pile', triangles, np.zeros((size, 3, 2)), material),
+            self.query = mi.load_dict({'type': 'scene', 'compact_acceleration_structures': False, 'pile': _filled('pile', triangles, np.zeros((size, 3, 2)), material),
                                        'fixed': _filled('fixed', fixed, np.zeros((len(fixed), 3, 2)), material)}, optimize=False)
             self.query_pars = mi.traverse(self.query)
         else:
@@ -370,9 +370,17 @@ class WristRenderer:
         self.pars['sensor.to_world'] = mi.ScalarTransform4f.look_at(origin=origin, target=origin - basis[:, 2], up=basis[:, 1])
         self.pars.update()
 
-    def rgb(self, seed):
-        """Path-trace the posed state. The seed is an input of the compiled program, not a constant in it."""
+    def trace(self, seed):
+        """Start path-tracing the posed state without waiting. The seed is an input of the compiled program, not a constant in it."""
         pixels = self.trace_graph(self.scene, dr.opaque(mi.UInt32, seed))
+        dr.eval(pixels)
+        return pixels
+
+    def rgb(self, seed):
+        return self.image(self.trace(seed))
+
+    def image(self, pixels):
+        """Wait for a trace and convert it to 8-bit sRGB."""
         return np.array(mi.Bitmap(pixels * self.profile['exposure_gain']).convert(
             mi.Bitmap.PixelFormat.RGB, mi.Struct.Type.UInt8, srgb_gamma=True), copy=True)
 
@@ -445,30 +453,37 @@ class WristRenderer:
         A sparse set of rays settles most states. Every remaining ray is traced for
         the others, so the answer is the same.
         """
-        state, pixel, limit, role = self._candidates(bodies, links, target, disk)
         found = np.zeros((len(bodies), 2 if disk else 1), bool)
-        sparse = pixel % 19 == 0
-        for rays in (sparse, ~sparse):
-            pick = np.flatnonzero(rays & ~found[state, role])
-            if len(pick):
-                clear = self._first(state[pick], pixel[pick], limit[pick], role[pick], target)
-                found[state[pick][clear], role[pick][clear]] = True
+        for wanted in (lambda state, pixel, role: pixel % 19 == 0, lambda state, pixel, role: (pixel % 19 != 0) & ~found[state, role]):
+            state, pixel, limit, role = self._candidates(bodies, links, target, disk, wanted)
+            clear = self._first(state, pixel, limit, role, target)
+            found[state[clear], role[clear]] = True
+            if found.all():
+                break
         return found
 
-    def _candidates(self, bodies, links, target, disk):
-        """Rays that could show the target (role 0) or the disk (role 1), grouped by role and state."""
+    def _candidates(self, bodies, links, target, disk, wanted=None):
+        """Rays that could show the target (role 0) or the disk (role 1), grouped by role and state.
+
+        ``wanted(state, pixel, role)`` can drop rays before any work is done on them.
+        """
+        def window(points, role):
+            state, pixel = self._window(points, origin, basis)
+            keep = slice(None) if wanted is None else wanted(state, pixel, role)
+            return state[keep], pixel[keep]
+
         bodies, links = np.asarray(bodies, float), np.asarray(links, float)
         n = len(bodies)
         rot, pos = self._objects(bodies, links)
         origin, basis = self.camera(links)
         self._states = rot, pos, origin, basis
         corners = self.boxes_low[target] + CORNERS * (self.boxes_high[target] - self.boxes_low[target])
-        state, pixel = self._window(np.einsum('nij,cj->nci', rot[:, target], corners) + pos[:, None, target], origin, basis)
+        state, pixel = window(np.einsum('nij,cj->nci', rot[:, target], corners) + pos[:, None, target], 0)
         limit, role = np.full(len(state), np.inf), np.zeros(len(state), int)
         if disk:
             x, y, z, radius = disk
             square = np.array([[x + a * radius, y + b * radius, z] for a in (-1, 1) for b in (-1, 1)])
-            s, q = self._window(np.broadcast_to(square, (n, 4, 3)), origin, basis)
+            s, q = window(np.broadcast_to(square, (n, 4, 3)), 1)
             turn = basis[s]
             start = origin[s] + np.einsum('pj,pij->pi', self.ray_o[q], turn)
             ahead = np.einsum('pj,pij->pi', self.ray_d[q], turn)

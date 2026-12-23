@@ -16,7 +16,10 @@ class Scene:
     def label(self,f):
         self.frames.append(f);v=float(f%3!=0);x=self.stamp+.001*f
         return dict(command_roles=['object'],command_visibility=[v],command_depth_m=[v*x],command_depth_valid=[v],command_center_valid=[v],**({'visible_mask_sha256':[str(f)]} if self.audit_masks else {}))
+    trace_graph=SimpleNamespace(n_recordings=1)
+    def start_wrist(self,f):self.started=f
     def render_wrist(self,f):
+        assert self.started==f
         self.images.append(f);return np.full((240,320,3),len(self.images),np.uint8)
 
 
