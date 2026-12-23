@@ -19,6 +19,7 @@ ENGINE_SHA256 = 'ca0b69a5dedae1eed54a321e10eb8c156321d976acf3bacc461544941538e04
 ENGINE_COMMIT = 'ec70a6fd'
 ENGINE_SETTINGS = {'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1'}
 DT, FPS = .002, 30
+FOLLOW = .001  # Piece motion during the approach that is worth correcting the grip for.
 SETTLE_LIMIT, ATTEMPT_LIMIT = 900., 3600.  # Physics seconds. Slow bursts usually pass, so these only stop the worst scenes.
 
 
@@ -214,11 +215,36 @@ class Demonstration:
         report = dict(off_centre=max(centred), visible_pixels=visible, touched_ticks=self.recorder.touched_piece)
         return max(centred) <= .15 and visible >= planner.VIEW_PIXELS and not self.recorder.touched_piece, report
 
+    def follow(self, plan, rounds=2):
+        """Shift the grip along with a piece that sank or slid while the fingers came down around it."""
+        arm, first = self.arm, plan
+        point = arm.site(np.r_[plan['grip'], CLOSED])[:3]
+        local = rotation(self.start[3:]).T @ (point - self.start[:3])
+        turn = rotation(arm.site(np.r_[plan['grip'], CLOSED])[3:])
+        lowest = TABLE_Z + planner.SWEEP_CLEARANCE + max(arm.finger_drop(turn, float(jaw)) for jaw in np.linspace(plan['opened'], plan['meets'], 6))
+        done = np.zeros(3)
+        for _ in range(rounds):
+            shift = self.pose[:3] + rotation(self.pose[3:]) @ local - point
+            shift[2] = max(shift[2], min(0., lowest - point[2]))
+            if np.linalg.norm(shift - done) <= FOLLOW or np.linalg.norm(shift) > .015:
+                break
+            moved = {}
+            for name in ('at', 'grip'):
+                site = arm.site(np.r_[first[name], plan['opened']])[:3] + shift
+                moved[name] = arm.ik(site, plan['heading'], np.r_[plan[name], 0.], plan['pitch'])
+            if any(q is None for q in moved.values()):
+                break
+            plan, done = dict(plan, **moved), shift
+            self.recorder.move([np.r_[plan['at'], plan['opened']]], .4)
+            self.recorder.settle_at(plan['at'])
+        return plan
+
     def pick(self):
         plan = self.plan
         self.phase('approach').move([np.r_[plan['above'], plan['opened']]], 2.5)
         self.phase('descend').move([np.r_[plan['at'], plan['opened']]], 1.5)
         self.recorder.settle_at(plan['at'])
+        plan = self.follow(plan)
         lead = self.recorder.request[:5] - plan['at']
         near = min(plan['opened'], plan['meets'] + .05)  # Come down over the last few millimetres of closing.
         self.phase('close').move([np.r_[plan['at'] + lead, near], np.r_[plan['grip'] + lead, plan['meets']], np.r_[plan['grip'] + lead, CLOSED]], 1.)
