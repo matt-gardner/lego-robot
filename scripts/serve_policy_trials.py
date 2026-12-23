@@ -1,6 +1,6 @@
 """Physics side of a policy trial: runs where the pinned engine is, and waits for joint targets from run_policy_trials.py.
 
-usage: serve_policy_trials.py DATA EXCHANGE [--idle-limit SECONDS]
+usage: serve_policy_trials.py DATA EXCHANGE [--idle-limit SECONDS] [--time-limit SECONDS]
 
 DATA is only read. EXCHANGE is an empty folder both sides can see. Each trial starts from a recording's
 first state and is measured by the recorder's own checks. A process keeps the engine build and settings of its
@@ -30,8 +30,9 @@ def main():
     parser.add_argument('data', type=Path)
     parser.add_argument('exchange', type=Path)
     parser.add_argument('--idle-limit', type=float, default=1800.)
+    parser.add_argument('--time-limit', type=float, default=float('inf'), help='physics seconds before a trial is given up, reported as an error')
     args = parser.parse_args()
-    demo_recorder.SETTLE_LIMIT = demo_recorder.ATTEMPT_LIMIT = float('inf')
+    demo_recorder.SETTLE_LIMIT = demo_recorder.ATTEMPT_LIMIT = args.time_limit
     arm = None
     send(args.exchange, 'ready')
     while True:
