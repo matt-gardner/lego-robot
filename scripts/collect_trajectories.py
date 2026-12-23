@@ -28,7 +28,7 @@ for name in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS'):
 import numpy as np
 
 from so101 import arm_planner as planner
-from so101.demo_recorder import ENGINE_SETTINGS, engine, record
+from so101.demo_recorder import ENGINE_SETTINGS, ENGINE_SHA256, engine, record
 from so101.pile_state import load_pile
 from so101.sft_view import HORIZON, SftView, continuous_ranges, current, starts
 from so101.trajectory_data import iter_trajectories, load_trajectory, policy_rows, save_trajectory
@@ -47,14 +47,14 @@ def cell_range(low, high, count, index):
 
 @lru_cache(maxsize=1)
 def load_arm(path):
-    engine()
+    engine(wheels=Path(path).parents[1] / 'engine')
     return planner.Arm(path)
 
 
 def attempt(data, out, pile_id, command, cell, used, seed):
     """Find one feasible piece and placement in this reach cell, then record it."""
     started, rng = time.time(), np.random.default_rng(seed)
-    row = dict(pile=pile_id, command=command, cell=cell, seed=seed, engine_settings=ENGINE_SETTINGS)
+    row = dict(pile=pile_id, command=command, cell=cell, seed=seed, engine_sha256=ENGINE_SHA256, engine_settings=ENGINE_SETTINGS)
     arm, pile = load_arm(str(data / 'robot' / ROBOT)), load_pile(data / 'piles' / pile_id)
     walls = [(centre, half) for centre, half, *_ in pile.static_boxes]
     refused, tried = Counter(), 0

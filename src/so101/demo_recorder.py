@@ -5,21 +5,29 @@ trajectory document and channels for ``save_trajectory``; it writes nothing.
 """
 from collections import deque
 import hashlib
+import importlib.util
 import json
 import math
 import os
+from pathlib import Path
+import shutil
 import sys
+import tempfile
 import time
+import zipfile
 
 import numpy as np
 
 from so101 import arm_planner as planner
 from so101.arm_planner import CLOSED, TABLE_Z, rotation
 
-ENGINE_SHA256 = 'ca0b69a5dedae1eed54a321e10eb8c156321d976acf3bacc461544941538e042'
-ENGINE_COMMIT = 'ec70a6fd'
+# Every build that recordings were made with, by the checksum of its native library. ``defaults`` is what the build uses
+# for settings a recording does not name. Builds stay listed, and their wheels stay in the data folder's ``engine``.
+ENGINES = {
+    'ca0b69a5dedae1eed54a321e10eb8c156321d976acf3bacc461544941538e042': dict(commit='ec70a6fd', defaults={'LEGOPHYS_STICK_DESAXCE': '30'}),
+}
+ENGINE_SHA256 = 'ca0b69a5dedae1eed54a321e10eb8c156321d976acf3bacc461544941538e042'  # The build for new recordings.
 ENGINE_SETTINGS = {'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1', 'LEGOPHYS_STICK_DESAXCE': '0'}
-SETTING_DEFAULTS = {'LEGOPHYS_STICK_DESAXCE': '30'}  # What the exact profile uses when a recording does not name the setting.
 DT, FPS = .002, 30
 SETTLE_LIMIT, ATTEMPT_LIMIT = 900., 3600.  # Physics seconds. Slow bursts usually pass, so these only stop the worst scenes.
 
@@ -29,35 +37,65 @@ class Failed(RuntimeError):
 
 
 class EngineSettings(Exception):
-    """This process already runs the engine with other settings."""
+    """This process already runs another engine build, or the same one with other settings."""
 
 
-def engine(settings=None):
-    """Import the one engine build that recordings use; other 0.6.18 builds move the arm differently.
+def engine(recorded=None, wheels=None):
+    """Import the engine build and settings of ``recorded``, a recording's ``engine`` entry, or those for new recordings.
 
-    The first call fixes the settings for the life of the process: ``settings``, such as those stored in a
-    recording, or else ``ENGINE_SETTINGS``. The engine reads some of them at import and others at every step, so
-    asking for different ones later is an error. Without ``settings`` a later call accepts those in use.
+    Builds move the arm differently, so a recording only reproduces in its own. A build that is not the installed
+    one is unpacked from the folder ``wheels``. The first call decides for the life of the process: asking for
+    another build or other settings later is an error. Without ``recorded`` a later call accepts what is in use.
     """
-    wanted = SETTING_DEFAULTS | (settings or ENGINE_SETTINGS)
+    if recorded is None and engine.active:
+        checksum, wanted = engine.active
+    else:
+        checksum, settings = (recorded['native_sha256'], recorded['settings']) if recorded else (ENGINE_SHA256, ENGINE_SETTINGS)
+        if checksum not in ENGINES:
+            raise RuntimeError(f'unknown physics engine {checksum}')
+        wanted = ENGINES[checksum]['defaults'] | settings
     if 'legophys' not in sys.modules:
+        _find_build(checksum, wheels)
         os.environ.update(wanted)
-    elif settings is None and engine.active:
-        wanted = engine.active
     import legophys
 
-    if engine.active is None:
-        with open(legophys._native.__file__, 'rb') as file:
-            checksum = hashlib.file_digest(file, 'sha256').hexdigest()
-        if checksum != ENGINE_SHA256:
-            raise RuntimeError(f'wrong physics engine {checksum}; build legophys from commit {ENGINE_COMMIT}')
+    in_use = _checksum(Path(legophys._native.__file__).read_bytes())
+    if in_use != checksum:
+        raise EngineSettings(f'engine {checksum[:12]} is needed, but this process uses {in_use[:12]}; start another process')
     reported = dict(item.split('=', 1) for item in legophys.CONFIG.split() if '=' in item)
     for name, value in wanted.items():
         in_use = {os.environ.get(name), reported.get(name.removeprefix('LEGOPHYS_').replace('PROFILE', 'profile'))}
         if in_use != {value}:
             raise EngineSettings(f'{name}={value} is needed, but this process uses {in_use}; start another process')
-    engine.active = wanted
+    engine.active = checksum, wanted
     return legophys
+
+
+def _checksum(content):
+    return hashlib.sha256(content).hexdigest()
+
+
+def _find_build(checksum, wheels):
+    """Make ``import legophys`` find the build whose native library has this checksum."""
+    installed = importlib.util.find_spec('legophys')
+    if installed and any(_checksum(path.read_bytes()) == checksum for path in Path(installed.origin).parent.glob('_native*')):
+        return
+    for wheel in sorted(Path(wheels).rglob('*.whl')) if wheels else ():
+        with zipfile.ZipFile(wheel) as archive:
+            if not any(name.startswith('legophys/_native') and _checksum(archive.read(name)) == checksum for name in archive.namelist()):
+                continue
+            unpacked = Path(tempfile.gettempdir()) / f'legophys-{checksum}'
+            if not unpacked.is_dir():
+                partial = tempfile.mkdtemp(prefix='legophys-')
+                archive.extractall(partial)
+                try:
+                    os.rename(partial, unpacked)
+                except OSError:  # Another process was faster.
+                    shutil.rmtree(partial)
+            sys.path.insert(0, str(unpacked))
+            importlib.invalidate_caches()
+            return
+    raise RuntimeError(f"physics engine {checksum} is neither installed nor in {wheels}; build legophys from commit {ENGINES[checksum]['commit']}")
 
 
 engine.active = None
@@ -359,9 +397,9 @@ def replay(arm, trajectory, policy_rate=False):
 
     With ``policy_rate`` the targets are only read at camera frames, 30 a second, and joined by
     straight lines, as a policy would send them. Returns ``(success, report, largest joint error in radians)``.
-    The process must use the recording's own engine settings.
+    The process must use the recording's own engine build and settings.
     """
-    engine(trajectory.doc['engine']['settings'])
+    engine(trajectory.doc['engine'], trajectory.folder.parents[2] / 'engine')
     command, target, ticks = trajectory.command['phrase'], trajectory.command['target_index'], trajectory.observation_ticks
     requested, phases = trajectory['requested_joint_targets_rad'], trajectory['tick_phase']
     if policy_rate:
@@ -390,7 +428,7 @@ def record(arm, pile, scene, command, target, plan, placement, timing=None):
 
     A ``timing`` dict receives the physics cost; a few ticks of shifting pieces can take most of it.
     """
-    legophys, demo = engine(ENGINE_SETTINGS), Demonstration(arm, scene, command, target, plan)
+    legophys, demo = engine(dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS)), Demonstration(arm, scene, command, target, plan)
     try:
         success, report = demo.run()
     except Failed as error:
@@ -410,6 +448,6 @@ def record(arm, pile, scene, command, target, plan, placement, timing=None):
         source='scripts/collect_trajectories.py', pile_id=pile.path.parent.name, pile_sha256=pile.sha256, robot_sha256=arm.robot.sha256,
         seed=int(pile.path.parent.name.split('_')[1]), command=dict(phrase=command, target_index=target, goal_xy=plan.get('goal')),
         target_boxes=None, static_boxes=scene.walls, control_dt_s=DT, success=bool(success), sft_exclusion=None, prefix_ticks=None, prefix_sha256=None,
-        engine=dict(version=legophys.__version__, commit=ENGINE_COMMIT, native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS),
+        engine=dict(version=legophys.__version__, commit=ENGINES[ENGINE_SHA256]['commit'], native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS),
         placement=placement, outcome=report)
     return doc, channels, report
