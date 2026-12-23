@@ -287,7 +287,7 @@ class Demonstration:
             recorder.hold(.3)
             self.phase('retract').move([stroke['leave']], 1.2)
             left = goal - self.centre()[:2]
-            if np.linalg.norm(left) <= .003 or left @ (goal - first[:2]) <= 0 or self.tilt() > 5:
+            if np.linalg.norm(left) <= .003 or left @ (goal - first[:2]) <= 0:
                 break
             stroke = planner.push_stroke(self.arm, self.points(), self.centre(), goal, np.asarray(self.world.joints()))
             if stroke is None:
@@ -295,7 +295,7 @@ class Demonstration:
         recorder.move([np.r_[self.arm.home[:5], CLOSED]], 2.)
         self.phase('rest').hold(1.)
         error, moved = (float(np.linalg.norm(self.centre()[:2] - p) * 1e3) for p in (goal, first[:2]))
-        good = error <= 8 and moved >= 10 and self.tilt() <= 5 and not recorder.pinched
+        good = error <= 8 and moved >= 10 and not recorder.pinched
         return good, dict(goal_error_mm=error, moved_mm=moved, tilt_deg=self.tilt(), pinched_ticks=int(recorder.pinched))
 
 

@@ -424,9 +424,9 @@ def push_stroke(arm, cloud, centre, goal, seed, gap=.014, past=.016, tip=.007):
 
 
 def plan_push(arm, scene, target, rng):
-    """Slide a piece in a direction it can stay flat in, clearest first. It may lie on others and nudge them."""
+    """Push a piece in any direction in reach, clearest first. It may lie on others, nudge them, or tip."""
     cloud, centre = scene.clouds[target], scene.centre(target)
-    height, bottom = np.ptp(cloud[:, 2]), cloud[:, 2].min()
+    bottom = cloud[:, 2].min()
     others = scene.others(target)
     beside = others[others[:, 2] > bottom + .0015]
     level = cKDTree(beside[:, :2]) if len(beside) else None
@@ -436,10 +436,10 @@ def plan_push(arm, scene, target, rng):
     for angle in np.arange(16) * math.pi / 8 + rng.uniform(0, math.pi / 8):
         direction, distance = np.array([math.cos(angle), math.sin(angle)]), rng.uniform(.02, .05)
         goal = centre[:2] + direction * distance
-        if .14 <= np.linalg.norm(goal) <= .28 and np.ptp(cloud[:, :2] @ direction) >= height:  # Taller pieces tip.
+        if .14 <= np.linalg.norm(goal) <= .28:
             gap = min(level.query(footprint + direction * distance * s)[0].min() for s in np.linspace(.2, 1, 5)) if level else 1.
             options.append((-min(gap, .003), rng.random(), goal))
-    why = 'piece would tip in every direction in reach'
+    why = 'no push goal in reach'
     for _, _, goal in sorted(options, key=lambda option: option[:2]):
         stroke = push_stroke(arm, cloud, centre, goal, arm.home)
         if stroke is None:
