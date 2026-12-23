@@ -92,6 +92,11 @@ def surface_points(raw, spacing=0.002):
         else:
             raise ValueError(f'unsupported collision shape {kind}')
         points.append(np.asarray(shape['pose']['xyz'], float) + local @ turn.T)
+        for plane in shape.get('end_clip_planes', ()):  # In the part's frame: tubes under a slope end at its inner face.
+            normal = np.asarray(plane['normal'], float)
+            along = turn[:, 2] if abs(normal @ turn[:, 2]) > .3 else normal  # Shorten the tube, or trim its side.
+            beyond = np.maximum(0., points[-1] @ normal - plane['offset_m'])
+            points[-1] = points[-1] - np.outer(beyond / (normal @ along), along)
     points = np.vstack(points)
     points.flags.writeable = False
     return points

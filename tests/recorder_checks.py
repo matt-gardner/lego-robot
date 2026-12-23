@@ -48,6 +48,18 @@ def test_placement_puts_the_target_where_asked_and_keeps_the_pile_rigid():
     np.testing.assert_allclose(planner.rotation(scene.poses[0, 3:]), planner.rotation([math.cos(.35), 0., 0., math.sin(.35)]), atol=1e-12)
 
 
+def test_a_tube_cut_off_under_a_slope_does_not_reach_through_it():
+    lean, inner = math.atan(.5), .000358  # The slope's inner face; the tube hangs along z and would pass it by 2 mm.
+    normal = [0., -math.sin(lean), math.cos(lean)]
+    tube = dict(kind='annular_tube', pose=dict(xyz=[0., -.012, -.0068], quat=[0., 1., 0., 0.]), outer_radius_m=.0032, inner_radius_m=.0024, half_length_m=.0028)
+    whole, cut = (planner.surface_points(json.dumps(dict(shapes=[dict(tube, end_clip_planes=planes)])).encode())
+                  for planes in ([], [dict(normal=normal, offset_m=inner)]))
+    assert (whole @ normal).max() > inner + .001 and (cut @ normal).max() < inner + 1e-9
+    np.testing.assert_allclose(cut[:, :2], whole[:, :2])  # Shortened along its axis only.
+    side = planner.surface_points(json.dumps(dict(shapes=[dict(tube, end_clip_planes=[dict(normal=[1., 0., 0.], offset_m=.002)])])).encode())
+    assert side[:, 0].max() < .002 + 1e-9 and np.isfinite(side).all()
+
+
 def test_grasps_run_along_the_piece_and_need_a_narrow_side():
     cloud = planner.surface_points(SLAB) + [.2, 0., REST]
     across, along = list(planner.grasp_sites(cloud, math.pi / 2)), list(planner.grasp_sites(cloud, 0.))
