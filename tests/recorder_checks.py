@@ -316,6 +316,45 @@ for refused in (lambda: d.engine(recorded(other)), *([lambda: d.record(None, Non
     subprocess.run([sys.executable, '-c', script], check=True, env=environment)
 
 
+def test_the_planner_finishes_what_a_policy_began_while_the_arm_still_moves(arm, tmp_path):
+    from so101 import demo_recorder, recovery
+    from so101.policy_trial import PolicyTrial, RecordedPlayer
+
+    root = tmp_path / 'data'
+    catalog, _ = publish_catalog(root / 'catalog/rust-pile-catalogs', {'brick': digest(BRICK), 'slab': digest(SLAB)}, lambda name: dict(brick=BRICK, slab=SLAB)[name])
+    (root / 'piles/pile_0001').mkdir(parents=True)
+    (root / 'piles/pile_0001/pile.json').write_text(json.dumps(dict(
+        catalog_id=catalog, plan=[dict(part_id='slab'), dict(part_id='brick')],
+        final_poses_xyzwxyz=[[0., 0., REST, *FLAT], [.05, .03, REST, math.cos(.4), 0., 0., math.sin(.4)]])))
+    pile = load_pile(root / 'piles/pile_0001')
+    scene = planner.place_scene(pile.part_bytes, pile.poses, [], 0, .9, .2, .3)
+    plan = planner.plan(arm, scene, 'grasp', 0, np.random.default_rng(0))
+    doc, channels, _ = demo_recorder.record(arm, pile, scene, 'grasp', 0, plan, {})
+    start = load_trajectory(save_trajectory(root / 'trajectories', doc, channels), robots=ROBOT.parent)
+
+    trial, player = PolicyTrial(arm, start), RecordedPlayer(start)
+    for _ in range(3):  # A second and a half: on its way, not there yet.
+        player.observe(**trial.observe())
+        assert trial.run(player.targets()[:16])
+    rollout = trial.demo.recorder.channels()
+    moment = len(rollout['time_s']) - 5
+    doc, channels, report = recovery.recover(arm, start, rollout, moment, 'random', dict(weights='test'), np.random.default_rng(1))
+    assert doc['success'], report
+    takeover, tick = doc['takeover'], doc['prefix_ticks']
+    assert takeover['speed_rad_s'] > .1 and tick == round(rollout['time_s'][moment] / demo_recorder.DT)
+    np.testing.assert_array_equal(channels['joint_positions_rad'][:moment + 1], rollout['joint_positions_rad'][:moment + 1])
+    assert set(channels['tick_phase'][:tick]) == {'settle', 'policy'} and 'policy' not in channels['tick_phase'][tick:]
+    asked = np.diff(channels['requested_joint_targets_rad'][tick - 1:tick + 2], axis=0)[1] / demo_recorder.DT
+    assert np.abs(asked - channels['tick_joint_velocities_rad_s'][tick]).max() < .1
+    saved = load_trajectory(save_trajectory(root / 'trajectories', doc, channels), robots=ROBOT.parent).validate()
+    success, again, error = demo_recorder.replay(arm, saved)
+    assert success and error == 0. and again == report
+
+    rollout['joint_positions_rad'] = rollout['joint_positions_rad'] + 1e-12
+    with pytest.raises(recovery.Refused, match='does not reproduce'):
+        recovery.recover(arm, start, rollout, moment, 'random', {}, np.random.default_rng(1))
+
+
 def test_saved_recording_contains_everything_needed_to_reproduce_it(arm, tmp_path, monkeypatch):
     from so101 import demo_recorder
 

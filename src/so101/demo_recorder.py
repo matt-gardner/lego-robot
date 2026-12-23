@@ -32,6 +32,7 @@ ENGINE_SHA256 = '0728273d5749866f45fc11df1e8f5f04d98d6f273795176703864611f0ca79b
 ENGINE_SETTINGS = {'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1', 'LEGOPHYS_STICK_DESAXCE': '0', 'LEGOPHYS_REST_REUSE': '1'}
 DT, FPS = .002, 30
 HELD_SHARE = .5  # Share of the hold in which each jaw must press on the piece.
+APPROACH_SPEED = .6  # Radians a second, on average, of the busiest joint when an approach starts near the piece.
 CAMERA_OVERLAP_MM = 1  # The camera's lens and board may go this far into a piece.
 PUSH_STROKES, PUSH_SPEED = 6, .02  # Metres a second, on average.
 CARRIED_MM = 25  # A piece may shift this far in the hand while lifted. Good grasps shifted up to 15 mm, lost pieces 60 or more.
@@ -253,13 +254,31 @@ class Recorder:
 
 class Demonstration:
     strokes, stuck = 0, False  # Of a push: strokes made, and whether it ended because no further one could be planned.
+    recorder_type, judged_from = Recorder, 0  # The first observation that the checks look at.
 
     def __init__(self, arm, scene, command, target, plan):
         self.arm, self.scene, self.plan, self.target, self.command = arm, scene, plan, target, command
         self.world = build_world(arm.robot, scene.parts, scene.poses, scene.walls)
-        self.recorder = Recorder(self.world, target, command)
+        self.recorder = self.recorder_type(self.world, target, command)
         self.start = np.asarray(self.world.poses(), float)[target]
         self.cloud = planner.surface_points(scene.parts[target])
+
+    def take_over(self):
+        """Judge only what happens from now on: a policy moved the arm until here."""
+        recorder = self.recorder
+        self.start, self.judged_from = self.pose, len(recorder.observations) - 1
+        recorder.start = self.world.poses()
+        recorder.touched_piece = recorder.touched_target = recorder.pinched = 0
+        recorder.support.clear()
+        recorder.new_hold()
+
+    def approach(self, above, seconds):
+        """Move to where the work on the piece begins, by the plan's own route and at a like speed if it has one."""
+        route = self.plan.get('route')
+        if route is not None:
+            path = np.vstack([self.recorder.request, *route, above])
+            seconds = float(np.clip(np.abs(np.diff(path, axis=0)).max(1).sum() / APPROACH_SPEED, .8, seconds))
+        self.phase('approach').move([*(route or ()), above], seconds)
 
     @property
     def pose(self):
@@ -301,7 +320,7 @@ class Demonstration:
 
     def camera_overlap(self):
         """Deepest that the camera's lens or board went into a piece so far, in millimetres, at camera frames."""
-        _, _, _, arm, bodies = zip(*self.recorder.observations)
+        _, _, _, arm, bodies = zip(*self.recorder.observations[self.judged_from:])
         return self.arm.camera.overlap([links[4] for links in arm], bodies, self.scene.parts) * 1e3
 
     def with_camera(self, success, report):
@@ -338,7 +357,7 @@ class Demonstration:
 
     def pick(self):
         plan = self.plan
-        self.phase('approach').move([np.r_[plan['above'], plan['opened']]], 2.5)
+        self.approach(np.r_[plan['above'], plan['opened']], 2.5)
         self.phase('descend').move([np.r_[plan['at'], plan['opened']]], 1.5)
         self.recorder.settle_at(plan['at'])
         lead = self.recorder.request[:5] - plan['at']
@@ -437,7 +456,10 @@ class Demonstration:
         recorder, goal, first = self.recorder, np.asarray(self.plan['goal']), self.centre()
         stroke = self.plan
         for attempt in range(PUSH_STROKES):
-            self.phase('approach').move([stroke['above']], 1.5 if attempt else 2.5)
+            if attempt:
+                self.phase('approach').move([stroke['above']], 1.5)
+            else:
+                self.approach(stroke['above'], 2.5)
             self.phase('descend').move(stroke['path'][:1], 1.5)
             recorder.hold(.2)
             self.phase('push').move(stroke['path'], max(1.5, stroke['length'] / PUSH_SPEED))
@@ -501,7 +523,10 @@ def replay(arm, trajectory, policy_rate=False):
     recorder, before = demo.recorder, None
     # What each check compares the end with, taken as the recorder's motions take it.
     phase_and_state = dict(grasp=('hold', demo.in_hand), place=('rest', lambda: demo.pose), push=('approach', demo.centre)).get(command)
-    for phase, request in zip(phases, requested, strict=True):
+    handover = trajectory.doc['prefix_ticks'] if trajectory.doc.get('takeover') else None
+    for tick, (phase, request) in enumerate(zip(phases, requested, strict=True)):
+        if tick == handover:
+            demo.take_over()
         if phase_and_state and before is None and phase == phase_and_state[0]:
             before = phase_and_state[1]()
         recorder.phase, recorder.request = str(phase), np.asarray(request, float)
@@ -526,15 +551,23 @@ def record(arm, pile, scene, command, target, plan, placement, timing=None):
         slow = {phase: float(cost[(channels['tick_phase'] == phase) & (cost > 1)].sum()) for phase in dict.fromkeys(demo.recorder.tick_phase)}
         timing.update(ticks=len(cost), median_ms=float(np.median(cost) * 1e3), physics_s=float(cost.sum()),
                       ticks_over_1s=int((cost > 1).sum()), over_1s_by_phase_s={phase: s for phase, s in slow.items() if s})
+    used = dict(version=legophys.__version__, commit=ENGINES[ENGINE_SHA256]['commit'], native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS)
+    return document(arm, pile, scene, command, target, plan.get('goal'), channels, success, report, used, placement), channels, report
+
+
+def channels_sha256(channels):
     digest = hashlib.sha256()
     for name in sorted(channels):
         digest.update(name.encode() + np.ascontiguousarray(channels[name]).tobytes())
-    checksum = digest.hexdigest()
-    doc = dict(
+    return digest.hexdigest()
+
+
+def document(arm, pile, scene, command, target, goal, channels, success, report, used, placement):
+    """The trajectory document of one finished run in the engine build and settings ``used``."""
+    checksum = channels_sha256(channels)
+    return dict(
         trajectory_id='traj_' + checksum[:20], recording_id=f'{pile.path.parent.name}-{command}-{target}-{checksum[:8]}', recording_sha256=checksum,
         source='scripts/collect_trajectories.py', pile_id=pile.path.parent.name, pile_sha256=pile.sha256, robot_sha256=arm.robot.sha256,
-        seed=int(pile.path.parent.name.split('_')[1]), command=dict(phrase=command, target_index=target, goal_xy=plan.get('goal')),
+        seed=int(pile.path.parent.name.split('_')[1]), command=dict(phrase=command, target_index=target, goal_xy=goal),
         target_boxes=None, static_boxes=scene.walls, control_dt_s=DT, success=bool(success), sft_exclusion=None, prefix_ticks=None, prefix_sha256=None,
-        engine=dict(version=legophys.__version__, commit=ENGINES[ENGINE_SHA256]['commit'], native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS),
-        placement=placement, outcome=report)
-    return doc, channels, report
+        engine=used, placement=placement, outcome=report)

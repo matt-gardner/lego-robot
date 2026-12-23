@@ -71,8 +71,9 @@ def continuous_ranges(trajectory):
     chunks = np.split(keep, np.flatnonzero(np.diff(keep) > 1) + 1)
     ranges = [(int(c[0]), int(c[-1] + 1)) for c in chunks if len(c)]
     prefix = trajectory.doc['prefix_ticks']
-    if trajectory.command['phrase'] == 'place' and prefix:
-        # The shared pickup prefix belongs to the grasp recording; keep only its last history frames.
+    if prefix and (trajectory.command['phrase'] == 'place' or trajectory.doc.get('takeover')):
+        # A shared pickup belongs to the grasp recording, and a policy's own motion before the planner took over
+        # must not be imitated. Keep only the last history frames of either.
         cut = int(np.searchsorted(ticks, int(prefix))) - 3
         ranges = [(max(low, cut), high) for low, high in ranges]
     return [(low, high) for low, high in ranges if high - low >= HISTORY + HORIZON + 1]

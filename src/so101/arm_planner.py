@@ -413,16 +413,37 @@ def grasp_sites(cloud, heading, floor=None):
             yield np.r_[point, site]
 
 
-def plan_grasp(arm, scene, target, rng, tries=40):
+def way_in(arm, here, above, scene, target):
+    """Waypoints that take the arm from joints ``here`` to ``above`` without passing through anything, or None.
+
+    Straight if possible, else first up with the hand as it is. ``here`` may be right beside a piece.
+    """
+    obstacles = cKDTree(np.vstack([scene.others(target), scene.clouds[target], table_points(scene.centre(target), .1)]))
+    here = np.asarray(here, float)
+    if arm.clear([here, above], obstacles, touch=True):
+        return []
+    pose = arm.site(here)
+    turn = rotation(pose[3:])
+    for rise in (.02, .04, .06, .09, .12):
+        q = arm.ik(pose[:3] + [0, 0, rise], math.atan2(turn[1, 0], turn[0, 0]), here)
+        if q is not None:
+            route = [np.r_[q, here[5]], np.r_[q, above[5]]]
+            if arm.clear([here, *route, above], obstacles, touch=True):
+                return route
+    return None
+
+
+def plan_grasp(arm, scene, target, rng, tries=40, here=None):
     """Any piece with a reachable grasp qualifies, including one that leans or lies under others.
 
-    The gripper may lean, and may brush loose neighbours.
+    The gripper may lean, and may brush loose neighbours. The arm starts from joints ``here``, by default its home;
+    from anywhere else the plan gets a ``route`` to the point above the grasp.
     """
     cloud, centre, piece = scene.clouds[target], scene.centre(target), rotation(scene.poses[target][3:])
     others = scene.others(target)
     tree = cKDTree(np.vstack([others[np.linalg.norm(others[:, :2] - centre[:2], axis=1) < .2], table_points(centre)]))
     everything, own = cKDTree(others), cKDTree(cloud)
-    start = arm.ik([*centre[:2], max(centre[2], TABLE_Z + .015)], 0., arm.home)
+    start = arm.ik([*centre[:2], max(centre[2], TABLE_Z + .015)], 0., arm.home if here is None else here)
     if start is None:
         start = arm.home[:5]
     why = 'no graspable sides'
@@ -468,15 +489,17 @@ def plan_grasp(arm, scene, target, rng, tries=40):
                 if above is None or lift is None or grip is None:
                     why = 'grasp out of reach'
                     continue
+                route = None if here is None else way_in(arm, here, np.r_[above, opened], scene, target)
                 if not (arm.clear([np.r_[above, opened], np.r_[at, opened]], everything, touch=True)
-                        and arm.clear([np.r_[arm.home[:5], arm.opened], np.r_[above, opened]], everything)):
+                        and (arm.clear([np.r_[arm.home[:5], arm.opened], np.r_[above, opened]], everything) if here is None else route is not None)):
                     why = 'arm would hit the pile'
                 elif not arm.reaches([np.r_[above, opened], np.r_[at, opened]]):
                     why = 'hand would jam against the arm'
                 elif not arm.camera_clear([np.r_[q, opened] for q in (above, at, grip)], everything):
                     why = 'camera would pass through a piece'
                 else:
-                    return dict(heading=heading, pitch=pitch, above=above, at=at, grip=grip, meets=meets, lift=lift, opened=opened)
+                    found = dict(heading=heading, pitch=pitch, above=above, at=at, grip=grip, meets=meets, lift=lift, opened=opened)
+                    return found if here is None else dict(found, route=route)
     raise NoPlan(why)
 
 
@@ -517,9 +540,9 @@ def carry_path(arm, site, heading, pitch, piece, cloud, goal, seed):
     return across, down, turn
 
 
-def plan_place(arm, scene, target, rng):
-    """Carry a piece to a free spot, sometimes right beside others. It may come to rest on any side."""
-    grasp = plan_grasp(arm, scene, target, rng)
+def plan_place(arm, scene, target, rng, here=None, only=None):
+    """Carry a piece to a free spot, sometimes right beside others, or to the goal ``only``. It may come to rest on any side."""
+    grasp = plan_grasp(arm, scene, target, rng, here=here)
     others, piece, cloud = scene.others(target), scene.poses[target], surface_points(scene.parts[target])
     tree = cKDTree(others)
     reach = np.linalg.norm(cloud, axis=1).max()
@@ -537,6 +560,8 @@ def plan_place(arm, scene, target, rng):
     rng.shuffle(clear)
     rng.shuffle(close)
     goals = [*(close[:12] if rng.random() < CLOSE_SHARE else ()), *clear[:12]]
+    if only is not None:
+        goals = [(np.asarray(only, float), cKDTree(others[others[:, 2] < TABLE_Z + .05][:, :2]).query(only)[0] - reach)]
     if not goals:
         raise NoPlan('no clear place on the table')
     for goal, gap in goals:
