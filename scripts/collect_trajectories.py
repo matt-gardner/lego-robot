@@ -155,7 +155,7 @@ def main():
     log = (args.log or args.out / 'attempts.jsonl').open('a')
     pending, errors, started = {}, 0, 0
     context = multiprocessing.get_context('spawn')
-    with ProcessPoolExecutor(args.workers, mp_context=context, max_tasks_per_child=20) as pool:
+    with ProcessPoolExecutor(args.workers, mp_context=context, max_tasks_per_child=5) as pool:  # Fresh workers keep memory flat.
         while errors < 5 and (args.attempts is None or started < args.attempts) or pending:
             while errors < 5 and (args.attempts is None or started < args.attempts) and len(pending) < args.workers:
                 # The command with the fewest training windows, then its least covered direction. Failures count a
