@@ -52,8 +52,7 @@ def check(state_path: Path, original_path: Path) -> dict:
 
 def check_exports(output: Path, original_path: Path) -> dict:
     # Loading the public policy is needed only for standalone export validation.
-    from lerobot.policies.smolvla.modeling_smolvla import SmolVLAPolicy
-    from so101.control_model.modeling_entity_smolvla import EntityModelConfig, attach_entity_modules
+    from so101.control_model.modeling_entity_smolvla import EntityModelConfig, attach_entity_modules, load_smolvla
 
     original = torch.load(original_path, map_location="cpu", weights_only=False)
     validate_state(original, allow_untrained=True)
@@ -85,7 +84,7 @@ def check_exports(output: Path, original_path: Path) -> dict:
     if (metadata.get("source_checkpoint") != config["pretrained"]
             or metadata.get("normalization") != log["dataset"]["normalization"]):
         raise ValueError("Standalone base or normalization differs from training")
-    policy = SmolVLAPolicy.from_pretrained(config["pretrained"])
+    policy = load_smolvla(config["pretrained"])
     attach_entity_modules(policy, entity_config)
     layout = {name: value.shape for name, value in policy.state_dict().items()}
     frozen = {name: value for name, value in policy.state_dict().items()

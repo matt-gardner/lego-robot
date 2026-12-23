@@ -14,10 +14,9 @@ import tempfile
 import mujoco
 import numpy as np
 import torch
-from lerobot.policies.smolvla.modeling_smolvla import SmolVLAPolicy
 
 from so101.cloud_checkpoint import sha256, validate_state
-from so101.control_model.modeling_entity_smolvla import EntityModelConfig, attach_entity_modules
+from so101.control_model.modeling_entity_smolvla import EntityModelConfig, attach_entity_modules, load_smolvla
 from so101.resume_rng import plan_device_rng
 from so101.train_entity_sim import restore_training_state, save_training_state
 
@@ -66,7 +65,7 @@ def restore_original(path: Path, migration_seed: int) -> int:
     config = state["log"]["run_config"]
     if config["resume"] is not None or config["pretrained"] != "lerobot/smolvla_base":
         raise ValueError("Qualification supports only the approved base-initialized SFT recovery")
-    policy = SmolVLAPolicy.from_pretrained(config["pretrained"])
+    policy = load_smolvla(config["pretrained"])
     attach_entity_modules(policy, EntityModelConfig(
         history_steps=config["history_steps"], depth_input=config["depth_mode"] != "blind",
     ))

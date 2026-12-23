@@ -1391,9 +1391,9 @@ class BeamSimulation:
 class _WristPolicy:
     def __init__(self, checkpoint: Path, device: str, action_steps: int | None = None):
         from lerobot.policies.factory import make_pre_post_processors
-        from lerobot.policies.smolvla.modeling_smolvla import SmolVLAPolicy
+        from so101.control_model.modeling_entity_smolvla import load_smolvla
 
-        self.model = SmolVLAPolicy.from_pretrained(checkpoint).to(device).eval()
+        self.model = load_smolvla(checkpoint).to(device).eval()
         if set(self.model.config.image_features) != {"observation.images.wrist"}:
             raise ValueError("Evaluation requires a wrist-only policy")
         if action_steps is not None:

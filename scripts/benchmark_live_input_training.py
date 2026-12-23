@@ -121,7 +121,7 @@ def run(args):
     profile.update(samples=args.samples, threads=1)
     renderer = instrumented_renderer(model, profile)
     dataset = LiveRustDataset(rows, renderer, model, mj.MjData(model), horizon=50)
-    from so101.train_entity_sim import SmolVLAPolicy, EntityModelConfig, attach_entity_modules, supervised_batch_losses
+    from so101.train_entity_sim import load_smolvla, EntityModelConfig, attach_entity_modules, supervised_batch_losses
     # Same initialization for both configurations, including CPU/device RNG and new entity modules.
     log = {"kind": "sft-live-input-benchmark", "benchmark_only": True,
            "status": "starting", "steps": [], "capture": capture_profile,
@@ -146,7 +146,7 @@ def run(args):
         mode_started = time.perf_counter()
         random.seed(61000); np.random.seed(61000); torch.manual_seed(61000)
         torch.mps.manual_seed(61000)
-        policy = SmolVLAPolicy.from_pretrained(args.pretrained)
+        policy = load_smolvla(args.pretrained)
         entity_config = EntityModelConfig(history_steps=4, depth_input=True)
         attach_entity_modules(policy, entity_config)
         policy = policy.to("mps").train()

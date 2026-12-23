@@ -193,9 +193,9 @@ def run(args):
         cv2.imwrite(str(args.output/f"metal_sensorproof_{split}_wrist.png"), pixels[:, :, ::-1])
         sensor_checks.append({"split": split, **check})
     log["actual_metal_sensor_checks"] = sensor_checks; atomic_json(path, log)
-    from so101.train_entity_sim import SmolVLAPolicy, EntityModelConfig, attach_entity_modules
+    from so101.train_entity_sim import load_smolvla, EntityModelConfig, attach_entity_modules
     random.seed(63000); np.random.seed(63000); torch.manual_seed(63000); torch.mps.manual_seed(63000)
-    policy = SmolVLAPolicy.from_pretrained(args.pretrained)
+    policy = load_smolvla(args.pretrained)
     config = EntityModelConfig(history_steps=4, depth_input=True); attach_entity_modules(policy, config)
     policy.to("mps"); policy.model.vlm_with_expert.lm_expert.float()
     parameters = [p for p in policy.parameters() if p.requires_grad]

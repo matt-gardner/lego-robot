@@ -45,7 +45,7 @@ def test_unadmitted_benchmark_is_explicit_and_quarantined(monkeypatch, tmp_path,
         trainer.main()
     def pretrained(*args):
         raise RuntimeError("Reached benchmark model construction")
-    monkeypatch.setattr(trainer.SmolVLAPolicy, "from_pretrained", pretrained)
+    monkeypatch.setattr(trainer, "load_smolvla", pretrained)
     monkeypatch.setattr(sys, "argv", argv + ["--benchmark-only-allow-unadmitted"])
     with pytest.raises(RuntimeError, match="Reached benchmark"):
         trainer.main()
@@ -100,7 +100,7 @@ def test_initialize_only_saves_fresh_state_without_evaluation_or_updates(monkeyp
     policy = torch.nn.Linear(2, 1)
     policy.config = SimpleNamespace(chunk_size=1)
     policy.model = SimpleNamespace(vlm_with_expert=SimpleNamespace(lm_expert=policy))
-    monkeypatch.setattr(trainer.SmolVLAPolicy, "from_pretrained", lambda _: policy)
+    monkeypatch.setattr(trainer, "load_smolvla", lambda _: policy)
     monkeypatch.setattr(trainer, "attach_entity_modules", lambda *args: None)
     dataset = SimpleNamespace(
         episodes=[], task_episode_indices={}, normalization=lambda: {"fixed": True},

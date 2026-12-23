@@ -212,7 +212,7 @@ def test_current_grasp_checkpoint_roundtrip_and_missing_head_rejection(tmp_path,
         legacy = asdict(policy.model.entity_config)
         legacy.pop("current_grasp_prediction")
         (path / "entity_config.json").write_text(json.dumps(legacy))
-    monkeypatch.setattr(modeling.SmolVLAPolicy, "from_pretrained", lambda _: grasp_policy()[0])
+    monkeypatch.setattr(modeling, "load_smolvla", lambda _: grasp_policy()[0])
     monkeypatch.setattr(modeling, "attach_entity_modules",
                         lambda restored, config: restored.model.init_entity_modules(config))
     restored, config, _ = modeling.load_entity_checkpoint(path, "cpu")
@@ -436,7 +436,7 @@ def test_default_partial_checkpoint_keeps_pretrained_missing_weights(tmp_path, m
     pretrained, _ = grasp_policy()
     with torch.no_grad():
         pretrained.state_dict()[missing].fill_(.75)
-    monkeypatch.setattr(modeling.SmolVLAPolicy, "from_pretrained", lambda _: pretrained)
+    monkeypatch.setattr(modeling, "load_smolvla", lambda _: pretrained)
     monkeypatch.setattr(modeling, "attach_entity_modules",
                         lambda restored, config: restored.model.init_entity_modules(config))
     restored, _, _ = modeling.load_entity_checkpoint(path, "cpu")

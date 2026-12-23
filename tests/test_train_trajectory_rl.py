@@ -760,7 +760,7 @@ def test_checkpoint_preserves_expert_precision_before_loading_weights(tmp_path, 
     path = tmp_path / "checkpoint"
     save_entity_checkpoint(path, original, EntityModelConfig(), "fake", {})
     monkeypatch.setattr(
-        'so101.control_model.modeling_entity_smolvla.SmolVLAPolicy.from_pretrained',
+        'so101.control_model.modeling_entity_smolvla.load_smolvla',
         lambda source: policy(torch.bfloat16),
     )
     monkeypatch.setattr(

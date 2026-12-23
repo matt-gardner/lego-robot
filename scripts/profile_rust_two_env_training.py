@@ -369,7 +369,7 @@ def run(args):
                    parent_pid=os.getpid(), source_trace_sha256=protocol.file_sha(args.trace),
                    worker_fixtures=fixtures, normalization=normalization)
         with recorder.stage('startup_model_load_attach_transfer'):
-            policy = trainer.SmolVLAPolicy.from_pretrained(args.pretrained)
+            policy = trainer.load_smolvla(args.pretrained)
             config = trainer.EntityModelConfig(history_steps=4, depth_input=True)
             trainer.attach_entity_modules(policy, config)
             probes = {name: tensor_hash(parameter.detach().float()) for name, parameter in

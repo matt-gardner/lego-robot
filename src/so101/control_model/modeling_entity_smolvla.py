@@ -704,6 +704,21 @@ def save_entity_checkpoint(
     }, indent=2))
 
 
+def load_smolvla(pretrained: str | Path) -> SmolVLAPolicy:
+    """Load a SmolVLA checkpoint; the only place that does.
+
+    A SmolVLA checkpoint already holds every vision-language tensor, so the SmolVLM2
+    weights are never read. SmolVLM2 supplies only its config, tokenizer and processor.
+    """
+    config = SmolVLAConfig.from_pretrained(pretrained)
+    config.load_vlm_weights = False
+    policy = SmolVLAPolicy.from_pretrained(pretrained, config=config, strict=True)
+    # A config-only backbone is built in float32; the stored format is bfloat16.
+    for parameter in policy.model.vlm_with_expert.vlm.parameters():
+        parameter.data = parameter.data.to(torch.bfloat16)
+    return policy
+
+
 def load_entity_checkpoint(
     path: Path, device: str, *, full_state: bool = False,
 ) -> tuple[SmolVLAPolicy, EntityModelConfig, dict]:
@@ -715,7 +730,7 @@ def load_entity_checkpoint(
         config.load_vlm_weights = False
         policy = SmolVLAPolicy(config)
     else:
-        policy = SmolVLAPolicy.from_pretrained(metadata["source_checkpoint"])
+        policy = load_smolvla(metadata["source_checkpoint"])
     attach_entity_modules(policy, entity_config)
     if "action_expert_dtype" in metadata:
         dtypes = {

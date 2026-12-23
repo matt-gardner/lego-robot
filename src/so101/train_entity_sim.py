@@ -19,9 +19,9 @@ from torch.utils.data import default_collate
 from torch.utils.checkpoint import checkpoint
 
 from lerobot.policies.common.vla_utils import pad_vector
-from lerobot.policies.smolvla.modeling_smolvla import SmolVLAPolicy
 
 from so101.control_model.modeling_entity_smolvla import (
+    load_smolvla,
     EntityModelConfig,
     attach_entity_modules,
     load_entity_checkpoint,
@@ -631,7 +631,7 @@ def train(
     source_checkpoint = pretrained
     normalization = staged_normalization
     if resume is None:
-        base = SmolVLAPolicy.from_pretrained(pretrained)
+        base = load_smolvla(pretrained)
         attach_entity_modules(base, entity_config)
         policy = base.to(device).train()
     else:

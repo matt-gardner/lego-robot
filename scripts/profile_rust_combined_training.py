@@ -146,7 +146,7 @@ def run(args):
                      for module in (trainer, online, live, evaluation, recordings, entity_model, projection_probe, vision_batching)}
     source_hashes[str(Path(__file__).resolve())] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     original_sync = torch.mps.synchronize
-    original_loader = supervised.SmolVLAPolicy.from_pretrained
+    original_loader = supervised.load_smolvla
     original_attach = supervised.attach_entity_modules
     def attach_modules(policy, config):
         with recorder.stage("entity_module_attach_startup"):
@@ -426,7 +426,7 @@ def run(args):
             return original_json(path, value)
 
     with patch.object(torch.mps, "synchronize", recorder.wrap("mps_completion_wait", original_sync)), \
-         patch.object(supervised.SmolVLAPolicy, "from_pretrained", staticmethod(load_policy)), \
+         patch.object(trainer, "load_smolvla", load_policy), \
          patch.object(trainer, "attach_entity_modules", attach_modules), \
          patch.object(trainer.RustOnlineLoop, "__init__", init), \
          patch.object(trainer, "instrumented_renderer", make_renderer), \

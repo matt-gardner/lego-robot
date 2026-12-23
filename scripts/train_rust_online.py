@@ -26,7 +26,7 @@ from so101.control_model.rust_online import RustOnlineLoop, OnlineTeacherDataset
 from so101.evaluate_entity_sim import EntityPolicy
 from so101.pathtrace_pile import DEFAULT_PROFILE
 from so101.robot_sim import BeamSimulation
-from so101.train_entity_sim import SmolVLAPolicy, EntityModelConfig, attach_entity_modules, supervised_batch_losses
+from so101.train_entity_sim import load_smolvla, EntityModelConfig, attach_entity_modules, supervised_batch_losses
 
 
 def load_scene(trace_path, data_root):
@@ -170,7 +170,7 @@ def run(args):
     if len(trace["rows"]) < args.decisions:
         raise ValueError("Not enough scripted target rows")
     normalization = normalization_from_script(trace, sim)
-    policy = SmolVLAPolicy.from_pretrained(args.pretrained)
+    policy = load_smolvla(args.pretrained)
     config = EntityModelConfig(history_steps=4, depth_input=True)
     attach_entity_modules(policy, config)
     policy.to("mps"); policy.model.vlm_with_expert.lm_expert.float()
