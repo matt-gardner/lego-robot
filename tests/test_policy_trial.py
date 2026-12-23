@@ -169,6 +169,55 @@ def test_targets_outside_the_joint_range_are_held_at_its_edge_and_counted():
         made.run(np.full((3, 6), np.nan))
 
 
+def test_several_servers_share_one_queue_and_an_error_ends_only_its_own_trial(tmp_path):
+    import threading
+    import time
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+    from run_policy_trials import serve
+
+    def physics(folder, delay, seen):
+        time.sleep(delay)
+        send(folder, 'ready')
+        while True:
+            info, _ = receive(folder, 'start', timeout=20)
+            if info.get('finish'):
+                return
+            for step in range(3):
+                send(folder, f'seen-{step}', joints=np.full((1, 6), float(step)))
+                _, arrays = receive(folder, f'targets-{step}', timeout=20)
+                seen.append((info['trajectory'], step, float(arrays['targets'][0, 0])))
+            send(folder, 'result', dict(error='too slow') if info['trajectory'].endswith('2') else dict(success=True))
+
+    def run(count):
+        folders, seen, rows = [tmp_path / f'{count}-{i}' for i in range(count)], [], []
+        for folder in folders:
+            folder.mkdir()
+        threads = [threading.Thread(target=physics, args=(folder, .2 * i, seen)) for i, folder in enumerate(folders)]
+        for thread in threads:
+            thread.start()
+
+        def player(trajectory):
+            total = [float(trajectory.doc['trajectory_id'])]
+            return SimpleNamespace(observe=lambda joints: total.append(joints[0, 0]), targets=lambda: np.full((2, 6), sum(total)))
+
+        queue = [(str(i), SimpleNamespace(doc=dict(pile_id='pile', trajectory_id=str(i)))) for i in range(7)]
+        serve(queue, folders, player, lambda trial, info, arrays: rows.append((trial['ident'], trial['step'], info)), silence=20)
+        for thread in threads:
+            thread.join(5)
+            assert not thread.is_alive()
+        assert not any(list(folder.iterdir()) for folder in folders)
+        return sorted(seen), sorted(rows, key=lambda row: row[0])
+
+    alone, several = run(1), run(3)
+    assert alone == several and len(alone[1]) == 7 and [row[2].get('error') for row in alone[1]].count('too slow') == 1
+    late = tmp_path / 'late'
+    late.mkdir()
+    with pytest.raises(TimeoutError):
+        serve([('a', None)], [late], None, None, silence=.05)
+    assert (late / 'STOP').exists()
+
+
 def test_recordings_for_different_engines_are_not_mixed():
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
     from run_policy_trials import different_engines
