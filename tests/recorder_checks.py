@@ -20,6 +20,7 @@ from so101.trajectory_data import load_trajectory, save_trajectory
 
 ROBOT = Path('/mnt/dockyard/lego-robot-data/data/robot/robot-6d84c23507dfb4d2a61217d4f78f64821a04b528e817d146f95735064da59176.json')
 FLAT = [1., 0., 0., 0.]
+WHEELS = ROBOT.parents[1] / 'engine'
 
 
 def block(name, *size):
@@ -104,7 +105,7 @@ def arm():
     if not ROBOT.is_file():
         pytest.skip('robot model is not mounted')
     try:
-        demo_recorder.engine()
+        demo_recorder.engine(wheels=WHEELS)
     except RuntimeError as error:
         pytest.skip(str(error))
     return planner.Arm(str(ROBOT))
@@ -282,6 +283,17 @@ def test_outcomes_can_be_measured_without_running_the_scripted_motion():
         assert not demo(None, held, **wrong).grasp_result(held)[0]
 
 
+def test_the_engine_reuses_pieces_at_rest_while_the_recorder_measures(arm):
+    from so101 import demo_recorder
+
+    scene = planner.Scene((SLAB, BRICK), np.array([[.2, 0., REST, *FLAT], [.2, .1, REST, *FLAT]]), [])
+    world = demo_recorder.build_world(arm.robot, scene.parts, scene.poses, [])
+    recorder = demo_recorder.Recorder(world, 0, 'grasp')  # Turns the impulse ledger on, which once switched reuse off.
+    recorder.hold(.5)
+    reused, solved = world.rest_counts()
+    assert reused > solved
+
+
 @pytest.mark.parametrize('settings, solver', ((None, '0'), ({'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1'}, '30')))
 def test_a_process_keeps_the_engine_settings_it_started_with(arm, settings, solver):
     """Recordings that do not name the solver setting were made with 30; both kinds need their own process."""
@@ -289,7 +301,7 @@ def test_a_process_keeps_the_engine_settings_it_started_with(arm, settings, solv
 from so101 import demo_recorder as d
 def recorded(settings):
     return settings and dict(native_sha256=d.ENGINE_SHA256, settings=settings)
-assert 'STICK_DESAXCE={solver} ' in d.engine(recorded({settings!r})).CONFIG
+assert 'STICK_DESAXCE={solver} ' in d.engine(recorded({settings!r}), {str(WHEELS)!r}).CONFIG
 d.engine()
 other = d.ENGINE_SETTINGS if {settings!r} else dict(LEGOPHYS_PROFILE='exact', LEGOPHYS_STICK_R1='1')
 for refused in (lambda: d.engine(recorded(other)), *([lambda: d.record(None, None, None, 'grasp', 0, {{}}, {{}})] if {settings!r} else [])):
