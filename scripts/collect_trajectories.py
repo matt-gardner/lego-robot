@@ -77,8 +77,9 @@ def attempt(data, out, pile_id, command, cell, used, seed):
             continue
         placement = dict(target_azimuth_rad=azimuth, target_radius_m=radius, pile_turn_rad=turn, pieces_above=planner.covered(scene, target))
         row.update(target=target, part=pile.part_ids[target], pieces=len(pile.poses), plan_s=time.time() - started, **placement)
-        doc, channels, report = record(arm, pile, scene, command, target, plan, placement)
-        row.update(success=doc['success'], outcome=report, observations=len(channels['time_s']),
+        timing = {}
+        doc, channels, report = record(arm, pile, scene, command, target, plan, placement, timing)
+        row.update(timing=timing, success=doc['success'], outcome=report, observations=len(channels['time_s']),
                    pan_range_rad=[float(f(channels['joint_positions_rad'][:, 0])) for f in (np.min, np.max)])
         if doc['success']:
             folder = save_trajectory(out / 'trajectories', doc, channels)
