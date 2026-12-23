@@ -55,19 +55,25 @@ def summarize(components, commands):
             'score': float(np.mean([row['action_loss'] for row in by_command.values()]))}
 
 
-def action_error(errors, commands):
+def action_error(errors, commands, sampled=None):
     """Mean absolute error of sampled actions. Arm joints are in degrees, the gripper in percent of its range.
 
-    ``errors`` is [window, joint]. Independent of normalization, so runs with different statistics compare.
+    ``errors`` is [window, step, joint]. Independent of normalization, so runs with different statistics compare.
+    With the ``sampled`` actions it also reports how far the arm joints jump from one step to the next.
     """
     errors, commands = np.asarray(errors, float), np.asarray(commands)
-    by_command = {str(name): {'n': int((commands == name).sum()), 'arm_degrees': float(errors[commands == name, :5].mean()),
-                              **dict(zip(JOINTS, errors[commands == name].mean(0).tolist()))} for name in sorted(set(commands))}
-    return {'arm_degrees': float(np.mean([row['arm_degrees'] for row in by_command.values()])), 'by_command': by_command}
+    by_command = {}
+    for name in sorted(set(commands)):
+        own = errors[commands == name]
+        by_command[str(name)] = {'n': len(own), 'arm_degrees': float(own[..., :5].mean()), 'first_15_degrees': float(own[:, :15, :5].mean()),
+                                 **({} if sampled is None else {'change_per_step': float(np.abs(np.diff(sampled[commands == name, :, :5], axis=1)).mean())}),
+                                 **dict(zip(JOINTS, own.mean((0, 1)).tolist()))}
+    overall = [key for key in ('arm_degrees', 'first_15_degrees', 'change_per_step') if key in by_command[str(commands[0])]]
+    return {**{key: float(np.mean([row[key] for row in by_command.values()])) for key in overall}, 'by_command': by_command}
 
 
 def baseline_errors(batch, statistics):
-    """[window, joint] error, as in ``sampled_errors``, of three guesses that need no policy."""
+    """[window, step, joint] error, as from ``sampled_actions``, of three guesses that need no policy."""
     def units(value, kind):
         return value.numpy() * np.asarray(statistics[f'{kind}_std']) + np.asarray(statistics[f'{kind}_mean'])
 
@@ -76,7 +82,7 @@ def baseline_errors(batch, statistics):
     now, before = (units(batch['history_state'][:, i], 'state')[:, None] for i in (-1, -2))
     guesses = {'hold still': now, 'repeat last command': last[:, None],
                'keep last velocity': now + np.arange(actions.shape[1])[None, :, None] * (now - before)}
-    return {name: np.abs(actions - guess).mean(1) for name, guess in guesses.items()}
+    return {name: np.abs(actions - guess) for name, guess in guesses.items()}
 
 
 class DenseValidationPanel:
@@ -122,19 +128,20 @@ class DenseValidationPanel:
         self.set_id = hashlib.sha256(json.dumps(protocol, sort_keys=True).encode()).hexdigest()
         write(self.out / 'validation_set.json', {'id': self.set_id, **protocol, 'unavailable': self.pending})
 
-    def sampled_errors(self, policy, config, device, mode, coeffs, draw=0):
-        """[window, joint] mean absolute error of the action chunk the policy would run, in policy units."""
+    def sampled_actions(self, policy, config, device, mode, coeffs, draw=0):
+        """The action chunks the policy would run and the recorded ones, [window, step, joint] in policy units."""
         from so101.train_entity_sim import supervised_batch_losses  # Import cycle.
 
-        statistics, errors = self.ds.normalization(), []
+        statistics, sampled, recorded = self.ds.normalization(), [], []
         for low in range(0, len(self.cache), BATCH):
             samples, seeds = zip(*self.cache[low:low + BATCH])
             batch = default_collate(list(samples))
             chosen = supervised_batch_losses(policy, batch, config, device, mode, False, 1., *coeffs, micro_batch_size=BATCH,
                                              window_seeds=[(s + 1000003 * draw) & 0x7fffffff if draw else s for s in seeds], sample_actions=True)
             last = batch['history_action'].numpy()[:, -1] * statistics['action_std'] + statistics['action_mean']
-            errors.append(np.abs(decode_actions(chosen.float().cpu().numpy(), last, statistics) - decode_actions(batch['actions'].numpy()[..., :6], last, statistics)).mean(1))
-        return np.concatenate(errors)
+            sampled.append(decode_actions(chosen.float().cpu().numpy(), last, statistics))
+            recorded.append(decode_actions(batch['actions'].numpy()[..., :6], last, statistics))
+        return np.concatenate(sampled), np.concatenate(recorded)
 
     def evaluate(self, policy, config, device, mode, coeffs, step, first_step, samples_seen=None):
         from so101.train_entity_sim import isolated_evaluation, supervised_batch_losses  # Import cycle.
@@ -158,8 +165,8 @@ class DenseValidationPanel:
             assert all(np.isfinite(x) for row in components for x in row.values())
             torch.mps.synchronize()
             sampling = time.monotonic()
-            errors = self.sampled_errors(policy, config, device, mode, coeffs)
-            assert np.isfinite(errors).all()
+            sampled, recorded = self.sampled_actions(policy, config, device, mode, coeffs)
+            assert np.isfinite(sampled).all()
         elapsed = time.monotonic() - start
         groups = {}
         for name, wanted in (('original', True), ('added', False)):
@@ -168,7 +175,7 @@ class DenseValidationPanel:
                 groups[name] = {'n_recordings': len({self.members[i]['recording'] for i in chosen}),
                                 **summarize([components[i] for i in chosen], [self.commands[i] for i in chosen])}
         result = {'step': step, 'samples_seen': samples_seen, **summarize(components, self.commands), 'groups': groups,
-                  'action_error': action_error(errors, self.commands), 'action_error_wall_s': time.monotonic() - sampling,
+                  'action_error': action_error(np.abs(sampled - recorded), self.commands, sampled), 'action_error_wall_s': time.monotonic() - sampling,
                   'set_id': self.set_id, 'n_trajectories': len({m['recording'] for m in self.members}), 'n_poses': len(self.cache),
                   'validation_wall_s': elapsed, 'train_wall_s': train_s, 'n_train_steps': steps,
                   'overhead_fraction': elapsed / (elapsed + train_s), 'materialization_wall_s': ready - start,

@@ -698,6 +698,7 @@ def save_entity_checkpoint(
     (path / "metadata.json").write_text(json.dumps({
         "source_checkpoint": source_checkpoint,
         "normalization": normalization,
+        "actions": "offsets from the last applied command" if "offset_std" in normalization else "absolute joint targets",
         "action_expert_dtype": str(next(
             policy.model.vlm_with_expert.lm_expert.parameters()
         ).dtype).removeprefix("torch."),

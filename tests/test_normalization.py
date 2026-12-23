@@ -72,8 +72,8 @@ def test_baselines_are_measured_in_joint_units():
     batch = dict(history_state=torch.tensor((state - 1) / 2), history_action=torch.tensor((command + 3) / 4), actions=torch.tensor((actions + 3) / 4))
     errors = baseline_errors(batch, statistics)
     np.testing.assert_allclose(errors['keep last velocity'], 0., atol=1e-9)
-    np.testing.assert_allclose(errors['hold still'], 49.)
-    np.testing.assert_allclose(errors['repeat last command'], 50.)
+    np.testing.assert_allclose(errors['hold still'].mean(1), 49.)
+    np.testing.assert_allclose(errors['repeat last command'].mean(1), 50.)
 
 
 def test_offset_targets_come_back_as_the_recorded_joint_targets(lego_data, monkeypatch):  # noqa: F811
@@ -128,7 +128,15 @@ def test_a_controller_for_absolute_targets_refuses_offset_weights():
 
 
 def test_action_error_averages_commands_equally_and_leaves_out_the_gripper():
-    errors = [[2.] * 5 + [90.]] * 3 + [[4.] * 5 + [90.]]
-    result = action_error(errors, ['view'] * 3 + ['push'])
+    errors = np.tile(np.array([[2.] * 5 + [90.]] * 3 + [[4.] * 5 + [90.]])[:, None], (1, 50, 1))
+    commands = ['view'] * 3 + ['push']
+    result = action_error(errors, commands)
     assert result['arm_degrees'] == pytest.approx(3.) and result['by_command']['view']['n'] == 3
     assert result['by_command']['push']['base rotation'] == 4. and result['by_command']['push']['gripper'] == 90.
+    assert 'change_per_step' not in result
+    errors[:, 15:, :5] = 0
+    sampled = np.zeros_like(errors)
+    sampled[3] = np.arange(50)[:, None] * 2.
+    result = action_error(errors, commands, sampled)
+    assert result['first_15_degrees'] == pytest.approx(3.) and result['arm_degrees'] == pytest.approx(.9)
+    assert result['change_per_step'] == pytest.approx(1.)

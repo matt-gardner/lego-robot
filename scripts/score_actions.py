@@ -4,7 +4,7 @@ usage: score_actions.py DATA WEIGHTS... [--draws 1] [--output FILE]
 
 WEIGHTS are folders with model.pt and metadata.json, such as a run's training/best.
 Actions are sampled from the policy as it would run them and compared with the recorded
-ones: mean absolute error over the 50-step chunk. Nothing is simulated.
+ones: mean absolute error over the 50-step chunk and over its first 15 steps. Nothing is simulated.
 Three guesses that need no policy are scored first; weights are only useful if they beat them.
 """
 import argparse
@@ -55,7 +55,8 @@ def main():
         begin, draws = time.monotonic(), []
         with torch.no_grad():
             for draw in range(args.draws):
-                draws.append(panel.sampled_errors(policy, config, 'mps', 'blind', (1., 1., .1), draw))
+                sampled, recorded = panel.sampled_actions(policy, config, 'mps', 'blind', (1., 1., .1), draw)
+                draws.append(np.abs(sampled - recorded))
         original = [i for i, member in enumerate(panel.members) if member['original']]
         results.append(dict(weights=str(folder), seconds_per_draw=(time.monotonic() - begin) / args.draws, windows=len(panel.members),
                             each_draw=[action_error(errors, panel.commands)['arm_degrees'] for errors in draws],
