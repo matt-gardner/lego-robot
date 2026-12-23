@@ -316,6 +316,23 @@ for refused in (lambda: d.engine(recorded(other)), *([lambda: d.record(None, Non
     subprocess.run([sys.executable, '-c', script], check=True, env=environment)
 
 
+def test_starting_poses_come_back_exactly_even_when_the_engine_would_round_them_again(arm):
+    from so101 import demo_recorder
+
+    legophys, turns = demo_recorder.engine(), np.random.default_rng(0).normal(size=(60, 4))
+    poses = [[.2 + .03 * (i % 8), .05 * (i // 8) - .2, .3, *(turn / np.linalg.norm(turn))] for i, turn in enumerate(turns)]
+
+    def once(poses):
+        world = legophys.World.from_compiled(arm.robot.doc['mjcf_source'], json.dumps(dict(arm.robot.doc['description'], dt=demo_recorder.DT)))
+        for pose in np.asarray(poses).tolist():
+            world.add_catalog_part(BRICK.decode(), pose[:3], pose[3:])
+        return np.asarray(world.poses(), float)
+
+    saved = once(poses)
+    assert not np.array_equal(once(saved), saved)  # Some are rounded a second time.
+    np.testing.assert_array_equal(demo_recorder.build_world(arm.robot, [BRICK] * len(saved), saved, [], saved=True).poses(), saved)
+
+
 def test_saved_recording_contains_everything_needed_to_reproduce_it(arm, tmp_path, monkeypatch):
     from so101 import demo_recorder
 
