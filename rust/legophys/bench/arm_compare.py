@@ -47,11 +47,13 @@ def outcome(run, command, motion):
     if kind == "push":
         # The recorder's own check: footprint centre within 8 mm of the goal, jaws still closed.
         first, last_pose = run["poses"][0][target], run["poses"][-1][target]
-        center = np.r_[json.loads(str(motion["recorder_result"]))["target_xy_m"], first[2]]
+        # Older recordings lack the recorder's part centre; the body origin stands in, marked in the text.
+        known = "recorder_result" in motion.files
+        center = np.r_[json.loads(str(motion["recorder_result"]))["target_xy_m"], first[2]] if known else first[:3]
         center = last_pose[:3] + rotation(last_pose[3:]) @ (rotation(first[3:]).T @ (center - first[:3]))
         error = np.linalg.norm(center[:2] - np.asarray(command["goal_xy"])) * 1e3
         closed = run["joints"][-1, 5] < motion["requested_joint_targets_rad"][-1, 5] + .1
-        return bool(error <= 8 and closed), f"push goal error {error:.1f} mm"
+        return bool(error <= 8 and closed), f"push goal error {error:.1f} mm" + ("" if known else " (body origin)")
     return others.max() < 1, f"largest disturbance {others.max():.2f} mm"
 
 
