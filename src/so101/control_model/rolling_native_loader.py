@@ -18,7 +18,7 @@ from .rolling_resident import RollingResident, Snapshot, adopt, require, same_te
 
 VERSION = 'rolling-native-resident-v1'
 TASKS = ('view', 'grasp', 'place', 'push')
-LABELS = ('amodal_valid', 'amodal_features', 'command_visibility', 'command_depth_m', 'command_depth_valid',
+LABELS = ('amodal_valid', 'amodal_features', 'amodal_sights', 'command_visibility', 'command_depth_m', 'command_depth_valid',
           'command_center_valid')
 
 

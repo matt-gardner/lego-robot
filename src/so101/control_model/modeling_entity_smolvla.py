@@ -5,6 +5,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 import copy
 import json
+import math
 from pathlib import Path
 
 import torch
@@ -17,6 +18,7 @@ from lerobot.policies.common.vla_utils import make_att_2d_masks, pad_vector, res
 from lerobot.policies.smolvla.configuration_smolvla import SmolVLAConfig
 from lerobot.policies.smolvla.modeling_smolvla import SmolVLAPolicy, VLAFlowMatching
 
+from so101.control_model.command import WRIST_CAMERA_FOV_Y_DEGREES, WRIST_IMAGE_ASPECT
 from so101.control_model.flow_rl import (
     FlowTransition,
     ReplayVelocity,
@@ -79,6 +81,33 @@ class _PrefixAdjoint:
     device: torch.device
 
 
+# Width and height of the wrist image one unit in front of the camera.
+IMAGE_PLANE = tuple(2 * math.tan(math.radians(WRIST_CAMERA_FOV_Y_DEGREES) / 2) * side for side in (WRIST_IMAGE_ASPECT, 1.))
+
+
+def sights_from_boxes(weights: dict[str, Tensor]) -> dict[str, Tensor]:
+    """The tensors that change when a model trained on image-plane boxes continues on ``sight``.
+
+    Straight ahead both descriptions agree up to scale and shift, so the trained input weights carry over.
+    Away from the centre the direction falls behind the image position (by a fifth at the left and right
+    edge, far more outside), so what the model knew about pieces out of view has to be learned again.
+    The numbers without a counterpart, among them forward or backward, start at zero.
+    """
+    name = "model.entity_numeric_proj.0."
+    old, bias = weights[name + "weight"], weights[name + "bias"]
+    head = weights["model.tracking_head.2.weight"]
+    if old.shape[1] != 11 or head.shape[0] != 9:
+        raise ValueError("These weights do not take image-plane boxes")
+    per_ray = old.new_tensor(IMAGE_PLANE)
+    zeros = old.new_zeros(old.shape[0], 4)
+    return {
+        name + "weight": torch.cat((old[:, :2] / per_ray, old[:, 2:5], zeros, old[:, 5:]), dim=1),
+        name + "bias": bias + old[:, :2].sum(1) / 2,
+        "model.tracking_head.2.weight": torch.cat((head, torch.zeros_like(head[:1]))),
+        "model.tracking_head.2.bias": torch.cat((weights["model.tracking_head.2.bias"], head.new_zeros(1))),
+    }
+
+
 MOTION_KINDS = ("off", "changes", "both")
 MOTION_STATISTICS = ("state_mean", "state_std", "action_mean", "action_std", "gap_mean", "gap_std", "change_std")
 
@@ -94,6 +123,9 @@ class EntityModelConfig:
     # How the arm's own motion is also given to the model, already in useful units: None, or
     # ``kind`` ('changes' or 'both') and the statistics from ``sft_view.motion_statistics``.
     motion_inputs: dict | None = None
+    # Command geometry as ``live_amodal.sight`` (direction and apparent size, known everywhere)
+    # instead of a box in the image plane.
+    box_sights: bool = False
 
     def __post_init__(self) -> None:
         if self.motion_inputs is not None:
@@ -159,7 +191,7 @@ class EntityVLAFlowMatching(VLAFlowMatching):
         text_hidden = self.vlm_with_expert.config.text_config.hidden_size
         expert_hidden = self.vlm_with_expert.expert_hidden_size
         self.entity_numeric_proj = nn.Sequential(
-            nn.Linear(11, text_hidden),
+            nn.Linear(15 if entity_config.box_sights else 11, text_hidden),
             nn.SiLU(),
             nn.Linear(text_hidden, text_hidden),
         )
@@ -174,7 +206,7 @@ class EntityVLAFlowMatching(VLAFlowMatching):
         self.tracking_head = nn.Sequential(
             nn.Linear(expert_hidden * 2, expert_hidden),
             nn.SiLU(),
-            nn.Linear(expert_hidden, 9),
+            nn.Linear(expert_hidden, 10 if entity_config.box_sights else 9),
         )
         if entity_config.current_grasp_prediction:
             self.current_grasp_head = nn.Linear(text_hidden, 2)
@@ -351,7 +383,13 @@ class EntityVLAFlowMatching(VLAFlowMatching):
             * anisotropy_raw
             / (1 + torch.linalg.vector_norm(anisotropy_raw, dim=-1, keepdim=True))
         )
-        boxes = torch.cat((center, mean_extent, anisotropy), dim=-1)
+        if self.entity_config.box_sights:
+            # The same image position, as a ray one unit deep; the extra output can turn it backward.
+            ray = torch.cat(((center - .5) * center.new_tensor(IMAGE_PLANE), 1 + raw[..., 9:10]), dim=-1)
+            ray = F.normalize(ray, dim=-1)
+            boxes = torch.cat((ray[..., :2], mean_extent, anisotropy, ray[..., 2:]), dim=-1)
+        else:
+            boxes = torch.cat((center, mean_extent, anisotropy), dim=-1)
         log_depth = raw[..., 5]
         visibility_logits = raw[..., 6]
         return boxes, log_depth, visibility_logits

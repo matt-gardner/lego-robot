@@ -51,6 +51,7 @@ class DenseProvider:
                 boxes=self.amodal.boxes(self.scene,r['source_frame'],allow_missing=(self.signed_geometry or self.partial_future_geometry and offset>0),signed=self.signed_geometry)
                 r['amodal_valid']=[float(b is not None) for b in boxes]
                 r['amodal_features']=[b if b is not None else (0.,)*5 for b in boxes]
+                r['amodal_sights']=self.amodal.sights(self.scene,r['source_frame'])
             if self.simulated_command or 'command_visibility' not in r:
                 wanted.append(r)
         if wanted:

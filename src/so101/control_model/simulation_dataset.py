@@ -35,6 +35,7 @@ class EntityTrajectoryDataset(Dataset):
         storage_path: Path | None = None,
         wrist_rgb_provider=None,
         current_rgb_only=False,
+        box_sights=False,
     ):
         if horizon <= 0 or history_steps <= 0:
             raise ValueError("horizon and history_steps must be positive")
@@ -44,6 +45,9 @@ class EntityTrajectoryDataset(Dataset):
         self.dense_live = self.view is not None
         if self.dense_live and (wrist_rgb_provider is None or storage_path is not None or not current_rgb_only):
             raise ValueError('SFT view samples require a live wrist provider and one current image, not stored images')
+        self.box_sights = box_sights  # Commands as ``live_amodal.sight`` instead of boxes in the image plane.
+        if box_sights and not self.dense_live:
+            raise ValueError('Only an SFT view has the geometry for box_sights')
         if not self.dense_live and report.get('kind') == KIND:
             raise ValueError('Dense recordings load only through an SFT view')
         self.storage = EpisodeStorage(storage_path) if storage_path is not None else None
@@ -301,9 +305,10 @@ class EntityTrajectoryDataset(Dataset):
             padded[..., :entity_count, :] = values
             return padded
 
+        boxes_key = 'amodal_sights' if self.box_sights else 'amodal_features' if self.dense_live else 'command_boxes'
         future_boxes = pad(np.asarray([
             np.column_stack((
-                rows[i]['amodal_features' if self.dense_live else 'command_boxes'],
+                rows[i][boxes_key],
                 rows[i]["command_visibility"],
             ))[entity_order]
             for i in box_indices
@@ -341,12 +346,12 @@ class EntityTrajectoryDataset(Dataset):
             ],
             dtype=np.float32,
         )
-        current_box = np.zeros((self.max_entities, 5), dtype=np.float32)
-        if self.dense_live:
-            geometry=rows[index]['amodal_features'];visibility=rows[index]['command_visibility']
+        geometry=rows[index][boxes_key];visibility=rows[index]['command_visibility']
+        current_box = np.zeros((self.max_entities, len(geometry[0])), dtype=np.float32)
+        if self.box_sights:
+            future_center_valid[:,:entity_count]=1  # A direction and size exist everywhere.
+        elif self.dense_live:
             future_center_valid[:,:entity_count]=np.asarray([np.asarray(rows[i]['amodal_valid'])[entity_order] for i in box_indices],dtype=np.float32)
-        else:
-            geometry=rows[index]['command_boxes'];visibility=rows[index]['command_visibility']
         current_box[:entity_count]=np.asarray(geometry,dtype=np.float32)[entity_order]
         current_visibility=np.zeros(self.max_entities,dtype=np.float32)
         current_visibility[:entity_count]=np.asarray(visibility,dtype=np.float32)[entity_order]
@@ -398,8 +403,8 @@ class EntityTrajectoryDataset(Dataset):
                 current_camera_position
             ),
             "entity_mask": torch.arange(self.max_entities) < entity_count,
-            "future_box": torch.from_numpy(future_boxes[..., :5]),
-            "future_visibility": torch.from_numpy(future_boxes[..., 5]),
+            "future_box": torch.from_numpy(future_boxes[..., :-1]),
+            "future_visibility": torch.from_numpy(future_boxes[..., -1]),
             "future_depth_m": torch.from_numpy(future_depth),
             "future_depth_valid": torch.from_numpy(future_depth_valid),
             "future_center_valid": torch.from_numpy(future_center_valid),

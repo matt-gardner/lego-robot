@@ -190,6 +190,18 @@ def next_validation_piles(store):
     return json.loads(path.read_text()) if path.is_file() else {}
 
 
+def held_sets(store):
+    """``{set name: {pile_id: pile_sha256}}`` kept for future validation sets. ``validation_piles.py`` manages them."""
+    path = Path(store) / 'held_piles.json'
+    return json.loads(path.read_text()) if path.is_file() else {}
+
+
+def upcoming_piles(store):
+    """Every pile kept for a later validation set, whether it is in the next one or in a named one after that."""
+    held = {name: sha for piles in held_sets(store).values() for name, sha in piles.items()}  # Read first: sets move from here to the next one.
+    return {**held, **next_validation_piles(store)}
+
+
 def add_new(report, root, failed=None, only=None):
     """Add every eligible recording that ``report`` lacks. Returns the reason for each one left out.
 
@@ -204,7 +216,7 @@ def add_new(report, root, failed=None, only=None):
     blocked = {value for row in report['reserved_entries'] for value in (row['recording_sha256'], row['pile_sha256'], row['prefix_sha256']) if value}
     known = {row['recording_sha256'] for row in report['recordings'].values()}
     validation = set() if report.get('validation_closed') else set(report.get('validation_piles', {}).values())
-    waiting = (set(report.get('validation_piles', {}).values()) - validation) | set(next_validation_piles(Path(root).parent / 'sft').values())
+    waiting = (set(report.get('validation_piles', {}).values()) - validation) | set(upcoming_piles(Path(root).parent / 'sft').values())
     skipped = {}
     for trajectory in iter_trajectories(root):
         doc = trajectory.doc
