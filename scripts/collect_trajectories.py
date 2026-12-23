@@ -128,6 +128,18 @@ def guarded(*job):
         return dict(pile=job[2], command=job[3], cell=job[4], seed=job[6], error=f'{type(error).__name__}: {error}', trace=traceback.format_exc()[-1500:])
 
 
+def next_command(mix, begun, rng):
+    """The command furthest behind its share of the attempts begun so far."""
+    return min(mix, key=lambda name: ((begun[name] + 1) / mix[name], rng.random()))
+
+
+def share(text):
+    name, _, weight = text.partition('=')
+    if name not in COMMANDS or not float(weight or 0) > 0:
+        raise argparse.ArgumentTypeError(f'expected one of {COMMANDS} with a positive share, such as push=4')
+    return name, float(weight)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('data', type=Path)
@@ -141,6 +153,7 @@ def main():
     parser.add_argument('--most-pieces', type=int, default=10 ** 9)
     parser.add_argument('--seed', type=int, default=0)
     parser.add_argument('--goal', type=int, default=0, help='recordings of each command to reach before balancing training windows')
+    parser.add_argument('--mix', nargs='+', type=share, help='share of attempts per command, such as push=4 view=1; replaces --commands, --goal and balancing')
     args = parser.parse_args()
     if args.out.resolve() != args.data.resolve():
         args.out.mkdir(parents=True, exist_ok=True)
@@ -162,7 +175,7 @@ def main():
                 done[command['phrase'], *cell_of(placement)] += 1
     print('training windows at start', dict(windows), 'recorded on these piles', dict(saved), flush=True)
     log = (args.log or args.out / 'attempts.jsonl').open('a')
-    pending, errors, started = {}, 0, 0
+    pending, errors, started, begun = {}, 0, 0, Counter()
     with ProcessPoolExecutor(args.workers, mp_context=context, max_tasks_per_child=5) as pool:  # Fresh workers keep memory flat.
         while errors < 5 and (args.attempts is None or started < args.attempts) or pending:
             while errors < 5 and (args.attempts is None or started < args.attempts) and len(pending) < args.workers:
@@ -176,6 +189,9 @@ def main():
                 short = [name for name in args.commands if saved[name] < args.goal]
                 if short:  # First reach the goal for every command; about half the attempts in progress will succeed.
                     command = min(short, key=lambda name: (saved[name] + .5 * sum(n for cell, n in running.items() if cell[0] == name), rng.random()))
+                if args.mix:
+                    command = next_command(dict(args.mix), begun, rng)
+                begun[command] += 1
                 cell = min(((command, a, r) for a in range(DIRECTIONS) for r in range(DISTANCES)),
                            key=lambda c: (done[c] + running[c] + .3 * failed[c], rng.random()))
                 busy = {name for _, name in pending.values()}

@@ -10,6 +10,16 @@ import collect_trajectories as collect
 import list_push_strokes
 
 
+def test_attempts_follow_the_requested_mix():
+    mix, begun, rng = dict(push=4., place=3., grasp=2., view=1.), collect.Counter(), collect.np.random.default_rng(0)
+    for _ in range(20):
+        begun[collect.next_command(mix, begun, rng)] += 1
+    assert dict(begun) == dict(push=8, place=6, grasp=4, view=2)
+    assert collect.share('push=4') == ('push', 4.)
+    with pytest.raises(collect.argparse.ArgumentTypeError):
+        collect.share('push')
+
+
 def test_push_strokes_and_the_return_home_are_split_by_phase():
     stroke = ['approach'] * 5 + ['descend'] * 3 + ['push'] * 4
     phase = ['settle'] * 2 + stroke + ['retract'] * 6 + stroke + ['retract'] * 16 + ['rest'] * 5
