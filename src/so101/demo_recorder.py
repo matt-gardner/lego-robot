@@ -24,7 +24,7 @@ SETTING_DEFAULTS = {'LEGOPHYS_STICK_DESAXCE': '30'}  # What the exact profile us
 DT, FPS = .002, 30
 HELD_SHARE = .5  # Share of the hold in which each jaw must press on the piece.
 CAMERA_OVERLAP_MM = 1  # The camera's lens and board may go this far into a piece.
-PUSH_STROKES = 6
+PUSH_STROKES, PUSH_SPEED = 6, .02  # Metres a second, on average.
 CARRIED_MM = 25  # A piece may shift this far in the hand while lifted. Good grasps shifted up to 15 mm, lost pieces 60 or more.
 SETTLE_LIMIT, ATTEMPT_LIMIT = 900., 3600.  # Physics seconds. Slow bursts usually pass, so these only stop the worst scenes.
 
@@ -213,6 +213,8 @@ class Recorder:
 
 
 class Demonstration:
+    strokes, stuck = 0, False  # Of a push: strokes made, and whether it ended because no further one could be planned.
+
     def __init__(self, arm, scene, command, target, plan):
         self.arm, self.scene, self.plan, self.target, self.command = arm, scene, plan, target, command
         self.world = build_world(arm.robot, scene.parts, scene.poses, scene.walls)
@@ -256,7 +258,7 @@ class Demonstration:
         others = [planner.surface_points(raw) @ rotation(pose[3:]).T + pose[:3] for i, (raw, pose) in enumerate(zip(self.scene.parts, now)) if i != self.target]
         room = cKDTree(np.vstack(others)[:, :2]).query(self.points()[:, :2])[0].min() if others else 1.
         moved = np.delete(np.linalg.norm(now[:, :3] - np.asarray(self.recorder.start, float)[:, :3], axis=1), self.target).max(initial=0.)
-        return dict(room_mm=float(room * 1e3), others_moved_mm=float(moved * 1e3))
+        return dict(room_mm=float(room * 1e3), others_moved_mm=float(moved * 1e3), strokes=self.strokes, stuck=self.stuck)
 
     def camera_overlap(self):
         """Deepest that the camera's lens or board went into a piece so far, in millimetres, at camera frames."""
@@ -399,14 +401,16 @@ class Demonstration:
             self.phase('approach').move([stroke['above']], 1.5 if attempt else 2.5)
             self.phase('descend').move(stroke['path'][:1], 1.5)
             recorder.hold(.2)
-            self.phase('push').move(stroke['path'], max(1.5, stroke['length'] / .01))
+            self.phase('push').move(stroke['path'], max(1.5, stroke['length'] / PUSH_SPEED))
             recorder.hold(.3)
             self.phase('retract').move([stroke['leave']], 1.2)
             left = goal - self.centre()[:2]
+            self.strokes = attempt + 1
             if np.linalg.norm(left) <= .003 or left @ (goal - first[:2]) <= 0:
                 break
-            stroke = planner.push_stroke(self.arm, self.points(), self.centre(), planner.push_leg(self.centre(), goal), np.asarray(self.world.joints()))
+            stroke = planner.next_stroke(self.arm, self.points(), self.centre(), goal, (np.asarray(self.world.joints()), self.arm.home))
             if stroke is None:
+                self.stuck = True
                 break
         recorder.move([np.r_[self.arm.home[:5], CLOSED]], 2.)
         self.phase('rest').hold(1.)

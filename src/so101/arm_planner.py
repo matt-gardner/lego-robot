@@ -597,6 +597,20 @@ def push_leg(centre, goal):
     return np.asarray(goal) if distance <= 1.25 * PUSH_LEG else centre[:2] + travel * PUSH_LEG / distance
 
 
+def next_stroke(arm, cloud, centre, goal, seeds):
+    """The next stroke toward ``goal``: straight if possible, else a shorter or slanted one that still comes closer."""
+    travel = push_leg(centre, goal) - centre[:2]
+    for turn, share in ((0., 1.), (0., .5), (.5, .7), (-.5, .7), (1., .5), (-1., .5)):
+        c, s = math.cos(turn), math.sin(turn)
+        way = share * np.array([c * travel[0] - s * travel[1], s * travel[0] + c * travel[1]])
+        if np.linalg.norm(way) < .004:
+            continue
+        for seed in seeds:
+            if (stroke := push_stroke(arm, cloud, centre, centre[:2] + way, seed)) is not None:
+                return stroke
+    return None
+
+
 def plan_push(arm, scene, target, rng):
     """Push a free piece to open table, well away from the others.
 
@@ -616,14 +630,14 @@ def plan_push(arm, scene, target, rng):
         direction = np.array([math.cos(angle), math.sin(angle)])
         for distance in np.arange(*PUSH, .02) + rng.uniform(0, .02):
             goal = centre[:2] + direction * distance
-            if not .14 <= np.linalg.norm(goal) <= .28 or abs(math.atan2(goal[1], goal[0])) > math.pi / 2:
+            if not .15 <= np.linalg.norm(goal) <= .25 or abs(math.atan2(goal[1], goal[0])) > math.radians(75):  # Farther out, a correcting stroke often finds no room.
                 continue
             gap = float(everything.query(footprint + direction * distance)[0].min())
             if gap >= PUSH_GAP:
                 blocked = level is not None and min(level.query(footprint + direction * d)[0].min() for d in np.arange(.01, distance, .01)) < .001
-                options.append(((blocked, -min(gap, CLEAR_GAP), distance * rng.random()), goal, gap))  # Mostly shorter ways, which record faster.
+                options.append(((blocked, distance * rng.uniform(0, 2) - 2 * min(gap, CLEAR_GAP)), goal, gap))  # Room counts more than a short way.
     why = 'no open table in reach'
-    for _, goal, gap in sorted(options, key=lambda option: option[0])[:12]:
+    for (blocked, _), goal, gap in sorted(options, key=lambda option: option[0])[:12]:
         stroke = push_stroke(arm, cloud, centre, push_leg(centre, goal), arm.home)
         if stroke is None or arm.ik([*goal, TABLE_Z + .02], 0., stroke['leave']) is None:
             why = 'push out of reach'
@@ -633,7 +647,7 @@ def plan_push(arm, scene, target, rng):
             continue
         if (arm.clear([np.r_[arm.home[:5], CLOSED], stroke['above']], own)
                 and arm.clear([stroke['above'], stroke['path'][0]], own, touch=True)):
-            return dict(stroke, goal=goal.tolist(), goal_gap=gap)
+            return dict(stroke, goal=goal.tolist(), goal_gap=gap, blocked=bool(blocked))
         why = 'no room behind the piece for the closed jaws'
     raise NoPlan(why)
 

@@ -37,6 +37,7 @@ COMMANDS = ('view', 'grasp', 'push', 'place')
 ROBOT = 'robot-6d84c23507dfb4d2a61217d4f78f64821a04b528e817d146f95735064da59176.json'
 DIRECTIONS, DISTANCES = 6, 3
 SEARCH_SECONDS = 180  # Planning budget per attempt; dense piles take the longest.
+BLOCKED_TRIES = 6  # Targets whose way leads through other pieces before the first such plan is taken after all.
 TYPICAL_WINDOWS = dict(view=2, grasp=4, push=7, place=13)  # Non-overlapping training windows in one recording.
 
 
@@ -62,6 +63,7 @@ def attempt(data, out, pile_id, command, cell, used, seed):
     targets = [i for i in planner.target_order(resting.clouds, command, rng) if i not in used]
     if command == 'push':
         targets = [i for i in targets if not planner.covered(resting, i)]
+    chosen, blocked = None, 0
     while targets and time.time() - started < SEARCH_SECONDS:
         target = targets[tried % len(targets)]
         tried += 1
@@ -79,10 +81,20 @@ def attempt(data, out, pile_id, command, cell, used, seed):
         except planner.NoPlan as error:
             refused[str(error)] += 1
             continue
-        placement = dict(target_azimuth_rad=azimuth, target_radius_m=radius, pile_turn_rad=turn, pieces_above=planner.covered(scene, target))
+        found = target, scene, plan, dict(target_azimuth_rad=azimuth, target_radius_m=radius, pile_turn_rad=turn, pieces_above=planner.covered(scene, target))
+        if not plan.get('blocked'):
+            chosen = found
+            break
+        chosen, blocked = chosen or found, blocked + 1  # Other pieces are in the way: see whether another target has a free one.
+        if blocked == BLOCKED_TRIES:
+            break
+    if chosen:
+        target, scene, plan, placement = chosen
         row.update(target=target, part=pile.part_ids[target], pieces=len(pile.poses), plan_s=time.time() - started, **placement)
         if 'goal' in plan:
             row.update(goal_distance_mm=float(np.linalg.norm(np.asarray(plan['goal']) - scene.centre(target)[:2]) * 1e3), goal_gap_mm=plan['goal_gap'] * 1e3)
+        if 'blocked' in plan:
+            row.update(blocked=plan['blocked'])
         timing = {}
         doc, channels, report = record(arm, pile, scene, command, target, plan, placement, timing)
         row.update(timing=timing, success=doc['success'], outcome=report, observations=len(channels['time_s']),
@@ -90,7 +102,6 @@ def attempt(data, out, pile_id, command, cell, used, seed):
         if doc['success']:
             folder = save_trajectory(out / 'trajectories', doc, channels)
             row.update(folder=str(folder), windows=training_windows(load_trajectory(folder)))
-        break
     return dict(row, refused=dict(refused), seconds=time.time() - started)
 
 
