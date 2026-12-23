@@ -295,7 +295,7 @@ fn room(ledger: &mut Ledger) -> bool {
 pub(crate) fn gravity(bodies: &[crate::Body], acceleration_mm_s2: V, dt: f64) {
     CURRENT.with(|slot| {
         if let Some(ledger) = slot.borrow_mut().as_mut() {
-            for (id, body) in bodies.iter().enumerate().skip(1) {
+            for (id, body) in bodies.iter().enumerate().skip(1).filter(|(_, body)| body.inverse_mass > 0.) {
                 if room(ledger) {
                     ledger.gravity.push(GravityImpulse { body_id: id,
                         impulse_world_ns: (acceleration_mm_s2*(dt*REFERENCE_KG*0.001/body.inverse_mass)).into() });

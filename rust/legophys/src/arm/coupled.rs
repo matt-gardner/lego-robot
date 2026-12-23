@@ -71,6 +71,20 @@ struct Cache {
     workspace: Option<ContactManifoldsWorkspace>,
 }
 
+/// Move the witnesses of a link-piece manifold with their bodies: each gap changes by the relative motion of its two
+/// witnesses along the (link-fixed) normal.
+fn carry(manifolds: &mut [ContactManifold<(), V>], before: &Pose, after: &Pose) {
+    for m in manifolds {
+        let first = m.subshape_pos1.unwrap_or_default();
+        let second = m.subshape_pos2.unwrap_or_default();
+        let normal = (first.rotation * m.local_n1).cast::<f64>();
+        for p in &mut m.points {
+            let point = (second * p.local_p2).cast::<f64>();
+            p.dist += normal.dot(&(after * point - before * point)) as f32;
+        }
+    }
+}
+
 #[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone)]
 struct Row {
@@ -284,6 +298,9 @@ impl Robot {
         robot.origin = poses[robot.target];
         robot.wrist_goal = q[4];
         robot
+    }
+    pub(crate) fn link_shape(&self, link: usize) -> &SharedShape {
+        &self.shapes[link]
     }
     pub fn frames(&self) -> [Pose; 6] {
         self.frames_at(self.q.into())
@@ -700,6 +717,8 @@ impl Robot {
         }
         Err(format!("unreachable z {z} q {q:?}"))
     }
+    /// `reuse` (substeps after the first, LEGOPHYS_ARM_REUSE=1): keep this tick's arm manifolds and only move their
+    /// witnesses with the link and the piece, exactly as piece-piece rows are treated over the substeps of a tick.
     pub fn prepare(
         &mut self,
         t: f64,
@@ -707,6 +726,7 @@ impl Robot {
         poses: &[Pose],
         bodies: &mut [Body],
         geometry: &pile::Geometry,
+        reuse: bool,
     ) {
         let smooth = |x: f64| {
             let u = x.clamp(0., 1.);
@@ -843,12 +863,18 @@ impl Robot {
                 if !links[i].intersects(&bounds[b]) {
                     continue;
                 }
+                let known = self.cache.contains_key(&(i, b));
                 let pair = self.cache.entry((i, b)).or_default();
-                pair.start = f.inv_mul(p);
+                let before = std::mem::replace(&mut pair.start, f.inv_mul(p));
                 pair.gap = f64::from(margin);
                 let manifold_span = crate::narrow_profile::Span::new(crate::narrow_profile::ARM_PREP_MANIFOLDS);
+                if reuse && known {
+                    carry(&mut pair.manifolds, &before, &pair.start);
+                } else {
                 let arm_face_clip = !self.legacy && !crate::env_flag!("LEGOPHYS_NO_ARM_FACE_CLIP");
                 let old_manifolds = if arm_face_clip { pair.manifolds.clone() } else { Vec::new() };
+                let stage = |k: usize| crate::narrow_profile::Span::new(crate::narrow_profile::ARM_MAN + k);
+                let span = stage(0);
                 DefaultQueryDispatcher
                     .contact_manifolds(
                         &f.inv_mul(p).cast(),
@@ -887,6 +913,8 @@ impl Robot {
                 if !crate::env_flag!("LEGOPHYS_NO_GJK_DUPLICATE_DROP") {
                     crate::pile::drop_gjk_duplicates(&mut pair.manifolds);
                 }
+                drop(span);
+                let span = stage(1);
                 if !self.legacy {
                     refresh_deep_pair(
                         &self.shapes[i],
@@ -906,6 +934,8 @@ impl Robot {
                     margin,
                     &mut pair.manifolds,
                 );
+                drop(span);
+                let span = stage(2);
                 if arm_face_clip {
                     // Real jaw hulls touch parts face-on-face. parry keeps a 4-vertex sliver of a hull face (or
                     // one EPA witness when the faces interpenetrate), so the jaw manifold alternated between a
@@ -919,6 +949,8 @@ impl Robot {
                 }
                 if crate::arm::seam::enabled() {
                     crate::arm::seam::fix(self.shapes[i].as_ref(), geometry.shape(b).as_ref(), &pair.start.cast(), &mut pair.manifolds);
+                }
+                drop(span);
                 }
                 drop(manifold_span);
                 for (mi, m) in pair.manifolds.iter_mut().enumerate() {
@@ -1144,6 +1176,16 @@ impl Robot {
                 spin.norm()
             );
         }
+    }
+    /// Factor that turns this arm's squared updates into ones comparable with the absolute `tolerance` when
+    /// LEGOPHYS_SOLVE_RTOL asks for a stop relative to the largest arm contact impulse (1 without it).
+    pub(crate) fn residual_scale(&self, tolerance: f64) -> f64 {
+        let relative = crate::solve_rtol();
+        if relative == 0. {
+            return 1.;
+        }
+        let largest = self.rows.iter().map(|r| r.impulse.norm_squared()).fold(0., f64::max);
+        (tolerance * tolerance / (tolerance * tolerance).max(relative * relative * largest)).min(1.)
     }
     pub fn sweep(&mut self, bodies: &mut [Body]) -> f64 {
         #[cfg(all(test, feature="python"))]

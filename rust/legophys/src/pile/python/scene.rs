@@ -229,5 +229,6 @@ pub(super) fn load(xml: &str, description: &str) -> PyResult<World> {
         poisoned: None,
         initial_repaired: false,
         initial_repairs: Vec::new(),
+        active: Default::default(),
     })
 }

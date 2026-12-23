@@ -686,6 +686,7 @@ fn curved_depth_guard(first: &SharedShape, second: &SharedShape, relative: &Isom
         m.points.push(p);
     }
 }
+pub(crate) mod active;
 #[cfg(all(feature = "python", not(test)))]
 mod python;
 #[cfg(all(feature = "python", test))]
@@ -2697,6 +2698,9 @@ fn advance_scene(
     let mut projections: Vec<(usize, usize, V, rapier3d::na::Point3<f64>, bool)> = Vec::new();
     let shape_at = |i| geometry.shape(i);
     let transforms: Vec<_> = poses.iter().map(|p| p.cast::<f32>()).collect();
+    // Pieces held fixed this tick (active.rs); empty unless LEGOPHYS_ACTIVE=1.
+    let held = active::mask();
+    let held = |i: usize| held.get(i).copied().unwrap_or(false);
     // F2: worst-case surface travel this step (mm), including this step's
     // gravity. Bodies slower than the fixed 0.02 mm prediction keep the
     // exact pre-F2 path, as do legacy (non-catalog) scenes.
@@ -2709,7 +2713,7 @@ fn advance_scene(
         .iter()
         .enumerate()
         .map(|(i, p)| {
-            if i == 0 || !speculative {
+            if i == 0 || !speculative || held(i) {
                 return 0.;
             }
             let aabb = shape_at(i).compute_aabb(p);
@@ -2736,11 +2740,13 @@ fn advance_scene(
     drop(bounds_span);
     let mut candidate_pairs = 0usize;
     for b in 1..poses.len() {
-        bodies[b].velocity += gravity * dt;
-        let rot = poses[b].rotation.to_rotation_matrix();
-        bodies[b].inverse_inertia = rot * geometry.inertia(b) * rot.inverse();
+        if !held(b) {
+            bodies[b].velocity += gravity * dt;
+            let rot = poses[b].rotation.to_rotation_matrix();
+            bodies[b].inverse_inertia = rot * geometry.inertia(b) * rot.inverse();
+        }
         for a in 0..b {
-            if !bounds[a].intersects(&bounds[b]) {
+            if held(b) && (a == 0 || held(a)) || !bounds[a].intersects(&bounds[b]) {
                 continue;
             }
             let pair_clock = Instant::now();
@@ -3403,7 +3409,7 @@ fn advance_scene(
         let limit = 512usize;
         let per = substep_sweeps().unwrap_or(limit.div_ceil(k));
         let n = poses.len();
-        for b in 1..n {
+        for b in (1..n).filter(|&b| !held(b)) {
             bodies[b].velocity -= gravity * (dt - h);
         }
         let mut disp = vec![V::zeros(); n];
@@ -3428,7 +3434,7 @@ fn advance_scene(
                 crate::impulse_ledger::velocities("pre_gravity", bodies, if s == 0 { -gravity * h } else { V::zeros() });
             }
             if s > 0 {
-                for b in 1..n {
+                for b in (1..n).filter(|&b| !held(b)) {
                     bodies[b].velocity += gravity * h;
                 }
             }
@@ -3454,7 +3460,7 @@ fn advance_scene(
                 })
                 .collect();
             let prep_span = np_::Span::new(np_::ARM_PREPARE);
-            r.prepare(t0 + s as f64 * h, h, &sub_poses, bodies, geometry);
+            r.prepare(t0 + s as f64 * h, h, &sub_poses, bodies, geometry, s > 0 && crate::env_flag!("LEGOPHYS_ARM_REUSE"));
             drop(prep_span);
             // B (exact release): islands coupled to arm/jaw rows never take the stick/exact path (the arm's
             // rows are solved inside PGS's `extra` sweep, which the stick CCP cannot see); stick_first takes
@@ -3471,7 +3477,7 @@ fn advance_scene(
             }
             solve_with(bodies, &mut contacts, per, 1e-6, true, |b, c| {
                 let roll = if rolling.is_empty() { 0. } else { crate::rolling::sweep(&mut rolling, b, c) };
-                roll.max(r.sweep(b))
+                roll.max(r.sweep(b) * r.residual_scale(1e-6))
             });
             if !rolling.is_empty() {
                 crate::rolling::end();
@@ -3527,7 +3533,7 @@ fn advance_scene(
         times[0] = timing.elapsed().as_secs_f64() - times[1];
         let stage = Instant::now();
         let prep_span = np_::Span::new(np_::ARM_PREPARE);
-        r.prepare(*t, dt, poses, bodies, geometry);
+        r.prepare(*t, dt, poses, bodies, geometry, false);
         drop(prep_span);
         #[cfg(all(test, feature = "python"))]
         r.reliability_dump("prepared",bodies,contacts.len(),None);
@@ -3671,7 +3677,7 @@ fn advance_scene(
             let h = dt / k as f64;
             let per = substep_sweeps().unwrap_or((limit as usize).div_ceil(k));
             let n = poses.len();
-            for b in 1..n {
+            for b in (1..n).filter(|&b| !held(b)) {
                 bodies[b].velocity -= gravity * (dt - h);
             }
             let mut disp = vec![V::zeros(); n];
@@ -3736,7 +3742,7 @@ fn advance_scene(
                 crate::SUBSTEP.with(|x| x.set((s, k)));
                 if s > 0 {
                     for b in 1..n {
-                        if coll.get(b).copied().unwrap_or(false) {
+                        if held(b) || coll.get(b).copied().unwrap_or(false) {
                             continue;
                         }
                         bodies[b].velocity += gravity * h;
@@ -4106,7 +4112,7 @@ fn advance_scene(
     }
     #[cfg(all(test, feature="python"))]
     if let Some((r,_))=robot.as_ref(){r.passive_stage(stage::Event::DriftBegin,Some(poses),bodies,&(dt,&corrections));}
-    for i in 1..poses.len() {
+    for i in (1..poses.len()).filter(|&i| !held(i)) {
         let center = geometry.center(i);
         if crate::impulse_ledger::active() && corrections[i] != V::zeros() {
             crate::impulse_ledger::pose("pile_preintegration_position_correction",

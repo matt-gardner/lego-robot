@@ -37,8 +37,13 @@ pub(crate) const NAMES: [&str; STAGES] = [
     // publish per sweep: per-SWEEP timers, not row builds.
     "rolling_sweep",
     "rolling_publish",
+    // Arm-piece contact generation, inside arm_prep_manifolds.
+    "arm_man_parry",
+    "arm_man_refine",
+    "arm_man_faces",
 ];
-pub(crate) const STAGES: usize = 29;
+pub(crate) const STAGES: usize = 32;
+pub(crate) const ARM_MAN: usize = 29;
 pub(crate) const ROLLING_SWEEP: usize = 27;
 pub(crate) const ROLLING_PUBLISH: usize = 28;
 pub(crate) const ARM_PREP_KICK: usize = 26;

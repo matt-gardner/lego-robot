@@ -1176,6 +1176,12 @@ fn stick_first(
     }
 }
 
+/// Relative stopping tolerance of the contact solve (LEGOPHYS_SOLVE_RTOL, default 0 = absolute tolerance only).
+pub(crate) fn solve_rtol() -> f64 {
+    static R: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *R.get_or_init(|| std::env::var("LEGOPHYS_SOLVE_RTOL").ok().and_then(|s| s.parse().ok()).unwrap_or(0.))
+}
+
 fn solve_with(
     b: &mut [Body],
     contacts: &mut [Contact],
@@ -1241,6 +1247,9 @@ fn solve_with(
     // same zero update again (the row update is a pure function of its two
     // bodies' velocity/spin and its own impulse), so it is skipped.
     let skip_rows = !SKIP_DISABLED.with(|d| d.get());
+    // LEGOPHYS_SOLVE_RTOL=r: also stop once no row changes by more than r times the largest contact impulse.
+    let relative = solve_rtol();
+    let mut largest = if relative > 0. { contacts.iter().map(|c| c.impulse.norm_squared()).fold(0., f64::max) } else { 0. };
     let mut version = vec![0u32; if skip_rows { b.len() } else { 0 }];
     let mut seen: Vec<(bool, u32, u32)> = vec![(false, 0, 0); if skip_rows { contacts.len() } else { 0 }];
     let mut before: Vec<(V, V)> = Vec::new();
@@ -1341,6 +1350,9 @@ fn solve_with(
             }
             c.impulse = next;
             residual = residual.max(delta.norm_squared());
+            if relative > 0. {
+                largest = largest.max(load * load);
+            }
             if skip_rows {
                 // A zero update can still flip a signed zero (-0 + 0 = +0): count
                 // any bit change as a body change so skipping stays bit-exact.
@@ -1373,7 +1385,7 @@ fn solve_with(
         }
         #[cfg(all(test, feature="python"))]
         stage::record(stage::Event::SweepEnd{max_update_squared:residual},||());
-        if residual <= tolerance * tolerance {
+        if residual <= (tolerance * tolerance).max(relative * relative * largest) {
             break;
         }
     }

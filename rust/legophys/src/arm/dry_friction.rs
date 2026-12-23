@@ -3,6 +3,11 @@
 use super::dynamics::velocity_kick;
 use rapier3d::na::{SMatrix, SVector};
 
+thread_local! {
+    /// Stick/slide face of the last kick: a guess only, always checked.
+    static LAST_FACE: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+}
+
 pub(super) struct FrictionStep<const N:usize> {
     pub free_velocity: SVector<f64,N>,
     pub impulse: SVector<f64,N>,
@@ -61,7 +66,11 @@ fn solve_kick<const N:usize>(dq:&mut SVector<f64,N>, inv:SMatrix<f64,N,N>,
     if !free.iter().all(|x|x.is_finite()) {return Err("nonfinite free joint velocity".into());}
     let faces=3usize.pow(N as u32);
     let mut best:Option<(f64,SVector<f64,N>,SVector<f64,N>,f64)>=None;
-    for code in 0..faces {
+    // The problem is strictly convex, so a face that passes the KKT test IS the solution. With LEGOPHYS_ARM_REUSE
+    // the face of the previous kick is tried first; the enumeration only runs when the joints change stick/slide state.
+    let guess=crate::env_flag!("LEGOPHYS_ARM_REUSE").then(||LAST_FACE.with(|f|f.get())).filter(|&f|f<faces);
+    for (attempt,code) in guess.into_iter().chain(0..faces).enumerate() {
+        if attempt==1 && guess.is_some() && best.is_some() {break;}
         let mut digits=code;
         let mut state=[0u8;N];
         let mut p=SVector::<f64,N>::zeros();
@@ -104,7 +113,10 @@ fn solve_kick<const N:usize>(dq:&mut SVector<f64,N>, inv:SMatrix<f64,N,N>,
         if !error.is_finite() || error>tolerance {continue;}
         let objective=0.5*p.dot(&response)+free.dot(&p);
         if !objective.is_finite() {continue;}
-        if best.as_ref().is_none_or(|(old,_,_,_)|objective<*old) {best=Some((objective,p,velocity,error));}
+        if best.as_ref().is_none_or(|(old,_,_,_)|objective<*old) {
+            best=Some((objective,p,velocity,error));
+            LAST_FACE.with(|f|f.set(code));
+        }
     }
     let Some((energy_change,impulse,velocity,kkt_velocity_error))=best else {
         return Err("no KKT-valid dry-friction face; no fallback/tolerance increase".into());

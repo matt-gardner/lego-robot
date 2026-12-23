@@ -111,6 +111,9 @@ struct World {
     /// Pairs the initial repair depenetrated: (a, b, depth mm before), for World.initial_repairs().
     #[serde(skip)]
     initial_repairs: Vec<(usize, usize, f64)>,
+    /// Per-piece freezing (LEGOPHYS_ACTIVE=1, active.rs); derived again after restore.
+    #[serde(skip)]
+    active: super::active::ActiveSet,
 }
 
 impl World {
@@ -300,6 +303,7 @@ impl World {
             poisoned: None,
             initial_repaired: false,
             initial_repairs: Vec::new(),
+            active: Default::default(),
         }
     }
     fn body_annuli(&self, id: usize) -> &crate::collision::Annuli {
@@ -820,6 +824,22 @@ impl World {
     #[getter]
     fn dt(&self) -> f64 {
         self.dt
+    }
+    /// Pieces currently frozen as fixed supports (LEGOPHYS_ACTIVE=1), in pose order; empty before the first step.
+    fn frozen(&self) -> Vec<bool> {
+        self.active.frozen()
+    }
+    /// Per-piece freezing counters since the world was built or restored: ticks advanced, ticks redone after an
+    /// unforeseen impact, mean/largest/current number of moving pieces, freezes, and wakes by reason.
+    fn active_stats(&self) -> std::collections::BTreeMap<&'static str, f64> {
+        let s = &self.active.stats;
+        let ticks = s.ticks.max(1) as f64;
+        std::collections::BTreeMap::from([
+            ("ticks", s.ticks as f64), ("redone", s.redone as f64), ("active_mean", s.active_sum as f64 / ticks),
+            ("active_max", s.active_max as f64), ("active_now", s.active_now as f64), ("frozen", s.frozen as f64),
+            ("woken_load", s.woken[0] as f64), ("woken_approach", s.woken[1] as f64), ("woken_arm", s.woken[2] as f64),
+            ("woken_outside", s.woken[3] as f64),
+        ])
     }
     #[getter]
     fn tick(&self) -> u64 {
@@ -1543,23 +1563,23 @@ impl World {
                 eprintln!("INITIAL_REPAIR tick {} pair ({a}, {b}) depth_um {:.1}", self.tick, d * 1e3);
             }
         }
+        let gravity = -9810. * V::z();
+        let freezing = super::active::config().on && !self.parts.is_empty();
+        if freezing {
+            self.active.enter(&geometry, &self.poses, &self.bodies, &mut self.cache, -gravity.z * self.dt);
+        }
         for _ in 0..count {
             let capture = if self.impulse_observer.enabled {
                 self.impulse_observer.last = None;
                 Some(crate::impulse_ledger::Capture::begin(&self.impulse_observer,
                     self.tick, self.dt, self.bodies.len()-1, self.robot.is_some()))
             } else { None };
-            depth = depth.max(crate::pile::advance_scene_cc1(
-                &geometry,
-                &mut self.poses,
-                &mut self.bodies,
-                &mut self.cache,
-                self.dt,
-                -9810. * V::z(),
-                self.robot
-                    .as_mut()
-                    .map(|r| (r, self.robot_step as f64 * self.dt)),
-            ));
+            let robot = self.robot.as_mut().map(|r| (r, self.robot_step as f64 * self.dt));
+            depth = depth.max(if freezing {
+                self.active.advance(&geometry, &mut self.poses, &mut self.bodies, &mut self.cache, self.dt, gravity, robot)
+            } else {
+                crate::pile::advance_scene_cc1(&geometry, &mut self.poses, &mut self.bodies, &mut self.cache, self.dt, gravity, robot)
+            });
             if let Some(capture) = capture {
                 self.impulse_observer.last = Some(capture.finish());
             }
@@ -1571,6 +1591,9 @@ impl World {
             if self.robot.is_some() {
                 self.robot_step += 1;
             }
+        }
+        if freezing {
+            self.active.leave(&mut self.cache);
         }
         depth / 1000.
     }
