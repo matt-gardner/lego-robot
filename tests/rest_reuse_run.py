@@ -1,0 +1,90 @@
+"""Stepping behind test_rest_reuse.py; the engine reads its settings once, so every setting needs its own process.
+
+usage: rest_reuse_run.py motion LEDGER | balance | sequence NAMES   (settings from the environment; prints JSON)
+"""
+import copy
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+import legophys
+import numpy as np
+
+FIXTURE = json.loads((Path(__file__).parents[1] / 'rust/legophys/fasttests/fixtures/pile_pick_top_ramped.json').read_text())
+CLOSING = next(i for i, (goal, _) in enumerate(FIXTURE['schedule']) if goal[5] < -.17)
+
+
+def build(shrink=0.):
+    """The arm and 30 loose bricks at 2 ms; ``shrink`` lowers a few hull corners without touching the others."""
+    description = json.loads(FIXTURE['compiled']['description'])
+    description['dt'] = .002
+    world = legophys.World.from_compiled(FIXTURE['compiled']['xml'], json.dumps(description))
+    for part in FIXTURE['parts']:
+        manifest = copy.deepcopy(part['manifest'])
+        for shape in manifest['shapes']:
+            if shape['kind'] == 'convex_hull' and shrink:
+                corners = np.asarray(shape['vertices_m'])
+                corners[len(corners) // 2] *= 1 - shrink
+                shape['vertices_m'] = corners.tolist()
+        world.add_catalog_part(json.dumps(manifest), part['xyz'], part['wxyz'])
+    return world
+
+
+def run(world, stages, digest):
+    for goal, ticks in stages:
+        world.control([float(q) for q in goal])
+        for _ in range(ticks):
+            world.step(1)
+            digest.update(np.asarray(world.poses()).tobytes() + np.asarray(world.velocities()).tobytes() + np.asarray(world.joints()).tobytes())
+
+
+def motion(ledger):
+    """Settling, reaching, gripping and the start of a lift: resting, touched and carried pieces."""
+    world, digest = build(), hashlib.sha256()
+    if ledger:
+        world.configure_impulse_ledger()
+    schedule = FIXTURE['schedule']
+    run(world, [(goal, ticks // 8) for goal, ticks in schedule[:CLOSING + 2]] + [(goal, 3) for goal, _ in schedule[CLOSING + 2:CLOSING + 60]], digest)
+    return dict(digest=digest.hexdigest(), counts=world.rest_counts())
+
+
+def balance():
+    """Per resting piece, force and moment left over by the ledger, as shares of its weight and of weight times 1 cm."""
+    world = build()
+    run(world, [(FIXTURE['schedule'][0][0], 1000)], hashlib.sha256())
+    before = world.rest_counts()
+    world.configure_impulse_ledger()
+    world.step(1)
+    after, last = world.rest_counts(), world.impulse_ledger()['last_native_interval']
+    count = len(world.poses())
+    force, moment, couples = np.zeros((count + 1, 3)), np.zeros((count + 1, 3)), 0
+    for row in last['pairs']:
+        couples += row['producer'] == 'pile_rolling_resistance'
+        for side, sign in (('a', -1), ('b', 1)):
+            if row[side]['kind'] == 'pile':
+                force[row[side]['body_id']] += sign * np.asarray(row['impulse_on_b_world_ns'])
+                moment[row[side]['body_id']] += row[f'moment_on_{side}_about_reference_world_nms']
+    weight = np.zeros(count + 1)
+    for row in last['gravity']:
+        weight[row['body_id']] = -row['impulse_world_ns'][2]
+        force[row['body_id']] += row['impulse_world_ns']
+    still = 1 + np.flatnonzero(np.abs(world.velocities()).max(1) < 1e-6)
+    turning = max((np.linalg.norm(row['pure_couple_on_b_world_nms']) for row in last['pairs']), default=0.) / weight[1:].min() / .01
+    return dict(reused=after[0] - before[0], solved=after[1] - before[1], still=len(still), couples=couples, pieces=count, largest_couple=float(turning),
+                force=float((np.linalg.norm(force[still], axis=1) / weight[still]).max()),
+                moment=float((np.linalg.norm(moment[still], axis=1) / weight[still] / .01).max()))
+
+
+def sequence(names):
+    """Digest of the last of several worlds built one after another, each freed before the next is made."""
+    for name in names.split(','):
+        world, digest = build(float(name)), hashlib.sha256()
+        run(world, [(FIXTURE['schedule'][0][0], 60)], digest)
+        del world
+    return dict(digest=digest.hexdigest())
+
+
+if __name__ == '__main__':
+    what, *values = sys.argv[1:]
+    print(json.dumps(dict(motion=lambda ledger: motion(int(ledger)), balance=balance, sequence=sequence)[what](*values)))

@@ -21,7 +21,7 @@ from pathlib import Path
 import subprocess
 
 from so101 import outcome_check
-from so101.sft_view import SftView, current, publish
+from so101.sft_view import SftView, current, next_validation_piles, publish, reserve_validation
 from so101.trajectory_data import load_trajectory
 
 
@@ -75,11 +75,16 @@ def main():
                 print(f'removed {count} {command} from {split}')
         if args.validation:
             report['validation_closed'] = args.validation == 'close'
+            if args.validation == 'open' and (coming := next_validation_piles(store)):
+                reserve_validation(report, {name: sha for name, sha in coming.items() if name not in report.get('validation_piles', {})})
+                print('reserved piles taken in:', *sorted(coming))
         held = {report['segments'][key]['trajectory'] for key in report['validation_segments']}
         print('validation', dict(Counter(row['command'] for row in report['recordings'].values() if row['trajectory'] in held)),
               'closed' if report.get('validation_closed') else 'open', '| recordings', json.dumps(report['summary']['recordings']))
         if not args.dry_run:
             print('revision', publish(store, report).revision)
+            if args.validation == 'open':
+                (store / 'next_validation_piles.json').unlink(missing_ok=True)
 
 
 if __name__ == '__main__':
