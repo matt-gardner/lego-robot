@@ -55,7 +55,7 @@ def test_only_untouched_small_piles_are_reserved(reserved, monkeypatch):
         reserve_validation(report_of(reserved), {'pile_0001': report_of(reserved)['recordings']['a']['pile_sha256']})
 
 
-def test_recordings_on_reserved_piles_never_train(reserved, monkeypatch):
+def test_recordings_on_reserved_piles_never_train(reserved, monkeypatch, capsys):
     reserved.recording('v1', pile='pile_0004', parts=4, scale=.001)
     reserved.recording('v2', pile='pile_0004', parts=4, phrase='push', scale=.002)
     reserved.recording('t', pile='pile_0003', parts=3, scale=.002)
@@ -66,7 +66,9 @@ def test_recordings_on_reserved_piles_never_train(reserved, monkeypatch):
     before = SftView(reserved.root / 'sft/revisions' / current(reserved.root / 'sft')).held_digest
     reserved.recording('late', pile='pile_0005', parts=5, scale=.001)
     reserved.recording('t2', pile='pile_0003', parts=3, scale=.0015)
+    capsys.readouterr()
     publish_sft_view.update(reserved.root)
+    assert json.loads(capsys.readouterr().out)['waiting_validation'] == {'grasp': 1}
     assert split(reserved) == ({'a', 'b', 't', 't2'}, {'v1', 'v2'})
     assert SftView(reserved.root / 'sft/revisions' / current(reserved.root / 'sft')).held_digest == before
 
@@ -108,9 +110,8 @@ def test_collector_uses_reserved_piles_only_when_asked(reserved, monkeypatch):
     assert collect.usable_piles(reserved.root, None, validation=True) == ['pile_0004', 'pile_0005']
     with pytest.raises(SystemExit, match='not reserved'):
         collect.usable_piles(reserved.root, ['pile_0001'], validation=True)
-    run(monkeypatch, reserved.root, 'close')
-    with pytest.raises(SystemExit, match='no piles are open'):
-        collect.usable_piles(reserved.root, None, validation=True)
+    run(monkeypatch, reserved.root, 'close')  # They may still be recorded on; the publisher holds the results back.
+    assert collect.usable_piles(reserved.root, None, validation=True) == ['pile_0004', 'pile_0005']
     assert 'pile_0004' not in collect.usable_piles(reserved.root, None)
 
 

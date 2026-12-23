@@ -49,11 +49,21 @@ Recordings enter the view with:
 PYTHONPATH=src python scripts/publish_sft_view.py DATA [--watch]
 ```
 
-It needs the Mac renderer and is the only publisher. It renders one window of each
-new recording as training would, then publishes those that rendered. A recording
-that fails is reported by name and error, in `sft/render_failures.json` too, and is
+It needs the Mac renderer and is the only publisher. It checks from the saved motion that
+each new recording did what it was told, whatever its success flag says
+(`so101/outcome_check.py`): a grasped or placed piece rose with the gripper, a placed or
+pushed one ended at the goal, a viewed one was visible and centred. It then renders one
+window of each as training would and publishes those that passed both. A recording
+that fails is reported by name and reason, in `sft/render_failures.json` too, and is
 tried again on the next run. `scripts/ingest_recordings.py DATA PACKET_DIR...`
 only converts old recorder packets into `trajectories/`.
+
+`scripts/correct_sft_view.py DATA --remove FILE` takes bad recordings out of the view
+between runs; `--validation open` or `close` controls whether new recordings on reserved
+piles may join the validation set. Continue a stopped run on the corrected view with
+`scripts/stage_rolling_continuation.py PARENT DEST --store DATA/sft --new-evaluation`:
+weights, optimizer and schedule carry on, sampling starts a new pass, and the validation
+history starts afresh because scores on different sets do not compare.
 
 The view's normalization stays fixed while recordings are added, because a run depends on it.
 The publisher and the training log warn when the data has moved away from it. Between runs,

@@ -64,7 +64,9 @@ class LegoData:
 
 
 @pytest.fixture
-def lego_data(tmp_path):
+def lego_data(tmp_path, monkeypatch):
+    # These recordings only move an arm; whether a command was carried out is tested in test_outcome_check.py.
+    monkeypatch.setattr('so101.outcome_check.problem', lambda _: '')
     root = tmp_path / 'data'
     root.mkdir()
     return LegoData(root)
