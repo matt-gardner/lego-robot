@@ -89,11 +89,23 @@ def main():
         hang(pile, args.hang)
         return
     rng = np.random.default_rng(args.seed)
-    chosen = rng.permutation(len(pile.poses))[:args.pieces]
-    rows = []
-    for piece in chosen.tolist():
+    chosen = rng.permutation(len(pile.poses))[:args.pieces].tolist()
+    # Half the pieces at random, half those that carry most: the ones with most neighbours touching them from above.
+    probe = build(pile, pile.poses)
+    probe.step(1)
+    height = pile.poses[:, 2]
+    carried = np.zeros(len(height))
+    for a, b, _ in probe.contacts():
+        if a and b:
+            low = min(a - 1, b - 1, key=lambda i: height[i])
+            carried[low] += 1
+    chosen = chosen[:args.pieces // 2] + np.argsort(-carried)[:args.pieces - args.pieces // 2].tolist()
+    rows, ends = [], {}
+    for piece in chosen:
         for case in ("lift", "drag", "drop"):
             end, row = run(pile, piece, case)
+            ends[f"{piece}_{case}"] = end
+            np.savez_compressed(args.out + ".ends.npz", start=pile.poses, **ends)
             np.save(args.out + ".npy", end)
             # The reference settings: the plain solver lets some wedged pieces slide that friction can hold.
             reference = {k: v for k, v in os.environ.items() if not k.startswith("LEGOPHYS_")}

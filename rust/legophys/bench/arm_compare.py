@@ -17,6 +17,13 @@ def angle(a, b):
     return 2 * np.arccos(np.clip(np.abs((a * b).sum(-1)), 0, 1))
 
 
+def rotation(q):
+    w, x, y, z = q
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+                     [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+                     [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)]])
+
+
 def load(path):
     run = {k: v for k, v in np.load(path, allow_pickle=False).items()}
     run["report"] = json.loads(str(run["report"]))
@@ -38,9 +45,13 @@ def outcome(run, command, motion):
         error = np.linalg.norm(path[-1, :2] - np.asarray(command["goal_xy"])) * 1e3
         return error < 5 and speed < 1e-3 and lift > 5, f"lift {lift:.1f}, goal error {error:.2f} mm"
     if kind == "push":
-        moved = np.linalg.norm(path[-1, :2] - path[0, :2]) * 1e3
-        left = np.linalg.norm(path[-1, :2] - np.asarray(command["goal_xy"])) * 1e3 if command.get("goal_xy") else np.nan
-        return moved > 5, f"pushed {moved:.1f} mm, goal error {left:.1f} mm"
+        # The recorder's own check: footprint centre within 8 mm of the goal, jaws still closed.
+        first, last_pose = run["poses"][0][target], run["poses"][-1][target]
+        center = np.r_[json.loads(str(motion["recorder_result"]))["target_xy_m"], first[2]]
+        center = last_pose[:3] + rotation(last_pose[3:]) @ (rotation(first[3:]).T @ (center - first[:3]))
+        error = np.linalg.norm(center[:2] - np.asarray(command["goal_xy"])) * 1e3
+        closed = run["joints"][-1, 5] < motion["requested_joint_targets_rad"][-1, 5] + .1
+        return bool(error <= 8 and closed), f"push goal error {error:.1f} mm"
     return others.max() < 1, f"largest disturbance {others.max():.2f} mm"
 
 
