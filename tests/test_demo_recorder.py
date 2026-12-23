@@ -186,6 +186,32 @@ def test_moving_to_a_view_is_never_labelled_as_settling(waypoints):
     assert demo.recorder.seen == ['approach'] * waypoints
 
 
+def test_outcomes_can_be_measured_without_running_the_scripted_motion():
+    from types import SimpleNamespace
+    from so101 import demo_recorder
+
+    def demo(goal, position, touching=(), pinched=0, supported=0):
+        world = SimpleNamespace(poses=lambda: [[*position, *FLAT]], arm_poses=lambda: [[0., 0., 0., *FLAT]] * 6)
+        made = object.__new__(demo_recorder.Demonstration)
+        made.world, made.target, made.plan, made.cloud = world, 0, dict(goal=goal), planner.surface_points(SLAB)
+        made.start = np.array([.2, 0., REST, *FLAT])
+        made.recorder = SimpleNamespace(touching=set(touching), support=[1.], pinched=pinched, supported=supported)
+        return made
+
+    there, rest = [.23, 0.], np.array([.23, 0., REST, *FLAT])
+    assert demo(there, [.23, 0., REST]).place_result(rest)[0]
+    assert not demo(there, [.23, 0., REST], touching=[4]).place_result(rest)[0]
+    assert not demo(there, [.245, 0., REST]).place_result(np.array([.245, 0., REST, *FLAT]))[0]
+    assert not demo(there, [.23, 0., REST]).place_result(rest + [.001, 0, 0, 0, 0, 0, 0])[0]  # Still moving.
+    first = np.array([.2, 0., REST])
+    assert demo(there, [.225, 0., REST]).push_result(first)[0]
+    assert not demo(there, [.225, 0., REST], pinched=1).push_result(first)[0]
+    assert not demo(there, [.215, 0., REST]).push_result(first)[0]
+    assert demo(None, [.2, 0., .1]).grasp_result(np.array([.2, 0., .1]))[0]
+    assert not demo(None, [.2, 0., .1]).grasp_result(np.array([.203, 0., .1]))[0]
+    assert not demo(None, [.2, 0., .1], supported=1).grasp_result(np.array([.2, 0., .1]))[0]
+
+
 def test_saved_recording_contains_everything_needed_to_reproduce_it(arm, tmp_path, monkeypatch):
     from so101 import demo_recorder
 
@@ -210,6 +236,8 @@ def test_saved_recording_contains_everything_needed_to_reproduce_it(arm, tmp_pat
     assert doc['success'], report
     saved = load_trajectory(save_trajectory(tmp_path / 'trajectories', doc, channels), robots=ROBOT.parent).validate()
     assert saved.doc['engine']['native_sha256'] == demo_recorder.ENGINE_SHA256
+    success, again, error = demo_recorder.replay(arm, saved)
+    assert success and error == 0. and again == report
 
     world = demo_recorder.build_world(arm.robot, pile.part_bytes, saved['body_poses_xyz_wxyz'][0], saved.static_boxes)
     ticks = {int(tick): i for i, tick in enumerate(saved.observation_ticks)}
