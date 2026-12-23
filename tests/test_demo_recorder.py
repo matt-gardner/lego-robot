@@ -148,6 +148,13 @@ def test_push_strokes_start_at_the_piece_itself_and_stay_out_of_the_arms_fold(ar
     assert planner.push_stroke(arm, slab - [.06, 0., 0.], centre - [.06, 0., 0.], [.17, 0.], arm.home) is None
 
 
+def test_the_jaw_contact_is_found_for_shallow_grips_and_absent_beside_the_piece(arm):
+    cloud = planner.surface_points(block('brick', .008, .016, .0096))
+    site, piece = next(planner.grasp_sites(cloud, 0.)), cKDTree(cloud)
+    deep, shallow, over = (arm.contact(site + [0., 0., up], np.eye(3), piece) for up in (0., .009, .012))
+    assert deep > planner.CLOSED + .05 and abs(shallow - deep) < .03 and over is None
+
+
 @pytest.mark.parametrize('waypoints', (1, 2))
 def test_moving_to_a_view_is_never_labelled_as_settling(waypoints):
     from so101 import demo_recorder

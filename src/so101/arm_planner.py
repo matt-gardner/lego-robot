@@ -21,6 +21,7 @@ AZIMUTH = math.radians(75)
 MARGIN = 0.001  # Added to every arm shape in clearance tests.
 FINGERS = (4, 5)  # Gripper body with the fixed jaw, and the hinged jaw.
 TOUCH = 0.002  # Overlap with loose neighbours the fingers may have while reaching in.
+FULL_LEAD = 0.04  # Jaw angle over which the full-size finger touches a piece before the one shrunk by TOUCH; 3 mm.
 PITCHES = tuple(math.radians(d) for d in (0, -15, 15, -30, 30, -45, -60))
 PAD_BELOW, PAD_ABOVE = 0.0084, 0.0021  # Fixed-jaw pad extent about the grasp site.
 TABLE_CLEARANCE = 0.001  # Fixed pad to table.
@@ -181,7 +182,7 @@ class Arm:
         """
         return self._hits(self.world.arm_fk(list(map(float, q))), range(6), tree, touch)
 
-    def hand_hits(self, site, turn, jaw, tree):
+    def hand_hits(self, site, turn, jaw, tree, touch=True):
         """The same test for the gripper alone, placed without solving for the arm."""
         if jaw not in self.hands:
             q = np.r_[self.home[:5], jaw]
@@ -189,7 +190,16 @@ class Arm:
             back = rotation(pose[3:]).T
             self.hands[jaw] = {link: (back @ (np.asarray(links[link][:3]) - pose[:3]), back @ rotation(links[link][3:])) for link in FINGERS}
         links = {link: (site + turn @ position, turn @ base) for link, (position, base) in self.hands[jaw].items()}
-        return self._hits(links, FINGERS, tree, True)
+        return self._hits(links, FINGERS, tree, touch)
+
+    def contact(self, site, turn, piece):
+        """Jaw angle at which the closing hand reaches ``piece`` (a KD-tree), or None if the piece is not between the jaws."""
+        closing = np.linspace(self.opened, CLOSED, 24)
+        for touch, lead in ((True, 0.), (False, FULL_LEAD)):  # A shallow grip slips past the shrunken fingers.
+            for jaw in closing:
+                if self.hand_hits(site, turn, float(jaw), piece, touch):
+                    return max(float(jaw) - lead, CLOSED)
+        return None
 
     def finger_drop(self, turn, jaw):
         """How far the lowest finger point lies below the grasp site with the gripper turned to ``turn``."""
@@ -372,8 +382,9 @@ def plan_grasp(arm, scene, target, rng, tries=40):
             turn = lean @ rotation([math.cos(heading / 2), 0., 0., math.sin(heading / 2)])
             for local in grasp_sites(cloud @ lean, heading, TABLE_Z if abs(pitch) < .05 else None):
                 site = lean @ local
-                closing = np.linspace(arm.opened, CLOSED, 24)
-                meets = next((float(jaw) for jaw in closing if arm.hand_hits(site, turn, float(jaw), own)), CLOSED)
+                meets = arm.contact(site, turn, own)
+                if meets is None:
+                    continue
                 # The hinged jaw stops at the piece. Opening only a little fits between close neighbours. Checking
                 # TOUCH deeper leaves the allowance on the fingers' sides only: a fingertip must not land on a piece.
                 opened = next((float(jaw) for jaw in (*OPENINGS + meets, arm.opened) if jaw <= arm.opened and not any(
