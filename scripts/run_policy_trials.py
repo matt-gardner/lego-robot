@@ -117,6 +117,15 @@ def at_starts(chosen, starts):
             for ident, trajectory in chosen for command, late in starts if command == trajectory.command['phrase']]
 
 
+def listed_starts(chosen, path):
+    """The starts in a file of JSON lines with ``recording``, ``name`` and ``late``, for those of the recordings it mentions."""
+    known, rows = dict(chosen), [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
+    queue = [(f"{row['recording']}@{row['name']}", known[row['recording']], row['late']) for row in rows if row['recording'] in known]
+    if len({ident for ident, *_ in queue}) != len(queue):
+        raise ValueError(f'{path} names a start twice')
+    return queue
+
+
 def different_engines(chosen):
     """One line per engine build and settings when the recordings need more than one, else nothing."""
     groups = {}
@@ -137,6 +146,7 @@ def main():
     source.add_argument('--still', action='store_true', help='hold the target the start ends with, to see what succeeds without doing anything')
     parser.add_argument('--start', type=late_start, action='append', metavar='COMMAND:PHASE:SECONDS[:WHICH]',
                         help='let the recording run up to this many seconds after a phase begins (negative: before) and hand over there; repeat for more starts')
+    parser.add_argument('--starts', type=Path, help='instead of --start: JSON lines with recording, name and late, such as an own joint_offset for each')
     parser.add_argument('--stay', action='store_true', help='leave the servers waiting for another run instead of ending them')
     parser.add_argument('--ids', nargs='+')
     parser.add_argument('--each', type=int, default=5)
@@ -162,7 +172,8 @@ def main():
         chosen = choose(recordings, args.each)
     results = args.output / 'results.jsonl'
     done = {json.loads(line)['id'] for line in results.read_text().splitlines()} if results.exists() else set()
-    chosen = [item for item in at_starts(chosen, args.start) if item[0] not in done]
+    queue = listed_starts(chosen, args.starts) if args.starts else at_starts(chosen, args.start)
+    chosen = [item for item in queue if item[0] not in done]
     if mixed := different_engines(chosen):
         raise SystemExit('one server runs one engine build with one set of settings, but these recordings need several. '
                          'Give each group its own servers and --ids:\n' + '\n'.join(mixed))

@@ -1,4 +1,5 @@
 """Closed-loop trials: measured by the recorder's checks, driven at 30 targets a second, fed the training inputs."""
+import json
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -256,13 +257,16 @@ def test_late_starts_multiply_the_recordings_and_reach_the_server(tmp_path):
     import threading
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-    from run_policy_trials import at_starts, late_start, serve
+    from run_policy_trials import at_starts, late_start, listed_starts, serve
     from so101.policy_trial import StillPlayer
 
     made = [(name, SimpleNamespace(command=dict(phrase=command), doc=dict(pile_id='pile', trajectory_id=name))) for name, command in (('a', 'grasp'), ('b', 'push'), ('c', 'view'))]
     queue = at_starts(made, [late_start(text) for text in ('grasp:close:-0.3', 'grasp:close:0', 'push:push:0:-1')])
     assert [item[0] for item in queue] == ['a@close-0.3', 'a@close+0', 'b@push+0#-1'] and at_starts(made, None) is made
     assert queue[2][2] == dict(phase='push', offset_s=0., occurrence=-1)
+    listed = [dict(recording=name, name='near', late=dict(phase='close', joint_offset=[.01] * 6)) for name in ('b', 'elsewhere')]
+    (tmp_path / 'starts.jsonl').write_text('\n'.join(map(json.dumps, listed)))
+    assert listed_starts(made, tmp_path / 'starts.jsonl') == [('b@near', made[1][1], listed[0]['late'])]
     with pytest.raises(ValueError):
         late_start('grasp:close')
     asked = []
