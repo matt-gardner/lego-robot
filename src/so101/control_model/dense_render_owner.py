@@ -14,10 +14,10 @@ from .live_amodal import LiveAmodal
 
 
 class Owner:
-    def __init__(self, catalog, renderer=None):
+    def __init__(self, catalog, renderer=None, validation=False):
         if os.environ.get('PYTORCH_ENABLE_MPS_FALLBACK') != '0' or not __debug__:
             raise RuntimeError('signed-v3 requires fallback disabled and renderer assertions enabled')
-        self.admit = Admission(catalog)
+        self.admit = Admission(catalog, validation)
         self.p = DenseProvider(graph_reuse=True, simulated_command=True, signed_geometry=True, renderer=renderer)
         self.binding = self.static = None
         self.generation = 0

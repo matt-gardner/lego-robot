@@ -71,6 +71,19 @@ def test_recordings_on_reserved_piles_never_train(reserved, monkeypatch):
     assert SftView(reserved.root / 'sft/revisions' / current(reserved.root / 'sft')).held_digest == before
 
 
+def test_the_render_check_accepts_validation_recordings_and_training_does_not(reserved):
+    from so101.control_model.dense_render_request import Admission
+    reserved.recording('v1', pile='pile_0004', parts=4, scale=.001)
+    publish_sft_view.update(reserved.root)
+    view = SftView(reserved.root / 'sft/revisions' / current(reserved.root / 'sft'))
+    held, train = (publish_sft_view.middle_window(view, name) for name in ('v1', 'a'))
+    with pytest.raises(ValueError, match='not a training segment'):
+        Admission(view.root).check(held)
+    Admission(view.root).check(train)
+    for request in (held, train):
+        Admission(view.root, validation=True).check(request)
+
+
 def test_a_view_that_trains_on_a_held_out_pile_does_not_open(reserved):
     reserved.recording('v1', pile='pile_0004', parts=4, scale=.001)
     report = report_of(reserved)

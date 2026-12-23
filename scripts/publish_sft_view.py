@@ -28,29 +28,34 @@ from so101.cloud_checkpoint import atomic_json
 from so101.sft_view import SftView, add_new, current, publish
 
 
+def middle_window(view, name):
+    """The render request for one real window of this recording."""
+    recording = view.report['recordings'][name]
+    key = next(k for k in view.report['segments'] if view.report['segments'][k]['trajectory'] == recording['trajectory'])
+    offsets = view.report['segments'][key]['offsets']
+    offset = offsets[len(offsets) // 2]
+    episode, rows = view.segment(key)
+    window = rows[offset:offset + 51]
+    return dict(source=key, episode={k: episode[k] for k in ('recording_id', 'recording_sha256', 'target', 'task', 'dense_recording', 'frames_sha256')},
+                pile_sha256=recording['pile_sha256'], offset=offset, frames=[r['source_frame'] for r in window],
+                ticks=[r['tick'] for r in window], roles=window[0]['command_roles'])
+
+
 def _render(root, names, results):
     """In a child process, so the renderer's GPU memory is returned afterwards."""
     from so101.control_model.dense_render_owner import Owner
     from so101.wrist_renderer import wrist_renderer
 
-    view, owner, failures = SftView(root), Owner(root), {}
+    view, owner, failures = SftView(root), Owner(root, validation=True), {}
     for name in names:
-        recording = view.report['recordings'][name]
         try:
-            key = next(k for k in view.report['segments'] if view.report['segments'][k]['trajectory'] == recording['trajectory'])
-            offsets = view.report['segments'][key]['offsets']
-            offset = offsets[len(offsets) // 2]
-            episode, rows = view.segment(key)
-            window = rows[offset:offset + 51]
-            result = owner(dict(source=key, episode={k: episode[k] for k in ('recording_id', 'recording_sha256', 'target', 'task', 'dense_recording', 'frames_sha256')},
-                                pile_sha256=recording['pile_sha256'], offset=offset, frames=[r['source_frame'] for r in window],
-                                ticks=[r['tick'] for r in window], roles=window[0]['command_roles']))
+            result = owner(middle_window(view, name))
             if result['rgb'].std() == 0:
                 raise ValueError('rendered image is one flat colour')
         except Exception as error:  # Any failure here would have stopped the trainer.
             failures[name] = f'{type(error).__name__}: {error}'
             wrist_renderer().pile = None
-            owner = Owner(root)
+            owner = Owner(root, validation=True)
     owner.close()
     results.put(failures)
 
