@@ -4,8 +4,10 @@
 
 Build a closed-loop system in which:
 
-1. A planning VLM receives a scene image and a high-level task.
-2. It selects one object or region and emits one bounded command:
+1. A planning VLM receives a high-level task and an image of the table from its
+   own camera. The control model never sees that image.
+2. It selects one object or region and emits one bounded command, whose boxes
+   are in wrist-image coordinates and may lie outside the current wrist image:
    - a short skill phrase such as `grasp`, `push`, `view`, or `place`;
    - one or more role-tagged bounding boxes;
    - optionally, camera-relative distance for any entity whose depth is known.
@@ -431,7 +433,8 @@ Before policy acceptance tests:
 - record actual image orientation;
 - measure command-to-image motion around several reachable poses;
 - establish the target box/scale/orientation at successful closure;
-- keep the overview camera diagnostic-only.
+- keep overview images out of the control model: the planner uses its own
+  camera to choose commands and boxes, and evaluation uses it to check outcomes.
 
 The existing successful scripted grasps provide terminal-pose examples, but they
 do not provide enough approach variation. Use them as seeds, not as proof of
@@ -477,7 +480,7 @@ Planner tools:
 
 The planner:
 
-1. observes the overview or appropriate planning image;
+1. inspects the table through its own camera;
 2. chooses the phrase and all required role-tagged entities;
 3. sends one command;
 4. receives fresh outcome evidence;

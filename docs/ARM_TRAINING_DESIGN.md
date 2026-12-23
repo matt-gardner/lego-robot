@@ -5,7 +5,7 @@ One example is a decision, not a movie. Imagine the wrist approaching a brick. G
 ## What the model sees
 
 - **One wrist picture**, rendered at the selected moment with the actual brick geometry, materials and prints. No earlier images, no wall view, no painted box.
-- **A command:** a phrase and oriented boxes in wrist coordinates. Roles distinguish the selected object from a destination. During training the loader stands in for the planner by projecting the commanded object and goal. At deployment the planner may use the wall and wrist cameras; a selection in the wall view is not itself a wrist box.
+- **A command:** a phrase and oriented boxes in wrist coordinates. Roles distinguish the selected object from a destination. During training the loader stands in for the planner by projecting the commanded object and goal. At deployment a separate planner inspects the table with its own camera, picks the command and the box, and sends them to the arm. Its image never reaches the arm model, and a selection in its view must first be converted to a wrist box. That box may be outside the wrist image when the command starts.
 - **Four sets of numbers:** the current and three previous measured arm/gripper states, each paired with the motor command actually applied before the measurement. Five joints are converted to degrees and the gripper uses calibrated 0–100 units. No measured current depth is assumed. The actor never receives part IDs, world poses or future observations.
 
 ![Wall selection, current wrist picture, and explanatory overlay](figures/one-decision.png)
