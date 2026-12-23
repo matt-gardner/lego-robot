@@ -13,7 +13,7 @@ import time
 
 import numpy as np
 
-from so101.demo_recorder import DT
+from so101.demo_recorder import DT, ENGINE_SETTINGS, ENGINE_SHA256
 
 
 def private():
@@ -29,7 +29,7 @@ def work(number, data, items, rounds, seconds, barrier, results, arm):
     starts, slot = [], Slot()
     for name, late in items[number % len(items):] + items[:number % len(items)]:
         saved = load_trajectory(data / 'trajectories' / name)
-        starts.append((PreparedStart(arm, saved, late), saved))
+        starts.append((PreparedStart(arm, saved, late, build=dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS)), saved))
     resident = private() / 1e6
     barrier.wait()
     for active in rounds:
@@ -64,7 +64,7 @@ def main():
 
     context, items = multiprocessing.get_context('fork'), json.loads(args.recordings.read_text())
     first = load_trajectory(args.data / 'trajectories' / items[0][0])
-    engine(first.doc['engine'], args.data / 'engine')
+    engine(wheels=args.data / 'engine')
     arm = planner.Arm(str(args.data / 'robot' / f"robot-{first.doc['robot_sha256']}.json"))
     arm.reaches([np.r_[arm.home[:5], arm.opened]])  # Whatever the engine sets up on first use.
     most = max(args.processes)

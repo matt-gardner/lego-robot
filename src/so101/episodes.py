@@ -66,13 +66,15 @@ class PreparedStart:
         if 'wrist' in trial.demo.plan:
             trial.demo.plan['wrist'] = WristOnDemand(arm, trial.demo.scene)
         self.trial = trial
-        if not trial.own_build and not self.proven(trajectory):
+        if trial.own_build:
+            return
+        if any(self.late['joint_offset']):  # The recording's targets do not fit a shifted start, so test the same start without the shift.
+            PreparedStart(arm, trajectory, {name: value for name, value in late.items() if name != 'joint_offset'}, limit_s, True, build)
+        elif not self.proven(trajectory):
             raise NotReproduced('the recording does not succeed in this engine build')
 
     def proven(self, trajectory):
-        """Whether the recording's own targets, without any joint offset, succeed from here."""
-        if any(self.late['joint_offset']):
-            return True  # Its targets do not fit a shifted start; the same start without the offset is what to test.
+        """Whether the recording's own targets succeed from here."""
         trial, player, going = Slot().begin(self), RecordedPlayer(trajectory), True
         while going:
             player.observe(**trial.observe())

@@ -73,6 +73,24 @@ def test_an_episode_from_a_saved_state_ends_like_the_uninterrupted_run(arm, reco
     assert again == first  # From the same state, bit for bit.
 
 
+def test_a_start_from_another_engine_build_must_still_succeed(arm, recordings, monkeypatch):  # noqa: F811
+    """The process keeps its one build; here the recording claims to come from an older one."""
+    from so101 import demo_recorder
+    from so101.episodes import NotReproduced, PreparedStart, Slot
+
+    saved, build = recordings['grasp'], dict(native_sha256=demo_recorder.ENGINE_SHA256, settings=demo_recorder.ENGINE_SETTINGS)
+    monkeypatch.setitem(saved.doc, 'engine', dict(saved.doc['engine'], native_sha256='0' * 64))
+    start = PreparedStart(arm, saved, LATE['grasp'], build=build)
+    assert not start.trial.own_build and play(Slot().begin(start), saved)['success']
+    PreparedStart(arm, saved, dict(LATE['grasp'], joint_offset=[.01, 0, 0, 0, 0, 0]), build=build)
+    other = saved['requested_joint_targets_rad'].copy()
+    other[start.late['tick']:, 5] = arm.opened  # The recorded targets no longer close the hand.
+    monkeypatch.setitem(saved._decoded, 'requested_joint_targets_rad', other)
+    for late in (LATE['grasp'], dict(LATE['grasp'], joint_offset=[.01, 0, 0, 0, 0, 0])):
+        with pytest.raises(NotReproduced):
+            PreparedStart(arm, saved, late, build=build)
+
+
 def test_a_start_whose_outcome_already_holds_is_refused(arm, recordings):  # noqa: F811
     from so101.episodes import AlreadyAchieved, PreparedStart
 

@@ -16,8 +16,8 @@ import numpy as np
 
 from collect_trajectories import reserved_piles
 from so101 import arm_planner as planner
-from so101.demo_recorder import DT, ENGINE_SHA256, engine
-from so101.episodes import AlreadyAchieved, PreparedStart, Slot
+from so101.demo_recorder import DT, ENGINE_SETTINGS, ENGINE_SHA256, engine
+from so101.episodes import PreparedStart, Slot
 from so101.policy_trial import RecordedPlayer
 from so101.trajectory_data import load_trajectory
 
@@ -37,6 +37,7 @@ def main():
     parser.add_argument('--fewest', type=int, default=15)
     parser.add_argument('--most', type=int, default=39)
     parser.add_argument('--seed', type=int, default=0)
+    parser.add_argument('--engine', default=ENGINE_SHA256, help='start of the checksum of the build that made the recordings; the episodes always run in the current one')
     args = parser.parse_args()
     held = reserved_piles(args.data)[0]
     engine(wheels=args.data / 'engine')
@@ -47,7 +48,7 @@ def main():
             continue
         doc = json.loads((path / 'trajectory.json').read_text())
         command = doc['command']['phrase']
-        if command not in args.commands or (doc.get('engine') or {}).get('native_sha256') != ENGINE_SHA256 or not doc['success'] or doc['sft_exclusion'] or count[command] >= args.each:
+        if command not in args.commands or not (doc.get('engine') or {}).get('native_sha256', '').startswith(args.engine or '-') or not doc['success'] or doc['sft_exclusion'] or count[command] >= args.each:
             continue
         saved = load_trajectory(path)
         pieces = len(saved.pile.part_bytes)
@@ -57,8 +58,8 @@ def main():
         before, began = resident(), time.perf_counter()
         row = dict(recording=f'{path.parent.name}/{path.name}', command=command, pieces=pieces, late=LATE[command])
         try:
-            start = PreparedStart(arm, saved, LATE[command])
-        except (AlreadyAchieved, ValueError) as error:
+            start = PreparedStart(arm, saved, LATE[command], build=dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS))
+        except ValueError as error:
             row.update(refused=str(error))
             count[command, 'refused'] += 1
         else:
