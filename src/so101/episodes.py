@@ -1,0 +1,89 @@
+"""Many short policy episodes from saved late moments of recordings.
+
+A ``PreparedStart`` plays a recording once up to a given moment and keeps the engine's state in memory together with
+what the recorder had measured by then. A ``Slot`` owns one engine world and starts episodes in it from any prepared
+start of the same engine build, which takes milliseconds instead of a replay. Episodes are ``PolicyTrial`` objects,
+so they are judged by the same checks.
+"""
+from collections import Counter, OrderedDict, deque
+import copy
+
+import numpy as np
+
+from so101 import arm_planner as planner
+from so101.policy_trial import PolicyTrial
+
+
+class AlreadyAchieved(ValueError):
+    """At this start the outcome already holds, so an episode from it would teach nothing."""
+
+
+class WristOnDemand:
+    """The camera model of a pile takes about 70 MB, but only 0.1 s to build and is needed just to confirm a view. Keep a few."""
+    recent, limit = OrderedDict(), 2
+
+    def __init__(self, arm, scene):
+        self.arm, self.scene = arm, scene
+
+    def pixels(self, q, poses, target):
+        model = self.recent.pop(id(self), None) or planner.WristView(self.arm, self.scene)
+        self.recent[id(self)] = model
+        while len(self.recent) > self.limit:
+            self.recent.popitem(last=False)
+        return model.pixels(q, poses, target)
+
+    def __del__(self):
+        self.recent.pop(id(self), None)
+
+
+def _own(value):
+    """A copy that an episode may change. What is inside lists is never changed, so it stays shared."""
+    return value.copy() if isinstance(value, (list, dict, set, deque, Counter, np.ndarray)) else value
+
+
+class PreparedStart:
+    def __init__(self, arm, trajectory, late, limit_s=None, allow_achieved=False):
+        """``late`` and ``limit_s`` as for ``PolicyTrial``. With ``allow_achieved`` starts whose outcome already holds are kept, for measuring."""
+        trial = PolicyTrial(arm, trajectory, limit_s, late)
+        self.late = trial.outcome()['late_start']
+        if self.late['achieved_at_start'] and not allow_achieved:
+            raise AlreadyAchieved(f"the outcome already holds at {self.late['time_s']:.2f} s")
+        self.state = trial.demo.world.save()
+        recorder = trial.demo.recorder
+        # Plain arrays take a fraction of the memory of the engine's nested lists.
+        recorder.observations = [(time, phase, *(np.asarray(value, float) for value in values)) for time, phase, *values in recorder.observations]
+        for name in ('q', 'dq', 'requested', 'applied'):
+            setattr(recorder, name, list(np.asarray(getattr(recorder, name), float)))
+        recorder.start = np.asarray(recorder.start, float)
+        recorder.world = trial.demo.world = None
+        if 'wrist' in trial.demo.plan:
+            trial.demo.plan['wrist'] = WristOnDemand(arm, trial.demo.scene)
+        self.trial = trial
+
+    def begin(self, world):
+        """A fresh episode in ``world``, which takes over the saved state."""
+        world.reset(self.state)
+        world.configure_impulse_ledger()
+        trial = copy.copy(self.trial)
+        trial.demo = copy.copy(trial.demo)
+        trial.demo.recorder = copy.copy(trial.demo.recorder)
+        for thing in (trial, trial.demo.recorder):
+            for name, value in vars(thing).items():
+                setattr(thing, name, _own(value))
+        trial.demo.world = trial.demo.recorder.world = world
+        trial.demo.recorder.spent = 0.  # The physics time limit is for the episode, not for preparing it.
+        return trial
+
+
+class Slot:
+    """One engine world, used for one episode after another."""
+
+    def __init__(self):
+        self.world = None
+
+    def begin(self, start):
+        if self.world is None:
+            import legophys  # The engine build is chosen by the first recording.
+
+            self.world = legophys.World.restore(start.state)
+        return start.begin(self.world)
