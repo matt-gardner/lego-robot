@@ -51,6 +51,8 @@ def arm_world(fixed=()):
 
 
 def reused(world):
+    if hasattr(world, "rest_counts"):
+        return list(world.rest_counts())
     stats = world.active_stats() if hasattr(world, "active_stats") else {}
     return [int(stats.get("rest_reused", 0)), int(stats.get("rest_solved", 0))]
 
@@ -91,7 +93,7 @@ def on_slope(share, kind=(.008, .008, .0048)):
 
 
 def slope():
-    for share in (.99, 1.001, 1.01, 1.05):
+    for share in (.99, 1.0002, 1.0005, 1.001, 1.01, 1.05):
         for start in ("still", "nudged"):
             world, theta, down = on_slope(share)
             if start == "nudged":
@@ -174,6 +176,44 @@ def hold():
     half = np.linalg.norm(path[len(path) // 2, :, :3] - path[0, :, :3], axis=1) * 1e6
     ends["hold"] = path
     report("hold", what="dense pile, 12 s", moved_um_max=round(float(move.max()), 4), moved_um_max_at_6s=round(float(half.max()), 4), **info)
+
+
+def knock():
+    """A tower of four at rest; one block is knocked out at 1 m/s. Those above must start to fall in the same tick as without the switches."""
+    side = [.008, .008, .0048]
+    for out in range(3):
+        world = arm_world()
+        for k in range(4):
+            last = world.add_catalog_part(json.dumps(box("block", side, friction=.5)), [.25, .1, -.003 + side[2] * (2 * k + 1) + 1e-7 * (k + 1)], [1, 0, 0, 0])
+        run(world, 1.)
+        first = last - 3
+        v = np.asarray(world.velocities())
+        v[first + out - 1, :3] = [0, 1., 0]
+        world.set_velocities(v.tolist())
+        path, info = run(world, .3, every=1)
+        drop = (path[0, first + out:first + 3, 2] - path[:, first + out:first + 3, 2]) * 1e3
+        report("knock", block_out=out, ticks_until_those_above_moved_1um=[int(np.argmax(np.linalg.norm(path[:, i, :3] - path[0, i, :3], axis=1) > 1e-6)) for i in range(first + out, first + 3)],
+               fell_mm=drop[-1].round(3).tolist(), **info)
+
+
+def load():
+    """A recorded push in a dense pile: when does each piece the arm does not touch itself start to move (0.01 mm)?"""
+    import arm_replay
+    world, doc, motion = arm_replay.build(args.data, args.pile, 0)
+    goals, _ = arm_replay.controls(world, motion)
+    start, path, touched = np.asarray(world.poses()), [], set()
+    phase = motion["tick_phase"][:len(goals)]
+    stop = int(np.flatnonzero(phase == "push")[-1]) if (phase == "push").any() else len(goals)
+    for goal in goals[:stop]:
+        world.control(goal.tolist())
+        world.step(1)
+        path.append(np.asarray(world.poses())[:, :3])
+        touched |= {b - 1 for _, b, _ in world.arm_contacts() if b}
+    path = np.asarray(path)
+    moved = np.linalg.norm(path - start[:, :3], axis=2) > 1e-5
+    onset = [int(np.argmax(m)) if m.any() else -1 for m in moved.T]
+    ends["load"] = np.array(onset)
+    report("load", pile=args.pile, touched=sorted(map(int, touched)), pieces_moved=sum(x >= 0 for x in onset), onset={i: x for i, x in enumerate(onset) if x >= 0})
 
 
 for name in args.only.split(","):
