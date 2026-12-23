@@ -9,6 +9,7 @@ import torch
 from torch.utils.data import default_collate
 
 from so101.sft_view import HORIZON, JOINTS
+from so101.trajectory_data import decode_actions
 
 from .files import read, write
 
@@ -70,9 +71,10 @@ def baseline_errors(batch, statistics):
     def units(value, kind):
         return value.numpy() * np.asarray(statistics[f'{kind}_std']) + np.asarray(statistics[f'{kind}_mean'])
 
-    actions = units(batch['actions'][..., :6], 'action')
+    last = units(batch['history_action'][:, -1], 'action')
+    actions = decode_actions(batch['actions'][..., :6].numpy(), last, statistics)
     now, before = (units(batch['history_state'][:, i], 'state')[:, None] for i in (-1, -2))
-    guesses = {'hold still': now, 'repeat last command': units(batch['history_action'][:, -1], 'action')[:, None],
+    guesses = {'hold still': now, 'repeat last command': last[:, None],
                'keep last velocity': now + np.arange(actions.shape[1])[None, :, None] * (now - before)}
     return {name: np.abs(actions - guess).mean(1) for name, guess in guesses.items()}
 
@@ -124,13 +126,14 @@ class DenseValidationPanel:
         """[window, joint] mean absolute error of the action chunk the policy would run, in policy units."""
         from so101.train_entity_sim import supervised_batch_losses  # Import cycle.
 
-        spread, errors = np.asarray(self.ds.normalization()['action_std']), []
+        statistics, errors = self.ds.normalization(), []
         for low in range(0, len(self.cache), BATCH):
             samples, seeds = zip(*self.cache[low:low + BATCH])
             batch = default_collate(list(samples))
             chosen = supervised_batch_losses(policy, batch, config, device, mode, False, 1., *coeffs, micro_batch_size=BATCH,
                                              window_seeds=[(s + 1000003 * draw) & 0x7fffffff if draw else s for s in seeds], sample_actions=True)
-            errors.append((chosen.float().cpu().numpy() - batch['actions'].numpy()[..., :6]).__abs__().mean(1) * spread)
+            last = batch['history_action'].numpy()[:, -1] * statistics['action_std'] + statistics['action_mean']
+            errors.append(np.abs(decode_actions(chosen.float().cpu().numpy(), last, statistics) - decode_actions(batch['actions'].numpy()[..., :6], last, statistics)).mean(1))
         return np.concatenate(errors)
 
     def evaluate(self, policy, config, device, mode, coeffs, step, first_step, samples_seen=None):

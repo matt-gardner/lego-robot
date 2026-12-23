@@ -107,6 +107,24 @@ def normalization(joints):
     return result
 
 
+def offset_spread(report, root):
+    """[step, joint] root mean square change from the last applied command, with every command counting equally."""
+    totals = {}
+    for key in report['train_segments']:
+        spec = report['segments'][key]
+        trajectory = load_trajectory(Path(root) / spec['trajectory'])
+        ticks, limits = trajectory.observation_ticks[slice(*spec['range'])], trajectory.joint_limits
+        targets = encode_joints(trajectory['requested_joint_targets_rad'][ticks], limits).astype(np.float64)
+        applied = encode_joints(trajectory['applied_joint_targets_rad'][np.maximum(ticks, 1) - 1], limits)
+        starts_at = np.asarray(spec['offsets'])
+        change = targets[starts_at[:, None] + np.arange(HORIZON)] - applied[starts_at][:, None]
+        own = totals.setdefault(trajectory.command['phrase'], [0, np.zeros((HORIZON, 6))])
+        own[0] += len(change)
+        own[1] += (change ** 2).sum(0)
+    # A quarter of a degree keeps joints that stand still from being blown up.
+    return np.maximum(np.sqrt(np.mean([total / count for count, total in totals.values()], axis=0)), .25)
+
+
 def normalization_warnings(used, joints, ratio=1.5, far=5., share=.01):
     """What a run that uses the statistics ``used`` should know about the present training data."""
     actual, warnings = normalization(joints), []

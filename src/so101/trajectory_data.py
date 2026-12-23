@@ -211,6 +211,25 @@ def encode_joints(radians, limits):
     return encoded
 
 
+def encode_actions(actions, last_applied, normalization):
+    """Action targets in the units a policy predicts. ``actions`` is [..., step, 6], ``last_applied`` [..., 6].
+
+    With ``offset_std`` in the statistics these are changes from the last applied command, each step in
+    its own spread. Otherwise they are absolute.
+    """
+    if 'offset_std' in normalization:
+        return (actions - np.asarray(last_applied)[..., None, :]) / np.asarray(normalization['offset_std'], np.float32)
+    return (actions - np.asarray(normalization['action_mean'], np.float32)) / np.asarray(normalization['action_std'], np.float32)
+
+
+def decode_actions(predicted, last_applied, normalization):
+    """The inverse of ``encode_actions``: targets in policy units, degrees and percent."""
+    if 'offset_std' in normalization:
+        spread = np.asarray(normalization['offset_std'], np.float32)
+        return predicted * spread[:predicted.shape[-2]] + np.asarray(last_applied)[..., None, :]
+    return predicted * np.asarray(normalization['action_std'], np.float32) + np.asarray(normalization['action_mean'], np.float32)
+
+
 def command_roles(phrase):
     return ['object', 'destination'] if phrase in ('place', 'push') else ['object']
 
