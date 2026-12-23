@@ -8,6 +8,7 @@ import hashlib
 import json
 import math
 import os
+import sys
 import time
 
 import numpy as np
@@ -17,7 +18,8 @@ from so101.arm_planner import CLOSED, TABLE_Z, rotation
 
 ENGINE_SHA256 = 'ca0b69a5dedae1eed54a321e10eb8c156321d976acf3bacc461544941538e042'
 ENGINE_COMMIT = 'ec70a6fd'
-ENGINE_SETTINGS = {'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1'}
+ENGINE_SETTINGS = {'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1', 'LEGOPHYS_STICK_DESAXCE': '0'}
+SETTING_DEFAULTS = {'LEGOPHYS_STICK_DESAXCE': '30'}  # What the exact profile uses when a recording does not name the setting.
 DT, FPS = .002, 30
 SETTLE_LIMIT, ATTEMPT_LIMIT = 900., 3600.  # Physics seconds. Slow bursts usually pass, so these only stop the worst scenes.
 
@@ -26,16 +28,39 @@ class Failed(RuntimeError):
     """The motion ran but the command did not succeed."""
 
 
-def engine():
-    """Import the one engine build that recordings use; other 0.6.18 builds move the arm differently."""
-    os.environ.update(ENGINE_SETTINGS)  # Read by the engine when it is imported.
+class EngineSettings(Exception):
+    """This process already runs the engine with other settings."""
+
+
+def engine(settings=None):
+    """Import the one engine build that recordings use; other 0.6.18 builds move the arm differently.
+
+    The first call fixes the settings for the life of the process: ``settings``, such as those stored in a
+    recording, or else ``ENGINE_SETTINGS``. The engine reads some of them at import and others at every step, so
+    asking for different ones later is an error. Without ``settings`` a later call accepts those in use.
+    """
+    wanted = SETTING_DEFAULTS | (settings or ENGINE_SETTINGS)
+    if 'legophys' not in sys.modules:
+        os.environ.update(wanted)
+    elif settings is None and engine.active:
+        wanted = engine.active
     import legophys
 
-    with open(legophys._native.__file__, 'rb') as file:
-        checksum = hashlib.file_digest(file, 'sha256').hexdigest()
-    if checksum != ENGINE_SHA256:
-        raise RuntimeError(f'wrong physics engine {checksum}; build legophys from commit {ENGINE_COMMIT}')
+    if engine.active is None:
+        with open(legophys._native.__file__, 'rb') as file:
+            checksum = hashlib.file_digest(file, 'sha256').hexdigest()
+        if checksum != ENGINE_SHA256:
+            raise RuntimeError(f'wrong physics engine {checksum}; build legophys from commit {ENGINE_COMMIT}')
+    reported = dict(item.split('=', 1) for item in legophys.CONFIG.split() if '=' in item)
+    for name, value in wanted.items():
+        in_use = {os.environ.get(name), reported.get(name.removeprefix('LEGOPHYS_').replace('PROFILE', 'profile'))}
+        if in_use != {value}:
+            raise EngineSettings(f'{name}={value} is needed, but this process uses {in_use}; start another process')
+    engine.active = wanted
     return legophys
+
+
+engine.active = None
 
 
 def build_world(robot, parts, poses, walls):
@@ -334,7 +359,9 @@ def replay(arm, trajectory, policy_rate=False):
 
     With ``policy_rate`` the targets are only read at camera frames, 30 a second, and joined by
     straight lines, as a policy would send them. Returns ``(success, report, largest joint error in radians)``.
+    The process must use the recording's own engine settings.
     """
+    engine(trajectory.doc['engine']['settings'])
     command, target, ticks = trajectory.command['phrase'], trajectory.command['target_index'], trajectory.observation_ticks
     requested, phases = trajectory['requested_joint_targets_rad'], trajectory['tick_phase']
     if policy_rate:
@@ -363,7 +390,7 @@ def record(arm, pile, scene, command, target, plan, placement, timing=None):
 
     A ``timing`` dict receives the physics cost; a few ticks of shifting pieces can take most of it.
     """
-    legophys, demo = engine(), Demonstration(arm, scene, command, target, plan)
+    legophys, demo = engine(ENGINE_SETTINGS), Demonstration(arm, scene, command, target, plan)
     try:
         success, report = demo.run()
     except Failed as error:

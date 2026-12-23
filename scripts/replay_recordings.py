@@ -10,6 +10,7 @@ the same command resumes. No recording used here may enter training.
 """
 import argparse
 import json
+import multiprocessing
 import os
 from pathlib import Path
 import sys
@@ -46,13 +47,13 @@ def main():
     parser.add_argument('--each', type=int, default=5)
     parser.add_argument('--time-limit', type=float, default=float('inf'), help='physics seconds before a replay is given up')
     args = parser.parse_args()
-    demo_recorder.SETTLE_LIMIT = demo_recorder.ATTEMPT_LIMIT = args.time_limit
     report = SftView(args.data / 'sft/revisions' / current(args.data / 'sft')).report
     held = {report['segments'][key]['trajectory'] for key in report['validation_segments']}
-    recordings = []
+    recordings, folders = [], {}
     for ident, row in sorted(report['recordings'].items()):
         if row['trajectory'] in held and (not args.ids or ident in args.ids):
-            trajectory = load_trajectory(args.data / 'trajectories' / row['trajectory'])
+            folders[ident] = args.data / 'trajectories' / row['trajectory']
+            trajectory = load_trajectory(folders[ident])
             if (trajectory.doc.get('engine') or {}).get('native_sha256') == demo_recorder.ENGINE_SHA256 and 'tick_joint_positions_rad' in trajectory:
                 recordings.append((ident, trajectory))
     if args.ids:
@@ -63,10 +64,25 @@ def main():
         chosen = choose(recordings, args.each)
     done = {(row['id'], row['targets']) for row in map(json.loads, args.output.read_text().splitlines())} if args.output.exists() else set()
     print('replaying', [ident for ident, _ in chosen], flush=True)
-    demo_recorder.engine()
-    arm = planner.Arm(str(args.data / 'robot' / f"robot-{report['robot_sha256']}.json"))
-    with args.output.open('a') as output:
-        for ident, trajectory in chosen:
+    groups = {}
+    for ident, trajectory in chosen:
+        groups.setdefault(json.dumps(trajectory.doc['engine']['settings'], sort_keys=True), []).append((ident, folders[ident]))
+    for settings, group in groups.items():  # The engine keeps its settings for the life of a process.
+        process = multiprocessing.get_context('spawn').Process(target=replay_group, args=(
+            json.loads(settings), group, args.data / 'robot' / f"robot-{report['robot_sha256']}.json", args.output, done, args.time_limit))
+        process.start()
+        process.join()
+        if process.exitcode:
+            return process.exitcode
+
+
+def replay_group(settings, group, robot, output_path, done, time_limit):
+    demo_recorder.SETTLE_LIMIT = demo_recorder.ATTEMPT_LIMIT = time_limit
+    demo_recorder.engine(settings)
+    arm = planner.Arm(str(robot))
+    with output_path.open('a') as output:
+        for ident, folder in group:
+            trajectory = load_trajectory(folder)
             for targets in ('every tick', '30 per second'):
                 if (ident, targets) in done:
                     continue

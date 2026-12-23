@@ -1,7 +1,11 @@
 """Planner geometry, and one real recording saved, loaded and reproduced tick for tick."""
+import importlib.util
 import json
 import math
+import os
 from pathlib import Path
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -83,7 +87,8 @@ def test_pieces_above_are_counted_but_do_not_forbid_a_target():
 def arm():
     from so101 import demo_recorder
 
-    pytest.importorskip('legophys')
+    if importlib.util.find_spec('legophys') is None:  # Importing it here would fix the engine's settings too early.
+        pytest.skip('the physics engine is not installed')
     if not ROBOT.is_file():
         pytest.skip('robot model is not mounted')
     try:
@@ -212,6 +217,26 @@ def test_outcomes_can_be_measured_without_running_the_scripted_motion():
     assert not demo(None, [.2, 0., .1], supported=1).grasp_result(np.array([.2, 0., .1]))[0]
 
 
+@pytest.mark.parametrize('settings, solver', ((None, '0'), ({'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1'}, '30')))
+def test_a_process_keeps_the_engine_settings_it_started_with(arm, settings, solver):
+    """Recordings that do not name the solver setting were made with 30; both kinds need their own process."""
+    script = f'''
+from so101 import demo_recorder as d
+assert 'STICK_DESAXCE={solver} ' in d.engine({settings!r}).CONFIG
+d.engine()
+other = d.ENGINE_SETTINGS if {settings!r} else dict(LEGOPHYS_PROFILE='exact', LEGOPHYS_STICK_R1='1')
+for refused in (lambda: d.engine(other), *([lambda: d.record(None, None, None, 'grasp', 0, {{}}, {{}})] if {settings!r} else [])):
+    try:
+        refused()
+    except d.EngineSettings:
+        continue
+    raise SystemExit('mixed settings were accepted')
+'''
+    environment = {name: value for name, value in os.environ.items() if not name.startswith('LEGOPHYS_')}
+    environment['PYTHONPATH'] = str(Path(planner.__file__).parents[1])
+    subprocess.run([sys.executable, '-c', script], check=True, env=environment)
+
+
 def test_saved_recording_contains_everything_needed_to_reproduce_it(arm, tmp_path, monkeypatch):
     from so101 import demo_recorder
 
@@ -236,6 +261,7 @@ def test_saved_recording_contains_everything_needed_to_reproduce_it(arm, tmp_pat
     assert doc['success'], report
     saved = load_trajectory(save_trajectory(tmp_path / 'trajectories', doc, channels), robots=ROBOT.parent).validate()
     assert saved.doc['engine']['native_sha256'] == demo_recorder.ENGINE_SHA256
+    assert saved.doc['engine']['settings'] == demo_recorder.ENGINE_SETTINGS and demo_recorder.ENGINE_SETTINGS['LEGOPHYS_STICK_DESAXCE'] == '0'
     success, again, error = demo_recorder.replay(arm, saved)
     assert success and error == 0. and again == report
 
