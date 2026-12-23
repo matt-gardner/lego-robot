@@ -31,7 +31,7 @@ def touched(data):
     """Piles with a recording folder or a logged attempt."""
     names = {folder.name for folder in (data / 'trajectories').glob('pile_*')}
     for log in (data / 'collection-logs').glob('*.jsonl'):
-        names |= {json.loads(line)['pile'] for line in log.read_text().splitlines() if line}
+        names |= {row['pile'] for line in log.read_text().splitlines() if line and 'pile' in (row := json.loads(line))}  # Other logs name no pile.
     return names
 
 
