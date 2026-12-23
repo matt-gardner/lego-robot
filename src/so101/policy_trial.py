@@ -1,7 +1,9 @@
 """One closed-loop attempt in the physics engine, started like a recording and judged by the recorder's own checks.
 
 Whoever chooses the motion only sends joint targets, 30 a second. This module steps the engine, watches for
-the outcome to hold for as long as the recorder requires, and keeps how far a failed attempt came.
+the outcome to hold for as long as the recorder requires, and keeps how far a failed attempt came. A success
+means the outcome was reached and held; recordings are judged once, after the arm has gone home, so a push
+that a later stroke would have spoiled still counts here.
 """
 import math
 
@@ -12,6 +14,7 @@ from so101.demo_recorder import DT, FPS, Demonstration, engine
 
 HOLD_TICKS = dict(view=round(1. / DT), grasp=round(1.4 / DT), place=round(1. / DT), push=round(1. / DT))
 LIFTED = .01
+SETTLE_S = .5  # As in Demonstration.run.
 
 
 class RecordedPlayer:
@@ -46,8 +49,9 @@ class PolicyTrial:
             wrist = planner.WristView(arm, scene)
             plan.update(wrist=wrist, fovy=float(wrist.model.cam_fovy[wrist.camera]))
         self.start(Demonstration(arm, scene, self.command, command['target_index'], plan), np.asarray(arm.world.arm_limits(), float))
-        # The scripted start is not the policy's: the pile settles while the jaw opens or closes.
-        settle = np.flatnonzero(trajectory['tick_phase'] != 'settle')[0]
+        # The scripted start is not the policy's: the pile settles while the jaw opens or closes. Old view recordings
+        # call their approach 'settle' too, so never replay more than the recorder's own half second.
+        settle = min(int(np.flatnonzero(trajectory['tick_phase'] != 'settle')[0]), round(SETTLE_S / DT))
         for request in trajectory['requested_joint_targets_rad'][:settle]:
             self._tick(request)
         while len(self.demo.recorder.requested) != round(self.demo.recorder.observations[-1][0] / DT):
@@ -98,18 +102,25 @@ class PolicyTrial:
                 if self.failure is None and self.command == 'push' and recorder.pinched:
                     self.failure = 'pinched the piece instead of pushing it'
             self._judge()
-            if self.success is None and self.failure is None and len(recorder.requested) >= self.last_tick:
-                self.failure = 'time limit'
+            if self.success is None and self.failure is None and self.opened is None and len(recorder.requested) >= self.last_tick:
+                self.failure = 'time limit'  # A window that is already open may finish.
             if self.success or self.failure:
                 self.success = bool(self.success)
                 return False
         return True
 
+    def _supported(self):
+        """Whether the piece rests on the table or on a piece that was not lifted, as the recorder's hold check sees it."""
+        me, now = self.demo.target + 1, self.demo.world.poses()
+        others = [int(a) + int(b) - me for a, b, gap, *_ in self.demo.world.current_contacts() if me in (int(a), int(b)) and gap <= 1e-4]
+        return any(not 0 < body <= len(now) or now[body - 1][2] - self.demo.recorder.start[body - 1][2] < LIFTED for body in others)
+
     def _achieved(self):
         """Whether the outcome holds right now, as far as one frame can tell."""
         demo, recorder = self.demo, self.demo.recorder
         lift = float(demo.pose[2] - demo.start[2])
-        self.most_lift = max(self.most_lift, lift)
+        if lift > self.most_lift and recorder.touching and not self._supported():  # Tipping a piece up is not lifting it.
+            self.most_lift = lift
         if self.command == 'view':
             seen = planner.image_position(demo.arm.site(recorder.q[-1], 'wrist_cam'), demo.centre(), demo.plan['fovy'])
             off = 1. if seen is None else max(abs(seen[0] - .5), abs(seen[1] - .5))

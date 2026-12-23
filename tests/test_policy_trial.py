@@ -104,6 +104,15 @@ def test_a_placed_piece_must_have_been_lifted_and_be_let_go():
     assert not far['success'] and far['progress']['final_goal_error_mm'] == pytest.approx(20.)
 
 
+def test_an_outcome_reached_just_before_the_limit_may_finish_and_tipping_is_not_lifting():
+    late = trial('grasp', at((0, START, ()), (900, UP, (4, 5))), limit_s=2.)
+    assert play(late)['success'] and late.outcome()['progress']['simulated_s'] > 3.
+    goal, there = [.23, 0.], [.23, 0., REST]
+    tipped = trial('place', at((0, START, ()), (200, UP, (4, 5)), (600, there, ())), goal)
+    tipped.demo.world.current_contacts = lambda: [(0, 1, 0.)]  # On the table all along.
+    assert not play(tipped)['success'] and tipped.outcome()['progress']['most_lift_mm'] == 0
+
+
 def test_a_push_must_reach_the_goal_and_a_pinch_ends_it(monkeypatch):
     goal = [.23, 0.]
     assert play(trial('push', at((0, START, ()), (300, [.225, 0., REST], ())), goal))['success']
