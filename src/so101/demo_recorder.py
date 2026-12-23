@@ -8,6 +8,7 @@ import hashlib
 import json
 import math
 import os
+import time
 
 import numpy as np
 
@@ -60,7 +61,7 @@ class Recorder:
     def __init__(self, world, target, command):
         self.world, self.target, self.command, self.phase = world, target, command, 'settle'
         self.request = np.asarray(world.joints(), float)
-        self.requested, self.applied, self.tick_phase = [], [], []
+        self.requested, self.applied, self.tick_phase, self.step_seconds = [], [], [], []
         self.q, self.dq = [world.joints()], [world.joint_velocities()]
         self.observations = []
         self.touching, self.touched_piece, self.touched_target, self.pinched = set(), 0, 0, 0
@@ -107,7 +108,9 @@ class Recorder:
         applied = self.request.copy()
         applied[:5] += np.asarray(gravity[:5]) / stiffness  # Servos sag without this lead.
         self.world.control(applied.tolist())
+        started = time.perf_counter()
         self.world.step(1)
+        self.step_seconds.append(time.perf_counter() - started)
         self.requested.append(self.request.copy())
         self.applied.append(applied)
         self.tick_phase.append(self.phase)
@@ -301,14 +304,22 @@ class Demonstration:
         return good, dict(goal_error_mm=error, moved_mm=moved, tilt_deg=self.tilt(), pinched_ticks=int(recorder.pinched))
 
 
-def record(arm, pile, scene, command, target, plan, placement):
-    """Run one plan. Returns ``(doc, channels, report)``; ``doc['success']`` is the measured outcome."""
+def record(arm, pile, scene, command, target, plan, placement, timing=None):
+    """Run one plan. Returns ``(doc, channels, report)``; ``doc['success']`` is the measured outcome.
+
+    A ``timing`` dict receives the physics cost; a few ticks of shifting pieces can take most of it.
+    """
     legophys, demo = engine(), Demonstration(arm, scene, command, target, plan)
     try:
         success, report = demo.run()
     except Failed as error:
         success, report = False, dict(failure=str(error))
     channels = demo.recorder.channels()
+    if timing is not None:
+        cost = np.asarray(demo.recorder.step_seconds)
+        slow = {phase: float(cost[(channels['tick_phase'] == phase) & (cost > 1)].sum()) for phase in dict.fromkeys(demo.recorder.tick_phase)}
+        timing.update(ticks=len(cost), median_ms=float(np.median(cost) * 1e3), physics_s=float(cost.sum()),
+                      ticks_over_1s=int((cost > 1).sum()), over_1s_by_phase_s={phase: s for phase, s in slow.items() if s})
     digest = hashlib.sha256()
     for name in sorted(channels):
         digest.update(name.encode() + np.ascontiguousarray(channels[name]).tobytes())
