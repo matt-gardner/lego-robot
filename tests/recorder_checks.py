@@ -287,10 +287,12 @@ def test_a_process_keeps_the_engine_settings_it_started_with(arm, settings, solv
     """Recordings that do not name the solver setting were made with 30; both kinds need their own process."""
     script = f'''
 from so101 import demo_recorder as d
-assert 'STICK_DESAXCE={solver} ' in d.engine({settings!r}).CONFIG
+def recorded(settings):
+    return settings and dict(native_sha256=d.ENGINE_SHA256, settings=settings)
+assert 'STICK_DESAXCE={solver} ' in d.engine(recorded({settings!r})).CONFIG
 d.engine()
 other = d.ENGINE_SETTINGS if {settings!r} else dict(LEGOPHYS_PROFILE='exact', LEGOPHYS_STICK_R1='1')
-for refused in (lambda: d.engine(other), *([lambda: d.record(None, None, None, 'grasp', 0, {{}}, {{}})] if {settings!r} else [])):
+for refused in (lambda: d.engine(recorded(other)), *([lambda: d.record(None, None, None, 'grasp', 0, {{}}, {{}})] if {settings!r} else [])):
     try:
         refused()
     except d.EngineSettings:
