@@ -64,8 +64,13 @@ class PolicyTrial:
     that it starts slightly wrong. The outcome is judged over the whole episode, by the same checks.
     """
 
-    def __init__(self, arm, trajectory, limit_s=None, late=None):
-        engine(trajectory.doc['engine'], trajectory.folder.parents[2] / 'engine')
+    def __init__(self, arm, trajectory, limit_s=None, late=None, build=None):
+        """``build``, like a recording's ``engine`` entry, runs the trial in another engine build than the recording's own.
+
+        The recording's targets then lead to a similar state, not to the recorded one, so nothing is compared.
+        """
+        self.own_build = build is None or (build['native_sha256'], build['settings']) == (trajectory.doc['engine']['native_sha256'], trajectory.doc['engine']['settings'])
+        engine(build or trajectory.doc['engine'], trajectory.folder.parents[2] / 'engine')
         command = trajectory.command
         self.command, self.goal = command['phrase'], command['goal_xy']
         scene = planner.Scene(trajectory.pile.part_bytes, np.asarray(trajectory['body_poses_xyz_wxyz'][0]), trajectory.static_boxes)
@@ -99,7 +104,7 @@ class PolicyTrial:
             raise ValueError('that start is too early; the pile is still settling')
         first, most_lift = self.demo.centre(), 0.
         for now in range(done, tick + 1):
-            if now == tick - blend and not (
+            if self.own_build and now == tick - blend and not (
                     np.array_equal(recorder.q[-1], trajectory['tick_joint_positions_rad'][now])
                     and np.array_equal(recorder.dq[-1], trajectory['tick_joint_velocities_rad_s'][now])
                     and self._pieces_as_recorded(trajectory, now)):

@@ -11,11 +11,15 @@ import copy
 import numpy as np
 
 from so101 import arm_planner as planner
-from so101.policy_trial import PolicyTrial
+from so101.policy_trial import PolicyTrial, RecordedPlayer
 
 
 class AlreadyAchieved(ValueError):
     """At this start the outcome already holds, so an episode from it would teach nothing."""
+
+
+class NotReproduced(ValueError):
+    """In this engine build the recording's own targets no longer succeed from here."""
 
 
 class WristOnDemand:
@@ -42,9 +46,12 @@ def _own(value):
 
 
 class PreparedStart:
-    def __init__(self, arm, trajectory, late, limit_s=None, allow_achieved=False):
-        """``late`` and ``limit_s`` as for ``PolicyTrial``. With ``allow_achieved`` starts whose outcome already holds are kept, for measuring."""
-        trial = PolicyTrial(arm, trajectory, limit_s, late)
+    def __init__(self, arm, trajectory, late, limit_s=None, allow_achieved=False, build=None):
+        """``late``, ``limit_s`` and ``build`` as for ``PolicyTrial``. With ``allow_achieved`` starts whose outcome already holds are kept, for measuring.
+
+        In another build than the recording's own, its targets must still succeed from here.
+        """
+        trial = PolicyTrial(arm, trajectory, limit_s, late, build)
         self.late = trial.outcome()['late_start']
         if self.late['achieved_at_start'] and not allow_achieved:
             raise AlreadyAchieved(f"the outcome already holds at {self.late['time_s']:.2f} s")
@@ -59,6 +66,18 @@ class PreparedStart:
         if 'wrist' in trial.demo.plan:
             trial.demo.plan['wrist'] = WristOnDemand(arm, trial.demo.scene)
         self.trial = trial
+        if not trial.own_build and not self.proven(trajectory):
+            raise NotReproduced('the recording does not succeed in this engine build')
+
+    def proven(self, trajectory):
+        """Whether the recording's own targets, without any joint offset, succeed from here."""
+        if any(self.late['joint_offset']):
+            return True  # Its targets do not fit a shifted start; the same start without the offset is what to test.
+        trial, player, going = Slot().begin(self), RecordedPlayer(trajectory), True
+        while going:
+            player.observe(**trial.observe())
+            going = trial.run(player.targets()[:16])
+        return trial.success
 
     def begin(self, world):
         """A fresh episode in ``world``, which takes over the saved state."""
