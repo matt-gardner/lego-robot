@@ -3,9 +3,10 @@
 usage: publish_sft_view.py DATA [--watch] [--every SECONDS] [--dry-run]
 
 This is the only publisher, and it needs the Mac's Metal renderer. It lists
-recordings the current view lacks, sends one real window of each through the
-training render worker, and publishes a revision with those that rendered. A
-running trainer adopts it by itself.
+recordings the current view lacks, checks from the saved motion that each did
+what it was told, sends one real window of each through the training render
+worker, and publishes a revision with those that passed both. A running trainer
+adopts it by itself.
 
 A recording that fails stays out and is reported by name and error on stdout, in
 the view's excluded summary and in data/sft/render_failures.json. It is tried
@@ -24,8 +25,10 @@ import shutil
 import sys
 import time
 
+from so101 import outcome_check
 from so101.cloud_checkpoint import atomic_json
 from so101.sft_view import SftView, add_new, current, normalization_warnings, publish, training_joints
+from so101.trajectory_data import load_trajectory
 
 
 def middle_window(view, name):
@@ -71,6 +74,18 @@ def render(root, names):
     return results.get()
 
 
+def refuse(report, trajectories, names):
+    """Reasons, by recording ID, why the saved motion does not carry out the command, whatever its success flag says."""
+    refused = {}
+    for name in names:
+        try:
+            if why := outcome_check.problem(load_trajectory(trajectories / report['recordings'][name]['trajectory'])):
+                refused[name] = f'outcome check failed: {why}'
+        except Exception as error:  # One unreadable recording must not keep the others out.
+            refused[name] = f'outcome check could not run: {type(error).__name__}: {error}'
+    return refused
+
+
 def validation_counts(report):
     """Recordings per command on the reserved validation piles."""
     piles = set(report.get('validation_piles', {}).values())
@@ -85,20 +100,26 @@ def update(data, dry_run=False):
     known, candidate = set(report['recordings']), copy.deepcopy(report)
     skipped = add_new(candidate, data / 'trajectories')
     new = sorted(set(candidate['recordings']) - known)
-    failures = {}
+    failures = refuse(candidate, data / 'trajectories', new)
+    if failures:
+        new = [name for name in new if name not in failures]
+        good = {candidate['recordings'][name]['recording_sha256'] for name in new}
+        candidate = copy.deepcopy(report)
+        skipped = add_new(candidate, data / 'trajectories', failed=failures, only=good)
     if new:
         # The statistics stay fixed for a run; say so when the data has moved away from them.
         warnings = normalization_warnings(candidate['normalization'], training_joints(candidate, data / 'trajectories'))
         candidate['normalization_warnings'] = report['normalization_warnings'] = warnings
         view = publish(store, candidate, activate=False)
         try:
-            failures = render(view.root, new)
+            unrendered = {name: f'render failed: {error}' for name, error in render(view.root, new).items()}
         except BaseException:
             shutil.rmtree(view.root)
             raise
-        if failures or dry_run:
+        failures.update(unrendered)
+        if unrendered or dry_run:
             shutil.rmtree(view.root)  # This revision will never be published.
-        if failures:
+        if unrendered:
             # A recording saved since the first scan has not been rendered; it waits for the next run.
             rendered = {candidate['recordings'][name]['recording_sha256'] for name in new}
             candidate = report
