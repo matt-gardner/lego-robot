@@ -9,7 +9,7 @@ import subprocess
 from so101.control_model.files import read, sha, write
 from so101.control_model.rolling_native_admission import identity
 from so101.control_model.rolling_resident import digest
-from so101.sft_view import SftView, current, motion_statistics
+from so101.sft_view import SftView, current, motion_statistics, same_normalization
 
 NEW_WEIGHT = 'model.history_motion_extra.weight'
 
@@ -44,7 +44,7 @@ def change_evaluation(state, view):
     config, plan = log['run_config'], dict(log['ready_checkpoint_plan'])
     if plan.pop('sha256') != digest(plan):
         raise ValueError('corrupt sampler checkpoint')
-    if log['dataset']['normalization'] != view.report['normalization']:
+    if not same_normalization(log['dataset']['normalization'], view.report['normalization']):
         raise ValueError('the view has another normalization')
     before = plan['pin']['revision']
     plan.update(pin={'revision': view.revision}, epoch=plan['epoch'] + 1, expected=[], committed=[], historical_debt=[], repaid=[], carried=[], previous_round=None)
