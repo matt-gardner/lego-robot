@@ -158,6 +158,9 @@ def render_video(recording, path, *, every=1, samples=128, notes=(), hold_s=0., 
             across = table(renderer.scene, camera.sensor, dr.opaque(mi.UInt32, frame))
             wrist = cv2.resize(scene.render_wrist(frame), (WIDTH, HEIGHT), interpolation=cv2.INTER_CUBIC)
             across = renderer.image(across).copy()
+            if np.ptp(across, axis=(0, 1)).max() <= 2:  # The same rare fault that render_wrist repairs for its own image.
+                scene.start_wrist(frame)
+                across = renderer.image(table(renderer.scene, camera.sensor, dr.opaque(mi.UInt32, frame))).copy()
             origin, basis = renderer.camera(scene._links[frame])
             shapes = [piece_points(scene, amodal, frame), amodal.disk]
             for i, features in enumerate(amodal.boxes(scene, frame, allow_missing=True, signed=True)):
