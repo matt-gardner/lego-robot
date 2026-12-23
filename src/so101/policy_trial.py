@@ -33,6 +33,16 @@ class RecordedPlayer:
         return self.path[np.minimum(np.arange(self.seen - 1, self.seen + 49), len(self.path) - 1)]
 
 
+class StillPlayer:
+    """Does nothing: keeps the target that was applied last. A start where this succeeds says nothing about a policy."""
+
+    def observe(self, previous_applied, **_):
+        self.held = getattr(self, 'held', previous_applied[-1])
+
+    def targets(self):
+        return np.repeat(self.held[None], 50, axis=0)
+
+
 def next_frame_tick(frames):
     """The control tick at which the recorder takes observation number ``frames``, counted from zero."""
     return math.ceil(frames / FPS / DT - 1e-6)

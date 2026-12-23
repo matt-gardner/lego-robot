@@ -252,6 +252,38 @@ def test_several_servers_share_one_queue_and_an_error_ends_only_its_own_trial(tm
     assert (late / 'STOP').exists()
 
 
+def test_late_starts_multiply_the_recordings_and_reach_the_server(tmp_path):
+    import threading
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+    from run_policy_trials import at_starts, late_start, serve
+    from so101.policy_trial import StillPlayer
+
+    made = [(name, SimpleNamespace(command=dict(phrase=command), doc=dict(pile_id='pile', trajectory_id=name))) for name, command in (('a', 'grasp'), ('b', 'push'), ('c', 'view'))]
+    queue = at_starts(made, [late_start(text) for text in ('grasp:close:-0.3', 'grasp:close:0', 'push:push:0:-1')])
+    assert [item[0] for item in queue] == ['a@close-0.3', 'a@close+0', 'b@push+0#-1'] and at_starts(made, None) is made
+    assert queue[2][2] == dict(phase='push', offset_s=0., occurrence=-1)
+    with pytest.raises(ValueError):
+        late_start('grasp:close')
+    asked = []
+
+    def physics():
+        send(tmp_path, 'ready')
+        while not (info := receive(tmp_path, 'start', timeout=20)[0]).get('finish'):
+            asked.append(info.get('late'))
+            for step in range(2):  # Held at the target applied before the handover, whatever is measured later.
+                send(tmp_path, f'seen-{step}', previous_applied=np.array([[np.nan] * 6, [1. + step] * 6]))
+                assert (receive(tmp_path, f'targets-{step}', timeout=20)[1]['targets'] == 1.).all()
+            send(tmp_path, 'result', dict(success=False))
+
+    thread = threading.Thread(target=physics)
+    thread.start()
+    rows = []
+    serve(queue + [('plain', made[0][1])], [tmp_path], lambda _: StillPlayer(), lambda trial, *_: rows.append(trial['ident']), silence=20)
+    thread.join(5)
+    assert not thread.is_alive() and asked == [item[2] for item in queue] + [None] and rows[-1] == 'plain'
+
+
 def test_recordings_for_different_engines_are_not_mixed():
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
     from run_policy_trials import different_engines
