@@ -22,6 +22,7 @@ from lerobot.policies.common.vla_utils import pad_vector
 
 from so101.control_model.modeling_entity_smolvla import (
     load_smolvla,
+    MOTION_KINDS,
     EntityModelConfig,
     attach_entity_modules,
     load_entity_checkpoint,
@@ -35,7 +36,7 @@ from so101.episode_storage import require_training_admission
 from so101.evaluate_entity_sim import EntityPolicy
 from so101.robot_sim import BeamSimulation, MODEL_ROOT
 from so101.resume_rng import DeviceRNGPlan, plan_device_rng, restore_device_rng
-from so101.sft_view import SftView, current, is_sft_view, same_normalization
+from so101.sft_view import SftView, current, is_sft_view, motion_statistics, same_normalization
 from so101.train_trajectory_rl import CorpusEpisode, validation_metrics
 
 
@@ -571,6 +572,7 @@ def train(
     checkpoint_seconds: float = 300,
     render_workers: int = 3,
     render_samples: int = 256,
+    motion_inputs: str = "off",
 ) -> None:
     if (collection / 'CURRENT.json').is_file():  # data/sft: start from the latest published view.
         collection = collection / 'revisions' / current(collection)
@@ -672,7 +674,14 @@ def train(
     np.random.seed(seed)
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
-    entity_config = EntityModelConfig(history_steps=history_steps, depth_input=depth_mode != "blind", current_rgb_only=view is not None)
+    motion = None if resume_state is None else resume_state["log"].get("motion_inputs")
+    if resume_state is None and motion_inputs != "off":
+        if view is None:
+            raise ValueError("Motion inputs take their statistics from an SFT view")
+        motion = {"kind": motion_inputs, **motion_statistics(view.report, collection.parents[2] / "trajectories")}
+    if (motion or {"kind": "off"})["kind"] != motion_inputs:
+        raise ValueError("The checkpoint has other motion inputs; stage_rolling_continuation.py --add-motion-inputs can add them")
+    entity_config = EntityModelConfig(history_steps=history_steps, depth_input=depth_mode != "blind", current_rgb_only=view is not None, motion_inputs=motion)
     source_checkpoint = pretrained
     normalization = staged_normalization
     if resume is None:
@@ -757,6 +766,9 @@ def train(
         log['ready_shuffle_contract']=ROLLING
         snap=Snapshot(collection.parents[1],revision=view.revision)
         log['run_config']['dense_data_identity']=dense_identity
+    if motion is not None:
+        log["motion_inputs"] = motion
+        log["run_config"]["motion_inputs"] = motion_inputs
     if benchmark_only_allow_unadmitted:
         log["benchmark_only"] = True
         log["run_config"]["benchmark_only_allow_unadmitted"] = True
@@ -1088,6 +1100,8 @@ def main() -> None:
     parser.add_argument("--learning-rate", type=float, default=1e-5)
     parser.add_argument("--learning-rate-schedule",
                         choices=("constant", "triangular", "warmup-constant"), default="constant")
+    parser.add_argument("--motion-inputs", choices=MOTION_KINDS, default="off",
+                        help="Also give the model the arm's joint changes, or those and its gap to the last target, in useful units")
     parser.add_argument("--warmup-fraction", type=float, default=.1)
     parser.add_argument("--validation-split", type=Path)
     parser.add_argument("--validation-interval", type=int, help="Steps between validations; 25 for an SFT view, otherwise 250")
@@ -1208,7 +1222,7 @@ def main() -> None:
         args.full_state_checkpoint,
         args.benchmark_only_allow_unadmitted,
         dense_segment_seconds=args.dense_segment_seconds, checkpoint_seconds=args.checkpoint_seconds,
-        render_workers=args.render_workers, render_samples=args.render_samples,
+        render_workers=args.render_workers, render_samples=args.render_samples, motion_inputs=args.motion_inputs,
     )
 
 
