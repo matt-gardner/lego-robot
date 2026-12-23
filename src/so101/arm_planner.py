@@ -24,11 +24,15 @@ TOUCH = 0.002  # Overlap with loose neighbours the fingers may have while reachi
 PITCHES = tuple(math.radians(d) for d in (0, -15, 15, -30, 30, -45, -60))
 PAD_BELOW, PAD_ABOVE = 0.0084, 0.0021  # Fixed-jaw pad extent about the grasp site.
 TABLE_CLEARANCE = 0.001  # Fixed pad to table.
+SWEEP_CLEARANCE = 0.0007  # Lowest finger point to table while the jaw swings.
 JAW_CLEARANCE = 0.002  # Pad to piece while descending; a wider gap drags low pieces out of the closing jaws.
 MAX_GRASP_WIDTH = 0.018
+EASY_GRASP_WIDTH = 0.012  # Tried first: opened wider, the hinged jaw hangs low and barely overlaps a flat tile.
 MIN_PAD_CONTACT = 0.0035  # Least height of piece between the pads.
 FINGER_HALF_WIDTH = 0.005
 MAX_SIDE_SLOPE = math.tan(math.radians(15))  # Steeper leans squeeze a piece out of the vertical jaws.
+LOW_HEIGHT = 0.0065  # Tiles and plates lying flat, studs included.
+UNSUITED_SHARE = 0.1  # Chance of trying a low piece for a pickup, or a taller one for a push, relative to the suited kind.
 VIEW_PIXELS = 3072  # Visible target pixels required in a 640x480 wrist frame.
 
 
@@ -146,6 +150,27 @@ class Arm:
         axis = np.array([turn[2, 1] - turn[1, 2], turn[0, 2] - turn[2, 0], turn[1, 0] - turn[0, 1]])
         return axis / np.linalg.norm(axis)
 
+    def reaches(self, waypoints, tolerance=.003):
+        """Whether the bare arm really arrives: close to its base, some gripper turns jam against the arm itself."""
+        from legophys import World  # Optional native simulator dependency.
+
+        doc = self.robot.doc
+        world = World.from_compiled(doc['mjcf_source'], json.dumps(dict(doc['description'], dt=.002)))
+        request = np.asarray(world.joints(), float)
+        for goal in [*waypoints, None, None]:  # Then twice more, leading by the error that friction left.
+            first = request
+            if goal is None:
+                goal = np.r_[request[:5] + np.clip(waypoints[-1][:5] - np.asarray(world.joints())[:5], -.03, .03), request[5]]
+            for u in np.linspace(0, 1, 350)[1:]:
+                request = first + (goal - first) * u ** 3 * (10 - 15 * u + 6 * u * u)
+                gravity, stiffness = world.arm_gravity_torque(request.tolist())
+                lead = np.asarray(gravity) / stiffness
+                lead[5] = 0.
+                world.control((request + lead).tolist())
+                world.step(1)
+            world.step(50)
+        return np.linalg.norm(self.site(world.joints())[:3] - self.site(waypoints[-1])[:3]) < tolerance
+
     def site(self, q, name='grasp'):
         return np.asarray(self.robot.site_pose(self.world, name, q))
 
@@ -165,6 +190,20 @@ class Arm:
             self.hands[jaw] = {link: (back @ (np.asarray(links[link][:3]) - pose[:3]), back @ rotation(links[link][3:])) for link in FINGERS}
         links = {link: (site + turn @ position, turn @ base) for link, (position, base) in self.hands[jaw].items()}
         return self._hits(links, FINGERS, tree, True)
+
+    def finger_drop(self, turn, jaw):
+        """How far the lowest finger point lies below the grasp site with the gripper turned to ``turn``."""
+        self.hand_hits(np.zeros(3), turn, jaw, cKDTree([[9., 9., 9.]]))  # Fills self.hands for this jaw angle.
+        lowest = 0.
+        for link, kind, position, shape_turn, shapes, _ in self.shapes:
+            if link in FINGERS and kind in ('mesh', 'box'):
+                offset, base = self.hands[jaw][link]
+                frame = turn @ base
+                size = shapes[0]
+                corners = size.points if kind == 'mesh' else np.stack(np.meshgrid(*np.c_[-size, size], indexing='ij'), -1).reshape(-1, 3)
+                heights = (turn @ offset + frame @ position)[2] + corners @ (frame @ shape_turn)[2]
+                lowest = min(lowest, heights.min() + (MARGIN if kind == 'mesh' else 0.))  # Mesh corners carry the margin.
+        return -lowest
 
     def _hits(self, links, moving, tree, touch):
         for link, kind, position, turn, shapes, radius in self.shapes:
@@ -226,6 +265,27 @@ def place_scene(parts, poses, walls, target, azimuth, radius, turn):
     c, s, wall_turn = math.cos(turn), math.sin(turn), [math.cos(turn / 2), 0., 0., math.sin(turn / 2)]
     moved = [[[c * p[0] - s * p[1] + offset[0], s * p[0] + c * p[1] + offset[1], p[2]], list(map(float, h)), wall_turn] for p, h in walls]
     return Scene(parts, place_poses(poses, turn, offset), [[list(map(float, p)), h, q] for p, h, q in moved])
+
+
+def lies_low(cloud):
+    """Whether a piece, as it rests, is short and on the table: harder to pick up, fine to push.
+
+    Leaning on other pieces makes a tile taller than this, and lying on top of them lifts it off the table.
+    """
+    low, high = cloud[:, 2].min(), cloud[:, 2].max()
+    return bool(low < TABLE_Z + .001 and high - low < LOW_HEIGHT)
+
+
+def target_order(clouds, command, rng):
+    """All targets in random order, with the kind that suits the command mostly first.
+
+    Pickups favour pieces that stand up from the table and pushes favour low ones; the rest keep a small share.
+    """
+    weight = np.ones(len(clouds))
+    if command != 'view':
+        low = np.array([lies_low(cloud) for cloud in clouds], bool)
+        weight[low != (command == 'push')] = UNSUITED_SHARE
+    return [int(i) for i in np.argsort(rng.exponential(size=len(clouds)) / weight)]
 
 
 def covered(scene, target):
@@ -300,37 +360,47 @@ def plan_grasp(arm, scene, target, rng, tries=40):
         pitches = (aligned, *PITCHES)
     else:
         pitches = PITCHES
-    for pitch in pitches:
+    for wide, pitch in [(wide, pitch) for wide in (False, True) for pitch in pitches]:
         lean = arm.lean(np.r_[start, 0.], pitch)
         axes = lean.T @ piece
         level = axes[:2, np.linalg.norm(axes[:2], axis=0) > .5]
         headings = [math.atan2(y, x) + turn for x, y in level.T for turn in (0., math.pi)]
         for i in rng.permutation(len(headings)):
             heading = headings[i]
+            if wide != (np.ptp(cloud @ lean[:, :2] @ [math.cos(heading), math.sin(heading)]) > EASY_GRASP_WIDTH):
+                continue
             turn = lean @ rotation([math.cos(heading / 2), 0., 0., math.sin(heading / 2)])
             for local in grasp_sites(cloud @ lean, heading, TABLE_Z if abs(pitch) < .05 else None):
                 site = lean @ local
                 closing = np.linspace(arm.opened, CLOSED, 24)
                 meets = next((float(jaw) for jaw in closing if arm.hand_hits(site, turn, float(jaw), own)), CLOSED)
-                # The hinged jaw stops at the piece. Opening only a little fits between close neighbours.
+                # The hinged jaw stops at the piece. Opening only a little fits between close neighbours. Checking
+                # TOUCH deeper leaves the allowance on the fingers' sides only: a fingertip must not land on a piece.
                 opened = next((float(jaw) for jaw in (*OPENINGS + meets, arm.opened) if jaw <= arm.opened and not any(
-                    arm.hand_hits(site, turn, float(j), tree) for j in np.linspace(jaw, meets, 4))), None)
+                    arm.hand_hits(site - lean[:, 2] * TOUCH, turn, float(j), tree) for j in np.linspace(jaw, meets, 4))), None)
                 if opened is None:
                     why = 'no room for the fingers' if why.startswith('no g') else why
                     continue
                 if tries == 0:
                     raise NoPlan(why)
                 tries -= 1
+                # The hinged jaw dips as it swings, so start higher and come down as it reaches the piece.
+                raises = [max(0., TABLE_Z + SWEEP_CLEARANCE + arm.finger_drop(turn, float(j)) - site[2]) for j in np.linspace(opened, meets, 6)]
+                low, site = site + [0, 0, raises[-1]], site + [0, 0, max(raises)]
                 at = arm.ik(site, heading, np.r_[start, 0.], pitch)
+                grip = None if at is None else arm.ik(low, heading, np.r_[at, 0.], pitch)
                 above = None if at is None else next((q for d in (.05, .04, .03, .02) if (q := arm.ik(site + lean[:, 2] * d, heading, np.r_[at, 0.], pitch)) is not None), None)
                 lift = None if at is None else next((q for d in (.05, .04, .03, .02) if (q := arm.ik(site + [0, 0, d], heading, np.r_[at, 0.], pitch)) is not None), None)
-                if above is None or lift is None:
+                if above is None or lift is None or grip is None:
                     why = 'grasp out of reach'
                     continue
-                if (arm.clear([np.r_[above, opened], np.r_[at, opened]], everything, touch=True)
+                if not (arm.clear([np.r_[above, opened], np.r_[at, opened]], everything, touch=True)
                         and arm.clear([np.r_[arm.home[:5], arm.opened], np.r_[above, opened]], everything)):
-                    return dict(heading=heading, pitch=pitch, above=above, at=at, lift=lift, opened=opened)
-                why = 'arm would hit the pile'
+                    why = 'arm would hit the pile'
+                elif not arm.reaches([np.r_[above, opened], np.r_[at, opened]]):
+                    why = 'hand would jam against the arm'
+                else:
+                    return dict(heading=heading, pitch=pitch, above=above, at=at, grip=grip, meets=meets, lift=lift, opened=opened)
     raise NoPlan(why)
 
 
@@ -377,7 +447,7 @@ def plan_place(arm, scene, target, rng):
     others, piece, cloud = scene.others(target), scene.poses[target], surface_points(scene.parts[target])
     tree = cKDTree(others)
     reach = np.linalg.norm(cloud, axis=1).max()
-    before, lift = arm.site(np.r_[grasp['at'], CLOSED]), arm.site(np.r_[grasp['lift'], CLOSED])
+    before, lift = arm.site(np.r_[grasp['grip'], CLOSED]), arm.site(np.r_[grasp['lift'], CLOSED])
     lifted = np.r_[piece[:3] + lift[:3] - before[:3], piece[3:]]
     grid = [(r * math.cos(a), r * math.sin(a)) for r in np.arange(.15, .261, .01) for a in np.radians(np.arange(-90, 91, 5))]
     gaps = cKDTree(others[others[:, 2] < TABLE_Z + .05][:, :2]).query(grid)[0]
@@ -396,19 +466,31 @@ def table_points(centre, half=.04, spacing=.003):
     """The table surface near a piece, as obstacle points; fingers may not dig into it."""
     axis = np.arange(-half, half, spacing)
     x, y = np.meshgrid(axis, axis)
-    return np.c_[centre[0] + x.ravel(), centre[1] + y.ravel(), np.full(x.size, TABLE_Z - TOUCH)]
+    return np.c_[centre[0] + x.ravel(), centre[1] + y.ravel(), np.full(x.size, TABLE_Z - 2 * TOUCH)]
 
 
-def push_stroke(arm, cloud, centre, goal, seed, gap=.014, past=.016, tip=.007):
-    """Closed-jaw stroke that slides a piece from ``centre`` to ``goal``."""
+def push_stroke(arm, cloud, centre, goal, seed, gap=.006, tip=.007):
+    """Closed-jaw stroke that slides a piece from ``centre`` to ``goal``.
+
+    The stroke is measured from where the fingers first meet the piece on this
+    line, which for a bent or hollow piece is not the edge of its outline.
+    """
     travel = np.asarray(goal) - centre[:2]
-    direction = travel / np.linalg.norm(travel)
+    length = np.linalg.norm(travel)
+    direction = travel / length
     back = ((cloud[:, :2] - centre[:2]) @ -direction).max()
     bottom, height = cloud[:, 2].min(), np.ptp(cloud[:, 2])
     z = max(bottom + max(.0015, .35 * height), TABLE_Z + .0015) + tip
-    start, end = np.r_[centre[:2] - direction * (back + gap), z], np.r_[goal - direction * (back + gap - past), z]
+    own = cKDTree(cloud)
     for quarter in (1, 0, -1, 2):
         heading = math.atan2(direction[1], direction[0]) + quarter * math.pi / 2
+        turn = rotation([math.cos(heading / 2), 0., 0., math.sin(heading / 2)])
+        behind = next((d for d in np.arange(back + .03, 0., -.001)
+                       if arm.hand_hits(np.r_[centre[:2] - direction * d, z], turn, CLOSED, own)), None)
+        if behind is None:
+            continue
+        behind += TOUCH  # hand_hits reports contact only once the fingers are this deep.
+        start, end = (np.r_[centre[:2] + direction * d, z] for d in (-behind - gap, length - behind))
         q, path = arm.ik(start + [0, 0, .05], heading, seed), []
         above = q
         count = max(1, int(np.linalg.norm(end - start) / .002))
@@ -418,7 +500,7 @@ def push_stroke(arm, cloud, centre, goal, seed, gap=.014, past=.016, tip=.007):
                 break
             path.append(np.r_[q, CLOSED])
         leave = None if q is None else arm.ik(end + [0, 0, .05], heading, path[-1])
-        if leave is not None:
+        if leave is not None and arm.reaches([np.r_[above, CLOSED], path[0]]):
             return dict(above=np.r_[above, CLOSED], path=path, leave=np.r_[leave, CLOSED], length=float(np.linalg.norm(end - start)))
     return None
 

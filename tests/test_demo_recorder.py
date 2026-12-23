@@ -59,6 +59,20 @@ def test_a_leaning_piece_is_grasped_only_while_its_sides_stay_steep():
     assert all(sites(angle) for angle in (0, 4, 8, 12)) and not any(sites(angle) for angle in (20, 35, 45))
 
 
+def test_pickups_prefer_pieces_that_stand_up_and_pushes_prefer_flat_ones():
+    tile, brick, z = block('tile', .016, .008, .0032), block('brick', .016, .008, .0096), planner.TABLE_Z
+    lean = [math.cos(.3), 0., math.sin(.3), 0.]
+    poses = np.array([[0, 0, z + .0016, *FLAT], [.05, 0, z + .0048, *FLAT], [.1, 0, z + .0112, *FLAT], [.15, 0, z + .0059, *lean]])
+    clouds = planner.Scene((tile, brick, tile, tile), poses, []).clouds
+    assert [planner.lies_low(cloud) for cloud in clouds] == [True, False, False, False]
+    rng = np.random.default_rng(0)
+    first = {command: np.mean([planner.target_order(clouds, command, rng)[0] == 0 for _ in range(2000)])
+             for command in ('view', 'grasp', 'place', 'push')}
+    assert .2 < first['view'] < .3 and first['push'] > .7
+    assert all(.01 < first[command] < .06 for command in ('grasp', 'place'))  # Rare, never banned.
+    assert sorted(planner.target_order(clouds, 'grasp', rng)) == [0, 1, 2, 3]
+
+
 def test_pieces_above_are_counted_but_do_not_forbid_a_target():
     poses = np.array([[.2, 0., REST, *FLAT], [.21, 0., REST + .0096, *FLAT], [.3, 0., REST, *FLAT]])
     scene = planner.Scene((SLAB, BRICK, BRICK), poses, [])
@@ -87,12 +101,51 @@ def test_a_covered_piece_is_planned_by_its_free_end(arm):
     assert arm.clear([np.r_[plan['above'], arm.opened], np.r_[plan['at'], arm.opened]], cKDTree(scene.others(0)))
 
 
+def test_poses_that_jam_the_hand_against_the_arm_are_not_reached(arm):
+    def reaches(radius, heading):
+        site = np.array([radius, 0., .0064])
+        at = arm.ik(site, heading, arm.home)
+        above = arm.ik(site + [0, 0, .05], heading, np.r_[at, 0.])
+        return arm.reaches([np.r_[above, 0.], np.r_[at, 0.]])
+    assert not reaches(.15, math.pi / 2) and reaches(.15, 0.) and reaches(.2, math.pi / 2)
+
+
 def test_tall_pieces_may_be_pushed_and_leaning_pieces_placed(arm):
     half = math.radians(25) / 2
     tall, slab = [.2, 0., planner.TABLE_Z + .01, *FLAT], [.2, .06, .006, math.cos(half), math.sin(half), 0., 0.]
     scene = planner.Scene((block('tall', .008, .008, .02), SLAB), np.array([tall, slab]), [])
     assert len(planner.plan(arm, scene, 'push', 0, np.random.default_rng(0))['goal']) == 2
     assert len(planner.plan(arm, scene, 'place', 1, np.random.default_rng(0))['goal']) == 2
+
+
+def test_flat_pieces_are_gripped_across_their_narrow_side(arm):
+    poses = np.array([[.2, 0., planner.TABLE_Z + .0016, *FLAT], [.2, .1, REST, *FLAT]])
+    scene = planner.Scene((block('tile', .016, .008, .0032), BRICK), poses, [])
+    for seed in range(4):
+        heading = planner.plan(arm, scene, 'grasp', 0, np.random.default_rng(seed))['heading']
+        assert abs(math.sin(heading)) > .99  # Across y, the 8 mm side.
+
+
+def test_the_swinging_jaw_stays_off_the_table_on_flat_pieces(arm):
+    tile = np.array([[.2, 0., planner.TABLE_Z + .0016, *FLAT], [.2, .1, REST, *FLAT]])
+    plan = planner.plan(arm, planner.Scene((block('tile', .024, .008, .0032), BRICK), tile, []), 'grasp', 0, np.random.default_rng(0))
+    near = plan['meets'] + .05
+    for q, jaws in ((plan['at'], (plan['opened'], near)), (plan['grip'], (plan['meets'],))):
+        site = arm.site(np.r_[q, planner.CLOSED])
+        for jaw in np.linspace(jaws[0], jaws[-1], 5):
+            assert site[2] - arm.finger_drop(planner.rotation(site[3:]), float(jaw)) > planner.TABLE_Z + .0003
+    assert arm.site(np.r_[plan['grip'], planner.CLOSED])[2] < arm.site(np.r_[plan['at'], planner.CLOSED])[2] + 1e-6
+
+
+def test_push_strokes_start_at_the_piece_itself_and_stay_out_of_the_arms_fold(arm):
+    slab = planner.surface_points(SLAB) + [.2, 0., REST]
+    hook = planner.surface_points(BRICK) + [.12, .06, REST]  # Widens the outline toward the arm, off the line of the push.
+    centre = np.array([.2, 0., REST])
+    plain, bent = (planner.push_stroke(arm, cloud, centre, [.23, 0.], arm.home) for cloud in (slab, np.vstack([slab, hook])))
+    ends = [[arm.site(stroke['path'][i])[0] for i in (0, -1)] for stroke in (plain, bent)]
+    np.testing.assert_allclose(ends[0], ends[1], atol=.002)
+    assert .16 < ends[0][0] < .184 and abs(ends[0][1] - ends[0][0] - .036) < .002  # Off the near edge; gap plus 30 mm of travel.
+    assert planner.push_stroke(arm, slab - [.06, 0., 0.], centre - [.06, 0., 0.], [.17, 0.], arm.home) is None
 
 
 def test_saved_recording_contains_everything_needed_to_reproduce_it(arm, tmp_path):

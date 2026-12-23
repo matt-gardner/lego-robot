@@ -75,7 +75,7 @@ class Recorder:
             self.observations.append((tick * DT, self.phase, self.q[-1], self.world.arm_poses(), self.world.poses()))
 
     def _impulses(self, partner, name):
-        for row in self.world.impulse_ledger()['last_native_interval']['pairs']:
+        for row in self.world.impulse_ledger(body_id=self.target + 1)['last_native_interval']['pairs']:
             for me, other, sign in (('a', 'b', -1), ('b', 'a', 1)):
                 if row[me]['kind'] == 'pile' and row[me].get('body_id') == self.target + 1 and row[other]['kind'] == partner:
                     yield row[other].get('link_id'), sign * np.asarray(row[name])
@@ -209,7 +209,9 @@ class Demonstration:
         self.phase('approach').move([np.r_[plan['above'], plan['opened']]], 2.5)
         self.phase('descend').move([np.r_[plan['at'], plan['opened']]], 1.5)
         self.recorder.settle_at(plan['at'])
-        self.phase('close').move([np.r_[self.recorder.request[:5], CLOSED]], 1.)
+        lead = self.recorder.request[:5] - plan['at']
+        near = min(plan['opened'], plan['meets'] + .05)  # Come down over the last few millimetres of closing.
+        self.phase('close').move([np.r_[plan['at'] + lead, near], np.r_[plan['grip'] + lead, plan['meets']], np.r_[plan['grip'] + lead, CLOSED]], 1.)
         self.recorder.hold(.3)
         self.phase('lift').move([np.r_[plan['lift'], CLOSED]], 1.5)
         self.recorder.hold(.3)
