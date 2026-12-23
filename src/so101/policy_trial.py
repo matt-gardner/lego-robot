@@ -73,7 +73,7 @@ class PolicyTrial:
         if self.command == 'view':
             wrist = planner.WristView(arm, scene)
             plan.update(wrist=wrist, fovy=float(wrist.model.cam_fovy[wrist.camera]))
-        self.start(Demonstration(arm, scene, self.command, command['target_index'], plan), np.asarray(arm.world.arm_limits(), float))
+        self.start(Demonstration(arm, scene, self.command, command['target_index'], plan, saved=True), np.asarray(arm.world.arm_limits(), float))
         # The scripted start is not the policy's: the pile settles while the jaw opens or closes. Old view recordings
         # call their approach 'settle' too, so never replay more than the recorder's own half second.
         settle = min(int(np.flatnonzero(trajectory['tick_phase'] != 'settle')[0]), round(SETTLE_S / DT))
