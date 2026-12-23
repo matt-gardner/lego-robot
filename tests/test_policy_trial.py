@@ -206,7 +206,8 @@ def test_several_servers_share_one_queue_and_an_error_ends_only_its_own_trial(tm
         for thread in threads:
             thread.join(5)
             assert not thread.is_alive()
-        assert not any(list(folder.iterdir()) for folder in folders)
+        # A server that appears after the queue is empty leaves its greeting unread and still finds the end.
+        assert {path.name for folder in folders for path in folder.iterdir()} <= {'ready.npz'}
         return sorted(seen), sorted(rows, key=lambda row: row[0])
 
     alone, several = run(1), run(3)
