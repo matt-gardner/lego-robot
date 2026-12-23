@@ -121,13 +121,13 @@ class StepRecorder:
 
 
 class H264Writer:
-    def __init__(self, path: Path, *, fps: float, width: int, height: int):
+    def __init__(self, path: Path, *, fps: float, width: int, height: int, crf: int = 26):
         import av
 
         self.container = av.open(str(path), "w", options={"movflags": "+faststart"})
         self.stream = self.container.add_stream("libx264", rate=int(round(fps)))
         self.stream.width, self.stream.height, self.stream.pix_fmt = width, height, "yuv420p"
-        self.stream.options = {"preset": "veryfast", "crf": "26"}
+        self.stream.options = {"preset": "veryfast", "crf": str(crf)}
         self._av = av
 
     def write(self, frame: np.ndarray) -> None:

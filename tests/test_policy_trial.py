@@ -1,4 +1,6 @@
 """Closed-loop trials: measured by the recorder's checks, driven at 30 targets a second, fed the training inputs."""
+from pathlib import Path
+import sys
 from types import SimpleNamespace
 
 import numpy as np
@@ -166,6 +168,69 @@ def test_targets_outside_the_joint_range_are_held_at_its_edge_and_counted():
     assert np.max(made.demo.recorder.requested) == 2. and made.outcome()['progress']['clipped_targets'] == 3
     with pytest.raises(ValueError):
         made.run(np.full((3, 6), np.nan))
+
+
+def test_several_servers_share_one_queue_and_an_error_ends_only_its_own_trial(tmp_path):
+    import threading
+    import time
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+    from run_policy_trials import serve
+
+    def physics(folder, delay, seen):
+        time.sleep(delay)
+        send(folder, 'ready')
+        while True:
+            info, _ = receive(folder, 'start', timeout=20)
+            if info.get('finish'):
+                return
+            for step in range(3):
+                send(folder, f'seen-{step}', joints=np.full((1, 6), float(step)))
+                _, arrays = receive(folder, f'targets-{step}', timeout=20)
+                seen.append((info['trajectory'], step, float(arrays['targets'][0, 0])))
+            send(folder, 'result', dict(error='too slow') if info['trajectory'].endswith('2') else dict(success=True))
+
+    def run(count):
+        folders, seen, rows = [tmp_path / f'{count}-{i}' for i in range(count)], [], []
+        for folder in folders:
+            folder.mkdir()
+        threads = [threading.Thread(target=physics, args=(folder, .2 * i, seen)) for i, folder in enumerate(folders)]
+        for thread in threads:
+            thread.start()
+
+        def player(trajectory):
+            total = [float(trajectory.doc['trajectory_id'])]
+            return SimpleNamespace(observe=lambda joints: total.append(joints[0, 0]), targets=lambda: np.full((2, 6), sum(total)))
+
+        queue = [(str(i), SimpleNamespace(doc=dict(pile_id='pile', trajectory_id=str(i)))) for i in range(7)]
+        serve(queue, folders, player, lambda trial, info, arrays: rows.append((trial['ident'], trial['step'], info)), silence=20)
+        for thread in threads:
+            thread.join(5)
+            assert not thread.is_alive()
+        # A server that appears after the queue is empty leaves its greeting unread and still finds the end.
+        assert {path.name for folder in folders for path in folder.iterdir()} <= {'ready.npz'}
+        return sorted(seen), sorted(rows, key=lambda row: row[0])
+
+    alone, several = run(1), run(3)
+    assert alone == several and len(alone[1]) == 7 and [row[2].get('error') for row in alone[1]].count('too slow') == 1
+    late = tmp_path / 'late'
+    late.mkdir()
+    with pytest.raises(TimeoutError):
+        serve([('a', None)], [late], None, None, silence=.05)
+    assert (late / 'STOP').exists()
+
+
+def test_recordings_for_different_engines_are_not_mixed():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+    from run_policy_trials import different_engines
+
+    def made(ident, build, **settings):
+        return ident, SimpleNamespace(doc=dict(engine=dict(native_sha256=build * 64, settings=settings)))
+
+    assert different_engines([]) == different_engines([made('a', '1', x='0', y='1'), made('b', '1', y='1', x='0')]) == []
+    for other in (made('b', '1', x='1'), made('b', '2', x='0')):
+        lines = different_engines([made('a', '1', x='0'), other])
+        assert len(lines) == 2 and lines[1].endswith(': b')
 
 
 def test_messages_arrive_whole_once_and_a_stop_ends_the_wait(tmp_path):
