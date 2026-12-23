@@ -1,0 +1,118 @@
+"""Reserved validation piles: never in training, and the only place new validation recordings come from."""
+import json
+from pathlib import Path
+import sys
+
+import pytest
+
+pytest.importorskip('scipy')
+sys.path.insert(0, str(Path(__file__).parents[1] / 'scripts'))
+import collect_trajectories as collect
+import publish_sft_view
+import validation_piles
+from lego_data_fixture import lego_data  # noqa: F401
+from so101.control_model.dense_validation import spread, summarize
+from so101.sft_view import SftView, add_new, current, publish, reserve_validation
+
+
+def report_of(data):
+    report = SftView(data.root / 'sft/revisions' / current(data.root / 'sft')).report
+    del report['successful_episodes']
+    return report
+
+
+def run(monkeypatch, *args):
+    monkeypatch.setattr(sys, 'argv', ['validation_piles.py', *map(str, args)])
+    validation_piles.main()
+
+
+def split(data):
+    report = report_of(data)
+    held = {key.rsplit('/', 1)[0] for key in report['validation_segments']}
+    return ({n for n, r in report['recordings'].items() if r['trajectory'] not in held}, {n for n, r in report['recordings'].items() if r['trajectory'] in held})
+
+
+@pytest.fixture
+def reserved(lego_data, monkeypatch):  # noqa: F811
+    """Piles 1-2 have training recordings, 3 a logged attempt, 4-5 are free, 6 is too big."""
+    lego_data.recording('a', pile='pile_0001')
+    lego_data.recording('b', pile='pile_0002', scale=.001)
+    for number, parts in ((3, 3), (4, 4), (5, 5), (6, 9)):
+        lego_data.pile(f'pile_000{number}', parts)
+    (lego_data.root / 'collection-logs').mkdir()
+    (lego_data.root / 'collection-logs/simple.jsonl').write_text(json.dumps(dict(pile='pile_0003', success=False)) + '\n')
+    lego_data.view()
+    run(monkeypatch, lego_data.root, 'reserve', '--count', 2, '--most-pieces', 5)
+    monkeypatch.setattr(publish_sft_view, 'render', lambda root, names: {})
+    return lego_data
+
+
+def test_only_untouched_small_piles_are_reserved(reserved, monkeypatch):
+    assert set(report_of(reserved)['validation_piles']) == {'pile_0004', 'pile_0005'}
+    with pytest.raises(SystemExit, match='only 0 untouched'):
+        run(monkeypatch, reserved.root, 'reserve', '--count', 1, '--most-pieces', 5)
+    with pytest.raises(ValueError, match='already recorded'):
+        reserve_validation(report_of(reserved), {'pile_0001': report_of(reserved)['recordings']['a']['pile_sha256']})
+
+
+def test_recordings_on_reserved_piles_never_train(reserved, monkeypatch):
+    reserved.recording('v1', pile='pile_0004', parts=4, scale=.001)
+    reserved.recording('v2', pile='pile_0004', parts=4, phrase='push', scale=.002)
+    reserved.recording('t', pile='pile_0003', parts=3, scale=.002)
+    publish_sft_view.update(reserved.root)
+    assert split(reserved) == ({'a', 'b', 't'}, {'v1', 'v2'})
+    assert publish_sft_view.validation_counts(report_of(reserved)) == {'grasp': 1, 'push': 1}
+    run(monkeypatch, reserved.root, 'close')
+    before = SftView(reserved.root / 'sft/revisions' / current(reserved.root / 'sft')).held_digest
+    reserved.recording('late', pile='pile_0005', parts=5, scale=.001)
+    reserved.recording('t2', pile='pile_0003', parts=3, scale=.0015)
+    publish_sft_view.update(reserved.root)
+    assert split(reserved) == ({'a', 'b', 't', 't2'}, {'v1', 'v2'})
+    assert SftView(reserved.root / 'sft/revisions' / current(reserved.root / 'sft')).held_digest == before
+
+
+def test_a_view_that_trains_on_a_held_out_pile_does_not_open(reserved):
+    reserved.recording('v1', pile='pile_0004', parts=4, scale=.001)
+    report = report_of(reserved)
+    add_new(report, reserved.root / 'trajectories')
+    key, = [k for k in report['validation_segments'] if k.startswith('pile_0004/')]
+    report['validation_segments'].remove(key)
+    report['train_segments'].append(key)
+    with pytest.raises(ValueError, match='held-out pile'):
+        publish(reserved.root / 'sft', report)
+
+
+def test_collector_uses_reserved_piles_only_when_asked(reserved, monkeypatch):
+    class Pile:
+        def __init__(self, folder):
+            self.sha256 = validation_piles.digest((folder / 'pile.json').read_bytes())
+            self.poses = json.loads((folder / 'pile.json').read_text())['plan']
+
+    monkeypatch.setattr(collect, 'load_pile', Pile)
+    assert collect.usable_piles(reserved.root, None) == ['pile_0001', 'pile_0002', 'pile_0003', 'pile_0006']
+    with pytest.raises(SystemExit, match='reserved'):
+        collect.usable_piles(reserved.root, ['pile_0004'])
+    assert collect.usable_piles(reserved.root, None, validation=True) == ['pile_0004', 'pile_0005']
+    with pytest.raises(SystemExit, match='not reserved'):
+        collect.usable_piles(reserved.root, ['pile_0001'], validation=True)
+    run(monkeypatch, reserved.root, 'close')
+    with pytest.raises(SystemExit, match='no piles are open'):
+        collect.usable_piles(reserved.root, None, validation=True)
+    assert 'pile_0004' not in collect.usable_piles(reserved.root, None)
+
+
+def test_windows_of_one_recording_do_not_overlap_and_keep_the_middle():
+    frames = [*range(3, 120), *range(300, 520)]
+    for middle in (0, 100, len(frames) // 2, len(frames) - 1):
+        chosen = spread(frames, middle)
+        picked = [frames[i] for i in chosen]
+        assert middle in chosen and len(chosen) == 4 and min(b - a for a, b in zip(picked, picked[1:])) >= 50
+    assert spread(list(range(40)), 20) == [20]
+    assert spread(list(range(56))) == [0, 50] and spread(list(range(400))) == [0, 100, 250, 350]
+
+
+def test_commands_count_equally_in_the_score():
+    rows = [dict(loss=1., action_loss=x) for x in (.1, .1, .1, .5)]
+    result = summarize(rows, ['place', 'place', 'place', 'view'])
+    assert result['score'] == pytest.approx(.3) and result['components']['action_loss'] == pytest.approx(.2)
+    assert result['by_command']['place']['n'] == 3

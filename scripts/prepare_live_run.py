@@ -26,7 +26,7 @@ def main():
     parser.add_argument('--schedule', default='constant', choices=('constant', 'triangular', 'warmup-constant'))
     parser.add_argument('--warmup-fraction', type=float, default=.1)
     parser.add_argument('--checkpoint-seconds', type=float, default=300)
-    parser.add_argument('--validation-interval', type=int, default=25)
+    parser.add_argument('--validation-interval', type=int, default=75, help='75 keeps about 200 validation windows under a tenth of the run')
     args = parser.parse_args()
     data, output, repo = args.data.absolute(), args.output.absolute(), Path(__file__).resolve().parents[1]
     models = data.parent / 'hf/hub/models--lerobot--smolvla_base/snapshots'

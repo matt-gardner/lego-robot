@@ -8,7 +8,50 @@ import numpy as np
 import torch
 from torch.utils.data import default_collate
 
+from so101.sft_view import HORIZON
+
 from .files import read, write
+
+WINDOWS = 4  # Most windows scored from one recording.
+BATCH = 32
+
+
+def spread(frames, middle=None, most=WINDOWS, apart=HORIZON):
+    """Positions in sorted ``frames`` at least ``apart`` frames from each other, always with ``middle`` if given."""
+    if middle is None:
+        chosen = [0]
+        for i in range(1, len(frames)):
+            if frames[i] >= frames[chosen[-1]] + apart:
+                chosen.append(i)
+        return chosen if len(chosen) <= most else [chosen[round(i)] for i in np.linspace(0, len(chosen) - 1, most)]
+    before, after = [], []
+    last = frames[middle]
+    for i in range(middle - 1, -1, -1):
+        if frames[i] <= last - apart:
+            before.insert(0, i)
+            last = frames[i]
+    last = frames[middle]
+    for i in range(middle + 1, len(frames)):
+        if frames[i] >= last + apart:
+            after.append(i)
+            last = frames[i]
+    others = before + after
+    if len(others) > most - 1:
+        others = [others[round(i)] for i in np.linspace(0, len(others) - 1, most - 1)]
+    return sorted([middle, *others])
+
+
+def summarize(components, commands):
+    """Mean losses over windows, over each command's windows, and the mean of the commands' action losses."""
+    def mean(rows):
+        return {k: float(np.mean([row[k] for row in rows])) for k in rows[0]}
+
+    by_command = {}
+    for command in sorted(set(commands)):
+        own = [row for row, name in zip(components, commands, strict=True) if name == command]
+        by_command[command] = {'n': len(own), **mean(own)}
+    return {'n_windows': len(components), 'components': mean(components), 'by_command': by_command,
+            'score': float(np.mean([row['action_loss'] for row in by_command.values()]))}
 
 
 class DenseValidationPanel:
@@ -21,30 +64,31 @@ class DenseValidationPanel:
         self.begin = time.monotonic()
 
     def _materialize(self, mode):
-        by = {}
+        report, by = self.ds.view.report, {}
+        later = set(report.get('validation_piles', {}).values())
         for index, (episode, offset) in enumerate(self.ds.samples):
             by.setdefault(self.ds.episodes[episode][1]['recording_id'], []).append((index, episode, offset))
         for ident in sorted(by):
-            index, episode, offset = by[ident][len(by[ident]) // 2]
-            _, e, rows = self.ds.episodes[episode]
-            seed = int(hashlib.sha256((str(self.seed) + ident).encode()).hexdigest()[:8], 16)
-            np.random.seed(seed)
-            try:
-                batch = default_collate([self.ds[index]])
-            except ValueError as error:
-                if not str(error).startswith('texture mapping not supported:'):
-                    raise
-                self.pending[ident] = str(error)
-                continue
-            self.members.append({'id': ident, 'recording': e['recording_sha256'], 'source_frame': rows[offset]['source_frame'],
-                                 'history_frames': [x['source_frame'] for x in self.provider.images], 'tick': rows[offset]['tick'],
-                                 'seed': seed, 'original_grade': e['original_grade']})
-            self.cache.append((batch, seed))
-            self.commands.append(self.ds.view.report['recordings'][ident]['command'])
+            samples, recording = by[ident], report['recordings'][ident]
+            frames = [self.ds.episodes[episode][2][offset]['source_frame'] for _, episode, offset in samples]
+            order = sorted(range(len(samples)), key=frames.__getitem__)
+            # The original panel scored the middle window of each of its recordings, seeded by the recording alone.
+            middle = None if recording['pile_sha256'] in later else order.index(len(samples) // 2)
+            for position in spread([frames[i] for i in order], middle):
+                index, episode, offset = samples[order[position]]
+                _, e, rows = self.ds.episodes[episode]
+                name = ident if position == middle else f"{ident}:{rows[offset]['source_frame']}"
+                seed = int(hashlib.sha256((str(self.seed) + name).encode()).hexdigest()[:8], 16)
+                np.random.seed(seed)
+                self.cache.append((self.ds[index], seed))
+                self.members.append({'id': name, 'recording': e['recording_sha256'], 'source_frame': rows[offset]['source_frame'],
+                                     'history_frames': [x['source_frame'] for x in self.provider.images], 'tick': rows[offset]['tick'],
+                                     'seed': seed, 'original_grade': e['original_grade'], 'original': position == middle})
+                self.commands.append(recording['command'])
             print('validation_member', ident, flush=True)
         self.provider.close()
         assert self.members
-        protocol = {'version': 'simulated-signed-command-all-actions-v3', 'members': self.members,
+        protocol = {'version': 'simulated-signed-command-all-actions-v4', 'members': self.members,
                     'normalization': self.ds.normalization(), 'depth_mode': mode}
         self.set_id = hashlib.sha256(json.dumps(protocol, sort_keys=True).encode()).hexdigest()
         write(self.out / 'validation_set.json', {'id': self.set_id, **protocol, 'unavailable': self.pending})
@@ -63,26 +107,26 @@ class DenseValidationPanel:
             torch.mps.synchronize()
             ready = time.monotonic()
             components = []
-            for batch, seed in self.cache:
-                torch.manual_seed(seed)
-                torch.mps.manual_seed(seed)
-                losses, _, _ = supervised_batch_losses(policy, batch, config, device, mode, False, 1., *coeffs, micro_batch_size=2)
-                values = {k: float(x) for k, x in losses.items()}
-                assert all(np.isfinite(x) for x in values.values())
-                components.append(values)
+            for low in range(0, len(self.cache), BATCH):
+                samples, seeds = zip(*self.cache[low:low + BATCH])
+                losses = supervised_batch_losses(policy, default_collate(list(samples)), config, device, mode, False, 1., *coeffs,
+                                                 micro_batch_size=BATCH, window_seeds=seeds)
+                components += [{k: float(x) for k, x in row.items()} for row in losses]
+            assert all(np.isfinite(x) for row in components for x in row.values())
             torch.mps.synchronize()
         elapsed = time.monotonic() - start
-        averages = {k: float(np.mean([x[k] for x in components])) for k in components[0]}
-        by_command = {}
-        for command in sorted(set(self.commands)):
-            own = [x for x, c in zip(components, self.commands) if c == command]
-            by_command[command] = {'n': len(own), **{k: float(np.mean([x[k] for x in own])) for k in averages}}
-        result = {'step': step, 'samples_seen': samples_seen, 'mean_loss': averages['loss'], 'components': averages,
-                  'by_command': by_command,
-                  'set_id': self.set_id, 'n_trajectories': len(self.members), 'n_poses': len(self.cache),
+        groups = {}
+        for name, wanted in (('original', True), ('added', False)):
+            chosen = [i for i, member in enumerate(self.members) if member['original'] is wanted]
+            if chosen:
+                groups[name] = {'n_recordings': len({self.members[i]['recording'] for i in chosen}),
+                                **summarize([components[i] for i in chosen], [self.commands[i] for i in chosen])}
+        result = {'step': step, 'samples_seen': samples_seen, **summarize(components, self.commands), 'groups': groups,
+                  'set_id': self.set_id, 'n_trajectories': len({m['recording'] for m in self.members}), 'n_poses': len(self.cache),
                   'validation_wall_s': elapsed, 'train_wall_s': train_s, 'n_train_steps': steps,
                   'overhead_fraction': elapsed / (elapsed + train_s), 'materialization_wall_s': ready - start,
                   'kind': 'cold_materialization' if cold else 'warm_ram_reuse', 'rollout_behavior_measured': False}
+        result['mean_loss'] = result['components']['loss']
         self.history.append(result)
         write(self.out / 'validation_history.json', self.history)
         self.begin = time.monotonic()

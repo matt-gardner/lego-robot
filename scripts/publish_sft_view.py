@@ -13,6 +13,7 @@ again on every run, so a repair needs no other step. Exit status 1 means at
 least one recording failed.
 """
 import argparse
+from collections import Counter
 import copy
 import fcntl
 import json
@@ -36,7 +37,7 @@ def _render(root, names, results):
     for name in names:
         recording = view.report['recordings'][name]
         try:
-            key = next(k for k in view.report['train_segments'] if view.report['segments'][k]['trajectory'] == recording['trajectory'])
+            key = next(k for k in view.report['segments'] if view.report['segments'][k]['trajectory'] == recording['trajectory'])
             offsets = view.report['segments'][key]['offsets']
             offset = offsets[len(offsets) // 2]
             episode, rows = view.segment(key)
@@ -63,6 +64,12 @@ def render(root, names):
     if process.exitcode or results.empty():
         raise RuntimeError(f'render check process ended with status {process.exitcode}; nothing was published')
     return results.get()
+
+
+def validation_counts(report):
+    """Recordings per command on the reserved validation piles."""
+    piles = set(report.get('validation_piles', {}).values())
+    return dict(Counter(row['command'] for row in report['recordings'].values() if row['pile_sha256'] in piles))
 
 
 def update(data, dry_run=False):
@@ -94,7 +101,7 @@ def update(data, dry_run=False):
     if not dry_run:
         atomic_json(store / 'render_failures.json', dict(checked_at=time.time(), revision=current(store), failures=failures))
     print(json.dumps(dict(time=time.strftime('%Y-%m-%d %H:%M:%S'), new=len(new), added=added, render_failures=failures, published=bool(added and not dry_run),
-                          revision=current(store), recordings=len(candidate['recordings']), excluded=candidate['summary']['excluded'] if added else None,
+                          revision=current(store), recordings=len(candidate['recordings']), new_validation=validation_counts(candidate), excluded=candidate['summary']['excluded'] if added else None,
                           not_in_sft=len(skipped))), flush=True)
     return failures
 

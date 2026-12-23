@@ -78,8 +78,22 @@ def continuous_ranges(trajectory):
     return [(low, high) for low, high in ranges if high - low >= HISTORY + HORIZON + 1]
 
 
+def reserve_validation(report, piles):
+    """Hold out piles, ``{pile_id: pile_sha256}``. Their recordings can only ever enter validation."""
+    if report.get('validation_closed'):
+        raise ValueError('the validation set is closed')
+    seen = {row['pile_sha256'] for row in (*report['recordings'].values(), *report['reserved_entries'])}
+    if used := sorted(name for name, sha in piles.items() if sha in seen):
+        raise ValueError(f'already recorded on or reserved: {used}')
+    report.setdefault('validation_piles', {}).update(piles)
+    report['reserved_entries'].extend(dict(pile_sha256=sha, prefix_sha256=None, recording_sha256=None, seed=None) for _, sha in sorted(piles.items()))
+
+
 def add_new(report, root, failed=None, only=None):
     """Add every eligible recording that ``report`` lacks. Returns the reason for each one left out.
+
+    A recording on a ``validation_piles`` pile joins the validation set until that set is closed;
+    every other new recording joins training.
 
     ``failed`` maps recording IDs that did not render to their error. ``only`` limits the
     additions to these recording hashes; an eligible recording outside it waits for the next call.
@@ -88,6 +102,7 @@ def add_new(report, root, failed=None, only=None):
             if any(key.startswith(report['recordings'][rid]['trajectory'] + '/') for key in report['validation_segments'])}
     blocked = {value for row in report['reserved_entries'] for value in (row['recording_sha256'], row['pile_sha256'], row['prefix_sha256']) if value}
     known = {row['recording_sha256'] for row in report['recordings'].values()}
+    validation = set() if report.get('validation_closed') else set(report.get('validation_piles', {}).values())
     skipped = {}
     for trajectory in iter_trajectories(root):
         doc = trajectory.doc
@@ -97,7 +112,7 @@ def add_new(report, root, failed=None, only=None):
         reason = (doc['sft_exclusion'] or (command not in ('view', 'grasp', 'place', 'push') and f'no {command} policy command')
                   or (doc['success'] is not True and 'not a confirmed success')
                   or ('applied_joint_targets_rad' not in trajectory and 'recorder saved no applied controls')
-                  or ((doc['pile_sha256'] in held or blocked & {doc['pile_sha256'], doc['recording_sha256'], doc['prefix_sha256']})
+                  or (doc['pile_sha256'] not in validation and (doc['pile_sha256'] in held or blocked & {doc['pile_sha256'], doc['recording_sha256'], doc['prefix_sha256']})
                       and 'independent evaluation family')
                   or (rid in report['recordings'] and 'recording ID collision')
                   or (rid in (failed or {}) and f'render failed: {failed[rid]}'))
@@ -115,7 +130,7 @@ def add_new(report, root, failed=None, only=None):
         if only is not None and doc['recording_sha256'] not in only:
             continue
         report['segments'].update(added)
-        report['train_segments'].extend(added)
+        report['validation_segments' if doc['pile_sha256'] in validation else 'train_segments'].extend(added)
         report['recordings'][rid] = dict(command=command, group=f"seed_{doc['seed']}", trajectory=f"{doc['pile_id']}/{doc['trajectory_id']}",
                                          pile_sha256=doc['pile_sha256'], recording_sha256=doc['recording_sha256'], original_grade=None)
     report['summary'] = dict(train_segments=len(report['train_segments']), validation_segments=len(report['validation_segments']),
@@ -134,6 +149,10 @@ class SftView:
         train, held = report['train_segments'], report['validation_segments']
         if set(train) & set(held) or {*train, *held} != set(report['segments']):
             raise ValueError('SFT split does not match its segments')
+        piles = {row['trajectory']: row['pile_sha256'] for row in report['recordings'].values()}
+        reserved = {row['pile_sha256'] for row in report['reserved_entries']} | {piles[key.rsplit('/', 1)[0]] for key in held}
+        if leaked := sorted(key for key in train if piles[key.rsplit('/', 1)[0]] in reserved):
+            raise ValueError(f'training uses a held-out pile: {leaked[:3]}')
         report['successful_episodes'] = [*train, *held]
         self.trajectories = self.root.parents[2] / 'trajectories'
         self._open = OrderedDict()
@@ -188,7 +207,7 @@ def current(store):
 def publish(store, report, *, activate=True):
     """Write an immutable revision, open every segment through it, then make it current.
 
-    Only ``scripts/publish_sft_view.py`` should activate one: it first renders each new recording.
+    Only ``scripts/publish_sft_view.py`` should activate one with new recordings: it renders each first.
     """
     store = Path(store)
     body = (json.dumps(dict(report, schema=SCHEMA, kind=KIND), indent=1, sort_keys=True, allow_nan=False) + '\n').encode()
