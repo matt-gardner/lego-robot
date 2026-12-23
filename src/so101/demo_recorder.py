@@ -64,7 +64,7 @@ class Recorder:
         self.q, self.dq = [world.joints()], [world.joint_velocities()]
         self.observations = []
         self.touching, self.touched_piece, self.touched_target, self.pinched = set(), 0, 0, 0
-        self.held = self.supported = self.loose = 0
+        self.supported, self.start = 0, world.poses()
         self.support = deque(maxlen=round(.9 / DT))
         world.configure_impulse_ledger()
         self._observe()
@@ -94,10 +94,11 @@ class Recorder:
             a, b = (np.linalg.norm(force[link]) for link in (4, 5))
             self.pinched += min(a, b) > 1e-7 and force[4] @ force[5] < -.3 * a * b
         if self.phase == 'hold':
-            supported = any(self.target + 1 in (int(a), int(b)) and gap <= 1e-4 for a, b, gap, *_ in self.world.current_contacts())
-            self.held += 1
-            self.supported += supported
-            self.loose += not {4, 5} <= self.touching
+            # A piece riding on the held one is fine; the table or a piece still in the pile is support.
+            touching = {int(a) + int(b) - self.target - 1 for a, b, gap, *_ in self.world.current_contacts()
+                        if self.target + 1 in (int(a), int(b)) and gap <= 1e-4}
+            poses = self.world.poses()
+            self.supported += any(not 0 < body <= len(poses) or poses[body - 1][2] - self.start[body - 1][2] < .01 for body in touching)
         if self.command == 'place' and self.phase == 'rest':
             self.support.append(sum(v[2] for _, v in self._impulses('static', 'impulse_on_b_world_ns')))
 
@@ -212,7 +213,7 @@ class Demonstration:
         self.recorder.hold(.3)
         self.phase('lift').move([np.r_[plan['lift'], CLOSED]], 1.5)
         self.recorder.hold(.3)
-        if self.pose[2] - self.start[2] < .01 or not {4, 5} <= self.recorder.touching:
+        if self.pose[2] - self.start[2] < .01:
             raise Failed('piece was not picked up')
 
     def grasp(self):
@@ -231,9 +232,7 @@ class Demonstration:
         before = self.in_hand()
         self.phase('hold').hold(1.4)
         slip = float(np.linalg.norm(self.in_hand() - before) * 1e3)
-        rec = self.recorder  # A jaw contact may flicker for a tick or two while the piece stays put.
-        good = not rec.supported and rec.loose <= .05 * rec.held and slip <= 2
-        return good, dict(slip_mm=slip, supported_ticks=int(rec.supported), loose_ticks=int(rec.loose))
+        return not self.recorder.supported and slip <= 2, dict(slip_mm=slip, supported_ticks=int(self.recorder.supported))
 
     def place(self):
         self.pick()
@@ -243,9 +242,10 @@ class Demonstration:
         if path is None:
             raise Failed('goal is out of reach with the piece as held')
         across, down, heading = path
+        held = self.in_hand()
         self.phase('transport').move(across, max(2., len(across) * .005 / .05))
         recorder.hold(.3)
-        if not {4, 5} <= recorder.touching:
+        if np.linalg.norm(self.in_hand() - held) > .01:
             raise Failed('piece was dropped')
         on_table = lambda: any({0, self.target + 1} == {int(a), int(b)} and gap <= 1e-5 for a, b, gap, *_ in self.world.current_contacts())
         if self.phase('place').move(down, 2., stop=on_table):

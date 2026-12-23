@@ -87,6 +87,14 @@ def test_a_covered_piece_is_planned_by_its_free_end(arm):
     assert arm.clear([np.r_[plan['above'], arm.opened], np.r_[plan['at'], arm.opened]], cKDTree(scene.others(0)))
 
 
+def test_tall_pieces_may_be_pushed_and_leaning_pieces_placed(arm):
+    half = math.radians(25) / 2
+    tall, slab = [.2, 0., planner.TABLE_Z + .01, *FLAT], [.2, .06, .006, math.cos(half), math.sin(half), 0., 0.]
+    scene = planner.Scene((block('tall', .008, .008, .02), SLAB), np.array([tall, slab]), [])
+    assert len(planner.plan(arm, scene, 'push', 0, np.random.default_rng(0))['goal']) == 2
+    assert len(planner.plan(arm, scene, 'place', 1, np.random.default_rng(0))['goal']) == 2
+
+
 def test_saved_recording_contains_everything_needed_to_reproduce_it(arm, tmp_path):
     from so101 import demo_recorder
 
