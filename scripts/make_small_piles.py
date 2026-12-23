@@ -1,0 +1,108 @@
+"""Make piles of fewer than 70 pieces like the published ones, check them, and stage them outside the dataset.
+
+usage: make_small_piles.py build DATA RUN --kind scatter|heap --seeds 100000:100010 [--workers 1]
+       make_small_piles.py stage DATA STAGED RUN...
+
+``build`` drops and settles one pile per seed and applies the published piles' checks: the generator's own, no hard
+motion, no ejected part, and 30 s at rest, both continued and rebuilt from the saved poses. ``stage`` copies accepted
+piles to STAGED/pile_NNNN with names no published or staged pile has, refusing a start that already exists. It never
+writes to DATA: hold validation piles out first, then move them there.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+from so101.pile_catalog import digest
+
+HERE = Path(__file__).parent
+LIST = 'catalog/pile-eligible/list-v26-studrole-r2.json'
+KINDS = {  # Pieces and where they drop, as in the published piles of that size.
+    'scatter': ['--min-parts', '15', '--max-parts', '40', '--region-m', '0.30', '--spawn-annulus', '-0.22', '0', '0.155', '0.275', '0.38'],
+    'heap': ['--min-parts', '40', '--max-parts', '69', '--region-m', '0.04'],
+}
+AT_REST = dict(LEGOPHYS_PROFILE='exact', POST_ACCEPT_SECONDS='30', POST_ACCEPT_PATH_MM='0.5', POST_ACCEPT_ROT_RAD='0.05',
+               POST_ACCEPT_REJECT_MM='1.0', POST_ACCEPT_FLAG_MM='0.1', POST_ACCEPT_COLD='1')
+
+
+def start_of(doc):
+    """Hash of what a pile is at its start: pieces, their catalog versions and their rest poses."""
+    pieces = [[row['part_id'], row['manifest_sha256'], pose] for row, pose in zip(doc['plan'], doc['final_poses_xyzwxyz'], strict=True)]
+    return digest(json.dumps(pieces, separators=(',', ':')).encode())
+
+
+def build(data, run, kind, seeds, workers):
+    environment = os.environ | dict(LEGO_PILE_CATALOG_STORE=str(data / 'catalog/rust-pile-catalogs'))
+    script = lambda name, *args, **settings: subprocess.run([sys.executable, HERE / name, *map(str, args)], env=environment | settings, check=True)
+    if run.exists():
+        raise SystemExit(f'{run} exists')
+    script('run_piles_parallel.py', '--python', sys.executable, '--workers', workers, '--seeds', seeds, '--output', run, '--',
+           '--record-generation', '--scene-rule', 'v13-rim', '--eligible', data / LIST, '--engine-override', '--settle-s', 20, *KINDS[kind],
+           '--status', f'small {kind} pile by make_small_piles.py; list-v26-studrole-r2; scene v13-rim', LEGOPHYS_GEN_SETTLE_SWITCH='1')
+    script('apply_hard_motion_gate.py', run)
+    script('ejection_gate.py', run)
+    script('post_accept_gate.py', run, **AT_REST, POST_ACCEPT_WORKERS=str(workers))
+
+
+def stage(data, staged, runs):
+    """Copy accepted piles under new names. Returns ``{name: (source, pieces)}``."""
+    staged.mkdir(parents=True, exist_ok=True)
+    folders = [folder for root in (data / 'piles', staged) for folder in root.glob('pile_*')]
+    starts, sources = {}, set()
+    for folder in folders:
+        starts[start_of(json.loads((folder / 'pile.json').read_text()))] = folder.name
+        if folder.parent == staged:
+            sources.add(json.loads((folder / 'source.json').read_text())['source'])
+    number = max((int(folder.name.split('_')[1]) for folder in folders), default=0)
+    added = {}
+    for run in runs:
+        for row in json.loads((run / 'accepted.json').read_text())['accepted']:
+            source = run / row['pile']
+            if str(source) in sources:
+                continue
+            body = (source / 'pile.json').read_bytes()
+            doc = json.loads(body)
+            if not doc['passed'] or len(doc['plan']) >= 70:
+                raise SystemExit(f'{source} was accepted but failed a check or has 70 pieces or more')
+            if twin := starts.get(start_of(doc)):
+                print(f'{source} starts exactly like {twin}; left out')
+                continue
+            number += 1
+            name = f'pile_{number:04d}'
+            partial = staged / f'.{name}'
+            shutil.rmtree(partial, ignore_errors=True)
+            partial.mkdir()
+            (partial / 'pile.json').write_bytes(body)
+            (partial / 'source.json').write_text(json.dumps(dict(source=str(source), pile_sha256=digest(body))))
+            partial.rename(staged / name)
+            starts[start_of(doc)] = name
+            added[name] = str(source), len(doc['plan'])
+    return added
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    actions = parser.add_subparsers(dest='action', required=True)
+    making = actions.add_parser('build')
+    making.add_argument('data', type=Path)
+    making.add_argument('run', type=Path)
+    making.add_argument('--kind', choices=KINDS, required=True)
+    making.add_argument('--seeds', required=True, help='first:end; the published piles used seeds below 100000')
+    making.add_argument('--workers', type=int, default=1)
+    staging = actions.add_parser('stage')
+    staging.add_argument('data', type=Path)
+    staging.add_argument('staged', type=Path)
+    staging.add_argument('runs', type=Path, nargs='+')
+    args = parser.parse_args()
+    if args.action == 'build':
+        build(args.data.resolve(), args.run.resolve(), args.kind, args.seeds, args.workers)
+    else:
+        for name, (source, pieces) in stage(args.data, args.staged, [run.resolve() for run in args.runs]).items():
+            print(name, pieces, 'pieces from', source)
+
+
+if __name__ == '__main__':
+    main()

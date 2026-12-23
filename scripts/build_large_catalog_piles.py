@@ -61,6 +61,28 @@ MAX_WAITS = 20  # consecutive empty batches before moving parts are treated as s
 USE_RIM = False
 RIM_IDS = []
 FPS = 30
+ANNULUS = None  # (centre x, centre y, inner radius, outer radius, half box): part centres spread over the arm's reach
+FOOTPRINT_MARGIN = .002  # Room an annulus spawn keeps to the rim's inner faces.
+
+
+def sample_xy(rng, region):
+    """Spawn centre: uniform in the square, or uniform by area in the annulus clipped to its box."""
+    if ANNULUS is None:
+        return rng.uniform(-region, region, 2)
+    cx, cy, inner, outer, box = ANNULUS
+    for _ in range(1000):
+        r, a = math.sqrt(rng.uniform(inner * inner, outer * outer)), rng.uniform(-math.pi, math.pi)
+        p = np.array([cx + r * math.cos(a), cy + r * math.sin(a)])
+        if np.all(np.abs(p) <= box):
+            return p
+    raise RuntimeError("the annulus does not reach into its box")
+
+
+def clears_rim(pts, lo, hi):
+    """Whether a spawn footprint stays inside the rim, with extra room for parts tall enough to topple over it."""
+    span = float((pts.max(0) - pts.min(0)).max())
+    margin = FOOTPRINT_MARGIN + max(0., span - RIM["height_above_table_m"])
+    return max(np.abs(lo).max(), np.abs(hi).max()) <= region_limit_m() - margin
 
 
 def sha(b):
@@ -241,8 +263,10 @@ def build_pile(rng, parts, count, batch, settle_s, region, *, record_generation=
                 return top
             best = None
             for _try in range(40):  # prefer the lowest free spot; avoid same-batch parts and tall stacks
-                xy = rng.uniform(-region, region, 2) - center
+                xy = sample_xy(rng, region) - center
                 lo_t, hi_t = ext_lo + xy + center, ext_hi + xy + center
+                if ANNULUS is not None and not clears_rim(pts, lo_t, hi_t):
+                    continue
                 clash = any(np.all(np.minimum(hi_t, bh[:2]) > np.maximum(lo_t, bl[:2])) for bl, bh in batch_boxes)
                 if clash:
                     continue
@@ -309,7 +333,7 @@ def build_pile(rng, parts, count, batch, settle_s, region, *, record_generation=
             "dt_s": world.dt, "settlement": settlement, "deepest_overlap_mm": deepest_mm,
             "max_spawn_overlap_mm": max(spawn_overlaps), "spawn_deferrals": deferrals,
             "scene": {"rim": dict(RIM, boxes=rim_boxes(), static_ids=list(RIM_IDS)) if USE_RIM else None},
-            "on_table_region_limit_m": region_limit_m(),
+            "on_table_region_limit_m": region_limit_m(), **({"spawn_annulus": list(ANNULUS)} if ANNULUS else {}),
             "static_geometry": [{"name": n, "type": "box", "pos": c, "half_size": h, "quat": [1., 0., 0., 0.]}
                                 for n, (c, h) in zip(["rim_px", "rim_nx", "rim_py", "rim_ny"], rim_boxes())] if USE_RIM else [],
             "rim_contact_parts": [{"internal_id": i, "part_id": plan[i - 1]["part_id"]} for i in rim_touch
@@ -344,9 +368,12 @@ def main():
     ap.add_argument("--catalog-store", type=Path, default=None, help="Shared immutable pile catalog store")
     ap.add_argument("--scene-rule", choices=["none", "v13-rim"], default="none",
                     help="v13-rim adds the static tray rim (RIM constant); needs World.add_static_box")
+    ap.add_argument("--spawn-annulus", type=float, nargs=5, metavar=("CX", "CY", "INNER", "OUTER", "HALF_BOX"),
+                    help="spread part centres over this annulus in the pile frame, in metres, instead of the --region-m square")
     a = ap.parse_args()
-    global USE_RIM
+    global USE_RIM, ANNULUS
     USE_RIM = a.scene_rule == "v13-rim"
+    ANNULUS = tuple(a.spawn_annulus) if a.spawn_annulus else None
     gen = generator_provenance()
     if _os.environ.get("PILE_REQUIRE_CLEAN") == "1" and (gen["dirty"] or not gen["commit"]):
         raise SystemExit(f"refusing to generate: generator tree dirty or uncommitted ({gen})")

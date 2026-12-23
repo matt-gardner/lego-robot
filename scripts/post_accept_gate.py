@@ -28,6 +28,8 @@ import numpy as np
 import legophys
 import legophys._native
 
+from so101.pile_catalog import store_for
+
 SECONDS = float(os.environ.get("POST_ACCEPT_SECONDS", 5.))
 REJECT_M = float(os.environ.get("POST_ACCEPT_REJECT_MM", 1.)) * 1e-3
 FLAG_M = float(os.environ.get("POST_ACCEPT_FLAG_MM", .1)) * 1e-3
@@ -107,14 +109,13 @@ def cold_sidecar_name():
 
 
 def cold_world(p):
-    """Rebuild from pile.json: plan manifests (sha-checked), final poses, zero velocity, same rim boxes."""
-    lst = json.loads(Path(p["pile_eligible_list"]["path"]).read_text())
-    manifest = {i["part_id"]: i["manifest"] for i in lst["parts"]}
+    """Rebuild from pile.json: parts from the shared catalog (sha-checked), final poses, zero velocity, same rim boxes."""
+    objects = store_for(p["pile_eligible_list"]["path"]) / "objects"
     texts, w = {}, None
     for pl, ps in zip(p["plan"], p["final_poses_xyzwxyz"]):
         pid = pl["part_id"]
         if pid not in texts:
-            b = Path(manifest[pid]).read_bytes()
+            b = (objects / f"{pl['manifest_sha256']}.json").read_bytes()
             if hashlib.sha256(b).hexdigest() != pl["manifest_sha256"]:
                 raise RuntimeError(f"manifest hash mismatch for {pid}")
             texts[pid] = b.decode()
