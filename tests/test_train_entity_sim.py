@@ -469,6 +469,26 @@ def test_sequential_accumulation_preserves_global_masked_losses_gradients_and_ad
     torch.testing.assert_close(accumulated.weights, native.weights)
 
 
+def test_unused_action_values_are_trained_and_do_not_change_the_joint_loss():
+    def terms(errors, padded, normalizers=None):
+        shape = (2, 3, 1)
+        outputs = errors, torch.zeros(*shape, 5), torch.zeros(shape), torch.zeros(shape), None
+        batch = dict(action_is_pad=torch.tensor([[False] * 3, padded]), future_visibility=torch.zeros(shape), future_center_valid=torch.zeros(shape),
+                     future_box=torch.zeros(*shape, 5), future_depth_m=torch.ones(shape), future_depth_valid=torch.zeros(shape))
+        mask = torch.ones(2, 1, dtype=torch.bool)
+        normalizers = trainer.supervised_loss_normalizers(batch, mask, "cpu") if normalizers else None
+        return trainer.supervised_loss_terms(outputs, batch, mask, "cpu", 1., 1., .1, normalizers)
+
+    errors = torch.full((2, 3, 32), 2.)
+    errors[..., 6:] = 5.
+    errors[1, 2] = 100.  # Past the end of the recording: never counted.
+    for normalizers in (False, True):
+        result = terms(errors, [False, False, True], normalizers)
+        assert float(result["action_loss"]) == pytest.approx(2.) and float(result["padding_loss"]) == pytest.approx(5.)
+        without = terms(errors[..., :6], [False, False, True], normalizers)
+        assert float(without["padding_loss"]) == 0. and float(result["loss"] - without["loss"]) == pytest.approx(5.)
+
+
 def test_execution_mode_change_on_resume_is_recorded_without_rewriting_updates():
     saved = {"run_config": {"validation_interval": 48},
              "steps": [{"step": 48, "loss": .5}], "validation": []}

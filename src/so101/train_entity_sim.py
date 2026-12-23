@@ -421,6 +421,7 @@ def supervised_loss_normalizers(batch, input_entity_mask, device):
     weights = weights / weights.mean()
     return {
         "action": (valid.sum() * 6).clamp_min(1),
+        "steps": valid.sum().clamp_min(1),
         "visible_center": (weights[None, :, None] * (centers & visible)).sum().clamp_min(1),
         "offscreen_center": (weights[None, :, None] * (centers & ~visible)).sum().clamp_min(1),
         "shape": (weights[None, :, None] * shape_known).sum().clamp_min(1),
@@ -439,6 +440,11 @@ def supervised_loss_terms(
     action_denominator = ((action_mask.sum() * 6).clamp_min(1)
                           if normalizers is None else normalizers["action"])
     action_loss = (action_losses[:, :, :6] * action_mask).sum() / action_denominator
+    # The action vector has more values than the arm has joints. The pretrained weights know that the others
+    # are zero. Without this term fine-tuning forgets it, and they drift and disturb the joints while sampling.
+    unused = action_losses[:, :, 6:]
+    steps = (valid_steps.sum().clamp_min(1) if normalizers is None else normalizers["steps"]) * max(unused.shape[2], 1)
+    padding_loss = (unused * action_mask).sum() / steps
     future_visibility = batch["future_visibility"].to(device)
     tracking_mask = valid_steps[:, :, None] & input_entity_mask[:, None, :]
     shape_valid_mask = tracking_mask & (batch.get('future_shape_valid',batch['future_visibility']).to(device) > .5)
@@ -494,10 +500,10 @@ def supervised_loss_terms(
             visibility_loss = visibility_loss / normalizers["visibility"]
     else:
         visibility_loss = visibility_logits.sum() * 0
-    loss = (action_coefficient * action_loss + box_coefficient * box_loss
+    loss = (action_coefficient * (action_loss + padding_loss) + box_coefficient * box_loss
             + depth_loss + .1 * visibility_loss)
     return {
-        "loss": loss, "action_loss": action_loss, "box_loss": box_loss,
+        "loss": loss, "action_loss": action_loss, "padding_loss": padding_loss, "box_loss": box_loss,
         "depth_loss": depth_loss, "visibility_loss": visibility_loss,
     }
 
