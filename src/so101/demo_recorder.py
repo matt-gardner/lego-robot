@@ -337,9 +337,12 @@ class Demonstration:
     def view(self):
         path = self.plan['path']
         self.phase('approach')
-        if len(path) > 1:
-            self.recorder.move(path[:-1], 2.5)
-        self.recorder.move(path[-1:], 1.2 if len(path) > 1 else 3.)
+        if 'route' in self.plan:
+            self.approach(path[-1], 3.)
+        else:
+            if len(path) > 1:
+                self.recorder.move(path[:-1], 2.5)
+            self.recorder.move(path[-1:], 1.2 if len(path) > 1 else 3.)
         self.phase('view').hold(1.)
         return self.view_result()
 

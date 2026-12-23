@@ -104,6 +104,12 @@ class Recovery(Demonstration):
 
 def plan_from_here(arm, scene, command, target, goal, here, rng):
     """A plan for the original command and goal that starts at joints ``here``."""
+    if command == 'view':
+        plan = planner.plan_view(arm, scene, target, rng, here=here)
+        seen = planner.image_position(arm.site(here, 'wrist_cam'), scene.centre(target), plan['fovy'])
+        if seen is not None and max(abs(seen[0] - .5), abs(seen[1] - .5)) <= .15 and plan['wrist'].pixels(here, scene.poses, target) >= planner.VIEW_PIXELS:
+            raise Refused('already at the goal')
+        return plan
     if command == 'grasp':
         return planner.plan_grasp(arm, scene, target, rng, here=here)
     centre, cloud = scene.centre(target), scene.clouds[target]
@@ -139,8 +145,6 @@ def recover(arm, start, rollout, observation, kind, policy, rng):
     """
     engine(start.doc['engine'], start.folder.parents[2] / 'engine')
     command, target, goal = (start.command[name] for name in ('phrase', 'target_index', 'goal_xy'))
-    if command == 'view':
-        raise Refused('views are not supported yet')
     goal = None if goal is None else np.asarray(goal, float)
     scene = planner.Scene(start.pile.part_bytes, np.asarray(rollout['body_poses_xyz_wxyz'][0]), start.static_boxes)
     demo = Recovery(arm, scene, command, target, dict(goal=None if goal is None else goal.tolist()))

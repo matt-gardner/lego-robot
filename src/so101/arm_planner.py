@@ -729,21 +729,25 @@ def image_position(camera, point, fovy):
     return .5 + focal * local[0] / -local[2] * 480 / 640, .5 - focal * local[1] / -local[2], float(np.linalg.norm(local))
 
 
-def plan_view(arm, scene, target, rng):
+def plan_view(arm, scene, target, rng, here=None):
+    """Joints from which the wrist camera sees the piece in the middle. From joints ``here`` the nearest such view that works."""
     centre, others = scene.centre(target), scene.others(target)
     tree, wrist = cKDTree(np.vstack([others, scene.clouds[target]])), WristView(arm, scene)
     fovy = float(wrist.model.cam_fovy[wrist.camera])
     out = centre[:2] / np.linalg.norm(centre[:2])
     options = [(dz, back, side, turn) for dz in np.arange(.04, .105, .01) for back in np.arange(-.08, .081, .02)
                for side in np.arange(-.06, .061, .02) for turn in np.radians((-60, -30, 0, 30, 60))]
-    why, looks = 'no centred view in reach', 0
-    for i in rng.permutation(len(options))[:400]:
+    why, looks, start = 'no centred view in reach', 0, np.r_[arm.home[:5], CLOSED] if here is None else np.asarray(here, float)
+    place = lambda option: np.r_[centre[:2] - out * option[1] + np.array([-out[1], out[0]]) * option[2], centre[2] + option[0]]
+    order = rng.permutation(len(options))
+    if here is not None:
+        order = sorted(order, key=lambda i: np.linalg.norm(place(options[i]) - arm.site(start)[:3]))
+    for i in order[:400]:
         if looks == 8:
             break
-        dz, back, side, turn = options[i]
-        site = np.r_[centre[:2] - out * back + np.array([-out[1], out[0]]) * side, centre[2] + dz]
+        turn, site = options[i][3], place(options[i])
         heading = math.atan2(out[1], out[0]) + turn
-        q = arm.ik(site, heading, arm.home)
+        q = arm.ik(site, heading, start)
         if q is None:
             continue
         q = np.r_[q, CLOSED]
@@ -751,7 +755,9 @@ def plan_view(arm, scene, target, rng):
         if seen is None or max(abs(seen[0] - .5), abs(seen[1] - .5)) > .1 or not .07 <= seen[2] <= .15:
             continue
         up = arm.ik(np.r_[site[:2], max(site[2], others[:, 2].max() + .06)], heading, q)
-        path = [np.r_[arm.home[:5], CLOSED], *([] if up is None else [np.r_[up, CLOSED]]), q]
+        path = [start, *([] if up is None else [np.r_[up, CLOSED]]), q]
+        if here is not None and arm.clear([start, q], tree):
+            path = [start, q]
         if not arm.clear(path, tree):
             why = 'arm would hit a piece'
             continue
@@ -759,7 +765,8 @@ def plan_view(arm, scene, target, rng):
         if wrist.pixels(q, scene.poses, target) < 1.1 * VIEW_PIXELS:
             why = 'piece is hidden or too small'
         else:
-            return dict(path=path[1:], wrist=wrist, fovy=fovy)
+            found = dict(path=path[1:], wrist=wrist, fovy=fovy)
+            return found if here is None else dict(found, route=path[1:-1])
     raise NoPlan(why)
 
 
