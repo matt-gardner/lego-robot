@@ -60,6 +60,11 @@ def test_a_saved_grip_goes_on_exactly(more):
 
 
 @needs_still
+def test_one_body_s_impulses_equal_the_ledger():
+    assert engine('impulses', reuse=True, **STILL) == dict(different=0, kinds=['arm', 'pile', 'static'])
+
+
+@needs_still
 def test_a_block_barely_beyond_the_friction_limit_still_slides():
     pytest.importorskip('scipy')
     for share in ('.99', '1.001'):

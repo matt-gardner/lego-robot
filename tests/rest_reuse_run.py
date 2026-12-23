@@ -1,6 +1,6 @@
 """Stepping behind test_rest_reuse.py; the engine reads its settings once, so every setting needs its own process.
 
-usage: rest_reuse_run.py motion LEDGER | balance | sequence NAMES | resume | slide SHARE   (settings from the environment; prints JSON)
+usage: rest_reuse_run.py motion LEDGER | balance | sequence NAMES | resume | impulses | slide SHARE   (settings from the environment; prints JSON)
 """
 import copy
 import hashlib
@@ -101,6 +101,27 @@ def resume():
     return out
 
 
+def impulses():
+    """Every body's contacts by `last_contact_impulses` and by the full ledger, while a piece is gripped and lifted."""
+    world, schedule = build(), FIXTURE['schedule']
+    world.configure_impulse_ledger()
+    run(world, [(goal, ticks // 8) for goal, ticks in schedule[:CLOSING + 1]], hashlib.sha256())
+    different, kinds = 0, set()
+    for goal in [schedule[CLOSING + 1][0]] * 20 + [goal for goal, _ in schedule[CLOSING + 2:CLOSING + 22]]:
+        run(world, [(goal, 1)], hashlib.sha256())
+        for body in range(1, len(world.poses()) + 1):
+            last = world.impulse_ledger(body_id=body)['last_native_interval']
+            rows = []
+            for row in last['pairs']:
+                mine = row['a']['body_id'] == body
+                other = row['b' if mine else 'a']
+                rows.append((mine, other['kind'], other['link_id'] if other['kind'] == 'arm' else other['body_id'], row['impulse_on_b_world_ns'], row['normal_impulse_on_b_world_ns']))
+                kinds.add(other['kind'])
+            contacts, gravity = world.last_contact_impulses(body)
+            different += [tuple(row) for row in contacts] != rows or [gravity] != [row['impulse_world_ns'] for row in last['gravity']]
+    return dict(different=different, kinds=sorted(kinds))
+
+
 def slide(share):
     """A block for one second on a slope at ``share`` of the friction limit (coefficient 1): distance slid."""
     sys.path.insert(0, str(Path(__file__).parents[1] / 'rust/legophys/fasttests'))
@@ -123,4 +144,4 @@ def slide(share):
 
 if __name__ == '__main__':
     what, *values = sys.argv[1:]
-    print(json.dumps(dict(motion=lambda ledger: motion(int(ledger)), balance=balance, sequence=sequence, resume=resume, slide=lambda share: slide(float(share)))[what](*values)))
+    print(json.dumps(dict(motion=lambda ledger: motion(int(ledger)), balance=balance, sequence=sequence, resume=resume, impulses=impulses, slide=lambda share: slide(float(share)))[what](*values)))

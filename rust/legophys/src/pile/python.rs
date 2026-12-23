@@ -696,6 +696,25 @@ impl World {
     fn clear_impulse_ledger(&mut self) {
         self.impulse_observer.invalidate();
     }
+    /// What pushed one body in the last tick, straight from the impulse ledger: `(contacts, gravity)`, or None without a
+    /// recorded tick. A contact is `(body_is_a, other_kind, other_id, impulse_on_b, normal_impulse_on_b)` in the ledger's
+    /// order, with its values in N s (world axes); `other_kind` is "arm", "static" or "pile" and `other_id` the link or
+    /// body ID. Reading a body this way skips the export of everything else that `impulse_ledger` does first.
+    #[allow(clippy::type_complexity)]
+    fn last_contact_impulses(&self, body_id: usize) -> PyResult<Option<(Vec<(bool, &'static str, Option<usize>, [f64; 3], [f64; 3])>, [f64; 3])>> {
+        if body_id >= self.bodies.len() {
+            return Err(PyValueError::new_err("unknown body ID (arm link IDs use a separate namespace)"));
+        }
+        let Some(last) = &self.impulse_observer.last else { return Ok(None) };
+        let me = Some(body_id);
+        let contacts = last.pairs.iter().filter(|r| r.a.body_id == me || r.b.body_id == me).map(|r| {
+            let body_is_a = r.a.body_id == me;
+            let other = if body_is_a { &r.b } else { &r.a };
+            (body_is_a, other.kind, other.link_id.or(other.body_id), r.impulse_on_b_world_ns, r.normal_impulse_on_b_world_ns)
+        });
+        let gravity = last.gravity.iter().filter(|g| g.body_id == body_id).fold([0.; 3], |s, g| std::array::from_fn(|k| s[k] + g.impulse_world_ns[k]));
+        Ok(Some((contacts.collect(), gravity)))
+    }
     /// Last ONE native interval, not a batch average or a fresh force sensor.
     #[pyo3(signature=(body_id=None))]
     fn impulse_ledger<'py>(&self, py: Python<'py>, body_id: Option<usize>) -> PyResult<Bound<'py, PyAny>> {

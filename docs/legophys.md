@@ -1254,6 +1254,9 @@ bit, also in mid-grasp (0.6.20 lost the memory, a difference of rounding size).
 `reset()` keeps whether the impulse ledger is on; `World.restore()` starts with
 it off.
 
+`World.last_contact_impulses(body_id)` returns one body's contacts and gravity
+of the last tick with exactly the ledger's values, without exporting the rest.
+
 Two further switches need it and are off by default as well:
 
 - `LEGOPHYS_STILL_PAIRS=1` (`src/pile/still.rs`) keeps the contacts of a pair
