@@ -1,4 +1,6 @@
 """Closed-loop trials: measured by the recorder's checks, driven at 30 targets a second, fed the training inputs."""
+from pathlib import Path
+import sys
 from types import SimpleNamespace
 
 import numpy as np
@@ -165,6 +167,19 @@ def test_targets_outside_the_joint_range_are_held_at_its_edge_and_counted():
     assert np.max(made.demo.recorder.requested) == 2. and made.outcome()['progress']['clipped_targets'] == 3
     with pytest.raises(ValueError):
         made.run(np.full((3, 6), np.nan))
+
+
+def test_recordings_for_different_engines_are_not_mixed():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+    from run_policy_trials import different_engines
+
+    def made(ident, build, **settings):
+        return ident, SimpleNamespace(doc=dict(engine=dict(native_sha256=build * 64, settings=settings)))
+
+    assert different_engines([]) == different_engines([made('a', '1', x='0', y='1'), made('b', '1', y='1', x='0')]) == []
+    for other in (made('b', '1', x='1'), made('b', '2', x='0')):
+        lines = different_engines([made('a', '1', x='0'), other])
+        assert len(lines) == 2 and lines[1].endswith(': b')
 
 
 def test_messages_arrive_whole_once_and_a_stop_ends_the_wait(tmp_path):
