@@ -1,4 +1,5 @@
 """Collection counts the same windows that training will use."""
+import json
 from pathlib import Path
 import sys
 
@@ -24,6 +25,14 @@ def test_push_strokes_and_the_return_home_are_split_by_phase():
     stroke = ['approach'] * 5 + ['descend'] * 3 + ['push'] * 4
     phase = ['settle'] * 2 + stroke + ['retract'] * 6 + stroke + ['retract'] * 16 + ['rest'] * 5
     assert list_push_strokes.stroke_ranges(phase, 10) == ([(2, 20), (20, 38)], 38)
+
+
+def test_failed_attempts_are_counted_per_pile_and_command(tmp_path):
+    log = tmp_path / 'attempts.jsonl'
+    assert not collect.failures(log)
+    rows = [('a', 'grasp', False), ('a', 'grasp', True), ('a', 'place', None), ('b', 'grasp', False), ('b', 'grasp', False)]
+    log.write_text(''.join(json.dumps(dict(pile=pile, command=command, success=success)) + '\n' for pile, command, success in rows))
+    assert collect.failures(log) == {('a', 'grasp'): 1, ('a', 'place'): 1, ('b', 'grasp'): 2}
 
 
 def test_windows_do_not_overlap_and_need_history_and_horizon(monkeypatch):
