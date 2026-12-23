@@ -1239,6 +1239,19 @@ older Mac target-67 pass as Linux certification.
 These checks do not certify general pile or grasp stability; the V3 hold
 failure and late-settling evidence below remain unchanged.
 
+## Reusing the solve of groups at rest
+
+`LEGOPHYS_REST_REUSE=1` (off by default; `0` or unset runs none of it) lets a
+group of touching pieces that is at rest keep its last contact solution while
+its contacts and velocities stay as they were (`src/pile/rest.rs`). It acts in
+arm worlds only. Groups the arm or a held piece touches are always solved.
+Contacts are still detected every tick. `legophys.CONFIG` reports the setting
+and `World.rest_counts()` the groups reused and solved.
+
+The memory belongs to the world and is not saved: other worlds in the process
+do not change a result, and a restored world differs from the uninterrupted
+one by rounding only.
+
 ## Compiled MJCF scenes
 
 With the wheel installed, from the repository root:

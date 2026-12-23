@@ -26,7 +26,7 @@ pub(crate) struct Region<'a> {
     pub off: f64,
     pub points: Vec<D>,
     pub inside: &'a dyn Fn(&D) -> bool,
-    pub crossings: &'a dyn Fn(&D, &D) -> Vec<f64>,
+    pub crossings: &'a dyn Fn(&D, &D, &mut dyn FnMut(f64)),
 }
 
 /// Vertices and edges of a cuboid or convex-hull leaf, in its own frame.
@@ -59,19 +59,17 @@ pub(crate) fn box_face_inside(half: Vector3<f32>, axis: usize) -> impl Fn(&D) ->
     move |p: &D| (0..3).all(|j| j == axis || p[j].abs() <= h[j] + tol)
 }
 
-pub(crate) fn box_face_crossings(half: Vector3<f32>, axis: usize) -> impl Fn(&D, &D) -> Vec<f64> {
+pub(crate) fn box_face_crossings(half: Vector3<f32>, axis: usize) -> impl Fn(&D, &D, &mut dyn FnMut(f64)) {
     let h = half.cast::<f64>();
-    move |p0: &D, dp: &D| {
-        let mut ts = Vec::new();
+    move |p0: &D, dp: &D, visit: &mut dyn FnMut(f64)| {
         for j in 0..3 {
             if j == axis || dp[j].abs() < 1e-12 {
                 continue;
             }
             for s in [-1., 1.] {
-                ts.push((s * h[j] - p0[j]) / dp[j]);
+                visit((s * h[j] - p0[j]) / dp[j]);
             }
         }
-        ts
     }
 }
 
@@ -92,19 +90,24 @@ pub(crate) fn box_face_points(half: Vector3<f32>, axis: usize, s: f64) -> Vec<D>
 
 /// (gap, point on the region, point on the polytope), frame 1; at most 4, deepest first.
 pub(crate) fn patch(r: &Region, other: &dyn Shape, pose: &Isometry3<f32>, prediction: f32) -> Option<Vec<(f64, D, D)>> {
-    let (pv, pe) = polytope(other)?;
-    let pfaces = crate::face_normal::faces(other)?;
+    let hull = other.as_convex_polyhedron();
+    let (corners, sides) = if hull.is_none() { polytope(other)? } else { Default::default() };
+    let pv = hull.map_or(&corners[..], |h| h.points());
+    let edge = |k: usize| hull.map_or_else(|| sides[k], |h| (h.edges()[k].vertices[0] as usize, h.edges()[k].vertices[1] as usize));
+    let edges = hull.map_or(sides.len(), |h| h.edges().len());
+    let planes = crate::face_normal::faces(other)?;
     let f = r.f;
     let pred = prediction as f64;
     let gap_of = |x: &D| f.dot(x) - r.off;
     let inv = pose.inverse();
-    // Entry of the line p + t f into the polytope (clipping in frame 2).
+    // Entry of the line p + t f into the polytope (clipping in frame 2); None as soon as it is known to lie beyond
+    // the prediction distance, where the caller drops it (jaw hulls have thousands of faces).
     let entry = |p: &D| -> Option<f64> {
         let o = inv * Point3::from(p.cast::<f32>());
         let d = inv.rotation * f.cast::<f32>();
         let (mut lo, mut hi) = (f64::NEG_INFINITY, f64::INFINITY);
-        for (nn, dd, _) in &pfaces {
-            let (a, b) = (nn.dot(&d) as f64, (*dd - nn.dot(&o.coords)) as f64);
+        for (nn, dd, _) in planes.iter() {
+            let (a, b) = (nn.dot(&d) as f64, (dd - nn.dot(&o.coords)) as f64);
             if a.abs() < 1e-12 {
                 if b < 0. {
                     return None;
@@ -113,11 +116,20 @@ pub(crate) fn patch(r: &Region, other: &dyn Shape, pose: &Isometry3<f32>, predic
             }
             let t = b / a;
             if a > 0. { hi = hi.min(t) } else { lo = lo.max(t) }
+            if lo > pred || lo > hi {
+                return None;
+            }
         }
         (lo <= hi && lo.is_finite()).then_some(lo)
     };
     let mut pts: Vec<(f64, D, D)> = Vec::new();
-    let xs: Vec<D> = pv.iter().map(|q| (*pose * q).coords.cast::<f64>()).collect();
+    // Gaps in the polytope's own frame, single precision: enough to drop everything clearly beyond the prediction
+    // distance; what remains is placed and tested exactly.
+    const FAR: f32 = 1e-2;
+    let along = inv.rotation * f.cast::<f32>();
+    let level = (r.off - f.dot(&pose.translation.vector.cast::<f64>())) as f32 + prediction + FAR;
+    let far: Vec<bool> = pv.iter().map(|q| along.dot(&q.coords) > level).collect();
+    let place = |i: usize| (*pose * pv[i]).coords.cast::<f64>();
     let push = |x: D, pts: &mut Vec<(f64, D, D)>| {
         let g = gap_of(&x);
         let p = x - f * g;
@@ -125,22 +137,26 @@ pub(crate) fn patch(r: &Region, other: &dyn Shape, pose: &Isometry3<f32>, predic
             pts.push((g, p, x));
         }
     };
-    for x in &xs {
-        push(*x, &mut pts);
+    for i in (0..pv.len()).filter(|&i| !far[i]) {
+        push(place(i), &mut pts);
     }
-    for &(a, b) in &pe {
-        let (x0, x1) = (xs[a], xs[b]);
+    for (a, b) in (0..edges).map(edge) {
+        // The gap is linear along an edge: with both ends beyond the prediction distance no point of it qualifies.
+        if far[a] && far[b] {
+            continue;
+        }
+        let (x0, x1) = (place(a), place(b));
         let dx = x1 - x0;
         let (p0, dp) = (x0 - f * gap_of(&x0), dx - f * f.dot(&dx));
-        let mut ts = (r.crossings)(&p0, &dp);
-        let gd = f.dot(&dx);
-        if gd.abs() > 1e-12 {
-            ts.push((pred - gap_of(&x0)) / gd);
-        }
-        for t in ts {
+        let mut visit = |t: f64| {
             if (0.0..=1.0).contains(&t) {
                 push(x0 + dx * t, &mut pts);
             }
+        };
+        (r.crossings)(&p0, &dp, &mut visit);
+        let gd = f.dot(&dx);
+        if gd.abs() > 1e-12 {
+            visit((pred - gap_of(&x0)) / gd);
         }
     }
     for p in &r.points {

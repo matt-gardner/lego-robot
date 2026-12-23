@@ -23,7 +23,7 @@ pub(crate) const FLAT_CAP: f32 = 1e-5;
 const RESTING_BAND: f32 = 0.02;
 
 // Face enumeration / interior test: the one shared helper (face_normal.rs).
-fn faces(shape: &SharedShape) -> Option<Vec<(Vector3<f32>, f32, usize)>> {
+fn faces(shape: &SharedShape) -> Option<crate::face_normal::Planes> {
     crate::face_normal::faces(shape.as_ref())
 }
 
@@ -175,10 +175,13 @@ fn flat_cap_patch<D: Copy + Default>(
     let (r, h) = (c.radius as f64, c.half_height as f64);
     let tol = 1e-7 * (1. + r);
     let inside = |p: &crate::flat_patch::D| p.x * p.x + p.z * p.z <= (r + tol) * (r + tol);
-    let crossings = |p0: &crate::flat_patch::D, dp: &crate::flat_patch::D| {
+    let crossings = |p0: &crate::flat_patch::D, dp: &crate::flat_patch::D, visit: &mut dyn FnMut(f64)| {
         let (aa, bb, cc) = (dp.x * dp.x + dp.z * dp.z, 2. * (p0.x * dp.x + p0.z * dp.z), p0.x * p0.x + p0.z * p0.z - r * r);
         let disc = bb * bb - 4. * aa * cc;
-        if aa > 0. && disc >= 0. { vec![(-bb - disc.sqrt()) / (2. * aa), (-bb + disc.sqrt()) / (2. * aa)] } else { Vec::new() }
+        if aa > 0. && disc >= 0. {
+            visit((-bb - disc.sqrt()) / (2. * aa));
+            visit((-bb + disc.sqrt()) / (2. * aa));
+        }
     };
     let points = (0..64)
         .map(|k| {

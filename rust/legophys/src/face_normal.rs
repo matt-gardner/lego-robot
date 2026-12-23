@@ -25,7 +25,7 @@
 //! and non-face contacts keep parry's manifold. Off: LEGOPHYS_NO_FACE_NORMAL=1.
 use rapier3d::na::{Isometry3, Point3, Unit, Vector3};
 use rapier3d::parry::query::{ContactManifold, TrackedContact};
-use rapier3d::parry::shape::{PackedFeatureId, Shape};
+use rapier3d::parry::shape::{PackedFeatureId, Shape, SharedShape};
 
 /// Deepest penetration handled here (mm); deeper contacts stay with parry/D1.
 pub(crate) const SHALLOW: f32 = 0.02;
@@ -43,8 +43,58 @@ pub(crate) fn enabled() -> bool {
     *ON.get_or_init(|| !crate::env_on("LEGOPHYS_NO_FACE_NORMAL"))
 }
 
+pub(crate) type Planes = std::rc::Rc<Vec<(Vector3<f32>, f32, usize)>>;
+
+/// Hulls built by this process so far. Whatever is remembered under a hull's address (`ByAddress`) is forgotten when
+/// this changes: a freed hull's address can be given to another one, and similar bricks share vertices and normals.
+static HULLS_BUILT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Forget everything remembered by address, on every thread. For shapes that come to life other than by `convex_hull`.
+pub(crate) fn hulls_built() {
+    HULLS_BUILT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The way every world makes its hulls.
+pub(crate) fn convex_hull(points: &[Point3<f32>]) -> Option<SharedShape> {
+    let hull = SharedShape::convex_hull(points);
+    hulls_built();
+    hull
+}
+
+/// Facts about hulls, keyed by the address of their vertices; empty again once any hull has been built.
+pub(crate) struct ByAddress<K, T> {
+    built: u64,
+    facts: std::collections::HashMap<K, T>,
+}
+
+impl<K, T> Default for ByAddress<K, T> {
+    fn default() -> Self {
+        Self { built: 0, facts: Default::default() }
+    }
+}
+
+impl<K: std::hash::Hash + Eq, T> ByAddress<K, T> {
+    pub fn get(&mut self, key: &K) -> Option<&T> {
+        let built = HULLS_BUILT.load(std::sync::atomic::Ordering::Relaxed);
+        if self.built != built || self.facts.len() > 4096 {
+            self.facts.clear();
+            self.built = built;
+        }
+        self.facts.get(key)
+    }
+    /// Call after `get`, which decides whether older facts still hold.
+    pub fn insert(&mut self, key: K, fact: T) {
+        self.facts.insert(key, fact);
+    }
+}
+
+thread_local! {
+    /// Face planes of convex hulls, keyed by the hull's vertex buffer.
+    static PLANES: std::cell::RefCell<ByAddress<(usize, usize), Planes>> = std::cell::RefCell::default();
+}
+
 /// Face planes (outward unit normal, offset d, index) of a planar-faced leaf.
-pub(crate) fn faces(shape: &dyn Shape) -> Option<Vec<(Vector3<f32>, f32, usize)>> {
+pub(crate) fn faces(shape: &dyn Shape) -> Option<Planes> {
     if let Some(c) = shape.as_cuboid() {
         let mut v = Vec::new();
         for i in 0..3 {
@@ -54,12 +104,22 @@ pub(crate) fn faces(shape: &dyn Shape) -> Option<Vec<(Vector3<f32>, f32, usize)>
                 v.push((n, c.half_extents[i], v.len()));
             }
         }
-        Some(v)
+        Some(v.into())
     } else if let Some(h) = shape.as_convex_polyhedron() {
-        Some(h.faces().iter().enumerate().map(|(k, f)| {
-            let p = h.points()[h.vertices_adj_to_face()[f.first_vertex_or_edge as usize] as usize];
-            (f.normal.into_inner(), f.normal.dot(&p.coords), k)
-        }).collect())
+        let points = h.points();
+        let key = (points.as_ptr() as usize, points.len());
+        PLANES.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            if let Some(planes) = cache.get(&key) {
+                return Some(planes.clone());
+            }
+            let planes: Planes = std::rc::Rc::new(h.faces().iter().enumerate().map(|(k, f)| {
+                let p = points[h.vertices_adj_to_face()[f.first_vertex_or_edge as usize] as usize];
+                (f.normal.into_inner(), f.normal.dot(&p.coords), k)
+            }).collect());
+            cache.insert(key, planes.clone());
+            Some(planes)
+        })
     } else {
         None
     }
@@ -103,9 +163,37 @@ fn face_side(face: &dyn Shape, other: &dyn Shape, pos: &Isometry3<f32>) -> Optio
     let sm = other.as_support_map()?;
     let fs = faces(face)?;
     let support = |dir: &Vector3<f32>| pos * sm.local_support_point(&pos.inverse_transform_vector(dir));
-    fs.iter()
-        .map(|(n, d, k)| (n.dot(&support(&-n).coords) - d, *k, *n))
-        .max_by(|a, b| a.0.total_cmp(&b.0))
+    if fs.len() <= 6 {
+        return fs.iter()
+            .map(|(n, d, k)| (n.dot(&support(&-n).coords) - d, *k, *n))
+            .max_by(|a, b| a.0.total_cmp(&b.0));
+    }
+    // Same result as the exhaustive maximum (last one on ties). A face's value is the smallest n.x - d over `other`,
+    // so any point of `other` bounds it from above: faces whose bound is below the best value found (slack for f32
+    // rounding) need no support query. Jaw hulls have thousands of faces and two or three candidates.
+    const SLACK: f32 = 1e-2;
+    let mut points = vec![support(&Vector3::x())];
+    let guess = fs.iter().max_by(|a, b| {
+        (a.0.dot(&points[0].coords) - a.1).total_cmp(&(b.0.dot(&points[0].coords) - b.1))
+    })?;
+    points.push(support(&-guess.0));
+    let floor = guess.0.dot(&points[1].coords) - guess.1;
+    let mut best: Option<(f32, usize, Vector3<f32>)> = None;
+    for (n, d, k) in fs.iter() {
+        let limit = best.map_or(floor, |b| b.0.max(floor)) - SLACK;
+        if points.iter().any(|p| n.dot(&p.coords) - d < limit) {
+            continue;
+        }
+        let point = support(&-n);
+        let value = n.dot(&point.coords) - d;
+        if best.is_none_or(|b| value.total_cmp(&b.0).is_ge()) {
+            best = Some((value, *k, *n));
+            if points.len() < 6 {
+                points.push(point);
+            }
+        }
+    }
+    best
 }
 
 /// Exact face contact of `other` on `face` (frames as `face_side`), or None
