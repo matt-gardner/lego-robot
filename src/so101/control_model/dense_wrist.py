@@ -117,10 +117,17 @@ class LiveWristScene:
         self._started = frame, self.renderer.trace(self._profile['seed'] + frame)
 
     def render_wrist(self, frame):
-        if self._started is None or self._started[0] != frame:
-            self.start_wrist(frame)
-        pixels, self._started = self._started[1], None
-        return self.renderer.image(pixels)
+        """The image of this frame. Very rarely (once in 4,000 frames so far) a trace shows only the empty background; it is repeated."""
+        for _ in range(3):
+            if self._started is None or self._started[0] != frame:
+                self.start_wrist(frame)
+            pixels, self._started = self._started[1], None
+            image = self.renderer.image(pixels)
+            # From inside a piece the camera sees plain black, which is right; the empty background is grey.
+            if np.ptp(image, axis=(0, 1)).max() > 2 or image.max() < 60:
+                return image
+            print(f'blank_wrist_image frame {frame} of pile {self._pile[:12]}, target {self.target_index}; tracing it again', flush=True)
+        raise RuntimeError(f'the wrist image of frame {frame} stays blank')
 
     def wrist_label_window(self, frames):
         """Visibility and depth of the target and destination at each frame, from one batch of rays."""
