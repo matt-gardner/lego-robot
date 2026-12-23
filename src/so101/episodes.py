@@ -7,6 +7,7 @@ so they are judged by the same checks.
 """
 from collections import Counter, OrderedDict, deque
 import copy
+import pickle
 
 import numpy as np
 
@@ -94,6 +95,26 @@ class PreparedStart:
         trial.demo.world = trial.demo.recorder.world = world
         trial.demo.recorder.spent = 0.  # The physics time limit is for the episode, not for preparing it.
         return trial
+
+
+class ArmPickler(pickle.Pickler):
+    """Leaves out the robot, which every process has already and which cannot be pickled."""
+
+    def __init__(self, file, arm):
+        super().__init__(file, protocol=pickle.HIGHEST_PROTOCOL)
+        self.arm = arm
+
+    def persistent_id(self, value):
+        return 'arm' if value is self.arm else None
+
+
+class ArmUnpickler(pickle.Unpickler):
+    def __init__(self, file, arm):
+        super().__init__(file)
+        self.arm = arm
+
+    def persistent_load(self, name):
+        return self.arm
 
 
 class Slot:

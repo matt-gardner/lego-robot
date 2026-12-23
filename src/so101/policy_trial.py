@@ -146,8 +146,15 @@ class PolicyTrial:
 
     def observe(self):
         """New observations as arrays, including the target last applied before each. Joints are in radians."""
+        rows, self.sent = self.demo.recorder.observations[self.sent:], len(self.demo.recorder.observations)
+        return self._arrays(rows)
+
+    def newest(self, count):
+        """The last ``count`` observations as from ``observe``, whether or not they were returned before."""
+        return self._arrays(self.demo.recorder.observations[-count:])
+
+    def _arrays(self, rows):
         recorder = self.demo.recorder
-        rows, self.sent = recorder.observations[self.sent:], len(recorder.observations)
         time, _, q, arm, bodies = zip(*rows)
         ticks = np.rint(np.asarray(time) / DT).astype(int)
         applied = [recorder.applied[tick - 1] if tick else np.full(6, np.nan) for tick in ticks]
@@ -237,6 +244,18 @@ class PolicyTrial:
             else:
                 self.opened, recorder.phase = None, 'move'
                 recorder.observations = [(t, 'move' if phase == 'view' else phase, *rest) for t, phase, *rest in recorder.observations]
+
+    def now(self):
+        """How the attempt stands at this moment, for logs and rewards. Lengths are in millimetres."""
+        demo, recorder = self.demo, self.demo.recorder
+        state = dict(lift_mm=self._lifted() * 1e3, touching=sorted(int(link) for link in recorder.touching), window_open=self.opened is not None)
+        if self.command == 'view':
+            seen = planner.image_position(demo.arm.site(recorder.q[-1], 'wrist_cam'), demo.centre(), demo.plan['fovy'])
+            state['off_centre'] = None if seen is None else float(max(abs(seen[0] - .5), abs(seen[1] - .5)))
+        elif self.command != 'grasp':
+            centre = demo.pose if self.command == 'place' else demo.centre()
+            state['goal_error_mm'] = float(np.linalg.norm(centre[:2] - np.asarray(self.goal)) * 1e3)
+        return state
 
     def outcome(self):
         """The verdict and, whatever it is, how far the attempt came. Lengths are in millimetres."""
