@@ -194,6 +194,8 @@ impl World {
     /// Reported ids, frictions and annuli of table leaves 1.. (derived state;
     /// the table shape itself travels in snapshots).
     fn rebuild_table_metadata(&mut self) {
+        // Contacts and solves remembered against the old table no longer hold.
+        self.rest = Default::default();
         self.table_leaves.clear();
         self.table_annuli = crate::collision::Annuli::new();
         self.static_leaves = if self.static_parts.is_empty() {
