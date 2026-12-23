@@ -31,7 +31,7 @@ import numpy as np
 from so101 import arm_planner as planner
 from so101.demo_recorder import ENGINE_SETTINGS, ENGINE_SHA256, engine, record
 from so101.pile_state import load_pile
-from so101.sft_view import HORIZON, SftView, continuous_ranges, current, next_validation_piles, starts
+from so101.sft_view import HORIZON, SftView, continuous_ranges, current, held_sets, next_validation_piles, starts, upcoming_piles
 from so101.trajectory_data import iter_trajectories, load_trajectory, policy_rows, save_trajectory
 
 COMMANDS = ('view', 'grasp', 'push', 'place')
@@ -130,12 +130,19 @@ def reserved_piles(data):
     """Validation and evaluation piles from the current SFT view."""
     report = SftView(data / 'sft/revisions' / current(data / 'sft')).report
     names = {key.split('/')[0] for key in report['validation_segments']} | set(report.get('validation_piles', {}))
-    coming = next_validation_piles(data / 'sft')
+    coming = upcoming_piles(data / 'sft')
     return names | set(coming), {row['pile_sha256'] for row in report['reserved_entries']} | set(coming.values())
 
 
-def validation_piles(data):
-    """Piles whose new recordings become validation data. While the set is closed they wait on disk for it to open."""
+def validation_piles(data, held_set=None):
+    """Piles whose new recordings become validation data. While the set is closed they wait on disk for it to open.
+
+    With ``held_set`` these are the piles of that future set only.
+    """
+    if held_set:
+        if held_set not in (sets := held_sets(data / 'sft')):
+            raise SystemExit(f'no held set {held_set!r}; there are {sorted(sets)}')
+        return sets[held_set]
     report = SftView(data / 'sft/revisions' / current(data / 'sft')).report
     piles = {**report.get('validation_piles', {}), **next_validation_piles(data / 'sft')}
     if not piles:
@@ -143,9 +150,9 @@ def validation_piles(data):
     return piles
 
 
-def usable_piles(data, requested, fewest=1, most=10 ** 9, validation=False):
+def usable_piles(data, requested, fewest=1, most=10 ** 9, validation=False, held_set=None):
     if validation:
-        reserved = validation_piles(data)
+        reserved = validation_piles(data, held_set)
         if other := set(requested or ()) - set(reserved):
             raise SystemExit(f'not reserved for validation: {sorted(other)}')
         piles = {name: load_pile(data / 'piles' / name) for name in requested or sorted(reserved)}
@@ -204,6 +211,7 @@ def main():
     parser.add_argument('--goal', type=int, default=0, help='recordings of each command to reach before balancing training windows')
     parser.add_argument('--mix', nargs='+', type=share, help='share of attempts per command, such as push=4 view=1; replaces --commands, --goal and balancing')
     parser.add_argument('--validation', action='store_true', help='record validation data on the piles reserved for it, and on no others')
+    parser.add_argument('--set', dest='held_set', help='with --validation: record on this future set from validation_piles.py instead')
     args = parser.parse_args()
     if args.out.resolve() != args.data.resolve():
         args.out.mkdir(parents=True, exist_ok=True)
@@ -212,7 +220,7 @@ def main():
                 (args.out / name).symlink_to((args.data / name).resolve())
     context, rng = multiprocessing.get_context('spawn'), np.random.default_rng(args.seed)
     with ProcessPoolExecutor(1, mp_context=context) as scan:  # Reading every pile leaves about 1 GB behind in the process.
-        piles = scan.submit(usable_piles, args.data, args.piles, args.fewest_pieces, args.most_pieces, args.validation).result()
+        piles = scan.submit(usable_piles, args.data, args.piles, args.fewest_pieces, args.most_pieces, args.validation, args.held_set).result()
     held = reserved_piles(args.data)[0] - (set(piles) if args.validation else set())
     done, failed, used, windows, saved, chosen = Counter(), Counter(), {}, Counter(), Counter(), set(piles)
     for trajectory in iter_trajectories(args.out / 'trajectories'):
