@@ -2430,8 +2430,6 @@ pub(crate) fn arm_solver_steps(robot: &arm::coupled::Robot, catalog_parts: bool)
 }
 
 thread_local! {
-    /// B: bounded-safety F4 latch (pairs currently being depenetrated); see LEGOPHYS_PROJ_SAFETY_UM.
-    static SAFETY_LATCH: std::cell::RefCell<std::collections::HashSet<(usize, usize)>> = std::cell::RefCell::new(std::collections::HashSet::new());
     /// Initial-state repair pass in progress (see `repair_initial_overlaps`).
     static INITIAL_REPAIR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Pairs repaired by the current pass: (a, b, depth mm before).
@@ -3309,8 +3307,7 @@ fn advance_scene(
                 // (normal F4 target, down to the skin) until it is back within the skin; pairs
                 // that never exceed s are never projected.
                 let full = std::env::var_os("LEGOPHYS_PROJ_SAFETY_NOLATCH").is_none();
-                SAFETY_LATCH.with(|l| {
-                    let mut l = l.borrow_mut();
+                rest::with_deep(|l| {
                     let mut deep_now = std::collections::HashSet::new();
                     for p in projections.iter() {
                         let depth = p.2.norm() / 0.3 + 0.005;

@@ -14,6 +14,7 @@ const MOVED: (f64, f64) = (2e-5, 5e-7);
 /// Faster pieces (mm/s, rad/s) are always looked at: some rows depend on where a piece is heading.
 const SLOW: (f64, f64) = (1e-2, 1e-3);
 
+#[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
 struct Found {
     poses: [Isometry3<f64>; 2],
     prediction: f32,
@@ -24,6 +25,7 @@ struct Found {
 
 /// By body pair; belongs to the world (rest.rs).
 #[derive(Default)]
+#[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Pairs(HashMap<(usize, usize), Found>);
 
 pub(crate) fn on() -> bool {
@@ -45,6 +47,11 @@ fn same(a: &Isometry3<f64>, b: &Isometry3<f64>) -> bool {
 }
 
 impl Pairs {
+    #[cfg(feature = "python")]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// Forget pairs that left the contact cache; without its manifolds a pair starts anew.
     pub fn keep(&mut self, cache: &BTreeMap<(usize, usize), Pair>) {
         self.0.retain(|key, _| cache.contains_key(key));

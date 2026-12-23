@@ -9,10 +9,14 @@
 //! detection noise, of a neighbour or of a velocity makes the whole group solve again in the same substep. Groups the
 //! arm touches always solve.
 //!
-//! Every world has its own memory, so what else ran in the process never changes a result. It is not part of a
-//! snapshot: a restored world starts without one and solves its first substep.
+//! Every world has its own memory, so what else ran in the process never changes a result. Snapshots carry it, so a
+//! restored world continues bit for bit.
 use crate::{Body, Contact, V};
-use std::{cell::RefCell, collections::HashMap};
+use std::{
+    cell::RefCell,
+    collections::{BTreeSet, HashMap},
+};
+
 
 /// Slower than this (mm/s, rad/s) counts as at rest: 0.0002 mm over a 20 s recording.
 const REST: (f64, f64) = (1e-5, 1e-6);
@@ -25,6 +29,7 @@ const SAME: (f64, f64, f64) = (1e-3, 1e-3, 1.);
 /// Answers kept per group: contact detection can alternate between a few contact sets on a pile that does not move.
 const KEEP: usize = 4;
 
+#[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
 struct Row {
     pair: [usize; 2],
     arms: [V; 2],
@@ -35,6 +40,7 @@ struct Row {
     warm: Option<V>,
 }
 
+#[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
 struct Group {
     bodies: Vec<usize>,
     inverse_mass: Vec<f64>,
@@ -62,13 +68,35 @@ pub(crate) struct Plan {
 
 /// What one world remembers.
 #[derive(Default)]
+#[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Memory {
     /// By lowest body index of the group, latest last.
     groups: HashMap<usize, Vec<Group>>,
-    /// Groups reused and groups solved since the world was built or restored.
+    /// Groups reused and groups solved since the world was built.
     pub counts: (u64, u64),
     /// Contacts of unmoved pairs (still.rs).
     pairs: super::still::Pairs,
+    /// Pairs being pushed apart since they overlapped by more than LEGOPHYS_PROJ_SAFETY_UM.
+    pub deep: BTreeSet<(usize, usize)>,
+}
+
+impl Memory {
+    /// Whether there is anything a snapshot must carry.
+    #[cfg(feature = "python")]
+    pub fn is_empty(&self) -> bool {
+        self.groups.is_empty() && self.pairs.is_empty() && self.deep.is_empty()
+    }
+
+    /// Forget what was found and solved, e.g. when the table changes; pairs being pushed apart stay so.
+    #[cfg(feature = "python")]
+    pub fn forget(&mut self) {
+        *self = Self { deep: std::mem::take(&mut self.deep), ..Self::default() };
+    }
+}
+
+/// The deep pairs of the world being stepped.
+pub(crate) fn with_deep<R>(f: impl FnOnce(&mut BTreeSet<(usize, usize)>) -> R) -> R {
+    MEMORY.with(|m| f(&mut m.borrow_mut().deep))
 }
 
 thread_local! {

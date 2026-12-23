@@ -1,6 +1,6 @@
 """Stepping behind test_rest_reuse.py; the engine reads its settings once, so every setting needs its own process.
 
-usage: rest_reuse_run.py motion LEDGER | balance | sequence NAMES | slide SHARE   (settings from the environment; prints JSON)
+usage: rest_reuse_run.py motion LEDGER | balance | sequence NAMES | resume | slide SHARE   (settings from the environment; prints JSON)
 """
 import copy
 import hashlib
@@ -85,6 +85,22 @@ def sequence(names):
     return dict(digest=digest.hexdigest())
 
 
+def resume():
+    """Save while the jaws close and while they lift; go on, then again from the save in a new and in a used world."""
+    schedule, out = FIXTURE['schedule'], []
+    world = build()
+    run(world, [(goal, ticks // 8) for goal, ticks in schedule[:CLOSING + 1]], hashlib.sha256())
+    for stages in ([(schedule[CLOSING + 1][0], 60)], [(goal, 3) for goal, _ in schedule[CLOSING + 2:CLOSING + 40]]):
+        saved, fresh = world.save(), legophys.World.restore(world.save())
+        digests = [hashlib.sha256() for _ in range(3)]
+        run(world, stages, digests[0])
+        run(fresh, stages, digests[1])
+        fresh.reset(saved)
+        run(fresh, stages, digests[2])
+        out.append([d.hexdigest() for d in digests])
+    return out
+
+
 def slide(share):
     """A block for one second on a slope at ``share`` of the friction limit (coefficient 1): distance slid."""
     sys.path.insert(0, str(Path(__file__).parents[1] / 'rust/legophys/fasttests'))
@@ -107,4 +123,4 @@ def slide(share):
 
 if __name__ == '__main__':
     what, *values = sys.argv[1:]
-    print(json.dumps(dict(motion=lambda ledger: motion(int(ledger)), balance=balance, sequence=sequence, slide=lambda share: slide(float(share)))[what](*values)))
+    print(json.dumps(dict(motion=lambda ledger: motion(int(ledger)), balance=balance, sequence=sequence, resume=resume, slide=lambda share: slide(float(share)))[what](*values)))

@@ -53,6 +53,13 @@ def test_still_pairs_and_the_ledger_agree():
 
 
 @needs_still
+@pytest.mark.parametrize('more', [{}, STILL])
+def test_a_saved_grip_goes_on_exactly(more):
+    for whole, fresh, used in engine('resume', reuse=True, **more):
+        assert whole == fresh == used
+
+
+@needs_still
 def test_a_block_barely_beyond_the_friction_limit_still_slides():
     pytest.importorskip('scipy')
     for share in ('.99', '1.001'):

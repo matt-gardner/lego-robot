@@ -1248,9 +1248,11 @@ arm worlds only. Groups the arm or a held piece touches are always solved.
 Contacts are still detected every tick. `legophys.CONFIG` reports the setting
 and `World.rest_counts()` the groups reused and solved.
 
-The memory belongs to the world and is not saved: other worlds in the process
-do not change a result, and a restored world differs from the uninterrupted
-one by rounding only.
+The memory belongs to the world and is part of `save()`: other worlds in the
+process do not change a result, and a restored or reset world continues bit for
+bit, also in mid-grasp (0.6.20 lost the memory, a difference of rounding size).
+`reset()` keeps whether the impulse ledger is on; `World.restore()` starts with
+it off.
 
 Two further switches need it and are off by default as well:
 
