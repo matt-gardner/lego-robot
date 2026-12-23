@@ -146,7 +146,7 @@ def resume_training_log(saved: dict, requested_config: dict, step: int,
     for name in ("supervised_validation_probe", "retain_validation_checkpoints"):
         if name in requested_config:
             previous_config.setdefault(name, False)
-    execution_defaults = {"gradient_accumulation": False, "micro_batch_size": 16}
+    execution_defaults = {"gradient_accumulation": False, "micro_batch_size": 16, "off_path": 0.}
     if (requested_config.get('pile_sampler',{}).get('mode')=='parallel' and previous_config.get('batch_size')==1 and requested_config.get('batch_size')==8 and previous_config.get('pile_sampler')==requested_config['pile_sampler'] and saved.get('pile_consumed_cursor')==step):
         execution_defaults['batch_size']=1  # recorded boundary migration, not an optimizer reset
     if (previous_config.get('batch_size')==8 and requested_config.get('batch_size')==32 and requested_config.get('micro_batch_size')==32 and requested_config.get('pile_sampler',{}).get('mode')=='parallel' and previous_config.get('pile_sampler')==requested_config['pile_sampler'] and saved.get('ready_shuffle_contract')=='ready-pile-shuffle-v1' and saved.get('pile_consumed_cursor')==sum(r['batch_size'] for r in saved['steps'])):
@@ -575,6 +575,7 @@ def train(
     render_samples: int = 256,
     motion_inputs: str = "off",
     box_sights: bool = False,
+    off_path: float = 0.,
 ) -> None:
     if (collection / 'CURRENT.json').is_file():  # data/sft: start from the latest published view.
         collection = collection / 'revisions' / current(collection)
@@ -683,6 +684,8 @@ def train(
         motion = {"kind": motion_inputs, **motion_statistics(view.report, collection.parents[2] / "trajectories")}
     if (motion or {"kind": "off"})["kind"] != motion_inputs:
         raise ValueError("The checkpoint has other motion inputs; stage_rolling_continuation.py --add-motion-inputs can add them")
+    if not 0 <= off_path <= 1 or off_path and view is None:
+        raise ValueError("off_path is a chance, and only recordings of an SFT view can be shifted")
     if box_sights and view is None:
         raise ValueError("Only an SFT view has the geometry for box_sights")
     if resume_state is not None and resume_state["log"].get("box_sights", False) != box_sights:
@@ -758,7 +761,7 @@ def train(
             "supervised_validation_probe": supervised_validation_probe_enabled,
             "retain_validation_checkpoints": retain_validation_checkpoints,
             "gradient_accumulation": gradient_accumulation,
-            "micro_batch_size": micro_batch_size,
+            "micro_batch_size": micro_batch_size, "off_path": off_path,
         },
         "dataset": {
             "episodes": len(dataset.episodes), "frames": len(dataset),
@@ -904,7 +907,7 @@ def train(
         assert log['pile_consumed_cursor']==sum(r['batch_size'] for r in log['steps']) and len(log['steps'])==start_step-1
         segment_example_start=log['pile_consumed_cursor']
         make_ds=lambda root: EntityTrajectoryDataset(root,policy.config.chunk_size,history_steps,entity_config.max_entities,normalization=normalization,excluded_sources=excluded,wrist_rgb_provider=dense_provider,current_rgb_only=True,box_sights=box_sights)
-        pile_loader=NativeRolling(snap,dataset,log,make_ds,workers=render_workers,renderer={'samples':render_samples})
+        pile_loader=NativeRolling(snap,dataset,log,make_ds,workers=render_workers,renderer={'samples':render_samples},off_path=off_path)
         atexit.register(pile_loader.close)
     for step in range(start_step, steps + 1):
         if (output / "STOP").exists() or (dense_segment_seconds and time.monotonic()-segment_start>=dense_segment_seconds):
@@ -1008,7 +1011,7 @@ def train(
             row['peak_memory_bytes'] = row['pile_producer']['telemetry']['memory']['peak_with_parent_bytes']
             with (output / 'windows.jsonl').open('a') as stream:
                 stream.write(json.dumps(dict(step=step, revision=row['revision'], windows=[
-                    [w['window_id'], w['recording'], w['sparse_task'], w['sparse_pass']] for w in row['pile_windows']])) + '\n')
+                    [w['window_id'], w['recording'], w['sparse_task'], w['sparse_pass'], *(['off path'] if (w.get('off_path') or {}).get('steps') else [])] for w in row['pile_windows']])) + '\n')
             if log['steps']:
                 earlier = log['steps'][-1]
                 for k in ('pile_producer', 'pile_windows', 'batch_live_samples', 'render_accounting', 'batch_command_targets'):
@@ -1112,6 +1115,8 @@ def main() -> None:
                         help="Also give the model the arm's joint changes, or those and its gap to the last target, in useful units")
     parser.add_argument("--box-sights", action="store_true",
                         help="Describe the piece and goal by direction and apparent size, known everywhere, instead of a box in the image plane")
+    parser.add_argument("--off-path", type=float, default=0.,
+                        help="Chance that a training window is shown with the arm 1 to 4 cm beside its path and leads back; only free-space windows allow it")
     parser.add_argument("--warmup-fraction", type=float, default=.1)
     parser.add_argument("--validation-split", type=Path)
     parser.add_argument("--validation-interval", type=int, help="Steps between validations; 25 for an SFT view, otherwise 250")
@@ -1232,7 +1237,7 @@ def main() -> None:
         args.full_state_checkpoint,
         args.benchmark_only_allow_unadmitted,
         dense_segment_seconds=args.dense_segment_seconds, checkpoint_seconds=args.checkpoint_seconds,
-        render_workers=args.render_workers, render_samples=args.render_samples, motion_inputs=args.motion_inputs, box_sights=args.box_sights,
+        render_workers=args.render_workers, render_samples=args.render_samples, motion_inputs=args.motion_inputs, box_sights=args.box_sights, off_path=args.off_path,
     )
 
 

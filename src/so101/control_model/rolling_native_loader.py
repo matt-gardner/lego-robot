@@ -12,6 +12,7 @@ import numpy as np
 import torch
 from torch.utils.data import default_collate
 
+from so101.off_path import HISTORY, Shift
 from so101.sft_view import current
 from .dense_render_pool import DenseRenderPool
 from .rolling_resident import RollingResident, Snapshot, adopt, require, same_terms
@@ -28,6 +29,15 @@ def quotas(tasks):
         raise ValueError('invalid physical batch')
     return {'batch_quota_misses': sum(max(0, 8 - n[t]) for t in TASKS),
             'batch_command_counts': {t: n[t] for t in TASKS}, 'batch_command_targets': dict.fromkeys(TASKS, 8)}
+
+
+def off_path_counts(packets):
+    """How many windows of a batch are derived examples, by command, and why others that were asked could not be."""
+    found = {'derived': Counter(), 'as recorded': Counter()}
+    for packet in packets:
+        if (asked := packet['off_path']) is not None:
+            found['derived' if 'steps' in asked else 'as recorded'][packet['sparse_task'] if 'steps' in asked else asked['reason']] += 1
+    return {name: dict(count) for name, count in found.items()}
 
 
 def keyed(seed, *items):
@@ -70,17 +80,29 @@ class SamplePayload:
         return self.data['rgb']
 
 
+def shift_rows(rows, off_path):
+    """Give a window's rows, its history first, the shifted states and targets that belong to the shifted picture."""
+    shift = Shift(tuple(off_path['joints']), off_path['steps'], tuple(off_path['hand']))
+    change = np.degrees(shift.joints)  # Policy units of the arm joints; the gripper is never shifted.
+    if change[5]:
+        raise ValueError('the gripper cannot be shifted')
+    left = shift.left(np.arange(len(rows)) - HISTORY + 1)
+    for row, share in zip(rows, left, strict=True):
+        for key in ('state', 'action', 'previous_applied'):
+            row[key] = (np.asarray(row[key], float) + share * change).tolist()
+
+
 class DatasetBridge:
     def __init__(self, ds, pool):
         self.ds, self.pool, self.jobs, self.catalog = ds, pool, {}, None
 
-    def submit(self, slot, ordinal, index, pile_id, seed):
+    def submit(self, slot, ordinal, index, pile_id, seed, off_path_seed=None):
         ei, f = self.ds.samples[index]
         src, ep, rows = self.ds.episodes[ei]
         w = rows[f:f+51]
         req = dict(source=str(src), episode={k: ep[k] for k in ('recording_id', 'recording_sha256', 'target', 'task', 'dense_recording', 'frames_sha256')},
                    pile_sha256=pile_id, offset=f, frames=[r['source_frame'] for r in w], ticks=[r['tick'] for r in w],
-                   roles=w[0]['command_roles'], catalog=self.catalog)
+                   roles=w[0]['command_roles'], catalog=self.catalog, off_path_seed=off_path_seed)
         self.pool.submit(slot, ordinal, req)
         self.jobs[slot] = (ordinal, index, pile_id, seed, req)
 
@@ -96,22 +118,31 @@ class DatasetBridge:
         saved = self.ds.wrist_rgb_provider
         self.ds.wrist_rgb_provider = payload
         # Restore the original row objects after assembling the genuine sample. No geometry cache.
-        original = rows[f:f+51]
-        rows[f:f+51] = [r.copy() for r in original]
+        begin = f - HISTORY + 1
+        original = rows[begin:f+51]
+        rows[begin:f+51] = [r.copy() for r in original]
+        off_path = data.get('off_path')
         try:
+            if off_path and 'steps' in off_path:
+                shift_rows(rows[begin:f+51], off_path)
             sample = self.ds[index]
             assert payload.reads == 1
         finally:
-            rows[f:f+51] = original
+            rows[begin:f+51] = original
             self.ds.wrist_rgb_provider = saved
-        return dict(slot=slot, ordinal=ordinal, index=index, pile_id=pile_id, sample=sample, last=last,
+        return dict(slot=slot, ordinal=ordinal, index=index, pile_id=pile_id, sample=sample, last=last, off_path=off_path,
                     accounting=data['accounting'], telemetry=data['telemetry'])
 
 
 class NativeRolling:
-    """``workers`` render processes fill a queue of up to ``ahead`` ready windows while the model trains."""
+    """``workers`` render processes fill a queue of up to ``ahead`` ready windows while the model trains.
 
-    def __init__(self, snapshot, dataset, log, make_dataset, *, workers=3, ahead=96, renderer=None):
+    ``off_path`` is the chance that a window is turned into a derived example (see ``so101.off_path``). A window
+    that does not allow it is used as recorded, and the reason is counted.
+    """
+
+    def __init__(self, snapshot, dataset, log, make_dataset, *, workers=3, ahead=96, renderer=None, off_path=0.):
+        self.off_path = off_path
         self.workers = workers
         self.store = snapshot.store
         self.make_dataset = make_dataset
@@ -151,7 +182,8 @@ class NativeRolling:
         seed = keyed(61000, VERSION, self.q.epoch, k) & 0xffffffff
         token = next(self.tokens)
         begin = time.monotonic()
-        self.bridge.submit(slot, token, i, pile, seed)
+        chance = keyed(61000, 'off-path', self.q.epoch, k)  # Repeatable, and another one in every pass.
+        self.bridge.submit(slot, token, i, pile, seed, chance if chance / 2 ** 64 < self.off_path else None)
         while not self.pool.poll_ready(slot):
             if time.monotonic() > begin + 360:
                 raise TimeoutError((slot, k))
@@ -217,7 +249,7 @@ class NativeRolling:
                 and tuple(batch['history_state'].shape) == (32, 4, 6), 'tensor shape mismatch')
         batch['images'] = batch['images'].float().div_(255)
         stats = dict(queue_wait_s=time.monotonic()-begin, execution_lanes=self.workers, windows_ready=len(self.q.ready), revision=s.revision, view_refresh_error=self.refresh_error, normalization_warnings=s.view.report.get('normalization_warnings', []), intake=s.view.report['summary'],
-                     coverage_obligations=len(self.q.expected), sampler=VERSION, **quotas(p['sparse_task'] for p in packets))
+                     coverage_obligations=len(self.q.expected), sampler=VERSION, **({'off_path': off_path_counts(packets)} if self.off_path else {}), **quotas(p['sparse_task'] for p in packets))
         info = [{**{k: v for k, v in p.items() if k not in ('sample', 'accounting', 'last')}, 'ordinal': self.cursor+j}
                 for j, p in enumerate(packets)]
         lasts, counts = [p['last'] for p in packets], [p['accounting'] for p in packets]
