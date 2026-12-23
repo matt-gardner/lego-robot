@@ -21,7 +21,7 @@ def test_attempts_follow_the_requested_mix():
         collect.share('push')
 
 
-@pytest.mark.parametrize('free, expected', ((3, 3), (None, 0)))
+@pytest.mark.parametrize('free, expected', ((3, 3), (None, 5)))
 def test_a_push_takes_another_piece_when_the_way_is_blocked(monkeypatch, tmp_path, free, expected):
     from types import SimpleNamespace
 
@@ -38,7 +38,7 @@ def test_a_push_takes_another_piece_when_the_way_is_blocked(monkeypatch, tmp_pat
     for name, value in dict(Scene=lambda *_: SimpleNamespace(clouds=[]), target_order=lambda *_: range(9), covered=lambda scene, i: 0, place_scene=lambda *_: scene,
                             base_is_clear=lambda *_: True).items():
         monkeypatch.setattr(collect.planner, name, value)
-    monkeypatch.setitem(collect.planner.PLANNERS, 'push', lambda arm, scene, target, rng: dict(goal=[.1, 0.], goal_gap=.05, blocked=target != free, made_for=target))
+    monkeypatch.setitem(collect.planner.PLANNERS, 'push', lambda arm, scene, target, rng: dict(goal=[.2 - .03 * target, 0.], goal_gap=.05, blocked=target != free, made_for=target))
     row = collect.attempt(tmp_path, tmp_path, 'pile', 'push', [0, 0], set(), 1)
     assert pushed == [(expected, expected)] and row['blocked'] == (free is None)
 

@@ -18,6 +18,7 @@ import math
 import multiprocessing
 import os
 from pathlib import Path
+import subprocess
 import sys
 import time
 import traceback
@@ -37,13 +38,20 @@ COMMANDS = ('view', 'grasp', 'push', 'place')
 ROBOT = 'robot-6d84c23507dfb4d2a61217d4f78f64821a04b528e817d146f95735064da59176.json'
 DIRECTIONS, DISTANCES = 6, 3
 SEARCH_SECONDS = 180  # Planning budget per attempt; dense piles take the longest.
-BLOCKED_TRIES = 6  # Targets whose way leads through other pieces before the first such plan is taken after all.
+BLOCKED_TRIES = 6  # Targets whose way leads through other pieces before the shortest such way is taken after all.
 TYPICAL_WINDOWS = dict(view=2, grasp=4, push=7, place=13)  # Non-overlapping training windows in one recording.
 
 
 def cell_range(low, high, count, index):
     width = (high - low) / count
     return low + index * width, low + (index + 1) * width
+
+
+@lru_cache(maxsize=1)
+def code_version():
+    """Commit this worker runs. Workers keep the code they started with, so each asks once, at its first attempt."""
+    result = subprocess.run(['git', '-C', str(Path(__file__).parent), 'rev-parse', '--short=8', 'HEAD'], capture_output=True, text=True)
+    return result.stdout.strip() or None
 
 
 @lru_cache(maxsize=1)
@@ -55,7 +63,7 @@ def load_arm(path):
 def attempt(data, out, pile_id, command, cell, used, seed):
     """Find one feasible piece and placement in this reach cell, then record it."""
     started, rng = time.time(), np.random.default_rng(seed)
-    row = dict(pile=pile_id, command=command, cell=cell, seed=seed, engine_settings=ENGINE_SETTINGS)
+    row = dict(pile=pile_id, command=command, cell=cell, seed=seed, engine_settings=ENGINE_SETTINGS, code=code_version())
     arm, pile = load_arm(str(data / 'robot' / ROBOT)), load_pile(data / 'piles' / pile_id)
     walls = [(centre, half) for centre, half, *_ in pile.static_boxes]
     refused, tried = Counter(), 0
@@ -63,7 +71,7 @@ def attempt(data, out, pile_id, command, cell, used, seed):
     targets = [i for i in planner.target_order(resting.clouds, command, rng) if i not in used]
     if command == 'push':
         targets = [i for i in targets if not planner.covered(resting, i)]
-    chosen, blocked = None, 0
+    chosen, blocked, shortest = None, 0, math.inf
     while targets and time.time() - started < SEARCH_SECONDS:
         target = targets[tried % len(targets)]
         tried += 1
@@ -82,10 +90,12 @@ def attempt(data, out, pile_id, command, cell, used, seed):
             refused[str(error)] += 1
             continue
         found = target, scene, plan, dict(target_azimuth_rad=azimuth, target_radius_m=radius, pile_turn_rad=turn, pieces_above=planner.covered(scene, target))
+        distance = np.linalg.norm(np.subtract(plan['goal'], scene.centre(target)[:2])) if 'blocked' in plan else 0.
+        if chosen is None or not plan.get('blocked') or distance < shortest:
+            chosen, shortest = found, distance
         if not plan.get('blocked'):
-            chosen = found
             break
-        chosen, blocked = chosen or found, blocked + 1  # Other pieces are in the way: see whether another target has a free one.
+        blocked += 1  # Other pieces are in the way: see whether another target has a free one, or else a shorter one.
         if blocked == BLOCKED_TRIES:
             break
     if chosen:
