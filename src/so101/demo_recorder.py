@@ -445,7 +445,8 @@ class Demonstration:
             self.phase('retract').move([stroke['leave']], 1.2)
             left = goal - self.centre()[:2]
             self.strokes = attempt + 1
-            if np.linalg.norm(left) <= .003 or left @ (goal - first[:2]) <= 0:
+            past = left @ (goal - first[:2]) <= 0
+            if np.linalg.norm(left) <= (.006 if past else .003):  # Going back for the last few millimetres is not worth it.
                 break
             stroke = planner.next_stroke(self.arm, self.points(), self.centre(), goal, (np.asarray(self.world.joints()), self.arm.home))
             if stroke is None:
