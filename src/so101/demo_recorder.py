@@ -12,6 +12,7 @@ import sys
 import time
 
 import numpy as np
+from scipy.spatial import cKDTree
 
 from so101 import arm_planner as planner
 from so101.arm_planner import CLOSED, TABLE_Z, rotation
@@ -23,6 +24,7 @@ SETTING_DEFAULTS = {'LEGOPHYS_STICK_DESAXCE': '30'}  # What the exact profile us
 DT, FPS = .002, 30
 HELD_SHARE = .5  # Share of the hold in which each jaw must press on the piece.
 CAMERA_OVERLAP_MM = 1  # The camera's lens and board may go this far into a piece.
+PUSH_STROKES = 6
 CARRIED_MM = 25  # A piece may shift this far in the hand while lifted. Good grasps shifted up to 15 mm, lost pieces 60 or more.
 SETTLE_LIMIT, ATTEMPT_LIMIT = 900., 3600.  # Physics seconds. Slow bursts usually pass, so these only stop the worst scenes.
 
@@ -245,7 +247,16 @@ class Demonstration:
     def run(self):
         self.recorder.request[5] = self.arm.opened if self.command in ('grasp', 'place') else CLOSED
         self.recorder.hold(.5)
-        return self.with_camera(*getattr(self, self.command)())
+        success, report = self.with_camera(*getattr(self, self.command)())
+        return success, report | (self.surroundings() if self.command == 'push' else {})
+
+    def surroundings(self):
+        """What a push did around it: room left beside the piece and the farthest any other piece moved. Recorded, never a reason to refuse."""
+        now = np.asarray(self.world.poses(), float)
+        others = [planner.surface_points(raw) @ rotation(pose[3:]).T + pose[:3] for i, (raw, pose) in enumerate(zip(self.scene.parts, now)) if i != self.target]
+        room = cKDTree(np.vstack(others)[:, :2]).query(self.points()[:, :2])[0].min() if others else 1.
+        moved = np.delete(np.linalg.norm(now[:, :3] - np.asarray(self.recorder.start, float)[:, :3], axis=1), self.target).max(initial=0.)
+        return dict(room_mm=float(room * 1e3), others_moved_mm=float(moved * 1e3))
 
     def camera_overlap(self):
         """Deepest that the camera's lens or board went into a piece so far, in millimetres, at camera frames."""
@@ -384,7 +395,7 @@ class Demonstration:
     def push(self):
         recorder, goal, first = self.recorder, np.asarray(self.plan['goal']), self.centre()
         stroke = self.plan
-        for attempt in range(3):
+        for attempt in range(PUSH_STROKES):
             self.phase('approach').move([stroke['above']], 1.5 if attempt else 2.5)
             self.phase('descend').move(stroke['path'][:1], 1.5)
             recorder.hold(.2)
@@ -394,7 +405,7 @@ class Demonstration:
             left = goal - self.centre()[:2]
             if np.linalg.norm(left) <= .003 or left @ (goal - first[:2]) <= 0:
                 break
-            stroke = planner.push_stroke(self.arm, self.points(), self.centre(), goal, np.asarray(self.world.joints()))
+            stroke = planner.push_stroke(self.arm, self.points(), self.centre(), planner.push_leg(self.centre(), goal), np.asarray(self.world.joints()))
             if stroke is None:
                 break
         recorder.move([np.r_[self.arm.home[:5], CLOSED]], 2.)
