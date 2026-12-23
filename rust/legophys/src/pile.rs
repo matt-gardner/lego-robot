@@ -4045,6 +4045,7 @@ fn advance_scene(
         }
     }
     let _writeback_span = np_::Span::new(np_::WRITEBACK);
+    active::record(&contacts);
     if crate::impulse_ledger::active() {
         // Rolling resistance acts on spin only (rolling.rs sweep_with): a pure couple,
         // +impulse on pair[1], -impulse on pair[0]. Without these rows the ledger

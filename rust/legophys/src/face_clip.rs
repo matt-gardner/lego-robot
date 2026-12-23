@@ -64,6 +64,17 @@ fn planar_hull(points: &[Point3<f32>], n: &Vector3<f32>, d: f32) -> Vec<Point3<f
     lower.into_iter().map(|(a, b)| Point3::from(e1 * a + e2 * b + n * d)).collect()
 }
 
+/// The merged coplanar polygon of one hull face (None: the face stands alone). Depends on the hull only.
+struct Merged {
+    normal: Vector3<f32>,
+    first: Point3<f32>,
+    poly: Option<Vec<Point3<f32>>>,
+}
+thread_local! {
+    /// Keyed by the hull's vertex buffer and face; normal and first vertex guard against a reused address.
+    static MERGED: std::cell::RefCell<std::collections::HashMap<(usize, usize, usize), Merged>> = std::cell::RefCell::new(Default::default());
+}
+
 fn face(shape: &dyn Shape, dir: &Vector3<f32>) -> Option<(Vec<Point3<f32>>, Vector3<f32>, bool)> {
     let dir = Unit::try_new(*dir, 1e-9)?;
     if let Some(hull) = shape.as_convex_polyhedron() {
@@ -72,11 +83,30 @@ fn face(shape: &dyn Shape, dir: &Vector3<f32>) -> Option<(Vec<Point3<f32>>, Vect
             .iter()
             .enumerate()
             .max_by(|a, b| a.1.normal.dot(&dir).total_cmp(&b.1.normal.dot(&dir)))?;
-        let _ = fid;
         let i1 = f.first_vertex_or_edge as usize;
         let n = f.num_vertices_or_edges as usize;
         let pts: Vec<Point3<f32>> = hull.vertices_adj_to_face()[i1..i1 + n].iter().map(|&v| hull.points()[v as usize]).collect();
         if !crate::env_flag!("LEGOPHYS_NO_COPLANAR_FACE_MERGE") {
+            let key = (hull.points().as_ptr() as usize, hull.points().len(), fid);
+            let same = |k: &Merged| k.normal == *f.normal && k.first == pts[0];
+            if let Some(found) = MERGED.with(|m| m.borrow().get(&key).filter(|k| same(k)).map(|k| k.poly.clone())) {
+                return Some(match found {
+                    Some(poly) => {
+                        let big = poly.len() > 4;
+                        (poly, *f.normal, big)
+                    }
+                    None => (pts, *f.normal, n > 4),
+                });
+            }
+            let keep = |poly: Option<Vec<Point3<f32>>>| {
+                MERGED.with(|m| {
+                    let mut m = m.borrow_mut();
+                    if m.len() > 4096 {
+                        m.clear();
+                    }
+                    m.insert(key, Merged { normal: *f.normal, first: pts[0], poly });
+                });
+            };
             // A real flat face can be stored by parry as several separate coplanar faces: from_convex_mesh merges
             // only ADJACENT triangles within ~1.5 deg, so a pad split by tilted micro-facets stays in pieces
             // (pre-planarize CoACD SO-101 jaw pad: 40 + 36 vertex halves at the same x). This module then saw only
@@ -103,9 +133,11 @@ fn face(shape: &dyn Shape, dir: &Vector3<f32>) -> Option<(Vec<Point3<f32>>, Vect
                 let poly = planar_hull(&merged, &nf, d);
                 if poly.len() >= 3 {
                     let big = poly.len() > 4;
+                    keep(Some(poly.clone()));
                     return Some((poly, nf, big));
                 }
             }
+            keep(None);
         }
         return Some((pts, *f.normal, n > 4));
     }

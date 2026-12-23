@@ -57,6 +57,26 @@ pub(crate) fn config() -> &'static Config {
 
 thread_local! {
     static FROZEN: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
+    /// Solved load of every pair of the last tick.
+    static SOLVED: RefCell<BTreeMap<(usize, usize), Load>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+/// Keep the solved impulses of this tick. The pair cache is no substitute: for sticking groups it holds the iterative
+/// solver's own warm start, which can be far from balance.
+pub(crate) fn record(contacts: &[crate::Contact]) {
+    if FROZEN.with(|f| f.borrow().is_empty()) {
+        return;
+    }
+    SOLVED.with(|s| {
+        let mut s = s.borrow_mut();
+        s.clear();
+        for c in contacts {
+            let l = s.entry((c.pair[0], c.pair[1])).or_insert(Load::ZERO);
+            l.force += c.impulse;
+            l.moment_a -= c.arms[0].cross(&c.impulse);
+            l.moment_b += c.arms[1].cross(&c.impulse);
+        }
+    });
 }
 
 /// Pieces held fixed for the tick being advanced; empty when freezing is off.
@@ -90,9 +110,13 @@ struct Load {
     moment_a: V,
     moment_b: V,
 }
+impl Load {
+    const ZERO: Load = Load { force: V::new(0., 0., 0.), moment_a: V::new(0., 0., 0.), moment_b: V::new(0., 0., 0.) };
+}
 
-fn load(geometry: &Geometry, poses: &[Isometry3<f64>], (a, b): (usize, usize), pair: &Pair) -> Load {
-    let mut out = Load { force: V::zeros(), moment_a: V::zeros(), moment_b: V::zeros() };
+/// Load from the cached (warm-start) impulses: only for restored worlds, which have no solved loads yet.
+fn cached_load(geometry: &Geometry, poses: &[Isometry3<f64>], (a, b): (usize, usize), pair: &Pair) -> Load {
+    let mut out = Load::ZERO;
     let (ca, cb) = (poses[a] * geometry.center(a), poses[b] * geometry.center(b));
     let mut add = |local: Point3<f32>, impulse: V| {
         if impulse != V::zeros() {
@@ -145,6 +169,8 @@ pub(crate) struct ActiveSet {
     travel: [f64; 6],
     links: Option<[Isometry3<f64>; 6]>,
     pub stats: Stats,
+    /// Solved loads of the pairs in the live cache.
+    live: BTreeMap<(usize, usize), Load>,
 }
 
 const LOAD: usize = 0;
@@ -175,7 +201,9 @@ impl ActiveSet {
             // A restored world: exactly motionless pieces whose saved contacts carry their weight were frozen.
             let mut sums = vec![(V::zeros(), V::zeros()); n];
             for (&key, pair) in cache.iter() {
-                add(&mut sums, key, &load(geometry, poses, key, pair), 1.);
+                let l = cached_load(geometry, poses, key, pair);
+                add(&mut sums, key, &l);
+                self.live.insert(key, l);
             }
             for i in 1..n {
                 let still = bodies[i].velocity == V::zeros() && bodies[i].spin == V::zeros();
@@ -190,22 +218,23 @@ impl ActiveSet {
                 }
             }
         }
-        self.park(geometry, poses, cache);
+        self.park(cache);
     }
 
     /// Give the parked pairs back so the world's pair cache is complete between calls.
     pub fn leave(&mut self, cache: &mut BTreeMap<(usize, usize), Pair>) {
         for (key, p) in std::mem::take(&mut self.parked) {
             cache.insert(key, p.pair);
+            self.live.insert(key, p.load);
         }
     }
 
     /// Move pairs of two frozen pieces out of the live cache.
-    fn park(&mut self, geometry: &Geometry, poses: &[Isometry3<f64>], cache: &mut BTreeMap<(usize, usize), Pair>) {
+    fn park(&mut self, cache: &mut BTreeMap<(usize, usize), Pair>) {
         let keys: Vec<_> = cache.keys().filter(|&&(a, b)| self.frozen[a] && self.frozen[b]).copied().collect();
         for key in keys {
             let pair = cache.remove(&key).unwrap();
-            let load = load(geometry, poses, key, &pair);
+            let load = self.live.remove(&key).unwrap_or(Load::ZERO);
             self.parked.insert(key, Parked { pair, load });
         }
         self.sum();
@@ -214,7 +243,7 @@ impl ActiveSet {
     fn sum(&mut self) {
         self.held.iter_mut().for_each(|h| *h = (V::zeros(), V::zeros()));
         for (&key, p) in &self.parked {
-            add(&mut self.held, key, &p.load, 1.);
+            add(&mut self.held, key, &p.load);
         }
     }
 
@@ -238,19 +267,19 @@ impl ActiveSet {
         if any {
             let keys: Vec<_> = self.parked.keys().filter(|&&(a, b)| !(self.frozen[a] && self.frozen[b])).copied().collect();
             for key in keys {
-                cache.insert(key, self.parked.remove(&key).unwrap().pair);
+                let p = self.parked.remove(&key).unwrap();
+                cache.insert(key, p.pair);
+                self.live.insert(key, p.load);
             }
             self.sum();
         }
     }
 
-    /// Total impulse on every frozen piece that a moving piece touches: (piece, force, moment).
-    fn loads(&self, geometry: &Geometry, poses: &[Isometry3<f64>], cache: &BTreeMap<(usize, usize), Pair>) -> Vec<(V, V)> {
+    /// Total impulse on every piece, complete for frozen ones.
+    fn loads(&self) -> Vec<(V, V)> {
         let mut sums = self.held.clone();
-        for (&key, pair) in cache {
-            if (key.0 > 0 && self.frozen[key.0]) || self.frozen[key.1] {
-                add(&mut sums, key, &load(geometry, poses, key, pair), 1.);
-            }
+        for (&key, l) in &self.live {
+            add(&mut sums, key, l);
         }
         sums
     }
@@ -309,7 +338,7 @@ impl ActiveSet {
         if let Some((r, _)) = &robot {
             self.arm_reach(geometry, poses, r, &mut wake);
         }
-        let loads = self.loads(geometry, poses, cache);
+        let loads = self.loads();
         for (&(a, b), pair) in cache.iter() {
             if a == 0 || self.frozen[a] == self.frozen[b] {
                 continue;
@@ -319,11 +348,12 @@ impl ActiveSet {
             if speed > c.fast && pair.manifolds.iter().any(|m| m.points.iter().any(|p| f64::from(p.dist) < 0.02 + speed * dt)) {
                 wake.push((still, APPROACH));
             }
-            if self.imbalance(still, loads[still], bodies[still].inverse_mass, weight) > c.balance {
-                wake.push((still, LOAD));
+        }
+        for i in 1..poses.len() {
+            if self.frozen[i] && self.imbalance(i, loads[i], bodies[i].inverse_mass, weight) > c.balance {
+                wake.push((i, LOAD));
             }
         }
-        self.lost_support(&loads, bodies, weight, &mut wake);
         self.wake(&wake, cache);
         let mut redo = 0;
         let depth = loop {
@@ -333,7 +363,7 @@ impl ActiveSet {
             let mark = crate::impulse_ledger::mark();
             let depth = self.tick(geometry, poses, bodies, cache, dt, gravity, robot.as_mut().map(|(r, t)| (&mut **r, *t)));
             let Some((poses0, bodies0, cache0, robot0)) = start else { break depth };
-            let loads = self.loads(geometry, &poses0, cache);
+            let loads = self.loads();
             let hit: Vec<_> = (1..poses.len())
                 .filter(|&i| self.frozen[i] && self.imbalance(i, loads[i], bodies[i].inverse_mass, weight) > c.redo)
                 .map(|i| (i, LOAD))
@@ -359,15 +389,6 @@ impl ActiveSet {
         depth
     }
 
-    /// Frozen pieces whose moving neighbour left entirely have no live pair to report it.
-    fn lost_support(&self, loads: &[(V, V)], bodies: &[Body], weight: f64, wake: &mut Vec<(usize, usize)>) {
-        for i in 1..loads.len() {
-            if self.frozen[i] && self.imbalance(i, loads[i], bodies[i].inverse_mass, weight) > config().balance {
-                wake.push((i, LOAD));
-            }
-        }
-    }
-
     fn tick(
         &mut self,
         geometry: &Geometry,
@@ -387,6 +408,7 @@ impl ActiveSet {
         let guard = MaskGuard::set(&self.frozen);
         let depth = advance_scene_cc1(geometry, poses, bodies, cache, dt, gravity, robot);
         drop(guard);
+        self.live = SOLVED.with(|s| std::mem::take(&mut *s.borrow_mut()));
         for (i, b) in bodies.iter_mut().enumerate().skip(1) {
             if self.frozen[i] {
                 b.velocity = V::zeros();
@@ -443,10 +465,7 @@ impl ActiveSet {
         self.stats.active_sum += active as u64;
         self.stats.active_max = self.stats.active_max.max(active);
         if !ready.is_empty() {
-            let mut sums = vec![(V::zeros(), V::zeros()); n];
-            for (&key, pair) in cache.iter() {
-                add(&mut sums, key, &load(geometry, poses, key, pair), 1.);
-            }
+            let sums = self.loads();
             for i in ready {
                 if self.imbalance(i, sums[i], bodies[i].inverse_mass, weight) > 0.5 * c.balance {
                     continue;
@@ -458,15 +477,15 @@ impl ActiveSet {
                 active -= 1;
                 self.clear.retain(|k, _| k.1 != i);
             }
-            self.park(geometry, poses, cache);
+            self.park(cache);
         }
         self.stats.active_now = active;
     }
 }
 
-fn add(sums: &mut [(V, V)], (a, b): (usize, usize), l: &Load, sign: f64) {
-    sums[b].0 += l.force * sign;
-    sums[b].1 += l.moment_b * sign;
-    sums[a].0 -= l.force * sign;
-    sums[a].1 += l.moment_a * sign;
+fn add(sums: &mut [(V, V)], (a, b): (usize, usize), l: &Load) {
+    sums[b].0 += l.force;
+    sums[b].1 += l.moment_b;
+    sums[a].0 -= l.force;
+    sums[a].1 += l.moment_a;
 }

@@ -188,13 +188,11 @@ fn face_patch(s:&ConvexCylinder,other:&SharedShape,pose:&Isometry3<f32>,c:&Conta
     let f=n(&face);
     let tol=1e-7*(1.+s.r);
     let inside_cap=|p:&D|p.x*p.x+p.z*p.z<=(s.r+tol)*(s.r+tol) && s.planes.iter().all(|pl|n(pl).dot(p)<=pl.offset_mm+tol);
-    let crossings=|p0:&D,dp:&D|{
-        let mut ts=Vec::new();
+    let crossings=|p0:&D,dp:&D,visit:&mut dyn FnMut(f64)|{
         let (aa,bb,cc)=(dp.x*dp.x+dp.z*dp.z,2.*(p0.x*dp.x+p0.z*dp.z),p0.x*p0.x+p0.z*p0.z-s.r*s.r);
         let disc=bb*bb-4.*aa*cc;
-        if aa>0. && disc>=0. {ts.push((-bb-disc.sqrt())/(2.*aa));ts.push((-bb+disc.sqrt())/(2.*aa));}
-        for pl in &s.planes {let den=n(pl).dot(dp);if den.abs()>1e-12 {ts.push((pl.offset_mm-n(pl).dot(p0))/den);}}
-        ts
+        if aa>0. && disc>=0. {visit((-bb-disc.sqrt())/(2.*aa));visit((-bb+disc.sqrt())/(2.*aa));}
+        for pl in &s.planes {let den=n(pl).dot(dp);if den.abs()>1e-12 {visit((pl.offset_mm-n(pl).dot(p0))/den);}}
     };
     // The solid's vertices on this face and rim points.
     let on_face=|p:&D|(f.dot(p)-face.offset_mm).abs()<=1e-9*(1.+face.offset_mm.abs()+p.norm());
