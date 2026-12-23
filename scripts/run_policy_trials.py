@@ -39,7 +39,7 @@ class Server:
         return (self.folder / f'{name}.npz').exists()
 
 
-def serve(queue, folders, make_player, save, limit_s=None, silence=SILENCE, poll=.01):
+def serve(queue, folders, make_player, save, limit_s=None, silence=SILENCE, poll=.01, stay=False):
     """Run every (ident, trajectory) or (ident, trajectory, late start) of ``queue`` on whichever server is free, and pass each outcome to ``save``."""
     queue, servers = list(queue), [Server(folder) for folder in folders]
     begun = time.monotonic()
@@ -81,7 +81,9 @@ def serve(queue, folders, make_player, save, limit_s=None, silence=SILENCE, poll
             if quiet:
                 time.sleep(poll)
         for server in servers:  # One that appears later finds this too.
-            if server.state in ('free', 'expected'):
+            if stay and server.state == 'free':
+                send(server.folder, 'ready')  # In the server's place, for whoever runs next.
+            elif not stay and server.state in ('free', 'expected'):
                 send(server.folder, 'start', dict(finish=True))
     except BaseException:
         for server in servers:  # This side is gone, so nobody should wait for it.
@@ -135,6 +137,7 @@ def main():
     source.add_argument('--still', action='store_true', help='hold the target the start ends with, to see what succeeds without doing anything')
     parser.add_argument('--start', type=late_start, action='append', metavar='COMMAND:PHASE:SECONDS[:WHICH]',
                         help='let the recording run up to this many seconds after a phase begins (negative: before) and hand over there; repeat for more starts')
+    parser.add_argument('--stay', action='store_true', help='leave the servers waiting for another run instead of ending them')
     parser.add_argument('--ids', nargs='+')
     parser.add_argument('--each', type=int, default=5)
     parser.add_argument('--execute', type=int, default=15)
@@ -187,7 +190,7 @@ def main():
             file.write(json.dumps(row) + '\n')
         print(json.dumps(row), flush=True)
 
-    serve(chosen, args.servers, make_player, save, args.limit_s)
+    serve(chosen, args.servers, make_player, save, args.limit_s, stay=args.stay)
 
 
 if __name__ == '__main__':

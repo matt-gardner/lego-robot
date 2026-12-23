@@ -279,7 +279,10 @@ def test_late_starts_multiply_the_recordings_and_reach_the_server(tmp_path):
     thread = threading.Thread(target=physics)
     thread.start()
     rows = []
-    serve(queue + [('plain', made[0][1])], [tmp_path], lambda _: StillPlayer(), lambda trial, *_: rows.append(trial['ident']), silence=20)
+    save = lambda trial, *_: rows.append(trial['ident'])
+    serve(queue, [tmp_path], lambda _: StillPlayer(), save, silence=20, stay=True)
+    assert thread.is_alive()  # The same server answers a second run.
+    serve([('plain', made[0][1])], [tmp_path], lambda _: StillPlayer(), save, silence=20)
     thread.join(5)
     assert not thread.is_alive() and asked == [item[2] for item in queue] + [None] and rows[-1] == 'plain'
 
