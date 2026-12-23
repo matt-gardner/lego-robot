@@ -27,7 +27,7 @@ import time
 
 from so101 import outcome_check
 from so101.cloud_checkpoint import atomic_json
-from so101.sft_view import SftView, add_new, current, normalization_warnings, publish, training_joints
+from so101.sft_view import WAITING, SftView, add_new, current, normalization_warnings, publish, training_joints
 from so101.trajectory_data import load_trajectory
 
 
@@ -130,7 +130,9 @@ def update(data, dry_run=False):
     if not dry_run:
         atomic_json(store / 'render_failures.json', dict(checked_at=time.time(), revision=current(store), failures=failures))
     print(json.dumps(dict(time=time.strftime('%Y-%m-%d %H:%M:%S'), new=len(new), added=added, render_failures=failures, published=bool(added and not dry_run),
-                          revision=current(store), recordings=len(candidate['recordings']), new_validation=validation_counts(candidate), normalization_warnings=candidate.get('normalization_warnings', []), excluded=candidate['summary']['excluded'] if added else None,
+                          revision=current(store), recordings=len(candidate['recordings']), new_validation=validation_counts(candidate),
+                          waiting_validation=dict(Counter(why.split(': ')[1] for why in skipped.values() if why.startswith(WAITING))),
+                          normalization_warnings=candidate.get('normalization_warnings', []), excluded=candidate['summary']['excluded'] if added else None,
                           not_in_sft=len(skipped))), flush=True)
     return failures
 

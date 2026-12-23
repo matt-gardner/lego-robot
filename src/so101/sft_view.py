@@ -181,6 +181,9 @@ def reserve_validation(report, piles):
     report['reserved_entries'].extend(dict(pile_sha256=sha, prefix_sha256=None, recording_sha256=None, seed=None) for _, sha in sorted(piles.items()))
 
 
+WAITING = 'waits until the validation set is open'
+
+
 def add_new(report, root, failed=None, only=None):
     """Add every eligible recording that ``report`` lacks. Returns the reason for each one left out.
 
@@ -195,6 +198,7 @@ def add_new(report, root, failed=None, only=None):
     blocked = {value for row in report['reserved_entries'] for value in (row['recording_sha256'], row['pile_sha256'], row['prefix_sha256']) if value}
     known = {row['recording_sha256'] for row in report['recordings'].values()}
     validation = set() if report.get('validation_closed') else set(report.get('validation_piles', {}).values())
+    waiting = set(report.get('validation_piles', {}).values()) - validation
     skipped = {}
     for trajectory in iter_trajectories(root):
         doc = trajectory.doc
@@ -204,6 +208,7 @@ def add_new(report, root, failed=None, only=None):
         reason = (doc['sft_exclusion'] or (command not in ('view', 'grasp', 'place', 'push') and f'no {command} policy command')
                   or (doc['success'] is not True and 'not a confirmed success')
                   or ('applied_joint_targets_rad' not in trajectory and 'recorder saved no applied controls')
+                  or (doc['pile_sha256'] in waiting and f'{WAITING}: {command}')
                   or (doc['pile_sha256'] not in validation and (doc['pile_sha256'] in held or blocked & {doc['pile_sha256'], doc['recording_sha256'], doc['prefix_sha256']})
                       and 'independent evaluation family')
                   or (rid in report['recordings'] and 'recording ID collision')
