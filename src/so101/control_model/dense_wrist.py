@@ -82,9 +82,13 @@ class LiveWristScene:
     def __init__(self, trajectory):
         self.renderer = wrist_renderer()
         self._profile, self._rig = self.renderer.profile, self.renderer.rig
-        self.trace_graph, self.library = self.renderer.trace_graph, self.renderer.library
+        self.library = self.renderer.library
         self.audit_masks = False
         self.bind_trajectory(trajectory)
+
+    @property
+    def trace_graph(self):
+        return self.renderer.trace_graph
 
     def bind_trajectory(self, trajectory):
         command = trajectory.command

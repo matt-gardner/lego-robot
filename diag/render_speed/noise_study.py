@@ -33,9 +33,9 @@ def srgb(linear):
     return 255 * np.where(x <= .0031308, x * 12.92, 1.055 * x ** (1 / 2.4) - .055)
 
 
-def shoot(scene, spp, seed):
+def shoot(program, scene, seed):
     began = time.monotonic()
-    image = np.array(mi.render(scene, sensor=0, spp=spp, seed=dr.opaque(mi.UInt32, seed)))
+    image = np.array(program(scene, dr.opaque(mi.UInt32, seed)))
     return image, time.monotonic() - began
 
 
@@ -45,7 +45,6 @@ def rms(a, b):
 
 cases = pickle.loads(base.read_bytes())
 stock, held = None, None
-integrator = r.scene.integrator()
 programs = {}
 for spp in (1024, 512, 256, 128):
     programs[spp] = dr.freeze(lambda scene, seed, spp=spp: mi.render(scene, sensor=0, spp=spp, seed=seed), limit=4)
@@ -55,21 +54,21 @@ for case in cases[1::2]:
     t = view.trajectory(view.report['segments'][key]['trajectory'])
     f = case['labels'][0]['source_frame']
     if held != t.doc['pile_sha256']:
-        stock = None
         stock = DenseWristScene(t, variant='metal_ad_rgb')
+        old_program = dr.freeze(lambda scene, seed: mi.render(scene, sensor=0, spp=1024, seed=seed), limit=4)
         held = t.doc['pile_sha256']
-        walls = t.static_boxes
-    if walls != t.static_boxes:
-        stock = DenseWristScene(t, variant='metal_ad_rgb')
-        walls = t.static_boxes
     stock.bind_trajectory(t)
     stock._frame(f)
     r.set_pile(held, t.parts, t.static_boxes)
+    for i in range(4):
+        for field in ('vertex_positions', 'vertex_normals'):
+            stock._pars[f'rim{i}.{field}'] = type(r.pars[f'rim{i}.{field}'])(r.pars[f'rim{i}.{field}'])
+    stock._pars.update()
     r.pose(t['body_poses_xyz_wxyz'][f], t['arm_poses_xyz_wxyz'][f])
-    olds = np.stack([shoot(stock._sc, 1024, 50_000 + 977 * k)[0] for k in range(SEEDS)])
-    news = np.stack([shoot(r.scene, 1024, 90_000 + 977 * k)[0] for k in range(SEEDS)])
+    olds = np.stack([shoot(old_program, stock._sc, 50_000 + 977 * k)[0] for k in range(SEEDS)])
+    news = np.stack([shoot(programs[1024], r.scene, 90_000 + 977 * k)[0] for k in range(SEEDS)])
     ref, new_ref = srgb(olds.mean(0)), srgb(news.mean(0))
-    a, b = srgb(shoot(stock._sc, 1024, 11)[0]), srgb(shoot(stock._sc, 1024, 12)[0])
+    a, b = srgb(shoot(old_program, stock._sc, 11)[0]), srgb(shoot(old_program, stock._sc, 12)[0])
     line, strip, times = [], [], []
     for spp, program in programs.items():
         for k in range(2):

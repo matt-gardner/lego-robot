@@ -152,7 +152,7 @@ class Cells:
 
 
 class WristRenderer:
-    def __init__(self, *, capacity=200_000, print_capacity=64):
+    def __init__(self, *, capacity=225_000, print_capacity=64):
         mi.set_variant('metal_ad_rgb')
         if mi.variant() != 'metal_ad_rgb':
             raise RuntimeError('Renderer variant mismatch')
@@ -262,8 +262,13 @@ class WristRenderer:
     def _prepare(self, parts):
         geometry = [self.library.part(p['part_id'], p['frame']) for p in parts]
         counts = [len(g[0]) for g in geometry]
-        if sum(counts) > self.capacity or sum(len(g[2]) for g in geometry) > self.print_capacity:
-            raise ValueError(f'pile needs {sum(counts)} triangles; raise WristRenderer capacity')
+        solid, printed = sum(counts), sum(len(g[2]) for g in geometry)
+        if solid > self.capacity or printed > self.print_capacity:
+            # Rare: build and trace once more with room for this pile.
+            self.capacity = max(self.capacity, solid * 5 // 4)
+            self.print_capacity = max(self.print_capacity, printed * 2)
+            del self.query
+            self._build()
         return geometry, counts
 
     def set_pile(self, key, parts, static_boxes):
@@ -271,14 +276,16 @@ class WristRenderer:
         if len(static_boxes) != 4:
             raise ValueError('expected four walls')
         self.static_boxes = [(np.asarray(b[0], float), np.asarray(b[1], float), rotations(b[2] if len(b) > 2 else [1, 0, 0, 0])) for b in static_boxes]
+        walls = tuple(tuple(half) for _, half, _ in self.static_boxes)
+        changed = self.pile != (key, walls)
+        if changed:
+            geometry, counts = self._prepare(parts)
         for i, (centre, half, rot) in enumerate(self.static_boxes):
             cube = mi.traverse(mi.load_dict({'type': 'cube', 'to_world': _transform(rot, centre) @ mi.ScalarTransform4f.scale(half)}))
             for field in ('vertex_positions', 'vertex_normals'):
                 self.pars[f'rim{i}.{field}'] = cube[field]
-        walls = tuple(tuple(half) for _, half, _ in self.static_boxes)
-        if self.pile == (key, walls):
+        if not changed:
             return False
-        geometry, counts = self._prepare(parts)
         n, total = len(parts), sum(counts)
 
         def fill(size, arrays, tail):
