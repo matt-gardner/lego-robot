@@ -659,7 +659,7 @@ def make_server(root: Path, host: str, port: int, base_path: str = "",
                             body, content_type = lego_browser.media(query)
                             self.send_body(200, body, content_type)
                         elif query.get("preview") == "image":
-                            self.send_body(200, lego_browser.preview(query), "image/svg+xml")
+                            self.send_body(200, lego_browser.preview(query), "image/png")
                         elif query.get("preview") == "geometry":
                             self.respond(200, lego_browser.geometry(query))
                         else:

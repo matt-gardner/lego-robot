@@ -17,7 +17,7 @@ import argparse, hashlib, json, os, subprocess, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 FT = os.path.join(REPO, "rust", "legophys", "fasttests")
-LIST = "/mnt/dockyard/lego-robot-data/outputs/rust-catalog-v2/pile-eligible-277/list-v22.json"
+LIST = "/mnt/dockyard/lego-robot-data/data/catalog/pile-eligible/list-v22.json"
 SCEN = ["gen30", "gen80", "gen150", "rest88", "rest150", "arm", "armpush"]
 
 

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from so101.episode_storage import EpisodeStorage
 from so101.generation_order import generation_order
-from so101.part_preview import thumbnail, visual_geometry
+from so101.part_preview import simple_geometry, thumbnail
 
 
 def catalog_summary(path: Path) -> dict:
@@ -284,8 +284,8 @@ class LegoDataBrowser:
             self.preview_catalogs[release["id"]] = {
                 "release": {key: value for key, value in release.items() if key != "metadata"},
                 "parts": {
-                    row["part_id"]: {key: row.get(key) for key in ("part_id", "mjcf", "assets")}
-                    for row in rows if row.get("mjcf")
+                    row["part_id"]: {key: row.get(key) for key in ("part_id", "shapes")}
+                    for row in rows if row.get("shapes")
                 },
             }
             while len(self.preview_catalogs) > 2:
@@ -389,22 +389,16 @@ class LegoDataBrowser:
         row = cached["parts"].get(query["item"])
         if row is None:
             raise FileNotFoundError("Part has no prepared geometry in this catalog")
-        reference = row.get("mjcf")
-        if not isinstance(reference, str):
-            raise FileNotFoundError("Part has no prepared geometry")
-        relative = Path(reference)
-        if relative.is_absolute() or ".." in relative.parts:
-            raise ValueError("Unsafe MJCF reference")
-        asset = next((asset for asset in row.get("assets", []) if asset["path"] == reference), None)
-        if asset is None:
-            raise ValueError("MJCF missing from hash-pinned assets")
+        digest = row["shapes"]
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ValueError("Invalid part shape digest")
         catalog_dir = (self.catalog_root / release["path"]).parent
-        path = self.contained(catalog_dir / relative, self.catalog_root)
+        path = self.contained(catalog_dir / "rust-pile-catalogs" / "objects" / f"{digest}.json", self.catalog_root)
         content = path.read_bytes()
-        if hashlib.sha256(content).hexdigest() != asset["sha256"]:
+        if hashlib.sha256(content).hexdigest() != digest:
             raise ValueError("Part geometry checksum mismatch")
-        return {**visual_geometry(content), "part_id": row["part_id"],
-                "asset_sha256": asset["sha256"], "release_id": release["id"]}
+        return {**simple_geometry(content), "part_id": row["part_id"],
+                "asset_sha256": digest, "release_id": release["id"]}
 
     def preview(self, query: dict[str, str]) -> bytes:
         return thumbnail(self.geometry(query))

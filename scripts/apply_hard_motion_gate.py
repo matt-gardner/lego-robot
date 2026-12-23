@@ -7,7 +7,7 @@ import json
 import sys
 from pathlib import Path
 
-HM = "/mnt/dockyard/lego-robot-data/outputs/legophys-0.6.6-release/hard_motion.py"
+HM = str(Path(__file__).with_name("hard_motion.py"))
 spec = importlib.util.spec_from_file_location("hard_motion", HM)
 hm = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(hm)

@@ -341,7 +341,7 @@ async function legoLoad() {
     legoElement("grid").replaceChildren(...result.items.map(row => {
       const button = document.createElement("button");
       button.className = "part-card";
-      if (row.mjcf || legoExamples) {
+      if (row.shapes || legoExamples) {
         const image = document.createElement("img");
         image.loading = "lazy";
         image.alt = legoExamples ? `${row.media_origin === "derived_cpu_raster" ? "Derived" : "Original"} wrist image: ${row.target_label || row.task}` :

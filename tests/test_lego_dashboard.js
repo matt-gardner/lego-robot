@@ -30,8 +30,8 @@ class Element {
   showModal() { this.open = true; }
   close() { this.open = false; }
   getContext() {
-    return {fillRect() {}, beginPath() {}, closePath() {}, fill() {}, stroke() {},
-      moveTo: (x, y) => this.drawn.push([x, y]), lineTo: (x, y) => this.drawn.push([x, y])};
+    return {createImageData: (width, height) => ({data: new Uint8ClampedArray(width * height * 4)}),
+      putImageData: image => { this.drawn = [...image.data]; }};
   }
 }
 
@@ -77,7 +77,7 @@ async function catalog(feedback = null, detail = null, examples = false) {
       };
       else value = {
         release: {qualification_notices: []}, facets: {family: ["brick", "plate"], footprint: ["1 x 1"], decoration: ["undecorated"]},
-        items: [{id: "3005", part_id: "3005", description: "Brick", mjcf: "part.xml", effective_status: "verified", readiness: "ready"}],
+        items: [{id: "3005", part_id: "3005", description: "Brick", shapes: "0".repeat(64), effective_status: "verified", readiness: "ready"}],
         total: 1, limit: 24,
       };
       return {ok: true, json: async () => value};

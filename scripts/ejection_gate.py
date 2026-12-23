@@ -42,7 +42,7 @@ def check(d):
 
 run = Path(sys.argv[1])
 import importlib.util  # noqa: E402
-_s = importlib.util.spec_from_file_location("hard_motion", "/mnt/dockyard/lego-robot-data/outputs/legophys-0.6.6-release/hard_motion.py")
+_s = importlib.util.spec_from_file_location("hard_motion", Path(__file__).with_name("hard_motion.py"))
 hm = importlib.util.module_from_spec(_s)
 _s.loader.exec_module(hm)
 acc, rej, rej_hm = [], [], []

@@ -126,10 +126,11 @@ def load_list(path, exclude_kinds=(), pieces_dir=None, engine_override=False):
     if eng and not engine_override and (eng.get("version") != legophys.__version__ or eng.get("native_sha256") != native):
         raise RuntimeError(f"running engine {legophys.__version__}/{native[:12]} differs from list engine {eng}")
     parts, excluded = {}, {}
+    objects = None if pieces_dir else store_for(p) / "objects"
     for item in listing["parts"]:
-        src = Path(pieces_dir) / f"{item['part_id']}.json" if pieces_dir else Path(item["manifest"])
-        text = src.read_bytes()
         want = item.get("manifest_sha256") or item["sha256"]
+        src = Path(pieces_dir) / f"{item['part_id']}.json" if pieces_dir else objects / f"{want}.json"
+        text = src.read_bytes()
         if sha(text) != want:
             raise RuntimeError(f"manifest hash mismatch: {item['manifest']}")
         kinds = {s["kind"] for s in json.loads(text)["shapes"]}

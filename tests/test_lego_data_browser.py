@@ -427,22 +427,32 @@ def test_catalog_discovery_does_not_traverse_release_assets(tmp_path):
 def test_real_geometry_preview_is_hash_pinned_and_invalidated_parts_stay_hidden(tmp_path):
     path = catalog(tmp_path)
     metadata = json.loads(path.read_text())
-    geometry = b"""<mujoco><asset><mesh name="visual" vertex="0 0 0 1 0 0 0 1 1" face="0 1 2"/></asset>
-    <worldbody><body><geom type="mesh" mesh="visual" group="2" rgba=".8 .25 .1 1"/></body></worldbody></mujoco>"""
-    mesh_path = path.parent / "parts" / "54200" / "part.xml"
+    pose = {"xyz": [0, 0, .001], "quat": [1, 0, 0, 0]}
+    geometry = json.dumps({"shapes": [
+        {"kind": "box", "pose": pose, "half_extents_m": [.004, .004, .001]},
+        {"kind": "cylinder", "pose": pose, "radius_m": .0024, "half_length_m": .002},
+        {"kind": "annular_tube", "pose": pose, "outer_radius_m": .003, "inner_radius_m": .002,
+         "half_length_m": .001, "end_clip_planes": [{"normal": [1, 0, 0], "offset_m": .001}]},
+        {"kind": "convex_hull", "pose": pose,
+         "vertices_m": [[0, 0, 0], [.001, 0, 0], [0, .001, 0], [0, 0, .001]]},
+    ]}).encode()
+    digest = hashlib.sha256(geometry).hexdigest()
+    mesh_path = path.parent / "rust-pile-catalogs" / "objects" / f"{digest}.json"
     mesh_path.parent.mkdir(parents=True)
     mesh_path.write_bytes(geometry)
-    metadata["parts"][0].update({
-        "mjcf": "parts/54200/part.xml",
-        "assets": [{"path": "parts/54200/part.xml", "sha256": hashlib.sha256(geometry).hexdigest()}],
-    })
+    metadata["parts"][0]["shapes"] = digest
     path.write_text(json.dumps(metadata))
     browser = LegoDataBrowser(tmp_path)
     release = browser.list({})["releases"][0]
     query = {"release": release["id"], "item": "54200"}
     assert release["validated_parts"] == 1
-    assert browser.geometry(query)["meshes"][0]["faces"] == [[0, 1, 2]]
-    assert b"<polygon" in browser.preview(query)
+    box, cylinder, tube, hull = browser.geometry(query)["meshes"]
+    assert [min(v[2] for v in box["vertices"]), max(v[2] for v in box["vertices"])] == [0, .002]
+    assert max(v[0] for v in cylinder["vertices"]) == pytest.approx(.0024)
+    assert max(v[0] for v in tube["vertices"]) == pytest.approx(.001)  # cut by the clip plane
+    assert min(v[0] for v in tube["vertices"]) == pytest.approx(-.003)
+    assert len(hull["faces"]) == 4
+    assert browser.preview(query).startswith(b"\x89PNG")
     assert browser.list({"release": release["id"], "effective_status": "verified"})["total"] == 1
     mesh_path.write_bytes(geometry + b"\n")
     with pytest.raises(ValueError, match="checksum"):

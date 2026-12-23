@@ -1,5 +1,5 @@
 #!/bin/bash
-# PREPARED, NOT RELEASED: v13-rim production on legophys 0.6.13. Same protocol as launch_piles_v13_0612.sh
+# PREPARED, NOT RELEASED: v13-rim production on legophys 0.6.13. Protocol:
 # (list-v26, settle 20 s, 1 attempt/seed, tick12000 + end snapshots, all 4 gates, nice 10, --scene-rule v13-rim,
 # seed_%05d dirs, clean tree per batch, refuses existing batch dirs).
 # Waiting on: (1) the tagged 0.6.13 release wheel (set NATIVE to its sha256 and PY to its venv);
@@ -14,7 +14,7 @@ PY=${PY:-/workspace/v0613/bin/python}
 $PY -c "import legophys._native as n,hashlib,sys; h=hashlib.sha256(open(n.__file__,'rb').read()).hexdigest(); sys.exit(0 if h=='$NATIVE' else 'wrong native '+h)"
 VER=$($PY -c "import legophys;print(legophys.__version__)")
 START=${START:-1310}; BATCHES=${BATCHES:-1}
-RUN=${RUN:-/mnt/dockyard/lego-robot-data/lego-canonical/piles-rust-v13-0613-list26}
+: "${RUN:?set RUN to a scratch directory; accepted piles are then published to data/piles}"
 for ((b=0; b<BATCHES; b++)); do
   test -z "$(git status --porcelain)" || { echo "worktree dirty before batch $b; stopping"; git status --porcelain; exit 1; }
   export PILE_REQUIRE_CLEAN=1
@@ -27,7 +27,7 @@ for ((b=0; b<BATCHES; b++)); do
     s=$1; D=$OUT/$(printf 'seed_%05d' $s); mkdir -p $D
     PILE_SNAPSHOT_TICKS=12000 PILE_SNAPSHOT_DIR=$D nice -n 10 $PY scripts/build_large_catalog_piles.py \
       --seed $s --output $D --piles 1 --max-attempts 1 --scene-rule v13-rim \
-      --eligible /mnt/dockyard/lego-robot-data/outputs/rust-catalog-v2/pile-eligible-277/list-v26.json \
+      --eligible /mnt/dockyard/lego-robot-data/data/catalog/pile-eligible/list-v26.json \
       --engine-override --settle-s 20 \
       --status "PRODUCTION legophys $VER (native ${NATIVE:0:12}); list-v26 admitted on 0.6.6; generator $GEN spawn rule v12b-defer; scene v13-rim" > $D.log 2>&1
     echo "done $s rc=$?"

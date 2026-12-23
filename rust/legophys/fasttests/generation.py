@@ -12,8 +12,8 @@ import time
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
 GEN = os.path.join(REPO, "scripts", "build_large_catalog_piles.py")
-LIST = "/mnt/dockyard/lego-robot-data/outputs/rust-catalog-v2/pile-eligible-277/list-v22.json"
-HM = "/mnt/dockyard/lego-robot-data/outputs/legophys-0.6.6-release/hard_motion.py"
+LIST = "/mnt/dockyard/lego-robot-data/data/catalog/pile-eligible/list-v22.json"
+HM = os.path.join(REPO, "scripts", "hard_motion.py")
 
 
 def generate(seed, parts, settle_s, timeout=600):

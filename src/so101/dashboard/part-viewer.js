@@ -62,9 +62,10 @@ class PartViewer {
     if (!this.geometry) return;
     const canvas = this.canvas, ctx = canvas.getContext("2d");
     const width = canvas.width, height = canvas.height;
-    ctx.fillStyle = "#eef2f6";
-    ctx.fillRect(0, 0, width, height);
-    const triangles = [];
+    // Per-pixel depth test: simple shapes have triangles too large to sort by depth.
+    const image = ctx.createImageData(width, height), pixels = image.data;
+    const nearest = new Float64Array(width * height).fill(-Infinity);
+    for (let i = 0; i < pixels.length; i += 4) pixels.set([238, 242, 246, 255], i);
     for (const mesh of this.geometry.meshes) {
       const points = mesh.vertices.map(vertex => {
         const [x, y, z] = vertex.map((value, axis) => (value - this.center[axis]) / this.radius);
@@ -76,30 +77,33 @@ class PartViewer {
         return [width / 2 + horizontal * scale, height / 2 - vertical * scale, rotatedDepth];
       });
       for (const face of mesh.faces) {
-        const vertices = face.map(index => points[index]);
+        const [p, q, r] = face.map(index => points[index]);
+        const area = (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+        if (Math.abs(area) < 1e-9) continue;
         const [a, b, c] = face.map(index => mesh.vertices[index]);
         const u = b.map((value, axis) => value - a[axis]), v = c.map((value, axis) => value - a[axis]);
         const normal = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
         const length = Math.hypot(...normal);
         const shade = length ? 0.4 + 0.6 * Math.abs((normal[0] * 0.35 - normal[1] * 0.5 + normal[2] * 0.79) / length) : 0.4;
-        triangles.push({vertices, depth: vertices.reduce((sum, vertex) => sum + vertex[2], 0) / 3,
-          color: mesh.color, shade});
+        const [red, green, blue] = mesh.color.map(value => value * shade * 255);
+        const left = Math.max(0, Math.floor(Math.min(p[0], q[0], r[0])));
+        const right = Math.min(width - 1, Math.ceil(Math.max(p[0], q[0], r[0])));
+        const top = Math.max(0, Math.floor(Math.min(p[1], q[1], r[1])));
+        const bottom = Math.min(height - 1, Math.ceil(Math.max(p[1], q[1], r[1])));
+        for (let row = top; row <= bottom; row++) for (let column = left; column <= right; column++) {
+          const x = column + 0.5 - p[0], y = row + 0.5 - p[1];
+          const s = (x * (r[1] - p[1]) - y * (r[0] - p[0])) / area;
+          const t = ((q[0] - p[0]) * y - (q[1] - p[1]) * x) / area;
+          if (s < -1e-9 || t < -1e-9 || s + t > 1 + 1e-9) continue;
+          const depth = p[2] + s * (q[2] - p[2]) + t * (r[2] - p[2]), index = row * width + column;
+          if (depth <= nearest[index]) continue;
+          nearest[index] = depth;
+          pixels[index * 4] = red;
+          pixels[index * 4 + 1] = green;
+          pixels[index * 4 + 2] = blue;
+        }
       }
     }
-    triangles.sort((a, b) => a.depth - b.depth);
-    for (const triangle of triangles) {
-      const [a, b, c] = triangle.vertices;
-      const color = `rgb(${triangle.color.slice(0, 3).map(value => Math.round(value * triangle.shade * 255)).join(",")})`;
-      ctx.beginPath();
-      ctx.moveTo(a[0], a[1]);
-      ctx.lineTo(b[0], b[1]);
-      ctx.lineTo(c[0], c[1]);
-      ctx.closePath();
-      ctx.fillStyle = color;
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 0.5;
-      ctx.fill();
-      ctx.stroke();
-    }
+    ctx.putImageData(image, 0, 0);
   }
 }
