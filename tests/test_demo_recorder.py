@@ -148,7 +148,7 @@ def test_push_strokes_start_at_the_piece_itself_and_stay_out_of_the_arms_fold(ar
     assert planner.push_stroke(arm, slab - [.06, 0., 0.], centre - [.06, 0., 0.], [.17, 0.], arm.home) is None
 
 
-def test_saved_recording_contains_everything_needed_to_reproduce_it(arm, tmp_path):
+def test_saved_recording_contains_everything_needed_to_reproduce_it(arm, tmp_path, monkeypatch):
     from so101 import demo_recorder
 
     tmp_path = tmp_path / 'data'
@@ -163,6 +163,10 @@ def test_saved_recording_contains_everything_needed_to_reproduce_it(arm, tmp_pat
     scene = planner.place_scene(pile.part_bytes, pile.poses, [], 0, .9, .2, .3)
     plan = planner.plan(arm, scene, 'grasp', 0, np.random.default_rng(0))
     timing = {}
+    monkeypatch.setattr(demo_recorder, 'SETTLE_LIMIT', 0.)
+    slow, _, report = demo_recorder.record(arm, pile, scene, 'grasp', 0, plan, {}, timing)
+    assert not slow['success'] and 'too slow' in report['failure'] and timing['ticks'] == 1
+    monkeypatch.undo()
     doc, channels, report = demo_recorder.record(arm, pile, scene, 'grasp', 0, plan, {}, timing)
     assert timing['ticks'] == len(channels['tick_phase']) and timing['physics_s'] > 0 and 'timing' not in doc
     assert doc['success'], report

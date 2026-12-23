@@ -19,6 +19,7 @@ ENGINE_SHA256 = 'ca0b69a5dedae1eed54a321e10eb8c156321d976acf3bacc461544941538e04
 ENGINE_COMMIT = 'ec70a6fd'
 ENGINE_SETTINGS = {'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1'}
 DT, FPS = .002, 30
+SETTLE_LIMIT, ATTEMPT_LIMIT = 300., 3600.  # Physics seconds. Slow bursts usually pass, so these only stop the worst scenes.
 
 
 class Failed(RuntimeError):
@@ -61,7 +62,7 @@ class Recorder:
     def __init__(self, world, target, command):
         self.world, self.target, self.command, self.phase = world, target, command, 'settle'
         self.request = np.asarray(world.joints(), float)
-        self.requested, self.applied, self.tick_phase, self.step_seconds = [], [], [], []
+        self.requested, self.applied, self.tick_phase, self.step_seconds, self.spent = [], [], [], [], 0.
         self.q, self.dq = [world.joints()], [world.joint_velocities()]
         self.observations = []
         self.touching, self.touched_piece, self.touched_target, self.pinched = set(), 0, 0, 0
@@ -111,6 +112,7 @@ class Recorder:
         started = time.perf_counter()
         self.world.step(1)
         self.step_seconds.append(time.perf_counter() - started)
+        self.spent += self.step_seconds[-1]
         self.requested.append(self.request.copy())
         self.applied.append(applied)
         self.tick_phase.append(self.phase)
@@ -118,6 +120,8 @@ class Recorder:
         self.dq.append(self.world.joint_velocities())
         self._measure()
         self._observe()
+        if self.spent > (SETTLE_LIMIT if self.phase == 'settle' else ATTEMPT_LIMIT):
+            raise Failed(f'simulation too slow: {self.spent:.0f} s for {len(self.step_seconds)} ticks, stopped in {self.phase}')
 
     def hold(self, seconds):
         for _ in range(round(seconds / DT)):
