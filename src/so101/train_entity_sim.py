@@ -455,8 +455,9 @@ def supervised_loss_terms(
     future_box = batch["future_box"].to(device)
     step_weights = torch.linspace(1, 2, predicted_box.shape[1], device=device)
     step_weights = step_weights / step_weights.mean()
+    centre = [0, 1, 5] if predicted_box.shape[-1] > 5 else [0, 1]  # A direction has a third part.
     center_errors = F.smooth_l1_loss(
-        predicted_box[..., :2], future_box[..., :2], beta=.02, reduction="none"
+        predicted_box[..., centre], future_box[..., centre], beta=.02, reduction="none"
     ).mean(dim=-1)
 
     def weighted_center_loss(mask, name):
@@ -573,6 +574,7 @@ def train(
     render_workers: int = 3,
     render_samples: int = 256,
     motion_inputs: str = "off",
+    box_sights: bool = False,
 ) -> None:
     if (collection / 'CURRENT.json').is_file():  # data/sft: start from the latest published view.
         collection = collection / 'revisions' / current(collection)
@@ -681,7 +683,11 @@ def train(
         motion = {"kind": motion_inputs, **motion_statistics(view.report, collection.parents[2] / "trajectories")}
     if (motion or {"kind": "off"})["kind"] != motion_inputs:
         raise ValueError("The checkpoint has other motion inputs; stage_rolling_continuation.py --add-motion-inputs can add them")
-    entity_config = EntityModelConfig(history_steps=history_steps, depth_input=depth_mode != "blind", current_rgb_only=view is not None, motion_inputs=motion)
+    if box_sights and view is None:
+        raise ValueError("Only an SFT view has the geometry for box_sights")
+    if resume_state is not None and resume_state["log"].get("box_sights", False) != box_sights:
+        raise ValueError("The checkpoint describes boxes differently; stage_rolling_continuation.py --box-sights can change it")
+    entity_config = EntityModelConfig(history_steps=history_steps, depth_input=depth_mode != "blind", current_rgb_only=view is not None, motion_inputs=motion, box_sights=box_sights)
     source_checkpoint = pretrained
     normalization = staged_normalization
     if resume is None:
@@ -720,7 +726,7 @@ def train(
         phase_prompts,
         excluded,
         storage_path=episode_storage,
-        **({'wrist_rgb_provider': dense_provider, 'current_rgb_only':True} if dense_provider is not None else {}),
+        **({'wrist_rgb_provider': dense_provider, 'current_rgb_only':True, 'box_sights': box_sights} if dense_provider is not None else {}),
     )
     output.mkdir(parents=True, exist_ok=True)
     if training_state is None:
@@ -769,6 +775,8 @@ def train(
     if motion is not None:
         log["motion_inputs"] = motion
         log["run_config"]["motion_inputs"] = motion_inputs
+    if box_sights:
+        log["box_sights"] = log["run_config"]["box_sights"] = True
     if benchmark_only_allow_unadmitted:
         log["benchmark_only"] = True
         log["run_config"]["benchmark_only_allow_unadmitted"] = True
@@ -815,7 +823,7 @@ def train(
     probe_dataset, probe_indices = None, []
     probe_seed = validation_seed + 100000
     if dense_provider is not None:
-        held=set(excluded); probe_dataset=EntityTrajectoryDataset(collection,policy.config.chunk_size,history_steps,entity_config.max_entities,normalization=dataset.normalization(),excluded_sources=tuple(s for s in catalog if s not in held),wrist_rgb_provider=dense_provider,current_rgb_only=True);dense_panel=DenseValidationPanel(probe_dataset,dense_provider,output,probe_seed,collection)
+        held=set(excluded); probe_dataset=EntityTrajectoryDataset(collection,policy.config.chunk_size,history_steps,entity_config.max_entities,normalization=dataset.normalization(),excluded_sources=tuple(s for s in catalog if s not in held),wrist_rgb_provider=dense_provider,current_rgb_only=True,box_sights=box_sights);dense_panel=DenseValidationPanel(probe_dataset,dense_provider,output,probe_seed,collection)
         log['dense_live']={'revision':view.revision,'box_source':'live simulated full wrist projection; not real planner predictions','rgb_graph_reuse':True,'renderer_fallback_policy':'none','label_intersection':'first_hit','input':'one current native wrist RGB','render_workers':render_workers,'render_samples':render_samples,'train_eligible_starts':len(dataset),'validation_mode':'supervised_only_no_rollout','validation_segments':len(probe_dataset.episodes)}
     elif supervised_validation_probe_enabled:
         held_out = set(excluded)
@@ -895,7 +903,7 @@ def train(
     if view is not None:
         assert log['pile_consumed_cursor']==sum(r['batch_size'] for r in log['steps']) and len(log['steps'])==start_step-1
         segment_example_start=log['pile_consumed_cursor']
-        make_ds=lambda root: EntityTrajectoryDataset(root,policy.config.chunk_size,history_steps,entity_config.max_entities,normalization=normalization,excluded_sources=excluded,wrist_rgb_provider=dense_provider,current_rgb_only=True)
+        make_ds=lambda root: EntityTrajectoryDataset(root,policy.config.chunk_size,history_steps,entity_config.max_entities,normalization=normalization,excluded_sources=excluded,wrist_rgb_provider=dense_provider,current_rgb_only=True,box_sights=box_sights)
         pile_loader=NativeRolling(snap,dataset,log,make_ds,workers=render_workers,renderer={'samples':render_samples})
         atexit.register(pile_loader.close)
     for step in range(start_step, steps + 1):
@@ -1102,6 +1110,8 @@ def main() -> None:
                         choices=("constant", "triangular", "warmup-constant"), default="constant")
     parser.add_argument("--motion-inputs", choices=MOTION_KINDS, default="off",
                         help="Also give the model the arm's joint changes, or those and its gap to the last target, in useful units")
+    parser.add_argument("--box-sights", action="store_true",
+                        help="Describe the piece and goal by direction and apparent size, known everywhere, instead of a box in the image plane")
     parser.add_argument("--warmup-fraction", type=float, default=.1)
     parser.add_argument("--validation-split", type=Path)
     parser.add_argument("--validation-interval", type=int, help="Steps between validations; 25 for an SFT view, otherwise 250")
@@ -1222,7 +1232,7 @@ def main() -> None:
         args.full_state_checkpoint,
         args.benchmark_only_allow_unadmitted,
         dense_segment_seconds=args.dense_segment_seconds, checkpoint_seconds=args.checkpoint_seconds,
-        render_workers=args.render_workers, render_samples=args.render_samples, motion_inputs=args.motion_inputs,
+        render_workers=args.render_workers, render_samples=args.render_samples, motion_inputs=args.motion_inputs, box_sights=args.box_sights,
     )
 
 
