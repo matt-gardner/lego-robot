@@ -1,7 +1,9 @@
 """Join stable, checkpointed pile leases to the four-lane renderer and authentic entity tensors."""
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import itertools
+import json
 import sys
 import threading
 import time
@@ -12,7 +14,7 @@ from torch.utils.data import default_collate
 
 from so101.sft_view import current
 from .dense_render_pool import DenseRenderPool
-from .rolling_resident import RollingResident, Snapshot, adopt, require
+from .rolling_resident import RollingResident, Snapshot, adopt, require, same_terms
 
 VERSION = 'rolling-native-resident-v1'
 TASKS = ('view', 'grasp', 'place', 'push')
@@ -70,7 +72,7 @@ class SamplePayload:
 
 class DatasetBridge:
     def __init__(self, ds, pool):
-        self.ds, self.pool, self.jobs = ds, pool, {}
+        self.ds, self.pool, self.jobs, self.catalog = ds, pool, {}, None
 
     def submit(self, slot, ordinal, index, pile_id, seed):
         ei, f = self.ds.samples[index]
@@ -78,7 +80,7 @@ class DatasetBridge:
         w = rows[f:f+51]
         req = dict(source=str(src), episode={k: ep[k] for k in ('recording_id', 'recording_sha256', 'target', 'task', 'dense_recording', 'frames_sha256')},
                    pile_sha256=pile_id, offset=f, frames=[r['source_frame'] for r in w], ticks=[r['tick'] for r in w],
-                   roles=w[0]['command_roles'])
+                   roles=w[0]['command_roles'], catalog=self.catalog)
         self.pool.submit(slot, ordinal, req)
         self.jobs[slot] = (ordinal, index, pile_id, seed, req)
 
@@ -110,13 +112,16 @@ class NativeRolling:
     """``workers`` render processes fill a queue of up to ``ahead`` ready windows while the model trains."""
 
     def __init__(self, snapshot, dataset, log, make_dataset, *, workers=3, ahead=96, renderer=None):
-        self.workers, self.renderer = workers, renderer
+        self.workers = workers
         self.store = snapshot.store
         self.make_dataset = make_dataset
         self.cursor = log['pile_consumed_cursor']
         self.tokens = itertools.count(1)
         self.lock = threading.Lock()
-        self.pool = None
+        self.pool = DenseRenderPool(nslots=workers, catalog=snapshot.root, renderer=renderer)
+        self.bridge = DatasetBridge(dataset, self.pool)
+        self.background = ThreadPoolExecutor(1, thread_name_prefix='view')
+        self.arriving = self.refresh_error = None
         self.bind(snapshot, dataset)
         if log['steps']:
             plan = adopt(log['ready_checkpoint_plan'], snapshot)
@@ -127,8 +132,7 @@ class NativeRolling:
         self.checkpoint_plan = plan or self.q.checkpoint()
 
     def bind(self, s, ds):
-        if self.pool:
-            self.pool.close()
+        """Use this view. Render workers keep running; each request names the view it comes from."""
         self.indices = {}
         for ix, (ei, f) in enumerate(ds.samples):
             src, e, rows = ds.episodes[ei]
@@ -137,8 +141,7 @@ class NativeRolling:
             require(str(src) == seg and f == off and t == e['task'], 'native dataset binding mismatch')
             self.indices[k] = ix
         require(len(self.indices) == len(s.data) == len(ds.samples), 'native population mismatch')
-        self.pool = DenseRenderPool(nslots=self.workers, catalog=s.root, renderer=self.renderer)
-        self.bridge = DatasetBridge(ds, self.pool)
+        self.bridge.ds, self.bridge.catalog = ds, str(s.root)
 
     def produce(self, s, k):
         # Single-worker executors have a stable lane-N prefix. Only tensor assembly mutates dataset rows/provider.
@@ -161,12 +164,38 @@ class NativeRolling:
                  producer_token=token, enqueued_monotonic=begin, ready_monotonic=time.monotonic())
         return p
 
+    def _open(self, revision):
+        new = Snapshot(self.store, revision=revision)
+        require(same_terms(new.view, self.q.snap.view), 'new view changes the evaluation set or normalization')
+        return new, self.make_dataset(new.root)
+
     def refresh(self):
+        """Adopt a newly published view. It is opened in the background, so training does not wait for it.
+
+        A view that cannot be opened is reported in every step's log row and
+        training continues on the present one until another view is published.
+        """
         revision = current(self.store)
-        if self.q.snap.revision != revision:
-            new = Snapshot(self.store, revision=revision)
-            self.q.refresh(new)
-            self.bind(new, self.make_dataset(new.root))
+        if self.arriving is None:
+            if revision not in (self.q.snap.revision, self.refresh_error and self.refresh_error['revision']):
+                self.arriving = revision, self.background.submit(self._open, revision)
+            return
+        wanted, future = self.arriving
+        if not future.done():
+            return
+        self.arriving = None
+        if error := future.exception():
+            self.refresh_error = dict(revision=wanted, error=f'{type(error).__name__}: {error}')
+            print('view_refresh_failure', json.dumps(self.refresh_error), flush=True)
+            return
+        new, dataset = future.result()
+        before = len(self.q.snap.segments)
+        self.q.refresh(new)
+        self.bind(new, dataset)
+        for k, packet in self.q.ready.items():
+            packet.update(revision=new.revision, index=self.indices[k])
+        self.refresh_error = None
+        print('view_refreshed', json.dumps(dict(revision=new.revision, segments_before=before, segments=len(new.segments), step=self.q.last_step)), flush=True)
 
     def get_batch(self, n):
         require(n == 32, 'physical batch 32 required')
@@ -187,7 +216,7 @@ class NativeRolling:
         require(tuple(batch['images'].shape) == (32, 1, 3, 240, 320) and tuple(batch['actions'].shape) == (32, 50, 6)
                 and tuple(batch['history_state'].shape) == (32, 4, 6), 'tensor shape mismatch')
         batch['images'] = batch['images'].float().div_(255)
-        stats = dict(queue_wait_s=time.monotonic()-begin, execution_lanes=self.workers, windows_ready=len(self.q.ready), revision=s.revision, intake=s.view.report['summary'],
+        stats = dict(queue_wait_s=time.monotonic()-begin, execution_lanes=self.workers, windows_ready=len(self.q.ready), revision=s.revision, view_refresh_error=self.refresh_error, intake=s.view.report['summary'],
                      coverage_obligations=len(self.q.expected), sampler=VERSION, **quotas(p['sparse_task'] for p in packets))
         info = [{**{k: v for k, v in p.items() if k not in ('sample', 'accounting', 'last')}, 'ordinal': self.cursor+j}
                 for j, p in enumerate(packets)]
@@ -202,5 +231,6 @@ class NativeRolling:
         return self.cursor
 
     def close(self):
+        self.background.shutdown(wait=True, cancel_futures=True)
         self.q.close()
         self.pool.close()

@@ -78,8 +78,11 @@ def continuous_ranges(trajectory):
     return [(low, high) for low, high in ranges if high - low >= HISTORY + HORIZON + 1]
 
 
-def add_new(report, root):
-    """Add every eligible recording that ``report`` lacks. Returns the reason for each one left out."""
+def add_new(report, root, failed=None):
+    """Add every eligible recording that ``report`` lacks. Returns the reason for each one left out.
+
+    ``failed`` maps recording IDs that did not render to their error.
+    """
     held = {report['recordings'][rid]['pile_sha256'] for rid in report['recordings']
             if any(key.startswith(report['recordings'][rid]['trajectory'] + '/') for key in report['validation_segments'])}
     blocked = {value for row in report['reserved_entries'] for value in (row['recording_sha256'], row['pile_sha256'], row['prefix_sha256']) if value}
@@ -95,7 +98,8 @@ def add_new(report, root):
                   or ('applied_joint_targets_rad' not in trajectory and 'recorder saved no applied controls')
                   or ((doc['pile_sha256'] in held or blocked & {doc['pile_sha256'], doc['recording_sha256'], doc['prefix_sha256']})
                       and 'independent evaluation family')
-                  or (rid in report['recordings'] and 'recording ID collision'))
+                  or (rid in report['recordings'] and 'recording ID collision')
+                  or (rid in (failed or {}) and f'render failed: {failed[rid]}'))
         added = {}
         if not reason:
             for low, high in continuous_ranges(trajectory.validate()):
@@ -178,8 +182,11 @@ def current(store):
     return json.loads((Path(store) / 'CURRENT.json').read_bytes())['revision']
 
 
-def publish(store, report):
-    """Write an immutable revision, open every segment through it, then make it current."""
+def publish(store, report, *, activate=True):
+    """Write an immutable revision, open every segment through it, then make it current.
+
+    Only ``scripts/publish_sft_view.py`` should activate one: it first renders each new recording.
+    """
     store = Path(store)
     body = (json.dumps(dict(report, schema=SCHEMA, kind=KIND), indent=1, sort_keys=True, allow_nan=False) + '\n').encode()
     revision = hashlib.sha256(body).hexdigest()
@@ -192,6 +199,8 @@ def publish(store, report):
         _, rows = view.segment(key)
         if not set(spec['offsets']) <= set(starts(rows)) or len(set(spec['offsets'])) != len(spec['offsets']):
             raise ValueError(f'ineligible window start: {key}')
+    if not activate:
+        return view
     descriptor, name = tempfile.mkstemp(dir=store)
     with os.fdopen(descriptor, 'w') as stream:
         json.dump({'revision': revision}, stream)

@@ -18,7 +18,7 @@ from so101.resume_rng import plan_device_rng
 
 def test_storage_cli_changes_only_storage_selection(monkeypatch, tmp_path):
     calls = []
-    monkeypatch.setattr(trainer, "train", lambda *args: calls.append(args))
+    monkeypatch.setattr(trainer, "train", lambda *args, **live: calls.append(args))
     argv = ["train", "--collection", str(tmp_path), "--output", str(tmp_path / "output")]
     monkeypatch.setattr(sys, "argv", argv)
     trainer.main()

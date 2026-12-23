@@ -173,7 +173,7 @@ def test_local_launch_completion_mirrors_and_refuses_retry(tmp_path):
 
 @pytest.mark.parametrize("field,value", [("argv", "echo unsafe"), ("argv", ["python", "x.py"]),
                                          ("cwd", "."), ("max_seconds", 0),
-                                         ("max_seconds", 3601), ("env", {"x": 1}),
+                                         ("max_seconds", "3600"), ("env", {"x": 1}),
                                          ("log_root", "relative")])
 def test_local_prepared_validation(tmp_path, field, value):
     args, _ = local_args(tmp_path)
@@ -204,8 +204,19 @@ def test_local_launch_nonzero_is_error(tmp_path):
     assert json.loads((args.output / "sync_status.json").read_text())["state"] == "error"
 
 
-def test_local_stop_file_stops_owned_process(tmp_path):
+def test_local_stop_file_lets_the_trainer_finish(tmp_path):
     import sys
+    script = "import pathlib, sys, time\nroot = pathlib.Path(sys.argv[1])\nwhile not (root / 'STOP').exists(): time.sleep(.05)\n(root / 'saved').touch()"
+    args, logs = local_args(tmp_path, [sys.executable, "-c", script, str(tmp_path / "logs")], None)
+    (args.output / "STOP").touch()
+    module.local_watch(args)
+    assert (logs / "saved").exists()
+    assert json.loads((args.output / "sync_status.json").read_text())["state"] == "stopped"
+
+
+def test_local_stop_file_ends_a_trainer_that_does_not_react(tmp_path, monkeypatch):
+    import sys
+    monkeypatch.setattr(module, "STOP_GRACE", .3)
     args, _ = local_args(tmp_path, [sys.executable, "-c", "import time; time.sleep(20)"])
     (args.output / "STOP").touch()
     module.local_watch(args)

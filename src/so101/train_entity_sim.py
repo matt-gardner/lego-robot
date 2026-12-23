@@ -35,7 +35,7 @@ from so101.episode_storage import require_training_admission
 from so101.evaluate_entity_sim import EntityPolicy
 from so101.robot_sim import BeamSimulation, MODEL_ROOT
 from so101.resume_rng import DeviceRNGPlan, plan_device_rng, restore_device_rng
-from so101.sft_view import SftView, is_sft_view
+from so101.sft_view import SftView, current, is_sft_view
 from so101.train_trajectory_rl import CorpusEpisode, validation_metrics
 
 
@@ -514,7 +514,7 @@ def train(
     trainable_scope: str,
     learning_rate_schedule: str = "constant",
     validation_split: Path | None = None,
-    validation_interval: int = 250,
+    validation_interval: int | None = None,
     validation_seed: int = 961000,
     warmup_fraction: float = .1,
     supervised_validation_probe_enabled: bool = False,
@@ -527,19 +527,21 @@ def train(
     micro_batch_size: int = 16,
     full_state_checkpoint: bool = False,
     benchmark_only_allow_unadmitted: bool = False,
-    dense_segment_seconds: int = 0,
+    dense_segment_seconds: float = 0,
     checkpoint_seconds: float = 300,
     render_workers: int = 3,
     render_samples: int = 256,
 ) -> None:
+    if (collection / 'CURRENT.json').is_file():  # data/sft: start from the latest published view.
+        collection = collection / 'revisions' / current(collection)
     view = SftView(collection) if is_sft_view(collection) else None
+    if validation_interval is None:
+        validation_interval = 25 if view is not None else 250
     if view is not None and (benchmark_only_allow_unadmitted or initialize_only or paired_batches or tasks or phase_prompts or gradient_accumulation
                              or resume is not None or validation_split is not None or episode_storage is not None
                              or batch_size != 32 or micro_batch_size != 32 or device != 'mps' or history_steps != 4 or depth_mode != 'blind'
-                             or not supervised_validation_probe_enabled or validation_interval != 5 or not 1 <= dense_segment_seconds <= 3400
-                             or checkpoint_seconds <= 0):
-        raise ValueError('An SFT view needs MPS, physical batch 32, history four, blind actor depth, unpaired five-step supervised validation, '
-                         'a bounded segment and its own split')
+                             or not supervised_validation_probe_enabled or dense_segment_seconds < 0 or checkpoint_seconds <= 0):
+        raise ValueError('An SFT view needs MPS, physical batch 32, history four, blind actor depth, unpaired supervised validation and its own split')
     if benchmark_only_allow_unadmitted:
         benchmark_root = Path(__file__).resolve().parents[2] / "outputs"
         destinations = [output] + ([training_state] if training_state is not None else [])
@@ -836,6 +838,7 @@ def train(
         save_training_state(training_state, policy, optimizer, 0, rng, log)
     completed_step = start_step - 1
     last_save = time.monotonic()
+    last_log = 0.
     segment_loop_started = time.monotonic()
     if view is not None:
         assert log['pile_consumed_cursor']==sum(r['batch_size'] for r in log['steps']) and len(log['steps'])==start_step-1
@@ -844,7 +847,7 @@ def train(
         pile_loader=NativeRolling(snap,dataset,log,make_ds,workers=render_workers,renderer={'samples':render_samples})
         atexit.register(pile_loader.close)
     for step in range(start_step, steps + 1):
-        if (output / "STOP").exists() or (dense_provider is not None and time.monotonic()-segment_start>=dense_segment_seconds):
+        if (output / "STOP").exists() or (dense_segment_seconds and time.monotonic()-segment_start>=dense_segment_seconds):
             break
         step_start = time.monotonic()
         current_lr = scheduled_learning_rate(step, steps, learning_rate, learning_rate_schedule, warmup_fraction)
@@ -934,23 +937,30 @@ def train(
             wall=time.monotonic()-segment_loop_started; completed=step-start_step+1
             if pile_loader is not None:
                 cursor=log['pile_consumed_cursor']=pile_loader.committed(batch_size);row.update(pile_producer=pile_telemetry,pile_windows=pile_packets,batch_live_samples=pile_lasts,samples_seen=cursor,ordinal_start=cursor-batch_size,next_ordinal=cursor,image_batch_shape=list(batch['images'].shape),action_batch_shape=list(batch['actions'].shape),batch_fill_seconds=data_seconds,model_phase_start_monotonic=step_start+data_seconds,model_phase_end_monotonic=step_start+elapsed,segment_examples_per_hour=3600*(cursor-segment_example_start)/wall)
-                row.update({k:pile_telemetry[k] for k in ('batch_quota_misses','batch_command_counts','batch_command_targets')})
+                row.update({k:pile_telemetry[k] for k in ('windows_ready','view_refresh_error','revision','batch_quota_misses','batch_command_counts','batch_command_targets')})
                 log['ready_checkpoint_plan']=pile_loader.checkpoint_plan
             row.update(action_head_max_delta=head_delta,last_live_sample=pile_last,render_accounting=pile_accounting,
                        segment_completed_updates=completed,segment_loop_wall_seconds=wall,
                        segment_updates_per_hour=3600*completed/wall)
-        # Only the newest row keeps per-window detail; windows.jsonl has every step's.
-        # Otherwise the log, rewritten each step, grows by 100 kB per step.
-        details = ('pile_producer', 'pile_windows', 'batch_live_samples')
-        if any(k in row for k in details):
+        # Only the newest row keeps per-window detail, or the log and every checkpoint
+        # would grow by 100 kB per step. windows.jsonl names every window ever used.
+        if 'pile_windows' in row:
+            row['peak_memory_bytes'] = row['pile_producer']['telemetry']['memory']['peak_with_parent_bytes']
             with (output / 'windows.jsonl').open('a') as stream:
-                stream.write(json.dumps({'step': step, **{k: row[k] for k in details if k in row}}, allow_nan=False) + '\n')
+                stream.write(json.dumps(dict(step=step, revision=row['revision'], windows=[
+                    [w['window_id'], w['recording'], w['sparse_task'], w['sparse_pass']] for w in row['pile_windows']])) + '\n')
             if log['steps']:
-                for k in details:
-                    log['steps'][-1].pop(k, None)
+                earlier = log['steps'][-1]
+                for k in ('pile_producer', 'pile_windows', 'batch_live_samples', 'render_accounting', 'batch_command_targets'):
+                    earlier.pop(k, None)
+                if 'last_live_sample' in earlier:
+                    earlier['last_live_sample'] = {k: earlier['last_live_sample'][k] for k in ('row', 'tick', 'recording_sha256')}
         log["steps"].append(row)
         row["eta_seconds"] = float(np.mean([item["step_seconds"] for item in log["steps"][-25:]])) * (steps - step)
-        atomic_json(output / "sft_training.json", log)
+        # A long log takes longer to write than a step, and its readers look every 20 seconds.
+        if view is None or time.monotonic() - last_log >= 15:
+            atomic_json(output / "sft_training.json", log)
+            last_log = time.monotonic()
         if step == 1 or step % 25 == 0 or step == steps:
             print(json.dumps({
                 **row,
@@ -1037,7 +1047,7 @@ def main() -> None:
                         choices=("constant", "triangular", "warmup-constant"), default="constant")
     parser.add_argument("--warmup-fraction", type=float, default=.1)
     parser.add_argument("--validation-split", type=Path)
-    parser.add_argument("--validation-interval", type=int, default=250)
+    parser.add_argument("--validation-interval", type=int, help="Steps between validations; 25 for an SFT view, otherwise 250")
     parser.add_argument("--validation-seed", type=int, default=961000)
     parser.add_argument("--supervised-validation-probe", action="store_true")
     parser.add_argument("--retain-validation-checkpoints", action="store_true")
@@ -1111,7 +1121,7 @@ def main() -> None:
     parser.add_argument('--checkpoint-seconds',type=float,default=300,help='Longest time between full-state saves when training from an SFT view')
     parser.add_argument('--render-workers',type=int,default=3,help='Processes that render SFT view windows while the model trains')
     parser.add_argument('--render-samples',type=int,default=256,help='Path-tracing samples per pixel for SFT view windows')
-    parser.add_argument('--dense-segment-seconds',type=int,default=0,help='Graceful wall-time bound for training from an SFT view')
+    parser.add_argument('--dense-segment-seconds',type=float,default=0,help='Stop gracefully after this long when training from an SFT view; 0 runs until --steps or a STOP file')
     args = parser.parse_args()
     train(
         args.collection,
@@ -1154,7 +1164,8 @@ def main() -> None:
         args.micro_batch_size,
         args.full_state_checkpoint,
         args.benchmark_only_allow_unadmitted,
-        **({'dense_segment_seconds': args.dense_segment_seconds, 'checkpoint_seconds': args.checkpoint_seconds, 'render_workers': args.render_workers, 'render_samples': args.render_samples} if args.dense_segment_seconds else {}),
+        dense_segment_seconds=args.dense_segment_seconds, checkpoint_seconds=args.checkpoint_seconds,
+        render_workers=args.render_workers, render_samples=args.render_samples,
     )
 
 
