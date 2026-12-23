@@ -35,6 +35,7 @@ MAX_SIDE_SLOPE = math.tan(math.radians(15))  # Steeper leans squeeze a piece out
 LOW_HEIGHT = 0.0065  # Tiles and plates lying flat, studs included.
 UNSUITED_SHARE = 0.1  # Chance of trying a low piece for a pickup, or a taller one for a push, relative to the suited kind.
 VIEW_PIXELS = 3072  # Visible target pixels required in a 640x480 wrist frame.
+PUSH, WIDE_PUSH = (.02, .05), (.015, .08)  # Push distances in metres.
 
 
 class NoPlan(ValueError):
@@ -527,7 +528,8 @@ def plan_push(arm, scene, target, rng):
     footprint = cloud[::3, :2]
     options = []
     for angle in np.arange(16) * math.pi / 8 + rng.uniform(0, math.pi / 8):
-        direction, distance = np.array([math.cos(angle), math.sin(angle)]), rng.uniform(.02, .05)
+        # Mostly short pushes; every fifth draw covers the whole range.
+        direction, distance = np.array([math.cos(angle), math.sin(angle)]), rng.uniform(*(WIDE_PUSH if rng.random() < .2 else PUSH))
         goal = centre[:2] + direction * distance
         if .14 <= np.linalg.norm(goal) <= .28:
             gap = min(level.query(footprint + direction * distance * s)[0].min() for s in np.linspace(.2, 1, 5)) if level else 1.

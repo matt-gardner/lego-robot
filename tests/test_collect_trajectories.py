@@ -7,6 +7,13 @@ import pytest
 pytest.importorskip('scipy')
 sys.path.insert(0, str(Path(__file__).parents[1] / 'scripts'))
 import collect_trajectories as collect
+import list_push_strokes
+
+
+def test_push_strokes_and_the_return_home_are_split_by_phase():
+    stroke = ['approach'] * 5 + ['descend'] * 3 + ['push'] * 4
+    phase = ['settle'] * 2 + stroke + ['retract'] * 6 + stroke + ['retract'] * 16 + ['rest'] * 5
+    assert list_push_strokes.stroke_ranges(phase, 10) == ([(2, 20), (20, 38)], 38)
 
 
 def test_windows_do_not_overlap_and_need_history_and_horizon(monkeypatch):

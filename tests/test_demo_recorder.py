@@ -137,6 +137,13 @@ def test_the_swinging_jaw_stays_off_the_table_on_flat_pieces(arm):
     assert arm.site(np.r_[plan['grip'], planner.CLOSED])[2] < arm.site(np.r_[plan['at'], planner.CLOSED])[2] + 1e-6
 
 
+def test_push_goals_are_mostly_near_and_sometimes_far(arm):
+    scene = planner.Scene((SLAB, BRICK), np.array([[.2, 0., REST, *FLAT], [.2, .2, REST, *FLAT]]), [])
+    far = [np.linalg.norm(np.subtract(planner.plan_push(arm, scene, 0, np.random.default_rng(seed))['goal'], scene.centre(0)[:2])) for seed in range(40)]
+    assert min(far) >= planner.WIDE_PUSH[0] and max(far) <= planner.WIDE_PUSH[1]
+    assert 1 <= sum(d > planner.PUSH[1] for d in far) <= 12
+
+
 def test_push_strokes_start_at_the_piece_itself_and_stay_out_of_the_arms_fold(arm):
     slab = planner.surface_points(SLAB) + [.2, 0., REST]
     hook = planner.surface_points(BRICK) + [.12, .06, REST]  # Widens the outline toward the arm, off the line of the push.
