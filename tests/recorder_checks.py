@@ -333,6 +333,48 @@ def test_starting_poses_come_back_exactly_even_when_the_engine_would_round_them_
     np.testing.assert_array_equal(demo_recorder.build_world(arm.robot, [BRICK] * len(saved), saved, [], saved=True).poses(), saved)
 
 
+@pytest.mark.parametrize('command', ('grasp', 'place', 'push'))
+def test_quick_contact_reads_leave_every_verdict_unchanged(arm, monkeypatch, command):
+    """Each reading of the target's contacts must equal the full ledger's to the last bit, so nothing judged by them can differ."""
+    from so101 import demo_recorder
+
+    scene = planner.Scene((SLAB, BRICK), np.array([[.2, 0., REST, *FLAT], [.2, .06, REST, *FLAT]]), [])
+    plan, quick, kinds = planner.plan(arm, scene, command, 0, np.random.default_rng(0)), demo_recorder.Recorder._contacts, set()
+
+    class Ledger:
+        """The world as older engine builds offer it."""
+        def __init__(self, world):
+            self.impulse_ledger = world.impulse_ledger
+
+    def both(recorder):
+        contacts, gravity = quick(recorder)
+        world, recorder.world = recorder.world, Ledger(recorder.world)
+        full, weight = quick(recorder)
+        recorder.world = world
+        assert [row[:2] for row in contacts] == [row[:2] for row in full]
+        for fast, slow in zip(contacts, full):
+            np.testing.assert_array_equal(fast[2:], slow[2:])
+        np.testing.assert_array_equal(gravity, weight)
+        kinds.update(row[0] for row in contacts)
+        return contacts, gravity
+
+    monkeypatch.setattr(demo_recorder.Recorder, '_contacts', both)
+    demo = demo_recorder.Demonstration(arm, scene, command, 0, plan)
+    measure = demo_recorder.Recorder._measure
+
+    def measured(recorder):
+        measure(recorder)
+        if len(recorder.requested) % 10 == 0:
+            recorder._contacts()  # Also while pushing, where the verdict reads them only when both jaws touch.
+
+    monkeypatch.setattr(demo_recorder.Recorder, '_measure', measured)
+    try:
+        demo.run()
+    except demo_recorder.Failed:
+        pass
+    assert {'arm', 'static'} <= kinds
+
+
 def test_saved_recording_contains_everything_needed_to_reproduce_it(arm, tmp_path, monkeypatch):
     from so101 import demo_recorder
 
