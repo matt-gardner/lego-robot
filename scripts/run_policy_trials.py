@@ -39,8 +39,11 @@ class Server:
         return (self.folder / f'{name}.npz').exists()
 
 
-def serve(queue, folders, make_player, save, limit_s=None, silence=SILENCE, poll=.01):
-    """Run every (ident, trajectory) of ``queue`` on whichever server is free, and pass each outcome to ``save``."""
+def serve(queue, folders, make_player, save, limit_s=None, silence=SILENCE, poll=.01, may_start=lambda ident: True):
+    """Run every (ident, trajectory) of ``queue`` on whichever server is free, and pass each outcome to ``save``.
+
+    Servers stay free, not finished, while ``may_start`` says no to the next one.
+    """
     queue, servers = list(queue), [Server(folder) for folder in folders]
     begun = time.monotonic()
     try:
@@ -50,7 +53,7 @@ def serve(queue, folders, make_player, save, limit_s=None, silence=SILENCE, poll
                 if server.state == 'expected' and server.waiting('ready'):
                     receive(server.folder, 'ready')
                     server.state = 'free'
-                if server.state == 'free' and queue:
+                if server.state == 'free' and queue and may_start(queue[0][0]):
                     ident, trajectory = queue.pop(0)
                     server.state, server.heard, quiet = 'busy', time.monotonic(), False
                     server.trial = dict(ident=ident, trajectory=trajectory, player=make_player(trajectory), step=0, begun=time.time(), thinking=[])
@@ -117,6 +120,7 @@ def main():
     source.add_argument('--weights', type=Path)
     source.add_argument('--recorded', action='store_true')
     parser.add_argument('--ids', nargs='+')
+    parser.add_argument('--first', nargs='+', default=[], help='run these first, then wait for a file OUTPUT/CONTINUE before the rest, so somebody can look at them')
     parser.add_argument('--each', type=int, default=5)
     parser.add_argument('--execute', type=int, default=15)
     parser.add_argument('--seed', type=int, default=0)
@@ -145,7 +149,7 @@ def main():
         raise SystemExit('one server runs one engine build with one set of settings, but these recordings need several. '
                          'Give each group its own servers and --ids:\n' + '\n'.join(mixed))
     # Contacts dominate the cost, so long motions in big piles come first.
-    chosen.sort(key=lambda item: (-len(item[1]['tick_phase']) * len(item[1].parts) ** 2, item[0]))
+    chosen.sort(key=lambda item: (item[0] not in args.first, -len(item[1]['tick_phase']) * len(item[1].parts) ** 2, item[0]))
     loaded = None
     if args.weights:
         from so101.control_model.live_policy import LivePolicy
@@ -168,7 +172,8 @@ def main():
             file.write(json.dumps(row) + '\n')
         print(json.dumps(row), flush=True)
 
-    serve(chosen, args.servers, make_player, save, args.limit_s)
+    serve(chosen, args.servers, make_player, save, args.limit_s,
+          may_start=lambda ident: not args.first or ident in args.first or (args.output / 'CONTINUE').exists())
 
 
 if __name__ == '__main__':

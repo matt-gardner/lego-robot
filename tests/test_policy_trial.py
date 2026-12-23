@@ -203,7 +203,10 @@ def test_several_servers_share_one_queue_and_an_error_ends_only_its_own_trial(tm
             return SimpleNamespace(observe=lambda joints: total.append(joints[0, 0]), targets=lambda: np.full((2, 6), sum(total)))
 
         queue = [(str(i), SimpleNamespace(doc=dict(pile_id='pile', trajectory_id=str(i)))) for i in range(7)]
-        serve(queue, folders, player, lambda trial, info, arrays: rows.append((trial['ident'], trial['step'], info)), silence=20)
+        # Nothing beyond the first two starts until both are done: the rest waits for somebody's word.
+        go = lambda ident: int(ident) < 2 or len(rows) >= 2
+        serve(queue, folders, player, lambda trial, info, arrays: rows.append((trial['ident'], trial['step'], info)), silence=20, may_start=go)
+        assert {row[0] for row in rows[:2]} == {'0', '1'}
         for thread in threads:
             thread.join(5)
             assert not thread.is_alive()
