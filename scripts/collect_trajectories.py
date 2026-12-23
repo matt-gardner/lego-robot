@@ -80,7 +80,7 @@ def attempt(data, out, pile_id, command, cell, used, seed):
         placement = dict(target_azimuth_rad=azimuth, target_radius_m=radius, pile_turn_rad=turn, pieces_above=planner.covered(scene, target))
         row.update(target=target, part=pile.part_ids[target], pieces=len(pile.poses), plan_s=time.time() - started, **placement)
         if 'goal' in plan:
-            row.update(goal_distance_mm=float(np.linalg.norm(np.asarray(plan['goal']) - scene.centre(target)[:2]) * 1e3))
+            row.update(goal_distance_mm=float(np.linalg.norm(np.asarray(plan['goal']) - scene.centre(target)[:2]) * 1e3), goal_gap_mm=plan['goal_gap'] * 1e3)
         timing = {}
         doc, channels, report = record(arm, pile, scene, command, target, plan, placement, timing)
         row.update(timing=timing, success=doc['success'], outcome=report, observations=len(channels['time_s']),
