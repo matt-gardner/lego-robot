@@ -8,18 +8,15 @@ import numpy as np
 root = Path(sys.argv[1])
 log = json.loads((root / 'sft_training.json').read_text())
 steps = log['steps']
-detail = [json.loads(x) for x in (root / 'windows.jsonl').open()]
-memory = {d['step']: d['pile_producer']['telemetry']['memory'] for d in detail}
 wall = np.diff([s['completed_at'] for s in steps])
 validations = {v['step']: v for v in log['validation']}
 print('status', log['status'], 'steps', len(steps), 'render', {k: log['dense_live'][k] for k in ('render_workers', 'render_samples')})
-print('steps      | step s | data s | wall s per step incl. saves and validation | loss action box | mps GiB | peak all GiB | available min GiB')
+print('steps      | step s | data s | wall s per step incl. saves and validation | loss action box | mps GiB | peak all GiB')
 for a in range(0, len(steps), 25):
     part = steps[a:a + 25]
     mean = lambda k: np.mean([s[k] for s in part])
-    m = memory[part[-1]['step']]
     print(f"{part[0]['step']:4}-{part[-1]['step']:4} | {mean('step_seconds'):.2f} | {mean('data_seconds'):.3f} | {wall[max(a - 1, 0):a + 24].mean():.2f} | {mean('loss'):.3f} {mean('action_loss'):.3f} {mean('box_loss'):.3f}"
-          f" | {part[-1]['mps_driver_allocated_bytes'] / 2**30:.1f} | {m['peak_with_parent_bytes'] / 2**30:.1f} | {m['min_available_bytes'] / 2**30:.1f}")
+          f" | {part[-1]['mps_driver_allocated_bytes'] / 2**30:.1f} | {part[-1]['peak_memory_bytes'] / 2**30:.1f}")
 kinds = {}
 for v in log['validation']:
     kinds.setdefault(v['kind'], []).append(v['validation_wall_s'])

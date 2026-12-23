@@ -18,7 +18,7 @@ from so101.resume_rng import plan_device_rng
 
 def test_storage_cli_changes_only_storage_selection(monkeypatch, tmp_path):
     calls = []
-    monkeypatch.setattr(trainer, "train", lambda *args: calls.append(args))
+    monkeypatch.setattr(trainer, "train", lambda *args, **live: calls.append(args))
     argv = ["train", "--collection", str(tmp_path), "--output", str(tmp_path / "output")]
     monkeypatch.setattr(sys, "argv", argv)
     trainer.main()
@@ -593,6 +593,19 @@ def test_held_out_probe_reuses_loss_and_restores_rng_without_gradients(monkeypat
     assert policy.training and policy.weight.grad is None and random.getstate() == python_rng
     np.testing.assert_array_equal(np.random.get_state()[1], numpy_rng[1])
     torch.testing.assert_close(torch.random.get_rng_state(), torch_rng, rtol=0, atol=0)
+
+
+def test_best_weights_follow_validation_action_loss(tmp_path):
+    saved = []
+
+    def check(set_id, action, total=1.):
+        metrics = {"set_id": set_id, "mean_loss": total, "components": {"action_loss": action}}
+        return trainer.save_best_weights(tmp_path / "best", metrics, lambda path: (path.mkdir(exist_ok=True), saved.append(action)))
+
+    assert check("a", .5) and not check("a", .5, total=.1) and not check("a", .6) and check("a", .4)
+    assert check("b", .9)  # Scores on another validation set are not comparable.
+    assert saved == [.5, .4, .9]
+    assert json.loads((tmp_path / "best/validation.json").read_text())["components"]["action_loss"] == .9
 
 
 def test_probe_setting_cannot_be_changed_when_resuming():

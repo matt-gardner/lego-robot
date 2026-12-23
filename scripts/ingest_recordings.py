@@ -1,12 +1,12 @@
-"""Import finished recorder packets as canonical trajectories, then refresh the SFT view.
+"""Import finished recorder packets as canonical trajectories.
 
 usage: ingest_recordings.py DATA PACKET_DIR [PACKET_DIR ...]
 
 This is the only code that understands the recorder's own files. A packet needs
 ``manifest.json`` and ``episode.npz``. A recording whose pile is not published,
 or whose arrays disagree with each other, is reported and not imported. Missing
-applied controls or outcome evidence do not block import; the SFT view lists
-such recordings with the reason it leaves them out.
+applied controls or outcome evidence do not block import. ``publish_sft_view.py``
+adds recordings to the SFT view and gives a reason for each it leaves out.
 """
 import argparse
 import hashlib
@@ -17,7 +17,6 @@ import sys
 import numpy as np
 
 from so101.pile_state import find_pile
-from so101.sft_view import SftView, add_new, current, publish
 from so101.trajectory_data import save_trajectory
 
 
@@ -139,14 +138,7 @@ def main():
             print('imported', ingest(args.data, folder), flush=True)
         except (ValueError, KeyError, FileNotFoundError) as error:
             failed[str(folder)] = f'{type(error).__name__}: {error}'
-    store = args.data / 'sft'
-    report = SftView(store / 'revisions' / current(store)).report
-    before = len(report['recordings'])
-    skipped = add_new(report, args.data / 'trajectories')
-    del report['successful_episodes']
-    if len(report['recordings']) > before:
-        publish(store, report)
-    print(json.dumps(dict(failed=failed, added=len(report['recordings']) - before, not_in_sft=skipped, revision=current(store)), indent=1))
+    print(json.dumps(dict(failed=failed), indent=1))
     return bool(failed)
 
 

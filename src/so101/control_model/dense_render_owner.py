@@ -55,6 +55,8 @@ class Owner:
         start = time.monotonic()
         p = self.p
         p.guard()
+        if 'catalog' in request and Path(request['catalog']) != self.admit.view.root:
+            self.admit = Admission(request['catalog'])
         source, md, rows, trajectory = self.admit.check(request)
         begin_bind = time.monotonic()
         had_scene = self.static is not None

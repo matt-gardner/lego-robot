@@ -42,11 +42,18 @@ class Snapshot:
         pile,task,src,f,_=self.data[k];md,rows=self.segments[src];return dict(window_id=k,pile=pile,task=task,source=src,offset=f,recording=md['recording_id'],history=rows[f-3:f+1],trajectory=rows[f:f+51])
 
 
+def same_terms(a,b):
+    return a.held_digest==b.held_digest and all(a.report[k]==b.report[k] for k in ('normalization','reserved_entries'))
+
+
 def adopt(checkpoint,snapshot):
     """Carry sampler progress from the revision a view replaced. Window IDs name source recordings, so they survive."""
     plan=dict(checkpoint);checksum=plan.pop('sha256');require(digest(plan)==checksum,'corrupt sampler checkpoint')
     if plan['pin']==snapshot.pin:return checkpoint
-    require(plan['pin']['revision'] in snapshot.view.report['replaces']['revisions'],'sampler checkpoint belongs to an unrelated dataset')
+    revision=plan['pin']['revision'];earlier=snapshot.store/'revisions'/revision
+    # An earlier view of this store with the same evaluation set and scaler, or a dataset from before the store.
+    related=earlier.is_dir() and same_terms(SftView(earlier),snapshot.view)
+    require(related or revision in snapshot.view.report['replaces']['revisions'],'sampler checkpoint belongs to an unrelated dataset')
     require(set(plan['expected'])|{k for _,k in plan['historical_debt']}<=snapshot.data.keys(),'view lost windows the checkpoint reserved')
     plan['pin']=snapshot.pin;return dict(**plan,sha256=digest(plan))
 
@@ -59,8 +66,7 @@ class RollingResident:
     any lane takes the next window whatever pile it belongs to. No window of a
     pass is dropped: what a batch does not use stays ready for a later one.
 
-    `refresh` only at an optimizer boundary; it waits for submitted jobs and
-    regenerates uncommitted payloads. `produce(snapshot,id)` may supply the
+    `refresh` only at an optimizer boundary; it waits for submitted jobs. `produce(snapshot,id)` may supply the
     runtime's render/sample bridge; the default returns signed timeline rows.
     """
 
@@ -271,8 +277,8 @@ class RollingResident:
         require(self.staged is None, 'uncommitted optimizer transaction')
         if self.snap.pin == snapshot.pin:
             return
+        # Finished windows stay ready: extend() refuses a snapshot that changes what they contain.
         with self._settled():
-            self.ready.clear()
             self.extend(snapshot)
 
     def next_pass(self):

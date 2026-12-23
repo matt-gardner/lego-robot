@@ -5,7 +5,7 @@ from publish_entity_checkpoint_receipt import publish
 
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('run',type=Path);a=p.parse_args();run=a.run;checkpoint=run/'training/training_state.pt';last=None;began=time.monotonic()
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('run',type=Path);a=p.parse_args();run=a.run;checkpoint=run/'training/training_state.pt';last=None
     while True:
         status=json.loads((run/'sync_status.json').read_text());log=run/'training/sft_training.json';trained=log.exists() and bool(json.loads(log.read_text()).get('steps'))
         if checkpoint.is_file():
@@ -22,6 +22,6 @@ def main():
                 except ValueError as err:
                     if 'Not a completed MPS training state' not in str(err):raise
                 else: print('published',receipt['step'],receipt['training_state_sha256'],flush=True);last=sig
-        if status['state']!='running' or time.monotonic()-began>3650:break
+        if status['state']!='running':break
         time.sleep(2)
 if __name__=='__main__':main()

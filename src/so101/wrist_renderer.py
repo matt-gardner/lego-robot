@@ -133,7 +133,11 @@ class PartLibrary:
         """Convex hull vertices of the part's LDraw surface, for full-extent boxes."""
         key = part['part_id'], json.dumps(part['frame'], sort_keys=True)
         if key not in self.hulls:
-            triangles, _ = self.ldraw.part(part['part_id'], part['frame'])
+            if part['part_id'] in SUPPORTED:
+                solid, _, printed, _ = self._printed(part['part_id'], part['frame'])
+                triangles = np.concatenate([solid, printed])
+            else:
+                triangles, _ = self.ldraw.part(part['part_id'], part['frame'])
             vertices = np.unique(triangles.reshape(-1, 3), axis=0)
             self.hulls[key] = vertices[ConvexHull(vertices).vertices]
         return self.hulls[key]
