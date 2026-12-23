@@ -12,7 +12,7 @@ import publish_sft_view
 import validation_piles
 from lego_data_fixture import lego_data  # noqa: F401
 from so101.control_model.dense_validation import spread, summarize
-from so101.sft_view import SftView, add_new, current, publish, reserve_validation
+from so101.sft_view import WAITING, SftView, add_new, current, held_sets, next_validation_piles, publish, reserve_validation
 
 
 def report_of(data):
@@ -107,6 +107,43 @@ def test_piles_picked_during_a_run_wait_for_the_set_to_open(reserved, monkeypatc
     assert not (reserved.root / 'sft/next_validation_piles.json').exists()
     publish_sft_view.update(reserved.root)
     assert 'd' in split(reserved)[1]
+
+
+def test_named_sets_stay_out_of_training_and_apart_until_their_turn(reserved, monkeypatch):
+    root = reserved.root
+    before = report_of(reserved)
+    run(monkeypatch, root, 'hold', '--set', 'later', '--count', 1, '--fewest-pieces', 6, '--most-pieces', 20)
+    assert report_of(reserved) == before and list(held_sets(root / 'sft')) == ['later'] and list(held_sets(root / 'sft')['later']) == ['pile_0006']
+    with pytest.raises(SystemExit, match='only 0 untouched'):
+        run(monkeypatch, root, 'hold', '--set', 'another', '--count', 1, '--fewest-pieces', 6, '--most-pieces', 20)
+    assert 'pile_0006' in collect.reserved_piles(root)[0]
+    assert 'pile_0006' not in collect.validation_piles(root) and list(collect.validation_piles(root, 'later')) == ['pile_0006']
+    with pytest.raises(SystemExit, match='no held set'):
+        collect.validation_piles(root, 'missing')
+    # A recovery lies on the pile where its rollout started, so the same rule keeps it out.
+    reserved.recording('recovery', pile='pile_0006', parts=9, scale=.001, prefix_ticks=100, prefix_sha256='1' * 64, takeover=dict(kind='stall', tick=100))
+    report = report_of(reserved)
+    assert WAITING in add_new(report, root / 'trajectories')['recovery'] and 'recovery' not in report['recordings']
+    run(monkeypatch, root, 'next', '--set', 'later')
+    assert held_sets(root / 'sft') == {} and list(next_validation_piles(root / 'sft')) == ['pile_0006']
+    assert 'pile_0006' in collect.reserved_piles(root)[0]
+
+
+def test_new_piles_can_be_held_before_they_arrive(reserved, monkeypatch, tmp_path):
+    root, folder = reserved.root, tmp_path / 'made'
+    for name, body in (('pile_0100', '{"plan": [1]}'), ('pile_0101', '{"plan": [2]}')):
+        (folder / name).mkdir(parents=True)
+        (folder / name / 'pile.json').write_text(body)
+    run(monkeypatch, root, 'hold', '--set', 'simple-1', '--from', folder, '--piles', 'pile_0100')
+    assert list(held_sets(root / 'sft')['simple-1']) == ['pile_0100'] and 'pile_0100' in collect.reserved_piles(root)[0]
+    with pytest.raises(SystemExit, match='already in the data or held'):
+        run(monkeypatch, root, 'hold', '--set', 'simple-2', '--from', folder)
+    run(monkeypatch, root, 'hold', '--set', 'simple-2', '--from', folder, '--piles', 'pile_0101')
+    (folder / 'pile_0102').mkdir()
+    (folder / 'pile_0102/pile.json').write_bytes((root / 'piles/pile_0001/pile.json').read_bytes())  # A copy of an existing pile under a new name.
+    with pytest.raises(SystemExit, match='already in the data or held'):
+        run(monkeypatch, root, 'hold', '--set', 'simple-2', '--from', folder, '--piles', 'pile_0102')
+    assert {name: len(piles) for name, piles in held_sets(root / 'sft').items()} == {'simple-1': 1, 'simple-2': 1}
 
 
 def test_the_render_check_accepts_validation_recordings_and_training_does_not(reserved):

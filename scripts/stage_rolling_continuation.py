@@ -34,6 +34,29 @@ def add_motion_inputs(state, motion):
     state['log']['run_config']['motion_inputs'] = motion['kind']
 
 
+def use_box_sights(state):
+    """Let a saved training state continue with direction and apparent size instead of image-plane boxes.
+
+    The two input and two output tensors that change shape or meaning start with fresh AdamW moments and their
+    own step count, because the old moments belong to other inputs. Everything else continues untouched.
+    """
+    import torch
+
+    from so101.control_model.modeling_entity_smolvla import sights_from_boxes
+
+    if state['log'].get('box_sights'):
+        raise ValueError('this state already uses box_sights')
+    group, = state['optimizer']['param_groups']
+    names = list(state['model'])
+    if group['params'] != list(range(len(names))) or len(state['optimizer']['state']) != len(names):
+        raise ValueError('optimizer entries do not follow the saved weights')
+    for name, value in sights_from_boxes(state['model']).items():
+        state['model'][name] = value
+        slot = state['optimizer']['state'][names.index(name)]
+        state['optimizer']['state'][names.index(name)] = {key: torch.zeros_like(old if key == 'step' else value) for key, old in slot.items()}
+    state['log']['box_sights'] = state['log']['run_config']['box_sights'] = True
+
+
 def change_evaluation(state, view):
     """Let a saved training state continue on a view whose validation set or training recordings changed.
 
@@ -60,6 +83,8 @@ def main():
     parser.add_argument('--store', type=Path, required=True, help='data/sft')
     parser.add_argument('--add-motion-inputs', choices=('off', 'changes', 'both'), default='off',
                         help='give the model scaled motion inputs from here on; they start at zero, so its first predictions are unchanged')
+    parser.add_argument('--box-sights', action='store_true',
+                        help='describe piece and goal by direction and apparent size from here on, instead of image-plane boxes')
     parser.add_argument('--new-evaluation', action='store_true',
                         help='the view was corrected: continue the weights and optimizer with a new sampling plan and a fresh validation history')
     args = parser.parse_args()
@@ -75,7 +100,7 @@ def main():
     prepared = json.loads((src / 'prepared.json').read_text())
     out = dst / 'training'
     out.mkdir(parents=True)
-    if args.add_motion_inputs == 'off' and not args.new_evaluation:
+    if args.add_motion_inputs == 'off' and not args.new_evaluation and not args.box_sights:
         os.link(blob, out / 'training_state.pt')
     else:
         import torch
@@ -88,6 +113,9 @@ def main():
         if args.add_motion_inputs != 'off':
             add_motion_inputs(state, dict(motion_statistics(SftView(root).report, args.store.resolve().parent / 'trajectories'), kind=args.add_motion_inputs))
             receipt['motion_inputs_added_to'] = receipt['changed_from']
+        if args.box_sights:
+            use_box_sights(state)
+            receipt['box_sights_from'] = receipt['changed_from']
         torch.save(state, out / 'training_state.pt')
         receipt.update(training_state_sha256=sha(out / 'training_state.pt'), training_state_bytes=(out / 'training_state.pt').stat().st_size,
                        saved_model_tensor_count=len(state['model']), adam_state_count=len(state['optimizer']['state']))
@@ -112,6 +140,8 @@ def main():
         argv[argv.index(flag) + 1] = str(value)
     if args.add_motion_inputs != 'off':
         argv += ['--motion-inputs', args.add_motion_inputs]
+    if args.box_sights:
+        argv.append('--box-sights')
     repo = Path(__file__).resolve().parents[1]
     prepared.update(argv=argv, cwd=str(repo), log_root=str(out))
     prepared['env']['PYTHONPATH'] = str(repo / 'src')
