@@ -95,6 +95,17 @@ def test_tall_pieces_may_be_pushed_and_leaning_pieces_placed(arm):
     assert len(planner.plan(arm, scene, 'place', 1, np.random.default_rng(0))['goal']) == 2
 
 
+def test_push_strokes_start_at_the_piece_itself_and_stay_out_of_the_arms_fold(arm):
+    slab = planner.surface_points(SLAB) + [.2, 0., REST]
+    hook = planner.surface_points(BRICK) + [.12, .06, REST]  # Widens the outline toward the arm, off the line of the push.
+    centre = np.array([.2, 0., REST])
+    plain, bent = (planner.push_stroke(arm, cloud, centre, [.23, 0.], arm.home) for cloud in (slab, np.vstack([slab, hook])))
+    ends = [[arm.site(stroke['path'][i])[0] for i in (0, -1)] for stroke in (plain, bent)]
+    np.testing.assert_allclose(ends[0], ends[1], atol=.002)
+    assert .16 < ends[0][0] < .184 and abs(ends[0][1] - ends[0][0] - .036) < .002  # Off the near edge; gap plus 30 mm of travel.
+    assert planner.push_stroke(arm, slab - [.06, 0., 0.], centre - [.06, 0., 0.], [.17, 0.], arm.home) is None
+
+
 def test_saved_recording_contains_everything_needed_to_reproduce_it(arm, tmp_path):
     from so101 import demo_recorder
 

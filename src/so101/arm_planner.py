@@ -18,6 +18,7 @@ OPEN_FRACTION = 0.3  # Wider openings sweep the hinged jaw through neighbouring 
 OPENINGS = np.array([.15, .08])  # Jaw angles beyond contact, tried before the full opening; about 12 and 6 mm.
 REACH = (0.15, 0.26)
 AZIMUTH = math.radians(75)
+NEAREST_STROKE = 0.14  # Closer in, the folded arm stalls above the table although the joint solution exists.
 MARGIN = 0.001  # Added to every arm shape in clearance tests.
 FINGERS = (4, 5)  # Gripper body with the fixed jaw, and the hinged jaw.
 TOUCH = 0.002  # Overlap with loose neighbours the fingers may have while reaching in.
@@ -399,16 +400,30 @@ def table_points(centre, half=.04, spacing=.003):
     return np.c_[centre[0] + x.ravel(), centre[1] + y.ravel(), np.full(x.size, TABLE_Z - TOUCH)]
 
 
-def push_stroke(arm, cloud, centre, goal, seed, gap=.014, past=.016, tip=.007):
-    """Closed-jaw stroke that slides a piece from ``centre`` to ``goal``."""
+def push_stroke(arm, cloud, centre, goal, seed, gap=.006, tip=.007):
+    """Closed-jaw stroke that slides a piece from ``centre`` to ``goal``.
+
+    The stroke is measured from where the fingers first meet the piece on this
+    line, which for a bent or hollow piece is not the edge of its outline.
+    """
     travel = np.asarray(goal) - centre[:2]
-    direction = travel / np.linalg.norm(travel)
+    length = np.linalg.norm(travel)
+    direction = travel / length
     back = ((cloud[:, :2] - centre[:2]) @ -direction).max()
     bottom, height = cloud[:, 2].min(), np.ptp(cloud[:, 2])
     z = max(bottom + max(.0015, .35 * height), TABLE_Z + .0015) + tip
-    start, end = np.r_[centre[:2] - direction * (back + gap), z], np.r_[goal - direction * (back + gap - past), z]
+    own = cKDTree(cloud)
     for quarter in (1, 0, -1, 2):
         heading = math.atan2(direction[1], direction[0]) + quarter * math.pi / 2
+        turn = rotation([math.cos(heading / 2), 0., 0., math.sin(heading / 2)])
+        behind = next((d for d in np.arange(back + .03, 0., -.001)
+                       if arm.hand_hits(np.r_[centre[:2] - direction * d, z], turn, CLOSED, own)), None)
+        if behind is None:
+            continue
+        behind += TOUCH  # hand_hits reports contact only once the fingers are this deep.
+        start, end = (np.r_[centre[:2] + direction * d, z] for d in (-behind - gap, length - behind))
+        if min(np.linalg.norm(start[:2]), np.linalg.norm(end[:2])) < NEAREST_STROKE:
+            continue
         q, path = arm.ik(start + [0, 0, .05], heading, seed), []
         above = q
         count = max(1, int(np.linalg.norm(end - start) / .002))
