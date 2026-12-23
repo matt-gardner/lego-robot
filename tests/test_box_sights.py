@@ -128,7 +128,7 @@ def small_model(box_sights):
     return made
 
 
-def test_trained_weights_continue_with_fresh_moments_only_where_the_meaning_changed():
+def test_trained_weights_and_their_moments_continue():
     torch = pytest.importorskip('torch')
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
     from stage_rolling_continuation import use_box_sights
@@ -145,13 +145,24 @@ def test_trained_weights_continue_with_fresh_moments_only_where_the_meaning_chan
     new.load_state_dict(state['model'])
     names, again = list(state['model']), torch.optim.AdamW(new.parameters(), lr=1e-3)
     again.load_state_dict(state['optimizer'])
-    changed = {'model.entity_numeric_proj.0.weight', 'model.entity_numeric_proj.0.bias', 'model.tracking_head.2.weight', 'model.tracking_head.2.bias'}
-    for i, slot in again.state_dict()['state'].items():
-        fresh = names[i] in changed
-        assert int(slot['step']) == (0 if fresh else 3) and (not slot['exp_avg'].any() if fresh else torch.equal(slot['exp_avg'], before[i]))
+    changed = {'model.entity_numeric_proj.0.weight', 'model.tracking_head.2.weight', 'model.tracking_head.2.bias'}
+    slots = {names[i]: slot for i, slot in again.state_dict()['state'].items()}
+    for i, name in enumerate(names):
+        slot = slots[name]
+        assert int(slot['step']) == 3 and slot['exp_avg'].shape == slot['exp_avg_sq'].shape == state['model'][name].shape  # The trainer insists on one step count.
+        assert name in changed or torch.equal(slot['exp_avg'], before[i])
+        assert (slot['exp_avg_sq'] > 0).all()
+    fresh = slots['model.entity_numeric_proj.0.weight']['exp_avg'][:, 5:9], slots['model.tracking_head.2.weight']['exp_avg'][9:]
+    assert not any(part.any() for part in fresh)
+    weights = {name: value.detach().clone() for name, value in new.named_parameters()}
+    again.zero_grad()
+    sum((p * torch.randn_like(p)).sum() for p in new.parameters()).backward()
+    again.step()
+    assert max((value - weights[name]).abs().max() for name, value in new.named_parameters()) < .2  # No runaway first update.
     assert state['log']['box_sights'] and state['log']['run_config']['box_sights']
     with pytest.raises(ValueError):
         use_box_sights(state)
+    new.load_state_dict(state['model'])
 
     def embed(made, boxes):
         n = len(boxes)
@@ -170,6 +181,24 @@ def test_trained_weights_continue_with_fresh_moments_only_where_the_meaning_chan
     np.testing.assert_allclose(.5 + FOCAL / 320 * ray[..., 0] / ray[..., 5], box[..., 0], atol=1e-5)
     np.testing.assert_allclose(.5 + FOCAL / 240 * ray[..., 1] / ray[..., 5], box[..., 1], atol=1e-5)
     assert torch.equal(ray[..., 2:5], box[..., 2:5]) and all(torch.equal(a, b) for a, b in zip(rest, others))
+
+
+def test_gradient_moments_follow_the_change_of_inputs():
+    """The mapped first moment is what the new input layer's own gradient would have been, where the numbers correspond."""
+    torch = pytest.importorskip('torch')
+    pytest.importorskip('lerobot')
+    from so101.control_model.modeling_entity_smolvla import IMAGE_PLANE, moments_from_boxes
+
+    size = torch.tensor(IMAGE_PLANE)
+    ray = torch.randn(64, 2) * .2
+    rest = torch.randn(64, 9)
+    push = torch.randn(64, 16)
+    old_input = torch.cat((.5 + ray / size, rest), 1)
+    slots = {'model.entity_numeric_proj.0.weight': dict(exp_avg=push.T @ old_input, exp_avg_sq=torch.rand(16, 11)), 'model.entity_numeric_proj.0.bias': dict(exp_avg=push.sum(0), exp_avg_sq=torch.rand(16)),
+             'model.tracking_head.2.weight': dict(exp_avg=torch.randn(9, 8), exp_avg_sq=torch.rand(9, 8)), 'model.tracking_head.2.bias': dict(exp_avg=torch.randn(9), exp_avg_sq=torch.rand(9))}
+    got = moments_from_boxes(slots)['model.entity_numeric_proj.0.weight'][0]
+    want = push.T @ torch.cat((ray, rest[:, :3], torch.zeros(64, 4), rest[:, 3:]), 1)
+    np.testing.assert_allclose(got.numpy(), want.numpy(), atol=1e-4)
 
 
 def test_the_loss_also_sees_forward_against_backward():
