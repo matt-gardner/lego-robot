@@ -1,10 +1,10 @@
 """Record scripted demonstrations on settled piles, evenly over commands and arm directions.
 
-usage: collect_trajectories.py DATA OUT --attempts N [--workers 6] [--piles pile_1631 ...]
+usage: collect_trajectories.py DATA OUT [--attempts N] [--workers 6] [--fewest-pieces 70] [--piles pile_1631 ...]
 
 DATA holds piles, the catalog, robot files and the SFT view, and is only read.
 Successful recordings go to OUT/trajectories, where OUT may be DATA itself.
-Every attempt, including refusals and failures, is a line in OUT/attempts.jsonl.
+Every attempt, including refusals and failures, is a line in the attempt log.
 Piles held out for validation or evaluation are never used.
 """
 import argparse
@@ -16,7 +16,9 @@ import math
 import multiprocessing
 import os
 from pathlib import Path
+import sys
 import time
+import traceback
 
 for name in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS'):
     os.environ.setdefault(name, '1')  # One core per worker; must precede numpy.
@@ -26,13 +28,14 @@ import numpy as np
 from so101 import arm_planner as planner
 from so101.demo_recorder import engine, record
 from so101.pile_state import load_pile
-from so101.sft_view import SftView, current
+from so101.sft_view import HORIZON, SftView, current
 from so101.trajectory_data import iter_trajectories, save_trajectory
 
 COMMANDS = ('view', 'grasp', 'push', 'place')
 ROBOT = 'robot-6d84c23507dfb4d2a61217d4f78f64821a04b528e817d146f95735064da59176.json'
 DIRECTIONS, DISTANCES = 6, 3
 SEARCH_SECONDS = 180  # Planning budget per attempt; dense piles take the longest.
+TYPICAL_WINDOWS = dict(view=2, grasp=4, push=12, place=12)  # Non-overlapping training windows in one recording.
 
 
 def cell_range(low, high, count, index):
@@ -74,7 +77,8 @@ def attempt(data, out, pile_id, command, cell, used, seed):
         placement = dict(target_azimuth_rad=azimuth, target_radius_m=radius, pile_turn_rad=turn, pieces_above=planner.covered(scene, target))
         row.update(target=target, part=pile.part_ids[target], pieces=len(pile.poses), plan_s=time.time() - started, **placement)
         doc, channels, report = record(arm, pile, scene, command, target, plan, placement)
-        row.update(success=doc['success'], outcome=report, pan_range_rad=[float(f(channels['joint_positions_rad'][:, 0])) for f in (np.min, np.max)])
+        row.update(success=doc['success'], outcome=report, observations=len(channels['time_s']),
+                   pan_range_rad=[float(f(channels['joint_positions_rad'][:, 0])) for f in (np.min, np.max)])
         if doc['success']:
             row['folder'] = str(save_trajectory(out / 'trajectories', doc, channels))
         break
@@ -100,11 +104,20 @@ def usable_piles(data, requested, fewest=1, most=10 ** 9):
     return usable
 
 
+def guarded(*job):
+    """One attempt; an unexpected error is logged as its outcome instead of ending the collection."""
+    try:
+        return attempt(*job)
+    except Exception as error:
+        return dict(pile=job[2], command=job[3], cell=job[4], seed=job[6], error=f'{type(error).__name__}: {error}', trace=traceback.format_exc()[-1500:])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('data', type=Path)
     parser.add_argument('out', type=Path)
-    parser.add_argument('--attempts', type=int, required=True)
+    parser.add_argument('--attempts', type=int, help='default: keep going until stopped')
+    parser.add_argument('--log', type=Path, help='attempt log; default OUT/attempts.jsonl')
     parser.add_argument('--workers', type=int, default=6)
     parser.add_argument('--piles', nargs='*')
     parser.add_argument('--fewest-pieces', type=int, default=1)
@@ -117,38 +130,51 @@ def main():
             if not (args.out / name).exists():
                 (args.out / name).symlink_to((args.data / name).resolve())
     piles, rng = usable_piles(args.data, args.piles, args.fewest_pieces, args.most_pieces), np.random.default_rng(args.seed)
-    done, tries, used = Counter(), Counter(), {}
+    held = reserved_piles(args.data)[0]
+    done, failed, used, windows = Counter(), Counter(), {}, Counter()
     for trajectory in iter_trajectories(args.out / 'trajectories'):
-        command, placement = trajectory.command, trajectory.doc.get('placement')
-        used.setdefault((trajectory.doc['pile_id'], command['phrase']), set()).add(command['target_index'])
-        if placement and trajectory.doc['success']:
-            done[command['phrase'], *cell_of(placement)] += 1
-    cells = [(c, a, r) for c in COMMANDS for a in range(DIRECTIONS) for r in range(DISTANCES)]
-    log = (args.out / 'attempts.jsonl').open('a')
-    pending, busy = {}, set()
+        doc, command, placement = trajectory.doc, trajectory.command, trajectory.doc.get('placement')
+        used.setdefault((doc['pile_id'], command['phrase']), set()).add(command['target_index'])
+        if doc['success'] and not doc['sft_exclusion'] and doc['pile_id'] not in held:
+            windows[command['phrase']] += len(trajectory['time_s']) // HORIZON
+            if placement:
+                done[command['phrase'], *cell_of(placement)] += 1
+    print('training windows at start', dict(windows), flush=True)
+    log = (args.log or args.out / 'attempts.jsonl').open('a')
+    pending, errors, started = {}, 0, 0
     context = multiprocessing.get_context('spawn')
     with ProcessPoolExecutor(args.workers, mp_context=context, max_tasks_per_child=20) as pool:
-        started = 0
-        while started < args.attempts or pending:
-            while started < args.attempts and len(pending) < args.workers:
-                # Fewest successes first, so hard directions get more attempts; ties go to the least tried.
-                running = Counter(pending.values())
-                cell = min(cells, key=lambda c: (done[c] + running[c], tries[c], rng.random()))
-                free = [name for name in piles if (name, cell[0]) not in busy] or piles
-                pile = min(rng.permutation(free)[:50], key=lambda name: len(used.get((name, cell[0]), ())))
-                tries[cell] += 1
-                future = pool.submit(attempt, args.data, args.out, str(pile), cell[0], list(cell[1:]), used.get((pile, cell[0]), set()), int(rng.integers(2 ** 31)))
-                pending[future] = cell
+        while errors < 5 and (args.attempts is None or started < args.attempts) or pending:
+            while errors < 5 and (args.attempts is None or started < args.attempts) and len(pending) < args.workers:
+                # The command with the fewest training windows, then its least covered direction. Failures count a
+                # little, so a hard direction gets extra attempts without taking all of them.
+                running = Counter(cell for cell, _ in pending.values())
+                ahead = Counter()
+                for (name, *_), count in running.items():
+                    ahead[name] += count * TYPICAL_WINDOWS[name]
+                command = min(COMMANDS, key=lambda name: windows[name] + ahead[name])
+                cell = min(((command, a, r) for a in range(DIRECTIONS) for r in range(DISTANCES)),
+                           key=lambda c: (done[c] + running[c] + .3 * failed[c], rng.random()))
+                busy = {name for _, name in pending.values()}
+                free = [name for name in piles if name not in busy] or piles
+                pile = min(rng.permutation(free)[:50], key=lambda name: len(used.get((name, command), ())))
+                future = pool.submit(guarded, args.data, args.out, str(pile), command, list(cell[1:]), used.get((pile, command), set()), int(rng.integers(2 ** 31)))
+                pending[future] = cell, str(pile)
                 started += 1
             for future in wait(pending, return_when=FIRST_COMPLETED).done:
-                cell = pending.pop(future)
-                row = future.result()
+                cell, _ = pending.pop(future)
+                row = dict(future.result(), finished=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()))
+                errors = errors + 1 if 'error' in row else 0  # Five in a row means something is broken.
                 if row.get('success'):
                     done[cell] += 1
+                    windows[cell[0]] += row['observations'] // HORIZON
                     used.setdefault((row['pile'], row['command']), set()).add(row['target'])
+                else:
+                    failed[cell] += 1
                 log.write(json.dumps(row) + '\n')
                 log.flush()
-    print(json.dumps({command: sum(n for cell, n in done.items() if cell[0] == command) for command in COMMANDS}))
+    print('training windows at end', dict(windows))
+    return errors >= 5
 
 
 def cell_of(placement):
@@ -158,4 +184,4 @@ def cell_of(placement):
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())
