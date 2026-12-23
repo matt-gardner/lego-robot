@@ -11,7 +11,7 @@ pytest.importorskip('scipy')
 from so101 import arm_planner as planner
 from so101 import demo_recorder
 from so101.exchange import receive, send
-from so101.policy_trial import PolicyTrial, next_frame_tick
+from so101.policy_trial import PolicyTrial, next_frame_tick, start_tick
 from lego_data_fixture import lego_data  # noqa: F401
 from recorder_checks import FLAT, REST, SLAB
 
@@ -145,6 +145,38 @@ def test_a_view_must_last_and_must_not_touch(monkeypatch):
     made.run(np.zeros((3, 6)))
     centred['now'] = True
     assert play(made)['progress']['simulated_s'] > 1.4
+
+
+def test_a_late_start_is_named_by_phase_and_falls_on_a_camera_frame():
+    phases = np.repeat(['settle', 'approach', 'push', 'approach', 'push', 'rest'], 250)
+    saved = SimpleNamespace(observation_ticks=np.array([next_frame_tick(i) for i in range(91)]))
+    saved = type('Saved', (), dict(observation_ticks=saved.observation_ticks, __getitem__=lambda self, name: phases))()
+    assert abs(start_tick(saved, 'push') - 500) <= 9 and abs(start_tick(saved, 'push', occurrence=-1) - 1000) <= 9
+    assert abs(start_tick(saved, 'rest', -.3) - 1100) <= 9 and start_tick(saved, 'rest', -.3) in saved.observation_ticks
+    with pytest.raises(ValueError, match='its phases are'):
+        start_tick(saved, 'close')
+    with pytest.raises(ValueError, match='outside'):
+        start_tick(saved, 'rest', 2.)
+
+
+def test_what_the_recording_did_before_a_late_start_counts_toward_the_outcome():
+    goal, there = [.23, 0.], [.23, 0., REST]
+    made = trial('place', at((0, UP, (4, 5)), (300, there, ())), goal)  # Already in the hand when the policy begins.
+    made.demo.start = np.array([*START, *FLAT])
+    assert play(made)['success']
+    lowered = trial('place', at((0, [.23, 0., REST + .004], (4, 5)), (300, there, ())), goal)
+    assert not play(lowered)['success']
+    lowered = trial('place', at((0, [.23, 0., REST + .004], (4, 5)), (300, there, ())), goal)
+    lowered.late = dict(first=lowered.demo.centre(), most_lift=.05, tick=0)
+    lowered.begin(6.)
+    result = play(lowered)
+    assert result['success'] and result['late_start'] == dict(most_lift_before_mm=50., tick=0, achieved_at_start=False, lift_at_handover_mm=0.)
+    pushed = trial('push', at((0, [.227, 0., REST], ()), (300, [.23, 0., REST], ())), goal)
+    assert not play(pushed)['success']  # Three millimetres are not a push.
+    pushed = trial('push', at((0, [.227, 0., REST], ()), (300, [.23, 0., REST], ())), goal)
+    pushed.late = dict(first=np.array([.2, 0., REST]), most_lift=0., tick=0)
+    pushed.begin(6.)
+    assert play(pushed)['success']
 
 
 def test_targets_are_joined_as_in_a_replay_at_the_policys_rate():

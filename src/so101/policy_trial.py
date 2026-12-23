@@ -15,6 +15,8 @@ from so101.demo_recorder import DT, FPS, Demonstration, engine
 HOLD_TICKS = dict(view=round(1. / DT), grasp=round(1.4 / DT), place=round(1. / DT), push=round(1. / DT))
 LIFTED = .01
 SETTLE_S = .5  # As in Demonstration.run.
+OFFSET_S = .5
+MEASURED = ('view', 'hold', 'rest')
 
 
 class RecordedPlayer:
@@ -36,10 +38,33 @@ def next_frame_tick(frames):
     return math.ceil(frames / FPS / DT - 1e-6)
 
 
-class PolicyTrial:
-    """``observe`` returns what has been measured since the last call; ``run`` executes targets until the next one."""
+def start_tick(trajectory, phase, offset_s=0., occurrence=0):
+    """The observation tick nearest to ``offset_s`` seconds after a phase of the recording begins.
 
-    def __init__(self, arm, trajectory, limit_s=None):
+    ``occurrence`` counts the times that phase began; -1 is the last, such as the last stroke of a push.
+    """
+    phases, ticks = trajectory['tick_phase'], trajectory.observation_ticks
+    begins = [i for i in range(len(phases)) if phases[i] == phase and (i == 0 or phases[i - 1] != phase)]
+    try:
+        wanted = begins[occurrence] + offset_s / DT
+    except IndexError:
+        raise ValueError(f"the recording begins {phase!r} {len(begins)} times; its phases are {list(dict.fromkeys(phases.tolist()))}") from None
+    tick = int(ticks[np.abs(ticks - wanted).argmin()])
+    if tick >= len(phases) or abs(tick - wanted) > 1 / FPS / DT:
+        raise ValueError(f'{offset_s} s from {phase!r} is outside the recording')
+    return tick
+
+
+class PolicyTrial:
+    """``observe`` returns what has been measured since the last call; ``run`` executes targets until the next one.
+
+    By default the policy starts where the recording does. ``late`` lets the recording's own targets run first, up to
+    ``dict(phase=, offset_s=0, occurrence=0)`` as in ``start_tick``. The state there must equal the recording's. An
+    optional ``joint_offset``, six radians, is then blended into the last ``OFFSET_S`` before the policy takes over, so
+    that it starts slightly wrong. The outcome is judged over the whole episode, by the same checks.
+    """
+
+    def __init__(self, arm, trajectory, limit_s=None, late=None):
         engine(trajectory.doc['engine'], trajectory.folder.parents[2] / 'engine')
         command = trajectory.command
         self.command, self.goal = command['phrase'], command['goal_xy']
@@ -54,22 +79,65 @@ class PolicyTrial:
         settle = min(int(np.flatnonzero(trajectory['tick_phase'] != 'settle')[0]), round(SETTLE_S / DT))
         for request in trajectory['requested_joint_targets_rad'][:settle]:
             self._tick(request)
-        while len(self.demo.recorder.requested) != round(self.demo.recorder.observations[-1][0] / DT):
-            self._tick(self.demo.recorder.request)
-        self.begin(limit_s or max(1.5 * len(trajectory['tick_phase']) * DT, 5.))
+        if late is None:
+            while len(self.demo.recorder.requested) != round(self.demo.recorder.observations[-1][0] / DT):
+                self._tick(self.demo.recorder.request)
+            self.begin(limit_s or max(1.5 * len(trajectory['tick_phase']) * DT, 5.))
+        else:
+            self.replay_until(trajectory, **late)
+            self.begin(limit_s or max(1.5 * (len(trajectory['tick_phase']) - self.late['tick']) * DT, 5.))
+
+    def replay_until(self, trajectory, phase, offset_s=0., occurrence=0, joint_offset=None):
+        """Run the recording's own targets up to its given moment, which must come out exactly as recorded."""
+        recorder, tick = self.demo.recorder, start_tick(trajectory, phase, offset_s, occurrence)
+        done, targets = len(recorder.requested), trajectory['requested_joint_targets_rad']
+        shift = np.zeros(6) if joint_offset is None else np.asarray(joint_offset, float)
+        if shift.shape != (6,) or not np.isfinite(shift).all():
+            raise ValueError('joint_offset needs six finite numbers')
+        blend = round(OFFSET_S / DT) if shift.any() else 0
+        if tick - blend < done:
+            raise ValueError('that start is too early; the pile is still settling')
+        first, most_lift = self.demo.centre(), 0.
+        for now in range(done, tick + 1):
+            if now == tick - blend and not (
+                    np.array_equal(recorder.q[-1], trajectory['tick_joint_positions_rad'][now])
+                    and np.array_equal(recorder.dq[-1], trajectory['tick_joint_velocities_rad_s'][now])
+                    and self._pieces_as_recorded(trajectory, now)):
+                raise RuntimeError('the recording does not reproduce up to this start')
+            if now == tick:
+                break
+            u = max(0., (now + 1 - (tick - blend)) / blend) if blend else 0.
+            # Phases that a check measures belong to the policy's own attempt.
+            recorder.phase = str(trajectory['tick_phase'][now])
+            recorder.phase = 'move' if recorder.phase in MEASURED else recorder.phase
+            frames = len(recorder.observations)
+            self._tick(np.clip(targets[now] + shift * u * u * (3 - 2 * u), self.limits[:, 0], self.limits[:, 1]))
+            if len(recorder.observations) > frames:
+                most_lift = max(most_lift, self._lifted())
+        self.late = dict(phase=phase, offset_s=offset_s, occurrence=occurrence, joint_offset=shift.tolist(), tick=tick, time_s=tick * DT,
+                         remaining_s=(len(targets) - tick) * DT, first=first, most_lift=most_lift)
+
+    def _pieces_as_recorded(self, trajectory, tick):
+        """Pieces are recorded at camera frames only, so compare at the last one."""
+        frame = int(np.searchsorted(trajectory.observation_ticks, tick, side='right')) - 1
+        return np.array_equal(np.asarray(self.demo.recorder.observations[frame][4], float), trajectory['body_poses_xyz_wxyz'][frame])
+
+    late = None
 
     def start(self, demo, limits):
         self.demo, self.limits, self.sent, self.clipped = demo, limits, 0, 0
 
     def begin(self, limit_s):
-        """Hand control over: what happened so far is not the policy's doing."""
+        """Hand control over. The recording's own motion before a late start counts toward the outcome, but not toward ``furthest``."""
         recorder = self.demo.recorder
         recorder.phase = 'move'
         self.last_tick = len(recorder.requested) + round(limit_s / DT)
-        self.first = self.demo.centre()
         self.opened, self.before, self.success, self.report, self.failure = None, None, None, {}, None
         self.lifted = self.best_off_centre = self.best_goal_error = None
-        self.most_lift = 0.
+        self.first, self.most_lift = (self.demo.centre(), 0.) if self.late is None else (self.late['first'], self.late['most_lift'])
+        if self.late is not None:
+            recorder.touched_target = 0
+            self.late.update(achieved_at_start=bool(self._achieved()), lift_at_handover_mm=self._lifted() * 1e3)  # A start this late may ask for nothing but holding still.
 
     def observe(self):
         """New observations as arrays, including the target last applied before each. Joints are in radians."""
@@ -113,12 +181,17 @@ class PolicyTrial:
         """Whether the piece rests on the table or on a piece that was not lifted, as the recorder's hold check sees it."""
         return self.demo.recorder.carriers()[1] > .1
 
+    def _lifted(self):
+        """How far the piece is off its resting place in the hand; tipping it up is not lifting it."""
+        demo = self.demo
+        lift = float(demo.pose[2] - demo.start[2])
+        return lift if lift > 0 and demo.recorder.touching and not self._supported() else 0.
+
     def _achieved(self):
         """Whether the outcome holds right now, as far as one frame can tell."""
         demo, recorder = self.demo, self.demo.recorder
         lift = float(demo.pose[2] - demo.start[2])
-        if lift > self.most_lift and recorder.touching and not self._supported():  # Tipping a piece up is not lifting it.
-            self.most_lift = lift
+        self.most_lift = max(self.most_lift, self._lifted())
         if self.command == 'view':
             seen = planner.image_position(demo.arm.site(recorder.q[-1], 'wrist_cam'), demo.centre(), demo.plan['fovy'])
             off = 1. if seen is None else max(abs(seen[0] - .5), abs(seen[1] - .5))
@@ -173,4 +246,7 @@ class PolicyTrial:
             progress.update(best_goal_error_mm=self.best_goal_error * 1e3, final_goal_error_mm=float(np.linalg.norm(centre[:2] - np.asarray(self.goal)) * 1e3),
                             moved_mm=float(np.linalg.norm(demo.centre()[:2] - self.first[:2]) * 1e3), pinched_ticks=int(recorder.pinched))
         stage = 'succeeded' if self.success else 'lifted the piece' if self.most_lift >= LIFTED else 'touched the piece' if recorder.touched_target else 'never touched the piece'
-        return dict(success=bool(self.success), failure=self.failure, furthest=stage, measured=measured, progress=progress)
+        result = dict(success=bool(self.success), failure=self.failure, furthest=stage, measured=measured, progress=progress)
+        if self.late is not None:
+            result['late_start'] = {key: value for key, value in self.late.items() if key not in ('first', 'most_lift')} | dict(most_lift_before_mm=self.late['most_lift'] * 1e3)
+        return result

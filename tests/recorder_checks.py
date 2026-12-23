@@ -350,6 +350,37 @@ def test_saved_recording_contains_everything_needed_to_reproduce_it(arm, tmp_pat
         player.observe(**trial.observe())
         going = trial.run(player.targets()[:16])
     assert trial.outcome()['success'], trial.outcome()
+    assert 'late_start' not in trial.outcome()
+
+    for late, already in ((dict(phase='close'), False), (dict(phase='lift', offset_s=.2), False), (dict(phase='close', offset_s=-.1, joint_offset=[.01, 0, 0, 0, 0, 0]), False),
+                          (dict(phase='hold', offset_s=.5), True)):
+        trial, player, going = PolicyTrial(arm, saved, late=late), RecordedPlayer(saved), True
+        begun = trial.observe()
+        assert len(begun['time_s']) - 1 == list(saved.observation_ticks).index(trial.late['tick'])  # All of the past, as history.
+        if 'joint_offset' in late:
+            assert .002 < begun['joints'][-1, 0] - saved['joint_positions_rad'][len(begun['joints']) - 1, 0] < .012
+        else:
+            np.testing.assert_array_equal(begun['joints'], saved['joint_positions_rad'][:len(begun['joints'])])
+        player.observe(**begun)
+        while going:
+            going = trial.run(player.targets()[:16])
+            player.observe(**trial.observe())
+        result = trial.outcome()
+        assert result['success'] and result['late_start']['achieved_at_start'] == already, result
+        assert ('drift_mm' in result['measured']) == (late['phase'] in ('lift', 'hold'))
+        if already:  # Doing nothing is enough here: the measuring window opens at the handover.
+            trial = PolicyTrial(arm, saved, late=late)
+            still = trial.observe()['previous_applied'][-1]
+            while trial.run(np.tile(still, (16, 1))):
+                pass
+            result = trial.outcome()
+            assert result['success'] and result['late_start']['lift_at_handover_mm'] > 10, result
+    other = saved['tick_joint_velocities_rad_s'].copy()
+    other[trial.late['tick']] += 1e-12
+    monkeypatch.setitem(saved._decoded, 'tick_joint_velocities_rad_s', other)
+    with pytest.raises(RuntimeError, match='does not reproduce'):
+        PolicyTrial(arm, saved, late=late)
+    monkeypatch.undo()
 
     world = demo_recorder.build_world(arm.robot, pile.part_bytes, saved['body_poses_xyz_wxyz'][0], saved.static_boxes)
     ticks = {int(tick): i for i, tick in enumerate(saved.observation_ticks)}

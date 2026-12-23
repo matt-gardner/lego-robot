@@ -3,7 +3,9 @@
 usage: serve_policy_trials.py DATA EXCHANGE [--idle-limit SECONDS] [--time-limit SECONDS]
 
 DATA is only read. EXCHANGE is an empty folder both sides can see. Each trial starts from a recording's
-first state and is measured by the recorder's own checks. A process keeps the engine build and settings of its
+first state and is measured by the recorder's own checks. A start message with ``late``, such as
+``dict(phase='close', offset_s=-.2)``, lets the recording run up to there before the policy takes over; see PolicyTrial.
+A process keeps the engine build and settings of its
 first recording and refuses those made with others; serve them from a second process and folder. It ends when
 the other side says so, or after the idle limit.
 """
@@ -44,7 +46,7 @@ def main():
             trajectory = load_trajectory(args.data / 'trajectories' / info['trajectory'])
             demo_recorder.engine(trajectory.doc['engine'], args.data / 'engine')
             arm = arm or planner.Arm(str(args.data / 'robot' / f"robot-{trajectory.doc['robot_sha256']}.json"))
-            trial = PolicyTrial(arm, trajectory, info.get('limit_s'))
+            trial = PolicyTrial(arm, trajectory, info.get('limit_s'), info.get('late'))
             step, going = 0, True
             while going:
                 send(args.exchange, f'seen-{step}', **trial.observe())
