@@ -251,7 +251,8 @@ def grip():
         ramp(world, plan[4][0], plan[5][0], 1500)
         world.step(250)
         up = np.asarray(world.poses())[body - 1, 2] - rest
-        anchor, held = inside(world, body), float(min(world.jaw_loads(body)))
+        # Moving jaw's normal force; the brick is all it touches. (World.jaw_loads of the engine that records, ca0b69a5, reads a quarter of it.)
+        anchor, held = inside(world, body), float(world.jaw_balance()[7])
         goal, onset = plan[5][0].copy(), None
         contact = np.asarray(world.joints())[5]
         history = []
@@ -262,13 +263,9 @@ def grip():
             world.control(goal.tolist())
             world.step(1)
             slip = float(np.linalg.norm(inside(world, body) - anchor)) * 1e3
-            history.append((float(min(world.jaw_loads(body))), slip))
+            history.append((float(world.jaw_balance()[7]), slip))
             if slip > .5:
                 break
-        # World.jaw_loads divides the last of four 0.5 ms solver steps' impulse by the whole 2 ms tick.
-        substeps = round(DT / .0005)
-        held *= substeps
-        history = [(load * substeps, slip) for load, slip in history]
         last = held
         for load, slip in history:
             if slip > history[0][1] + .005:
@@ -293,7 +290,7 @@ def drag():
         ramp(world, plan[4][0], goal, 500, lambda: slips.append(np.linalg.norm(inside(world, body) - anchor) * 1e3))
         print("slip path mm", np.round(slips[::50], 4).tolist())
         moved = np.linalg.norm(np.asarray(world.poses())[body - 1, :3] - start) * 1e3
-        report("drag", f"mass {mass} kg", max(slips), 0., "mm slip in the jaws", max(slips) < .1 and moved > 40, dragged_mm=round(float(moved), 1), jaw_N=[round(float(x), 2) for x in world.jaw_loads(body)], table_drag_N=round(mass * G, 2))
+        report("drag", f"mass {mass} kg", max(slips), 0., "mm slip in the jaws", max(slips) < .1 and moved > 40, dragged_mm=round(float(moved), 1), moving_jaw_N=round(float(world.jaw_balance()[7]), 2), table_drag_N=round(mass * G, 2))
 
 
 clock = time.time()
