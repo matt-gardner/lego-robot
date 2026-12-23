@@ -135,6 +135,7 @@ def main():
     parser.add_argument('--fewest-pieces', type=int, default=1)
     parser.add_argument('--most-pieces', type=int, default=10 ** 9)
     parser.add_argument('--seed', type=int, default=0)
+    parser.add_argument('--goal', type=int, default=0, help='recordings of each command to reach before balancing training windows')
     args = parser.parse_args()
     if args.out.resolve() != args.data.resolve():
         args.out.mkdir(parents=True, exist_ok=True)
@@ -145,15 +146,16 @@ def main():
     with ProcessPoolExecutor(1, mp_context=context) as scan:  # Reading every pile leaves about 1 GB behind in the process.
         piles = scan.submit(usable_piles, args.data, args.piles, args.fewest_pieces, args.most_pieces).result()
     held = reserved_piles(args.data)[0]
-    done, failed, used, windows = Counter(), Counter(), {}, Counter()
+    done, failed, used, windows, saved, chosen = Counter(), Counter(), {}, Counter(), Counter(), set(piles)
     for trajectory in iter_trajectories(args.out / 'trajectories'):
         doc, command, placement = trajectory.doc, trajectory.command, trajectory.doc.get('placement')
         used.setdefault((doc['pile_id'], command['phrase']), set()).add(command['target_index'])
         if doc['success'] and not doc['sft_exclusion'] and doc['pile_id'] not in held and 'applied_joint_targets_rad' in trajectory:
             windows[command['phrase']] += training_windows(trajectory)
-            if placement:
+            if placement and doc['pile_id'] in chosen:
+                saved[command['phrase']] += 1
                 done[command['phrase'], *cell_of(placement)] += 1
-    print('training windows at start', dict(windows), flush=True)
+    print('training windows at start', dict(windows), 'recorded on these piles', dict(saved), flush=True)
     log = (args.log or args.out / 'attempts.jsonl').open('a')
     pending, errors, started = {}, 0, 0
     with ProcessPoolExecutor(args.workers, mp_context=context, max_tasks_per_child=5) as pool:  # Fresh workers keep memory flat.
@@ -166,6 +168,9 @@ def main():
                 for (name, *_), count in running.items():
                     ahead[name] += count * TYPICAL_WINDOWS[name]
                 command = min(COMMANDS, key=lambda name: windows[name] + ahead[name])
+                short = [name for name in COMMANDS if saved[name] < args.goal]
+                if short:  # First reach the goal for every command; about half the attempts in progress will succeed.
+                    command = min(short, key=lambda name: (saved[name] + .5 * sum(n for cell, n in running.items() if cell[0] == name), rng.random()))
                 cell = min(((command, a, r) for a in range(DIRECTIONS) for r in range(DISTANCES)),
                            key=lambda c: (done[c] + running[c] + .3 * failed[c], rng.random()))
                 busy = {name for _, name in pending.values()}
@@ -180,6 +185,7 @@ def main():
                 errors = errors + 1 if 'error' in row else 0  # Five in a row means something is broken.
                 if row.get('success'):
                     done[cell] += 1
+                    saved[cell[0]] += 1
                     windows[cell[0]] += row['windows']
                     used.setdefault((row['pile'], row['command']), set()).add(row['target'])
                 else:
