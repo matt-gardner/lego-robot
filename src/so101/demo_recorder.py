@@ -75,7 +75,7 @@ class Recorder:
             self.observations.append((tick * DT, self.phase, self.q[-1], self.world.arm_poses(), self.world.poses()))
 
     def _impulses(self, partner, name):
-        for row in self.world.impulse_ledger()['last_native_interval']['pairs']:
+        for row in self.world.impulse_ledger(body_id=self.target + 1)['last_native_interval']['pairs']:
             for me, other, sign in (('a', 'b', -1), ('b', 'a', 1)):
                 if row[me]['kind'] == 'pile' and row[me].get('body_id') == self.target + 1 and row[other]['kind'] == partner:
                     yield row[other].get('link_id'), sign * np.asarray(row[name])
