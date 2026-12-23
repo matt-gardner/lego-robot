@@ -2316,7 +2316,7 @@ fn squeeze_minnorm(rows: &mut [Contact]) -> bool {
 mod squeeze_tests {
     use super::*;
     fn row(normal: V, load: f64) -> Contact {
-        Contact { pair: [0, 1], arms: [V::zeros(); 2], normal, friction: 0.5, impulse: normal * load, bias: 0. }
+        Contact { pair: [0, 1], arms: [V::zeros(); 2], normal, friction: 0.5, impulse: normal * load, bias: 0., warm: None }
     }
     fn body(inverse_mass: f64) -> Body {
         Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass, inverse_inertia: M::zeros() }
@@ -2351,7 +2351,7 @@ mod squeeze_tests {
         let fixed = || Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass: 0., inverse_inertia: M::zeros() };
         let light = Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass: 1e4, inverse_inertia: M::identity() * 1e4 };
         let mut b = [fixed(), fixed(), light];
-        let wall = |pair: [usize; 2], normal: V, arm: V| Contact { pair, arms: [V::zeros(), arm], normal, friction: 0.5, impulse: normal * 1e3, bias: 0. };
+        let wall = |pair: [usize; 2], normal: V, arm: V| Contact { pair, arms: [V::zeros(), arm], normal, friction: 0.5, impulse: normal * 1e3, bias: 0., warm: None };
         let mut c = vec![wall([0, 2], V::x(), V::new(-4., 1., 0.)), wall([1, 2], -V::x(), V::new(4., -3., 0.))];
         let bound = 100. * weight_per_kg / 1e4;
         let mut peaks = Vec::new();
@@ -2418,6 +2418,69 @@ fn substep_count() -> usize {
 fn arm_pile_legacy() -> bool {
     static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *F.get_or_init(|| std::env::var_os("LEGOPHYS_ARM_PILE_LEGACY").is_some_and(|v| v != "0"))
+}
+
+thread_local! {
+    /// B: bounded-safety F4 latch (pairs currently being depenetrated); see LEGOPHYS_PROJ_SAFETY_UM.
+    static SAFETY_LATCH: std::cell::RefCell<std::collections::HashSet<(usize, usize)>> = std::cell::RefCell::new(std::collections::HashSet::new());
+    /// Initial-state repair pass in progress (see `repair_initial_overlaps`).
+    static INITIAL_REPAIR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Pairs repaired by the current pass: (a, b, depth mm before).
+    static REPAIRED: std::cell::RefCell<Vec<(usize, usize, f64)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Pairs selected for initial repair (deeper than the repair threshold at some pass); cleared per repair call.
+    static REPAIR_LATCH: std::cell::RefCell<std::collections::HashSet<(usize, usize)>> = std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+/// Initial-repair selection threshold in mm (LEGOPHYS_INITIAL_REPAIR_MIN_UM, default 100 um = CLEAN_OVERLAP gate).
+fn initial_repair_min_mm() -> f64 {
+    static S: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_INITIAL_REPAIR_MIN_UM").ok().and_then(|s| s.parse::<f64>().ok()).unwrap_or(100.) * 1e-3)
+}
+
+/// LEGOPHYS_INITIAL_REPAIR (set by LEGOPHYS_PROFILE=exact): before the first dynamics step of a world (fresh or
+/// restored), every pair deeper than LEGOPHYS_INITIAL_REPAIR_MIN_UM (default 100 um, the CLEAN_OVERLAP gate) is
+/// depenetrated to the 5 um contact skin by position-only projection
+/// (no velocity change, no time advance, ledgered as setup). Coordinator: an interpenetrating initial state is invalid;
+/// repairing it is state setup, not dynamics. Every repaired pair is reported (INITIAL_REPAIR lines), since a production
+/// snapshot that needs repair is itself a generation defect.
+pub(crate) fn initial_repair_on() -> bool {
+    !crate::stock_override() && crate::env_on("LEGOPHYS_INITIAL_REPAIR")
+}
+
+/// Run up to `passes` position-only projection passes (full target, no velocity write-back, no time advance) until no
+/// pair is deeper than the skin. Returns every (a, b, deepest mm) repaired, over all passes.
+pub(crate) fn repair_initial_overlaps(
+    geometry: &Geometry,
+    poses: &mut [Isometry3<f64>],
+    bodies: &mut [Body],
+    cache: &mut BTreeMap<(usize, usize), Pair>,
+    dt: f64,
+    passes: usize,
+) -> Vec<(usize, usize, f64)> {
+    let saved: Vec<(V, V)> = bodies.iter().map(|b| (b.velocity, b.spin)).collect();
+    let mut all: Vec<(usize, usize, f64)> = Vec::new();
+    REPAIR_LATCH.with(|l| l.borrow_mut().clear());
+    for _ in 0..passes {
+        INITIAL_REPAIR.with(|r| r.set(true));
+        REPAIRED.with(|r| r.borrow_mut().clear());
+        advance_scene(geometry, poses, bodies, cache, dt, V::zeros(), None);
+        INITIAL_REPAIR.with(|r| r.set(false));
+        for (b, (v, w)) in bodies.iter_mut().zip(&saved) {
+            b.velocity = *v;
+            b.spin = *w;
+        }
+        let pass: Vec<(usize, usize, f64)> = REPAIRED.with(|r| std::mem::take(&mut *r.borrow_mut()));
+        if pass.is_empty() {
+            break;
+        }
+        for p in pass {
+            match all.iter_mut().find(|x| x.0 == p.0 && x.1 == p.1) {
+                Some(x) => x.2 = x.2.max(p.2),
+                None => all.push(p),
+            }
+        }
+    }
+    all
 }
 
 /// Sweep cap per substep (LEGOPHYS_SUBSTEP_SWEEPS); None = ceil(limit / k).
@@ -3056,6 +3119,7 @@ fn advance_scene(
                         friction: geometry.pair_friction(a, m.subshape1, b),
                         impulse: p.data,
                         bias: if ahead { f64::from(pdist) / dt } else { 0. },
+                        warm: None,
                     });
                     slots.push(((a, b), mi, pi));
                     gaps.push(f64::from(pdist));
@@ -3176,8 +3240,84 @@ fn advance_scene(
     let mut turns = vec![V::zeros(); poses.len()];
     np_::counts(contacts.len(), candidate_pairs);
     let projection_span = np_::Span::new(np_::PROJECTION);
-    if crate::env_on("LEGOPHYS_DIAG_NO_PROJ") {
-        projections.clear();
+    let repairing = INITIAL_REPAIR.with(|r| r.get());
+    if repairing {
+        // Initial-state repair: every penetrating witness beyond the skin gets its full target (depth - skin; the
+        // F4 rows carry 0.3 x that), the deepest per pair is recorded, and no other rule applies.
+        // Coordinator: only states the engine can never produce are repaired. A pair is selected once any witness is
+        // deeper than LEGOPHYS_INITIAL_REPAIR_MIN_UM (default 100 = the CLEAN_OVERLAP gate) and then latched (taken
+        // to the skin over the remaining passes); shallower resting overlaps are left untouched.
+        let min_depth = initial_repair_min_mm();
+        REPAIR_LATCH.with(|l| {
+            let mut l = l.borrow_mut();
+            for p in projections.iter() {
+                if p.2.norm() / 0.3 + 0.005 >= min_depth {
+                    l.insert((p.0, p.1));
+                }
+            }
+        });
+        projections.retain_mut(|p| {
+            let target = p.2.norm();
+            if target == 0. || !REPAIR_LATCH.with(|l| l.borrow().contains(&(p.0, p.1))) {
+                return false;
+            }
+            let depth = target / 0.3 + 0.005;
+            REPAIRED.with(|r| {
+                let mut r = r.borrow_mut();
+                match r.iter_mut().find(|x| x.0 == p.0 && x.1 == p.1) {
+                    Some(x) => x.2 = x.2.max(depth),
+                    None => r.push((p.0, p.1, depth)),
+                }
+            });
+            p.2 /= 0.3;
+            true
+        });
+    } else if !crate::stock_override() && crate::env_on("LEGOPHYS_DIAG_NO_PROJ") {
+        // Bounded safety (B, LEGOPHYS_PROJ_SAFETY_UM=s): keep only rows whose overlap is
+        // deeper than s and correct just the excess beyond s (target 0.3*(depth - s)), so
+        // no resting/recurring overlap below s is ever projected.
+        let safety = std::env::var("LEGOPHYS_PROJ_SAFETY_UM").ok().and_then(|x| x.parse::<f64>().ok()).map(|um| um * 1e-3);
+        match safety {
+            Some(s) => {
+                // Latch: a pair whose overlap exceeded s is a defect and is depenetrated fully
+                // (normal F4 target, down to the skin) until it is back within the skin; pairs
+                // that never exceed s are never projected.
+                let full = std::env::var_os("LEGOPHYS_PROJ_SAFETY_NOLATCH").is_none();
+                SAFETY_LATCH.with(|l| {
+                    let mut l = l.borrow_mut();
+                    let mut deep_now = std::collections::HashSet::new();
+                    for p in projections.iter() {
+                        let depth = p.2.norm() / 0.3 + 0.005;
+                        if depth > s {
+                            if !l.contains(&(p.0, p.1)) && !deep_now.contains(&(p.0, p.1)) && std::env::var_os("LEGOPHYS_DIAG_SAFETY").is_some() {
+                                eprintln!("SAFETYLATCH pair ({}, {}) depth_um {:.1}", p.0, p.1, depth * 1e3);
+                            }
+                            deep_now.insert((p.0, p.1));
+                        }
+                    }
+                    l.extend(deep_now);
+                    let active: std::collections::HashSet<(usize, usize)> = projections.iter().map(|p| (p.0, p.1)).collect();
+                    // a latched pair with no penetrating witness beyond the skin is released
+                    l.retain(|k| active.contains(k));
+                    projections.retain_mut(|p| {
+                        let target = p.2.norm();
+                        let depth = target / 0.3 + 0.005;
+                        if target == 0. {
+                            return false;
+                        }
+                        if full && l.contains(&(p.0, p.1)) {
+                            return true;
+                        }
+                        if depth <= s {
+                            return false;
+                        }
+                        p.2 *= ((depth - s) * 0.3).min(target) / target;
+                        true
+                    });
+                });
+            }
+            None => projections.clear(),
+        }
     }
     if !projections.is_empty() {
         let coms: Vec<_> = (0..poses.len()).map(|i| poses[i] * geometry.center(i)).collect();
@@ -3239,6 +3379,22 @@ fn advance_scene(
         }
     }
     drop(projection_span);
+    if repairing {
+        // Position-only: apply the projection, no solve, no integration, no velocity change (caller restores).
+        for i in 1..poses.len() {
+            if corrections[i] == V::zeros() && turns[i] == V::zeros() {
+                continue;
+            }
+            if crate::impulse_ledger::active() {
+                crate::impulse_ledger::pose("initial_state_repair", crate::impulse_ledger::Endpoint::body(i, None, false), corrections[i], V::zeros());
+            }
+            let center = geometry.center(i);
+            let com = poses[i] * center + corrections[i];
+            poses[i].rotation = UnitQuaternion::from_scaled_axis(turns[i]) * poses[i].rotation;
+            poses[i].translation.vector = com.coords - poses[i].rotation * center.coords;
+        }
+        return depth;
+    }
     if unified {
         let (r, t) = robot.as_mut().expect("unified implies a robot");
         let t0 = *t;
@@ -3253,6 +3409,7 @@ fn advance_scene(
         let mut disp = vec![V::zeros(); n];
         let mut rot = vec![UnitQuaternion::identity(); n];
         let mut total = vec![V::zeros(); contacts.len()];
+        let mut arm_warm_total = vec![V::zeros(); contacts.len()];
         for c in contacts.iter_mut() {
             c.impulse /= k as f64;
         }
@@ -3299,6 +3456,14 @@ fn advance_scene(
             let prep_span = np_::Span::new(np_::ARM_PREPARE);
             r.prepare(t0 + s as f64 * h, h, &sub_poses, bodies, geometry);
             drop(prep_span);
+            // B (exact release): islands coupled to arm/jaw rows never take the stick/exact path (the arm's
+            // rows are solved inside PGS's `extra` sweep, which the stick CCP cannot see); stick_first takes
+            // the mask on its next call.
+            if crate::stick_first_on() {
+                let mut touched = vec![false; bodies.len()];
+                r.mark_dynamic_contacts(&mut touched);
+                crate::STICK_EXCLUDE.with(|e| *e.borrow_mut() = touched);
+            }
             let global_span = np_::Span::new(np_::ARM_GLOBAL);
             let mut rolling = rolling_base.clone();
             if !rolling.is_empty() {
@@ -3331,9 +3496,19 @@ fn advance_scene(
             for (tt, c) in total.iter_mut().zip(&contacts) {
                 *tt += c.impulse;
             }
+            for (wt, c) in arm_warm_total.iter_mut().zip(&contacts) {
+                // PGS's own warm start (stick-accepted rows keep it in c.warm; see the pile path's warm_total)
+                *wt += c.warm.unwrap_or(c.impulse);
+            }
             // Arm integration for this substep: the pile's pre-integration corrections land with the last substep.
             let int_span = np_::Span::new(np_::ARM_INTEGRATE);
+            if led {
+                crate::impulse_ledger::velocities("pre_stabilize", bodies, V::zeros());
+            }
             r.integrate(h, bodies, if s + 1 == k { &corrections } else { &no_correction }, true);
+            if led {
+                crate::impulse_ledger::velocities("post_stabilize", bodies, V::zeros());
+            }
             drop(int_span);
             for b in 1..n {
                 disp[b] += bodies[b].velocity * h;
@@ -3343,8 +3518,9 @@ fn advance_scene(
         if led {
             crate::impulse_ledger::substep_begin(None, k);
         }
-        for (c, tt) in contacts.iter_mut().zip(total) {
+        for ((c, tt), wt) in contacts.iter_mut().zip(total).zip(arm_warm_total) {
             c.impulse = tt;
+            c.warm = if wt != tt { Some(wt) } else { None };
         }
         substep_motion = Some((disp, rot));
     } else if let Some((r, t)) = robot.as_mut() {
@@ -3502,6 +3678,7 @@ fn advance_scene(
             let mut turn = vec![V::zeros(); n];
             let mut rot = vec![UnitQuaternion::identity(); n];
             let mut total = vec![V::zeros(); contacts.len()];
+            let mut warm_total = vec![V::zeros(); contacts.len()];
             let n_orig = contacts.len();
             let gap_body = crate::env_flag_usize("LEGOPHYS_DIAG_GAP_BODY");
             let mut lin_gap = vec![0f64; contacts.len()];
@@ -3549,13 +3726,19 @@ fn advance_scene(
                 }
                 np_::islands(rows.iter().filter(|&&r| r > 0).count(), rows.iter().copied().max().unwrap_or(0));
             }
+            let mut coll: Vec<bool> = Vec::new();
+            let mut coll_saved: Vec<(usize, V, V, f64, M)> = Vec::new();
             for s in 0..k {
                 if led {
                     crate::impulse_ledger::substep_begin(Some(s), k);
                     crate::impulse_ledger::velocities("pre_gravity", bodies, if s == 0 { -gravity * h } else { V::zeros() });
                 }
+                crate::SUBSTEP.with(|x| x.set((s, k)));
                 if s > 0 {
                     for b in 1..n {
+                        if coll.get(b).copied().unwrap_or(false) {
+                            continue;
+                        }
                         bodies[b].velocity += gravity * h;
                     }
                 }
@@ -3646,19 +3829,102 @@ fn advance_scene(
                             friction: geometry.friction(a).max(geometry.friction(b)),
                             impulse: V::zeros(),
                             bias: if gap > 0.005 { gap / h } else { 0. },
+                            warm: None,
                         });
                     }
                 }
                 let mut rolling = rolling_base.clone();
-                if rolling.is_empty() {
-                    solve(bodies, &mut contacts, per, 1e-6);
-                } else {
-                    crate::rolling::begin(&contacts, bodies);
-                    solve_with(bodies, &mut contacts, per, 1e-6, true, |b, c| crate::rolling::sweep(&mut rolling, b, c));
+                // perf LEGOPHYS_STICK_COLLAPSE: islands certified stick by the exact path on the previous tick with an
+                // unchanged row set advance once per tick: full-tick gravity and full-tick warm impulse now, one solve
+                // at s = 0, integrated over dt, then frozen (fixed, zero velocity) for s > 0 and restored after.
+                // Undo-and-resubstep (default; LEGOPHYS_STICK_COLLAPSE_KEEP_REJECTED=1 keeps the full-tick PGS result):
+                // if stick_first rejects a collapsed island at s = 0, the whole s = 0 solve is restored from a snapshot
+                // and redone with that island back on substeps (rare; costs one extra s = 0 solve).
+                let collapse_now = s == 0 && crate::collapse_on();
+                let snap: Option<(Vec<(V, V)>, Vec<(V, f64, Option<V>)>)> = collapse_now.then(|| {
+                    (bodies.iter().map(|x| (x.velocity, x.spin)).collect(), contacts.iter().map(|c| (c.impulse, c.bias, c.warm)).collect())
+                });
+                let mut dropped = vec![false; n];
+                let mut attempts = 0;
+                loop {
+                    attempts += 1;
+                    if collapse_now {
+                        coll = crate::collapse_bodies(bodies, &contacts, k);
+                        for b in 0..n {
+                            if dropped[b] {
+                                coll[b] = false;
+                            }
+                        }
+                        if coll.iter().any(|x| *x) {
+                            for b in 1..n {
+                                if coll[b] {
+                                    bodies[b].velocity += gravity * (dt - h);
+                                }
+                            }
+                            for c in contacts.iter_mut() {
+                                if coll[c.pair[0]] || coll[c.pair[1]] {
+                                    c.impulse *= k as f64;
+                                    // speculative allowance: per-substep gap/h by default (B: an island must not
+                                    // approach faster than the substepped path allows); LEGOPHYS_STICK_COLLAPSE_SPEC_DT=1
+                                    // uses the full-tick gap/dt.
+                                    if crate::env_on("LEGOPHYS_STICK_COLLAPSE_SPEC_DT") {
+                                        c.bias *= h / dt;
+                                    }
+                                }
+                            }
+                            if std::env::var_os("LEGOPHYS_DIAG_STICK_FIRST").is_some() {
+                                eprintln!("STICKCOLLAPSE bodies {} attempt {attempts}", coll.iter().filter(|x| **x).count());
+                            }
+                        } else {
+                            coll.clear();
+                        }
+                    }
+                    crate::STICK_REJECTED.with(|r| r.borrow_mut().clear());
+                    crate::COLLAPSED_NOW.with(|r| *r.borrow_mut() = if collapse_now { coll.clone() } else { Vec::new() });
+                    rolling = rolling_base.clone();
+                    if rolling.is_empty() {
+                        solve(bodies, &mut contacts, per, 1e-6);
+                    } else {
+                        crate::rolling::begin(&contacts, bodies);
+                        solve_with(bodies, &mut contacts, per, 1e-6, true, |b, c| crate::rolling::sweep(&mut rolling, b, c));
+                        crate::rolling::end();
+                    }
+                    crate::COLLAPSED_NOW.with(|r| r.borrow_mut().clear());
+                    if collapse_now && !coll.is_empty() && std::env::var_os("LEGOPHYS_STICK_COLLAPSE_KEEP_REJECTED").is_none() && attempts < 4 {
+                        let rej = crate::STICK_REJECTED.with(|r| r.borrow().clone());
+                        let hit: Vec<usize> = (1..n).filter(|&b| coll[b] && rej.get(b).copied().unwrap_or(false)).collect();
+                        if !hit.is_empty() {
+                            // drop every collapsed body of the rejected islands (an island = connected collapsed bodies)
+                            let (root, _) = crate::island_keys(bodies, &contacts);
+                            let roots: Vec<usize> = hit.iter().map(|&b| root[b]).collect();
+                            for b in 1..n {
+                                if coll[b] && roots.contains(&root[b]) {
+                                    dropped[b] = true;
+                                }
+                            }
+                            let (bv, cs) = snap.as_ref().unwrap();
+                            for (x, (v, w)) in bodies.iter_mut().zip(bv) {
+                                x.velocity = *v;
+                                x.spin = *w;
+                            }
+                            for (c, (i, bias, warm)) in contacts.iter_mut().zip(cs) {
+                                c.impulse = *i;
+                                c.bias = *bias;
+                                c.warm = *warm;
+                            }
+                            if std::env::var_os("LEGOPHYS_DIAG_STICK_FIRST").is_some() {
+                                eprintln!("STICKCOLLAPSE_UNDO bodies {}", dropped.iter().filter(|x| **x).count());
+                            }
+                            continue;
+                        }
+                    }
+                    break;
+                }
+                let coll_row = |c: &Contact| -> bool { !coll.is_empty() && (coll[c.pair[0]] || coll[c.pair[1]]) };
+                if !rolling.is_empty() {
                     if let Some(db) = crate::env_flag_usize("LEGOPHYS_DIAG_ROLL_BODY") {
                         crate::rolling::debug_rows(&rolling, db);
                     }
-                    crate::rolling::end();
                     if crate::impulse_ledger::active() {
                         // Every substep solves a clone of rolling_base: same rows, same order.
                         let couples = crate::rolling::ledger_couples(&rolling);
@@ -3676,8 +3942,12 @@ fn advance_scene(
                     crate::impulse_ledger::velocities("post_solve", bodies, V::zeros());
                     if crate::impulse_ledger::substep_detail() { sub_impulses.push(contacts.iter().map(|c| c.impulse).collect()); }
                 }
-                for (t, c) in total.iter_mut().zip(&contacts) {
+                for ((t, wt), c) in total.iter_mut().zip(warm_total.iter_mut()).zip(&contacts) {
+                    if s > 0 && coll_row(c) {
+                        continue;
+                    }
                     *t += c.impulse;
+                    *wt += c.warm.unwrap_or(c.impulse);
                 }
                 if let Some(db) = gap_body {
                     // First-order (Jacobian) gap change this substep at the
@@ -3692,10 +3962,30 @@ fn advance_scene(
                     }
                 }
                 for b in 1..n {
-                    disp[b] += bodies[b].velocity * h;
-                    turn[b] += bodies[b].spin * h;
-                    rot[b] = UnitQuaternion::from_scaled_axis(bodies[b].spin * h) * rot[b];
+                    let hb = if s == 0 && coll.get(b).copied().unwrap_or(false) { dt } else { h };
+                    disp[b] += bodies[b].velocity * hb;
+                    turn[b] += bodies[b].spin * hb;
+                    rot[b] = UnitQuaternion::from_scaled_axis(bodies[b].spin * hb) * rot[b];
                 }
+                if s == 0 && !coll.is_empty() {
+                    for b in 1..n {
+                        if coll[b] {
+                            let x = &mut bodies[b];
+                            coll_saved.push((b, x.velocity, x.spin, x.inverse_mass, x.inverse_inertia));
+                            x.velocity = V::zeros();
+                            x.spin = V::zeros();
+                            x.inverse_mass = 0.;
+                            x.inverse_inertia = M::zeros();
+                        }
+                    }
+                }
+            }
+            for (b, v, w, im, ii) in coll_saved.drain(..) {
+                let x = &mut bodies[b];
+                x.velocity = v;
+                x.spin = w;
+                x.inverse_mass = im;
+                x.inverse_inertia = ii;
             }
             if led {
                 crate::impulse_ledger::substep_begin(None, k);
@@ -3718,10 +4008,12 @@ fn advance_scene(
                         disp[db].z * 1e3, corrections[db].z * 1e3, m * gravity.norm() * disp[db].z, m * gravity.norm() * corrections[db].z);
                 }
             }
-            for (c, t) in contacts.iter_mut().zip(total) {
+            for ((c, t), wt) in contacts.iter_mut().zip(total).zip(warm_total) {
                 c.impulse = t;
+                c.warm = if wt != t { Some(wt) } else { None };
             }
             substep_motion = Some((disp, rot));
+            crate::SUBSTEP.with(|x| x.set((0, 1)));
         } else {
         // 0.6.5 rolling resistance: catalog piles only, one hook. Scenes
         // without catalog parts or loaded rows keep the exact prior call.
@@ -3737,6 +4029,7 @@ fn advance_scene(
             solve(bodies, &mut contacts, limit, 1e-6);
         } else {
             crate::rolling::begin(&contacts, bodies);
+            crate::SUBSTEP.with(|x| x.set((0, 1)));
             solve_with(bodies, &mut contacts, limit, 1e-6, true, |b, c| crate::rolling::sweep(&mut rolling, b, c));
             crate::rolling::end();
             if crate::impulse_ledger::active() {
@@ -3795,7 +4088,7 @@ fn advance_scene(
             }
             crate::impulse_ledger::row_substep(None);
         }
-        cache.get_mut(&key).unwrap().manifolds[mi].points[pi].data = c.impulse;
+        cache.get_mut(&key).unwrap().manifolds[mi].points[pi].data = c.warm.unwrap_or(c.impulse);
     }
     for key in spin_witnesses.drain(..) {
         if let Some(pair) = cache.get_mut(&key) {

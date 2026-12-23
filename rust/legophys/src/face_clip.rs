@@ -27,6 +27,43 @@ type V = rapier3d::na::Vector3<f64>;
 
 /// Support face polygon of a leaf for `dir` (leaf frame), in boundary order,
 /// with its outward normal. Full face for hulls; parry's feature otherwise.
+/// Facets whose vertices all lie within this distance (mm) of a hull face's support plane are the same face at
+/// contact resolution: the solver's 5 um contact slop (a row within it is "touching"), so no contact row can tell
+/// them from the plane. Derived from the contact model, not tuned.
+const COPLANAR_SLOP_MM: f32 = 0.005;
+
+/// Convex polygon (ordered) of points lying on a plane with unit normal `n` (projected onto it at offset `d`).
+fn planar_hull(points: &[Point3<f32>], n: &Vector3<f32>, d: f32) -> Vec<Point3<f32>> {
+    let u = if n.x.abs() < 0.9 { Vector3::x() } else { Vector3::y() };
+    let e1 = n.cross(&u).normalize();
+    let e2 = n.cross(&e1);
+    let mut p2: Vec<(f32, f32)> = points.iter().map(|p| (p.coords.dot(&e1), p.coords.dot(&e2))).collect();
+    p2.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    p2.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6);
+    if p2.len() < 3 {
+        return Vec::new();
+    }
+    let cross = |o: (f32, f32), a: (f32, f32), b: (f32, f32)| (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0);
+    let mut lower: Vec<(f32, f32)> = Vec::new();
+    for &p in &p2 {
+        while lower.len() >= 2 && cross(lower[lower.len() - 2], lower[lower.len() - 1], p) <= 0. {
+            lower.pop();
+        }
+        lower.push(p);
+    }
+    let mut upper: Vec<(f32, f32)> = Vec::new();
+    for &p in p2.iter().rev() {
+        while upper.len() >= 2 && cross(upper[upper.len() - 2], upper[upper.len() - 1], p) <= 0. {
+            upper.pop();
+        }
+        upper.push(p);
+    }
+    lower.pop();
+    upper.pop();
+    lower.extend(upper);
+    lower.into_iter().map(|(a, b)| Point3::from(e1 * a + e2 * b + n * d)).collect()
+}
+
 fn face(shape: &dyn Shape, dir: &Vector3<f32>) -> Option<(Vec<Point3<f32>>, Vector3<f32>, bool)> {
     let dir = Unit::try_new(*dir, 1e-9)?;
     if let Some(hull) = shape.as_convex_polyhedron() {
@@ -38,7 +75,38 @@ fn face(shape: &dyn Shape, dir: &Vector3<f32>) -> Option<(Vec<Point3<f32>>, Vect
         let _ = fid;
         let i1 = f.first_vertex_or_edge as usize;
         let n = f.num_vertices_or_edges as usize;
-        let pts = hull.vertices_adj_to_face()[i1..i1 + n].iter().map(|&v| hull.points()[v as usize]).collect();
+        let pts: Vec<Point3<f32>> = hull.vertices_adj_to_face()[i1..i1 + n].iter().map(|&v| hull.points()[v as usize]).collect();
+        if !crate::env_flag!("LEGOPHYS_NO_COPLANAR_FACE_MERGE") {
+            // A real flat face can be stored by parry as several separate coplanar faces: from_convex_mesh merges
+            // only ADJACENT triangles within ~1.5 deg, so a pad split by tilted micro-facets stays in pieces
+            // (pre-planarize CoACD SO-101 jaw pad: 40 + 36 vertex halves at the same x). This module then saw only
+            // one half and the other half of the pad had no support (pile_pick: 2.7 mm creep). Merge every face
+            // whose vertices all lie within the contact slop of this face's support plane (same facing) into one
+            // polygon on that plane. Off: LEGOPHYS_NO_COPLANAR_FACE_MERGE.
+            let nf = *f.normal;
+            let d = hull.points().iter().map(|p| p.coords.dot(&nf)).fold(f32::MIN, f32::max);
+            let mut merged: Vec<Point3<f32>> = Vec::new();
+            let mut extra = 0;
+            for g in hull.faces() {
+                if g.normal.dot(&nf) <= 0. {
+                    continue;
+                }
+                let j1 = g.first_vertex_or_edge as usize;
+                let m = g.num_vertices_or_edges as usize;
+                let vs = &hull.vertices_adj_to_face()[j1..j1 + m];
+                if vs.iter().all(|&v| d - hull.points()[v as usize].coords.dot(&nf) <= COPLANAR_SLOP_MM) {
+                    merged.extend(vs.iter().map(|&v| hull.points()[v as usize]));
+                    extra += 1;
+                }
+            }
+            if extra > 1 {
+                let poly = planar_hull(&merged, &nf, d);
+                if poly.len() >= 3 {
+                    let big = poly.len() > 4;
+                    return Some((poly, nf, big));
+                }
+            }
+        }
         return Some((pts, *f.normal, n > 4));
     }
     let mut feat = PolygonalFeature::default();
@@ -244,6 +312,11 @@ pub(crate) fn refine(
     old: &[ContactManifold<(), V>],
 ) {
     for m in manifolds.iter_mut() {
+        // No points = no contact within the prediction distance: parry leaves local_n1 stale, so it is not a contact
+        // normal and must not choose faces (it chose the 4 m table's SIDE face: a -1081.8 mm row, arm teleport).
+        if m.points.is_empty() {
+            continue;
+        }
         let (s1, s2) = (leaf(first, m.subshape1), leaf(second, m.subshape2));
         if !(hull_leaf(s1) || hull_leaf(s2)) {
             continue;
@@ -385,7 +458,94 @@ mod tests {
 
     /// Serialises tests that read or set the LEGOPHYS_NO_EDGE_FACE_CLIP
     /// process environment (cargo runs tests in parallel threads).
+    /// SCAN (ignored): CATALOG_SCAN=<dir> walks catalog part JSONs (dedup by part_id) and lists every convex_hull
+    /// leaf whose support faces parry stores as >1 coplanar (within COPLANAR_SLOP_MM) same-facing piece.
+    #[test]
+    #[ignore]
+    fn scan_catalog_coplanar_split_faces() {
+        fn walk(p: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            if p.is_dir() {
+                for e in std::fs::read_dir(p).unwrap() { walk(&e.unwrap().path(), out); }
+            } else if p.extension().is_some_and(|e| e == "json") { out.push(p.to_path_buf()); }
+        }
+        let mut files = Vec::new();
+        walk(std::path::Path::new(&std::env::var("CATALOG_SCAN").unwrap()), &mut files);
+        let mut seen = std::collections::HashSet::new();
+        let (mut parts, mut leaves, mut split) = (0, 0, 0);
+        for f in files {
+            let Ok(doc) = serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&f).unwrap()) else { continue };
+            let Some(id) = doc["part_id"].as_str() else { continue };
+            let Some(shapes) = doc["shapes"].as_array() else { continue };
+            if !seen.insert(id.to_string()) { continue; }
+            parts += 1;
+            for (li, s) in shapes.iter().enumerate() {
+                if s["kind"] != "convex_hull" { continue; }
+                leaves += 1;
+                let pts: Vec<Point3<f32>> = s["vertices_m"].as_array().unwrap().iter()
+                    .map(|v| Point3::new(v[0].as_f64().unwrap() as f32 * 1e3, v[1].as_f64().unwrap() as f32 * 1e3,
+                                         v[2].as_f64().unwrap() as f32 * 1e3)).collect();
+                let Some(hull) = SharedShape::convex_hull(&pts) else { continue };
+                let ch = hull.as_convex_polyhedron().unwrap();
+                let faces = ch.faces();
+                let mut done = vec![false; faces.len()];
+                for (i, f) in faces.iter().enumerate() {
+                    if done[i] { continue; }
+                    let nf = *f.normal;
+                    let d = ch.points().iter().map(|p| p.coords.dot(&nf)).fold(f32::MIN, f32::max);
+                    let members: Vec<usize> = faces.iter().enumerate().filter(|(_, g)| {
+                        let j1 = g.first_vertex_or_edge as usize;
+                        g.normal.dot(&nf) > 0. && ch.vertices_adj_to_face()[j1..j1 + g.num_vertices_or_edges as usize]
+                            .iter().all(|&v| d - ch.points()[v as usize].coords.dot(&nf) <= COPLANAR_SLOP_MM)
+                    }).map(|(j, _)| j).collect();
+                    if members.len() > 1 {
+                        for &j in &members { done[j] = true; }
+                        let nv: Vec<u32> = members.iter().map(|&j| faces[j].num_vertices_or_edges).collect();
+                        let tilt = members.iter().map(|&j| faces[j].normal.dot(&nf).min(1.).acos().to_degrees()).fold(0f32, f32::max);
+                        split += 1;
+                        println!("SPLIT {id} leaf {li} n {:.3?} pieces {nv:?} max_tilt_deg {tilt:.3}", nf.as_slice());
+                    }
+                }
+            }
+        }
+        println!("SUMMARY parts {parts} hull_leaves {leaves} split_faces {split}");
+    }
+
     static EDGE_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// The pre-planarize CoACD SO-101 jaw leaf (fixture, link 4 leaf 8) whose +x pad face parry stores as TWO
+    /// coplanar faces (40 + 36 vertices, both at x = -7.9 mm; not adjacent so parry's 1.5 deg pairwise merge never
+    /// joins them). face(+x) must return one polygon covering both halves; without the merge it returned only the
+    /// 40-vertex half and the other half of the pad had no support (pile_pick creep 2.7 mm, 1419 normal flips).
+    #[test]
+    fn coplanar_split_jaw_pad_is_one_face() {
+        let doc: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/jaw_leaf_v1_fragmented.json")).unwrap();
+        let pts: Vec<Point3<f32>> = doc["vertices"].as_array().unwrap().iter()
+            .map(|v| Point3::new(v[0].as_f64().unwrap() as f32 * 1e3, v[1].as_f64().unwrap() as f32 * 1e3,
+                                 v[2].as_f64().unwrap() as f32 * 1e3)).collect();
+        let hull = SharedShape::convex_hull(&pts).unwrap();
+        let ch = hull.as_convex_polyhedron().unwrap();
+        let x = Vector3::x();
+        let flat: Vec<Vec<Point3<f32>>> = ch.faces().iter().filter(|f| f.normal.dot(&x) > 1. - 1e-6).map(|f| {
+            let i1 = f.first_vertex_or_edge as usize;
+            ch.vertices_adj_to_face()[i1..i1 + f.num_vertices_or_edges as usize].iter()
+                .map(|&v| ch.points()[v as usize]).collect()
+        }).collect();
+        assert!(flat.len() >= 2, "fixture must keep the pad split in parry ({} +x faces)", flat.len());
+        let (poly, n, big) = face(hull.as_ref(), &x).unwrap();
+        assert!(big && n.dot(&x) > 0.9999, "pad must be one big face, normal {n:?}");
+        // every vertex of every coplanar piece lies inside (or on) the returned polygon, in the y-z plane
+        let m = poly.len();
+        let orient: f32 = (0..m).map(|i| { let (a, b) = (poly[i], poly[(i + 1) % m]); a.y * b.z - b.y * a.z }).sum();
+        for p in flat.iter().flatten() {
+            for i in 0..m {
+                let (a, b) = (poly[i], poly[(i + 1) % m]);
+                let cross = (b.y - a.y) * (p.z - a.z) - (b.z - a.z) * (p.y - a.y);
+                let len = ((b.y - a.y).powi(2) + (b.z - a.z).powi(2)).sqrt();
+                assert!(cross * orient.signum() >= -COPLANAR_SLOP_MM * len, "pad vertex {p:?} outside face polygon");
+            }
+        }
+    }
 
     /// A 12-gon hull plate (radius 30, 2 thick) under a 40 x 6 box resting
     /// 0.05 deep across it: full-face clipping must give support at both
@@ -424,6 +584,39 @@ mod tests {
         for c in &p {
             assert!(c.local_p1.y.abs() - 0.8 < 1e-4 && c.dist < 0.02, "row {:?} {}", c.local_p1, c.dist);
         }
+    }
+
+    /// A manifold parry returns with NO points (leaves beyond the prediction distance) carries no contact normal:
+    /// its local_n1 is stale. refine used it anyway: SO-101 jaw hull above the 4 m table cuboid, stale n1 = the pad's
+    /// +x face normal -> reference = pad, incident = the table's -x SIDE face 2 m away -> one row at -1081.8 mm, the
+    /// arm projection teleported the joints (push_pile_v4_0001 ramp, t 2.776). Here: a 12-gon plate 0.5 mm above a
+    /// 4 m slab (beyond the 0.02 prediction), stale n1 = the plate's big +z face: refine must add nothing.
+    #[test]
+    fn refine_ignores_an_empty_manifold_with_a_stale_normal() {
+        let mut pts = Vec::new();
+        for z in [-1f32, 1.] {
+            for i in 0..12 {
+                let a = i as f32 / 12. * std::f32::consts::TAU;
+                pts.push(Point3::new(30. * a.cos(), 30. * a.sin(), z));
+            }
+        }
+        let hull = SharedShape::convex_hull(&pts).unwrap();
+        let table = SharedShape::cuboid(2000., 2000., 10.);
+        let rel = Isometry3::translation(0., 0., -1. - 0.5 - 10.);          // slab top 0.5 mm below the plate
+        let mut manifolds: Vec<ContactManifold<(), V>> = Vec::new();
+        let mut ws = None;
+        DefaultQueryDispatcher.contact_manifolds(&rel, hull.as_ref(), table.as_ref(), 0.02, &mut manifolds, &mut ws).unwrap();
+        if manifolds.is_empty() {
+            manifolds.push(ContactManifold::with_data(0, 0, ()));
+        }
+        for m in manifolds.iter_mut() {
+            m.points.clear();                                                // as parry returned it at t 2.776
+            m.local_n1 = Vector3::z();                                       // stale: away from the slab
+            m.local_n2 = -Vector3::z();
+        }
+        refine(hull.as_ref(), table.as_ref(), &rel, 0.02, &mut manifolds, &[]);
+        let p: Vec<f32> = manifolds.iter().flat_map(|m| m.points.iter().map(|c| c.dist)).collect();
+        assert!(p.is_empty(), "refine invented rows from a stale normal: dists {p:?}");
     }
 
     #[test]

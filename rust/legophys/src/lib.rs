@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod annular_checks;
+mod stick_exact;
 pub mod arm;
 mod cold_static;
 mod depen;
@@ -39,6 +40,73 @@ pub(crate) fn flag_value_on(v: Option<&std::ffi::OsStr>) -> bool {
 /// `flag_value_on` for an environment variable, read live.
 pub(crate) fn env_on(name: &str) -> bool {
     flag_value_on(std::env::var_os(name).as_deref())
+}
+
+/// The agreed exact configuration (coordinator): one named preset so harnesses and gates
+/// cannot silently drop a flag (e.g. PROJ_SAFETY_UM, whose absence disables projection
+/// entirely under NO_PROJ). Individual variables already set in the environment override it.
+pub const PROFILE_EXACT: &[(&str, &str)] = &[
+    ("LEGOPHYS_DIAG_NO_PROJ", "1"),
+    ("LEGOPHYS_PROJ_SAFETY_UM", "150"),
+    ("LEGOPHYS_STICK_FIRST", "1"),
+    ("LEGOPHYS_STICK_NNCG", "1"),
+    ("LEGOPHYS_STICK_EXACT", "1"),
+    ("LEGOPHYS_STICK_DESAXCE", "30"),
+    ("LEGOPHYS_STICK_DS_STARTS", "abc"),
+    ("LEGOPHYS_STICK_NOREFINE", "1"),
+    ("LEGOPHYS_INITIAL_REPAIR", "1"),
+];
+
+/// Every variable that shapes the stick/exact path, reported in the effective-config line.
+const CONFIG_KEYS: &[&str] = &[
+    "LEGOPHYS_DIAG_NO_PROJ", "LEGOPHYS_PROJ_SAFETY_UM", "LEGOPHYS_PROJ_SAFETY_NOLATCH", "LEGOPHYS_STICK_FIRST",
+    "LEGOPHYS_STICK_NNCG", "LEGOPHYS_STICK_EXACT", "LEGOPHYS_STICK_DESAXCE", "LEGOPHYS_STICK_DS_STARTS",
+    "LEGOPHYS_STICK_NOREFINE", "LEGOPHYS_STICK_COLLAPSE", "LEGOPHYS_STICK_SKIP_CERTIFIED", "LEGOPHYS_STICK_DS_THETA",
+    "LEGOPHYS_STICK_SWEEPS", "LEGOPHYS_STICK_R1", "LEGOPHYS_STICK_R2", "LEGOPHYS_STICK_DYN_FRAC", "LEGOPHYS_MERGE_SUM_WARM",
+    "LEGOPHYS_GEN_SETTLE_SWITCH", "LEGOPHYS_INITIAL_REPAIR",
+];
+
+static EFFECTIVE_CONFIG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Apply LEGOPHYS_PROFILE (currently only `exact`; `default`/unset = no preset) once, before any
+/// flag is read, and return the effective-config line. Unknown profile names are an error so a
+/// typo cannot silently run the default engine.
+pub fn apply_profile() -> Result<&'static str, String> {
+    if let Some(s) = EFFECTIVE_CONFIG.get() {
+        return Ok(s);
+    }
+    let profile = std::env::var("LEGOPHYS_PROFILE").unwrap_or_default();
+    let preset: &[(&str, &str)] = match profile.as_str() {
+        "" | "default" => &[],
+        "exact" => PROFILE_EXACT,
+        other => return Err(format!("unknown LEGOPHYS_PROFILE={other:?} (known: default, exact)")),
+    };
+    let mut overridden = vec![];
+    for (k, v) in preset {
+        match std::env::var(k) {
+            Ok(cur) if cur != *v => overridden.push(format!("{k}={cur}")),
+            Ok(_) => {}
+            // Module init runs before any engine thread exists, so set_var is race-free here.
+            Err(_) => std::env::set_var(k, v),
+        }
+    }
+    let set: Vec<String> = CONFIG_KEYS.iter().filter_map(|k| std::env::var(k).ok().map(|v| format!("{}={v}", k.trim_start_matches("LEGOPHYS_")))).collect();
+    let line = format!(
+        "LEGOPHYS_CONFIG version={} profile={} {}{}",
+        env!("CARGO_PKG_VERSION"),
+        if profile.is_empty() { "default" } else { &profile },
+        if set.is_empty() { "(stock)".to_string() } else { set.join(" ") },
+        if overridden.is_empty() { String::new() } else { format!(" overrides=[{}]", overridden.join(",")) }
+    );
+    Ok(EFFECTIVE_CONFIG.get_or_init(|| line))
+}
+
+#[cfg(test)]
+#[test]
+fn profile_exact_lists_the_agreed_config() {
+    let keys: Vec<&str> = PROFILE_EXACT.iter().map(|x| x.0).collect();
+    assert!(keys.contains(&"LEGOPHYS_PROJ_SAFETY_UM"), "the exact profile must carry the safety threshold");
+    assert!(PROFILE_EXACT.iter().all(|(k, _)| CONFIG_KEYS.contains(k)), "every preset key is reported");
 }
 
 #[cfg(test)]
@@ -276,6 +344,9 @@ pub struct Contact {
     /// Speculative closing allowance (gap / dt) for a not-yet-touching
     /// witness; 0 for every touching contact, leaving its equation unchanged.
     pub bias: f64,
+    /// Stick paths (lib.rs stick_first) own velocities and record the impulses that produced
+    /// them in `impulse` (ledger); the PGS warm start for the next solve is kept here.
+    pub warm: Option<V>,
 }
 
 impl Contact {
@@ -304,6 +375,807 @@ thread_local! {
         std::cell::Cell::new(std::env::var("LEGOPHYS_NO_ROW_SKIP").is_ok_and(|v| v == "1"));
 }
 
+thread_local! {
+    /// B: bodies the stick/exact path must not touch (e.g. bodies with arm/jaw rows in `extra`,
+    /// whose joint dynamics the CCP cannot see). Set by the caller for the next solve_with;
+    /// a non-empty mask also stops stick_first from running `extra` inside its CCP sweeps.
+    pub(crate) static STICK_EXCLUDE: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// perf: process-wide runtime switch to the stock solver (World.set_stock_override).
+static STOCK_OVERRIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(crate) fn set_stock_override(on: bool) {
+    STOCK_OVERRIDE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+pub(crate) fn stock_override() -> bool {
+    STOCK_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// DIAG (B, stick-first): LEGOPHYS_STICK_FIRST=1.
+fn stick_first_on() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    !stock_override() && *S.get_or_init(|| std::env::var("LEGOPHYS_STICK_FIRST").is_ok_and(|v| !matches!(v.as_str(), "" | "0" | "false" | "off" | "no")))
+}
+
+fn exact_on() -> bool {
+    !stock_override() && std::env::var("LEGOPHYS_STICK_EXACT").is_ok_and(|v| !matches!(v.as_str(), "" | "0" | "false" | "off" | "no"))
+}
+
+thread_local! {
+    /// (substep index, substep count) of the pile solve in progress; (0, 1) outside substepping.
+    pub(crate) static SUBSTEP: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 1)) };
+    /// perf LEGOPHYS_STICK_SKIP_CERTIFIED: islands (sorted dynamic body set) the exact path certified on its last
+    /// run, with their row signature (hash of sorted (pair, speculative)).
+    static CERTIFIED: std::cell::RefCell<std::collections::HashMap<Vec<usize>, u64>> = std::cell::RefCell::new(std::collections::HashMap::new());
+    /// perf LEGOPHYS_STICK_COLLAPSE: bodies whose island stick_first rejected (reverted) in its last call.
+    pub(crate) static STICK_REJECTED: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// perf LEGOPHYS_STICK_COLLAPSE: bodies advanced once per tick in the solve in progress (set by pile.rs at s = 0).
+    pub(crate) static COLLAPSED_NOW: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+/// perf study LEGOPHYS_STICK_EXACT_PER_TICK=last|first: run the exact (interior-point) path on one substep per
+/// tick only; on the other substeps the island keeps the iterative/PGS result exactly as a rejected island does.
+/// Island keys exactly as stick_first computes them: union-find over rows between non-fixed bodies (fixed =
+/// zero inverse mass and inertia); key = (sorted dynamic bodies, hash of sorted (pair, speculative)). Returns
+/// (root per body, key per root or None).
+pub(crate) fn island_keys(b: &[Body], contacts: &[Contact]) -> (Vec<usize>, Vec<Option<(Vec<usize>, u64)>>) {
+    use std::hash::{Hash, Hasher};
+    let nb = b.len();
+    let fixed: Vec<bool> = b.iter().map(|x| x.inverse_mass == 0. && x.inverse_inertia.iter().all(|e| *e == 0.)).collect();
+    let mut parent: Vec<usize> = (0..nb).collect();
+    fn find(p: &mut [usize], mut x: usize) -> usize {
+        while p[x] != x {
+            p[x] = p[p[x]];
+            x = p[x];
+        }
+        x
+    }
+    for c in contacts {
+        let [a, d] = c.pair;
+        if !fixed[a] && !fixed[d] {
+            let (ra, rd) = (find(&mut parent, a), find(&mut parent, d));
+            parent[ra] = rd;
+        }
+    }
+    let root: Vec<usize> = (0..nb).map(|i| find(&mut parent, i)).collect();
+    let mut sig: Vec<Vec<(usize, usize, bool)>> = vec![Vec::new(); nb];
+    for c in contacts {
+        let owner = if !fixed[c.pair[0]] { c.pair[0] } else { c.pair[1] };
+        if !fixed[owner] {
+            sig[root[owner]].push((c.pair[0], c.pair[1], c.bias > 0.));
+        }
+    }
+    let keys = (0..nb)
+        .map(|r| {
+            if fixed[r] || root[r] != r {
+                return None;
+            }
+            let bodies: Vec<usize> = (0..nb).filter(|&i| !fixed[i] && root[i] == r).collect();
+            let mut s = std::mem::take(&mut sig[r]);
+            s.sort_unstable();
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            s.hash(&mut h);
+            Some((bodies, h.finish()))
+        })
+        .collect();
+    (root, keys)
+}
+fn certify_on() -> bool {
+    crate::env_on("LEGOPHYS_STICK_SKIP_CERTIFIED") || collapse_on()
+}
+/// Collapsed islands with speculative rows use the full-tick allowance gap/dt (default on; LEGOPHYS_STICK_COLLAPSE_NOSPEC=1 excludes them).
+fn collapse_spec_ok() -> bool {
+    std::env::var_os("LEGOPHYS_STICK_COLLAPSE_NOSPEC").is_none()
+}
+pub(crate) fn collapse_on() -> bool {
+    crate::env_on("LEGOPHYS_STICK_COLLAPSE") && exact_on()
+}
+/// perf LEGOPHYS_STICK_COLLAPSE: dynamic bodies of islands the exact path certified on its last run with an
+/// unchanged key and no speculative row; these advance once per tick (pile.rs substep loop).
+pub(crate) fn collapse_bodies(b: &[Body], contacts: &[Contact], k: usize) -> Vec<bool> {
+    let (root, keys) = island_keys(b, contacts);
+    let nb = b.len();
+    let mut spec = vec![false; nb];
+    // LEGOPHYS_STICK_COLLAPSE_SPEC_LIMIT=1 (B option 2): an island with a speculative row that would close its gap
+    // within the tick at the current approach speed (-v_n dt > gap, i.e. -v_n k > bias with bias = gap/h) is not
+    // collapsed; other speculative islands may collapse.
+    let limit = crate::env_on("LEGOPHYS_STICK_COLLAPSE_SPEC_LIMIT");
+    for c in contacts {
+        if c.bias > 0. {
+            let closing = if limit {
+                let x = b[c.pair[1]].speed(c.arms[1]) - b[c.pair[0]].speed(c.arms[0]);
+                -c.normal.dot(&x) * k as f64 > c.bias
+            } else {
+                true
+            };
+            if closing {
+                spec[root[c.pair[0]]] = true;
+                spec[root[c.pair[1]]] = true;
+            }
+        }
+    }
+    let spec_ok = collapse_spec_ok() && !limit;
+    CERTIFIED.with(|m| {
+        let m = m.borrow();
+        if std::env::var_os("LEGOPHYS_DIAG_STICK_FIRST").is_some() {
+            let present = keys.iter().filter(|k| k.is_some()).count();
+            let in_map = keys.iter().filter(|k| k.as_ref().is_some_and(|(b, _)| m.contains_key(b))).count();
+            let matched = keys.iter().filter(|k| k.as_ref().is_some_and(|(b, s)| m.get(b) == Some(s))).count();
+            let nspec = (0..nb).filter(|&r| keys[r].is_some() && spec[r]).count();
+            eprintln!("COLLAPSEKEYS islands {present} bodyset_known {in_map} matched {matched} spec_islands {nspec} map {}", m.len());
+        }
+        let ok: Vec<bool> = (0..nb)
+            .map(|r| keys[r].as_ref().is_some_and(|(k, s)| (!spec[r] || spec_ok) && m.get(k) == Some(s)))
+            .collect();
+        (0..nb).map(|i| keys[root[i]].is_some() && ok[root[i]] && keys[root[i]].as_ref().unwrap().0.contains(&i)).collect()
+    })
+}
+fn exact_this_substep() -> bool {
+    let (s, k) = SUBSTEP.with(|x| x.get());
+    match std::env::var("LEGOPHYS_STICK_EXACT_PER_TICK").as_deref() {
+        Ok("last") => s + 1 == k,
+        Ok("first") => s == 0,
+        _ => true,
+    }
+}
+
+/// Stick-first (maximal dissipation when a static solution exists).
+///
+/// Coulomb PGS can converge to a valid *sliding* fixed point although a
+/// sticking solution also exists (s203 wedge: LP over the engine's own rows
+/// holds at 0.86 of the cone, PGS slides at t/n = mu for any sweep count).
+/// After PGS, this runs the convex cone-complementarity problem
+/// (Anitescu/Tasora: min 1/2 l'Al + b'l, l in the Coulomb cone, i.e.
+/// minimum kinetic energy = maximal dissipation) on the same rows with exact
+/// joint cone projection, starting from the PGS impulses. Its minimiser is
+/// unique in velocity. Per island (dynamic bodies joined by rows) the CCP
+/// result is accepted only if it is ALSO a Coulomb solution: every loaded
+/// row sticks (|v_rel| <= tol) and no row penetrates. There the two models
+/// coincide exactly, so nothing about sliding friction changes; otherwise
+/// the island keeps the PGS result. Speculative rows (bias > 0) stay
+/// frictionless, as in PGS.
+///
+/// tol = 1e-4 mm/s (0.1 um/s): a 5 s hold accrues <= 0.5 um, 100x below the
+/// 50 um creep limits and 50x below the 5 um skin, and 5e4x below the
+/// per-substep gravity increment (9810 mm/s^2 * 0.5 ms = 4.9 mm/s).
+fn stick_first(
+    b: &mut [Body],
+    contacts: &mut [Contact],
+    factors: &[(M, f64, (V, V, [f64; 3]), V)],
+    limit: usize,
+    extra: &mut impl FnMut(&mut [Body], &[Contact]) -> f64,
+) {
+    // LEGOPHYS_STICK_NO_EXTRA: CCP sweeps skip the extra rows (rolling), as in the first prototype.
+    let exclude: Vec<bool> = STICK_EXCLUDE.with(|e| std::mem::take(&mut *e.borrow_mut()));
+    let with_extra = std::env::var_os("LEGOPHYS_STICK_NO_EXTRA").is_none() && !exclude.iter().any(|x| *x);
+    const TOL: f64 = 1e-4;
+    let diag = std::env::var_os("LEGOPHYS_DIAG_STICK_FIRST").is_some();
+    // perf stage profile (LEGOPHYS_STICK_STAGE=1): one STICKSTAGE line per call.
+    // stg = [ccp_s, exact_first_s, desaxce_s, n_exact_first, n_desaxce_solves, n_starts_iterated, n_bad_islands, n_islands]
+    let stage_on = std::env::var_os("LEGOPHYS_STICK_STAGE").is_some();
+    let stage_t0 = std::time::Instant::now();
+    let mut stg = [0f64; 8];
+    let nb = b.len();
+    let saved_b: Vec<(V, V)> = b.iter().map(|x| (x.velocity, x.spin)).collect();
+    let saved_c: Vec<V> = contacts.iter().map(|c| c.impulse).collect();
+    let fixed: Vec<bool> = b.iter().map(|x| x.inverse_mass == 0. && x.inverse_inertia.iter().all(|e| *e == 0.)).collect();
+    // Per-row local basis and safe block step 1/lambda_max(B'KB).
+    let rows: Vec<([V; 3], f64)> = contacts
+        .iter()
+        .zip(factors)
+        .map(|(c, (k, _, (t1, t2, _), _))| {
+            let basis = [c.normal, *t1, *t2];
+            let mut a = M::zeros();
+            for i in 0..3 {
+                for j in 0..3 {
+                    a[(i, j)] = basis[i].dot(&(k * basis[j]));
+                }
+            }
+            let lmax = a.symmetric_eigenvalues().max();
+            (basis, if lmax > 0. && lmax.is_finite() { 1. / lmax } else { 0. })
+        })
+        .collect();
+    let local = |c: &Contact, bs: &[V; 3], x: V| V::new(bs[0].dot(&x), bs[1].dot(&x), bs[2].dot(&x));
+    let limit = std::env::var("LEGOPHYS_STICK_SWEEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(limit);
+    let nncg = crate::env_on("LEGOPHYS_STICK_NNCG");
+    let mut lam0: Vec<V> = contacts.iter().map(|c| c.impulse).collect();
+    let mut p = vec![V::zeros(); contacts.len()];
+    let mut rprev = 0f64;
+    let cone = |c: &Contact, bs: &[V; 3], w: V| -> V {
+        let x = V::new(bs[0].dot(&w), bs[1].dot(&w), bs[2].dot(&w));
+        let l = if c.bias > 0. {
+            V::new(x.x.max(0.), 0., 0.)
+        } else {
+            let mu = c.friction;
+            let tn = (x.y * x.y + x.z * x.z).sqrt();
+            if tn <= mu * x.x {
+                x
+            } else if mu * tn <= -x.x {
+                V::zeros()
+            } else {
+                let s = (x.x + mu * tn) / (1. + mu * mu);
+                V::new(s, mu * s * x.y / tn, mu * s * x.z / tn)
+            }
+        };
+        bs[0] * l.x + bs[1] * l.y + bs[2] * l.z
+    };
+    let mut sweeps = 0;
+    // Islands of non-fixed bodies (fixed for the whole call).
+    let mut parent: Vec<usize> = (0..nb).collect();
+    fn find(p: &mut [usize], mut x: usize) -> usize {
+        while p[x] != x {
+            p[x] = p[p[x]];
+            x = p[x];
+        }
+        x
+    }
+    for c in contacts.iter() {
+        let [a, d] = c.pair;
+        if !fixed[a] && !fixed[d] {
+            let (ra, rd) = (find(&mut parent, a), find(&mut parent, d));
+            parent[ra] = rd;
+        }
+    }
+    let root: Vec<usize> = (0..nb).map(|i| find(&mut parent, i)).collect();
+    let mut excluded_root = vec![false; nb];
+    for (i, &x) in exclude.iter().enumerate().take(nb) {
+        if x && !fixed[i] {
+            excluded_root[root[i]] = true;
+        }
+    }
+    // perf (LEGOPHYS_STICK_SKIP_CERTIFIED=1): an island the exact path certified on the previous solve, with the
+    // same body set and row signature, skips the iterative CCP sweeps and goes straight to the exact path.
+    let skip_on = exact_on() && exact_this_substep() && crate::env_on("LEGOPHYS_STICK_SKIP_CERTIFIED");
+    let keys: Vec<Option<(Vec<usize>, u64)>> = if certify_on() { island_keys(b, contacts).1 } else { Vec::new() };
+    let island_key = |r: usize| -> (Vec<usize>, u64) { keys[r].clone().unwrap_or_default() };
+    let skip_island: Vec<bool> = if skip_on {
+        CERTIFIED.with(|m| {
+            let m = m.borrow();
+            (0..nb).map(|r| !fixed[r] && root[r] == r && !excluded_root[r] && m.get(&island_key(r).0).is_some_and(|s| *s == island_key(r).1)).collect()
+        })
+    } else {
+        Vec::new()
+    };
+    let skip_row = |c: &Contact| -> bool {
+        if skip_island.is_empty() {
+            return false;
+        }
+        let owner = if !fixed[c.pair[0]] { c.pair[0] } else { c.pair[1] };
+        !fixed[owner] && skip_island[root[owner]]
+    };
+    // Per island: is the current CCP iterate also a Coulomb solution?
+    let check = |b: &[Body], contacts: &[Contact]| -> (Vec<bool>, Vec<bool>, f64) {
+        // "Loaded" = normal impulse above 1e-9 of the largest in this solve: interior-point duals
+        // are strictly positive on separating rows, and a 1e-9 relative impulse carries
+        // negligible power (it cannot hold or move anything at the 1e-4 mm/s tolerance).
+        let lmax = contacts.iter().zip(&rows).map(|(c, (bs, _))| bs[0].dot(&c.impulse)).fold(0f64, f64::max);
+        let lmin = 1e-9 * lmax;
+        let mut bad = vec![false; nb];
+        let mut has_row = vec![false; nb];
+        let mut worst_slip = 0f64;
+        for (c, (bs, _)) in contacts.iter().zip(&rows) {
+            let [a, d] = c.pair;
+            let owner = if !fixed[a] { a } else { d };
+            if fixed[owner] {
+                continue;
+            }
+            let r = root[owner];
+            has_row[r] = true;
+            let x = b[d].speed(c.arms[1]) - b[a].speed(c.arms[0]);
+            let v = V::new(bs[0].dot(&x), bs[1].dot(&x), bs[2].dot(&x));
+            let ln = bs[0].dot(&c.impulse);
+            let ln = if ln > lmin { ln } else { 0. };
+            let penetrates = v.x + c.bias.max(0.) < -TOL;
+            // loaded touching row: stick (tangent) and complementarity (normal)
+            let slides = ln > 0. && c.bias <= 0. && ((v.y * v.y + v.z * v.z).sqrt() > TOL || v.x > TOL);
+            // a loaded speculative row must close exactly to its allowance
+            let slides = slides || (ln > 0. && c.bias > 0. && (v.x + c.bias).abs() > TOL);
+            if ln > 0. && c.bias <= 0. {
+                worst_slip = worst_slip.max((v.y * v.y + v.z * v.z).sqrt()).max(v.x.abs());
+            }
+            if penetrates || slides {
+                bad[r] = true;
+            }
+        }
+        (bad, has_row, worst_slip)
+    };
+    for _ in 0..limit {
+        sweeps += 1;
+        if with_extra {
+            // rolling rows re-read the CCP loads, as in a PGS sweep
+            extra(b, contacts);
+        }
+        let mut worst = 0f64;
+        for (c, (bs, step)) in contacts.iter_mut().zip(&rows) {
+            if *step == 0. || skip_row(c) {
+                continue;
+            }
+            let [a, d] = c.pair;
+            let v = b[d].speed(c.arms[1]) - b[a].speed(c.arms[0]);
+            let mut g = local(c, bs, v);
+            g.x += c.bias;
+            let l0 = local(c, bs, c.impulse);
+            let x = l0 - g * *step;
+            let l1 = if c.bias > 0. {
+                V::new(x.x.max(0.), 0., 0.)
+            } else {
+                let mu = c.friction;
+                let tn = (x.y * x.y + x.z * x.z).sqrt();
+                if tn <= mu * x.x {
+                    x
+                } else if mu * tn <= -x.x {
+                    V::zeros()
+                } else {
+                    let s = (x.x + mu * tn) / (1. + mu * mu);
+                    V::new(s, mu * s * x.y / tn, mu * s * x.z / tn)
+                }
+            };
+            let dl = l1 - l0;
+            if dl == V::zeros() {
+                continue;
+            }
+            let delta = bs[0] * dl.x + bs[1] * dl.y + bs[2] * dl.z;
+            if !fixed[a] {
+                b[a].apply(c.arms[0], -delta);
+            }
+            if !fixed[d] {
+                b[d].apply(c.arms[1], delta);
+            }
+            c.impulse += delta;
+            worst = worst.max(delta.norm_squared());
+        }
+        if nncg {
+            // NNCG momentum (Silcowitz); same shape as perf's nncg_momentum.
+            let rn: f64 = contacts.iter().zip(&lam0).map(|(c, l)| (c.impulse - l).norm_squared()).sum();
+            if sweeps > 1 && rprev > 0. {
+                let beta = rn / rprev;
+                if beta > 1. {
+                    p.iter_mut().for_each(|x| *x = V::zeros());
+                } else {
+                    for (ci, c) in contacts.iter_mut().enumerate() {
+                        if rows[ci].1 == 0. || skip_row(c) {
+                            continue;
+                        }
+                        let r = c.impulse - lam0[ci];
+                        let next = cone(c, &rows[ci].0, c.impulse + p[ci] * beta);
+                        let delta = next - c.impulse;
+                        let [a, d] = c.pair;
+                        if !fixed[a] {
+                            b[a].apply(c.arms[0], -delta);
+                        }
+                        if !fixed[d] {
+                            b[d].apply(c.arms[1], delta);
+                        }
+                        c.impulse = next;
+                        p[ci] = p[ci] * beta + r;
+                    }
+                }
+            } else {
+                for (ci, c) in contacts.iter().enumerate() {
+                    p[ci] = c.impulse - lam0[ci];
+                }
+            }
+            rprev = rn;
+            for (l, c) in lam0.iter_mut().zip(contacts.iter()) {
+                *l = c.impulse;
+            }
+        }
+        if worst <= 1e-18 {
+            break;
+        }
+        // Early exit: every island already satisfies the Coulomb-stick check.
+        if sweeps % 8 == 0 && !check(b, contacts).0.iter().enumerate().any(|(r, x)| *x && !skip_island.get(r).copied().unwrap_or(false)) {
+            break;
+        }
+    }
+    stg[0] = stage_t0.elapsed().as_secs_f64();
+    let (bad, has_row, worst_slip) = check(b, contacts);
+    // Skipped (previously certified) islands always take the exact path; excluded islands never.
+    let bad: Vec<bool> = bad.iter().enumerate().map(|(r, x)| *x || skip_island.get(r).copied().unwrap_or(false) || excluded_root[r]).collect();
+    let exact_ran: Vec<bool> = if exact_on() && exact_this_substep() {
+        (0..nb).map(|r| bad[r] && has_row[r] && !fixed[r] && root[r] == r && !excluded_root[r]).collect()
+    } else {
+        vec![false; nb]
+    };
+    // Exact path: islands the iterative CCP could not certify get the interior-point CCP.
+    let mut exact_n = (0usize, 0usize, 0f64, 0u32);
+    let desaxce: usize = std::env::var("LEGOPHYS_STICK_DESAXCE").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+    // fixed-point residual on mu*|v_t| (mm/s): the stick tolerance scaled by mu
+    const DS_TOL: f64 = 0.5 * TOL;
+    let mut ds_stats = (0usize, 0usize, 0usize);
+    let mut ds_ok = vec![false; nb];
+    let mut frac_log: Vec<(usize, f64, usize)> = Vec::new();
+    let mut dyn_skipped = 0usize;
+    // LEGOPHYS_STICK_DS_THETA: damped fixed-point update off += theta*(new - off) (default 1)
+    let ds_theta: f64 = std::env::var("LEGOPHYS_STICK_DS_THETA").ok().and_then(|s| s.parse().ok()).unwrap_or(1.);
+    let ds_trace = std::env::var_os("LEGOPHYS_DIAG_DSITER").is_some();
+    let (bad, has_row, worst_slip) = if exact_on() && exact_this_substep() && bad.iter().any(|x| *x) {
+        for r in 0..nb {
+            if fixed[r] || root[r] != r || !bad[r] || !has_row[r] || excluded_root[r] {
+                continue;
+            }
+            let island: Vec<usize> = (0..nb).filter(|&i| !fixed[i] && root[i] == r).collect();
+            let irows: Vec<(usize, [V; 3])> = contacts
+                .iter()
+                .enumerate()
+                .filter(|(ci, c)| {
+                    let [a, d] = c.pair;
+                    let owner = if !fixed[a] { a } else { d };
+                    !fixed[owner] && root[owner] == r && rows[*ci].1 != 0.
+                })
+                .map(|(ci, _)| (ci, rows[ci].0))
+                .collect();
+            // perf R1 frozen rows, computed from the PGS state before any exact solve (see the de Saxce block).
+            let r1 = crate::env_on("LEGOPHYS_STICK_R1");
+            let vth: f64 = std::env::var("LEGOPHYS_STICK_R1_VTH").ok().and_then(|s| s.parse().ok()).unwrap_or(9810. * 0.0005);
+            let (frozen_early, n_loaded): (Vec<bool>, usize) = if r1 {
+                let lmax_pgs = irows.iter().map(|&(ci, bs)| bs[0].dot(&saved_c[ci])).fold(0f64, f64::max);
+                let mut nl = 0;
+                let f = irows.iter().map(|&(ci, bs)| {
+                    let c = &contacts[ci];
+                    let loaded = bs[0].dot(&saved_c[ci]) > 1e-9 * lmax_pgs;
+                    if !loaded {
+                        return false;
+                    }
+                    nl += 1;
+                    if c.bias > 0. {
+                        return true;
+                    }
+                    let sp = |i: usize, r: V| saved_b[i].0 + saved_b[i].1.cross(&r);
+                    let va = if fixed[c.pair[0]] { b[c.pair[0]].speed(c.arms[0]) } else { sp(c.pair[0], c.arms[0]) };
+                    let vd = if fixed[c.pair[1]] { b[c.pair[1]].speed(c.arms[1]) } else { sp(c.pair[1], c.arms[1]) };
+                    (vd - va).norm() > vth
+                }).collect();
+                (f, nl)
+            } else {
+                (vec![false; irows.len()], 0)
+            };
+            let frozen_frac = frozen_early.iter().filter(|x| **x).count() as f64 / n_loaded.max(1) as f64;
+            frac_log.push((r, frozen_frac, island.len()));
+            // perf dynamic-island rule (LEGOPHYS_STICK_DYN_FRAC=x): frozen fraction of loaded rows above x -> no exact
+            // solve and no de Saxce; the island keeps the iterative/PGS result this substep.
+            if let Some(x) = std::env::var("LEGOPHYS_STICK_DYN_FRAC").ok().and_then(|s| s.parse::<f64>().ok()) {
+                if frozen_frac > x {
+                    stg[7] += 0.;
+                    dyn_skipped += 1;
+                    continue;
+                }
+            }
+            let st = {
+                // perf fast path (LEGOPHYS_STICK_ACTIVE=1): active-set equality solve, interior point on failure.
+                let fast = if crate::env_on("LEGOPHYS_STICK_ACTIVE") {
+                    let s = crate::stick_exact::solve_island_active(b, contacts, &island, &irows, TOL);
+                    if diag {
+                        eprintln!("STICKACTIVE ok {} rounds {} ms {:.3}", s.ok, s.iterations, s.seconds * 1e3);
+                    }
+                    s.ok.then_some(s)
+                } else {
+                    None
+                };
+                match fast {
+                    Some(s) => s,
+                    None => crate::stick_exact::solve_island(b, contacts, &island, &irows, &[]),
+                }
+            };
+            exact_n.0 += 1;
+            exact_n.1 += st.ok as usize;
+            exact_n.2 += st.seconds;
+            stg[1] += st.seconds;
+            stg[3] += 1.;
+            exact_n.3 = exact_n.3.max(st.iterations);
+            // de Saxce fixed point (LEGOPHYS_STICK_DESAXCE=N): offset each row's normal
+            // velocity by mu*|v_t| of the previous iterate; the fixed point is an exact
+            // Coulomb solution including sliding (no Anitescu normal lift).
+            if desaxce > 0 && st.ok {
+                let slip_vel = |x: V, bs: &[V; 3], c: &Contact| -> f64 {
+                    if c.bias > 0. { 0. } else { c.friction * (bs[1].dot(&x).powi(2) + bs[2].dot(&x).powi(2)).sqrt() }
+                };
+                let slip_of = |b: &[Body], contacts: &[Contact]| -> Vec<f64> {
+                    irows.iter().map(|&(ci, bs)| {
+                        let c = &contacts[ci];
+                        slip_vel(b[c.pair[1]].speed(c.arms[1]) - b[c.pair[0]].speed(c.arms[0]), &bs, c)
+                    }).collect()
+                };
+                let ke = |b: &[Body]| -> f64 {
+                    island.iter().map(|&i| {
+                        let inertia: M = b[i].inverse_inertia.try_inverse().unwrap_or(M::zeros());
+                        0.5 * b[i].velocity.norm_squared() / b[i].inverse_mass + 0.5 * b[i].spin.dot(&(inertia * b[i].spin))
+                    }).sum()
+                };
+                let k_pgs: f64 = island.iter().map(|&i| {
+                    let inertia: M = b[i].inverse_inertia.try_inverse().unwrap_or(M::zeros());
+                    0.5 * saved_b[i].0.norm_squared() / b[i].inverse_mass + 0.5 * saved_b[i].1.dot(&(inertia * saved_b[i].1))
+                }).sum();
+                // CCP state S0 (each start re-solves from the same v0; only offsets differ)
+                let snap = |b: &[Body], contacts: &[Contact]| -> (Vec<(V, V)>, Vec<V>) {
+                    (island.iter().map(|&i| (b[i].velocity, b[i].spin)).collect(), irows.iter().map(|&(ci, _)| contacts[ci].impulse).collect())
+                };
+                let restore = |b: &mut [Body], contacts: &mut [Contact], s: &(Vec<(V, V)>, Vec<V>)| {
+                    for (k, &i) in island.iter().enumerate() {
+                        b[i].velocity = s.0[k].0;
+                        b[i].spin = s.0[k].1;
+                    }
+                    for (k, &(ci, _)) in irows.iter().enumerate() {
+                        contacts[ci].impulse = s.1[k];
+                    }
+                };
+                let s0 = snap(b, contacts);
+                let ccp_slip = slip_of(b, contacts);
+                // starts: a = CCP slip; b = PGS slip; c = CCP slip only on rows of bodies with a slipping loaded row
+                let pgs_slip: Vec<f64> = irows.iter().map(|&(ci, bs)| {
+                    let c = &contacts[ci];
+                    let sp = |i: usize, r: V| saved_b[i].0 + saved_b[i].1.cross(&r);
+                    let va = if fixed[c.pair[0]] { b[c.pair[0]].speed(c.arms[0]) } else { sp(c.pair[0], c.arms[0]) };
+                    let vd = if fixed[c.pair[1]] { b[c.pair[1]].speed(c.arms[1]) } else { sp(c.pair[1], c.arms[1]) };
+                    slip_vel(vd - va, &bs, c)
+                }).collect();
+                let mut moving = vec![false; nb];
+                for (k, &(ci, _)) in irows.iter().enumerate() {
+                    if ccp_slip[k] > DS_TOL {
+                        let c = &contacts[ci];
+                        moving[c.pair[0]] = true;
+                        moving[c.pair[1]] = true;
+                    }
+                }
+                let only_moving: Vec<f64> = irows.iter().enumerate().map(|(k, &(ci, _))| {
+                    let c = &contacts[ci];
+                    let both_moving = (fixed[c.pair[0]] || moving[c.pair[0]]) && (fixed[c.pair[1]] || moving[c.pair[1]]);
+                    if both_moving { ccp_slip[k] } else { 0. }
+                }).collect();
+                let starts_env = std::env::var("LEGOPHYS_STICK_DS_STARTS").unwrap_or_else(|_| "a".into());
+                // The CCP minimises KE over the whole cone, so it bounds every Coulomb solution
+                // from below; if it is itself slip-free it IS the maximally dissipative Coulomb
+                // solution and no other start can beat it.
+                let starts_env = if ccp_slip.iter().all(|x| *x <= DS_TOL) { "a".to_string() } else { starts_env };
+                // perf R1 (LEGOPHYS_STICK_R1=1, B's per-row form): a loaded row whose PGS relative velocity exceeds
+                // g*h (a resting contact cannot build more than one substep of gravity; above it the row is in an
+                // impact/sliding regime), or a loaded speculative row, keeps its de Saxce offset frozen at the
+                // CCP-slip start value; only the resting rows iterate and set convergence; one start ('a').
+                // Frozen rows still face the sliding-admitting acceptance check below.
+                let frozen: Vec<bool> = frozen_early.clone();
+                let any_frozen = frozen.iter().any(|x| *x);
+                if any_frozen {
+                    stg[6] += 1.;
+                }
+                let starts_env = if any_frozen { "a".to_string() } else { starts_env };
+                // perf R2 (LEGOPHYS_STICK_R2=1): abort a start once the projected iterations to DS_TOL at the observed
+                // contraction exceed the remaining budget (or it stops contracting); abort = not converged.
+                let r2 = crate::env_on("LEGOPHYS_STICK_R2");
+                let mut best: Option<(f64, (Vec<(V, V)>, Vec<V>), char)> = None;
+                let mut conv_kes: Vec<(char, f64)> = vec![];
+                let mut it_max = 0;
+                let mut last_off: Vec<f64> = vec![];
+                for start in starts_env.chars() {
+                    let init = match start { 'b' => pgs_slip.clone(), 'c' => only_moving.clone(), _ => ccp_slip.clone() };
+                    restore(b, contacts, &s0);
+                    let mut off = init;
+                    // stick start: converged if the CCP state already has no slip and offsets are zero
+                    let mut converged = start == 'a' && off.iter().all(|x| *x <= DS_TOL);
+                    if !converged {
+                        stg[5] += 1.;
+                    }
+                    let mut it = 0;
+                    let mut res_prev = f64::INFINITY;
+                    while !converged && it < desaxce {
+                        it += 1;
+                        let st2 = crate::stick_exact::solve_island(b, contacts, &island, &irows, &off);
+                        exact_n.2 += st2.seconds;
+                        stg[2] += st2.seconds;
+                        stg[4] += 1.;
+                        if !st2.ok {
+                            break;
+                        }
+                        let next = slip_of(b, contacts);
+                        let res = next.iter().zip(&off).zip(&frozen).filter(|(_, f)| !**f).map(|((x, y), _)| (x - y).abs()).fold(0f64, f64::max);
+                        if ds_trace {
+                            let worst = next.iter().zip(&off).enumerate().max_by(|x, y| (x.1 .0 - x.1 .1).abs().total_cmp(&(y.1 .0 - y.1 .1).abs())).map(|(k, (x, y))| (contacts[irows[k].0].pair, *x, *y));
+                            eprintln!("DSITER start {start} it {it} res {res:.3e} worst {:?}", worst);
+                        }
+                        off = off.iter().zip(&next).zip(&frozen).map(|((o, n), f)| if *f { *o } else { o + ds_theta * (n - o) }).collect();
+                        converged = res <= DS_TOL;
+                        if r2 && !converged && it >= 2 {
+                            let rate = res / res_prev;
+                            let needed = if rate < 1. && rate > 0. { (DS_TOL / res).ln() / rate.ln() } else { f64::INFINITY };
+                            if it as f64 + needed > desaxce as f64 {
+                                stg[7] += 1.;
+                                break;
+                            }
+                        }
+                        res_prev = res;
+                    }
+                    it_max = it_max.max(it);
+                    last_off = off.clone();
+                    if converged {
+                        let k = ke(b);
+                        conv_kes.push((start, k));
+                        if best.as_ref().map_or(true, |x| k < x.0) {
+                            best = Some((k, snap(b, contacts), start));
+                        }
+                    }
+                }
+                ds_stats.0 += 1;
+                ds_stats.1 += best.is_some() as usize;
+                ds_stats.2 = ds_stats.2.max(it_max);
+                if starts_env.len() > 1 && ds_trace {
+                    eprintln!("DSSTARTS {:?} best {:?}", conv_kes, best.as_ref().map(|x| x.2));
+                }
+                match best {
+                    Some((k_ds, s, _)) => {
+                        restore(b, contacts, &s);
+                        // perf/B: frozen-row consistency (LEGOPHYS_STICK_FROZEN_LOG=1): a frozen row whose final slip
+                        // (the offset it would iterate to) differs from its frozen offset by > DS_TOL is not at a
+                        // Coulomb fixed point. LEGOPHYS_STICK_FROZEN_REJECT=1 rejects such islands.
+                        if any_frozen {
+                            let fin = slip_of(b, contacts);
+                            let mut n_bad = 0;
+                            for k in 0..frozen.len() {
+                                let d = (fin[k] - last_off[k]).abs();
+                                if frozen[k] && d > DS_TOL {
+                                    n_bad += 1;
+                                    if std::env::var_os("LEGOPHYS_STICK_FROZEN_LOG").is_some() {
+                                        eprintln!("FROZENBAD pair {:?} off {:.3e} final {:.3e} d {:.3e}", contacts[irows[k].0].pair, last_off[k], fin[k], d);
+                                    }
+                                }
+                            }
+                            if n_bad > 0 && crate::env_on("LEGOPHYS_STICK_FROZEN_REJECT") {
+                                restore(b, contacts, &s0);
+                                continue;
+                            }
+                        }
+                        // maximal dissipation also against PGS's own (approximate) solution
+                        if k_ds <= k_pgs * (1. + 1e-9) + 1e-300 || crate::env_on("LEGOPHYS_STICK_DS_NOKE") {
+                            ds_ok[r] = true;
+                        } else if ds_trace {
+                            eprintln!("DSKE reject island {} KE ds {:.4e} > pgs {:.4e}", island.len(), k_ds, k_pgs);
+                        }
+                    }
+                    None => restore(b, contacts, &s0),
+                }
+            }
+        }
+        // perf collapse: a collapsed island (certified stick last tick, advanced once per tick) is accepted only if it
+        // still sticks; no de Saxce sliding acceptance at s = 0 (B: the full-tick PGS KE is a looser reference).
+        // Any slide -> rejected -> pile.rs undoes and re-substeps it.
+        COLLAPSED_NOW.with(|cn| {
+            let cn = cn.borrow();
+            if !cn.is_empty() {
+                for i in 0..nb.min(cn.len()) {
+                    if cn[i] && !fixed[i] {
+                        ds_ok[root[i]] = false;
+                    }
+                }
+            }
+        });
+        let (mut bad2, h2, w2) = check(b, contacts);
+        // de Saxce-converged islands: Coulomb check that also admits exact sliding rows
+        // (|v_n| <= TOL, |lam_t| = mu lam_n, lam_t opposite to v_t).
+        if ds_ok.iter().any(|x| *x) && std::env::var_os("LEGOPHYS_STICK_DS_STICKONLY").is_none() {
+            let lmax = contacts.iter().zip(&rows).map(|(c, (bs, _))| bs[0].dot(&c.impulse)).fold(0f64, f64::max);
+            for r in 0..nb {
+                if ds_ok[r] {
+                    bad2[r] = false;
+                }
+            }
+            for (c, (bs, _)) in contacts.iter().zip(&rows) {
+                let [a, d] = c.pair;
+                let owner = if !fixed[a] { a } else { d };
+                if fixed[owner] || !ds_ok[root[owner]] {
+                    continue;
+                }
+                let x = b[d].speed(c.arms[1]) - b[a].speed(c.arms[0]);
+                let v = V::new(bs[0].dot(&x), bs[1].dot(&x), bs[2].dot(&x));
+                let ln = bs[0].dot(&c.impulse);
+                let lt = c.impulse - bs[0] * ln;
+                let vt = x - bs[0] * v.x;
+                let penetrates = v.x + c.bias.max(0.) < -TOL;
+                let loaded = ln > 1e-9 * lmax;
+                let bad_row = if !loaded {
+                    false
+                } else if c.bias > 0. {
+                    (v.x + c.bias).abs() > TOL
+                } else if v.x.abs() > TOL {
+                    true
+                } else if vt.norm() <= TOL {
+                    false
+                } else {
+                    // sliding: on the cone boundary and opposing the slip
+                    lt.norm() < c.friction * ln * (1. - 1e-6) || lt.dot(&vt) > -0.999 * lt.norm() * vt.norm()
+                };
+                if penetrates || bad_row {
+                    bad2[root[owner]] = true;
+                } else if ds_trace && loaded && vt.norm() > TOL && c.bias <= 0. {
+                    eprintln!("DSSLIDE pair {:?} vt {:.3e} ln {:.3e} vn {:.2e}", c.pair, vt.norm(), ln, v.x);
+                }
+            }
+        }
+        if diag && ds_stats.0 > 0 {
+            eprintln!("STICKDESAXCE islands {} converged {} max_it {}", ds_stats.0, ds_stats.1, ds_stats.2);
+        }
+        for r in 0..nb {
+            if excluded_root[r] {
+                bad2[r] = true;
+            }
+        }
+        (bad2, h2, w2)
+    } else {
+        (bad, has_row, worst_slip)
+    };
+    if diag && exact_n.0 > 0 {
+        let lmax = contacts.iter().zip(&rows).map(|(c, (bs, _))| bs[0].dot(&c.impulse)).fold(0f64, f64::max);
+        let mut slips: Vec<(f64, [usize; 2], f64, f64)> = contacts.iter().zip(&rows).filter_map(|(c, (bs, _))| {
+            let [a, d] = c.pair;
+            let owner = if !fixed[a] { a } else { d };
+            if fixed[owner] || !bad[root[owner]] { return None; }
+            let x = b[d].speed(c.arms[1]) - b[a].speed(c.arms[0]);
+            let ln = bs[0].dot(&c.impulse);
+            if ln <= 1e-9 * lmax { return None; }
+            let lt = (c.impulse - bs[0] * ln).norm();
+            Some(((bs[1].dot(&x).powi(2) + bs[2].dot(&x).powi(2)).sqrt().max(bs[0].dot(&x).abs()), c.pair, ln / lmax, lt / (c.friction * ln)))
+        }).collect();
+        slips.sort_by(|x, y| y.0.total_cmp(&x.0));
+        let nslip = slips.iter().filter(|s| s.0 > 1e-4).count();
+        eprintln!("STICKREJ slipping_loaded {} top {:?}", nslip, slips.iter().take(4).map(|s| (s.1, format!("{:.2e}", s.0), format!("{:.1e}", s.2), format!("{:.2}", s.3))).collect::<Vec<_>>());
+        eprintln!("STICKEXACT islands {} solved {} total_ms {:.2} max_iter {}", exact_n.0, exact_n.1, exact_n.2 * 1e3, exact_n.3);
+    }
+    let (mut accepted, mut rejected) = (0usize, 0usize);
+    if certify_on() && exact_ran.iter().any(|x| *x) {
+        CERTIFIED.with(|m| {
+            let mut m = m.borrow_mut();
+            for r in 0..nb {
+                if exact_ran[r] {
+                    let (k, s) = island_key(r);
+                    if bad[r] { m.remove(&k); } else { m.insert(k, s); }
+                }
+            }
+        });
+    }
+    for i in 0..nb {
+        if !fixed[i] && root[i] == i && has_row[i] {
+            if bad[i] { rejected += 1 } else { accepted += 1 }
+        }
+    }
+    for i in 0..nb {
+        if !fixed[i] && bad[root[i]] {
+            b[i].velocity = saved_b[i].0;
+            b[i].spin = saved_b[i].1;
+        }
+    }
+    if collapse_on() {
+        STICK_REJECTED.with(|r| *r.borrow_mut() = (0..nb).map(|i| !fixed[i] && bad[root[i]]).collect());
+    }
+    if stage_on {
+        for (r, f, n) in &frac_log {
+            eprintln!("ISLFROZEN frac {:.4} n {} accepted {}", f, n, !bad[*r]);
+        }
+        eprintln!("STICKSTAGE total_ms {:.3} ccp_ms {:.3} exact_ms {:.3} ds_ms {:.3} n_exact {} n_ds {} n_starts {} islands {} accepted {} rejected {} rows {} frozen_islands {} r2_aborts {} dyn_skipped {}",
+            stage_t0.elapsed().as_secs_f64() * 1e3, stg[0] * 1e3, stg[1] * 1e3, stg[2] * 1e3, stg[3], stg[4], stg[5],
+            accepted + rejected, accepted, rejected, contacts.len(), stg[6], stg[7], dyn_skipped);
+    }
+    let keep_pgs = crate::env_on("LEGOPHYS_STICK_KEEP_PGS_IMPULSE");
+    for (ci, c) in contacts.iter_mut().enumerate() {
+        let [a, d] = c.pair;
+        let owner = if !fixed[a] { a } else { d };
+        if !fixed[owner] && !bad[root[owner]] && c.impulse != saved_c[ci] {
+            // accepted stick island: ledger sees the stick impulses, PGS keeps its warm start
+            c.warm = Some(saved_c[ci]);
+        }
+        if fixed[owner] || bad[root[owner]] || keep_pgs {
+            c.impulse = saved_c[ci];
+        }
+    }
+    if diag {
+        let mut size = vec![0usize; nb];
+        for i in 0..nb {
+            if !fixed[i] {
+                size[root[i]] += 1;
+            }
+        }
+        let mut sizes: Vec<(usize, bool)> = (0..nb).filter(|&i| !fixed[i] && root[i] == i && has_row[i]).map(|i| (size[i], bad[i])).collect();
+        sizes.sort();
+        eprintln!("STICKISL {:?}", sizes.iter().map(|(s, b)| if *b { -(*s as i64) } else { *s as i64 }).collect::<Vec<_>>());
+        eprintln!("STICKFIRST rows {} sweeps {} islands accepted {} rejected {} worst_slip {:.3e}", contacts.len(), sweeps, accepted, rejected, worst_slip);
+    }
+}
+
 fn solve_with(
     b: &mut [Body],
     contacts: &mut [Contact],
@@ -315,6 +1187,12 @@ fn solve_with(
     #[cfg(all(test, feature="python"))]
     stage::record(stage::Event::SolveBegin{limit,tolerance,warm_start,contacts:contacts.len()},||(&*b,stage::ContactView(contacts)));
     let mut factors = Vec::with_capacity(contacts.len());
+    for c in contacts.iter_mut() {
+        // PGS warm-starts from its own last impulses, not from a stick split.
+        if let Some(w) = c.warm.take() {
+            c.impulse = w;
+        }
+    }
     let ke_body = crate::env_flag_usize("LEGOPHYS_DIAG_KE_BODY").filter(|&db| db < b.len() && contacts.iter().any(|c| c.pair.contains(&db)));
     let ke_entry = ke_body.map(|db| (db, b[db].velocity, b[db].spin, contacts.iter().map(|c| c.impulse).collect::<Vec<V>>()));
     for c in contacts.iter() {
@@ -499,6 +1377,11 @@ fn solve_with(
             break;
         }
     }
+    // Pile solves only (warm-started); the arm-local solve couples joint rows
+    // through `extra`, which the CCP pass does not see.
+    if stick_first_on() && warm_start && !contacts.is_empty() {
+        stick_first(b, contacts, &factors, limit, &mut extra);
+    }
     let returned_update_norm=residual.sqrt();
     if let Some((db, v0, w0, v1, w1, warm)) = ke_diag.take() {
         let ke = |v: V, w: V| 0.5 * v.norm_squared() / b[db].inverse_mass.max(1e-300) + 0.5 * w.norm_squared() * 0.; // linear KE only
@@ -533,7 +1416,7 @@ fn exact_tangent_step_stops_sticking_slip_in_one_sweep() {
         Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass: 0., inverse_inertia: M::zeros() },
         Body { velocity: V::new(0.3, -0.2, -1.), spin: V::zeros(), inverse_mass: 1., inverse_inertia: M::zeros() },
     ];
-    let mut c = [Contact { pair: [0, 1], arms: [V::zeros(); 2], normal: V::z(), friction: 0.5, impulse: V::zeros(), bias: 0. }];
+    let mut c = [Contact { pair: [0, 1], arms: [V::zeros(); 2], normal: V::z(), friction: 0.5, impulse: V::zeros(), bias: 0., warm: None }];
     solve(&mut b, &mut c, 1, 0.);
     assert!(b[1].velocity.xy().norm() < 1e-12, "{:?}", b[1].velocity);
 }
@@ -553,6 +1436,7 @@ fn speculative_bias_only_stops_overshoot() {
             friction: 0.5,
             impulse: V::zeros(),
             bias: 1. / 0.002,
+            warm: None,
         }];
         solve(&mut b, &mut c, 64, 1e-12);
         assert!((b[1].velocity.z - expected).abs() < 1e-9, "{incoming}: {}", b[1].velocity);
@@ -585,6 +1469,7 @@ fn stick_slide_release() {
         friction: 0.5,
         impulse: V::zeros(),
         bias: 0.,
+        warm: None,
     }];
     for (incoming, expected) in [
         (V::new(0.2, 0., -1.), V::zeros()),
