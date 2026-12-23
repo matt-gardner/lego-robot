@@ -85,6 +85,8 @@ def main():
                         help='give the model scaled motion inputs from here on; they start at zero, so its first predictions are unchanged')
     parser.add_argument('--box-sights', action='store_true',
                         help='describe piece and goal by direction and apparent size from here on, instead of image-plane boxes')
+    parser.add_argument('--off-path', type=float, metavar='CHANCE',
+                        help='chance from here on that a free-space window is shown with the arm beside its path; without it the run keeps what it had')
     parser.add_argument('--new-evaluation', action='store_true',
                         help='the view was corrected: continue the weights and optimizer with a new sampling plan and a fresh validation history')
     args = parser.parse_args()
@@ -142,6 +144,10 @@ def main():
         argv += ['--motion-inputs', args.add_motion_inputs]
     if args.box_sights:
         argv.append('--box-sights')
+    if args.off_path is not None:
+        if '--off-path' in argv:
+            del argv[argv.index('--off-path'):argv.index('--off-path') + 2]
+        argv += ['--off-path', str(args.off_path)]
     repo = Path(__file__).resolve().parents[1]
     prepared.update(argv=argv, cwd=str(repo), log_root=str(out))
     prepared['env']['PYTHONPATH'] = str(repo / 'src')

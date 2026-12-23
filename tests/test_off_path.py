@@ -169,5 +169,28 @@ def test_the_render_worker_shows_the_shifted_arm_and_then_the_recording_again(ro
         owner(dict(request, off_path_seed=seed, reuse_label_window=True))
 
 
+def test_a_continued_run_may_start_or_change_derived_examples(tmp_path):
+    """Also a run from before the setting existed, whose checkpoint does not name it."""
+    pytest.importorskip('torch')
+    from so101.control_model.files import sha, write
+    from so101.control_model.rolling_native_admission import transition
+    from so101.train_entity_sim import resume_training_log
+
+    normalization = dict(state_mean=[0.])
+    view = SimpleNamespace(held_digest='h', report=dict(normalization=normalization, replaces=dict(identity={}, validation_sources=[])))
+    from so101.control_model.rolling_native_admission import identity
+    config = dict(dense_data_identity=identity(view), validation_sources=['v'], validation_interval=150, gradient_accumulation=False, micro_batch_size=32, device='mps')
+    blob = tmp_path / 'state.pt'
+    blob.write_bytes(b'x')
+    write(tmp_path / 'receipt.json', dict(training_state_sha256=sha(blob), step=5, dense_data_identity=identity(view)))
+    for before, wanted in ((None, 0.), (None, .5), (.5, .25)):
+        saved = dict(config) if before is None else dict(config, off_path=before)
+        state = dict(step=5, optimizer=dict(state={0: dict(step=5)}), log=dict(run_config=saved, steps=[dict(step=5, batch_size=32)], pile_consumed_cursor=32, dataset=dict(normalization=normalization)))
+        requested = dict(run_config=dict(config, off_path=wanted), dataset=dict(normalization=normalization))
+        transition(state, requested, view, blob, tmp_path / 'receipt.json')
+        assert resume_training_log(state['log'], requested['run_config'], 5)['run_config']['off_path'] == wanted
+        assert state['log']['rolling_transitions'][-1]['changes']['off_path'] == {'from': before, 'to': wanted}
+
+
 def test_shape_setup_is_shared_with_the_planner():
     assert RobotGeometry.collision_shapes is Arm.collision_shapes
