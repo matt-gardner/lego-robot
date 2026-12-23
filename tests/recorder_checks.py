@@ -154,11 +154,27 @@ def test_the_swinging_jaw_stays_off_the_table_on_flat_pieces(arm):
     assert arm.site(np.r_[plan['grip'], planner.CLOSED])[2] < arm.site(np.r_[plan['at'], planner.CLOSED])[2] + 1e-6
 
 
-def test_push_goals_are_mostly_near_and_sometimes_far(arm):
+def test_a_share_of_pushes_goes_far(arm):
     scene = planner.Scene((SLAB, BRICK), np.array([[.2, 0., REST, *FLAT], [.2, .2, REST, *FLAT]]), [])
     far = [np.linalg.norm(np.subtract(planner.plan_push(arm, scene, 0, np.random.default_rng(seed))['goal'], scene.centre(0)[:2])) for seed in range(40)]
-    assert min(far) >= planner.WIDE_PUSH[0] and max(far) <= planner.WIDE_PUSH[1]
-    assert 1 <= sum(d > planner.PUSH[1] for d in far) <= 12
+    assert min(far) >= planner.SHORT_PUSH[0] and max(far) <= planner.LONG_PUSH[1]
+    assert 6 <= sum(d > planner.SHORT_PUSH[1] for d in far) <= 20
+
+
+@pytest.mark.parametrize('command', ('push', 'place'))
+def test_a_share_of_goals_lies_beside_other_pieces_without_overlapping_them(arm, monkeypatch, command):
+    poses = np.array([[.2, 0., REST, *FLAT], [.2, .06, REST, *FLAT]])
+    scene = planner.Scene((SLAB, BRICK), poses, [])
+
+    def gaps(share):
+        monkeypatch.setattr(planner, 'CLOSE_SHARE', share)
+        plans = [planner.PLANNERS[command](arm, scene, 0, np.random.default_rng(seed)) for seed in range(12)]
+        moved = [scene.clouds[0][:, :2] + np.subtract(plan['goal'], scene.centre(0)[:2]) for plan in plans]
+        return [cKDTree(scene.clouds[1][:, :2]).query(cloud)[0].min() for cloud in moved], [plan['goal_gap'] for plan in plans]
+
+    (_, open_gaps), (measured, close_gaps) = gaps(0.), gaps(1.)
+    assert np.median(close_gaps) <= planner.CLOSE < np.median(open_gaps)
+    assert min(measured) > .002
 
 
 def test_push_strokes_start_at_the_piece_itself_and_stay_out_of_the_arms_fold(arm):
@@ -207,12 +223,14 @@ def test_outcomes_can_be_measured_without_running_the_scripted_motion():
     from types import SimpleNamespace
     from so101 import demo_recorder
 
-    def demo(goal, position, touching=(), pinched=0, supported=0):
+    def demo(goal, position, touching=(), pinched=0, supported=0, gripped=(700, 700), rise=.09, lift=None):
         world = SimpleNamespace(poses=lambda: [[*position, *FLAT]], arm_poses=lambda: [[0., 0., 0., *FLAT]] * 6)
         made = object.__new__(demo_recorder.Demonstration)
         made.world, made.target, made.plan, made.cloud = world, 0, dict(goal=goal), planner.surface_points(SLAB)
         made.start = np.array([.2, 0., REST, *FLAT])
-        made.recorder = SimpleNamespace(touching=set(touching), support=[1.], pinched=pinched, supported=supported)
+        observations = [(0., 'lift', None, world.arm_poses(), [[*lift, *FLAT]])] if lift else []
+        made.recorder = SimpleNamespace(touching=set(touching), support=[1.], pinched=pinched, supported=supported, gripped=dict(zip((4, 5), gripped)),
+                                        held_ticks=700, least_rise=rise, observations=observations)
         return made
 
     there, rest = [.23, 0.], np.array([.23, 0., REST, *FLAT])
@@ -227,6 +245,10 @@ def test_outcomes_can_be_measured_without_running_the_scripted_motion():
     assert demo(None, [.2, 0., .1]).grasp_result(np.array([.2, 0., .1]))[0]
     assert not demo(None, [.2, 0., .1]).grasp_result(np.array([.203, 0., .1]))[0]
     assert not demo(None, [.2, 0., .1], supported=1).grasp_result(np.array([.2, 0., .1]))[0]
+    held = np.array([.2, 0., .1])
+    assert demo(None, held, lift=[.2, 0., .09]).grasp_result(held)[0]
+    for wrong in (dict(gripped=(700, 0)), dict(gripped=(0, 0)), dict(rise=.0), dict(lift=[.2, 0., .04])):  # Still, but not in the hand.
+        assert not demo(None, held, **wrong).grasp_result(held)[0]
 
 
 @pytest.mark.parametrize('settings, solver', ((None, '0'), ({'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1'}, '30')))

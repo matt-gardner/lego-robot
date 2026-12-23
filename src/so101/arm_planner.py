@@ -35,7 +35,10 @@ MAX_SIDE_SLOPE = math.tan(math.radians(15))  # Steeper leans squeeze a piece out
 LOW_HEIGHT = 0.0065  # Tiles and plates lying flat, studs included.
 UNSUITED_SHARE = 0.1  # Chance of trying a low piece for a pickup, or a taller one for a push, relative to the suited kind.
 VIEW_PIXELS = 3072  # Visible target pixels required in a 640x480 wrist frame.
-PUSH, WIDE_PUSH = (.02, .05), (.015, .08)  # Push distances in metres.
+SHORT_PUSH, LONG_PUSH = (.015, .05), (.05, .08)  # Push distances in metres.
+LONG_SHARE = 1 / 3  # Pushes that look for a long way first.
+CLOSE_SHARE = 1 / 3  # Pushes and places that look for a goal beside other pieces first.
+CLOSE = 0.015  # Room between a piece at its goal and the nearest other piece that counts as beside it.
 
 
 class NoPlan(ValueError):
@@ -459,7 +462,7 @@ def carry_path(arm, site, heading, pitch, piece, cloud, goal, seed):
 
 
 def plan_place(arm, scene, target, rng):
-    """Carry a piece to a clear spot. It may come to rest on any side."""
+    """Carry a piece to a free spot, sometimes right beside others. It may come to rest on any side."""
     grasp = plan_grasp(arm, scene, target, rng)
     others, piece, cloud = scene.others(target), scene.poses[target], surface_points(scene.parts[target])
     tree = cKDTree(others)
@@ -468,14 +471,22 @@ def plan_place(arm, scene, target, rng):
     lifted = np.r_[piece[:3] + lift[:3] - before[:3], piece[3:]]
     grid = [(r * math.cos(a), r * math.sin(a)) for r in np.arange(.15, .261, .01) for a in np.radians(np.arange(-90, 91, 5))]
     gaps = cKDTree(others[others[:, 2] < TABLE_Z + .05][:, :2]).query(grid)[0]
-    goals = [np.asarray(g) for g, gap in zip(grid, gaps) if gap > max(.03, reach + .015) and np.linalg.norm(np.subtract(g, piece[:2])) > .05]
+    clear, close = [], []
+    for goal, gap in zip(grid, gaps):
+        if np.linalg.norm(np.subtract(goal, piece[:2])) > .05:
+            if gap > max(.03, reach + CLOSE):
+                clear.append((np.asarray(goal), gap - reach))
+            elif reach + .005 < gap <= reach + CLOSE:  # Still room for the usual placing error.
+                close.append((np.asarray(goal), gap - reach))
+    rng.shuffle(clear)
+    rng.shuffle(close)
+    goals = [*(close[:12] if rng.random() < CLOSE_SHARE else ()), *clear[:12]]
     if not goals:
         raise NoPlan('no clear place on the table')
-    rng.shuffle(goals)
-    for goal in goals[:12]:
+    for goal, gap in goals:
         path = carry_path(arm, lift, grasp['heading'], grasp['pitch'], lifted, cloud, goal, np.r_[grasp['lift'], CLOSED])
-        if path and arm.clear([np.r_[grasp['lift'], CLOSED], *path[0][::3], path[0][-1], path[1][-1]], tree, touch=True):
-            return dict(grasp, goal=goal.tolist())
+        if path and arm.clear([np.r_[grasp['lift'], CLOSED], *path[0][::3], path[0][-1], path[1][-1], np.r_[path[1][-1][:5], arm.opened]], tree, touch=True):
+            return dict(grasp, goal=goal.tolist(), goal_gap=float(gap))
     raise NoPlan('no reachable place goal')
 
 
@@ -523,7 +534,11 @@ def push_stroke(arm, cloud, centre, goal, seed, gap=.006, tip=.007):
 
 
 def plan_push(arm, scene, target, rng):
-    """Push a piece in any direction in reach, clearest first. It may lie on others, nudge them, or tip."""
+    """Push a piece in any direction in reach. It may lie on others, nudge them, or tip.
+
+    Whether to look for a long way or a goal beside other pieces is drawn once, so neither loses out to
+    whichever goals are easiest. Within that choice clear ways come first.
+    """
     cloud, centre = scene.clouds[target], scene.centre(target)
     bottom = cloud[:, 2].min()
     others = scene.others(target)
@@ -531,23 +546,25 @@ def plan_push(arm, scene, target, rng):
     level = cKDTree(beside[:, :2]) if len(beside) else None
     own = cKDTree(np.vstack([others, cloud]))
     footprint = cloud[::3, :2]
-    options = []
+    long, close, options = rng.random() < LONG_SHARE, rng.random() < CLOSE_SHARE, []
     for angle in np.arange(16) * math.pi / 8 + rng.uniform(0, math.pi / 8):
-        # Mostly short pushes; every fifth draw covers the whole range.
-        direction, distance = np.array([math.cos(angle), math.sin(angle)]), rng.uniform(*(WIDE_PUSH if rng.random() < .2 else PUSH))
-        goal = centre[:2] + direction * distance
-        if .14 <= np.linalg.norm(goal) <= .28:
-            gap = min(level.query(footprint + direction * distance * s)[0].min() for s in np.linspace(.2, 1, 5)) if level else 1.
-            options.append((-min(gap, .003), rng.random(), goal))
+        direction = np.array([math.cos(angle), math.sin(angle)])
+        for reach in (SHORT_PUSH, LONG_PUSH):
+            distance = rng.uniform(*reach)
+            goal = centre[:2] + direction * distance
+            if .14 <= np.linalg.norm(goal) <= .28:
+                gaps = [level.query(footprint + direction * distance * s)[0].min() if level else 1. for s in np.linspace(.2, 1, 5)]
+                order = ((reach is LONG_PUSH) != long, close and gaps[-1] > CLOSE, -min(*gaps, .003), rng.random())
+                options.append((order, goal, float(gaps[-1])))
     why = 'no push goal in reach'
-    for _, _, goal in sorted(options, key=lambda option: option[:2]):
+    for _, goal, gap in sorted(options, key=lambda option: option[0]):
         stroke = push_stroke(arm, cloud, centre, goal, arm.home)
         if stroke is None:
             why = 'push out of reach'
             continue
         if (arm.clear([np.r_[arm.home[:5], CLOSED], stroke['above']], own)
                 and arm.clear([stroke['above'], stroke['path'][0]], own, touch=True)):
-            return dict(stroke, goal=goal.tolist())
+            return dict(stroke, goal=goal.tolist(), goal_gap=gap)
         why = 'no room behind the piece for the closed jaws'
     raise NoPlan(why)
 

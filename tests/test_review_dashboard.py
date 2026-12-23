@@ -36,7 +36,7 @@ def test_review_page_index_and_ranged_media(review_server):
         page = response.read().decode()
     assert 'data-base-path="/lego-robot"' in page
     assert 'href="/lego-robot/review" aria-current="page"' in page
-    assert '<script src="review.js">' in page
+    assert '<script src="/lego-robot/review.js">' in page
     with urlopen(review_server + "/lego") as response:
         assert 'href="/lego-robot/review"' in response.read().decode()
     with urlopen(review_server + "/api/review") as response:
