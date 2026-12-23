@@ -11,7 +11,7 @@ import publish_sft_view
 import renormalize_sft_view
 from lego_data_fixture import lego_data  # noqa: F401
 from so101.control_model.dense_validation import action_error
-from so101.sft_view import SftView, current, normalization, normalization_warnings, training_joints
+from so101.sft_view import SftView, current, normalization, normalization_warnings, same_normalization, training_joints
 
 
 def report_of(data):
@@ -109,6 +109,8 @@ def test_offset_targets_come_back_as_the_recorded_joint_targets(lego_data, monke
     monkeypatch.setattr(sys, 'argv', ['renormalize_sft_view.py', str(lego_data.root), '--offsets', 'step'])
     renormalize_sft_view.main()
     after = samples()
+    # A checkpoint saves the dataset's statistics; they must still match the view when the run resumes.
+    assert same_normalization(after[0], report_of(lego_data)['normalization']) and not same_normalization(before[0], after[0])
     assert 'offset_std' not in absolute and np.shape(after[0]['offset_std']) == (50, 6)
     np.testing.assert_allclose(targets(*after), targets(*before), atol=2e-3)
     for name, errors in baseline_errors(before[1], before[0]).items():
