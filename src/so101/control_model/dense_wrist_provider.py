@@ -10,7 +10,8 @@ from so101.trajectory_data import load_trajectory
 
 class DenseProvider:
     variant='metal_ad_rgb'
-    def __init__(self, *, graph_reuse=False, simulated_command=False, partial_future_geometry=False,signed_geometry=False):
+    def __init__(self, *, graph_reuse=False, simulated_command=False, partial_future_geometry=False,signed_geometry=False,renderer=None):
+        self.renderer=renderer or {}
         self.key=None;self.scene=None;self.current=None;self.images=[];self.last=None
         self.graph_reuse = graph_reuse
         self.simulated_command = simulated_command
@@ -30,7 +31,7 @@ class DenseProvider:
             self.close()
             trajectory=load_trajectory(episode['dense_recording'])
             if trajectory.doc['recording_sha256']!=key:raise ValueError('episode and trajectory differ')
-            self.scene=self.scene_type(trajectory);self.key=key;assert self.scene.phrase==episode['task'] and self.scene.target_index==episode['target'] and mi.variant()==self.variant
+            self.scene=self.scene_type(trajectory,**self.renderer);self.key=key;assert self.scene.phrase==episode['task'] and self.scene.target_index==episode['target'] and mi.variant()==self.variant
             if self.simulated_command:
                 self.amodal=LiveAmodal(self.scene)
         scene_seconds=time.monotonic()-started if scene_changed else 0.

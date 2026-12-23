@@ -15,19 +15,18 @@ from .live_amodal import LiveAmodal
 
 class Owner:
     def __init__(self, catalog, renderer=None):
-        self.renderer = renderer or {}
         if os.environ.get('PYTORCH_ENABLE_MPS_FALLBACK') != '0' or not __debug__:
             raise RuntimeError('signed-v3 requires fallback disabled and renderer assertions enabled')
         self.admit = Admission(catalog)
-        self.p = DenseProvider(graph_reuse=True, simulated_command=True, signed_geometry=True)
+        self.p = DenseProvider(graph_reuse=True, simulated_command=True, signed_geometry=True, renderer=renderer)
         self.binding = self.static = None
         self.generation = 0
         self.label_key = None
         self.label_window = {}
 
     def _open(self, trajectory):
-        scene = self.p.scene_type(trajectory, **self.renderer)
-        if mi.variant() != 'metal_ad_rgb' or (scene._profile['samples'], scene._profile['seed']) != (self.renderer.get('samples', SAMPLES), 1108):
+        scene = self.p.scene_type(trajectory, **self.p.renderer)
+        if mi.variant() != 'metal_ad_rgb' or (scene._profile['samples'], scene._profile['seed']) != (self.p.renderer.get('samples', SAMPLES), 1108):
             raise RuntimeError('production renderer mismatch')
         return scene
 

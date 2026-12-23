@@ -528,6 +528,8 @@ def train(
     full_state_checkpoint: bool = False,
     benchmark_only_allow_unadmitted: bool = False,
     dense_segment_seconds: int = 0,
+    render_workers: int = 3,
+    render_samples: int = 256,
 ) -> None:
     view = SftView(collection) if is_sft_view(collection) else None
     if view is not None and (benchmark_only_allow_unadmitted or initialize_only or paired_batches or tasks or phase_prompts or gradient_accumulation
@@ -607,7 +609,7 @@ def train(
         from so101.control_model.rolling_native_loader import NativeRolling, VERSION as ROLLING
         from so101.control_model.rolling_resident import Snapshot
         dense_identity,staged_normalization=dataset_identity(view),view.report['normalization']
-        dense_provider=DenseProvider(graph_reuse=True,simulated_command=True,partial_future_geometry=True,signed_geometry=True)
+        dense_provider=DenseProvider(graph_reuse=True,simulated_command=True,partial_future_geometry=True,signed_geometry=True,renderer={'samples':render_samples})
     elif not benchmark_only_allow_unadmitted:
         require_training_admission(catalog)
     if not set(excluded).issubset(catalog):
@@ -758,7 +760,7 @@ def train(
     probe_seed = validation_seed + 100000
     if dense_provider is not None:
         held=set(excluded); probe_dataset=EntityTrajectoryDataset(collection,policy.config.chunk_size,history_steps,entity_config.max_entities,normalization=dataset.normalization(),excluded_sources=tuple(s for s in catalog if s not in held),wrist_rgb_provider=dense_provider,current_rgb_only=True);dense_panel=DenseValidationPanel(probe_dataset,dense_provider,output,probe_seed,collection)
-        log['dense_live']={'revision':view.revision,'box_source':'live simulated full wrist projection; not real planner predictions','rgb_graph_reuse':True,'renderer_fallback_policy':'none','label_intersection':'first_hit','input':'one current native wrist RGB','train_eligible_starts':len(dataset),'validation_mode':'supervised_only_no_rollout','validation_segments':len(probe_dataset.episodes)}
+        log['dense_live']={'revision':view.revision,'box_source':'live simulated full wrist projection; not real planner predictions','rgb_graph_reuse':True,'renderer_fallback_policy':'none','label_intersection':'first_hit','input':'one current native wrist RGB','render_workers':render_workers,'render_samples':render_samples,'train_eligible_starts':len(dataset),'validation_mode':'supervised_only_no_rollout','validation_segments':len(probe_dataset.episodes)}
     elif supervised_validation_probe_enabled:
         held_out = set(excluded)
         probe_dataset = EntityTrajectoryDataset(
@@ -836,7 +838,7 @@ def train(
         assert log['pile_consumed_cursor']==sum(r['batch_size'] for r in log['steps']) and len(log['steps'])==start_step-1
         segment_example_start=log['pile_consumed_cursor']
         make_ds=lambda root: EntityTrajectoryDataset(root,policy.config.chunk_size,history_steps,entity_config.max_entities,normalization=normalization,excluded_sources=excluded,wrist_rgb_provider=dense_provider,current_rgb_only=True)
-        pile_loader=NativeRolling(snap,dataset,log,make_ds)
+        pile_loader=NativeRolling(snap,dataset,log,make_ds,workers=render_workers,renderer={'samples':render_samples})
         atexit.register(pile_loader.close)
     for step in range(start_step, steps + 1):
         if (output / "STOP").exists() or (dense_provider is not None and time.monotonic()-segment_start>=dense_segment_seconds):
@@ -1088,6 +1090,8 @@ def main() -> None:
         choices=("all", "action-output"),
         default="all",
     )
+    parser.add_argument('--render-workers',type=int,default=3,help='Processes that render SFT view windows while the model trains')
+    parser.add_argument('--render-samples',type=int,default=256,help='Path-tracing samples per pixel for SFT view windows')
     parser.add_argument('--dense-segment-seconds',type=int,default=0,help='Graceful wall-time bound for training from an SFT view')
     args = parser.parse_args()
     train(
@@ -1131,7 +1135,7 @@ def main() -> None:
         args.micro_batch_size,
         args.full_state_checkpoint,
         args.benchmark_only_allow_unadmitted,
-        **({'dense_segment_seconds': args.dense_segment_seconds} if args.dense_segment_seconds else {}),
+        **({'dense_segment_seconds': args.dense_segment_seconds, 'render_workers': args.render_workers, 'render_samples': args.render_samples} if args.dense_segment_seconds else {}),
     )
 
 

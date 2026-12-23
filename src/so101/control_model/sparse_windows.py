@@ -10,11 +10,13 @@ HORIZON = 50
 
 
 class WindowIntervals:
-    """Identity of each recorded observation interval, shared by recordings that contain the same motion.
+    """Identity of each recorded observation interval, shared by recordings of the same motion and command.
 
     Two windows conflict when they cover a common interval, including intervals
     another recording of the same pile repeats exactly (for example a common
-    prefix). ``windows`` maps window ID to ``(recording name, first frame)``.
+    prefix). Recordings with another command, target or goal never conflict: the
+    policy sees a different instruction, so they are different examples.
+    ``windows`` maps window ID to ``(recording name, first frame)``.
     """
 
     def __init__(self, view, windows):
@@ -37,7 +39,10 @@ class WindowIntervals:
         # Compare native-rate joints only when every recording of the pile has them.
         native = all('tick_joint_positions_rad' in t for t in trajectories.values())
         signatures = {name: self._signatures(t, native) for name, t in trajectories.items()}
+        same = lambda a, b: trajectories[a].command == trajectories[b].command
         for a, b in itertools.combinations(sorted(trajectories), 2):
+            if not same(a, b):
+                continue
             for i, j, count in SequenceMatcher(None, signatures[a], signatures[b], autojunk=False).get_matching_blocks():
                 if count >= HORIZON:
                     for k in range(count):
@@ -47,6 +52,8 @@ class WindowIntervals:
                 if row['parent'] not in members:
                     raise ValueError(f"prefix parent missing from pile: {row['parent']}")
                 parent = members[row['parent']]
+                if not same(child, parent):
+                    continue
                 ticks, other = trajectories[child].observation_ticks, trajectories[parent].observation_ticks
                 index = {int(t): i for i, t in enumerate(other)}
                 for i, (low, high) in enumerate(zip(ticks, ticks[1:])):

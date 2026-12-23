@@ -107,7 +107,10 @@ class DatasetBridge:
 
 
 class NativeRolling:
-    def __init__(self, snapshot, dataset, log, make_dataset):
+    """``workers`` render processes fill a queue of up to ``ahead`` ready windows while the model trains."""
+
+    def __init__(self, snapshot, dataset, log, make_dataset, *, workers=3, ahead=96, renderer=None):
+        self.workers, self.renderer = workers, renderer
         self.store = snapshot.store
         self.make_dataset = make_dataset
         self.cursor = log['pile_consumed_cursor']
@@ -117,7 +120,7 @@ class NativeRolling:
         self.bind(snapshot, dataset)
         plan = adopt(log['ready_checkpoint_plan'], snapshot)
         require(plan['step'] == log['steps'][-1]['step'], 'cursor/optimizer step mismatch')
-        self.q = RollingResident(snapshot, plan, capacity=32, produce=self.produce)
+        self.q = RollingResident(snapshot, plan, capacity=ahead, produce=self.produce, lanes=workers)
         self.checkpoint_plan = plan
 
     def bind(self, s, ds):
@@ -131,12 +134,12 @@ class NativeRolling:
             require(str(src) == seg and f == off and t == e['task'], 'native dataset binding mismatch')
             self.indices[k] = ix
         require(len(self.indices) == len(s.data) == len(ds.samples), 'native population mismatch')
-        self.pool = DenseRenderPool(nslots=4, catalog=s.root)
+        self.pool = DenseRenderPool(nslots=self.workers, catalog=s.root, renderer=self.renderer)
         self.bridge = DatasetBridge(ds, self.pool)
 
     def produce(self, s, k):
-        # Single-worker executors have a stable pile-N prefix. Only tensor assembly mutates dataset rows/provider.
-        slot = int(threading.current_thread().name.split('_')[0].removeprefix('pile-'))
+        # Single-worker executors have a stable lane-N prefix. Only tensor assembly mutates dataset rows/provider.
+        slot = int(threading.current_thread().name.split('_')[0].removeprefix('lane-'))
         i = self.indices[k]
         pile, t, src, f, _ = s.data[k]
         seed = keyed(61000, VERSION, self.q.epoch, k) & 0xffffffff
@@ -146,7 +149,7 @@ class NativeRolling:
         while not self.pool.poll_ready(slot):
             if time.monotonic() > begin + 360:
                 raise TimeoutError((slot, k))
-            time.sleep(.005)
+            time.sleep(.001)
         with self.lock:
             p = self.bridge.receive(slot, timeout=10)
         require(deep_bytes(p) <= 2*1024**2, 'rendered packet exceeds reservation')
@@ -166,6 +169,8 @@ class NativeRolling:
         require(n == 32, 'physical batch 32 required')
         begin = time.monotonic()
         self.refresh()
+        if not self.q.todo:
+            self.q.next_pass()  # Keep rendering across the boundary; unused windows are carried.
         pairs = self.q.take()
         while pairs is None:
             if not self.q.next_pass():
@@ -179,7 +184,7 @@ class NativeRolling:
         require(tuple(batch['images'].shape) == (32, 1, 3, 240, 320) and tuple(batch['actions'].shape) == (32, 50, 6)
                 and tuple(batch['history_state'].shape) == (32, 4, 6), 'tensor shape mismatch')
         batch['images'] = batch['images'].float().div_(255)
-        stats = dict(queue_wait_s=time.monotonic()-begin, execution_lanes=4, revision=s.revision, intake=s.view.report['summary'],
+        stats = dict(queue_wait_s=time.monotonic()-begin, execution_lanes=self.workers, windows_ready=len(self.q.ready), revision=s.revision, intake=s.view.report['summary'],
                      coverage_obligations=len(self.q.expected), sampler=VERSION, **quotas(p['sparse_task'] for p in packets))
         info = [{**{k: v for k, v in p.items() if k not in ('sample', 'accounting', 'last')}, 'ordinal': self.cursor+j}
                 for j, p in enumerate(packets)]

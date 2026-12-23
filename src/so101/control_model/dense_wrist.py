@@ -126,10 +126,13 @@ class LiveWristScene:
             roles.append('destination')
             centers.append(np.broadcast_to(self.goal, (len(frames), 3)))
             disk = (*self.goal, .008 if self.phrase == 'push' else .010)
-        masks, covered = self.renderer.visible(bodies, links, self.target_index, disk)
+        if self.audit_masks:
+            masks, covered = self.renderer.visible(bodies, links, self.target_index, disk)
+            seen = np.stack([m.any(axis=(1, 2)) for m in masks], 1)
+        else:
+            seen = self.renderer.seen(bodies, links, self.target_index, disk)
         origin, basis = self.renderer.camera(links)
         depth = np.stack([-((c - origin) * basis[:, :, 2]).sum(1) for c in centers], 1)
-        seen = np.stack([m.any(axis=(1, 2)) for m in masks], 1)
         known = seen & np.isfinite(depth) & (depth > 0)
         rows = []
         for i in range(len(frames)):

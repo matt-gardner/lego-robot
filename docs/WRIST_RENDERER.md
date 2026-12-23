@@ -23,9 +23,10 @@ exactly as recordings do.
 
 ## Image settings
 
-The default is 512 samples with the `multijitter` sampler. Against a 32768-sample
-reference it is less noisy than the earlier 1024 independent samples (mean error
-0.97 against 1.08 of 255). `DenseRenderPool(renderer=dict(samples=..., sampler=...))`
+The default is 256 samples with the `multijitter` sampler, chosen by Matt from
+side-by-side images. Mean error of 255 against a 32768-sample reference: 1.39 here,
+0.97 with 512, and 1.08 with the earlier 1024 independent samples. The trainer
+flag is `--render-samples`; elsewhere `DenseRenderPool(renderer=dict(samples=..., sampler=...))`
 changes it. `DenseWristScene` keeps the old one-scene-per-recording renderer as the
 reference for comparisons.
 

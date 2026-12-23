@@ -97,3 +97,18 @@ def test_repeated_motion_is_one_interval(lego_data):
     s = Snapshot(lego_data.root / 'sft')
     first = t.doc['recording_sha256']
     assert s.intervals(f'{first}:10') == s.intervals('b' * 64 + ':10')
+
+
+def test_same_motion_with_another_command_is_another_example(lego_data):
+    folder = lego_data.recording('a', frames=120)
+    t = load_trajectory(folder)
+    from so101.trajectory_data import save_trajectory
+    doc = {**json.loads((folder / 'trajectory.json').read_text()), 'trajectory_id': 'traj_b', 'recording_id': 'b', 'recording_sha256': 'b' * 64}
+    doc['command'] = {**doc['command'], 'phrase': 'place', 'goal_xy': [.2, .01]}
+    save_trajectory(lego_data.root / 'trajectories', doc, {k: np.array(t[k]) for k in t})
+    lego_data.view()
+    s = Snapshot(lego_data.root / 'sft')
+    assert not s.intervals(t.doc['recording_sha256'] + ':10') & s.intervals('b' * 64 + ':10')
+    sampler = RollingResident(s)
+    sampler.close()
+    assert {s.data[k][1] for k in sampler.expected} == {t.command['phrase'], 'place'}
