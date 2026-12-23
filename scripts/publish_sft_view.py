@@ -92,16 +92,17 @@ def validation_counts(report):
     return dict(Counter(row['command'] for row in report['recordings'].values() if row['pile_sha256'] in piles))
 
 
-def update(data, dry_run=False, hold=()):
-    """Returns the failures by recording ID. New recordings of the commands in ``hold`` stay out and are only counted."""
+def update(data, dry_run=False, hold=(), only=None):
+    """Returns the failures by recording ID. New recordings of the commands in ``hold``, or outside ``only``, stay out and are only counted."""
     store = data / 'sft'
     report = SftView(store / 'revisions' / current(store)).report
     del report['successful_episodes']
     known, candidate = set(report['recordings']), copy.deepcopy(report)
     skipped = add_new(candidate, data / 'trajectories')
     new = sorted(set(candidate['recordings']) - known)
-    held = {name: 'held back for now' for name in new if candidate['recordings'][name]['command'] in hold}
-    holding = dict(Counter(candidate['recordings'][name]['command'] for name in held))
+    rows = candidate['recordings']
+    held = {name: 'held back for now' for name in new if rows[name]['command'] in hold or (only is not None and rows[name]['trajectory'] not in only)}
+    holding = dict(Counter(rows[name]['command'] for name in held))
     failures = refuse(candidate, data / 'trajectories', [name for name in new if name not in held])
     if failures or held:
         new = [name for name in new if name not in failures and name not in held]
@@ -145,6 +146,7 @@ def main():
     parser.add_argument('--watch', action='store_true', help='Repeat until stopped')
     parser.add_argument('--every', type=float, default=1800, help='Seconds between checks with --watch')
     parser.add_argument('--hold', nargs='+', default=(), choices=('view', 'grasp', 'place', 'push'), help='Keep new recordings of these commands out and count them')
+    parser.add_argument('--only', nargs='+', help='Consider only these recordings, pile_NNNN/traj_<id>; count the others')
     parser.add_argument('--dry-run', action='store_true', help='Render and report, publish nothing')
     args = parser.parse_args()
     args.data = args.data.absolute()
@@ -153,7 +155,7 @@ def main():
     with (args.data / 'sft/.publish.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         while True:
-            failures = update(args.data, args.dry_run, args.hold)
+            failures = update(args.data, args.dry_run, args.hold, args.only)
             if not args.watch:
                 return bool(failures)
             time.sleep(args.every)

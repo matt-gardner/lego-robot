@@ -79,6 +79,10 @@ def test_held_back_commands_are_counted_and_join_later(reserved, capsys):
     capsys.readouterr()
     assert publish_sft_view.update(reserved.root, hold=['push']) == {}
     assert json.loads(capsys.readouterr().out)['held_back'] == {'push': 1} and split(reserved)[0] == {'a', 'b', 'g'}
+    reserved.recording('v', pile='pile_0004', parts=4, scale=.001)
+    capsys.readouterr()
+    publish_sft_view.update(reserved.root, only=['pile_0004/traj_v'])
+    assert json.loads(capsys.readouterr().out)['held_back'] == {'push': 1} and split(reserved) == ({'a', 'b', 'g'}, {'v'})
     publish_sft_view.update(reserved.root)
     assert split(reserved)[0] == {'a', 'b', 'g', 'p'}
 
