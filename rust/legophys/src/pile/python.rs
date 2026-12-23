@@ -834,7 +834,9 @@ impl World {
     fn active_stats(&self) -> std::collections::BTreeMap<&'static str, f64> {
         let s = &self.active.stats;
         let ticks = s.ticks.max(1) as f64;
+        let (reused, solved) = rest::counts();
         std::collections::BTreeMap::from([
+            ("rest_reused", reused as f64), ("rest_solved", solved as f64),
             ("ticks", s.ticks as f64), ("redone", s.redone as f64), ("active_mean", s.active_sum as f64 / ticks),
             ("active_max", s.active_max as f64), ("active_now", s.active_now as f64), ("frozen", s.frozen as f64),
             ("woken_load", s.woken[0] as f64), ("woken_arm", s.woken[1] as f64), ("woken_outside", s.woken[2] as f64),

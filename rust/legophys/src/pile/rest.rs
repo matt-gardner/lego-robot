@@ -48,6 +48,8 @@ struct Group {
 pub(crate) struct Plan {
     /// Contacts of the groups that must be solved, in order.
     pub open: Vec<usize>,
+    /// Whether the arm touches any piece.
+    pub arm: bool,
     /// Those groups: bodies, contacts, velocities before the solve.
     groups: Vec<(Vec<usize>, Vec<usize>, Vec<(V, V)>)>,
 }
@@ -106,7 +108,7 @@ pub(crate) fn enter(bodies: &mut [Body], contacts: &mut [Contact], touched: &[bo
             None => stray.push(ci),
         }
     }
-    let mut plan = Plan { open: stray, groups: Vec::new() };
+    let mut plan = Plan { open: stray, arm: touched.iter().any(|t| *t), groups: Vec::new() };
     MEMORY.with(|memory| {
         let mut memory = memory.borrow_mut();
         let (mut reused, mut solved) = counts();

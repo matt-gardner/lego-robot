@@ -3497,7 +3497,10 @@ fn advance_scene(
             if !rolling.is_empty() {
                 crate::rolling::begin(solving, bodies);
             }
-            solve_with(bodies, solving, per, 1e-6, true, |b, c| {
+            // The pile at rest used to keep the solver sweeping to its limit; without it a gripped or pushed group would
+            // stop at the tolerance, short of the accuracy it had. Such groups keep all their sweeps.
+            let tolerance = if plan.as_ref().is_some_and(|p| p.arm) { 0. } else { 1e-6 };
+            solve_with(bodies, solving, per, tolerance, true, |b, c| {
                 let roll = if rolling.is_empty() { 0. } else { crate::rolling::sweep(&mut rolling, b, c) };
                 roll.max(r.sweep(b))
             });
