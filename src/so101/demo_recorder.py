@@ -291,10 +291,14 @@ class Demonstration:
         success, report = self.with_camera(*getattr(self, self.command)())
         return success, report | (self.surroundings() if self.command == 'push' else {})
 
+    def other_points(self):
+        """Surface points of every other piece where it lies now."""
+        now = np.asarray(self.world.poses(), float)
+        return [planner.surface_points(raw) @ rotation(pose[3:]).T + pose[:3] for i, (raw, pose) in enumerate(zip(self.scene.parts, now)) if i != self.target]
+
     def surroundings(self):
         """What a push did around it: room left beside the piece and the farthest any other piece moved. Recorded, never a reason to refuse."""
-        now = np.asarray(self.world.poses(), float)
-        others = [planner.surface_points(raw) @ rotation(pose[3:]).T + pose[:3] for i, (raw, pose) in enumerate(zip(self.scene.parts, now)) if i != self.target]
+        now, others = np.asarray(self.world.poses(), float), self.other_points()
         room = cKDTree(np.vstack(others)[:, :2]).query(self.points()[:, :2])[0].min() if others else 1.
         moved = np.delete(np.linalg.norm(now[:, :3] - np.asarray(self.recorder.start, float)[:, :3], axis=1), self.target).max(initial=0.)
         return dict(room_mm=float(room * 1e3), others_moved_mm=float(moved * 1e3), strokes=self.strokes, stuck=self.stuck)
@@ -448,7 +452,7 @@ class Demonstration:
             past = left @ (goal - first[:2]) <= 0
             if np.linalg.norm(left) <= (.006 if past else .003):  # Going back for the last few millimetres is not worth it.
                 break
-            stroke = planner.next_stroke(self.arm, self.points(), self.centre(), goal, (np.asarray(self.world.joints()), self.arm.home))
+            stroke = planner.next_stroke(self.arm, self.points(), self.centre(), goal, (np.asarray(self.world.joints()), self.arm.home), cKDTree(np.vstack([*self.other_points(), self.points()])))
             if stroke is None:
                 self.stuck = True
                 break
