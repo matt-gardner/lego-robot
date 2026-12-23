@@ -18,6 +18,7 @@ import math
 import multiprocessing
 import os
 from pathlib import Path
+import subprocess
 import sys
 import time
 import traceback
@@ -28,15 +29,16 @@ for name in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS'):
 import numpy as np
 
 from so101 import arm_planner as planner
-from so101.demo_recorder import ENGINE_SETTINGS, engine, record
+from so101.demo_recorder import ENGINE_SETTINGS, ENGINE_SHA256, engine, record
 from so101.pile_state import load_pile
-from so101.sft_view import HORIZON, SftView, continuous_ranges, current, starts
+from so101.sft_view import HORIZON, SftView, continuous_ranges, current, held_sets, next_validation_piles, starts, upcoming_piles
 from so101.trajectory_data import iter_trajectories, load_trajectory, policy_rows, save_trajectory
 
 COMMANDS = ('view', 'grasp', 'push', 'place')
 ROBOT = 'robot-6d84c23507dfb4d2a61217d4f78f64821a04b528e817d146f95735064da59176.json'
 DIRECTIONS, DISTANCES = 6, 3
 SEARCH_SECONDS = 180  # Planning budget per attempt; dense piles take the longest.
+BLOCKED_TRIES = 6  # Targets whose way leads through other pieces before the shortest such way is taken after all.
 TYPICAL_WINDOWS = dict(view=2, grasp=4, push=7, place=13)  # Non-overlapping training windows in one recording.
 
 
@@ -46,20 +48,30 @@ def cell_range(low, high, count, index):
 
 
 @lru_cache(maxsize=1)
+def code_version():
+    """Commit this worker runs. Workers keep the code they started with, so each asks once, at its first attempt."""
+    result = subprocess.run(['git', '-C', str(Path(__file__).parent), 'rev-parse', '--short=8', 'HEAD'], capture_output=True, text=True)
+    return result.stdout.strip() or None
+
+
+@lru_cache(maxsize=1)
 def load_arm(path):
-    engine()
+    engine(wheels=Path(path).parents[1] / 'engine')
     return planner.Arm(path)
 
 
 def attempt(data, out, pile_id, command, cell, used, seed):
     """Find one feasible piece and placement in this reach cell, then record it."""
     started, rng = time.time(), np.random.default_rng(seed)
-    row = dict(pile=pile_id, command=command, cell=cell, seed=seed, engine_settings=ENGINE_SETTINGS)
+    row = dict(pile=pile_id, command=command, cell=cell, seed=seed, engine_sha256=ENGINE_SHA256, engine_settings=ENGINE_SETTINGS, code=code_version())
     arm, pile = load_arm(str(data / 'robot' / ROBOT)), load_pile(data / 'piles' / pile_id)
     walls = [(centre, half) for centre, half, *_ in pile.static_boxes]
     refused, tried = Counter(), 0
-    resting = planner.Scene(pile.part_bytes, pile.poses, []).clouds
-    targets = [i for i in planner.target_order(resting, command, rng) if i not in used]
+    resting = planner.Scene(pile.part_bytes, pile.poses, [])
+    targets = [i for i in planner.target_order(resting.clouds, command, rng) if i not in used]
+    if command == 'push':
+        targets = [i for i in targets if not planner.covered(resting, i)]
+    chosen, blocked, shortest = None, 0, math.inf
     while targets and time.time() - started < SEARCH_SECONDS:
         target = targets[tried % len(targets)]
         tried += 1
@@ -77,10 +89,22 @@ def attempt(data, out, pile_id, command, cell, used, seed):
         except planner.NoPlan as error:
             refused[str(error)] += 1
             continue
-        placement = dict(target_azimuth_rad=azimuth, target_radius_m=radius, pile_turn_rad=turn, pieces_above=planner.covered(scene, target))
+        found = target, scene, plan, dict(target_azimuth_rad=azimuth, target_radius_m=radius, pile_turn_rad=turn, pieces_above=planner.covered(scene, target))
+        distance = np.linalg.norm(np.subtract(plan['goal'], scene.centre(target)[:2])) if 'blocked' in plan else 0.
+        if chosen is None or not plan.get('blocked') or distance < shortest:
+            chosen, shortest = found, distance
+        if not plan.get('blocked'):
+            break
+        blocked += 1  # Other pieces are in the way: see whether another target has a free one, or else a shorter one.
+        if blocked == BLOCKED_TRIES:
+            break
+    if chosen:
+        target, scene, plan, placement = chosen
         row.update(target=target, part=pile.part_ids[target], pieces=len(pile.poses), plan_s=time.time() - started, **placement)
         if 'goal' in plan:
             row.update(goal_distance_mm=float(np.linalg.norm(np.asarray(plan['goal']) - scene.centre(target)[:2]) * 1e3), goal_gap_mm=plan['goal_gap'] * 1e3)
+        if 'blocked' in plan:
+            row.update(blocked=plan['blocked'])
         timing = {}
         doc, channels, report = record(arm, pile, scene, command, target, plan, placement, timing)
         row.update(timing=timing, success=doc['success'], outcome=report, observations=len(channels['time_s']),
@@ -88,7 +112,6 @@ def attempt(data, out, pile_id, command, cell, used, seed):
         if doc['success']:
             folder = save_trajectory(out / 'trajectories', doc, channels)
             row.update(folder=str(folder), windows=training_windows(load_trajectory(folder)))
-        break
     return dict(row, refused=dict(refused), seconds=time.time() - started)
 
 
@@ -107,20 +130,29 @@ def reserved_piles(data):
     """Validation and evaluation piles from the current SFT view."""
     report = SftView(data / 'sft/revisions' / current(data / 'sft')).report
     names = {key.split('/')[0] for key in report['validation_segments']} | set(report.get('validation_piles', {}))
-    return names, {row['pile_sha256'] for row in report['reserved_entries']}
+    coming = upcoming_piles(data / 'sft')
+    return names | set(coming), {row['pile_sha256'] for row in report['reserved_entries']} | set(coming.values())
 
 
-def validation_piles(data):
-    """Piles whose new recordings become validation data."""
+def validation_piles(data, held_set=None):
+    """Piles whose new recordings become validation data. While the set is closed they wait on disk for it to open.
+
+    With ``held_set`` these are the piles of that future set only.
+    """
+    if held_set:
+        if held_set not in (sets := held_sets(data / 'sft')):
+            raise SystemExit(f'no held set {held_set!r}; there are {sorted(sets)}')
+        return sets[held_set]
     report = SftView(data / 'sft/revisions' / current(data / 'sft')).report
-    if report.get('validation_closed') or not report.get('validation_piles'):
-        raise SystemExit('no piles are open for validation recordings')
-    return report['validation_piles']
+    piles = {**report.get('validation_piles', {}), **next_validation_piles(data / 'sft')}
+    if not piles:
+        raise SystemExit('no piles are reserved for validation recordings')
+    return piles
 
 
-def usable_piles(data, requested, fewest=1, most=10 ** 9, validation=False):
+def usable_piles(data, requested, fewest=1, most=10 ** 9, validation=False, held_set=None):
     if validation:
-        reserved = validation_piles(data)
+        reserved = validation_piles(data, held_set)
         if other := set(requested or ()) - set(reserved):
             raise SystemExit(f'not reserved for validation: {sorted(other)}')
         piles = {name: load_pile(data / 'piles' / name) for name in requested or sorted(reserved)}
@@ -179,6 +211,7 @@ def main():
     parser.add_argument('--goal', type=int, default=0, help='recordings of each command to reach before balancing training windows')
     parser.add_argument('--mix', nargs='+', type=share, help='share of attempts per command, such as push=4 view=1; replaces --commands, --goal and balancing')
     parser.add_argument('--validation', action='store_true', help='record validation data on the piles reserved for it, and on no others')
+    parser.add_argument('--set', dest='held_set', help='with --validation: record on this future set from validation_piles.py instead')
     args = parser.parse_args()
     if args.out.resolve() != args.data.resolve():
         args.out.mkdir(parents=True, exist_ok=True)
@@ -187,7 +220,7 @@ def main():
                 (args.out / name).symlink_to((args.data / name).resolve())
     context, rng = multiprocessing.get_context('spawn'), np.random.default_rng(args.seed)
     with ProcessPoolExecutor(1, mp_context=context) as scan:  # Reading every pile leaves about 1 GB behind in the process.
-        piles = scan.submit(usable_piles, args.data, args.piles, args.fewest_pieces, args.most_pieces, args.validation).result()
+        piles = scan.submit(usable_piles, args.data, args.piles, args.fewest_pieces, args.most_pieces, args.validation, args.held_set).result()
     held = reserved_piles(args.data)[0] - (set(piles) if args.validation else set())
     done, failed, used, windows, saved, chosen = Counter(), Counter(), {}, Counter(), Counter(), set(piles)
     for trajectory in iter_trajectories(args.out / 'trajectories'):

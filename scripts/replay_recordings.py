@@ -54,11 +54,11 @@ def main():
         if row['trajectory'] in held and (not args.ids or ident in args.ids):
             folders[ident] = args.data / 'trajectories' / row['trajectory']
             trajectory = load_trajectory(folders[ident])
-            if (trajectory.doc.get('engine') or {}).get('native_sha256') == demo_recorder.ENGINE_SHA256 and 'tick_joint_positions_rad' in trajectory:
+            if (trajectory.doc.get('engine') or {}).get('native_sha256') in demo_recorder.ENGINES and 'tick_joint_positions_rad' in trajectory:
                 recordings.append((ident, trajectory))
     if args.ids:
         if missing := set(args.ids) - {ident for ident, _ in recordings}:
-            raise SystemExit(f'not validation recordings of this engine: {sorted(missing)}')
+            raise SystemExit(f'not validation recordings of a known engine: {sorted(missing)}')
         chosen = recordings
     else:
         chosen = choose(recordings, args.each)
@@ -66,19 +66,20 @@ def main():
     print('replaying', [ident for ident, _ in chosen], flush=True)
     groups = {}
     for ident, trajectory in chosen:
-        groups.setdefault(json.dumps(trajectory.doc['engine']['settings'], sort_keys=True), []).append((ident, folders[ident]))
-    for settings, group in groups.items():  # The engine keeps its settings for the life of a process.
+        engine = {name: trajectory.doc['engine'][name] for name in ('native_sha256', 'settings')}
+        groups.setdefault(json.dumps(engine, sort_keys=True), []).append((ident, folders[ident]))
+    for engine, group in groups.items():  # A process keeps one engine build and its settings.
         process = multiprocessing.get_context('spawn').Process(target=replay_group, args=(
-            json.loads(settings), group, args.data / 'robot' / f"robot-{report['robot_sha256']}.json", args.output, done, args.time_limit))
+            json.loads(engine), args.data / 'engine', group, args.data / 'robot' / f"robot-{report['robot_sha256']}.json", args.output, done, args.time_limit))
         process.start()
         process.join()
         if process.exitcode:
             return process.exitcode
 
 
-def replay_group(settings, group, robot, output_path, done, time_limit):
+def replay_group(engine, wheels, group, robot, output_path, done, time_limit):
     demo_recorder.SETTLE_LIMIT = demo_recorder.ATTEMPT_LIMIT = time_limit
-    demo_recorder.engine(settings)
+    demo_recorder.engine(engine, wheels)
     arm = planner.Arm(str(robot))
     with output_path.open('a') as output:
         for ident, folder in group:

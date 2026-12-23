@@ -42,14 +42,15 @@ def headers(instance=INSTANCE, session=SESSION):
     return {"X-Dockyard-Grant-Instance": instance, "X-Dockyard-Grant-Session": session}
 
 
-def test_a_granted_session_reads_the_dashboard(listener):
-    with urlopen(Request(listener, headers=headers())) as response:
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_a_granted_session_uses_the_dashboard_like_a_browser(listener, method):
+    with urlopen(Request(listener, headers=headers(), method=method)) as response:
         assert response.read() == b"page"
 
 
 @pytest.mark.parametrize("sent, method, status", [
     ({}, "GET", 403), (headers(instance="b" * 32), "GET", 403), (headers(session="someone"), "GET", 403),
-    ({"X-Dockyard-Grant-Instance": INSTANCE}, "GET", 403), (headers(), "POST", 405)])
+    ({"X-Dockyard-Grant-Instance": INSTANCE}, "GET", 403), ({}, "POST", 403)])
 def test_other_requests_are_refused(listener, sent, method, status):
     with pytest.raises(HTTPError) as caught:
         urlopen(Request(listener, headers=sent, method=method))

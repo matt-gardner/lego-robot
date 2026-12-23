@@ -5,23 +5,35 @@ trajectory document and channels for ``save_trajectory``; it writes nothing.
 """
 from collections import Counter, deque
 import hashlib
+import importlib.util
 import json
 import math
 import os
+from pathlib import Path
+import shutil
 import sys
+import tempfile
 import time
+import zipfile
 
 import numpy as np
+from scipy.spatial import cKDTree
 
 from so101 import arm_planner as planner
 from so101.arm_planner import CLOSED, TABLE_Z, rotation
 
-ENGINE_SHA256 = 'ca0b69a5dedae1eed54a321e10eb8c156321d976acf3bacc461544941538e042'
-ENGINE_COMMIT = 'ec70a6fd'
-ENGINE_SETTINGS = {'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1', 'LEGOPHYS_STICK_DESAXCE': '0'}
-SETTING_DEFAULTS = {'LEGOPHYS_STICK_DESAXCE': '30'}  # What the exact profile uses when a recording does not name the setting.
+# Every build that recordings were made with, by the checksum of its native library. ``defaults`` is what the build uses
+# for settings a recording does not name. Builds stay listed, and their wheels stay in the data folder's ``engine``.
+ENGINES = {
+    'ca0b69a5dedae1eed54a321e10eb8c156321d976acf3bacc461544941538e042': dict(commit='ec70a6fd', defaults={'LEGOPHYS_STICK_DESAXCE': '30'}),
+    '0728273d5749866f45fc11df1e8f5f04d98d6f273795176703864611f0ca79b4': dict(commit='524e0526', defaults={'LEGOPHYS_STICK_DESAXCE': '30', 'LEGOPHYS_REST_REUSE': '0'}),
+}
+ENGINE_SHA256 = '0728273d5749866f45fc11df1e8f5f04d98d6f273795176703864611f0ca79b4'  # The build for new recordings.
+ENGINE_SETTINGS = {'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1', 'LEGOPHYS_STICK_DESAXCE': '0', 'LEGOPHYS_REST_REUSE': '1'}
 DT, FPS = .002, 30
 HELD_SHARE = .5  # Share of the hold in which each jaw must press on the piece.
+CAMERA_OVERLAP_MM = 1  # The camera's lens and board may go this far into a piece.
+PUSH_STROKES, PUSH_SPEED = 6, .02  # Metres a second, on average.
 CARRIED_MM = 25  # A piece may shift this far in the hand while lifted. Good grasps shifted up to 15 mm, lost pieces 60 or more.
 SETTLE_LIMIT, ATTEMPT_LIMIT = 900., 3600.  # Physics seconds. Slow bursts usually pass, so these only stop the worst scenes.
 
@@ -31,35 +43,65 @@ class Failed(RuntimeError):
 
 
 class EngineSettings(Exception):
-    """This process already runs the engine with other settings."""
+    """This process already runs another engine build, or the same one with other settings."""
 
 
-def engine(settings=None):
-    """Import the one engine build that recordings use; other 0.6.18 builds move the arm differently.
+def engine(recorded=None, wheels=None):
+    """Import the engine build and settings of ``recorded``, a recording's ``engine`` entry, or those for new recordings.
 
-    The first call fixes the settings for the life of the process: ``settings``, such as those stored in a
-    recording, or else ``ENGINE_SETTINGS``. The engine reads some of them at import and others at every step, so
-    asking for different ones later is an error. Without ``settings`` a later call accepts those in use.
+    Builds move the arm differently, so a recording only reproduces in its own. A build that is not the installed
+    one is unpacked from the folder ``wheels``. The first call decides for the life of the process: asking for
+    another build or other settings later is an error. Without ``recorded`` a later call accepts what is in use.
     """
-    wanted = SETTING_DEFAULTS | (settings or ENGINE_SETTINGS)
+    if recorded is None and engine.active:
+        checksum, wanted = engine.active
+    else:
+        checksum, settings = (recorded['native_sha256'], recorded['settings']) if recorded else (ENGINE_SHA256, ENGINE_SETTINGS)
+        if checksum not in ENGINES:
+            raise RuntimeError(f'unknown physics engine {checksum}')
+        wanted = ENGINES[checksum]['defaults'] | settings
     if 'legophys' not in sys.modules:
+        _find_build(checksum, wheels)
         os.environ.update(wanted)
-    elif settings is None and engine.active:
-        wanted = engine.active
     import legophys
 
-    if engine.active is None:
-        with open(legophys._native.__file__, 'rb') as file:
-            checksum = hashlib.file_digest(file, 'sha256').hexdigest()
-        if checksum != ENGINE_SHA256:
-            raise RuntimeError(f'wrong physics engine {checksum}; build legophys from commit {ENGINE_COMMIT}')
+    in_use = _checksum(Path(legophys._native.__file__).read_bytes())
+    if in_use != checksum:
+        raise EngineSettings(f'engine {checksum[:12]} is needed, but this process uses {in_use[:12]}; start another process')
     reported = dict(item.split('=', 1) for item in legophys.CONFIG.split() if '=' in item)
     for name, value in wanted.items():
         in_use = {os.environ.get(name), reported.get(name.removeprefix('LEGOPHYS_').replace('PROFILE', 'profile'))}
         if in_use != {value}:
             raise EngineSettings(f'{name}={value} is needed, but this process uses {in_use}; start another process')
-    engine.active = wanted
+    engine.active = checksum, wanted
     return legophys
+
+
+def _checksum(content):
+    return hashlib.sha256(content).hexdigest()
+
+
+def _find_build(checksum, wheels):
+    """Make ``import legophys`` find the build whose native library has this checksum."""
+    installed = importlib.util.find_spec('legophys')
+    if installed and any(_checksum(path.read_bytes()) == checksum for path in Path(installed.origin).parent.glob('_native*')):
+        return
+    for wheel in sorted(Path(wheels).rglob('*.whl')) if wheels else ():
+        with zipfile.ZipFile(wheel) as archive:
+            if not any(name.startswith('legophys/_native') and _checksum(archive.read(name)) == checksum for name in archive.namelist()):
+                continue
+            unpacked = Path(tempfile.gettempdir()) / f'legophys-{checksum}'
+            if not unpacked.is_dir():
+                partial = tempfile.mkdtemp(prefix='legophys-')
+                archive.extractall(partial)
+                try:
+                    os.rename(partial, unpacked)
+                except OSError:  # Another process was faster.
+                    shutil.rmtree(partial)
+            sys.path.insert(0, str(unpacked))
+            importlib.invalidate_caches()
+            return
+    raise RuntimeError(f"physics engine {checksum} is neither installed nor in {wheels}; build legophys from commit {ENGINES[checksum]['commit']}")
 
 
 engine.active = None
@@ -210,6 +252,8 @@ class Recorder:
 
 
 class Demonstration:
+    strokes, stuck = 0, False  # Of a push: strokes made, and whether it ended because no further one could be planned.
+
     def __init__(self, arm, scene, command, target, plan):
         self.arm, self.scene, self.plan, self.target, self.command = arm, scene, plan, target, command
         self.world = build_world(arm.robot, scene.parts, scene.poses, scene.walls)
@@ -244,7 +288,28 @@ class Demonstration:
     def run(self):
         self.recorder.request[5] = self.arm.opened if self.command in ('grasp', 'place') else CLOSED
         self.recorder.hold(.5)
-        return getattr(self, self.command)()
+        success, report = self.with_camera(*getattr(self, self.command)())
+        return success, report | (self.surroundings() if self.command == 'push' else {})
+
+    def surroundings(self):
+        """What a push did around it: room left beside the piece and the farthest any other piece moved. Recorded, never a reason to refuse."""
+        now = np.asarray(self.world.poses(), float)
+        others = [planner.surface_points(raw) @ rotation(pose[3:]).T + pose[:3] for i, (raw, pose) in enumerate(zip(self.scene.parts, now)) if i != self.target]
+        room = cKDTree(np.vstack(others)[:, :2]).query(self.points()[:, :2])[0].min() if others else 1.
+        moved = np.delete(np.linalg.norm(now[:, :3] - np.asarray(self.recorder.start, float)[:, :3], axis=1), self.target).max(initial=0.)
+        return dict(room_mm=float(room * 1e3), others_moved_mm=float(moved * 1e3), strokes=self.strokes, stuck=self.stuck)
+
+    def camera_overlap(self):
+        """Deepest that the camera's lens or board went into a piece so far, in millimetres, at camera frames."""
+        _, _, _, arm, bodies = zip(*self.recorder.observations)
+        return self.arm.camera.overlap([links[4] for links in arm], bodies, self.scene.parts) * 1e3
+
+    def with_camera(self, success, report):
+        """Refuse an otherwise good outcome if the camera passed through a piece: a real arm would have hit it."""
+        report = dict(report, camera_overlap_mm=self.camera_overlap())
+        if success and report['camera_overlap_mm'] > CAMERA_OVERLAP_MM:
+            return False, dict(report, failure='camera passed through a piece')
+        return success, report
 
     def phase(self, name):
         self.recorder.phase = name
@@ -371,18 +436,20 @@ class Demonstration:
     def push(self):
         recorder, goal, first = self.recorder, np.asarray(self.plan['goal']), self.centre()
         stroke = self.plan
-        for attempt in range(3):
+        for attempt in range(PUSH_STROKES):
             self.phase('approach').move([stroke['above']], 1.5 if attempt else 2.5)
             self.phase('descend').move(stroke['path'][:1], 1.5)
             recorder.hold(.2)
-            self.phase('push').move(stroke['path'], max(1.5, stroke['length'] / .01))
+            self.phase('push').move(stroke['path'], max(1.5, stroke['length'] / PUSH_SPEED))
             recorder.hold(.3)
             self.phase('retract').move([stroke['leave']], 1.2)
             left = goal - self.centre()[:2]
+            self.strokes = attempt + 1
             if np.linalg.norm(left) <= .003 or left @ (goal - first[:2]) <= 0:
                 break
-            stroke = planner.push_stroke(self.arm, self.points(), self.centre(), goal, np.asarray(self.world.joints()))
+            stroke = planner.next_stroke(self.arm, self.points(), self.centre(), goal, (np.asarray(self.world.joints()), self.arm.home))
             if stroke is None:
+                self.stuck = True
                 break
         recorder.move([np.r_[self.arm.home[:5], CLOSED]], 2.)
         self.phase('rest').hold(1.)
@@ -417,9 +484,9 @@ def replay(arm, trajectory, policy_rate=False):
 
     With ``policy_rate`` the targets are only read at camera frames, 30 a second, and joined by
     straight lines, as a policy would send them. Returns ``(success, report, largest joint error in radians)``.
-    The process must use the recording's own engine settings.
+    The process must use the recording's own engine build and settings.
     """
-    engine(trajectory.doc['engine']['settings'])
+    engine(trajectory.doc['engine'], trajectory.folder.parents[2] / 'engine')
     command, target, ticks = trajectory.command['phrase'], trajectory.command['target_index'], trajectory.observation_ticks
     requested, phases = trajectory['requested_joint_targets_rad'], trajectory['tick_phase']
     if policy_rate:
@@ -439,7 +506,7 @@ def replay(arm, trajectory, policy_rate=False):
             before = phase_and_state[1]()
         recorder.phase, recorder.request = str(phase), np.asarray(request, float)
         recorder.tick()
-    success, report = demo.view_result() if command == 'view' else getattr(demo, f'{command}_result')(before)
+    success, report = demo.with_camera(*(demo.view_result() if command == 'view' else getattr(demo, f'{command}_result')(before)))
     return bool(success), report, float(np.abs(np.asarray(recorder.q) - trajectory['tick_joint_positions_rad']).max())
 
 
@@ -448,7 +515,7 @@ def record(arm, pile, scene, command, target, plan, placement, timing=None):
 
     A ``timing`` dict receives the physics cost; a few ticks of shifting pieces can take most of it.
     """
-    legophys, demo = engine(ENGINE_SETTINGS), Demonstration(arm, scene, command, target, plan)
+    legophys, demo = engine(dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS)), Demonstration(arm, scene, command, target, plan)
     try:
         success, report = demo.run()
     except Failed as error:
@@ -468,6 +535,6 @@ def record(arm, pile, scene, command, target, plan, placement, timing=None):
         source='scripts/collect_trajectories.py', pile_id=pile.path.parent.name, pile_sha256=pile.sha256, robot_sha256=arm.robot.sha256,
         seed=int(pile.path.parent.name.split('_')[1]), command=dict(phrase=command, target_index=target, goal_xy=plan.get('goal')),
         target_boxes=None, static_boxes=scene.walls, control_dt_s=DT, success=bool(success), sft_exclusion=None, prefix_ticks=None, prefix_sha256=None,
-        engine=dict(version=legophys.__version__, commit=ENGINE_COMMIT, native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS),
+        engine=dict(version=legophys.__version__, commit=ENGINES[ENGINE_SHA256]['commit'], native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS),
         placement=placement, outcome=report)
     return doc, channels, report

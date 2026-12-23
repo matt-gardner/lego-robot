@@ -63,7 +63,7 @@ class LivePolicy:
         offsets = self.normalization.get('offset_std')
         self.dataset.__dict__.update(
             offset_std=None if offsets is None else np.asarray(offsets, np.float32), dense_live=True, current_rgb_only=True, phase_prompts=False, storage=None,
-            horizon=HORIZON, history_steps=self.config.history_steps, max_entities=self.config.max_entities,
+            box_sights=self.config.box_sights, horizon=HORIZON, history_steps=self.config.history_steps, max_entities=self.config.max_entities,
             wrist_rgb_provider=provider or LiveProvider(self.live, renderer), episodes=[(name, episode, None)], samples=[(0, 0)])
 
     def observe(self, joints, arm_poses, body_poses, previous_applied, time_s=None):

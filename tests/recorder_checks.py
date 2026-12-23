@@ -20,6 +20,7 @@ from so101.trajectory_data import load_trajectory, save_trajectory
 
 ROBOT = Path('/mnt/dockyard/lego-robot-data/data/robot/robot-6d84c23507dfb4d2a61217d4f78f64821a04b528e817d146f95735064da59176.json')
 FLAT = [1., 0., 0., 0.]
+WHEELS = ROBOT.parents[1] / 'engine'
 
 
 def block(name, *size):
@@ -104,7 +105,7 @@ def arm():
     if not ROBOT.is_file():
         pytest.skip('robot model is not mounted')
     try:
-        demo_recorder.engine()
+        demo_recorder.engine(wheels=WHEELS)
     except RuntimeError as error:
         pytest.skip(str(error))
     return planner.Arm(str(ROBOT))
@@ -154,17 +155,48 @@ def test_the_swinging_jaw_stays_off_the_table_on_flat_pieces(arm):
     assert arm.site(np.r_[plan['grip'], planner.CLOSED])[2] < arm.site(np.r_[plan['at'], planner.CLOSED])[2] + 1e-6
 
 
-def test_a_share_of_pushes_goes_far(arm):
-    scene = planner.Scene((SLAB, BRICK), np.array([[.2, 0., REST, *FLAT], [.2, .2, REST, *FLAT]]), [])
-    far = [np.linalg.norm(np.subtract(planner.plan_push(arm, scene, 0, np.random.default_rng(seed))['goal'], scene.centre(0)[:2])) for seed in range(40)]
-    assert min(far) >= planner.SHORT_PUSH[0] and max(far) <= planner.LONG_PUSH[1]
-    assert 6 <= sum(d > planner.SHORT_PUSH[1] for d in far) <= 20
+def test_pushes_take_a_free_piece_to_open_table_past_the_others(arm):
+    beside = np.array([[.2, 0., REST, *FLAT], [.2, .04, REST, *FLAT]])
+    scene = planner.Scene((SLAB, BRICK), beside, [])
+    goals = []
+    for seed in range(12):
+        plan = planner.plan_push(arm, scene, 0, np.random.default_rng(seed))
+        shift = np.subtract(plan['goal'], scene.centre(0)[:2])
+        other = cKDTree(scene.clouds[1][:, :2])
+        assert other.query(scene.clouds[0][:, :2] + shift)[0].min() >= planner.PUSH_GAP and plan['goal_gap'] >= planner.PUSH_GAP
+        assert min(other.query(scene.clouds[0][:, :2] + shift * s)[0].min() for s in np.linspace(0, 1, 40)) > .001
+        goals.append(np.linalg.norm(shift))
+    assert max(goals) > min(goals) + .02
+    on_top = planner.Scene((SLAB, BRICK), np.array([[.2, 0., REST, *FLAT], [.2, 0., REST + .0096, *FLAT]]), [])
+    with pytest.raises(planner.NoPlan, match='on top'):
+        planner.plan_push(arm, on_top, 0, np.random.default_rng(0))
 
 
-@pytest.mark.parametrize('command', ('push', 'place'))
-def test_a_share_of_goals_lies_beside_other_pieces_without_overlapping_them(arm, monkeypatch, command):
+def test_long_pushes_are_split_into_strokes(monkeypatch):
+    monkeypatch.setattr(planner, 'push_stroke', lambda arm, cloud, centre, goal, seed: goal if goal[1] < 0 else None)
+    slanted = planner.next_stroke(None, None, np.array([.2, 0., 0.]), [.25, .001], (0,))  # Straight on is impossible here.
+    assert slanted[1] < 0 and np.linalg.norm(slanted - [.25, .001]) < .05
+    centre = np.array([.2, 0., 0.])
+    np.testing.assert_allclose(planner.push_leg(centre, [.2, .08]), [.2, .08])
+    np.testing.assert_allclose(planner.push_leg(centre, [.2, .15]), [.2, planner.PUSH_LEG])
+
+
+def test_a_push_reports_what_it_did_to_the_other_pieces():
+    from types import SimpleNamespace
+    from so101 import demo_recorder
+
+    demo = object.__new__(demo_recorder.Demonstration)
+    before = np.array([[.2, 0., REST, *FLAT], [.2, -.05, REST, *FLAT]])
+    demo.scene, demo.target, demo.cloud = planner.Scene((SLAB, SLAB), before, []), 0, planner.surface_points(SLAB)
+    demo.world = SimpleNamespace(poses=lambda: [[.2, .1, REST, *FLAT], [.2, -.09, REST, *FLAT]])
+    demo.recorder = SimpleNamespace(start=before.tolist())
+    width = np.ptp(demo.cloud[:, 1]) * 1e3
+    assert demo.surroundings() == pytest.approx(dict(room_mm=190 - width, others_moved_mm=40, strokes=0, stuck=False), abs=.5)
+
+
+def test_a_share_of_place_goals_lies_beside_other_pieces_without_overlapping_them(arm, monkeypatch):
     poses = np.array([[.2, 0., REST, *FLAT], [.2, .06, REST, *FLAT]])
-    scene = planner.Scene((SLAB, BRICK), poses, [])
+    scene, command = planner.Scene((SLAB, BRICK), poses, []), 'place'
 
     def gaps(share):
         monkeypatch.setattr(planner, 'CLOSE_SHARE', share)
@@ -251,15 +283,28 @@ def test_outcomes_can_be_measured_without_running_the_scripted_motion():
         assert not demo(None, held, **wrong).grasp_result(held)[0]
 
 
+def test_the_engine_reuses_pieces_at_rest_while_the_recorder_measures(arm):
+    from so101 import demo_recorder
+
+    scene = planner.Scene((SLAB, BRICK), np.array([[.2, 0., REST, *FLAT], [.2, .1, REST, *FLAT]]), [])
+    world = demo_recorder.build_world(arm.robot, scene.parts, scene.poses, [])
+    recorder = demo_recorder.Recorder(world, 0, 'grasp')  # Turns the impulse ledger on, which once switched reuse off.
+    recorder.hold(.5)
+    reused, solved = world.rest_counts()
+    assert reused > solved
+
+
 @pytest.mark.parametrize('settings, solver', ((None, '0'), ({'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1'}, '30')))
 def test_a_process_keeps_the_engine_settings_it_started_with(arm, settings, solver):
     """Recordings that do not name the solver setting were made with 30; both kinds need their own process."""
     script = f'''
 from so101 import demo_recorder as d
-assert 'STICK_DESAXCE={solver} ' in d.engine({settings!r}).CONFIG
+def recorded(settings):
+    return settings and dict(native_sha256=d.ENGINE_SHA256, settings=settings)
+assert 'STICK_DESAXCE={solver} ' in d.engine(recorded({settings!r}), {str(WHEELS)!r}).CONFIG
 d.engine()
 other = d.ENGINE_SETTINGS if {settings!r} else dict(LEGOPHYS_PROFILE='exact', LEGOPHYS_STICK_R1='1')
-for refused in (lambda: d.engine(other), *([lambda: d.record(None, None, None, 'grasp', 0, {{}}, {{}})] if {settings!r} else [])):
+for refused in (lambda: d.engine(recorded(other)), *([lambda: d.record(None, None, None, 'grasp', 0, {{}}, {{}})] if {settings!r} else [])):
     try:
         refused()
     except d.EngineSettings:

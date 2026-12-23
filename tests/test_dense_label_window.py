@@ -26,7 +26,7 @@ class Scene:
 class StubOwner(Owner):
     def __init__(self):
         self.p=DenseProvider(simulated_command=True,signed_geometry=True);self.p.scene=Scene();self.p.guard=lambda:None
-        self.p.amodal=SimpleNamespace(boxes=lambda scene,f,**kw:[None if f%2 else (scene.stamp+.1,0.,0.,0.,0.)]);self.admit=SimpleNamespace(check=self.check)
+        self.p.amodal=SimpleNamespace(sights=lambda scene,f:[(0.,0.,.1,0.,0.,1.,0.,0.,0.)],boxes=lambda scene,f,**kw:[None if f%2 else (scene.stamp+.1,0.,0.,0.,0.)]);self.admit=SimpleNamespace(check=self.check)
         self.static=('pile','static');self.binding=None;self.generation=1;self.label_window={};self.label_key=None
     def check(self,q):
         ep=dict(recording_id='id',frames_sha256='frames',recording_sha256='recording');return q.get('source','src'),ep,[dict(tick=f*17,source_frame=f,command_roles=['object']) for f in range(q['offset'],q['offset']+51)],None

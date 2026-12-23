@@ -42,7 +42,7 @@ def main():
         if panel is None:
             provider = DenseProvider(graph_reuse=True, simulated_command=True, partial_future_geometry=True, signed_geometry=True, renderer={'samples': 256})
             dataset = EntityTrajectoryDataset(root, 50, config.history_steps, config.max_entities, normalization=statistics, excluded_sources=training,
-                                              wrist_rgb_provider=provider, current_rgb_only=True)
+                                              wrist_rgb_provider=provider, current_rgb_only=True, box_sights=config.box_sights)
             panel = DenseValidationPanel(dataset, provider, folder / 'unused', 961000 + 100000, root)
             panel.build()
             batch = default_collate([sample for sample, _ in panel.cache])

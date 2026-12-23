@@ -62,6 +62,7 @@ def trial(command, script, goal=None, limit_s=6.):
     demo = object.__new__(demo_recorder.Demonstration)
     demo.world, demo.target, demo.command, demo.plan, demo.arm = world, 0, command, dict(goal=goal), None
     demo.recorder, demo.start, demo.cloud = demo_recorder.Recorder(world, 0, command), np.array(world.poses()[0]), planner.surface_points(SLAB)
+    demo.camera_overlap = lambda: 3.
     made = object.__new__(PolicyTrial)
     made.command, made.goal = command, goal
     made.start(demo, LIMITS)
@@ -178,7 +179,8 @@ def test_messages_arrive_whole_once_and_a_stop_ends_the_wait(tmp_path):
         receive(tmp_path, 'seen-1')
 
 
-def test_live_inputs_equal_the_training_dataset(lego_data):  # noqa: F811
+@pytest.mark.parametrize('box_sights', [False, True])
+def test_live_inputs_equal_the_training_dataset(lego_data, box_sights):  # noqa: F811
     pytest.importorskip('drjit')
     from so101.control_model.live_policy import LivePolicy
     from so101.control_model.simulation_dataset import EntityTrajectoryDataset
@@ -192,6 +194,7 @@ def test_live_inputs_equal_the_training_dataset(lego_data):  # noqa: F811
             for row in rows[index:end + 1]:
                 n = len(row['command_roles'])
                 row.update(amodal_valid=[1.] * n, amodal_features=[(row['state'][0] / 90, .5, .1, 0., 0.)] * n, command_visibility=[1.] * n,
+                           amodal_sights=[(row['state'][0] / 90, .5, .1, 0., 0., -.6, .1, .2, .3)] * n,
                            command_depth_m=[.2] * n, command_depth_valid=[1.] * n, command_center_valid=[1.] * n)
 
         def __call__(self, source, row):
@@ -200,14 +203,14 @@ def test_live_inputs_equal_the_training_dataset(lego_data):  # noqa: F811
     lego_data.recording('a')
     lego_data.view()
     root = lego_data.root / 'sft/revisions' / current(lego_data.root / 'sft')
-    data = EntityTrajectoryDataset(root, 50, 4, normalization=None, wrist_rgb_provider=Provider(), current_rgb_only=True)
+    data = EntityTrajectoryDataset(root, 50, 4, normalization=None, wrist_rgb_provider=Provider(), current_rgb_only=True, box_sights=box_sights)
     statistics = data.normalization()
     episode, offset = data.samples[5]
     frame = data.episodes[episode][2][offset]['source_frame']
     saved = load_trajectory(data.episodes[episode][1]['dense_recording'])
     np.random.seed(3)
     want = data[5]
-    config = SimpleNamespace(history_steps=4, max_entities=4)
+    config = SimpleNamespace(history_steps=4, max_entities=4, box_sights=box_sights)
     live = LivePolicy((None, config, statistics), saved, seed=3, provider=Provider())
     ticks = saved.observation_ticks[:frame + 1]
     applied = np.array([saved['applied_joint_targets_rad'][tick - 1] if tick else np.full(6, np.nan) for tick in ticks])

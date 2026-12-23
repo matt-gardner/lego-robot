@@ -24,6 +24,19 @@ If geometry crosses the lens plane or cannot be expressed inside the command sch
 
 ![Known box, varying visibility](figures/occlusion.png)
 
+### Direction and apparent size instead of an image box (`--box-sights`)
+
+The image box above fails exactly when a command starts: in the home pose the piece is usually beside or behind the camera, where a flat image has no usable coordinates. With `--box-sights` the arm gets the same information in a form that exists everywhere (`live_amodal.sight`):
+
+- the unit direction from the wrist camera to the centre of the piece or goal, three numbers;
+- how large it looks and how that size is oriented, as a symmetric tensor across the line of sight, six numbers.
+
+Nothing jumps at the image border, at the lens plane or behind the camera, and in front differs from behind. That is the sign of the forward part, not an extra flag. Nothing is unknown for geometric reasons. Training, validation and closed-loop trials all call this one function.
+
+What the planner must supply for each piece and goal: its centre, and its size and orientation, in the robot's frame. The planner has **its own camera** looking at the table, so it can locate a piece the wrist camera does not see. The robot's joint angles give the wrist camera's pose, and `sight` turns the planner's estimate into these numbers. Nothing relies on remembering what the wrist saw earlier. The simulation uses exact poses; how much error in the planner's estimate the arm tolerates has not been measured.
+
+`stage_rolling_continuation.py --box-sights` continues trained weights this way. Predictions for pieces near the image centre stay close; for pieces out of view they have to be learned again.
+
 ## From recording to optimizer: who owns each step?
 
 | When | Code and inputs | Result and dependency |

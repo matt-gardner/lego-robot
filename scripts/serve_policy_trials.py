@@ -3,8 +3,8 @@
 usage: serve_policy_trials.py DATA EXCHANGE [--idle-limit SECONDS]
 
 DATA is only read. EXCHANGE is an empty folder both sides can see. Each trial starts from a recording's
-first state and is measured by the recorder's own checks. A process keeps one set of engine settings, so
-recordings made with other settings are refused; serve them from a second process and folder. It ends when
+first state and is measured by the recorder's own checks. A process keeps the engine build and settings of its
+first recording and refuses those made with others; serve them from a second process and folder. It ends when
 the other side says so, or after the idle limit.
 """
 import argparse
@@ -41,7 +41,7 @@ def main():
         started, trial = time.time(), None
         try:
             trajectory = load_trajectory(args.data / 'trajectories' / info['trajectory'])
-            demo_recorder.engine(trajectory.doc['engine']['settings'])
+            demo_recorder.engine(trajectory.doc['engine'], args.data / 'engine')
             arm = arm or planner.Arm(str(args.data / 'robot' / f"robot-{trajectory.doc['robot_sha256']}.json"))
             trial = PolicyTrial(arm, trajectory, info.get('limit_s'))
             step, going = 0, True

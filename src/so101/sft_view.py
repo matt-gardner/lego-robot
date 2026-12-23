@@ -177,8 +177,54 @@ def reserve_validation(report, piles):
     seen = {row['pile_sha256'] for row in (*report['recordings'].values(), *report['reserved_entries'])}
     if used := sorted(name for name, sha in piles.items() if sha in seen):
         raise ValueError(f'already recorded on or reserved: {used}')
+    if old := sorted(name for name, sha in piles.items() if sha in report.get('retired_validation_piles', {}).values()):
+        raise ValueError(f'once validation, now training: {old}')
     report.setdefault('validation_piles', {}).update(piles)
     report['reserved_entries'].extend(dict(pile_sha256=sha, prefix_sha256=None, recording_sha256=None, seed=None) for _, sha in sorted(piles.items()))
+
+
+def retire_validation(report, names):
+    """Turn whole validation piles into training piles, for good. Returns how many recordings moved, by command.
+
+    Every recording on them moves at once, because recordings on one pile are too alike to split. The piles are
+    remembered, so they can never be reserved again. Piles of the original evaluation families cannot be retired.
+    """
+    piles = report.get('validation_piles', {})
+    if unknown := sorted(set(names) - set(piles)):
+        raise ValueError(f'not a validation pile: {unknown}')
+    going = {name: piles[name] for name in sorted(set(names))}
+    moved = {row['trajectory']: row['command'] for row in report['recordings'].values() if row['pile_sha256'] in going.values()}
+    leaving = [key for key in report['validation_segments'] if report['segments'][key]['trajectory'] in moved]
+    if any(row['pile_sha256'] in going.values() and row.get('prefix_sha256') for row in report['reserved_entries']):
+        raise ValueError('a reserved recording shares its start with another one; retire that by hand')
+    report['validation_segments'] = [key for key in report['validation_segments'] if key not in set(leaving)]
+    report['train_segments'] += leaving
+    report['reserved_entries'] = [row for row in report['reserved_entries'] if row['pile_sha256'] not in going.values()]
+    report['validation_piles'] = {name: sha for name, sha in piles.items() if name not in going}
+    report.setdefault('retired_validation_piles', {}).update(going)
+    report['summary'].update(train_segments=len(report['train_segments']), validation_segments=len(report['validation_segments']))
+    return Counter(moved.values())
+
+
+WAITING = 'waits until the validation set is open'
+
+
+def next_validation_piles(store):
+    """``{pile_id: pile_sha256}`` picked for validation while a run is going. They join when the set is next opened."""
+    path = Path(store) / 'next_validation_piles.json'
+    return json.loads(path.read_text()) if path.is_file() else {}
+
+
+def held_sets(store):
+    """``{set name: {pile_id: pile_sha256}}`` kept for future validation sets. ``validation_piles.py`` manages them."""
+    path = Path(store) / 'held_piles.json'
+    return json.loads(path.read_text()) if path.is_file() else {}
+
+
+def upcoming_piles(store):
+    """Every pile kept for a later validation set, whether it is in the next one or in a named one after that."""
+    held = {name: sha for piles in held_sets(store).values() for name, sha in piles.items()}  # Read first: sets move from here to the next one.
+    return {**held, **next_validation_piles(store)}
 
 
 def add_new(report, root, failed=None, only=None):
@@ -187,7 +233,7 @@ def add_new(report, root, failed=None, only=None):
     A recording on a ``validation_piles`` pile joins the validation set until that set is closed;
     every other new recording joins training.
 
-    ``failed`` maps recording IDs that did not render to their error. ``only`` limits the
+    ``failed`` maps recording IDs that must stay out to the reason. ``only`` limits the
     additions to these recording hashes; an eligible recording outside it waits for the next call.
     """
     held = {report['recordings'][rid]['pile_sha256'] for rid in report['recordings']
@@ -195,6 +241,7 @@ def add_new(report, root, failed=None, only=None):
     blocked = {value for row in report['reserved_entries'] for value in (row['recording_sha256'], row['pile_sha256'], row['prefix_sha256']) if value}
     known = {row['recording_sha256'] for row in report['recordings'].values()}
     validation = set() if report.get('validation_closed') else set(report.get('validation_piles', {}).values())
+    waiting = (set(report.get('validation_piles', {}).values()) - validation) | set(upcoming_piles(Path(root).parent / 'sft').values())
     skipped = {}
     for trajectory in iter_trajectories(root):
         doc = trajectory.doc
@@ -204,10 +251,11 @@ def add_new(report, root, failed=None, only=None):
         reason = (doc['sft_exclusion'] or (command not in ('view', 'grasp', 'place', 'push') and f'no {command} policy command')
                   or (doc['success'] is not True and 'not a confirmed success')
                   or ('applied_joint_targets_rad' not in trajectory and 'recorder saved no applied controls')
+                  or (doc['pile_sha256'] in waiting and f'{WAITING}: {command}')
                   or (doc['pile_sha256'] not in validation and (doc['pile_sha256'] in held or blocked & {doc['pile_sha256'], doc['recording_sha256'], doc['prefix_sha256']})
                       and 'independent evaluation family')
                   or (rid in report['recordings'] and 'recording ID collision')
-                  or (rid in (failed or {}) and f'render failed: {failed[rid]}'))
+                  or (rid in (failed or {}) and failed[rid]))
         added = {}
         if not reason:
             for low, high in continuous_ranges(trajectory.validate()):

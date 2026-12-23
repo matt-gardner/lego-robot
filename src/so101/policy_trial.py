@@ -40,7 +40,7 @@ class PolicyTrial:
     """``observe`` returns what has been measured since the last call; ``run`` executes targets until the next one."""
 
     def __init__(self, arm, trajectory, limit_s=None):
-        engine(trajectory.doc['engine']['settings'])
+        engine(trajectory.doc['engine'], trajectory.folder.parents[2] / 'engine')
         command = trajectory.command
         self.command, self.goal = command['phrase'], command['goal_xy']
         scene = planner.Scene(trajectory.pile.part_bytes, np.asarray(trajectory['body_poses_xyz_wxyz'][0]), trajectory.static_boxes)
@@ -164,7 +164,8 @@ class PolicyTrial:
         """The verdict and, whatever it is, how far the attempt came. Lengths are in millimetres."""
         demo, recorder = self.demo, self.demo.recorder
         measured = {key: float(value) for key, value in self.report.items()}
-        progress = dict(touched_target_ticks=int(recorder.touched_target), most_lift_mm=self.most_lift * 1e3, simulated_s=len(recorder.requested) * DT, clipped_targets=self.clipped)
+        progress = dict(touched_target_ticks=int(recorder.touched_target), most_lift_mm=self.most_lift * 1e3, simulated_s=len(recorder.requested) * DT, clipped_targets=self.clipped,
+                        camera_overlap_mm=demo.camera_overlap())  # Reported, but no reason to fail.
         if self.best_off_centre is not None:
             progress['best_off_centre'] = self.best_off_centre
         if self.best_goal_error is not None:
