@@ -18,7 +18,6 @@ OPEN_FRACTION = 0.3  # Wider openings sweep the hinged jaw through neighbouring 
 OPENINGS = np.array([.15, .08])  # Jaw angles beyond contact, tried before the full opening; about 12 and 6 mm.
 REACH = (0.15, 0.26)
 AZIMUTH = math.radians(75)
-NEAREST_STROKE = 0.14  # Closer in, the folded arm stalls above the table although the joint solution exists.
 MARGIN = 0.001  # Added to every arm shape in clearance tests.
 FINGERS = (4, 5)  # Gripper body with the fixed jaw, and the hinged jaw.
 TOUCH = 0.002  # Overlap with loose neighbours the fingers may have while reaching in.
@@ -466,8 +465,6 @@ def push_stroke(arm, cloud, centre, goal, seed, gap=.006, tip=.007):
             continue
         behind += TOUCH  # hand_hits reports contact only once the fingers are this deep.
         start, end = (np.r_[centre[:2] + direction * d, z] for d in (-behind - gap, length - behind))
-        if min(np.linalg.norm(start[:2]), np.linalg.norm(end[:2])) < NEAREST_STROKE:
-            continue
         q, path = arm.ik(start + [0, 0, .05], heading, seed), []
         above = q
         count = max(1, int(np.linalg.norm(end - start) / .002))
@@ -477,7 +474,7 @@ def push_stroke(arm, cloud, centre, goal, seed, gap=.006, tip=.007):
                 break
             path.append(np.r_[q, CLOSED])
         leave = None if q is None else arm.ik(end + [0, 0, .05], heading, path[-1])
-        if leave is not None:
+        if leave is not None and arm.reaches([np.r_[above, CLOSED], path[0]]):
             return dict(above=np.r_[above, CLOSED], path=path, leave=np.r_[leave, CLOSED], length=float(np.linalg.norm(end - start)))
     return None
 
