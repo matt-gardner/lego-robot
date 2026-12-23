@@ -141,7 +141,9 @@ def main():
         for name in ('piles', 'catalog', 'robot', '.rust-pile-flat-index.json'):  # The writer checks each pile's hash.
             if not (args.out / name).exists():
                 (args.out / name).symlink_to((args.data / name).resolve())
-    piles, rng = usable_piles(args.data, args.piles, args.fewest_pieces, args.most_pieces), np.random.default_rng(args.seed)
+    context, rng = multiprocessing.get_context('spawn'), np.random.default_rng(args.seed)
+    with ProcessPoolExecutor(1, mp_context=context) as scan:  # Reading every pile leaves about 1 GB behind in the process.
+        piles = scan.submit(usable_piles, args.data, args.piles, args.fewest_pieces, args.most_pieces).result()
     held = reserved_piles(args.data)[0]
     done, failed, used, windows = Counter(), Counter(), {}, Counter()
     for trajectory in iter_trajectories(args.out / 'trajectories'):
@@ -154,7 +156,6 @@ def main():
     print('training windows at start', dict(windows), flush=True)
     log = (args.log or args.out / 'attempts.jsonl').open('a')
     pending, errors, started = {}, 0, 0
-    context = multiprocessing.get_context('spawn')
     with ProcessPoolExecutor(args.workers, mp_context=context, max_tasks_per_child=5) as pool:  # Fresh workers keep memory flat.
         while errors < 5 and (args.attempts is None or started < args.attempts) or pending:
             while errors < 5 and (args.attempts is None or started < args.attempts) and len(pending) < args.workers:
