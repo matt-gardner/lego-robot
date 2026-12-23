@@ -280,11 +280,10 @@ def grasp_sites(cloud, heading, floor=None):
             yield np.r_[point, site]
 
 
-def plan_grasp(arm, scene, target, rng, flat=False, tries=40):
+def plan_grasp(arm, scene, target, rng, tries=40):
     """Any piece with a reachable grasp qualifies, including one that leans or lies under others.
 
-    The gripper may lean, and may brush loose neighbours. ``flat`` keeps only
-    grasps after which straightening the gripper leaves the piece level.
+    The gripper may lean, and may brush loose neighbours.
     """
     cloud, centre, piece = scene.clouds[target], scene.centre(target), rotation(scene.poses[target][3:])
     others = scene.others(target)
@@ -297,10 +296,11 @@ def plan_grasp(arm, scene, target, rng, flat=False, tries=40):
     bend, up = arm.bend(np.r_[start, 0.]), int(np.abs(piece[2]).argmax())
     up = piece[:, up] * np.sign(piece[2, up])
     aligned = math.atan2(bend @ np.cross([0., 0., 1.], up), up[2])  # Leans the gripper with the piece.
-    matches = abs(up @ bend) < math.sin(math.radians(10)) and abs(aligned) < math.radians(60)
-    if flat and not matches:
-        raise NoPlan('piece leans across the arm, so it cannot be set down flat')
-    for pitch in ([aligned] if matches else []) + ([] if flat else list(PITCHES)):
+    if abs(up @ bend) < math.sin(math.radians(10)) and abs(aligned) < math.radians(60):
+        pitches = (aligned, *PITCHES)
+    else:
+        pitches = PITCHES
+    for pitch in pitches:
         lean = arm.lean(np.r_[start, 0.], pitch)
         axes = lean.T @ piece
         level = axes[:2, np.linalg.norm(axes[:2], axis=0) > .5]
@@ -372,7 +372,8 @@ def carry_path(arm, site, heading, pitch, piece, cloud, goal, seed):
 
 
 def plan_place(arm, scene, target, rng):
-    grasp = plan_grasp(arm, scene, target, rng, flat=True)
+    """Carry a piece to a clear spot. It may come to rest on any side."""
+    grasp = plan_grasp(arm, scene, target, rng)
     others, piece, cloud = scene.others(target), scene.poses[target], surface_points(scene.parts[target])
     tree = cKDTree(others)
     reach = np.linalg.norm(cloud, axis=1).max()

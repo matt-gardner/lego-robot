@@ -273,7 +273,7 @@ class Demonstration:
         error = float(np.linalg.norm(self.pose[:2] - goal) * 1e3)
         height = float((self.points()[:, 2].min() - TABLE_Z) * 1e3)
         moved, support = float(np.linalg.norm(self.pose[:3] - first[:3]) * 1e3), float(sum(recorder.support))
-        good = error <= 10 and abs(height) <= 1 and self.tilt() <= 5 and moved <= .5 and not recorder.touching and support > 0
+        good = error <= 10 and abs(height) <= 1 and moved <= .5 and not recorder.touching and support > 0
         return good, dict(goal_error_mm=error, height_mm=height, tilt_deg=self.tilt(), rest_motion_mm=moved)
 
     def push(self):
