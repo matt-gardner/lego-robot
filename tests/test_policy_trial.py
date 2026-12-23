@@ -22,7 +22,7 @@ class FakeWorld:
     """The piece moves as ``script(tick)`` says: its position and the arm links touching it."""
 
     def __init__(self, script):
-        self.script, self.ticks, self.q = script, 0, [0.] * 6
+        self.script, self.ticks, self.q, self.grounded = script, 0, [0.] * 6, False
 
     def joints(self):
         return list(self.q)
@@ -40,14 +40,14 @@ class FakeWorld:
         pass
 
     def impulse_ledger(self, body_id):
-        pairs = [dict(a=dict(kind='static'), b=dict(kind='pile', body_id=body_id), impulse_on_b_world_ns=[0., 0., 1.], normal_impulse_on_b_world_ns=[0., 0., 1.])]
-        return dict(last_native_interval=dict(pairs=pairs))
+        position, links = self.script(self.ticks)
+        others = [dict(kind='arm', link_id=link) for link in links] + [dict(kind='static')] * (self.grounded or position[2] <= REST)
+        up = [0., 0., 1. / max(1, len(others))]
+        pairs = [dict(a=other, b=dict(kind='pile', body_id=body_id), impulse_on_b_world_ns=up, normal_impulse_on_b_world_ns=up) for other in others]
+        return dict(last_native_interval=dict(pairs=pairs, gravity=[dict(body_id=body_id, impulse_world_ns=[0., 0., -1.])]))
 
     def current_arm_contacts(self):
         return [(link, 1) for link in self.script(self.ticks)[1]]
-
-    def current_contacts(self):
-        return []
 
     def arm_gravity_torque(self, request):
         return [0.] * 6, 1.
@@ -111,7 +111,7 @@ def test_an_outcome_reached_just_before_the_limit_may_finish_and_tipping_is_not_
     assert play(late)['success'] and late.outcome()['progress']['simulated_s'] > 3.
     goal, there = [.23, 0.], [.23, 0., REST]
     tipped = trial('place', at((0, START, ()), (200, UP, (4, 5)), (600, there, ())), goal)
-    tipped.demo.world.current_contacts = lambda: [(0, 1, 0.)]  # On the table all along.
+    tipped.demo.world.grounded = True  # On the table all along.
     assert not play(tipped)['success'] and tipped.outcome()['progress']['most_lift_mm'] == 0
 
 
