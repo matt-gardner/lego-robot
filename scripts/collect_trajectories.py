@@ -28,14 +28,14 @@ import numpy as np
 from so101 import arm_planner as planner
 from so101.demo_recorder import engine, record
 from so101.pile_state import load_pile
-from so101.sft_view import HORIZON, SftView, current
-from so101.trajectory_data import iter_trajectories, save_trajectory
+from so101.sft_view import HORIZON, SftView, continuous_ranges, current, starts
+from so101.trajectory_data import iter_trajectories, load_trajectory, policy_rows, save_trajectory
 
 COMMANDS = ('view', 'grasp', 'push', 'place')
 ROBOT = 'robot-6d84c23507dfb4d2a61217d4f78f64821a04b528e817d146f95735064da59176.json'
 DIRECTIONS, DISTANCES = 6, 3
 SEARCH_SECONDS = 180  # Planning budget per attempt; dense piles take the longest.
-TYPICAL_WINDOWS = dict(view=2, grasp=4, push=12, place=12)  # Non-overlapping training windows in one recording.
+TYPICAL_WINDOWS = dict(view=2, grasp=4, push=7, place=13)  # Non-overlapping training windows in one recording.
 
 
 def cell_range(low, high, count, index):
@@ -80,9 +80,21 @@ def attempt(data, out, pile_id, command, cell, used, seed):
         row.update(success=doc['success'], outcome=report, observations=len(channels['time_s']),
                    pan_range_rad=[float(f(channels['joint_positions_rad'][:, 0])) for f in (np.min, np.max)])
         if doc['success']:
-            row['folder'] = str(save_trajectory(out / 'trajectories', doc, channels))
+            folder = save_trajectory(out / 'trajectories', doc, channels)
+            row.update(folder=str(folder), windows=training_windows(load_trajectory(folder)))
         break
     return dict(row, refused=dict(refused), seconds=time.time() - started)
+
+
+def training_windows(trajectory):
+    """Non-overlapping windows this recording gives one training pass, without waits or a shared pickup."""
+    count = 0
+    for low, high in continuous_ranges(trajectory):
+        following = 0
+        for start in starts(policy_rows(trajectory, low, high)):
+            if start >= following:
+                count, following = count + 1, start + HORIZON
+    return count
 
 
 def reserved_piles(data):
@@ -135,8 +147,8 @@ def main():
     for trajectory in iter_trajectories(args.out / 'trajectories'):
         doc, command, placement = trajectory.doc, trajectory.command, trajectory.doc.get('placement')
         used.setdefault((doc['pile_id'], command['phrase']), set()).add(command['target_index'])
-        if doc['success'] and not doc['sft_exclusion'] and doc['pile_id'] not in held:
-            windows[command['phrase']] += len(trajectory['time_s']) // HORIZON
+        if doc['success'] and not doc['sft_exclusion'] and doc['pile_id'] not in held and 'applied_joint_targets_rad' in trajectory:
+            windows[command['phrase']] += training_windows(trajectory)
             if placement:
                 done[command['phrase'], *cell_of(placement)] += 1
     print('training windows at start', dict(windows), flush=True)
@@ -167,7 +179,7 @@ def main():
                 errors = errors + 1 if 'error' in row else 0  # Five in a row means something is broken.
                 if row.get('success'):
                     done[cell] += 1
-                    windows[cell[0]] += row['observations'] // HORIZON
+                    windows[cell[0]] += row['windows']
                     used.setdefault((row['pile'], row['command']), set()).add(row['target'])
                 else:
                     failed[cell] += 1
