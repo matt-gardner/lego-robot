@@ -1,6 +1,6 @@
 """Remove recordings from the SFT view, or open or close its validation set. Only between runs.
 
-usage: correct_sft_view.py DATA [--remove FILE] [--validation {open,close}] [--dry-run]
+usage: correct_sft_view.py DATA [--remove FILE] [--retire PILE ... | --retire all] [--validation {open,close}] [--dry-run]
 
 FILE names one ``pile_NNNN/traj_<id>`` at the start of each line; the rest of a line, and lines
 starting with ``#``, are ignored. The
@@ -21,7 +21,7 @@ from pathlib import Path
 import subprocess
 
 from so101 import outcome_check
-from so101.sft_view import SftView, current, next_validation_piles, publish, reserve_validation
+from so101.sft_view import SftView, current, next_validation_piles, publish, reserve_validation, retire_validation
 from so101.trajectory_data import load_trajectory
 
 
@@ -59,6 +59,8 @@ def main():
     parser.add_argument('data', type=Path)
     parser.add_argument('--remove', type=Path, help='File naming the recordings to remove')
     parser.add_argument('--validation', choices=('open', 'close'), help='Whether new recordings on reserved validation piles may join')
+    parser.add_argument('--retire', nargs='+', metavar='PILE',
+                        help="Turn these validation piles, or 'all' present ones, into training piles for good. Comes before --validation open, which takes in the next set")
     parser.add_argument('--dry-run', action='store_true', help='Print the changes, publish nothing')
     args = parser.parse_args()
     store = args.data.absolute() / 'sft'
@@ -73,6 +75,10 @@ def main():
             names = [line.split()[0] for line in args.remove.read_text().splitlines() if line.strip() and not line.startswith('#')]
             for (split, command), count in sorted(remove(report, args.data.absolute() / 'trajectories', names).items()):
                 print(f'removed {count} {command} from {split}')
+        if args.retire:
+            present = report.get('validation_piles', {})
+            names = list(present) if args.retire == ['all'] else args.retire
+            print(f'retired {len(names)} validation piles into training:', dict(retire_validation(report, names)))
         if args.validation:
             report['validation_closed'] = args.validation == 'close'
             if args.validation == 'open' and (coming := next_validation_piles(store)):

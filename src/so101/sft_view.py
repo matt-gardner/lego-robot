@@ -177,8 +177,33 @@ def reserve_validation(report, piles):
     seen = {row['pile_sha256'] for row in (*report['recordings'].values(), *report['reserved_entries'])}
     if used := sorted(name for name, sha in piles.items() if sha in seen):
         raise ValueError(f'already recorded on or reserved: {used}')
+    if old := sorted(name for name, sha in piles.items() if sha in report.get('retired_validation_piles', {}).values()):
+        raise ValueError(f'once validation, now training: {old}')
     report.setdefault('validation_piles', {}).update(piles)
     report['reserved_entries'].extend(dict(pile_sha256=sha, prefix_sha256=None, recording_sha256=None, seed=None) for _, sha in sorted(piles.items()))
+
+
+def retire_validation(report, names):
+    """Turn whole validation piles into training piles, for good. Returns how many recordings moved, by command.
+
+    Every recording on them moves at once, because recordings on one pile are too alike to split. The piles are
+    remembered, so they can never be reserved again. Piles of the original evaluation families cannot be retired.
+    """
+    piles = report.get('validation_piles', {})
+    if unknown := sorted(set(names) - set(piles)):
+        raise ValueError(f'not a validation pile: {unknown}')
+    going = {name: piles[name] for name in sorted(set(names))}
+    moved = {row['trajectory']: row['command'] for row in report['recordings'].values() if row['pile_sha256'] in going.values()}
+    leaving = [key for key in report['validation_segments'] if report['segments'][key]['trajectory'] in moved]
+    if any(row['pile_sha256'] in going.values() and row.get('prefix_sha256') for row in report['reserved_entries']):
+        raise ValueError('a reserved recording shares its start with another one; retire that by hand')
+    report['validation_segments'] = [key for key in report['validation_segments'] if key not in set(leaving)]
+    report['train_segments'] += leaving
+    report['reserved_entries'] = [row for row in report['reserved_entries'] if row['pile_sha256'] not in going.values()]
+    report['validation_piles'] = {name: sha for name, sha in piles.items() if name not in going}
+    report.setdefault('retired_validation_piles', {}).update(going)
+    report['summary'].update(train_segments=len(report['train_segments']), validation_segments=len(report['validation_segments']))
+    return Counter(moved.values())
 
 
 WAITING = 'waits until the validation set is open'
