@@ -186,6 +186,38 @@ def test_moving_to_a_view_is_never_labelled_as_settling(waypoints):
     assert demo.recorder.seen == ['approach'] * waypoints
 
 
+@pytest.mark.parametrize('left, strokes', ((.005, 1), (.007, 2)))
+def test_a_push_is_repeated_only_when_the_piece_is_clearly_short(left, strokes, monkeypatch):
+    from so101 import demo_recorder
+
+    class FakeRecorder:
+        pinched, phases = 0, []
+
+        def move(self, *_):
+            self.phases.append(self.phase)
+            if self.phase == 'push':
+                demo.at = np.array([demo.plan['goal'][0] - (left if self.phases.count('push') == 1 else 0.), 0., 0.])
+
+        def hold(self, seconds):
+            pass
+
+    class Fake(demo_recorder.Demonstration):
+        def __init__(self):
+            self.recorder, self.at, self.arm = FakeRecorder(), np.array([.2, 0., 0.]), type('Arm', (), dict(home=np.zeros(6)))
+            self.plan = dict(goal=[.23, 0.], above=0, path=[0], length=.03, leave=0)
+            self.world = type('World', (), dict(joints=lambda self: np.zeros(6)))()
+            self.recorder.phases = []
+
+        centre = lambda self: self.at
+        points = lambda self: None
+        tilt = lambda self: 0.
+
+    monkeypatch.setattr(planner, 'push_stroke', lambda *_: demo.plan)
+    demo = Fake()
+    good, report = demo.push()
+    assert good and demo.recorder.phases.count('push') == strokes
+
+
 def test_saved_recording_contains_everything_needed_to_reproduce_it(arm, tmp_path, monkeypatch):
     from so101 import demo_recorder
 

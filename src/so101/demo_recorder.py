@@ -19,6 +19,7 @@ ENGINE_SHA256 = 'ca0b69a5dedae1eed54a321e10eb8c156321d976acf3bacc461544941538e04
 ENGINE_COMMIT = 'ec70a6fd'
 ENGINE_SETTINGS = {'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1'}
 DT, FPS = .002, 30
+REPEAT_PUSH = .006  # Push again only if the piece is further than this from the goal; success allows 8 mm.
 SETTLE_LIMIT, ATTEMPT_LIMIT = 900., 3600.  # Physics seconds. Slow bursts usually pass, so these only stop the worst scenes.
 
 
@@ -299,7 +300,7 @@ class Demonstration:
             recorder.hold(.3)
             self.phase('retract').move([stroke['leave']], 1.2)
             left = goal - self.centre()[:2]
-            if np.linalg.norm(left) <= .003 or left @ (goal - first[:2]) <= 0:
+            if np.linalg.norm(left) <= REPEAT_PUSH or left @ (goal - first[:2]) <= 0:
                 break
             stroke = planner.push_stroke(self.arm, self.points(), self.centre(), goal, np.asarray(self.world.joints()))
             if stroke is None:
