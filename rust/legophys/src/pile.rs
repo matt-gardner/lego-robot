@@ -2422,6 +2422,13 @@ fn arm_pile_legacy() -> bool {
     *F.get_or_init(|| std::env::var_os("LEGOPHYS_ARM_PILE_LEGACY").is_some_and(|v| v != "0"))
 }
 
+/// Solver steps an arm world takes per tick: the arm's rows are solved once per substep when the pile physics is
+/// unified with it, so a cached row impulse acts over dt / this.
+#[cfg(feature = "python")]
+pub(crate) fn arm_solver_steps(robot: &arm::coupled::Robot, catalog_parts: bool) -> usize {
+    if catalog_parts && !robot.legacy && !arm_pile_legacy() { substep_count() } else { 1 }
+}
+
 thread_local! {
     /// B: bounded-safety F4 latch (pairs currently being depenetrated); see LEGOPHYS_PROJ_SAFETY_UM.
     static SAFETY_LATCH: std::cell::RefCell<std::collections::HashSet<(usize, usize)>> = std::cell::RefCell::new(std::collections::HashSet::new());

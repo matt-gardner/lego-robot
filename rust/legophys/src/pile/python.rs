@@ -1197,14 +1197,14 @@ impl World {
     fn arm_depth(&self) -> f64 {
         self.robot.as_ref().map_or(0., |r| r.depth * 0.001)
     }
+    /// Normal force (N) of the two jaws on `body` in the last solver step, whose length is dt / substeps.
     fn jaw_loads(&self, body: usize) -> PyResult<[f64; 2]> {
         if body == 0 || body >= self.bodies.len() {
             return Err(PyValueError::new_err("unknown dynamic body"));
         }
-        Ok(self
-            .robot
-            .as_ref()
-            .map_or([0.; 2], |r| r.jaw_loads(body, self.dt)))
+        Ok(self.robot.as_ref().map_or([0.; 2], |r| {
+            r.jaw_loads(body, self.dt / arm_solver_steps(r, !self.parts.is_empty()) as f64)
+        }))
     }
     fn speeds(&self) -> Vec<(f64, f64)> {
         self.bodies[1..]

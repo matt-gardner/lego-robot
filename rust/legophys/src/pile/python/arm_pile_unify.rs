@@ -65,6 +65,42 @@ fn arm_world_stack_holds_at_2ms_with_the_arm_parked() {
 }
 
 #[test]
+fn jaw_loads_report_the_real_squeeze_at_2ms() {
+    // The rows' impulses act over one solver substep, not the whole tick: dividing by the tick read a quarter of the
+    // force. Two independent references: the moving jaw's own load sum inside the arm solver (balance[7]), and the
+    // squeeze at a tick of 0.5 ms, which the servo torque sets whatever the tick is (36.5 N in the grasp fixture).
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fasttests/fixtures/grasp_3003_0p2_0p05.json");
+    let fx: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    for dt in [0.002, 0.0005] {
+        let mut w = scene::load(fx["compiled"]["xml"].as_str().unwrap(), fx["compiled"]["description"].as_str().unwrap()).unwrap();
+        w.dt = dt;
+        let part = &fx["parts"][0];
+        let xyz: [f64; 3] = serde_json::from_value(part["xyz"].clone()).unwrap();
+        let wxyz: [f64; 4] = serde_json::from_value(part["wxyz"].clone()).unwrap();
+        let body = w.add_catalog_part(&part["manifest"].to_string(), xyz, wxyz).unwrap();
+        for stage in &fx["schedule"].as_array().unwrap()[..5] {
+            let goal: [f64; 6] = serde_json::from_value(stage[0].clone()).unwrap();
+            w.control(goal).unwrap();
+            w.step((stage[1].as_f64().unwrap() * 0.0005 / dt).round() as usize).unwrap();
+        }
+        // At 2 ms the grip on a 1.4 g brick chatters (0 to 68 N from tick to tick), so the squeeze is a time average.
+        let (ticks, mut mean) = (200, [0f64; 2]);
+        for _ in 0..ticks {
+            w.step(1).unwrap();
+            let loads = w.jaw_loads(body).unwrap();
+            let moving = w.robot.as_ref().unwrap().external.as_ref().unwrap().balance[7];
+            assert!((loads[1] - moving).abs() < 1e-3 * moving + 1e-3, "dt {dt}: moving jaw reads {} N, solver applied {moving} N", loads[1]);
+            for (m, load) in mean.iter_mut().zip(loads) {
+                *m += load / ticks as f64;
+            }
+        }
+        for load in mean {
+            assert!((load / 36.5 - 1.).abs() < 0.1, "dt {dt}: mean jaw loads {mean:?} N, expected about 36.5");
+        }
+    }
+}
+
+#[test]
 fn servo_firmware_target_rate_limit_and_dead_zone() {
     // Measured STS3215 servo (robot/apply_servo_params.py, fixtures re-baked): the firmware's P loop tracks an
     // internal target that moves toward the commanded goal at <= 4.92 rad/s (BAM q_target_smooth), and gives no
