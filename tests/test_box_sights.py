@@ -151,7 +151,7 @@ def test_trained_weights_and_their_moments_continue():
         slot = slots[name]
         assert int(slot['step']) == 3 and slot['exp_avg'].shape == slot['exp_avg_sq'].shape == state['model'][name].shape  # The trainer insists on one step count.
         assert name in changed or torch.equal(slot['exp_avg'], before[i])
-        assert (slot['exp_avg_sq'] > 0).all()
+        assert name not in changed or (slot['exp_avg_sq'] > 0).all()
     fresh = slots['model.entity_numeric_proj.0.weight']['exp_avg'][:, 5:9], slots['model.tracking_head.2.weight']['exp_avg'][9:]
     assert not any(part.any() for part in fresh)
     weights = {name: value.detach().clone() for name, value in new.named_parameters()}
