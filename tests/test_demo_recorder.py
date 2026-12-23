@@ -236,6 +236,8 @@ def test_saved_recording_contains_everything_needed_to_reproduce_it(arm, tmp_pat
     assert doc['success'], report
     saved = load_trajectory(save_trajectory(tmp_path / 'trajectories', doc, channels), robots=ROBOT.parent).validate()
     assert saved.doc['engine']['native_sha256'] == demo_recorder.ENGINE_SHA256
+    success, again, error = demo_recorder.replay(arm, saved)
+    assert success and error == 0. and again == report
 
     world = demo_recorder.build_world(arm.robot, pile.part_bytes, saved['body_poses_xyz_wxyz'][0], saved.static_boxes)
     ticks = {int(tick): i for i, tick in enumerate(saved.observation_ticks)}

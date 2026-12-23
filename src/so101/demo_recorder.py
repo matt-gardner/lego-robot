@@ -329,6 +329,35 @@ class Demonstration:
         return good, dict(goal_error_mm=error, moved_mm=moved, tilt_deg=self.tilt(), pinched_ticks=int(recorder.pinched))
 
 
+def replay(arm, trajectory, policy_rate=False):
+    """Run a recording's requested joint targets again and measure the outcome as the recorder did.
+
+    With ``policy_rate`` the targets are only read at camera frames, 30 a second, and joined by
+    straight lines, as a policy would send them. Returns ``(success, report, largest joint error in radians)``.
+    """
+    command, target, ticks = trajectory.command['phrase'], trajectory.command['target_index'], trajectory.observation_ticks
+    requested, phases = trajectory['requested_joint_targets_rad'], trajectory['tick_phase']
+    if policy_rate:
+        known = ticks[ticks < len(requested)]
+        requested = np.stack([np.interp(np.arange(len(requested)), known, column) for column in requested[known].T], 1)
+    scene = planner.Scene(trajectory.pile.part_bytes, np.asarray(trajectory['body_poses_xyz_wxyz'][0]), trajectory.static_boxes)
+    plan = dict(goal=trajectory.command['goal_xy'])
+    if command == 'view':
+        wrist = planner.WristView(arm, scene)
+        plan.update(wrist=wrist, fovy=float(wrist.model.cam_fovy[wrist.camera]))
+    demo = Demonstration(arm, scene, command, target, plan)
+    recorder, before = demo.recorder, None
+    # What each check compares the end with, taken as the recorder's motions take it.
+    phase_and_state = dict(grasp=('hold', demo.in_hand), place=('rest', lambda: demo.pose), push=('approach', demo.centre)).get(command)
+    for phase, request in zip(phases, requested, strict=True):
+        if phase_and_state and before is None and phase == phase_and_state[0]:
+            before = phase_and_state[1]()
+        recorder.phase, recorder.request = str(phase), np.asarray(request, float)
+        recorder.tick()
+    success, report = demo.view_result() if command == 'view' else getattr(demo, f'{command}_result')(before)
+    return bool(success), report, float(np.abs(np.asarray(recorder.q) - trajectory['tick_joint_positions_rad']).max())
+
+
 def record(arm, pile, scene, command, target, plan, placement, timing=None):
     """Run one plan. Returns ``(doc, channels, report)``; ``doc['success']`` is the measured outcome.
 
