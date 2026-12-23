@@ -8,7 +8,7 @@ import numpy as np
 import torch
 from torch.utils.data import default_collate
 
-from so101.sft_view import HORIZON
+from so101.sft_view import HORIZON, JOINTS
 
 from .files import read, write
 
@@ -54,6 +54,17 @@ def summarize(components, commands):
             'score': float(np.mean([row['action_loss'] for row in by_command.values()]))}
 
 
+def action_error(errors, commands):
+    """Mean absolute error of sampled actions. Arm joints are in degrees, the gripper in percent of its range.
+
+    ``errors`` is [window, joint]. Independent of normalization, so runs with different statistics compare.
+    """
+    errors, commands = np.asarray(errors, float), np.asarray(commands)
+    by_command = {str(name): {'n': int((commands == name).sum()), 'arm_degrees': float(errors[commands == name, :5].mean()),
+                              **dict(zip(JOINTS, errors[commands == name].mean(0).tolist()))} for name in sorted(set(commands))}
+    return {'arm_degrees': float(np.mean([row['arm_degrees'] for row in by_command.values()])), 'by_command': by_command}
+
+
 class DenseValidationPanel:
     def __init__(self, dataset, provider, output, seed, collection):
         self.ds, self.provider, self.out, self.seed = dataset, provider, output, seed
@@ -63,7 +74,8 @@ class DenseValidationPanel:
         self.history = read(history) if history.exists() else []
         self.begin = time.monotonic()
 
-    def _materialize(self, mode):
+    def build(self):
+        """Render the windows, once. Writes nothing."""
         report, by = self.ds.view.report, {}
         later = set(report.get('validation_piles', {}).values())
         for index, (episode, offset) in enumerate(self.ds.samples):
@@ -88,10 +100,26 @@ class DenseValidationPanel:
             print('validation_member', ident, flush=True)
         self.provider.close()
         assert self.members
+
+    def _materialize(self, mode):
+        self.build()
         protocol = {'version': 'simulated-signed-command-all-actions-v4', 'members': self.members,
                     'normalization': self.ds.normalization(), 'depth_mode': mode}
         self.set_id = hashlib.sha256(json.dumps(protocol, sort_keys=True).encode()).hexdigest()
         write(self.out / 'validation_set.json', {'id': self.set_id, **protocol, 'unavailable': self.pending})
+
+    def sampled_errors(self, policy, config, device, mode, coeffs, draw=0):
+        """[window, joint] mean absolute error of the action chunk the policy would run, in policy units."""
+        from so101.train_entity_sim import supervised_batch_losses  # Import cycle.
+
+        spread, errors = np.asarray(self.ds.normalization()['action_std']), []
+        for low in range(0, len(self.cache), BATCH):
+            samples, seeds = zip(*self.cache[low:low + BATCH])
+            batch = default_collate(list(samples))
+            chosen = supervised_batch_losses(policy, batch, config, device, mode, False, 1., *coeffs, micro_batch_size=BATCH,
+                                             window_seeds=[(s + 1000003 * draw) & 0x7fffffff if draw else s for s in seeds], sample_actions=True)
+            errors.append((chosen.float().cpu().numpy() - batch['actions'].numpy()[..., :6]).__abs__().mean(1) * spread)
+        return np.concatenate(errors)
 
     def evaluate(self, policy, config, device, mode, coeffs, step, first_step, samples_seen=None):
         from so101.train_entity_sim import isolated_evaluation, supervised_batch_losses  # Import cycle.
@@ -114,6 +142,9 @@ class DenseValidationPanel:
                 components += [{k: float(x) for k, x in row.items()} for row in losses]
             assert all(np.isfinite(x) for row in components for x in row.values())
             torch.mps.synchronize()
+            sampling = time.monotonic()
+            errors = self.sampled_errors(policy, config, device, mode, coeffs)
+            assert np.isfinite(errors).all()
         elapsed = time.monotonic() - start
         groups = {}
         for name, wanted in (('original', True), ('added', False)):
@@ -122,6 +153,7 @@ class DenseValidationPanel:
                 groups[name] = {'n_recordings': len({self.members[i]['recording'] for i in chosen}),
                                 **summarize([components[i] for i in chosen], [self.commands[i] for i in chosen])}
         result = {'step': step, 'samples_seen': samples_seen, **summarize(components, self.commands), 'groups': groups,
+                  'action_error': action_error(errors, self.commands), 'action_error_wall_s': time.monotonic() - sampling,
                   'set_id': self.set_id, 'n_trajectories': len({m['recording'] for m in self.members}), 'n_poses': len(self.cache),
                   'validation_wall_s': elapsed, 'train_wall_s': train_s, 'n_train_steps': steps,
                   'overhead_fraction': elapsed / (elapsed + train_s), 'materialization_wall_s': ready - start,

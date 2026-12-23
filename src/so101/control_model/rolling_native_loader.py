@@ -216,7 +216,7 @@ class NativeRolling:
         require(tuple(batch['images'].shape) == (32, 1, 3, 240, 320) and tuple(batch['actions'].shape) == (32, 50, 6)
                 and tuple(batch['history_state'].shape) == (32, 4, 6), 'tensor shape mismatch')
         batch['images'] = batch['images'].float().div_(255)
-        stats = dict(queue_wait_s=time.monotonic()-begin, execution_lanes=self.workers, windows_ready=len(self.q.ready), revision=s.revision, view_refresh_error=self.refresh_error, intake=s.view.report['summary'],
+        stats = dict(queue_wait_s=time.monotonic()-begin, execution_lanes=self.workers, windows_ready=len(self.q.ready), revision=s.revision, view_refresh_error=self.refresh_error, normalization_warnings=s.view.report.get('normalization_warnings', []), intake=s.view.report['summary'],
                      coverage_obligations=len(self.q.expected), sampler=VERSION, **quotas(p['sparse_task'] for p in packets))
         info = [{**{k: v for k, v in p.items() if k not in ('sample', 'accounting', 'last')}, 'ordinal': self.cursor+j}
                 for j, p in enumerate(packets)]

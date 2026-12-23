@@ -25,7 +25,7 @@ import sys
 import time
 
 from so101.cloud_checkpoint import atomic_json
-from so101.sft_view import SftView, add_new, current, publish
+from so101.sft_view import SftView, add_new, current, normalization_warnings, publish, training_joints
 
 
 def middle_window(view, name):
@@ -87,6 +87,9 @@ def update(data, dry_run=False):
     new = sorted(set(candidate['recordings']) - known)
     failures = {}
     if new:
+        # The statistics stay fixed for a run; say so when the data has moved away from them.
+        warnings = normalization_warnings(candidate['normalization'], training_joints(candidate, data / 'trajectories'))
+        candidate['normalization_warnings'] = report['normalization_warnings'] = warnings
         view = publish(store, candidate, activate=False)
         try:
             failures = render(view.root, new)
@@ -106,7 +109,7 @@ def update(data, dry_run=False):
     if not dry_run:
         atomic_json(store / 'render_failures.json', dict(checked_at=time.time(), revision=current(store), failures=failures))
     print(json.dumps(dict(time=time.strftime('%Y-%m-%d %H:%M:%S'), new=len(new), added=added, render_failures=failures, published=bool(added and not dry_run),
-                          revision=current(store), recordings=len(candidate['recordings']), new_validation=validation_counts(candidate), excluded=candidate['summary']['excluded'] if added else None,
+                          revision=current(store), recordings=len(candidate['recordings']), new_validation=validation_counts(candidate), normalization_warnings=candidate.get('normalization_warnings', []), excluded=candidate['summary']['excluded'] if added else None,
                           not_in_sft=len(skipped))), flush=True)
     return failures
 
