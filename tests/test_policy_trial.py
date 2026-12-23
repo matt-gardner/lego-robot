@@ -64,6 +64,7 @@ def trial(command, script, goal=None, limit_s=6.):
     demo = object.__new__(demo_recorder.Demonstration)
     demo.world, demo.target, demo.command, demo.plan, demo.arm = world, 0, command, dict(goal=goal), None
     demo.recorder, demo.start, demo.cloud = demo_recorder.Recorder(world, 0, command), np.array(world.poses()[0]), planner.surface_points(SLAB)
+    demo.camera_overlap = lambda: 3.
     made = object.__new__(PolicyTrial)
     made.command, made.goal = command, goal
     made.start(demo, LIMITS)

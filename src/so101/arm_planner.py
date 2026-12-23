@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 import json
 import math
+from xml.etree import ElementTree
 
 import numpy as np
 from scipy.spatial import ConvexHull, Delaunay, QhullError, cKDTree
@@ -35,9 +36,10 @@ MAX_SIDE_SLOPE = math.tan(math.radians(15))  # Steeper leans squeeze a piece out
 LOW_HEIGHT = 0.0065  # Tiles and plates lying flat, studs included.
 UNSUITED_SHARE = 0.1  # Chance of trying a low piece for a pickup, or a taller one for a push, relative to the suited kind.
 VIEW_PIXELS = 3072  # Visible target pixels required in a 640x480 wrist frame.
-SHORT_PUSH, LONG_PUSH = (.015, .05), (.05, .08)  # Push distances in metres.
-LONG_SHARE = 1 / 3  # Pushes that look for a long way first.
-CLOSE_SHARE = 1 / 3  # Pushes and places that look for a goal beside other pieces first.
+PUSH = (.03, .30)  # Push distances in metres; reach is the real limit.
+PUSH_LEG = .07  # Way of one stroke before the jaws are placed anew.
+PUSH_GAP, CLEAR_GAP = .04, .07  # Least room around a push goal, and the room beyond which more is no better.
+CLOSE_SHARE = 1 / 3  # Places that look for a goal beside other pieces first.
 CLOSE = 0.015  # Room between a piece at its goal and the nearest other piece that counts as beside it.
 
 
@@ -110,6 +112,48 @@ def box_points(centre, half, quat, spacing=0.004):
     return np.asarray(centre) + np.stack(np.meshgrid(*axes, indexing='ij'), -1).reshape(-1, 3) @ rotation(quat).T
 
 
+class Camera:
+    """The wrist camera's lens and circuit board. The engine lets them pass through pieces; a real camera would not."""
+
+    PLATE_GAP = .0011  # Between the board and the solid plate behind it.
+
+    def __init__(self, mjcf):
+        parts = {geom.get('name'): {name: np.array(geom.get(name).split(), float) for name in ('pos', 'quat', 'size')}
+                 for geom in ElementTree.fromstring(mjcf).iter('geom') if geom.get('name') in ('wrist_camera_lens', 'wrist_camera_pcb')}
+        lens, board = parts['wrist_camera_lens'], parts['wrist_camera_pcb']
+        self.lens, self.board, self.turn = lens['pos'], board['pos'], rotation(board['quat'] / np.linalg.norm(board['quat']))
+        self.lens_radius, self.lens_half = lens['size']
+        self.board_half = board['size']
+        self.outward = np.sign((self.lens - self.board) @ self.turn[:, 2])  # From the board toward the lens.
+        self.reach = float(np.linalg.norm(self.board_half) + np.linalg.norm(self.lens - self.board) + self.lens_half)
+
+    def centre(self, hand):
+        return np.asarray(hand[:3]) + rotation(hand[3:]) @ self.board
+
+    def depth(self, hand, points):
+        """How far any of ``points`` lies inside the lens or past the board's outer face, in metres, with the gripper at pose ``hand``.
+
+        The board is too thin to have an inside worth measuring, so what has passed its outer face counts, up to the solid plate.
+        """
+        local = (np.asarray(points) - hand[:3]) @ rotation(hand[3:])
+        lens, board = (local - self.lens) @ self.turn, (local - self.board) @ self.turn
+        inside = np.minimum(self.lens_radius - np.hypot(lens[:, 0], lens[:, 1]), self.lens_half - np.abs(lens[:, 2]))
+        past = self.board_half[2] - self.outward * board[:, 2]
+        sideways = (self.board_half[:2] - np.abs(board[:, :2])).min(1)
+        inside = np.maximum(inside, np.where(past <= 2 * self.board_half[2] + self.PLATE_GAP, np.minimum(past, sideways), 0.))
+        return max(0., float(inside.max())) if len(inside) else 0.
+
+    def overlap(self, hands, bodies, parts):
+        """Deepest overlap with any piece over matching rows of gripper poses and body poses."""
+        clouds = [surface_points(raw) for raw in parts]
+        reach = self.reach + np.array([np.linalg.norm(cloud, axis=1).max() for cloud in clouds])
+        deepest = 0.
+        for hand, poses in zip(np.asarray(hands, float), np.asarray(bodies, float), strict=True):
+            for i in np.flatnonzero(np.linalg.norm(poses[:, :3] - self.centre(hand), axis=1) < reach):
+                deepest = max(deepest, self.depth(hand, clouds[i] @ rotation(poses[i, 3:]).T + poses[i, :3]))
+        return deepest
+
+
 class Arm:
     """Kinematics and collision volumes of the robot file; holds no pile."""
 
@@ -117,6 +161,7 @@ class Arm:
         from legophys import robot_file  # Optional native simulator dependency.
 
         self.world, self.robot = robot_file.load(path)
+        self.camera = Camera(self.robot.doc['mjcf_source'])
         self.home = np.asarray(self.world.joints(), float)
         low, high = np.asarray(self.world.arm_limits())[5]
         self.opened, self.fully_open = low + OPEN_FRACTION * (high - low), high
@@ -247,6 +292,15 @@ class Arm:
             if inside.any():
                 return True
         return False
+
+    def camera_clear(self, waypoints, tree):
+        """Whether the camera's lens and board stay out of the points in ``tree`` at each of these joint positions."""
+        for q in waypoints:
+            hand = np.asarray(self.world.arm_fk(list(map(float, q)))[4], float)
+            near = tree.query_ball_point(self.camera.centre(hand), self.camera.reach)
+            if near and self.camera.depth(hand, tree.data[near]) > 0:
+                return False
+        return True
 
     def clear(self, waypoints, tree, step=0.04, touch=False):
         """Joint-linear motion between waypoints touches nothing in ``tree``."""
@@ -419,6 +473,8 @@ def plan_grasp(arm, scene, target, rng, tries=40):
                     why = 'arm would hit the pile'
                 elif not arm.reaches([np.r_[above, opened], np.r_[at, opened]]):
                     why = 'hand would jam against the arm'
+                elif not arm.camera_clear([np.r_[q, opened] for q in (above, at, grip)], everything):
+                    why = 'camera would pass through a piece'
                 else:
                     return dict(heading=heading, pitch=pitch, above=above, at=at, grip=grip, meets=meets, lift=lift, opened=opened)
     raise NoPlan(why)
@@ -485,7 +541,8 @@ def plan_place(arm, scene, target, rng):
         raise NoPlan('no clear place on the table')
     for goal, gap in goals:
         path = carry_path(arm, lift, grasp['heading'], grasp['pitch'], lifted, cloud, goal, np.r_[grasp['lift'], CLOSED])
-        if path and arm.clear([np.r_[grasp['lift'], CLOSED], *path[0][::3], path[0][-1], path[1][-1], np.r_[path[1][-1][:5], arm.opened]], tree, touch=True):
+        if (path and arm.camera_clear([*path[0][::3], path[1][-1]], tree)
+                and arm.clear([np.r_[grasp['lift'], CLOSED], *path[0][::3], path[0][-1], path[1][-1], np.r_[path[1][-1][:5], arm.opened]], tree, touch=True)):
             return dict(grasp, goal=goal.tolist(), goal_gap=float(gap))
     raise NoPlan('no reachable place goal')
 
@@ -533,34 +590,46 @@ def push_stroke(arm, cloud, centre, goal, seed, gap=.006, tip=.007):
     return None
 
 
-def plan_push(arm, scene, target, rng):
-    """Push a piece in any direction in reach. It may lie on others, nudge them, or tip.
+def push_leg(centre, goal):
+    """Where one stroke should bring the piece: long ways are split, because a pushed piece slowly drifts off the jaws."""
+    travel = np.asarray(goal) - centre[:2]
+    distance = np.linalg.norm(travel)
+    return np.asarray(goal) if distance <= 1.25 * PUSH_LEG else centre[:2] + travel * PUSH_LEG / distance
 
-    Whether to look for a long way or a goal beside other pieces is drawn once, so neither loses out to
-    whichever goals are easiest. Within that choice clear ways come first.
+
+def plan_push(arm, scene, target, rng):
+    """Push a free piece to open table, well away from the others.
+
+    Nothing may lie on it, but it may lie on others. The goal keeps ``PUSH_GAP`` to every other piece. Ways that
+    lead past the other pieces come first, then the clearest goals; other pieces may still be pushed along.
     """
+    if covered(scene, target):
+        raise NoPlan('something lies on top of the piece')
     cloud, centre = scene.clouds[target], scene.centre(target)
-    bottom = cloud[:, 2].min()
     others = scene.others(target)
-    beside = others[others[:, 2] > bottom + .0015]
+    everything, own = cKDTree(others[:, :2]), cKDTree(np.vstack([others, cloud]))
+    beside = others[others[:, 2] > cloud[:, 2].min() + .0015]
     level = cKDTree(beside[:, :2]) if len(beside) else None
-    own = cKDTree(np.vstack([others, cloud]))
     footprint = cloud[::3, :2]
-    long, close, options = rng.random() < LONG_SHARE, rng.random() < CLOSE_SHARE, []
-    for angle in np.arange(16) * math.pi / 8 + rng.uniform(0, math.pi / 8):
+    options = []
+    for angle in np.arange(24) * math.pi / 12 + rng.uniform(0, math.pi / 12):
         direction = np.array([math.cos(angle), math.sin(angle)])
-        for reach in (SHORT_PUSH, LONG_PUSH):
-            distance = rng.uniform(*reach)
+        for distance in np.arange(*PUSH, .02) + rng.uniform(0, .02):
             goal = centre[:2] + direction * distance
-            if .14 <= np.linalg.norm(goal) <= .28:
-                gaps = [level.query(footprint + direction * distance * s)[0].min() if level else 1. for s in np.linspace(.2, 1, 5)]
-                order = ((reach is LONG_PUSH) != long, close and gaps[-1] > CLOSE, -min(*gaps, .003), rng.random())
-                options.append((order, goal, float(gaps[-1])))
-    why = 'no push goal in reach'
-    for _, goal, gap in sorted(options, key=lambda option: option[0]):
-        stroke = push_stroke(arm, cloud, centre, goal, arm.home)
-        if stroke is None:
+            if not .14 <= np.linalg.norm(goal) <= .28 or abs(math.atan2(goal[1], goal[0])) > math.pi / 2:
+                continue
+            gap = float(everything.query(footprint + direction * distance)[0].min())
+            if gap >= PUSH_GAP:
+                blocked = level is not None and min(level.query(footprint + direction * d)[0].min() for d in np.arange(.01, distance, .01)) < .001
+                options.append(((blocked, -min(gap, CLEAR_GAP), distance * rng.random()), goal, gap))  # Mostly shorter ways, which record faster.
+    why = 'no open table in reach'
+    for _, goal, gap in sorted(options, key=lambda option: option[0])[:12]:
+        stroke = push_stroke(arm, cloud, centre, push_leg(centre, goal), arm.home)
+        if stroke is None or arm.ik([*goal, TABLE_Z + .02], 0., stroke['leave']) is None:
             why = 'push out of reach'
+            continue
+        if not arm.camera_clear([*stroke['path'][::5], stroke['path'][-1]], own):
+            why = 'camera would pass through a piece'
             continue
         if (arm.clear([np.r_[arm.home[:5], CLOSED], stroke['above']], own)
                 and arm.clear([stroke['above'], stroke['path'][0]], own, touch=True)):

@@ -154,17 +154,45 @@ def test_the_swinging_jaw_stays_off_the_table_on_flat_pieces(arm):
     assert arm.site(np.r_[plan['grip'], planner.CLOSED])[2] < arm.site(np.r_[plan['at'], planner.CLOSED])[2] + 1e-6
 
 
-def test_a_share_of_pushes_goes_far(arm):
-    scene = planner.Scene((SLAB, BRICK), np.array([[.2, 0., REST, *FLAT], [.2, .2, REST, *FLAT]]), [])
-    far = [np.linalg.norm(np.subtract(planner.plan_push(arm, scene, 0, np.random.default_rng(seed))['goal'], scene.centre(0)[:2])) for seed in range(40)]
-    assert min(far) >= planner.SHORT_PUSH[0] and max(far) <= planner.LONG_PUSH[1]
-    assert 6 <= sum(d > planner.SHORT_PUSH[1] for d in far) <= 20
+def test_pushes_take_a_free_piece_to_open_table_past_the_others(arm):
+    beside = np.array([[.2, 0., REST, *FLAT], [.2, .04, REST, *FLAT]])
+    scene = planner.Scene((SLAB, BRICK), beside, [])
+    goals = []
+    for seed in range(12):
+        plan = planner.plan_push(arm, scene, 0, np.random.default_rng(seed))
+        shift = np.subtract(plan['goal'], scene.centre(0)[:2])
+        other = cKDTree(scene.clouds[1][:, :2])
+        assert other.query(scene.clouds[0][:, :2] + shift)[0].min() >= planner.PUSH_GAP and plan['goal_gap'] >= planner.PUSH_GAP
+        assert min(other.query(scene.clouds[0][:, :2] + shift * s)[0].min() for s in np.linspace(0, 1, 40)) > .001
+        goals.append(np.linalg.norm(shift))
+    assert max(goals) > .08
+    on_top = planner.Scene((SLAB, BRICK), np.array([[.2, 0., REST, *FLAT], [.2, 0., REST + .0096, *FLAT]]), [])
+    with pytest.raises(planner.NoPlan, match='on top'):
+        planner.plan_push(arm, on_top, 0, np.random.default_rng(0))
 
 
-@pytest.mark.parametrize('command', ('push', 'place'))
-def test_a_share_of_goals_lies_beside_other_pieces_without_overlapping_them(arm, monkeypatch, command):
+def test_long_pushes_are_split_into_strokes():
+    centre = np.array([.2, 0., 0.])
+    np.testing.assert_allclose(planner.push_leg(centre, [.2, .08]), [.2, .08])
+    np.testing.assert_allclose(planner.push_leg(centre, [.2, .15]), [.2, planner.PUSH_LEG])
+
+
+def test_a_push_reports_what_it_did_to_the_other_pieces():
+    from types import SimpleNamespace
+    from so101 import demo_recorder
+
+    demo = object.__new__(demo_recorder.Demonstration)
+    before = np.array([[.2, 0., REST, *FLAT], [.2, -.05, REST, *FLAT]])
+    demo.scene, demo.target, demo.cloud = planner.Scene((SLAB, SLAB), before, []), 0, planner.surface_points(SLAB)
+    demo.world = SimpleNamespace(poses=lambda: [[.2, .1, REST, *FLAT], [.2, -.09, REST, *FLAT]])
+    demo.recorder = SimpleNamespace(start=before.tolist())
+    width = np.ptp(demo.cloud[:, 1]) * 1e3
+    assert demo.surroundings() == pytest.approx(dict(room_mm=190 - width, others_moved_mm=40), abs=.5)
+
+
+def test_a_share_of_place_goals_lies_beside_other_pieces_without_overlapping_them(arm, monkeypatch):
     poses = np.array([[.2, 0., REST, *FLAT], [.2, .06, REST, *FLAT]])
-    scene = planner.Scene((SLAB, BRICK), poses, [])
+    scene, command = planner.Scene((SLAB, BRICK), poses, []), 'place'
 
     def gaps(share):
         monkeypatch.setattr(planner, 'CLOSE_SHARE', share)

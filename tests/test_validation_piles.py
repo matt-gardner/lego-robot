@@ -73,6 +73,16 @@ def test_recordings_on_reserved_piles_never_train(reserved, monkeypatch, capsys)
     assert SftView(reserved.root / 'sft/revisions' / current(reserved.root / 'sft')).held_digest == before
 
 
+def test_held_back_commands_are_counted_and_join_later(reserved, capsys):
+    reserved.recording('g', pile='pile_0003', parts=3, scale=.002)
+    reserved.recording('p', pile='pile_0003', parts=3, phrase='push', scale=.0015)
+    capsys.readouterr()
+    assert publish_sft_view.update(reserved.root, hold=['push']) == {}
+    assert json.loads(capsys.readouterr().out)['held_back'] == {'push': 1} and split(reserved)[0] == {'a', 'b', 'g'}
+    publish_sft_view.update(reserved.root)
+    assert split(reserved)[0] == {'a', 'b', 'g', 'p'}
+
+
 def test_the_render_check_accepts_validation_recordings_and_training_does_not(reserved):
     from so101.control_model.dense_render_request import Admission
     reserved.recording('v1', pile='pile_0004', parts=4, scale=.001)

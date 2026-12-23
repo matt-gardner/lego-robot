@@ -92,20 +92,22 @@ def validation_counts(report):
     return dict(Counter(row['command'] for row in report['recordings'].values() if row['pile_sha256'] in piles))
 
 
-def update(data, dry_run=False):
-    """Returns the failures by recording ID."""
+def update(data, dry_run=False, hold=()):
+    """Returns the failures by recording ID. New recordings of the commands in ``hold`` stay out and are only counted."""
     store = data / 'sft'
     report = SftView(store / 'revisions' / current(store)).report
     del report['successful_episodes']
     known, candidate = set(report['recordings']), copy.deepcopy(report)
     skipped = add_new(candidate, data / 'trajectories')
     new = sorted(set(candidate['recordings']) - known)
-    failures = refuse(candidate, data / 'trajectories', new)
-    if failures:
-        new = [name for name in new if name not in failures]
+    held = {name: 'held back for now' for name in new if candidate['recordings'][name]['command'] in hold}
+    holding = dict(Counter(candidate['recordings'][name]['command'] for name in held))
+    failures = refuse(candidate, data / 'trajectories', [name for name in new if name not in held])
+    if failures or held:
+        new = [name for name in new if name not in failures and name not in held]
         good = {candidate['recordings'][name]['recording_sha256'] for name in new}
         candidate = copy.deepcopy(report)
-        skipped = add_new(candidate, data / 'trajectories', failed=failures, only=good)
+        skipped = add_new(candidate, data / 'trajectories', failed={**failures, **held}, only=good)
     if new:
         # The statistics stay fixed for a run; say so when the data has moved away from them.
         warnings = normalization_warnings(candidate['normalization'], training_joints(candidate, data / 'trajectories'))
@@ -123,13 +125,13 @@ def update(data, dry_run=False):
             # A recording saved since the first scan has not been rendered; it waits for the next run.
             rendered = {candidate['recordings'][name]['recording_sha256'] for name in new}
             candidate = report
-            skipped = add_new(candidate, data / 'trajectories', failed=failures, only=rendered)
+            skipped = add_new(candidate, data / 'trajectories', failed={**failures, **held}, only=rendered)
     added = len(candidate['recordings']) - len(known)
     if added and not dry_run:
         publish(store, candidate)
     if not dry_run:
         atomic_json(store / 'render_failures.json', dict(checked_at=time.time(), revision=current(store), failures=failures))
-    print(json.dumps(dict(time=time.strftime('%Y-%m-%d %H:%M:%S'), new=len(new), added=added, render_failures=failures, published=bool(added and not dry_run),
+    print(json.dumps(dict(time=time.strftime('%Y-%m-%d %H:%M:%S'), new=len(new), added=added, held_back=holding, render_failures=failures, published=bool(added and not dry_run),
                           revision=current(store), recordings=len(candidate['recordings']), new_validation=validation_counts(candidate),
                           waiting_validation=dict(Counter(why.split(': ')[1] for why in skipped.values() if why.startswith(WAITING))),
                           normalization_warnings=candidate.get('normalization_warnings', []), excluded=candidate['summary']['excluded'] if added else None,
@@ -142,6 +144,7 @@ def main():
     parser.add_argument('data', type=Path)
     parser.add_argument('--watch', action='store_true', help='Repeat until stopped')
     parser.add_argument('--every', type=float, default=1800, help='Seconds between checks with --watch')
+    parser.add_argument('--hold', nargs='+', default=(), choices=('view', 'grasp', 'place', 'push'), help='Keep new recordings of these commands out and count them')
     parser.add_argument('--dry-run', action='store_true', help='Render and report, publish nothing')
     args = parser.parse_args()
     args.data = args.data.absolute()
@@ -150,7 +153,7 @@ def main():
     with (args.data / 'sft/.publish.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         while True:
-            failures = update(args.data, args.dry_run)
+            failures = update(args.data, args.dry_run, args.hold)
             if not args.watch:
                 return bool(failures)
             time.sleep(args.every)
