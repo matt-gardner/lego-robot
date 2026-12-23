@@ -127,7 +127,9 @@ def test_a_stopped_run_continues_on_a_corrected_view(lego_data):
     report['reserved_entries'].append(dict(pile_sha256='0' * 64, prefix_sha256=None, recording_sha256=None, seed=None))
     publish(old.store, report)
     new = Snapshot(old.store)
-    state = dict(step=1, log=dict(dataset=dict(normalization=view.report['normalization']), ready_checkpoint_plan=plan,
+    # A saved run keeps its statistics in single precision; the view has all digits.
+    single = {k: np.asarray(v, np.float32).tolist() for k, v in view.report['normalization'].items()}
+    state = dict(step=1, log=dict(dataset=dict(normalization=single), ready_checkpoint_plan=plan,
                                   run_config=dict(dense_data_identity=identity(view), validation_sources=list(view.report['validation_segments']))))
     change_evaluation(state, new.view)
     plan = state['log']['ready_checkpoint_plan']
