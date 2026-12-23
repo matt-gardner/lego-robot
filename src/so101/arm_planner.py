@@ -15,12 +15,18 @@ from scipy.spatial import ConvexHull, Delaunay, QhullError, cKDTree
 TABLE_Z = -0.003
 CLOSED = -0.17453
 OPEN_FRACTION = 0.3  # Wider openings sweep the hinged jaw through neighbouring pieces.
+OPENINGS = np.array([.15, .08])  # Jaw angles beyond contact, tried before the full opening; about 12 and 6 mm.
 REACH = (0.15, 0.26)
 AZIMUTH = math.radians(75)
 MARGIN = 0.001  # Added to every arm shape in clearance tests.
+FINGERS = (4, 5)  # Gripper body with the fixed jaw, and the hinged jaw.
+TOUCH = 0.002  # Overlap with loose neighbours the fingers may have while reaching in.
+PITCHES = tuple(math.radians(d) for d in (0, -15, 15, -30, 30, -45, -60))
 PAD_BELOW, PAD_ABOVE = 0.0084, 0.0021  # Fixed-jaw pad extent about the grasp site.
+TABLE_CLEARANCE = 0.001  # Fixed pad to table.
 JAW_CLEARANCE = 0.0035  # Pad to piece while descending; covers static-friction position error.
 MAX_GRASP_WIDTH = 0.018
+MIN_PAD_CONTACT = 0.0035  # Least height of piece between the pads.
 FINGER_HALF_WIDTH = 0.005
 MAX_SIDE_SLOPE = math.tan(math.radians(15))  # Steeper leans squeeze a piece out of the vertical jaws.
 VIEW_PIXELS = 3072  # Visible target pixels required in a 640x480 wrist frame.
@@ -100,57 +106,95 @@ class Arm:
         self.home = np.asarray(self.world.joints(), float)
         low, high = np.asarray(self.world.arm_limits())[5]
         self.opened, self.fully_open = low + OPEN_FRACTION * (high - low), high
-        self.shapes = []
+        self.shapes, self.hands = [], {}
         for link, shapes in enumerate(self.robot.doc['description']['links']):
             for shape in shapes:
                 kind, size = shape['kind'], np.asarray(shape['size'], float)
                 if kind == 'mesh':
                     corners = np.asarray(shape['vertices'], float).reshape(-1, 3)
                     out = corners - corners.mean(0)
-                    out *= 1 + MARGIN / np.maximum(np.linalg.norm(out, axis=1, keepdims=True), 1e-6)
-                    data, radius = Delaunay(corners.mean(0) + out), np.linalg.norm(corners, axis=1).max()
+                    length = np.maximum(np.linalg.norm(out, axis=1, keepdims=True), 1e-6)
+                    data = [Delaunay(corners.mean(0) + out * np.maximum(1 + margin / length, .1)) for margin in (MARGIN, -TOUCH)]
+                    radius = np.linalg.norm(corners, axis=1).max()
                 elif kind == 'box':
-                    data, radius = size, np.linalg.norm(size)
+                    data, radius = [size, size], np.linalg.norm(size)
                 elif kind in ('sphere', 'capsule'):
-                    data = (size[0], size[1] if kind == 'capsule' else 0.)
-                    radius = sum(data)
+                    data = [(size[0], size[1] if kind == 'capsule' else 0.)] * 2
+                    radius = sum(data[0])
                 else:
                     raise ValueError(f'unsupported arm shape {kind}')
                 self.shapes.append((link, kind, np.asarray(shape['pose']['xyz'], float), rotation(shape['pose']['quat']), data, radius + 2 * MARGIN))
 
-    def ik(self, position, heading, seed):
-        q, _, _, ok = self.robot.ik(self.world, 'grasp', list(map(float, position)), float(heading), seed=list(map(float, seed)))
+    def ik(self, position, heading, seed, pitch=0.):
+        """Joints holding the grasp site at ``position``; ``pitch`` leans the gripper within the arm's own plane."""
+        solve = lambda seed, **extra: self.robot.ik(self.world, 'grasp', list(map(float, position)), float(heading), seed=list(map(float, seed)), **extra)
+        q, _, _, ok = solve(seed)
+        for _ in range(2 if pitch else 0):  # The arm's plane depends on the pan angle, so refine it once.
+            goal = self.lean(q, pitch) @ rotation([math.cos(heading / 2), 0., 0., math.sin(heading / 2)])
+            q, _, _, ok = solve(q, desired_rot=goal.tolist(), rotation_tolerance=.03)
         return np.asarray(q[:5]) if ok else None
+
+    def lean(self, q, pitch):
+        """Rotation by ``pitch`` about the arm's bending axis at joints ``q``; positive leans the fingers inward."""
+        return rotation([math.cos(pitch / 2), *(self.bend(q) * math.sin(pitch / 2))])
+
+    def bend(self, q):
+        """Horizontal axis the wrist bends about at joints ``q``."""
+        bent = np.array(q, float)
+        bent[3] += .01
+        turn = rotation(self.site(bent)[3:]) @ rotation(self.site(q)[3:]).T
+        axis = np.array([turn[2, 1] - turn[1, 2], turn[0, 2] - turn[2, 0], turn[1, 0] - turn[0, 1]])
+        return axis / np.linalg.norm(axis)
 
     def site(self, q, name='grasp'):
         return np.asarray(self.robot.site_pose(self.world, name, q))
 
-    def hits(self, q, tree):
-        """Whether any arm shape at joints ``q`` contains one of the points in ``tree``."""
-        links = self.world.arm_fk(list(map(float, q)))
-        for link, kind, position, turn, data, radius in self.shapes:
-            base = rotation(links[link][3:])
-            centre = np.asarray(links[link][:3]) + base @ position
+    def hits(self, q, tree, touch=False):
+        """Whether any arm shape at joints ``q`` contains one of the points in ``tree``.
+
+        With ``touch`` the two fingers may press ``TOUCH`` into loose pieces, which simply shift.
+        """
+        return self._hits(self.world.arm_fk(list(map(float, q))), range(6), tree, touch)
+
+    def hand_hits(self, site, turn, jaw, tree):
+        """The same test for the gripper alone, placed without solving for the arm."""
+        if jaw not in self.hands:
+            q = np.r_[self.home[:5], jaw]
+            pose, links = self.site(q), self.world.arm_fk(q.tolist())
+            back = rotation(pose[3:]).T
+            self.hands[jaw] = {link: (back @ (np.asarray(links[link][:3]) - pose[:3]), back @ rotation(links[link][3:])) for link in FINGERS}
+        links = {link: (site + turn @ position, turn @ base) for link, (position, base) in self.hands[jaw].items()}
+        return self._hits(links, FINGERS, tree, True)
+
+    def _hits(self, links, moving, tree, touch):
+        for link, kind, position, turn, shapes, radius in self.shapes:
+            if link not in moving:
+                continue
+            frame = links[link]
+            origin, base = frame if isinstance(links, dict) else (np.asarray(frame[:3]), rotation(frame[3:]))
+            centre = origin + base @ position
             near = tree.query_ball_point(centre, radius)
             if not near:
                 continue
+            soft = touch and link in FINGERS
+            data, margin = shapes[soft], -TOUCH if soft else MARGIN
             local = (tree.data[near] - centre) @ (base @ turn)
             if kind == 'box':
-                inside = (np.abs(local) <= data + MARGIN).all(1)
+                inside = (np.abs(local) <= data + margin).all(1)
             elif kind == 'mesh':
                 inside = data.find_simplex(local) >= 0
             else:
                 local[:, 2] -= np.clip(local[:, 2], -data[1], data[1])
-                inside = np.linalg.norm(local, axis=1) <= data[0] + MARGIN
+                inside = np.linalg.norm(local, axis=1) <= data[0] + margin
             if inside.any():
                 return True
         return False
 
-    def clear(self, waypoints, tree, step=0.04):
+    def clear(self, waypoints, tree, step=0.04, touch=False):
         """Joint-linear motion between waypoints touches nothing in ``tree``."""
         for a, b in zip(waypoints, waypoints[1:]):
             count = max(1, int(np.abs(np.subtract(b, a)).max() / step))
-            if any(self.hits(a + (b - a) * i / count, tree) for i in range(count + 1)):
+            if any(self.hits(a + (b - a) * i / count, tree, touch) for i in range(count + 1)):
                 return False
         return True
 
@@ -197,15 +241,13 @@ def covered(scene, target):
     return count
 
 
-def upright(pose):
-    return np.abs(rotation(pose[3:])[2]).max() > .985
-
-
-def grasp_sites(cloud, heading):
+def grasp_sites(cloud, heading, floor=None):
     """Places along a piece where both pads meet steep sides, nearest its middle first.
 
-    Only the slice under the fingers has to fit the jaws, so the free end of a
-    long or partly buried piece is a valid grasp.
+    ``cloud`` is in the gripper's own upright frame. Only the slice under the
+    fingers has to fit the jaws, so the free end of a long or partly buried
+    piece is a valid grasp. Each place is offered at the best depth and then
+    shallower, where the fingertips clear lower neighbours.
     """
     axis = np.array([math.cos(heading), math.sin(heading)])
     middle = (cloud[:, :2].min(0) + cloud[:, :2].max(0)) / 2
@@ -230,90 +272,130 @@ def grasp_sites(cloud, heading):
         if np.ptp(z) > .002 and max(abs(np.polyfit(z, edge, 1)[0]) for edge in (left, right)) > MAX_SIDE_SLOPE:
             continue
         grip = max(min((z[0] + z[-1]) / 2, height.mean(), z[0] - .003), z[-1])
-        site = max(grip + (PAD_BELOW - PAD_ABOVE) / 2, TABLE_Z + .001 + PAD_BELOW)
+        deepest = grip + (PAD_BELOW - PAD_ABOVE) / 2
+        if floor is not None:
+            deepest = max(deepest, floor + TABLE_CLEARANCE + PAD_BELOW)
         point = middle + axis * (low - JAW_CLEARANCE + .00735) + np.array([-axis[1], axis[0]]) * offset
-        yield np.r_[point, site]
+        for site in np.arange(deepest, max(deepest, z[0] - MIN_PAD_CONTACT + PAD_BELOW) + 1e-9, .002):
+            yield np.r_[point, site]
 
 
-def plan_grasp(arm, scene, target, rng):
-    """Any piece with a reachable, collision-free grasp qualifies, including one under other pieces."""
-    tree, cloud = cKDTree(scene.others(target)), scene.clouds[target]
-    turn = rotation(scene.poses[target][3:])
-    edge = turn[:2, np.argmax(np.linalg.norm(turn[:2], axis=0))]  # The most horizontal body axis.
-    yaw = math.atan2(edge[1], edge[0])
+def plan_grasp(arm, scene, target, rng, flat=False, tries=40):
+    """Any piece with a reachable grasp qualifies, including one that leans or lies under others.
+
+    The gripper may lean, and may brush loose neighbours. ``flat`` keeps only
+    grasps after which straightening the gripper leaves the piece level.
+    """
+    cloud, centre, piece = scene.clouds[target], scene.centre(target), rotation(scene.poses[target][3:])
+    others = scene.others(target)
+    tree = cKDTree(np.vstack([others[np.linalg.norm(others[:, :2] - centre[:2], axis=1) < .2], table_points(centre)]))
+    everything, own = cKDTree(others), cKDTree(cloud)
+    start = arm.ik([*centre[:2], max(centre[2], TABLE_Z + .015)], 0., arm.home)
+    if start is None:
+        start = arm.home[:5]
     why = 'no graspable sides'
-    for quarter in rng.permutation(4):
-        heading = yaw + quarter * math.pi / 2
-        for site in grasp_sites(cloud, heading):
-            at = arm.ik(site, heading, arm.home)
-            above = None if at is None else next((q for dz in np.arange(.05, .0149, -.005)
-                                                  if (q := arm.ik(site + [0, 0, dz], heading, np.r_[at, 0.])) is not None), None)
-            if above is None:
-                why = 'grasp out of reach'
-                continue
-            path = [np.r_[arm.home[:5], arm.opened], np.r_[above, arm.opened], np.r_[at, arm.opened], np.r_[at, CLOSED]]
-            if not arm.clear(path[1:3], tree, step=.1) or not arm.clear(path, tree):
-                why = 'arm would hit another piece'
-                continue
-            return dict(heading=heading, above=above, at=at)
+    bend, up = arm.bend(np.r_[start, 0.]), int(np.abs(piece[2]).argmax())
+    up = piece[:, up] * np.sign(piece[2, up])
+    aligned = math.atan2(bend @ np.cross([0., 0., 1.], up), up[2])  # Leans the gripper with the piece.
+    matches = abs(up @ bend) < math.sin(math.radians(10)) and abs(aligned) < math.radians(60)
+    if flat and not matches:
+        raise NoPlan('piece leans across the arm, so it cannot be set down flat')
+    for pitch in ([aligned] if matches else []) + ([] if flat else list(PITCHES)):
+        lean = arm.lean(np.r_[start, 0.], pitch)
+        axes = lean.T @ piece
+        level = axes[:2, np.linalg.norm(axes[:2], axis=0) > .5]
+        headings = [math.atan2(y, x) + turn for x, y in level.T for turn in (0., math.pi)]
+        for i in rng.permutation(len(headings)):
+            heading = headings[i]
+            turn = lean @ rotation([math.cos(heading / 2), 0., 0., math.sin(heading / 2)])
+            for local in grasp_sites(cloud @ lean, heading, TABLE_Z if abs(pitch) < .05 else None):
+                site = lean @ local
+                closing = np.linspace(arm.opened, CLOSED, 24)
+                meets = next((float(jaw) for jaw in closing if arm.hand_hits(site, turn, float(jaw), own)), CLOSED)
+                # The hinged jaw stops at the piece. Opening only a little fits between close neighbours.
+                opened = next((float(jaw) for jaw in (*OPENINGS + meets, arm.opened) if jaw <= arm.opened and not any(
+                    arm.hand_hits(site, turn, float(j), tree) for j in np.linspace(jaw, meets, 4))), None)
+                if opened is None:
+                    why = 'no room for the fingers' if why.startswith('no g') else why
+                    continue
+                if tries == 0:
+                    raise NoPlan(why)
+                tries -= 1
+                at = arm.ik(site, heading, np.r_[start, 0.], pitch)
+                above = None if at is None else next((q for d in (.05, .04, .03, .02) if (q := arm.ik(site + lean[:, 2] * d, heading, np.r_[at, 0.], pitch)) is not None), None)
+                lift = None if at is None else next((q for d in (.05, .04, .03, .02) if (q := arm.ik(site + [0, 0, d], heading, np.r_[at, 0.], pitch)) is not None), None)
+                if above is None or lift is None:
+                    why = 'grasp out of reach'
+                    continue
+                if (arm.clear([np.r_[above, opened], np.r_[at, opened]], everything, touch=True)
+                        and arm.clear([np.r_[arm.home[:5], arm.opened], np.r_[above, opened]], everything)):
+                    return dict(heading=heading, pitch=pitch, above=above, at=at, lift=lift, opened=opened)
+                why = 'arm would hit the pile'
     raise NoPlan(why)
 
 
-def carry_path(arm, start, heading, offset, goal, drop, seed):
-    """Joints carrying a held piece to ``goal``, then down by ``drop``; the gripper turns with the arm's azimuth."""
-    azimuth = math.atan2(start[1], start[0])
+def carry_path(arm, site, heading, pitch, piece, cloud, goal, seed):
+    """Joints carrying a held piece to ``goal`` and lowering it onto the table.
 
-    def pose(xy):
-        site = np.asarray(xy) + offset
-        for _ in range(3):
-            turn = math.atan2(site[1], site[0]) - azimuth
-            c, s = math.cos(turn), math.sin(turn)
-            site = np.asarray(xy) + np.array([[c, -s], [s, c]]) @ offset
-        return site, heading + turn
-    end, _ = pose(goal)
-    a, b = math.atan2(start[1], start[0]), math.atan2(end[1], end[0])
-    r0, r1 = np.linalg.norm(start[:2]), np.linalg.norm(end)
-    count = max(2, int(max(abs(b - a) * max(r0, r1), abs(r1 - r0)) / .005))
+    ``site`` and ``piece`` are the measured gripper and piece poses. On the way
+    the gripper turns with the arm's azimuth and straightens to vertical.
+    """
+    grip = rotation(site[3:])
+    held, hold = grip.T @ (piece[:3] - site[:3]), grip.T @ rotation(piece[3:])
+    first = math.atan2(site[1], site[0])
+    angle = math.atan2(goal[1], goal[0])
+    for _ in range(4):
+        turn = heading + angle - first
+        final = rotation([math.cos(turn / 2), 0., 0., math.sin(turn / 2)])
+        end = np.asarray(goal) - (final @ held)[:2]
+        angle = math.atan2(end[1], end[0])
+    lowest = (cloud @ (final @ hold).T)[:, 2].min() + (final @ held)[2]
+    r0, r1 = np.linalg.norm(site[:2]), np.linalg.norm(end)
+    count = max(2, int(max(abs(angle - first) * max(r0, r1), abs(r1 - r0), abs(pitch) * .1) / .005))
     across, down = [], []
     for u in np.arange(1, count + 1) / count:  # An arc about the base stays inside the reach band.
-        angle, radius = a + (b - a) * u, r0 + (r1 - r0) * u
-        q = arm.ik([radius * math.cos(angle), radius * math.sin(angle), start[2]], heading + angle - azimuth, seed)
+        a, r = first + (angle - first) * u, r0 + (r1 - r0) * u
+        q = arm.ik([r * math.cos(a), r * math.sin(a), site[2]], heading + a - first, seed, pitch * (1 - u))
         if q is None:
             return None
         seed = np.r_[q, CLOSED]
         across.append(seed)
-    count = max(1, int(drop / .002))
+    height, floor = site[2], TABLE_Z - .0005 - lowest
+    count = max(1, int((height - floor) / .002))
     for i in range(1, count + 1):
-        q = arm.ik([*end, start[2] - drop * i / count], heading + b - azimuth, seed)
+        q = arm.ik([*end, height + (floor - height) * i / count], turn, seed)
         if q is None:
             return None
         seed = np.r_[q, CLOSED]
         down.append(seed)
-    return across, down, heading + b - azimuth
+    return across, down, turn
 
 
 def plan_place(arm, scene, target, rng):
-    if not upright(scene.poses[target]):
-        raise NoPlan('piece is too tilted to set down flat')
-    grasp = plan_grasp(arm, scene, target, rng)
-    others, cloud = scene.others(target), scene.clouds[target]
+    grasp = plan_grasp(arm, scene, target, rng, flat=True)
+    others, piece, cloud = scene.others(target), scene.poses[target], surface_points(scene.parts[target])
     tree = cKDTree(others)
-    body = scene.poses[target][:2]
-    reach = np.linalg.norm(cloud[:, :2] - body, axis=1).max()
-    lift = arm.site(np.r_[grasp['above'], CLOSED])[:3]
+    reach = np.linalg.norm(cloud, axis=1).max()
+    before, lift = arm.site(np.r_[grasp['at'], CLOSED]), arm.site(np.r_[grasp['lift'], CLOSED])
+    lifted = np.r_[piece[:3] + lift[:3] - before[:3], piece[3:]]
     grid = [(r * math.cos(a), r * math.sin(a)) for r in np.arange(.15, .261, .01) for a in np.radians(np.arange(-90, 91, 5))]
-    low = others[others[:, 2] < TABLE_Z + .05]
-    gaps = cKDTree(low[:, :2]).query(grid)[0]
-    goals = [np.asarray(g) for g, gap in zip(grid, gaps) if gap > max(.045, reach + .02) and np.linalg.norm(np.subtract(g, body)) > .05]
+    gaps = cKDTree(others[others[:, 2] < TABLE_Z + .05][:, :2]).query(grid)[0]
+    goals = [np.asarray(g) for g, gap in zip(grid, gaps) if gap > max(.03, reach + .015) and np.linalg.norm(np.subtract(g, piece[:2])) > .05]
     if not goals:
         raise NoPlan('no clear place on the table')
     rng.shuffle(goals)
-    for goal in goals[:8]:
-        drop = lift[2] - arm.site(np.r_[grasp['at'], CLOSED])[2] + cloud[:, 2].min() - TABLE_Z
-        path = carry_path(arm, lift, grasp['heading'], lift[:2] - body, goal, drop, np.r_[grasp['above'], CLOSED])
-        if path and arm.clear([np.r_[grasp['above'], CLOSED], *path[0][::3], path[0][-1], path[1][-1]], tree):
+    for goal in goals[:12]:
+        path = carry_path(arm, lift, grasp['heading'], grasp['pitch'], lifted, cloud, goal, np.r_[grasp['lift'], CLOSED])
+        if path and arm.clear([np.r_[grasp['lift'], CLOSED], *path[0][::3], path[0][-1], path[1][-1]], tree, touch=True):
             return dict(grasp, goal=goal.tolist())
     raise NoPlan('no reachable place goal')
+
+
+def table_points(centre, half=.04, spacing=.003):
+    """The table surface near a piece, as obstacle points; fingers may not dig into it."""
+    axis = np.arange(-half, half, spacing)
+    x, y = np.meshgrid(axis, axis)
+    return np.c_[centre[0] + x.ravel(), centre[1] + y.ravel(), np.full(x.size, TABLE_Z - TOUCH)]
 
 
 def push_stroke(arm, cloud, centre, goal, seed, gap=.014, past=.016, tip=.007):
@@ -341,30 +423,31 @@ def push_stroke(arm, cloud, centre, goal, seed, gap=.014, past=.016, tip=.007):
 
 
 def plan_push(arm, scene, target, rng):
+    """Slide a piece in a direction it can stay flat in, clearest first. It may lie on others and nudge them."""
     cloud, centre = scene.clouds[target], scene.centre(target)
     height, bottom = np.ptp(cloud[:, 2]), cloud[:, 2].min()
-    if height < .005 or bottom > TABLE_Z + .003 or not upright(scene.poses[target]):
-        raise NoPlan('piece cannot slide on the table')
     others = scene.others(target)
-    level = cKDTree(others[others[:, 2] > bottom + .0015][:, :2])
-    tree, own = cKDTree(others), cKDTree(np.vstack([others, cloud]))
+    beside = others[others[:, 2] > bottom + .0015]
+    level = cKDTree(beside[:, :2]) if len(beside) else None
+    own = cKDTree(np.vstack([others, cloud]))
     footprint = cloud[::3, :2]
-    why = 'no clear push direction'
-    for angle in rng.permutation(16) * math.pi / 8 + rng.uniform(0, math.pi / 8):
+    options = []
+    for angle in np.arange(16) * math.pi / 8 + rng.uniform(0, math.pi / 8):
         direction, distance = np.array([math.cos(angle), math.sin(angle)]), rng.uniform(.02, .05)
         goal = centre[:2] + direction * distance
-        if not .14 <= np.linalg.norm(goal) <= .28 or np.ptp(cloud[:, :2] @ direction) < 1.1 * height:  # Tall pieces tip.
-            continue
-        if min(level.query(footprint + direction * distance * s)[0].min() for s in np.linspace(0, 1, 6)) < .003:
-            continue
+        if .14 <= np.linalg.norm(goal) <= .28 and np.ptp(cloud[:, :2] @ direction) >= height:  # Taller pieces tip.
+            gap = min(level.query(footprint + direction * distance * s)[0].min() for s in np.linspace(.2, 1, 5)) if level else 1.
+            options.append((-min(gap, .003), rng.random(), goal))
+    why = 'piece would tip in every direction in reach'
+    for _, _, goal in sorted(options, key=lambda option: option[:2]):
         stroke = push_stroke(arm, cloud, centre, goal, arm.home)
         if stroke is None:
             why = 'push out of reach'
             continue
-        if (arm.clear([np.r_[arm.home[:5], CLOSED], stroke['above'], stroke['path'][0]], own)
-                and arm.clear(stroke['path'][::3] + [stroke['leave']], tree)):
+        if (arm.clear([np.r_[arm.home[:5], CLOSED], stroke['above']], own)
+                and arm.clear([stroke['above'], stroke['path'][0]], own, touch=True)):
             return dict(stroke, goal=goal.tolist())
-        why = 'arm would hit another piece'
+        why = 'no room behind the piece for the closed jaws'
     raise NoPlan(why)
 
 
@@ -427,8 +510,10 @@ def plan_view(arm, scene, target, rng):
     out = centre[:2] / np.linalg.norm(centre[:2])
     options = [(dz, back, side, turn) for dz in np.arange(.04, .105, .01) for back in np.arange(-.08, .081, .02)
                for side in np.arange(-.06, .061, .02) for turn in np.radians((-60, -30, 0, 30, 60))]
-    why = 'no centred view in reach'
-    for i in rng.permutation(len(options)):
+    why, looks = 'no centred view in reach', 0
+    for i in rng.permutation(len(options))[:400]:
+        if looks == 8:
+            break
         dz, back, side, turn = options[i]
         site = np.r_[centre[:2] - out * back + np.array([-out[1], out[0]]) * side, centre[2] + dz]
         heading = math.atan2(out[1], out[0]) + turn
@@ -437,13 +522,15 @@ def plan_view(arm, scene, target, rng):
             continue
         q = np.r_[q, CLOSED]
         seen = image_position(arm.site(q, 'wrist_cam'), centre, fovy)
-        if seen is None or max(abs(seen[0] - .5), abs(seen[1] - .5)) > .1 or not .10 <= seen[2] <= .15:
+        if seen is None or max(abs(seen[0] - .5), abs(seen[1] - .5)) > .1 or not .07 <= seen[2] <= .15:
             continue
         up = arm.ik(np.r_[site[:2], max(site[2], others[:, 2].max() + .06)], heading, q)
         path = [np.r_[arm.home[:5], CLOSED], *([] if up is None else [np.r_[up, CLOSED]]), q]
         if not arm.clear(path, tree):
             why = 'arm would hit a piece'
-        elif wrist.pixels(q, scene.poses, target) < 1.1 * VIEW_PIXELS:
+            continue
+        looks += 1
+        if wrist.pixels(q, scene.poses, target) < 1.1 * VIEW_PIXELS:
             why = 'piece is hidden or too small'
         else:
             return dict(path=path[1:], wrist=wrist, fovy=fovy)

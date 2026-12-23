@@ -80,8 +80,8 @@ def arm():
 
 
 def test_a_covered_piece_is_planned_by_its_free_end(arm):
-    poses = np.array([[.2, 0., REST, *FLAT], [.21, 0., REST + .0096, *FLAT]])
-    scene = planner.Scene((SLAB, BRICK), poses, [])
+    poses = np.array([[.2, 0., REST, *FLAT], [.205, 0., REST + .0096, *FLAT]])
+    scene = planner.Scene((SLAB, block('cover', .016, .024, .0096)), poses, [])
     plan = planner.plan(arm, scene, 'grasp', 0, np.random.default_rng(0))
     assert arm.site(np.r_[plan['at'], planner.CLOSED])[0] < .197
     assert arm.clear([np.r_[plan['above'], arm.opened], np.r_[plan['at'], arm.opened]], cKDTree(scene.others(0)))

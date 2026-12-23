@@ -64,7 +64,7 @@ class Recorder:
         self.q, self.dq = [world.joints()], [world.joint_velocities()]
         self.observations = []
         self.touching, self.touched_piece, self.touched_target, self.pinched = set(), 0, 0, 0
-        self.held = self.badly_held = 0
+        self.held = self.supported = self.loose = 0
         self.support = deque(maxlen=round(.9 / DT))
         world.configure_impulse_ledger()
         self._observe()
@@ -96,7 +96,8 @@ class Recorder:
         if self.phase == 'hold':
             supported = any(self.target + 1 in (int(a), int(b)) and gap <= 1e-4 for a, b, gap, *_ in self.world.current_contacts())
             self.held += 1
-            self.badly_held += supported or not {4, 5} <= self.touching
+            self.supported += supported
+            self.loose += not {4, 5} <= self.touching
         if self.command == 'place' and self.phase == 'rest':
             self.support.append(sum(v[2] for _, v in self._impulses('static', 'impulse_on_b_world_ns')))
 
@@ -132,6 +133,12 @@ class Recorder:
                 return True
         self.request = points[-1].copy()
         return False
+
+    def settle_at(self, target, seconds=.3, rounds=2):
+        """Lead the command by the remaining joint error; servo friction otherwise stops the arm millimetres short."""
+        for _ in range(rounds):
+            error = np.clip(np.asarray(target)[:5] - np.asarray(self.world.joints())[:5], -.03, .03)
+            self.move([np.r_[self.request[:5] + error, self.request[5]]], seconds)
 
     def channels(self):
         time, phase, q, arm, bodies = zip(*self.observations)
@@ -198,11 +205,12 @@ class Demonstration:
 
     def pick(self):
         plan = self.plan
-        self.phase('approach').move([np.r_[plan['above'], self.arm.opened]], 2.5)
-        self.phase('descend').move([np.r_[plan['at'], self.arm.opened]], 1.5)
-        self.phase('close').move([np.r_[plan['at'], CLOSED]], 1.)
+        self.phase('approach').move([np.r_[plan['above'], plan['opened']]], 2.5)
+        self.phase('descend').move([np.r_[plan['at'], plan['opened']]], 1.5)
+        self.recorder.settle_at(plan['at'])
+        self.phase('close').move([np.r_[self.recorder.request[:5], CLOSED]], 1.)
         self.recorder.hold(.3)
-        self.phase('lift').move([np.r_[plan['above'], CLOSED]], 1.5)
+        self.phase('lift').move([np.r_[plan['lift'], CLOSED]], 1.5)
         self.recorder.hold(.3)
         if self.pose[2] - self.start[2] < .01 or not {4, 5} <= self.recorder.touching:
             raise Failed('piece was not picked up')
@@ -216,21 +224,22 @@ class Demonstration:
         rise = .035 - (points[:, 2].min() - max([TABLE_Z, *below]))
         if rise > 0:
             site = self.arm.site(self.world.joints())[:3]
-            q = self.arm.ik(site + [0, 0, rise], self.plan['heading'], self.recorder.request)
+            q = self.arm.ik(site + [0, 0, rise], self.plan['heading'], self.recorder.request, self.plan['pitch'])
             if q is not None:
                 self.recorder.move([np.r_[q, CLOSED]], 1.2)
                 self.recorder.hold(.3)
         before = self.in_hand()
         self.phase('hold').hold(1.4)
         slip = float(np.linalg.norm(self.in_hand() - before) * 1e3)
-        return not self.recorder.badly_held and slip <= 2, dict(slip_mm=slip, badly_held_ticks=int(self.recorder.badly_held))
+        rec = self.recorder  # A jaw contact may flicker for a tick or two while the piece stays put.
+        good = not rec.supported and rec.loose <= .05 * rec.held and slip <= 2
+        return good, dict(slip_mm=slip, supported_ticks=int(rec.supported), loose_ticks=int(rec.loose))
 
     def place(self):
         self.pick()
         arm, recorder, goal = self.arm, self.recorder, np.asarray(self.plan['goal'])
-        site = arm.site(self.world.joints())[:3]
-        drop = self.points()[:, 2].min() - TABLE_Z + .0005
-        path = planner.carry_path(arm, site, self.plan['heading'], site[:2] - self.pose[:2], goal, drop, recorder.request)
+        site = arm.site(self.world.joints())
+        path = planner.carry_path(arm, site, self.plan['heading'], self.plan['pitch'], self.pose, self.cloud, goal, recorder.request)
         if path is None:
             raise Failed('goal is out of reach with the piece as held')
         across, down, heading = path

@@ -32,6 +32,7 @@ from so101.trajectory_data import iter_trajectories, save_trajectory
 COMMANDS = ('view', 'grasp', 'push', 'place')
 ROBOT = 'robot-6d84c23507dfb4d2a61217d4f78f64821a04b528e817d146f95735064da59176.json'
 DIRECTIONS, DISTANCES = 6, 3
+SEARCH_SECONDS = 180  # Planning budget per attempt; dense piles take the longest.
 
 
 def cell_range(low, high, count, index):
@@ -51,17 +52,22 @@ def attempt(data, out, pile_id, command, cell, used, seed):
     row = dict(pile=pile_id, command=command, cell=cell, seed=seed)
     arm, pile = load_arm(str(data / 'robot' / ROBOT)), load_pile(data / 'piles' / pile_id)
     walls = [(centre, half) for centre, half, *_ in pile.static_boxes]
-    refused = Counter()
+    refused, tried = Counter(), 0
     targets = [int(i) for i in rng.permutation(len(pile.poses)) if int(i) not in used]
-    for i in range(60):
-        if not targets or time.time() - started > 60:
-            break
-        target = targets[i % len(targets)]
+    while targets and time.time() - started < SEARCH_SECONDS:
+        target = targets[tried % len(targets)]
+        tried += 1
         azimuth = rng.uniform(*cell_range(-planner.AZIMUTH, planner.AZIMUTH, DIRECTIONS, cell[0]))
-        radius, turn = rng.uniform(*cell_range(*planner.REACH, DISTANCES, cell[1])), rng.uniform(-math.pi, math.pi)
-        scene = planner.place_scene(pile.part_bytes, pile.poses, walls, target, azimuth, radius, turn)
+        radius = rng.uniform(*cell_range(*planner.REACH, DISTANCES, cell[1]))
+        for turn in rng.uniform(-math.pi, math.pi, 30):  # Turn the pile until it leaves the robot base free.
+            scene = planner.place_scene(pile.part_bytes, pile.poses, walls, target, azimuth, radius, turn)
+            if planner.base_is_clear(arm, scene):
+                break
+        else:
+            refused['pile overlaps the robot base'] += 1
+            continue
         try:
-            plan = planner.plan(arm, scene, command, target, rng)
+            plan = planner.PLANNERS[command](arm, scene, target, rng)
         except planner.NoPlan as error:
             refused[str(error)] += 1
             continue
