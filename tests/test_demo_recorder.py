@@ -104,6 +104,17 @@ def test_tall_pieces_may_be_pushed_and_leaning_pieces_placed(arm):
     assert len(planner.plan(arm, scene, 'place', 1, np.random.default_rng(0))['goal']) == 2
 
 
+def test_the_swinging_jaw_stays_off_the_table_on_flat_pieces(arm):
+    tile = np.array([[.2, 0., planner.TABLE_Z + .0016, *FLAT], [.2, .1, REST, *FLAT]])
+    plan = planner.plan(arm, planner.Scene((block('tile', .024, .008, .0032), BRICK), tile, []), 'grasp', 0, np.random.default_rng(0))
+    near = plan['meets'] + .05
+    for q, jaws in ((plan['at'], (plan['opened'], near)), (plan['grip'], (plan['meets'],))):
+        site = arm.site(np.r_[q, planner.CLOSED])
+        for jaw in np.linspace(jaws[0], jaws[-1], 5):
+            assert site[2] - arm.finger_drop(planner.rotation(site[3:]), float(jaw)) > planner.TABLE_Z + .0003
+    assert arm.site(np.r_[plan['grip'], planner.CLOSED])[2] < arm.site(np.r_[plan['at'], planner.CLOSED])[2] + 1e-6
+
+
 def test_push_strokes_start_at_the_piece_itself_and_stay_out_of_the_arms_fold(arm):
     slab = planner.surface_points(SLAB) + [.2, 0., REST]
     hook = planner.surface_points(BRICK) + [.12, .06, REST]  # Widens the outline toward the arm, off the line of the push.

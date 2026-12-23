@@ -25,6 +25,7 @@ TOUCH = 0.002  # Overlap with loose neighbours the fingers may have while reachi
 PITCHES = tuple(math.radians(d) for d in (0, -15, 15, -30, 30, -45, -60))
 PAD_BELOW, PAD_ABOVE = 0.0084, 0.0021  # Fixed-jaw pad extent about the grasp site.
 TABLE_CLEARANCE = 0.001  # Fixed pad to table.
+SWEEP_CLEARANCE = 0.0007  # Lowest finger point to table while the jaw swings.
 JAW_CLEARANCE = 0.002  # Pad to piece while descending; a wider gap drags low pieces out of the closing jaws.
 MAX_GRASP_WIDTH = 0.018
 MIN_PAD_CONTACT = 0.0035  # Least height of piece between the pads.
@@ -188,6 +189,20 @@ class Arm:
         links = {link: (site + turn @ position, turn @ base) for link, (position, base) in self.hands[jaw].items()}
         return self._hits(links, FINGERS, tree, True)
 
+    def finger_drop(self, turn, jaw):
+        """How far the lowest finger point lies below the grasp site with the gripper turned to ``turn``."""
+        self.hand_hits(np.zeros(3), turn, jaw, cKDTree([[9., 9., 9.]]))  # Fills self.hands for this jaw angle.
+        lowest = 0.
+        for link, kind, position, shape_turn, shapes, _ in self.shapes:
+            if link in FINGERS and kind in ('mesh', 'box'):
+                offset, base = self.hands[jaw][link]
+                frame = turn @ base
+                size = shapes[0]
+                corners = size.points if kind == 'mesh' else np.stack(np.meshgrid(*np.c_[-size, size], indexing='ij'), -1).reshape(-1, 3)
+                heights = (turn @ offset + frame @ position)[2] + corners @ (frame @ shape_turn)[2]
+                lowest = min(lowest, heights.min() + (MARGIN if kind == 'mesh' else 0.))  # Mesh corners carry the margin.
+        return -lowest
+
     def _hits(self, links, moving, tree, touch):
         for link, kind, position, turn, shapes, radius in self.shapes:
             if link not in moving:
@@ -344,10 +359,14 @@ def plan_grasp(arm, scene, target, rng, tries=40):
                 if tries == 0:
                     raise NoPlan(why)
                 tries -= 1
+                # The hinged jaw dips as it swings, so start higher and come down as it reaches the piece.
+                raises = [max(0., TABLE_Z + SWEEP_CLEARANCE + arm.finger_drop(turn, float(j)) - site[2]) for j in np.linspace(opened, meets, 6)]
+                low, site = site + [0, 0, raises[-1]], site + [0, 0, max(raises)]
                 at = arm.ik(site, heading, np.r_[start, 0.], pitch)
+                grip = None if at is None else arm.ik(low, heading, np.r_[at, 0.], pitch)
                 above = None if at is None else next((q for d in (.05, .04, .03, .02) if (q := arm.ik(site + lean[:, 2] * d, heading, np.r_[at, 0.], pitch)) is not None), None)
                 lift = None if at is None else next((q for d in (.05, .04, .03, .02) if (q := arm.ik(site + [0, 0, d], heading, np.r_[at, 0.], pitch)) is not None), None)
-                if above is None or lift is None:
+                if above is None or lift is None or grip is None:
                     why = 'grasp out of reach'
                     continue
                 if not (arm.clear([np.r_[above, opened], np.r_[at, opened]], everything, touch=True)
@@ -356,7 +375,7 @@ def plan_grasp(arm, scene, target, rng, tries=40):
                 elif not arm.reaches([np.r_[above, opened], np.r_[at, opened]]):
                     why = 'hand would jam against the arm'
                 else:
-                    return dict(heading=heading, pitch=pitch, above=above, at=at, lift=lift, opened=opened)
+                    return dict(heading=heading, pitch=pitch, above=above, at=at, grip=grip, meets=meets, lift=lift, opened=opened)
     raise NoPlan(why)
 
 
@@ -403,7 +422,7 @@ def plan_place(arm, scene, target, rng):
     others, piece, cloud = scene.others(target), scene.poses[target], surface_points(scene.parts[target])
     tree = cKDTree(others)
     reach = np.linalg.norm(cloud, axis=1).max()
-    before, lift = arm.site(np.r_[grasp['at'], CLOSED]), arm.site(np.r_[grasp['lift'], CLOSED])
+    before, lift = arm.site(np.r_[grasp['grip'], CLOSED]), arm.site(np.r_[grasp['lift'], CLOSED])
     lifted = np.r_[piece[:3] + lift[:3] - before[:3], piece[3:]]
     grid = [(r * math.cos(a), r * math.sin(a)) for r in np.arange(.15, .261, .01) for a in np.radians(np.arange(-90, 91, 5))]
     gaps = cKDTree(others[others[:, 2] < TABLE_Z + .05][:, :2]).query(grid)[0]

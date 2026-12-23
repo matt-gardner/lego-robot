@@ -209,7 +209,9 @@ class Demonstration:
         self.phase('approach').move([np.r_[plan['above'], plan['opened']]], 2.5)
         self.phase('descend').move([np.r_[plan['at'], plan['opened']]], 1.5)
         self.recorder.settle_at(plan['at'])
-        self.phase('close').move([np.r_[self.recorder.request[:5], CLOSED]], 1.)
+        lead = self.recorder.request[:5] - plan['at']
+        near = min(plan['opened'], plan['meets'] + .05)  # Come down over the last few millimetres of closing.
+        self.phase('close').move([np.r_[plan['at'] + lead, near], np.r_[plan['grip'] + lead, plan['meets']], np.r_[plan['grip'] + lead, CLOSED]], 1.)
         self.recorder.hold(.3)
         self.phase('lift').move([np.r_[plan['lift'], CLOSED]], 1.5)
         self.recorder.hold(.3)
