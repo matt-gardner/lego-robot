@@ -121,7 +121,7 @@ def test_a_recording_that_does_not_render_is_named_and_left_out(lego_data):
     lego_data.recording('good', scale=.001)
     lego_data.recording('bad', scale=.002)
     report = json.loads((view.root / 'collection.json').read_text())
-    skipped = add_new(report, lego_data.root / 'trajectories', failed={'bad': 'ValueError: no'})
+    skipped = add_new(report, lego_data.root / 'trajectories', failed={'bad': 'render failed: ValueError: no'})
     assert skipped == {'bad': 'render failed: ValueError: no'} and 'good' in report['recordings'] and 'bad' not in report['recordings']
     assert report['summary']['excluded'] == {'render failed: ValueError: no': 1}
 
@@ -150,11 +150,14 @@ def test_a_recording_saved_during_the_render_check_waits_for_the_next_run(lego_d
         return set(json.loads((store / 'revisions' / current(store) / 'collection.json').read_text())['recordings'])
 
     monkeypatch.setattr(publish_sft_view, 'render', render)
+    monkeypatch.setattr(publish_sft_view, 'problem', lambda recording: 'left behind' if recording.doc['recording_id'] == 'dropped' else '')
+    lego_data.recording('dropped', scale=.004)
+    refused = {'dropped': 'outcome check failed: left behind'}
     before = recordings()
-    assert publish_sft_view.update(lego_data.root) == {'bad': 'ValueError: no'}
+    assert publish_sft_view.update(lego_data.root) == {'bad': 'render failed: ValueError: no', **refused}
     assert recordings() == before | {'good'}
-    assert json.loads((lego_data.root / 'sft/render_failures.json').read_text())['failures'] == {'bad': 'ValueError: no'}
-    assert publish_sft_view.update(lego_data.root) == {}
+    assert json.loads((lego_data.root / 'sft/render_failures.json').read_text())['failures'] == {'bad': 'render failed: ValueError: no', **refused}
+    assert publish_sft_view.update(lego_data.root) == refused
     assert checked == [['bad', 'good'], ['bad', 'late']] and recordings() == before | {'good', 'bad', 'late'}
 
 
