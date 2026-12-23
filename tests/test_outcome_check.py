@@ -30,18 +30,20 @@ BAD = {  # Real recordings marked as successes: four and two of the new recorder
     'pile_1036/traj_c50c63cfa7b89d8f56f0': 'from the goal', 'pile_1055/traj_209199bb57acafcd868c': 'from the goal'}
 
 
-def recording(command, phases, gripper, piece, goal=None):
-    """One frame per phase name; positions are ``[x, y, z]`` and nothing turns."""
+def recording(command, phases, gripper, piece, goal=None, others=()):
+    """One frame per phase name; positions are ``[x, y, z]`` and nothing turns. ``others`` are bricks that lie still."""
     poses = lambda at: np.c_[np.asarray(at, float), np.tile([1., 0, 0, 0], (len(at), 1))]
     arm = np.zeros((len(phases), 6, 7))
     arm[:, outcome_check.GRIPPER] = poses(gripper)
-    channels = dict(tick_phase=np.array(phases), arm_poses_xyz_wxyz=arm, body_poses_xyz_wxyz=poses(piece)[:, None])
+    bodies = np.stack([poses(piece), *(poses([at] * len(phases)) for at in others)], 1)
+    channels = dict(tick_phase=np.array(phases), arm_poses_xyz_wxyz=arm, body_poses_xyz_wxyz=bodies)
 
     class Recording(dict):
         doc = dict(success=True)
         command = {}
+        static_boxes = []
         observation_ticks = np.arange(len(phases))
-        pile = SimpleNamespace(part_bytes=[BRICK])
+        pile = SimpleNamespace(part_bytes=[BRICK] * bodies.shape[1])
     made = Recording(channels)
     made.command = dict(phrase=command, target_index=0, goal_xy=goal)
     return made
@@ -64,8 +66,11 @@ def test_a_held_piece_rises_with_the_gripper():
 def test_a_placed_or_pushed_piece_ends_at_its_goal():
     place = lambda end: recording('place', ['approach', 'close', 'lift', 'rest'], HAND, [[.2, 0, .01], [.2, 0, .01], [.2, 0, .06], [*end, .01]], goal=[.2, .1])
     assert problem(place([.2, .109])) == '' and '11.0 mm from the goal' in problem(place([.2, .111]))
-    push = lambda end: recording('push', ['push', 'rest'], HAND[:2], [[.2, 0, .01], [*end, .01]], goal=[.23, 0])
+    push = lambda end, *others: recording('push', ['push', 'rest'], HAND[:2], [[.2, 0, .01], [*end, .01]], goal=[.23, 0], others=others or [[.2, .2, .01]])
     assert problem(push([.223, 0])) == '' and '9.0 mm from the goal' in problem(push([.221, 0]))
+    # Bricks are 32 by 16 mm: this one's long side is 25 or 15 mm from the goal outline, or it lies on the target.
+    assert problem(push([.23, 0], [.23, .041, .01])) == '' and '15.0 mm from another piece' in problem(push([.23, 0], [.23, .031, .01]))
+    assert problem(push([.23, 0], [.2, 0, .02])) == '1 other piece lay on the pushed piece at the start'
     near = recording('push', ['push', 'rest'], HAND[:2], [[.2, 0, .01], [.205, 0, .01]], goal=[.206, 0])
     assert 'moved only 5.0 mm' in problem(near)
 
@@ -78,7 +83,6 @@ def test_known_false_successes_are_refused():
 
 
 def test_removed_recordings_stay_out_and_their_validation_piles_stay_reserved(lego_data, monkeypatch):
-    import correct_sft_view
     for i, pile in enumerate(('pile_0001', 'pile_0001', 'pile_0002', 'pile_0003')):
         lego_data.recording(f'r{i}', pile=pile, scale=.001 * (i + 1), frames=700)
     view, _ = lego_data.view(held=['r2', 'r3'])
@@ -87,12 +91,11 @@ def test_removed_recordings_stay_out_and_their_validation_piles_stay_reserved(le
     del report['successful_episodes']
     with pytest.raises(ValueError, match='not in the view'):
         remove(report, trajectories, ['pile_0001/traj_none'])
-    monkeypatch.setattr(correct_sft_view, 'problem', lambda _: '')
     with pytest.raises(ValueError, match='would add'):
         remove(report, trajectories, ['pile_0001/traj_r0'])
     report = SftView(view.root).report
     del report['successful_episodes']
-    monkeypatch.setattr(correct_sft_view, 'problem', lambda _: 'left behind')
+    monkeypatch.setattr(outcome_check, 'problem', lambda _: 'left behind')
     counts = remove(report, trajectories, ['pile_0001/traj_r0', 'pile_0002/traj_r2'])
     assert counts == {('training', 'grasp'): 1, ('validation', 'grasp'): 1}
     after = publish(view.root.parents[1], report)

@@ -9,14 +9,16 @@ import json
 from types import SimpleNamespace
 
 import numpy as np
+from scipy.spatial import cKDTree
 
-from so101.arm_planner import VIEW_PIXELS, Scene, WristView, image_position, rotation, surface_points
+from so101.arm_planner import VIEW_PIXELS, Scene, WristView, covered, image_position, rotation, surface_points
 
 CONTAINER_DATA = '/mnt/dockyard/lego-robot-data'
 GRIPPER = 4  # Row of the gripper in ``arm_poses_xyz_wxyz``.
 RISE, LEFT_BEHIND = .01, .02  # Metres. A held piece may turn in the jaws, which moves its origin up to 15 mm.
 PLACED, PUSHED, PUSHED_AT_LEAST = .01, .008, .01
 OFF_CENTRE = .15  # Fraction of the image.
+GOAL_GAP = .02  # Matt wants pushes away from the pile. The planner aims for more; this is the least we keep.
 
 
 @lru_cache(maxsize=512)
@@ -71,6 +73,22 @@ def _seen(trajectory, phase, poses, target):
     return ''
 
 
+def push_start(trajectory):
+    """``(pieces above the target, metres between the goal and the nearest other piece)`` as a push begins.
+
+    The gap runs from the piece's outline, moved to the goal as it lies, to any piece higher than its underside,
+    which may be lower at the end. Walls do not count.
+    """
+    target, goal = trajectory.command['target_index'], trajectory.command['goal_xy']
+    poses = trajectory['body_poses_xyz_wxyz']
+    scene = Scene(trajectory.pile.part_bytes, np.asarray(poses[0]), [])
+    cloud, others = scene.clouds[target], scene.others(target)
+    last = _cloud(trajectory.pile.part_bytes[target]) @ rotation(poses[-1, target, 3:]).T + poses[-1, target, :3]
+    beside = others[others[:, 2] > min(cloud[:, 2].min(), last[:, 2].min()) + .0015]
+    gap = cKDTree(beside[:, :2]).query(cloud[::3, :2] - scene.centre(target)[:2] + goal)[0].min() if len(beside) else np.inf
+    return covered(scene, target), float(gap)
+
+
 def problem(trajectory):
     """Why this recording is not an example of its command, or an empty string."""
     command, target, goal = (trajectory.command[k] for k in ('phrase', 'target_index', 'goal_xy'))
@@ -91,5 +109,10 @@ def problem(trajectory):
         error, moved = np.linalg.norm(last - goal), np.linalg.norm(last - first)
         if error > PUSHED:
             return f'the piece ended {error * 1e3:.1f} mm from the goal'
-        return f'the piece moved only {moved * 1e3:.1f} mm' if moved < PUSHED_AT_LEAST else ''
+        if moved < PUSHED_AT_LEAST:
+            return f'the piece moved only {moved * 1e3:.1f} mm'
+        above, gap = push_start(trajectory)
+        if above:
+            return f'{above} other piece{"s" * (above > 1)} lay on the pushed piece at the start'
+        return f'the goal is {gap * 1e3:.1f} mm from another piece' if gap < GOAL_GAP else ''
     return ''

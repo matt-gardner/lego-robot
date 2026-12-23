@@ -155,7 +155,7 @@ def test_a_recording_saved_during_the_render_check_waits_for_the_next_run(lego_d
             raise KeyError('goal_xy')
         return 'left behind' if recording.doc['recording_id'] == 'dropped' else ''
 
-    monkeypatch.setattr(publish_sft_view, 'problem', problem)
+    monkeypatch.setattr('so101.outcome_check.problem', problem)
     lego_data.recording('dropped', scale=.004)
     lego_data.recording('unreadable', scale=.005)
     refused = {'dropped': 'outcome check failed: left behind', 'unreadable': "outcome check could not run: KeyError: 'goal_xy'"}

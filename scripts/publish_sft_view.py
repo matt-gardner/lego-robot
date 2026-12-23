@@ -25,8 +25,8 @@ import shutil
 import sys
 import time
 
+from so101 import outcome_check
 from so101.cloud_checkpoint import atomic_json
-from so101.outcome_check import problem
 from so101.sft_view import SftView, add_new, current, normalization_warnings, publish, training_joints
 from so101.trajectory_data import load_trajectory
 
@@ -79,7 +79,7 @@ def refuse(report, trajectories, names):
     refused = {}
     for name in names:
         try:
-            if why := problem(load_trajectory(trajectories / report['recordings'][name]['trajectory'])):
+            if why := outcome_check.problem(load_trajectory(trajectories / report['recordings'][name]['trajectory'])):
                 refused[name] = f'outcome check failed: {why}'
         except Exception as error:  # One unreadable recording must not keep the others out.
             refused[name] = f'outcome check could not run: {type(error).__name__}: {error}'

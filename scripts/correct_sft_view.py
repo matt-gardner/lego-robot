@@ -2,7 +2,8 @@
 
 usage: correct_sft_view.py DATA [--remove FILE] [--validation {open,close}] [--dry-run]
 
-FILE names one ``pile_NNNN/traj_<id>`` per line; text after a ``#`` is ignored. The
+FILE names one ``pile_NNNN/traj_<id>`` at the start of each line; the rest of a line, and lines
+starting with ``#``, are ignored. The
 recordings themselves stay on disk. The pile of a removed validation recording stays
 reserved, so nothing recorded on it can enter training. ``publish_sft_view.py`` adds
 every eligible recording it lacks: a removed training recording stays out only if its
@@ -19,7 +20,7 @@ import json
 from pathlib import Path
 import subprocess
 
-from so101.outcome_check import problem
+from so101 import outcome_check
 from so101.sft_view import SftView, current, publish
 from so101.trajectory_data import load_trajectory
 
@@ -40,7 +41,7 @@ def remove(report, trajectories, names):
                 report['reserved_entries'].append(dict(pile_sha256=row['pile_sha256'], prefix_sha256=None, recording_sha256=row['recording_sha256'], seed=None))
         else:
             recording = load_trajectory(trajectories / name)
-            if recording.doc['success'] is True and not recording.doc['sft_exclusion'] and not problem(recording):
+            if recording.doc['success'] is True and not recording.doc['sft_exclusion'] and not outcome_check.problem(recording):
                 raise ValueError(f'the publisher would add {name} again; mark it excluded first')
         counts['validation' if name in held else 'training', row['command']] += 1
         del report['recordings'][rid]
@@ -69,7 +70,7 @@ def main():
         report = SftView(store / 'revisions' / current(store)).report
         del report['successful_episodes']
         if args.remove:
-            names = [text for line in args.remove.read_text().splitlines() if (text := line.split('#')[0].strip())]
+            names = [line.split()[0] for line in args.remove.read_text().splitlines() if line.strip() and not line.startswith('#')]
             for (split, command), count in sorted(remove(report, args.data.absolute() / 'trajectories', names).items()):
                 print(f'removed {count} {command} from {split}')
         if args.validation:
