@@ -7,7 +7,9 @@ import shutil
 import subprocess
 
 from so101.control_model.files import read, sha, write
-from so101.sft_view import SftView, current, motion_statistics
+from so101.control_model.rolling_native_admission import identity
+from so101.control_model.rolling_resident import digest
+from so101.sft_view import SftView, current, motion_statistics, same_normalization
 
 NEW_WEIGHT = 'model.history_motion_extra.weight'
 
@@ -32,6 +34,25 @@ def add_motion_inputs(state, motion):
     state['log']['run_config']['motion_inputs'] = motion['kind']
 
 
+def change_evaluation(state, view):
+    """Let a saved training state continue on a view whose validation set or training recordings changed.
+
+    Weights, optimizer, step count and schedule stay. The sampler starts a new pass, because
+    windows its plan reserved may be gone. Input and output scaling must be the same.
+    """
+    log = state['log']
+    config, plan = log['run_config'], dict(log['ready_checkpoint_plan'])
+    if plan.pop('sha256') != digest(plan):
+        raise ValueError('corrupt sampler checkpoint')
+    if not same_normalization(log['dataset']['normalization'], view.report['normalization']):
+        raise ValueError('the view has another normalization')
+    before = plan['pin']['revision']
+    plan.update(pin={'revision': view.revision}, epoch=plan['epoch'] + 1, expected=[], committed=[], historical_debt=[], repaid=[], carried=[], previous_round=None)
+    log['ready_checkpoint_plan'] = dict(plan, sha256=digest(plan))
+    config.update(dense_data_identity=identity(view), validation_sources=list(view.report['validation_segments']))
+    log.setdefault('evaluation_changes', []).append(dict(step=state['step'], before=before, after=view.revision))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('parent', type=Path)
@@ -39,6 +60,8 @@ def main():
     parser.add_argument('--store', type=Path, required=True, help='data/sft')
     parser.add_argument('--add-motion-inputs', choices=('off', 'changes', 'both'), default='off',
                         help='give the model scaled motion inputs from here on; they start at zero, so its first predictions are unchanged')
+    parser.add_argument('--new-evaluation', action='store_true',
+                        help='the view was corrected: continue the weights and optimizer with a new sampling plan and a fresh validation history')
     args = parser.parse_args()
     src, dst = args.parent, args.dest
     assert read(src / 'sync_status.json')['state'] != 'running'
@@ -52,22 +75,29 @@ def main():
     prepared = json.loads((src / 'prepared.json').read_text())
     out = dst / 'training'
     out.mkdir(parents=True)
-    if args.add_motion_inputs == 'off':
+    if args.add_motion_inputs == 'off' and not args.new_evaluation:
         os.link(blob, out / 'training_state.pt')
     else:
         import torch
 
         state = torch.load(blob, map_location='cpu', weights_only=False)
-        add_motion_inputs(state, dict(motion_statistics(SftView(root).report, args.store.resolve().parent / 'trajectories'), kind=args.add_motion_inputs))
+        receipt = dict(receipt, changed_from=receipt['training_state_sha256'])
+        if args.new_evaluation:
+            change_evaluation(state, SftView(root))
+            receipt['dense_data_identity'] = state['log']['run_config']['dense_data_identity']
+        if args.add_motion_inputs != 'off':
+            add_motion_inputs(state, dict(motion_statistics(SftView(root).report, args.store.resolve().parent / 'trajectories'), kind=args.add_motion_inputs))
+            receipt['motion_inputs_added_to'] = receipt['changed_from']
         torch.save(state, out / 'training_state.pt')
-        receipt = dict(receipt, training_state_sha256=sha(out / 'training_state.pt'), training_state_bytes=(out / 'training_state.pt').stat().st_size,
-                       saved_model_tensor_count=len(state['model']), adam_state_count=len(state['optimizer']['state']),
-                       motion_inputs_added_to=receipt['training_state_sha256'])
+        receipt.update(training_state_sha256=sha(out / 'training_state.pt'), training_state_bytes=(out / 'training_state.pt').stat().st_size,
+                       saved_model_tensor_count=len(state['model']), adam_state_count=len(state['optimizer']['state']))
     write(dst / 'parent-receipt.json', receipt)
     history = src / 'training/validation_history.json'
     if history.is_file():
-        write(out / 'validation_history.json', [h for h in read(history) if h['step'] <= receipt['step']])
-    if (src / 'training/validation_set.json').is_file():
+        # Scores on another validation set are kept for reference, not continued.
+        write(out / ('validation_history_before.json' if args.new_evaluation else 'validation_history.json'),
+              [h for h in read(history) if h['step'] <= receipt['step']])
+    if (src / 'training/validation_set.json').is_file() and not args.new_evaluation:
         shutil.copyfile(src / 'training/validation_set.json', out / 'validation_set.json')
     argv = []
     values = iter(prepared['argv'])

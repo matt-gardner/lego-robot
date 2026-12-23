@@ -3,9 +3,10 @@
 usage: publish_sft_view.py DATA [--watch] [--every SECONDS] [--dry-run]
 
 This is the only publisher, and it needs the Mac's Metal renderer. It lists
-recordings the current view lacks, sends one real window of each through the
-training render worker, and publishes a revision with those that rendered. A
-running trainer adopts it by itself.
+recordings the current view lacks, checks from the saved motion that each did
+what it was told, sends one real window of each through the training render
+worker, and publishes a revision with those that passed both. A running trainer
+adopts it by itself.
 
 A recording that fails stays out and is reported by name and error on stdout, in
 the view's excluded summary and in data/sft/render_failures.json. It is tried
@@ -24,8 +25,10 @@ import shutil
 import sys
 import time
 
+from so101 import outcome_check
 from so101.cloud_checkpoint import atomic_json
-from so101.sft_view import SftView, add_new, current, normalization_warnings, publish, training_joints
+from so101.sft_view import WAITING, SftView, add_new, current, normalization_warnings, publish, training_joints
+from so101.trajectory_data import load_trajectory
 
 
 def middle_window(view, name):
@@ -71,45 +74,67 @@ def render(root, names):
     return results.get()
 
 
+def refuse(report, trajectories, names):
+    """Reasons, by recording ID, why the saved motion does not carry out the command, whatever its success flag says."""
+    refused = {}
+    for name in names:
+        try:
+            if why := outcome_check.problem(load_trajectory(trajectories / report['recordings'][name]['trajectory'])):
+                refused[name] = f'outcome check failed: {why}'
+        except Exception as error:  # One unreadable recording must not keep the others out.
+            refused[name] = f'outcome check could not run: {type(error).__name__}: {error}'
+    return refused
+
+
 def validation_counts(report):
     """Recordings per command on the reserved validation piles."""
     piles = set(report.get('validation_piles', {}).values())
     return dict(Counter(row['command'] for row in report['recordings'].values() if row['pile_sha256'] in piles))
 
 
-def update(data, dry_run=False):
-    """Returns the failures by recording ID."""
+def update(data, dry_run=False, hold=()):
+    """Returns the failures by recording ID. New recordings of the commands in ``hold`` stay out and are only counted."""
     store = data / 'sft'
     report = SftView(store / 'revisions' / current(store)).report
     del report['successful_episodes']
     known, candidate = set(report['recordings']), copy.deepcopy(report)
     skipped = add_new(candidate, data / 'trajectories')
     new = sorted(set(candidate['recordings']) - known)
-    failures = {}
+    held = {name: 'held back for now' for name in new if candidate['recordings'][name]['command'] in hold}
+    holding = dict(Counter(candidate['recordings'][name]['command'] for name in held))
+    failures = refuse(candidate, data / 'trajectories', [name for name in new if name not in held])
+    if failures or held:
+        new = [name for name in new if name not in failures and name not in held]
+        good = {candidate['recordings'][name]['recording_sha256'] for name in new}
+        candidate = copy.deepcopy(report)
+        skipped = add_new(candidate, data / 'trajectories', failed={**failures, **held}, only=good)
     if new:
         # The statistics stay fixed for a run; say so when the data has moved away from them.
         warnings = normalization_warnings(candidate['normalization'], training_joints(candidate, data / 'trajectories'))
         candidate['normalization_warnings'] = report['normalization_warnings'] = warnings
         view = publish(store, candidate, activate=False)
         try:
-            failures = render(view.root, new)
+            unrendered = {name: f'render failed: {error}' for name, error in render(view.root, new).items()}
         except BaseException:
             shutil.rmtree(view.root)
             raise
-        if failures or dry_run:
+        failures.update(unrendered)
+        if unrendered or dry_run:
             shutil.rmtree(view.root)  # This revision will never be published.
-        if failures:
+        if unrendered:
             # A recording saved since the first scan has not been rendered; it waits for the next run.
             rendered = {candidate['recordings'][name]['recording_sha256'] for name in new}
             candidate = report
-            skipped = add_new(candidate, data / 'trajectories', failed=failures, only=rendered)
+            skipped = add_new(candidate, data / 'trajectories', failed={**failures, **held}, only=rendered)
     added = len(candidate['recordings']) - len(known)
     if added and not dry_run:
         publish(store, candidate)
     if not dry_run:
         atomic_json(store / 'render_failures.json', dict(checked_at=time.time(), revision=current(store), failures=failures))
-    print(json.dumps(dict(time=time.strftime('%Y-%m-%d %H:%M:%S'), new=len(new), added=added, render_failures=failures, published=bool(added and not dry_run),
-                          revision=current(store), recordings=len(candidate['recordings']), new_validation=validation_counts(candidate), normalization_warnings=candidate.get('normalization_warnings', []), excluded=candidate['summary']['excluded'] if added else None,
+    print(json.dumps(dict(time=time.strftime('%Y-%m-%d %H:%M:%S'), new=len(new), added=added, held_back=holding, render_failures=failures, published=bool(added and not dry_run),
+                          revision=current(store), recordings=len(candidate['recordings']), new_validation=validation_counts(candidate),
+                          waiting_validation=dict(Counter(why.split(': ')[1] for why in skipped.values() if why.startswith(WAITING))),
+                          normalization_warnings=candidate.get('normalization_warnings', []), excluded=candidate['summary']['excluded'] if added else None,
                           not_in_sft=len(skipped))), flush=True)
     return failures
 
@@ -119,6 +144,7 @@ def main():
     parser.add_argument('data', type=Path)
     parser.add_argument('--watch', action='store_true', help='Repeat until stopped')
     parser.add_argument('--every', type=float, default=1800, help='Seconds between checks with --watch')
+    parser.add_argument('--hold', nargs='+', default=(), choices=('view', 'grasp', 'place', 'push'), help='Keep new recordings of these commands out and count them')
     parser.add_argument('--dry-run', action='store_true', help='Render and report, publish nothing')
     args = parser.parse_args()
     args.data = args.data.absolute()
@@ -127,7 +153,7 @@ def main():
     with (args.data / 'sft/.publish.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         while True:
-            failures = update(args.data, args.dry_run)
+            failures = update(args.data, args.dry_run, args.hold)
             if not args.watch:
                 return bool(failures)
             time.sleep(args.every)

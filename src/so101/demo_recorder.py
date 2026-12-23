@@ -17,6 +17,7 @@ import time
 import zipfile
 
 import numpy as np
+from scipy.spatial import cKDTree
 
 from so101 import arm_planner as planner
 from so101.arm_planner import CLOSED, TABLE_Z, rotation
@@ -30,6 +31,8 @@ ENGINE_SHA256 = 'ca0b69a5dedae1eed54a321e10eb8c156321d976acf3bacc461544941538e04
 ENGINE_SETTINGS = {'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1', 'LEGOPHYS_STICK_DESAXCE': '0'}
 DT, FPS = .002, 30
 HELD_SHARE = .5  # Share of the hold in which each jaw must press on the piece.
+CAMERA_OVERLAP_MM = 1  # The camera's lens and board may go this far into a piece.
+PUSH_STROKES, PUSH_SPEED = 6, .02  # Metres a second, on average.
 CARRIED_MM = 25  # A piece may shift this far in the hand while lifted. Good grasps shifted up to 15 mm, lost pieces 60 or more.
 SETTLE_LIMIT, ATTEMPT_LIMIT = 900., 3600.  # Physics seconds. Slow bursts usually pass, so these only stop the worst scenes.
 
@@ -248,6 +251,8 @@ class Recorder:
 
 
 class Demonstration:
+    strokes, stuck = 0, False  # Of a push: strokes made, and whether it ended because no further one could be planned.
+
     def __init__(self, arm, scene, command, target, plan):
         self.arm, self.scene, self.plan, self.target, self.command = arm, scene, plan, target, command
         self.world = build_world(arm.robot, scene.parts, scene.poses, scene.walls)
@@ -282,7 +287,28 @@ class Demonstration:
     def run(self):
         self.recorder.request[5] = self.arm.opened if self.command in ('grasp', 'place') else CLOSED
         self.recorder.hold(.5)
-        return getattr(self, self.command)()
+        success, report = self.with_camera(*getattr(self, self.command)())
+        return success, report | (self.surroundings() if self.command == 'push' else {})
+
+    def surroundings(self):
+        """What a push did around it: room left beside the piece and the farthest any other piece moved. Recorded, never a reason to refuse."""
+        now = np.asarray(self.world.poses(), float)
+        others = [planner.surface_points(raw) @ rotation(pose[3:]).T + pose[:3] for i, (raw, pose) in enumerate(zip(self.scene.parts, now)) if i != self.target]
+        room = cKDTree(np.vstack(others)[:, :2]).query(self.points()[:, :2])[0].min() if others else 1.
+        moved = np.delete(np.linalg.norm(now[:, :3] - np.asarray(self.recorder.start, float)[:, :3], axis=1), self.target).max(initial=0.)
+        return dict(room_mm=float(room * 1e3), others_moved_mm=float(moved * 1e3), strokes=self.strokes, stuck=self.stuck)
+
+    def camera_overlap(self):
+        """Deepest that the camera's lens or board went into a piece so far, in millimetres, at camera frames."""
+        _, _, _, arm, bodies = zip(*self.recorder.observations)
+        return self.arm.camera.overlap([links[4] for links in arm], bodies, self.scene.parts) * 1e3
+
+    def with_camera(self, success, report):
+        """Refuse an otherwise good outcome if the camera passed through a piece: a real arm would have hit it."""
+        report = dict(report, camera_overlap_mm=self.camera_overlap())
+        if success and report['camera_overlap_mm'] > CAMERA_OVERLAP_MM:
+            return False, dict(report, failure='camera passed through a piece')
+        return success, report
 
     def phase(self, name):
         self.recorder.phase = name
@@ -409,18 +435,20 @@ class Demonstration:
     def push(self):
         recorder, goal, first = self.recorder, np.asarray(self.plan['goal']), self.centre()
         stroke = self.plan
-        for attempt in range(3):
+        for attempt in range(PUSH_STROKES):
             self.phase('approach').move([stroke['above']], 1.5 if attempt else 2.5)
             self.phase('descend').move(stroke['path'][:1], 1.5)
             recorder.hold(.2)
-            self.phase('push').move(stroke['path'], max(1.5, stroke['length'] / .01))
+            self.phase('push').move(stroke['path'], max(1.5, stroke['length'] / PUSH_SPEED))
             recorder.hold(.3)
             self.phase('retract').move([stroke['leave']], 1.2)
             left = goal - self.centre()[:2]
+            self.strokes = attempt + 1
             if np.linalg.norm(left) <= .003 or left @ (goal - first[:2]) <= 0:
                 break
-            stroke = planner.push_stroke(self.arm, self.points(), self.centre(), goal, np.asarray(self.world.joints()))
+            stroke = planner.next_stroke(self.arm, self.points(), self.centre(), goal, (np.asarray(self.world.joints()), self.arm.home))
             if stroke is None:
+                self.stuck = True
                 break
         recorder.move([np.r_[self.arm.home[:5], CLOSED]], 2.)
         self.phase('rest').hold(1.)
@@ -477,7 +505,7 @@ def replay(arm, trajectory, policy_rate=False):
             before = phase_and_state[1]()
         recorder.phase, recorder.request = str(phase), np.asarray(request, float)
         recorder.tick()
-    success, report = demo.view_result() if command == 'view' else getattr(demo, f'{command}_result')(before)
+    success, report = demo.with_camera(*(demo.view_result() if command == 'view' else getattr(demo, f'{command}_result')(before)))
     return bool(success), report, float(np.abs(np.asarray(recorder.q) - trajectory['tick_joint_positions_rad']).max())
 
 

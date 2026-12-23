@@ -18,6 +18,7 @@ import math
 import multiprocessing
 import os
 from pathlib import Path
+import subprocess
 import sys
 import time
 import traceback
@@ -37,12 +38,20 @@ COMMANDS = ('view', 'grasp', 'push', 'place')
 ROBOT = 'robot-6d84c23507dfb4d2a61217d4f78f64821a04b528e817d146f95735064da59176.json'
 DIRECTIONS, DISTANCES = 6, 3
 SEARCH_SECONDS = 180  # Planning budget per attempt; dense piles take the longest.
+BLOCKED_TRIES = 6  # Targets whose way leads through other pieces before the shortest such way is taken after all.
 TYPICAL_WINDOWS = dict(view=2, grasp=4, push=7, place=13)  # Non-overlapping training windows in one recording.
 
 
 def cell_range(low, high, count, index):
     width = (high - low) / count
     return low + index * width, low + (index + 1) * width
+
+
+@lru_cache(maxsize=1)
+def code_version():
+    """Commit this worker runs. Workers keep the code they started with, so each asks once, at its first attempt."""
+    result = subprocess.run(['git', '-C', str(Path(__file__).parent), 'rev-parse', '--short=8', 'HEAD'], capture_output=True, text=True)
+    return result.stdout.strip() or None
 
 
 @lru_cache(maxsize=1)
@@ -54,12 +63,15 @@ def load_arm(path):
 def attempt(data, out, pile_id, command, cell, used, seed):
     """Find one feasible piece and placement in this reach cell, then record it."""
     started, rng = time.time(), np.random.default_rng(seed)
-    row = dict(pile=pile_id, command=command, cell=cell, seed=seed, engine_sha256=ENGINE_SHA256, engine_settings=ENGINE_SETTINGS)
+    row = dict(pile=pile_id, command=command, cell=cell, seed=seed, engine_sha256=ENGINE_SHA256, engine_settings=ENGINE_SETTINGS, code=code_version())
     arm, pile = load_arm(str(data / 'robot' / ROBOT)), load_pile(data / 'piles' / pile_id)
     walls = [(centre, half) for centre, half, *_ in pile.static_boxes]
     refused, tried = Counter(), 0
-    resting = planner.Scene(pile.part_bytes, pile.poses, []).clouds
-    targets = [i for i in planner.target_order(resting, command, rng) if i not in used]
+    resting = planner.Scene(pile.part_bytes, pile.poses, [])
+    targets = [i for i in planner.target_order(resting.clouds, command, rng) if i not in used]
+    if command == 'push':
+        targets = [i for i in targets if not planner.covered(resting, i)]
+    chosen, blocked, shortest = None, 0, math.inf
     while targets and time.time() - started < SEARCH_SECONDS:
         target = targets[tried % len(targets)]
         tried += 1
@@ -77,10 +89,22 @@ def attempt(data, out, pile_id, command, cell, used, seed):
         except planner.NoPlan as error:
             refused[str(error)] += 1
             continue
-        placement = dict(target_azimuth_rad=azimuth, target_radius_m=radius, pile_turn_rad=turn, pieces_above=planner.covered(scene, target))
+        found = target, scene, plan, dict(target_azimuth_rad=azimuth, target_radius_m=radius, pile_turn_rad=turn, pieces_above=planner.covered(scene, target))
+        distance = np.linalg.norm(np.subtract(plan['goal'], scene.centre(target)[:2])) if 'blocked' in plan else 0.
+        if chosen is None or not plan.get('blocked') or distance < shortest:
+            chosen, shortest = found, distance
+        if not plan.get('blocked'):
+            break
+        blocked += 1  # Other pieces are in the way: see whether another target has a free one, or else a shorter one.
+        if blocked == BLOCKED_TRIES:
+            break
+    if chosen:
+        target, scene, plan, placement = chosen
         row.update(target=target, part=pile.part_ids[target], pieces=len(pile.poses), plan_s=time.time() - started, **placement)
         if 'goal' in plan:
             row.update(goal_distance_mm=float(np.linalg.norm(np.asarray(plan['goal']) - scene.centre(target)[:2]) * 1e3), goal_gap_mm=plan['goal_gap'] * 1e3)
+        if 'blocked' in plan:
+            row.update(blocked=plan['blocked'])
         timing = {}
         doc, channels, report = record(arm, pile, scene, command, target, plan, placement, timing)
         row.update(timing=timing, success=doc['success'], outcome=report, observations=len(channels['time_s']),
@@ -88,7 +112,6 @@ def attempt(data, out, pile_id, command, cell, used, seed):
         if doc['success']:
             folder = save_trajectory(out / 'trajectories', doc, channels)
             row.update(folder=str(folder), windows=training_windows(load_trajectory(folder)))
-        break
     return dict(row, refused=dict(refused), seconds=time.time() - started)
 
 
@@ -111,10 +134,10 @@ def reserved_piles(data):
 
 
 def validation_piles(data):
-    """Piles whose new recordings become validation data."""
+    """Piles whose new recordings become validation data. While the set is closed they wait on disk for it to open."""
     report = SftView(data / 'sft/revisions' / current(data / 'sft')).report
-    if report.get('validation_closed') or not report.get('validation_piles'):
-        raise SystemExit('no piles are open for validation recordings')
+    if not report.get('validation_piles'):
+        raise SystemExit('no piles are reserved for validation recordings')
     return report['validation_piles']
 
 

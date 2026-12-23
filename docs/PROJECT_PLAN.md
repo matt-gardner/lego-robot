@@ -37,12 +37,20 @@ instruction + image -> planner (LM) -> one low-level task -> arm model
   time, such as "grasp this piece" or "place the held piece in that region",
   with targets marked as boxes in the image.
 - **Arm model.** A smaller, SO-101-specific learned policy. It knows nothing
-  about sorting. Given the current task and target, camera images and joint
-  state, it outputs short chunks of motor commands, re-reading the camera
-  until the task succeeds or fails.
+  about sorting. Given the current task and target box, the wrist image and
+  joint state, it outputs short chunks of motor commands, re-reading the wrist
+  camera until the task succeeds or fails.
 - **Safety controller.** Deterministic code that owns the hardware, enforces
   joint, speed and workspace limits, stops on faults, and reports what
   actually happened.
+
+**Two cameras, two jobs.** The planner has its own camera and uses it to inspect
+the table, choose the command and pick the target's bounding box. The arm model
+never gets that image: it sees only the wrist image, plus the command. The
+target may start outside the wrist camera's view, so a box can lie outside the
+image. The arm model does not have to search for the target, and demonstrations
+that go straight to an unseen target are correct. How such boxes are written:
+[ARM_TRAINING_DESIGN.md](ARM_TRAINING_DESIGN.md), "What makes a usable example?".
 
 Why split it: LMs understand requests and plan well but are slow (seconds per
 decision) and are not precise motor controllers. A small policy trained on arm
@@ -73,8 +81,8 @@ Planner tools: `observe_scene() -> scene_id, image`,
 `run_base_command(scene_id, phrase, entities) -> trace and outcome`,
 `stop_robot()`.
 
-The planner-to-arm task is a skill phrase plus role-tagged target boxes on a
-specific camera frame:
+The planner-to-arm task is a skill phrase plus role-tagged target boxes in
+wrist-image coordinates, which may lie outside the image:
 
 | Phrase | Targets |
 | --- | --- |
@@ -96,13 +104,14 @@ an instruction. Full schema: CONTROL_MODEL_PLAN.md, "Command contract".
 - **Our extension** (`src/so101/control_model/modeling_entity_smolvla.py`):
   - each role-tagged target box becomes tokens the model attends to, so it
     knows *which* piece to act on; one encoder covers one or many targets;
-  - short history (initially 4 frames at 10 Hz) of wrist frames, joint states
-    and actions, so depth can be judged from motion;
+  - one current wrist image, plus the last four measured joint states and the
+    motor commands applied before them; no earlier images;
   - auxiliary outputs predicting each target's future box, visibility and
     depth, which keep attention on the right piece and let the runtime detect
     a lost target.
-- **Runtime:** predict 16 actions, execute the first few (initially 4), take a
-  new frame, predict again. Inputs are only what the real robot sees;
+- **Runtime:** predict 50 joint targets (about 1.7 seconds), execute the first
+  part (15 in the simulation trials), take a new image, predict again. Inputs
+  are only what the real robot sees plus the planner's command; other
   simulator ground truth never enters the policy.
 - **Future direction: piece recognition.** Not part of the current model. Map
   a selected image region to a catalog part identity/family, potentially to
@@ -230,9 +239,10 @@ rather than memorizing which piece each scene calls for.
 Current phase: train the arm model in simulation. Planner integration and
 sim-to-real transfer come next; these questions are deferred until then:
 
-1. **Planner camera.** Sorting needs a whole-table view; the arm model uses the
-   wrist camera. Add a fixed overhead camera for the planner (translating
-   targets into the wrist view, e.g. via `view`), or plan from wrist images.
+1. **Planner camera.** Decided: the planner has a separate camera, and the arm
+   model uses only the wrist image (section 1). Still to build: turning a box
+   picked in the planner's image into a wrist-image box, and keeping it current
+   as the arm moves. In simulation the loader does both from exact poses.
 2. **Skill set.** Is grasp/place/push/view enough for piles, or is a
    "drop into bin" skill needed?
 3. **Data mix.** Answered by the experiment below.
