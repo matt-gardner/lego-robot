@@ -19,8 +19,9 @@ import numpy as np
 from so101.pile_state import load_pile
 
 
-def build(data, name, jitter=0):
-    """World, recording and motion; `jitter` > 0 slides the whole pile by a seeded offset of at most 0.05 mm."""
+def build(data, name, jitter=0, split=1):
+    """World, recording and motion; `jitter` > 0 slides the whole pile by a seeded offset of at most 0.05 mm;
+    `split` divides the recorded tick."""
     shift = np.zeros(3)
     if jitter:
         shift[:2] = np.random.default_rng(jitter).uniform(-5e-5, 5e-5, 2)
@@ -30,7 +31,7 @@ def build(data, name, jitter=0):
     pile = load_pile(Path(data) / "piles" / doc["pile_id"])
     robot = json.loads((Path(data) / "robot" / f"robot-{doc['robot_sha256']}.json").read_text())
     scene = robot["description"]
-    scene["dt"] = doc["control_dt_s"]
+    scene["dt"] = doc["control_dt_s"] / split
     for box in doc["static_boxes"]:
         center, half = box[0], box[1]
         quat = box[2] if len(box) > 2 else [1., 0., 0., 0.]
