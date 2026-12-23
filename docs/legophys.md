@@ -1248,9 +1248,36 @@ arm worlds only. Groups the arm or a held piece touches are always solved.
 Contacts are still detected every tick. `legophys.CONFIG` reports the setting
 and `World.rest_counts()` the groups reused and solved.
 
-The memory belongs to the world and is not saved: other worlds in the process
-do not change a result, and a restored world differs from the uninterrupted
-one by rounding only.
+The memory belongs to the world and is part of `save()`: other worlds in the
+process do not change a result, and a restored or reset world continues bit for
+bit, also in mid-grasp (0.6.20 lost the memory, a difference of rounding size).
+`reset()` keeps whether the impulse ledger is on; `World.restore()` starts with
+it off.
+
+`World.last_contact_impulses(body_id)` returns one body's contacts and gravity
+of the last tick with exactly the ledger's values, without exporting the rest.
+
+Two further switches need it and are off by default as well:
+
+- `LEGOPHYS_STILL_PAIRS=1` (`src/pile/still.rs`) keeps the contacts of a pair
+  while neither piece has moved more than 2e-5 mm or turned more than 5e-7 rad
+  since they were found, and both are slower than 0.01 mm/s and 0.001 rad/s.
+  Every other pair is detected anew each tick.
+- `LEGOPHYS_REST_LIMIT=1e-3` raises the speed below which a solved group counts
+  as at rest from 1e-5 to 1e-3 mm/s (angular: a tenth of the number in rad/s);
+  while such a group is reused it stands still. Loaded piles otherwise creep at
+  about 0.0003 mm/s, the solver's error, and are solved for ever.
+
+`rust/legophys/bench/rest_cases.py` on `helper/perf2/fast-pile` compares slopes
+near the friction limit, tipping planks and knocked-out blocks with full solving.
+
+## Sweeping the grip more often
+
+`LEGOPHYS_GRIP_SWEEPS=N` (off by default; 4 is the tested value) sweeps the
+arm's own contacts up to N times per sweep of the pile. A one-gram piece between
+heavy jaws otherwise converges too slowly: its grip force jumps from tick to
+tick and it creeps in the hand. It costs time only while the arm touches
+something.
 
 ## Compiled MJCF scenes
 
