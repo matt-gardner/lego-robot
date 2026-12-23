@@ -184,6 +184,12 @@ def reserve_validation(report, piles):
 WAITING = 'waits until the validation set is open'
 
 
+def next_validation_piles(store):
+    """``{pile_id: pile_sha256}`` picked for validation while a run is going. They join when the set is next opened."""
+    path = Path(store) / 'next_validation_piles.json'
+    return json.loads(path.read_text()) if path.is_file() else {}
+
+
 def add_new(report, root, failed=None, only=None):
     """Add every eligible recording that ``report`` lacks. Returns the reason for each one left out.
 
@@ -198,7 +204,7 @@ def add_new(report, root, failed=None, only=None):
     blocked = {value for row in report['reserved_entries'] for value in (row['recording_sha256'], row['pile_sha256'], row['prefix_sha256']) if value}
     known = {row['recording_sha256'] for row in report['recordings'].values()}
     validation = set() if report.get('validation_closed') else set(report.get('validation_piles', {}).values())
-    waiting = set(report.get('validation_piles', {}).values()) - validation
+    waiting = (set(report.get('validation_piles', {}).values()) - validation) | set(next_validation_piles(Path(root).parent / 'sft').values())
     skipped = {}
     for trajectory in iter_trajectories(root):
         doc = trajectory.doc

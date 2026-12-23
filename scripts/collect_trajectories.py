@@ -31,7 +31,7 @@ import numpy as np
 from so101 import arm_planner as planner
 from so101.demo_recorder import ENGINE_SETTINGS, engine, record
 from so101.pile_state import load_pile
-from so101.sft_view import HORIZON, SftView, continuous_ranges, current, starts
+from so101.sft_view import HORIZON, SftView, continuous_ranges, current, next_validation_piles, starts
 from so101.trajectory_data import iter_trajectories, load_trajectory, policy_rows, save_trajectory
 
 COMMANDS = ('view', 'grasp', 'push', 'place')
@@ -130,15 +130,17 @@ def reserved_piles(data):
     """Validation and evaluation piles from the current SFT view."""
     report = SftView(data / 'sft/revisions' / current(data / 'sft')).report
     names = {key.split('/')[0] for key in report['validation_segments']} | set(report.get('validation_piles', {}))
-    return names, {row['pile_sha256'] for row in report['reserved_entries']}
+    coming = next_validation_piles(data / 'sft')
+    return names | set(coming), {row['pile_sha256'] for row in report['reserved_entries']} | set(coming.values())
 
 
 def validation_piles(data):
     """Piles whose new recordings become validation data. While the set is closed they wait on disk for it to open."""
     report = SftView(data / 'sft/revisions' / current(data / 'sft')).report
-    if not report.get('validation_piles'):
+    piles = {**report.get('validation_piles', {}), **next_validation_piles(data / 'sft')}
+    if not piles:
         raise SystemExit('no piles are reserved for validation recordings')
-    return report['validation_piles']
+    return piles
 
 
 def usable_piles(data, requested, fewest=1, most=10 ** 9, validation=False):

@@ -87,6 +87,28 @@ def test_held_back_commands_are_counted_and_join_later(reserved, capsys):
     assert split(reserved)[0] == {'a', 'b', 'g', 'p'}
 
 
+def test_piles_picked_during_a_run_wait_for_the_set_to_open(reserved, monkeypatch, capsys):
+    import correct_sft_view
+    run(monkeypatch, reserved.root, 'close')
+    before = report_of(reserved)
+    run(monkeypatch, reserved.root, 'reserve', '--next', '--count', 1, '--fewest-pieces', 6, '--most-pieces', 20)
+    assert report_of(reserved) == before  # A running trainer sees the same view.
+    names, hashes = collect.reserved_piles(reserved.root)
+    assert 'pile_0006' in names and 'pile_0006' in collect.validation_piles(reserved.root) and collect.validation_piles(reserved.root)['pile_0006'] in hashes
+    with pytest.raises(SystemExit, match='only 0 untouched'):
+        run(monkeypatch, reserved.root, 'reserve', '--next', '--count', 1, '--fewest-pieces', 6, '--most-pieces', 20)
+    reserved.recording('d', pile='pile_0006', parts=9, scale=.001)
+    capsys.readouterr()
+    publish_sft_view.update(reserved.root)
+    assert json.loads(capsys.readouterr().out)['waiting_validation'] == {'grasp': 1} and 'd' not in report_of(reserved)['recordings']
+    monkeypatch.setattr(correct_sft_view.subprocess, 'check_output', lambda *_, **__: '')
+    monkeypatch.setattr(sys, 'argv', ['correct_sft_view.py', str(reserved.root), '--validation', 'open'])
+    correct_sft_view.main()
+    assert not (reserved.root / 'sft/next_validation_piles.json').exists()
+    publish_sft_view.update(reserved.root)
+    assert 'd' in split(reserved)[1]
+
+
 def test_the_render_check_accepts_validation_recordings_and_training_does_not(reserved):
     from so101.control_model.dense_render_request import Admission
     reserved.recording('v1', pile='pile_0004', parts=4, scale=.001)
