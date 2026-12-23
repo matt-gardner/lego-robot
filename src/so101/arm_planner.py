@@ -30,6 +30,8 @@ JAW_CLEARANCE = 0.002  # Pad to piece while descending; a wider gap drags low pi
 MAX_GRASP_WIDTH = 0.018
 EASY_GRASP_WIDTH = 0.012  # Tried first: opened wider, the hinged jaw hangs low and barely overlaps a flat tile.
 MIN_PAD_CONTACT = 0.0035  # Least height of piece between the pads.
+CENTRAL_SHARE, CENTRAL_LIMIT = 0.4, 0.012  # Grips further from the middle, as a share of half the length or in metres, turn the piece.
+UPRIGHT = math.radians(20)  # Hands leaning more than this lose the piece more often.
 FINGER_HALF_WIDTH = 0.005
 MAX_SIDE_SLOPE = math.tan(math.radians(15))  # Steeper leans squeeze a piece out of the vertical jaws.
 LOW_HEIGHT = 0.0065  # Tiles and plates lying flat, studs included.
@@ -311,19 +313,22 @@ def covered(scene, target):
     return count
 
 
-def grasp_sites(cloud, heading, floor=None):
+def grasp_sites(cloud, heading, floor=None, central=False):
     """Places along a piece where both pads meet steep sides, nearest its middle first.
 
     ``cloud`` is in the gripper's own upright frame. Only the slice under the
     fingers has to fit the jaws, so the free end of a long or partly buried
-    piece is a valid grasp. Each place is offered at the best depth and then
-    shallower, where the fingertips clear lower neighbours.
+    piece is a valid grasp; ``central`` leaves such ends out. Each place is
+    offered at the best depth and then shallower, where the fingertips clear
+    lower neighbours.
     """
     axis = np.array([math.cos(heading), math.sin(heading)])
     middle = (cloud[:, :2].min(0) + cloud[:, :2].max(0)) / 2
     across, along = (cloud[:, :2] - middle) @ axis, (cloud[:, :2] - middle) @ [-axis[1], axis[0]]
     reach = max(0., np.ptp(along) / 2 - .003)
     for offset in sorted(np.arange(-math.floor(reach / .004), math.floor(reach / .004) + 1) * .004, key=abs):
+        if central and abs(offset) > min(CENTRAL_SHARE * np.ptp(along) / 2, CENTRAL_LIMIT):
+            break
         near = np.abs(along - offset) <= FINGER_HALF_WIDTH
         if near.sum() < 4:
             continue
@@ -350,10 +355,11 @@ def grasp_sites(cloud, heading, floor=None):
             yield np.r_[point, site]
 
 
-def plan_grasp(arm, scene, target, rng, tries=40):
+def plan_grasp(arm, scene, target, rng, tries=40, central=False):
     """Any piece with a reachable grasp qualifies, including one that leans or lies under others.
 
-    The gripper may lean, and may brush loose neighbours.
+    The gripper may lean, and may brush loose neighbours. ``central`` accepts
+    only the grips that hold best: near the middle, with the hand fairly upright.
     """
     cloud, centre, piece = scene.clouds[target], scene.centre(target), rotation(scene.poses[target][3:])
     others = scene.others(target)
@@ -370,6 +376,8 @@ def plan_grasp(arm, scene, target, rng, tries=40):
         pitches = (aligned, *PITCHES)
     else:
         pitches = PITCHES
+    if central:
+        pitches = [pitch for pitch in pitches if abs(pitch) < UPRIGHT]
     for wide, pitch in [(wide, pitch) for wide in (False, True) for pitch in pitches]:
         lean = arm.lean(np.r_[start, 0.], pitch)
         axes = lean.T @ piece
@@ -380,7 +388,7 @@ def plan_grasp(arm, scene, target, rng, tries=40):
             if wide != (np.ptp(cloud @ lean[:, :2] @ [math.cos(heading), math.sin(heading)]) > EASY_GRASP_WIDTH):
                 continue
             turn = lean @ rotation([math.cos(heading / 2), 0., 0., math.sin(heading / 2)])
-            for local in grasp_sites(cloud @ lean, heading, TABLE_Z if abs(pitch) < .05 else None):
+            for local in grasp_sites(cloud @ lean, heading, TABLE_Z if abs(pitch) < .05 else None, central):
                 site = lean @ local
                 meets = arm.contact(site, turn, own)
                 if meets is None:
@@ -452,9 +460,9 @@ def carry_path(arm, site, heading, pitch, piece, cloud, goal, seed):
     return across, down, turn
 
 
-def plan_place(arm, scene, target, rng):
+def plan_place(arm, scene, target, rng, central=False):
     """Carry a piece to a clear spot. It may come to rest on any side."""
-    grasp = plan_grasp(arm, scene, target, rng)
+    grasp = plan_grasp(arm, scene, target, rng, central=central)
     others, piece, cloud = scene.others(target), scene.poses[target], surface_points(scene.parts[target])
     tree = cKDTree(others)
     reach = np.linalg.norm(cloud, axis=1).max()

@@ -35,6 +35,7 @@ COMMANDS = ('view', 'grasp', 'push', 'place')
 ROBOT = 'robot-6d84c23507dfb4d2a61217d4f78f64821a04b528e817d146f95735064da59176.json'
 DIRECTIONS, DISTANCES = 6, 3
 SEARCH_SECONDS = 180  # Planning budget per attempt; dense piles take the longest.
+CENTRAL_SECONDS = 60  # Of which this much looks only for grips that hold best.
 TYPICAL_WINDOWS = dict(view=2, grasp=4, push=7, place=13)  # Non-overlapping training windows in one recording.
 
 
@@ -70,8 +71,10 @@ def attempt(data, out, pile_id, command, cell, used, seed):
         else:
             refused['pile overlaps the robot base'] += 1
             continue
+        # A weaker grip, such as the free end of a buried piece, is used once enough better ones were sought.
+        options = dict(central=time.time() - started < CENTRAL_SECONDS) if command in ('grasp', 'place') else {}
         try:
-            plan = planner.PLANNERS[command](arm, scene, target, rng)
+            plan = planner.PLANNERS[command](arm, scene, target, rng, **options)
         except planner.NoPlan as error:
             refused[str(error)] += 1
             continue

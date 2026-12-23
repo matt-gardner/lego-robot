@@ -52,6 +52,13 @@ def test_grasps_run_along_the_piece_and_need_a_narrow_side():
     assert abs(offsets[0]) < 1e-9 and offsets.min() < -.011 and offsets.max() > .011
 
 
+def test_central_grips_stay_near_the_middle_and_the_ends_remain_available():
+    small, long = (planner.surface_points(block('b', .008, length, .0096)) for length in (.016, .08))
+    for cloud, limit, end in ((small, .0033, .004), (long, .0121, .03)):
+        along = [np.abs([s[1] for s in planner.grasp_sites(cloud, 0., central=central)]).max() for central in (True, False)]
+        assert along[0] <= limit and along[1] >= end
+
+
 def test_a_leaning_piece_is_grasped_only_while_its_sides_stay_steep():
     def sites(degrees):
         half = math.radians(degrees) / 2
