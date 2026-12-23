@@ -204,6 +204,10 @@ class Demonstration:
             self.recorder.move(path[:-1], 2.5)
         self.recorder.move(path[-1:], 1.2 if len(path) > 1 else 3.)
         self.phase('view').hold(1.)
+        return self.view_result()
+
+    def view_result(self):
+        """Whether the piece stayed centred and visible through the ``view`` phase, and nothing was touched."""
         wrist, centred, pixels = self.plan['wrist'], [], []
         for _, phase, q, _, poses in self.recorder.observations:
             if phase == 'view':
@@ -243,6 +247,10 @@ class Demonstration:
                 self.recorder.hold(.3)
         before = self.in_hand()
         self.phase('hold').hold(1.4)
+        return self.grasp_result(before)
+
+    def grasp_result(self, before):
+        """Whether the ``hold`` phase kept the piece in the air and still in the hand, where it was at ``before``."""
         slip = float(np.linalg.norm(self.in_hand() - before) * 1e3)
         return not self.recorder.supported and slip <= 2, dict(slip_mm=slip, supported_ticks=int(self.recorder.supported))
 
@@ -282,6 +290,11 @@ class Demonstration:
         recorder.move([np.r_[arm.home[:5], opening]], 2.)
         first = self.pose
         self.phase('rest').hold(1.)
+        return self.place_result(first)
+
+    def place_result(self, first):
+        """Whether the released piece lay still on the table at the goal through the ``rest`` phase, which began at pose ``first``."""
+        recorder, goal = self.recorder, np.asarray(self.plan['goal'])
         error = float(np.linalg.norm(self.pose[:2] - goal) * 1e3)
         height = float((self.points()[:, 2].min() - TABLE_Z) * 1e3)
         moved, support = float(np.linalg.norm(self.pose[:3] - first[:3]) * 1e3), float(sum(recorder.support))
@@ -306,6 +319,11 @@ class Demonstration:
                 break
         recorder.move([np.r_[self.arm.home[:5], CLOSED]], 2.)
         self.phase('rest').hold(1.)
+        return self.push_result(first)
+
+    def push_result(self, first):
+        """Whether the piece moved from centre ``first`` to the goal without being pinched."""
+        recorder, goal = self.recorder, np.asarray(self.plan['goal'])
         error, moved = (float(np.linalg.norm(self.centre()[:2] - p) * 1e3) for p in (goal, first[:2]))
         good = error <= 8 and moved >= 10 and not recorder.pinched
         return good, dict(goal_error_mm=error, moved_mm=moved, tilt_deg=self.tilt(), pinched_ticks=int(recorder.pinched))
