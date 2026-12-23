@@ -35,7 +35,7 @@ from so101.episode_storage import require_training_admission
 from so101.evaluate_entity_sim import EntityPolicy
 from so101.robot_sim import BeamSimulation, MODEL_ROOT
 from so101.resume_rng import DeviceRNGPlan, plan_device_rng, restore_device_rng
-from so101.sft_view import SftView, current, is_sft_view
+from so101.sft_view import SftView, current, is_sft_view, same_normalization
 from so101.train_trajectory_rl import CorpusEpisode, validation_metrics
 
 
@@ -663,7 +663,7 @@ def train(
         validate_state(resume_state, allow_untrained=True)
         if view is None and 'dense_data_identity' in resume_state.get('log',{}).get('run_config',{}):
             raise ValueError('This checkpoint belongs to an SFT view')
-        if view is not None and resume_state['log']['dataset']['normalization']!=staged_normalization:
+        if view is not None and not same_normalization(resume_state['log']['dataset']['normalization'],staged_normalization):
             raise ValueError('Verified model+Adam/scaler continuation required')
     device_rng_plan = (plan_device_rng(
         resume_state, device, allow_device_rng_migration, device_rng_seed,

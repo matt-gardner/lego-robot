@@ -107,6 +107,11 @@ def normalization(joints):
     return result
 
 
+def same_normalization(one, other):
+    """Whether two sets of statistics are identical as training uses them, in single precision."""
+    return one.keys() == other.keys() and all(np.array_equal(np.asarray(one[k], np.float32), np.asarray(other[k], np.float32)) for k in one)
+
+
 def offset_spread(report, root):
     """[step, joint] root mean square change from the last applied command, with every command counting equally."""
     totals = {}
