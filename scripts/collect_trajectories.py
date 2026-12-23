@@ -132,6 +132,7 @@ def main():
     parser.add_argument('--log', type=Path, help='attempt log; default OUT/attempts.jsonl')
     parser.add_argument('--workers', type=int, default=6)
     parser.add_argument('--piles', nargs='*')
+    parser.add_argument('--commands', nargs='+', choices=COMMANDS, default=COMMANDS)
     parser.add_argument('--fewest-pieces', type=int, default=1)
     parser.add_argument('--most-pieces', type=int, default=10 ** 9)
     parser.add_argument('--seed', type=int, default=0)
@@ -167,8 +168,8 @@ def main():
                 ahead = Counter()
                 for (name, *_), count in running.items():
                     ahead[name] += count * TYPICAL_WINDOWS[name]
-                command = min(COMMANDS, key=lambda name: windows[name] + ahead[name])
-                short = [name for name in COMMANDS if saved[name] < args.goal]
+                command = min(args.commands, key=lambda name: windows[name] + ahead[name])
+                short = [name for name in args.commands if saved[name] < args.goal]
                 if short:  # First reach the goal for every command; about half the attempts in progress will succeed.
                     command = min(short, key=lambda name: (saved[name] + .5 * sum(n for cell, n in running.items() if cell[0] == name), rng.random()))
                 cell = min(((command, a, r) for a in range(DIRECTIONS) for r in range(DISTANCES)),
