@@ -79,6 +79,10 @@ class _PrefixAdjoint:
     device: torch.device
 
 
+MOTION_KINDS = ("off", "changes", "both")
+MOTION_STATISTICS = ("state_mean", "state_std", "action_mean", "action_std", "gap_mean", "gap_std", "change_std")
+
+
 @dataclass(frozen=True)
 class EntityModelConfig:
     max_entities: int = 4
@@ -87,8 +91,19 @@ class EntityModelConfig:
     depth_input: bool = True
     current_grasp_prediction: bool = False
     current_rgb_only: bool = False
+    # How the arm's own motion is also given to the model, already in useful units: None, or
+    # ``kind`` ('changes' or 'both') and the statistics from ``sft_view.motion_statistics``.
+    motion_inputs: dict | None = None
 
     def __post_init__(self) -> None:
+        if self.motion_inputs is not None:
+            expected = {"kind", *MOTION_STATISTICS}
+            if set(self.motion_inputs) != expected or self.motion_inputs["kind"] not in MOTION_KINDS[1:]:
+                raise ValueError(f"Motion inputs need exactly {sorted(expected)}, with a known kind")
+            for name in MOTION_STATISTICS:
+                values = torch.tensor(self.motion_inputs[name], dtype=torch.float64)
+                if values.shape != (6,) or not values.isfinite().all() or name.endswith("std") and not (values > 0).all():
+                    raise ValueError(f"Invalid motion input statistics: {name}")
         if self.max_entities <= 0 or self.history_steps <= 0 or self.role_token_length <= 0:
             raise ValueError("Entity model dimensions must be positive")
         if type(self.current_grasp_prediction) is not bool:
@@ -163,6 +178,25 @@ class EntityVLAFlowMatching(VLAFlowMatching):
         )
         if entity_config.current_grasp_prediction:
             self.current_grasp_head = nn.Linear(text_hidden, 2)
+        if entity_config.motion_inputs is not None:
+            # Beside the first history layer, starting at zero, so adding it changes nothing until it is trained.
+            self.history_motion_extra = nn.Linear(12, text_hidden, bias=False)
+            nn.init.zeros_(self.history_motion_extra.weight)
+            for name in MOTION_STATISTICS:
+                self.register_buffer(f"motion_{name}", torch.tensor(entity_config.motion_inputs[name], dtype=torch.float32), persistent=False)
+
+    def _motion_inputs(self, history_state: Tensor, history_action: Tensor) -> Tensor:
+        """Per history frame: last applied target minus measured joint, and joint change since the frame before.
+
+        Both inputs hold these already, but divided by the joints' whole range, where they almost vanish.
+        """
+        state = history_state.float() * self.motion_state_std + self.motion_state_mean
+        applied = history_action.float() * self.motion_action_std + self.motion_action_mean
+        gap = (applied - state - self.motion_gap_mean) / self.motion_gap_std
+        if self.entity_config.motion_inputs["kind"] == "changes":
+            gap = torch.zeros_like(gap)
+        change = torch.cat((torch.zeros_like(state[:, :1]), state[:, 1:] - state[:, :-1]), dim=1) / self.motion_change_std
+        return torch.cat((gap, change), dim=-1).clamp(-8, 8)
 
     def enable_current_grasp_prediction(self) -> EntityModelConfig:
         if not self.entity_config.current_grasp_prediction:
@@ -260,9 +294,16 @@ class EntityVLAFlowMatching(VLAFlowMatching):
             entity_mask,
         )
         history = torch.cat((history_state, history_action), dim=-1)
-        history_embeddings = self.history_motion_proj(
-            history.to(dtype=self.history_motion_proj[0].weight.dtype)
-        ).to(dtype=prefix.dtype)
+        first, *rest = self.history_motion_proj
+        history_embeddings = first(history.to(dtype=first.weight.dtype))
+        if self.entity_config.motion_inputs is not None:
+            motion = self._motion_inputs(history_state, history_action)
+            history_embeddings = history_embeddings + self.history_motion_extra(
+                motion.to(dtype=self.history_motion_extra.weight.dtype)
+            ).to(dtype=history_embeddings.dtype)
+        for layer in rest:
+            history_embeddings = layer(history_embeddings)
+        history_embeddings = history_embeddings.to(dtype=prefix.dtype)
         steps = history_embeddings.shape[1]
         time_ids = torch.arange(steps, device=history_embeddings.device)
         history_embeddings = history_embeddings + self.history_time_embedding(time_ids)[None]
@@ -694,6 +735,8 @@ def save_entity_checkpoint(
     config_data = asdict(entity_config)
     if not entity_config.current_grasp_prediction:
         config_data.pop("current_grasp_prediction")
+    if entity_config.motion_inputs is None:
+        config_data.pop("motion_inputs")
     (path / "entity_config.json").write_text(json.dumps(config_data, indent=2))
     (path / "metadata.json").write_text(json.dumps({
         "source_checkpoint": source_checkpoint,
