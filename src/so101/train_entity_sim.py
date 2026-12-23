@@ -223,6 +223,18 @@ def save_training_state(
     temporary.replace(path)
 
 
+def save_best_weights(path: Path, metrics: dict, save) -> bool:
+    """Keep the weights with the lowest validation action loss on this validation set."""
+    record = path / "validation.json"
+    if record.exists():
+        best = json.loads(record.read_text())
+        if best["set_id"] == metrics["set_id"] and best["components"]["action_loss"] <= metrics["components"]["action_loss"]:
+            return False
+    save(path)
+    atomic_json(record, metrics)
+    return True
+
+
 def restore_training_state(
     state: dict,
     policy: torch.nn.Module,
@@ -1002,7 +1014,10 @@ def train(
             row['checkpoint_save_seconds'] = last_save - save_started
         if dense_panel is not None and (step % validation_interval==0 or step==steps):
             optimizer.zero_grad(set_to_none=True);log['status']='evaluating';atomic_json(output/'sft_training.json',log)
-            metrics=dense_panel.evaluate(policy,entity_config,device,depth_mode,(action_coefficient,box_coefficient,offscreen_center_coefficient),step,start_step-1,row['samples_seen']);log['validation'].append(metrics);log['status']='training';atomic_json(output/'sft_training.json',log)
+            metrics=dense_panel.evaluate(policy,entity_config,device,depth_mode,(action_coefficient,box_coefficient,offscreen_center_coefficient),step,start_step-1,row['samples_seen']);log['validation'].append(metrics);log['status']='training'
+            save_best_weights(output / 'best', metrics, lambda path: save_entity_checkpoint(
+                path, policy, entity_config, source_checkpoint, dataset.normalization(), exist_ok=True))
+            atomic_json(output/'sft_training.json',log)
     if pile_loader is not None:
         atexit.unregister(pile_loader.close);pile_loader.close()
     log["status"] = "stopped" if completed_step < steps else "completed"

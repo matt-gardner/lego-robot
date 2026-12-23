@@ -14,7 +14,7 @@ from .files import read, write
 class DenseValidationPanel:
     def __init__(self, dataset, provider, output, seed, collection):
         self.ds, self.provider, self.out, self.seed = dataset, provider, output, seed
-        self.cache, self.members, self.set_id, self.previous = [], [], None, None
+        self.cache, self.members, self.commands, self.set_id, self.previous = [], [], [], None, None
         self.pending = dict(dataset.view.report['unavailable_validation_only'])
         history = output / 'validation_history.json'
         self.history = read(history) if history.exists() else []
@@ -40,6 +40,7 @@ class DenseValidationPanel:
                                  'history_frames': [x['source_frame'] for x in self.provider.images], 'tick': rows[offset]['tick'],
                                  'seed': seed, 'original_grade': e['original_grade']})
             self.cache.append((batch, seed))
+            self.commands.append(self.ds.view.report['recordings'][ident]['command'])
             print('validation_member', ident, flush=True)
         self.provider.close()
         assert self.members
@@ -72,7 +73,12 @@ class DenseValidationPanel:
             torch.mps.synchronize()
         elapsed = time.monotonic() - start
         averages = {k: float(np.mean([x[k] for x in components])) for k in components[0]}
+        by_command = {}
+        for command in sorted(set(self.commands)):
+            own = [x for x, c in zip(components, self.commands) if c == command]
+            by_command[command] = {'n': len(own), **{k: float(np.mean([x[k] for x in own])) for k in averages}}
         result = {'step': step, 'samples_seen': samples_seen, 'mean_loss': averages['loss'], 'components': averages,
+                  'by_command': by_command,
                   'set_id': self.set_id, 'n_trajectories': len(self.members), 'n_poses': len(self.cache),
                   'validation_wall_s': elapsed, 'train_wall_s': train_s, 'n_train_steps': steps,
                   'overhead_fraction': elapsed / (elapsed + train_s), 'materialization_wall_s': ready - start,

@@ -595,6 +595,19 @@ def test_held_out_probe_reuses_loss_and_restores_rng_without_gradients(monkeypat
     torch.testing.assert_close(torch.random.get_rng_state(), torch_rng, rtol=0, atol=0)
 
 
+def test_best_weights_follow_validation_action_loss(tmp_path):
+    saved = []
+
+    def check(set_id, action, total=1.):
+        metrics = {"set_id": set_id, "mean_loss": total, "components": {"action_loss": action}}
+        return trainer.save_best_weights(tmp_path / "best", metrics, lambda path: (path.mkdir(exist_ok=True), saved.append(action)))
+
+    assert check("a", .5) and not check("a", .5, total=.1) and not check("a", .6) and check("a", .4)
+    assert check("b", .9)  # Scores on another validation set are not comparable.
+    assert saved == [.5, .4, .9]
+    assert json.loads((tmp_path / "best/validation.json").read_text())["components"]["action_loss"] == .9
+
+
 def test_probe_setting_cannot_be_changed_when_resuming():
     saved = {"run_config": {"validation_interval": 50}}
     with pytest.raises(ValueError, match="configuration must match"):

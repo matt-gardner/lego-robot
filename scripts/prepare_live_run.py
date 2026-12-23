@@ -23,6 +23,8 @@ def main():
     parser.add_argument('--samples', type=int, default=256)
     parser.add_argument('--workers', type=int, default=3)
     parser.add_argument('--learning-rate', default='1e-5')
+    parser.add_argument('--schedule', default='constant', choices=('constant', 'triangular', 'warmup-constant'))
+    parser.add_argument('--warmup-fraction', type=float, default=.1)
     parser.add_argument('--checkpoint-seconds', type=float, default=300)
     parser.add_argument('--validation-interval', type=int, default=25)
     args = parser.parse_args()
@@ -36,7 +38,7 @@ def main():
             '--training-state', training / 'training_state.pt', '--pretrained', base, '--device', 'mps', '--history-steps', 4,
             '--depth-mode', 'blind', '--trainable-scope', 'all', '--batch-size', 32, '--micro-batch-size', 32, '--no-paired-batches',
             '--supervised-validation-probe', '--validation-interval', args.validation_interval, '--steps', args.steps,
-            '--learning-rate', args.learning_rate, '--seed', 61000, '--checkpoint-seconds', args.checkpoint_seconds,
+            '--learning-rate', args.learning_rate, '--learning-rate-schedule', args.schedule, '--warmup-fraction', args.warmup_fraction, '--seed', 61000, '--checkpoint-seconds', args.checkpoint_seconds,
             '--render-samples', args.samples, '--render-workers', args.workers]
     env = dict(PYTHONPATH=repo / 'src', HF_HOME=data.parent / 'hf', HF_HUB_OFFLINE=1, HF_HUB_DISABLE_TELEMETRY=1, PYTORCH_ENABLE_MPS_FALLBACK=0,
                SO101_LDRAW_SOURCE=(data / 'catalog/source').resolve(), PYTHONDONTWRITEBYTECODE=1, PYTHONUNBUFFERED=1, OMP_NUM_THREADS=1,

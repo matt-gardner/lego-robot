@@ -58,7 +58,8 @@ only converts old recorder packets into `trajectories/`.
 `scripts/prepare_live_run.py DATA OUTPUT` writes a run's launch command and prints
 how to start it, keep verified checkpoints and stop it; it starts nothing. A run ends
 at its step count or when `OUTPUT/STOP` appears. A running trainer picks up the revision at
-its next optimizer boundary. `so101.train_entity_sim` starts a new run when the
+its next optimizer boundary. `training/best/` holds the weights with the lowest
+validation action loss so far; `validation_history.json` has every score, also per command. `so101.train_entity_sim` starts a new run when the
 training state does not exist yet. It saves the full state every
 `--checkpoint-seconds` (300), when it stops and at the end; the sampler state is in
 the same file. `windows.jsonl` lists the windows of every step. `scripts/check_sft_batch.py DATA REPORT.json`
