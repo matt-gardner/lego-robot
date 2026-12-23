@@ -50,6 +50,12 @@ def main():
     else:
         from replay_recordings import choose
         chosen = choose(recordings, args.each)
+    results = args.output / 'results.jsonl'
+    done = {json.loads(line)['id'] for line in results.read_text().splitlines()} if results.exists() else set()
+    chosen = [(ident, trajectory) for ident, trajectory in chosen if ident not in done]
+    if mixed := different_engines(chosen):
+        raise SystemExit('one server runs one engine build with one set of settings, but these recordings need several. '
+                         'Give each group its own server, exchange folder and --ids:\n' + '\n'.join(mixed))
     loaded = None
     if args.weights:
         from so101.control_model.live_policy import LivePolicy
@@ -57,13 +63,9 @@ def main():
         loaded = load_entity_checkpoint(args.weights, 'mps')
         loaded[0].eval()
     args.output.mkdir(parents=True, exist_ok=True)
-    results = args.output / 'results.jsonl'
-    done = {json.loads(line)['id'] for line in results.read_text().splitlines()} if results.exists() else set()
     receive(args.exchange, 'ready')
     try:
         for ident, trajectory in chosen:
-            if ident in done:
-                continue
             begin, thinking = time.time(), []
             player = RecordedPlayer(trajectory) if loaded is None else LivePolicy(loaded, trajectory, seed=args.seed)
             send(args.exchange, 'start', dict(trajectory=f"{trajectory.doc['pile_id']}/{trajectory.doc['trajectory_id']}", limit_s=args.limit_s))
@@ -91,6 +93,15 @@ def main():
     except BaseException:
         (args.exchange / 'STOP').touch()  # Don't leave the physics side waiting.
         raise
+
+
+def different_engines(chosen):
+    """One line per engine build and settings when the recordings need more than one, else nothing."""
+    groups = {}
+    for ident, trajectory in chosen:
+        engine = trajectory.doc['engine']
+        groups.setdefault((engine['native_sha256'], json.dumps(engine['settings'], sort_keys=True)), []).append(ident)
+    return [f'build {build[:12]} {settings}: {" ".join(idents)}' for (build, settings), idents in groups.items()] if len(groups) > 1 else []
 
 
 def next_message(folder, *names, timeout=7200.):
