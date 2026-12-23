@@ -1177,16 +1177,6 @@ impl Robot {
             );
         }
     }
-    /// Factor that turns this arm's squared updates into ones comparable with the absolute `tolerance` when
-    /// LEGOPHYS_SOLVE_RTOL asks for a stop relative to the largest arm contact impulse (1 without it).
-    pub(crate) fn residual_scale(&self, tolerance: f64) -> f64 {
-        let relative = crate::solve_rtol();
-        if relative == 0. {
-            return 1.;
-        }
-        let largest = self.rows.iter().map(|r| r.impulse.norm_squared()).fold(0., f64::max);
-        (tolerance * tolerance / (tolerance * tolerance).max(relative * relative * largest)).min(1.)
-    }
     pub fn sweep(&mut self, bodies: &mut [Body]) -> f64 {
         #[cfg(all(test, feature="python"))]
         self.passive_stage(stage::Event::ArmSweepBegin,None,bodies,&());

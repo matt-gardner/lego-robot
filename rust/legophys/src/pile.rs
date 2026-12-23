@@ -3477,7 +3477,7 @@ fn advance_scene(
             }
             solve_with(bodies, &mut contacts, per, 1e-6, true, |b, c| {
                 let roll = if rolling.is_empty() { 0. } else { crate::rolling::sweep(&mut rolling, b, c) };
-                roll.max(r.sweep(b) * r.residual_scale(1e-6))
+                roll.max(r.sweep(b))
             });
             if !rolling.is_empty() {
                 crate::rolling::end();

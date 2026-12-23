@@ -622,6 +622,27 @@ fn stick_first(
             excluded_root[root[i]] = true;
         }
     }
+    // LEGOPHYS_STICK_DYN_SKIP=1: a group with a loaded row slipping faster than one substep of gravity (g h) after the
+    // plain solve is moving, not a sticking group the solver missed: leave it (and arm-coupled groups, whose result
+    // would be thrown away) out of the stick search altogether.
+    let dyn_skip = crate::env_flag!("LEGOPHYS_STICK_DYN_SKIP");
+    if dyn_skip {
+        let mut largest = vec![0f64; nb];
+        for (c, (bs, _)) in contacts.iter().zip(&rows) {
+            let r = root[if !fixed[c.pair[0]] { c.pair[0] } else { c.pair[1] }];
+            largest[r] = largest[r].max(bs[0].dot(&c.impulse));
+        }
+        for (c, (bs, _)) in contacts.iter().zip(&rows) {
+            let [a, d] = c.pair;
+            let r = root[if !fixed[a] { a } else { d }];
+            if bs[0].dot(&c.impulse) > 1e-6 * largest[r] && c.bias <= 0. && (b[d].speed(c.arms[1]) - b[a].speed(c.arms[0])).norm() > 9810. * 0.0005 {
+                excluded_root[r] = true;
+            }
+        }
+        if contacts.iter().all(|c| excluded_root[root[if !fixed[c.pair[0]] { c.pair[0] } else { c.pair[1] }]]) {
+            return;
+        }
+    }
     // perf (LEGOPHYS_STICK_SKIP_CERTIFIED=1): an island the exact path certified on the previous solve, with the
     // same body set and row signature, skips the iterative CCP sweeps and goes straight to the exact path.
     let skip_on = exact_on() && exact_this_substep() && crate::env_on("LEGOPHYS_STICK_SKIP_CERTIFIED");
@@ -636,10 +657,13 @@ fn stick_first(
         Vec::new()
     };
     let skip_row = |c: &Contact| -> bool {
+        let owner = if !fixed[c.pair[0]] { c.pair[0] } else { c.pair[1] };
+        if dyn_skip && excluded_root[root[owner]] {
+            return true;
+        }
         if skip_island.is_empty() {
             return false;
         }
-        let owner = if !fixed[c.pair[0]] { c.pair[0] } else { c.pair[1] };
         !fixed[owner] && skip_island[root[owner]]
     };
     // Per island: is the current CCP iterate also a Coulomb solution?
@@ -763,7 +787,7 @@ fn stick_first(
             break;
         }
         // Early exit: every island already satisfies the Coulomb-stick check.
-        if sweeps % 8 == 0 && !check(b, contacts).0.iter().enumerate().any(|(r, x)| *x && !skip_island.get(r).copied().unwrap_or(false)) {
+        if sweeps % 8 == 0 && !check(b, contacts).0.iter().enumerate().any(|(r, x)| *x && !(dyn_skip && excluded_root[r]) && !skip_island.get(r).copied().unwrap_or(false)) {
             break;
         }
     }
@@ -1249,7 +1273,7 @@ fn solve_with(
     let skip_rows = !SKIP_DISABLED.with(|d| d.get());
     // LEGOPHYS_SOLVE_RTOL=r: also stop once no row changes by more than r times the largest contact impulse.
     let relative = solve_rtol();
-    let mut largest = if relative > 0. { contacts.iter().map(|c| c.impulse.norm_squared()).fold(0., f64::max) } else { 0. };
+    let mut largest = if relative > 0. && !crate::env_flag!("LEGOPHYS_ISLAND_STOP") { contacts.iter().map(|c| c.impulse.norm_squared()).fold(0., f64::max) } else { 0. };
     let mut version = vec![0u32; if skip_rows { b.len() } else { 0 }];
     let mut seen: Vec<(bool, u32, u32)> = vec![(false, 0, 0); if skip_rows { contacts.len() } else { 0 }];
     let mut before: Vec<(V, V)> = Vec::new();
@@ -1265,6 +1289,36 @@ fn solve_with(
             narrow_profile::pair_row(c.pair, 0);
         }
     }
+    // LEGOPHYS_ISLAND_STOP=1: groups of touching pieces that share no moving piece converge separately, so each stops
+    // sweeping once its own rows have (within LEGOPHYS_SOLVE_RTOL of its largest load), and starts again if the arm or
+    // rolling rows (`extra`) move one of its pieces by more than that. The solve still ends only when all groups and
+    // `extra` have converged.
+    let islands = skip_rows && crate::env_flag!("LEGOPHYS_ISLAND_STOP") && !contacts.is_empty();
+    let root: Vec<usize> = if islands {
+        let mut parent: Vec<usize> = (0..b.len()).collect();
+        fn find(p: &mut [usize], mut x: usize) -> usize {
+            while p[x] != x {
+                p[x] = p[p[x]];
+                x = p[x];
+            }
+            x
+        }
+        for c in contacts.iter() {
+            let [a, d] = c.pair;
+            if b[a].inverse_mass > 0. && b[d].inverse_mass > 0. {
+                let (ra, rd) = (find(&mut parent, a), find(&mut parent, d));
+                parent[ra] = rd;
+            }
+        }
+        (0..b.len()).map(|i| find(&mut parent, i)).collect()
+    } else {
+        Vec::new()
+    };
+    // Per group root: finished, largest squared update this sweep, largest squared load.
+    let mut group = vec![(false, 0f64, 0f64); if islands { b.len() } else { 0 }];
+    let mut rest: Vec<(V, V)> = if islands { b.iter().map(|x| (x.velocity, x.spin)).collect() } else { Vec::new() };
+    let owner = |c: &Contact, b: &[Body]| if b[c.pair[0]].inverse_mass > 0. { c.pair[0] } else { c.pair[1] };
+    let owners: Vec<usize> = if islands { contacts.iter().map(|c| root[owner(c, b)]).collect() } else { Vec::new() };
     for _ in 0..limit {
         sweeps_run += 1;
         #[cfg(all(test, feature="python"))]
@@ -1283,7 +1337,20 @@ fn solve_with(
                 }
             }
         }
+        if islands {
+            for (i, x) in b.iter().enumerate().filter(|(_, x)| x.inverse_mass > 0.) {
+                let g = &mut group[root[i]];
+                if g.0 {
+                    let moved = (x.velocity - rest[i].0).norm_squared().max((x.spin - rest[i].1).norm_squared()) / (x.inverse_mass * x.inverse_mass);
+                    g.0 = moved <= (tolerance * tolerance).max(relative * relative * g.2);
+                }
+                g.1 = 0.;
+            }
+        }
         for (ci, (c, (k, m, t, kn_vec))) in contacts.iter_mut().zip(&factors).enumerate() {
+            if islands && group[owners[ci]].0 {
+                continue;
+            }
             let [a, d] = c.pair;
             if skip_rows {
                 let (z, va, vd) = seen[ci];
@@ -1349,9 +1416,15 @@ fn solve_with(
                 b[d].apply(c.arms[1], delta);
             }
             c.impulse = next;
-            residual = residual.max(delta.norm_squared());
-            if relative > 0. {
-                largest = largest.max(load * load);
+            if islands {
+                let g = &mut group[owners[ci]];
+                g.1 = g.1.max(delta.norm_squared());
+                g.2 = g.2.max(load * load);
+            } else {
+                residual = residual.max(delta.norm_squared());
+                if relative > 0. {
+                    largest = largest.max(load * load);
+                }
             }
             if skip_rows {
                 // A zero update can still flip a signed zero (-0 + 0 = +0): count
@@ -1385,6 +1458,25 @@ fn solve_with(
         }
         #[cfg(all(test, feature="python"))]
         stage::record(stage::Event::SweepEnd{max_update_squared:residual},||());
+        if islands {
+            let mut open = false;
+            for (i, x) in b.iter().enumerate().filter(|(_, x)| x.inverse_mass > 0.) {
+                let g = group[root[i]];
+                if !g.0 {
+                    if g.1 <= (tolerance * tolerance).max(relative * relative * g.2) {
+                        rest[i] = (x.velocity, x.spin);
+                    } else {
+                        open = true;
+                    }
+                }
+            }
+            for g in group.iter_mut() {
+                g.0 |= g.1 <= (tolerance * tolerance).max(relative * relative * g.2);
+            }
+            if open {
+                residual = residual.max(4. * tolerance * tolerance);
+            }
+        }
         if residual <= (tolerance * tolerance).max(relative * relative * largest) {
             break;
         }
