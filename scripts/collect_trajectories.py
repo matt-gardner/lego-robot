@@ -124,10 +124,10 @@ def reserved_piles(data):
 
 
 def validation_piles(data):
-    """Piles whose new recordings become validation data."""
+    """Piles whose new recordings become validation data. While the set is closed they wait on disk for it to open."""
     report = SftView(data / 'sft/revisions' / current(data / 'sft')).report
-    if report.get('validation_closed') or not report.get('validation_piles'):
-        raise SystemExit('no piles are open for validation recordings')
+    if not report.get('validation_piles'):
+        raise SystemExit('no piles are reserved for validation recordings')
     return report['validation_piles']
 
 

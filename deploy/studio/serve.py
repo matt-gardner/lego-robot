@@ -9,9 +9,10 @@ The Studio router strips /lego-robot; the dashboard expects its base path, so th
 handler puts it back before routing. Links it renders keep the /lego-robot prefix.
 
 When Studio enrolls the app for session access, a second listener on
-$DOCKYARD_SESSION_ACCESS_PORT serves the same pages, read-only, to Dockyard
-sessions. Only Studio's router reaches it; it names the granted session and app
-instance in headers. The normal listener ignores those headers.
+$DOCKYARD_SESSION_ACCESS_PORT gives Dockyard sessions everything a signed-in
+browser user gets. The dashboard has no routes that write. Only Studio's router
+reaches this listener; it names the granted session and app instance in headers.
+The normal listener ignores those headers.
 """
 import os
 import re
@@ -28,7 +29,7 @@ SESSION = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 
 def granted_handler(handler: type, instance: str) -> type:
-    """``handler`` for GET and HEAD requests that Studio forwarded for a granted session."""
+    """``handler`` for requests that Studio forwarded for a granted session."""
 
     class Granted(handler):
         def parse_request(self) -> bool:
@@ -38,9 +39,6 @@ def granted_handler(handler: type, instance: str) -> type:
             if (self.headers.get_all("X-Dockyard-Grant-Instance") != [instance]
                     or len(sessions) != 1 or not SESSION.fullmatch(sessions[0])):
                 self.send_error(403, "A Studio session grant is required")
-                return False
-            if self.command not in ("GET", "HEAD"):
-                self.send_error(405, "Session access is read-only")
                 return False
             return True
 
