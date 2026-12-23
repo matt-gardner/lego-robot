@@ -40,7 +40,7 @@ class PolicyTrial:
     """``observe`` returns what has been measured since the last call; ``run`` executes targets until the next one."""
 
     def __init__(self, arm, trajectory, limit_s=None):
-        engine(trajectory.doc['engine']['settings'])
+        engine(trajectory.doc['engine'], trajectory.folder.parents[2] / 'engine')
         command = trajectory.command
         self.command, self.goal = command['phrase'], command['goal_xy']
         scene = planner.Scene(trajectory.pile.part_bytes, np.asarray(trajectory['body_poses_xyz_wxyz'][0]), trajectory.static_boxes)
