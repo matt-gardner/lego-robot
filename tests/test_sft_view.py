@@ -150,9 +150,15 @@ def test_a_recording_saved_during_the_render_check_waits_for_the_next_run(lego_d
         return set(json.loads((store / 'revisions' / current(store) / 'collection.json').read_text())['recordings'])
 
     monkeypatch.setattr(publish_sft_view, 'render', render)
-    monkeypatch.setattr(publish_sft_view, 'problem', lambda recording: 'left behind' if recording.doc['recording_id'] == 'dropped' else '')
+    def problem(recording):
+        if recording.doc['recording_id'] == 'unreadable':
+            raise KeyError('goal_xy')
+        return 'left behind' if recording.doc['recording_id'] == 'dropped' else ''
+
+    monkeypatch.setattr(publish_sft_view, 'problem', problem)
     lego_data.recording('dropped', scale=.004)
-    refused = {'dropped': 'outcome check failed: left behind'}
+    lego_data.recording('unreadable', scale=.005)
+    refused = {'dropped': 'outcome check failed: left behind', 'unreadable': "outcome check could not run: KeyError: 'goal_xy'"}
     before = recordings()
     assert publish_sft_view.update(lego_data.root) == {'bad': 'render failed: ValueError: no', **refused}
     assert recordings() == before | {'good'}

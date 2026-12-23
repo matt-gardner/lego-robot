@@ -76,8 +76,14 @@ def render(root, names):
 
 def refuse(report, trajectories, names):
     """Reasons, by recording ID, why the saved motion does not carry out the command, whatever its success flag says."""
-    found = {name: problem(load_trajectory(trajectories / report['recordings'][name]['trajectory'])) for name in names}
-    return {name: f'outcome check failed: {why}' for name, why in found.items() if why}
+    refused = {}
+    for name in names:
+        try:
+            if why := problem(load_trajectory(trajectories / report['recordings'][name]['trajectory'])):
+                refused[name] = f'outcome check failed: {why}'
+        except Exception as error:  # One unreadable recording must not keep the others out.
+            refused[name] = f'outcome check could not run: {type(error).__name__}: {error}'
+    return refused
 
 
 def validation_counts(report):
