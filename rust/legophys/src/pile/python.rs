@@ -837,8 +837,8 @@ impl World {
         std::collections::BTreeMap::from([
             ("ticks", s.ticks as f64), ("redone", s.redone as f64), ("active_mean", s.active_sum as f64 / ticks),
             ("active_max", s.active_max as f64), ("active_now", s.active_now as f64), ("frozen", s.frozen as f64),
-            ("woken_load", s.woken[0] as f64), ("woken_approach", s.woken[1] as f64), ("woken_arm", s.woken[2] as f64),
-            ("woken_outside", s.woken[3] as f64),
+            ("woken_load", s.woken[0] as f64), ("woken_arm", s.woken[1] as f64), ("woken_outside", s.woken[2] as f64),
+            ("hold_tests", s.tests as f64),
         ])
     }
     #[getter]
@@ -1566,7 +1566,7 @@ impl World {
         let gravity = -9810. * V::z();
         let freezing = super::active::config().on && !self.parts.is_empty();
         if freezing {
-            self.active.enter(&geometry, &self.poses, &self.bodies, &mut self.cache, -gravity.z * self.dt);
+            self.active.enter(&geometry, &self.poses, &self.bodies, &mut self.cache);
         }
         for _ in 0..count {
             let capture = if self.impulse_observer.enabled {
