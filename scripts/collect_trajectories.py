@@ -88,14 +88,15 @@ def reserved_piles(data):
     return names, {row['pile_sha256'] for row in report['reserved_entries']}
 
 
-def usable_piles(data, requested):
+def usable_piles(data, requested, fewest=1, most=10 ** 9):
     names, hashes = reserved_piles(data)
     chosen = requested or sorted(path.name for path in (data / 'piles').glob('pile_*'))
     if blocked := names & set(requested or ()):
         raise SystemExit(f'reserved for evaluation: {sorted(blocked)}')
-    usable = [name for name in chosen if name not in names and load_pile(data / 'piles' / name).sha256 not in hashes]
+    piles = {name: load_pile(data / 'piles' / name) for name in chosen if name not in names}
+    usable = [name for name, pile in piles.items() if pile.sha256 not in hashes and fewest <= len(pile.poses) <= most]
     if requested and len(usable) != len(requested):
-        raise SystemExit('a requested pile is reserved for evaluation')
+        raise SystemExit('a requested pile is reserved for evaluation or outside the size range')
     return usable
 
 
@@ -106,6 +107,8 @@ def main():
     parser.add_argument('--attempts', type=int, required=True)
     parser.add_argument('--workers', type=int, default=6)
     parser.add_argument('--piles', nargs='*')
+    parser.add_argument('--fewest-pieces', type=int, default=1)
+    parser.add_argument('--most-pieces', type=int, default=10 ** 9)
     parser.add_argument('--seed', type=int, default=0)
     args = parser.parse_args()
     if args.out.resolve() != args.data.resolve():
@@ -113,7 +116,7 @@ def main():
         for name in ('piles', 'catalog', 'robot', '.rust-pile-flat-index.json'):  # The writer checks each pile's hash.
             if not (args.out / name).exists():
                 (args.out / name).symlink_to((args.data / name).resolve())
-    piles, rng = usable_piles(args.data, args.piles), np.random.default_rng(args.seed)
+    piles, rng = usable_piles(args.data, args.piles, args.fewest_pieces, args.most_pieces), np.random.default_rng(args.seed)
     done, tries, used = Counter(), Counter(), {}
     for trajectory in iter_trajectories(args.out / 'trajectories'):
         command, placement = trajectory.command, trajectory.doc.get('placement')
