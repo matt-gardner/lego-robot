@@ -84,8 +84,10 @@ def update(data, dry_run=False):
         if failures or dry_run:
             shutil.rmtree(view.root)  # This revision will never be published.
         if failures:
+            # A recording saved since the first scan has not been rendered; it waits for the next run.
+            rendered = {candidate['recordings'][name]['recording_sha256'] for name in new}
             candidate = report
-            skipped = add_new(candidate, data / 'trajectories', failed=failures)
+            skipped = add_new(candidate, data / 'trajectories', failed=failures, only=rendered)
     added = len(candidate['recordings']) - len(known)
     if added and not dry_run:
         publish(store, candidate)

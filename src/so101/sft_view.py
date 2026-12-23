@@ -78,10 +78,11 @@ def continuous_ranges(trajectory):
     return [(low, high) for low, high in ranges if high - low >= HISTORY + HORIZON + 1]
 
 
-def add_new(report, root, failed=None):
+def add_new(report, root, failed=None, only=None):
     """Add every eligible recording that ``report`` lacks. Returns the reason for each one left out.
 
-    ``failed`` maps recording IDs that did not render to their error.
+    ``failed`` maps recording IDs that did not render to their error. ``only`` limits the
+    additions to these recording hashes; an eligible recording outside it waits for the next call.
     """
     held = {report['recordings'][rid]['pile_sha256'] for rid in report['recordings']
             if any(key.startswith(report['recordings'][rid]['trajectory'] + '/') for key in report['validation_segments'])}
@@ -110,6 +111,8 @@ def add_new(report, root, failed=None):
             reason = '' if added else 'no window with full history and horizon'
         if reason:
             skipped[rid] = reason
+            continue
+        if only is not None and doc['recording_sha256'] not in only:
             continue
         report['segments'].update(added)
         report['train_segments'].extend(added)

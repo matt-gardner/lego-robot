@@ -126,6 +126,38 @@ def test_a_recording_that_does_not_render_is_named_and_left_out(lego_data):
     assert report['summary']['excluded'] == {'render failed: ValueError: no': 1}
 
 
+def test_a_recording_saved_during_the_render_check_waits_for_the_next_run(lego_data, monkeypatch):
+    import sys
+    from pathlib import Path
+    from so101.sft_view import current
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / 'scripts'))
+    import publish_sft_view
+    lego_data.recording('a')
+    lego_data.view()
+    lego_data.recording('good', scale=.001)
+    lego_data.recording('bad', scale=.002)
+    checked = []
+
+    def render(root, names):
+        checked.append(names)
+        if len(checked) == 1:
+            lego_data.recording('late', scale=.003)
+            return {'bad': 'ValueError: no'}
+        return {}
+
+    def recordings():
+        store = lego_data.root / 'sft'
+        return set(json.loads((store / 'revisions' / current(store) / 'collection.json').read_text())['recordings'])
+
+    monkeypatch.setattr(publish_sft_view, 'render', render)
+    before = recordings()
+    assert publish_sft_view.update(lego_data.root) == {'bad': 'ValueError: no'}
+    assert recordings() == before | {'good'}
+    assert json.loads((lego_data.root / 'sft/render_failures.json').read_text())['failures'] == {'bad': 'ValueError: no'}
+    assert publish_sft_view.update(lego_data.root) == {}
+    assert checked == [['bad', 'good'], ['bad', 'late']] and recordings() == before | {'good', 'bad', 'late'}
+
+
 def test_a_later_view_keeps_finished_windows_and_a_resumed_run_adopts_it(lego_data):
     from so101.sft_view import add_new, publish
     lego_data.recording('a', frames=2500)
