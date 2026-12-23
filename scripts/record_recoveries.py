@@ -21,7 +21,6 @@ from collect_trajectories import reserved_piles
 from so101 import arm_planner as planner
 from so101 import recovery
 from so101.demo_recorder import EngineSettings, engine
-from so101.sft_view import next_validation_piles
 from so101.trajectory_data import load_trajectory, save_trajectory
 
 
@@ -38,7 +37,7 @@ def main():
     args = parser.parse_args()
     policy = json.loads(args.policy.read_text())
     starts = {row['id']: row['trajectory'] for row in json.loads(args.starts.read_text())['starts']}
-    held = (reserved_piles(args.data)[0] | set(next_validation_piles(args.data / 'sft'))) if args.save else set()
+    held = reserved_piles(args.data)[0] if args.save else set()  # Includes the sets kept for later.
     counts, arm = Counter(), None
     for path in sorted(args.trials.glob('*.npz')):
         name = path.stem
