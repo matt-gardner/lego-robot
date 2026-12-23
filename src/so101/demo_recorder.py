@@ -1,0 +1,312 @@
+"""Execute one planned command in the physics engine, record it, and test whether it worked.
+
+The outcome is measured during the recording itself. ``record`` returns the
+trajectory document and channels for ``save_trajectory``; it writes nothing.
+"""
+from collections import deque
+import hashlib
+import json
+import math
+import os
+
+import numpy as np
+
+from so101 import arm_planner as planner
+from so101.arm_planner import CLOSED, TABLE_Z, rotation
+
+ENGINE_SHA256 = 'ca0b69a5dedae1eed54a321e10eb8c156321d976acf3bacc461544941538e042'
+ENGINE_COMMIT = 'ec70a6fd'
+ENGINE_SETTINGS = {'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1'}
+DT, FPS = .002, 30
+
+
+class Failed(RuntimeError):
+    """The motion ran but the command did not succeed."""
+
+
+def engine():
+    """Import the one engine build that recordings use; other 0.6.18 builds move the arm differently."""
+    os.environ.update(ENGINE_SETTINGS)  # Read by the engine when it is imported.
+    import legophys
+
+    with open(legophys._native.__file__, 'rb') as file:
+        checksum = hashlib.file_digest(file, 'sha256').hexdigest()
+    if checksum != ENGINE_SHA256:
+        raise RuntimeError(f'wrong physics engine {checksum}; build legophys from commit {ENGINE_COMMIT}')
+    return legophys
+
+
+def build_world(robot, parts, poses, walls):
+    """Arm, walls and pile at rest, plus poses that rebuild it bit for bit."""
+    legophys = engine()
+    description = json.loads(json.dumps(robot.doc['description']))
+    description['dt'] = DT
+    description['fixed'] += [dict(kind='box', pose=dict(quat=q, xyz=c), size=h, vertices=[]) for c, h, q in walls]
+    description = json.dumps(description, allow_nan=False)
+    for _ in range(8):  # The engine renormalizes quaternions, which can move the last bit; settle on a fixed point.
+        world = legophys.World.from_compiled(robot.doc['mjcf_source'], description)
+        for raw, pose in zip(parts, np.asarray(poses).tolist(), strict=True):
+            world.add_catalog_part(raw.decode(), pose[:3], pose[3:])
+        actual = np.asarray(world.poses(), float)
+        if np.array_equal(actual, poses):
+            return world
+        poses = actual
+    return world
+
+
+class Recorder:
+    """Drives the arm with smooth joint motions and logs every control tick."""
+
+    def __init__(self, world, target, command):
+        self.world, self.target, self.command, self.phase = world, target, command, 'settle'
+        self.request = np.asarray(world.joints(), float)
+        self.requested, self.applied, self.tick_phase = [], [], []
+        self.q, self.dq = [world.joints()], [world.joint_velocities()]
+        self.observations = []
+        self.touching, self.touched_piece, self.touched_target, self.pinched = set(), 0, 0, 0
+        self.held = self.badly_held = 0
+        self.support = deque(maxlen=round(.9 / DT))
+        world.configure_impulse_ledger()
+        self._observe()
+
+    def _observe(self):
+        tick = len(self.requested)
+        if tick * DT >= len(self.observations) / FPS - 1e-9:
+            self.observations.append((tick * DT, self.phase, self.q[-1], self.world.arm_poses(), self.world.poses()))
+
+    def _impulses(self, partner, name):
+        for row in self.world.impulse_ledger()['last_native_interval']['pairs']:
+            for me, other, sign in (('a', 'b', -1), ('b', 'a', 1)):
+                if row[me]['kind'] == 'pile' and row[me].get('body_id') == self.target + 1 and row[other]['kind'] == partner:
+                    yield row[other].get('link_id'), sign * np.asarray(row[name])
+
+    def _measure(self):
+        contacts = [(int(link), int(body)) for link, body, *_ in self.world.current_arm_contacts()]
+        self.touching = {link for link, body in contacts if body == self.target + 1}
+        self.touched_target += bool(self.touching)
+        self.touched_piece += self.phase != 'settle' and any(body > 0 for _, body in contacts)
+        if self.command == 'push' and {4, 5} <= self.touching:
+            # Two closed jaws may press one face together; a pinch needs opposing forces.
+            force = {4: np.zeros(3), 5: np.zeros(3)}
+            for link, impulse in self._impulses('arm', 'normal_impulse_on_b_world_ns'):
+                if link in force:
+                    force[link] = force[link] + impulse
+            a, b = (np.linalg.norm(force[link]) for link in (4, 5))
+            self.pinched += min(a, b) > 1e-7 and force[4] @ force[5] < -.3 * a * b
+        if self.phase == 'hold':
+            supported = any(self.target + 1 in (int(a), int(b)) and gap <= 1e-4 for a, b, gap, *_ in self.world.current_contacts())
+            self.held += 1
+            self.badly_held += supported or not {4, 5} <= self.touching
+        if self.command == 'place' and self.phase == 'rest':
+            self.support.append(sum(v[2] for _, v in self._impulses('static', 'impulse_on_b_world_ns')))
+
+    def tick(self):
+        gravity, stiffness = self.world.arm_gravity_torque(self.request.tolist())
+        applied = self.request.copy()
+        applied[:5] += np.asarray(gravity[:5]) / stiffness  # Servos sag without this lead.
+        self.world.control(applied.tolist())
+        self.world.step(1)
+        self.requested.append(self.request.copy())
+        self.applied.append(applied)
+        self.tick_phase.append(self.phase)
+        self.q.append(self.world.joints())
+        self.dq.append(self.world.joint_velocities())
+        self._measure()
+        self._observe()
+
+    def hold(self, seconds):
+        for _ in range(round(seconds / DT)):
+            self.tick()
+
+    def move(self, waypoints, seconds, stop=None):
+        """Minimum-jerk motion through joint waypoints; returns True if ``stop()`` ended it."""
+        points = np.vstack([self.request, *waypoints])
+        length = np.r_[0., np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))]
+        count = round(seconds / DT)
+        for i in range(1, count + 1):
+            u = i / count
+            along = length[-1] * u ** 3 * (10 - 15 * u + 6 * u * u)
+            self.request = np.array([np.interp(along, length, column) for column in points.T]) if length[-1] else points[-1]
+            self.tick()
+            if stop and stop():
+                return True
+        self.request = points[-1].copy()
+        return False
+
+    def channels(self):
+        time, phase, q, arm, bodies = zip(*self.observations)
+        return dict(time_s=np.asarray(time), phase=np.asarray(phase), joint_positions_rad=np.asarray(q, float), arm_poses_xyz_wxyz=np.asarray(arm, float),
+                    body_poses_xyz_wxyz=np.asarray(bodies, float), requested_joint_targets_rad=np.asarray(self.requested),
+                    applied_joint_targets_rad=np.asarray(self.applied), tick_phase=np.asarray(self.tick_phase),
+                    tick_joint_positions_rad=np.asarray(self.q, float), tick_joint_velocities_rad_s=np.asarray(self.dq, float))
+
+
+class Demonstration:
+    def __init__(self, arm, scene, command, target, plan):
+        self.arm, self.scene, self.plan, self.target, self.command = arm, scene, plan, target, command
+        self.world = build_world(arm.robot, scene.parts, scene.poses, scene.walls)
+        self.recorder = Recorder(self.world, target, command)
+        self.start = np.asarray(self.world.poses(), float)[target]
+        self.cloud = planner.surface_points(scene.parts[target])
+
+    @property
+    def pose(self):
+        return np.asarray(self.world.poses()[self.target], float)
+
+    def points(self):
+        return self.cloud @ rotation(self.pose[3:]).T + self.pose[:3]
+
+    def centre(self):
+        """The piece's starting bounding-box centre, carried along with the piece."""
+        first = self.cloud @ rotation(self.start[3:]).T + self.start[:3]
+        local = rotation(self.start[3:]).T @ ((first.min(0) + first.max(0)) / 2 - self.start[:3])
+        return self.pose[:3] + rotation(self.pose[3:]) @ local
+
+    def tilt(self):
+        """Degrees between the piece's starting upper face and straight up."""
+        first, now = rotation(self.start[3:]), rotation(self.pose[3:])
+        axis = int(np.abs(first[2]).argmax())
+        return math.degrees(math.acos(np.clip(np.sign(first[2, axis]) * now[2, axis], -1, 1)))
+
+    def in_hand(self):
+        """Piece position in the gripper's frame."""
+        gripper = np.asarray(self.world.arm_poses()[4], float)
+        return rotation(gripper[3:]).T @ (self.pose[:3] - gripper[:3])
+
+    def run(self):
+        self.recorder.request[5] = self.arm.opened if self.command in ('grasp', 'place') else CLOSED
+        self.recorder.hold(.5)
+        return getattr(self, self.command)()
+
+    def phase(self, name):
+        self.recorder.phase = name
+        return self.recorder
+
+    def view(self):
+        self.phase('approach').move(self.plan['path'][:-1], 2.5) if len(self.plan['path']) > 1 else None
+        self.recorder.move(self.plan['path'][-1:], 1.2 if len(self.plan['path']) > 1 else 3.)
+        self.phase('view').hold(1.)
+        wrist, centred, pixels = self.plan['wrist'], [], []
+        for _, phase, q, _, poses in self.recorder.observations:
+            if phase == 'view':
+                seen = planner.image_position(self.arm.site(q, 'wrist_cam'), self.centre(), self.plan['fovy'])
+                centred.append(1. if seen is None else max(abs(seen[0] - .5), abs(seen[1] - .5)))
+                pixels.append((q, np.asarray(poses, float)))
+        visible = min(wrist.pixels(q, poses, self.target) for q, poses in pixels[::10] + pixels[-1:])
+        report = dict(off_centre=max(centred), visible_pixels=visible, touched_ticks=self.recorder.touched_piece)
+        return max(centred) <= .15 and visible >= planner.VIEW_PIXELS and not self.recorder.touched_piece, report
+
+    def pick(self):
+        plan = self.plan
+        self.phase('approach').move([np.r_[plan['above'], self.arm.opened]], 2.5)
+        self.phase('descend').move([np.r_[plan['at'], self.arm.opened]], 1.5)
+        self.phase('close').move([np.r_[plan['at'], CLOSED]], 1.)
+        self.recorder.hold(.3)
+        self.phase('lift').move([np.r_[plan['above'], CLOSED]], 1.5)
+        self.recorder.hold(.3)
+        if self.pose[2] - self.start[2] < .01 or not {4, 5} <= self.recorder.touching:
+            raise Failed('piece was not picked up')
+
+    def grasp(self):
+        self.pick()
+        points = self.points()
+        low, high = points[:, :2].min(0) - .015, points[:, :2].max(0) + .015
+        below = self.scene.others(self.target)
+        below = below[((below[:, :2] >= low) & (below[:, :2] <= high)).all(1), 2]
+        rise = .035 - (points[:, 2].min() - max([TABLE_Z, *below]))
+        if rise > 0:
+            site = self.arm.site(self.world.joints())[:3]
+            q = self.arm.ik(site + [0, 0, rise], self.plan['heading'], self.recorder.request)
+            if q is not None:
+                self.recorder.move([np.r_[q, CLOSED]], 1.2)
+                self.recorder.hold(.3)
+        before = self.in_hand()
+        self.phase('hold').hold(1.4)
+        slip = float(np.linalg.norm(self.in_hand() - before) * 1e3)
+        return not self.recorder.badly_held and slip <= 2, dict(slip_mm=slip, badly_held_ticks=int(self.recorder.badly_held))
+
+    def place(self):
+        self.pick()
+        arm, recorder, goal = self.arm, self.recorder, np.asarray(self.plan['goal'])
+        site = arm.site(self.world.joints())[:3]
+        drop = self.points()[:, 2].min() - TABLE_Z + .0005
+        path = planner.carry_path(arm, site, self.plan['heading'], site[:2] - self.pose[:2], goal, drop, recorder.request)
+        if path is None:
+            raise Failed('goal is out of reach with the piece as held')
+        across, down, heading = path
+        self.phase('transport').move(across, max(2., len(across) * .005 / .05))
+        recorder.hold(.3)
+        if not {4, 5} <= recorder.touching:
+            raise Failed('piece was dropped')
+        on_table = lambda: any({0, self.target + 1} == {int(a), int(b)} and gap <= 1e-5 for a, b, gap, *_ in self.world.current_contacts())
+        if self.phase('place').move(down, 2., stop=on_table):
+            recorder.request = np.r_[np.asarray(self.world.joints())[:5], CLOSED]
+        recorder.hold(.3)
+        self.phase('release').move([np.r_[recorder.request[:5], arm.opened]], .8)
+        recorder.hold(.2)
+        if recorder.touching:
+            recorder.move([np.r_[recorder.request[:5], arm.fully_open]], .4)
+        away = -np.array([math.cos(heading), math.sin(heading)])  # Backs the fixed jaw off the piece.
+        for rise in (0., 0., .008):
+            if not recorder.touching:
+                break
+            q = arm.ik(arm.site(self.world.joints())[:3] + [*(away * .004), rise], heading, recorder.request)
+            if q is not None:
+                recorder.move([np.r_[q, recorder.request[5]]], .6)
+        opening, here = recorder.request[5], arm.site(self.world.joints())[:3]
+        q = next((q for dz in (.05, .04, .03, .02) if (q := arm.ik(here + [0, 0, dz], heading, recorder.request)) is not None), None)
+        if q is None:
+            raise Failed('cannot lift away from the placed piece')
+        self.phase('retract').move([np.r_[q, opening]], 1.2)
+        recorder.move([np.r_[arm.home[:5], opening]], 2.)
+        first = self.pose
+        self.phase('rest').hold(1.)
+        error = float(np.linalg.norm(self.pose[:2] - goal) * 1e3)
+        height = float((self.points()[:, 2].min() - TABLE_Z) * 1e3)
+        moved, support = float(np.linalg.norm(self.pose[:3] - first[:3]) * 1e3), float(sum(recorder.support))
+        good = error <= 10 and abs(height) <= 1 and self.tilt() <= 5 and moved <= .5 and not recorder.touching and support > 0
+        return good, dict(goal_error_mm=error, height_mm=height, tilt_deg=self.tilt(), rest_motion_mm=moved)
+
+    def push(self):
+        recorder, goal, first = self.recorder, np.asarray(self.plan['goal']), self.centre()
+        stroke = self.plan
+        for attempt in range(3):
+            self.phase('approach').move([stroke['above']], 1.5 if attempt else 2.5)
+            self.phase('descend').move(stroke['path'][:1], 1.5)
+            recorder.hold(.2)
+            self.phase('push').move(stroke['path'], max(1.5, stroke['length'] / .01))
+            recorder.hold(.3)
+            self.phase('retract').move([stroke['leave']], 1.2)
+            left = goal - self.centre()[:2]
+            if np.linalg.norm(left) <= .003 or left @ (goal - first[:2]) <= 0 or self.tilt() > 5:
+                break
+            stroke = planner.push_stroke(self.arm, self.points(), self.centre(), goal, np.asarray(self.world.joints()))
+            if stroke is None:
+                break
+        recorder.move([np.r_[self.arm.home[:5], CLOSED]], 2.)
+        self.phase('rest').hold(1.)
+        error, moved = (float(np.linalg.norm(self.centre()[:2] - p) * 1e3) for p in (goal, first[:2]))
+        good = error <= 8 and moved >= 10 and self.tilt() <= 5 and not recorder.pinched
+        return good, dict(goal_error_mm=error, moved_mm=moved, tilt_deg=self.tilt(), pinched_ticks=int(recorder.pinched))
+
+
+def record(arm, pile, scene, command, target, plan, placement):
+    """Run one plan. Returns ``(doc, channels, report)``; ``doc['success']`` is the measured outcome."""
+    legophys, demo = engine(), Demonstration(arm, scene, command, target, plan)
+    try:
+        success, report = demo.run()
+    except Failed as error:
+        success, report = False, dict(failure=str(error))
+    channels = demo.recorder.channels()
+    digest = hashlib.sha256()
+    for name in sorted(channels):
+        digest.update(name.encode() + np.ascontiguousarray(channels[name]).tobytes())
+    checksum = digest.hexdigest()
+    doc = dict(
+        trajectory_id='traj_' + checksum[:20], recording_id=f'{pile.path.parent.name}-{command}-{target}-{checksum[:8]}', recording_sha256=checksum,
+        source='scripts/collect_trajectories.py', pile_id=pile.path.parent.name, pile_sha256=pile.sha256, robot_sha256=arm.robot.sha256,
+        seed=int(pile.path.parent.name.split('_')[1]), command=dict(phrase=command, target_index=target, goal_xy=plan.get('goal')),
+        target_boxes=None, static_boxes=scene.walls, control_dt_s=DT, success=bool(success), sft_exclusion=None, prefix_ticks=None, prefix_sha256=None,
+        engine=dict(version=legophys.__version__, commit=ENGINE_COMMIT, native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS),
+        placement=placement, outcome=report)
+    return doc, channels, report

@@ -1,0 +1,117 @@
+"""Planner geometry, and one real recording saved, loaded and reproduced tick for tick."""
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+pytest.importorskip('scipy')
+from scipy.spatial import cKDTree
+
+from so101 import arm_planner as planner
+from so101.pile_catalog import digest, publish_catalog
+from so101.pile_state import load_pile
+from so101.trajectory_data import load_trajectory, save_trajectory
+
+ROBOT = Path('/mnt/dockyard/lego-robot-data/data/robot/robot-6d84c23507dfb4d2a61217d4f78f64821a04b528e817d146f95735064da59176.json')
+FLAT = [1., 0., 0., 0.]
+
+
+def block(name, *size):
+    """A solid ABS box as a catalog part."""
+    half, mass = np.asarray(size) / 2, 1050. * float(np.prod(size))
+    inertia = [mass / 3 * float(half @ half - h * h) for h in half]
+    return json.dumps(dict(
+        schema='rust-catalog-part-v1', schema_version=1, part_id=name, units=dict(length='m', mass='kg', inertia='kg*m^2'),
+        frame=dict(up='+Z', handedness='right', metres_per_ldu=.0004, ldraw_to_body=[[1, 0, 0], [0, 0, 1], [0, -1, 0]]),
+        inertial=dict(mass_kg=mass, center_of_mass_m=[0., 0., 0.], principal_axes_wxyz=FLAT, diagonal_kg_m2=inertia, model='uniform'),
+        material=dict(density_kg_m3=1050., friction=.5, measured=False),
+        shapes=[dict(kind='box', pose=dict(xyz=[0., 0., 0.], quat=FLAT), half_extents_m=half.tolist())], provenance=dict(source='test'))).encode()
+
+
+BRICK, SLAB = block('brick', .016, .008, .0096), block('slab', .032, .008, .0096)
+REST = planner.TABLE_Z + .0048
+
+
+def test_placement_puts_the_target_where_asked_and_keeps_the_pile_rigid():
+    poses = np.array([[.1, .02, REST, *FLAT], [.13, -.01, REST, math.cos(.3), 0., 0., math.sin(.3)]])
+    scene = planner.place_scene((BRICK, SLAB), poses, [([.2, 0., 0.], [.01, .02, .03])], 1, 1.1, .21, .7)
+    centre = scene.centre(1)
+    np.testing.assert_allclose([math.atan2(centre[1], centre[0]), np.hypot(*centre[:2])], [1.1, .21], atol=1e-9)
+    np.testing.assert_allclose(np.linalg.norm(scene.poses[0, :3] - scene.poses[1, :3]), np.linalg.norm(poses[0, :3] - poses[1, :3]))
+    np.testing.assert_allclose(np.linalg.norm(scene.walls[0][0] - scene.poses[1, :3]), np.linalg.norm(np.array([.2, 0., 0.]) - poses[1, :3]))
+    np.testing.assert_allclose(planner.rotation(scene.poses[0, 3:]), planner.rotation([math.cos(.35), 0., 0., math.sin(.35)]), atol=1e-12)
+
+
+def test_grasps_run_along_the_piece_and_need_a_narrow_side():
+    cloud = planner.surface_points(SLAB) + [.2, 0., REST]
+    across, along = list(planner.grasp_sites(cloud, math.pi / 2)), list(planner.grasp_sites(cloud, 0.))
+    assert along == []  # 32 mm does not fit the jaws.
+    offsets = np.array([site[0] - .2 for site in across])
+    assert abs(offsets[0]) < 1e-9 and offsets.min() < -.011 and offsets.max() > .011
+
+
+def test_a_leaning_piece_is_grasped_only_while_its_sides_stay_steep():
+    def sites(degrees):
+        half = math.radians(degrees) / 2
+        return list(planner.grasp_sites(planner.surface_points(SLAB) @ planner.rotation([math.cos(half), math.sin(half), 0., 0.]).T + [.2, 0., .01], math.pi / 2))
+    assert all(sites(angle) for angle in (0, 4, 8, 12)) and not any(sites(angle) for angle in (20, 35, 45))
+
+
+def test_pieces_above_are_counted_but_do_not_forbid_a_target():
+    poses = np.array([[.2, 0., REST, *FLAT], [.21, 0., REST + .0096, *FLAT], [.3, 0., REST, *FLAT]])
+    scene = planner.Scene((SLAB, BRICK, BRICK), poses, [])
+    assert [planner.covered(scene, i) for i in range(3)] == [1, 0, 0]
+
+
+@pytest.fixture(scope='module')
+def arm():
+    from so101 import demo_recorder
+
+    pytest.importorskip('legophys')
+    if not ROBOT.is_file():
+        pytest.skip('robot model is not mounted')
+    try:
+        demo_recorder.engine()
+    except RuntimeError as error:
+        pytest.skip(str(error))
+    return planner.Arm(str(ROBOT))
+
+
+def test_a_covered_piece_is_planned_by_its_free_end(arm):
+    poses = np.array([[.2, 0., REST, *FLAT], [.21, 0., REST + .0096, *FLAT]])
+    scene = planner.Scene((SLAB, BRICK), poses, [])
+    plan = planner.plan(arm, scene, 'grasp', 0, np.random.default_rng(0))
+    assert arm.site(np.r_[plan['at'], planner.CLOSED])[0] < .197
+    assert arm.clear([np.r_[plan['above'], arm.opened], np.r_[plan['at'], arm.opened]], cKDTree(scene.others(0)))
+
+
+def test_saved_recording_contains_everything_needed_to_reproduce_it(arm, tmp_path):
+    from so101 import demo_recorder
+
+    tmp_path = tmp_path / 'data'
+    catalog, _ = publish_catalog(tmp_path / 'catalog/rust-pile-catalogs', {'brick': digest(BRICK), 'slab': digest(SLAB)},
+                                 lambda name: dict(brick=BRICK, slab=SLAB)[name])
+    folder = tmp_path / 'piles/pile_0001'
+    folder.mkdir(parents=True)
+    (folder / 'pile.json').write_text(json.dumps(dict(
+        catalog_id=catalog, plan=[dict(part_id='slab'), dict(part_id='brick')],
+        final_poses_xyzwxyz=[[0., 0., REST, *FLAT], [.05, .03, REST, math.cos(.4), 0., 0., math.sin(.4)]])))
+    pile = load_pile(folder)
+    scene = planner.place_scene(pile.part_bytes, pile.poses, [], 0, .9, .2, .3)
+    plan = planner.plan(arm, scene, 'grasp', 0, np.random.default_rng(0))
+    doc, channels, report = demo_recorder.record(arm, pile, scene, 'grasp', 0, plan, {})
+    assert doc['success'], report
+    saved = load_trajectory(save_trajectory(tmp_path / 'trajectories', doc, channels), robots=ROBOT.parent).validate()
+    assert saved.doc['engine']['native_sha256'] == demo_recorder.ENGINE_SHA256
+
+    world = demo_recorder.build_world(arm.robot, pile.part_bytes, saved['body_poses_xyz_wxyz'][0], saved.static_boxes)
+    ticks = {int(tick): i for i, tick in enumerate(saved.observation_ticks)}
+    for tick, joints in enumerate(saved['tick_joint_positions_rad']):
+        np.testing.assert_array_equal(world.joints(), joints)
+        if tick in ticks:
+            np.testing.assert_array_equal(world.poses(), saved['body_poses_xyz_wxyz'][ticks[tick]])
+        if tick < len(saved['applied_joint_targets_rad']):
+            world.control(saved['applied_joint_targets_rad'][tick].tolist())
+            world.step(1)
