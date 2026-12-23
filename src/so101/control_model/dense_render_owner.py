@@ -7,6 +7,7 @@ from pathlib import Path
 import mitsuba as mi
 
 from so101.live_dense_photo import DEFAULT_LDRAW, PROFILES
+from so101.wrist_renderer import SAMPLES
 from .dense_render_request import Admission, digest, file_digest, stamp, topology
 from .dense_wrist_provider import DenseProvider
 from .live_amodal import LiveAmodal
@@ -26,7 +27,7 @@ class Owner:
 
     def _open(self, trajectory):
         scene = self.p.scene_type(trajectory, **self.renderer)
-        if mi.variant() != 'metal_ad_rgb' or (scene._profile['samples'], scene._profile['seed']) != (self.renderer.get('samples', 1024), 1108):
+        if mi.variant() != 'metal_ad_rgb' or (scene._profile['samples'], scene._profile['seed']) != (self.renderer.get('samples', SAMPLES), 1108):
             raise RuntimeError('production renderer mismatch')
         return scene
 

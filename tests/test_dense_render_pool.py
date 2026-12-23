@@ -7,7 +7,7 @@ import pytest
 from so101.control_model import dense_render_pool as ipc
 
 
-def echo(conn,catalog):
+def echo(conn,catalog,renderer):
     while True:
         msg=conn.recv()
         if msg is None: return

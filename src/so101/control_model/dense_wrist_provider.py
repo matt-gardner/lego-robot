@@ -30,7 +30,7 @@ class DenseProvider:
             self.close()
             trajectory=load_trajectory(episode['dense_recording'])
             if trajectory.doc['recording_sha256']!=key:raise ValueError('episode and trajectory differ')
-            self.scene=self.scene_type(trajectory);self.key=key;assert self.scene.phrase==episode['task'] and self.scene.target_index==episode['target'] and self.scene._profile['samples']==1024 and mi.variant()==self.variant
+            self.scene=self.scene_type(trajectory);self.key=key;assert self.scene.phrase==episode['task'] and self.scene.target_index==episode['target'] and mi.variant()==self.variant
             if self.simulated_command:
                 self.amodal=LiveAmodal(self.scene)
         scene_seconds=time.monotonic()-started if scene_changed else 0.

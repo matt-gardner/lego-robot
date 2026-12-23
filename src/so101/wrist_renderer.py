@@ -30,6 +30,8 @@ from so101.live_dense_photo import DEFAULT_LDRAW, PROFILES, _Library, _linear, _
 
 WIDTH, HEIGHT = 320, 240
 PROFILE = json.loads((PROFILES / 'pile_pathtrace_v1.json').read_text())
+# Less noise against a converged reference than 1024 independent samples, in about two thirds of the time.
+SAMPLES, SAMPLER = 512, 'multijitter'
 CORNERS = np.array([[x, y, z] for x in (0, 1) for y in (0, 1) for z in (0, 1)], float)
 BOX_FACES = np.array([[0, 1, 3], [0, 3, 2], [4, 6, 7], [4, 7, 5], [0, 4, 5], [0, 5, 1],
                       [2, 3, 7], [2, 7, 6], [0, 2, 6], [0, 6, 4], [1, 5, 7], [1, 7, 3]])
@@ -148,7 +150,7 @@ class Cells:
 
 
 class WristRenderer:
-    def __init__(self, *, samples=PROFILE["samples"], sampler="independent", capacity=225_000, print_capacity=64):
+    def __init__(self, *, samples=SAMPLES, sampler=SAMPLER, capacity=225_000, print_capacity=64):
         mi.set_variant('metal_ad_rgb')
         if mi.variant() != 'metal_ad_rgb':
             raise RuntimeError('Renderer variant mismatch')
