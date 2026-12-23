@@ -43,6 +43,19 @@ class TableCamera:
         x, y, z = ((np.asarray(points, float) - self.origin) @ self.basis).T
         return np.stack([WIDTH / 2 + self.focal * x / -z, HEIGHT / 2 - self.focal * y / -z], 1)
 
+    def sees_lamp(self, profile):
+        """Whether the lamp hangs in the picture. From behind it is black."""
+        import mitsuba as mi
+
+        lamp = np.array(mi.ScalarTransform4f.look_at(origin=profile['key_origin'], target=[.22, 0, -.003], up=[0, 1, 0]).matrix, float)
+        x, y = np.meshgrid(np.linspace(0, WIDTH, 41), np.linspace(0, HEIGHT, 31))
+        way = np.stack([(x.ravel() - WIDTH / 2) / self.focal, (HEIGHT / 2 - y.ravel()) / self.focal, -np.ones(x.size)], 1) @ self.basis.T
+        start, way = (self.origin - lamp[:3, 3]) @ lamp[:3, :3], way @ lamp[:3, :3]
+        with np.errstate(divide='ignore', invalid='ignore'):
+            far = -start[2] / way[:, 2]
+            hit = np.abs(start + far[:, None] * way)[:, :2] <= profile['key_half_size'] * 1.02
+        return bool(((far > 0) & hit.all(1)).any())
+
 
 def piece_points(scene, amodal, frame):
     pose = scene._bodies[frame, scene.target_index]
@@ -71,6 +84,7 @@ def choose_camera(scene, amodal, frames):
             offsets = (np.abs(wide.pixels(shown) - [WIDTH / 2, HEIGHT / 2]) / wide.focal).max(0)
             fov = 2 * np.rad2deg(np.arctan(1.12 * max(offsets[1], offsets[0] * HEIGHT / WIDTH)))
             cameras.append(TableCamera(origin, middle, np.clip(fov, 24., 58.)))
+    cameras = [camera for camera in cameras if not camera.sees_lamp(scene.renderer.profile)] or cameras
     seen = np.zeros(len(cameras))
     for frame in frames:
         scene._show()
