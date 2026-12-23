@@ -26,14 +26,14 @@ def file_digest(stamped):
 class Admission:
     """Check each request against its segment. Only the current segment stays decoded."""
 
-    def __init__(self, root):
+    def __init__(self, root, validation=False):
         self.view = SftView(root)
-        self.train = set(self.view.report['train_segments'])
+        self.allowed = set(self.view.report['segments' if validation else 'train_segments'])  # Training never renders held-out data.
         self.segment = None
 
     def check(self, req):
         key = req['source']
-        if key not in self.train:
+        if key not in self.allowed:
             raise ValueError('not a training segment')
         if key != self.segment:
             self.md, self.rows = self.view.segment(key)

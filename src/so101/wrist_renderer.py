@@ -29,9 +29,10 @@ from so101.dense_planar_print import SUPPORTED, printed_group
 from so101.live_dense_photo import DEFAULT_LDRAW, PROFILES, _Library, _linear, _sensor, _transform
 
 WIDTH, HEIGHT = 320, 240
+WALLS = 8  # Most walls one pile can have.
 PROFILE = json.loads((PROFILES / 'pile_pathtrace_v1.json').read_text())
-# Less noise against a converged reference than 1024 independent samples, in about two thirds of the time.
-SAMPLES, SAMPLER = 512, 'multijitter'
+# Matt chose 256 after comparing 1024 independent samples with 512, 256 and 128 (docs/WRIST_RENDERER.md).
+SAMPLES, SAMPLER = 256, 'multijitter'
 CORNERS = np.array([[x, y, z] for x in (0, 1) for y in (0, 1) for z in (0, 1)], float)
 BOX_FACES = np.array([[0, 1, 3], [0, 3, 2], [4, 6, 7], [4, 7, 5], [0, 4, 5], [0, 5, 1],
                       [2, 3, 7], [2, 7, 6], [0, 2, 6], [0, 6, 4], [1, 5, 7], [1, 7, 3]])
@@ -42,7 +43,11 @@ def rotations(wxyz):
 
 
 def box_triangles(half):
-    return ((CORNERS * 2 - 1) * half)[BOX_FACES]
+    """Twelve triangles whose normals point out; plastic is black from behind."""
+    v = ((CORNERS * 2 - 1) * half)[BOX_FACES]
+    inward = (np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0]) * v.mean(1)).sum(1) < 0
+    v[inward] = v[inward][:, ::-1]
+    return v
 
 
 class Palette:
@@ -128,7 +133,11 @@ class PartLibrary:
         """Convex hull vertices of the part's LDraw surface, for full-extent boxes."""
         key = part['part_id'], json.dumps(part['frame'], sort_keys=True)
         if key not in self.hulls:
-            triangles, _ = self.ldraw.part(part['part_id'], part['frame'])
+            if part['part_id'] in SUPPORTED:
+                solid, _, printed, _ = self._printed(part['part_id'], part['frame'])
+                triangles = np.concatenate([solid, printed])
+            else:
+                triangles, _ = self.ldraw.part(part['part_id'], part['frame'])
             vertices = np.unique(triangles.reshape(-1, 3), axis=0)
             self.hulls[key] = vertices[ConvexHull(vertices).vertices]
         return self.hulls[key]
@@ -171,7 +180,8 @@ class WristRenderer:
             return mi.load_dict({'type': 'roughplastic', 'alpha': p['plastic_roughness'], 'int_ior': p['plastic_ior'], 'diffuse_reflectance': texture})
 
         self.material = plastic({'type': 'bitmap', 'bitmap': mi.Bitmap(palette.data.copy()), 'raw': True, 'filter_type': 'nearest', 'wrap_mode': 'clamp'})
-        scene = {'type': 'scene', 'integrator': {'type': 'path', 'max_depth': p['max_depth'], 'rr_depth': 5},
+        # Compaction would wait for the GPU twice on every pose.
+        scene = {'type': 'scene', 'compact_acceleration_structures': False, 'integrator': {'type': 'path', 'max_depth': p['max_depth'], 'rr_depth': 5},
                  'env': {'type': 'constant', 'radiance': p['environment_radiance']},
                  'key': {'type': 'rectangle', 'to_world': T.look_at(origin=p['key_origin'], target=[.22, 0, -.003], up=[0, 1, 0]) @ T.scale([p['key_half_size']] * 2 + [1]),
                          'emitter': {'type': 'area', 'radiance': p['key_radiance']}}}
@@ -213,15 +223,13 @@ class WristRenderer:
         for link, items in links.items():
             mesh = _filled('link', np.concatenate([v for v, _ in items]), np.concatenate([c for _, c in items]), self.material)
             if link < 0:
-                scene['base'] = mesh
                 world += [v for v, _ in items]
-            else:
-                scene[f'link_group_{link}'] = {'type': 'shapegroup', 'object': mesh}
-                scene[f'link{link}'] = {'type': 'instance', 'group': {'type': 'ref', 'id': f'link_group_{link}'}}
+            # The fixed base is an instance too: loose meshes are rebuilt together whenever the bodies move.
+            scene[f'link_group_{link}'] = {'type': 'shapegroup', 'object': mesh}
+            scene[f'link{link}'] = {'type': 'instance', 'group': {'type': 'ref', 'id': f'link_group_{link}'}}
         scene['bodies'] = _mesh('bodies', self.capacity, self.material)
         scene['prints'] = _mesh('prints', self.print_capacity, plastic({'type': 'bitmap', 'bitmap': mi.Bitmap(self._atlas()), 'raw': True, 'filter_type': 'bilinear', 'wrap_mode': 'clamp'}))
-        for i in range(4):
-            scene[f'rim{i}'] = {'type': 'cube', 'bsdf': {'type': 'roughplastic', 'alpha': .16, 'diffuse_reflectance': {'type': 'rgb', 'value': [.25, .23, .2]}}}
+        scene['walls'] = _mesh('walls', WALLS * 12, mi.load_dict({'type': 'roughplastic', 'alpha': .16, 'diffuse_reflectance': {'type': 'rgb', 'value': [.25, .23, .2]}}))
         scene['sensor'] = {**_sensor(self.rig['wrist_fovy'], WIDTH, HEIGHT), 'sampler': {'type': self.sampler, 'sample_count': self.profile['samples']}}
         self.scene = mi.load_dict(scene, optimize=False)
         self.pars = mi.traverse(self.scene)
@@ -241,6 +249,7 @@ class WristRenderer:
         yy, xx = np.mgrid[:HEIGHT, :WIDTH]
         rays, _ = sensor.sample_ray(0, .5, mi.Point2f((xx.ravel() + .5) / WIDTH, (yy.ravel() + .5) / HEIGHT), mi.Point2f(.5))
         self.ray_o, self.ray_d = np.array(rays.o).T.astype(float), np.array(rays.d).T.astype(float)
+        self._pixel_rays = mi.Vector3f(self.ray_o.T.astype(np.float32)), mi.Vector3f(self.ray_d.T.astype(np.float32))
 
     def _atlas(self):
         """Every supported printed face in one texture, with a repeated border so filtering cannot mix two prints."""
@@ -272,17 +281,17 @@ class WristRenderer:
 
     def set_pile(self, key, parts, static_boxes):
         """Show these parts. ``key`` names the part list; walls may differ between calls with one key."""
-        if len(static_boxes) != 4:
-            raise ValueError('expected four walls')
+        if len(static_boxes) > WALLS:
+            raise ValueError(f'a pile can have at most {WALLS} walls')
         self.static_boxes = [(np.asarray(b[0], float), np.asarray(b[1], float), rotations(b[2] if len(b) > 2 else [1, 0, 0, 0])) for b in static_boxes]
         walls = tuple(tuple(half) for _, half, _ in self.static_boxes)
         changed = self.pile != (key, walls)
         if changed:
             geometry, counts = self._prepare(parts)
+        placed = np.zeros((WALLS, 12, 3, 3), np.float32)
         for i, (centre, half, rot) in enumerate(self.static_boxes):
-            cube = mi.traverse(mi.load_dict({'type': 'cube', 'to_world': _transform(rot, centre) @ mi.ScalarTransform4f.scale(half)}))
-            for field in ('vertex_positions', 'vertex_normals'):
-                self.pars[f'rim{i}.{field}'] = cube[field]
+            placed[i] = box_triangles(half) @ rot.T + centre
+        self.pars['walls.vertex_positions'] = placed.ravel()
         if not changed:
             return False
         n, total = len(parts), sum(counts)
@@ -321,13 +330,13 @@ class WristRenderer:
     def _query_scene(self, items):
         cells = Cells(items, 6.)
         blank = {'type': 'diffuse'}
-        size = self.capacity + self.print_capacity + 48
+        size = self.capacity + self.print_capacity + WALLS * 12
         triangles = np.zeros((size, 3, 3), np.float32)
         triangles[:len(cells.triangles)] = cells.triangles
         if not hasattr(self, 'query'):
             material = mi.load_dict(blank)
             fixed = np.concatenate([self.static_cells.triangles, self.static_items[-1].astype(np.float32)])
-            self.query = mi.load_dict({'type': 'scene', 'pile': _filled('pile', triangles, np.zeros((size, 3, 2)), material),
+            self.query = mi.load_dict({'type': 'scene', 'compact_acceleration_structures': False, 'pile': _filled('pile', triangles, np.zeros((size, 3, 2)), material),
                                        'fixed': _filled('fixed', fixed, np.zeros((len(fixed), 3, 2)), material)}, optimize=False)
             self.query_pars = mi.traverse(self.query)
         else:
@@ -369,9 +378,17 @@ class WristRenderer:
         self.pars['sensor.to_world'] = mi.ScalarTransform4f.look_at(origin=origin, target=origin - basis[:, 2], up=basis[:, 1])
         self.pars.update()
 
-    def rgb(self, seed):
-        """Path-trace the posed state. The seed is an input of the compiled program, not a constant in it."""
+    def trace(self, seed):
+        """Start path-tracing the posed state without waiting. The seed is an input of the compiled program, not a constant in it."""
         pixels = self.trace_graph(self.scene, dr.opaque(mi.UInt32, seed))
+        dr.eval(pixels)
+        return pixels
+
+    def rgb(self, seed):
+        return self.image(self.trace(seed))
+
+    def image(self, pixels):
+        """Wait for a trace and convert it to 8-bit sRGB."""
         return np.array(mi.Bitmap(pixels * self.profile['exposure_gain']).convert(
             mi.Bitmap.PixelFormat.RGB, mi.Struct.Type.UInt8, srgb_gamma=True), copy=True)
 
@@ -380,8 +397,9 @@ class WristRenderer:
     def _objects(self, bodies, links):
         """World rotation and position of every query object, ``[N, K, 3, 3]`` and ``[N, K, 3]``."""
         n = len(bodies)
-        walls_r = np.broadcast_to(np.stack([r for *_, r in self.static_boxes]), (n, 4, 3, 3))
-        walls_x = np.broadcast_to(np.stack([c for c, *_ in self.static_boxes]), (n, 4, 3))
+        walls = len(self.static_boxes)
+        walls_r = np.broadcast_to(np.array([r for *_, r in self.static_boxes]).reshape(walls, 3, 3), (n, walls, 3, 3))
+        walls_x = np.broadcast_to(np.array([c for c, *_ in self.static_boxes]).reshape(walls, 3), (n, walls, 3))
         link_r = rotations(links[..., 3:])
         small_r = [link_r[:, k] @ r for _, k, r, _, _ in self.small]
         small_x = [links[:, k, :3] + link_r[:, k] @ x for _, k, _, x, _ in self.small]
@@ -426,27 +444,55 @@ class WristRenderer:
         the disk's full projection. A pixel counts exactly when the ray through its
         centre meets that thing first, as in a first-hit query of the whole scene.
         """
+        state, pixel, limit, role = self._candidates(bodies, links, target, disk)
+        n = len(bodies)
+        masks = np.zeros((2 if disk else 1, n, HEIGHT * WIDTH), bool)
+        clear = self._first(state, pixel, limit, role, target)
+        masks[role[clear], state[clear], pixel[clear]] = True
+        covered = None
+        if disk:
+            covered = np.zeros((n, HEIGHT * WIDTH), bool)
+            covered[state[role == 1], pixel[role == 1]] = True
+            covered = covered.reshape(n, HEIGHT, WIDTH)
+        return [m.reshape(n, HEIGHT, WIDTH) for m in masks], covered
+
+    def seen(self, bodies, links, target, disk=None):
+        """Whether each mask of ``visible`` has any pixel, ``[N, 1 or 2]``, without tracing them all.
+
+        A sparse set of rays settles most states. Every remaining ray is traced for
+        the others, so the answer is the same.
+        """
+        found = np.zeros((len(bodies), 2 if disk else 1), bool)
+        for wanted in (lambda state, pixel, role: pixel % 19 == 0, lambda state, pixel, role: (pixel % 19 != 0) & ~found[state, role]):
+            state, pixel, limit, role = self._candidates(bodies, links, target, disk, wanted)
+            clear = self._first(state, pixel, limit, role, target)
+            found[state[clear], role[clear]] = True
+            if found.all():
+                break
+        return found
+
+    def _candidates(self, bodies, links, target, disk, wanted=None):
+        """Rays that could show the target (role 0) or the disk (role 1), grouped by role and state.
+
+        ``wanted(state, pixel, role)`` can drop rays before any work is done on them.
+        """
+        def window(points, role):
+            state, pixel = self._window(points, origin, basis)
+            keep = slice(None) if wanted is None else wanted(state, pixel, role)
+            return state[keep], pixel[keep]
+
         bodies, links = np.asarray(bodies, float), np.asarray(links, float)
         n = len(bodies)
         rot, pos = self._objects(bodies, links)
         origin, basis = self.camera(links)
         self._states = rot, pos, origin, basis
-        if not hasattr(self, '_pixel_rays'):
-            self._pixel_rays = mi.Vector3f(self.ray_o.T.astype(np.float32)), mi.Vector3f(self.ray_d.T.astype(np.float32))
         corners = self.boxes_low[target] + CORNERS * (self.boxes_high[target] - self.boxes_low[target])
-        state, pixel = self._window(np.einsum('nij,cj->nci', rot[:, target], corners) + pos[:, None, target], origin, basis)
-        masks = np.zeros((2 if disk else 1, n, HEIGHT * WIDTH), bool)
-        covered = None
-        distance = np.zeros(0)
-        if len(state):
-            distance = self._cast(state, np.full(len(state), target), pixel, None, True)
-            keep = np.isfinite(distance)
-            state, pixel, distance = state[keep], pixel[keep], distance[keep]
-        owner = np.zeros(len(state), int)
+        state, pixel = window(np.einsum('nij,cj->nci', rot[:, target], corners) + pos[:, None, target], 0)
+        limit, role = np.full(len(state), np.inf), np.zeros(len(state), int)
         if disk:
             x, y, z, radius = disk
             square = np.array([[x + a * radius, y + b * radius, z] for a in (-1, 1) for b in (-1, 1)])
-            s, q = self._window(np.broadcast_to(square, (n, 4, 3)), origin, basis)
+            s, q = window(np.broadcast_to(square, (n, 4, 3)), 1)
             turn = basis[s]
             start = origin[s] + np.einsum('pj,pij->pi', self.ray_o[q], turn)
             ahead = np.einsum('pj,pij->pi', self.ray_d[q], turn)
@@ -454,19 +500,25 @@ class WristRenderer:
                 along = (z - start[:, 2]) / ahead[:, 2]
                 offset = start[:, :2] + along[:, None] * ahead[:, :2] - [x, y]
                 inside = (along > 0) & ((offset ** 2).sum(1) <= radius ** 2)
-            s, q, along = s[inside], q[inside], along[inside]
-            covered = np.zeros((n, HEIGHT * WIDTH), bool)
-            covered[s, q] = True
-            state, pixel = np.concatenate([state, s]), np.concatenate([pixel, q])
-            distance = np.concatenate([distance, along - 1e-4])
-            owner = np.concatenate([owner, np.ones(len(s), int)])
-        clear = np.ones(len(state), bool)
-        if len(state):
-            ray, obj = self._occluders(state, pixel, distance, owner, target, rot, pos, origin, basis)
-            blocked = self._cast(state[ray], obj, pixel[ray], distance[ray], False)
-            clear[ray[blocked]] = False
-        masks[owner[clear], state[clear], pixel[clear]] = True
-        return [m.reshape(n, HEIGHT, WIDTH) for m in masks], None if covered is None else covered.reshape(n, HEIGHT, WIDTH)
+            state, pixel = np.concatenate([state, s[inside]]), np.concatenate([pixel, q[inside]])
+            limit = np.concatenate([limit, along[inside] - 1e-4])
+            role = np.concatenate([role, np.ones(int(inside.sum()), int)])
+        return state, pixel, limit, role
+
+    def _first(self, state, pixel, limit, role, target):
+        """Indices of rays that reach their target or disk before anything else."""
+        body = np.flatnonzero(role == 0)
+        limit = limit.copy()
+        if len(body):
+            limit[body] = self._cast(state[body], np.full(len(body), target), pixel[body], None, True)
+        live = np.flatnonzero(np.isfinite(limit))
+        if not len(live):
+            return live
+        state, pixel, limit, role = state[live], pixel[live], limit[live], role[live]
+        ray, obj = self._occluders(state, pixel, limit, role, target)
+        clear = np.ones(len(live), bool)
+        clear[ray[self._cast(state[ray], obj, pixel[ray], limit[ray], False)]] = False
+        return live[clear]
 
     def _window(self, points, origin, basis):
         """Every pixel whose ray could meet something inside these ``[N, P, 3]`` world points, as ``(state, pixel)``."""
@@ -487,12 +539,13 @@ class WristRenderer:
             states.append(np.full(len(index), i))
         return np.concatenate(states), np.concatenate(pixels)
 
-    def _occluders(self, state, pixel, distance, owner, target, rot, pos, origin, basis):
+    def _occluders(self, state, pixel, distance, role, target):
         """Pair each ray with every object whose bounding sphere reaches into its group's cone."""
+        rot, pos, origin, basis = self._states
         centers = np.einsum('nkij,kj->nki', rot, self.centers, optimize=True) + pos - origin[:, None]
         length = np.linalg.norm(centers, axis=2)
         rays, objects = [], []
-        group = state * 2 + owner
+        group = state * 2 + role
         edges = np.flatnonzero(np.diff(group, prepend=-1))  # Rays arrive grouped.
         for a, b in zip(edges, [*edges[1:], len(group)]):
             members = np.arange(a, b)
@@ -504,7 +557,7 @@ class WristRenderer:
                 away = np.arccos(np.clip(centers[i] @ axis / length[i], -1, 1))
                 size = np.where(length[i] > self.radii, np.arcsin(np.minimum(self.radii / length[i], 1)), np.pi)
             near = (away - size <= spread + 1e-3) & (length[i] - self.radii <= distance[members].max() + .01)
-            if owner[members[0]] == 0:
+            if role[a] == 0:
                 near[target] = False
             found = np.flatnonzero(near)
             rays.append(np.repeat(members, len(found)))

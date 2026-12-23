@@ -99,6 +99,7 @@ class LiveWristScene:
         self.parts, self.static_boxes = trajectory.parts, trajectory.static_boxes
         self.target_index, self.target_part = command['target_index'], trajectory.target_part
         self._bodies, self._links = trajectory['body_poses_xyz_wxyz'], trajectory['arm_poses_xyz_wxyz']
+        self._started = None
         self._pile = trajectory.doc['pile_sha256']
         self.renderer.shown = None
         self._show()
@@ -109,10 +110,17 @@ class LiveWristScene:
             self.renderer.set_pile(self._pile, self.parts, self.static_boxes)
             self.renderer.shown = self
 
-    def render_wrist(self, frame):
+    def start_wrist(self, frame):
+        """Let the GPU trace this frame while the CPU prepares its labels."""
         self._show()
         self.renderer.pose(self._bodies[frame], self._links[frame])
-        return self.renderer.rgb(self._profile['seed'] + frame)
+        self._started = frame, self.renderer.trace(self._profile['seed'] + frame)
+
+    def render_wrist(self, frame):
+        if self._started is None or self._started[0] != frame:
+            self.start_wrist(frame)
+        pixels, self._started = self._started[1], None
+        return self.renderer.image(pixels)
 
     def wrist_label_window(self, frames):
         """Visibility and depth of the target and destination at each frame, from one batch of rays."""
@@ -126,10 +134,13 @@ class LiveWristScene:
             roles.append('destination')
             centers.append(np.broadcast_to(self.goal, (len(frames), 3)))
             disk = (*self.goal, .008 if self.phrase == 'push' else .010)
-        masks, covered = self.renderer.visible(bodies, links, self.target_index, disk)
+        if self.audit_masks:
+            masks, covered = self.renderer.visible(bodies, links, self.target_index, disk)
+            seen = np.stack([m.any(axis=(1, 2)) for m in masks], 1)
+        else:
+            seen = self.renderer.seen(bodies, links, self.target_index, disk)
         origin, basis = self.renderer.camera(links)
         depth = np.stack([-((c - origin) * basis[:, :, 2]).sum(1) for c in centers], 1)
-        seen = np.stack([m.any(axis=(1, 2)) for m in masks], 1)
         known = seen & np.isfinite(depth) & (depth > 0)
         rows = []
         for i in range(len(frames)):

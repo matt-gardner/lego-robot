@@ -14,20 +14,19 @@ from .live_amodal import LiveAmodal
 
 
 class Owner:
-    def __init__(self, catalog, renderer=None):
-        self.renderer = renderer or {}
+    def __init__(self, catalog, renderer=None, validation=False):
         if os.environ.get('PYTORCH_ENABLE_MPS_FALLBACK') != '0' or not __debug__:
             raise RuntimeError('signed-v3 requires fallback disabled and renderer assertions enabled')
-        self.admit = Admission(catalog)
-        self.p = DenseProvider(graph_reuse=True, simulated_command=True, signed_geometry=True)
+        self.admit = Admission(catalog, validation)
+        self.p = DenseProvider(graph_reuse=True, simulated_command=True, signed_geometry=True, renderer=renderer)
         self.binding = self.static = None
         self.generation = 0
         self.label_key = None
         self.label_window = {}
 
     def _open(self, trajectory):
-        scene = self.p.scene_type(trajectory, **self.renderer)
-        if mi.variant() != 'metal_ad_rgb' or (scene._profile['samples'], scene._profile['seed']) != (self.renderer.get('samples', SAMPLES), 1108):
+        scene = self.p.scene_type(trajectory, **self.p.renderer)
+        if mi.variant() != 'metal_ad_rgb' or (scene._profile['samples'], scene._profile['seed']) != (self.p.renderer.get('samples', SAMPLES), 1108):
             raise RuntimeError('production renderer mismatch')
         return scene
 
@@ -56,6 +55,8 @@ class Owner:
         start = time.monotonic()
         p = self.p
         p.guard()
+        if 'catalog' in request and Path(request['catalog']) != self.admit.view.root:
+            self.admit = Admission(request['catalog'])
         source, md, rows, trajectory = self.admit.check(request)
         begin_bind = time.monotonic()
         had_scene = self.static is not None
@@ -64,6 +65,7 @@ class Owner:
         p.current, p.images = source, []
         p.scene.audit_masks = request.get('audit_masks', False)
         p.begin_update()
+        p.start(rows[0])
         label_begin = time.monotonic()
         reuse = request.get('reuse_label_window', False)
         if type(reuse) is not bool:

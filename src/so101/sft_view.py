@@ -19,7 +19,7 @@ import tempfile
 
 import numpy as np
 
-from so101.trajectory_data import iter_trajectories, load_trajectory, policy_rows
+from so101.trajectory_data import encode_joints, iter_trajectories, load_trajectory, policy_rows
 
 KIND = 'dense-wrist-entity-v1'
 SCHEMA = 'lego-sft-view-v1'
@@ -78,12 +78,75 @@ def continuous_ranges(trajectory):
     return [(low, high) for low, high in ranges if high - low >= HISTORY + HORIZON + 1]
 
 
-def add_new(report, root):
-    """Add every eligible recording that ``report`` lacks. Returns the reason for each one left out."""
+JOINTS = ('base rotation', 'shoulder lift', 'elbow', 'wrist flex', 'wrist roll', 'gripper')
+
+
+def training_joints(report, root):
+    """``{command: {'state': [N, 6], 'action': [N, 6]}}`` in policy units, over the training segments only."""
+    ranges, rows = {}, {}
+    for key in report['train_segments']:
+        ranges.setdefault(report['segments'][key]['trajectory'], []).append(report['segments'][key]['range'])
+    for name, spans in ranges.items():
+        trajectory = load_trajectory(Path(root) / name)
+        ticks, limits = trajectory.observation_ticks, trajectory.joint_limits
+        own = rows.setdefault(trajectory.command['phrase'], {'state': [], 'action': []})
+        for low, high in spans:
+            own['state'].append(encode_joints(trajectory['joint_positions_rad'][low:high], limits))
+            own['action'].append(encode_joints(trajectory['requested_joint_targets_rad'][ticks[low:high]], limits))
+    return {command: {kind: np.concatenate(parts) for kind, parts in own.items()} for command, own in rows.items()}
+
+
+def normalization(joints):
+    """Mean and spread of state and action, with every command counting equally."""
+    result = {}
+    for kind in ('state', 'action'):
+        values = [own[kind].astype(np.float64) for own in joints.values()]
+        mean = np.mean([v.mean(0) for v in values], axis=0)
+        spread = np.sqrt(np.mean([((v - mean) ** 2).mean(0) for v in values], axis=0))
+        result |= {f'{kind}_mean': mean.tolist(), f'{kind}_std': np.maximum(spread, 1.).tolist()}
+    return result
+
+
+def normalization_warnings(used, joints, ratio=1.5, far=5., share=.01):
+    """What a run that uses the statistics ``used`` should know about the present training data."""
+    actual, warnings = normalization(joints), []
+    for kind in ('state', 'action'):
+        mean, spread = np.asarray(used[f'{kind}_mean']), np.asarray(used[f'{kind}_std'])
+        beyond = np.mean([(np.abs(own[kind] - mean) > far * spread).mean(0) for own in joints.values()], axis=0)
+        for i, joint in enumerate(JOINTS):
+            change = actual[f'{kind}_std'][i] / spread[i]
+            if not 1 / ratio <= change <= ratio:
+                warnings.append(f'{joint} {kind}: spread is {change:.1f}x the one used for training')
+            if beyond[i] > share:
+                warnings.append(f'{joint} {kind}: {100 * beyond[i]:.1f}% of values lie beyond {far:g} spreads')
+    return warnings
+
+
+def reserve_validation(report, piles):
+    """Hold out piles, ``{pile_id: pile_sha256}``. Their recordings can only ever enter validation."""
+    if report.get('validation_closed'):
+        raise ValueError('the validation set is closed')
+    seen = {row['pile_sha256'] for row in (*report['recordings'].values(), *report['reserved_entries'])}
+    if used := sorted(name for name, sha in piles.items() if sha in seen):
+        raise ValueError(f'already recorded on or reserved: {used}')
+    report.setdefault('validation_piles', {}).update(piles)
+    report['reserved_entries'].extend(dict(pile_sha256=sha, prefix_sha256=None, recording_sha256=None, seed=None) for _, sha in sorted(piles.items()))
+
+
+def add_new(report, root, failed=None, only=None):
+    """Add every eligible recording that ``report`` lacks. Returns the reason for each one left out.
+
+    A recording on a ``validation_piles`` pile joins the validation set until that set is closed;
+    every other new recording joins training.
+
+    ``failed`` maps recording IDs that did not render to their error. ``only`` limits the
+    additions to these recording hashes; an eligible recording outside it waits for the next call.
+    """
     held = {report['recordings'][rid]['pile_sha256'] for rid in report['recordings']
             if any(key.startswith(report['recordings'][rid]['trajectory'] + '/') for key in report['validation_segments'])}
     blocked = {value for row in report['reserved_entries'] for value in (row['recording_sha256'], row['pile_sha256'], row['prefix_sha256']) if value}
     known = {row['recording_sha256'] for row in report['recordings'].values()}
+    validation = set() if report.get('validation_closed') else set(report.get('validation_piles', {}).values())
     skipped = {}
     for trajectory in iter_trajectories(root):
         doc = trajectory.doc
@@ -93,9 +156,10 @@ def add_new(report, root):
         reason = (doc['sft_exclusion'] or (command not in ('view', 'grasp', 'place', 'push') and f'no {command} policy command')
                   or (doc['success'] is not True and 'not a confirmed success')
                   or ('applied_joint_targets_rad' not in trajectory and 'recorder saved no applied controls')
-                  or ((doc['pile_sha256'] in held or blocked & {doc['pile_sha256'], doc['recording_sha256'], doc['prefix_sha256']})
+                  or (doc['pile_sha256'] not in validation and (doc['pile_sha256'] in held or blocked & {doc['pile_sha256'], doc['recording_sha256'], doc['prefix_sha256']})
                       and 'independent evaluation family')
-                  or (rid in report['recordings'] and 'recording ID collision'))
+                  or (rid in report['recordings'] and 'recording ID collision')
+                  or (rid in (failed or {}) and f'render failed: {failed[rid]}'))
         added = {}
         if not reason:
             for low, high in continuous_ranges(trajectory.validate()):
@@ -107,8 +171,10 @@ def add_new(report, root):
         if reason:
             skipped[rid] = reason
             continue
+        if only is not None and doc['recording_sha256'] not in only:
+            continue
         report['segments'].update(added)
-        report['train_segments'].extend(added)
+        report['validation_segments' if doc['pile_sha256'] in validation else 'train_segments'].extend(added)
         report['recordings'][rid] = dict(command=command, group=f"seed_{doc['seed']}", trajectory=f"{doc['pile_id']}/{doc['trajectory_id']}",
                                          pile_sha256=doc['pile_sha256'], recording_sha256=doc['recording_sha256'], original_grade=None)
     report['summary'] = dict(train_segments=len(report['train_segments']), validation_segments=len(report['validation_segments']),
@@ -127,6 +193,10 @@ class SftView:
         train, held = report['train_segments'], report['validation_segments']
         if set(train) & set(held) or {*train, *held} != set(report['segments']):
             raise ValueError('SFT split does not match its segments')
+        piles = {row['trajectory']: row['pile_sha256'] for row in report['recordings'].values()}
+        reserved = {row['pile_sha256'] for row in report['reserved_entries']} | {piles[key.rsplit('/', 1)[0]] for key in held}
+        if leaked := sorted(key for key in train if piles[key.rsplit('/', 1)[0]] in reserved):
+            raise ValueError(f'training uses a held-out pile: {leaked[:3]}')
         report['successful_episodes'] = [*train, *held]
         self.trajectories = self.root.parents[2] / 'trajectories'
         self._open = OrderedDict()
@@ -178,8 +248,11 @@ def current(store):
     return json.loads((Path(store) / 'CURRENT.json').read_bytes())['revision']
 
 
-def publish(store, report):
-    """Write an immutable revision, open every segment through it, then make it current."""
+def publish(store, report, *, activate=True):
+    """Write an immutable revision, open every segment through it, then make it current.
+
+    Only ``scripts/publish_sft_view.py`` should activate one with new recordings: it renders each first.
+    """
     store = Path(store)
     body = (json.dumps(dict(report, schema=SCHEMA, kind=KIND), indent=1, sort_keys=True, allow_nan=False) + '\n').encode()
     revision = hashlib.sha256(body).hexdigest()
@@ -192,6 +265,8 @@ def publish(store, report):
         _, rows = view.segment(key)
         if not set(spec['offsets']) <= set(starts(rows)) or len(set(spec['offsets'])) != len(spec['offsets']):
             raise ValueError(f'ineligible window start: {key}')
+    if not activate:
+        return view
     descriptor, name = tempfile.mkstemp(dir=store)
     with os.fdopen(descriptor, 'w') as stream:
         json.dump({'revision': revision}, stream)

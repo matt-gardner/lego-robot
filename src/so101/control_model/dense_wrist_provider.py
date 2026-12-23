@@ -10,14 +10,15 @@ from so101.trajectory_data import load_trajectory
 
 class DenseProvider:
     variant='metal_ad_rgb'
-    def __init__(self, *, graph_reuse=False, simulated_command=False, partial_future_geometry=False,signed_geometry=False):
+    def __init__(self, *, graph_reuse=False, simulated_command=False, partial_future_geometry=False,signed_geometry=False,renderer=None):
+        self.renderer=renderer or {}
         self.key=None;self.scene=None;self.current=None;self.images=[];self.last=None
         self.graph_reuse = graph_reuse
         self.simulated_command = simulated_command
         self.partial_future_geometry = partial_future_geometry
         self.signed_geometry = signed_geometry
         self.amodal = None
-        self._update_samples = None
+        self._update_samples = self._recordings = None
         self.scene_type = LiveWristScene
     def close(self):
         self.key=None;self.scene=None;gc.collect()
@@ -30,7 +31,7 @@ class DenseProvider:
             self.close()
             trajectory=load_trajectory(episode['dense_recording'])
             if trajectory.doc['recording_sha256']!=key:raise ValueError('episode and trajectory differ')
-            self.scene=self.scene_type(trajectory);self.key=key;assert self.scene.phrase==episode['task'] and self.scene.target_index==episode['target'] and mi.variant()==self.variant
+            self.scene=self.scene_type(trajectory,**self.renderer);self.key=key;assert self.scene.phrase==episode['task'] and self.scene.target_index==episode['target'] and mi.variant()==self.variant
             if self.simulated_command:
                 self.amodal=LiveAmodal(self.scene)
         scene_seconds=time.monotonic()-started if scene_changed else 0.
@@ -82,10 +83,15 @@ class DenseProvider:
 
     def guard(self):
         if psutil.virtual_memory().available<12*2**30 or psutil.Process().memory_info().rss>52*2**30:raise MemoryError('dense live native memory headroom lost')
+    def start(self,row):
+        """Begin rendering this row's image; calling the provider for the same row collects it."""
+        self._recordings=int(self.scene.trace_graph.n_recordings)
+        self.scene.start_wrist(row['source_frame'])
     def __call__(self,source,row):
         assert source==self.current;self.guard(); f=row['source_frame']
         graph = self.scene.trace_graph if self.graph_reuse else None
-        before = int(graph.n_recordings) if graph is not None else None
+        before = None if graph is None else int(graph.n_recordings) if self._recordings is None else self._recordings
+        self._recordings = None
         started=time.monotonic(); img=self.scene.render_wrist(f);render_seconds=time.monotonic()-started
         after = int(graph.n_recordings) if graph is not None else None
         if graph is not None and (after<=0 or after<before):raise RuntimeError('invalid native render graph recording counter')

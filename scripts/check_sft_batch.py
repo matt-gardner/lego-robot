@@ -2,7 +2,7 @@
 
 usage: check_sft_batch.py DATA REPORT.json
 
-Uses the production sampler, four worker processes, graph reuse, simulated
+Uses the production sampler, three worker processes, graph reuse, simulated
 command boxes and the dataset's own tensor assembly. Needs the Metal renderer.
 """
 import argparse
@@ -16,7 +16,7 @@ import time
 import numpy as np
 
 from so101.control_model.rolling_native_loader import NativeRolling
-from so101.control_model.rolling_resident import RollingResident, Snapshot
+from so101.control_model.rolling_resident import Snapshot
 from so101.control_model.simulation_dataset import EntityTrajectoryDataset
 
 
@@ -34,10 +34,7 @@ def main():
         return EntityTrajectoryDataset(root, 50, 4, normalization=report['normalization'],
                                        excluded_sources=tuple(report['validation_segments']), wrist_rgb_provider=object(), current_rgb_only=True)
 
-    sampler = RollingResident(snapshot)
-    plan = sampler.checkpoint()
-    sampler.close()
-    loader = NativeRolling(snapshot, dataset(snapshot.root), dict(pile_consumed_cursor=0, ready_checkpoint_plan=plan, steps=[dict(step=0)]), dataset)
+    loader = NativeRolling(snapshot, dataset(snapshot.root), dict(pile_consumed_cursor=0, steps=[]), dataset)
     try:
         begin = time.monotonic()
         batch, _, accounting, stats, packets, lasts = loader.get_batch(32)

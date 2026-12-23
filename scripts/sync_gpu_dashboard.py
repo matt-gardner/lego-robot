@@ -16,6 +16,7 @@ import tempfile
 import time
 
 
+STOP_GRACE = 180  # Seconds a trainer has to save after it is asked to stop.
 REMOTE = """
 import json, pathlib, subprocess, sys, time
 root = pathlib.Path(sys.argv[1])
@@ -200,7 +201,12 @@ def process_identity(pid):
 
 
 def local_watch(args):
-    """Explicit native producer. Own the child, bounded lifetime, no shell/daemon."""
+    """Explicit native producer. Own the child, no shell/daemon.
+
+    An ``output/STOP`` file is passed to the trainer, which finishes its step,
+    saves and exits. A trainer that has not done so after three minutes, or any
+    signal to this process, ends it at once; the last timed save remains.
+    """
     prepared = json.loads(args.launch_command.read_text())
     if set(prepared) != {"argv", "cwd", "env", "max_seconds", "log_root"}:
         raise ValueError("Local prepared JSON requires argv,cwd,env,max_seconds,log_root")
@@ -213,8 +219,8 @@ def local_watch(args):
                                                for k, v in env.items())):
         raise ValueError("Local launch requires absolute executable/cwd and string argv/env")
     lifetime = prepared["max_seconds"]
-    if isinstance(lifetime, bool) or not isinstance(lifetime, (float, int)) or not 0 < lifetime <= 3600:
-        raise ValueError("Local max_seconds must be positive and at most 3600")
+    if lifetime is not None and (isinstance(lifetime, bool) or not isinstance(lifetime, (float, int)) or lifetime <= 0):
+        raise ValueError("Local max_seconds must be positive, or null to run until the trainer ends")
     log_root = Path(prepared["log_root"])
     if not log_root.is_absolute():
         raise ValueError("Local log_root must be absolute")
@@ -234,6 +240,7 @@ def local_watch(args):
         raise RuntimeError("Prepared native trainer already exists without receipt; inspect before retrying")
     child = None
     interrupted = False
+    asked = None
     old_handlers = {}
     def stop(signum, frame):
         nonlocal interrupted
@@ -254,8 +261,12 @@ def local_watch(args):
             while True:
                 elapsed = time.monotonic() - started
                 code = child.poll()
-                expired = elapsed >= lifetime
-                interrupted = interrupted or (args.output / "STOP").exists()
+                expired = lifetime is not None and elapsed >= lifetime
+                if asked is None and (args.output / "STOP").exists():
+                    asked = elapsed
+                    if log_root.is_dir():
+                        (log_root / "STOP").touch()
+                interrupted = interrupted or (asked is not None and code is None and elapsed - asked >= STOP_GRACE)
                 terminal = code is not None or interrupted or expired
                 if elapsed >= next_refresh or terminal:
                     logs = {}
@@ -271,7 +282,7 @@ def local_watch(args):
                                     value['validation']=history
                             atomic_json(args.output / filename, value)
                             logs[filename] = len(value.get("steps", [])) if isinstance(value, dict) else None
-                    state = ("stopped" if interrupted else "error" if expired else
+                    state = ("stopped" if interrupted or (asked is not None and code == 0) else "error" if expired else
                              "completed" if code == 0 else "error" if code is not None else "running")
                     status = {"state": state, "observed_at": time.time(), "heartbeat": time.time(),
                               "job_id": args.job_id, "instance_id": "native-local", "pid": child.pid,

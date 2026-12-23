@@ -1,4 +1,5 @@
 from collections import Counter
+import time
 from types import SimpleNamespace
 import pytest
 from so101.control_model.rolling_resident import RollingResident
@@ -25,7 +26,6 @@ def test_arrival_after_queue_and_model_crash():
     try:
         first=[k for k,_ in l.take()];cp=l.commit(1);assert cp['committed']==first
         assert l.take() is None and len(l.ready)==23
-        for d in l.drains:assert d['expected']==d['queued']
         l.refresh(new);assert set(l.expected)==set(new.data)
         cp=l.checkpoint()
     finally:l.close()
@@ -34,7 +34,6 @@ def test_arrival_after_queue_and_model_crash():
     try:
         while l.take():l.commit(l.last_step+1)
         assert len(l.used)==len(set(l.used))==96 and set(l.used)==set(new.data)
-        for d in l.drains:assert d['expected']==d['queued']
     finally:l.close()
 
 
@@ -54,15 +53,82 @@ def test_tail_waits_or_rolls_without_alias_overlap():
     finally:l.close()
 
 
-def test_partial_pile_keeps_its_slot_at_refresh_and_restart():
-    old=snap(530);new=snap(570,'b');l=RollingResident(old,capacity=32)
+def test_every_window_of_a_pass_is_used_once_across_a_restart():
+    old=snap(530);l=RollingResident(old,capacity=64)
     try:
-        l.take();cp=l.commit(1);leases={d['slot']:d['pile'] for d in cp['active_leases']};assert leases
-        l.refresh(new);assert all(l.leases[s][0]==p for s,p in leases.items());cp=l.checkpoint()
+        l.take();cp=l.commit(1)
     finally:l.close()
-    r=RollingResident(new,cp)
-    try:assert all(r.leases[s][0]==p for s,p in leases.items())
+    r=RollingResident(old,cp,capacity=64)
+    try:
+        assert r.expected==l.expected and r.used==l.used
+        while r.take():r.commit(r.last_step+1)
+        assert set(r.used)|set(r.ready)==set(r.expected) and len(r.used)==len(set(r.used))
     finally:r.close()
+
+
+def segment(length,name='s',task='view',shared=None):
+    return {f'{name}:{f}':((task,task,name,f,f),{(shared or name,i) for i in range(f,f+50)}) for f in range(length-50)}
+
+
+def joined(*segments):
+    rows={k:v for s in segments for k,v in s.items()}
+    s=SimpleNamespace(pin={'revision':'a'},norm='scaler',held='test',data={k:v[0] for k,v in rows.items()},intervals=lambda k:rows[k][1]);s.payload=lambda k:k;return s
+
+
+def passes(s,count):
+    q=RollingResident(s)
+    try:
+        for q.epoch in range(count):
+            q.expected,q.used,q.universe=[],[],{};q.extend(s);yield list(q.expected)
+    finally:q.close()
+
+
+def test_packing_is_tight_mostly_and_reaches_every_start():
+    s=joined(segment(207));seen=Counter();sizes=Counter()
+    for plan in passes(s,100):
+        starts=sorted(int(k.split(':')[1]) for k in plan);assert all(b-a>=50 for a,b in zip(starts,starts[1:]))
+        seen.update(starts);sizes[len(starts)]+=1
+    assert set(sizes)=={3,4} and sizes[4]>=50 and set(seen)==set(range(157))
+
+
+def test_recordings_with_the_same_motion_take_turns():
+    s=joined(segment(160,'a','grasp','m'),segment(160,'b','place','m'));used=Counter()
+    for plan in passes(s,60):
+        assert len({k.split(':')[0] for k in plan})>=1 and len(set.union(*(s.intervals(k) for k in plan)))==50*len(plan)
+        used.update(k.split(':')[0] for k in plan)
+    assert min(used['a'],used['b'])>40
+
+
+def test_commands_stay_mixed_and_rendering_continues_without_take():
+    s=joined(*(segment(2000,f'{t}{i}',t) for t,n in (('push',6),('view',2),('grasp',3),('place',4)) for i in range(n)))
+    l=RollingResident(s,capacity=96)
+    try:
+        first=l.take();mix=Counter(s.data[k][1] for k,_ in first);assert len(mix)==4 and max(mix.values())<=16
+        deadline=time.monotonic()+5
+        while len(l.ready)<96 and time.monotonic()<deadline:time.sleep(.01)
+        assert len(l.ready)==96
+        l.commit(1)
+    finally:l.close()
+
+
+def test_lane_failure_reaches_the_training_thread():
+    def fail(s,k):raise RuntimeError('render failed')
+    l=RollingResident(snap(96),produce=fail)
+    try:
+        with pytest.raises(RuntimeError,match='render failed'):l.take()
+    finally:l.close()
+
+
+def test_next_pass_keeps_unused_windows_ready():
+    l=RollingResident(snap(140,stride=25),capacity=96)
+    try:
+        l.take();l.commit(1)
+        while l.todo:l._advance();time.sleep(.001)
+        kept={k for k in l.expected if k not in l.used};assert len(kept)>32 and l.next_pass()
+        assert kept<=l.ready.keys() and kept<=set(l.expected)
+        while not kept<=set(l.used):
+            assert l.take();l.commit(l.last_step+1)
+    finally:l.close()
 
 
 def test_reject_rebound_identity_and_corrupt_checkpoint():

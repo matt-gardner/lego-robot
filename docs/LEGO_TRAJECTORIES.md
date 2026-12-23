@@ -43,13 +43,33 @@ normalization. `so101.sft_view.SftView` turns a segment key into training rows
 and checks their hash. The dataset, renderer workers, sampler and validation
 panel all take rows and scenes from it.
 
-Add recordings with:
+Recordings enter the view with:
 
 ```bash
-PYTHONPATH=src python scripts/ingest_recordings.py DATA PACKET_DIR...
+PYTHONPATH=src python scripts/publish_sft_view.py DATA [--watch]
 ```
 
-It converts recorder packets, publishes a new revision, and prints a reason for
-every recording the view leaves out. A running trainer picks up the revision at
-its next optimizer boundary. `scripts/check_sft_batch.py DATA REPORT.json`
+It needs the Mac renderer and is the only publisher. It renders one window of each
+new recording as training would, then publishes those that rendered. A recording
+that fails is reported by name and error, in `sft/render_failures.json` too, and is
+tried again on the next run. `scripts/ingest_recordings.py DATA PACKET_DIR...`
+only converts old recorder packets into `trajectories/`.
+
+The view's normalization stays fixed while recordings are added, because a run depends on it.
+The publisher and the training log warn when the data has moved away from it. Between runs,
+`scripts/renormalize_sft_view.py DATA` recomputes it from the training segments, with every command
+counting equally.
+
+`scripts/prepare_live_run.py DATA OUTPUT` writes a run's launch command and prints
+how to start it, keep verified checkpoints and stop it; it starts nothing. A run ends
+at its step count or when `OUTPUT/STOP` appears. A running trainer picks up the revision at
+its next optimizer boundary. `training/best/` holds the weights with the lowest
+validation error so far: how far sampled actions are from the recorded ones, in degrees, averaged over
+the arm joints and then over the four commands. `scripts/score_actions.py` gives the same number for any
+saved weights, also ones trained with other statistics; losses do not compare across statistics. Validation scores up to four
+non-overlapping windows per held-out recording. `validation_history.json` has every score, also per
+command and for the original 21 windows alone. `so101.train_entity_sim` starts a new run when the
+training state does not exist yet. It saves the full state every
+`--checkpoint-seconds` (300), when it stops and at the end; the sampler state is in
+the same file. `windows.jsonl` lists the windows of every step. `scripts/check_sft_batch.py DATA REPORT.json`
 renders one real batch through the worker pool without a model.

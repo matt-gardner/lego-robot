@@ -17,6 +17,7 @@ import mitsuba as mi
 import numpy as np
 
 from so101.control_model.dense_wrist import DenseWristScene
+from so101.live_dense_photo import _transform
 from so101.sft_view import SftView, current
 from so101.wrist_renderer import wrist_renderer
 
@@ -60,9 +61,10 @@ for case in cases[1::2]:
     stock.bind_trajectory(t)
     stock._frame(f)
     r.set_pile(held, t.parts, t.static_boxes)
-    for i in range(4):
+    for i, (centre, half, rot) in enumerate(r.static_boxes):
+        cube = mi.traverse(mi.load_dict({'type': 'cube', 'to_world': _transform(rot, centre) @ mi.ScalarTransform4f.scale(half)}))
         for field in ('vertex_positions', 'vertex_normals'):
-            stock._pars[f'rim{i}.{field}'] = type(r.pars[f'rim{i}.{field}'])(r.pars[f'rim{i}.{field}'])
+            stock._pars[f'rim{i}.{field}'] = cube[field]
     stock._pars.update()
     r.pose(t['body_poses_xyz_wxyz'][f], t['arm_poses_xyz_wxyz'][f])
     olds = np.stack([shoot(old_program, stock._sc, 50_000 + 977 * k)[0] for k in range(SEEDS)])

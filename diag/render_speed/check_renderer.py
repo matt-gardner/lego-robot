@@ -40,6 +40,8 @@ for case in pickle.loads(args.base.read_bytes()):
     marks.append(time.monotonic())
     masks, covered = r.visible(t['body_poses_xyz_wxyz'][index], t['arm_poses_xyz_wxyz'][index], c['target_index'], disk)
     marks.append(time.monotonic())
+    quick = r.seen(t['body_poses_xyz_wxyz'][index], t['arm_poses_xyz_wxyz'][index], c['target_index'], disk)
+    assert np.array_equal(quick, np.stack([m.any(axis=(1, 2)) for m in masks], 1)), 'sparse visibility differs'
     exact = area = 0
     for i, row in enumerate(case['labels']):
         for m, h, px, v in zip(masks, row['visible_mask_sha256'], row['visible_mask_pixels'], row['command_visibility']):

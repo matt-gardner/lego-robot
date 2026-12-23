@@ -97,3 +97,88 @@ def test_repeated_motion_is_one_interval(lego_data):
     s = Snapshot(lego_data.root / 'sft')
     first = t.doc['recording_sha256']
     assert s.intervals(f'{first}:10') == s.intervals('b' * 64 + ':10')
+
+
+def test_same_motion_with_another_command_is_another_example(lego_data):
+    folder = lego_data.recording('a', frames=120)
+    t = load_trajectory(folder)
+    from so101.trajectory_data import save_trajectory
+    doc = {**json.loads((folder / 'trajectory.json').read_text()), 'trajectory_id': 'traj_b', 'recording_id': 'b', 'recording_sha256': 'b' * 64}
+    doc['command'] = {**doc['command'], 'phrase': 'place', 'goal_xy': [.2, .01]}
+    save_trajectory(lego_data.root / 'trajectories', doc, {k: np.array(t[k]) for k in t})
+    lego_data.view()
+    s = Snapshot(lego_data.root / 'sft')
+    assert not s.intervals(t.doc['recording_sha256'] + ':10') & s.intervals('b' * 64 + ':10')
+    sampler = RollingResident(s)
+    sampler.close()
+    assert {s.data[k][1] for k in sampler.expected} == {t.command['phrase'], 'place'}
+
+
+def test_a_recording_that_does_not_render_is_named_and_left_out(lego_data):
+    from so101.sft_view import add_new
+    lego_data.recording('a')
+    view, _ = lego_data.view()
+    lego_data.recording('good', scale=.001)
+    lego_data.recording('bad', scale=.002)
+    report = json.loads((view.root / 'collection.json').read_text())
+    skipped = add_new(report, lego_data.root / 'trajectories', failed={'bad': 'ValueError: no'})
+    assert skipped == {'bad': 'render failed: ValueError: no'} and 'good' in report['recordings'] and 'bad' not in report['recordings']
+    assert report['summary']['excluded'] == {'render failed: ValueError: no': 1}
+
+
+def test_a_recording_saved_during_the_render_check_waits_for_the_next_run(lego_data, monkeypatch):
+    import sys
+    from pathlib import Path
+    from so101.sft_view import current
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / 'scripts'))
+    import publish_sft_view
+    lego_data.recording('a')
+    lego_data.view()
+    lego_data.recording('good', scale=.001)
+    lego_data.recording('bad', scale=.002)
+    checked = []
+
+    def render(root, names):
+        checked.append(names)
+        if len(checked) == 1:
+            lego_data.recording('late', scale=.003)
+            return {'bad': 'ValueError: no'}
+        return {}
+
+    def recordings():
+        store = lego_data.root / 'sft'
+        return set(json.loads((store / 'revisions' / current(store) / 'collection.json').read_text())['recordings'])
+
+    monkeypatch.setattr(publish_sft_view, 'render', render)
+    before = recordings()
+    assert publish_sft_view.update(lego_data.root) == {'bad': 'ValueError: no'}
+    assert recordings() == before | {'good'}
+    assert json.loads((lego_data.root / 'sft/render_failures.json').read_text())['failures'] == {'bad': 'ValueError: no'}
+    assert publish_sft_view.update(lego_data.root) == {}
+    assert checked == [['bad', 'good'], ['bad', 'late']] and recordings() == before | {'good', 'bad', 'late'}
+
+
+def test_a_later_view_keeps_finished_windows_and_a_resumed_run_adopts_it(lego_data):
+    from so101.sft_view import add_new, publish
+    lego_data.recording('a', frames=2500)
+    view, _ = lego_data.view()
+    old = Snapshot(lego_data.root / 'sft')
+    sampler = RollingResident(old)
+    try:
+        sampler.take()
+        plan = sampler.commit(1)
+        finished = dict(sampler.ready)
+        lego_data.recording('b', frames=700, scale=.001)
+        report = json.loads((view.root / 'collection.json').read_text())
+        add_new(report, lego_data.root / 'trajectories')
+        waiting = publish(old.store, report, activate=False)
+        assert Snapshot(old.store).revision == old.revision != waiting.revision
+        publish(old.store, report)
+        new = Snapshot(old.store)
+        sampler.refresh(new)
+        assert finished and finished.items() <= sampler.ready.items() and set(sampler.used) == set(plan['committed'])
+        assert any(new.segments[new.data[k][2]][0]['recording_id'] == 'b' for k in sampler.todo)
+    finally:
+        sampler.close()
+    moved = adopt(plan, new)
+    assert moved['pin'] == new.pin and moved['committed'] == plan['committed']
