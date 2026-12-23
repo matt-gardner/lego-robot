@@ -686,6 +686,7 @@ fn curved_depth_guard(first: &SharedShape, second: &SharedShape, relative: &Isom
         m.points.push(p);
     }
 }
+mod rest;
 #[cfg(all(feature = "python", not(test)))]
 mod python;
 #[cfg(all(feature = "python", test))]
@@ -2420,6 +2421,13 @@ fn arm_pile_legacy() -> bool {
     *F.get_or_init(|| std::env::var_os("LEGOPHYS_ARM_PILE_LEGACY").is_some_and(|v| v != "0"))
 }
 
+/// Solver steps an arm world takes per tick: the arm's rows are solved once per substep when the pile physics is
+/// unified with it, so a cached row impulse acts over dt / this.
+#[cfg(feature = "python")]
+pub(crate) fn arm_solver_steps(robot: &arm::coupled::Robot, catalog_parts: bool) -> usize {
+    if catalog_parts && !robot.legacy && !arm_pile_legacy() { substep_count() } else { 1 }
+}
+
 thread_local! {
     /// B: bounded-safety F4 latch (pairs currently being depenetrated); see LEGOPHYS_PROJ_SAFETY_UM.
     static SAFETY_LATCH: std::cell::RefCell<std::collections::HashSet<(usize, usize)>> = std::cell::RefCell::new(std::collections::HashSet::new());
@@ -3421,6 +3429,11 @@ fn advance_scene(
         drop(rolling_span);
         let no_correction = vec![V::zeros(); n];
         let led = crate::impulse_ledger::active();
+        // LEGOPHYS_REST_REUSE (rest.rs): contacts as the tick began, and which of them the rolling rows stand for.
+        let rest_on = rest::on() && !led;
+        let tick_contacts = if rest_on { contacts.clone() } else { Vec::new() };
+        let mut rolling_base = rolling_base;
+        let mut rolling_for: Vec<usize> = if rest_on { (0..contacts.len()).collect() } else { Vec::new() };
         for s in 0..k {
             if led {
                 crate::impulse_ledger::substep_begin(Some(s), k);
@@ -3465,14 +3478,39 @@ fn advance_scene(
                 crate::STICK_EXCLUDE.with(|e| *e.borrow_mut() = touched);
             }
             let global_span = np_::Span::new(np_::ARM_GLOBAL);
+            let plan = rest_on.then(|| {
+                let mut touched = vec![false; bodies.len()];
+                r.mark_dynamic_contacts(&mut touched);
+                rest::enter(bodies, &mut contacts, &touched)
+            });
+            let mut open: Vec<Contact> = Vec::new();
+            if let Some(p) = &plan {
+                open = p.open.iter().map(|&ci| contacts[ci].clone()).collect();
+                if rolling_for != p.open {
+                    crate::rolling::set_patches(p.open.iter().map(|&ci| slots[ci].1 as u32));
+                    let begun: Vec<Contact> = p.open.iter().map(|&ci| tick_contacts[ci].clone()).collect();
+                    rolling_base = crate::rolling::rows(&begun, |a, b| geometry.rolling_resistance(a).max(geometry.rolling_resistance(b)));
+                    rolling_for.clone_from(&p.open);
+                }
+            }
+            let solving = if plan.is_some() { &mut open } else { &mut contacts };
             let mut rolling = rolling_base.clone();
             if !rolling.is_empty() {
-                crate::rolling::begin(&contacts, bodies);
+                crate::rolling::begin(solving, bodies);
             }
-            solve_with(bodies, &mut contacts, per, 1e-6, true, |b, c| {
+            // The pile at rest used to keep the solver sweeping to its limit; without it a gripped or pushed group would
+            // stop at the tolerance, short of the accuracy it had. Such groups keep all their sweeps.
+            let tolerance = if plan.as_ref().is_some_and(|p| p.arm) { 0. } else { 1e-6 };
+            solve_with(bodies, solving, per, tolerance, true, |b, c| {
                 let roll = if rolling.is_empty() { 0. } else { crate::rolling::sweep(&mut rolling, b, c) };
                 roll.max(r.sweep(b))
             });
+            if let Some(p) = plan {
+                for (&ci, c) in p.open.iter().zip(open) {
+                    contacts[ci] = c;
+                }
+                rest::leave(p, bodies, &contacts);
+            }
             if !rolling.is_empty() {
                 crate::rolling::end();
                 if crate::impulse_ledger::active() {

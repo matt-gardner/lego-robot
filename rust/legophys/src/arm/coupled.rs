@@ -619,13 +619,14 @@ impl Robot {
             slip: 0.,
         }
     }
+    /// `solver_step`: the time (s) the rows' impulses act over.
     #[cfg(feature = "python")]
-    pub fn jaw_loads(&self, body: usize, dt: f64) -> [f64; 2] {
+    pub fn jaw_loads(&self, body: usize, solver_step: f64) -> [f64; 2] {
         let mut forces = [0.; 2];
         for row in &self.rows {
             let (link, b, _, _) = row.slot;
             if b == body && (4..6).contains(&link) && row.gap <= 0.1 {
-                let force = row.normal.dot(&row.impulse) * BRICK_KG * 0.001 / dt;
+                let force = row.normal.dot(&row.impulse) * BRICK_KG * 0.001 / solver_step;
                 if force > 1e-5 {
                     forces[link - 4] += force;
                 }
