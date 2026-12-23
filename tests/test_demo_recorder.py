@@ -148,7 +148,31 @@ def test_push_strokes_start_at_the_piece_itself_and_stay_out_of_the_arms_fold(ar
     assert planner.push_stroke(arm, slab - [.06, 0., 0.], centre - [.06, 0., 0.], [.17, 0.], arm.home) is None
 
 
-def test_saved_recording_contains_everything_needed_to_reproduce_it(arm, tmp_path):
+@pytest.mark.parametrize('waypoints', (1, 2))
+def test_moving_to_a_view_is_never_labelled_as_settling(waypoints):
+    from so101 import demo_recorder
+
+    class Moves(Exception):
+        pass
+
+    class FakeRecorder:
+        phase, seen = 'settle', []
+
+        def move(self, path, seconds):
+            self.seen.append(self.phase)
+
+        def hold(self, seconds):
+            raise Moves
+
+    demo = object.__new__(demo_recorder.Demonstration)
+    demo.recorder, demo.plan = FakeRecorder(), dict(path=[np.zeros(6)] * waypoints)
+    demo.recorder.seen = []
+    with pytest.raises(Moves):
+        demo.view()
+    assert demo.recorder.seen == ['approach'] * waypoints
+
+
+def test_saved_recording_contains_everything_needed_to_reproduce_it(arm, tmp_path, monkeypatch):
     from so101 import demo_recorder
 
     tmp_path = tmp_path / 'data'
@@ -162,7 +186,13 @@ def test_saved_recording_contains_everything_needed_to_reproduce_it(arm, tmp_pat
     pile = load_pile(folder)
     scene = planner.place_scene(pile.part_bytes, pile.poses, [], 0, .9, .2, .3)
     plan = planner.plan(arm, scene, 'grasp', 0, np.random.default_rng(0))
-    doc, channels, report = demo_recorder.record(arm, pile, scene, 'grasp', 0, plan, {})
+    timing = {}
+    monkeypatch.setattr(demo_recorder, 'SETTLE_LIMIT', 0.)
+    slow, _, report = demo_recorder.record(arm, pile, scene, 'grasp', 0, plan, {}, timing)
+    assert not slow['success'] and 'too slow' in report['failure'] and timing['ticks'] == 1
+    monkeypatch.undo()
+    doc, channels, report = demo_recorder.record(arm, pile, scene, 'grasp', 0, plan, {}, timing)
+    assert timing['ticks'] == len(channels['tick_phase']) and timing['physics_s'] > 0 and 'timing' not in doc
     assert doc['success'], report
     saved = load_trajectory(save_trajectory(tmp_path / 'trajectories', doc, channels), robots=ROBOT.parent).validate()
     assert saved.doc['engine']['native_sha256'] == demo_recorder.ENGINE_SHA256
