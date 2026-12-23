@@ -104,6 +104,14 @@ def test_tall_pieces_may_be_pushed_and_leaning_pieces_placed(arm):
     assert len(planner.plan(arm, scene, 'place', 1, np.random.default_rng(0))['goal']) == 2
 
 
+def test_flat_pieces_are_gripped_across_their_narrow_side(arm):
+    poses = np.array([[.2, 0., planner.TABLE_Z + .0016, *FLAT], [.2, .1, REST, *FLAT]])
+    scene = planner.Scene((block('tile', .016, .008, .0032), BRICK), poses, [])
+    for seed in range(4):
+        heading = planner.plan(arm, scene, 'grasp', 0, np.random.default_rng(seed))['heading']
+        assert abs(math.sin(heading)) > .99  # Across y, the 8 mm side.
+
+
 def test_the_swinging_jaw_stays_off_the_table_on_flat_pieces(arm):
     tile = np.array([[.2, 0., planner.TABLE_Z + .0016, *FLAT], [.2, .1, REST, *FLAT]])
     plan = planner.plan(arm, planner.Scene((block('tile', .024, .008, .0032), BRICK), tile, []), 'grasp', 0, np.random.default_rng(0))

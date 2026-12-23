@@ -27,6 +27,7 @@ TABLE_CLEARANCE = 0.001  # Fixed pad to table.
 SWEEP_CLEARANCE = 0.0007  # Lowest finger point to table while the jaw swings.
 JAW_CLEARANCE = 0.002  # Pad to piece while descending; a wider gap drags low pieces out of the closing jaws.
 MAX_GRASP_WIDTH = 0.018
+EASY_GRASP_WIDTH = 0.012  # Tried first: opened wider, the hinged jaw hangs low and barely overlaps a flat tile.
 MIN_PAD_CONTACT = 0.0035  # Least height of piece between the pads.
 FINGER_HALF_WIDTH = 0.005
 MAX_SIDE_SLOPE = math.tan(math.radians(15))  # Steeper leans squeeze a piece out of the vertical jaws.
@@ -336,13 +337,15 @@ def plan_grasp(arm, scene, target, rng, tries=40):
         pitches = (aligned, *PITCHES)
     else:
         pitches = PITCHES
-    for pitch in pitches:
+    for wide, pitch in [(wide, pitch) for wide in (False, True) for pitch in pitches]:
         lean = arm.lean(np.r_[start, 0.], pitch)
         axes = lean.T @ piece
         level = axes[:2, np.linalg.norm(axes[:2], axis=0) > .5]
         headings = [math.atan2(y, x) + turn for x, y in level.T for turn in (0., math.pi)]
         for i in rng.permutation(len(headings)):
             heading = headings[i]
+            if wide != (np.ptp(cloud @ lean[:, :2] @ [math.cos(heading), math.sin(heading)]) > EASY_GRASP_WIDTH):
+                continue
             turn = lean @ rotation([math.cos(heading / 2), 0., 0., math.sin(heading / 2)])
             for local in grasp_sites(cloud @ lean, heading, TABLE_Z if abs(pitch) < .05 else None):
                 site = lean @ local
