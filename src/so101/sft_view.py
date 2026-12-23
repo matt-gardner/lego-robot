@@ -198,7 +198,8 @@ def held_sets(store):
 
 def upcoming_piles(store):
     """Every pile kept for a later validation set, whether it is in the next one or in a named one after that."""
-    return {**next_validation_piles(store), **{name: sha for piles in held_sets(store).values() for name, sha in piles.items()}}
+    held = {name: sha for piles in held_sets(store).values() for name, sha in piles.items()}  # Read first: sets move from here to the next one.
+    return {**held, **next_validation_piles(store)}
 
 
 def add_new(report, root, failed=None, only=None):
