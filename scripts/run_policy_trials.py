@@ -1,6 +1,10 @@
-"""Policy side of a trial: renders the wrist image, runs the weights and sends joint targets to serve_policy_trials.py.
+"""Policy side of closed-loop trials: renders the wrist image, runs the weights and sends joint targets to the physics servers.
 
-usage: run_policy_trials.py DATA EXCHANGE OUTPUT (--weights FOLDER | --recorded) [--ids ID ...] [--each 5] [--execute 15] [--seed 0]
+usage: run_policy_trials.py DATA OUTPUT SERVER [SERVER ...] (--weights FOLDER | --recorded) [--ids ID ...] [--each 5] [--execute 15] [--seed 0]
+
+Each SERVER is the exchange folder of one serve_policy_trials.py. One process with one model answers all of them;
+a server may appear later, and takes the next start from one queue, the longest first. Decisions are seeded by
+trial, so neither the number of servers nor the order of answers changes a result.
 
 Without --ids it takes the same validation recordings as replay_recordings.py. Only their start is used: the
 policy sees the wrist image, its recent joint states and the box of the piece and goal, as in training, and
@@ -21,12 +25,93 @@ from so101.policy_trial import RecordedPlayer
 from so101.sft_view import SftView, current
 from so101.trajectory_data import load_trajectory
 
+SILENCE = 7200.  # Seconds without an answer before a server counts as lost; one hard step can take many minutes.
+
+
+class Server:
+    """One physics process: not there yet, free, busy with a trial, or done."""
+
+    def __init__(self, folder):
+        self.folder, self.state, self.trial, self.heard = Path(folder), 'expected', None, time.monotonic()
+
+    def waiting(self, name):
+        return (self.folder / f'{name}.npz').exists()
+
+
+def serve(queue, folders, make_player, save, limit_s=None, silence=SILENCE, poll=.01):
+    """Run every (ident, trajectory) of ``queue`` on whichever server is free, and pass each outcome to ``save``."""
+    queue, servers = list(queue), [Server(folder) for folder in folders]
+    begun = time.monotonic()
+    try:
+        while queue or any(server.state == 'busy' for server in servers):
+            quiet = True
+            for server in servers:
+                if server.state == 'expected' and server.waiting('ready'):
+                    receive(server.folder, 'ready')
+                    server.state = 'free'
+                if server.state == 'free' and queue:
+                    ident, trajectory = queue.pop(0)
+                    server.state, server.heard, quiet = 'busy', time.monotonic(), False
+                    server.trial = dict(ident=ident, trajectory=trajectory, player=make_player(trajectory), step=0, begun=time.time(), thinking=[])
+                    send(server.folder, 'start', dict(trajectory=f"{trajectory.doc['pile_id']}/{trajectory.doc['trajectory_id']}", limit_s=limit_s))
+                elif server.state == 'busy':
+                    trial = server.trial
+                    if server.waiting('result'):
+                        info, arrays = receive(server.folder, 'result')
+                        save(trial, info, arrays)
+                        server.state, server.trial, quiet = 'free', None, False
+                    elif server.waiting(f"seen-{trial['step']}"):
+                        _, arrays = receive(server.folder, f"seen-{trial['step']}")
+                        started = time.time()
+                        trial['player'].observe(**arrays)
+                        targets = trial['player'].targets()
+                        trial['thinking'].append(time.time() - started)
+                        send(server.folder, f"targets-{trial['step']}", targets=targets)
+                        trial['step'] += 1
+                        server.heard, quiet = time.monotonic(), False
+                    elif time.monotonic() - server.heard > silence:
+                        save(trial, dict(error=f'no answer from {server.folder.name} for {silence:.0f} s'), {})
+                        server.state, server.trial = 'lost', None
+            alive = [server for server in servers if server.state != 'lost']
+            if queue and not alive:
+                raise RuntimeError(f'every server is lost; {len(queue)} starts are left')
+            if queue and all(server.state == 'expected' for server in alive) and time.monotonic() - begun > silence:
+                raise TimeoutError('no server appeared')
+            if quiet:
+                time.sleep(poll)
+        for server in servers:  # One that appears later finds this too.
+            if server.state in ('free', 'expected'):
+                send(server.folder, 'start', dict(finish=True))
+    except BaseException:
+        for server in servers:  # This side is gone, so nobody should wait for it.
+            (server.folder / 'STOP').touch()
+        raise
+
+
+class Player:
+    """Limits what is sent to what will be carried out."""
+
+    def __init__(self, inner, execute):
+        self.observe, self.inner, self.execute = inner.observe, inner, execute
+
+    def targets(self):
+        return self.inner.targets()[:self.execute + 1]
+
+
+def different_engines(chosen):
+    """One line per engine build and settings when the recordings need more than one, else nothing."""
+    groups = {}
+    for ident, trajectory in chosen:
+        engine = trajectory.doc['engine']
+        groups.setdefault((engine['native_sha256'], json.dumps(engine['settings'], sort_keys=True)), []).append(ident)
+    return [f'build {build[:12]} {settings}: {" ".join(idents)}' for (build, settings), idents in groups.items()] if len(groups) > 1 else []
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('data', type=Path)
-    parser.add_argument('exchange', type=Path)
     parser.add_argument('output', type=Path)
+    parser.add_argument('servers', type=Path, nargs='+')
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument('--weights', type=Path)
     source.add_argument('--recorded', action='store_true')
@@ -38,6 +123,8 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.execute < 50:
         parser.error('--execute must be between 1 and 49')
+    if len({folder.resolve() for folder in args.servers}) != len(args.servers):
+        parser.error('every server needs its own folder')
     report = SftView(args.data / 'sft/revisions' / current(args.data / 'sft')).report
     held = {report['segments'][key]['trajectory'] for key in report['validation_segments']}
     recordings = [(ident, load_trajectory(args.data / 'trajectories' / row['trajectory'])) for ident, row in sorted(report['recordings'].items())
@@ -55,7 +142,9 @@ def main():
     chosen = [(ident, trajectory) for ident, trajectory in chosen if ident not in done]
     if mixed := different_engines(chosen):
         raise SystemExit('one server runs one engine build with one set of settings, but these recordings need several. '
-                         'Give each group its own server, exchange folder and --ids:\n' + '\n'.join(mixed))
+                         'Give each group its own servers and --ids:\n' + '\n'.join(mixed))
+    # Contacts dominate the cost, so long motions in big piles come first.
+    chosen.sort(key=lambda item: (-len(item[1]['tick_phase']) * len(item[1].parts) ** 2, item[0]))
     loaded = None
     if args.weights:
         from so101.control_model.live_policy import LivePolicy
@@ -63,55 +152,22 @@ def main():
         loaded = load_entity_checkpoint(args.weights, 'mps')
         loaded[0].eval()
     args.output.mkdir(parents=True, exist_ok=True)
-    receive(args.exchange, 'ready')
-    try:
-        for ident, trajectory in chosen:
-            begin, thinking = time.time(), []
-            player = RecordedPlayer(trajectory) if loaded is None else LivePolicy(loaded, trajectory, seed=args.seed)
-            send(args.exchange, 'start', dict(trajectory=f"{trajectory.doc['pile_id']}/{trajectory.doc['trajectory_id']}", limit_s=args.limit_s))
-            step = 0
-            while True:
-                name = next_message(args.exchange, f'seen-{step}', 'result')
-                info, arrays = receive(args.exchange, name)
-                if name == 'result':
-                    break
-                started = time.time()
-                player.observe(**arrays)
-                targets = player.targets()[:args.execute + 1]
-                thinking.append(time.time() - started)
-                send(args.exchange, f'targets-{step}', targets=targets)
-                step += 1
-            if arrays:
-                np.savez_compressed(args.output / f'{ident}.npz', **arrays)
-            row = dict(id=ident, command=trajectory.command['phrase'], pieces=len(trajectory.parts), decisions=step, **info,
-                       seconds=round(time.time() - begin), seconds_per_decision=float(np.median(thinking)) if thinking else None,
-                       source='recorded targets' if loaded is None else str(args.weights))
-            with results.open('a') as file:
-                file.write(json.dumps(row) + '\n')
-            print(json.dumps(row), flush=True)
-        send(args.exchange, 'start', dict(finish=True))
-    except BaseException:
-        (args.exchange / 'STOP').touch()  # Don't leave the physics side waiting.
-        raise
 
+    def make_player(trajectory):
+        return Player(RecordedPlayer(trajectory) if loaded is None else LivePolicy(loaded, trajectory, seed=args.seed), args.execute)
 
-def different_engines(chosen):
-    """One line per engine build and settings when the recordings need more than one, else nothing."""
-    groups = {}
-    for ident, trajectory in chosen:
-        engine = trajectory.doc['engine']
-        groups.setdefault((engine['native_sha256'], json.dumps(engine['settings'], sort_keys=True)), []).append(ident)
-    return [f'build {build[:12]} {settings}: {" ".join(idents)}' for (build, settings), idents in groups.items()] if len(groups) > 1 else []
+    def save(trial, info, arrays):
+        if arrays:
+            np.savez_compressed(args.output / f"{trial['ident']}.npz", **arrays)
+        thinking = trial['thinking']
+        row = dict(id=trial['ident'], command=trial['trajectory'].command['phrase'], pieces=len(trial['trajectory'].parts), decisions=trial['step'], **info,
+                   seconds=round(time.time() - trial['begun']), seconds_per_decision=float(np.median(thinking)) if thinking else None,
+                   source='recorded targets' if loaded is None else str(args.weights))
+        with results.open('a') as file:
+            file.write(json.dumps(row) + '\n')
+        print(json.dumps(row), flush=True)
 
-
-def next_message(folder, *names, timeout=7200.):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        for name in names:
-            if (folder / f'{name}.npz').exists():
-                return name
-        time.sleep(.01)
-    raise TimeoutError(f'none of {names} within {timeout:.0f} s')
+    serve(chosen, args.servers, make_player, save, args.limit_s)
 
 
 if __name__ == '__main__':
