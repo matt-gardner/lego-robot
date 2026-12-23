@@ -28,10 +28,12 @@ from so101.arm_planner import CLOSED, TABLE_Z, rotation
 ENGINES = {
     'ca0b69a5dedae1eed54a321e10eb8c156321d976acf3bacc461544941538e042': dict(commit='ec70a6fd', defaults={'LEGOPHYS_STICK_DESAXCE': '30'}),
     '0728273d5749866f45fc11df1e8f5f04d98d6f273795176703864611f0ca79b4': dict(commit='524e0526', defaults={'LEGOPHYS_STICK_DESAXCE': '30', 'LEGOPHYS_REST_REUSE': '0'}),
-    '1a5213642243c8cd132dde06c2a1a81cc3159151532f574b2e55feb263574f6c': dict(commit='1ad46b53', defaults={'LEGOPHYS_STICK_DESAXCE': '30'}),
+    '1a5213642243c8cd132dde06c2a1a81cc3159151532f574b2e55feb263574f6c': dict(commit='1ad46b53', defaults={
+        'LEGOPHYS_STICK_DESAXCE': '30', 'LEGOPHYS_REST_REUSE': '0', 'LEGOPHYS_STILL_PAIRS': '0', 'LEGOPHYS_REST_LIMIT': '0', 'LEGOPHYS_GRIP_SWEEPS': '1'}),
 }
-ENGINE_SHA256 = '0728273d5749866f45fc11df1e8f5f04d98d6f273795176703864611f0ca79b4'  # The build for new recordings.
-ENGINE_SETTINGS = {'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1', 'LEGOPHYS_STICK_DESAXCE': '0', 'LEGOPHYS_REST_REUSE': '1'}
+ENGINE_SHA256 = '1a5213642243c8cd132dde06c2a1a81cc3159151532f574b2e55feb263574f6c'  # The build for new recordings.
+ENGINE_SETTINGS = {'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1', 'LEGOPHYS_STICK_DESAXCE': '0', 'LEGOPHYS_REST_REUSE': '1',
+                   'LEGOPHYS_STILL_PAIRS': '1', 'LEGOPHYS_REST_LIMIT': '1e-3', 'LEGOPHYS_GRIP_SWEEPS': '4'}
 DT, FPS = .002, 30
 HELD_SHARE = .5  # Share of the hold in which each jaw must press on the piece.
 CAMERA_OVERLAP_MM = 1  # The camera's lens and board may go this far into a piece.

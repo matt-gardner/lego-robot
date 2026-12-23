@@ -23,6 +23,8 @@ pub(crate) mod target52;
 pub(crate) const STATIC_ID_BASE: usize = 1_000_000;
 /// Snapshot trailer carrying static boxes (present only when there are any).
 const STATICS_TRAILER: &[u8] = b"LPSTATICS\x01";
+/// Snapshot trailer carrying what the world remembers of pieces at rest (rest.rs), present only when there is any.
+const REST_TRAILER: &[u8] = b"LPRESTMEM\x01";
 /// Benchmark table: fixed cuboid, half extents (mm), centre (mm, world).
 const TABLE_HALF_MM: [f32; 3] = [400., 400., 10.];
 const TABLE_CENTER_MM: [f64; 3] = [0., 0., -13.];
@@ -111,7 +113,7 @@ struct World {
     /// Pairs the initial repair depenetrated: (a, b, depth mm before), for World.initial_repairs().
     #[serde(skip)]
     initial_repairs: Vec<(usize, usize, f64)>,
-    /// Solves remembered for groups at rest (LEGOPHYS_REST_REUSE=1, rest.rs); a restored world starts without.
+    /// Solves remembered for groups at rest (LEGOPHYS_REST_REUSE=1, rest.rs); snapshots carry it in a trailer.
     #[serde(skip)]
     rest: rest::Memory,
 }
@@ -131,6 +133,10 @@ impl World {
         if !self.static_parts.is_empty() {
             framed.extend_from_slice(STATIC_PARTS_TRAILER);
             framed.extend(bincode::serialize(&self.static_parts).map_err(|e| PyValueError::new_err(e.to_string()))?);
+        }
+        if !self.rest.is_empty() {
+            framed.extend_from_slice(REST_TRAILER);
+            framed.extend(bincode::serialize(&self.rest).map_err(|e| PyValueError::new_err(e.to_string()))?);
         }
         Ok(framed)
     }
@@ -194,6 +200,8 @@ impl World {
     /// Reported ids, frictions and annuli of table leaves 1.. (derived state;
     /// the table shape itself travels in snapshots).
     fn rebuild_table_metadata(&mut self) {
+        // Contacts and solves remembered against the old table no longer hold.
+        self.rest.forget();
         self.table_leaves.clear();
         self.table_annuli = crate::collision::Annuli::new();
         self.static_leaves = if self.static_parts.is_empty() {
@@ -687,6 +695,25 @@ impl World {
     }
     fn clear_impulse_ledger(&mut self) {
         self.impulse_observer.invalidate();
+    }
+    /// What pushed one body in the last tick, straight from the impulse ledger: `(contacts, gravity)`, or None without a
+    /// recorded tick. A contact is `(body_is_a, other_kind, other_id, impulse_on_b, normal_impulse_on_b)` in the ledger's
+    /// order, with its values in N s (world axes); `other_kind` is "arm", "static" or "pile" and `other_id` the link or
+    /// body ID. Reading a body this way skips the export of everything else that `impulse_ledger` does first.
+    #[allow(clippy::type_complexity)]
+    fn last_contact_impulses(&self, body_id: usize) -> PyResult<Option<(Vec<(bool, &'static str, Option<usize>, [f64; 3], [f64; 3])>, [f64; 3])>> {
+        if body_id >= self.bodies.len() {
+            return Err(PyValueError::new_err("unknown body ID (arm link IDs use a separate namespace)"));
+        }
+        let Some(last) = &self.impulse_observer.last else { return Ok(None) };
+        let me = Some(body_id);
+        let contacts = last.pairs.iter().filter(|r| r.a.body_id == me || r.b.body_id == me).map(|r| {
+            let body_is_a = r.a.body_id == me;
+            let other = if body_is_a { &r.b } else { &r.a };
+            (body_is_a, other.kind, other.link_id.or(other.body_id), r.impulse_on_b_world_ns, r.normal_impulse_on_b_world_ns)
+        });
+        let gravity = last.gravity.iter().filter(|g| g.body_id == body_id).fold([0.; 3], |s, g| std::array::from_fn(|k| s[k] + g.impulse_world_ns[k]));
+        Ok(Some((contacts.collect(), gravity)))
     }
     /// Last ONE native interval, not a batch average or a fresh force sensor.
     #[pyo3(signature=(body_id=None))]
@@ -1480,11 +1507,18 @@ impl World {
             world.static_parts = parts;
             rest = &t[c.position() as usize..];
         }
+        let mut memory = rest::Memory::default();
+        if let Some(t) = rest.strip_prefix(REST_TRAILER) {
+            let mut c = std::io::Cursor::new(t);
+            memory = bincode::deserialize_from(&mut c).map_err(|e| PyValueError::new_err(e.to_string()))?;
+            rest = &t[c.position() as usize..];
+        }
         if !rest.is_empty() {
             return Err(PyValueError::new_err("trailing bytes after snapshot"));
         }
         // Derived leaf ids/frictions/annuli; the table shape itself was saved.
         world.rebuild_table_metadata();
+        world.rest = memory;
         crate::collision::validate(&world.shape, &world.annuli).map_err(PyValueError::new_err)?;
         for part in &world.parts {
             crate::collision::validate(&part.shape, &part.annuli).map_err(PyValueError::new_err)?;
