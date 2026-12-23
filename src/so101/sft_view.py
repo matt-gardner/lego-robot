@@ -130,6 +130,31 @@ def offset_spread(report, root):
     return np.maximum(np.sqrt(np.mean([total / count for count, total in totals.values()], axis=0)), .25)
 
 
+def motion_statistics(report, root):
+    """Spread of the gap between the last applied target and the measured joint, and of joint changes between frames.
+
+    Every command counts equally. Includes the joint statistics needed to undo the normalization of the inputs.
+    """
+    totals = {}
+    for key in report['train_segments']:
+        spec = report['segments'][key]
+        trajectory = load_trajectory(Path(root) / spec['trajectory'])
+        ticks, limits = trajectory.observation_ticks[slice(*spec['range'])], trajectory.joint_limits
+        state = encode_joints(trajectory['joint_positions_rad'][slice(*spec['range'])], limits).astype(np.float64)
+        seen = ticks > 0  # Nothing was applied before the first observation.
+        gap = encode_joints(trajectory['applied_joint_targets_rad'][ticks[seen] - 1], limits) - state[seen]
+        change = np.diff(state, axis=0)
+        own = totals.setdefault(trajectory.command['phrase'], np.zeros((5, 6)))
+        own += [np.full(6, len(gap)), gap.sum(0), (gap ** 2).sum(0), np.full(6, len(change)), (change ** 2).sum(0)]
+    count, first, second, changes, squares = np.transpose(list(totals.values()), (1, 0, 2))
+    mean = (first / count).mean(0)
+    # A twentieth of a degree keeps joints that hardly move from being blown up.
+    gap_std = np.maximum(np.sqrt(np.maximum((second / count).mean(0) - mean ** 2, 0)), .05)
+    change_std = np.maximum(np.sqrt((squares / changes).mean(0)), .05)
+    joints = {name: list(map(float, report['normalization'][name])) for name in ('state_mean', 'state_std', 'action_mean', 'action_std')}
+    return dict(joints, gap_mean=mean.tolist(), gap_std=gap_std.tolist(), change_std=change_std.tolist())
+
+
 def normalization_warnings(used, joints, ratio=1.5, far=5., share=.01):
     """What a run that uses the statistics ``used`` should know about the present training data."""
     actual, warnings = normalization(joints), []
