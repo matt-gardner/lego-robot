@@ -277,6 +277,13 @@ def test_saved_recording_contains_everything_needed_to_reproduce_it(arm, tmp_pat
     success, again, error = demo_recorder.replay(arm, saved)
     assert success and error == 0. and again == report
 
+    from so101.policy_trial import PolicyTrial, RecordedPlayer
+    trial, player, going = PolicyTrial(arm, saved), RecordedPlayer(saved), True
+    while going:  # Closed loop, with the recording's targets at the policy's rate.
+        player.observe(**trial.observe())
+        going = trial.run(player.targets()[:16])
+    assert trial.outcome()['success'], trial.outcome()
+
     world = demo_recorder.build_world(arm.robot, pile.part_bytes, saved['body_poses_xyz_wxyz'][0], saved.static_boxes)
     ticks = {int(tick): i for i, tick in enumerate(saved.observation_ticks)}
     for tick, joints in enumerate(saved['tick_joint_positions_rad']):

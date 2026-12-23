@@ -211,6 +211,17 @@ def encode_joints(radians, limits):
     return encoded
 
 
+def decode_joints(values, limits):
+    """The inverse of ``encode_joints``: radians."""
+    values = np.asarray(values, float)
+    if values.shape[-1] != 6 or not np.isfinite(values).all():
+        raise ValueError('invalid joint values')
+    radians = np.deg2rad(values)
+    low, high = limits[-1]
+    radians[..., 5] = low + values[..., 5] / 100 * (high - low)
+    return radians
+
+
 def encode_actions(actions, last_applied, normalization):
     """Action targets in the units a policy predicts. ``actions`` is [..., step, 6], ``last_applied`` [..., 6].
 
