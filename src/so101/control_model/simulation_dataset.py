@@ -18,6 +18,7 @@ from so101.collection_sources import collection_sources
 from so101.simulation_corpus import load_catalog, validate_clean_expert
 from so101.episode_storage import EpisodeStorage
 from so101.sft_view import HISTORY, HORIZON, KIND, SftView, is_sft_view, starts
+from so101.trajectory_data import encode_actions
 
 
 class EntityTrajectoryDataset(Dataset):
@@ -237,6 +238,9 @@ class EntityTrajectoryDataset(Dataset):
                 )
             ) or np.any(self.state_std <= 0) or np.any(self.action_std <= 0):
                 raise ValueError("Invalid normalization override")
+        self.offset_std = None if normalization is None or 'offset_std' not in normalization else np.asarray(normalization['offset_std'], np.float32)
+        if self.offset_std is not None and (not self.dense_live or self.offset_std.shape != (horizon, 6) or not (self.offset_std > 0).all()):
+            raise ValueError('Offset targets need an SFT view and a positive spread for every step and joint')
 
     def __len__(self) -> int:
         return len(self.samples)
@@ -382,7 +386,7 @@ class EntityTrajectoryDataset(Dataset):
                 (history_action - self.action_mean) / self.action_std
             ),
             "actions": torch.from_numpy(
-                (future_actions - self.action_mean) / self.action_std
+                encode_actions(future_actions, history_action[-1], self.normalization())
             ),
             "action_is_pad": torch.from_numpy(future_pad),
             "entity_box": torch.from_numpy(current_box),
@@ -414,6 +418,7 @@ class EntityTrajectoryDataset(Dataset):
             "state_std": self.state_std.tolist(),
             "action_mean": self.action_mean.tolist(),
             "action_std": self.action_std.tolist(),
+            **({"offset_std": self.offset_std.tolist()} if self.offset_std is not None else {}),
         }
 
     def _sample_pool(

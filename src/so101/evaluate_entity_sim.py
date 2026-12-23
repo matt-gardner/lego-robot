@@ -105,6 +105,8 @@ class EntityPolicy:
                 if full_state_checkpoint else load_entity_checkpoint(checkpoint, device)
             )
         self.policy, self.config, normalization = loaded_policy
+        if 'offset_std' in normalization:
+            raise ValueError('This controller reads actions as absolute joint targets; these weights predict offsets from the last applied command')
         self.ensemble_policies = []
         for ensemble_checkpoint in ensemble_checkpoints:
             ensemble_policy, ensemble_config, ensemble_normalization = (
