@@ -87,6 +87,15 @@ def test_a_covered_piece_is_planned_by_its_free_end(arm):
     assert arm.clear([np.r_[plan['above'], arm.opened], np.r_[plan['at'], arm.opened]], cKDTree(scene.others(0)))
 
 
+def test_poses_that_jam_the_hand_against_the_arm_are_not_reached(arm):
+    def reaches(radius, heading):
+        site = np.array([radius, 0., .0064])
+        at = arm.ik(site, heading, arm.home)
+        above = arm.ik(site + [0, 0, .05], heading, np.r_[at, 0.])
+        return arm.reaches([np.r_[above, 0.], np.r_[at, 0.]])
+    assert not reaches(.15, math.pi / 2) and reaches(.15, 0.) and reaches(.2, math.pi / 2)
+
+
 def test_tall_pieces_may_be_pushed_and_leaning_pieces_placed(arm):
     half = math.radians(25) / 2
     tall, slab = [.2, 0., planner.TABLE_Z + .01, *FLAT], [.2, .06, .006, math.cos(half), math.sin(half), 0., 0.]

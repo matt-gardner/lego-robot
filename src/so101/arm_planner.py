@@ -147,6 +147,27 @@ class Arm:
         axis = np.array([turn[2, 1] - turn[1, 2], turn[0, 2] - turn[2, 0], turn[1, 0] - turn[0, 1]])
         return axis / np.linalg.norm(axis)
 
+    def reaches(self, waypoints, tolerance=.003):
+        """Whether the bare arm really arrives: close to its base, some gripper turns jam against the arm itself."""
+        from legophys import World  # Optional native simulator dependency.
+
+        doc = self.robot.doc
+        world = World.from_compiled(doc['mjcf_source'], json.dumps(dict(doc['description'], dt=.002)))
+        request = np.asarray(world.joints(), float)
+        for goal in [*waypoints, None, None]:  # Then twice more, leading by the error that friction left.
+            first = request
+            if goal is None:
+                goal = np.r_[request[:5] + np.clip(waypoints[-1][:5] - np.asarray(world.joints())[:5], -.03, .03), request[5]]
+            for u in np.linspace(0, 1, 350)[1:]:
+                request = first + (goal - first) * u ** 3 * (10 - 15 * u + 6 * u * u)
+                gravity, stiffness = world.arm_gravity_torque(request.tolist())
+                lead = np.asarray(gravity) / stiffness
+                lead[5] = 0.
+                world.control((request + lead).tolist())
+                world.step(1)
+            world.step(50)
+        return np.linalg.norm(self.site(world.joints())[:3] - self.site(waypoints[-1])[:3]) < tolerance
+
     def site(self, q, name='grasp'):
         return np.asarray(self.robot.site_pose(self.world, name, q))
 
@@ -313,9 +334,10 @@ def plan_grasp(arm, scene, target, rng, tries=40):
                 site = lean @ local
                 closing = np.linspace(arm.opened, CLOSED, 24)
                 meets = next((float(jaw) for jaw in closing if arm.hand_hits(site, turn, float(jaw), own)), CLOSED)
-                # The hinged jaw stops at the piece. Opening only a little fits between close neighbours.
+                # The hinged jaw stops at the piece. Opening only a little fits between close neighbours. Checking
+                # TOUCH deeper leaves the allowance on the fingers' sides only: a fingertip must not land on a piece.
                 opened = next((float(jaw) for jaw in (*OPENINGS + meets, arm.opened) if jaw <= arm.opened and not any(
-                    arm.hand_hits(site, turn, float(j), tree) for j in np.linspace(jaw, meets, 4))), None)
+                    arm.hand_hits(site - lean[:, 2] * TOUCH, turn, float(j), tree) for j in np.linspace(jaw, meets, 4))), None)
                 if opened is None:
                     why = 'no room for the fingers' if why.startswith('no g') else why
                     continue
@@ -328,10 +350,13 @@ def plan_grasp(arm, scene, target, rng, tries=40):
                 if above is None or lift is None:
                     why = 'grasp out of reach'
                     continue
-                if (arm.clear([np.r_[above, opened], np.r_[at, opened]], everything, touch=True)
+                if not (arm.clear([np.r_[above, opened], np.r_[at, opened]], everything, touch=True)
                         and arm.clear([np.r_[arm.home[:5], arm.opened], np.r_[above, opened]], everything)):
+                    why = 'arm would hit the pile'
+                elif not arm.reaches([np.r_[above, opened], np.r_[at, opened]]):
+                    why = 'hand would jam against the arm'
+                else:
                     return dict(heading=heading, pitch=pitch, above=above, at=at, lift=lift, opened=opened)
-                why = 'arm would hit the pile'
     raise NoPlan(why)
 
 
@@ -397,7 +422,7 @@ def table_points(centre, half=.04, spacing=.003):
     """The table surface near a piece, as obstacle points; fingers may not dig into it."""
     axis = np.arange(-half, half, spacing)
     x, y = np.meshgrid(axis, axis)
-    return np.c_[centre[0] + x.ravel(), centre[1] + y.ravel(), np.full(x.size, TABLE_Z - TOUCH)]
+    return np.c_[centre[0] + x.ravel(), centre[1] + y.ravel(), np.full(x.size, TABLE_Z - 2 * TOUCH)]
 
 
 def push_stroke(arm, cloud, centre, goal, seed, gap=.006, tip=.007):
