@@ -224,11 +224,11 @@ def save_training_state(
 
 
 def save_best_weights(path: Path, metrics: dict, save) -> bool:
-    """Keep the weights with the lowest validation action loss on this validation set."""
+    """Keep the weights with the lowest validation score on this validation set."""
     record = path / "validation.json"
     if record.exists():
         best = json.loads(record.read_text())
-        if best["set_id"] == metrics["set_id"] and best["components"]["action_loss"] <= metrics["components"]["action_loss"]:
+        if best["set_id"] == metrics["set_id"] and best["score"] <= metrics["score"]:
             return False
     save(path)
     atomic_json(record, metrics)
@@ -266,7 +266,10 @@ def supervised_batch_losses(
     obstacle_input_probability, action_coefficient, box_coefficient,
     offscreen_center_coefficient,
     micro_batch_size=16, accumulate_gradients=False, benchmark_profile=None,
+    window_seeds=None,
 ):
+    """Losses of one batch. ``window_seeds`` gives each window its own noise and returns a list, one
+    loss dict per window, as if each had been a batch of one after seeding."""
     if micro_batch_size <= 0 or micro_batch_size % 2:
         raise ValueError("Supervised microbatch size must be positive and even")
     tokenizer = policy.model.vlm_with_expert.processor.tokenizer
@@ -335,7 +338,17 @@ def supervised_batch_losses(
     else:
         depth_known = entity_depth_valid
         depth_input = entity_depth * depth_known
-    if matched_step:
+    if window_seeds is not None:
+        draws = []
+        for window_seed in window_seeds:
+            torch.manual_seed(window_seed)
+            if device == "mps":
+                torch.mps.manual_seed(window_seed)
+            torch.rand(1, entity_config.max_entities, device=device)  # The obstacle draw above comes first.
+            draws.append((policy.model.sample_noise((1, *actions.shape[1:]), actions.device),
+                          policy.model.sample_time(1, actions.device)))
+        noise, flow_time = (torch.cat(parts) for parts in zip(*draws, strict=True))
+    elif matched_step:
         half = batch_size // 2
         noise = policy.model.sample_noise(
             (half, *actions.shape[1:]), actions.device
@@ -381,6 +394,12 @@ def supervised_batch_losses(
             del outputs, losses, value, chunk_batch
         return totals, input_entity_mask, obstacle_slots
     outputs = forward_supervised_batch(policy.model, inputs, micro_batch_size)
+    if window_seeds is not None:
+        return [supervised_loss_terms(
+            tuple(value[i:i + 1] for value in outputs),
+            {name: value[i:i + 1] for name, value in batch.items() if isinstance(value, torch.Tensor)},
+            input_entity_mask[i:i + 1], device, action_coefficient, box_coefficient, offscreen_center_coefficient,
+        ) for i in range(batch_size)]
     return supervised_loss_terms(
         outputs, batch, input_entity_mask, device, action_coefficient,
         box_coefficient, offscreen_center_coefficient,

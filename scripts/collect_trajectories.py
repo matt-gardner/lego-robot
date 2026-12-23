@@ -5,7 +5,9 @@ usage: collect_trajectories.py DATA OUT [--attempts N] [--workers 6] [--fewest-p
 DATA holds piles, the catalog, robot files and the SFT view, and is only read.
 Successful recordings go to OUT/trajectories, where OUT may be DATA itself.
 Every attempt, including refusals and failures, is a line in the attempt log.
-Piles held out for validation or evaluation are never used.
+Piles held out for validation or evaluation are never used, except that --validation
+records only on the piles reserved for new validation recordings. The pile alone decides
+that a recording is validation data. With --goal it stops once every command has reached it.
 """
 import argparse
 from collections import Counter
@@ -101,11 +103,27 @@ def training_windows(trajectory):
 def reserved_piles(data):
     """Validation and evaluation piles from the current SFT view."""
     report = SftView(data / 'sft/revisions' / current(data / 'sft')).report
-    names = {key.split('/')[0] for key in report['validation_segments']}
+    names = {key.split('/')[0] for key in report['validation_segments']} | set(report.get('validation_piles', {}))
     return names, {row['pile_sha256'] for row in report['reserved_entries']}
 
 
-def usable_piles(data, requested, fewest=1, most=10 ** 9):
+def validation_piles(data):
+    """Piles whose new recordings become validation data."""
+    report = SftView(data / 'sft/revisions' / current(data / 'sft')).report
+    if report.get('validation_closed') or not report.get('validation_piles'):
+        raise SystemExit('no piles are open for validation recordings')
+    return report['validation_piles']
+
+
+def usable_piles(data, requested, fewest=1, most=10 ** 9, validation=False):
+    if validation:
+        reserved = validation_piles(data)
+        if other := set(requested or ()) - set(reserved):
+            raise SystemExit(f'not reserved for validation: {sorted(other)}')
+        piles = {name: load_pile(data / 'piles' / name) for name in requested or sorted(reserved)}
+        if changed := [name for name, pile in piles.items() if pile.sha256 != reserved[name]]:
+            raise SystemExit(f'changed since they were reserved: {changed}')
+        return [name for name, pile in piles.items() if fewest <= len(pile.poses) <= most]
     names, hashes = reserved_piles(data)
     chosen = requested or sorted(path.name for path in (data / 'piles').glob('pile_*'))
     if blocked := names & set(requested or ()):
@@ -138,6 +156,7 @@ def main():
     parser.add_argument('--most-pieces', type=int, default=10 ** 9)
     parser.add_argument('--seed', type=int, default=0)
     parser.add_argument('--goal', type=int, default=0, help='recordings of each command to reach before balancing training windows')
+    parser.add_argument('--validation', action='store_true', help='record validation data on the piles reserved for it, and on no others')
     args = parser.parse_args()
     if args.out.resolve() != args.data.resolve():
         args.out.mkdir(parents=True, exist_ok=True)
@@ -146,8 +165,8 @@ def main():
                 (args.out / name).symlink_to((args.data / name).resolve())
     context, rng = multiprocessing.get_context('spawn'), np.random.default_rng(args.seed)
     with ProcessPoolExecutor(1, mp_context=context) as scan:  # Reading every pile leaves about 1 GB behind in the process.
-        piles = scan.submit(usable_piles, args.data, args.piles, args.fewest_pieces, args.most_pieces).result()
-    held = reserved_piles(args.data)[0]
+        piles = scan.submit(usable_piles, args.data, args.piles, args.fewest_pieces, args.most_pieces, args.validation).result()
+    held = reserved_piles(args.data)[0] - (set(piles) if args.validation else set())
     done, failed, used, windows, saved, chosen = Counter(), Counter(), {}, Counter(), Counter(), set(piles)
     for trajectory in iter_trajectories(args.out / 'trajectories'):
         doc, command, placement = trajectory.doc, trajectory.command, trajectory.doc.get('placement')
@@ -160,9 +179,14 @@ def main():
     print('training windows at start', dict(windows), 'recorded on these piles', dict(saved), flush=True)
     log = (args.log or args.out / 'attempts.jsonl').open('a')
     pending, errors, started = {}, 0, 0
+
+    def more():
+        reached = args.validation and args.goal and all(saved[name] >= args.goal for name in args.commands)
+        return errors < 5 and (args.attempts is None or started < args.attempts) and not reached
+
     with ProcessPoolExecutor(args.workers, mp_context=context, max_tasks_per_child=5) as pool:  # Fresh workers keep memory flat.
-        while errors < 5 and (args.attempts is None or started < args.attempts) or pending:
-            while errors < 5 and (args.attempts is None or started < args.attempts) and len(pending) < args.workers:
+        while more() or pending:
+            while more() and len(pending) < args.workers:
                 # The command with the fewest training windows, then its least covered direction. Failures count a
                 # little, so a hard direction gets extra attempts without taking all of them.
                 running = Counter(cell for cell, _ in pending.values())
