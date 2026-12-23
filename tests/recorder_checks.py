@@ -165,13 +165,16 @@ def test_pushes_take_a_free_piece_to_open_table_past_the_others(arm):
         assert other.query(scene.clouds[0][:, :2] + shift)[0].min() >= planner.PUSH_GAP and plan['goal_gap'] >= planner.PUSH_GAP
         assert min(other.query(scene.clouds[0][:, :2] + shift * s)[0].min() for s in np.linspace(0, 1, 40)) > .001
         goals.append(np.linalg.norm(shift))
-    assert max(goals) > .08
+    assert max(goals) > min(goals) + .02
     on_top = planner.Scene((SLAB, BRICK), np.array([[.2, 0., REST, *FLAT], [.2, 0., REST + .0096, *FLAT]]), [])
     with pytest.raises(planner.NoPlan, match='on top'):
         planner.plan_push(arm, on_top, 0, np.random.default_rng(0))
 
 
-def test_long_pushes_are_split_into_strokes():
+def test_long_pushes_are_split_into_strokes(monkeypatch):
+    monkeypatch.setattr(planner, 'push_stroke', lambda arm, cloud, centre, goal, seed: goal if goal[1] < 0 else None)
+    slanted = planner.next_stroke(None, None, np.array([.2, 0., 0.]), [.25, .001], (0,))  # Straight on is impossible here.
+    assert slanted[1] < 0 and np.linalg.norm(slanted - [.25, .001]) < .05
     centre = np.array([.2, 0., 0.])
     np.testing.assert_allclose(planner.push_leg(centre, [.2, .08]), [.2, .08])
     np.testing.assert_allclose(planner.push_leg(centre, [.2, .15]), [.2, planner.PUSH_LEG])
@@ -187,7 +190,7 @@ def test_a_push_reports_what_it_did_to_the_other_pieces():
     demo.world = SimpleNamespace(poses=lambda: [[.2, .1, REST, *FLAT], [.2, -.09, REST, *FLAT]])
     demo.recorder = SimpleNamespace(start=before.tolist())
     width = np.ptp(demo.cloud[:, 1]) * 1e3
-    assert demo.surroundings() == pytest.approx(dict(room_mm=190 - width, others_moved_mm=40), abs=.5)
+    assert demo.surroundings() == pytest.approx(dict(room_mm=190 - width, others_moved_mm=40, strokes=0, stuck=False), abs=.5)
 
 
 def test_a_share_of_place_goals_lies_beside_other_pieces_without_overlapping_them(arm, monkeypatch):
