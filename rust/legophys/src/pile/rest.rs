@@ -41,7 +41,12 @@ struct Group {
     start: Vec<(V, V)>,
     end: Vec<(V, V)>,
     rows: Vec<Row>,
+    /// Rolling-resistance couples of the solve, for the impulse ledger.
+    couples: Vec<Couple>,
 }
+
+/// (pair, normal, angular impulse), as `rolling::ledger_couples` reports it.
+pub(crate) type Couple = ([usize; 2], V, V);
 
 /// What is left to solve this substep.
 pub(crate) struct Plan {
@@ -49,6 +54,8 @@ pub(crate) struct Plan {
     pub open: Vec<usize>,
     /// Whether the arm touches any piece.
     pub arm: bool,
+    /// Rolling-resistance couples of the reused groups.
+    pub couples: Vec<Couple>,
     /// Those groups: bodies, contacts, velocities before the solve.
     groups: Vec<(Vec<usize>, Vec<usize>, Vec<(V, V)>)>,
 }
@@ -120,7 +127,7 @@ pub(crate) fn enter(bodies: &mut [Body], contacts: &mut [Contact], touched: &[bo
             None => stray.push(ci),
         }
     }
-    let mut plan = Plan { open: stray, arm: touched.iter().any(|t| *t), groups: Vec::new() };
+    let mut plan = Plan { open: stray, arm: touched.iter().any(|t| *t), couples: Vec::new(), groups: Vec::new() };
     MEMORY.with(|memory| {
         let mut memory = memory.borrow_mut();
         let Memory { groups: memory, counts: (reused, solved) } = &mut *memory;
@@ -156,6 +163,7 @@ pub(crate) fn enter(bodies: &mut [Body], contacts: &mut [Contact], touched: &[bo
                     contacts[ci].impulse = k.impulse;
                     contacts[ci].warm = k.warm;
                 }
+                plan.couples.extend(&g.couples);
                 *reused += 1;
             } else {
                 if std::env::var_os("LEGOPHYS_DIAG_REST").is_some() {
@@ -182,8 +190,8 @@ pub(crate) fn enter(bodies: &mut [Body], contacts: &mut [Contact], touched: &[bo
     plan
 }
 
-/// Remember the solved groups that came out at rest.
-pub(crate) fn leave(plan: Plan, bodies: &[Body], contacts: &[Contact]) {
+/// Remember the solved groups that came out at rest; `couples` are the rolling couples of the solve.
+pub(crate) fn leave(plan: Plan, bodies: &[Body], contacts: &[Contact], couples: &[Couple]) {
     MEMORY.with(|memory| {
         let mut memory = memory.borrow_mut();
         for (members, rows, start) in plan.groups {
@@ -199,11 +207,12 @@ pub(crate) fn leave(plan: Plan, bodies: &[Body], contacts: &[Contact]) {
                 })
                 .collect();
             let inverse_mass = members.iter().map(|&i| bodies[i].inverse_mass).collect();
+            let couples = couples.iter().filter(|c| c.0.iter().any(|i| members.binary_search(i).is_ok())).copied().collect();
             let groups = memory.groups.entry(members[0]).or_default();
             if groups.len() == KEEP {
                 groups.remove(0);
             }
-            groups.push(Group { bodies: members, inverse_mass, start, end, rows });
+            groups.push(Group { bodies: members, inverse_mass, start, end, rows, couples });
         }
     });
 }

@@ -387,7 +387,7 @@ impl World {
             }
             parts.push((
                 Isometry3::identity(),
-                SharedShape::convex_hull(&points)
+                crate::face_normal::convex_hull(&points)
                     .ok_or_else(|| PyValueError::new_err("degenerate hull"))?,
             ));
         }
@@ -1457,6 +1457,7 @@ impl World {
         };
         let mut cursor = std::io::Cursor::new(data);
         let parsed: Result<Self, _> = super::legacy_snapshot::with_version(version, || bincode::deserialize_from(&mut cursor));
+        crate::face_normal::hulls_built();
         if legacy && !parsed.as_ref().is_ok_and(|w| w.robot.is_none()) {
             return Err(PyValueError::new_err(
                 "snapshot format 6 with an arm is not restorable on format 7 (0.6.12 arm servo damping layout); rebuild the arm world from its robot file",

@@ -3430,7 +3430,7 @@ fn advance_scene(
         let no_correction = vec![V::zeros(); n];
         let led = crate::impulse_ledger::active();
         // LEGOPHYS_REST_REUSE (rest.rs): contacts as the tick began, and which of them the rolling rows stand for.
-        let rest_on = rest::on() && !led;
+        let rest_on = rest::on();
         let tick_contacts = if rest_on { contacts.clone() } else { Vec::new() };
         let mut rolling_base = rolling_base;
         let mut rolling_for: Vec<usize> = if rest_on { (0..contacts.len()).collect() } else { Vec::new() };
@@ -3505,26 +3505,21 @@ fn advance_scene(
                 let roll = if rolling.is_empty() { 0. } else { crate::rolling::sweep(&mut rolling, b, c) };
                 roll.max(r.sweep(b))
             });
-            if let Some(p) = plan {
+            let mut couples = if rest_on || led { crate::rolling::ledger_couples(&rolling) } else { Vec::new() };
+            if let Some(mut p) = plan {
                 for (&ci, c) in p.open.iter().zip(open) {
                     contacts[ci] = c;
                 }
-                rest::leave(p, bodies, &contacts);
+                let reused = std::mem::take(&mut p.couples);
+                rest::leave(p, bodies, &contacts, &couples);
+                couples.extend(reused);
             }
             if !rolling.is_empty() {
                 crate::rolling::end();
-                if crate::impulse_ledger::active() {
-                    // Every substep solves a clone of rolling_base: same rows, same order.
-                    let couples = crate::rolling::ledger_couples(&rolling);
-                    if crate::impulse_ledger::substep_detail() { sub_rolling.push(couples.clone()); }
-                    if rolling_ledger.is_empty() {
-                        rolling_ledger = couples;
-                    } else {
-                        for (acc, c) in rolling_ledger.iter_mut().zip(couples) {
-                            acc.2 += c.2;
-                        }
-                    }
-                }
+            }
+            if led {
+                crate::rolling::add_couples(&mut rolling_ledger, &couples);
+                if crate::impulse_ledger::substep_detail() { sub_rolling.push(couples); }
             }
             drop(global_span);
             if led {

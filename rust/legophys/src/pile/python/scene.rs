@@ -60,7 +60,7 @@ fn compound(geoms: Vec<Geom>) -> PyResult<SharedShape> {
                     .into_iter()
                     .map(|v| Point3::from(v) * 1000.)
                     .collect();
-                SharedShape::convex_hull(&points)
+                crate::face_normal::convex_hull(&points)
                     .ok_or_else(|| PyValueError::new_err("degenerate collision mesh"))?
             }
             "box" => SharedShape::cuboid(x, y, z),

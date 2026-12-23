@@ -291,6 +291,24 @@ pub(crate) fn ledger_couples(rows: &[Row]) -> Vec<([usize; 2], V, V)> {
     rows.iter().map(|r| (r.pair, r.normal, r.impulse)).collect()
 }
 
+/// Add one substep's couples to the tick's: the n-th row of a body pair to the n-th of that pair, since which pairs
+/// have rows, and in what order, can change between substeps.
+pub(crate) fn add_couples(total: &mut Vec<([usize; 2], V, V)>, couples: &[([usize; 2], V, V)]) {
+    let mut at: std::collections::HashMap<[usize; 2], Vec<usize>> = Default::default();
+    for (i, c) in total.iter().enumerate() {
+        at.entry(c.0).or_default().push(i);
+    }
+    let mut used: std::collections::HashMap<[usize; 2], usize> = Default::default();
+    for c in couples {
+        let n = used.entry(c.0).or_default();
+        match at.get(&c.0).and_then(|rows| rows.get(*n)) {
+            Some(&i) => total[i].2 += c.2,
+            None => total.push(*c),
+        }
+        *n += 1;
+    }
+}
+
 /// One projected sweep; returns the largest squared impulse update.
 pub(crate) fn sweep(rows: &mut [Row], b: &mut [Body], contacts: &[Contact]) -> f64 {
     let live_on = live() && ACTIVE.with(|a| a.get());

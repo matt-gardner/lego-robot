@@ -55,7 +55,7 @@ fn geometry(n: Node, assets: &Path) -> (Isometry3<f32>, SharedShape) {
                     }))
                 })
                 .collect();
-            SharedShape::convex_hull(&points).unwrap()
+            crate::face_normal::convex_hull(&points).unwrap()
         }
         kind => panic!("unknown geometry {kind}"),
     };

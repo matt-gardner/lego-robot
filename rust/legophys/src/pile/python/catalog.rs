@@ -351,7 +351,7 @@ pub(super) fn parse(text: &str) -> Result<Loaded, String> {
                     })
                     .collect::<Result<Vec<_>, String>>()?;
                 let shape =
-                    SharedShape::convex_hull(&points).ok_or("degenerate catalog convex hull")?;
+                    crate::face_normal::convex_hull(&points).ok_or("degenerate catalog convex hull")?;
                 let volume = shape.mass_properties(1.).mass();
                 if !volume.is_finite() || volume <= 0. {
                     return Err("zero-volume catalog convex hull".into());

@@ -64,15 +64,10 @@ fn planar_hull(points: &[Point3<f32>], n: &Vector3<f32>, d: f32) -> Vec<Point3<f
     lower.into_iter().map(|(a, b)| Point3::from(e1 * a + e2 * b + n * d)).collect()
 }
 
-/// The merged coplanar polygon of one hull face (None: the face stands alone). Depends on the hull only.
-struct Merged {
-    normal: Vector3<f32>,
-    first: Point3<f32>,
-    poly: Option<Vec<Point3<f32>>>,
-}
 thread_local! {
-    /// Keyed by the hull's vertex buffer and face; normal and first vertex guard against a reused address.
-    static MERGED: std::cell::RefCell<std::collections::HashMap<(usize, usize, usize), Merged>> = std::cell::RefCell::new(Default::default());
+    /// The merged coplanar polygon of a hull face (None: the face stands alone), keyed by the hull's vertex buffer and
+    /// the face. Depends on the hull only.
+    static MERGED: std::cell::RefCell<crate::face_normal::ByAddress<(usize, usize, usize), Option<Vec<Point3<f32>>>>> = std::cell::RefCell::default();
 }
 
 fn face(shape: &dyn Shape, dir: &Vector3<f32>) -> Option<(Vec<Point3<f32>>, Vector3<f32>, bool)> {
@@ -88,8 +83,7 @@ fn face(shape: &dyn Shape, dir: &Vector3<f32>) -> Option<(Vec<Point3<f32>>, Vect
         let pts: Vec<Point3<f32>> = hull.vertices_adj_to_face()[i1..i1 + n].iter().map(|&v| hull.points()[v as usize]).collect();
         if !crate::env_flag!("LEGOPHYS_NO_COPLANAR_FACE_MERGE") {
             let key = (hull.points().as_ptr() as usize, hull.points().len(), fid);
-            let same = |k: &Merged| k.normal == *f.normal && k.first == pts[0];
-            if let Some(found) = MERGED.with(|m| m.borrow().get(&key).filter(|k| same(k)).map(|k| k.poly.clone())) {
+            if let Some(found) = MERGED.with(|m| m.borrow_mut().get(&key).cloned()) {
                 return Some(match found {
                     Some(poly) => {
                         let big = poly.len() > 4;
@@ -98,15 +92,7 @@ fn face(shape: &dyn Shape, dir: &Vector3<f32>) -> Option<(Vec<Point3<f32>>, Vect
                     None => (pts, *f.normal, n > 4),
                 });
             }
-            let keep = |poly: Option<Vec<Point3<f32>>>| {
-                MERGED.with(|m| {
-                    let mut m = m.borrow_mut();
-                    if m.len() > 4096 {
-                        m.clear();
-                    }
-                    m.insert(key, Merged { normal: *f.normal, first: pts[0], poly });
-                });
-            };
+            let keep = |poly: Option<Vec<Point3<f32>>>| MERGED.with(|m| m.borrow_mut().insert(key, poly));
             // A real flat face can be stored by parry as several separate coplanar faces: from_convex_mesh merges
             // only ADJACENT triangles within ~1.5 deg, so a pad split by tilted micro-facets stays in pieces
             // (pre-planarize CoACD SO-101 jaw pad: 40 + 36 vertex halves at the same x). This module then saw only
@@ -487,6 +473,24 @@ mod tests {
     use super::*;
     use rapier3d::parry::query::{DefaultQueryDispatcher, PersistentQueryDispatcher};
     use rapier3d::parry::shape::SharedShape;
+
+    #[test]
+    fn a_hull_at_a_freed_hulls_address_gets_its_own_faces() {
+        // Blocks that share their bottom, their normals and their vertex count, and differ in height only.
+        let (mut addresses, mut repeats) = (std::collections::HashSet::new(), 0);
+        for k in 0..64 {
+            let height = 5. + 0.1 * k as f32;
+            let corners: Vec<_> = (0..8).map(|i| Point3::new([-4., 4.][i & 1], [-4., 4.][i >> 1 & 1], [0., height][i >> 2])).collect();
+            let hull = crate::face_normal::convex_hull(&corners).unwrap();
+            repeats += usize::from(!addresses.insert(hull.as_convex_polyhedron().unwrap().points().as_ptr() as usize));
+            let planes = crate::face_normal::faces(hull.as_ref()).unwrap();
+            let top = planes.iter().find(|p| p.0.z > 0.9).unwrap();
+            assert!((top.1 - height).abs() < 1e-5, "block {k}: face plane at {} instead of {height}", top.1);
+            let (polygon, ..) = face(hull.as_ref(), &Vector3::z()).unwrap();
+            assert!(polygon.iter().all(|p| (p.z - height).abs() < 1e-5), "block {k}: face {polygon:?} instead of height {height}");
+        }
+        assert!(repeats > 0, "no address was used twice, so this showed nothing");
+    }
 
     /// Serialises tests that read or set the LEGOPHYS_NO_EDGE_FACE_CLIP
     /// process environment (cargo runs tests in parallel threads).

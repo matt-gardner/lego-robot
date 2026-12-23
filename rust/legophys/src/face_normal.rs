@@ -25,7 +25,7 @@
 //! and non-face contacts keep parry's manifold. Off: LEGOPHYS_NO_FACE_NORMAL=1.
 use rapier3d::na::{Isometry3, Point3, Unit, Vector3};
 use rapier3d::parry::query::{ContactManifold, TrackedContact};
-use rapier3d::parry::shape::{PackedFeatureId, Shape};
+use rapier3d::parry::shape::{PackedFeatureId, Shape, SharedShape};
 
 /// Deepest penetration handled here (mm); deeper contacts stay with parry/D1.
 pub(crate) const SHALLOW: f32 = 0.02;
@@ -45,10 +45,52 @@ pub(crate) fn enabled() -> bool {
 
 pub(crate) type Planes = std::rc::Rc<Vec<(Vector3<f32>, f32, usize)>>;
 
+/// Hulls built by this process so far. Whatever is remembered under a hull's address (`ByAddress`) is forgotten when
+/// this changes: a freed hull's address can be given to another one, and similar bricks share vertices and normals.
+static HULLS_BUILT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Forget everything remembered by address, on every thread. For shapes that come to life other than by `convex_hull`.
+pub(crate) fn hulls_built() {
+    HULLS_BUILT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The way every world makes its hulls.
+pub(crate) fn convex_hull(points: &[Point3<f32>]) -> Option<SharedShape> {
+    let hull = SharedShape::convex_hull(points);
+    hulls_built();
+    hull
+}
+
+/// Facts about hulls, keyed by the address of their vertices; empty again once any hull has been built.
+pub(crate) struct ByAddress<K, T> {
+    built: u64,
+    facts: std::collections::HashMap<K, T>,
+}
+
+impl<K, T> Default for ByAddress<K, T> {
+    fn default() -> Self {
+        Self { built: 0, facts: Default::default() }
+    }
+}
+
+impl<K: std::hash::Hash + Eq, T> ByAddress<K, T> {
+    pub fn get(&mut self, key: &K) -> Option<&T> {
+        let built = HULLS_BUILT.load(std::sync::atomic::Ordering::Relaxed);
+        if self.built != built || self.facts.len() > 4096 {
+            self.facts.clear();
+            self.built = built;
+        }
+        self.facts.get(key)
+    }
+    /// Call after `get`, which decides whether older facts still hold.
+    pub fn insert(&mut self, key: K, fact: T) {
+        self.facts.insert(key, fact);
+    }
+}
+
 thread_local! {
-    /// Face planes of convex hulls, keyed by the hull's vertex buffer; the end vertices guard against a reused address.
-    static PLANES: std::cell::RefCell<std::collections::HashMap<(usize, usize), ([Point3<f32>; 2], Planes)>> =
-        std::cell::RefCell::new(Default::default());
+    /// Face planes of convex hulls, keyed by the hull's vertex buffer.
+    static PLANES: std::cell::RefCell<ByAddress<(usize, usize), Planes>> = std::cell::RefCell::default();
 }
 
 /// Face planes (outward unit normal, offset d, index) of a planar-faced leaf.
@@ -65,22 +107,17 @@ pub(crate) fn faces(shape: &dyn Shape) -> Option<Planes> {
         Some(v.into())
     } else if let Some(h) = shape.as_convex_polyhedron() {
         let points = h.points();
-        let (key, ends) = ((points.as_ptr() as usize, points.len()), [points[0], points[points.len() - 1]]);
+        let key = (points.as_ptr() as usize, points.len());
         PLANES.with(|cache| {
             let mut cache = cache.borrow_mut();
-            if let Some((e, planes)) = cache.get(&key) {
-                if *e == ends && planes.len() == h.faces().len() {
-                    return Some(planes.clone());
-                }
+            if let Some(planes) = cache.get(&key) {
+                return Some(planes.clone());
             }
             let planes: Planes = std::rc::Rc::new(h.faces().iter().enumerate().map(|(k, f)| {
                 let p = points[h.vertices_adj_to_face()[f.first_vertex_or_edge as usize] as usize];
                 (f.normal.into_inner(), f.normal.dot(&p.coords), k)
             }).collect());
-            if cache.len() > 4096 {
-                cache.clear();
-            }
-            cache.insert(key, (ends, planes.clone()));
+            cache.insert(key, planes.clone());
             Some(planes)
         })
     } else {
