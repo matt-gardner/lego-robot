@@ -528,6 +528,7 @@ def train(
     full_state_checkpoint: bool = False,
     benchmark_only_allow_unadmitted: bool = False,
     dense_segment_seconds: int = 0,
+    checkpoint_seconds: float = 300,
     render_workers: int = 3,
     render_samples: int = 256,
 ) -> None:
@@ -536,9 +537,9 @@ def train(
                              or resume is not None or validation_split is not None or episode_storage is not None
                              or batch_size != 32 or micro_batch_size != 32 or device != 'mps' or history_steps != 4 or depth_mode != 'blind'
                              or not supervised_validation_probe_enabled or validation_interval != 5 or not 1 <= dense_segment_seconds <= 3400
-                             or training_state is None or not training_state.is_file()):
+                             or checkpoint_seconds <= 0):
         raise ValueError('An SFT view needs MPS, physical batch 32, history four, blind actor depth, unpaired five-step supervised validation, '
-                         'a bounded segment, its own split, and an existing full training state')
+                         'a bounded segment and its own split')
     if benchmark_only_allow_unadmitted:
         benchmark_root = Path(__file__).resolve().parents[2] / "outputs"
         destinations = [output] + ([training_state] if training_state is not None else [])
@@ -711,6 +712,8 @@ def train(
     pile_loader=None
     if dense_identity is not None:
         log['pile_consumed_cursor']=0
+        log['ready_shuffle_contract']=ROLLING
+        snap=Snapshot(collection.parents[1],revision=view.revision)
         log['run_config']['dense_data_identity']=dense_identity
     if benchmark_only_allow_unadmitted:
         log["benchmark_only"] = True
@@ -726,7 +729,6 @@ def train(
             state["log"]["run_config"]["validation_interval"] != validation_interval
         )
         if view is not None:
-            snap=Snapshot(collection.parents[1],revision=view.revision)
             if state['log'].get('ready_shuffle_contract')!=ROLLING:raise ValueError('Checkpoint has no resident-pile sampler state')
             transition(state,log,view,training_state,output.parent/'parent-receipt.json')
         log = restore_training_state(
@@ -833,6 +835,7 @@ def train(
     if start_step == 1:
         save_training_state(training_state, policy, optimizer, 0, rng, log)
     completed_step = start_step - 1
+    last_save = time.monotonic()
     segment_loop_started = time.monotonic()
     if view is not None:
         assert log['pile_consumed_cursor']==sum(r['batch_size'] for r in log['steps']) and len(log['steps'])==start_step-1
@@ -936,6 +939,15 @@ def train(
             row.update(action_head_max_delta=head_delta,last_live_sample=pile_last,render_accounting=pile_accounting,
                        segment_completed_updates=completed,segment_loop_wall_seconds=wall,
                        segment_updates_per_hour=3600*completed/wall)
+        # Only the newest row keeps per-window detail; windows.jsonl has every step's.
+        # Otherwise the log, rewritten each step, grows by 100 kB per step.
+        details = ('pile_producer', 'pile_windows', 'batch_live_samples')
+        if any(k in row for k in details):
+            with (output / 'windows.jsonl').open('a') as stream:
+                stream.write(json.dumps({'step': step, **{k: row[k] for k in details if k in row}}, allow_nan=False) + '\n')
+            if log['steps']:
+                for k in details:
+                    log['steps'][-1].pop(k, None)
         log["steps"].append(row)
         row["eta_seconds"] = float(np.mean([item["step_seconds"] for item in log["steps"][-25:]])) * (steps - step)
         atomic_json(output / "sft_training.json", log)
@@ -962,8 +974,12 @@ def train(
             evaluate_at(step)
         if (
             training_state is not None
-            and (view is not None or step == start_step or step % checkpoint_interval == 0 or step == steps)
+            # Live runs save by time: a save every step would take longer than the step. The sampler
+            # state is inside the same file, so a restart replays exactly the steps since then.
+            and (time.monotonic() - last_save >= checkpoint_seconds if view is not None
+                 else step == start_step or step % checkpoint_interval == 0 or step == steps)
         ):
+            save_started = time.monotonic()
             save_training_state(
                 training_state,
                 policy,
@@ -972,6 +988,8 @@ def train(
                 rng,
                 log,
             )
+            last_save = time.monotonic()
+            row['checkpoint_save_seconds'] = last_save - save_started
         if dense_panel is not None and (step % validation_interval==0 or step==steps):
             optimizer.zero_grad(set_to_none=True);log['status']='evaluating';atomic_json(output/'sft_training.json',log)
             metrics=dense_panel.evaluate(policy,entity_config,device,depth_mode,(action_coefficient,box_coefficient,offscreen_center_coefficient),step,start_step-1,row['samples_seen']);log['validation'].append(metrics);log['status']='training';atomic_json(output/'sft_training.json',log)
@@ -1090,6 +1108,7 @@ def main() -> None:
         choices=("all", "action-output"),
         default="all",
     )
+    parser.add_argument('--checkpoint-seconds',type=float,default=300,help='Longest time between full-state saves when training from an SFT view')
     parser.add_argument('--render-workers',type=int,default=3,help='Processes that render SFT view windows while the model trains')
     parser.add_argument('--render-samples',type=int,default=256,help='Path-tracing samples per pixel for SFT view windows')
     parser.add_argument('--dense-segment-seconds',type=int,default=0,help='Graceful wall-time bound for training from an SFT view')
@@ -1135,7 +1154,7 @@ def main() -> None:
         args.micro_batch_size,
         args.full_state_checkpoint,
         args.benchmark_only_allow_unadmitted,
-        **({'dense_segment_seconds': args.dense_segment_seconds, 'render_workers': args.render_workers, 'render_samples': args.render_samples} if args.dense_segment_seconds else {}),
+        **({'dense_segment_seconds': args.dense_segment_seconds, 'checkpoint_seconds': args.checkpoint_seconds, 'render_workers': args.render_workers, 'render_samples': args.render_samples} if args.dense_segment_seconds else {}),
     )
 
 

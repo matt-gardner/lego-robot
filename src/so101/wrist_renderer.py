@@ -29,6 +29,7 @@ from so101.dense_planar_print import SUPPORTED, printed_group
 from so101.live_dense_photo import DEFAULT_LDRAW, PROFILES, _Library, _linear, _sensor, _transform
 
 WIDTH, HEIGHT = 320, 240
+WALLS = 8  # Most walls one pile can have.
 PROFILE = json.loads((PROFILES / 'pile_pathtrace_v1.json').read_text())
 # Matt chose 256 after comparing 1024 independent samples with 512, 256 and 128 (docs/WRIST_RENDERER.md).
 SAMPLES, SAMPLER = 256, 'multijitter'
@@ -42,7 +43,11 @@ def rotations(wxyz):
 
 
 def box_triangles(half):
-    return ((CORNERS * 2 - 1) * half)[BOX_FACES]
+    """Twelve triangles whose normals point out; plastic is black from behind."""
+    v = ((CORNERS * 2 - 1) * half)[BOX_FACES]
+    inward = (np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0]) * v.mean(1)).sum(1) < 0
+    v[inward] = v[inward][:, ::-1]
+    return v
 
 
 class Palette:
@@ -220,8 +225,7 @@ class WristRenderer:
             scene[f'link{link}'] = {'type': 'instance', 'group': {'type': 'ref', 'id': f'link_group_{link}'}}
         scene['bodies'] = _mesh('bodies', self.capacity, self.material)
         scene['prints'] = _mesh('prints', self.print_capacity, plastic({'type': 'bitmap', 'bitmap': mi.Bitmap(self._atlas()), 'raw': True, 'filter_type': 'bilinear', 'wrap_mode': 'clamp'}))
-        for i in range(4):
-            scene[f'rim{i}'] = {'type': 'cube', 'bsdf': {'type': 'roughplastic', 'alpha': .16, 'diffuse_reflectance': {'type': 'rgb', 'value': [.25, .23, .2]}}}
+        scene['walls'] = _mesh('walls', WALLS * 12, mi.load_dict({'type': 'roughplastic', 'alpha': .16, 'diffuse_reflectance': {'type': 'rgb', 'value': [.25, .23, .2]}}))
         scene['sensor'] = {**_sensor(self.rig['wrist_fovy'], WIDTH, HEIGHT), 'sampler': {'type': self.sampler, 'sample_count': self.profile['samples']}}
         self.scene = mi.load_dict(scene, optimize=False)
         self.pars = mi.traverse(self.scene)
@@ -273,17 +277,17 @@ class WristRenderer:
 
     def set_pile(self, key, parts, static_boxes):
         """Show these parts. ``key`` names the part list; walls may differ between calls with one key."""
-        if len(static_boxes) != 4:
-            raise ValueError('expected four walls')
+        if len(static_boxes) > WALLS:
+            raise ValueError(f'a pile can have at most {WALLS} walls')
         self.static_boxes = [(np.asarray(b[0], float), np.asarray(b[1], float), rotations(b[2] if len(b) > 2 else [1, 0, 0, 0])) for b in static_boxes]
         walls = tuple(tuple(half) for _, half, _ in self.static_boxes)
         changed = self.pile != (key, walls)
         if changed:
             geometry, counts = self._prepare(parts)
+        placed = np.zeros((WALLS, 12, 3, 3), np.float32)
         for i, (centre, half, rot) in enumerate(self.static_boxes):
-            cube = mi.traverse(mi.load_dict({'type': 'cube', 'to_world': _transform(rot, centre) @ mi.ScalarTransform4f.scale(half)}))
-            for field in ('vertex_positions', 'vertex_normals'):
-                self.pars[f'rim{i}.{field}'] = cube[field]
+            placed[i] = box_triangles(half) @ rot.T + centre
+        self.pars['walls.vertex_positions'] = placed.ravel()
         if not changed:
             return False
         n, total = len(parts), sum(counts)
@@ -322,7 +326,7 @@ class WristRenderer:
     def _query_scene(self, items):
         cells = Cells(items, 6.)
         blank = {'type': 'diffuse'}
-        size = self.capacity + self.print_capacity + 48
+        size = self.capacity + self.print_capacity + WALLS * 12
         triangles = np.zeros((size, 3, 3), np.float32)
         triangles[:len(cells.triangles)] = cells.triangles
         if not hasattr(self, 'query'):
@@ -389,8 +393,9 @@ class WristRenderer:
     def _objects(self, bodies, links):
         """World rotation and position of every query object, ``[N, K, 3, 3]`` and ``[N, K, 3]``."""
         n = len(bodies)
-        walls_r = np.broadcast_to(np.stack([r for *_, r in self.static_boxes]), (n, 4, 3, 3))
-        walls_x = np.broadcast_to(np.stack([c for c, *_ in self.static_boxes]), (n, 4, 3))
+        walls = len(self.static_boxes)
+        walls_r = np.broadcast_to(np.array([r for *_, r in self.static_boxes]).reshape(walls, 3, 3), (n, walls, 3, 3))
+        walls_x = np.broadcast_to(np.array([c for c, *_ in self.static_boxes]).reshape(walls, 3), (n, walls, 3))
         link_r = rotations(links[..., 3:])
         small_r = [link_r[:, k] @ r for _, k, r, _, _ in self.small]
         small_x = [links[:, k, :3] + link_r[:, k] @ x for _, k, _, x, _ in self.small]

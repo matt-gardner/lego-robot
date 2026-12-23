@@ -118,10 +118,13 @@ class NativeRolling:
         self.lock = threading.Lock()
         self.pool = None
         self.bind(snapshot, dataset)
-        plan = adopt(log['ready_checkpoint_plan'], snapshot)
-        require(plan['step'] == log['steps'][-1]['step'], 'cursor/optimizer step mismatch')
+        if log['steps']:
+            plan = adopt(log['ready_checkpoint_plan'], snapshot)
+            require(plan['step'] == log['steps'][-1]['step'], 'cursor/optimizer step mismatch')
+        else:
+            plan = None  # A new run starts at the first pass.
         self.q = RollingResident(snapshot, plan, capacity=ahead, produce=self.produce, lanes=workers)
-        self.checkpoint_plan = plan
+        self.checkpoint_plan = plan or self.q.checkpoint()
 
     def bind(self, s, ds):
         if self.pool:

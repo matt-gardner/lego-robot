@@ -30,6 +30,17 @@ flag is `--render-samples`; elsewhere `DenseRenderPool(renderer=dict(samples=...
 changes it. `DenseWristScene` keeps the old one-scene-per-recording renderer as the
 reference for comparisons.
 
+## Feeding a trainer
+
+`NativeRolling` runs `--render-workers` processes (3) and keeps up to 96 windows
+ready while the model trains. A worker starts tracing the image, then prepares the
+labels on the CPU while the GPU works. The queue keeps commands in proportion to
+what the pass has left, so scarce commands are spread over all its batches.
+
+The GPU is shared. At batch 32 the model alone takes about 0.56 s per step; with 3
+workers and 256 samples a step takes about 2.0 s on the M5 Ultra, of which about
+0.3 s is waiting for data. 128 samples saves about 0.4 s per step.
+
 ## Checks and measurements
 
 Scripts in `diag/render_speed`, on the Mac:
@@ -40,4 +51,7 @@ Scripts in `diag/render_speed`, on the Mac:
 | `noise_study.py` | Is the difference from the old renderer only sampling noise? |
 | `pattern_study.py`, `sampler_study.py` | Error, repeated patterns and time by sampler and sample count |
 | `catalog_test.py` | Every training pile in one process: times, memory, retraces |
-| `pool_bench.py` | Windows per second by worker count |
+| `pool_bench.py`, `owner_profile.py` | Windows per second by worker count; where one worker spends time |
+| `sampler_stats.py` | Windows per pass, coverage and batch mix |
+| `train_bench.py` | Short training runs sharing the GPU, without checkpoints |
+| `live_states.py` | New states of live piles, as RL needs |

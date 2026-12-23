@@ -22,8 +22,8 @@ def atomic_json(path: Path, value: Any, *, compact: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".tmp")
     with temporary.open("w") as stream:
-        json.dump(value, stream, allow_nan=False,
-                  separators=(",", ":") if compact else None)
+        # dumps uses the C encoder; dump would take seconds on a long training log.
+        stream.write(json.dumps(value, allow_nan=False, separators=(",", ":") if compact else None))
         stream.flush()
         os.fsync(stream.fileno())
     temporary.replace(path)

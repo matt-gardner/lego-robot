@@ -17,7 +17,7 @@ import torch
 
 from so101.control_model.modeling_entity_smolvla import EntityModelConfig, attach_entity_modules, load_smolvla
 from so101.control_model.rolling_native_loader import TASKS, NativeRolling
-from so101.control_model.rolling_resident import RollingResident, Snapshot
+from so101.control_model.rolling_resident import Snapshot
 from so101.control_model.simulation_dataset import EntityTrajectoryDataset
 from so101.train_entity_sim import supervised_batch_losses
 
@@ -47,11 +47,8 @@ def main():
         return EntityTrajectoryDataset(root, 50, 4, config.max_entities, normalization=report['normalization'],
                                        excluded_sources=tuple(report['validation_segments']), wrist_rgb_provider=object(), current_rgb_only=True)
 
-    sampler = RollingResident(snapshot)
-    plan = sampler.checkpoint()
-    sampler.close()
     began = time.monotonic()
-    loader = NativeRolling(snapshot, dataset(snapshot.root), dict(pile_consumed_cursor=0, ready_checkpoint_plan=plan, steps=[dict(step=0)]), dataset,
+    loader = NativeRolling(snapshot, dataset(snapshot.root), dict(pile_consumed_cursor=0, steps=[]), dataset,
                            workers=args.workers, renderer=dict(samples=args.samples))
     rows, batch, stopped = [], None, False
     try:
