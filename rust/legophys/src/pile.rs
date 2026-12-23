@@ -687,6 +687,7 @@ fn curved_depth_guard(first: &SharedShape, second: &SharedShape, relative: &Isom
     }
 }
 pub(crate) mod active;
+mod rest;
 #[cfg(all(feature = "python", not(test)))]
 mod python;
 #[cfg(all(feature = "python", test))]
@@ -3427,6 +3428,11 @@ fn advance_scene(
         drop(rolling_span);
         let no_correction = vec![V::zeros(); n];
         let led = crate::impulse_ledger::active();
+        // LEGOPHYS_REST_REUSE (rest.rs): contacts as the tick began, and which of them the rolling rows stand for.
+        let rest_on = rest::on() && !led && (1..n).all(|b| !held(b));
+        let tick_contacts = if rest_on { contacts.clone() } else { Vec::new() };
+        let mut rolling_base = rolling_base;
+        let mut rolling_for: Vec<usize> = if rest_on { (0..contacts.len()).collect() } else { Vec::new() };
         for s in 0..k {
             if led {
                 crate::impulse_ledger::substep_begin(Some(s), k);
@@ -3471,14 +3477,36 @@ fn advance_scene(
                 crate::STICK_EXCLUDE.with(|e| *e.borrow_mut() = touched);
             }
             let global_span = np_::Span::new(np_::ARM_GLOBAL);
+            let plan = rest_on.then(|| {
+                let mut touched = vec![false; bodies.len()];
+                r.mark_dynamic_contacts(&mut touched);
+                rest::enter(bodies, &mut contacts, &touched)
+            });
+            let mut open: Vec<Contact> = Vec::new();
+            if let Some(p) = &plan {
+                open = p.open.iter().map(|&ci| contacts[ci].clone()).collect();
+                if rolling_for != p.open {
+                    crate::rolling::set_patches(p.open.iter().map(|&ci| slots[ci].1 as u32));
+                    let begun: Vec<Contact> = p.open.iter().map(|&ci| tick_contacts[ci].clone()).collect();
+                    rolling_base = crate::rolling::rows(&begun, |a, b| geometry.rolling_resistance(a).max(geometry.rolling_resistance(b)));
+                    rolling_for.clone_from(&p.open);
+                }
+            }
+            let solving = if plan.is_some() { &mut open } else { &mut contacts };
             let mut rolling = rolling_base.clone();
             if !rolling.is_empty() {
-                crate::rolling::begin(&contacts, bodies);
+                crate::rolling::begin(solving, bodies);
             }
-            solve_with(bodies, &mut contacts, per, 1e-6, true, |b, c| {
+            solve_with(bodies, solving, per, 1e-6, true, |b, c| {
                 let roll = if rolling.is_empty() { 0. } else { crate::rolling::sweep(&mut rolling, b, c) };
                 roll.max(r.sweep(b))
             });
+            if let Some(p) = plan {
+                for (&ci, c) in p.open.iter().zip(open) {
+                    contacts[ci] = c;
+                }
+                rest::leave(p, bodies, &contacts);
+            }
             if !rolling.is_empty() {
                 crate::rolling::end();
                 if crate::impulse_ledger::active() {
