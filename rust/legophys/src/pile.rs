@@ -3501,9 +3501,20 @@ fn advance_scene(
             // The pile at rest used to keep the solver sweeping to its limit; without it a gripped or pushed group would
             // stop at the tolerance, short of the accuracy it had. Such groups keep all their sweeps.
             let tolerance = if plan.as_ref().is_some_and(|p| p.arm) { 0. } else { 1e-6 };
+            // LEGOPHYS_GRIP_SWEEPS=N: the arm's own contacts are swept N times per sweep of the pile. A gram held
+            // between heavy jaws converges slowly; stopped early, the grip force jumps from tick to tick and the
+            // piece creeps out. Only these few rows need it.
+            let grip_sweeps = crate::env_flag_usize("LEGOPHYS_GRIP_SWEEPS").unwrap_or(1).max(1);
             solve_with(bodies, solving, per, tolerance, true, |b, c| {
-                let roll = if rolling.is_empty() { 0. } else { crate::rolling::sweep(&mut rolling, b, c) };
-                roll.max(r.sweep(b))
+                let mut largest = if rolling.is_empty() { 0. } else { crate::rolling::sweep(&mut rolling, b, c) };
+                for _ in 0..grip_sweeps {
+                    let change = r.sweep(b);
+                    largest = largest.max(change);
+                    if change <= 1e-12 {
+                        break;
+                    }
+                }
+                largest
             });
             let mut couples = if rest_on || led { crate::rolling::ledger_couples(&rolling) } else { Vec::new() };
             if let Some(mut p) = plan {
