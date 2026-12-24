@@ -12,6 +12,7 @@ has a file for each state with everything tried, so a run can be continued. DATA
 """
 import argparse
 import hashlib
+import itertools
 import json
 import math
 import multiprocessing
@@ -32,18 +33,20 @@ from so101 import arm_planner as planner
 from so101 import command_continuation as continuation
 from so101 import demo_recorder
 from so101 import grasp_continuation as grasping
-from so101.correction_selection import FARTHEST_ORDER, MOST_SPREADS, spreads
+from so101.correction_selection import FARTHEST_ORDER, MOST_RISE, MOST_SPREADS, spreads
 from so101.demo_recorder import DT, ENGINE_SETTINGS, ENGINE_SHA256
 from so101.episodes import Slot
 from so101.grasp_continuation import LEVER, aim, arm_touches, both_jaws_press, move_hand, shut, turn_between
 from so101.other_targets import ANGLE, APART, directions
 from so101.policy_trial import PolicyTrial
+from so101.sft_view import SftView, current, upcoming_piles
 from so101.trajectory_data import BOX_GOAL, load_trajectory, save_trajectory
 
 COMMANDS = ('view', 'place', 'push', 'grasp')
 SHIFTED, SHIFT_MM, UP_MM = .75, (5., 40.), (-10., 20.)  # Share of states with the hand shifted, how far sideways, and how far up.
 LEAST_PIXELS = 600  # Of another target in the wrist image, so that there is something to tell the targets apart by.
 WITHIN = .1, .33  # Metres from the arm's axis: farther pieces are out of reach.
+OFTEN = dict(view=.3, place=1., push=1., grasp=1.)  # How often another command is asked, relative to the others.
 NEAR = .04  # Metres from hand to piece.
 BLEND = 250  # Ticks over which PolicyTrial shifts the hand.
 
@@ -57,15 +60,23 @@ def moment_of(recording, tick):
     return dict(phase=phase, offset_s=float((tick - begin) * DT), occurrence=int((phases[begins[begins < begin]] == phase).sum()))
 
 
-def draw_states(data, count, seed, commands):
-    """``(recording, seed)`` of the states: every round goes through all training piles in a new order, the commands take turns."""
+def draw_states(data, count, seed, commands, validation=False):
+    """``(recording, seed)`` of the states: every round goes through all training piles in a new order, the commands take turns.
+
+    With ``validation`` the piles are those of the present validation recordings instead, never ones kept for later sets.
+    """
     names, hashes = reserved_piles(data)
+    if validation:
+        store = data / 'sft'
+        report = SftView(store / 'revisions' / current(store)).report
+        shown, coming = {key.split('/')[0] for key in report['validation_segments']}, upcoming_piles(store)
+        allowed = lambda name, checksum: name in shown and name not in coming and checksum not in coming.values()
+    else:
+        allowed = lambda name, checksum: name not in names and checksum not in hashes
     rng, piles = np.random.default_rng(seed), {}
     for path in sorted((data / 'trajectories').glob('pile_*/traj_*/trajectory.json')):
-        if path.parents[1].name in names:
-            continue
         doc = json.loads(path.read_bytes())
-        if doc['success'] and not doc['sft_exclusion'] and 'engine' in doc and doc['pile_sha256'] not in hashes and doc['command']['phrase'] in commands and doc['robot_sha256'] == ROBOT[6:70]:
+        if doc['success'] and not doc['sft_exclusion'] and 'engine' in doc and allowed(doc['pile_id'], doc['pile_sha256']) and doc['command']['phrase'] in commands and doc['robot_sha256'] == ROBOT[6:70]:
             piles.setdefault(doc['pile_id'], {}).setdefault(doc['command']['phrase'], []).append(f'{doc["pile_id"]}/{doc["trajectory_id"]}')
     found, used, order = [], set(), []
     while len(found) < count:
@@ -111,17 +122,18 @@ def variants(own, scene, pixels, rays, holding, commands, rng):
     """
     command, target, goal = own
     found = [(1, [(*own, 'own')])] if command in commands else []
-    places = lambda piece, purpose, count: continuation.places_free(scene, piece, purpose, rng, count)
+    places = lambda piece, purpose, count: continuation.places_free(scene, piece, purpose, rng, count, goal if piece == target else None)
     if holding:  # Whatever the jaws hold stays the target; only the goal may change.
         if 'place' in commands:
-            found.append((3, [('place', target, there, 'other goal' if command == 'place' else 'other command') for there in places(target, 'place', 5)]))
+            found.append((2, [('place', target, there, 'other goal' if command == 'place' else 'other command') for there in places(target, 'place', 4)]))
         if command != 'grasp' and 'grasp' in commands:
             found.append((1, [('grasp', target, None, 'other command')]))
         return found
-    for name in commands:
+    weights = np.array([OFTEN[name] for name in commands])
+    second = [commands[i] for i in rng.choice(len(commands), len(commands), replace=False, p=weights / weights.sum())]
+    # Another piece for the same command first, so that nothing but the target differs; then other commands.
+    for name in dict.fromkeys([command, *second] if command in commands else second):
         order = [i for i in planner.target_order(scene.clouds, name, rng) if pixels[i] >= LEAST_PIXELS and WITHIN[0] < np.hypot(*scene.centre(i)[:2]) < WITHIN[1] and not (name == 'push' and planner.covered(scene, i))]
-        if name == command and name in ('place', 'push'):
-            found.append((2, [(name, target, there, 'other goal') for there in places(target, name, 4)]))
         rows, chosen = [], []
         for piece in order:
             clear = all(np.linalg.norm(scene.centre(piece)[:2] - scene.centre(other)[:2]) >= APART and rays[piece] @ rays[other] <= ANGLE for other in {target, *chosen})
@@ -130,7 +142,9 @@ def variants(own, scene, pixels, rays, holding, commands, rng):
             chosen.append(piece)
             goals = places(piece, name, 1 if name == 'place' else 2) if name in ('place', 'push') else [None]
             rows += [(name, piece, there, 'other target' if name == command else 'other command') for there in goals]
-        found.append((2, rows))
+        found.append((1, rows))
+        if name == command and name in ('place', 'push'):
+            found.append((1, [(name, target, there, 'other goal') for there in places(target, name, 4)]))
     return found
 
 
@@ -152,7 +166,7 @@ def keep(args, recording, going, row, state):
         target_boxes=None, control_dt_s=DT, success=True, sft_exclusion=None, prefix_ticks=None, prefix_sha256=None,
         engine=dict(version=sys.modules['legophys'].__version__, commit=demo_recorder.ENGINES[ENGINE_SHA256]['commit'], native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS),
         outcome={key: value for key, value in last.items() if key.endswith(('_mm', '_ticks', '_share', '_pixels', '_centre', '_deg')) or key in ('strokes', 'lifts', 'ends')},
-        correction=dict(attempt=state['id'], decision=state.get('decision', row['variant']), decision_tick=tick, policy_from_tick=state['policy_from_tick'], recording=state['recording'], late=state['late'],
+        correction=dict(**({'use': 'evaluation only'} if args.validation else {}), attempt=state['id'], decision=state.get('decision', row['variant']), decision_tick=tick, policy_from_tick=state['policy_from_tick'], recording=state['recording'], late=state['late'],
                         weights=state['weights'], **{key: state[key] for key in ('source_state', 'policy') if key in state}, variant=row['variant'],
                         kind=last['kind'], tries=row['tries'],        state_repeats=True, stuck=row['stuck'], order_ahead=row['order_ahead'], spreads=row['spreads'], moment=row['moment'], stage=row['stage'], differs=row['differs'], shift_mm=state['shift_mm'],
                         same_state=dict(id=state['id'], original_target=state['own'][1], original_command=state['own'][0], original_goal=state['own'][2], target_pixels=row['target_pixels'])))
@@ -192,7 +206,9 @@ def policy_states(args, arm, name, seed, rng):
     trial = PolicyTrial(arm, recording, None, line['late'], dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS))
     first, chosen = len(trial.demo.recorder.requested), []
     hands = [arm.site(motion['tick_joint_positions_rad'][tick]) for tick, _ in taken]
-    for k in rng.permutation(len(taken)):
+    still = [np.linalg.norm(hands[min(k + 2, len(hands) - 1)][:3] - hands[k][:3]) < .008 for k in range(len(hands))]
+    order = [k for pair in itertools.zip_longest(*([k for k in rng.permutation(len(taken)) if still[k] == wanted] for wanted in (True, False))) for k in pair if k is not None]
+    for k in order:  # Every other one from where the hand stays about where it is: there a policy is stuck.
         if len(chosen) < (1 if line['success'] else args.decisions) and all(
                 abs(taken[k][0] - taken[j][0]) * DT >= 1. and np.linalg.norm(hands[k][:3] - hands[j][:3]) + LEVER * turn_between(hands[k][3:], hands[j][3:]) > .008 for j in chosen):
             chosen.append(k)
@@ -201,7 +217,7 @@ def policy_states(args, arm, name, seed, rng):
         if off := advance(trial, motion, tick):
             raise RuntimeError(f'the attempt does not repeat: {off} rad at tick {tick}')
         state = dict(id=f"{folder.name.removeprefix('attempts-')}-{attempt}-{k}", recording=line['trajectory'], late=line['late'], tick=tick, policy_from_tick=first, shift_mm=float(line.get('beside_mm') or 0), seed=seed, weights=line['weights'],
-                     policy=dict(set=folder.name, attempt=attempt, decision=int(k), of=len(taken), success=line['success'], start=line['kind']), decision=int(k))
+                     policy=dict(set=folder.name, attempt=attempt, decision=int(k), still=bool(still[k]), of=len(taken), success=line['success'], start=line['kind']), decision=int(k))
         yield recording, trial, state, plan, lambda again: advance(again, motion, min(tick + 100, len(motion['requested_joint_targets_rad']))) == 0
 
 
@@ -232,12 +248,14 @@ def explore(args, arm, recording, trial, state, ahead, repeats, rng):
     pixels = planner.WristViewAside(arm, scene).seen(joints, scene.poses)
     state.update(own=own, pressed=pressed, lifted=lifted, touches=touched, hand=hand.tolist(), joints=joints.tolist(), rows=[])
     listed = [(1, [(*own, 'own')])] if args.own_only else variants(own, scene, pixels, directions(arm.site(joints, 'wrist_cam'), [scene.centre(i) for i in range(len(pixels))]), pressed or lifted, args.commands, rng)
+    room = args.answers
     for wanted, choices in listed:
         for choice in choices:
-            if wanted:
+            if wanted and room:
                 row = answer(args, arm, recording, state, begin_at, ahead, scene, hand, touched, pixels, len(state['rows']), *choice)
                 state['rows'].append(row)
-                wanted -= row['success']
+                wanted -= bool(row.get('saved'))
+                room -= bool(row.get('saved')) or choice[3] == 'own'  # The recording's own command takes its place even if it fails.
     return state
 
 
@@ -260,7 +278,9 @@ def answer(args, arm, recording, state, begin_at, ahead, scene, hand, touched, p
         applied, joints = np.asarray(recorder.applied[tick - 1]), np.asarray(recorder.q[tick])
         row.update(stuck=grasping.is_stuck(begin_at().demo.recorder, arm), order_ahead=float((np.abs(np.degrees(applied - joints)[:5]) / FARTHEST_ORDER).max()),
                    spreads=spreads(at_frames(recorder.requested, tick, 50), applied), seconds_long=(len(recorder.requested) - tick) * DT)
-        row['left_out'] = 'the order was too far ahead of the hand' if row['order_ahead'] > 1 else 'the answer changes too abruptly' if row['spreads'] > MOST_SPREADS else None
+        rise = max(row['tries'][-1].get(key) or 0. for key in ('back_up_mm', 'bend_mm')) / 1e3 if row['kind'] in ('back up', 'small move') else 0.
+        row['left_out'] = ('the order was too far ahead of the hand' if row['order_ahead'] > 1 else 'the answer changes too abruptly' if row['spreads'] > MOST_SPREADS
+                           else 'rises too far' if rise > MOST_RISE else None)
         row['saved'] = None if row['left_out'] else keep(args, recording, going, row, state)
     return row
 
@@ -283,7 +303,7 @@ def work(job):
         result = dict(states=states, name=name, seed=seed, error=f'{type(error).__name__}: {error}', trace=traceback.format_exc()[-1500:])
         words += result['error']
     partial = path.with_suffix('.partial')
-    partial.write_text(json.dumps(dict(result, seconds=time.time() - began)))
+    partial.write_text(json.dumps(dict(result, validation=args.validation, seconds=time.time() - began)))
     partial.rename(path)
     return name, words
 
@@ -300,7 +320,14 @@ def main():
     parser.add_argument('--own-only', action='store_true', help='only go on with the recording\'s own command')
     parser.add_argument('--attempts', type=Path, help='a folder of policy attempts: take the states from their decisions instead of from recordings')
     parser.add_argument('--decisions', type=int, default=4, help='with --attempts: the most from one failed attempt')
+    parser.add_argument('--answers', type=int, default=4, help='the most to save from one state')
+    parser.add_argument('--validation', action='store_true', help='states on validation piles, marked "evaluation only"; give it an OUT of its own')
     args = parser.parse_args()
+    kinds = {json.loads(path.read_text()).get('validation', False) for path in args.out.glob('states/*.json')}
+    if kinds - {args.validation}:
+        parser.error('training and evaluation states must not share a folder')
+    if args.validation and args.attempts:
+        parser.error('--validation takes its states from recordings')
     for name in ('states', 'trajectories'):
         (args.out / name).mkdir(parents=True, exist_ok=True)
     for name in ('piles', 'robot', '.rust-pile-flat-index.json'):  # Readers look for them beside the recordings.
@@ -310,7 +337,7 @@ def main():
         lines = [json.loads(line) for line in (args.attempts / 'attempts.jsonl').read_text().splitlines()]
         jobs = [(args, f"{args.attempts}/{line['attempt']}", args.seed) for line in lines if line['motion'] and line['command'] in args.from_commands]
     else:
-        jobs = [(args, *state) for state in draw_states(args.data, args.states, args.seed, args.from_commands)]
+        jobs = [(args, *state) for state in draw_states(args.data, args.states, args.seed, args.from_commands, args.validation)]
     with multiprocessing.get_context('spawn').Pool(args.processes, maxtasksperchild=6) as pool:
         for name, words in pool.imap_unordered(work, jobs, chunksize=1):
             print(time.strftime('%H:%M:%S'), name, words, flush=True)

@@ -30,6 +30,7 @@ FREE_AFTER = .25  # Share of a way after which nothing may be touched any more t
 SOFT_START, SOFT_END = .03, .055  # Metres from the ends of a way to a stroke within which fingers may brush loose pieces.
 CRUISE = .006  # Least height of a carried piece above the table.
 PIECE_ROOM = .0015  # Between a carried piece and others. Surface points lie 2 mm apart.
+GOALS_APART = .06  # Metres between goals asked for from one state.
 AT_GOAL = .008  # Metres. A piece this near is let go where it is; the check allows 10 mm.
 SQUARE, BEHIND = math.radians(20), .03  # How well the jaws must face the way, and how near be to the piece, to go on pushing.
 UPRIGHT = math.radians(12)
@@ -565,10 +566,11 @@ def grasps(begin, pressed=False, closing=False, tries=4, toward=None, **_):
         yield Going.judged(going, report) if not report.get('no_plan') else report, going
 
 
-def places_free(scene, target, purpose, rng, count):
+def places_free(scene, target, purpose, rng, count, apart_from=None):
     """Up to ``count`` goals for ``purpose``, place or push, on open table within reach, by the recorder's rules and in random order.
 
     A place keeps the room of ``planner.plan_place`` around the piece however it is turned, a push ``PUSH_GAP``.
+    None lies within ``GOALS_APART`` of another or of the goal ``apart_from``.
     """
     cloud, centre, others = scene.clouds[target], scene.centre(target)[:2], scene.others(target)
     reach = np.linalg.norm(cloud[:, :2] - centre, axis=1).max()
@@ -586,7 +588,7 @@ def places_free(scene, target, purpose, rng, count):
             goal = centre + way * np.array([math.cos(a), math.sin(a)])
             good = .15 <= np.linalg.norm(goal) <= .25 and abs(math.atan2(goal[1], goal[0])) < planner.AZIMUTH
             good = good and tree.query(cloud[::3, :2] + goal - centre)[0].min() >= planner.PUSH_GAP
-        if good and all(np.linalg.norm(goal - other) > .04 for other in found):
+        if good and all(np.linalg.norm(goal - other) > GOALS_APART for other in (*found, *([apart_from] if apart_from else ()))):
             found.append(goal)
             if len(found) == count:
                 break
