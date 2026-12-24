@@ -19,9 +19,13 @@ class WindowIntervals:
     ``windows`` maps window ID to ``(recording name, first frame)``.
     """
 
-    def __init__(self, view, windows):
+    def __init__(self, view, windows, joined=None):
+        """``joined`` is the result of an earlier comparison of the same view, see ``view_rows``."""
         self.windows = windows
         self.parent = {}
+        if joined is not None:
+            self.parent = {(a, i): (b, j) for a, i, b, j in joined}
+            return
         report = view.report
         names = {}
         for name, _ in windows.values():

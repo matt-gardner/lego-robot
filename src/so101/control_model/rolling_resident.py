@@ -13,6 +13,7 @@ import random
 import threading
 from so101.sft_view import SftView, canonical_digest, current
 from .sparse_windows import WindowIntervals
+from .view_rows import RowReader, Rows, view_table
 
 
 def require(v, why):
@@ -29,12 +30,13 @@ class Snapshot:
         require(len(self.revision)==64 and all(c in '0123456789abcdef' for c in self.revision),'invalid revision')
         self.root=self.store/'revisions'/self.revision;self.view=SftView(self.root);self.pin={'revision':self.revision}
         report=self.view.report;self.norm=canonical_digest(report['normalization']);self.held=canonical_digest([self.view.held_digest,report['reserved_entries']]);self.data={};self.segments={};windows={};index=0
+        table=view_table(self.view);reader=RowReader(self.view)
         for key in report['train_segments']:
-            md,rows=self.segments[key]=self.view.segment(key);spec=report['segments'][key]
-            for offset in spec['offsets']:
-                k=md['recording_sha256']+':'+str(rows[offset]['source_frame']);require(k not in self.data,'duplicate canonical window ID')
-                self.data[k]=(report['recordings'][md['recording_id']]['pile_sha256'],md['task'],key,offset,index);windows[k]=(spec['trajectory'],rows[offset]['source_frame']);index+=1
-        self.windows=WindowIntervals(self.view,windows)
+            known=table['segments'][key];md=known['episode'];self.segments[key]=md,Rows(reader,key,known['length']);spec=report['segments'][key]
+            for offset,frame in zip(spec['offsets'],known['frames'],strict=True):
+                k=md['recording_sha256']+':'+str(frame);require(k not in self.data,'duplicate canonical window ID')
+                self.data[k]=(report['recordings'][md['recording_id']]['pile_sha256'],md['task'],key,offset,index);windows[k]=(spec['trajectory'],frame);index+=1
+        self.windows=WindowIntervals(self.view,windows,table['joined'])
 
     def intervals(self,k):return self.windows.intervals(k)
 

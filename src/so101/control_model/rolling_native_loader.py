@@ -16,6 +16,7 @@ from so101.off_path import HISTORY, Shift
 from so101.sft_view import current
 from .dense_render_pool import DenseRenderPool
 from .rolling_resident import RollingResident, Snapshot, adopt, require, same_terms
+from .view_rows import loaded
 
 VERSION = 'rolling-native-resident-v1'
 TASKS = ('view', 'grasp', 'place', 'push')
@@ -111,6 +112,7 @@ class DatasetBridge:
         data = self.pool.result(slot, ordinal, timeout=timeout)
         ei, f = self.ds.samples[index]
         src, ep, rows = self.ds.episodes[ei]
+        rows = loaded(rows)  # Held here, so the dataset gets this same list below.
         last = data['last']
         assert (last['recording_sha256'] == ep['recording_sha256'] and last['sample_index'] == f and last['tick'] == rows[f]['tick']
                 and last['images'][0]['sha256'] == hashlib.sha256(data['rgb'].tobytes()).hexdigest())
@@ -141,8 +143,9 @@ class NativeRolling:
     that does not allow it is used as recorded, and the reason is counted.
     """
 
-    def __init__(self, snapshot, dataset, log, make_dataset, *, workers=3, ahead=96, renderer=None, off_path=0.):
-        self.off_path = off_path
+    def __init__(self, snapshot, dataset, log, make_dataset, *, workers=3, ahead=96, renderer=None, off_path=0., follow=True):
+        """Without ``follow`` the view stays the one it began with. A view takes minutes to open and briefly the room of two."""
+        self.off_path, self.follow = off_path, follow
         self.workers = workers
         self.store = snapshot.store
         self.make_dataset = make_dataset
@@ -166,8 +169,8 @@ class NativeRolling:
         """Use this view. Render workers keep running; each request names the view it comes from."""
         self.indices = {}
         for ix, (ei, f) in enumerate(ds.samples):
-            src, e, rows = ds.episodes[ei]
-            k = e['recording_sha256'] + ':' + str(rows[f]['source_frame'])
+            src, e, _ = ds.episodes[ei]
+            k = e['recording_sha256'] + ':' + str(ds.first_frames[ix])
             _, t, seg, off, _ = s.data[k]
             require(str(src) == seg and f == off and t == e['task'], 'native dataset binding mismatch')
             self.indices[k] = ix
@@ -207,6 +210,8 @@ class NativeRolling:
         A view that cannot be opened is reported in every step's log row and
         training continues on the present one until another view is published.
         """
+        if not self.follow:
+            return
         revision = current(self.store)
         if self.arriving is None:
             if revision not in (self.q.snap.revision, self.refresh_error and self.refresh_error['revision']):

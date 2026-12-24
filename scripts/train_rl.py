@@ -10,6 +10,7 @@ at every evaluation and a state from which the run continues when started again.
 """
 import argparse
 from collections import Counter
+from collections.abc import Sequence
 import hashlib
 import json
 import os
@@ -25,6 +26,21 @@ WHOLE = dict(phase='approach', offset_s=0.)
 SMALL = 40  # Pieces.
 MOST_GRAPHICS_MEMORY = 40 * 2 ** 30
 OFFSETS = (5, 10, 15, 20)
+
+
+class Recordings(Sequence):
+    """Opened when asked for: thousands of open recordings take gigabytes."""
+
+    def __init__(self, folders):
+        self.folders = folders
+
+    def __len__(self):
+        return len(self.folders)
+
+    def __getitem__(self, index):
+        from so101.trajectory_data import load_trajectory
+
+        return load_trajectory(self.folders[index])
 
 
 class Stock:
@@ -108,7 +124,7 @@ class SftBatches:
             return EntityTrajectoryDataset(root, policy.config.chunk_size, config.history_steps, config.max_entities, normalization=normalization, excluded_sources=excluded,
                                            wrist_rgb_provider=provider, current_rgb_only=True, box_sights=config.box_sights)
 
-        self.loader = NativeRolling(snapshot, make(snapshot.root), dict(pile_consumed_cursor=0, steps=[]), make, workers=workers, ahead=48, renderer={'samples': 256}, off_path=off_path)  # One batch is used per update.
+        self.loader = NativeRolling(snapshot, make(snapshot.root), dict(pile_consumed_cursor=0, steps=[]), make, workers=workers, ahead=48, renderer={'samples': 256}, off_path=off_path, follow=False)  # One batch is used per update.
         self.policy, self.config, self.batch = policy, config, None
         # Other programs may take tens of gigabytes for minutes. That slows this run; only its own size may end it.
         self.loader.pool.watch.reserve = 0
@@ -299,8 +315,8 @@ def main():
 
     def small(validation, command=None):
         rows = [row['trajectory'] for row in view.report['recordings'].values() if (row['trajectory'] in held) == validation and command in (None, row['command'])]
-        found = [load_trajectory(args.data / 'trajectories' / name) for name in sorted(rows)]
-        return [trajectory for trajectory in found if len(trajectory.parts) < SMALL and (trajectory.doc.get('engine') or {}).get('settings')]
+        found = (load_trajectory(args.data / 'trajectories' / name) for name in sorted(rows))
+        return Recordings([trajectory.folder for trajectory in found if len(trajectory.parts) < SMALL and (trajectory.doc.get('engine') or {}).get('settings')])
 
     renders, memory = Renders(args.render_workers, config, normalization), Memory()
     sft = SftBatches(args.data.absolute() / 'sft', policy, config, normalization, off_path=.5)  # As in the SFT runs.
