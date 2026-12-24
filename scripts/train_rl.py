@@ -20,6 +20,7 @@ import numpy as np
 LAST_ACTION = dict(grasp='close', place='place', view='view')  # Pushes wait for a corrected engine.
 WHOLE = dict(phase='approach', offset_s=0.)
 SMALL = 40  # Pieces.
+MOST_GRAPHICS_MEMORY = 40 * 2 ** 30
 OFFSETS = (5, 10, 15, 20)
 
 
@@ -240,6 +241,8 @@ def main():
     from so101.trajectory_data import load_trajectory
 
     args.output.mkdir(parents=True, exist_ok=True)
+    # Beyond this an allocation fails, and the run ends with its last state saved, before the machine runs short.
+    torch.mps.set_per_process_memory_fraction(MOST_GRAPHICS_MEMORY / torch.mps.recommended_max_memory())
     state_file, began = args.output / 'state.pt', time.time()
     state = torch.load(state_file, map_location='cpu', weights_only=False) if state_file.exists() else None
     policy, config, normalization = loaded = load_entity_checkpoint(args.weights, 'mps')
@@ -346,7 +349,7 @@ def main():
                 again = time.time()
                 row.update(learner.update([group for _, group in groups], args.noise), learn_s=time.time() - again, refused=dict(stock.refused))
             learned += time.time() - now
-            row.update(learned_s=learned)
+            row.update(learned_s=learned, process_peak_gb=sft.loader.pool.watch.data['peak_with_parent_bytes'] / 1e9)
             note('log.jsonl', row)
             due = learned // (args.control / 4) > (learned - time.time() + now) // (args.control / 4) if args.control else update % args.evaluate_every == 0
             if due:
@@ -363,6 +366,8 @@ def main():
         note('log.jsonl', dict(ended=time.strftime('%Y-%m-%d %H:%M:%S'), why=why, update=update))
         if client:
             client.finish()  # A continued run needs a fresh server folder.
+        if evaluation:
+            evaluation.client.finish()
         renders.close()
         sft.loader.close()
 
