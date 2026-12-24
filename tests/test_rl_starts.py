@@ -81,6 +81,15 @@ def test_groups_are_counted_by_place_and_only_the_front_moves_it():
     assert row['successes'] == dict(front=[1, 3], easier=[4, 4], whole=[0, 4]) and len(course.fronts['grasp'].seen) == 3
 
 
+def test_with_no_other_shares_every_group_starts_at_the_front():
+    course = made(easier=0., whole=0.)
+    assert all(course.place(start) == 'front' for start in course.choose(16)) and course.ready(16)
+    course.starts = [start for start in course.starts if course.place(start) != 'front']
+    assert not course.ready(1)  # Nothing stands in for the front.
+    with pytest.raises(RuntimeError):
+        course.choose(1)
+
+
 def test_a_restart_goes_on_exactly_as_before():
     one, other = made(3), made(4)
     for update in range(3):

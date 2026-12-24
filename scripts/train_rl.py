@@ -267,6 +267,8 @@ def arguments():
     parser.add_argument('--updates', type=int, default=100)
     parser.add_argument('--groups', type=int, default=16)
     parser.add_argument('--each', type=int, default=8)
+    parser.add_argument('--easier', type=float, default=0., help='share of groups that start later than the front')
+    parser.add_argument('--whole', type=float, default=0., help='share of groups that start at the very beginning')
     parser.add_argument('--noise', type=float, default=.1)
     parser.add_argument('--rates', type=float, nargs='*', default=(3e-7, 1e-6, 3e-6), help='compared on the first gradient; the largest that stays within half of --most-change is used')
     parser.add_argument('--learning-rate', type=float, default=1e-6, help='for the control, or without --rates; 1e-5 changed log-probabilities by 4.4 on average in one step')
@@ -334,7 +336,7 @@ def main():
             found.update(torch.as_tensor(value).detach().cpu().contiguous().view(-1).view(torch.uint8).numpy().tobytes())
         return found.hexdigest()[:16] + f' rate {optimizer["param_groups"][0]["lr"]:g}'
 
-    curriculum = Curriculum([], {args.command: Front(args.front, dict(grasp=4.5, place=3., view=2.9)[args.command])}, args.seed)
+    curriculum = Curriculum([], {args.command: Front(args.front, dict(grasp=4.5, place=3., view=2.9)[args.command])}, args.seed, easier=args.easier, whole=args.whole)
     first, learned = 0, 0.
     if state:
         learner.restore(state['learner'])
@@ -369,7 +371,7 @@ def main():
         info = client.hello()
         if info['mode'] != 'training':
             raise SystemExit('episodes to learn from need a server in training mode')
-        stock = Stock(client, curriculum, small(False, args.command), args.command, args.seed + first, dict(easier=args.groups // 2, whole=3, front=2 * args.groups))
+        stock = Stock(client, curriculum, small(False, args.command), args.command, args.seed + first, dict(easier=args.groups // 2 if args.easier else 0, whole=3 if args.whole else 0, front=3 * args.groups))
         stock.wait(args.groups)
     update, why = first, 'an error'
 

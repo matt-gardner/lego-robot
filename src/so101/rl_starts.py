@@ -55,6 +55,7 @@ class Curriculum:
         if easier + whole >= 1 or len({start.name for start in starts}) != len(starts):
             raise ValueError('shares must leave room for the front, and every start needs its own name')
         self.starts, self.fronts, self.most_uses, self.easier, self.whole = list(starts), fronts, most_uses, easier, whole
+        self.kinds = ['front', *(['easier'] if easier else []), *(['whole'] if whole else [])]  # In the order in which one stands in for another.
         self.rng, self.used, self.groups = np.random.default_rng(seed), Counter(), []
 
     def place(self, start):
@@ -69,11 +70,11 @@ class Curriculum:
     def choose(self, count):
         """``count`` different starts, the least used first within each kind, and the kinds in their shares."""
         kinds = {kind: [start for start in self.starts if self.used[start.name] < self.most_uses and self.place(start) == kind]
-                 for kind in ('front', 'easier', 'whole')}
+                 for kind in self.kinds}
         chosen = []
         for draw in self.rng.random(count):
             kind = 'whole' if draw < self.whole else 'easier' if draw < self.whole + self.easier else 'front'
-            left = next((kinds[k] for k in (kind, 'front', 'easier', 'whole') if kinds[k]), None)
+            left = next((kinds[k] for k in (kind, *self.kinds) if kinds[k]), None)
             if left is None:
                 raise RuntimeError('every start has been used as often as allowed; prepare more')
             fewest = min(self.used[start.name] for start in left)
@@ -100,7 +101,7 @@ class Curriculum:
     def ready(self, count):
         """Whether ``count`` starts can be chosen now, at least half of them at a front."""
         places = [self.place(start) for start in self.starts if self.used[start.name] < self.most_uses]
-        return sum(place is not None for place in places) >= count and places.count('front') >= count / 2
+        return sum(place in self.kinds for place in places) >= count and places.count('front') >= count / 2
 
     def summary(self, update):
         """The update's groups by place, and the share that was mixed. Only those teach."""
