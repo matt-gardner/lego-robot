@@ -47,8 +47,14 @@ A separate loader, because the main one makes passes without overlapping windows
 - **Fresh attempts.** Corrections fit the weights that made the mistakes. After training on them the mistakes change, so new attempts are needed, round after round.
 - **The measure.** Success on the validation piles, not the error against the planner: many motions succeed, and the error punishes all but one.
 
+## Checked with real attempts
+
+Four successful attempts of grasp-rl-1/weights-25 were saved as if they were corrections from 18 of their decisions, and rendered by the real loader (Dec 24). Against what the policy saw then:
+
+- History, applied targets, boxes, visibility: equal, difference 0.
+- Pictures: at most 0.7% of the values differ, by at most 6 of 255 brightness steps. The cause is not established. It is more than between two renders of the same process (1 step, 0.003%).
+
 ## Not tested yet
 
-- Real corrections, and real rendering of them.
-- Whether a rebuilt input equals what the policy saw. `input_difference` compares it with the picture and box saved at each decision of an attempt; expected are equal numbers and rounding noise in the picture. This comes first, as soon as attempts exist.
+- Corrections made by the planner.
 - Any effect on the policy.
