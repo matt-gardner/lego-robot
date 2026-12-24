@@ -298,7 +298,7 @@ def main():
     from so101.control_model.rl_update import Learner
     from so101.episode_client import EpisodeClient
     from so101.rl_starts import Curriculum, Front
-    from so101.rollout_policy import BatchPolicy, Episode, Renders, play
+    from so101.rollout_policy import BatchPolicy, Episode, Renders, command_wobble, play
     from so101.sft_view import SftView, current
     from so101.trajectory_data import load_trajectory
 
@@ -403,7 +403,8 @@ def main():
                 groups = [(start, [Episode(f'u{update}-{g}-{e}-{int(began)}', start.name, seed=int(np.random.SeedSequence([args.seed, update, g, e]).generate_state(1)[0])) for e in range(args.each)])
                           for g, start in enumerate(curriculum.choose(args.groups))]
                 clock = play([episode for _, group in groups for episode in group], stock.known, [(client, info)], acting, renders, args.noise, keep=True)
-                row.update(collect_s=time.time() - now, decide_share=clock['decide'] / clock['wall_s'], decisions_made=clock['decisions'], episodes_an_hour=3600 * args.groups * args.each / clock['wall_s'], mean_batch=clock['decisions'] / clock['batches'])
+                row.update(collect_s=time.time() - now, decide_share=clock['decide'] / clock['wall_s'], decisions_made=clock['decisions'], episodes_an_hour=3600 * args.groups * args.each / clock['wall_s'], mean_batch=clock['decisions'] / clock['batches'],
+                           command_wobble_deg=command_wobble(episode for _, group in groups for episode in group))
                 curriculum.record([(start, [episode.success for episode in group]) for start, group in groups], update)
                 stock.fill()  # Prepared while the learner works.
                 row.update(curriculum.summary(update))

@@ -7,7 +7,7 @@ import pytest
 
 pytest.importorskip('torch')
 
-from so101.rollout_policy import ROWS, Episode, Known, play
+from so101.rollout_policy import ROWS, Episode, Known, command_wobble, play
 
 LIMITS = np.tile([-2., 2.], (6, 1))
 
@@ -108,6 +108,30 @@ def test_every_episode_runs_once_and_does_not_depend_on_slots_or_batches():
         assert len(a.decisions) == len(b.decisions) == length[a.start]
         assert [row['rows'] for row in a.decisions] == [row['rows'] for row in b.decisions] == [ROWS] * (length[a.start] - 1) + [6]
     assert clock['decisions'] == sum(policy.batches) == len(one.acts) and max(policy.batches) <= 4 and max(policy.batches) > 1
+
+
+def test_the_wobble_of_the_commands_is_what_a_smoothing_takes_away():
+    def commanded(path, extra=0.):
+        """The path in radians, sent in chunks of which half a second is carried out, the last one for 6 rows."""
+        episode, starts = Episode('e', 'good', 0), range(0, len(path) - ROWS, ROWS - 1)
+        for at in starts:
+            chunk = np.array(path[at:at + ROWS])
+            chunk[-1] += 0. if at == starts[-1] else extra  # Replaced by the next chunk's first row.
+            episode.decisions.append(dict(time_s=1 + at / 30, rows=6 if at == starts[-1] else ROWS, targets=chunk))
+            chunk[episode.decisions[-1]['rows']:] += 9.  # Never carried out.
+        return episode
+
+    time = np.arange(301) / 30
+    path = np.zeros((301, 6))
+    path[:, :5] = np.radians(2. * np.sin(2 * np.pi * 5 * time))[:, None]
+    path[:, 5] = np.arange(301) % 2  # The gripper does not count.
+    expected = 2 * (1 - np.exp(-2 * np.pi ** 2 * 5 ** 2 * .075 ** 2)) / np.sqrt(2)
+    assert command_wobble([commanded(path)]) == pytest.approx(expected, rel=.02)
+    assert command_wobble([commanded(path, 3.)]) == command_wobble([commanded(path)])
+    slow = np.repeat(np.radians(20 * np.sin(2 * np.pi * .1 * time))[:, None], 6, 1)
+    assert command_wobble([commanded(slow)]) < .1 and command_wobble([Episode('none', 'good', 0)]) is None
+    episodes, _, _ = run([Server(dict(good=3, bad=2), 3)], count=6)
+    assert all(row['targets'].shape == (ROWS, 6) for episode in episodes for row in episode.decisions) and command_wobble(episodes) > 0
 
 
 def test_an_error_is_no_outcome_and_samples_are_kept_only_for_learning():

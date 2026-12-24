@@ -187,6 +187,30 @@ class Episode:
         return None if self.outcome is None or 'error' in self.outcome else bool(self.outcome['success'])
 
 
+def command_wobble(episodes, sigma_s=.075):
+    """Fast wobble of the commanded arm joints in degrees: RMS difference from a Gaussian smoothing, averaged over the five joints.
+
+    Taken from the target rows that were carried out, 30 a second. Only for the log.
+    """
+    reach = np.arange(-9, 10)
+    weights, square, count = np.exp(-.5 * (reach / 30 / sigma_s) ** 2), np.zeros(5), 0
+    for episode in episodes:
+        rows = {}
+        for decision in episode.decisions:
+            if 'targets' in decision:
+                first = round(decision['time_s'] * 30)
+                rows.update({first + i: row for i, row in enumerate(decision['targets'][:decision['rows'], :5])})  # The next chunk's first row replaces the last one's end.
+        frames = sorted(rows)
+        if len(frames) < 2 or frames[-1] - frames[0] != len(frames) - 1:
+            continue
+        path = np.degrees([rows[frame] for frame in frames])
+        near = np.arange(len(path))[:, None] + reach
+        share = weights * ((near >= 0) & (near < len(path)))
+        smooth = (path[near.clip(0, len(path) - 1)] * share[..., None]).sum(1) / share.sum(1, keepdims=True)
+        square, count = square + ((path - smooth) ** 2).sum(0), count + len(path)
+    return float(np.sqrt(square / count).mean()) if count else None
+
+
 @dataclass
 class Known:
     """What the learner needs to know about a prepared start."""
@@ -260,7 +284,8 @@ def play(episodes, known, clients, policy, renders, noise_scale=0., keep=False, 
                 episode = running[place]
                 if keep:
                     row.update(sample=sample, latents=None if path is None else path.latents[:, i].cpu())
-                place[0].act(place[1], episode.name, policy.targets(chunks[i], row['applied'], known[episode.start].limits), follower(place))
+                row['targets'] = policy.targets(chunks[i], row['applied'], known[episode.start].limits)
+                place[0].act(place[1], episode.name, row['targets'], follower(place))
             clock['decide'] += time.perf_counter() - began
             clock['decisions'] += len(now)
             clock['batches'] += 1
