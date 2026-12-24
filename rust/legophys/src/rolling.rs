@@ -325,6 +325,9 @@ pub(crate) fn sweep(rows: &mut [Row], b: &mut [Body], contacts: &[Contact]) -> f
     }
 }
 fn sweep_with(rows: &mut [Row], b: &mut [Body], loads: Option<&[f64]>) -> f64 {
+    if loads.is_none() && crate::fast_rows::on() && !diag_bound() {
+        return sweep_fast(rows, b);
+    }
     let mut residual = 0f64;
     let mut active = 0u64;
     let diag = diag_bound();
@@ -368,6 +371,37 @@ fn sweep_with(rows: &mut [Row], b: &mut [Body], loads: Option<&[f64]>) -> f64 {
         residual = residual.max(delta.norm_squared());
     }
     crate::narrow_profile::roll_counts(rows.len() as u64, active);
+    residual
+}
+
+/// `sweep_with` for bounds that stay as they are: same rows, order and law, equal up to rounding. Works with squares, so a
+/// row that stays within its bound needs one division and no root.
+fn sweep_fast(rows: &mut [Row], b: &mut [Body]) -> f64 {
+    let mut residual = 0f64;
+    for r in rows.iter_mut() {
+        if r.bound == 0. && r.impulse == V::zeros() {
+            continue;
+        }
+        let [a, d] = r.pair;
+        let n = r.normal;
+        let (ia, id) = (b[a].inverse_inertia, b[d].inverse_inertia);
+        let w = b[d].spin - b[a].spin;
+        let wt = w - n * n.dot(&w);
+        // Turning resistance along `wt`, times its square.
+        let k = wt.dot(&(ia * wt + id * wt));
+        let trial = if k > 0. { r.impulse - wt * (wt.norm_squared() / k) } else { r.impulse };
+        let trial = trial - n * n.dot(&trial);
+        let size = trial.norm_squared();
+        let next = if size > r.bound * r.bound { trial * (r.bound / size.sqrt()) } else { trial };
+        let delta = next - r.impulse;
+        if delta == V::zeros() {
+            continue;
+        }
+        b[d].spin += id * delta;
+        b[a].spin -= ia * delta;
+        r.impulse = next;
+        residual = residual.max(delta.norm_squared());
+    }
     residual
 }
 

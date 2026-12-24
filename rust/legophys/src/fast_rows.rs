@@ -101,18 +101,25 @@ struct Momentum {
 }
 
 impl Momentum {
-    /// Take note of where a round ended; returns whether to go further along, by `along`.
-    fn after(&mut self, now: &[V]) -> bool {
+    /// Take note of where a round ended; returns the share of the direction that is kept: with 0 there is nothing to add.
+    /// `lost` is told which rows drop out of the direction, and what they would have added.
+    fn after(&mut self, now: &[V], mut lost: impl FnMut(usize, V)) -> f64 {
         let size: f64 = now.iter().zip(&self.from).map(|(a, b)| (a - b).norm_squared()).sum();
         let share = if self.size > 0. { size / self.size } else { 0. };
         self.size = size;
         let keep = if share > 1. { 0. } else { share };
-        for ((p, a), b) in self.along.iter_mut().zip(now).zip(&self.from) {
-            let step = a - b;
+        for (i, ((p, a), b)) in self.along.iter_mut().zip(now).zip(&self.from).enumerate() {
             // A row that did not move has no way to follow.
-            *p = if step == V::zeros() { V::zeros() } else { *p * keep };
+            if a == b {
+                if keep > 0. && *p != V::zeros() {
+                    lost(i, *p * keep);
+                }
+                *p = V::zeros();
+            } else {
+                *p *= keep;
+            }
         }
-        keep > 0.
+        keep
     }
     /// The direction includes the round just noted from now on.
     fn include(&mut self, now: &[V]) {
@@ -177,13 +184,10 @@ impl Row {
         }
     }
 
-    /// Add to the impulse and to the speeds it causes, without applying the laws: an update must follow.
-    fn nudge(&mut self, by: &V, u: &mut [Speed]) {
-        if *by != V::zeros() {
-            self.load += by.x;
-            self.along = [self.along[0] + by.y, self.along[1] + by.z];
-            self.push(by.x, [by.y, by.z], u);
-        }
+    /// Add to the impulse without applying the laws: an update must follow. The speeds are changed by the caller.
+    fn nudge(&mut self, by: &V) {
+        self.load += by.x;
+        self.along = [self.along[0] + by.y, self.along[1] + by.z];
     }
 
     /// One update; returns the squared impulse change.
@@ -221,6 +225,22 @@ impl Row {
         self.load = load;
         self.along = next;
         by * by + (along[0] * along[0] + along[1] * along[1])
+    }
+}
+
+impl Speed {
+    const ZERO: Speed = Speed { v: [0.; 3], w: [0.; 3] };
+
+    /// `share` times this, plus `by`.
+    fn mix(&mut self, share: f64, by: &Speed) {
+        for k in 0..3 {
+            self.v[k] = self.v[k].mul_add(share, by.v[k]);
+            self.w[k] = self.w[k].mul_add(share, by.w[k]);
+        }
+    }
+
+    fn less(&self, by: &Speed) -> Speed {
+        Speed { v: std::array::from_fn(|k| self.v[k] - by.v[k]), w: std::array::from_fn(|k| self.w[k] - by.w[k]) }
     }
 }
 
@@ -279,6 +299,14 @@ pub(crate) fn sweeps(
     near.sort_by_key(|&i| rows[i].contact);
     let touched: Vec<usize> = local.iter().flat_map(|l| (0..l.touched.len()).filter(|&i| l.touched[i])).collect();
     let (mut going, mut now) = (Momentum::default(), Vec::new());
+    // The moving bodies of the near rows; what the direction of these rows does to their speeds, per body; and their
+    // speeds before a round.
+    let mut around: Vec<usize> = near.iter().flat_map(|&i| rows[i].pair).map(|i| i as usize).filter(|&i| !fixed[i]).collect();
+    around.sort_unstable();
+    around.dedup();
+    let mut way = vec![Speed::ZERO; if near.is_empty() { 0 } else { b.len() }];
+    let mut before = vec![Speed::ZERO; around.len()];
+    let mut gone: Vec<(usize, V)> = Vec::new();
     for _ in 0..limit {
         done += 1;
         for (x, u) in b.iter_mut().zip(&u) {
@@ -315,9 +343,11 @@ pub(crate) fn sweeps(
             going.along.clear();
             going.along.resize(going.from.len(), V::zeros());
             going.size = 0.;
+            around.iter().for_each(|&i| way[i] = Speed::ZERO);
             let (mut best, mut since) = (f64::INFINITY, 0);
             for round in 1..l.rounds {
                 let mut change = ask(Ask::Arm, b, &mut u);
+                before.iter_mut().zip(&around).for_each(|(x, &i)| *x = u[i]);
                 for &i in &near {
                     change = change.max(rows[i].update(&mut u));
                 }
@@ -328,14 +358,27 @@ pub(crate) fn sweeps(
                     break;
                 }
                 gather(&rows, &mut now);
-                if going.after(&now) {
-                    let arm = now.len() - near.len();
+                let arm = now.len() - near.len();
+                // Speeds follow impulses linearly: what this round did to them is what its steps do.
+                before.iter_mut().zip(&around).for_each(|(x, &i)| *x = u[i].less(x));
+                let keep = going.after(&now, |i, by| {
+                    if i >= arm {
+                        gone.push((i - arm, by));
+                    }
+                });
+                around.iter().for_each(|&i| way[i].mix(keep, &Speed::ZERO));
+                for (i, by) in gone.drain(..) {
+                    rows[near[i]].push(-by.x, [-by.y, -by.z], &mut way);
+                }
+                if keep > 0. {
                     l.arm.borrow_mut().copy_from_slice(&going.along[..arm]);
                     ask(Ask::Add, b, &mut u);
                     for (&i, by) in near.iter().zip(&going.along[arm..]) {
-                        rows[i].nudge(by, &mut u);
+                        rows[i].nudge(by);
                     }
+                    around.iter().for_each(|&i| u[i].mix(1., &way[i]));
                 }
+                before.iter().zip(&around).for_each(|(x, &i)| way[i].mix(1., x));
                 going.include(&now);
             }
             l.ask.set(Ask::All);
