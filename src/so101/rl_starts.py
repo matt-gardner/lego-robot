@@ -29,12 +29,14 @@ class Front:
     before_s: float
     earliest: float
     latest: float = 0.
-    seen: deque = field(default_factory=lambda: deque(maxlen=WINDOW))
+    seen: deque = field(default_factory=lambda: deque(maxlen=2 * WINDOW))
     moves: list = field(default_factory=list)
 
-    def record(self, outcomes, update):
-        """Take in a group's outcomes at the front. Moves it by one step once the last ``WINDOW`` episodes are outside the band."""
+    def record(self, outcomes):
         self.seen.extend(bool(outcome) for outcome in outcomes if outcome is not None)
+
+    def decide(self, update):
+        """After a whole update: move by one step if the last ``WINDOW`` episodes or more are outside the band."""
         if len(self.seen) < WINDOW:
             return
         rate = sum(self.seen) / len(self.seen)
@@ -85,11 +87,20 @@ class Curriculum:
             chosen.append(start)
         return chosen
 
-    def record(self, start, outcomes, update):
-        known = [bool(outcome) for outcome in outcomes if outcome is not None]
-        self.groups.append(dict(update=update, start=start.name, place=self.place(start), successes=sum(known), episodes=len(known), errors=len(outcomes) - len(known)))
-        if self.place(start) == 'front':
-            self.fronts[start.command].record(outcomes, update)
+    def record(self, chosen, update):
+        """The outcomes of a whole update, as ``(start, outcomes)`` per group. Only then may a front move, so that every group counts for the place it was chosen for."""
+        for start, outcomes in chosen:
+            known, place = [bool(outcome) for outcome in outcomes if outcome is not None], self.place(start)
+            self.groups.append(dict(update=update, start=start.name, place=place, successes=sum(known), episodes=len(known), errors=len(outcomes) - len(known)))
+            if place == 'front':
+                self.fronts[start.command].record(outcomes)
+        for front in self.fronts.values():
+            front.decide(update)
+
+    def ready(self, count):
+        """Whether ``count`` starts can be chosen now, at least half of them at a front."""
+        places = [self.place(start) for start in self.starts if self.used[start.name] < self.most_uses]
+        return sum(place is not None for place in places) >= count and places.count('front') >= count / 2
 
     def summary(self, update):
         """The update's groups by place, and the share that was mixed. Only those teach."""
@@ -106,4 +117,4 @@ class Curriculum:
     def restore(self, state):
         self.used, self.groups = Counter(state['used']), list(state['groups'])
         self.rng.bit_generator.state = state['rng']
-        self.fronts = {command: Front(**{**front, 'seen': deque(front['seen'], maxlen=WINDOW)}) for command, front in state['fronts'].items()}
+        self.fronts = {command: Front(**{**front, 'seen': deque(front['seen'], maxlen=2 * WINDOW)}) for command, front in state['fronts'].items()}

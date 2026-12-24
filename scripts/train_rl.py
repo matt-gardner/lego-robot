@@ -52,6 +52,16 @@ class Stock:
                 before = None if kind == 'whole' else front if kind == 'front' else float(self.rng.uniform(0, max(front - STEP_S, 0)))
                 self.order(before, beside=kind == 'front' and self.rng.random() < .5)
 
+    def wait(self, count, patience=900.):
+        """Until ``count`` starts can be chosen. After the front has moved, new ones must be proven first."""
+        until = time.time() + patience
+        self.fill()
+        while not self.curriculum.ready(count):
+            if time.time() > until:
+                raise TimeoutError(f'not enough starts after {patience:.0f} s; {len(self.asked)} are still being prepared, refused: {dict(self.refused)}')
+            time.sleep(.5)
+            self.fill()
+
     def order(self, before, beside):
         from so101.off_path import beside_path
         from so101.policy_trial import start_tick
@@ -214,7 +224,7 @@ def arguments():
     parser.add_argument('--groups', type=int, default=16)
     parser.add_argument('--each', type=int, default=8)
     parser.add_argument('--noise', type=float, default=.1)
-    parser.add_argument('--learning-rate', type=float, default=1e-5)
+    parser.add_argument('--learning-rate', type=float, default=1e-6, help='1e-5 changed log-probabilities by 4.4 on average in one step')
     parser.add_argument('--sft-share', type=float, default=1., help='size of the SFT gradient relative to the policy gradient')
     parser.add_argument('--decisions', type=int, help='learn from this many random decisions per episode, weighted so that the gradient stays right on average')
     parser.add_argument('--batch', type=int, default=8, help='decisions per step of the gradient; 16 need about 30 GB beside the models')
@@ -313,11 +323,8 @@ def main():
         info = client.hello()
         if info['mode'] != 'training':
             raise SystemExit('episodes to learn from need a server in training mode')
-        stock = Stock(client, curriculum, small(False, args.command), args.command, args.seed + first, dict(front=2 * args.groups, easier=args.groups // 2, whole=3))
-        stock.fill()
-        while len(curriculum.starts) < args.groups:
-            time.sleep(.5)
-            stock.fill()
+        stock = Stock(client, curriculum, small(False, args.command), args.command, args.seed + first, dict(easier=args.groups // 2, whole=3, front=2 * args.groups))
+        stock.wait(args.groups)
     update, why = first, 'an error'
 
     def save():
@@ -337,14 +344,15 @@ def main():
             if args.control:
                 row.update(learner.sft_step())
             else:
-                stock.fill()
+                stock.wait(args.groups)
+                row.update(wait_for_starts_s=time.time() - now)
                 groups = [(start, [Episode(f'u{update}-{g}-{e}-{int(began)}', start.name, seed=int(np.random.SeedSequence([args.seed, update, g, e]).generate_state(1)[0])) for e in range(args.each)])
                           for g, start in enumerate(curriculum.choose(args.groups))]
                 renew()
                 clock = play([episode for _, group in groups for episode in group], stock.known, [(client, info)], acting, renders, args.noise, keep=True)
                 row.update(collect_s=time.time() - now, decide_share=clock['decide'] / clock['wall_s'], decisions_made=clock['decisions'], episodes_an_hour=3600 * args.groups * args.each / clock['wall_s'], mean_batch=clock['decisions'] / clock['batches'])
-                for start, group in groups:
-                    curriculum.record(start, [episode.success for episode in group], update)
+                curriculum.record([(start, [episode.success for episode in group]) for start, group in groups], update)
+                stock.fill()  # Prepared while the learner works.
                 row.update(curriculum.summary(update))
                 again = time.time()
                 row.update(learner.update([group for _, group in groups], args.noise), learn_s=time.time() - again, refused=dict(stock.refused))

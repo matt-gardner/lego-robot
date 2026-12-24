@@ -14,16 +14,41 @@ def made(seed=0, recordings=40, **options):
 
 def test_the_front_moves_one_step_after_enough_episodes_and_stays_within_reach():
     front = Front(2., 2.25)
-    front.record([True] * (WINDOW - 1), 0)
+
+    def after(outcomes, update):
+        front.record(outcomes)
+        front.decide(update)
+
+    after([True] * (WINDOW - 1), 0)
     assert front.before_s == 2.
-    front.record([True, None], 1)
+    after([True, None], 1)
     assert front.before_s == 2 + STEP_S and not front.seen and front.moves[0]['update'] == 1
-    front.record([True] * WINDOW, 2)
+    after([True] * WINDOW, 2)
     assert front.before_s == 2.25  # No earlier than the recordings allow.
-    front.record([False] * WINDOW, 3)
+    front.seen.clear()
+    after([False] * WINDOW, 3)
     assert front.before_s == 2.
-    front.record([True, False] * WINDOW, 4)
+    after([True, False] * WINDOW, 4)
     assert front.before_s == 2.
+
+
+def test_a_whole_update_counts_before_the_front_moves():
+    course = made()
+    fronts = [start for start in course.starts if course.place(start) == 'front'][:4]
+    many = WINDOW // 2
+    before = course.fronts['grasp'].before_s
+    # The first two groups alone would move it; all four together are in the middle.
+    course.record([(fronts[0], [False] * many), (fronts[1], [False] * many), (fronts[2], [True] * many), (fronts[3], [True] * many)], 1)
+    assert course.fronts['grasp'].before_s == before and course.summary(1)['successes'] == dict(front=[2 * many, 4 * many])
+    course.record([(start, [False] * many) for start in fronts], 2)
+    assert course.fronts['grasp'].before_s == before - STEP_S and course.summary(2)['successes'] == dict(front=[0, 4 * many])
+
+
+def test_it_waits_for_starts_at_the_new_front():
+    course = made()
+    assert course.ready(2)
+    course.fronts['grasp'].before_s = 50.  # Nothing was prepared there.
+    assert not course.ready(2)
 
 
 def test_shares_offsets_and_uses():
@@ -50,9 +75,7 @@ def test_it_says_when_starts_run_out():
 def test_groups_are_counted_by_place_and_only_the_front_moves_it():
     course = made()
     front, easier, whole = (next(start for start in course.starts if course.place(start) == place) for place in ('front', 'easier', 'whole'))
-    course.record(front, [True, False, None, False], 5)
-    course.record(easier, [True] * 4, 5)
-    course.record(whole, [False] * 4, 5)
+    course.record([(front, [True, False, None, False]), (easier, [True] * 4), (whole, [False] * 4)], 5)
     row = course.summary(5)
     assert row['groups'] == 3 and row['mixed'] == 1 and row['errors'] == 1
     assert row['successes'] == dict(front=[1, 3], easier=[4, 4], whole=[0, 4]) and len(course.fronts['grasp'].seen) == 3
@@ -62,6 +85,6 @@ def test_a_restart_goes_on_exactly_as_before():
     one, other = made(3), made(4)
     for update in range(3):
         for start in one.choose(8):
-            one.record(start, [True, False] * 4, update)
+            one.record([(start, [True, False] * 4)], update)
     other.restore(json.loads(json.dumps(one.state())))
     assert [s.name for s in one.choose(16)] == [s.name for s in other.choose(16)] and one.state() == other.state()
