@@ -60,6 +60,21 @@ def test_motion_under_way_dies_out_smoothly(monkeypatch):
     assert np.all(np.diff(path) <= 0) and np.abs(np.diff(path)).max() / recovery.DT < .4 and path[1] > .0999 and path[-1] == 0
 
 
+def test_a_way_in_that_jerks_is_replaced_by_the_first_smooth_one(monkeypatch):
+    jerks = dict(straight=113., raised=40., opened=5., later=1.)
+    demo = object.__new__(recovery.Recovery)
+    demo.arm = demo.scene = demo.target = None
+    demo.command, demo.world = 'push', type('World', (), dict(joints=lambda self: np.zeros(6)))()
+    demo.plan = dict(route='straight', above=np.zeros(6))
+    monkeypatch.setattr(recovery.Recovery, 'rehearse', lambda self, above, seconds, route: jerks[route])
+    monkeypatch.setattr(recovery.planner, 'ways_in', lambda *_: iter(('straight', 'raised', 'opened', 'later')))
+    demo.choose_way()
+    assert demo.plan['route'] == 'opened'
+    jerks.update(opened=50., later=16.)
+    with pytest.raises(recovery.Refused, match='smooth'):
+        demo.choose_way()
+
+
 @pytest.mark.parametrize('phrase', ['grasp', 'push', 'place'])
 def test_no_label_comes_from_before_the_handover(lego_data, phrase):
     saved = load_trajectory(lego_data.recording('a', frames=200, phrase=phrase, prefix_ticks=600, prefix_sha256='0' * 64, takeover=dict(kind='stall', tick=600)))

@@ -6,6 +6,7 @@ simulated pile. ``plan`` returns joint waypoints for one command or raises
 """
 from dataclasses import dataclass, field
 from functools import lru_cache
+import itertools
 import json
 import math
 from xml.etree import ElementTree
@@ -419,24 +420,26 @@ def grasp_sites(cloud, heading, floor=None):
             yield np.r_[point, site]
 
 
-def way_in(arm, here, above, scene, target):
-    """Waypoints that take the arm from joints ``here`` to ``above`` without passing through anything, or None.
+def ways_in(arm, here, above, scene, target):
+    """Routes, as lists of waypoints, that take the arm from joints ``here`` to ``above`` without passing through pieces.
 
-    Straight if possible, else first up with the hand as it is. ``here`` may be right beside a piece.
+    First straight, then up with the hand as it is, then with the wrist opened first: a hand folded far back can press
+    on the arm's own shoulder. ``here`` may be right beside a piece. Whether the arm jams against itself is not checked.
     """
     obstacles = cKDTree(np.vstack([scene.others(target), scene.clouds[target], table_points(scene.centre(target), .1)]))
     here = np.asarray(here, float)
-    if arm.clear([here, above], obstacles, touch=True):
-        return []
     pose = arm.site(here)
     turn = rotation(pose[3:])
-    for rise in (.02, .04, .06, .09, .12):
-        q = arm.ik(pose[:3] + [0, 0, rise], math.atan2(turn[1, 0], turn[0, 0]), here)
-        if q is not None:
-            route = [np.r_[q, here[5]], np.r_[q, above[5]]]
-            if arm.clear([here, *route, above], obstacles, touch=True):
-                return route
-    return None
+    raised = (arm.ik(pose[:3] + [0, 0, rise], math.atan2(turn[1, 0], turn[0, 0]), here) for rise in (.02, .04, .06, .09, .12))
+    opened = ((here - [0, 0, 0, bend, 0, 0], above - [0, 0, 0, bend, 0, 0]) for bend in (.25, .5, .8))
+    for route in itertools.chain([[]], ([np.r_[q, here[5]], np.r_[q, above[5]]] for q in raised if q is not None), map(list, opened)):
+        if arm.clear([here, *route, above], obstacles, touch=True):
+            yield route
+
+
+def way_in(arm, here, above, scene, target):
+    """The first of ``ways_in``, or None."""
+    return next(ways_in(arm, here, above, scene, target), None)
 
 
 def plan_grasp(arm, scene, target, rng, tries=40, here=None):

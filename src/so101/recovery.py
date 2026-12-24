@@ -5,6 +5,8 @@ are run again in the rollout's own engine build, which restores the moment exact
 poses alone would not. The finished recording holds both parts, so it replays from its start like any other.
 ``prefix_ticks`` says where the planner took over, and training takes no labels from before that.
 """
+import copy
+import itertools
 import math
 
 import numpy as np
@@ -17,6 +19,7 @@ SOURCE = 'scripts/record_recoveries.py'
 NEAR, STALLED_S, CLOSER, MOVED = .1, 1., .002, .001
 EARLIEST_S = 1.  # After the policy began.
 COAST_S = .5
+SMOOTH = 15.  # rad/s^2.
 WITHIN = dict(push=.008, place=.01)  # As in the recorder's checks.
 
 
@@ -102,11 +105,46 @@ class Recovery(Demonstration):
                 links.setdefault(int(body), set()).add(int(link))
         return any(set(planner.FINGERS) <= touching for touching in links.values())
 
+    def rehearse(self, above, seconds, route):
+        """The highest joint acceleration, in rad/s^2, of this way in, tried in a copy of the world."""
+        world = type(self.world).restore(self.world.save())
+        trial = copy.copy(self)
+        trial.world, trial.plan = world, dict(self.plan, route=route)
+        trial.recorder = self.recorder_type(world, self.target, self.command)
+        trial.recorder.request = self.recorder.request.copy()
+        trial.recorder.coast()
+        trial.approach(above, seconds)
+        return highest_acceleration(np.asarray(trial.recorder.dq))
+
+    def choose_way(self):
+        """Keep the plan's way in if it is smooth, else take the first smooth one.
+
+        The planner knows where the pieces are, but not where the arm meets itself: a hand pressed against its own
+        shoulder comes free with a jerk of 100 rad/s^2, while ordinary approaches stay below 6.
+        """
+        plan, here = self.plan, np.asarray(self.world.joints(), float)
+        above, seconds = ((plan['path'][-1], 3.) if self.command == 'view' else (plan['above'], 2.5) if self.command == 'push'
+                          else (np.r_[plan['above'], plan['opened']], 2.5))
+        others = () if self.command == 'view' else planner.ways_in(self.arm, here, above, self.scene, self.target)
+        for route in itertools.chain([plan['route']], others):
+            try:
+                if self.rehearse(above, seconds, route) <= SMOOTH:
+                    plan['route'] = route
+                    return
+            except Failed:
+                continue
+        raise Refused('no smooth way to the piece')
+
     def finish(self):
         """The command's scripted motion from here, judged by the recorder's own checks."""
         self.recorder.coast()
         success, report = self.with_camera(*getattr(self, self.command)())
         return success, report | (self.surroundings() if self.command == 'push' else {})
+
+
+def highest_acceleration(speeds):
+    """In rad/s^2, from joint velocities of every tick, over steps of 20 ms."""
+    return float(np.abs(np.diff(speeds[::round(1 / 50 / DT)], axis=0)).max() * 50)
 
 
 def plan_from_here(arm, scene, command, target, goal, here, rng):
@@ -166,6 +204,7 @@ def recover(arm, start, rollout, observation, kind, policy, rng):
         demo.plan = plan_from_here(arm, demo.scene, command, target, goal, np.asarray(demo.world.joints(), float), rng)
     except planner.NoPlan as error:
         raise Refused(str(error)) from error
+    demo.choose_way()
     speed = np.asarray(demo.world.joint_velocities(), float)
     try:
         success, report = demo.finish()
@@ -173,7 +212,7 @@ def recover(arm, start, rollout, observation, kind, policy, rng):
         success, report = False, dict(failure=str(error))
     channels = demo.recorder.channels()
     doc = document(arm, start.pile, scene, command, target, None if goal is None else goal.tolist(), channels, success, report, start.doc['engine'], start.doc.get('placement'))
-    frames = channels['tick_joint_velocities_rad_s'][tick:tick + round(1 / DT) + 1:round(1 / 50 / DT)]
+    frames = channels['tick_joint_velocities_rad_s'][tick:tick + round(1 / DT) + 1]
     takeover = dict(kind=kind, tick=tick, after_s=tick * DT, rollout_sha256=channels_sha256(rollout), start_recording_sha256=start.doc['recording_sha256'], policy=policy,
-                    speed_rad_s=float(np.abs(speed).max()), first_second_acceleration_rad_s2=float(np.abs(np.diff(frames, axis=0)).max() * 50))
+                    speed_rad_s=float(np.abs(speed).max()), first_second_acceleration_rad_s2=highest_acceleration(frames))
     return dict(doc, source=SOURCE, prefix_ticks=tick, prefix_sha256=takeover['rollout_sha256'], takeover=takeover), channels, report
