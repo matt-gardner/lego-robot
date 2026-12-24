@@ -36,7 +36,8 @@ from so101.episodes import ArmPickler, ArmUnpickler, PreparedStart, Slot
 from so101.exchange import receive, send
 from so101.trajectory_data import load_trajectory
 
-POLL, KEPT_STARTS, HISTORY, MOST_RESTARTS = .003, 24, 4, 10
+POLL, HISTORY, MOST_RESTARTS = .003, 4, 10
+KEPT_STARTS = 4  # In each process. A start takes about 10 MB in memory and 10 ms to load again.
 
 
 class Refused(ValueError):
