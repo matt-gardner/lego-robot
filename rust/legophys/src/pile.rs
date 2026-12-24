@@ -2422,6 +2422,13 @@ fn arm_pile_legacy() -> bool {
     *F.get_or_init(|| std::env::var_os("LEGOPHYS_ARM_PILE_LEGACY").is_some_and(|v| v != "0"))
 }
 
+/// LEGOPHYS_GRIP_TOL=v: while the arm touches a piece, stop sweeping once a whole sweep changes no impulse by more than
+/// v (in units of 2.67e-6 N s: 0.001 is a force of 5e-6 N over a 0.5 ms substep). Unset or 0: all sweeps are run.
+fn grip_tolerance() -> f64 {
+    static T: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *T.get_or_init(|| std::env::var("LEGOPHYS_GRIP_TOL").ok().and_then(|s| s.parse().ok()).unwrap_or(0.))
+}
+
 /// Solver steps an arm world takes per tick: the arm's rows are solved once per substep when the pile physics is
 /// unified with it, so a cached row impulse acts over dt / this.
 #[cfg(feature = "python")]
@@ -3514,8 +3521,9 @@ fn advance_scene(
                 crate::rolling::begin(solving, bodies);
             }
             // The pile at rest used to keep the solver sweeping to its limit; without it a gripped or pushed group would
-            // stop at the tolerance, short of the accuracy it had. Such groups keep all their sweeps.
-            let tolerance = if plan.as_ref().is_some_and(|p| p.arm) { 0. } else { 1e-6 };
+            // stop at the tolerance, short of the accuracy it had. Such groups keep all their sweeps unless
+            // LEGOPHYS_GRIP_TOL says when they are settled.
+            let tolerance = if plan.as_ref().is_some_and(|p| p.arm) { grip_tolerance() } else { 1e-6 };
             // LEGOPHYS_GRIP_SWEEPS=N: the arm's own contacts are swept N times per sweep of the pile. A gram held
             // between heavy jaws converges slowly; stopped early, the grip force jumps from tick to tick and the
             // piece creeps out. Only these few rows need it.
