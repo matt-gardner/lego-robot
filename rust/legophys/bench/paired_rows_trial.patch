@@ -1,0 +1,379 @@
+diff --git a/rust/legophys/src/fast_rows.rs b/rust/legophys/src/fast_rows.rs
+index a782fff0..8267709c 100644
+--- a/rust/legophys/src/fast_rows.rs
++++ b/rust/legophys/src/fast_rows.rs
+@@ -4,6 +4,7 @@
+ //! Same rows, same order, same laws as the loop in `solve_with`; results differ by rounding only. A row is kept in its
+ //! own directions (normal, two tangents): how the speeds of its two bodies add up along each, and what an impulse along
+ //! each does to them. An update is then a few dot products instead of cross products and matrix products.
++use crate::wide::W;
+ use crate::{Body, Contact, M, V};
+ 
+ pub(crate) fn on() -> bool {
+@@ -244,6 +245,146 @@ impl Speed {
+     }
+ }
+ 
++/// Two rows that share no moving body, side by side: one update handles both, with the same operations in the same order as
++/// `Row::update`, so the result is the same to the last bit. A row without a partner has an empty one, which does nothing.
++struct Pair {
++    normal: [W; 3],
++    turn: [[W; 3]; 2],
++    bias: W,
++    inverse_normal: W,
++    load: W,
++    friction: W,
++    /// Per tangent.
++    along: [W; 2],
++    /// Per body, with the sign of its share.
++    share: [W; 2],
++    /// Per row.
++    pair: [[u32; 2]; 2],
++    fixed: [[bool; 2]; 2],
++    /// Neither row carries anything.
++    idle: bool,
++    tangents: [[W; 3]; 2],
++    turn_tangents: [[[W; 3]; 2]; 2],
++    cross: [W; 2],
++    second: W,
++    inverse_tangent: [W; 2],
++    /// Per body.
++    spin: [[W; 3]; 2],
++    /// Per tangent and body.
++    spin_tangents: [[[W; 3]; 2]; 2],
++}
++
++impl Pair {
++    fn new(a: &Row, b: Option<&Row>) -> Pair {
++        let two = |f: &dyn Fn(&Row) -> f64| W::new([f(a), b.map_or(0., f)]);
++        let three = |f: &dyn Fn(&Row, usize) -> f64| -> [W; 3] { std::array::from_fn(|k| two(&|r| f(r, k))) };
++        let body = [0, 1];
++        let carries = |r: &Row| r.load != 0. || r.along != [0.; 2];
++        Pair {
++            idle: !carries(a) && !b.is_some_and(carries),
++            normal: three(&|r, k| r.normal[k]),
++            turn: body.map(|i| three(&|r, k| r.turn[i][k])),
++            bias: two(&|r| r.bias),
++            inverse_normal: two(&|r| r.inverse_normal),
++            load: two(&|r| r.load),
++            friction: two(&|r| r.friction),
++            along: body.map(|t| two(&|r| r.along[t])),
++            share: [two(&|r| -r.inverse_mass[0]), two(&|r| r.inverse_mass[1])],
++            pair: [a.pair, b.map_or([a.pair[0]; 2], |b| b.pair)],
++            fixed: [a.fixed, b.map_or([true; 2], |b| b.fixed)],
++            tangents: body.map(|t| three(&|r, k| r.tangents[k][t])),
++            turn_tangents: body.map(|t| body.map(|i| three(&|r, k| r.turn_tangents[i][k][t]))),
++            cross: body.map(|t| two(&|r| r.cross[t])),
++            second: two(&|r| r.second),
++            inverse_tangent: body.map(|t| two(&|r| r.inverse_tangent[t])),
++            spin: body.map(|i| three(&|r, k| r.spin[i][k])),
++            spin_tangents: body.map(|t| body.map(|i| three(&|r, k| r.spin_tangents[i][k][t]))),
++        }
++    }
++
++    /// Whether two rows may stand side by side.
++    fn fits(a: &Row, b: &Row) -> bool {
++        !(0..2).any(|i| !a.fixed[i] && (0..2).any(|j| a.pair[i] == b.pair[j]))
++    }
++
++    fn store(&self, lane: usize, row: &mut Row) {
++        row.load = self.load.get()[lane];
++        row.along = self.along.map(|x| x.get()[lane]);
++    }
++
++    fn fetch(&mut self, lane: usize, row: &Row) {
++        let set = |x: &mut W, to: f64| {
++            let mut now = x.get();
++            now[lane] = to;
++            *x = W::new(now);
++        };
++        set(&mut self.load, row.load);
++        (0..2).for_each(|t| set(&mut self.along[t], row.along[t]));
++        self.idle &= row.load == 0. && row.along == [0.; 2];
++    }
++
++    /// One update of both; returns the larger squared impulse change.
++    #[inline(always)]
++    fn update(&mut self, u: &mut [Speed]) -> f64 {
++        use crate::wide::dot;
++        let at = self.pair.map(|p| p.map(|i| i as usize));
++        // Per body.
++        let [(va, wa), (vd, wd)] = [0, 1].map(|i| {
++            let (p, q) = (&u[at[0][i]], &u[at[1][i]]);
++            (W::across(&p.v, &q.v), W::across(&p.w, &q.w))
++        });
++        let v: [W; 3] = [vd[0] - va[0], vd[1] - va[1], vd[2] - va[2]];
++        let zero = W::new([0.; 2]);
++        let speed = dot(&self.normal, &v) + (dot(&self.turn[0], &wa) + dot(&self.turn[1], &wd));
++        let load = (self.load - (speed + self.bias) * self.inverse_normal).max(zero);
++        let by = load - self.load;
++        let loads = load.get();
++        if loads == [0.; 2] && self.idle {
++            return 0.;
++        }
++        let s = [0, 1].map(|t| {
++            let turning = dot(&self.turn_tangents[t][0], &wa) + dot(&self.turn_tangents[t][1], &wd);
++            self.cross[t].fma(by, dot(&self.tangents[t], &v) + turning)
++        });
++        let d1 = -s[0] * self.inverse_tangent[0];
++        let d2 = -self.second.fma(d1, s[1]) * self.inverse_tangent[1];
++        let (mut x, mut y) = (self.along[0] + d1, self.along[1] + d2);
++        let radius = self.friction * load;
++        let (size, most) = (x.fma(x, y * y).get(), (radius * radius).get());
++        if loads[0] == 0. || loads[1] == 0. || size[0] > most[0] || size[1] > most[1] {
++            let radius = radius.get();
++            let shrink = W::new([0, 1].map(|l| {
++                if loads[l] == 0. {
++                    0.
++                } else if size[l] > most[l] {
++                    radius[l] / size[l].sqrt()
++                } else {
++                    1.
++                }
++            }));
++            (x, y) = (x * shrink, y * shrink);
++        }
++        let (dx, dy) = (x - self.along[0], y - self.along[1]);
++        let linear: [W; 3] = [0, 1, 2].map(|k| self.tangents[1][k].fma(dy, self.tangents[0][k].fma(dx, self.normal[k] * by)));
++        for (i, v, w) in [(0, va, wa), (1, vd, wd)] {
++            let v = [0, 1, 2].map(|k| self.share[i].fma(linear[k], v[k]));
++            let w = [0, 1, 2].map(|k| self.spin_tangents[1][i][k].fma(dy, self.spin_tangents[0][i][k].fma(dx, self.spin[i][k].fma(by, w[k]))));
++            for l in 0..2 {
++                if !self.fixed[l][i] {
++                    let u = &mut u[at[l][i]];
++                    W::apart(v, &mut u.v, l);
++                    W::apart(w, &mut u.w, l);
++                }
++            }
++        }
++        self.load = load;
++        self.along = [x, y];
++        self.idle = loads == [0.; 2];
++        let change = (by * by + (dx * dx + dy * dy)).get();
++        change[0].max(change[1])
++    }
++}
++
+ fn put(x: &mut Body, u: &Speed) {
+     x.velocity = u.v.into();
+     x.spin = u.w.into();
+@@ -307,25 +448,37 @@ pub(crate) fn sweeps(
+     let mut way = vec![Speed::ZERO; if near.is_empty() { 0 } else { b.len() }];
+     let mut before = vec![Speed::ZERO; around.len()];
+     let mut gone: Vec<(usize, V)> = Vec::new();
++    // The sweeps of all rows work on pairs, everything else on the rows; loads are carried over where both need them.
++    let mut pairs: Vec<Pair> = Vec::with_capacity(rows.len());
++    let mut place: Vec<(usize, usize)> = Vec::with_capacity(rows.len());
++    while place.len() < rows.len() {
++        let i = place.len();
++        let partner = rows.get(i + 1).filter(|b| Pair::fits(&rows[i], b));
++        (0..1 + usize::from(partner.is_some())).for_each(|lane| place.push((pairs.len(), lane)));
++        pairs.push(Pair::new(&rows[i], partner));
++    }
++    let store = |pairs: &[Pair], rows: &mut [Row]| rows.iter_mut().zip(&place).for_each(|(r, &(p, lane))| pairs[p].store(lane, r));
+     for _ in 0..limit {
+         done += 1;
+         for (x, u) in b.iter_mut().zip(&u) {
+             put(x, u);
+         }
+         if crate::rolling::live() {
++            store(&pairs, &mut rows);
+             write(&rows, contacts); // The rolling rows read the loads.
+         }
+         residual = extra(b, contacts);
+         for (x, u) in b.iter().zip(&mut u) {
+             *u = take(x);
+         }
+-        for row in &mut rows {
+-            residual = residual.max(row.update(&mut u));
++        for pair in &mut pairs {
++            residual = residual.max(pair.update(&mut u));
+         }
+         if residual <= tolerance * tolerance {
+             break;
+         }
+         if let Some(l) = &local {
++            near.iter().for_each(|&i| pairs[place[i].0].store(place[i].1, &mut rows[i]));
+             let mut ask = |what: Ask, b: &mut [Body], u: &mut [Speed]| {
+                 l.ask.set(what);
+                 touched.iter().for_each(|&i| put(&mut b[i], &u[i]));
+@@ -382,8 +535,10 @@ pub(crate) fn sweeps(
+                 going.include(&now);
+             }
+             l.ask.set(Ask::All);
++            near.iter().for_each(|&i| pairs[place[i].0].fetch(place[i].1, &rows[i]));
+         }
+     }
++    store(&pairs, &mut rows);
+     write(&rows, contacts);
+     for (x, u) in b.iter_mut().zip(&u) {
+         put(x, u);
+diff --git a/rust/legophys/src/lib.rs b/rust/legophys/src/lib.rs
+index 94395e4f..95fd5607 100644
+--- a/rust/legophys/src/lib.rs
++++ b/rust/legophys/src/lib.rs
+@@ -2,6 +2,7 @@
+ mod annular_checks;
+ mod stick_exact;
+ mod stick_filter;
++mod wide;
+ pub mod arm;
+ mod cold_static;
+ mod depen;
+diff --git a/rust/legophys/src/wide.rs b/rust/legophys/src/wide.rs
+new file mode 100644
+index 00000000..9c9df3dc
+--- /dev/null
++++ b/rust/legophys/src/wide.rs
+@@ -0,0 +1,151 @@
++//! Two numbers handled by one instruction where the processor has it (64-bit ARM), one after the other elsewhere. Same
++//! results to the last bit either way.
++use std::ops::{Add, Mul, Neg, Sub};
++
++#[cfg(target_arch = "aarch64")]
++mod imp {
++    use std::arch::aarch64::*;
++    #[derive(Clone, Copy)]
++    pub(crate) struct W(float64x2_t);
++
++    // SAFETY: these instructions are part of every 64-bit ARM processor; loads and stores go through whole arrays.
++    impl W {
++        #[inline(always)]
++        pub fn new(x: [f64; 2]) -> W {
++            W(unsafe { vld1q_f64(x.as_ptr()) })
++        }
++        #[inline(always)]
++        pub fn get(self) -> [f64; 2] {
++            let mut x = [0.; 2];
++            unsafe { vst1q_f64(x.as_mut_ptr(), self.0) };
++            x
++        }
++        /// self a + c
++        #[inline(always)]
++        pub fn fma(self, a: W, c: W) -> W {
++            W(unsafe { vfmaq_f64(c.0, self.0, a.0) })
++        }
++        #[inline(always)]
++        pub fn max(self, o: W) -> W {
++            W(unsafe { vmaxnmq_f64(self.0, o.0) })
++        }
++        #[inline(always)]
++        pub fn add(self, o: W) -> W {
++            W(unsafe { vaddq_f64(self.0, o.0) })
++        }
++        #[inline(always)]
++        pub fn sub(self, o: W) -> W {
++            W(unsafe { vsubq_f64(self.0, o.0) })
++        }
++        #[inline(always)]
++        pub fn mul(self, o: W) -> W {
++            W(unsafe { vmulq_f64(self.0, o.0) })
++        }
++        #[inline(always)]
++        pub fn neg(self) -> W {
++            W(unsafe { vnegq_f64(self.0) })
++        }
++        /// (p0, q0, ...) for p and q of three numbers each: first the pairs of the first two, then of the third.
++        #[inline(always)]
++        pub fn across(p: &[f64; 3], q: &[f64; 3]) -> [W; 3] {
++            unsafe {
++                let (a, b) = (vld1q_f64(p.as_ptr()), vld1q_f64(q.as_ptr()));
++                let last = vcombine_f64(vld1_f64(&p[2]), vld1_f64(&q[2]));
++                [W(vzip1q_f64(a, b)), W(vzip2q_f64(a, b)), W(last)]
++            }
++        }
++        #[inline(always)]
++        pub fn apart(x: [W; 3], p: &mut [f64; 3], lane: usize) {
++            unsafe {
++                if lane == 0 {
++                    vst1q_f64(p.as_mut_ptr(), vzip1q_f64(x[0].0, x[1].0));
++                    vst1_f64(&mut p[2], vget_low_f64(x[2].0));
++                } else {
++                    vst1q_f64(p.as_mut_ptr(), vzip2q_f64(x[0].0, x[1].0));
++                    vst1_f64(&mut p[2], vget_high_f64(x[2].0));
++                }
++            }
++        }
++    }
++}
++
++#[cfg(not(target_arch = "aarch64"))]
++mod imp {
++    #[derive(Clone, Copy)]
++    pub(crate) struct W([f64; 2]);
++
++    impl W {
++        pub fn new(x: [f64; 2]) -> W {
++            W(x)
++        }
++        pub fn get(self) -> [f64; 2] {
++            self.0
++        }
++        fn each(self, o: W, f: impl Fn(f64, f64) -> f64) -> W {
++            W([f(self.0[0], o.0[0]), f(self.0[1], o.0[1])])
++        }
++        /// self a + c
++        pub fn fma(self, a: W, c: W) -> W {
++            W([self.0[0].mul_add(a.0[0], c.0[0]), self.0[1].mul_add(a.0[1], c.0[1])])
++        }
++        pub fn max(self, o: W) -> W {
++            self.each(o, f64::max)
++        }
++        pub fn add(self, o: W) -> W {
++            self.each(o, |a, b| a + b)
++        }
++        pub fn sub(self, o: W) -> W {
++            self.each(o, |a, b| a - b)
++        }
++        pub fn mul(self, o: W) -> W {
++            self.each(o, |a, b| a * b)
++        }
++        pub fn neg(self) -> W {
++            W(self.0.map(|x| -x))
++        }
++        /// (p0, q0), (p1, q1), (p2, q2)
++        pub fn across(p: &[f64; 3], q: &[f64; 3]) -> [W; 3] {
++            std::array::from_fn(|k| W([p[k], q[k]]))
++        }
++        pub fn apart(x: [W; 3], p: &mut [f64; 3], lane: usize) {
++            (0..3).for_each(|k| p[k] = x[k].0[lane]);
++        }
++    }
++}
++
++pub(crate) use imp::W;
++
++impl Add for W {
++    type Output = W;
++    #[inline(always)]
++    fn add(self, o: W) -> W {
++        W::add(self, o)
++    }
++}
++impl Sub for W {
++    type Output = W;
++    #[inline(always)]
++    fn sub(self, o: W) -> W {
++        W::sub(self, o)
++    }
++}
++impl Mul for W {
++    type Output = W;
++    #[inline(always)]
++    fn mul(self, o: W) -> W {
++        W::mul(self, o)
++    }
++}
++impl Neg for W {
++    type Output = W;
++    #[inline(always)]
++    fn neg(self) -> W {
++        W::neg(self)
++    }
++}
++
++/// a . b
++#[inline(always)]
++pub(crate) fn dot(a: &[W; 3], b: &[W; 3]) -> W {
++    a[2].fma(b[2], a[1].fma(b[1], a[0] * b[0]))
++}
