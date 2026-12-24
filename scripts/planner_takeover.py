@@ -1,21 +1,28 @@
-"""Can the scripted planner finish a grasp from where a policy's failed attempt stood?
+"""At every decision of a policy's grasp attempts: what would the scripted planner do from there, and would it work?
 
-usage: planner_takeover.py DATA ATTEMPTS.json OUT.jsonl [--processes 6] [--tries 2]
+usage: planner_takeover.py DATA ATTEMPTS.json OUT [--processes 8] [--tries 4] [--only NAME ...]
 
-ATTEMPTS.json lists ``dict(name, recording, late, motion)``: ``recording`` and ``late`` as the attempt's start was
-prepared, ``motion`` the npz an episode server wrote with ``keep_motion``. The attempt is run again up to a moment,
-which must give the same joints as then. The jaws let go and the hand backs up; then the planner plans one grasp from
-the pieces as they lie and carries it out. The recorder's own check of a grasp judges it.
+ATTEMPTS.json lists ``dict(name, recording, late, motion, plans=None, success=None)``: ``recording`` and ``late`` as the
+attempt's start was prepared, ``motion`` the npz an episode server wrote with ``keep_motion``, ``plans`` an npz with the
+policy's whole plans. The attempt is run again target by target, which must give the same joints as then. At each
+decision the engine's state is kept, and so101.grasp_continuation goes on from there until something works or
+nothing is left to try. The recorder's own check judges it. Without ``plans`` a decision is taken every 15 camera frames,
+and what the arm was told next stands for the plan. Without ``motion`` too there is one decision, at the start; the
+recording's own next targets, shifted as the start is, stand for the plan (see shifted_starts.py).
 
-Moments: ``start``; ``before``, half a second before the jaws first begin to close; ``after``, the end of the attempt.
-Nothing here is for training. DATA is only read.
+OUT gets ``NAME.json``, one row a decision, and ``NAME.npz`` with each decision's correction: the 50 targets the
+policy planned (``policy_K``) and what comes of them if all are carried out (``policy_joints_K`` and so on), the planner's targets at 30 Hz from the same moment to the end of its hold (``planner_K``),
+and what the recorder saw meanwhile. Only corrections that worked are kept. Existing files are skipped. Only training
+piles are accepted. DATA is only read.
 """
 import argparse
+import hashlib
 import json
 import multiprocessing
 import os
 from pathlib import Path
 import sys
+import time
 import traceback
 
 for name in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS'):
@@ -23,114 +30,191 @@ for name in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS'):
 
 import numpy as np
 
-from collect_trajectories import ROBOT
+from collect_trajectories import ROBOT, reserved_piles
 from so101 import arm_planner as planner
 from so101 import demo_recorder
+from so101 import grasp_continuation as continuation
 from so101.demo_recorder import DT, ENGINE_SETTINGS, ENGINE_SHA256
 from so101.episodes import PreparedStart, Slot
-from so101.trajectory_data import load_trajectory
+from so101.policy_trial import next_frame_tick
+from so101.trajectory_data import load_trajectory, save_trajectory
 
-BEFORE_S = .5
-CLOSING = .25  # Of the way from the jaws' widest to their narrowest target in the attempt.
-LEAST_CLOSING = .2  # Radians. An attempt whose jaws move less than this never closed.
-LET_GO = .2  # Radians to open before backing up.
-BACK_UP = (.05, .04, .03, .02)  # Metres straight up before going to the new grasp.
+ROWS, EVERY = 50, 15  # Targets in a plan, and camera frames between decisions.
 
 
-def moments(requested, first):
-    """Ticks to take over at, by name. ``requested`` holds the attempt's targets per tick, ``first`` its first own tick."""
-    jaw, last = np.asarray(requested)[first:, 5], len(requested)
-    found = dict(start=first, after=last)
-    if len(jaw) and jaw.max() - jaw.min() >= LEAST_CLOSING:
-        widest = np.maximum.accumulate(jaw)
-        closing = np.flatnonzero(widest - jaw >= CLOSING * (jaw.max() - jaw.min()))
-        if len(closing):
-            found['before'] = max(first, first + int(closing[0]) - round(BEFORE_S / DT))
-    return found
+class Moment(PreparedStart):
+    """An episode's state in the middle, from which others can begin."""
+
+    def __init__(self, trial):
+        self.state = trial.demo.world.save()
+        self.trial = self.copy(trial)
+
+    @staticmethod
+    def copy(trial):
+        holder = object.__new__(PreparedStart)
+        holder.trial = trial
+
+        class Nowhere:  # ``begin`` puts the state into a world; here only what the recorder knows is copied.
+            reset = configure_impulse_ledger = staticmethod(lambda *_: None)
+        holder.state = None
+        copied = holder.begin(Nowhere)
+        copied.demo.world = copied.demo.recorder.world = None
+        return copied
 
 
-def replay(trial, motion, tick):
+def at_frames(targets, first, rows=None):
+    """Targets as a policy gives them: the one for the tick that begins now, then one for each coming camera frame.
+
+    ``targets[i]`` is what tick ``i`` was told. The last one stays.
+    """
+    frame = next(k for k in range(first + 1) if next_frame_tick(k) >= first)
+    ticks = [first]
+    while len(ticks) < (rows or 10 ** 6):
+        ticks.append(next_frame_tick(frame + len(ticks)))
+        if rows is None and ticks[-1] >= len(targets):
+            ticks.pop()
+            break
+    return np.asarray(targets)[np.minimum(np.array(ticks), len(targets) - 1)]
+
+
+def decisions(motion, plans, first):
+    """``[(tick, 50 targets)]`` of an attempt whose own part begins at tick ``first``."""
+    told = motion['requested_joint_targets_rad']
+    if plans is not None:
+        return [(round(float(t) / DT), np.asarray(plan, float)) for t, plan in zip(plans['time_s'], plans['plan_rad'])]
+    frames = [i for i in range(10 ** 4) if first <= next_frame_tick(i) < len(told)]
+    return [(next_frame_tick(i), at_frames(told, next_frame_tick(i), ROWS)) for i in frames[::EVERY]]
+
+
+def advance(trial, motion, tick):
     """Repeat the attempt's own targets up to ``tick``. Returns the largest difference of a joint, which should be 0."""
-    recorder, worst = trial.demo.recorder, 0.
+    recorder = trial.demo.recorder
     for now in range(len(recorder.requested), tick):
         trial._tick(motion['requested_joint_targets_rad'][now])
-    worst = float(np.abs(np.asarray(recorder.q[-1]) - motion['tick_joint_positions_rad'][len(recorder.requested)]).max())
-    return worst
+    return float(np.abs(np.asarray(recorder.q[-1]) - motion['tick_joint_positions_rad'][tick]).max())
 
 
-def take_over(trial, arm, seed):
-    """Plan from the pieces as they lie now, back up and grasp. Returns the verdict."""
-    demo, recorder = trial.demo, trial.demo.recorder
-    recorder.phase = 'approach'
-    seen, joints = len(recorder.observations), np.asarray(demo.world.joints(), float)
-    site = arm.site(joints)
-    recorder.request = joints.copy()
-    recorder.move([np.r_[joints[:5], min(joints[5] + LET_GO, arm.opened)]], .4)  # Lets go of whatever is between the jaws.
-    raised = next((q for d in BACK_UP if (q := raise_hand(arm, joints, site, d)) is not None), None)
-    if raised is not None:
-        recorder.move([np.r_[raised, recorder.request[5]]], .8)
-    recorder.hold(.5)
-    now = np.asarray(demo.world.poses(), float)  # Backing up may have moved pieces, so plan only now.
-    demo.scene = planner.Scene(demo.scene.parts, now, demo.scene.walls)
-    demo.start, recorder.start = now[demo.target].copy(), now
-    recorder.new_hold()
-    try:
-        plan = demo.plan = planner.plan_grasp(arm, demo.scene, demo.target, np.random.default_rng(seed))
-    except planner.NoPlan as error:
-        return dict(success=False, why=f'no plan: {error}', raised=raised is not None)
-    middle, heading, pitch = plan['above'], plan['heading'], plan['pitch']
-    try:
-        success, report = demo.grasp()
-    except demo_recorder.Failed as error:
-        return dict(success=False, why=str(error), raised=raised is not None)
-    _, _, _, links, bodies = zip(*recorder.observations[seen:])
-    overlap = float(arm.camera.overlap([row[4] for row in links], bodies, demo.scene.parts) * 1e3)
-    why = None if success else 'not held'
-    if success and overlap > demo_recorder.CAMERA_OVERLAP_MM:
-        success, why = False, 'camera passed through a piece'
-    return dict(success=bool(success), why=why, raised=raised is not None, camera_overlap_mm=overlap, **{key: float(value) for key, value in report.items()},
-                heading=float(heading), pitch=float(pitch), above=np.asarray(middle).tolist())
+def carried_out(trial, policy):
+    """What the arm and the pieces really do if the policy's whole plan is carried out from here: one row for each target.
+
+    Ends early if the piece is held for long enough; the last row then stays."""
+    trial.last_tick, seen = 10 ** 9, len(trial.demo.recorder.observations) - 1
+    trial.run(policy)
+    rows = trial.demo.recorder.observations[seen:seen + ROWS]
+    rows += rows[-1:] * (ROWS - len(rows))
+    return tuple(np.asarray(values, float) for values in list(zip(*rows))[2:])
 
 
-def raise_hand(arm, joints, site, height):
-    """Arm joints with the hand ``height`` higher, keeping its attitude as well as five joints allow, or None."""
-    goal, q = np.asarray(site[:3], float) + [0., 0., height], np.asarray(joints, float).copy()
-    for _ in range(60):
-        here = np.asarray(arm.site(q)[:3], float)
-        if np.linalg.norm(goal - here) < 5e-4:
-            return q[:5] if np.abs(q[:5] - joints[:5]).max() < 1. else None
-        slope = np.empty((3, 3))
-        for column, joint in enumerate((1, 2, 3)):
-            moved = q.copy()
-            moved[joint] += 1e-4
-            slope[:, column] = (np.asarray(arm.site(moved)[:3], float) - here) / 1e-4
-        q[1:4] += np.clip(np.linalg.pinv(slope, rcond=1e-2) @ (goal - here), -.1, .1)
-    return None
+def apart(arm, policy, theirs, ours, grasp):
+    """How far apart the hands are, both carried out: at the same time, and between where the policy is in half a second and the planner's whole way.
+
+    ``theirs`` and ``ours`` are joints, one row a camera frame. ``aim`` compares where the policy heads with the grasp that worked."""
+    ours = ours[np.minimum(np.arange(ROWS), len(ours) - 1)]
+    rows = continuation.gaps(arm, theirs, ours)
+    toward = continuation.aim(arm, policy)
+    report = {f'{key}_{name}': float(values[row]) for key, values in rows.items() for name, row in (('half_second', EVERY), ('end', ROWS - 1))}
+    ends = arm.site(theirs[EVERY])[:3]
+    path = np.array([arm.site(q)[:3] for q in ours])
+    report['off_way_mm'] = float(np.linalg.norm(path - ends, axis=1).min() * 1e3)
+    if grasp is not None:
+        report.update(aim_mm=float(np.linalg.norm(toward[:3] - grasp[:3]) * 1e3), aim_deg=float(np.degrees(continuation.turn_between(toward[3:], np.asarray(grasp[3:])))))
+    return report
+
+
+def keep_correction(args, attempt, trajectory, row, going, policy, first):
+    """Save the whole episode as a recording: the start's prefix, the policy's own part, and from ``decision_tick`` on the planner's.
+
+    Only what follows that tick is the planner's motion, so nothing before it may ever be a training target.
+    """
+    recorder, last = going.recorder, row['tries'][-1]
+    channels, digest = recorder.channels(), hashlib.sha256(f"{attempt['name']} {row['decision']}".encode())  # Two attempts may share their first decision.
+    for name in sorted(channels):
+        digest.update(name.encode() + np.ascontiguousarray(channels[name]).tobytes())
+    checksum, old = digest.hexdigest(), trajectory.doc
+    tick = row['tick']
+    if tick not in np.rint(channels['time_s'] / DT).astype(int):
+        raise RuntimeError('the decision is not at a camera frame')
+    doc = dict(
+        trajectory_id='traj_' + checksum[:20], recording_id=f"{old['pile_id']}-correction-{attempt['name']}-{row['decision']}-{checksum[:8]}", recording_sha256=checksum,
+        source='scripts/planner_takeover.py', **{key: old[key] for key in ('pile_id', 'pile_sha256', 'robot_sha256', 'seed', 'command', 'static_boxes', 'placement')},
+        target_boxes=None, control_dt_s=DT, success=True, sft_exclusion=None, prefix_ticks=None, prefix_sha256=None,
+        engine=dict(version=sys.modules['legophys'].__version__, commit=demo_recorder.ENGINES[ENGINE_SHA256]['commit'], native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS),
+        outcome={key: last[key] for key in ('slip_mm', 'supported_ticks', 'rise_mm', 'grip_share', 'drift_mm', 'camera_overlap_mm') if key in last},
+        correction=dict(attempt=attempt['name'], decision=row['decision'], decision_tick=tick, policy_from_tick=first, recording=attempt['recording'], late=attempt['late'],
+                        weights=attempt.get('weights'), kind=row['kind'], tries=row['tries'], policy_plan_rad=policy.tolist(), state_repeats=bool(attempt.get('motion'))))
+    return str(save_trajectory(args.corrections / 'trajectories', doc, channels, piles=args.data / 'piles'))
+
+
+def study(args, arm, attempt):
+    trajectory = load_trajectory(args.data / 'trajectories' / attempt['recording'])
+    names, hashes = reserved_piles(args.data)
+    if trajectory.doc['pile_id'] in names or trajectory.doc['pile_sha256'] in hashes:
+        raise ValueError('not a training pile')
+    start = PreparedStart(arm, trajectory, attempt['late'], build=dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS))
+    first, slot, motion, plans = start.late['tick'], Slot(), None, None
+    if attempt.get('motion'):
+        with np.load(attempt['motion'], allow_pickle=False) as file:
+            motion = {key: file[key] for key in ('requested_joint_targets_rad', 'tick_joint_positions_rad')}
+        if attempt.get('plans'):
+            with np.load(attempt['plans'], allow_pickle=False) as file:
+                plans = {key: file[key] for key in ('time_s', 'plan_rad')}
+        taken = decisions(motion, plans, first)
+    else:
+        taken = [(first, at_frames(trajectory['requested_joint_targets_rad'], first, ROWS) + start.late['joint_offset'])]
+    trial, rows, kept = Slot().begin(start), [], {}
+    began = np.asarray(trial.demo.pose[:3])
+    for number, (tick, policy) in enumerate(taken):
+        off, clock = advance(trial, motion, tick) if motion else 0., time.time()
+        if off:
+            raise RuntimeError(f'the attempt does not repeat: {off} rad at tick {tick}')
+        policy = np.clip(policy, trial.limits[:, 0], trial.limits[:, 1])
+        moment, toward = Moment(trial), continuation.aim(arm, policy)
+        if number == 1:  # A kept state must go on exactly as the attempt did.
+            again = slot.begin(moment)
+            if advance(again, motion, min(tick + 200, len(motion['requested_joint_targets_rad']))):
+                raise RuntimeError('a kept state does not repeat the attempt')
+        recorder = trial.demo.recorder
+        row = dict(name=attempt['name'], decision=number, tick=tick, time_s=(tick - first) * DT, toward=toward.tolist(), jaw=float(recorder.request[5]),
+                   moved_mm=float(np.linalg.norm(trial.demo.pose[:3] - began) * 1e3), touched_before=bool(recorder.touched_piece), tries=[])
+        closing = continuation.has_closed(np.asarray(recorder.requested[first:], float)) if tick > first else False
+        for report, going in continuation.corrections(lambda: slot.begin(moment), toward, args.tries):
+            row['tries'].append(report)
+            row.update(touches=len(going.touches), touches_target=trial.demo.target in going.touches, pressed=going.pressed)
+        last = row['tries'][-1]
+        row.update(success=last['success'], kind=last['kind'], why=last['why'], seconds=time.time() - clock,
+                   stage='in contact' if row['touches'] else 'after a miss' if row['touched_before'] or closing else 'before contact')
+        kept[f'policy_{number}'] = policy
+        theirs, links, bodies = carried_out(slot.begin(moment), policy)
+        site = lambda joints: np.array([arm.site(q)[:3] for q in joints])
+        kept.update({f'policy_joints_{number}': theirs, f'policy_site_{number}': site(theirs), f'policy_arm_poses_{number}': links.astype(np.float32),
+                     f'policy_body_poses_{number}': bodies.astype(np.float32)})
+        if row['success']:
+            done = going.recorder
+            ours = at_frames(done.requested, tick)
+            times, phases, joints, links, bodies = zip(*done.observations[going.seen - 1:])
+            row.update(apart(arm, policy, theirs, np.asarray(joints), last.get('grasp')))
+            kept.update({f'planner_{number}': ours, f'time_s_{number}': np.asarray(times), f'phase_{number}': np.asarray(phases), f'joints_{number}': np.asarray(joints),
+                         f'site_{number}': site(joints), f'arm_poses_{number}': np.asarray(links, np.float32), f'body_poses_{number}': np.asarray(bodies, np.float32),
+                         f'applied_before_{number}': np.asarray(done.applied[tick - 1])})
+            if args.corrections:
+                row['saved'] = keep_correction(args, attempt, trajectory, row, going, policy, first)
+        rows.append(row)
+    return rows, kept
 
 
 def check(job):
     args, attempt = job
-    rows = []
     try:
         demo_recorder.SETTLE_LIMIT = demo_recorder.ATTEMPT_LIMIT = 600.
         demo_recorder.engine(wheels=args.data / 'engine')
-        arm = planner.Arm(str(args.data / 'robot' / ROBOT))
-        trajectory = load_trajectory(args.data / 'trajectories' / attempt['recording'])
-        start = PreparedStart(arm, trajectory, attempt['late'], build=dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS))
-        with np.load(attempt['motion'], allow_pickle=False) as file:
-            motion = {key: file[key] for key in ('requested_joint_targets_rad', 'tick_joint_positions_rad')}
-        for moment, tick in moments(motion['requested_joint_targets_rad'], start.late['tick']).items():
-            for seed in range(args.tries):
-                trial = Slot().begin(start)
-                off = replay(trial, motion, tick)
-                row = dict(name=attempt['name'], moment=moment, seed=seed, tick=tick, time_s=(tick - start.late['tick']) * DT, replay_error_rad=off)
-                row.update(take_over(trial, arm, seed))
-                rows.append(row)
-                if row['success'] or str(row['why']).startswith('no plan'):
-                    break
+        rows, kept = study(args, planner.Arm(str(args.data / 'robot' / ROBOT)), attempt)
+        partial = args.out / f".{attempt['name']}.partial.npz"
+        np.savez_compressed(partial, **kept)
+        partial.rename(args.out / f"{attempt['name']}.npz")
+        (args.out / f"{attempt['name']}.json").write_text(json.dumps(dict(attempt=attempt, decisions=rows)))
+        return attempt['name'], ' '.join(dict([('carry on', 'c'), ('straight', 's'), ('back up', 'b')])[row['kind']] if row['success'] else '-' for row in rows)
     except Exception as error:
-        rows.append(dict(name=attempt['name'], error=f'{type(error).__name__}: {error}', trace=traceback.format_exc()[-1500:]))
-    return rows
+        return attempt['name'], f'{type(error).__name__}: {error}\n{traceback.format_exc()[-1500:]}'
 
 
 def main():
@@ -138,16 +222,16 @@ def main():
     parser.add_argument('data', type=Path)
     parser.add_argument('attempts', type=Path)
     parser.add_argument('out', type=Path)
-    parser.add_argument('--processes', type=int, default=6)
-    parser.add_argument('--tries', type=int, default=2)
+    parser.add_argument('--processes', type=int, default=8)
+    parser.add_argument('--tries', type=int, default=4, help='different grasps to try in each way')
+    parser.add_argument('--only', nargs='+')
+    parser.add_argument('--corrections', type=Path, help='also save each correction that worked as a whole recording under this folder')
     args = parser.parse_args()
-    jobs = [(args, attempt) for attempt in json.loads(args.attempts.read_text())]
-    with multiprocessing.get_context('spawn').Pool(args.processes, maxtasksperchild=4) as pool, args.out.open('w') as out:
-        for rows in pool.imap_unordered(check, jobs):
-            for row in rows:
-                out.write(json.dumps(row) + '\n')
-            out.flush()
-            print(rows[0]['name'], [(row.get('moment'), row.get('success'), row.get('why') or row.get('error')) for row in rows], flush=True)
+    args.out.mkdir(parents=True, exist_ok=True)
+    attempts = [row for row in json.loads(args.attempts.read_text()) if (not args.only or row['name'] in args.only) and not (args.out / f"{row['name']}.json").exists()]
+    with multiprocessing.get_context('spawn').Pool(args.processes, maxtasksperchild=4) as pool:
+        for name, words in pool.imap_unordered(check, [(args, attempt) for attempt in attempts], chunksize=1):
+            print(name, words, flush=True)
 
 
 if __name__ == '__main__':
