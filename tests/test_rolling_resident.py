@@ -102,11 +102,14 @@ def test_recordings_with_the_same_motion_take_turns():
 def test_commands_stay_mixed_and_rendering_continues_without_take():
     s=joined(*(segment(2000,f'{t}{i}',t) for t,n in (('push',6),('view',2),('grasp',3),('place',4)) for i in range(n)))
     l=RollingResident(s,capacity=96)
-    try:
-        first=l.take();mix=Counter(s.data[k][1] for k,_ in first);assert len(mix)==4 and max(mix.values())<=16
+    def fill():
         deadline=time.monotonic()+5
         while len(l.ready)<96 and time.monotonic()<deadline:time.sleep(.01)
         assert len(l.ready)==96
+    try:
+        l._advance();fill()  # Which windows a batch taken earlier finds ready depends on thread timing.
+        first=l.take();mix=Counter(s.data[k][1] for k,_ in first);assert len(mix)==4 and max(mix.values())<=16
+        fill()
         l.commit(1)
     finally:l.close()
 

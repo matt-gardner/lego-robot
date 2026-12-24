@@ -56,18 +56,25 @@ def handovers(gaps, pieces, time, first, rng):
 
 
 class CoastingRecorder(Recorder):
-    """Lets motion that is under way when the planner takes over die out smoothly on top of the planned motion."""
-    speed, since = None, 0
+    """Lets what is under way when the planner takes over die out smoothly on top of the planned motion.
+
+    That is the arm's speed, and how far its targets are ahead of its joints: a policy may be pressing the arm against
+    something or into its own joint stop, and letting go of that at once would make the arm spring away.
+    """
+    speed, ahead, since = None, 0., 0
 
     def coast(self):
-        self.speed, self.since = np.asarray(self.world.joint_velocities(), float), len(self.requested)
+        here = np.asarray(self.world.joints(), float)
+        self.speed, self.ahead, self.since = np.asarray(self.world.joint_velocities(), float), self.request - here, len(self.requested)
+        self.request = here
 
     def tick(self):
         elapsed = (len(self.requested) + 1 - self.since) * DT
         if self.speed is None or elapsed >= COAST_S:
             return super().tick()
-        planned = self.request
-        self.request = planned + self.speed * elapsed * (1 - elapsed / COAST_S) ** 3  # Starts at ``speed`` and ends without a jolt.
+        planned, left = self.request, 1 - elapsed / COAST_S
+        # The first part starts at ``speed`` and the second at ``ahead``, standing still; both end without a jolt.
+        self.request = planned + self.speed * elapsed * left ** 3 + self.ahead * left ** 3 * (1 + 3 * elapsed / COAST_S)
         super().tick()
         self.request = planned
 
@@ -147,7 +154,7 @@ def recover(arm, start, rollout, observation, kind, policy, rng):
     command, target, goal = (start.command[name] for name in ('phrase', 'target_index', 'goal_xy'))
     goal = None if goal is None else np.asarray(goal, float)
     scene = planner.Scene(start.pile.part_bytes, np.asarray(rollout['body_poses_xyz_wxyz'][0]), start.static_boxes)
-    demo = Recovery(arm, scene, command, target, dict(goal=None if goal is None else goal.tolist()))
+    demo = Recovery(arm, scene, command, target, dict(goal=None if goal is None else goal.tolist()), saved=True)
     tick = demo.rebuild(rollout, observation)
     demo.take_over()
     if demo.camera_overlap() > CAMERA_OVERLAP_MM:

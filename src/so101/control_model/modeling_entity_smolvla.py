@@ -108,6 +108,28 @@ def sights_from_boxes(weights: dict[str, Tensor]) -> dict[str, Tensor]:
     }
 
 
+def moments_from_boxes(slots: dict[str, dict[str, Tensor]]) -> dict[str, tuple[Tensor, Tensor]]:
+    """AdamW's first and second moments for the tensors of ``sights_from_boxes``, from those of the old tensors.
+
+    A position in the image is half the bias input plus the direction over the image plane's size, so the
+    gradient of the direction's weight is that size times (gradient of the position's weight - half the bias's).
+    """
+    name = "model.entity_numeric_proj.0."
+    (old, square), (bias, bias_square) = ((slots[name + part]["exp_avg"], slots[name + part]["exp_avg_sq"]) for part in ("weight", "bias"))
+    size = old.new_tensor(IMAGE_PLANE)
+    position = square[:, :2] * size ** 2  # The shift only makes gradients smaller, so this is on the careful side.
+    usual = position.mean(1, keepdim=True).expand(-1, 4)
+    moved = {
+        name + "weight": (torch.cat(((old[:, :2] - bias[:, None] / 2) * size, old[:, 2:5], torch.zeros_like(usual), old[:, 5:]), dim=1),
+                          torch.cat((position, square[:, 2:5], usual, square[:, 5:]), dim=1)),
+        name + "bias": (bias, bias_square),
+    }
+    for part in ("weight", "bias"):  # Outputs 7 and 8 are the free part of the position.
+        first, second = (slots[f"model.tracking_head.2.{part}"][key] for key in ("exp_avg", "exp_avg_sq"))
+        moved[f"model.tracking_head.2.{part}"] = torch.cat((first, torch.zeros_like(first[:1]))), torch.cat((second, second[7:9].mean(0, keepdim=True)))
+    return moved
+
+
 MOTION_KINDS = ("off", "changes", "both")
 MOTION_STATISTICS = ("state_mean", "state_std", "action_mean", "action_std", "gap_mean", "gap_std", "change_std")
 

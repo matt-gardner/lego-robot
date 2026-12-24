@@ -40,7 +40,7 @@ def test_motion_under_way_dies_out_smoothly(monkeypatch):
     recorder.tick()
     assert not recorder.requested[-1].any()
     speed = np.array([.8, -.4, 0, 0, 0, 0])
-    recorder.world = type('World', (), dict(joint_velocities=lambda self: speed))()
+    recorder.world = type('World', (), dict(joint_velocities=lambda self: speed, joints=lambda self: np.zeros(6)))()
     recorder.coast()
     for _ in range(400):
         recorder.tick()
@@ -48,6 +48,16 @@ def test_motion_under_way_dies_out_smoothly(monkeypatch):
     np.testing.assert_allclose((path[1] - path[0]) / recovery.DT, speed, rtol=.05)
     assert np.abs(np.diff(path, n=2, axis=0)[1:]).max() / recovery.DT ** 2 < 6.1 * .8 / recovery.COAST_S
     assert np.abs(path).max() < .06 and not path[-100:].any() and not recorder.request.any()
+
+    stuck = np.array([0, .1, 0, 0, 0, 0])  # Targets pressing on past where the arm can go.
+    recorder.world = type('World', (), dict(joint_velocities=lambda self: np.zeros(6), joints=lambda self: np.zeros(6)))()
+    recorder.request, recorder.requested = stuck, [stuck]
+    recorder.coast()
+    assert not recorder.request.any()  # Planned motion starts where the arm really is.
+    for _ in range(400):
+        recorder.tick()
+    path = np.asarray(recorder.requested)[:, 1]
+    assert np.all(np.diff(path) <= 0) and np.abs(np.diff(path)).max() / recovery.DT < .4 and path[1] > .0999 and path[-1] == 0
 
 
 @pytest.mark.parametrize('phrase', ['grasp', 'push', 'place'])

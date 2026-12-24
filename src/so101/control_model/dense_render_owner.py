@@ -5,12 +5,27 @@ import time
 from pathlib import Path
 
 import mitsuba as mi
+import numpy as np
 
 from so101.live_dense_photo import DEFAULT_LDRAW, PROFILES
 from so101.wrist_renderer import SAMPLES
 from .dense_render_request import Admission, digest, file_digest, stamp, topology
 from .dense_wrist_provider import DenseProvider
 from .live_amodal import LiveAmodal
+
+
+def off_path_window(scene, trajectory, frame, seed):
+    """Move the arm in ``scene`` beside its recorded path around ``frame``, if this window allows it."""
+    from so101.off_path import HISTORY, HORIZON, robot_of, shift_window, shifted
+
+    robot = robot_of(trajectory)
+    shift, why = shift_window(trajectory, frame, seed, robot)
+    if shift is not None:
+        window = slice(frame - HISTORY + 1, frame + HORIZON + 1)
+        links = np.array(trajectory['arm_poses_xyz_wxyz'])
+        links[window] = [robot.arm_fk(q) for q in shifted(trajectory['joint_positions_rad'][window], shift)]
+        scene._links = links
+    return shift, why
 
 
 class Owner:
@@ -63,6 +78,20 @@ class Owner:
         op = self.bind(trajectory, request['pile_sha256'])
         bind_s = time.monotonic() - begin_bind
         p.current, p.images = source, []
+        off_path = None
+        if request.get('off_path_seed') is not None:
+            if request.get('reuse_label_window'):
+                raise ValueError('a shifted window shares no labels with its neighbours')
+            shift, why = off_path_window(p.scene, trajectory, rows[0]['source_frame'], request['off_path_seed'])
+            off_path = dict(reason=why) if shift is None else dict(joints=list(shift.joints), steps=shift.steps, hand=list(shift.hand))
+        try:
+            return self._render(request, source, md, rows, trajectory, off_path, start, begin_bind, had_scene, op, bind_s)
+        finally:
+            if off_path is not None:
+                p.scene._links = trajectory['arm_poses_xyz_wxyz']  # The scene stays bound to the recording.
+
+    def _render(self, request, source, md, rows, trajectory, off_path, start, begin_bind, had_scene, op, bind_s):
+        p = self.p
         p.scene.audit_masks = request.get('audit_masks', False)
         p.begin_update()
         p.start(rows[0])
@@ -92,7 +121,7 @@ class Owner:
         accounting.update(label_window_hits=p.last['cached_label_frames'],label_window_misses=p.last['label_calls'])
         if accounting['label_window_hits']+accounting['label_window_misses'] != 51:
             raise RuntimeError('invalid label-window accounting')
-        return dict(rgb=rgb, labels=rows, last=p.last, accounting=accounting,
+        return dict(rgb=rgb, labels=rows, last=p.last, accounting=accounting, off_path=off_path,
                     telemetry=dict(pid=os.getpid(),begin=start,end=time.monotonic(),label_begin=label_begin,rgb_begin=rgb_begin,rgb_end=rgb_end,binding=op,bind_seconds=bind_s,
                                    pile_sha256=self.static[0], static_sha256=self.static[1],scene_generation=self.generation,
                                    command_sha256=self.binding[3],target=p.scene.target_index,part=p.scene.target_part,

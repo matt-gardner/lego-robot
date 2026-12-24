@@ -1,4 +1,6 @@
 """Closed-loop trials: measured by the recorder's checks, driven at 30 targets a second, fed the training inputs."""
+from pathlib import Path
+import sys
 from types import SimpleNamespace
 
 import numpy as np
@@ -9,7 +11,7 @@ pytest.importorskip('scipy')
 from so101 import arm_planner as planner
 from so101 import demo_recorder
 from so101.exchange import receive, send
-from so101.policy_trial import PolicyTrial, next_frame_tick
+from so101.policy_trial import PolicyTrial, next_frame_tick, start_tick
 from lego_data_fixture import lego_data  # noqa: F401
 from recorder_checks import FLAT, REST, SLAB
 
@@ -145,6 +147,38 @@ def test_a_view_must_last_and_must_not_touch(monkeypatch):
     assert play(made)['progress']['simulated_s'] > 1.4
 
 
+def test_a_late_start_is_named_by_phase_and_falls_on_a_camera_frame():
+    phases = np.repeat(['settle', 'approach', 'push', 'approach', 'push', 'rest'], 250)
+    saved = SimpleNamespace(observation_ticks=np.array([next_frame_tick(i) for i in range(91)]))
+    saved = type('Saved', (), dict(observation_ticks=saved.observation_ticks, __getitem__=lambda self, name: phases))()
+    assert abs(start_tick(saved, 'push') - 500) <= 9 and abs(start_tick(saved, 'push', occurrence=-1) - 1000) <= 9
+    assert abs(start_tick(saved, 'rest', -.3) - 1100) <= 9 and start_tick(saved, 'rest', -.3) in saved.observation_ticks
+    with pytest.raises(ValueError, match='its phases are'):
+        start_tick(saved, 'close')
+    with pytest.raises(ValueError, match='outside'):
+        start_tick(saved, 'rest', 2.)
+
+
+def test_what_the_recording_did_before_a_late_start_counts_toward_the_outcome():
+    goal, there = [.23, 0.], [.23, 0., REST]
+    made = trial('place', at((0, UP, (4, 5)), (300, there, ())), goal)  # Already in the hand when the policy begins.
+    made.demo.start = np.array([*START, *FLAT])
+    assert play(made)['success']
+    lowered = trial('place', at((0, [.23, 0., REST + .004], (4, 5)), (300, there, ())), goal)
+    assert not play(lowered)['success']
+    lowered = trial('place', at((0, [.23, 0., REST + .004], (4, 5)), (300, there, ())), goal)
+    lowered.late = dict(first=lowered.demo.centre(), most_lift=.05, tick=0)
+    lowered.begin(6.)
+    result = play(lowered)
+    assert result['success'] and result['late_start'] == dict(most_lift_before_mm=50., tick=0, achieved_at_start=False, lift_at_handover_mm=0.)
+    pushed = trial('push', at((0, [.227, 0., REST], ()), (300, [.23, 0., REST], ())), goal)
+    assert not play(pushed)['success']  # Three millimetres are not a push.
+    pushed = trial('push', at((0, [.227, 0., REST], ()), (300, [.23, 0., REST], ())), goal)
+    pushed.late = dict(first=np.array([.2, 0., REST]), most_lift=0., tick=0)
+    pushed.begin(6.)
+    assert play(pushed)['success']
+
+
 def test_targets_are_joined_as_in_a_replay_at_the_policys_rate():
     made = trial('grasp', at((0, START, ())), limit_s=60.)
     path = np.cumsum(np.random.default_rng(0).normal(size=(31, 6)) * .02, 0)
@@ -166,6 +200,69 @@ def test_targets_outside_the_joint_range_are_held_at_its_edge_and_counted():
     assert np.max(made.demo.recorder.requested) == 2. and made.outcome()['progress']['clipped_targets'] == 3
     with pytest.raises(ValueError):
         made.run(np.full((3, 6), np.nan))
+
+
+def test_several_servers_share_one_queue_and_an_error_ends_only_its_own_trial(tmp_path):
+    import threading
+    import time
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+    from run_policy_trials import serve
+
+    def physics(folder, delay, seen):
+        time.sleep(delay)
+        send(folder, 'ready')
+        while True:
+            info, _ = receive(folder, 'start', timeout=20)
+            if info.get('finish'):
+                return
+            for step in range(3):
+                send(folder, f'seen-{step}', joints=np.full((1, 6), float(step)))
+                _, arrays = receive(folder, f'targets-{step}', timeout=20)
+                seen.append((info['trajectory'], step, float(arrays['targets'][0, 0])))
+            send(folder, 'result', dict(error='too slow') if info['trajectory'].endswith('2') else dict(success=True))
+
+    def run(count):
+        folders, seen, rows = [tmp_path / f'{count}-{i}' for i in range(count)], [], []
+        for folder in folders:
+            folder.mkdir()
+        threads = [threading.Thread(target=physics, args=(folder, .2 * i, seen)) for i, folder in enumerate(folders)]
+        for thread in threads:
+            thread.start()
+
+        def player(trajectory):
+            total = [float(trajectory.doc['trajectory_id'])]
+            return SimpleNamespace(observe=lambda joints: total.append(joints[0, 0]), targets=lambda: np.full((2, 6), sum(total)))
+
+        queue = [(str(i), SimpleNamespace(doc=dict(pile_id='pile', trajectory_id=str(i)))) for i in range(7)]
+        serve(queue, folders, player, lambda trial, info, arrays: rows.append((trial['ident'], trial['step'], info)), silence=20)
+        for thread in threads:
+            thread.join(5)
+            assert not thread.is_alive()
+        # A server that appears after the queue is empty leaves its greeting unread and still finds the end.
+        assert {path.name for folder in folders for path in folder.iterdir()} <= {'ready.npz'}
+        return sorted(seen), sorted(rows, key=lambda row: row[0])
+
+    alone, several = run(1), run(3)
+    assert alone == several and len(alone[1]) == 7 and [row[2].get('error') for row in alone[1]].count('too slow') == 1
+    late = tmp_path / 'late'
+    late.mkdir()
+    with pytest.raises(TimeoutError):
+        serve([('a', None)], [late], None, None, silence=.05)
+    assert (late / 'STOP').exists()
+
+
+def test_recordings_for_different_engines_are_not_mixed():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+    from run_policy_trials import different_engines
+
+    def made(ident, build, **settings):
+        return ident, SimpleNamespace(doc=dict(engine=dict(native_sha256=build * 64, settings=settings)))
+
+    assert different_engines([]) == different_engines([made('a', '1', x='0', y='1'), made('b', '1', y='1', x='0')]) == []
+    for other in (made('b', '1', x='1'), made('b', '2', x='0')):
+        lines = different_engines([made('a', '1', x='0'), other])
+        assert len(lines) == 2 and lines[1].endswith(': b')
 
 
 def test_messages_arrive_whole_once_and_a_stop_ends_the_wait(tmp_path):

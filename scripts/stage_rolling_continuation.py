@@ -37,12 +37,12 @@ def add_motion_inputs(state, motion):
 def use_box_sights(state):
     """Let a saved training state continue with direction and apparent size instead of image-plane boxes.
 
-    The two input and two output tensors that change shape or meaning start with fresh AdamW moments and their
-    own step count, because the old moments belong to other inputs. Everything else continues untouched.
+    AdamW's moments of the two input and two output tensors that change are carried over like their weights, and
+    the step count stays, because every tensor of a checkpoint must be at the same step. A number without a
+    counterpart starts with no momentum and the usual gradient size of the two position numbers beside it, so
+    its first updates are neither blocked nor oversized. Everything else continues untouched.
     """
-    import torch
-
-    from so101.control_model.modeling_entity_smolvla import sights_from_boxes
+    from so101.control_model.modeling_entity_smolvla import moments_from_boxes, sights_from_boxes
 
     if state['log'].get('box_sights'):
         raise ValueError('this state already uses box_sights')
@@ -50,10 +50,10 @@ def use_box_sights(state):
     names = list(state['model'])
     if group['params'] != list(range(len(names))) or len(state['optimizer']['state']) != len(names):
         raise ValueError('optimizer entries do not follow the saved weights')
-    for name, value in sights_from_boxes(state['model']).items():
-        state['model'][name] = value
-        slot = state['optimizer']['state'][names.index(name)]
-        state['optimizer']['state'][names.index(name)] = {key: torch.zeros_like(old if key == 'step' else value) for key, old in slot.items()}
+    slots = {name: state['optimizer']['state'][i] for i, name in enumerate(names)}
+    for name, (first, second) in moments_from_boxes(slots).items():
+        slots[name].update(exp_avg=first, exp_avg_sq=second)
+    state['model'].update(sights_from_boxes(state['model']))
     state['log']['box_sights'] = state['log']['run_config']['box_sights'] = True
 
 
@@ -85,6 +85,8 @@ def main():
                         help='give the model scaled motion inputs from here on; they start at zero, so its first predictions are unchanged')
     parser.add_argument('--box-sights', action='store_true',
                         help='describe piece and goal by direction and apparent size from here on, instead of image-plane boxes')
+    parser.add_argument('--off-path', type=float, metavar='CHANCE',
+                        help='chance from here on that a free-space window is shown with the arm beside its path; without it the run keeps what it had')
     parser.add_argument('--new-evaluation', action='store_true',
                         help='the view was corrected: continue the weights and optimizer with a new sampling plan and a fresh validation history')
     args = parser.parse_args()
@@ -142,6 +144,10 @@ def main():
         argv += ['--motion-inputs', args.add_motion_inputs]
     if args.box_sights:
         argv.append('--box-sights')
+    if args.off_path is not None:
+        if '--off-path' in argv:
+            del argv[argv.index('--off-path'):argv.index('--off-path') + 2]
+        argv += ['--off-path', str(args.off_path)]
     repo = Path(__file__).resolve().parents[1]
     prepared.update(argv=argv, cwd=str(repo), log_root=str(out))
     prepared['env']['PYTHONPATH'] = str(repo / 'src')

@@ -165,8 +165,13 @@ class Arm:
         self.home = np.asarray(self.world.joints(), float)
         low, high = np.asarray(self.world.arm_limits())[5]
         self.opened, self.fully_open = low + OPEN_FRACTION * (high - low), high
-        self.shapes, self.hands = [], {}
-        for link, shapes in enumerate(self.robot.doc['description']['links']):
+        self.shapes, self.hands = self.collision_shapes(self.robot.doc['description']), {}
+
+    @staticmethod
+    def collision_shapes(description):
+        """(link, kind, position, turn, [shape with margin, shape shrunk by TOUCH], reach) of every arm shape."""
+        found = []
+        for link, shapes in enumerate(description['links']):
             for shape in shapes:
                 kind, size = shape['kind'], np.asarray(shape['size'], float)
                 if kind == 'mesh':
@@ -182,7 +187,8 @@ class Arm:
                     radius = sum(data[0])
                 else:
                     raise ValueError(f'unsupported arm shape {kind}')
-                self.shapes.append((link, kind, np.asarray(shape['pose']['xyz'], float), rotation(shape['pose']['quat']), data, radius + 2 * MARGIN))
+                found.append((link, kind, np.asarray(shape['pose']['xyz'], float), rotation(shape['pose']['quat']), data, radius + 2 * MARGIN))
+        return found
 
     def ik(self, position, heading, seed, pitch=0.):
         """Joints holding the grasp site at ``position``; ``pitch`` leans the gripper within the arm's own plane."""

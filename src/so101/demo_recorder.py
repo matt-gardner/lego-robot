@@ -6,6 +6,7 @@ trajectory document and channels for ``save_trajectory``; it writes nothing.
 from collections import Counter, deque
 import hashlib
 import importlib.util
+import itertools
 import json
 import math
 import os
@@ -108,18 +109,38 @@ def _find_build(checksum, wheels):
 engine.active = None
 
 
-def build_world(robot, parts, poses, walls):
-    """Arm, walls and pile at rest, plus poses that rebuild it bit for bit."""
+def build_world(robot, parts, poses, walls, saved=False):
+    """Arm, walls and pile at rest, plus poses that rebuild it bit for bit.
+
+    With ``saved`` the poses were read from such a world, and exactly they come back. About one recording in thirty has
+    a piece for which that takes a start one rounding step away, because the engine never settled on a fixed point.
+    """
     legophys = engine()
     description = json.loads(json.dumps(robot.doc['description']))
     description['dt'] = DT
     description['fixed'] += [dict(kind='box', pose=dict(quat=q, xyz=c), size=h, vertices=[]) for c, h, q in walls]
     description = json.dumps(description, allow_nan=False)
-    for _ in range(8):  # The engine renormalizes quaternions, which can move the last bit; settle on a fixed point.
+
+    def build(parts, poses):
         world = legophys.World.from_compiled(robot.doc['mjcf_source'], description)
         for raw, pose in zip(parts, np.asarray(poses).tolist(), strict=True):
             world.add_catalog_part(raw.decode(), pose[:3], pose[3:])
-        actual = np.asarray(world.poses(), float)
+        return world, np.asarray(world.poses(), float)
+
+    if saved:
+        poses = np.asarray(poses, float)
+        world, actual = build(parts, poses)
+        starts = poses.copy()
+        for i in np.flatnonzero((actual != poses).any(1)):
+            for steps in sorted(itertools.product((0, 1, -1, 2, -2), repeat=4), key=lambda steps: sum(map(abs, steps))):
+                starts[i, 3:] = poses[i, 3:] + np.array(steps) * np.spacing(np.abs(poses[i, 3:]))
+                if np.array_equal(build(parts[i:i + 1], starts[i:i + 1])[1][0], poses[i]):
+                    break
+            else:
+                starts[i] = poses[i]
+        return world if np.array_equal(starts, poses) else build(parts, starts)[0]
+    for _ in range(8):  # The engine renormalizes quaternions, which can move the last bit; settle on a fixed point.
+        world, actual = build(parts, poses)
         if np.array_equal(actual, poses):
             return world
         poses = actual
@@ -256,9 +277,10 @@ class Demonstration:
     strokes, stuck = 0, False  # Of a push: strokes made, and whether it ended because no further one could be planned.
     recorder_type, judged_from = Recorder, 0  # The first observation that the checks look at.
 
-    def __init__(self, arm, scene, command, target, plan):
+    def __init__(self, arm, scene, command, target, plan, saved=False):
+        """``saved`` says that the scene's poses come from a recording and must be restored exactly."""
         self.arm, self.scene, self.plan, self.target, self.command = arm, scene, plan, target, command
-        self.world = build_world(arm.robot, scene.parts, scene.poses, scene.walls)
+        self.world = build_world(arm.robot, scene.parts, scene.poses, scene.walls, saved)
         self.recorder = self.recorder_type(self.world, target, command)
         self.start = np.asarray(self.world.poses(), float)[target]
         self.cloud = planner.surface_points(scene.parts[target])
@@ -522,7 +544,7 @@ def replay(arm, trajectory, policy_rate=False):
     if command == 'view':
         wrist = planner.WristView(arm, scene)
         plan.update(wrist=wrist, fovy=float(wrist.model.cam_fovy[wrist.camera]))
-    demo = Demonstration(arm, scene, command, target, plan)
+    demo = Demonstration(arm, scene, command, target, plan, saved=True)
     recorder, before = demo.recorder, None
     # What each check compares the end with, taken as the recorder's motions take it.
     phase_and_state = dict(grasp=('hold', demo.in_hand), place=('rest', lambda: demo.pose), push=('approach', demo.centre)).get(command)

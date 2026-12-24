@@ -129,6 +129,42 @@ def test_named_sets_stay_out_of_training_and_apart_until_their_turn(reserved, mo
     assert 'pile_0006' in collect.reserved_piles(root)[0]
 
 
+def test_a_retired_set_trains_as_whole_piles_and_never_validates_again(reserved, monkeypatch, capsys):
+    import correct_sft_view
+    root = reserved.root
+    for name, pile, parts in (('v1', 'pile_0004', 4), ('v2', 'pile_0004', 4), ('w', 'pile_0005', 5)):
+        reserved.recording(name, pile=pile, parts=parts, scale=.001 if name != 'v2' else .002)
+    publish_sft_view.update(root)
+    run(monkeypatch, root, 'close')
+    monkeypatch.setattr(correct_sft_view.subprocess, 'check_output', lambda *_, **__: '')
+
+    def correct(*args):
+        monkeypatch.setattr(sys, 'argv', ['correct_sft_view.py', str(root), *args])
+        correct_sft_view.main()
+
+    old = report_of(reserved)
+    for wrong in ('pile_0001', 'pile_0099'):
+        with pytest.raises(ValueError, match='not a validation pile'):
+            correct('--retire', wrong)
+    assert report_of(reserved) == old
+    correct('--retire', 'pile_0004')
+    report = report_of(reserved)
+    assert split(reserved) == ({'a', 'b', 'v1', 'v2'}, {'w'}) and set(report['validation_piles']) == {'pile_0005'}
+    assert report['retired_validation_piles'] == {'pile_0004': old['validation_piles']['pile_0004']} and report['segments'] == old['segments']
+    assert 'pile_0004' not in collect.reserved_piles(root)[0]
+    # Later recordings on it simply train, even while the validation set is open.
+    correct('--validation', 'open')
+    reserved.recording('v3', pile='pile_0004', parts=4, scale=.0015)
+    publish_sft_view.update(root)
+    assert 'v3' in split(reserved)[0]
+    report = report_of(reserved)
+    report['recordings'] = {name: row for name, row in report['recordings'].items() if not name.startswith('v')}
+    with pytest.raises(ValueError, match='once validation'):
+        reserve_validation(report, report['retired_validation_piles'])
+    correct('--retire', 'all')
+    assert split(reserved)[1] == set() and set(report_of(reserved)['retired_validation_piles']) == {'pile_0004', 'pile_0005'}
+
+
 def test_new_piles_can_be_held_before_they_arrive(reserved, monkeypatch, tmp_path):
     root, folder = reserved.root, tmp_path / 'made'
     for name, body in (('pile_0100', '{"plan": [1]}'), ('pile_0101', '{"plan": [2]}')):

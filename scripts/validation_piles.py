@@ -44,7 +44,7 @@ def touched(data):
 
 
 def choose(data, report, count, most, seed, fewest=1):
-    taken = {row['pile_sha256'] for row in (*report['recordings'].values(), *report['reserved_entries'])} | set(upcoming_piles(data / 'sft').values())
+    taken = {row['pile_sha256'] for row in (*report['recordings'].values(), *report['reserved_entries'])} | set(upcoming_piles(data / 'sft').values()) | set(report.get('retired_validation_piles', {}).values())
     used, free = touched(data), {}
     for path in sorted((data / 'piles').glob('pile_*/pile.json')):
         body = path.read_bytes()
