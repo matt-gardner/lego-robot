@@ -41,6 +41,8 @@ VIEW_PIXELS = 3072  # Visible target pixels required in a 640x480 wrist frame.
 PUSH = (.03, .30)  # Push distances in metres; reach is the real limit.
 PUSH_LEG = .07  # Way of one stroke before the jaws are placed anew.
 PUSH_GAP, CLEAR_GAP = .04, .07  # Least room around a push goal, and the room beyond which more is no better.
+STILL_STEP = .0002  # A piece that moves less than this between two camera frames is not being carried.
+CARRIED_ALONG = .08  # Another piece may come along this far with a placed one. Pieces that slipped off early came up to 65 mm.
 CLOSE_SHARE = 1 / 3  # Places that look for a goal beside other pieces first.
 CLOSE = 0.015  # Room between a piece at its goal and the nearest other piece that counts as beside it.
 
@@ -107,6 +109,30 @@ def surface_points(raw, spacing=0.002):
     points = np.vstack(points)
     points.flags.writeable = False
     return points
+
+
+def box_centre(points):
+    """Middle of the points' bounding box along the robot's axes. This is where a piece is: catalog origins may lie centimetres off."""
+    return (points.min(0) + points.max(0)) / 2
+
+
+def resting_centre(raw, pose):
+    """Bounding-box centre of a piece as it lies at ``pose``. A place goal is where this ends up, whichever side the piece rests on."""
+    return box_centre(surface_points(raw) @ rotation(pose[3:]).T) + pose[:3]
+
+
+def carried_along(hands, bodies, target):
+    """Metres that each piece travelled fixed to the hand while the target did too; rows are matching gripper and body poses.
+
+    The target's own entry is how far it was carried. A piece that only got pushed aside does not keep its place in the hand.
+    """
+    hands, bodies = np.asarray(hands, float), np.asarray(bodies, float)[..., :3]
+    turns = np.stack([rotation(hand[3:]) for hand in hands])
+    local = np.einsum('kji,knj->kni', turns, bodies - hands[:, None, :3])  # Every piece in the gripper's frame.
+    fixed = np.einsum('kij,knj->kni', turns[1:], local[:-1]) + hands[1:, None, :3]  # Where it goes if it stays there.
+    way = np.linalg.norm(fixed - bodies[:-1], axis=2)
+    along = (way > STILL_STEP) & (np.linalg.norm(fixed - bodies[1:], axis=2) < .3 * way)
+    return np.where(along & along[:, [target]], way, 0.).sum(0)
 
 
 def box_points(centre, half, quat, spacing=0.004):
@@ -335,8 +361,7 @@ class Scene:
         return np.vstack([*(c for i, c in enumerate(self.clouds) if i != target), *self.wall_points])
 
     def centre(self, target):
-        cloud = self.clouds[target]
-        return (cloud.min(0) + cloud.max(0)) / 2
+        return box_centre(self.clouds[target])
 
 
 def place_scene(parts, poses, walls, target, azimuth, radius, turn):
@@ -489,7 +514,7 @@ def plan_grasp(arm, scene, target, rng, tries=40):
 
 
 def carry_path(arm, site, heading, pitch, piece, cloud, goal, seed):
-    """Joints carrying a held piece to ``goal`` and lowering it onto the table.
+    """Joints carrying a held piece until its bounding-box centre is over ``goal``, then lowering it onto the table.
 
     ``site`` and ``piece`` are the measured gripper and piece poses. On the way
     the gripper turns with the arm's azimuth and straightens to vertical.
@@ -501,9 +526,10 @@ def carry_path(arm, site, heading, pitch, piece, cloud, goal, seed):
     for _ in range(4):
         turn = heading + angle - first
         final = rotation([math.cos(turn / 2), 0., 0., math.sin(turn / 2)])
-        end = np.asarray(goal) - (final @ held)[:2]
+        there = cloud @ (final @ hold).T + final @ held  # The piece as it is let go, seen from the gripper.
+        end = np.asarray(goal) - box_centre(there)[:2]
         angle = math.atan2(end[1], end[0])
-    lowest = (cloud @ (final @ hold).T)[:, 2].min() + (final @ held)[2]
+    lowest = there[:, 2].min()
     r0, r1 = np.linalg.norm(site[:2]), np.linalg.norm(end)
     count = max(2, int(max(abs(angle - first) * max(r0, r1), abs(r1 - r0), abs(pitch) * .1) / .005))
     across, down = [], []
@@ -530,14 +556,16 @@ def plan_place(arm, scene, target, rng):
     grasp = plan_grasp(arm, scene, target, rng)
     others, piece, cloud = scene.others(target), scene.poses[target], surface_points(scene.parts[target])
     tree = cKDTree(others)
-    reach = np.linalg.norm(cloud, axis=1).max()
     before, lift = arm.site(np.r_[grasp['grip'], CLOSED]), arm.site(np.r_[grasp['lift'], CLOSED])
+    held = cloud @ (rotation(lift[3:]).T @ rotation(piece[3:])).T  # Upright as the gripper lets go of it, at a turn that depends on the goal.
+    turned = [held @ rotation([math.cos(a / 2), 0., 0., math.sin(a / 2)]).T for a in np.arange(6) * math.pi / 12]
+    reach = max(np.linalg.norm(points - box_centre(points), axis=1).max() for points in turned)  # In every direction, as it may tip over.
     lifted = np.r_[piece[:3] + lift[:3] - before[:3], piece[3:]]
     grid = [(r * math.cos(a), r * math.sin(a)) for r in np.arange(.15, .261, .01) for a in np.radians(np.arange(-90, 91, 5))]
     gaps = cKDTree(others[others[:, 2] < TABLE_Z + .05][:, :2]).query(grid)[0]
     clear, close = [], []
     for goal, gap in zip(grid, gaps):
-        if np.linalg.norm(np.subtract(goal, piece[:2])) > .05:
+        if np.linalg.norm(np.subtract(goal, scene.centre(target)[:2])) > .05:
             if gap > max(.03, reach + CLOSE):
                 clear.append((np.asarray(goal), gap - reach))
             elif reach + .005 < gap <= reach + CLOSE:  # Still room for the usual placing error.

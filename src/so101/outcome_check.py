@@ -11,7 +11,8 @@ from types import SimpleNamespace
 import numpy as np
 from scipy.spatial import cKDTree
 
-from so101.arm_planner import VIEW_PIXELS, Scene, WristView, covered, image_position, rotation, surface_points
+from so101.arm_planner import (CARRIED_ALONG, VIEW_PIXELS, Scene, WristView, carried_along, covered, image_position, resting_centre, rotation,
+                               surface_points)
 
 CONTAINER_DATA = '/mnt/dockyard/lego-robot-data'
 GRIPPER = 4  # Row of the gripper in ``arm_poses_xyz_wxyz``.
@@ -101,8 +102,11 @@ def problem(trajectory):
         if why := _picked_up(phase, trajectory['arm_poses_xyz_wxyz'][:, GRIPPER], piece):
             return why
     if command == 'place':
-        error = np.linalg.norm(piece[-1, :2] - goal)
-        return f'the piece ended {error * 1e3:.1f} mm from the goal' if error > PLACED else ''
+        error = np.linalg.norm(resting_centre(trajectory.pile.part_bytes[target], piece[-1])[:2] - goal)
+        if error > PLACED:
+            return f'the piece ended {error * 1e3:.1f} mm from the goal'
+        ways = np.delete(carried_along(trajectory['arm_poses_xyz_wxyz'][:, GRIPPER], poses, target), target)
+        return f'another piece was carried along for {ways.max() * 1e3:.0f} mm' if ways.max(initial=0.) > CARRIED_ALONG else ''
     if command == 'push':
         cloud = _cloud(trajectory.pile.part_bytes[target])
         first, last = (_centre(cloud, piece[0], pose)[:2] for pose in (piece[0], piece[-1]))

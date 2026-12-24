@@ -52,7 +52,7 @@ class Owner:
         files = [root/'complete.zip', root/'ldraw/LDConfig.ldr', PROFILES/'dense_arm_visual_v1.npz', PROFILES/'pile_pathtrace_v1.json']
         resources = [file_digest(stamp(f)) for f in files]
         doc = trajectory.doc
-        identity = (pile, str(trajectory.folder), doc['motion_sha256'], digest(doc['command']), resources)
+        identity = (pile, str(trajectory.folder), doc['motion_sha256'], digest(trajectory.command), resources)
         if identity == self.binding:
             return 'resident'
         static = (pile, topology(trajectory.parts, trajectory.static_boxes, resources))

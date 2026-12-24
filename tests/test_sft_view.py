@@ -6,7 +6,7 @@ import pytest
 from lego_data_fixture import lego_data  # noqa: F401
 from so101.control_model.rolling_resident import RollingResident, Snapshot, adopt, digest
 from so101.sft_view import SftView, add_new, continuous_ranges, current, starts
-from so101.trajectory_data import load_trajectory
+from so101.trajectory_data import BOX_GOAL, load_trajectory
 
 
 def test_starts_need_real_history_and_full_horizon():
@@ -104,7 +104,7 @@ def test_same_motion_with_another_command_is_another_example(lego_data):
     t = load_trajectory(folder)
     from so101.trajectory_data import save_trajectory
     doc = {**json.loads((folder / 'trajectory.json').read_text()), 'trajectory_id': 'traj_b', 'recording_id': 'b', 'recording_sha256': 'b' * 64}
-    doc['command'] = {**doc['command'], 'phrase': 'place', 'goal_xy': [.2, .01]}
+    doc['command'] = {**doc['command'], 'phrase': 'place', 'goal_xy': [.2, .01], **BOX_GOAL}
     save_trajectory(lego_data.root / 'trajectories', doc, {k: np.array(t[k]) for k in t})
     lego_data.view()
     s = Snapshot(lego_data.root / 'sft')
