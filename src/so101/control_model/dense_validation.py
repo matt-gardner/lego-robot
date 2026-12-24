@@ -128,7 +128,7 @@ class DenseValidationPanel:
         self.set_id = hashlib.sha256(json.dumps(protocol, sort_keys=True).encode()).hexdigest()
         write(self.out / 'validation_set.json', {'id': self.set_id, **protocol, 'unavailable': self.pending})
 
-    def sampled_actions(self, policy, config, device, mode, coeffs, draw=0):
+    def sampled_actions(self, policy, config, device, mode, coeffs, draw=0, hide_arm=False):
         """The action chunks the policy would run and the recorded ones, [window, step, joint] in policy units."""
         from so101.train_entity_sim import supervised_batch_losses  # Import cycle.
 
@@ -136,6 +136,8 @@ class DenseValidationPanel:
         for low in range(0, len(self.cache), BATCH):
             samples, seeds = zip(*self.cache[low:low + BATCH])
             batch = default_collate(list(samples))
+            if hide_arm:
+                batch['hide_arm'] = torch.ones(len(samples), dtype=torch.bool)
             chosen = supervised_batch_losses(policy, batch, config, device, mode, False, 1., *coeffs, micro_batch_size=BATCH,
                                              window_seeds=[(s + 1000003 * draw) & 0x7fffffff if draw else s for s in seeds], sample_actions=True)
             last = batch['history_action'].numpy()[:, -1] * statistics['action_std'] + statistics['action_mean']
@@ -167,6 +169,10 @@ class DenseValidationPanel:
             sampling = time.monotonic()
             sampled, recorded = self.sampled_actions(policy, config, device, mode, coeffs)
             assert np.isfinite(sampled).all()
+            hidden = None
+            if getattr(config, 'hideable_arm', False):  # How much the policy can do from the picture and the boxes alone.
+                hidden = self.sampled_actions(policy, config, device, mode, coeffs, hide_arm=True)[0]
+                assert np.isfinite(hidden).all()
         elapsed = time.monotonic() - start
         groups = {}
         for name, wanted in (('original', True), ('added', False)):
@@ -180,6 +186,8 @@ class DenseValidationPanel:
                   'validation_wall_s': elapsed, 'train_wall_s': train_s, 'n_train_steps': steps,
                   'overhead_fraction': elapsed / (elapsed + train_s), 'materialization_wall_s': ready - start,
                   'kind': 'cold_materialization' if cold else 'warm_ram_reuse', 'rollout_behavior_measured': False}
+        if hidden is not None:
+            result['action_error_arm_hidden'] = action_error(np.abs(hidden - recorded), self.commands, hidden)
         result['mean_loss'] = result['components']['loss']
         self.history.append(result)
         write(self.out / 'validation_history.json', self.history)

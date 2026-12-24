@@ -16,6 +16,8 @@ import numpy as np
 from so101.sft_view import HISTORY, HORIZON, SftView, continuous_ranges, publish, rows_digest, starts, upcoming_piles
 from so101.trajectory_data import iter_trajectories, policy_rows
 
+# When in a grasp the planner took over, and how often each is drawn. Hovering beside the piece is what the policy cannot leave.
+MOMENTS = {'hovering': .4, 'late': .3, 'early': .15, 'close and lift': .15}
 NEEDED = ('attempt', 'decision', 'decision_tick', 'kind', 'weights')
 
 
@@ -26,6 +28,11 @@ def decision_frame(trajectory):
     if type(tick) is not int or frame >= len(trajectory.observation_ticks) or trajectory.observation_ticks[frame] != tick:
         raise ValueError(f'decision_tick {tick} is not on a camera frame')
     return frame
+
+
+def moment(entry):
+    """The entry's own ``moment``, or what its decision says: the third and later ones are late."""
+    return entry.get('moment') or ('early' if entry['decision'] < 2 else 'late')
 
 
 def refusal(trajectory, main, waiting=()):
@@ -42,6 +49,8 @@ def refusal(trajectory, main, waiting=()):
         return 'not a confirmed success'
     if 'applied_joint_targets_rad' not in trajectory:
         return 'recorder saved no applied controls'
+    if moment(entry) not in MOMENTS:
+        return f'unknown moment {moment(entry)!r}'
     if entry.get('state_repeats') is not True:
         return 'the state at the decision is not the one the policy reached'
     held = {row['pile_sha256'] for row in report['reserved_entries']} | set(report.get('validation_piles', {}).values()) | set(waiting)
@@ -91,7 +100,7 @@ def publish_corrections(root, main):
         report['train_segments'].extend(added)
         report['recordings'][rid] = dict(command=trajectory.command['phrase'], group=f"seed_{doc['seed']}", trajectory=name, pile_sha256=doc['pile_sha256'],
                                          recording_sha256=doc['recording_sha256'], original_grade=None)
-        report['corrections'][rid] = dict({key: doc['correction'][key] for key in NEEDED}, decision_frame=frame)
+        report['corrections'][rid] = dict({key: doc['correction'][key] for key in NEEDED}, decision_frame=frame, moment=moment(doc['correction']))
     if not report['recordings']:
         raise ValueError(f'no usable correction in {root}: {dict(Counter(skipped.values()))}')
     report['summary'] = dict(train_segments=len(report['train_segments']), validation_segments=0, recordings=len(report['recordings']), excluded=dict(Counter(skipped.values())))
@@ -102,7 +111,8 @@ def publish_corrections(root, main):
 class CorrectionWindows:
     """Which windows to learn from next.
 
-    Every attempt counts the same, however many corrections it has: each round goes through all attempts in a new order.
+    First the moment, by the shares ``MOMENTS`` among those the set has. Within a moment every attempt counts the same,
+    however many corrections it has: each round goes through all its attempts in a new order.
     With the chance ``at_decision`` the window starts at the decision itself, where policy and planner part; otherwise
     at a later frame, where the arm is already under way. Repeatable, and it continues from a saved state.
     """
@@ -111,25 +121,30 @@ class CorrectionWindows:
         entries = snapshot.view.report.get('corrections')
         if not entries:
             raise ValueError('not a view of corrections')
-        self.rng, self.at_decision, self.queue = np.random.default_rng(seed), at_decision, []
-        self.pin, self.attempts = snapshot.revision, defaultdict(dict)
+        self.rng, self.at_decision, self.queue = np.random.default_rng(seed), at_decision, {}
+        self.pin, self.moments, self.where = snapshot.revision, {}, {}
         for key, (_, _, segment, _, _) in snapshot.data.items():
             rid, frame = snapshot.segments[segment][0]['recording_id'], int(key.rsplit(':', 1)[1])
             entry = entries[rid]
-            first, later = self.attempts[entry['attempt']].setdefault(rid, ([], []))
+            name = entry.get('moment', 'late')
+            first, later = self.moments.setdefault(name, defaultdict(dict))[entry['attempt']].setdefault(rid, ([], []))
+            self.where[key] = name
             (first if frame == entry['decision_frame'] else later).append(key)
 
     def draw(self, count):
         """``count`` different windows."""
-        most = sum(len(first) + len(later) for own in self.attempts.values() for first, later in own.values())
+        most = len(self.where)
         if count > most:
             raise ValueError(f'there are only {most} windows')
-        chosen = []
+        chosen, kinds = [], sorted(self.moments)
+        shares = np.array([MOMENTS[name] for name in kinds])
         while len(chosen) < count:
-            if not self.queue:
-                names = sorted(self.attempts)
-                self.queue = [names[i] for i in self.rng.permutation(len(names))]
-            own = self.attempts[self.queue.pop()]
+            name = kinds[self.rng.choice(len(kinds), p=shares / shares.sum())]
+            attempts, queue = self.moments[name], self.queue.setdefault(name, [])
+            if not queue:
+                names = sorted(attempts)
+                queue += [names[i] for i in self.rng.permutation(len(names))]
+            own = attempts[queue.pop()]
             first, later = own[sorted(own)[self.rng.integers(len(own))]]
             wanted, other = (first, later) if self.rng.random() < self.at_decision else (later, first)
             left = [key for key in wanted if key not in chosen] or [key for key in other if key not in chosen]
@@ -138,12 +153,12 @@ class CorrectionWindows:
         return chosen
 
     def state(self):
-        return dict(pin=self.pin, rng=self.rng.bit_generator.state, queue=list(self.queue))
+        return dict(pin=self.pin, rng=self.rng.bit_generator.state, queue={name: list(queue) for name, queue in self.queue.items()})
 
     def restore(self, state):
         if state['pin'] != self.pin:
             raise ValueError('the state belongs to another view of corrections')
-        self.rng.bit_generator.state, self.queue = state['rng'], list(state['queue'])
+        self.rng.bit_generator.state, self.queue = state['rng'], {name: list(queue) for name, queue in state['queue'].items()}
 
 
 class CorrectionBatches:
@@ -191,12 +206,44 @@ class CorrectionBatches:
     def batch(self, count):
         from torch.utils.data import default_collate
 
-        batch = default_collate([packet['sample'] for packet in self.packets(self.windows.draw(count))])
+        keys = self.windows.draw(count)
+        self.drawn = dict(Counter(self.windows.where[key] for key in keys))
+        batch = default_collate([packet['sample'] for packet in self.packets(keys)])
         batch['images'] = batch['images'].float().div_(255)
         return batch
 
     def close(self):
         self.pool.close()
+
+
+class Prefetched:
+    """The next batch of corrections is rendered while the model trains on the present one.
+
+    ``state`` belongs to the batches handed out so far, so a run continued from it repeats none and misses none.
+    """
+
+    def __init__(self, batches, count, state=None):
+        from concurrent.futures import ThreadPoolExecutor
+
+        self.batches, self.count = batches, count
+        if state is not None and state['pin'] == batches.windows.pin:  # A newer set of corrections starts its own order.
+            batches.windows.restore(state)
+        self.state, self.moments, self.thread = batches.windows.state(), {}, ThreadPoolExecutor(1)
+        self.coming = self.thread.submit(self._make)
+
+    def _make(self):
+        batch = self.batches.batch(self.count)
+        return batch, self.batches.windows.state(), self.batches.drawn
+
+    def next(self):
+        batch, self.state, self.moments = self.coming.result()
+        self.coming = self.thread.submit(self._make)
+        return batch
+
+    def close(self):
+        self.coming.cancel()
+        self.thread.shutdown(wait=True, cancel_futures=True)
+        self.batches.close()
 
 
 SAME = ('history_state', 'history_action', 'entity_box', 'entity_visibility', 'entity_mask')

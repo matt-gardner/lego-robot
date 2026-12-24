@@ -149,6 +149,10 @@ class EntityModelConfig:
     # Command geometry as ``live_amodal.sight`` (direction and apparent size, known everywhere)
     # instead of a box in the image plane.
     box_sights: bool = False
+    # The box predictor is told only WHICH piece is meant, not where it is, so that the transformer has to carry that.
+    role_only_tracking: bool = False
+    # The arm's position, history and recent commands can be hidden behind learned markers during training.
+    hideable_arm: bool = False
 
     def __post_init__(self) -> None:
         if self.motion_inputs is not None:
@@ -165,8 +169,22 @@ class EntityModelConfig:
             raise ValueError("Current grasp prediction must be a boolean")
 
 
+def role_embeddings(model, role_tokens: Tensor, role_attention_mask: Tensor) -> Tensor:
+    batch, entities, role_length = role_tokens.shape
+    flat_tokens = role_tokens.reshape(batch * entities, role_length)
+    flat_mask = role_attention_mask.reshape(batch * entities, role_length).bool()
+    found = model.vlm_with_expert.embed_language_tokens(flat_tokens)
+    found = found * flat_mask.unsqueeze(-1)
+    found = found.sum(dim=1) / flat_mask.sum(dim=1, keepdim=True).clamp_min(1)
+    return found.reshape(batch, entities, -1).to(
+        dtype=model.entity_numeric_proj[0].weight.dtype
+    )
+
+
 class EntityVLAFlowMatching(VLAFlowMatching):
     rl_replay_implementation = "batch-prefix-vjp-v2"
+    # Share of the box loss's gradient that goes on into the base model; the predictor itself always gets all of it.
+    box_to_base = 0.
 
     @contextmanager
     def replay_prefix_batch(self) -> Iterator[None]:
@@ -239,6 +257,9 @@ class EntityVLAFlowMatching(VLAFlowMatching):
             nn.init.zeros_(self.history_motion_extra.weight)
             for name in MOTION_STATISTICS:
                 self.register_buffer(f"motion_{name}", torch.tensor(entity_config.motion_inputs[name], dtype=torch.float32), persistent=False)
+        if entity_config.hideable_arm:
+            # Last, so that a saved training state can be given these weights at its end.
+            self.hidden_arm = nn.Embedding(2, text_hidden)  # For the position, and for each frame of history.
 
     def _motion_inputs(self, history_state: Tensor, history_action: Tensor) -> Tensor:
         """Per history frame: last applied target minus measured joint, and joint change since the frame before.
@@ -290,15 +311,7 @@ class EntityVLAFlowMatching(VLAFlowMatching):
         camera_position: Tensor,
         entity_mask: Tensor,
     ) -> Tensor:
-        batch, entities, role_length = role_tokens.shape
-        flat_tokens = role_tokens.reshape(batch * entities, role_length)
-        flat_mask = role_attention_mask.reshape(batch * entities, role_length).bool()
-        role_embeddings = self.vlm_with_expert.embed_language_tokens(flat_tokens)
-        role_embeddings = role_embeddings * flat_mask.unsqueeze(-1)
-        role_embeddings = role_embeddings.sum(dim=1) / flat_mask.sum(dim=1, keepdim=True).clamp_min(1)
-        role_embeddings = role_embeddings.reshape(batch, entities, -1).to(
-            dtype=self.entity_numeric_proj[0].weight.dtype
-        )
+        roles = role_embeddings(self, role_tokens, role_attention_mask)
         # Positive mean extent encodes a known 2-D box. Unknown geometry has
         # no coordinate contribution, while its role and measured visibility remain.
         # Padding alone removes the entire token via entity_mask below.
@@ -314,7 +327,7 @@ class EntityVLAFlowMatching(VLAFlowMatching):
             dim=-1,
         ).to(dtype=self.entity_numeric_proj[0].weight.dtype)
         numeric_embeddings = self.entity_numeric_proj(numeric)
-        embeddings = self.entity_norm(role_embeddings + numeric_embeddings)
+        embeddings = self.entity_norm(roles + numeric_embeddings)
         return embeddings * entity_mask.unsqueeze(-1).to(dtype=embeddings.dtype)
 
     def _prefix_with_entities(
@@ -334,10 +347,20 @@ class EntityVLAFlowMatching(VLAFlowMatching):
         depth_known: Tensor,
         camera_position: Tensor,
         entity_mask: Tensor,
+        hide_arm: Tensor | None = None,
     ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
+        """``hide_arm`` marks the rows of the batch whose arm position, history and recent commands are not shown."""
         prefix, pad_mask, attention_mask = super().embed_prefix(
             images, image_masks, language_tokens, language_masks, state
         )
+        if hide_arm is not None:
+            if not self.entity_config.hideable_arm:
+                raise ValueError("This model has no markers for a hidden arm")
+            if self.prefix_length > 0:
+                raise ValueError("Hiding the arm expects its position as the last token of an unpadded prefix")
+            hide_arm = hide_arm.to(device=prefix.device, dtype=torch.bool)[:, None, None]
+            markers = self.hidden_arm.weight.to(dtype=prefix.dtype)
+            prefix = torch.cat((prefix[:, :-1], torch.where(hide_arm, markers[0], prefix[:, -1:])), dim=1)
         entity_embeddings = self._entity_embeddings(
             role_tokens,
             role_attention_mask,
@@ -359,6 +382,8 @@ class EntityVLAFlowMatching(VLAFlowMatching):
         for layer in rest:
             history_embeddings = layer(history_embeddings)
         history_embeddings = history_embeddings.to(dtype=prefix.dtype)
+        if hide_arm is not None:
+            history_embeddings = torch.where(hide_arm, markers[1], history_embeddings)
         steps = history_embeddings.shape[1]
         time_ids = torch.arange(steps, device=history_embeddings.device)
         history_embeddings = history_embeddings + self.history_time_embedding(time_ids)[None]
@@ -375,6 +400,8 @@ class EntityVLAFlowMatching(VLAFlowMatching):
             device=attention_mask.device,
         ).expand(attention_mask.shape[0], -1)
         attention_mask = torch.cat((attention_mask, added_attention), dim=1)
+        if self.entity_config.role_only_tracking:
+            entity_embeddings = self.entity_norm(role_embeddings(self, role_tokens, role_attention_mask)).detach()
         return prefix, pad_mask, attention_mask, entity_embeddings
 
     def _tracking_predictions(
@@ -385,8 +412,10 @@ class EntityVLAFlowMatching(VLAFlowMatching):
         detach_features: bool = False,
     ) -> tuple[Tensor, Tensor, Tensor]:
         if detach_features:
-            suffix_out = suffix_out.detach()
             entity_embeddings = entity_embeddings.detach()
+            shared = self.box_to_base
+            # The same numbers either way; only the gradient into the base model is scaled.
+            suffix_out = suffix_out.detach() + shared * (suffix_out - suffix_out.detach()) if shared else suffix_out.detach()
         entity_queries = self.entity_to_expert(
             entity_embeddings.to(dtype=self.entity_to_expert.weight.dtype)
         )
@@ -612,6 +641,8 @@ class EntityVLAFlowMatching(VLAFlowMatching):
         entity_mask: Tensor,
         noise: Tensor | None = None,
         time: Tensor | None = None,
+        *,
+        hide_arm: Tensor | None = None,
     ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
         if noise is None:
             noise = self.sample_noise(actions.shape, actions.device)
@@ -636,6 +667,7 @@ class EntityVLAFlowMatching(VLAFlowMatching):
             depth_known,
             camera_position,
             entity_mask,
+            **({} if hide_arm is None else {"hide_arm": hide_arm}),
         )
         suffix, suffix_pad, suffix_attention = self.embed_suffix(noisy_actions, time)
         pad_mask = torch.cat((prefix_pad, suffix_pad), dim=1)
@@ -683,6 +715,7 @@ class EntityVLAFlowMatching(VLAFlowMatching):
         entity_mask: Tensor,
         noise: Tensor | None = None,
         return_tracking: bool = True,
+        hide_arm: Tensor | None = None,
     ) -> tuple[Tensor, Tensor | None, Tensor | None, Tensor | None]:
         # Control-only consumers need the same actions, not a second full-prefix
         # transformer pass for tracking outputs they immediately discard.
@@ -709,6 +742,7 @@ class EntityVLAFlowMatching(VLAFlowMatching):
             depth_known,
             camera_position,
             entity_mask,
+            **({} if hide_arm is None else {"hide_arm": hide_arm}),
         )
         prefix_attention_2d = make_att_2d_masks(prefix_pad, prefix_attention)
         prefix_positions = torch.cumsum(prefix_pad, dim=1) - 1
@@ -798,6 +832,9 @@ def save_entity_checkpoint(
         config_data.pop("current_grasp_prediction")
     if entity_config.motion_inputs is None:
         config_data.pop("motion_inputs")
+    for name in ("role_only_tracking", "hideable_arm"):  # Older code can read a checkpoint without them.
+        if not config_data[name]:
+            config_data.pop(name)
     (path / "entity_config.json").write_text(json.dumps(config_data, indent=2))
     (path / "metadata.json").write_text(json.dumps({
         "source_checkpoint": portable_base(source_checkpoint),

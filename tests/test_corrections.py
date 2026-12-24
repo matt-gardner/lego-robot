@@ -18,12 +18,12 @@ from so101.trajectory_data import encode_actions, encode_joints, load_trajectory
 DECISION = 30  # The frame at which the planner takes over; ten ticks per frame here.
 
 
-def correct(data, name, attempt='p001a', decision=0, frames=120, drop=(), pile='pile_0005', tick=DECISION * 10, **changes):
+def correct(data, name, attempt='p001a', decision=0, frames=120, drop=(), pile='pile_0005', tick=DECISION * 10, entry=None, **changes):
     """A recording whose policy part asks for targets nobody may learn: all joints at 1.5."""
     source = load_trajectory(data.recording('source-' + name, frames=frames, pile=pile))
     channels = {key: np.array(source[key]) for key in source}
     channels['requested_joint_targets_rad'][:DECISION * 10] = 1.5
-    entry = dict(attempt=attempt, decision=decision, decision_tick=tick, kind='carry on', weights='w', state_repeats=True)
+    entry = dict(attempt=attempt, decision=decision, decision_tick=tick, kind='carry on', weights='w', state_repeats=True, **(entry or {}))
     for key in drop:
         del entry[key]
     doc = {**json.loads((source.folder / 'trajectory.json').read_text()), 'trajectory_id': 'traj_' + name, 'recording_id': name, 'recording_sha256': name.encode().hex().ljust(64, '0'),
@@ -103,7 +103,7 @@ def test_a_correction_with_just_enough_frames_gives_the_decision_window(lego_dat
 
 def several(lego_data):
     main = main_view(lego_data)
-    for name, attempt, decision in (('a0', 'p001a', 0), ('a1', 'p001a', 1), ('a2', 'p001a', 2), ('b0', 'p002a', 0)):
+    for name, attempt, decision in (('a0', 'p001a', 0), ('a1', 'p001a', 1), ('a2', 'p001a', 1), ('b0', 'p002a', 0)):
         correct(lego_data, name, attempt, decision)
     publish_corrections(lego_data.root / 'corrections/first', main)
     return Snapshot(lego_data.root / 'corrections/first/sft')
