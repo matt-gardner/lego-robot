@@ -142,6 +142,15 @@ class Going(grasping.Continuation):
         self.others = cKDTree(others)
         self.pieces = cKDTree(np.vstack([others, self.demo.scene.clouds[self.demo.target]]))
 
+    @classmethod
+    def ready(cls, *args, **kwargs):
+        """A new one whose hand is where it is told to be, or trails it no more than usual. Plans are made and carried out from there."""
+        going = cls(*args, **kwargs)
+        if going.stuck:
+            going.recorder.phase = 'let up'
+            going.let_up()
+        return going
+
     def play(self, way):
         for self.recorder.request in way:
             self.recorder.tick()
@@ -252,7 +261,7 @@ class View(Going):
 
 
 def views(begin, **_):
-    first = View(begin())
+    first = View.ready(begin())
     if first.touches:
         yield dict(kind='look', success=False, no_plan=True, why='no plan: the arm touches a piece already'), first
         return
@@ -264,7 +273,7 @@ def views(begin, **_):
     except planner.NoPlan as error:
         yield dict(kind='look', success=False, no_plan=True, why=f'no plan: {error}'), first
         return
-    yield from shortest(plans, lambda: View(begin()), lambda going, plan: going.carried_out('look', lambda: going.go(plan[2]), bend_mm=plan[1] * 1e3, way_s=len(plan[2]) * DT))
+    yield from shortest(plans, lambda: View.ready(begin()), lambda going, plan: going.carried_out('look', lambda: going.go(plan[2]), bend_mm=plan[1] * 1e3, way_s=len(plan[2]) * DT))
 
 
 def shortest(plans, make, act):
@@ -414,7 +423,7 @@ def at_goal(going):
 
 
 def places(begin, pressed=False, lifted=False, closing=False, tries=3, toward=None, **_):
-    first = Place(begin(), toward, pressed)
+    first = Place.ready(begin(), toward, pressed)
     if at_goal(first):
         if not first.recorder.touching:
             yield dict(kind='let go', success=False, no_plan=True, why='no plan: the piece is at its goal already'), first
@@ -423,7 +432,7 @@ def places(begin, pressed=False, lifted=False, closing=False, tries=3, toward=No
         yield report, first
         if report['success']:
             return
-        first = Place(begin(), toward, pressed)
+        first = Place.ready(begin(), toward, pressed)
     if pressed:
         try:
             plans = first.carries()
@@ -431,7 +440,7 @@ def places(begin, pressed=False, lifted=False, closing=False, tries=3, toward=No
             yield dict(kind='carry', success=False, no_plan=True, why=f'no plan: {error}'), first
             plans = []
         for plan in plans[:3]:
-            going = Place(begin(), toward, pressed)
+            going = Place.ready(begin(), toward, pressed)
             report = going.carried_out('carry', lambda: going.carry(plan), bend_mm=plan[0] * 1e3)
             yield report, going
             if report['success']:
@@ -527,7 +536,7 @@ class Push(Going):
 
 
 def pushes(begin, pressed=False, **_):
-    first, why = Push(begin()), None
+    first, why = Push.ready(begin()), None
     if pressed and first.recorder.request[5] > CLOSED + .05:
         why = 'the jaws hold the piece'
     elif planner.covered(first.demo.scene, first.demo.target):
@@ -542,7 +551,7 @@ def pushes(begin, pressed=False, **_):
         return
     for plans in groups:
         worked = False
-        for report, going in shortest(plans, lambda: Push(begin()), lambda going, plan: going.carried_out(plan[1], lambda: going.go(*plan[1:]), way_s=0. if plan[3] is None else len(plan[3]) * DT)):
+        for report, going in shortest(plans, lambda: Push.ready(begin()), lambda going, plan: going.carried_out(plan[1], lambda: going.go(*plan[1:]), way_s=0. if plan[3] is None else len(plan[3]) * DT)):
             yield report, going
             worked = report['success']
         if worked:

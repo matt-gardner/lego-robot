@@ -155,11 +155,11 @@ def keep_correction(args, attempt, trajectory, row, going, policy, first, target
 
 
 def earlier_result(folder, name):
-    """``{decision: (row, arrays)}`` of an earlier run that stay as they are: what worked without backing up."""
+    """``{decision: (row, arrays)}`` of an earlier run that stay as they are: what worked, unless the hand was stuck or backed up without trying less."""
     if folder is None:
         return {}
     rows = json.loads((folder / f'{name}.json').read_text())['decisions']
-    stay = {row['decision']: (row, {}) for row in rows if row['success'] and row['kind'] in ('carry on', 'straight')}
+    stay = {row['decision']: (row, {}) for row in rows if row['success'] and (row['kind'] != 'back up' or 'back_up_mm' in row['tries'][-1])}
     with np.load(folder / f'{name}.npz', allow_pickle=False) as file:
         for key in file.files:
             number = int(key.rpartition('_')[2])
@@ -197,7 +197,7 @@ def study(args, arm, attempt):
             raise RuntimeError(f'the attempt does not repeat: {off} rad at tick {tick}')
         if number < args.first_decision or number not in wanted:
             continue
-        if number in before:
+        if number in before and (before[number][0]['kind'] == 'carry on' or not continuation.is_stuck(trial.demo.recorder, arm)):
             rows.append(before[number][0])
             kept.update(before[number][1])
             continue
@@ -209,7 +209,7 @@ def study(args, arm, attempt):
                 raise RuntimeError('a kept state does not repeat the attempt')
         recorder = trial.demo.recorder
         row = dict(name=attempt['name'], decision=number, tick=tick, time_s=(tick - first) * DT, toward=toward.tolist(), jaw=float(recorder.request[5]),
-                   moved_mm=float(np.linalg.norm(trial.demo.pose[:3] - began) * 1e3), touched_before=bool(recorder.touched_piece), tries=[])
+                   moved_mm=float(np.linalg.norm(trial.demo.pose[:3] - began) * 1e3), touched_before=bool(recorder.touched_piece), stuck=continuation.is_stuck(recorder, arm), tries=[])
         closed = tick > first and continuation.shut(np.asarray(recorder.requested[first:], float)) is not None
         if args.before_contact and (closed or recorder.touched_piece or continuation.arm_touches(recorder.world)):
             break

@@ -6,7 +6,7 @@ LEVEL = [1., 0., 0., 0.]
 
 
 def row(decision, x=.2, moment='hovering', **changes):
-    return dict(dict(decision=decision, kind='small move', moment=moment, moved=0., hand=np.r_[x, 0., .02, LEVEL], grasp=[.25, 0., .01, *LEVEL], rise=.005, frames=80, first_choice=True), **changes)
+    return dict(dict(decision=decision, kind='small move', moment=moment, moved=0., hand=np.r_[x, 0., .02, LEVEL], grasp=[.25, 0., .01, *LEVEL], rise=.005, frames=80, spreads=1., order_ahead=.2, first_choice=True), **changes)
 
 
 def numbers(rows):
@@ -15,9 +15,17 @@ def numbers(rows):
 
 
 def test_each_reason_to_leave_one_out():
-    rows = [row(2), row(3, .22, frames=52), row(4, .24, first_choice=False), row(5, .26, rise=.03), row(6, .28, rise=.03, kind='straight')]
+    rows = [row(2), row(3, .22, frames=52), row(4, .24, first_choice=False), row(5, .26, rise=.03), row(6, .28, rise=.03, kind='straight'), row(7, .3, spreads=7.), row(8, .32, order_ahead=1.1)]
     chosen, left = numbers(rows)
-    assert chosen == [2, 6] and sorted(left.values()) == [0, 1, 1, 1]
+    assert chosen == [2, 6] and sorted(left.values()) == [0, 1, 1, 1, 1, 1]
+
+
+def test_an_abrupt_first_target_counts_more_than_a_late_one():
+    before, plan = np.zeros(6), np.zeros((50, 6))
+    plan[30:, 0] = np.radians(15.)
+    assert selection.spreads(plan, before) < 1.01
+    plan[0, 0] = np.radians(15.)
+    assert 59 < selection.spreads(plan, before) < 61
 
 
 def test_nearly_the_same_hand_must_get_nearly_the_same_answer():
@@ -37,7 +45,8 @@ def test_no_attempt_fills_the_set():
 
 def test_an_attempt_is_described_by_the_measured_motion():
     sites = np.array([[.2, 0., .02], [.21, 0., .03], [.23, 0., .01], [.23, 0., .06]])
-    kept = {'site_2': sites, 'phase_2': np.array(['approach', 'approach', 'close', 'lift']), 'arm_poses_2': np.tile([0., 0., 0., *LEVEL], (4, 6, 1))}
+    kept = {'site_2': sites, 'phase_2': np.array(['approach', 'approach', 'close', 'lift']), 'arm_poses_2': np.tile([0., 0., 0., *LEVEL], (4, 6, 1)),
+            'joints_2': np.zeros((4, 6)), 'planner_2': np.zeros((60, 6)), 'applied_before_2': np.zeros(6)}
     done = dict(name='a', decision=2, success=True, kind='small move', stage='before contact', moved_mm=1., mm_end=9.,
                 tries=[dict(grasp=[.23, .02, .01, *LEVEL]), dict(grasp=[.23, 0., .01, *LEVEL])])
     found, = selection.describe(dict(decisions=[done, dict(done, decision=3, success=False)]), kept)

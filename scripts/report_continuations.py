@@ -25,9 +25,10 @@ def main():
     states = [state for result in results for state in result['states']]
     errors = Counter(result['error'][:90] for result in results if 'error' in result)
     rows = [dict(row, pile=state['recording'].split('/')[0], state=state['id'], shift=state['shift_mm']) for state in states for row in state['rows']]
-    print(f"{len(states)} states on {len({state['recording'].split('/')[0] for state in states})} piles; {len(rows)} commands asked; {sum(row['success'] for row in rows)} saved; "
+    print(f"{len(states)} states on {len({state['recording'].split('/')[0] for state in states})} piles; {len(rows)} commands asked; {sum(row['success'] for row in rows)} worked, {sum(bool(row.get('saved')) for row in rows)} of them saved; "
+          f"left out {dict(Counter(row['left_out'] for row in rows if row.get('left_out')))}; from a stuck hand {sum(bool(row.get('stuck')) for row in rows)}; "
           f"{len(errors) and sum(errors.values())} errors {dict(errors)}")
-    kept = [row for row in rows if row['success']]
+    kept = [row for row in rows if row.get('saved')]
     groups = defaultdict(list)
     for row in kept:
         groups[row['state']].append(row)
@@ -51,7 +52,7 @@ def main():
         print('  failed:', dict(Counter(str(row['why'])[:60] for row in asked if not row['success'] and row not in idle).most_common(9)))
         if args.lists:
             (args.out / 'lists').mkdir(exist_ok=True)
-            (args.out / 'lists' / f'{command}.txt').write_text(''.join(row['saved'] + '\n' for row in good))
+            (args.out / 'lists' / f'{command}.txt').write_text(''.join(row['saved'] + '\n' for row in good if row['saved']))
 
 
 if __name__ == '__main__':

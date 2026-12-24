@@ -31,6 +31,8 @@ from planner_takeover import Moment, advance, at_frames
 from so101 import arm_planner as planner
 from so101 import command_continuation as continuation
 from so101 import demo_recorder
+from so101 import grasp_continuation as grasping
+from so101.correction_selection import FARTHEST_ORDER, MOST_SPREADS, spreads
 from so101.demo_recorder import DT, ENGINE_SETTINGS, ENGINE_SHA256
 from so101.episodes import Slot
 from so101.grasp_continuation import LEVER, aim, arm_touches, both_jaws_press, move_hand, shut, turn_between
@@ -41,7 +43,6 @@ from so101.trajectory_data import BOX_GOAL, load_trajectory, save_trajectory
 COMMANDS = ('view', 'place', 'push', 'grasp')
 SHIFTED, SHIFT_MM, UP_MM = .75, (5., 40.), (-10., 20.)  # Share of states with the hand shifted, how far sideways, and how far up.
 LEAST_PIXELS = 600  # Of another target in the wrist image, so that there is something to tell the targets apart by.
-FAR_ORDER_DEG = np.array([9., 7., 6., 9., 28.])  # Recordings show no order farther from the measured joint than this.
 WITHIN = .1, .33  # Metres from the arm's axis: farther pieces are out of reach.
 NEAR = .04  # Metres from hand to piece.
 BLEND = 250  # Ticks over which PolicyTrial shifts the hand.
@@ -153,7 +154,7 @@ def keep(args, recording, going, row, state):
         outcome={key: value for key, value in last.items() if key.endswith(('_mm', '_ticks', '_share', '_pixels', '_centre', '_deg')) or key in ('strokes', 'lifts', 'ends')},
         correction=dict(attempt=state['id'], decision=state.get('decision', row['variant']), decision_tick=tick, policy_from_tick=state['policy_from_tick'], recording=state['recording'], late=state['late'],
                         weights=state['weights'], **{key: state[key] for key in ('source_state', 'policy') if key in state}, variant=row['variant'],
-                        kind=last['kind'], tries=row['tries'], state_repeats=True, moment=row['moment'], stage=row['stage'], differs=row['differs'], shift_mm=state['shift_mm'],
+                        kind=last['kind'], tries=row['tries'],        state_repeats=True, stuck=row['stuck'], order_ahead=row['order_ahead'], spreads=row['spreads'], moment=row['moment'], stage=row['stage'], differs=row['differs'], shift_mm=state['shift_mm'],
                         same_state=dict(id=state['id'], original_target=state['own'][1], original_command=state['own'][0], original_goal=state['own'][2], target_pixels=row['target_pixels'])))
     return str(save_trajectory(args.out / 'trajectories', doc, channels, piles=args.data / 'piles'))
 
@@ -191,12 +192,7 @@ def policy_states(args, arm, name, seed, rng):
     trial = PolicyTrial(arm, recording, None, line['late'], dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS))
     first, chosen = len(trial.demo.recorder.requested), []
     hands = [arm.site(motion['tick_joint_positions_rad'][tick]) for tick, _ in taken]
-    def followed(tick):
-        """Whether the hand was about where it was told to be. A blocked hand is not, and would swing free."""
-        order = motion['requested_joint_targets_rad'][max(tick - 1, 0)][:5]
-        return (np.abs(np.degrees(order - motion['tick_joint_positions_rad'][tick][:5])) <= FAR_ORDER_DEG).all()
-    usable = [k for k in range(len(taken)) if followed(taken[k][0])]
-    for k in rng.permutation(usable):
+    for k in rng.permutation(len(taken)):
         if len(chosen) < (1 if line['success'] else args.decisions) and all(
                 abs(taken[k][0] - taken[j][0]) * DT >= 1. and np.linalg.norm(hands[k][:3] - hands[j][:3]) + LEVER * turn_between(hands[k][3:], hands[j][3:]) > .008 for j in chosen):
             chosen.append(k)
@@ -205,7 +201,7 @@ def policy_states(args, arm, name, seed, rng):
         if off := advance(trial, motion, tick):
             raise RuntimeError(f'the attempt does not repeat: {off} rad at tick {tick}')
         state = dict(id=f"{folder.name.removeprefix('attempts-')}-{attempt}-{k}", recording=line['trajectory'], late=line['late'], tick=tick, policy_from_tick=first, shift_mm=float(line.get('beside_mm') or 0), seed=seed, weights=line['weights'],
-                     policy=dict(set=folder.name, attempt=attempt, decision=int(k), of=len(taken), blocked=len(taken) - len(usable), success=line['success'], start=line['kind']), decision=int(k))
+                     policy=dict(set=folder.name, attempt=attempt, decision=int(k), of=len(taken), success=line['success'], start=line['kind']), decision=int(k))
         yield recording, trial, state, plan, lambda again: advance(again, motion, min(tick + 100, len(motion['requested_joint_targets_rad']))) == 0
 
 
@@ -260,7 +256,12 @@ def answer(args, arm, recording, state, begin_at, ahead, scene, hand, touched, p
     last = row['tries'][-1] if row['tries'] else dict(success=False, no_plan=True, why='no plan: nothing to try', kind=None)
     row.update(success=last['success'], kind=last['kind'], why=last['why'], seconds=time.time() - began)
     if row['success']:
-        row.update(seconds_long=(len(going.recorder.requested) - state['tick']) * DT, saved=keep(args, recording, going, row, state))
+        recorder, tick = going.recorder, state['tick']
+        applied, joints = np.asarray(recorder.applied[tick - 1]), np.asarray(recorder.q[tick])
+        row.update(stuck=grasping.is_stuck(begin_at().demo.recorder, arm), order_ahead=float((np.abs(np.degrees(applied - joints)[:5]) / FARTHEST_ORDER).max()),
+                   spreads=spreads(at_frames(recorder.requested, tick, 50), applied), seconds_long=(len(recorder.requested) - tick) * DT)
+        row['left_out'] = 'the order was too far ahead of the hand' if row['order_ahead'] > 1 else 'the answer changes too abruptly' if row['spreads'] > MOST_SPREADS else None
+        row['saved'] = None if row['left_out'] else keep(args, recording, going, row, state)
     return row
 
 
