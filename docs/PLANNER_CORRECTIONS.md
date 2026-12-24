@@ -1,6 +1,6 @@
 # Planner corrections as training examples
 
-Status: loader written and tested on the CPU with stand-in rendering. No training has used it, and nothing in the live SFT view changed.
+Status: loader and trainer options (`--corrections`, `--corrections-batch`, `--corrections-weight`) tested on the CPU with stand-in rendering. No training has used them, and nothing in the live SFT view changed.
 
 ## What a correction is
 
@@ -16,6 +16,10 @@ An ordinary recording (`trajectory.json` + `motion.npz`) of one uninterrupted ep
 | `decision_tick` | control tick at which the planner takes over; must be a camera frame |
 | `kind`, `weights` | how the planner went on; which weights played |
 | `state_repeats` | true: joints at the decision equal those of the attempt to the bit |
+| `moment` | `hovering`, `late`, `early` or `close and lift`; without it the decision's number tells early from late |
+| `source_state` | `recording` if the state comes from a recording and no policy was involved; then `weights` may be null |
+| `same_state` | `id` of the state, if several recordings start in it with different targets |
+| `use` | `evaluation only` for states on validation piles; no trainer takes these |
 
 Further fields may be there and are ignored. Every correction needs its own `recording_id` and `recording_sha256`.
 
@@ -25,17 +29,23 @@ Place: `data/corrections/<set>/trajectories/pile_NNNN/traj_<id>/`. Pile and robo
 
 1. **Targets are the planner's only.** A window starts at the decision frame or later. The three frames before it are history: what the policy did, which is right as input.
 2. **Row k is the requested target at frame k after the start**, stored as the change from the target applied just before it, as in all our training.
-3. **At least 53 frames from the decision on** (1.8 s), or there is no window. This is the existing rule for recordings.
+3. **At least 53 frames from the decision on** (1.8 s), or there is no window. Longer standstills are cut out as in any recording, but a window that begins before the arm comes to rest may run on into the recorded hold: "move a little, then stay" is worth learning.
 4. **Never into the main view.** `add_new` refuses anything with a `correction` entry. The set gets its own view beside it.
 5. **Only training piles.** Refused: piles of the validation set, reserved ones and those kept for later sets.
 6. **Only confirmed successes** by the recorder's own check.
 7. **Never shifted off the path.** These states are off it already.
 
+## One state, several targets
+
+Recordings with the same `same_state.id` must agree to the bit up to the decision; one that does not is left out. When a window that starts at the decision is drawn, up to three other targets of its state come into the same batch, with the same noise. So only the target tells their answers apart.
+
+On validation piles the same construction is a test (`so101.same_state`, `--same-state`): the error of each plan, and `separation`, how far the policy's plans for two targets part along the way the planner's do. 1 is as far as the planner's, 0 means that the target makes no difference.
+
 ## Into a batch
 
 `publish_corrections(root, main_view)` builds the view and returns a reason for each recording left out. `CorrectionBatches` renders and assembles windows with the same code as every other example, scaled with the model's own numbers.
 
-Each attempt counts the same, however many corrections it has. Half of the windows start at the decision, the rest later (`at_decision`). The choice can be saved and continued.
+First the moment is drawn (`MOMENTS`: hovering 40%, late 30%, early 15%, close and lift 15%). Within a moment each attempt counts the same, however many corrections it has. Half of the windows start at the decision, the rest later (`at_decision`). The choice can be saved and continued.
 
 A separate loader, because the main one makes passes without overlapping windows and wants 32 at a time in four commands. A small set of grasps would leave it waiting.
 
