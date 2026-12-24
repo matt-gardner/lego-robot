@@ -101,9 +101,18 @@ far; recorded targets succeeded in all that were tried.
 with half of them holding still. At that rate collecting takes about 100 seconds per update. The gradient step is not
 measured. SFT and RL training share one GPU, so RL replaces the SFT run while it is on.
 
-## Decided by the coordinator (Dec 23)
+## Measured, and decided by the coordinator (Dec 23)
 
-1. RL starts from j, once its correction training has been judged, also on the same offset late starts as i.
-2. SFT training stops while RL runs; recording and publishing go on.
-3. 16 starts with 8 episodes each.
-4. The trainer and its tests are built now. The first RL run waits for Matt's decision.
+* Matt allowed RL to start once we judge it ready.
+* 32 slots give 2,260 grasp episodes an hour from 2 s before the close, 48 slots 2,193, 16 slots 1,911. The GPU is the
+  limit: rendering and the policy share it.
+* Noise 0.1 costs little: 96 of 128 successes against 99 without noise, and 13 instead of 8 of 16 groups are mixed.
+* The gradient takes most of an update if all decisions are used. `--decisions` takes a random few per episode and
+  weighs them so that the gradient is right on average.
+* 16 decisions per gradient batch. With 32, the process held 57 GB.
+* The first run starts from the best of i2, j and k on the same validation starts, on engine 0.6.23.
+* 16 starts with 8 episodes each. SFT training stops while RL runs; recording goes on.
+* An SFT-only control with the same learning time follows, from the same weights.
+
+Run it with `scripts/train_rl.py`, started through `scripts/sync_gpu_dashboard.py --local`. Every start of the trainer needs
+fresh server folders. Started again with the same output folder, it continues after the last finished update.
