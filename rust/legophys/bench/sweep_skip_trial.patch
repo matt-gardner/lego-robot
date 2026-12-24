@@ -1,0 +1,198 @@
+diff --git a/rust/legophys/src/lib.rs b/rust/legophys/src/lib.rs
+index c7d04bb4..e22269e8 100644
+--- a/rust/legophys/src/lib.rs
++++ b/rust/legophys/src/lib.rs
+@@ -64,7 +64,7 @@ const CONFIG_KEYS: &[&str] = &[
+     "LEGOPHYS_STICK_NOREFINE", "LEGOPHYS_STICK_COLLAPSE", "LEGOPHYS_STICK_SKIP_CERTIFIED", "LEGOPHYS_STICK_DS_THETA",
+     "LEGOPHYS_STICK_SWEEPS", "LEGOPHYS_STICK_R1", "LEGOPHYS_STICK_R2", "LEGOPHYS_STICK_DYN_FRAC", "LEGOPHYS_MERGE_SUM_WARM",
+     "LEGOPHYS_GEN_SETTLE_SWITCH", "LEGOPHYS_INITIAL_REPAIR",
+-    "LEGOPHYS_REST_REUSE", "LEGOPHYS_REST_LIMIT", "LEGOPHYS_STILL_PAIRS", "LEGOPHYS_GRIP_SWEEPS",
++    "LEGOPHYS_REST_REUSE", "LEGOPHYS_REST_LIMIT", "LEGOPHYS_STILL_PAIRS", "LEGOPHYS_GRIP_SWEEPS", "LEGOPHYS_GRIP_TOL",
+ ];
+ 
+ static EFFECTIVE_CONFIG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+@@ -556,9 +556,41 @@ fn stick_first(
+     let stage_t0 = std::time::Instant::now();
+     let mut stg = [0f64; 8];
+     let nb = b.len();
++    let fixed: Vec<bool> = b.iter().map(|x| x.inverse_mass == 0. && x.inverse_inertia.iter().all(|e| *e == 0.)).collect();
++    // Islands of non-fixed bodies (fixed for the whole call).
++    let mut parent: Vec<usize> = (0..nb).collect();
++    fn find(p: &mut [usize], mut x: usize) -> usize {
++        while p[x] != x {
++            p[x] = p[p[x]];
++            x = p[x];
++        }
++        x
++    }
++    for c in contacts.iter() {
++        let [a, d] = c.pair;
++        if !fixed[a] && !fixed[d] {
++            let (ra, rd) = (find(&mut parent, a), find(&mut parent, d));
++            parent[ra] = rd;
++        }
++    }
++    let root: Vec<usize> = (0..nb).map(|i| find(&mut parent, i)).collect();
++    let mut excluded_root = vec![false; nb];
++    for (i, &x) in exclude.iter().enumerate().take(nb) {
++        if x && !fixed[i] {
++            excluded_root[root[i]] = true;
++        }
++    }
++    // An excluded island always keeps its PGS result, whatever comes out below: with no other island there is nothing
++    // to find out. (Every group the arm touches is excluded, and it is usually the only one left to solve.)
++    let decided = |c: &Contact| {
++        let owner = if !fixed[c.pair[0]] { c.pair[0] } else { c.pair[1] };
++        fixed[owner] || excluded_root[root[owner]]
++    };
++    if !collapse_on() && !diag && contacts.iter().all(decided) {
++        return;
++    }
+     let saved_b: Vec<(V, V)> = b.iter().map(|x| (x.velocity, x.spin)).collect();
+     let saved_c: Vec<V> = contacts.iter().map(|c| c.impulse).collect();
+-    let fixed: Vec<bool> = b.iter().map(|x| x.inverse_mass == 0. && x.inverse_inertia.iter().all(|e| *e == 0.)).collect();
+     // Per-row local basis and safe block step 1/lambda_max(B'KB).
+     let rows: Vec<([V; 3], f64)> = contacts
+         .iter()
+@@ -600,29 +632,6 @@ fn stick_first(
+         bs[0] * l.x + bs[1] * l.y + bs[2] * l.z
+     };
+     let mut sweeps = 0;
+-    // Islands of non-fixed bodies (fixed for the whole call).
+-    let mut parent: Vec<usize> = (0..nb).collect();
+-    fn find(p: &mut [usize], mut x: usize) -> usize {
+-        while p[x] != x {
+-            p[x] = p[p[x]];
+-            x = p[x];
+-        }
+-        x
+-    }
+-    for c in contacts.iter() {
+-        let [a, d] = c.pair;
+-        if !fixed[a] && !fixed[d] {
+-            let (ra, rd) = (find(&mut parent, a), find(&mut parent, d));
+-            parent[ra] = rd;
+-        }
+-    }
+-    let root: Vec<usize> = (0..nb).map(|i| find(&mut parent, i)).collect();
+-    let mut excluded_root = vec![false; nb];
+-    for (i, &x) in exclude.iter().enumerate().take(nb) {
+-        if x && !fixed[i] {
+-            excluded_root[root[i]] = true;
+-        }
+-    }
+     // perf (LEGOPHYS_STICK_SKIP_CERTIFIED=1): an island the exact path certified on the previous solve, with the
+     // same body set and row signature, skips the iterative CCP sweeps and goes straight to the exact path.
+     let skip_on = exact_on() && exact_this_substep() && crate::env_on("LEGOPHYS_STICK_SKIP_CERTIFIED");
+@@ -1177,6 +1186,14 @@ fn stick_first(
+     }
+ }
+ 
++/// LEGOPHYS_SWEEP_SKIP=v: within a solve, leave a row out of the sweeps while its last update changed no speed by more
++/// than v mm/s and neither of its bodies has changed by more than v (v / 10 rad/s) since. Work then follows the pieces
++/// that change; nothing is held, since any larger change brings the row back in the same sweep.
++fn sweep_skip() -> f64 {
++    static V: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
++    *V.get_or_init(|| std::env::var("LEGOPHYS_SWEEP_SKIP").ok().and_then(|s| s.parse().ok()).unwrap_or(0.))
++}
++
+ fn solve_with(
+     b: &mut [Body],
+     contacts: &mut [Contact],
+@@ -1245,6 +1262,16 @@ fn solve_with(
+     let mut version = vec![0u32; if skip_rows { b.len() } else { 0 }];
+     let mut seen: Vec<(bool, u32, u32)> = vec![(false, 0, 0); if skip_rows { contacts.len() } else { 0 }];
+     let mut before: Vec<(V, V)> = Vec::new();
++    // LEGOPHYS_SWEEP_SKIP=v, see `sweep_skip`: speeds at which each body last counted as changed.
++    let near = if warm_start { sweep_skip() } else { 0. };
++    let mut anchor: Vec<(V, V)> = if near > 0. { b.iter().map(|x| (x.velocity, x.spin)).collect() } else { Vec::new() };
++    let moved = |x: &Body, at: &mut (V, V)| {
++        let far = (x.velocity - at.0).amax() > near || (x.spin - at.1).amax() > 0.1 * near;
++        if far {
++            *at = (x.velocity, x.spin);
++        }
++        far
++    };
+     // A body with zero inverse mass/inertia and +0 velocity/spin is an exact
+     // fixed point of apply(): +0 + (x * 0) = +0 for every finite x (including
+     // -0 products), so its apply is skipped.
+@@ -1268,7 +1295,13 @@ fn solve_with(
+         // extra() sees the contacts as they stand at the start of the sweep
+         // (the live rolling bound reads its loads here).
+         residual = extra(b, contacts);
+-        if skip_rows {
++        if near > 0. {
++            for (i, x) in b.iter().enumerate() {
++                if moved(x, &mut anchor[i]) {
++                    version[i] = version[i].wrapping_add(1);
++                }
++            }
++        } else if skip_rows {
+             for (i, (x, (v0, s0))) in b.iter().zip(&before).enumerate() {
+                 if !bits_eq(&x.velocity, v0) || !bits_eq(&x.spin, s0) {
+                     version[i] = version[i].wrapping_add(1);
+@@ -1342,7 +1375,15 @@ fn solve_with(
+             }
+             c.impulse = next;
+             residual = residual.max(delta.norm_squared());
+-            if skip_rows {
++            if near > 0. {
++                for i in [a, d] {
++                    if !fixed[i] && moved(&b[i], &mut anchor[i]) {
++                        version[i] = version[i].wrapping_add(1);
++                    }
++                }
++                let quiet = delta.norm() * b[a].inverse_mass.max(b[d].inverse_mass) <= near;
++                seen[ci] = (quiet, version[a], version[d]);
++            } else if skip_rows {
+                 // A zero update can still flip a signed zero (-0 + 0 = +0): count
+                 // any bit change as a body change so skipping stays bit-exact.
+                 let changed_a = pre.map_or(true, |p| !bits_eq(&p[0], &b[a].velocity) || !bits_eq(&p[1], &b[a].spin));
+diff --git a/rust/legophys/src/pile.rs b/rust/legophys/src/pile.rs
+index 533d5e19..1c1677f2 100644
+--- a/rust/legophys/src/pile.rs
++++ b/rust/legophys/src/pile.rs
+@@ -2422,6 +2422,13 @@ fn arm_pile_legacy() -> bool {
+     *F.get_or_init(|| std::env::var_os("LEGOPHYS_ARM_PILE_LEGACY").is_some_and(|v| v != "0"))
+ }
+ 
++/// LEGOPHYS_GRIP_TOL=v: while the arm touches a piece, stop sweeping once no impulse changes by more than sqrt(v) in a
++/// sweep. Unset: all sweeps are run.
++fn grip_tolerance() -> f64 {
++    static T: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
++    *T.get_or_init(|| std::env::var("LEGOPHYS_GRIP_TOL").ok().and_then(|s| s.parse().ok()).unwrap_or(0.))
++}
++
+ /// Solver steps an arm world takes per tick: the arm's rows are solved once per substep when the pile physics is
+ /// unified with it, so a cached row impulse acts over dt / this.
+ #[cfg(feature = "python")]
+@@ -3515,11 +3522,14 @@ fn advance_scene(
+             }
+             // The pile at rest used to keep the solver sweeping to its limit; without it a gripped or pushed group would
+             // stop at the tolerance, short of the accuracy it had. Such groups keep all their sweeps.
+-            let tolerance = if plan.as_ref().is_some_and(|p| p.arm) { 0. } else { 1e-6 };
++            let tolerance = if plan.as_ref().is_some_and(|p| p.arm) { grip_tolerance() } else { 1e-6 };
+             // LEGOPHYS_GRIP_SWEEPS=N: the arm's own contacts are swept N times per sweep of the pile. A gram held
+             // between heavy jaws converges slowly; stopped early, the grip force jumps from tick to tick and the
+             // piece creeps out. Only these few rows need it.
+             let grip_sweeps = crate::env_flag_usize("LEGOPHYS_GRIP_SWEEPS").unwrap_or(1).max(1);
++            let mut largest_seen = Vec::new();
++            let solving_len = solving.len();
++            let grip_trace = std::env::var_os("LEGOPHYS_DIAG_GRIP").is_some();
+             solve_with(bodies, solving, per, tolerance, true, |b, c| {
+                 let mut largest = if rolling.is_empty() { 0. } else { crate::rolling::sweep(&mut rolling, b, c) };
+                 for _ in 0..grip_sweeps {
+@@ -3529,8 +3539,13 @@ fn advance_scene(
+                         break;
+                     }
+                 }
++                if grip_trace { largest_seen.push(largest.sqrt()); }
+                 largest
+             });
++            if grip_trace && plan.as_ref().is_some_and(|p| p.arm) {
++                let at = |i: usize| largest_seen.get(i).copied().unwrap_or(0.);
++                eprintln!("GRIPTRACE sweeps {} rows {} change {:.1e} {:.1e} {:.1e} {:.1e} {:.1e} {:.1e}", largest_seen.len(), solving_len, at(0), at(8), at(32), at(128), at(256), at(510));
++            }
+             let mut couples = if rest_on || led { crate::rolling::ledger_couples(&rolling) } else { Vec::new() };
+             if let Some(mut p) = plan {
+                 for (&ci, c) in p.open.iter().zip(open) {
