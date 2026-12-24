@@ -19,6 +19,7 @@ from so101.trajectory_data import iter_trajectories, policy_rows
 
 # When in a grasp the planner took over, and how often each is drawn. Hovering beside the piece is what the policy cannot leave.
 MOMENTS = {'hovering': .4, 'late': .3, 'early': .15, 'close and lift': .15}
+EVALUATION = 'evaluation only'
 TARGETS = 4  # Most targets of one state in a batch.
 NEEDED = ('attempt', 'decision', 'decision_tick', 'kind')
 
@@ -77,15 +78,17 @@ def beginning(trajectory):
     return found.hexdigest()
 
 
-def refusal(trajectory, main, waiting=()):
-    """Why this recording cannot be used as a correction beside the view ``main``, or ''."""
+def refusal(trajectory, main, waiting=(), evaluation=False):
+    """Why this recording cannot be used as a correction beside the view ``main``, or ''. With ``evaluation`` only validation piles are."""
     doc, report = trajectory.doc, main.report
     entry = doc.get('correction')
     if not entry:
         return 'not a correction'
     if missing := [name for name in NEEDED if entry.get(name) is None]:
         return f'its correction entry lacks {", ".join(missing)}'
-    if entry.get('use'):
+    if evaluation and entry.get('use') != EVALUATION:
+        return 'not marked for evaluation'
+    if entry.get('use') and not evaluation:
         return f"kept for {entry['use']}"
     if entry.get('weights') is None and entry.get('source_state') != 'recording':
         return 'its correction entry names no weights'
@@ -102,7 +105,10 @@ def refusal(trajectory, main, waiting=()):
     held = {row['pile_sha256'] for row in report['reserved_entries']} | set(report.get('validation_piles', {}).values()) | set(waiting)
     validation = {report['segments'][key]['trajectory'] for key in report['validation_segments']}
     held |= {row['pile_sha256'] for row in report['recordings'].values() if row['trajectory'] in validation}
-    if doc['pile_sha256'] in held:
+    if evaluation:
+        if doc['pile_sha256'] not in {row['pile_sha256'] for row in report['recordings'].values() if row['trajectory'] in validation} | set(report.get('validation_piles', {}).values()):
+            return 'its pile is not in the validation set'
+    elif doc['pile_sha256'] in held:
         return 'its pile is kept for validation'
     if doc['recording_sha256'] in {row['recording_sha256'] for row in report['recordings'].values()}:
         return 'it has the identity of an ordinary recording'
@@ -114,19 +120,20 @@ def refusal(trajectory, main, waiting=()):
     return ''
 
 
-def publish_corrections(root, main):
+def publish_corrections(root, main, evaluation=False):
     """Make the view of all corrections in ``root/trajectories``, with the scaling and the held-out piles of the view ``main``.
 
-    Returns the view and the reason for each recording left out.
+    Returns the view and the reason for each recording left out. ``evaluation`` makes a view of states on validation
+    piles instead, which no trainer opens.
     """
     root, skipped, names, states = Path(root), {}, set(), {}
     report = dict(segments={}, train_segments=[], validation_segments=[], recordings={}, reserved_entries=main.report['reserved_entries'], prefix_audit=[],
-                  normalization=main.report['normalization'], validation_closed=True, made_for=main.revision, corrections={})
+                  normalization=main.report['normalization'], validation_closed=True, made_for=main.revision, corrections={}, **({'use': EVALUATION} if evaluation else {}))
     waiting = upcoming_piles(main.root.parents[1]).values()
     for trajectory in iter_trajectories(root / 'trajectories'):
         doc = trajectory.doc
         rid, name = doc['recording_id'], f"{doc['pile_id']}/{doc['trajectory_id']}"
-        reason = refusal(trajectory.validate(), main, waiting)
+        reason = refusal(trajectory.validate(), main, waiting, evaluation)
         if not reason and (rid in names or doc['recording_sha256'] in names):
             reason = 'another correction has the same identity'
         state = (doc.get('correction') or {}).get('same_state')
@@ -221,11 +228,13 @@ class CorrectionBatches:
     off the path: these states are off it already.
     """
 
-    def __init__(self, store, make_dataset, *, seed=0, at_decision=.5, workers=1, renderer=None, pool=None):
+    def __init__(self, store, make_dataset, *, seed=0, at_decision=.5, workers=1, renderer=None, pool=None, use=None):
         from so101.control_model.rolling_native_loader import DatasetBridge
         from so101.control_model.rolling_resident import Snapshot
 
         self.snapshot = Snapshot(store)
+        if self.snapshot.view.report.get('use') != use:
+            raise ValueError(f"this set is for {self.snapshot.view.report.get('use') or 'training'}")
         self.windows = CorrectionWindows(self.snapshot, seed, at_decision)
         dataset = make_dataset(self.snapshot.root)
         self.index = {f"{dataset.episodes[episode][1]['recording_sha256']}:{frame}": i for i, ((episode, _), frame) in enumerate(zip(dataset.samples, dataset.first_frames, strict=True))}

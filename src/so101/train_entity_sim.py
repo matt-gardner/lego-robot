@@ -148,7 +148,8 @@ def resume_training_log(saved: dict, requested_config: dict, step: int,
         if name in requested_config:
             previous_config.setdefault(name, False)
     execution_defaults = {"gradient_accumulation": False, "micro_batch_size": 16, "off_path": 0., "box_to_base": 0., "hide_past": 0.,
-                          "corrections": None, "corrections_batch": 0, "corrections_weight": 0.}
+                          "corrections": None, "corrections_batch": 0, "corrections_weight": 0.,
+                          "same_state": None}
     if (requested_config.get('pile_sampler',{}).get('mode')=='parallel' and previous_config.get('batch_size')==1 and requested_config.get('batch_size')==8 and previous_config.get('pile_sampler')==requested_config['pile_sampler'] and saved.get('pile_consumed_cursor')==step):
         execution_defaults['batch_size']=1  # recorded boundary migration, not an optimizer reset
     if (previous_config.get('batch_size')==8 and requested_config.get('batch_size')==32 and requested_config.get('micro_batch_size')==32 and requested_config.get('pile_sampler',{}).get('mode')=='parallel' and previous_config.get('pile_sampler')==requested_config['pile_sampler'] and saved.get('ready_shuffle_contract')=='ready-pile-shuffle-v1' and saved.get('pile_consumed_cursor')==sum(r['batch_size'] for r in saved['steps'])):
@@ -596,6 +597,7 @@ def train(
     corrections: Path | None = None,
     corrections_batch: int = 0,
     corrections_weight: float = 0.,
+    same_state: Path | None = None,
 ) -> None:
     if not (0 <= box_to_base and 0 <= hide_past < 1 and corrections_weight >= 0 and corrections_batch >= 0 and corrections_batch % 2 == 0):
         raise ValueError("box_to_base and corrections_weight are at least 0, hide_past is a chance, corrections come in even numbers")
@@ -710,7 +712,7 @@ def train(
         raise ValueError("The checkpoint has other motion inputs; stage_rolling_continuation.py --add-motion-inputs can add them")
     if not 0 <= off_path <= 1 or off_path and view is None:
         raise ValueError("off_path is a chance, and only recordings of an SFT view can be shifted")
-    if (box_to_base or hide_past or corrections) and view is None:
+    if (box_to_base or hide_past or corrections or same_state) and view is None:
         raise ValueError("box_to_base, hide_past and corrections are for training from an SFT view")
     parts = {name: True for name, used in (("role_only_tracking", box_to_base), ("hideable_past", hide_past)) if used}
     if resume_state is not None:
@@ -795,6 +797,7 @@ def train(
             "micro_batch_size": micro_batch_size, "off_path": off_path,
             "box_to_base": box_to_base, "hide_past": hide_past, "corrections": str(corrections) if corrections is not None else None,
             "corrections_batch": corrections_batch, "corrections_weight": corrections_weight,
+            "same_state": str(same_state) if same_state is not None else None,
         },
         "dataset": {
             "episodes": len(dataset.episodes), "frames": len(dataset),
@@ -949,6 +952,10 @@ def train(
         from so101.corrections import CorrectionBatches, Prefetched
         corrected = Prefetched(CorrectionBatches(corrections, make_ds, seed=seed, renderer={'samples': render_samples}), corrections_batch, log.get('corrections_state'))
         atexit.register(corrected.close)
+    targets_panel = None
+    if same_state is not None:
+        from so101.same_state import SameState
+        targets_panel = SameState(same_state, make_ds, seed=validation_seed, renderer={'samples': render_samples})
     box_ramp_start = log.setdefault('box_to_base_start', start_step - 1) if box_to_base else 0
     policy.model.box_to_base = 0.
     for step in range(start_step, steps + 1):
@@ -1130,7 +1137,10 @@ def train(
             row['checkpoint_save_seconds'] = last_save - save_started
         if dense_panel is not None and (step % validation_interval==0 or step==steps):
             optimizer.zero_grad(set_to_none=True);log['status']='evaluating';atomic_json(output/'sft_training.json',log)
-            metrics=dense_panel.evaluate(policy,entity_config,device,depth_mode,(action_coefficient,box_coefficient,offscreen_center_coefficient),step,start_step-1,row['samples_seen']);log['validation'].append(metrics);log['status']='training'
+            metrics=dense_panel.evaluate(policy,entity_config,device,depth_mode,(action_coefficient,box_coefficient,offscreen_center_coefficient),step,start_step-1,row['samples_seen'])
+            if targets_panel is not None:
+                metrics['same_state'] = targets_panel.evaluate(policy, entity_config, device, depth_mode, (action_coefficient, box_coefficient, offscreen_center_coefficient), dataset.normalization())
+            log['validation'].append(metrics);log['status']='training'
             save_best_weights(output / 'best', metrics, lambda path: save_entity_checkpoint(
                 path, policy, entity_config, source_checkpoint, dataset.normalization(), exist_ok=True))
             atomic_json(output/'sft_training.json',log)
@@ -1191,6 +1201,7 @@ def main() -> None:
     parser.add_argument("--corrections", type=Path, help="SFT view of planner corrections, data/corrections/<set>/sft; a second batch per step")
     parser.add_argument("--corrections-batch", type=int, default=0)
     parser.add_argument("--corrections-weight", type=float, default=0., help="Weight of the corrections' loss beside the main batch's loss of weight 1")
+    parser.add_argument("--same-state", type=Path, help="Evaluation set of one state with several targets, from publish_corrections(evaluation=True); scored at every validation")
     parser.add_argument("--warmup-fraction", type=float, default=.1)
     parser.add_argument("--validation-split", type=Path)
     parser.add_argument("--validation-interval", type=int, help="Steps between validations; 25 for an SFT view, otherwise 250")
@@ -1312,7 +1323,7 @@ def main() -> None:
         args.benchmark_only_allow_unadmitted,
         dense_segment_seconds=args.dense_segment_seconds, checkpoint_seconds=args.checkpoint_seconds,
         render_workers=args.render_workers, render_samples=args.render_samples, motion_inputs=args.motion_inputs, box_sights=args.box_sights, off_path=args.off_path,
-        box_to_base=args.box_to_base, hide_past=args.hide_past, corrections=args.corrections, corrections_batch=args.corrections_batch, corrections_weight=args.corrections_weight,
+        box_to_base=args.box_to_base, hide_past=args.hide_past, corrections=args.corrections, corrections_batch=args.corrections_batch, corrections_weight=args.corrections_weight, same_state=args.same_state,
     )
 
 

@@ -117,6 +117,7 @@ def main():
     parser.add_argument('--box-to-base', type=float, metavar='SHARE', help="train the base model with this share of the box loss's gradient from here on")
     parser.add_argument('--hide-past', type=float, metavar='CHANCE', help='chance from here on that a window hides the older frames of the arm history')
     parser.add_argument('--corrections', type=Path, nargs=3, metavar=('VIEW', 'PER_STEP', 'WEIGHT'), help='planner corrections beside the main batch from here on')
+    parser.add_argument('--same-state', type=Path, help='evaluation set of one state with several targets')
     parser.add_argument('--new-evaluation', action='store_true',
                         help='the view was corrected: continue the weights and optimizer with a new sampling plan and a fresh validation history')
     args = parser.parse_args()
@@ -181,7 +182,7 @@ def main():
         if '--off-path' in argv:
             del argv[argv.index('--off-path'):argv.index('--off-path') + 2]
         argv += ['--off-path', str(args.off_path)]
-    settings = {'--box-to-base': args.box_to_base, '--hide-past': args.hide_past}
+    settings = {'--box-to-base': args.box_to_base, '--hide-past': args.hide_past, '--same-state': args.same_state}
     if args.corrections:
         settings.update(zip(('--corrections', '--corrections-batch', '--corrections-weight'), args.corrections))
     for flag, value in settings.items():
