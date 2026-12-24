@@ -39,8 +39,15 @@ LOW_HEIGHT = 0.0065  # Tiles and plates lying flat, studs included.
 UNSUITED_SHARE = 0.1  # Chance of trying a low piece for a pickup, or a taller one for a push, relative to the suited kind.
 VIEW_PIXELS = 3072  # Visible target pixels required in a 640x480 wrist frame.
 PUSH = (.03, .30)  # Push distances in metres; reach is the real limit.
-PUSH_LEG = .07  # Way of one stroke before the jaws are placed anew.
+PUSH_PART = .04  # A first stroke that cannot reach the goal must get this far.
+JAW_FACE = np.array([-.005, 0., 0.])  # Middle of the closed jaws' broad side, seen from the grasp site.
+JAW_ROOM = .016  # Between the piece's outline and the grasp site while the jaws circle it.
+SAME_HEIGHT = .008  # A hand that rode up on the piece farther than this must rise to get off it.
+STEER_GAIN, STEER_MOST, STEER_UNTIL = 130., math.radians(60), .012  # Radians for each metre beside the jaws, at most; and metres from the goal.
 PUSH_GAP, CLEAR_GAP = .04, .07  # Least room around a push goal, and the room beyond which more is no better.
+STILL_STEP = .0002  # A piece that moves less than this between two camera frames is not being carried.
+CARRIED_ALONG = .08  # Another piece may come along this far with a placed one. Pieces that slipped off early came up to 65 mm.
+PUSH_NEAR, ANY_LENGTH_SHARE = .15, .25  # Longer pushes fail more often, so only this share of plans treats them alike.
 CLOSE_SHARE = 1 / 3  # Places that look for a goal beside other pieces first.
 CLOSE = 0.015  # Room between a piece at its goal and the nearest other piece that counts as beside it.
 
@@ -107,6 +114,30 @@ def surface_points(raw, spacing=0.002):
     points = np.vstack(points)
     points.flags.writeable = False
     return points
+
+
+def box_centre(points):
+    """Middle of the points' bounding box along the robot's axes. This is where a piece is: catalog origins may lie centimetres off."""
+    return (points.min(0) + points.max(0)) / 2
+
+
+def resting_centre(raw, pose):
+    """Bounding-box centre of a piece as it lies at ``pose``. A place goal is where this ends up, whichever side the piece rests on."""
+    return box_centre(surface_points(raw) @ rotation(pose[3:]).T) + pose[:3]
+
+
+def carried_along(hands, bodies, target):
+    """Metres that each piece travelled fixed to the hand while the target did too; rows are matching gripper and body poses.
+
+    The target's own entry is how far it was carried. A piece that only got pushed aside does not keep its place in the hand.
+    """
+    hands, bodies = np.asarray(hands, float), np.asarray(bodies, float)[..., :3]
+    turns = np.stack([rotation(hand[3:]) for hand in hands])
+    local = np.einsum('kji,knj->kni', turns, bodies - hands[:, None, :3])  # Every piece in the gripper's frame.
+    fixed = np.einsum('kij,knj->kni', turns[1:], local[:-1]) + hands[1:, None, :3]  # Where it goes if it stays there.
+    way = np.linalg.norm(fixed - bodies[:-1], axis=2)
+    along = (way > STILL_STEP) & (np.linalg.norm(fixed - bodies[1:], axis=2) < .3 * way)
+    return np.where(along & along[:, [target]], way, 0.).sum(0)
 
 
 def box_points(centre, half, quat, spacing=0.004):
@@ -335,8 +366,7 @@ class Scene:
         return np.vstack([*(c for i, c in enumerate(self.clouds) if i != target), *self.wall_points])
 
     def centre(self, target):
-        cloud = self.clouds[target]
-        return (cloud.min(0) + cloud.max(0)) / 2
+        return box_centre(self.clouds[target])
 
 
 def place_scene(parts, poses, walls, target, azimuth, radius, turn):
@@ -489,7 +519,7 @@ def plan_grasp(arm, scene, target, rng, tries=40):
 
 
 def carry_path(arm, site, heading, pitch, piece, cloud, goal, seed):
-    """Joints carrying a held piece to ``goal`` and lowering it onto the table.
+    """Joints carrying a held piece until its bounding-box centre is over ``goal``, then lowering it onto the table.
 
     ``site`` and ``piece`` are the measured gripper and piece poses. On the way
     the gripper turns with the arm's azimuth and straightens to vertical.
@@ -501,9 +531,10 @@ def carry_path(arm, site, heading, pitch, piece, cloud, goal, seed):
     for _ in range(4):
         turn = heading + angle - first
         final = rotation([math.cos(turn / 2), 0., 0., math.sin(turn / 2)])
-        end = np.asarray(goal) - (final @ held)[:2]
+        there = cloud @ (final @ hold).T + final @ held  # The piece as it is let go, seen from the gripper.
+        end = np.asarray(goal) - box_centre(there)[:2]
         angle = math.atan2(end[1], end[0])
-    lowest = (cloud @ (final @ hold).T)[:, 2].min() + (final @ held)[2]
+    lowest = there[:, 2].min()
     r0, r1 = np.linalg.norm(site[:2]), np.linalg.norm(end)
     count = max(2, int(max(abs(angle - first) * max(r0, r1), abs(r1 - r0), abs(pitch) * .1) / .005))
     across, down = [], []
@@ -530,14 +561,16 @@ def plan_place(arm, scene, target, rng):
     grasp = plan_grasp(arm, scene, target, rng)
     others, piece, cloud = scene.others(target), scene.poses[target], surface_points(scene.parts[target])
     tree = cKDTree(others)
-    reach = np.linalg.norm(cloud, axis=1).max()
     before, lift = arm.site(np.r_[grasp['grip'], CLOSED]), arm.site(np.r_[grasp['lift'], CLOSED])
+    held = cloud @ (rotation(lift[3:]).T @ rotation(piece[3:])).T  # Upright as the gripper lets go of it, at a turn that depends on the goal.
+    turned = [held @ rotation([math.cos(a / 2), 0., 0., math.sin(a / 2)]).T for a in np.arange(6) * math.pi / 12]
+    reach = max(np.linalg.norm(points - box_centre(points), axis=1).max() for points in turned)  # In every direction, as it may tip over.
     lifted = np.r_[piece[:3] + lift[:3] - before[:3], piece[3:]]
     grid = [(r * math.cos(a), r * math.sin(a)) for r in np.arange(.15, .261, .01) for a in np.radians(np.arange(-90, 91, 5))]
     gaps = cKDTree(others[others[:, 2] < TABLE_Z + .05][:, :2]).query(grid)[0]
     clear, close = [], []
     for goal, gap in zip(grid, gaps):
-        if np.linalg.norm(np.subtract(goal, piece[:2])) > .05:
+        if np.linalg.norm(np.subtract(goal, scene.centre(target)[:2])) > .05:
             if gap > max(.03, reach + CLOSE):
                 clear.append((np.asarray(goal), gap - reach))
             elif reach + .005 < gap <= reach + CLOSE:  # Still room for the usual placing error.
@@ -562,7 +595,7 @@ def table_points(centre, half=.04, spacing=.003):
     return np.c_[centre[0] + x.ravel(), centre[1] + y.ravel(), np.full(x.size, TABLE_Z - 2 * TOUCH)]
 
 
-def push_stroke(arm, cloud, centre, goal, seed, gap=.006, tip=.007, pieces=None):
+def push_stroke(arm, cloud, centre, goal, seed, gap=.006, tip=.007, pieces=None, quarters=(1, 0, -1, 2)):
     """Closed-jaw stroke that slides a piece from ``centre`` to ``goal``.
 
     The stroke is measured from where the fingers first meet the piece on this
@@ -576,15 +609,17 @@ def push_stroke(arm, cloud, centre, goal, seed, gap=.006, tip=.007, pieces=None)
     bottom, height = cloud[:, 2].min(), np.ptp(cloud[:, 2])
     z = max(bottom + max(.0015, .35 * height), TABLE_Z + .0015) + tip
     own = cKDTree(cloud)
-    for quarter in (1, 0, -1, 2):
+    for quarter in quarters:
         heading = math.atan2(direction[1], direction[0]) + quarter * math.pi / 2
         turn = rotation([math.cos(heading / 2), 0., 0., math.sin(heading / 2)])
+        aside = (turn @ JAW_FACE)[:2]  # The middle of the closed jaws, not the grasp site, belongs behind the piece.
+        aside = aside - direction * (aside @ direction)
         behind = next((d for d in np.arange(back + .03, 0., -.001)
-                       if arm.hand_hits(np.r_[centre[:2] - direction * d, z], turn, CLOSED, own)), None)
+                       if arm.hand_hits(np.r_[centre[:2] - direction * d - aside, z], turn, CLOSED, own, touch=False)), None)
         if behind is None:
             continue
-        behind += TOUCH  # hand_hits reports contact only once the fingers are this deep.
-        start, end = (np.r_[centre[:2] + direction * d, z] for d in (-behind - gap, length - behind))
+        behind -= MARGIN  # The full-size fingers carry it. Shrunken ones would pass over a tile unnoticed.
+        start, end = (np.r_[centre[:2] + direction * d - aside, z] for d in (-behind - gap, length - behind))
         q, path = arm.ik(start + [0, 0, .05], heading, seed), []
         above = q
         count = max(1, int(np.linalg.norm(end - start) / .002))
@@ -597,23 +632,70 @@ def push_stroke(arm, cloud, centre, goal, seed, gap=.006, tip=.007, pieces=None)
         if leave is not None and pieces is not None and not arm.camera_clear([np.r_[above, CLOSED], *path[::5], path[-1], np.r_[leave, CLOSED]], pieces):
             continue
         if leave is not None and arm.reaches([np.r_[above, CLOSED], path[0]]):
-            return dict(above=np.r_[above, CLOSED], path=path, leave=np.r_[leave, CLOSED], length=float(np.linalg.norm(end - start)))
+            return dict(above=np.r_[above, CLOSED], path=path, leave=np.r_[leave, CLOSED], length=float(np.linalg.norm(end - start)), heading=heading, aim=np.asarray(goal, float))
     return None
 
 
-def push_leg(centre, goal):
-    """Where one stroke should bring the piece: long ways are split, because a pushed piece slowly drifts off the jaws."""
+def push_from(arm, cloud, centre, goal, seed):
+    """One stroke all the way to ``goal``, or as far as the arm can follow the line from where it stands."""
     travel = np.asarray(goal) - centre[:2]
     distance = np.linalg.norm(travel)
-    return np.asarray(goal) if distance <= 1.25 * PUSH_LEG else centre[:2] + travel * PUSH_LEG / distance
+    return next((stroke for share in (1., .75, .5, .35) if share == 1. or share * distance >= PUSH_PART
+                 if (stroke := push_stroke(arm, cloud, centre, centre[:2] + share * travel, seed)) is not None), None)
 
 
-def next_stroke(arm, cloud, centre, goal, seeds, pieces=None):
+def steer(beside, centre, aim, way):
+    """Direction in which the jaws should move to bring the piece at ``centre`` to ``aim``.
+
+    Straight at the aim, while the piece lies square on the jaws. If its middle is ``beside`` theirs, in metres to the
+    left, it turns away, so they push past it to the far side, more so the farther it is off. ``way`` is the direction
+    so far, kept for the last stretch, where the bearing of the aim loses its meaning.
+    """
+    to_aim = np.subtract(aim, centre)
+    if np.linalg.norm(to_aim) < STEER_UNTIL:
+        return way
+    return math.atan2(to_aim[1], to_aim[0]) + float(np.clip(beside * STEER_GAIN, -STEER_MOST, STEER_MOST))
+
+
+def turned_by(angle, start):
+    """The angle from ``start`` to ``angle`` the short way round."""
+    return (angle - start + math.pi) % (2 * math.pi) - math.pi
+
+
+def around(arm, q, stroke, cloud, centre, others):
+    """Joints that bring the closed jaws from ``q`` round the piece to the start of ``stroke`` without leaving the table.
+
+    They back off, circle the piece and come up behind it. None if a piece, the camera or the reach is in the way.
+    """
+    here, there = arm.site(q), arm.site(stroke['path'][0])
+    turned = lambda pose: 2 * math.atan2(pose[6], pose[3])  # The hand is upright.
+    first, last, z = turned(here), turned(there), there[2]
+    if abs(here[2] - z) > SAME_HEIGHT:  # The hand rode up on something, or the piece fell off the pile.
+        return None
+    start, end = here[:2] - centre[:2], there[:2] - centre[:2]
+    own, pieces = cKDTree(cloud), cKDTree(others) if len(others) else None
+    outline = np.linalg.norm(cloud[:, :2] - centre[:2], axis=1).max() + JAW_ROOM
+    turn = turned_by(math.atan2(end[1], end[0]), math.atan2(start[1], start[0]))
+    radius = max(np.linalg.norm(start) + .006, np.linalg.norm(end), outline if abs(turn) > .15 else 0.)
+    count = max(1, int(abs(turn) * radius / .006))
+    circle = [radius * (rotation([math.cos(a / 2), 0., 0., math.sin(a / 2)])[:2, :2] @ (start / np.linalg.norm(start))) for a in np.linspace(0, turn, count + 1)]
+    joints = []
+    for i, site in enumerate([*circle, end]):
+        found = arm.ik([*(centre[:2] + site), z], first + turned_by(last, first) * min(1., i / count), joints[-1] if joints else q)
+        if found is None:
+            return None
+        joints.append(np.r_[found, CLOSED])
+    clear = (arm.clear(joints, own, touch=True) and arm.camera_clear(joints, own)
+             and (pieces is None or arm.clear([q, *joints], pieces, touch=True) and arm.camera_clear(joints, pieces)))
+    return joints if clear else None
+
+
+def next_stroke(arm, cloud, centre, goal, seeds, pieces=None, quarters=(1, 0, -1, 2)):
     """The next stroke toward ``goal``: straight if possible, else a shorter or slanted one that still comes closer.
 
     Strokes that keep the wrist camera out of ``pieces`` come first, but any stroke is better than none.
     """
-    travel = push_leg(centre, goal) - centre[:2]
+    travel = np.asarray(goal) - centre[:2]
     for avoid in (pieces, None) if pieces is not None else (None,):
         for turn, share in ((0., 1.), (0., .5), (.5, .7), (-.5, .7), (1., .5), (-1., .5)):
             c, s = math.cos(turn), math.sin(turn)
@@ -621,7 +703,7 @@ def next_stroke(arm, cloud, centre, goal, seeds, pieces=None):
             if np.linalg.norm(way) < .004:
                 continue
             for seed in seeds:
-                if (stroke := push_stroke(arm, cloud, centre, centre[:2] + way, seed, pieces=avoid)) is not None:
+                if (stroke := push_stroke(arm, cloud, centre, centre[:2] + way, seed, pieces=avoid, quarters=quarters)) is not None:
                     return stroke
     return None
 
@@ -630,7 +712,8 @@ def plan_push(arm, scene, target, rng):
     """Push a free piece to open table, well away from the others.
 
     Nothing may lie on it, but it may lie on others. The goal keeps ``PUSH_GAP`` to every other piece. Ways that
-    lead past the other pieces come first, then the clearest goals; other pieces may still be pushed along.
+    lead past the other pieces come first. Among those, most plans take a goal within ``PUSH_NEAR`` that has full room
+    if there is one; the rest choose among all goals alike. Other pieces may still be pushed along.
     """
     if covered(scene, target):
         raise NoPlan('something lies on top of the piece')
@@ -640,6 +723,7 @@ def plan_push(arm, scene, target, rng):
     beside = others[others[:, 2] > cloud[:, 2].min() + .0015]
     level = cKDTree(beside[:, :2]) if len(beside) else None
     footprint = cloud[::3, :2]
+    any_length = rng.uniform() < ANY_LENGTH_SHARE
     options = []
     for angle in np.arange(24) * math.pi / 12 + rng.uniform(0, math.pi / 12):
         direction = np.array([math.cos(angle), math.sin(angle)])
@@ -649,11 +733,12 @@ def plan_push(arm, scene, target, rng):
                 continue
             gap = float(everything.query(footprint + direction * distance)[0].min())
             if gap >= PUSH_GAP:
-                blocked = level is not None and min(level.query(footprint + direction * d)[0].min() for d in np.arange(.01, distance, .01)) < .001
-                options.append(((blocked, distance * rng.uniform(0, 2) - 2 * min(gap, CLEAR_GAP)), goal, gap))  # Room counts more than a short way.
+                blocked = level is not None and min(level.query(footprint + direction * d)[0].min() for d in np.arange(.005, distance, .005)) < .002  # Surface points lie 2 mm apart.
+                later = not any_length and (distance > PUSH_NEAR or gap < CLEAR_GAP)
+                options.append(((blocked, later, distance * rng.uniform(0, 2) - 2 * min(gap, CLEAR_GAP)), goal, gap))  # Room counts more than a short way.
     why = 'no open table in reach'
-    for (blocked, _), goal, gap in sorted(options, key=lambda option: option[0])[:12]:
-        stroke = push_stroke(arm, cloud, centre, push_leg(centre, goal), arm.home)
+    for (blocked, *_), goal, gap in sorted(options, key=lambda option: option[0])[:12]:
+        stroke = push_from(arm, cloud, centre, goal, arm.home)
         if stroke is None or arm.ik([*goal, TABLE_Z + .02], 0., stroke['leave']) is None:
             why = 'push out of reach'
             continue
