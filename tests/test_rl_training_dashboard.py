@@ -3,7 +3,7 @@ import time
 
 import pytest
 
-from so101.rl_training_dashboard import EpisodeLogs, rl_training
+from so101.rl_training_dashboard import EpisodeLogs, _verdicts, rl_training
 
 ARGUMENTS = dict(server='/mac/episode-tests/practice', eval_server='/mac/episode-tests/test', command='grasp', updates='4', groups='2', each='2', evaluate_every='2', most_change='0.5', most_error='1.1', front='2.5')
 
@@ -68,8 +68,14 @@ def test_states_follow_a_round(run):
     assert found['state'] == 'testing' and found['testing']['total'] == 2
     assert [row['seconds'] for row in found['steps']] == [400., 300.] and found['steps'][0]['least_memory_gb'] == 14.
     assert found['steps'][0]['stages'] == dict(missed=2, touched=0, lifted=0, succeeded=2, error=0) and found['steps'][1]['stages'] is None
+    assert found['steps'][0]['verdicts'] == dict(too_hard=0, mixed=2, all_pass=0) and found['steps'][1]['verdicts'] is None
     add(log, dict(ended='later', why='all updates done'))
     assert look(run)['state'] == 'finished' and look(run)['ended'] == 'all updates done'
+
+
+def test_problems_are_sorted_by_outcome():
+    rows = [dict(group=group, success=success) for group, outcomes in enumerate(([True, True], [False, False], [True, False], [False, None], [None, None])) for success in outcomes]
+    assert _verdicts(rows) == dict(too_hard=2, mixed=1, all_pass=1)  # An error is no outcome.
 
 
 def test_a_silent_trainer_is_not_called_running(run):

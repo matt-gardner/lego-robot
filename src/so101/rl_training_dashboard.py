@@ -120,6 +120,17 @@ def _latest(attempts):
     return [row for row in attempts if row['began'] == newest[row['kind'], row['update']]]
 
 
+def _verdicts(attempts):
+    """Starting positions where every attempt failed, where outcomes differed, and where every attempt succeeded."""
+    groups, counts = {}, dict(too_hard=0, mixed=0, all_pass=0)
+    for row in attempts:
+        if row['success'] is not None:
+            groups.setdefault(row['group'], []).append(bool(row['success']))
+    for outcomes in groups.values():
+        counts['all_pass' if all(outcomes) else 'mixed' if any(outcomes) else 'too_hard'] += 1
+    return counts if groups else None
+
+
 def _step(row, before, attempts):
     stages = {stage: 0 for stage in (*STAGES.values(), 'error')}
     for attempt in attempts:
@@ -127,7 +138,7 @@ def _step(row, before, attempts):
     memory = row.get('least_available_gb')
     memory = [value for value in memory.values() if isinstance(value, (int, float))] if isinstance(memory, dict) else [memory] if memory else []
     return dict(update=row['update'], successes=row.get('successes') or {}, before_s=next(iter((row.get('fronts') or {}).values()), None),
-                groups=row.get('groups'), mixed=row.get('mixed'), stages=stages if attempts else None, change=row.get('change_mean'),
+                groups=row.get('groups'), mixed=row.get('mixed'), stages=stages if attempts else None, verdicts=_verdicts(attempts), change=row.get('change_mean'),
                 learning_rate=row.get('learning_rate'), applied=row.get('applied'), undone=row.get('undone'), tries=len(row.get('tried') or ()),
                 why=row.get('why'), seconds=row['learned_s'] - before, play_s=row.get('collect_s'), learn_s=row.get('learn_s'),
                 attempts_an_hour=row.get('episodes_an_hour'), least_memory_gb=min(memory, default=None), memory_errors=row.get('memory_errors'))

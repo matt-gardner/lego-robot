@@ -192,8 +192,12 @@ function practice(data) {
     tips: staged.map(step => [step.update, [at(step), ...STAGES.filter(([stage]) => step.stages[stage]).map(([stage, name]) => `${name}: ${step.stages[stage]}`)].join("\n")])});
   chart("rl-front", {title: "Starting point", about: "Seconds before gripping. Higher is harder. It moves up when more than 70% succeed, and back below 30%.", rounds, label: value => `${fixed(value, 1)} s`,
     series: [{name: "start", color: COLORS[0], points: steps.map(step => [step.update, step.before_s])}], tips: steps.map(step => [step.update, `${at(step)}\n${fixed(step.before_s, 2)} s before gripping`])});
-  chart("rl-mixed", {title: "Starts it can learn from", about: "Starting positions with both successes and failures. The others teach nothing.", top: 1, rounds,
-    series: [{name: "useful starts", color: COLORS[1], points: steps.map(step => [step.update, share(step.mixed, step.groups)])}], tips: steps.map(step => [step.update, `${at(step)}\n${step.mixed} of ${step.groups} starting positions`])});
+  const judged = steps.filter(step => step.verdicts), each = data.each || 8;
+  const verdicts = [["all_pass", `all pass (${each}/${each})`, "#9bdc5c"], ["mixed", `mixed (1–${each - 1}/${each})`, COLORS[0]], ["too_hard", `too hard (0/${each})`, "#8a4650"]];
+  chart("rl-mixed", {title: "Difficulty of the problems", about: `Each problem is tried ${each} times. Mixed ones teach the most.`, top: 1, rounds,
+    stacks: judged.map(step => { const sum = Object.values(step.verdicts).reduce((a, b) => a + b, 0); return {round: step.update, parts: verdicts.map(([kind, , color]) => [step.verdicts[kind] / sum, color])}; }),
+    legend: verdicts.map(([, name, color]) => ({name, color})),
+    tips: judged.map(step => [step.update, [at(step), ...verdicts.map(([kind, name]) => `${name}: ${step.verdicts[kind]} problems`)].join("\n")])});
 }
 
 function health(data) {
