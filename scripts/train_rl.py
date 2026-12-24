@@ -94,7 +94,7 @@ class SftBatches:
             return EntityTrajectoryDataset(root, policy.config.chunk_size, config.history_steps, config.max_entities, normalization=normalization, excluded_sources=excluded,
                                            wrist_rgb_provider=provider, current_rgb_only=True, box_sights=config.box_sights)
 
-        self.loader = NativeRolling(snapshot, make(snapshot.root), dict(pile_consumed_cursor=0, steps=[]), make, workers=workers, renderer={'samples': 256}, off_path=off_path)
+        self.loader = NativeRolling(snapshot, make(snapshot.root), dict(pile_consumed_cursor=0, steps=[]), make, workers=workers, ahead=48, renderer={'samples': 256}, off_path=off_path)  # One batch is used per update.
         self.policy, self.config = policy, config
 
     def loss(self):
@@ -215,7 +215,7 @@ def arguments():
     parser.add_argument('--learning-rate', type=float, default=1e-5)
     parser.add_argument('--sft-share', type=float, default=1., help='size of the SFT gradient relative to the policy gradient')
     parser.add_argument('--decisions', type=int, help='learn from this many random decisions per episode, weighted so that the gradient stays right on average')
-    parser.add_argument('--batch', type=int, default=32)
+    parser.add_argument('--batch', type=int, default=16, help='decisions per step of the gradient; 32 took 57 GB')
     parser.add_argument('--most-change', type=float, default=.5)
     parser.add_argument('--most-error', type=float, default=1.1, help='the run ends if the SFT validation error exceeds this multiple of its first value')
     parser.add_argument('--evaluate-every', type=int, default=25)
@@ -247,7 +247,18 @@ def main():
     if state:
         policy.load_state_dict(state['model'])
     source = json.loads((args.weights / 'metadata.json').read_text())['source_checkpoint']
-    acting, root = BatchPolicy(loaded), args.data.absolute() / 'sft/revisions' / current(args.data / 'sft')
+    learning, root = BatchPolicy(loaded), args.data.absolute() / 'sft/revisions' / current(args.data / 'sft')
+    # Episodes are played by a copy in the format of the saved weights, which is faster. The learner computes the probabilities of
+    # what it did with the full-precision weights itself, before and after its step, so the rounding does not enter the ratio.
+    acting = BatchPolicy(load_entity_checkpoint(args.weights, 'mps'))
+    acting.policy.eval()
+
+    def renew():
+        with torch.no_grad():
+            for (name, there), (same, here) in zip(acting.policy.state_dict().items(), policy.state_dict().items(), strict=True):
+                if name != same:
+                    raise RuntimeError(f'{name} is not {same}')
+                there.copy_(here)
     view = SftView(root)
     held = {view.report['segments'][key]['trajectory'] for key in view.report['validation_segments']}
 
@@ -260,7 +271,7 @@ def main():
     sft = SftBatches(args.data.absolute() / 'sft', policy, config, normalization, off_path=.5)  # As in the SFT runs.
     panel = Panel(root, config, normalization, args.output)
     evaluation = Evaluation(args.eval_server, small(True), (args.command,)) if args.eval_server else None
-    learner = Learner(policy.parameters(), lambda samples: policy.model._rl_velocity_function(acting.observation(samples)), sft.loss, args.learning_rate,
+    learner = Learner(policy.parameters(), lambda samples: policy.model._rl_velocity_function(learning.observation(samples)), sft.loss, args.learning_rate,
                       most_change=args.most_change, batch=args.batch, device='mps', sft_share=args.sft_share, most_decisions=args.decisions, seed=args.seed)
     curriculum = Curriculum([], {args.command: Front(args.front, dict(grasp=4.5, place=3., view=2.9)[args.command])}, args.seed)
     first, learned = 0, 0.
@@ -284,6 +295,7 @@ def main():
         row = dict(update=update, learned_s=learned, sft_error=errors['arm_degrees'], sft_error_by_command={name: value['arm_degrees'] for name, value in errors['by_command'].items()},
                    front=curriculum.fronts[args.command].before_s)
         if evaluation:
+            renew()
             row.update(evaluation.run(acting, renders, f'v{update}-{int(time.time())}'), refused=len(evaluation.refused))
         save_entity_checkpoint(args.output / f'weights-{update}', policy, config, source, normalization, exist_ok=True)
         note('evaluations.jsonl', row)
@@ -324,8 +336,9 @@ def main():
                 stock.fill()
                 groups = [(start, [Episode(f'u{update}-{g}-{e}-{int(began)}', start.name, seed=int(np.random.SeedSequence([args.seed, update, g, e]).generate_state(1)[0])) for e in range(args.each)])
                           for g, start in enumerate(curriculum.choose(args.groups))]
+                renew()
                 clock = play([episode for _, group in groups for episode in group], stock.known, [(client, info)], acting, renders, args.noise, keep=True)
-                row.update(collect_s=time.time() - now, episodes_an_hour=3600 * args.groups * args.each / clock['wall_s'], mean_batch=clock['decisions'] / clock['batches'])
+                row.update(collect_s=time.time() - now, decide_share=clock['decide'] / clock['wall_s'], decisions_made=clock['decisions'], episodes_an_hour=3600 * args.groups * args.each / clock['wall_s'], mean_batch=clock['decisions'] / clock['batches'])
                 for start, group in groups:
                     curriculum.record(start, [episode.success for episode in group], update)
                 row.update(curriculum.summary(update))

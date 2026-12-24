@@ -123,8 +123,9 @@ class BatchPolicy:
         """Normalized action chunks ``[rows, 50, 6]`` and, with noise, the ``Path`` that led to them."""
         import torch
 
-        from so101.control_model.rl_update import sample_path
+        from so101.control_model.rl_update import sample_path, tidy
 
+        tidy()
         observation, model = self.observation(samples), self.policy.model
         shape, count = (self.policy.config.chunk_size, self.policy.config.max_action_dim), self.policy.config.num_steps
         with torch.no_grad():

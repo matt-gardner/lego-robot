@@ -118,6 +118,12 @@ def policy_backward(velocity, path, steps, old, advantage, clip, scale):
     return total, torch.stack(ratios), torch.stack(found)
 
 
+def tidy(limit=24 * 2 ** 30):
+    """Give unused graphics memory back once the process holds more than ``limit``. Batches of many sizes pile it up otherwise."""
+    if torch.backends.mps.is_available() and torch.mps.driver_allocated_memory() > limit:
+        torch.mps.empty_cache()
+
+
 class Learner:
     """One policy, its optimizer and the rule for taking an update back.
 
@@ -164,6 +170,7 @@ class Learner:
 
     def _batches(self, rows, noise_scale):
         for at in range(0, len(rows), self.batch):
+            tidy()
             some = rows[at:at + self.batch]
             latents = torch.stack([row['latents'] for row, _ in some], 1).to(self.device)
             yield (self.velocity([row['sample'] for row, _ in some]), Path(latents, noise_scale), torch.tensor([row['rows'] for row, _ in some], device=self.device),
@@ -189,6 +196,7 @@ class Learner:
         clock.append(time.perf_counter())
         kept = [None if p.grad is None else p.grad.detach().clone() for p in self.parameters]
         self.optimizer.zero_grad(set_to_none=True)
+        tidy()
         sft = self.sft_loss()
         sft.backward()
         sft_norm = self._norm()
@@ -203,6 +211,8 @@ class Learner:
                 parameter.grad.mul_(weight)
             if gradient is not None:
                 parameter.grad = gradient if parameter.grad is None else parameter.grad.add_(gradient)
+        del kept, gradient  # Another whole copy of the model.
+        tidy()
         total = float(torch.nn.utils.clip_grad_norm_(self.parameters, self.gradient_clip))
         if not math.isfinite(total):
             raise FloatingPointError('the gradient is not finite')
@@ -214,7 +224,8 @@ class Learner:
         change, ratio = moved.abs(), moved.exp()
         size, bad = float(change.mean()), not torch.isfinite(change).all()
         clock.append(time.perf_counter())
-        report.update(gradient_s=clock[1] - clock[0], sft_s=clock[2] - clock[1], step_and_replay_s=clock[3] - clock[2],
+        report.update(memory_gb=torch.mps.driver_allocated_memory() / 1e9 if torch.backends.mps.is_available() else None,
+                      gradient_s=clock[1] - clock[0], sft_s=clock[2] - clock[1], step_and_replay_s=clock[3] - clock[2],
                       ratio_min=float(ratio.min()), ratio_max=float(ratio.max()), ratio_outside_clip=float(((ratio - 1).abs() > self.clip).float().mean()), policy_loss=loss, sft_loss=float(sft.detach()), policy_norm=policy_norm, sft_norm=sft_norm, sft_weight=weight, gradient_norm=total,
                       change_mean=size, change_90=float(change.quantile(.9)) if len(change) < 10 ** 7 else None, learning_rate=self.optimizer.param_groups[0]['lr'])
         if bad or size > self.most_change:
