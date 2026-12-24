@@ -3261,14 +3261,9 @@ fn advance_scene(
     if speculative && contacts.len() > 1 {
         let _sort_span = np_::Span::new(np_::ROW_SORT);
         let mut order: Vec<usize> = (0..contacts.len()).collect();
-        let key = |c: &Contact| {
-            let p = poses[c.pair[0]] * geometry.center(c.pair[0]) + c.arms[0];
-            (c.pair[0] != 0, p.z)
-        };
-        order.sort_by(|&i, &j| {
-            let (a, b) = (key(&contacts[i]), key(&contacts[j]));
-            a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
-        });
+        let centers: Vec<_> = (0..poses.len()).map(|i| poses[i] * geometry.center(i)).collect();
+        let keys: Vec<(bool, f64)> = contacts.iter().map(|c| (c.pair[0] != 0, (centers[c.pair[0]] + c.arms[0]).z)).collect();
+        order.sort_by(|&i, &j| keys[i].0.cmp(&keys[j].0).then(keys[i].1.total_cmp(&keys[j].1)));
         contacts = order.iter().map(|&i| contacts[i].clone()).collect();
         slots = order.iter().map(|&i| slots[i]).collect();
         gaps = order.iter().map(|&i| gaps[i]).collect();
