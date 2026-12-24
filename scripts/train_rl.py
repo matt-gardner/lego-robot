@@ -6,8 +6,7 @@ usage: train_rl.py DATA WEIGHTS OUTPUT --server FOLDER [--eval-server FOLDER] [-
 DATA is only read. WEIGHTS is a folder with model.pt. FOLDER is the exchange folder of one ``serve_episodes.py``,
 in training mode for --server and evaluation mode for --eval-server. ``--control`` takes the same SFT steps and
 evaluations without any episodes, for the given time of learning. OUTPUT gets log.jsonl, evaluations.jsonl, the weights
-at every evaluation and a state from which the run continues when started again. A file OUTPUT/STOP ends it. A file
-OUTPUT/PAUSE frees the GPU after the running update, once OUTPUT/PAUSED appears, until it is removed, at most 15 minutes.
+at every evaluation and a state from which the run continues when started again. A file OUTPUT/STOP ends it.
 """
 import argparse
 from collections import Counter
@@ -110,15 +109,19 @@ class SftBatches:
                                            wrist_rgb_provider=provider, current_rgb_only=True, box_sights=config.box_sights)
 
         self.loader = NativeRolling(snapshot, make(snapshot.root), dict(pile_consumed_cursor=0, steps=[]), make, workers=workers, ahead=48, renderer={'samples': 256}, off_path=off_path)  # One batch is used per update.
-        self.policy, self.config = policy, config
+        self.policy, self.config, self.batch = policy, config, None
+        # Other programs may take tens of gigabytes for minutes. That slows this run; only its own size may end it.
+        self.loader.pool.watch.reserve = 0
 
     def loss(self):
         """Adds the batch's gradient in parts, which needs less memory and comes to the same. Returns the loss."""
         from so101.train_entity_sim import supervised_batch_losses
 
-        batch = self.loader.get_batch(32)[0]
-        losses = supervised_batch_losses(self.policy, batch, self.config, 'mps', 'blind', False, 1., 1., 1., .1, micro_batch_size=8, accumulate_gradients=True)[0]
+        if self.batch is None:  # Kept until it was used, in case the graphics memory runs out on the way.
+            self.batch = self.loader.get_batch(32)[0]
+        losses = supervised_batch_losses(self.policy, self.batch, self.config, 'mps', 'blind', False, 1., 1., 1., .1, micro_batch_size=8, accumulate_gradients=True)[0]
         self.loader.committed(32)
+        self.batch = None
         return losses['loss']
 
 
@@ -194,23 +197,6 @@ class Memory:
     def take(self):
         found, self.least = self.least, {}
         return {name: round(value, 1) for name, value in found.items()}
-
-
-def pause(output, note, longest=900.):
-    """While OUTPUT/PAUSE exists, at most ``longest`` seconds: give graphics memory back and leave the GPU to others."""
-    from so101.control_model.rl_update import tidy
-
-    if not (output / 'PAUSE').exists():
-        return
-    tidy(0)
-    began = time.time()
-    (output / 'PAUSED').write_text(time.strftime('%Y-%m-%d %H:%M:%S') + '\n')
-    note('log.jsonl', dict(paused=time.strftime('%Y-%m-%d %H:%M:%S')))
-    while (output / 'PAUSE').exists() and time.time() - began < longest:
-        time.sleep(1)
-    (output / 'PAUSE').unlink(missing_ok=True)
-    (output / 'PAUSED').unlink(missing_ok=True)
-    note('log.jsonl', dict(continued=time.strftime('%Y-%m-%d %H:%M:%S'), paused_s=time.time() - began))
 
 
 class Evaluation:
@@ -411,7 +397,6 @@ def main():
                     break
             if due or not args.control:
                 save()  # Every update, since one takes minutes and a stop may come at any time.
-            pause(args.output, note)
         else:
             why = 'all updates done'
         save()

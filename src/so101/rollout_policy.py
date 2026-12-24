@@ -120,6 +120,26 @@ class BatchPolicy:
             return supervised_batch_losses(self.policy, batch, self.config, self.device, 'blind', False, 1., 1., 1., .1, micro_batch_size=2, inputs_only=True)
 
     def decide(self, samples, seeds, noise_scale=0.):
+        """``_decide``, tried again if the graphics memory runs out, which can also show as numbers that are not finite."""
+        from so101.control_model.rl_update import tidy
+
+        for wait in (5, 20, 60, 180, None):
+            try:
+                chunks, path = self._decide(samples, seeds, noise_scale)
+                if np.isfinite(chunks).all():
+                    return chunks, path
+                error = 'actions that are not finite'
+            except RuntimeError as problem:
+                if 'memory' not in str(problem).lower():
+                    raise
+                error = str(problem)[:200]
+            if wait is None:
+                raise RuntimeError(f'no actions after five tries: {error}')
+            print(f'deciding failed, again in {wait} s: {error}', flush=True)
+            tidy(0)
+            time.sleep(wait)
+
+    def _decide(self, samples, seeds, noise_scale):
         """Normalized action chunks ``[rows, 50, 6]`` and, with noise, the ``Path`` that led to them.
 
         Batches are filled up to one of ``sizes`` with repeated rows, whose results are dropped. On the Mac's GPU every new
@@ -130,7 +150,10 @@ class BatchPolicy:
         from so101.control_model.rl_update import sample_path, tidy
 
         self.calls = self.calls + 1
-        tidy(0 if self.calls % 8 == 0 else 24 * 2 ** 30)
+        if self.calls % 8 == 0:
+            tidy(0)
+        else:
+            tidy()
         real = len(samples)
         extra = next((size for size in self.sizes if size >= real), real) - real
         samples, seeds = [*samples, *[samples[-1]] * extra], [*seeds, *[seeds[-1]] * extra]

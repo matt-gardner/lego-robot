@@ -171,6 +171,41 @@ def test_rates_are_compared_from_the_same_weights_and_a_step_too_large_is_tried_
     assert all(torch.allclose(a, b, atol=1e-7) for a, b in zip(learn.parameters, alone.parameters))
 
 
+def test_an_update_that_runs_out_of_memory_is_made_again_from_the_same_state():
+    def fresh():
+        torch.manual_seed(0)
+        policy = Follower(3)
+        learn, _ = learner(policy, rate=.01, most_decisions=1)
+        learn.waits = (0, 0)
+        return learn, [[Attempt(policy, [g * 8 + e, 1000 + g * 8 + e]) for e in range(8)] for g in range(4)]
+
+    calm, groups = fresh()
+    wanted = calm.update(groups, .3)
+    for place in ('sft', 'step_and_replay', 'replay'):
+        learn, groups = fresh()
+        failed, step = [], learn.optimizer.step
+
+        def phase(name):
+            if name == place and not failed:
+                failed.append(name)
+                raise RuntimeError('MPS backend out of memory')
+
+        def after_the_step():
+            step()
+            if place == 'replay' and not failed:
+                failed.append(place)
+                raise RuntimeError('Insufficient Memory')
+
+        learn.phase, learn.optimizer.step = phase, after_the_step
+        report = learn.update(groups, .3)
+        assert failed and report['memory_errors'] == 1 and report['applied'] and report['decisions'] == wanted['decisions']
+        assert all(torch.equal(a, b) for a, b in zip(learn.parameters, calm.parameters)) and learn.sizes == calm.sizes
+    learn, groups = fresh()
+    learn.phase = lambda name: (_ for _ in ()).throw(RuntimeError('shapes do not fit'))
+    with pytest.raises(RuntimeError, match='shapes'):
+        learn.update(groups, .3)
+
+
 def test_filling_up_the_last_batch_changes_nothing():
     reports, weights = [], []
     for batch in (24, 32, 48):  # 32 decisions: filled up by 16, by none, and again by 16.

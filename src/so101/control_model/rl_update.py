@@ -9,6 +9,7 @@ ones cannot have changed what happened, and leaving them out is exact.
 """
 from dataclasses import dataclass
 import copy
+import gc
 import math
 import time
 
@@ -123,7 +124,7 @@ def _held():
     return torch.mps.driver_allocated_memory() if torch.backends.mps.is_available() else 0
 
 
-def tidy(limit=24 * 2 ** 30):
+def tidy(limit=12 * 2 ** 30):
     """Give unused graphics memory back once the process holds more than ``limit``. Batches of many sizes pile it up otherwise."""
     if _held() > limit:
         torch.mps.empty_cache()
@@ -141,6 +142,7 @@ class Learner:
     def __init__(self, parameters, velocity, sft_loss, learning_rate, clip=.2, most_change=.5, gradient_clip=1., batch=16, device='cpu', settle=3,
                  sft_share=1., most_decisions=None, seed=0, tries=1, rates=(), phase=lambda name: None):
         self.phase = phase  # Told the name of each part of an update as it begins.
+        self.waits, self.at_step = (30, 60, 120, 240), None  # Seconds before an update that ran out of memory is tried again.
         self.tries, self.rates = tries, tuple(rates)
         self.parameters = [parameter for parameter in parameters if parameter.requires_grad]
         self.velocity, self.sft_loss, self.clip, self.most_change = velocity, sft_loss, clip, most_change
@@ -191,6 +193,33 @@ class Learner:
         return float(torch.linalg.vector_norm(torch.stack([torch.linalg.vector_norm(p.grad.float()) for p in self.parameters if p.grad is not None])))
 
     def update(self, groups, noise_scale):
+        """One update, tried again from the same state if the graphics memory runs out, as it may when other programs share it.
+
+        A lost command buffer can show up as numbers that are not finite instead of as an error, so those count too.
+        """
+        before = self.rng.bit_generator.state, list(self.sizes), self.sft_weight, self.rates
+        for attempt, wait in enumerate((*self.waits, None)):
+            self.at_step = None
+            try:
+                report = self._update(groups, noise_scale)
+                return dict(report, memory_errors=attempt)
+            except (RuntimeError, FloatingPointError) as error:
+                if wait is None or not (isinstance(error, FloatingPointError) or 'memory' in str(error).lower()):
+                    raise
+                print(f'the update ran out of memory, again in {wait} s: {str(error)[:200]}', flush=True)
+            if self.at_step is not None:  # The step may have been taken, or half taken.
+                with torch.no_grad():
+                    for parameter, value in zip(self.parameters, self.at_step[0], strict=True):
+                        parameter.copy_(value)
+                self.optimizer.load_state_dict(copy.deepcopy(self.at_step[1]))
+            self.at_step = None
+            self.rng.bit_generator.state, self.sizes, self.sft_weight, self.rates = before[0], list(before[1]), before[2], before[3]
+            self.optimizer.zero_grad(set_to_none=True)
+            gc.collect()
+            tidy(0)
+            time.sleep(wait)
+
+    def _update(self, groups, noise_scale):
         """``groups`` holds the episodes of one start each. Returns what happened, ready for a log."""
         values, mixed = advantages([[episode.success for episode in group] for group in groups])
         rows = [pair for group, some in zip(groups, values, strict=True) for episode, value in zip(group, some, strict=True) if value for pair in self._decisions(episode, float(value))]
@@ -236,6 +265,7 @@ class Learner:
         self.phase('step_and_replay')
         old = [parameter.detach().clone() for parameter in self.parameters]
         memory = copy.deepcopy(self.optimizer.state_dict())
+        self.at_step = old, memory
 
         def go(rate):
             for group in self.optimizer.param_groups:
