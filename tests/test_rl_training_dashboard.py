@@ -48,6 +48,13 @@ def test_no_run_and_other_trainers_are_not_shown(tmp_path):
     assert rl_training(tmp_path) == {'run': None}
 
 
+def test_a_paused_run_stays_visible(run):
+    (run / 'launcher-1').mkdir()
+    (run / 'prepared.json').rename(run / 'launcher-1/prepared.json')
+    alive(run, 'completed', 500.)
+    assert look(run)['state'] == 'finished'
+
+
 def test_states_follow_a_round(run):
     log, tests = run / 'training/log.jsonl', run / 'training/evaluations.jsonl'
     assert look(run)['state'] == 'loading'

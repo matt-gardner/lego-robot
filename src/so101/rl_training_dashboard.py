@@ -97,7 +97,8 @@ LOGS = EpisodeLogs()
 
 
 def _is_rl(run):
-    return any('train_rl.py' in str(part) for part in _read(run / 'prepared.json', {}).get('argv', []))
+    """A paused run has its launch file in a ``launcher-N`` folder, where each restart puts the one before."""
+    return any('train_rl.py' in str(part) for path in (run / 'prepared.json', *run.glob('launcher-*/prepared.json')) for part in _read(path, {}).get('argv', []))
 
 
 def _newest(root, now):
