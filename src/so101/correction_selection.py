@@ -6,7 +6,7 @@ from them and says why the others were left out. The rules:
 - What the planner did must be what a picture can tell: not where the first grasp tried failed and a clearly different one
   was used, and not where the hand stands nearly the same twice but gets clearly different answers.
 - Hands that rise more than ``MOST_RISE`` to get away are left out, unless nothing was in the way of a straight one.
-- From one attempt a few of each group, each with the hand standing clearly elsewhere.
+- From one attempt a few of each ``moment``, each with the hand standing clearly elsewhere.
 """
 import math
 
@@ -15,8 +15,8 @@ import numpy as np
 FRAMES = 53  # Camera frames needed from the decision on: 50 targets and the frames around them.
 SAME_GRASP, SAME_HAND = (.010, 20.), (.008, 10.)  # Metres and degrees.
 STILL, SAME_RISE, MOST_RISE = .002, .008, .020  # Metres: the piece has not moved; two answers rise alike; the most a hand may rise.
-LOW, BESIDE = .025, (.015, .060)  # Metres above the grasp, and level distance from it.
-GROUPS = {'low and beside': 5, 'touching or after a miss': 3, 'hovering, other': 3, 'close and lift': 1, 'early': 1}  # The most from one attempt.
+LOW, BESIDE = .030, .015  # Metres above the grasp, and level distance from it.
+MOMENTS = {'hovering': 5, 'late': 4, 'close and lift': 1, 'early': 1}  # The most from one attempt. The loader draws from each by a fixed share.
 DIFFERS = 'nearly the same hand, clearly different answer'
 
 
@@ -30,14 +30,12 @@ def near(a, b, limits):
     return np.linalg.norm(np.subtract(a[:3], b[:3])) <= limits[0] and degrees_between(a[3:], b[3:]) <= limits[1]
 
 
-def group(row, over, beside):
+def moment(row, over, beside):
     if row['kind'] == 'carry on':
         return 'close and lift'
-    if row['stage'] != 'before contact':
-        return 'touching or after a miss'
     if row['decision'] < 2:
         return 'early'
-    return 'low and beside' if over < LOW and BESIDE[0] <= beside <= BESIDE[1] else 'hovering, other'
+    return 'hovering' if over < LOW and beside >= BESIDE else 'late'
 
 
 def describe(result, kept):
@@ -56,7 +54,7 @@ def describe(result, kept):
         first = next((other['grasp'] for other in tries if 'grasp' in other), grasp)
         found.append(dict(
             name=row['name'], decision=k, kind=row['kind'], stage=row['stage'], moved=row['moved_mm'] / 1e3, hand=hand, grasp=grasp, saved=row.get('saved'),
-            group=group(row, -away[2], float(np.hypot(*away[:2]))), over=float(-away[2]), beside=float(np.hypot(*away[:2])), rise=float(way[:, 2].max() - way[0, 2]),
+            moment=moment(row, -away[2], float(np.hypot(*away[:2]))), over=float(-away[2]), beside=float(np.hypot(*away[:2])), rise=float(way[:, 2].max() - way[0, 2]),
             reach=float(np.hypot(*ended[:2])), side=float(np.degrees(np.arctan2(away[1], away[0]) - np.arctan2(hand[1], hand[0])) % 360),
             frames=len(sites), first_choice=grasp is None or near(first, grasp, SAME_GRASP), apart=row.get('mm_end')))
     return found
@@ -74,7 +72,7 @@ def agree(a, b):
     return a['grasp'] is None or near(a['grasp'], b['grasp'], SAME_GRASP) and abs(a['rise'] - b['rise']) <= SAME_RISE
 
 
-def choose(rows, groups=GROUPS):
+def choose(rows, moments=MOMENTS):
     """``(chosen, {why: number left out})`` from one attempt's ``describe``."""
     left, fit = {}, []
     for row in rows:
@@ -92,9 +90,9 @@ def choose(rows, groups=GROUPS):
         else:
             fit.append(row)
     chosen = []
-    for name, most in groups.items():
+    for name, most in moments.items():
         taken = []
-        for row in (row for row in fit if row['group'] == name):
+        for row in (row for row in fit if row['moment'] == name):
             if len(taken) < most and not any(near(row['hand'], other['hand'], SAME_HAND) for other in chosen + taken):
                 taken.append(row)
         chosen += taken
@@ -110,7 +108,7 @@ def worth_asking(hands, target, most):
     def order(k):
         away = np.asarray(hands[k][:3]) - target
         beside = float(np.hypot(*away[:2]))
-        return k < 2, not (away[2] < LOW + .01 and BESIDE[0] <= beside <= BESIDE[1]), k
+        return k < 2, not (away[2] < LOW + .01 and beside >= BESIDE), k
     taken = []
     for k in sorted(range(len(hands)), key=order):
         if len(taken) < most and not any(near(hands[k], hands[other], SAME_HAND) for other in taken):

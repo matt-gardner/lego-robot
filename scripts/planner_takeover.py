@@ -18,6 +18,7 @@ piles are accepted. DATA is only read.
 import argparse
 import hashlib
 import json
+import math
 import multiprocessing
 import os
 from pathlib import Path
@@ -34,6 +35,7 @@ from collect_trajectories import ROBOT, reserved_piles
 from so101 import arm_planner as planner
 from so101 import demo_recorder
 from so101 import grasp_continuation as continuation
+from so101.correction_selection import worth_asking
 from so101.demo_recorder import DT, ENGINE_SETTINGS, ENGINE_SHA256
 from so101.episodes import PreparedStart, Slot
 from so101.policy_trial import next_frame_tick
@@ -121,27 +123,34 @@ def apart(arm, policy, theirs, ours, grasp):
     return report
 
 
-def keep_correction(args, attempt, trajectory, row, going, policy, first):
+def keep_correction(args, attempt, trajectory, row, going, policy, first, target=None, more=()):
     """Save the whole episode as a recording: the start's prefix, the policy's own part, and from ``decision_tick`` on the planner's.
 
     Only what follows that tick is the planner's motion, so nothing before it may ever be a training target.
+    ``target`` is another piece than the attempt's; ``more`` are further fields of the ``correction`` entry.
     """
     recorder, last = going.recorder, row['tries'][-1]
-    channels, digest = recorder.channels(), hashlib.sha256(f"{attempt['name']} {row['decision']}".encode())  # Two attempts may share their first decision.
-    for name in sorted(channels):
-        digest.update(name.encode() + np.ascontiguousarray(channels[name]).tobytes())
+    channels, name = recorder.channels(), f"{attempt['name']}-{row['decision']}" + (f'-t{target}' if target is not None else '')
+    digest = hashlib.sha256((f"{attempt['name']} {row['decision']}" + (f' {target}' if target is not None else '')).encode())  # Two attempts may share their first decision.
+    for channel in sorted(channels):
+        digest.update(channel.encode() + np.ascontiguousarray(channels[channel]).tobytes())
     checksum, old = digest.hexdigest(), trajectory.doc
     tick = row['tick']
     if tick not in np.rint(channels['time_s'] / DT).astype(int):
         raise RuntimeError('the decision is not at a camera frame')
+    changed = {}
+    if target is not None:
+        x, y = going.demo.scene.centre(target)[:2]
+        changed = dict(command=dict(old['command'], target_index=target),
+                       placement=dict(target_azimuth_rad=float(math.atan2(y, x)), target_radius_m=float(math.hypot(x, y)), pile_turn_rad=(old['placement'] or {}).get('pile_turn_rad'), pieces_above=None))
     doc = dict(
-        trajectory_id='traj_' + checksum[:20], recording_id=f"{old['pile_id']}-correction-{attempt['name']}-{row['decision']}-{checksum[:8]}", recording_sha256=checksum,
-        source='scripts/planner_takeover.py', **{key: old[key] for key in ('pile_id', 'pile_sha256', 'robot_sha256', 'seed', 'command', 'static_boxes', 'placement')},
+        trajectory_id='traj_' + checksum[:20], recording_id=f"{old['pile_id']}-correction-{name}-{checksum[:8]}", recording_sha256=checksum,
+        source='scripts/planner_takeover.py', **dict({key: old[key] for key in ('pile_id', 'pile_sha256', 'robot_sha256', 'seed', 'command', 'static_boxes', 'placement')}, **changed),
         target_boxes=None, control_dt_s=DT, success=True, sft_exclusion=None, prefix_ticks=None, prefix_sha256=None,
         engine=dict(version=sys.modules['legophys'].__version__, commit=demo_recorder.ENGINES[ENGINE_SHA256]['commit'], native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS),
         outcome={key: last[key] for key in ('slip_mm', 'supported_ticks', 'rise_mm', 'grip_share', 'drift_mm', 'camera_overlap_mm') if key in last},
-        correction=dict(attempt=attempt['name'], decision=row['decision'], decision_tick=tick, policy_from_tick=first, recording=attempt['recording'], late=attempt['late'],
-                        weights=attempt.get('weights'), kind=row['kind'], tries=row['tries'], policy_plan_rad=policy.tolist(), state_repeats=bool(attempt.get('motion'))))
+        correction=dict(dict(attempt=attempt['name'], decision=row['decision'], decision_tick=tick, policy_from_tick=first, recording=attempt['recording'], late=attempt['late'],
+                             weights=attempt.get('weights'), kind=row['kind'], tries=row['tries'], policy_plan_rad=policy.tolist(), state_repeats=bool(attempt.get('motion'))), **dict(more)))
     return str(save_trajectory(args.corrections / 'trajectories', doc, channels, piles=args.data / 'piles'))
 
 
@@ -177,11 +186,16 @@ def study(args, arm, attempt):
         taken = [(first, at_frames(trajectory['requested_joint_targets_rad'], first, ROWS) + start.late['joint_offset'])]
     trial, rows, kept = Slot().begin(start), [], {}
     began, before, checked = np.asarray(trial.demo.pose[:3]), earlier_result(args.redo, attempt['name']), False
+    wanted = range(len(taken))
+    if args.per_attempt and motion:
+        wanted = worth_asking([arm.site(motion['tick_joint_positions_rad'][tick]) for tick, _ in taken], began, args.per_attempt)
     for number, (tick, policy) in enumerate(taken):
+        if number > max(wanted, default=-1):
+            break
         off, clock = advance(trial, motion, tick) if motion else 0., time.time()
         if off:
             raise RuntimeError(f'the attempt does not repeat: {off} rad at tick {tick}')
-        if number < args.first_decision:
+        if number < args.first_decision or number not in wanted:
             continue
         if number in before:
             rows.append(before[number][0])
@@ -229,9 +243,10 @@ def read_attempts(path):
     """The list to study: a JSON file as described above, or the folder of a collection with ``attempts.jsonl``, ``motion`` and ``decisions``."""
     if not path.is_dir():
         return json.loads(path.read_text())
-    rows = map(json.loads, (path / 'attempts.jsonl').read_text().splitlines())
-    return [dict(name=row['attempt'], recording=row['trajectory'], late=row['late'], motion=str(path / 'motion' / f"{row['attempt']}.npz"), plans=str(path / 'decisions' / f"{row['attempt']}.npz"),
-                 success=row['success'], weights=row['weights'], start_kind=row['kind'], beside_mm=row['beside_mm'], label=(row['training_label'] or {}).get('label'), furthest=row['outcome']['furthest'])
+    rows = [row for row in map(json.loads, (path / 'attempts.jsonl').read_text().splitlines()) if row.get('command', 'grasp') == 'grasp']  # The corrector only grasps.
+    round_name = '' if path.name == 'attempts' else path.name.removeprefix('attempts-') + '-'  # Every round counts its attempts from p000a.
+    return [dict(name=round_name + row['attempt'], recording=row['trajectory'], late=row['late'], motion=str(path / 'motion' / f"{row['attempt']}.npz"), plans=str(path / 'decisions' / f"{row['attempt']}.npz"),
+                 success=row['success'], weights=row['weights'], start_kind=row['kind'], beside_mm=row.get('beside_mm'), label=(row.get('training_label') or {}).get('label'), furthest=row['outcome']['furthest'])
             for row in rows if row['motion']]
 
 
@@ -259,12 +274,18 @@ def main():
     parser.add_argument('--tries', type=int, default=4, help='different grasps to try in each way')
     parser.add_argument('--only', nargs='+')
     parser.add_argument('--first-decision', type=int, default=0, help='leave out earlier ones')
+    parser.add_argument('--per-attempt', type=int, help='only this many decisions of each attempt, those with the hand low beside the piece first (see so101.correction_selection)')
     parser.add_argument('--redo', type=Path, help='an earlier OUT: only decisions that failed there or needed the hand to back up are tried again, the others are taken over')
     parser.add_argument('--before-contact', action='store_true', help='stop at the first touch or closing of an attempt')
     parser.add_argument('--corrections', type=Path, help='also save each correction that worked as a whole recording under this folder')
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
-    attempts = [row for row in read_attempts(args.attempts) if (not args.only or row['name'] in args.only) and not (args.out / f"{row['name']}.json").exists()]
+    run(args, [row for row in read_attempts(args.attempts) if not args.only or row['name'] in args.only])
+
+
+def run(args, attempts):
+    """Study all that have no result in ``args.out`` yet, and print a line for each."""
+    attempts = [row for row in attempts if not (args.out / f"{row['name']}.json").exists()]
     with multiprocessing.get_context('spawn').Pool(args.processes, maxtasksperchild=4) as pool:
         for name, words in pool.imap_unordered(check, [(args, attempt) for attempt in attempts], chunksize=1):
             print(name, words, flush=True)

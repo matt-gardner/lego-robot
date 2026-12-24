@@ -23,6 +23,7 @@ from so101.trajectory_data import load_trajectory
 SHIFTS_MM = (0, 5, 10, 20)
 MOMENTS_S = (-2.25, -1.5, -.75)  # Before the jaws begin to close: still above the piece, halfway down, nearly there.
 LOW_MOMENT_S, LOW_BESIDE_MM, LOW_OVER_MM = -.5, (10., 60.), (3., 20.)  # With the hand down at the grasp, moved beside it and somewhat up.
+WAY_MOMENTS_S = -3., -1.  # From well above the pile to halfway down.
 
 
 def main():
@@ -32,10 +33,15 @@ def main():
     parser.add_argument('--piles', type=int, default=200)
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--low', type=int, default=0, metavar='N', help='instead, N starts a pile with the hand low and LOW_BESIDE_MM beside the grasp, as a policy that stopped at the wrong place')
+    parser.add_argument('--mixed', action='store_true', help='instead, for other_targets.py, three starts a pile: arm at rest, somewhere on the way down, and low beside the grasp')
+    parser.add_argument('--evaluation', action='store_true', help='from validation piles, for an evaluation; never to be trained on')
     args = parser.parse_args()
     demo_recorder.engine(wheels=args.data / 'engine')
     arm, rng = planner.Arm(str(args.data / 'robot' / ROBOT)), np.random.default_rng(args.seed)
     names, hashes = reserved_piles(args.data)
+    if args.evaluation:
+        from other_targets import evaluation_piles  # It imports the planner's runner.
+        names, hashes = {path.name for path in (args.data / 'trajectories').glob('pile_*')} - evaluation_piles(args.data), set()
     folders = sorted(path for path in (args.data / 'trajectories').glob('pile_*') if path.name not in names)
     starts, piles = [], 0
     for i in rng.permutation(len(folders)):
@@ -44,21 +50,29 @@ def main():
                 and doc['robot_sha256'] == arm.robot.sha256 and doc['pile_sha256'] not in hashes and 'engine' in doc]
         if not docs:
             continue
-        path, moment = docs[rng.integers(len(docs))], LOW_MOMENT_S if args.low else float(rng.choice(MOMENTS_S))
+        path, moment = docs[rng.integers(len(docs))], LOW_MOMENT_S if args.low or args.mixed else float(rng.choice(MOMENTS_S))
         recording = load_trajectory(path)
         try:
             tick = start_tick(recording, 'close', moment)
+            if args.mixed:
+                way = float(rng.uniform(*WAY_MOMENTS_S))
+                start_tick(recording, 'close', way)
+                start_tick(recording, 'approach')
         except ValueError:
             continue
+        if args.mixed:
+            of = dict(recording=f'{path.parent.name}/{path.name}', motion=None)
+            starts.append(dict(of, name=f'{folders[i].name}-rest', moment='rest', decision=0, late=dict(phase='approach', offset_s=0., occurrence=0)))
+            starts.append(dict(of, name=f'{folders[i].name}-way', moment='on the way', decision=1, late=dict(phase='close', offset_s=way, occurrence=0)))
         joints = recording['requested_joint_targets_rad'][tick - 1]
-        for number, shift in enumerate(rng.uniform(*LOW_BESIDE_MM, args.low).round(1).tolist() if args.low else SHIFTS_MM):
-            angle, up = rng.uniform(0, 2 * math.pi), rng.uniform(*LOW_OVER_MM) if args.low else 0.
+        for number, shift in enumerate(rng.uniform(*LOW_BESIDE_MM, args.low or 1).round(1).tolist() if args.low or args.mixed else SHIFTS_MM):
+            angle, up = rng.uniform(0, 2 * math.pi), rng.uniform(*LOW_OVER_MM) if args.low or args.mixed else 0.
             moved = move_hand(arm, joints, np.array([math.cos(angle) * shift, math.sin(angle) * shift, up]) / 1e3)
             if moved is None:
                 continue
             offset = [*(moved - joints[:5]).tolist(), 0.] if shift else [0.] * 6
-            starts.append(dict(name=f'{folders[i].name}-low{number}' if args.low else f'{folders[i].name}-{shift}mm', recording=f'{path.parent.name}/{path.name}',
-                               shift_mm=shift, up_mm=up, angle=angle, moment_s=moment,
+            starts.append(dict(name=f'{folders[i].name}-low{number}' if args.low or args.mixed else f'{folders[i].name}-{shift}mm', recording=f'{path.parent.name}/{path.name}',
+                               shift_mm=shift, up_mm=up, angle=angle, moment_s=moment, moment='low beside', decision=2,
                                late=dict(phase='close', offset_s=moment, occurrence=0, joint_offset=offset), motion=None))
         piles += 1
         if piles == args.piles:
