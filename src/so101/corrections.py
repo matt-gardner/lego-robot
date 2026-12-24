@@ -9,6 +9,7 @@ its own in ``data/corrections/<set>/sft``. So the usual loader reads it: the sam
 for any recording. The main view never takes a correction in. See docs/PLANNER_CORRECTIONS.md.
 """
 from collections import Counter, defaultdict
+import hashlib
 from pathlib import Path
 
 import numpy as np
@@ -18,7 +19,8 @@ from so101.trajectory_data import iter_trajectories, policy_rows
 
 # When in a grasp the planner took over, and how often each is drawn. Hovering beside the piece is what the policy cannot leave.
 MOMENTS = {'hovering': .4, 'late': .3, 'early': .15, 'close and lift': .15}
-NEEDED = ('attempt', 'decision', 'decision_tick', 'kind', 'weights')
+TARGETS = 4  # Most targets of one state in a batch.
+NEEDED = ('attempt', 'decision', 'decision_tick', 'kind')
 
 
 def decision_frame(trajectory):
@@ -35,6 +37,46 @@ def moment(entry):
     return entry.get('moment') or ('early' if entry['decision'] < 2 else 'late')
 
 
+def windows_of(trajectory):
+    """``[((low, high), rows, offsets)]``: observation ranges with the windows that may be learned from, from the decision on.
+
+    As for any recording a longer standstill is cut out, with one exception. "You are nearly there: move a little and
+    stay" is a correction too, so windows that begin before the arm first comes to rest run on into the recorded hold.
+    """
+    frame, found, have = decision_frame(trajectory), [], set()
+    for low, high in continuous_ranges(trajectory):
+        rows = policy_rows(trajectory, low, high)
+        offsets = [i for i in starts(rows) if low + i >= frame]
+        if offsets:
+            found.append(((low, high), rows, offsets))
+            have |= {low + i for i in offsets}
+    # The range the decision is in ends three frames into the first standstill after it.
+    ranges = continuous_ranges(trajectory, shortest=1)
+    moving = next(((low, high) for low, high in ranges if low <= frame < high), None)
+    end = len(trajectory.observation_ticks)
+    if moving and any(low > moving[1] for low, _ in ranges):
+        low, rest = max(moving[0], frame - HISTORY + 1), moving[1] - 3
+        high = min(end, rest + HORIZON + 2)
+        while trajectory.observation_ticks[high - 1] >= len(trajectory['requested_joint_targets_rad']):
+            high -= 1
+        rows = policy_rows(trajectory, low, high)
+        offsets = [i for i in starts(rows) if frame <= low + i <= rest and low + i not in have]
+        if offsets:
+            found.append(((low, high), rows, offsets))
+    return found
+
+
+def beginning(trajectory):
+    """Digest of everything up to the decision: what recordings of one state with different targets must share to the bit."""
+    tick, frame = trajectory.doc['correction']['decision_tick'], decision_frame(trajectory)
+    found = hashlib.sha256(trajectory.doc['pile_sha256'].encode() + str(tick).encode())
+    for name, end in (('time_s', frame + 1), ('joint_positions_rad', frame + 1), ('arm_poses_xyz_wxyz', frame + 1), ('body_poses_xyz_wxyz', frame + 1),
+                      ('requested_joint_targets_rad', tick), ('applied_joint_targets_rad', tick), ('tick_joint_positions_rad', tick + 1), ('tick_joint_velocities_rad_s', tick + 1)):
+        if name in trajectory:
+            found.update(name.encode() + np.ascontiguousarray(trajectory[name][:end]).tobytes())
+    return found.hexdigest()
+
+
 def refusal(trajectory, main, waiting=()):
     """Why this recording cannot be used as a correction beside the view ``main``, or ''."""
     doc, report = trajectory.doc, main.report
@@ -43,6 +85,10 @@ def refusal(trajectory, main, waiting=()):
         return 'not a correction'
     if missing := [name for name in NEEDED if entry.get(name) is None]:
         return f'its correction entry lacks {", ".join(missing)}'
+    if entry.get('use'):
+        return f"kept for {entry['use']}"
+    if entry.get('weights') is None and entry.get('source_state') != 'recording':
+        return 'its correction entry names no weights'
     if doc['sft_exclusion']:
         return doc['sft_exclusion']
     if doc['success'] is not True:
@@ -73,7 +119,7 @@ def publish_corrections(root, main):
 
     Returns the view and the reason for each recording left out.
     """
-    root, skipped, names = Path(root), {}, set()
+    root, skipped, names, states = Path(root), {}, set(), {}
     report = dict(segments={}, train_segments=[], validation_segments=[], recordings={}, reserved_entries=main.report['reserved_entries'], prefix_audit=[],
                   normalization=main.report['normalization'], validation_closed=True, made_for=main.revision, corrections={})
     waiting = upcoming_piles(main.root.parents[1]).values()
@@ -83,14 +129,14 @@ def publish_corrections(root, main):
         reason = refusal(trajectory.validate(), main, waiting)
         if not reason and (rid in names or doc['recording_sha256'] in names):
             reason = 'another correction has the same identity'
+        state = (doc.get('correction') or {}).get('same_state')
+        if not reason and state and states.setdefault(state['id'], beginning(trajectory)) != beginning(trajectory):
+            reason = 'its beginning differs from the others of the same state'
         added = {}
         if not reason:
             frame = decision_frame(trajectory)
-            for low, high in continuous_ranges(trajectory):
-                rows = policy_rows(trajectory, low, high)
-                offsets = [i for i in starts(rows) if low + i >= frame]
-                if offsets:
-                    added[f'{name}/{low}-{high}'] = dict(trajectory=name, range=[low, high], offsets=offsets, rows_sha256=rows_digest(rows))
+            for (low, high), rows, offsets in windows_of(trajectory):
+                added[f'{name}/{low}-{high}'] = dict(trajectory=name, range=[low, high], offsets=offsets, rows_sha256=rows_digest(rows))
             reason = '' if added else f'less than {HORIZON + 2} frames of the planner'
         if reason:
             skipped[rid if rid not in skipped else name] = reason
@@ -100,7 +146,7 @@ def publish_corrections(root, main):
         report['train_segments'].extend(added)
         report['recordings'][rid] = dict(command=trajectory.command['phrase'], group=f"seed_{doc['seed']}", trajectory=name, pile_sha256=doc['pile_sha256'],
                                          recording_sha256=doc['recording_sha256'], original_grade=None)
-        report['corrections'][rid] = dict({key: doc['correction'][key] for key in NEEDED}, decision_frame=frame, moment=moment(doc['correction']))
+        report['corrections'][rid] = dict({key: doc['correction'][key] for key in NEEDED}, decision_frame=frame, moment=moment(doc['correction']), weights=doc['correction'].get('weights'), same_state=(doc['correction'].get('same_state') or {}).get('id'))
     if not report['recordings']:
         raise ValueError(f'no usable correction in {root}: {dict(Counter(skipped.values()))}')
     report['summary'] = dict(train_segments=len(report['train_segments']), validation_segments=0, recordings=len(report['recordings']), excluded=dict(Counter(skipped.values())))
@@ -123,12 +169,16 @@ class CorrectionWindows:
             raise ValueError('not a view of corrections')
         self.rng, self.at_decision, self.queue = np.random.default_rng(seed), at_decision, {}
         self.pin, self.moments, self.where = snapshot.revision, {}, {}
+        self.states, self.state_of = defaultdict(list), {}  # Windows that begin in the same state, with different targets.
         for key, (_, _, segment, _, _) in snapshot.data.items():
             rid, frame = snapshot.segments[segment][0]['recording_id'], int(key.rsplit(':', 1)[1])
             entry = entries[rid]
             name = entry.get('moment', 'late')
             first, later = self.moments.setdefault(name, defaultdict(dict))[entry['attempt']].setdefault(rid, ([], []))
             self.where[key] = name
+            if entry.get('same_state') and frame == entry['decision_frame']:
+                self.states[entry['same_state']].append(key)
+                self.state_of[key] = entry['same_state']
             (first if frame == entry['decision_frame'] else later).append(key)
 
     def draw(self, count):
@@ -149,7 +199,10 @@ class CorrectionWindows:
             wanted, other = (first, later) if self.rng.random() < self.at_decision else (later, first)
             left = [key for key in wanted if key not in chosen] or [key for key in other if key not in chosen]
             if left:
-                chosen.append(left[self.rng.integers(len(left))])
+                chosen.append(key := left[self.rng.integers(len(left))])
+                # The other targets of the same state come along, so that one batch asks for all of them.
+                others = [other for other in self.states.get(self.state_of.get(key), ()) if other not in chosen]
+                chosen += [others[i] for i in self.rng.permutation(len(others))][:min(TARGETS - 1, count - len(chosen))]
         return chosen
 
     def state(self):
@@ -204,12 +257,16 @@ class CorrectionBatches:
         return [found[place] for place in range(len(keys))]
 
     def batch(self, count):
+        import torch
         from torch.utils.data import default_collate
 
         keys = self.windows.draw(count)
         self.drawn = dict(Counter(self.windows.where[key] for key in keys))
         batch = default_collate([packet['sample'] for packet in self.packets(keys)])
         batch['images'] = batch['images'].float().div_(255)
+        # Windows of one state get the same noise, so only the target tells their answers apart.
+        states = [self.windows.state_of.get(key, key) for key in keys]
+        batch['noise_of'] = torch.tensor([states.index(state) for state in states])
         return batch
 
     def close(self):

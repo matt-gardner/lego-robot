@@ -41,7 +41,7 @@ def starts(rows, history=HISTORY, horizon=HORIZON):
             if all(row['prior_valid'] for row in rows[i - history + 1:i + 1])]
 
 
-def continuous_ranges(trajectory):
+def continuous_ranges(trajectory, shortest=HISTORY + HORIZON + 1):
     """Observation ranges that contain motion; windows never cross a removed wait.
 
     A wait needs a constant command and still joints and parts, for the whole
@@ -79,7 +79,7 @@ def continuous_ranges(trajectory):
         # Before its decision the policy moved the arm. Those targets are never to be learned; the last three frames are history.
         cut = int(np.searchsorted(ticks, int(correction['decision_tick']))) - 3
         ranges = [(max(low, cut), high) for low, high in ranges]
-    return [(low, high) for low, high in ranges if high - low >= HISTORY + HORIZON + 1]
+    return [(low, high) for low, high in ranges if high - low >= shortest]
 
 
 JOINTS = ('base rotation', 'shoulder lift', 'elbow', 'wrist flex', 'wrist roll', 'gripper')

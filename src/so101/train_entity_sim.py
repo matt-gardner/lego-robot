@@ -114,18 +114,18 @@ def slice_supervised_inputs(inputs: tuple, start: int, end: int) -> tuple:
 
 
 def forward_supervised_batch(
-    model, inputs: tuple, micro_batch_size: int = 16, hide_arm: torch.Tensor | None = None,
+    model, inputs: tuple, micro_batch_size: int = 16, hide_past: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     if micro_batch_size <= 0 or micro_batch_size % 2:
         raise ValueError("Supervised microbatch size must be positive and even")
     batch_size = inputs[4].shape[0]
     if batch_size <= micro_batch_size:
-        return model.forward_entity(*inputs, **({} if hide_arm is None else {"hide_arm": hide_arm}))
+        return model.forward_entity(*inputs, **({} if hide_past is None else {"hide_past": hide_past}))
     outputs = []
     for start in range(0, batch_size, micro_batch_size):
         end = min(start + micro_batch_size, batch_size)
         chunk = slice_supervised_inputs(inputs, start, end)
-        hidden = {} if hide_arm is None else {"hide_arm": hide_arm[start:end]}
+        hidden = {} if hide_past is None else {"hide_past": hide_past[start:end]}
         outputs.append(checkpoint(model.forward_entity, *chunk, use_reentrant=False, **hidden))
     # Reduce the concatenated outputs once: padding/entity weights stay identical
     # to a full batch, and clipping/Adam still happen once per optimizer update.
@@ -147,7 +147,7 @@ def resume_training_log(saved: dict, requested_config: dict, step: int,
     for name in ("supervised_validation_probe", "retain_validation_checkpoints"):
         if name in requested_config:
             previous_config.setdefault(name, False)
-    execution_defaults = {"gradient_accumulation": False, "micro_batch_size": 16, "off_path": 0., "box_to_base": 0., "hide_arm": 0.,
+    execution_defaults = {"gradient_accumulation": False, "micro_batch_size": 16, "off_path": 0., "box_to_base": 0., "hide_past": 0.,
                           "corrections": None, "corrections_batch": 0, "corrections_weight": 0.}
     if (requested_config.get('pile_sampler',{}).get('mode')=='parallel' and previous_config.get('batch_size')==1 and requested_config.get('batch_size')==8 and previous_config.get('pile_sampler')==requested_config['pile_sampler'] and saved.get('pile_consumed_cursor')==step):
         execution_defaults['batch_size']=1  # recorded boundary migration, not an optimizer reset
@@ -274,11 +274,11 @@ def supervised_batch_losses(
     """Losses of one batch. ``window_seeds`` gives each window its own noise and returns a list, one
     loss dict per window, as if each had been a batch of one after seeding. ``sample_actions``
     returns the normalized action chunks the policy would run from that noise instead, ``inputs_only``
-    what the model observes: the arguments of ``sample_actions_entity``. ``batch['hide_arm']``, if given, marks the
-    windows whose arm position, history and recent commands the model does not see."""
-    hide_arm = batch.get("hide_arm")
-    if hide_arm is not None and (accumulate_gradients or inputs_only):
-        raise ValueError("The arm cannot be hidden here")
+    what the model observes: the arguments of ``sample_actions_entity``. ``batch['hide_past']``, if given, marks the
+    windows that show the model only the newest frame of the arm's history."""
+    hide_past = batch.get("hide_past")
+    if hide_past is not None and (accumulate_gradients or inputs_only):
+        raise ValueError("The past cannot be hidden here")
     if micro_batch_size <= 0 or micro_batch_size % 2:
         raise ValueError("Supervised microbatch size must be positive and even")
     tokenizer = policy.model.vlm_with_expert.processor.tokenizer
@@ -366,6 +366,8 @@ def supervised_batch_losses(
     else:
         noise = policy.model.sample_noise(actions.shape, actions.device)
         flow_time = policy.model.sample_time(batch_size, actions.device)
+        if 'noise_of' in batch:
+            noise, flow_time = noise[batch['noise_of'].to(noise.device)], flow_time[batch['noise_of'].to(flow_time.device)]
     inputs = (
         image_list, image_masks, task_tokens, task_mask, state, actions,
         history_state, history_action, role_tokens, role_mask, entity_box,
@@ -406,8 +408,8 @@ def supervised_batch_losses(
         return totals, input_entity_mask, obstacle_slots
     if sample_actions:
         return policy.model.sample_actions_entity(*inputs[:5], *inputs[6:16], noise=noise, return_tracking=False,
-                                                  **({} if hide_arm is None else {"hide_arm": hide_arm}))[0][..., :6]
-    outputs = forward_supervised_batch(policy.model, inputs, micro_batch_size, hide_arm)
+                                                  **({} if hide_past is None else {"hide_past": hide_past}))[0][..., :6]
+    outputs = forward_supervised_batch(policy.model, inputs, micro_batch_size, hide_past)
     if window_seeds is not None:
         return [supervised_loss_terms(
             tuple(value[i:i + 1] for value in outputs),
@@ -590,13 +592,13 @@ def train(
     box_sights: bool = False,
     off_path: float = 0.,
     box_to_base: float = 0.,
-    hide_arm: float = 0.,
+    hide_past: float = 0.,
     corrections: Path | None = None,
     corrections_batch: int = 0,
     corrections_weight: float = 0.,
 ) -> None:
-    if not (0 <= box_to_base and 0 <= hide_arm < 1 and corrections_weight >= 0 and corrections_batch >= 0 and corrections_batch % 2 == 0):
-        raise ValueError("box_to_base and corrections_weight are at least 0, hide_arm is a chance, corrections come in even numbers")
+    if not (0 <= box_to_base and 0 <= hide_past < 1 and corrections_weight >= 0 and corrections_batch >= 0 and corrections_batch % 2 == 0):
+        raise ValueError("box_to_base and corrections_weight are at least 0, hide_past is a chance, corrections come in even numbers")
     if (corrections is not None) != (corrections_batch > 0) or (corrections_batch > 0) != (corrections_weight > 0):
         raise ValueError("Corrections need their folder, a number per step and a weight")
     if (collection / 'CURRENT.json').is_file():  # data/sft: start from the latest published view.
@@ -708,9 +710,9 @@ def train(
         raise ValueError("The checkpoint has other motion inputs; stage_rolling_continuation.py --add-motion-inputs can add them")
     if not 0 <= off_path <= 1 or off_path and view is None:
         raise ValueError("off_path is a chance, and only recordings of an SFT view can be shifted")
-    if (box_to_base or hide_arm or corrections) and view is None:
-        raise ValueError("box_to_base, hide_arm and corrections are for training from an SFT view")
-    parts = {name: True for name, used in (("role_only_tracking", box_to_base), ("hideable_arm", hide_arm)) if used}
+    if (box_to_base or hide_past or corrections) and view is None:
+        raise ValueError("box_to_base, hide_past and corrections are for training from an SFT view")
+    parts = {name: True for name, used in (("role_only_tracking", box_to_base), ("hideable_past", hide_past)) if used}
     if resume_state is not None:
         if missing := parts.keys() - resume_state["log"].get("model_parts", {}).keys():
             raise ValueError(f"The checkpoint lacks {sorted(missing)}; stage_rolling_continuation.py can add them")
@@ -791,7 +793,7 @@ def train(
             "retain_validation_checkpoints": retain_validation_checkpoints,
             "gradient_accumulation": gradient_accumulation,
             "micro_batch_size": micro_batch_size, "off_path": off_path,
-            "box_to_base": box_to_base, "hide_arm": hide_arm, "corrections": str(corrections) if corrections is not None else None,
+            "box_to_base": box_to_base, "hide_past": hide_past, "corrections": str(corrections) if corrections is not None else None,
             "corrections_batch": corrections_batch, "corrections_weight": corrections_weight,
         },
         "dataset": {
@@ -999,8 +1001,8 @@ def train(
             obstacle_input_end_probability,
             obstacle_input_decay_steps,
         )
-        if hide_arm:
-            batch['hide_arm'] = torch.from_numpy(rng.random(batch_size) < hide_arm)
+        if hide_past:
+            batch['hide_past'] = torch.from_numpy(rng.random(batch_size) < hide_past)
         if box_to_base:  # The predictor first learns to do without the box itself; until then its gradient is mostly noise.
             policy.model.box_to_base = box_to_base * min(1., (step - box_ramp_start) / BOX_RAMP)
         if gradient_accumulation:
@@ -1022,8 +1024,8 @@ def train(
             waited = time.monotonic()
             extra = corrected.next()
             waited = time.monotonic() - waited
-            if hide_arm:
-                extra['hide_arm'] = torch.from_numpy(rng.random(corrections_batch) < hide_arm)
+            if hide_past:
+                extra['hide_past'] = torch.from_numpy(rng.random(corrections_batch) < hide_past)
             extra_losses, _, _ = supervised_batch_losses(policy, extra, entity_config, device, depth_mode, False, 1., action_coefficient, box_coefficient,
                                                          offscreen_center_coefficient, micro_batch_size=corrections_batch)
             if not torch.isfinite(extra_losses['loss']):
@@ -1049,8 +1051,8 @@ def train(
         }
         if box_to_base:
             row['box_to_base'] = policy.model.box_to_base
-        if hide_arm:
-            row['arm_hidden'] = int(batch['hide_arm'].sum())
+        if hide_past:
+            row['past_hidden'] = int(batch['hide_past'].sum())
         if corrected is not None:
             row.update({f'corrections_{name}': float(value.detach()) for name, value in extra_losses.items()}, corrections_wait_seconds=waited, corrections_moments=corrected.moments)
             log['corrections_state'] = corrected.state
@@ -1184,8 +1186,8 @@ def main() -> None:
                         help="Chance that a training window is shown with the arm 1 to 4 cm beside its path and leads back; only free-space windows allow it")
     parser.add_argument("--box-to-base", type=float, default=0.,
                         help="Share of the box loss's gradient that also trains the base model; the box predictor then no longer gets the box itself, only which piece is meant")
-    parser.add_argument("--hide-arm", type=float, default=0.,
-                        help="Chance that a training window hides the arm's position, history and recent commands behind learned markers; never in validation scores or rollouts")
+    parser.add_argument("--hide-past", type=float, default=0.,
+                        help="Chance that a training window hides the older frames of the arm's history; the current position and last command always stay, and rollouts always see everything")
     parser.add_argument("--corrections", type=Path, help="SFT view of planner corrections, data/corrections/<set>/sft; a second batch per step")
     parser.add_argument("--corrections-batch", type=int, default=0)
     parser.add_argument("--corrections-weight", type=float, default=0., help="Weight of the corrections' loss beside the main batch's loss of weight 1")
@@ -1310,7 +1312,7 @@ def main() -> None:
         args.benchmark_only_allow_unadmitted,
         dense_segment_seconds=args.dense_segment_seconds, checkpoint_seconds=args.checkpoint_seconds,
         render_workers=args.render_workers, render_samples=args.render_samples, motion_inputs=args.motion_inputs, box_sights=args.box_sights, off_path=args.off_path,
-        box_to_base=args.box_to_base, hide_arm=args.hide_arm, corrections=args.corrections, corrections_batch=args.corrections_batch, corrections_weight=args.corrections_weight,
+        box_to_base=args.box_to_base, hide_past=args.hide_past, corrections=args.corrections, corrections_batch=args.corrections_batch, corrections_weight=args.corrections_weight,
     )
 
 

@@ -58,11 +58,11 @@ def use_box_sights(state):
     state['log']['box_sights'] = state['log']['run_config']['box_sights'] = True
 
 
-def add_model_parts(state, role_only=False, hideable_arm=False, seed=0):
-    """Let a saved training state continue with a box predictor that is not told the box, and with markers for a hidden arm.
+def add_model_parts(state, role_only=False, hideable_past=False, seed=0):
+    """Let a saved training state continue with a box predictor that is not told the box, and with a marker for hidden history.
 
-    The predictor keeps its weights; it has to learn again what it read from the box. The markers start as random
-    directions as long as what they stand for: zero would be the mean position. They get no momentum.
+    The predictor keeps its weights; it has to learn again what it read from the box. The marker starts as a random
+    direction as long as what it stands for: zeros would be a real position, the mean. It gets no momentum.
     """
     import torch
 
@@ -72,17 +72,16 @@ def add_model_parts(state, role_only=False, hideable_arm=False, seed=0):
         raise ValueError('optimizer entries do not follow the saved weights')
     if role_only:
         parts['role_only_tracking'] = True
-    if hideable_arm and not parts.get('hideable_arm'):
+    if hideable_past and not parts.get('hideable_past'):
         weights = state['model']
         bias = weights['model.history_motion_proj.2.bias'].float()
-        directions = torch.randn(2, len(bias), generator=torch.Generator().manual_seed(seed))
-        lengths = torch.stack([(weights['model.state_proj.bias'].float().square().sum() + weights['model.state_proj.weight'].float()[:, :6].square().sum()).sqrt(), HISTORY_LENGTH * bias.new_ones(())])
-        marker = directions / directions.norm(dim=1, keepdim=True) * lengths[:, None]
-        weights['model.hidden_arm.weight'] = marker
+        direction = torch.randn(1, len(bias), generator=torch.Generator().manual_seed(seed))
+        marker = direction / direction.norm() * HISTORY_LENGTH
+        weights['model.hidden_past.weight'] = marker
         slot = state['optimizer']['state'][0]
         state['optimizer']['state'][len(names)] = {name: value.clone() if name == 'step' else torch.zeros_like(marker) for name, value in slot.items()}
         group['params'].append(len(names))
-        parts['hideable_arm'] = True
+        parts['hideable_past'] = True
 
 
 def change_evaluation(state, view):
@@ -116,7 +115,7 @@ def main():
     parser.add_argument('--off-path', type=float, metavar='CHANCE',
                         help='chance from here on that a free-space window is shown with the arm beside its path; without it the run keeps what it had')
     parser.add_argument('--box-to-base', type=float, metavar='SHARE', help="train the base model with this share of the box loss's gradient from here on")
-    parser.add_argument('--hide-arm', type=float, metavar='CHANCE', help='chance from here on that a window hides the arm position, history and recent commands')
+    parser.add_argument('--hide-past', type=float, metavar='CHANCE', help='chance from here on that a window hides the older frames of the arm history')
     parser.add_argument('--corrections', type=Path, nargs=3, metavar=('VIEW', 'PER_STEP', 'WEIGHT'), help='planner corrections beside the main batch from here on')
     parser.add_argument('--new-evaluation', action='store_true',
                         help='the view was corrected: continue the weights and optimizer with a new sampling plan and a fresh validation history')
@@ -133,7 +132,7 @@ def main():
     prepared = json.loads((src / 'prepared.json').read_text())
     out = dst / 'training'
     out.mkdir(parents=True)
-    if args.add_motion_inputs == 'off' and not args.new_evaluation and not args.box_sights and not args.box_to_base and not args.hide_arm:
+    if args.add_motion_inputs == 'off' and not args.new_evaluation and not args.box_sights and not args.box_to_base and not args.hide_past:
         os.link(blob, out / 'training_state.pt')
     else:
         import torch
@@ -149,8 +148,8 @@ def main():
         if args.box_sights:
             use_box_sights(state)
             receipt['box_sights_from'] = receipt['changed_from']
-        if args.box_to_base or args.hide_arm:
-            add_model_parts(state, bool(args.box_to_base), bool(args.hide_arm))
+        if args.box_to_base or args.hide_past:
+            add_model_parts(state, bool(args.box_to_base), bool(args.hide_past))
             receipt['model_parts'] = state['log']['model_parts']
         torch.save(state, out / 'training_state.pt')
         receipt.update(training_state_sha256=sha(out / 'training_state.pt'), training_state_bytes=(out / 'training_state.pt').stat().st_size,
@@ -182,7 +181,7 @@ def main():
         if '--off-path' in argv:
             del argv[argv.index('--off-path'):argv.index('--off-path') + 2]
         argv += ['--off-path', str(args.off_path)]
-    settings = {'--box-to-base': args.box_to_base, '--hide-arm': args.hide_arm}
+    settings = {'--box-to-base': args.box_to_base, '--hide-past': args.hide_past}
     if args.corrections:
         settings.update(zip(('--corrections', '--corrections-batch', '--corrections-weight'), args.corrections))
     for flag, value in settings.items():

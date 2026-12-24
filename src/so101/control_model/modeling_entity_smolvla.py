@@ -151,8 +151,9 @@ class EntityModelConfig:
     box_sights: bool = False
     # The box predictor is told only WHICH piece is meant, not where it is, so that the transformer has to carry that.
     role_only_tracking: bool = False
-    # The arm's position, history and recent commands can be hidden behind learned markers during training.
-    hideable_arm: bool = False
+    # The older frames of the arm's history can be hidden behind a learned marker during training. The current position
+    # and the last command are always shown: without them the next motion is not determined.
+    hideable_past: bool = False
 
     def __post_init__(self) -> None:
         if self.motion_inputs is not None:
@@ -257,9 +258,9 @@ class EntityVLAFlowMatching(VLAFlowMatching):
             nn.init.zeros_(self.history_motion_extra.weight)
             for name in MOTION_STATISTICS:
                 self.register_buffer(f"motion_{name}", torch.tensor(entity_config.motion_inputs[name], dtype=torch.float32), persistent=False)
-        if entity_config.hideable_arm:
-            # Last, so that a saved training state can be given these weights at its end.
-            self.hidden_arm = nn.Embedding(2, text_hidden)  # For the position, and for each frame of history.
+        if entity_config.hideable_past:
+            # Last, so that a saved training state can be given this weight at its end.
+            self.hidden_past = nn.Embedding(1, text_hidden)
 
     def _motion_inputs(self, history_state: Tensor, history_action: Tensor) -> Tensor:
         """Per history frame: last applied target minus measured joint, and joint change since the frame before.
@@ -347,20 +348,12 @@ class EntityVLAFlowMatching(VLAFlowMatching):
         depth_known: Tensor,
         camera_position: Tensor,
         entity_mask: Tensor,
-        hide_arm: Tensor | None = None,
+        hide_past: Tensor | None = None,
     ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
-        """``hide_arm`` marks the rows of the batch whose arm position, history and recent commands are not shown."""
+        """``hide_past`` marks the rows of the batch that show only the newest frame of the arm's history."""
         prefix, pad_mask, attention_mask = super().embed_prefix(
             images, image_masks, language_tokens, language_masks, state
         )
-        if hide_arm is not None:
-            if not self.entity_config.hideable_arm:
-                raise ValueError("This model has no markers for a hidden arm")
-            if self.prefix_length > 0:
-                raise ValueError("Hiding the arm expects its position as the last token of an unpadded prefix")
-            hide_arm = hide_arm.to(device=prefix.device, dtype=torch.bool)[:, None, None]
-            markers = self.hidden_arm.weight.to(dtype=prefix.dtype)
-            prefix = torch.cat((prefix[:, :-1], torch.where(hide_arm, markers[0], prefix[:, -1:])), dim=1)
         entity_embeddings = self._entity_embeddings(
             role_tokens,
             role_attention_mask,
@@ -382,8 +375,12 @@ class EntityVLAFlowMatching(VLAFlowMatching):
         for layer in rest:
             history_embeddings = layer(history_embeddings)
         history_embeddings = history_embeddings.to(dtype=prefix.dtype)
-        if hide_arm is not None:
-            history_embeddings = torch.where(hide_arm, markers[1], history_embeddings)
+        if hide_past is not None:
+            if not self.entity_config.hideable_past or self.entity_config.motion_inputs is not None:
+                raise ValueError("Hiding the past needs a model with a marker for it, and without motion inputs, which repeat it")
+            marker = self.hidden_past.weight.to(dtype=history_embeddings.dtype)
+            older = torch.where(hide_past.to(history_embeddings.device).bool()[:, None, None], marker, history_embeddings[:, :-1])
+            history_embeddings = torch.cat((older, history_embeddings[:, -1:]), dim=1)
         steps = history_embeddings.shape[1]
         time_ids = torch.arange(steps, device=history_embeddings.device)
         history_embeddings = history_embeddings + self.history_time_embedding(time_ids)[None]
@@ -642,7 +639,7 @@ class EntityVLAFlowMatching(VLAFlowMatching):
         noise: Tensor | None = None,
         time: Tensor | None = None,
         *,
-        hide_arm: Tensor | None = None,
+        hide_past: Tensor | None = None,
     ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
         if noise is None:
             noise = self.sample_noise(actions.shape, actions.device)
@@ -667,7 +664,7 @@ class EntityVLAFlowMatching(VLAFlowMatching):
             depth_known,
             camera_position,
             entity_mask,
-            **({} if hide_arm is None else {"hide_arm": hide_arm}),
+            **({} if hide_past is None else {"hide_past": hide_past}),
         )
         suffix, suffix_pad, suffix_attention = self.embed_suffix(noisy_actions, time)
         pad_mask = torch.cat((prefix_pad, suffix_pad), dim=1)
@@ -715,7 +712,7 @@ class EntityVLAFlowMatching(VLAFlowMatching):
         entity_mask: Tensor,
         noise: Tensor | None = None,
         return_tracking: bool = True,
-        hide_arm: Tensor | None = None,
+        hide_past: Tensor | None = None,
     ) -> tuple[Tensor, Tensor | None, Tensor | None, Tensor | None]:
         # Control-only consumers need the same actions, not a second full-prefix
         # transformer pass for tracking outputs they immediately discard.
@@ -742,7 +739,7 @@ class EntityVLAFlowMatching(VLAFlowMatching):
             depth_known,
             camera_position,
             entity_mask,
-            **({} if hide_arm is None else {"hide_arm": hide_arm}),
+            **({} if hide_past is None else {"hide_past": hide_past}),
         )
         prefix_attention_2d = make_att_2d_masks(prefix_pad, prefix_attention)
         prefix_positions = torch.cumsum(prefix_pad, dim=1) - 1
@@ -832,7 +829,7 @@ def save_entity_checkpoint(
         config_data.pop("current_grasp_prediction")
     if entity_config.motion_inputs is None:
         config_data.pop("motion_inputs")
-    for name in ("role_only_tracking", "hideable_arm"):  # Older code can read a checkpoint without them.
+    for name in ("role_only_tracking", "hideable_past"):  # Older code can read a checkpoint without them.
         if not config_data[name]:
             config_data.pop(name)
     (path / "entity_config.json").write_text(json.dumps(config_data, indent=2))

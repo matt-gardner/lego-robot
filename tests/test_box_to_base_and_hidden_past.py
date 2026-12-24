@@ -1,4 +1,4 @@
-"""The box loss reaches the base model without a short cut, and the arm can be hidden from it; both change nothing when off."""
+"""The box loss reaches the base model without a short cut, and the arm's past can be hidden from it; both change nothing when off."""
 from dataclasses import asdict
 from pathlib import Path
 import sys
@@ -77,18 +77,20 @@ def test_the_predictor_is_told_which_piece_but_not_where(monkeypatch):
     assert not torch.equal(told[:, 0], told[:, 1]) and not told.requires_grad
 
 
-def test_a_hidden_arm_leaves_no_trace_and_the_others_stay_the_same(monkeypatch):
-    made = model(monkeypatch, hideable_arm=True)
-    one, two = inputs(), dict(inputs(), **{name: inputs(9)[name] for name in ('state', 'history_state', 'history_action')})
+def test_only_the_older_frames_are_hidden_and_the_other_windows_stay_the_same(monkeypatch):
+    made = model(monkeypatch, hideable_past=True)
+    one, two = inputs(), inputs()
+    for name in ('history_state', 'history_action'):
+        two[name][:, :-1] = inputs(9)[name][:, :-1]  # The same present, another past.
     hide = torch.tensor([True, False, True])
-    plain, hidden, moved = made._prefix_with_entities(**one)[0], made._prefix_with_entities(**one, hide_arm=hide)[0], made._prefix_with_entities(**two, hide_arm=hide)[0]
+    plain, hidden, moved = made._prefix_with_entities(**one)[0], made._prefix_with_entities(**one, hide_past=hide)[0], made._prefix_with_entities(**two, hide_past=hide)[0]
     assert torch.equal(hidden[hide], moved[hide]) and torch.equal(hidden[1], plain[1]) and not torch.equal(hidden[1], moved[1])
-    changed = (hidden[0] != plain[0]).any(-1).nonzero().flatten().tolist()
-    assert changed == [3, 4, 5, 6, 7]  # Position and four frames of history; pictures, text and boxes stay.
+    # Three pictures' tokens, the position, four frames of history, four boxes.
+    assert (hidden[0] != plain[0]).any(-1).nonzero().flatten().tolist() == [4, 5, 6]
     hidden.sum().backward()
-    assert made.hidden_arm.weight.grad.abs().sum(1).gt(0).all()
-    with pytest.raises(ValueError, match='no markers'):
-        model(monkeypatch)._prefix_with_entities(**one, hide_arm=hide)
+    assert made.hidden_past.weight.grad.abs().sum() > 0
+    with pytest.raises(ValueError, match='a marker'):
+        model(monkeypatch)._prefix_with_entities(**one, hide_past=hide)
 
 
 def test_a_saved_state_continues_with_the_new_parts(monkeypatch):
@@ -100,30 +102,30 @@ def test_a_saved_state_continues_with_the_new_parts(monkeypatch):
     optimizer.step()
     state = dict(step=1, model={k: v.detach().clone() for k, v in old.named_parameters()}, optimizer=optimizer.state_dict(), log=dict(run_config={}))
     kept = {k: v.clone() for k, v in state['model'].items()}
-    add_model_parts(state, role_only=True, hideable_arm=True)
-    assert state['log']['model_parts'] == dict(role_only_tracking=True, hideable_arm=True)
-    new = torch.nn.ModuleDict({'model': model(monkeypatch, role_only_tracking=True, hideable_arm=True)})
+    add_model_parts(state, role_only=True, hideable_past=True)
+    assert state['log']['model_parts'] == dict(role_only_tracking=True, hideable_past=True)
+    new = torch.nn.ModuleDict({'model': model(monkeypatch, role_only_tracking=True, hideable_past=True)})
     assert list(state['model']) == [k for k, _ in new.named_parameters()]  # The optimizer goes by this order.
     new.load_state_dict(state['model'])
     assert all(torch.equal(state['model'][k], v) for k, v in kept.items())
     assert {int(slot['step']) for i, slot in state['optimizer']['state'].items()} == {1}
     again = torch.optim.AdamW(new.parameters(), lr=1e-3)
     again.load_state_dict(state['optimizer'])
-    before = new['model'].hidden_arm.weight.detach().clone()
-    new['model'].hidden_arm.weight.sum().backward()
+    before = new['model'].hidden_past.weight.detach().clone()
+    new['model'].hidden_past.weight.sum().backward()
     again.step()
-    assert 0 < (new['model'].hidden_arm.weight - before).abs().max() < .02
+    assert 0 < (new['model'].hidden_past.weight - before).abs().max() < .02
 
 
 def test_older_code_can_read_a_checkpoint_without_the_new_parts(tmp_path, monkeypatch):
     import json
 
-    for parts, expected in (({}, set()), (dict(hideable_arm=True), {'hideable_arm'})):
+    for parts, expected in (({}, set()), (dict(hideable_past=True), {'hideable_past'})):
         config = modeling.EntityModelConfig(**parts)
         policy = type('P', (), dict(model=type('M', (), dict(vlm_with_expert=type('V', (), dict(lm_expert=torch.nn.Linear(1, 1)))()))(), state_dict=lambda self: {}))()
         modeling.save_entity_checkpoint(tmp_path, policy, config, 'x', {}, exist_ok=True)
         saved = json.loads((tmp_path / 'entity_config.json').read_text())
-        assert {'role_only_tracking', 'hideable_arm'} & saved.keys() == expected and asdict(modeling.EntityModelConfig(**saved)) == asdict(config)
+        assert {'role_only_tracking', 'hideable_past'} & saved.keys() == expected and asdict(modeling.EntityModelConfig(**saved)) == asdict(config)
 
 
 def moments(lego_data):
@@ -166,3 +168,47 @@ def test_a_continued_run_gets_the_batches_it_has_not_had(lego_data):  # noqa: F8
     other = Prefetched(Batches(99), 4, dict(state, pin='0' * 64))  # New corrections were added: a new order, no error.
     assert len(other.next()) == 4
     other.close()
+
+
+def test_targets_of_one_state_come_together_with_the_same_noise(lego_data):  # noqa: F811
+    from so101.corrections import CorrectionBatches
+
+    main = main_view(lego_data)
+    for i in range(6):
+        correct(lego_data, f'g{i}', 'state-1', 2, state='s', entry=dict(same_state=dict(id='state-1')))
+    correct(lego_data, 'alone', 'p009a', 2)
+    view, skipped = publish_corrections(lego_data.root / 'corrections/first', main)
+    snapshot = Snapshot(lego_data.root / 'corrections/first/sft')
+    windows, together = CorrectionWindows(snapshot, seed=2, at_decision=1.), 0
+    for _ in range(30):
+        keys = windows.draw(8)
+        assert len(set(keys)) == 8
+        sizes = [sum(windows.state_of.get(key) == state for key in keys) for state in windows.states]
+        together += sizes[0] >= 4
+    assert together > 20 and not skipped
+    batches = object.__new__(CorrectionBatches)
+    batches.windows, batches.packets = windows, lambda keys: [dict(sample=dict(images=torch.zeros(1, 2, 2, 3, dtype=torch.uint8))) for _ in keys]
+    keys = []
+    draw, windows.draw = windows.draw, lambda count: keys.extend(draw(count)) or keys
+    noise_of = batches.batch(8)['noise_of'].tolist()
+    for i, key in enumerate(keys):
+        assert keys[noise_of[i]] == key or windows.state_of[keys[noise_of[i]]] == windows.state_of[key]
+    assert len(set(noise_of)) < 8
+
+
+def test_a_state_that_is_not_the_same_is_refused(lego_data):  # noqa: F811
+    main = main_view(lego_data)
+    correct(lego_data, 'one', 'state-1', 2, state='s', entry=dict(same_state=dict(id='state-1')))
+    folder = correct(lego_data, 'two', 'state-1', 2, state='s', entry=dict(same_state=dict(id='state-1')), nudge=1e-9)
+    _, skipped = publish_corrections(lego_data.root / 'corrections/first', main)
+    assert list(skipped.values()) == ['its beginning differs from the others of the same state'], folder
+
+
+@pytest.mark.parametrize('entry,reason', [(dict(use='evaluation only'), 'kept for evaluation only'), (dict(weights=None), 'names no weights')])
+def test_what_is_not_for_training_stays_out(lego_data, entry, reason):  # noqa: F811
+    main = main_view(lego_data)
+    correct(lego_data, 'good', 'p001a', 2, entry=dict(weights=None, source_state='recording'))
+    correct(lego_data, 'other', 'p002a', 2, entry=entry)
+    view, skipped = publish_corrections(lego_data.root / 'corrections/first', main)
+    assert len(view.report['recordings']) == 1 and reason in next(iter(skipped.values()))
+

@@ -18,12 +18,17 @@ from so101.trajectory_data import encode_actions, encode_joints, load_trajectory
 DECISION = 30  # The frame at which the planner takes over; ten ticks per frame here.
 
 
-def correct(data, name, attempt='p001a', decision=0, frames=120, drop=(), pile='pile_0005', tick=DECISION * 10, entry=None, **changes):
-    """A recording whose policy part asks for targets nobody may learn: all joints at 1.5."""
-    source = load_trajectory(data.recording('source-' + name, frames=frames, pile=pile))
+def correct(data, name, attempt='p001a', decision=0, frames=120, drop=(), pile='pile_0005', tick=DECISION * 10, entry=None, state=None, nudge=0., rest=None, **changes):
+    """A recording whose policy part asks for targets nobody may learn: all joints at 1.5. Recordings with one ``state`` begin alike."""
+    source = load_trajectory(data.recording('source-' + (state or name), frames=frames, pile=pile))
     channels = {key: np.array(source[key]) for key in source}
     channels['requested_joint_targets_rad'][:DECISION * 10] = 1.5
-    entry = dict(attempt=attempt, decision=decision, decision_tick=tick, kind='carry on', weights='w', state_repeats=True, **(entry or {}))
+    channels['applied_joint_targets_rad'][3] += nudge
+    if rest:  # The arm stands still from this frame on.
+        for key in ('requested_joint_targets_rad', 'applied_joint_targets_rad', 'tick_joint_positions_rad'):
+            channels[key][rest * 10:] = channels[key][rest * 10]
+        channels['joint_positions_rad'] = channels['tick_joint_positions_rad'][::10]
+    entry = {**dict(attempt=attempt, decision=decision, decision_tick=tick, kind='carry on', weights='w', state_repeats=True), **(entry or {})}
     for key in drop:
         del entry[key]
     doc = {**json.loads((source.folder / 'trajectory.json').read_text()), 'trajectory_id': 'traj_' + name, 'recording_id': name, 'recording_sha256': name.encode().hex().ljust(64, '0'),
@@ -81,7 +86,7 @@ def test_piles_and_robot_are_found_above_a_set_and_beside_the_recordings(lego_da
     (dict(tick=DECISION * 10 + 1), 'decision_tick 301 is not on a camera frame'),
     (dict(tick=20), 'too little history before the decision'),
     (dict(drop=['state_repeats']), 'the state at the decision is not the one the policy reached'),
-    (dict(drop=['attempt', 'weights']), 'its correction entry lacks attempt, weights'),
+    (dict(drop=['attempt', 'kind']), 'its correction entry lacks attempt, kind'),
     (dict(pile='pile_0009'), 'its pile is kept for validation'),
     (dict(sft_exclusion='withdrawn'), 'withdrawn'),
     (dict(frames=DECISION + 52), 'less than 52 frames of the planner'),
@@ -197,3 +202,15 @@ def test_a_rebuilt_input_is_compared_with_what_the_policy_saw():
     seen['entity_box'][1, 0, 0] = .5
     found = input_difference(sample, seen, 1)
     assert found['images'] == 2 and found['images_share'] == 1 / 48 and found['entity_box'] == .5
+
+
+def test_nearly_there_and_then_stay_is_learned_with_the_recorded_hold(lego_data):
+    main = main_view(lego_data)
+    correct(lego_data, 'near', frames=140, rest=DECISION + 20)
+    view, skipped = publish_corrections(lego_data.root / 'corrections/first', main)
+    found = [spec['range'][0] + i for spec in view.report['segments'].values() for i in spec['offsets']]
+    # From the decision to where the arm comes to rest, each once, although no window fits into the motion alone.
+    assert not skipped and sorted(found) == list(range(DECISION, DECISION + 22))
+    correct(lego_data, 'short', frames=DECISION + 60, rest=DECISION + 20)
+    view, _ = publish_corrections(lego_data.root / 'corrections/first', main)
+    assert max(spec['range'][0] + max(spec['offsets']) for spec in view.report['segments'].values() if spec['trajectory'].endswith('short')) < DECISION + 10  # Never past the end of what was recorded.
