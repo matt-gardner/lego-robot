@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 import json
 import math
+import os
+import traceback
 from xml.etree import ElementTree
 
 import numpy as np
@@ -699,6 +701,45 @@ class WristView:
         self.mj.mj_multiRay(self.model, self.data, self.data.cam_xpos[self.camera], (self.rays @ turn.T).ravel(), np.array([1, 1, 1, 0, 0, 0], np.uint8),
                             True, self.model.body('camera_mount').id, hit, distance, None, len(self.rays), 10.)
         return 16 * int(((hit >= 0) & (self.model.geom_bodyid[hit] == self.model.body(f'piece{target}').id)).sum())
+
+    def fewest_pixels(self, shots, target):
+        """The smallest number of visible pixels among ``(joints, piece poses)`` moments."""
+        return min(self.pixels(q, poses, target) for q, poses in shots)
+
+
+class WristViewAside:
+    """``fewest_pixels`` worked out in a short-lived copy of this process.
+
+    Building a camera model takes 0.1 s, but leaves about 400 MB behind in the process that does it.
+    """
+
+    def __init__(self, arm, scene):
+        self.arm, self.scene = arm, scene
+
+    def fewest_pixels(self, shots, target):
+        read, write = os.pipe()
+        child = os.fork()
+        if not child:
+            status = 1
+            try:
+                os.close(read)
+                os.write(write, str(WristView(self.arm, self.scene).fewest_pixels(shots, target)).encode())
+                status = 0
+            except BaseException:
+                traceback.print_exc()
+            finally:
+                os._exit(status)  # Nothing of the parent's may be cleaned up here.
+        os.close(write)
+        with os.fdopen(read, 'rb') as answer:
+            text = answer.read()
+        if os.waitpid(child, 0)[1] or not text:
+            raise RuntimeError('the camera check failed in its own process')
+        return int(text)
+
+
+def camera_fovy(arm):
+    """The wrist camera's vertical field of view in degrees."""
+    return float(next(camera.get('fovy') for camera in ElementTree.fromstring(arm.robot.doc['mjcf_source']).iter('camera') if camera.get('name') == 'wrist_cam'))
 
 
 def image_position(camera, point, fovy):
