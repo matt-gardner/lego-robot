@@ -134,7 +134,7 @@ def test_a_view_must_last_and_must_not_touch(monkeypatch):
     def view(script):
         made = trial('view', script)
         made.demo.arm = SimpleNamespace(site=lambda *_: None)
-        made.demo.plan.update(fovy=50., wrist=SimpleNamespace(pixels=lambda *_: planner.VIEW_PIXELS))
+        made.demo.plan.update(fovy=50., wrist=SimpleNamespace(fewest_pixels=lambda *_: planner.VIEW_PIXELS))
         return made
 
     seen = play(view(at((0, START, ()))))

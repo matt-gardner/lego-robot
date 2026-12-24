@@ -5,13 +5,12 @@ what the recorder had measured by then. A ``Slot`` owns one engine world and sta
 start of the same engine build, which takes milliseconds instead of a replay. Episodes are ``PolicyTrial`` objects,
 so they are judged by the same checks.
 """
-from collections import Counter, OrderedDict, deque
+from collections import Counter, deque
 import copy
 import pickle
 
 import numpy as np
 
-from so101 import arm_planner as planner
 from so101.policy_trial import PolicyTrial, RecordedPlayer
 
 
@@ -21,24 +20,6 @@ class AlreadyAchieved(ValueError):
 
 class NotReproduced(ValueError):
     """In this engine build the recording's own targets no longer succeed from here."""
-
-
-class WristOnDemand:
-    """The camera model of a pile takes about 70 MB, but only 0.1 s to build and is needed just to confirm a view. Keep a few."""
-    recent, limit = OrderedDict(), 2
-
-    def __init__(self, arm, scene):
-        self.arm, self.scene = arm, scene
-
-    def pixels(self, q, poses, target):
-        model = self.recent.pop(id(self), None) or planner.WristView(self.arm, self.scene)
-        self.recent[id(self)] = model
-        while len(self.recent) > self.limit:
-            self.recent.popitem(last=False)
-        return model.pixels(q, poses, target)
-
-    def __del__(self):
-        self.recent.pop(id(self), None)
 
 
 def _own(value):
@@ -64,8 +45,6 @@ class PreparedStart:
             setattr(recorder, name, list(np.asarray(getattr(recorder, name), float)))
         recorder.start = np.asarray(recorder.start, float)
         recorder.world = trial.demo.world = None
-        if 'wrist' in trial.demo.plan:
-            trial.demo.plan['wrist'] = WristOnDemand(arm, trial.demo.scene)
         self.trial = trial
         if trial.own_build:
             return

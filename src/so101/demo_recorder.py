@@ -362,7 +362,7 @@ class Demonstration:
                 seen = planner.image_position(self.arm.site(q, 'wrist_cam'), self.centre(), self.plan['fovy'])
                 centred.append(1. if seen is None else max(abs(seen[0] - .5), abs(seen[1] - .5)))
                 pixels.append((q, np.asarray(poses, float)))
-        visible = min(wrist.pixels(q, poses, self.target) for q, poses in pixels[::10] + pixels[-1:])
+        visible = wrist.fewest_pixels(pixels[::10] + pixels[-1:], self.target)
         report = dict(off_centre=max(centred), visible_pixels=visible, touched_ticks=self.recorder.touched_piece)
         return max(centred) <= .15 and visible >= planner.VIEW_PIXELS and not self.recorder.touched_piece, report
 
