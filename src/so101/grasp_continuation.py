@@ -434,8 +434,12 @@ def small_move(begin, toward, pressed, most=MOST_TRIES):
     than its length with pushing are still worth trying.
     """
     first = Continuation(begin(), toward, pressed)
-    first.let_up()
-    first.loosen()
+    try:
+        first.let_up()
+        first.loosen()
+    except demo_recorder.Failed as error:
+        yield dict(kind='small move', success=False, why=str(error)), first
+        return
     first.look()
     best, failed, tried = None, [], 0
     for plan in first.small_moves():

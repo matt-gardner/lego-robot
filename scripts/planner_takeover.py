@@ -42,6 +42,7 @@ from so101.policy_trial import next_frame_tick
 from so101.trajectory_data import load_trajectory, save_trajectory
 
 ROWS, EVERY = 50, 15  # Targets in a plan, and camera frames between decisions.
+PATIENT_S, TRY_S = 600., 60.  # Physics seconds for an attempt itself, and for one way tried. Most need 5; a hand that jams the pile can take a hundred times as long.
 
 
 class Moment(PreparedStart):
@@ -192,6 +193,7 @@ def study(args, arm, attempt):
     for number, (tick, policy) in enumerate(taken):
         if number > max(wanted, default=-1):
             break
+        demo_recorder.ATTEMPT_LIMIT = PATIENT_S
         off, clock = advance(trial, motion, tick) if motion else 0., time.time()
         if off:
             raise RuntimeError(f'the attempt does not repeat: {off} rad at tick {tick}')
@@ -214,9 +216,11 @@ def study(args, arm, attempt):
         if args.before_contact and (closed or recorder.touched_piece or continuation.arm_touches(recorder.world)):
             break
         pressed = continuation.both_jaws_press(recorder)
+        demo_recorder.ATTEMPT_LIMIT = args.try_seconds
         for report, going in continuation.corrections(lambda: slot.begin(moment), toward, args.tries, pressed, continuation.shut(policy[:EVERY + 1]) is not None, args.most):
             row['tries'].append(report)
             row.update(touches=len(going.touches), touches_target=trial.demo.target in going.touches, pressed=going.pressed)
+        demo_recorder.ATTEMPT_LIMIT = PATIENT_S
         last = row['tries'][-1]
         row.update(success=last['success'], kind=last['kind'], why=last['why'], seconds=time.time() - clock,
                    stage='holding' if pressed else 'in contact' if row['touches'] else 'after a miss' if row['touched_before'] or closed else 'before contact')
@@ -253,7 +257,7 @@ def read_attempts(path):
 def check(job):
     args, attempt = job
     try:
-        demo_recorder.SETTLE_LIMIT = demo_recorder.ATTEMPT_LIMIT = 600.
+        demo_recorder.SETTLE_LIMIT = demo_recorder.ATTEMPT_LIMIT = PATIENT_S
         demo_recorder.engine(wheels=args.data / 'engine')
         rows, kept = study(args, planner.Arm(str(args.data / 'robot' / ROBOT)), attempt)
         partial = args.out / f".{attempt['name']}.partial.npz"
@@ -272,6 +276,7 @@ def main():
     parser.add_argument('out', type=Path)
     parser.add_argument('--processes', type=int, default=8)
     parser.add_argument('--tries', type=int, default=4, help='different grasps to try in each way')
+    parser.add_argument('--try-seconds', type=float, default=TRY_S, help='physics seconds after which a way counts as failed')
     parser.add_argument('--most', type=float, default=math.inf, help='ways to try at one decision altogether')
     parser.add_argument('--only', nargs='+')
     parser.add_argument('--first-decision', type=int, default=0, help='leave out earlier ones')

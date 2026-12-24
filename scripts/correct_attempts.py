@@ -23,7 +23,7 @@ import time
 
 import numpy as np
 
-from planner_takeover import read_attempts, run
+from planner_takeover import TRY_S, read_attempts, run
 from so101.correction_selection import MOMENTS, choose, describe
 
 REACHES = 0, 140, 180, 210, 235, 270, 400  # Millimetres from the arm's base.
@@ -87,7 +87,7 @@ def main():
     parser.add_argument('--most', type=float, default=8, help='ways to try at one decision; what works after many failures is not chosen anyway')
     args = parser.parse_args()
     began, out, attempts = time.time(), args.out, [row for row in read_attempts(args.attempts) if not (args.failed_only and row.get('success'))]
-    args.out, args.corrections, args.first_decision, args.before_contact = out / 'decisions', out / 'all', 0, False
+    args.out, args.corrections, args.first_decision, args.before_contact, args.try_seconds = out / 'decisions', out / 'all', 0, False, TRY_S
     args.out.mkdir(parents=True, exist_ok=True)
     waiting = sum(not (args.out / f"{row['name']}.json").exists() for row in attempts)
     run(args, attempts)
