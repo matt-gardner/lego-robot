@@ -196,6 +196,7 @@ class Learner:
             return dict(report, why='no group had both successes and failures')
         episodes = sum(int(bool(value)) for some in values for value in some)
         self.optimizer.zero_grad(set_to_none=True)
+        tidy(0)  # What playing the episodes left behind.
         loss, before, peak, clock = 0., [], _held(), [time.perf_counter()]
         for velocity, path, steps, advantage in self._batches(rows, noise_scale):
             part, _, found = policy_backward(velocity, path, steps, None, advantage, self.clip, 1 / episodes)

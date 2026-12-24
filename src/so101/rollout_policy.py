@@ -105,7 +105,7 @@ class Renders:
 class BatchPolicy:
     def __init__(self, loaded, device='mps', sizes=(8, 16, 24, 32)):
         self.policy, self.config, self.normalization = loaded
-        self.device, self.sizes = device, sizes
+        self.device, self.sizes, self.calls = device, sizes, 0
 
     def observation(self, samples):
         """The model's inputs for these samples, prepared by the training code itself."""
@@ -129,7 +129,8 @@ class BatchPolicy:
 
         from so101.control_model.rl_update import sample_path, tidy
 
-        tidy()
+        self.calls = self.calls + 1
+        tidy(0 if self.calls % 8 == 0 else 24 * 2 ** 30)
         real = len(samples)
         extra = next((size for size in self.sizes if size >= real), real) - real
         samples, seeds = [*samples, *[samples[-1]] * extra], [*seeds, *[seeds[-1]] * extra]
