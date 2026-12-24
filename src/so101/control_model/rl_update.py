@@ -135,11 +135,12 @@ class Learner:
     ``velocity(samples)`` gives the denoising function for a batch of samples, ``sft_loss()`` the loss of a fresh SFT
     batch, or its value alone after adding the gradient itself. An update is one optimizer step on all episodes of mixed groups together. Afterwards the change of every
     decision's log-probability is measured; if it is on average larger than ``most_change``, the step is undone and
-    the learning rate halved.
+    the learning rate halved, up to ``tries`` times with the same gradient. ``rates`` are compared on the first one.
     """
 
     def __init__(self, parameters, velocity, sft_loss, learning_rate, clip=.2, most_change=.5, gradient_clip=1., batch=16, device='cpu', settle=3,
-                 sft_share=1., most_decisions=None, seed=0):
+                 sft_share=1., most_decisions=None, seed=0, tries=1, rates=()):
+        self.tries, self.rates = tries, tuple(rates)
         self.parameters = [parameter for parameter in parameters if parameter.requires_grad]
         self.velocity, self.sft_loss, self.clip, self.most_change = velocity, sft_loss, clip, most_change
         self.gradient_clip, self.batch, self.device, self.settle = gradient_clip, batch, device, settle
@@ -167,9 +168,10 @@ class Learner:
         return dict(sft_loss=float(loss.detach()), gradient_norm=total, applied=True)
 
     def state(self):
-        return dict(optimizer=self.optimizer.state_dict(), sft_weight=self.sft_weight, sizes=self.sizes, undone=self.undone, rng=self.rng.bit_generator.state)
+        return dict(optimizer=self.optimizer.state_dict(), sft_weight=self.sft_weight, sizes=self.sizes, undone=self.undone, rng=self.rng.bit_generator.state, rates=self.rates)
 
     def restore(self, state):
+        self.rates = tuple(state.get('rates', ()))
         self.optimizer.load_state_dict(state['optimizer'])
         self.sft_weight, self.sizes, self.undone = state['sft_weight'], list(state['sizes']), state['undone']
         self.rng.bit_generator.state = state['rng']
@@ -230,24 +232,49 @@ class Learner:
             raise FloatingPointError('the gradient is not finite')
         old = [parameter.detach().clone() for parameter in self.parameters]
         memory = copy.deepcopy(self.optimizer.state_dict())
-        self.optimizer.step()
-        with torch.no_grad():
-            moved = torch.cat([(current_log_probs(velocity, path, steps) - found)[:, :len(rows) - i * self.batch].flatten()
-                               for i, ((velocity, path, steps, _), found) in enumerate(zip(self._batches(rows, noise_scale), before, strict=True))])
-        change, ratio = moved.abs(), moved.exp()
-        size, bad = float(change.mean()), not torch.isfinite(change).all()
-        clock.append(time.perf_counter())
-        report.update(memory_gb=max(peak, _held()) / 1e9,
-                      gradient_s=clock[1] - clock[0], sft_s=clock[2] - clock[1], step_and_replay_s=clock[3] - clock[2],
-                      ratio_min=float(ratio.min()), ratio_max=float(ratio.max()), ratio_outside_clip=float(((ratio - 1).abs() > self.clip).float().mean()), policy_loss=loss, sft_loss=float(sft.detach()), policy_norm=policy_norm, sft_norm=sft_norm, sft_weight=weight, gradient_norm=total,
-                      change_mean=size, change_90=float(change.quantile(.9)) if len(change) < 10 ** 7 else None, learning_rate=self.optimizer.param_groups[0]['lr'])
-        if bad or size > self.most_change:
+
+        def go(rate):
+            for group in self.optimizer.param_groups:
+                group['lr'] = rate
+            self.optimizer.step()
+            with torch.no_grad():
+                moved = torch.cat([(current_log_probs(velocity, path, steps) - found)[:, :len(rows) - i * self.batch].flatten()
+                                   for i, ((velocity, path, steps, _), found) in enumerate(zip(self._batches(rows, noise_scale), before, strict=True))])
+            change, ratio = moved.abs(), moved.exp()
+            size = float(change.mean()) if torch.isfinite(change).all() else math.inf
+            tried.append(dict(learning_rate=rate, change_mean=size, change_90=float(np.percentile(change.float().cpu().numpy(), 90)), ratio_min=float(ratio.min()), ratio_max=float(ratio.max()),
+                              ratio_outside_clip=float(((ratio - 1).abs() > self.clip).float().mean())))
+            return size
+
+        def back():
             with torch.no_grad():
                 for parameter, value in zip(self.parameters, old, strict=True):
                     parameter.copy_(value)
-            self.optimizer.load_state_dict(memory)
-            for group in self.optimizer.param_groups:
-                group['lr'] /= 2
+            self.optimizer.load_state_dict(copy.deepcopy(memory))  # The optimizer goes on in what it is given.
+
+        tried, rate = [], self.optimizer.param_groups[0]['lr']
+        if self.rates:  # Once, on the first gradient: the largest rate that stays within half of what is allowed.
+            found_rates = {}
+            for candidate in sorted(self.rates):
+                found_rates[candidate] = go(candidate)
+                back()
+            rate = max((candidate for candidate, size in found_rates.items() if size <= self.most_change / 2), default=min(self.rates))
+            report.update(rates=tried[:])
+            self.rates, tried = (), []
+        for attempt in range(self.tries):  # The gradient costs minutes, another step with it half a minute.
+            size = go(rate)
+            if size <= self.most_change:
+                break
+            back()
+            rate /= 2
+        kept = size <= self.most_change
+        for group in self.optimizer.param_groups:
+            group['lr'] = rate
+        clock.append(time.perf_counter())
+        report.update({key: tried[-1][key] for key in tried[-1]}, memory_gb=max(peak, _held()) / 1e9,
+                      gradient_s=clock[1] - clock[0], sft_s=clock[2] - clock[1], step_and_replay_s=clock[3] - clock[2], tried=tried,
+                      policy_loss=loss, sft_loss=float(sft.detach()), policy_norm=policy_norm, sft_norm=sft_norm, sft_weight=weight, gradient_norm=total, next_learning_rate=rate)
+        if not kept:
             self.undone += 1
             return dict(report, undone=True, restored=all(torch.equal(parameter, value) for parameter, value in zip(self.parameters, old, strict=True)))
         return dict(report, applied=True)

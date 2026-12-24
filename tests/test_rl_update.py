@@ -146,6 +146,31 @@ def test_a_step_that_changes_too_much_is_taken_back_completely():
     assert learn.optimizer.param_groups[0]['lr'] == .5
 
 
+def test_rates_are_compared_from_the_same_weights_and_a_step_too_large_is_tried_again_smaller():
+    def fresh(**options):
+        torch.manual_seed(0)
+        policy = Follower(3)
+        return policy, learner(policy, **options)[0], [[Attempt(policy, [g * 8 + e, 1000 + g * 8 + e]) for e in range(8)] for g in range(4)]
+
+    policy, learn, groups = fresh(rate=9., rates=(1., .001, .01), tries=4)
+    report = learn.update(groups, .3)
+    sizes = {row['learning_rate']: row['change_mean'] for row in report['rates']}
+    chosen = max(rate for rate, size in sizes.items() if size <= .25)
+    assert report['applied'] and report['learning_rate'] == chosen and not learn.rates and sizes[1.] > .5
+    # What was only tried leaves no trace: the step is the one that rate alone would have made.
+    _, alone, same = fresh(rate=chosen)
+    assert alone.update(same, .3)['change_mean'] == pytest.approx(report['change_mean'], rel=1e-4)
+    assert all(torch.allclose(a, b, atol=1e-7) for a, b in zip(learn.parameters, alone.parameters))
+    # Halved until it fits, with the same gradient, and the smaller rate stays.
+    _, learn, groups = fresh(rate=1., tries=12)
+    report = learn.update(groups, .3)
+    assert report['applied'] and len(report['tried']) > 1 and report['change_mean'] <= .5
+    assert learn.optimizer.param_groups[0]['lr'] == report['learning_rate'] == .5 ** (len(report['tried']) - 1)
+    _, alone, same = fresh(rate=report['learning_rate'])
+    alone.update(same, .3)
+    assert all(torch.allclose(a, b, atol=1e-7) for a, b in zip(learn.parameters, alone.parameters))
+
+
 def test_filling_up_the_last_batch_changes_nothing():
     reports, weights = [], []
     for batch in (24, 32, 48):  # 32 decisions: filled up by 16, by none, and again by 16.

@@ -10,6 +10,7 @@ at every evaluation and a state from which the run continues when started again.
 """
 import argparse
 from collections import Counter
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -224,7 +225,8 @@ def arguments():
     parser.add_argument('--groups', type=int, default=16)
     parser.add_argument('--each', type=int, default=8)
     parser.add_argument('--noise', type=float, default=.1)
-    parser.add_argument('--learning-rate', type=float, default=1e-6, help='1e-5 changed log-probabilities by 4.4 on average in one step')
+    parser.add_argument('--rates', type=float, nargs='*', default=(3e-7, 1e-6, 3e-6), help='compared on the first gradient; the largest that stays within half of --most-change is used')
+    parser.add_argument('--learning-rate', type=float, default=1e-6, help='for the control, or without --rates; 1e-5 changed log-probabilities by 4.4 on average in one step')
     parser.add_argument('--sft-share', type=float, default=1., help='size of the SFT gradient relative to the policy gradient')
     parser.add_argument('--decisions', type=int, help='learn from this many random decisions per episode, weighted so that the gradient stays right on average')
     parser.add_argument('--batch', type=int, default=8, help='decisions per step of the gradient; 16 need about 30 GB beside the models')
@@ -286,7 +288,17 @@ def main():
     panel = Panel(root, config, normalization, args.output)
     evaluation = Evaluation(args.eval_server, small(True), (args.command,)) if args.eval_server else None
     learner = Learner(policy.parameters(), lambda samples: policy.model._rl_velocity_function(learning.observation(samples)), sft.loss, args.learning_rate,
-                      most_change=args.most_change, batch=args.batch, device='mps', sft_share=args.sft_share, most_decisions=args.decisions, seed=args.seed)
+                      most_change=args.most_change, batch=args.batch, device='mps', sft_share=args.sft_share, most_decisions=args.decisions, seed=args.seed,
+                      tries=4, rates=() if args.control else args.rates)
+
+    def fingerprint():
+        """Of everything a restart must bring back exactly: weights, optimizer and curriculum."""
+        found = hashlib.sha256(json.dumps([curriculum.state(), learner.sizes, learner.sft_weight], sort_keys=True, default=str).encode())
+        optimizer = learner.optimizer.state_dict()
+        for value in [*policy.state_dict().values(), *(row[key] for _, row in sorted(optimizer['state'].items()) for key in sorted(row))]:
+            found.update(torch.as_tensor(value).detach().cpu().contiguous().view(-1).view(torch.uint8).numpy().tobytes())
+        return found.hexdigest()[:16] + f' rate {optimizer["param_groups"][0]["lr"]:g}'
+
     curriculum = Curriculum([], {args.command: Front(args.front, dict(grasp=4.5, place=3., view=2.9)[args.command])}, args.seed)
     first, learned = 0, 0.
     if state:
@@ -315,7 +327,7 @@ def main():
         note('evaluations.jsonl', row)
         return row['sft_error']
 
-    note('log.jsonl', dict(started=time.strftime('%Y-%m-%d %H:%M:%S'), arguments={key: str(value) for key, value in vars(args).items()}, view=view.revision if hasattr(view, 'revision') else root.name, first=first))
+    note('log.jsonl', dict(started=time.strftime('%Y-%m-%d %H:%M:%S'), arguments={key: str(value) for key, value in vars(args).items()}, view=view.revision if hasattr(view, 'revision') else root.name, first=first, fingerprint=fingerprint()))
     start_error = state['start_error'] if state else evaluate(0)
     stock = client = None
     if args.server:
@@ -371,7 +383,7 @@ def main():
             why = 'all updates done'
         save()
     finally:
-        note('log.jsonl', dict(ended=time.strftime('%Y-%m-%d %H:%M:%S'), why=why, update=update))
+        note('log.jsonl', dict(ended=time.strftime('%Y-%m-%d %H:%M:%S'), why=why, update=update, fingerprint=fingerprint()))
         if client:
             client.finish()  # A continued run needs a fresh server folder.
         if evaluation:
