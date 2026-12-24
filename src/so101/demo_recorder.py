@@ -30,10 +30,12 @@ ENGINES = {
     '0728273d5749866f45fc11df1e8f5f04d98d6f273795176703864611f0ca79b4': dict(commit='524e0526', defaults={'LEGOPHYS_STICK_DESAXCE': '30', 'LEGOPHYS_REST_REUSE': '0'}),
     '1a5213642243c8cd132dde06c2a1a81cc3159151532f574b2e55feb263574f6c': dict(commit='1ad46b53', defaults={
         'LEGOPHYS_STICK_DESAXCE': '30', 'LEGOPHYS_REST_REUSE': '0', 'LEGOPHYS_STILL_PAIRS': '0', 'LEGOPHYS_REST_LIMIT': '0', 'LEGOPHYS_GRIP_SWEEPS': '1'}),
+    '86096885e57b9d6e9737ac98f44b9d4172bcbdf16430f777e64787488708911d': dict(commit='744b467d', defaults={
+        'LEGOPHYS_STICK_DESAXCE': '30', 'LEGOPHYS_REST_REUSE': '0', 'LEGOPHYS_STILL_PAIRS': '0', 'LEGOPHYS_REST_LIMIT': '0', 'LEGOPHYS_GRIP_SWEEPS': '1', 'LEGOPHYS_GRIP_TOL': '0'}),
 }
-ENGINE_SHA256 = '1a5213642243c8cd132dde06c2a1a81cc3159151532f574b2e55feb263574f6c'  # The build for new recordings.
+ENGINE_SHA256 = '86096885e57b9d6e9737ac98f44b9d4172bcbdf16430f777e64787488708911d'  # The build for new recordings.
 ENGINE_SETTINGS = {'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1', 'LEGOPHYS_STICK_DESAXCE': '0', 'LEGOPHYS_REST_REUSE': '1',
-                   'LEGOPHYS_STILL_PAIRS': '1', 'LEGOPHYS_REST_LIMIT': '1e-3', 'LEGOPHYS_GRIP_SWEEPS': '4'}
+                   'LEGOPHYS_STILL_PAIRS': '1', 'LEGOPHYS_REST_LIMIT': '1e-3', 'LEGOPHYS_GRIP_SWEEPS': '4', 'LEGOPHYS_GRIP_TOL': '1e-3'}
 DT, FPS = .002, 30
 HELD_SHARE = .5  # Share of the hold in which each jaw must press on the piece.
 CAMERA_OVERLAP_MM = 1  # The camera's lens and board may go this far into a piece.
@@ -321,10 +323,14 @@ class Demonstration:
         success, report = self.with_camera(*getattr(self, self.command)())
         return success, report | (self.surroundings() if self.command == 'push' else {})
 
+    def other_points(self):
+        """Surface points of every other piece where it lies now."""
+        now = np.asarray(self.world.poses(), float)
+        return [planner.surface_points(raw) @ rotation(pose[3:]).T + pose[:3] for i, (raw, pose) in enumerate(zip(self.scene.parts, now)) if i != self.target]
+
     def surroundings(self):
         """What a push did around it: room left beside the piece and the farthest any other piece moved. Recorded, never a reason to refuse."""
-        now = np.asarray(self.world.poses(), float)
-        others = [planner.surface_points(raw) @ rotation(pose[3:]).T + pose[:3] for i, (raw, pose) in enumerate(zip(self.scene.parts, now)) if i != self.target]
+        now, others = np.asarray(self.world.poses(), float), self.other_points()
         room = cKDTree(np.vstack(others)[:, :2]).query(self.points()[:, :2])[0].min() if others else 1.
         moved = np.delete(np.linalg.norm(now[:, :3] - np.asarray(self.recorder.start, float)[:, :3], axis=1), self.target).max(initial=0.)
         return dict(room_mm=float(room * 1e3), others_moved_mm=float(moved * 1e3), strokes=self.strokes, stuck=self.stuck)
@@ -475,9 +481,10 @@ class Demonstration:
             self.phase('retract').move([stroke['leave']], 1.2)
             left = goal - self.centre()[:2]
             self.strokes = attempt + 1
-            if np.linalg.norm(left) <= .003 or left @ (goal - first[:2]) <= 0:
+            past = left @ (goal - first[:2]) <= 0
+            if np.linalg.norm(left) <= (.006 if past else .003):  # Going back for the last few millimetres is not worth it.
                 break
-            stroke = planner.next_stroke(self.arm, self.points(), self.centre(), goal, (np.asarray(self.world.joints()), self.arm.home))
+            stroke = planner.next_stroke(self.arm, self.points(), self.centre(), goal, (np.asarray(self.world.joints()), self.arm.home), cKDTree(np.vstack([*self.other_points(), self.points()])))
             if stroke is None:
                 self.stuck = True
                 break
