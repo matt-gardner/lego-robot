@@ -61,6 +61,33 @@ fn filter(b: &[Body], contacts: &[Contact], island: &[usize], col: &[usize], v0:
     crate::stick_filter::slides(&mass, &start, &rows, 1e-3)
 }
 
+/// The speeds of `island` without this solve's contact impulses.
+fn start(b: &[Body], contacts: &[Contact], island: &[usize], col: &[usize], rows: &[(usize, [V; 3])]) -> Vec<(V, V)> {
+    let mut v0: Vec<(V, V)> = island.iter().map(|&i| (b[i].velocity, b[i].spin)).collect();
+    for &(ci, _) in rows {
+        let c = &contacts[ci];
+        for (i, r, imp) in [(c.pair[0], c.arms[0], c.impulse), (c.pair[1], c.arms[1], -c.impulse)] {
+            if col[i] != usize::MAX {
+                v0[col[i]].0 += imp * b[i].inverse_mass;
+                v0[col[i]].1 += b[i].inverse_inertia * r.cross(&imp);
+            }
+        }
+    }
+    v0
+}
+
+fn columns(b: &[Body], island: &[usize]) -> Vec<usize> {
+    let mut col = vec![usize::MAX; b.len()];
+    island.iter().enumerate().for_each(|(k, &i)| col[i] = k);
+    col
+}
+
+/// Whether `solve_island` would certainly give a result with a sliding loaded row.
+pub(crate) fn certainly_slides(b: &[Body], contacts: &[Contact], island: &[usize], rows: &[(usize, [V; 3])]) -> bool {
+    let col = columns(b, island);
+    filter(b, contacts, island, &col, &start(b, contacts, island, &col, rows), rows, &[])
+}
+
 /// `island` = dynamic body indices; `rows` = (contact index, basis); bodies not in `island` are
 /// treated as prescribed (fixed or kinematic). Writes velocities and impulses on success.
 pub(crate) fn solve_island(

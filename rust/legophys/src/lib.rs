@@ -690,6 +690,8 @@ fn stick_first(
         }
         (bad, has_row, worst_slip)
     };
+    // Rolling rows change the start of the exact solve during the sweeps; then the filter has to wait for their end.
+    let ask_filter = stick_filter::on() && exact_on() && exact_this_substep() && !with_extra && !certify_on() && !collapse_on() && !diag && !stage_on;
     for _ in 0..limit {
         sweeps += 1;
         if with_extra {
@@ -775,8 +777,35 @@ fn stick_first(
             break;
         }
         // Early exit: every island already satisfies the Coulomb-stick check.
-        if sweeps % 8 == 0 && !check(b, contacts).0.iter().enumerate().any(|(r, x)| *x && !skip_island.get(r).copied().unwrap_or(false)) {
-            break;
+        if sweeps % 8 == 0 {
+            let open = check(b, contacts).0;
+            if !open.iter().enumerate().any(|(r, x)| *x && !skip_island.get(r).copied().unwrap_or(false)) {
+                break;
+            }
+            // LEGOPHYS_STICK_FILTER: where every island certainly slides in the exact solution, nothing below can be
+            // accepted, so this is where it ends: all keep their PGS result.
+            if sweeps == 8 && ask_filter {
+                let kept = (0..nb).all(|r| {
+                    let has = |c: &Contact| {
+                        let owner = if !fixed[c.pair[0]] { c.pair[0] } else { c.pair[1] };
+                        !fixed[owner] && root[owner] == r
+                    };
+                    if fixed[r] || root[r] != r || excluded_root[r] || !contacts.iter().any(has) {
+                        return true;
+                    }
+                    let island: Vec<usize> = (0..nb).filter(|&i| !fixed[i] && root[i] == r).collect();
+                    let irows: Vec<(usize, [V; 3])> = (0..contacts.len()).filter(|&ci| has(&contacts[ci]) && rows[ci].1 != 0.).map(|ci| (ci, rows[ci].0)).collect();
+                    open[r] && crate::stick_exact::certainly_slides(b, contacts, &island, &irows)
+                });
+                if kept {
+                    for (x, (v, w)) in b.iter_mut().zip(&saved_b).enumerate().filter(|(i, _)| !fixed[*i]).map(|(_, x)| x) {
+                        x.velocity = *v;
+                        x.spin = *w;
+                    }
+                    contacts.iter_mut().zip(&saved_c).for_each(|(c, x)| c.impulse = *x);
+                    return;
+                }
+            }
         }
     }
     stg[0] = stage_t0.elapsed().as_secs_f64();

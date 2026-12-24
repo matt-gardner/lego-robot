@@ -1324,6 +1324,8 @@ result would be thrown away because a loaded contact slides. A small solver
 (`src/stick_filter.rs`) proves the sliding at about a sixth of the cost;
 whenever it cannot, the exact solver runs as before. Results stay the same to the
 last bit. It helps most in grasps where a pile that the arm does not touch slides.
+While the arm touches something, it is asked after the first 8 sweeps of the
+iterative pass, which then ends there too.
 
 ## Compiled MJCF scenes
 
