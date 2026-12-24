@@ -427,6 +427,11 @@ def demo_joints(demo):
     return demo.world.joints()
 
 
+def jammed(report):
+    """Whether the physics became too slow, as when the hand wedges the pile. Other ways from the same moment would mostly do the same."""
+    return 'simulation too slow' in (report['why'] or '')
+
+
 def small_move(begin, toward, pressed, most=MOST_TRIES):
     """The shortest way that works. Yields everything tried, the chosen one last.
 
@@ -456,6 +461,8 @@ def small_move(begin, toward, pressed, most=MOST_TRIES):
         if not report['success']:
             failed.append((plan['bend'], plan['pose']))
             yield report, going
+            if jammed(report):
+                break
         elif best is None or report['whole_cost_mm'] < best[0]['whole_cost_mm']:
             if best:
                 yield best
@@ -483,11 +490,11 @@ def corrections(begin, toward, tries=4, pressed=False, closing=False, most=math.
         if done >= most:
             return
         if kind == 'small move':
-            first, worked = None, False
+            first, worked, stop = None, False, False
             for report, going in small_move(begin, toward, pressed, min(MOST_TRIES, most - done)):
                 yield report, going
-                done, worked = done + 1, report['success']
-            if worked:
+                done, worked, stop = done + 1, report['success'], jammed(report)
+            if worked or stop:
                 return
             continue
         for height in BACK_UP if kind == 'back up' else (None,):
@@ -499,7 +506,7 @@ def corrections(begin, toward, tries=4, pressed=False, closing=False, most=math.
                 report = going.run(kind, skip, height=height)
                 done += 1
                 yield report, going
-                if report['success']:
+                if report['success'] or jammed(report):
                     return
                 if report.get('no_plan'):
                     if not touches and report['why'].endswith(NO_WAY_IN):
