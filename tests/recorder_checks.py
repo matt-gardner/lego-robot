@@ -219,16 +219,58 @@ def test_pushes_take_a_free_piece_to_open_table_past_the_others(arm):
         planner.plan_push(arm, on_top, 0, np.random.default_rng(0))
 
 
-def test_long_pushes_are_split_into_strokes(monkeypatch):
-    monkeypatch.setattr(planner, 'push_stroke', lambda arm, cloud, centre, goal, seed, pieces: goal if goal[1] < 0 else None)
+def test_most_pushes_take_a_near_goal_with_full_room(arm, monkeypatch):
+    scene = planner.Scene((SLAB, BRICK), np.array([[.2, 0., REST, *FLAT], [.2, .04, REST, *FLAT]]), [])
+
+    def far(share):
+        monkeypatch.setattr(planner, 'ANY_LENGTH_SHARE', share)
+        plans = [planner.plan_push(arm, scene, 0, np.random.default_rng(seed)) for seed in range(12)]
+        return sum(np.linalg.norm(np.subtract(p['goal'], scene.centre(0)[:2])) > planner.PUSH_NEAR or p['goal_gap'] < planner.CLEAR_GAP for p in plans)
+
+    assert far(0) == 0 < far(1)
+
+
+def test_strokes_slant_where_the_straight_way_is_impossible(monkeypatch):
+    monkeypatch.setattr(planner, 'push_stroke', lambda arm, cloud, centre, goal, seed, pieces, quarters: goal if goal[1] < 0 else None)
     slanted = planner.next_stroke(None, None, np.array([.2, 0., 0.]), [.25, .001], (0,))  # Straight on is impossible here.
     assert slanted[1] < 0 and np.linalg.norm(slanted - [.25, .001]) < .05
-    monkeypatch.setattr(planner, 'push_stroke', lambda arm, cloud, centre, goal, seed, pieces: goal if pieces is None or goal[1] < 0 else None)
+    monkeypatch.setattr(planner, 'push_stroke', lambda arm, cloud, centre, goal, seed, pieces, quarters: goal if pieces is None or goal[1] < 0 else None)
     seen = [planner.next_stroke(None, None, np.array([.2, 0., 0.]), [.25, .001], (0,), pieces)[1] for pieces in (None, 'pile')]
     assert seen[0] > 0 > seen[1]  # A slanted stroke that spares the camera comes before the straight one.
-    centre = np.array([.2, 0., 0.])
-    np.testing.assert_allclose(planner.push_leg(centre, [.2, .08]), [.2, .08])
-    np.testing.assert_allclose(planner.push_leg(centre, [.2, .15]), [.2, planner.PUSH_LEG])
+
+
+def test_steering_heads_for_the_goal_and_pushes_past_the_side_the_piece_turns_to():
+    centre, aim = np.array([.2, 0.]), np.array([.2, .1])
+    straight = planner.steer(0., centre, aim, 0.)
+    assert straight == pytest.approx(math.pi / 2)
+    left, right, far = (planner.steer(beside, centre, aim, 0.) - straight for beside in (.004, -.004, .03))
+    assert left == pytest.approx(-right) and .3 < left < .8 and far == pytest.approx(planner.STEER_MOST)
+    assert planner.steer(.01, aim - [0., .005], aim, .7) == .7  # Too near for a bearing.
+
+
+def test_a_push_on_open_table_takes_one_stroke_and_ends_at_the_goal(arm):
+    from so101 import demo_recorder
+
+    tile = block('tile', .032, .008, .0032)
+    lying = [math.cos(.5), 0., 0., math.sin(.5)]  # Askew, so the jaws meet it off its middle and it turns.
+    for part, pose, goal in ((tile, [.19, -.03, planner.TABLE_Z + .0016, *lying], [.2, .11]), (SLAB, [.2, 0., REST, *FLAT], [.16, .12])):
+        scene = planner.Scene((part,), np.array([pose]), [])
+        plan = dict(planner.push_from(arm, scene.clouds[0], scene.centre(0), goal, arm.home), goal=goal)
+        np.testing.assert_allclose(plan['aim'], goal)
+        demo = demo_recorder.Demonstration(arm, scene, 'push', 0, plan)
+        success, report = demo.run()
+        assert success and report['goal_error_mm'] < 6 and report['lifts'] == 0 and report['strokes'] <= 2, report
+
+
+def test_the_jaws_go_round_a_piece_on_the_table_unless_something_stands_there(arm):
+    centre, cloud = np.array([.2, 0., REST]), planner.surface_points(BRICK) + [.2, 0., REST]
+    first, then = (planner.push_stroke(arm, cloud, centre, goal, arm.home) for goal in ([.2, .05], [.24, .03]))
+    q = np.asarray(first['path'][0])
+    way = planner.around(arm, q, then, cloud, centre, np.empty((0, 3)))
+    sites = np.array([arm.site(joints)[:3] for joints in (q, *way)])
+    assert np.ptp(sites[:, 2]) < .002 and np.linalg.norm(sites[-1] - arm.site(then['path'][0])[:3]) < .001
+    in_the_way = planner.surface_points(BRICK) + [*sites[len(sites) // 2, :2], REST]
+    assert planner.around(arm, q, then, cloud, centre, in_the_way) is None
 
 
 def test_a_push_reports_what_it_did_to_the_other_pieces():
@@ -241,7 +283,9 @@ def test_a_push_reports_what_it_did_to_the_other_pieces():
     demo.world = SimpleNamespace(poses=lambda: [[.2, .1, REST, *FLAT], [.2, -.09, REST, *FLAT]])
     demo.recorder = SimpleNamespace(start=before.tolist())
     width = np.ptp(demo.cloud[:, 1]) * 1e3
-    assert demo.surroundings() == pytest.approx(dict(room_mm=190 - width, others_moved_mm=40, strokes=0, stuck=False), abs=.5)
+    report = demo.surroundings()
+    assert (report.pop('ends'), report.pop('lifts')) == ((), 0)
+    assert report == pytest.approx(dict(room_mm=190 - width, others_moved_mm=40, strokes=0, stuck=False), abs=.5)
 
 
 def test_a_share_of_place_goals_lies_beside_other_pieces_without_overlapping_them(arm, monkeypatch):

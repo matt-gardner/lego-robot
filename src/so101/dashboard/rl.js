@@ -1,0 +1,245 @@
+/* global document, fetch, setTimeout, innerWidth, innerHeight, module */
+"use strict";
+// The reinforcement learning page. Everything comes from /api/rl-training; see so101.rl_training_dashboard.
+
+const COLORS = ["#7cc4ff", "#9bdc5c", "#e7c04f", "#ff9b7d", "#c79bff"];
+const STAGES = [["succeeded", "success", "#9bdc5c"], ["lifted", "lifted, then failed", "#e7c04f"], ["touched", "touched only", "#cf7a3f"], ["missed", "never touched", "#8a4650"], ["error", "simulation error", "#6a7280"]];
+const PLACES = [["front", "at the current starting point", COLORS[0]], ["easier", "closer to the piece", COLORS[1]], ["whole", "the whole grasp", COLORS[2]]];
+const known = value => typeof value === "number" && Number.isFinite(value);
+const percent = value => known(value) ? `${Math.round(100 * value)}%` : "—";
+const fixed = (value, digits = 1) => known(value) ? value.toFixed(digits) : "—";
+const share = (part, whole) => whole ? part / whole : null;
+
+function duration(seconds) {
+  if (!known(seconds)) return "—";
+  const minutes = Math.round(seconds / 60);
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
+// "grasp 2.5 s before, 10 mm beside" is how the trainer names a kind of start.
+function startName(kind) {
+  const name = kind.replace(/^\w+ /, "");
+  return name === "whole" ? "whole grasp from the beginning" : name.replace(" before", " before gripping").replace(" beside", " off target");
+}
+
+function total(counts) {
+  return Object.values(counts).reduce((sum, row) => [sum[0] + row.successes, sum[1] + row.episodes], [0, 0]);
+}
+
+function sentence(data) {
+  const name = `Round ${data.now?.round ?? "—"}${data.rounds ? ` of ${data.rounds}` : ""}`;
+  const played = data.now?.attempts.length ?? 0;
+  switch (data.state) {
+    case "loading": return "Starting: reading the recordings";
+    case "testing": return `Testing on validation piles${data.testing?.total ? `: ${data.testing.done} of ${data.testing.total} attempts done` : ""}`;
+    case "preparing": return `${name}: setting up starting positions`;
+    case "practising": return `${name}: practising, ${played} of ${data.groups * data.each} attempts done`;
+    case "learning": return `${name}: learning from ${played} attempts`;
+    case "finished": return "Finished";
+    case "no sign of life": return "No sign of life from the trainer";
+    default: return `Not running: ${data.state}`;
+  }
+}
+
+// Distance between the lines of a chart that reaches ``highest``: 1, 2, 2.5 or 5 times a power of ten.
+function tick(highest) {
+  const power = 10 ** Math.floor(Math.log10(highest / 4));
+  return power * [1, 2, 2.5, 5, 10].find(size => size * power * 4 >= highest - 1e-9);
+}
+
+function roundTime(steps) {
+  const last = steps.slice(-5).map(step => step.seconds).filter(known).sort((a, b) => a - b);
+  return last.length ? last[Math.floor(last.length / 2)] : null;
+}
+
+function el(tag, attributes = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+  node.append(...children.filter(child => child !== null && child !== undefined));
+  return node;
+}
+
+function svg(tag, attributes = {}, text = "") {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+  if (text) node.textContent = text;
+  return node;
+}
+
+const byId = id => document.getElementById(id);
+
+function hover(target, text) {
+  const tip = byId("rl-tip");
+  target.addEventListener("pointermove", event => {
+    tip.textContent = text;
+    tip.hidden = false;
+    tip.style.left = `${Math.min(event.clientX + 14, innerWidth - tip.offsetWidth - 8)}px`;
+    tip.style.top = `${Math.min(event.clientY + 14, innerHeight - tip.offsetHeight - 8)}px`;
+  });
+  target.addEventListener("pointerleave", () => { tip.hidden = true; });
+}
+
+// A chart over rounds. ``series`` are lines {name, color, points: [[round, value]]}; ``stacks`` are bars {round, parts: [[value, color]]}.
+function chart(id, {title, about, series = [], stacks = [], legend = series, top, label = percent, limit, rounds, tips, wide, empty}) {
+  const box = byId(id), heading = [title ? el("h3", {}, title) : null, about ? el("p", {}, about) : null];
+  const values = [...series.flatMap(line => line.points.map(point => point[1])), ...stacks.map(bar => bar.parts.reduce((sum, part) => sum + part[0], 0))].filter(known);
+  if (!values.length) {
+    box.replaceChildren(...heading.filter(Boolean), el("div", {class: "rl-empty"}, empty || "Nothing yet. This fills in after the first round."));
+    return;
+  }
+  const width = Math.max(300, Math.round(box.clientWidth) || (wide ? 1160 : 560)), height = wide ? 300 : 230, left = 52, right = 12, over = 12, under = 28;
+  const highest = top ?? Math.max(...values, limit?.value ?? 0) * 1.05, step = tick(highest || 1), most = Math.ceil((highest || 1) / step - 1e-9) * step;
+  const first = stacks.length ? .5 : 0, last = Math.max(rounds || 0, ...series.flatMap(line => line.points.map(point => point[0])), ...stacks.map(bar => bar.round)) + (stacks.length ? .5 : 0) || 1;
+  const x = round => left + (round - first) / (last - first) * (width - left - right), y = value => height - under - Math.min(value, most) / most * (height - over - under);
+  const picture = svg("svg", {viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": title || "chart"});
+  for (let i = 0; i <= Math.round(most / step); i++) {
+    const value = step * i;
+    picture.append(svg("line", {x1: left, x2: width - right, y1: y(value), y2: y(value), stroke: "#2a2d33"}), svg("text", {x: left - 8, y: y(value) + 4, "text-anchor": "end"}, label(value)));
+  }
+  const spacing = [1, 2, 5, 10, 25, 50, 100, 250].find(gap => last / gap * 38 <= width - left) || 500;
+  for (let round = stacks.length ? spacing : 0; round <= last; round += spacing) picture.append(svg("text", {x: x(round), y: height - 7, "text-anchor": "middle"}, `${round}`));
+  for (const bar of stacks) {
+    let base = 0;
+    const thick = Math.max(1.5, Math.min(26, (x(2) - x(1)) * .8));
+    for (const [value, color] of bar.parts) {
+      if (value) picture.append(svg("rect", {x: x(bar.round) - thick / 2, width: thick, y: y(base + value), height: Math.max(0, y(base) - y(base + value)), fill: color}));
+      base += value;
+    }
+  }
+  if (limit) picture.append(svg("line", {x1: left, x2: width - right, y1: y(limit.value), y2: y(limit.value), stroke: "#ff8a6b", "stroke-dasharray": "5 5"}), svg("text", {x: width - right, y: y(limit.value) - 6, "text-anchor": "end"}, limit.name));
+  for (const line of series) {
+    const points = line.points.filter(point => known(point[1]));
+    if (points.length > 1) picture.append(svg("polyline", {points: points.map(([round, value]) => `${x(round)},${y(value)}`).join(" "), fill: "none", stroke: line.color, "stroke-width": line.strong ? 3.5 : 2, "stroke-linejoin": "round"}));
+    if (points.length <= 30) for (const [round, value] of points) picture.append(svg("circle", {cx: x(round), cy: y(value), r: line.strong ? 5 : 3.5, fill: line.color}));
+  }
+  for (const [round, text] of tips || []) {
+    const half = Math.max(5, (x(2) - x(1)) * (wide ? 6 : .5));
+    const area = svg("rect", {x: x(round) - half, width: 2 * half, y: over, height: height - over - under, fill: "transparent"});
+    hover(area, text);
+    picture.append(area);
+  }
+  const key = el("div", {class: "rl-legend"}, ...(legend.length > 1 ? legend.map(line => { const mark = el("i"); mark.style.background = line.color; return el("span", {}, mark, line.name); }) : []));
+  box.replaceChildren(...heading.filter(Boolean), picture, key);
+}
+
+function table(id, head, rows) {
+  const node = el("table", {}, el("thead", {}, el("tr", {}, ...head.map(cell => el("th", {}, cell)))), el("tbody", {}, ...rows.map(({cells, className = ""}) =>
+    el("tr", {class: className}, ...cells.map(cell => Array.isArray(cell) ? el("td", {class: cell[1]}, cell[0]) : el("td", {}, cell))))));
+  byId(id).replaceChildren(node);
+}
+
+function numbers(data) {
+  const tests = data.tests, steps = data.steps, step = steps.at(-1), pace = roundTime(steps), boxes = [];
+  const [before, now] = [tests[0], tests.at(-1)].map(test => test ? total(test.counts) : null);
+  if (now) boxes.push(["Validation grasps", `${now[0]} of ${now[1]}`, tests.length > 1 ? `${before[0]} of ${before[1]} before RL` : "the score before any RL"]);
+  if (step) {
+    const front = step.successes.front;
+    if (front) boxes.push(["Practice, last round", percent(share(...front)), `${front[0]} of ${front[1]} at the current starting point`]);
+  }
+  const start = step?.before_s ?? data.first_before_s;
+  if (start) boxes.push(["Starts", `${fixed(start, 2)} s before`, start > data.first_before_s ? `gripping; began at ${fixed(data.first_before_s, 2)} s` : "gripping; moves earlier as it improves"]);
+  if (known(pace)) boxes.push(["Time per round", duration(pace), data.active ? `about ${duration(pace * Math.max(0, data.rounds - steps.at(-1).update))} of rounds left` : `${duration(steps.reduce((sum, row) => sum + row.seconds, 0))} in total`]);
+  if (tests.length > 1 && known(now && tests.at(-1).regular_error) && tests[0].regular_error) {
+    const rise = tests.at(-1).regular_error / tests[0].regular_error - 1;
+    boxes.push(["Forgetting check", `${rise >= 0 ? "+" : "−"}${Math.abs(100 * rise).toFixed(1)}%`, `error on recordings of all commands; stops at +${Math.round(100 * (data.most_error - 1))}%`]);
+  }
+  byId("rl-numbers").replaceChildren(...boxes.map(([name, value, note]) => el("div", {}, name, el("strong", {}, value), note)));
+}
+
+function round(data) {
+  const box = byId("rl-now"), attempts = data.now?.attempts || [];
+  box.hidden = !attempts.length || !data.active;
+  if (box.hidden) return;
+  const good = attempts.filter(row => row.success).length;
+  byId("rl-now-title").textContent = `Round ${data.now.round} so far: ${good} of ${attempts.length} attempts succeeded`;
+  const rows = [];
+  for (let group = 0; group < data.groups; group++) {
+    const mine = attempts.filter(row => row.group === group), one = mine[0];
+    const name = !one ? "not started" : one.before_s === null ? "whole grasp" : `${fixed(Math.max(0, one.before_s), 1)} s before gripping${one.beside ? ", off target" : ""}`;
+    const cells = Array.from({length: data.each}, (_, each) => el("i", {class: mine.find(row => row.each === each)?.stage || ""}));
+    rows.push(el("div", {class: "rl-row"}, el("span", {}, name), el("div", {class: "rl-cells"}, ...cells)));
+  }
+  byId("rl-grid").replaceChildren(...rows);
+}
+
+function validation(data) {
+  const tests = data.tests, kinds = [...new Set(tests.flatMap(test => Object.keys(test.counts)))];
+  const all = tests.length ? total(tests[0].counts)[1] : 0;
+  byId("rl-test-note").textContent = `The real score: the same grasps on piles it never trains on, without random variation, ${data.test_every ? `every ${data.test_every} rounds` : "now and then"}.${all ? ` Each test has ${all} attempts, so a change in the total of less than about ${Math.round(all * .13)} can be luck.` : ""}`;
+  const rate = (test, kind) => test.counts[kind] ? share(test.counts[kind].successes, test.counts[kind].episodes) : null;
+  chart("rl-tests", {wide: true, top: 1, rounds: data.rounds, empty: "The first test has not finished yet.",
+    series: [{name: "all together", color: "#ffffff", strong: true, points: tests.map(test => [test.update, share(...total(test.counts))])},
+      ...kinds.map((kind, i) => ({name: startName(kind), color: COLORS[i % COLORS.length], points: tests.map(test => [test.update, rate(test, kind)])}))],
+    tips: tests.map(test => [test.update, [test.update ? `After round ${test.update}` : "Before RL", `all together: ${total(test.counts).join(" of ")}`, ...kinds.filter(kind => test.counts[kind]).map(kind => `${startName(kind)}: ${test.counts[kind].successes} of ${test.counts[kind].episodes}`)].join("\n")])});
+  if (!tests.length) return;
+  const shown = tests.length > 7 ? [tests[0], ...tests.slice(-6)] : tests;
+  const change = (now, before) => tests.length < 2 || !now || !before ? [] : [[`${now[0] > before[0] ? "+" : now[0] < before[0] ? "−" : "±"}${Math.abs(now[0] - before[0])}`, now[0] > before[0] ? "up" : now[0] < before[0] ? "down" : ""]];
+  const pair = (test, kind) => test.counts[kind] && [test.counts[kind].successes, test.counts[kind].episodes];
+  table("rl-test-table", ["Starting point", ...shown.map(test => test.update ? `Round ${test.update}` : "Before RL"), ...(tests.length > 1 ? ["Change"] : [])], [
+    ...kinds.map(kind => ({cells: [startName(kind), ...shown.map(test => pair(test, kind)?.join(" / ") ?? "—"), ...change(pair(tests.at(-1), kind), pair(tests[0], kind))]})),
+    {className: "total", cells: ["All together", ...shown.map(test => total(test.counts).join(" / ")), ...change(total(tests.at(-1).counts), total(tests[0].counts))]}]);
+}
+
+function practice(data) {
+  const {steps, rounds} = data, at = step => `Round ${step.update}`;
+  chart("rl-practice", {title: "Successful attempts", about: "By where the attempt started.", top: 1, rounds,
+    series: PLACES.map(([place, name, color]) => ({name, color, points: steps.filter(step => step.successes[place]?.[1]).map(step => [step.update, share(...step.successes[place])])})).filter(line => line.points.length),
+    tips: steps.map(step => [step.update, [at(step), ...PLACES.filter(([place]) => step.successes[place]?.[1]).map(([place, name]) => `${name}: ${step.successes[place].join(" of ")}`)].join("\n")])});
+  const staged = steps.filter(step => step.stages);
+  chart("rl-stages", {title: "How far attempts get", about: "Share of each round's attempts.", top: 1, rounds,
+    stacks: staged.map(step => { const sum = Object.values(step.stages).reduce((a, b) => a + b, 0); return {round: step.update, parts: STAGES.map(([stage, , color]) => [step.stages[stage] / sum, color])}; }),
+    legend: STAGES.filter(([stage]) => stage !== "error" || staged.some(step => step.stages.error)).map(([, name, color]) => ({name, color})),
+    tips: staged.map(step => [step.update, [at(step), ...STAGES.filter(([stage]) => step.stages[stage]).map(([stage, name]) => `${name}: ${step.stages[stage]}`)].join("\n")])});
+  chart("rl-front", {title: "Starting point", about: "Seconds before gripping. Higher is harder. It moves up when more than 70% succeed, and back below 30%.", rounds, label: value => `${fixed(value, 1)} s`,
+    series: [{name: "start", color: COLORS[0], points: steps.map(step => [step.update, step.before_s])}], tips: steps.map(step => [step.update, `${at(step)}\n${fixed(step.before_s, 2)} s before gripping`])});
+  const judged = steps.filter(step => step.verdicts), each = data.each || 8;
+  const verdicts = [["all_pass", `all pass (${each}/${each})`, "#9bdc5c"], ["mixed", `mixed (1–${each - 1}/${each})`, COLORS[0]], ["too_hard", `too hard (0/${each})`, "#8a4650"]];
+  chart("rl-mixed", {title: "Difficulty of the problems", about: `Each problem is tried ${each} times. Mixed ones teach the most.`, top: 1, rounds,
+    stacks: judged.map(step => { const sum = Object.values(step.verdicts).reduce((a, b) => a + b, 0); return {round: step.update, parts: verdicts.map(([kind, , color]) => [step.verdicts[kind] / sum, color])}; }),
+    legend: verdicts.map(([, name, color]) => ({name, color})),
+    tips: judged.map(step => [step.update, [at(step), ...verdicts.map(([kind, name]) => `${name}: ${step.verdicts[kind]} problems`)].join("\n")])});
+}
+
+function health(data) {
+  const {steps, rounds} = data, at = step => `Round ${step.update}`;
+  chart("rl-change", {title: "How much each round changes the model", about: "Average change in how likely it finds the actions it tried. A step over the limit is undone and retried at half the size.", rounds, label: value => fixed(value, 2),
+    limit: data.most_change ? {value: data.most_change, name: "limit"} : null, series: [{name: "change", color: COLORS[4], points: steps.map(step => [step.update, step.change])}],
+    tips: steps.map(step => [step.update, `${at(step)}\nchange ${fixed(step.change, 3)}\nlearning rate ${step.learning_rate ?? "—"}${step.tries > 1 ? `\n${step.tries} tries` : ""}${step.undone ? "\nundone" : ""}`])});
+  chart("rl-time", {title: "Time per round", about: "It takes longer while Gallery pictures are being made.", rounds, label: value => `${fixed(value, value % 1 ? 1 : 0)} min`,
+    stacks: steps.map(step => ({round: step.update, parts: [[(step.play_s ?? 0) / 60, COLORS[0]], [(step.learn_s ?? 0) / 60, COLORS[4]]]})), legend: [{name: "practising", color: COLORS[0]}, {name: "learning", color: COLORS[4]}],
+    tips: steps.map(step => [step.update, `${at(step)}\npractising ${duration(step.play_s)}\nlearning ${duration(step.learn_s)}\n${fixed(step.attempts_an_hour, 0)} attempts an hour`])});
+  if (!steps.length) { byId("rl-rounds").replaceChildren(); return; }
+  table("rl-rounds", ["Round", "Succeeded", "Useful starts", "Change", "Learning rate", "Kept", "Time", "Attempts an hour", "Least free memory"], steps.slice(-8).reverse().map(step => {
+    const sum = Object.values(step.successes).reduce((a, b) => [a[0] + b[0], a[1] + b[1]], [0, 0]);
+    return {cells: [`${step.update}`, sum.join(" / "), `${step.mixed ?? "—"} / ${step.groups ?? "—"}`, fixed(step.change, 3), `${step.learning_rate ?? "—"}`, step.applied ? step.tries > 1 ? `yes, try ${step.tries}` : "yes" : [step.undone ? "undone" : step.why || "no", "down"], duration(step.seconds), fixed(step.attempts_an_hour, 0), known(step.least_memory_gb) ? `${fixed(step.least_memory_gb, 0)} GB` : "—"]};
+  }));
+}
+
+function show(data) {
+  const state = byId("rl-state");
+  if (!data.run) { state.textContent = "No reinforcement learning run yet."; return; }
+  state.textContent = sentence(data);
+  state.className = `rl-state ${data.active && data.state !== "finished" ? "active" : data.state === "finished" ? "" : "bad"}`;
+  const clock = seconds => new Date(seconds * 1000).toLocaleString([], {weekday: "short", hour: "numeric", minute: "2-digit"});
+  byId("rl-detail").textContent = [`Run ${data.run}${data.command ? `, practising to ${data.command}` : ""}`, known(data.started) ? `started ${clock(data.started)}` : "", data.ended ? `Ended: ${data.ended}` : "", `last sign of life ${new Date(data.heartbeat * 1000).toLocaleTimeString()}`].filter(Boolean).join(" · ");
+  numbers(data);
+  round(data);
+  validation(data);
+  practice(data);
+  health(data);
+}
+
+async function refresh() {
+  try {
+    const response = await fetch(`${document.documentElement.dataset.basePath || ""}/api/rl-training`, {cache: "no-store"});
+    if (!response.ok) throw new Error(response.status);
+    show(await response.json());
+  } catch (error) {
+    byId("rl-detail").textContent = `Could not refresh (${error.message}). What is shown may be old.`;
+  } finally {
+    setTimeout(refresh, 5000);
+  }
+}
+
+if (typeof module !== "undefined") module.exports = {duration, roundTime, sentence, show, startName, tick, total};
+else refresh();
