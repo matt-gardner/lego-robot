@@ -28,6 +28,12 @@ def test_the_smooth_way_keeps_the_first_speed_passes_every_point_and_stops():
     assert pace[299:301, 0].min() > .1 and np.abs(pace[299:301, 1]).max() < .01  # The second joint turns round there.
 
 
+def test_far_legs_take_as_long_as_in_recordings_and_short_ones_less():
+    assert continuation.leg_seconds(1.9, .3, False) == 2.5 and continuation.leg_seconds(.5, .05, True) == 1.5
+    assert continuation.leg_seconds(.05, .005, True) < .6 and continuation.leg_seconds(0., 0., True) == continuation.LEAST_S
+    assert continuation.leg_seconds(1.9, .3, True) == 2.5
+
+
 def test_attitudes_compare_without_regard_to_sign():
     turn = planner.rotation([math.cos(.2), 0., math.sin(.2), 0.])
     q = continuation.quaternion(turn)
@@ -108,3 +114,37 @@ def test_a_piece_that_is_out_of_reach_is_reported_and_not_called_a_success(arm):
     poses = [[.2, 0., REST, *FLAT], [.2, .0081, REST, *FLAT], [.2, -.0081, REST, *FLAT], [.2163, 0., REST, *FLAT], [.1837, 0., REST, *FLAT]]
     reports = [report for report, _ in tried(arm, hand(arm, .19, .01, .05), hand(arm, .2, 0., .005), poses)]
     assert not any(report['success'] for report in reports) and reports[-1]['why'].startswith('no plan')
+
+
+def test_a_piece_already_between_the_jaws_is_lifted_without_letting_go(arm):
+    held = {}
+
+    def begin():
+        """The planner's own grasp, stopped a moment after the jaws closed."""
+        episode = Episode(arm, PILE, hand(arm, .19, .01, .05))
+        going = continuation.Continuation(episode, arm.site(hand(arm, .2, 0., .005)))
+        going.look()
+        episode.demo.plan = going.choose()
+        going.lift = lambda joints: None
+        going.pick()
+        held['pressed'] = continuation.both_jaws_press(episode.demo.recorder)
+        episode.demo.recorder.phase = 'move'
+        return episode
+    begin()
+    assert held['pressed']
+    report, going = list(continuation.corrections(begin, arm.site(hand(arm, .2, 0., .005)), pressed=True))[-1]
+    assert report['success'] and report['kind'] == 'carry on'
+    assert np.asarray(going.recorder.requested[going.from_tick:])[:, 5].max() <= planner.CLOSED + 1e-6
+
+
+def test_only_closing_all_the_way_counts_as_closing(arm):
+    targets = np.linspace(hand(arm, .19, .01, .05), hand(arm, .2, 0., .02), 50)
+    targets[:, 5] = np.linspace(1.7, .4, 50)
+    assert continuation.shut(targets) is None
+    np.testing.assert_allclose(continuation.aim(arm, targets), arm.site(targets[-1]))
+    targets[30:, 5] = np.linspace(targets[30, 5], planner.CLOSED, 20)
+    targets[10:31, 5] = targets[10, 5]
+    assert continuation.shut(targets) > 40
+    np.testing.assert_allclose(continuation.aim(arm, targets), arm.site(targets[30]), atol=1e-6)
+    targets[:, 5] = planner.CLOSED  # Still closed after a miss: it heads for where it goes.
+    np.testing.assert_allclose(continuation.aim(arm, targets), arm.site(targets[-1]))

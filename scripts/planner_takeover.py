@@ -176,13 +176,14 @@ def study(args, arm, attempt):
         recorder = trial.demo.recorder
         row = dict(name=attempt['name'], decision=number, tick=tick, time_s=(tick - first) * DT, toward=toward.tolist(), jaw=float(recorder.request[5]),
                    moved_mm=float(np.linalg.norm(trial.demo.pose[:3] - began) * 1e3), touched_before=bool(recorder.touched_piece), tries=[])
-        closing = continuation.has_closed(np.asarray(recorder.requested[first:], float)) if tick > first else False
-        for report, going in continuation.corrections(lambda: slot.begin(moment), toward, args.tries):
+        closed = tick > first and continuation.shut(np.asarray(recorder.requested[first:], float)) is not None
+        pressed = continuation.both_jaws_press(recorder)
+        for report, going in continuation.corrections(lambda: slot.begin(moment), toward, args.tries, pressed, continuation.shut(policy[:EVERY + 1]) is not None):
             row['tries'].append(report)
             row.update(touches=len(going.touches), touches_target=trial.demo.target in going.touches, pressed=going.pressed)
         last = row['tries'][-1]
         row.update(success=last['success'], kind=last['kind'], why=last['why'], seconds=time.time() - clock,
-                   stage='in contact' if row['touches'] else 'after a miss' if row['touched_before'] or closing else 'before contact')
+                   stage='holding' if pressed else 'in contact' if row['touches'] else 'after a miss' if row['touched_before'] or closed else 'before contact')
         kept[f'policy_{number}'] = policy
         theirs, links, bodies = carried_out(slot.begin(moment), policy)
         site = lambda joints: np.array([arm.site(q)[:3] for q in joints])
@@ -200,6 +201,16 @@ def study(args, arm, attempt):
                 row['saved'] = keep_correction(args, attempt, trajectory, row, going, policy, first)
         rows.append(row)
     return rows, kept
+
+
+def read_attempts(path):
+    """The list to study: a JSON file as described above, or the folder of a collection with ``attempts.jsonl``, ``motion`` and ``decisions``."""
+    if not path.is_dir():
+        return json.loads(path.read_text())
+    rows = map(json.loads, (path / 'attempts.jsonl').read_text().splitlines())
+    return [dict(name=row['attempt'], recording=row['trajectory'], late=row['late'], motion=str(path / 'motion' / f"{row['attempt']}.npz"), plans=str(path / 'decisions' / f"{row['attempt']}.npz"),
+                 success=row['success'], weights=row['weights'], start_kind=row['kind'], beside_mm=row['beside_mm'], label=(row['training_label'] or {}).get('label'), furthest=row['outcome']['furthest'])
+            for row in rows if row['motion']]
 
 
 def check(job):
@@ -228,7 +239,7 @@ def main():
     parser.add_argument('--corrections', type=Path, help='also save each correction that worked as a whole recording under this folder')
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
-    attempts = [row for row in json.loads(args.attempts.read_text()) if (not args.only or row['name'] in args.only) and not (args.out / f"{row['name']}.json").exists()]
+    attempts = [row for row in read_attempts(args.attempts) if (not args.only or row['name'] in args.only) and not (args.out / f"{row['name']}.json").exists()]
     with multiprocessing.get_context('spawn').Pool(args.processes, maxtasksperchild=4) as pool:
         for name, words in pool.imap_unordered(check, [(args, attempt) for attempt in attempts], chunksize=1):
             print(name, words, flush=True)

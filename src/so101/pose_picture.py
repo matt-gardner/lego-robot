@@ -1,7 +1,7 @@
 """Draws an arm and a pile from recorded poses with MuJoCo's rasteriser: no GPU, no physics, real part and arm surfaces.
 
 Made for showing two hands in one picture. Pieces are pale and the target is green, so that the colours of the hands
-carry the meaning. ``blend`` lays several pictures over each other, each hand as transparent as the number asks.
+carry the meaning; of the arm only the forearm and the hand are drawn. ``blend`` lays several pictures over each other.
 """
 import json
 import os
@@ -16,9 +16,10 @@ import numpy as np
 
 PROFILES = Path(__file__).with_name('renderer_profiles')
 LDRAW = '/mnt/dockyard/lego-robot-data/data/catalog/source'
-TARGET, TABLE, WALL = (.10, .78, .24), (.80, .80, .78), (.62, .60, .57)
-PALE = ((.86, .86, .88), (.74, .75, .79), (.90, .88, .84), (.80, .82, .80), (.70, .71, .75))
-ARM_GROUP = 2
+TARGET, TABLE, WALL = (.08, .72, .22), (.74, .75, .76), (.62, .60, .57)
+PALE = ((.96, .90, .58), (.95, .76, .79), (.83, .76, .92), (.90, .81, .68), (.97, .97, .97), (.76, .62, .60))  # Nothing like the hands' orange and blue or the target's green.
+ARM_GROUP, FAR_GROUP = 2, 3  # The hand with the forearm, and the rest of the arm, which is left out.
+FAR_LINKS = (-1, 0, 1)
 
 
 class Shapes:
@@ -74,7 +75,9 @@ class PosePicture:
         spec.visual.headlight.ambient, spec.visual.headlight.diffuse, spec.visual.headlight.specular = [.46] * 3, [.25] * 3, [.05] * 3
         spec.stat.extent, spec.stat.center = .5, [.2, 0, 0]
         spec.visual.map.znear, spec.visual.map.zfar, spec.visual.map.shadowclip = .02, 12., 3.
-        spec.worldbody.add_light(pos=[.05, -.35, 1.1], dir=[.12, .32, -1.], type=mujoco.mjtLightType.mjLIGHT_DIRECTIONAL, castshadow=True, diffuse=[.36] * 3, specular=[.15] * 3)
+        # The only light with a shadow is weak and hangs straight above, so a faint shadow right below the hand shows its height.
+        spec.worldbody.add_light(pos=[.2, 0., 1.2], dir=[0., .02, -1.], type=mujoco.mjtLightType.mjLIGHT_DIRECTIONAL, castshadow=True, diffuse=[.13] * 3, specular=[.05] * 3)
+        spec.worldbody.add_light(pos=[.05, -.35, 1.1], dir=[.3, .5, -1.], type=mujoco.mjtLightType.mjLIGHT_DIRECTIONAL, castshadow=False, diffuse=[.26] * 3, specular=[.12] * 3)
         spec.worldbody.add_light(pos=[.5, .6, 1.], dir=[-.3, -.6, -1.], type=mujoco.mjtLightType.mjLIGHT_DIRECTIONAL, castshadow=False, diffuse=[.18] * 3, specular=[0] * 3)
         spec.worldbody.add_geom(type=mujoco.mjtGeom.mjGEOM_PLANE, size=[3, 3, .1], pos=[0, 0, -.003], rgba=[*TABLE, 1])
         for centre, half, turn in ((*wall, [1, 0, 0, 0])[:3] for wall in walls):
@@ -93,7 +96,7 @@ class PosePicture:
             for g in self.rig['geoms']:
                 if g['kind'] == 'plane':
                     continue
-                place = dict(name=f"arm{g['id']}", pos=g['pos'], quat=quaternion(g['rot']), group=ARM_GROUP, rgba=[*g['color'], 1])
+                place = dict(name=f"arm{g['id']}", pos=g['pos'], quat=quaternion(g['rot']), group=FAR_GROUP if g['link'] in FAR_LINKS else ARM_GROUP, rgba=[*g['color'], 1])
                 if g['kind'] == 'mesh':
                     self.mesh(spec, f"arm{g['id']}", rig[f"v{g['id']}"][rig[f"f{g['id']}"]])
                     links[g['link']].add_geom(type=mujoco.mjtGeom.mjGEOM_MESH, meshname=f"arm{g['id']}", **place)

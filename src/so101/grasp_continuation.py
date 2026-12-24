@@ -3,7 +3,7 @@
 ``arm_planner.plan_grasp`` starts from the arm's home and takes the first grasp that fits. Here the hand is already
 near the piece and moving. ``corrections`` offers ways to go on, nearest first:
 
-``carry on``   both jaws already press on the piece: close and lift.
+``carry on``   the jaws press on the piece, or close around it right now: close and lift.
 ``straight``   nothing is touched: one smooth motion from the present joints and speed to a grasp, without backing up.
 ``back up``    a piece is touched, or no straight way is free: open, rise, look again, then the same smooth motion.
 
@@ -23,10 +23,12 @@ from so101.demo_recorder import DT
 LEVER = .05  # Metres. Turning the hand by an angle counts like moving it by the arc at this distance, 0.9 mm a degree.
 WIDE_COSTS = .005  # Metres. Wider pieces slip more easily, so an easy grasp may be this much farther away.
 HEIGHTS = (0., .01, .02, .03, .05)  # Above the grasp, where the way may bend down to it.
-APPROACH, DESCENT = (.5, .06), (.33, .035)  # Mean radians and metres a second; about what recordings do.
+# Seconds a leg takes for its radians and metres; shorter ones take the square root of their share. As in recordings, which
+# take 2.5 s from the arm's home to above the piece and 1.5 s for the last 5 cm.
+APPROACH, DESCENT = (2.5, 1.9, .30), (1.5, .5, .05)
 LEAST_S = .35  # For one leg of the way.
 SOFT = .03  # Within this of either end of the way the fingers may brush loose pieces, as they may in recordings.
-CLOSES = .2  # Radians. Jaws that move less than this do not close.
+SHUT = -.1  # Radians. Only jaws that mean to close go below this; the least opening for any grasp lies above.
 LET_GO, BACK_UP = .2, (.05, .04, .03, .02)  # Radians to open, and metres straight up.
 APART = (.004, math.radians(10))  # A grasp nearer than this to one that failed is no new try; twice this after two failures, and so on.
 
@@ -45,19 +47,25 @@ def quaternion(turn):
     return q / np.linalg.norm(q)
 
 
-def has_closed(targets):
-    """Whether the jaws closed at some time during these joint targets."""
-    jaw = np.asarray(targets)[:, 5]
-    return bool((np.maximum.accumulate(jaw) - jaw).max() >= CLOSES)
+def shut(targets):
+    """The first row at which the jaws were told to close all the way, or None. Narrowing them on the way to a piece does not count."""
+    found = np.flatnonzero(np.asarray(targets)[:, 5] < SHUT)
+    return int(found[0]) if len(found) else None
 
 
 def aim(arm, targets):
-    """Where joint targets are heading: the grasp site's pose when the jaws begin to close, or else at the end."""
+    """Where a plan is heading: the grasp site's pose when the jaws begin to close all the way, or else at the end.
+
+    A plan that starts with closed jaws may open them and close again; without that it heads for its end.
+    """
     targets = np.asarray(targets, float)
     jaw = targets[:, 5]
-    drop = np.maximum.accumulate(jaw) - jaw
-    row = int(np.flatnonzero(drop >= .25 * drop.max())[0]) if drop.max() >= CLOSES else len(jaw) - 1
-    return arm.site(targets[row])
+    opened = int(np.argmax(jaw > SHUT)) if (jaw > SHUT).any() else len(jaw)
+    row = shut(targets[opened:])
+    if row is None:
+        return arm.site(targets[-1])
+    before = jaw[max(opened, opened + row - 30):opened + row]  # Closing takes less than a second.
+    return arm.site(targets[opened + row - len(before) + int(np.flatnonzero(before >= before.max() - .02)[-1])])
 
 
 def smooth_way(points, speed, seconds):
@@ -136,6 +144,12 @@ def fit(arm, obstacles, option, joints):
     return dict(site=site, up=lean[:, 2], heading=heading, pitch=pitch, at=at, grip=grip, lift=lift, meets=meets, opened=opened)
 
 
+def leg_seconds(turn, move, last):
+    """How long a leg of ``turn`` radians and ``move`` metres takes. The last one ends at the piece, so its final 5 cm are slower."""
+    pace = lambda seconds, radians, metres, most: seconds * math.sqrt(min(most, max(turn / radians, move / metres)))
+    return max(LEAST_S, pace(*APPROACH, math.inf), pace(*DESCENT, 1.) if last else 0.)
+
+
 def way_to(arm, obstacles, grasp, joints, speed, limits):
     """The smoothest free way from ``joints`` at ``speed`` to the grasp: straight, or else bending down to it from ever higher. None if all are blocked."""
     end, start = np.r_[grasp['at'], grasp['opened']], arm.site(joints)[:3]
@@ -147,9 +161,8 @@ def way_to(arm, obstacles, grasp, joints, speed, limits):
                 continue
             points.insert(1, np.r_[above, grasp['opened']])
         sites = [arm.site(q)[:3] for q in points]
-        paces = [APPROACH, DESCENT][-len(points) + 1:]
-        seconds = [max(LEAST_S, np.abs(b - a)[:5].max() / turn, np.linalg.norm(there - here) / move)
-                   for a, b, here, there, (turn, move) in zip(points, points[1:], sites, sites[1:], paces)]
+        turns, moves = [np.abs(b - a)[:5].max() for a, b in zip(points, points[1:])], [np.linalg.norm(b - a) for a, b in zip(sites, sites[1:])]
+        seconds = [leg_seconds(turn, move, last=i == len(turns) - 1) for i, (turn, move) in enumerate(zip(turns, moves))]
         way = np.clip(smooth_way(points, speed, seconds), limits[:, 0], limits[:, 1])
         shown = way[::max(1, min(25, len(way) // 12))]
         if not any(blocked(arm, obstacles, q, start, sites[-1]) for q in shown) and arm.camera_clear(shown, obstacles.others):
@@ -183,7 +196,8 @@ def move_hand(arm, joints, shift):
 class Continuation:
     """One way to go on, carried out in ``trial``, an episode that stands where the other hand was."""
 
-    def __init__(self, trial, toward):
+    def __init__(self, trial, toward, pressed=False):
+        """``pressed``: both jaws press on the piece. The trial cannot tell, as a kept state does not include the last contact forces."""
         self.trial, self.toward = trial, np.asarray(toward, float)
         self.demo, self.recorder, self.arm = trial.demo, trial.demo.recorder, trial.demo.arm
         self.from_tick, self.seen = len(self.recorder.requested), len(self.recorder.observations)
@@ -191,7 +205,14 @@ class Continuation:
         told = np.asarray(self.recorder.requested[-frame - 1:], float)
         self.speed = (told[-1] - told[0]) / ((len(told) - 1) * DT) if len(told) > 1 else np.zeros(6)
         self.touches = sorted({int(body) - 1 for _, body, *_ in self.recorder.world.current_arm_contacts() if body > 0})
-        self.pressed = set(FINGERS) <= self.recorder.carriers()[0]
+        self.pressed = pressed
+
+    def surrounds(self):
+        """Whether the jaws would meet the piece if they closed right here."""
+        demo, joints = self.demo, np.asarray(demo_joints(self.demo), float)
+        site = self.arm.site(joints)
+        meets = self.arm.contact(site[:3], rotation(site[3:]), cKDTree(demo.points()))
+        return meets is not None and joints[5] >= meets
 
     def look(self):
         """Take the pieces as they lie now for the start of a new grasp."""
@@ -254,10 +275,11 @@ class Continuation:
             raise demo_recorder.Failed('piece was not picked up')
 
     def carry_on(self):
-        """In place of ``Demonstration.pick`` when the jaws already press on the piece."""
+        """In place of ``Demonstration.pick`` when the piece is already between the jaws."""
         recorder, demo = self.recorder, self.demo
         joints = recorder.request.copy()
-        demo.phase('close').move([np.r_[joints[:5], CLOSED]], .5)
+        demo.phase('close').move([np.r_[joints[:5], CLOSED]], .5 if self.pressed else .8)
+        recorder.hold(0. if self.pressed else .3)
         raised = next((q for d in BACK_UP if (q := move_hand(self.arm, joints, (0., 0., d))) is not None), None)
         if raised is None:
             raise demo_recorder.Failed('cannot rise any further')
@@ -294,22 +316,28 @@ class Continuation:
         return report
 
 
+def both_jaws_press(recorder):
+    """Whether both jaws pressed on the piece in the last tick. Ask before keeping the state."""
+    return set(FINGERS) <= recorder.carriers()[0]
+
+
 def demo_joints(demo):
     return demo.world.joints()
 
 
-def corrections(begin, toward, tries=4):
+def corrections(begin, toward, tries=4, pressed=False, closing=False):
     """Try to finish the grasp from one moment. Yields ``(report, continuation)`` for everything tried, ending with the first success.
 
     ``begin()`` gives a fresh episode standing at that moment. Each kind that applies gets up to ``tries`` different grasps.
+    ``pressed``: both jaws press on the piece. ``closing``: the other hand means to close its jaws right now.
     """
-    first = Continuation(begin(), toward)
-    kinds = ['carry on'] if first.pressed else []
+    first = Continuation(begin(), toward, pressed)
+    kinds = ['carry on'] if pressed or closing and first.surrounds() else []
     kinds += ['back up'] if first.touches else ['straight', 'back up']
     for kind in kinds:
         skip = []
         for _ in range(1 if kind == 'carry on' else tries):
-            going, first = first or Continuation(begin(), toward), None
+            going, first = first or Continuation(begin(), toward, pressed), None
             report = going.run(kind, skip)
             yield report, going
             if report['success']:
