@@ -208,6 +208,10 @@ class PolicyTrial:
         lift = float(demo.pose[2] - demo.start[2])
         return lift if lift > 0 and demo.recorder.touching and not self._supported() else 0.
 
+    def _centre(self):
+        """The point of the piece that belongs at the goal, as the recorder's check for this command takes it."""
+        return self.demo.resting_centre() if self.command == 'place' else self.demo.centre()
+
     def _achieved(self):
         """Whether the outcome holds right now, as far as one frame can tell."""
         demo, recorder = self.demo, self.demo.recorder
@@ -221,7 +225,7 @@ class PolicyTrial:
         if self.command == 'grasp':
             slipped = self.opened is not None and np.linalg.norm(demo.in_hand() - self.before) > .002
             return lift >= LIFTED and bool(recorder.touching) and not slipped and not (self.opened is not None and recorder.supported)
-        goal, centre = np.asarray(self.goal), demo.pose if self.command == 'place' else demo.centre()
+        goal, centre = np.asarray(self.goal), self._centre()
         error = float(np.linalg.norm(centre[:2] - goal))
         self.best_goal_error = min(error, math.inf if self.best_goal_error is None else self.best_goal_error)
         if self.command == 'push':
@@ -262,8 +266,7 @@ class PolicyTrial:
             seen = planner.image_position(demo.arm.site(recorder.q[-1], 'wrist_cam'), demo.centre(), demo.plan['fovy'])
             state['off_centre'] = None if seen is None else float(max(abs(seen[0] - .5), abs(seen[1] - .5)))
         elif self.command != 'grasp':
-            centre = demo.pose if self.command == 'place' else demo.centre()
-            state['goal_error_mm'] = float(np.linalg.norm(centre[:2] - np.asarray(self.goal)) * 1e3)
+            state['goal_error_mm'] = float(np.linalg.norm(self._centre()[:2] - np.asarray(self.goal)) * 1e3)
         return state
 
     def outcome(self):
@@ -275,8 +278,7 @@ class PolicyTrial:
         if self.best_off_centre is not None:
             progress['best_off_centre'] = self.best_off_centre
         if self.best_goal_error is not None:
-            centre = demo.pose if self.command == 'place' else demo.centre()
-            progress.update(best_goal_error_mm=self.best_goal_error * 1e3, final_goal_error_mm=float(np.linalg.norm(centre[:2] - np.asarray(self.goal)) * 1e3),
+            progress.update(best_goal_error_mm=self.best_goal_error * 1e3, final_goal_error_mm=float(np.linalg.norm(self._centre()[:2] - np.asarray(self.goal)) * 1e3),
                             moved_mm=float(np.linalg.norm(demo.centre()[:2] - self.first[:2]) * 1e3), pinched_ticks=int(recorder.pinched))
         stage = 'succeeded' if self.success else 'lifted the piece' if self.most_lift >= LIFTED else 'touched the piece' if recorder.touched_target else 'never touched the piece'
         result = dict(success=bool(self.success), failure=self.failure, furthest=stage, measured=measured, progress=progress)

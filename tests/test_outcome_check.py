@@ -63,6 +63,24 @@ def test_a_held_piece_rises_with_the_gripper():
     assert problem(recording('grasp', GRASP[:2], HAND[:2], [[.2, 0, .01]] * 2)) == 'no lift phase'
 
 
+def test_a_place_is_judged_by_the_middle_of_the_piece_and_must_come_alone():
+    off = json.loads(BRICK)
+    off['shapes'][0]['pose']['xyz'] = [.012, 0, 0]
+    made = recording('place', ['approach', 'close', 'lift', 'rest'], HAND, [[.2, 0, .01], [.2, 0, .01], [.2, 0, .06], [.2, .1, .01]], goal=[.212, .1])
+    assert '12.0 mm from the goal' in problem(made)
+    made.pile.part_bytes = [json.dumps(off).encode()]
+    assert problem(made) == ''
+
+    steps = np.linspace(0, .1, 21)
+    phases = ['close', *['lift'] * 21, 'rest']
+    hand = [[.2, 0, .06], *([.2, y, .1] for y in steps), [.2, .1, .1]]
+    piece = [[.2, 0, .02], *([.2, y, .06] for y in steps), [.2, .1, .02]]
+    alone = recording('place', phases, hand, piece, goal=[.2, .1], others=[[.3, 0, .01]])
+    assert problem(alone) == ''
+    alone['body_poses_xyz_wxyz'][:, 1, :3] = np.asarray(piece) + [.03, 0, 0]
+    assert 'another piece was carried along' in problem(alone)
+
+
 def test_a_placed_or_pushed_piece_ends_at_its_goal():
     place = lambda end: recording('place', ['approach', 'close', 'lift', 'rest'], HAND, [[.2, 0, .01], [.2, 0, .01], [.2, 0, .06], [*end, .01]], goal=[.2, .1])
     assert problem(place([.2, .109])) == '' and '11.0 mm from the goal' in problem(place([.2, .111]))

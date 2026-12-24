@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from lego_data_fixture import lego_data  # noqa: F401
-from so101.trajectory_data import encode_joints, load_trajectory, policy_rows
+from so101.trajectory_data import BOX_GOAL, encode_joints, load_trajectory, policy_rows
 
 
 def test_round_trip_resolves_pile_parts_and_robot(lego_data):
@@ -17,6 +17,22 @@ def test_round_trip_resolves_pile_parts_and_robot(lego_data):
     assert lego_data.recording('a', phrase='push') == folder  # idempotent
     with pytest.raises(ValueError, match='different trajectory'):
         lego_data.recording('a', phrase='grasp')
+
+
+def test_older_place_goals_are_converted_once_and_nothing_else_is(lego_data, monkeypatch):
+    planner = pytest.importorskip('so101.arm_planner')
+    monkeypatch.setattr(planner, 'resting_centre', lambda raw, pose: pose[:3] + [.01, -.02, 0.])
+    command = dict(target_index=1, goal_xy=[.2, 0.])
+    old = load_trajectory(lego_data.recording('old', phrase='place'))
+    np.testing.assert_allclose(old.command['goal_xy'], [.21, -.02])
+    assert old.doc['command']['goal_xy'] == [.2, 0.] and old.command['goal_point'] == BOX_GOAL['goal_point']
+    again = load_trajectory(lego_data.recording('again', command=old.command))
+    assert again.command == old.command
+    push = load_trajectory(lego_data.recording('push', phrase='push'))
+    assert push.command == dict(command, phrase='push')
+    for wrong in (dict(command, phrase='place', goal_point='origin'), dict(command, phrase='push', **BOX_GOAL)):
+        with pytest.raises(ValueError, match='meaning of the goal'):
+            lego_data.recording('wrong', command=wrong)
 
 
 def test_rows_keep_requested_and_applied_controls_apart(lego_data):

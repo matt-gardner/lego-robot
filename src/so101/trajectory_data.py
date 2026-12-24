@@ -24,6 +24,9 @@ SFT_DT = 0.002  # Policy windows assume this native control interval.
 PHRASES = ('view', 'grasp', 'place', 'push', 'pickup')
 _PILE = re.compile(r'pile_\d{4,}\Z')
 _HASH = re.compile(r'[0-9a-f]{64}\Z')
+# In a place command: ``goal_xy`` is where the resting piece's bounding-box centre goes. Without this mark it was
+# where the origin of the part's catalog frame went, and ``Trajectory.command`` converts it.
+BOX_GOAL = {'goal_point': 'resting box centre'}
 # Channel name: trailing shape. The first axis is observations, unless the name
 # is in TICK_CHANNELS (one row per control tick) or STATE_CHANNELS (ticks + 1).
 CHANNELS = {
@@ -54,6 +57,8 @@ def _validate(doc, channels, body_count):
     goal = command['goal_xy']
     if command['phrase'] in ('place', 'push') and (goal is None or len(goal) != 2 or not np.isfinite(goal).all()):
         raise ValueError('command needs a destination')
+    if 'goal_point' in command and (command['phrase'] != 'place' or command['goal_point'] != BOX_GOAL['goal_point']):
+        raise ValueError('unknown meaning of the goal')
     known = {**CHANNELS, **TICK_CHANNELS, **STATE_CHANNELS}
     if missing := known.keys() - OPTIONAL - set(channels):
         raise ValueError(f'missing trajectory channels: {sorted(missing)}')
@@ -122,9 +127,22 @@ class Trajectory(Mapping):
         """Catalog definition of each body, in body order."""
         return self.pile.parts
 
-    @property
+    @cached_property
     def command(self):
-        return self.doc['command']
+        """What the arm was told. Read goals here, never from ``doc``: older place goals are for the part's origin.
+
+        The conversion moves such a goal by the way from the origin to the bounding-box centre of the piece as it
+        finally lies, so the recorded placing error stays exactly the same.
+        """
+        command = self.doc['command']
+        if command['phrase'] != 'place' or 'goal_point' in command:
+            return command
+        from so101.arm_planner import resting_centre  # Needs scipy, which readers of newer recordings can do without.
+
+        target = command['target_index']
+        pose = self['body_poses_xyz_wxyz'][-1, target]
+        shift = resting_centre(self.pile.part_bytes[target], pose)[:2] - pose[:2]
+        return {**command, 'goal_xy': (np.asarray(command['goal_xy'], float) + shift).tolist(), **BOX_GOAL}
 
     @property
     def target_part(self):

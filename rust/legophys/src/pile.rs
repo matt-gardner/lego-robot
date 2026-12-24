@@ -2429,6 +2429,12 @@ fn grip_tolerance() -> f64 {
     *T.get_or_init(|| std::env::var("LEGOPHYS_GRIP_TOL").ok().and_then(|s| s.parse().ok()).unwrap_or(0.))
 }
 
+/// LEGOPHYS_GRIP_SETTLED=v: rounds around the arm (LEGOPHYS_GRIP_LOCAL) end once one changes no impulse by more than v.
+fn grip_settled() -> f64 {
+    static T: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *T.get_or_init(|| std::env::var("LEGOPHYS_GRIP_SETTLED").ok().and_then(|s| s.parse().ok()).unwrap_or(1e-6))
+}
+
 /// Solver steps an arm world takes per tick: the arm's rows are solved once per substep when the pile physics is
 /// unified with it, so a cached row impulse acts over dt / this.
 #[cfg(feature = "python")]
@@ -3528,7 +3534,28 @@ fn advance_scene(
             // between heavy jaws converges slowly; stopped early, the grip force jumps from tick to tick and the
             // piece creeps out. Only these few rows need it.
             let grip_sweeps = crate::env_flag_usize("LEGOPHYS_GRIP_SWEEPS").unwrap_or(1).max(1);
-            solve_with(bodies, solving, per, tolerance, true, |b, c| {
+            let ask = std::cell::Cell::new(crate::fast_rows::Ask::All);
+            let arm_impulses = std::cell::RefCell::new(Vec::new());
+            let rounds = crate::env_flag_usize("LEGOPHYS_GRIP_LOCAL").unwrap_or(1);
+            let mut touched = Vec::new();
+            if rounds > 1 {
+                touched = vec![false; bodies.len()];
+                r.mark_dynamic_contacts(&mut touched);
+            }
+            let local = touched.contains(&true).then(|| crate::fast_rows::Local { touched: &touched, ask: &ask, arm: &arm_impulses, rounds, settled: grip_settled() });
+            crate::solve_around(bodies, solving, per, tolerance, true, |b, c| {
+                match ask.get() {
+                    crate::fast_rows::Ask::All => {}
+                    crate::fast_rows::Ask::Add => {
+                        r.nudge(&arm_impulses.borrow(), b);
+                        return 0.;
+                    }
+                    what => {
+                        let change = if what == crate::fast_rows::Ask::Arm { r.sweep(b) } else { 0. };
+                        r.impulses(&mut arm_impulses.borrow_mut());
+                        return change;
+                    }
+                }
                 let mut largest = if rolling.is_empty() { 0. } else { crate::rolling::sweep(&mut rolling, b, c) };
                 for _ in 0..grip_sweeps {
                     let change = r.sweep(b);
@@ -3538,7 +3565,7 @@ fn advance_scene(
                     }
                 }
                 largest
-            });
+            }, local);
             let mut couples = if rest_on || led { crate::rolling::ledger_couples(&rolling) } else { Vec::new() };
             if let Some(mut p) = plan {
                 for (&ci, c) in p.open.iter().zip(open) {

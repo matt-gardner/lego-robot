@@ -155,6 +155,53 @@ def test_the_swinging_jaw_stays_off_the_table_on_flat_pieces(arm):
     assert arm.site(np.r_[plan['grip'], planner.CLOSED])[2] < arm.site(np.r_[plan['at'], planner.CLOSED])[2] + 1e-6
 
 
+def test_a_place_puts_the_middle_of_a_piece_at_the_goal_wherever_its_catalog_origin_lies(arm, tmp_path):
+    from so101 import demo_recorder
+
+    off = json.loads(SLAB)  # A slab whose origin lies 14 mm from its middle.
+    off['part_id'], off['shapes'][0]['pose']['xyz'], off['inertial']['center_of_mass_m'] = 'off', [.014, 0., 0.], [.014, 0., 0.]
+    off = json.dumps(off).encode()
+    data = tmp_path / 'data'
+    catalog, _ = publish_catalog(data / 'catalog/rust-pile-catalogs', {'off': digest(off), 'brick': digest(BRICK)}, lambda name: dict(off=off, brick=BRICK)[name])
+    folder = data / 'piles/pile_0001'
+    folder.mkdir(parents=True)
+    (folder / 'pile.json').write_text(json.dumps(dict(catalog_id=catalog, plan=[dict(part_id='off'), dict(part_id='brick')],
+                                                      final_poses_xyzwxyz=[[0., 0., REST, *FLAT], [.05, .03, REST, *FLAT]])))
+    pile = load_pile(folder)
+    scene = planner.place_scene(pile.part_bytes, pile.poses, [], 0, .3, .2, .3)
+    plan = planner.plan(arm, scene, 'place', 0, np.random.default_rng(0))
+    doc, channels, report = demo_recorder.record(arm, pile, scene, 'place', 0, plan, {})
+    assert doc['success'] and report['goal_error_mm'] < 5 and report['carried_along_mm'] == 0, report
+    last = channels['body_poses_xyz_wxyz'][-1, 0]
+    assert np.linalg.norm(last[:2] - plan['goal']) > .01  # The origin is not what was brought there.
+    new = load_trajectory(save_trajectory(data / 'trajectories', doc, channels), robots=ROBOT.parent).validate()
+    assert new.command == doc['command'] and new.command['goal_point'] == 'resting box centre'
+
+    # The same motion as an older recording has it: a goal for the origin, and no mark.
+    shift = planner.resting_centre(off, last)[:2] - last[:2]
+    old_doc = dict(doc, trajectory_id='traj_old', command=dict(phrase='place', target_index=0, goal_xy=(np.array(plan['goal']) - shift).tolist()))
+    old = load_trajectory(save_trajectory(data / 'trajectories', old_doc, channels), robots=ROBOT.parent).validate()
+    np.testing.assert_allclose(old.command['goal_xy'], plan['goal'], atol=1e-12)
+    for saved in (new, old):
+        success, again, error = demo_recorder.replay(arm, saved)
+        assert success and error == 0. and again == pytest.approx(report)
+
+
+def test_only_pieces_that_keep_their_place_in_the_hand_count_as_carried_along():
+    frames, turn = 101, np.linspace(0, 1., 101)
+    hands = np.array([[.2 * math.cos(a), .2 * math.sin(a), .1, math.cos(a / 2), 0., 0., math.sin(a / 2)] for a in turn])
+    with_hand = lambda x, y: np.stack([planner.rotation(h[3:]) @ [x, y, -.02] + h[:3] for h in hands])
+    dropped = with_hand(.03, 0.)
+    dropped[30:] = dropped[30]
+    pushed = np.c_[.2 + np.linspace(0, .1, frames), np.zeros((frames, 2))]  # Moves, but not with the hand.
+    bodies = np.zeros((frames, 5, 7))
+    bodies[..., 3] = 1.
+    bodies[..., :3] = np.stack([with_hand(0., 0.), with_hand(0., .03), dropped, pushed, np.full((frames, 3), .1)], 1)
+    ways = planner.carried_along(hands, bodies, 0)
+    np.testing.assert_allclose(ways, [.2, .203, .23 * .29, 0., 0.], atol=.004)
+    assert ways[1] > planner.CARRIED_ALONG > ways[2]
+
+
 def test_pushes_take_a_free_piece_to_open_table_past_the_others(arm):
     beside = np.array([[.2, 0., REST, *FLAT], [.2, .04, REST, *FLAT]])
     scene = planner.Scene((SLAB, BRICK), beside, [])
@@ -263,7 +310,7 @@ def test_outcomes_can_be_measured_without_running_the_scripted_motion():
         made = object.__new__(demo_recorder.Demonstration)
         made.world, made.target, made.plan, made.cloud = world, 0, dict(goal=goal), planner.surface_points(SLAB)
         made.start = np.array([.2, 0., REST, *FLAT])
-        observations = [(0., 'lift', None, world.arm_poses(), [[*lift, *FLAT]])] if lift else []
+        observations = [(0., 'lift', None, world.arm_poses(), [[*lift, *FLAT]])] if lift else [(0., 'rest', None, world.arm_poses(), world.poses())]
         made.recorder = SimpleNamespace(touching=set(touching), support=[1.], pinched=pinched, supported=supported, gripped=dict(zip((4, 5), gripped)),
                                         held_ticks=700, least_rise=rise, observations=observations)
         return made

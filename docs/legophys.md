@@ -1285,6 +1285,31 @@ touches once a whole sweep changes no impulse by more than v x 2.67e-6 N s. A
 firmly held piece gets there after a few sweeps; a slipping or pushed one keeps
 all of them.
 
+## Rounds around the arm
+
+`LEGOPHYS_GRIP_LOCAL=N` (off by default; 64 is the tested value, from 0.6.23)
+replaces `LEGOPHYS_GRIP_SWEEPS`. After each sweep of the pile, the arm's contacts
+and all contacts of the pieces it touches are swept again, up to N - 1 times or
+until a round changes no impulse by more than `LEGOPHYS_GRIP_SETTLED` (1e-2
+tested, default 1e-6, unit as for `LEGOPHYS_GRIP_TOL`), or until 16 rounds bring
+no progress. The rounds carry momentum, which takes far fewer of them. Sweeping the arm's
+contacts alone solves a push against table and neighbour contacts that stand
+still, and moved some pushed pieces by 10 mm and more; it also still lost pieces
+below 1.5 g far under the friction limit. `tests/test_grip_limit.py` checks the
+limit on a pinched block from 0.1 to 150 g. A trusted but slow answer comes from
+`LEGOPHYS_SUBSTEP_SWEEPS=2048` (default 128).
+
+Known miss: in one push among 145 pieces (`pile_0218/traj_c3a460ca57606302c468`) the reference lets the piece
+go after 17 to 18 mm in five of five shifts of at most 0.05 mm, this setting
+carries it 63 mm in four of five. Only with `LEGOPHYS_GRIP_TOL` at 0 and
+`LEGOPHYS_GRIP_SETTLED=1e-4` together does it agree (18 mm); that is too slow
+for general use.
+
+`LEGOPHYS_FAST_ROWS=1` (off by default; always on with rounds around the arm)
+sweeps the pile with everything constant worked out beforehand
+(`src/fast_rows.rs`): same rows, order and laws, results equal up to rounding,
+about 1.8 times faster solving.
+
 ## Compiled MJCF scenes
 
 With the wheel installed, from the repository root:

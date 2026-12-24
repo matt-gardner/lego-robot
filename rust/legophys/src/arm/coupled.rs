@@ -1146,6 +1146,27 @@ impl Robot {
             );
         }
     }
+    /// Impulse and torque of every row, in order.
+    pub fn impulses(&self, out: &mut Vec<V>) {
+        out.clear();
+        out.extend(self.rows.iter().flat_map(|r| [r.impulse, r.torque]));
+    }
+    /// Add to them (same order) and to the speeds they cause. The laws are not applied: a sweep must follow.
+    pub fn nudge(&mut self, by: &[V], bodies: &mut [Body]) {
+        for (r, by) in self.rows.iter_mut().zip(by.chunks_exact(2)) {
+            let b = &mut bodies[r.slot.1];
+            if by[0] != V::zeros() {
+                b.apply(r.arm, by[0]);
+                self.dq -= r.response.transpose() * by[0];
+                r.impulse += by[0];
+            }
+            if by[1] != V::zeros() {
+                b.spin += b.inverse_inertia * by[1];
+                self.dq -= r.spin_response.transpose() * by[1];
+                r.torque += by[1];
+            }
+        }
+    }
     pub fn sweep(&mut self, bodies: &mut [Body]) -> f64 {
         #[cfg(all(test, feature="python"))]
         self.passive_stage(stage::Event::ArmSweepBegin,None,bodies,&());

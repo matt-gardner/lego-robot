@@ -4,6 +4,7 @@ mod stick_exact;
 pub mod arm;
 mod cold_static;
 mod depen;
+mod fast_rows;
 mod spin_predict;
 pub mod collision;
 mod face_clip;
@@ -64,7 +65,7 @@ const CONFIG_KEYS: &[&str] = &[
     "LEGOPHYS_STICK_NOREFINE", "LEGOPHYS_STICK_COLLAPSE", "LEGOPHYS_STICK_SKIP_CERTIFIED", "LEGOPHYS_STICK_DS_THETA",
     "LEGOPHYS_STICK_SWEEPS", "LEGOPHYS_STICK_R1", "LEGOPHYS_STICK_R2", "LEGOPHYS_STICK_DYN_FRAC", "LEGOPHYS_MERGE_SUM_WARM",
     "LEGOPHYS_GEN_SETTLE_SWITCH", "LEGOPHYS_INITIAL_REPAIR",
-    "LEGOPHYS_REST_REUSE", "LEGOPHYS_REST_LIMIT", "LEGOPHYS_STILL_PAIRS", "LEGOPHYS_GRIP_SWEEPS", "LEGOPHYS_GRIP_TOL",
+    "LEGOPHYS_REST_REUSE", "LEGOPHYS_REST_LIMIT", "LEGOPHYS_STILL_PAIRS", "LEGOPHYS_GRIP_SWEEPS", "LEGOPHYS_GRIP_TOL", "LEGOPHYS_FAST_ROWS", "LEGOPHYS_GRIP_LOCAL", "LEGOPHYS_GRIP_SETTLED", "LEGOPHYS_SUBSTEP_SWEEPS",
 ];
 
 static EFFECTIVE_CONFIG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -1192,7 +1193,20 @@ fn solve_with(
     limit: usize,
     tolerance: f64,
     warm_start: bool,
+    extra: impl FnMut(&mut [Body], &[Contact]) -> f64,
+) -> f64 {
+    solve_around(b, contacts, limit, tolerance, warm_start, extra, None)
+}
+
+/// `solve_with`, with repeated sweeps around the arm (fast_rows.rs) if `local` is given.
+fn solve_around(
+    b: &mut [Body],
+    contacts: &mut [Contact],
+    limit: usize,
+    tolerance: f64,
+    warm_start: bool,
     mut extra: impl FnMut(&mut [Body], &[Contact]) -> f64,
+    local: Option<fast_rows::Local>,
 ) -> f64 {
     #[cfg(all(test, feature="python"))]
     stage::record(stage::Event::SolveBegin{limit,tolerance,warm_start,contacts:contacts.len()},||(&*b,stage::ContactView(contacts)));
@@ -1266,7 +1280,12 @@ fn solve_with(
             narrow_profile::pair_row(c.pair, 0);
         }
     }
-    for _ in 0..limit {
+    // Rounds around the arm exist only in the fast form.
+    let fast = warm_start && (fast_rows::on() || local.is_some());
+    if fast {
+        (residual, sweeps_run) = fast_rows::sweeps(b, contacts, &factors, limit, tolerance, &mut extra, local);
+    }
+    for _ in 0..if fast { 0 } else { limit } {
         sweeps_run += 1;
         #[cfg(all(test, feature="python"))]
         stage::record(stage::Event::SweepBegin,||());

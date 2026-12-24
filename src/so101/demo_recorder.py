@@ -22,6 +22,7 @@ from scipy.spatial import cKDTree
 
 from so101 import arm_planner as planner
 from so101.arm_planner import CLOSED, TABLE_Z, rotation
+from so101.trajectory_data import BOX_GOAL
 
 # Every build that recordings were made with, by the checksum of its native library. ``defaults`` is what the build uses
 # for settings a recording does not name. Builds stay listed, and their wheels stay in the data folder's ``engine``.
@@ -32,10 +33,14 @@ ENGINES = {
         'LEGOPHYS_STICK_DESAXCE': '30', 'LEGOPHYS_REST_REUSE': '0', 'LEGOPHYS_STILL_PAIRS': '0', 'LEGOPHYS_REST_LIMIT': '0', 'LEGOPHYS_GRIP_SWEEPS': '1'}),
     '86096885e57b9d6e9737ac98f44b9d4172bcbdf16430f777e64787488708911d': dict(commit='744b467d', defaults={
         'LEGOPHYS_STICK_DESAXCE': '30', 'LEGOPHYS_REST_REUSE': '0', 'LEGOPHYS_STILL_PAIRS': '0', 'LEGOPHYS_REST_LIMIT': '0', 'LEGOPHYS_GRIP_SWEEPS': '1', 'LEGOPHYS_GRIP_TOL': '0'}),
+    '51baca86947c6c8f3d20f200419da453187bb405010b63c70a4e6e29bb72e306': dict(commit='59d9ecd1', defaults={
+        'LEGOPHYS_STICK_DESAXCE': '30', 'LEGOPHYS_REST_REUSE': '0', 'LEGOPHYS_STILL_PAIRS': '0', 'LEGOPHYS_REST_LIMIT': '0', 'LEGOPHYS_GRIP_SWEEPS': '1', 'LEGOPHYS_GRIP_TOL': '0',
+        'LEGOPHYS_FAST_ROWS': '0', 'LEGOPHYS_GRIP_LOCAL': '1', 'LEGOPHYS_GRIP_SETTLED': '1e-6'}),
 }
-ENGINE_SHA256 = '86096885e57b9d6e9737ac98f44b9d4172bcbdf16430f777e64787488708911d'  # The build for new recordings.
+ENGINE_SHA256 = '51baca86947c6c8f3d20f200419da453187bb405010b63c70a4e6e29bb72e306'  # The build for new recordings.
 ENGINE_SETTINGS = {'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1', 'LEGOPHYS_STICK_DESAXCE': '0', 'LEGOPHYS_REST_REUSE': '1',
-                   'LEGOPHYS_STILL_PAIRS': '1', 'LEGOPHYS_REST_LIMIT': '1e-3', 'LEGOPHYS_GRIP_SWEEPS': '4', 'LEGOPHYS_GRIP_TOL': '1e-3'}
+                   'LEGOPHYS_STILL_PAIRS': '1', 'LEGOPHYS_REST_LIMIT': '1e-3', 'LEGOPHYS_GRIP_SWEEPS': '1', 'LEGOPHYS_GRIP_TOL': '1e-3',
+                   'LEGOPHYS_FAST_ROWS': '1', 'LEGOPHYS_GRIP_LOCAL': '64', 'LEGOPHYS_GRIP_SETTLED': '1e-2'}
 DT, FPS = .002, 30
 HELD_SHARE = .5  # Share of the hold in which each jaw must press on the piece.
 CAMERA_OVERLAP_MM = 1  # The camera's lens and board may go this far into a piece.
@@ -306,6 +311,15 @@ class Demonstration:
         local = rotation(self.start[3:]).T @ ((first.min(0) + first.max(0)) / 2 - self.start[:3])
         return self.pose[:3] + rotation(self.pose[3:]) @ local
 
+    def resting_centre(self):
+        """The piece's bounding-box centre as it lies now, which a place brings to the goal."""
+        return planner.box_centre(self.points())
+
+    def carried_along(self):
+        """Farthest that another piece has come along in the hand with the target, in millimetres."""
+        _, _, _, arm, bodies = zip(*self.recorder.observations)
+        return float(np.delete(planner.carried_along([links[4] for links in arm], bodies, self.target), self.target).max(initial=0.) * 1e3)
+
     def tilt(self):
         """Degrees between the piece's starting upper face and straight up."""
         first, now = rotation(self.start[3:]), rotation(self.pose[3:])
@@ -461,13 +475,17 @@ class Demonstration:
         return self.place_result(first)
 
     def place_result(self, first):
-        """Whether the released piece lay still on the table at the goal through the ``rest`` phase, which began at pose ``first``."""
+        """Whether the released piece lay still on the table at the goal through the ``rest`` phase, which began at pose ``first``.
+
+        No other piece may have come along with it.
+        """
         recorder, goal = self.recorder, np.asarray(self.plan['goal'])
-        error = float(np.linalg.norm(self.pose[:2] - goal) * 1e3)
+        error = float(np.linalg.norm(self.resting_centre()[:2] - goal) * 1e3)
         height = float((self.points()[:, 2].min() - TABLE_Z) * 1e3)
         moved, support = float(np.linalg.norm(self.pose[:3] - first[:3]) * 1e3), float(sum(recorder.support))
-        good = error <= 10 and abs(height) <= 1 and moved <= .5 and not recorder.touching and support > 0
-        return good, dict(goal_error_mm=error, height_mm=height, tilt_deg=self.tilt(), rest_motion_mm=moved)
+        along = self.carried_along()
+        good = error <= 10 and abs(height) <= 1 and moved <= .5 and not recorder.touching and support > 0 and along <= planner.CARRIED_ALONG * 1e3
+        return good, dict(goal_error_mm=error, height_mm=height, tilt_deg=self.tilt(), rest_motion_mm=moved, carried_along_mm=along)
 
     def push(self):
         recorder, goal, first = self.recorder, np.asarray(self.plan['goal']), self.centre()
@@ -570,7 +588,7 @@ def record(arm, pile, scene, command, target, plan, placement, timing=None):
     doc = dict(
         trajectory_id='traj_' + checksum[:20], recording_id=f'{pile.path.parent.name}-{command}-{target}-{checksum[:8]}', recording_sha256=checksum,
         source='scripts/collect_trajectories.py', pile_id=pile.path.parent.name, pile_sha256=pile.sha256, robot_sha256=arm.robot.sha256,
-        seed=int(pile.path.parent.name.split('_')[1]), command=dict(phrase=command, target_index=target, goal_xy=plan.get('goal')),
+        seed=int(pile.path.parent.name.split('_')[1]), command=dict(phrase=command, target_index=target, goal_xy=plan.get('goal'), **(BOX_GOAL if command == 'place' else {})),
         target_boxes=None, static_boxes=scene.walls, control_dt_s=DT, success=bool(success), sft_exclusion=None, prefix_ticks=None, prefix_sha256=None,
         engine=dict(version=legophys.__version__, commit=ENGINES[ENGINE_SHA256]['commit'], native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS),
         placement=placement, outcome=report)
