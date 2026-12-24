@@ -74,6 +74,7 @@ class PosePicture:
         spec.visual.quality.shadowsize, spec.visual.quality.offsamples = 8192, 8
         spec.visual.headlight.ambient, spec.visual.headlight.diffuse, spec.visual.headlight.specular = [.46] * 3, [.25] * 3, [.05] * 3
         spec.stat.extent, spec.stat.center = .5, [.2, 0, 0]
+        spec.add_texture(name='sky', type=mujoco.mjtTexture.mjTEXTURE_SKYBOX, builtin=mujoco.mjtBuiltin.mjBUILTIN_FLAT, width=64, height=384, rgb1=[.86, .87, .88], rgb2=[.86, .87, .88])
         spec.visual.map.znear, spec.visual.map.zfar, spec.visual.map.shadowclip = .02, 12., 3.
         # The only light with a shadow is weak and hangs straight above, so a faint shadow right below the hand shows its height.
         spec.worldbody.add_light(pos=[.2, 0., 1.2], dir=[0., .02, -1.], type=mujoco.mjtLightType.mjLIGHT_DIRECTIONAL, castshadow=True, diffuse=[.13] * 3, specular=[.05] * 3)
