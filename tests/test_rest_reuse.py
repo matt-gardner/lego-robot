@@ -14,7 +14,10 @@ if not hasattr(legophys.World, 'rest_counts'):
 
 # Needs 0.6.21 (the last one 0.6.22); earlier engines ignore these.
 STILL = dict(LEGOPHYS_STILL_PAIRS='1', LEGOPHYS_REST_LIMIT='1e-3', LEGOPHYS_GRIP_SWEEPS='4', LEGOPHYS_GRIP_TOL='1e-3')
-needs_still = pytest.mark.skipif(tuple(map(int, legophys.CONFIG.split('version=')[1].split()[0].split('.'))) < (0, 6, 21), reason='needs legophys 0.6.21 or later')
+ROUNDS = STILL | dict(LEGOPHYS_GRIP_SWEEPS='1', LEGOPHYS_GRIP_LOCAL='64', LEGOPHYS_GRIP_SETTLED='1e-2')  # Needs 0.6.23.
+VERSION = tuple(map(int, legophys.CONFIG.split('version=')[1].split()[0].split('.')))
+needs_still = pytest.mark.skipif(VERSION < (0, 6, 21), reason='needs legophys 0.6.21 or later')
+newest = pytest.mark.parametrize('more', [STILL, pytest.param(ROUNDS, marks=pytest.mark.skipif(VERSION < (0, 6, 23), reason='needs legophys 0.6.23 or later'))], ids=['still', 'rounds'])
 
 
 def engine(*arguments, reuse, **more):
@@ -43,32 +46,35 @@ def test_a_world_is_the_same_whatever_was_built_before_it():
 
 
 @needs_still
-def test_still_pairs_and_the_ledger_agree():
-    without, with_ledger = (engine('motion', ledger, reuse=True, **STILL) for ledger in (0, 1))
+@newest
+def test_still_pairs_and_the_ledger_agree(more):
+    without, with_ledger = (engine('motion', ledger, reuse=True, **more) for ledger in (0, 1))
     assert with_ledger == without and without['counts'][0] > 0
-    report = engine('balance', reuse=True, **STILL)
+    report = engine('balance', reuse=True, **more)
     assert report['reused'] and not report['solved'] and report['still'] == report['pieces'], report
     assert report['force'] < 1e-3 and report['moment'] < 1e-3 < report['largest_couple'], report
-    assert engine('sequence', '0', reuse=True, **STILL) == engine('sequence', '.01,.02,.01,0', reuse=True, **STILL)
+    assert engine('sequence', '0', reuse=True, **more) == engine('sequence', '.01,.02,.01,0', reuse=True, **more)
 
 
 @needs_still
-@pytest.mark.parametrize('more', [{}, STILL])
+@newest
 def test_a_saved_grip_goes_on_exactly(more):
     for whole, fresh, used in engine('resume', reuse=True, **more):
         assert whole == fresh == used
 
 
 @needs_still
-def test_one_body_s_impulses_equal_the_ledger():
-    assert engine('impulses', reuse=True, **STILL) == dict(different=0, kinds=['arm', 'pile', 'static'])
+@newest
+def test_one_body_s_impulses_equal_the_ledger(more):
+    assert engine('impulses', reuse=True, **more) == dict(different=0, kinds=['arm', 'pile', 'static'])
 
 
 @needs_still
-def test_a_block_barely_beyond_the_friction_limit_still_slides():
+@newest
+def test_a_block_barely_beyond_the_friction_limit_still_slides(more):
     pytest.importorskip('scipy')
     for share in ('.99', '1.001'):
-        full, still = engine('slide', share, reuse=False), engine('slide', share, reuse=True, **STILL)
+        full, still = engine('slide', share, reuse=False), engine('slide', share, reuse=True, LEGOPHYS_FAST_ROWS='1', **more)
         assert still['moved_mm'] == pytest.approx(full['moved_mm'], abs=1e-3, rel=1e-3), (share, full, still)
         assert full['moved_mm'] == pytest.approx(full['textbook_mm'], abs=2e-2, rel=1e-2), (share, full)
         assert (still['counts'][0] > 0) == (share == '.99'), (share, still)
