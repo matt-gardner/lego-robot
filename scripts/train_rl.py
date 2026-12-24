@@ -1,0 +1,335 @@
+"""RL from late starts: practise the end of recorded motions and begin earlier as success rises. See docs/RL_REVERSE_CURRICULUM.md.
+
+usage: train_rl.py DATA WEIGHTS OUTPUT --server FOLDER [--eval-server FOLDER] [--command grasp] [--front 2.5] [--updates 100]
+       train_rl.py DATA WEIGHTS OUTPUT --control SECONDS [--eval-server FOLDER]
+
+DATA is only read. WEIGHTS is a folder with model.pt. FOLDER is the exchange folder of one ``serve_episodes.py``,
+in training mode for --server and evaluation mode for --eval-server. ``--control`` takes the same SFT steps and
+evaluations without any episodes, for the given time of learning. OUTPUT gets log.jsonl, evaluations.jsonl, the weights
+at every evaluation and a state from which the run continues when started again. A file OUTPUT/STOP ends it.
+"""
+import argparse
+from collections import Counter
+import json
+import os
+from pathlib import Path
+import time
+
+import numpy as np
+
+LAST_ACTION = dict(grasp='close', place='place', view='view')  # Pushes wait for a corrected engine.
+WHOLE = dict(phase='approach', offset_s=0.)
+SMALL = 40  # Pieces.
+OFFSETS = (5, 10, 15, 20)
+
+
+class Stock:
+    """Asks the server for starts ahead of need, so that choosing never waits for preparation."""
+
+    def __init__(self, client, curriculum, recordings, command, seed, ahead):
+        self.client, self.curriculum, self.recordings, self.command, self.ahead = client, curriculum, recordings, command, ahead
+        self.rng, self.asked, self.known, self.refused, self.count = np.random.default_rng(seed), {}, {}, Counter(), 0
+        self.tag = int(time.time())
+
+    def fill(self):
+        """Take in what is ready and order what will be missing."""
+        from so101.rl_starts import STEP_S
+        from so101.rollout_policy import Known
+
+        for row in self.client.prepared():
+            start, trajectory = self.asked.pop(row['start'])
+            if row.get('ready'):
+                self.curriculum.starts.append(start)
+                self.known[start.name] = Known(trajectory.folder, trajectory.joint_limits)
+            else:
+                self.refused[row['refused'].split(':')[0]] += 1
+        front = self.curriculum.fronts[self.command].before_s
+        have = Counter(self.curriculum.place(start) for start in self.curriculum.starts if self.curriculum.used[start.name] < 1)
+        have.update(self.curriculum.place(start) for start, _ in self.asked.values())
+        for kind, wanted in self.ahead.items():
+            for _ in range(max(0, wanted - have[kind])):
+                before = None if kind == 'whole' else front if kind == 'front' else float(self.rng.uniform(0, max(front - STEP_S, 0)))
+                self.order(before, beside=kind == 'front' and self.rng.random() < .5)
+
+    def order(self, before, beside):
+        from so101.off_path import beside_path
+        from so101.policy_trial import start_tick
+        from so101.rl_starts import Start
+
+        for _ in range(20):
+            trajectory = self.recordings[self.rng.integers(len(self.recordings))]
+            late, size = dict(WHOLE) if before is None else dict(phase=LAST_ACTION[self.command], offset_s=-before), 0
+            try:
+                tick = start_tick(trajectory, **late)
+            except ValueError:
+                continue
+            if beside:
+                size = int(self.rng.choice(OFFSETS))
+                change, why = beside_path(trajectory, int(np.searchsorted(trajectory.observation_ticks, tick)), size / 1e3, int(self.rng.integers(2 ** 31)))
+                if why:
+                    continue
+                late['joint_offset'] = change.tolist()
+            self.count += 1
+            name = f's{self.tag}-{self.count}'  # New after a restart, so that old uses do not count for new starts.
+            self.asked[name] = Start(name, self.command, trajectory.doc['recording_id'], before, size), trajectory
+            self.client.add(name, f'{trajectory.folder.parent.name}/{trajectory.folder.name}', late)
+            return
+        raise RuntimeError(f'no recording allows a start {before} s before, beside={beside}')
+
+
+class SftBatches:
+    """The ordinary training stream, rendered live, one batch per call."""
+
+    def __init__(self, store, policy, config, normalization, workers=2, off_path=0.):
+        from so101.control_model.dense_wrist_provider import DenseProvider
+        from so101.control_model.rolling_native_loader import NativeRolling
+        from so101.control_model.rolling_resident import Snapshot
+        from so101.control_model.simulation_dataset import EntityTrajectoryDataset
+
+        snapshot = Snapshot(store)
+        provider = DenseProvider(graph_reuse=True, simulated_command=True, partial_future_geometry=True, signed_geometry=True, renderer={'samples': 256})
+        excluded = tuple(snapshot.view.split['validation'])
+
+        def make(root):
+            return EntityTrajectoryDataset(root, policy.config.chunk_size, config.history_steps, config.max_entities, normalization=normalization, excluded_sources=excluded,
+                                           wrist_rgb_provider=provider, current_rgb_only=True, box_sights=config.box_sights)
+
+        self.loader = NativeRolling(snapshot, make(snapshot.root), dict(pile_consumed_cursor=0, steps=[]), make, workers=workers, renderer={'samples': 256}, off_path=off_path)
+        self.policy, self.config = policy, config
+
+    def loss(self):
+        from so101.train_entity_sim import supervised_batch_losses
+
+        batch = self.loader.get_batch(32)[0]
+        losses = supervised_batch_losses(self.policy, batch, self.config, 'mps', 'blind', False, 1., 1., 1., .1, micro_batch_size=32)[0]
+        self.loader.committed(32)
+        return losses['loss']
+
+
+class Panel:
+    """Action error in degrees on the validation recordings, as training reports it."""
+
+    def __init__(self, root, config, normalization, output):
+        from so101.control_model.dense_validation import DenseValidationPanel
+        from so101.control_model.dense_wrist_provider import DenseProvider
+        from so101.control_model.simulation_dataset import EntityTrajectoryDataset
+        from so101.sft_view import SftView
+
+        provider = DenseProvider(graph_reuse=True, simulated_command=True, partial_future_geometry=True, signed_geometry=True, renderer={'samples': 256})
+        dataset = EntityTrajectoryDataset(root, 50, config.history_steps, config.max_entities, normalization=normalization, excluded_sources=tuple(SftView(root).report['train_segments']),
+                                          wrist_rgb_provider=provider, current_rgb_only=True, box_sights=config.box_sights)
+        self.panel, self.config = DenseValidationPanel(dataset, provider, output / 'panel', 961000 + 100000, root), config
+        self.panel.build()
+
+    def error(self, policy):
+        import torch
+
+        from so101.control_model.dense_validation import action_error
+
+        with torch.no_grad():
+            sampled, recorded = self.panel.sampled_actions(policy, self.config, 'mps', 'blind', (1., 1., .1), 0)
+        return action_error(np.abs(sampled - recorded), self.panel.commands)
+
+
+def fixed_starts(recordings, commands=('grasp', 'view', 'place')):
+    """Validation starts that never change: late on the path, late 10 mm beside it, and the whole motion."""
+    from so101.off_path import beside_path
+    from so101.policy_trial import start_tick
+
+    rows = {}
+    for trajectory in recordings:
+        command = trajectory.command['phrase']
+        if command not in commands:
+            continue
+        for before in dict(grasp=(1.5, 2.5), view=(2.,), place=(0., 1.))[command]:
+            late = dict(phase=LAST_ACTION[command], offset_s=-before)
+            rows[f'{trajectory.doc["recording_id"]}-{before:g}'] = trajectory, late, f'{command} {before:g} s before'
+            if before and command != 'place':
+                frame = int(np.searchsorted(trajectory.observation_ticks, start_tick(trajectory, **late)))
+                change, why = beside_path(trajectory, frame, .01, int(trajectory.doc['recording_sha256'][:8], 16))
+                if not why:
+                    rows[f'{trajectory.doc["recording_id"]}-{before:g}-10mm'] = trajectory, dict(late, joint_offset=change.tolist()), f'{command} {before:g} s before, 10 mm beside'
+        rows[f'{trajectory.doc["recording_id"]}-whole'] = trajectory, dict(WHOLE), f'{command} whole'
+    return rows
+
+
+class Evaluation:
+    def __init__(self, folder, recordings, seeds=2):
+        from so101.episode_client import EpisodeClient
+        from so101.rollout_policy import Known
+
+        self.client, self.seeds, self.kind, self.known, self.refused = EpisodeClient(folder), seeds, {}, {}, {}
+        self.info, wanted = self.client.hello(), fixed_starts(recordings)
+        if self.info['mode'] != 'evaluation':
+            raise SystemExit('the evaluation server must run in evaluation mode')
+        for name, (trajectory, late, _) in wanted.items():
+            self.client.add(name, f'{trajectory.folder.parent.name}/{trajectory.folder.name}', late)
+        left = set(wanted)
+        while left:
+            for row in self.client.prepared():
+                left.discard(row['start'])
+                trajectory, _, kind = wanted[row['start']]
+                if row.get('ready'):
+                    self.kind[row['start']], self.known[row['start']] = kind, Known(trajectory.folder, trajectory.joint_limits)
+                else:
+                    self.refused[row['start']] = row['refused']
+            time.sleep(.1)
+
+    def run(self, policy, renders, tag):
+        """Successes and episodes by kind of start, without exploration noise."""
+        from so101.rollout_policy import Episode, play
+
+        episodes = [Episode(f'{tag}-{i}-{seed}', name, seed=1000 * seed + i) for i, name in enumerate(self.kind) for seed in range(self.seeds)]
+        play(episodes, self.known, [(self.client, self.info)], policy, renders)
+        counts = {}
+        for episode in episodes:
+            row = counts.setdefault(self.kind[episode.start], [0, 0, 0])
+            row[0] += bool(episode.success)
+            row[1] += episode.success is not None
+            row[2] += episode.success is None
+        return dict(counts={kind: dict(successes=a, episodes=b, errors=c) for kind, (a, b, c) in sorted(counts.items())},
+                    each={episode.name: [episode.start, episode.success] for episode in episodes})
+
+
+def arguments():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('data', type=Path)
+    parser.add_argument('weights', type=Path)
+    parser.add_argument('output', type=Path)
+    kind = parser.add_mutually_exclusive_group(required=True)
+    kind.add_argument('--server', type=Path)
+    kind.add_argument('--control', type=float, metavar='SECONDS')
+    parser.add_argument('--eval-server', type=Path)
+    parser.add_argument('--command', choices=sorted(LAST_ACTION), default='grasp')
+    parser.add_argument('--front', type=float, default=2.5)
+    parser.add_argument('--updates', type=int, default=100)
+    parser.add_argument('--groups', type=int, default=16)
+    parser.add_argument('--each', type=int, default=8)
+    parser.add_argument('--noise', type=float, default=.1)
+    parser.add_argument('--learning-rate', type=float, default=1e-5)
+    parser.add_argument('--sft-share', type=float, default=1., help='size of the SFT gradient relative to the policy gradient')
+    parser.add_argument('--decisions', type=int, help='learn from this many random decisions per episode, weighted so that the gradient stays right on average')
+    parser.add_argument('--batch', type=int, default=32)
+    parser.add_argument('--most-change', type=float, default=.5)
+    parser.add_argument('--most-error', type=float, default=1.1, help='the run ends if the SFT validation error exceeds this multiple of its first value')
+    parser.add_argument('--evaluate-every', type=int, default=25)
+    parser.add_argument('--render-workers', type=int, default=4)
+    parser.add_argument('--seed', type=int, default=0)
+    return parser.parse_args()
+
+
+def main():
+    args = arguments()
+    os.environ.setdefault('PYTORCH_ENABLE_MPS_FALLBACK', '0')
+    os.environ.setdefault('SO101_LDRAW_SOURCE', str((args.data / 'catalog/source').resolve()))
+    import torch
+
+    from so101.control_model.modeling_entity_smolvla import load_entity_checkpoint, save_entity_checkpoint
+    from so101.control_model.rl_update import Learner
+    from so101.episode_client import EpisodeClient
+    from so101.rl_starts import Curriculum, Front
+    from so101.rollout_policy import BatchPolicy, Episode, Renders, play
+    from so101.sft_view import SftView, current
+    from so101.trajectory_data import load_trajectory
+
+    args.output.mkdir(parents=True, exist_ok=True)
+    state_file, began = args.output / 'state.pt', time.time()
+    state = torch.load(state_file, map_location='cpu', weights_only=False) if state_file.exists() else None
+    policy, config, normalization = loaded = load_entity_checkpoint(args.weights, 'mps')
+    policy.float().eval()  # Small updates would be rounded away in half precision.
+    policy.model.rl_train_full_model = True
+    if state:
+        policy.load_state_dict(state['model'])
+    source = json.loads((args.weights / 'metadata.json').read_text())['source_checkpoint']
+    acting, root = BatchPolicy(loaded), args.data.absolute() / 'sft/revisions' / current(args.data / 'sft')
+    view = SftView(root)
+    held = {view.report['segments'][key]['trajectory'] for key in view.report['validation_segments']}
+
+    def small(validation, command=None):
+        rows = [row['trajectory'] for row in view.report['recordings'].values() if (row['trajectory'] in held) == validation and command in (None, row['command'])]
+        found = [load_trajectory(args.data / 'trajectories' / name) for name in sorted(rows)]
+        return [trajectory for trajectory in found if len(trajectory.parts) < SMALL and (trajectory.doc.get('engine') or {}).get('settings')]
+
+    renders = Renders(args.render_workers, config, normalization)
+    sft = SftBatches(args.data.absolute() / 'sft', policy, config, normalization)
+    panel = Panel(root, config, normalization, args.output)
+    evaluation = Evaluation(args.eval_server, small(True)) if args.eval_server else None
+    learner = Learner(policy.parameters(), lambda samples: policy.model._rl_velocity_function(acting.observation(samples)), sft.loss, args.learning_rate,
+                      most_change=args.most_change, batch=args.batch, device='mps', sft_share=args.sft_share, most_decisions=args.decisions, seed=args.seed)
+    curriculum = Curriculum([], {args.command: Front(args.front, dict(grasp=4.5, place=3., view=2.9)[args.command])}, args.seed)
+    first, learned = 0, 0.
+    if state:
+        learner.restore(state['learner'])
+        curriculum.restore(state['curriculum'])
+        first, learned = state['update'], state['learned_s']
+
+    def note(name, row):
+        with (args.output / name).open('a') as file:
+            file.write(json.dumps(row) + '\n')
+        print(json.dumps({key: value for key, value in row.items() if key != 'each'}), flush=True)
+
+    def evaluate(update):
+        row = dict(update=update, learned_s=learned, sft_error=panel.error(policy)['arm_degrees'], front=curriculum.fronts[args.command].before_s)
+        if evaluation:
+            row.update(evaluation.run(acting, renders, f'v{update}-{int(time.time())}'), refused=len(evaluation.refused))
+        save_entity_checkpoint(args.output / f'weights-{update}', policy, config, source, normalization, exist_ok=True)
+        note('evaluations.jsonl', row)
+        return row['sft_error']
+
+    note('log.jsonl', dict(started=time.strftime('%Y-%m-%d %H:%M:%S'), arguments={key: str(value) for key, value in vars(args).items()}, view=view.revision if hasattr(view, 'revision') else root.name, first=first))
+    start_error = state['start_error'] if state else evaluate(0)
+    stock = client = None
+    if args.server:
+        client = EpisodeClient(args.server)
+        info = client.hello()
+        if info['mode'] != 'training':
+            raise SystemExit('episodes to learn from need a server in training mode')
+        stock = Stock(client, curriculum, small(False, args.command), args.command, args.seed + first, dict(front=2 * args.groups, easier=args.groups // 2, whole=3))
+        stock.fill()
+        while len(curriculum.starts) < args.groups:
+            time.sleep(.5)
+            stock.fill()
+    update, why = first, 'all updates done'
+    try:
+        while update < args.updates or args.control:
+            if (args.output / 'STOP').exists():
+                why = 'stopped'
+                break
+            if args.control and learned >= args.control:
+                why = 'control time used up'
+                break
+            update += 1
+            row, now = dict(update=update), time.time()
+            if args.control:
+                row.update(learner.sft_step())
+            else:
+                stock.fill()
+                groups = [(start, [Episode(f'u{update}-{g}-{e}-{int(began)}', start.name, seed=int(np.random.SeedSequence([args.seed, update, g, e]).generate_state(1)[0])) for e in range(args.each)])
+                          for g, start in enumerate(curriculum.choose(args.groups))]
+                clock = play([episode for _, group in groups for episode in group], stock.known, [(client, info)], acting, renders, args.noise, keep=True)
+                row.update(collect_s=time.time() - now, episodes_an_hour=3600 * args.groups * args.each / clock['wall_s'], mean_batch=clock['decisions'] / clock['batches'])
+                for start, group in groups:
+                    curriculum.record(start, [episode.success for episode in group], update)
+                row.update(curriculum.summary(update))
+                again = time.time()
+                row.update(learner.update([group for _, group in groups], args.noise), learn_s=time.time() - again, refused=dict(stock.refused))
+            learned += time.time() - now
+            row.update(learned_s=learned)
+            note('log.jsonl', row)
+            due = learned // (args.control / 4) > (learned - time.time() + now) // (args.control / 4) if args.control else update % args.evaluate_every == 0
+            if due:
+                error = evaluate(update)
+                if error > args.most_error * start_error:
+                    why = f'the SFT validation error rose from {start_error:.2f} to {error:.2f} degrees'
+                    break
+            if due or not args.control and update % 5 == 0:
+                torch.save(dict(update=update, learned_s=learned, start_error=start_error, model=policy.state_dict(), learner=learner.state(), curriculum=curriculum.state()), state_file.with_suffix('.tmp'))
+                state_file.with_suffix('.tmp').replace(state_file)
+    finally:
+        note('log.jsonl', dict(ended=time.strftime('%Y-%m-%d %H:%M:%S'), why=why, update=update))
+        renders.close()
+        sft.loader.close()
+
+
+if __name__ == '__main__':
+    main()

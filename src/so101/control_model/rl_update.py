@@ -126,12 +126,40 @@ class Learner:
     the learning rate halved.
     """
 
-    def __init__(self, parameters, velocity, sft_loss, learning_rate, clip=.2, most_change=.5, gradient_clip=1., batch=16, device='cpu', settle=3):
+    def __init__(self, parameters, velocity, sft_loss, learning_rate, clip=.2, most_change=.5, gradient_clip=1., batch=16, device='cpu', settle=3,
+                 sft_share=1., most_decisions=None, seed=0):
         self.parameters = [parameter for parameter in parameters if parameter.requires_grad]
         self.velocity, self.sft_loss, self.clip, self.most_change = velocity, sft_loss, clip, most_change
         self.gradient_clip, self.batch, self.device, self.settle = gradient_clip, batch, device, settle
         self.optimizer = torch.optim.AdamW(self.parameters, lr=learning_rate, weight_decay=1e-10)
         self.sft_weight, self.sizes, self.undone = None, [], 0
+        self.sft_share, self.most_decisions, self.rng = sft_share, most_decisions, np.random.default_rng(seed)
+
+    def _decisions(self, episode, value):
+        """All decisions of an episode, or a random few that count for more, so that the gradient is right on average."""
+        rows, most = episode.decisions, self.most_decisions
+        if most is None or len(rows) <= most:
+            return [(row, value) for row in rows]
+        return [(rows[i], value * len(rows) / most) for i in sorted(self.rng.choice(len(rows), most, replace=False))]
+
+    def sft_step(self):
+        """One step on an SFT batch alone, for the control run."""
+        self.optimizer.zero_grad(set_to_none=True)
+        loss = self.sft_loss()
+        loss.backward()
+        total = float(torch.nn.utils.clip_grad_norm_(self.parameters, self.gradient_clip))
+        if not math.isfinite(total):
+            raise FloatingPointError('the gradient is not finite')
+        self.optimizer.step()
+        return dict(sft_loss=float(loss.detach()), gradient_norm=total, applied=True)
+
+    def state(self):
+        return dict(optimizer=self.optimizer.state_dict(), sft_weight=self.sft_weight, sizes=self.sizes, undone=self.undone, rng=self.rng.bit_generator.state)
+
+    def restore(self, state):
+        self.optimizer.load_state_dict(state['optimizer'])
+        self.sft_weight, self.sizes, self.undone = state['sft_weight'], list(state['sizes']), state['undone']
+        self.rng.bit_generator.state = state['rng']
 
     def _batches(self, rows, noise_scale):
         for at in range(0, len(rows), self.batch):
@@ -146,7 +174,7 @@ class Learner:
     def update(self, groups, noise_scale):
         """``groups`` holds the episodes of one start each. Returns what happened, ready for a log."""
         values, mixed = advantages([[episode.success for episode in group] for group in groups])
-        rows = [(row, float(value)) for group, some in zip(groups, values, strict=True) for episode, value in zip(group, some, strict=True) if value for row in episode.decisions]
+        rows = [pair for group, some in zip(groups, values, strict=True) for episode, value in zip(group, some, strict=True) if value for pair in self._decisions(episode, float(value))]
         report = dict(groups=len(groups), mixed=mixed, decisions=len(rows), applied=False, undone=False)
         if not rows:
             return dict(report, why='no group had both successes and failures')
@@ -162,8 +190,8 @@ class Learner:
         sft = self.sft_loss()
         sft.backward()
         sft_norm = self._norm()
-        if self.sft_weight is None:  # Both gradients of about the same size, from the first few updates.
-            self.sizes.append(policy_norm / max(sft_norm, 1e-12))
+        if self.sft_weight is None:  # The SFT gradient gets ``sft_share`` times the policy gradient's size, from the first few updates.
+            self.sizes.append(self.sft_share * policy_norm / max(sft_norm, 1e-12))
         weight = self.sft_weight if self.sft_weight is not None else sum(self.sizes) / len(self.sizes)
         if len(self.sizes) >= self.settle:
             self.sft_weight = weight

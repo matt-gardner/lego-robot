@@ -1,4 +1,5 @@
 """The learning step of RL: who teaches, exact probabilities, and a problem whose gradient is known."""
+import copy
 import math
 
 import numpy as np
@@ -143,6 +144,41 @@ def test_a_step_that_changes_too_much_is_taken_back_completely():
     assert report['undone'] and not report['applied'] and report['change_mean'] > .5
     assert all(torch.equal(a, b) for a, b in zip(before, learn.parameters)) and not learn.optimizer.state_dict()['state']
     assert learn.optimizer.param_groups[0]['lr'] == .5
+
+
+def test_a_few_decisions_stand_for_all_on_average():
+    learn, _ = learner(Follower(3), rate=.01, most_decisions=3, seed=1)
+
+    class Long:
+        decisions = list(range(10))
+
+    drawn = [learn._decisions(Long, 2.) for _ in range(4000)]
+    assert all(len({row for row, _ in some}) == 3 for some in drawn)
+    totals = np.array([sum(row * value for row, value in some) for some in drawn])
+    assert abs(totals.mean() - 2 * sum(range(10))) < 2
+    Long.decisions = [1, 2]
+    assert learn._decisions(Long, 2.) == [(1, 2.), (2, 2.)]
+
+
+def test_a_restored_learner_takes_the_same_next_step():
+    def one(learn, policy, first):
+        learn.update([[Attempt(policy, [first + g * 8 + e, first + 1000 + g * 8 + e]) for e in range(8)] for g in range(4)], .3)
+
+    torch.manual_seed(0)
+    policy = Follower(3)
+    learn, pull = learner(policy, rate=.01)
+    one(learn, policy, 0)
+    copied = copy.deepcopy((policy.state_dict(), pull.detach(), learn.state()))
+    again = Follower(3)
+    other, other_pull = learner(again, rate=.5)
+    again.load_state_dict(copied[0])
+    with torch.no_grad():
+        other_pull.copy_(copied[1])
+    other.restore(copied[2])
+    one(learn, policy, 5000)
+    one(other, again, 5000)
+    assert all(torch.equal(a, b) for a, b in zip(learn.parameters, other.parameters))
+    assert learn.sizes == other.sizes and learn.sft_step()['applied']
 
 
 def test_without_a_mixed_group_nothing_changes():
