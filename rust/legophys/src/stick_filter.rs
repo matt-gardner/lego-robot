@@ -314,3 +314,73 @@ pub(crate) fn slides(mass: &[M6], start: &[V6], rows: &[Row], slide: f64) -> boo
     }
     false
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rapier3d::na::Vector3;
+
+    /// A flat 1 kg block that moves over the table at `speed` while it would fall at 5 mm/s without it. Low enough not to
+    /// tip over its front edge before it slides.
+    fn block(speed: f64, friction: f64) -> bool {
+        let mut mass = M6::identity();
+        (3..6).for_each(|k| mass[(k, k)] = 10.);
+        let rows: Vec<Row> = [(-4., -4.), (-4., 4.), (4., -4.), (4., 4.)]
+            .iter()
+            .map(|&(x, y)| {
+                let mut of = M36::zeros();
+                for (j, dir) in [Vector3::z(), Vector3::x(), Vector3::y()].iter().enumerate() {
+                    let (scale, turn) = (if j == 0 { 1. / friction } else { 1. }, Vector3::new(x, y, -1.).cross(dir));
+                    for e in 0..3 {
+                        of[(j, e)] = scale * dir[e];
+                        of[(j, 3 + e)] = scale * turn[e];
+                    }
+                }
+                Row { bodies: [None, Some(0)], of: [M36::zeros(), of], known: V3::zeros(), touching: true, friction }
+            })
+            .collect();
+        slides(&[mass], &[V6::new(speed, 0., -5., 0., 0., 0.)], &rows, 1e-3)
+    }
+
+    #[test]
+    fn only_a_block_beyond_the_friction_limit_is_said_to_slide() {
+        // Friction can take up to 5 mm/s times the coefficient.
+        for friction in [0.1, 0.3, 0.5, 1.] {
+            for share in [0., 0.5, 0.95, 0.999] {
+                assert!(!block(5. * friction * share, friction), "friction {friction}, {share} of the limit");
+            }
+        }
+        // Beyond the limit it may also give up, as it does for friction 1 (its gap grows at first): then the exact solver
+        // decides. These it has to find.
+        for friction in [0.1, 0.5] {
+            assert!(block(5. * friction * 1.05, friction), "friction {friction}, beyond the limit");
+        }
+    }
+
+    #[test]
+    fn blocks_solve_a_ring_of_bodies() {
+        // Every body touches the next one; the elimination has to fill in blocks.
+        let n = 7;
+        let pairs = || (0..n).map(|i| [i, (i + 1) % n]);
+        let mut a = Blocks::new(n, pairs());
+        let part = |i: usize| M6::from_fn(|r, c| ((r * 5 + c * 3 + i) % 7) as f64 / 10.);
+        let mut full = rapier3d::na::DMatrix::<f64>::zeros(6 * n, 6 * n);
+        for i in 0..n {
+            let own = M6::identity() * 20.;
+            a.add(i, i, &own);
+            full.view_mut((6 * i, 6 * i), (6, 6)).copy_from(&own);
+        }
+        for (k, [i, j]) in pairs().enumerate() {
+            a.add(i, j, &part(k));
+            full.view_mut((6 * i, 6 * j), (6, 6)).copy_from(&part(k));
+            full.view_mut((6 * j, 6 * i), (6, 6)).copy_from(&part(k).transpose());
+        }
+        assert!(a.factor());
+        let x: Vec<V6> = (0..n).map(|i| V6::from_fn(|r, _| (i * 6 + r) as f64 - 20.)).collect();
+        let right = full * rapier3d::na::DVector::from_iterator(6 * n, x.iter().flat_map(|v| v.iter().copied()));
+        let right: Vec<V6> = (0..n).map(|i| V6::from_fn(|r, _| right[6 * i + r])).collect();
+        for (found, x) in a.solve(&right).iter().zip(&x) {
+            assert!((found - x).amax() < 1e-10);
+        }
+    }
+}

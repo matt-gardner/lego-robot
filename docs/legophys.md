@@ -1327,6 +1327,12 @@ last bit. It helps most in grasps where a pile that the arm does not touch slide
 While the arm touches something, it is asked after the first 8 sweeps of the
 iterative pass, which then ends there too.
 
+0.6.24 changes speed only: with the settings of 0.6.23 plus `LEGOPHYS_STICK_FILTER=1`, 24 whole recordings of 40 and
+more pieces took 21% less time (100 and more: 24%, under 40: 4%), timed side by side. One tick from the same state
+differs from 0.6.23 by at most a few 1e-6 mm, which is rounding; over a whole recording that can grow until single
+pieces end up elsewhere, so a recording reproduces only in its own build. Known and left alone: the contact query
+for small tubes above the table gives some gaps up to about 0.04 mm too small.
+
 ## Compiled MJCF scenes
 
 With the wheel installed, from the repository root:
