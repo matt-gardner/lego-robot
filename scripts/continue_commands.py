@@ -303,7 +303,7 @@ def main():
     args = parser.parse_args()
     for name in ('states', 'trajectories'):
         (args.out / name).mkdir(parents=True, exist_ok=True)
-    for name in ('piles', 'robot'):  # Readers look for them beside the recordings.
+    for name in ('piles', 'robot', '.rust-pile-flat-index.json'):  # Readers look for them beside the recordings.
         if not (args.out / name).exists():
             (args.out / name).symlink_to(os.path.relpath(args.data / name, args.out))
     if args.attempts:

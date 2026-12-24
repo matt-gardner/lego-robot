@@ -36,7 +36,7 @@ class Panel:
         self.title = command['phrase'] + {'own': '', 'other target': ' another piece', 'other goal': ' to another goal', 'other command': ' instead'}[entry['differs']]
         self.kind, self.phases = entry['kind'], recording['phase']
         self.bodies, self.links = recording['body_poses_xyz_wxyz'], recording['arm_poses_xyz_wxyz']
-        self.picture = PosePicture(recording.parts, recording.static_boxes, self.target, WIDTH, HEIGHT)
+        self.picture = PosePicture(recording.parts, recording.static_boxes, self.target, WIDTH, HEIGHT, fine=False)
         rows = slice(self.first, len(self.bodies))
         hands = self.links[rows, 4, :3]
         working = ~np.isin(self.phases[rows], ('rest', 'retract'))
@@ -87,18 +87,24 @@ def main():
     parser.add_argument('recordings', type=Path, nargs='+')
     parser.add_argument('--before', type=float, default=1.)
     parser.add_argument('--sheet', action='store_true')
+    parser.add_argument('--sheet-only', action='store_true')
     args = parser.parse_args()
     panels = [Panel(args.data, folder, args.before) for folder in args.recordings[:4]]
     across = 1 if len(panels) == 1 else 2
     count, blank = max(panel.frames() for panel in panels) + 15, np.full((HEIGHT + BAR, WIDTH, 3), 250, np.uint8)
     partial = args.out.with_name(f'.{args.out.stem}.partial.mp4')
     with closing(Film(partial, WIDTH * across, (HEIGHT + BAR) * math.ceil(len(panels) / across))) as film:
-        for i in range(count):
+        for i in range(0, count if not args.sheet_only else 0, 2):
             shown = [panel.draw(i) for panel in panels]
             shown += [blank] * (-len(shown) % across)
-            film.write(np.ascontiguousarray(np.vstack([np.hstack(shown[k:k + across]) for k in range(0, len(shown), across)])))
-    partial.rename(args.out)
-    if args.sheet:
+            frame = np.ascontiguousarray(np.vstack([np.hstack(shown[k:k + across]) for k in range(0, len(shown), across)]))
+            film.write(frame)
+            film.write(frame)  # Every second camera frame, shown twice: real speed.
+    if args.sheet_only:
+        partial.unlink()
+    else:
+        partial.rename(args.out)
+    if args.sheet or args.sheet_only:
         rows = []
         for panel in panels:
             last = panel.frames() - 1
