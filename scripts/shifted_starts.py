@@ -22,6 +22,7 @@ from so101.trajectory_data import load_trajectory
 
 SHIFTS_MM = (0, 5, 10, 20)
 MOMENTS_S = (-2.25, -1.5, -.75)  # Before the jaws begin to close: still above the piece, halfway down, nearly there.
+LOW_MOMENT_S, LOW_BESIDE_MM, LOW_OVER_MM = -.5, (10., 60.), (3., 20.)  # With the hand down at the grasp, moved beside it and somewhat up.
 
 
 def main():
@@ -30,6 +31,7 @@ def main():
     parser.add_argument('out', type=Path)
     parser.add_argument('--piles', type=int, default=200)
     parser.add_argument('--seed', type=int, default=1)
+    parser.add_argument('--low', type=int, default=0, metavar='N', help='instead, N starts a pile with the hand low and LOW_BESIDE_MM beside the grasp, as a policy that stopped at the wrong place')
     args = parser.parse_args()
     demo_recorder.engine(wheels=args.data / 'engine')
     arm, rng = planner.Arm(str(args.data / 'robot' / ROBOT)), np.random.default_rng(args.seed)
@@ -39,23 +41,24 @@ def main():
     for i in rng.permutation(len(folders)):
         docs = [(path.parent, json.loads(path.read_bytes())) for path in sorted(folders[i].glob('traj_*/trajectory.json'))]
         docs = [path for path, doc in docs if doc['command']['phrase'] == 'grasp' and doc['success'] and not doc['sft_exclusion']
-                and doc['robot_sha256'] == arm.robot.sha256 and doc['pile_sha256'] not in hashes]
+                and doc['robot_sha256'] == arm.robot.sha256 and doc['pile_sha256'] not in hashes and 'engine' in doc]
         if not docs:
             continue
-        path, moment = docs[rng.integers(len(docs))], float(rng.choice(MOMENTS_S))
+        path, moment = docs[rng.integers(len(docs))], LOW_MOMENT_S if args.low else float(rng.choice(MOMENTS_S))
         recording = load_trajectory(path)
         try:
             tick = start_tick(recording, 'close', moment)
         except ValueError:
             continue
         joints = recording['requested_joint_targets_rad'][tick - 1]
-        for shift in SHIFTS_MM:
-            angle = rng.uniform(0, 2 * math.pi)
-            moved = move_hand(arm, joints, np.array([math.cos(angle), math.sin(angle), 0.]) * shift / 1e3)
+        for number, shift in enumerate(rng.uniform(*LOW_BESIDE_MM, args.low).round(1).tolist() if args.low else SHIFTS_MM):
+            angle, up = rng.uniform(0, 2 * math.pi), rng.uniform(*LOW_OVER_MM) if args.low else 0.
+            moved = move_hand(arm, joints, np.array([math.cos(angle) * shift, math.sin(angle) * shift, up]) / 1e3)
             if moved is None:
                 continue
             offset = [*(moved - joints[:5]).tolist(), 0.] if shift else [0.] * 6
-            starts.append(dict(name=f'{folders[i].name}-{shift}mm', recording=f'{path.parent.name}/{path.name}', shift_mm=shift, moment_s=moment,
+            starts.append(dict(name=f'{folders[i].name}-low{number}' if args.low else f'{folders[i].name}-{shift}mm', recording=f'{path.parent.name}/{path.name}',
+                               shift_mm=shift, up_mm=up, angle=angle, moment_s=moment,
                                late=dict(phase='close', offset_s=moment, occurrence=0, joint_offset=offset), motion=None))
         piles += 1
         if piles == args.piles:

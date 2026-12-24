@@ -145,6 +145,20 @@ def keep_correction(args, attempt, trajectory, row, going, policy, first):
     return str(save_trajectory(args.corrections / 'trajectories', doc, channels, piles=args.data / 'piles'))
 
 
+def earlier_result(folder, name):
+    """``{decision: (row, arrays)}`` of an earlier run that stay as they are: what worked without backing up."""
+    if folder is None:
+        return {}
+    rows = json.loads((folder / f'{name}.json').read_text())['decisions']
+    stay = {row['decision']: (row, {}) for row in rows if row['success'] and row['kind'] in ('carry on', 'straight')}
+    with np.load(folder / f'{name}.npz', allow_pickle=False) as file:
+        for key in file.files:
+            number = int(key.rpartition('_')[2])
+            if number in stay:
+                stay[number][1][key] = file[key]
+    return stay
+
+
 def study(args, arm, attempt):
     trajectory = load_trajectory(args.data / 'trajectories' / attempt['recording'])
     names, hashes = reserved_piles(args.data)
@@ -162,21 +176,29 @@ def study(args, arm, attempt):
     else:
         taken = [(first, at_frames(trajectory['requested_joint_targets_rad'], first, ROWS) + start.late['joint_offset'])]
     trial, rows, kept = Slot().begin(start), [], {}
-    began = np.asarray(trial.demo.pose[:3])
+    began, before, checked = np.asarray(trial.demo.pose[:3]), earlier_result(args.redo, attempt['name']), False
     for number, (tick, policy) in enumerate(taken):
         off, clock = advance(trial, motion, tick) if motion else 0., time.time()
         if off:
             raise RuntimeError(f'the attempt does not repeat: {off} rad at tick {tick}')
+        if number < args.first_decision:
+            continue
+        if number in before:
+            rows.append(before[number][0])
+            kept.update(before[number][1])
+            continue
         policy = np.clip(policy, trial.limits[:, 0], trial.limits[:, 1])
         moment, toward = Moment(trial), continuation.aim(arm, policy)
-        if number == 1:  # A kept state must go on exactly as the attempt did.
-            again = slot.begin(moment)
+        if number and motion and not checked:  # A kept state must go on exactly as the attempt did.
+            again, checked = slot.begin(moment), True
             if advance(again, motion, min(tick + 200, len(motion['requested_joint_targets_rad']))):
                 raise RuntimeError('a kept state does not repeat the attempt')
         recorder = trial.demo.recorder
         row = dict(name=attempt['name'], decision=number, tick=tick, time_s=(tick - first) * DT, toward=toward.tolist(), jaw=float(recorder.request[5]),
                    moved_mm=float(np.linalg.norm(trial.demo.pose[:3] - began) * 1e3), touched_before=bool(recorder.touched_piece), tries=[])
         closed = tick > first and continuation.shut(np.asarray(recorder.requested[first:], float)) is not None
+        if args.before_contact and (closed or recorder.touched_piece or continuation.arm_touches(recorder.world)):
+            break
         pressed = continuation.both_jaws_press(recorder)
         for report, going in continuation.corrections(lambda: slot.begin(moment), toward, args.tries, pressed, continuation.shut(policy[:EVERY + 1]) is not None):
             row['tries'].append(report)
@@ -223,7 +245,7 @@ def check(job):
         np.savez_compressed(partial, **kept)
         partial.rename(args.out / f"{attempt['name']}.npz")
         (args.out / f"{attempt['name']}.json").write_text(json.dumps(dict(attempt=attempt, decisions=rows)))
-        return attempt['name'], ' '.join(dict([('carry on', 'c'), ('straight', 's'), ('back up', 'b')])[row['kind']] if row['success'] else '-' for row in rows)
+        return attempt['name'], ' '.join(dict([('carry on', 'c'), ('straight', 's'), ('small move', 'm'), ('back up', 'b')])[row['kind']] if row['success'] else '-' for row in rows)
     except Exception as error:
         return attempt['name'], f'{type(error).__name__}: {error}\n{traceback.format_exc()[-1500:]}'
 
@@ -236,6 +258,9 @@ def main():
     parser.add_argument('--processes', type=int, default=8)
     parser.add_argument('--tries', type=int, default=4, help='different grasps to try in each way')
     parser.add_argument('--only', nargs='+')
+    parser.add_argument('--first-decision', type=int, default=0, help='leave out earlier ones')
+    parser.add_argument('--redo', type=Path, help='an earlier OUT: only decisions that failed there or needed the hand to back up are tried again, the others are taken over')
+    parser.add_argument('--before-contact', action='store_true', help='stop at the first touch or closing of an attempt')
     parser.add_argument('--corrections', type=Path, help='also save each correction that worked as a whole recording under this folder')
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)

@@ -96,7 +96,15 @@ def test_it_continues_at_the_speed_the_hand_had(arm):
     np.testing.assert_allclose(pace[first], pace[first - 2], atol=.03)
 
 
-def test_a_hand_that_touches_a_piece_backs_up_first(arm):
+def test_low_beside_the_piece_it_hardly_rises(arm):
+    for x, y in ((.2, .03), (.17, 0.), (.225, -.02)):
+        report, going = tried(arm, hand(arm, x, y, .014), hand(arm, x, y, .014), [PILE[0], [.2, .12, REST, *FLAT]])[-1]
+        assert report['success'] and report['kind'] in ('straight', 'small move')
+        way = going.recorder.requested[going.from_tick:][:round(report['way_s'] / DT)]
+        assert max(arm.site(q)[2] for q in way[::25]) < .014 + report['bend_mm'] / 1e3 + .003 and report['bend_mm'] <= 10
+
+
+def test_a_hand_that_touches_a_piece_moves_as_little_as_needed(arm):
     down = hand(arm, .2, 0., .006)
     down[5] = planner.CLOSED + .35
     beside = down.copy()
@@ -104,10 +112,28 @@ def test_a_hand_that_touches_a_piece_backs_up_first(arm):
     episode = Episode(arm, PILE, beside)
     if not any(body > 0 for _, body, *_ in episode.demo.world.current_arm_contacts()):
         pytest.fail('the hand should touch a piece here')
-    report, going = tried(arm, beside, down)[-1]
-    assert report['success'] and report['kind'] == 'back up'
-    sites = [arm.site(q)[2] for q in going.recorder.requested[going.from_tick::25]]
-    assert max(sites) > sites[0] + .015
+    everything = tried(arm, beside, down)
+    report, going = everything[-1]
+    assert report['success'] and report['kind'] == 'small move'
+    assert all(report['whole_cost_mm'] <= other['whole_cost_mm'] for other, _ in everything if other['success'])
+    sites = [arm.site(q)[2] for q in going.recorder.requested[going.from_tick:][:round(report['way_s'] / DT):25]]
+    assert max(sites) < max(sites[0], sites[-1]) + report['bend_mm'] / 1e3 + .003 and report['bend_mm'] <= 20
+
+
+def test_a_piece_held_in_the_air_is_let_down_before_the_next_grasp_is_planned(arm):
+    def begin():
+        """The planner's own grasp, lifted 1 cm."""
+        episode = Episode(arm, PILE, hand(arm, .19, .01, .05))
+        going = continuation.Continuation(episode, arm.site(hand(arm, .2, 0., .005)))
+        going.look()
+        episode.demo.plan = going.choose()
+        going.lift = lambda joints: episode.demo.recorder.move([np.r_[continuation.move_hand(arm, episode.demo.recorder.request, (0, 0, .01)), planner.CLOSED]], .8)
+        going.pick()
+        return episode
+    raised = begin().demo
+    assert raised.pose[2] - raised.start[2] > .004
+    report, going = list(continuation.small_move(begin, arm.site(hand(arm, .2, 0., .005)), True))[-1]
+    assert report['success'] and going.demo.start[2] < REST + .001
 
 
 def test_a_piece_that_is_out_of_reach_is_reported_and_not_called_a_success(arm):

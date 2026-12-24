@@ -31,7 +31,20 @@ GOOD, BAD, INK, FAINT, PAPER = (22, 135, 60), (200, 40, 40), (30, 33, 38), (110,
 ROWS, CARRIED = 50, 15
 FPS, HOLD_FIRST, HOLD_LAST, TURN = 30, 12, 24, 10  # Frames a decision's first and last picture stays, and rows in which the camera moves on.
 NEAREST, FARTHEST = .27, .75
-HOW = {'straight': 'planner goes straight to it', 'back up': 'planner backs up, tries again', 'carry on': 'planner closes and lifts'}
+HOW = {'straight': 'planner goes straight to it', 'carry on': 'planner closes and lifts'}
+
+
+def how(row, sites, phases):
+    """What the planner does, in a few words, from its measured motion before the jaws close."""
+    if row['kind'] in HOW:
+        return HOW[row['kind']]
+    way = sites[:max(1, int(np.argmax(phases == 'close')))]
+    rise = (way[:, 2].max() - way[0, 2]) * 1e3
+    if row['kind'] == 'back up':
+        return f'planner backs up {rise:.0f} mm first'
+    return 'planner shifts at this height' if rise < 3 else f'planner shifts, rising {rise:.0f} mm'
+
+
 FONTS = '/usr/share/fonts/truetype/dejavu/DejaVuSans{}.ttf'
 
 
@@ -51,6 +64,7 @@ class Decision:
         self.row, self.hands = row, [dict(bodies=kept[f'policy_body_poses_{k}'], links=kept[f'policy_arm_poses_{k}'], site=kept[f'policy_site_{k}'], colour=POLICY)]
         if row['success']:
             rows = np.minimum(np.arange(ROWS), len(kept[f'site_{k}']) - 1)
+            self.how = how(row, kept[f'site_{k}'], kept[f'phase_{k}'])
             self.hands.append(dict(bodies=kept[f'body_poses_{k}'][rows], links=kept[f'arm_poses_{k}'][rows], site=kept[f'site_{k}'][rows], colour=PLANNER))
         self.frame(target)
 
@@ -128,7 +142,7 @@ def side(title, wrist, decisions, now, i, step):
     draw.text((16, 426), f"into the attempt, decision {row['decision'] + 1} of {decisions[-1].total}", font=font(14), fill=INK)
     if row['success']:
         draw.text((16, 452), 'Planner succeeds too' if decisions[-1].won else 'Can still be saved', font=font(21, True), fill=GOOD)
-        draw.text((16, 480), HOW[row['kind']], font=font(15), fill=INK)
+        draw.text((16, 480), decision.how, font=font(15), fill=INK)
         mm, degrees = decision.apart(i)
         draw.text((16, 508), f'{mm:.0f} mm', font=font(26, True), fill=INK)
         draw.text((140, 508), f'{degrees:.0f}°', font=font(26, True), fill=INK)
