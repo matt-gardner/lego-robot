@@ -5,8 +5,8 @@ from so101 import correction_selection as selection
 LEVEL = [1., 0., 0., 0.]
 
 
-def row(decision, x=.2, group='low and beside', **changes):
-    return dict(dict(decision=decision, kind='small move', group=group, moved=0., hand=np.r_[x, 0., .02, LEVEL], grasp=[.25, 0., .01, *LEVEL], rise=.005, frames=80, first_choice=True), **changes)
+def row(decision, x=.2, moment='hovering', **changes):
+    return dict(dict(decision=decision, kind='small move', moment=moment, moved=0., hand=np.r_[x, 0., .02, LEVEL], grasp=[.25, 0., .01, *LEVEL], rise=.005, frames=80, first_choice=True), **changes)
 
 
 def numbers(rows):
@@ -42,7 +42,7 @@ def test_an_attempt_is_described_by_the_measured_motion():
                 tries=[dict(grasp=[.23, .02, .01, *LEVEL]), dict(grasp=[.23, 0., .01, *LEVEL])])
     found, = selection.describe(dict(decisions=[done, dict(done, decision=3, success=False)]), kept)
     assert np.allclose([found['rise'], found['beside'], found['over'], found['side']], [.01, .03, .01, 0.])
-    assert found['group'] == 'low and beside' and not found['first_choice']
+    assert found['moment'] == 'hovering' and not found['first_choice']
 
 
 def test_low_beside_the_piece_is_asked_about_first():

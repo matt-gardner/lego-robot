@@ -38,6 +38,7 @@ LEAST_S = .35  # For one leg of the way.
 SOFT = .03  # Within this of either end of the way the fingers may brush loose pieces, as they may in recordings.
 SHUT = -.1  # Radians. Only jaws that mean to close go below this; the least opening for any grasp lies above.
 LET_GO, LIFTS, BACK_UP = .2, (.05, .04, .03, .02), (.01, .02, .03, .05)  # Radians to open; metres to lift a piece, highest first; metres to back up, lowest first.
+NO_WAY_IN = 'no graspable sides', 'no room for the hand'  # Why a piece cannot be grasped from anywhere.
 APART = (.004, math.radians(10))  # A grasp nearer than this to one that failed is no new try; twice this after two failures, and so on.
 
 
@@ -455,6 +456,7 @@ def corrections(begin, toward, tries=4, pressed=False, closing=False, make=Conti
     ``make`` may be a ``Continuation`` that goes on after the grasp.
     """
     first = make(begin(), toward, pressed)
+    touches = bool(first.touches)
     kinds = ['carry on'] if pressed or closing and first.surrounds() else []
     kinds += ['small move', 'back up'] if first.touches else ['straight', 'small move', 'back up']
     for kind in kinds:
@@ -475,6 +477,8 @@ def corrections(begin, toward, tries=4, pressed=False, closing=False, make=Conti
                 if report['success']:
                     return
                 if report.get('no_plan'):
+                    if not touches and report['why'].endswith(NO_WAY_IN):
+                        return  # Nothing has moved, so the other kinds would find the same.
                     break
                 skip.append(report.get('grasp', np.zeros(7)))
 

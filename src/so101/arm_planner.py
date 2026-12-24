@@ -786,15 +786,10 @@ class WristView:
 
     def pixels(self, q, poses, target):
         """Visible target pixels in a 640x480 frame. The camera's own housing is not an obstacle."""
-        return 16 * int((self.first_seen(q, poses) == self.model.body(f'piece{target}').id).sum())
+        return self.seen(q, poses)[target]
 
-    def all_pixels(self, q, poses):
+    def seen(self, q, poses):
         """``pixels`` of every piece."""
-        seen = np.bincount(self.first_seen(q, poses), minlength=self.model.nbody)
-        return [16 * int(seen[self.model.body(f'piece{i}').id]) for i in range(len(self.mocap))]
-
-    def first_seen(self, q, poses):
-        """The body that each ray meets first; 0, the world, also stands for none."""
         self.data.qpos[self.joints] = q
         self.data.mocap_pos[self.mocap], self.data.mocap_quat[self.mocap] = poses[:, :3], poses[:, 3:]
         self.mj.mj_fwdPosition(self.model, self.data)
@@ -802,7 +797,8 @@ class WristView:
         hit, distance = np.full(len(self.rays), -1, np.int32), np.zeros(len(self.rays))
         self.mj.mj_multiRay(self.model, self.data, self.data.cam_xpos[self.camera], (self.rays @ turn.T).ravel(), np.array([1, 1, 1, 0, 0, 0], np.uint8),
                             True, self.model.body('camera_mount').id, hit, distance, None, len(self.rays), 10.)
-        return np.where(hit >= 0, self.model.geom_bodyid[hit], 0)
+        bodies = np.where(hit >= 0, self.model.geom_bodyid[hit], -1)
+        return [16 * int((bodies == self.model.body(f'piece{i}').id).sum()) for i in range(len(self.mocap))]
 
     def fewest_pixels(self, shots, target):
         """The smallest number of visible pixels among ``(joints, piece poses)`` moments."""
@@ -819,23 +815,24 @@ class WristViewAside:
         self.arm, self.scene = arm, scene
 
     def fewest_pixels(self, shots, target):
-        return self._aside(lambda view: view.fewest_pixels(shots, target))
+        return int(self.answer(lambda view: view.fewest_pixels(shots, target)))
+
+    def seen(self, q, poses):
+        return json.loads(self.answer(lambda view: json.dumps(view.seen(q, poses))))
 
     def each_pixels(self, shots, target):
         """``pixels`` of every one of ``(joints, piece poses)``."""
-        return self._aside(lambda view: [view.pixels(q, poses, target) for q, poses in shots])
+        return json.loads(self.answer(lambda view: json.dumps([view.pixels(q, poses, target) for q, poses in shots])))
 
-    def all_pixels(self, q, poses):
-        return self._aside(lambda view: view.all_pixels(q, poses))
-
-    def _aside(self, question):
+    def answer(self, question):
+        """What ``question`` says about a ``WristView``, as text."""
         read, write = os.pipe()
         child = os.fork()
         if not child:
             status = 1
             try:
                 os.close(read)
-                os.write(write, json.dumps(question(WristView(self.arm, self.scene))).encode())
+                os.write(write, str(question(WristView(self.arm, self.scene))).encode())
                 status = 0
             except BaseException:
                 traceback.print_exc()
@@ -846,7 +843,7 @@ class WristViewAside:
             text = answer.read()
         if os.waitpid(child, 0)[1] or not text:
             raise RuntimeError('the camera check failed in its own process')
-        return json.loads(text)
+        return text.decode()
 
 
 def camera_fovy(arm):

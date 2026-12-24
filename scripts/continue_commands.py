@@ -34,12 +34,14 @@ from so101 import demo_recorder
 from so101.demo_recorder import DT, ENGINE_SETTINGS, ENGINE_SHA256
 from so101.episodes import Slot
 from so101.grasp_continuation import LEVER, aim, arm_touches, both_jaws_press, move_hand, shut, turn_between
+from so101.other_targets import ANGLE, APART, directions
 from so101.policy_trial import PolicyTrial
 from so101.trajectory_data import BOX_GOAL, load_trajectory, save_trajectory
 
 COMMANDS = ('view', 'place', 'push', 'grasp')
 SHIFTED, SHIFT_MM, UP_MM = .75, (5., 40.), (-10., 20.)  # Share of states with the hand shifted, how far sideways, and how far up.
 LEAST_PIXELS = 600  # Of another target in the wrist image, so that there is something to tell the targets apart by.
+FAR_ORDER_DEG = np.array([9., 7., 6., 9., 28.])  # Recordings show no order farther from the measured joint than this.
 WITHIN = .1, .33  # Metres from the arm's axis: farther pieces are out of reach.
 NEAR = .04  # Metres from hand to piece.
 BLEND = 250  # Ticks over which PolicyTrial shifts the hand.
@@ -100,10 +102,11 @@ def stand(arm, recording, rng):
     raise ValueError('no moment from which the hand can be shifted')
 
 
-def variants(own, scene, pixels, holding, commands, rng):
+def variants(own, scene, pixels, rays, holding, commands, rng):
     """``[(how many should work, [(command, target, goal, how it differs)])]`` for one state, the recording's own first.
 
-    Not every piece can be grasped or pushed, so there are more to try than should work.
+    Not every piece can be grasped or pushed, so there are more to try than should work. ``rays`` lead from the camera to
+    each piece; pieces asked about lie clearly apart in both senses.
     """
     command, target, goal = own
     found = [(1, [(*own, 'own')])] if command in commands else []
@@ -118,8 +121,12 @@ def variants(own, scene, pixels, holding, commands, rng):
         order = [i for i in planner.target_order(scene.clouds, name, rng) if pixels[i] >= LEAST_PIXELS and WITHIN[0] < np.hypot(*scene.centre(i)[:2]) < WITHIN[1] and not (name == 'push' and planner.covered(scene, i))]
         if name == command and name in ('place', 'push'):
             found.append((2, [(name, target, there, 'other goal') for there in places(target, name, 4)]))
-        rows = []
-        for piece in [i for i in order if name != command or i != target][:6]:
+        rows, chosen = [], []
+        for piece in order:
+            clear = all(np.linalg.norm(scene.centre(piece)[:2] - scene.centre(other)[:2]) >= APART and rays[piece] @ rays[other] <= ANGLE for other in {target, *chosen})
+            if piece == target and name == command or piece != target and not clear or len(chosen) == 6:
+                continue
+            chosen.append(piece)
             goals = places(piece, name, 1 if name == 'place' else 2) if name in ('place', 'push') else [None]
             rows += [(name, piece, there, 'other target' if name == command else 'other command') for there in goals]
         found.append((2, rows))
@@ -184,7 +191,12 @@ def policy_states(args, arm, name, seed, rng):
     trial = PolicyTrial(arm, recording, None, line['late'], dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS))
     first, chosen = len(trial.demo.recorder.requested), []
     hands = [arm.site(motion['tick_joint_positions_rad'][tick]) for tick, _ in taken]
-    for k in rng.permutation(len(taken)):
+    def followed(tick):
+        """Whether the hand was about where it was told to be. A blocked hand is not, and would swing free."""
+        order = motion['requested_joint_targets_rad'][max(tick - 1, 0)][:5]
+        return (np.abs(np.degrees(order - motion['tick_joint_positions_rad'][tick][:5])) <= FAR_ORDER_DEG).all()
+    usable = [k for k in range(len(taken)) if followed(taken[k][0])]
+    for k in rng.permutation(usable):
         if len(chosen) < (1 if line['success'] else args.decisions) and all(
                 abs(taken[k][0] - taken[j][0]) * DT >= 1. and np.linalg.norm(hands[k][:3] - hands[j][:3]) + LEVER * turn_between(hands[k][3:], hands[j][3:]) > .008 for j in chosen):
             chosen.append(k)
@@ -193,7 +205,7 @@ def policy_states(args, arm, name, seed, rng):
         if off := advance(trial, motion, tick):
             raise RuntimeError(f'the attempt does not repeat: {off} rad at tick {tick}')
         state = dict(id=f"{folder.name.removeprefix('attempts-')}-{attempt}-{k}", recording=line['trajectory'], late=line['late'], tick=tick, policy_from_tick=first, shift_mm=float(line.get('beside_mm') or 0), seed=seed, weights=line['weights'],
-                     policy=dict(set=folder.name, attempt=attempt, decision=int(k), success=line['success'], start=line['kind']), decision=int(k))
+                     policy=dict(set=folder.name, attempt=attempt, decision=int(k), of=len(taken), blocked=len(taken) - len(usable), success=line['success'], start=line['kind']), decision=int(k))
         yield recording, trial, state, plan, lambda again: advance(again, motion, min(tick + 100, len(motion['requested_joint_targets_rad']))) == 0
 
 
@@ -221,9 +233,9 @@ def explore(args, arm, recording, trial, state, ahead, repeats, rng):
     now = continuation.start_command(begin_at(), *own, True).demo
     scene, joints = now.scene, np.asarray(now.world.joints(), float)
     hand, touched = arm.site(joints)[:3], arm_touches(now.world)
-    pixels = planner.WristViewAside(arm, scene).all_pixels(joints, scene.poses)
+    pixels = planner.WristViewAside(arm, scene).seen(joints, scene.poses)
     state.update(own=own, pressed=pressed, lifted=lifted, touches=touched, hand=hand.tolist(), joints=joints.tolist(), rows=[])
-    listed = [(1, [(*own, 'own')])] if args.own_only else variants(own, scene, pixels, pressed or lifted, args.commands, rng)
+    listed = [(1, [(*own, 'own')])] if args.own_only else variants(own, scene, pixels, directions(arm.site(joints, 'wrist_cam'), [scene.centre(i) for i in range(len(pixels))]), pressed or lifted, args.commands, rng)
     for wanted, choices in listed:
         for choice in choices:
             if wanted:
