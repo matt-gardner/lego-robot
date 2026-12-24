@@ -404,7 +404,7 @@ def main():
                           for g, start in enumerate(curriculum.choose(args.groups))]
                 clock = play([episode for _, group in groups for episode in group], stock.known, [(client, info)], acting, renders, args.noise, keep=True)
                 row.update(collect_s=time.time() - now, decide_share=clock['decide'] / clock['wall_s'], decisions_made=clock['decisions'], episodes_an_hour=3600 * args.groups * args.each / clock['wall_s'], mean_batch=clock['decisions'] / clock['batches'],
-                           command_wobble_deg=command_wobble(episode for _, group in groups for episode in group))
+                           command_wobble_deg=command_wobble(episode for _, group in groups for episode in group), **renders.report())
                 curriculum.record([(start, [episode.success for episode in group]) for start, group in groups], update)
                 stock.fill()  # Prepared while the learner works.
                 row.update(curriculum.summary(update))

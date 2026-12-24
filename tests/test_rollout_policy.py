@@ -1,13 +1,15 @@
 """Many episodes at once: every one is played in full whatever the slots do, and its noise is its own."""
 from pathlib import Path
 import pickle
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 pytest.importorskip('torch')
 
-from so101.rollout_policy import ROWS, Episode, Known, command_wobble, play
+from so101.rollout_policy import ROWS, Episode, Known, World, Worlds, command_wobble, play
+from so101.rollout_policy import Renders as RealRenders
 
 LIMITS = np.tile([-2., 2.], (6, 1))
 
@@ -132,6 +134,62 @@ def test_the_wobble_of_the_commands_is_what_a_smoothing_takes_away():
     assert command_wobble([commanded(slow)]) < .1 and command_wobble([Episode('none', 'good', 0)]) is None
     episodes, _, _ = run([Server(dict(good=3, bad=2), 3)], count=6)
     assert all(row['targets'].shape == (ROWS, 6) for episode in episodes for row in episode.decisions) and command_wobble(episodes) > 0
+
+
+def test_piles_of_running_episodes_stay_open_however_many_and_others_only_up_to_the_limit():
+    class Renderer:
+        """Keeps piles as the real one does, and counts how often one had to be prepared."""
+        kept, keep_piles, prepared = {}, 3, []
+
+        def show(self, pile):
+            if pile not in {key[0] for key in self.kept}:
+                self.prepared.append(pile)
+            self.kept[pile, ()] = self.kept.pop((pile, ()), None)
+            while len(self.kept) > self.keep_piles:
+                self.kept.pop(next(iter(self.kept)))
+
+    renderer = Renderer()
+
+    class Shown(World):
+        def __init__(self, folder):
+            self.pile, self.provider = f'pile of {folder}', SimpleNamespace(scene=None)
+
+        def look(self):
+            self.provider.scene = SimpleNamespace(renderer=renderer)  # It exists from the first look on.
+            renderer.show(self.pile)
+
+    worlds = Worlds(Shown, kept=3)
+    # Thirty-two running episodes with piles of their own, all of them this worker's: nothing is loaded twice.
+    running = {f'r{i}' for i in range(32)}
+    for _ in range(3):
+        for name in sorted(running):
+            worlds.get(name, running).look()
+    assert (worlds.loads, worlds.reloads, len(worlds.open)) == (32, 0, 32) and len(renderer.prepared) == 32
+    # They end one after another. New ones come, and only the limit's worth of old ones is kept.
+    for i in range(32):
+        running = running - {f'r{i}'} | {f'n{i}'}
+        worlds.get(f'n{i}', running).look()
+        assert running & set(worlds.open) == {name for name in running if name in worlds.open} and all(f'r{k}' in worlds.open for k in range(i + 1, 32))
+    for name in ('n30', 'n31'):
+        worlds.get(name, {'n30', 'n31'}).look()
+    assert list(worlds.open) == ['n29', 'n30', 'n31'] and {key[0] for key in renderer.kept} == {f'pile of {name}' for name in worlds.open}
+    assert worlds.reloads == 0 and len(renderer.prepared) == 64
+    worlds.get('r0', {'r0'}).look()
+    assert (worlds.loads, worlds.reloads) == (65, 1) and renderer.prepared[-1] == 'pile of r0' and len(worlds.open) == 3
+
+
+def test_a_worker_is_told_which_of_its_piles_are_in_use():
+    renders = object.__new__(RealRenders)
+    renders.jobs, renders.home, renders.shows, renders.pending = [[], []], {}, {}, 0
+    for queue in renders.jobs[:]:
+        renders.jobs[renders.jobs.index(queue)] = SimpleNamespace(put=queue.append, got=queue)
+    for slot, folder in enumerate('abcd'):
+        renders.ask(slot, folder, {})
+    renders.ask(0, 'e', {})  # Slot 0 goes on with another pile, so 'a' is free.
+    renders.ask(2, 'c', {})
+    assert renders.home == dict(a=0, b=1, c=0, d=1, e=0)
+    assert [(job[1], job[3]) for job in renders.jobs[0].got] == [('a', {'a'}), ('c', {'a', 'c'}), ('e', {'c', 'e'}), ('c', {'c', 'e'})]
+    assert [job[3] for job in renders.jobs[1].got] == [{'b'}, {'b', 'd'}]
 
 
 def test_an_error_is_no_outcome_and_samples_are_kept_only_for_learning():

@@ -16,7 +16,7 @@ import numpy as np
 from so101.trajectory_data import decode_actions, decode_joints, encode_joints
 
 ROWS = 16  # Rows of a chunk that are sent: the first for now, so 15 frames run, half a second.
-KEPT_WORLDS = 48
+KEPT_WORLDS = 12  # In each render worker, or as many as running episodes need. New episodes nearly always bring new piles.
 NEEDED = ('images', 'history_state', 'history_action', 'actions', 'entity_box', 'entity_visibility', 'entity_depth_m', 'entity_depth_valid',
           'entity_camera_position', 'entity_mask', 'task', 'roles')
 
@@ -31,6 +31,17 @@ class World:
         self.view = LivePolicy((None, config, normalization), load_trajectory(folder), renderer=renderer)
         self.provider = self.view.dataset.wrist_rgb_provider
         self.provider.queue_uint8 = True
+        self.pile = self.view.live.doc['pile_sha256']
+
+    def keep(self, piles):
+        """Have the renderer, which all worlds of a process share, hold exactly these piles ready. False if it does not exist yet."""
+        if self.provider.scene is None:
+            return False
+        renderer = self.provider.scene.renderer
+        renderer.keep_piles = len(piles)
+        for key in [key for key in renderer.kept if key[0] not in piles]:
+            del renderer.kept[key]
+        return True
 
     def look(self, frame, seed, joints, previous_applied, arm_poses, body_poses):
         """The model's inputs for this moment. ``frame`` only picks the renderer's noise, as in training."""
@@ -45,28 +56,46 @@ class World:
         return {key: value.numpy() if hasattr(value, 'numpy') else value for key, value in sample.items() if key in NEEDED}
 
 
-def _render(jobs, done, config, normalization, renderer):
-    worlds = OrderedDict()
+class Worlds:
+    """The worlds one render worker has open: the last ``kept`` it showed, and always those of running episodes, however many."""
+
+    def __init__(self, make, kept=KEPT_WORLDS):
+        self.make, self.kept, self.open, self.seen, self.loads, self.reloads = make, kept, OrderedDict(), set(), 0, 0
+
+    def get(self, folder, running):
+        if folder not in self.open:
+            self.open[folder] = self.make(folder)
+            self.loads, self.reloads = self.loads + 1, self.reloads + (folder in self.seen)
+            self.seen.add(folder)
+        self.open.move_to_end(folder)
+        idle = [name for name in self.open if name != folder and name not in running]
+        for name in idle[:max(len(self.open) - self.kept, 0)]:
+            del self.open[name]
+        piles = {world.pile for world in self.open.values()}
+        any(world.keep(piles) for world in self.open.values())
+        return self.open[folder]
+
+
+def _render(number, jobs, done, config, normalization, renderer, kept):
+    worlds = Worlds(lambda folder: World(folder, config, normalization, renderer), kept)
     while (job := jobs.get()) is not None:
-        key, folder, look = job
+        key, folder, look, running = job
         began = time.perf_counter()
         try:
-            if folder not in worlds:
-                worlds[folder] = World(folder, config, normalization, renderer)
-                while len(worlds) > KEPT_WORLDS:
-                    worlds.popitem(last=False)
-            worlds.move_to_end(folder)
-            done.put((key, worlds[folder].look(**look), time.perf_counter() - began))
+            found = worlds.get(folder, running).look(**look)
         except Exception:
-            done.put((key, traceback.format_exc(), time.perf_counter() - began))
+            found = traceback.format_exc()
+        done.put((key, found, time.perf_counter() - began, (number, worlds.loads, worlds.reloads, len(worlds.open))))
 
 
 class Renders:
-    def __init__(self, workers, config, normalization, renderer=None):
+    def __init__(self, workers, config, normalization, renderer=None, kept=KEPT_WORLDS):
         context = multiprocessing.get_context('spawn')
         self.done, self.jobs, self.home = context.Queue(), [context.Queue() for _ in range(workers)], {}
         self.busy, self.pending = 0., 0
-        self.processes = [context.Process(target=_render, args=(jobs, self.done, config, normalization, dict(keep_piles=KEPT_WORLDS, **(renderer or {}))), daemon=True) for jobs in self.jobs]
+        self.shows, self.counts, self.reported = {}, {}, (0, 0)  # What each slot shows now; what each worker said about its worlds.
+        self.processes = [context.Process(target=_render, args=(number, jobs, self.done, config, normalization, dict(keep_piles=kept, **(renderer or {})), kept), daemon=True)
+                          for number, jobs in enumerate(self.jobs)]
         for process in self.processes:
             process.start()
 
@@ -75,7 +104,18 @@ class Renders:
         if folder not in self.home:  # The worker with the fewest worlds.
             self.home[folder] = int(np.bincount(list(self.home.values()), minlength=len(self.jobs)).argmin()) if self.home else 0
         self.pending += 1
-        self.jobs[self.home[folder]].put((key, folder, look))
+        self.shows[key], home = folder, self.home[folder]
+        self.jobs[home].put((key, folder, look, {shown for shown in self.shows.values() if self.home[shown] == home}))
+
+    def report(self):
+        """For the log: the workers' memory now, the piles each has open, and how many were loaded since the last report, the first time or again."""
+        from so101.control_model.dense_render_memory import footprint
+
+        loads, again = (sum(count[i] for count in self.counts.values()) for i in (0, 1))
+        found = dict(render_workers_gb=[round(footprint(process.pid) / 1e9, 2) for process in self.processes], render_piles_open=[self.counts[number][2] for number in sorted(self.counts)],
+                     render_piles_loaded=loads - self.reported[0], render_piles_reloaded=again - self.reported[1])
+        self.reported = loads, again
+        return found
 
     def ready(self, wait=0.):
         """``(key, sample)`` of everything rendered, waiting up to ``wait`` seconds for the first."""
@@ -87,12 +127,13 @@ class Renders:
         except queue.Empty:
             if not all(process.is_alive() for process in self.processes):
                 raise RuntimeError('a render worker died') from None
-        for key, sample, spent in found:
+        for key, sample, spent, (number, *counts) in found:
+            self.counts[number] = counts
             self.busy += spent
             self.pending -= 1
             if isinstance(sample, str):
                 raise RuntimeError(f'rendering failed for {key}:\n{sample}')
-        return [(key, sample) for key, sample, _ in found]
+        return [(key, sample) for key, sample, *_ in found]
 
     def close(self):
         for jobs in self.jobs:
