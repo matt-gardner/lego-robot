@@ -191,6 +191,24 @@ fn take(x: &Body, u: &mut Six, version: &mut u32) {
     }
 }
 
+/// The rows in an order that gives the same result to the last bit, but in which neighbours seldom wait for each other:
+/// rows that share a moving body keep their order, and rows that share none stand together.
+fn independent(contacts: &[Contact], fixed: &[bool]) -> Vec<u32> {
+    let mut reached = vec![0u32; fixed.len()];
+    let level: Vec<u32> = contacts
+        .iter()
+        .map(|c| {
+            let moving = || c.pair.into_iter().filter(|&i| !fixed[i]);
+            let level = moving().map(|i| reached[i]).max().unwrap_or(0);
+            moving().for_each(|i| reached[i] = level + 1);
+            level
+        })
+        .collect();
+    let mut order: Vec<u32> = (0..contacts.len() as u32).collect();
+    order.sort_by_key(|&i| level[i as usize]);
+    order
+}
+
 /// Sweeps from the state after the warm start; returns the largest squared impulse change of the last sweep and the
 /// number of sweeps. `factors` as computed by `solve_with`.
 pub(crate) fn sweeps(
@@ -242,6 +260,7 @@ pub(crate) fn sweeps(
         Some(l) => (0..rows.len()).filter(|&i| contacts[i].pair.iter().any(|&k| l.touched[k])).collect(),
         None => Vec::new(),
     };
+    let order = independent(contacts, &fixed);
     let (mut going, mut now) = (Momentum::default(), Vec::new());
     for _ in 0..limit {
         done += 1;
@@ -252,8 +271,8 @@ pub(crate) fn sweeps(
         for ((x, u), version) in b.iter().zip(&mut u).zip(&mut version) {
             take(x, u, version);
         }
-        for (row, c) in rows.iter_mut().zip(contacts.iter_mut()) {
-            if let Some(change) = row.update(c, &mut u, &mut version, &fixed) {
+        for i in order.iter().map(|&i| i as usize) {
+            if let Some(change) = rows[i].update(&mut contacts[i], &mut u, &mut version, &fixed) {
                 residual = residual.max(change);
             }
         }
