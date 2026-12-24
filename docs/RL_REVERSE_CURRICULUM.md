@@ -21,7 +21,7 @@ far; recorded targets succeeded in all that were tried.
 ## One update
 
 1. **Collect.** Choose 16 starts. Run 8 episodes from each, all from the identical saved state, each with its own
-   noise. 7f2e486f's episode server steps the physics (engine 0.6.21), one GPU process renders and decides for all slots.
+   noise. 7f2e486f's episode server steps the physics (engine 0.6.22), one GPU process renders and decides for all slots.
 2. **Reward.** 1 for success by the recorder's own checks, 0 otherwise. No shaping at first. Errors are dropped, never
    counted as failures. Episodes end when success is confirmed, on a clear failure, or at the start's time limit.
 3. **Advantage.** Success minus the group's mean, divided by its spread. Groups that all succeed or all fail teach
@@ -53,7 +53,7 @@ far; recorded targets succeeded in all that were tried.
 * **Defined by phase and seconds**, never by percent: grasp before close; place before place and before transport;
   push before its last stroke; view before the hold.
 * **Pool:** training recordings only, piles under 40 pieces: grasp 739 recordings (436 piles), view 1,475 (455),
-  place 277 (275), push 274 (267). A start is used only if the recording's own targets still succeed on 0.6.21 and the
+  place 277 (275), push 274 (267). A start is used only if the recording's own targets still succeed on 0.6.22 and the
   outcome is not already reached.
 * **Position:** each command has its own front, moved in steps of 0.25 s to keep success near 30-70% over the last 64
   episodes. First guess: grasp 2 s before close, view at the start of the approach.
@@ -63,7 +63,8 @@ far; recorded targets succeeded in all that were tried.
   534 different starts for 1,600 groups, from several times and offsets per recording.
 * **Offsets:** half of the starts at the front stand 5-20 mm beside the path, checked for free space
   (`off_path.beside_path`).
-* States are saved once per start and restored in about a millisecond, together with the recorder's counters.
+* States are saved once per start and restored in about a millisecond, together with the recorder's counters. They belong
+  to one engine build, so starts for training are prepared only once that build is fixed.
 
 ## Reuse and leave behind
 
