@@ -16,6 +16,51 @@ pub(crate) struct ExactStats {
     pub seconds: f64,
 }
 
+/// Whether the caller would certainly refuse the solution, because a loaded row slides (stick_filter.rs).
+fn filter(b: &[Body], contacts: &[Contact], island: &[usize], col: &[usize], v0: &[(V, V)], rows: &[(usize, [V; 3])], extra_bias: &[f64]) -> bool {
+    use crate::stick_filter::{Row, M6, V6};
+    let mass: Vec<M6> = island
+        .iter()
+        .map(|&i| {
+            let mut m = M6::zeros();
+            m.fixed_view_mut::<3, 3>(0, 0).fill_diagonal(1. / b[i].inverse_mass);
+            m.fixed_view_mut::<3, 3>(3, 3).copy_from(&b[i].inverse_inertia.try_inverse().unwrap_or(M::zeros()));
+            m
+        })
+        .collect();
+    let start: Vec<V6> = v0.iter().map(|(v, w)| V6::new(v.x, v.y, v.z, w.x, w.y, w.z)).collect();
+    let rows: Vec<Row> = rows
+        .iter()
+        .enumerate()
+        .map(|(ri, &(ci, bs))| {
+            let c = &contacts[ci];
+            let touching = c.bias <= 0.;
+            let friction = if touching { c.friction.max(1e-12) } else { 1. };
+            let mut row = Row { bodies: [None; 2], of: Default::default(), known: V::zeros(), touching, friction };
+            for (k, sign) in [(0, -1.), (1, 1.)] {
+                let (i, arm) = (c.pair[k], c.arms[k]);
+                let inside = col[i] != usize::MAX;
+                row.bodies[k] = inside.then(|| col[i]);
+                for (j, dir) in bs.iter().enumerate().take(if touching { 3 } else { 1 }) {
+                    let scale = if j == 0 { sign / friction } else { sign };
+                    if inside {
+                        let turn = arm.cross(dir);
+                        for e in 0..3 {
+                            row.of[k][(j, e)] = scale * dir[e];
+                            row.of[k][(j, 3 + e)] = scale * turn[e];
+                        }
+                    } else {
+                        row.known[j] += scale * dir.dot(&b[i].speed(arm));
+                    }
+                }
+            }
+            row.known.x += (c.bias.max(0.) + extra_bias.get(ri).copied().unwrap_or(0.)) / friction;
+            row
+        })
+        .collect();
+    crate::stick_filter::slides(&mass, &start, &rows, 1e-3)
+}
+
 /// `island` = dynamic body indices; `rows` = (contact index, basis); bodies not in `island` are
 /// treated as prescribed (fixed or kinematic). Writes velocities and impulses on success.
 pub(crate) fn solve_island(
@@ -47,6 +92,9 @@ pub(crate) fn solve_island(
         if col[d] != usize::MAX {
             undo(&mut v0, d, c.arms[1], -c.impulse, b);
         }
+    }
+    if crate::stick_filter::on() && filter(b, contacts, island, &col, &v0, rows, extra_bias) {
+        return ExactStats { ok: false, iterations: 0, seconds: t0.elapsed().as_secs_f64() };
     }
     // P = M (upper triangle), q = -M v0
     let (mut pi, mut pj, mut pv) = (vec![], vec![], vec![]);
