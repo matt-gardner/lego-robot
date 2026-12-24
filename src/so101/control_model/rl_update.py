@@ -118,9 +118,14 @@ def policy_backward(velocity, path, steps, old, advantage, clip, scale):
     return total, torch.stack(ratios), torch.stack(found)
 
 
+def _held():
+    """Graphics memory of this process, with what is only kept for reuse. Right after a step this is about its peak."""
+    return torch.mps.driver_allocated_memory() if torch.backends.mps.is_available() else 0
+
+
 def tidy(limit=24 * 2 ** 30):
     """Give unused graphics memory back once the process holds more than ``limit``. Batches of many sizes pile it up otherwise."""
-    if torch.backends.mps.is_available() and torch.mps.driver_allocated_memory() > limit:
+    if _held() > limit:
         torch.mps.empty_cache()
 
 
@@ -128,7 +133,7 @@ class Learner:
     """One policy, its optimizer and the rule for taking an update back.
 
     ``velocity(samples)`` gives the denoising function for a batch of samples, ``sft_loss()`` the loss of a fresh SFT
-    batch. An update is one optimizer step on all episodes of mixed groups together. Afterwards the change of every
+    batch, or its value alone after adding the gradient itself. An update is one optimizer step on all episodes of mixed groups together. Afterwards the change of every
     decision's log-probability is measured; if it is on average larger than ``most_change``, the step is undone and
     the learning rate halved.
     """
@@ -153,7 +158,8 @@ class Learner:
         """One step on an SFT batch alone, for the control run."""
         self.optimizer.zero_grad(set_to_none=True)
         loss = self.sft_loss()
-        loss.backward()
+        if loss.requires_grad:
+            loss.backward()
         total = float(torch.nn.utils.clip_grad_norm_(self.parameters, self.gradient_clip))
         if not math.isfinite(total):
             raise FloatingPointError('the gradient is not finite')
@@ -188,9 +194,10 @@ class Learner:
             return dict(report, why='no group had both successes and failures')
         episodes = sum(int(bool(value)) for some in values for value in some)
         self.optimizer.zero_grad(set_to_none=True)
-        loss, before, clock = 0., [], [time.perf_counter()]
+        loss, before, peak, clock = 0., [], _held(), [time.perf_counter()]
         for velocity, path, steps, advantage in self._batches(rows, noise_scale):
             part, _, found = policy_backward(velocity, path, steps, None, advantage, self.clip, 1 / episodes)
+            peak = max(peak, _held())
             loss, before = loss + part, [*before, found]
         policy_norm = self._norm()  # Reading a number waits for the GPU, so the times are real.
         clock.append(time.perf_counter())
@@ -198,7 +205,9 @@ class Learner:
         self.optimizer.zero_grad(set_to_none=True)
         tidy()
         sft = self.sft_loss()
-        sft.backward()
+        if sft.requires_grad:  # Otherwise its gradient is there already.
+            sft.backward()
+        peak = max(peak, _held())
         sft_norm = self._norm()
         clock.append(time.perf_counter())
         if self.sft_weight is None:  # The SFT gradient gets ``sft_share`` times the policy gradient's size, from the first few updates.
@@ -224,7 +233,7 @@ class Learner:
         change, ratio = moved.abs(), moved.exp()
         size, bad = float(change.mean()), not torch.isfinite(change).all()
         clock.append(time.perf_counter())
-        report.update(memory_gb=torch.mps.driver_allocated_memory() / 1e9 if torch.backends.mps.is_available() else None,
+        report.update(memory_gb=max(peak, _held()) / 1e9,
                       gradient_s=clock[1] - clock[0], sft_s=clock[2] - clock[1], step_and_replay_s=clock[3] - clock[2],
                       ratio_min=float(ratio.min()), ratio_max=float(ratio.max()), ratio_outside_clip=float(((ratio - 1).abs() > self.clip).float().mean()), policy_loss=loss, sft_loss=float(sft.detach()), policy_norm=policy_norm, sft_norm=sft_norm, sft_weight=weight, gradient_norm=total,
                       change_mean=size, change_90=float(change.quantile(.9)) if len(change) < 10 ** 7 else None, learning_rate=self.optimizer.param_groups[0]['lr'])

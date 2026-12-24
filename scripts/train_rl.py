@@ -98,10 +98,11 @@ class SftBatches:
         self.policy, self.config = policy, config
 
     def loss(self):
+        """Adds the batch's gradient in parts, which needs less memory and comes to the same. Returns the loss."""
         from so101.train_entity_sim import supervised_batch_losses
 
         batch = self.loader.get_batch(32)[0]
-        losses = supervised_batch_losses(self.policy, batch, self.config, 'mps', 'blind', False, 1., 1., 1., .1, micro_batch_size=32)[0]
+        losses = supervised_batch_losses(self.policy, batch, self.config, 'mps', 'blind', False, 1., 1., 1., .1, micro_batch_size=8, accumulate_gradients=True)[0]
         self.loader.committed(32)
         return losses['loss']
 
@@ -215,7 +216,7 @@ def arguments():
     parser.add_argument('--learning-rate', type=float, default=1e-5)
     parser.add_argument('--sft-share', type=float, default=1., help='size of the SFT gradient relative to the policy gradient')
     parser.add_argument('--decisions', type=int, help='learn from this many random decisions per episode, weighted so that the gradient stays right on average')
-    parser.add_argument('--batch', type=int, default=16, help='decisions per step of the gradient; 32 took 57 GB')
+    parser.add_argument('--batch', type=int, default=8, help='decisions per step of the gradient; 16 need about 30 GB beside the models')
     parser.add_argument('--most-change', type=float, default=.5)
     parser.add_argument('--most-error', type=float, default=1.1, help='the run ends if the SFT validation error exceeds this multiple of its first value')
     parser.add_argument('--evaluate-every', type=int, default=25)
