@@ -9,6 +9,7 @@ pytest.importorskip('scipy')
 sys.path.insert(0, str(Path(__file__).parents[1] / 'scripts'))
 import collect_trajectories as collect
 import list_push_strokes
+import replace_pushes
 
 
 def test_attempts_follow_the_requested_mix():
@@ -19,6 +20,20 @@ def test_attempts_follow_the_requested_mix():
     assert collect.share('push=4') == ('push', 4.)
     with pytest.raises(collect.argparse.ArgumentTypeError):
         collect.share('push')
+
+
+def test_replacements_keep_the_piece_first_then_take_another_and_resume_from_the_log(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    text = '# note\npile_0001/traj_a 2 9 training 1/1\npile_0002/traj_b 0 9 not-in-view 1/2\n'
+    assert replace_pushes.wanted(text, 'training') == [('pile_0001/traj_a', 2)]
+    done, tried = replace_pushes.progress([dict(replaces='x', success=False), dict(replaces='x', success=True), dict(replaces='y')])
+    assert done == {'x'} and tried == dict(x=2, y=1)
+    monkeypatch.setattr(replace_pushes, 'load_pile', lambda path: SimpleNamespace(poses=[None] * 4))
+    monkeypatch.setattr(collect, 'guarded', lambda data, out, pile, command, cell, used, seed: dict(pile=pile, used=used, cell=cell, seed=seed))
+    first, again, other = (replace_pushes.one(tmp_path, 'pile_0001/traj_a', 2, attempt, 4) for attempt in (0, 0, 4))
+    assert first['used'] == {0, 1, 3} and first['same_piece'] and (first['cell'], first['seed']) == (again['cell'], again['seed'])
+    assert other['used'] == {2} and not other['same_piece'] and other['replaces'] == 'pile_0001/traj_a'
 
 
 @pytest.mark.parametrize('free, expected', ((3, 3), (None, 5)))
