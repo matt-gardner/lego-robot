@@ -38,9 +38,10 @@ far; recorded targets succeeded in all that were tried.
 * Noise acts on normalized offsets, whose size grows along the chunk (about 0.3-1.7 degrees at the first step, 2-13
   at the fifteenth). The same noise number therefore means small changes now and larger ones later. The scale is
   chosen by measurement: the largest at which late starts lose no more than about 10 points of success.
-* Only about 15 of 50 planned steps are executed. The loss should credit those, not the 35 that never happened.
-  Leaving the others out is an approximation, because they still influence the executed ones inside the network.
-  I'll test it on a small problem with a known answer before using it.
+* About 16 of the 50 planned steps are carried out. The loss credits only those. This is exact, not an approximation:
+  an action step attends only to earlier ones, so what comes later cannot change it (checked on the real weights:
+  effect 0.0). The 26 unused values of each step do influence the joints, so they count in every denoising step but
+  the last.
 * Batched and single evaluation differ slightly (up to 0.027 normalized). So the old log-probs are recomputed once with
   the unchanged weights, in the same batches as the update. The ratio is then exactly 1 before the first change; a test
   insists on it.
@@ -65,9 +66,8 @@ far; recorded targets succeeded in all that were tried.
 ## Reuse and leave behind
 
 * **Reuse:** `flow_rl.py`, the group comparison, FP32 master weights, the shared image-and-text pass across denoising steps.
-* **Leave:** `train_trajectory_rl.py` (2,927 lines tied to the MuJoCo simulation). Also wrong for us:
-  * its policy loss is not divided by the number of decisions, so long episodes weigh more, and those are often failures;
-  * its log-probs covered all 50 steps in every denoising step but the last;
+* **Leave:** `train_trajectory_rl.py` (2,927 lines tied to the MuJoCo simulation). Also unfit for us:
+  * its log-probs covered all 50 steps in every denoising step but the last, which only adds noise;
   * its objective was reward only, with no SFT loss against forgetting;
   * its starts were a fraction of the recording.
 * `rl_calibration` and `rl_difficulty`: the idea of adapting the start stays, the code does not (fixed groups of 4,

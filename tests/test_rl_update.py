@@ -1,0 +1,127 @@
+"""The learning step of RL: who teaches, exact probabilities, and a problem whose gradient is known."""
+import math
+
+import numpy as np
+import pytest
+
+torch = pytest.importorskip('torch')
+
+from so101.control_model.rl_update import Path, advantages, clipped_losses, current_log_probs, executed_log_prob, log_probs, policy_backward, sample_path
+
+
+def test_only_mixed_groups_teach_and_an_error_is_no_outcome():
+    values, mixed = advantages([[True] * 4, [False] * 4, [True, False, False, False], [True, None, False, None], [None] * 4])
+    assert mixed == 2 and not values[0].any() and not values[1].any() and not values[4].any()
+    assert values[2][0] == pytest.approx(math.sqrt(3)) and values[2].sum() == pytest.approx(0)
+    assert values[3].tolist() == [1, 0, -1, 0]
+
+
+class Follower(torch.nn.Module):
+    """A tiny causal policy: every action step sees itself and the steps before it."""
+
+    def __init__(self, seed=0, width=8):
+        super().__init__()
+        torch.manual_seed(seed)
+        self.own, self.before = torch.nn.Linear(width + 1, width), torch.nn.Linear(width, width)
+
+    def forward(self, latent, time):
+        earlier = torch.cat((torch.zeros_like(latent[:, :1]), latent.cumsum(1)[:, :-1]), 1)
+        return self.own(torch.cat((latent, time[:, None, None].expand(*latent.shape[:2], 1)), -1)) + self.before(earlier).tanh()
+
+
+def test_the_ratio_is_exactly_one_before_the_first_change_and_rows_keep_their_own_noise():
+    policy, steps = Follower(), torch.tensor([3, 5, 5])
+    path = sample_path(policy, (6, 8), 4, .3, [7, 8, 9], 'cpu')
+    alone = sample_path(policy, (6, 8), 4, .3, [8], 'cpu')
+    assert torch.allclose(path.latents[:, 1:2], alone.latents, atol=1e-6)
+    old = current_log_probs(policy, path, steps)
+    _, ratios = policy_backward(policy, path, steps, old, torch.tensor([1., -1., 0.]), .2, 1.)
+    assert (ratios == 1).all()
+
+
+def test_what_was_not_carried_out_does_not_count():
+    policy = Follower()
+    path, steps = sample_path(policy, (6, 8), 4, .3, [1, 2], 'cpu'), torch.tensor([2, 4])
+    before = current_log_probs(policy, path, steps)
+    later = path.latents.clone()
+    later[:, 0, 2:] += 5
+    later[:, 1, 4:] -= 5
+    later[-1, :, :, 6:] += 5  # The final unused values are not carried out either.
+    assert torch.equal(before, current_log_probs(policy, Path(later, .3), steps))
+    later[1, 0, 1, 7] += 1  # While denoising they lead to the joints, so there they count.
+    assert not torch.equal(before[:, 0], current_log_probs(policy, Path(later, .3), steps)[:, 0])
+
+
+def test_log_probability_is_the_gaussian_one():
+    sample, mean = torch.randn(2, 3, 8), torch.randn(2, 3, 8)
+    expected = torch.distributions.Normal(mean, .4).log_prob(sample)
+    assert torch.allclose(executed_log_prob(sample, mean, .4, torch.tensor([3, 1]), False), torch.stack([expected[0].sum(), expected[1, :1].sum()]))
+    assert torch.allclose(executed_log_prob(sample, mean, .4, torch.tensor([3, 1]), True), torch.stack([expected[0, :, :6].sum(), expected[1, :1, :6].sum()]))
+
+
+def test_clipping_stops_the_pull_only_in_the_rewarded_direction():
+    old = torch.zeros(4)
+    new = torch.log(torch.tensor([1.5, 1.5, .5, .5])).requires_grad_()
+    losses, _ = clipped_losses(new, old, torch.tensor([1., -1., 1., -1.]), .2)
+    losses.sum().backward()
+    assert new.grad[0] == 0 and new.grad[3] == 0 and new.grad[1] != 0 and new.grad[2] != 0
+
+
+def test_the_gradient_matches_a_problem_with_a_known_answer():
+    """With a velocity linear in the latent the action is Gaussian, so the chance of success has a formula."""
+    count, scale, wanted, rows = 5, .5, .35, 400_000
+    slope, steps = .4, torch.full((rows,), 2)
+    push = torch.tensor(.3, dtype=torch.float64, requires_grad=True)
+
+    def velocity(latent, _):
+        return slope * latent + push.to(latent.dtype)
+
+    # Success: the first joint of step 1 ends above ``wanted``. Its mean and variance follow the denoising steps.
+    mean, variance = torch.zeros((), dtype=torch.float64), torch.ones((), dtype=torch.float64)
+    for i in range(count):
+        time, size = 1 - i / count, 1 / count
+        keep = 1 - size * (slope + scale ** 2 / 2 * (1 + (1 - time) * slope))
+        mean = keep * mean - size * push * (1 + scale ** 2 / 2 * (1 - time))
+        variance = keep ** 2 * variance + scale ** 2 * time * size
+    chance = .5 * torch.erfc((wanted - mean) / torch.sqrt(2 * variance))
+    truth, = torch.autograd.grad(chance, push)
+
+    torch.manual_seed(1)
+    latents = [torch.randn(rows, 4, 8)]
+    for i in range(count):
+        time, size = 1 - i / count, 1 / count
+        v = velocity(latents[-1], None).detach()
+        latents.append(latents[-1] - size * (v + scale ** 2 / 2 * (latents[-1] + (1 - time) * v)) + scale * math.sqrt(time * size) * torch.randn(rows, 4, 8))
+    path = Path(torch.stack(latents), scale)
+    success = (path.latents[-1][:, 1, 0] > wanted).float()
+    assert float(success.mean()) == pytest.approx(float(chance), abs=.004)
+
+    def estimate(counted):
+        push.grad = None
+        old = current_log_probs(velocity, path, counted)
+        policy_backward(velocity, path, counted, old, success - success.mean(), .2, 1 / rows)
+        return -float(push.grad)
+
+    print('gradient', estimate(steps), 'known answer', float(truth))
+    assert estimate(steps) == pytest.approx(float(truth), rel=.15)
+
+
+def test_an_update_makes_success_more_likely():
+    policy = Follower(3)
+    adam = torch.optim.Adam(policy.parameters(), 3e-3)
+
+    def rate(seed):
+        path = sample_path(policy, (4, 8), 4, .3, range(seed, seed + 512), 'cpu')
+        return path, path.latents[-1][:, 1, 0] > .5
+
+    first = float(rate(10 ** 6)[1].float().mean())
+    for update in range(60):
+        path, good = rate(update * 512)
+        value = torch.tensor(np.concatenate(advantages(good.reshape(64, 8).tolist())[0]), dtype=torch.float32)
+        steps = torch.full((512,), 2)
+        old = current_log_probs(policy, path, steps)
+        adam.zero_grad()
+        policy_backward(policy, path, steps, old, value, .2, 1 / 512)
+        adam.step()
+    assert float(rate(10 ** 6)[1].float().mean()) > first + .15
+    assert all(math.isfinite(float(row.sum())) for row in log_probs(policy, path, steps))
