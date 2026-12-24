@@ -172,6 +172,17 @@ def test_pushes_take_a_free_piece_to_open_table_past_the_others(arm):
         planner.plan_push(arm, on_top, 0, np.random.default_rng(0))
 
 
+def test_most_pushes_take_a_near_goal_with_full_room(arm, monkeypatch):
+    scene = planner.Scene((SLAB, BRICK), np.array([[.2, 0., REST, *FLAT], [.2, .04, REST, *FLAT]]), [])
+
+    def far(share):
+        monkeypatch.setattr(planner, 'ANY_LENGTH_SHARE', share)
+        plans = [planner.plan_push(arm, scene, 0, np.random.default_rng(seed)) for seed in range(12)]
+        return sum(np.linalg.norm(np.subtract(p['goal'], scene.centre(0)[:2])) > planner.PUSH_NEAR or p['goal_gap'] < planner.CLEAR_GAP for p in plans)
+
+    assert far(0) == 0 < far(1)
+
+
 def test_long_pushes_are_split_into_strokes(monkeypatch):
     monkeypatch.setattr(planner, 'push_stroke', lambda arm, cloud, centre, goal, seed, pieces: goal if goal[1] < 0 else None)
     slanted = planner.next_stroke(None, None, np.array([.2, 0., 0.]), [.25, .001], (0,))  # Straight on is impossible here.
