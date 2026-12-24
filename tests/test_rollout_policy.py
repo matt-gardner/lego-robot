@@ -1,5 +1,6 @@
 """Many episodes at once: every one is played in full whatever the slots do, and its noise is its own."""
 from pathlib import Path
+import pickle
 
 import numpy as np
 import pytest
@@ -64,7 +65,7 @@ class Renders:
         return len(self.queue)
 
     def ask(self, key, folder, look):
-        self.queue.append((key, dict(seed=look['seed'], frame=look['frame'])))
+        self.queue.append(pickle.loads(pickle.dumps((key, dict(seed=look['seed'], frame=look['frame'])))))  # As through a process.
 
     def ready(self, wait=0.):
         found, self.queue = self.queue[:3], self.queue[3:]

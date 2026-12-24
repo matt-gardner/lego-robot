@@ -278,7 +278,7 @@ class WristRenderer:
             # Rare: build and trace once more with room for this pile.
             self.capacity = max(self.capacity, solid * 5 // 4)
             self.print_capacity = max(self.print_capacity, printed * 2)
-            del self.query
+            self.__dict__.pop('query', None)  # The first pile may already be too large.
             self._build()
         return geometry, counts
 

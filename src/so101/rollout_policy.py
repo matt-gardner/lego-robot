@@ -162,9 +162,10 @@ class Known:
     limits: np.ndarray
 
 
-def play(episodes, known, clients, policy, renders, noise_scale=0., keep=False, most=32, patience=.004, silence=900.):
+def play(episodes, known, clients, policy, renders, noise_scale=0., keep=False, most=32, share=.6, hold=.3, patience=.004, silence=900.):
     """Run ``episodes`` on the slots of ``clients``. Fills in each outcome and, with ``keep``, each decision. Returns timings.
 
+    A batch waits until ``share`` of the running episodes are ready for it, at most ``hold`` seconds.
     A decision's noise comes from the episode's seed and the decision's number, so slots and batches do not matter.
     """
     import torch
@@ -208,15 +209,17 @@ def play(episodes, known, clients, policy, renders, noise_scale=0., keep=False, 
                 frame, start = round(float(arrays['time_s'][-1]) * 30), known[episode.start]
                 seed = int(np.random.SeedSequence([episode.seed, len(episode.decisions)]).generate_state(1)[0]) & 0x7fffffff
                 episode.decisions.append(dict(time_s=float(arrays['time_s'][-1]), rows=ROWS, applied=arrays['previous_applied'][-1], seed=seed))
-                renders.ask(place, start.folder, dict(frame=frame, seed=seed, joints=arrays['joints'], previous_applied=arrays['previous_applied'],
+                renders.ask(slots.index(place), start.folder, dict(frame=frame, seed=seed, joints=arrays['joints'], previous_applied=arrays['previous_applied'],
                                                       arm_poses=arrays['arm_poses'], body_poses=arrays['body_poses']))
         began = time.perf_counter()
-        fresh = renders.ready(patience)
+        fresh = [(slots[number], sample) for number, sample in renders.ready(patience)]  # Workers return copies, so keys are plain numbers.
+        if fresh and not rendered:
+            oldest = time.perf_counter()
         rendered += fresh
         clock['render_wait'] += time.perf_counter() - began
-        # Decide for what is there once nothing new came for a moment, or the batch is full.
-        if rendered and (len(rendered) >= most or not fresh or not renders.pending):
-            now, rendered = rendered[:most], rendered[most:]
+        # One decision costs the GPU nearly as much as sixteen, so wait for company, but not for a slow slot.
+        if rendered and (len(rendered) >= min(most, share * len(running)) or time.perf_counter() - oldest >= hold):
+            now, rendered, oldest = rendered[:most], rendered[most:], time.perf_counter()
             began = last = time.perf_counter()
             rows = [running[place].decisions[-1] for place, _ in now]
             chunks, path = policy.decide([sample for _, sample in now], [row['seed'] for row in rows], noise_scale)
