@@ -42,11 +42,12 @@ PUSH = (.03, .30)  # Push distances in metres; reach is the real limit.
 PUSH_PART = .04  # A first stroke that cannot reach the goal must get this far.
 JAW_FACE = np.array([-.005, 0., 0.])  # Middle of the closed jaws' broad side, seen from the grasp site.
 JAW_ROOM = .016  # Between the piece's outline and the grasp site while the jaws circle it.
-SAME_HEIGHT = .0045
+SAME_HEIGHT = .0045  # A hand farther than this above or below the next stroke's start must rise to get there.
 STEER_GAIN, STEER_MOST, STEER_UNTIL = 130., math.radians(60), .012  # Radians for each metre beside the jaws, at most; and metres from the goal.
 PUSH_GAP, CLEAR_GAP = .04, .07  # Least room around a push goal, and the room beyond which more is no better.
 STILL_STEP = .0002  # A piece that moves less than this between two camera frames is not being carried.
 CARRIED_ALONG = .08  # Another piece may come along this far with a placed one. Pieces that slipped off early came up to 65 mm.
+PUSH_NEAR, ANY_LENGTH_SHARE = .15, .25  # Longer pushes fail more often, so only this share of plans treats them alike.
 CLOSE_SHARE = 1 / 3  # Places that look for a goal beside other pieces first.
 CLOSE = 0.015  # Room between a piece at its goal and the nearest other piece that counts as beside it.
 
@@ -711,7 +712,8 @@ def plan_push(arm, scene, target, rng):
     """Push a free piece to open table, well away from the others.
 
     Nothing may lie on it, but it may lie on others. The goal keeps ``PUSH_GAP`` to every other piece. Ways that
-    lead past the other pieces come first, then the clearest goals; other pieces may still be pushed along.
+    lead past the other pieces come first. Among those, most plans take a goal within ``PUSH_NEAR`` that has full room
+    if there is one; the rest choose among all goals alike. Other pieces may still be pushed along.
     """
     if covered(scene, target):
         raise NoPlan('something lies on top of the piece')
@@ -721,6 +723,7 @@ def plan_push(arm, scene, target, rng):
     beside = others[others[:, 2] > cloud[:, 2].min() + .0015]
     level = cKDTree(beside[:, :2]) if len(beside) else None
     footprint = cloud[::3, :2]
+    any_length = rng.uniform() < ANY_LENGTH_SHARE
     options = []
     for angle in np.arange(24) * math.pi / 12 + rng.uniform(0, math.pi / 12):
         direction = np.array([math.cos(angle), math.sin(angle)])
@@ -730,10 +733,11 @@ def plan_push(arm, scene, target, rng):
                 continue
             gap = float(everything.query(footprint + direction * distance)[0].min())
             if gap >= PUSH_GAP:
-                blocked = level is not None and min(level.query(footprint + direction * d)[0].min() for d in np.arange(.01, distance, .01)) < .001
-                options.append(((blocked, distance * rng.uniform(0, 2) - 2 * min(gap, CLEAR_GAP)), goal, gap))  # Room counts more than a short way.
+                blocked = level is not None and min(level.query(footprint + direction * d)[0].min() for d in np.arange(.005, distance, .005)) < .002  # Surface points lie 2 mm apart.
+                later = not any_length and (distance > PUSH_NEAR or gap < CLEAR_GAP)
+                options.append(((blocked, later, distance * rng.uniform(0, 2) - 2 * min(gap, CLEAR_GAP)), goal, gap))  # Room counts more than a short way.
     why = 'no open table in reach'
-    for (blocked, _), goal, gap in sorted(options, key=lambda option: option[0])[:12]:
+    for (blocked, *_), goal, gap in sorted(options, key=lambda option: option[0])[:12]:
         stroke = push_from(arm, cloud, centre, goal, arm.home)
         if stroke is None or arm.ik([*goal, TABLE_Z + .02], 0., stroke['leave']) is None:
             why = 'push out of reach'
