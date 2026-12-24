@@ -1299,6 +1299,12 @@ below 1.5 g far under the friction limit. `tests/test_grip_limit.py` checks the
 limit on a pinched block from 0.1 to 150 g. A trusted but slow answer comes from
 `LEGOPHYS_SUBSTEP_SWEEPS=2048` (default 128).
 
+Known miss: in one push among 145 pieces (`pile_0218/traj_c3a460ca57606302c468`) the reference lets the piece
+go after 17 to 18 mm in five of five shifts of at most 0.05 mm, this setting
+carries it 63 mm in four of five. Only with `LEGOPHYS_GRIP_TOL` at 0 and
+`LEGOPHYS_GRIP_SETTLED=1e-4` together does it agree (18 mm); that is too slow
+for general use.
+
 `LEGOPHYS_FAST_ROWS=1` (off by default; always on with rounds around the arm)
 sweeps the pile with everything constant worked out beforehand
 (`src/fast_rows.rs`): same rows, order and laws, results equal up to rounding,
