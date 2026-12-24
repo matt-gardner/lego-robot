@@ -27,8 +27,10 @@ far; recorded targets succeeded in all that were tried.
 3. **Advantage.** Success minus the group's mean, divided by its spread. Groups that all succeed or all fail teach
    nothing and only move the curriculum.
 4. **Gradient.** Clipped policy loss over the denoising steps (`flow_rl.py`), plus an ordinary SFT batch from the
-   training view in every update, so the policy does not forget. Its weight is set so that both gradients have about
-   the same size at the start. One pass over the data, small learning rate, FP32 weights, gradient clip.
+   training view in every update, so the policy does not forget. Its weight starts where both gradients have about the
+   same size and is then fixed. In a small test, an SFT loss that pulled against the reward at this weight left little
+   progress, so the first run compares this weight with a smaller one. One pass over the data, small learning rate,
+   FP32 weights, gradient clip.
 5. **Undo rule.** If the policy ratio or the SFT validation error leaves its range, the update is undone. The ranges are
    fixed before the run, from the spread measured in the tests and in ordinary SFT training.
 

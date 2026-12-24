@@ -6,7 +6,7 @@ import pytest
 
 torch = pytest.importorskip('torch')
 
-from so101.control_model.rl_update import Path, advantages, clipped_losses, current_log_probs, executed_log_prob, log_probs, policy_backward, sample_path
+from so101.control_model.rl_update import Learner, Path, advantages, clipped_losses, current_log_probs, executed_log_prob, log_probs, policy_backward, sample_path
 
 
 def test_only_mixed_groups_teach_and_an_error_is_no_outcome():
@@ -35,8 +35,8 @@ def test_the_ratio_is_exactly_one_before_the_first_change_and_rows_keep_their_ow
     alone = sample_path(policy, (6, 8), 4, .3, [8], 'cpu')
     assert torch.allclose(path.latents[:, 1:2], alone.latents, atol=1e-6)
     old = current_log_probs(policy, path, steps)
-    _, ratios = policy_backward(policy, path, steps, old, torch.tensor([1., -1., 0.]), .2, 1.)
-    assert (ratios == 1).all()
+    _, ratios, found = policy_backward(policy, path, steps, old, torch.tensor([1., -1., 0.]), .2, 1.)
+    assert (ratios == 1).all() and torch.equal(found, old)
 
 
 def test_what_was_not_carried_out_does_not_count():
@@ -104,6 +104,55 @@ def test_the_gradient_matches_a_problem_with_a_known_answer():
 
     print('gradient', estimate(steps), 'known answer', float(truth))
     assert estimate(steps) == pytest.approx(float(truth), rel=.15)
+
+
+class Attempt:
+    def __init__(self, policy, seeds, noise=.3):
+        paths = [sample_path(policy, (4, 8), 4, noise, [seed], 'cpu').latents[:, 0] for seed in seeds]
+        self.success = bool(paths[-1][-1][1, 0] > .5)
+        self.decisions = [dict(sample=None, latents=latents, rows=2) for latents in paths]
+
+
+def learner(policy, rate=3e-3, **options):
+    pull = torch.nn.Parameter(torch.zeros(1))  # Stands for weights only the SFT batch reaches.
+    return Learner([*policy.parameters(), pull], lambda samples: policy, lambda: (pull - 1).square().sum(), rate, **options), pull
+
+
+def test_the_learner_improves_success_with_the_sft_pull_beside_it():
+    policy = Follower(3)
+    learn, pull = learner(policy, rate=5e-3, batch=32, most_change=5.)
+
+    def rate():
+        return float((sample_path(policy, (4, 8), 4, .3, range(10 ** 6, 10 ** 6 + 512), 'cpu').latents[-1][:, 1, 0] > .5).float().mean())
+
+    first, seed = rate(), 0
+    for _ in range(40):
+        groups = [[Attempt(policy, [seed + g * 8 + e]) for e in range(8)] for g in range(16)]
+        seed += 128
+        report = learn.update(groups, .3)
+        assert report['applied'] and report['mixed'] > 8
+    assert rate() > first + .1 and float(pull) > .05 and learn.sft_weight is not None and learn.undone == 0
+
+
+def test_a_step_that_changes_too_much_is_taken_back_completely():
+    policy = Follower(3)
+    learn, _ = learner(policy, rate=1., most_change=.5)
+    groups = [[Attempt(policy, [g * 8 + e, 1000 + g * 8 + e]) for e in range(8)] for g in range(4)]
+    before = [parameter.detach().clone() for parameter in learn.parameters]
+    report = learn.update(groups, .3)
+    assert report['undone'] and not report['applied'] and report['change_mean'] > .5
+    assert all(torch.equal(a, b) for a, b in zip(before, learn.parameters)) and not learn.optimizer.state_dict()['state']
+    assert learn.optimizer.param_groups[0]['lr'] == .5
+
+
+def test_without_a_mixed_group_nothing_changes():
+    policy = Follower(3)
+    learn, _ = learner(policy)
+    group = [Attempt(policy, [seed]) for seed in range(8)]
+    for attempt in group:
+        attempt.success = False
+    before = [parameter.detach().clone() for parameter in learn.parameters]
+    assert learn.update([group], .3)['why'] and all(torch.equal(a, b) for a, b in zip(before, learn.parameters))
 
 
 def test_an_update_makes_success_more_likely():

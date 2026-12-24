@@ -8,6 +8,7 @@ Only the steps of a chunk that were carried out count. An action step attends on
 ones cannot have changed what happened, and leaving them out is exact.
 """
 from dataclasses import dataclass
+import copy
 import math
 
 import numpy as np
@@ -95,20 +96,100 @@ def clipped_losses(new, old, advantage, clip):
 
 
 def policy_backward(velocity, path, steps, old, advantage, clip, scale):
-    """Add the gradient of one batch of decisions, ``scale`` times the sum of their losses. Returns loss and ratios.
+    """Add the gradient of one batch of decisions, ``scale`` times the sum of their losses. Returns loss, ratios and log-probs.
 
-    ``velocity`` may keep a shared prefix whose gradient is finished at the end, as the model's own does.
+    ``velocity`` may keep a shared prefix whose gradient is finished at the end, as the model's own does. Without
+    ``old`` the weights are still those that acted, and what is computed here is itself the old probability.
     """
     from so101.control_model.flow_rl import finish_velocity_backward
 
-    total, ratios = 0., []
-    for now, before in zip(log_probs(velocity, path, steps), old, strict=True):
-        losses, ratio = clipped_losses(now, before, advantage, clip)
+    total, ratios, found = 0., [], []
+    for i, now in enumerate(log_probs(velocity, path, steps)):
+        losses, ratio = clipped_losses(now, now.detach() if old is None else old[i], advantage, clip)
         loss = losses.sum() * scale
         if not torch.isfinite(loss):
             raise FloatingPointError('the policy loss is not finite')
         loss.backward()
         total += float(loss.detach())
         ratios.append(ratio)
+        found.append(now.detach())
     finish_velocity_backward(velocity)
-    return total, torch.stack(ratios)
+    return total, torch.stack(ratios), torch.stack(found)
+
+
+class Learner:
+    """One policy, its optimizer and the rule for taking an update back.
+
+    ``velocity(samples)`` gives the denoising function for a batch of samples, ``sft_loss()`` the loss of a fresh SFT
+    batch. An update is one optimizer step on all episodes of mixed groups together. Afterwards the change of every
+    decision's log-probability is measured; if it is on average larger than ``most_change``, the step is undone and
+    the learning rate halved.
+    """
+
+    def __init__(self, parameters, velocity, sft_loss, learning_rate, clip=.2, most_change=.5, gradient_clip=1., batch=16, device='cpu', settle=3):
+        self.parameters = [parameter for parameter in parameters if parameter.requires_grad]
+        self.velocity, self.sft_loss, self.clip, self.most_change = velocity, sft_loss, clip, most_change
+        self.gradient_clip, self.batch, self.device, self.settle = gradient_clip, batch, device, settle
+        self.optimizer = torch.optim.AdamW(self.parameters, lr=learning_rate, weight_decay=1e-10)
+        self.sft_weight, self.sizes, self.undone = None, [], 0
+
+    def _batches(self, rows, noise_scale):
+        for at in range(0, len(rows), self.batch):
+            some = rows[at:at + self.batch]
+            latents = torch.stack([row['latents'] for row, _ in some], 1).to(self.device)
+            yield (self.velocity([row['sample'] for row, _ in some]), Path(latents, noise_scale), torch.tensor([row['rows'] for row, _ in some], device=self.device),
+                   torch.tensor([value for _, value in some], dtype=torch.float32, device=self.device))
+
+    def _norm(self):
+        return float(torch.linalg.vector_norm(torch.stack([torch.linalg.vector_norm(p.grad.float()) for p in self.parameters if p.grad is not None])))
+
+    def update(self, groups, noise_scale):
+        """``groups`` holds the episodes of one start each. Returns what happened, ready for a log."""
+        values, mixed = advantages([[episode.success for episode in group] for group in groups])
+        rows = [(row, float(value)) for group, some in zip(groups, values, strict=True) for episode, value in zip(group, some, strict=True) if value for row in episode.decisions]
+        report = dict(groups=len(groups), mixed=mixed, decisions=len(rows), applied=False, undone=False)
+        if not rows:
+            return dict(report, why='no group had both successes and failures')
+        episodes = sum(int(bool(value)) for some in values for value in some)
+        self.optimizer.zero_grad(set_to_none=True)
+        loss, before = 0., []
+        for velocity, path, steps, advantage in self._batches(rows, noise_scale):
+            part, _, found = policy_backward(velocity, path, steps, None, advantage, self.clip, 1 / episodes)
+            loss, before = loss + part, [*before, found]
+        policy_norm = self._norm()
+        kept = [None if p.grad is None else p.grad.detach().clone() for p in self.parameters]
+        self.optimizer.zero_grad(set_to_none=True)
+        sft = self.sft_loss()
+        sft.backward()
+        sft_norm = self._norm()
+        if self.sft_weight is None:  # Both gradients of about the same size, from the first few updates.
+            self.sizes.append(policy_norm / max(sft_norm, 1e-12))
+        weight = self.sft_weight if self.sft_weight is not None else sum(self.sizes) / len(self.sizes)
+        if len(self.sizes) >= self.settle:
+            self.sft_weight = weight
+        for parameter, gradient in zip(self.parameters, kept, strict=True):
+            if parameter.grad is not None:
+                parameter.grad.mul_(weight)
+            if gradient is not None:
+                parameter.grad = gradient if parameter.grad is None else parameter.grad.add_(gradient)
+        total = float(torch.nn.utils.clip_grad_norm_(self.parameters, self.gradient_clip))
+        if not math.isfinite(total):
+            raise FloatingPointError('the gradient is not finite')
+        old = [parameter.detach().clone() for parameter in self.parameters]
+        memory = copy.deepcopy(self.optimizer.state_dict())
+        self.optimizer.step()
+        with torch.no_grad():
+            change = torch.cat([(current_log_probs(velocity, path, steps) - found).abs().flatten() for (velocity, path, steps, _), found in zip(self._batches(rows, noise_scale), before, strict=True)])
+        size, bad = float(change.mean()), not torch.isfinite(change).all()
+        report.update(policy_loss=loss, sft_loss=float(sft.detach()), policy_norm=policy_norm, sft_norm=sft_norm, sft_weight=weight, gradient_norm=total,
+                      change_mean=size, change_90=float(change.quantile(.9)) if len(change) < 10 ** 7 else None, learning_rate=self.optimizer.param_groups[0]['lr'])
+        if bad or size > self.most_change:
+            with torch.no_grad():
+                for parameter, value in zip(self.parameters, old, strict=True):
+                    parameter.copy_(value)
+            self.optimizer.load_state_dict(memory)
+            for group in self.optimizer.param_groups:
+                group['lr'] /= 2
+            self.undone += 1
+            return dict(report, undone=True)
+        return dict(report, applied=True)
