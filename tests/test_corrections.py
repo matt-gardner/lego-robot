@@ -214,3 +214,16 @@ def test_nearly_there_and_then_stay_is_learned_with_the_recorded_hold(lego_data)
     correct(lego_data, 'short', frames=DECISION + 60, rest=DECISION + 20)
     view, _ = publish_corrections(lego_data.root / 'corrections/first', main)
     assert max(spec['range'][0] + max(spec['offsets']) for spec in view.report['segments'].values() if spec['trajectory'].endswith('short')) < DECISION + 10  # Never past the end of what was recorded.
+
+
+def test_a_window_that_asks_for_a_jump_is_left_out():
+    from so101.corrections import LARGEST, within_reach
+
+    scale = dict(offset_std=np.ones((50, 6)).tolist())
+    rows = [dict(action=[0.] * 6, previous_applied=[0.] * 6) for _ in range(60)]
+    assert within_reach(rows, [3, 4, 5], scale) == [3, 4, 5]
+    rows[4] = dict(action=[0.] * 6, previous_applied=[LARGEST + 1] + [0.] * 5)  # The order was far off here and comes back at once.
+    assert within_reach(rows, [3, 4, 5], scale) == [3, 5]
+    rows[5] = dict(action=[0.] * 6, previous_applied=[0.] * 5 + [50.])  # The gripper presses; that is its grip.
+    assert within_reach(rows, [3, 4, 5], scale) == [3, 5]
+

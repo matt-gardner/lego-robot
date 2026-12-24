@@ -15,11 +15,12 @@ from pathlib import Path
 import numpy as np
 
 from so101.sft_view import HISTORY, HORIZON, SftView, continuous_ranges, publish, rows_digest, starts, upcoming_piles
-from so101.trajectory_data import iter_trajectories, policy_rows
+from so101.trajectory_data import encode_actions, iter_trajectories, policy_rows
 
 # When in a grasp the planner took over, and how often each is drawn. Hovering beside the piece is what the policy cannot leave.
 MOMENTS = {'hovering': .4, 'late': .3, 'early': .15, 'close and lift': .15}
 EVALUATION = 'evaluation only'
+LARGEST = 8.  # Most a target may differ from the one applied before it, in the usual spreads of its row. The error is squared, so one far beyond would rule its batch.
 TARGETS = 4  # Most targets of one state in a batch.
 NEEDED = ('attempt', 'decision', 'decision_tick', 'kind')
 
@@ -65,6 +66,14 @@ def windows_of(trajectory):
         if offsets:
             found.append(((low, high), rows, offsets))
     return found
+
+
+def within_reach(rows, offsets, normalization):
+    """The windows whose arm targets the model can be asked for: none further than ``LARGEST`` spreads from where the order was."""
+    if 'offset_std' not in normalization:
+        return offsets
+    actions, before = np.array([row['action'] for row in rows], np.float32), [row['previous_applied'] for row in rows]
+    return [i for i in offsets if np.abs(encode_actions(actions[i:i + HORIZON], np.asarray(before[i], np.float32), normalization)[:, :5]).max() <= LARGEST]
 
 
 def beginning(trajectory):
@@ -142,9 +151,14 @@ def publish_corrections(root, main, evaluation=False):
         added = {}
         if not reason:
             frame = decision_frame(trajectory)
+            jumps = 0
             for (low, high), rows, offsets in windows_of(trajectory):
+                usable = within_reach(rows, offsets, report['normalization'])
+                jumps += len(offsets) - len(usable)
+                if not (offsets := usable):
+                    continue
                 added[f'{name}/{low}-{high}'] = dict(trajectory=name, range=[low, high], offsets=offsets, rows_sha256=rows_digest(rows))
-            reason = '' if added else f'less than {HORIZON + 2} frames of the planner'
+            reason = '' if added else 'every window asks for a jump' if jumps else f'less than {HORIZON + 2} frames of the planner'
         if reason:
             skipped[rid if rid not in skipped else name] = reason
             continue
