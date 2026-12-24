@@ -97,6 +97,28 @@ def test_a_grasp_counts_once_the_piece_stayed_up_long_enough():
     assert play(trial('grasp', at((0, START, ()))))['furthest'] == 'never touched the piece'
 
 
+def test_a_grasp_recording_succeeds_once_its_piece_was_held_up_not_at_its_end():
+    from types import SimpleNamespace
+    from so101.policy_trial import recorded_success_tick
+
+    class Saved(dict):
+        observation_ticks = np.array([next_frame_tick(i) for i in range(240)])
+        command = dict(phrase='grasp', target_index=1)
+
+    height = np.zeros(240)
+    height[60:80], height[100:] = .02, np.linspace(.0101, .05, 140)  # First dropped again, then raised for good.
+    poses = np.zeros((240, 2, 7))
+    poses[:, 1, 2] = .3 + height
+    saved = Saved(body_poses_xyz_wxyz=poses)
+    assert recorded_success_tick(saved) == next_frame_tick(142)  # 1.4 s are 42 frames.
+    poses[120:, 1, 2] = .3
+    with pytest.raises(ValueError, match='never holds'):
+        recorded_success_tick(saved)
+    saved.command = dict(phrase='push', target_index=1)
+    with pytest.raises(ValueError, match='grasps'):
+        recorded_success_tick(saved)
+
+
 def test_a_placed_piece_must_have_been_lifted_and_be_let_go():
     goal, there = [.23, 0.], [.23, 0., REST]
     path = ((0, START, ()), (200, UP, (4, 5)), (600, there, (4, 5)))

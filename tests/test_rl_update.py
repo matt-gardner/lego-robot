@@ -7,7 +7,7 @@ import pytest
 
 torch = pytest.importorskip('torch')
 
-from so101.control_model.rl_update import Learner, Path, advantages, clipped_losses, current_log_probs, executed_log_prob, log_probs, policy_backward, sample_path
+from so101.control_model.rl_update import Learner, Path, advantages, clipped_losses, current_log_probs, executed_log_prob, length_advantages, log_probs, policy_backward, sample_path
 
 
 def test_only_mixed_groups_teach_and_an_error_is_no_outcome():
@@ -252,6 +252,75 @@ def test_a_restored_learner_takes_the_same_next_step():
     one(other, again, 5000)
     assert all(torch.equal(a, b) for a, b in zip(learn.parameters, other.parameters))
     assert learn.sizes == other.sizes and learn.sft_step()['applied']
+
+
+def test_time_wasted_counts_only_beyond_the_recording_and_only_in_groups_that_always_succeed():
+    values, ratios = length_advantages([[5., 6., 8., 20.], [3., 4., 5., 5.], None], [5., 5., 5.], .5)
+    assert values[0] == pytest.approx(.5 * (.45 - np.array([0, .2, .6, 1.]))) and values[0].sum() == pytest.approx(0)
+    assert values[1] is None and values[2] is None and ratios[1] == pytest.approx([.6, .8, 1., 1.])
+
+
+def timed(policy, successes, seed=0):
+    """Groups with these outcomes; the durations grow with the episode's number."""
+    groups = []
+    for g, group in enumerate(successes):
+        groups.append([Attempt(policy, [seed + 100 * g + e, seed + 1000 + 100 * g + e]) for e in range(len(group))])
+        for e, (attempt, success) in enumerate(zip(groups[-1], group)):
+            attempt.success, attempt.outcome = success, {'error': 'lost'} if success is None else dict(episode_s=5. + e)
+    return groups
+
+
+def test_time_wasted_is_added_to_a_gradient_of_the_mixed_groups_that_stays_the_same_to_the_bit():
+    good, bad, mixed, error = [True] * 8, [False] * 8, [True, False] * 4, [True] * 7 + [None]
+
+    def run(successes, weight, sft_weight=None):
+        torch.manual_seed(0)
+        policy, seen = Follower(3), []
+        learn, _ = learner(policy, rate=1e-3, batch=5, most_decisions=1, most_change=5., length_weight=weight)
+        learn.sft_weight, inner = sft_weight, learn._gradient
+
+        def watched(rows, *rest):
+            found = inner(rows, *rest)
+            seen.append(([value for _, value in rows], [None if p.grad is None else p.grad.clone() for p in learn.parameters], found))
+            return found
+
+        learn._gradient = watched
+        return learn.update(timed(policy, successes), .3, [6.] * len(successes)), seen, [p.detach().clone() for p in learn.parameters]
+
+    same = lambda a, b: all((x is None and y is None) or torch.equal(x, y) for x, y in zip(a, b, strict=True))
+    plain, (alone,), before = run([mixed, good, bad, mixed, error], 0.)
+    report, (first, second), after = run([mixed, good, bad, mixed, error], .5)
+    assert first[0] == alone[0] and same(first[1], alone[1]) and first[2][0] == alone[2][0] and all(torch.equal(a, b) for a, b in zip(first[2][1], alone[2][1], strict=True))
+    for key in ('groups', 'mixed', 'decisions', 'policy_norm', 'policy_loss', 'sft_norm'):
+        assert report[key] == plain[key], key
+    assert not same(after, before) and 'length_norm' not in plain
+    assert report['length_groups'] == report['all_success'] == 1 and report['length_decisions'] == 8 and report['length_time_ratio'] == pytest.approx(8.5 / 6)
+    assert report['length_share'] == pytest.approx(report['length_norm'] / report['policy_norm']) and report['length_norm'] > 0
+    # Its part of the whole gradient, recomputed from the two gradients and the SFT one, which here reaches one weight alone.
+    dot = lambda a, b: sum(float((x * y).sum()) for x, y in zip(a, b, strict=True) if x is not None and y is not None)
+    sft = (report['sft_norm'] * report['sft_weight']) ** 2
+    whole = dot(first[1], first[1]) + 2 * dot(first[1], second[1]) + dot(second[1], second[1]) + sft
+    assert report['length_of_total'] == pytest.approx((dot(first[1], second[1]) + dot(second[1], second[1])) / whole, rel=1e-4)
+    assert report['gradient_norm'] == pytest.approx(math.sqrt(whole), rel=1e-4)
+    # Nobody slower than the recording: exactly the step without the option.
+    fast = [[True] * 2, mixed]
+    assert same(run(fast, .5)[2], run(fast, 0.)[2]) and run(fast, .5)[0]['length_groups'] == run(fast, .5)[0]['length_of_total'] == 0
+    # Without any mixed group the wasted time alone teaches; without the option nothing does.
+    only, parts, _ = run([good, bad], .5, sft_weight=1e-9)
+    assert only['length_of_total'] == pytest.approx(1)
+    assert only['applied'] and only['mixed'] == 0 and len(parts) == 1 and only['length_share'] is None and run([good, bad], 0., sft_weight=1.)[0]['why']
+
+
+def test_less_time_is_wasted_after_an_update():
+    """The gradient's direction: what the fast episodes did becomes more likely, what the slow ones did less."""
+    policy = Follower(3)
+    learn, _ = learner(policy, rate=1e-3, length_weight=.5, most_change=5.)
+    learn.sft_weight = 0.
+    groups = timed(policy, [[True] * 8] * 4)
+    chance = lambda which: sum(float(current_log_probs(policy, Path(row['latents'][:, None], .3), torch.tensor([2])).sum()) for group in groups for e in which for row in group[e].decisions)
+    before = chance((0, 1)), chance((6, 7))
+    assert learn.update(groups, .3, [6.] * 4)['applied']
+    assert chance((0, 1)) - before[0] > 0 > chance((6, 7)) - before[1]
 
 
 def test_without_a_mixed_group_nothing_changes():

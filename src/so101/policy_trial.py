@@ -65,6 +65,23 @@ def start_tick(trajectory, phase, offset_s=0., occurrence=0):
     return tick
 
 
+def recorded_success_tick(trajectory):
+    """When a trial that moved exactly like this grasp recording would have ended as a success.
+
+    That is earlier than the recording's end, which completes the whole lift before it holds. Taken from the saved
+    poses at camera frames, where a trial is judged too.
+    """
+    if trajectory.command['phrase'] != 'grasp':
+        raise ValueError('only for grasps so far')
+    height, ticks = trajectory['body_poses_xyz_wxyz'][:, trajectory.command['target_index'], 2], trajectory.observation_ticks
+    up = height - height[0] >= LIFTED
+    for begin in np.flatnonzero(up & ~np.r_[False, up[:-1]]):
+        end = int(np.searchsorted(ticks, ticks[begin] + HOLD_TICKS['grasp']))
+        if end < len(ticks) and up[begin:end + 1].all():
+            return int(ticks[end])
+    raise ValueError('the recording never holds its piece raised for long enough')
+
+
 class PolicyTrial:
     """``observe`` returns what has been measured since the last call; ``run`` executes targets until the next one.
 

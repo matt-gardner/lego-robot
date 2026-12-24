@@ -39,6 +39,22 @@ def advantages(groups):
     return values, mixed
 
 
+def length_advantages(groups, references, weight):
+    """Per episode of a group that succeeded throughout, how much less time it wasted than its group, times ``weight``.
+
+    ``groups`` holds one list of durations per start, or None for a group that did not succeed throughout;
+    ``references`` the duration of the recording from there. Up to that nothing is wasted, so being faster gains
+    nothing. Not divided by the spread: small differences are to count little. Returns the values and time ratios.
+    """
+    values, ratios = [], []
+    for times, reference in zip(groups, references, strict=True):
+        ratio = None if times is None else np.asarray(times, float) / reference
+        wasted = None if ratio is None else np.clip(ratio - 1, 0, 1)
+        values.append(None if ratio is None or not wasted.any() else weight * (wasted.mean() - wasted))
+        ratios.append(ratio)
+    return values, ratios
+
+
 def executed_log_prob(sample, mean, std, steps, final):
     """Log-probability per row of the first ``steps[row]`` action steps; in the ``final`` denoising step only of the joints."""
     counted = torch.arange(sample.shape[1], device=sample.device)[None] < steps[:, None]
@@ -140,7 +156,8 @@ class Learner:
     """
 
     def __init__(self, parameters, velocity, sft_loss, learning_rate, clip=.2, most_change=.5, gradient_clip=1., batch=16, device='cpu', settle=3,
-                 sft_share=1., most_decisions=None, seed=0, tries=1, rates=(), phase=lambda name: None):
+                 sft_share=1., most_decisions=None, seed=0, tries=1, rates=(), phase=lambda name: None, length_weight=0.):
+        self.length_weight = length_weight  # Of time wasted in groups that succeeded throughout; 0 leaves those out.
         self.phase = phase  # Told the name of each part of an update as it begins.
         self.waits, self.at_step = (30, 60, 120, 240), None  # Seconds before an update that ran out of memory is tried again.
         self.tries, self.rates = tries, tuple(rates)
@@ -192,7 +209,16 @@ class Learner:
     def _norm(self):
         return float(torch.linalg.vector_norm(torch.stack([torch.linalg.vector_norm(p.grad.float()) for p in self.parameters if p.grad is not None])))
 
-    def update(self, groups, noise_scale):
+    def _gradient(self, rows, noise_scale, scale):
+        """Add the gradient of ``rows``. Returns the loss, the log-probabilities of every batch and the most memory held."""
+        loss, found, peak = 0., [], 0
+        for velocity, path, steps, advantage in self._batches(rows, noise_scale):
+            part, _, now = policy_backward(velocity, path, steps, None, advantage, self.clip, scale)
+            peak = max(peak, _held())
+            loss, found = loss + part, [*found, now]
+        return loss, found, peak
+
+    def update(self, groups, noise_scale, references=None):
         """One update, tried again from the same state if the graphics memory runs out, as it may when other programs share it.
 
         A lost command buffer can show up as numbers that are not finite instead of as an error, so those count too.
@@ -201,7 +227,7 @@ class Learner:
         for attempt, wait in enumerate((*self.waits, None)):
             self.at_step = None
             try:
-                report = self._update(groups, noise_scale)
+                report = self._update(groups, noise_scale, references)
                 return dict(report, memory_errors=attempt)
             except (RuntimeError, FloatingPointError) as error:
                 if wait is None or not (isinstance(error, FloatingPointError) or 'memory' in str(error).lower()):
@@ -219,26 +245,45 @@ class Learner:
             tidy(0)
             time.sleep(wait)
 
-    def _update(self, groups, noise_scale):
-        """``groups`` holds the episodes of one start each. Returns what happened, ready for a log."""
+    def _update(self, groups, noise_scale, references=None):
+        """``groups`` holds the episodes of one start each, ``references`` the recordings' durations. Returns what happened, ready for a log.
+
+        Time wasted in groups that succeeded throughout is a part of its own, added to the finished gradient of the
+        mixed groups and divided by the same number of episodes. So it cannot change what the mixed ones contribute.
+        """
         values, mixed = advantages([[episode.success for episode in group] for group in groups])
         rows = [pair for group, some in zip(groups, values, strict=True) for episode, value in zip(group, some, strict=True) if value for pair in self._decisions(episode, float(value))]
         report = dict(groups=len(groups), mixed=mixed, decisions=len(rows), applied=False, undone=False)
-        if not rows:
-            return dict(report, why='no group had both successes and failures')
-        episodes = sum(int(bool(value)) for some in values for value in some)
+        episodes, length_rows = sum(int(bool(value)) for some in values for value in some), []
+        if self.length_weight:
+            times = [[episode.outcome['episode_s'] for episode in group] if all(episode.success for episode in group) else None for group in groups]
+            wasted, ratios = length_advantages(times, references, self.length_weight)
+            used = [(group, some, ratio) for group, some, ratio in zip(groups, wasted, ratios, strict=True) if some is not None and some.any()]
+            length_rows = [pair for group, some, _ in used for episode, value in zip(group, some, strict=True) if value for pair in self._decisions(episode, float(value))]
+            episodes = episodes or sum(int(bool(value)) for _, some, _ in used for value in some)
+            succeeded = [ratio for ratio in ratios if ratio is not None]
+            report.update(all_success=len(succeeded), all_success_time_ratio=float(np.mean(succeeded)) if succeeded else None, length_groups=len(used),
+                          length_time_ratio=float(np.mean([ratio for _, _, ratio in used])) if used else None, length_decisions=len(length_rows), length_norm=0., length_share=0., length_of_total=0.)
+        if not rows and not length_rows:
+            return dict(report, why='no group had both successes and failures' + (' or wasted time' if self.length_weight else ''))
+        parts = [part for part in (rows, length_rows) if part]
         self.optimizer.zero_grad(set_to_none=True)
         self.phase('gradient')
         tidy(0)  # What playing the episodes left behind.
         loss, before, peak, clock = 0., [], _held(), [time.perf_counter()]
-        for velocity, path, steps, advantage in self._batches(rows, noise_scale):
-            part, _, found = policy_backward(velocity, path, steps, None, advantage, self.clip, 1 / episodes)
-            peak = max(peak, _held())
-            loss, before = loss + part, [*before, found]
-        policy_norm = self._norm()  # Reading a number waits for the GPU, so the times are real.
+        policy_norm, kept, extra = 0., [None] * len(self.parameters), None
+        for part in parts:
+            added, found, most = self._gradient(part, noise_scale, 1 / episodes)
+            peak, before, norm = max(peak, most), [*before, *found], self._norm()  # Reading a number waits for the GPU, so the times are real.
+            here = [None if p.grad is None else p.grad.detach().clone() for p in self.parameters]
+            if part is rows:
+                loss, policy_norm, kept = added, norm, here
+            else:
+                extra = here
+                report.update(length_norm=norm, length_share=norm / policy_norm if policy_norm else None)
+            del here
+            self.optimizer.zero_grad(set_to_none=True)
         clock.append(time.perf_counter())
-        kept = [None if p.grad is None else p.grad.detach().clone() for p in self.parameters]
-        self.optimizer.zero_grad(set_to_none=True)
         tidy()
         self.phase('sft')
         sft = self.sft_loss()
@@ -248,7 +293,7 @@ class Learner:
         sft_norm = self._norm()
         clock.append(time.perf_counter())
         if self.sft_weight is None:  # The SFT gradient gets ``sft_share`` times the policy gradient's size, from the first few updates.
-            self.sizes.append(self.sft_share * policy_norm / max(sft_norm, 1e-12))
+            self.sizes.append(self.sft_share * (policy_norm or report['length_norm']) / max(sft_norm, 1e-12))
         weight = self.sft_weight if self.sft_weight is not None else sum(self.sizes) / len(self.sizes)
         if len(self.sizes) >= self.settle:
             self.sft_weight = weight
@@ -258,6 +303,18 @@ class Learner:
             if gradient is not None:
                 parameter.grad = gradient if parameter.grad is None else parameter.grad.add_(gradient)
         del kept, gradient  # Another whole copy of the model.
+        if extra is not None:
+            # How much of the whole each part makes up: its projection on the sum. These add up to 1, and the limit on the norm keeps them.
+            along = whole = 0.
+            for parameter, gradient in zip(self.parameters, extra, strict=True):
+                if gradient is not None:
+                    parameter.grad = gradient.clone() if parameter.grad is None else parameter.grad.add_(gradient)
+                    along += (gradient.float() * parameter.grad.float()).sum()
+                if parameter.grad is not None:
+                    whole += parameter.grad.float().square().sum()
+            report.update(length_of_total=float(along / whole))
+            del gradient
+        del extra
         tidy()
         total = float(torch.nn.utils.clip_grad_norm_(self.parameters, self.gradient_clip))
         if not math.isfinite(total):
@@ -272,8 +329,9 @@ class Learner:
                 group['lr'] = rate
             self.optimizer.step()
             with torch.no_grad():
-                moved = torch.cat([(current_log_probs(velocity, path, steps) - found)[:, :len(rows) - i * self.batch].flatten()
-                                   for i, ((velocity, path, steps, _), found) in enumerate(zip(self._batches(rows, noise_scale), before, strict=True))])
+                batches = ((len(part) - i * self.batch, batch) for part in parts for i, batch in enumerate(self._batches(part, noise_scale)))
+                moved = torch.cat([(current_log_probs(velocity, path, steps) - found)[:, :real].flatten()
+                                   for (real, (velocity, path, steps, _)), found in zip(batches, before, strict=True)])
             change, ratio = moved.abs(), moved.exp()
             size = float(change.mean()) if torch.isfinite(change).all() else math.inf
             tried.append(dict(learning_rate=rate, change_mean=size, change_90=float(np.percentile(change.float().cpu().numpy(), 90)), ratio_min=float(ratio.min()), ratio_max=float(ratio.max()),

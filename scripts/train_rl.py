@@ -46,13 +46,15 @@ class Recordings(Sequence):
 class Stock:
     """Asks the server for starts ahead of need, so that choosing never waits for preparation."""
 
-    def __init__(self, client, curriculum, recordings, command, seed, ahead):
+    def __init__(self, client, curriculum, recordings, command, seed, ahead, timed=False):
+        self.timed, self.reference_s = timed, {}  # With ``timed``, how long each start's recording takes from there to its success.
         self.client, self.curriculum, self.recordings, self.command, self.ahead = client, curriculum, recordings, command, ahead
         self.rng, self.asked, self.known, self.refused, self.count = np.random.default_rng(seed), {}, {}, Counter(), 0
         self.tag = int(time.time())
 
     def fill(self):
         """Take in what is ready and order what will be missing."""
+        from so101.policy_trial import DT, recorded_success_tick
         from so101.rl_starts import STEP_S
         from so101.rollout_policy import Known
 
@@ -61,6 +63,8 @@ class Stock:
             if row.get('ready'):
                 self.curriculum.starts.append(start)
                 self.known[start.name] = Known(trajectory.folder, trajectory.joint_limits)
+                if self.timed:
+                    self.reference_s[start.name] = (recorded_success_tick(trajectory) - row['late']['tick']) * DT
             else:
                 self.refused[row['refused'].split(':')[0]] += 1
         front = self.curriculum.fronts[self.command].before_s
@@ -269,6 +273,7 @@ def arguments():
     parser.add_argument('--each', type=int, default=8)
     parser.add_argument('--easier', type=float, default=0., help='share of groups that start later than the front')
     parser.add_argument('--whole', type=float, default=0., help='share of groups that start at the very beginning')
+    parser.add_argument('--length-weight', type=float, default=0., help='in groups that succeed throughout, how much time beyond the recording\'s own counts against an episode')
     parser.add_argument('--noise', type=float, default=.1)
     parser.add_argument('--rates', type=float, nargs='*', default=(3e-7, 1e-6, 3e-6), help='compared on the first gradient; the largest that stays within half of --most-change is used')
     parser.add_argument('--learning-rate', type=float, default=1e-6, help='for the control, or without --rates; 1e-5 changed log-probabilities by 4.4 on average in one step')
@@ -326,7 +331,7 @@ def main():
     evaluation = Evaluation(args.eval_server, small(True), (args.command,)) if args.eval_server else None
     learner = Learner(policy.parameters(), lambda samples: policy.model._rl_velocity_function(learning.observation(samples)), sft.loss, args.learning_rate,
                       most_change=args.most_change, batch=args.batch, device='mps', sft_share=args.sft_share, most_decisions=args.decisions, seed=args.seed,
-                      tries=4, rates=() if args.control else args.rates, phase=lambda name: memory.phase(name))
+                      length_weight=args.length_weight, tries=4, rates=() if args.control else args.rates, phase=lambda name: memory.phase(name))
 
     def fingerprint():
         """Of everything a restart must bring back exactly: weights, optimizer and curriculum."""
@@ -371,7 +376,7 @@ def main():
         info = client.hello()
         if info['mode'] != 'training':
             raise SystemExit('episodes to learn from need a server in training mode')
-        stock = Stock(client, curriculum, small(False, args.command), args.command, args.seed + first, dict(easier=args.groups // 2 if args.easier else 0, whole=3 if args.whole else 0, front=3 * args.groups))
+        stock = Stock(client, curriculum, small(False, args.command), args.command, args.seed + first, dict(easier=args.groups // 2 if args.easier else 0, whole=3 if args.whole else 0, front=3 * args.groups), timed=bool(args.length_weight))
         stock.wait(args.groups)
     update, why = first, 'an error'
 
@@ -403,7 +408,7 @@ def main():
                 stock.fill()  # Prepared while the learner works.
                 row.update(curriculum.summary(update))
                 again = time.time()
-                row.update(learner.update([group for _, group in groups], args.noise), learn_s=time.time() - again, refused=dict(stock.refused))
+                row.update(learner.update([group for _, group in groups], args.noise, [stock.reference_s[start.name] for start, _ in groups] if args.length_weight else None), learn_s=time.time() - again, refused=dict(stock.refused))
             learned += time.time() - now
             row.update(learned_s=learned, least_available_gb=memory.take(), process_peak_gb=sft.loader.pool.watch.data['peak_with_parent_bytes'] / 1e9)
             note('log.jsonl', row)
