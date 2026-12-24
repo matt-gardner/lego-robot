@@ -175,9 +175,11 @@ class Learner:
         self.rng.bit_generator.state = state['rng']
 
     def _batches(self, rows, noise_scale):
+        """Always ``self.batch`` rows: the last batch is filled up with a repeated row of advantage 0, which adds no gradient."""
         for at in range(0, len(rows), self.batch):
             tidy()
             some = rows[at:at + self.batch]
+            some = [*some, *[(some[-1][0], 0.)] * (self.batch - len(some))]
             latents = torch.stack([row['latents'] for row, _ in some], 1).to(self.device)
             yield (self.velocity([row['sample'] for row, _ in some]), Path(latents, noise_scale), torch.tensor([row['rows'] for row, _ in some], device=self.device),
                    torch.tensor([value for _, value in some], dtype=torch.float32, device=self.device))
@@ -229,7 +231,8 @@ class Learner:
         memory = copy.deepcopy(self.optimizer.state_dict())
         self.optimizer.step()
         with torch.no_grad():
-            moved = torch.cat([(current_log_probs(velocity, path, steps) - found).flatten() for (velocity, path, steps, _), found in zip(self._batches(rows, noise_scale), before, strict=True)])
+            moved = torch.cat([(current_log_probs(velocity, path, steps) - found)[:, :len(rows) - i * self.batch].flatten()
+                               for i, ((velocity, path, steps, _), found) in enumerate(zip(self._batches(rows, noise_scale), before, strict=True))])
         change, ratio = moved.abs(), moved.exp()
         size, bad = float(change.mean()), not torch.isfinite(change).all()
         clock.append(time.perf_counter())

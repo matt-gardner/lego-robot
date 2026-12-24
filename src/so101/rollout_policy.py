@@ -103,9 +103,9 @@ class Renders:
 
 
 class BatchPolicy:
-    def __init__(self, loaded, device='mps'):
+    def __init__(self, loaded, device='mps', sizes=(8, 16, 24, 32)):
         self.policy, self.config, self.normalization = loaded
-        self.device = device
+        self.device, self.sizes = device, sizes
 
     def observation(self, samples):
         """The model's inputs for these samples, prepared by the training code itself."""
@@ -120,20 +120,27 @@ class BatchPolicy:
             return supervised_batch_losses(self.policy, batch, self.config, self.device, 'blind', False, 1., 1., 1., .1, micro_batch_size=2, inputs_only=True)
 
     def decide(self, samples, seeds, noise_scale=0.):
-        """Normalized action chunks ``[rows, 50, 6]`` and, with noise, the ``Path`` that led to them."""
+        """Normalized action chunks ``[rows, 50, 6]`` and, with noise, the ``Path`` that led to them.
+
+        Batches are filled up to one of ``sizes`` with repeated rows, whose results are dropped. On the Mac's GPU every new
+        batch size takes memory that is not given back.
+        """
         import torch
 
         from so101.control_model.rl_update import sample_path, tidy
 
         tidy()
+        real = len(samples)
+        extra = next((size for size in self.sizes if size >= real), real) - real
+        samples, seeds = [*samples, *[samples[-1]] * extra], [*seeds, *[seeds[-1]] * extra]
         observation, model = self.observation(samples), self.policy.model
         shape, count = (self.policy.config.chunk_size, self.policy.config.max_action_dim), self.policy.config.num_steps
         with torch.no_grad():
             if noise_scale:
-                path = sample_path(model._rl_velocity_function(observation), shape, count, noise_scale, seeds, self.device)
+                path = sample_path(model._rl_velocity_function(observation), shape, count, noise_scale, seeds, self.device).rows(slice(real))
                 return path.latents[-1][..., :6].float().cpu().numpy(), path
             noise = torch.stack([torch.randn(shape, generator=torch.Generator().manual_seed(int(seed))) for seed in seeds]).to(self.device)
-            return model.sample_actions_entity(*observation, noise=noise, return_tracking=False)[0][..., :6].float().cpu().numpy(), None
+            return model.sample_actions_entity(*observation, noise=noise, return_tracking=False)[0][:real, :, :6].float().cpu().numpy(), None
 
     def targets(self, chunk, previous_applied, limits):
         """One chunk as joint targets in radians."""

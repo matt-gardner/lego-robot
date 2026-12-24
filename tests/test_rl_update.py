@@ -146,6 +146,19 @@ def test_a_step_that_changes_too_much_is_taken_back_completely():
     assert learn.optimizer.param_groups[0]['lr'] == .5
 
 
+def test_filling_up_the_last_batch_changes_nothing():
+    reports, weights = [], []
+    for batch in (24, 32, 48):  # 32 decisions: filled up by 16, by none, and again by 16.
+        torch.manual_seed(0)
+        policy = Follower(3)
+        learn, _ = learner(policy, rate=.01, batch=batch)
+        reports.append(learn.update([[Attempt(policy, [g * 8 + e, 1000 + g * 8 + e]) for e in range(8)] for g in range(2)], .3))
+        weights.append(torch.cat([parameter.detach().flatten() for parameter in learn.parameters]))
+    assert reports[0]['decisions'] == 32 and reports[0]['applied']
+    for report, weight in zip(reports[1:], weights[1:]):
+        assert torch.allclose(weight, weights[0], atol=1e-6) and report['change_mean'] == pytest.approx(reports[0]['change_mean'], rel=1e-3)
+
+
 def test_a_few_decisions_stand_for_all_on_average():
     learn, _ = learner(Follower(3), rate=.01, most_decisions=3, seed=1)
 
