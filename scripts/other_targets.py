@@ -67,7 +67,7 @@ def ask(arm, slot, moment, target, own, toward, tries):
         trial = slot.begin(moment)
         return trial if target == own else retarget(trial, target)
     done = []
-    for report, going in continuation.corrections(begin, toward, tries):
+    for report, going in continuation.corrections(begin, toward, tries, most=5):
         done.append(report)
     return done, going
 

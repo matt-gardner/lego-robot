@@ -427,7 +427,7 @@ def demo_joints(demo):
     return demo.world.joints()
 
 
-def small_move(begin, toward, pressed):
+def small_move(begin, toward, pressed, most=MOST_TRIES):
     """The shortest way that works. Yields everything tried, the chosen one last.
 
     A way's length is known before it is tried and pushing only adds to it. So once one has worked, only shorter ones
@@ -439,7 +439,7 @@ def small_move(begin, toward, pressed):
     first.look()
     best, failed, tried = None, [], 0
     for plan in first.small_moves():
-        if tried == MOST_TRIES or best and plan['length'] * 1e3 >= best[0]['whole_cost_mm']:
+        if tried >= most or best and plan['length'] * 1e3 >= best[0]['whole_cost_mm']:
             break
         heights = [rise for rise, _ in failed]
         if any(plan['bend'] <= rise and heights.count(rise) >= ENOUGH for rise in heights):
@@ -464,30 +464,36 @@ def small_move(begin, toward, pressed):
         yield dict(kind='small move', success=False, no_plan=True, why='no plan: no free small move'), first
 
 
-def corrections(begin, toward, tries=4, pressed=False, closing=False):
+def corrections(begin, toward, tries=4, pressed=False, closing=False, most=math.inf):
     """Try to finish the grasp from one moment. Yields ``(report, continuation)`` for everything tried, ending with the one to take if any worked.
 
-    ``begin()`` gives a fresh episode standing at that moment. Each kind that applies gets up to ``tries`` different grasps.
+    ``begin()`` gives a fresh episode standing at that moment. Each kind that applies gets up to ``tries`` different grasps,
+    and all together about ``most``: where many have failed, what works in the end is nothing a picture could tell.
     ``pressed``: both jaws press on the piece. ``closing``: the other hand means to close its jaws right now.
     """
-    first = Continuation(begin(), toward, pressed)
+    first, done = Continuation(begin(), toward, pressed), 0
     touches = bool(first.touches)
     kinds = ['carry on'] if pressed or closing and first.surrounds() else []
     kinds += ['small move', 'back up'] if first.touches else ['straight', 'small move', 'back up']
     for kind in kinds:
+        if done >= most:
+            return
         if kind == 'small move':
             first, worked = None, False
-            for report, going in small_move(begin, toward, pressed):
+            for report, going in small_move(begin, toward, pressed, min(MOST_TRIES, most - done)):
                 yield report, going
-                worked = report['success']
+                done, worked = done + 1, report['success']
             if worked:
                 return
             continue
         for height in BACK_UP if kind == 'back up' else (None,):
             skip = []
             for _ in range(1 if kind == 'carry on' else tries if height in (None, BACK_UP[-1]) else min(tries, ENOUGH)):
+                if done >= most:
+                    return
                 going, first = first or Continuation(begin(), toward, pressed), None
                 report = going.run(kind, skip, height=height)
+                done += 1
                 yield report, going
                 if report['success']:
                     return

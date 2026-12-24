@@ -214,7 +214,7 @@ def study(args, arm, attempt):
         if args.before_contact and (closed or recorder.touched_piece or continuation.arm_touches(recorder.world)):
             break
         pressed = continuation.both_jaws_press(recorder)
-        for report, going in continuation.corrections(lambda: slot.begin(moment), toward, args.tries, pressed, continuation.shut(policy[:EVERY + 1]) is not None):
+        for report, going in continuation.corrections(lambda: slot.begin(moment), toward, args.tries, pressed, continuation.shut(policy[:EVERY + 1]) is not None, args.most):
             row['tries'].append(report)
             row.update(touches=len(going.touches), touches_target=trial.demo.target in going.touches, pressed=going.pressed)
         last = row['tries'][-1]
@@ -272,6 +272,7 @@ def main():
     parser.add_argument('out', type=Path)
     parser.add_argument('--processes', type=int, default=8)
     parser.add_argument('--tries', type=int, default=4, help='different grasps to try in each way')
+    parser.add_argument('--most', type=float, default=math.inf, help='ways to try at one decision altogether')
     parser.add_argument('--only', nargs='+')
     parser.add_argument('--first-decision', type=int, default=0, help='leave out earlier ones')
     parser.add_argument('--per-attempt', type=int, help='only this many decisions of each attempt, those with the hand low beside the piece first (see so101.correction_selection)')

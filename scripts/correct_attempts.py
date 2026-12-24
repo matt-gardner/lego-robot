@@ -84,6 +84,7 @@ def main():
     parser.add_argument('--failed-only', action='store_true', help='leave out attempts that succeeded')
     parser.add_argument('--redo', type=Path, help='an earlier decisions folder to take over what worked without backing up')
     parser.add_argument('--tries', type=int, default=4)
+    parser.add_argument('--most', type=float, default=8, help='ways to try at one decision; what works after many failures is not chosen anyway')
     args = parser.parse_args()
     began, out, attempts = time.time(), args.out, [row for row in read_attempts(args.attempts) if not (args.failed_only and row.get('success'))]
     args.out, args.corrections, args.first_decision, args.before_contact = out / 'decisions', out / 'all', 0, False
