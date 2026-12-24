@@ -173,9 +173,12 @@ def test_pushes_take_a_free_piece_to_open_table_past_the_others(arm):
 
 
 def test_long_pushes_are_split_into_strokes(monkeypatch):
-    monkeypatch.setattr(planner, 'push_stroke', lambda arm, cloud, centre, goal, seed: goal if goal[1] < 0 else None)
+    monkeypatch.setattr(planner, 'push_stroke', lambda arm, cloud, centre, goal, seed, pieces: goal if goal[1] < 0 else None)
     slanted = planner.next_stroke(None, None, np.array([.2, 0., 0.]), [.25, .001], (0,))  # Straight on is impossible here.
     assert slanted[1] < 0 and np.linalg.norm(slanted - [.25, .001]) < .05
+    monkeypatch.setattr(planner, 'push_stroke', lambda arm, cloud, centre, goal, seed, pieces: goal if pieces is None or goal[1] < 0 else None)
+    seen = [planner.next_stroke(None, None, np.array([.2, 0., 0.]), [.25, .001], (0,), pieces)[1] for pieces in (None, 'pile')]
+    assert seen[0] > 0 > seen[1]  # A slanted stroke that spares the camera comes before the straight one.
     centre = np.array([.2, 0., 0.])
     np.testing.assert_allclose(planner.push_leg(centre, [.2, .08]), [.2, .08])
     np.testing.assert_allclose(planner.push_leg(centre, [.2, .15]), [.2, planner.PUSH_LEG])

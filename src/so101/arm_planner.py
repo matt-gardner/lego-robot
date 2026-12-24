@@ -562,11 +562,12 @@ def table_points(centre, half=.04, spacing=.003):
     return np.c_[centre[0] + x.ravel(), centre[1] + y.ravel(), np.full(x.size, TABLE_Z - 2 * TOUCH)]
 
 
-def push_stroke(arm, cloud, centre, goal, seed, gap=.006, tip=.007):
+def push_stroke(arm, cloud, centre, goal, seed, gap=.006, tip=.007, pieces=None):
     """Closed-jaw stroke that slides a piece from ``centre`` to ``goal``.
 
     The stroke is measured from where the fingers first meet the piece on this
     line, which for a bent or hollow piece is not the edge of its outline.
+    With ``pieces`` the hand turns so that the wrist camera stays out of them.
     """
     travel = np.asarray(goal) - centre[:2]
     length = np.linalg.norm(travel)
@@ -593,6 +594,8 @@ def push_stroke(arm, cloud, centre, goal, seed, gap=.006, tip=.007):
                 break
             path.append(np.r_[q, CLOSED])
         leave = None if q is None else arm.ik(end + [0, 0, .05], heading, path[-1])
+        if leave is not None and pieces is not None and not arm.camera_clear([np.r_[above, CLOSED], *path[::5], path[-1], np.r_[leave, CLOSED]], pieces):
+            continue
         if leave is not None and arm.reaches([np.r_[above, CLOSED], path[0]]):
             return dict(above=np.r_[above, CLOSED], path=path, leave=np.r_[leave, CLOSED], length=float(np.linalg.norm(end - start)))
     return None
@@ -605,17 +608,21 @@ def push_leg(centre, goal):
     return np.asarray(goal) if distance <= 1.25 * PUSH_LEG else centre[:2] + travel * PUSH_LEG / distance
 
 
-def next_stroke(arm, cloud, centre, goal, seeds):
-    """The next stroke toward ``goal``: straight if possible, else a shorter or slanted one that still comes closer."""
+def next_stroke(arm, cloud, centre, goal, seeds, pieces=None):
+    """The next stroke toward ``goal``: straight if possible, else a shorter or slanted one that still comes closer.
+
+    Strokes that keep the wrist camera out of ``pieces`` come first, but any stroke is better than none.
+    """
     travel = push_leg(centre, goal) - centre[:2]
-    for turn, share in ((0., 1.), (0., .5), (.5, .7), (-.5, .7), (1., .5), (-1., .5)):
-        c, s = math.cos(turn), math.sin(turn)
-        way = share * np.array([c * travel[0] - s * travel[1], s * travel[0] + c * travel[1]])
-        if np.linalg.norm(way) < .004:
-            continue
-        for seed in seeds:
-            if (stroke := push_stroke(arm, cloud, centre, centre[:2] + way, seed)) is not None:
-                return stroke
+    for avoid in (pieces, None) if pieces is not None else (None,):
+        for turn, share in ((0., 1.), (0., .5), (.5, .7), (-.5, .7), (1., .5), (-1., .5)):
+            c, s = math.cos(turn), math.sin(turn)
+            way = share * np.array([c * travel[0] - s * travel[1], s * travel[0] + c * travel[1]])
+            if np.linalg.norm(way) < .004:
+                continue
+            for seed in seeds:
+                if (stroke := push_stroke(arm, cloud, centre, centre[:2] + way, seed, pieces=avoid)) is not None:
+                    return stroke
     return None
 
 
