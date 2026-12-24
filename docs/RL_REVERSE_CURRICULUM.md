@@ -1,6 +1,6 @@
 # RL by reverse curriculum: design
 
-Status: proposal, nothing built. Matt's direction: start each episode late in one of our recordings, train the
+Status: reviewed, being built; no RL run yet. Matt's direction: start each episode late in one of our recordings, train the
 finish, and move the start earlier as success rises. All numbers below are from simple piles (under 40 pieces).
 
 ## Where the policy stands (weights i, step 8,363; policy successes)
@@ -29,7 +29,8 @@ far; recorded targets succeeded in all that were tried.
 4. **Gradient.** Clipped policy loss over the denoising steps (`flow_rl.py`), plus an ordinary SFT batch from the
    training view in every update, so the policy does not forget. Its weight is set so that both gradients have about
    the same size at the start. One pass over the data, small learning rate, FP32 weights, gradient clip.
-5. **Stop rule.** If the policy ratio or the SFT validation error leaves a set range, the update is undone.
+5. **Undo rule.** If the policy ratio or the SFT validation error leaves its range, the update is undone. The ranges are
+   fixed before the run, from the spread measured in the tests and in ordinary SFT training.
 
 ## Policy probability
 
@@ -53,8 +54,12 @@ far; recorded targets succeeded in all that were tried.
   outcome is not already reached.
 * **Position:** each command has its own front, moved in steps of 0.25 s to keep success near 30-70% over the last 64
   episodes. First guess: grasp 2 s before close, view at the start of the approach.
-* **Mix:** 60% at the front, 20% later (easier), 20% from the full start.
-* **Offsets:** half of the starts stand 5-20 mm beside the path, checked for free space (`off_path.beside_path`).
+* **Mix:** 75% at the front, 20% later (easier), 5% from the full start. Full starts succeed in 0 of 12 now, so their
+  groups all fail and teach nothing; their share grows as the front moves back.
+* **Repeats:** enough starts are prepared that none is used more than three times in 100 updates. That needs at least
+  534 different starts for 1,600 groups, from several times and offsets per recording.
+* **Offsets:** half of the starts at the front stand 5-20 mm beside the path, checked for free space
+  (`off_path.beside_path`).
 * States are saved once per start and restored in about a millisecond, together with the recorder's counters.
 
 ## Reuse and leave behind
@@ -71,7 +76,9 @@ far; recorded targets succeeded in all that were tried.
 ## Checking that it works
 
 * **Validation piles only, no exploration noise:** fixed late starts (on the path and 10 mm beside it) and full starts,
-  for all four commands, at the start and after every 25 updates. Reported as counts.
+  for all four commands, at the start and after every 25 updates. Two seeds per start, because the counts are small.
+  Reported as counts.
+* **Share of mixed groups** (some succeed, some fail) in every update: only these teach.
 * **SFT validation error and the 25 mm probe** at the same points.
 * **Control:** the same weights continued with SFT alone for the same training time, tested on the same starts.
 * Training success says nothing by itself, since the starts move.
@@ -91,8 +98,9 @@ far; recorded targets succeeded in all that were tried.
 with half of them holding still. At that rate collecting takes about 100 seconds per update. The gradient step is not
 measured. SFT and RL training share one GPU, so RL replaces the SFT run while it is on.
 
-## Decisions needed
+## Decided by the coordinator (Dec 23)
 
-1. Which weights to start from: j after its correction training has been judged (my proposal), or i2 now.
-2. Whether SFT training may stop while RL runs.
-3. 8 episodes per start (my proposal): 4 give a mixed group less often, more give fewer different starts.
+1. RL starts from j, once its correction training has been judged, also on the same offset late starts as i.
+2. SFT training stops while RL runs; recording and publishing go on.
+3. 16 starts with 8 episodes each.
+4. The trainer and its tests are built now. The first RL run waits for Matt's decision.
