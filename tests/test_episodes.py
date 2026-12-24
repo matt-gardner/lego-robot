@@ -73,6 +73,17 @@ def test_an_episode_from_a_saved_state_ends_like_the_uninterrupted_run(arm, reco
     assert again == first  # From the same state, bit for bit.
 
 
+def test_the_camera_check_in_its_own_process_sees_the_same(arm, recordings):  # noqa: F811
+    saved = recordings['view']
+    scene = planner.Scene(saved.pile.part_bytes, saved['body_poses_xyz_wxyz'][0], saved.static_boxes)
+    inside, aside = planner.WristView(arm, scene), planner.WristViewAside(arm, scene)
+    assert planner.camera_fovy(arm) == inside.model.cam_fovy[inside.camera]
+    shots = [(saved['joint_positions_rad'][i], saved['body_poses_xyz_wxyz'][i]) for i in (-1, -10)]
+    assert aside.fewest_pixels(shots, 0) == inside.fewest_pixels(shots, 0) > 0
+    with pytest.raises(RuntimeError, match='own process'):
+        aside.fewest_pixels(shots, 99)
+
+
 def test_a_start_from_another_engine_build_must_still_succeed(arm, recordings, monkeypatch):  # noqa: F811
     """The process keeps its one build; here the recording claims to come from an older one."""
     from so101 import demo_recorder
