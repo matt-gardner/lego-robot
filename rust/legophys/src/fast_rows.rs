@@ -10,50 +10,57 @@ pub(crate) fn on() -> bool {
     crate::env_flag!("LEGOPHYS_FAST_ROWS")
 }
 
-type Six = [f64; 6];
+/// Two tangents side by side.
+type Two = [f64; 2];
+
+/// Speeds of a body: velocity and spin.
+#[derive(Clone, Copy, PartialEq)]
+struct Speed {
+    v: [f64; 3],
+    w: [f64; 3],
+}
 
 /// Rounds without progress after which a call gives up. On a pinched block of 0.1 to 5 g, 8 lost some pieces that
 /// friction holds easily and 12 none.
 const STUCK: usize = 16;
 
+/// A row with everything an update needs, in its own directions: the normal, and two tangents side by side.
 struct Row {
-    /// Per direction and body: weights of its speeds (velocity, spin); per body and direction: their change per unit
-    /// impulse. Signs are those of the relative speed of body 1 against body 0.
-    weigh: [[Six; 2]; 3],
-    change: [[Six; 3]; 2],
-    /// Impulse along the directions.
-    impulse: [f64; 3],
-    /// Speed along the tangents per unit normal impulse, and along the second per unit of the first.
-    cross: [f64; 3],
-    inverse_normal: f64,
-    /// Tangential effective masses, inverted; 0 where there is none.
-    inverse_tangent: [f64; 2],
+    normal: [f64; 3],
+    /// Per body: weights of its spin in the speed along the normal. Signs are those of body 1 against body 0.
+    turn: [[f64; 3]; 2],
     bias: f64,
+    inverse_normal: f64,
+    /// Impulse along the normal, and along the tangents.
+    load: f64,
+    along: Two,
+    /// 0 for a row that is not touching yet: it has no friction.
     friction: f64,
+    inverse_mass: [f64; 2],
     pair: [u32; 2],
-    /// Skip marks: the last update was zero, and the versions of the bodies then.
-    quiet: bool,
-    /// Set by `nudge`: the contact's impulse is out of date.
-    nudged: bool,
-    seen: [u32; 2],
+    fixed: [bool; 2],
+    /// Which contact this is.
+    contact: u32,
+    tangents: [Two; 3],
+    turn_tangents: [[Two; 3]; 2],
+    /// Speed along the tangents per unit normal impulse, and along the second per unit of the first.
+    cross: Two,
+    second: f64,
+    /// Tangential effective masses, inverted; 0 where there is none.
+    inverse_tangent: Two,
+    /// Per body: change of its spin per unit impulse along the normal and the tangents.
+    spin: [[f64; 3]; 2],
+    spin_tangents: [[Two; 3]; 2],
 }
 
 #[inline(always)]
-fn dot(a: &Six, b: &Six) -> f64 {
-    let x = [a[0] * b[0], a[1] * b[1]];
-    let y = [a[2].mul_add(b[2], x[0]), a[3].mul_add(b[3], x[1])];
-    a[4].mul_add(b[4], y[0]) + a[5].mul_add(b[5], y[1])
+fn dot(a: &[f64; 3], b: &[f64; 3]) -> f64 {
+    a[2].mul_add(b[2], a[1].mul_add(b[1], a[0] * b[0]))
 }
 
 #[inline(always)]
-fn add(u: &mut Six, by: &[Six; 3], x: &[f64; 3]) {
-    for k in 0..6 {
-        u[k] = by[0][k].mul_add(x[0], by[1][k].mul_add(x[1], by[2][k].mul_add(x[2], u[k])));
-    }
-}
-
-fn six(a: V, b: V) -> Six {
-    [a.x, a.y, a.z, b.x, b.y, b.z]
+fn dots(a: &[Two; 3], b: &[f64; 3]) -> Two {
+    std::array::from_fn(|k| a[2][k].mul_add(b[2], a[1][k].mul_add(b[1], a[0][k] * b[0])))
 }
 
 /// Repeated sweeps around the arm (LEGOPHYS_GRIP_LOCAL=N): after each sweep of all rows, the arm's own rows and every
@@ -118,77 +125,112 @@ impl Momentum {
 }
 
 impl Row {
-    /// Add to the impulse and to the speeds it causes, without applying the laws: an update must follow.
-    fn nudge(&mut self, by: &V, u: &mut [Six], version: &mut [u32], fixed: &[bool]) {
-        if *by == V::zeros() {
-            return;
+    fn new(b: &[Body], c: &Contact, contact: usize, factors: &(M, f64, (V, V, [f64; 3]), V), fixed: &[bool]) -> Row {
+        let (k, inverse_normal, (t1, t2, inv), kn) = factors;
+        let turn = |i: usize, x: &V| c.arms[i].cross(x) * if i == 0 { -1. } else { 1. };
+        let spin = |i: usize, x: &V| b[c.pair[i]].inverse_inertia * turn(i, x);
+        let side = |x: V, y: V| -> [Two; 3] { std::array::from_fn(|k| [x[k], y[k]]) };
+        let inverse = |x: f64| if x > 0. { 1. / x } else { 0. };
+        Row {
+            normal: c.normal.into(),
+            turn: [0, 1].map(|i| turn(i, &c.normal).into()),
+            bias: c.bias,
+            inverse_normal: *inverse_normal,
+            load: c.normal.dot(&c.impulse),
+            along: [t1.dot(&c.impulse), t2.dot(&c.impulse)],
+            friction: if c.bias > 0. { 0. } else { c.friction },
+            inverse_mass: c.pair.map(|i| b[i].inverse_mass),
+            pair: c.pair.map(|i| i as u32),
+            fixed: c.pair.map(|i| fixed[i]),
+            contact: contact as u32,
+            tangents: side(*t1, *t2),
+            turn_tangents: [0, 1].map(|i| side(turn(i, t1), turn(i, t2))),
+            cross: [t1.dot(kn), t2.dot(kn)],
+            second: t2.dot(&(k * t1)),
+            inverse_tangent: [inverse(inv[0]), inverse(inv[2])],
+            spin: [0, 1].map(|i| spin(i, &c.normal).into()),
+            spin_tangents: [0, 1].map(|i| side(spin(i, t1), spin(i, t2))),
         }
-        let by = [by.x, by.y, by.z];
-        for (i, change) in self.pair.map(|i| i as usize).into_iter().zip(&self.change) {
-            if !fixed[i] {
-                add(&mut u[i], change, &by);
-                version[i] = version[i].wrapping_add(1);
-            }
-        }
-        (0..3).for_each(|k| self.impulse[k] += by[k]);
-        self.quiet = false;
-        self.nudged = true;
     }
 
-    /// One update; returns the squared impulse change, or None for a row that is left out because nothing changed.
+    /// The impulse in space.
+    fn impulse(&self) -> V {
+        let t = &self.tangents;
+        V::from_fn(|k, _| self.normal[k] * self.load + t[k][0] * self.along[0] + t[k][1] * self.along[1])
+    }
+
+    /// Change the speeds as an impulse along the directions does.
     #[inline(always)]
-    fn update(&mut self, c: &mut Contact, u: &mut [Six], version: &mut [u32], fixed: &[bool]) -> Option<f64> {
-        let [a, d] = self.pair.map(|i| i as usize);
-        if self.quiet && self.seen == [version[a], version[d]] {
-            return None;
-        }
-        let (ua, ud) = (u[a], u[d]);
-        let speed = |k: usize| dot(&self.weigh[k][0], &ua) + dot(&self.weigh[k][1], &ud);
-        let [old, along1, along2] = self.impulse;
-        let load = (old - (speed(0) + self.bias) * self.inverse_normal).max(0.);
-        let by = load - old;
-        let next = if load == 0. {
-            [0.; 3]
-        } else {
-            let d1 = -(speed(1) + self.cross[0] * by) * self.inverse_tangent[0];
-            let d2 = -(speed(2) + self.cross[1] * by + self.cross[2] * d1) * self.inverse_tangent[1];
-            let (x, y) = (along1 + d1, along2 + d2);
-            let radius = if self.bias > 0. { 0. } else { self.friction * load };
-            let size = x * x + y * y;
-            let shrink = if size > radius * radius { radius / size.sqrt() } else { 1. };
-            [load, x * shrink, y * shrink]
-        };
-        let delta = [by, next[1] - along1, next[2] - along2];
-        self.quiet = delta == [0.; 3];
-        if !self.quiet || std::mem::take(&mut self.nudged) {
-            self.impulse = next;
-            for (i, change) in [a, d].into_iter().zip(&self.change) {
-                if !fixed[i] {
-                    add(&mut u[i], change, &delta);
-                    version[i] = version[i].wrapping_add(1);
-                }
+    fn push(&self, by: f64, along: Two, u: &mut [Speed]) {
+        let t = &self.tangents;
+        let linear: [f64; 3] = std::array::from_fn(|k| t[k][1].mul_add(along[1], t[k][0].mul_add(along[0], self.normal[k] * by)));
+        for (i, sign) in [(0, -1.), (1, 1.)] {
+            if self.fixed[i] {
+                continue;
             }
-            // The directions of body 1 are the row's axes.
-            let n = &self.weigh;
-            let at = |k: usize| n[0][1][k] * next[0] + n[1][1][k] * next[1] + n[2][1][k] * next[2];
-            c.impulse = V::new(at(0), at(1), at(2));
+            let u = &mut u[self.pair[i] as usize];
+            let (n, t, share) = (&self.spin[i], &self.spin_tangents[i], self.inverse_mass[i] * sign);
+            for k in 0..3 {
+                u.v[k] = share.mul_add(linear[k], u.v[k]);
+                u.w[k] = t[k][1].mul_add(along[1], t[k][0].mul_add(along[0], n[k].mul_add(by, u.w[k])));
+            }
         }
-        self.seen = [version[a], version[d]];
-        Some(delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2])
+    }
+
+    /// Add to the impulse and to the speeds it causes, without applying the laws: an update must follow.
+    fn nudge(&mut self, by: &V, u: &mut [Speed]) {
+        if *by != V::zeros() {
+            self.load += by.x;
+            self.along = [self.along[0] + by.y, self.along[1] + by.z];
+            self.push(by.x, [by.y, by.z], u);
+        }
+    }
+
+    /// One update; returns the squared impulse change.
+    #[inline(always)]
+    fn update(&mut self, u: &mut [Speed]) -> f64 {
+        let [a, d] = self.pair.map(|i| i as usize);
+        let (ua, ud) = (u[a], u[d]);
+        let v: [f64; 3] = std::array::from_fn(|k| ud.v[k] - ua.v[k]);
+        let speed = dot(&self.normal, &v) + (dot(&self.turn[0], &ua.w) + dot(&self.turn[1], &ud.w));
+        let load = (self.load - (speed + self.bias) * self.inverse_normal).max(0.);
+        let by = load - self.load;
+        let next = if load == 0. {
+            // The usual case of a row that carries nothing and still does not.
+            if by == 0. && self.along == [0.; 2] {
+                return 0.;
+            }
+            [0.; 2]
+        } else {
+            let (s, sa, sd) = (dots(&self.tangents, &v), dots(&self.turn_tangents[0], &ua.w), dots(&self.turn_tangents[1], &ud.w));
+            let s: Two = std::array::from_fn(|k| self.cross[k].mul_add(by, s[k] + (sa[k] + sd[k])));
+            let d1 = -s[0] * self.inverse_tangent[0];
+            let d2 = -self.second.mul_add(d1, s[1]) * self.inverse_tangent[1];
+            let (x, y) = (self.along[0] + d1, self.along[1] + d2);
+            let radius = self.friction * load;
+            let size = x.mul_add(x, y * y);
+            if size > radius * radius {
+                let shrink = radius / size.sqrt();
+                [x * shrink, y * shrink]
+            } else {
+                [x, y]
+            }
+        };
+        let along = [next[0] - self.along[0], next[1] - self.along[1]];
+        self.push(by, along, u);
+        self.load = load;
+        self.along = next;
+        by * by + (along[0] * along[0] + along[1] * along[1])
     }
 }
 
-fn put(x: &mut Body, u: &Six) {
-    x.velocity = V::new(u[0], u[1], u[2]);
-    x.spin = V::new(u[3], u[4], u[5]);
+fn put(x: &mut Body, u: &Speed) {
+    x.velocity = u.v.into();
+    x.spin = u.w.into();
 }
 
-fn take(x: &Body, u: &mut Six, version: &mut u32) {
-    let now = six(x.velocity, x.spin);
-    if now != *u {
-        *u = now;
-        *version = version.wrapping_add(1);
-    }
+fn take(x: &Body) -> Speed {
+    Speed { v: x.velocity.into(), w: x.spin.into() }
 }
 
 /// The rows in an order that gives the same result to the last bit, but in which neighbours seldom wait for each other:
@@ -220,91 +262,64 @@ pub(crate) fn sweeps(
     mut extra: impl FnMut(&mut [Body], &[Contact]) -> f64,
     local: Option<Local>,
 ) -> (f64, usize) {
-    let mut rows: Vec<Row> = contacts
-        .iter()
-        .zip(factors)
-        .map(|(c, (k, m, (t1, t2, inv), kn))| {
-            let axes = [c.normal, *t1, *t2];
-            let of = |i: usize, sign: f64| {
-                let body = &b[c.pair[i]];
-                let r = c.arms[i];
-                (
-                    axes.map(|x| six(x * sign, r.cross(&x) * sign)),
-                    axes.map(|x| six(x * (sign * body.inverse_mass), body.inverse_inertia * r.cross(&x) * sign)),
-                )
-            };
-            let ((w0, c0), (w1, c1)) = (of(0, -1.), of(1, 1.));
-            let inverse = |x: f64| if x > 0. { 1. / x } else { 0. };
-            Row {
-                weigh: [[w0[0], w1[0]], [w0[1], w1[1]], [w0[2], w1[2]]],
-                change: [c0, c1],
-                impulse: axes.map(|x| x.dot(&c.impulse)),
-                cross: [t1.dot(kn), t2.dot(kn), t2.dot(&(k * t1))],
-                inverse_normal: *m,
-                inverse_tangent: [inverse(inv[0]), inverse(inv[2])],
-                bias: c.bias,
-                friction: c.friction,
-                pair: [c.pair[0] as u32, c.pair[1] as u32],
-                quiet: false,
-                nudged: false,
-                seen: [0; 2],
-            }
-        })
-        .collect();
     let fixed: Vec<bool> = b.iter().map(|x| x.inverse_mass == 0. && x.inverse_inertia == M::zeros()).collect();
-    let mut u: Vec<Six> = b.iter().map(|x| six(x.velocity, x.spin)).collect();
-    let mut version = vec![0u32; b.len()];
+    let mut rows: Vec<Row> = independent(contacts, &fixed)
+        .into_iter()
+        .map(|i| i as usize)
+        .map(|i| Row::new(b, &contacts[i], i, &factors[i], &fixed))
+        .collect();
+    let write = |rows: &[Row], contacts: &mut [Contact]| rows.iter().for_each(|r| contacts[r.contact as usize].impulse = r.impulse());
+    let mut u: Vec<Speed> = b.iter().map(take).collect();
     let mut residual = f64::INFINITY;
     let mut done = 0;
-    let near: Vec<usize> = match &local {
-        Some(l) => (0..rows.len()).filter(|&i| contacts[i].pair.iter().any(|&k| l.touched[k])).collect(),
+    let mut near: Vec<usize> = match &local {
+        Some(l) => (0..rows.len()).filter(|&i| rows[i].pair.iter().any(|&k| l.touched[k as usize])).collect(),
         None => Vec::new(),
     };
-    let order = independent(contacts, &fixed);
+    near.sort_by_key(|&i| rows[i].contact);
+    let touched: Vec<usize> = local.iter().flat_map(|l| (0..l.touched.len()).filter(|&i| l.touched[i])).collect();
     let (mut going, mut now) = (Momentum::default(), Vec::new());
     for _ in 0..limit {
         done += 1;
         for (x, u) in b.iter_mut().zip(&u) {
             put(x, u);
         }
-        residual = extra(b, contacts);
-        for ((x, u), version) in b.iter().zip(&mut u).zip(&mut version) {
-            take(x, u, version);
+        if crate::rolling::live() {
+            write(&rows, contacts); // The rolling rows read the loads.
         }
-        for i in order.iter().map(|&i| i as usize) {
-            if let Some(change) = rows[i].update(&mut contacts[i], &mut u, &mut version, &fixed) {
-                residual = residual.max(change);
-            }
+        residual = extra(b, contacts);
+        for (x, u) in b.iter().zip(&mut u) {
+            *u = take(x);
+        }
+        for row in &mut rows {
+            residual = residual.max(row.update(&mut u));
         }
         if residual <= tolerance * tolerance {
             break;
         }
         if let Some(l) = &local {
-            let touched = || (0..l.touched.len()).filter(|&i| l.touched[i]);
-            let mut ask = |what: Ask, b: &mut [Body], u: &mut [Six], version: &mut [u32], contacts: &[Contact]| {
+            let mut ask = |what: Ask, b: &mut [Body], u: &mut [Speed]| {
                 l.ask.set(what);
-                touched().for_each(|i| put(&mut b[i], &u[i]));
-                let change = extra(b, contacts);
-                touched().for_each(|i| take(&b[i], &mut u[i], &mut version[i]));
+                touched.iter().for_each(|&i| put(&mut b[i], &u[i]));
+                let change = extra(b, &[]);
+                touched.iter().for_each(|&i| u[i] = take(&b[i]));
                 change
             };
             let gather = |rows: &[Row], now: &mut Vec<V>| {
                 now.clear();
                 now.extend_from_slice(&l.arm.borrow());
-                now.extend(near.iter().map(|&i| V::from(rows[i].impulse)));
+                now.extend(near.iter().map(|&i| V::new(rows[i].load, rows[i].along[0], rows[i].along[1])));
             };
-            ask(Ask::Report, b, &mut u, &mut version, contacts);
+            ask(Ask::Report, b, &mut u);
             gather(&rows, &mut going.from);
             going.along.clear();
             going.along.resize(going.from.len(), V::zeros());
             going.size = 0.;
             let (mut best, mut since) = (f64::INFINITY, 0);
             for round in 1..l.rounds {
-                let mut change = ask(Ask::Arm, b, &mut u, &mut version, contacts);
+                let mut change = ask(Ask::Arm, b, &mut u);
                 for &i in &near {
-                    if let Some(x) = rows[i].update(&mut contacts[i], &mut u, &mut version, &fixed) {
-                        change = change.max(x);
-                    }
+                    change = change.max(rows[i].update(&mut u));
                 }
                 // Between two laws (stick or slip) the rounds can go in circles; more of them would not help.
                 since = if change < 0.5 * best { 0 } else { since + 1 };
@@ -316,9 +331,9 @@ pub(crate) fn sweeps(
                 if going.after(&now) {
                     let arm = now.len() - near.len();
                     l.arm.borrow_mut().copy_from_slice(&going.along[..arm]);
-                    ask(Ask::Add, b, &mut u, &mut version, contacts);
+                    ask(Ask::Add, b, &mut u);
                     for (&i, by) in near.iter().zip(&going.along[arm..]) {
-                        rows[i].nudge(by, &mut u, &mut version, &fixed);
+                        rows[i].nudge(by, &mut u);
                     }
                 }
                 going.include(&now);
@@ -326,6 +341,7 @@ pub(crate) fn sweeps(
             l.ask.set(Ask::All);
         }
     }
+    write(&rows, contacts);
     for (x, u) in b.iter_mut().zip(&u) {
         put(x, u);
     }
