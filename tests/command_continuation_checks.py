@@ -160,8 +160,17 @@ def test_a_covered_piece_is_not_pushed(arm):
 def test_new_goals_keep_clear_of_the_pile():
     scene = planner.Scene((TILE, TILE, BRICK), np.array([*TILES, [.16, -.05, REST, *FLAT]]), [])
     rng = np.random.default_rng(1)
-    for purpose, room in (('place', .03), ('push', planner.PUSH_GAP)):
+    for purpose, room in (('place', .005), ('push', planner.PUSH_GAP)):
         goals = continuation.places_free(scene, 0, purpose, rng, 3)
-        assert len(goals) == 3
+        assert 2 <= len(goals) <= 3
         for goal in goals:
             assert np.linalg.norm(scene.others(0)[:, :2] - goal, axis=1).min() > room and .14 < np.hypot(*goal) < .27
+
+
+def test_place_goals_lie_beyond_the_walls_as_seldom_as_in_recordings():
+    walls = [([.2 + x, y, 0.], [.002, .1, .01] if x else [.1, .002, .01], FLAT) for x, y in ((-.1, 0.), (.1, 0.), (0., -.1), (0., .1))]
+    scene = planner.Scene((TILE, TILE), np.array(TILES), walls)
+    assert continuation.walled_in(scene, [.2, .05]) and not continuation.walled_in(scene, [.2, .12]) and not continuation.walled_in(scene, [.05, 0.])
+    rng = np.random.default_rng(2)
+    goals = [goal for _ in range(300) for goal in continuation.places_free(scene, 0, 'place', rng, 1)]
+    assert len(goals) > 280 and .08 < np.mean([not continuation.walled_in(scene, goal) for goal in goals]) < .18

@@ -31,6 +31,7 @@ SOFT_START, SOFT_END = .03, .055  # Metres from the ends of a way to a stroke wi
 CRUISE = .006  # Least height of a carried piece above the table.
 PIECE_ROOM = .0015  # Between a carried piece and others. Surface points lie 2 mm apart.
 GOALS_APART = .06  # Metres between goals asked for from one state.
+OUTSIDE = .13  # Share of place goals beyond the pile's walls: 178 of 1396 recordings.
 AT_GOAL = .008  # Metres. A piece this near is let go where it is; the check allows 10 mm.
 SQUARE, BEHIND = math.radians(20), .03  # How well the jaws must face the way, and how near be to the piece, to go on pushing.
 UPRIGHT = math.radians(12)
@@ -566,31 +567,45 @@ def grasps(begin, pressed=False, closing=False, tries=4, toward=None, **_):
         yield Going.judged(going, report) if not report.get('no_plan') else report, going
 
 
-def places_free(scene, target, purpose, rng, count, apart_from=None):
-    """Up to ``count`` goals for ``purpose``, place or push, on open table within reach, by the recorder's rules and in random order.
+def walled_in(scene, spot):
+    """Whether a spot on the table is on the same side of every wall as their middle."""
+    if not scene.walls:
+        return True
+    middle = np.mean([wall[0][:2] for wall in scene.walls], 0)
+    for centre, half, turn in scene.walls:
+        across = rotation(turn)[:2, int(half[1] < half[0])]  # A wall is thinner than it is long.
+        if (np.subtract(spot, centre[:2]) @ across) * ((middle - centre[:2]) @ across) < 0:
+            return False
+    return True
 
-    A place keeps the room of ``planner.plan_place`` around the piece however it is turned, a push ``PUSH_GAP``.
+
+def places_free(scene, target, purpose, rng, count, apart_from=None):
+    """Up to ``count`` goals for ``purpose``, place or push, on the table within reach, by the recorder's rules and in random order.
+
+    A place goal is one that ``planner.plan_place`` could choose: ``CLOSE_SHARE`` of them right beside other pieces, the rest
+    clear of them, and ``OUTSIDE`` beyond the pile's walls, as in recordings. A push goal keeps ``PUSH_GAP``.
     None lies within ``GOALS_APART`` of another or of the goal ``apart_from``.
     """
     cloud, centre, others = scene.clouds[target], scene.centre(target)[:2], scene.others(target)
-    reach = np.linalg.norm(cloud[:, :2] - centre, axis=1).max()
-    if purpose == 'place':
-        reach = np.linalg.norm(cloud - planner.box_centre(cloud), axis=1).max()  # In every direction, as it may tip over.
-        others = others[others[:, 2] < TABLE_Z + .05]
-    tree, found = cKDTree(others[:, :2]), []
-    for _ in range(400):
-        if purpose == 'place':
-            a, r = rng.uniform(-1.5, 1.5), rng.uniform(.15, .26)
-            goal = r * np.array([math.cos(a), math.sin(a)])
-            good = np.linalg.norm(goal - centre) > .05 and tree.query(goal)[0] > max(.03, reach + planner.CLOSE)
-        else:
-            a, way = rng.uniform(-math.pi, math.pi), rng.uniform(planner.PUSH[0], planner.PUSH_NEAR)
-            goal = centre + way * np.array([math.cos(a), math.sin(a)])
-            good = .15 <= np.linalg.norm(goal) <= .25 and abs(math.atan2(goal[1], goal[0])) < planner.AZIMUTH
-            good = good and tree.query(cloud[::3, :2] + goal - centre)[0].min() >= planner.PUSH_GAP
-        if good and all(np.linalg.norm(goal - other) > GOALS_APART for other in (*found, *([apart_from] if apart_from else ()))):
-            found.append(goal)
-            if len(found) == count:
+    reach = np.linalg.norm(cloud - planner.box_centre(cloud), axis=1).max()  # In every direction, as a placed piece may tip over.
+    tree, found = cKDTree(others[others[:, 2] < TABLE_Z + .05][:, :2] if purpose == 'place' else others[:, :2]), []
+    for _ in range(count):
+        outside = purpose == 'place' and rng.random() < OUTSIDE
+        beside = not outside and rng.random() < planner.CLOSE_SHARE
+        for tries in range(400):
+            if purpose == 'place':
+                a, r = rng.uniform(-math.pi / 2, math.pi / 2), rng.uniform(.15, .26)
+                goal = r * np.array([math.cos(a), math.sin(a)])
+                gap = tree.query(goal)[0]
+                fits = reach + .005 < gap <= reach + planner.CLOSE if beside and tries < 200 else gap > max(.03, reach + planner.CLOSE)
+                good = fits and np.linalg.norm(goal - centre) > .05 and walled_in(scene, goal) != outside
+            else:
+                a, way = rng.uniform(-math.pi, math.pi), rng.uniform(planner.PUSH[0], planner.PUSH_NEAR)
+                goal = centre + way * np.array([math.cos(a), math.sin(a)])
+                good = .15 <= np.linalg.norm(goal) <= .25 and abs(math.atan2(goal[1], goal[0])) < planner.AZIMUTH
+                good = good and tree.query(cloud[::3, :2] + goal - centre)[0].min() >= planner.PUSH_GAP
+            if good and all(np.linalg.norm(goal - other) > GOALS_APART for other in (*found, *([apart_from] if apart_from else ()))):
+                found.append(goal)
                 break
     return [goal.tolist() for goal in found]
 
