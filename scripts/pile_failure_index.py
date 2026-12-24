@@ -6,14 +6,12 @@ For each run directory under DIAG_ROOT (written by pile_failure_diagnostics.py),
 recorded (30 Hz) window envelope of the top mover is >= VISIBLE_MM, i.e. the close-up
 video actually shows the failing motion. Presentation only.
 
-usage: pile_failure_index.py DIAG_ROOT [--classes DIR] [--visible-mm 1.5]
+usage: pile_failure_index.py DIAG_ROOT --classes DIR [--visible-mm 1.5]
 """
 import argparse
 import json
 import re
 from pathlib import Path
-
-DATA = Path("/Library/MgardnerWeb/private/data/lego-robot-data")
 
 
 def run_version(run_name: str):
@@ -61,7 +59,7 @@ def markdown(run: str, rows: list, visible_mm: float) -> str:
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("diag_root", type=Path)
-    ap.add_argument("--classes", type=Path, default=DATA / "outputs/pile-failure-classes-001")
+    ap.add_argument("--classes", type=Path, required=True)
     ap.add_argument("--visible-mm", type=float, default=1.5)
     a = ap.parse_args()
     for run_dir in sorted(p for p in a.diag_root.iterdir() if p.is_dir()):

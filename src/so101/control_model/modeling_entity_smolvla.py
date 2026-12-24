@@ -7,6 +7,7 @@ import copy
 import json
 import math
 from pathlib import Path
+import re
 
 import torch
 import torch.nn.functional as F
@@ -799,7 +800,7 @@ def save_entity_checkpoint(
         config_data.pop("motion_inputs")
     (path / "entity_config.json").write_text(json.dumps(config_data, indent=2))
     (path / "metadata.json").write_text(json.dumps({
-        "source_checkpoint": source_checkpoint,
+        "source_checkpoint": portable_base(source_checkpoint),
         "normalization": normalization,
         "actions": "offsets from the last applied command" if "offset_std" in normalization else "absolute joint targets",
         "action_expert_dtype": str(next(
@@ -808,12 +809,33 @@ def save_entity_checkpoint(
     }, indent=2))
 
 
+def portable_base(source: str | Path) -> str:
+    """How a checkpoint names its base model: a Hub snapshot as ``owner/name@revision``, whatever folder holds it."""
+    found = re.search(r"models--([^/]+?)--([^/]+)/snapshots/([0-9a-f]{40})/?$", str(source))
+    return f"{found[1]}/{found[2]}@{found[3]}" if found else str(source)
+
+
+def base_model(source: str | Path) -> str:
+    """Where that base model is now: in this machine's Hub cache, which ``HF_HOME`` places.
+
+    Older checkpoints recorded the absolute path of the snapshot, which ends when the data move; it is read the same way.
+    """
+    found = re.fullmatch(r"([\w.-]+)/([\w.-]+)@([0-9a-f]{40})", portable_base(source))
+    if not found:
+        return str(source)
+    from huggingface_hub import constants, snapshot_download
+
+    folder = Path(constants.HF_HUB_CACHE) / f"models--{found[1]}--{found[2]}" / "snapshots" / found[3]
+    return str(folder) if folder.is_dir() else snapshot_download(f"{found[1]}/{found[2]}", revision=found[3])
+
+
 def load_smolvla(pretrained: str | Path) -> SmolVLAPolicy:
     """Load a SmolVLA checkpoint; the only place that does.
 
     A SmolVLA checkpoint already holds every vision-language tensor, so the SmolVLM2
     weights are never read. SmolVLM2 supplies only its config, tokenizer and processor.
     """
+    pretrained = base_model(pretrained)
     config = SmolVLAConfig.from_pretrained(pretrained)
     config.load_vlm_weights = False
     policy = SmolVLAPolicy.from_pretrained(pretrained, config=config, strict=True)
@@ -829,7 +851,7 @@ def load_entity_checkpoint(
     metadata = json.loads((path / "metadata.json").read_text())
     entity_config = EntityModelConfig(**json.loads((path / "entity_config.json").read_text()))
     if full_state:
-        config = SmolVLAConfig.from_pretrained(metadata["source_checkpoint"])
+        config = SmolVLAConfig.from_pretrained(base_model(metadata["source_checkpoint"]))
         config.device = device
         config.load_vlm_weights = False
         policy = SmolVLAPolicy(config)

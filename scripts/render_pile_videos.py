@@ -11,7 +11,7 @@ contype=0; tubes/clipped cells are appearance meshes). A fixed render seed (fram
 usage: render_pile_videos.py OUT_DIR PILE_DIR [PILE_DIR...] [--spp N] [--fps 30]
 Pose recording loader: load_recording() (adapt to the data worker's format).
 """
-import argparse, hashlib, json, sys, xml.etree.ElementTree as ET
+import argparse, hashlib, json, os, sys, xml.etree.ElementTree as ET
 from pathlib import Path
 import cv2
 import mujoco as mj
@@ -21,13 +21,13 @@ from so101.behavior_live_rgb import known_render_profile
 from so101.catalog_curved_cells import append_native_catalog_body
 from so101.pile_state import load_pile
 
-DATA = Path("/Library/MgardnerWeb/private/data/lego-robot-data")
 sha = lambda p: hashlib.sha256(Path(p).read_bytes()).hexdigest()
 
 
 def local(recorded):
+    """A path written in a container, in the data folder LEGO_DATA_ROOT names here."""
     prefix = "/mnt/dockyard/lego-robot-data/"
-    return DATA/recorded[len(prefix):] if str(recorded).startswith(prefix) else Path(recorded)
+    return Path(os.environ["LEGO_DATA_ROOT"])/recorded[len(prefix):] if str(recorded).startswith(prefix) else Path(recorded)
 
 
 def load_recording(pile_dir: Path, pile: dict):
