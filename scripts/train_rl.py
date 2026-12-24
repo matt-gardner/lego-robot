@@ -264,17 +264,9 @@ def main():
         policy.load_state_dict(state['model'])
     source = json.loads((args.weights / 'metadata.json').read_text())['source_checkpoint']
     learning, root = BatchPolicy(loaded), args.data.absolute() / 'sft/revisions' / current(args.data / 'sft')
-    # Episodes are played by a copy in the format of the saved weights, which is faster. The learner computes the probabilities of
-    # what it did with the full-precision weights itself, before and after its step, so the rounding does not enter the ratio.
-    acting = BatchPolicy(load_entity_checkpoint(args.weights, 'mps'))
-    acting.policy.eval()
-
-    def renew():
-        with torch.no_grad():
-            for (name, there), (same, here) in zip(acting.policy.state_dict().items(), policy.state_dict().items(), strict=True):
-                if name != same:
-                    raise RuntimeError(f'{name} is not {same}')
-                there.copy_(here)
+    # The learner's own weights play the episodes. A copy in the saved half precision takes 10-25% less time per batch, but its
+    # probabilities differ by more than the clip range in 31% of all denoising steps, and by the batch it happens to be in.
+    acting = learning
     view = SftView(root)
     held = {view.report['segments'][key]['trajectory'] for key in view.report['validation_segments']}
 
@@ -321,7 +313,6 @@ def main():
         row = dict(update=update, learned_s=learned, sft_error=errors['arm_degrees'], sft_error_by_command={name: value['arm_degrees'] for name, value in errors['by_command'].items()},
                    front=curriculum.fronts[args.command].before_s)
         if evaluation:
-            renew()
             row.update(evaluation.run(acting, renders, f'v{update}-{int(time.time())}'), refused=len(evaluation.refused))
         save_entity_checkpoint(args.output / f'weights-{update}', policy, config, source, normalization, exist_ok=True)
         note('evaluations.jsonl', row)
@@ -360,7 +351,6 @@ def main():
                 row.update(wait_for_starts_s=time.time() - now)
                 groups = [(start, [Episode(f'u{update}-{g}-{e}-{int(began)}', start.name, seed=int(np.random.SeedSequence([args.seed, update, g, e]).generate_state(1)[0])) for e in range(args.each)])
                           for g, start in enumerate(curriculum.choose(args.groups))]
-                renew()
                 clock = play([episode for _, group in groups for episode in group], stock.known, [(client, info)], acting, renders, args.noise, keep=True)
                 row.update(collect_s=time.time() - now, decide_share=clock['decide'] / clock['wall_s'], decisions_made=clock['decisions'], episodes_an_hour=3600 * args.groups * args.each / clock['wall_s'], mean_batch=clock['decisions'] / clock['batches'])
                 curriculum.record([(start, [episode.success for episode in group]) for start, group in groups], update)
