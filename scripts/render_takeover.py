@@ -31,7 +31,7 @@ GOOD, BAD, INK, FAINT, PAPER = (22, 135, 60), (200, 40, 40), (30, 33, 38), (110,
 ROWS, CARRIED = 50, 15
 FPS, HOLD_FIRST, HOLD_LAST, TURN = 30, 12, 24, 10  # Frames a decision's first and last picture stays, and rows in which the camera moves on.
 NEAREST, FARTHEST = .27, .75
-HOW = {'straight': 'goes straight to the piece', 'back up': 'opens, backs up, tries again', 'carry on': 'closes and lifts'}
+HOW = {'straight': 'planner goes straight to it', 'back up': 'planner backs up, tries again', 'carry on': 'planner closes and lifts'}
 FONTS = '/usr/share/fonts/truetype/dejavu/DejaVuSans{}.ttf'
 
 
@@ -125,34 +125,34 @@ def side(title, wrist, decisions, now, i, step):
         draw.text((44, y - 1), words, font=font(15), fill=INK)
     draw.line((16, 378, SIDE - 16, 378), fill=(215, 215, 212))
     draw.text((16, 386), f"{row['time_s']:.1f} s", font=font(32, True), fill=INK)
-    draw.text((16, 426), f"into the attempt, decision {row['decision'] + 1} of {decisions[-1].total}", font=font(13), fill=FAINT)
+    draw.text((16, 426), f"into the attempt, decision {row['decision'] + 1} of {decisions[-1].total}", font=font(14), fill=INK)
     if row['success']:
-        draw.text((16, 452), 'Can still be saved', font=font(21, True), fill=GOOD)
-        draw.text((16, 480), 'planner ' + HOW[row['kind']], font=font(13), fill=INK)
+        draw.text((16, 452), 'Planner succeeds too' if decisions[-1].won else 'Can still be saved', font=font(21, True), fill=GOOD)
+        draw.text((16, 480), HOW[row['kind']], font=font(15), fill=INK)
         mm, degrees = decision.apart(i)
         draw.text((16, 508), f'{mm:.0f} mm', font=font(26, True), fill=INK)
         draw.text((140, 508), f'{degrees:.0f}°', font=font(26, True), fill=INK)
-        draw.text((16, 541), f'between the hands after {i / FPS:.1f} s of 1.6 s', font=font(13), fill=FAINT)
+        draw.text((16, 541), f'hands apart after {i / FPS:.1f} s of 1.6 s', font=font(15), fill=INK)
     else:
         draw.text((16, 452), 'Not saved', font=font(21, True), fill=BAD)
-        draw.text((16, 480), 'nothing the planner tried worked', font=font(13), fill=INK)
+        draw.text((16, 480), 'nothing the planner tried worked', font=font(15), fill=INK)
     left, right, y = 16, SIDE - 16, 578
     mark, here = (left + (right - left) * k / (ROWS - 1) for k in (CARRIED, i))
     draw.rounded_rectangle((left, y, right, y + 8), 4, fill=(222, 222, 219))
     draw.rounded_rectangle((left, y, max(here, left + 8), y + 8), 4, fill=INK)
     draw.line((mark, y - 5, mark, y + 13), fill=INK, width=2)
-    draw.text((left, y + 15), 'carried out', font=font(12), fill=FAINT)
-    draw.text((mark + 6, y + 15), 'only planned', font=font(12), fill=FAINT)
+    draw.text((left, y + 13), 'carried out', font=font(14), fill=INK)
+    draw.text((mark + 8, y + 13), 'only planned', font=font(14), fill=INK)
     size = min(20, (right - left) / len(decisions))
     for k, other in enumerate(decisions):
-        box = (left + k * size, 630, left + (k + 1) * size - 3, 630 + 16)
+        box = (left + k * size, 624, left + (k + 1) * size - 3, 624 + 16)
         draw.rounded_rectangle(box, 3, fill=GOOD if other.row['success'] else BAD)
         if k == now:
             draw.rounded_rectangle((box[0] - 2, box[1] - 4, box[2] + 2, box[3] + 4), 4, outline=INK, width=2)
-    draw.text((left, 654), 'green: can still be saved', font=font(12), fill=FAINT)
-    if step > 1:
-        draw.text((left, 672), f"every {('second', 'third', 'fourth')[step - 2]} decision is shown", font=font(12), fill=FAINT)
-    draw.text((left, 690), 'half speed', font=font(12), fill=FAINT)
+    draw.text((left, 648), 'green: planner succeeds' if decisions[-1].won else 'green: can still be saved', font=font(16), fill=INK)
+    shown = f"every {('second', 'third', 'fourth')[step - 2]} decision shown" if step > 1 else 'every decision shown'
+    draw.text((left, 670), shown, font=font(16), fill=INK)
+    draw.text((left, 692), 'half speed', font=font(16), fill=INK)
     return np.asarray(page)
 
 
@@ -180,7 +180,7 @@ def video(args, name, title):
     step = math.ceil(len(done['decisions']) / args.most)
     with np.load(args.run / f'{name}.npz', allow_pickle=False) as file:
         decisions = [Decision(row, file, target) for row in done['decisions'][::step]]
-    decisions[-1].total = len(done['decisions'])
+    decisions[-1].total, decisions[-1].won = len(done['decisions']), done['attempt'].get('success')
     if done['attempt'].get('plans'):
         with np.load(done['attempt']['plans'], allow_pickle=False) as file:
             seen = file['images'] if 'images' in file.files else None
@@ -221,7 +221,7 @@ def main():
     parser.add_argument('out', type=Path)
     parser.add_argument('names', nargs='+', help='NAME or NAME=heading|line below it')
     parser.add_argument('--speed', type=float, default=.5)
-    parser.add_argument('--most', type=int, default=13, help='decisions in one video')
+    parser.add_argument('--most', type=int, default=14, help='decisions in one video')
     parser.add_argument('--sheet', action='store_true')
     parser.add_argument('--sketch', action='store_true', help='one frame of each decision only, to judge the view')
     args = parser.parse_args()
